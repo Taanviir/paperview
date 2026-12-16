@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, shell } = require('electron');
 const path = require('path');
 const fs = require('fs/promises');
 const { statSync } = require('fs');
@@ -59,7 +59,20 @@ function createWindow() {
     });
     if (choice === 0) e.preventDefault();
   });
+  // Links inside documents open in the browser; the app window never navigates away.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    openLink(url);
+    return { action: 'deny' };
+  });
+  win.webContents.on('will-navigate', (e, url) => {
+    e.preventDefault();
+    openLink(url);
+  });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+}
+
+function openLink(url) {
+  if (/^(https?|mailto):/i.test(url)) shell.openExternal(url);
 }
 
 if (!app.requestSingleInstanceLock()) {
@@ -105,17 +118,30 @@ ipcMain.handle('list-docs', async (_e, dir, deep) => {
   return { files, truncated: seen.truncated };
 });
 
+// The renderer shows untrusted documents, so it may only write where the user just chose
+// in a save dialog, once per choice.
+const chosenPaths = new Set();
+function takeChosenPath(p) {
+  if (!chosenPaths.delete(p)) throw new Error('That location was not chosen in a save dialog.');
+}
+
 ipcMain.handle('save-dialog', async (_e, defaultPath, ext) => {
   const r = await dialog.showSaveDialog(win, {
     defaultPath,
     filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
   });
-  return r.canceled ? null : r.filePath;
+  if (r.canceled) return null;
+  chosenPaths.add(r.filePath);
+  return r.filePath;
 });
 
-ipcMain.handle('write-file', async (_e, p, data) => fs.writeFile(p, Buffer.from(data)));
+ipcMain.handle('write-file', async (_e, p, data) => {
+  takeChosenPath(p);
+  await fs.writeFile(p, Buffer.from(data));
+});
 
 ipcMain.handle('print-pdf', async (_e, p, size) => {
+  takeChosenPath(p);
   const pdf = await win.webContents.printToPDF({
     printBackground: true,
     pageSize: size,
