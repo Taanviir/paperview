@@ -144,14 +144,14 @@
     return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
   }
 
-  // Gives each body paragraph in docx-preview's parse tree the classes "dvp dvp-<index>",
+  // Gives each body paragraph in docx-preview's parse tree the classes "pv-para pv-para-<index>",
   // numbered in the same order as bodyParagraphs walks the XML, so the viewer can tell
   // applyStamps which paragraph a stamp sits next to.
   function tagParagraphs(parsed) {
     let i = 0;
     (function walk(children) {
       for (const el of children || []) {
-        if (el.type === 'paragraph') el.className = [el.className, 'dvp', 'dvp-' + i++].filter(Boolean).join(' ');
+        if (el.type === 'paragraph') el.className = [el.className, 'pv-para', 'pv-para-' + i++].filter(Boolean).join(' ');
         else if (el.type === 'table' || el.type === 'row' || el.type === 'cell') walk(el.children);
       }
     })(parsed.documentPart.body.children);

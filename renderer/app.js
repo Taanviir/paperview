@@ -48,8 +48,8 @@ function setDocLoaded(loaded) {
   $('empty').hidden = loaded;
 }
 
-// Every renderer marks its pages (DOCX pages, slides, the image) with .dv-page.
-const pages = () => Array.from(docEl.querySelectorAll('.dv-page'));
+// Every renderer marks its pages (DOCX pages, slides, the image) with .pv-page.
+const pages = () => Array.from(docEl.querySelectorAll('.pv-page'));
 // Rendered size / layout size; robust to however the browser reports CSS zoom.
 const scaleOf = (page) => page.getBoundingClientRect().width / page.offsetWidth || 1;
 
@@ -60,7 +60,7 @@ async function renderDocx(bytes, host) {
   const parsed = await docx.parseAsync(bytes, options);
   DocxEdit.tagParagraphs(parsed);
   host.append(...(await docx.renderDocument(parsed, options)));
-  host.querySelectorAll('.docx-wrapper > section.docx').forEach((p) => p.classList.add('dv-page'));
+  host.querySelectorAll('.docx-wrapper > section.docx').forEach((p) => p.classList.add('pv-page'));
 }
 
 let pptxModule;
@@ -70,7 +70,7 @@ const loadPptx = () =>
 
 async function renderPptx(bytes, host) {
   const { PptxViewer, RECOMMENDED_ZIP_LIMITS } = await loadPptx();
-  host.classList.add('dv-slides');
+  host.classList.add('pv-slides');
   const viewer = await PptxViewer.open(bytes, host, {
     fitMode: 'none',
     zoomPercent: 100,
@@ -78,8 +78,8 @@ async function renderPptx(bytes, host) {
     pdfjs: false,
     listOptions: { windowed: false },  // every slide in the DOM, so PDF export gets them all
   });
-  host.querySelectorAll('[data-slide-index] > div').forEach((p) => p.classList.add('dv-page'));
-  if (!host.querySelector('.dv-page')) {
+  host.querySelectorAll('[data-slide-index] > div').forEach((p) => p.classList.add('pv-page'));
+  if (!host.querySelector('.pv-page')) {
     viewer.destroy();
     throw new Error('No slides found');
   }
@@ -101,12 +101,12 @@ async function renderImage(bytes, host) {
   }
   const k = Math.min(1, MAX_IMAGE_WIDTH / img.naturalWidth);
   const page = document.createElement('div');
-  page.className = 'dv-page dv-image';
+  page.className = 'pv-page pv-image';
   page.style.width = Math.round(img.naturalWidth * k) + 'px';
   page.style.height = Math.round(img.naturalHeight * k) + 'px';
   page.append(img);
   const stack = document.createElement('div');
-  stack.className = 'dv-stack';
+  stack.className = 'pv-stack';
   stack.append(page);
   host.append(stack);
   return () => URL.revokeObjectURL(url);
@@ -651,7 +651,7 @@ $('sign-dialog').addEventListener('close', async () => {
 
 // ---------- saving ----------
 
-const paraIndexOf = (p) => Number([...p.classList].find((c) => /^dvp-\d+$/.test(c)).slice(4));
+const paraIndexOf = (p) => Number([...p.classList].map((c) => c.match(/^pv-para-(\d+)$/)).find(Boolean)[1]);
 
 // Finds the body paragraph a stamp should hang from: the last one that starts on the
 // stamp's page above the stamp (outside tables if possible), else the first on the page.
@@ -663,8 +663,8 @@ function anchorFor(stamp) {
   const pr = page.getBoundingClientRect();
   const article = page.querySelector('article');
   const colLeft = article ? (article.getBoundingClientRect().left - pr.left) / scale : 0;
-  const all = Array.from(page.querySelectorAll('article p.dvp'))
-    .filter((p) => !p.closest('svg') && docEl.querySelector('p.dvp-' + paraIndexOf(p)) === p);
+  const all = Array.from(page.querySelectorAll('article p.pv-para'))
+    .filter((p) => !p.closest('svg') && docEl.querySelector('p.pv-para-' + paraIndexOf(p)) === p);
   const plain = all.filter((p) => !p.closest('table'));
   const candidates = plain.length ? plain : all;
   if (!candidates.length) return null;

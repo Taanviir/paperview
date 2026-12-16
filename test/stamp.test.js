@@ -60,10 +60,10 @@ const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJA
   tagParagraphs(parsed);
   const tagged = [];
   (function find(n) {
-    if (n.type === 'paragraph' && /\bdvp-\d+\b/.test(n.className)) {
+    if (n.type === 'paragraph' && /\bpv-para-\d+\b/.test(n.className)) {
       const text = [];
       (function collect(c) { for (const k of c.children || []) { if (k.type === 'text') text.push(k.text); collect(k); } })(n);
-      tagged[Number(n.className.match(/\bdvp-(\d+)\b/)[1])] = text.join('').slice(0, 2);
+      tagged[Number(n.className.match(/\bpv-para-(\d+)\b/)[1])] = text.join('').slice(0, 2);
     }
     for (const c of n.children || []) find(c);
   })(parsed.documentPart.body);
