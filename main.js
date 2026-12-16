@@ -143,7 +143,8 @@ function updateTrayMenu(startWithWindows) {
 }
 
 async function createTray() {
-  tray = new Tray(path.join(__dirname, 'build', 'icon.ico'));
+  // The exe's own icon: Windows can't load an .ico from inside app.asar for the tray.
+  tray = new Tray(await app.getFileIcon(process.execPath, { size: 'small' }));
   tray.setToolTip('Paperview');
   tray.on('click', showWindow);
   const settings = await readSettings();
