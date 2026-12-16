@@ -5,7 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const JSZip = require('jszip');
 const { DOMParser, XMLSerializer } = require('@xmldom/xmldom');
-const { applyStamps } = require('../renderer/docx-edit.js');
+const { applyStamps, tagParagraphs } = require('../renderer/docx-edit.js');
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const para = (t) => `<w:p><w:r><w:t>${t}</w:t></w:r></w:p>`;
@@ -44,7 +44,7 @@ const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJA
   fs.mkdirSync(path.join(__dirname, 'fixtures'), { recursive: true });
   fs.writeFileSync(path.join(__dirname, 'fixtures', 'sample.docx'), input);
 
-  // The viewer numbers paragraphs from docx-preview's parse tree; it must agree with docx-edit's XML walk.
+  // The viewer tags paragraphs in docx-preview's parse tree; the numbers must agree with docx-edit's XML walk.
   global.DOMParser = DOMParser;
   global.XMLSerializer = XMLSerializer;
   global.Node = { ELEMENT_NODE: 1, TEXT_NODE: 3 };
@@ -57,17 +57,17 @@ const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJA
   }
   const docx = require('docx-preview');
   const parsed = await docx.parseAsync(input, {});
-  const previewTexts = [];
-  (function walk(children) {
-    for (const el of children || []) {
-      if (el.type === 'paragraph') {
-        const text = [];
-        (function collect(n) { for (const c of n.children || []) { if (c.type === 'text') text.push(c.text); collect(c); } })(el);
-        previewTexts.push(text.join(''));
-      } else if (['table', 'row', 'cell'].includes(el.type)) walk(el.children);
+  tagParagraphs(parsed);
+  const tagged = [];
+  (function find(n) {
+    if (n.type === 'paragraph' && /\bdvp-\d+\b/.test(n.className)) {
+      const text = [];
+      (function collect(c) { for (const k of c.children || []) { if (k.type === 'text') text.push(k.text); collect(k); } })(n);
+      tagged[Number(n.className.match(/\bdvp-(\d+)\b/)[1])] = text.join('').slice(0, 2);
     }
-  })(parsed.documentPart.body.children);
-  assert.deepStrictEqual(previewTexts.map((t) => t.slice(0, 2)), ['P0', 'P1', 'P2', 'P3', 'P4', 'P5']);
+    for (const c of n.children || []) find(c);
+  })(parsed.documentPart.body);
+  assert.deepStrictEqual(tagged, ['P0', 'P1', 'P2', 'P3', 'P4', 'P5']);
 
   const out = await applyStamps(input, [
     { paraIndex: 5, x: 10, y: -4, w: 180, h: 60, png: PNG },

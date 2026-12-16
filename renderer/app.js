@@ -55,21 +55,10 @@ const scaleOf = (page) => page.getBoundingClientRect().width / page.offsetWidth 
 
 // ---------- opening documents ----------
 
-// Tag each body paragraph with its index, in the order docx-edit.js walks the XML.
-function tagParagraphs(doc) {
-  let i = 0;
-  (function walk(children) {
-    for (const el of children || []) {
-      if (el.type === 'paragraph') el.className = [el.className, 'dvp', 'dvp-' + i++].filter(Boolean).join(' ');
-      else if (el.type === 'table' || el.type === 'row' || el.type === 'cell') walk(el.children);
-    }
-  })(doc.documentPart.body.children);
-}
-
 async function renderDocx(bytes, host) {
   const options = { inWrapper: true, ignoreLastRenderedPageBreak: false, experimental: true };
   const parsed = await docx.parseAsync(bytes, options);
-  tagParagraphs(parsed);
+  DocxEdit.tagParagraphs(parsed);
   host.append(...(await docx.renderDocument(parsed, options)));
   host.querySelectorAll('.docx-wrapper > section.docx').forEach((p) => p.classList.add('dv-page'));
 }
