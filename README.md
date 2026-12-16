@@ -30,14 +30,28 @@ Shortcuts: Ctrl+O open, Ctrl+Shift+O open folder, Ctrl+S save, Ctrl+P PDF, Ctrl+
 
 ## Develop
 
+You need Node 22 or later and pnpm. The build and install scripts run from WSL on the Windows machine that will run the app. They call Windows programs (`powershell.exe`, `rcedit.exe`) through WSL interop.
+
 ```bash
 pnpm install
 pnpm test
 pnpm build:win
+pnpm install:win
 ```
 
-`build:win` runs `build/build-win.sh` from WSL. It packages the app, sets the icon and version info with Windows' `rcedit.exe` (fetched from Electron's GitHub once), and wraps it as a portable exe. The icon comes from `build/icon.svg`. To regenerate `icon.png` and `icon.ico`, run `build/make-icon.js` with Electron.
+`build:win` runs `build/build-win.sh`. It packages the app and sets the icon and version info with Windows' `rcedit.exe`. The script downloads rcedit from Electron's GitHub once and checks it against a pinned SHA-256. Then it wraps the app as a portable exe. `install:win` installs the result from `dist/win-unpacked`.
+
+The icon is drawn in `build/icon.svg`. After changing it, run `pnpm exec electron build/make-icon.js` to regenerate `icon.png` and `icon.ico`.
 
 `pnpm start` runs the app on Linux too, if the system has Electron's libraries (`libnss3`, `libasound2`).
 
-Word documents are drawn by [docx-preview](https://github.com/VolodymyrBaydalka/docxjs). It's close to Word but not identical, especially where pages break. Slides are drawn by [pptx-renderer](https://github.com/aiden0z/pptx-renderer); simple decks look right, but complex ones can differ from PowerPoint (for example, chart axis labels and legends may be missing). Only the renderer's standalone browser file is packaged, so `package.json` leaves its other builds and ECharts out of the app.
+`pnpm test` checks the DOCX writer: stamps land on the paragraph the viewer showed them next to, and the saved file still opens. GitHub Actions runs it on every push.
+
+### Layout
+
+- `main.js` handles windows, the tray, file access and PDF export. `preload.js` exposes the small API the page uses.
+- `renderer/app.js` is the page: opening files, the sidebar, placing signatures and text, saving.
+- `renderer/docx-edit.js` writes stamps into a .docx. `renderer/file-types.js` lists the types Paperview opens.
+- `build/` holds the icon, the WSL build script and the Windows install scripts.
+
+Word documents are drawn by [docx-preview](https://github.com/VolodymyrBaydalka/docxjs). It's close to Word but not identical, especially where pages break. Slides are drawn by [pptx-renderer](https://github.com/aiden0z/pptx-renderer). Simple decks look right, but complex ones can differ from PowerPoint; chart axis labels and legends may be missing, for example. Only the renderer's standalone browser file is packaged, so `package.json` leaves its other builds and ECharts out of the app.
