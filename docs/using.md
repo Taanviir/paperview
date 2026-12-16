@@ -7,7 +7,7 @@ Paperview opens Word documents (.docx), PowerPoint slides (.pptx) and images (PN
 - **Open** (Ctrl+O) picks one file. You can also drop a file on the window, or use the right-click menu if you [installed it](installing.md).
 - **Open folder** (Ctrl+Shift+O) lists every supported file in a folder and all its subfolders, grouped by subfolder. Type in the filter box to narrow the list. Hidden and system folders are skipped. Dropping a folder on the window does the same.
 
-With a single file open, the sidebar lists the other files in its folder. Click one to switch to it.
+With a single file open, the sidebar lists the other files in its folder. Click one to switch to it, or step through the list with the ← and → buttons or the arrow keys.
 
 Files wider than the window are zoomed out to fit. Ctrl+wheel, Ctrl+= and Ctrl+- zoom; Ctrl+0 goes back to 100%.
 
@@ -43,6 +43,7 @@ If you close Paperview or open another file with unsaved items, it asks first.
 | --- | --- |
 | Ctrl+O | Open a file |
 | Ctrl+Shift+O | Open a folder |
+| Left and Right arrows, or ← → in the toolbar | Previous and next file in the sidebar list |
 | Ctrl+S | Save |
 | Ctrl+P | Export PDF |
 | Ctrl+wheel, Ctrl+=, Ctrl+- | Zoom |

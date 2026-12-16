@@ -229,6 +229,7 @@ function renderList() {
       const li = document.createElement('li');
       li.textContent = baseName(f);
       li.title = f;
+      li.dataset.path = f;
       if (dir) li.classList.add('nested');
       if (f === state.path) li.classList.add('current');
       li.onclick = () => f !== state.path && openPath(f);
@@ -243,6 +244,25 @@ function renderList() {
   }
   $('doc-list').replaceChildren(...items);
   $('doc-list').querySelector('.current')?.scrollIntoView({ block: 'nearest' });
+  updateStepButtons();
+}
+
+// The files before and after the open one, in the order the sidebar shows them (filter included).
+function neighbours() {
+  const paths = [...$('doc-list').querySelectorAll('li[data-path]')].map((li) => li.dataset.path);
+  const i = paths.indexOf(state.path);
+  return { prev: i > 0 ? paths[i - 1] : null, next: paths[i + 1] ?? null };
+}
+
+function updateStepButtons() {
+  const { prev, next } = neighbours();
+  $('btn-prev').disabled = !prev;
+  $('btn-next').disabled = !next;
+}
+
+function stepFile(delta) {
+  const target = neighbours()[delta < 0 ? 'prev' : 'next'];
+  if (target) openPath(target);
 }
 
 async function openFolder(dir) {
@@ -757,6 +777,8 @@ $('btn-open-empty').onclick = openDialog;
 $('btn-open-folder').onclick = openFolderDialog;
 $('btn-open-folder-empty').onclick = openFolderDialog;
 $('doc-filter').addEventListener('input', renderList);
+$('btn-prev').onclick = () => stepFile(-1);
+$('btn-next').onclick = () => stepFile(1);
 $('btn-sign').onclick = openSignature;
 $('btn-text').onclick = addText;
 $('btn-save').onclick = save;
@@ -787,6 +809,10 @@ document.addEventListener('keydown', (e) => {
   else if (mod && e.key === '0') { e.preventDefault(); state.zoom = 1; applyZoom(); }
   else if (e.key === 'Escape' && state.selected) { stopEditing(state.selected); select(null); }
   else if ((e.key === 'Delete' || e.key === 'Backspace') && state.selected && !editing) removeStamp(state.selected);
+  else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !mod && !e.altKey && !editing && !state.selected && !$('sign-dialog').open) {
+    e.preventDefault();
+    stepFile(e.key === 'ArrowLeft' ? -1 : 1);
+  }
 });
 
 // Links in documents: in-page anchors scroll, web and mail links open in the browser
