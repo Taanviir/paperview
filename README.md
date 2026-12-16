@@ -2,6 +2,8 @@
 
 A small Windows app for reading Word documents, PowerPoint slides and images, and signing them. No ads, no account, no cloud.
 
+Website: https://taanviir.github.io/paperview/
+
 ![A Word document open in Paperview with a signature and a date placed on it](docs/images/document.png)
 
 ## Download
