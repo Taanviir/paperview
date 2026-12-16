@@ -1,0 +1,787 @@
+const $ = (id) => document.getElementById(id);
+const docEl = $('doc');
+const viewer = $('viewer');
+
+const state = {
+  path: null,
+  kind: null,       // 'docx' | 'pptx' | 'image'
+  cleanup: null,    // frees what the open file's renderer holds (blob URLs, slide viewer)
+  root: null,       // folder opened with "Open folder"; the sidebar lists everything under it
+  files: [],        // the paths the sidebar lists
+  data: null,       // original file bytes
+  zoom: 1,
+  stamps: [],       // { el, page, kind, x, y, w, h, png?, textEl? }
+  selected: null,
+};
+
+// ---------- small helpers ----------
+
+const baseName = (p) => p.split(/[\\/]/).pop();
+const dirName = (p) => p.slice(0, Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'))) || p;
+// A drive root comes with its separator ("C:\\"); other folders come without one.
+const trimSep = (dir) => dir.replace(/[\\/]+$/, '');
+const isInside = (p, dir) => p.startsWith(trimSep(dir)) && /^[\\/]/.test(p.slice(trimSep(dir).length));
+const extOf = (p) => (p.match(/\.([^.\\/]+)$/) || ['', ''])[1].toLowerCase();
+const IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'];
+const kindOf = (p) => {
+  const e = extOf(p);
+  return e === 'docx' || e === 'pptx' ? e : IMAGE_EXTS.includes(e) ? 'image' : null;
+};
+const withoutExt = (p) => p.replace(/\.[^.\\/]+$/, '');
+
+let toastTimer;
+function toast(msg, ms = 2600) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.hidden = true), ms);
+}
+
+function setDocLoaded(loaded) {
+  document.querySelectorAll('.needs-doc').forEach((b) => (b.disabled = !loaded));
+  $('empty').hidden = loaded;
+}
+
+// Every renderer marks its pages (DOCX pages, slides, the image) with .dv-page.
+const pages = () => Array.from(docEl.querySelectorAll('.dv-page'));
+// Rendered size / layout size; robust to however the browser reports CSS zoom.
+const scaleOf = (page) => page.getBoundingClientRect().width / page.offsetWidth || 1;
+
+// ---------- opening documents ----------
+
+// Tag each body paragraph with its index, in the order docx-edit.js walks the XML.
+function tagParagraphs(doc) {
+  let i = 0;
+  (function walk(children) {
+    for (const el of children || []) {
+      if (el.type === 'paragraph') el.className = [el.className, 'dvp', 'dvp-' + i++].filter(Boolean).join(' ');
+      else if (el.type === 'table' || el.type === 'row' || el.type === 'cell') walk(el.children);
+    }
+  })(doc.documentPart.body.children);
+}
+
+async function renderDocx(bytes, host) {
+  const options = { inWrapper: true, ignoreLastRenderedPageBreak: false, experimental: true };
+  const parsed = await docx.parseAsync(bytes, options);
+  tagParagraphs(parsed);
+  host.append(...(await docx.renderDocument(parsed, options)));
+  host.querySelectorAll('.docx-wrapper > section.docx').forEach((p) => p.classList.add('dv-page'));
+}
+
+let pptxModule;
+const loadPptx = () =>
+  (pptxModule ||= import('../node_modules/@aiden0z/pptx-renderer/dist/aiden0z-pptx-renderer.browser.es.js')
+    .catch((e) => { pptxModule = null; throw e; }));
+
+async function renderPptx(bytes, host) {
+  const { PptxViewer, RECOMMENDED_ZIP_LIMITS } = await loadPptx();
+  host.classList.add('dv-slides');
+  const viewer = await PptxViewer.open(bytes, host, {
+    fitMode: 'none',
+    zoomPercent: 100,
+    zipLimits: RECOMMENDED_ZIP_LIMITS,
+    pdfjs: false,
+    listOptions: { windowed: false },  // every slide in the DOM, so PDF export gets them all
+  });
+  host.querySelectorAll('[data-slide-index] > div').forEach((p) => p.classList.add('dv-page'));
+  if (!host.querySelector('.dv-page')) {
+    viewer.destroy();
+    throw new Error('No slides found');
+  }
+  return () => viewer.destroy();
+}
+
+// Large photos are shown at most this wide; saving writes them back at full size.
+const MAX_IMAGE_WIDTH = 1000;
+async function renderImage(bytes, host) {
+  const url = URL.createObjectURL(new Blob([bytes]));
+  const img = new Image();
+  img.draggable = false;
+  img.src = url;
+  try {
+    await img.decode();
+  } catch (e) {
+    URL.revokeObjectURL(url);
+    throw e;
+  }
+  const k = Math.min(1, MAX_IMAGE_WIDTH / img.naturalWidth);
+  const page = document.createElement('div');
+  page.className = 'dv-page dv-image';
+  page.style.width = Math.round(img.naturalWidth * k) + 'px';
+  page.style.height = Math.round(img.naturalHeight * k) + 'px';
+  page.append(img);
+  const stack = document.createElement('div');
+  stack.className = 'dv-stack';
+  stack.append(page);
+  host.append(stack);
+  return () => URL.revokeObjectURL(url);
+}
+
+const RENDERERS = { docx: renderDocx, pptx: renderPptx, image: renderImage };
+const OPEN_FAILED = {
+  docx: 'This file could not be opened. Only .docx files are supported (not old .doc).',
+  pptx: 'This presentation could not be opened. Only .pptx files are supported (not old .ppt).',
+  image: 'This image could not be opened.',
+};
+
+async function openPath(path) {
+  if (!path || !confirmDiscard()) return;
+  const kind = kindOf(path);
+  if (!kind) return toast('Only .docx, .pptx and image files can be opened.', 4000);
+  let bytes;
+  try {
+    bytes = await window.api.readFile(path);
+  } catch (e) {
+    return toast('Could not read the file: ' + e.message, 4000);
+  }
+  // Render off to the side so a file that fails to open leaves the current one in place.
+  const stage = document.createElement('div');
+  stage.className = 'stage';
+  docEl.append(stage);
+  let cleanup;
+  try {
+    cleanup = await RENDERERS[kind](bytes, stage);
+  } catch (e) {
+    console.error(e);
+    stage.remove();
+    return toast(OPEN_FAILED[kind], 5000);
+  }
+  state.cleanup?.();
+  state.cleanup = cleanup || null;
+  stage.classList.remove('stage');
+  docEl.replaceChildren(stage);
+  window.api.clearCache();  // drop the previous file's decoded pictures
+
+  state.path = path;
+  state.kind = kind;
+  state.data = bytes;
+  state.stamps = [];
+  state.selected = null;
+  document.title = baseName(path) + ' — Paperview';
+  setDocLoaded(true);
+  $('btn-save').hidden = kind === 'pptx';
+  $('btn-save').textContent = kind === 'image' ? 'Save image' : 'Save DOCX';
+  $('btn-save').title = (kind === 'image' ? 'Save image' : 'Save DOCX') + ' (Ctrl+S)';
+  fitWidth();
+  viewer.scrollTop = 0;
+  refreshList();
+}
+
+const byName = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+
+async function loadFiles(dir, deep) {
+  const r = await window.api.listDocs(dir, deep);
+  if (!r) return false;
+  state.files = r.files;
+  if (r.truncated) toast('This folder is very large; only part of it is listed.', 5000);
+  // Load the slide renderer in the background when slides are one click away.
+  if (state.files.some((f) => extOf(f) === 'pptx')) requestIdleCallback(() => loadPptx().catch(() => {}));
+  return true;
+}
+
+async function refreshList() {
+  if (state.root && state.path && !isInside(state.path, state.root)) state.root = null;
+  if (!state.root) {
+    if (!state.path) return;
+    await loadFiles(dirName(state.path), false);
+  } else if (state.path && !state.files.includes(state.path)) {
+    await loadFiles(state.root, true);  // e.g. a copy just saved under the folder
+  }
+  renderList();
+}
+
+// Files grouped by the subfolder they are in, the opened folder's own files first.
+function renderList() {
+  const filter = $('doc-filter');
+  filter.hidden = !state.root;
+  $('side-title').textContent = state.root ? `${baseName(state.root)} (${state.files.length})` : 'This folder';
+  $('side-title').title = state.root || '';
+
+  const root = state.root || (state.path && dirName(state.path));
+  const query = state.root ? filter.value.trim().toLowerCase() : '';
+  const groups = new Map();
+  for (const f of state.files) {
+    const rel = f.slice(trimSep(root).length + 1);
+    if (query && !rel.toLowerCase().includes(query)) continue;
+    const cut = Math.max(rel.lastIndexOf('/'), rel.lastIndexOf('\\'));
+    const dir = cut < 0 ? '' : rel.slice(0, cut);
+    if (!groups.has(dir)) groups.set(dir, []);
+    groups.get(dir).push(f);
+  }
+
+  const items = [];
+  for (const dir of [...groups.keys()].sort(byName)) {
+    if (dir) {
+      const head = document.createElement('li');
+      head.className = 'group';
+      head.textContent = dir.split(/[\\/]/).join(' › ');
+      head.title = dir;
+      items.push(head);
+    }
+    for (const f of groups.get(dir).sort((a, b) => byName(baseName(a), baseName(b)))) {
+      const li = document.createElement('li');
+      li.textContent = baseName(f);
+      li.title = f;
+      if (dir) li.classList.add('nested');
+      if (f === state.path) li.classList.add('current');
+      li.onclick = () => f !== state.path && openPath(f);
+      items.push(li);
+    }
+  }
+  if (!items.length && state.root) {
+    const li = document.createElement('li');
+    li.className = 'none';
+    li.textContent = query ? 'No matches.' : 'No documents or images here.';
+    items.push(li);
+  }
+  $('doc-list').replaceChildren(...items);
+  $('doc-list').querySelector('.current')?.scrollIntoView({ block: 'nearest' });
+}
+
+async function openFolder(dir) {
+  if (!dir) return;
+  if (!(await loadFiles(dir, true))) return toast('Drop a document, an image or a folder.');
+  state.root = dir;
+  $('doc-filter').value = '';
+  renderList();
+  if (!state.path) {
+    $('empty-msg').textContent = state.files.length
+      ? 'Pick a file from the list on the left.'
+      : 'There are no documents or images in this folder or its subfolders.';
+  }
+}
+
+const openAny = (p) => (kindOf(p) ? openPath(p) : openFolder(p));
+
+function confirmDiscard() {
+  return !state.stamps.length || confirm('You have added items that are not saved. Discard them?');
+}
+
+async function openDialog() {
+  const p = await window.api.openDialog();
+  if (p) openPath(p);
+}
+
+async function openFolderDialog() {
+  openFolder(await window.api.openFolderDialog());
+}
+
+// ---------- zoom ----------
+
+function applyZoom() {
+  docEl.style.zoom = state.zoom;
+  $('zoom-label').textContent = Math.round(state.zoom * 100) + '%';
+}
+// Zooms out, never in, until the widest page fits the window.
+function fitWidth() {
+  const widest = Math.max(...pages().map((p) => p.offsetWidth));
+  const room = (viewer.clientWidth - 48) / widest;
+  if (room < state.zoom) state.zoom = Math.max(0.3, Math.floor(room * 10) / 10);
+  applyZoom();
+}
+
+function zoomBy(step) {
+  state.zoom = Math.min(3, Math.max(0.3, Math.round((state.zoom + step) * 10) / 10));
+  applyZoom();
+}
+
+// ---------- stamps ----------
+
+function visiblePage() {
+  const mid = viewer.getBoundingClientRect().top + viewer.clientHeight / 2;
+  return pages().find((p) => p.getBoundingClientRect().bottom > mid) || pages()[0];
+}
+
+function select(stamp) {
+  if (state.selected && state.selected !== stamp) {
+    state.selected.el.classList.remove('selected');
+    stopEditing(state.selected);
+  }
+  state.selected = stamp;
+  if (stamp) stamp.el.classList.add('selected');
+  $('text-bar').hidden = !(stamp && stamp.kind === 'text');
+  if (stamp && stamp.kind === 'text') {
+    $('text-size').value = stamp.fontSize;
+    $('text-color').value = stamp.color;
+  }
+}
+
+function place(stamp) {
+  const el = stamp.el;
+  el.style.left = stamp.x + 'px';
+  el.style.top = stamp.y + 'px';
+  if (stamp.kind === 'image') {
+    el.style.width = stamp.w + 'px';
+    el.style.height = stamp.h + 'px';
+  }
+}
+
+function addStamp(stamp) {
+  const page = visiblePage();
+  const el = document.createElement('div');
+  el.className = 'stamp';
+  stamp.el = el;
+  stamp.page = page;
+
+  if (stamp.kind === 'image') {
+    const img = document.createElement('img');
+    img.src = stamp.png;
+    el.append(img);
+  } else {
+    const t = document.createElement('div');
+    t.className = 'text';
+    t.textContent = stamp.text;
+    t.style.fontSize = stamp.fontSize + 'pt';
+    t.style.color = stamp.color;
+    stamp.textEl = t;
+    el.append(t);
+  }
+
+  const del = document.createElement('button');
+  del.className = 'del';
+  del.textContent = '×';
+  del.title = 'Remove';
+  del.onpointerdown = (e) => e.stopPropagation();
+  del.onclick = () => removeStamp(stamp);
+  el.append(del);
+
+  if (stamp.kind === 'image') {
+    const handle = document.createElement('div');
+    handle.className = 'resize';
+    el.append(handle);
+    handle.addEventListener('pointerdown', (e) => startResize(e, stamp));
+  }
+
+  el.addEventListener('pointerdown', (e) => startDrag(e, stamp));
+  if (stamp.kind === 'text') el.addEventListener('dblclick', () => startEditing(stamp));
+
+  // Centre it in the visible part of the page.
+  const scale = scaleOf(page);
+  const r = page.getBoundingClientRect();
+  const vr = viewer.getBoundingClientRect();
+  const visTop = Math.max(r.top, vr.top), visBottom = Math.min(r.bottom, vr.bottom);
+  const w = stamp.w || 120, h = stamp.h || 24;
+  stamp.x = Math.round(page.offsetWidth / 2 - w / 2);
+  stamp.y = Math.round(((visTop + visBottom) / 2 - r.top) / scale - h / 2);
+
+  page.append(el);
+  place(stamp);
+  state.stamps.push(stamp);
+  select(stamp);
+  return stamp;
+}
+
+function removeStamp(stamp) {
+  stamp.el.remove();
+  state.stamps = state.stamps.filter((s) => s !== stamp);
+  if (state.selected === stamp) select(null);
+}
+
+function startDrag(e, stamp) {
+  if (e.button !== 0 || stamp.el.querySelector('[contenteditable]')) return;
+  e.preventDefault();
+  select(stamp);
+  const scale = scaleOf(stamp.page);
+  const sx = e.clientX, sy = e.clientY, ox = stamp.x, oy = stamp.y;
+  const el = stamp.el;
+  el.setPointerCapture(e.pointerId);
+  const move = (ev) => {
+    stamp.x = Math.round(ox + (ev.clientX - sx) / scale);
+    stamp.y = Math.round(oy + (ev.clientY - sy) / scale);
+    place(stamp);
+  };
+  const up = () => {
+    el.removeEventListener('pointermove', move);
+    el.removeEventListener('pointerup', up);
+    movePageIfNeeded(stamp);
+  };
+  el.addEventListener('pointermove', move);
+  el.addEventListener('pointerup', up);
+}
+
+// Dragging past a page edge moves the stamp onto the neighbouring page.
+function movePageIfNeeded(stamp) {
+  const rect = stamp.el.getBoundingClientRect();
+  const cy = rect.top + rect.height / 2;
+  const target = pages().find((p) => {
+    const r = p.getBoundingClientRect();
+    return cy >= r.top && cy <= r.bottom;
+  });
+  if (!target || target === stamp.page) return;
+  const scale = scaleOf(target);
+  const tr = target.getBoundingClientRect();
+  stamp.x = Math.round((rect.left - tr.left) / scale);
+  stamp.y = Math.round((rect.top - tr.top) / scale);
+  stamp.page = target;
+  target.append(stamp.el);
+  place(stamp);
+}
+
+function startResize(e, stamp) {
+  e.preventDefault();
+  e.stopPropagation();
+  const scale = scaleOf(stamp.page);
+  const sx = e.clientX, ow = stamp.w, ratio = stamp.h / stamp.w;
+  const handle = e.currentTarget;
+  handle.setPointerCapture(e.pointerId);
+  const move = (ev) => {
+    stamp.w = Math.max(20, Math.round(ow + (ev.clientX - sx) / scale));
+    stamp.h = Math.round(stamp.w * ratio);
+    place(stamp);
+  };
+  const up = () => {
+    handle.removeEventListener('pointermove', move);
+    handle.removeEventListener('pointerup', up);
+  };
+  handle.addEventListener('pointermove', move);
+  handle.addEventListener('pointerup', up);
+}
+
+function startEditing(stamp) {
+  const t = stamp.textEl;
+  t.contentEditable = 'plaintext-only';
+  t.focus();
+  getSelection().selectAllChildren(t);
+}
+
+function stopEditing(stamp) {
+  if (!stamp.textEl || !stamp.textEl.isContentEditable) return;
+  stamp.textEl.removeAttribute('contenteditable');
+  stamp.text = stamp.textEl.innerText.replace(/\n$/, '');
+  if (!stamp.text.trim()) removeStamp(stamp);
+}
+
+function addText() {
+  const stamp = addStamp({ kind: 'text', text: 'Text', fontSize: Number($('text-size').value) || 12, color: $('text-color').value });
+  startEditing(stamp);
+}
+
+$('text-size').addEventListener('input', () => {
+  const s = state.selected;
+  if (!s || s.kind !== 'text') return;
+  s.fontSize = Math.min(72, Math.max(6, Number($('text-size').value) || 12));
+  s.textEl.style.fontSize = s.fontSize + 'pt';
+});
+$('text-color').addEventListener('input', () => {
+  const s = state.selected;
+  if (!s || s.kind !== 'text') return;
+  s.color = $('text-color').value;
+  s.textEl.style.color = s.color;
+});
+
+// Draws a text stamp to a PNG at 4x so it stays sharp when printed.
+function textToPng(stamp) {
+  const t = stamp.textEl;
+  const style = getComputedStyle(t);
+  const w = t.offsetWidth, h = t.offsetHeight;
+  const k = 4;
+  const c = document.createElement('canvas');
+  c.width = Math.ceil(w * k);
+  c.height = Math.ceil(h * k);
+  const ctx = c.getContext('2d');
+  ctx.scale(k, k);
+  ctx.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+  ctx.fillStyle = stamp.color;
+  ctx.textBaseline = 'middle';
+  const lineH = parseFloat(style.lineHeight);
+  const padL = parseFloat(style.paddingLeft), padT = parseFloat(style.paddingTop);
+  stamp.text.split('\n').forEach((line, i) => ctx.fillText(line, padL, padT + lineH * (i + 0.5)));
+  return { png: c.toDataURL('image/png'), w, h };
+}
+
+// ---------- signature pad ----------
+
+const pad = $('sign-pad');
+const padCtx = pad.getContext('2d');
+let padDirty = false;
+
+function clearPad() {
+  padCtx.clearRect(0, 0, pad.width, pad.height);
+  padDirty = false;
+}
+
+function drawImageOnPad(src) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      clearPad();
+      const s = Math.min(pad.width / img.width, pad.height / img.height, 1) * 0.95;
+      const w = img.width * s, h = img.height * s;
+      padCtx.drawImage(img, (pad.width - w) / 2, (pad.height - h) / 2, w, h);
+      padDirty = true;
+      resolve();
+    };
+    img.onerror = () => resolve();
+    img.src = src;
+  });
+}
+
+(function setupPad() {
+  let last = null, mid = null;
+  const pos = (e) => {
+    const r = pad.getBoundingClientRect();
+    return { x: (e.clientX - r.left) * (pad.width / r.width), y: (e.clientY - r.top) * (pad.height / r.height) };
+  };
+  padCtx.lineCap = 'round';
+  padCtx.lineJoin = 'round';
+  pad.addEventListener('pointerdown', (e) => {
+    pad.setPointerCapture(e.pointerId);
+    last = mid = pos(e);
+    padCtx.strokeStyle = '#1a2b6d';
+    padCtx.lineWidth = 5;
+    padCtx.beginPath();
+    padCtx.arc(last.x, last.y, 2.5, 0, Math.PI * 2);
+    padCtx.fillStyle = '#1a2b6d';
+    padCtx.fill();
+    padDirty = true;
+  });
+  pad.addEventListener('pointermove', (e) => {
+    if (!last) return;
+    const p = pos(e);
+    const m = { x: (last.x + p.x) / 2, y: (last.y + p.y) / 2 };
+    padCtx.beginPath();
+    padCtx.moveTo(mid.x, mid.y);
+    padCtx.quadraticCurveTo(last.x, last.y, m.x, m.y);
+    padCtx.stroke();
+    last = p;
+    mid = m;
+  });
+  const end = () => (last = null);
+  pad.addEventListener('pointerup', end);
+  pad.addEventListener('pointercancel', end);
+})();
+
+// Crops the pad to the drawn area.
+function trimmedPad() {
+  const { width, height } = pad;
+  const px = padCtx.getImageData(0, 0, width, height).data;
+  let x0 = width, y0 = height, x1 = -1, y1 = -1;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (px[(y * width + x) * 4 + 3] > 8) {
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+      }
+    }
+  }
+  if (x1 < 0) return null;
+  const m = 6;
+  x0 = Math.max(0, x0 - m); y0 = Math.max(0, y0 - m);
+  x1 = Math.min(width - 1, x1 + m); y1 = Math.min(height - 1, y1 + m);
+  const c = document.createElement('canvas');
+  c.width = x1 - x0 + 1;
+  c.height = y1 - y0 + 1;
+  c.getContext('2d').drawImage(pad, x0, y0, c.width, c.height, 0, 0, c.width, c.height);
+  return { png: c.toDataURL('image/png'), w: c.width, h: c.height };
+}
+
+async function openSignature() {
+  clearPad();
+  const saved = await window.api.loadSignature();
+  if (saved) await drawImageOnPad(saved);
+  $('sign-dialog').showModal();
+}
+
+$('sign-clear').onclick = clearPad;
+$('sign-load').onclick = () => $('sign-file').click();
+$('sign-file').onchange = () => {
+  const f = $('sign-file').files[0];
+  if (!f) return;
+  const reader = new FileReader();
+  reader.onload = () => drawImageOnPad(reader.result);
+  reader.readAsDataURL(f);
+  $('sign-file').value = '';
+};
+$('sign-dialog').addEventListener('close', async () => {
+  if ($('sign-dialog').returnValue !== 'place') return;
+  const sig = padDirty && trimmedPad();
+  if (!sig) return toast('Draw or load a signature first.');
+  if ($('sign-remember').checked) window.api.storeSignature(sig.png);
+  const w = 180;
+  addStamp({ kind: 'image', png: sig.png, w, h: Math.round((w * sig.h) / sig.w) });
+});
+
+// ---------- saving ----------
+
+const paraIndexOf = (p) => Number([...p.classList].find((c) => /^dvp-\d+$/.test(c)).slice(4));
+
+// Finds the body paragraph a stamp should hang from: the last one that starts on the
+// stamp's page above the stamp (outside tables if possible), else the first on the page.
+// A paragraph carried over from the previous page is skipped, since Word measures from
+// where it starts.
+function anchorFor(stamp) {
+  const page = stamp.page;
+  const scale = scaleOf(page);
+  const pr = page.getBoundingClientRect();
+  const article = page.querySelector('article');
+  const colLeft = article ? (article.getBoundingClientRect().left - pr.left) / scale : 0;
+  const all = Array.from(page.querySelectorAll('article p.dvp'))
+    .filter((p) => !p.closest('svg') && docEl.querySelector('p.dvp-' + paraIndexOf(p)) === p);
+  const plain = all.filter((p) => !p.closest('table'));
+  const candidates = plain.length ? plain : all;
+  if (!candidates.length) return null;
+  const tops = candidates.map((p) => (p.getBoundingClientRect().top - pr.top) / scale);
+  let k = 0;
+  tops.forEach((t, i) => { if (t <= stamp.y) k = i; });
+  return { paraIndex: paraIndexOf(candidates[k]), x: stamp.x - colLeft, y: stamp.y - tops[k] };
+}
+
+function collectStamps() {
+  if (state.selected) stopEditing(state.selected);
+  return state.stamps.map((s) => {
+    const img = s.kind === 'text' ? textToPng(s) : { png: s.png, w: s.w, h: s.h };
+    const a = anchorFor(s);
+    if (!a) throw new Error('Could not find a paragraph to attach an item to on one of the pages.');
+    return { ...a, ...img };
+  });
+}
+
+async function saveDocx() {
+  if (!state.path) return;
+  let stamps;
+  try {
+    stamps = collectStamps();
+  } catch (e) {
+    return toast(e.message, 5000);
+  }
+  if (!stamps.length) return toast('Nothing to save yet. Add a signature or text first.');
+  const target = await window.api.saveDialog(withoutExt(state.path) + ' (signed).docx', 'docx');
+  if (!target) return;
+  try {
+    const out = await DocxEdit.applyStamps(state.data, stamps, { JSZip, DOMParser, XMLSerializer });
+    await window.api.writeFile(target, out);
+  } catch (e) {
+    console.error(e);
+    return toast('Saving failed: ' + e.message, 5000);
+  }
+  state.stamps = [];
+  await openPath(target);
+  toast('Saved ' + baseName(target));
+}
+
+const loadImage = (src) => new Promise((resolve, reject) => {
+  const img = new Image();
+  img.onload = () => resolve(img);
+  img.onerror = reject;
+  img.src = src;
+});
+
+// Draws the items onto the picture at its full resolution.
+async function saveImage() {
+  if (state.selected) stopEditing(state.selected);
+  if (!state.stamps.length) return toast('Nothing to save yet. Add a signature or text first.');
+  const page = pages()[0];
+  const ext = ['jpg', 'jpeg', 'webp'].includes(extOf(state.path)) ? extOf(state.path) : 'png';
+  const target = await window.api.saveDialog(withoutExt(state.path) + ' (signed).' + ext, ext);
+  if (!target) return;
+  try {
+    const img = await createImageBitmap(new Blob([state.data]));
+    const k = img.width / page.offsetWidth;
+    const c = document.createElement('canvas');
+    c.width = img.width;
+    c.height = img.height;
+    const ctx = c.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    img.close();
+    for (const s of state.stamps) {
+      const { png, w, h } = s.kind === 'text' ? textToPng(s) : s;
+      ctx.drawImage(await loadImage(png), s.x * k, s.y * k, w * k, h * k);
+    }
+    const type = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
+    const blob = await new Promise((resolve) => c.toBlob(resolve, type, 0.95));
+    await window.api.writeFile(target, new Uint8Array(await blob.arrayBuffer()));
+  } catch (e) {
+    console.error(e);
+    return toast('Saving failed: ' + e.message, 5000);
+  }
+  state.stamps = [];
+  await openPath(target);
+  toast('Saved ' + baseName(target));
+}
+
+function save() {
+  if (state.kind === 'docx') saveDocx();
+  else if (state.kind === 'image') saveImage();
+  else if (state.kind === 'pptx') toast('Presentations can be saved with Export PDF.');
+}
+
+async function exportPdf() {
+  if (!state.path) return;
+  const target = await window.api.saveDialog(withoutExt(state.path) + '.pdf', 'pdf');
+  if (!target) return;
+  if (state.selected) stopEditing(state.selected);
+  select(null);
+  const zoom = state.zoom;
+  state.zoom = 1;
+  applyZoom();
+  const first = pages()[0];
+  const height = parseFloat(getComputedStyle(first).minHeight) || first.offsetHeight;
+  try {
+    await window.api.printPdf(target, { width: first.offsetWidth / 96, height: height / 96 });
+    toast('Exported ' + baseName(target));
+  } catch (e) {
+    toast('PDF export failed: ' + e.message, 5000);
+  } finally {
+    state.zoom = zoom;
+    applyZoom();
+  }
+}
+
+// ---------- wiring ----------
+
+$('btn-open').onclick = openDialog;
+$('btn-open-empty').onclick = openDialog;
+$('btn-open-folder').onclick = openFolderDialog;
+$('btn-open-folder-empty').onclick = openFolderDialog;
+$('doc-filter').addEventListener('input', renderList);
+$('btn-sign').onclick = openSignature;
+$('btn-text').onclick = addText;
+$('btn-save').onclick = save;
+$('btn-pdf').onclick = exportPdf;
+$('btn-zoom-in').onclick = () => zoomBy(0.1);
+$('btn-zoom-out').onclick = () => zoomBy(-0.1);
+
+viewer.addEventListener('pointerdown', (e) => {
+  if (!e.target.closest('.stamp')) select(null);
+});
+
+viewer.addEventListener('wheel', (e) => {
+  if (!e.ctrlKey || !state.path) return;
+  e.preventDefault();
+  zoomBy(e.deltaY < 0 ? 0.1 : -0.1);
+}, { passive: false });
+
+document.addEventListener('keydown', (e) => {
+  const editing = document.activeElement && document.activeElement.isContentEditable;
+  const mod = e.ctrlKey || e.metaKey;
+  if (mod && e.shiftKey && e.key.toLowerCase() === 'o') { e.preventDefault(); openFolderDialog(); }
+  else if (mod && e.key === 'o') { e.preventDefault(); openDialog(); }
+  else if (mod && e.key === 's') { e.preventDefault(); save(); }
+  else if (mod && e.key === 'p') { e.preventDefault(); exportPdf(); }
+  else if (mod && (e.key === '=' || e.key === '+')) { e.preventDefault(); zoomBy(0.1); }
+  else if (mod && e.key === '-') { e.preventDefault(); zoomBy(-0.1); }
+  else if (mod && e.key === '0') { e.preventDefault(); state.zoom = 1; applyZoom(); }
+  else if (e.key === 'Escape' && state.selected) { stopEditing(state.selected); select(null); }
+  else if ((e.key === 'Delete' || e.key === 'Backspace') && state.selected && !editing) removeStamp(state.selected);
+});
+
+document.addEventListener('dragover', (e) => { e.preventDefault(); document.body.classList.add('dragging'); });
+document.addEventListener('dragleave', (e) => { if (!e.relatedTarget) document.body.classList.remove('dragging'); });
+document.addEventListener('drop', (e) => {
+  e.preventDefault();
+  document.body.classList.remove('dragging');
+  const files = Array.from(e.dataTransfer.files);
+  const f = files.find((x) => kindOf(x.name)) || files[0];
+  if (f) openAny(window.api.pathForFile(f));
+});
+
+window.addEventListener('beforeunload', (e) => {
+  if (state.stamps.length) e.preventDefault();
+});
+
+window.api.onOpenPath(openAny);
+setDocLoaded(false);
+window.api.initialFile().then((p) => p && openAny(p));

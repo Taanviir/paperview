@@ -1,0 +1,107 @@
+# Installs Paperview for the current user: no admin rights needed.
+# Copies the app to %LOCALAPPDATA%\Programs\Paperview, adds it to "Open with" and
+# the right-click menus of the files it opens and of folders, adds Start menu and
+# Desktop shortcuts, and lists it under Settings > Apps so it can be uninstalled there.
+param([Parameter(Mandatory = $true)][string]$Source)
+$ErrorActionPreference = 'Stop'
+
+$Name = 'Paperview'
+$Dir = Join-Path $env:LOCALAPPDATA "Programs\$Name"
+$Exe = Join-Path $Dir "$Name.exe"
+$Classes = 'HKCU:\Software\Classes'
+# The file types it opens, and the name Windows shows for each
+$Types = [ordered]@{
+  '.docx' = 'Word Document'; '.pptx' = 'PowerPoint Presentation'
+  '.png' = 'PNG Image'; '.jpg' = 'JPEG Image'; '.jpeg' = 'JPEG Image'
+  '.gif' = 'GIF Image'; '.webp' = 'WebP Image'; '.bmp' = 'Bitmap Image'
+}
+# Documents also get their own "Open with Paperview" entry; images only appear under "Open with".
+$MenuTypes = @('.docx', '.pptx')
+$Command = "`"$Exe`" `"%1`""
+
+if (Get-Process | Where-Object { $_.Path -like "*\$Name.exe" }) {
+  throw "$Name is running. Close it and run this again."
+}
+
+# Files
+if (Test-Path $Dir) { Remove-Item $Dir -Recurse -Force }
+New-Item -ItemType Directory -Path $Dir | Out-Null
+Copy-Item -Path (Join-Path $Source '*') -Destination $Dir -Recurse -Force
+Copy-Item -Path (Join-Path $PSScriptRoot 'uninstall.ps1') -Destination $Dir -Force
+$Version = (Get-Item $Exe).VersionInfo.ProductVersion
+
+function Set-Key([string]$Path, [hashtable]$Values) {
+  if (-not (Test-Path $Path)) { New-Item -Path $Path -Force | Out-Null }
+  foreach ($k in $Values.Keys) {
+    $n = if ($k -eq '(default)') { '(Default)' } else { $k }
+    Set-ItemProperty -Path $Path -Name $n -Value $Values[$k]
+  }
+}
+
+# The name and command Windows shows in "Open with"
+Set-Key "$Classes\Applications\$Name.exe" @{ FriendlyAppName = $Name }
+Set-Key "$Classes\Applications\$Name.exe\shell\open\command" @{ '(default)' = $Command }
+
+foreach ($ext in $Types.Keys) {
+  # ProgID, used by "Open with" and if the user makes it the default app
+  $ProgId = "Paperview$ext"
+  Set-Key "$Classes\$ProgId" @{ '(default)' = $Types[$ext]; FriendlyTypeName = $Types[$ext] }
+  Set-Key "$Classes\$ProgId\DefaultIcon" @{ '(default)' = "`"$Exe`",0" }
+  Set-Key "$Classes\$ProgId\shell\open\command" @{ '(default)' = $Command }
+  Set-Key "$Classes\$ext\OpenWithProgids" @{ $ProgId = '' }
+  Set-Key "$Classes\Applications\$Name.exe\SupportedTypes" @{ $ext = '' }
+  Set-Key "HKCU:\Software\$Name\Capabilities\FileAssociations" @{ $ext = $ProgId }
+}
+
+# "Open with Paperview" entry (Windows 11: under "Show more options")
+foreach ($ext in $MenuTypes) {
+  Set-Key "$Classes\SystemFileAssociations\$ext\shell\Paperview" @{ '(default)' = "Open with $Name"; Icon = "`"$Exe`",0" }
+  Set-Key "$Classes\SystemFileAssociations\$ext\shell\Paperview\command" @{ '(default)' = $Command }
+}
+
+# "Open folder in Paperview" on a folder, and on the empty space inside one
+foreach ($k in @('Directory\shell\Paperview', 'Directory\Background\shell\Paperview')) {
+  Set-Key "$Classes\$k" @{ '(default)' = "Open folder in $Name"; Icon = "`"$Exe`",0" }
+  Set-Key "$Classes\$k\command" @{ '(default)' = "`"$Exe`" `"%V`"" }
+}
+
+# Lets Settings > Default apps offer it for .docx
+Set-Key "HKCU:\Software\$Name\Capabilities" @{ ApplicationName = $Name; ApplicationDescription = 'View documents, slides and images, and add a signature or text.' }
+Set-Key 'HKCU:\Software\RegisteredApplications' @{ $Name = "Software\$Name\Capabilities" }
+
+# Settings > Apps entry
+$Size = [int]((Get-ChildItem $Dir -Recurse | Measure-Object Length -Sum).Sum / 1KB)
+Set-Key "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Paperview" @{
+  DisplayName = $Name; DisplayIcon = "`"$Exe`",0"; DisplayVersion = $Version; Publisher = $Name
+  InstallLocation = $Dir; EstimatedSize = $Size; NoModify = 1; NoRepair = 1
+  UninstallString = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$Dir\uninstall.ps1`""
+}
+
+# Windows caches each exe's display name; drop stale ones from older copies.
+$Mui = "$Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache"
+if (Test-Path $Mui) {
+  (Get-Item $Mui).Property | Where-Object { $_ -like "*\$Name.exe.*" } |
+    ForEach-Object { Remove-ItemProperty -Path $Mui -Name $_ }
+}
+
+# Shortcuts
+$Shell = New-Object -ComObject WScript.Shell
+$StartMenu = Join-Path ([Environment]::GetFolderPath('Programs')) "$Name.lnk"
+$Desktop = [Environment]::GetFolderPath('Desktop')
+foreach ($lnk in @($StartMenu, (Join-Path $Desktop "$Name.lnk"))) {
+  $s = $Shell.CreateShortcut($lnk)
+  $s.TargetPath = $Exe
+  $s.WorkingDirectory = $Dir
+  $s.IconLocation = "$Exe,0"
+  $s.Save()
+}
+# The old portable copy on the Desktop is replaced by the shortcut.
+$OldCopy = Join-Path $Desktop "$Name.exe"
+if (Test-Path $OldCopy) { Remove-Item $OldCopy -Force }
+
+# Tell Explorer that associations and icons changed.
+Add-Type -Namespace Win32 -Name Shell -MemberDefinition '[DllImport("shell32.dll")] public static extern void SHChangeNotify(int e, int f, IntPtr a, IntPtr b);'
+[Win32.Shell]::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero)
+& ie4uinit.exe -show
+
+Write-Output "Installed $Name $Version to $Dir"
