@@ -8,6 +8,7 @@ const state = {
   cleanup: null,    // frees what the open file's renderer holds (blob URLs, slide viewer)
   root: null,       // folder opened with "Open folder"; the sidebar lists everything under it
   files: [],        // the paths the sidebar lists
+  collapsed: new Set(), // folders folded shut in the sidebar, as paths relative to root
   data: null,       // original file bytes
   zoom: 1,
   stamps: [],       // { el, page, kind, x, y, w, h, png?, textEl? }
@@ -197,45 +198,80 @@ async function refreshList() {
   renderList();
 }
 
-// Files grouped by the subfolder they are in, the opened folder's own files first.
+const ICONS = {
+  docx: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h5"/>',
+  pptx: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/>',
+  image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/>',
+  chevron: '<path d="m6 9 6 6 6-6"/>',
+};
+const icon = (name, cls = 'ic') =>
+  `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
+
+// The sidebar: a folder tree under the opened folder (or the open file's own folder).
+// Folders come first, then files, both in natural order. A folder holding the open file
+// always shows; the filter shows only folders with matches, all expanded.
 function renderList() {
   const filter = $('doc-filter');
   filter.hidden = !state.root;
   $('side-title').textContent = state.root ? `${baseName(state.root)} (${state.files.length})` : 'This folder';
   $('side-title').title = state.root || '';
 
-  const root = state.root || (state.path && dirName(state.path));
+  const root = trimSep(state.root || (state.path && dirName(state.path)) || '');
   const query = state.root ? filter.value.trim().toLowerCase() : '';
-  const groups = new Map();
+  const tree = { dirs: new Map(), files: [], count: 0 };
   for (const f of state.files) {
-    const rel = f.slice(trimSep(root).length + 1);
+    const rel = f.slice(root.length + 1);
     if (query && !rel.toLowerCase().includes(query)) continue;
-    const cut = Math.max(rel.lastIndexOf('/'), rel.lastIndexOf('\\'));
-    const dir = cut < 0 ? '' : rel.slice(0, cut);
-    if (!groups.has(dir)) groups.set(dir, []);
-    groups.get(dir).push(f);
+    let node = tree;
+    node.count++;
+    for (const part of rel.split(/[\\/]/).slice(0, -1)) {
+      if (!node.dirs.has(part)) node.dirs.set(part, { dirs: new Map(), files: [], count: 0 });
+      node = node.dirs.get(part);
+      node.count++;
+    }
+    node.files.push(f);
   }
+  const currentDir = state.path ? state.path.slice(root.length + 1).split(/[\\/]/).slice(0, -1) : [];
+  const holdsCurrent = (key) => (currentDir.join('/') + '/').startsWith(key + '/');
 
   const items = [];
-  for (const dir of [...groups.keys()].sort(byName)) {
-    if (dir) {
-      const head = document.createElement('li');
-      head.className = 'group';
-      head.textContent = dir.split(/[\\/]/).join(' › ');
-      head.title = dir;
-      items.push(head);
-    }
-    for (const f of groups.get(dir).sort((a, b) => byName(baseName(a), baseName(b)))) {
+  (function walk(node, depth, prefix) {
+    for (const name of [...node.dirs.keys()].sort(byName)) {
+      const key = prefix ? prefix + '/' + name : name;
+      const child = node.dirs.get(name);
+      const open = Boolean(query) || !state.collapsed.has(key) || holdsCurrent(key);
       const li = document.createElement('li');
-      li.textContent = baseName(f);
+      li.className = 'folder';
+      li.style.setProperty('--depth', depth);
+      li.setAttribute('aria-expanded', open);
+      li.title = key;
+      li.innerHTML = `${icon('chevron', 'chev')}<span class="name"></span><span class="count">${child.count}</span>`;
+      li.querySelector('.name').textContent = name;
+      li.onclick = () => {
+        if (state.collapsed.has(key)) state.collapsed.delete(key);
+        else state.collapsed.add(key);
+        renderList();
+      };
+      items.push(li);
+      if (open) walk(child, depth + 1, key);
+    }
+    for (const f of node.files.sort((a, b) => byName(baseName(a), baseName(b)))) {
+      const name = baseName(f);
+      const dot = name.lastIndexOf('.');
+      const li = document.createElement('li');
+      li.className = 'file';
+      li.style.setProperty('--depth', depth);
       li.title = f;
       li.dataset.path = f;
-      if (dir) li.classList.add('nested');
+      li.innerHTML = `${icon(kindOf(f))}<span class="label"><span class="name"></span><span class="ext"></span></span>`;
+      li.querySelector('.name').textContent = dot > 0 ? name.slice(0, dot) : name;
+      li.querySelector('.ext').textContent = dot > 0 ? name.slice(dot) : '';
       if (f === state.path) li.classList.add('current');
       li.onclick = () => f !== state.path && openPath(f);
       items.push(li);
     }
-  }
+  })(tree, 0, '');
+
   if (!items.length && state.root) {
     const li = document.createElement('li');
     li.className = 'none';
@@ -271,6 +307,7 @@ async function openFolder(dir) {
   if (listed === null) return;
   if (!listed) return toast('Drop a document, an image or a folder.');
   state.root = dir;
+  state.collapsed = new Set();
   $('doc-filter').value = '';
   renderList();
   if (!state.path) {
