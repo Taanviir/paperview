@@ -53,3 +53,7 @@ The icon is drawn in `build/icon.svg`. After changing it, run `pnpm exec electro
 - `build/` holds the icon, the WSL build script and the Windows install scripts.
 
 Word documents are drawn by [docx-preview](https://github.com/VolodymyrBaydalka/docxjs). It's close to Word but not identical, especially where pages break. Slides are drawn by [pptx-renderer](https://github.com/aiden0z/pptx-renderer). Simple decks look right, but complex ones can differ from PowerPoint; chart axis labels and legends may be missing, for example. Only the renderer's standalone browser file is packaged, so `package.json` leaves its other builds and ECharts out of the app.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

@@ -28,7 +28,7 @@ EXE="dist/win-unpacked/$NAME.exe"
   --set-version-string ProductName "$NAME" \
   --set-version-string FileDescription "$NAME" \
   --set-version-string CompanyName "$NAME" \
-  --set-version-string LegalCopyright "" \
+  --set-version-string LegalCopyright "Copyright (c) 2026 Taanviir" \
   --set-version-string OriginalFilename "$NAME.exe" \
   --set-version-string InternalName "$NAME"
 
