@@ -17,7 +17,12 @@ const state = {
 // ---------- small helpers ----------
 
 const baseName = (p) => p.split(/[\\/]/).pop();
-const dirName = (p) => p.slice(0, Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'))) || p;
+// A drive root keeps its separator ("C:\\"): on Windows "C:" alone means C's current folder.
+const dirName = (p) => {
+  const i = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
+  if (i < 0) return p;
+  return i === 0 || /^[A-Za-z]:$/.test(p.slice(0, i)) ? p.slice(0, i + 1) : p.slice(0, i);
+};
 // A drive root comes with its separator ("C:\\"); other folders come without one.
 const trimSep = (dir) => dir.replace(/[\\/]+$/, '');
 const isInside = (p, dir) => p.startsWith(trimSep(dir)) && /^[\\/]/.test(p.slice(trimSep(dir).length));
