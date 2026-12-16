@@ -80,8 +80,14 @@
     const serializer = new XMLSerializer();
     const read = async (p) => parser.parseFromString(await zip.file(p).async('string'), 'application/xml');
 
-    const docPath = 'word/document.xml';
-    const relsPath = 'word/_rels/document.xml.rels';
+    // The main part is usually word/document.xml, but the package's root rels decide.
+    const rootRels = await read('_rels/.rels');
+    const main = Array.from(rootRels.documentElement.getElementsByTagNameNS(NS.rel, 'Relationship'))
+      .find((r) => /\/officeDocument$/.test(r.getAttribute('Type')));
+    if (!main) throw new Error('This file has no main document part.');
+    const docPath = main.getAttribute('Target').replace(/^\//, '');
+    const docDir = docPath.slice(0, docPath.lastIndexOf('/') + 1);
+    const relsPath = docDir + '_rels/' + docPath.slice(docDir.length) + '.rels';
     const doc = await read(docPath);
     const rels = zip.file(relsPath)
       ? await read(relsPath)
@@ -102,12 +108,12 @@
     }
 
     let mediaN = 1;
-    const mediaName = () => { while (zip.file(`word/media/stamp${mediaN}.png`)) mediaN++; return `stamp${mediaN}.png`; };
+    const mediaName = () => { while (zip.file(`${docDir}media/stamp${mediaN}.png`)) mediaN++; return `stamp${mediaN}.png`; };
 
     for (const s of stamps) {
       const p = paragraphs[Math.min(Math.max(s.paraIndex, 0), paragraphs.length - 1)];
       const file = mediaName();
-      zip.file('word/media/' + file, base64ToBytes(s.png));
+      zip.file(docDir + 'media/' + file, base64ToBytes(s.png));
 
       const relId = nextRelId();
       const rel = rels.createElementNS(NS.rel, 'Relationship');

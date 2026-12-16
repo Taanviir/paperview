@@ -10,19 +10,20 @@ const { applyStamps } = require('../renderer/docx-edit.js');
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const para = (t) => `<w:p><w:r><w:t>${t}</w:t></w:r></w:p>`;
 
-async function sampleDocx() {
+async function sampleDocx(docPath = 'word/document.xml') {
+  const name = docPath.slice('word/'.length);
   const zip = new JSZip();
   zip.file('[Content_Types].xml',
     '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
     '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
     '<Default Extension="xml" ContentType="application/xml"/>' +
-    '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
+    `<Override PartName="/${docPath}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`);
   zip.file('_rels/.rels',
     '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
-  zip.file('word/_rels/document.xml.rels',
+    `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="${docPath}"/></Relationships>`);
+  zip.file(`word/_rels/${name}.rels`,
     '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>');
-  zip.file('word/document.xml',
+  zip.file(docPath,
     `<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="${W}"><w:body>` +
     para('P0 intro') +
     `<w:tbl><w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid>` +
@@ -95,5 +96,14 @@ const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJA
   assert.strictEqual(drawings.length, 2);
 
   fs.writeFileSync(path.join(__dirname, 'fixtures', 'sample-stamped.docx'), out);
+
+  // Some generators name the main part differently; the root rels point to it.
+  const renamed = await JSZip.loadAsync(await applyStamps(await sampleDocx('word/document2.xml'), [
+    { paraIndex: 0, x: 0, y: 0, w: 10, h: 10, png: PNG },
+  ], { JSZip, DOMParser, XMLSerializer }));
+  assert.ok(!renamed.file('word/document.xml'));
+  assert.match(await renamed.file('word/document2.xml').async('string'), /<w:drawing>/);
+  assert.match(await renamed.file('word/_rels/document2.xml.rels').async('string'), /media\/stamp1\.png/);
+  assert.ok(renamed.file('word/media/stamp1.png'));
   console.log('ok: stamps anchored to the right paragraphs; package valid; reopens with 2 images');
 })().catch((e) => { console.error(e); process.exit(1); });
