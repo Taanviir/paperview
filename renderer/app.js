@@ -262,26 +262,6 @@ async function openFolder(dir) {
 
 const openAny = (p) => (kindOf(p) ? openPath(p) : openFolder(p));
 
-const EMPTY_MSG = $('empty-msg').textContent;
-
-// Back to the state of a fresh start; the window is about to be hidden.
-function closeAll() {
-  openSeq++;
-  listSeq++;
-  select(null);
-  state.cleanup?.();
-  Object.assign(state, { path: null, kind: null, cleanup: null, data: null, stamps: [], root: null, files: [] });
-  docEl.replaceChildren();
-  $('doc-list').replaceChildren();
-  $('doc-filter').value = '';
-  $('doc-filter').hidden = true;
-  $('side-title').textContent = 'This folder';
-  $('empty-msg').textContent = EMPTY_MSG;
-  document.title = 'Paperview';
-  setDocLoaded(false);
-  window.api.clearCache();
-}
-
 function confirmDiscard() {
   return !state.stamps.length || confirm('You have added items that are not saved. Discard them?');
 }
@@ -833,10 +813,5 @@ window.addEventListener('beforeunload', (e) => {
 });
 
 window.api.onOpenPath(openAny);
-window.api.onCloseRequest(() => {
-  if (!confirmDiscard()) return;
-  closeAll();
-  window.api.hideWindow();
-});
 setDocLoaded(false);
 window.api.initialFile().then((p) => p && openAny(p));

@@ -26,10 +26,6 @@ foreach ($ext in $Exts) {
   Remove-ItemProperty -Path "$Classes\$ext\OpenWithProgids" -Name "Paperview$ext" -ErrorAction SilentlyContinue
 }
 Remove-ItemProperty -Path 'HKCU:\Software\RegisteredApplications' -Name $Name -ErrorAction SilentlyContinue
-# Start-with-Windows entry the app adds for itself
-Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name $Name -ErrorAction SilentlyContinue
-Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run' -Name $Name -ErrorAction SilentlyContinue
-if (Test-Path "$env:APPDATA\$Name") { Remove-Item "$env:APPDATA\$Name" -Recurse -Force }
 
 foreach ($lnk in @(
   (Join-Path ([Environment]::GetFolderPath('Programs')) "$Name.lnk"),

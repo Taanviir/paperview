@@ -9,13 +9,11 @@ A small Windows app for reading Word documents (.docx), PowerPoint slides (.pptx
 - "Open with → Paperview" to the right-click menu of every file type it opens, plus "Open with Paperview" under "Show more options" for .docx and .pptx
 - "Open folder in Paperview" under "Show more options" when you right-click a folder, or empty space inside one
 - Start menu and Desktop shortcuts
-- an entry in Settings → Apps, which is also how you uninstall it. Uninstalling also deletes the saved signature and settings.
-
-Paperview keeps running in the background so files open at once. Closing the window hides it, and the tray icon has Open, Start with Windows (on by default) and Quit. Hidden with nothing open, it uses about 300 MB of memory. Turn off Start with Windows, or quit it from the tray, if you'd rather not keep it loaded.
+- an entry in Settings → Apps, which is also how you uninstall it
 
 To make it the default for a file type, right-click a file of that type → Open with → Choose another app → Paperview → Always.
 
-`dist/Paperview.exe` is a portable version that runs from anywhere without installing. It starts slower and can't start with Windows.
+`dist/Paperview.exe` is a portable version that runs from anywhere without installing, but it starts slower.
 
 - **Open** a file from the right-click menu, the Open button, or by dropping it on the window. The sidebar lists the other files in the same folder.
 - **Open folder** lists every document, presentation and image in a folder and all its subfolders, grouped by subfolder, with a filter box on top. Hidden and system folders are skipped. You can also drop a folder on the window or right-click one.
@@ -49,7 +47,7 @@ The icon is drawn in `build/icon.svg`. After changing it, run `pnpm exec electro
 
 ### Layout
 
-- `main.js` handles windows, the tray, file access and PDF export. `preload.js` exposes the small API the page uses.
+- `main.js` handles the window, file access and PDF export. `preload.js` exposes the small API the page uses.
 - `renderer/app.js` is the page: opening files, the sidebar, placing signatures and text, saving.
 - `renderer/docx-edit.js` writes stamps into a .docx. `renderer/file-types.js` lists the types Paperview opens.
 - `build/` holds the icon, the WSL build script and the Windows install scripts.

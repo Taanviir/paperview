@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, Menu, Tray, shell, session } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, shell, session } = require('electron');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const fs = require('fs/promises');
@@ -6,14 +6,7 @@ const { statSync } = require('fs');
 
 const signaturePath = () => path.join(app.getPath('userData'), 'signature.png');
 const APP_URL = pathToFileURL(__dirname).href + '/';
-const settingsPath = () => path.join(app.getPath('userData'), 'settings.json');
-// Started by Windows at sign-in: load everything but stay hidden in the tray.
-const BACKGROUND_ARG = '--background';
-// electron-builder's portable exe runs from a temp folder, so it can't start with Windows.
-const portable = !!process.env.PORTABLE_EXECUTABLE_FILE;
 let win;
-let tray;
-let quitting = false;
 
 const { KINDS, ALL_EXTS, kindOf } = require('./renderer/file-types.js');
 const isSupported = (name) => kindOf(name) !== null;
@@ -48,19 +41,9 @@ function createWindow() {
   win = new BrowserWindow({
     width: 1100,
     height: 850,
-    show: !process.argv.includes(BACKGROUND_ARG),
     backgroundColor: '#e8e8ea',
     title: 'Paperview',
     webPreferences: { preload: path.join(__dirname, 'preload.js') },
-  });
-  // Closing hides the window and keeps the app running, so the next file opens at once.
-  // The renderer checks for unsaved items, clears the document and asks to be hidden.
-  // Signing out or shutting down must really quit, or Windows waits on a hidden window.
-  win.on('session-end', () => (quitting = true));
-  win.on('close', (e) => {
-    if (quitting) return;
-    e.preventDefault();
-    win.webContents.send('close-request');
   });
   Menu.setApplicationMenu(null);
   win.webContents.on('will-prevent-unload', (e) => {
@@ -72,7 +55,6 @@ function createWindow() {
       message: 'You have added items that are not saved.',
     });
     if (choice === 0) e.preventDefault();
-    else quitting = false;
   });
   // Links inside documents open in the browser; the app window never navigates away.
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -104,72 +86,24 @@ function allowOnlyAppFiles() {
   );
 }
 
-function showWindow() {
-  if (win.isMinimized()) win.restore();
-  win.show();
-  win.focus();
-}
-
-// null before the first run has saved anything
-async function readSettings() {
-  const text = await fs.readFile(settingsPath(), 'utf8').catch(() => null);
-  try {
-    return text && { startWithWindows: true, ...JSON.parse(text) };
-  } catch {
-    return null;
-  }
-}
-
-// Writes the sign-in entry only here, on first run or from the tray, so turning
-// Paperview off in Task Manager > Startup is not undone on the next launch.
-async function setStartWithWindows(on) {
-  const settings = { ...(await readSettings()), startWithWindows: on };
-  await fs.writeFile(settingsPath(), JSON.stringify(settings, null, 2));
-  if (app.isPackaged && !portable) {
-    app.setLoginItemSettings({ openAtLogin: on, enabled: on, name: 'Paperview', args: [BACKGROUND_ARG] });
-  }
-  updateTrayMenu(on);
-}
-
-function updateTrayMenu(startWithWindows) {
-  tray.setContextMenu(Menu.buildFromTemplate([
-    { label: 'Open Paperview', click: showWindow },
-    ...(app.isPackaged && !portable
-      ? [{ label: 'Start with Windows', type: 'checkbox', checked: startWithWindows, click: (item) => setStartWithWindows(item.checked) }]
-      : []),
-    { type: 'separator' },
-    { label: 'Quit Paperview', click: () => app.quit() },
-  ]));
-}
-
-async function createTray() {
-  tray = new Tray(path.join(__dirname, 'build', 'icon.ico'));
-  tray.setToolTip('Paperview');
-  tray.on('click', showWindow);
-  const settings = await readSettings();
-  if (settings) updateTrayMenu(settings.startWithWindows);
-  else await setStartWithWindows(true);
-}
-
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', (_e, argv) => {
-    if (!win || argv.includes(BACKGROUND_ARG)) return;
+    if (!win) return;
+    if (win.isMinimized()) win.restore();
+    win.focus();
     const file = fileFromArgs(argv);
     if (file) win.webContents.send('open-path', file);
-    showWindow();
   });
-  app.on('before-quit', () => (quitting = true));
   app.whenReady().then(() => {
     allowOnlyAppFiles();
     createWindow();
-    createTray();
   });
+  app.on('window-all-closed', () => app.quit());
 }
 
 ipcMain.handle('initial-file', () => fileFromArgs(process.argv));
-ipcMain.handle('hide-window', () => win.hide());
 
 ipcMain.handle('open-dialog', async () => {
   const r = await dialog.showOpenDialog(win, {
