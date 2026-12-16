@@ -5,7 +5,8 @@ const fs = require('fs/promises');
 const { statSync } = require('fs');
 
 const signaturePath = () => path.join(app.getPath('userData'), 'signature.png');
-const APP_URL = pathToFileURL(__dirname).href + '/';
+// The app's folder: src/ plus the node_modules the page loads from.
+const APP_URL = pathToFileURL(path.join(__dirname, '..')).href + '/';
 let win;
 
 const { KINDS, ALL_EXTS, kindOf } = require('./renderer/file-types.js');

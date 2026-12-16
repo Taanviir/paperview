@@ -32,16 +32,16 @@ pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`)
 
 | Path | What's in it |
 | --- | --- |
-| `main.js` | The Electron main process: the window, file access, folder scanning and PDF export. |
-| `preload.js` | The small API the page can call (`window.api`). |
-| `renderer/index.html`, `style.css` | The page. |
-| `renderer/app.js` | Opening files, the sidebar, placing signatures and text, saving. |
-| `renderer/docx-edit.js` | Writes items into a .docx as floating pictures. Also used by the test. |
-| `renderer/file-types.js` | The file types Paperview opens. Used by both `main.js` and the page. |
+| `src/main.js` | The Electron main process: the window, file access, folder scanning and PDF export. |
+| `src/preload.js` | The small API the page can call (`window.api`). |
+| `src/renderer/index.html`, `style.css` | The page. |
+| `src/renderer/app.js` | Opening files, the sidebar, placing signatures and text, saving. |
+| `src/renderer/docx-edit.js` | Writes items into a .docx as floating pictures. Also used by the test. |
+| `src/renderer/file-types.js` | The file types Paperview opens. Used by both `src/main.js` and the page. |
 | `build/` | The icon, the WSL build script, and the Windows install and uninstall scripts. |
 | `test/stamp.test.js` | The DOCX writer test. |
 
-The install scripts keep their own list of file extensions. If you add a file type to `renderer/file-types.js`, add it to `build/windows/install.ps1` and `uninstall.ps1` too.
+The install scripts keep their own list of file extensions. If you add a file type to `src/renderer/file-types.js`, add it to `build/windows/install.ps1` and `uninstall.ps1` too.
 
 ## How files are drawn
 
@@ -53,7 +53,7 @@ Every renderer marks its pages with the `pv-page` class. Placing items, zooming 
 
 ## Saving a Word document
 
-Each item is anchored to a paragraph on its page, so it stays in place when Word lays the document out again. `app.js` tags every paragraph docx-preview draws with its index (`pv-para-N`). `docx-edit.js` walks the XML in the same order to find that paragraph, then adds a floating `<w:drawing>` at the same offset. `stamp.test.js` checks that the two orders match.
+Each item is anchored to a paragraph on its page, so it stays in place when Word lays the document out again. `tagParagraphs` in `docx-edit.js` tags every paragraph docx-preview draws with its index (`pv-para-N`). `applyStamps` walks the XML in the same order to find that paragraph, then adds a floating `<w:drawing>` at the same offset. `stamp.test.js` checks that the two orders match.
 
 ## Untrusted files
 

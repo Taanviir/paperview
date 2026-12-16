@@ -8,7 +8,7 @@ $Classes = 'HKCU:\Software\Classes'
 Get-Process | Where-Object { $_.Path -like "*\$Name.exe" } | Stop-Process -Force
 Set-Location $env:TEMP
 
-# Keep in step with renderer/file-types.js
+# Keep in step with src/renderer/file-types.js
 $Exts = @('.docx', '.pptx', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp')
 
 $Keys = @(

@@ -1,4 +1,4 @@
-// The file types Paperview opens. main.js requires this file and the page loads it with
+// The file types Paperview opens. src/main.js requires this file and the page loads it with
 // a <script> tag. build/windows/install.ps1 and uninstall.ps1 keep their own copy of the
 // extensions, so update them too.
 (function (root, factory) {

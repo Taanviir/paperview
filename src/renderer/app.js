@@ -60,7 +60,7 @@ async function renderDocx(bytes, host) {
 
 let pptxModule;
 const loadPptx = () =>
-  (pptxModule ||= import('../node_modules/@aiden0z/pptx-renderer/dist/aiden0z-pptx-renderer.browser.es.js')
+  (pptxModule ||= import('../../node_modules/@aiden0z/pptx-renderer/dist/aiden0z-pptx-renderer.browser.es.js')
     .catch((e) => { pptxModule = null; throw e; }));
 
 async function renderPptx(bytes, host) {

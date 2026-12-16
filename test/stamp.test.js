@@ -5,7 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const JSZip = require('jszip');
 const { DOMParser, XMLSerializer } = require('@xmldom/xmldom');
-const { applyStamps, tagParagraphs } = require('../renderer/docx-edit.js');
+const { applyStamps, tagParagraphs } = require('../src/renderer/docx-edit.js');
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const para = (t) => `<w:p><w:r><w:t>${t}</w:t></w:r></w:p>`;
