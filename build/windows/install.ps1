@@ -99,9 +99,6 @@ foreach ($lnk in @($StartMenu, (Join-Path $Desktop "$Name.lnk"))) {
   $s.IconLocation = "$Exe,0"
   $s.Save()
 }
-# The old portable copy on the Desktop is replaced by the shortcut.
-$OldCopy = Join-Path $Desktop "$Name.exe"
-if (Test-Path $OldCopy) { Remove-Item $OldCopy -Force }
 
 # Tell Explorer that associations and icons changed.
 Add-Type -Namespace Win32 -Name Shell -MemberDefinition '[DllImport("shell32.dll")] public static extern void SHChangeNotify(int e, int f, IntPtr a, IntPtr b);'
