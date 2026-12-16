@@ -4,7 +4,9 @@ A small Windows app for reading Word documents (.docx), PowerPoint slides (.pptx
 
 ## Use it
 
-`pnpm install:win` installs it for your Windows user, with no admin rights needed. It copies the app to `%LOCALAPPDATA%\Programs\Paperview` and adds:
+Download `Paperview.exe` from the [latest release](https://github.com/Taanviir/paperview/releases/latest) and run it. Nothing gets installed. Windows SmartScreen warns the first time because the exe isn't code-signed: click "More info", then "Run anyway". The portable exe unpacks itself on every start, so it takes a few seconds to open.
+
+To install it instead, with right-click menu entries and shortcuts, build it from source (see Develop below). `pnpm install:win` installs it for your Windows user, with no admin rights needed. It copies the app to `%LOCALAPPDATA%\Programs\Paperview` and adds:
 
 - "Open with → Paperview" to the right-click menu of every file type it opens, plus "Open with Paperview" under "Show more options" for .docx and .pptx
 - "Open folder in Paperview" under "Show more options" when you right-click a folder, or empty space inside one
