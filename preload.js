@@ -15,5 +15,7 @@ contextBridge.exposeInMainWorld('api', {
   storeSignature: call('store-signature'),
   pathForFile: (file) => webUtils.getPathForFile(file),
   clearCache: () => webFrame.clearCache(),
+  hideWindow: call('hide-window'),
   onOpenPath: (fn) => ipcRenderer.on('open-path', (_e, p) => fn(p)),
+  onCloseRequest: (fn) => ipcRenderer.on('close-request', () => fn()),
 });

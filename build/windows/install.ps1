@@ -19,8 +19,12 @@ $Types = [ordered]@{
 $MenuTypes = @('.docx', '.pptx')
 $Command = "`"$Exe`" `"%1`""
 
-if (Get-Process | Where-Object { $_.Path -like "*\$Name.exe" }) {
-  throw "$Name is running. Close it and run this again."
+# It usually runs in the background, so stop it to replace its files.
+$Running = Get-Process | Where-Object { $_.Path -like "*\$Name.exe" }
+if ($Running) {
+  Write-Output "Stopping the running $Name (unsaved signatures or text in it are lost)."
+  $Running | Stop-Process -Force
+  $Running | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
 }
 
 # Files
@@ -103,5 +107,8 @@ if (Test-Path $OldCopy) { Remove-Item $OldCopy -Force }
 Add-Type -Namespace Win32 -Name Shell -MemberDefinition '[DllImport("shell32.dll")] public static extern void SHChangeNotify(int e, int f, IntPtr a, IntPtr b);'
 [Win32.Shell]::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero)
 & ie4uinit.exe -show
+
+# Start it in the background; from now on it also starts at sign-in (switchable from its tray icon).
+Start-Process -FilePath $Exe -ArgumentList '--background'
 
 Write-Output "Installed $Name $Version to $Dir"
