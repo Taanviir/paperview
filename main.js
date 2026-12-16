@@ -243,6 +243,8 @@ ipcMain.handle('load-signature', async () => {
   return buf && 'data:image/png;base64,' + buf.toString('base64');
 });
 
+// null forgets the stored signature.
 ipcMain.handle('store-signature', async (_e, dataUrl) => {
+  if (!dataUrl) return fs.rm(signaturePath(), { force: true });
   await fs.writeFile(signaturePath(), Buffer.from(dataUrl.split(',')[1], 'base64'));
 });

@@ -540,9 +540,14 @@ const pad = $('sign-pad');
 const padCtx = pad.getContext('2d');
 let padDirty = false;
 
+// The remembered signature while the pad still shows it untouched. Placing it then uses
+// this exact image, so reusing a signature never redraws (and softens) it.
+let padSaved = null;
+
 function clearPad() {
   padCtx.clearRect(0, 0, pad.width, pad.height);
   padDirty = false;
+  padSaved = null;
 }
 
 function drawImageOnPad(src) {
@@ -550,9 +555,10 @@ function drawImageOnPad(src) {
     const img = new Image();
     img.onload = () => {
       clearPad();
-      const s = Math.min(pad.width / img.width, pad.height / img.height, 1) * 0.95;
-      const w = img.width * s, h = img.height * s;
-      padCtx.drawImage(img, (pad.width - w) / 2, (pad.height - h) / 2, w, h);
+      // Only pictures bigger than the pad are scaled down.
+      const s = Math.min((pad.width * 0.95) / img.width, (pad.height * 0.95) / img.height, 1);
+      const w = Math.round(img.width * s), h = Math.round(img.height * s);
+      padCtx.drawImage(img, Math.round((pad.width - w) / 2), Math.round((pad.height - h) / 2), w, h);
       padDirty = true;
       resolve();
     };
@@ -570,6 +576,7 @@ function drawImageOnPad(src) {
   padCtx.lineCap = 'round';
   padCtx.lineJoin = 'round';
   pad.addEventListener('pointerdown', (e) => {
+    padSaved = null;
     pad.setPointerCapture(e.pointerId);
     last = mid = pos(e);
     padCtx.strokeStyle = '#1a2b6d';
@@ -625,7 +632,11 @@ function trimmedPad() {
 async function openSignature() {
   clearPad();
   const saved = await window.api.loadSignature();
-  if (saved) await drawImageOnPad(saved);
+  if (saved) {
+    await drawImageOnPad(saved);
+    const img = await loadImage(saved);
+    padSaved = { png: saved, w: img.width, h: img.height };
+  }
   $('sign-dialog').showModal();
 }
 
@@ -635,15 +646,16 @@ $('sign-file').onchange = () => {
   const f = $('sign-file').files[0];
   if (!f) return;
   const reader = new FileReader();
-  reader.onload = () => drawImageOnPad(reader.result);
+  reader.onload = () => drawImageOnPad(reader.result).then(() => (padSaved = null));
   reader.readAsDataURL(f);
   $('sign-file').value = '';
 };
 $('sign-dialog').addEventListener('close', async () => {
   if ($('sign-dialog').returnValue !== 'place') return;
-  const sig = padDirty && trimmedPad();
+  const sig = padSaved || (padDirty && trimmedPad());
   if (!sig) return toast('Draw or load a signature first.');
-  if ($('sign-remember').checked) window.api.storeSignature(sig.png);
+  if (!$('sign-remember').checked) window.api.storeSignature(null);
+  else if (sig !== padSaved) window.api.storeSignature(sig.png);
   const w = 180;
   addStamp({ kind: 'image', png: sig.png, w, h: Math.round((w * sig.h) / sig.w) });
 });
