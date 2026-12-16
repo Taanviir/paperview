@@ -223,12 +223,11 @@ ipcMain.handle('write-file', async (_e, p, data) => {
   await fs.writeFile(p, Buffer.from(data));
 });
 
-// Page sizes come from the page's @page rules.
-ipcMain.handle('print-pdf', async (_e, p) => {
+ipcMain.handle('print-pdf', async (_e, p, size) => {
   takeChosenPath(p);
   const pdf = await win.webContents.printToPDF({
     printBackground: true,
-    preferCSSPageSize: true,
+    pageSize: size,
     margins: { marginType: 'none' },
   });
   await fs.writeFile(p, pdf);
