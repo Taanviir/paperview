@@ -1,0 +1,64 @@
+# Development
+
+Paperview is an Electron app. The code is plain JavaScript with no bundler.
+
+## Setup
+
+You need Node 22 or later and pnpm. The build and install scripts run from WSL on the Windows machine that will run the app. They call Windows programs (`powershell.exe`, `rcedit.exe`) through WSL interop.
+
+```bash
+pnpm install
+pnpm test
+pnpm build:win
+pnpm install:win
+```
+
+| Command | What it does |
+| --- | --- |
+| `pnpm test` | Checks the DOCX writer: items land on the paragraph the viewer showed them next to, and the saved file still opens. GitHub Actions runs it on every push. |
+| `pnpm build:win` | Runs `build/build-win.sh`. It packages the app into `dist/win-unpacked`, sets the icon and version info with `rcedit.exe`, then wraps it as the portable `dist/Paperview.exe`. |
+| `pnpm install:win` | Installs `dist/win-unpacked` for the current Windows user. See [installing.md](installing.md). |
+| `pnpm start` | Runs the app from source. On Linux this needs Electron's system libraries (`libnss3`, `libasound2`). |
+
+`build-win.sh` downloads rcedit from Electron's GitHub once and checks it against a pinned SHA-256. electron-builder can't set the icon itself from WSL without Wine, which is why the script runs rcedit through interop.
+
+Most of the build time is the last step, which compresses the portable exe with 7-Zip at maximum compression. Packaging and stamping alone take about 30 seconds.
+
+The icon is drawn in `build/icon.svg`. After changing it, run `pnpm exec electron build/make-icon.js` to regenerate `icon.png` and `icon.ico`.
+
+pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`), because electron-builder and the page's `<script>` tags expect one.
+
+## Layout
+
+| Path | What's in it |
+| --- | --- |
+| `main.js` | The Electron main process: the window, file access, folder scanning and PDF export. |
+| `preload.js` | The small API the page can call (`window.api`). |
+| `renderer/index.html`, `style.css` | The page. |
+| `renderer/app.js` | Opening files, the sidebar, placing signatures and text, saving. |
+| `renderer/docx-edit.js` | Writes items into a .docx as floating pictures. Also used by the test. |
+| `renderer/file-types.js` | The file types Paperview opens. Used by both `main.js` and the page. |
+| `build/` | The icon, the WSL build script, and the Windows install and uninstall scripts. |
+| `test/stamp.test.js` | The DOCX writer test. |
+
+The install scripts keep their own list of file extensions. If you add a file type to `renderer/file-types.js`, add it to `build/windows/install.ps1` and `uninstall.ps1` too.
+
+## How files are drawn
+
+- Word documents: [docx-preview](https://github.com/VolodymyrBaydalka/docxjs).
+- Slides: [pptx-renderer](https://github.com/aiden0z/pptx-renderer), loaded on demand from its standalone browser build. `package.json` leaves its other builds and ECharts (60 MB) out of the package, since the standalone build bundles what it needs.
+- Images: the browser's own decoder.
+
+Every renderer marks its pages with the `pv-page` class. Placing items, zooming and PDF export all work on those pages, so they don't depend on the file type.
+
+## Saving a Word document
+
+Each item is anchored to a paragraph on its page, so it stays in place when Word lays the document out again. `app.js` tags every paragraph docx-preview draws with its index (`pv-para-N`). `docx-edit.js` walks the XML in the same order to find that paragraph, then adds a floating `<w:drawing>` at the same offset. `stamp.test.js` checks that the two orders match.
+
+## Untrusted files
+
+Paperview opens files from anywhere, so the page is treated as untrusted:
+
+- The page may load only the app's own files plus `blob:` and `data:` URLs. A document can't reach the disk or a network share, which on Windows would send the user's credentials.
+- Links open in the browser only for http, https and mailto. The window never navigates away from the app.
+- The page can read only supported file types, and can write only to a path the user just picked in a save dialog.
