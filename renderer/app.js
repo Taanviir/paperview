@@ -799,7 +799,8 @@ viewer.addEventListener('wheel', (e) => {
 }, { passive: false });
 
 document.addEventListener('keydown', (e) => {
-  const editing = document.activeElement && document.activeElement.isContentEditable;
+  const el = document.activeElement;
+  const editing = el && (el.isContentEditable || el.matches('input, textarea, select'));
   const mod = e.ctrlKey || e.metaKey;
   if (mod && e.shiftKey && e.key.toLowerCase() === 'o') { e.preventDefault(); openFolderDialog(); }
   else if (mod && e.key === 'o') { e.preventDefault(); openDialog(); }
