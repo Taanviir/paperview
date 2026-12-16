@@ -773,14 +773,24 @@ async function exportPdf() {
   const zoom = state.zoom;
   state.zoom = 1;
   applyZoom();
-  const first = pages()[0];
-  const height = parseFloat(getComputedStyle(first).minHeight) || first.offsetHeight;
+  // One named @page per page size, so a landscape section prints on landscape sheets.
+  const sizes = new Map();
+  for (const p of pages()) {
+    const size = `${p.offsetWidth}px ${parseFloat(getComputedStyle(p).minHeight) || p.offsetHeight}px`;
+    if (!sizes.has(size)) sizes.set(size, 'pv-size-' + sizes.size);
+    p.style.page = sizes.get(size);
+  }
+  const rules = document.createElement('style');
+  rules.textContent = [...sizes].map(([size, name]) => `@page ${name} { size: ${size}; margin: 0; }`).join('\n');
+  document.head.append(rules);
   try {
-    await window.api.printPdf(target, { width: first.offsetWidth / 96, height: height / 96 });
+    await window.api.printPdf(target);
     toast('Exported ' + baseName(target));
   } catch (e) {
     toast('PDF export failed: ' + e.message, 5000);
   } finally {
+    rules.remove();
+    pages().forEach((p) => (p.style.page = ''));
     state.zoom = zoom;
     applyZoom();
   }
