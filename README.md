@@ -6,7 +6,7 @@ A small Windows app for reading Word documents, PowerPoint slides and images, an
 
 ## Download
 
-Get `Paperview.exe` from the [latest release](https://github.com/Taanviir/paperview/releases/latest) and run it. Nothing gets installed.
+Get `Paperview-win-x64.zip` from the [latest release](https://github.com/Taanviir/paperview/releases/latest), extract it, and run `Paperview.exe` from the `Paperview` folder. Nothing gets installed.
 
 Windows SmartScreen warns the first time because the exe isn't code-signed. Click "More info", then "Run anyway".
 
@@ -23,7 +23,7 @@ Windows SmartScreen warns the first time because the exe isn't code-signed. Clic
 ## Docs
 
 - [Using Paperview](docs/using.md): opening files, signing, saving, shortcuts
-- [Portable or installed](docs/installing.md): the release exe, or an installed version with right-click menu entries
+- [Zip or installed](docs/installing.md): running it from the release zip, or installing it with right-click menu entries
 - [Development](docs/development.md): building from source, how it's put together
 
 ## License

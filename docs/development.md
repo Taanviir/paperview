@@ -16,13 +16,13 @@ pnpm install:win
 | Command | What it does |
 | --- | --- |
 | `pnpm test` | Checks the DOCX writer: items land on the paragraph the viewer showed them next to, and the saved file still opens. GitHub Actions runs it on every push. |
-| `pnpm build:win` | Runs `build/build-win.sh`. It packages the app into `dist/win-unpacked`, sets the icon and version info with `rcedit.exe`, then wraps it as the portable `dist/Paperview.exe`. |
+| `pnpm build:win` | Runs `build/build-win.sh`. It packages the app into `dist/win-unpacked`, sets the icon and version info with `rcedit.exe`, then zips it as `dist/Paperview-win-x64.zip` for releases. |
 | `pnpm install:win` | Installs `dist/win-unpacked` for the current Windows user. See [installing.md](installing.md). |
 | `pnpm start` | Runs the app from source. On Linux this needs Electron's system libraries (`libnss3`, `libasound2`). |
 
 `build-win.sh` downloads rcedit from Electron's GitHub once and checks it against a pinned SHA-256. electron-builder can't set the icon itself from WSL without Wine, which is why the script runs rcedit through interop.
 
-Most of the build time is the last step, which compresses the portable exe with 7-Zip at maximum compression. Packaging and stamping alone take about 30 seconds.
+Releases ship a zip, not a single-file portable exe. A single exe has to unpack the whole 363 MB app to a temp folder on every launch, which took 25 seconds before the window showed. Run from an extracted folder, the app opens in about 0.3 seconds.
 
 The icon is drawn in `build/icon.svg`. After changing it, run `pnpm exec electron build/make-icon.js` to regenerate `icon.png` and `icon.ico`.
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Builds the portable Windows exe from WSL.
+# Builds the Windows app from WSL into dist/win-unpacked, and zips it for release.
 # electron-builder needs Wine to stamp the icon and version info into the exe, so we
-# package unedited, run Windows' own rcedit.exe on it through WSL interop, then wrap it.
+# package unedited, then run Windows' own rcedit.exe on it through WSL interop.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -32,5 +32,14 @@ EXE="dist/win-unpacked/$NAME.exe"
   --set-version-string OriginalFilename "$NAME.exe" \
   --set-version-string InternalName "$NAME"
 
-pnpm exec electron-builder --win portable --prepackaged dist/win-unpacked
-ls -l dist/*.exe
+# The release zip holds a single "$NAME" folder, so it extracts cleanly anywhere.
+python3 -I - "$NAME" <<'PY'
+import os, sys, zipfile
+name = sys.argv[1]
+with zipfile.ZipFile(f'dist/{name}-win-x64.zip', 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+    for root, _, files in os.walk('dist/win-unpacked'):
+        for f in files:
+            full = os.path.join(root, f)
+            z.write(full, os.path.join(name, os.path.relpath(full, 'dist/win-unpacked')))
+PY
+ls -l dist/*.zip

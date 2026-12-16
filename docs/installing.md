@@ -1,16 +1,20 @@
-# Portable or installed
+# Zip or installed
 
-## Portable exe
+## From the zip
 
-Download `Paperview.exe` from the [latest release](https://github.com/Taanviir/paperview/releases/latest) and double-click it. Nothing gets installed, and you can keep it anywhere, a USB stick included.
+1. Download `Paperview-win-x64.zip` from the [latest release](https://github.com/Taanviir/paperview/releases/latest).
+2. Right-click it, choose Extract All, and pick where to keep it, for example your Documents folder or a USB stick.
+3. Open the `Paperview` folder and double-click `Paperview.exe`.
+
+Nothing gets installed. Keep the whole folder together, since `Paperview.exe` needs the files next to it. To start it from the Start menu, right-click `Paperview.exe` and choose Pin to Start.
 
 Windows SmartScreen warns the first time, because the exe isn't code-signed. Click "More info", then "Run anyway".
 
-The portable exe unpacks itself to a temporary folder on every start, so it takes a few seconds to open. To make it open .docx files, right-click one, choose Open with → Choose another app → More apps → Look for another app on this PC, and pick `Paperview.exe`.
+To open .docx files with it, right-click one and choose Open with → Choose another app → More apps → Look for another app on this PC, then pick `Paperview.exe`.
 
 ## Installed
 
-The installed version starts faster and adds itself to Windows. There's no installer download yet, so you build it from source on the Windows machine that will run it. See [development.md](development.md) for the setup. Then run:
+The installed version adds itself to Windows. There's no installer download yet, so you build it from source on the Windows machine that will run it. See [development.md](development.md) for the setup. Then run:
 
 ```bash
 pnpm build:win
@@ -29,8 +33,10 @@ Windows doesn't let apps make themselves the default. To open a file type in Pap
 
 Run `pnpm install:win` again after a new build to update it. Close Paperview first.
 
-## Uninstalling
+## Removing it
 
-Uninstall it from Settings → Apps like any other app. That removes the menu entries, shortcuts and program folder. Your remembered signature stays in `%APPDATA%\Paperview`; delete that folder too if you want it gone.
+Uninstall the installed version from Settings → Apps like any other app. That removes the menu entries, shortcuts and program folder.
 
-The portable exe has nothing to uninstall: delete the file. It keeps the remembered signature in the same `%APPDATA%\Paperview` folder.
+For the zip version, delete the `Paperview` folder.
+
+Either way, your remembered signature stays in `%APPDATA%\Paperview`. Delete that folder too if you want it gone.
