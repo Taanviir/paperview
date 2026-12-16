@@ -125,16 +125,24 @@ const OPEN_FAILED = {
   image: 'This image could not be opened.',
 };
 
+// Each open, folder listing and close bumps these, so a slow open or listing that
+// finishes after a newer one is dropped instead of replacing it.
+let openSeq = 0;
+let listSeq = 0;
+
 async function openPath(path) {
   if (!path || !confirmDiscard()) return;
   const kind = kindOf(path);
   if (!kind) return toast('Only .docx, .pptx and image files can be opened.', 4000);
+  const seq = ++openSeq;
+  const discarded = new Set(state.stamps);
   let bytes;
   try {
     bytes = await window.api.readFile(path);
   } catch (e) {
     return toast('Could not read the file: ' + e.message, 4000);
   }
+  if (seq !== openSeq) return;
   // Render off to the side so a file that fails to open leaves the current one in place.
   const stage = document.createElement('div');
   stage.className = 'stage';
@@ -145,7 +153,14 @@ async function openPath(path) {
   } catch (e) {
     console.error(e);
     stage.remove();
-    return toast(OPEN_FAILED[kind], 5000);
+    if (seq === openSeq) toast(OPEN_FAILED[kind], 5000);
+    return;
+  }
+  const placedMeanwhile = state.stamps.some((s) => !discarded.has(s));
+  if (seq !== openSeq || (placedMeanwhile && !confirmDiscard())) {
+    stage.remove();
+    cleanup?.();
+    return;
   }
   state.cleanup?.();
   state.cleanup = cleanup || null;
@@ -170,8 +185,11 @@ async function openPath(path) {
 
 const byName = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
 
+// true when listed, false if dir is not a folder, null if a newer listing replaced this one.
 async function loadFiles(dir, deep) {
+  const seq = ++listSeq;
   const r = await window.api.listDocs(dir, deep);
+  if (seq !== listSeq) return null;
   if (!r) return false;
   state.files = r.files;
   if (r.truncated) toast('This folder is very large; only part of it is listed.', 5000);
@@ -183,10 +201,9 @@ async function loadFiles(dir, deep) {
 async function refreshList() {
   if (state.root && state.path && !isInside(state.path, state.root)) state.root = null;
   if (!state.root) {
-    if (!state.path) return;
-    await loadFiles(dirName(state.path), false);
+    if (!state.path || (await loadFiles(dirName(state.path), false)) === null) return;
   } else if (state.path && !state.files.includes(state.path)) {
-    await loadFiles(state.root, true);  // e.g. a copy just saved under the folder
+    if ((await loadFiles(state.root, true)) === null) return;  // e.g. a copy just saved under the folder
   }
   renderList();
 }
@@ -241,7 +258,9 @@ function renderList() {
 
 async function openFolder(dir) {
   if (!dir) return;
-  if (!(await loadFiles(dir, true))) return toast('Drop a document, an image or a folder.');
+  const listed = await loadFiles(dir, true);
+  if (listed === null) return;
+  if (!listed) return toast('Drop a document, an image or a folder.');
   state.root = dir;
   $('doc-filter').value = '';
   renderList();
@@ -258,6 +277,8 @@ const EMPTY_MSG = $('empty-msg').textContent;
 
 // Back to the state of a fresh start; the window is about to be hidden.
 function closeAll() {
+  openSeq++;
+  listSeq++;
   select(null);
   state.cleanup?.();
   Object.assign(state, { path: null, kind: null, cleanup: null, data: null, stamps: [], root: null, files: [] });
