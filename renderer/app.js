@@ -786,6 +786,15 @@ document.addEventListener('keydown', (e) => {
   else if ((e.key === 'Delete' || e.key === 'Backspace') && state.selected && !editing) removeStamp(state.selected);
 });
 
+// Links in documents: in-page anchors scroll, web and mail links open in the browser
+// (via the main process), and anything else does nothing.
+document.addEventListener('click', (e) => {
+  const a = e.target.closest('a[href]');
+  if (!a || a.getAttribute('href').startsWith('#')) return;
+  e.preventDefault();
+  if (/^(https?|mailto):/i.test(a.href)) window.open(a.href);
+});
+
 document.addEventListener('dragover', (e) => { e.preventDefault(); document.body.classList.add('dragging'); });
 document.addEventListener('dragleave', (e) => { if (!e.relatedTarget) document.body.classList.remove('dragging'); });
 document.addEventListener('drop', (e) => {

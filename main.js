@@ -1,9 +1,11 @@
-const { app, BrowserWindow, ipcMain, dialog, Menu, Tray, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, Tray, shell, session } = require('electron');
 const path = require('path');
+const { pathToFileURL } = require('url');
 const fs = require('fs/promises');
 const { statSync } = require('fs');
 
 const signaturePath = () => path.join(app.getPath('userData'), 'signature.png');
+const APP_URL = pathToFileURL(__dirname).href + '/';
 const settingsPath = () => path.join(app.getPath('userData'), 'settings.json');
 // Started by Windows at sign-in: load everything but stay hidden in the tray.
 const BACKGROUND_ARG = '--background';
@@ -82,15 +84,29 @@ function createWindow() {
     openLink(url);
     return { action: 'deny' };
   });
-  win.webContents.on('will-navigate', (e, url) => {
+  win.webContents.on('will-frame-navigate', (e) => {
     e.preventDefault();
-    openLink(url);
+    openLink(e.url);
+  });
+  // about: URLs skip will-frame-navigate. If the page ever leaves the app, put it back.
+  win.webContents.on('did-navigate', (_e, url) => {
+    if (!url.startsWith(APP_URL)) win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 }
 
 function openLink(url) {
   if (/^(https?|mailto):/i.test(url)) shell.openExternal(url);
+}
+
+// Documents can point at other files, including network shares (file://server/...), which
+// would make Windows send the user's credentials. The page may load only the app's own
+// files, plus the blob: and data: URLs the renderers make.
+function allowOnlyAppFiles() {
+  session.defaultSession.webRequest.onBeforeRequest(
+    { urls: ['file://*/*', 'http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] },
+    (details, done) => done({ cancel: !details.url.startsWith(APP_URL) }),
+  );
 }
 
 function showWindow() {
@@ -151,6 +167,7 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.on('before-quit', () => (quitting = true));
   app.whenReady().then(() => {
+    allowOnlyAppFiles();
     createWindow();
     createTray();
   });
@@ -170,7 +187,10 @@ ipcMain.handle('open-dialog', async () => {
   return r.canceled ? null : r.filePaths[0];
 });
 
-ipcMain.handle('read-file', async (_e, p) => fs.readFile(p));
+ipcMain.handle('read-file', async (_e, p) => {
+  if (!isSupported(p)) throw new Error('Not a supported file type.');
+  return fs.readFile(p);
+});
 
 ipcMain.handle('open-folder-dialog', async () => {
   const r = await dialog.showOpenDialog(win, { properties: ['openDirectory'] });
