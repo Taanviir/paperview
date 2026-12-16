@@ -26,12 +26,7 @@ const dirName = (p) => {
 // A drive root comes with its separator ("C:\\"); other folders come without one.
 const trimSep = (dir) => dir.replace(/[\\/]+$/, '');
 const isInside = (p, dir) => p.startsWith(trimSep(dir)) && /^[\\/]/.test(p.slice(trimSep(dir).length));
-const extOf = (p) => (p.match(/\.([^.\\/]+)$/) || ['', ''])[1].toLowerCase();
-const IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'];
-const kindOf = (p) => {
-  const e = extOf(p);
-  return e === 'docx' || e === 'pptx' ? e : IMAGE_EXTS.includes(e) ? 'image' : null;
-};
+const { extOf, kindOf } = FileTypes;
 const withoutExt = (p) => p.replace(/\.[^.\\/]+$/, '');
 
 let toastTimer;

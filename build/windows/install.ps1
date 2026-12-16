@@ -9,7 +9,7 @@ $Name = 'Paperview'
 $Dir = Join-Path $env:LOCALAPPDATA "Programs\$Name"
 $Exe = Join-Path $Dir "$Name.exe"
 $Classes = 'HKCU:\Software\Classes'
-# The file types it opens, and the name Windows shows for each
+# The file types it opens (keep in step with renderer/file-types.js) and the name Windows shows for each
 $Types = [ordered]@{
   '.docx' = 'Word Document'; '.pptx' = 'PowerPoint Presentation'
   '.png' = 'PNG Image'; '.jpg' = 'JPEG Image'; '.jpeg' = 'JPEG Image'

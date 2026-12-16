@@ -15,13 +15,8 @@ let win;
 let tray;
 let quitting = false;
 
-const TYPES = {
-  'Word documents': ['docx'],
-  'PowerPoint presentations': ['pptx'],
-  Images: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'],
-};
-const EXTS = Object.values(TYPES).flat();
-const isSupported = (name) => EXTS.includes(path.extname(name).slice(1).toLowerCase());
+const { KINDS, ALL_EXTS, kindOf } = require('./renderer/file-types.js');
+const isSupported = (name) => kindOf(name) !== null;
 
 const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return false; } };
 
@@ -180,8 +175,8 @@ ipcMain.handle('open-dialog', async () => {
   const r = await dialog.showOpenDialog(win, {
     properties: ['openFile'],
     filters: [
-      { name: 'Documents and images', extensions: EXTS },
-      ...Object.entries(TYPES).map(([name, extensions]) => ({ name, extensions })),
+      { name: 'Documents and images', extensions: ALL_EXTS },
+      ...Object.values(KINDS).map((k) => ({ name: k.label, extensions: k.exts })),
     ],
   });
   return r.canceled ? null : r.filePaths[0];
