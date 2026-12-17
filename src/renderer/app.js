@@ -869,7 +869,7 @@ function cardElement(it, i) {
     hide.type = 'button';
     hide.className = 'hide';
     hide.tabIndex = -1;
-    hide.title = 'Hide this folder';
+    hide.title = 'Hide this folder (Ctrl+H)';
     hide.setAttribute('aria-label', 'Hide ' + it.name);
     hide.innerHTML = icon('eyeOff');
     card.append(hide);
@@ -911,6 +911,11 @@ function onCardsKey(e) {
   const card = e.target.closest('.card');
   const grid = $('cards-grid');
   const mod = e.ctrlKey || e.metaKey;
+  if (mod && e.key.toLowerCase() === 'h') {
+    e.preventDefault();
+    if (card) hideCardFolder(Number(card.dataset.index), e.shiftKey ? 'name' : 'path');
+    return;
+  }
   if (e.target === $('cards-search')) {
     if (e.key === 'ArrowDown' || e.key === 'Enter') { e.preventDefault(); grid.querySelector('.card')?.focus(); }
     return;
@@ -2080,6 +2085,12 @@ document.addEventListener('keydown', (e) => {
   else if (mod && k === 'w') { e.preventDefault(); closeFile(); }
   else if (mod && k === 'b') { e.preventDefault(); setSidebar(!sidebarShown()); }
   else if (mod && k === 'g') { e.preventDefault(); openCards(); }
+  else if (mod && k === 'h') {
+    e.preventDefault();
+    const r = $('doc-list').contains(document.activeElement) ? tree.rows[tree.focus] : null;
+    if (r?.folder) hideFolder(e.shiftKey ? 'name' : 'path', r);
+    else toast('Select a folder in the file list or the card view, then press Ctrl+H.');
+  }
   else if (mod && k === 'f') { e.preventDefault(); focusFilter(); }
   else if (e.key === 'F5') { e.preventDefault(); rereadFolder(); }
   else if (e.key === 'F1' || (mod && e.key === '/')) { e.preventDefault(); $('keys-dialog').showModal(); }

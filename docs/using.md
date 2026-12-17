@@ -44,7 +44,7 @@ Click the list, or press Ctrl+F then ↓, to move through it with the keyboard:
 
 ### Hiding folders
 
-Right-click a folder in the list to hide it. **Hide "name"** hides that one folder; **Hide every folder named "name"** hides it anywhere, which suits folders like `dist`, `venv` or `build`. Hidden folders aren't read at all, so hiding a big one also makes its parent open faster.
+Right-click a folder in the list to hide it, or select it and press **Ctrl+H** (**Ctrl+Shift+H** hides every folder with that name). **Hide "name"** hides that one folder; **Hide every folder named "name"** hides it anywhere, which suits folders like `dist`, `venv` or `build`. Hidden folders aren't read at all, so hiding a big one also makes its parent open faster.
 
 "N hidden folders" at the bottom of the list shows what's hidden, with **Show again** for each.
 
@@ -56,7 +56,7 @@ Right-click a folder in the list to hide it. **Hide "name"** hides that one fold
 - Pictures and PDFs show a preview: the picture, or a PDF's first page. Other files show their type.
 - Click a file, or press Enter on it, to open it.
 - Type to search every file under the opened folder.
-- Hover a folder card for its hide button, or right-click it.
+- Hover a folder card for its hide button, or press Ctrl+H on it.
 - Arrow keys move between cards. Esc clears the search, then closes the view.
 
 ## Zoom
@@ -142,6 +142,8 @@ F1 or the ? button shows these in the app.
 | Ctrl+B | Show or hide the file list |
 | Ctrl+F | Filter the file list |
 | Ctrl+G | Card view of the folder |
+| Ctrl+H | Hide the selected folder |
+| Ctrl+Shift+H | Hide every folder with the selected folder's name |
 | F5 | Read the open file and the folder again |
 | Ctrl+=, Ctrl+-, pinch, Ctrl+wheel | Zoom |
 | Ctrl+0 | Fit to the window |
