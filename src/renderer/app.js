@@ -568,6 +568,8 @@ const ICONS = {
   sheet: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/><path d="M9 3v18"/>',
   text: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h8"/><path d="M8 9h2"/>',
   html: '<path d="m8 8-5 4 5 4"/><path d="m16 8 5 4-5 4"/><path d="m14 4-4 16"/>',
+  folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+  eyeOff: '<path d="M10.7 5.1A10.7 10.7 0 0 1 22 12a14 14 0 0 1-1.9 2.9"/><path d="M14.1 14.2a3 3 0 0 1-4.2-4.2"/><path d="M17.5 17.5A10.7 10.7 0 0 1 2 12a14 14 0 0 1 4.4-5.4"/><path d="m2 2 20 20"/>',
   chevron: '<path d="m6 9 6 6 6-6"/>',
 };
 const icon = (name, cls = 'ic') =>
@@ -755,8 +757,8 @@ function onTreeKey(e) {
     case 'PageUp': focusRow(Math.max(0, i - 10)); break;
     case 'Enter':
     case ' ': activateRow(i); break;
-    case 'ContextMenu': showFolderMenu(i, li); break;
-    case 'F10': if (!e.shiftKey) return; showFolderMenu(i, li); break;
+    case 'ContextMenu': showFolderMenu(r, li); break;
+    case 'F10': if (!e.shiftKey) return; showFolderMenu(r, li); break;
     case 'ArrowRight':
       if (!r.folder) return;
       if (!r.open) activateRow(i);
@@ -779,6 +781,255 @@ function onTreeKey(e) {
   }
   e.preventDefault();
   e.stopPropagation();
+}
+
+// ---------- card view ----------
+
+// A full-window grid of one folder at a time, like Explorer's large icons: subfolders as
+// cards with their file counts, files as cards with a preview. Showing one level keeps it
+// quick in a tree of tens of thousands of files; search looks through all of them.
+const cards = { key: '', items: [], focus: 0 };
+const MAX_CARDS = 1500;
+
+const cardsRoot = () => trimSep(state.root || (state.path && dirName(state.path)) || '');
+
+function openCards() {
+  if (!state.root && !state.path) return toast('Open a folder first.');
+  const root = cardsRoot();
+  // Start in the open file's folder.
+  cards.key = state.path && isInside(state.path, root)
+    ? state.path.slice(root.length + 1).split(/[\\/]/).slice(0, -1).join('/')
+    : '';
+  $('cards-search').value = '';
+  $('cards-dialog').showModal();
+  drawCards();
+  $('cards-grid').querySelector('.card.current, .card')?.focus();
+}
+
+function drawCards() {
+  const root = cardsRoot();
+  const top = folderTree(state.files, root, '');
+  const query = $('cards-search').value.trim().toLowerCase();
+  let node = top;
+  for (const part of cards.key ? cards.key.split('/') : []) node = node?.dirs.get(part);
+  if (!node) [node, cards.key] = [top, ''];
+
+  // The path: the opened folder, then each folder down to this one, each one clickable.
+  const crumbs = [['', baseName(root) || root], ...cards.key.split('/').filter(Boolean)
+    .map((part, i, all) => [all.slice(0, i + 1).join('/'), part])];
+  $('cards-path').replaceChildren(...crumbs.flatMap(([key, name], i) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = name;
+    b.onclick = () => enterCardFolder(key);
+    return i ? [Object.assign(document.createElement('span'), { textContent: '›', className: 'sep' }), b] : [b];
+  }));
+  $('cards-path').hidden = Boolean(query);
+
+  let items;
+  if (query) {
+    items = (treeCache.order || [])
+      .filter((p) => p.slice(root.length + 1).toLowerCase().includes(query))
+      .map((p) => ({ folder: false, path: p, name: baseName(p), where: dirName(p).slice(root.length + 1) || baseName(root) }));
+  } else {
+    items = [
+      ...[...node.dirs].map(([name, child]) => ({ folder: true, name, key: cards.key ? cards.key + '/' + name : name, count: child.count })),
+      ...node.files.map((f) => ({ folder: false, path: f.path, name: f.full })),
+    ];
+  }
+  $('cards-note').hidden = items.length <= MAX_CARDS && items.length > 0;
+  $('cards-note').textContent = !items.length ? (query ? 'No files match.' : 'This folder is empty.')
+    : `Showing ${MAX_CARDS.toLocaleString()} of ${items.length.toLocaleString()}. Search to narrow them down.`;
+  cards.items = items.slice(0, MAX_CARDS);
+  cards.focus = Math.max(0, cards.items.findIndex((it) => it.path === state.path));
+  thumbsSeen.disconnect();
+  $('cards-grid').replaceChildren(...cards.items.map(cardElement));
+  $('cards-grid').scrollTop = 0;
+}
+
+function cardElement(it, i) {
+  const card = document.createElement('div');
+  card.className = 'card ' + (it.folder ? 'folder' : 'file kind-' + kindOf(it.path));
+  card.tabIndex = i === cards.focus ? 0 : -1;
+  card.dataset.index = i;
+  card.role = 'button';
+  const thumb = document.createElement('div');
+  thumb.className = 'thumb';
+  thumb.innerHTML = icon(it.folder ? 'folder' : kindOf(it.path));
+  const name = document.createElement('div');
+  name.className = 'name';
+  name.textContent = it.name;
+  const sub = document.createElement('div');
+  sub.className = 'sub';
+  sub.textContent = it.folder ? (it.count === 1 ? '1 file' : `${it.count.toLocaleString()} files`) : it.where || extOf(it.path).toUpperCase();
+  card.append(thumb, name, sub);
+  card.title = it.folder ? it.key : it.path;
+  if (it.folder) {
+    const hide = document.createElement('button');
+    hide.type = 'button';
+    hide.className = 'hide';
+    hide.tabIndex = -1;
+    hide.title = 'Hide this folder';
+    hide.setAttribute('aria-label', 'Hide ' + it.name);
+    hide.innerHTML = icon('eyeOff');
+    card.append(hide);
+  } else {
+    if (it.path === state.path) card.classList.add('current');
+    if (THUMB_KINDS.has(kindOf(it.path))) {
+      card.thumbPath = it.path;
+      thumbsSeen.observe(card);
+    }
+  }
+  return card;
+}
+
+function enterCardFolder(key) {
+  $('cards-search').value = '';
+  cards.key = key;
+  drawCards();
+  $('cards-grid').querySelector('.card')?.focus();
+}
+
+function activateCard(i) {
+  const it = cards.items[i];
+  if (!it) return;
+  if (it.folder) return enterCardFolder(it.key);
+  $('cards-dialog').close();
+  if (it.path !== state.path) openPath(it.path);
+}
+
+function hideCardFolder(i, how) {
+  const it = cards.items[i];
+  if (!it?.folder) return;
+  hideFolder(how, it);
+  drawCards();
+  $('cards-grid').querySelector(`[data-index="${Math.min(i, cards.items.length - 1)}"]`)?.focus();
+}
+
+// Arrow keys move through the grid by its columns; Enter opens; Backspace goes up a folder.
+function onCardsKey(e) {
+  const card = e.target.closest('.card');
+  const grid = $('cards-grid');
+  const mod = e.ctrlKey || e.metaKey;
+  if (e.target === $('cards-search')) {
+    if (e.key === 'ArrowDown' || e.key === 'Enter') { e.preventDefault(); grid.querySelector('.card')?.focus(); }
+    return;
+  }
+  if (!card) return;
+  const i = Number(card.dataset.index);
+  const all = [...grid.children];
+  const cols = Math.max(1, all.filter((c) => c.offsetTop === all[0].offsetTop).length);
+  const go = (j) => {
+    const next = grid.querySelector(`[data-index="${j}"]`);
+    if (!next) return;
+    card.tabIndex = -1;
+    next.tabIndex = 0;
+    next.focus();
+    next.scrollIntoView({ block: 'nearest' });
+  };
+  switch (e.key) {
+    case 'ArrowRight': go(i + 1); break;
+    case 'ArrowLeft': go(i - 1); break;
+    case 'ArrowDown': go(Math.min(cards.items.length - 1, i + cols)); break;
+    case 'ArrowUp': i < cols ? $('cards-search').focus() : go(i - cols); break;
+    case 'Home': go(0); break;
+    case 'End': go(cards.items.length - 1); break;
+    case 'Enter':
+    case ' ': activateCard(i); break;
+    case 'Backspace': if (cards.key) enterCardFolder(cards.key.split('/').slice(0, -1).join('/')); break;
+    case 'ContextMenu': showFolderMenu(cards.items[i], card); break;
+    case 'F10': if (!e.shiftKey) return; showFolderMenu(cards.items[i], card); break;
+    default:
+      // Typing searches.
+      if (e.key.length !== 1 || mod || e.altKey) return;
+      $('cards-search').focus();
+      return;
+  }
+  e.preventDefault();
+}
+
+// Previews: a picture's own pixels, or the first page of a PDF, shrunk to 320px. Made
+// as cards scroll into view, three at a time, and kept for the session.
+const THUMB_KINDS = new Set(['image', 'pdf']);
+const thumbCache = new Map();
+const thumbQueue = [];
+let thumbsRunning = 0;
+const thumbsSeen = new IntersectionObserver((entries) => {
+  for (const e of entries) {
+    if (!e.isIntersecting) continue;
+    thumbsSeen.unobserve(e.target);
+    thumbQueue.push(e.target);
+  }
+  pumpThumbs();
+}, { root: $('cards-grid'), rootMargin: '400px 0px' });
+
+function pumpThumbs() {
+  while (thumbsRunning < 3 && thumbQueue.length) {
+    const card = thumbQueue.shift();
+    if (!card.isConnected) continue;
+    thumbsRunning++;
+    thumbFor(card.thumbPath)
+      .then((url) => {
+        if (!url || !card.isConnected) return;
+        const img = new Image();
+        img.src = url;
+        img.alt = '';
+        card.querySelector('.thumb').replaceChildren(img);
+        card.classList.add('has-thumb');
+      })
+      .catch(() => {})
+      .finally(() => { thumbsRunning--; pumpThumbs(); });
+  }
+}
+
+async function thumbFor(path) {
+  if (thumbCache.has(path)) return thumbCache.get(path);
+  const bytes = await window.api.readPreview(path);
+  if (!bytes) return null;
+  const c = document.createElement('canvas');
+  const W = 320;
+  if (kindOf(path) === 'pdf') {
+    const pdfjs = await loadPdf();
+    const task = pdfjs.getDocument({
+      data: bytes, isEvalSupported: false, enableXfa: false,
+      cMapUrl: NODE_MODULES + 'pdfjs-dist/cmaps/', standardFontDataUrl: NODE_MODULES + 'pdfjs-dist/standard_fonts/',
+      wasmUrl: NODE_MODULES + 'pdfjs-dist/wasm/', iccUrl: NODE_MODULES + 'pdfjs-dist/iccs/',
+    });
+    const doc = await task.promise;
+    try {
+      const page = await doc.getPage(1);
+      const vp = page.getViewport({ scale: W / page.getViewport({ scale: 1 }).width });
+      c.width = Math.floor(vp.width);
+      c.height = Math.floor(vp.height);
+      await page.render({ canvas: c, viewport: vp }).promise;
+    } finally {
+      task.destroy();
+    }
+  } else {
+    const url = URL.createObjectURL(new Blob([bytes], extOf(path) === 'svg' ? { type: 'image/svg+xml' } : {}));
+    try {
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      const w = img.naturalWidth || 320, h = img.naturalHeight || 240;
+      const k = Math.min(1, W / w, W / h);
+      c.width = Math.max(1, Math.round(w * k));
+      c.height = Math.max(1, Math.round(h * k));
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+  const blob = await new Promise((r) => c.toBlob(r, 'image/webp', 0.85));
+  const url = URL.createObjectURL(blob);
+  thumbCache.set(path, url);
+  // Keep the newest 600.
+  if (thumbCache.size > 600) {
+    const [old, oldUrl] = thumbCache.entries().next().value;
+    URL.revokeObjectURL(oldUrl);
+    thumbCache.delete(old);
+  }
+  return url;
 }
 
 // ---------- hiding folders ----------
@@ -826,10 +1077,14 @@ async function showHiddenAgain(kind, value) {
   if (state.root && (await loadFiles(state.root, true))) renderList();
 }
 
-function showFolderMenu(i, anchor, x, y) {
-  const r = tree.rows[i];
+// The hide menu for a folder ({ name, key }), from the file list or the card view. Inside
+// the card view it has to live in that dialog: a modal dialog blocks everything outside.
+let menuReturn = null;
+function showFolderMenu(r, anchor, x, y) {
   if (!r?.folder || !state.root) return;
   const menu = $('folder-menu');
+  menuReturn = document.activeElement;
+  (anchor.closest('dialog') || document.body).append(menu);
   menu.querySelector('[data-how="path"]').textContent = `Hide "${r.name}"`;
   menu.querySelector('[data-how="name"]').textContent = `Hide every folder named "${r.name}"`;
   menu.onclick = (e) => {
@@ -837,6 +1092,7 @@ function showFolderMenu(i, anchor, x, y) {
     if (!how) return;
     closeMenu();
     hideFolder(how, r);
+    if ($('cards-dialog').open) drawCards();
   };
   menu.hidden = false;
   const box = anchor.getBoundingClientRect();
@@ -1742,19 +1998,47 @@ $('doc-list').addEventListener('contextmenu', (e) => {
   if (!li) return;
   e.preventDefault();
   tree.focus = Number(li.dataset.index);
-  showFolderMenu(tree.focus, li, e.clientX, e.clientY);
+  showFolderMenu(tree.rows[tree.focus], li, e.clientX, e.clientY);
 });
 $('folder-menu').addEventListener('keydown', (e) => {
   const items = [...$('folder-menu').querySelectorAll('button')];
   const i = items.indexOf(document.activeElement);
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus();
-  else if (e.key === 'Escape' || e.key === 'Tab') { closeMenu(); focusRow(tree.focus); }
+  else if (e.key === 'Escape' || e.key === 'Tab') { closeMenu(); menuReturn?.focus(); }
   else return;
   e.preventDefault();
   e.stopPropagation();
 });
 document.addEventListener('pointerdown', (e) => { if (!e.target.closest('#folder-menu')) closeMenu(); });
 $('hidden-note').onclick = () => { fillHiddenList(); $('hidden-dialog').showModal(); };
+$('btn-cards').onclick = openCards;
+$('cards-close').onclick = () => $('cards-dialog').close();
+$('cards-search').addEventListener('input', drawCards);
+$('cards-dialog').addEventListener('keydown', onCardsKey);
+// Esc first clears the search, then closes.
+$('cards-dialog').addEventListener('cancel', (e) => {
+  if (!$('cards-search').value) return;
+  e.preventDefault();
+  $('cards-search').value = '';
+  drawCards();
+});
+$('cards-dialog').addEventListener('close', () => { closeMenu(); $('folder-menu').isConnected && document.body.append($('folder-menu')); });
+$('cards-grid').addEventListener('click', (e) => {
+  const card = e.target.closest('.card');
+  if (!card) return;
+  const i = Number(card.dataset.index);
+  if (e.target.closest('.hide')) {
+    const r = e.target.closest('.hide').getBoundingClientRect();
+    return showFolderMenu(cards.items[i], card, r.left, r.bottom + 4);
+  }
+  activateCard(i);
+});
+$('cards-grid').addEventListener('contextmenu', (e) => {
+  const card = e.target.closest('.card.folder');
+  if (!card) return;
+  e.preventDefault();
+  showFolderMenu(cards.items[Number(card.dataset.index)], card, e.clientX, e.clientY);
+});
 let drawFrame;
 const drawSoon = () => { cancelAnimationFrame(drawFrame); drawFrame = requestAnimationFrame(() => drawRows()); };
 $('sidebar').addEventListener('scroll', drawSoon, { passive: true });
@@ -1795,6 +2079,7 @@ document.addEventListener('keydown', (e) => {
   else if (mod && k === 'l') { e.preventDefault(); openWslPicker(); }
   else if (mod && k === 'w') { e.preventDefault(); closeFile(); }
   else if (mod && k === 'b') { e.preventDefault(); setSidebar(!sidebarShown()); }
+  else if (mod && k === 'g') { e.preventDefault(); openCards(); }
   else if (mod && k === 'f') { e.preventDefault(); focusFilter(); }
   else if (e.key === 'F5') { e.preventDefault(); rereadFolder(); }
   else if (e.key === 'F1' || (mod && e.key === '/')) { e.preventDefault(); $('keys-dialog').showModal(); }

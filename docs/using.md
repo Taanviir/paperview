@@ -48,6 +48,17 @@ Right-click a folder in the list to hide it. **Hide "name"** hides that one fold
 
 "N hidden folders" at the bottom of the list shows what's hidden, with **Show again** for each.
 
+## Card view
+
+**Ctrl+G**, or the grid button at the left of the toolbar, shows the folder as cards, like large icons in Explorer. It opens on the open file's folder.
+
+- Folders show how many files they hold. Click one, or press Enter, to go into it; the path at the top, or Backspace, goes back up.
+- Pictures and PDFs show a preview: the picture, or a PDF's first page. Other files show their type.
+- Click a file, or press Enter on it, to open it.
+- Type to search every file under the opened folder.
+- Hover a folder card for its hide button, or right-click it.
+- Arrow keys move between cards. Esc clears the search, then closes the view.
+
 ## Zoom
 
 A file opens fitted to the window. A single page, such as a picture or a one-page letter, fits whole and sits in the middle. Longer files fit the window's width. Fitting never enlarges a picture past its own pixels, or a document past 150%.
@@ -130,6 +141,7 @@ F1 or the ? button shows these in the app.
 | ← → | Previous and next file in the list |
 | Ctrl+B | Show or hide the file list |
 | Ctrl+F | Filter the file list |
+| Ctrl+G | Card view of the folder |
 | F5 | Read the open file and the folder again |
 | Ctrl+=, Ctrl+-, pinch, Ctrl+wheel | Zoom |
 | Ctrl+0 | Fit to the window |

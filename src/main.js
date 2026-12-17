@@ -173,6 +173,15 @@ ipcMain.handle('watch-file', (_e, p) => {
   });
 });
 
+// Bytes for a card view preview. Separate from read-file, which marks the open file, and
+// limited to the kinds that get previews, at a size worth reading for one.
+ipcMain.handle('read-preview', async (_e, p) => {
+  if (!['image', 'pdf'].includes(kindOf(p))) return null;
+  const st = await fs.stat(p).catch(() => null);
+  if (!st?.isFile() || st.size > 40 * 1024 * 1024) return null;
+  return fs.readFile(p);
+});
+
 // Paperview shows a web page's source; the browser is where it runs.
 ipcMain.handle('open-in-browser', async (_e, p) => {
   if (p !== lastRead || kindOf(p) !== 'html') throw new Error('Only the open web page can be opened in the browser.');

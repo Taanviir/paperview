@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('api', {
   openDialog: call('open-dialog'),
   openFolderDialog: call('open-folder-dialog'),
   readFile: call('read-file'),
+  readPreview: call('read-preview'),
   listDocs: call('list-docs'),
   listDirs: call('list-dirs'),
   wslDistros: call('wsl-distros'),
