@@ -140,7 +140,7 @@ ipcMain.handle('open-dialog', async () => {
   const r = await dialog.showOpenDialog(win, {
     properties: ['openFile'],
     filters: [
-      { name: 'Documents and images', extensions: ALL_EXTS },
+      { name: 'Files Paperview opens', extensions: ALL_EXTS },
       ...Object.values(KINDS).map((k) => ({ name: k.label, extensions: k.exts })),
     ],
   });
