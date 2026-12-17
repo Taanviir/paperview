@@ -514,6 +514,7 @@ async function openPath(path, reload = false) {
     fit();
   }
   window.api.watchFile(path);
+  if (!reload) reveal(path);
   refreshList();
 }
 
@@ -573,8 +574,9 @@ const icon = (name, cls = 'ic') =>
   `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
 
 // The sidebar: a folder tree under the opened folder (or the open file's own folder).
-// Folders come first, then files, both in natural order. A folder holding the open file
-// always shows; the filter shows only folders with matches, all expanded.
+// Folders come first, then files, both in natural order. Any folder can be folded; opening
+// a file unfolds the folders above it, as VS Code does. The filter shows only folders with
+// matches, all expanded.
 //
 // A folder can hold tens of thousands of files, so the tree is kept as data (tree.rows)
 // and only the rows in view are drawn, each 28px high. Laying out every row made each
@@ -591,15 +593,13 @@ function renderList() {
   const root = trimSep(state.root || (state.path && dirName(state.path)) || '');
   const query = state.root ? filter.value.trim().toLowerCase() : '';
   const top = folderTree(state.files, root, query);
-  const currentDir = state.path ? state.path.slice(root.length + 1).split(/[\\/]/).slice(0, -1) : [];
-  const holdsCurrent = (key) => (currentDir.join('/') + '/').startsWith(key + '/');
 
   // Only open folders are walked, so folding a big folder makes this cheap.
   const rows = [];
   (function walk(node, depth, prefix) {
     for (const [name, child] of node.dirs) {
       const key = prefix ? prefix + '/' + name : name;
-      const open = Boolean(query) || !state.collapsed.has(key) || holdsCurrent(key);
+      const open = Boolean(query) || !state.collapsed.has(key);
       rows.push({ folder: true, depth, key, name, count: child.count, open });
       if (open) walk(child, depth + 1, key);
     }
@@ -647,13 +647,15 @@ function folderTree(files, root, query) {
     const dot = name.lastIndexOf('.');
     node.files.push({ folder: false, key: f, path: f, name: dot > 0 ? name.slice(0, dot) : name, ext: dot > 0 ? name.slice(dot) : '', full: name });
   }
+  // order: every file in the order the tree shows them with all folders open.
+  const order = [];
   (function sort(node, depth) {
     node.dirs = new Map([...node.dirs].sort((a, b) => byName(a[0], b[0])));
     node.files.sort((a, b) => byName(a.full, b.full));
-    for (const f of node.files) f.depth = depth;
     for (const child of node.dirs.values()) sort(child, depth + 1);
+    for (const f of node.files) { f.depth = depth; order.push(f.path); }
   })(top, 0);
-  treeCache = { files, root, query, top };
+  treeCache = { files, root, query, top, order };
   return top;
 }
 
@@ -762,11 +764,8 @@ function onTreeKey(e) {
       break;
     case 'ArrowLeft': {
       if (!r.folder) return;
-      // A folder holding the open file, or any folder while filtering, stays open.
-      let end = i + 1;
-      while (end < rows.length && rows[end].depth > r.depth) end++;
-      const holdsOpen = rows.slice(i + 1, end).some((x) => x.path === state.path);
-      if (r.open && !holdsOpen && !$('doc-filter').value) activateRow(i);
+      // While filtering, every folder with a match stays open.
+      if (r.open && !$('doc-filter').value) activateRow(i);
       else focusRow(rows.slice(0, i).findLastIndex((x) => x.depth < r.depth));
       break;
     }
@@ -890,11 +889,24 @@ function onFilterKey(e) {
   e.stopPropagation();
 }
 
-// The files before and after the open one, in the order the sidebar shows them (filter included).
+// The files before and after the open one, in the order the sidebar shows them (filter
+// included). Files in folded folders are skipped, even when the open file is one of them.
 function neighbours() {
-  const paths = tree.rows.filter((r) => !r.folder).map((r) => r.path);
-  const i = paths.indexOf(state.path);
-  return { prev: i > 0 ? paths[i - 1] : null, next: paths[i + 1] ?? null };
+  const shown = new Set(tree.rows.filter((r) => !r.folder).map((r) => r.path));
+  const order = treeCache.order || [];
+  const i = order.indexOf(state.path);
+  if (i < 0) return { prev: null, next: null };
+  let prev = null, next = null;
+  for (let j = i - 1; j >= 0 && !prev; j--) if (shown.has(order[j])) prev = order[j];
+  for (let j = i + 1; j < order.length && !next; j++) if (shown.has(order[j])) next = order[j];
+  return { prev, next };
+}
+
+// Unfolds the folders above a file, so opening it shows it in the list.
+function reveal(path) {
+  if (!state.root || !isInside(path, state.root)) return;
+  const parts = path.slice(trimSep(state.root).length + 1).split(/[\\/]/).slice(0, -1);
+  for (let n = 1; n <= parts.length; n++) state.collapsed.delete(parts.slice(0, n).join('/'));
 }
 
 function updateStepButtons() {
