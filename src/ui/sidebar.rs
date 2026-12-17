@@ -1,7 +1,7 @@
 //! The file list: a folder tree drawn row by row as it scrolls, the filter, sorting, hidden
 //! folders, and the edge that resizes it.
 
-use rune::{Cursor, Cx, Drag, El, KeyEvent, Key, Phase, Tx, col, el, row, text};
+use rune::{Color, Cursor, Cx, Drag, El, KeyEvent, Key, Phase, TextStyle, Tx, col, el, row, text};
 
 use super::*;
 use crate::actions as act;
@@ -11,19 +11,8 @@ use crate::state::*;
 
 pub const ROW: f32 = 28.0;
 
-fn kind_glyph(path: &str) -> &'static str {
-    match kind_of(path) {
-        Some(Kind::Docx) => "▤",
-        Some(Kind::Pdf) => "▧",
-        Some(Kind::Pptx) => "▭",
-        Some(Kind::Sheet) => "▦",
-        Some(Kind::Image) => "◩",
-        Some(Kind::Html) => "‹›",
-        _ => "≡",
-    }
-}
-
 pub fn view(s: &State, _cx: &mut Cx<State>) -> El {
+    let hidden = s.settings.sidebar_hidden;
     let title = match &s.root {
         Some(r) => format!("{} ({})", crate::kinds::base_name(crate::kinds::trim_sep(r)), s.files.len()),
         None => "This folder".to_string(),
@@ -37,21 +26,24 @@ pub fn view(s: &State, _cx: &mut Cx<State>) -> El {
         .h_full()
         .min_h(0.0)
         .fill(BAR)
+        .px(6.0)
+        .pt(6.0)
         .child(
-            row().h(36.0).px(10.0).gap(4.0).items_center()
-                .child(text(title).font(STRONG).color(INK).truncate().grow(1.0).shrink().help(s.root.clone().unwrap_or_default()))
+            row().h(30.0).pl(8.0).gap(2.0).items_center()
+                .child(super::caps(&title).truncate().grow(1.0).shrink().min_w(0.0).help(s.root.clone().unwrap_or_default()))
                 .child(
-                    button("btn-sort", sort_label, true, |s, tx| {
+                    super::quiet_button("btn-sort", sort_label, MUTED, |s, tx| {
                         let next = if s.settings.sort == Sort::Date { Sort::Name } else { Sort::Date };
                         act::set_sort(s, next, tx);
                     })
+                    .h(24.0)
                     .help(if s.settings.sort == Sort::Date {
                         "Sorted by date modified, newest first. Click for A to Z."
                     } else {
                         "Sorted by name. Click for newest first."
                     }),
                 )
-                .child(icon_button("btn-refresh", "↻", "Read the folder again", true, false, |s, tx| {
+                .child(icon_button("btn-refresh", &icons::REFRESH, "Read the folder again", true, false, |s, tx| {
                     let dir = s.list_root();
                     if !dir.is_empty() {
                         let deep = s.root.is_some();
@@ -61,7 +53,7 @@ pub fn view(s: &State, _cx: &mut Cx<State>) -> El {
         );
     if s.root.is_some() {
         side = side.child(
-            el().px(8.0).pb(6.0).child(
+            el().px(2.0).pt(2.0).pb(6.0).child(
                 field("doc-filter", &s.filter, "Filter (Ctrl+Shift+F)", |s| Some(&mut s.filter))
                     .w_full()
                     .on_input_change(|s: &mut State, _: &mut Tx| {
@@ -72,6 +64,18 @@ pub fn view(s: &State, _cx: &mut Cx<State>) -> El {
             ),
         );
     }
+    let side = list(s, side);
+    // Shown or hidden, the list slides rather than jumping.
+    row().key("side-wrap")
+        .w(if hidden { 0.0 } else { s.settings.sidebar_width + EDGE })
+        .h_full()
+        .clip_x()
+        .motion(rune::tok::motion::SNAPPY)
+        .child(side)
+        .child(edge(s))
+}
+
+fn list(s: &State, mut side: El) -> El {
     let rows = s.rows.len();
     let empty = if rows == 0 && s.root.is_some() {
         Some(if s.filter.text.trim().is_empty() { "No documents or images here." } else { "No matches." })
@@ -104,7 +108,18 @@ pub fn view(s: &State, _cx: &mut Cx<State>) -> El {
     if hidden > 0 && s.root.is_some() {
         let label = if hidden == 1 { "1 hidden folder".to_string() } else { format!("{hidden} hidden folders") };
         side = side.child(
-            button("hidden-note", &label, true, |s, _| s.modal = Some(Modal::Hidden)).help("See and show hidden folders").mx(6.0).mb(6.0),
+            el().key("hidden-note")
+                .role("link")
+                .label(label.clone())
+                .help("See and show hidden folders")
+                .px(8.0)
+                .py(6.0)
+                .mb(4.0)
+                .self_start()
+                .cursor(Cursor::Pointer)
+                .focusable(true)
+                .on_press(|s: &mut State| s.modal = Some(Modal::Hidden))
+                .child(text(label).font(SMALL).color(MUTED)),
         );
     }
     side
@@ -114,7 +129,8 @@ fn row_el(s: &State, i: usize) -> El {
     let Some(r) = s.rows.get(i) else { return el().h(ROW) };
     let focused = s.list_focus == Some(i);
     let current = r.path.as_deref() == s.path();
-    let indent = 8.0 + r.depth as f32 * 14.0;
+    let fg = if current { ACCENT_INK } else { INK };
+    let dim = if current { ACCENT_INK } else { MUTED };
     let mut e = row()
         .key(format!("row-{}", r.key))
         .role("treeitem")
@@ -122,33 +138,38 @@ fn row_el(s: &State, i: usize) -> El {
         .help(r.path.clone().unwrap_or_else(|| r.key.clone()))
         .h(ROW)
         .w_full()
-        .pl(indent)
+        .pl(8.0 + r.depth as f32 * 14.0)
         .pr(8.0)
         .gap(6.0)
         .items_center()
-        .radius(5.0)
-        .fill(if current { PRESSED } else if focused { HOVER } else { rune::Color::TRANSPARENT })
-        .hover(HOVER)
+        .radius(6.0)
+        .fill(if current { PRESSED } else { rune::Color::TRANSPARENT })
+        .border(if focused { 2.0 } else { 0.0 }, ACCENT)
+        .hover(if current { PRESSED } else { HOVER })
         .cursor(Cursor::Pointer)
         .on_press(move |s: &mut State, tx: &mut Tx| activate_row(s, i, tx))
         .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| {
             s.list_focus = Some(i);
             open_row_menu(s, i, p.x, p.y);
         });
+    // A faint line for each level of nesting, so deep files show where they sit.
+    for d in 0..r.depth {
+        e = e.child(el().absolute(8.0 + d as f32 * 14.0 + 7.0, 0.0).w(1.0).h(ROW).fill(LINE));
+    }
     if r.folder {
         e = e
             .expanded(r.open)
-            .child(text(if r.open { "▾" } else { "▸" }).font(SMALL).color(MUTED).w(10.0))
-            .child(text(r.name.clone()).font(BODY).color(INK).truncate().grow(1.0).shrink())
-            .child(text(r.count.to_string()).font(SMALL).color(MUTED));
+            .child(rune::icon(if r.open { &icons::CHEVRON } else { &icons::CHEVRON_RIGHT }, 14.0).color(MUTED))
+            .child(text(r.name.clone()).font(STRONG).color(fg).truncate().grow(1.0).shrink().min_w(0.0))
+            .child(text(r.count.to_string()).font(TextStyle::new(11.0, 400.0).features("'tnum' 1")).color(MUTED));
     } else {
         let path = r.path.clone().unwrap_or_default();
         e = e
-            .child(text(kind_glyph(&path)).font(SMALL).color(MUTED).w(14.0))
+            .child(rune::icon(icons::for_kind(kind_of(&path)), 15.0).color(dim))
             .child(
                 row().grow(1.0).shrink().min_w(0.0)
-                    .child(text(r.name.clone()).font(if current { STRONG } else { BODY }).color(INK).truncate().shrink())
-                    .child(text(r.ext.clone()).font(BODY).color(MUTED)),
+                    .child(text(r.name.clone()).font(BODY).color(fg).truncate().shrink())
+                    .child(text(r.ext.clone()).font(BODY).color(dim)),
             )
             // Drag a file from the list into an email or another app.
             .drag_out_any(move || Some(rune::DragItem::new().file(std::path::PathBuf::from(&path))));
@@ -162,7 +183,7 @@ pub fn open_row_menu(s: &mut State, i: usize, x: f32, y: f32) {
         if s.root.is_none() {
             return;
         }
-        Menu::Folder { name: r.name, key: r.key, x: x + s.settings.sidebar_width.min(0.0), y }
+        Menu::Folder { name: r.name, key: r.key, x, y, anchor: None }
     } else {
         Menu::File { path: r.path.unwrap_or_default(), x, y }
     });
@@ -270,20 +291,23 @@ fn on_filter_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-/// Drag the list's right edge to make it wider; double-click to reset it.
+const EDGE: f32 = 5.0;
+
+/// Drag the list's right edge to make it wider; double-click to reset it. A hairline to see,
+/// wider to grab, blue while hovered.
 pub fn edge(s: &State) -> El {
     let _ = s;
     el().key("sidebar-edge")
         .role("separator")
         .label("Resize the file list")
         .help("Drag to resize. Double-click to reset.")
-        .w(5.0)
+        .w(EDGE)
         .h_full()
-        .ml(-2.0)
-        .mr(-2.0)
-        .child(el().w(1.0).h_full().fill(LINE).mx(2.0))
+        .hover(Color { a: 0.55, ..ACCENT })
+        .press_fill(ACCENT)
         .cursor(Cursor::ResizeEw)
         .focusable(true)
+        .child(el().w(1.0).h_full().fill(LINE))
         .on_drag(|s: &mut State, d: &mut Drag, _: &mut Tx| {
             if d.phase == Phase::Down {
                 d.data = s.settings.sidebar_width;
