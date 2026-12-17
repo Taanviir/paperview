@@ -7,10 +7,11 @@ use super::*;
 use crate::doc::{Body, Heading, TextDoc};
 use crate::state::*;
 
-const PAGE_SHADOW: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.18 };
-const SELECTED: Color = Color { r: 0.18, g: 0.43, b: 0.89, a: 1.0 };
-const FIND: Color = Color { r: 1.0, g: 0.85, b: 0.1, a: 0.45 };
-const FIND_CURRENT: Color = Color { r: 1.0, g: 0.55, b: 0.0, a: 0.55 };
+const PAGE_SHADOW: Color = rgba(0, 0, 0, 0.18);
+const SELECTED: Color = ACCENT;
+const ITEM_HOVER: Color = rgba(0x3b, 0x7b, 0xe6, 0.5);
+const FIND: Color = rgba(0xff, 0xd6, 0x00, 0.45);
+const FIND_CURRENT: Color = rgba(0xff, 0x8c, 0x00, 0.65);
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // The viewer's size from the last layout, for fitting before it has ever scrolled.
@@ -176,7 +177,10 @@ fn stamp(s: &State, st: &Stamp, z: f32) -> El {
         })
         .absolute(st.x * z, st.y * z)
         .size(st.w * z, st.h * z)
-        .border(if selected { 1.5 } else { 0.0 }, SELECTED)
+        // A dashed outline: light while hovered, blue while selected.
+        .border(1.0, if selected { SELECTED } else { Color::TRANSPARENT })
+        .border_dash(4.0, 3.0)
+        .hover_border(if selected { SELECTED } else { ITEM_HOVER })
         .cursor(Cursor::Move)
         .focusable(true)
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| drag_stamp(s, id, d, tx));
@@ -211,25 +215,26 @@ fn stamp(s: &State, st: &Stamp, z: f32) -> El {
                 .role("button")
                 .label("Remove")
                 .help("Remove")
-                .absolute(st.w * z - 10.0, -10.0)
+                .absolute(st.w * z - 10.0, -11.0)
                 .size(20.0, 20.0)
                 .radius(10.0)
-                .fill(SELECTED)
+                .fill(DANGER)
+                .shadow(1.0, 3.0, rgba(0, 0, 0, 0.25))
                 .center()
                 .cursor(Cursor::Pointer)
                 .on_press(move |s: &mut State| s.remove_stamp(id))
-                .child(text("×").font(STRONG).color(WHITE)),
+                .child(rune::icon(&super::icons::CLOSE, 12.0).color(WHITE)),
         );
         if matches!(st.kind, StampKind::Image { .. }) {
             e = e.child(
                 el().key(format!("stamp-resize-{id}"))
                     .role("slider")
                     .label("Resize")
-                    .absolute(st.w * z - 7.0, st.h * z - 7.0)
-                    .size(14.0, 14.0)
-                    .radius(3.0)
+                    .absolute(st.w * z - 5.0, st.h * z - 5.0)
+                    .size(10.0, 10.0)
+                    .radius(2.0)
                     .fill(SELECTED)
-                    .border(2.0, WHITE)
+                    .border(1.0, WHITE)
                     .cursor(Cursor::ResizeNwse)
                     .on_drag(move |s: &mut State, d: &mut Drag, _: &mut Tx| resize_stamp(s, id, d)),
             );
@@ -315,9 +320,9 @@ fn sheet(s: &State, doc: &OpenDoc, wb: &crate::doc::sheet::Workbook) -> El {
     use crate::doc::sheet::{CellKind, col_name};
     let index = doc.sheet.min(wb.sheets.len().saturating_sub(1));
     let sh = &wb.sheets[index];
-    let mut out = col().key("sheets").w_full().h_full().min_h(0.0).fill(WHITE);
+    let mut top = col().gap(8.0).px(24.0).pt(16.0).pb(10.0);
     if wb.sheets.len() > 1 {
-        let mut tabs = row().key("sheet-tabs").role("tablist").gap(2.0).px(8.0).py(4.0).fill(BAR).border_sides([0.0, 0.0, 1.0, 0.0], LINE);
+        let mut tabs = row().key("sheet-tabs").role("tablist").gap(4.0).flex_wrap();
         for (i, sht) in wb.sheets.iter().enumerate() {
             let on = i == index;
             tabs = tabs.child(
@@ -325,13 +330,13 @@ fn sheet(s: &State, doc: &OpenDoc, wb: &crate::doc::sheet::Workbook) -> El {
                     .role("tab")
                     .label(sht.name.clone())
                     .checked(on)
-                    .px(10.0)
-                    .h(26.0)
+                    .px(12.0)
+                    .h(28.0)
                     .items_center()
-                    .radius(5.0)
-                    .fill(if on { WHITE } else { Color::TRANSPARENT })
-                    .border(if on { 1.0 } else { 0.0 }, LINE)
-                    .hover(HOVER)
+                    .radius(7.0)
+                    .fill(if on { PRESSED } else { WHITE })
+                    .border(1.0, if on { Color { a: 0.45, ..ACCENT } } else { LINE })
+                    .hover(if on { PRESSED } else { HOVER })
                     .cursor(Cursor::Pointer)
                     .focusable(true)
                     .on_press(move |s: &mut State, tx: &mut Tx| {
@@ -342,71 +347,76 @@ fn sheet(s: &State, doc: &OpenDoc, wb: &crate::doc::sheet::Workbook) -> El {
                             crate::actions::run_find(s, tx);
                         }
                     })
-                    .child(text(sht.name.clone()).font(BODY).color(INK)),
+                    .child(text(sht.name.clone()).font(if on { STRONG } else { BODY }).color(if on { ACCENT_INK } else { INK })),
             );
         }
-        out = out.child(tabs);
+        top = top.child(tabs);
     }
     if let Some(note) = &sh.note {
-        out = out.child(text(note.clone()).font(SMALL).color(MUTED).px(10.0).py(4.0));
+        top = top.child(text(note.clone()).font(SMALL).color(MUTED));
     }
+    let out = col().key("sheets").w_full().h_full().min_h(0.0).child(top);
     if sh.is_empty() {
-        return out.child(text("This sheet is empty.").font(BODY).color(MUTED).padding(20.0));
+        return out.child(text("This sheet is empty.").font(BODY).color(MUTED).px(32.0).py(12.0));
     }
     let z = s.z();
-    let row_h = 22.0 * z;
-    let head_w = 44.0 * z;
-    let cell_font = rune::TextStyle::new(12.0 * z, 400.0);
+    let row_h = (22.0 * z).round();
+    let head_w = (44.0 * z).round();
+    let cell_font = rune::TextStyle::new(13.0 * z, 400.0);
+    let head_font = rune::TextStyle::new(12.0 * z, 400.0).features("'tnum' 1");
+    let grid_line = rgb(0xe3, 0xe3, 0xe7);
+    let head_fill = rgb(0xf4, 0xf4, 0xf6);
     let covered: std::collections::HashSet<(usize, usize)> = sh
         .merges
         .iter()
         .flat_map(|&(r, c, rs, cs)| (r..r + rs).flat_map(move |rr| (c..c + cs).map(move |cc| (rr, cc))).filter(move |&p| p != (r, c)))
         .collect();
     let spans: std::collections::HashMap<(usize, usize), (usize, usize)> = sh.merges.iter().map(|&(r, c, rs, cs)| ((r, c), (rs, cs))).collect();
-    let xs: Vec<f32> = std::iter::once(head_w).chain(sh.widths.iter().scan(head_w, |x, w| { *x += w * z; Some(*x) })).collect();
-    let total_w = *xs.last().unwrap_or(&head_w);
+    let widths: Vec<f32> = sh.widths.iter().map(|w| (w * z).round()).collect();
     let find_cells: std::collections::HashSet<(usize, usize)> = s
         .find
         .as_ref()
         .map(|f| f.matches.iter().filter_map(|m| m.range.map(|r| (m.page, r.0))).collect())
         .unwrap_or_default();
-    let mut grid = el().key("sheet-grid").size(total_w, row_h * (sh.rows.len() + 1) as f32);
-    // Column letters along the top, row numbers down the side, as Excel shows them.
-    for c in 0..sh.widths.len() {
-        grid = grid.child(
-            el().absolute(xs[c], 0.0).size(xs[c + 1] - xs[c], row_h).fill(BAR).border(0.5, LINE).center()
-                .child(text(col_name(sh.first_col + c)).font(cell_font).color(MUTED)),
-        );
+    let head_cell = |w: f32, label: String| {
+        el().w(w).h(row_h).fill(head_fill).border_sides([0.0, 1.0, 1.0, 0.0], grid_line).center()
+            .child(text(label).font(head_font).color(MUTED))
+    };
+    // Column letters along the top and row numbers down the side stay put while the grid
+    // scrolls under them, as Excel's do.
+    let mut header = row().key("sheet-head").sticky_top(0.0).paint_order(2).child(head_cell(head_w, String::new()).sticky_left(0.0).paint_order(3));
+    for (c, w) in widths.iter().enumerate() {
+        header = header.child(head_cell(*w, col_name(sh.first_col + c)));
     }
+    let mut grid = col().key("sheet-grid").fill(WHITE).shadow(1.0, 4.0, PAGE_SHADOW).child(header);
     for (r, cells) in sh.rows.iter().enumerate() {
-        let y = row_h * (r + 1) as f32;
-        grid = grid.child(
-            el().absolute(0.0, y).size(head_w, row_h).fill(BAR).border(0.5, LINE).center()
-                .child(text((sh.first_row + r + 1).to_string()).font(cell_font).color(MUTED)),
-        );
-        for (c, cell) in cells.iter().enumerate() {
-            if covered.contains(&(r, c)) {
-                continue;
-            }
-            let (rs, cs) = spans.get(&(r, c)).copied().unwrap_or((1, 1));
-            let w = xs[(c + cs).min(xs.len() - 1)] - xs[c];
+        let mut line = row().key(format!("sheet-row-{r}")).child(head_cell(head_w, (sh.first_row + r + 1).to_string()).sticky_left(0.0).paint_order(1));
+        let mut c = 0;
+        while c < widths.len() {
+            let (_, cs) = spans.get(&(r, c)).copied().unwrap_or((1, 1));
+            let span = cs.min(widths.len() - c).max(1);
+            let w: f32 = widths[c..c + span].iter().sum();
+            let hidden = covered.contains(&(r, c));
             let mut e = el()
                 .key(format!("cell-{r}-{c}"))
-                .absolute(xs[c], y)
-                .size(w, row_h * rs as f32)
-                .border(0.5, LINE)
-                .px(4.0 * z)
+                .w(w)
+                .h(row_h)
+                .px(5.0 * z)
                 .items_center()
+                .border_sides([0.0, 1.0, 1.0, 0.0], grid_line)
                 .fill(if find_cells.contains(&(r, c)) { FIND } else { WHITE });
-            if let Some(cell) = cell {
-                let color = if cell.kind == CellKind::Error { rgb(0xc0, 0x20, 0x20) } else { INK };
-                let t = text(cell.text.clone()).font(cell_font).color(color).truncate().selectable(true).w_full();
+            if !hidden && let Some(Some(cell)) = cells.get(c) {
+                let color = if cell.kind == CellKind::Error { rgb(0xc6, 0x28, 0x28) } else { INK };
+                let font = if cell.kind == CellKind::Number { cell_font.features("'tnum' 1") } else { cell_font };
+                let t = text(cell.text.clone()).font(font).color(color).truncate().selectable(true).w_full();
                 e = e.child(if cell.kind == CellKind::Number { t.align(rune::Align::End) } else { t });
             }
-            grid = grid.child(e);
+            line = line.child(e);
+            c += span;
         }
+        grid = grid.child(line);
     }
-    out.child(col().key("sheet-scroll").w_full().grow(1.0).min_h(0.0).scroll_xy().child(grid))
+    out.child(col().key("sheet-scroll").w_full().grow(1.0).min_h(0.0).scroll_xy().child(el().px(24.0).pb(40.0).child(grid)))
 }
 
 // ---------- text, Markdown and web pages ----------
