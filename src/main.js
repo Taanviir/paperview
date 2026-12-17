@@ -3,7 +3,7 @@ const path = require('path');
 const { pathToFileURL } = require('url');
 const { execFile } = require('child_process');
 const fs = require('fs/promises');
-const { statSync, readFileSync, writeFileSync } = require('fs');
+const { statSync, readFileSync, writeFileSync, watchFile, unwatchFile } = require('fs');
 
 const signaturePath = () => path.join(app.getPath('userData'), 'signature.png');
 const windowStatePath = () => path.join(app.getPath('userData'), 'window.json');
@@ -157,6 +157,20 @@ ipcMain.handle('read-file', async (_e, p) => {
   const data = await fs.readFile(p);
   lastRead = p;
   return data;
+});
+
+// Watches the open file so the page can reload it after an edit. watchFile checks its size
+// and time once a second, which also works for WSL paths, where Windows doesn't reliably
+// report changes. Only the file the page last read can be watched.
+let watched = null;
+ipcMain.handle('watch-file', (_e, p) => {
+  if (watched) unwatchFile(watched);
+  watched = null;
+  if (!p || p !== lastRead) return;
+  watched = p;
+  watchFile(p, { interval: 1000 }, (now, before) => {
+    if (now.mtimeMs !== before.mtimeMs || now.size !== before.size) win?.webContents.send('file-changed', p, now.mtimeMs === 0);
+  });
 });
 
 // Paperview shows a web page's source; the browser is where it runs.

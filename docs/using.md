@@ -20,7 +20,9 @@ Old .doc and .ppt files aren't supported. Old .xls files are, since the spreadsh
 - **Open folder** (Ctrl+Shift+O) lists every supported file in a folder and all its subfolders, grouped by subfolder. Type in the filter box (Ctrl+F) to narrow the list. Hidden and system folders are skipped. Dropping a folder on the window does the same.
 - **WSL** (Ctrl+L) opens a folder inside WSL. See [Files in WSL](#files-in-wsl).
 
-With a single file open, the sidebar lists the other files in its folder. Click one to switch to it, or step through the list with the ← and → buttons or the arrow keys. F5 reads the folder again after files are added or removed.
+With a single file open, the sidebar lists the other files in its folder. Click one to switch to it, or step through the list with the ← and → buttons or the arrow keys.
+
+If another program saves the open file, Paperview reloads it within a second or two and keeps your zoom and place. If you've placed a signature or text you haven't saved, it leaves the page alone and tells you, so nothing is lost; save, then press F5. F5 also reads the folder again after files are added or removed.
 
 ## The file list
 
@@ -126,7 +128,7 @@ F1 or the ? button shows these in the app.
 | ← → | Previous and next file in the list |
 | Ctrl+B | Show or hide the file list |
 | Ctrl+F | Filter the file list |
-| F5 | Read the folder again |
+| F5 | Read the open file and the folder again |
 | Ctrl+=, Ctrl+-, pinch, Ctrl+wheel | Zoom |
 | Ctrl+0 | Fit to the window |
 | Ctrl+1 | Actual size |

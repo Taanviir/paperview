@@ -443,7 +443,8 @@ const CAN = {
 let openSeq = 0;
 let listSeq = 0;
 
-async function openPath(path) {
+// reload: the open file changed on disk; draw it again where the user was looking.
+async function openPath(path, reload = false) {
   if (!path || !confirmDiscard()) return;
   const kind = kindOf(path);
   if (!kind) return toast('Paperview opens documents, PDFs, slides, spreadsheets, images and text files.', 4000);
@@ -453,6 +454,7 @@ async function openPath(path) {
   try {
     bytes = await busy(window.api.readFile(path));
   } catch (e) {
+    if (reload && /ENOENT|no such file/i.test(e.message)) return toast('This file was moved or deleted.', 5000);
     return toast('Could not read the file: ' + e.message, 4000);
   }
   if (seq !== openSeq) return;
@@ -482,7 +484,8 @@ async function openPath(path) {
   state.cleanup = cleanup || null;
   state.view = view;
   stage.classList.remove('stage');
-  stage.classList.add('arrived');
+  if (!reload) stage.classList.add('arrived');
+  const keep = { zoom: state.zoom, fit: state.fit, top: viewer.scrollTop, left: viewer.scrollLeft };
   docEl.replaceChildren(stage);
   window.api.clearCache();  // drop the previous file's decoded pictures
 
@@ -502,8 +505,31 @@ async function openPath(path) {
   $('tools-sign').hidden = !can.sign;
   $('tools-save').hidden = !can.save && !can.print;
   $('tools-browser').hidden = kind !== 'html';
-  fit();
+  if (reload) {
+    state.fit = keep.fit;
+    applyZoom(keep.fit ? fitZoom() : keep.zoom);
+    viewer.scrollTop = keep.top;
+    viewer.scrollLeft = keep.left;
+  } else {
+    fit();
+  }
+  window.api.watchFile(path);
   refreshList();
+}
+
+// The open file was saved by another program. With nothing placed on it, it reloads in
+// place; with unsaved items, reloading would lose them, so it only says so.
+let changedTimer;
+function onFileChanged(path, gone) {
+  if (path !== state.path) return;
+  clearTimeout(changedTimer);
+  // Editors often write a file in steps; wait for them to finish.
+  changedTimer = setTimeout(() => {
+    if (path !== state.path) return;
+    if (gone) return toast('This file was moved or deleted.', 5000);
+    if (state.stamps.length) return toast('This file changed on disk. Save your items, then press F5 to see the new version.', 7000);
+    openPath(path, true);
+  }, 400);
 }
 
 // One collator for every sort: localeCompare with options builds a new one per call,
@@ -1047,6 +1073,7 @@ function closeFile() {
   openSeq++;
   state.cleanup?.();
   Object.assign(state, { path: null, kind: null, cleanup: null, view: null, data: null, stamps: [], selected: null });
+  window.api.watchFile(null);
   docEl.replaceChildren();
   docEl.style.paddingTop = '';
   document.title = 'Paperview';
@@ -1058,12 +1085,13 @@ function closeFile() {
   renderList();
 }
 
-// F5: read the folder again, for files added or removed since it was opened.
+// F5: read the open file and the folder again.
 async function rereadFolder() {
+  if (state.path) await openPath(state.path, true);
   const dir = state.root || (state.path && dirName(state.path));
   if (!dir || !(await loadFiles(dir, Boolean(state.root)))) return;
   renderList();
-  toast('Folder read again.', 1500);
+  toast('Read again.', 1500);
 }
 
 // ---------- the file list: showing, hiding, resizing ----------
@@ -1801,6 +1829,7 @@ window.addEventListener('beforeunload', (e) => {
 });
 
 window.api.onOpenPath(openAny);
+window.api.onFileChanged(onFileChanged);
 findWsl();
 setDocLoaded(false);
 window.api.initialFile().then((p) => p && openAny(p));
