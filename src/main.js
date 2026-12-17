@@ -7,6 +7,10 @@ const { statSync, readFileSync, writeFileSync, watchFile, unwatchFile } = requir
 
 const { Access, Chosen, isWslPath } = require('./access.js');
 
+// Scrollbars that float over the content and fade when idle, as in VS Code, so a page
+// that starts to scroll doesn't shift sideways by a scrollbar's width.
+app.commandLine.appendSwitch('enable-features', 'OverlayScrollbar');
+
 const signatureDir = () => path.join(app.getPath('userData'), 'signatures');
 const accessPath = () => path.join(app.getPath('userData'), 'access.json');
 
