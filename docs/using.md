@@ -35,6 +35,13 @@ Click the list, or press Ctrl+F then ↓, to move through it with the keyboard:
 | ← on a folder | Fold it, or go up to its parent |
 | ← → on a file | Previous and next file, as anywhere else |
 | A letter | Jump to the next row starting with it |
+| Shift+F10 or the menu key on a folder | Hide it (as right-click does) |
+
+### Hiding folders
+
+Right-click a folder in the list to hide it. **Hide "name"** hides that one folder; **Hide every folder named "name"** hides it anywhere, which suits folders like `dist`, `venv` or `build`. Hidden folders aren't read at all, so hiding a big one also makes its parent open faster.
+
+"N hidden folders" at the bottom of the list shows what's hidden, with **Show again** for each.
 
 ## Zoom
 

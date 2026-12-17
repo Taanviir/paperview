@@ -41,17 +41,19 @@ const isDoc = (name) => isSupported(name) && !name.startsWith('~$');
 const skipDir = (name) => /^[.$]/.test(name) || name === 'node_modules';
 const MAX_DIRS = 20000;
 
-async function findDocs(dir, deep, out, seen) {
+// hidden: the folders the user chose to hide, by name anywhere ("dist") or by full path,
+// both in lower case since Windows paths ignore case.
+async function findDocs(dir, deep, out, seen, hidden) {
   if (seen.dirs++ >= MAX_DIRS) return (seen.truncated = true);
   const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
   const subdirs = [];
   for (const e of entries) {
     const p = path.join(dir, e.name);
     if (e.isFile() && isDoc(e.name)) out.push(p);
-    else if (deep && e.isDirectory() && !skipDir(e.name)) subdirs.push(p);
+    else if (deep && e.isDirectory() && !skipDir(e.name) && !hidden.names.has(e.name.toLowerCase()) && !hidden.paths.has(p.toLowerCase())) subdirs.push(p);
   }
   // Subfolders are read in parallel; the sidebar sorts the result.
-  await Promise.all(subdirs.map((p) => findDocs(p, deep, out, seen)));
+  await Promise.all(subdirs.map((p) => findDocs(p, deep, out, seen, hidden)));
 }
 
 function createWindow() {
@@ -196,11 +198,13 @@ ipcMain.handle('wsl-home', async (_e, name) => {
 });
 
 // Every supported file in dir, and in its subfolders when deep. null if dir is not a folder.
-ipcMain.handle('list-docs', async (_e, dir, deep) => {
+ipcMain.handle('list-docs', async (_e, dir, deep, hide) => {
   if (!isDir(dir)) return null;
+  const strings = (a) => new Set((Array.isArray(a) ? a : []).filter((x) => typeof x === 'string').map((x) => x.toLowerCase()));
+  const hidden = { names: strings(hide?.names), paths: strings(hide?.paths) };
   const files = [];
   const seen = { dirs: 0, truncated: false };
-  await findDocs(dir, deep, files, seen);
+  await findDocs(dir, deep, files, seen, hidden);
   return { files, truncated: seen.truncated };
 });
 
