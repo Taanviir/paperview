@@ -1,0 +1,204 @@
+// Getting around: quick open (Ctrl+P), back and forward (Alt+← →, mouse side buttons),
+// the page indicator with go to page, and remembering the place in each file.
+
+// ---------- quick open ----------
+
+// Scores how well the typed letters match a path, in order but not necessarily together,
+// as in VS Code's Ctrl+P. Letters in the file name, at word starts and in a row score
+// higher. -1 if they don't all appear.
+function fuzzyScore(query, rel) {
+  const name = rel.length - baseName(rel).length;
+  let score = 0, at = 0, run = 0;
+  for (const ch of query) {
+    const i = rel.indexOf(ch, at);
+    if (i < 0) return -1;
+    run = i === at ? run + 1 : 0;
+    score += 1 + run * 2 + (i >= name ? 3 : 0) + (i === 0 || /[\\/ ._-]/.test(rel[i - 1]) ? 4 : 0);
+    at = i + 1;
+  }
+  return score - rel.length / 100;
+}
+
+const quick = { items: [], pick: 0 };
+
+function openQuick() {
+  if (!state.files.length && !history_.stack.length) return toast('Open a folder first.');
+  $('quick-input').value = '';
+  $('quick-dialog').showModal();
+  $('quick-input').focus();
+  fillQuick();
+}
+
+function fillQuick() {
+  const root = trimSep(state.root || (state.path && dirName(state.path)) || '');
+  const q = $('quick-input').value.trim().toLowerCase().replace(/\s+/g, '');
+  if (!q) {
+    // Nothing typed yet: the files opened most recently, newest first.
+    quick.items = [...new Set([...history_.stack].reverse())].filter((p) => p !== state.path).slice(0, 12)
+      .map((p) => ({ path: p, recent: true }));
+  } else {
+    quick.items = state.files
+      .map((p) => ({ path: p, score: fuzzyScore(q, p.slice(root.length + 1).toLowerCase()) }))
+      .filter((x) => x.score >= 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 60);
+  }
+  quick.pick = 0;
+  const list = $('quick-list');
+  list.replaceChildren(...quick.items.map((it, i) => {
+    const li = document.createElement('li');
+    li.role = 'option';
+    li.innerHTML = `${icon(kindOf(it.path))}<span class="qname"></span><span class="qdir"></span>`;
+    li.querySelector('.qname').textContent = baseName(it.path);
+    li.querySelector('.qdir').textContent = it.path.startsWith(root + '\\') ? dirName(it.path).slice(root.length + 1) : dirName(it.path);
+    li.onpointerdown = (e) => e.preventDefault();
+    li.onclick = () => chooseQuick(i);
+    return li;
+  }));
+  if (!quick.items.length) {
+    const li = document.createElement('li');
+    li.className = 'none';
+    li.textContent = q ? 'No files match.' : 'Type part of a file name.';
+    list.append(li);
+  }
+  markQuick();
+}
+
+function markQuick() {
+  [...$('quick-list').children].forEach((li, i) => li.setAttribute('aria-selected', i === quick.pick && !li.classList.contains('none')));
+  $('quick-list').children[quick.pick]?.scrollIntoView({ block: 'nearest' });
+}
+
+function chooseQuick(i = quick.pick) {
+  const it = quick.items[i];
+  if (!it) return;
+  $('quick-dialog').close();
+  if (it.path !== state.path) openPath(it.path);
+}
+
+$('quick-input').addEventListener('input', fillQuick);
+$('quick-input').addEventListener('keydown', (e) => {
+  const n = quick.items.length;
+  if (e.key === 'ArrowDown' && n) quick.pick = (quick.pick + 1) % n;
+  else if (e.key === 'ArrowUp' && n) quick.pick = (quick.pick - 1 + n) % n;
+  else if (e.key === 'Enter') return chooseQuick();
+  else return;
+  e.preventDefault();
+  markQuick();
+});
+$('quick-dialog').addEventListener('click', (e) => e.target === $('quick-dialog') && $('quick-dialog').close());
+
+// ---------- back and forward ----------
+
+const history_ = { stack: [], index: -1, moving: false };
+
+// Called after a file opens. Going back and forward moves along the list instead.
+function rememberVisit(path) {
+  if (history_.moving) return;
+  if (history_.stack[history_.index] === path) return;
+  history_.stack.splice(history_.index + 1);
+  history_.stack.push(path);
+  if (history_.stack.length > 100) history_.stack.shift();
+  history_.index = history_.stack.length - 1;
+}
+
+async function goHistory(delta) {
+  const to = history_.index + delta;
+  const path = history_.stack[to];
+  if (!path) return;
+  history_.moving = true;
+  try {
+    await openPath(path);
+    if (state.path === path) history_.index = to;
+  } finally {
+    history_.moving = false;
+  }
+}
+
+// Mouse side buttons, as in a browser.
+window.addEventListener('mouseup', (e) => {
+  if (e.button !== 3 && e.button !== 4) return;
+  e.preventDefault();
+  goHistory(e.button === 3 ? -1 : 1);
+});
+
+// ---------- page indicator and go to page ----------
+
+const pageLabel = () => (state.kind === 'pptx' ? 'Slide' : 'Page');
+
+function updatePageIndicator() {
+  const all = pages();
+  const btn = $('btn-page');
+  btn.hidden = all.length < 2;
+  if (btn.hidden) return;
+  const i = Math.max(0, all.indexOf(visiblePage()));
+  btn.textContent = `${pageLabel()} ${i + 1} of ${all.length}`;
+}
+
+function goToPage(n) {
+  const page = pages()[n - 1];
+  if (!page) return;
+  viewer.scrollTop += page.getBoundingClientRect().top - viewer.getBoundingClientRect().top - 12;
+}
+
+// The indicator turns into a box to type a page number in.
+function askPage() {
+  const btn = $('btn-page');
+  if (btn.hidden) return;
+  const box = $('page-input');
+  box.max = pages().length;
+  box.value = Math.max(1, pages().indexOf(visiblePage()) + 1);
+  btn.hidden = true;
+  box.hidden = false;
+  box.focus();
+  box.select();
+}
+
+function endAskPage(go) {
+  const box = $('page-input');
+  if (box.hidden) return;
+  if (go) goToPage(Math.min(pages().length, Math.max(1, Number(box.value) || 1)));
+  box.hidden = true;
+  updatePageIndicator();
+}
+
+$('btn-page').onclick = askPage;
+$('page-input').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') endAskPage(true);
+  else if (e.key === 'Escape') endAskPage(false);
+  else return;
+  e.preventDefault();
+  e.stopPropagation();
+});
+$('page-input').addEventListener('blur', () => endAskPage(false));
+let pageFrame;
+viewer.addEventListener('scroll', () => { cancelAnimationFrame(pageFrame); pageFrame = requestAnimationFrame(updatePageIndicator); }, { passive: true });
+
+// ---------- the place in each file ----------
+
+// Where each file was left: how far down (as a share of its height, so a different window
+// size still lands close) and its zoom. The 300 most recent files are kept.
+const PLACES = 'places';
+
+function places() {
+  try { return JSON.parse(localStorage.getItem(PLACES)) || {}; } catch { return {}; }
+}
+
+function savePlace() {
+  if (!state.path || !viewer.scrollHeight) return;
+  const all = places();
+  all[state.path] = { at: viewer.scrollTop / viewer.scrollHeight, zoom: state.zoom, fit: state.fit, t: Date.now() };
+  const keys = Object.keys(all);
+  if (keys.length > 300) keys.sort((a, b) => all[a].t - all[b].t).slice(0, keys.length - 300).forEach((k) => delete all[k]);
+  localStorage.setItem(PLACES, JSON.stringify(all));
+}
+
+// Returns true if the file had a place to go back to.
+function restorePlace(path) {
+  const p = places()[path];
+  if (!p) return false;
+  state.fit = p.fit !== false;
+  applyZoom(state.fit ? fitZoom() : p.zoom || 1);
+  viewer.scrollTop = p.at * viewer.scrollHeight;
+  return true;
+}

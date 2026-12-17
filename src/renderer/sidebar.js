@@ -1,0 +1,454 @@
+// The file list: the folder tree, hiding folders, opening folders, showing and resizing.
+
+// The sidebar: a folder tree under the opened folder (or the open file's own folder).
+// Folders come first, then files, both in natural order. Any folder can be folded; opening
+// a file unfolds the folders above it, as VS Code does. The filter shows only folders with
+// matches, all expanded.
+//
+// A folder can hold tens of thousands of files, so the tree is kept as data (tree.rows)
+// and only the rows in view are drawn, each 28px high. Laying out every row made each
+// resize and each rebuild take hundreds of milliseconds.
+const ROW = 28;
+const tree = { rows: [], focus: -1 };
+
+function renderList() {
+  const filter = $('doc-filter');
+  filter.hidden = !state.root;
+  $('side-title').textContent = state.root ? `${baseName(state.root)} (${state.files.length})` : 'This folder';
+  $('side-title').title = state.root || '';
+
+  const root = trimSep(state.root || (state.path && dirName(state.path)) || '');
+  const query = state.root ? filter.value.trim().toLowerCase() : '';
+  const top = folderTree(state.files, root, query);
+
+  // Only open folders are walked, so folding a big folder makes this cheap.
+  const rows = [];
+  (function walk(node, depth, prefix) {
+    for (const [name, child] of node.dirs) {
+      const key = prefix ? prefix + '/' + name : name;
+      const open = Boolean(query) || !state.collapsed.has(key);
+      rows.push({ folder: true, depth, key, name, count: child.count, open });
+      if (open) walk(child, depth + 1, key);
+    }
+    for (const f of node.files) rows.push(f);
+  })(top, 0, '');
+
+  const list = $('doc-list');
+  const hadFocus = list.contains(document.activeElement);
+  const focused = tree.rows[tree.focus];
+  tree.rows = rows;
+  const current = rows.findIndex((r) => r.path === state.path);
+  // The row that takes Tab focus: a folder that had it, else the open file, else the
+  // row that had it, else the first. Focus on a file moves with the open file, so
+  // stepping with ← → carries it along.
+  const same = focused ? rows.findIndex((r) => r.key === focused.key) : -1;
+  tree.focus = focused?.folder && same >= 0 ? same : current >= 0 ? current : same >= 0 ? same : rows.length ? 0 : -1;
+  list.dataset.empty = rows.length ? '' : state.root ? (query ? 'No matches.' : 'No documents or images here.') : '';
+  list.style.height = (rows.length || (list.dataset.empty ? 1 : 0)) * ROW + 'px';
+  if (current >= 0) scrollRowIntoView(current);
+  drawRows(true);
+  if (hadFocus && tree.focus >= 0) focusRow(tree.focus);
+  fillHiddenList();
+  updateStepButtons();
+}
+
+// The files as a tree of folders, each sorted once. Rebuilt only when the files, the
+// opened folder or the filter change; folding and opening files reuse it.
+let treeCache = {};
+function folderTree(files, root, query) {
+  const sort = state.sort;
+  if (treeCache.files === files && treeCache.root === root && treeCache.query === query && treeCache.sort === sort && treeCache.times === state.times) return treeCache.top;
+  const top = { dirs: new Map(), files: [], count: 0 };
+  for (const f of files) {
+    const rel = f.slice(root.length + 1);
+    if (query && !rel.toLowerCase().includes(query)) continue;
+    const parts = rel.split(/[\\/]/);
+    let node = top;
+    node.count++;
+    for (let i = 0; i < parts.length - 1; i++) {
+      let child = node.dirs.get(parts[i]);
+      if (!child) node.dirs.set(parts[i], (child = { dirs: new Map(), files: [], count: 0 }));
+      node = child;
+      node.count++;
+    }
+    const name = parts.at(-1);
+    const dot = name.lastIndexOf('.');
+    node.files.push({ folder: false, key: f, path: f, name: dot > 0 ? name.slice(0, dot) : name, ext: dot > 0 ? name.slice(dot) : '', full: name });
+  }
+  // By date: newest first, and folders by their newest file, so recent work rises to
+  // the top at every level. Ties and unknown times fall back to the name.
+  const time = (f) => state.times[f.path] || 0;
+  (function latest(node) {
+    node.latest = Math.max(0, ...node.files.map(time), ...[...node.dirs.values()].map(latest));
+    return node.latest;
+  })(top);
+  const byDate = sort === 'date';
+  // order: every file in the order the tree shows them with all folders open.
+  const order = [];
+  (function walk(node, depth) {
+    node.dirs = new Map([...node.dirs].sort((a, b) => (byDate && b[1].latest - a[1].latest) || byName(a[0], b[0])));
+    node.files.sort((a, b) => (byDate && time(b) - time(a)) || byName(a.full, b.full));
+    for (const child of node.dirs.values()) walk(child, depth + 1);
+    for (const f of node.files) { f.depth = depth; order.push(f.path); }
+  })(top, 0);
+  treeCache = { files, root, query, sort, times: state.times, top, order };
+  return top;
+}
+
+function rowElement(r, i) {
+  const li = document.createElement('li');
+  li.className = r.folder ? 'folder' : 'file';
+  li.style.setProperty('--depth', r.depth);
+  li.style.top = i * ROW + 'px';
+  li.dataset.index = i;
+  li.role = 'treeitem';
+  li.setAttribute('aria-level', r.depth + 1);
+  li.tabIndex = i === tree.focus ? 0 : -1;
+  li.title = r.folder ? r.key : r.path;
+  if (!r.folder) {
+    li.draggable = true;
+    li.dataset.drag = r.path;
+  }
+  if (r.folder) {
+    li.setAttribute('aria-expanded', r.open);
+    li.innerHTML = `${icon('chevron', 'chev')}<span class="name"></span><span class="count">${r.count}</span>`;
+    li.querySelector('.name').textContent = r.name;
+  } else {
+    li.innerHTML = `${icon(kindOf(r.path))}<span class="label"><span class="name"></span><span class="ext"></span></span>`;
+    li.querySelector('.name').textContent = r.name;
+    li.querySelector('.ext').textContent = r.ext;
+    if (r.path === state.path) li.classList.add('current');
+  }
+  return li;
+}
+
+// Draws the rows in view plus a screen's worth either side, and the focused row wherever
+// it is, so Tab always has a row to land on. As in VS Code's list, scrolling only adds the
+// rows coming into view and removes the ones leaving; rebuild redraws all after a change.
+const drawn = new Map();  // row index -> its <li>
+function drawRows(rebuild = false) {
+  const side = $('sidebar');
+  const list = $('doc-list');
+  if (rebuild) {
+    drawn.clear();
+    list.replaceChildren();
+  }
+  const from = Math.max(0, Math.floor((side.scrollTop - list.offsetTop) / ROW) - 30);
+  const to = Math.min(tree.rows.length, Math.ceil((side.scrollTop + side.clientHeight - list.offsetTop) / ROW) + 30);
+  const want = (i) => (i >= from && i < to) || i === tree.focus;
+  for (const [i, li] of drawn) if (!want(i)) { li.remove(); drawn.delete(i); }
+  const add = [];
+  for (let i = from; i < to; i++) if (!drawn.has(i)) add.push(i);
+  if (tree.focus >= 0 && !drawn.has(tree.focus) && !add.includes(tree.focus)) add.push(tree.focus);
+  for (const i of add) {
+    const li = rowElement(tree.rows[i], i);
+    drawn.set(i, li);
+    list.append(li);
+  }
+  for (const [i, li] of drawn) li.tabIndex = i === tree.focus ? 0 : -1;
+}
+
+function scrollRowIntoView(i) {
+  const side = $('sidebar');
+  const y = $('doc-list').offsetTop + i * ROW;
+  if (y < side.scrollTop + ROW) side.scrollTop = y - ROW;
+  else if (y + ROW > side.scrollTop + side.clientHeight - ROW) side.scrollTop = y + 2 * ROW - side.clientHeight;
+}
+
+function focusRow(i) {
+  if (!tree.rows[i]) return;
+  tree.focus = i;
+  scrollRowIntoView(i);
+  drawRows();
+  $('doc-list').querySelector(`[data-index="${i}"]`)?.focus({ preventScroll: true });
+}
+
+// A click, Enter or Space on a row: a folder folds or unfolds, a file opens.
+function activateRow(i) {
+  const r = tree.rows[i];
+  if (!r) return;
+  tree.focus = i;
+  if (r.folder) {
+    if (state.collapsed.has(r.key)) state.collapsed.delete(r.key);
+    else state.collapsed.add(r.key);
+    renderList();
+  } else if (r.path !== state.path) {
+    openPath(r.path);
+  }
+}
+
+// Arrow keys in the file list: up and down move, Enter opens. On a folder, right and left
+// unfold and fold it; on a file they step to the next or previous file, as everywhere
+// else. Typing a letter jumps to the next row starting with it.
+function onTreeKey(e) {
+  const li = e.target.closest('[role=treeitem]');
+  if (!li || e.ctrlKey || e.metaKey || e.altKey) return;
+  const rows = tree.rows;
+  const i = Number(li.dataset.index);
+  const r = rows[i];
+  switch (e.key) {
+    case 'ArrowDown': focusRow(i + 1); break;
+    case 'ArrowUp': i === 0 && state.root ? focusFilter() : focusRow(i - 1); break;
+    case 'Home': focusRow(0); break;
+    case 'End': focusRow(rows.length - 1); break;
+    case 'PageDown': focusRow(Math.min(rows.length - 1, i + 10)); break;
+    case 'PageUp': focusRow(Math.max(0, i - 10)); break;
+    case 'Enter':
+    case ' ': activateRow(i); break;
+    case 'ContextMenu': r.folder ? showFolderMenu(r, li) : showFileMenu(r.path, li); break;
+    case 'F10': if (!e.shiftKey) return; r.folder ? showFolderMenu(r, li) : showFileMenu(r.path, li); break;
+    case 'ArrowRight':
+      if (!r.folder) return;
+      if (!r.open) activateRow(i);
+      else if (rows[i + 1]?.depth > r.depth) focusRow(i + 1);
+      break;
+    case 'ArrowLeft': {
+      if (!r.folder) return;
+      // While filtering, every folder with a match stays open.
+      if (r.open && !$('doc-filter').value) activateRow(i);
+      else focusRow(rows.slice(0, i).findLastIndex((x) => x.depth < r.depth));
+      break;
+    }
+    default: {
+      if (e.key.length !== 1 || !/\S/.test(e.key)) return;
+      const k = e.key.toLowerCase();
+      const order = [...rows.keys()].slice(i + 1).concat([...rows.keys()].slice(0, i));
+      const hit = order.find((j) => rows[j].name.toLowerCase().startsWith(k));
+      if (hit !== undefined) focusRow(hit);
+    }
+  }
+  e.preventDefault();
+  e.stopPropagation();
+}
+
+// ---------- hiding folders ----------
+
+// Folders the user hid from the file list: every folder with a name ("dist", "venv"), or
+// one folder by its full path. They're skipped when a folder is read, so hiding a big
+// one also makes opening its parent faster.
+function hiddenFolders() {
+  try {
+    const h = JSON.parse(localStorage.getItem('hiddenFolders'));
+    return { names: h?.names || [], paths: h?.paths || [] };
+  } catch {
+    return { names: [], paths: [] };
+  }
+}
+
+const saveHidden = (h) => localStorage.setItem('hiddenFolders', JSON.stringify(h));
+
+// The path of a folder row, from the opened folder and the row's key ("a/b").
+const folderPath = (key) => trimSep(state.root) + '\\' + key.split('/').join('\\');
+
+function isHiddenFile(f, h) {
+  const lower = f.toLowerCase();
+  if (h.paths.some((p) => lower.startsWith(p.toLowerCase() + '\\'))) return true;
+  const dirs = f.slice(trimSep(state.root || '').length + 1).split(/[\\/]/).slice(0, -1);
+  return dirs.some((d) => h.names.some((n) => n.toLowerCase() === d.toLowerCase()));
+}
+
+function hideFolder(how, r) {
+  const h = hiddenFolders();
+  if (how === 'name' && !h.names.some((n) => n.toLowerCase() === r.name.toLowerCase())) h.names.push(r.name);
+  if (how === 'path') h.paths.push(folderPath(r.key));
+  saveHidden(h);
+  state.files = state.files.filter((f) => !isHiddenFile(f, h));
+  if (state.path && state.root && isHiddenFile(state.path, h)) closeFile();
+  renderList();
+  toast(how === 'name' ? `Folders named "${r.name}" are hidden.` : `"${r.name}" is hidden.`);
+}
+
+async function showHiddenAgain(kind, value) {
+  const h = hiddenFolders();
+  h[kind] = h[kind].filter((x) => x !== value);
+  saveHidden(h);
+  fillHiddenList();
+  if (state.root && (await loadFiles(state.root, true))) renderList();
+}
+
+// The hide menu for a folder ({ name, key }), from the file list or the card view. Inside
+// the card view it has to live in that dialog: a modal dialog blocks everything outside.
+let menuReturn = null;
+function showFolderMenu(r, anchor, x, y) {
+  if (!r?.folder || !state.root) return;
+  const menu = $('folder-menu');
+  menuReturn = document.activeElement;
+  (anchor.closest('dialog') || document.body).append(menu);
+  menu.querySelector('[data-how="path"]').textContent = `Hide "${r.name}"`;
+  menu.querySelector('[data-how="name"]').textContent = `Hide every folder named "${r.name}"`;
+  menu.onclick = (e) => {
+    const how = e.target.closest('button')?.dataset.how;
+    if (!how) return;
+    closeMenu();
+    hideFolder(how, r);
+    if ($('cards-dialog').open) drawCards();
+  };
+  menu.hidden = false;
+  const box = anchor.getBoundingClientRect();
+  menu.style.left = Math.min(x ?? box.left + 24, innerWidth - menu.offsetWidth - 8) + 'px';
+  menu.style.top = Math.min(y ?? box.bottom, innerHeight - menu.offsetHeight - 8) + 'px';
+  menu.querySelector('button').focus();
+}
+
+function closeMenu() {
+  for (const id of ['folder-menu', 'file-menu']) {
+    const menu = $(id);
+    menu.hidden = true;
+    if (menu.parentElement !== document.body) document.body.append(menu);
+  }
+}
+
+function fillHiddenList() {
+  const h = hiddenFolders();
+  const items = [
+    ...h.names.map((n) => ['names', n, `Every folder named "${n}"`]),
+    ...h.paths.map((p) => ['paths', p, p]),
+  ].map(([kind, value, text]) => {
+    const li = document.createElement('li');
+    const label = document.createElement('span');
+    label.textContent = text;
+    const show = document.createElement('button');
+    show.type = 'button';
+    show.textContent = 'Show again';
+    show.onclick = () => showHiddenAgain(kind, value);
+    li.append(label, show);
+    return li;
+  });
+  $('hidden-items').replaceChildren(...items);
+  $('hidden-empty').hidden = items.length > 0;
+  const count = items.length;
+  $('hidden-note').hidden = !count || !state.root;
+  $('hidden-note').textContent = count === 1 ? '1 hidden folder' : `${count} hidden folders`;
+}
+
+function focusFilter() {
+  if (!state.root) return focusRow(Math.max(0, tree.focus));
+  setSidebar(true);
+  $('doc-filter').focus();
+  $('doc-filter').select();
+}
+
+// In the filter: Down goes into the list, Enter opens the first match, Esc clears.
+function onFilterKey(e) {
+  const filter = $('doc-filter');
+  if (e.key === 'ArrowDown' && tree.rows.length) focusRow(0);
+  else if (e.key === 'Enter') activateRow(tree.rows.findIndex((r) => !r.folder));
+  else if (e.key === 'Escape' && filter.value) { filter.value = ''; renderList(); }
+  else if (e.key === 'Escape') tree.rows.length ? focusRow(Math.max(0, tree.focus)) : filter.blur();
+  else return;
+  e.preventDefault();
+  e.stopPropagation();
+}
+
+// The files before and after the open one, in the order the sidebar shows them (filter
+// included). Files in folded folders are skipped, even when the open file is one of them.
+function neighbours() {
+  const shown = new Set(tree.rows.filter((r) => !r.folder).map((r) => r.path));
+  const order = treeCache.order || [];
+  const i = order.indexOf(state.path);
+  if (i < 0) return { prev: null, next: null };
+  let prev = null, next = null;
+  for (let j = i - 1; j >= 0 && !prev; j--) if (shown.has(order[j])) prev = order[j];
+  for (let j = i + 1; j < order.length && !next; j++) if (shown.has(order[j])) next = order[j];
+  return { prev, next };
+}
+
+// Unfolds the folders above a file, so opening it shows it in the list.
+function reveal(path) {
+  if (!state.root || !isInside(path, state.root)) return;
+  const parts = path.slice(trimSep(state.root).length + 1).split(/[\\/]/).slice(0, -1);
+  for (let n = 1; n <= parts.length; n++) state.collapsed.delete(parts.slice(0, n).join('/'));
+}
+
+function updateStepButtons() {
+  const { prev, next } = neighbours();
+  $('btn-prev').disabled = !prev;
+  $('btn-next').disabled = !next;
+}
+
+function stepFile(delta) {
+  const target = neighbours()[delta < 0 ? 'prev' : 'next'];
+  if (target) openPath(target);
+}
+
+// quiet: reopening the last session, where a folder that's gone or no longer allowed is
+// simply skipped.
+async function openFolder(dir, quiet = false) {
+  if (!dir) return;
+  const listed = await loadFiles(dir, true);
+  if (listed === null) return;
+  if (!listed) return quiet || toast('That folder could not be read.');
+  state.root = dir;
+  setSidebar(true);
+  state.collapsed = new Set();
+  $('doc-filter').value = '';
+  renderList();
+  if (!state.path) {
+    $('empty-msg').textContent = state.files.length
+      ? 'Pick a file from the list on the left.'
+      : 'There are no documents or images in this folder or its subfolders.';
+  }
+}
+
+const openAny = (p) => (kindOf(p) ? openPath(p) : openFolder(p));
+
+// ---------- the file list: showing, hiding, resizing ----------
+
+const SIDEBAR_WIDTH = 250;
+function setSidebar(shown) {
+  document.body.classList.toggle('side-hidden', !shown);
+  $('btn-sidebar').setAttribute('aria-pressed', shown);
+  localStorage.setItem('sidebarHidden', shown ? '' : '1');
+}
+const sidebarShown = () => !document.body.classList.contains('side-hidden');
+
+// Set on the sidebar itself: a variable on <body> would restyle the whole page each move.
+function setSidebarWidth(w, keep = true) {
+  w = Math.round(Math.min(Math.max(w, 180), Math.min(560, innerWidth - 320)));
+  $('sidebar').style.setProperty('--side-w', w + 'px');
+  if (keep) localStorage.setItem('sidebarWidth', w);
+}
+
+(function setupSidebar() {
+  setSidebarWidth(Number(localStorage.getItem('sidebarWidth')) || SIDEBAR_WIDTH);
+  setSidebar(!localStorage.getItem('sidebarHidden'));
+  // No animation on the first paint, only when toggled.
+  requestAnimationFrame(() => requestAnimationFrame(() => document.body.classList.add('animate')));
+  const edge = $('sidebar-edge');
+  edge.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    edge.setPointerCapture(e.pointerId);
+    document.body.classList.add('resizing');
+    const left = $('sidebar').getBoundingClientRect().left;
+    const move = (ev) => setSidebarWidth(ev.clientX - left, false);
+    edge.addEventListener('pointermove', move);
+    edge.addEventListener('pointerup', (ev) => {
+      edge.removeEventListener('pointermove', move);
+      document.body.classList.remove('resizing');
+      setSidebarWidth(ev.clientX - left);
+    }, { once: true });
+  });
+  edge.addEventListener('dblclick', () => setSidebarWidth(SIDEBAR_WIDTH));
+  edge.tabIndex = 0;
+  edge.addEventListener('keydown', (e) => {
+    const w = $('sidebar').offsetWidth;
+    if (e.key === 'ArrowLeft') setSidebarWidth(w - 20);
+    else if (e.key === 'ArrowRight') setSidebarWidth(w + 20);
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  });
+})();
+
+function confirmDiscard() {
+  return !state.stamps.length || confirm('You have added items that are not saved. Discard them?');
+}
+
+async function openDialog() {
+  const p = await window.api.openDialog();
+  if (p) openPath(p);
+}
+
+async function openFolderDialog() {
+  openFolder(await window.api.openFolderDialog());
+}

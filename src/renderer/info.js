@@ -1,0 +1,100 @@
+// The info panel on the right (Ctrl+I): the open file's details, its document properties
+// and an outline to jump through.
+
+const infoShown = () => !$('info-panel').hidden;
+
+function setInfo(shown) {
+  $('info-panel').hidden = !shown;
+  $('btn-info').setAttribute('aria-pressed', shown);
+  localStorage.setItem('infoShown', shown ? '1' : '');
+  if (shown) updateInfo();
+}
+
+const fmtSize = (n) => n < 1024 ? n + ' bytes' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
+const fmtDate = (t) => t ? new Date(t).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '';
+
+// Title, author and dates from an Office file's docProps/core.xml.
+async function officeProps(bytes) {
+  if (bytes[0] !== 0x50 || bytes[1] !== 0x4b) return [];  // not a zip: .xls, .ods are read elsewhere
+  try {
+    const zip = await JSZip.loadAsync(bytes);
+    const core = await zip.file('docProps/core.xml')?.async('string');
+    if (!core) return [];
+    const xml = new DOMParser().parseFromString(core, 'application/xml');
+    const get = (tag) => xml.getElementsByTagNameNS('*', tag)[0]?.textContent.trim() || '';
+    return [
+      ['Title', get('title')], ['Subject', get('subject')], ['Author', get('creator')],
+      ['Last saved by', get('lastModifiedBy')], ['Created', fmtDate(Date.parse(get('created')))],
+      ['Saved', fmtDate(Date.parse(get('modified')))],
+    ];
+  } catch {
+    return [];
+  }
+}
+
+// Headings as drawn: Word's heading styles, and Markdown's h1 to h3.
+function headingOutline() {
+  const out = [];
+  for (const el of docEl.querySelectorAll('h1, h2, h3, p[class*="_heading"], p[class*="_title"]')) {
+    const m = /_heading-?(\d)/.exec(el.className);
+    const level = el.tagName[0] === 'H' ? Number(el.tagName[1]) : m ? Number(m[1]) : 1;
+    const title = el.textContent.trim();
+    if (title && level <= 3) out.push({ title, level, go: () => (viewer.scrollTop += el.getBoundingClientRect().top - viewer.getBoundingClientRect().top - 16) });
+  }
+  return out.slice(0, 500);
+}
+
+let infoSeq = 0;
+async function updateInfo() {
+  if (!infoShown()) return;
+  const seq = ++infoSeq;
+  const props = $('info-props');
+  const outline = $('info-outline');
+  if (!state.path) {
+    props.replaceChildren(Object.assign(document.createElement('p'), { className: 'hint', textContent: 'No file is open.' }));
+    outline.replaceChildren();
+    $('info-outline-head').hidden = true;
+    return;
+  }
+  const path = state.path;
+  const rows = [['Name', baseName(path)], ['Type', FileTypes.KINDS[state.kind]?.label.replace(/s$/, '') || ''], ['Folder', dirName(path)]];
+  const all = pages();
+  if (all.length && ['docx', 'pdf', 'pptx'].includes(state.kind)) rows.push([state.kind === 'pptx' ? 'Slides' : 'Pages', String(all.length)]);
+  const img = state.kind === 'image' && docEl.querySelector('.pv-image img');
+  if (img) rows.push(['Size in pixels', `${img.naturalWidth} × ${img.naturalHeight}`]);
+  const [stat, extra, list] = await Promise.all([
+    window.api.fileInfo(path).catch(() => null),
+    state.view?.info?.() ?? (['docx', 'pptx', 'sheet'].includes(state.kind) ? officeProps(state.data) : []),
+    state.view?.outline?.() ?? headingOutline(),
+  ]);
+  if (seq !== infoSeq || path !== state.path) return;
+  if (stat) rows.push(['File size', fmtSize(stat.size)], ['Modified', fmtDate(stat.modified)], ['Created', fmtDate(stat.created)]);
+  // The file on disk, then what the document says about itself: both have their own dates.
+  const section = (title, pairs) => {
+    const filled = pairs.filter(([, v]) => v);
+    if (!filled.length) return [];
+    const dl = document.createElement('dl');
+    for (const [k, v] of filled) {
+      const dt = document.createElement('dt');
+      dt.textContent = k;
+      const dd = document.createElement('dd');
+      dd.textContent = v;
+      dl.append(dt, dd);
+    }
+    return [Object.assign(document.createElement('h3'), { textContent: title }), dl];
+  };
+  props.replaceChildren(...section('File', rows), ...section('Document', extra || []));
+  $('info-outline-head').hidden = !list?.length;
+  outline.replaceChildren(...(list || []).map((item) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = item.title;
+    b.style.setProperty('--level', item.level - 1);
+    b.onclick = item.go;
+    return b;
+  }));
+}
+
+$('btn-info').onclick = () => setInfo(!infoShown());
+$('info-close').onclick = () => setInfo(false);
+if (localStorage.getItem('infoShown')) setInfo(true);

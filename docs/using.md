@@ -17,20 +17,35 @@ Paperview opens:
 Old .doc and .ppt files aren't supported. Old .xls files are, since the spreadsheet reader handles them.
 
 - **Open** (Ctrl+O) picks one file. You can also drop a file on the window, or use the right-click menu if you [installed it](installing.md).
-- **Open folder** (Ctrl+Shift+O) lists every supported file in a folder and all its subfolders, grouped by subfolder. Type in the filter box (Ctrl+F) to narrow the list. Hidden and system folders are skipped. Dropping a folder on the window does the same.
+- **Open folder** (Ctrl+Shift+O) lists every supported file in a folder and all its subfolders, grouped by subfolder. Type in the filter box (Ctrl+Shift+F) to narrow the list. Hidden and system folders are skipped. Dropping a folder on the window does the same.
 - **WSL** (Ctrl+L) opens a folder inside WSL. See [Files in WSL](#files-in-wsl).
 
 With a single file open, the sidebar lists the other files in its folder. Click one to switch to it, or step through the list with the ← and → buttons or the arrow keys. Click a folder to fold it; ← and → skip files in folded folders. Opening a file unfolds the folders above it.
 
 If another program saves the open file, Paperview reloads it within a second or two and keeps your zoom and place. If you've placed a signature or text you haven't saved, it leaves the page alone and tells you, so nothing is lost; save, then press F5. F5 also reads the folder again after files are added or removed.
 
-Paperview reopens where you left it: the same folder, the same file, at the same zoom and place. Opening a file or folder from Explorer or the `paperview` command opens that instead.
+Paperview reopens where you left it: the same folder and the same file. Opening a file or folder from Explorer or the `paperview` command opens that instead.
+
+## Getting around
+
+- **Quick open** (Ctrl+P): type a few letters of a file name, in order but not necessarily together, and press Enter. With nothing typed, it lists the files you opened most recently.
+- **Back and forward** (Alt+← and Alt+→, or the mouse's side buttons) go through the files you opened, as in a browser.
+- **Find** (Ctrl+F) searches the open document. Enter and Shift+Enter, or F3 and Shift+F3, go to the next and previous match. Esc closes it.
+- **The page number** in the toolbar shows where you are. Click it, or press Ctrl+Shift+G, and type a page number to go there.
+- **Each file remembers its place.** Going back to a file opens it at the page and zoom you left it at. The last 300 files are remembered.
+- **Opened files** appear in the jump list of Paperview's taskbar button, if you [installed it](installing.md).
 
 ## The file list
 
 Ctrl+B or the button at the far left of the toolbar hides the list and gives the page the whole window. Drag the list's right edge to make it wider; double-click the edge to reset it. Paperview remembers both, and the window's size and place, for next time.
 
-Click the list, or press Ctrl+F then ↓, to move through it with the keyboard:
+**A–Z** at the top of the list switches to **Newest**, which puts the most recently changed files, and the folders holding them, first. The refresh button next to it reads the folder again, as F5 does.
+
+Right-click a file, or select it and press Shift+F10, for **Open in its usual app** (Word for a .docx, for example), **Show in Explorer**, **Copy path** and **Rename**. Drag a file from the list or the card view into an email, a chat or Explorer to hand it over.
+
+**Ctrl+I**, or the panel button at the right of the toolbar, opens the details panel: the file's size and dates, what the document says about itself (title, author, when it was written), and its outline. Click an outline entry to go there. PDFs use their bookmarks; Word files and Markdown use their headings.
+
+Click the list, or press Ctrl+Shift+F then ↓, to move through it with the keyboard:
 
 | Keys | In the file list |
 | --- | --- |
@@ -95,7 +110,11 @@ Run `paperview` on its own, or with `--help`, to see these examples.
 
 Press **Signature**, then draw with the mouse or a pen, or press **Load image…** to use a scan of your signature. Press **Place** and it lands in the middle of the page you're looking at. Drag it into position and drag the blue corner to resize it.
 
-"Remember for next time" keeps the signature on this computer for the next time you press Signature. Untick it to forget it.
+"Save for next time" keeps it on this computer. Saved signatures show at the top the next time you press Signature; click one to place it as it was saved. Up to eight are kept, so initials and a company stamp can sit next to your signature. Hover one and press × to forget it.
+
+**Date** adds today's date as text, written out in full.
+
+**On every page**, in the bar that appears while an item is selected, puts a copy at the same spot on every other page. That's useful for initials on each page of a contract.
 
 ## Adding text
 
@@ -114,7 +133,7 @@ Click an item to select it, and press Delete or the × on it to remove it.
 
 Saving never changes the original file. Text you add is saved as a picture, so it can't be edited as text in Word afterwards.
 
-**Export PDF** (Ctrl+P) saves the pages exactly as you see them, items included. For a PDF, Save PDF is better: Export PDF prints the pages as pictures. Use it only for a PDF that is locked against changes, which Save PDF can't write to.
+**Export PDF** (Ctrl+E) saves the pages exactly as you see them, items included. For a PDF, Save PDF is better: Export PDF prints the pages as pictures. Use it only for a PDF that is locked against changes, which Save PDF can't write to.
 
 ## Spreadsheets and text
 
@@ -137,20 +156,29 @@ F1 or the ? button shows these in the app.
 | Ctrl+O | Open a file |
 | Ctrl+Shift+O | Open a folder |
 | Ctrl+L | Open a folder in WSL |
+| Ctrl+P | Quick open |
 | Ctrl+W | Close the file |
 | ← → | Previous and next file in the list |
+| Alt+← Alt+→, mouse side buttons | Back and forward |
+| Ctrl+F | Find in the document |
+| F3, Shift+F3 | Next and previous match |
+| Ctrl+Shift+G | Go to page |
 | Ctrl+B | Show or hide the file list |
-| Ctrl+F | Filter the file list |
+| Ctrl+Shift+F | Filter the file list |
 | Ctrl+G | Card view of the folder |
 | Ctrl+H | Hide the selected folder |
 | Ctrl+Shift+H | Hide every folder with the selected folder's name |
+| Ctrl+I | Details and outline |
 | F5 | Read the open file and the folder again |
+| Shift+F5 | Present |
 | Ctrl+=, Ctrl+-, pinch, Ctrl+wheel | Zoom |
 | Ctrl+0 | Fit to the window |
 | Ctrl+1 | Actual size |
+| Ctrl+R, Ctrl+Shift+R | Turn a picture or PDF |
 | F11 | Full screen |
 | Ctrl+S | Save |
-| Ctrl+P | Export PDF |
+| Ctrl+E | Export PDF |
+| Ctrl+Shift+P | Print |
 | Delete | Remove the selected item |
 | Esc | Deselect |
 
@@ -164,4 +192,14 @@ Pages are drawn by [docx-preview](https://github.com/VolodymyrBaydalka/docxjs), 
 
 ## Links in documents
 
-Clicking a web or email link in a document opens it in your browser or mail app. Any other kind of link does nothing. A document can't load files from your computer or the network.
+Clicking a web or email link in a document asks first, showing the address, then opens it in your browser or mail app. Any other kind of link does nothing. A document can't load files from your computer or the network.
+
+## Presenting, turning and printing
+
+- **Present** (Shift+F5) fills the screen with one page at a time, as PowerPoint's slide show does. Arrow keys, Space or a click move by page; past the last page they go on to the next file, so a folder of pictures plays as a slideshow. Esc ends it.
+- **Turn** a picture or PDF with Ctrl+R, or Ctrl+Shift+R the other way. Saving a turned picture keeps the turn. Signatures placed on a turned PDF are saved upright as you placed them.
+- **Print** (Ctrl+Shift+P) opens Windows' print dialog, with the pages laid out as Export PDF lays them out.
+
+## New versions
+
+Once a day Paperview asks GitHub whether there's a newer release. If there is, a button in the toolbar says so and opens the release page. Nothing is sent besides that request.

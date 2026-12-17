@@ -16,9 +16,26 @@ contextBridge.exposeInMainWorld('api', {
   writeFile: call('write-file'),
   printPdf: call('print-pdf'),
   openInBrowser: call('open-in-browser'),
-  loadSignature: call('load-signature'),
-  storeSignature: call('store-signature'),
-  pathForFile: (file) => webUtils.getPathForFile(file),
+  listSignatures: call('list-signatures'),
+  addSignature: call('add-signature'),
+  removeSignature: call('remove-signature'),
+  showInFolder: call('show-in-folder'),
+  openDefault: call('open-default'),
+  copyPath: call('copy-path'),
+  renameFile: call('rename-file'),
+  startDrag: (p) => ipcRenderer.send('start-drag', p),
+  fileInfo: call('file-info'),
+  fileTimes: call('file-times'),
+  print: call('print'),
+  onRelease: (fn) => ipcRenderer.on('release', (_e, v) => fn(v)),
+  // A dropped file's path. Getting it here also lets the page read it: only a real file
+  // the user dropped has a path.
+  pathForFile: (file) => {
+    const p = webUtils.getPathForFile(file);
+    if (p) ipcRenderer.send('grant-dropped', p);
+    return p;
+  },
+  grantWsl: call('grant-wsl'),
   clearCache: () => webFrame.clearCache(),
   onOpenPath: (fn) => ipcRenderer.on('open-path', (_e, p) => fn(p)),
   watchFile: call('watch-file'),

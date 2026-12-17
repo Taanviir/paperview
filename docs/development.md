@@ -15,7 +15,7 @@ pnpm install:win
 
 | Command | What it does |
 | --- | --- |
-| `pnpm test` | Checks the DOCX writer: items land on the paragraph the viewer showed them next to, and the saved file still opens. GitHub Actions runs it on every push. |
+| `pnpm test` | Runs the three tests below. GitHub Actions runs them on every push. |
 | `pnpm build:win` | Runs `build/build-win.sh`. It packages the app into `dist/win-unpacked`, sets the icon and version info with `rcedit.exe`, then zips it as `dist/Paperview-win-x64.zip` for releases. |
 | `pnpm install:win` | Installs `dist/win-unpacked` for the current Windows user. See [installing.md](installing.md). |
 | `pnpm start` | Runs the app from source. On Linux this needs Electron's system libraries (`libnss3`, `libasound2`). |
@@ -32,15 +32,19 @@ pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`)
 
 | Path | What's in it |
 | --- | --- |
-| `src/main.js` | The Electron main process: the window, file access, folder scanning, finding WSL distributions and PDF export. |
+| `src/main.js` | The Electron main process: the window, reading and listing files, file actions, finding WSL distributions, printing, PDF export and the release check. |
+| `src/access.js` | Which paths the page may read: only inside places the user opened. Also the one-use rule for save paths. |
 | `src/preload.js` | The small API the page can call (`window.api`). |
 | `src/renderer/index.html`, `style.css` | The page. |
-| `src/renderer/app.js` | Opening and drawing each file type, the sidebar, placing signatures and text, saving. |
+| `src/renderer/*.js` | The page's code, loaded in the order `index.html` lists, one script per part: `core` (state and helpers), `renderers` (drawing each file type), `open`, `sidebar`, `cards`, `wsl`, `view` (zoom), `stamps`, `signature`, `save`, `find`, `navigate` (quick open, history, pages), `files` (file menu, sorting), `info`, `present` (present, turn, print), then `start`, which wires up keys and starts the app once everything is defined. |
 | `src/renderer/docx-edit.js` | Writes items into a .docx as floating pictures. Also used by the test. |
+| `src/renderer/pdf-place.js` | Where an item shown on a PDF page goes in the PDF. Also used by the test. |
 | `src/renderer/file-types.js` | The file types Paperview opens. Used by both `src/main.js` and the page. |
 | `build/` | The icon, the WSL build script, and the Windows install and uninstall scripts. |
 | `build/wsl/paperview` | The `paperview` shell command. It ships in the app's `resources/wsl` folder and finds `Paperview.exe` from there. |
-| `test/stamp.test.js` | The DOCX writer test. |
+| `test/stamp.test.js` | The DOCX writer: items land on the paragraph they were shown next to, and the saved file still opens. |
+| `test/access.test.js` | Reads stay inside opened places (case, `..`, look-alike folder names, WSL), and each save path works once. |
+| `test/pdf-place.test.mjs` | Signed PDF items land where they were shown, upright, on pages turned 0 to 270 degrees and on a cropped page. It reads the saved PDF back with PDF.js to check. |
 
 The install scripts keep their own list of file extensions. If you add a file type to `src/renderer/file-types.js`, add it to `build/windows/install.ps1` and `uninstall.ps1` too.
 
@@ -67,6 +71,8 @@ Paperview opens files from anywhere, so the page is treated as untrusted:
 
 - The page may load only the app's own files plus `blob:` and `data:` URLs. A document can't reach the disk or a network share, which on Windows would send the user's credentials.
 - Links open in the browser only for http, https and mailto. The window never navigates away from the app.
-- The page can read only supported file types, and can write only to a path the user just picked in a save dialog.
+- The page can read only supported file types, and only inside places the user opened: a folder or file from a dialog, a drop, the command line, the WSL picker or a save dialog (`src/access.js`). Opening a file allows its folder, so the files beside it show. The list of places is kept between runs, so the last session can reopen. File actions (show in Explorer, open in another app, rename, drag out) follow the same rule. The WSL picker's choice is page code, so the main process accepts it only for WSL paths.
+- The page can write only to a path the user just picked in a save dialog, once.
+- Every link asks before it opens, showing its address, so a document can't quietly send data out in one.
 - PDF.js runs with `isEvalSupported: false` and without scripting or XFA forms. The page's CSP allows `wasm-unsafe-eval` only so PDF.js can decode JPEG 2000 and JBIG2 images.
 - Spreadsheet cells go into the page as text, never as HTML. Markdown is rendered with raw HTML off, so a file can't add its own markup.

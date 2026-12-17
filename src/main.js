@@ -1,11 +1,29 @@
-const { app, BrowserWindow, ipcMain, dialog, Menu, shell, session, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, shell, session, screen, clipboard } = require('electron');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const { execFile } = require('child_process');
 const fs = require('fs/promises');
 const { statSync, readFileSync, writeFileSync, watchFile, unwatchFile } = require('fs');
 
-const signaturePath = () => path.join(app.getPath('userData'), 'signature.png');
+const { Access, Chosen, isWslPath } = require('./access.js');
+
+const signatureDir = () => path.join(app.getPath('userData'), 'signatures');
+const accessPath = () => path.join(app.getPath('userData'), 'access.json');
+
+// The places the page may read, kept between runs so the last session can reopen.
+let access = new Access();
+function loadAccess() {
+  try { access = new Access(JSON.parse(readFileSync(accessPath(), 'utf8'))); } catch {}
+}
+function grant(p, isFolder) {
+  if (isFolder) access.grantFolder(p);
+  else access.grantFile(p);
+  try { writeFileSync(accessPath(), JSON.stringify(access.list())); } catch {}
+}
+const grantAny = (p) => p && grant(p, isDir(p));
+function mustAllow(p) {
+  if (!access.allows(p)) throw new Error('Paperview can only open files in folders you opened.');
+}
 const windowStatePath = () => path.join(app.getPath('userData'), 'window.json');
 // The app's folder: src/ plus the node_modules the page loads from.
 const APP_URL = pathToFileURL(path.join(__dirname, '..')).href + '/';
@@ -105,8 +123,19 @@ function createWindow() {
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 }
 
+// Links always ask first. Besides being polite, it means a document can't quietly send
+// anything out by opening an address with data in it.
 function openLink(url) {
-  if (/^(https?|mailto):/i.test(url)) shell.openExternal(url);
+  if (!/^(https?|mailto):/i.test(url)) return;
+  const choice = dialog.showMessageBoxSync(win, {
+    type: 'question',
+    buttons: ['Open', 'Cancel'],
+    defaultId: 0,
+    cancelId: 1,
+    message: url.startsWith('mailto:') ? 'Write an email?' : 'Open this link in your browser?',
+    detail: url.length > 300 ? url.slice(0, 300) + '…' : url,
+  });
+  if (choice === 0) shell.openExternal(url);
 }
 
 // Documents can point at other files, including network shares (file://server/...), which
@@ -127,16 +156,33 @@ if (!app.requestSingleInstanceLock()) {
     if (win.isMinimized()) win.restore();
     win.focus();
     const file = fileFromArgs(argv, cwd);
+    grantAny(file);
     if (file) win.webContents.send('open-path', file);
   });
   app.whenReady().then(() => {
+    loadAccess();
     allowOnlyAppFiles();
     createWindow();
+    setTimeout(checkForRelease, 8000);
   });
   app.on('window-all-closed', () => app.quit());
 }
 
-ipcMain.handle('initial-file', () => fileFromArgs(process.argv));
+ipcMain.handle('initial-file', () => {
+  const file = fileFromArgs(process.argv);
+  grantAny(file);
+  return file;
+});
+
+// A file dropped on the window. Only the preload calls this, with the path Electron gives
+// for a real dropped file.
+ipcMain.on('grant-dropped', (_e, p) => grantAny(p));
+
+// The WSL picker's choice. The picker is page code, so this only ever covers WSL paths.
+ipcMain.handle('grant-wsl', (_e, p) => {
+  if (!isWslPath(p)) throw new Error('Not a WSL folder.');
+  grant(p, true);
+});
 
 ipcMain.handle('open-dialog', async () => {
   const r = await dialog.showOpenDialog(win, {
@@ -146,7 +192,9 @@ ipcMain.handle('open-dialog', async () => {
       ...Object.values(KINDS).map((k) => ({ name: k.label, extensions: k.exts })),
     ],
   });
-  return r.canceled ? null : r.filePaths[0];
+  if (r.canceled) return null;
+  grant(r.filePaths[0], false);
+  return r.filePaths[0];
 });
 
 // The file the page last opened. Open in browser works only for it, so a page can't
@@ -154,8 +202,10 @@ ipcMain.handle('open-dialog', async () => {
 let lastRead = null;
 ipcMain.handle('read-file', async (_e, p) => {
   if (!isSupported(p)) throw new Error('Not a supported file type.');
+  mustAllow(p);
   const data = await fs.readFile(p);
   lastRead = p;
+  app.addRecentDocument(p);  // the taskbar's jump list
   return data;
 });
 
@@ -176,7 +226,7 @@ ipcMain.handle('watch-file', (_e, p) => {
 // Bytes for a card view preview. Separate from read-file, which marks the open file, and
 // limited to the kinds that get previews, at a size worth reading for one.
 ipcMain.handle('read-preview', async (_e, p) => {
-  if (!['image', 'pdf'].includes(kindOf(p))) return null;
+  if (!['image', 'pdf'].includes(kindOf(p)) || !access.allows(p)) return null;
   const st = await fs.stat(p).catch(() => null);
   if (!st?.isFile() || st.size > 40 * 1024 * 1024) return null;
   return fs.readFile(p);
@@ -191,11 +241,15 @@ ipcMain.handle('open-in-browser', async (_e, p) => {
 
 ipcMain.handle('open-folder-dialog', async () => {
   const r = await dialog.showOpenDialog(win, { properties: ['openDirectory'] });
-  return r.canceled ? null : r.filePaths[0];
+  if (r.canceled) return null;
+  grant(r.filePaths[0], true);
+  return r.filePaths[0];
 });
 
 // The subfolders of dir, for the WSL folder picker. null if dir can't be read.
+// Only for the WSL picker, which lists folder names, nothing else, inside WSL.
 ipcMain.handle('list-dirs', async (_e, dir) => {
+  if (!isWslPath(dir)) return null;
   const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => null);
   return entries && entries.filter((e) => e.isDirectory()).map((e) => e.name);
 });
@@ -234,6 +288,7 @@ ipcMain.handle('wsl-home', async (_e, name) => {
 
 // Every supported file in dir, and in its subfolders when deep. null if dir is not a folder.
 ipcMain.handle('list-docs', async (_e, dir, deep, hide) => {
+  if (!access.allows(dir)) return null;
   // Async: a WSL folder can take seconds to answer while WSL starts, and a sync check
   // would freeze the window meanwhile.
   if (!(await fs.stat(dir).then((st) => st.isDirectory(), () => false))) return null;
@@ -247,10 +302,8 @@ ipcMain.handle('list-docs', async (_e, dir, deep, hide) => {
 
 // The renderer shows untrusted documents, so it may only write where the user just chose
 // in a save dialog, once per choice.
-const chosenPaths = new Set();
-function takeChosenPath(p) {
-  if (!chosenPaths.delete(p)) throw new Error('That location was not chosen in a save dialog.');
-}
+const chosen = new Chosen();
+const takeChosenPath = (p) => chosen.take(p);
 
 ipcMain.handle('save-dialog', async (_e, defaultPath, ext) => {
   const r = await dialog.showSaveDialog(win, {
@@ -258,7 +311,8 @@ ipcMain.handle('save-dialog', async (_e, defaultPath, ext) => {
     filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
   });
   if (r.canceled) return null;
-  chosenPaths.add(r.filePath);
+  chosen.add(r.filePath);
+  grant(r.filePath, false);  // the saved copy is opened next
   return r.filePath;
 });
 
@@ -277,13 +331,128 @@ ipcMain.handle('print-pdf', async (_e, p, size) => {
   await fs.writeFile(p, pdf);
 });
 
-ipcMain.handle('load-signature', async () => {
-  const buf = await fs.readFile(signaturePath()).catch(() => null);
-  return buf && 'data:image/png;base64,' + buf.toString('base64');
+// Saved signatures, initials and stamps: PNG files in the app's data folder, named by
+// the time they were saved, newest first. At most eight are kept.
+const MAX_SIGNATURES = 8;
+const signatureFiles = async () =>
+  (await fs.readdir(signatureDir()).catch(() => [])).filter((n) => /^\d+\.png$/.test(n)).sort().reverse();
+
+ipcMain.handle('list-signatures', async () => {
+  const names = await signatureFiles();
+  return Promise.all(names.map(async (n) => ({
+    id: n, png: 'data:image/png;base64,' + (await fs.readFile(path.join(signatureDir(), n))).toString('base64'),
+  })));
 });
 
-// null forgets the stored signature.
-ipcMain.handle('store-signature', async (_e, dataUrl) => {
-  if (!dataUrl) return fs.rm(signaturePath(), { force: true });
-  await fs.writeFile(signaturePath(), Buffer.from(dataUrl.split(',')[1], 'base64'));
+ipcMain.handle('add-signature', async (_e, dataUrl) => {
+  if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/png;base64,')) throw new Error('Not a PNG.');
+  await fs.mkdir(signatureDir(), { recursive: true });
+  const id = Date.now() + '.png';
+  await fs.writeFile(path.join(signatureDir(), id), Buffer.from(dataUrl.split(',')[1], 'base64'));
+  for (const old of (await signatureFiles()).slice(MAX_SIGNATURES)) await fs.rm(path.join(signatureDir(), old), { force: true });
+  return id;
 });
+
+ipcMain.handle('remove-signature', async (_e, id) => {
+  if (typeof id !== 'string' || !/^\d+\.png$/.test(id)) return;
+  await fs.rm(path.join(signatureDir(), id), { force: true });
+});
+
+// ---------- file actions from the right-click menu ----------
+
+ipcMain.handle('show-in-folder', (_e, p) => {
+  mustAllow(p);
+  shell.showItemInFolder(p);
+});
+
+// Opens the file in the app Windows uses for its type, such as Word for .docx.
+ipcMain.handle('open-default', async (_e, p) => {
+  mustAllow(p);
+  if (!isSupported(p)) throw new Error('Not a supported file type.');
+  const err = await shell.openPath(p);
+  if (err) throw new Error(err);
+});
+
+ipcMain.handle('copy-path', (_e, p) => {
+  mustAllow(p);
+  clipboard.writeText(p);
+});
+
+// A new name in the same folder. The name can't hold a path, and the file must stay a
+// kind Paperview opens.
+ipcMain.handle('rename-file', async (_e, p, name) => {
+  mustAllow(p);
+  if (!isSupported(p)) throw new Error('Not a supported file type.');
+  name = typeof name === 'string' ? name.trim() : '';
+  if (!name || /[\\/:*?"<>|]/.test(name) || name === '.' || name === '..' || name.length > 255) {
+    throw new Error('A file name can\'t contain \\ / : * ? " < > |');
+  }
+  if (!isSupported(name)) throw new Error('Keep an extension Paperview opens, such as .' + path.extname(p).slice(1));
+  const to = path.join(path.dirname(p), name);
+  if (to.toLowerCase() !== p.toLowerCase() && (await fs.stat(to).catch(() => null))) throw new Error('A file named "' + name + '" is already there.');
+  await fs.rename(p, to);
+  return to;
+});
+
+// Drag a file from the list into an email or another app.
+ipcMain.on('start-drag', async (e, p) => {
+  if (!access.allows(p) || !isSupported(p)) return;
+  const icon = await app.getFileIcon(p, { size: 'normal' }).catch(() => null);
+  if (icon) e.sender.startDrag({ file: p, icon });
+});
+
+// Size and dates, for the info panel.
+ipcMain.handle('file-info', async (_e, p) => {
+  mustAllow(p);
+  const st = await fs.stat(p);
+  return { size: st.size, modified: st.mtimeMs, created: st.birthtimeMs };
+});
+
+// Modified times, for sorting the list by date. Read on demand: over a WSL share,
+// asking for every file's time costs as much again as listing them.
+ipcMain.handle('file-times', async (_e, dir, files) => {
+  mustAllow(dir);
+  const times = {};
+  const list = (Array.isArray(files) ? files : []).filter((f) => typeof f === 'string' && access.allows(f));
+  for (let i = 0; i < list.length; i += 64) {
+    await Promise.all(list.slice(i, i + 64).map(async (f) => {
+      const st = await fs.stat(f).catch(() => null);
+      if (st) times[f] = st.mtimeMs;
+    }));
+  }
+  return times;
+});
+
+// Prints the pages through Windows' print dialog, as Export PDF lays them out.
+ipcMain.handle('print', () => new Promise((resolve, reject) => {
+  win.webContents.print({ printBackground: true, margins: { marginType: 'none' } }, (ok, why) => {
+    if (ok || why === 'Print job canceled' || why === 'cancelled') resolve(ok);
+    else reject(new Error(why));
+  });
+}));
+
+// ---------- new releases ----------
+
+// Once a day, asks GitHub for the latest release. A separate session, since the page's own
+// session may only load the app's files. Nothing is sent besides the request itself.
+const RELEASES = 'https://api.github.com/repos/Taanviir/paperview/releases/latest';
+const newer = (a, b) => {
+  const [x, y] = [a, b].map((v) => v.replace(/^v/, '').split('.').map(Number));
+  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+  return false;
+};
+async function checkForRelease() {
+  const stamp = path.join(app.getPath('userData'), 'release-check.json');
+  const last = await fs.readFile(stamp, 'utf8').then(JSON.parse, () => ({}));
+  let latest = last.latest;
+  if (!last.at || Date.now() - last.at > 24 * 3600e3) {
+    try {
+      const r = await session.fromPartition('release-check').fetch(RELEASES, { headers: { Accept: 'application/vnd.github+json' } });
+      if (r.ok) latest = (await r.json()).tag_name;
+      await fs.writeFile(stamp, JSON.stringify({ at: Date.now(), latest }));
+    } catch {
+      return;
+    }
+  }
+  if (latest && newer(latest, app.getVersion())) win?.webContents.send('release', latest.replace(/^v/, ''));
+}

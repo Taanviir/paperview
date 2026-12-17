@@ -1,0 +1,78 @@
+// Shared state and small helpers. Loaded first; the other scripts use these.
+
+const $ = (id) => document.getElementById(id);
+const docEl = $('doc');
+const viewer = $('viewer');
+
+const state = {
+  path: null,
+  kind: null,       // a key of FileTypes.KINDS
+  cleanup: null,    // frees what the open file's renderer holds (blob URLs, slide viewer)
+  view: null,       // hooks a renderer may give: onZoom() after zooming, beforePrint()
+  root: null,       // folder opened with "Open folder"; the sidebar lists everything under it
+  files: [],        // the paths the sidebar lists
+  collapsed: new Set(), // folders folded shut in the sidebar, as paths relative to root
+  data: null,       // original file bytes
+  zoom: 1,
+  fit: true,        // zoom follows the window until the user zooms by hand
+  sort: localStorage.getItem('sort') === 'date' ? 'date' : 'name',
+  times: {},        // file -> modified time, read when sorting by date
+  rotation: 0,      // extra turn of the open picture or PDF, in degrees
+  presenting: false,
+  stamps: [],       // { el, page, kind, x, y, w, h, png?, textEl? }
+  selected: null,
+};
+
+// ---------- small helpers ----------
+
+const baseName = (p) => p.split(/[\\/]/).pop();
+// A drive root keeps its separator ("C:\\"): on Windows "C:" alone means C's current folder.
+const dirName = (p) => {
+  const i = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
+  if (i < 0) return p;
+  return i === 0 || /^[A-Za-z]:$/.test(p.slice(0, i)) ? p.slice(0, i + 1) : p.slice(0, i);
+};
+// A drive root comes with its separator ("C:\\"); other folders come without one.
+const trimSep = (dir) => dir.replace(/[\\/]+$/, '');
+const isInside = (p, dir) => p.startsWith(trimSep(dir)) && /^[\\/]/.test(p.slice(trimSep(dir).length));
+const { extOf, kindOf } = FileTypes;
+const withoutExt = (p) => p.replace(/\.[^.\\/]+$/, '');
+
+let toastTimer;
+function toast(msg, ms = 2600) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.hidden = true), ms);
+}
+
+// A thin bar along the top of the viewer while a file or folder takes a moment to read.
+// It waits 150ms, so quick opens don't flash it.
+let busyCount = 0;
+let busyTimer;
+async function busy(work) {
+  if (busyCount++ === 0) busyTimer = setTimeout(() => ($('busy').hidden = false), 150);
+  try {
+    return await work;
+  } finally {
+    if (--busyCount === 0) {
+      clearTimeout(busyTimer);
+      $('busy').hidden = true;
+    }
+  }
+}
+
+function setDocLoaded(loaded) {
+  document.querySelectorAll('.needs-doc').forEach((b) => (b.disabled = !loaded));
+  $('empty').hidden = loaded;
+  if (!loaded) {
+    $('tools-sign').hidden = $('tools-save').hidden = false;
+    $('tools-browser').hidden = true;
+  }
+}
+
+// Every renderer marks its pages (DOCX pages, slides, the image) with .pv-page.
+const pages = () => Array.from(docEl.querySelectorAll('.pv-page'));
+// Rendered size / layout size; robust to however the browser reports CSS zoom.
+const scaleOf = (page) => page.getBoundingClientRect().width / page.offsetWidth || 1;

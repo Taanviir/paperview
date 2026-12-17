@@ -1,0 +1,434 @@
+// Drawing each kind of file into the page: Word, PDF, slides, sheets, images, text.
+
+// ---------- opening documents ----------
+
+async function renderDocx(bytes, host) {
+  const options = { inWrapper: true, ignoreLastRenderedPageBreak: false, experimental: true };
+  const parsed = await docx.parseAsync(bytes, options);
+  DocxEdit.tagParagraphs(parsed);
+  host.append(...(await docx.renderDocument(parsed, options)));
+  host.querySelectorAll('.docx-wrapper > section.docx').forEach((p) => p.classList.add('pv-page'));
+}
+
+let pptxModule;
+const loadPptx = () =>
+  (pptxModule ||= import('../../node_modules/@aiden0z/pptx-renderer/dist/aiden0z-pptx-renderer.browser.es.js')
+    .catch((e) => { pptxModule = null; throw e; }));
+
+async function renderPptx(bytes, host) {
+  const { PptxViewer, RECOMMENDED_ZIP_LIMITS } = await loadPptx();
+  host.classList.add('pv-slides');
+  const viewer = await PptxViewer.open(bytes, host, {
+    fitMode: 'none',
+    zoomPercent: 100,
+    zipLimits: RECOMMENDED_ZIP_LIMITS,
+    pdfjs: false,
+    listOptions: { windowed: false },  // every slide in the DOM, so PDF export gets them all
+  });
+  host.querySelectorAll('[data-slide-index] > div').forEach((p) => p.classList.add('pv-page'));
+  if (!host.querySelector('.pv-page')) {
+    viewer.destroy();
+    throw new Error('No slides found');
+  }
+  return () => viewer.destroy();
+}
+
+// Large photos are shown at most this wide; saving writes them back at full size.
+const MAX_IMAGE_WIDTH = 1000;
+async function renderImage(bytes, host, path) {
+  // SVG needs its type to load; the other formats are recognised from their bytes.
+  const svg = extOf(path) === 'svg';
+  const url = URL.createObjectURL(new Blob([bytes], svg ? { type: 'image/svg+xml' } : {}));
+  const img = new Image();
+  img.draggable = false;
+  img.src = url;
+  try {
+    await img.decode();
+  } catch (e) {
+    URL.revokeObjectURL(url);
+    throw e;
+  }
+  let w = img.naturalWidth || 800, h = img.naturalHeight || 600;
+  // An SVG with only a viewBox reports a stand-in size; its viewBox is the real one.
+  if (svg) {
+    const root = new DOMParser().parseFromString(decodeText(bytes), 'image/svg+xml').documentElement;
+    const box = root.viewBox?.baseVal;
+    if (!root.hasAttribute('width') && box?.width) [w, h] = [box.width, box.height];
+  }
+  // Turned with Ctrl+R: the picture is redrawn turned, so saving keeps the turn.
+  let turned = null;
+  if (state.rotation) {
+    const c = document.createElement('canvas');
+    const side = state.rotation % 180 !== 0;
+    c.width = side ? h : w;
+    c.height = side ? w : h;
+    const ctx = c.getContext('2d');
+    ctx.translate(c.width / 2, c.height / 2);
+    ctx.rotate((state.rotation * Math.PI) / 180);
+    ctx.drawImage(img, -w / 2, -h / 2, w, h);
+    turned = URL.createObjectURL(await new Promise((r) => c.toBlob(r, 'image/png')));
+    img.src = turned;
+    await img.decode();
+    [w, h] = [c.width, c.height];
+  }
+  const k = Math.min(1, MAX_IMAGE_WIDTH / w);
+  const page = document.createElement('div');
+  page.className = 'pv-page pv-image';
+  page.style.width = Math.round(w * k) + 'px';
+  page.style.height = Math.round(h * k) + 'px';
+  // Fitting never enlarges a picture past its own pixels. Drawings scale cleanly.
+  page.dataset.maxZoom = svg ? 2 : 1 / k;
+  page.append(img);
+  const stack = document.createElement('div');
+  stack.className = 'pv-stack';
+  stack.append(page);
+  host.append(stack);
+  return () => { URL.revokeObjectURL(url); if (turned) URL.revokeObjectURL(turned); };
+}
+
+// ---------- PDF ----------
+
+const NODE_MODULES = new URL('../../node_modules/', location.href).href;
+let pdfModule;
+const loadPdf = () =>
+  (pdfModule ||= import(NODE_MODULES + 'pdfjs-dist/build/pdf.min.mjs')
+    .then((m) => {
+      m.GlobalWorkerOptions.workerSrc = NODE_MODULES + 'pdfjs-dist/build/pdf.worker.min.mjs';
+      return m;
+    })
+    .catch((e) => { pdfModule = null; throw e; }));
+
+const PT = 96 / 72;  // CSS pixels per PDF point at 100%
+const MAX_CANVAS_PIXELS = 16e6;
+
+// Pages are laid out at once from their sizes, and drawn as they scroll near, so a
+// 300-page file opens as fast as a 3-page one. Drawn pages are redrawn sharper after a
+// zoom in. The text layer on top makes the text selectable.
+async function renderPdf(bytes, host) {
+  const pdfjs = await loadPdf();
+  const task = pdfjs.getDocument({
+    data: bytes.slice(),  // the worker takes ownership of what it's given; state.data is saved later
+    cMapUrl: NODE_MODULES + 'pdfjs-dist/cmaps/',
+    standardFontDataUrl: NODE_MODULES + 'pdfjs-dist/standard_fonts/',
+    wasmUrl: NODE_MODULES + 'pdfjs-dist/wasm/',
+    iccUrl: NODE_MODULES + 'pdfjs-dist/iccs/',
+    isEvalSupported: false,
+    enableXfa: false,
+  });
+  const doc = await task.promise;
+  const stack = document.createElement('div');
+  stack.className = 'pv-stack pv-pdf';
+  const views = [];
+  for (let i = 1; i <= doc.numPages; i++) {
+    const page = await doc.getPage(i);
+    // Ctrl+R turns pages on top of any turn the PDF gives them.
+    const viewport = page.getViewport({ scale: PT, rotation: (page.rotate + state.rotation) % 360 });
+    const el = document.createElement('div');
+    el.className = 'pv-page pv-pdf-page';
+    el.style.width = Math.floor(viewport.width) + 'px';
+    el.style.height = Math.floor(viewport.height) + 'px';
+    el.style.setProperty('--total-scale-factor', PT);
+    const canvas = document.createElement('canvas');
+    el.append(canvas);
+    stack.append(el);
+    views.push({ page, viewport, el, canvas, res: 0, task: null, text: false });
+    el.pdfView = views.at(-1);
+  }
+  host.append(stack);
+
+  const sharpness = () => Math.min(4, devicePixelRatio * Math.max(1, state.zoom));
+  async function draw(v, res = sharpness()) {
+    res = Math.min(res, Math.sqrt(MAX_CANVAS_PIXELS / (v.viewport.width * v.viewport.height)));
+    if (v.res >= res - 0.01) return;
+    v.task?.cancel();
+    const vp = v.page.getViewport({ scale: PT * res, rotation: v.viewport.rotation });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.floor(vp.width);
+    canvas.height = Math.floor(vp.height);
+    v.res = res;
+    v.task = v.page.render({ canvas, viewport: vp });
+    try {
+      await v.task.promise;
+      v.canvas.replaceWith(canvas);  // swapped in whole, so a redraw never flashes blank
+      v.canvas = canvas;
+    } catch (e) {
+      if (!(e instanceof pdfjs.RenderingCancelledException)) throw e;
+    }
+    if (!v.text) {
+      v.text = true;
+      const layer = document.createElement('div');
+      layer.className = 'textLayer';
+      v.el.append(layer);
+      new pdfjs.TextLayer({ textContentSource: v.page.streamTextContent(), container: layer, viewport: v.viewport })
+        .render().catch(() => layer.remove());
+    }
+  }
+
+  const near = new Set();
+  const seen = new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      const v = e.target.pdfView;
+      if (e.isIntersecting) { near.add(v); draw(v).catch(console.error); }
+      else near.delete(v);
+    }
+  }, { root: viewer, rootMargin: '1200px 0px' });
+  views.forEach((v) => seen.observe(v.el));
+
+  // Find needs the text of every page, not just the drawn ones.
+  function ensureText() {
+    return Promise.all(views.filter((v) => !v.text).map((v) => {
+      v.text = true;
+      const layer = document.createElement('div');
+      layer.className = 'textLayer';
+      v.el.append(layer);
+      return new pdfjs.TextLayer({ textContentSource: v.page.streamTextContent(), container: layer, viewport: v.viewport })
+        .render().catch(() => layer.remove());
+    }));
+  }
+
+  const pdfDate = (s) => {
+    const d = s && pdfjs.PDFDateString.toDateObject(s);
+    return d ? fmtDate(d.getTime()) : '';
+  };
+  async function info() {
+    const { info: m = {} } = await doc.getMetadata().catch(() => ({}));
+    return [['Title', m.Title], ['Author', m.Author], ['Subject', m.Subject], ['Made in', m.Creator],
+      ['Made by', m.Producer], ['Created', pdfDate(m.CreationDate)], ['Saved', pdfDate(m.ModDate)]];
+  }
+  // The PDF's bookmarks, three levels deep.
+  async function outline() {
+    const out = [];
+    (function walk(items, level) {
+      for (const it of items || []) {
+        if (out.length >= 500) return;
+        out.push({ title: it.title, level, dest: it.dest });
+        if (level < 3) walk(it.items, level + 1);
+      }
+    })(await doc.getOutline().catch(() => null), 1);
+    return out.map((o) => ({
+      ...o,
+      go: async () => {
+        const dest = typeof o.dest === 'string' ? await doc.getDestination(o.dest) : o.dest;
+        if (!Array.isArray(dest)) return;
+        const i = typeof dest[0] === 'object' ? await doc.getPageIndex(dest[0]) : dest[0];
+        goToPage(i + 1);
+      },
+    }));
+  }
+
+  return {
+    ensureText,
+    info,
+    outline,
+    cleanup: () => { seen.disconnect(); views.forEach((v) => v.task?.cancel()); task.destroy(); },
+    onZoom: () => near.forEach((v) => draw(v).catch(console.error)),
+    // Export PDF prints every page, so all of them must be drawn first.
+    beforePrint: () => Promise.all(views.map((v) => draw(v, 2))),
+  };
+}
+
+// Writes the items onto the original PDF, so its own text stays text. Each item goes in
+// as a picture at the spot it was shown, turned to match a rotated page.
+async function savePdf() {
+  if (state.selected) stopEditing(state.selected);
+  if (!state.stamps.length) return toast('Nothing to save yet. Add a signature or text first.');
+  const target = await window.api.saveDialog(withoutExt(state.path) + ' (signed).pdf', 'pdf');
+  if (!target) return;
+  try {
+    const { PDFDocument, degrees } = await import(NODE_MODULES + 'pdf-lib/dist/pdf-lib.esm.min.js');
+    const doc = await PDFDocument.load(state.data, { updateMetadata: false });
+    for (const s of state.stamps) {
+      const { page, viewport } = s.page.pdfView;
+      const { png, w, h } = s.kind === 'text' ? textToPng(s) : s;
+      const image = await doc.embedPng(dataUrlBytes(png));
+      const at = PdfPlace.pdfPlacement({ x: s.x, y: s.y, w, h }, viewport, PT);
+      doc.getPage(page.pageNumber - 1).drawImage(image, {
+        x: at.x, y: at.y, width: at.width, height: at.height, rotate: degrees(at.rotation),
+      });
+    }
+    await window.api.writeFile(target, await doc.save());
+  } catch (e) {
+    console.error(e);
+    const locked = e.name === 'EncryptedPDFError' || /encrypt/i.test(e.message);
+    return toast(locked
+      ? 'This PDF is locked against changes. Use Export PDF to save a copy with your items.'
+      : 'Saving failed: ' + e.message, 6000);
+  }
+  state.stamps = [];
+  await openPath(target);
+  toast('Saved ' + baseName(target));
+}
+
+const dataUrlBytes = (url) => Uint8Array.from(atob(url.split(',')[1]), (c) => c.charCodeAt(0));
+
+// ---------- spreadsheets ----------
+
+let xlsxModule;
+const loadXlsx = () =>
+  (xlsxModule ||= Promise.all([import(NODE_MODULES + 'xlsx/xlsx.mjs'), import(NODE_MODULES + 'xlsx/dist/cpexcel.full.mjs')])
+    .then(([XLSX, cp]) => { XLSX.set_cptable(cp); return XLSX; })
+    .catch((e) => { xlsxModule = null; throw e; }));
+
+// A sheet this big is shown in part: a table of a million cells would freeze the window.
+const MAX_CELLS = 250000;
+const MAX_ROWS = 5000;
+
+// View only: each sheet as a table, with the column letters and row numbers Excel shows,
+// merged cells, column widths, and numbers formatted as the file says.
+async function renderSheet(bytes, host, path) {
+  const XLSX = await loadXlsx();
+  const ext = extOf(path);
+  // cellStyles is what makes SheetJS read column widths.
+  const opts = { sheetRows: MAX_ROWS + 1, cellDates: true, cellStyles: true };
+  const wb = ext === 'csv' || ext === 'tsv'
+    ? XLSX.read(decodeText(bytes), { ...opts, type: 'string', FS: ext === 'tsv' ? '\t' : undefined })
+    : XLSX.read(bytes, { ...opts, type: 'array' });
+  if (!wb.SheetNames.length) throw new Error('No sheets');
+
+  const view = document.createElement('div');
+  view.className = 'pv-sheets';
+  const tabs = document.createElement('div');
+  tabs.className = 'sheet-tabs';
+  tabs.role = 'tablist';
+  const page = document.createElement('div');
+  page.className = 'pv-page pv-sheet';
+  const note = document.createElement('p');
+  note.className = 'sheet-note';
+
+  function show(name) {
+    [...tabs.children].forEach((t) => t.setAttribute('aria-selected', t.dataset.name === name));
+    const ws = wb.Sheets[name];
+    const table = document.createElement('table');
+    note.hidden = true;
+    if (!ws['!ref']) {
+      page.replaceChildren(Object.assign(document.createElement('p'), { className: 'sheet-empty', textContent: 'This sheet is empty.' }));
+      return;
+    }
+    const range = XLSX.utils.decode_range(ws['!ref']);
+    const cols = range.e.c - range.s.c + 1;
+    const lastRow = Math.min(range.e.r, range.s.r + Math.floor(MAX_CELLS / cols) - 1, range.s.r + MAX_ROWS - 1);
+    if (lastRow < range.e.r || (ws['!fullref'] && ws['!fullref'] !== ws['!ref'])) {
+      note.hidden = false;
+      note.textContent = `Showing the first ${(lastRow - range.s.r + 1).toLocaleString()} rows.`;
+    }
+    const covered = new Set();
+    const spans = new Map();
+    for (const m of ws['!merges'] || []) {
+      spans.set(m.s.r + ',' + m.s.c, [m.e.r - m.s.r + 1, m.e.c - m.s.c + 1]);
+      for (let r = m.s.r; r <= m.e.r; r++) for (let c = m.s.c; c <= m.e.c; c++) if (r !== m.s.r || c !== m.s.c) covered.add(r + ',' + c);
+    }
+    const colgroup = document.createElement('colgroup');
+    colgroup.append(document.createElement('col'));
+    const head = document.createElement('tr');
+    head.append(document.createElement('th'));
+    for (let c = range.s.c; c <= range.e.c; c++) {
+      const info = ws['!cols']?.[c];
+      const col = document.createElement('col');
+      // Files give widths in pixels, characters, or Excel's own units (about 7px each).
+      const px = info?.wpx || (info?.wch && info.wch * 7 + 10) || (info?.width && info.width * 7 + 5) || 80;
+      col.style.width = Math.max(40, Math.min(400, px)) + 'px';
+      colgroup.append(col);
+      const th = document.createElement('th');
+      th.textContent = XLSX.utils.encode_col(c);
+      head.append(th);
+    }
+    const rows = [head];
+    for (let r = range.s.r; r <= lastRow; r++) {
+      const tr = document.createElement('tr');
+      const th = document.createElement('th');
+      th.textContent = r + 1;
+      tr.append(th);
+      for (let c = range.s.c; c <= range.e.c; c++) {
+        if (covered.has(r + ',' + c)) continue;
+        const td = document.createElement('td');
+        const cell = ws[XLSX.utils.encode_cell({ r, c })];
+        if (cell) {
+          td.textContent = XLSX.utils.format_cell(cell);
+          if (cell.t === 'n' || cell.t === 'd') td.className = 'num';
+          if (cell.t === 'e') td.className = 'err';
+        }
+        const span = spans.get(r + ',' + c);
+        if (span) [td.rowSpan, td.colSpan] = span;
+        tr.append(td);
+      }
+      rows.push(tr);
+    }
+    table.append(colgroup, ...rows);
+    page.replaceChildren(table);
+  }
+
+  for (const name of wb.SheetNames) {
+    const tab = document.createElement('button');
+    tab.role = 'tab';
+    tab.dataset.name = name;
+    tab.textContent = name;
+    tab.onclick = () => {
+      show(name);
+      if (findOpen()) runFind();
+    };
+    tabs.append(tab);
+  }
+  tabs.hidden = wb.SheetNames.length < 2;
+  view.append(tabs, note, page);
+  host.append(view);
+  show(wb.SheetNames[0]);
+  return { info: async () => [['Sheets', String(wb.SheetNames.length)], ...(await officeProps(bytes))] };
+}
+
+// ---------- text and Markdown ----------
+
+const MAX_TEXT = 5 * 1024 * 1024;
+
+// UTF-8 unless the file starts with a UTF-16 byte-order mark.
+function decodeText(bytes) {
+  const enc = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : 'utf-8';
+  return new TextDecoder(enc).decode(bytes);
+}
+
+let markdownIt;
+async function renderText(bytes, host, path) {
+  let text = decodeText(bytes.subarray(0, MAX_TEXT));
+  if (bytes.length > MAX_TEXT) text += '\n\n[Only the first 5 MB is shown.]';
+  const page = document.createElement('div');
+  page.className = 'pv-page pv-text';
+  // Web pages show as source: drawing them would run their scripts. Open in browser runs them.
+  if (extOf(path) === 'txt' || kindOf(path) === 'html') {
+    const pre = document.createElement('pre');
+    pre.textContent = text;
+    page.append(pre);
+  } else {
+    markdownIt ||= import(NODE_MODULES + 'markdown-it/dist/browser/markdown-it.esm.min.mjs')
+      .then(({ default: MarkdownIt }) => new MarkdownIt({ html: false, linkify: true }));
+    // html: false shows any HTML in the file as text, so a file can't add its own markup.
+    page.innerHTML = (await markdownIt).render(text);
+    page.classList.add('markdown');
+    // Pictures would load from the app's own folder, not the file's; show their alt text.
+    page.querySelectorAll('img').forEach((img) => img.replaceWith(`[${img.alt || 'image'}]`));
+  }
+  const stack = document.createElement('div');
+  stack.className = 'pv-stack';
+  stack.append(page);
+  host.append(stack);
+}
+
+const RENDERERS = { docx: renderDocx, pdf: renderPdf, pptx: renderPptx, sheet: renderSheet, image: renderImage, text: renderText, html: renderText };
+const OPEN_FAILED = {
+  docx: 'This file could not be opened. Only .docx files are supported (not old .doc).',
+  pdf: 'This PDF could not be opened. It may be damaged or need a password.',
+  pptx: 'This presentation could not be opened. Only .pptx files are supported (not old .ppt).',
+  sheet: 'This spreadsheet could not be opened.',
+  image: 'This image could not be opened.',
+  text: 'This file could not be opened.',
+  html: 'This file could not be opened.',
+};
+
+// What each kind of file can do. Spreadsheets and text are for reading only.
+const CAN = {
+  docx: { sign: true, save: 'Save DOCX', print: true },
+  pdf: { sign: true, save: 'Save PDF', print: true },
+  pptx: { sign: true, save: null, print: true },
+  image: { sign: true, save: 'Save image', print: true },
+  sheet: { sign: false, save: null, print: false },
+  text: { sign: false, save: null, print: false },
+  html: { sign: false, save: null, print: false },
+};

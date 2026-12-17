@@ -1,0 +1,104 @@
+// Find in the open document (Ctrl+F). Matches are marked with the CSS Custom Highlight
+// API, so the document's own markup is never touched, and searching works the same over
+// Word pages, PDF text layers, slides, sheets and text.
+const finder = { ranges: [], index: -1 };
+
+function openFind() {
+  if (!state.path) return;
+  const bar = $('find-bar');
+  bar.hidden = false;
+  $('find-input').focus();
+  $('find-input').select();
+  // PDF pages get their text layer as they scroll near; find needs all of them.
+  Promise.resolve(state.view?.ensureText?.()).then(runFind);
+}
+
+function closeFind() {
+  $('find-bar').hidden = true;
+  CSS.highlights.delete('find');
+  CSS.highlights.delete('find-current');
+  finder.ranges = [];
+  finder.index = -1;
+}
+
+const findOpen = () => !$('find-bar').hidden;
+
+// Every match, as Ranges. The text of the page is read as one string, so a word split
+// across PDF text spans or Word runs still matches.
+function findRanges(query) {
+  const nodes = [];
+  const starts = [];
+  let text = '';
+  const walker = document.createTreeWalker(docEl, NodeFilter.SHOW_TEXT, {
+    acceptNode: (n) => (n.parentElement.closest('.stamp, style, script, .stage') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+  });
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    nodes.push(n);
+    starts.push(text.length);
+    text += n.data;
+  }
+  const hay = text.toLowerCase();
+  const needle = query.toLowerCase();
+  const at = (pos) => {
+    let lo = 0, hi = starts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (starts[mid] <= pos) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
+  };
+  const ranges = [];
+  for (let i = hay.indexOf(needle); i >= 0 && ranges.length < 5000; i = hay.indexOf(needle, i + needle.length)) {
+    const a = at(i), b = at(i + needle.length - 1);
+    const r = new Range();
+    r.setStart(nodes[a], i - starts[a]);
+    r.setEnd(nodes[b], i + needle.length - starts[b]);
+    ranges.push(r);
+  }
+  return ranges;
+}
+
+function runFind() {
+  if (!findOpen()) return;
+  const query = $('find-input').value;
+  finder.ranges = query ? findRanges(query) : [];
+  CSS.highlights.set('find', new Highlight(...finder.ranges));
+  // Start at the first match on or below what's in view.
+  const top = viewer.getBoundingClientRect().top;
+  const next = finder.ranges.findIndex((r) => r.getBoundingClientRect().bottom >= top);
+  finder.index = finder.ranges.length ? Math.max(0, next) : -1;
+  showMatch();
+}
+
+function stepFind(delta) {
+  if (!finder.ranges.length) return;
+  finder.index = (finder.index + delta + finder.ranges.length) % finder.ranges.length;
+  showMatch();
+}
+
+function showMatch() {
+  const n = finder.ranges.length;
+  const query = $('find-input').value;
+  $('find-count').textContent = !query ? '' : n ? `${finder.index + 1} of ${n}${n >= 5000 ? '+' : ''}` : 'No matches';
+  $('find-bar').classList.toggle('none', Boolean(query) && !n);
+  const r = finder.ranges[finder.index];
+  if (!r) return CSS.highlights.delete('find-current');
+  CSS.highlights.set('find-current', new Highlight(r));
+  const box = r.getBoundingClientRect();
+  const view = viewer.getBoundingClientRect();
+  if (box.top < view.top + 40 || box.bottom > view.bottom - 20) viewer.scrollTop += box.top - view.top - view.height / 3;
+  if (box.left < view.left || box.right > view.right) viewer.scrollLeft += box.left - view.left - view.width / 3;
+}
+
+$('find-input').addEventListener('input', runFind);
+$('find-input').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') stepFind(e.shiftKey ? -1 : 1);
+  else if (e.key === 'Escape') closeFind();
+  else return;
+  e.preventDefault();
+  e.stopPropagation();
+});
+$('find-prev').onclick = () => stepFind(-1);
+$('find-next').onclick = () => stepFind(1);
+$('find-close').onclick = closeFind;
