@@ -24,8 +24,18 @@ $Types = [ordered]@{
 $MenuTypes = @('.docx', '.pdf', '.pptx')
 $Command = "`"$Exe`" `"%1`""
 
-if (Get-Process | Where-Object { $_.Path -like "*\$Name.exe" }) {
-  throw "$Name is running. Close it and run this again."
+# A running copy locks its files. Ask it to close the normal way, so it saves its session
+# and asks about unsaved signatures; it's started again at the end and reopens where it was.
+$Running = @(Get-Process $Name -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe })
+if ($Running) {
+  $Running | ForEach-Object { $_.CloseMainWindow() | Out-Null }
+  $Deadline = (Get-Date).AddSeconds(30)
+  while ((Get-Process $Name -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe }) -and (Get-Date) -lt $Deadline) {
+    Start-Sleep -Milliseconds 200
+  }
+  if (Get-Process $Name -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe }) {
+    throw "$Name is still open, perhaps with unsaved items. Close it and run this again."
+  }
 }
 
 # Files
@@ -107,3 +117,7 @@ Add-Type -Namespace Win32 -Name Shell -MemberDefinition '[DllImport("shell32.dll
 & ie4uinit.exe -show
 
 Write-Output "Installed $Name $Version to $Dir"
+if ($Running) {
+  Start-Process -FilePath $Exe -WorkingDirectory $Dir
+  Write-Output "Started $Name again."
+}

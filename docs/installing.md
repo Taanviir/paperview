@@ -31,7 +31,7 @@ It installs for your Windows user only, so it needs no admin rights. It copies t
 
 Windows doesn't let apps make themselves the default. To open a file type in Paperview on double-click, right-click a file of that type, then Open with → Choose another app → Paperview → Always.
 
-Run `pnpm install:win` again after a new build to update it. Close Paperview first.
+Run `pnpm install:win` again after a new build to update it. If Paperview is open, the installer closes it, installs, and starts it again, and it reopens where you were. If you have unsaved signatures or text, Paperview asks first, and the install stops if you keep them.
 
 ## Removing it
 
