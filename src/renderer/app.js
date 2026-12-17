@@ -1837,11 +1837,42 @@ document.addEventListener('drop', (e) => {
 });
 
 window.addEventListener('beforeunload', (e) => {
+  saveSession();
   if (state.stamps.length) e.preventDefault();
 });
+
+// Paperview reopens where it was closed: the folder, its folded folders, the open file,
+// and the zoom and scroll on it. Closing to update it costs a second, not your place.
+function saveSession() {
+  localStorage.setItem('session', JSON.stringify({
+    root: state.root, path: state.path, zoom: state.zoom, fit: state.fit,
+    top: viewer.scrollTop, left: viewer.scrollLeft, collapsed: [...state.collapsed],
+  }));
+}
+
+async function restoreSession() {
+  let s;
+  try { s = JSON.parse(localStorage.getItem('session')); } catch { return; }
+  if (!s) return;
+  if (s.root) await openFolder(s.root);
+  if (s.root && state.root === s.root && Array.isArray(s.collapsed)) {
+    state.collapsed = new Set(s.collapsed);
+    renderList();
+  }
+  if (!s.path) return;
+  // Opened as a reload, which keeps the zoom set here, then scrolled to the old spot.
+  state.zoom = s.zoom || 1;
+  state.fit = s.fit !== false;
+  await openPath(s.path, true);
+  if (state.path === s.path) {
+    viewer.scrollTop = s.top || 0;
+    viewer.scrollLeft = s.left || 0;
+  }
+}
 
 window.api.onOpenPath(openAny);
 window.api.onFileChanged(onFileChanged);
 findWsl();
 setDocLoaded(false);
-window.api.initialFile().then((p) => p && openAny(p));
+// A file or folder Paperview was started with wins over the last session.
+window.api.initialFile().then((p) => (p ? openAny(p) : restoreSession()));

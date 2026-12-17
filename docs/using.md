@@ -24,6 +24,8 @@ With a single file open, the sidebar lists the other files in its folder. Click 
 
 If another program saves the open file, Paperview reloads it within a second or two and keeps your zoom and place. If you've placed a signature or text you haven't saved, it leaves the page alone and tells you, so nothing is lost; save, then press F5. F5 also reads the folder again after files are added or removed.
 
+Paperview reopens where you left it: the same folder, the same file, at the same zoom and place. Opening a file or folder from Explorer or the `paperview` command opens that instead.
+
 ## The file list
 
 Ctrl+B or the button at the far left of the toolbar hides the list and gives the page the whole window. Drag the list's right edge to make it wider; double-click the edge to reset it. Paperview remembers both, and the window's size and place, for next time.

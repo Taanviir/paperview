@@ -225,7 +225,9 @@ ipcMain.handle('wsl-home', async (_e, name) => {
 
 // Every supported file in dir, and in its subfolders when deep. null if dir is not a folder.
 ipcMain.handle('list-docs', async (_e, dir, deep, hide) => {
-  if (!isDir(dir)) return null;
+  // Async: a WSL folder can take seconds to answer while WSL starts, and a sync check
+  // would freeze the window meanwhile.
+  if (!(await fs.stat(dir).then((st) => st.isDirectory(), () => false))) return null;
   const strings = (a) => new Set((Array.isArray(a) ? a : []).filter((x) => typeof x === 'string').map((x) => x.toLowerCase()));
   const hidden = { names: strings(hide?.names), paths: strings(hide?.paths) };
   const files = [];
