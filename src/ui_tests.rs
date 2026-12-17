@@ -77,7 +77,9 @@ fn text_and_date_items() {
     assert_eq!(rt.state.stamps.len(), 1);
     let StampKind::Text { text, .. } = &rt.state.stamps[0].kind else { panic!() };
     assert_eq!(*text, crate::util::today_long());
-    click(&mut rt, "text-bigger");
+    // Up in the size box makes it one point bigger.
+    click(&mut rt, "text-size");
+    press(&mut rt, Key::Up, Mods::NONE);
     let StampKind::Text { size, .. } = &rt.state.stamps[0].kind else { panic!() };
     assert_eq!(*size, 13.0);
     click(&mut rt, "btn-every");
@@ -121,10 +123,16 @@ fn find_marks_matches() {
 #[test]
 fn file_list_folds_filters_and_steps() {
     let mut rt = runtime("docx");
-    assert_eq!(rt.state.rows.len(), 5);
+    // The folder "sub" and its file, then the six files.
+    assert_eq!(rt.state.rows.len(), 8);
+    assert!(rt.state.rows[0].folder);
     press(&mut rt, Key::Right, Mods::NONE);
     assert!(rt.state.path().unwrap().ends_with("budget.xlsx") || rt.state.open_seq > 0, "Right steps to the next file");
     rt.state.filter = rune::TextEdit::new("pic");
     rt.state.rebuild_rows();
     assert_eq!(rt.state.rows.len(), 1);
+    rt.state.filter = rune::TextEdit::new("");
+    rt.state.rebuild_rows();
+    crate::actions::toggle_folder(&mut rt.state, "sub");
+    assert_eq!(rt.state.rows.len(), 7, "folding sub hides its file");
 }

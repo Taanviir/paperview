@@ -30,7 +30,7 @@ fn open(s: &mut State, name: &str) {
         _ => None,
     };
     let dir = crate::kinds::dir_name(&path);
-    let files: Vec<String> = ["agreement.docx", "budget.xlsx", "pic.png", "review.pptx", "sample.docx"].iter().map(|f| fixture(f)).collect();
+    let files: Vec<String> = ["agreement.docx", "budget.xlsx", "notes.md", "pic.png", "review.pptx", "sample.docx", "sub/inner.pdf"].iter().map(|f| fixture(f)).collect();
     s.doc = Some(OpenDoc { loaded, rotation: 0, sheet: 0, rasters, rendering: HashSet::new(), image });
     s.files = Arc::new(files);
     s.root = Some(dir);
@@ -65,4 +65,47 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
         s.modal = Some(Modal::Signature(SignPad { strokes: vec![vec![[60.0, 120.0], [120.0, 60.0], [180.0, 130.0], [240.0, 70.0], [320.0, 110.0]]], loaded: None, saved: Vec::new() }));
     }),
     ("keys", |s| s.modal = Some(Modal::Keys)),
+    ("md", |s| open(s, "notes.md")),
+    ("cards", |s| {
+        open(s, "agreement.docx");
+        s.modal = Some(Modal::Cards(Cards { key: String::new(), search: TextEdit::new(""), focus: 0, hover: Some(0) }));
+    }),
+    ("quick", |s| {
+        open(s, "agreement.docx");
+        s.history.stack = vec![fixture("budget.xlsx"), fixture("pic.png")];
+        s.modal = Some(Modal::Quick(QuickOpen { input: TextEdit::new("re"), items: Vec::new(), pick: 0 }));
+        crate::actions::fill_quick(s);
+    }),
+    ("wsl", |s| {
+        s.wsl_distros = vec!["Ubuntu".into(), "Debian".into()];
+        let choices = ["Open /home/me", "docs/", "misc/", "projects/"]
+            .iter()
+            .enumerate()
+            .map(|(i, l)| WslChoice { label: l.to_string(), path: format!("/home/me/{l}"), here: i == 0, distro: false })
+            .collect();
+        s.modal = Some(Modal::Wsl(WslPicker {
+            distro: Some("Ubuntu".into()),
+            home: "/home/me".into(),
+            input: TextEdit::new("/home/me/"),
+            dirs: HashMap::new(),
+            choices,
+            empty: String::new(),
+            pick: 1,
+            starting: false,
+        }));
+    }),
+    ("menu", |s| {
+        open(s, "agreement.docx");
+        s.menu = Some(Menu::File { path: fixture("pic.png"), x: 120.0, y: 300.0 });
+    }),
+    ("rename", |s| {
+        open(s, "agreement.docx");
+        s.modal = Some(Modal::Rename { path: fixture("pic.png"), input: TextEdit::new("pic.png"), error: "A file named \"pic.png\" is already there.".into() });
+    }),
+    ("hidden", |s| {
+        open(s, "agreement.docx");
+        s.settings.hidden.names = vec!["node_modules".into(), "dist".into()];
+        s.settings.hidden.paths = vec![r"C:\Users\me\Documents\old".into()];
+        s.modal = Some(Modal::Hidden);
+    }),
 ];
