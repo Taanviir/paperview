@@ -1,0 +1,32 @@
+#!/bin/sh
+# Opens files or folders in Paperview from a WSL shell, like `code .`. Run it
+# with no arguments for help.
+# Link it onto your PATH from the Paperview folder:
+#   ln -s "/mnt/c/.../Paperview/resources/wsl/paperview" ~/.local/bin/paperview
+case "$1" in
+  ''|-h|--help)
+    cat <<'HELP'
+Usage: paperview <file or folder>...
+
+Opens Word documents, slides and images in Paperview.
+
+  paperview .              the current folder and its subfolders
+  paperview reports/       another folder
+  paperview contract.docx  one file
+
+Set PAPERVIEW_EXE if Paperview.exe isn't found on its own.
+HELP
+    exit 0 ;;
+esac
+here=$(dirname "$(readlink -f "$0")")
+exe=${PAPERVIEW_EXE:-$here/../../Paperview.exe}
+if [ ! -f "$exe" ]; then
+  echo "paperview: no Paperview.exe at $exe. Set PAPERVIEW_EXE to its path." >&2
+  exit 1
+fi
+for arg; do
+  set -- "$@" "$(wslpath -w "$arg" 2>/dev/null || printf '%s' "$arg")"
+  shift
+done
+# Detached, so the window stays open after the shell closes.
+setsid "$exe" "$@" >/dev/null 2>&1 < /dev/null &
