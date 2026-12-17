@@ -1,0 +1,33 @@
+#!/bin/sh
+# Opens files or folders in Paperview RS from a WSL shell, like `code .`. Run it
+# with no arguments for help.
+# Link it onto your PATH from the Paperview RS folder:
+#   ln -s "/mnt/c/.../Paperview RS/wsl/paperview-rs" ~/.local/bin/paperview-rs
+case "$1" in
+  ''|-h|--help)
+    cat <<'HELP'
+Usage: paperview-rs <file or folder>...
+
+Opens documents, PDFs, slides, spreadsheets, images, text and HTML files
+in Paperview RS.
+
+  paperview-rs .              the current folder and its subfolders
+  paperview-rs reports/       another folder
+  paperview-rs contract.docx  one file
+
+Set PAPERVIEW_RS_EXE if paperview-rs.exe isn't found on its own.
+HELP
+    exit 0 ;;
+esac
+here=$(dirname "$(readlink -f "$0")")
+exe=${PAPERVIEW_RS_EXE:-$here/../paperview-rs.exe}
+if [ ! -f "$exe" ]; then
+  echo "paperview-rs: no paperview-rs.exe at $exe. Set PAPERVIEW_RS_EXE to its path." >&2
+  exit 1
+fi
+for arg; do
+  set -- "$@" "$(wslpath -w "$arg" 2>/dev/null || printf '%s' "$arg")"
+  shift
+done
+# Detached, so the window stays open after the shell closes.
+setsid "$exe" "$@" >/dev/null 2>&1 < /dev/null &
