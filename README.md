@@ -15,6 +15,7 @@ Windows SmartScreen warns the first time because the exe isn't code-signed. Clic
 ## What it does
 
 - Opens .docx, .pptx, PNG, JPG, GIF, WebP and BMP files, one at a time or a whole folder with its subfolders.
+- Opens folders inside WSL, from the WSL button or by running `paperview .` in a WSL shell.
 - Lets you draw or load a signature, or type a line of text, and drag it onto a page.
 - Saves a signed copy of a Word document or an image, and exports any of them to PDF.
 

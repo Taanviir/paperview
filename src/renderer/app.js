@@ -11,6 +11,7 @@ const state = {
   collapsed: new Set(), // folders folded shut in the sidebar, as paths relative to root
   data: null,       // original file bytes
   zoom: 1,
+  fit: true,        // zoom follows the window until the user zooms by hand
   stamps: [],       // { el, page, kind, x, y, w, h, png?, textEl? }
   selected: null,
 };
@@ -37,6 +38,22 @@ function toast(msg, ms = 2600) {
   t.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (t.hidden = true), ms);
+}
+
+// A thin bar along the top of the viewer while a file or folder takes a moment to read.
+// It waits 150ms, so quick opens don't flash it.
+let busyCount = 0;
+let busyTimer;
+async function busy(work) {
+  if (busyCount++ === 0) busyTimer = setTimeout(() => ($('busy').hidden = false), 150);
+  try {
+    return await work;
+  } finally {
+    if (--busyCount === 0) {
+      clearTimeout(busyTimer);
+      $('busy').hidden = true;
+    }
+  }
 }
 
 function setDocLoaded(loaded) {
@@ -100,6 +117,7 @@ async function renderImage(bytes, host) {
   page.className = 'pv-page pv-image';
   page.style.width = Math.round(img.naturalWidth * k) + 'px';
   page.style.height = Math.round(img.naturalHeight * k) + 'px';
+  page.dataset.maxZoom = 1 / k;  // fitting never enlarges a picture past its own pixels
   page.append(img);
   const stack = document.createElement('div');
   stack.className = 'pv-stack';
@@ -128,7 +146,7 @@ async function openPath(path) {
   const discarded = new Set(state.stamps);
   let bytes;
   try {
-    bytes = await window.api.readFile(path);
+    bytes = await busy(window.api.readFile(path));
   } catch (e) {
     return toast('Could not read the file: ' + e.message, 4000);
   }
@@ -139,7 +157,7 @@ async function openPath(path) {
   docEl.append(stage);
   let cleanup;
   try {
-    cleanup = await RENDERERS[kind](bytes, stage);
+    cleanup = await busy(RENDERERS[kind](bytes, stage));
   } catch (e) {
     console.error(e);
     stage.remove();
@@ -155,6 +173,7 @@ async function openPath(path) {
   state.cleanup?.();
   state.cleanup = cleanup || null;
   stage.classList.remove('stage');
+  stage.classList.add('arrived');
   docEl.replaceChildren(stage);
   window.api.clearCache();  // drop the previous file's decoded pictures
 
@@ -168,8 +187,7 @@ async function openPath(path) {
   $('btn-save').hidden = kind === 'pptx';
   $('btn-save').textContent = kind === 'image' ? 'Save image' : 'Save DOCX';
   $('btn-save').title = (kind === 'image' ? 'Save image' : 'Save DOCX') + ' (Ctrl+S)';
-  fitWidth();
-  viewer.scrollTop = 0;
+  fit();
   refreshList();
 }
 
@@ -178,7 +196,7 @@ const byName = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitiv
 // true when listed, false if dir is not a folder, null if a newer listing replaced this one.
 async function loadFiles(dir, deep) {
   const seq = ++listSeq;
-  const r = await window.api.listDocs(dir, deep);
+  const r = await busy(window.api.listDocs(dir, deep));
   if (seq !== listSeq) return null;
   if (!r) return false;
   state.files = r.files;
@@ -244,6 +262,7 @@ function renderList() {
       li.className = 'folder';
       li.style.setProperty('--depth', depth);
       li.setAttribute('aria-expanded', open);
+      li.dataset.key = key;
       li.title = key;
       li.innerHTML = `${icon('chevron', 'chev')}<span class="name"></span><span class="count">${child.count}</span>`;
       li.querySelector('.name').textContent = name;
@@ -263,6 +282,7 @@ function renderList() {
       li.style.setProperty('--depth', depth);
       li.title = f;
       li.dataset.path = f;
+      li.dataset.key = f;
       li.innerHTML = `${icon(kindOf(f))}<span class="label"><span class="name"></span><span class="ext"></span></span>`;
       li.querySelector('.name').textContent = dot > 0 ? name.slice(0, dot) : name;
       li.querySelector('.ext').textContent = dot > 0 ? name.slice(dot) : '';
@@ -278,9 +298,95 @@ function renderList() {
     li.textContent = query ? 'No matches.' : 'No documents or images here.';
     items.push(li);
   }
-  $('doc-list').replaceChildren(...items);
-  $('doc-list').querySelector('.current')?.scrollIntoView({ block: 'nearest' });
+  for (const li of items) {
+    if (li.classList.contains('none')) continue;
+    li.setAttribute('role', 'treeitem');
+    li.setAttribute('aria-level', Number(li.style.getPropertyValue('--depth')) + 1);
+    li.tabIndex = -1;
+  }
+  const list = $('doc-list');
+  const focusedKey = list.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+  list.replaceChildren(...items);
+  const current = list.querySelector('.current');
+  current?.scrollIntoView({ block: 'nearest' });
+  // One row takes Tab focus: a folder that had it, else the open file, else the first.
+  // Focus on a file moves with the open file, so stepping with ← → carries it along.
+  const kept = focusedKey && [...list.children].find((li) => li.dataset.key === focusedKey);
+  const keep = (kept?.classList.contains('folder') && kept) || current || kept || list.querySelector('[role=treeitem]');
+  if (keep) {
+    keep.tabIndex = 0;
+    if (focusedKey) keep.focus({ preventScroll: true });
+  }
   updateStepButtons();
+}
+
+// Arrow keys in the file list: up and down move, Enter opens. On a folder, right and left
+// unfold and fold it; on a file they step to the next or previous file, as everywhere
+// else. Typing a letter jumps to the next row starting with it.
+function onTreeKey(e) {
+  const rows = [...$('doc-list').querySelectorAll('[role=treeitem]')];
+  const li = e.target.closest('[role=treeitem]');
+  if (!li || e.ctrlKey || e.metaKey || e.altKey) return;
+  const i = rows.indexOf(li);
+  const depth = (row) => Number(row.style.getPropertyValue('--depth'));
+  const folder = li.classList.contains('folder');
+  const expanded = li.getAttribute('aria-expanded') === 'true';
+  const go = (row) => {
+    if (!row) return;
+    rows.forEach((r) => (r.tabIndex = -1));
+    row.tabIndex = 0;
+    row.focus();
+    row.scrollIntoView({ block: 'nearest' });
+  };
+  switch (e.key) {
+    case 'ArrowDown': go(rows[i + 1]); break;
+    case 'ArrowUp': i === 0 && state.root ? focusFilter() : go(rows[i - 1]); break;
+    case 'Home': go(rows[0]); break;
+    case 'End': go(rows.at(-1)); break;
+    case 'PageDown': go(rows[Math.min(rows.length - 1, i + 10)]); break;
+    case 'PageUp': go(rows[Math.max(0, i - 10)]); break;
+    case 'Enter':
+    case ' ': li.click(); break;
+    case 'ArrowRight':
+      if (!folder) return;
+      if (!expanded) li.click();
+      else if (rows[i + 1] && depth(rows[i + 1]) > depth(li)) go(rows[i + 1]);
+      break;
+    case 'ArrowLeft': {
+      if (!folder) return;
+      // A folder holding the open file, or any folder while filtering, stays open.
+      const end = rows.findIndex((r, j) => j > i && depth(r) <= depth(li));
+      const holdsOpen = rows.slice(i + 1, end < 0 ? undefined : end).some((r) => r.classList.contains('current'));
+      if (expanded && !holdsOpen && !$('doc-filter').value) li.click();
+      else go(rows.slice(0, i).reverse().find((r) => depth(r) < depth(li)));
+      break;
+    }
+    default:
+      if (e.key.length !== 1 || !/\S/.test(e.key)) return;
+      go([...rows.slice(i + 1), ...rows.slice(0, i)].find((r) => r.querySelector('.name').textContent.toLowerCase().startsWith(e.key.toLowerCase())));
+  }
+  e.preventDefault();
+  e.stopPropagation();
+}
+
+function focusFilter() {
+  if (!state.root) return $('doc-list').querySelector('[tabindex="0"]')?.focus();
+  setSidebar(true);
+  $('doc-filter').focus();
+  $('doc-filter').select();
+}
+
+// In the filter: Down goes into the list, Enter opens the first match, Esc clears.
+function onFilterKey(e) {
+  const filter = $('doc-filter');
+  const first = $('doc-list').querySelector('[role=treeitem]');
+  if (e.key === 'ArrowDown' && first) first.focus();
+  else if (e.key === 'Enter') $('doc-list').querySelector('li.file')?.click();
+  else if (e.key === 'Escape' && filter.value) { filter.value = ''; renderList(); }
+  else if (e.key === 'Escape') first ? $('doc-list').querySelector('[tabindex="0"]').focus() : filter.blur();
+  else return;
+  e.preventDefault();
+  e.stopPropagation();
 }
 
 // The files before and after the open one, in the order the sidebar shows them (filter included).
@@ -305,8 +411,9 @@ async function openFolder(dir) {
   if (!dir) return;
   const listed = await loadFiles(dir, true);
   if (listed === null) return;
-  if (!listed) return toast('Drop a document, an image or a folder.');
+  if (!listed) return toast('That folder could not be read.');
   state.root = dir;
+  setSidebar(true);
   state.collapsed = new Set();
   $('doc-filter').value = '';
   renderList();
@@ -318,6 +425,217 @@ async function openFolder(dir) {
 }
 
 const openAny = (p) => (kindOf(p) ? openPath(p) : openFolder(p));
+
+// ---------- WSL folders ----------
+
+// A picker like an editor's: the Linux path is typed, with the folders under it listed to
+// pick from. The chosen folder opens through \\wsl.localhost, as any Windows folder would.
+const wsl = { distros: [], distro: null, home: '/', dirs: new Map(), choices: [], pick: 0 };
+const wslUnc = (distro, linux) => `\\\\wsl.localhost\\${distro}` + (linux.replace(/\/+$/, '') || '/').replace(/\//g, '\\');
+
+async function findWsl() {
+  wsl.distros = await window.api.wslDistros();
+  $('btn-wsl').hidden = $('btn-wsl-empty').hidden = !wsl.distros.length;
+}
+
+async function openWslPicker() {
+  if (!wsl.distros.length) return toast('No WSL distributions are installed.');
+  wsl.dirs.clear();
+  const saved = localStorage.getItem('wslDistro');
+  $('wsl-dialog').showModal();
+  if (wsl.distros.length > 1 && !wsl.distros.includes(saved)) return showDistros();
+  pickDistro(wsl.distros.includes(saved) ? saved : wsl.distros[0]);
+}
+
+function showDistros() {
+  wsl.distro = null;
+  $('wsl-distro').hidden = true;
+  $('wsl-path').value = '';
+  $('wsl-path').placeholder = 'Pick a distribution';
+  $('wsl-path').focus();
+  listWsl(wsl.distros.map((name) => ({ name, label: name, distro: true })));
+}
+
+async function pickDistro(name) {
+  wsl.distro = name;
+  localStorage.setItem('wslDistro', name);
+  $('wsl-distro').hidden = false;
+  $('wsl-distro').textContent = name;
+  $('wsl-distro').disabled = wsl.distros.length < 2;
+  const input = $('wsl-path');
+  input.placeholder = 'Starting ' + name + '…';
+  input.value = '';
+  input.focus();
+  const home = await busy(window.api.wslHome(name));
+  if (wsl.distro !== name) return;
+  wsl.home = home;
+  input.placeholder = home;
+  input.value = (localStorage.getItem('wslPath:' + name) || home).replace(/\/?$/, '/');
+  updateWsl();
+}
+
+// The typed path splits into the folder to list and the start of a name to match.
+async function updateWsl() {
+  const input = $('wsl-path');
+  const distro = wsl.distro;
+  if (!distro) {
+    const q = input.value.trim().toLowerCase();
+    return listWsl(wsl.distros.filter((n) => n.toLowerCase().includes(q)).map((name) => ({ name, label: name, distro: true })));
+  }
+  const typed = input.value;
+  let value = typed.replace(/^~(?=\/|$)/, wsl.home);
+  if (!value.startsWith('/')) value = '/' + value;
+  const cut = value.lastIndexOf('/') + 1;
+  const dir = value.slice(0, cut);
+  const part = value.slice(cut).toLowerCase();
+  if (!wsl.dirs.has(distro + dir)) {
+    wsl.dirs.set(distro + dir, busy(window.api.listDirs(wslUnc(distro, dir))));
+  }
+  const names = await wsl.dirs.get(distro + dir);
+  if (wsl.distro !== distro || input.value !== typed) return;  // typed on meanwhile
+  const hidden = part.startsWith('.');
+  const matches = (names || [])
+    .filter((n) => (hidden || !n.startsWith('.')) && n.toLowerCase().startsWith(part))
+    .sort(byName)
+    .map((n) => ({ path: dir + n, label: n + '/' }));
+  const here = { path: dir, label: 'Open ' + (dir.replace(/\/$/, '') || '/'), here: true };
+  const empty = !names ? `There is no folder ${dir}` : `No folder in ${dir} starts with "${value.slice(cut)}"`;
+  listWsl(names ? (part ? matches : [here, ...matches]) : [], empty);
+}
+
+function listWsl(choices, empty = '') {
+  wsl.choices = choices;
+  wsl.pick = 0;
+  const items = choices.map((c, i) => {
+    const li = document.createElement('li');
+    li.role = 'option';
+    li.className = c.here ? 'here' : '';
+    li.textContent = c.label;
+    li.onpointerdown = (e) => e.preventDefault();  // keep focus in the input
+    li.onclick = () => (c.distro || c.here ? chooseWsl(i) : enterWsl(i));
+    li.ondblclick = () => chooseWsl(i);
+    return li;
+  });
+  if (!items.length && empty) {
+    const li = document.createElement('li');
+    li.className = 'none';
+    li.textContent = empty;
+    items.push(li);
+  }
+  $('wsl-list').replaceChildren(...items);
+  markWsl();
+}
+
+function markWsl() {
+  [...$('wsl-list').children].forEach((li, i) => li.setAttribute('aria-selected', i === wsl.pick && !li.classList.contains('none')));
+  $('wsl-list').children[wsl.pick]?.scrollIntoView({ block: 'nearest' });
+}
+
+// Tab, or a click on a folder: go into it and list what's inside.
+function enterWsl(i = wsl.pick) {
+  const c = wsl.choices[i];
+  if (!c) return;
+  if (c.distro) return pickDistro(c.name);
+  $('wsl-path').value = c.path.replace(/\/?$/, '/');
+  updateWsl();
+}
+
+// Enter, or a double-click: open the folder.
+function chooseWsl(i = wsl.pick) {
+  const c = wsl.choices[i];
+  if (c?.distro) return pickDistro(c.name);
+  const path = c ? c.path : $('wsl-path').value;
+  const distro = wsl.distro;
+  if (!distro || !path) return;
+  localStorage.setItem('wslPath:' + distro, path.replace(/\/?$/, '/'));
+  $('wsl-dialog').close();
+  openFolder(wslUnc(distro, path));
+}
+
+$('wsl-path').addEventListener('input', updateWsl);
+$('wsl-path').addEventListener('keydown', (e) => {
+  const n = wsl.choices.length;
+  if (e.key === 'ArrowDown' && n) wsl.pick = (wsl.pick + 1) % n;
+  else if (e.key === 'ArrowUp' && n) wsl.pick = (wsl.pick - 1 + n) % n;
+  else if (e.key === 'Tab' && !e.shiftKey) enterWsl();
+  else if (e.key === 'Enter') chooseWsl();
+  else if (e.key === 'Backspace' && !$('wsl-path').value && wsl.distros.length > 1) showDistros();
+  else return;
+  e.preventDefault();
+  markWsl();
+});
+$('wsl-distro').onclick = showDistros;
+$('wsl-dialog').addEventListener('click', (e) => e.target === $('wsl-dialog') && $('wsl-dialog').close());
+
+function closeFile() {
+  if (!state.path || !confirmDiscard()) return;
+  openSeq++;
+  state.cleanup?.();
+  Object.assign(state, { path: null, kind: null, cleanup: null, data: null, stamps: [], selected: null });
+  docEl.replaceChildren();
+  docEl.style.paddingTop = '';
+  document.title = 'Paperview';
+  $('text-bar').hidden = true;
+  $('empty-msg').textContent = state.root && state.files.length
+    ? 'Pick a file from the list on the left.'
+    : 'Open a document, slides, an image or a folder, or drop one here.';
+  setDocLoaded(false);
+  renderList();
+}
+
+// F5: read the folder again, for files added or removed since it was opened.
+async function rereadFolder() {
+  const dir = state.root || (state.path && dirName(state.path));
+  if (!dir || !(await loadFiles(dir, Boolean(state.root)))) return;
+  renderList();
+  toast('Folder read again.', 1500);
+}
+
+// ---------- the file list: showing, hiding, resizing ----------
+
+const SIDEBAR_WIDTH = 250;
+function setSidebar(shown) {
+  document.body.classList.toggle('side-hidden', !shown);
+  $('btn-sidebar').setAttribute('aria-pressed', shown);
+  localStorage.setItem('sidebarHidden', shown ? '' : '1');
+}
+const sidebarShown = () => !document.body.classList.contains('side-hidden');
+
+function setSidebarWidth(w) {
+  w = Math.round(Math.min(Math.max(w, 180), Math.min(560, innerWidth - 320)));
+  document.body.style.setProperty('--side-w', w + 'px');
+  localStorage.setItem('sidebarWidth', w);
+}
+
+(function setupSidebar() {
+  setSidebarWidth(Number(localStorage.getItem('sidebarWidth')) || SIDEBAR_WIDTH);
+  setSidebar(!localStorage.getItem('sidebarHidden'));
+  // No animation on the first paint, only when toggled.
+  requestAnimationFrame(() => requestAnimationFrame(() => document.body.classList.add('animate')));
+  const edge = $('sidebar-edge');
+  edge.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    edge.setPointerCapture(e.pointerId);
+    document.body.classList.add('resizing');
+    const left = $('sidebar').getBoundingClientRect().left;
+    const move = (ev) => setSidebarWidth(ev.clientX - left);
+    edge.addEventListener('pointermove', move);
+    edge.addEventListener('pointerup', () => {
+      edge.removeEventListener('pointermove', move);
+      document.body.classList.remove('resizing');
+    }, { once: true });
+  });
+  edge.addEventListener('dblclick', () => setSidebarWidth(SIDEBAR_WIDTH));
+  edge.tabIndex = 0;
+  edge.addEventListener('keydown', (e) => {
+    const w = $('sidebar').offsetWidth;
+    if (e.key === 'ArrowLeft') setSidebarWidth(w - 20);
+    else if (e.key === 'ArrowRight') setSidebarWidth(w + 20);
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  });
+})();
 
 function confirmDiscard() {
   return !state.stamps.length || confirm('You have added items that are not saved. Discard them?');
@@ -334,22 +652,91 @@ async function openFolderDialog() {
 
 // ---------- zoom ----------
 
-function applyZoom() {
+const MIN_ZOOM = 0.3;
+const MAX_ZOOM = 4;
+// Fitting stops here, so a short document doesn't turn into poster-size text.
+const FIT_LIMIT = { docx: 1.5, pptx: 2 };
+
+// Zooms to z, keeping the content under (x, y) in the viewer where it was.
+function applyZoom(z = state.zoom, x = viewer.clientWidth / 2, y = 0) {
+  const old = state.zoom;
+  const left = (viewer.scrollLeft + x) / old;
+  const top = (viewer.scrollTop + y - centerPad()) / old;
+  state.zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z));
   docEl.style.zoom = state.zoom;
-  $('zoom-label').textContent = Math.round(state.zoom * 100) + '%';
-}
-// Zooms out, never in, until the widest page fits the window.
-function fitWidth() {
-  const widest = Math.max(...pages().map((p) => p.offsetWidth));
-  const room = (viewer.clientWidth - 48) / widest;
-  if (room < state.zoom) state.zoom = Math.max(0.3, Math.floor(room * 10) / 10);
-  applyZoom();
+  $('btn-fit').textContent = Math.round(state.zoom * 100) + '%';
+  $('btn-fit').classList.toggle('fitted', state.fit);
+  centre();
+  viewer.scrollLeft = left * state.zoom - x;
+  viewer.scrollTop = top * state.zoom + centerPad() - y;
 }
 
-function zoomBy(step) {
-  state.zoom = Math.min(3, Math.max(0.3, Math.round((state.zoom + step) * 10) / 10));
-  applyZoom();
+// A file shorter than the window sits in its middle instead of at the top.
+const centerPad = () => (parseFloat(docEl.style.paddingTop) || 0) * state.zoom;
+function centre() {
+  docEl.style.paddingTop = '';
+  const room = viewer.clientHeight - docEl.getBoundingClientRect().height;
+  if (room > 0) docEl.style.paddingTop = room / 2 / state.zoom + 'px';
 }
+
+// A single page of paper-like shape fits whole in the window; anything longer fits its
+// width. (A Word file without page breaks can come out as one very tall page.)
+function fitZoom() {
+  const all = pages();
+  if (!all.length) return 1;
+  const widest = Math.max(...all.map((p) => p.offsetWidth));
+  let z = (viewer.clientWidth - 48) / widest;
+  const [only] = all;
+  if (all.length === 1 && only.offsetHeight <= only.offsetWidth * 1.6) {
+    z = Math.min(z, (viewer.clientHeight - 64) / only.offsetHeight);
+  }
+  const limit = Number(all[0].dataset.maxZoom) || FIT_LIMIT[state.kind] || 1;
+  return Math.max(MIN_ZOOM, Math.min(limit, z));
+}
+
+function fit() {
+  state.fit = true;
+  applyZoom(fitZoom());
+  viewer.scrollTop = 0;
+}
+
+function zoomTo(z, x, y) {
+  state.fit = false;
+  applyZoom(z, x, y);
+}
+
+// Buttons and keys step by 10%, landing on round numbers.
+const zoomBy = (step) => zoomTo(Math.round((state.zoom + step) * 10) / 10);
+
+// Ctrl + wheel and touchpad pinches (which arrive as Ctrl + wheel). A pinch sends many
+// small deltas and a mouse wheel a few big ones; capping each delta keeps both smooth.
+let pinch = null;
+function onZoomWheel(e) {
+  const r = viewer.getBoundingClientRect();
+  const d = Math.max(-12, Math.min(12, e.deltaY));
+  if (!pinch) {
+    pinch = { factor: 1 };
+    requestAnimationFrame(() => {
+      zoomTo(state.zoom * pinch.factor, pinch.x, pinch.y);
+      pinch = null;
+    });
+  }
+  pinch.factor *= Math.exp(-d / 100);
+  pinch.x = e.clientX - r.left;
+  pinch.y = e.clientY - r.top;
+}
+
+// Hiding the file list or resizing the window refits a file that is still fitted, once
+// the size settles: refitting a long document every frame of the slide would stutter.
+let refitTimer;
+new ResizeObserver(() => {
+  clearTimeout(refitTimer);
+  refitTimer = setTimeout(() => {
+    if (!state.path) return;
+    if (state.fit) applyZoom(fitZoom());
+    else centre();
+  }, 120);
+}).observe(viewer);
 
 // ---------- stamps ----------
 
@@ -792,8 +1179,8 @@ async function exportPdf() {
   if (state.selected) stopEditing(state.selected);
   select(null);
   const zoom = state.zoom;
-  state.zoom = 1;
-  applyZoom();
+  const scroll = viewer.scrollTop;
+  applyZoom(1);
   const first = pages()[0];
   const height = parseFloat(getComputedStyle(first).minHeight) || first.offsetHeight;
   try {
@@ -802,8 +1189,8 @@ async function exportPdf() {
   } catch (e) {
     toast('PDF export failed: ' + e.message, 5000);
   } finally {
-    state.zoom = zoom;
-    applyZoom();
+    applyZoom(zoom);
+    viewer.scrollTop = scroll;
   }
 }
 
@@ -814,6 +1201,8 @@ $('btn-open-empty').onclick = openDialog;
 $('btn-open-folder').onclick = openFolderDialog;
 $('btn-open-folder-empty').onclick = openFolderDialog;
 $('doc-filter').addEventListener('input', renderList);
+$('doc-filter').addEventListener('keydown', onFilterKey);
+$('doc-list').addEventListener('keydown', onTreeKey);
 $('btn-prev').onclick = () => stepFile(-1);
 $('btn-next').onclick = () => stepFile(1);
 $('btn-sign').onclick = openSignature;
@@ -822,6 +1211,11 @@ $('btn-save').onclick = save;
 $('btn-pdf').onclick = exportPdf;
 $('btn-zoom-in').onclick = () => zoomBy(0.1);
 $('btn-zoom-out').onclick = () => zoomBy(-0.1);
+$('btn-fit').onclick = () => (state.fit ? zoomTo(1) : fit());
+$('btn-sidebar').onclick = () => setSidebar(!sidebarShown());
+$('btn-keys').onclick = () => $('keys-dialog').showModal();
+$('btn-wsl').onclick = openWslPicker;
+$('btn-wsl-empty').onclick = openWslPicker;
 
 viewer.addEventListener('pointerdown', (e) => {
   if (!e.target.closest('.stamp')) select(null);
@@ -830,20 +1224,34 @@ viewer.addEventListener('pointerdown', (e) => {
 viewer.addEventListener('wheel', (e) => {
   if (!e.ctrlKey || !state.path) return;
   e.preventDefault();
-  zoomBy(e.deltaY < 0 ? 0.1 : -0.1);
+  onZoomWheel(e);
 }, { passive: false });
 
 document.addEventListener('keydown', (e) => {
   const el = document.activeElement;
   const editing = el && (el.isContentEditable || el.matches('input, textarea, select'));
   const mod = e.ctrlKey || e.metaKey;
-  if (mod && e.shiftKey && e.key.toLowerCase() === 'o') { e.preventDefault(); openFolderDialog(); }
-  else if (mod && e.key === 'o') { e.preventDefault(); openDialog(); }
-  else if (mod && e.key === 's') { e.preventDefault(); save(); }
-  else if (mod && e.key === 'p') { e.preventDefault(); exportPdf(); }
+  if (document.querySelector('dialog[open]')) return;
+  const k = e.key.toLowerCase();
+  if (mod && e.shiftKey && k === 'o') { e.preventDefault(); openFolderDialog(); }
+  else if (mod && k === 'o') { e.preventDefault(); openDialog(); }
+  else if (mod && k === 'l') { e.preventDefault(); openWslPicker(); }
+  else if (mod && k === 'w') { e.preventDefault(); closeFile(); }
+  else if (mod && k === 'b') { e.preventDefault(); setSidebar(!sidebarShown()); }
+  else if (mod && k === 'f') { e.preventDefault(); focusFilter(); }
+  else if (e.key === 'F5') { e.preventDefault(); rereadFolder(); }
+  else if (e.key === 'F1' || (mod && e.key === '/')) { e.preventDefault(); $('keys-dialog').showModal(); }
+  else if (e.key === 'F11') {
+    e.preventDefault();
+    if (document.fullscreenElement) document.exitFullscreen();
+    else document.documentElement.requestFullscreen();
+  }
+  else if (mod && e.key === '1') { e.preventDefault(); zoomTo(1); }
+  else if (mod && k === 's') { e.preventDefault(); save(); }
+  else if (mod && k === 'p') { e.preventDefault(); exportPdf(); }
   else if (mod && (e.key === '=' || e.key === '+')) { e.preventDefault(); zoomBy(0.1); }
   else if (mod && e.key === '-') { e.preventDefault(); zoomBy(-0.1); }
-  else if (mod && e.key === '0') { e.preventDefault(); state.zoom = 1; applyZoom(); }
+  else if (mod && e.key === '0') { e.preventDefault(); fit(); }
   else if (e.key === 'Escape' && state.selected) { stopEditing(state.selected); select(null); }
   else if ((e.key === 'Delete' || e.key === 'Backspace') && state.selected && !editing) removeStamp(state.selected);
   else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !mod && !e.altKey && !editing && !state.selected && !$('sign-dialog').open) {
@@ -876,5 +1284,6 @@ window.addEventListener('beforeunload', (e) => {
 });
 
 window.api.onOpenPath(openAny);
+findWsl();
 setDocLoaded(false);
 window.api.initialFile().then((p) => p && openAny(p));

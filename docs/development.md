@@ -32,13 +32,14 @@ pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`)
 
 | Path | What's in it |
 | --- | --- |
-| `src/main.js` | The Electron main process: the window, file access, folder scanning and PDF export. |
+| `src/main.js` | The Electron main process: the window, file access, folder scanning, finding WSL distributions and PDF export. |
 | `src/preload.js` | The small API the page can call (`window.api`). |
 | `src/renderer/index.html`, `style.css` | The page. |
 | `src/renderer/app.js` | Opening files, the sidebar, placing signatures and text, saving. |
 | `src/renderer/docx-edit.js` | Writes items into a .docx as floating pictures. Also used by the test. |
 | `src/renderer/file-types.js` | The file types Paperview opens. Used by both `src/main.js` and the page. |
 | `build/` | The icon, the WSL build script, and the Windows install and uninstall scripts. |
+| `build/wsl/paperview` | The `paperview` shell command. It ships in the app's `resources/wsl` folder and finds `Paperview.exe` from there. |
 | `test/stamp.test.js` | The DOCX writer test. |
 
 The install scripts keep their own list of file extensions. If you add a file type to `src/renderer/file-types.js`, add it to `build/windows/install.ps1` and `uninstall.ps1` too.

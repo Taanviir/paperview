@@ -5,11 +5,57 @@
 Paperview opens Word documents (.docx), PowerPoint slides (.pptx) and images (PNG, JPG, GIF, WebP, BMP). Old .doc and .ppt files aren't supported.
 
 - **Open** (Ctrl+O) picks one file. You can also drop a file on the window, or use the right-click menu if you [installed it](installing.md).
-- **Open folder** (Ctrl+Shift+O) lists every supported file in a folder and all its subfolders, grouped by subfolder. Type in the filter box to narrow the list. Hidden and system folders are skipped. Dropping a folder on the window does the same.
+- **Open folder** (Ctrl+Shift+O) lists every supported file in a folder and all its subfolders, grouped by subfolder. Type in the filter box (Ctrl+F) to narrow the list. Hidden and system folders are skipped. Dropping a folder on the window does the same.
+- **WSL** (Ctrl+L) opens a folder inside WSL. See [Files in WSL](#files-in-wsl).
 
-With a single file open, the sidebar lists the other files in its folder. Click one to switch to it, or step through the list with the ← and → buttons or the arrow keys.
+With a single file open, the sidebar lists the other files in its folder. Click one to switch to it, or step through the list with the ← and → buttons or the arrow keys. F5 reads the folder again after files are added or removed.
 
-Files wider than the window are zoomed out to fit. Ctrl+wheel, Ctrl+= and Ctrl+- zoom; Ctrl+0 goes back to 100%.
+## The file list
+
+Ctrl+B or the button at the far left of the toolbar hides the list and gives the page the whole window. Drag the list's right edge to make it wider; double-click the edge to reset it. Paperview remembers both, and the window's size and place, for next time.
+
+Click the list, or press Ctrl+F then ↓, to move through it with the keyboard:
+
+| Keys | In the file list |
+| --- | --- |
+| ↑ ↓, Home, End | Move |
+| Enter | Open the file, or fold and unfold the folder |
+| → on a folder | Unfold it, then step into it |
+| ← on a folder | Fold it, or go up to its parent |
+| ← → on a file | Previous and next file, as anywhere else |
+| A letter | Jump to the next row starting with it |
+
+## Zoom
+
+A file opens fitted to the window. A single page, such as a picture or a one-page letter, fits whole and sits in the middle. Longer files fit the window's width. Fitting never enlarges a picture past its own pixels, or a document past 150%.
+
+Pinch on a touchpad, or hold Ctrl and scroll, to zoom around the pointer. Ctrl+= and Ctrl+- step by 10%. Ctrl+0 or a click on the percentage fits the file again; Ctrl+1 shows it at actual size.
+
+## Files in WSL
+
+Press **WSL** (Ctrl+L) and type a Linux path. It starts at your home folder and lists the folders under what you've typed:
+
+- ↑ and ↓ pick a folder, Tab goes into it, Enter opens it.
+- `~` stands for your home folder.
+- With more than one distribution installed, click its name to switch.
+
+Paperview remembers the last folder you opened in each distribution.
+
+You can also open files from a WSL shell, the way `code .` opens VS Code. Link the `paperview` command onto your PATH once, from wherever Paperview lives:
+
+```bash
+ln -s "/mnt/c/Users/<you>/AppData/Local/Programs/Paperview/resources/wsl/paperview" ~/.local/bin/paperview
+```
+
+For the zip, link `Paperview/resources/wsl/paperview` from the folder you extracted it to. Then:
+
+```bash
+paperview .              # the current folder
+paperview reports/       # a folder and its subfolders
+paperview contract.docx  # one file
+```
+
+Run `paperview` on its own, or with `--help`, to see these examples.
 
 ## Adding a signature
 
@@ -39,15 +85,24 @@ If you close Paperview or open another file with unsaved items, it asks first.
 
 ## Shortcuts
 
+F1 or the ? button shows these in the app.
+
 | Keys | Action |
 | --- | --- |
 | Ctrl+O | Open a file |
 | Ctrl+Shift+O | Open a folder |
-| Left and Right arrows, or ← → in the toolbar | Previous and next file in the sidebar list |
+| Ctrl+L | Open a folder in WSL |
+| Ctrl+W | Close the file |
+| ← → | Previous and next file in the list |
+| Ctrl+B | Show or hide the file list |
+| Ctrl+F | Filter the file list |
+| F5 | Read the folder again |
+| Ctrl+=, Ctrl+-, pinch, Ctrl+wheel | Zoom |
+| Ctrl+0 | Fit to the window |
+| Ctrl+1 | Actual size |
+| F11 | Full screen |
 | Ctrl+S | Save |
 | Ctrl+P | Export PDF |
-| Ctrl+wheel, Ctrl+=, Ctrl+- | Zoom |
-| Ctrl+0 | Zoom to 100% |
 | Delete | Remove the selected item |
 | Esc | Deselect |
 

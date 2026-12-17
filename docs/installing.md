@@ -39,4 +39,4 @@ Uninstall the installed version from Settings → Apps like any other app. That 
 
 For the zip version, delete the `Paperview` folder.
 
-Either way, your remembered signature stays in `%APPDATA%\Paperview`. Delete that folder too if you want it gone.
+Either way, your remembered signature and window size stay in `%APPDATA%\Paperview`. Delete that folder too if you want it gone.

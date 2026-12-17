@@ -1,10 +1,12 @@
-const { app, BrowserWindow, ipcMain, dialog, Menu, shell, session } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, shell, session, screen } = require('electron');
 const path = require('path');
 const { pathToFileURL } = require('url');
+const { execFile } = require('child_process');
 const fs = require('fs/promises');
-const { statSync } = require('fs');
+const { statSync, readFileSync, writeFileSync } = require('fs');
 
 const signaturePath = () => path.join(app.getPath('userData'), 'signature.png');
+const windowStatePath = () => path.join(app.getPath('userData'), 'window.json');
 // The app's folder: src/ plus the node_modules the page loads from.
 const APP_URL = pathToFileURL(path.join(__dirname, '..')).href + '/';
 let win;
@@ -14,9 +16,23 @@ const isSupported = (name) => kindOf(name) !== null;
 
 const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return false; } };
 
-// A file or a folder passed on the command line (from the right-click menu).
-function fileFromArgs(argv) {
-  return argv.slice(app.isPackaged ? 1 : 2).find((a) => isSupported(a) || isDir(a)) || null;
+// A file or a folder passed on the command line, from the right-click menu or the
+// paperview command in WSL. Relative paths are relative to the folder it was run in.
+function fileFromArgs(argv, cwd = process.cwd()) {
+  const args = argv.slice(app.isPackaged ? 1 : 2).filter((a) => !a.startsWith('--'));
+  return args.map((a) => path.resolve(cwd, a)).find((a) => isSupported(a) || isDir(a)) || null;
+}
+
+// Last session's size and place, if it still lands on a screen.
+function savedBounds() {
+  try {
+    const s = JSON.parse(readFileSync(windowStatePath(), 'utf8'));
+    const onScreen = screen.getAllDisplays().some(({ workArea: a }) =>
+      s.x < a.x + a.width - 100 && s.x + s.width > a.x + 100 && s.y >= a.y - 10 && s.y < a.y + a.height - 100);
+    return onScreen ? s : null;
+  } catch {
+    return null;
+  }
 }
 
 // "~$" files are the lock files Office leaves next to open documents.
@@ -39,14 +55,28 @@ async function findDocs(dir, deep, out, seen) {
 }
 
 function createWindow() {
+  const saved = savedBounds();
   win = new BrowserWindow({
-    width: 1100,
-    height: 850,
+    width: saved?.width ?? 1100,
+    height: saved?.height ?? 850,
+    minWidth: 560,
+    minHeight: 400,
     backgroundColor: '#e8e8ea',
     title: 'Paperview',
     webPreferences: { preload: path.join(__dirname, 'preload.js') },
   });
   Menu.setApplicationMenu(null);
+  // Placed after creation: a first window given x and y gets resized a few pixels as
+  // Windows applies display scaling, and would grow every launch.
+  if (saved) win.setPosition(saved.x, saved.y);
+  if (saved?.maximized) win.maximize();
+  win.on('close', () => {
+    const maximized = win.isMaximized();
+    // getNormalBounds reads a few pixels small under display scaling, so the window
+    // would shrink each launch; it's only needed to remember the size under a maximize.
+    const state = { ...(maximized ? win.getNormalBounds() : win.getBounds()), maximized };
+    try { writeFileSync(windowStatePath(), JSON.stringify(state)); } catch {}
+  });
   win.webContents.on('will-prevent-unload', (e) => {
     const choice = dialog.showMessageBoxSync(win, {
       type: 'question',
@@ -90,11 +120,11 @@ function allowOnlyAppFiles() {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', (_e, argv) => {
+  app.on('second-instance', (_e, argv, cwd) => {
     if (!win) return;
     if (win.isMinimized()) win.restore();
     win.focus();
-    const file = fileFromArgs(argv);
+    const file = fileFromArgs(argv, cwd);
     if (file) win.webContents.send('open-path', file);
   });
   app.whenReady().then(() => {
@@ -125,6 +155,44 @@ ipcMain.handle('read-file', async (_e, p) => {
 ipcMain.handle('open-folder-dialog', async () => {
   const r = await dialog.showOpenDialog(win, { properties: ['openDirectory'] });
   return r.canceled ? null : r.filePaths[0];
+});
+
+// The subfolders of dir, for the WSL folder picker. null if dir can't be read.
+ipcMain.handle('list-dirs', async (_e, dir) => {
+  const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => null);
+  return entries && entries.filter((e) => e.isDirectory()).map((e) => e.name);
+});
+
+// Installed WSL distributions from the registry, so none has to start just to be listed.
+// The default one comes first; Docker Desktop's own ones are left out.
+function wslDistros() {
+  if (process.platform !== 'win32') return Promise.resolve([]);
+  const key = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss';
+  return new Promise((resolve) => execFile('reg.exe', ['query', key, '/s'], { windowsHide: true }, (err, out) => {
+    if (err) return resolve([]);
+    const value = (block, name) => new RegExp(`^\\s+${name}\\s+REG_\\w+\\s+(.*)$`, 'm').exec(block)?.[1].trim();
+    const blocks = out.split(/\r?\n(?=HKEY_)/);
+    const fallback = blocks.map((b) => value(b, 'DefaultDistribution')).find(Boolean);
+    const distros = blocks
+      .map((b) => ({ name: value(b, 'DistributionName'), uid: parseInt(value(b, 'DefaultUid') ?? '0x3e8', 16), first: Boolean(fallback && b.includes(fallback)) }))
+      .filter((d) => d.name && !d.name.startsWith('docker-desktop'));
+    resolve(distros.sort((x, y) => y.first - x.first));
+  }));
+}
+
+ipcMain.handle('wsl-distros', async () => (await wslDistros()).map((d) => d.name));
+
+// The home folder of a distribution's default user, as a Linux path. Reading /etc/passwd
+// starts the distribution if it isn't running.
+ipcMain.handle('wsl-home', async (_e, name) => {
+  const distro = (await wslDistros()).find((d) => d.name === name);
+  if (!distro) return '/';
+  const passwd = await Promise.race([
+    fs.readFile(`\\\\wsl.localhost\\${name}\\etc\\passwd`, 'utf8').catch(() => ''),
+    new Promise((resolve) => setTimeout(() => resolve(''), 15000)),
+  ]);
+  const user = passwd.split('\n').map((l) => l.split(':')).find((f) => Number(f[2]) === distro.uid);
+  return user?.[5] || '/';
 });
 
 // Every supported file in dir, and in its subfolders when deep. null if dir is not a folder.
