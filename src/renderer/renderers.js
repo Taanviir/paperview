@@ -8,6 +8,65 @@ async function renderDocx(bytes, host) {
   DocxEdit.tagParagraphs(parsed);
   host.append(...(await docx.renderDocument(parsed, options)));
   host.querySelectorAll('.docx-wrapper > section.docx').forEach((p) => p.classList.add('pv-page'));
+  numberSplitParagraphsOnce(host);
+  keepBlankLines(host);
+  sizeNumbersLikeText(host);
+  anchorFromParagraphTop(host);
+}
+
+// A picture anchored to a paragraph is placed from the top of that paragraph, and Word
+// counts the space before the paragraph as part of it. docx-preview places it from the
+// top of the text instead, so a picture under a heading with space before sat that much
+// lower than in Word, over the next heading. Checked against Word's own PDF of a report.
+function anchorFromParagraphTop(host) {
+  for (const holder of host.querySelectorAll('section.docx p div[style*="width: 0px"][style*="height: 0px"]')) {
+    const p = holder.closest('p');
+    const before = parseFloat(getComputedStyle(p).marginTop) || 0;
+    if (before && holder.style.top) holder.style.top = `calc(${holder.style.top} - ${before}px)`;
+  }
+}
+
+// Word gives an empty paragraph a line of its own height; a web page collapses it to
+// nothing. Documents use runs of empty lines to leave room, for example under a picture
+// set in front of the text, so without them the next heading slides under the picture.
+// The line comes from an invisible character after the last run (in CSS, so the text of
+// the page stays the same for find and the outline).
+function keepBlankLines(host) {
+  for (const p of host.querySelectorAll('section.docx p')) {
+    if (p.classList.contains('pv-cont') || p.textContent.trim() || p.querySelector('img, svg, canvas, table')) continue;
+    const spans = p.querySelectorAll('span');
+    (spans[spans.length - 1] || p).classList.add('pv-blank');
+  }
+}
+
+// Word draws a list number in the font of the paragraph's text unless the list sets its
+// own. docx-preview puts the text's size and font on the runs, so the number came out at
+// the page's default size, small beside a large heading. Lifting the first run's font
+// onto the paragraph lets the number take it; a font the list sets itself still wins.
+function sizeNumbersLikeText(host) {
+  for (const p of host.querySelectorAll('section.docx p[class*="docx-num-"]')) {
+    const run = [...p.querySelectorAll('span')].find((s) => s.textContent.trim());
+    if (!run) continue;
+    const f = getComputedStyle(run);
+    Object.assign(p.style, { fontSize: f.fontSize, fontFamily: f.fontFamily, fontWeight: f.fontWeight, color: f.color });
+  }
+}
+
+// Word marks where it last broke the pages, and docx-preview cuts a paragraph in two at
+// such a mark to match. When the mark opens a numbered heading, both halves would show
+// and count its number: a lone "1." at the foot of one page, and every later heading one
+// too high. Only the first half with text keeps the number.
+function numberSplitParagraphsOnce(host) {
+  const parts = new Map();
+  for (const p of host.querySelectorAll('[class*="pv-para-"]')) {
+    const n = /pv-para-(\d+)/.exec(p.className)?.[1];
+    if (n) parts.set(n, [...(parts.get(n) || []), p]);
+  }
+  for (const halves of parts.values()) {
+    if (halves.length < 2) continue;
+    const keep = halves.find((p) => p.textContent.trim()) || halves[0];
+    for (const p of halves) if (p !== keep) p.classList.add('pv-cont');
+  }
 }
 
 let pptxModule;
