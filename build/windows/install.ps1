@@ -11,12 +11,16 @@ $Exe = Join-Path $Dir "$Name.exe"
 $Classes = 'HKCU:\Software\Classes'
 # The file types it opens (keep in step with src/renderer/file-types.js) and the name Windows shows for each
 $Types = [ordered]@{
-  '.docx' = 'Word Document'; '.pptx' = 'PowerPoint Presentation'
+  '.docx' = 'Word Document'; '.pdf' = 'PDF Document'; '.pptx' = 'PowerPoint Presentation'
+  '.xlsx' = 'Excel Workbook'; '.xlsm' = 'Excel Macro-Enabled Workbook'; '.xls' = 'Excel 97-2003 Workbook'
+  '.ods' = 'OpenDocument Spreadsheet'; '.csv' = 'CSV File'; '.tsv' = 'TSV File'
   '.png' = 'PNG Image'; '.jpg' = 'JPEG Image'; '.jpeg' = 'JPEG Image'
   '.gif' = 'GIF Image'; '.webp' = 'WebP Image'; '.bmp' = 'Bitmap Image'
+  '.avif' = 'AVIF Image'; '.svg' = 'SVG Drawing'; '.ico' = 'Icon'
+  '.txt' = 'Text Document'; '.md' = 'Markdown File'; '.markdown' = 'Markdown File'
 }
-# Documents also get their own "Open with Paperview" entry; images only appear under "Open with".
-$MenuTypes = @('.docx', '.pptx')
+# Documents also get their own "Open with Paperview" entry; the rest only appear under "Open with".
+$MenuTypes = @('.docx', '.pdf', '.pptx')
 $Command = "`"$Exe`" `"%1`""
 
 if (Get-Process | Where-Object { $_.Path -like "*\$Name.exe" }) {

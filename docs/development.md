@@ -35,7 +35,7 @@ pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`)
 | `src/main.js` | The Electron main process: the window, file access, folder scanning, finding WSL distributions and PDF export. |
 | `src/preload.js` | The small API the page can call (`window.api`). |
 | `src/renderer/index.html`, `style.css` | The page. |
-| `src/renderer/app.js` | Opening files, the sidebar, placing signatures and text, saving. |
+| `src/renderer/app.js` | Opening and drawing each file type, the sidebar, placing signatures and text, saving. |
 | `src/renderer/docx-edit.js` | Writes items into a .docx as floating pictures. Also used by the test. |
 | `src/renderer/file-types.js` | The file types Paperview opens. Used by both `src/main.js` and the page. |
 | `build/` | The icon, the WSL build script, and the Windows install and uninstall scripts. |
@@ -48,9 +48,14 @@ The install scripts keep their own list of file extensions. If you add a file ty
 
 - Word documents: [docx-preview](https://github.com/VolodymyrBaydalka/docxjs).
 - Slides: [pptx-renderer](https://github.com/aiden0z/pptx-renderer), loaded on demand from its standalone browser build. `package.json` leaves its other builds and ECharts (60 MB) out of the package, since the standalone build bundles what it needs.
+- PDFs: [PDF.js](https://mozilla.github.io/pdf.js/). Every page is laid out from its size at once, but drawn only as it scrolls near, and redrawn sharper after a zoom in. A text layer over each page makes the text selectable. Save PDF writes the items onto the original file with [pdf-lib](https://pdf-lib.js.org).
+- Spreadsheets: [SheetJS](https://sheetjs.com), drawn as an HTML table. The npm `xlsx` package is stuck at 0.18.5 with known security bugs, so `package.json` takes SheetJS from its own CDN.
 - Images: the browser's own decoder.
+- Markdown: [markdown-it](https://github.com/markdown-it/markdown-it) with raw HTML turned off.
 
-Every renderer marks its pages with the `pv-page` class. Placing items, zooming and PDF export all work on those pages, so they don't depend on the file type.
+Every library loads on demand from its browser build, the first time a file of its type opens. `package.json` leaves the libraries' other builds out of the package, along with a 36 MB Linux canvas module that pdfjs-dist pulls in for Node.
+
+Every renderer marks its pages with the `pv-page` class. Placing items, zooming and PDF export all work on those pages, so they don't depend on the file type. A renderer can also return hooks: `onZoom` (PDF redraws sharper) and `beforePrint` (PDF draws every page before Export PDF).
 
 ## Saving a Word document
 
@@ -63,3 +68,5 @@ Paperview opens files from anywhere, so the page is treated as untrusted:
 - The page may load only the app's own files plus `blob:` and `data:` URLs. A document can't reach the disk or a network share, which on Windows would send the user's credentials.
 - Links open in the browser only for http, https and mailto. The window never navigates away from the app.
 - The page can read only supported file types, and can write only to a path the user just picked in a save dialog.
+- PDF.js runs with `isEvalSupported: false` and without scripting or XFA forms. The page's CSP allows `wasm-unsafe-eval` only so PDF.js can decode JPEG 2000 and JBIG2 images.
+- Spreadsheet cells go into the page as text, never as HTML. Markdown is rendered with raw HTML off, so a file can't add its own markup.

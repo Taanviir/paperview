@@ -2,7 +2,18 @@
 
 ## Opening files
 
-Paperview opens Word documents (.docx), PowerPoint slides (.pptx) and images (PNG, JPG, GIF, WebP, BMP). Old .doc and .ppt files aren't supported.
+Paperview opens:
+
+| Type | Files | Sign and save |
+| --- | --- | --- |
+| Word documents | .docx | Yes |
+| PDFs | .pdf | Yes |
+| PowerPoint slides | .pptx | Export PDF only |
+| Images | PNG, JPG, GIF, WebP, BMP, AVIF, SVG, ICO | Yes |
+| Spreadsheets | .xlsx, .xlsm, .xls, .ods, .csv, .tsv | No, for reading |
+| Text and Markdown | .txt, .md | No, for reading |
+
+Old .doc and .ppt files aren't supported. Old .xls files are, since the spreadsheet reader handles them.
 
 - **Open** (Ctrl+O) picks one file. You can also drop a file on the window, or use the right-click menu if you [installed it](installing.md).
 - **Open folder** (Ctrl+Shift+O) lists every supported file in a folder and all its subfolders, grouped by subfolder. Type in the filter box (Ctrl+F) to narrow the list. Hidden and system folders are skipped. Dropping a folder on the window does the same.
@@ -74,12 +85,21 @@ Click an item to select it, and press Delete or the × on it to remove it.
 | File type | Save | Export PDF |
 | --- | --- | --- |
 | Word document | **Save DOCX** writes `name (signed).docx`. The items go in as pictures that float over the page, so they stay put when the file is opened in Word. | Yes |
-| Image | **Save image** writes `name (signed).png` (or .jpg/.webp to match the original) at the picture's full size. | Yes |
+| PDF | **Save PDF** writes `name (signed).pdf`: the original PDF with the items drawn on, so its text stays selectable and searchable. | Yes |
+| Image | **Save image** writes `name (signed).png` (or .jpg/.webp to match the original) at the picture's full size. SVG drawings are saved as PNG at twice the size shown. | Yes |
 | Slides | No save of their own. Use Export PDF to keep a signed copy. | Yes |
 
 Saving never changes the original file. Text you add is saved as a picture, so it can't be edited as text in Word afterwards.
 
-**Export PDF** (Ctrl+P) saves the pages exactly as you see them, items included.
+**Export PDF** (Ctrl+P) saves the pages exactly as you see them, items included. For a PDF, Save PDF is better: Export PDF prints the pages as pictures. Use it only for a PDF that is locked against changes, which Save PDF can't write to.
+
+## Spreadsheets and text
+
+Spreadsheets open with a tab for each sheet, column letters and row numbers, merged cells, column widths and the number formats from the file. Charts, pictures and cell colours aren't shown. A very large sheet shows its first 5,000 rows.
+
+Text files show as they are, wrapped at the page edge. Markdown files show formatted. HTML inside a Markdown file shows as text, and pictures show as their description in brackets.
+
+You can select and copy text in spreadsheets, text files and PDFs.
 
 If you close Paperview or open another file with unsaved items, it asks first.
 
@@ -108,7 +128,7 @@ F1 or the ? button shows these in the app.
 
 ## What looks different from Office
 
-Pages are drawn by [docx-preview](https://github.com/VolodymyrBaydalka/docxjs) and [pptx-renderer](https://github.com/aiden0z/pptx-renderer), not by Office. Most files look the same, but:
+Pages are drawn by [docx-preview](https://github.com/VolodymyrBaydalka/docxjs), [pptx-renderer](https://github.com/aiden0z/pptx-renderer) and [SheetJS](https://sheetjs.com), not by Office. PDFs are drawn by [PDF.js](https://mozilla.github.io/pdf.js/), the reader built into Firefox, so they look as they should. For Office files, most look the same, but:
 
 - Page breaks in long Word documents can land in different places.
 - A landscape section in a portrait document is shown on a portrait page.

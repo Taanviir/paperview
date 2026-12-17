@@ -7,12 +7,15 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   const KINDS = {
     docx: { label: 'Word documents', exts: ['docx'] },
+    pdf: { label: 'PDF documents', exts: ['pdf'] },
     pptx: { label: 'PowerPoint presentations', exts: ['pptx'] },
-    image: { label: 'Images', exts: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'] },
+    sheet: { label: 'Spreadsheets', exts: ['xlsx', 'xlsm', 'xls', 'ods', 'csv', 'tsv'] },
+    image: { label: 'Images', exts: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif', 'svg', 'ico'] },
+    text: { label: 'Text and Markdown', exts: ['txt', 'md', 'markdown'] },
   };
   const ALL_EXTS = Object.values(KINDS).flatMap((k) => k.exts);
   const extOf = (name) => (name.match(/\.([^.\\/]+)$/) || ['', ''])[1].toLowerCase();
-  // 'docx' | 'pptx' | 'image', or null for anything else
+  // A key of KINDS, or null for anything else
   const kindOf = (name) => Object.keys(KINDS).find((k) => KINDS[k].exts.includes(extOf(name))) || null;
   return { KINDS, ALL_EXTS, extOf, kindOf };
 });

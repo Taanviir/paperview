@@ -9,7 +9,8 @@ Get-Process | Where-Object { $_.Path -like "*\$Name.exe" } | Stop-Process -Force
 Set-Location $env:TEMP
 
 # Keep in step with src/renderer/file-types.js
-$Exts = @('.docx', '.pptx', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp')
+$Exts = @('.docx', '.pdf', '.pptx', '.xlsx', '.xlsm', '.xls', '.ods', '.csv', '.tsv',
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.avif', '.svg', '.ico', '.txt', '.md', '.markdown')
 
 $Keys = @(
   "$Classes\Applications\$Name.exe",
