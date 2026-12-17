@@ -18,6 +18,7 @@ $Types = [ordered]@{
   '.gif' = 'GIF Image'; '.webp' = 'WebP Image'; '.bmp' = 'Bitmap Image'
   '.avif' = 'AVIF Image'; '.svg' = 'SVG Drawing'; '.ico' = 'Icon'
   '.txt' = 'Text Document'; '.md' = 'Markdown File'; '.markdown' = 'Markdown File'
+  '.html' = 'HTML Document'; '.htm' = 'HTML Document'
 }
 # Documents also get their own "Open with Paperview" entry; the rest only appear under "Open with".
 $MenuTypes = @('.docx', '.pdf', '.pptx')

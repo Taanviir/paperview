@@ -12,6 +12,7 @@
     sheet: { label: 'Spreadsheets', exts: ['xlsx', 'xlsm', 'xls', 'ods', 'csv', 'tsv'] },
     image: { label: 'Images', exts: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif', 'svg', 'ico'] },
     text: { label: 'Text and Markdown', exts: ['txt', 'md', 'markdown'] },
+    html: { label: 'Web pages', exts: ['html', 'htm'] },
   };
   const ALL_EXTS = Object.values(KINDS).flatMap((k) => k.exts);
   const extOf = (name) => (name.match(/\.([^.\\/]+)$/) || ['', ''])[1].toLowerCase();

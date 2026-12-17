@@ -10,7 +10,7 @@ Set-Location $env:TEMP
 
 # Keep in step with src/renderer/file-types.js
 $Exts = @('.docx', '.pdf', '.pptx', '.xlsx', '.xlsm', '.xls', '.ods', '.csv', '.tsv',
-  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.avif', '.svg', '.ico', '.txt', '.md', '.markdown')
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.avif', '.svg', '.ico', '.txt', '.md', '.markdown', '.html', '.htm')
 
 $Keys = @(
   "$Classes\Applications\$Name.exe",

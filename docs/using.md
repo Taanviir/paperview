@@ -12,6 +12,7 @@ Paperview opens:
 | Images | PNG, JPG, GIF, WebP, BMP, AVIF, SVG, ICO | Yes |
 | Spreadsheets | .xlsx, .xlsm, .xls, .ods, .csv, .tsv | No, for reading |
 | Text and Markdown | .txt, .md | No, for reading |
+| Web pages | .html, .htm | No, shown as source |
 
 Old .doc and .ppt files aren't supported. Old .xls files are, since the spreadsheet reader handles them.
 
@@ -103,6 +104,8 @@ Saving never changes the original file. Text you add is saved as a picture, so i
 ## Spreadsheets and text
 
 Spreadsheets open with a tab for each sheet, column letters and row numbers, merged cells, column widths and the number formats from the file. Charts, pictures and cell colours aren't shown. A very large sheet shows its first 5,000 rows.
+
+Web pages show as their HTML source, since drawing a page would run its scripts. **Open in browser** opens the page in your default browser.
 
 Text files show as they are, wrapped at the page edge. Markdown files show formatted. HTML inside a Markdown file shows as text, and pictures show as their description in brackets.
 

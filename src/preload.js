@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld('api', {
   saveDialog: call('save-dialog'),
   writeFile: call('write-file'),
   printPdf: call('print-pdf'),
+  openInBrowser: call('open-in-browser'),
   loadSignature: call('load-signature'),
   storeSignature: call('store-signature'),
   pathForFile: (file) => webUtils.getPathForFile(file),

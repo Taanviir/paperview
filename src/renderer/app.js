@@ -60,7 +60,10 @@ async function busy(work) {
 function setDocLoaded(loaded) {
   document.querySelectorAll('.needs-doc').forEach((b) => (b.disabled = !loaded));
   $('empty').hidden = loaded;
-  if (!loaded) $('tools-sign').hidden = $('tools-save').hidden = false;
+  if (!loaded) {
+    $('tools-sign').hidden = $('tools-save').hidden = false;
+    $('tools-browser').hidden = true;
+  }
 }
 
 // Every renderer marks its pages (DOCX pages, slides, the image) with .pv-page.
@@ -393,7 +396,8 @@ async function renderText(bytes, host, path) {
   if (bytes.length > MAX_TEXT) text += '\n\n[Only the first 5 MB is shown.]';
   const page = document.createElement('div');
   page.className = 'pv-page pv-text';
-  if (extOf(path) === 'txt') {
+  // Web pages show as source: drawing them would run their scripts. Open in browser runs them.
+  if (extOf(path) === 'txt' || kindOf(path) === 'html') {
     const pre = document.createElement('pre');
     pre.textContent = text;
     page.append(pre);
@@ -412,7 +416,7 @@ async function renderText(bytes, host, path) {
   host.append(stack);
 }
 
-const RENDERERS = { docx: renderDocx, pdf: renderPdf, pptx: renderPptx, sheet: renderSheet, image: renderImage, text: renderText };
+const RENDERERS = { docx: renderDocx, pdf: renderPdf, pptx: renderPptx, sheet: renderSheet, image: renderImage, text: renderText, html: renderText };
 const OPEN_FAILED = {
   docx: 'This file could not be opened. Only .docx files are supported (not old .doc).',
   pdf: 'This PDF could not be opened. It may be damaged or need a password.',
@@ -420,6 +424,7 @@ const OPEN_FAILED = {
   sheet: 'This spreadsheet could not be opened.',
   image: 'This image could not be opened.',
   text: 'This file could not be opened.',
+  html: 'This file could not be opened.',
 };
 
 // What each kind of file can do. Spreadsheets and text are for reading only.
@@ -430,6 +435,7 @@ const CAN = {
   image: { sign: true, save: 'Save image', print: true },
   sheet: { sign: false, save: null, print: false },
   text: { sign: false, save: null, print: false },
+  html: { sign: false, save: null, print: false },
 };
 
 // Each open, folder listing and close bumps these, so a slow open or listing that
@@ -495,6 +501,7 @@ async function openPath(path) {
   $('btn-pdf').hidden = !can.print;
   $('tools-sign').hidden = !can.sign;
   $('tools-save').hidden = !can.save && !can.print;
+  $('tools-browser').hidden = kind !== 'html';
   fit();
   refreshList();
 }
@@ -533,6 +540,7 @@ const ICONS = {
   pdf: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 18v-5h1.5a1.5 1.5 0 0 1 0 3H8"/><path d="M14 13v5"/>',
   sheet: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/><path d="M9 3v18"/>',
   text: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h8"/><path d="M8 9h2"/>',
+  html: '<path d="m8 8-5 4 5 4"/><path d="m16 8 5 4-5 4"/><path d="m14 4-4 16"/>',
   chevron: '<path d="m6 9 6 6 6-6"/>',
 };
 const icon = (name, cls = 'ic') =>
@@ -1649,7 +1657,7 @@ function save() {
   else if (state.kind === 'pdf') savePdf();
   else if (state.kind === 'image') saveImage();
   else if (state.kind === 'pptx') toast('Presentations can be saved with Export PDF.');
-  else if (state.path) toast('Spreadsheets and text files are for reading only.');
+  else if (state.path) toast('Spreadsheets, text files and web pages are for reading only.');
 }
 
 async function exportPdf() {
@@ -1717,6 +1725,7 @@ $('btn-sign').onclick = openSignature;
 $('btn-text').onclick = addText;
 $('btn-save').onclick = save;
 $('btn-pdf').onclick = exportPdf;
+$('btn-browser').onclick = () => window.api.openInBrowser(state.path).catch((e) => toast(e.message, 5000));
 $('btn-zoom-in').onclick = () => zoomBy(0.1);
 $('btn-zoom-out').onclick = () => zoomBy(-0.1);
 $('btn-fit').onclick = () => (state.fit ? zoomTo(1) : fit());

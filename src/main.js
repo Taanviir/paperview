@@ -149,9 +149,21 @@ ipcMain.handle('open-dialog', async () => {
   return r.canceled ? null : r.filePaths[0];
 });
 
+// The file the page last opened. Open in browser works only for it, so a page can't
+// get any other file on the disk opened.
+let lastRead = null;
 ipcMain.handle('read-file', async (_e, p) => {
   if (!isSupported(p)) throw new Error('Not a supported file type.');
-  return fs.readFile(p);
+  const data = await fs.readFile(p);
+  lastRead = p;
+  return data;
+});
+
+// Paperview shows a web page's source; the browser is where it runs.
+ipcMain.handle('open-in-browser', async (_e, p) => {
+  if (p !== lastRead || kindOf(p) !== 'html') throw new Error('Only the open web page can be opened in the browser.');
+  const err = await shell.openPath(p);
+  if (err) throw new Error(err);
 });
 
 ipcMain.handle('open-folder-dialog', async () => {
