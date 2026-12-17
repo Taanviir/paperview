@@ -18,8 +18,9 @@ use crate::tree::{Row, TreeCache};
 pub const MIN_ZOOM: f32 = 0.3;
 pub const MAX_ZOOM: f32 = 4.0;
 /// Space around the pages in the viewer, and between them.
-pub const PAGE_GAP: f32 = 16.0;
+pub const PAGE_GAP: f32 = 24.0;
 pub const PAGE_PAD: f32 = 24.0;
+pub const PAGE_PAD_BOTTOM: f32 = 40.0;
 
 pub struct OpenDoc {
     pub loaded: Loaded,
@@ -98,6 +99,8 @@ pub struct Cards {
     pub key: String,
     pub search: TextEdit,
     pub focus: usize,
+    /// The folder card under the pointer, which shows its hide button.
+    pub hover: Option<usize>,
 }
 
 pub enum Modal {
@@ -115,7 +118,8 @@ pub enum Modal {
 }
 
 pub enum Menu {
-    Folder { name: String, key: String, x: f32, y: f32 },
+    /// `anchor` hangs the menu under an element instead of at a point.
+    Folder { name: String, key: String, x: f32, y: f32, anchor: Option<String> },
     File { path: String, x: f32, y: f32 },
 }
 
@@ -172,6 +176,10 @@ pub struct State {
     pub editing: Option<(u64, TextEdit)>,
 
     pub modal: Option<Modal>,
+    /// The selected text item's size, as typed in the item bar.
+    pub size_edit: TextEdit,
+    pub color_open: bool,
+    pub dragging_over: bool,
     pub menu: Option<Menu>,
     pub toast: Option<(String, f64)>,
     pub find: Option<Find>,
@@ -221,6 +229,9 @@ impl State {
             selected: None,
             editing: None,
             modal: None,
+            size_edit: TextEdit::new("12"),
+            color_open: false,
+            dragging_over: false,
             menu: None,
             toast: None,
             find: None,
@@ -305,7 +316,7 @@ impl State {
         let widest = pages.iter().map(|p| p.0).fold(0.0, f32::max) * z;
         let content_w = (widest + 2.0 * PAGE_PAD).max(vw);
         let mut y = PAGE_PAD;
-        let total: f32 = pages.iter().map(|p| p.1 * z).sum::<f32>() + PAGE_GAP * (pages.len().saturating_sub(1)) as f32 + 2.0 * PAGE_PAD;
+        let total: f32 = pages.iter().map(|p| p.1 * z).sum::<f32>() + PAGE_GAP * (pages.len().saturating_sub(1)) as f32 + PAGE_PAD + PAGE_PAD_BOTTOM;
         // A file shorter than the window sits in its middle instead of at the top.
         if total < vh {
             y += (vh - total) / 2.0;
@@ -318,7 +329,7 @@ impl State {
                 r
             })
             .collect();
-        (rects, content_w, (y - PAGE_GAP + PAGE_PAD).max(vh))
+        (rects, content_w, (y - PAGE_GAP + PAGE_PAD_BOTTOM).max(vh))
     }
 
     pub fn content_height(&self) -> f32 {
@@ -440,7 +451,7 @@ impl State {
         let id = self.next_stamp;
         self.next_stamp += 1;
         self.stamps.push(Stamp { id, page, x, y, w, h, kind });
-        self.selected = Some(id);
+        self.select(Some(id));
         id
     }
 
@@ -479,7 +490,13 @@ impl State {
         if self.editing.as_ref().map(|(e, _)| Some(*e)) != Some(id) {
             self.stop_editing();
         }
+        if self.selected != id {
+            self.color_open = false;
+        }
         self.selected = id;
+        if let Some(StampKind::Text { size, .. }) = id.and_then(|i| self.stamp(i)).map(|s| &s.kind) {
+            self.size_edit = TextEdit::new(format!("{size}"));
+        }
     }
 
     /// Asks before dropping unsaved items; `then` runs once that's settled.

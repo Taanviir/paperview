@@ -1258,8 +1258,15 @@ pub fn open_cards(s: &mut State, tx: &mut Tx) {
             parts[..parts.len() - 1].join("/")
         })
         .unwrap_or_default();
-    s.modal = Some(Modal::Cards(Cards { key, search: TextEdit::new(""), focus: 0 }));
+    s.modal = Some(Modal::Cards(Cards { key, search: TextEdit::new(""), focus: 0, hover: None }));
     s.rebuild_rows();
+    // Starts on the open file's card.
+    let current = s.path().map(String::from);
+    let at = card_items(s).0.iter().position(|it| it.path == current);
+    if let (Some(Modal::Cards(c)), Some(i)) = (&mut s.modal, at) {
+        c.focus = i;
+    }
+    tx.focus_when_shown("cards-scroll", false);
 }
 
 pub struct CardItem {
