@@ -243,6 +243,8 @@ fn palette(key: &str, head: El, list: El, foot: &[(&[&str], &str)], cx: &mut Cx<
         .border(1.0, LINE)
         .shadow(12.0, 40.0, SHADOW)
         .clip_rounded(12.0)
+        // As tall as its rows, not the window.
+        .h_fit()
         .modal(true, close)
         .child(row().gap(8.0).items_center().px(12.0).h(46.0).border_sides([0.0, 0.0, 1.0, 0.0], LINE).child(head))
         .child(list)
@@ -261,6 +263,12 @@ fn palette_input(key: &str, edit: &rune::TextEdit, placeholder: &str, mono: bool
         .h(34.0)
         .color(INK)
         .on_edit_opt(lens)
+}
+
+/// A palette list's height: its rows, up to `max`. Set outright, because a scroll view sizes
+/// its parent by everything inside it.
+fn list_h(rows: usize, max: f32) -> f32 {
+    (rows as f32 * 33.0 + 8.0).min(max)
 }
 
 fn option_row(key: String, label: String, on: bool) -> El {
@@ -302,7 +310,7 @@ fn wsl(s: &State, w: &WslPicker, cx: &mut Cx<State>) -> El {
         .on_input_change(|s: &mut State, tx: &mut Tx| act::update_wsl(s, tx))
         .on_input_key(on_wsl_key),
     );
-    let mut list = col().key("wsl-list").role("listbox").gap(1.0).padding(4.0).max_h(320.0).scroll(rune::ScrollSpec::default());
+    let mut list = col().key("wsl-list").role("listbox").gap(1.0).padding(4.0).h(list_h(w.choices.len().max(1), 320.0)).scroll(rune::ScrollSpec::default());
     for (i, c) in w.choices.iter().enumerate() {
         let on = i == w.pick;
         let is_dir = !c.distro && !c.here;
@@ -377,7 +385,7 @@ fn quick(s: &State, q: &QuickOpen, cx: &mut Cx<State>) -> El {
             true
         }),
     );
-    let mut list = col().key("quick-list").role("listbox").gap(1.0).padding(4.0).max_h(360.0).scroll(rune::ScrollSpec::default());
+    let mut list = col().key("quick-list").role("listbox").gap(1.0).padding(4.0).h(list_h(q.items.len().max(1), 360.0)).scroll(rune::ScrollSpec::default());
     for (i, (p, _recent)) in q.items.iter().enumerate() {
         let on = i == q.pick;
         let dir = crate::kinds::dir_name(p);
@@ -399,7 +407,7 @@ fn quick(s: &State, q: &QuickOpen, cx: &mut Cx<State>) -> El {
                     }
                 })
                 .child(rune::icon(icons::for_kind(kind_of(p)), 15.0).color(if on { ACCENT_INK } else { MUTED }))
-                .child(text(name).font(STRONG).color(if on { ACCENT_INK } else { INK }).shrink().truncate())
+                .child(text(name).font(STRONG).color(if on { ACCENT_INK } else { INK }).truncate().max_w(320.0))
                 .child(text(shown_dir).font(SMALL).color(MUTED).truncate().shrink().min_w(0.0)),
         );
     }

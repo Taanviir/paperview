@@ -76,6 +76,11 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
         s.modal = Some(Modal::Quick(QuickOpen { input: TextEdit::new("re"), items: Vec::new(), pick: 0 }));
         crate::actions::fill_quick(s);
     }),
+    ("quick-long", |s| {
+        open(s, "agreement.docx");
+        let items = (0..40).map(|i| (fixture(&format!("reports/run-{i}/report-brief-with-a-long-name-{i}.docx")), false)).collect();
+        s.modal = Some(Modal::Quick(QuickOpen { input: TextEdit::new("report"), items, pick: 0 }));
+    }),
     ("wsl", |s| {
         s.wsl_distros = vec!["Ubuntu".into(), "Debian".into()];
         let choices = ["Open /home/me", "docs/", "misc/", "projects/"]
