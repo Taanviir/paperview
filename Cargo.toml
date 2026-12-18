@@ -12,16 +12,38 @@ path = "src/main.rs"
 
 [features]
 hot = ["rune/hot"]
+default = ["tooling"]
+# The headless CLI (--scene, --snap). build-win.sh leaves it out of the shipped exe.
+tooling = ["rune/tooling"]
 # Keeps a console attached on Windows, to see what a headless run prints.
 console = []
 
 [dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "cc8b2fcef683b8b8190f239baf53b9c172a85b27", features = ["native-file-dialog", "tooling"] }
+# Rune without video and audio, spellcheck, web or dev tools: none of them are used here, and
+# every byte of the exe is scanned on its first launch.
+rune = { git = "https://github.com/anomalyco/rune", rev = "cc8b2fcef683b8b8190f239baf53b9c172a85b27", default-features = false, features = [
+    "a11y-tree", "accessibility", "cpu-boot", "dbus", "desktop-shell", "embedded-fonts", "full-runtime", "headless",
+    "icons", "json", "layer-effects", "macos-standard-menus", "metal-backend", "metal-wgsl-compiler", "native-file-dialog",
+    "partial-damage", "png", "retained-paint", "svg", "svg-raster", "text-edit", "text-full", "text-selection",
+    "uber-shaders", "virtual-list", "wayland-csd-frame", "wayland-csd-title", "wgsl-compiler", "x11",
+] }
+# Rune's default feature turns these crates' own defaults on; named here to keep them.
+rune-core = { git = "https://github.com/anomalyco/rune", rev = "cc8b2fcef683b8b8190f239baf53b9c172a85b27" }
+rune-edit = { git = "https://github.com/anomalyco/rune", rev = "cc8b2fcef683b8b8190f239baf53b9c172a85b27" }
+rune-gpu = { git = "https://github.com/anomalyco/rune", rev = "cc8b2fcef683b8b8190f239baf53b9c172a85b27" }
+rune-image = { git = "https://github.com/anomalyco/rune", rev = "cc8b2fcef683b8b8190f239baf53b9c172a85b27" }
+rune-present = { git = "https://github.com/anomalyco/rune", rev = "cc8b2fcef683b8b8190f239baf53b9c172a85b27" }
+rune-render = { git = "https://github.com/anomalyco/rune", rev = "cc8b2fcef683b8b8190f239baf53b9c172a85b27" }
+rune-text = { git = "https://github.com/anomalyco/rune", rev = "cc8b2fcef683b8b8190f239baf53b9c172a85b27" }
+rune-transfer = { git = "https://github.com/anomalyco/rune", rev = "cc8b2fcef683b8b8190f239baf53b9c172a85b27" }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "cc8b2fcef683b8b8190f239baf53b9c172a85b27", default-features = false, features = ["markdown"] }
 
 # Documents
 hayro = "0.10"
-office2pdf = "0.12"
+# Without Typst's bundled fonts: Word and PowerPoint use the fonts installed on the machine,
+# which on Windows include Office's. The bundle made the exe 140 MB, and Windows scans an
+# unsigned exe in full on its first launch.
+office2pdf = { version = "0.12", default-features = false }
 lopdf = "0.48"
 calamine = "0.40"
 csv = "1.4"
@@ -38,6 +60,35 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 jiff = "1"
 ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
+
+# Small, since size is what makes the first launch slow; the PDF and picture code that runs
+# per pixel stays fast.
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = true
+panic = "abort"
+
+[profile.release.package.hayro]
+opt-level = 3
+[profile.release.package.hayro-interpret]
+opt-level = 3
+[profile.release.package.hayro-syntax]
+opt-level = 3
+[profile.release.package.vello_cpu]
+opt-level = 3
+[profile.release.package.image]
+opt-level = 3
+[profile.release.package.zune-jpeg]
+opt-level = 3
+[profile.release.package.png]
+opt-level = 3
+[profile.release.package.resvg]
+opt-level = 3
+[profile.release.package.tiny-skia]
+opt-level = 3
+[profile.release.package.fdeflate]
+opt-level = 3
 
 [profile.rune-hot]
 inherits = "dev"

@@ -30,7 +30,7 @@ command -v clang-cl >/dev/null || { echo "clang-cl not found. See README.md, Dev
 
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 
-cargo xwin build --release --target "$TARGET"
+cargo xwin build --release --target "$TARGET" --no-default-features
 
 OUT="dist/$NAME"
 rm -rf dist
