@@ -13,7 +13,7 @@ async function renderDocx(bytes, host) {
   // so measuring once at 100% is enough: the drawing is held at 100% until then. The
   // fixes below run first (the timer can't fire in between), so it measures final text.
   const tabs = host.querySelector('[class$="-tab-stop"]');
-  if (tabs) host.style.zoom = 1 / state.zoom;
+  if (tabs) host.style.transform = `scale(${1 / state.zoom})`;
   host.querySelectorAll('.docx-wrapper > section.docx').forEach((p) => p.classList.add('pv-page'));
   numberSplitParagraphsOnce(host);
   dropSplitOnlyPages(host);
@@ -23,7 +23,7 @@ async function renderDocx(bytes, host) {
   anchorFromParagraphTop(host);
   if (tabs) {
     await new Promise((r) => setTimeout(r, 560));
-    host.style.zoom = '';
+    host.style.transform = '';
   }
 }
 

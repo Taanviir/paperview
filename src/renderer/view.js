@@ -7,16 +7,19 @@ const MAX_ZOOM = 4;
 // Fitting stops here, so a short document doesn't turn into poster-size text.
 const FIT_LIMIT = { docx: 1.5, pdf: 1.5, pptx: 2 };
 
-// Zooms to z, keeping the content under (x, y) in the viewer where it was.
+// Zooms to z, keeping the content under (x, y) in the viewer where it was. The file is
+// scaled, not zoomed with CSS zoom: CSS zoom lays the file out again at every step,
+// which rewraps lines and nudges page heights, so the document jiggled while zooming.
 function applyZoom(z = state.zoom, x = viewer.clientWidth / 2, y = 0) {
   const old = state.zoom;
   const left = (viewer.scrollLeft + x) / old;
   const top = (viewer.scrollTop + y - centerPad()) / old;
   state.zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z));
-  docEl.style.zoom = state.zoom;
+  docEl.style.transform = `scale(${state.zoom})`;
   $('btn-fit').textContent = Math.round(state.zoom * 100) + '%';
   $('btn-fit').classList.toggle('fitted', state.fit);
   centre();
+  sizeToScale();
   viewer.scrollLeft = left * state.zoom - x;
   viewer.scrollTop = top * state.zoom + centerPad() - y;
   clearTimeout(zoomedTimer);
@@ -24,9 +27,22 @@ function applyZoom(z = state.zoom, x = viewer.clientWidth / 2, y = 0) {
 }
 let zoomedTimer;
 
+// Scaled, #doc spans exactly the viewer's width, so pages centre in it as before.
+const fitWidth = () => (docEl.style.width = viewer.clientWidth / state.zoom + 'px');
+
+// The viewer would scroll over #doc's unscaled size, so the box around it takes the
+// scaled size and clips the rest.
+const docSize = $('doc-size');
+function sizeToScale() {
+  docSize.style.width = Math.max(viewer.clientWidth, docEl.scrollWidth * state.zoom) + 'px';
+  docSize.style.height = Math.max(docEl.offsetHeight, docEl.scrollHeight) * state.zoom + 'px';
+}
+new ResizeObserver(sizeToScale).observe(docEl);
+
 // A file shorter than the window sits in its middle instead of at the top.
 const centerPad = () => (parseFloat(docEl.style.paddingTop) || 0) * state.zoom;
 function centre() {
+  fitWidth();
   docEl.style.paddingTop = '';
   if (!CAN[state.kind]?.sign) return;  // spreadsheets and text read from the top
   const room = viewer.clientHeight - docEl.getBoundingClientRect().height;
@@ -85,6 +101,8 @@ function onZoomWheel(e) {
 // the size settles: refitting a long document every frame of the slide would stutter.
 let refitTimer;
 new ResizeObserver(() => {
+  fitWidth();
+  sizeToScale();
   clearTimeout(refitTimer);
   refitTimer = setTimeout(() => {
     if (!state.path) return;
