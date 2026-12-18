@@ -123,4 +123,5 @@ async function refreshFolder() {
 
 $('btn-sort').onclick = () => setSort(state.sort === 'date' ? 'name' : 'date');
 $('btn-refresh').onclick = refreshFolder;
+$('btn-collapse').onclick = collapseAll;
 $('btn-sort').textContent = state.sort === 'date' ? 'Newest' : 'A–Z';

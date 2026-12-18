@@ -353,6 +353,19 @@ function neighbours() {
   return { prev, next };
 }
 
+// Folds every folder, nested ones too, as VS Code's Collapse Folders does.
+function collapseAll() {
+  const root = trimSep(state.root || (state.path && dirName(state.path)) || '');
+  (function walk(node, prefix) {
+    for (const [name, child] of node.dirs) {
+      const key = prefix ? prefix + '/' + name : name;
+      state.collapsed.add(key);
+      walk(child, key);
+    }
+  })(folderTree(state.files, root, ''), '');
+  renderList();
+}
+
 // Unfolds the folders above a file, so opening it shows it in the list.
 function reveal(path) {
   if (!state.root || !isInside(path, state.root)) return;
