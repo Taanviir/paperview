@@ -4,14 +4,27 @@
 
 async function renderDocx(bytes, host) {
   const options = { inWrapper: true, ignoreLastRenderedPageBreak: false, experimental: true };
-  const parsed = await docx.parseAsync(bytes, options);
+  const parsed = await docx.parseAsync(await prepareWordXml(bytes), options);
   DocxEdit.tagParagraphs(parsed);
   host.append(...(await docx.renderDocument(parsed, options)));
+  // docx-preview lays out tab stops half a second after drawing, measuring on screen but
+  // converting with an unzoomed scale, so at any zoom but 100% tabs came out the wrong
+  // width (a right-aligned "Page 2 of 4" sat next to the text). Tabs are set in points,
+  // so measuring once at 100% is enough: the drawing is held at 100% until then. The
+  // fixes below run first (the timer can't fire in between), so it measures final text.
+  const tabs = host.querySelector('[class$="-tab-stop"]');
+  if (tabs) host.style.zoom = 1 / state.zoom;
   host.querySelectorAll('.docx-wrapper > section.docx').forEach((p) => p.classList.add('pv-page'));
   numberSplitParagraphsOnce(host);
+  dropSplitOnlyPages(host);
+  fillPageNumbers(host);
   keepBlankLines(host);
   sizeNumbersLikeText(host);
   anchorFromParagraphTop(host);
+  if (tabs) {
+    await new Promise((r) => setTimeout(r, 560));
+    host.style.zoom = '';
+  }
 }
 
 // A picture anchored to a paragraph is placed from the top of that paragraph, and Word
@@ -26,6 +39,94 @@ function anchorFromParagraphTop(host) {
   }
 }
 
+// When a document has its own page break before a heading and Word's page-break mark
+// also opens that heading, the empty first half of the cut ends up alone on a page: a
+// blank page Word never shows. Such a page goes. A page left blank on purpose has no cut
+// paragraph on it, so it stays.
+function dropSplitOnlyPages(host) {
+  for (const page of host.querySelectorAll('.docx-wrapper > section.docx')) {
+    const blank = !page.textContent.trim() && !page.querySelector('img, svg, canvas, table');
+    if (blank && page.querySelector('.pv-cont')) page.remove();
+  }
+}
+
+// Word-only details are rewritten in the copy being drawn, before docx-preview reads it;
+// saving still uses the original file.
+//
+// Shading can be a pattern: "15% of black over white", which Word draws as light grey.
+// docx-preview uses only the white, so shaded table headers came out white. Patterns
+// become the colour Word draws.
+//
+// Page numbers are fields Word works out as it lays out pages; files written by other
+// tools often store no result, and docx-preview shows only the stored result, so footers
+// read "Page  of". PAGE and NUMPAGES fields become markers that fillPageNumbers fills in
+// once the pages exist.
+const PAGE_MARK = '⁣PAGE⁣';
+const PAGES_MARK = '⁣NUMPAGES⁣';
+
+// A tab typed straight into the text is a real tab to Word, moving to the next tab stop
+// ("PUBLIC" to the right margin of a header). docx-preview kept it as text, which a page
+// shows as a single space. Each one becomes Word's own tab element.
+function realTabs(xml) {
+  return xml.replace(/<w:t(\s[^>]*)?>([^<]*\t[^<]*)<\/w:t>/g, (_m, _attrs, text) =>
+    text.split('\t').map((part) => (part ? `<w:t xml:space="preserve">${part}</w:t>` : '')).join('<w:tab/>'));
+}
+
+function blendShading(xml) {
+  const hex = (v, fallback) => (/^[0-9a-f]{6}$/i.test(v || '') ? v : fallback);
+  return xml.replace(/<w:shd ([^>]*)\/>/g, (tag, attrs) => {
+    const get = (name) => new RegExp(`w:${name}="([^"]*)"`).exec(attrs)?.[1];
+    const val = get('val');
+    const share = val === 'solid' ? 1 : /^pct(\d+)$/.test(val || '') ? Number(val.slice(3)) / 100 : null;
+    if (share === null) return tag;
+    const fill = hex(get('fill'), 'FFFFFF');
+    const ink = hex(get('color'), '000000');  // "auto" pattern colour is black
+    const mix = [0, 2, 4].map((i) => {
+      const f = parseInt(fill.slice(i, i + 2), 16), c = parseInt(ink.slice(i, i + 2), 16);
+      return Math.round(f * (1 - share) + c * share).toString(16).padStart(2, '0');
+    }).join('');
+    return `<w:shd w:val="clear" w:color="auto" w:fill="${mix.toUpperCase()}"/>`;
+  });
+}
+
+function markPageFields(xml) {
+  const mark = (code) => (/^NUMPAGES|^SECTIONPAGES/.test(code) ? PAGES_MARK : PAGE_MARK);
+  // A field in runs: begin, the instruction, separate, any stored result, end.
+  xml = xml.replace(
+    /<w:r\b[^>]*>(?:(?!<\/w:r>)[\s\S])*?<w:fldChar w:fldCharType="begin"[^>]*\/>(?:(?!<\/w:r>)[\s\S])*<\/w:r>\s*<w:r\b[^>]*>((?:(?!<\/w:r>)[\s\S])*?)<w:instrText[^>]*>\s*(PAGE|NUMPAGES|SECTIONPAGES)\b[^<]*<\/w:instrText>(?:(?!<\/w:r>)[\s\S])*<\/w:r>[\s\S]*?<w:fldChar w:fldCharType="end"[^>]*\/>(?:(?!<\/w:r>)[\s\S])*<\/w:r>/g,
+    (_m, before, code) => `<w:r>${/<w:rPr>[\s\S]*?<\/w:rPr>/.exec(before)?.[0] || ''}<w:t>${mark(code)}</w:t></w:r>`,
+  );
+  // A simple field: <w:fldSimple w:instr="PAGE">…</w:fldSimple>.
+  return xml.replace(/<w:fldSimple [^>]*w:instr="\s*(PAGE|NUMPAGES|SECTIONPAGES)\b[^"]*"[^>]*>[\s\S]*?<\/w:fldSimple>/g,
+    (_m, code) => `<w:r><w:t>${mark(code)}</w:t></w:r>`);
+}
+
+async function prepareWordXml(bytes) {
+  const zip = await JSZip.loadAsync(bytes);
+  let changed = false;
+  for (const file of zip.file(/^word\/(document|header\d*|footer\d*)\.xml$/)) {
+    const xml = await file.async('string');
+    let out = realTabs(markPageFields(xml));
+    if (file.name === 'word/document.xml') out = blendShading(out);
+    if (out !== xml) {
+      zip.file(file.name, out);
+      changed = true;
+    }
+  }
+  return changed ? zip.generateAsync({ type: 'uint8array', compression: 'STORE' }) : bytes;
+}
+
+// Fills the page-number markers: each page's own number, and the page count.
+function fillPageNumbers(host) {
+  const all = [...host.querySelectorAll('.docx-wrapper > section.docx')];
+  all.forEach((page, i) => {
+    const walker = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (n.data.includes('⁣')) n.data = n.data.replaceAll(PAGE_MARK, String(i + 1)).replaceAll(PAGES_MARK, String(all.length));
+    }
+  });
+}
+
 // Word gives an empty paragraph a line of its own height; a web page collapses it to
 // nothing. Documents use runs of empty lines to leave room, for example under a picture
 // set in front of the text, so without them the next heading slides under the picture.
@@ -34,8 +135,11 @@ function anchorFromParagraphTop(host) {
 function keepBlankLines(host) {
   for (const p of host.querySelectorAll('section.docx p')) {
     if (p.classList.contains('pv-cont') || p.textContent.trim() || p.querySelector('img, svg, canvas, table')) continue;
+    // A paragraph with no runs at all still has its style's font in Word; an empty run
+    // picks up the style's run formatting, which docx-preview applies to spans.
     const spans = p.querySelectorAll('span');
-    (spans[spans.length - 1] || p).classList.add('pv-blank');
+    if (spans.length) spans[spans.length - 1].classList.add('pv-blank');
+    else p.append(Object.assign(document.createElement('span'), { className: 'pv-blank' }));
   }
 }
 
