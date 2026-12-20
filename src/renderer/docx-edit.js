@@ -43,14 +43,7 @@
     return out;
   }
 
-  function base64ToBytes(dataUrl) {
-    const b64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
-    if (typeof Buffer !== 'undefined') return Buffer.from(b64, 'base64');
-    const bin = atob(b64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    return bytes;
-  }
+  const dataUrlBytes = (url) => Uint8Array.from(atob(url.split(',')[1]), (c) => c.charCodeAt(0));
 
   function anchorRun({ relId, docPrId, name, x, y, w, h }) {
     const emu = (px) => Math.round(px * EMU_PER_PX);
@@ -71,7 +64,7 @@
 
   /**
    * stamps: [{ paraIndex, x, y, w, h, png }]
-   *   x: px from the left edge of the text column; y: px from the top of the paragraph;
+   *   x: px from the left edge of the text column, or of the cell's text in a table; y: px from the top of the paragraph;
    *   w/h: size in px (96 dpi); png: data URL.
    */
   async function applyStamps(data, stamps, { JSZip, DOMParser, XMLSerializer }) {
@@ -113,7 +106,7 @@
     for (const s of stamps) {
       const p = paragraphs[Math.min(Math.max(s.paraIndex, 0), paragraphs.length - 1)];
       const file = mediaName();
-      zip.file(docDir + 'media/' + file, base64ToBytes(s.png));
+      zip.file(docDir + 'media/' + file, dataUrlBytes(s.png));
 
       const relId = nextRelId();
       const rel = rels.createElementNS(NS.rel, 'Relationship');
@@ -157,5 +150,5 @@
     })(parsed.documentPart.body.children);
   }
 
-  return { applyStamps, bodyParagraphs, tagParagraphs };
+  return { applyStamps, dataUrlBytes, tagParagraphs };
 });

@@ -131,6 +131,7 @@ async function fillSaved() {
 async function openSignature() {
   clearPad();
   await fillSaved();
+  $('sign-dialog').returnValue = '';  // a dialog keeps its last answer, even when Esc closes it
   $('sign-dialog').showModal();
 }
 

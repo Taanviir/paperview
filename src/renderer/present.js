@@ -68,9 +68,7 @@ async function rotate(delta) {
   if (!state.path) return;
   if (!['image', 'pdf'].includes(state.kind)) return toast('Pictures and PDFs can be turned.');
   if (state.stamps.length) return toast('Save or remove the items on this file first.', 4000);
-  state.rotation = (state.rotation + delta + 360) % 360;
-  await openPath(state.path, true);
-  fit();
+  if (await openPath(state.path, true, (state.rotation + delta + 360) % 360)) fit();
 }
 
 // ---------- printing ----------
@@ -78,19 +76,10 @@ async function rotate(delta) {
 // Prints through Windows' print dialog, laid out as Export PDF lays out pages.
 async function printDoc() {
   if (!state.path || !CAN[state.kind].print) return toast('This kind of file can\'t be printed from Paperview.');
-  if (state.selected) stopEditing(state.selected);
-  select(null);
-  const zoom = state.zoom;
-  const scroll = viewer.scrollTop;
-  applyZoom(1);
   try {
-    await state.view?.beforePrint?.();
-    await window.api.print();
+    await withPagesForPrint(() => window.api.print());
   } catch (e) {
     toast('Printing failed: ' + e.message, 5000);
-  } finally {
-    applyZoom(zoom);
-    viewer.scrollTop = scroll;
   }
 }
 

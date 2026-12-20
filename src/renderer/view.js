@@ -15,27 +15,51 @@ function applyZoom(z = state.zoom, x = viewer.clientWidth / 2, y = 0) {
   const left = (viewer.scrollLeft + x) / old;
   const top = (viewer.scrollTop + y - centerPad()) / old;
   state.zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z));
-  docEl.style.transform = `scale(${state.zoom})`;
+  if (state.kind !== 'sheet') docEl.style.zoom = '';
+  docEl.style.transform = `scale(${state.zoom / (Number(docEl.style.zoom) || 1)})`;
+  holdFullSize();
   $('btn-fit').textContent = Math.round(state.zoom * 100) + '%';
   $('btn-fit').classList.toggle('fitted', state.fit);
   centre();
   sizeToScale();
   viewer.scrollLeft = left * state.zoom - x;
   viewer.scrollTop = top * state.zoom + centerPad() - y;
+  docEl.classList.toggle('zooming', state.kind === 'sheet' && viewer.scrollTop + viewer.scrollLeft > 0);
   clearTimeout(zoomedTimer);
-  zoomedTimer = setTimeout(() => state.view?.onZoom?.(), 150);
+  zoomedTimer = setTimeout(() => {
+    if (state.kind === 'sheet') settleSheet();
+    state.view?.onZoom?.();
+  }, 150);
 }
 let zoomedTimer;
+
+// A sheet's header cells stick to the edges, and scaled they stick in the wrong place. So
+// once a zoom ends, a sheet takes CSS zoom after all (its cells don't wrap). Not at each
+// step: 5,000 rows take up to a second to lay out. Until then the headers are hidden.
+function settleSheet() {
+  const height = () => docEl.getBoundingClientRect().height;
+  const middle = viewer.clientHeight / 2;
+  const at = (viewer.scrollTop + middle) / height();
+  docEl.style.zoom = state.zoom;
+  docEl.style.transform = '';
+  docEl.classList.remove('zooming');
+  sizeToScale();
+  // Row heights round differently, which adds up over thousands of rows.
+  if (viewer.scrollTop) viewer.scrollTop = at * height() - middle;
+}
 
 // Scaled, #doc spans exactly the viewer's width, so pages centre in it as before.
 const fitWidth = () => (docEl.style.width = viewer.clientWidth / state.zoom + 'px');
 
 // The viewer would scroll over #doc's unscaled size, so the box around it takes the
-// scaled size and clips the rest.
+// scaled size and clips the rest. scrollWidth and scrollHeight are rounded to whole
+// pixels, and scaling that error up turned the scrollbars on and off while zooming, so
+// they count only when the content really is larger than #doc.
 const docSize = $('doc-size');
 function sizeToScale() {
-  docSize.style.width = Math.max(viewer.clientWidth, docEl.scrollWidth * state.zoom) + 'px';
-  docSize.style.height = Math.max(docEl.offsetHeight, docEl.scrollHeight) * state.zoom + 'px';
+  const scaled = (content, box, boxScaled) => Math.floor(content > box + 1 ? content * state.zoom : boxScaled) + 'px';
+  docSize.style.width = scaled(docEl.scrollWidth, docEl.clientWidth, viewer.clientWidth);
+  docSize.style.height = scaled(docEl.scrollHeight, docEl.clientHeight, docEl.getBoundingClientRect().height);
 }
 new ResizeObserver(sizeToScale).observe(docEl);
 
@@ -68,7 +92,7 @@ function fitZoom() {
 function fit() {
   state.fit = true;
   applyZoom(fitZoom());
-  viewer.scrollTop = 0;
+  viewer.scrollTop = viewer.scrollLeft = 0;
 }
 
 function zoomTo(z, x, y) {

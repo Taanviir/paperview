@@ -13,16 +13,28 @@ function anchorFor(stamp) {
   const scale = scaleOf(page);
   const pr = page.getBoundingClientRect();
   const article = page.querySelector('article');
-  const colLeft = article ? (article.getBoundingClientRect().left - pr.left) / scale : 0;
   const all = Array.from(page.querySelectorAll('article p.pv-para'))
     .filter((p) => !p.closest('svg') && docEl.querySelector('p.pv-para-' + paraIndexOf(p)) === p);
   const plain = all.filter((p) => !p.closest('table'));
-  const candidates = plain.length ? plain : all;
+  // With only tables on the page, the cell the stamp is in goes before the others.
+  const centre = pr.left + (stamp.x + (stamp.w || stamp.el.offsetWidth) / 2) * scale;
+  const inCell = all.filter((p) => {
+    const cell = p.closest('td')?.getBoundingClientRect();
+    return cell && cell.left <= centre && centre < cell.right;
+  });
+  const candidates = plain.length ? plain : inCell.length ? inCell : all;
   if (!candidates.length) return null;
   const tops = candidates.map((p) => (p.getBoundingClientRect().top - pr.top) / scale);
   let k = 0;
   tops.forEach((t, i) => { if (t <= stamp.y) k = i; });
-  return { paraIndex: paraIndexOf(candidates[k]), x: stamp.x - colLeft, y: stamp.y - tops[k] };
+  const p = candidates[k];
+  // Word places it across from where the column's text starts, or the cell's in a table,
+  // and down from above the paragraph's space before, not from its text.
+  const cell = p.closest('td');
+  const column = cell || article;
+  const left = (column.getBoundingClientRect().left - pr.left) / scale + (cell ? parseFloat(getComputedStyle(cell).paddingLeft) : 0);
+  const before = parseFloat(getComputedStyle(p).marginTop) || 0;
+  return { paraIndex: paraIndexOf(p), x: stamp.x - left, y: stamp.y - tops[k] + before };
 }
 
 function collectStamps() {
@@ -98,7 +110,7 @@ async function saveImage() {
     return toast('Saving failed: ' + e.message, 5000);
   }
   state.stamps = [];
-  await openPath(target);
+  await openPath(target, false, 0);  // the turn is saved in the picture now
   toast('Saved ' + baseName(target));
 }
 
@@ -110,26 +122,41 @@ function save() {
   else if (state.path) toast('Spreadsheets, text files and web pages are for reading only.');
 }
 
+// Runs work (printing or Export PDF) with the pages at full size and all drawn, then puts
+// the view back. Drawing a long PDF takes a while, and another file may be open by then.
+async function withPagesForPrint(work) {
+  if (state.selected) stopEditing(state.selected);
+  select(null);
+  const { zoom, view } = state;
+  const scroll = viewer.scrollTop;
+  const seq = openSeq;
+  applyZoom(1);
+  try {
+    await busy(Promise.resolve(view?.beforePrint?.()));
+    if (seq !== openSeq) throw new Error('another file was opened meanwhile.');
+    await work();
+  } finally {
+    if (seq === openSeq) {
+      view?.afterPrint?.();
+      applyZoom(zoom);
+      viewer.scrollTop = scroll;
+    }
+  }
+}
+
 async function exportPdf() {
   if (!state.path || !CAN[state.kind].print) return;
   const name = withoutExt(state.path) + (state.kind === 'pdf' ? ' (copy).pdf' : '.pdf');
   const target = await window.api.saveDialog(name, 'pdf');
   if (!target) return;
-  if (state.selected) stopEditing(state.selected);
-  select(null);
-  const zoom = state.zoom;
-  const scroll = viewer.scrollTop;
-  applyZoom(1);
-  const first = pages()[0];
-  const height = parseFloat(getComputedStyle(first).minHeight) || first.offsetHeight;
   try {
-    await state.view?.beforePrint?.();
-    await window.api.printPdf(target, { width: first.offsetWidth / 96, height: height / 96 });
+    await withPagesForPrint(async () => {
+      const first = pages()[0];
+      const height = parseFloat(getComputedStyle(first).minHeight) || first.offsetHeight;
+      await window.api.printPdf(target, { width: first.offsetWidth / 96, height: height / 96 });
+    });
     toast('Exported ' + baseName(target));
   } catch (e) {
     toast('PDF export failed: ' + e.message, 5000);
-  } finally {
-    applyZoom(zoom);
-    viewer.scrollTop = scroll;
   }
 }

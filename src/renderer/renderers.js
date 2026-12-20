@@ -2,6 +2,11 @@
 
 // ---------- opening documents ----------
 
+// The Word file whose tab stops are being measured, if any: kept at full size meanwhile,
+// whatever the zoom does.
+let measuring = null;
+const holdFullSize = () => measuring && (measuring.style.transform = `scale(${1 / state.zoom})`);
+
 async function renderDocx(bytes, host) {
   const options = { inWrapper: true, ignoreLastRenderedPageBreak: false, experimental: true };
   const parsed = await docx.parseAsync(await prepareWordXml(bytes), options);
@@ -13,7 +18,10 @@ async function renderDocx(bytes, host) {
   // so measuring once at 100% is enough: the drawing is held at 100% until then. The
   // fixes below run first (the timer can't fire in between), so it measures final text.
   const tabs = host.querySelector('[class$="-tab-stop"]');
-  if (tabs) host.style.transform = `scale(${1 / state.zoom})`;
+  if (tabs) {
+    measuring = host;
+    holdFullSize();
+  }
   host.querySelectorAll('.docx-wrapper > section.docx').forEach((p) => p.classList.add('pv-page'));
   numberSplitParagraphsOnce(host);
   dropSplitOnlyPages(host);
@@ -23,8 +31,11 @@ async function renderDocx(bytes, host) {
   anchorFromParagraphTop(host);
   if (tabs) {
     await new Promise((r) => setTimeout(r, 560));
+    if (measuring === host) measuring = null;
     host.style.transform = '';
   }
+  // docx-preview makes a blob URL for each picture and font and never frees them.
+  return () => new Set(host.innerHTML.match(/blob:[^"')&\s]+/g)).forEach((url) => URL.revokeObjectURL(url));
 }
 
 // A picture anchored to a paragraph is placed from the top of that paragraph, and Word
@@ -91,13 +102,14 @@ function blendShading(xml) {
 
 function markPageFields(xml) {
   const mark = (code) => (/^NUMPAGES|^SECTIONPAGES/.test(code) ? PAGES_MARK : PAGE_MARK);
-  // A field in runs: begin, the instruction, separate, any stored result, end.
+  // A field in runs: begin, the instruction, separate, any stored result, end. (?<!\/)
+  // passes over an empty <w:r/>, which has no end tag to stop at.
   xml = xml.replace(
-    /<w:r\b[^>]*>(?:(?!<\/w:r>)[\s\S])*?<w:fldChar w:fldCharType="begin"[^>]*\/>(?:(?!<\/w:r>)[\s\S])*<\/w:r>\s*<w:r\b[^>]*>((?:(?!<\/w:r>)[\s\S])*?)<w:instrText[^>]*>\s*(PAGE|NUMPAGES|SECTIONPAGES)\b[^<]*<\/w:instrText>(?:(?!<\/w:r>)[\s\S])*<\/w:r>[\s\S]*?<w:fldChar w:fldCharType="end"[^>]*\/>(?:(?!<\/w:r>)[\s\S])*<\/w:r>/g,
+    /<w:r\b[^>]*(?<!\/)>(?:(?!<\/w:r>)[\s\S])*?<w:fldChar w:fldCharType="begin"[^>]*\/>(?:(?!<\/w:r>)[\s\S])*<\/w:r>\s*<w:r\b[^>]*(?<!\/)>((?:(?!<\/w:r>)[\s\S])*?)<w:instrText[^>]*>\s*(PAGE|NUMPAGES|SECTIONPAGES)\b[^<]*<\/w:instrText>(?:(?!<\/w:r>)[\s\S])*<\/w:r>[\s\S]*?<w:fldChar w:fldCharType="end"[^>]*\/>(?:(?!<\/w:r>)[\s\S])*<\/w:r>/g,
     (_m, before, code) => `<w:r>${/<w:rPr>[\s\S]*?<\/w:rPr>/.exec(before)?.[0] || ''}<w:t>${mark(code)}</w:t></w:r>`,
   );
-  // A simple field: <w:fldSimple w:instr="PAGE">…</w:fldSimple>.
-  return xml.replace(/<w:fldSimple [^>]*w:instr="\s*(PAGE|NUMPAGES|SECTIONPAGES)\b[^"]*"[^>]*>[\s\S]*?<\/w:fldSimple>/g,
+  // A simple field: <w:fldSimple w:instr="PAGE">…</w:fldSimple>, or with no result, "/>".
+  return xml.replace(/<w:fldSimple [^>]*w:instr="\s*(PAGE|NUMPAGES|SECTIONPAGES)\b[^"]*"[^>]*?(?:\/>|>[\s\S]*?<\/w:fldSimple>)/g,
     (_m, code) => `<w:r><w:t>${mark(code)}</w:t></w:r>`);
 }
 
@@ -198,7 +210,7 @@ async function renderPptx(bytes, host) {
 
 // Large photos are shown at most this wide; saving writes them back at full size.
 const MAX_IMAGE_WIDTH = 1000;
-async function renderImage(bytes, host, path) {
+async function renderImage(bytes, host, path, rotation) {
   // SVG needs its type to load; the other formats are recognised from their bytes.
   const svg = extOf(path) === 'svg';
   const url = URL.createObjectURL(new Blob([bytes], svg ? { type: 'image/svg+xml' } : {}));
@@ -220,14 +232,14 @@ async function renderImage(bytes, host, path) {
   }
   // Turned with Ctrl+R: the picture is redrawn turned, so saving keeps the turn.
   let turned = null;
-  if (state.rotation) {
+  if (rotation) {
     const c = document.createElement('canvas');
-    const side = state.rotation % 180 !== 0;
+    const side = rotation % 180 !== 0;
     c.width = side ? h : w;
     c.height = side ? w : h;
     const ctx = c.getContext('2d');
     ctx.translate(c.width / 2, c.height / 2);
-    ctx.rotate((state.rotation * Math.PI) / 180);
+    ctx.rotate((rotation * Math.PI) / 180);
     ctx.drawImage(img, -w / 2, -h / 2, w, h);
     turned = URL.createObjectURL(await new Promise((r) => c.toBlob(r, 'image/png')));
     img.src = turned;
@@ -266,8 +278,10 @@ const MAX_CANVAS_PIXELS = 16e6;
 
 // Pages are laid out at once from their sizes, and drawn as they scroll near, so a
 // 300-page file opens as fast as a 3-page one. Drawn pages are redrawn sharper after a
-// zoom in. The text layer on top makes the text selectable.
-async function renderPdf(bytes, host) {
+// zoom in, and only the last few stay drawn once out of view: each takes 5 to 60 MB.
+// The text layer on top makes the text selectable.
+const KEPT_PAGES = 10;
+async function renderPdf(bytes, host, _path, rotation) {
   const pdfjs = await loadPdf();
   const task = pdfjs.getDocument({
     data: bytes.slice(),  // the worker takes ownership of what it's given; state.data is saved later
@@ -278,6 +292,15 @@ async function renderPdf(bytes, host) {
     isEvalSupported: false,
     enableXfa: false,
   });
+  try {
+    return await drawPdf(pdfjs, task, host, rotation);
+  } catch (e) {
+    task.destroy();
+    throw e;
+  }
+}
+
+async function drawPdf(pdfjs, task, host, rotation) {
   const doc = await task.promise;
   const stack = document.createElement('div');
   stack.className = 'pv-stack pv-pdf';
@@ -285,7 +308,7 @@ async function renderPdf(bytes, host) {
   for (let i = 1; i <= doc.numPages; i++) {
     const page = await doc.getPage(i);
     // Ctrl+R turns pages on top of any turn the PDF gives them.
-    const viewport = page.getViewport({ scale: PT, rotation: (page.rotate + state.rotation) % 360 });
+    const viewport = page.getViewport({ scale: PT, rotation: (page.rotate + rotation) % 360 });
     const el = document.createElement('div');
     el.className = 'pv-page pv-pdf-page';
     el.style.width = Math.floor(viewport.width) + 'px';
@@ -294,40 +317,81 @@ async function renderPdf(bytes, host) {
     const canvas = document.createElement('canvas');
     el.append(canvas);
     stack.append(el);
-    views.push({ page, viewport, el, canvas, res: 0, task: null, text: false });
+    views.push({ page, viewport, el, shown: canvas, url: null, res: 0, task: null, text: false });
     el.pdfView = views.at(-1);
   }
   host.append(stack);
 
-  const sharpness = () => Math.min(4, devicePixelRatio * Math.max(1, state.zoom));
-  async function draw(v, res = sharpness()) {
-    res = Math.min(res, Math.sqrt(MAX_CANVAS_PIXELS / (v.viewport.width * v.viewport.height)));
-    if (v.res >= res - 0.01) return;
+  // Frees a canvas's memory now; otherwise it waits for the garbage collector, and a long
+  // export piles up gigabytes first.
+  const free = (canvas) => (canvas.width = canvas.height = 0);
+
+  // Swapped in whole, so a redraw never flashes blank.
+  function show(v, el, url = null) {
+    v.shown.replaceWith(el);
+    if (!v.url) free(v.shown);
+    if (v.url) URL.revokeObjectURL(v.url);
+    Object.assign(v, { shown: el, url });
+  }
+
+  function addTextLayer(v) {
+    v.text = true;
+    const layer = document.createElement('div');
+    layer.className = 'textLayer';
+    v.el.append(layer);
+    return new pdfjs.TextLayer({ textContentSource: v.page.streamTextContent(), container: layer, viewport: v.viewport })
+      .render().catch(() => layer.remove());
+  }
+
+  // A canvas of the page at res pixels per CSS pixel, or null if a newer drawing of it
+  // took over.
+  async function paint(v, res) {
     v.task?.cancel();
     const vp = v.page.getViewport({ scale: PT * res, rotation: v.viewport.rotation });
     const canvas = document.createElement('canvas');
     canvas.width = Math.floor(vp.width);
     canvas.height = Math.floor(vp.height);
     v.res = res;
-    v.task = v.page.render({ canvas, viewport: vp });
+    const task = (v.task = v.page.render({ canvas, viewport: vp }));
     try {
-      await v.task.promise;
-      v.canvas.replaceWith(canvas);  // swapped in whole, so a redraw never flashes blank
-      v.canvas = canvas;
+      await task.promise;
+      return v.task === task ? canvas : null;
     } catch (e) {
-      if (!(e instanceof pdfjs.RenderingCancelledException)) throw e;
+      if (e instanceof pdfjs.RenderingCancelledException) return null;
+      if (v.task === task) v.res = 0;  // so it's tried again
+      throw e;
     }
-    if (!v.text) {
-      v.text = true;
-      const layer = document.createElement('div');
-      layer.className = 'textLayer';
-      v.el.append(layer);
-      new pdfjs.TextLayer({ textContentSource: v.page.streamTextContent(), container: layer, viewport: v.viewport })
-        .render().catch(() => layer.remove());
+  }
+  const atMost = (v, res) => Math.min(res, Math.sqrt(MAX_CANVAS_PIXELS / (v.viewport.width * v.viewport.height)));
+
+  const near = new Set();
+  const drawn = new Set();  // oldest first
+  let printing = false;
+  let closed = false;
+
+  async function draw(v) {
+    const res = atMost(v, Math.min(4, devicePixelRatio * Math.max(1, state.zoom)));
+    if (v.res >= res - 0.01) return;
+    const canvas = await paint(v, res);
+    if (canvas) show(v, canvas);
+    if (!v.text) addTextLayer(v);
+    drawn.delete(v);
+    drawn.add(v);
+    if (!printing) blankFar(KEPT_PAGES);
+  }
+
+  function blankFar(keep) {
+    for (const v of drawn) {
+      if (drawn.size <= keep) return;
+      if (near.has(v)) continue;
+      v.task?.cancel();
+      v.task = null;
+      v.res = 0;
+      show(v, document.createElement('canvas'));
+      drawn.delete(v);
     }
   }
 
-  const near = new Set();
   const seen = new IntersectionObserver((entries) => {
     for (const e of entries) {
       const v = e.target.pdfView;
@@ -337,17 +401,33 @@ async function renderPdf(bytes, host) {
   }, { root: viewer, rootMargin: '1200px 0px' });
   views.forEach((v) => seen.observe(v.el));
 
-  // Find needs the text of every page, not just the drawn ones.
-  function ensureText() {
-    return Promise.all(views.filter((v) => !v.text).map((v) => {
-      v.text = true;
-      const layer = document.createElement('div');
-      layer.className = 'textLayer';
-      v.el.append(layer);
-      return new pdfjs.TextLayer({ textContentSource: v.page.streamTextContent(), container: layer, viewport: v.viewport })
-        .render().catch(() => layer.remove());
-    }));
+  // Printing needs every page in the document at once. As canvases, 300 pages would take
+  // 4 GB, so each is drawn, packed as a PNG and shown as a picture instead.
+  async function beforePrint() {
+    printing = true;
+    const left = [...views];
+    const work = async () => {
+      for (let v = left.shift(); v; v = left.shift()) {
+        let canvas = null;
+        while (!canvas) {
+          if (closed) throw new Error('the file was closed.');
+          canvas = await paint(v, atMost(v, 2));
+        }
+        const url = URL.createObjectURL(await new Promise((r) => canvas.toBlob(r)));
+        free(canvas);
+        show(v, await loadImage(url), url);
+        drawn.add(v);
+      }
+    };
+    await Promise.all([work(), work(), work(), work()]);
   }
+  function afterPrint() {
+    printing = false;
+    blankFar(0);
+  }
+
+  // Find needs the text of every page, not just the drawn ones.
+  const ensureText = () => Promise.all(views.filter((v) => !v.text).map(addTextLayer));
 
   const pdfDate = (s) => {
     const d = s && pdfjs.PDFDateString.toDateObject(s);
@@ -383,10 +463,18 @@ async function renderPdf(bytes, host) {
     ensureText,
     info,
     outline,
-    cleanup: () => { seen.disconnect(); views.forEach((v) => v.task?.cancel()); task.destroy(); },
+    cleanup: () => {
+      closed = true;
+      seen.disconnect();
+      for (const v of views) {
+        v.task?.cancel();
+        if (v.url) URL.revokeObjectURL(v.url);
+      }
+      task.destroy();
+    },
     onZoom: () => near.forEach((v) => draw(v).catch(console.error)),
-    // Export PDF prints every page, so all of them must be drawn first.
-    beforePrint: () => Promise.all(views.map((v) => draw(v, 2))),
+    beforePrint,
+    afterPrint,
   };
 }
 
@@ -403,11 +491,14 @@ async function savePdf() {
     for (const s of state.stamps) {
       const { page, viewport } = s.page.pdfView;
       const { png, w, h } = s.kind === 'text' ? textToPng(s) : s;
-      const image = await doc.embedPng(dataUrlBytes(png));
+      const image = await doc.embedPng(DocxEdit.dataUrlBytes(png));
       const at = PdfPlace.pdfPlacement({ x: s.x, y: s.y, w, h }, viewport, PT);
       doc.getPage(page.pageNumber - 1).drawImage(image, {
         x: at.x, y: at.y, width: at.width, height: at.height, rotate: degrees(at.rotation),
       });
+    }
+    for (const p of state.rotation ? doc.getPages() : []) {
+      p.setRotation(degrees((p.getRotation().angle + state.rotation + 360) % 360));
     }
     await window.api.writeFile(target, await doc.save());
   } catch (e) {
@@ -418,11 +509,9 @@ async function savePdf() {
       : 'Saving failed: ' + e.message, 6000);
   }
   state.stamps = [];
-  await openPath(target);
+  await openPath(target, false, 0);  // the turn is saved in the file now
   toast('Saved ' + baseName(target));
 }
-
-const dataUrlBytes = (url) => Uint8Array.from(atob(url.split(',')[1]), (c) => c.charCodeAt(0));
 
 // ---------- spreadsheets ----------
 
