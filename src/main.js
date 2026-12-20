@@ -202,7 +202,7 @@ setupPicker({
   recent: () => access.list().reverse(),
   pick: (p) => {
     grantAny(p);
-    win.webContents.send('open-path', p);
+    win.webContents.send(mode === 'compare' ? 'compare-path' : 'open-path', p);
   },
 });
 ipcMain.handle('show-picker', (_e, start) => showPicker(start));

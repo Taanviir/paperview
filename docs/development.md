@@ -37,7 +37,7 @@ pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`)
 | `src/preload.js` | The small API the page can call (`window.api`). |
 | `src/picker/` | The Open panel: its own page over the window, with its own small API. `main.js` is its main-process side, `paths.js` turns typed paths into Windows ones. |
 | `src/renderer/index.html`, `style.css` | The page. |
-| `src/renderer/*.js` | The page's code, loaded in the order `index.html` lists, one script per part: `icons`, `core` (state and helpers), `renderers` (drawing each file type), `open`, `sidebar`, `cards`, `view` (zoom), `stamps`, `signature`, `save`, `find`, `navigate` (quick open, history, pages), `files` (file menu, sorting), `info`, `present` (present, turn, print), then `start`, which wires up keys and starts the app once everything is defined. |
+| `src/renderer/*.js` | The page's code, loaded in the order `index.html` lists, one script per part: `icons`, `core` (state and helpers), `renderers` (drawing each file type), `open`, `sidebar`, `cards`, `view` (zoom), `stamps` (items, highlights and notes), `signature`, `save`, `find`, `compare`, `navigate` (quick open, search inside files, history, pages), `files` (file menu, sorting), `info`, `present` (present, turn, print, updates), `tabs`, then `start`, which wires up keys and starts the app once everything is defined. |
 | `src/renderer/docx-edit.js` | Writes items into a .docx as floating pictures. Also used by the test. |
 | `src/renderer/pdf-place.js` | Where an item shown on a PDF page goes in the PDF. Also used by the test. |
 | `src/renderer/diff.js` | The word diff behind Compare. Also used by the test. |

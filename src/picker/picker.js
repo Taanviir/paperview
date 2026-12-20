@@ -5,12 +5,16 @@ const { toWindows, fromWindows, split, asFolder, parent } = PickerPaths;
 const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare;
 const MAX_ROWS = 300;
 
-const panel = { distro: null, places: null, lists: new Map(), choices: [], pick: 0, updated: null };
+const panel = { mode: 'open', twins: [], distro: null, places: null, lists: new Map(), choices: [], pick: 0, updated: null };
 
-window.api.onShow(async (start) => {
+window.api.onShow(async (start, mode, twins) => {
+  Object.assign(panel, { mode, twins });
   panel.lists.clear();
   panel.places = window.api.places();
+  document.body.classList.toggle('compare', mode === 'compare');
+  $('path').placeholder = mode === 'compare' ? 'Pick a file to compare with' : 'Type a path, or pick a place';
   if (!$('picker').open) $('picker').showModal();
+  if (twins.length) return setPath('');
   goTo(start || localStorage.getItem('last') || (await panel.places).home);
 });
 
@@ -62,9 +66,9 @@ async function list() {
     .sort(byName);
   const up = parent(dir);
   show([
-    ...(part ? [] : [{ open: path, label: `Open ${dir}`, icon: 'folder', here: true }]),
+    ...(part || panel.mode === 'compare' ? [] : [{ open: path, label: `Open ${dir}`, icon: 'folder', here: true }]),
     ...(part || !up ? [] : [{ into: up, label: '..', icon: 'folder' }]),
-    ...matches(found.dirs).map((n) => ({ into: asFolder(dir + n), open: path + n, label: n, icon: 'folder' })),
+    ...matches(found.dirs).map((n) => ({ into: asFolder(dir + n), open: panel.mode === 'compare' ? null : path + n, label: n, icon: 'folder' })),
     ...matches(found.files).map((n) => ({ open: path + n, label: n, icon: FileTypes.kindOf(n) })),
   ], `Nothing Paperview opens in ${dir} starts with "${part}"`);
 }
@@ -77,7 +81,8 @@ async function showPlaces(query, stale) {
   const name = (dir) => dir.split('\\').filter(Boolean).pop();
   const shown = (dir) => { const { distro, text } = fromWindows(dir); return distro ? `${text} in ${distro}` : text; };
   const all = [
-    ...p.recent.slice(0, 6).map((d) => ({ open: d, goTo: d, label: name(d), icon: 'recent', where: shown(d) })),
+    ...panel.twins.map((f) => ({ open: f, label: f.split('\\').slice(-2).join(' / '), icon: FileTypes.kindOf(f), where: 'Same name, next folder' })),
+    ...p.recent.slice(0, 6).map((d) => ({ open: panel.mode === 'compare' ? null : d, goTo: d, label: name(d), icon: 'recent', where: shown(d) })),
     ...[p.home, ...p.folders].map((d) => ({ goTo: d, label: d === p.home ? 'Home' : name(d), icon: 'folder', where: d })),
     ...p.drives.map((d) => ({ goTo: d, label: d, icon: 'drive', where: 'Drive' })),
     ...p.distros.map((d) => ({ distro: d, label: d, icon: 'drive', where: 'WSL' })),

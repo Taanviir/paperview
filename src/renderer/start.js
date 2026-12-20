@@ -89,7 +89,11 @@ document.addEventListener('keydown', (e) => {
   if (onPresentKey(e)) return;
   const k = e.key.toLowerCase();
   if (mod && k === 'o') { e.preventDefault(); openPicker(); }
-  else if (mod && k === 'w') { e.preventDefault(); closeFile(); }
+  else if (mod && k === 'd') { e.preventDefault(); pickCompare(); }
+  else if (e.key === 'F7' && compare) { e.preventDefault(); stepChange(e.shiftKey ? -1 : 1); }
+  else if (e.key === 'Escape' && compare && !state.selected && !findOpen()) closeCompare();
+  else if (mod && k === 'w') { e.preventDefault(); state.path && closeTab(state.path); }
+  else if (mod && (e.key === 'Tab' || e.key === 'PageDown' || e.key === 'PageUp')) { e.preventDefault(); stepTab(e.key === 'PageUp' || (e.key === 'Tab' && e.shiftKey) ? -1 : 1); }
   else if (mod && k === 'b') { e.preventDefault(); setSidebar(!sidebarShown()); }
   else if (mod && e.shiftKey && k === 'g') { e.preventDefault(); askPage(); }
   else if (mod && k === 'g') { e.preventDefault(); openCards(); }

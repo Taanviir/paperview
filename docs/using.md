@@ -70,6 +70,14 @@ Point at a folder in the list and click the eye to hide it, or select it and pre
 
 "N hidden folders" at the bottom of the list shows what's hidden, with **Show again** for each.
 
+## Comparing two files
+
+**Compare** (Ctrl+D) puts another file beside the open one, to see what changed between two versions of a report or deck. Files with the same name in the folders next to this one's, such as `before\report.docx` beside `after\report.docx`, are offered first.
+
+The older file goes on the left, going by names such as before and after, old and new, or v1 and v2, then by when each was saved. Both scroll and zoom together. Words only in the older file are marked red, words only in the newer one green. The bar at the top counts the changes; F7 and Shift+F7, or its arrows, go to the next and previous one. Esc or × goes back to the one file.
+
+It compares the text, so a change only in a picture or a chart doesn't show.
+
 ## Card view
 
 **Ctrl+G**, or the grid button at the left of the toolbar, shows the folder as cards, like large icons in Explorer. It opens on the open file's folder.
@@ -163,8 +171,11 @@ F1 or the ? button shows these in the app.
 | Keys | Action |
 | --- | --- |
 | Ctrl+O | Open a file or folder |
-| Ctrl+P | Quick open |
-| Ctrl+W | Close the file |
+| Ctrl+P | Quick open, and search inside files |
+| Ctrl+D | Compare with another file |
+| F7, Shift+F7 | Next and previous change |
+| Ctrl+W | Close the tab |
+| Ctrl+Tab, Ctrl+Shift+Tab | Next and previous tab |
 | ← → | Previous and next file in the list |
 | Alt+← Alt+→, mouse side buttons | Back and forward |
 | Ctrl+F | Find in the document |

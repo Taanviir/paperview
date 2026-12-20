@@ -79,6 +79,7 @@ function setDocLoaded(loaded) {
 
 // Every renderer marks its pages (DOCX pages, slides, the image) with .pv-page.
 // Not those of a file still being drawn off to the side.
-const pages = () => Array.from(docEl.querySelectorAll('.pv-page:not(.stage *)'));
+// In Compare, only the open file's: the other is there to look at.
+const pages = () => Array.from(docEl.querySelectorAll('.pv-page:not(.stage *, .pv-other *)'));
 // A page's size on screen / its own size.
 const scaleOf = (page) => page.getBoundingClientRect().width / page.offsetWidth || 1;

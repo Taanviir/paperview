@@ -10,6 +10,7 @@ const { KINDS, ALL_EXTS } = require('../renderer/file-types.js');
 let view = null;
 let win = null;
 let loaded = null;
+let mode = 'open';  // or 'compare': a file to compare the open one with
 
 // isDoc: whether a file name is one Paperview opens. recent: the folders opened before,
 // newest first. pick: called with the file or folder picked.
@@ -42,9 +43,11 @@ function setupPicker({ isDoc, recent, pick }) {
   });
   // Returns what went wrong, if anything.
   handle('picker-pick', async (p) => {
-    if (!(await fs.stat(p).catch(() => null))) return 'That is no longer there.';
+    const st = await fs.stat(p).catch(() => null);
+    if (!st) return 'That is no longer there.';
+    if (mode === 'compare' && !st.isFile()) return 'Pick a file to compare with.';
     hidePicker();
-    pick(path.resolve(p));  // without the slash that ends a typed folder
+    pick(path.resolve(p), mode);  // without the slash that ends a typed folder
   });
   handle('picker-browse', async (folder) => {
     const r = await dialog.showOpenDialog(win, folder ? { properties: ['openDirectory'] } : {
@@ -56,7 +59,7 @@ function setupPicker({ isDoc, recent, pick }) {
     });
     if (r.canceled) return view.webContents.focus();
     hidePicker();
-    pick(r.filePaths[0]);
+    pick(r.filePaths[0], mode);
   });
   handle('picker-close', hidePicker);
 }
@@ -79,12 +82,28 @@ function createView(parent) {
   loaded = view.webContents.loadFile(path.join(__dirname, 'index.html'));
 }
 
-// start: the folder to show first.
-async function showPicker(start) {
+// start: the folder to show first; in Compare, the open file.
+async function showPicker(start, how) {
+  mode = how === 'compare' ? 'compare' : 'open';
+  start = typeof start === 'string' ? start : '';
+  const twins = mode === 'compare' ? await sameNameNearby(start) : [];
   await loaded;
   view.setVisible(true);
   view.webContents.focus();
-  view.webContents.send('picker-show', typeof start === 'string' ? start : '');
+  view.webContents.send('picker-show', mode === 'compare' ? path.dirname(start) : start, mode, twins);
+}
+
+// Files with the same name in the folders beside this one's, such as before\report.docx
+// next to after\report.docx.
+async function sameNameNearby(file) {
+  if (!file) return [];
+  const dir = path.dirname(file), parent = path.dirname(dir);
+  const names = await fs.readdir(parent, { withFileTypes: true }).catch(() => []);
+  const found = await Promise.all(names.filter((e) => e.isDirectory() && path.join(parent, e.name) !== dir).map(async (e) => {
+    const p = path.join(parent, e.name, path.basename(file));
+    return (await fs.stat(p).catch(() => null))?.isFile() ? p : null;
+  }));
+  return found.filter(Boolean);
 }
 
 function hidePicker() {

@@ -35,6 +35,7 @@ contextBridge.exposeInMainWorld('api', {
   },
   clearCache: () => webFrame.clearCache(),
   onOpenPath: (fn) => ipcRenderer.on('open-path', (_e, p) => fn(p)),
+  onComparePath: (fn) => ipcRenderer.on('compare-path', (_e, p) => fn(p)),
   watchFile: call('watch-file'),
   onFileChanged: (fn) => ipcRenderer.on('file-changed', (_e, p, gone) => fn(p, gone)),
 });

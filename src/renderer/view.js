@@ -77,6 +77,8 @@ function centre() {
 // width. (A Word file without page breaks can come out as one very tall page.)
 function fitZoom() {
   const all = pages();
+  const both = docEl.querySelector('.pv-compare');
+  if (both) return Math.max(MIN_ZOOM, Math.min(1.5, (viewer.clientWidth - 32) / both.scrollWidth));
   if (!all.length || state.kind === 'sheet') return 1;
   const widest = Math.max(...all.map((p) => p.offsetWidth));
   let z = (viewer.clientWidth - 48) / widest;
