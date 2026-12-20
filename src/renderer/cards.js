@@ -115,6 +115,7 @@ function activateCard(i) {
   if (it.folder) return enterCardFolder(it.key);
   $('cards-dialog').close();
   if (it.path !== state.path) openPath(it.path);
+  else keepTab();
 }
 
 function hideCardFolder(i, how) {

@@ -31,7 +31,11 @@ With a single file open, the sidebar lists the other files in its folder. Click 
 
 If another program saves the open file, Paperview reloads it within a second or two and keeps your zoom and place. If you've placed a signature or text you haven't saved, it leaves the page alone and tells you, so nothing is lost; save, then press F5. F5 also reads the folder again after files are added or removed.
 
-Paperview reopens where you left it: the same folder and the same file. Opening a file or folder from Explorer or the `paperview` command opens that instead.
+Paperview reopens where you left it: the same folder, tabs and file. Opening a file or folder from Explorer or the `paperview` command opens that instead.
+
+### Tabs
+
+Files open in tabs, as in VS Code. Clicking through the file list or stepping with ← and → reuses one preview tab, shown in italics, so going through a folder doesn't pile up tabs. A tab stays open once you double-click it, place something on it, or open the file with a middle-click or Ctrl+click. Ctrl+Tab and Ctrl+Shift+Tab switch tabs, and Ctrl+W or a middle-click closes one. The tab bar shows once there are two.
 
 ## Getting around
 

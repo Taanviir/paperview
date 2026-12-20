@@ -97,6 +97,7 @@ $('rename-form').addEventListener('submit', async (e) => {
     $('rename-dialog').close();
     // Keep what Paperview remembers about the file under its new name.
     history_.stack = history_.stack.map((p) => (p === from ? to : p));
+    renameTab(from, to);
     const all = places();
     if (all[from]) { all[to] = all[from]; delete all[from]; localStorage.setItem(PLACES, JSON.stringify(all)); }
     if (await loadFiles(state.root || dirName(to), Boolean(state.root))) renderList();

@@ -11,8 +11,18 @@ $('doc-list').addEventListener('click', (e) => {
   const li = e.target.closest('[role=treeitem]');
   if (!li) return;
   const i = Number(li.dataset.index);
-  if (e.target.closest('.hide')) hideFolder('path', tree.rows[i]);
+  const r = tree.rows[i];
+  if (e.target.closest('.hide')) hideFolder('path', r);
+  else if ((e.ctrlKey || e.metaKey) && !r.folder) openInNewTab(r.path);
   else activateRow(i);
+});
+$('doc-list').addEventListener('auxclick', (e) => {
+  const r = tree.rows[Number(e.target.closest('[role=treeitem]')?.dataset.index)];
+  if (e.button === 1 && r && !r.folder) openInNewTab(r.path);
+});
+$('doc-list').addEventListener('dblclick', (e) => {
+  const r = tree.rows[Number(e.target.closest('[role=treeitem]')?.dataset.index)];
+  if (r && !r.folder) keepTab(r.path);
 });
 $('doc-list').addEventListener('contextmenu', (e) => {
   const li = e.target.closest('[role=treeitem]');
@@ -168,7 +178,7 @@ window.addEventListener('beforeunload', (e) => {
 // which goes back to its own place. Closing to update it costs a second, not your place.
 function saveSession() {
   savePlace();
-  localStorage.setItem('session', JSON.stringify({ root: state.root, path: state.path, collapsed: [...state.collapsed] }));
+  localStorage.setItem('session', JSON.stringify({ root: state.root, path: state.path, collapsed: [...state.collapsed], tabs: tabs.list }));
 }
 
 async function restoreSession() {
@@ -180,8 +190,20 @@ async function restoreSession() {
     state.collapsed = new Set(s.collapsed);
     renderList();
   }
+  if (Array.isArray(s.tabs)) tabs.list = s.tabs.filter((t) => typeof t?.path === 'string').map((t) => ({ path: t.path, kept: Boolean(t.kept) }));
   // The file goes back to its own place, as any file does when opened.
   if (s.path && (!s.root || state.root === s.root)) await openPath(s.path);
+  drawTabs();
+}
+
+// The theme button steps through as Windows is set, light and dark.
+const THEME_NAMES = { system: ['monitor', 'Theme: as Windows is set'], light: ['sun', 'Theme: light'], dark: ['moon', 'Theme: dark'] };
+async function showTheme(theme) {
+  theme ||= await window.api.getTheme();
+  const [ic, name] = THEME_NAMES[theme] || THEME_NAMES.system;
+  $('btn-theme').innerHTML = icon(ic);
+  $('btn-theme').title = name + '. Click to change.';
+  $('btn-theme').dataset.theme = theme;
 }
 $('btn-theme').onclick = async () => {
   const order = ['system', 'light', 'dark'];

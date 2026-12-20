@@ -92,6 +92,7 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   if (!reload) {
     reveal(path);
     rememberVisit(path);
+    tabOpened(path, before);
   }
   updatePageIndicator();
   refreshList();
@@ -103,6 +104,7 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
 
 function closeFile() {
   if (!state.path || !confirmDiscard()) return;
+  tabs.list = tabs.list.filter((t) => t.path !== state.path);
   endPresent();
   savePlace();
   endCompare();
@@ -123,6 +125,7 @@ function closeFile() {
     : 'Open a document, slides, an image or a folder, or drop one here.';
   setDocLoaded(false);
   renderList();
+  drawTabs();
 }
 
 // The open file was saved by another program. With nothing placed on it, it reloads in
