@@ -118,6 +118,9 @@ Add-Type -Namespace Win32 -Name Shell -MemberDefinition '[DllImport("shell32.dll
 
 Write-Output "Installed $Name $Version to $Dir"
 if ($Running) {
-  Start-Process -FilePath $Exe -WorkingDirectory $Dir
+  # Through Explorer, as if clicked. Started from here it would belong to whatever runs this
+  # script, and a Store app such as Claude's gives its programs a private copy of AppData:
+  # Paperview then kept its settings where the Start menu's Paperview never looks.
+  Start-Process -FilePath explorer.exe -ArgumentList "`"$Exe`""
   Write-Output "Started $Name again."
 }
