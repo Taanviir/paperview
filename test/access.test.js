@@ -1,7 +1,7 @@
 // What the page may read: only inside places the user opened. And save paths: once each.
 const assert = require('assert');
 const path = require('path');
-const { Access, Chosen, isWslPath } = require('../src/access.js');
+const { Access, Chosen, isWslPath, isWslDrive } = require('../src/access.js');
 
 const win = (places = [], opts = {}) => new Access(places, { paths: path.win32, ...opts });
 
@@ -54,6 +54,20 @@ const win = (places = [], opts = {}) => new Access(places, { paths: path.win32, 
   assert.ok(!a.allows('/home/me/Docs/a.pdf'), 'Linux paths keep case');
 }
 
+{
+  const a = win(['\\\\wsl.localhost\\Ubuntu\\', '\\\\wsl.localhost\\Ubuntu\\mnt']);
+  assert.ok(a.allows('\\\\wsl.localhost\\Ubuntu\\home\\me\\a.md'));
+  assert.ok(a.allows('\\\\wsl.localhost\\Ubuntu\\mnt\\data\\a.md'), 'a mount that is not a Windows drive');
+  for (const p of ['mnt\\c\\a.md', 'mnt\\c', 'mnt.\\c\\a.md', 'home\\..\\mnt\\c\\a.md']) {
+    assert.ok(!a.allows('\\\\wsl.localhost\\Ubuntu\\' + p), 'the root does not open the Windows drives: ' + p);
+  }
+  a.grantFolder('\\\\wsl.localhost\\Ubuntu\\mnt\\c\\Docs');
+  assert.ok(a.allows('\\\\wsl.localhost\\Ubuntu\\mnt\\c\\Docs\\a.md'), 'unless that folder itself was opened');
+  assert.ok(!a.allows('\\\\wsl.localhost\\Ubuntu\\mnt\\c\\a.md'));
+}
+
+assert.ok(isWslDrive('\\\\wsl$\\Ubuntu/mnt/c'));
+assert.ok(!isWslDrive('\\\\wsl$\\Ubuntu\\mnt\\cache'));
 assert.ok(isWslPath('\\\\wsl.localhost\\Ubuntu\\home'));
 assert.ok(isWslPath('\\\\wsl$\\Ubuntu'));
 assert.ok(!isWslPath('C:\\wsl.localhost'));
@@ -67,4 +81,25 @@ assert.ok(!isWslPath('\\\\server\\share'));
   assert.throws(() => c.take('C:\\a.pdf'), /not chosen/, 'each choice works once');
 }
 
-console.log('ok: reads stay inside opened places; save paths work once');
+{
+  const a = win(['\\\\wsl.localhost\\Ubuntu\\home\\me\\Docs']);
+  assert.ok(a.allows('\\\\WSL.LOCALHOST\\ubuntu\\home\\me\\Docs\\a.md'), 'the distribution ignores case');
+  assert.ok(!a.allows('\\\\wsl.localhost\\Ubuntu\\home\\me\\docs\\a.md'), 'folders inside WSL do not');
+}
+
+(async () => {
+  // Links: C:\Docs\out and C:\Docs\a.pdf lead elsewhere; C:\Work is D:\Work.
+  const links = { 'C:\\Docs\\out\\x.pdf': 'D:\\Secret\\x.pdf', 'C:\\Docs\\a.pdf': 'C:\\Docs\\sub\\a.pdf', 'C:\\Work': 'D:\\Work', 'C:\\Work\\b.pdf': 'D:\\Work\\b.pdf' };
+  const realpath = async (p) => {
+    if (p.startsWith('R:')) throw new Error('EISDIR');
+    return links[p] || p;
+  };
+  const a = win(['C:\\Docs', 'C:\\Work', 'R:\\']);
+  assert.ok(await a.reaches('C:\\Docs\\b.pdf', realpath));
+  assert.ok(await a.reaches('C:\\Docs\\a.pdf', realpath), 'a link that stays inside');
+  assert.ok(!(await a.reaches('C:\\Docs\\out\\x.pdf', realpath)), 'a link that leads out');
+  assert.ok(await a.reaches('C:\\Work\\b.pdf', realpath), 'a folder opened through a link');
+  assert.ok(await a.reaches('R:\\a.pdf', realpath), 'a drive that cannot resolve paths');
+  assert.ok(!(await a.reaches('D:\\Work\\b.pdf', realpath)));
+  console.log('ok: reads stay inside opened places; save paths work once');
+})();

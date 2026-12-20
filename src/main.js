@@ -3,9 +3,9 @@ const path = require('path');
 const { pathToFileURL } = require('url');
 const { execFile } = require('child_process');
 const fs = require('fs/promises');
-const { statSync, readFileSync, writeFileSync, watchFile, unwatchFile } = require('fs');
+const { statSync, readFileSync, writeFileSync, watchFile, unwatchFile, realpathSync } = require('fs');
 
-const { Access, Chosen, isWslPath } = require('./access.js');
+const { Access, Chosen, isWslPath, isWslDrive } = require('./access.js');
 
 // Scrollbars that float over the content and fade when idle, as in VS Code, so a page
 // that starts to scroll doesn't shift sideways by a scrollbar's width.
@@ -21,12 +21,16 @@ function loadAccess() {
 }
 function grant(p, isFolder) {
   if (isFolder) access.grantFolder(p);
-  else access.grantFile(p);
+  else {
+    // A file opened through a link is read from where it really is.
+    try { access.grantFile(realpathSync.native(p)); } catch {}
+    access.grantFile(p);
+  }
   try { writeFileSync(accessPath(), JSON.stringify(access.list())); } catch {}
 }
 const grantAny = (p) => p && grant(p, isDir(p));
-function mustAllow(p) {
-  if (!access.allows(p)) throw new Error('Paperview can only open files in folders you opened.');
+async function mustAllow(p) {
+  if (!(await access.reaches(p, fs.realpath))) throw new Error('Paperview can only open files in folders you opened.');
 }
 const windowStatePath = () => path.join(app.getPath('userData'), 'window.json');
 // The app's folder: src/ plus the node_modules the page loads from.
@@ -101,6 +105,7 @@ function createWindow() {
     const state = { ...(maximized ? win.getNormalBounds() : win.getBounds()), maximized };
     try { writeFileSync(windowStatePath(), JSON.stringify(state)); } catch {}
   });
+  win.on('closed', () => (win = null));
   win.webContents.on('will-prevent-unload', (e) => {
     const choice = dialog.showMessageBoxSync(win, {
       type: 'question',
@@ -128,18 +133,20 @@ function createWindow() {
 }
 
 // Links always ask first. Besides being polite, it means a document can't quietly send
-// anything out by opening an address with data in it.
-function openLink(url) {
-  if (!/^(https?|mailto):/i.test(url)) return;
-  const choice = dialog.showMessageBoxSync(win, {
+// anything out by opening an address with data in it. One question at a time.
+let asking = false;
+async function openLink(url) {
+  if (asking || !/^(https?|mailto):/i.test(url)) return;
+  asking = true;
+  const { response } = await dialog.showMessageBox(win, {
     type: 'question',
     buttons: ['Open', 'Cancel'],
     defaultId: 0,
     cancelId: 1,
-    message: url.startsWith('mailto:') ? 'Write an email?' : 'Open this link in your browser?',
+    message: /^mailto:/i.test(url) ? 'Write an email?' : 'Open this link in your browser?',
     detail: url.length > 300 ? url.slice(0, 300) + '…' : url,
-  });
-  if (choice === 0) shell.openExternal(url);
+  }).finally(() => (asking = false));
+  if (response === 0) shell.openExternal(url);
 }
 
 // Documents can point at other files, including network shares (file://server/...), which
@@ -182,9 +189,10 @@ ipcMain.handle('initial-file', () => {
 // for a real dropped file.
 ipcMain.on('grant-dropped', (_e, p) => grantAny(p));
 
-// The WSL picker's choice. The picker is page code, so this only ever covers WSL paths.
+// The WSL picker's choice. The picker is page code, so this only ever covers folders
+// inside WSL, and not the Windows drives mounted there.
 ipcMain.handle('grant-wsl', (_e, p) => {
-  if (!isWslPath(p)) throw new Error('Not a WSL folder.');
+  if (!isWslPath(p) || isWslDrive(p)) throw new Error('Not a WSL folder.');
   grant(p, true);
 });
 
@@ -206,7 +214,7 @@ ipcMain.handle('open-dialog', async () => {
 let lastRead = null;
 ipcMain.handle('read-file', async (_e, p) => {
   if (!isSupported(p)) throw new Error('Not a supported file type.');
-  mustAllow(p);
+  await mustAllow(p);
   const data = await fs.readFile(p);
   lastRead = p;
   app.addRecentDocument(p);  // the taskbar's jump list
@@ -230,7 +238,7 @@ ipcMain.handle('watch-file', (_e, p) => {
 // Bytes for a card view preview. Separate from read-file, which marks the open file, and
 // limited to the kinds that get previews, at a size worth reading for one.
 ipcMain.handle('read-preview', async (_e, p) => {
-  if (!['image', 'pdf'].includes(kindOf(p)) || !access.allows(p)) return null;
+  if (!['image', 'pdf'].includes(kindOf(p)) || !(await access.reaches(p, fs.realpath))) return null;
   const st = await fs.stat(p).catch(() => null);
   if (!st?.isFile() || st.size > 40 * 1024 * 1024) return null;
   return fs.readFile(p);
@@ -253,7 +261,7 @@ ipcMain.handle('open-folder-dialog', async () => {
 // The subfolders of dir, for the WSL folder picker. null if dir can't be read.
 // Only for the WSL picker, which lists folder names, nothing else, inside WSL.
 ipcMain.handle('list-dirs', async (_e, dir) => {
-  if (!isWslPath(dir)) return null;
+  if (!isWslPath(dir) || isWslDrive(dir)) return null;
   const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => null);
   return entries && entries.filter((e) => e.isDirectory()).map((e) => e.name);
 });
@@ -292,7 +300,7 @@ ipcMain.handle('wsl-home', async (_e, name) => {
 
 // Every supported file in dir, and in its subfolders when deep. null if dir is not a folder.
 ipcMain.handle('list-docs', async (_e, dir, deep, hide) => {
-  if (!access.allows(dir)) return null;
+  if (!(await access.reaches(dir, fs.realpath))) return null;
   // Async: a WSL folder can take seconds to answer while WSL starts, and a sync check
   // would freeze the window meanwhile.
   if (!(await fs.stat(dir).then((st) => st.isDirectory(), () => false))) return null;
@@ -307,7 +315,6 @@ ipcMain.handle('list-docs', async (_e, dir, deep, hide) => {
 // The renderer shows untrusted documents, so it may only write where the user just chose
 // in a save dialog, once per choice.
 const chosen = new Chosen();
-const takeChosenPath = (p) => chosen.take(p);
 
 ipcMain.handle('save-dialog', async (_e, defaultPath, ext) => {
   const r = await dialog.showSaveDialog(win, {
@@ -321,12 +328,12 @@ ipcMain.handle('save-dialog', async (_e, defaultPath, ext) => {
 });
 
 ipcMain.handle('write-file', async (_e, p, data) => {
-  takeChosenPath(p);
+  chosen.take(p);
   await fs.writeFile(p, Buffer.from(data));
 });
 
 ipcMain.handle('print-pdf', async (_e, p, size) => {
-  takeChosenPath(p);
+  chosen.take(p);
   const pdf = await win.webContents.printToPDF({
     printBackground: true,
     pageSize: size,
@@ -364,28 +371,28 @@ ipcMain.handle('remove-signature', async (_e, id) => {
 
 // ---------- file actions from the right-click menu ----------
 
-ipcMain.handle('show-in-folder', (_e, p) => {
-  mustAllow(p);
+ipcMain.handle('show-in-folder', async (_e, p) => {
+  await mustAllow(p);
   shell.showItemInFolder(p);
 });
 
 // Opens the file in the app Windows uses for its type, such as Word for .docx.
 ipcMain.handle('open-default', async (_e, p) => {
-  mustAllow(p);
+  await mustAllow(p);
   if (!isSupported(p)) throw new Error('Not a supported file type.');
   const err = await shell.openPath(p);
   if (err) throw new Error(err);
 });
 
-ipcMain.handle('copy-path', (_e, p) => {
-  mustAllow(p);
+ipcMain.handle('copy-path', async (_e, p) => {
+  await mustAllow(p);
   clipboard.writeText(p);
 });
 
 // A new name in the same folder. The name can't hold a path, and the file must stay a
 // kind Paperview opens.
 ipcMain.handle('rename-file', async (_e, p, name) => {
-  mustAllow(p);
+  await mustAllow(p);
   if (!isSupported(p)) throw new Error('Not a supported file type.');
   name = typeof name === 'string' ? name.trim() : '';
   if (!name || /[\\/:*?"<>|]/.test(name) || name === '.' || name === '..' || name.length > 255) {
@@ -393,29 +400,33 @@ ipcMain.handle('rename-file', async (_e, p, name) => {
   }
   if (!isSupported(name)) throw new Error('Keep an extension Paperview opens, such as .' + path.extname(p).slice(1));
   const to = path.join(path.dirname(p), name);
-  if (to.toLowerCase() !== p.toLowerCase() && (await fs.stat(to).catch(() => null))) throw new Error('A file named "' + name + '" is already there.');
+  // Changing only the case finds the file itself on a Windows drive, but can name another
+  // file in WSL, so there the folder's own list decides.
+  const taken = to.toLowerCase() === p.toLowerCase()
+    ? to !== p && (await fs.readdir(path.dirname(p))).includes(name)
+    : await fs.stat(to).catch(() => null);
+  if (taken) throw new Error('A file named "' + name + '" is already there.');
   await fs.rename(p, to);
   return to;
 });
 
 // Drag a file from the list into an email or another app.
 ipcMain.on('start-drag', async (e, p) => {
-  if (!access.allows(p) || !isSupported(p)) return;
+  if (!isSupported(p) || !(await access.reaches(p, fs.realpath))) return;
   const icon = await app.getFileIcon(p, { size: 'normal' }).catch(() => null);
   if (icon) e.sender.startDrag({ file: p, icon });
 });
 
 // Size and dates, for the info panel.
 ipcMain.handle('file-info', async (_e, p) => {
-  mustAllow(p);
+  await mustAllow(p);
   const st = await fs.stat(p);
   return { size: st.size, modified: st.mtimeMs, created: st.birthtimeMs };
 });
 
 // Modified times, for sorting the list by date. Read on demand: over a WSL share,
 // asking for every file's time costs as much again as listing them.
-ipcMain.handle('file-times', async (_e, dir, files) => {
-  mustAllow(dir);
+ipcMain.handle('file-times', async (_e, files) => {
   const times = {};
   const list = (Array.isArray(files) ? files : []).filter((f) => typeof f === 'string' && access.allows(f));
   for (let i = 0; i < list.length; i += 64) {
