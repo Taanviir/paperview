@@ -274,6 +274,20 @@ const loadPdf = () =>
     .catch((e) => { pdfModule = null; throw e; }));
 
 const PT = 96 / 72;  // CSS pixels per PDF point at 100%
+
+// A highlight or note as a real PDF annotation, so other PDF readers show it and its note.
+// Corners are turned into PDF points through the page's viewport, which handles turned pages.
+function annotation({ PDFHexString, PDFString }, doc, s, viewport) {
+  const pt = (x, y) => viewport.convertToPdfPoint(x, y);
+  const common = { Type: 'Annot', F: 4, M: PDFString.fromDate(new Date()), Contents: PDFHexString.fromText(s.note || '') };
+  if (s.kind === 'note') {
+    const [x, y] = pt(s.x, s.y);
+    return doc.context.obj({ ...common, Subtype: 'Text', Name: 'Comment', Open: false, C: [1, 0.84, 0.2], Rect: [x, y - 18, x + 18, y] });
+  }
+  const quads = s.rects.flatMap((r) => [pt(r.x, r.y), pt(r.x + r.w, r.y), pt(r.x, r.y + r.h), pt(r.x + r.w, r.y + r.h)].flat());
+  const xs = quads.filter((_v, i) => i % 2 === 0), ys = quads.filter((_v, i) => i % 2 === 1);
+  return doc.context.obj({ ...common, Subtype: 'Highlight', C: [1, 0.84, 0.2], QuadPoints: quads, Rect: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] });
+}
 const MAX_CANVAS_PIXELS = 16e6;
 
 // Pages are laid out at once from their sizes, and drawn as they scroll near, so a
@@ -334,6 +348,21 @@ async function drawPdf(pdfjs, task, host, rotation) {
     Object.assign(v, { shown: el, url });
   }
 
+  // Notes already in the PDF show when the pointer rests on them.
+  async function addNoteTips(v) {
+    v.tips = true;
+    for (const a of await v.page.getAnnotations({ intent: 'display' }).catch(() => [])) {
+      const note = a.contentsObj?.str?.trim();
+      if (!note || !a.rect) continue;
+      const [x1, y1] = v.viewport.convertToViewportPoint(a.rect[0], a.rect[1]);
+      const [x2, y2] = v.viewport.convertToViewportPoint(a.rect[2], a.rect[3]);
+      // Over a highlight, the text stays selectable: its tip sits under the text layer.
+      const tip = Object.assign(document.createElement('div'), { className: 'pv-annot-tip' + (a.subtype === 'Text' ? ' icon' : ''), title: note });
+      Object.assign(tip.style, { left: Math.min(x1, x2) + 'px', top: Math.min(y1, y2) + 'px', width: Math.abs(x2 - x1) + 'px', height: Math.abs(y2 - y1) + 'px' });
+      v.el.append(tip);
+    }
+  }
+
   function addTextLayer(v) {
     v.text = true;
     const layer = document.createElement('div');
@@ -375,6 +404,7 @@ async function drawPdf(pdfjs, task, host, rotation) {
     const canvas = await paint(v, res);
     if (canvas) show(v, canvas);
     if (!v.text) addTextLayer(v);
+    if (!v.tips) addNoteTips(v);
     drawn.delete(v);
     drawn.add(v);
     if (!printing) blankFar(KEPT_PAGES);
@@ -490,6 +520,10 @@ async function savePdf() {
     const doc = await PDFDocument.load(state.data, { updateMetadata: false });
     for (const s of state.stamps) {
       const { page, viewport } = s.page.pdfView;
+      if (s.kind === 'highlight' || s.kind === 'note') {
+        doc.getPage(page.pageNumber - 1).node.addAnnot(doc.context.register(annotation(lib, doc, s, viewport)));
+        continue;
+      }
       const { png, w, h } = s.kind === 'text' ? textToPng(s) : s;
       const image = await doc.embedPng(DocxEdit.dataUrlBytes(png));
       const at = PdfPlace.pdfPlacement({ x: s.x, y: s.y, w, h }, viewport, PT);

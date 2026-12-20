@@ -17,7 +17,9 @@ function select(stamp) {
   // The item bar: size and colour for text, and copying onto every page for any item.
   $('text-bar').hidden = !stamp;
   $('text-only').hidden = !(stamp && stamp.kind === 'text');
-  $('btn-every').hidden = pages().length < 2;
+  $('note-only').hidden = !(stamp && (stamp.kind === 'highlight' || stamp.kind === 'note'));
+  $('btn-every').hidden = pages().length < 2 || !['text', 'image'].includes(stamp?.kind);
+  if (stamp && !$('note-only').hidden) $('note-text').value = stamp.note || '';
   if (stamp && stamp.kind === 'text') {
     $('text-size').value = stamp.fontSize;
     $('text-color').value = stamp.color;
@@ -46,6 +48,21 @@ function addStamp(stamp, page = visiblePage(), at = null) {
     const img = document.createElement('img');
     img.src = stamp.png;
     el.append(img);
+  } else if (stamp.kind === 'highlight') {
+    // rects are given in page coordinates; the item sits at their top left.
+    el.classList.add('hl');
+    const x = Math.min(...stamp.rects.map((r) => r.x)), y = Math.min(...stamp.rects.map((r) => r.y));
+    for (const r of stamp.rects) {
+      el.append(Object.assign(document.createElement('div'), { className: 'hl-rect' }));
+      Object.assign(el.lastChild.style, { left: r.x - x + 'px', top: r.y - y + 'px', width: r.w + 'px', height: r.h + 'px' });
+    }
+    stamp.w = Math.max(...stamp.rects.map((r) => r.x + r.w)) - x;
+    stamp.h = Math.max(...stamp.rects.map((r) => r.y + r.h)) - y;
+    at = { x, y };
+  } else if (stamp.kind === 'note') {
+    el.classList.add('note');
+    el.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v12H9l-5 4z"/></svg>';
+    stamp.w = stamp.h = 24;
   } else {
     const t = document.createElement('div');
     t.className = 'text';
@@ -71,7 +88,7 @@ function addStamp(stamp, page = visiblePage(), at = null) {
     handle.addEventListener('pointerdown', (e) => startResize(e, stamp));
   }
 
-  el.addEventListener('pointerdown', (e) => startDrag(e, stamp));
+  el.addEventListener('pointerdown', (e) => (stamp.kind === 'highlight' ? (e.stopPropagation(), select(stamp)) : startDrag(e, stamp)));
   if (stamp.kind === 'text') el.addEventListener('dblclick', () => startEditing(stamp));
 
   // Centre it in the visible part of the page.
@@ -86,6 +103,7 @@ function addStamp(stamp, page = visiblePage(), at = null) {
   page.append(el);
   place(stamp);
   state.stamps.push(stamp);
+  keepTab();
   select(stamp);
   return stamp;
 }
@@ -198,6 +216,67 @@ function copyToEveryPage() {
   select(s);
   toast(n === 1 ? 'Copied to 1 more page.' : `Copied to ${n} more pages.`);
 }
+
+// ---------- highlights and notes (PDF) ----------
+
+// Text selected on a PDF page: a button by it turns the selection into a highlight.
+function selectedOnPage() {
+  const sel = getSelection();
+  if (state.kind !== 'pdf' || sel.isCollapsed || !sel.rangeCount) return null;
+  const range = sel.getRangeAt(0);
+  const page = range.commonAncestorContainer.parentElement?.closest('.pv-pdf-page')
+    || range.startContainer.parentElement?.closest('.pv-pdf-page');
+  return page && !page.closest('.pv-other') ? { range, page } : null;
+}
+
+function addHighlight() {
+  const at = selectedOnPage();
+  $('hl-pop').hidden = true;
+  if (!at) return;
+  const scale = scaleOf(at.page);
+  const p = at.page.getBoundingClientRect();
+  // One box per line: the text layer gives a box per span, often several per line.
+  const lines = [];
+  for (const r of [...at.range.getClientRects()].filter((r) => r.width > 1 && r.height > 1)) {
+    const box = { x: (r.left - p.left) / scale, y: (r.top - p.top) / scale, w: r.width / scale, h: r.height / scale };
+    const same = lines.find((l) => Math.abs(l.y + l.h / 2 - (box.y + box.h / 2)) < Math.min(l.h, box.h) / 2);
+    if (!same) { lines.push(box); continue; }
+    const right = Math.max(same.x + same.w, box.x + box.w), bottom = Math.max(same.y + same.h, box.y + box.h);
+    same.x = Math.min(same.x, box.x); same.y = Math.min(same.y, box.y);
+    same.w = right - same.x; same.h = bottom - same.y;
+  }
+  if (!lines.length) return;
+  getSelection().removeAllRanges();
+  addStamp({ kind: 'highlight', rects: lines, note: '', text: at.range.toString() }, at.page);
+}
+
+function addNote() {
+  if (state.kind !== 'pdf') return toast('Notes go on PDFs.');
+  const note = addStamp({ kind: 'note', note: '' });
+  $('note-text').focus();
+  return note;
+}
+
+document.addEventListener('pointerup', (e) => {
+  if (e.button !== 0 || e.target.closest?.('#hl-pop')) return;
+  setTimeout(() => {
+    const at = selectedOnPage();
+    const pop = $('hl-pop');
+    pop.hidden = !at;
+    if (!at) return;
+    const r = [...at.range.getClientRects()].at(-1);
+    pop.style.left = Math.min(r.right + 6, innerWidth - 120) + 'px';
+    pop.style.top = r.bottom + 6 + 'px';
+  });
+});
+document.addEventListener('selectionchange', () => { if (getSelection().isCollapsed) $('hl-pop').hidden = true; });
+$('hl-pop').onclick = addHighlight;
+$('note-text').addEventListener('input', () => {
+  const s = state.selected;
+  if (!s) return;
+  s.note = $('note-text').value;
+  s.el.title = s.note;
+});
 
 function addText() {
   const stamp = addStamp({ kind: 'text', text: 'Text', fontSize: Number($('text-size').value) || 12, color: $('text-color').value });

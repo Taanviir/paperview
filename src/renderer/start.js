@@ -61,6 +61,7 @@ $('btn-next').onclick = () => stepFile(1);
 $('btn-sign').onclick = openSignature;
 $('btn-text').onclick = addText;
 $('btn-date').onclick = addDate;
+$('btn-note').onclick = addNote;
 $('btn-every').onclick = copyToEveryPage;
 $('btn-save').onclick = save;
 $('btn-pdf').onclick = exportPdf;

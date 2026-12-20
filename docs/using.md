@@ -126,6 +126,12 @@ Press **Signature**, then draw with the mouse or a pen, or press **Load image…
 
 **On every page**, in the bar that appears while an item is selected, puts a copy at the same spot on every other page. That's useful for initials on each page of a contract.
 
+## Highlights and notes (PDF)
+
+Select text in a PDF and press **Highlight** beside the selection. **Note** in the toolbar adds a sticky note to the page you're looking at; drag it into place. With a highlight or note selected, type its note in the bar that appears. Delete removes it.
+
+Save PDF writes them into the PDF as standard highlights and notes, so Edge, Acrobat and other readers show them too. Notes already in a PDF show when you rest the pointer on them.
+
 ## Adding text
 
 Press **Text** and type. Drag the text into position. Double-click it to edit it again. While it's selected, a bar at the bottom sets the size and colour.

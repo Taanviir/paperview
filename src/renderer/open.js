@@ -77,6 +77,7 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   $('btn-save').title = can.save + ' (Ctrl+S)';
   $('btn-pdf').hidden = !can.print;
   $('tools-sign').hidden = !can.sign;
+  $('btn-note').hidden = kind !== 'pdf';
   $('tools-save').hidden = !can.save && !can.print;
   $('tools-browser').hidden = kind !== 'html';
   if (reload) {
