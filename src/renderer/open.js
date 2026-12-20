@@ -150,6 +150,7 @@ async function loadFiles(dir, deep) {
   if (seq !== listSeq) return null;
   if (!r) return false;
   state.files = r.files;
+  pdfText.clear();
   if (r.truncated) toast('This folder is very large; only part of it is listed.', 5000);
   if (state.sort === 'date') await loadTimes();
   // Load the slide renderer in the background when slides are one click away.

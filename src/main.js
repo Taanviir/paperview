@@ -378,6 +378,12 @@ ipcMain.on('start-drag', async (e, p) => {
   if (icon) e.sender.startDrag({ file: p, icon });
 });
 
+// Files under the opened folder that hold some text, with the lines it's on.
+ipcMain.handle('search-text', (_e, files, query) => {
+  if (!Array.isArray(files) || typeof query !== 'string' || query.trim().length < 2) return [];
+  return search(files.filter((f) => typeof f === 'string' && isSupported(f)), query.trim(), { allowed: (f) => access.reaches(f, fs.realpath) });
+});
+
 // Size and dates, for the info panel.
 ipcMain.handle('file-info', async (_e, p) => {
   await mustAllow(p);

@@ -37,6 +37,7 @@ Paperview reopens where you left it: the same folder and the same file. Opening 
 
 - **Quick open** (Ctrl+P): type a few letters of a file name, in order but not necessarily together, and press Enter. With nothing typed, it lists the files you opened most recently.
 - **Back and forward** (Alt+← and Alt+→, or the mouse's side buttons) go through the files you opened, as in a browser.
+- **Search inside files**: in Quick open, type at least two letters and pick **Search inside files** at the end of the list. It searches Word documents, slides, spreadsheets, PDFs, Markdown and text files under the opened folder, and lists each line with a match. Pick one to open the file with Find already on that text. PDFs take longest, so they join the list as they're read.
 - **Find** (Ctrl+F) searches the open document. Enter and Shift+Enter, or F3 and Shift+F3, go to the next and previous match. Esc closes it.
 - **The page number** in the toolbar shows where you are. Click it, or press Ctrl+Shift+G, and type a page number to go there.
 - **Each file remembers its place.** Going back to a file opens it at the page and zoom you left it at. The last 300 files are remembered.

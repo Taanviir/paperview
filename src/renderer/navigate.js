@@ -19,7 +19,7 @@ function fuzzyScore(query, rel) {
   return score - rel.length / 100;
 }
 
-const quick = { items: [], pick: 0 };
+const quick = { items: [], pick: 0, searching: 0 };
 
 function openQuick() {
   if (!state.files.length && !history_.stack.length) return toast('Open a folder first.');
@@ -42,16 +42,33 @@ function fillQuick() {
       .filter((x) => x.score >= 0)
       .sort((a, b) => b.score - a.score)
       .slice(0, 60);
+    const text = $('quick-input').value.trim();
+    if (text.length >= 2 && state.files.length) quick.items.push({ search: text });
   }
+  showQuick(q ? 'No files match.' : 'Type part of a file name.');
+}
+
+function showQuick(empty) {
+  const root = listRoot();
   quick.pick = 0;
   const list = $('quick-list');
   list.replaceChildren(...quick.items.map((it, i) => {
     const li = document.createElement('li');
     li.role = 'option';
     li.id = 'quick-option-' + i;
-    li.innerHTML = `${icon(kindOf(it.path))}<span class="qname"></span><span class="qdir"></span>`;
-    li.querySelector('.qname').textContent = baseName(it.path);
-    li.querySelector('.qdir').textContent = it.path.startsWith(root + '\\') ? dirName(it.path).slice(root.length + 1) : dirName(it.path);
+    li.innerHTML = `${icon(it.search ? 'search' : kindOf(it.path))}<span class="qname"></span><span class="qdir"></span>`;
+    const where = it.path && (it.path.startsWith(root + '\\') ? dirName(it.path).slice(root.length + 1) : dirName(it.path));
+    if (it.search) li.querySelector('.qname').textContent = `Search inside files for "${it.search}"`;
+    else if (it.line) {
+      li.classList.add('hit');
+      const name = li.querySelector('.qname');
+      name.append(baseName(it.path) + '  ');
+      const text = Object.assign(document.createElement('span'), { className: 'qtext' });
+      text.append(it.line.before, Object.assign(document.createElement('mark'), { textContent: it.line.match }), it.line.after);
+      name.append(text);
+    } else li.querySelector('.qname').textContent = baseName(it.path);
+    li.querySelector('.qdir').textContent = it.line ? '' : where || '';
+    li.title = it.path || '';
     li.onpointerdown = (e) => e.preventDefault();
     li.onclick = () => chooseQuick(i);
     return li;
@@ -59,10 +76,63 @@ function fillQuick() {
   if (!quick.items.length) {
     const li = document.createElement('li');
     li.className = 'none';
-    li.textContent = q ? 'No files match.' : 'Type part of a file name.';
+    li.textContent = empty;
     list.append(li);
   }
   markQuick();
+}
+
+// Every line in the listed files that holds the text: Word, slides, sheets and text files
+// read by the main process, PDFs here with PDF.js.
+async function searchInside(text) {
+  const seq = ++quick.searching;
+  quick.items = [];
+  showQuick(`Searching ${state.files.length.toLocaleString()} files…`);
+  const pdfs = state.files.filter((f) => kindOf(f) === 'pdf');
+  const order = new Map(state.files.map((f, i) => [f, i]));
+  const found = [];
+  // PDFs take longest, so the rest show first and PDFs join as they're read.
+  const show = (more, left) => {
+    if (seq !== quick.searching || !$('quick-dialog').open) return;
+    found.push(...more);
+    quick.items = found.sort((a, b) => order.get(a.path) - order.get(b.path))
+      .flatMap((f) => f.lines.map((line) => ({ path: f.path, line, query: text })));
+    showQuick(left ? `Searching ${left} PDF${left === 1 ? '' : 's'}…` : `No file holds "${text}".`);
+    if (left) $('quick-list').append(Object.assign(document.createElement('li'), { className: 'none', textContent: `Still reading ${left} PDF${left === 1 ? '' : 's'}…` }));
+  };
+  const rest = busy(window.api.searchText(state.files.filter((f) => kindOf(f) !== 'pdf'), text));
+  show(await rest, pdfs.length);
+  let left = pdfs.length;
+  for (const f of pdfs.slice(0, 100)) show(await searchPdf(f, text), --left);
+  if (left) show([], 0);
+}
+
+const pdfText = new Map();
+async function searchPdf(f, text) {
+  const q = text.toLowerCase();
+  if (!pdfText.has(f)) {
+    pdfText.set(f, (async () => {
+      const bytes = await window.api.readPreview(f);
+      if (!bytes) return '';
+      const pdfjs = await loadPdf();
+      const task = pdfjs.getDocument({ data: bytes, isEvalSupported: false, enableXfa: false });
+      try {
+        const doc = await task.promise;
+        const pages = [];
+        for (let i = 1; i <= doc.numPages; i++) pages.push((await (await doc.getPage(i)).getTextContent()).items.map((t) => t.str + (t.hasEOL ? '\n' : '')).join(''));
+        return pages.join('\n');
+      } finally {
+        task.destroy();
+      }
+    })().catch(() => ''));
+  }
+  const lines = (await pdfText.get(f)).split('\n');
+  const hits = [];
+  for (let i = 0; i < lines.length && hits.length < 3; i++) {
+    const at = lines[i].toLowerCase().indexOf(q);
+    if (at >= 0) hits.push({ line: i + 1, before: lines[i].slice(Math.max(0, at - 50), at), match: lines[i].substr(at, q.length), after: lines[i].slice(at + q.length, at + q.length + 70) });
+  }
+  return hits.length ? [{ path: f, lines: hits }] : [];
 }
 
 function markQuick() {
@@ -74,8 +144,16 @@ function markQuick() {
 function chooseQuick(i = quick.pick) {
   const it = quick.items[i];
   if (!it) return;
+  if (it.search) return searchInside(it.search);
   $('quick-dialog').close();
-  if (it.path !== state.path) openPath(it.path);
+  // A line found inside a file: open it at the first match.
+  const find = () => {
+    if (!it.query) return;
+    $('find-input').value = it.query;
+    openFind();
+  };
+  if (it.path !== state.path) openPath(it.path).then((ok) => ok && find());
+  else find();
 }
 
 $('quick-input').addEventListener('input', fillQuick);
