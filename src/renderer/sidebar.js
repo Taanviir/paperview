@@ -455,11 +455,4 @@ function confirmDiscard() {
   return !state.stamps.length || confirm('You have added items that are not saved. Discard them?');
 }
 
-async function openDialog() {
-  const p = await window.api.openDialog();
-  if (p) openPath(p);
-}
-
-async function openFolderDialog() {
-  openFolder(await window.api.openFolderDialog());
-}
+const openPicker = () => window.api.showPicker(listDir());

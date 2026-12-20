@@ -1,7 +1,7 @@
 // What the page may touch on disk. The page shows untrusted documents, so the main
 // process only reads, lists or acts on paths inside places the user opened through
 // something the page can't fake: a file or folder dialog, a drop, the command line, the
-// WSL picker or a save dialog. Opening a file grants its folder, so the files next to it
+// Open panel or a save dialog. Opening a file grants its folder, so the files next to it
 // show in the list. Kept in plain Node so the test can check it.
 const WSL = /^\\\\wsl(\.localhost|\$)\\[^\\]+/i;
 const isWslPath = (p) => typeof p === 'string' && WSL.test(p);

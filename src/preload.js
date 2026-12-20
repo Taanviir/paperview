@@ -4,14 +4,10 @@ const call = (ch) => (...args) => ipcRenderer.invoke(ch, ...args);
 
 contextBridge.exposeInMainWorld('api', {
   initialFile: call('initial-file'),
-  openDialog: call('open-dialog'),
-  openFolderDialog: call('open-folder-dialog'),
+  showPicker: call('show-picker'),
   readFile: call('read-file'),
   readPreview: call('read-preview'),
   listDocs: call('list-docs'),
-  listDirs: call('list-dirs'),
-  wslDistros: call('wsl-distros'),
-  wslHome: call('wsl-home'),
   saveDialog: call('save-dialog'),
   writeFile: call('write-file'),
   printPdf: call('print-pdf'),
@@ -35,7 +31,6 @@ contextBridge.exposeInMainWorld('api', {
     if (p) ipcRenderer.send('grant-dropped', p);
     return p;
   },
-  grantWsl: call('grant-wsl'),
   clearCache: () => webFrame.clearCache(),
   onOpenPath: (fn) => ipcRenderer.on('open-path', (_e, p) => fn(p)),
   watchFile: call('watch-file'),

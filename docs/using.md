@@ -16,9 +16,16 @@ Paperview opens:
 
 Old .doc and .ppt files aren't supported. Old .xls files are, since the spreadsheet reader handles them.
 
-- **Open** (Ctrl+O) picks one file. You can also drop a file on the window, or use the right-click menu if you [installed it](installing.md).
-- **Open folder** (Ctrl+Shift+O) lists every supported file in a folder and all its subfolders, grouped by subfolder. Type in the filter box (Ctrl+Shift+F) to narrow the list. Hidden and system folders are skipped. Dropping a folder on the window does the same.
-- **WSL** (Ctrl+L) opens a folder inside WSL. See [Files in WSL](#files-in-wsl).
+Press **Open** (Ctrl+O) for a file or a folder, on Windows or in WSL. Type a path and the panel lists what's under it:
+
+- ↑ and ↓ pick a row, Tab or a click goes into a folder, Enter opens the file or folder.
+- Paths can be Windows ones (`C:\Users\me`) or Linux ones (`/home/me`). `~` stands for your home folder. A path copied from Explorer works with its quotes.
+- Click **Windows** or the distribution's name beside the box to see your drives, WSL distributions, usual folders and the ones you opened before.
+- **Browse files…** and **Browse folders…** open the Windows file picker instead.
+
+You can also drop a file or folder on the window, or use the right-click menu if you [installed it](installing.md).
+
+A folder opens with every supported file in it and its subfolders, grouped by subfolder. Type in the filter box (Ctrl+Shift+F) to narrow the list. Hidden and system folders are skipped.
 
 With a single file open, the sidebar lists the other files in its folder. Click one to switch to it, or step through the list with the ← and → buttons or the arrow keys. Click a folder to fold it; ← and → skip files in folded folders. Opening a file unfolds the folders above it.
 
@@ -82,13 +89,7 @@ Pinch on a touchpad, or hold Ctrl and scroll, to zoom around the pointer. Ctrl+=
 
 ## Files in WSL
 
-Press **WSL** (Ctrl+L) and type a Linux path. It starts at your home folder and lists the folders under what you've typed:
-
-- ↑ and ↓ pick a folder, Tab goes into it, Enter opens it.
-- `~` stands for your home folder.
-- With more than one distribution installed, click its name to switch.
-
-Paperview remembers the last folder you opened in each distribution.
+Type a Linux path such as `/home/me` in the [Open panel](#opening-files), or pick the distribution from its list of places.
 
 You can also open files from a WSL shell, the way `code .` opens VS Code. Link the `paperview` command onto your PATH once, from wherever Paperview lives:
 
@@ -153,9 +154,7 @@ F1 or the ? button shows these in the app.
 
 | Keys | Action |
 | --- | --- |
-| Ctrl+O | Open a file |
-| Ctrl+Shift+O | Open a folder |
-| Ctrl+L | Open a folder in WSL |
+| Ctrl+O | Open a file or folder |
 | Ctrl+P | Quick open |
 | Ctrl+W | Close the file |
 | ← → | Previous and next file in the list |

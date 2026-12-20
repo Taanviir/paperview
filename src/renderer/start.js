@@ -2,10 +2,8 @@
 
 // ---------- wiring ----------
 
-$('btn-open').onclick = openDialog;
-$('btn-open-empty').onclick = openDialog;
-$('btn-open-folder').onclick = openFolderDialog;
-$('btn-open-folder-empty').onclick = openFolderDialog;
+$('btn-open').onclick = openPicker;
+$('btn-open-empty').onclick = openPicker;
 $('doc-filter').addEventListener('input', renderList);
 $('doc-filter').addEventListener('keydown', onFilterKey);
 $('doc-list').addEventListener('keydown', onTreeKey);
@@ -72,8 +70,6 @@ $('btn-zoom-out').onclick = () => zoomBy(-0.1);
 $('btn-fit').onclick = () => (state.fit ? zoomTo(1) : fit());
 $('btn-sidebar').onclick = () => setSidebar(!sidebarShown());
 $('btn-keys').onclick = () => $('keys-dialog').showModal();
-$('btn-wsl').onclick = openWslPicker;
-$('btn-wsl-empty').onclick = openWslPicker;
 
 viewer.addEventListener('pointerdown', (e) => {
   if (!e.target.closest('.stamp')) select(null);
@@ -92,9 +88,7 @@ document.addEventListener('keydown', (e) => {
   if (document.querySelector('dialog[open]')) return;
   if (onPresentKey(e)) return;
   const k = e.key.toLowerCase();
-  if (mod && e.shiftKey && k === 'o') { e.preventDefault(); openFolderDialog(); }
-  else if (mod && k === 'o') { e.preventDefault(); openDialog(); }
-  else if (mod && k === 'l') { e.preventDefault(); openWslPicker(); }
+  if (mod && k === 'o') { e.preventDefault(); openPicker(); }
   else if (mod && k === 'w') { e.preventDefault(); closeFile(); }
   else if (mod && k === 'b') { e.preventDefault(); setSidebar(!sidebarShown()); }
   else if (mod && e.shiftKey && k === 'g') { e.preventDefault(); askPage(); }
@@ -181,7 +175,6 @@ async function restoreSession() {
 
 window.api.onOpenPath(openAny);
 window.api.onFileChanged(onFileChanged);
-findWsl();
 setDocLoaded(false);
 // A file or folder Paperview was started with wins over the last session.
 window.api.initialFile().then((p) => (p ? openAny(p) : restoreSession()));

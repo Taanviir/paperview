@@ -1,11 +1,11 @@
 const { app, BrowserWindow, ipcMain, dialog, Menu, shell, session, screen, clipboard } = require('electron');
 const path = require('path');
 const { pathToFileURL } = require('url');
-const { execFile } = require('child_process');
 const fs = require('fs/promises');
 const { statSync, readFileSync, writeFileSync, watchFile, unwatchFile, realpathSync } = require('fs');
 
-const { Access, Chosen, isWslPath, isWslDrive } = require('./access.js');
+const { Access, Chosen } = require('./access.js');
+const { setupPicker, createView, showPicker } = require('./picker/main.js');
 
 // Scrollbars that float over the content and fade when idle, as in VS Code, so a page
 // that starts to scroll doesn't shift sideways by a scrollbar's width.
@@ -37,7 +37,7 @@ const windowStatePath = () => path.join(app.getPath('userData'), 'window.json');
 const APP_URL = pathToFileURL(path.join(__dirname, '..')).href + '/';
 let win;
 
-const { KINDS, ALL_EXTS, kindOf } = require('./renderer/file-types.js');
+const { kindOf } = require('./renderer/file-types.js');
 const isSupported = (name) => kindOf(name) !== null;
 
 const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return false; } };
@@ -130,6 +130,7 @@ function createWindow() {
     if (!url.startsWith(APP_URL)) win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  createView(win);
 }
 
 // Links always ask first. Besides being polite, it means a document can't quietly send
@@ -179,6 +180,17 @@ if (!app.requestSingleInstanceLock()) {
   app.on('window-all-closed', () => app.quit());
 }
 
+// The Open panel. What's picked there opens the way a dropped or passed file does.
+setupPicker({
+  isDoc,
+  recent: () => access.list().reverse(),
+  pick: (p) => {
+    grantAny(p);
+    win.webContents.send('open-path', p);
+  },
+});
+ipcMain.handle('show-picker', (_e, start) => showPicker(start));
+
 ipcMain.handle('initial-file', () => {
   const file = fileFromArgs(process.argv);
   grantAny(file);
@@ -188,26 +200,6 @@ ipcMain.handle('initial-file', () => {
 // A file dropped on the window. Only the preload calls this, with the path Electron gives
 // for a real dropped file.
 ipcMain.on('grant-dropped', (_e, p) => grantAny(p));
-
-// The WSL picker's choice. The picker is page code, so this only ever covers folders
-// inside WSL, and not the Windows drives mounted there.
-ipcMain.handle('grant-wsl', (_e, p) => {
-  if (!isWslPath(p) || isWslDrive(p)) throw new Error('Not a WSL folder.');
-  grant(p, true);
-});
-
-ipcMain.handle('open-dialog', async () => {
-  const r = await dialog.showOpenDialog(win, {
-    properties: ['openFile'],
-    filters: [
-      { name: 'Files Paperview opens', extensions: ALL_EXTS },
-      ...Object.values(KINDS).map((k) => ({ name: k.label, extensions: k.exts })),
-    ],
-  });
-  if (r.canceled) return null;
-  grant(r.filePaths[0], false);
-  return r.filePaths[0];
-});
 
 // The file the page last opened. Open in browser works only for it, so a page can't
 // get any other file on the disk opened.
@@ -249,53 +241,6 @@ ipcMain.handle('open-in-browser', async (_e, p) => {
   if (p !== lastRead || kindOf(p) !== 'html') throw new Error('Only the open web page can be opened in the browser.');
   const err = await shell.openPath(p);
   if (err) throw new Error(err);
-});
-
-ipcMain.handle('open-folder-dialog', async () => {
-  const r = await dialog.showOpenDialog(win, { properties: ['openDirectory'] });
-  if (r.canceled) return null;
-  grant(r.filePaths[0], true);
-  return r.filePaths[0];
-});
-
-// The subfolders of dir, for the WSL folder picker. null if dir can't be read.
-// Only for the WSL picker, which lists folder names, nothing else, inside WSL.
-ipcMain.handle('list-dirs', async (_e, dir) => {
-  if (!isWslPath(dir) || isWslDrive(dir)) return null;
-  const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => null);
-  return entries && entries.filter((e) => e.isDirectory()).map((e) => e.name);
-});
-
-// Installed WSL distributions from the registry, so none has to start just to be listed.
-// The default one comes first; Docker Desktop's own ones are left out.
-function wslDistros() {
-  if (process.platform !== 'win32') return Promise.resolve([]);
-  const key = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss';
-  return new Promise((resolve) => execFile('reg.exe', ['query', key, '/s'], { windowsHide: true }, (err, out) => {
-    if (err) return resolve([]);
-    const value = (block, name) => new RegExp(`^\\s+${name}\\s+REG_\\w+\\s+(.*)$`, 'm').exec(block)?.[1].trim();
-    const blocks = out.split(/\r?\n(?=HKEY_)/);
-    const fallback = blocks.map((b) => value(b, 'DefaultDistribution')).find(Boolean);
-    const distros = blocks
-      .map((b) => ({ name: value(b, 'DistributionName'), uid: parseInt(value(b, 'DefaultUid') ?? '0x3e8', 16), first: Boolean(fallback && b.includes(fallback)) }))
-      .filter((d) => d.name && !d.name.startsWith('docker-desktop'));
-    resolve(distros.sort((x, y) => y.first - x.first));
-  }));
-}
-
-ipcMain.handle('wsl-distros', async () => (await wslDistros()).map((d) => d.name));
-
-// The home folder of a distribution's default user, as a Linux path. Reading /etc/passwd
-// starts the distribution if it isn't running.
-ipcMain.handle('wsl-home', async (_e, name) => {
-  const distro = (await wslDistros()).find((d) => d.name === name);
-  if (!distro) return '/';
-  const passwd = await Promise.race([
-    fs.readFile(`\\\\wsl.localhost\\${name}\\etc\\passwd`, 'utf8').catch(() => ''),
-    new Promise((resolve) => setTimeout(() => resolve(''), 15000)),
-  ]);
-  const user = passwd.split('\n').map((l) => l.split(':')).find((f) => Number(f[2]) === distro.uid);
-  return user?.[5] || '/';
 });
 
 // Every supported file in dir, and in its subfolders when deep. null if dir is not a folder.

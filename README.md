@@ -15,7 +15,7 @@ Windows SmartScreen warns the first time because the exe isn't code-signed. Clic
 ## What it does
 
 - Opens .docx, .pdf, .pptx, .xlsx/.xls/.ods/.csv, images (PNG, JPG, GIF, WebP, BMP, AVIF, SVG, ICO), .txt and .md files, and .html as source with a button to open it in your browser, one at a time or a whole folder with its subfolders.
-- Opens folders inside WSL, from the WSL button or by running `paperview .` in a WSL shell.
+- Finds files and folders from one Open panel (Ctrl+O), on Windows and inside WSL. In a WSL shell, `paperview .` opens the current folder.
 - Finds text in the open document, opens any file by name with Ctrl+P, and goes back to your place in each file.
 - Lets you draw or load a signature, or type a line of text, and drag it onto a page.
 - Saves a signed copy of a Word document, a PDF or an image, and exports documents, slides and images to PDF. Spreadsheets and text files are for reading.
