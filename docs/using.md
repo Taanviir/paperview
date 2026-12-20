@@ -59,7 +59,7 @@ Click the list, or press Ctrl+Shift+F then ↓, to move through it with the keyb
 
 ### Hiding folders
 
-Right-click a folder in the list to hide it, or select it and press **Ctrl+H** (**Ctrl+Shift+H** hides every folder with that name). **Hide "name"** hides that one folder; **Hide every folder named "name"** hides it anywhere, which suits folders like `dist`, `venv` or `build`. Hidden folders aren't read at all, so hiding a big one also makes its parent open faster.
+Point at a folder in the list and click the eye to hide it, or select it and press **Ctrl+H**. To hide every folder with that name, right-click it or press **Ctrl+Shift+H**. That hides it anywhere, which suits folders like `dist`, `venv` or `build`. Hidden folders aren't read at all, so hiding a big one also makes its parent open faster.
 
 "N hidden folders" at the bottom of the list shows what's hidden, with **Show again** for each.
 
@@ -71,7 +71,7 @@ Right-click a folder in the list to hide it, or select it and press **Ctrl+H** (
 - Pictures and PDFs show a preview: the picture, or a PDF's first page. Other files show their type.
 - Click a file, or press Enter on it, to open it.
 - Type to search every file under the opened folder.
-- Hover a folder card for its hide button, or press Ctrl+H on it.
+- Point at a folder card and click the eye to hide it, or press Ctrl+H on it.
 - Arrow keys move between cards. Esc clears the search, then closes the view.
 
 ## Zoom

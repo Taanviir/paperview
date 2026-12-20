@@ -11,7 +11,10 @@ $('doc-filter').addEventListener('keydown', onFilterKey);
 $('doc-list').addEventListener('keydown', onTreeKey);
 $('doc-list').addEventListener('click', (e) => {
   const li = e.target.closest('[role=treeitem]');
-  if (li) activateRow(Number(li.dataset.index));
+  if (!li) return;
+  const i = Number(li.dataset.index);
+  if (e.target.closest('.hide')) hideFolder('path', tree.rows[i]);
+  else activateRow(i);
 });
 $('doc-list').addEventListener('contextmenu', (e) => {
   const li = e.target.closest('[role=treeitem]');
@@ -42,10 +45,7 @@ $('cards-grid').addEventListener('click', (e) => {
   const card = e.target.closest('.card');
   if (!card) return;
   const i = Number(card.dataset.index);
-  if (e.target.closest('.hide')) {
-    const r = e.target.closest('.hide').getBoundingClientRect();
-    return showFolderMenu(cards.items[i], card, r.left, r.bottom + 4);
-  }
+  if (e.target.closest('.hide')) return hideCardFolder(i, 'path');
   activateCard(i);
 });
 $('cards-grid').addEventListener('contextmenu', (e) => {

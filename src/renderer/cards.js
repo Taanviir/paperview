@@ -83,14 +83,7 @@ function cardElement(it, i) {
   card.append(thumb, name, sub);
   card.title = it.folder ? it.key : it.path;
   if (it.folder) {
-    const hide = document.createElement('button');
-    hide.type = 'button';
-    hide.className = 'hide';
-    hide.tabIndex = -1;
-    hide.title = 'Hide this folder (Ctrl+H)';
-    hide.setAttribute('aria-label', 'Hide ' + it.name);
-    hide.innerHTML = icon('eyeOff');
-    card.append(hide);
+    card.append(hideButton(it.name));
   } else {
     card.draggable = true;
     card.dataset.drag = it.path;

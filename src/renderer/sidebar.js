@@ -123,6 +123,7 @@ function rowElement(r, i) {
     li.setAttribute('aria-expanded', r.open);
     li.innerHTML = `${icon('chevron', 'chev')}<span class="name"></span><span class="count">${r.count}</span>`;
     li.querySelector('.name').textContent = r.name;
+    if (state.root) li.append(hideButton(r.name));
   } else {
     li.innerHTML = `${icon(kindOf(r.path))}<span class="label"><span class="name"></span><span class="ext"></span></span>`;
     li.querySelector('.name').textContent = r.name;

@@ -23,6 +23,18 @@ function closeMenu() {
   }
 }
 
+// The eye on a folder that hides it with one click.
+function hideButton(name) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'hide';
+  b.tabIndex = -1;
+  b.title = 'Hide this folder (Ctrl+H)';
+  b.setAttribute('aria-label', 'Hide ' + name);
+  b.innerHTML = icon('eyeOff');
+  return b;
+}
+
 let fileMenuPath = null;
 function showFileMenu(filePath, anchor, x, y) {
   fileMenuPath = filePath;
