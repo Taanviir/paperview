@@ -40,8 +40,10 @@ pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`)
 | `src/renderer/*.js` | The page's code, loaded in the order `index.html` lists, one script per part: `icons`, `core` (state and helpers), `renderers` (drawing each file type), `open`, `sidebar`, `cards`, `view` (zoom), `stamps`, `signature`, `save`, `find`, `navigate` (quick open, history, pages), `files` (file menu, sorting), `info`, `present` (present, turn, print), then `start`, which wires up keys and starts the app once everything is defined. |
 | `src/renderer/docx-edit.js` | Writes items into a .docx as floating pictures. Also used by the test. |
 | `src/renderer/pdf-place.js` | Where an item shown on a PDF page goes in the PDF. Also used by the test. |
-| `src/renderer/file-types.js` | The file types Paperview opens. Used by both `src/main.js` and the page. |
-| `build/` | The icon, the WSL build script, and the Windows install and uninstall scripts. |
+| `src/renderer/diff.js` | The word diff behind Compare. Also used by the test. |
+| `src/renderer/file-types.js` | The file types Paperview opens. Used by `src/main.js`, the page and the installer. |
+| `build/` | The icon, the build script and its helpers, and `windows/install.ps1`, which `pnpm install:win` runs. |
+| `patches/` | A fix to pptx-renderer, applied by pnpm: chart labels written as multi-level lists (as pptxgenjs writes them) were left out. |
 | `build/wsl/paperview` | The `paperview` shell command. It ships in the app's `resources/wsl` folder and finds `Paperview.exe` from there. |
 | `test/stamp.test.js` | The DOCX writer: items land on the paragraph they were shown next to, and the saved file still opens. |
 | `test/access.test.js` | Reads stay inside opened places (case, `..`, look-alike folder names, WSL), and each save path works once. |
