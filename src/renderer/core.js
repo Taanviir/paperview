@@ -25,6 +25,8 @@ const state = {
 
 // ---------- small helpers ----------
 
+const dark = () => matchMedia('(prefers-color-scheme: dark)').matches;
+
 const baseName = (p) => p.split(/[\\/]/).pop();
 // A drive root keeps its separator ("C:\\"): on Windows "C:" alone means C's current folder.
 const dirName = (p) => {

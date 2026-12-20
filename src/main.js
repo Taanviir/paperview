@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, Menu, shell, session, screen, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, shell, session, screen, clipboard, nativeTheme } = require('electron');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const fs = require('fs/promises');
@@ -33,6 +33,21 @@ async function mustAllow(p) {
   if (!(await access.reaches(p, fs.realpath))) throw new Error('Paperview can only open files in folders you opened.');
 }
 const windowStatePath = () => path.join(app.getPath('userData'), 'window.json');
+
+// Light, dark or as Windows is set. What it's set to here is what the pages see as their
+// colour scheme, so the Open panel, scrollbars and dialogs follow along.
+const themePath = () => path.join(app.getPath('userData'), 'theme.json');
+const THEMES = ['system', 'light', 'dark'];
+function loadTheme() {
+  try { nativeTheme.themeSource = THEMES.find((t) => t === JSON.parse(readFileSync(themePath(), 'utf8'))) || 'system'; } catch {}
+}
+ipcMain.handle('get-theme', () => nativeTheme.themeSource);
+ipcMain.handle('set-theme', (_e, theme) => {
+  if (!THEMES.includes(theme)) return;
+  nativeTheme.themeSource = theme;
+  try { writeFileSync(themePath(), JSON.stringify(theme)); } catch {}
+  win?.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#1c1c20' : '#e8e8ea');
+});
 // The app's folder: src/ plus the node_modules the page loads from.
 const APP_URL = pathToFileURL(path.join(__dirname, '..')).href + '/';
 let win;
@@ -89,7 +104,7 @@ function createWindow() {
     height: saved?.height ?? 850,
     minWidth: 560,
     minHeight: 400,
-    backgroundColor: '#e8e8ea',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1c1c20' : '#e8e8ea',
     title: 'Paperview',
     webPreferences: { preload: path.join(__dirname, 'preload.js') },
   });
@@ -173,6 +188,7 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.whenReady().then(() => {
     loadAccess();
+    loadTheme();
     allowOnlyAppFiles();
     createWindow();
     setTimeout(checkForRelease, 8000);

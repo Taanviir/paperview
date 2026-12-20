@@ -172,6 +172,14 @@ async function restoreSession() {
   // The file goes back to its own place, as any file does when opened.
   if (s.path && (!s.root || state.root === s.root)) await openPath(s.path);
 }
+$('btn-theme').onclick = async () => {
+  const order = ['system', 'light', 'dark'];
+  const next = order[(order.indexOf($('btn-theme').dataset.theme) + 1) % 3];
+  await window.api.setTheme(next);
+  showTheme(next);
+  toast(THEME_NAMES[next][1] + '.', 1500);
+};
+showTheme();
 
 window.api.onOpenPath(openAny);
 window.api.onFileChanged(onFileChanged);

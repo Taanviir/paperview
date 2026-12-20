@@ -5,6 +5,8 @@ const call = (ch) => (...args) => ipcRenderer.invoke(ch, ...args);
 contextBridge.exposeInMainWorld('api', {
   initialFile: call('initial-file'),
   showPicker: call('show-picker'),
+  getTheme: call('get-theme'),
+  setTheme: call('set-theme'),
   readFile: call('read-file'),
   readPreview: call('read-preview'),
   listDocs: call('list-docs'),
