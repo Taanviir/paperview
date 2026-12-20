@@ -135,7 +135,13 @@ document.addEventListener('click', (e) => {
   const a = e.target.closest('a[href]');
   if (!a || a.getAttribute('href').startsWith('#')) return;
   e.preventDefault();
-  if (/^(https?|mailto):/i.test(a.href)) window.open(a.href);
+  const href = a.getAttribute('href');
+  if (href.startsWith('#')) {
+    const id = decodeURIComponent(href.slice(1));
+    const to = docEl.querySelector(`[id="${CSS.escape(id)}"], [name="${CSS.escape(id)}"]`);
+    if (to) viewer.scrollTop += to.getBoundingClientRect().top - viewer.getBoundingClientRect().top - 16;
+  } else if (a.dataset.local) openAny(a.dataset.local);
+  else if (/^(https?|mailto):/i.test(a.href)) window.open(a.href);
 });
 
 document.addEventListener('dragover', (e) => { e.preventDefault(); document.body.classList.add('dragging'); });

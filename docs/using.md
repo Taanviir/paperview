@@ -142,7 +142,15 @@ Spreadsheets open with a tab for each sheet, column letters and row numbers, mer
 
 Web pages show as their HTML source, since drawing a page would run its scripts. **Open in browser** opens the page in your default browser.
 
-Text files show as they are, wrapped at the page edge. Markdown files show formatted. HTML inside a Markdown file shows as text, and pictures show as their description in brackets.
+Text files show as they are, wrapped at the page edge.
+
+Markdown files show formatted:
+
+- Links to other files open them in Paperview, and links to headings go there.
+- Pictures next to the file show. Pictures on the web show as their description, since a document can't reach the network.
+- Mermaid diagrams are drawn, code is coloured, and task lists show their boxes ticked or not.
+- The settings block some tools put at the top, between `---` lines, shows as a small table.
+- HTML inside a Markdown file shows as text.
 
 You can select and copy text in spreadsheets, text files and PDFs.
 
@@ -198,6 +206,10 @@ Clicking a web or email link in a document asks first, showing the address, then
 - **Present** (Shift+F5) fills the screen with one page at a time, as PowerPoint's slide show does. Arrow keys, Space or a click move by page; past the last page they go on to the next file, so a folder of pictures plays as a slideshow. Esc ends it.
 - **Turn** a picture or PDF with Ctrl+R, or Ctrl+Shift+R the other way. Saving a turned picture keeps the turn. Signatures placed on a turned PDF are saved upright as you placed them.
 - **Print** (Ctrl+Shift+P) opens Windows' print dialog, with the pages laid out as Export PDF lays them out.
+
+## Light and dark
+
+Paperview follows Windows' light or dark setting. The theme button next to ? switches between that, light and dark. Word documents, PDFs and slides keep their own white pages; the pages Paperview draws itself, for text, Markdown and spreadsheets, go dark with the rest.
 
 ## New versions
 

@@ -648,19 +648,129 @@ async function renderText(bytes, host, path) {
     const pre = document.createElement('pre');
     pre.textContent = text;
     page.append(pre);
-  } else {
-    markdownIt ||= import(NODE_MODULES + 'markdown-it/dist/browser/markdown-it.esm.min.mjs')
-      .then(({ default: MarkdownIt }) => new MarkdownIt({ html: false, linkify: true }));
-    // html: false shows any HTML in the file as text, so a file can't add its own markup.
-    page.innerHTML = (await markdownIt).render(text);
-    page.classList.add('markdown');
-    // Pictures would load from the app's own folder, not the file's; show their alt text.
-    page.querySelectorAll('img').forEach((img) => img.replaceWith(`[${img.alt || 'image'}]`));
+    host.append(stack);
+    return;
   }
-  const stack = document.createElement('div');
-  stack.className = 'pv-stack';
-  stack.append(page);
+  const urls = [];
+  await renderMarkdown(text, page, dirName(path), urls);
   host.append(stack);
+  return () => urls.forEach((u) => URL.revokeObjectURL(u));
+}
+
+// ---------- Markdown ----------
+
+const loadMarkdown = () => (markdownIt ||= Promise.all([
+  import(NODE_MODULES + 'markdown-it/dist/browser/markdown-it.esm.min.mjs'),
+  import(NODE_MODULES + '@highlightjs/cdn-assets/es/highlight.min.js'),
+]).then(([{ default: MarkdownIt }, { default: hljs }]) => new MarkdownIt({
+  // html: false shows any HTML in the file as text, so a file can't add its own markup.
+  html: false,
+  linkify: true,
+  highlight: (code, lang) => (lang && hljs.getLanguage(lang) ? hljs.highlight(code, { language: lang, ignoreIllegals: true }).value : ''),
+})).catch((e) => { markdownIt = null; throw e; }));
+
+let mermaidModule;
+const loadMermaid = () => (mermaidModule ||= import(NODE_MODULES + 'mermaid/dist/mermaid.esm.min.mjs').then(({ default: m }) => {
+  m.initialize({ startOnLoad: false, securityLevel: 'strict', theme: dark() ? 'dark' : 'default' });
+  return m;
+}).catch((e) => { mermaidModule = null; throw e; }));
+
+// dir: the file's folder, for its links and pictures. urls collects the pictures' blob URLs.
+async function renderMarkdown(text, page, dir, urls) {
+  page.classList.add('markdown');
+  // Front matter: the block of settings some tools put at the top, between --- lines.
+  const front = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(text);
+  if (front) text = text.slice(front[0].length);
+  page.innerHTML = (await loadMarkdown()).render(text);
+  if (front) page.prepend(frontMatter(front[1]));
+  headingIds(page);
+  for (const a of page.querySelectorAll('a[href]')) {
+    const href = a.getAttribute('href');
+    if (!/^([a-z]+:|#)/i.test(href)) a.dataset.local = joinPath(dir, href.split('#')[0]);
+  }
+  taskLists(page);
+  await Promise.all([localPictures(page, dir, urls), diagrams(page)]);
+}
+
+// The settings as a small table; anything that isn't simple "name: value" lines as written.
+function frontMatter(yaml) {
+  const lines = yaml.split(/\r?\n/).filter((l) => l.trim());
+  const simple = lines.every((l) => /^[\w .-]+:\s*\S?/.test(l) && !/^\s/.test(l));
+  const box = document.createElement(simple ? 'dl' : 'pre');
+  box.className = 'front-matter';
+  if (!simple) box.textContent = yaml;
+  else for (const l of lines) {
+    const [, k, v] = /^([^:]+):\s*(.*)$/.exec(l);
+    box.append(Object.assign(document.createElement('dt'), { textContent: k }), Object.assign(document.createElement('dd'), { textContent: v.replace(/^["']|["']$/g, '') }));
+  }
+  return box;
+}
+
+// Ids as GitHub makes them, so links like [see](#the-plan) go to their heading.
+function headingIds(page) {
+  const used = new Map();
+  for (const h of page.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+    const base = h.textContent.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
+    const n = used.get(base) || 0;
+    used.set(base, n + 1);
+    h.id = n ? `${base}-${n}` : base;
+  }
+}
+
+function taskLists(page) {
+  for (const li of page.querySelectorAll('li')) {
+    const first = li.firstChild?.nodeType === 3 ? li.firstChild : li.firstElementChild?.tagName === 'P' ? li.firstElementChild.firstChild : null;
+    const m = first?.nodeType === 3 && /^\[([ xX])\]\s/.exec(first.data);
+    if (!m) continue;
+    first.data = first.data.slice(m[0].length);
+    const box = Object.assign(document.createElement('input'), { type: 'checkbox', checked: m[1] !== ' ', disabled: true });
+    first.before(box);
+    li.classList.add('task');
+    li.parentElement.classList.add('tasks');
+  }
+}
+
+// Pictures next to the file are read from disk; ones on the web aren't fetched, since a
+// document must not reach the network, so they show as their description.
+async function localPictures(page, dir, urls) {
+  await Promise.all([...page.querySelectorAll('img')].map(async (img) => {
+    const src = img.getAttribute('src') || '';
+    const bytes = /^[a-z]+:/i.test(src) ? null : await window.api.readPreview(joinPath(dir, src)).catch(() => null);
+    if (!bytes) return img.replaceWith(`[${img.alt || 'image'}]`);
+    const url = URL.createObjectURL(new Blob([bytes], extOf(src) === 'svg' ? { type: 'image/svg+xml' } : {}));
+    urls.push(url);
+    img.src = url;
+    img.removeAttribute('title');
+  }));
+}
+
+async function diagrams(page) {
+  const blocks = page.querySelectorAll('code.language-mermaid');
+  if (!blocks.length) return;
+  const mermaid = await loadMermaid();
+  for (const [i, code] of [...blocks].entries()) {
+    try {
+      const { svg } = await mermaid.render(`mermaid-${Date.now()}-${i}`, code.textContent);
+      const box = Object.assign(document.createElement('div'), { className: 'diagram' });
+      box.innerHTML = svg;
+      code.parentElement.replaceWith(box);
+    } catch (e) {
+      code.parentElement.after(Object.assign(document.createElement('p'), { className: 'diagram-error', textContent: 'This diagram has an error: ' + (e.message || e).toString().split('\n')[0] }));
+    }
+  }
+}
+
+// A link or picture path from a Markdown file, as a path on disk. Links are written with /
+// and %20; the file's folder may be a Windows one.
+function joinPath(dir, rel) {
+  let p = decodeURIComponent(rel).replace(/[\\/]/g, '\\');
+  if (/^[a-z]:|^\\\\/i.test(p)) return p;
+  const parts = trimSep(dir).split('\\');
+  for (const part of p.split('\\')) {
+    if (part === '..') parts.length > 1 && parts.pop();
+    else if (part && part !== '.') parts.push(part);
+  }
+  return parts.join('\\');
 }
 
 const RENDERERS = { docx: renderDocx, pdf: renderPdf, pptx: renderPptx, sheet: renderSheet, image: renderImage, text: renderText, html: renderText };
