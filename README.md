@@ -8,9 +8,9 @@ Website: https://taanviir.github.io/paperview/
 
 ## Download
 
-Get `Paperview-win-x64.zip` from the [latest release](https://github.com/Taanviir/paperview/releases/latest), extract it, and run `Paperview.exe` from the `Paperview` folder. Nothing gets installed.
+Get `Paperview-Setup-<version>.exe` from the [latest release](https://github.com/Taanviir/paperview/releases/latest) and run it. It installs for your Windows user, without admin rights, and updates itself from then on. To run it without installing, take `Paperview-win-x64.zip` instead, extract it, and run `Paperview.exe` from the `Paperview` folder.
 
-Windows SmartScreen warns the first time because the exe isn't code-signed. Click "More info", then "Run anyway".
+Windows SmartScreen warns the first time because the app isn't code-signed. Click "More info", then "Run anyway".
 
 ## What it does
 
@@ -31,7 +31,7 @@ Windows SmartScreen warns the first time because the exe isn't code-signed. Clic
 ## Docs
 
 - [Using Paperview](docs/using.md): opening files, signing, saving, shortcuts
-- [Zip or installed](docs/installing.md): running it from the release zip, or installing it with right-click menu entries
+- [Installing](docs/installing.md): the installer and updates, or running it from the zip
 - [Development](docs/development.md): building from source, how it's put together
 
 ## License

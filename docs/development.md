@@ -15,12 +15,16 @@ pnpm install:win
 
 | Command | What it does |
 | --- | --- |
-| `pnpm test` | Runs the three tests below. GitHub Actions runs them on every push. |
-| `pnpm build:win` | Runs `build/build-win.sh`. It packages the app into `dist/win-unpacked`, sets the icon and version info with `rcedit.exe`, then zips it as `dist/Paperview-win-x64.zip` for releases. |
-| `pnpm install:win` | Installs `dist/win-unpacked` for the current Windows user. See [installing.md](installing.md). |
+| `pnpm test` | Runs the tests below. GitHub Actions runs them on every push. |
+| `pnpm build:win` | Runs `build/build-win.sh`, which makes everything a release needs in `dist/`: the installer `Paperview-Setup-<version>.exe`, its `.blockmap` and `latest.yml` (installed copies read these to update), and `Paperview-win-x64.zip`. |
+| `pnpm install:win` | Runs the installer quietly, closing and reopening a running Paperview. See [installing.md](installing.md). |
 | `pnpm start` | Runs the app from source. On Linux this needs Electron's system libraries (`libnss3`, `libasound2`). |
 
-`build-win.sh` downloads rcedit from Electron's GitHub once and checks it against a pinned SHA-256. electron-builder can't set the icon itself from WSL without Wine, which is why the script runs rcedit through interop.
+`build-win.sh` downloads rcedit from Electron's GitHub once and checks it against a pinned SHA-256. electron-builder can't set the icon itself from WSL without Wine, so `build/after-pack.js` runs rcedit through interop before the installer is made. electron-builder also runs the new installer under Wine to get its uninstaller out; `build/bin/wine` stands in and reads the uninstaller out of the installer instead.
+
+`build/installer-nsh.js` writes `build/installer.nsh`, the installer's registry entries, from `src/renderer/file-types.js`, so adding a file type there is enough.
+
+A release uploads all four files from `dist/`: the installer, its `.blockmap`, `latest.yml` and the zip. Installed copies find new versions through `latest.yml` on the latest release, and download only what changed using the `.blockmap` files of both versions.
 
 Releases ship a zip, not a single-file portable exe. A single exe has to unpack the whole 363 MB app to a temp folder on every launch, which took 25 seconds before the window showed. Run from an extracted folder, the app opens in about 0.3 seconds.
 
@@ -32,7 +36,9 @@ pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`)
 
 | Path | What's in it |
 | --- | --- |
-| `src/main.js` | The Electron main process: the window, reading and listing files, file actions, printing, PDF export and the release check. |
+| `src/main.js` | The Electron main process: the window, reading and listing files, file actions, printing, PDF export and the theme. |
+| `src/search.js` | Searching inside files: the text of Word documents, slides, spreadsheets and text files. Also used by the test. |
+| `src/updates.js` | Updates from GitHub releases, with electron-updater. |
 | `src/access.js` | Which paths the page may read: only inside places the user opened. Also the one-use rule for save paths. |
 | `src/preload.js` | The small API the page can call (`window.api`). |
 | `src/picker/` | The Open panel: its own page over the window, with its own small API. `main.js` is its main-process side, `paths.js` turns typed paths into Windows ones. |
@@ -48,9 +54,9 @@ pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`)
 | `test/stamp.test.js` | The DOCX writer: items land on the paragraph they were shown next to, and the saved file still opens. |
 | `test/access.test.js` | Reads stay inside opened places (case, `..`, look-alike folder names, WSL), and each save path works once. |
 | `test/picker-paths.test.js` | Typed Windows and Linux paths lead to the right folders. |
+| `test/diff.test.js` | The word diff finds what was removed and added. |
+| `test/search.test.js` | Text comes out of Word, slides, sheets and text files, and searches find the lines. |
 | `test/pdf-place.test.mjs` | Signed PDF items land where they were shown, upright, on pages turned 0 to 270 degrees and on a cropped page. It reads the saved PDF back with PDF.js to check. |
-
-The install scripts keep their own list of file extensions. If you add a file type to `src/renderer/file-types.js`, add it to `build/windows/install.ps1` and `uninstall.ps1` too.
 
 ## How files are drawn
 
@@ -63,7 +69,7 @@ The install scripts keep their own list of file extensions. If you add a file ty
 
 Every library loads on demand from its browser build, the first time a file of its type opens. `package.json` leaves the libraries' other builds out of the package, along with a 36 MB Linux canvas module that pdfjs-dist pulls in for Node.
 
-Every renderer marks its pages with the `pv-page` class. Placing items, zooming and PDF export all work on those pages, so they don't depend on the file type. A renderer can also return hooks: `onZoom` (PDF redraws sharper) and `beforePrint` (PDF draws every page before Export PDF).
+Every renderer marks its pages with the `pv-page` class. Placing items, zooming and PDF export all work on those pages, so they don't depend on the file type. A renderer can also return hooks: `onZoom` (PDF redraws sharper), `beforePrint` and `afterPrint` (PDF draws every page as a picture for Export PDF, then lets them go).
 
 ## Saving a Word document
 

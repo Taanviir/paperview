@@ -217,7 +217,7 @@ Pages are drawn by [docx-preview](https://github.com/VolodymyrBaydalka/docxjs), 
 
 - Page breaks in long Word documents can land in different places.
 - A landscape section in a portrait document is shown on a portrait page.
-- Complex slides can differ. Charts may miss their axis labels and legends.
+- Complex slides can differ, such as a chart's legend or the placement of its labels.
 
 ## Links in documents
 
@@ -235,4 +235,4 @@ Paperview follows Windows' light or dark setting. The theme button next to ? swi
 
 ## New versions
 
-Once a day Paperview asks GitHub whether there's a newer release. If there is, a button in the toolbar says so and opens the release page. Nothing is sent besides that request.
+See [Updates](installing.md#updates).

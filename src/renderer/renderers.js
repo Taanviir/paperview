@@ -516,7 +516,8 @@ async function savePdf() {
   const target = await window.api.saveDialog(withoutExt(state.path) + ' (signed).pdf', 'pdf');
   if (!target) return;
   try {
-    const { PDFDocument, degrees } = await import(NODE_MODULES + 'pdf-lib/dist/pdf-lib.esm.min.js');
+    const lib = await import(NODE_MODULES + 'pdf-lib/dist/pdf-lib.esm.min.js');
+    const { PDFDocument, degrees } = lib;
     const doc = await PDFDocument.load(state.data, { updateMetadata: false });
     for (const s of state.stamps) {
       const { page, viewport } = s.page.pdfView;
@@ -677,6 +678,9 @@ async function renderText(bytes, host, path) {
   if (bytes.length > MAX_TEXT) text += '\n\n[Only the first 5 MB is shown.]';
   const page = document.createElement('div');
   page.className = 'pv-page pv-text';
+  const stack = document.createElement('div');
+  stack.className = 'pv-stack';
+  stack.append(page);
   // Web pages show as source: drawing them would run their scripts. Open in browser runs them.
   if (extOf(path) === 'txt' || kindOf(path) === 'html') {
     const pre = document.createElement('pre');

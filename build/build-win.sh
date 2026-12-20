@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
-# Builds the Windows app from WSL into dist/win-unpacked, and zips it for release.
-# electron-builder needs Wine to stamp the icon and version info into the exe, so we
-# package unedited, then run Windows' own rcedit.exe on it through WSL interop.
+# Builds the Windows app from WSL: the installer, the files it updates from, and a zip.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -14,23 +12,14 @@ if [ ! -f "$RCEDIT" ]; then
 fi
 echo "$RCEDIT_SHA256  $RCEDIT" | sha256sum -c --quiet || { rm -f "$RCEDIT"; echo "rcedit download does not match the pinned hash" >&2; exit 1; }
 
-VERSION=$(node -p 'require("./package.json").version')
 NAME=$(node -p 'require("./package.json").build.productName')
 
 rm -rf dist
-pnpm exec electron-builder --win dir
-
-EXE="dist/win-unpacked/$NAME.exe"
-"$RCEDIT" "$(wslpath -w "$EXE")" \
-  --set-icon "$(wslpath -w build/icon.ico)" \
-  --set-file-version "$VERSION" \
-  --set-product-version "$VERSION" \
-  --set-version-string ProductName "$NAME" \
-  --set-version-string FileDescription "$NAME" \
-  --set-version-string CompanyName "$NAME" \
-  --set-version-string LegalCopyright "Copyright (c) 2026 Taanviir" \
-  --set-version-string OriginalFilename "$NAME.exe" \
-  --set-version-string InternalName "$NAME"
+node build/installer-nsh.js
+# Makes dist/win-unpacked (with build/after-pack.js stamping the exe), the installer, and
+# latest.yml with the .blockmap that installed copies read to update themselves.
+# build/bin/wine stands in for Wine, which electron-builder runs to get the uninstaller out.
+PATH="$PWD/build/bin:$PATH" pnpm exec electron-builder --win nsis --publish never
 
 # The release zip holds a single "$NAME" folder, so it extracts cleanly anywhere.
 python3 -I - "$NAME" <<'PY'
@@ -42,4 +31,4 @@ with zipfile.ZipFile(f'dist/{name}-win-x64.zip', 'w', zipfile.ZIP_DEFLATED, comp
             full = os.path.join(root, f)
             z.write(full, os.path.join(name, os.path.relpath(full, 'dist/win-unpacked')))
 PY
-ls -l dist/*.zip
+ls -l dist/*.zip dist/*.exe dist/latest.yml

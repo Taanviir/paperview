@@ -59,6 +59,7 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   stage.classList.remove('stage');
   if (!reload) stage.classList.add('arrived');
   const keep = { zoom: state.zoom, fit: state.fit, top: viewer.scrollTop, left: viewer.scrollLeft };
+  const before = state.path;
   docEl.replaceChildren(stage);
   window.api.clearCache();  // drop the previous file's decoded pictures
 

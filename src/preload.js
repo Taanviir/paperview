@@ -26,7 +26,8 @@ contextBridge.exposeInMainWorld('api', {
   fileTimes: call('file-times'),
   searchText: call('search-text'),
   print: call('print'),
-  onRelease: (fn) => ipcRenderer.on('release', (_e, v) => fn(v)),
+  onUpdate: (fn) => ipcRenderer.on('update', (_e, u) => fn(u)),
+  installUpdate: call('install-update'),
   // A dropped file's path. Getting it here also lets the page read it: only a real file
   // the user dropped has a path.
   pathForFile: (file) => {

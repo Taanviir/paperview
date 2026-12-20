@@ -1,6 +1,5 @@
-// The file types Paperview opens. src/main.js requires this file and the page loads it with
-// a <script> tag. build/windows/install.ps1 and uninstall.ps1 keep their own copy of the
-// extensions, so update them too.
+// The file types Paperview opens. src/main.js requires this file, the page loads it with a
+// <script> tag, and build/installer-nsh.js registers each type with Windows.
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
   else root.FileTypes = factory();

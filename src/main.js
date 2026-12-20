@@ -5,6 +5,8 @@ const fs = require('fs/promises');
 const { statSync, readFileSync, writeFileSync, watchFile, unwatchFile, realpathSync } = require('fs');
 
 const { Access, Chosen } = require('./access.js');
+const { search } = require('./search.js');
+const { setupUpdates } = require('./updates.js');
 const { setupPicker, createView, showPicker } = require('./picker/main.js');
 
 // Scrollbars that float over the content and fade when idle, as in VS Code, so a page
@@ -191,7 +193,7 @@ if (!app.requestSingleInstanceLock()) {
     loadTheme();
     allowOnlyAppFiles();
     createWindow();
-    setTimeout(checkForRelease, 8000);
+    setupUpdates((update) => win?.webContents.send('update', update));
   });
   app.on('window-all-closed', () => app.quit());
 }
@@ -200,12 +202,12 @@ if (!app.requestSingleInstanceLock()) {
 setupPicker({
   isDoc,
   recent: () => access.list().reverse(),
-  pick: (p) => {
+  pick: (p, mode) => {
     grantAny(p);
     win.webContents.send(mode === 'compare' ? 'compare-path' : 'open-path', p);
   },
 });
-ipcMain.handle('show-picker', (_e, start) => showPicker(start));
+ipcMain.handle('show-picker', (_e, start, mode) => showPicker(start, mode));
 
 ipcMain.handle('initial-file', () => {
   const file = fileFromArgs(process.argv);
@@ -412,29 +414,3 @@ ipcMain.handle('print', () => new Promise((resolve, reject) => {
     else reject(new Error(why));
   });
 }));
-
-// ---------- new releases ----------
-
-// Once a day, asks GitHub for the latest release. A separate session, since the page's own
-// session may only load the app's files. Nothing is sent besides the request itself.
-const RELEASES = 'https://api.github.com/repos/Taanviir/paperview/releases/latest';
-const newer = (a, b) => {
-  const [x, y] = [a, b].map((v) => v.replace(/^v/, '').split('.').map(Number));
-  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
-  return false;
-};
-async function checkForRelease() {
-  const stamp = path.join(app.getPath('userData'), 'release-check.json');
-  const last = await fs.readFile(stamp, 'utf8').then(JSON.parse, () => ({}));
-  let latest = last.latest;
-  if (!last.at || Date.now() - last.at > 24 * 3600e3) {
-    try {
-      const r = await session.fromPartition('release-check').fetch(RELEASES, { headers: { Accept: 'application/vnd.github+json' } });
-      if (r.ok) latest = (await r.json()).tag_name;
-      await fs.writeFile(stamp, JSON.stringify({ at: Date.now(), latest }));
-    } catch {
-      return;
-    }
-  }
-  if (latest && newer(latest, app.getVersion())) win?.webContents.send('release', latest.replace(/^v/, ''));
-}

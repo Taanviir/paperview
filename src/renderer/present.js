@@ -83,11 +83,12 @@ async function printDoc() {
   }
 }
 
-// ---------- new release ----------
+// ---------- updates ----------
 
-window.api.onRelease((version) => {
+window.api.onUpdate(({ version, ready }) => {
   const b = $('btn-release');
   b.hidden = false;
-  b.textContent = `Paperview ${version} is out`;
-  b.onclick = () => window.open('https://github.com/Taanviir/paperview/releases/latest');
+  b.textContent = ready ? `Restart to update to ${version}` : `Paperview ${version} is out`;
+  b.title = ready ? 'It also updates the next time you close Paperview.' : 'Opens the download page.';
+  b.onclick = () => (ready ? window.api.installUpdate() : window.open('https://github.com/Taanviir/paperview/releases/latest'));
 });

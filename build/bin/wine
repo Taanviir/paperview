@@ -1,0 +1,14 @@
+#!/usr/bin/env node
+// electron-builder runs the installer it just made under Wine, only so the installer writes
+// out its uninstaller. There's no Wine in WSL, so this reads the uninstaller out of the
+// installer instead, as electron-builder itself does on some Macs. build-win.sh puts this
+// folder first on PATH for the build.
+const path = require('path');
+const installer = process.argv[2];
+if (!installer || !installer.endsWith('.exe')) {
+  console.error('build/bin/wine only extracts NSIS uninstallers; asked to run: ' + process.argv.slice(2).join(' '));
+  process.exit(1);
+}
+const out = path.join(path.dirname(installer), path.basename(installer, 'exe') + '__uninstaller.exe');
+const { UninstallerReader } = require(require.resolve('app-builder-lib/out/targets/nsis/nsisUtil.js', { paths: [process.cwd()] }));
+UninstallerReader.exec(installer, out).catch((e) => { console.error(e); process.exit(1); });

@@ -148,7 +148,7 @@ document.addEventListener('keydown', (e) => {
 // (via the main process), and anything else does nothing.
 document.addEventListener('click', (e) => {
   const a = e.target.closest('a[href]');
-  if (!a || a.getAttribute('href').startsWith('#')) return;
+  if (!a) return;
   e.preventDefault();
   const href = a.getAttribute('href');
   if (href.startsWith('#')) {
