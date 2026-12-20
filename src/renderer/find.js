@@ -37,8 +37,6 @@ function findRanges(query) {
     starts.push(text.length);
     text += n.data;
   }
-  const hay = text.toLowerCase();
-  const needle = query.toLowerCase();
   const at = (pos) => {
     let lo = 0, hi = starts.length - 1;
     while (lo < hi) {
@@ -49,11 +47,16 @@ function findRanges(query) {
     return lo;
   };
   const ranges = [];
-  for (let i = hay.indexOf(needle); i >= 0 && ranges.length < 5000; i = hay.indexOf(needle, i + needle.length)) {
-    const a = at(i), b = at(i + needle.length - 1);
+  // Not toLowerCase on both: some letters get longer in lower case (İ), shifting every
+  // match after them.
+  const needle = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+  for (const m of text.matchAll(needle)) {
+    if (ranges.length >= 5000) break;
+    const i = m.index, end = i + m[0].length;
+    const a = at(i), b = at(end - 1);
     const r = new Range();
     r.setStart(nodes[a], i - starts[a]);
-    r.setEnd(nodes[b], i + needle.length - starts[b]);
+    r.setEnd(nodes[b], end - starts[b]);
     ranges.push(r);
   }
   return ranges;

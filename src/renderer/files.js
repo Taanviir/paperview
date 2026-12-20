@@ -3,10 +3,10 @@
 
 // ---------- the file menu ----------
 
-let fileMenuPath = null;
-function showFileMenu(filePath, anchor, x, y) {
-  const menu = $('file-menu');
-  fileMenuPath = filePath;
+// Opens a menu at (x, y), else under the row or card it's for. From the card view it has
+// to live in that dialog: a modal dialog blocks everything outside.
+let menuReturn = null;
+function showMenu(menu, anchor, x, y) {
   menuReturn = document.activeElement;
   (anchor.closest('dialog') || document.body).append(menu);
   menu.hidden = false;
@@ -14,6 +14,19 @@ function showFileMenu(filePath, anchor, x, y) {
   menu.style.left = Math.min(x ?? box.left + 24, innerWidth - menu.offsetWidth - 8) + 'px';
   menu.style.top = Math.min(y ?? box.bottom, innerHeight - menu.offsetHeight - 8) + 'px';
   menu.querySelector('button').focus();
+}
+
+function closeMenu() {
+  for (const menu of [$('folder-menu'), $('file-menu')]) {
+    menu.hidden = true;
+    if (menu.parentElement !== document.body) document.body.append(menu);
+  }
+}
+
+let fileMenuPath = null;
+function showFileMenu(filePath, anchor, x, y) {
+  fileMenuPath = filePath;
+  showMenu($('file-menu'), anchor, x, y);
 }
 
 async function fileAction(what, p) {
@@ -34,8 +47,10 @@ $('file-menu').onclick = (e) => {
   fileAction(what, fileMenuPath);
 };
 
-// One key handler for both menus: arrows move, Esc and Tab close.
+// One key handler for both menus: arrows move, Esc and Tab close. Other keys stop here,
+// so ← and → don't step through files behind an open menu.
 function onMenuKey(e) {
+  e.stopPropagation();
   const menu = e.currentTarget;
   const items = [...menu.querySelectorAll('button')];
   const i = items.indexOf(document.activeElement);
@@ -43,9 +58,9 @@ function onMenuKey(e) {
   else if (e.key === 'Escape' || e.key === 'Tab') { closeMenu(); menuReturn?.focus(); }
   else return;
   e.preventDefault();
-  e.stopPropagation();
 }
 $('file-menu').addEventListener('keydown', onMenuKey);
+$('folder-menu').addEventListener('keydown', onMenuKey);
 
 // ---------- renaming ----------
 
@@ -72,8 +87,7 @@ $('rename-form').addEventListener('submit', async (e) => {
     history_.stack = history_.stack.map((p) => (p === from ? to : p));
     const all = places();
     if (all[from]) { all[to] = all[from]; delete all[from]; localStorage.setItem(PLACES, JSON.stringify(all)); }
-    const dir = state.root || dirName(to);
-    if (await loadFiles(dir, Boolean(state.root))) renderList();
+    if (await loadFiles(state.root || dirName(to), Boolean(state.root))) renderList();
     if (from === state.path) await openPath(to, true);
     if ($('cards-dialog').open) drawCards();
   } catch (err) {
@@ -94,8 +108,8 @@ function dragOut(e) {
 
 // ---------- sort and refresh ----------
 
-async function loadTimes(dir) {
-  state.times = await busy(window.api.fileTimes(dir, state.files)).catch(() => ({}));
+async function loadTimes() {
+  state.times = await busy(window.api.fileTimes(state.files)).catch(() => ({}));
 }
 
 async function setSort(sort) {
@@ -103,19 +117,17 @@ async function setSort(sort) {
   localStorage.setItem('sort', sort);
   $('btn-sort').textContent = sort === 'date' ? 'Newest' : 'A–Z';
   $('btn-sort').title = sort === 'date' ? 'Sorted by date modified, newest first. Click for A to Z.' : 'Sorted by name. Click for newest first.';
-  const dir = state.root || (state.path && dirName(state.path));
-  if (sort === 'date' && dir) await loadTimes(dir);
+  if (sort === 'date' && listDir()) await loadTimes();
   renderList();
   if ($('cards-dialog').open) drawCards();
 }
 
 // The refresh button: read the folder again, as VS Code's Refresh Explorer does.
 async function refreshFolder() {
-  const dir = state.root || (state.path && dirName(state.path));
-  if (!dir) return;
+  if (!listDir()) return;
   $('btn-refresh').classList.add('spin');
   try {
-    if (await loadFiles(dir, Boolean(state.root))) renderList();
+    if (await loadFiles(listDir(), Boolean(state.root))) renderList();
   } finally {
     $('btn-refresh').classList.remove('spin');
   }

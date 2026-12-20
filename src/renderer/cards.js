@@ -8,11 +8,9 @@
 const cards = { key: '', items: [], focus: 0 };
 const MAX_CARDS = 1500;
 
-const cardsRoot = () => trimSep(state.root || (state.path && dirName(state.path)) || '');
-
 function openCards() {
   if (!state.root && !state.path) return toast('Open a folder first.');
-  const root = cardsRoot();
+  const root = listRoot();
   // Start in the open file's folder.
   cards.key = state.path && isInside(state.path, root)
     ? state.path.slice(root.length + 1).split(/[\\/]/).slice(0, -1).join('/')
@@ -20,11 +18,14 @@ function openCards() {
   $('cards-search').value = '';
   $('cards-dialog').showModal();
   drawCards();
-  $('cards-grid').querySelector('.card.current, .card')?.focus();
+  focusCard();
 }
 
+// The open file's card if it's here, else the first.
+const focusCard = () => $('cards-grid').querySelector('.card[tabindex="0"]')?.focus();
+
 function drawCards() {
-  const root = cardsRoot();
+  const root = listRoot();
   const top = folderTree(state.files, root, '');
   const query = $('cards-search').value.trim().toLowerCase();
   let node = top;
@@ -112,7 +113,7 @@ function enterCardFolder(key) {
   $('cards-search').value = '';
   cards.key = key;
   drawCards();
-  $('cards-grid').querySelector('.card')?.focus();
+  focusCard();
 }
 
 function activateCard(i) {
@@ -225,8 +226,8 @@ async function thumbFor(path) {
       cMapUrl: NODE_MODULES + 'pdfjs-dist/cmaps/', standardFontDataUrl: NODE_MODULES + 'pdfjs-dist/standard_fonts/',
       wasmUrl: NODE_MODULES + 'pdfjs-dist/wasm/', iccUrl: NODE_MODULES + 'pdfjs-dist/iccs/',
     });
-    const doc = await task.promise;
     try {
+      const doc = await task.promise;
       const page = await doc.getPage(1);
       const vp = page.getViewport({ scale: W / page.getViewport({ scale: 1 }).width });
       c.width = Math.floor(vp.width);

@@ -24,7 +24,6 @@ $('doc-list').addEventListener('contextmenu', (e) => {
 });
 $('doc-list').addEventListener('dragstart', dragOut);
 $('cards-grid').addEventListener('dragstart', dragOut);
-$('folder-menu').addEventListener('keydown', (e) => onMenuKey(e));
 document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.menu')) closeMenu(); });
 $('hidden-note').onclick = () => { fillHiddenList(); $('hidden-dialog').showModal(); };
 $('btn-cards').onclick = openCards;
@@ -38,7 +37,7 @@ $('cards-dialog').addEventListener('cancel', (e) => {
   $('cards-search').value = '';
   drawCards();
 });
-$('cards-dialog').addEventListener('close', () => { closeMenu(); $('folder-menu').isConnected && document.body.append($('folder-menu')); });
+$('cards-dialog').addEventListener('close', closeMenu);
 $('cards-grid').addEventListener('click', (e) => {
   const card = e.target.closest('.card');
   if (!card) return;

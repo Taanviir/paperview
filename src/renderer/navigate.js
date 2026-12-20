@@ -30,7 +30,7 @@ function openQuick() {
 }
 
 function fillQuick() {
-  const root = trimSep(state.root || (state.path && dirName(state.path)) || '');
+  const root = listRoot();
   const q = $('quick-input').value.trim().toLowerCase().replace(/\s+/g, '');
   if (!q) {
     // Nothing typed yet: the files opened most recently, newest first.
@@ -48,6 +48,7 @@ function fillQuick() {
   list.replaceChildren(...quick.items.map((it, i) => {
     const li = document.createElement('li');
     li.role = 'option';
+    li.id = 'quick-option-' + i;
     li.innerHTML = `${icon(kindOf(it.path))}<span class="qname"></span><span class="qdir"></span>`;
     li.querySelector('.qname').textContent = baseName(it.path);
     li.querySelector('.qdir').textContent = it.path.startsWith(root + '\\') ? dirName(it.path).slice(root.length + 1) : dirName(it.path);
@@ -67,6 +68,7 @@ function fillQuick() {
 function markQuick() {
   [...$('quick-list').children].forEach((li, i) => li.setAttribute('aria-selected', i === quick.pick && !li.classList.contains('none')));
   $('quick-list').children[quick.pick]?.scrollIntoView({ block: 'nearest' });
+  $('quick-input').setAttribute('aria-activedescendant', quick.items.length ? 'quick-option-' + quick.pick : '');
 }
 
 function chooseQuick(i = quick.pick) {
@@ -102,14 +104,21 @@ function rememberVisit(path) {
   history_.index = history_.stack.length - 1;
 }
 
+// A file that no longer opens is dropped from the list and the step goes on past it.
 async function goHistory(delta) {
-  const to = history_.index + delta;
-  const path = history_.stack[to];
-  if (!path) return;
+  if (history_.moving) return;
   history_.moving = true;
   try {
-    await openPath(path);
-    if (state.path === path) history_.index = to;
+    for (;;) {
+      const to = history_.index + delta;
+      const path = history_.stack[to];
+      if (!path) return;
+      const opened = path === state.path ? false : await openPath(path);
+      if (opened) history_.index = to;
+      if (opened !== false) return;
+      history_.stack.splice(to, 1);
+      if (delta < 0) history_.index--;
+    }
   } finally {
     history_.moving = false;
   }

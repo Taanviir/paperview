@@ -73,7 +73,8 @@ async function updateWsl() {
     .sort(byName)
     .map((n) => ({ path: dir + n, label: n + '/' }));
   const here = { path: dir, label: 'Open ' + (dir.replace(/\/$/, '') || '/'), here: true };
-  const empty = !names ? `There is no folder ${dir}` : `No folder in ${dir} starts with "${value.slice(cut)}"`;
+  const empty = /^\/mnt\/[a-z]\//i.test(dir) ? 'For Windows drives, use Open folder (Ctrl+Shift+O).'
+    : !names ? `There is no folder ${dir}` : `No folder in ${dir} starts with "${value.slice(cut)}"`;
   listWsl(names ? (part ? matches : [here, ...matches]) : [], empty);
 }
 
@@ -83,6 +84,7 @@ function listWsl(choices, empty = '') {
   const items = choices.map((c, i) => {
     const li = document.createElement('li');
     li.role = 'option';
+    li.id = 'wsl-option-' + i;
     li.className = c.here ? 'here' : '';
     li.textContent = c.label;
     li.onpointerdown = (e) => e.preventDefault();  // keep focus in the input
@@ -103,6 +105,7 @@ function listWsl(choices, empty = '') {
 function markWsl() {
   [...$('wsl-list').children].forEach((li, i) => li.setAttribute('aria-selected', i === wsl.pick && !li.classList.contains('none')));
   $('wsl-list').children[wsl.pick]?.scrollIntoView({ block: 'nearest' });
+  $('wsl-path').setAttribute('aria-activedescendant', wsl.choices.length ? 'wsl-option-' + wsl.pick : '');
 }
 
 // Tab, or a click on a folder: go into it and list what's inside.
@@ -141,31 +144,3 @@ $('wsl-path').addEventListener('keydown', (e) => {
 });
 $('wsl-distro').onclick = showDistros;
 $('wsl-dialog').addEventListener('click', (e) => e.target === $('wsl-dialog') && $('wsl-dialog').close());
-
-function closeFile() {
-  if (!state.path || !confirmDiscard()) return;
-  openSeq++;
-  state.cleanup?.();
-  Object.assign(state, { path: null, kind: null, cleanup: null, view: null, data: null, stamps: [], selected: null });
-  closeFind();
-  updatePageIndicator();
-  window.api.watchFile(null);
-  docEl.replaceChildren();
-  docEl.style.paddingTop = '';
-  document.title = 'Paperview';
-  $('text-bar').hidden = true;
-  $('empty-msg').textContent = state.root && state.files.length
-    ? 'Pick a file from the list on the left.'
-    : 'Open a document, slides, an image or a folder, or drop one here.';
-  setDocLoaded(false);
-  renderList();
-}
-
-// F5: read the open file and the folder again.
-async function rereadFolder() {
-  if (state.path) await openPath(state.path, true);
-  const dir = state.root || (state.path && dirName(state.path));
-  if (!dir || !(await loadFiles(dir, Boolean(state.root)))) return;
-  renderList();
-  toast('Read again.', 1500);
-}

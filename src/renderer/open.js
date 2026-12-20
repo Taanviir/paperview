@@ -6,19 +6,26 @@ let openSeq = 0;
 let listSeq = 0;
 
 // reload: the open file changed on disk; draw it again where the user was looking.
-async function openPath(path, reload = false) {
+// rotation: a turn belongs to the file it was made on, so another file opens unturned.
+// Returns true once open, false if the file can't be opened, and nothing if the user kept
+// the current file or a newer open took over.
+async function openPath(path, reload = false, rotation = path === state.path ? state.rotation : 0) {
   if (!path || !confirmDiscard()) return;
-  if (path !== state.path) state.rotation = 0;  // a turn belongs to the file it was made on
   const kind = kindOf(path);
-  if (!kind) return toast('Paperview opens documents, PDFs, slides, spreadsheets, images and text files.', 4000);
+  if (!kind) {
+    toast('Paperview opens documents, PDFs, slides, spreadsheets, images and text files.', 4000);
+    return false;
+  }
   const seq = ++openSeq;
   const discarded = new Set(state.stamps);
   let bytes;
   try {
     bytes = await busy(window.api.readFile(path));
   } catch (e) {
-    if (reload && /ENOENT|no such file/i.test(e.message)) return toast('This file was moved or deleted.', 5000);
-    return toast('Could not read the file: ' + e.message, 4000);
+    if (seq !== openSeq) return;
+    if (/ENOENT|no such file/i.test(e.message)) toast(`"${baseName(path)}" was moved or deleted.`, 5000);
+    else toast('Could not read the file: ' + e.message, 4000);
+    return false;
   }
   if (seq !== openSeq) return;
   // Render off to the side so a file that fails to open leaves the current one in place.
@@ -28,14 +35,15 @@ async function openPath(path, reload = false) {
   let cleanup, view;
   try {
     // A renderer returns nothing, a cleanup function, or { cleanup, onZoom, beforePrint }.
-    const r = await busy(RENDERERS[kind](bytes, stage, path));
+    const r = await busy(RENDERERS[kind](bytes, stage, path, rotation));
     cleanup = typeof r === 'function' ? r : r?.cleanup;
     view = typeof r === 'object' ? r : null;
   } catch (e) {
     console.error(e);
     stage.remove();
-    if (seq === openSeq) toast(OPEN_FAILED[kind], 5000);
-    return;
+    if (seq !== openSeq) return;
+    toast(OPEN_FAILED[kind], 5000);
+    return false;
   }
   const placedMeanwhile = state.stamps.some((s) => !discarded.has(s));
   if (seq !== openSeq || (placedMeanwhile && !confirmDiscard())) {
@@ -55,6 +63,7 @@ async function openPath(path, reload = false) {
 
   state.path = path;
   state.kind = kind;
+  state.rotation = rotation;
   state.data = bytes;
   state.stamps = [];
   state.selected = null;
@@ -87,6 +96,30 @@ async function openPath(path, reload = false) {
   updateInfo();
   if (state.presenting) showWhole(pages()[0]);
   if (findOpen()) Promise.resolve(state.view?.ensureText?.()).then(runFind);
+  return true;
+}
+
+function closeFile() {
+  if (!state.path || !confirmDiscard()) return;
+  endPresent();
+  savePlace();
+  openSeq++;
+  state.cleanup?.();
+  Object.assign(state, { path: null, kind: null, cleanup: null, view: null, data: null, rotation: 0, stamps: [], selected: null });
+  closeFind();
+  window.api.watchFile(null);
+  docEl.replaceChildren();
+  docEl.style.paddingTop = '';
+  endAskPage(false);
+  updatePageIndicator();
+  updateInfo();
+  document.title = 'Paperview';
+  $('text-bar').hidden = true;
+  $('empty-msg').textContent = state.root && state.files.length
+    ? 'Pick a file from the list on the left.'
+    : 'Open a document, slides, an image or a folder, or drop one here.';
+  setDocLoaded(false);
+  renderList();
 }
 
 // The open file was saved by another program. With nothing placed on it, it reloads in
@@ -116,7 +149,7 @@ async function loadFiles(dir, deep) {
   if (!r) return false;
   state.files = r.files;
   if (r.truncated) toast('This folder is very large; only part of it is listed.', 5000);
-  if (state.sort === 'date') await loadTimes(dir);
+  if (state.sort === 'date') await loadTimes();
   // Load the slide renderer in the background when slides are one click away.
   if (state.files.some((f) => extOf(f) === 'pptx')) requestIdleCallback(() => loadPptx().catch(() => {}));
   return true;
@@ -130,6 +163,14 @@ async function refreshList() {
     if ((await loadFiles(state.root, true)) === null) return;  // e.g. a copy just saved under the folder
   }
   renderList();
+}
+
+// F5: read the open file and the folder again.
+async function rereadFolder() {
+  if (state.path) await openPath(state.path, true);
+  if (!listDir() || !(await loadFiles(listDir(), Boolean(state.root)))) return;
+  renderList();
+  toast('Read again.', 1500);
 }
 
 const ICONS = {

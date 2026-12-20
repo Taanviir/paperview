@@ -8,7 +8,7 @@ const state = {
   path: null,
   kind: null,       // a key of FileTypes.KINDS
   cleanup: null,    // frees what the open file's renderer holds (blob URLs, slide viewer)
-  view: null,       // hooks a renderer may give: onZoom() after zooming, beforePrint()
+  view: null,       // hooks a renderer may give: onZoom() after zooming, beforePrint(), afterPrint()
   root: null,       // folder opened with "Open folder"; the sidebar lists everything under it
   files: [],        // the paths the sidebar lists
   collapsed: new Set(), // folders folded shut in the sidebar, as paths relative to root
@@ -34,6 +34,9 @@ const dirName = (p) => {
 };
 // A drive root comes with its separator ("C:\\"); other folders come without one.
 const trimSep = (dir) => dir.replace(/[\\/]+$/, '');
+// The folder the file list shows: the opened one, else the open file's own.
+const listDir = () => state.root || (state.path && dirName(state.path)) || '';
+const listRoot = () => trimSep(listDir());
 const isInside = (p, dir) => p.startsWith(trimSep(dir)) && /^[\\/]/.test(p.slice(trimSep(dir).length));
 const { extOf, kindOf } = FileTypes;
 const withoutExt = (p) => p.replace(/\.[^.\\/]+$/, '');
@@ -73,6 +76,7 @@ function setDocLoaded(loaded) {
 }
 
 // Every renderer marks its pages (DOCX pages, slides, the image) with .pv-page.
-const pages = () => Array.from(docEl.querySelectorAll('.pv-page'));
-// Rendered size / layout size; robust to however the browser reports CSS zoom.
+// Not those of a file still being drawn off to the side.
+const pages = () => Array.from(docEl.querySelectorAll('.pv-page:not(.stage *)'));
+// A page's size on screen / its own size.
 const scaleOf = (page) => page.getBoundingClientRect().width / page.offsetWidth || 1;
