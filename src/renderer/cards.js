@@ -109,12 +109,13 @@ function enterCardFolder(key) {
   focusCard();
 }
 
-function activateCard(i) {
+function activateCard(i, newTab = false) {
   const it = cards.items[i];
   if (!it) return;
   if (it.folder) return enterCardFolder(it.key);
   $('cards-dialog').close();
-  if (it.path !== state.path) openPath(it.path);
+  if (newTab) openInNewTab(it.path);
+  else if (it.path !== state.path) openPath(it.path);
   else keepTab();
 }
 
@@ -160,7 +161,7 @@ function onCardsKey(e) {
     case 'Home': go(0); break;
     case 'End': go(cards.items.length - 1); break;
     case 'Enter':
-    case ' ': activateCard(i); break;
+    case ' ': activateCard(i, mod); break;
     case 'Backspace': if (cards.key) enterCardFolder(cards.key.split('/').slice(0, -1).join('/')); break;
     case 'ContextMenu': cardMenu(i, card); break;
     case 'F10': if (!e.shiftKey) return; cardMenu(i, card); break;

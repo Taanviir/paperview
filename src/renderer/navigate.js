@@ -141,7 +141,7 @@ function markQuick() {
   $('quick-input').setAttribute('aria-activedescendant', quick.items.length ? 'quick-option-' + quick.pick : '');
 }
 
-function chooseQuick(i = quick.pick) {
+function chooseQuick(i = quick.pick, newTab = false) {
   const it = quick.items[i];
   if (!it) return;
   if (it.search) return searchInside(it.search);
@@ -152,7 +152,7 @@ function chooseQuick(i = quick.pick) {
     $('find-input').value = it.query;
     openFind();
   };
-  if (it.path !== state.path) openPath(it.path).then((ok) => ok && find());
+  if (it.path !== state.path) (newTab ? openInNewTab : openPath)(it.path).then((ok) => ok && find());
   else find();
 }
 
@@ -161,7 +161,7 @@ $('quick-input').addEventListener('keydown', (e) => {
   const n = quick.items.length;
   if (e.key === 'ArrowDown' && n) quick.pick = (quick.pick + 1) % n;
   else if (e.key === 'ArrowUp' && n) quick.pick = (quick.pick - 1 + n) % n;
-  else if (e.key === 'Enter') return chooseQuick();
+  else if (e.key === 'Enter') return chooseQuick(quick.pick, e.ctrlKey || e.metaKey);
   else return;
   e.preventDefault();
   markQuick();

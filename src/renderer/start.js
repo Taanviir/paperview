@@ -36,7 +36,6 @@ $('doc-list').addEventListener('contextmenu', (e) => {
 $('doc-list').addEventListener('dragstart', dragOut);
 $('cards-grid').addEventListener('dragstart', dragOut);
 document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.menu')) closeMenu(); });
-$('hidden-note').onclick = () => { fillHiddenList(); $('hidden-dialog').showModal(); };
 $('btn-cards').onclick = openCards;
 $('cards-close').onclick = () => $('cards-dialog').close();
 $('cards-search').addEventListener('input', drawCards);
@@ -110,6 +109,7 @@ document.addEventListener('keydown', (e) => {
   else if (mod && k === 'g') { e.preventDefault(); openCards(); }
   else if (mod && !e.shiftKey && k === 'p') { e.preventDefault(); openQuick(); }
   else if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); goHistory(e.key === 'ArrowLeft' ? -1 : 1); }
+  else if (mod && e.altKey && k === 'h') { e.preventDefault(); openHiddenList(); }
   else if (mod && k === 'h') {
     e.preventDefault();
     const r = $('doc-list').contains(document.activeElement) ? tree.rows[tree.focus] : null;

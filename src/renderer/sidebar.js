@@ -186,6 +186,8 @@ function activateRow(i) {
     renderList();
   } else if (r.path !== state.path) {
     openPath(r.path);
+  } else {
+    keepTab();
   }
 }
 
@@ -194,12 +196,17 @@ function activateRow(i) {
 // else. Typing a letter jumps to the next row starting with it.
 function onTreeKey(e) {
   const li = e.target.closest('[role=treeitem]');
-  if (!li || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (!li) return;
   const rows = tree.rows;
   const i = Number(li.dataset.index);
   const r = rows[i];
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !r.folder) {
+    e.preventDefault();
+    return openInNewTab(r.path);
+  }
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
   switch (e.key) {
-    case 'ArrowDown': focusRow(i + 1); break;
+    case 'ArrowDown': i === rows.length - 1 && !$('hidden-note').hidden ? $('hidden-note').focus() : focusRow(i + 1); break;
     case 'ArrowUp': i === 0 && state.root ? focusFilter() : focusRow(i - 1); break;
     case 'Home': focusRow(0); break;
     case 'End': focusRow(rows.length - 1); break;
@@ -260,13 +267,19 @@ function isHiddenFile(f, h) {
 
 function hideFolder(how, r) {
   const h = hiddenFolders();
+  const at = tree.rows.findIndex((x) => x.folder && x.key === r.key);
   if (how === 'name' && !h.names.some((n) => n.toLowerCase() === r.name.toLowerCase())) h.names.push(r.name);
   if (how === 'path') h.paths.push(folderPath(r.key));
   saveHidden(h);
   state.files = state.files.filter((f) => !isHiddenFile(f, h));
   if (state.path && state.root && isHiddenFile(state.path, h)) closeFile();
   renderList();
-  toast(how === 'name' ? `Folders named "${r.name}" are hidden.` : `"${r.name}" is hidden.`);
+  // On to the row that took its place, so several can be hidden in a row by keyboard.
+  if (!$('cards-dialog').open) {
+    if (tree.rows.length) focusRow(Math.min(Math.max(0, at), tree.rows.length - 1));
+    else $('hidden-note').focus();
+  }
+  toast((how === 'name' ? `Folders named "${r.name}" are hidden.` : `"${r.name}" is hidden.`) + ' Ctrl+Alt+H lists hidden folders.', 3500);
 }
 
 async function showHiddenAgain(kind, value) {
@@ -287,14 +300,44 @@ function showFolderMenu(r, anchor, x, y) {
     const how = e.target.closest('button')?.dataset.how;
     if (!how) return;
     closeMenu();
-    hideFolder(how, r);
-    if ($('cards-dialog').open) drawCards();
+    if ($('cards-dialog').open) hideCardFolder(cards.items.indexOf(r), how);
+    else hideFolder(how, r);
   };
   showMenu(menu, anchor, x, y);
 }
 
+function openHiddenList() {
+  if (!state.root) return toast('Open a folder first.');
+  fillHiddenList();
+  $('hidden-dialog').showModal();
+}
+
+// ↑ and ↓ go through the list and on to Done; Esc closes, as in any dialog.
+$('hidden-dialog').addEventListener('keydown', (e) => {
+  const buttons = [...$('hidden-dialog').querySelectorAll('button')];
+  const i = buttons.indexOf(document.activeElement);
+  const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: buttons.length - 1 }[e.key];
+  if (to === undefined) return;
+  e.preventDefault();
+  buttons[Math.min(Math.max(0, to), buttons.length - 1)].focus();
+});
+// The dialog gives focus back to where it was; if that's gone, it goes to the file list.
+$('hidden-dialog').addEventListener('close', () => {
+  const at = document.activeElement;  // still in the closed dialog when there was nowhere to go back to
+  if ((at === document.body || $('hidden-dialog').contains(at)) && sidebarShown() && tree.rows.length) focusRow(Math.max(0, tree.focus));
+});
+$('hidden-note').onclick = openHiddenList;
+$('hidden-note').addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowUp' || !tree.rows.length) return;
+  e.preventDefault();
+  focusRow(tree.rows.length - 1);
+});
+
+// Only what's hidden in the opened folder; folders hidden by name are hidden everywhere.
 function fillHiddenList() {
   const h = hiddenFolders();
+  const root = listRoot().toLowerCase() + '\\';
+  h.paths = h.paths.filter((p) => p.toLowerCase().startsWith(root));
   const items = [
     ...h.names.map((n) => ['names', n, `Every folder named "${n}"`]),
     ...h.paths.map((p) => ['paths', p, p]),

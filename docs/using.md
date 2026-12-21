@@ -35,7 +35,7 @@ Paperview reopens where you left it: the same folder, tabs and file. Opening a f
 
 ### Tabs
 
-Files open in tabs, as in VS Code. Clicking through the file list or stepping with ← and → reuses one preview tab, shown in italics, so going through a folder doesn't pile up tabs. A tab stays open once you double-click it, place something on it, or open the file with a middle-click or Ctrl+click. Ctrl+Tab and Ctrl+Shift+Tab switch tabs, and Ctrl+W or a middle-click closes one. The tab bar shows once there are two.
+Files open in tabs, as in VS Code. Clicking through the file list or stepping with ← and → reuses one preview tab, shown in italics, so going through a folder doesn't pile up tabs. A tab stays open once you double-click it, place something on it, press Enter on it again in the file list, or open the file with Ctrl+Enter, a middle-click or Ctrl+click. Ctrl+Tab and Ctrl+Shift+Tab switch tabs, and Ctrl+W or a middle-click closes one. The tab bar shows once there are two.
 
 ## Getting around
 
@@ -71,9 +71,9 @@ Click the list, or press Ctrl+Shift+F then ↓, to move through it with the keyb
 
 ### Hiding folders
 
-Point at a folder in the list and click the eye to hide it, or select it and press **Ctrl+H**. To hide every folder with that name, right-click it or press **Ctrl+Shift+H**. That hides it anywhere, which suits folders like `dist`, `venv` or `build`. Hidden folders aren't read at all, so hiding a big one also makes its parent open faster.
+Point at a folder in the list and click the eye to hide it, or select it and press **Ctrl+H**. To hide every folder with that name, right-click it or press **Ctrl+Shift+H**. The name is then hidden anywhere, which suits folders like `dist`, `venv` or `build`. Hidden folders aren't read at all, so hiding a big one also makes its parent open faster.
 
-"N hidden folders" at the bottom of the list shows what's hidden, with **Show again** for each.
+"N hidden folders" at the bottom of the list, or **Ctrl+Alt+H**, shows what's hidden in the opened folder, with **Show again** for each. ↑ and ↓ go through them. After you hide a folder the next row is selected, so you can hide several in a row.
 
 ## Comparing two files
 
@@ -186,6 +186,7 @@ F1 or the ? button shows these in the app.
 | Ctrl+D | Compare with another file |
 | F7, Shift+F7 | Next and previous change |
 | Ctrl+W | Close the tab |
+| Ctrl+Enter | Open the selected file in a new tab |
 | Ctrl+Tab, Ctrl+Shift+Tab | Next and previous tab |
 | ← → | Previous and next file in the list |
 | Alt+← Alt+→, mouse side buttons | Back and forward |
@@ -197,6 +198,7 @@ F1 or the ? button shows these in the app.
 | Ctrl+G | Card view of the folder |
 | Ctrl+H | Hide the selected folder |
 | Ctrl+Shift+H | Hide every folder with the selected folder's name |
+| Ctrl+Alt+H | List hidden folders, to show them again |
 | Ctrl+I | Details and outline |
 | F5 | Read the open file and the folder again |
 | Shift+F5 | Present |
