@@ -17,10 +17,25 @@ if ($Running) {
 }
 
 # From a copy on this PC: Windows counts \\wsl.localhost as a network, and asks before running
-# anything from there.
-$Local = Join-Path $env:TEMP (Split-Path $Installer -Leaf)
-Copy-Item -LiteralPath $Installer -Destination $Local -Force
-try { Start-Process -FilePath $Local -ArgumentList '/S' -Wait } finally { Remove-Item -LiteralPath $Local -Force }
+# anything from there. And through Explorer, as if clicked: a Store app such as Claude's
+# gives what it starts a private copy of the registry too, so the menu entries would go
+# where Windows never looks.
+$Work = Join-Path $env:TEMP 'paperview-install'
+Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Path $Work | Out-Null
+try {
+  Copy-Item -LiteralPath $Installer -Destination "$Work\setup.exe"
+  Set-Content -LiteralPath "$Work\install.cmd" -Encoding ascii -Value '@echo Installing Paperview...', '@"%~dp0setup.exe" /S', '@(echo %errorlevel%)> "%~dp0done.txt"'
+  Start-Process -FilePath explorer.exe -ArgumentList "`"$Work\install.cmd`""
+  $Deadline = (Get-Date).AddSeconds(120)
+  while (-not (Test-Path "$Work\done.txt") -and (Get-Date) -lt $Deadline) { Start-Sleep -Milliseconds 300 }
+  if (-not (Test-Path "$Work\done.txt")) { throw 'The installer did not finish in two minutes.' }
+  Start-Sleep -Milliseconds 300
+  $Code = (Get-Content "$Work\done.txt").Trim()
+  if ($Code -ne '0') { throw "The installer failed ($Code)." }
+} finally {
+  Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue
+}
 $Version = (Get-Item $Exe).VersionInfo.ProductVersion
 Write-Output "Installed $Name $Version to $(Split-Path $Exe)"
 if ($Running) {
