@@ -38,13 +38,15 @@ pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`)
 | --- | --- |
 | `src/main.js` | The Electron main process: the window, reading and listing files, file actions, printing, PDF export and the theme. |
 | `src/search.js` | Searching inside files: the text of Word documents, slides, spreadsheets and text files. Also used by the test. |
+| `src/walk.js` | Reading folder trees, nearest folders first. Also used by the test. |
+| `src/moves.js` | Moving a file or folder without replacing anything. Also used by the test. |
 | `src/updates.js` | Updates from GitHub releases, with electron-updater. |
 | `src/access.js` | Which paths the page may read: only inside places the user opened. Also the one-use rule for save paths. |
 | `src/preload.js` | The small API the page can call (`window.api`). |
-| `src/picker/` | The Open panel: its own page over the window, with its own small API. `main.js` is its main-process side, `paths.js` turns typed paths into Windows ones. |
+| `src/picker/` | The Open panel: its own page over the window, with its own small API. `main.js` is its main-process side, `paths.js` turns typed paths into Windows ones, `folders.js` keeps the folders it finds by name. |
 | `src/editor/` | The text editor: also a page of its own, over the file. `main.js` is its main-process side, `text-file.js` keeps encodings and line endings as they were. `codemirror.js` is [CodeMirror](https://codemirror.net), bundled from `build/codemirror.js` by `pnpm build:editor`. |
 | `src/renderer/index.html`, `style.css` | The page. |
-| `src/renderer/*.js` | The page's code, loaded in the order `index.html` lists, one script per part: `icons`, `core` (state and helpers), `renderers` (drawing each file type), `open`, `sidebar`, `cards` (browsing folders), `ahead` (reading and drawing the next files early), `view` (zoom), `stamps` (items, highlights and notes), `signature`, `save`, `find`, `compare`, `navigate` (quick open, search inside files, history, pages), `files` (file menu, sorting), `info`, `present` (present, turn, print, updates), `tabs`, `edit` (which file the editor shows, and the Markdown preview), then `start`, which wires up keys and starts the app once everything is defined. |
+| `src/renderer/*.js` | The page's code, loaded in the order `index.html` lists, one script per part: `icons`, `core` (state and helpers), `renderers` (drawing each file type), `open`, `sidebar`, `cards` (browsing folders), `ahead` (reading and drawing the next files early), `view` (zoom), `stamps` (items, highlights and notes), `signature`, `save`, `find`, `compare`, `navigate` (quick open, search inside files, history, pages), `files` (file menu, sorting), `move` (moving files), `info`, `present` (present, turn, print, updates), `tabs`, `edit` (which file the editor shows, and the Markdown preview), then `start`, which wires up keys and starts the app once everything is defined. |
 | `src/renderer/docx-edit.js` | Writes items into a .docx as floating pictures. Also used by the test. |
 | `src/renderer/pdf-place.js` | Where an item shown on a PDF page goes in the PDF. Also used by the test. |
 | `src/renderer/diff.js` | The word diff behind Compare. Also used by the test. |
@@ -58,6 +60,8 @@ pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`)
 | `test/diff.test.js` | The word diff finds what was removed and added. |
 | `test/file-types.test.js` | Text and data are told apart. |
 | `test/text-file.test.js` | Saving a text file keeps its encoding and line endings. |
+| `test/walk.test.js` | Folder trees are read nearest first, and a folder is found by letters of its name. |
+| `test/moves.test.js` | A move never replaces or loses a file, also between drives. |
 | `test/search.test.js` | Text comes out of Word, slides, sheets and text files, and searches find the lines. |
 | `test/pdf-place.test.mjs` | Signed PDF items land where they were shown, upright, on pages turned 0 to 270 degrees and on a cropped page. It reads the saved PDF back with PDF.js to check. |
 

@@ -5,12 +5,13 @@ const { WebContentsView, ipcMain, dialog, app } = require('electron');
 const path = require('path');
 const fs = require('fs/promises');
 const { execFile } = require('child_process');
+const { knownFolders, readFolders } = require('./folders.js');
 const { KINDS, ALL_EXTS } = require('../renderer/file-types.js');
 
 let view = null;
 let win = null;
 let loaded = null;
-let mode = 'open';  // or 'compare': a file to compare the open one with
+let mode = 'open';  // or 'compare': a file to compare the open one with; 'move': a folder to move files to
 
 // isDoc: whether a file is worth listing. recent: the folders opened before,
 // newest first. pick: called with the file or folder picked.
@@ -28,6 +29,12 @@ function setupPicker({ isDoc, recent, pick }) {
     distros: (await wslDistros()).map((d) => d.name),
   }));
   handle('picker-wsl-home', wslHome);
+  // Folders to find by name: those known now. The panel hears when a new reading differs.
+  handle('picker-folders', async () => {
+    const now = await knownFolders(path.join(app.getPath('userData'), 'folders.json'));
+    readFolders(() => folderRoots(recent())).then((changed) => changed && view?.webContents.send('picker-folders-changed')).catch(() => {});
+    return now;
+  });
   // The folders and files in dir, or null if it can't be read.
   handle('picker-list', async (dir) => {
     const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => null);
@@ -46,6 +53,7 @@ function setupPicker({ isDoc, recent, pick }) {
     const st = await fs.stat(p).catch(() => null);
     if (!st) return 'That is no longer there.';
     if (mode === 'compare' && !st.isFile()) return 'Pick a file to compare with.';
+    if (mode === 'move' && !st.isDirectory()) return 'Pick a folder to move to.';
     hidePicker();
     pick(path.resolve(p), mode);  // without the slash that ends a typed folder
   });
@@ -84,15 +92,15 @@ function createView(parent) {
 }
 
 // start: the folder to show first; in Compare, the open file.
-async function showPicker(start, how) {
-  mode = how === 'compare' ? 'compare' : 'open';
+async function showPicker(start, how, count) {
+  mode = ['compare', 'move'].includes(how) ? how : 'open';
   start = typeof start === 'string' ? start : '';
   const twins = mode === 'compare' ? await sameNameNearby(start) : [];
   await loaded;
   win.contentView.addChildView(view);  // over the editor, if that came later
   view.setVisible(true);
   view.webContents.focus();
-  view.webContents.send('picker-show', mode === 'compare' ? path.dirname(start) : start, mode, twins);
+  view.webContents.send('picker-show', mode === 'compare' ? path.dirname(start) : start, mode, twins, Number(count) || 1);
 }
 
 // Files with the same name in the folders beside this one's, such as before\report.docx
@@ -112,6 +120,16 @@ function hidePicker() {
   view.setVisible(false);
   win.webContents.focus();
   win.webContents.send('picker-closed');
+}
+
+// Where to look for folders: the home folder, that of each WSL distribution used before (so
+// none starts just for this), and beside the folders opened before, unless that's a whole drive.
+async function folderRoots(recent) {
+  const distros = [...new Set(recent.map((d) => /^\\\\wsl(?:\.localhost|\$)\\([^\\]+)/i.exec(d)?.[1]).filter(Boolean))];
+  const homes = await Promise.all(distros.map(async (d) => `\\\\wsl.localhost\\${d}` + (await wslHome(d)).replace(/\//g, '\\')));
+  const top = (d) => path.dirname(d) === d;
+  const beside = recent.map((d) => path.resolve(path.dirname(d))).filter((d) => !top(d));
+  return [app.getPath('home'), ...homes.filter((d) => !d.endsWith('\\')), ...beside, ...recent.map((d) => path.resolve(d)).filter((d) => !top(d))];
 }
 
 // A drive that doesn't answer within a second, such as a lost network drive, is left out.

@@ -30,6 +30,9 @@ function hideButton(name, hidden = false) {
   return b;
 }
 
+// Something picked stands for everything picked.
+const pickedWith = (p) => (browsing() && cards.picked.has(p) ? [...cards.picked] : [p]);
+
 let fileMenuPath = null;
 function showFileMenu(filePath, anchor, x, y) {
   fileMenuPath = filePath;
@@ -44,6 +47,8 @@ async function fileAction(what, p) {
     else if (what === 'show') await window.api.showInFolder(p);
     else if (what === 'copy') { await window.api.copyPath(p); toast('Path copied.', 1500); }
     else if (what === 'rename') askRename(p);
+    else if (what === 'cut') cut(pickedWith(p));
+    else if (what === 'move') moveTo(pickedWith(p));
   } catch (e) {
     toast(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), 5000);
   }
@@ -94,13 +99,11 @@ $('rename-form').addEventListener('submit', async (e) => {
   try {
     const to = await window.api.renameFile(from, $('rename-input').value);
     $('rename-dialog').close();
-    // Keep what Paperview remembers about the file under its new name.
-    history_.stack = history_.stack.map((p) => (p === from ? to : p));
-    renameTab(from, to);
-    const all = places();
-    if (all[from]) { all[to] = all[from]; delete all[from]; localStorage.setItem(PLACES, JSON.stringify(all)); }
-    if (await loadFiles(state.root || dirName(to), Boolean(state.root))) renderList();
-    if (from === state.path) await openPath(to, true);
+    const open = state.path;
+    followMove(from, to);
+    renderList();
+    drawTabs();
+    if (from === open) await openPath(to, true);
     cards.listing = null;
     if (browsing()) redrawCards();
   } catch (err) {
@@ -108,16 +111,6 @@ $('rename-form').addEventListener('submit', async (e) => {
   }
 });
 $('rename-cancel').onclick = () => $('rename-dialog').close();
-
-// ---------- dragging a file out ----------
-
-// Starts a real file drag, so a file can be dropped into an email, a chat or Explorer.
-function dragOut(e) {
-  const p = e.target.closest('[draggable="true"]')?.dataset.drag;
-  if (!p) return;
-  e.preventDefault();
-  window.api.startDrag(p);
-}
 
 // ---------- sort and refresh ----------
 

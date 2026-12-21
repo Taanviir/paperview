@@ -16,7 +16,7 @@ const filterText = () => (state.root ? $('doc-filter').value.trim().toLowerCase(
 
 function renderList() {
   $('doc-filter').hidden = !state.root;
-  $('side-title').textContent = state.root ? `${baseName(state.root)} (${state.files.length})` : 'This folder';
+  $('side-title').textContent = state.root ? `${baseName(state.root) || state.root} (${state.reading ? '…' : state.files.length})` : 'This folder';
   $('side-title').title = state.root || '';
 
   const query = filterText();
@@ -74,6 +74,7 @@ function folderTree(files, root, query) {
   const sort = state.sort;
   if (treeCache.files === files && treeCache.root === root && treeCache.query === query && treeCache.sort === sort && treeCache.times === state.times) return treeCache.top;
   const top = { dirs: new Map(), files: [], count: 0 };
+  for (const name of state.stubs) if (!query) top.dirs.set(name, { dirs: new Map(), files: [] });
   for (const f of files) {
     const rel = f.slice(root.length + 1);
     if (query && !rel.toLowerCase().includes(query)) continue;
@@ -128,8 +129,11 @@ function rowElement(r, i) {
   }
   if (r.folder) {
     li.setAttribute('aria-expanded', r.open);
-    li.innerHTML = `${icon('chevron', 'chev')}<span class="name"></span><span class="count">${r.count}</span>`;
+    li.innerHTML = `${icon('chevron', 'chev')}<span class="name"></span><span class="count">${r.count ?? ''}</span>`;
     li.querySelector('.name').textContent = r.name;
+    li.dataset.folder = folderPath(r.key);
+    li.draggable = true;
+    li.dataset.drag = li.dataset.folder;
     if (state.root) li.append(hideButton(r.name));
   } else {
     li.innerHTML = `${icon(kindOf(r.path))}<span class="label"><span class="name"></span><span class="ext"></span></span>`;
@@ -137,6 +141,7 @@ function rowElement(r, i) {
     li.querySelector('.ext').textContent = r.ext;
   }
   if (isCurrentRow(r)) li.classList.add('current');
+  if (moving.cut.has(li.dataset.drag)) li.classList.add('cut');
   return li;
 }
 
@@ -231,7 +236,7 @@ function lookAt(path, wait = 0) {
   else go();
 }
 
-function moveTo(i, held) {
+function stepTo(i, held) {
   if (!tree.rows[i]) return;
   focusRow(i);
   const r = tree.rows[i];
@@ -255,12 +260,12 @@ function onTreeKey(e) {
   }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   switch (e.key) {
-    case 'ArrowDown': i === rows.length - 1 && !$('hidden-note').hidden ? $('hidden-note').focus() : moveTo(i + 1, e.repeat); break;
-    case 'ArrowUp': i === 0 && state.root ? focusFilter() : moveTo(i - 1, e.repeat); break;
-    case 'Home': moveTo(0); break;
-    case 'End': moveTo(rows.length - 1); break;
-    case 'PageDown': moveTo(Math.min(rows.length - 1, i + 10), e.repeat); break;
-    case 'PageUp': moveTo(Math.max(0, i - 10), e.repeat); break;
+    case 'ArrowDown': i === rows.length - 1 && !$('hidden-note').hidden ? $('hidden-note').focus() : stepTo(i + 1, e.repeat); break;
+    case 'ArrowUp': i === 0 && state.root ? focusFilter() : stepTo(i - 1, e.repeat); break;
+    case 'Home': stepTo(0); break;
+    case 'End': stepTo(rows.length - 1); break;
+    case 'PageDown': stepTo(Math.min(rows.length - 1, i + 10), e.repeat); break;
+    case 'PageUp': stepTo(Math.max(0, i - 10), e.repeat); break;
     // Enter again on the folder shown goes into it.
     case 'Enter': isCurrentRow(r) && r.folder ? focusCard() : activateRow(i); break;
     case ' ': r.folder ? foldRow(i) : activateRow(i); break;
@@ -282,7 +287,7 @@ function onTreeKey(e) {
       const k = e.key.toLowerCase();
       const order = [...rows.keys()].slice(i + 1).concat([...rows.keys()].slice(0, i));
       const hit = order.find((j) => rows[j].name.toLowerCase().startsWith(k));
-      if (hit !== undefined) moveTo(hit, e.repeat);
+      if (hit !== undefined) stepTo(hit, e.repeat);
     }
   }
   e.preventDefault();
@@ -306,7 +311,7 @@ function hiddenFolders() {
 const saveHidden = (h) => localStorage.setItem('hiddenFolders', JSON.stringify(h));
 
 // The path of a folder row, from the opened folder and the row's key ("a/b").
-const folderPath = (key) => [trimSep(state.root), ...key.split('/').filter(Boolean)].join('\\');
+const folderPath = (key) => (key ? [listRoot(), ...key.split('/')].join('\\') : listDir());
 
 // Folders the list always skips, as skipDir in main.js.
 const isSystemFolder = (name) => /^[.$]/.test(name) || name === 'node_modules';
@@ -362,9 +367,10 @@ function showFolderMenu(r, anchor, x, y) {
   menu.querySelector('[data-how="path"]').textContent = `Hide "${r.name}"`;
   menu.querySelector('[data-how="name"]').textContent = `Hide every folder named "${r.name}"`;
   menu.onclick = (e) => {
-    const how = e.target.closest('button')?.dataset.how;
-    if (!how) return;
+    const { how, do: what } = e.target.closest('button')?.dataset || {};
+    if (!how && !what) return;
     closeMenu();
+    if (what) return fileAction(what, folderPath(r.key));
     const card = browsing() ? cards.items.indexOf(r) : -1;
     if (card >= 0) hideCardFolder(card, how);
     else hideFolder(how, r);
@@ -486,19 +492,52 @@ function stepFile(delta) {
 
 // quiet: reopening the last session, where a folder that's gone or no longer allowed is
 // simply skipped.
-async function openFolder(dir, quiet = false) {
+// at: the folder in it to start on.
+async function openFolder(dir, quiet = false, at) {
   if (!dir) return;
-  const listed = await loadFiles(dir, true);
-  if (listed === null) return;
-  if (!listed) return quiet || toast('That folder could not be read.');
+  const unreadable = () => quiet || toast('That folder could not be read.');
+  // What's right in it comes at once. The rest usually does too; if it takes longer than a
+  // blink, the top level shows meanwhile.
+  let whole;
+  const reading = loadFiles(dir, true).then((r) => (whole = { listed: r }));
+  const seq = listSeq;
+  await Promise.race([reading, new Promise((r) => setTimeout(r, 120))]);
+  let top;
+  if (!whole) top = await window.api.listFolder(dir);
+  if (seq !== listSeq) return;
+  if (whole ? !whole.listed : !top) return unreadable();
+  if (!whole) {
+    state.files = top.files.map((n) => trimSep(dir) + '\\' + n);
+    state.reading = true;
+    state.stubs = top.dirs.filter((n) => !isSystemFolder(n) && !hiddenBy(n, trimSep(dir) + '\\' + n).length);
+    reading.then(() => whole.listed && restRead(!quiet));
+  }
   state.root = dir;
   setSidebar(true);
-  state.collapsed = new Set();
+  state.collapsed = new Set(state.stubs);
   tree.shown = null;
   $('doc-filter').value = '';
   renderList();
-  if (!quiet) showFolder('');
+  if (!quiet) showFolder('', { at });
 }
+
+// A big folder has been read to the end. Its folders stay folded: there are too many to
+// show them all open.
+function restRead(fold) {
+  if (fold) {
+    (function walk(node, prefix) {
+      for (const [name, child] of node.dirs) {
+        if (prefix) state.collapsed.add(prefix + name);
+        walk(child, prefix + name + '/');
+      }
+    })(folderTree(state.files, listRoot(), ''), '');
+    if (state.path) reveal(state.path);
+    if (browsing() && cards.key) reveal(folderPath(cards.key));
+  }
+  renderList();
+}
+
+const readRest = (dir) => loadFiles(dir, true).then((listed) => listed && renderList());
 
 const openAny = async (p) => ((await window.api.isFolder(p)) ? openFolder(p) : openPath(p));
 

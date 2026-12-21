@@ -3,22 +3,6 @@
 
 // ---------- quick open ----------
 
-// Scores how well the typed letters match a path, in order but not necessarily together,
-// as in VS Code's Ctrl+P. Letters in the file name, at word starts and in a row score
-// higher. -1 if they don't all appear.
-function fuzzyScore(query, rel) {
-  const name = rel.length - baseName(rel).length;
-  let score = 0, at = 0, run = 0;
-  for (const ch of query) {
-    const i = rel.indexOf(ch, at);
-    if (i < 0) return -1;
-    run = i === at ? run + 1 : 0;
-    score += 1 + run * 2 + (i >= name ? 3 : 0) + (i === 0 || /[\\/ ._-]/.test(rel[i - 1]) ? 4 : 0);
-    at = i + 1;
-  }
-  return score - rel.length / 100;
-}
-
 const quick = { items: [], pick: 0, searching: 0 };
 
 function openQuick() {

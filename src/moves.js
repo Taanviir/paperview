@@ -1,0 +1,51 @@
+// Moving one file or folder into another folder. Never over something that's there, and
+// between drives only files: copied, checked, and only then removed from where they were.
+// test/moves.test.js checks it.
+const fs = require('fs/promises');
+const { constants } = require('fs');
+const path = require('path');
+
+const there = (p) => fs.lstat(p).catch(() => null);
+
+// Returns the new path. rename: replaceable, so the test can act out a move between drives.
+async function moveInto(from, dir, { rename = fs.rename } = {}) {
+  from = path.resolve(from);
+  const name = path.basename(from);
+  const to = path.join(path.resolve(dir), name);
+  const st = await there(from);
+  if (!st) throw new Error(`"${name}" is no longer there.`);
+  if (to === from) throw new Error(`"${name}" is already in that folder.`);
+  if ((to + path.sep).startsWith(from + path.sep)) throw new Error(`"${name}" can't go inside itself.`);
+  if (await there(to)) throw new Error(`"${path.basename(dir)}" already has something named "${name}".`);
+  try {
+    await rename(from, to);
+  } catch (e) {
+    if (e.code !== 'EXDEV') throw new Error(why(e, name));
+    if (!st.isFile()) throw new Error(`"${name}" is a folder on another drive. Paperview moves only files between drives, or between Windows and WSL.`);
+    await copyAcross(from, to, st, name);
+  }
+  return to;
+}
+
+async function copyAcross(from, to, st, name) {
+  let made = false;
+  try {
+    await fs.copyFile(from, to, constants.COPYFILE_EXCL);
+    made = true;
+    const [now, copy] = [await fs.readFile(from), await fs.readFile(to)];
+    if (!now.equals(copy)) throw new Error('The copy came out different.');
+    await fs.utimes(to, st.atime, st.mtime).catch(() => {});
+    await fs.unlink(from);
+  } catch (e) {
+    if (made) await fs.unlink(to).catch(() => {});  // the original is still in place
+    throw new Error(why(e, name));
+  }
+}
+
+function why(e, name) {
+  if (['EPERM', 'EACCES', 'EBUSY'].includes(e.code)) return `Windows wouldn't move "${name}". It may be open in another program, or not yours to change.`;
+  if (e.code === 'ENOSPC') return `There isn't room for "${name}" there.`;
+  return `"${name}" couldn't be moved: ${e.message}`;
+}
+
+module.exports = { moveInto };

@@ -17,9 +17,12 @@ Paperview opens:
 
 Any other file opens as text, with code in its language's colours. Of a big one, the first 2 MB show. A file that holds data instead of text, such as a program or a zip, shows a page saying so, with a button to find it in Explorer. That includes old .doc and .ppt files. Old .xls files do open, since the spreadsheet reader handles them.
 
-Press **Open** (Ctrl+O) for a file or a folder, on Windows or in WSL. Type a path and the panel lists what's under it:
+Press **Open** (Ctrl+O) and type a few letters of a folder's name to go there, wherever it is: `hack`, Enter. Several words can come from anywhere in its path, such as `hackathon studio`. It finds folders in your home folder, on Windows and in the WSL distributions you've used, and beside any folder you opened before. Folders you opened before come first.
+
+Or type a path, and the panel lists what's under it:
 
 - ↑ and ↓ pick a row, Tab or a click goes into a folder, Enter opens the file or folder.
+- The panel starts on the path you're in, selected. Press Tab or End to carry on from there.
 - Paths can be Windows ones (`C:\Users\me`) or Linux ones (`/home/me`). `~` stands for your home folder. A path copied from Explorer works with its quotes.
 - Click **Windows** or the distribution's name beside the box to see your drives, WSL distributions, usual folders and the ones you opened before.
 - **Browse files…** and **Browse folders…** open the Windows file picker instead.
@@ -77,6 +80,18 @@ Point at a folder in the list and click the eye to hide it, or select it and pre
 
 "N hidden folders" at the bottom of the list, or **Ctrl+Alt+H**, shows what's hidden in the opened folder, with **Show again** for each. ↑ and ↓ go through them. After you hide a folder the next row is selected, so you can hide several in a row.
 
+## Moving files
+
+Any of these moves a file or a folder:
+
+- **Drag** it onto a folder: a card, a row in the list, or a part of the path at the top.
+- **Cut and paste**: Ctrl+X on it, go to the other folder, then Ctrl+V. The other folder can be anywhere, so Ctrl+O works in between.
+- **Move to…** (Ctrl+M, or the right-click menu): type a few letters of the folder's name and press Enter.
+
+To move several at once, select them while browsing: Ctrl+click or Ctrl+Space for one, Shift+click or Shift+arrows for a run, Ctrl+A for all.
+
+**Ctrl+Z** puts back what the last move took, one move at a time, until you close Paperview. A move never replaces anything: if the folder has something with that name, the file stays where it is and Paperview says so. Files with unsaved changes stay too. Between drives, or between Windows and WSL, only files can be moved, not folders.
+
 ## Comparing two files
 
 **Compare** (Ctrl+D) puts another file beside the open one, to see what changed between two versions of a report or deck. Files with the same name in the folders next to this one's, such as `before\report.docx` beside `after\report.docx`, are offered first.
@@ -89,7 +104,7 @@ It compares the text, so a change only in a picture or a chart doesn't show.
 
 Click a folder in the list and what's in it fills the window, like large icons in Explorer. **Ctrl+G**, or the grid button in the toolbar, does the same for the open file's folder, and goes back to the file when pressed again. So does Esc. The folder's name at the top of the list shows the whole opened folder.
 
-- Folders show how many files they hold. Click one, or press Enter, to go into it. **Alt+↑** or Backspace goes up, and so does the path at the top. From a file, Alt+↑ goes to its folder.
+- Folders show how many files they hold. Click one, or press Enter, to go into it. **Alt+↑** or Backspace goes up, and so does the path at the top. From a file, Alt+↑ goes to its folder. It also goes above the folder you opened; the path shows the nearest three folders up there in grey, and a click opens one.
 - Pictures and PDFs show a preview: the picture, or a PDF's first page. Other files show their type.
 - Click a file, or press Enter on it, to open it.
 - Type to search every file under the opened folder.
@@ -221,6 +236,9 @@ F1 or the ? button shows these in the app.
 | Ctrl+Shift+F | Filter the file list |
 | Ctrl+G | Browse the folder, or back to the file |
 | Alt+↑ | Up: the file's folder, then the one it's in |
+| Ctrl+X, Ctrl+V | Move: cut, then paste in another folder |
+| Ctrl+M | Move to a folder picked by name |
+| Ctrl+Z | Undo the last move |
 | Ctrl+H | Hide the selected folder |
 | Ctrl+Shift+H | Hide every folder with the selected folder's name |
 | Ctrl+Alt+H | List hidden folders; while browsing, show them |

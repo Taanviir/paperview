@@ -5,17 +5,27 @@ const { toWindows, fromWindows, split, asFolder, parent } = PickerPaths;
 const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare;
 const MAX_ROWS = 300;
 
-const panel = { mode: 'open', twins: [], distro: null, places: null, lists: new Map(), choices: [], pick: 0, updated: null };
+const panel = { mode: 'open', twins: [], distro: null, places: null, folders: Promise.resolve([]), lists: new Map(), choices: [], pick: 0, updated: null };
 
-window.api.onShow(async (start, mode, twins) => {
+window.api.onShow(async (start, mode, twins, count) => {
   Object.assign(panel, { mode, twins });
   panel.lists.clear();
   panel.places = window.api.places();
+  panel.folders = window.api.folders();
   document.body.classList.toggle('compare', mode === 'compare');
-  $('path').placeholder = mode === 'compare' ? 'Pick a file to compare with' : 'Type a path, or pick a place';
+  document.body.classList.toggle('move', mode === 'move');
+  panel.hint = { compare: 'Pick a file to compare with', move: `Move ${count === 1 ? 'it' : count + ' items'} to: type a folder's name or a path` }[mode] || 'Type a folder\'s name or a path';
+  $('path').placeholder = panel.hint;
+  $('verb').textContent = mode === 'move' ? 'move there' : 'open';
   if (!$('picker').open) $('picker').showModal();
   if (twins.length) return setPath('');
   goTo(start || localStorage.getItem('last') || (await panel.places).home);
+  // Selected, so a name typed now is looked for everywhere, while Tab and End carry on from here.
+  $('path').select();
+});
+window.api.onFoldersChanged(() => {
+  panel.folders = window.api.folders();
+  if (panel.pick === 0) update();
 });
 
 // Shows what's in a folder, given as a Windows path.
@@ -66,10 +76,10 @@ async function list() {
     .sort(byName);
   const up = parent(dir);
   show([
-    ...(part || panel.mode === 'compare' ? [] : [{ open: path, label: `Open ${dir}`, icon: 'folder', here: true }]),
+    ...(part || panel.mode === 'compare' ? [] : [{ open: path, label: `${panel.mode === 'move' ? 'Move here:' : 'Open'} ${dir}`, icon: 'folder', here: true }]),
     ...(part || !up ? [] : [{ into: up, label: '..', icon: 'folder' }]),
     ...matches(found.dirs).map((n) => ({ into: asFolder(dir + n), open: panel.mode === 'compare' ? null : path + n, label: n, icon: 'folder' })),
-    ...matches(found.files).map((n) => ({ open: path + n, label: n, icon: FileTypes.kindOf(n) })),
+    ...(panel.mode === 'move' ? [] : matches(found.files)).map((n) => ({ open: path + n, label: n, icon: FileTypes.kindOf(n) })),
   ], part ? `Nothing in ${dir} starts with "${part}"` : `${dir} is empty`);
 }
 
@@ -88,7 +98,42 @@ async function showPlaces(query, stale) {
     ...p.distros.map((d) => ({ distro: d, label: d, icon: 'drive', where: 'WSL' })),
   ];
   const q = query.toLowerCase();
-  show(all.filter((c) => (c.label + ' ' + c.where).toLowerCase().includes(q)), 'No place matches. Type a path, such as C:\\ or /home.');
+  const places = all.filter((c) => (c.label + ' ' + c.where).toLowerCase().includes(q));
+  const found = q ? await findFolders(q, p.recent) : [];
+  if (stale()) return;
+  const has = new Set(found.map((c) => c.goTo));
+  show([...found, ...places.filter((c) => !has.has(c.goTo))], 'No folder found. Type more of its name, or a path such as C:\\ or /home.');
+}
+
+// Folders anywhere with these letters in their path, best first. One opened before beats
+// others that match as well.
+async function findFolders(q, recent) {
+  const before = new Set(recent);
+  const lower = await lowered();
+  const best = [];
+  for (const [dir, low] of lower) {
+    const score = folderScore(q, low);
+    if (score >= 0) best.push([score + (before.has(dir) ? 15 : 0), dir]);
+  }
+  best.sort((a, b) => b[0] - a[0]);
+  // Scattered letters are worth showing only when nothing matches better.
+  const good = best[0]?.[0] >= IN_A_ROW ? best.filter(([score]) => score >= IN_A_ROW) : best;
+  return good.slice(0, 40).map(([, dir]) => {
+    const { distro, text } = fromWindows(dir);
+    const [up, name] = split(text);
+    return { open: panel.mode === 'compare' ? null : dir, goTo: dir, label: name, icon: before.has(dir) ? 'recent' : 'folder', where: distro ? `${up} in ${distro}` : up };
+  });
+}
+
+// The folders beside their lower-case paths as shown, made once for each list.
+let loweredFrom, loweredList;
+async function lowered() {
+  const folders = await panel.folders;
+  if (folders !== loweredFrom) {
+    loweredFrom = folders;
+    loweredList = [...new Set([...(await panel.places).recent, ...folders])].map((d) => [d, fromWindows(d).text.toLowerCase()]);
+  }
+  return loweredList;
 }
 
 function show(choices, empty) {
@@ -128,10 +173,11 @@ async function enter(i = panel.pick) {
     panel.distro = c.distro;
     $('path').placeholder = `Starting ${c.distro}…`;
     const home = await window.api.wslHome(c.distro);
-    $('path').placeholder = $('path').getAttribute('aria-label');
+    $('path').placeholder = panel.hint;
     if (panel.distro === c.distro) setPath(asFolder(home));
   } else if (c?.goTo) goTo(c.goTo);
   else if (c?.into) setPath(c.into);
+  else if (c?.here) setPath($('path').value);
 }
 
 // Enter: open it. Places without a folder of their own to open, and "..", are gone into.

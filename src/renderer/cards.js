@@ -5,8 +5,8 @@
 // tens of thousands of files; search looks through all of them.
 //
 // at: the file or folder the keyboard starts on. files: the list the cards were drawn from.
-// listing: what's really in the folder shown, read when hidden folders are shown too.
-const cards = { open: false, key: '', at: '', items: [], files: null, focus: 0, showHidden: localStorage.getItem('showHidden') === 'yes', listing: null };
+// listing: what's really in the folder shown. picked: the paths selected for moving.
+const cards = { open: false, key: '', at: '', items: [], picked: new Set(), files: null, focus: 0, showHidden: localStorage.getItem('showHidden') === 'yes', listing: null };
 const MAX_CARDS = 1500;
 
 const browsing = () => cards.open;
@@ -18,10 +18,11 @@ const folderKey = (path) => (isInside(path, listRoot()) ? path.slice(listRoot().
 function showFolder(key, { focus = true, at } = {}) {
   if (!listDir()) { toast('Open a folder first.'); return false; }
   const from = browsing() ? cards.key : null;
-  cards.at = at || (from && parentKey(from) === key ? from : state.path);
+  cards.at = at ?? (from && parentKey(from) === key ? from : state.path);
   cards.key = key;
   cards.open = true;
   cards.listing = null;
+  cards.picked.clear();
   $('cards-search').value = '';
   $('folder-view').hidden = false;
   viewer.inert = true;
@@ -70,8 +71,20 @@ function toggleFolder() {
 // From a file to its folder, and from a folder to the one it's in.
 function goUp() {
   if (!browsing()) return showFolder(state.path ? folderKey(state.path) : '');
-  if (cards.key) showFolder(parentKey(cards.key));
-  else toast('This is the folder you opened. Ctrl+O opens another.');
+  if (cards.key) return showFolder(parentKey(cards.key));
+  const above = dirName(listRoot());
+  if (above === listRoot() || isTop(listRoot())) toast('This is the top. Ctrl+O goes anywhere else.');
+  else openAbove(above);
+}
+
+// A drive, or a WSL distribution or network share: nothing above it to list.
+const isTop = (dir) => /^([a-z]:\\?|\\\\[^\\]+(\\[^\\]*)?)$/i.test(dir);
+
+// Opens a folder above the opened one, starting on the folder it came from.
+async function openAbove(above) {
+  const from = listRoot();
+  if (!(await window.api.openAbove(from, above))) return;
+  openFolder(above, false, from.slice(trimSep(above).length + 1).split('\\')[0]);
 }
 
 const focusCard = () => ($('cards-grid').querySelector('.card[tabindex="0"]') || $('cards-path').lastElementChild).focus();
@@ -86,14 +99,22 @@ function toggleHiddenCards() {
   focusCard();
 }
 
-// Only the folder shown is read: hidden ones such as node_modules can be huge.
+// Reads the folder shown as it is now: new files, empty folders, and hidden ones if wanted.
+// Only this one, since hidden ones such as node_modules can be huge.
 async function readCardFolder(dir) {
   const listing = (cards.listing = { dir, dirs: [], files: [], reading: true });
   const r = await window.api.listFolder(dir).catch(() => null);
-  if (cards.listing !== listing) return;
+  if (cards.listing !== listing || !browsing()) return;
   Object.assign(listing, r, { reading: false, failed: !r });
-  if (browsing() && !$('cards-search').value.trim()) redrawCards();
+  if ($('cards-search').value.trim()) return;
+  const names = () => cards.items.map((it) => it.name).join('/');
+  const before = names();
+  // Usually the list already knew what's in it, and nothing needs drawing again.
+  cards.items = folderItems().slice(0, MAX_CARDS);
+  if (!before || names() !== before) redrawCards();
 }
+
+const cardPath = (it) => (it.folder ? folderPath(it.key) : it.path);
 
 // After the files changed: the same card keeps the keyboard, and the grid its place.
 function redrawCards() {
@@ -117,71 +138,72 @@ function redrawCards() {
 
 const isStart = (it) => (it.folder ? it.key : it.path) === cards.at;
 
-// The folder's cards with the hidden folders among them. node: the folder in the list's
-// tree, missing when it's hidden itself.
-function withHidden(node) {
-  const { dirs, files } = cards.listing;
+// What's in the folder shown: from the list at once, then as it was just read.
+function folderItems() {
+  let node = folderTree(state.files, listRoot(), '');
+  for (const part of cards.key ? cards.key.split('/') : []) node = node?.dirs.get(part);
   const known = node?.dirs || new Map();
-  const folders = [...new Set([...known.keys(), ...dirs])].map((name) => {
+  const read = !cards.listing.reading && !cards.listing.failed;
+  let folders = (read ? cards.listing.dirs : [...known.keys()]).map((name) => {
     const key = cards.key ? cards.key + '/' + name : name;
-    const by = hiddenBy(name, folderPath(key));
-    return { folder: true, name, key, count: known.get(name)?.count, by, system: isSystemFolder(name) };
+    return { folder: true, name, key, count: known.get(name)?.count, by: hiddenBy(name, folderPath(key)), system: isSystemFolder(name) };
   });
-  // By date, the tree's order stands and the folders it doesn't know follow.
-  if (state.sort !== 'date') folders.sort((a, b) => byName(a.name, b.name));
-  const inside = folderPath(cards.key);
-  return [...folders, ...(node ? node.files.map((f) => ({ folder: false, path: f.path, name: f.full }))
-    : [...files].sort(byName).map((name) => ({ folder: false, path: inside + '\\' + name, name })))];
+  if (!showingHidden()) folders = folders.filter((f) => !f.by.length && !f.system);
+  const inside = trimSep(folderPath(cards.key));
+  const files = read ? cards.listing.files.map((name) => ({ folder: false, path: inside + '\\' + name, name }))
+    : (node?.files || []).map((f) => ({ folder: false, path: f.path, name: f.full }));
+  // By date, the tree's order stands and what it doesn't know follows.
+  const order = state.sort === 'date' ? new Map([...known.keys(), ...(node?.files || []).map((f) => f.full)].map((n, i) => [n, i])) : null;
+  const sort = (a, b) => (order ? (order.get(a.name) ?? 1e9) - (order.get(b.name) ?? 1e9) : 0) || byName(a.name, b.name);
+  return [...folders.sort(sort), ...files.sort(sort)];
 }
 
 function drawCards() {
   cards.files = state.files;
   const root = listRoot();
-  const top = folderTree(state.files, root, '');
   const query = $('cards-search').value.trim().toLowerCase();
-  let node = top;
-  for (const part of cards.key ? cards.key.split('/') : []) node = node?.dirs.get(part);
-  const all = showingHidden();
-  if (!node && !all) [node, cards.key] = [top, ''];
-  $('cards-up').disabled = !cards.key;
+  if (cards.listing?.dir !== folderPath(cards.key)) readCardFolder(folderPath(cards.key));
+  $('cards-up').disabled = !cards.key && isTop(root);
   $('cards-close').hidden = !state.path;
   $('cards-hidden').hidden = !state.root;
   $('cards-hidden').setAttribute('aria-pressed', cards.showHidden);
 
-  // The path: the opened folder, then each folder down to this one, each one clickable.
-  const crumbs = [['', baseName(root) || root], ...cards.key.split('/').filter(Boolean)
+  // The path, each part clickable: up to three folders above the opened one, then it, then
+  // each folder down to this one.
+  const above = [];
+  for (let d = root; !isTop(d) && above.length < 3;) above.unshift(d = trimSep(dirName(d)));
+  const crumbs = [...above.map((d) => [null, baseName(d) || d, d.length === 2 ? d + '\\' : d]), ['', baseName(root) || root], ...cards.key.split('/').filter(Boolean)
     .map((part, i, all) => [all.slice(0, i + 1).join('/'), part])];
-  $('cards-path').replaceChildren(...crumbs.flatMap(([key, name], i) => {
+  $('cards-path').replaceChildren(...crumbs.flatMap(([key, name, dir], i) => {
     const b = document.createElement('button');
     b.type = 'button';
     b.textContent = name;
-    b.onclick = () => showFolder(key);
+    b.onclick = () => (key === null ? openAbove(dir) : showFolder(key));
+    if (key === null) b.className = 'above';
+    else b.dataset.folder = folderPath(key);
     return i ? [Object.assign(document.createElement('span'), { textContent: '›', className: 'sep' }), b] : [b];
   }));
   $('cards-path').hidden = Boolean(query);
 
   let items;
   if (query) {
-    items = (treeCache.order || [])
+    folderTree(state.files, root, '');
+    items = treeCache.order
       .filter((p) => p.slice(root.length + 1).toLowerCase().includes(query))
       .map((p) => ({ folder: false, path: p, name: baseName(p), where: dirName(p).slice(root.length + 1) || baseName(root) }));
-  } else if (all) {
-    if (cards.listing?.dir !== folderPath(cards.key)) readCardFolder(folderPath(cards.key));
-    items = withHidden(node);
   } else {
-    items = [
-      ...[...node.dirs].map(([name, child]) => ({ folder: true, name, key: cards.key ? cards.key + '/' + name : name, count: child.count })),
-      ...node.files.map((f) => ({ folder: false, path: f.path, name: f.full })),
-    ];
+    items = folderItems();
   }
   $('cards-note').hidden = items.length <= MAX_CARDS && items.length > 0;
-  $('cards-note').textContent = !items.length ? (query ? 'No files match.' : all && cards.listing.reading ? 'Reading…' : all && cards.listing.failed ? 'This folder could not be read.' : 'This folder is empty.')
+  $('cards-note').textContent = !items.length ? (query ? 'No files match.' : cards.listing.reading ? 'Reading…' : cards.listing.failed ? 'This folder could not be read.' : 'This folder is empty.')
     : `Showing ${MAX_CARDS.toLocaleString()} of ${items.length.toLocaleString()}. Search to narrow them down.`;
   cards.items = items.slice(0, MAX_CARDS);
   cards.focus = Math.max(0, cards.items.findIndex(isStart));
   thumbsSeen.disconnect();
   $('cards-grid').replaceChildren(...cards.items.map(cardElement));
   $('cards-grid').scrollTop = 0;
+  cards.from = null;
+  showPicked();
 }
 
 function cardElement(it, i) {
@@ -202,11 +224,13 @@ function cardElement(it, i) {
   sub.textContent = hidden ? 'Hidden' : it.folder && it.count === undefined ? 'Folder' : it.folder ? (it.count === 1 ? '1 file' : `${it.count.toLocaleString()} files`) : it.where || extOf(it.path).toUpperCase();
   card.append(thumb, name, sub);
   card.title = it.folder ? it.key : it.path;
+  card.draggable = true;
+  card.dataset.drag = cardPath(it);
+  if (moving.cut.has(card.dataset.drag)) card.classList.add('cut');
   if (it.folder) {
-    if (!it.system) card.append(hideButton(it.name, hidden));
+    card.dataset.folder = card.dataset.drag;
+    if (!it.system && state.root) card.append(hideButton(it.name, hidden));
   } else {
-    card.draggable = true;
-    card.dataset.drag = it.path;
     if (it.path === state.path) card.classList.add('current');
     if (THUMB_KINDS.has(kindOf(it.path))) {
       card.thumbPath = it.path;
@@ -221,6 +245,36 @@ function cardMenu(i, card, x, y) {
   if (it?.by?.length || it?.system) return;
   if (it?.folder) showFolderMenu(it, card, x, y);
   else if (it) showFileMenu(it.path, card, x, y);
+}
+
+// Picking cards to move together, as Explorer selects files: Ctrl+click or Ctrl+Space one,
+// Shift+click or Shift+arrows a run, Ctrl+A all.
+function pickCards(items) {
+  cards.picked = new Set(items.map(cardPath));
+  showPicked();
+}
+
+function togglePick(i) {
+  const p = cardPath(cards.items[i]);
+  if (!cards.picked.delete(p)) cards.picked.add(p);
+  cards.from = i;
+  showPicked();
+}
+
+function pickTo(i) {
+  const from = cards.from ?? cards.focus;
+  pickCards(cards.items.slice(Math.min(from, i), Math.max(from, i) + 1));
+}
+
+function showPicked() {
+  for (const el of $('cards-grid').children) {
+    const on = cards.picked.has(el.dataset.drag);
+    el.classList.toggle('picked', on);
+    el.setAttribute('aria-pressed', on);
+  }
+  const n = cards.picked.size;
+  $('cards-picked').hidden = !n;
+  $('cards-picked').textContent = `${n} selected`;
 }
 
 function activateCard(i, newTab = false) {
@@ -271,6 +325,7 @@ function onCardsKey(e) {
   }
   // An empty folder has no card to go up from.
   if (e.key === 'Backspace') { e.preventDefault(); return goUp(); }
+  if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); return pickCards(cards.items); }
   if (!card) return;
   const i = Number(card.dataset.index);
   const all = [...grid.children];
@@ -282,16 +337,22 @@ function onCardsKey(e) {
     next.tabIndex = 0;
     next.focus();
     next.scrollIntoView({ block: 'nearest' });
+    cards.focus = j;
+    if (e.shiftKey) { cards.from ??= i; pickTo(j); }
+    else {
+      cards.from = null;
+      if (!mod && cards.picked.size) pickCards([]);
+    }
   };
   switch (e.key) {
     case 'ArrowRight': go(i + 1); break;
     case 'ArrowLeft': go(i - 1); break;
     case 'ArrowDown': go(Math.min(cards.items.length - 1, i + cols)); break;
-    case 'ArrowUp': i < cols ? $('cards-search').focus() : go(i - cols); break;
+    case 'ArrowUp': i < cols ? e.shiftKey || $('cards-search').focus() : go(i - cols); break;
     case 'Home': go(0); break;
     case 'End': go(cards.items.length - 1); break;
-    case 'Enter':
-    case ' ': activateCard(i, mod); break;
+    case ' ': if (mod) { togglePick(i); break; } // falls through
+    case 'Enter': activateCard(i, mod); break;
     case 'ContextMenu': cardMenu(i, card); break;
     case 'F10': if (!e.shiftKey) return; cardMenu(i, card); break;
     default:

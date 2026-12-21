@@ -32,12 +32,6 @@ function keepTab(path = state.path) {
   if (t && !t.kept) { t.kept = true; drawTabs(); }
 }
 
-// After a rename, the tab follows the file.
-function renameTab(from, to) {
-  for (const t of tabs.list) if (t.path === from) t.path = to;
-  drawTabs();
-}
-
 async function closeTab(path) {
   if (!(await endEditing(path))) return;
   const i = tabs.list.findIndex((t) => t.path === path);

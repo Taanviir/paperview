@@ -50,10 +50,13 @@ $('folder-view').addEventListener('keydown', onCardsKey);
 $('cards-grid').addEventListener('click', (e) => {
   const card = e.target.closest('.card');
   // The second half of a double-click would land on a card in the folder just opened.
-  if (!card || e.detail > 1) return;
+  if (!card) return pickCards([]);
+  if (e.detail > 1) return;
   const i = Number(card.dataset.index);
   if (e.target.closest('.hide')) return hideCardFolder(i, 'path');
-  activateCard(i, e.ctrlKey || e.metaKey);
+  if (e.ctrlKey || e.metaKey) return togglePick(i);
+  if (e.shiftKey) return pickTo(i);
+  activateCard(i);
 });
 $('cards-grid').addEventListener('auxclick', (e) => {
   const it = cards.items[e.target.closest('.card')?.dataset.index];
@@ -95,7 +98,8 @@ viewer.addEventListener('wheel', (e) => {
 
 // While browsing a folder, only the keys that don't act on the open file.
 function onBrowseKey(e, mod, k) {
-  if (e.key === 'Escape') leaveFolder();
+  if (e.key === 'Escape') cards.picked.size ? pickCards([]) : leaveFolder();
+  else if (mod && !e.shiftKey && k === 'v') paste();
   else if (mod && e.altKey && k === 'h') toggleHiddenCards();
   else if (mod && !e.shiftKey && k === 'w') leaveFolder();
   else if (mod && !e.shiftKey && k === 'f') $('cards-search').focus();
@@ -113,7 +117,14 @@ document.addEventListener('keydown', (e) => {
   if (document.querySelector('dialog[open]')) return;
   if (onPresentKey(e)) return;
   const k = e.key.toLowerCase();
-  if (browsing() && onBrowseKey(e, mod, k)) return;
+  // Moving files, from the list or the cards.
+  if (mod && !e.shiftKey && !e.altKey && !editing) {
+    const listed = $('doc-list').contains(el);
+    if ((k === 'x' || k === 'm') && movable().length) { e.preventDefault(); return k === 'x' ? cut() : moveTo(); }
+    if (k === 'v' && listed) { e.preventDefault(); return paste(); }
+    if (k === 'z' && !editActive() && moving.undo.length) { e.preventDefault(); return undoMove(); }
+  }
+  if (browsing() && !(editing && mod && 'xvcza'.includes(k)) && onBrowseKey(e, mod, k)) return;
   if (mod && k === 'o') { e.preventDefault(); openPicker(); }
   else if (mod && k === 'd') { e.preventDefault(); pickCompare(); }
   else if (e.key === 'F7' && compare) { e.preventDefault(); stepChange(e.shiftKey ? -1 : 1); }
@@ -174,15 +185,6 @@ document.addEventListener('click', (e) => {
     if (to) viewer.scrollTop += to.getBoundingClientRect().top - viewer.getBoundingClientRect().top - 16;
   } else if (a.dataset.local) openAny(a.dataset.local);
   else if (/^(https?|mailto):/i.test(a.href)) window.open(a.href);
-});
-
-document.addEventListener('dragover', (e) => { e.preventDefault(); document.body.classList.add('dragging'); });
-document.addEventListener('dragleave', (e) => { if (!e.relatedTarget) document.body.classList.remove('dragging'); });
-document.addEventListener('drop', (e) => {
-  e.preventDefault();
-  document.body.classList.remove('dragging');
-  const f = e.dataTransfer.files[0];
-  if (f) openAny(window.api.pathForFile(f));
 });
 
 window.addEventListener('beforeunload', (e) => {

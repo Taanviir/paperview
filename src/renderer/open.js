@@ -165,6 +165,8 @@ async function loadFiles(dir, deep) {
   if (seq !== listSeq) return null;
   if (!r) return false;
   state.files = r.files;
+  state.reading = false;
+  state.stubs = [];
   pdfText.clear();
   if (r.truncated) toast('This folder is very large; only part of it is listed.', 5000);
   if (state.sort === 'date') await loadTimes();
@@ -178,7 +180,7 @@ async function refreshList() {
   if (!state.root) {
     if (!state.path || (await loadFiles(dirName(state.path), false)) === null) return;
   } else if (state.path && !state.files.includes(state.path) && !isLeftOut(state.path)) {
-    if ((await loadFiles(state.root, true)) === null) return;  // e.g. a copy just saved under the folder
+    if (!state.reading) state.files = [...state.files, state.path];  // e.g. a copy just saved under the folder
   }
   renderList();
 }

@@ -6,6 +6,8 @@ const { statSync, readFileSync, writeFileSync, watchFile, unwatchFile, realpathS
 
 const { Access, Chosen } = require('./access.js');
 const { search } = require('./search.js');
+const { walk, skipDir } = require('./walk.js');
+const { moveInto } = require('./moves.js');
 const { setupUpdates } = require('./updates.js');
 const { setupPicker, createView, showPicker } = require('./picker/main.js');
 const { setupEditor, attachEditor, settleAll } = require('./editor/main.js');
@@ -86,24 +88,7 @@ function savedBounds() {
 // "~$" files are the lock files Office leaves next to open documents.
 // The others are Windows' and macOS's own bookkeeping.
 const isDoc = (name) => !/^(~\$.*|desktop\.ini|thumbs\.db|\.ds_store)$/i.test(name);
-// Hidden, system ($Recycle.Bin) and package folders never hold documents worth listing.
-const skipDir = (name) => /^[.$]/.test(name) || name === 'node_modules';
 const MAX_DIRS = 20000;
-
-// hidden: the folders the user chose to hide, by name anywhere ("dist") or by full path,
-// both in lower case since Windows paths ignore case.
-async function findDocs(dir, deep, out, seen, hidden) {
-  if (seen.dirs++ >= MAX_DIRS) return (seen.truncated = true);
-  const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
-  const subdirs = [];
-  for (const e of entries) {
-    const p = path.join(dir, e.name);
-    if (e.isFile() && isDoc(e.name)) out.push(p);
-    else if (deep && e.isDirectory() && !skipDir(e.name) && !hidden.names.has(e.name.toLowerCase()) && !hidden.paths.has(p.toLowerCase())) subdirs.push(p);
-  }
-  // Subfolders are read in parallel; the sidebar sorts the result.
-  await Promise.all(subdirs.map((p) => findDocs(p, deep, out, seen, hidden)));
-}
 
 function createWindow() {
   const saved = savedBounds();
@@ -116,6 +101,7 @@ function createWindow() {
     title: 'Paperview',
     webPreferences: { preload: path.join(__dirname, 'preload.js') },
   });
+  noteInput(win.webContents);
   Menu.setApplicationMenu(null);
   // Placed after creation: a first window given x and y gets resized a few pixels as
   // Windows applies display scaling, and would grow every launch.
@@ -211,7 +197,7 @@ setupPicker({
   recent: () => access.list().reverse(),
   pick: (p, mode) => {
     grantAny(p);
-    win.webContents.send(mode === 'compare' ? 'compare-path' : 'open-path', p);
+    win.webContents.send({ compare: 'compare-path', move: 'move-to' }[mode] || 'open-path', p);
   },
 });
 setupEditor({
@@ -221,7 +207,7 @@ setupEditor({
     win.webContents.send('open-path', p);
   },
 });
-ipcMain.handle('show-picker', (_e, start, mode) => showPicker(start, mode));
+ipcMain.handle('show-picker', (_e, start, mode, count) => showPicker(start, mode, count));
 
 ipcMain.handle('initial-file', () => {
   const file = fileFromArgs(process.argv);
@@ -304,6 +290,9 @@ ipcMain.handle('open-in-browser', async (_e, p) => {
 });
 
 // Every supported file in dir, and in its subfolders when deep. null if dir is not a folder.
+// hide: the folders the user chose to hide, by name anywhere ("dist") or by full path, both
+// compared in lower case since Windows paths ignore case. A newer listing ends an older one.
+let listing = 0;
 ipcMain.handle('list-docs', async (_e, dir, deep, hide) => {
   if (!(await access.reaches(dir, fs.realpath))) return null;
   // Async: a WSL folder can take seconds to answer while WSL starts, and a sync check
@@ -312,9 +301,17 @@ ipcMain.handle('list-docs', async (_e, dir, deep, hide) => {
   const strings = (a) => new Set((Array.isArray(a) ? a : []).filter((x) => typeof x === 'string').map((x) => x.toLowerCase()));
   const hidden = { names: strings(hide?.names), paths: strings(hide?.paths) };
   const files = [];
-  const seen = { dirs: 0, truncated: false };
-  await findDocs(dir, deep, files, seen, hidden);
-  return { files, truncated: seen.truncated };
+  const mine = ++listing;
+  const whole = await walk([dir], (at, entries) => {
+    const into = [];
+    for (const e of entries) {
+      if (e.isFile() && isDoc(e.name)) files.push(path.join(at, e.name));
+      else if (deep && e.isDirectory() && !skipDir(e.name) && !hidden.names.has(e.name.toLowerCase())
+        && !hidden.paths.has(path.join(at, e.name).toLowerCase())) into.push(e.name);
+    }
+    return into;
+  }, { max: MAX_DIRS, stopped: () => mine !== listing });
+  return { files, truncated: !whole };
 });
 
 // What's directly in one folder, folders that list-docs skips included. null if unreadable.
@@ -325,6 +322,25 @@ ipcMain.handle('list-folder', async (_e, dir) => {
     dirs: entries.filter((e) => e.isDirectory()).map((e) => e.name),
     files: entries.filter((e) => e.isFile() && isDoc(e.name)).map((e) => e.name),
   };
+});
+
+// The folder above an opened one, which the page can't reach by itself. Only right after a
+// real key press or click, which a document can't make up, and once for each.
+let inputAt = 0;
+function noteInput(contents) {
+  contents.on('before-input-event', (_e, input) => { if (input.type === 'keyDown') inputAt = Date.now(); });
+  contents.on('input-event', (_e, input) => { if (input.type === 'mouseUp') inputAt = Date.now(); });
+}
+ipcMain.handle('open-above', (_e, dir, above) => {
+  if (Date.now() - inputAt > 1500 || !access.allows(dir) || typeof above !== 'string') return false;
+  inputAt = 0;
+  let up = path.resolve(dir);
+  do {
+    if (up === path.dirname(up)) return false;
+    up = path.dirname(up);
+  } while (up !== path.resolve(above));
+  grant(up, true);
+  return true;
 });
 
 // The renderer shows untrusted documents, so it may only write where the user just chose
@@ -427,10 +443,28 @@ ipcMain.handle('rename-file', async (_e, p, name) => {
 });
 
 // Drag a file from the list into an email or another app.
-ipcMain.on('start-drag', async (e, p) => {
-  if (!(await access.reaches(p, fs.realpath))) return;
-  const icon = await app.getFileIcon(p, { size: 'normal' }).catch(() => null);
-  if (icon) e.sender.startDrag({ file: p, icon });
+ipcMain.on('start-drag', async (e, files) => {
+  if (!Array.isArray(files) || !files.length) return;
+  for (const p of files) if (!(await access.reaches(p, fs.realpath))) return;
+  const icon = await app.getFileIcon(files[0], { size: 'normal' }).catch(() => null);
+  if (icon) e.sender.startDrag({ file: files[0], files, icon });
+});
+
+// Both ends must be in opened folders. Each item is tried; the ones that can't go say why.
+ipcMain.handle('move-files', async (_e, files, dir) => {
+  await mustAllow(dir);
+  if (!(await fs.stat(dir).then((st) => st.isDirectory(), () => false))) throw new Error('That folder is no longer there.');
+  const out = [];
+  for (const from of Array.isArray(files) ? files : []) {
+    try {
+      // The folder it's in decides, not where a link leads: moving a link moves the link.
+      await mustAllow(path.dirname(from));
+      out.push({ from, to: await moveInto(from, dir) });
+    } catch (e) {
+      out.push({ from, error: e.message });
+    }
+  }
+  return out;
 });
 
 // Files under the opened folder that hold some text, with the lines it's on.
