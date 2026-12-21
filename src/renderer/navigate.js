@@ -288,7 +288,7 @@ function places() {
 function savePlace() {
   if (!state.path || !viewer.scrollHeight) return;
   const all = places();
-  all[state.path] = { at: viewer.scrollTop / viewer.scrollHeight, zoom: state.zoom, fit: state.fit, t: Date.now() };
+  all[state.path] = { at: viewer.scrollTop / viewer.scrollHeight, zoom: state.zoom, fit: state.fit, mark: state.view?.mark?.() || undefined, t: Date.now() };
   const keys = Object.keys(all);
   if (keys.length > 300) keys.sort((a, b) => all[a].t - all[b].t).slice(0, keys.length - 300).forEach((k) => delete all[k]);
   localStorage.setItem(PLACES, JSON.stringify(all));
@@ -300,6 +300,7 @@ function restorePlace(path) {
   if (!p) return false;
   state.fit = p.fit !== false;
   applyZoom(state.fit ? fitZoom() : p.zoom || 1);
-  viewer.scrollTop = p.at * viewer.scrollHeight;
+  if (p.mark && state.view?.toMark) state.view.toMark(p.mark);
+  else viewer.scrollTop = p.at * viewer.scrollHeight;
   return true;
 }

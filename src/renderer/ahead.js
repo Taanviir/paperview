@@ -13,6 +13,9 @@ for (const type of ['keydown', 'wheel', 'pointerdown']) {
   window.addEventListener(type, (e) => { if (e.repeat || !e.key?.startsWith('Arrow')) ahead.input = performance.now(); }, { capture: true, passive: true });
 }
 
+// Whether the user has paused.
+const resting = () => performance.now() - ahead.input >= 250;
+
 function lookAhead() {
   clearTimeout(ahead.timer);
   ahead.timer = setTimeout(fillAhead, 60);
@@ -42,7 +45,7 @@ async function readAhead(a) {
   a.bytes = r.data;
   if (!(a.bytes.length <= DRAW_AHEAD[kind])) return;
   // Not while the user is scrolling or typing. Once the file is asked for, openPath draws it.
-  while (!a.wanted && !a.dropped && performance.now() - ahead.input < 250) await new Promise((r) => setTimeout(r, 40));
+  while (!a.wanted && !a.dropped && !resting()) await new Promise((r) => setTimeout(r, 40));
   if (a.wanted || a.dropped) return;
   const stage = document.createElement('div');
   stage.className = 'stage';

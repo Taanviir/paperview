@@ -51,12 +51,13 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
     return;
   }
   if (!reload) savePlace();
+  const keepMark = state.view?.mark?.();
   endCompare();
   state.cleanup?.();
   state.cleanup = cleanup || null;
   state.view = view;
   stage.classList.remove('stage');
-  const keep = { zoom: state.zoom, fit: state.fit, top: viewer.scrollTop, left: viewer.scrollLeft };
+  const keep = { zoom: state.zoom, fit: state.fit, top: viewer.scrollTop, left: viewer.scrollLeft, mark: reload && keepMark };
   const before = state.path;
   docEl.replaceChildren(stage);
   window.api.clearCache();  // drop the previous file's decoded pictures
@@ -82,7 +83,8 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   if (reload) {
     state.fit = keep.fit;
     applyZoom(keep.fit ? fitZoom() : keep.zoom);
-    viewer.scrollTop = keep.top;
+    if (keep.mark && state.view?.toMark) state.view.toMark(keep.mark);
+    else viewer.scrollTop = keep.top;
     viewer.scrollLeft = keep.left;
   } else if (!restorePlace(path)) {
     fit();

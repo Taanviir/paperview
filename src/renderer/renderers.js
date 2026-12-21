@@ -196,22 +196,65 @@ const loadPptx = () =>
   (pptxModule ||= import('../../node_modules/@aiden0z/pptx-renderer/dist/aiden0z-pptx-renderer.browser.es.js')
     .catch((e) => { pptxModule = null; throw e; }));
 
+// Every slide has its place from the start. The first two are drawn before the deck shows,
+// the ones that come into view right away, and the rest between the user's actions.
 async function renderPptx(bytes, host) {
   const { PptxViewer, RECOMMENDED_ZIP_LIMITS } = await loadPptx();
   host.classList.add('pv-slides');
-  const viewer = await PptxViewer.open(bytes, host, {
+  let mount;
+  const deck = await PptxViewer.open(bytes, host, {
     fitMode: 'none',
     zoomPercent: 100,
     zipLimits: RECOMMENDED_ZIP_LIMITS,
     pdfjs: false,
-    listOptions: { windowed: false },  // every slide in the DOM, so PDF export gets them all
+    // The library's own way takes slides away again once out of view, along with anything
+    // placed on them. mountLater, from the patch in patches/, hands over the drawing instead.
+    listOptions: { windowed: true, initialSlides: 2, batchSize: 1000, mountLater: (fn) => (mount = fn) },
   });
-  host.querySelectorAll('[data-slide-index] > div').forEach((p) => p.classList.add('pv-page'));
-  if (!host.querySelector('.pv-page')) {
-    viewer.destroy();
+  const slides = [...host.querySelectorAll('[data-slide-index] > div')];
+  if (!slides.length) {
+    deck.destroy();
     throw new Error('No slides found');
   }
-  return () => viewer.destroy();
+  slides.forEach((p) => p.classList.add('pv-page'));
+  const left = new Set(slides.slice(2));
+  const draw = (p) => {
+    if (!left.delete(p)) return;
+    seen.unobserve(p);
+    const placed = [...p.querySelectorAll('.stamp')];  // drawing a slide empties its box
+    mount(slides.indexOf(p));
+    p.append(...placed);
+  };
+  const seen = new IntersectionObserver((entries) => entries.forEach((e) => e.isIntersecting && draw(e.target)), { root: viewer, rootMargin: '600px 0px' });
+  left.forEach((p) => seen.observe(p));
+
+  const rest = drawRest(left, draw);
+  return {
+    cleanup: () => { rest.stop(); seen.disconnect(); deck.destroy(); },
+    ensureText: rest.now,
+    beforePrint: rest.now,
+    outline: () => rest.now().then(headingOutline),
+  };
+}
+
+// Does work(item) for everything in the set, a little at a time while the user pauses.
+// now() goes on without waiting for a pause; both end when the set is empty.
+function drawRest(left, work) {
+  let stopped = false, hurry = false;
+  const done = (async () => {
+    let since = 0;
+    while (left.size && !stopped) {
+      if (!hurry && !resting()) { await new Promise((r) => setTimeout(r, 60)); continue; }
+      if (performance.now() - since > 10) {
+        await new Promise((r) => setTimeout(r));
+        since = performance.now();
+        if (stopped) return;
+      }
+      const [next] = left;
+      if (next) work(next);
+    }
+  })();
+  return { stop: () => (stopped = true), now: () => { hurry = true; return done; } };
 }
 
 // Large photos are shown at most this wide; saving writes them back at full size.
@@ -793,10 +836,11 @@ async function renderText(bytes, host, path) {
   if (!['md', 'markdown'].includes(extOf(path))) {
     const pre = document.createElement('pre');
     const colored = extOf(path) !== 'txt' && await colorCode(text, extOf(path)).catch(() => null);
-    if (colored) pre.innerHTML = colored;
-    else pre.textContent = text || 'This file is empty.';
     page.append(pre);
     host.append(stack);
+    if (text.length > BLOCK_CHARS * 3) return textInBlocks(pre, text, colored);
+    if (colored) pre.innerHTML = colored;
+    else pre.textContent = text || 'This file is empty.';
     return;
   }
   const urls = [];
@@ -814,6 +858,70 @@ async function colorCode(text, ext) {
   const hljs = await loadHljs();
   const language = LANGUAGES[ext] || ext;
   return hljs.getLanguage(language) ? hljs.highlight(text, { language, ignoreIllegals: true }).value : null;
+}
+
+// A long text goes in as blocks of whole lines, and the browser lays out only those in view:
+// all at once, a big log takes half a second. Until a block has been laid out its height is
+// worked out from its lines; the real heights follow while the user pauses.
+const BLOCK_CHARS = 8000;
+function textInBlocks(pre, text, colored) {
+  const lines = text.split('\n');
+  const shown = colored ? colored.split('\n') : lines;
+  const font = document.createElement('canvas').getContext('2d');
+  font.font = '13px Consolas, "Cascadia Mono", monospace';
+  const perLine = Math.max(20, Math.floor(708 / font.measureText('0').width));  // the page's width inside its margins
+  const blocks = [];
+  let open = [];  // the colour tags the next block starts inside of
+  for (let from = 0; from < lines.length;) {
+    let to = from, chars = 0, rows = 0;
+    for (; to < lines.length && (to === from || chars < BLOCK_CHARS); to++) {
+      chars += lines[to].length + 1;
+      rows += Math.max(1, Math.ceil((lines[to].length + 7 * (lines[to].match(/\t/g)?.length || 0)) / perLine));
+    }
+    const part = shown.slice(from, to).join('\n') + (to < lines.length ? '\n' : '');
+    const el = document.createElement('div');
+    el.className = 'text-block';
+    if (colored) {
+      const before = open.join('');
+      open = [...open];
+      for (const [tag] of part.matchAll(/<span[^>]*>|<\/span>/g)) tag === '</span>' ? open.pop() : open.push(tag);
+      el.innerHTML = before + part + '</span>'.repeat(open.length);
+    } else {
+      el.textContent = part;
+    }
+    el.style.containIntrinsicHeight = rows * 19.5 + 'px';
+    blocks.push(el);
+    from = to;
+  }
+  pre.replaceChildren(...blocks);
+
+  const left = new Set(blocks);
+  const measure = (el) => {
+    if (!left.delete(el)) return;
+    el.style.contentVisibility = 'visible';
+    const height = el.getBoundingClientRect().height / scaleOf(el);
+    el.style.containIntrinsicHeight = height + 'px';
+    el.style.contentVisibility = '';
+  };
+  const rest = drawRest(left, measure);
+  return {
+    cleanup: rest.stop,
+    ensureText: rest.now,
+    // The place in the text, as a block and how far down it: heights above may still change.
+    mark() {
+      const top = viewer.getBoundingClientRect().top;
+      const i = blocks.findIndex((el) => el.getBoundingClientRect().bottom > top);
+      if (i < 0) return null;
+      const box = blocks[i].getBoundingClientRect();
+      return { i, at: (top - box.top) / box.height };
+    },
+    toMark({ i, at }) {
+      const el = blocks[Math.min(i, blocks.length - 1)];
+      measure(el);
+      const box = el.getBoundingClientRect();
+      viewer.scrollTop += box.top + at * box.height - viewer.getBoundingClientRect().top;
+    },
+  };
 }
 
 // In place of a file that isn't text or anything Paperview draws. It still counts as open,
