@@ -100,6 +100,15 @@ const focusCard = () => ($('cards-grid').querySelector('.card[tabindex="0"]') ||
 
 const showingHidden = () => cards.showHidden && Boolean(state.root);
 
+// From a file: its folder, with the hidden ones among the rest.
+function showHiddenFolders() {
+  if (!cards.showHidden) {
+    cards.showHidden = true;
+    localStorage.setItem('showHidden', 'yes');
+  }
+  showFolder(state.path && !isLeftOut(state.path) ? fileFolder() : listDir());
+}
+
 function toggleHiddenCards() {
   cards.showHidden = !cards.showHidden;
   localStorage.setItem('showHidden', cards.showHidden ? 'yes' : 'no');

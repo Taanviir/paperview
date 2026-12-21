@@ -78,7 +78,7 @@ Click the list, or press Ctrl+Shift+F then ↓, to move through it with the keyb
 
 Point at a folder in the list and click the eye to hide it, or select it and press **Ctrl+H**. To hide every folder with that name, right-click it or press **Ctrl+Shift+H**. The name is then hidden anywhere, which suits folders like `dist`, `venv` or `build`. Hidden folders aren't read at all, so hiding a big one also makes its parent open faster.
 
-"N hidden folders" at the bottom of the list, or **Ctrl+Alt+H**, shows what's hidden in the opened folder, with **Show again** for each. ↑ and ↓ go through them. After you hide a folder the next row is selected, so you can hide several in a row.
+**Ctrl+Alt+H** shows what's hidden, among the other folders. The eye or Ctrl+H on one puts it back, or on one hidden by name, every folder with that name. After you hide a folder the next row is selected, so you can hide several in a row.
 
 ## Moving files
 
@@ -253,7 +253,7 @@ F1 or the ? button shows these in the app.
 | Ctrl+Z | Undo the last move |
 | Ctrl+H | Hide the selected folder |
 | Ctrl+Shift+H | Hide every folder with the selected folder's name |
-| Ctrl+Alt+H | List hidden folders; while browsing, show them |
+| Ctrl+Alt+H | Show hidden folders, or leave them out again |
 | Ctrl+I | Details and outline |
 | F5 | Read the open file and the folder again |
 | Shift+F5 | Present |

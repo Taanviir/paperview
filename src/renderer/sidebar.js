@@ -59,7 +59,6 @@ function renderList() {
   if (current >= 0 || !here) tree.shown = here;
   drawRows(true);
   if (hadFocus) drawn.get(tree.focus)?.focus({ preventScroll: true });
-  fillHiddenList();
   lookAhead();
   if (browsing() && cards.files !== state.files) redrawCards();
 }
@@ -260,7 +259,7 @@ function onTreeKey(e) {
   }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   switch (e.key) {
-    case 'ArrowDown': i === rows.length - 1 && !$('hidden-note').hidden ? $('hidden-note').focus() : stepTo(i + 1, e.repeat); break;
+    case 'ArrowDown': stepTo(i + 1, e.repeat); break;
     case 'ArrowUp': i === 0 && state.root ? focusFilter() : stepTo(i - 1, e.repeat); break;
     case 'Home': stepTo(0); break;
     case 'End': stepTo(rows.length - 1); break;
@@ -346,17 +345,15 @@ function hideFolder(how, r, fromCards = false) {
   renderList();
   // On to the row that took its place, so several can be hidden in a row by keyboard.
   if (!fromCards) {
-    if (tree.rows.length) focusRow(Math.min(Math.max(0, at), tree.rows.length - 1));
-    else $('hidden-note').focus();
+    focusRow(Math.min(Math.max(0, at), tree.rows.length - 1));
   }
-  toast((how === 'name' ? `Folders named "${r.name}" are hidden.` : `"${r.name}" is hidden.`) + ' Ctrl+Alt+H lists hidden folders.', 3500);
+  toast((how === 'name' ? `Folders named "${r.name}" are hidden.` : `"${r.name}" is hidden.`) + ' Ctrl+Alt+H shows hidden folders.', 3500);
 }
 
 async function showHiddenAgain(kind, value) {
   const h = hiddenFolders();
   h[kind] = h[kind].filter((x) => x !== value);
   saveHidden(h);
-  fillHiddenList();
   if (state.root && (await loadFiles(state.root, true))) renderList();
 }
 
@@ -377,62 +374,6 @@ function showFolderMenu(r, anchor, x, y) {
     else hideFolder(how, r);
   };
   showMenu(menu, anchor, x, y);
-}
-
-function openHiddenList() {
-  if (!state.root) return toast('Open a folder first.');
-  fillHiddenList();
-  $('hidden-dialog').showModal();
-}
-
-// ↑ and ↓ go through the list and on to Done; Esc closes, as in any dialog.
-$('hidden-dialog').addEventListener('keydown', (e) => {
-  const buttons = [...$('hidden-dialog').querySelectorAll('button')];
-  const i = buttons.indexOf(document.activeElement);
-  const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: buttons.length - 1 }[e.key];
-  if (to === undefined) return;
-  e.preventDefault();
-  buttons[Math.min(Math.max(0, to), buttons.length - 1)].focus();
-});
-// The dialog gives focus back to where it was; if that's gone, it goes to the file list.
-$('hidden-dialog').addEventListener('close', () => {
-  const at = document.activeElement;  // still in the closed dialog when there was nowhere to go back to
-  if ((at === document.body || $('hidden-dialog').contains(at)) && sidebarShown() && tree.rows.length) focusRow(Math.max(0, tree.focus));
-});
-$('hidden-note').onclick = openHiddenList;
-$('hidden-note').addEventListener('keydown', (e) => {
-  if (e.key !== 'ArrowUp' || !tree.rows.length) return;
-  e.preventDefault();
-  focusRow(tree.rows.length - 1);
-});
-
-// Only what's hidden in the opened folder; folders hidden by name are hidden everywhere.
-function fillHiddenList() {
-  const h = hiddenFolders();
-  const root = listRoot().toLowerCase() + '\\';
-  h.paths = h.paths.filter((p) => p.toLowerCase().startsWith(root));
-  const items = [
-    ...h.names.map((n) => ['names', n, `Every folder named "${n}"`]),
-    ...h.paths.map((p) => ['paths', p, p]),
-  ].map(([kind, value, text]) => {
-    const li = document.createElement('li');
-    const label = document.createElement('span');
-    label.textContent = text;
-    const show = document.createElement('button');
-    show.type = 'button';
-    show.textContent = 'Show again';
-    show.onclick = () => showHiddenAgain(kind, value);
-    li.append(label, show);
-    return li;
-  });
-  // If the focused button goes away, the one after it takes the focus, else Done.
-  const at = [...$('hidden-items').children].indexOf(document.activeElement.closest('li'));
-  $('hidden-items').replaceChildren(...items);
-  if (at >= 0) (items[Math.min(at, items.length - 1)] || $('hidden-dialog').querySelector('.row')).querySelector('button').focus();
-  $('hidden-empty').hidden = items.length > 0;
-  const count = items.length;
-  $('hidden-note').hidden = !count || !state.root;
-  $('hidden-note').textContent = count === 1 ? '1 hidden folder' : `${count} hidden folders`;
 }
 
 function focusFilter() {

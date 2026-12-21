@@ -139,7 +139,7 @@ document.addEventListener('keydown', (e) => {
   else if (mod && !e.shiftKey && k === 'p') { e.preventDefault(); openQuick(); }
   else if (e.altKey && e.key === 'ArrowUp') { e.preventDefault(); goUp(); }
   else if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); goHistory(e.key === 'ArrowLeft' ? -1 : 1); }
-  else if (mod && e.altKey && k === 'h') { e.preventDefault(); openHiddenList(); }
+  else if (mod && e.altKey && k === 'h') { e.preventDefault(); showHiddenFolders(); }
   else if (mod && k === 'h') {
     e.preventDefault();
     const r = $('doc-list').contains(document.activeElement) ? tree.rows[tree.focus] : null;

@@ -2,9 +2,14 @@
 // leaves the exe alone and this runs Windows' own rcedit.exe on it through WSL interop,
 // before the installer and zip are made from it.
 const { execFileSync } = require('child_process');
+const fs = require('fs');
 const path = require('path');
 
 exports.default = async ({ appOutDir, packager }) => {
+  // 25 MB for compiling WebGPU shaders. Only PDF.js asks for WebGPU, for one rare kind of
+  // colour blend, and draws it without when it's missing.
+  fs.rmSync(path.join(appOutDir, 'dxcompiler.dll'));
+
   const { productName, version, copyright } = packager.appInfo;
   const win = (p) => execFileSync('wslpath', ['-w', p]).toString().trim();
   execFileSync(path.join(__dirname, '..', 'node_modules/.cache/rcedit/rcedit-x64.exe'), [
