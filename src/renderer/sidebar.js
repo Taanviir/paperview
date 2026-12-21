@@ -272,7 +272,7 @@ function hideFolder(how, r) {
   if (how === 'path') h.paths.push(folderPath(r.key));
   saveHidden(h);
   state.files = state.files.filter((f) => !isHiddenFile(f, h));
-  if (state.path && state.root && isHiddenFile(state.path, h)) closeFile();
+  if (state.path && state.root && isHiddenFile(state.path, h) && !edit.files.has(state.path)) closeFile();
   renderList();
   // On to the row that took its place, so several can be hidden in a row by keyboard.
   if (!$('cards-dialog').open) {

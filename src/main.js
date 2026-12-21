@@ -8,6 +8,7 @@ const { Access, Chosen } = require('./access.js');
 const { search } = require('./search.js');
 const { setupUpdates } = require('./updates.js');
 const { setupPicker, createView, showPicker } = require('./picker/main.js');
+const { setupEditor, attachEditor, settleAll } = require('./editor/main.js');
 
 // Scrollbars that float over the content and fade when idle, as in VS Code, so a page
 // that starts to scroll doesn't shift sideways by a scrollbar's width.
@@ -153,6 +154,7 @@ function createWindow() {
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   createView(win);
+  attachEditor(win);
 }
 
 // Links always ask first. Besides being polite, it means a document can't quietly send
@@ -198,7 +200,7 @@ if (!app.requestSingleInstanceLock()) {
     loadTheme();
     allowOnlyAppFiles();
     createWindow();
-    setupUpdates((update) => win?.webContents.send('update', update));
+    setupUpdates((update) => win?.webContents.send('update', update), settleAll);
   });
   app.on('window-all-closed', () => app.quit());
 }
@@ -210,6 +212,13 @@ setupPicker({
   pick: (p, mode) => {
     grantAny(p);
     win.webContents.send(mode === 'compare' ? 'compare-path' : 'open-path', p);
+  },
+});
+setupEditor({
+  reaches: (p) => access.reaches(p, fs.realpath),
+  dropped: (p) => {
+    grantAny(p);
+    win.webContents.send('open-path', p);
   },
 });
 ipcMain.handle('show-picker', (_e, start, mode) => showPicker(start, mode));

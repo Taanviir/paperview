@@ -89,6 +89,7 @@ async function showPicker(start, how) {
   start = typeof start === 'string' ? start : '';
   const twins = mode === 'compare' ? await sameNameNearby(start) : [];
   await loaded;
+  win.contentView.addChildView(view);  // over the editor, if that came later
   view.setVisible(true);
   view.webContents.focus();
   view.webContents.send('picker-show', mode === 'compare' ? path.dirname(start) : start, mode, twins);
@@ -110,6 +111,7 @@ async function sameNameNearby(file) {
 function hidePicker() {
   view.setVisible(false);
   win.webContents.focus();
+  win.webContents.send('picker-closed');
 }
 
 // A drive that doesn't answer within a second, such as a lost network drive, is left out.

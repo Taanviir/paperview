@@ -8,6 +8,7 @@
 // a slideshow.
 function present() {
   if (!state.path || state.presenting) return;
+  if (editActive()) return toast('Go back to reading first (Ctrl+E).');
   state.presenting = true;
   document.body.classList.add('presenting');
   closeFind();
@@ -90,5 +91,5 @@ window.api.onUpdate(({ version, ready }) => {
   b.hidden = false;
   b.textContent = ready ? `Restart to update to ${version}` : `Paperview ${version} is out`;
   b.title = ready ? 'It also updates the next time you close Paperview.' : 'Opens the download page.';
-  b.onclick = () => (ready ? window.api.installUpdate() : window.open('https://github.com/Taanviir/paperview/releases/latest'));
+  b.onclick = () => (ready ? confirmDiscard() && window.api.installUpdate() : window.open('https://github.com/Taanviir/paperview/releases/latest'));
 });

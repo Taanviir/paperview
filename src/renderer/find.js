@@ -5,6 +5,7 @@ const finder = { ranges: [], index: -1 };
 
 function openFind() {
   if (!state.path) return;
+  if (editActive()) return window.api.editDo('find', $('find-input').value).then(() => window.api.editShow(state.path, true));
   const bar = $('find-bar');
   bar.hidden = false;
   $('find-input').focus();

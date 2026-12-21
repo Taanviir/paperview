@@ -91,6 +91,7 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
     rememberVisit(path);
     tabOpened(path, before);
   }
+  syncEditor();
   updatePageIndicator();
   refreshList();
   updateInfo();
@@ -121,6 +122,7 @@ function closeFile() {
     ? 'Pick a file from the list on the left.'
     : 'Open a document, slides, an image or a folder, or drop one here.';
   setDocLoaded(false);
+  syncEditor();
   renderList();
   drawTabs();
 }
@@ -135,6 +137,8 @@ function onFileChanged(path, gone) {
   changedTimer = setTimeout(() => {
     if (path !== state.path) return;
     if (gone) return toast('This file was moved or deleted.', 5000);
+    window.api.editChanged(path);
+    if (document.body.classList.contains('previewing')) return;  // it shows the editor's text
     if (state.stamps.length) return toast('This file changed on disk. Save your items, then press F5 to see the new version.', 7000);
     openPath(path, true);
   }, 400);
@@ -171,7 +175,8 @@ async function refreshList() {
 
 // F5: read the open file and the folder again.
 async function rereadFolder() {
-  if (state.path) await openPath(state.path, true);
+  if (editActive()) window.api.editChanged(state.path);
+  else if (state.path) await openPath(state.path, true);
   if (!listDir() || !(await loadFiles(listDir(), Boolean(state.root)))) return;
   renderList();
   toast('Read again.', 1500);

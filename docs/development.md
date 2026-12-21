@@ -42,8 +42,9 @@ pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`)
 | `src/access.js` | Which paths the page may read: only inside places the user opened. Also the one-use rule for save paths. |
 | `src/preload.js` | The small API the page can call (`window.api`). |
 | `src/picker/` | The Open panel: its own page over the window, with its own small API. `main.js` is its main-process side, `paths.js` turns typed paths into Windows ones. |
+| `src/editor/` | The text editor: also a page of its own, over the file. `main.js` is its main-process side, `text-file.js` keeps encodings and line endings as they were. `codemirror.js` is [CodeMirror](https://codemirror.net), bundled from `build/codemirror.js` by `pnpm build:editor`. |
 | `src/renderer/index.html`, `style.css` | The page. |
-| `src/renderer/*.js` | The page's code, loaded in the order `index.html` lists, one script per part: `icons`, `core` (state and helpers), `renderers` (drawing each file type), `open`, `sidebar`, `cards`, `view` (zoom), `stamps` (items, highlights and notes), `signature`, `save`, `find`, `compare`, `navigate` (quick open, search inside files, history, pages), `files` (file menu, sorting), `info`, `present` (present, turn, print, updates), `tabs`, then `start`, which wires up keys and starts the app once everything is defined. |
+| `src/renderer/*.js` | The page's code, loaded in the order `index.html` lists, one script per part: `icons`, `core` (state and helpers), `renderers` (drawing each file type), `open`, `sidebar`, `cards`, `view` (zoom), `stamps` (items, highlights and notes), `signature`, `save`, `find`, `compare`, `navigate` (quick open, search inside files, history, pages), `files` (file menu, sorting), `info`, `present` (present, turn, print, updates), `tabs`, `edit` (which file the editor shows, and the Markdown preview), then `start`, which wires up keys and starts the app once everything is defined. |
 | `src/renderer/docx-edit.js` | Writes items into a .docx as floating pictures. Also used by the test. |
 | `src/renderer/pdf-place.js` | Where an item shown on a PDF page goes in the PDF. Also used by the test. |
 | `src/renderer/diff.js` | The word diff behind Compare. Also used by the test. |
@@ -56,6 +57,7 @@ pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`)
 | `test/picker-paths.test.js` | Typed Windows and Linux paths lead to the right folders. |
 | `test/diff.test.js` | The word diff finds what was removed and added. |
 | `test/file-types.test.js` | Text and data are told apart. |
+| `test/text-file.test.js` | Saving a text file keeps its encoding and line endings. |
 | `test/search.test.js` | Text comes out of Word, slides, sheets and text files, and searches find the lines. |
 | `test/pdf-place.test.mjs` | Signed PDF items land where they were shown, upright, on pages turned 0 to 270 degrees and on a cropped page. It reads the saved PDF back with PDF.js to check. |
 
@@ -83,7 +85,7 @@ Paperview opens files from anywhere, so the page is treated as untrusted:
 - The page may load only the app's own files plus `blob:` and `data:` URLs. A document can't reach the disk or a network share, which on Windows would send the user's credentials.
 - Links open in the browser only for http, https and mailto. The window never navigates away from the app.
 - The page can read files only inside places the user opened: a folder or file from the Open panel, a drop, the command line or a save dialog (`src/access.js`). Opening a file allows its folder, so the files beside it show. The list of places is kept between runs, so the last session can reopen. File actions (show in Explorer, open in another app, rename, drag out) follow the same rule. The Open panel can list any folder, so it's a separate page: the main process answers it and nothing else, and the page showing documents can only ask for it to appear.
-- The page can write only to a path the user just picked in a save dialog, once.
+- The page can write only to a path the user just picked in a save dialog, once. Saving over a file is the editor's alone: it's a separate page that never draws a document, and the main process takes that request from nowhere else. The page showing documents can ask for a file to be edited or saved, but has no say in what is written.
 - Every link asks before it opens, showing its address, so a document can't quietly send data out in one.
 - PDF.js runs with `isEvalSupported: false` and without scripting or XFA forms. The page's CSP allows `wasm-unsafe-eval` only so PDF.js can decode JPEG 2000 and JBIG2 images.
 - Spreadsheet cells go into the page as text, never as HTML. Markdown is rendered with raw HTML off, so a file can't add its own markup.

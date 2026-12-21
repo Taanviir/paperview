@@ -103,7 +103,7 @@ function zoomTo(z, x, y) {
 }
 
 // Buttons and keys step by 10%, landing on round numbers.
-const zoomBy = (step) => zoomTo(Math.round((state.zoom + step) * 10) / 10);
+const zoomBy = (step) => editActive() ? window.api.editDo('zoom', Math.sign(step)) : zoomTo(Math.round((state.zoom + step) * 10) / 10);
 
 // Ctrl + wheel and touchpad pinches (which arrive as Ctrl + wheel). A pinch sends many
 // small deltas and a mouse wheel a few big ones; capping each delta keeps both smooth.

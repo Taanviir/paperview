@@ -156,6 +156,27 @@ Saving never changes the original file. Text you add is saved as a picture, so i
 
 **Export PDF** (Ctrl+E) saves the pages exactly as you see them, items included. For a PDF, Save PDF is better: Export PDF prints the pages as pictures. Use it only for a PDF that is locked against changes, which Save PDF can't write to.
 
+## Editing text, code and Markdown
+
+**Edit** (Ctrl+E) turns a text file into an editor. **Save** (Ctrl+S) writes it, and **Done** (Ctrl+E again) goes back to reading. It works on code, JSON, logs, settings, .txt, .md and .html files up to 2 MB. Word documents, slides, sheets and PDFs can't be edited.
+
+- A dot on a tab means it has changes you haven't saved. You can switch tabs meanwhile: each file keeps its changes, its undo history and its place. Closing the tab or Paperview asks first.
+- Markdown shows a live preview beside the text, which scrolls along. In a narrow window there's only the text.
+- If another program changes a file you're editing, the editor takes the new text over when you had no changes of your own. When you had, it shows yours with the differences marked, and you choose: **Keep mine** or **Take the one on disk**, for the whole file or for each place.
+- Saving changes only what you typed. The file keeps its encoding, its line endings and its last line as they were.
+
+| Keys | In the editor |
+| --- | --- |
+| Ctrl+F | Find and replace |
+| Ctrl+D | Add a cursor at the next same word |
+| Alt+↑ ↓ | Move the line |
+| Ctrl+/ | Comment the line out, or back in |
+| Tab, Shift+Tab | Indent, as the file already does. Press Esc first to move on to the next button instead. |
+| Alt+Z | Wrap long lines |
+| Ctrl+=, Ctrl+-, Ctrl+0 | Text size |
+
+Paperview's other shortcuts work from the editor too, such as Ctrl+P and Ctrl+B.
+
 ## Spreadsheets and text
 
 Spreadsheets open with a tab for each sheet, column letters and row numbers, merged cells, column widths and the number formats from the file. Charts, pictures and cell colours aren't shown. A very large sheet shows its first 5,000 rows.
@@ -209,7 +230,7 @@ F1 or the ? button shows these in the app.
 | Ctrl+R, Ctrl+Shift+R | Turn a picture or PDF |
 | F11 | Full screen |
 | Ctrl+S | Save |
-| Ctrl+E | Export PDF |
+| Ctrl+E | Edit a text file, or export a document as PDF |
 | Ctrl+Shift+P | Print |
 | Delete | Remove the selected item |
 | Esc | Deselect |

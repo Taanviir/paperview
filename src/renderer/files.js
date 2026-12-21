@@ -81,6 +81,7 @@ $('folder-menu').addEventListener('keydown', onMenuKey);
 let renaming = null;
 function askRename(p) {
   if (p === state.path && state.stamps.length) return toast('Save or remove the items on this file first.', 4000);
+  if (edit.files.get(p)?.dirty) return toast('Save your changes to this file first.', 4000);
   renaming = p;
   const name = baseName(p);
   const input = $('rename-input');
@@ -94,6 +95,7 @@ function askRename(p) {
 $('rename-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const from = renaming;
+  await endEditing(from);
   try {
     const to = await window.api.renameFile(from, $('rename-input').value);
     $('rename-dialog').close();

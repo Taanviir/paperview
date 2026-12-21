@@ -15,7 +15,7 @@ Windows SmartScreen warns the first time because the app isn't code-signed. Clic
 ## What it does
 
 - Opens .docx, .pdf, .pptx, .xlsx/.xls/.ods/.csv, images (PNG, JPG, GIF, WebP, BMP, AVIF, SVG, ICO), .txt and .md files, and .html as source with a button to open it in your browser, one at a time or a whole folder with its subfolders.
-- Opens any other file as text, with code coloured.
+- Opens any other file as text, with code coloured, and edits text, code and Markdown with a live preview.
 - Finds files and folders from one Open panel (Ctrl+O), on Windows and inside WSL. In a WSL shell, `paperview .` opens the current folder.
 - Finds text in the open document, opens any file by name with Ctrl+P, searches inside every file in a folder, and goes back to your place in each file.
 - Compares two versions of a file side by side, with the changed words marked.

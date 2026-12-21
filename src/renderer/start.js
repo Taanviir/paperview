@@ -132,10 +132,10 @@ document.addEventListener('keydown', (e) => {
   }
   else if (mod && e.key === '1') { e.preventDefault(); zoomTo(1); }
   else if (mod && k === 's') { e.preventDefault(); save(); }
-  else if (mod && k === 'e') { e.preventDefault(); exportPdf(); }
+  else if (mod && k === 'e') { e.preventDefault(); editActive() || canEdit() ? toggleEdit() : exportPdf(); }
   else if (mod && (e.key === '=' || e.key === '+')) { e.preventDefault(); zoomBy(0.1); }
   else if (mod && e.key === '-') { e.preventDefault(); zoomBy(-0.1); }
-  else if (mod && e.key === '0') { e.preventDefault(); fit(); }
+  else if (mod && e.key === '0') { e.preventDefault(); editActive() ? window.api.editDo('zoom', 0) : fit(); }
   else if (e.key === 'Escape' && state.selected) { stopEditing(state.selected); select(null); }
   else if ((e.key === 'Delete' || e.key === 'Backspace') && state.selected && !editing) removeStamp(state.selected);
   else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !mod && !e.altKey && !editing && !state.selected && !$('sign-dialog').open) {

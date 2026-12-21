@@ -16,6 +16,7 @@ NAME=$(node -p 'require("./package.json").build.productName')
 
 rm -rf dist
 node build/installer-nsh.js
+pnpm build:editor
 # Makes dist/win-unpacked (with build/after-pack.js stamping the exe), the installer, and
 # latest.yml with the .blockmap that installed copies read to update themselves.
 # build/bin/wine stands in for Wine, which electron-builder runs to get the uninstaller out.

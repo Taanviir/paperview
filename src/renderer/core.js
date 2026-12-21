@@ -45,6 +45,7 @@ const withoutExt = (p) => p.replace(/\.[^.\\/]+$/, '');
 
 let toastTimer;
 function toast(msg, ms = 2600) {
+  if (editActive()) window.api.editDo('say', msg);  // the editor would cover it
   const t = $('toast');
   t.textContent = msg;
   t.hidden = false;
@@ -73,7 +74,7 @@ function setDocLoaded(loaded) {
   $('empty').hidden = loaded;
   if (!loaded) {
     $('tools-sign').hidden = $('tools-save').hidden = false;
-    $('tools-browser').hidden = true;
+    $('tools-browser').hidden = $('tools-edit').hidden = true;
   }
 }
 

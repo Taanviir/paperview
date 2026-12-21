@@ -1,0 +1,124 @@
+// Editing text, code and Markdown (Ctrl+E). The editor is a page of its own (src/editor)
+// that the main process lays over #editor-slot; this side says which file it shows, and
+// draws the live preview beside a Markdown file.
+
+const edit = {
+  files: new Map(),  // path -> { dirty }, for each file with an editor open
+  shown: null,       // the one the editor shows now
+  focus: false,      // whether the keyboard belongs to the editor when it shows
+  urls: [],          // the preview's pictures
+  preview: 0,
+};
+
+const editActive = () => edit.files.has(state.path) && !compare && !state.presenting;
+const canEdit = () => ['text', 'html', 'other'].includes(state.kind) && !docEl.querySelector('.pv-cannot');
+const previewable = () => ['md', 'markdown'].includes(extOf(state.path || ''));
+
+async function startEditing() {
+  const path = state.path;
+  if (!path || edit.files.has(path)) return;
+  if (!canEdit()) return toast('Text, code and Markdown files can be edited.');
+  endCompare();
+  closeFind();
+  const problem = await busy(window.api.editOpen(path));
+  if (problem) return toast(problem, 6000);
+  edit.files.set(path, { dirty: false });
+  edit.focus = true;
+  keepTab(path);
+  syncEditor();
+}
+
+// Back to reading. Asks about unsaved changes; false if the user goes on editing.
+async function endEditing(path = state.path) {
+  if (!edit.files.has(path)) return true;
+  if (!(await window.api.editClose(path))) {
+    syncEditor();
+    return false;
+  }
+  edit.files.delete(path);
+  drawTabs();
+  return true;
+}
+
+async function toggleEdit() {
+  if (!edit.files.has(state.path)) return startEditing();
+  const path = state.path;
+  if (!(await endEditing(path)) || state.path !== path) return;
+  await openPath(path, true);
+  viewer.focus();
+}
+
+// Shows, hides or moves the editor to match what's open. It lies over everything in this
+// page, so it steps aside while a dialog or menu is up.
+function syncEditor() {
+  const on = editActive();
+  const covered = document.querySelector('dialog[open], .menu:not([hidden])');
+  document.body.classList.toggle('editing', on);
+  document.body.classList.toggle('previewing', on && previewable() && $('work').clientWidth >= 720);
+  $('editor-slot').hidden = !on;
+  $('tools-edit').hidden = !state.path || !canEdit();
+  $('btn-edit').textContent = on ? 'Done' : 'Edit';
+  $('btn-edit').title = on ? 'Back to reading (Ctrl+E)' : 'Edit this file (Ctrl+E)';
+  $('btn-edit-save').hidden = !on;
+  $('btn-edit-save').disabled = !edit.files.get(state.path)?.dirty;
+  placeEditor();
+  const want = on && !covered ? state.path : null;
+  if (want === edit.shown) return;
+  edit.shown = want;
+  window.api.editShow(want, edit.focus && !$('sidebar').contains(document.activeElement));
+}
+
+function placeEditor() {
+  if ($('editor-slot').hidden) return;
+  const { x, y, width, height } = $('editor-slot').getBoundingClientRect();
+  window.api.editBounds({ x, y, width, height });
+}
+new ResizeObserver(() => { syncEditor(); }).observe($('work'));
+new ResizeObserver(placeEditor).observe($('editor-slot'));
+new MutationObserver((changes) => {
+  if (changes.some((c) => c.target.matches('dialog, .menu'))) syncEditor();
+}).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open', 'hidden'] });
+
+// The keyboard goes back to the editor after a shortcut or a dialog, but not once the user
+// has gone to the file list.
+$('sidebar').addEventListener('focusin', () => (edit.focus = false));
+window.api.onEditKey((key) => {
+  edit.focus = true;
+  document.body.dispatchEvent(new KeyboardEvent('keydown', { ...key, bubbles: true, cancelable: true }));
+  setTimeout(() => {
+    if (edit.shown && edit.shown === state.path && !$('sidebar').contains(document.activeElement) && !document.activeElement.matches('input')) window.api.editShow(edit.shown, true);
+  });
+});
+
+window.api.onPickerClosed(() => { if (edit.focus && edit.shown) window.api.editShow(edit.shown, true); });
+
+window.api.onEditDirty((path, dirty) => {
+  const f = edit.files.get(path);
+  if (!f) return;
+  f.dirty = dirty;
+  if (path === state.path) $('btn-edit-save').disabled = !dirty;
+  drawTabs();
+});
+
+// ---------- the Markdown preview ----------
+
+window.api.onEditText(async (path, text) => {
+  if (path !== state.path || !document.body.classList.contains('previewing')) return;
+  const seq = ++edit.preview;
+  const urls = [];
+  const fresh = document.createElement('div');
+  await renderMarkdown(text, fresh, dirName(path), urls).catch(console.error);
+  const page = docEl.querySelector('.pv-text');
+  if (seq !== edit.preview || path !== state.path || !page) return urls.forEach((u) => URL.revokeObjectURL(u));
+  const at = viewer.scrollTop;
+  page.replaceChildren(...fresh.childNodes);
+  viewer.scrollTop = at;
+  edit.urls.splice(0).forEach((u) => URL.revokeObjectURL(u));
+  edit.urls = urls;
+});
+window.api.onEditScroll((path, at) => {
+  if (path === state.path && document.body.classList.contains('previewing')) viewer.scrollTop = at * (viewer.scrollHeight - viewer.clientHeight);
+});
+
+$('btn-edit').onclick = toggleEdit;
+$('btn-edit-save').onclick = () => window.api.editDo('save');

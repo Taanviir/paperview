@@ -39,6 +39,7 @@ function renameTab(from, to) {
 }
 
 async function closeTab(path) {
+  if (!(await endEditing(path))) return;
   const i = tabs.list.findIndex((t) => t.path === path);
   if (i < 0) return;
   if (path !== state.path) {
@@ -68,10 +69,10 @@ function drawTabs() {
   const names = tabs.list.map((t) => baseName(t.path));
   bar.replaceChildren(...tabs.list.map((t, i) => {
     const tab = document.createElement('div');
-    tab.className = 'tab' + (t.path === state.path ? ' active' : '') + (t.kept ? '' : ' preview');
+    tab.className = 'tab' + (t.path === state.path ? ' active' : '') + (t.kept ? '' : ' preview') + (edit.files.get(t.path)?.dirty ? ' dirty' : '');
     tab.role = 'tab';
     tab.setAttribute('aria-selected', t.path === state.path);
-    tab.title = t.path + (t.kept ? '' : '\nPreview: double-click to keep it open');
+    tab.title = t.path + (t.kept ? '' : '\nPreview: double-click to keep it open') + (edit.files.get(t.path)?.dirty ? '\nNot saved' : '');
     tab.dataset.path = t.path;
     tab.innerHTML = `${icon(kindOf(t.path))}<span class="name"></span><span class="in"></span><button class="close" tabindex="-1" aria-label="Close" title="Close (Ctrl+W)">×</button>`;
     tab.querySelector('.name').textContent = names[i];
