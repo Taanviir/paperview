@@ -2,12 +2,13 @@
 // the part of the window that shows the file. Only this page can save over a file, and it
 // never draws documents: a document that got code running in the main page could ask for a
 // file to be edited, but not change it.
-const { WebContentsView, ipcMain, dialog } = require('electron');
+const { WebContentsView, app, ipcMain, dialog } = require('electron');
 const { createHash } = require('crypto');
 const fs = require('fs/promises');
 const path = require('path');
 const { OTHER_LIMIT, looksBinary } = require('../renderer/file-types.js');
 const { decode, encode, describe } = require('./text-file.js');
+const { Backups } = require('./backups.js');
 
 let win = null;
 let view = null;
@@ -16,6 +17,8 @@ let bounds = { x: 0, y: 0, width: 0, height: 0 };
 // The files being edited: path -> { format, time, size, hash } as last read or written.
 const files = new Map();
 const dirty = new Set();
+
+let backups = null;
 
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const plain = (e) => (['EACCES', 'EPERM', 'EROFS'].includes(e.code) ? 'Windows doesn\'t allow changing this file. It may be read-only or in use.' : e.message);
@@ -45,6 +48,7 @@ function ask(what, ...args) {
 // reaches: whether a path is inside the places the user opened. dropped: called with a file
 // dropped on the editor.
 function setupEditor({ reaches, dropped }) {
+  backups = new Backups(path.join(app.getPath('userData'), 'unsaved'));
   const tell = (...args) => win?.webContents.send(...args);
   const fromPage = (channel, fn) => ipcMain.handle(channel, (e, ...args) => {
     if (e.sender !== win?.webContents) throw new Error('Only the main page can do this.');
@@ -66,11 +70,17 @@ function setupEditor({ reaches, dropped }) {
       await createView();
       files.set(p, file);
       await ask('open', p, text, describe(file.format), file.format.eol === 'mixed');
+      // Edits a crash left behind go back in, unsaved. If the file changed since, both show.
+      const left = await backups.read(p);
+      if (left && left.text !== text) await ask('restore', p, left.text, left.base === file.hash ? null : text);
+      else if (left) backups.drop(p);
       return null;
     } catch (e) {
       return plain(e);
     }
   });
+  // The files with edits a crash left behind.
+  fromPage('edit-unsaved', () => backups.list());
   // p: the file to show, or null for none, when the main page has something to show there.
   fromPage('edit-show', async (p, focus) => {
     if (!view) return;
@@ -134,9 +144,10 @@ function setupEditor({ reaches, dropped }) {
   });
   fromEditor('editor-dirty', (p, on) => {
     if (!files.has(p)) return;
-    if (on) dirty.add(p); else dirty.delete(p);
+    if (on) dirty.add(p); else { dirty.delete(p); backups.drop(p); }
     tell('edit-dirty', p, on);
   });
+  fromEditor('editor-backup', (p, text) => files.has(p) && dirty.has(p) && typeof text === 'string' ? backups.keep(p, text, files.get(p).hash) : null);
   fromEditor('editor-text', (p, text) => tell('edit-text', p, text));
   fromEditor('editor-scroll', (p, at) => tell('edit-scroll', p, at));
   // A shortcut the editor has no use for, such as Ctrl+P, goes to the main page.
@@ -178,6 +189,7 @@ async function settle(paths) {
   for (const p of paths) {
     if (!files.delete(p)) continue;
     dirty.delete(p);
+    await backups.drop(p);
     ask('close', p);
   }
   return true;

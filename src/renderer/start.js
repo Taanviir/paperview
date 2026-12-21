@@ -240,4 +240,4 @@ window.api.onOpenPath(openAny);
 window.api.onFileChanged(onFileChanged);
 setDocLoaded(false);
 // A file or folder Paperview was started with wins over the last session.
-window.api.initialFile().then((p) => (p ? openAny(p) : restoreSession()));
+window.api.initialFile().then((p) => (p ? openAny(p) : restoreSession())).then(recoverEdits);

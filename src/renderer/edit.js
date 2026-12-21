@@ -28,6 +28,25 @@ async function startEditing() {
   syncEditor();
 }
 
+// After a crash: the files with unsaved edits open again, with the edits.
+async function recoverEdits() {
+  const back = [];
+  for (const path of await window.api.editUnsaved()) {
+    const problem = await window.api.editOpen(path);
+    if (problem) { toast(`"${baseName(path)}" has unsaved changes, but can't be opened: ${problem}`, 9000); continue; }
+    if (!edit.files.has(path)) edit.files.set(path, { dirty: true });
+    back.push(path);
+    const tab = tabs.list.find((t) => t.path === path);
+    if (tab) tab.kept = true;
+    else tabs.list.push({ path, kept: true });
+  }
+  if (!back.length) return;
+  if (state.path === back[0]) syncEditor();
+  else await openPath(back[0]);
+  drawTabs();
+  toast(`Paperview closed before ${back.length === 1 ? `"${baseName(back[0])}" was` : `${back.length} files were`} saved. Your changes are back; press Ctrl+S to keep them.`, 9000);
+}
+
 // Back to reading. Asks about unsaved changes; false if the user goes on editing.
 async function endEditing(path = state.path) {
   if (!edit.files.has(path)) return true;

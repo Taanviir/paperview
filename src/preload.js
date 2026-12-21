@@ -62,6 +62,7 @@ contextBridge.exposeInMainWorld('api', {
   onWebLink: (fn) => ipcRenderer.on('web-link', (_e, p) => fn(p)),
   onWebKey: (fn) => ipcRenderer.on('web-key', (_e, key) => fn(key)),
   editOpen: call('edit-open'),
+  editUnsaved: call('edit-unsaved'),
   editShow: call('edit-show'),
   editBounds: call('edit-bounds'),
   editDo: call('edit-do'),

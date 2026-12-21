@@ -5,6 +5,7 @@ const call = (ch) => (...args) => ipcRenderer.invoke(ch, ...args);
 contextBridge.exposeInMainWorld('api', {
   save: call('editor-save'),
   dirty: call('editor-dirty'),
+  backup: call('editor-backup'),
   text: call('editor-text'),
   scroll: call('editor-scroll'),
   key: call('editor-key'),

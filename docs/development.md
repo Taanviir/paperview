@@ -44,7 +44,7 @@ pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`)
 | `src/access.js` | Which paths the page may read: only inside places the user opened. Also the one-use rule for save paths. |
 | `src/preload.js` | The small API the page can call (`window.api`). |
 | `src/picker/` | The Open panel: its own page over the window, with its own small API. `main.js` is its main-process side, `paths.js` turns typed paths into Windows ones, `folders.js` keeps the folders it finds by name. |
-| `src/editor/` | The text editor: also a page of its own, over the file. `main.js` is its main-process side, `text-file.js` keeps encodings and line endings as they were. `codemirror.js` is [CodeMirror](https://codemirror.net), bundled from `build/codemirror.js` by `pnpm build:editor`. |
+| `src/editor/` | The text editor: also a page of its own, over the file. `main.js` is its main-process side, `text-file.js` keeps encodings and line endings as they were, `backups.js` keeps copies of unsaved edits in the app's data folder. `codemirror.js` is [CodeMirror](https://codemirror.net), bundled from `build/codemirror.js` by `pnpm build:editor`. |
 | `src/web/` | HTML files shown as pages, in a view and process of their own. `main.js` is its main-process side, `serve.js` decides what a page may load. |
 | `src/renderer/index.html`, `style.css` | The page. |
 | `src/renderer/*.js` | The page's code, loaded in the order `index.html` lists, one script per part: `icons`, `core` (state and helpers), `renderers` (drawing each file type), `open`, `sidebar`, `cards` (browsing folders), `ahead` (reading and drawing the next files early), `view` (zoom), `stamps` (items, highlights and notes), `signature`, `save`, `find`, `compare`, `navigate` (quick open, search inside files, history, pages), `files` (file menu, sorting), `move` (moving files), `info`, `present` (present, turn, print, updates), `tabs`, `edit` (which file the editor shows, and the Markdown preview), `web` (HTML files as pages), then `start`, which wires up keys and starts the app once everything is defined. |
@@ -64,6 +64,7 @@ pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`)
 | `test/walk.test.js` | Folder trees are read nearest first, and a folder is found by letters of its name. |
 | `test/moves.test.js` | A move never replaces or loses a file, also between drives. |
 | `test/web.test.js` | An HTML page loads only what's beside it, and only the types pages are made of. |
+| `test/backups.test.js` | Unsaved edits are kept until they're saved or dropped. |
 | `test/search.test.js` | Text comes out of Word, slides, sheets and text files, and searches find the lines. |
 | `test/pdf-place.test.mjs` | Signed PDF items land where they were shown, upright, on pages turned 0 to 270 degrees and on a cropped page. It reads the saved PDF back with PDF.js to check. |
 

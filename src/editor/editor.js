@@ -85,10 +85,19 @@ function sendText(wait) {
   previewTimer = setTimeout(() => path === shown && window.api.text(path, view.state.doc.toString()), wait);
 }
 
+// A copy of the unsaved text, a second after the first change it doesn't have yet.
+let backupTimer;
+function backUp() {
+  clearTimeout(backupTimer);
+  backupTimer = null;
+  if (files.get(shown)?.isDirty) window.api.backup(shown, view.state.doc.toString());
+}
+
 function edited() {
   if (!shown) return;
   markDirty(shown);
   sendText(300);
+  backupTimer ||= setTimeout(backUp, 1000);
 }
 
 // ---------- showing ----------
@@ -108,6 +117,7 @@ function show(path) {
 }
 
 function leave() {
+  if (backupTimer) backUp();
   const f = files.get(shown);
   if (f) Object.assign(f, { state: view.state, place: view.scrollSnapshot() });
   shown = null;
@@ -221,6 +231,13 @@ const answers = {
   async open(path, text, format, raw) {
     const state = await makeState(path, text, raw);
     Object.assign(files.get(path), { state, saved: state.doc, format, conflict: undefined, isDirty: false });
+  },
+  // text: the edits. disk: what's saved now, if that isn't what they were made on.
+  restore(path, text, disk) {
+    const state = stateOf(path);
+    apply(path, { changes: { from: 0, to: state.doc.length, insert: state.toText(text) } });
+    if (disk === null) markDirty(path);
+    else showConflict(path, disk);
   },
   show(path) { show(path); view.focus(); },
   close(path) {
