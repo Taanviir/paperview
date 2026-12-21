@@ -16,7 +16,11 @@ if ($Running) {
   if (Get-Running) { throw "$Name is still open, perhaps with unsaved items. Close it and run this again." }
 }
 
-Start-Process -FilePath $Installer -ArgumentList '/S' -Wait
+# From a copy on this PC: Windows counts \\wsl.localhost as a network, and asks before running
+# anything from there.
+$Local = Join-Path $env:TEMP (Split-Path $Installer -Leaf)
+Copy-Item -LiteralPath $Installer -Destination $Local -Force
+try { Start-Process -FilePath $Local -ArgumentList '/S' -Wait } finally { Remove-Item -LiteralPath $Local -Force }
 $Version = (Get-Item $Exe).VersionInfo.ProductVersion
 Write-Output "Installed $Name $Version to $(Split-Path $Exe)"
 if ($Running) {
