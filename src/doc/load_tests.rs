@@ -90,3 +90,48 @@ fn debug_locate() {
         println!("{at:?} {:?}", para.text);
     }
 }
+
+/// Headings split up by pictures keep their full numbers, and each picture stays under its own.
+#[test]
+fn word_headings_and_pictures_stay_together() {
+    let (path, bytes) = fixture("headings.docx");
+    let Body::Pdf(p) = load(&path, bytes, 0).unwrap().body else { panic!() };
+    let lines = &p.text[0].lines;
+    let at = |title: &str| {
+        let line = lines.iter().find(|l| l.text.trim() == title);
+        line.unwrap_or_else(|| panic!("{title:?} in {:?}", lines.iter().map(|l| &l.text).collect::<Vec<_>>())).rect()
+    };
+    let headings = ["1 Intro", "2 Findings", "2.1 First agency", "2.1.1 Thread", "2.1.2 Samples", "2.2 Second agency", "2.2.1 Thread"];
+    let left = at(headings[0])[0];
+    for pair in headings.windows(2) {
+        assert!(at(pair[0])[1] < at(pair[1])[1], "{pair:?} in order");
+        assert!((at(pair[1])[0] - left).abs() < 2.0, "{} starts at the margin", pair[1]);
+    }
+
+    let (w, h, rgba) = p.doc.render(0, 1.0).unwrap();
+    let x = left as u32 + 20;
+    let is_picture = |y: u32| rgba[((y * w + x) * 4) as usize..][..3] == [40, 90, 160];
+    let tops: Vec<f32> = (1..h).filter(|&y| is_picture(y) && !is_picture(y - 1)).map(|y| y as f32).collect();
+    assert_eq!(tops.len(), 2, "two separate pictures: {tops:?}");
+    assert!(tops[0] > at("2.1.1 Thread")[1] && tops[0] < at("2.1.2 Samples")[1]);
+    assert!(tops[1] > at("2.1.2 Samples")[1] && tops[1] < at("2.2 Second agency")[1]);
+}
+
+/// A page starts where Word last started it, its picture is whole, and automatic colour is black.
+#[test]
+fn word_page_starts_pictures_and_automatic_colour() {
+    let (path, bytes) = fixture("page-starts.docx");
+    let Body::Pdf(p) = load(&path, bytes, 0).unwrap().body else { panic!() };
+    assert_eq!(p.doc.pages.len(), 2);
+    let lines = &p.text[1].lines;
+    assert_eq!(lines[0].text.trim(), "1.1 Second agency");
+
+    let (w, h, rgba) = p.doc.render(1, 1.0).unwrap();
+    let px = |x: u32, y: u32| <[u8; 3]>::try_from(&rgba[((y * w + x) * 4) as usize..][..3]).unwrap();
+    let [x, y, tw, th] = lines[0].rect();
+    let inside = (y as u32..(y + th) as u32).flat_map(|y| (x as u32..(x + tw) as u32).map(move |x| (x, y)));
+    assert!(inside.map(|(x, y)| px(x, y)).all(|[r, g, b]| r.abs_diff(b) < 8 && r.abs_diff(g) < 8), "the heading has no colour");
+    let picture_rows = (0..h).filter(|&y| px(x as u32 + 20, y) == [40, 90, 160]).count() as f32;
+    let whole = 1_500_000.0 / 914_400.0 * 96.0;
+    assert!((picture_rows - whole).abs() < 3.0, "{picture_rows} of {whole} rows drawn");
+}
