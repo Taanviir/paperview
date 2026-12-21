@@ -94,8 +94,10 @@ pub struct Settings {
     pub hidden: HiddenFolders,
     pub places: BTreeMap<String, Place>,
     pub session: Session,
-    pub wsl_distro: Option<String>,
-    pub wsl_paths: BTreeMap<String, String>,
+    /// Folders opened, newest first, for the Open panel.
+    pub recent_folders: Vec<String>,
+    /// Where the Open panel was last left.
+    pub open_last: Option<String>,
     pub release: ReleaseCheck,
     /// Text items' last size and colour, so the next one matches.
     pub text_size: f32,
@@ -117,8 +119,8 @@ impl Default for Settings {
             hidden: HiddenFolders::default(),
             places: BTreeMap::new(),
             session: Session::default(),
-            wsl_distro: None,
-            wsl_paths: BTreeMap::new(),
+            recent_folders: Vec::new(),
+            open_last: None,
             release: ReleaseCheck::default(),
             text_size: 12.0,
             text_color: [0x11, 0x11, 0x11],

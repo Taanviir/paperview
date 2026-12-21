@@ -69,23 +69,43 @@ pub struct SignPad {
     pub saved: Vec<(String, Arc<Rgba>, Pixels)>,
 }
 
-pub struct WslPicker {
+/// The Open panel: one box to find any file or folder, on Windows or in WSL.
+pub struct OpenPanel {
+    /// The WSL distribution typed Linux paths are in.
     pub distro: Option<String>,
-    pub home: String,
     pub input: TextEdit,
-    pub dirs: HashMap<String, Option<Vec<String>>>,
-    pub choices: Vec<WslChoice>,
+    pub places: Option<crate::picker::Places>,
+    /// Folders read so far, by path; None while reading, Some(None) if unreadable.
+    pub lists: HashMap<String, Option<Option<crate::picker::Found>>>,
+    pub homes: HashMap<String, Option<String>>,
+    pub choices: Vec<OpenChoice>,
+    pub more: usize,
     pub empty: String,
     pub pick: usize,
-    pub starting: bool,
+    pub starting: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum OpenIcon {
+    Folder,
+    Recent,
+    Drive,
+    File(Option<crate::kinds::Kind>),
 }
 
 #[derive(Clone)]
-pub struct WslChoice {
+pub struct OpenChoice {
     pub label: String,
-    pub path: String,
+    pub place: String,
+    pub icon: OpenIcon,
+    /// Opened by Enter.
+    pub open: Option<String>,
+    /// Typed into the box by Tab, a click on a folder, or Enter where there's nothing to open.
+    pub into: Option<String>,
+    /// A folder shown by Tab, as a path read from disk.
+    pub go_to: Option<String>,
+    pub distro: Option<String>,
     pub here: bool,
-    pub distro: bool,
 }
 
 pub struct QuickOpen {
@@ -105,7 +125,7 @@ pub struct Cards {
 
 pub enum Modal {
     Signature(SignPad),
-    Wsl(WslPicker),
+    Open(OpenPanel),
     Quick(QuickOpen),
     Cards(Cards),
     Rename { path: String, input: TextEdit, error: String },
@@ -162,6 +182,8 @@ pub struct State {
     pub tree: TreeCache,
     pub rows: Vec<Row>,
     pub list_focus: Option<usize>,
+    /// The folder row under the pointer, which shows its hide button.
+    pub list_hover: Option<usize>,
 
     pub zoom: f32,
     pub fit: bool,
@@ -188,7 +210,6 @@ pub struct State {
     pub page_input: Option<TextEdit>,
     pub history: History,
     pub release: Option<String>,
-    pub wsl_distros: Vec<String>,
     pub thumbs: HashMap<String, Option<Pixels>>,
     pub thumbs_wanted: Vec<String>,
     pub thumbs_running: usize,
@@ -219,6 +240,7 @@ impl State {
             tree: TreeCache::default(),
             rows: Vec::new(),
             list_focus: None,
+            list_hover: None,
             zoom: 1.0,
             fit: true,
             scroll: Rc::new(Cell::new([0.0; 4])),
@@ -240,7 +262,6 @@ impl State {
             page_input: None,
             history: History::default(),
             release: None,
-            wsl_distros: Vec::new(),
             thumbs: HashMap::new(),
             thumbs_wanted: Vec::new(),
             thumbs_running: 0,

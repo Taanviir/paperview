@@ -39,7 +39,7 @@ pub struct PagedPdf {
     pub doc: Arc<PdfDoc>,
     pub text: Vec<PageText>,
     /// For Word documents: the paragraphs and where each landed, to anchor items on save.
-    pub docx: Option<(docx::DocxInfo, Vec<Option<(usize, f32)>>)>,
+    pub docx: Option<(docx::DocxInfo, Vec<Option<docx::Spot>>)>,
 }
 
 pub struct ImageDoc {
@@ -106,7 +106,7 @@ pub fn load(path: &str, bytes: Vec<u8>, rotation: u32) -> Result<Loaded, String>
                     .iter()
                     .zip(&places)
                     .filter(|(p, _)| p.heading > 0 && !p.text.trim().is_empty())
-                    .filter_map(|(p, at)| at.map(|(page, y)| Heading { title: p.text.trim().to_string(), level: p.heading, page, y }))
+                    .filter_map(|(p, at)| at.map(|at| Heading { title: p.text.trim().to_string(), level: p.heading, page: at.page, y: at.top }))
                     .take(500)
                     .collect();
                 Some((info, places))

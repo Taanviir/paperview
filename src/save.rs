@@ -129,17 +129,27 @@ pub fn stamp_pdf(pdf: &PdfDoc, items: &[Placed]) -> Result<Vec<u8>, PdfSaveError
         );
         append_content(&mut doc, page_id, content.into_bytes()).map_err(PdfSaveError::Other)?;
     }
+    // A turn made in Paperview is saved with the file.
+    if pdf.rotation != 0 {
+        for (i, page_id) in pages.values().enumerate() {
+            let turn = pdf.pages.get(i).map_or(0, |p| p.total_rotation);
+            if let Ok(Object::Dictionary(page)) = doc.get_object_mut(*page_id) {
+                page.set("Rotate", turn as i64);
+            }
+        }
+    }
     let mut out = Vec::new();
     doc.save_to(&mut out).map_err(|e| PdfSaveError::Other(e.to_string()))?;
     Ok(out)
 }
 
 /// Pages as pictures, each at its own size, in one PDF.
-pub fn pages_to_pdf(pages: &[(f32, f32, Rgba)]) -> Result<Vec<u8>, String> {
+/// Each page is packed as it comes, so only one is ever held unpacked.
+pub fn pages_to_pdf(pages: impl IntoIterator<Item = (f32, f32, Rgba)>) -> Result<Vec<u8>, String> {
     let mut doc = Document::with_version("1.5");
     let pages_id = doc.new_object_id();
     let mut kids = Vec::new();
-    for (i, (w, h, img)) in pages.iter().enumerate() {
+    for (i, (w, h, img)) in pages.into_iter().enumerate() {
         let mut rgb = Vec::with_capacity((img.w * img.h * 3) as usize);
         for px in img.data.chunks_exact(4) {
             rgb.extend_from_slice(&px[..3]);
@@ -154,7 +164,7 @@ pub fn pages_to_pdf(pages: &[(f32, f32, Rgba)]) -> Result<Vec<u8>, String> {
         );
         let _ = stream.compress();
         let image_id = doc.add_object(stream);
-        let (pw, ph) = (*w as f64 / PT, *h as f64 / PT);
+        let (pw, ph) = (w as f64 / PT, h as f64 / PT);
         let content = format!("q {pw:.3} 0 0 {ph:.3} 0 0 cm /P{i} Do Q\n");
         let content_id = doc.add_object(Stream::new(Dictionary::new(), content.into_bytes()));
         let page_id = doc.add_object(dictionary! {

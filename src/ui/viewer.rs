@@ -89,15 +89,7 @@ fn empty(s: &State) -> El {
         .center()
         .gap(14.0)
         .child(text(s.empty_msg.clone()).font(BODY).color(MUTED))
-        .child({
-            let mut r = row().gap(8.0)
-                .child(button("btn-open-empty", "Open a file", true, crate::actions::open_dialog).fill(WHITE).border(1.0, LINE))
-                .child(button("btn-open-folder-empty", "Open a folder", true, crate::actions::open_folder_dialog).fill(WHITE).border(1.0, LINE));
-            if !s.wsl_distros.is_empty() {
-                r = r.child(button("btn-wsl-empty", "Open a WSL folder", true, crate::actions::open_wsl).fill(WHITE).border(1.0, LINE));
-            }
-            r
-        })
+        .child(button("btn-open-empty", "Open a file or folder", true, |s, tx| crate::actions::open_panel(s, None, tx)).fill(WHITE).border(1.0, LINE))
         .child(text("Press F1 for keyboard shortcuts").font(SMALL).color(MUTED))
 }
 

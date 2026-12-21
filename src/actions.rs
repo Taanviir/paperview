@@ -140,7 +140,12 @@ fn finish_open(s: &mut State, loaded: doc::Loaded, rotation: u32, reload: bool, 
     if !reload {
         s.reveal(&path);
         remember_visit(s, &path);
+        remember_folder(s, &dir_name(&path));
         s.list_focus = None;
+        // Only for a newly opened file: any other redraw leaves the list where it was put.
+        if let Some(r) = s.rows.iter().find(|r| r.path.as_deref() == Some(path.as_str())) {
+            tx.scroll_into_view_in("doc-list", r.key.clone());
+        }
     }
     refresh_list(s, tx);
     update_info(s);
@@ -278,6 +283,7 @@ pub fn open_folder(s: &mut State, dir: String, tx: &mut Tx) {
             s.toast(format!("That folder could not be read."), tx);
             return;
         }
+        remember_folder(s, &d);
         s.root = Some(d);
         s.settings.sidebar_hidden = false;
         s.collapsed.clear();
@@ -324,6 +330,21 @@ pub fn set_sort(s: &mut State, sort: Sort, tx: &mut Tx) {
     }
     s.rebuild_rows();
     let _ = tx;
+}
+
+/// Folds every folder, nested ones too, as VS Code's Collapse Folders does.
+pub fn fold_all(s: &mut State) {
+    fn walk(node: &crate::tree::Node, prefix: &str, out: &mut Vec<String>) {
+        for (name, child) in &node.dirs {
+            let key = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
+            walk(child, &key, out);
+            out.push(key);
+        }
+    }
+    let mut keys = Vec::new();
+    walk(&s.tree.top, "", &mut keys);
+    s.collapsed.extend(keys);
+    s.rebuild_rows();
 }
 
 pub fn toggle_folder(s: &mut State, key: &str) {
@@ -586,7 +607,7 @@ fn write_signed(s: &mut State, target: String, tx: &mut Tx) {
             let mut stamps = Vec::new();
             let mut failed = false;
             for (page, x, y, w, h, png) in items {
-                match doc::docx::anchor_for(info, places, page, x, y) {
+                match doc::docx::anchor_for(info, places, page, x, y, w) {
                     Some(a) => stamps.push(doc::docx::Stamp { para: a.para, x: a.x, y: a.y, w, h, png: crate::doc::image::png(&png) }),
                     None => failed = true,
                 }
@@ -622,30 +643,44 @@ fn write_signed(s: &mut State, target: String, tx: &mut Tx) {
     }
 }
 
-/// Every page as a picture with its items, at 2x, for Export PDF and printing.
-fn page_pictures(s: &State) -> Vec<(f32, f32, Rgba)> {
-    let Some(doc) = &s.doc else { return Vec::new() };
-    let items = item_pictures(s);
-    let sizes = doc.pages();
-    let mut out = Vec::new();
-    for (i, &(w, h)) in sizes.iter().enumerate() {
-        let mut base = match &doc.loaded.body {
-            Body::Pdf(p) => match p.doc.render(i, 2.0) {
-                Some((pw, ph, data)) => Rgba { w: pw, h: ph, data },
-                None => continue,
-            },
-            Body::Image(img) => crate::doc::image::resize(&img.full, (w * 2.0) as u32, (h * 2.0) as u32),
-            _ => continue,
+/// The pages with their items, drawn one at a time, for Export PDF and printing. Drawn on
+/// demand: a long PDF held all at once at 2x takes gigabytes.
+struct PagePictures {
+    sizes: Vec<(f32, f32)>,
+    pdf: Option<Arc<crate::doc::pdf::PdfDoc>>,
+    image: Option<Rgba>,
+    items: Vec<(usize, f32, f32, f32, f32, Rgba)>,
+}
+
+impl PagePictures {
+    fn new(s: &State) -> PagePictures {
+        let Some(doc) = &s.doc else { return PagePictures { sizes: Vec::new(), pdf: None, image: None, items: Vec::new() } };
+        let (pdf, image) = match &doc.loaded.body {
+            Body::Pdf(p) => (Some(p.doc.clone()), None),
+            Body::Image(img) => {
+                let (w, h) = doc.pages().first().copied().unwrap_or((img.w, img.h));
+                (None, Some(crate::doc::image::resize(&img.full, (w * 2.0) as u32, (h * 2.0) as u32)))
+            }
+            _ => (None, None),
+        };
+        PagePictures { sizes: doc.pages(), pdf, image, items: item_pictures(s) }
+    }
+
+    fn page(&self, i: usize) -> Option<(f32, f32, Rgba)> {
+        let (w, h) = *self.sizes.get(i)?;
+        let mut base = match (&self.pdf, &self.image) {
+            (Some(pdf), _) => pdf.render(i, 2.0).map(|(pw, ph, data)| Rgba { w: pw, h: ph, data })?,
+            (None, Some(img)) if i == 0 => Rgba { w: img.w, h: img.h, data: img.data.clone() },
+            _ => return None,
         };
         let k = base.w as f32 / w;
-        for (page, x, y, iw, ih, png) in &items {
+        for (page, x, y, iw, ih, png) in &self.items {
             if *page == i {
                 crate::doc::image::draw_over(&mut base, png, x * k, y * k, iw * k, ih * k);
             }
         }
-        out.push((w, h, base));
+        Some((w, h, base))
     }
-    out
 }
 
 pub fn export_pdf(s: &mut State, tx: &mut Tx) {
@@ -654,12 +689,12 @@ pub fn export_pdf(s: &mut State, tx: &mut Tx) {
     let path = s.path().unwrap_or_default().to_string();
     let name = format!("{}{}", base_name(without_ext(&path)), if kind == Kind::Pdf { " (copy).pdf" } else { ".pdf" });
     ask_save(s, name, "pdf", tx, |s, target, _tx| {
-        let pages = page_pictures(s);
+        let pages = PagePictures::new(s);
         let t = target.clone();
         background(
             s,
             "paperview export",
-            move || save::pages_to_pdf(&pages).and_then(|b| save::write_file(&t, &b)),
+            move || save::pages_to_pdf((0..pages.sizes.len()).filter_map(|i| pages.page(i))).and_then(|b| save::write_file(&t, &b)),
             move |s, r, tx| match r {
                 Ok(()) => s.toast(format!("Exported {}", base_name(&target)), tx),
                 Err(e) => s.toast_for(format!("PDF export failed: {e}"), 5.0, tx),
@@ -674,7 +709,8 @@ pub fn print(s: &mut State, tx: &mut Tx) {
     if !s.kind().is_some_and(|k| k.can_print()) {
         return s.toast("This kind of file can't be printed from Paperview.", tx);
     }
-    let pages: Vec<Pixels> = page_pictures(s).into_iter().map(|(_, _, img)| Pixels::from_rgba(img.w, img.h, img.data)).collect();
+    let pictures = PagePictures::new(s);
+    let pages: Vec<Pixels> = (0..pictures.sizes.len()).filter_map(|i| pictures.page(i)).map(|(_, _, img)| Pixels::from_rgba(img.w, img.h, img.data)).collect();
     let name = s.path().map(base_name).unwrap_or("Paperview").to_string();
     let job = rune::print::PrintJob::pages(pages).options(rune::print::PrintOptions::new().job_name(name));
     if let Err(e) = job.print() {
@@ -721,12 +757,23 @@ fn remember_visit(s: &mut State, path: &str) {
     h.index = h.stack.len() - 1;
 }
 
+/// A file that's gone is dropped from the list, and the step goes on past it.
 pub fn go_history(s: &mut State, delta: i32, tx: &mut Tx) {
+    let path = loop {
+        let to = s.history.index as i64 + delta as i64;
+        if to < 0 {
+            return;
+        }
+        let Some(path) = s.history.stack.get(to as usize).cloned() else { return };
+        if std::path::Path::new(&path).exists() {
+            break path;
+        }
+        s.history.stack.remove(to as usize);
+        if delta < 0 {
+            s.history.index -= 1;
+        }
+    };
     let to = s.history.index as i64 + delta as i64;
-    if to < 0 {
-        return;
-    }
-    let Some(path) = s.history.stack.get(to as usize).cloned() else { return };
     s.history.moving = true;
     s.history.index = to as usize;
     open_path(s, path, false, tx);
@@ -810,6 +857,37 @@ pub fn open_find(s: &mut State, tx: &mut Tx) {
     tx.focus_when_shown("find-input", false);
 }
 
+/// The byte ranges of `text` matching `query` (already lower case), case ignored. Not
+/// to_lowercase on the whole text: some letters get longer in lower case (İ), which would shift
+/// every match after them.
+fn find_folded<'a>(text: &'a str, query: &'a str) -> impl Iterator<Item = (usize, usize)> + 'a {
+    let mut folded = String::with_capacity(text.len());
+    let mut back = Vec::with_capacity(text.len() + 1);
+    for (i, c) in text.char_indices() {
+        for l in c.to_lowercase() {
+            for _ in 0..l.len_utf8() {
+                back.push(i);
+            }
+            folded.push(l);
+        }
+    }
+    back.push(text.len());
+    let mut start = 0;
+    std::iter::from_fn(move || {
+        if query.is_empty() {
+            return None;
+        }
+        let at = start + folded[start..].find(query)?;
+        let end = at + query.len();
+        start = end;
+        let from = back[at];
+        // The end is where the source char of the last folded byte ends.
+        let last = back[end - 1];
+        let to = last + text[last..].chars().next().map_or(0, char::len_utf8);
+        Some((from, to))
+    })
+}
+
 /// Every match, case ignored. PDF pages (Word and slides too) search their drawn text, so a
 /// word split across runs still matches; sheets and text search their source.
 pub fn run_find(s: &mut State, tx: &mut Tx) {
@@ -821,19 +899,16 @@ pub fn run_find(s: &mut State, tx: &mut Tx) {
             Body::Pdf(p) => {
                 'pages: for (pi, page) in p.text.iter().enumerate() {
                     for line in &page.lines {
-                        let hay = line.text.to_lowercase();
-                        let chars: Vec<(usize, char)> = hay.char_indices().collect();
-                        let mut start = 0;
-                        while let Some(i) = hay[start..].find(&query) {
-                            let b = start + i;
-                            let c0 = chars.iter().position(|(bi, _)| *bi == b).unwrap_or(0);
-                            let c1 = c0 + query.chars().count();
+                        let chars: Vec<char> = line.text.chars().collect();
+                        let starts: Vec<usize> = chars.iter().scan(0, |at, c| { let i = *at; *at += c.len_utf8(); Some(i) }).collect();
+                        for (b, e) in find_folded(&line.text, &query) {
+                            let c0 = starts.partition_point(|&x| x < b);
+                            let c1 = starts.partition_point(|&x| x < e);
                             let boxes = line.boxes.get(c0..c1.min(line.boxes.len())).unwrap_or(&[]).to_vec();
                             matches.push(FindMatch { page: pi, boxes, range: None });
                             if matches.len() >= 5000 {
                                 break 'pages;
                             }
-                            start = b + query.len().max(1);
                         }
                     }
                 }
@@ -842,15 +917,8 @@ pub fn run_find(s: &mut State, tx: &mut Tx) {
                 let src = match t {
                     TextDoc::Plain(x) | TextDoc::Markdown(x) => x,
                 };
-                let hay = src.to_lowercase();
-                let mut start = 0;
-                while let Some(i) = hay[start..].find(&query) {
-                    let b = start + i;
-                    matches.push(FindMatch { page: 0, boxes: Vec::new(), range: Some((b, b + query.len())) });
-                    if matches.len() >= 5000 {
-                        break;
-                    }
-                    start = b + query.len().max(1);
+                for (b, e) in find_folded(src, &query).take(5000) {
+                    matches.push(FindMatch { page: 0, boxes: Vec::new(), range: Some((b, e)) });
                 }
             }
             Body::Sheet(wb) => {
@@ -1041,7 +1109,14 @@ pub fn rename_file(from: &str, name: &str) -> Result<String, String> {
         return Err(format!("Keep an extension Paperview opens, such as .{}", ext_of(from)));
     }
     let to = crate::kinds::join(&dir_name(from), name);
-    if to.to_lowercase() != from.to_lowercase() && std::path::Path::new(&to).exists() {
+    // Changing only the case finds the file itself on a Windows drive, but can name another
+    // file in WSL, so there the folder's own list decides.
+    let taken = if to.to_lowercase() == from.to_lowercase() {
+        to != from && std::fs::read_dir(dir_name(from)).is_ok_and(|d| d.flatten().any(|e| e.file_name().to_string_lossy() == name))
+    } else {
+        std::path::Path::new(&to).exists()
+    };
+    if taken {
         return Err(format!("A file named \"{name}\" is already there."));
     }
     std::fs::rename(from, &to).map_err(|e| e.to_string())?;
@@ -1074,171 +1149,240 @@ pub fn submit_rename(s: &mut State, tx: &mut Tx) {
     }
 }
 
-// ---------- WSL ----------
+// ---------- the Open panel ----------
 
-pub fn find_wsl(s: &mut State) {
-    background(
-        s,
-        "paperview wsl",
-        || crate::scan::wsl_distros().into_iter().map(|d| d.name).collect::<Vec<_>>(),
-        |s, names, _| s.wsl_distros = names,
-    );
-}
+const MAX_ROWS: usize = 300;
 
-pub fn open_wsl(s: &mut State, tx: &mut Tx) {
-    if s.wsl_distros.is_empty() {
-        return s.toast("No WSL distributions are installed.", tx);
-    }
-    let saved = s.settings.wsl_distro.clone().filter(|d| s.wsl_distros.contains(d));
-    s.modal = Some(Modal::Wsl(WslPicker {
+/// Ctrl+O: find a file or folder, on Windows or in WSL. `start` is the folder to show first.
+pub fn open_panel(s: &mut State, start: Option<String>, tx: &mut Tx) {
+    s.modal = Some(Modal::Open(OpenPanel {
         distro: None,
-        home: "/".into(),
         input: TextEdit::new(""),
-        dirs: HashMap::new(),
+        places: None,
+        lists: HashMap::new(),
+        homes: HashMap::new(),
         choices: Vec::new(),
+        more: 0,
         empty: String::new(),
         pick: 0,
-        starting: false,
+        starting: None,
     }));
-    tx.focus_when_shown("wsl-input", false);
-    match saved {
-        Some(d) => pick_distro(s, d, tx),
-        None if s.wsl_distros.len() == 1 => {
-            let d = s.wsl_distros[0].clone();
-            pick_distro(s, d, tx)
+    tx.focus_when_shown("open-input", false);
+    background(s, "paperview places", crate::picker::places, move |s, places, _| {
+        let Some(Modal::Open(o)) = &mut s.modal else { return };
+        let home = places.home.clone();
+        o.places = Some(places);
+        let start = start.or_else(|| s.settings.open_last.clone()).unwrap_or(home);
+        panel_go_to(s, &start);
+    });
+}
+
+/// Shows what's in a folder, given as a path read from disk.
+fn panel_go_to(s: &mut State, dir: &str) {
+    let Some(Modal::Open(o)) = &mut s.modal else { return };
+    let (distro, text) = crate::picker::from_windows(dir);
+    o.distro = distro;
+    panel_set_path(s, crate::picker::as_folder(&text));
+}
+
+fn panel_set_path(s: &mut State, text: String) {
+    let Some(Modal::Open(o)) = &mut s.modal else { return };
+    let n = text.len();
+    o.input = TextEdit::new(text);
+    o.input.set_caret(n);
+    update_panel(s);
+}
+
+/// The list for what's typed: a folder's contents, or the places matching it.
+pub fn update_panel(s: &mut State) {
+    use crate::picker::{as_folder, from_windows, parent, split, to_windows};
+    let Some(Modal::Open(o)) = &mut s.modal else { return };
+    let Some(places) = o.places.clone() else { return };
+    // "Copy as path" in Explorer puts quotes around it.
+    let mut text = o.input.text.trim().trim_matches('"').to_string();
+    let (wsl, wsl_text) = from_windows(&text);
+    if wsl.is_some() && text.split('\\').count() > 4 {
+        o.distro = wsl;
+        text = wsl_text;
+    }
+    if text == "~" || text.starts_with("~/") || text.starts_with("~\\") {
+        let home = match o.distro.clone() {
+            Some(d) => match o.homes.get(&d) {
+                Some(Some(h)) => h.clone(),
+                Some(None) => return,
+                None => return panel_find_home(s, d, false),
+            },
+            None => places.home.clone(),
+        };
+        text = format!("{}{}", home.trim_end_matches(['/', '\\']), if text.len() > 1 { &text[1..] } else { "/" });
+    }
+    let bytes = text.as_bytes();
+    if text.starts_with(r"\\") || (bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic()) {
+        o.distro = None;
+    }
+    if text.starts_with('/') && o.distro.is_none() {
+        o.distro = places.distros.first().cloned();
+    }
+    if text.len() == 2 && text.ends_with(':') {
+        text.push('\\');
+    }
+    let (dir, part) = split(&text);
+    let (dir, part) = (dir.to_string(), part.to_string());
+    let Some(path) = (!dir.is_empty()).then(|| to_windows(&dir, o.distro.as_deref())).flatten() else {
+        return show_places(s, &text, &places);
+    };
+    let found = match o.lists.get(&path) {
+        Some(Some(found)) => found.clone(),
+        Some(None) => return,
+        None => {
+            o.lists.insert(path.clone(), None);
+            let p = path.clone();
+            background(s, "paperview list", move || crate::picker::list(&p), move |s, found, _| {
+                if let Some(Modal::Open(o)) = &mut s.modal {
+                    o.lists.insert(path, Some(found));
+                    update_panel(s);
+                }
+            });
+            return;
         }
-        None => show_distros(s),
+    };
+    let Some(found) = found else {
+        return show_choices(s, Vec::new(), format!("There is no folder {dir}"));
+    };
+    let start = part.to_lowercase();
+    let matches = |names: &[String]| {
+        let mut m: Vec<String> = names
+            .iter()
+            .filter(|n| n.to_lowercase().starts_with(&start) && (start.starts_with('.') || !n.starts_with('.')))
+            .cloned()
+            .collect();
+        m.sort_by(|a, b| crate::util::by_name(a, b));
+        m
+    };
+    let mut choices = Vec::new();
+    let blank = OpenChoice { label: String::new(), place: String::new(), icon: OpenIcon::Folder, open: None, into: None, go_to: None, distro: None, here: false };
+    if part.is_empty() {
+        choices.push(OpenChoice { label: format!("Open {dir}"), open: Some(path.clone()), here: true, ..blank.clone() });
+        if let Some(up) = parent(&dir) {
+            choices.push(OpenChoice { label: "..".into(), into: Some(up), ..blank.clone() });
+        }
     }
+    for n in matches(&found.dirs) {
+        choices.push(OpenChoice { into: Some(as_folder(&format!("{dir}{n}"))), open: Some(format!("{path}{n}")), label: n, ..blank.clone() });
+    }
+    for n in matches(&found.files) {
+        let icon = OpenIcon::File(kind_of(&n));
+        choices.push(OpenChoice { open: Some(format!("{path}{n}")), label: n, icon, ..blank.clone() });
+    }
+    show_choices(s, choices, format!("Nothing Paperview opens in {dir} starts with \"{part}\""));
 }
 
-pub fn show_distros(s: &mut State) {
-    let names = s.wsl_distros.clone();
-    let Some(Modal::Wsl(w)) = &mut s.modal else { return };
-    w.distro = None;
-    w.input = TextEdit::new("");
-    w.choices = names.into_iter().map(|n| WslChoice { label: n.clone(), path: n, here: false, distro: true }).collect();
-    w.pick = 0;
+/// Nothing typed, or not a path: the places to start from, narrowed by what's typed.
+fn show_places(s: &mut State, query: &str, places: &crate::picker::Places) {
+    let name = |d: &str| d.split(['\\', '/']).filter(|x| !x.is_empty()).last().unwrap_or(d).to_string();
+    let shown = |d: &str| match crate::picker::from_windows(d) {
+        (Some(distro), text) => format!("{text} in {distro}"),
+        (None, text) => text,
+    };
+    let blank = OpenChoice { label: String::new(), place: String::new(), icon: OpenIcon::Folder, open: None, into: None, go_to: None, distro: None, here: false };
+    let mut all = Vec::new();
+    for d in s.settings.recent_folders.iter().take(6) {
+        all.push(OpenChoice { open: Some(d.clone()), go_to: Some(d.clone()), label: name(d), icon: OpenIcon::Recent, place: shown(d), ..blank.clone() });
+    }
+    for d in std::iter::once(&places.home).chain(&places.folders) {
+        let label = if *d == places.home { "Home".to_string() } else { name(d) };
+        all.push(OpenChoice { go_to: Some(d.clone()), label, place: d.clone(), ..blank.clone() });
+    }
+    for d in &places.drives {
+        all.push(OpenChoice { go_to: Some(d.clone()), label: d.clone(), icon: OpenIcon::Drive, place: "Drive".into(), ..blank.clone() });
+    }
+    for d in &places.distros {
+        all.push(OpenChoice { distro: Some(d.clone()), label: d.clone(), icon: OpenIcon::Drive, place: "WSL".into(), ..blank.clone() });
+    }
+    let q = query.to_lowercase();
+    let choices = all.into_iter().filter(|c| format!("{} {}", c.label, c.place).to_lowercase().contains(&q)).collect();
+    show_choices(s, choices, "No place matches. Type a path, such as C:\\ or /home.".into());
 }
 
-pub fn pick_distro(s: &mut State, name: String, _tx: &mut Tx) {
-    s.settings.wsl_distro = Some(name.clone());
-    s.settings.save();
-    if let Some(Modal::Wsl(w)) = &mut s.modal {
-        w.distro = Some(name.clone());
-        w.starting = true;
-        w.input = TextEdit::new("");
-        w.choices.clear();
+fn show_choices(s: &mut State, mut choices: Vec<OpenChoice>, empty: String) {
+    let Some(Modal::Open(o)) = &mut s.modal else { return };
+    o.more = choices.len().saturating_sub(MAX_ROWS);
+    choices.truncate(MAX_ROWS);
+    o.choices = choices;
+    o.empty = empty;
+    o.pick = 0;
+}
+
+/// A distribution's home folder. Reading it starts the distribution, which can take a while.
+fn panel_find_home(s: &mut State, distro: String, go: bool) {
+    let Some(Modal::Open(o)) = &mut s.modal else { return };
+    if o.homes.contains_key(&distro) && !go {
+        return;
     }
-    let saved = s.settings.wsl_paths.get(&name).cloned();
-    let n = name.clone();
+    o.homes.entry(distro.clone()).or_insert(None);
+    o.starting = Some(distro.clone());
+    let d = distro.clone();
     background(
         s,
         "paperview wsl home",
-        move || {
-            let distros = crate::scan::wsl_distros();
-            distros.into_iter().find(|d| d.name == n).map(|d| crate::scan::wsl_home(&d)).unwrap_or_else(|| "/".into())
-        },
-        move |s, home, tx| {
-            let Some(Modal::Wsl(w)) = &mut s.modal else { return };
-            if w.distro.as_deref() != Some(name.as_str()) {
-                return;
+        move || crate::scan::wsl_distros().into_iter().find(|x| x.name == d).map(|x| crate::scan::wsl_home(&x)).unwrap_or_else(|| "/".into()),
+        move |s, home, _| {
+            let Some(Modal::Open(o)) = &mut s.modal else { return };
+            o.homes.insert(distro.clone(), Some(home.clone()));
+            o.starting = None;
+            if go && o.distro.as_deref() == Some(distro.as_str()) {
+                panel_set_path(s, crate::picker::as_folder(&home));
+            } else {
+                update_panel(s);
             }
-            w.starting = false;
-            w.home = home.clone();
-            let start = saved.unwrap_or(home);
-            let start = if start.ends_with('/') { start } else { format!("{start}/") };
-            let n = start.len();
-            w.input = TextEdit::new(start);
-            w.input.set_caret(n);
-            update_wsl(s, tx);
         },
     );
 }
 
-/// The typed path splits into the folder to list and the start of a name to match.
-pub fn update_wsl(s: &mut State, tx: &mut Tx) {
-    let Some(Modal::Wsl(w)) = &mut s.modal else { return };
-    let Some(distro) = w.distro.clone() else {
-        let q = w.input.text.trim().to_lowercase();
-        let names = s.wsl_distros.clone();
-        let Some(Modal::Wsl(w)) = &mut s.modal else { return };
-        w.choices = names.into_iter().filter(|n| n.to_lowercase().contains(&q)).map(|n| WslChoice { label: n.clone(), path: n, here: false, distro: true }).collect();
-        w.pick = 0;
-        return;
+/// Tab, or a click on a folder: show what's in it.
+pub fn panel_enter(s: &mut State, i: usize) {
+    let Some(Modal::Open(o)) = &mut s.modal else { return };
+    let Some(c) = o.choices.get(i).cloned() else { return };
+    if let Some(d) = c.distro {
+        o.distro = Some(d.clone());
+        match o.homes.get(&d).cloned().flatten() {
+            Some(home) => panel_set_path(s, crate::picker::as_folder(&home)),
+            None => panel_find_home(s, d, true),
+        }
+    } else if let Some(d) = c.go_to {
+        panel_go_to(s, &d);
+    } else if let Some(text) = c.into {
+        panel_set_path(s, text);
+    }
+}
+
+/// Enter: open it. Places with no folder of their own to open, and "..", are gone into.
+pub fn panel_choose(s: &mut State, i: usize, tx: &mut Tx) {
+    let Some(Modal::Open(o)) = &s.modal else { return };
+    let Some(c) = o.choices.get(i).cloned() else { return };
+    let Some(target) = c.open else { return panel_enter(s, i) };
+    let Ok(meta) = std::fs::metadata(&target) else {
+        return show_choices(s, Vec::new(), "That is no longer there.".into());
     };
-    let typed = w.input.text.clone();
-    let mut value = if typed == "~" || typed.starts_with("~/") { format!("{}{}", w.home.trim_end_matches('/'), &typed[1..]) } else { typed.clone() };
-    if !value.starts_with('/') {
-        value.insert(0, '/');
-    }
-    let cut = value.rfind('/').map(|i| i + 1).unwrap_or(0);
-    let dir = value[..cut].to_string();
-    let part = value[cut..].to_lowercase();
-    let key = format!("{distro}{dir}");
-    if let Some(names) = w.dirs.get(&key).cloned() {
-        let hidden = part.starts_with('.');
-        let mut matches: Vec<String> = names
-            .clone()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|n| (hidden || !n.starts_with('.')) && n.to_lowercase().starts_with(&part))
-            .collect();
-        matches.sort_by(|a, b| crate::util::by_name(a, b));
-        let mut choices: Vec<WslChoice> = matches.into_iter().map(|n| WslChoice { label: format!("{n}/"), path: format!("{dir}{n}"), here: false, distro: false }).collect();
-        if part.is_empty() && names.is_some() {
-            let shown = dir.trim_end_matches('/');
-            choices.insert(0, WslChoice { label: format!("Open {}", if shown.is_empty() { "/" } else { shown }), path: dir.clone(), here: true, distro: false });
-        }
-        w.empty = if names.is_none() { format!("There is no folder {dir}") } else { format!("No folder in {dir} starts with \"{}\"", &value[cut..]) };
-        w.choices = choices;
-        w.pick = 0;
-        return;
-    }
-    w.dirs.insert(key.clone(), None);
-    let unc = crate::scan::wsl_unc(&distro, &dir);
-    background(s, "paperview wsl list", move || crate::scan::list_dirs(&unc), move |s, names, tx| {
-        if let Some(Modal::Wsl(w)) = &mut s.modal {
-            w.dirs.insert(key, names);
-            update_wsl(s, tx);
-        }
-    });
-    let _ = tx;
-}
-
-/// Tab, or a click on a folder: go into it and list what's inside.
-pub fn enter_wsl(s: &mut State, i: usize, tx: &mut Tx) {
-    let Some(Modal::Wsl(w)) = &mut s.modal else { return };
-    let Some(c) = w.choices.get(i).cloned() else { return };
-    if c.distro {
-        return pick_distro(s, c.path, tx);
-    }
-    let p = if c.path.ends_with('/') { c.path } else { format!("{}/", c.path) };
-    let n = p.len();
-    w.input = TextEdit::new(p);
-    w.input.set_caret(n);
-    update_wsl(s, tx);
-}
-
-/// Enter, or a double-click: open the folder.
-pub fn choose_wsl(s: &mut State, i: Option<usize>, tx: &mut Tx) {
-    let Some(Modal::Wsl(w)) = &mut s.modal else { return };
-    let c = i.and_then(|i| w.choices.get(i).cloned());
-    if let Some(c) = &c
-        && c.distro
-    {
-        let name = c.path.clone();
-        return pick_distro(s, name, tx);
-    }
-    let Some(distro) = w.distro.clone() else { return };
-    let path = c.map(|c| c.path).unwrap_or_else(|| w.input.text.clone());
-    if path.is_empty() {
-        return;
-    }
-    let saved = if path.ends_with('/') { path.clone() } else { format!("{path}/") };
-    s.settings.wsl_paths.insert(distro.clone(), saved);
-    s.settings.save();
+    let target = if meta.is_dir() { trim_sep(&target).to_string() } else { target };
+    s.settings.open_last = Some(if meta.is_dir() { target.clone() } else { dir_name(&target) });
     s.modal = None;
-    open_folder(s, crate::scan::wsl_unc(&distro, &path), tx);
+    open_any(s, target, tx);
+}
+
+/// The buttons for the Windows picker.
+pub fn panel_browse(s: &mut State, folder: bool, tx: &mut Tx) {
+    s.modal = None;
+    if folder { open_folder_dialog(s, tx) } else { open_dialog(s, tx) }
+}
+
+/// A folder opened, for the Open panel's list of recent places.
+fn remember_folder(s: &mut State, dir: &str) {
+    let dir = trim_sep(dir).to_string();
+    let same = |p: &String| if cfg!(windows) { p.eq_ignore_ascii_case(&dir) } else { *p == dir };
+    s.settings.recent_folders.retain(|p| !same(p));
+    s.settings.recent_folders.insert(0, dir);
+    s.settings.recent_folders.truncate(30);
 }
 
 // ---------- card view ----------
@@ -1462,9 +1606,9 @@ pub fn restore_session(s: &mut State, tx: &mut Tx) {
                 s.root = Some(r);
                 s.collapsed = collapsed.into_iter().collect();
                 s.rebuild_rows();
-            }
-            if let Some(p) = path {
-                open_path(s, p, false, tx);
+                if let Some(p) = path {
+                    open_path(s, p, false, tx);
+                }
             }
         });
     } else if let Some(p) = session.path {
@@ -1545,6 +1689,18 @@ mod tests {
         assert!(fuzzy_score("cont", r"work\contract.docx").unwrap() > fuzzy_score("cont", r"contrib\x\readme.md").unwrap() - 100.0);
         assert!(fuzzy_score("zz", "abc.pdf").is_none());
         assert!(newer("v1.7.0", "1.6.9") && !newer("1.6.0", "1.6.0"));
+    }
+
+    #[test]
+    fn find_ignores_case_without_shifting() {
+        let text = "İstanbul and ISTANBUL";
+        let found: Vec<&str> = find_folded(text, "istanbul").map(|(a, b)| &text[a..b]).collect();
+        assert_eq!(found, ["ISTANBUL"], "İ folds to two chars, which is not a plain i");
+        let text = "Straße, STRASSE and straße";
+        let found: Vec<&str> = find_folded(text, "straße").map(|(a, b)| &text[a..b]).collect();
+        assert_eq!(found, ["Straße", "straße"]);
+        let text = "İİ word";
+        assert_eq!(find_folded(text, "word").map(|(a, b)| &text[a..b]).collect::<Vec<_>>(), ["word"], "matches after İ land on their own letters");
     }
 
     #[test]

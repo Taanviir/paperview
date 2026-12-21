@@ -197,11 +197,7 @@ fn toolbar(s: &State) -> El {
         }))
         .child(icon_button("btn-cards", &icons::GRID, "Card view of the folder (Ctrl+G)", true, false, act::open_cards))
         .child(sep())
-        .child(button("btn-open", "Open", true, act::open_dialog).help("Open a file (Ctrl+O)"))
-        .child(button("btn-open-folder", "Open folder", true, act::open_folder_dialog).help("Open a folder and its subfolders (Ctrl+Shift+O)"));
-    if !s.wsl_distros.is_empty() {
-        bar = bar.child(button("btn-wsl", "WSL", true, act::open_wsl).help("Open a folder in WSL (Ctrl+L)"));
-    }
+        .child(button("btn-open", "Open", true, |s, tx| act::open_panel(s, None, tx)).help("Open a file or folder, on Windows or in WSL (Ctrl+O)"));
     bar = bar
         .child(sep())
         .child(icon_button("btn-prev", &icons::ARROW_LEFT, "Previous file in the list (Left arrow)", prev.is_some(), false, |s, tx| act::step_file(s, -1, tx)))

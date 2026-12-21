@@ -1,4 +1,4 @@
-//! Dialogs and menus: signature pad, WSL picker, quick open, card view, rename, hidden
+//! Dialogs and menus: signature pad, Open panel, quick open, card view, rename, hidden
 //! folders, shortcuts, unsaved items, links, and the right-click menus.
 
 use rune::{Color, Cursor, Cx, Drag, El, Key, KeyEvent, LineCap, Phase, Shape, SurfaceFit, Tx, canvas, col, el, row, text};
@@ -61,7 +61,7 @@ fn actions(items: Vec<El>) -> El {
 pub fn modal(s: &State, m: &Modal, cx: &mut Cx<State>) -> El {
     match m {
         Modal::Signature(pad) => signature(s, pad),
-        Modal::Wsl(w) => wsl(s, w, cx),
+        Modal::Open(o) => open_panel(o, cx),
         Modal::Quick(q) => quick(s, q, cx),
         Modal::Cards(c) => cards(s, c, cx),
         Modal::Rename { input, error, .. } => rename(input, error),
@@ -224,6 +224,11 @@ fn signature(s: &State, pad: &SignPad) -> El {
 /// A command palette pinned near the top: an input over a divider, a list, and a footer of
 /// keys.
 fn palette(key: &str, head: El, list: El, foot: &[(&[&str], &str)], cx: &mut Cx<State>) -> El {
+    palette_with(key, 560.0, head, list, foot, None, cx)
+}
+
+/// `extra` goes at the right of the footer.
+fn palette_with(key: &str, width: f32, head: El, list: El, foot: &[(&[&str], &str)], extra: Option<El>, cx: &mut Cx<State>) -> El {
     let (_, wh) = cx.window_size();
     let mut footer = row().gap(14.0).items_center().px(12.0).h(32.0).fill(BAR).border_sides([1.0, 0.0, 0.0, 0.0], LINE);
     for (keys, what) in foot {
@@ -233,10 +238,13 @@ fn palette(key: &str, head: El, list: El, foot: &[(&[&str], &str)], cx: &mut Cx<
         }
         footer = footer.child(part.child(text(what.to_string()).font(SMALL).color(MUTED).ml(3.0)));
     }
+    if let Some(extra) = extra {
+        footer = footer.child(el().grow(1.0)).child(extra);
+    }
     let p = col()
         .key(format!("{key}-panel"))
         .role("dialog")
-        .w(560.0)
+        .w(width)
         .max_w_full()
         .radius(12.0)
         .fill(WHITE)
@@ -286,68 +294,88 @@ fn option_row(key: String, label: String, on: bool) -> El {
         .cursor(Cursor::Pointer)
 }
 
-fn wsl(s: &State, w: &WslPicker, cx: &mut Cx<State>) -> El {
+fn open_panel(o: &OpenPanel, cx: &mut Cx<State>) -> El {
     let mut head = row().gap(8.0).items_center().grow(1.0).min_w(0.0);
-    if let Some(d) = &w.distro {
-        let more = s.wsl_distros.len() > 1;
-        let mut chip = el().key("wsl-distro").role("button").label(d.clone()).px(9.0).h(22.0).items_center().radius(11.0).border(1.0, LINE)
-            .child(text(d.clone()).font(SMALL).color(MUTED));
-        if more {
-            chip = chip.help("Pick another distribution").hover(HOVER).cursor(Cursor::Pointer).focusable(true).on_press(|s: &mut State| act::show_distros(s));
-        }
-        head = head.child(chip);
-    }
-    let placeholder = match (&w.distro, w.starting) {
-        (None, _) => "Pick a distribution".to_string(),
-        (Some(d), true) => format!("Starting {d}…"),
-        (Some(_), false) => w.home.clone(),
-    };
-    head = head.child(
-        palette_input("wsl-input", &w.input, &placeholder, w.distro.is_some(), |s| match &mut s.modal {
-            Some(Modal::Wsl(w)) => Some(&mut w.input),
-            _ => None,
-        })
-        .on_input_change(|s: &mut State, tx: &mut Tx| act::update_wsl(s, tx))
-        .on_input_key(on_wsl_key),
-    );
-    let mut list = col().key("wsl-list").role("listbox").gap(1.0).padding(4.0).h(list_h(w.choices.len().max(1), 320.0)).scroll(rune::ScrollSpec::default());
-    for (i, c) in w.choices.iter().enumerate() {
-        let on = i == w.pick;
-        let is_dir = !c.distro && !c.here;
-        let font = if c.here { STRONG } else if c.distro { BODY } else { BODY.mono() };
-        list = list.child(
-            option_row(format!("wsl-{i}"), c.label.clone(), on)
-                .on_press(move |s: &mut State, tx: &mut Tx| if is_dir { act::enter_wsl(s, i, tx) } else { act::choose_wsl(s, Some(i), tx) })
-                .on_double_press(move |s: &mut State, tx: &mut Tx| act::choose_wsl(s, Some(i), tx))
-                .child(text(c.label.clone()).font(font).color(if c.here { ACCENT } else if on { ACCENT_INK } else { INK }).truncate()),
+    let path_typed = !o.input.text.trim().is_empty() && o.choices.first().is_none_or(|c| c.place.is_empty() || c.here);
+    if path_typed {
+        let place = o.distro.clone().unwrap_or_else(|| "Windows".into());
+        head = head.child(
+            el().key("open-where").role("button").label(place.clone()).help("Drives, WSL and recent folders")
+                .px(9.0).h(22.0).items_center().radius(11.0).border(1.0, LINE).hover(HOVER).cursor(Cursor::Pointer).focusable(true)
+                .on_press(|s: &mut State| {
+                    if let Some(Modal::Open(o)) = &mut s.modal {
+                        o.input = rune::TextEdit::new("");
+                    }
+                    act::update_panel(s);
+                })
+                .child(text(place).font(SMALL).color(MUTED)),
         );
     }
-    if w.choices.is_empty() && !w.empty.is_empty() {
-        list = list.child(text(w.empty.clone()).font(BODY).color(MUTED).padding(8.0));
+    let placeholder = match &o.starting {
+        Some(d) => format!("Starting {d}…"),
+        None => "Type a path, or pick a place".into(),
+    };
+    head = head.child(
+        palette_input("open-input", &o.input, &placeholder, false, |s| match &mut s.modal {
+            Some(Modal::Open(o)) => Some(&mut o.input),
+            _ => None,
+        })
+        .on_input_change(|s: &mut State, _: &mut Tx| act::update_panel(s))
+        .on_input_key(on_open_key),
+    );
+    let rows = o.choices.len().max(1) + usize::from(o.more > 0);
+    let mut list = col().key("open-list").role("listbox").gap(1.0).padding(4.0).h(list_h(rows, 400.0)).scroll(rune::ScrollSpec::default());
+    for (i, c) in o.choices.iter().enumerate() {
+        let on = i == o.pick;
+        let goes_in = (c.into.is_some() || c.go_to.is_some() || c.distro.is_some()) && !c.here;
+        let glyph = match c.icon {
+            OpenIcon::Folder => &icons::FOLDER,
+            OpenIcon::Recent => &icons::RECENT,
+            OpenIcon::Drive => &icons::DRIVE,
+            OpenIcon::File(kind) => icons::for_kind(kind),
+        };
+        let ink = if c.here { ACCENT } else if on { ACCENT_INK } else { INK };
+        let mut r = option_row(format!("open-{i}"), c.label.clone(), on)
+            .on_press(move |s: &mut State, tx: &mut Tx| if goes_in { act::panel_enter(s, i) } else { act::panel_choose(s, i, tx) })
+            .on_double_press(move |s: &mut State, tx: &mut Tx| act::panel_choose(s, i, tx))
+            .child(rune::icon(glyph, 15.0).color(if c.here { ACCENT } else if on { ACCENT_INK } else { MUTED }))
+            .child(text(c.label.clone()).font(if c.here { STRONG } else { BODY }).color(ink).truncate().shrink().min_w(0.0));
+        if !c.place.is_empty() {
+            r = r.child(el().grow(1.0)).child(text(c.place.clone()).font(SMALL).color(MUTED).truncate().shrink().min_w(0.0).max_w(260.0));
+        }
+        list = list.child(r);
     }
-    palette("wsl-dialog", head, list, &[(&["↑", "↓"], "pick"), (&["Tab"], "go into"), (&["Enter"], "open"), (&["Esc"], "close")], cx)
+    if o.choices.is_empty() && !o.empty.is_empty() {
+        list = list.child(text(o.empty.clone()).font(BODY).color(MUTED).padding(8.0).wrap());
+    }
+    if o.more > 0 {
+        list = list.child(text(format!("{} more. Type the start of a name to narrow them down.", o.more)).font(SMALL).color(MUTED).padding(8.0));
+    }
+    let browse = row().gap(6.0)
+        .child(outline("open-browse-files", "Browse files…", |s, tx| act::panel_browse(s, false, tx)).h(24.0))
+        .child(outline("open-browse-folders", "Browse folders…", |s, tx| act::panel_browse(s, true, tx)).h(24.0));
+    palette_with("open-dialog", 640.0, head, list, &[(&["↑", "↓"], "pick"), (&["Tab"], "go into"), (&["Enter"], "open"), (&["Esc"], "close")], Some(browse), cx)
 }
 
-fn on_wsl_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
-    let Some(Modal::Wsl(w)) = &mut s.modal else { return false };
-    let n = w.choices.len();
+fn on_open_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
+    let Some(Modal::Open(o)) = &mut s.modal else { return false };
+    let n = o.choices.len();
     match k.key {
-        Key::Down if n > 0 => w.pick = (w.pick + 1) % n,
-        Key::Up if n > 0 => w.pick = (w.pick + n - 1) % n,
+        Key::Down if n > 0 => o.pick = (o.pick + 1) % n,
+        Key::Up if n > 0 => o.pick = (o.pick + n - 1) % n,
         Key::Tab if !k.mods.shift => {
-            let i = w.pick;
-            act::enter_wsl(s, i, tx);
+            let i = o.pick;
+            act::panel_enter(s, i);
         }
         Key::Enter => {
-            let i = (n > 0).then_some(w.pick);
-            act::choose_wsl(s, i, tx);
+            let i = o.pick;
+            act::panel_choose(s, i, tx);
         }
-        Key::Backspace if w.input.text.is_empty() && s.wsl_distros.len() > 1 => act::show_distros(s),
         Key::Escape => s.modal = None,
         _ => return false,
     }
-    if let Some(Modal::Wsl(w)) = &s.modal {
-        tx.scroll_into_view(format!("wsl-{}", w.pick));
+    if let Some(Modal::Open(o)) = &s.modal {
+        tx.scroll_into_view(format!("open-{}", o.pick));
     }
     true
 }
@@ -585,9 +613,7 @@ fn card(s: &State, c: &Cards, it: &act::CardItem, i: usize, w: f32) -> El {
                     .center()
                     .hover(rgb(0xf0, 0xf0, 0xf3))
                     .cursor(Cursor::Pointer)
-                    .on_press(move |s: &mut State| {
-                        s.menu = Some(Menu::Folder { name: hname.clone(), key: hkey.clone(), x: 0.0, y: 0.0, anchor: Some(format!("card-hide-{i}")) });
-                    })
+                    .on_press(move |s: &mut State, tx: &mut Tx| act::hide_folder(s, false, &hname, &hkey, tx))
                     .child(rune::icon(&icons::EYE_OFF, 16.0).color(INK)),
             );
         }
@@ -673,7 +699,7 @@ fn rename(input: &rune::TextEdit, error: &str) -> El {
 
 fn hidden(s: &State) -> El {
     let h = &s.settings.hidden;
-    let mut body = col().gap(10.0).child(text("Paperview skips these when it reads a folder. Right-click a folder in the file list to hide it.").font(SMALL).color(MUTED).wrap());
+    let mut body = col().gap(10.0).child(text("Paperview skips these when it reads a folder. Point at a folder in the file list and click its eye to hide it.").font(SMALL).color(MUTED).wrap());
     if h.names.is_empty() && h.paths.is_empty() {
         body = body.child(text("No folders are hidden.").font(BODY).color(MUTED));
     }
@@ -692,9 +718,7 @@ fn hidden(s: &State) -> El {
 }
 
 const SHORTCUTS: &[(&[&str], &str)] = &[
-    (&["Ctrl", "O"], "Open a file"),
-    (&["Ctrl", "Shift", "O"], "Open a folder"),
-    (&["Ctrl", "L"], "Open a folder in WSL"),
+    (&["Ctrl", "O"], "Open a file or folder"),
     (&["Ctrl", "P"], "Quick open"),
     (&["Ctrl", "W"], "Close the file"),
     (&["←", "→"], "Previous or next file"),

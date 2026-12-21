@@ -72,7 +72,8 @@ The icon is drawn in `build/icon.svg`. After changing it, run `cargo run --examp
 | --- | --- |
 | `src/main.rs` | The app, its keys, and the work it does each frame |
 | `src/state.rs` | Everything the window shows: open file, zoom, items, dialogs |
-| `src/actions.rs` | What buttons and keys do: opening, saving, finding, folders, WSL |
+| `src/actions.rs` | What buttons and keys do: opening, the Open panel, saving, finding, folders |
+| `src/picker.rs` | The Open panel's paths (Windows and WSL) and its places: drives, distributions, usual folders |
 | `src/ui/` | The toolbar, file list, viewer and dialogs |
 | `src/doc/` | Reading each kind of file, and writing items into Word files |
 | `src/save.rs` | Writing items into PDFs, and Export PDF |

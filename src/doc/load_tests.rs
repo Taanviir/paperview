@@ -65,12 +65,13 @@ fn pdf_stamp_save_and_export() {
     let turned = pdf::PdfDoc::open(doc.bytes.clone(), 90).unwrap();
     let png = image::Rgba { w: 4, h: 2, data: vec![0, 0, 255, 255].repeat(8) };
     let out = crate::save::stamp_pdf(&turned, &[crate::save::Placed { page: 0, x: 300.0, y: 100.0, w: 80.0, h: 40.0, png }]).ok().unwrap();
-    let back = pdf::PdfDoc::open(std::sync::Arc::new(out), 90).unwrap();
+    // The turn is saved with the file, so it opens the right way up as it is.
+    let back = pdf::PdfDoc::open(std::sync::Arc::new(out), 0).unwrap();
     let (w, _, rgba) = back.render(0, 1.0).unwrap();
     assert_eq!(&rgba[((120 * w + 340) * 4) as usize..][..3], [0, 0, 255]);
 
     let pages = vec![(100.0, 150.0, image::Rgba { w: 200, h: 300, data: vec![255; 200 * 300 * 4] })];
-    let exported = crate::save::pages_to_pdf(&pages).unwrap();
+    let exported = crate::save::pages_to_pdf(pages).unwrap();
     assert_eq!(pdf::PdfDoc::open(std::sync::Arc::new(exported), 0).unwrap().pages.len(), 1);
 }
 

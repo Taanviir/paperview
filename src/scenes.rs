@@ -81,23 +81,45 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
         let items = (0..40).map(|i| (fixture(&format!("reports/run-{i}/report-brief-with-a-long-name-{i}.docx")), false)).collect();
         s.modal = Some(Modal::Quick(QuickOpen { input: TextEdit::new("report"), items, pick: 0 }));
     }),
-    ("wsl", |s| {
-        s.wsl_distros = vec!["Ubuntu".into(), "Debian".into()];
-        let choices = ["Open /home/me", "docs/", "misc/", "projects/"]
-            .iter()
-            .enumerate()
-            .map(|(i, l)| WslChoice { label: l.to_string(), path: format!("/home/me/{l}"), here: i == 0, distro: false })
-            .collect();
-        s.modal = Some(Modal::Wsl(WslPicker {
-            distro: Some("Ubuntu".into()),
-            home: "/home/me".into(),
-            input: TextEdit::new("/home/me/"),
-            dirs: HashMap::new(),
-            choices,
+    ("open", |s| {
+        let places = crate::picker::Places {
+            home: "C:\\Users\\me".into(),
+            folders: vec!["C:\\Users\\me\\Documents".into(), "C:\\Users\\me\\Downloads".into()],
+            drives: vec!["C:\\".into(), "D:\\".into()],
+            distros: vec!["Ubuntu".into()],
+        };
+        s.settings.recent_folders = vec!["C:\\Users\\me\\Documents\\Contracts".into(), "\\\\wsl.localhost\\Ubuntu\\home\\me\\notes".into()];
+        s.modal = Some(Modal::Open(OpenPanel {
+            distro: None,
+            input: TextEdit::new(""),
+            places: Some(places.clone()),
+            lists: HashMap::new(),
+            homes: HashMap::new(),
+            choices: Vec::new(),
+            more: 0,
             empty: String::new(),
-            pick: 1,
-            starting: false,
+            pick: 0,
+            starting: None,
         }));
+        crate::actions::update_panel(s);
+    }),
+    ("open-folder", |s| {
+        let dir = fixture("");
+        let mut lists = HashMap::new();
+        lists.insert(dir.clone(), Some(crate::picker::list(&dir)));
+        s.modal = Some(Modal::Open(OpenPanel {
+            distro: None,
+            input: TextEdit::new(dir),
+            places: Some(crate::picker::Places { home: "/home/me".into(), ..Default::default() }),
+            lists,
+            homes: HashMap::new(),
+            choices: Vec::new(),
+            more: 0,
+            empty: String::new(),
+            pick: 2,
+            starting: None,
+        }));
+        crate::actions::update_panel(s);
     }),
     ("menu", |s| {
         open(s, "agreement.docx");

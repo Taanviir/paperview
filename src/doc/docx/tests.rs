@@ -37,7 +37,7 @@ fn stamps_land_in_their_paragraphs() {
     )
     .unwrap();
     let xml = part(&out, "word/document.xml").unwrap();
-    let reread = parse_body(&xml, &HashMap::new());
+    let reread = parse_body(&xml, &Styles::default());
     assert_eq!(reread.paras.len(), 6, "the walk still finds the same paragraphs");
     let with_drawing: Vec<&str> = xml
         .split("<w:p>")
@@ -70,11 +70,15 @@ fn anchors_follow_drawn_lines() {
         PageText { lines: vec![line("still P4", 96.0), line("P5 Signature:", 120.0)] },
     ];
     let places = locate(&info.paras, &pages);
-    assert_eq!(places[0], Some((0, 96.0)));
-    assert_eq!(places[5], Some((1, 120.0)));
-    let a = anchor_for(&info, &places, 1, 200.0, 140.0).unwrap();
+    assert_eq!(places[0].map(|s| (s.page, s.top)), Some((0, 96.0)));
+    assert_eq!(places[5].map(|s| (s.page, s.top)), Some((1, 120.0)));
+    let a = anchor_for(&info, &places, 1, 200.0, 140.0, 40.0).unwrap();
     assert_eq!(a.para, 5);
-    assert!((a.x - 104.0).abs() < 0.01 && (a.y - 20.0).abs() < 0.01);
+    let before = info.paras[5].space_before;
+    assert!((a.x - 104.0).abs() < 0.01 && (a.y - (20.0 + before)).abs() < 0.01, "from above the space before ({before}px)");
     // Above every paragraph on the page: the first one there.
-    assert_eq!(anchor_for(&info, &places, 0, 100.0, 10.0).unwrap().para, 0);
+    assert_eq!(anchor_for(&info, &places, 0, 100.0, 10.0, 40.0).unwrap().para, 0);
+    // Cells sharing a line: each starts where its own words do.
+    assert_eq!(places[1].map(|s| s.left), Some(96.0));
+    assert_eq!(places[2].map(|s| s.left), Some(96.0 + 10.0 * 6.0), "\"P2\" is the 11th char of its line");
 }

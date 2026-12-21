@@ -4,6 +4,7 @@
 mod actions;
 mod doc;
 mod kinds;
+mod picker;
 mod save;
 mod scan;
 mod scenes;
@@ -81,12 +82,8 @@ fn on_key_capture(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Text(t) => t.eq_ignore_ascii_case(&c.to_string()),
         _ => false,
     };
-    if ctrl && m.shift && letter('o') {
-        act::open_folder_dialog(s, tx);
-    } else if ctrl && letter('o') {
-        act::open_dialog(s, tx);
-    } else if ctrl && letter('l') {
-        act::open_wsl(s, tx);
+    if ctrl && letter('o') {
+        act::open_panel(s, None, tx);
     } else if ctrl && letter('w') {
         act::close_file(s, tx);
     } else if ctrl && letter('b') {
@@ -156,7 +153,8 @@ fn on_key_capture(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// Keys nothing focused used: deselecting, removing items, and stepping through files.
 fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
-    if s.modal.is_some() || tx.text_focused() {
+    // ← and → don't step through files behind an open menu.
+    if s.modal.is_some() || s.menu.is_some() || tx.text_focused() {
         return false;
     }
     let plain = !(k.mods.ctrl || k.mods.cmd || k.mods.alt);
@@ -253,7 +251,6 @@ fn main() {
         let first = act::path_from_args(&args, std::env::current_dir().ok().as_deref());
         handle.update(move |s: &mut State, tx: &mut Tx| {
             if !rune::is_headless() {
-                act::find_wsl(s);
                 act::check_release(s);
             }
             // A file or folder Paperview was started with wins over the last session.

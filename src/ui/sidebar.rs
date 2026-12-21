@@ -43,6 +43,7 @@ pub fn view(s: &State, _cx: &mut Cx<State>) -> El {
                         "Sorted by name. Click for newest first."
                     }),
                 )
+                .child(icon_button("btn-collapse", &icons::FOLD_ALL, "Fold all folders", s.filter.text.trim().is_empty(), false, |s, _| act::fold_all(s)))
                 .child(icon_button("btn-refresh", &icons::REFRESH, "Read the folder again", true, false, |s, tx| {
                     let dir = s.list_root();
                     if !dir.is_empty() {
@@ -151,6 +152,9 @@ fn row_el(s: &State, i: usize) -> El {
         .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| {
             s.list_focus = Some(i);
             open_row_menu(s, i, p.x, p.y);
+        })
+        .on_hover_change(move |s: &mut State, on: bool, _: &mut Tx| {
+            s.list_hover = if on { Some(i) } else if s.list_hover == Some(i) { None } else { s.list_hover };
         });
     // A faint line for each level of nesting, so deep files show where they sit.
     for d in 0..r.depth {
@@ -160,8 +164,25 @@ fn row_el(s: &State, i: usize) -> El {
         e = e
             .expanded(r.open)
             .child(rune::icon(if r.open { &icons::CHEVRON } else { &icons::CHEVRON_RIGHT }, 14.0).color(MUTED))
-            .child(text(r.name.clone()).font(STRONG).color(fg).truncate().grow(1.0).shrink().min_w(0.0))
-            .child(text(r.count.to_string()).font(TextStyle::new(11.0, 400.0).features("'tnum' 1")).color(MUTED));
+            .child(text(r.name.clone()).font(STRONG).color(fg).truncate().grow(1.0).shrink().min_w(0.0));
+        // The eye takes the count's place under the pointer.
+        e = if s.list_hover == Some(i) && s.root.is_some() {
+            let (name, key) = (r.name.clone(), r.key.clone());
+            e.child(
+                el().key(format!("row-hide-{}", r.key))
+                    .role("button")
+                    .label(format!("Hide {}", r.name))
+                    .help("Hide this folder (Ctrl+H)")
+                    .size(22.0, 22.0)
+                    .radius(4.0)
+                    .center()
+                    .hover(rgb(0xd5, 0xd5, 0xda))
+                    .on_press(move |s: &mut State, tx: &mut Tx| act::hide_folder(s, false, &name, &key, tx))
+                    .child(rune::icon(&icons::EYE_OFF, 15.0).color(MUTED)),
+            )
+        } else {
+            e.child(text(r.count.to_string()).font(TextStyle::new(11.0, 400.0).features("'tnum' 1")).color(MUTED))
+        };
     } else {
         let path = r.path.clone().unwrap_or_default();
         e = e

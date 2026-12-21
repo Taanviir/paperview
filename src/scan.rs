@@ -49,6 +49,8 @@ pub fn list_docs(dir: &str, deep: bool, hidden: &Hidden) -> Option<Listing> {
     if !Path::new(dir).is_dir() {
         return None;
     }
+    // Opening a whole distribution shouldn't read all of C: through it.
+    let into_drives = is_wsl_drive(dir);
     let seen = AtomicUsize::new(0);
     let mut files = Vec::new();
     let mut level = vec![dir.to_string()];
@@ -65,7 +67,7 @@ pub fn list_docs(dir: &str, deep: bool, hidden: &Hidden) -> Option<Listing> {
                             if seen.fetch_add(1, Ordering::Relaxed) >= MAX_DIRS {
                                 break;
                             }
-                            read_one(d, deep, hidden, &mut out.0, &mut out.1);
+                            read_one(d, deep, hidden, into_drives, &mut out.0, &mut out.1);
                         }
                         out
                     })
@@ -85,7 +87,16 @@ pub fn list_docs(dir: &str, deep: bool, hidden: &Hidden) -> Option<Listing> {
     Some(Listing { files, truncated: false })
 }
 
-fn read_one(dir: &str, deep: bool, hidden: &Hidden, files: &mut Vec<String>, dirs: &mut Vec<String>) {
+/// A Windows drive as WSL mounts it: \\wsl.localhost\Ubuntu\mnt\c. Windows drops dots and
+/// spaces ending a name, so "mnt." is mnt too.
+pub fn is_wsl_drive(p: &str) -> bool {
+    let lower = p.to_lowercase().replace('/', "\\");
+    let Some(rest) = lower.strip_prefix(r"\\wsl.localhost\").or_else(|| lower.strip_prefix(r"\\wsl$\")) else { return false };
+    let mut parts = rest.split('\\').skip(1).map(|x| x.trim_end_matches(['.', ' ']));
+    parts.next() == Some("mnt") && parts.next().is_some_and(|d| d.len() == 1 && d.chars().all(|c| c.is_ascii_alphabetic()))
+}
+
+fn read_one(dir: &str, deep: bool, hidden: &Hidden, into_drives: bool, files: &mut Vec<String>, dirs: &mut Vec<String>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
@@ -98,6 +109,7 @@ fn read_one(dir: &str, deep: bool, hidden: &Hidden, files: &mut Vec<String>, dir
             && !skip_dir(&name)
             && !hidden.names.contains(&name.to_lowercase())
             && !hidden.paths.contains(&p.to_lowercase())
+            && (into_drives || !is_wsl_drive(&p))
         {
             dirs.push(p);
         }
@@ -105,17 +117,6 @@ fn read_one(dir: &str, deep: bool, hidden: &Hidden, files: &mut Vec<String>, dir
 }
 
 /// Subfolder names, for the WSL picker. None if dir can't be read.
-pub fn list_dirs(dir: &str) -> Option<Vec<String>> {
-    let entries = std::fs::read_dir(dir).ok()?;
-    Some(
-        entries
-            .flatten()
-            .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
-            .map(|e| e.file_name().to_string_lossy().to_string())
-            .collect(),
-    )
-}
-
 pub fn modified_ms(p: &str) -> Option<f64> {
     let m = std::fs::metadata(p).ok()?.modified().ok()?;
     Some(m.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs_f64() * 1000.0)
@@ -202,12 +203,6 @@ pub fn parse_lxss(out: &str) -> Vec<Distro> {
     distros.into_iter().map(|(_, d)| d).collect()
 }
 
-pub fn wsl_unc(distro: &str, linux: &str) -> String {
-    let l = linux.trim_end_matches('/');
-    let l = if l.is_empty() { "/" } else { l };
-    format!(r"\\wsl.localhost\{distro}{}", l.replace('/', "\\"))
-}
-
 /// The home folder of a distribution's default user, as a Linux path. Reading /etc/passwd
 /// starts the distribution if it isn't running, so it gets 15 seconds.
 pub fn wsl_home(distro: &Distro) -> String {
@@ -236,6 +231,15 @@ mod tests {
         let d = parse_lxss(out);
         assert_eq!(d.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Ubuntu", "Debian"]);
         assert_eq!(d[0].uid, 1001);
-        assert_eq!(wsl_unc("Ubuntu", "/home/me/"), r"\\wsl.localhost\Ubuntu\home\me");
+    }
+
+    #[test]
+    fn wsl_drives() {
+        for p in [r"\\wsl.localhost\Ubuntu\mnt\c", r"\\wsl$\Ubuntu\mnt\D\work", r"\\wsl.localhost\Ubuntu\mnt.\c "] {
+            assert!(is_wsl_drive(p), "{p}");
+        }
+        for p in [r"\\wsl.localhost\Ubuntu\mnt\cache", r"\\wsl.localhost\Ubuntu\home\me", r"C:\mnt\c", r"\\wsl.localhost\Ubuntu\mnt"] {
+            assert!(!is_wsl_drive(p), "{p}");
+        }
     }
 }
