@@ -41,21 +41,19 @@ function renderList() {
   const hadFocus = list.contains(document.activeElement);
   const focused = tree.rows[tree.focus];
   tree.rows = rows;
-  const here = browsing() ? 'folder ' + cards.dir : state.path;
+  const here = browsing() && !follow.path ? 'folder ' + cards.dir : herePath();
   const current = rows.findIndex(isCurrentRow);
   const opened = here !== tree.shown;
   // The row that takes Tab focus: the one that had it, else the open file, else the
   // first. When another file opens, focus on a file moves to it, so stepping with ← →
   // carries it along.
   const same = focused ? rows.findIndex((r) => r.key === focused.key) : -1;
-  // While the arrows run ahead of the file being opened, it stays with them.
-  const running = follow.path && follow.path !== state.path;
-  const keep = same >= 0 && (focused.folder || !opened || current < 0 || running);
+  const keep = same >= 0 && (focused.folder || !opened || current < 0);
   tree.focus = keep ? same : current >= 0 ? current : rows.length ? 0 : -1;
   list.dataset.empty = rows.length ? '' : state.root ? (query ? 'No matches.' : 'No files here.') : '';
   list.style.height = (rows.length || (list.dataset.empty ? 1 : 0)) * ROW + 'px';
   // Only for a newly opened file: any other redraw leaves the list where the user put it.
-  if (opened && current >= 0 && !running) scrollRowIntoView(current);
+  if (opened && current >= 0) scrollRowIntoView(current);
   if (current >= 0 || !here) tree.shown = here;
   drawRows(true);
   if (hadFocus) drawn.get(tree.focus)?.focus({ preventScroll: true });
@@ -64,7 +62,7 @@ function renderList() {
 }
 
 // The row of what's in the window: the open file, or the folder being browsed.
-const isCurrentRow = (r) => (browsing() ? r.folder && r.key === cards.key : r.path === state.path);
+const isCurrentRow = (r) => (browsing() && !follow.path ? r.folder && r.key === cards.key : r.path === herePath());
 
 // The files as a tree of folders, each sorted once. Rebuilt only when the files, the
 // opened folder or the filter change; folding and opening files reuse it.
@@ -214,34 +212,60 @@ function foldRow(i) {
   renderList();
 }
 
-// Files show as the arrows reach them. Held down, only where they stop.
-const follow = { path: null, timer: 0 };
+// Files show as the arrows reach them. With the key held down, the highlight moves at every
+// press and the files keep up as well as they can: quick kinds show in passing, the rest,
+// which stop the window while they're drawn, only where the key is let go.
+// path: where the arrows are, until that file shows. opening: the one being opened.
+const follow = { path: null, opening: null, timer: 0, forward: true };
+const QUICK = new Set(['text', 'image', 'other']);
+const herePath = () => follow.path || state.path;
 
 function stopFollowing() {
   clearTimeout(follow.timer);
-  follow.path = null;
+  follow.path = follow.opening = null;
 }
 
-function lookAt(path, wait = 0) {
-  if (follow.path === path && !wait) return;  // already on its way
+function lookAt(path, held = false) {
   clearTimeout(follow.timer);
   follow.path = path;
-  const go = async () => {
-    if (path !== state.path) await openPath(path);
-    else if (browsing()) leaveFolder();
-    if (follow.path === path) follow.path = null;
-  };
-  if (wait) follow.timer = setTimeout(go, wait);
-  else go();
+  if (!held) return openFollowed();
+  markHere();
+  if (!sidebarShown()) toast(baseName(path), 700);
+  if (!follow.opening && QUICK.has(kindOf(path))) openFollowed();
+  follow.timer = setTimeout(openFollowed, 120);  // for when the key's release goes unseen
+}
+
+async function openFollowed() {
+  clearTimeout(follow.timer);
+  const { path } = follow;
+  if (!path || follow.opening === path) return;
+  follow.opening = path;
+  if (path !== state.path) await openPath(path);
+  else if (browsing()) leaveFolder();
+  if (follow.opening !== path) return;
+  follow.opening = null;
+  if (follow.path !== path) return;
+  follow.path = null;
+  if (state.path !== path) renderList();  // it didn't open: the highlight goes back
+}
+
+// Moves the highlight without drawing the list again.
+function markHere() {
+  const i = tree.rows.findIndex(isCurrentRow);
+  if (i < 0) return;
+  scrollRowIntoView(i);
+  drawRows();
+  for (const [j, li] of drawn) li.classList.toggle('current', j === i);
 }
 
 function stepTo(i, held) {
   if (!tree.rows[i]) return;
+  follow.forward = i > tree.focus;
   focusRow(i);
   const r = tree.rows[i];
   // Opening another file would drop items not saved yet, or end a comparison.
   if (r.folder || state.stamps.length || compare) return stopFollowing();
-  lookAt(r.path, held ? 90 : 0);
+  lookAt(r.path, held);
 }
 
 // Arrow keys in the file list: up and down move and show the file they reach, Enter opens
@@ -397,8 +421,8 @@ function onFilterKey(e) {
 
 // The files before and after the open one, in the order the sidebar shows them (filter
 // included). Files in folded folders are skipped, even when the open file is one of them.
-function neighbours() {
-  const near = state.beside.indexOf(state.path);
+function neighbours(path = state.path) {
+  const near = state.beside.indexOf(path);
   if (near >= 0) return { prev: state.beside[near - 1] || null, next: state.beside[near + 1] || null };
   const shown = new Set(tree.rows.filter((r) => !r.folder).map((r) => r.path));
   const order = treeCache.order || [];
@@ -429,9 +453,11 @@ function reveal(path) {
   for (let n = 1; n <= parts.length; n++) state.collapsed.delete(parts.slice(0, n).join('/'));
 }
 
-function stepFile(delta) {
-  const target = neighbours()[delta < 0 ? 'prev' : 'next'];
-  if (target) lookAt(target);
+function stepFile(delta, held = false) {
+  if (held && state.stamps.length) return;  // opening another file asks about them
+  const target = neighbours(herePath())[delta < 0 ? 'prev' : 'next'];
+  follow.forward = delta > 0;
+  if (target) lookAt(target, held);
 }
 
 // quiet: reopening the last session, where a folder that's gone or no longer allowed is

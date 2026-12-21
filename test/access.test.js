@@ -101,5 +101,19 @@ assert.ok(!isWslPath('\\\\server\\share'));
   assert.ok(await a.reaches('C:\\Work\\b.pdf', realpath), 'a folder opened through a link');
   assert.ok(await a.reaches('R:\\a.pdf', realpath), 'a drive that cannot resolve paths');
   assert.ok(!(await a.reaches('D:\\Work\\b.pdf', realpath)));
+
+  // A folder found to be inside is remembered for a while, but links in it never are.
+  let asked = 0;
+  const counted = (p) => { asked++; return realpath(p); };
+  const lstat = async (p) => ({ isSymbolicLink: () => p in links });
+  const b = win(['C:\\Docs']);
+  links['C:\\Docs\\sly.pdf'] = 'D:\\Secret\\y.pdf';
+  assert.ok(await b.reaches('C:\\Docs\\b.pdf', counted, lstat));
+  asked = 0;
+  assert.ok(await b.reaches('C:\\Docs\\c.pdf', counted, lstat));
+  assert.strictEqual(asked, 0, 'the folder is known by now');
+  assert.ok(!(await b.reaches('C:\\Docs\\sly.pdf', counted, lstat)), 'a link out of a remembered folder');
+  assert.ok(!(await b.reaches('C:\\Docs\\..\\x.pdf', counted, lstat)));
+  assert.ok(!(await b.reaches('D:\\Secret\\y.pdf', counted, lstat)));
   console.log('ok: reads stay inside opened places; save paths work once');
 })();

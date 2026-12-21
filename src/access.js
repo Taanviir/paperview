@@ -20,6 +20,7 @@ class Access {
     // WSL, Docs and docs are two folders, so there only the distribution's name folds.
     const fold = (s) => (paths.sep !== '\\' ? s : isWslPath(s) ? s.replace(WSL, (m) => m.toLowerCase()) : s.toLowerCase());
     this.key = (p) => fold(paths.resolve(p)).replace(/[\\/]+$/, '') || paths.sep;
+    this.inside = new Map();  // folders found to be inside -> when
     this.places = new Map();  // key -> path as given, newest last
     for (const p of places) this.grantFolder(p);
   }
@@ -53,7 +54,25 @@ class Access {
   // allows, following links: a link inside an opened folder may lead out of it. The
   // folder may itself be reached through one, so both ends are compared as they really
   // are. realpath: fs.realpath; a drive that can't tell goes by the path.
-  async reaches(p, realpath) {
+  //
+  // Finding where a path really is takes a while over WSL, so a folder found to be inside is
+  // remembered for a few seconds. lstat: fs.lstat, to see that the file itself is no link.
+  async reaches(p, realpath, lstat) {
+    if (!lstat || !this.allows(p)) return this.reallyReaches(p, realpath);
+    const dir = this.key(this.path.dirname(this.path.resolve(p)));
+    if (Date.now() - (this.inside.get(dir) || 0) < 5000) {
+      const st = await lstat(p).catch(() => null);
+      if (st && !st.isSymbolicLink()) return true;
+    }
+    const ok = await this.reallyReaches(p, realpath);
+    if (ok && await this.reallyReaches(this.path.dirname(this.path.resolve(p)), realpath)) {
+      if (this.inside.size > 500) this.inside.clear();
+      this.inside.set(dir, Date.now());
+    }
+    return ok;
+  }
+
+  async reallyReaches(p, realpath) {
     const places = this.holding(p);
     if (!places.length) return false;
     const real = (x) => realpath(x).catch(() => x);

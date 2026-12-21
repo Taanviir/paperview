@@ -65,7 +65,7 @@ Click the list, or press Ctrl+Shift+F then ↓, to move through it with the keyb
 
 | Keys | In the file list |
 | --- | --- |
-| ↑ ↓, Home, End | Move, showing each file as you reach it. Held down, only the one you stop on |
+| ↑ ↓, Home, End | Move, showing each file as you reach it. Held down, text and pictures show in passing, and other files where you let go. ← and → do the same |
 | Enter | Browse the folder; again to move into it. On a file, keep its tab open |
 | Space | Fold or unfold the folder |
 | → on a folder | Unfold it, then step into it |

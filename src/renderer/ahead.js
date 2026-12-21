@@ -7,7 +7,11 @@ const READ_AHEAD = 25 * MB;
 // Drawing holds the page up while it runs, so only files that draw in a moment.
 const DRAW_AHEAD = { docx: 3 * MB, pdf: 25 * MB, image: 10 * MB, pptx: 8 * MB, sheet: 3 * MB, text: MB / 4, html: MB / 4, other: MB / 4 };
 
-for (const type of ['keydown', 'wheel', 'pointerdown']) window.addEventListener(type, () => (ahead.input = performance.now()), { capture: true, passive: true });
+// Drawing ahead waits for the user to pause, except after a single arrow key: the next one
+// is likely to ask for that very file.
+for (const type of ['keydown', 'wheel', 'pointerdown']) {
+  window.addEventListener(type, (e) => { if (e.repeat || !e.key?.startsWith('Arrow')) ahead.input = performance.now(); }, { capture: true, passive: true });
+}
 
 function lookAhead() {
   clearTimeout(ahead.timer);
@@ -16,7 +20,7 @@ function lookAhead() {
 
 async function fillAhead() {
   const { prev, next } = neighbours();
-  const want = [ahead.point, next, prev].filter((p) => p && p !== state.path);
+  const want = [ahead.point, ...(follow.forward ? [next, prev] : [prev, next])].filter((p) => p && p !== state.path);
   for (const [p, a] of ahead.files) if (!want.includes(p)) { ahead.files.delete(p); dropAhead(a); }
   const turn = (ahead.turn = {});
   for (const p of want) {

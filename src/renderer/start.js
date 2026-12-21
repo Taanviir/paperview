@@ -171,9 +171,10 @@ document.addEventListener('keydown', (e) => {
   else if ((e.key === 'Delete' || e.key === 'Backspace') && state.selected && !editing) removeStamp(state.selected);
   else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !mod && !e.altKey && !editing && !state.selected && !$('sign-dialog').open) {
     e.preventDefault();
-    stepFile(e.key === 'ArrowLeft' ? -1 : 1);
+    stepFile(e.key === 'ArrowLeft' ? -1 : 1, e.repeat);
   }
 });
+document.addEventListener('keyup', (e) => { if (e.key.startsWith('Arrow')) openFollowed(); });
 
 // Links in documents: in-page anchors scroll, web and mail links open in the browser
 // (via the main process), and anything else does nothing.

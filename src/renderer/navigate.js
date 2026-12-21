@@ -165,7 +165,7 @@ function rememberVisit(visit) {
   if (history_.moving) return;
   const last = history_.stack[history_.index];
   if (last === visit || (visit.root && last?.root === visit.root && last.folder === visit.folder)) return;
-  const passing = Boolean(follow.path) && follow.path === visit;
+  const passing = Boolean(follow.opening) && follow.opening === visit;
   history_.stack.splice(history_.index + (passing && history_.passing ? 0 : 1));
   history_.stack.push(visit);
   if (history_.stack.length > 100) history_.stack.shift();

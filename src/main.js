@@ -35,8 +35,9 @@ function grant(p, isFolder) {
   try { writeFileSync(accessPath(), JSON.stringify(access.list())); } catch {}
 }
 const grantAny = (p) => p && grant(p, isDir(p));
+const reaches = (p) => access.reaches(p, fs.realpath, fs.lstat);
 async function mustAllow(p) {
-  if (!(await access.reaches(p, fs.realpath))) throw new Error('Paperview can only open files in folders you opened.');
+  if (!(await reaches(p))) throw new Error('Paperview can only open files in folders you opened.');
 }
 const windowStatePath = () => path.join(app.getPath('userData'), 'window.json');
 
@@ -203,13 +204,13 @@ setupPicker({
   },
 });
 setupEditor({
-  reaches: (p) => access.reaches(p, fs.realpath),
+  reaches,
   dropped: (p) => {
     grantAny(p);
     win.webContents.send('open-path', p);
   },
 });
-setupWeb({ reaches: (p) => access.reaches(p, fs.realpath), openLink });
+setupWeb({ reaches, openLink });
 ipcMain.handle('show-picker', (_e, start, mode, count) => showPicker(start, mode, count));
 
 ipcMain.handle('initial-file', () => {
@@ -222,6 +223,13 @@ ipcMain.handle('initial-file', () => {
 // for a real dropped file.
 ipcMain.on('grant-dropped', (_e, p) => grantAny(p));
 
+// The taskbar's jump list gets the files that stay open a moment, not each one passed.
+let recentTimer;
+function addRecent(p) {
+  clearTimeout(recentTimer);
+  recentTimer = setTimeout(() => app.addRecentDocument(p), 1500);
+}
+
 // The file the page last opened. Open in browser works only for it, so a page can't
 // get any other file on the disk opened.
 let lastRead = null;
@@ -229,14 +237,14 @@ ipcMain.handle('read-file', async (_e, p) => {
   await mustAllow(p);
   const data = kindOf(p) === 'other' ? await readStart(p, OTHER_LIMIT + 1) : await fs.readFile(p);
   lastRead = p;
-  app.addRecentDocument(p);  // the taskbar's jump list
+  addRecent(p);
   return data;
 });
 
 // Reading a file before it's opened, and then opening it: true if it's still as it was read.
 const stampOf = (st) => `${st.mtimeMs} ${st.size}`;
 ipcMain.handle('read-ahead', async (_e, p, max) => {
-  if (!(await access.reaches(p, fs.realpath))) return null;
+  if (!(await reaches(p))) return null;
   const st = await fs.stat(p).catch(() => null);
   if (!st?.isFile() || st.size > max) return null;
   return { stamp: stampOf(st), data: kindOf(p) === 'other' ? await readStart(p, OTHER_LIMIT + 1) : await fs.readFile(p) };
@@ -245,7 +253,7 @@ ipcMain.handle('open-ahead', async (_e, p, stamp) => {
   await mustAllow(p);
   if (stampOf(await fs.stat(p)) !== stamp) return false;
   lastRead = p;
-  app.addRecentDocument(p);
+  addRecent(p);
   return true;
 });
 
@@ -260,7 +268,7 @@ async function readStart(p, max) {
 }
 
 // Whether a path the page was given (a drop, a link) is a folder to list or a file to open.
-ipcMain.handle('is-folder', async (_e, p) => (await access.reaches(p, fs.realpath)) && fs.stat(p).then((st) => st.isDirectory(), () => false));
+ipcMain.handle('is-folder', async (_e, p) => (await reaches(p)) && fs.stat(p).then((st) => st.isDirectory(), () => false));
 
 // Watches the open file so the page can reload it after an edit. watchFile checks its size
 // and time once a second, which also works for WSL paths, where Windows doesn't reliably
@@ -279,7 +287,7 @@ ipcMain.handle('watch-file', (_e, p) => {
 // Bytes for a card view preview. Separate from read-file, which marks the open file, and
 // limited to the kinds that get previews, at a size worth reading for one.
 ipcMain.handle('read-preview', async (_e, p) => {
-  if (!['image', 'pdf'].includes(kindOf(p)) || !(await access.reaches(p, fs.realpath))) return null;
+  if (!['image', 'pdf'].includes(kindOf(p)) || !(await reaches(p))) return null;
   const st = await fs.stat(p).catch(() => null);
   if (!st?.isFile() || st.size > 40 * 1024 * 1024) return null;
   return fs.readFile(p);
@@ -297,7 +305,7 @@ ipcMain.handle('open-in-browser', async (_e, p) => {
 // compared in lower case since Windows paths ignore case. A newer listing ends an older one.
 let listing = 0;
 ipcMain.handle('list-docs', async (_e, dir, deep, hide) => {
-  if (!(await access.reaches(dir, fs.realpath))) return null;
+  if (!(await reaches(dir))) return null;
   // Async: a WSL folder can take seconds to answer while WSL starts, and a sync check
   // would freeze the window meanwhile.
   if (!(await fs.stat(dir).then((st) => st.isDirectory(), () => false))) return null;
@@ -319,7 +327,7 @@ ipcMain.handle('list-docs', async (_e, dir, deep, hide) => {
 
 // What's directly in one folder, folders that list-docs skips included. null if unreadable.
 ipcMain.handle('list-folder', async (_e, dir) => {
-  if (!(await access.reaches(dir, fs.realpath))) return null;
+  if (!(await reaches(dir))) return null;
   const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => null);
   return entries && {
     dirs: entries.filter((e) => e.isDirectory()).map((e) => e.name),
@@ -455,7 +463,7 @@ ipcMain.handle('rename-file', async (_e, p, name) => {
 // Drag a file from the list into an email or another app.
 ipcMain.on('start-drag', async (e, files) => {
   if (!Array.isArray(files) || !files.length) return;
-  for (const p of files) if (!(await access.reaches(p, fs.realpath))) return;
+  for (const p of files) if (!(await reaches(p))) return;
   const icon = await app.getFileIcon(files[0], { size: 'normal' }).catch(() => null);
   if (icon) e.sender.startDrag({ file: files[0], files, icon });
 });
@@ -480,7 +488,7 @@ ipcMain.handle('move-files', async (_e, files, dir) => {
 // Files under the opened folder that hold some text, with the lines it's on.
 ipcMain.handle('search-text', (_e, files, query) => {
   if (!Array.isArray(files) || typeof query !== 'string' || query.trim().length < 2) return [];
-  return search(files.filter((f) => typeof f === 'string'), query.trim(), { allowed: (f) => access.reaches(f, fs.realpath) });
+  return search(files.filter((f) => typeof f === 'string'), query.trim(), { allowed: reaches });
 });
 
 // Size and dates, for the info panel.
