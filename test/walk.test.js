@@ -4,7 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { walk, skipDir } = require('../src/walk.js');
-const { folderScore } = require('../src/renderer/fuzzy.js');
+const { nameScore } = require('../src/renderer/fuzzy.js');
 
 (async () => {
   const top = fs.mkdtempSync(path.join(os.tmpdir(), 'pv-walk-'));
@@ -20,7 +20,7 @@ const { folderScore } = require('../src/renderer/fuzzy.js');
   fs.rmSync(top, { recursive: true });
 
   const dirs = ['/home/me/projects/hackathon-task', '/home/me/projects/hackathon-task/studio', '/home/me/hat/rack', '/home/me/deep/er/projects', '/home/me/projects', '/home/me/after', '/home/me/my-after-notes', '/home/me/work/projects/eThreatsLite'.toLowerCase(), '/home/me/work/projects/ethreatslite/bench/bench/results/lite-pass1'];
-  const best = (q) => dirs.map((d) => [folderScore(q, d), d]).filter(([s]) => s >= 0).sort((x, y) => y[0] - x[0]).map(([, d]) => d);
+  const best = (q) => dirs.map((d) => [nameScore(q, d), d]).filter(([s]) => s >= 0).sort((x, y) => y[0] - x[0]).map(([, d]) => d);
   assert.strictEqual(best('hack')[0], dirs[0]);
   assert.strictEqual(best('projects')[0], '/home/me/projects', 'the shorter path wins');
   assert.strictEqual(best('after')[0], '/home/me/after', 'the whole name wins');

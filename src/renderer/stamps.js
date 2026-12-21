@@ -89,7 +89,7 @@ function addStamp(stamp, page = visiblePage(), at = null) {
   }
 
   el.addEventListener('pointerdown', (e) => (stamp.kind === 'highlight' ? (e.stopPropagation(), select(stamp)) : startDrag(e, stamp)));
-  if (stamp.kind === 'text') el.addEventListener('dblclick', () => startEditing(stamp));
+  if (stamp.kind === 'text') el.addEventListener('dblclick', () => typeInStamp(stamp));
 
   // Centre it in the visible part of the page.
   const scale = scaleOf(page);
@@ -174,7 +174,7 @@ function startResize(e, stamp) {
   handle.addEventListener('pointerup', up);
 }
 
-function startEditing(stamp) {
+function typeInStamp(stamp) {
   const t = stamp.textEl;
   t.contentEditable = 'plaintext-only';
   t.focus();
@@ -280,7 +280,7 @@ $('note-text').addEventListener('input', () => {
 
 function addText() {
   const stamp = addStamp({ kind: 'text', text: 'Text', fontSize: Number($('text-size').value) || 12, color: $('text-color').value });
-  startEditing(stamp);
+  typeInStamp(stamp);
 }
 
 $('text-size').addEventListener('input', () => {

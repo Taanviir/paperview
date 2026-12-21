@@ -112,7 +112,7 @@ async function findFolders(q, recent) {
   const lower = await lowered();
   const best = [];
   for (const [dir, low] of lower) {
-    const score = folderScore(q, low);
+    const score = nameScore(q, low);
     if (score >= 0) best.push([score + (before.has(dir) ? 15 : 0), dir]);
   }
   best.sort((a, b) => b[0] - a[0]);

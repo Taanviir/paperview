@@ -21,11 +21,16 @@ function fillQuick() {
     quick.items = [...new Set(visitedFiles().reverse())].filter((p) => p !== state.path).slice(0, 12)
       .map((p) => ({ path: p, recent: true }));
   } else {
-    quick.items = state.files
-      .map((p) => ({ path: p, score: fuzzyScore(q, p.slice(root.length + 1).toLowerCase()) }))
+    const typed = $('quick-input').value.trim().toLowerCase();
+    const found = state.files
+      .map((p) => {
+        const rel = p.slice(root.length + 1).toLowerCase();
+        return { path: p, score: Math.max(nameScore(typed, rel), rel.includes(q) ? IN_A_ROW : -1) };
+      })
       .filter((x) => x.score >= 0)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 60);
+      .sort((a, b) => b.score - a.score || a.path.length - b.path.length);
+    // Scattered letters are worth showing only when nothing matches better.
+    quick.items = (found[0]?.score >= IN_A_ROW ? found.filter((x) => x.score >= IN_A_ROW) : found).slice(0, 60);
     const text = $('quick-input').value.trim();
     if (text.length >= 2 && state.files.length) quick.items.push({ search: text });
   }

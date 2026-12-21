@@ -1,6 +1,6 @@
 // Scores how well the typed letters match a path, in order but not necessarily together,
 // as in VS Code's Ctrl+P. Letters in the name, at word starts and in a row score higher.
-// -1 if they don't all appear. Used by quick open and the Open panel; both in lower case.
+// -1 if they don't all appear. Both in lower case.
 function fuzzyScore(query, rel) {
   const name = Math.max(rel.lastIndexOf('/'), rel.lastIndexOf('\\')) + 1;
   let score = 0, at = 0, run = 0;
@@ -14,11 +14,11 @@ function fuzzyScore(query, rel) {
   return score - rel.length / 100;
 }
 
-// The same for a folder found anywhere. A name that holds the letters in a row beats one
+// The same for a file or a folder found by its name. A name that holds the letters in a row beats one
 // with them scattered, and each folder further down counts against it: what's looked for is
 // rarely buried deep. Several words can each be anywhere in the path, the last in the name.
 const IN_A_ROW = 50;  // scores from here on
-function folderScore(query, path) {
+function nameScore(query, path) {
   const words = query.split(/\s+/).filter(Boolean);
   const parts = path.split(/[\\/]/).filter(Boolean);
   const name = parts.at(-1) || path;
@@ -30,4 +30,4 @@ function folderScore(query, path) {
   return fuzzyScore(q, path) < 0 ? -1 : Math.max(0, Math.min(IN_A_ROW - 1, score - deep / 4));
 }
 
-if (typeof module === 'object') module.exports = { fuzzyScore, folderScore };
+if (typeof module === 'object') module.exports = { fuzzyScore, nameScore };
