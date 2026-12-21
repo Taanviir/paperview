@@ -78,7 +78,9 @@ function markDirty(path) {
 let previewTimer;
 function sendText(wait) {
   clearTimeout(previewTimer);
-  if (!isMarkdown(files.get(shown).name)) return;
+  const html = /\.html?$/i.test(shown);
+  if (!html && !isMarkdown(files.get(shown).name)) return;
+  if (html && wait) wait = 500;  // the page loads anew each time
   const path = shown;
   previewTimer = setTimeout(() => path === shown && window.api.text(path, view.state.doc.toString()), wait);
 }

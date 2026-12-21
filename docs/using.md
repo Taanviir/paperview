@@ -12,7 +12,7 @@ Paperview opens:
 | Images | PNG, JPG, GIF, WebP, BMP, AVIF, SVG, ICO | Yes |
 | Spreadsheets | .xlsx, .xlsm, .xls, .ods, .csv, .tsv | No, for reading |
 | Text and Markdown | .txt, .md | No, for reading |
-| Web pages | .html, .htm | No, shown as source |
+| Web pages | .html, .htm | Export PDF only |
 | Any other text | code, JSON, logs, settings files | No, for reading |
 
 Any other file opens as text, with code in its language's colours. Of a big one, the first 2 MB show. A file that holds data instead of text, such as a program or a zip, shows a page saying so, with a button to find it in Explorer. That includes old .doc and .ppt files. Old .xls files do open, since the spreadsheet reader handles them.
@@ -104,10 +104,10 @@ It compares the text, so a change only in a picture or a chart doesn't show.
 
 Click a folder in the list and what's in it fills the window, like large icons in Explorer. **Ctrl+G**, or the grid button in the toolbar, does the same for the open file's folder, and goes back to the file when pressed again. So does Esc. The folder's name at the top of the list shows the whole opened folder.
 
-- Folders show how many files they hold. Click one, or press Enter, to go into it. **Alt+↑** or Backspace goes up, and so does the path at the top. From a file, Alt+↑ goes to its folder. It also goes above the folder you opened; the path shows the nearest three folders up there in grey, and a click opens one.
+- Folders show how many files they hold. Click one, or press Enter, to go into it. **Alt+↑** or Backspace goes up, and so does the path at the top. From a file, Alt+↑ goes to its folder. It also goes above the folder you opened. The path shows the nearest folders up there in grey, and a click goes to one. The list on the left stays on the folder you opened; **Open this folder** (Ctrl+Shift+O) puts the one you're looking at in it.
 - Pictures and PDFs show a preview: the picture, or a PDF's first page. Other files show their type.
 - Click a file, or press Enter on it, to open it.
-- Type to search every file under the opened folder.
+- Type to search every file under the opened folder. Outside it, the search covers the folder you're looking at.
 - Point at a folder card and click the eye to hide it, or press Ctrl+H on it.
 - **Show hidden** at the top, or Ctrl+Alt+H, also shows the folders you hid and the ones Paperview always skips, such as `.git` and `node_modules`. They have a dashed outline, and you can go into them and open what's there. The eye or Ctrl+H on one you hid puts it back in the list. Paperview remembers the setting. The file list stays as it is, and search doesn't look inside hidden folders.
 - Arrow keys move between cards. Esc clears the search, then goes back to the file.
@@ -198,7 +198,17 @@ Paperview's other shortcuts work from the editor too, such as Ctrl+P and Ctrl+B.
 
 Spreadsheets open with a tab for each sheet, column letters and row numbers, merged cells, column widths and the number formats from the file. Charts, pictures and cell colours aren't shown. A very large sheet shows its first 5,000 rows.
 
-Web pages show as their HTML source, since drawing a page would run its scripts. **Open in browser** opens the page in your default browser.
+### Web pages
+
+An HTML file shows as the page it is, with its scripts running. **Code** (Ctrl+Shift+V) shows its source instead, and Paperview remembers which you prefer. While you edit one, the page shows beside the code and follows what you type. Zoom, Find, Print and Export PDF work on the page, and **Open in browser** opens it in your default browser.
+
+A page runs apart from Paperview:
+
+- From your PC it gets only the styles, scripts, pictures, fonts and media in its own folder and below. It can't read other files, not even ones beside it.
+- The internet is off. If the page asks for it, a bar names the sites, and **Allow** turns it on for that file until you close Paperview.
+- It can't use the camera, clipboard or location, download files, or open windows. Links to the web ask first, then open in your browser. A link to a file in the page's folder opens here.
+
+A page that's part of an app, such as a React project's `index.html`, needs the app's own server and stays empty. Paperview says so.
 
 Text files show as they are, wrapped at the page edge.
 
@@ -236,6 +246,8 @@ F1 or the ? button shows these in the app.
 | Ctrl+Shift+F | Filter the file list |
 | Ctrl+G | Browse the folder, or back to the file |
 | Alt+↑ | Up: the file's folder, then the one it's in |
+| Ctrl+Shift+O | Put the folder you're browsing in the file list |
+| Ctrl+Shift+V | HTML files: the page or its code |
 | Ctrl+X, Ctrl+V | Move: cut, then paste in another folder |
 | Ctrl+M | Move to a folder picked by name |
 | Ctrl+Z | Undo the last move |
@@ -266,7 +278,7 @@ Pages are drawn by [docx-preview](https://github.com/VolodymyrBaydalka/docxjs), 
 
 ## Links in documents
 
-Clicking a web or email link in a document asks first, showing the address, then opens it in your browser or mail app. Any other kind of link does nothing. A document can't load files from your computer or the network.
+Clicking a web or email link in a document asks first, showing the address, then opens it in your browser or mail app. Any other kind of link does nothing. A document can't load files from your computer or the network. HTML files have [rules of their own](#web-pages).
 
 ## Presenting, turning and printing
 

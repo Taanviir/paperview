@@ -147,11 +147,13 @@ async function withPagesForPrint(work) {
 
 async function exportPdf() {
   if (!state.path || !CAN[state.kind].print) return;
+  if (state.kind === 'html' && !webShown()) return toast('Show the page first (Ctrl+Shift+V).');
   const name = withoutExt(state.path) + (state.kind === 'pdf' ? ' (copy).pdf' : '.pdf');
   const target = await window.api.saveDialog(name, 'pdf');
   if (!target) return;
   try {
-    await withPagesForPrint(async () => {
+    if (state.kind === 'html') await window.api.webPdf(target);
+    else await withPagesForPrint(async () => {
       const first = pages()[0];
       const height = parseFloat(getComputedStyle(first).minHeight) || first.offsetHeight;
       await window.api.printPdf(target, { width: first.offsetWidth / 96, height: height / 96 });

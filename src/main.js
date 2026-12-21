@@ -11,6 +11,7 @@ const { moveInto } = require('./moves.js');
 const { setupUpdates } = require('./updates.js');
 const { setupPicker, createView, showPicker } = require('./picker/main.js');
 const { setupEditor, attachEditor, settleAll } = require('./editor/main.js');
+const { setupWeb, attachWeb, webPdf } = require('./web/main.js');
 
 // Scrollbars that float over the content and fade when idle, as in VS Code, so a page
 // that starts to scroll doesn't shift sideways by a scrollbar's width.
@@ -141,6 +142,7 @@ function createWindow() {
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   createView(win);
   attachEditor(win);
+  attachWeb(win);
 }
 
 // Links always ask first. Besides being polite, it means a document can't quietly send
@@ -207,6 +209,7 @@ setupEditor({
     win.webContents.send('open-path', p);
   },
 });
+setupWeb({ reaches: (p) => access.reaches(p, fs.realpath), openLink });
 ipcMain.handle('show-picker', (_e, start, mode, count) => showPicker(start, mode, count));
 
 ipcMain.handle('initial-file', () => {
@@ -332,7 +335,9 @@ function noteInput(contents) {
   contents.on('input-event', (_e, input) => { if (input.type === 'mouseUp') inputAt = Date.now(); });
 }
 ipcMain.handle('open-above', (_e, dir, above) => {
-  if (Date.now() - inputAt > 1500 || !access.allows(dir) || typeof above !== 'string') return false;
+  if (typeof above !== 'string') return false;
+  if (access.allows(above)) return true;
+  if (Date.now() - inputAt > 1500 || !access.allows(dir)) return false;
   inputAt = 0;
   let up = path.resolve(dir);
   do {
@@ -371,6 +376,11 @@ ipcMain.handle('print-pdf', async (_e, p, size) => {
     margins: { marginType: 'none' },
   });
   await fs.writeFile(p, pdf);
+});
+
+ipcMain.handle('web-pdf', async (_e, p) => {
+  chosen.take(p);
+  await fs.writeFile(p, await webPdf());
 });
 
 // Saved signatures, initials and stamps: PNG files in the app's data folder, named by

@@ -39,11 +39,12 @@ $('doc-list').addEventListener('dragstart', dragOut);
 $('cards-grid').addEventListener('dragstart', dragOut);
 document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.menu')) closeMenu(); });
 $('btn-cards').onclick = toggleFolder;
-$('side-title').onclick = () => showFolder('');
+$('side-title').onclick = () => showFolder(listDir());
+$('cards-list').onclick = listThisFolder;
 $('cards-up').onclick = goUp;
 $('cards-close').onclick = leaveFolder;
 $('doc-list').addEventListener('pointerover', (e) => pointAt(tree.rows[e.target.closest('[role=treeitem]')?.dataset.index]?.path));
-for (const type of ['pointerover', 'focusin']) $('cards-grid').addEventListener(type, (e) => pointAt(cards.items[e.target.closest('.card')?.dataset.index]?.path));
+for (const type of ['pointerover', 'focusin']) $('cards-grid').addEventListener(type, (e) => { const it = cards.items[e.target.closest('.card')?.dataset.index]; pointAt(it?.folder ? null : it?.path); });
 $('cards-hidden').onclick = toggleHiddenCards;
 $('cards-search').addEventListener('input', drawCards);
 $('folder-view').addEventListener('keydown', onCardsKey);
@@ -82,7 +83,7 @@ $('btn-pdf').onclick = exportPdf;
 $('btn-browser').onclick = () => window.api.openInBrowser(state.path).catch((e) => toast(e.message, 5000));
 $('btn-zoom-in').onclick = () => zoomBy(0.1);
 $('btn-zoom-out').onclick = () => zoomBy(-0.1);
-$('btn-fit').onclick = () => (state.fit ? zoomTo(1) : fit());
+$('btn-fit').onclick = () => (webShown() ? zoomWeb(1) : state.fit ? zoomTo(1) : fit());
 $('btn-sidebar').onclick = () => setSidebar(!sidebarShown());
 $('btn-keys').onclick = () => $('keys-dialog').showModal();
 
@@ -125,7 +126,8 @@ document.addEventListener('keydown', (e) => {
     if (k === 'z' && !editActive() && moving.undo.length) { e.preventDefault(); return undoMove(); }
   }
   if (browsing() && !(editing && mod && 'xvcza'.includes(k)) && onBrowseKey(e, mod, k)) return;
-  if (mod && k === 'o') { e.preventDefault(); openPicker(); }
+  if (mod && e.shiftKey && k === 'o') { e.preventDefault(); listThisFolder(); }
+  else if (mod && k === 'o') { e.preventDefault(); openPicker(); }
   else if (mod && k === 'd') { e.preventDefault(); pickCompare(); }
   else if (e.key === 'F7' && compare) { e.preventDefault(); stepChange(e.shiftKey ? -1 : 1); }
   else if (e.key === 'Escape' && compare && !state.selected && !findOpen()) closeCompare();
@@ -158,12 +160,13 @@ document.addEventListener('keydown', (e) => {
     if (document.fullscreenElement) document.exitFullscreen();
     else document.documentElement.requestFullscreen();
   }
-  else if (mod && e.key === '1') { e.preventDefault(); zoomTo(1); }
+  else if (mod && e.key === '1') { e.preventDefault(); webShown() ? zoomWeb(1) : zoomTo(1); }
+  else if (mod && e.shiftKey && k === 'v') { e.preventDefault(); toggleCode(); }
   else if (mod && k === 's') { e.preventDefault(); save(); }
   else if (mod && k === 'e') { e.preventDefault(); editActive() || canEdit() ? toggleEdit() : exportPdf(); }
   else if (mod && (e.key === '=' || e.key === '+')) { e.preventDefault(); zoomBy(0.1); }
   else if (mod && e.key === '-') { e.preventDefault(); zoomBy(-0.1); }
-  else if (mod && e.key === '0') { e.preventDefault(); editActive() ? window.api.editDo('zoom', 0) : fit(); }
+  else if (mod && e.key === '0') { e.preventDefault(); editActive() ? window.api.editDo('zoom', 0) : webShown() ? zoomWeb(1) : fit(); }
   else if (e.key === 'Escape' && state.selected) { stopEditing(state.selected); select(null); }
   else if ((e.key === 'Delete' || e.key === 'Backspace') && state.selected && !editing) removeStamp(state.selected);
   else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !mod && !e.altKey && !editing && !state.selected && !$('sign-dialog').open) {
@@ -196,7 +199,7 @@ window.addEventListener('beforeunload', (e) => {
 // which goes back to its own place. Closing to update it costs a second, not your place.
 function saveSession() {
   savePlace();
-  localStorage.setItem('session', JSON.stringify({ root: state.root, path: state.path, folder: browsing() ? cards.key : null, collapsed: [...state.collapsed], tabs: tabs.list }));
+  localStorage.setItem('session', JSON.stringify({ root: state.root, path: state.path, folder: browsing() ? cards.dir : null, collapsed: [...state.collapsed], tabs: tabs.list }));
 }
 
 async function restoreSession() {
@@ -212,7 +215,7 @@ async function restoreSession() {
   // The file goes back to its own place, as any file does when opened.
   if (s.path && (!s.root || state.root === s.root)) await openPath(s.path);
   drawTabs();
-  if (state.root && (!state.path || typeof s.folder === 'string')) showFolder(s.folder || '');
+  if (state.root && (!state.path || typeof s.folder === 'string')) showFolder(s.folder || state.root);
 }
 
 // The theme button steps through as Windows is set, light and dark.

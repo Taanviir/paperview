@@ -11,6 +11,7 @@ const state = {
   view: null,       // hooks a renderer may give: onZoom() after zooming, beforePrint(), afterPrint()
   root: null,       // folder opened with "Open folder"; the sidebar lists everything under it
   files: [],        // the paths the sidebar lists
+  beside: [],       // the files beside an open file that isn't under root
   reading: false,   // still reading a big folder: files holds only its top level
   stubs: [],        // and these are the folders in it
   collapsed: new Set(), // folders folded shut in the sidebar, as paths relative to root

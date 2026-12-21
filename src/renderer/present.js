@@ -78,7 +78,8 @@ async function rotate(delta) {
 async function printDoc() {
   if (!state.path || !CAN[state.kind].print) return toast('This kind of file can\'t be printed from Paperview.');
   try {
-    await withPagesForPrint(() => window.api.print());
+    if (state.kind === 'html' && webShown()) await window.api.webPrint();
+    else await withPagesForPrint(() => window.api.print());
   } catch (e) {
     toast('Printing failed: ' + e.message, 5000);
   }

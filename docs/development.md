@@ -45,8 +45,9 @@ pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`)
 | `src/preload.js` | The small API the page can call (`window.api`). |
 | `src/picker/` | The Open panel: its own page over the window, with its own small API. `main.js` is its main-process side, `paths.js` turns typed paths into Windows ones, `folders.js` keeps the folders it finds by name. |
 | `src/editor/` | The text editor: also a page of its own, over the file. `main.js` is its main-process side, `text-file.js` keeps encodings and line endings as they were. `codemirror.js` is [CodeMirror](https://codemirror.net), bundled from `build/codemirror.js` by `pnpm build:editor`. |
+| `src/web/` | HTML files shown as pages, in a view and process of their own. `main.js` is its main-process side, `serve.js` decides what a page may load. |
 | `src/renderer/index.html`, `style.css` | The page. |
-| `src/renderer/*.js` | The page's code, loaded in the order `index.html` lists, one script per part: `icons`, `core` (state and helpers), `renderers` (drawing each file type), `open`, `sidebar`, `cards` (browsing folders), `ahead` (reading and drawing the next files early), `view` (zoom), `stamps` (items, highlights and notes), `signature`, `save`, `find`, `compare`, `navigate` (quick open, search inside files, history, pages), `files` (file menu, sorting), `move` (moving files), `info`, `present` (present, turn, print, updates), `tabs`, `edit` (which file the editor shows, and the Markdown preview), then `start`, which wires up keys and starts the app once everything is defined. |
+| `src/renderer/*.js` | The page's code, loaded in the order `index.html` lists, one script per part: `icons`, `core` (state and helpers), `renderers` (drawing each file type), `open`, `sidebar`, `cards` (browsing folders), `ahead` (reading and drawing the next files early), `view` (zoom), `stamps` (items, highlights and notes), `signature`, `save`, `find`, `compare`, `navigate` (quick open, search inside files, history, pages), `files` (file menu, sorting), `move` (moving files), `info`, `present` (present, turn, print, updates), `tabs`, `edit` (which file the editor shows, and the Markdown preview), `web` (HTML files as pages), then `start`, which wires up keys and starts the app once everything is defined. |
 | `src/renderer/docx-edit.js` | Writes items into a .docx as floating pictures. Also used by the test. |
 | `src/renderer/pdf-place.js` | Where an item shown on a PDF page goes in the PDF. Also used by the test. |
 | `src/renderer/diff.js` | The word diff behind Compare. Also used by the test. |
@@ -62,6 +63,7 @@ pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`)
 | `test/text-file.test.js` | Saving a text file keeps its encoding and line endings. |
 | `test/walk.test.js` | Folder trees are read nearest first, and a folder is found by letters of its name. |
 | `test/moves.test.js` | A move never replaces or loses a file, also between drives. |
+| `test/web.test.js` | An HTML page loads only what's beside it, and only the types pages are made of. |
 | `test/search.test.js` | Text comes out of Word, slides, sheets and text files, and searches find the lines. |
 | `test/pdf-place.test.mjs` | Signed PDF items land where they were shown, upright, on pages turned 0 to 270 degrees and on a cropped page. It reads the saved PDF back with PDF.js to check. |
 
@@ -94,4 +96,6 @@ Paperview opens files from anywhere, so the page is treated as untrusted:
 - The page can write only to a path the user just picked in a save dialog, once. Saving over a file is the editor's alone: it's a separate page that never draws a document, and the main process takes that request from nowhere else. The page showing documents can ask for a file to be edited or saved, but has no say in what is written.
 - Every link asks before it opens, showing its address, so a document can't quietly send data out in one.
 - PDF.js runs with `isEvalSupported: false` and without scripting or XFA forms. The page's CSP allows `wasm-unsafe-eval` only so PDF.js can decode JPEG 2000 and JBIG2 images.
+- An HTML file shown as a page runs its scripts, so it never shares a page with the rest. It has its own sandboxed process and in-memory session, no preload, and no permissions. `serve.js` gives it the file types pages are made of, from its folder only, and its policy forbids fetching or framing them: a page allowed the internet could otherwise send off what it read. Pictures are the exception, as a page can read those it shows. Until the user allows the internet, requests are cancelled and the session's proxy leads nowhere, which also stops name lookups and WebRTC.
+- The page can list only opened folders. Going above one needs a real key press or click, which the main process checks.
 - Spreadsheet cells go into the page as text, never as HTML. Markdown is rendered with raw HTML off, so a file can't add its own markup.

@@ -874,6 +874,6 @@ const CAN = {
   image: { sign: true, save: 'Save image', print: true },
   sheet: { sign: false, save: null, print: false },
   text: { sign: false, save: null, print: false },
-  html: { sign: false, save: null, print: false },
+  html: { sign: false, save: null, print: true },
   other: { sign: false, save: null, print: false },
 };

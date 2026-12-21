@@ -15,6 +15,7 @@ function openFind() {
 }
 
 function closeFind() {
+  if (web.path) window.api.webFind('');
   $('find-bar').hidden = true;
   CSS.highlights.delete('find');
   CSS.highlights.delete('find-current');
@@ -66,6 +67,10 @@ function findRanges(query) {
 function runFind() {
   if (!findOpen()) return;
   const query = $('find-input').value;
+  if (webShown()) {
+    $('find-count').textContent = '';
+    return window.api.webFind(query, true, false);
+  }
   finder.ranges = query ? findRanges(query) : [];
   CSS.highlights.set('find', new Highlight(...finder.ranges));
   // Start at the first match on or below what's in view.
@@ -76,6 +81,7 @@ function runFind() {
 }
 
 function stepFind(delta) {
+  if (webShown()) return window.api.webFind($('find-input').value, delta > 0, true);
   if (!finder.ranges.length) return;
   finder.index = (finder.index + delta + finder.ranges.length) % finder.ranges.length;
   showMatch();

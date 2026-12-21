@@ -74,6 +74,7 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   $('btn-save').textContent = can.save || 'Save';
   $('btn-save').title = can.save + ' (Ctrl+S)';
   $('btn-pdf').hidden = !can.print;
+  $('btn-pdf').title = kind === 'html' ? 'Export the page as a PDF' : 'Export PDF (Ctrl+E)';
   $('tools-sign').hidden = !can.sign;
   $('btn-note').hidden = kind !== 'pdf';
   $('tools-save').hidden = !can.save && !can.print;
@@ -95,7 +96,8 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   } else {
     window.api.watchFile(path);
   }
-  if (!reload) {
+  if (reload) reloadWeb();
+  else {
     endBrowsing();
     reveal(path);
     rememberVisit(path);
@@ -113,7 +115,7 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
 
 function closeFile() {
   if (!state.path || !confirmDiscard()) return;
-  const folder = folderKey(state.path);
+  const folder = dirName(state.path);
   tabs.list = tabs.list.filter((t) => t.path !== state.path);
   endPresent();
   savePlace();
@@ -176,8 +178,15 @@ async function loadFiles(dir, deep) {
 }
 
 async function refreshList() {
-  if (state.root && state.path && !isInside(state.path, state.root)) state.root = null;
-  if (!state.root) {
+  // A file from outside the opened folder leaves the list as it is. ← and → then go through
+  // the files beside it.
+  state.beside = [];
+  if (state.root && state.path && !isInside(state.path, state.root)) {
+    const dir = dirName(state.path), open = state.path;
+    const r = await window.api.listFolder(dir).catch(() => null);
+    if (open !== state.path) return;
+    state.beside = (r?.files || []).sort(byName).map((n) => trimSep(dir) + '\\' + n);
+  } else if (!state.root) {
     if (!state.path || (await loadFiles(dirName(state.path), false)) === null) return;
   } else if (state.path && !state.files.includes(state.path) && !isLeftOut(state.path)) {
     if (!state.reading) state.files = [...state.files, state.path];  // e.g. a copy just saved under the folder

@@ -17,8 +17,7 @@ function applyZoom(z = state.zoom, x = viewer.clientWidth / 2, y = 0) {
   state.zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z));
   if (state.kind !== 'sheet') docEl.style.zoom = '';
   docEl.style.transform = `scale(${state.zoom / (Number(docEl.style.zoom) || 1)})`;
-  $('btn-fit').textContent = Math.round(state.zoom * 100) + '%';
-  $('btn-fit').classList.toggle('fitted', state.fit);
+  showZoom();
   centre();
   sizeToScale();
   viewer.scrollLeft = left * state.zoom - x;
@@ -31,6 +30,12 @@ function applyZoom(z = state.zoom, x = viewer.clientWidth / 2, y = 0) {
   }, 150);
 }
 let zoomedTimer;
+
+function showZoom() {
+  const page = webShown() && !editActive();
+  $('btn-fit').textContent = Math.round((page ? web.zoom : state.zoom) * 100) + '%';
+  $('btn-fit').classList.toggle('fitted', page ? web.zoom === 1 : state.fit);
+}
 
 // A sheet's header cells stick to the edges, and scaled they stick in the wrong place. So
 // once a zoom ends, a sheet takes CSS zoom after all (its cells don't wrap). Not at each
@@ -102,7 +107,7 @@ function zoomTo(z, x, y) {
 }
 
 // Buttons and keys step by 10%, landing on round numbers.
-const zoomBy = (step) => editActive() ? window.api.editDo('zoom', Math.sign(step)) : zoomTo(Math.round((state.zoom + step) * 10) / 10);
+const zoomBy = (step) => editActive() ? window.api.editDo('zoom', Math.sign(step)) : webShown() ? zoomWeb(web.zoom + step) : zoomTo(Math.round((state.zoom + step) * 10) / 10);
 
 // Ctrl + wheel and touchpad pinches (which arrive as Ctrl + wheel). A pinch sends many
 // small deltas and a mouse wheel a few big ones; capping each delta keeps both smooth.

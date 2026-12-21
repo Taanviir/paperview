@@ -12,7 +12,7 @@ const edit = {
 
 const editActive = () => edit.files.has(state.path) && !compare && !state.presenting && !browsing();
 const canEdit = () => ['text', 'html', 'other'].includes(state.kind) && !docEl.querySelector('.pv-cannot');
-const previewable = () => ['md', 'markdown'].includes(extOf(state.path || ''));
+const previewable = () => ['md', 'markdown', 'html', 'htm'].includes(extOf(state.path || ''));
 
 async function startEditing() {
   const path = state.path;
@@ -36,6 +36,7 @@ async function endEditing(path = state.path) {
     return false;
   }
   edit.files.delete(path);
+  window.api.webText(path, null);
   drawTabs();
   return true;
 }
@@ -62,6 +63,7 @@ function syncEditor() {
   $('btn-edit-save').hidden = !on;
   $('btn-edit-save').disabled = !edit.files.get(state.path)?.dirty;
   placeEditor();
+  syncWeb(Boolean(covered));
   const want = on && !covered ? state.path : null;
   if (want === edit.shown) return;
   edit.shown = want;
@@ -104,6 +106,7 @@ window.api.onEditDirty((path, dirty) => {
 
 window.api.onEditText(async (path, text) => {
   if (path !== state.path || !document.body.classList.contains('previewing')) return;
+  if (state.kind === 'html') return window.api.webText(path, text);
   const seq = ++edit.preview;
   const urls = [];
   const fresh = document.createElement('div');

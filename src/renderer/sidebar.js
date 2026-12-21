@@ -41,7 +41,7 @@ function renderList() {
   const hadFocus = list.contains(document.activeElement);
   const focused = tree.rows[tree.focus];
   tree.rows = rows;
-  const here = browsing() ? 'folder ' + cards.key : state.path;
+  const here = browsing() ? 'folder ' + cards.dir : state.path;
   const current = rows.findIndex(isCurrentRow);
   const opened = here !== tree.shown;
   // The row that takes Tab focus: the one that had it, else the open file, else the
@@ -196,7 +196,7 @@ function activateRow(i) {
   if (r.folder) {
     if (isCurrentRow(r)) return foldRow(i);
     if (!filterText()) state.collapsed.delete(r.key);
-    showFolder(r.key, { focus: false });
+    showFolder(folderPath(r.key), { focus: false });
   } else if (r.path !== state.path) {
     openPath(r.path);
   } else if (browsing()) {
@@ -364,13 +364,14 @@ async function showHiddenAgain(kind, value) {
 function showFolderMenu(r, anchor, x, y) {
   if (!r?.folder || !state.root) return;
   const menu = $('folder-menu');
+  for (const b of menu.querySelectorAll('[data-how]')) b.parentElement.hidden = r.key === null;
   menu.querySelector('[data-how="path"]').textContent = `Hide "${r.name}"`;
   menu.querySelector('[data-how="name"]').textContent = `Hide every folder named "${r.name}"`;
   menu.onclick = (e) => {
     const { how, do: what } = e.target.closest('button')?.dataset || {};
     if (!how && !what) return;
     closeMenu();
-    if (what) return fileAction(what, folderPath(r.key));
+    if (what) return fileAction(what, r.path || folderPath(r.key));
     const card = browsing() ? cards.items.indexOf(r) : -1;
     if (card >= 0) hideCardFolder(card, how);
     else hideFolder(how, r);
@@ -456,6 +457,8 @@ function onFilterKey(e) {
 // The files before and after the open one, in the order the sidebar shows them (filter
 // included). Files in folded folders are skipped, even when the open file is one of them.
 function neighbours() {
+  const near = state.beside.indexOf(state.path);
+  if (near >= 0) return { prev: state.beside[near - 1] || null, next: state.beside[near + 1] || null };
   const shown = new Set(tree.rows.filter((r) => !r.folder).map((r) => r.path));
   const order = treeCache.order || [];
   const i = order.indexOf(state.path);
@@ -492,8 +495,7 @@ function stepFile(delta) {
 
 // quiet: reopening the last session, where a folder that's gone or no longer allowed is
 // simply skipped.
-// at: the folder in it to start on.
-async function openFolder(dir, quiet = false, at) {
+async function openFolder(dir, quiet = false) {
   if (!dir) return;
   const unreadable = () => quiet || toast('That folder could not be read.');
   // What's right in it comes at once. The rest usually does too; if it takes longer than a
@@ -518,7 +520,7 @@ async function openFolder(dir, quiet = false, at) {
   tree.shown = null;
   $('doc-filter').value = '';
   renderList();
-  if (!quiet) showFolder('', { at });
+  if (!quiet) showFolder(dir);
 }
 
 // A big folder has been read to the end. Its folders stay folded: there are too many to
@@ -532,7 +534,7 @@ function restRead(fold) {
       }
     })(folderTree(state.files, listRoot(), ''), '');
     if (state.path) reveal(state.path);
-    if (browsing() && cards.key) reveal(folderPath(cards.key));
+    if (browsing() && cards.key) reveal(cards.dir);
   }
   renderList();
 }

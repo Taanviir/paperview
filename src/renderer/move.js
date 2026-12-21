@@ -81,7 +81,7 @@ function movable() {
   if (browsing() && ($('folder-view').contains(document.activeElement))) {
     if (cards.picked.size) return [...cards.picked];
     const it = card && cards.items[card.dataset.index];
-    return it ? [cardPath(it)] : [];
+    return it ? [it.path] : [];
   }
   const r = $('doc-list').contains(document.activeElement) ? tree.rows[tree.focus] : null;
   return r ? [r.folder ? folderPath(r.key) : r.path] : [];
@@ -101,7 +101,7 @@ function markCut() {
 function paste() {
   if (!moving.cut.size) return toast('Nothing is cut. Select a file and press Ctrl+X first.', 3000);
   const r = $('doc-list').contains(document.activeElement) ? tree.rows[tree.focus] : null;
-  moveFiles(moving.cut, r?.folder ? folderPath(r.key) : r ? dirName(r.path) : folderPath(cards.key));
+  moveFiles(moving.cut, r?.folder ? folderPath(r.key) : r ? dirName(r.path) : cards.dir);
 }
 
 // Picks the folder in the Open panel, which can reach any.
@@ -128,7 +128,7 @@ function dragOut(e) {
 function folderUnder(el) {
   const at = el.closest?.('[data-folder]');
   if (at) return at.dataset.folder;
-  return el.closest?.('#folder-view') ? folderPath(cards.key) : null;
+  return el.closest?.('#folder-view') ? cards.dir : null;
 }
 
 const dragsFiles = (e) => e.dataTransfer.types.includes('Files');
