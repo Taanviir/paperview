@@ -70,16 +70,6 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   state.selected = null;
   $('text-bar').hidden = true;
   setDocLoaded(true);
-  const can = CAN[kind];
-  $('btn-save').hidden = !can.save;
-  $('btn-save').textContent = can.save || 'Save';
-  $('btn-save').title = can.save + ' (Ctrl+S)';
-  $('btn-pdf').hidden = !can.print;
-  $('btn-pdf').title = kind === 'html' ? 'Export the page as a PDF' : 'Export PDF (Ctrl+E)';
-  $('tools-sign').hidden = !can.sign;
-  $('btn-note').hidden = kind !== 'pdf';
-  $('tools-save').hidden = !can.save && !can.print;
-  $('tools-browser').hidden = kind !== 'html';
   if (reload) {
     state.fit = keep.fit;
     applyZoom(keep.fit ? fitZoom() : keep.zoom);

@@ -55,6 +55,7 @@ async function compareWith(other) {
   docEl.replaceChildren(wrap);
   compare = { path: other, cleanup, hunks: [], index: -1 };
   document.body.classList.add('comparing');
+  updateTools();
   syncEditor();
   fit();
 
@@ -119,8 +120,6 @@ function markChanges(wrap) {
   CSS.highlights.set('diff-ins', new Highlight(...hunks.flatMap((h) => h.insRanges)));
   compare.hunks = hunks;
   compare.index = -1;
-  const names = [...wrap.querySelectorAll('.pv-column-head')].map((h) => h.textContent);
-  $('compare-names').textContent = names.join('  ↔  ');
   $('compare-count').textContent = !hunks.length ? 'No changes in the text' : hunks.length === 1 ? '1 change' : `${hunks.length.toLocaleString()} changes`;
   $('compare-bar').hidden = false;
 }
@@ -146,6 +145,7 @@ function endCompare() {
   for (const name of ['diff-del', 'diff-ins', 'diff-current']) CSS.highlights.delete(name);
   $('compare-bar').hidden = true;
   document.body.classList.remove('comparing');
+  updateTools();
 }
 
 async function closeCompare() {
@@ -159,4 +159,4 @@ window.api.onComparePath(compareWith);
 $('compare-prev').onclick = () => stepChange(-1);
 $('compare-next').onclick = () => stepChange(1);
 $('compare-close').onclick = closeCompare;
-$('btn-compare').onclick = pickCompare;
+$('btn-compare').onclick = $('btn-compare-too').onclick = pickCompare;

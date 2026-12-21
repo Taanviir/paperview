@@ -622,6 +622,7 @@ async function savePdf() {
       : 'Saving failed: ' + e.message, 6000);
   }
   state.stamps = [];
+  updateTools();
   await openPath(target, false, 0);  // the turn is saved in the file now
   toast('Saved ' + baseName(target));
 }

@@ -28,6 +28,7 @@ function showFolder(dir, { focus = true, at } = {}) {
   cards.listing = null;
   cards.picked.clear();
   $('cards-search').value = '';
+  $('cards-search').hidden = true;
   $('folder-view').hidden = false;
   viewer.inert = true;
   drawCards();
@@ -109,6 +110,12 @@ function showHiddenFolders() {
   showFolder(state.path && !isLeftOut(state.path) ? fileFolder() : listDir());
 }
 
+// The box shows once it's wanted: from the menu, Ctrl+F, or by typing on a card.
+function searchCards() {
+  $('cards-search').hidden = false;
+  $('cards-search').focus();
+}
+
 function toggleHiddenCards() {
   cards.showHidden = !cards.showHidden;
   localStorage.setItem('showHidden', cards.showHidden ? 'yes' : 'no');
@@ -180,9 +187,8 @@ function drawCards() {
   $('cards-up').disabled = isTop(trimSep(cards.dir));
   $('cards-list').hidden = cards.key !== null;
   $('cards-search').placeholder = cards.key === null ? 'Search this folder' : 'Search all files';
-  $('cards-close').hidden = !state.path;
   $('cards-hidden').hidden = !state.root;
-  $('cards-hidden').setAttribute('aria-pressed', cards.showHidden);
+  $('cards-hidden').textContent = cards.showHidden ? 'Leave out hidden folders' : 'Show hidden folders';
 
   // The path, each part clickable: the folders below the list's one, that one, and up to
   // three above, or the last four when it's somewhere else.
@@ -201,7 +207,6 @@ function drawCards() {
     b.onclick = () => goTo(b.dataset.folder);
     return i ? [Object.assign(document.createElement('span'), { textContent: '›', className: 'sep' }), b] : [b];
   }));
-  $('cards-path').hidden = Boolean(query);
 
   let items;
   if (query && cards.key === null) {
@@ -229,7 +234,7 @@ function drawCards() {
 function cardElement(it, i) {
   const card = document.createElement('div');
   const hidden = Boolean(it.by?.length || it.system);
-  card.className = 'card ' + (it.folder ? 'folder' : 'file kind-' + kindOf(it.path)) + (hidden ? ' hidden-one' : '');
+  card.className = 'card' + (it.folder ? ' folder' : '') + (hidden ? ' hidden-one' : '');
   card.tabIndex = i === cards.focus ? 0 : -1;
   card.dataset.index = i;
   card.role = 'button';
@@ -239,10 +244,10 @@ function cardElement(it, i) {
   const name = document.createElement('div');
   name.className = 'name';
   name.textContent = it.name;
-  const sub = document.createElement('div');
-  sub.className = 'sub';
-  sub.textContent = hidden ? 'Hidden' : it.folder && it.count === undefined ? 'Folder' : it.folder ? (it.count === 1 ? '1 file' : `${it.count.toLocaleString()} files`) : it.where || extOf(it.path).toUpperCase();
-  card.append(thumb, name, sub);
+  if (it.count) name.append(Object.assign(document.createElement('span'), { className: 'count', textContent: it.count.toLocaleString() }));
+  card.append(thumb, name);
+  // Found by a search, it says where it is.
+  if (it.where) card.append(Object.assign(document.createElement('div'), { className: 'sub', textContent: it.where }));
   card.title = it.path;
   card.draggable = true;
   card.dataset.drag = it.path;
@@ -332,7 +337,9 @@ function onCardsKey(e) {
     if (!$('cards-search').value) return;  // back to the file, in start.js
     e.preventDefault();
     $('cards-search').value = '';
+    $('cards-search').hidden = true;
     drawCards();
+    focusCard();
     return;
   }
   if (mod && e.key.toLowerCase() === 'h') {
@@ -369,7 +376,7 @@ function onCardsKey(e) {
     case 'ArrowRight': go(i + 1); break;
     case 'ArrowLeft': go(i - 1); break;
     case 'ArrowDown': go(Math.min(cards.items.length - 1, i + cols)); break;
-    case 'ArrowUp': i < cols ? e.shiftKey || $('cards-search').focus() : go(i - cols); break;
+    case 'ArrowUp': go(i - cols); break;
     case 'Home': go(0); break;
     case 'End': go(cards.items.length - 1); break;
     case ' ': if (mod) { togglePick(i); break; } // falls through
@@ -379,7 +386,7 @@ function onCardsKey(e) {
     default:
       // Typing searches.
       if (e.key.length !== 1 || mod) return;
-      $('cards-search').focus();
+      searchCards();
       return;
   }
   e.preventDefault();

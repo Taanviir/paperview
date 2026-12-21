@@ -92,6 +92,10 @@ function setupEditor({ reaches, dropped }) {
     // Only from the main page: the Open panel may have the keyboard by now.
     if (on && focus && win.webContents.isFocused()) view.webContents.focus();
   });
+  fromPage('edit-still', async () => {
+    const still = await view?.webContents.capturePage().catch(() => null);
+    return still && !still.isEmpty() ? still.toDataURL() : null;
+  });
   fromPage('edit-bounds', (r) => {
     bounds = Object.fromEntries(['x', 'y', 'width', 'height'].map((k) => [k, Math.max(0, Math.round(Number(r?.[k]) || 0))]));
     view?.setBounds(bounds);

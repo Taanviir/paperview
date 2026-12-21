@@ -41,6 +41,10 @@ Paperview reopens where you left it: the same folder, tabs and file, or the fold
 
 Files open in tabs, as in VS Code. Clicking through the file list or stepping with ← and → reuses one preview tab, shown in italics, so going through a folder doesn't pile up tabs. A tab stays open once you double-click it, place something on it, press Enter on it again in the file list, or open the file with Ctrl+Enter, a middle-click or Ctrl+click. Ctrl+Tab and Ctrl+Shift+Tab switch tabs, and Ctrl+W or a middle-click closes one. When two open files have the same name, their tabs show the folder too.
 
+### The toolbar
+
+It holds what reading takes: the file list, back and forward, **Open**, the page and the zoom. Click the zoom to fit the window, and again for actual size. Beside them is one button for what a file is most likely opened for: **Compare** on documents, slides, sheets and pictures, **Edit** on text and code. **Save** appears once there's something to save. Everything else is under **⋯**, with its shortcut.
+
 ## Getting around
 
 - **Quick open** (Ctrl+P): type a few letters of a file name, in order but not necessarily together, and press Enter. With nothing typed, it lists the files you opened most recently.
@@ -55,11 +59,11 @@ Files open in tabs, as in VS Code. Clicking through the file list or stepping wi
 
 Ctrl+B or the button at the far left of the toolbar hides the list and gives the page the whole window. Drag the list's right edge to make it wider; double-click the edge to reset it. Paperview remembers both, and the window's size and place, for next time.
 
-**A–Z** at the top of the list switches to **Newest**, which puts the most recently changed files, and the folders holding them, first. The refresh button next to it reads the folder again, as F5 does.
+The **⋯** beside the folder's name has the list's options. **Sort by newest** puts the most recently changed files, and the folders holding them, first. **Read the folder again** does what F5 does, and **Fold all folders** closes them all. Point at the name to see the full path and how many files there are.
 
 Right-click a file, or select it and press Shift+F10, for **Open in its usual app** (Word for a .docx, for example; not offered for scripts and programs, which it would run), **Show in Explorer**, **Copy path** and **Rename**. Drag a file from the list or the card view into an email, a chat or Explorer to hand it over.
 
-**Ctrl+I**, or the panel button at the right of the toolbar, opens the details panel: the file's size and dates, what the document says about itself (title, author, when it was written), and its outline. Click an outline entry to go there. PDFs use their bookmarks; Word files and Markdown use their headings.
+**Ctrl+I**, or **Details and outline** under **⋯**, opens the details panel: the file's size and dates, what the document says about itself (title, author, when it was written), and its outline. Click an outline entry to go there. PDFs use their bookmarks; Word files and Markdown use their headings.
 
 Click the list, or press Ctrl+Shift+F then ↓, to move through it with the keyboard:
 
@@ -88,7 +92,7 @@ Any of these moves a file or a folder:
 - **Cut and paste**: Ctrl+X on it, go to the other folder, then Ctrl+V. The other folder can be anywhere, so Ctrl+O works in between.
 - **Move to…** (Ctrl+M, or the right-click menu): type a few letters of the folder's name and press Enter.
 
-**New folder** (Ctrl+Shift+N, or the folder with a plus) makes one in the folder you're looking at.
+**New folder** (Ctrl+Shift+N, or under **⋯** while browsing) makes one in the folder you're looking at.
 
 To move several at once, select them while browsing: Ctrl+click or Ctrl+Space for one, Shift+click or Shift+arrows for a run, Ctrl+A for all.
 
@@ -104,14 +108,14 @@ It compares the text, so a change only in a picture or a chart doesn't show.
 
 ## Browsing folders
 
-Click a folder in the list and what's in it fills the window, like large icons in Explorer. **Ctrl+G**, or the grid button in the toolbar, does the same for the open file's folder, and goes back to the file when pressed again. So does Esc. The folder's name at the top of the list shows the whole opened folder.
+Click a folder in the list and what's in it fills the window, like large icons in Explorer. **Ctrl+G** does the same for the open file's folder, and goes back to the file when pressed again. So does Esc. The folder's name at the top of the list shows the whole opened folder.
 
 - Folders show how many files they hold. Click one, or press Enter, to go into it. **Alt+↑** or Backspace goes up, and so does the path at the top. From a file, Alt+↑ goes to its folder. It also goes above the folder you opened. The path shows the nearest folders up there in grey, and a click goes to one. The list on the left stays on the folder you opened; **Open this folder** (Ctrl+Shift+O) puts the one you're looking at in it.
-- Pictures and PDFs show a preview: the picture, or a PDF's first page. Other files show their type.
+- Pictures and PDFs show a preview: the picture, or a PDF's first page.
 - Click a file, or press Enter on it, to open it.
-- Type to search every file under the opened folder. Outside it, the search covers the folder you're looking at.
+- Type, or press Ctrl+F, to search every file under the opened folder. Outside it, the search covers the folder you're looking at.
 - Point at a folder card and click the eye to hide it, or press Ctrl+H on it.
-- **Show hidden** at the top, or Ctrl+Alt+H, also shows the folders you hid and the ones Paperview always skips, such as `.git` and `node_modules`. They have a dashed outline, and you can go into them and open what's there. The eye or Ctrl+H on one you hid puts it back in the list. Paperview remembers the setting. The file list stays as it is, and search doesn't look inside hidden folders.
+- **Show hidden folders** under **⋯**, or Ctrl+Alt+H, also shows the folders you hid and the ones Paperview always skips, such as `.git` and `node_modules`. They have a dashed outline, and you can go into them and open what's there. The eye or Ctrl+H on one you hid puts it back in the list. Paperview remembers the setting. The file list stays as it is, and search doesn't look inside hidden folders.
 - Arrow keys move between cards. Esc clears the search, then goes back to the file.
 
 ## Zoom
@@ -142,23 +146,23 @@ Run `paperview` on its own, or with `--help`, to see these examples.
 
 ## Adding a signature
 
-Press **Signature**, then draw with the mouse or a pen, or press **Load image…** to use a scan of your signature. Press **Place** and it lands in the middle of the page you're looking at. Drag it into position and drag the blue corner to resize it.
+Pick **Add signature** under **⋯**, then draw with the mouse or a pen, or press **Load image…** to use a scan of your signature. Press **Place** and it lands in the middle of the page you're looking at. Drag it into position and drag the blue corner to resize it.
 
 "Save for next time" keeps it on this computer. Saved signatures show at the top the next time you press Signature; click one to place it as it was saved. Up to eight are kept, so initials and a company stamp can sit next to your signature. Hover one and press × to forget it.
 
-**Date** adds today's date as text, written out in full.
+**Add today's date** adds it as text, written out in full.
 
 **On every page**, in the bar that appears while an item is selected, puts a copy at the same spot on every other page. That's useful for initials on each page of a contract.
 
 ## Highlights and notes (PDF)
 
-Select text in a PDF and press **Highlight** beside the selection. **Note** in the toolbar adds a sticky note to the page you're looking at; drag it into place. With a highlight or note selected, type its note in the bar that appears. Delete removes it.
+Select text in a PDF and press **Highlight** beside the selection. **Add note** under **⋯** adds a sticky note to the page you're looking at; drag it into place. With a highlight or note selected, type its note in the bar that appears. Delete removes it.
 
 Save PDF writes them into the PDF as standard highlights and notes, so Edge, Acrobat and other readers show them too. Notes already in a PDF show when you rest the pointer on them.
 
 ## Adding text
 
-Press **Text** and type. Drag the text into position. Double-click it to edit it again. While it's selected, a bar at the bottom sets the size and colour.
+Pick **Add text** under **⋯** and type. Drag the text into position. Double-click it to edit it again. While it's selected, a bar at the bottom sets the size and colour.
 
 Click an item to select it, and press Delete or the × on it to remove it.
 
@@ -166,14 +170,14 @@ Click an item to select it, and press Delete or the × on it to remove it.
 
 | File type | Save | Export PDF |
 | --- | --- | --- |
-| Word document | **Save DOCX** writes `name (signed).docx`. The items go in as pictures that float over the page, so they stay put when the file is opened in Word. | Yes |
-| PDF | **Save PDF** writes `name (signed).pdf`: the original PDF with the items drawn on, so its text stays selectable and searchable. | Yes |
-| Image | **Save image** writes `name (signed).png` (or .jpg/.webp to match the original) at the picture's full size. SVG drawings are saved as PNG at twice the size shown. | Yes |
+| Word document | **Save** writes `name (signed).docx`. The items go in as pictures that float over the page, so they stay put when the file is opened in Word. | Yes |
+| PDF | **Save** writes `name (signed).pdf`: the original PDF with the items drawn on, so its text stays selectable and searchable. | Yes |
+| Image | **Save** writes `name (signed).png` (or .jpg/.webp to match the original) at the picture's full size. SVG drawings are saved as PNG at twice the size shown. | Yes |
 | Slides | No save of their own. Use Export PDF to keep a signed copy. | Yes |
 
 Saving never changes the original file. Text you add is saved as a picture, so it can't be edited as text in Word afterwards.
 
-**Export PDF** (Ctrl+E) saves the pages exactly as you see them, items included. For a PDF, Save PDF is better: Export PDF prints the pages as pictures. Use it only for a PDF that is locked against changes, which Save PDF can't write to.
+**Export PDF** (Ctrl+E, or under **⋯**) saves the pages exactly as you see them, items included. For a PDF, Save is better: Export PDF prints the pages as pictures. Use it only for a PDF that is locked against changes, which Save can't write to.
 
 ## Editing text, code and Markdown
 
@@ -203,7 +207,7 @@ Spreadsheets open with a tab for each sheet, column letters and row numbers, mer
 
 ### Web pages
 
-An HTML file shows as the page it is, with its scripts running. **Code** (Ctrl+Shift+V) shows its source instead, and Paperview remembers which you prefer. While you edit one, the page shows beside the code and follows what you type. Zoom, Find, Print and Export PDF work on the page, and **Open in browser** opens it in your default browser.
+An HTML file shows as the page it is, with its scripts running. **Show the code** (Ctrl+Shift+V, or under **⋯**) shows its source instead, and Paperview remembers which you prefer. While you edit one, the page shows beside the code and follows what you type. Zoom, Find, Print and Export PDF work on the page, and **Open in browser** opens it in your default browser.
 
 A page runs apart from Paperview:
 
@@ -229,7 +233,7 @@ If you close Paperview or open another file with unsaved items, it asks first.
 
 ## Shortcuts
 
-F1 or the ? button shows these in the app.
+F1, or **⋯** and **Keyboard shortcuts**, shows these in the app.
 
 | Keys | Action |
 | --- | --- |
@@ -292,7 +296,7 @@ Clicking a web or email link in a document asks first, showing the address, then
 
 ## Light and dark
 
-Paperview follows Windows' light or dark setting. The theme button next to ? switches between that, light and dark. Word documents, PDFs and slides keep their own white pages; the pages Paperview draws itself, for text, Markdown and spreadsheets, go dark with the rest.
+Paperview follows Windows' light or dark setting. **Theme** under **⋯** switches between that, light and dark. Word documents, PDFs and slides keep their own white pages; the pages Paperview draws itself, for text, Markdown and spreadsheets, go dark with the rest.
 
 ## New versions
 

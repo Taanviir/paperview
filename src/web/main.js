@@ -50,6 +50,11 @@ function setupWeb({ reaches, openLink }) {
     if (!on && view.webContents.isFocused()) win.webContents.focus();
     view.setVisible(Boolean(on));
   });
+  fromPage('web-still', async () => {
+    if (!alive()) return null;
+    const still = await view.webContents.capturePage().catch(() => null);
+    return still && !still.isEmpty() ? still.toDataURL() : null;
+  });
   fromPage('web-bounds', (r) => {
     bounds = Object.fromEntries(['x', 'y', 'width', 'height'].map((k) => [k, Math.max(0, Math.round(Number(r?.[k]) || 0))]));
     if (alive()) view.setBounds(bounds);

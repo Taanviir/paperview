@@ -37,13 +37,13 @@ $('doc-list').addEventListener('contextmenu', (e) => {
 });
 $('doc-list').addEventListener('dragstart', dragOut);
 $('cards-grid').addEventListener('dragstart', dragOut);
-document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.menu')) closeMenu(); });
-$('btn-cards').onclick = toggleFolder;
+document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.menu, [aria-haspopup]')) closeMenu(); });
 $('side-title').onclick = () => showFolder(listDir());
 $('cards-list').onclick = listThisFolder;
 $('cards-new').onclick = askNewFolder;
 $('cards-up').onclick = goUp;
-$('cards-close').onclick = leaveFolder;
+$('cards-find').onclick = searchCards;
+$('cards-search').addEventListener('blur', () => { if (!$('cards-search').value) $('cards-search').hidden = true; });
 $('doc-list').addEventListener('pointerover', (e) => pointAt(tree.rows[e.target.closest('[role=treeitem]')?.dataset.index]?.path));
 for (const type of ['pointerover', 'focusin']) $('cards-grid').addEventListener(type, (e) => { const it = cards.items[e.target.closest('.card')?.dataset.index]; pointAt(it?.folder ? null : it?.path); });
 $('cards-hidden').onclick = toggleHiddenCards;
@@ -82,8 +82,6 @@ $('btn-every').onclick = copyToEveryPage;
 $('btn-save').onclick = save;
 $('btn-pdf').onclick = exportPdf;
 $('btn-browser').onclick = () => window.api.openInBrowser(state.path).catch((e) => toast(e.message, 5000));
-$('btn-zoom-in').onclick = () => zoomBy(0.1);
-$('btn-zoom-out').onclick = () => zoomBy(-0.1);
 $('btn-fit').onclick = () => (webShown() ? zoomWeb(1) : state.fit ? zoomTo(1) : fit());
 $('btn-sidebar').onclick = () => setSidebar(!sidebarShown());
 $('btn-keys').onclick = () => $('keys-dialog').showModal();
@@ -104,7 +102,7 @@ function onBrowseKey(e, mod, k) {
   else if (mod && !e.shiftKey && k === 'v') paste();
   else if (mod && e.altKey && k === 'h') toggleHiddenCards();
   else if (mod && !e.shiftKey && k === 'w') leaveFolder();
-  else if (mod && !e.shiftKey && k === 'f') $('cards-search').focus();
+  else if (mod && !e.shiftKey && k === 'f') searchCards();
   else if (mod) return !(/^(o|b|h|tab|pageup|pagedown|\/)$/.test(k) || (e.shiftKey ? /^[fn]$/.test(k) : /^[gp]$/.test(k)));
   else return !(e.altKey || (!e.shiftKey && ['F1', 'F5', 'F11'].includes(e.key)));
   e.preventDefault();
@@ -221,23 +219,21 @@ async function restoreSession() {
   if (state.root && (!state.path || typeof s.folder === 'string')) showFolder(s.folder || state.root);
 }
 
-// The theme button steps through as Windows is set, light and dark.
-const THEME_NAMES = { system: ['monitor', 'Theme: as Windows is set'], light: ['sun', 'Theme: light'], dark: ['moon', 'Theme: dark'] };
-async function showTheme(theme) {
-  theme ||= await window.api.getTheme();
-  const [ic, name] = THEME_NAMES[theme] || THEME_NAMES.system;
-  $('btn-theme').innerHTML = icon(ic);
-  $('btn-theme').title = name + '. Click to change.';
-  $('btn-theme').dataset.theme = theme;
+// The theme item steps through as Windows is set, light and dark, and the menu stays for more.
+const THEMES = { system: 'as Windows is set', light: 'light', dark: 'dark' };
+let theme = 'system';
+function showTheme(now) {
+  theme = now in THEMES ? now : 'system';
+  $('btn-theme').textContent = 'Theme: ' + THEMES[theme];
 }
-$('btn-theme').onclick = async () => {
-  const order = ['system', 'light', 'dark'];
-  const next = order[(order.indexOf($('btn-theme').dataset.theme) + 1) % 3];
+$('btn-theme').onclick = async (e) => {
+  e.stopPropagation();
+  const order = Object.keys(THEMES);
+  const next = order[(order.indexOf(theme) + 1) % order.length];
   await window.api.setTheme(next);
   showTheme(next);
-  toast(THEME_NAMES[next][1] + '.', 1500);
 };
-showTheme();
+window.api.getTheme().then(showTheme);
 
 window.api.onOpenPath(openAny);
 window.api.onFileChanged(onFileChanged);

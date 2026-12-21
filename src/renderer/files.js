@@ -11,12 +11,49 @@ function showMenu(menu, anchor, x, y) {
   const box = anchor.getBoundingClientRect();
   menu.style.left = Math.min(x ?? box.left + 24, innerWidth - menu.offsetWidth - 8) + 'px';
   menu.style.top = Math.min(y ?? box.bottom, innerHeight - menu.offsetHeight - 8) + 'px';
-  menu.querySelector('li:not([hidden]) button').focus();
+  menuItems(menu)[0]?.focus();
 }
 
+const menuItems = (menu) => [...menu.querySelectorAll('button')].filter((b) => b.offsetParent);
+
 function closeMenu() {
-  $('folder-menu').hidden = $('file-menu').hidden = true;
+  for (const menu of document.querySelectorAll('.menu')) menu.hidden = true;
 }
+
+// ---------- the toolbar and its menus ----------
+
+// The toolbar holds what reading takes, and one button for what a file of this kind is most
+// likely opened for. Saving shows once there's something to save; the rest is under More.
+function updateTools() {
+  const file = Boolean(state.path) && !browsing();
+  const can = (file && CAN[state.kind]) || {};
+  const editable = file && canEdit();
+  $('btn-edit').hidden = !editable;
+  $('btn-compare').hidden = !file || editable;
+  $('btn-save').hidden = !can.save || !state.stamps.length;
+  $('btn-save').title = `${can.save} (Ctrl+S)`;
+  $('btn-edit-save').hidden = !(file && editActive() && edit.files.get(state.path).dirty);
+  $('more-file').hidden = !file;
+  $('btn-compare-too').hidden = !editable;
+  $('btn-web').hidden = state.kind !== 'html' || editActive();
+  $('btn-browser').hidden = state.kind !== 'html';
+  $('btn-pdf').hidden = $('btn-print').hidden = !can.print;
+  $('btn-present').hidden = !can.sign;
+  $('tools-sign').hidden = !can.sign || Boolean(compare);
+  $('btn-note').hidden = state.kind !== 'pdf';
+  $('more-folder').hidden = !browsing();
+}
+
+function toggleMenu(menu, button) {
+  if (menu.hidden) showMenu(menu, button);
+  else closeMenu();
+}
+$('btn-more').onclick = () => toggleMenu($('more-menu'), $('btn-more'));
+$('btn-side').onclick = () => toggleMenu($('side-menu'), $('btn-side'));
+for (const id of ['more-menu', 'side-menu']) $(id).addEventListener('click', closeMenu);
+$('btn-find').onclick = openFind;
+$('btn-print').onclick = () => printDoc();
+$('btn-present').onclick = () => present();
 
 // The eye on a folder that hides it with one click.
 function hideButton(name, hidden = false) {
@@ -61,20 +98,19 @@ $('file-menu').onclick = (e) => {
   fileAction(what, fileMenuPath);
 };
 
-// One key handler for both menus: arrows move, Esc and Tab close. Other keys stop here,
+// One key handler for every menu: arrows move, Esc and Tab close. Other keys stop here,
 // so ← and → don't step through files behind an open menu.
 function onMenuKey(e) {
   e.stopPropagation();
   const menu = e.currentTarget;
-  const items = [...menu.querySelectorAll('li:not([hidden]) button')];
+  const items = menuItems(menu);
   const i = items.indexOf(document.activeElement);
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus();
   else if (e.key === 'Escape' || e.key === 'Tab') { closeMenu(); menuReturn?.focus(); }
   else return;
   e.preventDefault();
 }
-$('file-menu').addEventListener('keydown', onMenuKey);
-$('folder-menu').addEventListener('keydown', onMenuKey);
+for (const menu of document.querySelectorAll('.menu')) menu.addEventListener('keydown', onMenuKey);
 
 // ---------- renaming, and new folders ----------
 
@@ -141,8 +177,7 @@ async function loadTimes() {
 async function setSort(sort) {
   state.sort = sort;
   localStorage.setItem('sort', sort);
-  $('btn-sort').textContent = sort === 'date' ? 'Newest' : 'A–Z';
-  $('btn-sort').title = sort === 'date' ? 'Sorted by date modified, newest first. Click for A to Z.' : 'Sorted by name. Click for newest first.';
+  showSort();
   if (sort === 'date' && listDir()) await loadTimes();
   renderList();
   if (browsing()) redrawCards();
@@ -151,15 +186,11 @@ async function setSort(sort) {
 // The refresh button: read the folder again, as VS Code's Refresh Explorer does.
 async function refreshFolder() {
   if (!listDir()) return;
-  $('btn-refresh').classList.add('spin');
-  try {
-    if (await loadFiles(listDir(), Boolean(state.root))) renderList();
-  } finally {
-    $('btn-refresh').classList.remove('spin');
-  }
+  if (await loadFiles(listDir(), Boolean(state.root))) renderList();
 }
 
 $('btn-sort').onclick = () => setSort(state.sort === 'date' ? 'name' : 'date');
 $('btn-refresh').onclick = refreshFolder;
 $('btn-collapse').onclick = collapseAll;
-$('btn-sort').textContent = state.sort === 'date' ? 'Newest' : 'A–Z';
+const showSort = () => ($('btn-sort').textContent = state.sort === 'date' ? 'Sort by name' : 'Sort by newest');
+showSort();

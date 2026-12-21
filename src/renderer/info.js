@@ -5,7 +5,6 @@ const infoShown = () => !$('info-panel').hidden;
 
 function setInfo(shown) {
   $('info-panel').hidden = !shown;
-  $('btn-info').setAttribute('aria-pressed', shown);
   localStorage.setItem('infoShown', shown ? '1' : '');
   if (shown) updateInfo();
 }

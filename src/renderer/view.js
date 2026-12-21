@@ -34,7 +34,6 @@ let zoomedTimer;
 function showZoom() {
   const page = webShown() && !editActive();
   $('btn-fit').textContent = Math.round((page ? web.zoom : state.zoom) * 100) + '%';
-  $('btn-fit').classList.toggle('fitted', page ? web.zoom === 1 : state.fit);
 }
 
 // A sheet's header cells stick to the edges, and scaled they stick in the wrong place. So

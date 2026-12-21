@@ -1,6 +1,7 @@
 // Shared state and small helpers. Loaded first; the other scripts use these.
 
 const $ = (id) => document.getElementById(id);
+for (const b of document.querySelectorAll('[data-icon]')) b.innerHTML = icon(b.dataset.icon);
 const docEl = $('doc');
 const viewer = $('viewer');
 
@@ -73,12 +74,9 @@ async function busy(work) {
 }
 
 function setDocLoaded(loaded) {
-  document.querySelectorAll('.needs-doc').forEach((b) => (b.disabled = !loaded));
   $('empty').hidden = loaded;
-  if (!loaded) {
-    $('tools-sign').hidden = $('tools-save').hidden = false;
-    $('tools-browser').hidden = $('tools-edit').hidden = true;
-  }
+  $('btn-fit').hidden = !loaded;
+  updateTools();
 }
 
 // Every renderer marks its pages (DOCX pages, slides, the image) with .pv-page.

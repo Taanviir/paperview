@@ -70,7 +70,7 @@ function drawTabs() {
     tab.setAttribute('aria-selected', t.path === active);
     tab.title = t.path + (t.kept ? '' : '\nPreview: double-click to keep it open') + (edit.files.get(t.path)?.dirty ? '\nNot saved' : '');
     tab.dataset.path = t.path;
-    tab.innerHTML = `${icon(kindOf(t.path))}<span class="name"></span><span class="in"></span><button class="close" tabindex="-1" aria-label="Close" title="Close (Ctrl+W)">×</button>`;
+    tab.innerHTML = `${icon(kindOf(t.path))}<span class="name"></span><span class="in"></span><button class="close" tabindex="-1" aria-label="Close" title="Close (Ctrl+W)">${icon('close')}</button>`;
     tab.querySelector('.name').textContent = names[i];
     const twin = names.some((n, j) => j !== i && n === names[i]);
     if (twin) tab.querySelector('.in').textContent = baseName(dirName(t.path));

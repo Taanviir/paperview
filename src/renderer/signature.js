@@ -118,7 +118,7 @@ async function fillSaved() {
     forget.className = 'forget';
     forget.title = 'Forget this one';
     forget.setAttribute('aria-label', 'Forget this signature');
-    forget.textContent = '×';
+    forget.innerHTML = icon('close');
     forget.onclick = async () => {
       await window.api.removeSignature(id);
       fillSaved();

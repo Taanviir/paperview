@@ -76,16 +76,18 @@ function syncEditor() {
   document.body.classList.toggle('editing', on);
   document.body.classList.toggle('previewing', on && previewable() && $('work').clientWidth >= 720);
   $('editor-slot').hidden = !on;
-  $('tools-edit').hidden = !state.path || !canEdit();
   $('btn-edit').textContent = on ? 'Done' : 'Edit';
   $('btn-edit').title = on ? 'Back to reading (Ctrl+E)' : 'Edit this file (Ctrl+E)';
-  $('btn-edit-save').hidden = !on;
-  $('btn-edit-save').disabled = !edit.files.get(state.path)?.dirty;
+  updateTools();
   placeEditor();
   syncWeb(Boolean(covered));
   const want = on && !covered ? state.path : null;
   if (want === edit.shown) return;
+  const covering = on && covered && edit.shown;
   edit.shown = want;
+  if (covering) {
+    return void standIn($('editor-slot'), window.api.editStill()).then(() => edit.shown || window.api.editShow(null));
+  }
   window.api.editShow(want, edit.focus && !$('sidebar').contains(document.activeElement));
 }
 
@@ -117,7 +119,7 @@ window.api.onEditDirty((path, dirty) => {
   const f = edit.files.get(path);
   if (!f) return;
   f.dirty = dirty;
-  if (path === state.path) $('btn-edit-save').disabled = !dirty;
+  updateTools();
   drawTabs();
 });
 

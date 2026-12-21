@@ -11,9 +11,7 @@ function syncWeb(covered) {
   const on = webShown();
   document.body.classList.toggle('web', on);
   $('web-view').hidden = !on;
-  $('btn-web').hidden = state.kind !== 'html' || editActive();
-  $('btn-web').textContent = web.code ? 'Page' : 'Code';
-  $('btn-web').title = (web.code ? 'Show the page' : 'Show the code') + ' (Ctrl+Shift+V)';
+  $('btn-web').textContent = web.code ? 'Show the page' : 'Show the code';
   showZoom();
   if (!on) {
     if (web.path) window.api.webClose();
@@ -24,6 +22,7 @@ function syncWeb(covered) {
     Object.assign(web, { path: state.path, visible: false, note: null, sites: [], zoom: 1 });
     const path = web.path;
     placeWeb();
+    $('web-slot').style.background = '';
     window.api.webOpen(path).then(() => {
       if (path !== web.path) return;
       web.visible = false;
@@ -33,7 +32,19 @@ function syncWeb(covered) {
     return;
   }
   placeWeb();
-  if (web.visible !== !covered) window.api.webVisible((web.visible = !covered));
+  if (web.visible === !covered) return;
+  web.visible = !covered;
+  if (web.visible) window.api.webVisible(true);
+  else standIn($('web-slot'), window.api.webStill()).then(() => web.visible || window.api.webVisible(false));
+}
+
+// The page and the editor lie over everything here, so they step aside while a menu or
+// dialog is up. A picture of them takes their place.
+async function standIn(slot, picture) {
+  const img = new Image();
+  img.src = await picture.catch(() => null) || '';
+  await img.decode().catch(() => {});
+  slot.style.background = img.width ? `url(${img.src}) 0 0 / 100% 100%` : '';
 }
 
 function placeWeb() {

@@ -75,7 +75,7 @@ function addStamp(stamp, page = visiblePage(), at = null) {
 
   const del = document.createElement('button');
   del.className = 'del';
-  del.textContent = '×';
+  del.innerHTML = icon('close');
   del.title = 'Remove';
   del.onpointerdown = (e) => e.stopPropagation();
   del.onclick = () => removeStamp(stamp);
@@ -103,6 +103,7 @@ function addStamp(stamp, page = visiblePage(), at = null) {
   page.append(el);
   place(stamp);
   state.stamps.push(stamp);
+  updateTools();
   keepTab();
   select(stamp);
   return stamp;
@@ -111,6 +112,7 @@ function addStamp(stamp, page = visiblePage(), at = null) {
 function removeStamp(stamp) {
   stamp.el.remove();
   state.stamps = state.stamps.filter((s) => s !== stamp);
+  updateTools();
   if (state.selected === stamp) select(null);
 }
 

@@ -16,8 +16,8 @@ const filterText = () => (state.root ? $('doc-filter').value.trim().toLowerCase(
 
 function renderList() {
   $('doc-filter').hidden = !state.root;
-  $('side-title').textContent = state.root ? `${baseName(state.root) || state.root} (${state.reading ? '…' : state.files.length})` : 'This folder';
-  $('side-title').title = state.root || '';
+  $('side-title').textContent = state.root ? baseName(state.root) || state.root : 'This folder';
+  $('side-title').title = state.root ? `${state.root}\n${state.reading ? 'Reading…' : `${state.files.length.toLocaleString()} files`}` : '';
 
   const query = filterText();
   $('btn-collapse').disabled = Boolean(query);
