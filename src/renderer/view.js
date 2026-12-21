@@ -136,7 +136,8 @@ new ResizeObserver(() => {
   clearTimeout(refitTimer);
   refitTimer = setTimeout(() => {
     if (!state.path) return;
-    if (state.fit) applyZoom(fitZoom());
-    else centre();
+    if (state.fit) return applyZoom(fitZoom());
+    centre();
+    state.view?.onZoom?.();
   }, 120);
 }).observe(viewer);

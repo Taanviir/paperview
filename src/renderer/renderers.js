@@ -294,13 +294,14 @@ function annotation({ PDFHexString, PDFString }, doc, s, viewport) {
   const xs = quads.filter((_v, i) => i % 2 === 0), ys = quads.filter((_v, i) => i % 2 === 1);
   return doc.context.obj({ ...common, Subtype: 'Highlight', C: [1, 0.84, 0.2], QuadPoints: quads, Rect: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] });
 }
-const MAX_CANVAS_PIXELS = 16e6;
+const MAX_CANVAS_PIXELS = 24e6;  // an A4 page at 400% on a 125% screen
 
 // Pages are laid out at once from their sizes, and drawn as they scroll near, so a
-// 300-page file opens as fast as a 3-page one. Drawn pages are redrawn sharper after a
-// zoom in, and only the last few stay drawn once out of view: each takes 5 to 60 MB.
+// 300-page file opens as fast as a 3-page one. Each is drawn at exactly the size it's shown,
+// and again after a zoom: scaled either way, small text goes soft and thin lines vanish.
+// Out of view, the last few stay drawn, up to about 300 MB.
 // The text layer on top makes the text selectable.
-const KEPT_PAGES = 10;
+const KEPT_PIXELS = 80e6;
 async function renderPdf(bytes, host, _path, rotation) {
   const pdfjs = await loadPdf();
   const task = pdfjs.getDocument({
@@ -384,8 +385,8 @@ async function drawPdf(pdfjs, task, host, rotation) {
     v.task?.cancel();
     const vp = v.page.getViewport({ scale: PT * res, rotation: v.viewport.rotation });
     const canvas = document.createElement('canvas');
-    canvas.width = Math.floor(vp.width);
-    canvas.height = Math.floor(vp.height);
+    canvas.width = Math.round(vp.width);
+    canvas.height = Math.round(vp.height);
     v.res = res;
     const task = (v.task = v.page.render({ canvas, viewport: vp }));
     try {
@@ -405,21 +406,47 @@ async function drawPdf(pdfjs, task, host, rotation) {
   let closed = false;
 
   async function draw(v) {
-    const res = atMost(v, Math.min(4, devicePixelRatio * Math.max(1, state.zoom)));
-    if (v.res >= res - 0.01) return;
+    const res = atMost(v, devicePixelRatio * state.zoom);
+    if (Math.abs(v.res - res) < 0.001) return line(v);
     const canvas = await paint(v, res);
-    if (canvas) show(v, canvas);
+    if (canvas) {
+      show(v, canvas);
+      line(v);
+    }
     if (!v.text) addTextLayer(v);
     if (!v.tips) addNoteTips(v);
     drawn.delete(v);
     drawn.add(v);
-    if (!printing) blankFar(KEPT_PAGES);
+    if (!printing) blankFar(KEPT_PIXELS);
   }
 
+  // Lines the drawing up with the screen's pixels, one for one. Between two of them, each
+  // letter would be smeared over both. The browser rounds a box's place and size to whole
+  // screen pixels before it applies the zoom, so the drawing gets a box that's whole then,
+  // and is moved by what the zoom leaves over.
+  function line(v) {
+    if (v.url || !v.res) return;
+    const dpr = devicePixelRatio, { zoom } = state, { style } = v.shown;
+    const at = v.el.getBoundingClientRect(), doc = docEl.getBoundingClientRect(), port = viewer.getBoundingClientRect();
+    const off = (page, from, corner) => {
+      // Halves go up; the 0.01 is for ones measured a hair under.
+      const x = (from - corner) * dpr + Math.round(((page - from) * dpr) / zoom + 0.01) * zoom;
+      return (Math.round(x) - x) / (dpr * zoom);
+    };
+    style.width = v.shown.width / dpr + 'px';
+    style.height = v.shown.height / dpr + 'px';
+    style.transformOrigin = '0 0';
+    style.transform = `translate(${off(at.left, doc.left, port.left)}px, ${off(at.top, doc.top, port.top)}px) scale(${dpr / v.res})`;
+  }
+
+  // Frees the drawings that have been out of view longest, down to keep pixels in all.
   function blankFar(keep) {
+    let all = 0;
+    for (const v of drawn) all += v.shown.width * v.shown.height;
     for (const v of drawn) {
-      if (drawn.size <= keep) return;
+      if (all <= keep) return;
       if (near.has(v)) continue;
+      all -= v.shown.width * v.shown.height;
       v.task?.cancel();
       v.task = null;
       v.res = 0;

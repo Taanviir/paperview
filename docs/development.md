@@ -71,7 +71,7 @@ pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`)
 
 - Word documents: [docx-preview](https://github.com/VolodymyrBaydalka/docxjs).
 - Slides: [pptx-renderer](https://github.com/aiden0z/pptx-renderer), loaded on demand from its standalone browser build. `package.json` leaves its other builds and ECharts (60 MB) out of the package, since the standalone build bundles what it needs.
-- PDFs: [PDF.js](https://mozilla.github.io/pdf.js/). Every page is laid out from its size at once, but drawn only as it scrolls near, and redrawn sharper after a zoom in. A text layer over each page makes the text selectable. Save PDF writes the items onto the original file with [pdf-lib](https://pdf-lib.js.org).
+- PDFs: [PDF.js](https://mozilla.github.io/pdf.js/). Every page is laid out from its size at once, but drawn only as it scrolls near, at exactly the size it's shown, and again after a zoom. `line()` in `renderers.js` lines each drawing up with the screen's pixels, which keeps small text and thin lines sharp. A text layer over each page makes the text selectable. Save PDF writes the items onto the original file with [pdf-lib](https://pdf-lib.js.org).
 - Spreadsheets: [SheetJS](https://sheetjs.com), drawn as an HTML table. The npm `xlsx` package is stuck at 0.18.5 with known security bugs, so `package.json` takes SheetJS from its own CDN.
 - Images: the browser's own decoder.
 - Markdown: [markdown-it](https://github.com/markdown-it/markdown-it) with raw HTML turned off, [highlight.js](https://highlightjs.org) for code and [Mermaid](https://mermaid.js.org) for diagrams, in its strict mode.
@@ -80,7 +80,7 @@ Every library loads on demand from its browser build, the first time a file of i
 
 The files before and after the open one, and the one under the pointer, are read ahead, and drawn ahead into `#ahead` if they're small enough to draw in a moment. Opening one moves its drawing into the page. Its size and saved time are checked first, so a file that changed since is read again.
 
-Every renderer marks its pages with the `pv-page` class. Placing items, zooming and PDF export all work on those pages, so they don't depend on the file type. A renderer can also return hooks: `onZoom` (PDF redraws sharper), `beforePrint` and `afterPrint` (PDF draws every page as a picture for Export PDF, then lets them go).
+Every renderer marks its pages with the `pv-page` class. Placing items, zooming and PDF export all work on those pages, so they don't depend on the file type. A renderer can also return hooks: `onZoom` (PDF redraws at the new size), `beforePrint` and `afterPrint` (PDF draws every page as a picture for Export PDF, then lets them go).
 
 ## Saving a Word document
 
