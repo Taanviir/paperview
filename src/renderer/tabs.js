@@ -98,3 +98,9 @@ $('tabs').addEventListener('dblclick', (e) => {
   const tab = e.target.closest('.tab');
   if (tab) keepTab(tab.dataset.path);
 });
+// The wheel moves along the strip when there are more tabs than fit.
+$('tabs').addEventListener('wheel', (e) => {
+  if (e.ctrlKey || !e.deltaY) return;
+  e.preventDefault();
+  $('tabs').scrollLeft += e.deltaY;
+}, { passive: false });
