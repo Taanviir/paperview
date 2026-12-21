@@ -73,7 +73,7 @@ pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`)
 - Word documents: [docx-preview](https://github.com/VolodymyrBaydalka/docxjs).
 - Slides: [pptx-renderer](https://github.com/aiden0z/pptx-renderer), loaded on demand from its standalone browser build. `package.json` leaves its other builds and ECharts (60 MB) out of the package, since the standalone build bundles what it needs.
 - PDFs: [PDF.js](https://mozilla.github.io/pdf.js/). Every page is laid out from its size at once, but drawn only as it scrolls near, at exactly the size it's shown, and again after a zoom. `line()` in `renderers.js` lines each drawing up with the screen's pixels, which keeps small text and thin lines sharp. A text layer over each page makes the text selectable. Save PDF writes the items onto the original file with [pdf-lib](https://pdf-lib.js.org).
-- Spreadsheets: [SheetJS](https://sheetjs.com), drawn as an HTML table. The npm `xlsx` package is stuck at 0.18.5 with known security bugs, so `package.json` takes SheetJS from its own CDN.
+- Spreadsheets: [SheetJS](https://sheetjs.com), drawn as HTML tables, one for every 100 rows, so the browser can skip laying out the ones out of view. The npm `xlsx` package is stuck at 0.18.5 with known security bugs, so `package.json` takes SheetJS from its own CDN.
 - Images: the browser's own decoder.
 - Markdown: [markdown-it](https://github.com/markdown-it/markdown-it) with raw HTML turned off, [highlight.js](https://highlightjs.org) for code and [Mermaid](https://mermaid.js.org) for diagrams, in its strict mode.
 

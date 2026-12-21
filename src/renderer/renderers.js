@@ -593,8 +593,21 @@ const loadXlsx = () =>
 const MAX_CELLS = 250000;
 const MAX_ROWS = 5000;
 
+// The room a cell needs for the widest of these, as style.css draws it.
+let measure;
+function textWidth(texts) {
+  if (!measure) {
+    measure = document.createElement('canvas').getContext('2d');
+    measure.font = '13px Calibri, "Segoe UI", sans-serif';
+  }
+  return Math.ceil(Math.max(...texts.map((t) => measure.measureText(t).width))) + 14;
+}
+
 // View only: each sheet as a table, with the column letters and row numbers Excel shows,
-// merged cells, column widths, and numbers formatted as the file says.
+// merged cells, column widths, and numbers formatted as the file says. The rows go in as
+// blocks, each a table of its own: the first at once, the rest while the page is already
+// usable, and the browser lays out only the blocks in view.
+const BLOCK_ROWS = 100;
 async function renderSheet(bytes, host, path) {
   const XLSX = await loadXlsx();
   const ext = extOf(path);
@@ -615,10 +628,12 @@ async function renderSheet(bytes, host, path) {
   const note = document.createElement('p');
   note.className = 'sheet-note';
 
+  let filled = Promise.resolve();
+  let turn = 0;
   function show(name) {
+    const mine = ++turn;
     [...tabs.children].forEach((t) => t.setAttribute('aria-selected', t.dataset.name === name));
     const ws = wb.Sheets[name];
-    const table = document.createElement('table');
     note.hidden = true;
     if (!ws['!ref']) {
       page.replaceChildren(Object.assign(document.createElement('p'), { className: 'sheet-empty', textContent: 'This sheet is empty.' }));
@@ -631,50 +646,102 @@ async function renderSheet(bytes, host, path) {
       note.hidden = false;
       note.textContent = `Showing the first ${(lastRow - range.s.r + 1).toLocaleString()} rows.`;
     }
+    const letters = Array.from({ length: cols }, (_, i) => XLSX.utils.encode_col(range.s.c + i));
+    const cellAt = (r, c) => ws[letters[c - range.s.c] + (r + 1)];
     const covered = new Set();
     const spans = new Map();
-    for (const m of ws['!merges'] || []) {
-      spans.set(m.s.r + ',' + m.s.c, [m.e.r - m.s.r + 1, m.e.c - m.s.c + 1]);
+    const merges = (ws['!merges'] || []).filter((m) => m.s.r <= lastRow);
+    for (const m of merges) {
+      spans.set(m.s.r + ',' + m.s.c, [Math.min(m.e.r, lastRow) - m.s.r + 1, m.e.c - m.s.c + 1]);
       for (let r = m.s.r; r <= m.e.r; r++) for (let c = m.s.c; c <= m.e.c; c++) if (r !== m.s.r || c !== m.s.c) covered.add(r + ',' + c);
     }
-    const colgroup = document.createElement('colgroup');
-    colgroup.append(document.createElement('col'));
-    const head = document.createElement('tr');
-    head.append(document.createElement('th'));
+
+    const widths = [Math.max(40, textWidth([String(lastRow + 1)]))];
     for (let c = range.s.c; c <= range.e.c; c++) {
       const info = ws['!cols']?.[c];
-      const col = document.createElement('col');
       // Files give widths in pixels, characters, or Excel's own units (about 7px each).
       const px = info?.wpx || (info?.wch && info.wch * 7 + 10) || (info?.width && info.width * 7 + 5) || 80;
-      col.style.width = Math.max(40, Math.min(400, px)) + 'px';
-      colgroup.append(col);
-      const th = document.createElement('th');
-      th.textContent = XLSX.utils.encode_col(c);
-      head.append(th);
-    }
-    const rows = [head];
-    for (let r = range.s.r; r <= lastRow; r++) {
-      const tr = document.createElement('tr');
-      const th = document.createElement('th');
-      th.textContent = r + 1;
-      tr.append(th);
-      for (let c = range.s.c; c <= range.e.c; c++) {
-        if (covered.has(r + ',' + c)) continue;
-        const td = document.createElement('td');
-        const cell = ws[XLSX.utils.encode_cell({ r, c })];
-        if (cell) {
-          td.textContent = XLSX.utils.format_cell(cell);
-          if (cell.t === 'n' || cell.t === 'd') td.className = 'num';
-          if (cell.t === 'e') td.className = 'err';
-        }
-        const span = spans.get(r + ',' + c);
-        if (span) [td.rowSpan, td.colSpan] = span;
-        tr.append(td);
+      // Wider if its text needs it. The longest few by letters include the widest.
+      const longest = ['', '', ''];
+      for (let r = range.s.r; r <= lastRow; r++) {
+        const cell = cellAt(r, c);
+        if (!cell || spans.has(r + ',' + c) || covered.has(r + ',' + c)) continue;
+        const text = XLSX.utils.format_cell(cell);
+        if (text.length > longest[2].length) { longest[2] = text; longest.sort((x, y) => y.length - x.length); }
       }
-      rows.push(tr);
+      widths.push(Math.max(40, Math.min(400, px), textWidth(longest)));
     }
-    table.append(colgroup, ...rows);
-    page.replaceChildren(table);
+    const width = widths.reduce((n, w) => n + w, 0);
+    const makeTable = (rows) => {
+      const table = document.createElement('table');
+      table.style.width = width + 'px';
+      const colgroup = document.createElement('colgroup');
+      for (const w of widths) colgroup.append(Object.assign(document.createElement('col'), { style: `width: ${w}px` }));
+      table.append(colgroup, ...rows);
+      return table;
+    };
+    const th = (text) => Object.assign(document.createElement('th'), { textContent: text });
+
+    const headRow = document.createElement('tr');
+    headRow.append(th(''), ...letters.map(th));
+    const head = document.createElement('div');
+    head.className = 'sheet-head';
+    head.append(makeTable([headRow]));
+
+    // A block never ends inside a merged cell.
+    const blocks = [];
+    for (let from = range.s.r; from <= lastRow;) {
+      let to = Math.min(from + BLOCK_ROWS - 1, lastRow);
+      for (let m; (m = merges.find((x) => x.s.r <= to && Math.min(x.e.r, lastRow) > to));) to = Math.min(m.e.r, lastRow);
+      const el = document.createElement('div');
+      el.className = 'sheet-rows';
+      blocks.push({ el, from, to });
+      from = to + 1;
+    }
+    const fill = ({ el, from, to }) => {
+      const rows = [];
+      for (let r = from; r <= to; r++) {
+        const tr = document.createElement('tr');
+        tr.append(th(r + 1));
+        for (let c = range.s.c; c <= range.e.c; c++) {
+          if (covered.has(r + ',' + c)) continue;
+          const td = document.createElement('td');
+          const cell = cellAt(r, c);
+          if (cell) {
+            td.textContent = XLSX.utils.format_cell(cell);
+            if (cell.t === 'n' || cell.t === 'd') td.className = 'num';
+            if (cell.t === 'e') td.className = 'err';
+          }
+          const span = spans.get(r + ',' + c);
+          if (span) [td.rowSpan, td.colSpan] = span;
+          tr.append(td);
+        }
+        rows.push(tr);
+      }
+      el.replaceChildren(makeTable(rows));
+      el.style.height = '';
+    };
+    page.style.width = width + 'px';
+    page.replaceChildren(head, ...blocks.map((b) => b.el));
+    fill(blocks[0]);
+    // The others hold their place until they're filled, and again whenever they're out of view.
+    const rowHeight = blocks[0].el.firstChild.offsetHeight / (blocks[0].to - blocks[0].from + 1);
+    for (const { el, from, to } of blocks.slice(1)) {
+      const height = (to - from + 1) * rowHeight + 'px';
+      el.style.height = height;
+      el.style.containIntrinsicSize = `${width}px ${height}`;
+    }
+    filled = (async () => {
+      let since = performance.now();
+      for (const b of blocks.slice(1)) {
+        if (performance.now() - since > 12) {
+          await new Promise((r) => setTimeout(r));
+          since = performance.now();
+        }
+        if (mine !== turn) return;
+        fill(b);
+      }
+    })();
   }
 
   for (const name of wb.SheetNames) {
@@ -684,7 +751,7 @@ async function renderSheet(bytes, host, path) {
     tab.textContent = name;
     tab.onclick = () => {
       show(name);
-      if (findOpen()) runFind();
+      if (findOpen()) filled.then(runFind);
     };
     tabs.append(tab);
   }
@@ -692,7 +759,7 @@ async function renderSheet(bytes, host, path) {
   view.append(tabs, note, page);
   host.append(view);
   show(wb.SheetNames[0]);
-  return { info: async () => [['Sheets', String(wb.SheetNames.length)], ...(await officeProps(bytes))] };
+  return { cleanup: () => turn++, ensureText: () => filled, info: async () => [['Sheets', String(wb.SheetNames.length)], ...(await officeProps(bytes))] };
 }
 
 // ---------- text and Markdown ----------

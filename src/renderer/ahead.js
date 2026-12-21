@@ -5,7 +5,7 @@ const ahead = { files: new Map(), timer: 0, point: null, pointTimer: 0, input: 0
 const MB = 1024 * 1024;
 const READ_AHEAD = 25 * MB;
 // Drawing holds the page up while it runs, so only files that draw in a moment.
-const DRAW_AHEAD = { docx: 3 * MB, pdf: 25 * MB, image: 10 * MB, pptx: 8 * MB, sheet: MB / 2, text: MB / 4, html: MB / 4, other: MB / 4 };
+const DRAW_AHEAD = { docx: 3 * MB, pdf: 25 * MB, image: 10 * MB, pptx: 8 * MB, sheet: 3 * MB, text: MB / 4, html: MB / 4, other: MB / 4 };
 
 for (const type of ['keydown', 'wheel', 'pointerdown']) window.addEventListener(type, () => (ahead.input = performance.now()), { capture: true, passive: true });
 
