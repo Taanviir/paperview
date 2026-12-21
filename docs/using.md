@@ -93,6 +93,7 @@ It compares the text, so a change only in a picture or a chart doesn't show.
 - Click a file, or press Enter on it, to open it.
 - Type to search every file under the opened folder.
 - Point at a folder card and click the eye to hide it, or press Ctrl+H on it.
+- **Show hidden** at the top, or Ctrl+Alt+H, also shows the folders you hid and the ones Paperview always skips, such as `.git` and `node_modules`. They have a dashed outline, and you can go into them and open what's there. The eye or Ctrl+H on one you hid puts it back in the list. Paperview remembers the setting. The file list stays as it is, and search doesn't look inside hidden folders.
 - Arrow keys move between cards. Esc clears the search, then closes the view.
 
 ## Zoom
@@ -220,7 +221,7 @@ F1 or the ? button shows these in the app.
 | Ctrl+G | Card view of the folder |
 | Ctrl+H | Hide the selected folder |
 | Ctrl+Shift+H | Hide every folder with the selected folder's name |
-| Ctrl+Alt+H | List hidden folders, to show them again |
+| Ctrl+Alt+H | List hidden folders; in the card view, show them |
 | Ctrl+I | Details and outline |
 | F5 | Read the open file and the folder again |
 | Shift+F5 | Present |

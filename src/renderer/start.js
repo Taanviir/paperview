@@ -38,6 +38,7 @@ $('cards-grid').addEventListener('dragstart', dragOut);
 document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.menu')) closeMenu(); });
 $('btn-cards').onclick = openCards;
 $('cards-close').onclick = () => $('cards-dialog').close();
+$('cards-hidden').onclick = toggleHiddenCards;
 $('cards-search').addEventListener('input', drawCards);
 $('cards-dialog').addEventListener('keydown', onCardsKey);
 // Esc first clears the search, then closes.

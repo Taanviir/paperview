@@ -301,6 +301,16 @@ ipcMain.handle('list-docs', async (_e, dir, deep, hide) => {
   return { files, truncated: seen.truncated };
 });
 
+// What's directly in one folder, folders that list-docs skips included. null if unreadable.
+ipcMain.handle('list-folder', async (_e, dir) => {
+  if (!(await access.reaches(dir, fs.realpath))) return null;
+  const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => null);
+  return entries && {
+    dirs: entries.filter((e) => e.isDirectory()).map((e) => e.name),
+    files: entries.filter((e) => e.isFile() && isDoc(e.name)).map((e) => e.name),
+  };
+});
+
 // The renderer shows untrusted documents, so it may only write where the user just chose
 // in a save dialog, once per choice.
 const chosen = new Chosen();

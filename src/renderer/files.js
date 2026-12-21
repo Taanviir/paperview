@@ -24,14 +24,14 @@ function closeMenu() {
 }
 
 // The eye on a folder that hides it with one click.
-function hideButton(name) {
+function hideButton(name, hidden = false) {
   const b = document.createElement('button');
   b.type = 'button';
   b.className = 'hide';
   b.tabIndex = -1;
-  b.title = 'Hide this folder (Ctrl+H)';
-  b.setAttribute('aria-label', 'Hide ' + name);
-  b.innerHTML = icon('eyeOff');
+  b.title = hidden ? 'Stop hiding this folder (Ctrl+H)' : 'Hide this folder (Ctrl+H)';
+  b.setAttribute('aria-label', (hidden ? 'Stop hiding ' : 'Hide ') + name);
+  b.innerHTML = icon(hidden ? 'eye' : 'eyeOff');
   return b;
 }
 
@@ -106,6 +106,7 @@ $('rename-form').addEventListener('submit', async (e) => {
     if (all[from]) { all[to] = all[from]; delete all[from]; localStorage.setItem(PLACES, JSON.stringify(all)); }
     if (await loadFiles(state.root || dirName(to), Boolean(state.root))) renderList();
     if (from === state.path) await openPath(to, true);
+    cards.listing = null;
     if ($('cards-dialog').open) drawCards();
   } catch (err) {
     $('rename-error').textContent = err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');

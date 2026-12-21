@@ -5,7 +5,8 @@
 // A full-window grid of one folder at a time, like Explorer's large icons: subfolders as
 // cards with their file counts, files as cards with a preview. Showing one level keeps it
 // quick in a tree of tens of thousands of files; search looks through all of them.
-const cards = { key: '', items: [], focus: 0 };
+// listing: what's really in the folder shown, read when hidden folders are shown too.
+const cards = { key: '', items: [], focus: 0, showHidden: localStorage.getItem('showHidden') === 'yes', listing: null };
 const MAX_CARDS = 1500;
 
 function openCards() {
@@ -15,6 +16,7 @@ function openCards() {
   cards.key = state.path && isInside(state.path, root)
     ? state.path.slice(root.length + 1).split(/[\\/]/).slice(0, -1).join('/')
     : '';
+  cards.listing = null;
   $('cards-search').value = '';
   $('cards-dialog').showModal();
   drawCards();
@@ -22,7 +24,53 @@ function openCards() {
 }
 
 // The open file's card if it's here, else the first.
-const focusCard = () => $('cards-grid').querySelector('.card[tabindex="0"]')?.focus();
+const focusCard = () => ($('cards-grid').querySelector('.card[tabindex="0"]') || $('cards-path').lastElementChild).focus();
+
+const showingHidden = () => cards.showHidden && Boolean(state.root);
+
+function toggleHiddenCards() {
+  cards.showHidden = !cards.showHidden;
+  localStorage.setItem('showHidden', cards.showHidden ? 'yes' : 'no');
+  cards.listing = null;
+  drawCards();
+  focusCard();
+}
+
+// Only the folder shown is read: hidden ones such as node_modules can be huge.
+async function readCardFolder(dir) {
+  const listing = (cards.listing = { dir, dirs: [], files: [], reading: true });
+  const r = await window.api.listFolder(dir).catch(() => null);
+  if (cards.listing !== listing) return;
+  Object.assign(listing, r, { reading: false, failed: !r });
+  if (!$('cards-dialog').open || $('cards-search').value.trim()) return;
+  const at = document.activeElement;
+  const title = at.closest?.('.card')?.title;
+  const inGrid = title !== undefined || at === document.body || $('cards-path').contains(at);
+  drawCards();
+  if (!inGrid) return;
+  const same = [...$('cards-grid').children].find((c) => c.title === title);
+  if (!same) return focusCard();
+  $('cards-grid').querySelector('[tabindex="0"]').tabIndex = -1;
+  same.tabIndex = 0;
+  same.focus();
+}
+
+// The folder's cards with the hidden folders among them. node: the folder in the list's
+// tree, missing when it's hidden itself.
+function withHidden(node) {
+  const { dirs, files } = cards.listing;
+  const known = node?.dirs || new Map();
+  const folders = [...new Set([...known.keys(), ...dirs])].map((name) => {
+    const key = cards.key ? cards.key + '/' + name : name;
+    const by = hiddenBy(name, folderPath(key));
+    return { folder: true, name, key, count: known.get(name)?.count, by, system: isSystemFolder(name) };
+  });
+  // By date, the tree's order stands and the folders it doesn't know follow.
+  if (state.sort !== 'date') folders.sort((a, b) => byName(a.name, b.name));
+  const inside = folderPath(cards.key);
+  return [...folders, ...(node ? node.files.map((f) => ({ folder: false, path: f.path, name: f.full }))
+    : [...files].sort(byName).map((name) => ({ folder: false, path: inside + '\\' + name, name })))];
+}
 
 function drawCards() {
   const root = listRoot();
@@ -30,7 +78,10 @@ function drawCards() {
   const query = $('cards-search').value.trim().toLowerCase();
   let node = top;
   for (const part of cards.key ? cards.key.split('/') : []) node = node?.dirs.get(part);
-  if (!node) [node, cards.key] = [top, ''];
+  const all = showingHidden();
+  if (!node && !all) [node, cards.key] = [top, ''];
+  $('cards-hidden').hidden = !state.root;
+  $('cards-hidden').setAttribute('aria-pressed', cards.showHidden);
 
   // The path: the opened folder, then each folder down to this one, each one clickable.
   const crumbs = [['', baseName(root) || root], ...cards.key.split('/').filter(Boolean)
@@ -49,6 +100,9 @@ function drawCards() {
     items = (treeCache.order || [])
       .filter((p) => p.slice(root.length + 1).toLowerCase().includes(query))
       .map((p) => ({ folder: false, path: p, name: baseName(p), where: dirName(p).slice(root.length + 1) || baseName(root) }));
+  } else if (all) {
+    if (cards.listing?.dir !== folderPath(cards.key)) readCardFolder(folderPath(cards.key));
+    items = withHidden(node);
   } else {
     items = [
       ...[...node.dirs].map(([name, child]) => ({ folder: true, name, key: cards.key ? cards.key + '/' + name : name, count: child.count })),
@@ -56,7 +110,7 @@ function drawCards() {
     ];
   }
   $('cards-note').hidden = items.length <= MAX_CARDS && items.length > 0;
-  $('cards-note').textContent = !items.length ? (query ? 'No files match.' : 'This folder is empty.')
+  $('cards-note').textContent = !items.length ? (query ? 'No files match.' : all && cards.listing.reading ? 'Reading…' : all && cards.listing.failed ? 'This folder could not be read.' : 'This folder is empty.')
     : `Showing ${MAX_CARDS.toLocaleString()} of ${items.length.toLocaleString()}. Search to narrow them down.`;
   cards.items = items.slice(0, MAX_CARDS);
   cards.focus = Math.max(0, cards.items.findIndex((it) => it.path === state.path));
@@ -67,7 +121,8 @@ function drawCards() {
 
 function cardElement(it, i) {
   const card = document.createElement('div');
-  card.className = 'card ' + (it.folder ? 'folder' : 'file kind-' + kindOf(it.path));
+  const hidden = Boolean(it.by?.length || it.system);
+  card.className = 'card ' + (it.folder ? 'folder' : 'file kind-' + kindOf(it.path)) + (hidden ? ' hidden-one' : '');
   card.tabIndex = i === cards.focus ? 0 : -1;
   card.dataset.index = i;
   card.role = 'button';
@@ -79,11 +134,11 @@ function cardElement(it, i) {
   name.textContent = it.name;
   const sub = document.createElement('div');
   sub.className = 'sub';
-  sub.textContent = it.folder ? (it.count === 1 ? '1 file' : `${it.count.toLocaleString()} files`) : it.where || extOf(it.path).toUpperCase();
+  sub.textContent = hidden ? 'Hidden' : it.folder && it.count === undefined ? 'Folder' : it.folder ? (it.count === 1 ? '1 file' : `${it.count.toLocaleString()} files`) : it.where || extOf(it.path).toUpperCase();
   card.append(thumb, name, sub);
   card.title = it.folder ? it.key : it.path;
   if (it.folder) {
-    card.append(hideButton(it.name));
+    if (!it.system) card.append(hideButton(it.name, hidden));
   } else {
     card.draggable = true;
     card.dataset.drag = it.path;
@@ -98,6 +153,7 @@ function cardElement(it, i) {
 
 function cardMenu(i, card, x, y) {
   const it = cards.items[i];
+  if (it?.by?.length || it?.system) return;
   if (it?.folder) showFolderMenu(it, card, x, y);
   else if (it) showFileMenu(it.path, card, x, y);
 }
@@ -105,6 +161,7 @@ function cardMenu(i, card, x, y) {
 function enterCardFolder(key) {
   $('cards-search').value = '';
   cards.key = key;
+  cards.listing = null;
   drawCards();
   focusCard();
 }
@@ -119,10 +176,17 @@ function activateCard(i, newTab = false) {
   else keepTab();
 }
 
-function hideCardFolder(i, how) {
+// On a hidden folder it does the opposite, and shows it again.
+async function hideCardFolder(i, how) {
   const it = cards.items[i];
   if (!it?.folder) return;
-  hideFolder(how, it);
+  if (it.system) return toast('Paperview always leaves this folder out of the list.');
+  if (it.by?.length) {
+    for (const [kind, value] of it.by) await showHiddenAgain(kind, value);
+    toast(it.by.some(([kind]) => kind === 'names') ? `Folders named "${it.name}" are back in the list.` : `"${it.name}" is back in the list.`);
+  } else {
+    hideFolder(how, it);
+  }
   drawCards();
   $('cards-grid').querySelector(`[data-index="${Math.min(i, cards.items.length - 1)}"]`)?.focus();
 }
@@ -132,6 +196,7 @@ function onCardsKey(e) {
   const card = e.target.closest('.card');
   const grid = $('cards-grid');
   const mod = e.ctrlKey || e.metaKey;
+  if (mod && e.altKey && e.key.toLowerCase() === 'h') { e.preventDefault(); return toggleHiddenCards(); }
   if (mod && e.key.toLowerCase() === 'h') {
     e.preventDefault();
     if (card) hideCardFolder(Number(card.dataset.index), e.shiftKey ? 'name' : 'path');
@@ -141,6 +206,8 @@ function onCardsKey(e) {
     if (e.key === 'ArrowDown' || e.key === 'Enter') { e.preventDefault(); grid.querySelector('.card')?.focus(); }
     return;
   }
+  // An empty folder has no card to go up from.
+  if (!card && e.key === 'Backspace' && cards.key) { e.preventDefault(); return enterCardFolder(cards.key.split('/').slice(0, -1).join('/')); }
   if (!card) return;
   const i = Number(card.dataset.index);
   const all = [...grid.children];

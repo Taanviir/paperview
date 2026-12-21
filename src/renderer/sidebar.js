@@ -256,7 +256,21 @@ function hiddenFolders() {
 const saveHidden = (h) => localStorage.setItem('hiddenFolders', JSON.stringify(h));
 
 // The path of a folder row, from the opened folder and the row's key ("a/b").
-const folderPath = (key) => trimSep(state.root) + '\\' + key.split('/').join('\\');
+const folderPath = (key) => [trimSep(state.root), ...key.split('/').filter(Boolean)].join('\\');
+
+// Folders the list always skips, as skipDir in main.js.
+const isSystemFolder = (name) => /^[.$]/.test(name) || name === 'node_modules';
+
+// The entries that hide this very folder: [kind, value] as in hiddenFolders().
+function hiddenBy(name, path) {
+  const h = hiddenFolders();
+  const same = (kind, x) => h[kind].filter((v) => v.toLowerCase() === x.toLowerCase()).map((v) => [kind, v]);
+  return [...same('names', name), ...same('paths', path)];
+}
+
+// A file the card view can open that the list leaves out.
+const isLeftOut = (f) => isHiddenFile(f, hiddenFolders())
+  || f.slice(listRoot().length + 1).split(/[\\/]/).slice(0, -1).some(isSystemFolder);
 
 function isHiddenFile(f, h) {
   const lower = f.toLowerCase();
@@ -268,11 +282,12 @@ function isHiddenFile(f, h) {
 function hideFolder(how, r) {
   const h = hiddenFolders();
   const at = tree.rows.findIndex((x) => x.folder && x.key === r.key);
+  const wasHidden = state.path && state.root && isHiddenFile(state.path, h);
   if (how === 'name' && !h.names.some((n) => n.toLowerCase() === r.name.toLowerCase())) h.names.push(r.name);
   if (how === 'path') h.paths.push(folderPath(r.key));
   saveHidden(h);
   state.files = state.files.filter((f) => !isHiddenFile(f, h));
-  if (state.path && state.root && isHiddenFile(state.path, h) && !edit.files.has(state.path)) closeFile();
+  if (state.path && state.root && !wasHidden && isHiddenFile(state.path, h) && !edit.files.has(state.path)) closeFile();
   renderList();
   // On to the row that took its place, so several can be hidden in a row by keyboard.
   if (!$('cards-dialog').open) {

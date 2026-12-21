@@ -167,7 +167,7 @@ async function refreshList() {
   if (state.root && state.path && !isInside(state.path, state.root)) state.root = null;
   if (!state.root) {
     if (!state.path || (await loadFiles(dirName(state.path), false)) === null) return;
-  } else if (state.path && !state.files.includes(state.path)) {
+  } else if (state.path && !state.files.includes(state.path) && !isLeftOut(state.path)) {
     if ((await loadFiles(state.root, true)) === null) return;  // e.g. a copy just saved under the folder
   }
   renderList();
