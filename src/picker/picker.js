@@ -70,7 +70,7 @@ async function list() {
     ...(part || !up ? [] : [{ into: up, label: '..', icon: 'folder' }]),
     ...matches(found.dirs).map((n) => ({ into: asFolder(dir + n), open: panel.mode === 'compare' ? null : path + n, label: n, icon: 'folder' })),
     ...matches(found.files).map((n) => ({ open: path + n, label: n, icon: FileTypes.kindOf(n) })),
-  ], `Nothing Paperview opens in ${dir} starts with "${part}"`);
+  ], part ? `Nothing in ${dir} starts with "${part}"` : `${dir} is empty`);
 }
 
 // Nothing typed, or not a path: the places to start from, narrowed by what's typed.

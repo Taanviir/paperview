@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('api', {
   readFile: call('read-file'),
   readPreview: call('read-preview'),
   listDocs: call('list-docs'),
+  isFolder: call('is-folder'),
   saveDialog: call('save-dialog'),
   writeFile: call('write-file'),
   printPdf: call('print-pdf'),

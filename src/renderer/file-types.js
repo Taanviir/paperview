@@ -15,7 +15,23 @@
   };
   const ALL_EXTS = Object.values(KINDS).flatMap((k) => k.exts);
   const extOf = (name) => (name.match(/\.([^.\\/]+)$/) || ['', ''])[1].toLowerCase();
-  // A key of KINDS, or null for anything else
-  const kindOf = (name) => Object.keys(KINDS).find((k) => KINDS[k].exts.includes(extOf(name))) || null;
-  return { KINDS, ALL_EXTS, extOf, kindOf };
+  // A key of KINDS, or 'other': any other file shows as text, if text is what it holds.
+  const kindOf = (name) => Object.keys(KINDS).find((k) => KINDS[k].exts.includes(extOf(name))) || 'other';
+
+  // Of an 'other' file, only this much is read: it could be a disk image.
+  const OTHER_LIMIT = 2 * 1024 * 1024;
+
+  // Whether bytes are something other than text, going by the start as git does: text has no
+  // zero bytes (UTF-16 does, but says so with its first two) and few control characters.
+  function looksBinary(bytes) {
+    if ((bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff)) return false;
+    const n = Math.min(bytes.length, 8000);
+    let odd = 0;
+    for (let i = 0; i < n; i++) {
+      if (bytes[i] === 0) return true;
+      if (bytes[i] < 9 || (bytes[i] > 13 && bytes[i] < 32 && bytes[i] !== 27)) odd++;
+    }
+    return odd > n / 10;
+  }
+  return { KINDS, ALL_EXTS, OTHER_LIMIT, extOf, kindOf, looksBinary };
 });

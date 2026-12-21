@@ -13,8 +13,9 @@ Paperview opens:
 | Spreadsheets | .xlsx, .xlsm, .xls, .ods, .csv, .tsv | No, for reading |
 | Text and Markdown | .txt, .md | No, for reading |
 | Web pages | .html, .htm | No, shown as source |
+| Any other text | code, JSON, logs, settings files | No, for reading |
 
-Old .doc and .ppt files aren't supported. Old .xls files are, since the spreadsheet reader handles them.
+Any other file opens as text, with code in its language's colours. Of a big one, the first 2 MB show. A file that holds data instead of text, such as a program or a zip, shows a page saying so, with a button to find it in Explorer. That includes old .doc and .ppt files. Old .xls files do open, since the spreadsheet reader handles them.
 
 Press **Open** (Ctrl+O) for a file or a folder, on Windows or in WSL. Type a path and the panel lists what's under it:
 
@@ -25,7 +26,7 @@ Press **Open** (Ctrl+O) for a file or a folder, on Windows or in WSL. Type a pat
 
 You can also drop a file or folder on the window, or use the right-click menu if you [installed it](installing.md).
 
-A folder opens with every supported file in it and its subfolders, grouped by subfolder. Type in the filter box (Ctrl+Shift+F) to narrow the list. Hidden and system folders are skipped.
+A folder opens with every file in it and its subfolders, grouped by subfolder. Type in the filter box (Ctrl+Shift+F) to narrow the list. Hidden and system folders are skipped.
 
 With a single file open, the sidebar lists the other files in its folder. Click one to switch to it, or step through the list with the ← and → buttons or the arrow keys. Click a folder to fold it; ← and → skip files in folded folders. Opening a file unfolds the folders above it.
 
@@ -53,7 +54,7 @@ Ctrl+B or the button at the far left of the toolbar hides the list and gives the
 
 **A–Z** at the top of the list switches to **Newest**, which puts the most recently changed files, and the folders holding them, first. The refresh button next to it reads the folder again, as F5 does.
 
-Right-click a file, or select it and press Shift+F10, for **Open in its usual app** (Word for a .docx, for example), **Show in Explorer**, **Copy path** and **Rename**. Drag a file from the list or the card view into an email, a chat or Explorer to hand it over.
+Right-click a file, or select it and press Shift+F10, for **Open in its usual app** (Word for a .docx, for example; not offered for scripts and programs, which it would run), **Show in Explorer**, **Copy path** and **Rename**. Drag a file from the list or the card view into an email, a chat or Explorer to hand it over.
 
 **Ctrl+I**, or the panel button at the right of the toolbar, opens the details panel: the file's size and dates, what the document says about itself (title, author, when it was written), and its outline. Click an outline entry to go there. PDFs use their bookmarks; Word files and Markdown use their headings.
 

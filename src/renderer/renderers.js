@@ -666,25 +666,35 @@ async function renderSheet(bytes, host, path) {
 
 const MAX_TEXT = 5 * 1024 * 1024;
 
-// UTF-8 unless the file starts with a UTF-16 byte-order mark.
+// UTF-8 unless the file starts with a UTF-16 byte-order mark, or isn't valid UTF-8: then
+// Western Windows text, which older programs still write.
 function decodeText(bytes) {
   const enc = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : 'utf-8';
-  return new TextDecoder(enc).decode(bytes);
+  try {
+    // stream: a file cut at the limit may end in the middle of a letter.
+    return new TextDecoder(enc, { fatal: true }).decode(bytes, { stream: true });
+  } catch {
+    return new TextDecoder(enc === 'utf-8' ? 'windows-1252' : enc).decode(bytes);
+  }
 }
 
 let markdownIt;
 async function renderText(bytes, host, path) {
-  let text = decodeText(bytes.subarray(0, MAX_TEXT));
-  if (bytes.length > MAX_TEXT) text += '\n\n[Only the first 5 MB is shown.]';
+  if (FileTypes.looksBinary(bytes)) return renderCannotShow(host, path);
+  const max = kindOf(path) === 'other' ? FileTypes.OTHER_LIMIT : MAX_TEXT;
+  let text = decodeText(bytes.subarray(0, max));
+  if (bytes.length > max) text += `\n\n[Only the first ${max / 1024 / 1024} MB is shown.]`;
   const page = document.createElement('div');
   page.className = 'pv-page pv-text';
   const stack = document.createElement('div');
   stack.className = 'pv-stack';
   stack.append(page);
   // Web pages show as source: drawing them would run their scripts. Open in browser runs them.
-  if (extOf(path) === 'txt' || kindOf(path) === 'html') {
+  if (!['md', 'markdown'].includes(extOf(path))) {
     const pre = document.createElement('pre');
-    pre.textContent = text;
+    const colored = extOf(path) !== 'txt' && await colorCode(text, extOf(path)).catch(() => null);
+    if (colored) pre.innerHTML = colored;
+    else pre.textContent = text || 'This file is empty.';
     page.append(pre);
     host.append(stack);
     return;
@@ -695,12 +705,39 @@ async function renderText(bytes, host, path) {
   return () => urls.forEach((u) => URL.revokeObjectURL(u));
 }
 
+// Code in its language's colours, going by the extension. Past this size it takes too long.
+const MAX_COLORED = 300 * 1024;
+const LANGUAGES = { jsonl: 'json', html: 'xml', htm: 'xml' };
+const loadHljs = () => import(NODE_MODULES + '@highlightjs/cdn-assets/es/highlight.min.js').then((m) => m.default);
+async function colorCode(text, ext) {
+  if (!text || text.length > MAX_COLORED) return null;
+  const hljs = await loadHljs();
+  const language = LANGUAGES[ext] || ext;
+  return hljs.getLanguage(language) ? hljs.highlight(text, { language, ignoreIllegals: true }).value : null;
+}
+
+// In place of a file that isn't text or anything Paperview draws. It still counts as open,
+// so stepping through a folder goes on past it.
+async function renderCannotShow(host, path) {
+  const size = await window.api.fileInfo(path).then((i) => fmtSize(i.size), () => '');
+  const ext = extOf(path);
+  const page = document.createElement('div');
+  page.className = 'pv-page pv-text pv-cannot';
+  page.innerHTML = `${icon('other')}<h2>This file can't be shown</h2><p></p><button type="button">Show in Explorer</button>`;
+  page.querySelector('p').textContent = `${baseName(path)} holds data, not text.` + (ext || size ? ` (${[ext && ext.toUpperCase(), size].filter(Boolean).join(', ')})` : '');
+  page.querySelector('button').onclick = () => fileAction('show', path);
+  const stack = document.createElement('div');
+  stack.className = 'pv-stack';
+  stack.append(page);
+  host.append(stack);
+}
+
 // ---------- Markdown ----------
 
 const loadMarkdown = () => (markdownIt ||= Promise.all([
   import(NODE_MODULES + 'markdown-it/dist/browser/markdown-it.esm.min.mjs'),
-  import(NODE_MODULES + '@highlightjs/cdn-assets/es/highlight.min.js'),
-]).then(([{ default: MarkdownIt }, { default: hljs }]) => new MarkdownIt({
+  loadHljs(),
+]).then(([{ default: MarkdownIt }, hljs]) => new MarkdownIt({
   // html: false shows any HTML in the file as text, so a file can't add its own markup.
   html: false,
   linkify: true,
@@ -811,7 +848,7 @@ function joinPath(dir, rel) {
   return parts.join('\\');
 }
 
-const RENDERERS = { docx: renderDocx, pdf: renderPdf, pptx: renderPptx, sheet: renderSheet, image: renderImage, text: renderText, html: renderText };
+const RENDERERS = { docx: renderDocx, pdf: renderPdf, pptx: renderPptx, sheet: renderSheet, image: renderImage, text: renderText, html: renderText, other: renderText };
 const OPEN_FAILED = {
   docx: 'This file could not be opened. Only .docx files are supported (not old .doc).',
   pdf: 'This PDF could not be opened. It may be damaged or need a password.',
@@ -820,6 +857,7 @@ const OPEN_FAILED = {
   image: 'This image could not be opened.',
   text: 'This file could not be opened.',
   html: 'This file could not be opened.',
+  other: 'This file could not be opened.',
 };
 
 // What each kind of file can do. Spreadsheets and text are for reading only.
@@ -831,4 +869,5 @@ const CAN = {
   sheet: { sign: false, save: null, print: false },
   text: { sign: false, save: null, print: false },
   html: { sign: false, save: null, print: false },
+  other: { sign: false, save: null, print: false },
 };

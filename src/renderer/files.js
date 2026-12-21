@@ -13,7 +13,7 @@ function showMenu(menu, anchor, x, y) {
   const box = anchor.getBoundingClientRect();
   menu.style.left = Math.min(x ?? box.left + 24, innerWidth - menu.offsetWidth - 8) + 'px';
   menu.style.top = Math.min(y ?? box.bottom, innerHeight - menu.offsetHeight - 8) + 'px';
-  menu.querySelector('button').focus();
+  menu.querySelector('li:not([hidden]) button').focus();
 }
 
 function closeMenu() {
@@ -38,6 +38,8 @@ function hideButton(name) {
 let fileMenuPath = null;
 function showFileMenu(filePath, anchor, x, y) {
   fileMenuPath = filePath;
+  // For a script or program, its usual app would run it.
+  $('file-menu').querySelector('[data-do="open"]').parentElement.hidden = kindOf(filePath) === 'other';
   showMenu($('file-menu'), anchor, x, y);
 }
 
@@ -64,7 +66,7 @@ $('file-menu').onclick = (e) => {
 function onMenuKey(e) {
   e.stopPropagation();
   const menu = e.currentTarget;
-  const items = [...menu.querySelectorAll('button')];
+  const items = [...menu.querySelectorAll('li:not([hidden]) button')];
   const i = items.indexOf(document.activeElement);
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus();
   else if (e.key === 'Escape' || e.key === 'Tab') { closeMenu(); menuReturn?.focus(); }

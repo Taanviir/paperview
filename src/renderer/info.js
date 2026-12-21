@@ -57,7 +57,7 @@ async function updateInfo() {
     return;
   }
   const path = state.path;
-  const rows = [['Name', baseName(path)], ['Type', FileTypes.KINDS[state.kind]?.label.replace(/s$/, '') || ''], ['Folder', dirName(path)]];
+  const rows = [['Name', baseName(path)], ['Type', FileTypes.KINDS[state.kind]?.label.replace(/s$/, '') || `${extOf(path).toUpperCase()} file`.trim()], ['Folder', dirName(path)]];
   const all = pages();
   if (all.length && ['docx', 'pdf', 'pptx'].includes(state.kind)) rows.push([state.kind === 'pptx' ? 'Slides' : 'Pages', String(all.length)]);
   const img = state.kind === 'image' && docEl.querySelector('.pv-image img');

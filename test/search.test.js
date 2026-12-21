@@ -15,6 +15,9 @@ const { search, textOf, matches } = require('../src/search.js');
   put('deck.pptx', await zip({ 'ppt/slides/slide2.xml': '<p:sld><a:p><a:r><a:t>Slide two</a:t></a:r></a:p></p:sld>', 'ppt/slides/slide1.xml': '<p:sld><a:p><a:r><a:t>Slide one</a:t></a:r></a:p></p:sld>' }));
   put('book.xlsx', await zip({ 'xl/sharedStrings.xml': '<sst><si><t>CVE-2024-55591</t></si></sst>', 'xl/worksheets/sheet1.xml': '<worksheet><c t="inlineStr"><is><t>inline cell</t></is></c></worksheet>' }));
   put('picture.png', 'not text');
+  put('app.ts', 'const vendor = "fortinet";\n');
+  put('.env', 'KEY=value\n');
+  put('tool.bin', Buffer.from([0x4d, 0x5a, 0, 0, 102, 111, 114, 116, 105]));
 
   assert.strictEqual(await textOf(path.join(dir, 'report.docx')), 'Fortinet & Veeam\nSecond paragraph');
   assert.strictEqual(await textOf(path.join(dir, 'deck.pptx')), 'Slide one\nSlide two');
@@ -26,8 +29,8 @@ const { search, textOf, matches } = require('../src/search.js');
 
   const files = fs.readdirSync(dir).sort().map((n) => path.join(dir, n));
   const hits = await search(files, 'forti');
-  assert.deepStrictEqual(hits.map((h) => path.basename(h.path)), ['notes.md', 'report.docx']);
-  assert.deepStrictEqual(await search(files, 'forti', { allowed: async (f) => !f.endsWith('.md') }).then((h) => h.length), 1, 'only files the page may read');
+  assert.deepStrictEqual(hits.map((h) => path.basename(h.path)), ['app.ts', 'notes.md', 'report.docx'], 'code too, but not a program');
+  assert.deepStrictEqual(await search(files, 'forti', { allowed: async (f) => !f.endsWith('.md') }).then((h) => h.length), 2, 'only files the page may read');
   fs.rmSync(dir, { recursive: true });
   console.log('ok: search reads Word, slides, sheets and text, and finds the lines');
 })();

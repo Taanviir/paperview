@@ -82,7 +82,7 @@ function fitZoom() {
   if (!all.length || state.kind === 'sheet') return 1;
   const widest = Math.max(...all.map((p) => p.offsetWidth));
   let z = (viewer.clientWidth - 48) / widest;
-  if (state.kind === 'text') return Math.max(MIN_ZOOM, Math.min(1, z));
+  if (['text', 'html', 'other'].includes(state.kind)) return Math.max(MIN_ZOOM, Math.min(1, z));
   const [only] = all;
   if (all.length === 1 && only.offsetHeight <= only.offsetWidth * 1.6) {
     z = Math.min(z, (viewer.clientHeight - 64) / only.offsetHeight);

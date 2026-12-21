@@ -13,7 +13,6 @@ async function compareWith(other) {
   if (!state.path || other === state.path) return;
   if (state.stamps.length) return toast('Save or remove the items on this file first.', 4000);
   const kind = kindOf(other);
-  if (!kind) return toast('Paperview can\'t open that file.');
   endCompare();
   const seq = openSeq;
   let bytes;

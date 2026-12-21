@@ -12,7 +12,7 @@ let win = null;
 let loaded = null;
 let mode = 'open';  // or 'compare': a file to compare the open one with
 
-// isDoc: whether a file name is one Paperview opens. recent: the folders opened before,
+// isDoc: whether a file is worth listing. recent: the folders opened before,
 // newest first. pick: called with the file or folder picked.
 function setupPicker({ isDoc, recent, pick }) {
   const handle = (channel, fn) => ipcMain.handle(channel, (e, ...args) => {
@@ -28,7 +28,7 @@ function setupPicker({ isDoc, recent, pick }) {
     distros: (await wslDistros()).map((d) => d.name),
   }));
   handle('picker-wsl-home', wslHome);
-  // The folders and supported files in dir, or null if it can't be read.
+  // The folders and files in dir, or null if it can't be read.
   handle('picker-list', async (dir) => {
     const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => null);
     if (!entries) return null;
@@ -53,7 +53,8 @@ function setupPicker({ isDoc, recent, pick }) {
     const r = await dialog.showOpenDialog(win, folder ? { properties: ['openDirectory'] } : {
       properties: ['openFile'],
       filters: [
-        { name: 'Files Paperview opens', extensions: ALL_EXTS },
+        { name: 'All files', extensions: ['*'] },
+        { name: 'Documents and pictures', extensions: ALL_EXTS },
         ...Object.values(KINDS).map((k) => ({ name: k.label, extensions: k.exts })),
       ],
     });

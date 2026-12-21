@@ -54,16 +54,16 @@ ipcMain.handle('set-theme', (_e, theme) => {
 const APP_URL = pathToFileURL(path.join(__dirname, '..')).href + '/';
 let win;
 
-const { kindOf } = require('./renderer/file-types.js');
-const isSupported = (name) => kindOf(name) !== null;
+const { kindOf, OTHER_LIMIT } = require('./renderer/file-types.js');
 
+const exists = (p) => { try { return Boolean(statSync(p)); } catch { return false; } };
 const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return false; } };
 
 // A file or a folder passed on the command line, from the right-click menu or the
 // paperview command in WSL. Relative paths are relative to the folder it was run in.
 function fileFromArgs(argv, cwd = process.cwd()) {
   const args = argv.slice(app.isPackaged ? 1 : 2).filter((a) => !a.startsWith('--'));
-  return args.map((a) => path.resolve(cwd, a)).find((a) => isSupported(a) || isDir(a)) || null;
+  return args.map((a) => path.resolve(cwd, a)).find(exists) || null;
 }
 
 // Last session's size and place, if it still lands on a screen.
@@ -79,7 +79,8 @@ function savedBounds() {
 }
 
 // "~$" files are the lock files Office leaves next to open documents.
-const isDoc = (name) => isSupported(name) && !name.startsWith('~$');
+// The others are Windows' and macOS's own bookkeeping.
+const isDoc = (name) => !/^(~\$.*|desktop\.ini|thumbs\.db|\.ds_store)$/i.test(name);
 // Hidden, system ($Recycle.Bin) and package folders never hold documents worth listing.
 const skipDir = (name) => /^[.$]/.test(name) || name === 'node_modules';
 const MAX_DIRS = 20000;
@@ -223,13 +224,25 @@ ipcMain.on('grant-dropped', (_e, p) => grantAny(p));
 // get any other file on the disk opened.
 let lastRead = null;
 ipcMain.handle('read-file', async (_e, p) => {
-  if (!isSupported(p)) throw new Error('Not a supported file type.');
   await mustAllow(p);
-  const data = await fs.readFile(p);
+  const data = kindOf(p) === 'other' ? await readStart(p, OTHER_LIMIT + 1) : await fs.readFile(p);
   lastRead = p;
   app.addRecentDocument(p);  // the taskbar's jump list
   return data;
 });
+
+async function readStart(p, max) {
+  const file = await fs.open(p);
+  try {
+    const { buffer, bytesRead } = await file.read(Buffer.alloc(Math.min(max, (await file.stat()).size)), 0);
+    return buffer.subarray(0, bytesRead);
+  } finally {
+    await file.close();
+  }
+}
+
+// Whether a path the page was given (a drop, a link) is a folder to list or a file to open.
+ipcMain.handle('is-folder', async (_e, p) => (await access.reaches(p, fs.realpath)) && fs.stat(p).then((st) => st.isDirectory(), () => false));
 
 // Watches the open file so the page can reload it after an edit. watchFile checks its size
 // and time once a second, which also works for WSL paths, where Windows doesn't reliably
@@ -342,7 +355,7 @@ ipcMain.handle('show-in-folder', async (_e, p) => {
 // Opens the file in the app Windows uses for its type, such as Word for .docx.
 ipcMain.handle('open-default', async (_e, p) => {
   await mustAllow(p);
-  if (!isSupported(p)) throw new Error('Not a supported file type.');
+  if (kindOf(p) === 'other') throw new Error('Only documents, pictures and text open in their usual app from here.');
   const err = await shell.openPath(p);
   if (err) throw new Error(err);
 });
@@ -352,16 +365,17 @@ ipcMain.handle('copy-path', async (_e, p) => {
   clipboard.writeText(p);
 });
 
-// A new name in the same folder. The name can't hold a path, and the file must stay a
-// kind Paperview opens.
+// A new name in the same folder. The name can't hold a path.
 ipcMain.handle('rename-file', async (_e, p, name) => {
   await mustAllow(p);
-  if (!isSupported(p)) throw new Error('Not a supported file type.');
   name = typeof name === 'string' ? name.trim() : '';
   if (!name || /[\\/:*?"<>|]/.test(name) || name === '.' || name === '..' || name.length > 255) {
     throw new Error('A file name can\'t contain \\ / : * ? " < > |');
   }
-  if (!isSupported(name)) throw new Error('Keep an extension Paperview opens, such as .' + path.extname(p).slice(1));
+  // Not into something Windows would run: the page can rename, and it shows untrusted files.
+  if (kindOf(name) === 'other' && path.extname(name).toLowerCase() !== path.extname(p).toLowerCase()) {
+    throw new Error(path.extname(p) ? 'Keep the ' + path.extname(p) + ' at the end.' : 'Keep the name without an extension.');
+  }
   const to = path.join(path.dirname(p), name);
   // Changing only the case finds the file itself on a Windows drive, but can name another
   // file in WSL, so there the folder's own list decides.
@@ -375,7 +389,7 @@ ipcMain.handle('rename-file', async (_e, p, name) => {
 
 // Drag a file from the list into an email or another app.
 ipcMain.on('start-drag', async (e, p) => {
-  if (!isSupported(p) || !(await access.reaches(p, fs.realpath))) return;
+  if (!(await access.reaches(p, fs.realpath))) return;
   const icon = await app.getFileIcon(p, { size: 'normal' }).catch(() => null);
   if (icon) e.sender.startDrag({ file: p, icon });
 });
@@ -383,7 +397,7 @@ ipcMain.on('start-drag', async (e, p) => {
 // Files under the opened folder that hold some text, with the lines it's on.
 ipcMain.handle('search-text', (_e, files, query) => {
   if (!Array.isArray(files) || typeof query !== 'string' || query.trim().length < 2) return [];
-  return search(files.filter((f) => typeof f === 'string' && isSupported(f)), query.trim(), { allowed: (f) => access.reaches(f, fs.realpath) });
+  return search(files.filter((f) => typeof f === 'string'), query.trim(), { allowed: (f) => access.reaches(f, fs.realpath) });
 });
 
 // Size and dates, for the info panel.

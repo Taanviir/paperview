@@ -12,10 +12,6 @@ let listSeq = 0;
 async function openPath(path, reload = false, rotation = path === state.path ? state.rotation : 0) {
   if (!path || !confirmDiscard()) return;
   const kind = kindOf(path);
-  if (!kind) {
-    toast('Paperview opens documents, PDFs, slides, spreadsheets, images and text files.', 4000);
-    return false;
-  }
   const seq = ++openSeq;
   const discarded = new Set(state.stamps);
   let bytes;

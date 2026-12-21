@@ -164,8 +164,7 @@ document.addEventListener('dragleave', (e) => { if (!e.relatedTarget) document.b
 document.addEventListener('drop', (e) => {
   e.preventDefault();
   document.body.classList.remove('dragging');
-  const files = Array.from(e.dataTransfer.files);
-  const f = files.find((x) => kindOf(x.name)) || files[0];
+  const f = e.dataTransfer.files[0];
   if (f) openAny(window.api.pathForFile(f));
 });
 

@@ -49,7 +49,7 @@ function renderList() {
   const same = focused ? rows.findIndex((r) => r.key === focused.key) : -1;
   const keep = same >= 0 && (focused.folder || !opened || current < 0);
   tree.focus = keep ? same : current >= 0 ? current : rows.length ? 0 : -1;
-  list.dataset.empty = rows.length ? '' : state.root ? (query ? 'No matches.' : 'No documents or images here.') : '';
+  list.dataset.empty = rows.length ? '' : state.root ? (query ? 'No matches.' : 'No files here.') : '';
   list.style.height = (rows.length || (list.dataset.empty ? 1 : 0)) * ROW + 'px';
   // Only for a newly opened file: any other redraw leaves the list where the user put it.
   if (opened && current >= 0) scrollRowIntoView(current);
@@ -440,11 +440,11 @@ async function openFolder(dir, quiet = false) {
   if (!state.path) {
     $('empty-msg').textContent = state.files.length
       ? 'Pick a file from the list on the left.'
-      : 'There are no documents or images in this folder or its subfolders.';
+      : 'There are no files in this folder or its subfolders.';
   }
 }
 
-const openAny = (p) => (kindOf(p) ? openPath(p) : openFolder(p));
+const openAny = async (p) => ((await window.api.isFolder(p)) ? openFolder(p) : openPath(p));
 
 // ---------- the file list: showing, hiding, resizing ----------
 
