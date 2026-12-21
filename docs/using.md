@@ -36,7 +36,7 @@ Paperview reopens where you left it: the same folder, tabs and file. Opening a f
 
 ### Tabs
 
-Files open in tabs, as in VS Code. Clicking through the file list or stepping with ← and → reuses one preview tab, shown in italics, so going through a folder doesn't pile up tabs. A tab stays open once you double-click it, place something on it, press Enter on it again in the file list, or open the file with Ctrl+Enter, a middle-click or Ctrl+click. Ctrl+Tab and Ctrl+Shift+Tab switch tabs, and Ctrl+W or a middle-click closes one. The tab bar shows once there are two.
+Files open in tabs, as in VS Code. Clicking through the file list or stepping with ← and → reuses one preview tab, shown in italics, so going through a folder doesn't pile up tabs. A tab stays open once you double-click it, place something on it, press Enter on it again in the file list, or open the file with Ctrl+Enter, a middle-click or Ctrl+click. Ctrl+Tab and Ctrl+Shift+Tab switch tabs, and Ctrl+W or a middle-click closes one. When two open files have the same name, their tabs show the folder too.
 
 ## Getting around
 

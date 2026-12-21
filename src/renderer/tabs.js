@@ -63,16 +63,21 @@ function stepTab(delta) {
 
 function drawTabs() {
   const bar = $('tabs');
-  bar.hidden = tabs.list.length < 2;
-  bar.replaceChildren(...tabs.list.map((t) => {
+  bar.hidden = !tabs.list.length;
+  // Two versions of a report have the same name; their folders tell them apart.
+  const names = tabs.list.map((t) => baseName(t.path));
+  bar.replaceChildren(...tabs.list.map((t, i) => {
     const tab = document.createElement('div');
     tab.className = 'tab' + (t.path === state.path ? ' active' : '') + (t.kept ? '' : ' preview');
     tab.role = 'tab';
     tab.setAttribute('aria-selected', t.path === state.path);
     tab.title = t.path + (t.kept ? '' : '\nPreview: double-click to keep it open');
     tab.dataset.path = t.path;
-    tab.innerHTML = `${icon(kindOf(t.path))}<span class="name"></span><button class="close" tabindex="-1" aria-label="Close" title="Close (Ctrl+W)">×</button>`;
-    tab.querySelector('.name').textContent = baseName(t.path);
+    tab.innerHTML = `${icon(kindOf(t.path))}<span class="name"></span><span class="in"></span><button class="close" tabindex="-1" aria-label="Close" title="Close (Ctrl+W)">×</button>`;
+    tab.querySelector('.name').textContent = names[i];
+    const twin = names.some((n, j) => j !== i && n === names[i]);
+    if (twin) tab.querySelector('.in').textContent = baseName(dirName(t.path));
+    else tab.querySelector('.in').remove();
     return tab;
   }));
   bar.querySelector('.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
