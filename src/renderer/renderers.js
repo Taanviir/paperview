@@ -418,8 +418,8 @@ async function drawPdf(pdfjs, task, host, rotation) {
     const layer = document.createElement('div');
     layer.className = 'textLayer';
     v.el.append(layer);
-    return new pdfjs.TextLayer({ textContentSource: v.page.streamTextContent(), container: layer, viewport: v.viewport })
-      .render().catch(() => layer.remove());
+    v.words = new pdfjs.TextLayer({ textContentSource: v.page.streamTextContent(), container: layer, viewport: v.viewport });
+    return v.words.render().catch(() => layer.remove());
   }
 
   // A canvas of the page at res pixels per CSS pixel, or null if a newer drawing of it
@@ -452,6 +452,7 @@ async function drawPdf(pdfjs, task, host, rotation) {
     const res = atMost(v, devicePixelRatio * state.zoom);
     if (Math.abs(v.res - res) < 0.001) return line(v);
     const canvas = await paint(v, res);
+    if (closed) return;
     if (canvas) {
       show(v, canvas);
       line(v);
@@ -574,6 +575,7 @@ async function drawPdf(pdfjs, task, host, rotation) {
       seen.disconnect();
       for (const v of views) {
         v.task?.cancel();
+        v.words?.cancel();  // PDF.js keeps a page for good while its text is loading
         if (v.url) URL.revokeObjectURL(v.url);
       }
       task.destroy();
