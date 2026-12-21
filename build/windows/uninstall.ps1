@@ -7,7 +7,21 @@ $ExeName = 'paperview-rs.exe'
 $Dir = Join-Path $env:LOCALAPPDATA "Programs\$Name"
 $Classes = 'HKCU:\Software\Classes'
 
-Get-Process | Where-Object { $_.Path -like "*\$ExeName" } | Stop-Process -Force
+# It runs in a window that closes when it ends, so anything to read goes in a message box.
+$Shell = New-Object -ComObject WScript.Shell
+
+# Ask a running copy to close the normal way, so it asks about unsaved signatures. Other
+# copies of the exe, such as one being built, are left alone.
+$Exe = Join-Path $Dir $ExeName
+$Proc = [IO.Path]::GetFileNameWithoutExtension($ExeName)
+function Get-Running { Get-Process $Proc -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe } }
+Get-Running | ForEach-Object { $_.CloseMainWindow() | Out-Null }
+$Deadline = (Get-Date).AddSeconds(30)
+while ((Get-Running) -and (Get-Date) -lt $Deadline) { Start-Sleep -Milliseconds 200 }
+if (Get-Running) {
+  $Shell.Popup("$Name is still open, perhaps with unsaved items. Close it and uninstall again.", 0, $Name, 48) | Out-Null
+  exit 1
+}
 Set-Location $env:TEMP
 
 # Keep in step with src/kinds.rs
@@ -36,6 +50,11 @@ foreach ($lnk in @(
 )) { if (Test-Path $lnk) { Remove-Item $lnk -Force } }
 
 if (Test-Path $Dir) { Remove-Item $Dir -Recurse -Force }
+
+$Data = Join-Path $env:APPDATA $Name
+if ((Test-Path $Data) -and $Shell.Popup("Also delete your saved signatures and settings?", 0, $Name, 4 + 32) -eq 6) {
+  Remove-Item $Data -Recurse -Force
+}
 
 Add-Type -Namespace Win32 -Name Shell -MemberDefinition '[DllImport("shell32.dll")] public static extern void SHChangeNotify(int e, int f, IntPtr a, IntPtr b);'
 [Win32.Shell]::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero)
