@@ -125,11 +125,9 @@ async function readCardFolder(dir) {
   if (cards.listing !== listing || !browsing()) return;
   Object.assign(listing, r, { reading: false, failed: !r });
   if ($('cards-search').value.trim()) return;
-  const names = () => cards.items.map((it) => it.name).join('/');
-  const before = names();
   // Usually the list already knew what's in it, and nothing needs drawing again.
-  cards.items = folderItems().slice(0, MAX_CARDS);
-  if (!before || names() !== before) redrawCards();
+  const names = (items) => items.map((it) => it.name).join('/');
+  if (!cards.items.length || names(folderItems().slice(0, MAX_CARDS)) !== names(cards.items)) redrawCards();
 }
 
 // After the files changed: the same card keeps the keyboard, and the grid its place.

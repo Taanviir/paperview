@@ -41,6 +41,7 @@ document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.menu')
 $('btn-cards').onclick = toggleFolder;
 $('side-title').onclick = () => showFolder(listDir());
 $('cards-list').onclick = listThisFolder;
+$('cards-new').onclick = askNewFolder;
 $('cards-up').onclick = goUp;
 $('cards-close').onclick = leaveFolder;
 $('doc-list').addEventListener('pointerover', (e) => pointAt(tree.rows[e.target.closest('[role=treeitem]')?.dataset.index]?.path));
@@ -71,8 +72,8 @@ $('cards-grid').addEventListener('contextmenu', (e) => {
 });
 let drawFrame;
 const drawSoon = () => { cancelAnimationFrame(drawFrame); drawFrame = requestAnimationFrame(() => drawRows()); };
-$('sidebar').addEventListener('scroll', drawSoon, { passive: true });
-new ResizeObserver(drawSoon).observe($('sidebar'));
+$('side-list').addEventListener('scroll', drawSoon, { passive: true });
+new ResizeObserver(drawSoon).observe($('side-list'));
 $('btn-sign').onclick = openSignature;
 $('btn-text').onclick = addText;
 $('btn-date').onclick = addDate;
@@ -104,7 +105,7 @@ function onBrowseKey(e, mod, k) {
   else if (mod && e.altKey && k === 'h') toggleHiddenCards();
   else if (mod && !e.shiftKey && k === 'w') leaveFolder();
   else if (mod && !e.shiftKey && k === 'f') $('cards-search').focus();
-  else if (mod) return !(/^(o|b|h|tab|pageup|pagedown|\/)$/.test(k) || (e.shiftKey ? k === 'f' : /^[gp]$/.test(k)));
+  else if (mod) return !(/^(o|b|h|tab|pageup|pagedown|\/)$/.test(k) || (e.shiftKey ? /^[fn]$/.test(k) : /^[gp]$/.test(k)));
   else return !(e.altKey || (!e.shiftKey && ['F1', 'F5', 'F11'].includes(e.key)));
   e.preventDefault();
   return true;
@@ -126,7 +127,8 @@ document.addEventListener('keydown', (e) => {
     if (k === 'z' && !editActive() && moving.undo.length) { e.preventDefault(); return undoMove(); }
   }
   if (browsing() && !(editing && mod && 'xvcza'.includes(k)) && onBrowseKey(e, mod, k)) return;
-  if (mod && e.shiftKey && k === 'o') { e.preventDefault(); listThisFolder(); }
+  if (mod && e.shiftKey && k === 'n') { e.preventDefault(); askNewFolder(); }
+  else if (mod && e.shiftKey && k === 'o') { e.preventDefault(); listThisFolder(); }
   else if (mod && k === 'o') { e.preventDefault(); openPicker(); }
   else if (mod && k === 'd') { e.preventDefault(); pickCompare(); }
   else if (e.key === 'F7' && compare) { e.preventDefault(); stepChange(e.shiftKey ? -1 : 1); }

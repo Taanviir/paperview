@@ -147,7 +147,7 @@ function rowElement(r, i) {
 // rows coming into view and removes the ones leaving; rebuild redraws all after a change.
 const drawn = new Map();  // row index -> its <li>
 function drawRows(rebuild = false) {
-  const side = $('sidebar');
+  const side = $('side-list');
   const list = $('doc-list');
   if (rebuild) {
     drawn.clear();
@@ -169,7 +169,7 @@ function drawRows(rebuild = false) {
 }
 
 function scrollRowIntoView(i) {
-  const side = $('sidebar');
+  const side = $('side-list');
   const y = $('doc-list').offsetTop + i * ROW;
   if (y < side.scrollTop + ROW) side.scrollTop = y - ROW;
   else if (y + ROW > side.scrollTop + side.clientHeight - ROW) side.scrollTop = y + 2 * ROW - side.clientHeight;
@@ -426,7 +426,7 @@ function neighbours(path = state.path) {
   if (near >= 0) return { prev: state.beside[near - 1] || null, next: state.beside[near + 1] || null };
   const shown = new Set(tree.rows.filter((r) => !r.folder).map((r) => r.path));
   const order = treeCache.order || [];
-  const i = order.indexOf(state.path);
+  const i = order.indexOf(path);
   if (i < 0) return { prev: null, next: null };
   let prev = null, next = null;
   for (let j = i - 1; j >= 0 && !prev; j--) if (shown.has(order[j])) prev = order[j];

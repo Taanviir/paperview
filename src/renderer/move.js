@@ -14,7 +14,7 @@ async function moveFiles(paths, dir, undoing = false) {
   for (const [p, f] of edit.files) if (touches(p) && f.dirty) return toast(`Save your changes to "${baseName(p)}" first.`, 4000);
   for (const p of [...edit.files.keys()]) if (touches(p)) await endEditing(p);
 
-  const results = await busy(window.api.moveFiles(paths, dir)).catch((e) => [{ error: e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') }]);
+  const results = await busy(window.api.moveFiles(paths, dir)).catch((e) => [{ error: plainError(e) }]);
   const done = results.filter((r) => r.to);
   const failed = results.filter((r) => r.error);
   const open = state.path;

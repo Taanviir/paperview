@@ -438,13 +438,28 @@ ipcMain.handle('copy-path', async (_e, p) => {
   clipboard.writeText(p);
 });
 
-// A new name in the same folder. The name can't hold a path.
+// A name can't hold a path, or what Windows doesn't allow in one.
+function cleanName(name) {
+  name = typeof name === 'string' ? name.trim() : '';
+  if (!name || /[\\/:*?"<>|]/.test(name) || /^\.+$/.test(name) || /[. ]$/.test(name) || name.length > 255) {
+    throw new Error('A name can\'t be empty, end with a dot, or contain \\ / : * ? " < > |');
+  }
+  return name;
+}
+
+ipcMain.handle('make-folder', async (_e, dir, name) => {
+  await mustAllow(dir);
+  const made = path.join(dir, cleanName(name));
+  await fs.mkdir(made).catch((e) => {
+    throw new Error(e.code === 'EEXIST' ? `"${path.basename(made)}" is already there.` : `The folder couldn't be made: ${e.message}`);
+  });
+  return made;
+});
+
+// A new name in the same folder.
 ipcMain.handle('rename-file', async (_e, p, name) => {
   await mustAllow(p);
-  name = typeof name === 'string' ? name.trim() : '';
-  if (!name || /[\\/:*?"<>|]/.test(name) || name === '.' || name === '..' || name.length > 255) {
-    throw new Error('A file name can\'t contain \\ / : * ? " < > |');
-  }
+  name = cleanName(name);
   // Not into something Windows would run: the page can rename, and it shows untrusted files.
   if (kindOf(name) === 'other' && path.extname(name).toLowerCase() !== path.extname(p).toLowerCase()) {
     throw new Error(path.extname(p) ? 'Keep the ' + path.extname(p) + ' at the end.' : 'Keep the name without an extension.');

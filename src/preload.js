@@ -26,6 +26,7 @@ contextBridge.exposeInMainWorld('api', {
   openDefault: call('open-default'),
   copyPath: call('copy-path'),
   renameFile: call('rename-file'),
+  makeFolder: call('make-folder'),
   moveFiles: call('move-files'),
   onMoveTo: (fn) => ipcRenderer.on('move-to', (_e, dir) => fn(dir)),
   startDrag: (files) => ipcRenderer.send('start-drag', files),

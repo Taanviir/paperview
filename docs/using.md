@@ -88,6 +88,8 @@ Any of these moves a file or a folder:
 - **Cut and paste**: Ctrl+X on it, go to the other folder, then Ctrl+V. The other folder can be anywhere, so Ctrl+O works in between.
 - **Move to…** (Ctrl+M, or the right-click menu): type a few letters of the folder's name and press Enter.
 
+**New folder** (Ctrl+Shift+N, or the folder with a plus) makes one in the folder you're looking at.
+
 To move several at once, select them while browsing: Ctrl+click or Ctrl+Space for one, Shift+click or Shift+arrows for a run, Ctrl+A for all.
 
 **Ctrl+Z** puts back what the last move took, one move at a time, until you close Paperview. A move never replaces anything: if the folder has something with that name, the file stays where it is and Paperview says so. Files with unsaved changes stay too. Between drives, or between Windows and WSL, only files can be moved, not folders.
@@ -249,6 +251,7 @@ F1 or the ? button shows these in the app.
 | Alt+↑ | Up: the file's folder, then the one it's in |
 | Ctrl+Shift+O | Put the folder you're browsing in the file list |
 | Ctrl+Shift+V | HTML files: the page or its code |
+| Ctrl+Shift+N | New folder |
 | Ctrl+X, Ctrl+V | Move: cut, then paste in another folder |
 | Ctrl+M | Move to a folder picked by name |
 | Ctrl+Z | Undo the last move |

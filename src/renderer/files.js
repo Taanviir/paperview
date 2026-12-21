@@ -1,5 +1,5 @@
-// Files in the list and the card view: the right-click menu (open with, show in Explorer,
-// copy path, rename), dragging a file out to another app, sorting by date, and refreshing.
+// Files in the list and among the cards: the right-click menu (open with, show in Explorer,
+// copy path, rename), new folders, sorting by date, and refreshing.
 
 // ---------- the file menu ----------
 
@@ -50,7 +50,7 @@ async function fileAction(what, p) {
     else if (what === 'cut') cut(pickedWith(p));
     else if (what === 'move') moveTo(pickedWith(p));
   } catch (e) {
-    toast(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), 5000);
+    toast(plainError(e), 5000);
   }
 }
 
@@ -76,29 +76,40 @@ function onMenuKey(e) {
 $('file-menu').addEventListener('keydown', onMenuKey);
 $('folder-menu').addEventListener('keydown', onMenuKey);
 
-// ---------- renaming ----------
+// ---------- renaming, and new folders ----------
 
-let renaming = null;
-function askRename(p) {
-  if (p === state.path && state.stamps.length) return toast('Save or remove the items on this file first.', 4000);
-  if (edit.files.get(p)?.dirty) return toast('Save your changes to this file first.', 4000);
-  renaming = p;
-  const name = baseName(p);
-  const input = $('rename-input');
+const plainError = (err) => err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+
+// Asks for a name. act gets it, and what it throws shows under the box.
+let nameAct = null;
+function askName(title, button, name, act) {
+  nameAct = act;
+  $('name-title').textContent = title;
+  $('name-ok').textContent = button;
+  $('name-error').textContent = '';
+  const input = $('name-input');
   input.value = name;
-  $('rename-error').textContent = '';
-  $('rename-dialog').showModal();
+  $('name-dialog').showModal();
   // Select the name without its extension, as Explorer does.
   input.setSelectionRange(0, Math.max(0, name.lastIndexOf('.')) || name.length);
 }
-
-$('rename-form').addEventListener('submit', async (e) => {
+$('name-form').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const from = renaming;
-  await endEditing(from);
   try {
-    const to = await window.api.renameFile(from, $('rename-input').value);
-    $('rename-dialog').close();
+    await nameAct($('name-input').value);
+  } catch (err) {
+    $('name-error').textContent = plainError(err);
+  }
+});
+$('name-cancel').onclick = () => $('name-dialog').close();
+
+function askRename(from) {
+  if (from === state.path && state.stamps.length) return toast('Save or remove the items on this file first.', 4000);
+  if (edit.files.get(from)?.dirty) return toast('Save your changes to this file first.', 4000);
+  askName('Rename', 'Rename', baseName(from), async (name) => {
+    await endEditing(from);
+    const to = await window.api.renameFile(from, name);
+    $('name-dialog').close();
     const open = state.path;
     followMove(from, to);
     renderList();
@@ -106,11 +117,20 @@ $('rename-form').addEventListener('submit', async (e) => {
     if (from === open) await openPath(to, true);
     cards.listing = null;
     if (browsing()) redrawCards();
-  } catch (err) {
-    $('rename-error').textContent = err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
-  }
-});
-$('rename-cancel').onclick = () => $('rename-dialog').close();
+  });
+}
+
+// In the folder shown, or the one the keyboard is on in the list.
+function askNewFolder() {
+  const r = !browsing() && $('doc-list').contains(document.activeElement) ? tree.rows[tree.focus] : null;
+  const dir = browsing() ? cards.dir : r?.folder ? folderPath(r.key) : fileFolder();
+  if (!dir) return toast('Open a folder first.');
+  askName(`New folder in "${baseName(trimSep(dir)) || dir}"`, 'Create', 'New folder', async (name) => {
+    const made = await window.api.makeFolder(dir, name);
+    $('name-dialog').close();
+    showFolder(dir, { at: made });
+  });
+}
 
 // ---------- sort and refresh ----------
 
