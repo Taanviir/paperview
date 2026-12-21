@@ -8,6 +8,8 @@ contextBridge.exposeInMainWorld('api', {
   getTheme: call('get-theme'),
   setTheme: call('set-theme'),
   readFile: call('read-file'),
+  readAhead: call('read-ahead'),
+  openAhead: call('open-ahead'),
   readPreview: call('read-preview'),
   listDocs: call('list-docs'),
   listFolder: call('list-folder'),

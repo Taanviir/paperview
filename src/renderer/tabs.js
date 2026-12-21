@@ -56,6 +56,7 @@ async function closeTab(path) {
 }
 
 function stepTab(delta) {
+  if (browsing() && state.path) return leaveFolder();
   const n = tabs.list.length;
   if (n < 2) return;
   const i = tabs.list.findIndex((t) => t.path === state.path);
@@ -65,13 +66,14 @@ function stepTab(delta) {
 function drawTabs() {
   const bar = $('tabs');
   bar.hidden = !tabs.list.length;
+  const active = browsing() ? null : state.path;
   // Two versions of a report have the same name; their folders tell them apart.
   const names = tabs.list.map((t) => baseName(t.path));
   bar.replaceChildren(...tabs.list.map((t, i) => {
     const tab = document.createElement('div');
-    tab.className = 'tab' + (t.path === state.path ? ' active' : '') + (t.kept ? '' : ' preview') + (edit.files.get(t.path)?.dirty ? ' dirty' : '');
+    tab.className = 'tab' + (t.path === active ? ' active' : '') + (t.kept ? '' : ' preview') + (edit.files.get(t.path)?.dirty ? ' dirty' : '');
     tab.role = 'tab';
-    tab.setAttribute('aria-selected', t.path === state.path);
+    tab.setAttribute('aria-selected', t.path === active);
     tab.title = t.path + (t.kept ? '' : '\nPreview: double-click to keep it open') + (edit.files.get(t.path)?.dirty ? '\nNot saved' : '');
     tab.dataset.path = t.path;
     tab.innerHTML = `${icon(kindOf(t.path))}<span class="name"></span><span class="in"></span><button class="close" tabindex="-1" aria-label="Close" title="Close (Ctrl+W)">×</button>`;
@@ -89,6 +91,7 @@ $('tabs').addEventListener('click', (e) => {
   if (!tab) return;
   if (e.target.closest('.close')) closeTab(tab.dataset.path);
   else if (tab.dataset.path !== state.path) openPath(tab.dataset.path);
+  else if (browsing()) leaveFolder();
 });
 $('tabs').addEventListener('auxclick', (e) => {
   const tab = e.target.closest('.tab');

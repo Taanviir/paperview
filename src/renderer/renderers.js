@@ -2,26 +2,17 @@
 
 // ---------- opening documents ----------
 
-// The Word file whose tab stops are being measured, if any: kept at full size meanwhile,
-// whatever the zoom does.
-let measuring = null;
-const holdFullSize = () => measuring && (measuring.style.transform = `scale(${1 / state.zoom})`);
-
+let docxCount = 0;
 async function renderDocx(bytes, host) {
-  const options = { inWrapper: true, ignoreLastRenderedPageBreak: false, experimental: true };
+  // docx-preview measures tab stops on screen; the patch in patches/ hands that step over,
+  // to run once the fixes below have settled the text.
+  let layTabs;
+  const options = { inWrapper: true, ignoreLastRenderedPageBreak: false, experimental: true, whenLaidOut: (fn) => (layTabs = fn) };
   const parsed = await docx.parseAsync(await prepareWordXml(bytes), options);
   DocxEdit.tagParagraphs(parsed);
-  host.append(...(await docx.renderDocument(parsed, options)));
-  // docx-preview lays out tab stops half a second after drawing, measuring on screen but
-  // converting with an unzoomed scale, so at any zoom but 100% tabs came out the wrong
-  // width (a right-aligned "Page 2 of 4" sat next to the text). Tabs are set in points,
-  // so measuring once at 100% is enough: the drawing is held at 100% until then. The
-  // fixes below run first (the timer can't fire in between), so it measures final text.
-  const tabs = host.querySelector('[class$="-tab-stop"]');
-  if (tabs) {
-    measuring = host;
-    holdFullSize();
-  }
+  const drawn = await docx.renderDocument(parsed, options);
+  keepStylesInside(drawn, host);
+  host.append(...drawn);
   host.querySelectorAll('.docx-wrapper > section.docx').forEach((p) => p.classList.add('pv-page'));
   numberSplitParagraphsOnce(host);
   dropSplitOnlyPages(host);
@@ -29,13 +20,28 @@ async function renderDocx(bytes, host) {
   keepBlankLines(host);
   sizeNumbersLikeText(host);
   anchorFromParagraphTop(host);
-  if (tabs) {
-    await new Promise((r) => setTimeout(r, 560));
-    if (measuring === host) measuring = null;
+  if (host.querySelector('[class$="-tab-stop"]')) {
+    // A font that came with the file changes how wide the text is.
+    host.getBoundingClientRect();
+    await document.fonts.ready;
+    // It measures on screen but converts with an unzoomed scale, so at any zoom but 100%
+    // tabs came out the wrong width (a right-aligned "Page 2 of 4" sat next to the text).
+    if (docEl.contains(host)) host.style.transform = `scale(${1 / state.zoom})`;
+    layTabs?.();
     host.style.transform = '';
   }
   // docx-preview makes a blob URL for each picture and font and never frees them.
   return () => new Set(host.innerHTML.match(/blob:[^"')&\s]+/g)).forEach((url) => URL.revokeObjectURL(url));
+}
+
+// docx-preview's styles use the same class names for every file, so a second one drawn
+// beside or ahead of the open one would restyle it.
+function keepStylesInside(nodes, host) {
+  const name = 'pv-docx-' + ++docxCount;
+  host.classList.add(name);
+  for (const style of nodes) {
+    if (style.tagName === 'STYLE' && !style.textContent.includes('@font-face')) style.textContent = `@scope (.${name}) {\n${style.textContent}\n}`;
+  }
 }
 
 // A picture anchored to a paragraph is placed from the top of that paragraph, and Word

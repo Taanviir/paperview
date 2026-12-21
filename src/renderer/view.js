@@ -17,7 +17,6 @@ function applyZoom(z = state.zoom, x = viewer.clientWidth / 2, y = 0) {
   state.zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z));
   if (state.kind !== 'sheet') docEl.style.zoom = '';
   docEl.style.transform = `scale(${state.zoom / (Number(docEl.style.zoom) || 1)})`;
-  holdFullSize();
   $('btn-fit').textContent = Math.round(state.zoom * 100) + '%';
   $('btn-fit').classList.toggle('fitted', state.fit);
   centre();

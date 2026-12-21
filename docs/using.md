@@ -28,11 +28,11 @@ You can also drop a file or folder on the window, or use the right-click menu if
 
 A folder opens with every file in it and its subfolders, grouped by subfolder. Type in the filter box (Ctrl+Shift+F) to narrow the list. Hidden and system folders are skipped.
 
-With a single file open, the sidebar lists the other files in its folder. Click one to switch to it, or step through the list with the ← and → buttons or the arrow keys. Click a folder to fold it; ← and → skip files in folded folders. Opening a file unfolds the folders above it.
+With a single file open, the sidebar lists the other files in its folder. Click one to switch to it, or step through the list with the arrow keys: ← and → from anywhere, ↑ and ↓ in the list. They skip files in folded folders. Click a folder to [browse it](#browsing-folders), or the arrow beside it to only fold or unfold it. Opening a file unfolds the folders above it.
 
 If another program saves the open file, Paperview reloads it within a second or two and keeps your zoom and place. If you've placed a signature or text you haven't saved, it leaves the page alone and tells you, so nothing is lost; save, then press F5. F5 also reads the folder again after files are added or removed.
 
-Paperview reopens where you left it: the same folder, tabs and file. Opening a file or folder from Explorer or the `paperview` command opens that instead.
+Paperview reopens where you left it: the same folder, tabs and file, or the folder you were browsing. Opening a file or folder from Explorer or the `paperview` command opens that instead.
 
 ### Tabs
 
@@ -41,7 +41,7 @@ Files open in tabs, as in VS Code. Clicking through the file list or stepping wi
 ## Getting around
 
 - **Quick open** (Ctrl+P): type a few letters of a file name, in order but not necessarily together, and press Enter. With nothing typed, it lists the files you opened most recently.
-- **Back and forward** (Alt+← and Alt+→, or the mouse's side buttons) go through the files you opened, as in a browser.
+- **Back and forward** (Alt+← and Alt+→, the ← and → buttons, or the mouse's side buttons) go through the files and folders you've been to, as in a browser. Files you only passed with the arrow keys count as one stop.
 - **Search inside files**: in Quick open, type at least two letters and pick **Search inside files** at the end of the list. It searches Word documents, slides, spreadsheets, PDFs, Markdown and text files under the opened folder, and lists each line with a match. Pick one to open the file with Find already on that text. PDFs take longest, so they join the list as they're read.
 - **Find** (Ctrl+F) searches the open document. Enter and Shift+Enter, or F3 and Shift+F3, go to the next and previous match. Esc closes it.
 - **The page number** in the toolbar shows where you are. Click it, or press Ctrl+Shift+G, and type a page number to go there.
@@ -62,8 +62,9 @@ Click the list, or press Ctrl+Shift+F then ↓, to move through it with the keyb
 
 | Keys | In the file list |
 | --- | --- |
-| ↑ ↓, Home, End | Move |
-| Enter | Open the file, or fold and unfold the folder |
+| ↑ ↓, Home, End | Move, showing each file as you reach it. Held down, only the one you stop on |
+| Enter | Browse the folder; again to move into it. On a file, keep its tab open |
+| Space | Fold or unfold the folder |
 | → on a folder | Unfold it, then step into it |
 | ← on a folder | Fold it, or go up to its parent |
 | ← → on a file | Previous and next file, as anywhere else |
@@ -84,17 +85,17 @@ The older file goes on the left, going by names such as before and after, old an
 
 It compares the text, so a change only in a picture or a chart doesn't show.
 
-## Card view
+## Browsing folders
 
-**Ctrl+G**, or the grid button at the left of the toolbar, shows the folder as cards, like large icons in Explorer. It opens on the open file's folder.
+Click a folder in the list and what's in it fills the window, like large icons in Explorer. **Ctrl+G**, or the grid button in the toolbar, does the same for the open file's folder, and goes back to the file when pressed again. So does Esc. The folder's name at the top of the list shows the whole opened folder.
 
-- Folders show how many files they hold. Click one, or press Enter, to go into it; the path at the top, or Backspace, goes back up.
+- Folders show how many files they hold. Click one, or press Enter, to go into it. **Alt+↑** or Backspace goes up, and so does the path at the top. From a file, Alt+↑ goes to its folder.
 - Pictures and PDFs show a preview: the picture, or a PDF's first page. Other files show their type.
 - Click a file, or press Enter on it, to open it.
 - Type to search every file under the opened folder.
 - Point at a folder card and click the eye to hide it, or press Ctrl+H on it.
 - **Show hidden** at the top, or Ctrl+Alt+H, also shows the folders you hid and the ones Paperview always skips, such as `.git` and `node_modules`. They have a dashed outline, and you can go into them and open what's there. The eye or Ctrl+H on one you hid puts it back in the list. Paperview remembers the setting. The file list stays as it is, and search doesn't look inside hidden folders.
-- Arrow keys move between cards. Esc clears the search, then closes the view.
+- Arrow keys move between cards. Esc clears the search, then goes back to the file.
 
 ## Zoom
 
@@ -218,10 +219,11 @@ F1 or the ? button shows these in the app.
 | Ctrl+Shift+G | Go to page |
 | Ctrl+B | Show or hide the file list |
 | Ctrl+Shift+F | Filter the file list |
-| Ctrl+G | Card view of the folder |
+| Ctrl+G | Browse the folder, or back to the file |
+| Alt+↑ | Up: the file's folder, then the one it's in |
 | Ctrl+H | Hide the selected folder |
 | Ctrl+Shift+H | Hide every folder with the selected folder's name |
-| Ctrl+Alt+H | List hidden folders; in the card view, show them |
+| Ctrl+Alt+H | List hidden folders; while browsing, show them |
 | Ctrl+I | Details and outline |
 | F5 | Read the open file and the folder again |
 | Shift+F5 | Present |

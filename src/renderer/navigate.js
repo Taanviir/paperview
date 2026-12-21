@@ -22,7 +22,7 @@ function fuzzyScore(query, rel) {
 const quick = { items: [], pick: 0, searching: 0 };
 
 function openQuick() {
-  if (!state.files.length && !history_.stack.length) return toast('Open a folder first.');
+  if (!state.files.length && !visitedFiles().length) return toast('Open a folder first.');
   $('quick-input').value = '';
   $('quick-dialog').showModal();
   $('quick-input').focus();
@@ -34,7 +34,7 @@ function fillQuick() {
   const q = $('quick-input').value.trim().toLowerCase().replace(/\s+/g, '');
   if (!q) {
     // Nothing typed yet: the files opened most recently, newest first.
-    quick.items = [...new Set([...history_.stack].reverse())].filter((p) => p !== state.path).slice(0, 12)
+    quick.items = [...new Set(visitedFiles().reverse())].filter((p) => p !== state.path).slice(0, 12)
       .map((p) => ({ path: p, recent: true }));
   } else {
     quick.items = state.files
@@ -152,8 +152,9 @@ function chooseQuick(i = quick.pick, newTab = false) {
     $('find-input').value = it.query;
     openFind();
   };
-  if (it.path !== state.path) (newTab ? openInNewTab : openPath)(it.path).then((ok) => ok && find());
-  else find();
+  if (it.path !== state.path) return (newTab ? openInNewTab : openPath)(it.path).then((ok) => ok && find());
+  if (browsing()) leaveFolder();
+  find();
 }
 
 $('quick-input').addEventListener('input', fillQuick);
@@ -170,28 +171,54 @@ $('quick-dialog').addEventListener('click', (e) => e.target === $('quick-dialog'
 
 // ---------- back and forward ----------
 
-const history_ = { stack: [], index: -1, moving: false };
+// stack: a path for each file, { root, folder } for each folder browsed.
+const history_ = { stack: [], index: -1, moving: false, passing: false };
+const visitedFiles = () => history_.stack.filter((v) => typeof v === 'string');
 
-// Called after a file opens. Going back and forward moves along the list instead.
-function rememberVisit(path) {
+// Called after a file or folder is shown. Going back and forward moves along the list
+// instead. Files looked through one after another count as one stop.
+function rememberVisit(visit) {
   if (history_.moving) return;
-  if (history_.stack[history_.index] === path) return;
-  history_.stack.splice(history_.index + 1);
-  history_.stack.push(path);
+  const last = history_.stack[history_.index];
+  if (last === visit || (visit.root && last?.root === visit.root && last.folder === visit.folder)) return;
+  const passing = Boolean(follow.path) && follow.path === visit;
+  history_.stack.splice(history_.index + (passing && history_.passing ? 0 : 1));
+  history_.stack.push(visit);
   if (history_.stack.length > 100) history_.stack.shift();
   history_.index = history_.stack.length - 1;
+  history_.passing = passing;
+  updateHistoryButtons();
+}
+
+function updateHistoryButtons() {
+  $('btn-back').disabled = history_.index <= 0;
+  $('btn-forward').disabled = history_.index >= history_.stack.length - 1;
+}
+
+// true once shown, false if it's already in the window or gone.
+async function revisit(visit) {
+  if (typeof visit !== 'string') {
+    if (listDir() !== visit.root) await openFolder(visit.root, true);
+    return listDir() === visit.root && showFolder(visit.folder);
+  }
+  if (visit !== state.path) return openPath(visit);
+  if (!browsing()) return false;
+  leaveFolder();
+  return true;
 }
 
 // A file that no longer opens is dropped from the list and the step goes on past it.
 async function goHistory(delta) {
   if (history_.moving) return;
+  stopFollowing();
   history_.moving = true;
+  history_.passing = false;
   try {
     for (;;) {
       const to = history_.index + delta;
-      const path = history_.stack[to];
-      if (!path) return;
-      const opened = path === state.path ? false : await openPath(path);
+      const visit = history_.stack[to];
+      if (!visit) return;
+      const opened = await revisit(visit);
       if (opened) history_.index = to;
       if (opened !== false) return;
       history_.stack.splice(to, 1);
@@ -199,8 +226,11 @@ async function goHistory(delta) {
     }
   } finally {
     history_.moving = false;
+    updateHistoryButtons();
   }
 }
+$('btn-back').onclick = () => goHistory(-1);
+$('btn-forward').onclick = () => goHistory(1);
 
 // Mouse side buttons, as in a browser.
 window.addEventListener('mouseup', (e) => {

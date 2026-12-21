@@ -41,24 +41,31 @@ function renderList() {
   const hadFocus = list.contains(document.activeElement);
   const focused = tree.rows[tree.focus];
   tree.rows = rows;
-  const current = rows.findIndex((r) => r.path === state.path);
-  const opened = state.path !== tree.shown;
+  const here = browsing() ? 'folder ' + cards.key : state.path;
+  const current = rows.findIndex(isCurrentRow);
+  const opened = here !== tree.shown;
   // The row that takes Tab focus: the one that had it, else the open file, else the
   // first. When another file opens, focus on a file moves to it, so stepping with ← →
   // carries it along.
   const same = focused ? rows.findIndex((r) => r.key === focused.key) : -1;
-  const keep = same >= 0 && (focused.folder || !opened || current < 0);
+  // While the arrows run ahead of the file being opened, it stays with them.
+  const running = follow.path && follow.path !== state.path;
+  const keep = same >= 0 && (focused.folder || !opened || current < 0 || running);
   tree.focus = keep ? same : current >= 0 ? current : rows.length ? 0 : -1;
   list.dataset.empty = rows.length ? '' : state.root ? (query ? 'No matches.' : 'No files here.') : '';
   list.style.height = (rows.length || (list.dataset.empty ? 1 : 0)) * ROW + 'px';
   // Only for a newly opened file: any other redraw leaves the list where the user put it.
-  if (opened && current >= 0) scrollRowIntoView(current);
-  if (current >= 0 || !state.path) tree.shown = state.path;
+  if (opened && current >= 0 && !running) scrollRowIntoView(current);
+  if (current >= 0 || !here) tree.shown = here;
   drawRows(true);
   if (hadFocus) drawn.get(tree.focus)?.focus({ preventScroll: true });
   fillHiddenList();
-  updateStepButtons();
+  lookAhead();
+  if (browsing() && cards.files !== state.files) redrawCards();
 }
+
+// The row of what's in the window: the open file, or the folder being browsed.
+const isCurrentRow = (r) => (browsing() ? r.folder && r.key === cards.key : r.path === state.path);
 
 // The files as a tree of folders, each sorted once. Rebuilt only when the files, the
 // opened folder or the filter change; folding and opening files reuse it.
@@ -128,8 +135,8 @@ function rowElement(r, i) {
     li.innerHTML = `${icon(kindOf(r.path))}<span class="label"><span class="name"></span><span class="ext"></span></span>`;
     li.querySelector('.name').textContent = r.name;
     li.querySelector('.ext').textContent = r.ext;
-    if (r.path === state.path) li.classList.add('current');
   }
+  if (isCurrentRow(r)) li.classList.add('current');
   return li;
 }
 
@@ -174,25 +181,67 @@ function focusRow(i) {
   $('doc-list').querySelector(`[data-index="${i}"]`)?.focus({ preventScroll: true });
 }
 
-// A click, Enter or Space on a row: a folder folds or unfolds, a file opens.
+// A click or Enter on a row shows it: the file, or what's in the folder. On a folder
+// that's already shown, it folds or unfolds.
 function activateRow(i) {
   const r = tree.rows[i];
   if (!r) return;
   tree.focus = i;
+  stopFollowing();
   if (r.folder) {
-    if (filterText()) return;
-    if (state.collapsed.has(r.key)) state.collapsed.delete(r.key);
-    else state.collapsed.add(r.key);
-    renderList();
+    if (isCurrentRow(r)) return foldRow(i);
+    if (!filterText()) state.collapsed.delete(r.key);
+    showFolder(r.key, { focus: false });
   } else if (r.path !== state.path) {
     openPath(r.path);
+  } else if (browsing()) {
+    leaveFolder();
   } else {
     keepTab();
   }
 }
 
-// Arrow keys in the file list: up and down move, Enter opens. On a folder, right and left
-// unfold and fold it; on a file they step to the next or previous file, as everywhere
+function foldRow(i) {
+  const r = tree.rows[i];
+  if (!r?.folder || filterText()) return;
+  tree.focus = i;
+  if (state.collapsed.has(r.key)) state.collapsed.delete(r.key);
+  else state.collapsed.add(r.key);
+  renderList();
+}
+
+// Files show as the arrows reach them. Held down, only where they stop.
+const follow = { path: null, timer: 0 };
+
+function stopFollowing() {
+  clearTimeout(follow.timer);
+  follow.path = null;
+}
+
+function lookAt(path, wait = 0) {
+  if (follow.path === path && !wait) return;  // already on its way
+  clearTimeout(follow.timer);
+  follow.path = path;
+  const go = async () => {
+    if (path !== state.path) await openPath(path);
+    else if (browsing()) leaveFolder();
+    if (follow.path === path) follow.path = null;
+  };
+  if (wait) follow.timer = setTimeout(go, wait);
+  else go();
+}
+
+function moveTo(i, held) {
+  if (!tree.rows[i]) return;
+  focusRow(i);
+  const r = tree.rows[i];
+  // Opening another file would drop items not saved yet, or end a comparison.
+  if (r.folder || state.stamps.length || compare) return stopFollowing();
+  lookAt(r.path, held ? 90 : 0);
+}
+
+// Arrow keys in the file list: up and down move and show the file they reach, Enter opens
+// a folder or keeps the file's tab, Space folds. On a folder, right and left unfold and fold it; on a file they step to the next or previous file, as everywhere
 // else. Typing a letter jumps to the next row starting with it.
 function onTreeKey(e) {
   const li = e.target.closest('[role=treeitem]');
@@ -206,24 +255,25 @@ function onTreeKey(e) {
   }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   switch (e.key) {
-    case 'ArrowDown': i === rows.length - 1 && !$('hidden-note').hidden ? $('hidden-note').focus() : focusRow(i + 1); break;
-    case 'ArrowUp': i === 0 && state.root ? focusFilter() : focusRow(i - 1); break;
-    case 'Home': focusRow(0); break;
-    case 'End': focusRow(rows.length - 1); break;
-    case 'PageDown': focusRow(Math.min(rows.length - 1, i + 10)); break;
-    case 'PageUp': focusRow(Math.max(0, i - 10)); break;
-    case 'Enter':
-    case ' ': activateRow(i); break;
+    case 'ArrowDown': i === rows.length - 1 && !$('hidden-note').hidden ? $('hidden-note').focus() : moveTo(i + 1, e.repeat); break;
+    case 'ArrowUp': i === 0 && state.root ? focusFilter() : moveTo(i - 1, e.repeat); break;
+    case 'Home': moveTo(0); break;
+    case 'End': moveTo(rows.length - 1); break;
+    case 'PageDown': moveTo(Math.min(rows.length - 1, i + 10), e.repeat); break;
+    case 'PageUp': moveTo(Math.max(0, i - 10), e.repeat); break;
+    // Enter again on the folder shown goes into it.
+    case 'Enter': isCurrentRow(r) && r.folder ? focusCard() : activateRow(i); break;
+    case ' ': r.folder ? foldRow(i) : activateRow(i); break;
     case 'ContextMenu': r.folder ? showFolderMenu(r, li) : showFileMenu(r.path, li); break;
     case 'F10': if (!e.shiftKey) return; r.folder ? showFolderMenu(r, li) : showFileMenu(r.path, li); break;
     case 'ArrowRight':
       if (!r.folder) return;
-      if (!r.open) activateRow(i);
+      if (!r.open) foldRow(i);
       else if (rows[i + 1]?.depth > r.depth) focusRow(i + 1);
       break;
     case 'ArrowLeft': {
       if (!r.folder) return;
-      if (r.open && !filterText()) activateRow(i);
+      if (r.open && !filterText()) foldRow(i);
       else focusRow(rows.slice(0, i).findLastIndex((x) => x.depth < r.depth));
       break;
     }
@@ -232,7 +282,7 @@ function onTreeKey(e) {
       const k = e.key.toLowerCase();
       const order = [...rows.keys()].slice(i + 1).concat([...rows.keys()].slice(0, i));
       const hit = order.find((j) => rows[j].name.toLowerCase().startsWith(k));
-      if (hit !== undefined) focusRow(hit);
+      if (hit !== undefined) moveTo(hit, e.repeat);
     }
   }
   e.preventDefault();
@@ -279,7 +329,7 @@ function isHiddenFile(f, h) {
   return dirs.some((d) => h.names.some((n) => n.toLowerCase() === d.toLowerCase()));
 }
 
-function hideFolder(how, r) {
+function hideFolder(how, r, fromCards = false) {
   const h = hiddenFolders();
   const at = tree.rows.findIndex((x) => x.folder && x.key === r.key);
   const wasHidden = state.path && state.root && isHiddenFile(state.path, h);
@@ -290,7 +340,7 @@ function hideFolder(how, r) {
   if (state.path && state.root && !wasHidden && isHiddenFile(state.path, h) && !edit.files.has(state.path)) closeFile();
   renderList();
   // On to the row that took its place, so several can be hidden in a row by keyboard.
-  if (!$('cards-dialog').open) {
+  if (!fromCards) {
     if (tree.rows.length) focusRow(Math.min(Math.max(0, at), tree.rows.length - 1));
     else $('hidden-note').focus();
   }
@@ -315,7 +365,8 @@ function showFolderMenu(r, anchor, x, y) {
     const how = e.target.closest('button')?.dataset.how;
     if (!how) return;
     closeMenu();
-    if ($('cards-dialog').open) hideCardFolder(cards.items.indexOf(r), how);
+    const card = browsing() ? cards.items.indexOf(r) : -1;
+    if (card >= 0) hideCardFolder(card, how);
     else hideFolder(how, r);
   };
   showMenu(menu, anchor, x, y);
@@ -428,15 +479,9 @@ function reveal(path) {
   for (let n = 1; n <= parts.length; n++) state.collapsed.delete(parts.slice(0, n).join('/'));
 }
 
-function updateStepButtons() {
-  const { prev, next } = neighbours();
-  $('btn-prev').disabled = !prev;
-  $('btn-next').disabled = !next;
-}
-
 function stepFile(delta) {
   const target = neighbours()[delta < 0 ? 'prev' : 'next'];
-  if (target) openPath(target);
+  if (target) lookAt(target);
 }
 
 // quiet: reopening the last session, where a folder that's gone or no longer allowed is
@@ -452,11 +497,7 @@ async function openFolder(dir, quiet = false) {
   tree.shown = null;
   $('doc-filter').value = '';
   renderList();
-  if (!state.path) {
-    $('empty-msg').textContent = state.files.length
-      ? 'Pick a file from the list on the left.'
-      : 'There are no files in this folder or its subfolders.';
-  }
+  if (!quiet) showFolder('');
 }
 
 const openAny = async (p) => ((await window.api.isFolder(p)) ? openFolder(p) : openPath(p));

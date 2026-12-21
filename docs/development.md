@@ -44,13 +44,13 @@ pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`)
 | `src/picker/` | The Open panel: its own page over the window, with its own small API. `main.js` is its main-process side, `paths.js` turns typed paths into Windows ones. |
 | `src/editor/` | The text editor: also a page of its own, over the file. `main.js` is its main-process side, `text-file.js` keeps encodings and line endings as they were. `codemirror.js` is [CodeMirror](https://codemirror.net), bundled from `build/codemirror.js` by `pnpm build:editor`. |
 | `src/renderer/index.html`, `style.css` | The page. |
-| `src/renderer/*.js` | The page's code, loaded in the order `index.html` lists, one script per part: `icons`, `core` (state and helpers), `renderers` (drawing each file type), `open`, `sidebar`, `cards`, `view` (zoom), `stamps` (items, highlights and notes), `signature`, `save`, `find`, `compare`, `navigate` (quick open, search inside files, history, pages), `files` (file menu, sorting), `info`, `present` (present, turn, print, updates), `tabs`, `edit` (which file the editor shows, and the Markdown preview), then `start`, which wires up keys and starts the app once everything is defined. |
+| `src/renderer/*.js` | The page's code, loaded in the order `index.html` lists, one script per part: `icons`, `core` (state and helpers), `renderers` (drawing each file type), `open`, `sidebar`, `cards` (browsing folders), `ahead` (reading and drawing the next files early), `view` (zoom), `stamps` (items, highlights and notes), `signature`, `save`, `find`, `compare`, `navigate` (quick open, search inside files, history, pages), `files` (file menu, sorting), `info`, `present` (present, turn, print, updates), `tabs`, `edit` (which file the editor shows, and the Markdown preview), then `start`, which wires up keys and starts the app once everything is defined. |
 | `src/renderer/docx-edit.js` | Writes items into a .docx as floating pictures. Also used by the test. |
 | `src/renderer/pdf-place.js` | Where an item shown on a PDF page goes in the PDF. Also used by the test. |
 | `src/renderer/diff.js` | The word diff behind Compare. Also used by the test. |
 | `src/renderer/file-types.js` | The file types Paperview draws, and telling text from data for the rest. Used by `src/main.js`, the page and the installer. |
 | `build/` | The icon, the build script and its helpers, and `windows/install.ps1`, which `pnpm install:win` runs. |
-| `patches/` | A fix to pptx-renderer, applied by pnpm: chart labels written as multi-level lists (as pptxgenjs writes them) were left out. |
+| `patches/` | Fixes to two libraries, applied by pnpm. pptx-renderer left out chart labels written as multi-level lists (as pptxgenjs writes them). docx-preview laid out tab stops on a half-second timer; now `renderDocx` runs that step itself, so nothing waits. |
 | `build/wsl/paperview` | The `paperview` shell command. It ships in the app's `resources/wsl` folder and finds `Paperview.exe` from there. |
 | `test/stamp.test.js` | The DOCX writer: items land on the paragraph they were shown next to, and the saved file still opens. |
 | `test/access.test.js` | Reads stay inside opened places (case, `..`, look-alike folder names, WSL), and each save path works once. |
@@ -71,6 +71,8 @@ pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`)
 - Markdown: [markdown-it](https://github.com/markdown-it/markdown-it) with raw HTML turned off, [highlight.js](https://highlightjs.org) for code and [Mermaid](https://mermaid.js.org) for diagrams, in its strict mode.
 
 Every library loads on demand from its browser build, the first time a file of its type opens. `package.json` leaves the libraries' other builds out of the package, along with a 36 MB Linux canvas module that pdfjs-dist pulls in for Node.
+
+The files before and after the open one, and the one under the pointer, are read ahead, and drawn ahead into `#ahead` if they're small enough to draw in a moment. Opening one moves its drawing into the page. Its size and saved time are checked first, so a file that changed since is read again.
 
 Every renderer marks its pages with the `pv-page` class. Placing items, zooming and PDF export all work on those pages, so they don't depend on the file type. A renderer can also return hooks: `onZoom` (PDF redraws sharper), `beforePrint` and `afterPrint` (PDF draws every page as a picture for Export PDF, then lets them go).
 

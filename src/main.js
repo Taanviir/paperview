@@ -244,6 +244,22 @@ ipcMain.handle('read-file', async (_e, p) => {
   return data;
 });
 
+// Reading a file before it's opened, and then opening it: true if it's still as it was read.
+const stampOf = (st) => `${st.mtimeMs} ${st.size}`;
+ipcMain.handle('read-ahead', async (_e, p, max) => {
+  if (!(await access.reaches(p, fs.realpath))) return null;
+  const st = await fs.stat(p).catch(() => null);
+  if (!st?.isFile() || st.size > max) return null;
+  return { stamp: stampOf(st), data: kindOf(p) === 'other' ? await readStart(p, OTHER_LIMIT + 1) : await fs.readFile(p) };
+});
+ipcMain.handle('open-ahead', async (_e, p, stamp) => {
+  await mustAllow(p);
+  if (stampOf(await fs.stat(p)) !== stamp) return false;
+  lastRead = p;
+  app.addRecentDocument(p);
+  return true;
+});
+
 async function readStart(p, max) {
   const file = await fs.open(p);
   try {

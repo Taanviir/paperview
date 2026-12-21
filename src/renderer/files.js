@@ -3,12 +3,10 @@
 
 // ---------- the file menu ----------
 
-// Opens a menu at (x, y), else under the row or card it's for. From the card view it has
-// to live in that dialog: a modal dialog blocks everything outside.
+// Opens a menu at (x, y), else under the row or card it's for.
 let menuReturn = null;
 function showMenu(menu, anchor, x, y) {
   menuReturn = document.activeElement;
-  (anchor.closest('dialog') || document.body).append(menu);
   menu.hidden = false;
   const box = anchor.getBoundingClientRect();
   menu.style.left = Math.min(x ?? box.left + 24, innerWidth - menu.offsetWidth - 8) + 'px';
@@ -17,10 +15,7 @@ function showMenu(menu, anchor, x, y) {
 }
 
 function closeMenu() {
-  for (const menu of [$('folder-menu'), $('file-menu')]) {
-    menu.hidden = true;
-    if (menu.parentElement !== document.body) document.body.append(menu);
-  }
+  $('folder-menu').hidden = $('file-menu').hidden = true;
 }
 
 // The eye on a folder that hides it with one click.
@@ -107,7 +102,7 @@ $('rename-form').addEventListener('submit', async (e) => {
     if (await loadFiles(state.root || dirName(to), Boolean(state.root))) renderList();
     if (from === state.path) await openPath(to, true);
     cards.listing = null;
-    if ($('cards-dialog').open) drawCards();
+    if (browsing()) redrawCards();
   } catch (err) {
     $('rename-error').textContent = err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
   }
@@ -137,7 +132,7 @@ async function setSort(sort) {
   $('btn-sort').title = sort === 'date' ? 'Sorted by date modified, newest first. Click for A to Z.' : 'Sorted by name. Click for newest first.';
   if (sort === 'date' && listDir()) await loadTimes();
   renderList();
-  if ($('cards-dialog').open) drawCards();
+  if (browsing()) redrawCards();
 }
 
 // The refresh button: read the folder again, as VS Code's Refresh Explorer does.

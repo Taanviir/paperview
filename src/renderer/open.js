@@ -14,32 +14,35 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   const kind = kindOf(path);
   const seq = ++openSeq;
   const discarded = new Set(state.stamps);
-  let bytes;
+  let bytes, ready;
   try {
-    bytes = await busy(window.api.readFile(path));
+    ready = reload || rotation ? null : await busy(takeAhead(path));
+    bytes = ready?.bytes || await busy(window.api.readFile(path));
   } catch (e) {
     if (seq !== openSeq) return;
     if (/ENOENT|no such file/i.test(e.message)) toast(`"${baseName(path)}" was moved or deleted.`, 5000);
     else toast('Could not read the file: ' + e.message, 4000);
     return false;
   }
-  if (seq !== openSeq) return;
-  // Render off to the side so a file that fails to open leaves the current one in place.
-  const stage = document.createElement('div');
-  stage.className = 'stage';
-  docEl.append(stage);
-  let cleanup, view;
-  try {
-    // A renderer returns nothing, a cleanup function, or { cleanup, onZoom, beforePrint }.
-    const r = await busy(RENDERERS[kind](bytes, stage, path, rotation));
-    cleanup = typeof r === 'function' ? r : r?.cleanup;
-    view = typeof r === 'object' ? r : null;
-  } catch (e) {
-    console.error(e);
-    stage.remove();
-    if (seq !== openSeq) return;
-    toast(OPEN_FAILED[kind], 5000);
-    return false;
+  if (seq !== openSeq) return ready && dropAhead(ready);
+  let { stage, cleanup, view } = ready || {};
+  if (!stage) {
+    // Render off to the side so a file that fails to open leaves the current one in place.
+    stage = document.createElement('div');
+    stage.className = 'stage';
+    docEl.append(stage);
+    try {
+      // A renderer returns nothing, a cleanup function, or { cleanup, onZoom, beforePrint }.
+      const r = await busy(RENDERERS[kind](bytes, stage, path, rotation));
+      cleanup = typeof r === 'function' ? r : r?.cleanup;
+      view = typeof r === 'object' ? r : null;
+    } catch (e) {
+      console.error(e);
+      stage.remove();
+      if (seq !== openSeq) return;
+      toast(OPEN_FAILED[kind], 5000);
+      return false;
+    }
   }
   const placedMeanwhile = state.stamps.some((s) => !discarded.has(s));
   if (seq !== openSeq || (placedMeanwhile && !confirmDiscard())) {
@@ -53,7 +56,6 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   state.cleanup = cleanup || null;
   state.view = view;
   stage.classList.remove('stage');
-  if (!reload) stage.classList.add('arrived');
   const keep = { zoom: state.zoom, fit: state.fit, top: viewer.scrollTop, left: viewer.scrollLeft };
   const before = state.path;
   docEl.replaceChildren(stage);
@@ -66,7 +68,6 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   state.stamps = [];
   state.selected = null;
   $('text-bar').hidden = true;
-  document.title = baseName(path) + ' — Paperview';
   setDocLoaded(true);
   const can = CAN[kind];
   $('btn-save').hidden = !can.save;
@@ -85,12 +86,22 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   } else if (!restorePlace(path)) {
     fit();
   }
-  window.api.watchFile(path);
+  if (ready) {
+    ready.same.then((same) => {
+      if (path !== state.path) return;
+      if (same) window.api.watchFile(path);
+      else onFileChanged(path, false);
+    });
+  } else {
+    window.api.watchFile(path);
+  }
   if (!reload) {
+    endBrowsing();
     reveal(path);
     rememberVisit(path);
     tabOpened(path, before);
   }
+  showTitle();
   syncEditor();
   updatePageIndicator();
   refreshList();
@@ -102,6 +113,7 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
 
 function closeFile() {
   if (!state.path || !confirmDiscard()) return;
+  const folder = folderKey(state.path);
   tabs.list = tabs.list.filter((t) => t.path !== state.path);
   endPresent();
   savePlace();
@@ -116,15 +128,13 @@ function closeFile() {
   endAskPage(false);
   updatePageIndicator();
   updateInfo();
-  document.title = 'Paperview';
   $('text-bar').hidden = true;
-  $('empty-msg').textContent = state.root && state.files.length
-    ? 'Pick a file from the list on the left.'
-    : 'Open a document, slides, an image or a folder, or drop one here.';
   setDocLoaded(false);
+  showTitle();
   syncEditor();
   renderList();
   drawTabs();
+  if (state.root && !browsing()) showFolder(folder);
 }
 
 // The open file was saved by another program. With nothing placed on it, it reloads in
@@ -175,6 +185,7 @@ async function refreshList() {
 
 // F5: read the open file and the folder again.
 async function rereadFolder() {
+  cards.listing = null;
   if (editActive()) window.api.editChanged(state.path);
   else if (state.path) await openPath(state.path, true);
   if (!listDir() || !(await loadFiles(listDir(), Boolean(state.root)))) return;

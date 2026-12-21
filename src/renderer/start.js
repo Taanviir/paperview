@@ -13,6 +13,8 @@ $('doc-list').addEventListener('click', (e) => {
   const i = Number(li.dataset.index);
   const r = tree.rows[i];
   if (e.target.closest('.hide')) hideFolder('path', r);
+  else if (e.target.closest('.chev')) foldRow(i);
+  else if (r.folder && e.detail > 1) return;  // the second half of a double-click
   else if ((e.ctrlKey || e.metaKey) && !r.folder) openInNewTab(r.path);
   else activateRow(i);
 });
@@ -36,25 +38,26 @@ $('doc-list').addEventListener('contextmenu', (e) => {
 $('doc-list').addEventListener('dragstart', dragOut);
 $('cards-grid').addEventListener('dragstart', dragOut);
 document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.menu')) closeMenu(); });
-$('btn-cards').onclick = openCards;
-$('cards-close').onclick = () => $('cards-dialog').close();
+$('btn-cards').onclick = toggleFolder;
+$('side-title').onclick = () => showFolder('');
+$('cards-up').onclick = goUp;
+$('cards-close').onclick = leaveFolder;
+$('doc-list').addEventListener('pointerover', (e) => pointAt(tree.rows[e.target.closest('[role=treeitem]')?.dataset.index]?.path));
+for (const type of ['pointerover', 'focusin']) $('cards-grid').addEventListener(type, (e) => pointAt(cards.items[e.target.closest('.card')?.dataset.index]?.path));
 $('cards-hidden').onclick = toggleHiddenCards;
 $('cards-search').addEventListener('input', drawCards);
-$('cards-dialog').addEventListener('keydown', onCardsKey);
-// Esc first clears the search, then closes.
-$('cards-dialog').addEventListener('cancel', (e) => {
-  if (!$('cards-search').value) return;
-  e.preventDefault();
-  $('cards-search').value = '';
-  drawCards();
-});
-$('cards-dialog').addEventListener('close', closeMenu);
+$('folder-view').addEventListener('keydown', onCardsKey);
 $('cards-grid').addEventListener('click', (e) => {
   const card = e.target.closest('.card');
-  if (!card) return;
+  // The second half of a double-click would land on a card in the folder just opened.
+  if (!card || e.detail > 1) return;
   const i = Number(card.dataset.index);
   if (e.target.closest('.hide')) return hideCardFolder(i, 'path');
-  activateCard(i);
+  activateCard(i, e.ctrlKey || e.metaKey);
+});
+$('cards-grid').addEventListener('auxclick', (e) => {
+  const it = cards.items[e.target.closest('.card')?.dataset.index];
+  if (e.button === 1 && it && !it.folder) openInNewTab(it.path);
 });
 $('cards-grid').addEventListener('contextmenu', (e) => {
   const card = e.target.closest('.card');
@@ -66,8 +69,6 @@ let drawFrame;
 const drawSoon = () => { cancelAnimationFrame(drawFrame); drawFrame = requestAnimationFrame(() => drawRows()); };
 $('sidebar').addEventListener('scroll', drawSoon, { passive: true });
 new ResizeObserver(drawSoon).observe($('sidebar'));
-$('btn-prev').onclick = () => stepFile(-1);
-$('btn-next').onclick = () => stepFile(1);
 $('btn-sign').onclick = openSignature;
 $('btn-text').onclick = addText;
 $('btn-date').onclick = addDate;
@@ -92,13 +93,27 @@ viewer.addEventListener('wheel', (e) => {
   onZoomWheel(e);
 }, { passive: false });
 
+// While browsing a folder, only the keys that don't act on the open file.
+function onBrowseKey(e, mod, k) {
+  if (e.key === 'Escape') leaveFolder();
+  else if (mod && e.altKey && k === 'h') toggleHiddenCards();
+  else if (mod && !e.shiftKey && k === 'w') leaveFolder();
+  else if (mod && !e.shiftKey && k === 'f') $('cards-search').focus();
+  else if (mod) return !(/^(o|b|h|tab|pageup|pagedown|\/)$/.test(k) || (e.shiftKey ? k === 'f' : /^[gp]$/.test(k)));
+  else return !(e.altKey || (!e.shiftKey && ['F1', 'F5', 'F11'].includes(e.key)));
+  e.preventDefault();
+  return true;
+}
+
 document.addEventListener('keydown', (e) => {
+  if (e.defaultPrevented) return;
   const el = document.activeElement;
   const editing = el && (el.isContentEditable || el.matches('input, textarea, select'));
   const mod = e.ctrlKey || e.metaKey;
   if (document.querySelector('dialog[open]')) return;
   if (onPresentKey(e)) return;
   const k = e.key.toLowerCase();
+  if (browsing() && onBrowseKey(e, mod, k)) return;
   if (mod && k === 'o') { e.preventDefault(); openPicker(); }
   else if (mod && k === 'd') { e.preventDefault(); pickCompare(); }
   else if (e.key === 'F7' && compare) { e.preventDefault(); stepChange(e.shiftKey ? -1 : 1); }
@@ -107,15 +122,16 @@ document.addEventListener('keydown', (e) => {
   else if (mod && (e.key === 'Tab' || e.key === 'PageDown' || e.key === 'PageUp')) { e.preventDefault(); stepTab(e.key === 'PageUp' || (e.key === 'Tab' && e.shiftKey) ? -1 : 1); }
   else if (mod && k === 'b') { e.preventDefault(); setSidebar(!sidebarShown()); }
   else if (mod && e.shiftKey && k === 'g') { e.preventDefault(); askPage(); }
-  else if (mod && k === 'g') { e.preventDefault(); openCards(); }
+  else if (mod && k === 'g') { e.preventDefault(); toggleFolder(); }
   else if (mod && !e.shiftKey && k === 'p') { e.preventDefault(); openQuick(); }
+  else if (e.altKey && e.key === 'ArrowUp') { e.preventDefault(); goUp(); }
   else if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); goHistory(e.key === 'ArrowLeft' ? -1 : 1); }
   else if (mod && e.altKey && k === 'h') { e.preventDefault(); openHiddenList(); }
   else if (mod && k === 'h') {
     e.preventDefault();
     const r = $('doc-list').contains(document.activeElement) ? tree.rows[tree.focus] : null;
     if (r?.folder) hideFolder(e.shiftKey ? 'name' : 'path', r);
-    else toast('Select a folder in the file list or the card view, then press Ctrl+H.');
+    else toast('Select a folder in the file list or among the cards, then press Ctrl+H.');
   }
   else if (mod && e.shiftKey && k === 'f') { e.preventDefault(); focusFilter(); }
   else if (mod && k === 'f') { e.preventDefault(); openFind(); }
@@ -178,7 +194,7 @@ window.addEventListener('beforeunload', (e) => {
 // which goes back to its own place. Closing to update it costs a second, not your place.
 function saveSession() {
   savePlace();
-  localStorage.setItem('session', JSON.stringify({ root: state.root, path: state.path, collapsed: [...state.collapsed], tabs: tabs.list }));
+  localStorage.setItem('session', JSON.stringify({ root: state.root, path: state.path, folder: browsing() ? cards.key : null, collapsed: [...state.collapsed], tabs: tabs.list }));
 }
 
 async function restoreSession() {
@@ -194,6 +210,7 @@ async function restoreSession() {
   // The file goes back to its own place, as any file does when opened.
   if (s.path && (!s.root || state.root === s.root)) await openPath(s.path);
   drawTabs();
+  if (state.root && (!state.path || typeof s.folder === 'string')) showFolder(s.folder || '');
 }
 
 // The theme button steps through as Windows is set, light and dark.

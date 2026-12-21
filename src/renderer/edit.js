@@ -10,7 +10,7 @@ const edit = {
   preview: 0,
 };
 
-const editActive = () => edit.files.has(state.path) && !compare && !state.presenting;
+const editActive = () => edit.files.has(state.path) && !compare && !state.presenting && !browsing();
 const canEdit = () => ['text', 'html', 'other'].includes(state.kind) && !docEl.querySelector('.pv-cannot');
 const previewable = () => ['md', 'markdown'].includes(extOf(state.path || ''));
 
