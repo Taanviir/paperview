@@ -58,12 +58,14 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
         for (const b of bytes) s += String.fromCharCode(b);
         return btoa(s);
       })()`);
-      const [mp4, webm] = await Promise.all([record('video/mp4'), record('video/webm')]);
+      // Windows' encoder sometimes gives nothing at all.
+      const recorded = async (type) => { for (let n = 0; n < 3; n++) { const data = Buffer.from(await record(type), 'base64'); if (data.length > 1000) return data; } throw new Error('no recording as ' + type); };
+      const [mp4, webm] = await Promise.all([recorded('video/mp4'), recorded('video/webm')]);
       fs.mkdirSync(path.join(docs, 'clips'));
       const put = (name, data) => fs.writeFileSync(path.join(docs, 'clips', name), data);
-      put('clip.mp4', Buffer.from(mp4, 'base64'));
+      put('clip.mp4', mp4);
       put('clip.srt', '1\r\n00:00:00,000 --> 00:01:00,000\r\nGood morning\r\n');
-      put('screen.webm', Buffer.from(webm, 'base64'));
+      put('screen.webm', webm);
       put('damaged.mp4', 'no video in here');
       // A minute of silence: 8000 one-byte samples a second.
       const wav = Buffer.alloc(44 + 480000, 128);
@@ -73,45 +75,48 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
       put('long.wav', wav);
       await main.key('F5');
 
-      const V = "document.querySelector('.pv-media video')";
-      await open('clip.mp4');
-      await main.until(`${V}.currentTime > 0.1 && ${V}.videoWidth === 320`, 'the video to play');
-      await main.until(`${V}.textTracks[0]?.activeCues?.[0]?.text === 'Good morning'`, 'its subtitles');
-      await main.key('c');
-      assert.equal(await main.js(`${V}.textTracks[0].mode`), 'hidden');
-      await main.key('c');
-      await main.key('f');
-      await main.until("document.fullscreenElement?.className.includes('pv-media')", 'full screen');
-      await main.key('f');
-      await main.until('!document.fullscreenElement');
+      try {
+        const V = "document.querySelector('.pv-media video')";
+        await open('clip.mp4');
+        await main.until(`${V}.currentTime > 0.1 && ${V}.videoWidth === 320`, 'the video to play');
+        await main.until(`${V}.textTracks[0]?.activeCues?.[0]?.text === 'Good morning'`, 'its subtitles');
+        await main.key('c');
+        assert.equal(await main.js(`${V}.textTracks[0].mode`), 'hidden');
+        await main.key('c');
+        await main.key('f');
+        await main.until("document.fullscreenElement?.className.includes('pv-media')", 'full screen');
+        await main.key('f');
+        await main.until('!document.fullscreenElement');
 
-      // A recording that doesn't say how long it is.
-      await open('screen.webm');
-      await main.until(`${V}.duration > 1 && ${V}.duration < 10`, 'the length of the recording');
+        // A recording that doesn't say how long it is.
+        await open('screen.webm');
+        await main.until(`${V}.duration > 1 && ${V}.duration < 10`, 'the length of the recording');
 
-      await open('long.wav');
-      await main.until(`${V}.currentTime > 0`, 'the music to play');
-      await main.key(' ');
-      await main.until(`${V}.paused`);
-      await main.js(`void (${V}.currentTime = 20)`);
-      await main.key('ArrowRight');
-      await main.key('ArrowRight');
-      await main.key('ArrowLeft');
-      await main.key('Ctrl+ArrowUp');
-      await main.key('m');
-      assert.deepEqual(await main.js(`[${V}.currentTime, ${V}.playbackRate, ${V}.muted]`), [25, 1.25, true]);
-      await main.key('m');
-      await open('notes.txt');
-      await open('long.wav');
-      await main.until(`${V}.currentTime >= 25 && ${V}.currentTime < 30 && ${V}.playbackRate === 1.25`, 'the music to go on');
+        await open('long.wav');
+        await main.until(`${V}.currentTime > 0`, 'the music to play');
+        await main.key(' ');
+        await main.until(`${V}.paused`);
+        await main.js(`void (${V}.currentTime = 20)`);
+        await main.key('ArrowRight');
+        await main.key('ArrowRight');
+        await main.key('ArrowLeft');
+        await main.key('Ctrl+ArrowUp');
+        await main.key('m');
+        assert.deepEqual(await main.js(`[${V}.currentTime, ${V}.playbackRate, ${V}.muted]`), [25, 1.25, true]);
+        await main.key('m');
+        await open('notes.txt');
+        await open('long.wav');
+        await main.until(`${V}.currentTime >= 25 && ${V}.currentTime < 30 && ${V}.playbackRate === 1.25`, 'the music to go on');
 
-      await open('damaged.mp4');
-      await says("Paperview can't play damaged.mp4");
-      await open('notes.txt');
-      // Windows lets go of them only if the player has.
-      fs.rmSync(path.join(docs, 'clips'), { recursive: true });
-      await main.key('F5');
-      await main.until(`!${row('long.wav')}`, 'the list to be as it was');
+        await open('damaged.mp4');
+        await says("Paperview can't play damaged.mp4");
+        await open('notes.txt');
+      } finally {
+        // Windows lets go of them only if the player has.
+        fs.rmSync(path.join(docs, 'clips'), { recursive: true });
+        await main.key('F5');
+        await main.until(`!${row('long.wav')}`, 'the list to be as it was');
+      }
     },
 
     'a workbook changes sheets': async () => {
@@ -302,6 +307,24 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
       await lists('docs', await main.js('baseName(state.path)'));
     },
 
+    'the path of the open file is in the top bar, over the tabs, and leads to its folders': async () => {
+      const crumbs = () => main.js("[...document.querySelectorAll('#cards-path button')].slice(-2).map((b) => b.textContent)");
+      await main.js(`openAndList(${JSON.stringify(path.join(docs, 'more', 'item 3.txt'))})`);
+      await showing('item 3.txt');
+      assert.deepEqual(await crumbs(), ['docs', 'more']);
+      assert(await main.js("document.getElementById('tabs').getBoundingClientRect().top >= document.querySelector('.toolbar').getBoundingClientRect().bottom"), 'the tabs are under the bar');
+      await main.click("[...document.querySelectorAll('#cards-path button')].at(-1)");
+      await main.until("browsing() && cards.dir.endsWith('more')", 'the folder of the file');
+      await main.click('#cards-up');
+      await main.until("browsing() && cards.dir.endsWith('docs')", 'the one it is in');
+      await main.key('Escape');
+      await showing('item 3.txt');
+      assert.deepEqual(await crumbs(), ['docs', 'more'], 'the path goes back with the file');
+      await main.click("[...document.querySelectorAll('#cards-path button')].at(-2)");
+      await main.until("browsing() && cards.dir.endsWith('docs')", 'a folder further up');
+      await open('notes.txt');
+    },
+
     'a folder shows as cards, which keep their size when the list closes': async () => {
       await main.click('#btn-side');
       await main.click('#btn-browse');
@@ -320,15 +343,15 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
       await says('Item 3');
     },
 
-    'hiding the list leaves its button where it is, and the tabs beside it': async () => {
+    'hiding the list leaves its button where it is, and the path beside it': async () => {
       await open('notes.txt');
-      const at = () => main.js("['#btn-sidebar', '#tabs'].map((s) => { const r = document.querySelector(s).getBoundingClientRect(); return { left: Math.round(r.left), right: Math.round(r.right) }; })");
+      const at = () => main.js("['#btn-sidebar', '#cards-up'].map((s) => { const r = document.querySelector(s).getBoundingClientRect(); return { left: Math.round(r.left), right: Math.round(r.right) }; })");
       const shownAt = await at();
       await main.click('#btn-sidebar');
       await wait(400);
       const hiddenAt = await at();
       assert.deepEqual(hiddenAt[0], shownAt[0]);
-      assert(hiddenAt[1].left >= hiddenAt[0].right && hiddenAt[1].left < 60, `the tabs start at ${hiddenAt[1].left}`);
+      assert(hiddenAt[1].left >= hiddenAt[0].right && hiddenAt[1].left < 60, `the path starts at ${hiddenAt[1].left}`);
       await main.click('#btn-sidebar');
       await wait(400);
       assert.deepEqual(await at(), shownAt);

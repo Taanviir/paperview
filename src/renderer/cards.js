@@ -30,7 +30,7 @@ function showFolder(dir, { focus = true, at } = {}) {
   cards.picked.clear();
   $('cards-search').value = '';
   $('cards-search').hidden = true;
-  $('folder-view').hidden = $('cards-head').hidden = false;
+  $('folder-view').hidden = false;
   viewer.inert = true;
   drawCards();
   rememberVisit({ root: listDir(), folder: dir });
@@ -51,7 +51,7 @@ function leaveFolder() {
 function endBrowsing() {
   if (!browsing()) return;
   cards.open = false;
-  $('folder-view').hidden = $('cards-head').hidden = true;
+  $('folder-view').hidden = $('cards-search').hidden = $('cards-picked').hidden = true;
   viewer.inert = false;
   document.body.classList.remove('browsing');
   markPin();
@@ -69,6 +69,36 @@ function showBrowsing() {
 function showTitle() {
   const name = browsing() ? baseName(trimSep(cards.dir)) || cards.dir : state.path && baseName(state.path);
   document.title = name ? name + ' — Paperview' : 'Paperview';
+  drawPath();
+}
+
+// The folder in the window: the one being browsed, else the open file's.
+const placeShown = () => (browsing() ? cards.dir : state.path ? dirName(state.path) : '');
+
+// The path of that folder in the top bar, each part clickable: the folders below the list's
+// one, that one, and up to three above, or the last four when it's somewhere else.
+let pathDrawn = '';
+function drawPath() {
+  const dir = placeShown();
+  $('cards-list').hidden = !browsing() || cards.key !== null;
+  $('cards-up').hidden = !dir;
+  $('cards-up').disabled = browsing() && isTop(trimSep(dir));
+  if (pathDrawn === (pathDrawn = dir + '|' + listRoot())) return;
+  const crumbs = [];
+  let left = keyOf(dir) === null ? 4 : 3;
+  for (let d = trimSep(dir); d && (keyOf(d) !== null || left--); d = trimSep(dirName(d))) {
+    crumbs.unshift(d);
+    if (isTop(d)) break;
+  }
+  $('cards-path').replaceChildren(...crumbs.flatMap((d, i) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = baseName(d) || d;
+    b.dataset.folder = /^[a-z]:$/i.test(d) ? d + '\\' : d;
+    b.className = keyOf(d) === null ? 'above' : '';
+    b.onclick = () => goTo(b.dataset.folder);
+    return i ? [Object.assign(document.createElement('span'), { textContent: '›', className: 'sep' }), b] : [b];
+  }));
 }
 
 const fileFolder = () => (state.path ? dirName(state.path) : listDir());
@@ -91,7 +121,8 @@ const isTop = (dir) => /^([a-z]:\\?|\\\\[^\\]+(\\[^\\]*)?)$/i.test(dir);
 // Shows a folder at or above this one. Outside the opened folders, the main process has to
 // allow it first.
 async function goTo(dir) {
-  const from = trimSep(cards.dir);
+  const from = trimSep(placeShown());
+  if (samePath(from, dir)) return browsing() ? undefined : showFolder(dir);
   if (!(await window.api.openAbove(from, dir))) return;
   const next = from.slice(trimSep(dir).length + 1).split('\\')[0];
   showFolder(dir, { at: next ? trimSep(dir) + '\\' + next : undefined });
@@ -187,29 +218,9 @@ function drawCards() {
   const root = listRoot();
   const query = $('cards-search').value.trim().toLowerCase();
   if (cards.listing?.dir !== cards.dir) readCardFolder(cards.dir);
-  $('cards-up').disabled = isTop(trimSep(cards.dir));
-  $('cards-list').hidden = cards.key !== null;
   $('cards-search').placeholder = cards.key === null ? 'Search this folder' : 'Search all files';
   $('cards-hidden').hidden = !state.root;
   $('cards-hidden').textContent = cards.showHidden ? 'Leave out hidden folders' : 'Show hidden folders';
-
-  // The path, each part clickable: the folders below the list's one, that one, and up to
-  // three above, or the last four when it's somewhere else.
-  const crumbs = [];
-  let left = cards.key === null ? 4 : 3;
-  for (let d = trimSep(cards.dir); keyOf(d) !== null || left--; d = trimSep(dirName(d))) {
-    crumbs.unshift(d);
-    if (isTop(d)) break;
-  }
-  $('cards-path').replaceChildren(...crumbs.flatMap((d, i) => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.textContent = baseName(d) || d;
-    b.dataset.folder = /^[a-z]:$/i.test(d) ? d + '\\' : d;
-    b.className = keyOf(d) === null ? 'above' : '';
-    b.onclick = () => goTo(b.dataset.folder);
-    return i ? [Object.assign(document.createElement('span'), { textContent: '›', className: 'sep' }), b] : [b];
-  }));
 
   let items;
   if (query && cards.key === null) {
@@ -331,6 +342,7 @@ async function hideCardFolder(i, how) {
 
 // Arrow keys move through the grid by its columns; Enter opens; Backspace goes up a folder.
 function onCardsKey(e) {
+  if (!browsing()) return;  // the path shows for a file too
   const card = e.target.closest('.card');
   const grid = $('cards-grid');
   const mod = e.ctrlKey || e.metaKey;

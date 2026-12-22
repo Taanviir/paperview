@@ -17,6 +17,7 @@ const filterText = () => $('doc-filter').value.trim().toLowerCase();
 function renderList() {
   const dir = listDir();
   $('doc-filter').hidden = !dir;
+  drawPath();
   if (dir !== tree.dir) $('doc-filter').value = '';
   tree.dir = dir;
   $('btn-browse').hidden = !dir;

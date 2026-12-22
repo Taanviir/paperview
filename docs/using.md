@@ -47,7 +47,7 @@ Files open in tabs, as in VS Code. Clicking through the file list or stepping wi
 
 ### The top of the window
 
-One row holds the open files' tabs, the path of the folder you're [browsing](#browsing-folders), **Edit** for text and code, and **⋯** with everything else, each with its shortcut. **Save** appears once there's something to save. The page number and the zoom show in the page's bottom right corner while you scroll or zoom, then fade. Point at the corner to see them again. Click the page number to go to a page, and the zoom to fit the window or go back to actual size.
+The top bar shows the path of the open file's folder, or of the one you're [browsing](#browsing-folders). Click a part of it to go to that folder, or the arrow to go up. The open files' tabs are in the row under it. The bar also holds **Edit** for text and code, and **⋯** with everything else, each with its shortcut. **Save** appears once there's something to save. The page number and the zoom show in the page's bottom right corner while you scroll or zoom, then fade. Point at the corner to see them again. Click the page number to go to a page, and the zoom to fit the window or go back to actual size.
 
 ## Getting around
 
