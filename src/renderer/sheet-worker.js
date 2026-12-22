@@ -3,6 +3,7 @@
 // sheet, answers with its text.
 
 import * as XLSX from '../../node_modules/xlsx/xlsx.mjs';
+import { readLook } from './sheet-look.mjs';
 
 // A sheet this big is shown in part: a table of a million cells would freeze the window.
 const MAX_CELLS = 250000;
@@ -12,11 +13,34 @@ let source, ext, book;
 
 async function read(sheets) {
   // cellStyles is what makes SheetJS read column widths.
-  const opts = { sheetRows: MAX_ROWS + 1, cellDates: true, cellStyles: true, cellHTML: false, cellFormula: false, dense: true, sheets };
+  const opts = { sheetRows: MAX_ROWS + 1, cellDates: true, cellStyles: true, cellHTML: false, cellFormula: false, dense: true, bookFiles: true, sheets };
   if (typeof source === 'string') return XLSX.read(source, { ...opts, type: 'string', FS: ext === 'tsv' ? '\t' : undefined });
   // Only the old formats need the code pages, which are large.
   if (source[0] !== 0x50) XLSX.set_cptable(await import('../../node_modules/xlsx/dist/cpexcel.full.mjs'));
   return XLSX.read(source, { ...opts, type: 'array' });
+}
+
+// A part of an .xlsx as text.
+function part(name) {
+  const file = book.files?.[book.keys?.find((k) => k.replace(/^.*?(?=xl\/)/, '') === name)] || book.files?.[name];
+  return file?.content && new TextDecoder().decode(file.content);
+}
+
+// The rows to keep in view: those frozen in Excel, or a table's heading, or the first row that
+// reads like headings: text all along it, over rows with numbers or dates or a different look.
+function headingRows({ firstRow, firstCol, rows, kinds }, look) {
+  if (look?.frozenRows > firstRow) return [firstRow, look.frozenRows - 1];
+  if (look?.tableHeads.length) return [look.tableHeads[0], look.tableHeads[0]];
+  const filled = rows.slice(0, 30).map((row) => row.filter(Boolean).length);
+  const most = Math.max(...filled);
+  for (let n = 0; n < Math.min(10, rows.length - 1); n++) {
+    if (filled[n] < 2 || filled[n] < most * 0.6) continue;
+    if (kinds[n].some(Boolean) || rows[n].some((t) => t.length > 60)) return null;
+    const differs = kinds[n + 1].some(Boolean)
+      || (look && rows[n].some((t, c) => t && look.cssAt(firstRow + n, firstCol + c) !== look.cssAt(firstRow + n + 1, firstCol + c)));
+    return differs || typeof source === 'string' ? [firstRow + n, firstRow + n] : null;
+  }
+  return null;
 }
 
 async function sheet(i) {
@@ -38,11 +62,30 @@ async function sheet(i) {
     rows.push(text);
     kinds.push(kind);
   }
+  const merges = (ws['!merges'] || []).filter((m) => m.s.r <= lastRow);
+  let look = null;
+  try { look = readLook(part, i); } catch (e) { console.warn('Drawn plain:', e); }
+  // looks[row][column]: which of styles, counted from 1, or 0 for a plain cell.
+  const looks = [], styles = [], wraps = [];
+  if (look) {
+    const ends = new Map(merges.map((m) => [m.s.r + ',' + m.s.c, m.e]));
+    const seen = new Map([['', 0]]);
+    for (let r = s.r; r <= lastRow; r++) {
+      looks.push(rows[r - s.r].map((_, n) => {
+        const css = look.cssAt(r, s.c + n, ends.size ? ends.get(r + ',' + (s.c + n)) : undefined);
+        if (!seen.has(css)) seen.set(css, styles.push(css));
+        return seen.get(css);
+      }));
+      wraps.push(rows[r - s.r].map((_, n) => Boolean(look.lookAt(r, s.c + n).wrap)));
+    }
+  }
   return {
-    firstRow: s.r, firstCol: s.c, lastRow, rows, kinds,
+    firstRow: s.r, firstCol: s.c, lastRow, rows, kinds, looks, styles, wraps,
+    grid: look?.grid ?? true,
+    pinned: headingRows({ firstRow: s.r, firstCol: s.c, rows, kinds }, look),
     letters: Array.from({ length: cols }, (_, c) => XLSX.utils.encode_col(s.c + c)),
     cut: lastRow < e.r || Boolean(ws['!fullref'] && ws['!fullref'] !== ws['!ref']),
-    merges: (ws['!merges'] || []).filter((m) => m.s.r <= lastRow),
+    merges,
     // Files give widths in pixels, characters, or Excel's own units (about 7px each).
     widths: Array.from({ length: cols }, (_, c) => {
       const info = ws['!cols']?.[s.c + c];

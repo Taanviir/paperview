@@ -203,7 +203,9 @@ Paperview's other shortcuts work from the editor too, such as Ctrl+P and Ctrl+B.
 
 ## Spreadsheets and text
 
-Spreadsheets open with a tab for each sheet, column letters and row numbers, merged cells, column widths and the number formats from the file. Charts, pictures and cell colours aren't shown. A very large sheet shows its first 5,000 rows.
+Spreadsheets open with a tab for each sheet, column letters and row numbers, merged cells, column widths and the number formats from the file. In .xlsx and .xlsm files the cells also keep their colours, bold and italic text, borders and alignment, and pale colours go darker in the dark theme. Charts, pictures and colours that depend on a cell's value (conditional formatting) aren't shown. A very large sheet shows its first 5,000 rows.
+
+Long text wraps instead of making a column very wide. The heading row stays in view as you scroll: the rows frozen in Excel, or the first row that looks like headings.
 
 Drag the edge of a column's letter to make the column wider or narrower, and double-click it to go back. This changes only what you see, not the file, and lasts until you close it.
 

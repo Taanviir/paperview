@@ -18,6 +18,7 @@ export async function makeFixtures(dir) {
   put('page.html', '<!doctype html><title>Page</title><h1>Plain</h1><script>document.querySelector("h1").textContent = "Drawn by its script"</script>');
   for (let i = 1; i <= 8; i++) put(`more/item ${i}.txt`, `Item ${i}\n`);
   put('book.xlsx', workbook());
+  put('styled.xlsx', await styled());
   put('report.docx', await word());
   put('paper.pdf', await pdf());
   put('deck.pptx', await deck());
@@ -29,6 +30,23 @@ function workbook() {
   XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Month', 'Rent'], ['January', 1200]]), 'Costs');
   XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Month', 'Pay'], ['January', 5400]]), 'Income');
   return XLSX.write(book, { type: 'buffer', bookType: 'xlsx' });
+}
+
+// SheetJS can't write how cells look, so that is put into its file afterwards: a red heading
+// row, and a note in the first row under it that is long.
+async function styled() {
+  const XLSX = require('xlsx');
+  const book = XLSX.utils.book_new();
+  const rows = [['Task', 'Note'], ['First', 'A note long enough to need several lines in its column. '.repeat(4)]];
+  for (let i = 2; i < 200; i++) rows.push(['Task ' + i, 'Short']);
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(rows), 'Tasks');
+  const zip = await require('jszip').loadAsync(XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }));
+  const change = async (name, ...swaps) => zip.file(name, swaps.reduce((xml, [from, to]) => xml.replace(from, to), await zip.file(name).async('string')));
+  await change('xl/styles.xml',
+    [/<fills[^]*<\/fills>/, '<fills><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFAA2020"/></patternFill></fill></fills>'],
+    [/<cellXfs[^]*<\/cellXfs>/, '<cellXfs><xf fontId="0" fillId="0" borderId="0"/><xf fontId="0" fillId="1" borderId="0"/></cellXfs>']);
+  await change('xl/worksheets/sheet1.xml', [/<c r="([AB]1)"/g, '<c r="$1" s="1"']);
+  return zip.generateAsync({ type: 'nodebuffer' });
 }
 
 async function pdf() {

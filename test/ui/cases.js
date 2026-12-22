@@ -71,6 +71,17 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
       assert.deepEqual(await size(), before);
     },
 
+    'a sheet keeps its colours, wraps long text and keeps its headings in view': async () => {
+      await open('styled.xlsx');
+      await main.until("document.querySelector('.sheet-rows td')?.textContent === 'Task'");
+      const colour = await main.js("getComputedStyle(document.querySelector('.sheet-rows td')).backgroundColor");
+      if (colour !== 'rgb(170, 32, 32)') throw new Error('the heading is ' + colour);
+      const [note, short] = await main.js("['First', 'Task 2'].map((t) => [...document.querySelectorAll('.sheet-rows td')].find((c) => c.textContent === t).parentElement.offsetHeight)");
+      if (note < short * 2) throw new Error(`the long note's row is ${note}px high, the others ${short}px`);
+      await main.js('viewer.scrollTop = 1500');
+      await main.until("(() => { const cell = document.querySelector('.sheet-rows td'), at = cell.getBoundingClientRect(); return viewer.scrollTop > 1000 && document.elementFromPoint(at.left + 5, at.top + 5) === cell; })()", 'the headings to stay in view');
+    },
+
     'an HTML file runs as a page, and its code can be read': async () => {
       await open('page.html');
       const page = await pageAt(/page\.html/);
