@@ -68,6 +68,13 @@ class Page {
     await mouse('mouseReleased');
   }
 
+  async drag(from, to) {
+    const mouse = (type, at) => this.send('Input.dispatchMouseEvent', { type, ...at, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1 });
+    await mouse('mousePressed', from);
+    await mouse('mouseMoved', to);
+    await mouse('mouseReleased', to);
+  }
+
   type(text) { return this.send('Input.insertText', { text }); }
 
   // 'Ctrl+Shift+P', 'Enter', 'F1'

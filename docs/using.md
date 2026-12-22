@@ -205,6 +205,8 @@ Paperview's other shortcuts work from the editor too, such as Ctrl+P and Ctrl+B.
 
 Spreadsheets open with a tab for each sheet, column letters and row numbers, merged cells, column widths and the number formats from the file. Charts, pictures and cell colours aren't shown. A very large sheet shows its first 5,000 rows.
 
+Drag the edge of a column's letter to make the column wider or narrower, and double-click it to go back. This changes only what you see, not the file, and lasts until you close it.
+
 ### Web pages
 
 An HTML file shows as the page it is, with its scripts running. **Show the code** (Ctrl+Shift+V, or under **⋯**) shows its source instead, and Paperview remembers which you prefer. While you edit one, the page shows beside the code and follows what you type. Zoom, Find, Print and Export PDF work on the page, and **Open in browser** opens it in your default browser.

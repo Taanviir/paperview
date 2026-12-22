@@ -668,6 +668,25 @@ function textWidth(texts) {
   return Math.ceil(Math.max(...texts.map((t) => measure.measureText(t).width))) + 14;
 }
 
+// The edge of a column's letter: dragged, it sets the column's width; double-clicked, it
+// sets null, for the width the column came with.
+function columnEdge(cell, width, set) {
+  const edge = document.createElement('div');
+  edge.className = 'col-edge';
+  edge.title = 'Drag to resize. Double-click to reset.';
+  edge.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const from = e.clientX, was = width();
+    const scale = cell.getBoundingClientRect().width / was;
+    edge.setPointerCapture(e.pointerId);
+    edge.onpointermove = (ev) => set(Math.max(24, Math.round(was + (ev.clientX - from) / scale)));
+    edge.onlostpointercapture = () => (edge.onpointermove = null);
+  });
+  edge.addEventListener('dblclick', () => set(null));
+  return edge;
+}
+
 // View only: each sheet as a table, with the column letters and row numbers Excel shows,
 // merged cells, column widths, and numbers formatted as the file says. The rows go in as
 // blocks, each a table of its own: the first at once, the rest while the page is already
@@ -702,6 +721,7 @@ async function renderSheet(bytes, host, path) {
 
   let filled = Promise.resolve();
   let turn = 0;
+  const resized = names.map(() => new Map());  // for each sheet, the columns the user resized
   async function show(i) {
     const mine = ++turn;
     [...tabs.children].forEach((t, n) => t.setAttribute('aria-selected', n === i));
@@ -737,10 +757,12 @@ async function renderSheet(bytes, host, path) {
       }
       widths.push(Math.max(40, Math.min(400, ws.widths[c - firstCol]), textWidth(longest)));
     }
-    const width = widths.reduce((n, w) => n + w, 0);
+    const auto = [...widths];
+    for (const [n, w] of resized[i]) widths[n] = w;
+    const total = () => widths.reduce((n, w) => n + w, 0);
     const makeTable = (rows) => {
       const table = document.createElement('table');
-      table.style.width = width + 'px';
+      table.style.width = total() + 'px';
       const colgroup = document.createElement('colgroup');
       for (const w of widths) colgroup.append(Object.assign(document.createElement('col'), { style: `width: ${w}px` }));
       table.append(colgroup, ...rows);
@@ -750,6 +772,18 @@ async function renderSheet(bytes, host, path) {
 
     const headRow = document.createElement('tr');
     headRow.append(th(''), ...letters.map(th));
+    const setWidth = (n, w) => {
+      if (w === auto[n]) resized[i].delete(n);
+      else resized[i].set(n, w);
+      widths[n] = w;
+      page.style.width = total() + 'px';
+      for (const table of page.querySelectorAll('table')) {
+        table.style.width = page.style.width;
+        table.querySelector('colgroup').children[n].style.width = w + 'px';
+      }
+      sizeToScale();
+    };
+    [...headRow.children].slice(1).forEach((cell, k) => cell.append(columnEdge(cell, () => widths[k + 1], (w) => setWidth(k + 1, w ?? auto[k + 1]))));
     const head = document.createElement('div');
     head.className = 'sheet-head';
     head.append(makeTable([headRow]));
@@ -784,7 +818,7 @@ async function renderSheet(bytes, host, path) {
       el.replaceChildren(makeTable(rows));
       el.style.height = '';
     };
-    page.style.width = width + 'px';
+    page.style.width = total() + 'px';
     page.replaceChildren(head, ...blocks.map((b) => b.el));
     fill(blocks[0]);
     // The others hold their place until they're filled, and again whenever they're out of view.
@@ -792,7 +826,7 @@ async function renderSheet(bytes, host, path) {
     for (const { el, from, to } of blocks.slice(1)) {
       const height = (to - from + 1) * rowHeight + 'px';
       el.style.height = height;
-      el.style.containIntrinsicSize = `${width}px ${height}`;
+      el.style.containIntrinsicSize = `${total()}px ${height}`;
     }
     await (async () => {
       let since = performance.now();

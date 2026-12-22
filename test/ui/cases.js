@@ -46,6 +46,31 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
       assert(!(await main.js("document.getElementById('doc').innerText.includes('1200')")));
     },
 
+    'a column is resized by dragging its edge, and reset by double-clicking it': async () => {
+      await open('book.xlsx');
+      const tab = (name) => main.click(`[...document.querySelectorAll('.sheet-tabs button')].find((b) => b.textContent === '${name}')`);
+      await tab('Costs');
+      await says('1200');
+      const edge = "document.querySelectorAll('.sheet-head .col-edge')[0]";
+      const size = () => main.js("['.sheet-head th:nth-child(2)', '.sheet-rows td:nth-child(2)', '.sheet-rows td:nth-child(3)'].map((s) => Math.round(document.querySelector(s).getBoundingClientRect().width))");
+      const before = await size();
+      const at = await main.js(`(() => { const r = ${edge}.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+      await main.drag(at, { x: at.x + 80, y: at.y });
+      const [head, first, second] = await size();
+      assert(Math.abs(head - before[0] - 80) < 3 && head === first, `${before} became ${[head, first, second]}`);
+      assert.equal(second, before[2]);
+      await tab('Income');
+      await says('5400');
+      assert.deepEqual(await size(), before);
+      await tab('Costs');
+      await says('1200');
+      assert.equal((await size())[0], head, 'the width is kept while the file is open');
+      await main.click(edge);
+      await main.click(edge, 0, 2);
+      await main.until(`Math.round(document.querySelector('.sheet-head th:nth-child(2)').getBoundingClientRect().width) === ${before[0]}`, 'the width to go back');
+      assert.deepEqual(await size(), before);
+    },
+
     'an HTML file runs as a page, and its code can be read': async () => {
       await open('page.html');
       const page = await pageAt(/page\.html/);
@@ -79,10 +104,7 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
       await main.key('Escape');
       const at = () => main.js("(() => { const r = document.querySelector('.stamp .text').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()");
       const from = await at();
-      const mouse = (type, x, y) => main.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: 1, clickCount: 1 });
-      await mouse('mousePressed', from.x, from.y);
-      await mouse('mouseMoved', from.x + 60, from.y + 40);
-      await mouse('mouseReleased', from.x + 60, from.y + 40);
+      await main.drag(from, { x: from.x + 60, y: from.y + 40 });
       const to = await at();
       assert(Math.abs(to.x - from.x - 60) < 3 && Math.abs(to.y - from.y - 40) < 3, `moved by ${to.x - from.x}, ${to.y - from.y}`);
       await main.click('.stamp .del');
