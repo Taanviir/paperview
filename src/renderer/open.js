@@ -59,7 +59,6 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   state.view = view;
   stage.classList.remove('stage');
   const keep = { zoom: state.zoom, fit: state.fit, top: viewer.scrollTop, left: viewer.scrollLeft, mark: reload && keepMark };
-  const before = state.path;
   // Drawn here already, it stays put: moving it would lay it all out again.
   if (stage.parentNode === docEl) [...docEl.children].forEach((el) => el !== stage && el.remove());
   else docEl.replaceChildren(stage);
@@ -97,7 +96,6 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
     endBrowsing();
     reveal(path);
     rememberVisit(path);
-    tabOpened(path, before);
   }
   showTitle();
   syncEditor();
@@ -112,7 +110,6 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
 function closeFile() {
   if (!state.path || !confirmDiscard()) return;
   const folder = dirName(state.path);
-  tabs.list = tabs.list.filter((t) => t.path !== state.path);
   endPresent();
   savePlace();
   endCompare();
@@ -132,7 +129,6 @@ function closeFile() {
   showTitle();
   syncEditor();
   renderList();
-  drawTabs();
   if (state.root && !browsing()) showFolder(folder);
 }
 

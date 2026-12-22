@@ -173,6 +173,7 @@ function rowElement(r, i) {
   }
   if (isCurrentRow(r)) li.classList.add('current');
   if (moving.cut.has(li.dataset.drag)) li.classList.add('cut');
+  if (!r.folder && unsaved(r.path)) li.classList.add('unsaved');
   return li;
 }
 
@@ -232,8 +233,6 @@ function activateRow(i) {
     openPath(r.path);
   } else if (browsing()) {
     leaveFolder();
-  } else {
-    keepTab();
   }
 }
 
@@ -303,7 +302,7 @@ function stepTo(i, held) {
 }
 
 // Arrow keys in the file list: up and down move and show the file they reach, Enter opens
-// a folder or keeps the file's tab, Space folds. On a folder, right and left unfold and fold it; on a file they step to the next or previous file, as everywhere
+// it, Space folds. On a folder, right and left unfold and fold it; on a file they step to the next or previous file, as everywhere
 // else. Typing a letter jumps to the next row starting with it.
 function onTreeKey(e) {
   const li = e.target.closest('[role=treeitem]');
@@ -311,10 +310,6 @@ function onTreeKey(e) {
   const rows = tree.rows;
   const i = Number(li.dataset.index);
   const r = rows[i];
-  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !r.folder) {
-    e.preventDefault();
-    return openInNewTab(r.path);
-  }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   switch (e.key) {
     case 'ArrowDown': stepTo(i + 1, e.repeat); break;
@@ -553,10 +548,10 @@ const readRest = (dir) => loadFiles(dir, true).then((listed) => listed && render
 
 const openAny = async (p) => ((await window.api.isFolder(p)) ? openFolder(p) : openAndList(p));
 
-// Opens a file that may be from anywhere: Explorer, a drop, a tab. If the list doesn't hold
+// Opens a file that may be from anywhere: Explorer, a drop, Ctrl+Tab. If the list doesn't hold
 // it, the list goes to the folder it had with that file before, else to the file's own.
-async function openAndList(path, open = openPath) {
-  const ok = await open(path);
+async function openAndList(path) {
+  const ok = await openPath(path);
   if (!ok || path !== state.path || !state.root || isInside(path, state.root)) return ok;
   const before = history_.roots.get(path);
   await openFolder(before && isInside(path, before) ? before : dirName(path), true);

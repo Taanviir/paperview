@@ -14,16 +14,7 @@ $('doc-list').addEventListener('click', (e) => {
   if (e.target.closest('.hide')) hideFolder('path', r);
   else if (e.target.closest('.chev')) foldRow(i);
   else if (r.folder && e.detail > 1) return;  // the second half of a double-click
-  else if ((e.ctrlKey || e.metaKey) && !r.folder) openInNewTab(r.path);
   else activateRow(i);
-});
-$('doc-list').addEventListener('auxclick', (e) => {
-  const r = tree.rows[Number(e.target.closest('[role=treeitem]')?.dataset.index)];
-  if (e.button === 1 && r && !r.folder) openInNewTab(r.path);
-});
-$('doc-list').addEventListener('dblclick', (e) => {
-  const r = tree.rows[Number(e.target.closest('[role=treeitem]')?.dataset.index)];
-  if (r && !r.folder) keepTab(r.path);
 });
 $('doc-list').addEventListener('contextmenu', (e) => {
   const li = e.target.closest('[role=treeitem]');
@@ -67,10 +58,6 @@ $('cards-grid').addEventListener('click', (e) => {
   if (e.shiftKey) return pickTo(i);
   activateCard(i);
 });
-$('cards-grid').addEventListener('auxclick', (e) => {
-  const it = cards.items[e.target.closest('.card')?.dataset.index];
-  if (e.button === 1 && it && !it.folder) openInNewTab(it.path);
-});
 $('cards-grid').addEventListener('contextmenu', (e) => {
   const card = e.target.closest('.card');
   if (!card) return;
@@ -110,7 +97,7 @@ function onBrowseKey(e, mod, k) {
   else if (mod && e.altKey && k === 'h') toggleHiddenCards();
   else if (mod && !e.shiftKey && k === 'w') leaveFolder();
   else if (mod && !e.shiftKey && k === 'f') searchCards();
-  else if (mod) return !(/^(o|b|h|tab|pageup|pagedown|\/)$/.test(k) || (e.shiftKey ? /^[fn]$/.test(k) : /^[gp]$/.test(k)));
+  else if (mod) return !(/^(o|b|h|tab|\/)$/.test(k) || (e.shiftKey ? /^[fn]$/.test(k) : /^[gp]$/.test(k)));
   else return !(e.altKey || (!e.shiftKey && ['F1', 'F5', 'F11'].includes(e.key)));
   e.preventDefault();
   return true;
@@ -138,8 +125,8 @@ document.addEventListener('keydown', (e) => {
   else if (mod && k === 'd') { e.preventDefault(); pickCompare(); }
   else if (e.key === 'F7' && compare) { e.preventDefault(); stepChange(e.shiftKey ? -1 : 1); }
   else if (e.key === 'Escape' && compare && !state.selected && !findOpen()) closeCompare();
-  else if (mod && k === 'w') { e.preventDefault(); state.path && closeTab(state.path); }
-  else if (mod && (e.key === 'Tab' || e.key === 'PageDown' || e.key === 'PageUp')) { e.preventDefault(); stepTab(e.key === 'PageUp' || (e.key === 'Tab' && e.shiftKey) ? -1 : 1); }
+  else if (mod && k === 'w') { e.preventDefault(); closeOpenFile(); }
+  else if (mod && e.key === 'Tab') { e.preventDefault(); flipFile(); }
   else if (mod && k === 'b') { e.preventDefault(); setSidebar(!sidebarShown()); }
   else if (mod && e.shiftKey && k === 'g') { e.preventDefault(); askPage(); }
   else if (mod && k === 'g') { e.preventDefault(); toggleFolder(); }
@@ -207,7 +194,7 @@ window.addEventListener('beforeunload', (e) => {
 // which goes back to its own place. Closing to update it costs a second, not your place.
 function saveSession() {
   savePlace();
-  localStorage.setItem('session', JSON.stringify({ root: state.root, path: state.path, folder: browsing() ? cards.dir : null, collapsed: [...state.collapsed], tabs: tabs.list }));
+  localStorage.setItem('session', JSON.stringify({ root: state.root, path: state.path, folder: browsing() ? cards.dir : null, collapsed: [...state.collapsed] }));
 }
 
 async function restoreSession() {
@@ -219,13 +206,11 @@ async function restoreSession() {
     state.collapsed = new Set(s.collapsed);
     renderList();
   }
-  if (Array.isArray(s.tabs)) tabs.list = s.tabs.filter((t) => typeof t?.path === 'string').map((t) => ({ path: t.path, kept: Boolean(t.kept) }));
   // The file goes back to its own place, as any file does when opened.
   if (s.path && (!s.root || state.root === s.root)) {
     openQuietly = true;
     await openPath(s.path).finally(() => (openQuietly = false));
   }
-  drawTabs();
   if (state.root && (!state.path || typeof s.folder === 'string')) showFolder(s.folder || state.root);
 }
 

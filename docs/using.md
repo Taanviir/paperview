@@ -35,19 +35,19 @@ A folder opens with every file in it and its subfolders, grouped by subfolder. T
 
 With a single file open, the sidebar lists the other files in its folder. Click one to switch to it, or step through the list with the arrow keys: ← and → from anywhere, ↑ and ↓ in the list. They skip files in folded folders. Click a folder to [browse it](#browsing-folders), or the arrow beside it to only fold or unfold it. Opening a file unfolds the folders above it.
 
-If you open a file from somewhere else, such as from Explorer, the list changes to that file's folder. Switching back to a tab from the first folder brings its list back.
+If you open a file from somewhere else, such as from Explorer, the list changes to that file's folder. Going back to a file from the first folder brings its list back.
 
 If another program saves the open file, Paperview reloads it within a second or two and keeps your zoom and place. If you've placed a signature or text you haven't saved, it leaves the page alone and tells you, so nothing is lost; save, then press F5. F5 also reads the folder again after files are added or removed.
 
-Paperview reopens where you left it: the same folder, tabs and file, or the folder you were browsing. Opening a file or folder from Explorer or the `paperview` command opens that instead.
+Paperview reopens where you left it: the same folder and file, or the folder you were browsing. Opening a file or folder from Explorer or the `paperview` command opens that instead.
 
-### Tabs
+### Going between files
 
-Files open in tabs, as in VS Code. Clicking through the file list or stepping with ← and → reuses one preview tab, shown in italics, so going through a folder doesn't pile up tabs. A tab stays open once you double-click it, place something on it, press Enter on it again in the file list, or open the file with Ctrl+Enter, a middle-click or Ctrl+click. Ctrl+Tab and Ctrl+Shift+Tab switch tabs, and Ctrl+W or a middle-click closes one. When two open files have the same name, their tabs show the folder too.
+One file is open at a time, and each keeps its page, zoom and unsaved edits while you're in another. **Ctrl+Tab** flips between the last two. **Ctrl+P** lists the ones you had open lately, and Alt+← and Alt+→ go back and forward. Ctrl+W closes the file.
 
 ### The top of the window
 
-The top bar shows the path of the open file's folder, or of the one you're [browsing](#browsing-folders). Click a part of it to go to that folder, or the arrow to go up. The open files' tabs are in the row under it. The bar also holds **Edit** for text and code, and **⋯** with everything else, each with its shortcut. **Save** appears once there's something to save. The page number and the zoom show in the page's bottom right corner while you scroll or zoom, then fade. Point at the corner to see them again. Click the page number to go to a page, and the zoom to fit the window or go back to actual size.
+The top bar shows the path of the open file, or of the folder you're [browsing](#browsing-folders). Click a part of it to go to that folder, or the arrow to go up. The bar also holds **Edit** for text and code, and **⋯** with everything else, each with its shortcut. **Save** appears once there's something to save. The page number and the zoom show in the page's bottom right corner while you scroll or zoom, then fade. Point at the corner to see them again. Click the page number to go to a page, and the zoom to fit the window or go back to actual size.
 
 ## Getting around
 
@@ -74,7 +74,7 @@ Click the list, or press Ctrl+Shift+F then ↓, to move through it with the keyb
 | Keys | In the file list |
 | --- | --- |
 | ↑ ↓, Home, End | Move, showing each file as you reach it. Held down, text and pictures show in passing, and other files where you let go. ← and → do the same |
-| Enter | Browse the folder; again to move into it. On a file, keep its tab open |
+| Enter | Browse the folder; again to move into it. On a file, open it |
 | Space | Fold or unfold the folder |
 | → on a folder | Unfold it, then step into it |
 | ← on a folder | Fold it, or go up to its parent |
@@ -236,7 +236,7 @@ Saving never changes the original file. Text you add is saved as a picture, so i
 
 **Edit** (Ctrl+E) turns a text file into an editor. **Save** (Ctrl+S) writes it, and **Done** (Ctrl+E again) goes back to reading. It works on code, JSON, logs, settings, .txt, .md and .html files up to 2 MB. Word documents, slides, sheets and PDFs can't be edited.
 
-- A dot on a tab means it has changes you haven't saved. You can switch tabs meanwhile: each file keeps its changes, its undo history and its place. Closing the tab or Paperview asks first.
+- A dot beside a file's name, in the top bar and the file list, means it has changes you haven't saved. You can open other files meanwhile: each keeps its changes, its undo history and its place. Ctrl+P lists unsaved files first. Closing the file or Paperview asks first.
 - Unsaved changes are copied to Paperview's own folder as you type. After a crash or a power cut, the files open again with your changes in them.
 - Markdown shows a live preview beside the text, which scrolls along. In a narrow window there's only the text.
 - If another program changes a file you're editing, the editor takes the new text over when you had no changes of your own. When you had, it shows yours with the differences marked, and you choose: **Keep mine** or **Take the one on disk**, for the whole file or for each place.
@@ -298,9 +298,8 @@ F1, or **⋯** and **Keyboard shortcuts**, shows these in the app.
 | Ctrl+P | Quick open, and search inside files |
 | Ctrl+D | Compare with another file |
 | F7, Shift+F7 | Next and previous change |
-| Ctrl+W | Close the tab |
-| Ctrl+Enter | Open the selected file in a new tab |
-| Ctrl+Tab, Ctrl+Shift+Tab | Next and previous tab |
+| Ctrl+W | Close the file |
+| Ctrl+Tab | Flip between the last two files |
 | ← → | Previous and next file in the list, or 5 seconds back or on in a [video](#videos-and-music) |
 | Alt+← Alt+→, mouse side buttons | Back and forward |
 | Ctrl+F | Find in the document |

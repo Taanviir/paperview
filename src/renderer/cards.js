@@ -61,7 +61,6 @@ function showBrowsing() {
   document.body.classList.toggle('browsing', browsing());
   markPin();
   showTitle();
-  drawTabs();
   syncEditor();
   renderList();
 }
@@ -76,14 +75,17 @@ function showTitle() {
 const placeShown = () => (browsing() ? cards.dir : state.path ? dirName(state.path) : '');
 
 // The path of that folder in the top bar, each part clickable: the folders below the list's
-// one, that one, and up to three above, or the last four when it's somewhere else.
+// one, that one, and up to three above, or the last four when it's somewhere else. An open
+// file's name ends it.
 let pathDrawn = '';
 function drawPath() {
   const dir = placeShown();
   $('cards-list').hidden = !browsing() || cards.key !== null;
   $('cards-up').hidden = !dir;
   $('cards-up').disabled = browsing() && isTop(trimSep(dir));
-  if (pathDrawn === (pathDrawn = dir + '|' + listRoot())) return;
+  const file = browsing() ? null : state.path;
+  if (pathDrawn === (pathDrawn = [dir, file, unsaved(file), listRoot()].join('|'))) return;
+  const arrow = () => Object.assign(document.createElement('span'), { textContent: '›', className: 'sep' });
   const crumbs = [];
   let left = keyOf(dir) === null ? 4 : 3;
   for (let d = trimSep(dir); d && (keyOf(d) !== null || left--); d = trimSep(dirName(d))) {
@@ -97,8 +99,11 @@ function drawPath() {
     b.dataset.folder = /^[a-z]:$/i.test(d) ? d + '\\' : d;
     b.className = keyOf(d) === null ? 'above' : '';
     b.onclick = () => goTo(b.dataset.folder);
-    return i ? [Object.assign(document.createElement('span'), { textContent: '›', className: 'sep' }), b] : [b];
+    return i ? [arrow(), b] : [b];
   }));
+  if (!file) return;
+  const name = Object.assign(document.createElement('span'), { className: 'file' + (unsaved(file) ? ' unsaved' : ''), textContent: baseName(file), title: file + (unsaved(file) ? '\nNot saved' : '') });
+  $('cards-path').append(arrow(), name);
 }
 
 const fileFolder = () => (state.path ? dirName(state.path) : listDir());
@@ -315,12 +320,11 @@ function showPicked() {
   $('cards-picked').textContent = `${n} selected`;
 }
 
-function activateCard(i, newTab = false) {
+function activateCard(i) {
   const it = cards.items[i];
   if (!it) return;
   if (it.folder) return showFolder(it.path);
-  if (newTab) openInNewTab(it.path);
-  else if (it.path !== state.path) openPath(it.path);
+  if (it.path !== state.path) openPath(it.path);
   else leaveFolder();
 }
 
@@ -394,7 +398,7 @@ function onCardsKey(e) {
     case 'Home': go(0); break;
     case 'End': go(cards.items.length - 1); break;
     case ' ': if (mod) { togglePick(i); break; } // falls through
-    case 'Enter': activateCard(i, mod); break;
+    case 'Enter': activateCard(i); break;
     case 'ContextMenu': cardMenu(i, card); break;
     case 'F10': if (!e.shiftKey) return; cardMenu(i, card); break;
     default:

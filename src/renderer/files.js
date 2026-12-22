@@ -153,7 +153,7 @@ function askRename(from) {
     const open = state.path;
     followMove(from, to);
     renderList();
-    drawTabs();
+    drawPath();
     if (from === open) await openPath(to, true);
     cards.listing = null;
     if (browsing()) redrawCards();

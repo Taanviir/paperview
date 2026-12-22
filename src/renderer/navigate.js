@@ -17,8 +17,8 @@ function fillQuick() {
   const root = listRoot();
   const q = $('quick-input').value.trim().toLowerCase().replace(/\s+/g, '');
   if (!q) {
-    // Nothing typed yet: the files opened most recently, newest first.
-    quick.items = [...new Set(visitedFiles().reverse())].filter((p) => p !== state.path).slice(0, 12)
+    // Nothing typed yet: files with unsaved edits, then the ones opened most recently.
+    quick.items = [...new Set([...[...edit.files.keys()].filter(unsaved), ...visitedFiles().reverse()])].filter((p) => p !== state.path).slice(0, 12)
       .map((p) => ({ path: p, recent: true }));
   } else {
     const typed = $('quick-input').value.trim().toLowerCase();
@@ -54,7 +54,7 @@ function showQuick(empty) {
       text.append(it.line.before, Object.assign(document.createElement('mark'), { textContent: it.line.match }), it.line.after);
       name.append(text);
     } else li.querySelector('.qname').textContent = baseName(it.path);
-    li.querySelector('.qdir').textContent = it.line ? '' : where || '';
+    li.querySelector('.qdir').textContent = it.line ? '' : [it.recent && unsaved(it.path) && 'Not saved', where].filter(Boolean).join(' · ');
     li.title = it.path || '';
     li.onpointerdown = (e) => e.preventDefault();
     li.onclick = () => chooseQuick(i);
@@ -128,7 +128,7 @@ function markQuick() {
   $('quick-input').setAttribute('aria-activedescendant', quick.items.length ? 'quick-option-' + quick.pick : '');
 }
 
-function chooseQuick(i = quick.pick, newTab = false) {
+function chooseQuick(i = quick.pick) {
   const it = quick.items[i];
   if (!it) return;
   if (it.search) return searchInside(it.search);
@@ -139,7 +139,7 @@ function chooseQuick(i = quick.pick, newTab = false) {
     $('find-input').value = it.query;
     openFind();
   };
-  if (it.path !== state.path) return openAndList(it.path, newTab ? openInNewTab : openPath).then((ok) => ok && find());
+  if (it.path !== state.path) return openAndList(it.path).then((ok) => ok && find());
   if (browsing()) leaveFolder();
   find();
 }
@@ -149,7 +149,7 @@ $('quick-input').addEventListener('keydown', (e) => {
   const n = quick.items.length;
   if (e.key === 'ArrowDown' && n) quick.pick = (quick.pick + 1) % n;
   else if (e.key === 'ArrowUp' && n) quick.pick = (quick.pick - 1 + n) % n;
-  else if (e.key === 'Enter') return chooseQuick(quick.pick, e.ctrlKey || e.metaKey);
+  else if (e.key === 'Enter') return chooseQuick();
   else return;
   e.preventDefault();
   markQuick();
@@ -190,6 +190,13 @@ async function revisit(visit) {
   if (!browsing()) return false;
   leaveFolder();
   return true;
+}
+
+// Ctrl+Tab: back to the file before this one, and again to return.
+function flipFile() {
+  if (browsing() && state.path) return leaveFolder();
+  const last = visitedFiles().findLast((p) => p !== state.path);
+  if (last) openAndList(last);
 }
 
 // A file that no longer opens is dropped from the list and the step goes on past it.

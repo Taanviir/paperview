@@ -104,7 +104,6 @@ function addStamp(stamp, page = visiblePage(), at = null) {
   place(stamp);
   state.stamps.push(stamp);
   updateTools();
-  keepTab();
   select(stamp);
   return stamp;
 }

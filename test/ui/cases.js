@@ -272,29 +272,44 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
       await main.key('Ctrl+0');
     },
 
-    'files open in tabs of their own, and close': async () => {
-      const tabs = () => main.js("document.querySelectorAll('#tabs [role=tab]').length");
+    'Ctrl+Tab flips between two files, unsaved edits stay marked, and Ctrl+W closes': async () => {
       await open('readme.md');
-      await main.click(row('people.csv'), 2);
+      await open('people.csv');
+      await main.key('Ctrl+Tab');
+      await showing('readme.md');
+      await main.key('Ctrl+Tab');
       await showing('people.csv');
-      const n = await tabs();
-      assert(n >= 2, `${n} tabs`);
+      await main.key('Ctrl+Tab');
+      await showing('readme.md');
+      await main.click('#btn-edit');
+      const editor = await pageAt(/editor\/index\.html/);
+      await editor.until("document.querySelector('.cm-content')?.innerText.includes('Reading list')", 'the file in the editor');
+      await editor.click('.cm-line');
+      await editor.type('Draft ');
+      await main.until("document.querySelector('#cards-path .file.unsaved')?.textContent === 'readme.md'", 'the dot at the end of the path');
+      await open('people.csv');
+      assert(await main.js(`${row('readme.md')}.classList.contains('unsaved')`), 'the file is marked in the list');
+      await main.key('Ctrl+p');
+      await main.until("document.querySelector('#quick-list li')?.textContent.includes('readme.md') && document.querySelector('#quick-list li').textContent.includes('Not saved')", 'it comes first in Quick open');
+      await main.key('Enter');
+      await showing('readme.md');
+      await main.click('#btn-edit-save');
+      await main.until("!document.querySelector('.unsaved')", 'the marks to go once saved');
       await main.key('Ctrl+w');
-      await main.until(`document.querySelectorAll('#tabs [role=tab]').length < ${n} || document.getElementById('tabs').hidden`, 'the tab to close');
+      await main.until('!state.path && browsing()', 'the file to close, and its folder to show');
     },
 
-    'the file list goes with a file opened from elsewhere, and with its tab': async () => {
+    'the file list goes with a file opened from elsewhere, and back': async () => {
       const away = path.join(docs, '..', 'elsewhere');
       fs.mkdirSync(away);
       for (const name of ['far.txt', 'near far.txt']) fs.writeFileSync(path.join(away, name), 'From far away');
       const lists = (folder, name) => main.until(`document.getElementById('side-title').textContent === '${folder}' && Boolean(${row(name)}) && document.querySelector('#doc-list .current')?.title.endsWith('${name}')`, `the list to show ${folder}`);
       await open('notes.txt');
-      await main.key('Enter');
       await main.drop(path.join(away, 'far.txt'), '#viewer');
       await showing('far.txt');
       await lists('elsewhere', 'far.txt');
       assert(!(await main.js(row('notes.txt'))));
-      await main.click("[...document.querySelectorAll('#tabs .tab')].find((t) => t.title.includes('notes.txt'))");
+      await main.key('Ctrl+Tab');
       await lists('docs', 'notes.txt');
       await main.key('Ctrl+b');
       await main.key('Alt+ArrowLeft');
@@ -302,17 +317,16 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
       assert(!(await main.js('sidebarShown()')), 'a hidden list stays hidden');
       await main.key('Ctrl+b');
       await lists('elsewhere', 'far.txt');
-      await main.key('Ctrl+w');
-      await main.until("document.title.startsWith('far.txt ') === false", 'the tab to close');
-      await lists('docs', await main.js('baseName(state.path)'));
+      await main.key('Ctrl+Tab');
+      await lists('docs', 'notes.txt');
     },
 
-    'the path of the open file is in the top bar, over the tabs, and leads to its folders': async () => {
+    'the path of the open file is in the top bar, and leads to its folders': async () => {
       const crumbs = () => main.js("[...document.querySelectorAll('#cards-path button')].slice(-2).map((b) => b.textContent)");
       await main.js(`openAndList(${JSON.stringify(path.join(docs, 'more', 'item 3.txt'))})`);
       await showing('item 3.txt');
       assert.deepEqual(await crumbs(), ['docs', 'more']);
-      assert(await main.js("document.getElementById('tabs').getBoundingClientRect().top >= document.querySelector('.toolbar').getBoundingClientRect().bottom"), 'the tabs are under the bar');
+      assert.equal(await main.js("document.querySelector('#cards-path .file').textContent"), 'item 3.txt');
       await main.click("[...document.querySelectorAll('#cards-path button')].at(-1)");
       await main.until("browsing() && cards.dir.endsWith('more')", 'the folder of the file');
       await main.click('#cards-up');
@@ -329,7 +343,6 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
       await main.click('#btn-side');
       await main.click('#btn-browse');
       await main.until(shown('folder-view'));
-      assert(await main.js("document.querySelectorAll('#tabs .tab').length > 0 && document.querySelector('#tabs').offsetWidth > 100"), 'the tabs stay in view');
       const size = () => main.js("(() => { const r = document.querySelector('.card').getBoundingClientRect(); return [r.width, r.height].map(Math.round).join(' by '); })()");
       const before = await size();
       await main.key('Ctrl+b');

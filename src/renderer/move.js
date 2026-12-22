@@ -30,7 +30,7 @@ async function moveFiles(paths, dir, undoing = false) {
     }
   }
   renderList();
-  drawTabs();
+  drawPath();
   if (browsing()) redrawCards();
   const what = done.length === 1 ? `"${baseName(done[0].to)}"` : `${done.length} items`;
   const said = !done.length ? '' : undoing ? `Moved ${what} back.` : `Moved ${what} to "${baseName(trimSep(dir)) || dir}". Ctrl+Z undoes it.`;
@@ -43,7 +43,6 @@ function followMove(from, to) {
   const map = (p) => movedPath(p, from, to);
   history_.stack = history_.stack.map((v) => (typeof v === 'string' ? map(v) : v));
   history_.roots = new Map([...history_.roots].map(([p, root]) => [map(p), map(root)]));
-  for (const t of tabs.list) t.path = map(t.path);
   const all = places();
   for (const p of Object.keys(all)) if (map(p) !== p) { all[map(p)] = all[p]; delete all[p]; }
   localStorage.setItem(PLACES, JSON.stringify(all));

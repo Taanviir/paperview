@@ -14,6 +14,19 @@ const editActive = () => edit.files.has(state.path) && !compare && !state.presen
 const canEdit = () => ['text', 'html', 'other'].includes(state.kind) && !docEl.querySelector('.pv-cannot');
 const previewable = () => ['md', 'markdown', 'html', 'htm'].includes(extOf(state.path || ''));
 
+const unsaved = (path) => Boolean(edit.files.get(path)?.dirty);
+
+// A dot beside each file with unsaved edits, in the file list and at the end of the path.
+function markUnsaved() {
+  for (const li of drawn.values()) li.classList.toggle('unsaved', unsaved(li.dataset.drag));
+  drawPath();
+}
+
+// Closes the open file (Ctrl+W), asking about anything unsaved.
+async function closeOpenFile() {
+  if (state.path && (await endEditing(state.path))) closeFile();
+}
+
 async function startEditing() {
   const path = state.path;
   if (!path || edit.files.has(path)) return;
@@ -24,7 +37,6 @@ async function startEditing() {
   if (problem) return toast(problem, 6000);
   edit.files.set(path, { dirty: false });
   edit.focus = true;
-  keepTab(path);
   syncEditor();
 }
 
@@ -36,15 +48,12 @@ async function recoverEdits() {
     if (problem) { toast(`"${baseName(path)}" has unsaved changes, but can't be opened: ${problem}`, 9000); continue; }
     if (!edit.files.has(path)) edit.files.set(path, { dirty: true });
     back.push(path);
-    const tab = tabs.list.find((t) => t.path === path);
-    if (tab) tab.kept = true;
-    else tabs.list.push({ path, kept: true });
   }
   if (!back.length) return;
   if (state.path === back[0]) syncEditor();
-  else await openPath(back[0]);
-  drawTabs();
-  toast(`Paperview closed before ${back.length === 1 ? `"${baseName(back[0])}" was` : `${back.length} files were`} saved. Your changes are back; press Ctrl+S to keep them.`, 9000);
+  else await openAndList(back[0]);
+  markUnsaved();
+  toast(`Paperview closed before ${back.length === 1 ? `"${baseName(back[0])}" was` : `${back.length} files were`} saved. Your changes are back; press Ctrl+S to keep them.${back.length > 1 ? ' Ctrl+P lists the others.' : ''}`, 9000);
 }
 
 // Back to reading. Asks about unsaved changes; false if the user goes on editing.
@@ -56,7 +65,7 @@ async function endEditing(path = state.path) {
   }
   edit.files.delete(path);
   window.api.webText(path, null);
-  drawTabs();
+  markUnsaved();
   return true;
 }
 
@@ -120,7 +129,7 @@ window.api.onEditDirty((path, dirty) => {
   if (!f) return;
   f.dirty = dirty;
   updateTools();
-  drawTabs();
+  markUnsaved();
 });
 
 // ---------- the Markdown preview ----------
