@@ -159,12 +159,14 @@ $('quick-dialog').addEventListener('click', (e) => e.target === $('quick-dialog'
 // ---------- back and forward ----------
 
 // stack: a path for each file, { root, folder } for each folder browsed.
-const history_ = { stack: [], index: -1, moving: false, passing: false };
+// roots: the folder the list had when a file was last visited, to go back to with it.
+const history_ = { stack: [], index: -1, moving: false, passing: false, roots: new Map() };
 const visitedFiles = () => history_.stack.filter((v) => typeof v === 'string');
 
 // Called after a file or folder is shown. Going back and forward moves along the list
 // instead. Files looked through one after another count as one stop.
 function rememberVisit(visit) {
+  if (typeof visit === 'string' && state.root) history_.roots.set(visit, state.root);
   if (history_.moving) return;
   const last = history_.stack[history_.index];
   if (last === visit || (visit.root && last?.root === visit.root && last.folder === visit.folder)) return;
@@ -184,6 +186,8 @@ function updateHistoryButtons() {
 
 // true once shown, false if it's already in the window or gone.
 async function revisit(visit) {
+  const root = typeof visit === 'string' && history_.roots.get(visit);
+  if (root && root !== state.root) await openFolder(root, true);
   if (typeof visit !== 'string') {
     if (listDir() !== visit.root) await openFolder(visit.root, true);
     return listDir() === visit.root && showFolder(visit.folder);

@@ -246,9 +246,16 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
 
       await main.click('#pins button:first-child');
       await main.until("!document.getElementById('folder-view').hidden && [...document.querySelectorAll('.card')].some((c) => c.title.endsWith('item 3.txt'))", 'what is in the pinned folder');
+      await main.until("document.getElementById('side-title').textContent === 'more' && !tree.rows.some((r) => r.path?.endsWith('notes.txt'))", 'the file list to show the pinned folder');
       assert.equal(await main.js("[...document.querySelectorAll('#sidebar .current')].filter((e) => getComputedStyle(e).backgroundColor !== 'rgba(0, 0, 0, 0)').length"), 1, 'the folder is marked once');
-      await main.key('Escape');
+      await main.key('Alt+ArrowLeft');
       await showing('notes.txt');
+      await main.until("document.getElementById('side-title').textContent === 'docs' && tree.rows.some((r) => r.path?.endsWith('notes.txt'))", 'the file list to go back too');
+      await main.key('Alt+ArrowRight');
+      await main.until("document.getElementById('side-title').textContent === 'more' && browsing()", 'forward to the pinned folder');
+      await main.click("[...document.querySelectorAll('#pins button')].find((b) => b.textContent === 'docs')");
+      await main.until("document.getElementById('side-title').textContent === 'docs'", 'the other pin');
+      await open('notes.txt');
 
       const from = path.join(docs, 'people.csv'), to = path.join(docs, 'more', 'people.csv');
       await main.js(`void (moving.dragged = [${JSON.stringify(from)}])`);

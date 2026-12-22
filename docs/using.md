@@ -88,7 +88,7 @@ Point at a folder in the list and click the eye to hide it, or select it and pre
 
 Right-click a folder and pick **Pin to sidebar** to keep it at the top of the file list, for places you go to often. It works on folders in the list, on cards, on the name above the list and on the parts of a path.
 
-- Click a pinned folder to browse it. The file list stays as it is, and Alt+← goes back. To list its files instead, right-click it and pick **Open in the file list**.
+- Click a pinned folder to go there: the file list and the page both show it. Alt+← goes back to the folder and file you were on.
 - Drop files on it to move them there.
 - Drag it up or down to change its place, or press Ctrl+↑ or Ctrl+↓ on it.
 - Right-click it for **Unpin**.

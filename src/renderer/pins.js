@@ -1,4 +1,4 @@
-// Pinned folders, above the file list: a click goes there, and files dropped on one move
+// Pinned folders, above the file list: a click puts one in the list and shows what's in it, and files dropped on one move
 // there. The main process keeps them, since pinned folders stay readable.
 
 const pins = { list: [], focus: 0 };
@@ -59,8 +59,7 @@ function openPin(i) {
   if (!dir) return;
   pins.focus = i;
   stopFollowing();
-  // The file list stays as it is, unless there is none yet.
-  if (listDir()) showFolder(dir);
+  if (state.root && samePath(state.root, dir)) showFolder(state.root);
   else openFolder(dir);
 }
 
@@ -78,8 +77,7 @@ function showPinMenu(b, x, y) {
     const what = e.target.closest('button')?.dataset.do;
     if (!what) return;
     closeMenu();
-    if (what === 'list') openFolder(dir);
-    else fileAction(what, dir);
+    fileAction(what, dir);
   };
   showMenu($('pin-menu'), b, x, y);
 }
