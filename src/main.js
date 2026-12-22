@@ -18,6 +18,9 @@ const { setupWeb, attachWeb, webPdf } = require('./web/main.js');
 // Scrollbars that float over the content and fade when idle, as in VS Code, so a page
 // that starts to scroll doesn't shift sideways by a scrollbar's width.
 app.commandLine.appendSwitch('enable-features', 'OverlayScrollbar');
+// A window that opens behind others counts as covered, and Chromium then doesn't draw it: once
+// uncovered it stayed blank until a click. So it draws whenever it isn't minimized.
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 
 const signatureDir = () => path.join(app.getPath('userData'), 'signatures');
 const pinsPath = () => path.join(app.getPath('userData'), 'pins.json');
