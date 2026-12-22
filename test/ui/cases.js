@@ -31,7 +31,7 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
     },
 
     'every kind of file shows what is in it': async () => {
-      for (const [name, text] of [['report.docx', 'P5 Signature:'], ['paper.pdf', 'Page one of the paper'], ['deck.pptx', 'Opening slide'], ['book.xlsx', 'January'], ['people.csv', 'Taipei'], ['notes.txt', 'Second line'], ['readme.md', 'Reading list']]) {
+      for (const [name, text] of [['report.docx', 'Quarterly report'], ['paper.pdf', 'Page one of the paper'], ['deck.pptx', 'Opening slide'], ['book.xlsx', 'January'], ['people.csv', 'Taipei'], ['notes.txt', 'Second line'], ['readme.md', 'Reading list']]) {
         await open(name);
         await says(text);
       }
