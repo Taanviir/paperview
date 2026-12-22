@@ -59,7 +59,6 @@ function stepTab(delta) {
 
 function drawTabs() {
   const bar = $('tabs');
-  bar.hidden = !tabs.list.length;
   const active = browsing() ? null : state.path;
   // Two versions of a report have the same name; their folders tell them apart.
   const names = tabs.list.map((t) => baseName(t.path));
@@ -70,7 +69,7 @@ function drawTabs() {
     tab.setAttribute('aria-selected', t.path === active);
     tab.title = t.path + (t.kept ? '' : '\nPreview: double-click to keep it open') + (edit.files.get(t.path)?.dirty ? '\nNot saved' : '');
     tab.dataset.path = t.path;
-    tab.innerHTML = `${icon(kindOf(t.path))}<span class="name"></span><span class="in"></span><button class="close" tabindex="-1" aria-label="Close" title="Close (Ctrl+W)">${icon('close')}</button>`;
+    tab.innerHTML = `<span class="name"></span><span class="in"></span><button class="close" tabindex="-1" aria-label="Close" title="Close (Ctrl+W)">${icon('close')}</button>`;
     tab.querySelector('.name').textContent = names[i];
     const twin = names.some((n, j) => j !== i && n === names[i]);
     if (twin) tab.querySelector('.in').textContent = baseName(dirName(t.path));

@@ -33,7 +33,17 @@ let zoomedTimer;
 
 function showZoom() {
   const page = webShown() && !editActive();
-  $('btn-fit').textContent = Math.round((page ? web.zoom : state.zoom) * 100) + '%';
+  const says = Math.round((page ? web.zoom : state.zoom) * 100) + '%';
+  if (says !== $('btn-fit').textContent) flashSpot();
+  $('btn-fit').textContent = says;
+}
+
+// The page and the zoom show in the corner while they change, then fade.
+let spotTimer;
+function flashSpot() {
+  $('spot').classList.add('on');
+  clearTimeout(spotTimer);
+  spotTimer = setTimeout(() => $('spot').classList.remove('on'), 1500);
 }
 
 // A sheet's header cells stick to the edges, and scaled they stick in the wrong place. So

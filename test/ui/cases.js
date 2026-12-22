@@ -201,8 +201,10 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
     },
 
     'a folder shows as cards, which keep their size when the list closes': async () => {
-      await main.click('#side-title');
+      await main.click('#btn-side');
+      await main.click('#btn-browse');
       await main.until(shown('folder-view'));
+      assert(await main.js("document.querySelectorAll('#tabs .tab').length > 0 && document.querySelector('#tabs').offsetWidth > 100"), 'the tabs stay in view');
       const size = () => main.js("(() => { const r = document.querySelector('.card').getBoundingClientRect(); return [r.width, r.height].map(Math.round).join(' by '); })()");
       const before = await size();
       await main.key('Ctrl+b');
@@ -216,18 +218,33 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
       await says('Item 3');
     },
 
-    'hiding the list leaves its button and Open where they are': async () => {
+    'hiding the list leaves its button where it is, and the tabs beside it': async () => {
       await open('notes.txt');
-      const at = () => main.js("['btn-sidebar', 'btn-open', 'btn-back'].map((id) => { const r = document.getElementById(id).getBoundingClientRect(); return { left: Math.round(r.left), right: Math.round(r.right) }; })");
+      const at = () => main.js("['#btn-sidebar', '#tabs'].map((s) => { const r = document.querySelector(s).getBoundingClientRect(); return { left: Math.round(r.left), right: Math.round(r.right) }; })");
       const shownAt = await at();
       await main.click('#btn-sidebar');
       await wait(400);
       const hiddenAt = await at();
-      assert.deepEqual(hiddenAt.slice(0, 2), shownAt.slice(0, 2));
-      assert(hiddenAt[2].left >= hiddenAt[1].right && hiddenAt[2].left < 150, 'Back comes up beside Open, not under it');
+      assert.deepEqual(hiddenAt[0], shownAt[0]);
+      assert(hiddenAt[1].left >= hiddenAt[0].right && hiddenAt[1].left < 60, `the tabs start at ${hiddenAt[1].left}`);
       await main.click('#btn-sidebar');
       await wait(400);
       assert.deepEqual(await at(), shownAt);
+    },
+
+    'the page and zoom show in the corner while they change': async () => {
+      await open('paper.pdf');
+      await main.until("getComputedStyle(document.getElementById('spot')).opacity === '0'", 'the label to fade');
+      await main.js("viewer.scrollTop = viewer.scrollHeight");
+      await main.until("getComputedStyle(document.getElementById('spot')).opacity === '1'", 'the label to show');
+      assert.equal(await main.js("document.getElementById('btn-page').textContent"), '2 / 2');
+      await main.click('#btn-page');
+      await main.type('1');
+      await main.key('Enter');
+      await main.until("document.getElementById('btn-page').textContent === '1 / 2'", 'to be on the first page');
+      await main.js('void document.activeElement.blur()');
+      await main.click('#viewer');
+      await main.until("getComputedStyle(document.getElementById('spot')).opacity === '0'", 'the label to fade again');
     },
 
     'a folder is pinned, gone to, moved into, reordered and unpinned': async () => {
@@ -240,7 +257,7 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
       assert(await main.js("document.getElementById('pins').hidden"), 'nothing shows before something is pinned');
       await pin("[...document.querySelectorAll('#doc-list li.folder')].find((l) => l.title === 'more')");
       await main.until("document.querySelectorAll('#pins button').length === 1", 'the first pin');
-      await pin('#side-title');
+      await pin('#btn-side');
       await main.until("document.querySelectorAll('#pins button').length === 2", 'the second pin');
       assert.deepEqual(await names(), ['more', 'docs']);
 
@@ -296,9 +313,12 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
       await main.until("document.querySelectorAll('#doc-list li.file').length === 1");
       await main.key('Escape');
       await main.until("document.querySelectorAll('#doc-list li.file').length > 1", 'the whole list again');
+      await main.key('Escape');
+      assert(!(await main.js(shown('doc-filter'))), 'Esc again puts the filter away');
     },
 
     'the Open panel opens over the window and closes': async () => {
+      await main.click('#btn-side');
       await main.click('#btn-open');
       const picker = await pageAt(/picker\/index\.html/);
       await picker.until("document.visibilityState === 'visible' && document.body.innerText.length > 20");

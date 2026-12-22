@@ -2,8 +2,8 @@
 
 // ---------- wiring ----------
 
-$('btn-open').onclick = openPicker;
-$('btn-open-empty').onclick = openPicker;
+for (const id of ['btn-open', 'btn-open-too', 'btn-open-empty']) $(id).onclick = openPicker;
+$('btn-filter').onclick = () => ($('doc-filter').hidden ? focusFilter() : closeFilter());
 $('doc-filter').addEventListener('input', renderList);
 $('doc-filter').addEventListener('keydown', onFilterKey);
 $('doc-list').addEventListener('keydown', onTreeKey);
@@ -38,14 +38,14 @@ $('doc-list').addEventListener('contextmenu', (e) => {
 $('doc-list').addEventListener('dragstart', dragOut);
 $('cards-grid').addEventListener('dragstart', dragOut);
 document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.menu, [aria-haspopup]')) closeMenu(); });
-$('side-title').onclick = () => showFolder(listDir());
+$('btn-browse').onclick = () => showFolder(listDir());
 // The folder the list is of, and those in the path over the cards, have a menu too.
 const placeMenu = (e, dir) => {
   if (!dir) return;
   e.preventDefault();
   showFolderMenu({ folder: true, place: true, key: null, path: dir, name: baseName(trimSep(dir)) || dir }, e.target, e.clientX, e.clientY);
 };
-$('side-title').addEventListener('contextmenu', (e) => placeMenu(e, listDir()));
+$('btn-side').addEventListener('contextmenu', (e) => placeMenu(e, listDir()));
 $('cards-path').addEventListener('contextmenu', (e) => placeMenu(e, e.target.closest('[data-folder]')?.dataset.folder));
 $('cards-list').onclick = listThisFolder;
 $('cards-new').onclick = askNewFolder;
@@ -56,7 +56,7 @@ $('doc-list').addEventListener('pointerover', (e) => pointAt(tree.rows[e.target.
 for (const type of ['pointerover', 'focusin']) $('cards-grid').addEventListener(type, (e) => { const it = cards.items[e.target.closest('.card')?.dataset.index]; pointAt(it?.folder ? null : it?.path); });
 $('cards-hidden').onclick = toggleHiddenCards;
 $('cards-search').addEventListener('input', drawCards);
-for (const id of ['folder-view', 'cards-head']) $(id).addEventListener('keydown', onCardsKey);
+$('folder-view').addEventListener('keydown', onCardsKey);
 $('cards-grid').addEventListener('click', (e) => {
   const card = e.target.closest('.card');
   // The second half of a double-click would land on a card in the folder just opened.

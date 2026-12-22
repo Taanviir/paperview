@@ -176,12 +176,6 @@ function rememberVisit(visit) {
   if (history_.stack.length > 100) history_.stack.shift();
   history_.index = history_.stack.length - 1;
   history_.passing = passing;
-  updateHistoryButtons();
-}
-
-function updateHistoryButtons() {
-  $('btn-back').disabled = history_.index <= 0;
-  $('btn-forward').disabled = history_.index >= history_.stack.length - 1;
 }
 
 // true once shown, false if it's already in the window or gone.
@@ -217,12 +211,8 @@ async function goHistory(delta) {
     }
   } finally {
     history_.moving = false;
-    updateHistoryButtons();
   }
 }
-$('btn-back').onclick = () => goHistory(-1);
-$('btn-forward').onclick = () => goHistory(1);
-
 // Mouse side buttons, as in a browser.
 window.addEventListener('mouseup', (e) => {
   if (e.button !== 3 && e.button !== 4) return;
@@ -240,7 +230,8 @@ function updatePageIndicator() {
   btn.hidden = all.length < 2;
   if (btn.hidden) return;
   const i = Math.max(0, all.indexOf(visiblePage()));
-  btn.textContent = `${pageLabel()} ${i + 1} of ${all.length}`;
+  btn.textContent = `${i + 1} / ${all.length}`;
+  btn.setAttribute('aria-label', `${pageLabel()} ${i + 1} of ${all.length}`);
 }
 
 function goToPage(n) {
@@ -258,6 +249,7 @@ function askPage() {
   box.value = Math.max(1, pages().indexOf(visiblePage()) + 1);
   btn.hidden = true;
   box.hidden = false;
+  flashSpot();
   box.focus();
   box.select();
 }
@@ -280,7 +272,7 @@ $('page-input').addEventListener('keydown', (e) => {
 });
 $('page-input').addEventListener('blur', () => endAskPage(false));
 let pageFrame;
-viewer.addEventListener('scroll', () => { cancelAnimationFrame(pageFrame); pageFrame = requestAnimationFrame(updatePageIndicator); }, { passive: true });
+viewer.addEventListener('scroll', () => { cancelAnimationFrame(pageFrame); pageFrame = requestAnimationFrame(() => { updatePageIndicator(); if (!$('btn-page').hidden) flashSpot(); }); }, { passive: true });
 
 // ---------- the place in each file ----------
 

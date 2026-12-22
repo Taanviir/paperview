@@ -15,9 +15,12 @@ const tree = { rows: [], focus: -1, shown: null };  // shown: the open file last
 const filterText = () => (state.root ? $('doc-filter').value.trim().toLowerCase() : '');
 
 function renderList() {
-  $('doc-filter').hidden = !state.root;
-  $('side-title').textContent = state.root ? baseName(state.root) || state.root : 'This folder';
-  $('side-title').title = state.root ? `${state.root}\n${state.reading ? 'Reading…' : `${state.files.length.toLocaleString()} files`}` : '';
+  $('btn-filter').hidden = !state.root;
+  if (!state.root) $('doc-filter').hidden = true;
+  const dir = listDir();
+  $('btn-browse').hidden = !dir;
+  $('side-title').textContent = dir ? baseName(trimSep(dir)) || dir : 'Open';
+  $('btn-side').title = state.root ? `${state.root}\n${state.reading ? 'Reading…' : `${state.files.length.toLocaleString()} files`}` : '';
 
   const query = filterText();
   $('btn-collapse').disabled = Boolean(query);
@@ -31,7 +34,7 @@ function renderList() {
     for (const [name, child] of node.dirs) {
       const key = prefix ? prefix + '/' + name : name;
       const open = Boolean(query) || !state.collapsed.has(key);
-      rows.push({ folder: true, depth, key, name, count: child.count, open, pos: ++pos, size });
+      rows.push({ folder: true, depth, key, name, open, pos: ++pos, size });
       if (open) walk(child, depth + 1, key);
     }
     for (const f of node.files) rows.push(Object.assign(f, { pos: ++pos, size }));
@@ -155,14 +158,14 @@ function rowElement(r, i) {
   }
   if (r.folder) {
     li.setAttribute('aria-expanded', r.open);
-    li.innerHTML = `${icon('chevron', 'chev')}<span class="name"></span><span class="count">${r.count ?? ''}</span>`;
+    li.innerHTML = `${icon('chevron', 'chev')}<span class="name"></span>`;
     li.querySelector('.name').textContent = r.name;
     li.dataset.folder = folderPath(r.key);
     li.draggable = true;
     li.dataset.drag = li.dataset.folder;
     if (state.root) li.append(hideButton(r.name));
   } else {
-    li.innerHTML = `${icon(kindOf(r.path))}<span class="label"><span class="name"></span><span class="ext"></span></span>`;
+    li.innerHTML = '<span class="label"><span class="name"></span><span class="ext"></span></span>';
     li.querySelector('.name').textContent = r.name;
     li.querySelector('.ext').textContent = r.ext;
   }
@@ -313,7 +316,7 @@ function onTreeKey(e) {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   switch (e.key) {
     case 'ArrowDown': stepTo(i + 1, e.repeat); break;
-    case 'ArrowUp': i === 0 && state.root ? focusFilter() : stepTo(i - 1, e.repeat); break;
+    case 'ArrowUp': i === 0 && !$('doc-filter').hidden ? focusFilter() : stepTo(i - 1, e.repeat); break;
     case 'Home': stepTo(0); break;
     case 'End': stepTo(rows.length - 1); break;
     case 'PageDown': stepTo(Math.min(rows.length - 1, i + 10), e.repeat); break;
@@ -436,17 +439,27 @@ function showFolderMenu(r, anchor, x, y) {
 function focusFilter() {
   if (!state.root) return focusRow(Math.max(0, tree.focus));
   setSidebar(true);
+  $('doc-filter').hidden = false;
+  $('btn-filter').setAttribute('aria-pressed', true);
   $('doc-filter').focus();
   $('doc-filter').select();
 }
 
-// In the filter: Down goes into the list, Enter opens the first match, Esc clears.
+function closeFilter() {
+  const had = filterText();
+  $('doc-filter').value = '';
+  $('doc-filter').hidden = true;
+  $('btn-filter').setAttribute('aria-pressed', false);
+  if (had) renderList();
+}
+
+// In the filter: Down goes into the list, Enter opens the first match, Esc clears it, then puts it away.
 function onFilterKey(e) {
   const filter = $('doc-filter');
   if (e.key === 'ArrowDown' && tree.rows.length) focusRow(0);
   else if (e.key === 'Enter') activateRow(tree.rows.findIndex((r) => !r.folder));
   else if (e.key === 'Escape' && filter.value) { filter.value = ''; renderList(); }
-  else if (e.key === 'Escape') tree.rows.length ? focusRow(Math.max(0, tree.focus)) : filter.blur();
+  else if (e.key === 'Escape') { closeFilter(); focusRow(Math.max(0, tree.focus)); }
   else return;
   e.preventDefault();
   e.stopPropagation();
@@ -518,7 +531,7 @@ async function openFolder(dir, quiet = false) {
   setSidebar(true);
   state.collapsed = new Set(state.stubs);
   tree.shown = null;
-  $('doc-filter').value = '';
+  closeFilter();
   renderList();
   if (!quiet) showFolder(dir);
 }

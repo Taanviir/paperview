@@ -31,12 +31,10 @@ function updateTools() {
   const can = (file && CAN[state.kind]) || {};
   const editable = file && canEdit();
   $('btn-edit').hidden = !editable;
-  $('btn-compare').hidden = !file || editable;
   $('btn-save').hidden = !can.save || !state.stamps.length;
   $('btn-save').title = `${can.save} (Ctrl+S)`;
   $('btn-edit-save').hidden = !(file && editActive() && edit.files.get(state.path).dirty);
   $('more-file').hidden = !file;
-  $('btn-compare-too').hidden = !editable;
   $('btn-read').hidden = !canRead();
   if (!canRead()) stopReading();
   $('btn-web').hidden = state.kind !== 'html' || editActive();

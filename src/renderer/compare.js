@@ -159,4 +159,4 @@ window.api.onComparePath(compareWith);
 $('compare-prev').onclick = () => stepChange(-1);
 $('compare-next').onclick = () => stepChange(1);
 $('compare-close').onclick = closeCompare;
-$('btn-compare').onclick = $('btn-compare-too').onclick = pickCompare;
+$('btn-compare').onclick = pickCompare;
