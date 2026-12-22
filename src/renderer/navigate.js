@@ -32,7 +32,7 @@ function fillQuick() {
     const text = $('quick-input').value.trim();
     if (text.length >= 2 && state.files.length) quick.items.push({ search: text });
   }
-  showQuick(q ? 'No files match.' : 'Type part of a file name.');
+  showQuick(q ? 'No files match.' : '');
 }
 
 function showQuick(empty) {
@@ -60,7 +60,7 @@ function showQuick(empty) {
     li.onclick = () => chooseQuick(i);
     return li;
   }));
-  if (!quick.items.length) {
+  if (!quick.items.length && empty) {
     const li = document.createElement('li');
     li.className = 'none';
     li.textContent = empty;
