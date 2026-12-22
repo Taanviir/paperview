@@ -86,6 +86,7 @@ async function fileAction(what, p) {
     else if (what === 'rename') askRename(p);
     else if (what === 'cut') cut(pickedWith(p));
     else if (what === 'move') moveTo(pickedWith(p));
+    else if (what === 'pin') await togglePin(p);
   } catch (e) {
     toast(plainError(e), 5000);
   }

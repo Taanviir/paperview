@@ -53,10 +53,12 @@ function endBrowsing() {
   $('folder-view').hidden = true;
   viewer.inert = false;
   document.body.classList.remove('browsing');
+  markPin();
 }
 
 function showBrowsing() {
   document.body.classList.toggle('browsing', browsing());
+  markPin();
   showTitle();
   drawTabs();
   syncEditor();
@@ -267,7 +269,6 @@ function cardElement(it, i) {
 
 function cardMenu(i, card, x, y) {
   const it = cards.items[i];
-  if (it?.by?.length || it?.system) return;
   if (it?.folder) showFolderMenu(it, card, x, y);
   else if (it) showFileMenu(it.path, card, x, y);
 }

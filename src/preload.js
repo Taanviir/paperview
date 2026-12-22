@@ -28,6 +28,8 @@ contextBridge.exposeInMainWorld('api', {
   renameFile: call('rename-file'),
   makeFolder: call('make-folder'),
   moveFiles: call('move-files'),
+  getPins: call('get-pins'),
+  setPins: call('set-pins'),
   onMoveTo: (fn) => ipcRenderer.on('move-to', (_e, dir) => fn(dir)),
   startDrag: (files) => ipcRenderer.send('start-drag', files),
   fileInfo: call('file-info'),

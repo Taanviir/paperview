@@ -39,6 +39,14 @@ $('doc-list').addEventListener('dragstart', dragOut);
 $('cards-grid').addEventListener('dragstart', dragOut);
 document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.menu, [aria-haspopup]')) closeMenu(); });
 $('side-title').onclick = () => showFolder(listDir());
+// The folder the list is of, and those in the path over the cards, have a menu too.
+const placeMenu = (e, dir) => {
+  if (!dir) return;
+  e.preventDefault();
+  showFolderMenu({ folder: true, place: true, key: null, path: dir, name: baseName(trimSep(dir)) || dir }, e.target, e.clientX, e.clientY);
+};
+$('side-title').addEventListener('contextmenu', (e) => placeMenu(e, listDir()));
+$('cards-path').addEventListener('contextmenu', (e) => placeMenu(e, e.target.closest('[data-folder]')?.dataset.folder));
 $('cards-list').onclick = listThisFolder;
 $('cards-new').onclick = askNewFolder;
 $('cards-up').onclick = goUp;

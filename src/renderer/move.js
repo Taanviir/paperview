@@ -46,6 +46,7 @@ function followMove(from, to) {
   const all = places();
   for (const p of Object.keys(all)) if (map(p) !== p) { all[map(p)] = all[p]; delete all[p]; }
   localStorage.setItem(PLACES, JSON.stringify(all));
+  if (pins.list.some((p) => map(p) !== p)) setPins(pins.list.map(map));
   const h = hiddenFolders();
   if (h.paths.some((p) => map(p) !== p)) saveHidden({ ...h, paths: h.paths.map(map) });
   const files = [];

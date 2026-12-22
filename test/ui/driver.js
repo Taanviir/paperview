@@ -53,7 +53,7 @@ class Page {
 
   // Clicks the middle of an element, given as a selector or an expression, as the mouse
   // would: it has to be in view with nothing over it.
-  async click(target, modifiers = 0, count = 1) {
+  async click(target, modifiers = 0, count = 1, button = 'left') {
     const find = /^[#.[a-z]/i.test(target) && !/[()]/.test(target) ? `document.querySelector(${JSON.stringify(target)})` : target;
     const at = await this.until(`(() => {
       const el = ${find};
@@ -62,7 +62,7 @@ class Page {
       const x = r.left + r.width / 2, y = r.top + r.height / 2;
       return el.contains(document.elementFromPoint(x, y)) ? { x, y } : null;
     })()`, `${target} to be there to click`);
-    const mouse = (type) => this.send('Input.dispatchMouseEvent', { type, ...at, modifiers, button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: count });
+    const mouse = (type) => this.send('Input.dispatchMouseEvent', { type, ...at, modifiers, button, buttons: type === 'mousePressed' ? (button === 'left' ? 1 : 2) : 0, clickCount: count });
     await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });
     await mouse('mousePressed');
     await mouse('mouseReleased');
@@ -73,6 +73,14 @@ class Page {
     await mouse('mousePressed', from);
     await mouse('mouseMoved', to);
     await mouse('mouseReleased', to);
+  }
+
+  // Drops a file on an element, as Windows does at the end of a drag.
+  async drop(file, target) {
+    const at = await this.js(`(() => { const r = document.querySelector(${JSON.stringify(target)}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    for (const type of ['dragEnter', 'dragOver', 'drop']) {
+      await this.send('Input.dispatchDragEvent', { type, ...at, data: { items: [], files: [file], dragOperationsMask: 19 } });
+    }
   }
 
   type(text) { return this.send('Input.insertText', { text }); }

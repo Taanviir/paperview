@@ -21,6 +21,17 @@ const win = (places = [], opts = {}) => new Access(places, { paths: path.win32, 
 }
 
 {
+  const a = win([], { limit: 2 });
+  a.setPins(['C:\\Pinned']);
+  for (const n of [1, 2, 3]) a.grantFolder('C:\\Opened' + n);
+  assert.ok(!a.allows('C:\\Opened1\\a.pdf'), 'the oldest opened folder is forgotten');
+  assert.ok(a.allows('C:\\Pinned\\a.pdf'), 'a pinned one is not');
+  assert.deepStrictEqual(a.list(), ['C:\\Opened2', 'C:\\Opened3'], 'and is not listed as opened');
+  a.setPins([]);
+  assert.ok(!a.allows('C:\\Pinned\\a.pdf'));
+}
+
+{
   const a = win();
   a.grantFile('C:\\Users\\me\\Downloads\\contract.pdf');
   assert.ok(a.allows('C:\\Users\\me\\Downloads\\other.docx'), 'opening a file allows the files next to it');

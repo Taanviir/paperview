@@ -18,12 +18,14 @@ const { setupWeb, attachWeb, webPdf } = require('./web/main.js');
 app.commandLine.appendSwitch('enable-features', 'OverlayScrollbar');
 
 const signatureDir = () => path.join(app.getPath('userData'), 'signatures');
+const pinsPath = () => path.join(app.getPath('userData'), 'pins.json');
 const accessPath = () => path.join(app.getPath('userData'), 'access.json');
 
 // The places the page may read, kept between runs so the last session can reopen.
 let access = new Access();
 function loadAccess() {
   try { access = new Access(JSON.parse(readFileSync(accessPath(), 'utf8'))); } catch {}
+  try { access.setPins(JSON.parse(readFileSync(pinsPath(), 'utf8'))); } catch {}
 }
 function grant(p, isFolder) {
   if (isFolder) access.grantFolder(p);
@@ -39,6 +41,22 @@ const reaches = (p) => access.reaches(p, fs.realpath, fs.lstat);
 async function mustAllow(p) {
   if (!(await reaches(p))) throw new Error('Paperview can only open files in folders you opened.');
 }
+
+// Pinned folders. The page can pin only what it may already read.
+const pinned = () => [...access.pins.values()];
+ipcMain.handle('get-pins', pinned);
+ipcMain.handle('set-pins', async (_e, dirs) => {
+  const had = new Set(pinned());
+  const list = [];
+  for (const d of (Array.isArray(dirs) ? dirs : []).slice(0, 100)) {
+    if (!had.has(d)) await mustAllow(d);
+    list.push(d);
+  }
+  access.setPins(list);
+  writeFileSync(pinsPath(), JSON.stringify(pinned()));
+  return pinned();
+});
+
 const windowStatePath = () => path.join(app.getPath('userData'), 'window.json');
 
 // Asked for only when used: getting it any earlier fixes the kind of scrollbar before the
@@ -201,6 +219,7 @@ if (!app.requestSingleInstanceLock()) {
 setupPicker({
   isDoc,
   recent: () => access.list().reverse(),
+  pinned,
   pick: (p, mode) => {
     grantAny(p);
     win.webContents.send({ compare: 'compare-path', move: 'move-to' }[mode] || 'open-path', p);

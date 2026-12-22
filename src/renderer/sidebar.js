@@ -410,18 +410,22 @@ async function showHiddenAgain(kind, value) {
   if (state.root && (await loadFiles(state.root, true))) renderList();
 }
 
-// The hide menu for a folder ({ name, key }), from the file list or the card view.
+// The menu for a folder ({ name, key }), from the file list or the card view. place: the
+// one the list or the cards are of, which stays where it is.
 function showFolderMenu(r, anchor, x, y) {
-  if (!r?.folder || !state.root) return;
+  if (!r?.folder) return;
   const menu = $('folder-menu');
-  for (const b of menu.querySelectorAll('[data-how]')) b.parentElement.hidden = r.key === null;
+  const path = r.path || folderPath(r.key);
+  for (const b of menu.querySelectorAll('[data-how]')) b.parentElement.hidden = !state.root || r.key === null || r.system || Boolean(r.by?.length);
+  for (const b of menu.querySelectorAll('[data-do="cut"], [data-do="move"]')) b.parentElement.hidden = Boolean(r.place);
+  menu.querySelector('[data-do="pin"]').textContent = pinOf(path) < 0 ? 'Pin to sidebar' : 'Unpin from sidebar';
   menu.querySelector('[data-how="path"]').textContent = `Hide "${r.name}"`;
   menu.querySelector('[data-how="name"]').textContent = `Hide every folder named "${r.name}"`;
   menu.onclick = (e) => {
     const { how, do: what } = e.target.closest('button')?.dataset || {};
     if (!how && !what) return;
     closeMenu();
-    if (what) return fileAction(what, r.path || folderPath(r.key));
+    if (what) return fileAction(what, path);
     const card = browsing() ? cards.items.indexOf(r) : -1;
     if (card >= 0) hideCardFolder(card, how);
     else hideFolder(how, r);

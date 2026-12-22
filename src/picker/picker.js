@@ -5,7 +5,7 @@ const { toWindows, fromWindows, split, asFolder, parent } = PickerPaths;
 const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare;
 const MAX_ROWS = 300;
 
-const panel = { mode: 'open', twins: [], distro: null, places: null, folders: Promise.resolve([]), lists: new Map(), choices: [], pick: 0, updated: null };
+const panel = { mode: 'open', twins: [], distro: null, places: null, folders: Promise.resolve([]), lists: new Map(), start: null, choices: [], pick: 0, updated: null };
 
 window.api.onShow(async (start, mode, twins, count) => {
   Object.assign(panel, { mode, twins });
@@ -20,6 +20,7 @@ window.api.onShow(async (start, mode, twins, count) => {
   if (!$('picker').open) $('picker').showModal();
   if (twins.length) return setPath('');
   goTo(start || localStorage.getItem('last') || (await panel.places).home);
+  panel.start = $('path').value;
   // Selected, so a name typed now is looked for everywhere, while Tab and End carry on from here.
   $('path').select();
 });
@@ -67,6 +68,8 @@ async function list() {
   $('where').textContent = panel.distro || 'Windows';
   if (!panel.lists.has(path)) panel.lists.set(path, window.api.list(path));
   const found = await panel.lists.get(path);
+  // Moving something, the pinned folders come first until something is typed.
+  const pinned = panel.mode === 'move' && typed === panel.start ? pins(await panel.places).filter((c) => c.goTo + '\\' !== path && c.goTo !== path) : [];
   if (stale()) return;
   if (!found) return show([], `There is no folder ${dir}`);
 
@@ -76,6 +79,7 @@ async function list() {
     .sort(byName);
   const up = parent(dir);
   show([
+    ...pinned,
     ...(part || panel.mode === 'compare' ? [] : [{ open: path, label: `${panel.mode === 'move' ? 'Move here:' : 'Open'} ${dir}`, icon: 'folder', here: true }]),
     ...(part || !up ? [] : [{ into: up, label: '..', icon: 'folder' }]),
     ...matches(found.dirs).map((n) => ({ into: asFolder(dir + n), open: panel.mode === 'compare' ? null : path + n, label: n, icon: 'folder' })),
@@ -83,29 +87,32 @@ async function list() {
   ], part ? `Nothing in ${dir} starts with "${part}"` : `${dir} is empty`);
 }
 
+const nameOf = (dir) => dir.split('\\').filter(Boolean).pop();
+const shown = (dir) => { const { distro, text } = fromWindows(dir); return distro ? `${text} in ${distro}` : text; };
+const pins = (places) => places.pinned.map((d) => ({ open: panel.mode === 'compare' ? null : d, goTo: d, label: nameOf(d), icon: 'folder', where: 'Pinned · ' + shown(d) }));
+
 // Nothing typed, or not a path: the places to start from, narrowed by what's typed.
 async function showPlaces(query, stale) {
   const p = await panel.places;
   if (stale()) return;
   $('where').hidden = true;
-  const name = (dir) => dir.split('\\').filter(Boolean).pop();
-  const shown = (dir) => { const { distro, text } = fromWindows(dir); return distro ? `${text} in ${distro}` : text; };
   const all = [
     ...panel.twins.map((f) => ({ open: f, label: f.split('\\').slice(-2).join(' / '), icon: FileTypes.kindOf(f), where: 'Same name, next folder' })),
-    ...p.recent.slice(0, 6).map((d) => ({ open: panel.mode === 'compare' ? null : d, goTo: d, label: name(d), icon: 'recent', where: shown(d) })),
-    ...[p.home, ...p.folders].map((d) => ({ goTo: d, label: d === p.home ? 'Home' : name(d), icon: 'folder', where: d })),
+    ...pins(p),
+    ...p.recent.filter((d) => !p.pinned.includes(d)).slice(0, 6).map((d) => ({ open: panel.mode === 'compare' ? null : d, goTo: d, label: nameOf(d), icon: 'recent', where: shown(d) })),
+    ...[p.home, ...p.folders].map((d) => ({ goTo: d, label: d === p.home ? 'Home' : nameOf(d), icon: 'folder', where: d })),
     ...p.drives.map((d) => ({ goTo: d, label: d, icon: 'drive', where: 'Drive' })),
     ...p.distros.map((d) => ({ distro: d, label: d, icon: 'drive', where: 'WSL' })),
   ];
   const q = query.toLowerCase();
   const places = all.filter((c) => (c.label + ' ' + c.where).toLowerCase().includes(q));
-  const found = q ? await findFolders(q, p.recent) : [];
+  const found = q ? await findFolders(q, [...p.pinned, ...p.recent]) : [];
   if (stale()) return;
   const has = new Set(found.map((c) => c.goTo));
   show([...found, ...places.filter((c) => !has.has(c.goTo))], 'No folder found. Type more of its name, or a path such as C:\\ or /home.');
 }
 
-// Folders anywhere with these letters in their path, best first. One opened before beats
+// Folders anywhere with these letters in their path, best first. One pinned or opened before beats
 // others that match as well.
 async function findFolders(q, recent) {
   const before = new Set(recent);
@@ -131,7 +138,7 @@ async function lowered() {
   const folders = await panel.folders;
   if (folders !== loweredFrom) {
     loweredFrom = folders;
-    loweredList = [...new Set([...(await panel.places).recent, ...folders])].map((d) => [d, fromWindows(d).text.toLowerCase()]);
+    loweredList = [...new Set([...(await panel.places).pinned, ...(await panel.places).recent, ...folders])].map((d) => [d, fromWindows(d).text.toLowerCase()]);
   }
   return loweredList;
 }

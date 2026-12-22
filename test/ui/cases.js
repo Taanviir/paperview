@@ -216,6 +216,58 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
       await says('Item 3');
     },
 
+    'a folder is pinned, gone to, moved into, reordered and unpinned': async () => {
+      await open('notes.txt');
+      const pin = async (target) => {
+        await main.click(target, 0, 1, 'right');
+        await main.click('#folder-menu [data-do="pin"]');
+      };
+      const names = () => main.js("[...document.querySelectorAll('#pins .name')].map((n) => n.textContent)");
+      assert(await main.js("document.getElementById('pins').hidden"), 'nothing shows before something is pinned');
+      await pin("[...document.querySelectorAll('#doc-list li.folder')].find((l) => l.title === 'more')");
+      await main.until("document.querySelectorAll('#pins button').length === 1", 'the first pin');
+      await pin('#side-title');
+      await main.until("document.querySelectorAll('#pins button').length === 2", 'the second pin');
+      assert.deepEqual(await names(), ['more', 'docs']);
+
+      await main.click('#pins button:first-child');
+      await main.until("!document.getElementById('folder-view').hidden && [...document.querySelectorAll('.card')].some((c) => c.title.endsWith('item 3.txt'))", 'what is in the pinned folder');
+      await main.key('Escape');
+      await showing('notes.txt');
+
+      const from = path.join(docs, 'people.csv'), to = path.join(docs, 'more', 'people.csv');
+      await main.js(`void (moving.dragged = [${JSON.stringify(from)}])`);
+      await main.drop(from, '#pins button:first-child');
+      for (let n = 0; n < 100 && !fs.existsSync(to); n++) await wait(30);
+      assert(fs.existsSync(to) && !fs.existsSync(from), 'the file dropped on the pin is in its folder');
+      await main.until("document.getElementById('toast').textContent.includes('Ctrl+Z')");
+      await main.js('void document.activeElement.blur()');
+      await main.key('Ctrl+z');
+      for (let n = 0; n < 100 && !fs.existsSync(from); n++) await wait(30);
+      assert(fs.existsSync(from) && !fs.existsSync(to), 'and back again');
+
+      const middle = (n) => main.js(`(() => { const r = document.querySelectorAll('#pins button')[${n}].getBoundingClientRect(); return { x: r.left + 40, y: r.top + r.height / 2 }; })()`);
+      const [first, second] = [await middle(0), await middle(1)];
+      await main.drag(first, { x: second.x, y: second.y + 10 });
+      await main.until("document.querySelector('#pins .name').textContent === 'docs'", 'the pins to change places');
+      assert(await main.js("document.getElementById('folder-view').hidden"), 'dragging a pin does not open it');
+      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(docs, '..', 'settings', 'pins.json'))).map((p) => path.basename(p)), ['docs', 'more']);
+
+      await main.js(`focusRow(tree.rows.findIndex((r) => r.path?.endsWith('notes.txt')))`);
+      await main.key('Ctrl+m');
+      const picker = await pageAt(/picker\/index\.html/);
+      await picker.until("document.visibilityState === 'visible' && document.querySelector('#list li')?.textContent.includes('Pinned')", 'the pins first in Move to');
+      assert.equal(await picker.js("document.querySelector('#list .label').textContent"), 'more', 'not the folder it is in already');
+      await picker.key('Escape');
+
+      for (const left of [1, 0]) {
+        await main.click('#pins button', 0, 1, 'right');
+        await main.click('#pin-menu [data-do="pin"]');
+        await main.until(`document.querySelectorAll('#pins button').length === ${left}`, 'a pin to go');
+      }
+      assert(await main.js("document.getElementById('pins').hidden"));
+    },
+
     'typing in the filter leaves only the matches': async () => {
       await main.key('Ctrl+Shift+f');
       await main.type('item 5');

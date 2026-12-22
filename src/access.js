@@ -22,6 +22,7 @@ class Access {
     this.key = (p) => fold(paths.resolve(p)).replace(/[\\/]+$/, '') || paths.sep;
     this.inside = new Map();  // folders found to be inside -> when
     this.places = new Map();  // key -> path as given, newest last
+    this.pins = new Map();  // the same for pinned folders, which are never forgotten
     for (const p of places) this.grantFolder(p);
   }
 
@@ -31,6 +32,10 @@ class Access {
     this.places.delete(k);
     this.places.set(k, dir);
     while (this.places.size > this.limit) this.places.delete(this.places.keys().next().value);
+  }
+
+  setPins(dirs) {
+    this.pins = new Map(dirs.map((d) => [this.key(d), d]));
   }
 
   grantFile(file) {
@@ -43,7 +48,7 @@ class Access {
     const k = this.key(p);
     const sep = this.path.sep;
     const drive = isWslDrive(k);
-    return [...this.places].filter(([place]) => (!drive || isWslDrive(place))
+    return [...this.places, ...this.pins].filter(([place]) => (!drive || isWslDrive(place))
       && (k === place || k.startsWith(place.endsWith(sep) ? place : place + sep))).map(([, dir]) => dir);
   }
 

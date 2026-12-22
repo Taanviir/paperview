@@ -84,11 +84,22 @@ Point at a folder in the list and click the eye to hide it, or select it and pre
 
 **Ctrl+Alt+H** shows what's hidden, among the other folders. The eye or Ctrl+H on one puts it back, or on one hidden by name, every folder with that name. After you hide a folder the next row is selected, so you can hide several in a row.
 
+## Pinned folders
+
+Right-click a folder and pick **Pin to sidebar** to keep it at the top of the file list, for places you go to often. It works on folders in the list, on cards, on the name above the list and on the parts of a path.
+
+- Click a pinned folder to browse it. The file list stays as it is, and Alt+← goes back. To list its files instead, right-click it and pick **Open in the file list**.
+- Drop files on it to move them there.
+- Drag it up or down to change its place, or press Ctrl+↑ or Ctrl+↓ on it.
+- Right-click it for **Unpin**.
+
+Pinned folders also come first in **Move to…** and in the Open panel's list of places.
+
 ## Moving files
 
 Any of these moves a file or a folder:
 
-- **Drag** it onto a folder: a card, a row in the list, or a part of the path at the top.
+- **Drag** it onto a folder: a card, a row in the list, a [pinned folder](#pinned-folders), or a part of the path at the top.
 - **Cut and paste**: Ctrl+X on it, go to the other folder, then Ctrl+V. The other folder can be anywhere, so Ctrl+O works in between.
 - **Move to…** (Ctrl+M, or the right-click menu): type a few letters of the folder's name and press Enter.
 

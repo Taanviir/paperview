@@ -14,8 +14,8 @@ let loaded = null;
 let mode = 'open';  // or 'compare': a file to compare the open one with; 'move': a folder to move files to
 
 // isDoc: whether a file is worth listing. recent: the folders opened before,
-// newest first. pick: called with the file or folder picked.
-function setupPicker({ isDoc, recent, pick }) {
+// newest first. pinned: the pinned ones. pick: called with the file or folder picked.
+function setupPicker({ isDoc, recent, pinned, pick }) {
   const handle = (channel, fn) => ipcMain.handle(channel, (e, ...args) => {
     if (e.sender !== view?.webContents) throw new Error('Only the Open panel can do this.');
     return fn(...args);
@@ -23,6 +23,7 @@ function setupPicker({ isDoc, recent, pick }) {
 
   handle('picker-places', async () => ({
     recent: recent(),
+    pinned: pinned(),
     home: app.getPath('home'),
     folders: ['desktop', 'documents', 'downloads'].map((k) => app.getPath(k)),
     drives: await drives(),
