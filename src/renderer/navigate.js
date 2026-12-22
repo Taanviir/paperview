@@ -22,11 +22,9 @@ function fillQuick() {
       .map((p) => ({ path: p, recent: true }));
   } else {
     const typed = $('quick-input').value.trim().toLowerCase();
+    const rels = lowerPaths(state.files, root);
     const found = state.files
-      .map((p) => {
-        const rel = p.slice(root.length + 1).toLowerCase();
-        return { path: p, score: Math.max(nameScore(typed, rel), rel.includes(q) ? IN_A_ROW : -1) };
-      })
+      .map((p, i) => ({ path: p, score: Math.max(nameScore(typed, rels[i]), rels[i].includes(q) ? IN_A_ROW : -1) }))
       .filter((x) => x.score >= 0)
       .sort((a, b) => b.score - a.score || a.path.length - b.path.length);
     // Scattered letters are worth showing only when nothing matches better.

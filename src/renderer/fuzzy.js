@@ -8,7 +8,7 @@ function fuzzyScore(query, rel) {
     const i = rel.indexOf(ch, at);
     if (i < 0) return -1;
     run = i === at ? run + 1 : 0;
-    score += 1 + run * 2 + (i >= name ? 3 : 0) + (i === 0 || /[\\/ ._-]/.test(rel[i - 1]) ? 4 : 0);
+    score += 1 + run * 2 + (i >= name ? 3 : 0) + (i === 0 || '\\/ ._-'.includes(rel[i - 1]) ? 4 : 0);
     at = i + 1;
   }
   return score - rel.length / 100;
@@ -19,6 +19,9 @@ function fuzzyScore(query, rel) {
 // rarely buried deep. Several words can each be anywhere in the path, the last in the name.
 const IN_A_ROW = 50;  // scores from here on
 function nameScore(query, path) {
+  // Most files miss a letter, so that's settled first.
+  let from = 0;
+  if (!/\s/.test(query)) for (const ch of query) if (!(from = path.indexOf(ch, from) + 1)) return -1;
   const words = query.split(/\s+/).filter(Boolean);
   const parts = path.split(/[\\/]/).filter(Boolean);
   const name = parts.at(-1) || path;

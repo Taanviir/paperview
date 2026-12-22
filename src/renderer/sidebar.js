@@ -64,47 +64,76 @@ function renderList() {
 // The row of what's in the window: the open file, or the folder being browsed.
 const isCurrentRow = (r) => (browsing() && !follow.path ? r.folder && r.key === cards.key : r.path === herePath());
 
+// Each file's path below root in lower case, for searching, kept until the files change.
+const lowerCache = new WeakMap();
+function lowerPaths(files, root) {
+  let known = lowerCache.get(files);
+  if (known?.root !== root) lowerCache.set(files, (known = { root, paths: files.map((f) => f.slice(root.length + 1).toLowerCase()) }));
+  return known.paths;
+}
+
 // The files as a tree of folders, each sorted once. Rebuilt only when the files, the
-// opened folder or the filter change; folding and opening files reuse it.
-let treeCache = {};
+// opened folder or the filter change; folding and opening files reuse it. The whole tree is
+// kept beside the filtered one.
+let treeCache = {}, wholeTree = {};
 function folderTree(files, root, query) {
-  const sort = state.sort;
-  if (treeCache.files === files && treeCache.root === root && treeCache.query === query && treeCache.sort === sort && treeCache.times === state.times) return treeCache.top;
+  const { sort, times } = state;
+  const fits = (t) => t.files === files && t.root === root && t.query === query && t.sort === sort && t.times === times;
+  if (fits(wholeTree)) treeCache = wholeTree;
+  if (fits(treeCache)) return treeCache.top;
+  const byDate = sort === 'date';
   const top = { dirs: new Map(), files: [], count: 0 };
   for (const name of state.stubs) if (!query) top.dirs.set(name, { dirs: new Map(), files: [] });
-  for (const f of files) {
-    const rel = f.slice(root.length + 1);
-    if (query && !rel.toLowerCase().includes(query)) continue;
-    const parts = rel.split(/[\\/]/);
-    let node = top;
-    node.count++;
-    for (let i = 0; i < parts.length - 1; i++) {
-      let child = node.dirs.get(parts[i]);
-      if (!child) node.dirs.set(parts[i], (child = { dirs: new Map(), files: [], count: 0 }));
-      node = child;
-      node.count++;
+  // Taken from the whole tree, by name, what matches is in order already.
+  const sorted = query && !byDate && folderTree(files, root, '') && treeCache.order;
+  const from = sorted || files;
+  const lower = query && lowerPaths(from, root);
+  let last, node;  // files of one folder mostly come together
+  from.forEach((f, i) => {
+    if (query && !lower[i].includes(query)) return;
+    const cut = Math.max(f.lastIndexOf('\\'), f.lastIndexOf('/'));
+    const dir = f.slice(root.length + 1, Math.max(cut, root.length + 1));
+    if (dir !== last) {
+      node = top;
+      for (const part of dir ? dir.split(/[\\/]/) : []) {
+        let child = node.dirs.get(part);
+        if (!child) node.dirs.set(part, (child = { dirs: new Map(), files: [], count: 0 }));
+        node = child;
+      }
+      last = dir;
     }
-    const name = parts.at(-1);
+    const name = f.slice(cut + 1);
     const dot = name.lastIndexOf('.');
     node.files.push({ folder: false, key: f, path: f, name: dot > 0 ? name.slice(0, dot) : name, ext: dot > 0 ? name.slice(dot) : '', full: name });
-  }
-  // By date: newest first, and folders by their newest file, so recent work rises to
-  // the top at every level. Ties and unknown times fall back to the name.
-  const time = (f) => state.times[f.path] || 0;
-  (function latest(node) {
-    node.latest = Math.max(0, ...node.files.map(time), ...[...node.dirs.values()].map(latest));
-    return node.latest;
+  });
+  // How many files are below each folder. By date: newest first, and folders by their newest
+  // file, so recent work rises to the top at every level. Ties and unknown times fall back
+  // to the name.
+  const time = (f) => times[f.path] || 0;
+  (function sum(node) {
+    const stub = !('count' in node);
+    let count = node.files.length;
+    node.latest = 0;
+    if (byDate) for (const f of node.files) node.latest = Math.max(node.latest, time(f));
+    for (const child of node.dirs.values()) {
+      count += sum(child);
+      node.latest = Math.max(node.latest, child.latest);
+    }
+    if (!stub) node.count = count;
+    return count;
   })(top);
-  const byDate = sort === 'date';
   // order: every file in the order the tree shows them with all folders open.
   const order = [];
   (function walk(node, depth) {
-    node.dirs = new Map([...node.dirs].sort((a, b) => (byDate && b[1].latest - a[1].latest) || byName(a[0], b[0])));
-    node.files.sort((a, b) => (byDate && time(b) - time(a)) || byName(a.full, b.full));
+    if (!sorted) {
+      node.dirs = new Map([...node.dirs].sort((a, b) => (byDate && b[1].latest - a[1].latest) || byName(a[0], b[0])));
+      node.files.sort((a, b) => (byDate && time(b) - time(a)) || byName(a.full, b.full));
+    }
     for (const child of node.dirs.values()) walk(child, depth + 1);
     for (const f of node.files) { f.depth = depth; order.push(f.path); }
   })(top, 0);
-  treeCache = { files, root, query, sort, times: state.times, top, order };
+  treeCache = { files, root, query, sort, times, top, order };
+  if (!query) wholeTree = treeCache;
   return top;
 }
 
