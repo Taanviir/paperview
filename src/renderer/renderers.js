@@ -206,6 +206,9 @@ async function renderPptx(bytes, host) {
     fitMode: 'none',
     zoomPercent: 100,
     zipLimits: RECOMMENDED_ZIP_LIMITS,
+    // Slides and pictures are read when they're drawn.
+    lazySlides: true,
+    lazyMedia: true,
     pdfjs: false,
     // The library's own way takes slides away again once out of view, along with anything
     // placed on them. mountLater, from the patch in patches/, hands over the drawing instead.
