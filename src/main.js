@@ -101,6 +101,7 @@ function createWindow() {
     minHeight: 400,
     backgroundColor: nativeTheme().shouldUseDarkColors ? '#1c1c20' : '#e8e8ea',
     title: 'Paperview',
+    show: false,
     webPreferences: { preload: path.join(__dirname, 'preload.js') },
   });
   noteInput(win.webContents);
@@ -108,7 +109,9 @@ function createWindow() {
   // Placed after creation: a first window given x and y gets resized a few pixels as
   // Windows applies display scaling, and would grow every launch.
   if (saved) win.setPosition(saved.x, saved.y);
+  // Shown only once it's in place, or it would open small and then grow. Maximizing shows it.
   if (saved?.maximized) win.maximize();
+  else win.show();
   win.on('close', () => {
     const maximized = win.isMaximized();
     // getNormalBounds reads a few pixels small under display scaling, so the window
