@@ -260,6 +260,16 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
       await showing('people.csv');
     },
 
+    'the page keeps its width whether or not it scrolls, and a video gets all of it': async () => {
+      const lane = () => main.js('viewer.offsetWidth - viewer.clientWidth');
+      await open('people.csv');
+      assert.equal(await lane(), 12, 'a short file');
+      await open('paper.pdf');
+      assert.equal(await lane(), 12, 'a long one');
+      assert.equal(await main.js("(viewer.classList.add('playing'), viewer.offsetWidth - viewer.clientWidth)"), 0, 'a video');
+      await main.js("viewer.classList.remove('playing')");
+    },
+
     'zooming and fitting change the size': async () => {
       await open('report.docx');
       const zoom = () => main.js("parseInt(document.getElementById('btn-fit').textContent)");

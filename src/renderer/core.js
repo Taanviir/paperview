@@ -75,7 +75,9 @@ async function busy(work) {
 
 function setDocLoaded(loaded) {
   $('empty').hidden = loaded;
-  $('btn-fit').hidden = !loaded || Boolean(state.view?.media);
+  const playing = Boolean(state.view?.media);
+  viewer.classList.toggle('playing', playing);
+  $('btn-fit').hidden = !loaded || playing;
   updateTools();
 }
 

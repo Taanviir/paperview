@@ -15,8 +15,8 @@ require('./voice/main.js');
 const { setupMedia } = require('./media.js');
 const { setupWeb, attachWeb, webPdf } = require('./web/main.js');
 
-// Scrollbars that float over the content and fade when idle, as in VS Code, so a page
-// that starts to scroll doesn't shift sideways by a scrollbar's width.
+// HTML files shown as pages get scrollbars that float over them, so a page that starts to
+// scroll doesn't shift sideways. Paperview's own are in style.css.
 app.commandLine.appendSwitch('enable-features', 'OverlayScrollbar');
 // A window that opens behind others counts as covered, and Chromium then doesn't draw it: once
 // uncovered it stayed blank until a click. So it draws whenever it isn't minimized.
