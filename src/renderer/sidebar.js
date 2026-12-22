@@ -9,15 +9,16 @@
 // and only the rows in view are drawn, each 28px high. Laying out every row made each
 // resize and each rebuild take hundreds of milliseconds.
 const ROW = 28;
-const tree = { rows: [], focus: -1, shown: null };  // shown: the open file last scrolled to
+const tree = { rows: [], focus: -1, shown: null, dir: '' };  // shown: the open file last scrolled to; dir: the folder listed
 
 // What the filter holds. It opens every folder with a match, so folding waits until it's clear.
-const filterText = () => (state.root ? $('doc-filter').value.trim().toLowerCase() : '');
+const filterText = () => $('doc-filter').value.trim().toLowerCase();
 
 function renderList() {
-  $('btn-filter').hidden = !state.root;
-  if (!state.root) $('doc-filter').hidden = true;
   const dir = listDir();
+  $('doc-filter').hidden = !dir;
+  if (dir !== tree.dir) $('doc-filter').value = '';
+  tree.dir = dir;
   $('btn-browse').hidden = !dir;
   $('side-title').textContent = dir ? baseName(trimSep(dir)) || dir : 'Open';
   $('btn-side').title = state.root ? `${state.root}\n${state.reading ? 'Reading…' : `${state.files.length.toLocaleString()} files`}` : '';
@@ -53,7 +54,7 @@ function renderList() {
   const same = focused ? rows.findIndex((r) => r.key === focused.key) : -1;
   const keep = same >= 0 && (focused.folder || !opened || current < 0);
   tree.focus = keep ? same : current >= 0 ? current : rows.length ? 0 : -1;
-  list.dataset.empty = rows.length ? '' : state.root ? (query ? 'No matches.' : 'No files here.') : '';
+  list.dataset.empty = rows.length ? '' : query ? 'No matches.' : state.root ? 'No files here.' : '';
   list.style.height = (rows.length || (list.dataset.empty ? 1 : 0)) * ROW + 'px';
   // Only for a newly opened file: any other redraw leaves the list where the user put it.
   if (opened && current >= 0) scrollRowIntoView(current);
@@ -437,29 +438,24 @@ function showFolderMenu(r, anchor, x, y) {
 }
 
 function focusFilter() {
-  if (!state.root) return focusRow(Math.max(0, tree.focus));
   setSidebar(true);
-  $('doc-filter').hidden = false;
-  $('btn-filter').setAttribute('aria-pressed', true);
   $('doc-filter').focus();
   $('doc-filter').select();
 }
 
-function closeFilter() {
+function clearFilter() {
   const had = filterText();
   $('doc-filter').value = '';
-  $('doc-filter').hidden = true;
-  $('btn-filter').setAttribute('aria-pressed', false);
   if (had) renderList();
 }
 
-// In the filter: Down goes into the list, Enter opens the first match, Esc clears it, then puts it away.
+// In the filter: Down goes into the list, Enter opens the first match, Esc clears it, then goes into the list.
 function onFilterKey(e) {
   const filter = $('doc-filter');
   if (e.key === 'ArrowDown' && tree.rows.length) focusRow(0);
   else if (e.key === 'Enter') activateRow(tree.rows.findIndex((r) => !r.folder));
-  else if (e.key === 'Escape' && filter.value) { filter.value = ''; renderList(); }
-  else if (e.key === 'Escape') { closeFilter(); focusRow(Math.max(0, tree.focus)); }
+  else if (e.key === 'Escape' && filter.value) clearFilter();
+  else if (e.key === 'Escape') focusRow(Math.max(0, tree.focus));
   else return;
   e.preventDefault();
   e.stopPropagation();
@@ -531,7 +527,7 @@ async function openFolder(dir, quiet = false) {
   if (!quiet) setSidebar(true);
   state.collapsed = new Set(state.stubs);
   tree.shown = null;
-  closeFilter();
+  clearFilter();
   renderList();
   if (!quiet) showFolder(dir);
 }

@@ -19,7 +19,7 @@ Paperview opens:
 
 Any other file opens as text, with code in its language's colours. Of a big one, the first 2 MB show. A file that holds data instead of text, such as a program or a zip, shows a page saying so, with a button to find it in Explorer. That includes old .doc and .ppt files. Old .xls files do open, since the spreadsheet reader handles them.
 
-Press Ctrl+O, or click the folder's name at the top left and pick **Open**, and type a few letters of a folder's name to go there, wherever it is: `hack`, Enter. Several words can come from anywhere in its path, such as `hackathon studio`. It finds folders in your home folder, on Windows and in the WSL distributions you've used, and beside any folder you opened before. Folders you opened before come first.
+Press Ctrl+O, or click the folder's name over the file list and pick **Open**, and type a few letters of a folder's name to go there, wherever it is: `hack`, Enter. Several words can come from anywhere in its path, such as `hackathon studio`. It finds folders in your home folder, on Windows and in the WSL distributions you've used, and beside any folder you opened before. Folders you opened before come first.
 
 Or type a path, and the panel lists what's under it:
 
@@ -31,7 +31,7 @@ Or type a path, and the panel lists what's under it:
 
 You can also drop a file or folder on the window, or use the right-click menu if you [installed it](installing.md).
 
-A folder opens with every file in it and its subfolders, grouped by subfolder. Click the magnifier, or press Ctrl+Shift+F, and type to narrow the list. Esc clears the filter, and Esc again puts it away. Hidden and system folders are skipped.
+A folder opens with every file in it and its subfolders, grouped by subfolder. Type in the search box over the list, or press Ctrl+Shift+F first, to narrow it. Esc clears the box, and Esc again goes into the list. Hidden and system folders are skipped.
 
 With a single file open, the sidebar lists the other files in its folder. Click one to switch to it, or step through the list with the arrow keys: ← and → from anywhere, ↑ and ↓ in the list. They skip files in folded folders. Click a folder to [browse it](#browsing-folders), or the arrow beside it to only fold or unfold it. Opening a file unfolds the folders above it.
 
@@ -47,7 +47,7 @@ Files open in tabs, as in VS Code. Clicking through the file list or stepping wi
 
 ### The top of the window
 
-One row holds the open files' tabs, **Edit** for text and code, and **⋯** with everything else, each with its shortcut. **Save** appears once there's something to save. The page number and the zoom show in the page's bottom right corner while you scroll or zoom, then fade. Point at the corner to see them again. Click the page number to go to a page, and the zoom to fit the window or go back to actual size.
+One row holds the open files' tabs, the path of the folder you're [browsing](#browsing-folders), **Edit** for text and code, and **⋯** with everything else, each with its shortcut. **Save** appears once there's something to save. The page number and the zoom show in the page's bottom right corner while you scroll or zoom, then fade. Point at the corner to see them again. Click the page number to go to a page, and the zoom to fit the window or go back to actual size.
 
 ## Getting around
 
@@ -61,7 +61,7 @@ One row holds the open files' tabs, **Edit** for text and code, and **⋯** with
 
 ## The file list
 
-Ctrl+B, or the button just right of the list at the top, hides the list and gives the page the whole window. Drag the list's right edge to make it wider; double-click the edge to reset it. Paperview remembers both, and the window's size and place, for next time.
+Ctrl+B or the button at the top left hides the list and gives the page the whole window. Drag the list's right edge to make it wider; double-click the edge to reset it. Paperview remembers both, and the window's size and place, for next time.
 
 Click the folder's name for the list's options. **Sort by newest** puts the most recently changed files, and the folders holding them, first. **Read the folder again** does what F5 does, and **Fold all folders** closes them all. Point at the name to see the full path and how many files there are.
 
@@ -90,11 +90,11 @@ Point at a folder in the list and click the eye to hide it, or select it and pre
 
 ## Pinned folders
 
-Right-click a folder and pick **Pin to sidebar** to keep it at the top of the file list, for places you go to often. It works on folders in the list, on cards, on the name above the list and on the parts of a path.
+Right-click a folder and pick **Pin to sidebar** to keep it as a tile at the top of the sidebar, for places you go to often. It works on folders in the list, on cards, on the name above the list and on the parts of a path. The tile has the folder's first letter, or a sign for Downloads, Documents, Desktop, Pictures, Videos and Music. Point at it for the full name and path.
 
 - Click a pinned folder to go there: the file list and the page both show it. Alt+← goes back to the folder and file you were on.
 - Drop files on it to move them there.
-- Drag it up or down to change its place, or press Ctrl+↑ or Ctrl+↓ on it.
+- Drag it to change its place, or press Ctrl and an arrow key on it.
 - Right-click it for **Unpin**.
 
 Pinned folders also come first in **Move to…** and in the Open panel's list of places.
@@ -163,7 +163,7 @@ It compares the text, so a change only in a picture or a chart doesn't show.
 
 Click a folder in the list and what's in it fills the window, like large icons in Explorer. **Ctrl+G** does the same for the open file's folder, and goes back to the file when pressed again. So does Esc. The folder's name at the top of the list shows the whole opened folder.
 
-- Folders show how many files they hold. Click one, or press Enter, to go into it. **Alt+↑** or Backspace goes up, and so does the path at the top. From a file, Alt+↑ goes to its folder. It also goes above the folder you opened. The path shows the nearest folders up there in grey, and a click goes to one. The list on the left stays on the folder you opened; **Open this folder** (Ctrl+Shift+O) puts the one you're looking at in it.
+- Folders show how many files they hold. Click one, or press Enter, to go into it. **Alt+↑** or Backspace goes up, and so do the arrow and the path in the top bar. From a file, Alt+↑ goes to its folder. It also goes above the folder you opened. The path shows the nearest folders up there in grey, and a click goes to one. The list on the left stays on the folder you opened; **Open this folder** (Ctrl+Shift+O) puts the one you're looking at in it.
 - Pictures and PDFs show a preview: the picture, or a PDF's first page.
 - Click a file, or press Enter on it, to open it.
 - Type, or press Ctrl+F, to search every file under the opened folder. Outside it, the search covers the folder you're looking at.
@@ -308,7 +308,7 @@ F1, or **⋯** and **Keyboard shortcuts**, shows these in the app.
 | Ctrl+Shift+U | Read aloud |
 | Ctrl+Shift+G | Go to page |
 | Ctrl+B | Show or hide the file list |
-| Ctrl+Shift+F | Filter the file list |
+| Ctrl+Shift+F | Search the file list |
 | Ctrl+G | Browse the folder, or back to the file |
 | Alt+↑ | Up: the file's folder, then the one it's in |
 | Ctrl+Shift+O | Put the folder you're browsing in the file list |

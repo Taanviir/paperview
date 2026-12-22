@@ -320,16 +320,15 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
       await says('Item 3');
     },
 
-    'the button after the list hides it, and moves to the edge with the tabs': async () => {
+    'hiding the list leaves its button where it is, and the tabs beside it': async () => {
       await open('notes.txt');
       const at = () => main.js("['#btn-sidebar', '#tabs'].map((s) => { const r = document.querySelector(s).getBoundingClientRect(); return { left: Math.round(r.left), right: Math.round(r.right) }; })");
       const shownAt = await at();
       await main.click('#btn-sidebar');
       await wait(400);
       const hiddenAt = await at();
-      const list = await main.js("document.getElementById('sidebar').offsetWidth");
-      assert(shownAt[0].left > list && shownAt[1].left >= shownAt[0].right, `with the list ${list} wide, the button is at ${shownAt[0].left}`);
-      assert(hiddenAt[0].left < 20 && hiddenAt[1].left >= hiddenAt[0].right && hiddenAt[1].left < 60, `the tabs start at ${hiddenAt[1].left}`);
+      assert.deepEqual(hiddenAt[0], shownAt[0]);
+      assert(hiddenAt[1].left >= hiddenAt[0].right && hiddenAt[1].left < 60, `the tabs start at ${hiddenAt[1].left}`);
       await main.click('#btn-sidebar');
       await wait(400);
       assert.deepEqual(await at(), shownAt);
@@ -373,8 +372,14 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
       await main.until("document.getElementById('side-title').textContent === 'docs' && tree.rows.some((r) => r.path?.endsWith('notes.txt'))", 'the file list to go back too');
       await main.key('Alt+ArrowRight');
       await main.until("document.getElementById('side-title').textContent === 'more' && browsing()", 'forward to the pinned folder');
-      await main.click("[...document.querySelectorAll('#pins button')].find((b) => b.textContent === 'docs')");
+      await main.click("[...document.querySelectorAll('#pins button')].find((b) => b.querySelector('.name').textContent === 'docs')");
       await main.until("document.getElementById('side-title').textContent === 'docs'", 'the other pin');
+      assert(await main.js("document.querySelector('.toolbar').contains(document.getElementById('cards-path')) && document.getElementById('cards-path').innerText.endsWith('docs')"), 'the path is in the top bar');
+      await main.js("void document.querySelector('#pins button').focus()");
+      await main.key('ArrowRight');
+      assert.equal(await main.js("document.activeElement.querySelector('.name').textContent"), 'docs', 'the arrows go along the pins');
+      await main.key('ArrowDown');
+      assert.equal(await main.js('document.activeElement.id'), 'doc-filter', 'and down to the search box');
       await open('notes.txt');
 
       const from = path.join(docs, 'people.csv'), to = path.join(docs, 'more', 'people.csv');
@@ -388,9 +393,9 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
       for (let n = 0; n < 100 && !fs.existsSync(from); n++) await wait(30);
       assert(fs.existsSync(from) && !fs.existsSync(to), 'and back again');
 
-      const middle = (n) => main.js(`(() => { const r = document.querySelectorAll('#pins button')[${n}].getBoundingClientRect(); return { x: r.left + 40, y: r.top + r.height / 2 }; })()`);
+      const middle = (n) => main.js(`(() => { const r = document.querySelectorAll('#pins button')[${n}].getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
       const [first, second] = [await middle(0), await middle(1)];
-      await main.drag(first, { x: second.x, y: second.y + 10 });
+      await main.drag(first, { x: second.x + 20, y: second.y });
       await main.until("document.querySelector('#pins .name').textContent === 'docs'", 'the pins to change places');
       assert(await main.js("document.getElementById('folder-view').hidden"), 'dragging a pin does not open it');
       assert.deepEqual(JSON.parse(fs.readFileSync(path.join(docs, '..', 'settings', 'pins.json'))).map((p) => path.basename(p)), ['docs', 'more']);
@@ -417,7 +422,8 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
       await main.key('Escape');
       await main.until("document.querySelectorAll('#doc-list li.file').length > 1", 'the whole list again');
       await main.key('Escape');
-      assert(!(await main.js(shown('doc-filter'))), 'Esc again puts the filter away');
+      assert(await main.js("document.getElementById('doc-list').contains(document.activeElement)"), 'Esc again goes into the list');
+      assert(await main.js(shown('doc-filter')), 'the box stays');
     },
 
     'the Open panel opens over the window and closes': async () => {

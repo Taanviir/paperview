@@ -190,9 +190,9 @@ window.addEventListener('keydown', (e) => {
   if (!player || browsing() || state.presenting || e.altKey || document.querySelector('dialog[open], .menu:not([hidden])')) return;
   if (el.matches('select, textarea, [contenteditable], input:not(.media-seek, .media-volume)')) return;
   const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
-  // On another row of the file list, the keys are the list's.
+  // On another row of the file list, or a pin, the keys are its own.
   const row = el.closest('[role=treeitem]');
-  if (row && !row.classList.contains('current')) return;
+  if ((row && !row.classList.contains('current')) || el.closest('#pins')) return;
   if (mod) {
     if (e.shiftKey || (k !== 'arrowup' && k !== 'arrowdown')) return;
     player.faster(k === 'arrowup' ? 1 : -1);

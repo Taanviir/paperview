@@ -59,11 +59,15 @@ body { display: flex; flex-direction: column; background: var(--bg); }
   gap: 4px;
   flex: none;
   height: var(--bar);
-  padding: 0 10px 0 8px;
+  padding-right: 10px;
   background: var(--panel);
   box-shadow: inset 0 -1px var(--line);
 }
-#btn-sidebar { flex: none; }
+/* The sidebar's button keeps its place in the corner, over the sidebar's top or, with it
+   hidden, over the start of the bar. */
+.corner { position: absolute; top: 0; left: 0; z-index: 6; display: flex; align-items: center; height: var(--bar); padding-left: 7px; }
+body.side-hidden .toolbar { padding-left: 42px; }
+body.animate .toolbar { transition: padding-left 180ms cubic-bezier(0.2, 0, 0, 1); }
 .grow { flex: 1; }
 button.action { border-color: var(--line); }
 button.icon svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; vertical-align: middle; }
@@ -95,7 +99,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   display: flex;
   flex-direction: column;
   background: var(--panel);
-  padding: 0 6px 8px;
+  padding: var(--bar) 6px 8px;
 }
 body.animate #sidebar { transition: margin-left 180ms cubic-bezier(0.2, 0, 0, 1), visibility 180ms; }
 body.side-hidden #sidebar { margin-left: calc(-1 * var(--side-w, 250px)); visibility: hidden; }
@@ -120,13 +124,11 @@ body.resizing #viewer { pointer-events: none; }
    panel's, so the scrollbar does too. */
 .side-list { flex: 1; min-height: 0; overflow-y: auto; position: relative; margin: 0 -6px -8px; padding: 0 6px 8px; }
 /* The folder's name starts where the icons under it do. */
-.side-head { flex: none; display: flex; align-items: center; height: var(--bar); }
+.side-head { flex: none; display: flex; align-items: center; height: 32px; }
 .side-name { display: flex; align-items: center; gap: 4px; min-width: 0; padding: 5px 8px; font-weight: 600; }
 .side-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .side-name i { display: flex; }
 .side-name .ic { flex: none; width: 14px; height: 14px; color: var(--muted); }
-#btn-filter { flex: none; margin-left: auto; color: var(--muted); }
-#btn-filter[aria-pressed="true"] { background: var(--hover); color: var(--text); }
 /* Rows are placed by index; only the ones in view exist (see renderList). */
 /* contain keeps a change inside the list from laying out the rest of the page. */
 #doc-list { list-style: none; margin: 0; padding: 0; position: relative; contain: strict; }
@@ -188,18 +190,20 @@ body.previewing .web-view { left: 50%; border-left: 1px solid var(--line); }
 body.web:has(#find-bar:not([hidden])) .web-view { padding-top: 56px; }
 body.web .toast { top: 5px; bottom: auto; }
 
-/* Browsing a folder: its cards over the page, with its path at the top. */
+/* Browsing a folder: its cards over the page, with its path in the bar. */
 .folder-view { position: absolute; inset: 0; z-index: 10; display: flex; flex-direction: column; background: var(--bg); }
 body.browsing :is(.spot, .hl-pop) { display: none; }
 body.browsing :is(.find-bar, .text-bar) { display: none; }
-.cards-head { flex: none; display: flex; align-items: center; gap: 8px; padding: 10px 18px 0 12px; }
-.cards-path { flex: 1; min-width: 0; display: flex; align-items: center; overflow: hidden; }
+/* The path shares the bar with the tabs, which come after it. */
+.cards-head { flex: 0 1 auto; min-width: 180px; max-width: 65%; display: flex; align-items: center; gap: 6px; height: 100%; padding: 0 8px; border-right: 1px solid var(--line); }
+.cards-head > .icon { flex: none; }
+.cards-path { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; overflow: hidden; }
 /* Short of room, the folders furthest up give way first. */
 .cards-path button { flex: 0 1 auto; min-width: 26px; padding: 3px 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cards-path button.above { flex-shrink: 50; color: var(--muted); }
 .cards-path button:last-child { flex-shrink: 0.1; font-weight: 600; }
 .cards-path .sep { color: var(--muted); }
-#cards-search { flex: none; width: 220px; padding: 3px 8px; font: inherit; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
+#cards-search { flex: 0 1 200px; min-width: 90px; padding: 3px 8px; font: inherit; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
 #cards-search:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
 #cards-list { flex: none; padding: 2px 10px; }
 .cards-note { margin: 0; padding: 10px 18px 0; color: var(--muted); }
@@ -230,26 +234,18 @@ body.browsing :is(.find-bar, .text-bar) { display: none; }
 .drop-on { outline: 2px solid var(--accent); outline-offset: -2px; background-color: var(--sel-bg) !important; }
 .cards-picked { flex: none; color: var(--accent); }
 
-.pins { flex: none; display: flex; flex-direction: column; max-height: 40%; overflow-y: auto; margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
-.pins button { flex: none; display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border: none; border-radius: 6px; background: none; text-align: left; white-space: nowrap; }
-.pins button:hover { background: var(--hover-soft); }
+.pins { flex: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(68px, 1fr)); gap: 6px; max-height: 40%; overflow-y: auto; margin-bottom: 8px; padding: 1px 0; }
+.pins button { display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 0; padding: 7px 5px 6px; border: none; border-radius: 9px; background: var(--hover); font-size: 11px; line-height: 14px; }
+.pins button:hover { background: var(--active); }
 .pins button.current { background: var(--sel-bg); color: var(--sel-fg); }
-.pins button.dragged { background: var(--active); }
+.pins button.dragged { opacity: 0.5; }
 .pins button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.pins .ic { flex: none; width: 15px; height: 15px; color: var(--muted); }
-.pins .current .ic { color: inherit; }
-.pins .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.pins .where { flex: none; max-width: 50%; margin-left: auto; padding-left: 8px; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 11px; }
+.pins .ic { flex: none; width: 24px; height: 24px; }
+.pins :is(.name, .where) { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pins .where { color: var(--muted); font-size: 10px; line-height: 11px; }
 
-#doc-filter {
-  width: 100%;
-  margin: 2px 0 6px;
-  padding: 5px 8px;
-  font: inherit;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--surface);
-}
+#doc-filter { flex: none; margin: 2px 0 8px; padding: 6px 9px; font: inherit; color: inherit; border: none; border-radius: 8px; background: var(--hover); }
+#doc-filter::placeholder { color: var(--muted); }
 #doc-filter:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
 
 /* The open files, at the start of the bar, with the active tab running into the page. */
@@ -310,7 +306,7 @@ body.previewing #doc .pv-text { width: 600px; padding: 28px 36px; }
 .ahead { position: absolute; top: 0; left: 0; width: 100%; height: 100%; contain: strict; overflow: clip; opacity: 0; pointer-events: none; z-index: -1; }
 .ahead .stage { position: absolute; top: 0; left: 0; right: 0; }
 @media (prefers-reduced-motion: reduce) {
-  body.animate #sidebar { transition: none; }
+  body.animate :is(#sidebar, .toolbar) { transition: none; }
 }
 /* Videos and music: the file fills the window, with its controls along the bottom. */
 .pv-media { position: relative; display: flex; align-items: center; justify-content: center; background: #000; color: #fff; overflow: hidden; }
@@ -684,7 +680,7 @@ dialog.keys { width: min(860px, 94vw); }
   :root { --paper-ours: #fff; --text: #1f1f23; --muted: #6b6b73; --line: #d4d4d8; --rule: #e4e4e8; --subtle: #f3f3f5; color-scheme: light; }
   @page { margin: 0; }
   body { display: block; background: #fff; }
-  .toolbar, .tabs, #sidebar, #sidebar-edge, .busy, .ahead, .folder-view, .web-view, .text-bar, .toast, .empty, .find-bar, .read-bar, .spot, .info-panel { display: none !important; }
+  .corner, .toolbar, .tabs, #sidebar, #sidebar-edge, .busy, .ahead, .folder-view, .web-view, .text-bar, .toast, .empty, .find-bar, .read-bar, .spot, .info-panel { display: none !important; }
   #doc { padding-top: 0 !important; }
   .main, .pane, .below, .page, .work, #viewer { display: block; overflow: visible; }
   .editor-slot { display: none; }
@@ -736,7 +732,7 @@ dialog.rename { width: min(440px, 92vw); }
 .hint.err { color: #c62828; min-height: 1em; margin: 6px 0 0; }
 
 /* Present mode: the page alone on a dark screen. */
-body.presenting .toolbar, body.presenting .tabs, body.presenting #sidebar, body.presenting #sidebar-edge,
+body.presenting .corner, body.presenting .toolbar, body.presenting .tabs, body.presenting #sidebar, body.presenting #sidebar-edge,
 body.presenting .info-panel, body.presenting .text-bar, body.presenting .find-bar, body.presenting .spot { display: none !important; }
 body.presenting #viewer { background: #111; overflow: hidden; cursor: pointer; }
 body.presenting #doc .pv-page { box-shadow: none; }

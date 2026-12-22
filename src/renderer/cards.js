@@ -30,7 +30,7 @@ function showFolder(dir, { focus = true, at } = {}) {
   cards.picked.clear();
   $('cards-search').value = '';
   $('cards-search').hidden = true;
-  $('folder-view').hidden = false;
+  $('folder-view').hidden = $('cards-head').hidden = false;
   viewer.inert = true;
   drawCards();
   rememberVisit({ root: listDir(), folder: dir });
@@ -51,7 +51,7 @@ function leaveFolder() {
 function endBrowsing() {
   if (!browsing()) return;
   cards.open = false;
-  $('folder-view').hidden = true;
+  $('folder-view').hidden = $('cards-head').hidden = true;
   viewer.inert = false;
   document.body.classList.remove('browsing');
   markPin();
