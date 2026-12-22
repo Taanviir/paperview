@@ -53,7 +53,7 @@ pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`)
 | `src/renderer/diff.js` | The word diff behind Compare. Also used by the test. |
 | `src/renderer/file-types.js` | The file types Paperview draws, and telling text from data for the rest. Used by `src/main.js`, the page and the installer. |
 | `build/` | The icon, the build script and its helpers, and `windows/install.ps1`, which `pnpm install:win` runs. |
-| `patches/` | Fixes to two libraries, applied by pnpm. pptx-renderer left out chart labels written as multi-level lists (as pptxgenjs writes them), and now lets `renderPptx` decide when each slide is drawn. docx-preview laid out tab stops on a half-second timer; now `renderDocx` runs that step itself, so nothing waits. |
+| `patches/` | Fixes to two libraries, applied by pnpm. pptx-renderer left out chart labels written as multi-level lists (as pptxgenjs writes them), and now lets `renderPptx` decide when each slide is drawn. docx-preview laid out tab stops on a half-second timer; now `renderDocx` runs that step itself, so nothing waits. It also takes a zip that's already open, so a file is unzipped once. |
 | `build/wsl/paperview` | The `paperview` shell command. It ships in the app's `resources/wsl` folder and finds `Paperview.exe` from there. |
 | `test/stamp.test.js` | The DOCX writer: items land on the paragraph they were shown next to, and the saved file still opens. |
 | `test/access.test.js` | Reads stay inside opened places (case, `..`, look-alike folder names, WSL), and each save path works once. |
@@ -72,10 +72,10 @@ pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`)
 
 - Word documents: [docx-preview](https://github.com/VolodymyrBaydalka/docxjs).
 - Slides: [pptx-renderer](https://github.com/aiden0z/pptx-renderer), loaded on demand from its standalone browser build. `package.json` leaves its other builds and ECharts (60 MB) out of the package, since the standalone build bundles what it needs.
-  Every slide has its place at once, but only the first two are drawn before the deck shows. The rest follow as they come into view or while the user pauses, and Find, Compare and Export PDF wait for all of them.
+  Every slide has its place at once, but only the first two are read and drawn before the deck shows. The rest follow as they come into view or while the user pauses, and Find, Compare and Export PDF wait for all of them.
 - Text and code: blocks of about 8,000 characters, of which the browser lays out only the ones in view.
 - PDFs: [PDF.js](https://mozilla.github.io/pdf.js/). Every page is laid out from its size at once, but drawn only as it scrolls near, at exactly the size it's shown, and again after a zoom. `line()` in `renderers.js` lines each drawing up with the screen's pixels, which keeps small text and thin lines sharp. A text layer over each page makes the text selectable. Save PDF writes the items onto the original file with [pdf-lib](https://pdf-lib.js.org).
-- Spreadsheets: [SheetJS](https://sheetjs.com), drawn as HTML tables, one for every 100 rows, so the browser can skip laying out the ones out of view. The npm `xlsx` package is stuck at 0.18.5 with known security bugs, so `package.json` takes SheetJS from its own CDN.
+- Spreadsheets: [SheetJS](https://sheetjs.com), drawn as HTML tables, one for every 100 rows, so the browser can skip laying out the ones out of view. `sheet-worker.js` reads them in a worker, one sheet at a time, so a big workbook doesn't freeze the window. The npm `xlsx` package is stuck at 0.18.5 with known security bugs, so `package.json` takes SheetJS from its own CDN.
 - Images: the browser's own decoder.
 - Markdown: [markdown-it](https://github.com/markdown-it/markdown-it) with raw HTML turned off, [highlight.js](https://highlightjs.org) for code and [Mermaid](https://mermaid.js.org) for diagrams, in its strict mode.
 
