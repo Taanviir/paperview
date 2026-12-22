@@ -121,17 +121,12 @@ function markPageFields(xml) {
 
 async function prepareWordXml(bytes) {
   const zip = await JSZip.loadAsync(bytes);
-  let changed = false;
   for (const file of zip.file(/^word\/(document|header\d*|footer\d*)\.xml$/)) {
     const xml = await file.async('string');
-    let out = realTabs(markPageFields(xml));
-    if (file.name === 'word/document.xml') out = blendShading(out);
-    if (out !== xml) {
-      zip.file(file.name, out);
-      changed = true;
-    }
+    const out = realTabs(markPageFields(xml));
+    zip.file(file.name, file.name === 'word/document.xml' ? blendShading(out) : out);
   }
-  return changed ? zip.generateAsync({ type: 'uint8array', compression: 'STORE' }) : bytes;
+  return zip;  // the patch in patches/ lets docx-preview take it as it is
 }
 
 // Fills the page-number markers: each page's own number, and the page count.
