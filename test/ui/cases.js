@@ -1,0 +1,218 @@
+// What the interface tests do, in order, in one window. Each says what a person would notice.
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+
+module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
+  const row = (name) => `document.querySelector('#doc-list li[title$=${JSON.stringify('\\\\' + name)}]')`;
+  const showing = (name) => main.until(`document.title.startsWith(${JSON.stringify(name + ' ')}) && document.getElementById('folder-view').hidden`, `${name} to open`);
+  const says = (text) => main.until(`document.getElementById('doc').innerText.includes(${JSON.stringify(text)})`, `"${text}" on the page`);
+  const open = async (name) => { await main.click(row(name)); await showing(name); };
+  const more = async (button) => { await main.click('#btn-more'); await main.click(button); };
+  const shown = (id) => `!document.getElementById('${id}').hidden`;
+
+  // Adds text to the open file from the menu, saves a copy, and returns the copy.
+  async function addTextAndSave(name) {
+    await more('#btn-text');
+    await main.until('document.activeElement.isContentEditable', 'the new text to take typing');
+    await main.type('Signed by Ada');
+    assert.equal(await main.js("document.querySelector('.stamp .text').innerText"), 'Signed by Ada');
+    const target = saveAs(name);
+    await main.click('#btn-save');
+    await showing(name);
+    assert.equal(await main.js("document.querySelectorAll('.stamp').length"), 0);
+    return fs.readFileSync(target);
+  }
+
+  return {
+    'a folder given at the start is listed': async () => {
+      await main.until(row('report.docx'));
+      assert(await main.js(row('people.csv')));
+    },
+
+    'every kind of file shows what is in it': async () => {
+      for (const [name, text] of [['report.docx', 'P5 Signature:'], ['paper.pdf', 'Page one of the paper'], ['deck.pptx', 'Opening slide'], ['book.xlsx', 'January'], ['people.csv', 'Taipei'], ['notes.txt', 'Second line'], ['readme.md', 'Reading list']]) {
+        await open(name);
+        await says(text);
+      }
+      await open('picture.png');
+      await main.until("document.querySelector('#doc img')?.naturalWidth > 0", 'the picture');
+    },
+
+    'a workbook changes sheets': async () => {
+      await open('book.xlsx');
+      await main.click("[...document.querySelectorAll('.sheet-tabs button')].find((b) => b.textContent === 'Income')");
+      await says('5400');
+      assert(!(await main.js("document.getElementById('doc').innerText.includes('1200')")));
+    },
+
+    'an HTML file runs as a page, and its code can be read': async () => {
+      await open('page.html');
+      const page = await pageAt(/page\.html/);
+      await page.until("document.querySelector('h1').textContent === 'Drawn by its script'");
+      await more('#btn-web');
+      await says('Drawn by its script');
+      await more('#btn-web');
+    },
+
+    'text added to a Word file is saved in a copy': async () => {
+      const before = fs.readFileSync(path.join(docs, 'report.docx'));
+      await open('report.docx');
+      const saved = await addTextAndSave('report signed.docx');
+      assert(saved.length > before.length, 'the copy holds more than the original');
+      assert(fs.readFileSync(path.join(docs, 'report.docx')).equals(before), 'the original is as it was');
+      await main.until("[...document.querySelectorAll('#doc img')].some((i) => i.naturalWidth > 0)", 'the saved text in the copy');
+    },
+
+    'text added to a PDF is saved in a copy': async () => {
+      await open('paper.pdf');
+      const saved = await addTextAndSave('paper signed.pdf');
+      assert(saved.length > fs.statSync(path.join(docs, 'paper.pdf')).size);
+      await says('Page one of the paper');
+    },
+
+    'added text can be moved with the mouse and removed': async () => {
+      await open('paper.pdf');
+      await more('#btn-text');
+      await main.until('document.activeElement.isContentEditable');
+      await main.type('Moved');
+      await main.key('Escape');
+      const at = () => main.js("(() => { const r = document.querySelector('.stamp .text').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()");
+      const from = await at();
+      const mouse = (type, x, y) => main.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: 1, clickCount: 1 });
+      await mouse('mousePressed', from.x, from.y);
+      await mouse('mouseMoved', from.x + 60, from.y + 40);
+      await mouse('mouseReleased', from.x + 60, from.y + 40);
+      const to = await at();
+      assert(Math.abs(to.x - from.x - 60) < 3 && Math.abs(to.y - from.y - 40) < 3, `moved by ${to.x - from.x}, ${to.y - from.y}`);
+      await main.click('.stamp .del');
+      await main.until("!document.querySelector('.stamp') && document.getElementById('btn-save').hidden");
+    },
+
+    'a text file is edited and saved, keeping its line endings': async () => {
+      await open('notes.txt');
+      await main.click('#btn-edit');
+      const editor = await pageAt(/editor\/index\.html/);
+      await editor.click('.cm-line');
+      await editor.key('Ctrl+a');
+      await editor.type('Changed line');
+      await main.click('#btn-edit-save');
+      await main.until("document.getElementById('btn-edit-save').hidden", 'the changes to be saved');
+      assert.equal(fs.readFileSync(path.join(docs, 'notes.txt'), 'utf8'), 'Changed line');
+      await main.click('#btn-edit');
+      await says('Changed line');
+    },
+
+    'find counts the matches': async () => {
+      await open('paper.pdf');
+      await main.key('Ctrl+f');
+      await main.until("document.activeElement.id === 'find-input'");
+      await main.type('of the paper');
+      await main.until("/2/.test(document.getElementById('find-count').textContent)", 'two matches');
+      await main.key('Escape');
+      await main.until("document.getElementById('find-bar').hidden");
+    },
+
+    'the menu works with the mouse and the keyboard': async () => {
+      await open('report.docx');
+      await main.click('#btn-more');
+      await main.until(shown('more-menu'));
+      const first = await main.js('document.activeElement.id');
+      await main.key('ArrowDown');
+      assert.notEqual(await main.js('document.activeElement.id'), first);
+      await main.key('Escape');
+      await main.until("document.getElementById('more-menu').hidden");
+      await main.click('#btn-more');
+      await main.click('#viewer');
+      await main.until("document.getElementById('more-menu').hidden");
+    },
+
+    'every shortcut in the menu is in the list of shortcuts': async () => {
+      await main.key('F1');
+      await main.until("document.getElementById('keys-dialog').open");
+      const missing = await main.js("(() => { const plain = (s) => s.replace(/[\\s+]/g, ''); const all = plain(document.getElementById('keys-dialog').textContent); return [...document.querySelectorAll('.menu [data-key]')].map((b) => b.dataset.key).filter((k) => !all.includes(plain(k))); })()");
+      await main.key('Escape');
+      assert.deepEqual(missing, []);
+    },
+
+    'quick open finds a file by letters of its name': async () => {
+      await main.key('Ctrl+p');
+      await main.until("document.getElementById('quick-dialog').open");
+      await main.type('peop');
+      await main.until("document.querySelector('#quick-list li')?.textContent.includes('people')");
+      await main.key('Enter');
+      await showing('people.csv');
+    },
+
+    'zooming and fitting change the size': async () => {
+      await open('report.docx');
+      const zoom = () => main.js("parseInt(document.getElementById('btn-fit').textContent)");
+      await main.key('Ctrl+1');
+      assert.equal(await zoom(), 100);
+      await main.key('Ctrl+=');
+      assert.equal(await zoom(), 110);
+      await main.key('Ctrl+-');
+      assert.equal(await zoom(), 100);
+      await main.key('Ctrl+0');
+    },
+
+    'files open in tabs of their own, and close': async () => {
+      const tabs = () => main.js("document.querySelectorAll('#tabs [role=tab]').length");
+      await open('readme.md');
+      await main.click(row('people.csv'), 2);
+      await showing('people.csv');
+      const n = await tabs();
+      assert(n >= 2, `${n} tabs`);
+      await main.key('Ctrl+w');
+      await main.until(`document.querySelectorAll('#tabs [role=tab]').length < ${n} || document.getElementById('tabs').hidden`, 'the tab to close');
+    },
+
+    'a folder shows as cards, which keep their size when the list closes': async () => {
+      await main.click('#side-title');
+      await main.until(shown('folder-view'));
+      const size = () => main.js("(() => { const r = document.querySelector('.card').getBoundingClientRect(); return [r.width, r.height].map(Math.round).join(' by '); })()");
+      const before = await size();
+      await main.key('Ctrl+b');
+      await wait(400);
+      assert.equal(await size(), before);
+      await main.key('Ctrl+b');
+      await wait(400);
+      await main.click("[...document.querySelectorAll('.card.folder')].find((c) => c.title.endsWith('more'))");
+      await main.click("[...document.querySelectorAll('.card')].find((c) => c.title.endsWith('item 3.txt'))");
+      await showing('item 3.txt');
+      await says('Item 3');
+    },
+
+    'typing in the filter leaves only the matches': async () => {
+      await main.key('Ctrl+Shift+f');
+      await main.type('item 5');
+      await main.until("document.querySelectorAll('#doc-list li.file').length === 1");
+      await main.key('Escape');
+      await main.until("document.querySelectorAll('#doc-list li.file').length > 1", 'the whole list again');
+    },
+
+    'the Open panel opens over the window and closes': async () => {
+      await main.click('#btn-open');
+      const picker = await pageAt(/picker\/index\.html/);
+      await picker.until("document.visibilityState === 'visible' && document.body.innerText.length > 20");
+      await picker.key('Escape');
+      await main.until('document.hasFocus()');
+    },
+
+    'closing a file with unsaved text asks first': async () => {
+      await open('report.docx');
+      await more('#btn-text');
+      await main.until('document.activeElement.isContentEditable');
+      await main.type('Not saved');
+      await main.key('Escape');
+      await main.js('answer = false');
+      await main.click(row('people.csv'));
+      await main.until('questions.length === 1', 'the question');
+      assert(await main.js("document.title.startsWith('report.docx')"));
+      assert.equal(await main.js("document.querySelectorAll('.stamp').length"), 1);
+      await main.js('answer = true');
+      await open('people.csv');
+      assert.equal(await main.js('questions.splice(0).length'), 2);
+    },
+  };
+};

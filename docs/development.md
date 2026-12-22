@@ -10,6 +10,7 @@ You need Node 22 or later and pnpm. The build and install scripts run from WSL o
 pnpm install
 pnpm test
 pnpm build:win
+pnpm test:ui
 pnpm install:win
 ```
 
@@ -17,6 +18,7 @@ pnpm install:win
 | --- | --- |
 | `pnpm test` | Runs the tests below. GitHub Actions runs them on every push. |
 | `pnpm build:win` | Runs `build/build-win.sh`, which makes everything a release needs in `dist/`: the installer `Paperview-Setup-<version>.exe`, its `.blockmap` and `latest.yml` (installed copies read these to update), and `Paperview-win-x64.zip`. |
+| `pnpm test:ui` | Opens the app that `build:win` made and uses it with real clicks and keys, off the screen and with its own settings and files. Takes a few seconds; run it before every release. `pnpm test:ui text` runs only the tests with "text" in their name. GitHub Actions runs them on Windows, from source, on every push. |
 | `pnpm install:win` | Runs the installer quietly, closing and reopening a running Paperview. See [installing.md](installing.md). |
 | `pnpm start` | Runs the app from source. On Linux this needs Electron's system libraries (`libnss3`, `libasound2`). |
 
@@ -57,6 +59,8 @@ pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`)
 | `build/wsl/paperview` | The `paperview` shell command. It ships in the app's `resources/wsl` folder and finds `Paperview.exe` from there. |
 | `test/stamp.test.js` | The DOCX writer: items land on the paragraph they were shown next to, and the saved file still opens. |
 | `test/access.test.js` | Reads stay inside opened places (case, `..`, look-alike folder names, WSL), and each save path works once. |
+| `test/ui/` | The interface tests. `cases.js` has the tests, `driver.js` clicks and types inside Electron, `fixtures.mjs` makes the files they open, and `run.mjs` starts it all. When one fails, a picture of the window is kept. |
+| `test/names.test.js` | No two of the page's scripts use the same name. |
 | `test/picker-paths.test.js` | Typed Windows and Linux paths lead to the right folders. |
 | `test/diff.test.js` | The word diff finds what was removed and added. |
 | `test/file-types.test.js` | Text and data are told apart. |

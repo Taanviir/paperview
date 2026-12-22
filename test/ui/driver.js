@@ -1,0 +1,139 @@
+// Runs inside Electron: starts Paperview as usual, then uses its window with real clicks and
+// keys, and writes what happened to report.txt. See run.mjs.
+const { app, dialog, webContents } = require('electron');
+const fs = require('fs');
+const path = require('path');
+
+const config = JSON.parse(fs.readFileSync(app.commandLine.getSwitchValue('ui-config'), 'utf8'));
+const report = (line) => fs.appendFileSync(path.join(config.out, 'report.txt'), line + '\n');
+app.setPath('userData', config.userData);
+// The window sits off the screen, where Chromium would otherwise stop drawing it.
+for (const s of ['disable-renderer-backgrounding', 'disable-backgrounding-occluded-windows']) app.commandLine.appendSwitch(s);
+
+const errors = [];   // anything any page logged as an error during the test
+const asked = [];    // questions Windows would have shown
+let saveTo = null;   // where the next Save dialog saves
+dialog.showSaveDialog = async () => ({ canceled: !saveTo, filePath: saveTo });
+dialog.showMessageBox = async (_w, o) => { asked.push(o.message); return { response: o.cancelId ?? 0 }; };
+dialog.showMessageBoxSync = (_w, o) => { asked.push(o.message); return o.cancelId ?? 0; };
+
+app.on('web-contents-created', (_e, contents) => {
+  contents.on('console-message', (e) => { if (e.level === 'error') errors.push(e.message); });
+  contents.on('render-process-gone', (_e2, d) => errors.push('a page crashed: ' + d.reason));
+});
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// One page: the main one, the editor, an HTML file, or the Open panel.
+class Page {
+  constructor(contents) { this.contents = contents; }
+
+  send(method, params) {
+    const d = this.contents.debugger;
+    if (!d.isAttached()) {
+      d.attach();
+      // Keys go where they would if the window had the keyboard.
+      d.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+    }
+    return d.sendCommand(method, params);
+  }
+
+  js(code) { return this.contents.executeJavaScript(code, true); }
+
+  // Waits until the expression is true, and returns it.
+  async until(code, what = code) {
+    const end = Date.now() + 10000;
+    for (;;) {
+      const value = await this.js(code);
+      if (value) return value;
+      if (Date.now() > end) throw new Error(`waited for ${what}`);
+      await wait(30);
+    }
+  }
+
+  // Clicks the middle of an element, given as a selector or an expression, as the mouse
+  // would: it has to be in view with nothing over it.
+  async click(target, modifiers = 0, count = 1) {
+    const find = /^[#.[a-z]/i.test(target) && !/[()]/.test(target) ? `document.querySelector(${JSON.stringify(target)})` : target;
+    const at = await this.until(`(() => {
+      const el = ${find};
+      const r = el?.getBoundingClientRect();
+      if (!r?.width || el.disabled) return null;
+      const x = r.left + r.width / 2, y = r.top + r.height / 2;
+      return el.contains(document.elementFromPoint(x, y)) ? { x, y } : null;
+    })()`, `${target} to be there to click`);
+    const mouse = (type) => this.send('Input.dispatchMouseEvent', { type, ...at, modifiers, button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: count });
+    await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });
+    await mouse('mousePressed');
+    await mouse('mouseReleased');
+  }
+
+  type(text) { return this.send('Input.insertText', { text }); }
+
+  // 'Ctrl+Shift+P', 'Enter', 'F1'
+  async key(name) {
+    const parts = name.split(/\+(?=.)/);
+    const key = parts.pop();
+    const modifiers = parts.reduce((n, m) => n | { Alt: 1, Ctrl: 2, Shift: 8 }[m], 0);
+    const codes = { Enter: 13, Escape: 27, Tab: 9, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, '=': 187, '-': 189 };
+    const code = codes[key] ?? (/^F\d+$/.test(key) ? 111 + Number(key.slice(1)) : key.toUpperCase().charCodeAt(0));
+    const event = { modifiers, key: key.length === 1 && modifiers & 8 ? key.toUpperCase() : key, windowsVirtualKeyCode: code };
+    await this.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...event });
+    if (key === 'Enter') await this.send('Input.dispatchKeyEvent', { type: 'char', ...event, text: '\r' });
+    await this.send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
+  }
+}
+
+// The page whose address matches, once it's there.
+async function pageAt(pattern) {
+  for (let i = 0; i < 300; i++) {
+    const found = webContents.getAllWebContents().find((c) => !c.isDestroyed() && pattern.test(c.getURL()) && !c.isLoading());
+    if (found) return new Page(found);
+    await wait(30);
+  }
+  throw new Error('no page at ' + pattern);
+}
+
+const inTime = (work, ms) => Promise.race([work, wait(ms).then(() => { throw new Error(`took over ${ms / 1000} seconds`); })]);
+
+app.once('browser-window-created', (_e, win) => {
+  win.setPosition(-20000, 0);
+  win.setSize(1200, 850);
+  win.webContents.once('did-finish-load', async () => {
+    let failed = 0, passed = 0;
+    try {
+      const main = new Page(win.webContents);
+      // The page's own questions would wait for someone to click. Yes, unless a test says no.
+      await main.js('window.questions = []; window.answer = true; void (window.confirm = (q) => { questions.push(q); return answer; })');
+      const cases = require('./cases.js')({
+        main, pageAt, wait, docs: config.docs,
+        saveAs: (name) => (saveTo = path.join(config.docs, name)),
+      });
+      for (const [name, run] of Object.entries(cases)) {
+        if (config.only && !name.includes(config.only)) continue;
+        errors.length = asked.length = 0;
+        await main.js('questions.length = 0; answer = true');
+        try {
+          await inTime(run(), 30000);
+          asked.push(...await main.js('questions'));
+          if (errors.length) throw new Error('logged: ' + errors.join(' | '));
+          if (asked.length) throw new Error('asked: ' + asked.join(' | '));
+          passed++;
+          report('ok - ' + name);
+        } catch (e) {
+          failed++;
+          report(`not ok - ${name}\n    ${[e.message, ...errors].join('\n    ')}`);
+          const shot = await inTime(win.webContents.capturePage(), 3000).catch(() => null);
+          if (shot) fs.writeFileSync(path.join(config.out, `failed ${failed}.png`), shot.toPNG());
+        }
+      }
+      report(failed || !passed ? `${failed} failed, ${passed} passed` : `ok - all ${passed} interface tests passed`);
+    } catch (e) {
+      report('not ok - ' + e.stack);
+    }
+    app.exit(failed ? 1 : 0);
+  });
+});
+setTimeout(() => { report('not ok - gave up after 4 minutes'); app.exit(1); }, 240000);
+
+require(path.join(config.app, 'src', 'main.js'));
