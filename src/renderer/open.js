@@ -166,8 +166,9 @@ async function loadFiles(dir, deep) {
   pdfText.clear();
   if (r.truncated) toast('This folder is very large; only part of it is listed.', 5000);
   if (state.sort === 'date') await loadTimes();
-  // Load the slide renderer in the background when slides are one click away.
+  // Get ready in the background for slides and sheets that are one click away.
   if (state.files.some((f) => extOf(f) === 'pptx')) requestIdleCallback(() => loadPptx().catch(() => {}));
+  if (state.files.some((f) => kindOf(f) === 'sheet')) requestIdleCallback(readySheets);
   return true;
 }
 

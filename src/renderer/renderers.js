@@ -627,15 +627,36 @@ async function savePdf() {
 
 // ---------- spreadsheets ----------
 
-let xlsxModule;
-const loadXlsx = () =>
-  (xlsxModule ||= Promise.all([import(NODE_MODULES + 'xlsx/xlsx.mjs'), import(NODE_MODULES + 'xlsx/dist/cpexcel.full.mjs')])
-    .then(([XLSX, cp]) => { XLSX.set_cptable(cp); return XLSX; })
-    .catch((e) => { xlsxModule = null; throw e; }));
-
-// A sheet this big is shown in part: a table of a million cells would freeze the window.
-const MAX_CELLS = 250000;
-const MAX_ROWS = 5000;
+// Asks sheet-worker.js, one worker for each file. Starting one takes a while, and it reads
+// faster after its first file, so one is kept ready and used again.
+let spareWorker;
+const readySheets = () => (spareWorker ||= new Worker('sheet-worker.js', { type: 'module' }));
+function sheetReader() {
+  const worker = readySheets();
+  spareWorker = null;
+  const asked = new Map();
+  let count = 0;
+  const fail = (e) => { asked.forEach(({ reject }) => reject(e)); asked.clear(); };
+  worker.onmessage = ({ data: { id, value, error } }) => {
+    if (!asked.has(id)) return;
+    const { resolve, reject } = asked.get(id);
+    asked.delete(id);
+    if (error) reject(new Error(error));
+    else resolve(value);
+  };
+  worker.onerror = (e) => fail(new Error(e.message || 'The spreadsheet reader did not start'));
+  return {
+    ask: (message) => new Promise((resolve, reject) => {
+      asked.set(++count, { resolve, reject });
+      worker.postMessage({ id: count, ...message });
+    }),
+    stop: () => {
+      if (asked.size || spareWorker) worker.terminate();
+      else (spareWorker = worker).postMessage({ source: '' });  // lets go of the file
+      fail(new Error('Closed'));
+    },
+  };
+}
 
 // The room a cell needs for the widest of these, as style.css draws it.
 let measure;
@@ -653,14 +674,21 @@ function textWidth(texts) {
 // usable, and the browser lays out only the blocks in view.
 const BLOCK_ROWS = 100;
 async function renderSheet(bytes, host, path) {
-  const XLSX = await loadXlsx();
   const ext = extOf(path);
-  // cellStyles is what makes SheetJS read column widths.
-  const opts = { sheetRows: MAX_ROWS + 1, cellDates: true, cellStyles: true };
-  const wb = ext === 'csv' || ext === 'tsv'
-    ? XLSX.read(decodeText(bytes), { ...opts, type: 'string', FS: ext === 'tsv' ? '\t' : undefined })
-    : XLSX.read(bytes, { ...opts, type: 'array' });
-  if (!wb.SheetNames.length) throw new Error('No sheets');
+  const reader = sheetReader();
+  let names, first;
+  try {
+    [names, first] = await Promise.all([
+      reader.ask({ ext, source: ext === 'csv' || ext === 'tsv' ? decodeText(bytes) : bytes }),
+      reader.ask({ sheet: 0 }),
+    ]);
+  } catch (e) {
+    reader.stop();
+    throw e;
+  }
+  // The other sheets are read while the first is on screen.
+  const sheets = names.map((_, i) => (i ? null : Promise.resolve(first)));
+  const sheet = (i) => (sheets[i] ||= reader.ask({ sheet: i }));
 
   const view = document.createElement('div');
   view.className = 'pv-sheets';
@@ -674,46 +702,40 @@ async function renderSheet(bytes, host, path) {
 
   let filled = Promise.resolve();
   let turn = 0;
-  function show(name) {
+  async function show(i) {
     const mine = ++turn;
-    [...tabs.children].forEach((t) => t.setAttribute('aria-selected', t.dataset.name === name));
-    const ws = wb.Sheets[name];
+    [...tabs.children].forEach((t, n) => t.setAttribute('aria-selected', n === i));
+    const ws = i ? await sheet(i) : first;
+    if (mine !== turn) return;
     note.hidden = true;
-    if (!ws['!ref']) {
+    if (!ws) {
       page.replaceChildren(Object.assign(document.createElement('p'), { className: 'sheet-empty', textContent: 'This sheet is empty.' }));
       return;
     }
-    const range = XLSX.utils.decode_range(ws['!ref']);
-    const cols = range.e.c - range.s.c + 1;
-    const lastRow = Math.min(range.e.r, range.s.r + Math.floor(MAX_CELLS / cols) - 1, range.s.r + MAX_ROWS - 1);
-    if (lastRow < range.e.r || (ws['!fullref'] && ws['!fullref'] !== ws['!ref'])) {
+    const { firstRow, firstCol, lastRow, letters, merges } = ws;
+    const lastCol = firstCol + letters.length - 1;
+    if (ws.cut) {
       note.hidden = false;
-      note.textContent = `Showing the first ${(lastRow - range.s.r + 1).toLocaleString()} rows.`;
+      note.textContent = `Showing the first ${(lastRow - firstRow + 1).toLocaleString()} rows.`;
     }
-    const letters = Array.from({ length: cols }, (_, i) => XLSX.utils.encode_col(range.s.c + i));
-    const cellAt = (r, c) => ws[letters[c - range.s.c] + (r + 1)];
     const covered = new Set();
     const spans = new Map();
-    const merges = (ws['!merges'] || []).filter((m) => m.s.r <= lastRow);
     for (const m of merges) {
       spans.set(m.s.r + ',' + m.s.c, [Math.min(m.e.r, lastRow) - m.s.r + 1, m.e.c - m.s.c + 1]);
       for (let r = m.s.r; r <= m.e.r; r++) for (let c = m.s.c; c <= m.e.c; c++) if (r !== m.s.r || c !== m.s.c) covered.add(r + ',' + c);
     }
 
     const widths = [Math.max(40, textWidth([String(lastRow + 1)]))];
-    for (let c = range.s.c; c <= range.e.c; c++) {
-      const info = ws['!cols']?.[c];
-      // Files give widths in pixels, characters, or Excel's own units (about 7px each).
-      const px = info?.wpx || (info?.wch && info.wch * 7 + 10) || (info?.width && info.width * 7 + 5) || 80;
+    for (let c = firstCol; c <= lastCol; c++) {
       // Wider if its text needs it. The longest few by letters include the widest.
       const longest = ['', '', ''];
-      for (let r = range.s.r; r <= lastRow; r++) {
-        const cell = cellAt(r, c);
-        if (!cell || spans.has(r + ',' + c) || covered.has(r + ',' + c)) continue;
-        const text = XLSX.utils.format_cell(cell);
-        if (text.length > longest[2].length) { longest[2] = text; longest.sort((x, y) => y.length - x.length); }
+      for (let r = firstRow; r <= lastRow; r++) {
+        const text = ws.rows[r - firstRow][c - firstCol];
+        if (text.length <= longest[2].length || spans.has(r + ',' + c) || covered.has(r + ',' + c)) continue;
+        longest[2] = text;
+        longest.sort((x, y) => y.length - x.length);
       }
-      widths.push(Math.max(40, Math.min(400, px), textWidth(longest)));
+      widths.push(Math.max(40, Math.min(400, ws.widths[c - firstCol]), textWidth(longest)));
     }
     const width = widths.reduce((n, w) => n + w, 0);
     const makeTable = (rows) => {
@@ -734,7 +756,7 @@ async function renderSheet(bytes, host, path) {
 
     // A block never ends inside a merged cell.
     const blocks = [];
-    for (let from = range.s.r; from <= lastRow;) {
+    for (let from = firstRow; from <= lastRow;) {
       let to = Math.min(from + BLOCK_ROWS - 1, lastRow);
       for (let m; (m = merges.find((x) => x.s.r <= to && Math.min(x.e.r, lastRow) > to));) to = Math.min(m.e.r, lastRow);
       const el = document.createElement('div');
@@ -747,15 +769,12 @@ async function renderSheet(bytes, host, path) {
       for (let r = from; r <= to; r++) {
         const tr = document.createElement('tr');
         tr.append(th(r + 1));
-        for (let c = range.s.c; c <= range.e.c; c++) {
+        for (let c = firstCol; c <= lastCol; c++) {
           if (covered.has(r + ',' + c)) continue;
           const td = document.createElement('td');
-          const cell = cellAt(r, c);
-          if (cell) {
-            td.textContent = XLSX.utils.format_cell(cell);
-            if (cell.t === 'n' || cell.t === 'd') td.className = 'num';
-            if (cell.t === 'e') td.className = 'err';
-          }
+          td.textContent = ws.rows[r - firstRow][c - firstCol];
+          const kind = ws.kinds[r - firstRow][c - firstCol];
+          if (kind) td.className = kind;
           const span = spans.get(r + ',' + c);
           if (span) [td.rowSpan, td.colSpan] = span;
           tr.append(td);
@@ -775,7 +794,7 @@ async function renderSheet(bytes, host, path) {
       el.style.height = height;
       el.style.containIntrinsicSize = `${width}px ${height}`;
     }
-    filled = (async () => {
+    await (async () => {
       let since = performance.now();
       for (const b of blocks.slice(1)) {
         if (performance.now() - since > 12) {
@@ -788,22 +807,26 @@ async function renderSheet(bytes, host, path) {
     })();
   }
 
-  for (const name of wb.SheetNames) {
+  names.forEach((name, i) => {
     const tab = document.createElement('button');
     tab.role = 'tab';
-    tab.dataset.name = name;
     tab.textContent = name;
     tab.onclick = () => {
-      show(name);
+      filled = show(i).catch(() => toast('This sheet could not be read.', 5000));
       if (findOpen()) filled.then(runFind);
     };
     tabs.append(tab);
-  }
-  tabs.hidden = wb.SheetNames.length < 2;
+  });
+  tabs.hidden = names.length < 2;
   view.append(tabs, note, page);
   host.append(view);
-  show(wb.SheetNames[0]);
-  return { cleanup: () => turn++, ensureText: () => filled, info: async () => [['Sheets', String(wb.SheetNames.length)], ...(await officeProps(bytes))] };
+  filled = show(0);
+  const later = setTimeout(() => names.forEach((_, i) => sheet(i).catch(() => {})), 400);
+  return {
+    cleanup: () => { turn++; clearTimeout(later); reader.stop(); },
+    ensureText: () => filled,
+    info: async () => [['Sheets', String(names.length)], ...(await officeProps(bytes))],
+  };
 }
 
 // ---------- text and Markdown ----------
