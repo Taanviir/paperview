@@ -4,7 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const JSZip = require('jszip');
-const { search, textOf, matches } = require('../src/search.js');
+const { search, textOf, matches, kept, forgetAll } = require('../src/search.js');
 
 (async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pv-search-'));
@@ -31,6 +31,23 @@ const { search, textOf, matches } = require('../src/search.js');
   const hits = await search(files, 'forti');
   assert.deepStrictEqual(hits.map((h) => path.basename(h.path)), ['app.ts', 'notes.md', 'report.docx'], 'code too, but not a program');
   assert.deepStrictEqual(await search(files, 'forti', { allowed: async (f) => !f.endsWith('.md') }).then((h) => h.length), 2, 'only files the page may read');
+
+  // What's kept stays within its limit, makes room for a newer search, and all goes in the end.
+  forgetAll();
+  const texts = (from, to) => Array.from({ length: to - from }, (_, i) => path.join(dir, `long${from + i}.txt`));
+  for (const f of texts(0, 10)) fs.writeFileSync(f, 'forti'.padEnd(1000));
+  const names = () => [...kept.texts.keys()].map((f) => path.basename(f, '.txt').slice(4)).sort().join('');
+  kept.limit = 4 * 1200;
+  assert.strictEqual((await search(texts(0, 6), 'forti')).length, 6, 'files past the limit are searched too');
+  assert.strictEqual(kept.texts.size, 4);
+  assert.strictEqual(kept.chars, 4 * 1200);
+  await search(texts(6, 9), 'forti');
+  assert.ok(names().endsWith('678') && kept.texts.size === 4, 'the newer search has room: ' + names());
+  fs.writeFileSync(texts(6, 7)[0], 'changed');
+  fs.utimesSync(texts(6, 7)[0], 1, 1);
+  assert.strictEqual((await search(texts(6, 7), 'changed')).length, 1, 'a changed file is read again');
+  forgetAll();
+  assert.deepStrictEqual([kept.texts.size, kept.chars], [0, 0]);
   fs.rmSync(dir, { recursive: true });
-  console.log('ok: search reads Word, slides, sheets and text, and finds the lines');
+  console.log('ok: search reads Word, slides, sheets and text, and finds the lines, and keeps only so much');
 })();

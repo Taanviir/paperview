@@ -63,34 +63,65 @@ function matches(text, query, max = 3) {
   return out;
 }
 
-// Text is kept per file and its time, so a second search over a big folder is quick.
-const cache = new Map();
-async function cachedText(file) {
+// Text is kept per file and its time, so the next search over a folder is quick: up to a
+// limit, and until nobody has searched for a while.
+const KEPT_CHARS = 60e6;
+const KEPT_FOR = 3 * 60 * 1000;
+const kept = { texts: new Map(), chars: 0, limit: KEPT_CHARS, search: 0, timer: 0 };  // least recently used first
+
+function forget(file) {
+  kept.chars -= kept.texts.get(file)?.size || 0;
+  kept.texts.delete(file);
+}
+
+// Past the limit, text from earlier searches goes first. What this search kept stays, or a
+// folder over the limit would push out all of it just before it's needed again.
+function keep(file, entry, search) {
+  forget(file);
+  entry.size = (entry.text?.length || 0) + 200;
+  while (kept.chars + entry.size > kept.limit) {
+    const [oldest, { used }] = kept.texts.entries().next().value || [null, { used: search }];
+    if (used >= search) return;
+    forget(oldest);
+  }
+  entry.used = search;
+  kept.texts.set(file, entry);
+  kept.chars += entry.size;
+}
+
+function forgetAll() {
+  clearTimeout(kept.timer);
+  kept.texts.clear();
+  kept.chars = 0;
+}
+
+async function cachedText(file, search) {
   const st = await fs.stat(file).catch(() => null);
   if (!st || st.size > 30 * 1024 * 1024) return null;
-  const hit = cache.get(file);
-  if (hit && hit.time === st.mtimeMs) return hit.text;
-  const text = await textOf(file).catch(() => null);
-  cache.set(file, { time: st.mtimeMs, text });
-  if (cache.size > 20000) cache.delete(cache.keys().next().value);
-  return text;
+  let entry = kept.texts.get(file);
+  if (entry?.time !== st.mtimeMs) entry = { time: st.mtimeMs, text: await textOf(file).catch(() => null) };
+  keep(file, entry, search);
+  return entry.text;
 }
 
 // Each file with lines that hold the query, in the order given. Stops after maxFiles hits.
 async function search(files, query, { maxFiles = 200, allowed = async () => true } = {}) {
   const found = [];
+  const id = ++kept.search;
+  clearTimeout(kept.timer);
   let next = 0;
   const work = async () => {
     while (next < files.length && found.length < maxFiles) {
       const i = next++;
       if (!(await allowed(files[i]))) continue;
-      const text = await cachedText(files[i]);
+      const text = await cachedText(files[i], id);
       const lines = text && matches(text, query);
       if (lines?.length) found.push({ i, path: files[i], lines });
     }
   };
   await Promise.all(Array.from({ length: 12 }, work));
+  if (id === kept.search) kept.timer = setTimeout(forgetAll, KEPT_FOR).unref();
   return found.sort((a, b) => a.i - b.i).map(({ path, lines }) => ({ path, lines }));
 }
 
-module.exports = { search, textOf, matches };
+module.exports = { search, textOf, matches, kept, forgetAll };
