@@ -59,7 +59,9 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   stage.classList.remove('stage');
   const keep = { zoom: state.zoom, fit: state.fit, top: viewer.scrollTop, left: viewer.scrollLeft, mark: reload && keepMark };
   const before = state.path;
-  docEl.replaceChildren(stage);
+  // Drawn here already, it stays put: moving it would lay it all out again.
+  if (stage.parentNode === docEl) [...docEl.children].forEach((el) => el !== stage && el.remove());
+  else docEl.replaceChildren(stage);
   window.api.clearCache();  // drop the previous file's decoded pictures
 
   state.path = path;
