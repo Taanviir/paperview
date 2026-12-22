@@ -412,12 +412,11 @@ async function drawPdf(pdfjs, task, host, rotation) {
   }
 
   function addTextLayer(v) {
-    v.text = true;
     const layer = document.createElement('div');
     layer.className = 'textLayer';
     v.el.append(layer);
     v.words = new pdfjs.TextLayer({ textContentSource: v.page.streamTextContent(), container: layer, viewport: v.viewport });
-    return v.words.render().catch(() => layer.remove());
+    return (v.text = v.words.render().catch(() => layer.remove()));
   }
 
   // A canvas of the page at res pixels per CSS pixel, or null if a newer drawing of it
@@ -531,8 +530,9 @@ async function drawPdf(pdfjs, task, host, rotation) {
     blankFar(0);
   }
 
-  // Find needs the text of every page, not just the drawn ones.
-  const ensureText = () => Promise.all(views.filter((v) => !v.text).map(addTextLayer));
+  // Find needs the text of every page, not just the drawn ones, and to its end: a page being
+  // drawn may have its text still coming.
+  const ensureText = () => Promise.all(views.map((v) => v.text || addTextLayer(v)));
 
   const pdfDate = (s) => {
     const d = s && pdfjs.PDFDateString.toDateObject(s);

@@ -219,6 +219,9 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
       await main.until("/2/.test(document.getElementById('find-count').textContent)", 'two matches');
       await main.key('Escape');
       await main.until("document.getElementById('find-bar').hidden");
+      // Asked twice at once, the second waits for the text too.
+      await main.js('openPath(state.path, true)');
+      assert.equal(await main.js("(state.view.ensureText(), state.view.ensureText()).then(() => findRanges('of the paper').length)"), 2);
     },
 
     'the menu works with the mouse and the keyboard': async () => {
