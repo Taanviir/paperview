@@ -44,7 +44,7 @@ const trimSep = (dir) => dir.replace(/[\\/]+$/, '');
 const listDir = () => state.root || (state.path && dirName(state.path)) || '';
 const listRoot = () => trimSep(listDir());
 const isInside = (p, dir) => p.startsWith(trimSep(dir)) && /^[\\/]/.test(p.slice(trimSep(dir).length));
-const { extOf, kindOf } = FileTypes;
+const { extOf, kindOf, iconOf } = FileTypes;
 const withoutExt = (p) => p.replace(/\.[^.\\/]+$/, '');
 
 let toastTimer;

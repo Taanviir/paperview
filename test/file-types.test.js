@@ -1,9 +1,10 @@
 // Which files count as text.
 const assert = require('assert');
-const { kindOf, looksBinary } = require('../src/renderer/file-types.js');
+const { kindOf, iconOf, looksBinary } = require('../src/renderer/file-types.js');
 
 assert.strictEqual(kindOf('a.DOCX'), 'docx');
 for (const name of ['main.ts', '.env', 'Makefile', 'old.doc']) assert.strictEqual(kindOf(name), 'other', name);
+for (const [name, look] of [['a.pdf', 'pdf'], ['setup.EXE', 'program'], ['a.tar.gz', 'archive'], ['page.html', 'code'], ['data.xml', 'code'], ['talk.srt', 'text'], ['Makefile', 'other']]) assert.strictEqual(iconOf(name), look, name);
 
 const text = (s, enc = 'utf8') => looksBinary(Buffer.from(s, enc));
 assert.ok(!text(''), 'empty');

@@ -1,15 +1,19 @@
-// The line icons for files, folders and buttons, shared with the Open panel.
+// The icons for files, folders and buttons, shared with the Open panel. Buttons have line
+// icons in the text's colour. Files are pages in the colour of their type, with a white mark.
+const sheetOf = (color, mark) => `<g stroke="none"><path fill="${color}" d="M6 1.5h8.5L20.5 7.5V20a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 20V4A2.5 2.5 0 0 1 6 1.5z"/><path fill="#fff" fill-opacity=".45" d="M14.5 1.5v4a2 2 0 0 0 2 2h4z"/></g><g stroke="#fff" stroke-width="1.9">${mark}</g>`;
 const ICONS = {
-  docx: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h5"/>',
-  pptx: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/>',
-  image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/>',
-  pdf: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 18v-5h1.5a1.5 1.5 0 0 1 0 3H8"/><path d="M14 13v5"/>',
-  sheet: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/><path d="M9 3v18"/>',
-  text: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h8"/><path d="M8 9h2"/>',
-  other: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>',
-  html: '<path d="m8 8-5 4 5 4"/><path d="m16 8 5 4-5 4"/><path d="m14 4-4 16"/>',
-  media: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M10 8.5v7l5.5-3.5z"/>',
-  folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+  pdf: sheetOf('#d93a32', '<path d="M7.5 18.5c3-1.5 4.5-5 4.5-8.5 0 4 2 6 4.8 6.2-3-.4-6.3.3-9.3 2.3z"/>'),
+  docx: sheetOf('#2f6fd6', '<path d="m7.5 11.5 2 7 2.5-6 2.5 6 2-7"/>'),
+  pptx: sheetOf('#d9622b', '<path d="M9 19v-7.5h3.5a2.4 2.4 0 0 1 0 4.8H9"/>'),
+  sheet: sheetOf('#23935a', '<path d="M7.5 11.5h9v7h-9zM7.5 15h9M12 11.5v7"/>'),
+  image: sheetOf('#8f58d1', '<path d="m7 18.5 3.3-4.5 2.4 3 1.5-1.8 2.8 3.3z" fill="#fff"/><circle cx="9" cy="10" r=".7" fill="#fff"/>'),
+  media: sheetOf('#c93f8c', '<path d="M9.8 11.2v6.6l5.2-3.3z" fill="#fff"/>'),
+  text: sheetOf('#6f7b8c', '<path d="M7.5 11.5h9M7.5 15h9M7.5 18.5h5"/>'),
+  code: sheetOf('#1b8ea6', '<path d="m9.5 11.5-3 3.3 3 3.3M14.5 11.5l3 3.3-3 3.3"/>'),
+  archive: sheetOf('#a67a2d', '<path d="M10.5 5h.01M12.5 7.5h.01M10.5 10h.01M12.5 12.5h.01"/><path d="M10 15.5h3v3.5h-3z"/>'),
+  program: sheetOf('#4f5d75', '<path d="M12 10.5v6M9 14l3 3 3-3M8 19.5h8"/>'),
+  other: sheetOf('#98a1ae', ''),
+  folder: '<g stroke="none"><path fill="#c98f2c" d="M4 3.5h4.2c.7 0 1.3.3 1.7.9l1.1 1.6H20a2 2 0 0 1 2 2V12H2V5.5a2 2 0 0 1 2-2z"/><path fill="#e6b04f" d="M2 9.5h20V18.5a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z"/></g>',
   eye: '<path d="M2 12a10.7 10.7 0 0 1 20 0 10.7 10.7 0 0 1-20 0"/><circle cx="12" cy="12" r="3"/>',
   eyeOff: '<path d="M10.7 5.1A10.7 10.7 0 0 1 22 12a14 14 0 0 1-1.9 2.9"/><path d="M14.1 14.2a3 3 0 0 1-4.2-4.2"/><path d="M17.5 17.5A10.7 10.7 0 0 1 2 12a14 14 0 0 1 4.4-5.4"/><path d="m2 2 20 20"/>',
   drive: '<rect x="2" y="13" width="20" height="8" rx="2"/><path d="m5 13 2.5-8h9L19 13"/><path d="M17 17h.01"/>',

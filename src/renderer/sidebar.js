@@ -165,7 +165,7 @@ function rowElement(r, i) {
     li.dataset.drag = li.dataset.folder;
     if (state.root) li.append(hideButton(r.name));
   } else {
-    li.innerHTML = '<span class="label"><span class="name"></span><span class="ext"></span></span>';
+    li.innerHTML = `${icon(iconOf(r.path), 'kind')}<span class="label"><span class="name"></span><span class="ext"></span></span>`;
     li.querySelector('.name').textContent = r.name;
     li.querySelector('.ext').textContent = r.ext;
   }

@@ -83,7 +83,7 @@ async function list() {
     ...(part || panel.mode === 'compare' ? [] : [{ open: path, label: `${panel.mode === 'move' ? 'Move here:' : 'Open'} ${dir}`, icon: 'folder', here: true }]),
     ...(part || !up ? [] : [{ into: up, label: '..', icon: 'folder' }]),
     ...matches(found.dirs).map((n) => ({ into: asFolder(dir + n), open: panel.mode === 'compare' ? null : path + n, label: n, icon: 'folder' })),
-    ...(panel.mode === 'move' ? [] : matches(found.files)).map((n) => ({ open: path + n, label: n, icon: FileTypes.kindOf(n) })),
+    ...(panel.mode === 'move' ? [] : matches(found.files)).map((n) => ({ open: path + n, label: n, icon: FileTypes.iconOf(n) })),
   ], part ? `Nothing in ${dir} starts with "${part}"` : `${dir} is empty`);
 }
 
@@ -97,7 +97,7 @@ async function showPlaces(query, stale) {
   if (stale()) return;
   $('where').hidden = true;
   const all = [
-    ...panel.twins.map((f) => ({ open: f, label: f.split('\\').slice(-2).join(' / '), icon: FileTypes.kindOf(f), where: 'Same name, next folder' })),
+    ...panel.twins.map((f) => ({ open: f, label: f.split('\\').slice(-2).join(' / '), icon: FileTypes.iconOf(f), where: 'Same name, next folder' })),
     ...pins(p),
     ...p.recent.filter((d) => !p.pinned.includes(d)).slice(0, 6).map((d) => ({ open: panel.mode === 'compare' ? null : d, goTo: d, label: nameOf(d), icon: 'recent', where: shown(d) })),
     ...[p.home, ...p.folders].map((d) => ({ goTo: d, label: d === p.home ? 'Home' : nameOf(d), icon: 'folder', where: d })),

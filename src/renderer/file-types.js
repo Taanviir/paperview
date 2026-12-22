@@ -19,6 +19,19 @@
   // A key of KINDS, or 'other': any other file shows as text, if text is what it holds.
   const kindOf = (name) => Object.keys(KINDS).find((k) => KINDS[k].exts.includes(extOf(name))) || 'other';
 
+  // The icon for a file: its kind's, or for the rest, what its name says it is.
+  const LOOKS = {
+    code: 'js mjs cjs jsx ts tsx py ipynb rb go rs c h cc cpp hpp cs java kt swift php lua r sql sh bash zsh ps1 bat cmd css scss less vue svelte astro json jsonc yaml yml toml xml ini conf cfg env html htm'.split(' '),
+    text: 'log rtf doc odt srt vtt tex rst'.split(' '),
+    archive: 'zip 7z rar tar gz tgz bz2 xz zst cab iso'.split(' '),
+    program: 'exe msi msix appx dll apk dmg deb rpm'.split(' '),
+  };
+  function iconOf(name) {
+    const kind = kindOf(name);
+    if (kind !== 'other' && kind !== 'html') return kind;
+    return Object.keys(LOOKS).find((k) => LOOKS[k].includes(extOf(name))) || 'other';
+  }
+
   // Of an 'other' file, only this much is read: it could be a disk image.
   const OTHER_LIMIT = 2 * 1024 * 1024;
 
@@ -34,5 +47,5 @@
     }
     return odd > n / 10;
   }
-  return { KINDS, ALL_EXTS, OTHER_LIMIT, extOf, kindOf, looksBinary };
+  return { KINDS, ALL_EXTS, OTHER_LIMIT, extOf, kindOf, iconOf, looksBinary };
 });

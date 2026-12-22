@@ -243,7 +243,7 @@ function cardElement(it, i) {
   card.role = 'button';
   const thumb = document.createElement('div');
   thumb.className = 'thumb';
-  thumb.innerHTML = icon(it.folder ? 'folder' : kindOf(it.path));
+  thumb.innerHTML = icon(it.folder ? 'folder' : iconOf(it.path));
   const name = document.createElement('div');
   name.className = 'name';
   name.textContent = it.name;
