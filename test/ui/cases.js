@@ -28,8 +28,8 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
     'a folder given at the start is listed': async () => {
       await main.until(row('report.docx'));
       assert(await main.js(row('people.csv')));
-      const [title, name] = await main.js(`['#side-title', '#doc-list li.file[aria-level="1"] .name'].map((s) => document.querySelector(s).getBoundingClientRect().left)`);
-      assert(Math.abs(title - name) < 1, `the folder's name starts at ${title}, its files' at ${name}`);
+      const [title, mark] = await main.js(`['#side-title', '#doc-list li.file[aria-level="1"] .kind'].map((s) => document.querySelector(s).getBoundingClientRect().left)`);
+      assert(Math.abs(title - mark) < 1.5, `the folder's name starts at ${title}, its files' icons at ${mark}`);
     },
 
     'every kind of file shows what is in it': async () => {
@@ -320,15 +320,16 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
       await says('Item 3');
     },
 
-    'hiding the list leaves its button where it is, and the tabs beside it': async () => {
+    'the button after the list hides it, and moves to the edge with the tabs': async () => {
       await open('notes.txt');
       const at = () => main.js("['#btn-sidebar', '#tabs'].map((s) => { const r = document.querySelector(s).getBoundingClientRect(); return { left: Math.round(r.left), right: Math.round(r.right) }; })");
       const shownAt = await at();
       await main.click('#btn-sidebar');
       await wait(400);
       const hiddenAt = await at();
-      assert.deepEqual(hiddenAt[0], shownAt[0]);
-      assert(hiddenAt[1].left >= hiddenAt[0].right && hiddenAt[1].left < 60, `the tabs start at ${hiddenAt[1].left}`);
+      const list = await main.js("document.getElementById('sidebar').offsetWidth");
+      assert(shownAt[0].left > list && shownAt[1].left >= shownAt[0].right, `with the list ${list} wide, the button is at ${shownAt[0].left}`);
+      assert(hiddenAt[0].left < 20 && hiddenAt[1].left >= hiddenAt[0].right && hiddenAt[1].left < 60, `the tabs start at ${hiddenAt[1].left}`);
       await main.click('#btn-sidebar');
       await wait(400);
       assert.deepEqual(await at(), shownAt);

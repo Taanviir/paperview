@@ -61,7 +61,7 @@ One row holds the open files' tabs, **Edit** for text and code, and **⋯** with
 
 ## The file list
 
-Ctrl+B or the button at the top left hides the list and gives the page the whole window. Drag the list's right edge to make it wider; double-click the edge to reset it. Paperview remembers both, and the window's size and place, for next time.
+Ctrl+B, or the button just right of the list at the top, hides the list and gives the page the whole window. Drag the list's right edge to make it wider; double-click the edge to reset it. Paperview remembers both, and the window's size and place, for next time.
 
 Click the folder's name for the list's options. **Sort by newest** puts the most recently changed files, and the folders holding them, first. **Read the folder again** does what F5 does, and **Fold all folders** closes them all. Point at the name to see the full path and how many files there are.
 
