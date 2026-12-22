@@ -7,9 +7,14 @@ const { createReadStream } = require('fs');
 const path = require('path');
 const { Readable } = require('stream');
 const { kindOf } = require('../renderer/file-types.js');
+const { MEDIA_SCHEME } = require('../media.js');
 const { SCHEME, POLICY, typeOf, urlFor, fileFor, mayLoad } = require('./serve.js');
 
-protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
+// Electron takes the list once, so it holds src/media.js's as well.
+protocol.registerSchemesAsPrivileged([
+  { scheme: SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
+  { scheme: MEDIA_SCHEME, privileges: { standard: true, secure: true, stream: true } },
+]);
 
 let win = null;
 let view = null;

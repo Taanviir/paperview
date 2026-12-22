@@ -222,7 +222,10 @@ async function restoreSession() {
   }
   if (Array.isArray(s.tabs)) tabs.list = s.tabs.filter((t) => typeof t?.path === 'string').map((t) => ({ path: t.path, kept: Boolean(t.kept) }));
   // The file goes back to its own place, as any file does when opened.
-  if (s.path && (!s.root || state.root === s.root)) await openPath(s.path);
+  if (s.path && (!s.root || state.root === s.root)) {
+    openQuietly = true;
+    await openPath(s.path).finally(() => (openQuietly = false));
+  }
   drawTabs();
   if (state.root && (!state.path || typeof s.folder === 'string')) showFolder(s.folder || state.root);
 }

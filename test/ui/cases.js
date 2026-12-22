@@ -39,6 +39,79 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
       await main.until("document.querySelector('#doc img')?.naturalWidth > 0", 'the picture');
     },
 
+    'videos and music play, with the keyboard, and go on where they stopped': async () => {
+      // Recorded here, so no video has to be kept with the tests.
+      const record = (type) => main.js(`(async () => {
+        const canvas = Object.assign(document.createElement('canvas'), { width: 320, height: 180 });
+        const g = canvas.getContext('2d');
+        const draw = setInterval(() => { g.fillStyle = 'hsl(' + (performance.now() / 10) % 360 + ' 60% 50%)'; g.fillRect(0, 0, 320, 180); }, 30);
+        const r = new MediaRecorder(canvas.captureStream(30), { mimeType: '${type}' });
+        const parts = [];
+        r.ondataavailable = (e) => parts.push(e.data);
+        r.start();
+        await new Promise((done) => { r.onstop = done; setTimeout(() => r.stop(), 2500); });
+        clearInterval(draw);
+        const bytes = new Uint8Array(await new Blob(parts).arrayBuffer());
+        let s = '';
+        for (const b of bytes) s += String.fromCharCode(b);
+        return btoa(s);
+      })()`);
+      const [mp4, webm] = await Promise.all([record('video/mp4'), record('video/webm')]);
+      fs.mkdirSync(path.join(docs, 'clips'));
+      const put = (name, data) => fs.writeFileSync(path.join(docs, 'clips', name), data);
+      put('clip.mp4', Buffer.from(mp4, 'base64'));
+      put('clip.srt', '1\r\n00:00:00,000 --> 00:01:00,000\r\nGood morning\r\n');
+      put('screen.webm', Buffer.from(webm, 'base64'));
+      put('damaged.mp4', 'no video in here');
+      // A minute of silence: 8000 one-byte samples a second.
+      const wav = Buffer.alloc(44 + 480000, 128);
+      wav.write('RIFF', 0); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16);
+      wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22); wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(8000, 28);
+      wav.writeUInt16LE(1, 32); wav.writeUInt16LE(8, 34); wav.write('data', 36); wav.writeUInt32LE(480000, 40);
+      put('long.wav', wav);
+      await main.key('F5');
+
+      const V = "document.querySelector('.pv-media video')";
+      await open('clip.mp4');
+      await main.until(`${V}.currentTime > 0.1 && ${V}.videoWidth === 320`, 'the video to play');
+      await main.until(`${V}.textTracks[0]?.activeCues?.[0]?.text === 'Good morning'`, 'its subtitles');
+      await main.key('c');
+      assert.equal(await main.js(`${V}.textTracks[0].mode`), 'hidden');
+      await main.key('c');
+      await main.key('f');
+      await main.until("document.fullscreenElement?.className.includes('pv-media')", 'full screen');
+      await main.key('f');
+      await main.until('!document.fullscreenElement');
+
+      // A recording that doesn't say how long it is.
+      await open('screen.webm');
+      await main.until(`${V}.duration > 1 && ${V}.duration < 10`, 'the length of the recording');
+
+      await open('long.wav');
+      await main.until(`${V}.currentTime > 0`, 'the music to play');
+      await main.key(' ');
+      await main.until(`${V}.paused`);
+      await main.js(`void (${V}.currentTime = 20)`);
+      await main.key('ArrowRight');
+      await main.key('ArrowRight');
+      await main.key('ArrowLeft');
+      await main.key('Ctrl+ArrowUp');
+      await main.key('m');
+      assert.deepEqual(await main.js(`[${V}.currentTime, ${V}.playbackRate, ${V}.muted]`), [25, 1.25, true]);
+      await main.key('m');
+      await open('notes.txt');
+      await open('long.wav');
+      await main.until(`${V}.currentTime >= 25 && ${V}.currentTime < 30 && ${V}.playbackRate === 1.25`, 'the music to go on');
+
+      await open('damaged.mp4');
+      await says("Paperview can't play damaged.mp4");
+      await open('notes.txt');
+      // Windows lets go of them only if the player has.
+      fs.rmSync(path.join(docs, 'clips'), { recursive: true });
+      await main.key('F5');
+      await main.until(`!${row('long.wav')}`, 'the list to be as it was');
+    },
+
     'a workbook changes sheets': async () => {
       await open('book.xlsx');
       await main.click("[...document.querySelectorAll('.sheet-tabs button')].find((b) => b.textContent === 'Income')");

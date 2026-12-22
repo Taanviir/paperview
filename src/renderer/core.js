@@ -9,7 +9,7 @@ const state = {
   path: null,
   kind: null,       // a key of FileTypes.KINDS
   cleanup: null,    // frees what the open file's renderer holds (blob URLs, slide viewer)
-  view: null,       // hooks a renderer may give: onZoom() after zooming, beforePrint(), afterPrint()
+  view: null,       // hooks a renderer may give: onZoom() after zooming, beforePrint(), afterPrint(); media, the player
   root: null,       // folder opened with "Open folder"; the sidebar lists everything under it
   files: [],        // the paths the sidebar lists
   beside: [],       // the files beside an open file that isn't under root
@@ -75,7 +75,7 @@ async function busy(work) {
 
 function setDocLoaded(loaded) {
   $('empty').hidden = loaded;
-  $('btn-fit').hidden = !loaded;
+  $('btn-fit').hidden = !loaded || Boolean(state.view?.media);
   updateTools();
 }
 

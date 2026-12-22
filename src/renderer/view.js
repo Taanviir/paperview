@@ -111,6 +111,7 @@ function fit() {
 }
 
 function zoomTo(z, x, y) {
+  if (state.view?.media) return;  // it fills the window
   state.fit = false;
   applyZoom(z, x, y);
 }

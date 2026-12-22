@@ -37,6 +37,7 @@ function updateTools() {
   $('more-file').hidden = !file;
   $('btn-read').hidden = !canRead();
   if (!canRead()) stopReading();
+  $('btn-find').hidden = $('btn-compare').hidden = $('btn-present').hidden = state.kind === 'media';
   $('btn-web').hidden = state.kind !== 'html' || editActive();
   $('btn-browser').hidden = state.kind !== 'html';
   $('btn-pdf').hidden = $('btn-print').hidden = !can.print;

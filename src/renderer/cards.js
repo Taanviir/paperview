@@ -25,6 +25,7 @@ function showFolder(dir, { focus = true, at } = {}) {
   cards.dir = dir;
   cards.key = keyOf(dir);
   cards.open = true;
+  state.view?.media?.behind();
   cards.listing = null;
   cards.picked.clear();
   $('cards-search').value = '';

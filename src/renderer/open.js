@@ -89,7 +89,8 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
       else onFileChanged(path, false);
     });
   } else {
-    window.api.watchFile(path);
+    // A recording still being made changes all the time; F5 reads it again.
+    window.api.watchFile(kind === 'media' ? null : path);
   }
   if (reload) reloadWeb();
   else {

@@ -1,6 +1,6 @@
 # Paperview
 
-A small Windows app for reading Word documents, PDFs, slides, spreadsheets, images and text files, and signing them. No ads, no account, no cloud.
+A small Windows app for reading Word documents, PDFs, slides, spreadsheets, images and text files, signing them, and playing videos. No ads, no account, no cloud.
 
 Website: https://taanviir.github.io/paperview/
 
@@ -20,6 +20,7 @@ Windows SmartScreen warns the first time because the app isn't code-signed. Clic
 - Finds text in the open document, opens any file by name with Ctrl+P, searches inside every file in a folder, and goes back to your place in each file.
 - Compares two versions of a file side by side, with the changed words marked.
 - Highlights text and adds notes on PDFs, saved so other PDF readers show them too.
+- Plays videos and music (MP4, WebM, MOV, MP3 and more) at up to 3× speed, with subtitles, and goes on where you stopped.
 - Shows Markdown with its pictures, diagrams, task lists, links between files and coloured code.
 - Reads Word documents, PDFs, Markdown and text files aloud in English, at the speed you like, without sending them anywhere.
 - Opens files in tabs, and follows Windows' light or dark theme.

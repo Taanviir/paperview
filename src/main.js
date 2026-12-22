@@ -12,6 +12,7 @@ const { setupUpdates } = require('./updates.js');
 const { setupPicker, createView, showPicker } = require('./picker/main.js');
 const { setupEditor, attachEditor, settleAll } = require('./editor/main.js');
 require('./voice/main.js');
+const { setupMedia } = require('./media.js');
 const { setupWeb, attachWeb, webPdf } = require('./web/main.js');
 
 // Scrollbars that float over the content and fade when idle, as in VS Code, so a page
@@ -210,6 +211,7 @@ if (!app.requestSingleInstanceLock()) {
     loadAccess();
     loadTheme();
     allowOnlyAppFiles();
+    setupMedia(reaches);
     createWindow();
     setupUpdates((update) => win?.webContents.send('update', update), settleAll);
   });
@@ -258,7 +260,9 @@ function addRecent(p) {
 let lastRead = null;
 ipcMain.handle('read-file', async (_e, p) => {
   await mustAllow(p);
-  const data = kindOf(p) === 'other' ? await readStart(p, OTHER_LIMIT + 1) : await fs.readFile(p);
+  const kind = kindOf(p);
+  // A video is streamed as it plays (src/media.js), so here it only has to be there.
+  const data = kind === 'media' ? await fs.access(p) : kind === 'other' ? await readStart(p, OTHER_LIMIT + 1) : await fs.readFile(p);
   lastRead = p;
   addRecent(p);
   return data;
@@ -267,7 +271,7 @@ ipcMain.handle('read-file', async (_e, p) => {
 // Reading a file before it's opened, and then opening it: true if it's still as it was read.
 const stampOf = (st) => `${st.mtimeMs} ${st.size}`;
 ipcMain.handle('read-ahead', async (_e, p, max) => {
-  if (!(await reaches(p))) return null;
+  if (kindOf(p) === 'media' || !(await reaches(p))) return null;
   const st = await fs.stat(p).catch(() => null);
   if (!st?.isFile() || st.size > max) return null;
   return { stamp: stampOf(st), data: kindOf(p) === 'other' ? await readStart(p, OTHER_LIMIT + 1) : await fs.readFile(p) };
@@ -451,7 +455,7 @@ ipcMain.handle('show-in-folder', async (_e, p) => {
 // Opens the file in the app Windows uses for its type, such as Word for .docx.
 ipcMain.handle('open-default', async (_e, p) => {
   await mustAllow(p);
-  if (kindOf(p) === 'other') throw new Error('Only documents, pictures and text open in their usual app from here.');
+  if (kindOf(p) === 'other') throw new Error('Only documents, pictures, videos and text open in their usual app from here.');
   const err = await shell.openPath(p);
   if (err) throw new Error(err);
 });

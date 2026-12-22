@@ -8,6 +8,7 @@
 // a slideshow.
 function present() {
   if (!state.path || state.presenting) return;
+  if (state.kind === 'media') return state.view?.media?.full();
   if (editActive()) return toast('Go back to reading first (Ctrl+E).');
   state.presenting = true;
   document.body.classList.add('presenting');

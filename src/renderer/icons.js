@@ -8,6 +8,7 @@ const ICONS = {
   text: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h8"/><path d="M8 9h2"/>',
   other: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>',
   html: '<path d="m8 8-5 4 5 4"/><path d="m16 8 5 4-5 4"/><path d="m14 4-4 16"/>',
+  media: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M10 8.5v7l5.5-3.5z"/>',
   folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
   eye: '<path d="M2 12a10.7 10.7 0 0 1 20 0 10.7 10.7 0 0 1-20 0"/><circle cx="12" cy="12" r="3"/>',
   eyeOff: '<path d="M10.7 5.1A10.7 10.7 0 0 1 22 12a14 14 0 0 1-1.9 2.9"/><path d="M14.1 14.2a3 3 0 0 1-4.2-4.2"/><path d="M17.5 17.5A10.7 10.7 0 0 1 2 12a14 14 0 0 1 4.4-5.4"/><path d="m2 2 20 20"/>',
@@ -25,6 +26,10 @@ const ICONS = {
   pause: '<path d="M8 5v14"/><path d="M16 5v14"/>',
   previous: '<path d="M18 5.5v13L8 12z"/><path d="M5 5v14"/>',
   next: '<path d="M6 5.5v13l10-6.5z"/><path d="M19 5v14"/>',
+  volume: '<path d="M11 5 6.5 9H3v6h3.5l4.5 4z"/><path d="M15 9.5a4 4 0 0 1 0 5"/><path d="M18 7a8 8 0 0 1 0 10"/>',
+  muted: '<path d="M11 5 6.5 9H3v6h3.5l4.5 4z"/><path d="m16 9.5 5 5"/><path d="m21 9.5-5 5"/>',
+  subtitles: '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 11h5"/><path d="M14 11h4"/><path d="M6 15h3"/><path d="M12 15h6"/>',
+  full: '<path d="M8 3H3v5"/><path d="M16 3h5v5"/><path d="M8 21H3v-5"/><path d="M16 21h5v-5"/>',
   chevron: '<path d="m6 9 6 6 6-6"/>',
 };
 const icon = (name, cls = 'ic') =>

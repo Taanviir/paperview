@@ -1038,15 +1038,15 @@ function textInBlocks(pre, text, colored) {
   };
 }
 
-// In place of a file that isn't text or anything Paperview draws. It still counts as open,
+// In place of a file that isn't text or anything Paperview draws or plays. It still counts as open,
 // so stepping through a folder goes on past it.
-async function renderCannotShow(host, path) {
+async function renderCannotShow(host, path, why = `${baseName(path)} holds data, not text.`) {
   const size = await window.api.fileInfo(path).then((i) => fmtSize(i.size), () => '');
   const ext = extOf(path);
   const page = document.createElement('div');
   page.className = 'pv-page pv-text pv-cannot';
   page.innerHTML = `${icon('other')}<h2>This file can't be shown</h2><p></p><button type="button">Show in Explorer</button>`;
-  page.querySelector('p').textContent = `${baseName(path)} holds data, not text.` + (ext || size ? ` (${[ext && ext.toUpperCase(), size].filter(Boolean).join(', ')})` : '');
+  page.querySelector('p').textContent = why + (ext || size ? ` (${[ext && ext.toUpperCase(), size].filter(Boolean).join(', ')})` : '');
   page.querySelector('button').onclick = () => fileAction('show', path);
   const stack = document.createElement('div');
   stack.className = 'pv-stack';
@@ -1170,7 +1170,7 @@ function joinPath(dir, rel) {
   return parts.join('\\');
 }
 
-const RENDERERS = { docx: renderDocx, pdf: renderPdf, pptx: renderPptx, sheet: renderSheet, image: renderImage, text: renderText, html: renderText, other: renderText };
+const RENDERERS = { docx: renderDocx, pdf: renderPdf, pptx: renderPptx, sheet: renderSheet, image: renderImage, text: renderText, html: renderText, media: renderMedia, other: renderText };
 const OPEN_FAILED = {
   docx: 'This file could not be opened. Only .docx files are supported (not old .doc).',
   pdf: 'This PDF could not be opened. It may be damaged or need a password.',
@@ -1179,6 +1179,7 @@ const OPEN_FAILED = {
   image: 'This image could not be opened.',
   text: 'This file could not be opened.',
   html: 'This file could not be opened.',
+  media: 'This file could not be opened.',
   other: 'This file could not be opened.',
 };
 
@@ -1191,5 +1192,6 @@ const CAN = {
   sheet: { sign: false, save: null, print: false },
   text: { sign: false, save: null, print: false },
   html: { sign: false, save: null, print: true },
+  media: { sign: false, save: null, print: false },
   other: { sign: false, save: null, print: false },
 };

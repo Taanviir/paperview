@@ -56,9 +56,10 @@ async function updateInfo() {
     return;
   }
   const path = state.path;
-  const rows = [['Name', baseName(path)], ['Type', FileTypes.KINDS[state.kind]?.label.replace(/s$/, '') || `${extOf(path).toUpperCase()} file`.trim()], ['Folder', dirName(path)]];
+  const rows = [['Name', baseName(path)], ['Type', state.view?.media?.type || FileTypes.KINDS[state.kind]?.label.replace(/s$/, '') || `${extOf(path).toUpperCase()} file`.trim()], ['Folder', dirName(path)]];
   const all = pages();
   if (all.length && ['docx', 'pdf', 'pptx'].includes(state.kind)) rows.push([state.kind === 'pptx' ? 'Slides' : 'Pages', String(all.length)]);
+  rows.push(...(state.view?.media?.facts() || []));
   const img = state.kind === 'image' && docEl.querySelector('.pv-image img');
   if (img) rows.push(['Size in pixels', `${img.naturalWidth} × ${img.naturalHeight}`]);
   const [stat, extra, list] = await Promise.all([

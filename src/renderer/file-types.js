@@ -12,6 +12,7 @@
     image: { label: 'Images', exts: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif', 'svg', 'ico'] },
     text: { label: 'Text and Markdown', exts: ['txt', 'md', 'markdown'] },
     html: { label: 'Web pages', exts: ['html', 'htm'] },
+    media: { label: 'Videos and music', exts: ['mp4', 'm4v', 'mov', 'webm', 'mkv', 'ogv', 'mp3', 'm4a', 'aac', 'wav', 'flac', 'ogg', 'opus'] },
   };
   const ALL_EXTS = Object.values(KINDS).flatMap((k) => k.exts);
   const extOf = (name) => (name.match(/\.([^.\\/]+)$/) || ['', ''])[1].toLowerCase();

@@ -14,6 +14,8 @@ const NAMES = {
   png: 'PNG Image', jpg: 'JPEG Image', jpeg: 'JPEG Image', gif: 'GIF Image', webp: 'WebP Image',
   bmp: 'Bitmap Image', avif: 'AVIF Image', svg: 'SVG Drawing', ico: 'Icon',
   txt: 'Text Document', md: 'Markdown File', markdown: 'Markdown File', html: 'HTML Document', htm: 'HTML Document',
+  mp4: 'MP4 Video', m4v: 'MP4 Video', mov: 'QuickTime Video', webm: 'WebM Video', mkv: 'Matroska Video', ogv: 'Ogg Video',
+  mp3: 'MP3 Audio', m4a: 'MPEG-4 Audio', aac: 'AAC Audio', wav: 'WAV Audio', flac: 'FLAC Audio', ogg: 'Ogg Audio', opus: 'Opus Audio',
 };
 const missing = ALL_EXTS.filter((e) => !NAMES[e]);
 if (missing.length) throw new Error('No Windows name for: ' + missing.join(', '));

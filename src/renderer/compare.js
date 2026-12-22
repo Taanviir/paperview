@@ -6,6 +6,7 @@ let compare = null;  // { path, cleanup, hunks, index }
 
 function pickCompare() {
   if (!state.path) return toast('Open a file first, then compare it with another.');
+  if (state.kind === 'media') return toast('Videos and music can\'t be compared.');
   if (edit.files.get(state.path)?.dirty) return toast('Save your changes first, then compare.', 4000);
   window.api.showPicker(state.path, 'compare');
 }
@@ -14,6 +15,7 @@ async function compareWith(other) {
   if (!state.path || other === state.path) return;
   if (state.stamps.length) return toast('Save or remove the items on this file first.', 4000);
   const kind = kindOf(other);
+  if (kind === 'media') return toast('Videos and music can\'t be compared.');
   endCompare();
   if (editActive()) await openPath(state.path, true);  // as last saved
   const seq = openSeq;

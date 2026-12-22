@@ -13,6 +13,8 @@ Paperview opens:
 | Spreadsheets | .xlsx, .xlsm, .xls, .ods, .csv, .tsv | No, for reading |
 | Text and Markdown | .txt, .md | No, for reading |
 | Web pages | .html, .htm | Export PDF only |
+| Videos | .mp4, .m4v, .mov, .webm, .mkv, .ogv | No, for watching |
+| Music and sound | .mp3, .m4a, .aac, .wav, .flac, .ogg, .opus | No, for listening |
 | Any other text | code, JSON, logs, settings files | No, for reading |
 
 Any other file opens as text, with code in its language's colours. Of a big one, the first 2 MB show. A file that holds data instead of text, such as a program or a zip, shows a page saying so, with a button to find it in Explorer. That includes old .doc and .ppt files. Old .xls files do open, since the spreadsheet reader handles them.
@@ -125,6 +127,27 @@ The bar at the bottom has the speed, from 0.5 to 3 times, and three voices: Hear
 | Esc | Stop |
 
 It leaves out page numbers, headers and footers that repeat, the dots in a table of contents, and code. A scanned PDF can't be read, since its text is part of the picture.
+
+## Videos and music
+
+A video starts when you click it, and goes on where you stopped the last time. A long recording starts as fast as a short one, since Paperview reads it while it plays. Stepping onto one with the arrow keys, or reopening Paperview, only shows it: press Space to start.
+
+| Key | |
+| --- | --- |
+| Space, or a click on the picture | Play or pause |
+| ← and → | 5 seconds back or on |
+| Ctrl+↑ and Ctrl+↓ | Faster or slower, from 0.5× to 3× |
+| F, or a double-click | Full screen |
+| M | Mute |
+| C | Subtitles on or off |
+
+While one is open, ← and → don't go to the next file. ↑ and ↓ in the file list do.
+
+Subtitles show if a .srt or .vtt file beside the video has its name: `talk.srt` or `talk.en.srt` for `talk.mp4`.
+
+A video pauses when you browse a folder, and music goes on. After another program changes an open video, such as a recording still being made, press F5 to read it again.
+
+Paperview plays what Chromium can. Some videos in newer formats (HEVC) need a graphics card that decodes them, and some .mkv files play without sound. If one can't play, Paperview says so. It doesn't open .avi, .wmv or .flv.
 
 ## Comparing two files
 
@@ -276,7 +299,7 @@ F1, or **⋯** and **Keyboard shortcuts**, shows these in the app.
 | Ctrl+W | Close the tab |
 | Ctrl+Enter | Open the selected file in a new tab |
 | Ctrl+Tab, Ctrl+Shift+Tab | Next and previous tab |
-| ← → | Previous and next file in the list |
+| ← → | Previous and next file in the list, or 5 seconds back or on in a [video](#videos-and-music) |
 | Alt+← Alt+→, mouse side buttons | Back and forward |
 | Ctrl+F | Find in the document |
 | F3, Shift+F3 | Next and previous match |
