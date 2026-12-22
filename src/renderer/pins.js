@@ -31,9 +31,10 @@ function drawPins() {
   if (hadFocus) box.children[pins.focus]?.focus();
 }
 
-// The one being browsed.
+// The one being browsed. The file list doesn't mark it as well.
 function markPin() {
   for (const b of $('pins').children) b.classList.toggle('current', browsing() && samePath(b.dataset.folder, cards.dir));
+  document.body.classList.toggle('on-pin', browsing() && pinOf(cards.dir) >= 0);
 }
 
 async function setPins(list) {

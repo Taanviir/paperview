@@ -16,6 +16,7 @@
   --rule: #e4e4e8;
   /* Pages Paperview draws itself (text, Markdown, sheets). Documents keep their own paper. */
   --paper-ours: #fff;
+  --bar: 43px;
   font-family: "Segoe UI", system-ui, sans-serif;
   font-size: 13px;
   color: var(--text);
@@ -56,10 +57,17 @@ body { display: flex; flex-direction: column; background: var(--bg); }
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 6px 10px;
+  flex: none;
+  height: var(--bar);
+  padding: 0 10px;
   background: var(--panel);
   border-bottom: 1px solid var(--line);
 }
+/* The sidebar's button and Open keep their place in the corner, over the sidebar's top or,
+   with it hidden, over the start of the bar. */
+.corner { position: absolute; top: 0; left: 0; z-index: 6; display: flex; align-items: center; gap: 4px; height: var(--bar); padding-left: 10px; }
+body.side-hidden .toolbar { padding-left: 106px; }
+body.animate .toolbar { transition: padding-left 180ms cubic-bezier(0.2, 0, 0, 1); }
 .grow { flex: 1; }
 button.quiet { padding: 5px 8px; color: var(--muted); font-variant-numeric: tabular-nums; }
 button.action { border-color: var(--line); }
@@ -83,7 +91,7 @@ button.primary { background: var(--accent); color: #fff; }
 button.primary:hover { background: #224fbb; }
 button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
-.main { flex: 1; display: flex; min-height: 0; }
+.main { position: relative; flex: 1; display: flex; min-height: 0; overflow: hidden; }
 
 #sidebar {
   position: relative;
@@ -92,7 +100,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   display: flex;
   flex-direction: column;
   background: var(--panel);
-  padding: 8px 6px;
+  padding: var(--bar) 6px 8px;
 }
 body.animate #sidebar { transition: margin-left 180ms cubic-bezier(0.2, 0, 0, 1), visibility 180ms; }
 body.side-hidden #sidebar { margin-left: calc(-1 * var(--side-w, 250px)); visibility: hidden; }
@@ -157,6 +165,8 @@ body.resizing #viewer { pointer-events: none; }
 #doc-list li.folder[aria-expanded="false"] .chev { rotate: -90deg; }
 #doc-list li.current { background-color: var(--sel-bg); color: var(--sel-fg); }
 #doc-list li.current :is(.ic, .ext) { color: var(--sel-fg); }
+/* A pinned folder is marked there, once. */
+body.on-pin #doc-list li.folder.current { background-color: transparent; color: inherit; }
 #doc-list li:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 /* The toolbar's menu, the file list's, and the right-click ones. */
@@ -177,15 +187,18 @@ body.previewing .web-view { left: 50%; border-left: 1px solid var(--line); }
 body.web:has(#find-bar:not([hidden])) .web-view { padding-top: 56px; }
 body.web .toast { top: 5px; bottom: auto; }
 
-/* Browsing a folder: its cards over the page. */
+/* Browsing a folder: its cards over the page, and its path in the bar. */
 .folder-view { position: absolute; inset: 0; z-index: 10; display: flex; flex-direction: column; background: var(--bg); }
 body.browsing :is(#btn-page, #btn-fit, .hl-pop) { display: none; }
 body.browsing :is(.find-bar, .text-bar) { display: none; }
-.cards-head { flex: none; display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 10px 0 6px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.cards-head { display: none; flex: 1; min-width: 0; align-items: center; gap: 8px; }
+body.browsing .cards-head { display: flex; }
+body.browsing .toolbar > .grow { display: none; }
 .cards-path { flex: 1; min-width: 0; display: flex; align-items: center; overflow: hidden; }
-.cards-path button { padding: 3px 6px; white-space: nowrap; }
-.cards-path button.above { color: var(--muted); }
-.cards-path button:last-child { font-weight: 600; }
+/* Short of room, the folders furthest up give way first. */
+.cards-path button { flex: 0 1 auto; min-width: 26px; padding: 3px 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cards-path button.above { flex-shrink: 50; color: var(--muted); }
+.cards-path button:last-child { flex-shrink: 0.1; font-weight: 600; }
 .cards-path .sep { color: var(--muted); }
 #cards-search { flex: none; width: 220px; padding: 3px 8px; font: inherit; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
 #cards-search:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
@@ -218,7 +231,7 @@ body.browsing :is(.find-bar, .text-bar) { display: none; }
 .drop-on { outline: 2px solid var(--accent); outline-offset: -2px; background-color: var(--sel-bg) !important; }
 .cards-picked { flex: none; color: var(--accent); }
 
-.pins { flex: none; display: flex; flex-direction: column; max-height: 40%; overflow-y: auto; margin: 0 0 6px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.pins { flex: none; display: flex; flex-direction: column; max-height: 40%; overflow-y: auto; margin-bottom: 12px; }
 .pins button { flex: none; display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border: none; border-radius: 6px; background: none; text-align: left; white-space: nowrap; }
 .pins button:hover { background: var(--hover-soft); }
 .pins button.current { background: var(--sel-bg); color: var(--sel-fg); }
@@ -241,7 +254,8 @@ body.browsing :is(.find-bar, .text-bar) { display: none; }
 #doc-filter:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
 
 /* The open files: a strip over the page, with the active tab running into it. */
-.pane { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.pane, .page { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.below { flex: 1; min-height: 0; display: flex; }
 .tabs { flex: none; display: flex; height: 36px; overflow-x: auto; scrollbar-width: none; background: var(--panel); box-shadow: inset 0 -1px var(--line); }
 .tab { flex: none; display: flex; align-items: center; gap: 6px; max-width: 240px; padding: 0 7px 2px 11px; border-top: 2px solid transparent; border-right: 1px solid var(--line); color: var(--muted); cursor: pointer; user-select: none; }
 .tab .ic { flex: none; width: 14px; height: 14px; }
@@ -290,7 +304,7 @@ body.previewing #doc .pv-text { width: 600px; padding: 28px 36px; }
 .ahead { position: absolute; top: 0; left: 0; width: 100%; height: 100%; contain: strict; overflow: clip; opacity: 0; pointer-events: none; z-index: -1; }
 .ahead .stage { position: absolute; top: 0; left: 0; right: 0; }
 @media (prefers-reduced-motion: reduce) {
-  body.animate #sidebar { transition: none; }
+  body.animate :is(#sidebar, .toolbar) { transition: none; }
 }
 .empty {
   position: absolute;
@@ -605,9 +619,9 @@ dialog.keys { width: min(860px, 94vw); }
   :root { --paper-ours: #fff; --text: #1f1f23; --muted: #6b6b73; --line: #d4d4d8; --rule: #e4e4e8; --subtle: #f3f3f5; color-scheme: light; }
   @page { margin: 0; }
   body { display: block; background: #fff; }
-  .toolbar, .tabs, #sidebar, #sidebar-edge, .busy, .ahead, .folder-view, .web-view, .text-bar, .toast, .empty, .find-bar, .info-panel { display: none !important; }
+  .corner, .toolbar, .tabs, #sidebar, #sidebar-edge, .busy, .ahead, .folder-view, .web-view, .text-bar, .toast, .empty, .find-bar, .info-panel { display: none !important; }
   #doc { padding-top: 0 !important; }
-  .main, .pane, .work, #viewer { display: block; overflow: visible; }
+  .main, .pane, .below, .page, .work, #viewer { display: block; overflow: visible; }
   .editor-slot { display: none; }
   #doc { transform: none !important; width: auto !important; }
   #doc-size { width: auto !important; height: auto !important; overflow: visible; }
@@ -659,7 +673,7 @@ dialog.rename { width: min(440px, 92vw); }
 .hint.err { color: #c62828; min-height: 1em; margin: 6px 0 0; }
 
 /* Present mode: the page alone on a dark screen. */
-body.presenting .toolbar, body.presenting .tabs, body.presenting #sidebar, body.presenting #sidebar-edge,
+body.presenting .corner, body.presenting .toolbar, body.presenting .tabs, body.presenting #sidebar, body.presenting #sidebar-edge,
 body.presenting .info-panel, body.presenting .text-bar, body.presenting .find-bar { display: none !important; }
 body.presenting #viewer { background: #111; overflow: hidden; cursor: pointer; }
 body.presenting #doc .pv-page { box-shadow: none; }

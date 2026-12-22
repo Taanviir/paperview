@@ -56,7 +56,7 @@ $('doc-list').addEventListener('pointerover', (e) => pointAt(tree.rows[e.target.
 for (const type of ['pointerover', 'focusin']) $('cards-grid').addEventListener(type, (e) => { const it = cards.items[e.target.closest('.card')?.dataset.index]; pointAt(it?.folder ? null : it?.path); });
 $('cards-hidden').onclick = toggleHiddenCards;
 $('cards-search').addEventListener('input', drawCards);
-$('folder-view').addEventListener('keydown', onCardsKey);
+for (const id of ['folder-view', 'cards-head']) $(id).addEventListener('keydown', onCardsKey);
 $('cards-grid').addEventListener('click', (e) => {
   const card = e.target.closest('.card');
   // The second half of a double-click would land on a card in the folder just opened.

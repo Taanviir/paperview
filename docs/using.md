@@ -43,7 +43,7 @@ Files open in tabs, as in VS Code. Clicking through the file list or stepping wi
 
 ### The toolbar
 
-It holds what reading takes: the file list, back and forward, **Open**, the page and the zoom. Click the zoom to fit the window, and again for actual size. Beside them is one button for what a file is most likely opened for: **Compare** on documents, slides, sheets and pictures, **Edit** on text and code. **Save** appears once there's something to save. Everything else is under **⋯**, with its shortcut.
+The bar over the page holds what reading takes: back and forward, the page and the zoom, or the path of the folder you're browsing. The file list's button and **Open** stay in the window's top left corner. Click the zoom to fit the window, and again for actual size. Beside them is one button for what a file is most likely opened for: **Compare** on documents, slides, sheets and pictures, **Edit** on text and code. **Save** appears once there's something to save. Everything else is under **⋯**, with its shortcut.
 
 ## Getting around
 

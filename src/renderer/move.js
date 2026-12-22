@@ -79,7 +79,7 @@ async function undoMove() {
 // What the keyboard is on: the picked cards, else the card or row with the focus.
 function movable() {
   const card = document.activeElement.closest?.('.card');
-  if (browsing() && ($('folder-view').contains(document.activeElement))) {
+  if (browsing() && document.activeElement.closest('#folder-view, #cards-head')) {
     if (cards.picked.size) return [...cards.picked];
     const it = card && cards.items[card.dataset.index];
     return it ? [it.path] : [];

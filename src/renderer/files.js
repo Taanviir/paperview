@@ -16,7 +16,9 @@ function showMenu(menu, anchor, x, y) {
 
 const menuItems = (menu) => [...menu.querySelectorAll('button')].filter((b) => b.offsetParent);
 
+// The keyboard goes back to where it was, or the closed menu would swallow the next key.
 function closeMenu() {
+  if (document.activeElement.closest('.menu')) menuReturn?.isConnected ? menuReturn.focus() : document.activeElement.blur();
   for (const menu of document.querySelectorAll('.menu')) menu.hidden = true;
 }
 
@@ -107,7 +109,7 @@ function onMenuKey(e) {
   const items = menuItems(menu);
   const i = items.indexOf(document.activeElement);
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus();
-  else if (e.key === 'Escape' || e.key === 'Tab') { closeMenu(); menuReturn?.focus(); }
+  else if (e.key === 'Escape' || e.key === 'Tab') closeMenu();
   else return;
   e.preventDefault();
 }

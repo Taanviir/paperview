@@ -216,6 +216,20 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
       await says('Item 3');
     },
 
+    'hiding the list leaves its button and Open where they are': async () => {
+      await open('notes.txt');
+      const at = () => main.js("['btn-sidebar', 'btn-open', 'btn-back'].map((id) => { const r = document.getElementById(id).getBoundingClientRect(); return { left: Math.round(r.left), right: Math.round(r.right) }; })");
+      const shownAt = await at();
+      await main.click('#btn-sidebar');
+      await wait(400);
+      const hiddenAt = await at();
+      assert.deepEqual(hiddenAt.slice(0, 2), shownAt.slice(0, 2));
+      assert(hiddenAt[2].left >= hiddenAt[1].right && hiddenAt[2].left < 150, 'Back comes up beside Open, not under it');
+      await main.click('#btn-sidebar');
+      await wait(400);
+      assert.deepEqual(await at(), shownAt);
+    },
+
     'a folder is pinned, gone to, moved into, reordered and unpinned': async () => {
       await open('notes.txt');
       const pin = async (target) => {
@@ -232,6 +246,7 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
 
       await main.click('#pins button:first-child');
       await main.until("!document.getElementById('folder-view').hidden && [...document.querySelectorAll('.card')].some((c) => c.title.endsWith('item 3.txt'))", 'what is in the pinned folder');
+      assert.equal(await main.js("[...document.querySelectorAll('#sidebar .current')].filter((e) => getComputedStyle(e).backgroundColor !== 'rgba(0, 0, 0, 0)').length"), 1, 'the folder is marked once');
       await main.key('Escape');
       await showing('notes.txt');
 
