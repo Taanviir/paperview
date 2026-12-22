@@ -8,7 +8,7 @@ const config = JSON.parse(fs.readFileSync(app.commandLine.getSwitchValue('ui-con
 const report = (line) => fs.appendFileSync(path.join(config.out, 'report.txt'), line + '\n');
 app.setPath('userData', config.userData);
 // The window sits off the screen, where Chromium would otherwise stop drawing it.
-for (const s of ['disable-renderer-backgrounding', 'disable-backgrounding-occluded-windows']) app.commandLine.appendSwitch(s);
+for (const s of ['mute-audio', 'disable-renderer-backgrounding', 'disable-backgrounding-occluded-windows']) app.commandLine.appendSwitch(s);
 
 const errors = [];   // anything any page logged as an error during the test
 const asked = [];    // questions Windows would have shown

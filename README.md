@@ -21,6 +21,7 @@ Windows SmartScreen warns the first time because the app isn't code-signed. Clic
 - Compares two versions of a file side by side, with the changed words marked.
 - Highlights text and adds notes on PDFs, saved so other PDF readers show them too.
 - Shows Markdown with its pictures, diagrams, task lists, links between files and coloured code.
+- Reads Word documents, PDFs, Markdown and text files aloud in English, at the speed you like, without sending them anywhere.
 - Opens files in tabs, and follows Windows' light or dark theme.
 - Lets you draw or load a signature, or type a line of text, and drag it onto a page.
 - Saves a signed copy of a Word document, a PDF or an image, and exports documents, slides and images to PDF. Spreadsheets and text files are for reading.

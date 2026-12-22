@@ -80,6 +80,11 @@ contextBridge.exposeInMainWorld('api', {
   onEditKey: (fn) => ipcRenderer.on('edit-key', (_e, key) => fn(key)),
   onOpenPath: (fn) => ipcRenderer.on('open-path', (_e, p) => fn(p)),
   onComparePath: (fn) => ipcRenderer.on('compare-path', (_e, p) => fn(p)),
+  voiceSize: call('voice-size'),
+  voicePart: call('voice-part'),
+  voiceGet: call('voice-get'),
+  voiceStop: call('voice-stop'),
+  onVoiceProgress: (fn) => ipcRenderer.on('voice-progress', (_e, part) => fn(part)),
   watchFile: call('watch-file'),
   onFileChanged: (fn) => ipcRenderer.on('file-changed', (_e, p, gone) => fn(p, gone)),
 });

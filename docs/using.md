@@ -109,6 +109,23 @@ To move several at once, select them while browsing: Ctrl+click or Ctrl+Space fo
 
 **Ctrl+Z** puts back what the last move took, one move at a time, until you close Paperview. A move never replaces anything: if the folder has something with that name, the file stays where it is and Paperview says so. Files with unsaved changes stay too. Between drives, or between Windows and WSL, only files can be moved, not folders.
 
+## Reading aloud
+
+**⋯** and **Read aloud**, or Ctrl+Shift+U, reads a Word, PDF, Markdown or text file to you, in English. It starts at the top of what's in view. Select some text first to hear only that. The sentence and the word being said are marked, and the page follows.
+
+The first time, Paperview asks to download the voice, about 54 MB. After that it works without the internet. The speech is made on your computer, so your files stay there.
+
+The bar at the bottom has the speed, from 0.5 to 3 times, and three voices: Heart, Michael and Emma. Both are remembered. Click any sentence to go on from there.
+
+| Keys | While reading aloud |
+| --- | --- |
+| Space | Pause, or go on |
+| Ctrl+← Ctrl+→ | A sentence back or on |
+| Ctrl+↑ Ctrl+↓ | Faster or slower |
+| Esc | Stop |
+
+It leaves out page numbers, headers and footers that repeat, the dots in a table of contents, and code. A scanned PDF can't be read, since its text is part of the picture.
+
 ## Comparing two files
 
 **Compare** (Ctrl+D) puts another file beside the open one, to see what changed between two versions of a report or deck. Files with the same name in the folders next to this one's, such as `before\report.docx` beside `after\report.docx`, are offered first.
@@ -263,6 +280,7 @@ F1, or **⋯** and **Keyboard shortcuts**, shows these in the app.
 | Alt+← Alt+→, mouse side buttons | Back and forward |
 | Ctrl+F | Find in the document |
 | F3, Shift+F3 | Next and previous match |
+| Ctrl+Shift+U | Read aloud |
 | Ctrl+Shift+G | Go to page |
 | Ctrl+B | Show or hide the file list |
 | Ctrl+Shift+F | Filter the file list |

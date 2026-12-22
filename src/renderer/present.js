@@ -12,6 +12,7 @@ function present() {
   state.presenting = true;
   document.body.classList.add('presenting');
   closeFind();
+  stopReading();
   document.documentElement.requestFullscreen().catch(() => {});
   setTimeout(() => showWhole(visiblePage()), 200);
 }

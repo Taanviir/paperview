@@ -11,6 +11,7 @@ const { moveInto } = require('./moves.js');
 const { setupUpdates } = require('./updates.js');
 const { setupPicker, createView, showPicker } = require('./picker/main.js');
 const { setupEditor, attachEditor, settleAll } = require('./editor/main.js');
+require('./voice/main.js');
 const { setupWeb, attachWeb, webPdf } = require('./web/main.js');
 
 // Scrollbars that float over the content and fade when idle, as in VS Code, so a page

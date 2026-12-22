@@ -22,6 +22,9 @@ export async function makeFixtures(dir) {
   put('report.docx', await word());
   put('paper.pdf', await pdf());
   put('deck.pptx', await deck());
+  put('aloud/story.md', '# The plan\n\nDr. Lee went home. It rained.\n\n```js\nconst skipped = 1;\n```\n\n- Buy milk\n- Call **Ada** today\n');
+  put('aloud/wrapped.txt', 'This line is long enough that it was only broken to keep it\r\nshort. A second sentence follows it on the same line here.\r\n\r\nTitle\r\nNext\r\n');
+  put('aloud/long.pdf', await longPdf());
 }
 
 function workbook() {
@@ -53,6 +56,27 @@ async function pdf() {
   const { PDFDocument } = require('pdf-lib');
   const doc = await PDFDocument.create();
   for (const text of ['Page one of the paper', 'Page two of the paper']) doc.addPage([595, 842]).drawText(text, { x: 60, y: 700, size: 24 });
+  return doc.save();
+}
+
+// Three pages with what a book has around its text: a header, page numbers, contents with
+// dots, and a word split over two lines.
+async function longPdf() {
+  const { PDFDocument } = require('pdf-lib');
+  const doc = await PDFDocument.create();
+  const mono = await doc.embedFont('Courier');
+  const bodies = [
+    ['Foreword . . . . . . . . . . . . . . 2', 'Vectors . . . . . . . . . . . . . . . 3'],
+    ['A vector has a length and a direc-', 'tion. The sum of two vectors is a', 'vector too, and that goes on over'],
+    ['the page. The end.'],
+  ];
+  bodies.forEach((lines, i) => {
+    const page = doc.addPage([595, 842]);
+    page.drawText('The Matrix Book', { x: 60, y: 800, size: 10 });
+    page.drawText(String(i + 1), { x: 290, y: 40, size: 10 });
+    page.drawText('let skipped = 1;', { x: 60, y: 600, size: 12, font: mono });
+    lines.forEach((text, n) => page.drawText(text, { x: 60, y: 700 - n * 18, size: 14 }));
+  });
   return doc.save();
 }
 

@@ -37,6 +37,8 @@ function updateTools() {
   $('btn-edit-save').hidden = !(file && editActive() && edit.files.get(state.path).dirty);
   $('more-file').hidden = !file;
   $('btn-compare-too').hidden = !editable;
+  $('btn-read').hidden = !canRead();
+  if (!canRead()) stopReading();
   $('btn-web').hidden = state.kind !== 'html' || editActive();
   $('btn-browser').hidden = state.kind !== 'html';
   $('btn-pdf').hidden = $('btn-print').hidden = !can.print;

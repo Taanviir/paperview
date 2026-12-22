@@ -52,6 +52,7 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   }
   if (!reload) savePlace();
   const keepMark = state.view?.mark?.();
+  stopReading();
   endCompare();
   state.cleanup?.();
   state.cleanup = cleanup || null;
@@ -114,6 +115,7 @@ function closeFile() {
   endPresent();
   savePlace();
   endCompare();
+  stopReading();
   openSeq++;
   state.cleanup?.();
   Object.assign(state, { path: null, kind: null, cleanup: null, view: null, data: null, rotation: 0, stamps: [], selected: null });

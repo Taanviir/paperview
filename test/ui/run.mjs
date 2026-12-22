@@ -31,6 +31,11 @@ const dir = path.join(base, 'run-' + process.pid);
 fs.mkdirSync(path.join(dir, 'docs'), { recursive: true });
 await makeFixtures(path.join(dir, 'docs'));
 
+// The voice for reading aloud, so the tests don't download it each time.
+const voice = path.join(root, 'node_modules/.cache/voice');
+await require('../../src/voice/files.js').download(voice, { fetch });
+fs.cpSync(voice, path.join(dir, 'settings', 'voice'), { recursive: true });
+
 const { version } = require('electron/package.json');
 const runtime = path.join(base, 'electron-' + version);
 if (!fs.existsSync(path.join(runtime, 'complete'))) {
@@ -44,7 +49,9 @@ fs.mkdirSync(app);
 for (const f of ['driver.js', 'cases.js']) fs.copyFileSync(path.join(here, f), path.join(app, f));
 fs.writeFileSync(path.join(app, 'package.json'), JSON.stringify({ name: 'paperview-ui-tests', version: '0.0.0', main: 'driver.js' }));
 // PAPERVIEW_ASAR: another build to test.
-fs.copyFileSync(process.env.PAPERVIEW_ASAR || path.join(built, 'resources', 'app.asar'), path.join(dir, 'paperview.asar'));
+const asar = process.env.PAPERVIEW_ASAR || path.join(built, 'resources', 'app.asar');
+fs.copyFileSync(asar, path.join(dir, 'paperview.asar'));
+fs.cpSync(asar + '.unpacked', path.join(dir, 'paperview.asar.unpacked'), { recursive: true });
 
 const config = {
   app: win(path.join(dir, 'paperview.asar')), docs: win(path.join(dir, 'docs')), userData: win(path.join(dir, 'settings')),

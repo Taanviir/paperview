@@ -306,6 +306,47 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
       await main.until('document.hasFocus()');
     },
 
+    'files are read aloud, without what is not worth hearing': async () => {
+      const heard = () => main.js("sentencesToRead(null).map((s) => s.text)");
+      const openAt = async (name) => { await main.js(`openPath(${JSON.stringify(path.join(docs, 'aloud', name))})`); await showing(name); };
+      await openAt('story.md');
+      assert.deepEqual(await heard(), ['The plan', 'Dr. Lee went home.', 'It rained.', 'Buy milk', 'Call Ada today']);
+      await openAt('wrapped.txt');
+      assert.deepEqual(await heard(), ['This line is long enough that it was only broken to keep it short.', 'A second sentence follows it on the same line here.', 'Title', 'Next']);
+      await openAt('long.pdf');
+      await main.js('state.view.ensureText()');
+      assert.deepEqual(await heard(), ['Foreword', 'Vectors', 'A vector has a length and a direction.', 'The sum of two vectors is a vector too, and that goes on over the page.', 'The end.']);
+      await open('report.docx');
+      assert.deepEqual(await heard(), ['Quarterly report', 'Sales went up in the spring.', 'Signature:']);
+    },
+
+    'reading aloud plays, follows along, and changes speed': async () => {
+      await main.js(`openPath(${JSON.stringify(path.join(docs, 'aloud', 'story.md'))})`);
+      await showing('story.md');
+      const marked = (name) => `[...(CSS.highlights.get('${name}') || [])].join('')`;
+      await main.key('Ctrl+Shift+U');
+      await main.until(`${shown('read-bar')} && ${marked('reading')} === 'The plan' && player.currentTime > 0`, 'the first sentence to play');
+      await main.until(marked('reading-word'), 'the word to be marked');
+      await main.key('Ctrl+ArrowRight');
+      await main.until(`${marked('reading')} === 'Dr. Lee went home.' && player.currentTime > 0`, 'the next sentence to play');
+      await main.key(' ');
+      await main.until('player.paused');
+      await main.key('Ctrl+ArrowUp');
+      assert.deepEqual(await main.js("[player.playbackRate, player.preservesPitch, document.getElementById('read-rate').textContent]"), [1.1, true, '1.1×']);
+      await main.key(' ');
+      await main.until(`${marked('reading')} === 'It rained.'`, 'it to go on by itself');
+      await main.click("[...document.querySelectorAll('#doc li')].find((li) => li.textContent === 'Buy milk')");
+      await main.until(`${marked('reading')} === 'Buy milk'`, 'a click to move it');
+      await main.key('Escape');
+      assert(!(await main.js(shown('read-bar'))));
+      assert.equal(await main.js(marked('reading')), '');
+      await main.js("getSelection().selectAllChildren(document.querySelector('#doc strong'))");
+      await main.key('Ctrl+Shift+U');
+      await main.until(`${marked('reading')} === 'Ada' && player.currentTime > 0`, 'only the selection to be read');
+      await open('people.csv');
+      assert(!(await main.js(shown('read-bar'))) && await main.js('player.paused'), 'opening another file stops it');
+    },
+
     'closing a file with unsaved text asks first': async () => {
       await open('report.docx');
       await more('#btn-text');

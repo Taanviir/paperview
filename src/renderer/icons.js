@@ -21,6 +21,10 @@ const ICONS = {
   close: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
   more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
   sidebar: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
+  play: '<path d="M7 4.5v15l12-7.5z"/>',
+  pause: '<path d="M8 5v14"/><path d="M16 5v14"/>',
+  previous: '<path d="M18 5.5v13L8 12z"/><path d="M5 5v14"/>',
+  next: '<path d="M6 5.5v13l10-6.5z"/><path d="M19 5v14"/>',
   chevron: '<path d="m6 9 6 6 6-6"/>',
 };
 const icon = (name, cls = 'ic') =>
