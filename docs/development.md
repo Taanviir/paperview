@@ -16,9 +16,9 @@ pnpm install:win
 
 | Command | What it does |
 | --- | --- |
-| `pnpm test` | Runs the tests below. GitHub Actions runs them on every push. |
+| `pnpm test` | Runs the tests below. |
 | `pnpm build:win` | Runs `build/build-win.sh`, which makes everything a release needs in `dist/`: the installer `Paperview-Setup-<version>.exe`, its `.blockmap` and `latest.yml` (installed copies read these to update), and `Paperview-win-x64.zip`. |
-| `pnpm test:ui` | Opens the app that `build:win` made and uses it with real clicks and keys, off the screen and with its own settings and files. Takes a few seconds; run it before every release. `pnpm test:ui text` runs only the tests with "text" in their name. GitHub Actions runs them on Windows, from source, on every push. |
+| `pnpm test:ui` | Opens the app that `build:win` made and uses it with real clicks and keys, off the screen and with its own settings and files. Takes a few seconds; run it before every push and release. `pnpm test:ui text` runs only the tests with "text" in their name. |
 | `pnpm install:win` | Runs the installer quietly, closing and reopening a running Paperview. See [installing.md](installing.md). |
 | `pnpm start` | Runs the app from source. On Linux this needs Electron's system libraries (`libnss3`, `libasound2`). |
 
