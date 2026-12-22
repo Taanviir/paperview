@@ -28,6 +28,8 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
     'a folder given at the start is listed': async () => {
       await main.until(row('report.docx'));
       assert(await main.js(row('people.csv')));
+      const [title, name] = await main.js(`['#side-title', '#doc-list li.file[aria-level="1"] .name'].map((s) => document.querySelector(s).getBoundingClientRect().left)`);
+      assert(Math.abs(title - name) < 1, `the folder's name starts at ${title}, its files' at ${name}`);
     },
 
     'every kind of file shows what is in it': async () => {
