@@ -44,7 +44,7 @@ async function closeTab(path) {
   state.stamps = [];
   const next = tabs.list[i + 1] || tabs.list[i - 1];
   tabs.list.splice(i, 1);
-  if (next) await openPath(next.path);
+  if (next) await openAndList(next.path);
   else closeFile();
   drawTabs();
 }
@@ -54,7 +54,7 @@ function stepTab(delta) {
   const n = tabs.list.length;
   if (n < 2) return;
   const i = tabs.list.findIndex((t) => t.path === state.path);
-  openPath(tabs.list[(i + delta + n) % n].path);
+  openAndList(tabs.list[(i + delta + n) % n].path);
 }
 
 function drawTabs() {
@@ -83,7 +83,7 @@ $('tabs').addEventListener('click', (e) => {
   const tab = e.target.closest('.tab');
   if (!tab) return;
   if (e.target.closest('.close')) closeTab(tab.dataset.path);
-  else if (tab.dataset.path !== state.path) openPath(tab.dataset.path);
+  else if (tab.dataset.path !== state.path) openAndList(tab.dataset.path);
   else if (browsing()) leaveFolder();
 });
 $('tabs').addEventListener('auxclick', (e) => {

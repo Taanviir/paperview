@@ -35,6 +35,8 @@ A folder opens with every file in it and its subfolders, grouped by subfolder. C
 
 With a single file open, the sidebar lists the other files in its folder. Click one to switch to it, or step through the list with the arrow keys: ← and → from anywhere, ↑ and ↓ in the list. They skip files in folded folders. Click a folder to [browse it](#browsing-folders), or the arrow beside it to only fold or unfold it. Opening a file unfolds the folders above it.
 
+If you open a file from somewhere else, such as from Explorer, the list changes to that file's folder. Switching back to a tab from the first folder brings its list back.
+
 If another program saves the open file, Paperview reloads it within a second or two and keeps your zoom and place. If you've placed a signature or text you haven't saved, it leaves the page alone and tells you, so nothing is lost; save, then press F5. F5 also reads the folder again after files are added or removed.
 
 Paperview reopens where you left it: the same folder, tabs and file, or the folder you were browsing. Opening a file or folder from Explorer or the `paperview` command opens that instead.

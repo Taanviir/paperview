@@ -273,6 +273,30 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
       await main.until(`document.querySelectorAll('#tabs [role=tab]').length < ${n} || document.getElementById('tabs').hidden`, 'the tab to close');
     },
 
+    'the file list goes with a file opened from elsewhere, and with its tab': async () => {
+      const away = path.join(docs, '..', 'elsewhere');
+      fs.mkdirSync(away);
+      for (const name of ['far.txt', 'near far.txt']) fs.writeFileSync(path.join(away, name), 'From far away');
+      const lists = (folder, name) => main.until(`document.getElementById('side-title').textContent === '${folder}' && Boolean(${row(name)}) && document.querySelector('#doc-list .current')?.title.endsWith('${name}')`, `the list to show ${folder}`);
+      await open('notes.txt');
+      await main.key('Enter');
+      await main.drop(path.join(away, 'far.txt'), '#viewer');
+      await showing('far.txt');
+      await lists('elsewhere', 'far.txt');
+      assert(!(await main.js(row('notes.txt'))));
+      await main.click("[...document.querySelectorAll('#tabs .tab')].find((t) => t.title.includes('notes.txt'))");
+      await lists('docs', 'notes.txt');
+      await main.key('Ctrl+b');
+      await main.key('Alt+ArrowLeft');
+      await showing('far.txt');
+      assert(!(await main.js('sidebarShown()')), 'a hidden list stays hidden');
+      await main.key('Ctrl+b');
+      await lists('elsewhere', 'far.txt');
+      await main.key('Ctrl+w');
+      await main.until("document.title.startsWith('far.txt ') === false", 'the tab to close');
+      await lists('docs', await main.js('baseName(state.path)'));
+    },
+
     'a folder shows as cards, which keep their size when the list closes': async () => {
       await main.click('#btn-side');
       await main.click('#btn-browse');

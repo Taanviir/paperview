@@ -139,7 +139,7 @@ function chooseQuick(i = quick.pick, newTab = false) {
     $('find-input').value = it.query;
     openFind();
   };
-  if (it.path !== state.path) return (newTab ? openInNewTab : openPath)(it.path).then((ok) => ok && find());
+  if (it.path !== state.path) return openAndList(it.path, newTab ? openInNewTab : openPath).then((ok) => ok && find());
   if (browsing()) leaveFolder();
   find();
 }

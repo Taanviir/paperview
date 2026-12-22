@@ -176,8 +176,8 @@ async function loadFiles(dir, deep) {
 }
 
 async function refreshList() {
-  // A file from outside the opened folder leaves the list as it is. ← and → then go through
-  // the files beside it.
+  // A file opened while browsing outside the listed folder leaves the list as it is. ← and →
+  // then go through the files beside it.
   state.beside = [];
   if (state.root && state.path && !isInside(state.path, state.root)) {
     const dir = dirName(state.path), open = state.path;

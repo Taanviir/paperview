@@ -506,8 +506,8 @@ function stepFile(delta, held = false) {
   if (target) lookAt(target, held);
 }
 
-// quiet: reopening the last session, where a folder that's gone or no longer allowed is
-// simply skipped.
+// quiet: the list follows something else, such as the last session or a file. A folder that's
+// gone or no longer allowed is simply skipped, and a hidden list stays hidden.
 async function openFolder(dir, quiet = false) {
   if (!dir) return;
   const unreadable = () => quiet || toast('That folder could not be read.');
@@ -528,7 +528,7 @@ async function openFolder(dir, quiet = false) {
     reading.then(() => whole.listed && restRead(!quiet));
   }
   state.root = dir;
-  setSidebar(true);
+  if (!quiet) setSidebar(true);
   state.collapsed = new Set(state.stubs);
   tree.shown = null;
   closeFilter();
@@ -554,7 +554,18 @@ function restRead(fold) {
 
 const readRest = (dir) => loadFiles(dir, true).then((listed) => listed && renderList());
 
-const openAny = async (p) => ((await window.api.isFolder(p)) ? openFolder(p) : openPath(p));
+const openAny = async (p) => ((await window.api.isFolder(p)) ? openFolder(p) : openAndList(p));
+
+// Opens a file that may be from anywhere: Explorer, a drop, a tab. If the list doesn't hold
+// it, the list goes to the folder it had with that file before, else to the file's own.
+async function openAndList(path, open = openPath) {
+  const ok = await open(path);
+  if (!ok || path !== state.path || !state.root || isInside(path, state.root)) return ok;
+  const before = history_.roots.get(path);
+  await openFolder(before && isInside(path, before) ? before : dirName(path), true);
+  if (path === state.path) history_.roots.set(path, state.root);
+  return ok;
+}
 
 // ---------- the file list: showing, hiding, resizing ----------
 
