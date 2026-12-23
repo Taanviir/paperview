@@ -1,0 +1,137 @@
+/// The colours of pages Paperview draws itself, and the sizes the text and Markdown readers share.
+namespace textpage
+
+/// Colours of code, by what a word is.
+@derive(Copy)
+pub struct CodeColors {
+    pub keyword: svg.Rgba8
+    pub title: svg.Rgba8
+    pub value: svg.Rgba8
+    pub string: svg.Rgba8
+    pub comment: svg.Rgba8
+    pub added: svg.Rgba8
+    pub removed: svg.Rgba8
+}
+
+pub struct Look {
+    pub paper: svg.Rgba8
+    pub text: svg.Rgba8
+    pub muted: svg.Rgba8
+    pub accent: svg.Rgba8
+    /// Behind code.
+    pub subtle: svg.Rgba8
+    pub rule: svg.Rgba8
+    pub line: svg.Rgba8
+    pub code: CodeColors
+}
+
+priv fn hex(v: u32) -> svg.Rgba8 { svg.rgba((v >> 16).to_u8(), (v >> 8).to_u8(), v.to_u8(), 255) }
+
+pub fn light() -> Look {
+    Look {
+        paper: hex(0xffffff), text: hex(0x1f1f23), muted: hex(0x6b6b73), accent: hex(0x2b5fd9)
+        subtle: hex(0xf3f3f5), rule: hex(0xe4e4e8), line: hex(0xd4d4d8)
+        code: CodeColors {
+            keyword: hex(0xd73a49), title: hex(0x6f42c1), value: hex(0x005cc5), string: hex(0x032f62)
+            comment: hex(0x6a737d), added: hex(0x22863a), removed: hex(0xb31d28)
+        }
+    }
+}
+
+pub fn dark() -> Look {
+    Look {
+        paper: hex(0x232328), text: hex(0xe4e4e9), muted: hex(0x9b9ba5), accent: hex(0x5f8cf5)
+        subtle: hex(0x2e2e34), rule: hex(0x38383f), line: hex(0x3a3a42)
+        code: CodeColors {
+            keyword: hex(0xff7b72), title: hex(0xd2a8ff), value: hex(0x79c0ff), string: hex(0xa5d6ff)
+            comment: hex(0x8b949e), added: hex(0xaff5b4), removed: hex(0xffdcd7)
+        }
+    }
+}
+
+/// A CSS pixel in points.
+priv const PX: f64 = 0.75
+/// Pages end at the first line past this.
+priv const PAGE_HEIGHT: f64 = 1400.0
+priv const TOP: f64 = 30.0
+pub const CODE_FAMILY: str = "Consolas"
+
+/// The page's margin at each side: narrower on the narrow pages of previews.
+priv fn side_of(width: f64) -> f64 { if width >= 500.0 { 42.0 } else { 27.0 } }
+
+priv fn page_width(width: f64) -> f64 { if width >= 120.0 && width <= 10_000.0 { width } else if width > 10_000.0 { 10_000.0 } else { 120.0 } }
+
+priv fn fill_rect(x: f64, y: f64, w: f64, h: f64, round: f64, color: svg.Rgba8) -> page.Op {
+    let path = svg.path_buf_new(10)
+    svg.build_rect_path(mut path, x, y, w, h, round, round)
+    .Fill { cmds: move path.cmds, rule: .NonZero, paint: .Solid { color } }
+}
+
+/// How far text moves up so that it stands in the middle of a line `height` high, as CSS has it,
+/// when `layout` sets it with that exact height.
+priv fn half_leading(b: layout.Book, face: u32, size: f64, height: f64) -> f64 {
+    let m = b.metrics(face)
+    (height - (m.0 + m.1 + m.2) * size) / 2.0
+}
+
+priv fn tone_color(tone: syntax.Tone, look: Look, own: svg.Rgba8) -> svg.Rgba8 {
+    match tone {
+        .Keyword | .Type => look.code.keyword
+        .Function => look.code.title
+        .Number | .Constant | .Property => look.code.value
+        .StringLit => look.code.string
+        .Comment | .Info => look.code.comment
+        .Addition => look.code.added
+        .Deletion => look.code.removed
+        _ => own
+    }
+}
+
+/// A lexer for a language name or file extension, if there is one. Languages close to one it
+/// knows borrow that.
+pub fn lexer_for(name: str) -> Option<syntax.Lexer> {
+    let low = std.text.ascii_lower_str(name)
+    let known = match low {
+        "jsonl" | "geojson" | "webmanifest" => "json"
+        "java" | "cs" | "csharp" | "c#" | "go" | "golang" | "kt" | "kotlin" | "swift" | "dart" | "scala" | "php" => "ts"
+        "ino" | "glsl" | "hlsl" => "c"
+        "bashrc" | "profile" | "env" => "sh"
+        "pyw" | "pyi" => "py"
+        _ => low.clone()
+    }
+    let lexer = syntax.start(known)
+    if lexer.language == .Plain { .None } else { .Some(lexer) }
+}
+
+/// Adds one line of code to a paragraph in its colours.
+pub fn add_code(mut lexer: Option<syntax.Lexer>, line: str, style: layout.Style, look: Look, mut spans: Vec<syntax.Span>, mut p: layout.Para) {
+    if lexer is .None || line.len() == 0 {
+        p.text(line, style)
+        return
+    }
+    spans.clear()
+    lex(mut lexer, line, mut spans)
+    let from: u64 = 0
+    let color = style.color
+    let at: u64 = 0
+    for s in spans {
+        let start = line.floor_char_boundary(std.num.min<u64>(std.num.max<u64>(s.start, at), line.len()))
+        let end = line.floor_char_boundary(std.num.min<u64>(std.num.max<u64>(s.end, start), line.len()))
+        if end <= start { continue }
+        let ink = if s.tone is .Space { color } else { tone_color(s.tone, look, style.color) }
+        if ink != color {
+            if start > from { p.text(line[from..start], layout.Style { color, ..style.clone() }) }
+            from = std.num.max<u64>(start, from)
+            color = ink
+        }
+        at = end
+    }
+    if from < line.len() { p.text(line[from..], layout.Style { color, ..style.clone() }) }
+}
+
+priv fn lex(mut lexer: Option<syntax.Lexer>, line: str, mut spans: Vec<syntax.Span>) {
+    let .Some(l) = lexer else { return }
+    let mine = l
+    syntax.lex_line(mut mine, line, mut spans)
+    lexer = .Some(mine)
+}

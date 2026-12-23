@@ -1,0 +1,810 @@
+/// The diagrams that aren't boxes and arrows: pies, bars and lines, plans, trees and histories.
+namespace textpage
+
+/// A colour for the `k`th of several things, easy to tell from its neighbours.
+priv fn hue(k: u64, look: Look, share: f64) -> svg.Rgba8 {
+    let all: Vec<u32> = [0x2b5fd9, 0xe0862e, 0x2f9e6b, 0xc2417c, 0x7a5cd6, 0x1f9bb3, 0xc9a227, 0x8a6d5c]
+    mixed(hex(all[k % all.len()]), look.paper, share)
+}
+
+priv fn amount(s: str) -> Option<f64> {
+    let .Some(x) = (try std.num.parse_f64(s.trim())).ok() else { return .None }
+    if x.is_finite() && std.f64.abs(x) < 1.0e15 { .Some(x) } else { .None }
+}
+
+/// A number with no more decimals than it needs.
+priv fn short(x: f64) -> str {
+    let n = (std.f64.abs(x) * 100.0).round().to_u64()
+    let sign = if x < 0.0 && n > 0 { "-" } else { "" }
+    let rest = n % 100
+    if rest == 0 { "$sign${n / 100}" } else if rest % 10 == 0 { "$sign${n / 100}.${rest / 10}" } else { "$sign${n / 100}.${if rest < 10 { "0" } else { "" }}$rest" }
+}
+
+/// The words after `word`, when the line starts with it.
+priv fn after(s: str, word: str) -> Option<str> {
+    if s == word { return .Some("") }
+    if s.starts_with("$word ") { .Some(s[word.len()..s.len()].trim().clone()) } else { .None }
+}
+
+priv fn line_op(ax: f64, ay: f64, bx: f64, by: f64, width: f64, color: svg.Rgba8, dashed: bool) -> page.Op { stroke_of([.Move { x: ax, y: ay }, .Line { x: bx, y: by }], width, color, dashed) }
+priv fn dot_op(x: f64, y: f64, r: f64, color: svg.Rgba8) -> page.Op { .Fill { cmds: shape_path(.Circle, x - r, y - r, r * 2.0, r * 2.0), rule: .NonZero, paint: .Solid { color: color } } }
+priv fn put_left(l: (layout.Lines, f64, f64), x: f64, y: f64, mut p: page.Page) { put_label(l, x + l.1 / 2.0, y, mut p) }
+
+/// The title over a diagram. Returns where the rest starts.
+priv fn put_title(title: str, look: Look, mut p: page.Page, mut book: layout.Book) -> f64 needs { layout.FontFiles } {
+    if title == "" { return 8.0 }
+    let l = label_lines(title, look.text, true, std.f64.max(p.w - 20.0, 100.0), mut book)
+    put_label(l, p.w / 2.0, 8.0 + l.2 / 2.0, mut p)
+    l.2 + 20.0
+}
+
+// ---- pie ----
+
+priv fn pie(lines: Vec<str>, look: Look, mut book: layout.Book) -> Option<page.Page> needs { layout.FontFiles } {
+    let title = ""
+    let shown = false
+    let parts: Vec<(str, f64)> = []
+    for i in 0..lines.len() {
+        let s = lines[i].clone()
+        if i == 0 { s = s[3..s.len()].trim().clone() }
+        if after(s, "showData") is .Some(x) { shown = true; s = x }
+        if s == "" || is_styling(s) && !s.starts_with("title ") { continue }
+        if after(s, "title") is .Some(x) { title = clean_label(x); continue }
+        if !s.starts_with("\"") { return .None }
+        let .Some((name, value)) = cut_at(s[1..s.len()].clone(), "\"") else { return .None }
+        if !value.starts_with(":") { return .None }
+        let .Some(n) = amount(value[1..value.len()].clone()) else { return .None }
+        if n < 0.0 { return .None }
+        parts.push((name, n))
+    }
+    let total = 0.0f64
+    for x in parts { total += x.1 }
+    if total <= 0.0 || parts.len() > 40 { return .None }
+    let keys: Vec<(layout.Lines, f64, f64)> = []
+    let wide = 0.0f64
+    let tall = 0.0f64
+    for x in parts {
+        let l = label_lines(if shown { "${x.0}  ${short(x.1)}" } else { x.0 }, look.text, false, 220.0, mut book)
+        wide = std.f64.max(wide, l.1)
+        tall += l.2 + 6.0
+        keys.push(move l)
+    }
+    let r = 88.0f64
+    let p = page.Page { w: 2.0 * r + wide + 70.0, h: 0.0 }
+    let top = put_title(title, look, mut p, mut book)
+    p.h = top + std.f64.max(2.0 * r, tall) + 10.0
+    let cx = r + 10.0
+    let cy = top + (p.h - top - 10.0) / 2.0
+    let at = -std.f64.PI / 2.0
+    let y = cy - tall / 2.0
+    for k in 0..parts.len() {
+        let turn = parts[k].1 / total * 2.0 * std.f64.PI
+        let color = hue(k, look, 0.62)
+        if turn > 0.0 {
+            // Short steps along the edge look round at this size.
+            let steps = (turn / 0.06).ceil().to_u64()
+            let path: Vec<svg.PathCmd> = [.Move { x: cx, y: cy }]
+            for n in 0..=steps { let a = at + turn * n.to_f64() / steps.to_f64(); path.push(.Line { x: cx + r * std.f64.cos(a), y: cy + r * std.f64.sin(a) }) }
+            path.push(.Close)
+            p.ops.push(.Fill { cmds: path.clone(), rule: .NonZero, paint: .Solid { color: color } })
+            if parts[k].1 < total { p.ops.push(stroke_of(move path, 1.0, look.paper, false)) }
+        }
+        let share = parts[k].1 / total * 100.0
+        if share >= 4.0 {
+            let mid = at + turn / 2.0
+            let l = label_lines("${share.round().to_u64()}%", look.text, false, 60.0, mut book)
+            put_label(l, cx + r * 0.68 * std.f64.cos(mid), cy + r * 0.68 * std.f64.sin(mid), mut p)
+        }
+        at += turn
+        p.ops.push(fill_rect(2.0 * r + 34.0, y + keys[k].2 / 2.0 - 4.5, 9.0, 9.0, 2.0, color))
+        put_left(keys[k], 2.0 * r + 50.0, y + keys[k].2 / 2.0, mut p)
+        y += keys[k].2 + 6.0
+    }
+    .Some(p)
+}
+
+// ---- mind map ----
+
+priv struct Twig { deep: u64, label: str, shape: Shape, up: Option<u64>, branch: u64 = 0, x: f64 = 0.0, y: f64 = 0.0 }
+
+priv fn mindmap(raws: Vec<str>, look: Look, mut book: layout.Book) -> Option<page.Page> needs { layout.FontFiles } {
+    let all: Vec<Twig> = []
+    let branches: u64 = 0
+    for i in 1..raws.len() {
+        let s = raws[i].trim().clone()
+        if s.starts_with("::") || s.starts_with(":::") { continue }
+        let deep: u64 = 0
+        for b in std.bytes.of_str(raws[i]) { if b == ' ' { deep += 1 } else if b == '\t' { deep += 4 } else { break } }
+        let c = Chart {}
+        let label = clean_label(s)
+        let shape: Shape = .Round
+        for (open, close, kind) in [("((", "))", Shape.Pill), ("{{", "}}", Shape.Hexagon), ("[", "]", Shape.Box), ("(", ")", Shape.Round)] {
+            let k: Option<u64> = try s.find(open)
+            if k is .Some(at) { if s.ends_with(close) && at + open.len() + close.len() <= s.len() { label = clean_label(s[at + open.len()..s.len() - close.len()].clone()); shape = kind; break } }
+        }
+        let up: Option<u64> = .None
+        for back in 0..all.len() { let k = all.len() - 1 - back; if all[k].deep < deep { up = .Some(k); break } }
+        if up.is_none() && all.len() > 0 { return .None }
+        let branch = match up { .Some(u) => if u == 0 { branches += 1; branches } else { all[u].branch }, .None => 0 }
+        all.push(Twig { deep: deep, label: label, shape: shape, up: up, branch: branch })
+    }
+    if all.is_empty() || all.len() > 300 { return .None }
+    let tags: Vec<(layout.Lines, f64, f64)> = []
+    for i in 0..all.len() {
+        let l = label_lines(all[i].label, look.text, i == 0, WIDEST_LABEL, mut book)
+        if all[i].up is .Some(u) { all[i].x = all[u].x + tags[u].1 + 54.0 }
+        tags.push(move l)
+    }
+    // The outermost stand under each other, and what they grow from in the middle of them.
+    let y = 10.0f64
+    let ends = Vec.filled<(f64, f64)>(all.len(), (1.0e9, -1.0e9))
+    let right = 0.0f64
+    for back in 0..all.len() {
+        let k = all.len() - 1 - back
+        if ends[k].1 < 0.0 { let h = tags[k].2 + 12.0; all[k].y = y + h / 2.0; y += h + 8.0 } else { all[k].y = (ends[k].0 + ends[k].1) / 2.0 }
+        if all[k].up is .Some(u) { ends[u] = (std.f64.min(ends[u].0, all[k].y), std.f64.max(ends[u].1, all[k].y)) }
+        right = std.f64.max(right, all[k].x + tags[k].1 + 20.0)
+    }
+    let h = y + 2.0
+    // Counted from the last up, so it's turned over.
+    for k in 0..all.len() { all[k].y = h - all[k].y }
+    let p = page.Page { w: right + 20.0, h: h }
+    for k in 0..all.len() {
+        let .Some(u) = all[k].up else { continue }
+        let ax = 10.0 + all[u].x + tags[u].1 + 20.0
+        let bx = 10.0 + all[k].x
+        p.ops.push(stroke_of([.Move { x: ax, y: all[u].y }, .Cubic { c1x: (ax + bx) / 2.0, c1y: all[u].y, c2x: (ax + bx) / 2.0, c2y: all[k].y, x: bx, y: all[k].y }], if u == 0 { 2.0 } else { 1.2 }, hue(all[k].branch, look, 0.6), false))
+    }
+    for k in 0..all.len() {
+        let w = tags[k].1 + 20.0
+        let tall = tags[k].2 + 12.0
+        let shape = shape_path(all[k].shape, 10.0 + all[k].x, all[k].y - tall / 2.0, w, tall)
+        p.ops.push(.Fill { cmds: shape.clone(), rule: .NonZero, paint: .Solid { color: hue(all[k].branch, look, if k == 0 { 0.25 } else { 0.12 }) } })
+        p.ops.push(stroke_of(move shape, 1.0, hue(all[k].branch, look, 0.62), false))
+        put_label(tags[k], 10.0 + all[k].x + w / 2.0, all[k].y, mut p)
+    }
+    .Some(p)
+}
+
+// ---- columns: a timeline, and a journey ----
+
+/// A bar over the columns each section has.
+priv fn put_sections(sections: Vec<(str, u64)>, n: u64, each: f64, left: f64, top: f64, look: Look, mut p: page.Page, mut book: layout.Book) -> f64 needs { layout.FontFiles } {
+    let tall = 0.0f64
+    let tags: Vec<(layout.Lines, f64, f64)> = []
+    for k in 0..sections.len() {
+        let to = if k + 1 < sections.len() { sections[k + 1].1 } else { n }
+        let l = label_lines(sections[k].0, look.text, true, std.f64.max((to - sections[k].1).to_f64() * each - 16.0, 40.0), mut book)
+        tall = std.f64.max(tall, l.2 + 8.0)
+        tags.push(move l)
+    }
+    for k in 0..sections.len() {
+        let to = if k + 1 < sections.len() { sections[k + 1].1 } else { n }
+        if to == sections[k].1 { continue }
+        let x = left + sections[k].1.to_f64() * each
+        let w = (to - sections[k].1).to_f64() * each - 8.0
+        p.ops.push(fill_rect(x, top, w, tall, 3.0, hue(k, look, 0.3)))
+        put_label(tags[k], x + w / 2.0, top + tall / 2.0, mut p)
+    }
+    if sections.is_empty() { top } else { top + tall + 8.0 }
+}
+
+/// Which section a column is in, for its colour.
+priv fn section_of(sections: Vec<(str, u64)>, k: u64) -> Option<u64> {
+    let got: Option<u64> = .None
+    for i in 0..sections.len() { if sections[i].1 <= k { got = .Some(i) } }
+    got
+}
+
+priv fn timeline(lines: Vec<str>, look: Look, mut book: layout.Book) -> Option<page.Page> needs { layout.FontFiles } {
+    let title = ""
+    let sections: Vec<(str, u64)> = []
+    let times: Vec<(str, Vec<str>)> = []
+    for i in 1..lines.len() {
+        let s = lines[i]
+        if after(s, "title") is .Some(x) { title = clean_label(x); continue }
+        if after(s, "section") is .Some(x) { sections.push((clean_label(x), times.len())); continue }
+        if is_styling(s) { continue }
+        let first = true
+        for part in s.split(" :") {
+            let t = part.trim().clone()
+            if t.starts_with(":") { t = t[1..t.len()].trim().clone(); first = false }
+            if first { times.push((clean_label(t), [])); first = false; continue }
+            if times.is_empty() { return .None }
+            if t != "" { times[times.len() - 1].1.push(clean_label(t)) }
+        }
+    }
+    if times.is_empty() || times.len() > 60 { return .None }
+    let each = 118.0f64
+    let p = page.Page { w: times.len().to_f64() * each + 12.0, h: 0.0 }
+    let top = put_title(title, look, mut p, mut book)
+    top = put_sections(sections, times.len(), each, 10.0, top, look, mut p, mut book)
+    let tags: Vec<(layout.Lines, f64, f64)> = []
+    let tall = 0.0f64
+    for x in times { let l = label_lines(x.0, look.text, true, each - 24.0, mut book); tall = std.f64.max(tall, l.2 + 12.0); tags.push(move l) }
+    let line = top + tall + 12.0
+    p.ops.push(line_op(10.0, line, p.w - 10.0, line, 1.5, look.muted, false))
+    let low = line
+    for k in 0..times.len() {
+        let x = 10.0 + k.to_f64() * each
+        let w = each - 8.0
+        let c = section_of(sections, k) ?? k
+        p.ops.push(fill_rect(x, top, w, tall, 3.0, hue(c, look, 0.3)))
+        put_label(tags[k], x + w / 2.0, top + tall / 2.0, mut p)
+        p.ops.push(dot_op(x + w / 2.0, line, 3.5, hue(c, look, 0.8)))
+        let y = line + 12.0
+        for e in times[k].1 {
+            let l = label_lines(e, look.text, false, w - 14.0, mut book)
+            p.ops.push(fill_rect(x, y, w, l.2 + 10.0, 3.0, hue(c, look, 0.12)))
+            put_label(l, x + w / 2.0, y + 5.0 + l.2 / 2.0, mut p)
+            y += l.2 + 16.0
+        }
+        low = std.f64.max(low, y)
+    }
+    p.h = low + 6.0
+    .Some(p)
+}
+
+priv fn journey(lines: Vec<str>, look: Look, mut book: layout.Book) -> Option<page.Page> needs { layout.FontFiles } {
+    let title = ""
+    let sections: Vec<(str, u64)> = []
+    let tasks: Vec<(str, f64, Vec<u64>)> = []
+    let people: Vec<str> = []
+    for i in 1..lines.len() {
+        let s = lines[i]
+        if after(s, "title") is .Some(x) { title = clean_label(x); continue }
+        if after(s, "section") is .Some(x) { sections.push((clean_label(x), tasks.len())); continue }
+        if is_styling(s) { continue }
+        let .Some((name, rest)) = cut_at(s, ":") else { return .None }
+        let (score, who) = cut_at(rest, ":") ?? (rest, "")
+        let .Some(n) = amount(score) else { return .None }
+        if n < 0.0 || n > 5.0 { return .None }
+        let own: Vec<u64> = []
+        for w in who.split(",") {
+            let t = w.trim().clone()
+            if t == "" { continue }
+            let k: Option<u64> = .None
+            for j in 0..people.len() { if people[j] == t { k = .Some(j) } }
+            if k.is_none() { people.push(t.clone()) }
+            own.push(k ?? people.len() - 1)
+        }
+        tasks.push((clean_label(name), n, own))
+    }
+    if tasks.is_empty() || tasks.len() > 60 { return .None }
+    let each = 100.0f64
+    let left = 30.0f64
+    let p = page.Page { w: left + tasks.len().to_f64() * each + 4.0, h: 0.0 }
+    let top = put_title(title, look, mut p, mut book)
+    if people.len() > 0 {
+        let x = left
+        for k in 0..people.len() {
+            let l = label_lines(people[k], look.text, false, 140.0, mut book)
+            if x > left && x + l.1 + 14.0 > p.w { x = left; top += 16.0 }
+            p.ops.push(dot_op(x + 4.0, top + 7.0, 4.0, hue(k + 1, look, 0.75)))
+            put_left(l, x + 12.0, top + 7.0, mut p)
+            x += l.1 + 28.0
+        }
+        top += 22.0
+    }
+    top = put_sections(sections, tasks.len(), each, left, top, look, mut p, mut book)
+    let tags: Vec<(layout.Lines, f64, f64)> = []
+    let tall = 0.0f64
+    for x in tasks { let l = label_lines(x.0, look.text, false, each - 20.0, mut book); tall = std.f64.max(tall, l.2 + 10.0); tags.push(move l) }
+    let low = top + tall + 118.0
+    for n in 0..6u64 {
+        let y = low - n.to_f64() * 19.0
+        p.ops.push(line_op(left, y, p.w - 12.0, y, 0.5, look.rule, false))
+        put_label(label_lines("$n", look.muted, false, 20.0, mut book), left - 12.0, y, mut p)
+    }
+    let before: Option<(f64, f64)> = .None
+    for k in 0..tasks.len() {
+        let x = left + k.to_f64() * each + (each - 8.0) / 2.0
+        let y = low - tasks[k].1 * 19.0
+        if before is .Some(b) { p.ops.push(line_op(b.0, b.1, x, y, 1.2, look.muted, false)) }
+        before = .Some((x, y))
+    }
+    for k in 0..tasks.len() {
+        let x = left + k.to_f64() * each
+        let mid = x + (each - 8.0) / 2.0
+        let y = low - tasks[k].1 * 19.0
+        p.ops.push(fill_rect(x, top, each - 8.0, tall, 3.0, hue(section_of(sections, k) ?? 0, look, 0.12)))
+        put_label(tags[k], mid, top + tall / 2.0, mut p)
+        let n = tasks[k].2.len()
+        if n == 0 { p.ops.push(dot_op(mid, y, 4.5, hue(0, look, 0.75))) }
+        for j in 0..n { p.ops.push(dot_op(mid + (j.to_f64() - (n - 1).to_f64() / 2.0) * 10.0, y, 4.5, hue(tasks[k].2[j] + 1, look, 0.75))) }
+    }
+    p.h = low + 14.0
+    .Some(p)
+}
+
+// ---- git ----
+
+priv struct Commit { lane: u64, name: str, tag: str, from: Option<u64>, merged: Option<u64>, kind: str }
+
+/// `id: "x"`, from a line of options.
+priv fn option_of(s: str, name: str) -> str {
+    let .Some((_, rest)) = cut_at(s, "$name:") else { return "" }
+    if rest.starts_with("\"") { match cut_at(rest[1..rest.len()].clone(), "\"") { .Some(x) => x.0, .None => "" } } else { let w = words_of(rest); if w.is_empty() { "" } else { w[0].clone() } }
+}
+
+priv fn git_graph(lines: Vec<str>, look: Look, mut book: layout.Book) -> Option<page.Page> needs { layout.FontFiles } {
+    if lines[0].contains("TB") || lines[0].contains("BT") { return .None }
+    let lanes: Vec<(str, Option<u64>)> = [("main", .None)]
+    let all: Vec<Commit> = []
+    let on: u64 = 0
+    for i in 1..lines.len() {
+        let s = lines[i]
+        let w = words_of(s)
+        if is_styling(s) { continue }
+        if w[0] == "commit" {
+            let name = option_of(s, "id")
+            all.push(Commit { lane: on, name: name, tag: option_of(s, "tag"), from: lanes[on].1, merged: .None, kind: option_of(s, "type") })
+            lanes[on].1 = .Some(all.len() - 1)
+            continue
+        }
+        if w.len() < 2 { return .None }
+        let name = w[1].replace("\"", "")
+        let known: Option<u64> = .None
+        for k in 0..lanes.len() { if lanes[k].0 == name { known = .Some(k) } }
+        if w[0] == "branch" { if known.is_some() { return .None }; lanes.push((name, lanes[on].1)); on = lanes.len() - 1; continue }
+        if w[0] == "checkout" || w[0] == "switch" { let .Some(k) = known else { return .None }; on = k; continue }
+        if w[0] == "merge" {
+            let .Some(k) = known else { return .None }
+            if k == on || lanes[k].1.is_none() { return .None }
+            all.push(Commit { lane: on, name: option_of(s, "id"), tag: option_of(s, "tag"), from: lanes[on].1, merged: lanes[k].1, kind: option_of(s, "type") })
+            lanes[on].1 = .Some(all.len() - 1)
+            continue
+        }
+        if w[0] == "cherry-pick" {
+            let id = option_of(s, "id")
+            let from: Option<u64> = .None
+            for k in 0..all.len() { if all[k].name == id && id != "" { from = .Some(k) } }
+            if from.is_none() { return .None }
+            all.push(Commit { lane: on, name: id, tag: option_of(s, "tag"), from: lanes[on].1, merged: from, kind: "PICK" })
+            lanes[on].1 = .Some(all.len() - 1)
+            continue
+        }
+        return .None
+    }
+    if all.is_empty() || all.len() > 200 { return .None }
+    let left = 0.0f64
+    let heads: Vec<(layout.Lines, f64, f64)> = []
+    for l in lanes { let t = label_lines(l.0, look.text, true, 130.0, mut book); left = std.f64.max(left, t.1); heads.push(move t) }
+    left += 46.0
+    let names: Vec<(layout.Lines, f64, f64)> = []
+    let each = 44.0f64
+    for c in all { let l = label_lines(c.name, look.muted, false, 110.0, mut book); each = std.f64.max(each, l.1 + 12.0); names.push(move l) }
+    let lane = 54.0f64
+    let p = page.Page { w: left + all.len().to_f64() * each + 6.0, h: 34.0 + lanes.len().to_f64() * lane }
+    for k in 0..lanes.len() {
+        let y = 36.0 + k.to_f64() * lane
+        p.ops.push(line_op(left - 20.0, y, p.w - 8.0, y, 0.75, look.line, true))
+        p.ops.push(fill_rect(8.0, y - heads[k].2 / 2.0 - 4.0, heads[k].1 + 14.0, heads[k].2 + 8.0, 4.0, hue(k, look, 0.25)))
+        put_left(heads[k], 15.0, y, mut p)
+    }
+    for k in 0..all.len() {
+        let x = left + k.to_f64() * each
+        let y = 36.0 + all[k].lane.to_f64() * lane
+        for (from, second) in [(all[k].from, false), (all[k].merged, true)] {
+            let .Some(f) = from else { continue }
+            let fx = left + f.to_f64() * each
+            let fy = 36.0 + all[f].lane.to_f64() * lane
+            let color = hue(if second { all[f].lane } else { all[k].lane }, look, 0.7)
+            if fy == y { p.ops.push(line_op(fx, fy, x, y, 2.2, color, false)); continue }
+            // A branch leaves at once, and a merge arrives at the end.
+            let bend = std.f64.min(each * 0.8, x - fx)
+            let path: Vec<svg.PathCmd> = if second { [.Move { x: fx, y: fy }, .Line { x: x - bend, y: fy }, .Cubic { c1x: x - bend / 3.0, c1y: fy, c2x: x, c2y: (fy + y) / 2.0, x: x, y: y }] } else { [.Move { x: fx, y: fy }, .Cubic { c1x: fx, c1y: (fy + y) / 2.0, c2x: fx + bend / 3.0, c2y: y, x: fx + bend, y: y }, .Line { x: x, y: y }] }
+            p.ops.push(stroke_of(move path, 2.2, color, all[k].kind == "PICK"))
+        }
+    }
+    for k in 0..all.len() {
+        let x = left + k.to_f64() * each
+        let y = 36.0 + all[k].lane.to_f64() * lane
+        let color = hue(all[k].lane, look, 0.85)
+        if all[k].kind == "HIGHLIGHT" { p.ops.push(fill_rect(x - 7.0, y - 7.0, 14.0, 14.0, 2.0, color)) } else { p.ops.push(dot_op(x, y, 6.0, color)) }
+        if all[k].merged.is_some() { p.ops.push(dot_op(x, y, 3.0, look.paper)) }
+        if all[k].kind == "REVERSE" { p.ops.push(stroke_of([.Move { x: x - 3.0, y: y - 3.0 }, .Line { x: x + 3.0, y: y + 3.0 }, .Move { x: x + 3.0, y: y - 3.0 }, .Line { x: x - 3.0, y: y + 3.0 }], 1.4, look.paper, false)) }
+        if all[k].name != "" {
+            p.ops.push(fill_rect(x - names[k].1 / 2.0, y + 9.0, names[k].1, names[k].2, 0.0, look.paper))
+            put_label(names[k], x, y + 9.0 + names[k].2 / 2.0, mut p)
+        }
+        if all[k].tag != "" {
+            let t = label_lines(all[k].tag, look.text, false, 90.0, mut book)
+            p.ops.push(fill_rect(x - t.1 / 2.0 - 4.0, y - 14.0 - t.2, t.1 + 8.0, t.2 + 3.0, 3.0, hue(6, look, 0.35)))
+            put_label(t, x, y - 12.5 - t.2 / 2.0, mut p)
+        }
+    }
+    .Some(p)
+}
+
+// ---- charts with two axes ----
+
+/// `[a, b, c]`
+priv fn list_of(s: str) -> Option<Vec<str>> {
+    let t = s.trim().clone()
+    if !t.starts_with("[") || !t.ends_with("]") { return .None }
+    let out: Vec<str> = []
+    let inner = t[1..t.len() - 1].clone()
+    for x in inner.split(",") { out.push(clean_label(x)) }
+    .Some(out)
+}
+
+priv fn quadrant(lines: Vec<str>, look: Look, mut book: layout.Book) -> Option<page.Page> needs { layout.FontFiles } {
+    let title = ""
+    let names: Vec<str> = ["", "", "", ""]
+    let across = ("", "")
+    let up = ("", "")
+    let points: Vec<(str, f64, f64)> = []
+    for i in 1..lines.len() {
+        let s = lines[i]
+        if after(s, "title") is .Some(x) { title = clean_label(x); continue }
+        if is_styling(s) { continue }
+        if after(s, "x-axis") is .Some(x) { let q = cut_at(x, "-->") ?? (x, ""); across = (clean_label(q.0), clean_label(q.1)); continue }
+        if after(s, "y-axis") is .Some(x) { let q = cut_at(x, "-->") ?? (x, ""); up = (clean_label(q.0), clean_label(q.1)); continue }
+        let named = false
+        for k in 0..4u64 { if after(s, "quadrant-${k + 1}") is .Some(x) { names[k] = clean_label(x); named = true } }
+        if named { continue }
+        let .Some((name, rest)) = cut_at(s, ":") else { return .None }
+        let .Some((place, _)) = cut_at(rest, "]") else { return .None }
+        let .Some(xy) = list_of("$place]") else { return .None }
+        if xy.len() != 2 { return .None }
+        let .Some(x) = amount(xy[0]) else { return .None }
+        let .Some(y) = amount(xy[1]) else { return .None }
+        if x < 0.0 || x > 1.0 || y < 0.0 || y > 1.0 { return .None }
+        points.push((clean_label(without_class(name)), x, y))
+    }
+    let side = 340.0f64
+    let low = label_lines(up.0, look.muted, false, 90.0, mut book)
+    let high = label_lines(up.1, look.muted, false, 90.0, mut book)
+    let left = 16.0 + (if up.0 == "" && up.1 == "" { 0.0 } else { std.f64.max(low.1, high.1) + 6.0 })
+    let p = page.Page { w: left + side + 14.0, h: 0.0 }
+    let top = put_title(title, look, mut p, mut book)
+    let half = side / 2.0
+    for k in 0..4u64 {
+        // Counted from the top right, against the clock.
+        let x = left + (if k == 0 || k == 3 { half } else { 0.0 })
+        let y = top + (if k < 2 { 0.0 } else { half })
+        p.ops.push(fill_rect(x, y, half, half, 0.0, hue(0, look, if k == 0 { 0.16 } else if k == 2 { 0.04 } else { 0.09 })))
+        if names[k] != "" { let l = label_lines(names[k], look.muted, true, half - 16.0, mut book); put_label(l, x + half / 2.0, y + 8.0 + l.2 / 2.0, mut p) }
+    }
+    p.ops.push(stroke_of(rect_path(left, top, side, side, 0.0), 0.75, look.line, false))
+    p.ops.push(line_op(left + half, top, left + half, top + side, 0.75, look.line, false))
+    p.ops.push(line_op(left, top + half, left + side, top + half, 0.75, look.line, false))
+    put_label(high, left - 6.0 - high.1 / 2.0, top + half / 2.0, mut p)
+    put_label(low, left - 6.0 - low.1 / 2.0, top + half * 1.5, mut p)
+    let a = label_lines(across.0, look.muted, false, half, mut book)
+    let b = label_lines(across.1, look.muted, false, half, mut book)
+    put_label(a, left + half / 2.0, top + side + 6.0 + a.2 / 2.0, mut p)
+    put_label(b, left + half * 1.5, top + side + 6.0 + b.2 / 2.0, mut p)
+    for q in points {
+        let x = left + q.1 * side
+        let y = top + (1.0 - q.2) * side
+        p.ops.push(dot_op(x, y, 4.0, hue(0, look, 0.85)))
+        let l = label_lines(q.0, look.text, false, 120.0, mut book)
+        let mid = std.f64.clamp(x, left + l.1 / 2.0 + 2.0, left + side - l.1 / 2.0 - 2.0)
+        put_label(l, mid, if y + 8.0 + l.2 > top + side { y - 7.0 - l.2 / 2.0 } else { y + 7.0 + l.2 / 2.0 }, mut p)
+    }
+    p.h = top + side + 12.0 + std.f64.max(a.2, b.2)
+    .Some(p)
+}
+
+/// A round step that splits `span` into about six.
+priv fn step_for(span: f64) -> f64 {
+    let s = 1.0f64
+    while s * 60.0 < span { s *= 10.0 }
+    while s * 6.0 > span { s /= 10.0 }
+    for m in [1.0f64, 2.0, 5.0, 10.0] { if span / (s * m) <= 7.0 { return s * m } }
+    s * 10.0
+}
+
+priv fn xy_chart(lines: Vec<str>, look: Look, mut book: layout.Book) -> Option<page.Page> needs { layout.FontFiles } {
+    let title = ""
+    let across = ""
+    let up = ""
+    let ticks: Vec<str> = []
+    let span: Option<(f64, f64)> = .None
+    let along: Option<(f64, f64)> = .None
+    let sets: Vec<(bool, Vec<f64>)> = []
+    for i in 1..lines.len() {
+        let s = lines[i]
+        if after(s, "title") is .Some(x) { title = clean_label(x); continue }
+        if is_styling(s) { continue }
+        for (word, bars) in [("bar", true), ("line", false)] {
+            if after(s, word) is .Some(x) {
+                let k: Option<u64> = try x.find("[")
+                let .Some(at) = k else { return .None }
+                let .Some(all) = list_of(x[at..x.len()].clone()) else { return .None }
+                let own: Vec<f64> = []
+                for v in all { let .Some(n) = amount(v) else { return .None }; own.push(n) }
+                sets.push((bars, own))
+            }
+        }
+        if s.starts_with("bar") || s.starts_with("line") { continue }
+        let flat = after(s, "x-axis")
+        let .Some(rest) = (if flat.is_some() { flat } else { after(s, "y-axis") }) else { return .None }
+        let name = ""
+        if rest.starts_with("\"") { let .Some(x) = cut_at(rest[1..rest.len()].clone(), "\"") else { return .None }; name = x.0; rest = x.1 }
+        let list: Option<u64> = try rest.find("[")
+        if list is .Some(at) {
+            if flat.is_none() { return .None }
+            if at > 0 { name = rest[0..at].trim().clone() }
+            let .Some(all) = list_of(rest[at..rest.len()].clone()) else { return .None }
+            ticks = all
+        } else if cut_at(rest, "-->") is .Some((a, b)) {
+            let w = words_of(a)
+            if w.is_empty() { return .None }
+            for k in 0..w.len() - 1 { name = if name == "" { w[k].clone() } else { "$name ${w[k]}" } }
+            let .Some(from) = amount(w[w.len() - 1]) else { return .None }
+            let .Some(to) = amount(b) else { return .None }
+            if to <= from { return .None }
+            if flat.is_some() { along = .Some((from, to)) } else { span = .Some((from, to)) }
+        } else if rest != "" { name = rest.clone() }
+        if flat.is_some() { across = clean_label(name) } else { up = clean_label(name) }
+    }
+    let n = ticks.len()
+    let least = 0.0f64
+    let most = 0.0f64
+    for s in sets { n = std.num.max(n, s.1.len()); for v in s.1 { least = std.f64.min(least, v); most = std.f64.max(most, v) } }
+    if sets.is_empty() || n == 0 || n > 200 || most == least { return .None }
+    if ticks.is_empty() { for k in 0..n { ticks.push(match along { .Some(a) => short(a.0 + (a.1 - a.0) * k.to_f64() / std.num.max(n - 1, 1).to_f64()), .None => "${k + 1}" }) } }
+    let step = step_for(match span { .Some(x) => x.1 - x.0, .None => most - least })
+    let (from, to) = span ?? ((least / step).floor() * step, (most / step).ceil() * step)
+    let left = 0.0f64
+    let marks: Vec<(f64, (layout.Lines, f64, f64))> = []
+    let v = (from / step).ceil() * step
+    while v <= to + step * 0.001 { let l = label_lines(short(v), look.muted, false, 90.0, mut book); left = std.f64.max(left, l.1); marks.push((v, move l)); v += step }
+    left += 20.0
+    let each = std.f64.max(400.0 / n.to_f64(), 26.0)
+    let names: Vec<(layout.Lines, f64, f64)> = []
+    let tall = 0.0f64
+    for t in ticks { let l = label_lines(t, look.muted, false, std.f64.max(each - 4.0, 24.0), mut book); tall = std.f64.max(tall, l.2); names.push(move l) }
+    let p = page.Page { w: left + each * n.to_f64() + 14.0, h: 0.0 }
+    let top = put_title(title, look, mut p, mut book)
+    if up != "" { let l = label_lines(up, look.muted, false, 220.0, mut book); put_left(l, 8.0, top + l.2 / 2.0, mut p); top += l.2 + 6.0 }
+    top += 6.0
+    let high = 200.0f64
+    let zero = std.f64.clamp(0.0, from, to)
+    for m in marks {
+        let y = top + high * (1.0 - (m.0 - from) / (to - from))
+        p.ops.push(line_op(left, y, p.w - 12.0, y, 0.5, look.rule, false))
+        put_label(m.1, left - 8.0 - m.1.1 / 2.0, y, mut p)
+    }
+    let bars: u64 = 0
+    for s in sets { if s.0 { bars += 1 } }
+    let bar: u64 = 0
+    for k in 0..sets.len() {
+        if !sets[k].0 { continue }
+        let w = each * 0.7 / bars.to_f64()
+        for j in 0..sets[k].1.len() {
+            let a = top + high * (1.0 - (std.f64.clamp(sets[k].1[j], from, to) - from) / (to - from))
+            let b = top + high * (1.0 - (zero - from) / (to - from))
+            p.ops.push(fill_rect(left + each * (j.to_f64() + 0.15) + w * bar.to_f64(), std.f64.min(a, b), w - (if bars > 1 { 1.0 } else { 0.0 }), std.f64.abs(a - b), 0.0, hue(k, look, 0.6)))
+        }
+        bar += 1
+    }
+    for k in 0..sets.len() {
+        if sets[k].0 { continue }
+        let path: Vec<svg.PathCmd> = []
+        for j in 0..sets[k].1.len() {
+            let x = left + each * (j.to_f64() + 0.5)
+            let y = top + high * (1.0 - (std.f64.clamp(sets[k].1[j], from, to) - from) / (to - from))
+            path.push(if j == 0 { .Move { x: x, y: y } } else { .Line { x: x, y: y } })
+            p.ops.push(dot_op(x, y, 2.6, hue(k, look, 0.9)))
+        }
+        p.ops.push(stroke_of(move path, 1.8, hue(k, look, 0.9), false))
+    }
+    p.ops.push(line_op(left, top + high, p.w - 12.0, top + high, 0.75, look.muted, false))
+    for k in 0..n { if k < names.len() { put_label(names[k], left + each * (k.to_f64() + 0.5), top + high + 6.0 + names[k].2 / 2.0, mut p) } }
+    p.h = top + high + 14.0 + tall
+    if across != "" { let l = label_lines(across, look.muted, false, 300.0, mut book); put_label(l, left + each * n.to_f64() / 2.0, p.h + l.2 / 2.0 - 2.0, mut p); p.h += l.2 + 4.0 }
+    .Some(p)
+}
+
+// ---- a plan ----
+
+/// Days since 1970, and back.
+priv fn day_number(y: i64, m: i64, d: i64) -> i64 {
+    let a = if m <= 2 { y - 1 } else { y }
+    let era = a / 400
+    let yoe = a - era * 400
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1
+    era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+}
+
+priv fn day_date(day: i64) -> (i64, i64, i64) {
+    let z = day + 719468
+    let era = z / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    (yoe + era * 400 + (if m <= 2 { 1 } else { 0 }), m, doy - (153 * mp + 2) / 5 + 1)
+}
+
+/// A date written as `form` says, in days.
+priv fn date_of(text: str, form: str) -> Option<f64> {
+    let s = std.bytes.of_str(text)
+    let f = std.bytes.of_str(form)
+    let y: i64 = 1970
+    let m: i64 = 1
+    let d: i64 = 1
+    let part = 0.0f64
+    let i: u64 = 0
+    let k: u64 = 0
+    while k < f.len() {
+        let c = f[k]
+        let run = k
+        while run < f.len() && f[run] == c { run += 1 }
+        if c == 'Y' || c == 'M' || c == 'D' || c == 'H' || c == 'm' || c == 's' {
+            let n: i64 = 0
+            let from = i
+            while i < s.len() && s[i] >= '0' && s[i] <= '9' && i - from < std.num.max(run - k, 2) { n = n * 10 + (s[i] - '0').to_i64(); i += 1 }
+            if i == from { return .None }
+            if c == 'Y' { y = if run - k == 2 { 2000 + n } else { n } } else if c == 'M' { m = n } else if c == 'D' { d = n } else if c == 'H' { part += n.to_f64() / 24.0 } else if c == 'm' { part += n.to_f64() / 1440.0 } else { part += n.to_f64() / 86400.0 }
+        } else {
+            if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' { return .None }
+            for _ in k..run { if i >= s.len() || s[i] != c { return .None }; i += 1 }
+        }
+        k = run
+    }
+    if i != s.len() || m < 1 || m > 12 || d < 1 || d > 31 || y < 1000 || y > 9999 { return .None }
+    .Some(day_number(y, m, d).to_f64() + part)
+}
+
+/// `3d`, `2w`, `36h`, in days.
+priv fn length_of(s: str) -> Option<f64> {
+    let units: Vec<(str, f64)> = [("ms", 1.0 / 86400000.0), ("w", 7.0f64), ("d", 1.0), ("h", 1.0 / 24.0), ("m", 1.0 / 1440.0), ("s", 1.0 / 86400.0), ("M", 30.0), ("y", 365.0)]
+    for (unit, days) in units {
+        if s.ends_with(unit) { if amount(s[0..s.len() - unit.len()].clone()) is .Some(n) { if n >= 0.0 { return .Some(n * days) } } }
+    }
+    .None
+}
+
+priv const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// A time on the axis, as `axisFormat` has it.
+priv fn axis_text(at: f64, form: str) -> str {
+    let day = at.floor().to_i64()
+    let (y, m, d) = day_date(day)
+    let minute = ((at - at.floor()) * 1440.0).round().to_i64()
+    let days: Vec<str> = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"]
+    let month = MONTHS[(m - 1).to_u64()]
+    form.replace("%Y", "$y").replace("%y", two(y % 100)).replace("%m", two(m)).replace("%d", two(d)).replace("%e", "$d").replace("%b", month).replace("%B", month).replace("%a", days[(day % 7).to_u64()]).replace("%H", two(minute / 60)).replace("%M", two(minute % 60))
+}
+
+priv struct Task { name: str, id: str, from: f64, to: f64, done: bool, active: bool, urgent: bool, point: bool }
+
+priv fn gantt(lines: Vec<str>, look: Look, mut book: layout.Book) -> Option<page.Page> needs { layout.FontFiles } {
+    let title = ""
+    let form = "YYYY-MM-DD"
+    let axis = ""
+    let off: Vec<i64> = []
+    let sections: Vec<(str, u64)> = []
+    let tasks: Vec<Task> = []
+    for i in 1..lines.len() {
+        let s = lines[i]
+        if after(s, "title") is .Some(x) { title = clean_label(x); continue }
+        if after(s, "section") is .Some(x) { sections.push((clean_label(x), tasks.len())); continue }
+        if after(s, "dateFormat") is .Some(x) { form = x; continue }
+        if after(s, "axisFormat") is .Some(x) { axis = x; continue }
+        if is_styling(s) || s.starts_with("tickInterval") || s.starts_with("todayMarker") || s.starts_with("weekday") { continue }
+        if after(s, "excludes") is .Some(x) {
+            // Counted from 1970, which began on a Thursday.
+            for w in x.replace(",", " ").split(" ") {
+                let day = w.trim().lower()
+                if day == "" { continue }
+                if day == "weekends" { off.push(2); off.push(3); continue }
+                let k: Option<i64> = .None
+                let n: i64 = 0
+                for d in ["thursday", "friday", "saturday", "sunday", "monday", "tuesday", "wednesday"] { if d == day { k = .Some(n) }; n += 1 }
+                let .Some(d) = k else { return .None }
+                off.push(d)
+            }
+            continue
+        }
+        let .Some((name, rest)) = cut_at(s, ":") else { return .None }
+        let t = Task { name: clean_label(name), id: "", from: 0.0, to: 0.0, done: false, active: false, urgent: false, point: false }
+        let facts: Vec<str> = []
+        for x in rest.split(",") {
+            let w = x.trim().clone()
+            if w == "done" { t.done = true } else if w == "active" { t.active = true } else if w == "crit" { t.urgent = true } else if w == "milestone" { t.point = true } else if w != "" { facts.push(w) }
+        }
+        if facts.is_empty() || facts.len() > 3 { return .None }
+        if facts.len() == 3 { t.id = facts[0].clone(); let _: Option<str> = try facts.remove(0) }
+        let start: Option<f64> = if tasks.is_empty() { .None } else { .Some(tasks[tasks.len() - 1].to) }
+        if facts.len() == 2 {
+            if after(facts[0], "after") is .Some(ids) {
+                start = .None
+                for id in words_of(ids) {
+                    let found = false
+                    for q in tasks { if q.id == id { start = .Some(std.f64.max(start ?? q.to, q.to)); found = true } }
+                    if !found { return .None }
+                }
+            } else {
+                match date_of(facts[0], form) { .Some(x) => start = .Some(x), .None => t.id = facts[0].clone() }
+            }
+        }
+        let .Some(from) = start else { return .None }
+        t.from = from
+        let last = facts[facts.len() - 1]
+        match date_of(last, form) {
+            .Some(x) => t.to = x
+            .None => {
+                let .Some(n) = length_of(last) else { return .None }
+                t.to = from + n
+                if off.len() > 0 && off.len() < 7 && n < 4000.0 {
+                    // Days off push the end further.
+                    let day = from.floor()
+                    while day < t.to { if off.contains((day.to_i64() % 7 + 7) % 7) { t.to += 1.0 }; day += 1.0 }
+                }
+            }
+        }
+        if t.to < t.from { return .None }
+        tasks.push(move t)
+    }
+    if tasks.is_empty() || tasks.len() > 200 { return .None }
+    let from = tasks[0].from
+    let to = tasks[0].to
+    for t in tasks { from = std.f64.min(from, t.from); to = std.f64.max(to, t.to) }
+    if to <= from { to = from + 1.0 }
+    let left = 10.0f64
+    let sides: Vec<(layout.Lines, f64, f64)> = []
+    for s in sections { let l = label_lines(s.0, look.muted, true, 110.0, mut book); left = std.f64.max(left, l.1 + 22.0); sides.push(move l) }
+    let wide = 440.0f64
+    let row = 21.0f64
+    let names: Vec<(layout.Lines, f64, f64)> = []
+    let right = left + wide
+    for t in tasks {
+        let l = label_lines(t.name, look.text, false, 400.0, mut book)
+        let a = left + (t.from - from) / (to - from) * wide
+        let b = left + (t.to - from) / (to - from) * wide
+        // Beside its bar when it's too long to go in it.
+        if t.point || l.1 + 8.0 > b - a { if b + 8.0 + l.1 > left + wide && a - 8.0 - l.1 < left { right = std.f64.max(right, b + 8.0 + l.1) } }
+        names.push(move l)
+    }
+    let p = page.Page { w: right + 14.0, h: 0.0 }
+    let top = put_title(title, look, mut p, mut book)
+    let low = top + tasks.len().to_f64() * row + 4.0
+    for k in 0..sections.len() {
+        let until = if k + 1 < sections.len() { sections[k + 1].1 } else { tasks.len() }
+        if until == sections[k].1 { continue }
+        let y = top + sections[k].1.to_f64() * row
+        let h = (until - sections[k].1).to_f64() * row
+        if k % 2 == 0 { p.ops.push(fill_rect(4.0, y, p.w - 8.0, h, 0.0, look.subtle)) }
+        put_left(sides[k], 12.0, y + h / 2.0, mut p)
+    }
+    let step = 1.0f64
+    let span = to - from
+    for s in [1.0f64 / 1440.0, 5.0 / 1440.0, 15.0 / 1440.0, 1.0 / 24.0, 3.0 / 24.0, 0.25, 1.0, 2.0, 7.0, 14.0, 30.0, 91.0, 182.0, 365.0, 1825.0, 36500.0] { step = s; if span / s <= 7.5 { break } }
+    if axis == "" { axis = if step < 1.0 { "%H:%M" } else if step >= 365.0 { "%Y" } else if step >= 30.0 { "%b %Y" } else { "%e %b" } }
+    let v = if step >= 1.0 { from.ceil() } else { (from / step - 0.001).ceil() * step }
+    while v <= to + step * 0.001 {
+        let x = left + (v - from) / span * wide
+        p.ops.push(line_op(x, top, x, low, 0.5, look.line, false))
+        let l = label_lines(axis_text(v + 1.0e-7, axis), look.muted, false, 90.0, mut book)
+        put_label(l, std.f64.clamp(x, l.1 / 2.0 + 4.0, p.w - l.1 / 2.0 - 4.0), low + 5.0 + l.2 / 2.0, mut p)
+        v += step
+    }
+    for k in 0..tasks.len() {
+        let t = tasks[k]
+        let a = left + (t.from - from) / span * wide
+        let b = std.f64.max(left + (t.to - from) / span * wide, a + 2.0)
+        let y = top + k.to_f64() * row + 3.0
+        let h = row - 6.0
+        let base = if t.urgent { svg.rgba(0xd4, 0x3a, 0x3a, 255) } else { look.accent }
+        let fill = mixed(base, look.paper, if t.done { 0.12 } else if t.active { 0.5 } else { 0.28 })
+        let shape = if t.point { shape_path(.Diamond, (a + b) / 2.0 - h / 2.0, y, h, h) } else { rect_path(a, y, b - a, h, 2.5) }
+        p.ops.push(.Fill { cmds: shape.clone(), rule: .NonZero, paint: .Solid { color: fill } })
+        p.ops.push(stroke_of(move shape, 0.75, mixed(base, look.paper, if t.done { 0.4 } else { 0.7 }), false))
+        let end = if t.point { (a + b) / 2.0 + h / 2.0 } else { b }
+        let start = if t.point { (a + b) / 2.0 - h / 2.0 } else { a }
+        if !t.point && names[k].1 + 8.0 <= b - a { put_label(names[k], (a + b) / 2.0, y + h / 2.0, mut p) }
+        else if end + 5.0 + names[k].1 <= p.w - 6.0 { put_left(names[k], end + 5.0, y + h / 2.0, mut p) }
+        else { put_left(names[k], start - 5.0 - names[k].1, y + h / 2.0, mut p) }
+    }
+    p.h = low + LABEL_LINE + 12.0
+    .Some(p)
+}

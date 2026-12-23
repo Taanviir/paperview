@@ -1,0 +1,316 @@
+/// The diagrams made of joined boxes that aren't flowcharts: states, classes, and tables.
+namespace textpage
+
+/// What's before and after the first `mark`, trimmed.
+priv fn cut_at(s: str, mark: str) -> Option<(str, str)> {
+    let k: Option<u64> = try s.find(mark)
+    let .Some(i) = k else { return .None }
+    .Some((s[0..i].trim().clone(), s[i + mark.len()..s.len()].trim().clone()))
+}
+
+priv fn words_of(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in s.split(" ") { if w.trim() != "" { out.push(w.trim().clone()) } }
+    out
+}
+
+/// Turns `direction LR` and the like. False when it's no direction.
+priv fn turn_to(mut c: Chart, s: str) -> bool {
+    if !s.starts_with("direction ") { return false }
+    let way = s[10..s.len()].trim()
+    c.sideways = way == "LR" || way == "RL"
+    c.reversed = way == "RL" || way == "BT"
+    true
+}
+
+priv fn is_styling(s: str) -> bool {
+    for w in ["style ", "classDef ", "cssClass ", "linkStyle ", "click ", "link ", "callback ", "accTitle", "accDescr", "title ", "hide empty"] { if s.starts_with(w) { return true } }
+    false
+}
+
+/// The box with this name, made when it's new.
+priv fn spot_named(mut c: Chart, name: str, label: str, shape: Shape, group: Option<u64>) -> u64 {
+    for k in 0..c.spots.len() { if c.spots[k].name == name { if c.spots[k].group.is_none() { c.spots[k].group = group }; return k } }
+    c.spots.push(Spot { name: name.clone(), label: label.clone(), shape: shape, group: group })
+    c.spots.len() - 1
+}
+
+priv fn join(mut c: Chart, from: u64, to: u64, label: str, dashed: bool, head: Head, tail: Head) {
+    c.edges.push(Edge { from: from, to: to, label: label.clone(), dashed: dashed, thick: false, head: head, tail: tail, near: ("", "") })
+}
+
+priv fn fits(move c: Chart) -> Option<Chart> { if c.spots.is_empty() || c.spots.len() > 300 || c.edges.len() > 600 { .None } else { .Some(c) } }
+
+priv fn without_class(s: str) -> str { match cut_at(s, ":::") { .Some(x) => x.0, .None => s.trim().clone() } }
+
+// ---- states ----
+
+priv fn read_states(lines: Vec<str>) -> Option<Chart> {
+    let c = Chart {}
+    let inside: Vec<u64> = []
+    let homes: Vec<str> = []
+    let i: u64 = 1
+    while i < lines.len() {
+        let s = lines[i].clone()
+        i += 1
+        let group: Option<u64> = if inside.is_empty() { .None } else { .Some(inside[inside.len() - 1]) }
+        if s == "}" { if inside.try_pop().is_none() { return .None }; continue }
+        if s == "--" || is_styling(s) || s.starts_with("class ") { continue }
+        if s.starts_with("direction ") { if group.is_none() { let _ = turn_to(mut c, s) }; continue }
+        if s.starts_with("note ") {
+            let rest = s[5..s.len()].clone()
+            let .Some((_, of)) = cut_at(rest, " of ") else { return .None }
+            let (name, text) = match cut_at(of, ":") {
+                .Some(x) => x
+                .None => {
+                    let all = ""
+                    loop {
+                        if i >= lines.len() { return .None }
+                        if lines[i] == "end note" { i += 1; break }
+                        all = if all == "" { lines[i].clone() } else { "$all\n${lines[i]}" }
+                        i += 1
+                    }
+                    (of.clone(), all)
+                }
+            }
+            let at = spot_named(mut c, name, name, .Round, group)
+            let note = spot_named(mut c, "note $i", clean_label(text), .Paper, group)
+            join(mut c, at, note, "", true, .None, .None)
+            continue
+        }
+        if s.starts_with("state ") {
+            let rest = s[6..s.len()].trim().clone()
+            let opens = rest.ends_with("{")
+            if opens { rest = rest[0..rest.len() - 1].trim().clone() }
+            let shape: Shape = .Round
+            for (mark, kind) in [("<<fork>>", Shape.Bar), ("<<join>>", Shape.Bar), ("[[fork]]", Shape.Bar), ("[[join]]", Shape.Bar), ("<<choice>>", Shape.Diamond), ("[[choice]]", Shape.Diamond)] {
+                if rest.ends_with(mark) { shape = kind; rest = rest[0..rest.len() - mark.len()].trim().clone() }
+            }
+            let (label, name) = match cut_at(rest, " as ") { .Some(x) => (clean_label(x.0), x.1), .None => (clean_label(rest), without_class(rest)) }
+            if opens { c.groups.push((label, group)); homes.push(name); inside.push(c.groups.len() - 1); continue }
+            let k = spot_named(mut c, name, label, shape, group)
+            c.spots[k].shape = shape
+            c.spots[k].label = if shape == .Round { label } else { "" }
+            continue
+        }
+        if cut_at(s, "-->") is .Some((a, rest)) {
+            let (b, label) = match cut_at(rest, " :") { .Some(x) => x, .None => match cut_at(rest, ": ") { .Some(x) => x, .None => (rest.clone(), "") } }
+            if a == "" || b == "" { return .None }
+            let from = state_at(mut c, without_class(a), true, group)
+            let to = state_at(mut c, without_class(b), false, group)
+            join(mut c, from, to, clean_label(label), false, .Arrow, .None)
+            continue
+        }
+        if cut_at(s, ":") is .Some((name, text)) {
+            if !s.contains(":::") {
+                let k = spot_named(mut c, name, name, .Round, group)
+                c.spots[k].label = if c.spots[k].label == name { clean_label(text) } else { "${c.spots[k].label}\n${clean_label(text)}" }
+                continue
+            }
+        }
+        let name = without_class(s)
+        if words_of(name).len() != 1 { return .None }
+        let _ = spot_named(mut c, name, name, .Round, group)
+    }
+    if inside.len() > 0 { return .None }
+    // An arrow to a state with others in it goes to where that one starts, and one from it leaves from its end.
+    for g in 0..homes.len() {
+        let own: Option<u64> = .None
+        for k in 0..c.spots.len() { if c.spots[k].name == homes[g] { own = .Some(k) } }
+        let .Some(o) = own else { continue }
+        let first: Option<u64> = .None
+        let last: Option<u64> = .None
+        for k in 0..c.spots.len() {
+            if k == o || !in_group(c, c.spots[k].group, g) { continue }
+            if first.is_none() || c.spots[k].name == "[*]> $g" { first = .Some(k) }
+            if last is .Some(l) { if c.spots[l].shape == .End { continue } }
+            last = .Some(k)
+        }
+        let .Some(a) = first else { continue }
+        let .Some(z) = last else { continue }
+        for e in 0..c.edges.len() { if c.edges[e].to == o { c.edges[e].to = a }; if c.edges[e].from == o { c.edges[e].from = z } }
+        let _: Option<Spot> = try c.spots.remove(o)
+        for e in 0..c.edges.len() { if c.edges[e].to > o { c.edges[e].to -= 1 }; if c.edges[e].from > o { c.edges[e].from -= 1 } }
+    }
+    fits(c)
+}
+
+/// `[*]` is the start of its group when an arrow leaves it, and the end when one arrives.
+priv fn state_at(mut c: Chart, name: str, leaving: bool, group: Option<u64>) -> u64 {
+    if name != "[*]" { return spot_named(mut c, name, name, .Round, group) }
+    let home = match group { .Some(g) => "$g", .None => "" }
+    if leaving { spot_named(mut c, "[*]> $home", "", .Start, group) } else { spot_named(mut c, "[*]< $home", "", .End, group) }
+}
+
+// ---- classes ----
+
+/// `List~int~` is written for `List<int>`.
+priv fn generics(s: str) -> str {
+    let out = ""
+    let open = false
+    let first = true
+    for part in s.split("~") {
+        if first { out = part.clone(); first = false; continue }
+        open = !open
+        out = "$out${if open { "<" } else { ">" }}$part"
+    }
+    out
+}
+
+priv fn add_member(mut c: Chart, k: u64, text: str) {
+    let t = text.trim()
+    if t.starts_with("<<") && t.ends_with(">>") { c.spots[k].label = "«${t[2..t.len() - 2]}»\n${c.spots[k].label}"; return }
+    if c.spots[k].parts.is_empty() { c.spots[k].parts = [[], []] }
+    let shown = generics(t)
+    if shown.ends_with("$") || shown.ends_with("*") { shown = shown[0..shown.len() - 1].clone() }
+    let at: u64 = if t.contains("(") { 1 } else { 0 }
+    c.spots[k].parts[at].push(shown)
+}
+
+/// `Name["Label"]:::style`, as a class is named where it's declared.
+priv fn class_at(mut c: Chart, text: str, group: Option<u64>) -> Option<u64> {
+    let s = without_class(text)
+    let (name, label) = match cut_at(s, "[") { .Some(x) => (x.0, clean_label(x.1.replace("]", ""))), .None => (s.clone(), generics(s)) }
+    name = name.replace("`", "")
+    let id = match cut_at(name, "~") { .Some(x) => x.0, .None => name.clone() }
+    if id == "" || id.contains(" ") { return .None }
+    let before = c.spots.len()
+    let k = spot_named(mut c, id, label.replace("`", ""), .Box, group)
+    if k == before { c.spots[k].parts = [[], []] } else if label != id { c.spots[k].label = label }
+    .Some(k)
+}
+
+priv fn read_classes(lines: Vec<str>) -> Option<Chart> {
+    let c = Chart {}
+    let filling: Option<u64> = .None
+    let group: Option<u64> = .None
+    for i in 1..lines.len() {
+        let s = lines[i].clone()
+        if filling is .Some(k) { if s == "}" { filling = .None } else { add_member(mut c, k, s) }; continue }
+        if s == "}" { if group.is_none() { return .None }; group = .None; continue }
+        if is_styling(s) || turn_to(mut c, s) { continue }
+        if s.starts_with("namespace ") {
+            if !s.ends_with("{") || group.is_some() { return .None }
+            c.groups.push((s[10..s.len() - 1].trim().clone(), .None))
+            group = .Some(c.groups.len() - 1)
+            continue
+        }
+        if s.starts_with("note ") {
+            let rest = s[5..s.len()].trim().clone()
+            let of = ""
+            if rest.starts_with("for ") { let .Some(x) = cut_at(rest[4..rest.len()].clone(), "\"") else { return .None }; of = x.0; rest = "\"${x.1}" }
+            let n = spot_named(mut c, "note $i", clean_label(rest), .Paper, group)
+            if of != "" { let .Some(k) = class_at(mut c, of, group) else { return .None }; join(mut c, k, n, "", true, .None, .None) }
+            continue
+        }
+        if s.starts_with("class ") {
+            let rest = s[6..s.len()].trim().clone()
+            let body = cut_at(rest, "{")
+            let .Some(k) = class_at(mut c, match body { .Some(b) => b.0, .None => rest }, group) else { return .None }
+            if body is .Some(b) {
+                if b.1.ends_with("}") { let inner = b.1[0..b.1.len() - 1].clone(); for m in inner.split(";") { if m.trim() != "" { add_member(mut c, k, m) } } }
+                else if b.1 == "" { filling = .Some(k) } else { return .None }
+            }
+            continue
+        }
+        if s.starts_with("<<") {
+            let .Some((kind, name)) = cut_at(s, ">>") else { return .None }
+            let .Some(k) = class_at(mut c, name, group) else { return .None }
+            add_member(mut c, k, "$kind>>")
+            continue
+        }
+        if read_relation(mut c, s, group) { continue }
+        let .Some((name, member)) = cut_at(s, ":") else { return .None }
+        let .Some(k) = class_at(mut c, name, group) else { return .None }
+        add_member(mut c, k, member)
+    }
+    if filling.is_some() || group.is_some() { return .None }
+    for k in 0..c.spots.len() {
+        let kept: Vec<Vec<str>> = []
+        for part in c.spots[k].parts { if part.len() > 0 { kept.push(part.clone()) } }
+        c.spots[k].parts = kept
+    }
+    fits(c)
+}
+
+/// `A "1" <|-- "many" B : label`
+priv fn read_relation(mut c: Chart, s: str, group: Option<u64>) -> bool {
+    let (rest, label) = (s.clone(), "")
+    let solid: Option<u64> = try s.find("--")
+    let dotted: Option<u64> = try s.find("..")
+    let at = match solid { .Some(k) => k, .None => match dotted { .Some(k) => k, .None => return false } }
+    if cut_at(s[at..s.len()].clone(), ":") is .Some(x) { rest = "${s[0..at]}${x.0}"; label = x.1 }
+    let left = rest[0..at].trim().clone()
+    let right = rest[at + 2..rest.len()].trim().clone()
+    let tail: Head = .None
+    let head: Head = .None
+    for (mark, kind) in [("<|", Head.Triangle), ("*", Head.Solid), (" o", Head.Hollow), ("<", Head.Arrow), ("()", Head.Dot)] {
+        if tail == .None && left.ends_with(mark) { tail = kind; left = left[0..left.len() - mark.len()].trim().clone() }
+    }
+    for (mark, kind) in [("|>", Head.Triangle), ("*", Head.Solid), ("o ", Head.Hollow), (">", Head.Arrow), ("()", Head.Dot)] {
+        if head == .None && right.starts_with(mark) { head = kind; right = right[mark.len()..right.len()].trim().clone() }
+    }
+    let near = ("", "")
+    if left.ends_with("\"") { let .Some(x) = cut_at(left, "\"") else { return false }; near.0 = x.1.replace("\"", ""); left = x.0 }
+    if right.starts_with("\"") { let .Some(x) = cut_at(right[1..right.len()].clone(), "\"") else { return false }; near.1 = x.0; right = x.1 }
+    let .Some(a) = class_at(mut c, left, group) else { return false }
+    let .Some(b) = class_at(mut c, right, group) else { return false }
+    join(mut c, a, b, clean_label(label), solid.is_none(), head, tail)
+    c.edges[c.edges.len() - 1].near = near
+    true
+}
+
+// ---- tables and what joins them ----
+
+priv fn table_at(mut c: Chart, text: str) -> Option<u64> {
+    let s = without_class(text)
+    let (name, label) = match cut_at(s, "[") { .Some(x) => (x.0, clean_label(x.1.replace("]", ""))), .None => (clean_label(s), "") }
+    if name == "" || name.contains(" ") && !s.starts_with("\"") { return .None }
+    let k = spot_named(mut c, name, name, .Box, .None)
+    if label != "" { c.spots[k].label = label }
+    .Some(k)
+}
+
+priv fn read_tables(lines: Vec<str>) -> Option<Chart> {
+    let c = Chart {}
+    let filling: Option<u64> = .None
+    for i in 1..lines.len() {
+        let s = lines[i].clone()
+        if filling is .Some(k) {
+            if s == "}" { filling = .None; continue }
+            let (row, about) = match cut_at(s, "\"") { .Some(x) => (x.0, x.1.replace("\"", "")), .None => (s.clone(), "") }
+            let w = words_of(row)
+            if w.len() < 2 { return .None }
+            let text = "${w[1]}  ${w[0]}"
+            for n in 2..w.len() { text = "$text  ${w[n]}" }
+            if about != "" { text = "$text  $about" }
+            if c.spots[k].parts.is_empty() { c.spots[k].parts = [[]] }
+            c.spots[k].parts[0].push(text)
+            continue
+        }
+        if is_styling(s) || s.starts_with("class ") || turn_to(mut c, s) { continue }
+        let line: Option<u64> = .None
+        let dashed = false
+        for (mark, dots) in [("--", false), ("..", true)] {
+            let k: Option<u64> = try s.find(mark)
+            if k is .Some(at) { if line.is_none() && at >= 2 && at + 4 <= s.len() { if end_of(s[at - 2..at].clone()) != .None && end_of(s[at + 2..at + 4].clone()) != .None { line = .Some(at); dashed = dots } } }
+        }
+        if line is .Some(at) {
+            let (to, label) = match cut_at(s[at + 4..s.len()].clone(), ":") { .Some(x) => x, .None => (s[at + 4..s.len()].trim().clone(), "") }
+            let .Some(a) = table_at(mut c, s[0..at - 2].clone()) else { return .None }
+            let .Some(b) = table_at(mut c, to) else { return .None }
+            join(mut c, a, b, clean_label(label), dashed, end_of(s[at + 2..at + 4].clone()), end_of(s[at - 2..at].clone()))
+            continue
+        }
+        let opens = s.ends_with("{")
+        let .Some(k) = table_at(mut c, if opens { s[0..s.len() - 1].clone() } else if s.ends_with("{}") { s[0..s.len() - 2].clone() } else { s.clone() }) else { return .None }
+        if opens { filling = .Some(k) }
+    }
+    if filling.is_some() { return .None }
+    fits(c)
+}
+
+/// How many there can be at an end: `||`, `|o`, `}|` or `}o`, either way round.
+priv fn end_of(mark: str) -> Head {
+    if mark == "||" { .One } else if mark == "|o" || mark == "o|" { .MaybeOne } else if mark == "}|" || mark == "|{" { .Many } else if mark == "}o" || mark == "o{" { .MaybeMany } else { .None }
+}

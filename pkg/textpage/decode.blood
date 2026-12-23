@@ -1,0 +1,83 @@
+namespace textpage
+
+/// What Windows-1252 has at 0x80 to 0x9f, where Latin-1 has control characters.
+priv const WINDOWS_1252: [u16; 32] = [
+    0x20ac, 0x81, 0x201a, 0x192, 0x201e, 0x2026, 0x2020, 0x2021, 0x2c6, 0x2030, 0x160, 0x2039, 0x152, 0x8d, 0x17d, 0x8f,
+    0x90, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x2dc, 0x2122, 0x161, 0x203a, 0x153, 0x9d, 0x17e, 0x178,
+]
+
+/// The text in a file: UTF-16 if it starts with that byte-order mark, UTF-8 if it is valid, and
+/// Western Windows text otherwise.
+pub fn decode(bytes: [u8]) -> str {
+    if bytes.len() >= 2 && bytes[0] == 0xff && bytes[1] == 0xfe { return utf16(bytes[2..], false) }
+    if bytes.len() >= 2 && bytes[0] == 0xfe && bytes[1] == 0xff { return utf16(bytes[2..], true) }
+    let from: u64 = if bytes.len() >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf { 3 } else { 0 }
+    let body = bytes[from..]
+    let text = try std.text.from_utf8_slice(body)
+    if text is .Ok(s) { return s.clone() }
+    // A file read only up to a limit may end inside a letter.
+    let cut = body.len()
+    let back: u64 = 0
+    while cut > 0 && back < 3 {
+        cut -= 1
+        back += 1
+        if body[cut] >= 0xc0 {
+            let needs: u64 = if body[cut] >= 0xf0 { 4 } else if body[cut] >= 0xe0 { 3 } else { 2 }
+            if needs > back && std.bytes.is_valid_utf8(body[..cut]) { return std.text.from_utf8_lossy(body[..cut]) }
+            break
+        }
+        if body[cut] < 0x80 { break }
+    }
+    let out = std.bytes.Bytes.with_capacity(body.len() + body.len() / 8)
+    for b in body {
+        if b < 0x80 {
+            out.push_byte(b)
+            continue
+        }
+        let cp: u32 = if b < 0xa0 { WINDOWS_1252[(b - 0x80).to_u64()].to_u32() } else { b.to_u32() }
+        if cp >= 0x800 {
+            out.push_byte((0xe0 | (cp >> 12)).to_u8())
+            out.push_byte((0x80 | ((cp >> 6) & 63)).to_u8())
+        } else {
+            out.push_byte((0xc0 | (cp >> 6)).to_u8())
+        }
+        out.push_byte((0x80 | (cp & 63)).to_u8())
+    }
+    out.to_str() ?? ""
+}
+
+priv fn utf16(b: [u8], big: bool) -> str {
+    let s = ""
+    let i: u64 = 0
+    while i + 1 < b.len() {
+        let u = unit(b, i, big)
+        i += 2
+        if u >= 0xd800 && u < 0xdc00 && i + 1 < b.len() {
+            let low = unit(b, i, big)
+            if low >= 0xdc00 && low < 0xe000 {
+                s.push_scalar(0x10000 + ((u - 0xd800) << 10) + (low - 0xdc00))
+                i += 2
+                continue
+            }
+        }
+        s.push_scalar(if u >= 0xd800 && u < 0xe000 { 0xfffd } else { u })
+    }
+    s
+}
+
+@inline
+priv fn unit(b: [u8], i: u64, big: bool) -> u32 {
+    let x = b[i].to_u32()
+    let y = b[i + 1].to_u32()
+    if big { (x << 8) | y } else { (y << 8) | x }
+}
+
+test "decoding goes by the bytes" {
+    assert decode(b"caf\xc3\xa9") == "café"
+    assert decode(b"\xef\xbb\xbfhi") == "hi"
+    assert decode(b"caf\xe9 \x80 \x93x\x94") == "café € “x”"
+    assert decode(b"\xff\xfeh\x00\x3d\xd8\x00\xde") == "h😀"
+    assert decode(b"\xfe\xff\x00h\x06\x27") == "hا"
+    assert decode(b"cut \xe4\xb8") == "cut "
+    assert decode(b"") == ""
+}

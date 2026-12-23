@@ -1,0 +1,263 @@
+/// Markdown to a list of owned blocks. Layout needs font files, which `md`'s callbacks cannot ask for.
+namespace textpage
+
+/// A piece of inline text in one look, or a picture.
+priv struct Bit {
+    text: str
+    bold: bool = false
+    italic: bool = false
+    strike: bool = false
+    code: bool = false
+    link: str = ""
+    /// The picture's path; `text` is then what describes it.
+    picture: str = ""
+}
+
+priv enum Node {
+    Quote
+    EndQuote
+    /// A list opens before its first item.
+    List { ordered: bool, start: u64, tasks: bool }
+    Item { task: md.TaskState }
+    EndItem
+    EndList
+    Heading { level: u64, bits: Vec<Bit> }
+    Para { bits: Vec<Bit>, tight: bool }
+    Rule
+    Code { language: str, text: str }
+    /// Rows of cells, the first of them the head.
+    Table { aligns: Vec<md.Align>, rows: Vec<Vec<Vec<Bit>>> }
+}
+
+priv struct Note { name: str, text: str }
+
+/// The inline look while events arrive.
+priv struct Pen {
+    bits: Vec<Bit> = []
+    bold: u64 = 0
+    italic: u64 = 0
+    strike: u64 = 0
+    links: Vec<str> = []
+    pictures: Vec<str> = []
+    described: str = ""
+}
+
+/// Adds text as HTML shows it, with runs of spaces and line ends as one space.
+priv fn Pen.say(mut p: Pen, text: [u8], code: bool) {
+    if p.pictures.len() > 0 {
+        p.described.push(std.text.from_utf8_lossy(text))
+        return
+    }
+    let clean: Vec<u8> = Vec.with_capacity<u8>(text.len())
+    let gap = !code && p.bits.len() > 0 && !p.bits[p.bits.len() - 1].code && ends_in_space(p.bits[p.bits.len() - 1].text)
+    if p.bits.len() == 0 && !code { gap = true }
+    for c in text {
+        let space = c == ' ' || c == '\n' || c == '\t' || c == '\r'
+        if space && gap && !code { continue }
+        clean.push(if space { ' ' } else if c < ' ' { '?' } else { c })
+        gap = space
+    }
+    if clean.len() == 0 { return }
+    let link = if p.links.len() > 0 { p.links[p.links.len() - 1].clone() } else { "" }
+    let words = std.text.from_utf8_lossy(clean)
+    if p.bits.len() > 0 && !code {
+        let k = p.bits.len() - 1
+        if !p.bits[k].code && p.bits[k].picture.len() == 0 && p.bits[k].bold == (p.bold > 0) && p.bits[k].italic == (p.italic > 0) && p.bits[k].strike == (p.strike > 0) && p.bits[k].link == link {
+            p.bits[k].text.push(words)
+            return
+        }
+    }
+    p.bits.push(Bit { text: move words, bold: p.bold > 0, italic: p.italic > 0, strike: p.strike > 0, code, link: move link })
+}
+
+priv fn ends_in_space(s: str) -> bool { s.len() > 0 && (s.byte(s.len() - 1) == ' ' || s.byte(s.len() - 1) == '\n') }
+
+priv fn Pen.take(mut p: Pen, ev: md.Inline) {
+    match ev {
+        .Text { text } => p.say(text, false)
+        .Html { text } => p.say(text, false)
+        .Code { text } => p.say(text, true)
+        .Autolink { kind, text, safe } => {
+            let shown = std.text.from_utf8_lossy(text)
+            let url = match kind {
+                .Email => "mailto:$shown"
+                .Www => "http://$shown"
+                _ => shown.clone()
+            }
+            p.links.push(if safe { move url } else { "" })
+            p.say(text, false)
+            p.links.truncate(p.links.len() - 1)
+        }
+        .Open { tag } => match tag {
+            .Em => { p.italic += 1 }
+            .Strong => { p.bold += 1 }
+            .Del => { p.strike += 1 }
+        }
+        .Close { tag } => match tag {
+            .Em => { p.italic -= std.num.min<u64>(p.italic, 1) }
+            .Strong => { p.bold -= std.num.min<u64>(p.bold, 1) }
+            .Del => { p.strike -= std.num.min<u64>(p.strike, 1) }
+        }
+        .Link { dest, safe, .. } => p.links.push(if safe { std.text.from_utf8_lossy(dest) } else { "" })
+        .EndLink => p.links.truncate(std.num.max<u64>(p.links.len(), 1) - 1)
+        .Image { dest, .. } => {
+            if p.pictures.len() == 0 { p.described = "" }
+            p.pictures.push(std.text.from_utf8_lossy(dest))
+        }
+        .EndImage => if p.pictures.len() > 0 {
+            let src = p.pictures[p.pictures.len() - 1].clone()
+            p.pictures.truncate(p.pictures.len() - 1)
+            if p.pictures.len() == 0 {
+                let link = if p.links.len() > 0 { p.links[p.links.len() - 1].clone() } else { "" }
+                p.bits.push(Bit { text: std.mem.take(mut p.described), link: move link, picture: if src.len() == 0 { "?" } else { move src } })
+            }
+        }
+        .Break { kind } => if kind is .Hard {
+            let link = ""
+            p.bits.push(Bit { text: "\n", bold: p.bold > 0, link: move link })
+        } else {
+            p.say(b"\n", false)
+        }
+    }
+}
+
+priv fn bits_of(mut inlines: md.Inlines, text: [u8]) -> Vec<Bit> {
+    let p = Pen {}
+    inlines.parse(text) { ev => p.take(ev) }
+    move p.bits
+}
+
+priv fn cell_bits(mut inlines: md.Inlines, text: [u8]) -> Vec<Bit> {
+    let p = Pen {}
+    inlines.parse_cell(text) { ev => p.take(ev) }
+    move p.bits
+}
+
+priv fn nodes_of(text: str) -> Vec<Node> {
+    let out: Vec<Node> = []
+    md.parse_events(text, .Gfm) { batch, mut inlines => add_nodes(batch, mut inlines, mut out) }
+    out
+}
+
+priv fn add_nodes(batch: md.Batch, mut inlines: md.Inlines, mut out: Vec<Node>) {
+    let s = batch.text
+    for i in 0..batch.events.len() {
+        match batch.events[i] {
+            .Quote { count } => { for _ in 0..count { out.push(.Quote) } }
+            .EndQuote { count } => { for _ in 0..count { out.push(.EndQuote) } }
+            .EndList { count, .. } => { for _ in 0..count {
+                out.push(.EndItem)
+                out.push(.EndList)
+            } }
+            .Item { kind, position, task } => {
+                if position is .First { .. } {
+                    let start: u64 = match kind {
+                        .Ordered { start: n } => n
+                        .Bullet => 0
+                    }
+                    out.push(.List { ordered: kind is .Ordered { .. }, start, tasks: !(task is .None) })
+                }
+                out.push(.Item { task })
+            }
+            .EndItem => out.push(.EndItem)
+            .Heading { level, text } => out.push(.Heading { level, bits: bits_of(mut inlines, text.slice(s)) })
+            .Para { text, .. } => out.push(.Para { bits: bits_of(mut inlines, text.slice(s)), tight: md.is_tight_para(batch.events, i) })
+            .Rule => out.push(.Rule)
+            .Code { info, text } => {
+                let words = std.text.from_utf8_lossy(info.slice(s)).trim()
+                let end: u64 = 0
+                while end < words.len() && words.byte(end) != ' ' && words.byte(end) != '{' && words.byte(end) != ',' { end += 1 }
+                out.push(.Code { language: words[..end].clone(), text: std.text.from_utf8_lossy(text.slice(s)) })
+            }
+            // HTML in the file shows as its source.
+            .Raw { text } => out.push(.Para { bits: bits_of(mut inlines, text.slice(s)), tight: false })
+            .Table { text, layout } => {
+                let t = text.slice(s)
+                let aligns: Vec<md.Align> = []
+                let head: Vec<Vec<Bit>> = []
+                for c in layout.start..layout.end {
+                    aligns.push(batch.columns[c].align)
+                    head.push(cell_bits(mut inlines, batch.columns[c].cell.slice(t)))
+                }
+                let rows: Vec<Vec<Vec<Bit>>> = []
+                rows.push(move head)
+                let at = layout.body
+                let cells: Vec<md.Span> = []
+                while at < t.len() {
+                    let end = std.bytes.find_byte(t, at, t.len(), '\n')
+                    let line = t[at..end]
+                    at = end + 1
+                    if line.len() == 0 { continue }
+                    cells.clear()
+                    md.split_table_row(line, mut cells)
+                    let row: Vec<Vec<Bit>> = []
+                    for k in 0..std.num.min<u64>(cells.len(), aligns.len()) { row.push(cell_bits(mut inlines, cells[k].slice(line))) }
+                    rows.push(move row)
+                }
+                out.push(.Table { aligns: move aligns, rows: move rows })
+            }
+        }
+    }
+}
+
+/// Takes the footnotes (`[^name]: text`) out of a text, which `md` would read as link targets.
+priv fn split_notes(text: str) -> (str, Vec<Note>) {
+    let notes: Vec<Note> = []
+    if !text.contains("[^") { return (text.clone(), move notes) }
+    let kept = std.bytes.Bytes.with_capacity(text.len())
+    let b: [u8] = text
+    let at: u64 = 0
+    let fence: u8 = 0
+    let inside = false
+    let blank = false
+    while at < b.len() {
+        let end = std.bytes.find_byte(b, at, b.len(), '\n')
+        let next = std.num.min<u64>(end + 1, b.len())
+        let from = at
+        while from < end && b[from] == ' ' { from += 1 }
+        let line = b[from..end]
+        let bar = line.len() >= 3 && (line[0] == '`' || line[0] == '~') && line[1] == line[0] && line[2] == line[0]
+        if bar && !inside {
+            fence = if fence == 0 { line[0] } else if fence == line[0] { 0 } else { fence }
+        }
+        let empty = line.len() == 0 || (line.len() == 1 && line[0] == '\r')
+        let name = if fence == 0 && from - at < 4 { note_name(line) } else { 0 }
+        if name > 0 {
+            notes.push(Note { name: std.text.from_utf8_lossy(line[2..name]), text: std.text.from_utf8_lossy(b[from + name + 2..next]) })
+            inside = true
+            blank = false
+            kept.push_byte('\n')
+        } else if inside && (empty || !blank || from - at >= 2 || (from == at && b[at] == '\t')) {
+            let drop = if from - at > 4 { at + 4 } else { from }
+            notes[notes.len() - 1].text.push(std.text.from_utf8_lossy(b[drop..next]))
+            blank = empty
+        } else {
+            inside = false
+            kept.push_bytes(b[at..next])
+        }
+        at = next
+    }
+    (kept.to_str() ?? "", move notes)
+}
+
+/// Where the name in `[^name]:` ends, or 0 if the line is no footnote.
+priv fn note_name(line: [u8]) -> u64 {
+    if line.len() < 5 || line[0] != '[' || line[1] != '^' { return 0 }
+    let i: u64 = 2
+    while i < line.len() && line[i] != ']' && line[i] != ' ' && line[i] != '[' { i += 1 }
+    if i > 2 && i + 1 < line.len() && line[i] == ']' && line[i + 1] == ':' { i } else { 0 }
+}
+
+/// The settings some tools put at a file's top between `---` lines, and where the rest starts.
+priv fn front_matter(text: str) -> Option<(str, u64)> {
+    let from: u64 = if text.starts_with("---\n") { 4 } else if text.starts_with("---\r\n") { 5 } else { return .None }
+    let at = from
+    let b: [u8] = text
+    while at < b.len() {
+        let end = std.bytes.find_byte(b, at, b.len(), '\n')
+        let line = b[at..end]
+        if std.bytes.eq(line, b"---") || std.bytes.eq(line, b"---\r") { return .Some((text[from..at].clone(), std.num.min<u64>(end + 1, b.len()))) }
+        at = end + 1
+    }
+    .None
+}

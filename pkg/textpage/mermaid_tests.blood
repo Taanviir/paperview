@@ -1,0 +1,103 @@
+namespace textpage
+
+priv fn drawn(code: str) -> Option<page.Page> needs { layout.FontFiles } {
+    let b = layout.Book.new(font.Library.new())
+    diagram(code, light(), mut b)
+}
+
+priv fn spot(p: page.Page, text: str) -> (f64, f64) { for s in p.spans { if s.text.contains(text) { return (s.x + s.w / 2.0, s.y) } }; (-1.0, -1.0) }
+
+test "a flowchart goes the way it says, by the arrows" {
+    provide { layout.FontFiles.None } {
+        let .Some(p) = drawn("graph TD\n  A[Start] --> B{Good?}\n  B -->|yes| C[Ship]\n  B -- no --> D(Fix)\n  D -.-> A\n  style A fill:#fff\n") else { assert false; return }
+        assert spot(p, "Start").1 < spot(p, "Good?").1 && spot(p, "Good?").1 < spot(p, "Ship").1
+        assert std.f64.abs(spot(p, "Ship").1 - spot(p, "Fix").1) < 1.0 && spot(p, "Ship").0 != spot(p, "Fix").0
+        assert spot(p, "yes").0 > 0.0 && spot(p, "no").0 > 0.0
+        let .Some(q) = drawn("flowchart LR; A & B ==> C; C --> D[(Store)]") else { assert false; return }
+        assert spot(q, "A").0 < spot(q, "C").0 && spot(q, "C").0 < spot(q, "Store").0 && q.w > 0.0
+        let .Some(r) = drawn("graph BT\nA-->B") else { assert false; return }
+        assert spot(r, "B").1 < spot(r, "A").1
+    }
+}
+
+test "boxes in a row never overlap, and a long arrow goes round" {
+    provide { layout.FontFiles.None } {
+        let code = "graph TD\nTop --> Aone\nTop --> Btwo\nTop --> Cthree\nTop --> Dfour\nAone --> End\nDfour --> End\nTop --> End"
+        let .Some(p) = drawn(code) else { assert false; return }
+        let xs = [spot(p, "Aone").0, spot(p, "Btwo").0, spot(p, "Cthree").0, spot(p, "Dfour").0]
+        for i in 0..4u64 { for k in i + 1..4 { assert std.f64.abs(xs[i] - xs[k]) > 40.0 } }
+    }
+}
+
+test "a sequence keeps its order, from left to right and down" {
+    provide { layout.FontFiles.None } {
+        let .Some(p) = drawn("sequenceDiagram\nparticipant U as User\nU->>App: Open file\nloop Each page\nApp-->>U: Picture\nend\nNote over U,App: Done") else { assert false; return }
+        assert spot(p, "User").0 < spot(p, "App").0
+        assert spot(p, "Open file").1 < spot(p, "Picture").1 && spot(p, "Picture").1 < spot(p, "Done").1
+        assert p.h > spot(p, "Done").1
+    }
+}
+
+test "what isn't understood stays as code" {
+    provide { layout.FontFiles.None } {
+        for code in ["sankey-beta\na,b,1", "pie\n\"a\": lots", "gantt\nA: after b, 2d", "gantt\nexcludes 2026-01-01\nA: 2026-01-01, 2d", "stateDiagram\nstate A {", "classDiagram\nclass A {", "erDiagram\nA ||--|| ", "journey\nA: 9: Me", "gitGraph\ncheckout nowhere", "quadrantChart\nA: [2, 0]", "xychart-beta\nbar [a]", "mindmap\n  a\n  b", "timeline\n : x", "graph TD\nA -->", "graph TD\nend", "sequenceDiagram\nA B C", ""] { assert drawn(code).is_none() }
+        let b = layout.Book.new(font.Library.new())
+        let r = provide { Pictures.None } { markdown("```mermaid\npie\n```\n", light(), 615.0, mut b) }
+        assert words(r.doc) == "pie" && r.code.len() == 1
+    }
+}
+
+test "states go from their start to their end, those inside others too" {
+    provide { layout.FontFiles.None } {
+        let .Some(p) = drawn("---\ntitle: x\n---\nstateDiagram-v2\n[*] --> Idle\nIdle --> Work : begin\nstate Work {\n[*] --> Read\nRead --> [*]\n}\nWork --> Over\nOver : All done\nOver --> [*]\nnote right of Idle : Waiting") else { assert false; return }
+        assert spot(p, "Idle").1 < spot(p, "begin").1 && spot(p, "begin").1 < spot(p, "Read").1 && spot(p, "Read").1 < spot(p, "All done").1
+        assert spot(p, "Waiting").1 > 0.0 && spot(p, "Work").1 < spot(p, "Read").1 && spot(p, "[*]").1 < 0.0
+    }
+}
+
+test "classes and tables show what they hold, and how many" {
+    provide { layout.FontFiles.None } {
+        let .Some(p) = drawn("classDiagram\nclass Shape {\n<<abstract>>\n+int sides\n+area() List~int~\n}\nShape <|-- Square\nSquare : +fill()\nShape \"1\" *-- \"many\" Point : has") else { assert false; return }
+        assert spot(p, "Shape").1 < spot(p, "+int sides").1 && spot(p, "+int sides").1 < spot(p, "+area() List<int>").1
+        assert spot(p, "+area()").1 < spot(p, "Square").1 && spot(p, "Square").1 < spot(p, "+fill()").1
+        assert spot(p, "many").0 > 0.0 && spot(p, "has").0 > 0.0 && spot(p, "abstract").0 > 0.0
+        let .Some(q) = drawn("erDiagram\nCUSTOMER ||--o{ ORDER : places\nCUSTOMER {\nstring name PK \"as written\"\n}") else { assert false; return }
+        assert spot(q, "CUSTOMER").1 < spot(q, "as written").1 && spot(q, "as written").1 < spot(q, "places").1 && spot(q, "places").1 < spot(q, "ORDER").1
+    }
+}
+
+test "charts put their numbers where they belong" {
+    provide { layout.FontFiles.None } {
+        let .Some(p) = drawn("pie showData title Costs\n\"Rent\" : 75\n\"Food\" : 25") else { assert false; return }
+        assert spot(p, "Costs").1 < spot(p, "Rent").1 && spot(p, "75%").0 > 0.0 && spot(p, "25%").0 > 0.0
+        let .Some(q) = drawn("quadrantChart\nx-axis Low --> High\nA: [0.1, 0.9]\nB: [0.9, 0.1]") else { assert false; return }
+        assert spot(q, "A").0 < spot(q, "B").0 && spot(q, "A").1 < spot(q, "B").1
+        let .Some(x) = drawn("xychart-beta\nx-axis [one, two]\nbar [5, 10]\nline [2, 4]") else { assert false; return }
+        assert spot(x, "one").0 < spot(x, "two").0 && spot(x, "10").1 < spot(x, "0").1
+    }
+}
+
+test "a plan counts its days, without those off" {
+    provide { layout.FontFiles.None } {
+        assert day_number(1970, 1, 1) == 0 && day_number(2026, 3, 1) - day_number(2026, 2, 28) == 1 && day_date(day_number(2024, 2, 29)) == (2024, 2, 29)
+        assert date_of("29/02/2024 12:00", "DD/MM/YYYY HH:mm") == .Some(day_number(2024, 2, 29).to_f64() + 0.5) && date_of("2024-13-01", "YYYY-MM-DD").is_none()
+        assert axis_text(day_number(2026, 12, 23).to_f64() + 0.25, "%a %e %b %H:%M") == "Wed 23 Dec 06:00"
+        let .Some(a) = drawn("gantt\nOne :a, 2026-01-02, 2d\nTwo :after a, 1d") else { assert false; return }
+        let .Some(b) = drawn("gantt\nexcludes weekends\nOne :a, 2026-01-02, 2d\nTwo :after a, 1d") else { assert false; return }
+        assert spot(a, "4 Jan").0 > 0.0 && spot(a, "6 Jan").0 < 0.0 && spot(b, "6 Jan").0 > 0.0
+        assert spot(a, "One").1 < spot(a, "Two").1
+    }
+}
+
+test "trees, times, days and histories keep their order" {
+    provide { layout.FontFiles.None } {
+        let .Some(m) = drawn("mindmap\n  root((Middle))\n    Left\n      Leaf\n    Right") else { assert false; return }
+        assert spot(m, "Middle").0 < spot(m, "Left").0 && spot(m, "Left").0 < spot(m, "Leaf").0 && spot(m, "Left").1 < spot(m, "Right").1
+        let .Some(t) = drawn("timeline\ntitle Years\nsection Old\n1999 : One : Two\n2000 : Three\n: Four") else { assert false; return }
+        assert spot(t, "1999").0 < spot(t, "2000").0 && spot(t, "One").1 < spot(t, "Two").1 && spot(t, "Four").0 == spot(t, "Three").0
+        let .Some(j) = drawn("journey\nsection Day\nWake: 2: Me\nEat: 5: Me, Sam") else { assert false; return }
+        assert spot(j, "Wake").0 < spot(j, "Eat").0 && spot(j, "Sam").0 > 0.0
+        let .Some(g) = drawn("gitGraph\ncommit id: \"a1\"\nbranch side\ncommit id: \"b1\"\ncheckout main\nmerge side tag: \"v1\"") else { assert false; return }
+        assert spot(g, "a1").0 < spot(g, "b1").0 && spot(g, "a1").1 < spot(g, "b1").1 && spot(g, "v1").0 > spot(g, "b1").0
+    }
+}

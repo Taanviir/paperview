@@ -1,0 +1,129 @@
+/// With no fonts at hand every character is half an em wide.
+namespace textpage
+
+priv fn read(text: str) -> Reading needs { layout.FontFiles, Pictures } {
+    let b = layout.Book.new(font.Library.new())
+    markdown(text, light(), 615.0, mut b)
+}
+
+/// The text of each paragraph, one after the other.
+priv fn words(d: page.Doc) -> str {
+    let s = ""
+    let last: Option<u32> = .None
+    for p in d.pages {
+        for x in p.spans {
+            if last.is_some() && x.para != last { s.push("|") }
+            last = x.para
+            s.push(x.text)
+        }
+    }
+    s
+}
+
+test "markdown text comes out in reading order" {
+    provide { layout.FontFiles.None, Pictures.None } {
+        let r = read("# A *b*\n\nOne\ntwo  \nthree `x  y` [l](http://e.org)\n\n- p\n- q\n\n| a | b |\n|---|---|\n| 1 | 2 |\n| 3 |\n\n![alt](x.png) <b>\n")
+        assert words(r.doc) == "A b|One two\nthree x  y l|p|q|a|b|1|2|3|[alt] <b>"
+        assert r.headings.len() == 1 && r.headings[0].text == "A b" && r.headings[0].level == 1
+        assert r.places[0].id == "a-b"
+        assert r.doc.pages[0].links.len() == 1 && r.doc.pages[0].links[0].url == "http://e.org"
+    }
+}
+
+test "ordered lists count from where they start" {
+    provide { layout.FontFiles.None, Pictures.None } {
+        assert words(read("7. a\n7. b\n").doc) == "7.a|8.b"
+    }
+}
+
+test "footnotes are numbered as they are mentioned and gather at the end" {
+    provide { layout.FontFiles.None, Pictures.None } {
+        let r = read("x[^b] y[^a] z[^b] w[^none]\n\n[^a]: first\n[^b]: second\n    more\n\n    again\n\nend\n\n```\n[^c]: code\n```\n")
+        assert words(r.doc) == "x1 y2 z1 w[^none]|end|[^c]: code|1.second more|again|2.first"
+        assert r.places.len() == 2 && r.places[1].id == "fn-2"
+        assert r.doc.pages[0].links[1].url == "#fn-2"
+    }
+}
+
+test "front matter shows as settings" {
+    provide { layout.FontFiles.None, Pictures.None } {
+        assert words(read("---\ntitle: \"T: x\"\n---\nbody\n").doc) == "title|T: x|body"
+        assert words(read("---\na:\n  - b\n---\nbody\n").doc) == "a:|  - b|body"
+    }
+}
+
+test "long markdown is cut between lines" {
+    provide { layout.FontFiles.None, Pictures.None } {
+        let text = "> quote\n\n"
+        for i in 0..400 { text.push("para $i\n\n```\ncode\n```\n\n") }
+        let r = read(text)
+        assert r.doc.pages.len() > 10
+        for p in r.doc.pages {
+            assert p.h <= PAGE_HEIGHT + 60.0
+            for s in p.spans { assert s.y >= -2.0 && s.y + s.h <= p.h + 2.0 }
+        }
+    }
+}
+
+test "ids do not repeat" {
+    provide { layout.FontFiles.None, Pictures.None } {
+        let r = read("# The Plan!\n# The plan\n## Ünï-code\n")
+        assert r.places[0].id == "the-plan" && r.places[1].id == "the-plan-1" && r.places[2].id == "ünï-code"
+    }
+}
+
+test "deep and broken markdown is taken as it comes" {
+    provide { layout.FontFiles.None, Pictures.None } {
+        let deep = ""
+        for _ in 0..3000 { deep.push("> - ") }
+        deep.push("x\ny\n")
+        assert words(read(deep).doc).contains("x")
+        let wide = "|"
+        for _ in 0..500 { wide.push("a|") }
+        wide.push("\n|")
+        for _ in 0..500 { wide.push("-|") }
+        for _ in 0..300 { wide.push("\n|b|") }
+        assert read(wide).doc.pages.len() > 0
+        for text in ["", "```", "[^", "[^a]:", "[^a]\n[^a]: [^a]", "---\n", "![", "- ", "1. \n2. ", "#", "|a|\n|-|"] { assert read(text).doc.pages.len() == 1 }
+    }
+}
+
+test "every page of a text is as high as it was said to be" {
+    provide { layout.FontFiles.None } {
+        let b = layout.Book.new(font.Library.new())
+        let text = ""
+        for i in 0..1000 { text.push("line $i with some words\tand more-or-less text é that goes on and on until it has to wrap at the end of the line\r\n") }
+        let p = Plain.open(text.clone(), "a.txt", light(), 615.0, mut b)
+        assert p.count() > 5
+        let seen: u64 = 0
+        for i in 0..p.count() {
+            let one = p.page(i, mut b)
+            let low: f64 = 0.0
+            for s in one.spans {
+                low = std.f64.max(low, s.y + s.h)
+                if s.text.starts_with("line ") { seen += 1 }
+            }
+            assert one.h == p.size(i).1
+            assert (low - one.h).abs() < 5.0 || i + 1 == p.count()
+        }
+        assert seen == 1000
+        assert words(plain("", "x.txt", light(), 615.0, mut b)) == "This file is empty."
+        assert words(plain("a\n\nb\n", "x", dark(), 615.0, mut b)) == "a|b"
+    }
+}
+
+test "code takes its colours from the file's extension" {
+    provide { layout.FontFiles.None } {
+        let b = layout.Book.new(font.Library.new())
+        let d = plain("let x = 1 // é\n/* a\nb */ y", "dir.d/a.JS", light(), 615.0, mut b)
+        let inks: Set<u32> = Set.new<u32>()
+        for op in d.pages[0].ops {
+            if op is .Glyphs { run } {
+                if run.paint is .Solid { color } { let _ = inks.insert((color.r.to_u32() << 16) | (color.g.to_u32() << 8) | color.b.to_u32()) }
+            }
+        }
+        assert inks.contains(0xd73a49) && inks.contains(0x6a737d) && inks.contains(0x1f1f23)
+        assert words(d) == "let x = 1 // é|/* a|b */ y"
+        assert extension("a/b.c/d") == "" && extension("C:\\x\\y.TXT") == "TXT"
+    }
+}

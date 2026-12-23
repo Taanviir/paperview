@@ -1,0 +1,645 @@
+/// Markdown as pages, looking as it does in Paperview's stylesheet.
+namespace textpage
+
+/// Finds the pictures a Markdown file shows. `src` is as the file writes it. Return none for ones
+/// that are missing or on the web, and their description shows instead.
+pub service Pictures { fn load(src: str) -> Option<page.Picture>; }
+
+pub layer Pictures.None: Pictures { fn load(src: str) -> Option<page.Picture> { .None } }
+
+pub struct Heading { pub level: u32, pub text: str, pub page: u32, pub y: f64 }
+
+/// Somewhere a link such as `#the-plan` can lead: a heading or a footnote.
+pub struct Place { pub id: str, pub page: u32, pub y: f64 }
+
+pub struct Reading { pub doc: page.Doc, pub headings: Vec<Heading> = [], pub places: Vec<Place> = []
+    /// Lines of code: a page, and from where to where down it.
+    pub code: Vec<(u32, f64, f64)> = [] }
+
+priv const BODY: f64 = 15.0 * 0.75
+priv const LINE: f64 = 24.0 * 0.75
+/// Deeper quotes and lists stay where they are.
+priv const LEAST_WIDTH: f64 = 90.0
+/// Quotes nested deeper than this get no bar of their own.
+priv const MAX_BACKS: u64 = 32
+priv const MAX_PICTURE: f64 = 4000.0
+
+/// Something drawn behind or beside blocks from where it opens to where it closes.
+@derive(Copy)
+priv struct Backing { x: f64, w: f64, round: f64, color: svg.Rgba8, op: Option<u64> = .None, top: f64 = 0.0 }
+
+priv struct Flow {
+    look: Look
+    width: f64
+    out: page.Doc = page.Doc {}
+    now: page.Page
+    y: f64 = TOP
+    /// The margin still owed above the next block. Margins that meet become the larger one.
+    margin: f64 = 0.0
+    fresh: bool = true
+    /// The left and right edge of what blocks may fill.
+    x: f64
+    right: f64
+    color: svg.Rgba8
+    backs: Vec<Backing> = []
+    para: u32 = 0
+    headings: Vec<Heading> = []
+    places: Vec<Place> = []
+    ids: Map<str, u32> = Map.new<str, u32>()
+    notes: Vec<Note> = []
+    note_at: Map<str, u64> = Map.new<str, u64>()
+    /// Footnotes in the order the text first mentions them, and the number each has got, or 0.
+    used: Vec<u64> = []
+    numbers: Vec<u64> = []
+    marker: Option<Marker> = .None
+    code: Vec<(u32, f64, f64)> = []
+    loaded: Map<str, (u32, f64, f64)> = Map.new<str, (u32, f64, f64)>()
+}
+
+@derive(Copy)
+priv enum Marker { Bullet { depth: u64 }, Number { n: u64 }, Task { done: bool } }
+
+/// An open list or quote, and the edge and colour to go back to.
+@derive(Copy)
+priv struct Level { x: f64, color: svg.Rgba8, ordered: bool, next: u64, backed: bool }
+
+/// Lays out a Markdown file `width` points wide.
+pub fn markdown(text: str, look: Look, width: f64, mut book: layout.Book) -> Reading needs { layout.FontFiles, Pictures } {
+    let w = page_width(width)
+    let f = Flow { look: look.clone(), width: w, now: page.Page { w, h: 0.0 }, x: side_of(w), right: w - side_of(w), color: look.text }
+    f.new_page()
+    let body = text.clone()
+    if front_matter(text) is .Some(front) {
+        body = text[front.1..].clone()
+        settings(mut f, front.0, mut book)
+    }
+    let split = split_notes(body)
+    f.notes = split.1.clone()
+    f.numbers = Vec.filled<u64>(f.notes.len(), 0)
+    for i in 0..f.notes.len() { f.note_at.insert(f.notes[i].name.clone(), i) }
+    blocks(mut f, nodes_of(split.0), mut book)
+    footnotes(mut f, mut book)
+    f.margin = 0.0
+    if f.fresh && f.out.pages.len() == 0 { line_of(mut f, "This file is empty.", mut book) }
+    f.end_page(TOP)
+    f.out.fonts = book.fonts()
+    Reading { doc: std.mem.replace(mut f.out, page.Doc {}), headings: std.mem.take(mut f.headings), places: std.mem.take(mut f.places), code: std.mem.take(mut f.code) }
+}
+
+priv fn Flow.new_page(mut f: Flow) {
+    f.now = page.Page { w: f.width, h: 0.0 }
+    f.now.ops.push(.Save)
+    f.now.ops.push(.Restore)
+    f.y = if f.out.pages.len() == 0 { TOP } else { 0.0 }
+}
+
+/// Finishes the page, with the paper behind everything on it now that its height is known.
+priv fn Flow.end_page(mut f: Flow, more: f64) {
+    for i in 0..f.backs.len() { f.settle(i) }
+    let h = f.y + more
+    if f.out.pages.len() == 0 && more > 0.0 { h = std.f64.max(h, 150.0) }
+    f.now.h = h
+    f.now.ops[0] = fill_rect(0.0, 0.0, f.width, h, 0.0, f.look.paper)
+    let done = std.mem.replace(mut f.now, page.Page { w: f.width, h: 0.0 })
+    f.out.pages.push(move done)
+}
+
+/// Draws a backing down to where the page has got.
+priv fn Flow.settle(mut f: Flow, i: u64) {
+    if f.backs[i].op is .Some(at) {
+        let top = f.backs[i].top
+        f.now.ops[at] = fill_rect(f.backs[i].x, top, f.backs[i].w, f.y - top, f.backs[i].round, f.backs[i].color)
+        f.backs[i].op = .None
+    }
+}
+
+/// Makes room for something `h` high, on a new page if this one is full, and answers its top.
+priv fn Flow.room(mut f: Flow, h: f64) -> f64 {
+    if f.y + f.margin + h > PAGE_HEIGHT && f.y > TOP {
+        f.end_page(0.0)
+        f.new_page()
+        f.fresh = false
+    }
+    if !f.fresh { f.y += f.margin }
+    f.margin = 0.0
+    f.fresh = false
+    for i in 0..f.backs.len() {
+        if f.backs[i].op is .None {
+            f.backs[i].top = f.y
+            f.backs[i].op = .Some(f.now.ops.len())
+            f.now.ops.push(.Fill { cmds: [], rule: .NonZero, paint: .Solid { color: f.backs[i].color } })
+        }
+    }
+    let top = f.y
+    f.y += h
+    top
+}
+
+@inline
+priv fn Flow.space(mut f: Flow, margin: f64) { f.margin = std.f64.max(f.margin, margin) }
+
+priv fn body_style(f: Flow) -> layout.Style { layout.Style { family: "Segoe UI", size: BODY, color: f.color } }
+
+/// Places a paragraph's lines, cut into pages between them.
+priv fn place(mut f: Flow, p: layout.Para, height: f64, size: f64, mut book: layout.Book) needs { layout.FontFiles } {
+    let l = layout.set(p, f.right - f.x, mut book)
+    let up = half_leading(book, book.pick("Segoe UI", false, false), size, height)
+    for i in 0..l.lines.len() {
+        let line = l.lines[i]
+        let top = f.room(line.height)
+        let lift = if line.height <= height + 0.01 { up } else { 0.0 }
+        put_marker(mut f, top - lift + line.ascent, mut book)
+        let _ = layout.draw(l, i, i + 1, f.x, top - lift, mut f.now, .Some(f.para))
+    }
+    f.para += 1
+}
+
+priv fn put_marker(mut f: Flow, base: f64, mut book: layout.Book) needs { layout.FontFiles } {
+    let marker = std.mem.replace(mut f.marker, .None)
+    let .Some(m) = marker else { return }
+    match m {
+        .Bullet { depth } => {
+            let r = BODY * 0.17
+            let x = f.x - BODY * 0.95
+            let y = base - BODY * 0.33
+            let path = svg.path_buf_new(8)
+            if depth >= 3 { svg.build_rect_path(mut path, x - r, y - r, r * 2.0, r * 2.0, 0.0, 0.0) } else { svg.build_ellipse_path(mut path, x, y, r, r) }
+            if depth == 2 {
+                f.now.ops.push(.Stroke { cmds: move path.cmds, style: svg.StrokeStyle { width: 0.75, cap: .Butt, join: .Miter, miter_limit: 4.0 }, dash: [], dash_at: 0.0, paint: .Solid { color: f.color } })
+            } else {
+                f.now.ops.push(.Fill { cmds: move path.cmds, rule: .NonZero, paint: .Solid { color: f.color } })
+            }
+        }
+        .Number { n } => {
+            let p = layout.Para { align: .Right }
+            p.text("$n.", body_style(f))
+            let l = layout.set(p, 60.0, mut book)
+            let _ = layout.draw(l, 0, 1, f.x - 60.0 - BODY * 0.5, base - l.lines[0].ascent, mut f.now, .Some(f.para))
+        }
+        .Task { done } => {
+            let side = 13.0 * PX
+            let x = f.x - BODY * 1.2
+            let y = base - side + 1.5
+            f.now.ops.push(fill_rect(x, y, side, side, 2.0, if done { f.look.accent } else { f.look.muted }))
+            if done {
+                let tick: Vec<svg.PathCmd> = [.Move { x: x + side * 0.22, y: y + side * 0.52 }, .Line { x: x + side * 0.42, y: y + side * 0.72 }, .Line { x: x + side * 0.78, y: y + side * 0.28 }]
+                f.now.ops.push(.Stroke { cmds: move tick, style: svg.StrokeStyle { width: 1.4, cap: .Round, join: .Round, miter_limit: 4.0 }, dash: [], dash_at: 0.0, paint: .Solid { color: f.look.paper } })
+            } else {
+                f.now.ops.push(fill_rect(x + 0.75, y + 0.75, side - 1.5, side - 1.5, 1.4, f.look.paper))
+            }
+        }
+    }
+}
+
+/// Turns inline pieces into a paragraph's. Answers whether it holds a picture.
+priv fn fill_para(mut f: Flow, bits: [Bit], base: layout.Style, room: f64, mut p: layout.Para, mut book: layout.Book) -> bool needs { Pictures } {
+    let pictured = false
+    for i in 0..bits.len() {
+        let b = bits[i]
+        let style = layout.Style { bold: base.bold || b.bold, italic: base.italic || b.italic, strike: b.strike, link: b.link.clone(), ..base.clone() }
+        if b.link.len() > 0 {
+            style.color = f.look.accent
+            style.underline = .Single
+        }
+        if b.picture.len() > 0 {
+            if picture_of(mut f, b.picture) is .Some(x) {
+                let w = std.f64.min(x.1, room)
+                p.pieces.push(.Picture { image: x.0, w, h: x.2 * w / x.1, link: b.link.clone() })
+                pictured = true
+            } else {
+                p.text("[${if b.text.len() > 0 { b.text.clone() } else { "image" }}]", style)
+            }
+            continue
+        }
+        if b.code {
+            style.family = CODE_FAMILY
+            style.size = base.size * 0.9
+            style.highlight = .Some(f.look.subtle)
+            style.highlight_pad = style.size * 0.35
+            style.highlight_round = 3.0
+            p.text(b.text, style)
+            continue
+        }
+        // Spaces at a block's end do not show.
+        let text = if i + 1 == bits.len() { std.text.trim_end(b.text) } else { b.text.clone() }
+        if f.notes.len() > 0 { with_notes(mut f, text, style, mut p) } else if text.len() > 0 { p.text(text, style) }
+    }
+    pictured
+}
+
+/// A picture's index and size in points. Each is loaded once.
+priv fn picture_of(mut f: Flow, src: str) -> Option<(u32, f64, f64)> needs { Pictures } {
+    if f.loaded.lookup_str(src) is .Some(x) { return if x.1 > 0.0 { .Some(x) } else { .None } }
+    let found: (u32, f64, f64) = (0, 0.0, 0.0)
+    let got = Pictures.load(src)
+    if move got is .Some(pic) {
+        if pic.w > 0 && pic.h > 0 && pic.rgba.len() >= pic.w.to_u64() * pic.h.to_u64() * 4 {
+            found = (f.out.images.len().to_u32(), std.f64.min(pic.w.to_f64() * PX, MAX_PICTURE), 0.0)
+            found.2 = pic.h.to_f64() * found.1 / pic.w.to_f64()
+            f.out.images.push(move pic)
+        }
+    }
+    f.loaded.insert(src.clone(), found)
+    if found.1 > 0.0 { .Some(found) } else { .None }
+}
+
+/// Adds text with its `[^name]` marks as raised numbers that lead to the footnotes.
+priv fn with_notes(mut f: Flow, text: str, style: layout.Style, mut p: layout.Para) {
+    let from: u64 = 0
+    let at: u64 = 0
+    while (try text.find_from("[^", at)).ok() is .Some(open) {
+        let close = (try text.find_from("]", open)).ok() ?? text.len()
+        at = open + 2
+        if close == text.len() { break }
+        let name = text[open + 2..close].clone()
+        let .Some(note) = f.note_at.lookup_str(name) else { continue }
+        if f.numbers[note] == 0 {
+            f.used.push(note)
+            f.numbers[note] = f.used.len()
+        }
+        let number = f.numbers[note]
+        if open > from { p.text(text[from..open], style) }
+        p.text("$number", layout.Style { script: .Super, link: "#fn-$number", color: f.look.accent, underline: .None, ..style.clone() })
+        from = close + 1
+        at = from
+    }
+    if from < text.len() { p.text(text[from..], style) }
+}
+
+priv fn line_of(mut f: Flow, text: str, mut book: layout.Book) needs { layout.FontFiles } {
+    let p = layout.Para { spacing: .Exactly(LINE) }
+    p.text(text, body_style(f))
+    place(mut f, p, LINE, BODY, mut book)
+}
+
+priv fn blocks(mut f: Flow, nodes: [Node], mut book: layout.Book) needs { layout.FontFiles, Pictures } {
+    let levels: Vec<Level> = []
+    let depth: u64 = 0
+    for n in nodes {
+        match n {
+            .Quote => {
+                levels.push(Level { x: f.x, color: f.color, ordered: false, next: 0, backed: f.backs.len() < MAX_BACKS })
+                if f.backs.len() < MAX_BACKS { f.backs.push(Backing { x: f.x, w: 3.0 * PX, round: 0.0, color: f.look.rule }) }
+                if f.right - f.x > LEAST_WIDTH { f.x += 3.0 * PX + BODY }
+                f.color = f.look.muted
+            }
+            .List { ordered, start, tasks } => {
+                levels.push(Level { x: f.x, color: f.color, ordered, next: start, backed: false })
+                if depth == 0 { f.space(BODY) }
+                depth += 1
+                if f.right - f.x > LEAST_WIDTH { f.x += if tasks { BODY * 1.2 } else { 40.0 * PX } }
+            }
+            .Item { task } => if levels.len() > 0 {
+                let k = levels.len() - 1
+                f.marker = .Some(match task {
+                    .None => if levels[k].ordered { Marker.Number { n: levels[k].next } } else { Marker.Bullet { depth } }
+                    .Checked => Marker.Task { done: true }
+                    .Unchecked => Marker.Task { done: false }
+                })
+                levels[k].next = levels[k].next.saturating_add(1)
+            }
+            .EndItem => if f.marker.is_some() { line_of(mut f, "", mut book) }
+            .EndList | .EndQuote => {
+                if n is .EndList {
+                    depth -= std.num.min<u64>(depth, 1)
+                    if depth == 0 { f.space(BODY) }
+                } else if levels.len() > 0 && levels[levels.len() - 1].backed && f.backs.len() > 0 {
+                    let last = f.backs.len() - 1
+                    f.settle(last)
+                    f.backs.truncate(last)
+                }
+                if levels.len() > 0 {
+                    f.x = levels[levels.len() - 1].x
+                    f.color = levels[levels.len() - 1].color
+                    levels.truncate(levels.len() - 1)
+                }
+            }
+            .Para { bits, tight } => {
+                if !tight { f.space(BODY) }
+                let p = layout.Para { spacing: .Exactly(LINE) }
+                let style = body_style(f)
+                if fill_para(mut f, bits, style, f.right - f.x, mut p, mut book) { p.spacing = .AtLeast(LINE) }
+                turn(bits, mut p)
+                place(mut f, p, LINE, BODY, mut book)
+                if !tight { f.space(BODY) }
+            }
+            .Heading { level, bits } => heading(mut f, level, bits, mut book)
+            .Rule => {
+                f.space(BODY * 0.5)
+                let top = f.room(PX)
+                f.now.ops.push(across(f.x, top, f.right - f.x, f.look.rule))
+                f.space(BODY * 0.5)
+            }
+            .Code { language, text } => code_block(mut f, language, text, mut book)
+            .Table { aligns, rows } => table(mut f, aligns, rows, mut book)
+        }
+    }
+}
+
+/// A block in Arabic or Hebrew reads from the right.
+priv fn turn(bits: [Bit], mut p: layout.Para) {
+    for b in bits {
+        if b.code || b.picture.len() > 0 { continue }
+        if layout.reads_from_right(b.text) is .Some(rtl) {
+            p.rtl = rtl
+            return
+        }
+    }
+}
+
+priv fn heading(mut f: Flow, level: u64, bits: [Bit], mut book: layout.Book) needs { layout.FontFiles, Pictures } {
+    let scale: f64 = match level {
+        1 => 1.9
+        2 => 1.45
+        3 => 1.2
+        4 => 1.0
+        5 => 0.83
+        _ => 0.67
+    }
+    let size = BODY * scale
+    let line = size * (if level <= 4 { 1.25 } else { 1.6 })
+    let above = size * (if level <= 4 { 1.4 } else if level == 5 { 1.67 } else { 2.33 })
+    let below = size * (if level <= 4 { 0.5 } else if level == 5 { 1.67 } else { 2.33 })
+    f.space(above)
+    // A heading stays with the first lines of what follows.
+    if f.y + f.margin + line + below + LINE * 2.0 > PAGE_HEIGHT && f.y > TOP {
+        f.end_page(0.0)
+        f.new_page()
+        f.fresh = false
+    }
+    let p = layout.Para { spacing: .Exactly(line) }
+    let style = layout.Style { bold: true, size, ..body_style(f) }
+    if fill_para(mut f, bits, style, f.right - f.x, mut p, mut book) { p.spacing = .AtLeast(line) }
+    turn(bits, mut p)
+    let words = ""
+    for b in bits { words.push(if b.text == "\n" { " " } else { b.text.clone() }) }
+    let y = f.y + (if f.fresh { 0.0 } else { f.margin })
+    let at = f.out.pages.len().to_u32()
+    let name = words.trim()
+    let id = slug(mut f, name)
+    f.places.push(Place { id: move id, page: at, y })
+    f.headings.push(Heading { level: level.to_u32(), text: move name, page: at, y })
+    place(mut f, p, line, size, mut book)
+    if level == 2 {
+        f.y += size * 0.2
+        let top = f.room(PX)
+        f.now.ops.push(across(f.x, top, f.right - f.x, f.look.rule))
+    }
+    f.space(below)
+}
+
+/// An id as GitHub makes them: lower case, spaces as hyphens, and numbered when it comes again.
+priv fn slug(mut f: Flow, text: str) -> str {
+    let s = ""
+    for c in std.text.lower(text).chars() {
+        let cp: u32 = c
+        if cp == ' ' {
+            s.push("-")
+        } else if cp == '-' || cp == '_' || (cp >= '0' && cp <= '9') || (cp >= 'a' && cp <= 'z') || (cp >= 0xaa && !(cp >= 0x2000 && cp < 0x2c00) && !(cp >= 0x3000 && cp < 0x3040) && !(cp >= 0xff00 && cp < 0xff10) && cp != 0xab && cp != 0xbb && cp != 0xb7 && cp != 0xbf && cp != 0xd7 && cp != 0xf7 && cp != 0x60c && cp != 0x61b && cp != 0x61f && cp < 0x1f000) {
+            s.push_scalar(cp)
+        }
+    }
+    let n = f.ids.lookup_str(s) ?? 0
+    f.ids.insert(s.clone(), n + 1)
+    if n > 0 { "$s-$n" } else { s }
+}
+
+/// A diagram in the middle, made smaller when it's wider than the text.
+priv fn picture_block(mut f: Flow, d: page.Page) {
+    let z = std.f64.min((f.right - f.x) / d.w, 1.0)
+    f.space(BODY)
+    let top = f.room(d.h * z)
+    let left = f.x + (f.right - f.x - d.w * z) / 2.0
+    f.now.ops.push(.Save)
+    f.now.ops.push(.Concat { m: page.concat(page.translate(left, top), page.scale(z, z)) })
+    for o in d.ops { f.now.ops.push(o.clone()) }
+    f.now.ops.push(.Restore)
+    for x in d.spans { f.now.spans.push(page.Span { x: left + x.x * z, y: top + x.y * z, w: x.w * z, h: x.h * z, para: .Some(f.para), ..x.clone() }) }
+    f.para += 1
+    f.space(BODY)
+}
+
+priv fn code_block(mut f: Flow, language: str, text: str, mut book: layout.Book) needs { layout.FontFiles } {
+    if language.lower() == "mermaid" { if diagram(text, f.look, mut book) is .Some(d) { picture_block(mut f, d); return } }
+    let x = f.x
+    let right = f.right
+    f.backs.push(Backing { x, w: right - x, round: 4.5, color: f.look.subtle })
+    put_marker_beside(mut f, mut book)
+    let _ = f.room(12.0 * PX)
+    f.x += 14.0 * PX
+    f.right = std.f64.max(f.right - 14.0 * PX, f.x + 20.0)
+    let lexer = lexer_for(language)
+    let spans: Vec<syntax.Span> = []
+    let style = layout.Style { family: CODE_FAMILY, size: 8.775, color: f.color }
+    let up = half_leading(book, book.pick(CODE_FAMILY, false, false), style.size, TEXT_LINE)
+    let tab = advance_of(style, mut book) * 8.0
+    let at: u64 = 0
+    while at < text.len() {
+        let part = part_at(text, at)
+        let line: view str = text[at..part.0]
+        let p = code_para(tab)
+        add_code(mut lexer, line, style, f.look, mut spans, mut p)
+        let l = layout.set(p, f.right - f.x, mut book)
+        for i in 0..l.lines.len() {
+            let top = f.room(l.lines[i].height)
+            let _ = layout.draw(l, i, i + 1, f.x, top - up, mut f.now, .Some(f.para))
+            f.code.push((f.out.pages.len().to_u32(), top, top + l.lines[i].height))
+        }
+        f.para += 1
+        at = part.1
+    }
+    f.y += 12.0 * PX
+    let last = f.backs.len() - 1
+    f.settle(last)
+    f.backs.truncate(last)
+    f.x = x
+    f.right = right
+}
+
+/// A list item that opens with a block of its own still gets its marker.
+priv fn put_marker_beside(mut f: Flow, mut book: layout.Book) needs { layout.FontFiles } {
+    if f.marker is .None { return }
+    let base = f.y + (if f.fresh { 0.0 } else { f.margin }) + 12.0 * PX + BODY
+    put_marker(mut f, base, mut book)
+}
+
+priv fn table(mut f: Flow, aligns: [md.Align], rows: [Vec<Vec<Bit>>], mut book: layout.Book) needs { layout.FontFiles, Pictures } {
+    let n = aligns.len()
+    if n == 0 || rows.len() == 0 { return }
+    let pad = 10.0 * PX
+    let room = f.right - f.x
+    let cells: Vec<Vec<layout.Para>> = []
+    let least = Vec.filled<f64>(n, 0.0)
+    let most = Vec.filled<f64>(n, 0.0)
+    for r in 0..rows.len() {
+        let row: Vec<layout.Para> = []
+        for c in 0..rows[r].len() {
+            let p = layout.Para { spacing: .Exactly(LINE) }
+            let style = layout.Style { bold: r == 0, ..body_style(f) }
+            if fill_para(mut f, rows[r][c], style, room - pad * 2.0, mut p, mut book) { p.spacing = .AtLeast(LINE) }
+            turn(rows[r][c], mut p)
+            p.align = match aligns[c] {
+                .Left => .Left
+                .Right => .Right
+                .Center => .Center
+                .None => if r == 0 { .Center } else { .Start }
+            }
+            let w = layout.widths(p, mut book)
+            least[c] = std.f64.max(least[c], w.0 + pad * 2.0)
+            most[c] = std.f64.max(most[c], w.1 + pad * 2.0)
+            row.push(move p)
+        }
+        cells.push(move row)
+    }
+    let wide = share(least, most, room - PX)
+    put_marker_beside(mut f, mut book)
+    let head = true
+    let total: f64 = 0.0
+    for w in wide { total += w }
+    let up = half_leading(book, book.pick("Segoe UI", false, false), BODY, LINE)
+    for row in cells {
+        let set: Vec<layout.Lines> = []
+        let h = LINE
+        for c in 0..row.len() {
+            let l = layout.set(row[c], wide[c] - pad * 2.0, mut book)
+            h = std.f64.max(h, l.height())
+            set.push(move l)
+        }
+        h += 10.0 * PX
+        let pages = f.out.pages.len()
+        let top = f.room(h)
+        if head || f.out.pages.len() != pages { f.now.ops.push(across(f.x, top, total + PX, f.look.rule)) }
+        head = false
+        let x = f.x
+        for c in 0..row.len() {
+            f.now.ops.push(down(x, top, h, f.look.rule))
+            let tall = set[c].height()
+            let lift = if tall <= set[c].lines.len().to_f64() * LINE + 0.01 { up } else { 0.0 }
+            let _ = layout.draw(set[c], 0, set[c].lines.len(), x + pad, top + (h - tall) / 2.0 - lift, mut f.now, .Some(f.para))
+            f.para += 1
+            x += wide[c]
+        }
+        f.now.ops.push(down(f.x + total, top, h, f.look.rule))
+        f.now.ops.push(across(f.x, top + h - PX, total + PX, f.look.rule))
+    }
+}
+
+/// Column widths as a browser shares them out: what each asks for if that fits, and otherwise the
+/// room left after the least each needs, by how much more each would like.
+priv fn share(least: [f64], most: [f64], room: f64) -> Vec<f64> {
+    let low: f64 = 0.0
+    let high: f64 = 0.0
+    for i in 0..least.len() {
+        low += least[i]
+        high += most[i]
+    }
+    let out: Vec<f64> = []
+    for i in 0..least.len() {
+        out.push(if high <= room {
+            most[i]
+        } else if low >= room {
+            std.f64.max(least[i] * room / low, 20.0)
+        } else {
+            least[i] + (most[i] - least[i]) * (room - low) / (high - low)
+        })
+    }
+    out
+}
+
+/// The settings block as a small table, or as it stands if it is more than names and values.
+priv fn settings(mut f: Flow, text: str, mut book: layout.Book) needs { layout.FontFiles } {
+    let x = f.x
+    let right = f.right
+    let rows: Vec<(str, str)> = []
+    let simple = true
+    for line in text.lines() {
+        if line.trim().len() == 0 { continue }
+        let colon = (try line.find(":")).ok() ?? 0
+        if colon == 0 || line.byte(0) == ' ' || line.byte(0) == '\t' || line.byte(0) == '-' || line.byte(0) == '#' {
+            simple = false
+            break
+        }
+        rows.push((line[..colon].clone(), unquoted(line[colon + 1..].trim())))
+    }
+    if !simple {
+        rows.clear()
+        for line in text.lines() { rows.push(("", line.clone())) }
+    }
+    let muted = layout.Style { size: 13.0 * PX, color: f.look.muted, ..body_style(f) }
+    let names: f64 = 0.0
+    for r in rows {
+        if r.0.len() == 0 { continue }
+        let p = layout.Para {}
+        p.text(r.0, muted)
+        names = std.f64.max(names, layout.widths(p, mut book).1)
+    }
+    names = std.f64.min(names, (right - x) / 2.0)
+    f.backs.push(Backing { x, w: right - x, round: 4.5, color: f.look.line })
+    f.backs.push(Backing { x: x + PX, w: right - x - PX * 2.0, round: 3.75, color: f.look.paper })
+    let _ = f.room(10.0 * PX)
+    f.backs[1].top += PX
+    let line = 13.0 * PX * 1.6
+    let up = half_leading(book, book.pick("Segoe UI", false, false), 13.0 * PX, line)
+    let gap = if names > 0.0 { names + 14.0 * PX } else { 0.0 }
+    for r in rows {
+        let left = layout.Para { spacing: .Exactly(line) }
+        left.text(r.0, muted)
+        let value = layout.Para { spacing: .Exactly(line) }
+        value.text(r.1, layout.Style { color: if simple { f.look.text } else { f.look.muted }, ..muted.clone() })
+        let a = layout.set(left, std.f64.max(names, 1.0) + 0.1, mut book)
+        let b = layout.set(value, right - x - 28.0 * PX - gap, mut book)
+        let top = f.room(std.f64.max(a.height(), b.height()) + 1.5)
+        if r.0.len() > 0 { let _ = layout.draw(a, 0, a.lines.len(), x + 14.0 * PX, top - up, mut f.now, .Some(f.para)) }
+        let _ = layout.draw(b, 0, b.lines.len(), x + 14.0 * PX + gap, top - up, mut f.now, .Some(f.para + 1))
+        f.para += 2
+    }
+    f.y += 9.0 * PX
+    f.settle(1)
+    f.y += PX
+    f.settle(0)
+    f.backs.clear()
+    f.margin = 20.0 * PX
+}
+
+priv fn unquoted(s: str) -> str {
+    let n = s.len()
+    if n >= 2 && (s.byte(0) == '"' || s.byte(0) == '\'') && s.byte(n - 1) == s.byte(0) { s[1..n - 1].clone() } else { s.clone() }
+}
+
+priv fn footnotes(mut f: Flow, mut book: layout.Book) needs { layout.FontFiles, Pictures } {
+    if f.used.len() == 0 { return }
+    f.space(BODY)
+    let line = f.room(PX)
+    f.now.ops.push(across(f.x, line, f.right - f.x, f.look.rule))
+    let i: u64 = 0
+    // Footnotes can mention others, which then join the end.
+    while i < f.used.len() {
+        let text = f.notes[f.used[i]].text.clone()
+        let nodes: Vec<Node> = [.List { ordered: true, start: i + 1, tasks: false }, .Item { task: .None }]
+        let inner = nodes_of(text)
+        nodes.append_move(move inner)
+        nodes.push(.EndItem)
+        nodes.push(.EndList)
+        f.space(BODY * 0.5)
+        if f.y + LINE + BODY > PAGE_HEIGHT {
+            f.end_page(0.0)
+            f.new_page()
+            f.fresh = false
+        }
+        f.places.push(Place { id: "fn-${i + 1}", page: f.out.pages.len().to_u32(), y: f.y + f.margin })
+        blocks(mut f, nodes, mut book)
+        i += 1
+    }
+}
+
+/// A hairline from (x, y), a CSS pixel thick. Strokes stay one crisp pixel where a box that thin
+/// would round to one or two.
+priv fn hair(x0: f64, y0: f64, x1: f64, y1: f64, color: svg.Rgba8) -> page.Op {
+    .Stroke {
+        cmds: [.Move { x: x0, y: y0 }, .Line { x: x1, y: y1 }]
+        style: svg.StrokeStyle { width: PX, cap: .Butt, join: .Miter, miter_limit: 4.0 }
+        dash: [], dash_at: 0.0, paint: .Solid { color: color }
+    }
+}
+priv fn across(x: f64, y: f64, w: f64, color: svg.Rgba8) -> page.Op { hair(x, y + PX / 2.0, x + w, y + PX / 2.0, color) }
+priv fn down(x: f64, y: f64, h: f64, color: svg.Rgba8) -> page.Op { hair(x + PX / 2.0, y, x + PX / 2.0, y + h, color) }

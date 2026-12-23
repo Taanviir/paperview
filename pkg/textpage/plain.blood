@@ -1,0 +1,143 @@
+/// Text and code files: one column in a fixed-width font, made page by page as it is needed.
+namespace textpage
+
+priv const TEXT_SIZE: f64 = 9.75
+priv const TEXT_LINE: f64 = 14.625
+/// Longer lines are set in parts of about this many bytes.
+priv const LONG_LINE: u64 = 4000
+/// Past this size code stays in one colour.
+priv const MAX_COLORED: u64 = 300 * 1024
+
+/// Where a page starts, and how high it is.
+priv struct Start { at: u32, para: u32, height: f64, lexer: Option<syntax.Lexer> }
+
+pub struct Plain {
+    priv text: str
+    priv look: Look
+    priv width: f64
+    priv starts: Vec<Start>
+    priv style: layout.Style
+    priv tab: f64
+}
+
+/// Finds where each page of a text begins. `name` is the file's name; its extension picks the
+/// colours. Fast enough for files of many megabytes, since only odd lines have to be set.
+pub fn Plain.open(move text: str, name: str, look: Look, width: f64, mut book: layout.Book) -> Plain needs { layout.FontFiles } {
+    let shown = if text.len() == 0 { "This file is empty." } else { move text }
+    let w = page_width(width)
+    let style = layout.Style { family: CODE_FAMILY, size: TEXT_SIZE, color: look.text }
+    let em = advance_of(style, mut book)
+    let tab = em * 8.0
+    let inner = w - side_of(w) * 2.0
+    let columns = std.f64.floor((inner + 0.01) / em).to_u64()
+    let starts: Vec<Start> = []
+    let lexer: Option<syntax.Lexer> = if shown.len() <= MAX_COLORED { lexer_for(extension(name)) } else { .None }
+    let spans: Vec<syntax.Span> = []
+    let at: u64 = 0
+    let para: u32 = 0
+    let y = TOP
+    let start = Start { at: 0, para: 0, height: 0.0, lexer }
+    while at < shown.len() {
+        let (end, next) = part_at(shown, at)
+        let line: view str = shown[at..end]
+        let rows: u64 = 0
+        if layout.fixed_rows(book, line, columns) is .Some(n) {
+            rows = n
+        } else {
+            let one = code_para(tab)
+            one.text(line, style)
+            rows = layout.set(one, inner, mut book).lines.len()
+        }
+        if lexer.is_some() {
+            spans.clear()
+            lex(mut lexer, line, mut spans)
+        }
+        y += rows.to_f64() * TEXT_LINE
+        at = next
+        para += 1
+        if y >= PAGE_HEIGHT && at < shown.len() {
+            start.height = y
+            starts.push(std.mem.replace(mut start, Start { at: at.to_u32(), para, height: 0.0, lexer }))
+            y = 0.0
+        }
+    }
+    start.height = y + TOP
+    if starts.len() == 0 { start.height = std.f64.max(start.height, 150.0) }
+    starts.push(move start)
+    Plain { text: move shown, look: look.clone(), width: w, starts: move starts, style: move style, tab }
+}
+
+pub fn Plain.count(p: Plain) -> u64 { p.starts.len() }
+
+/// A page's width and height, known before it is made.
+pub fn Plain.size(p: Plain, i: u64) -> (f64, f64) { if i < p.starts.len() { (p.width, p.starts[i].height) } else { (p.width, 0.0) } }
+
+/// Makes one page. Its fonts are the book's, as `Book.fonts` lists them.
+pub fn Plain.page(p: Plain, i: u64, mut book: layout.Book) -> page.Page needs { layout.FontFiles } {
+    let (w, h) = p.size(i)
+    let out = page.Page { w, h }
+    if i >= p.starts.len() { return out }
+    out.ops.push(fill_rect(0.0, 0.0, w, h, 0.0, p.look.paper))
+    let side = side_of(w)
+    let up = half_leading(book, book.pick(CODE_FAMILY, false, false), TEXT_SIZE, TEXT_LINE)
+    let lexer = p.starts[i].lexer
+    let spans: Vec<syntax.Span> = []
+    let at = p.starts[i].at.to_u64()
+    let para = p.starts[i].para
+    let end = if i + 1 < p.starts.len() { p.starts[i + 1].at.to_u64() } else { p.text.len() }
+    let y = if i == 0 { TOP } else { 0.0 }
+    while at < end {
+        let part = part_at(p.text, at)
+        let line: view str = p.text[at..part.0]
+        let one = code_para(p.tab)
+        add_code(mut lexer, line, p.style, p.look, mut spans, mut one)
+        let l = layout.set(one, w - side * 2.0, mut book)
+        let _ = layout.draw(l, 0, l.lines.len(), side, y - up, mut out, .Some(para))
+        y += l.height()
+        at = part.1
+        para += 1
+    }
+    out
+}
+
+/// A whole text or code file as pages.
+pub fn plain(text: str, name: str, look: Look, width: f64, mut book: layout.Book) -> page.Doc needs { layout.FontFiles } {
+    let p = Plain.open(text.clone(), name, look, width, mut book)
+    let doc = page.Doc {}
+    for i in 0..p.count() { doc.pages.push(p.page(i, mut book)) }
+    doc.fonts = book.fonts()
+    doc
+}
+
+priv fn code_para(tab: f64) -> layout.Para { layout.Para { spacing: .Exactly(TEXT_LINE), tab_every: tab } }
+
+/// The width of one character of a fixed-width style.
+priv fn advance_of(style: layout.Style, mut book: layout.Book) -> f64 needs { layout.FontFiles } {
+    let p = layout.Para {}
+    p.text("0", style)
+    std.f64.max(layout.widths(p, mut book).1, 0.1)
+}
+
+/// A line's end, and where the next one starts. Very long lines end early, at a space if there
+/// is one.
+priv fn part_at(text: str, at: u64) -> (u64, u64) {
+    let b: [u8] = text
+    let limit = std.num.min<u64>(at + LONG_LINE, b.len())
+    let end = std.bytes.find_byte(b, at, limit, '\n')
+    if end < limit { return (if end > at && b[end - 1] == '\r' { end - 1 } else { end }, end + 1) }
+    if limit == b.len() { return (limit, limit) }
+    let cut = limit
+    while cut > at + LONG_LINE / 2 && b[cut - 1] != ' ' { cut -= 1 }
+    if b[cut - 1] != ' ' { cut = text.floor_char_boundary(limit) }
+    (cut, cut)
+}
+
+priv fn extension(name: str) -> str {
+    let i = name.len()
+    while i > 0 {
+        i -= 1
+        if name.byte(i) == '.' { return name[i + 1..].clone() }
+        if name.byte(i) == '/' || name.byte(i) == '\\' { return "" }
+    }
+    ""
+}
