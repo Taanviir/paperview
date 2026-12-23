@@ -721,8 +721,18 @@ module.exports = ({ main, pageAt, wait, docs, repo, saveAs }) => {
       assert(await main.js("document.getElementById('btn-changes').hidden"), 'nothing outside a repository');
       await main.drop(repo, '.pane');
       await main.until("document.getElementById('btn-changes').textContent === '4 changes' && !document.getElementById('btn-changes').hidden", 'the number of changes');
+      // In the file list: colours, and a button for the open file.
+      const marks = () => main.js("Object.fromEntries([...document.querySelectorAll('#doc-list li')].map((li) => [li.querySelector('.name').textContent, li.dataset.change || '']))");
+      assert.deepEqual(await marks(), { code: 'edited', app: 'edited', fresh: 'new', logo: 'edited', same: '' });
+      await open('app.js');
+      assert(!(await main.js("Boolean(document.querySelector('.pv-changes'))")), 'the file itself shows first');
+      await main.click('#btn-diff');
+      await main.until("document.querySelector('.pv-changes') && document.getElementById('btn-diff').textContent === 'Show file'", 'what changed in it');
+      await main.click('#btn-diff');
+      await main.until("!document.querySelector('.pv-changes') && document.getElementById('btn-diff').textContent === 'Show changes'", 'the file again');
+
       await main.click('#btn-changes');
-      await showing('app.js');
+      await main.until("document.querySelector('.pv-changes')", 'what changed in the open file');
       assert.deepEqual(await list(), ['app.js', 'fresh.md new', 'gone.txt deleted', 'logo.png']);
       assert.deepEqual([await lines('gone'), await lines('fresh')], [['30 const n30 = 30;'], ['30 const n30 = 3000;']]);
       assert.equal(await main.js("CSS.highlights.get('diff-ins')?.size"), 1, 'the word that changed is marked');
@@ -751,6 +761,19 @@ module.exports = ({ main, pageAt, wait, docs, repo, saveAs }) => {
       await main.click('#btn-changes');
       await main.until("!document.querySelector('.pv-changes') && document.querySelector('.pv-text pre')?.textContent.includes('3000')", 'the whole file again');
       assert(await main.js("document.getElementById('changes-list').offsetParent === null && document.getElementById('doc-list').offsetParent !== null"), 'the file list is back');
+    },
+
+    'a folder of Git folders says how many changes each has': async () => {
+      const count = (name) => `[...document.querySelectorAll('#doc-list li')].find((li) => li.querySelector('.name').textContent === '${name}')?.querySelector('.repo-changes')`;
+      await main.drop(path.dirname(repo), '.pane');
+      await main.until(`${count('first')}?.textContent === '4' && changes.repos.size === 2`, 'the number on the one with changes');
+      assert(await main.js(`!${count('second')} && document.getElementById('btn-changes').hidden`), 'none on the other, or on the folder of both');
+      await main.click(count('first'));
+      await showing('app.js');
+      assert.equal(await main.js("document.querySelectorAll('#changes-list button').length"), 4);
+      assert.equal(await main.js("document.getElementById('changes-repo').textContent"), 'first, main');
+      await main.click('#btn-changes');
+      await main.until("!document.querySelector('.pv-changes') && document.getElementById('doc-list').offsetParent !== null", 'the file list');
     },
   };
 };

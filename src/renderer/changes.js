@@ -1,53 +1,145 @@
-// What changed in the Git repository you're in since its last commit: a count beside the
-// folder's name, the changed files in place of the file list, and each file with what it was
-// before. It only looks; src/git.js asks Git.
+// What changed since the last commit in the Git repositories under the listed folder, and in
+// the one you're in: colours in the file list, a count on each repository, the changed files
+// in place of the list, and each file with what it was before. It only looks; src/git.js
+// asks Git.
 
 const changes = {
-  on: false,     // the changed files show in place of the file list
-  repo: null,    // { root, branch, head, files: [{ path, kind }] }, kind: new, edited or deleted
-  place: null,   // the folder last asked about
-  alone: null,   // an edited document whose earlier version was closed
+  repos: new Map(),   // root -> { root, branch, head, files: [{ path, kind }] }, kind: new, edited or deleted
+  marks: new Map(),   // path -> kind, for every changed file in them
+  folders: new Set(), // the folders those are in
+  asking: new Map(),  // root -> the answer being waited for
+  on: false,          // the changed files of `repo` show in place of the file list
+  repo: null,
+  place: null,        // where the user is, and the repository that's in, or null
+  here: null,
+  flip: null,         // the open file, when it shows the other way than usual: see wantsDiff
   seq: 0,
   at: 0,
 };
+const MAX_REPOS = 30;
 
-const changeOf = (path) => (changes.on && changes.repo?.files.find((f) => f.path === path)) || null;
-const isDeleted = (path) => changeOf(path)?.kind === 'deleted';
+const kindOfChange = (path) => changes.marks.get(path);
+const isDeleted = (path) => kindOfChange(path) === 'deleted';
 const DIFFED = new Set(['text', 'html', 'other']);
+// Whether a file opens beside what it was. From the list of changes it does, and from the file
+// list it doesn't, until the button in the toolbar says otherwise.
+const wantsDiff = (path) => Boolean(kindOfChange(path)) && changes.on !== (changes.flip === path);
+const flipDiff = (path) => (changes.flip = changes.flip === path ? null : path);
 
-// Follows where the user is: the folder browsed, or the open file's. again: ask Git once
-// more, since files may have changed meanwhile.
-async function followChanges(again = false) {
-  const place = browsing() ? cards.dir : state.path ? dirName(state.path) : listDir();
-  if (!again && place === changes.place) return;
-  changes.place = place;
-  const seq = ++changes.seq;
-  const r = place ? await window.api.gitChanges(place, again ? null : changes.repo?.root) : null;
-  if (seq !== changes.seq || r?.same) return;
-  changes.at = Date.now();
-  const was = changes.repo;
-  changes.repo = r;
-  if (!r && changes.on) return showChanges(false);
-  drawChanges();
-  if (!changes.on || !state.path || editActive()) return;
-  // A commit, or a change taken back, makes the open file's comparison out of date.
-  const before = was?.files.find((f) => f.path === state.path)?.kind, now = changeOf(state.path)?.kind;
-  if (was?.root === r.root && (was.head !== r.head || before !== now) && (before || now) && !state.stamps.length) {
-    if (before === 'deleted' && !now) closeFile();
-    else openPath(state.path, true);
+// ---------- asking Git ----------
+
+// Asks about one repository. again: once more after an answer already on its way, which may
+// have missed the latest change.
+async function askRepo(root, again = false) {
+  const running = changes.asking.get(root);
+  if (running) {
+    await running;
+    if (!again || changes.asking.has(root)) return changes.asking.get(root);
   }
+  const answer = window.api.gitChanges(root).catch(() => null).then((r) => learnRepo(root, r));
+  changes.asking.set(root, answer);
+  await answer.finally(() => changes.asking.delete(root));
 }
 
+function learnRepo(root, r) {
+  const was = changes.repos.get(root);
+  const before = kindOfChange(state.path);
+  if (r) changes.repos.set(root, r);
+  else changes.repos.delete(root);
+  markAll();
+  // A commit, or a change taken back, makes the open file's comparison out of date.
+  if (!was || !state.path || !isInside(state.path, root) || editActive() || state.stamps.length) return;
+  const now = kindOfChange(state.path);
+  if (before === 'deleted' && !now) closeFile();
+  else if ((before !== now || was.head !== r?.head) && (state.view?.changes || compare?.before || wantsDiff(state.path))) openPath(state.path, true);
+}
+
+// The repositories that show: those under the listed folder, and the one the user is in.
+const shownRepos = () => [...new Set([changes.here, ...state.repos.slice(0, MAX_REPOS)])].filter(Boolean);
+
+// Asks about the ones not known yet, or about all of them again. A few at a time.
+async function askRepos(again = false) {
+  const shown = shownRepos();
+  for (const root of changes.repos.keys()) if (!shown.includes(root)) changes.repos.delete(root);
+  const left = shown.filter((root) => again || !changes.repos.has(root));
+  await Promise.all([1, 2, 3].map(async () => { while (left.length) await askRepo(left.shift(), again); }));
+  changes.at = Date.now();
+  markAll();
+}
+
+// Follows where the user is: the folder browsed, or the open file's.
+async function followChanges(again = false) {
+  const place = browsing() ? cards.dir : state.path ? dirName(state.path) : listDir();
+  if (place !== changes.place) {
+    changes.place = place;
+    const seq = ++changes.seq;
+    const root = place ? await window.api.gitRoot(place) : null;
+    if (seq !== changes.seq) return;
+    changes.here = root;
+    if (changes.on && root && root !== changes.repo?.root && changes.repos.has(root)) changes.repo = changes.repos.get(root);
+    drawChanges();
+  } else if (!again) return;
+  await askRepos(again);
+}
+
+// Files change while the user is elsewhere, so coming back asks again.
+window.api.onWindowFocus(() => { if (changes.repos.size && Date.now() - changes.at > 2000) followChanges(true); });
+
+// ---------- the file list ----------
+
+function markAll() {
+  changes.marks = new Map([...changes.repos.values()].flatMap((r) => r.files.map((f) => [f.path, f.kind])));
+  changes.folders = new Set();
+  for (const { root, files } of changes.repos.values()) for (const f of files) {
+    for (let dir = dirName(f.path); isInside(dir, root) || dir === root; dir = dirName(dir)) {
+      if (changes.folders.has(dir)) break;
+      changes.folders.add(dir);
+    }
+  }
+  for (const li of drawn.values()) markRow(li);
+  for (const card of $('cards-grid').children) markRow(card);
+  drawChanges();
+  updateTools();
+}
+
+const countText = (n) => (n === 1 ? '1 change' : `${n.toLocaleString()} changes`);
+
+// A row of the list, or a card: in the colour of its change. A repository says how many.
+function markRow(el) {
+  const path = el.dataset.drag;
+  const kind = kindOfChange(path) || (changes.folders.has(path) ? 'edited' : '');
+  if (kind !== (el.dataset.change || '')) kind ? (el.dataset.change = kind) : delete el.dataset.change;
+  const what = changes.folders.has(path) ? 'Holds changes' : kind === 'new' ? 'New' : 'Edited';
+  el.querySelector('.name').title = kind ? `${el.title}\n${what} since the last commit` : '';
+  el.querySelector('.repo-changes')?.remove();
+  const n = el.role === 'treeitem' && changes.repos.get(path)?.files.length;
+  if (!n) return;
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.tabIndex = -1;
+  b.className = 'repo-changes';
+  b.textContent = n.toLocaleString();
+  b.title = `${countText(n)} since the last commit`;
+  b.setAttribute('aria-label', b.title);
+  b.onclick = (e) => { e.stopPropagation(); showChanges(true, path); };
+  el.append(b);
+}
+
+// ---------- the changed files ----------
+
 function drawChanges() {
-  const { on, repo } = changes;
+  if (changes.on) changes.repo = changes.repos.get(changes.repo.root) || null;
+  if (changes.on && !changes.repo) return showChanges(false);
+  const { on } = changes;
+  const repo = on ? changes.repo : changes.repos.get(changes.here);
   const n = repo?.files.length || 0;
   const button = $('btn-changes');
   button.hidden = !n && !on;
   button.setAttribute('aria-pressed', on);
-  button.textContent = n === 1 ? '1 change' : `${n.toLocaleString()} changes`;
+  button.textContent = countText(n);
   button.title = on ? 'Back to all files' : 'What changed since the last commit';
   document.body.classList.toggle('changes', on);
-  if (!on || !repo) return;
+  if (!on) return;
   const name = baseName(repo.root);
   $('changes-repo').textContent = repo.branch ? `${name}, ${repo.branch}` : name;
   $('changes-repo').title = repo.root;
@@ -84,27 +176,27 @@ function markChange() {
   }
 }
 
-// Swaps the file list for the changed files, or back. The open file shows what changed in
-// it, or itself again; if it hasn't changed, the first one that did opens.
-async function showChanges(on) {
-  if (on === changes.on || (on && !changes.repo)) return;
-  const deleted = isDeleted(state.path);
-  const had = changeOf(state.path);
-  changes.on = on;
-  changes.alone = null;
+// Swaps the file list for the changed files of a repository, or back. The open file shows what
+// changed in it, or itself again; if it hasn't changed, the first one that did opens.
+async function showChanges(on, root = changes.here) {
+  const repo = on ? changes.repos.get(root) : null;
+  if (on ? !repo : !changes.on) return;
+  const compared = state.view?.changes || compare?.before;
+  Object.assign(changes, { on, repo, flip: null });
   drawChanges();
   if (!on) {
-    if (deleted) closeFile();
-    else if (had && !editActive()) await openPath(state.path, true);
-    renderList();
-    return;
+    if (isDeleted(state.path)) closeFile();
+    else if (compared && !editActive()) await openPath(state.path, true);
+    return renderList();
   }
-  const { files } = changes.repo;
   if (editActive() || state.stamps.length) return;
-  if (changeOf(state.path)) await openPath(state.path, true);
-  else if (files.length) await openPath(files[0].path);
+  if (repo.files.some((f) => f.path === state.path)) {
+    if (browsing()) leaveFolder();
+    if (!compared) await openPath(state.path, true);
+  } else if (repo.files.length) await openPath(repo.files[0].path);
 }
 
+$('btn-diff').onclick = () => { flipDiff(state.path); openPath(state.path, true); };
 $('btn-changes').onclick = () => showChanges(!changes.on);
 $('changes-list').onclick = (e) => {
   const path = e.target.closest('button')?.dataset.path;
@@ -123,9 +215,6 @@ $('changes-list').onkeydown = (e) => {
 $('changes-list').onkeyup = (e) => {
   if (e.key.startsWith('Arrow') && document.activeElement.dataset.path !== state.path) document.activeElement.click();
 };
-
-// Files change while the user is elsewhere, so coming back asks again.
-window.api.onWindowFocus(() => { if (changes.repo && Date.now() - changes.at > 2000) followChanges(true); });
 
 // ---------- one file, before and after ----------
 

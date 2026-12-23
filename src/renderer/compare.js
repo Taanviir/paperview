@@ -174,7 +174,7 @@ function endCompare() {
 
 async function closeCompare() {
   if (!compare) return;
-  if (compare.before) changes.alone = state.path;
+  if (compare.before) flipDiff(state.path);
   endCompare();
   await openPath(state.path, true);
   fit();

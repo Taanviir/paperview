@@ -33,6 +33,7 @@ contextBridge.exposeInMainWorld('api', {
   setPins: call('set-pins'),
   onMoveTo: (fn) => ipcRenderer.on('move-to', (_e, dir) => fn(dir)),
   startDrag: (files) => ipcRenderer.send('start-drag', files),
+  gitRoot: call('git-root'),
   gitChanges: call('git-changes'),
   gitBefore: call('git-before'),
   onWindowFocus: (fn) => ipcRenderer.on('window-focus', () => fn()),

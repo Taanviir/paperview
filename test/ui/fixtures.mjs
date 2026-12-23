@@ -7,8 +7,9 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const root = path.join(import.meta.dirname, '..', '..');
 
-// A Git repository with one commit, and changes since. It's made inside WSL, where Git is.
-export function makeRepo(dir) {
+// A Git repository with one commit, and changes since if wanted. It's made inside WSL, where Git is.
+export function makeRepo(dir, change = true) {
+  fs.mkdirSync(dir);
   const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: dir, stdio: 'ignore' });
   const put = (name, data) => {
     fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
@@ -22,6 +23,7 @@ export function makeRepo(dir) {
   put('logo.png', fs.readFileSync(path.join(root, 'build/icon.png')));
   git('add', '.');
   git('commit', '-q', '-m', 'First');
+  if (!change) return;
   lines[29] = 'const n30 = 3000;';
   put('code/app.js', lines.join('\n') + '\n');
   put('fresh.md', '# Fresh\n');

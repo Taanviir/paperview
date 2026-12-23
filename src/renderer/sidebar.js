@@ -174,6 +174,7 @@ function rowElement(r, i) {
   if (isCurrentRow(r)) li.classList.add('current');
   if (moving.cut.has(li.dataset.drag)) li.classList.add('cut');
   if (!r.folder && unsaved(r.path)) li.classList.add('unsaved');
+  markRow(li);
   return li;
 }
 

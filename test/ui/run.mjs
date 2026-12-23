@@ -37,8 +37,9 @@ const base = path.join(temp, 'paperview-ui-tests');
 const dir = path.join(base, 'run-' + process.pid);
 fs.mkdirSync(path.join(dir, DOCS), { recursive: true });
 await (shots ? makeTrip : makeFixtures)(path.join(dir, DOCS));
-const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'paperview-ui-repo-'));
-makeRepo(repo);
+const repos = fs.mkdtempSync(path.join(os.tmpdir(), 'paperview-ui-repos-'));
+makeRepo(path.join(repos, 'first'));
+makeRepo(path.join(repos, 'second'), false);
 
 // The voice for reading aloud, so the tests don't download it each time.
 const voice = path.join(root, 'node_modules/.cache/voice');
@@ -65,12 +66,12 @@ fs.cpSync(asar + '.unpacked', path.join(dir, 'paperview.asar.unpacked'), { recur
 
 const config = {
   app: win(path.join(dir, 'paperview.asar')), docs: win(path.join(dir, DOCS)), userData: win(path.join(dir, 'settings')),
-  repo: win(repo), out: win(dir), only: shots ? '' : process.argv[2] || '',
+  repo: win(path.join(repos, 'first')), out: win(dir), only: shots ? '' : process.argv[2] || '',
 };
 fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify(config));
 const child = spawn(path.join(runtime, 'Paperview.exe'), [config.docs, '--ui-config=' + win(path.join(dir, 'config.json'))], { cwd: dir, stdio: 'ignore' });
 await new Promise((resolve) => child.on('exit', resolve).on('error', (e) => { console.error(e.message); resolve(); }));
-fs.rmSync(repo, { recursive: true, force: true });
+fs.rmSync(repos, { recursive: true, force: true });
 
 // Windows programs started from WSL can't always write to its terminal, so the report is a file.
 const report = path.join(dir, 'report.txt');

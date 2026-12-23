@@ -307,6 +307,7 @@ function cardElement(it, i) {
   card.draggable = true;
   card.dataset.drag = it.path;
   if (moving.cut.has(card.dataset.drag)) card.classList.add('cut');
+  markRow(card);
   if (it.folder) {
     card.dataset.folder = card.dataset.drag;
     if (!it.system && state.root && it.key !== null) card.append(hideButton(it.name, hidden));

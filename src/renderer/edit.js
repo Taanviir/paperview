@@ -128,7 +128,7 @@ window.api.onEditDirty((path, dirty) => {
   const f = edit.files.get(path);
   if (!f) return;
   f.dirty = dirty;
-  if (!dirty && changes.repo) followChanges(true);
+  if (!dirty && changes.repos.size) followChanges(true);
   updateTools();
   markUnsaved();
 });

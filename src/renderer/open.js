@@ -14,11 +14,11 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   const kind = kindOf(path);
   const seq = ++openSeq;
   const discarded = new Set(state.stamps);
-  const change = changeOf(path);
+  const change = kindOfChange(path), diff = change === 'deleted' || wantsDiff(path);
   let bytes, ready;
   try {
-    ready = reload || rotation || change ? null : await busy(takeAhead(path));
-    bytes = ready?.bytes || await busy(change?.kind === 'deleted' ? window.api.gitBefore(path) : window.api.readFile(path));
+    ready = reload || rotation || diff ? null : await busy(takeAhead(path));
+    bytes = ready?.bytes || await busy(change === 'deleted' ? window.api.gitBefore(path) : window.api.readFile(path));
   } catch (e) {
     if (seq !== openSeq) return;
     if (/ENOENT|no such file/i.test(e.message)) toast(`"${baseName(path)}" was moved or deleted.`, 5000);
@@ -34,8 +34,8 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
     docEl.append(stage);
     try {
       // A renderer returns nothing, a cleanup function, or { cleanup, onZoom, beforePrint }.
-      const before = change && change.kind !== 'new' && DIFFED.has(kind) && await busy(change.kind === 'deleted' ? bytes : window.api.gitBefore(path)).catch(() => null);
-      const r = (before && await busy(renderChanges(before, change.kind === 'deleted' ? new Uint8Array() : bytes, stage, path)))
+      const before = diff && change !== 'new' && DIFFED.has(kind) && await busy(change === 'deleted' ? bytes : window.api.gitBefore(path)).catch(() => null);
+      const r = (before && await busy(renderChanges(before, change === 'deleted' ? new Uint8Array() : bytes, stage, path)))
         || await busy(RENDERERS[kind](bytes, stage, path, rotation));
       cleanup = typeof r === 'function' ? r : r?.cleanup;
       view = typeof r === 'object' ? r : null;
@@ -109,8 +109,8 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   updateInfo();
   if (state.presenting) showWhole(pages()[0]);
   if (findOpen()) Promise.resolve(state.view?.ensureText?.()).then(runFind);
-  if (!reload) changes.alone = null;
-  if (change?.kind === 'edited' && !DIFFED.has(kind) && changes.alone !== path) showBefore(path);
+  if (changes.flip !== path) changes.flip = null;
+  if (diff && change === 'edited' && !DIFFED.has(kind)) showBefore(path);
   return true;
 }
 
@@ -167,7 +167,9 @@ async function loadFiles(dir, deep) {
   if (seq !== listSeq) return null;
   if (!r) return false;
   state.files = r.files;
+  state.repos = r.repos;
   state.reading = false;
+  askRepos();
   state.stubs = [];
   pdfText.clear();
   if (r.truncated) toast('This folder is very large; only part of it is listed.', 5000);

@@ -23,7 +23,7 @@ function lookAhead() {
 
 async function fillAhead() {
   const { prev, next } = neighbours();
-  const want = [ahead.point, ...(follow.forward ? [next, prev] : [prev, next])].filter((p) => p && p !== state.path && !changeOf(p));
+  const want = [ahead.point, ...(follow.forward ? [next, prev] : [prev, next])].filter((p) => p && p !== state.path && !wantsDiff(p) && !isDeleted(p));
   for (const [p, a] of ahead.files) if (!want.includes(p)) { ahead.files.delete(p); dropAhead(a); }
   const turn = (ahead.turn = {});
   for (const p of want) {

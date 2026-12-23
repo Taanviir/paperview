@@ -161,11 +161,15 @@ It compares the text, so a change only in a picture or a chart doesn't show.
 
 ## What changed in a Git folder
 
-In a folder that Git keeps track of, the sidebar shows how many files changed since the last commit, across from the folder's name. Click it to list them in place of the files, each marked if it's new or deleted, and click it again to go back.
+In a folder that Git keeps track of, names in the sidebar are coloured by what happened since the last commit: amber for edited files and the folders they're in, green for new files. With several repositories under one folder, each shows its number of changes beside its name.
+
+Open an edited file and press **Show changes** at the top to see what changed in it, and **Show file** to go back.
+
+Click a repository's number to list its changed files in place of the sidebar's files, each marked if it's new or deleted. Inside a repository the number is also across from the folder's name; click that again to go back. From this list a file opens with its changes.
 
 A changed file shows what it was on the left and what it is now on the right. Lines that went are red, lines that came are green, and long unchanged stretches are folded away until you click them. In a narrow window the two are one over the other. Pictures and documents show both versions side by side, as **Compare** does, and Esc leaves the new one alone.
 
-The list follows you: it's for the repository of the file or folder you're looking at. It's read again when you come back to the window, save, or press F5. Paperview only looks. It never changes a repository.
+The colours and numbers are read again when you come back to the window, save, or press F5. Paperview only looks. It never changes a repository.
 
 It asks Git, so Git has to be installed: inside WSL for folders there, and on Windows for the rest.
 

@@ -31,6 +31,8 @@ function updateTools() {
   const can = (file && CAN[state.kind]) || {};
   const editable = file && canEdit();
   $('btn-edit').hidden = !editable;
+  $('btn-diff').hidden = !file || kindOfChange(state.path) !== 'edited' || state.kind === 'media' || editActive();
+  $('btn-diff').textContent = wantsDiff(state.path) ? 'Show file' : 'Show changes';
   $('btn-save').hidden = !can.save || !state.stamps.length;
   $('btn-save').title = `${can.save} (Ctrl+S)`;
   $('btn-edit-save').hidden = !(file && editActive() && edit.files.get(state.path).dirty);

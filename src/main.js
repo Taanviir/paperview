@@ -356,7 +356,8 @@ ipcMain.handle('open-in-browser', async (_e, p) => {
   if (err) throw new Error(err);
 });
 
-// Every supported file in dir, and in its subfolders when deep. null if dir is not a folder.
+// Every supported file in dir, and in its subfolders when deep, and the Git repositories
+// among those. null if dir is not a folder.
 // hide: the folders the user chose to hide, by name anywhere ("dist") or by full path, both
 // compared in lower case since Windows paths ignore case. A newer listing ends an older one.
 let listing = 0;
@@ -367,18 +368,19 @@ ipcMain.handle('list-docs', async (_e, dir, deep, hide) => {
   if (!(await fs.stat(dir).then((st) => st.isDirectory(), () => false))) return null;
   const strings = (a) => new Set((Array.isArray(a) ? a : []).filter((x) => typeof x === 'string').map((x) => x.toLowerCase()));
   const hidden = { names: strings(hide?.names), paths: strings(hide?.paths) };
-  const files = [];
+  const files = [], repos = [];
   const mine = ++listing;
   const whole = await walk([dir], (at, entries) => {
     const into = [];
     for (const e of entries) {
+      if (e.name === '.git') repos.push(at);
       if (e.isFile() && isDoc(e.name)) files.push(path.join(at, e.name));
       else if (deep && e.isDirectory() && !skipDir(e.name) && !hidden.names.has(e.name.toLowerCase())
         && !hidden.paths.has(path.join(at, e.name).toLowerCase())) into.push(e.name);
     }
     return into;
   }, { max: MAX_DIRS, stopped: () => mine !== listing });
-  return { files, truncated: !whole };
+  return { files, repos, truncated: !whole };
 });
 
 // What's directly in one folder, folders that list-docs skips included. null if unreadable.
@@ -565,25 +567,23 @@ ipcMain.handle('search-text', (_e, files, query) => {
   return search(files.filter((f) => typeof f === 'string'), query.trim(), { allowed: reaches });
 });
 
-// What changed in the repository a folder is in, or null when it's in none or Git can't say.
-// known: the repository the page has the changes of already, which needn't be asked again.
-// Only files the page may read are named.
-let repo = null, gitAsked = 0;
-ipcMain.handle('git-changes', async (_e, dir, known) => {
-  const mine = ++gitAsked;
-  if (!(await reaches(dir))) return null;
-  const root = await repoOf(dir);
-  if (root && root === known && repo?.root === root) return { same: true };
+// The Git repository a folder is in, or null.
+ipcMain.handle('git-root', async (_e, dir) => ((await reaches(dir)) ? repoOf(dir) : null));
+
+// What changed in it, or null if Git can't say. Only files the page may read are named.
+const repos = new Map();
+ipcMain.handle('git-changes', async (_e, dir) => {
+  const root = (await reaches(dir)) ? await repoOf(dir) : null;
   const found = root && await changesIn(root).catch((e) => console.warn('Git:', e.message));
-  if (mine !== gitAsked) return null;  // the page has asked about another place since
-  if (!found) return (repo = null);
-  repo = { ...found, files: found.files.filter((f) => access.allows(f.path)) };
-  return { ...repo, files: repo.files.map(({ path: p, kind }) => ({ path: p, kind })) };
+  if (!found) { repos.delete(root); return null; }
+  const files = new Map(found.files.filter((f) => access.allows(f.path)).map((f) => [f.path, f]));
+  repos.set(root, files);
+  return { root, branch: found.branch, head: found.head, files: [...files.values()].map(({ path: p, kind }) => ({ path: p, kind })) };
 });
 // A changed file as it was at the last commit.
 ipcMain.handle('git-before', (_e, p) => {
-  const file = repo?.files.find((f) => f.path === p && f.before);
-  return file && access.allows(p) ? contentOf(repo.root, file.before) : null;
+  for (const [root, files] of repos) if (files.get(p)?.before && access.allows(p)) return contentOf(root, files.get(p).before);
+  return null;
 });
 
 // Size and dates, for the info panel.
