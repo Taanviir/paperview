@@ -3,14 +3,12 @@
 //
 // Git runs programs a repository's own settings name, some of them even to say what changed.
 // A repository can come from anywhere, so those are turned off, and nothing is downloaded.
-const { execFile } = require('child_process');
 const { existsSync } = require('fs');
 const fs = require('fs/promises');
 const path = require('path');
+const { inWsl, run, runInWsl } = require('./wsl.js');
 
-const WSL = /^\\\\wsl(?:\.localhost|\$)\\([^\\]+)(\\.*)?$/i;
 const MAX_FILES = 2000;
-const MAX_BYTES = 64 * 1024 * 1024;
 
 // The folder with .git that dir is in, or null.
 async function repoOf(dir) {
@@ -42,18 +40,10 @@ function git(root, args, settings = {}) {
     GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_COUNT: String(set.length),
     ...Object.fromEntries(set.flatMap(([k, v], i) => [['GIT_CONFIG_KEY_' + i, k], ['GIT_CONFIG_VALUE_' + i, v]])),
   };
-  const options = { env: { ...process.env, ...vars }, encoding: 'buffer', maxBuffer: MAX_BYTES, timeout: 20000, windowsHide: true };
-  let file = 'git';
-  const wsl = process.platform === 'win32' && WSL.exec(root);
-  if (wsl) {
-    file = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'wsl.exe');
-    args = ['-d', wsl[1], '--cd', (wsl[2] || '\\').replaceAll('\\', '/'), '-e', 'git', ...args];
-    options.env.WSLENV = [process.env.WSLENV, ...Object.keys(vars).map((k) => k + '/u')].filter(Boolean).join(':');
-  } else {
-    if (process.platform === 'win32' && !(file = findGit())) return Promise.reject(new Error('Git isn\'t installed on Windows.'));
-    options.cwd = root;
-  }
-  return new Promise((resolve, reject) => execFile(file, args, options, (e, out) => (e ? reject(e) : resolve(out))));
+  const where = inWsl(root);
+  if (where) return runInWsl(where, 'git', args, { vars });
+  const file = process.platform === 'win32' ? findGit() : 'git';
+  return file ? run(file, args, { vars, cwd: root }) : Promise.reject(new Error('Git isn\'t installed on Windows.'));
 }
 
 // The filters the repository itself sets up. With an empty command Git skips them. Those in

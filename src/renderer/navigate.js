@@ -167,7 +167,11 @@ const visitedFiles = () => history_.stack.filter((v) => typeof v === 'string');
 
 // Called after a file or folder is shown. Going back and forward moves along the list
 // instead. Files looked through one after another count as one stop.
+let sessionTimer;
 function rememberVisit(visit) {
+  // Kept as it goes, for when there's no chance to at the end.
+  clearTimeout(sessionTimer);
+  sessionTimer = setTimeout(saveSession, 1000);
   if (typeof visit === 'string' && state.root) history_.roots.set(visit, state.root);
   if (history_.moving) return;
   const last = history_.stack[history_.index];

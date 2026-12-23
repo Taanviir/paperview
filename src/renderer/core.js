@@ -49,6 +49,14 @@ const isInside = (p, dir) => p.startsWith(trimSep(dir)) && /^[\\/]/.test(p.slice
 const { extOf, kindOf, iconOf } = FileTypes;
 const withoutExt = (p) => p.replace(/\.[^.\\/]+$/, '');
 
+// Resolves once no mouse button is down. A list drawn again under a press loses the click, and
+// the click that brings the user back to the window is also what makes the lists look for news.
+let pressing = false;
+for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'dragend']) window.addEventListener(type, () => (pressing = type === 'pointerdown'), true);
+async function afterPress() {
+  while (pressing) await new Promise((r) => setTimeout(r, 30));
+}
+
 let toastTimer;
 function toast(msg, ms = 2600) {
   if (editActive()) window.api.editDo('say', msg);  // the editor would cover it

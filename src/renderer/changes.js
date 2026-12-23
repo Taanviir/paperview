@@ -10,6 +10,7 @@ const changes = {
   asking: new Map(),  // root -> the answer being waited for
   on: false,          // the changed files of `repo` show in place of the file list
   repo: null,
+  listed: null,       // the files drawn there
   place: null,        // where the user is, and the repository that's in, or null
   here: null,
   flip: null,         // the open file, when it shows the other way than usual: see wantsDiff
@@ -36,7 +37,7 @@ async function askRepo(root, again = false) {
     await running;
     if (!again || changes.asking.has(root)) return changes.asking.get(root);
   }
-  const answer = window.api.gitChanges(root).catch(() => null).then((r) => learnRepo(root, r));
+  const answer = window.api.gitChanges(root).catch(() => null).then(async (r) => { await afterPress(); learnRepo(root, r); });
   changes.asking.set(root, answer);
   await answer.finally(() => changes.asking.delete(root));
 }
@@ -44,6 +45,8 @@ async function askRepo(root, again = false) {
 function learnRepo(root, r) {
   const was = changes.repos.get(root);
   const before = kindOfChange(state.path);
+  // The same as before stays the same list, which isn't drawn again.
+  if (r && was && JSON.stringify(was.files) === JSON.stringify(r.files)) r.files = was.files;
   if (r) changes.repos.set(root, r);
   else changes.repos.delete(root);
   markAll();
@@ -83,7 +86,10 @@ async function followChanges(again = false) {
 }
 
 // Files change while the user is elsewhere, so coming back asks again.
-window.api.onWindowFocus(() => { if (changes.repos.size && Date.now() - changes.at > 2000) followChanges(true); });
+window.api.onWindowFocus(async () => {
+  await freshenList();
+  if (shownRepos().length && Date.now() - changes.at > 2000) followChanges(true);
+});
 
 // ---------- the file list ----------
 
@@ -121,9 +127,12 @@ function markRow(el) {
   const path = el.dataset.drag;
   const kind = kindOfChange(path) || (changes.folders.has(path) ? 'edited' : '');
   if (kind !== (el.dataset.change || '')) kind ? (el.dataset.change = kind) : delete el.dataset.change;
-  el.querySelector('.repo-changes, .letter')?.remove();
-  if (el.role === 'treeitem' && changes.marks.has(path)) el.append(letterOf(changes.marks.get(path)));
-  const n = el.role === 'treeitem' && changes.repos.get(path)?.files.length;
+  if (el.role !== 'treeitem') return;
+  const file = changes.marks.get(path), n = changes.repos.get(path)?.files.length;
+  const had = el.querySelector('.repo-changes, .letter');
+  if ((had?.textContent || '') === (file?.letter || (n ? n.toLocaleString() : ''))) return;
+  had?.remove();
+  if (file) el.append(letterOf(file));
   if (!n) return;
   const b = document.createElement('button');
   b.type = 'button';
@@ -154,6 +163,8 @@ function drawChanges() {
   $('side-title').textContent = baseName(repo.root);
   $('changes-none').hidden = n > 0;
   const list = $('changes-list');
+  if (changes.listed === repo.files) return markChange();
+  changes.listed = repo.files;
   const focused = list.contains(document.activeElement) && document.activeElement.dataset.path;
   const top = $('changes-view').scrollTop;
   list.replaceChildren(...repo.files.map((f) => {

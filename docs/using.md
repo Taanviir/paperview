@@ -37,7 +37,7 @@ With a single file open, the sidebar lists the other files in its folder. Click 
 
 If you open a file from somewhere else, such as from Explorer, the list changes to that file's folder. Going back to a file from the first folder brings its list back.
 
-If another program saves the open file, Paperview reloads it within a second or two and keeps your zoom and place. If you've placed a signature or text you haven't saved, it leaves the page alone and tells you, so nothing is lost; save, then press F5. F5 also reads the folder again after files are added or removed.
+If another program saves the open file, Paperview reloads it within a second or two and keeps your zoom and place. If you've placed a signature or text you haven't saved, it leaves the page alone and tells you, so nothing is lost; save, then press F5. The list looks for files that came or went whenever you come back to the window, and F5 does it at once.
 
 Paperview reopens where you left it: the same folder and file, or the folder you were browsing. Opening a file or folder from Explorer or the `paperview` command opens that instead.
 
@@ -329,6 +329,12 @@ Clicking a web or email link in a document asks first, showing the address, then
 ## Light and dark
 
 Paperview follows Windows' light or dark setting. **Theme** under **⋯** switches between that, light and dark. Word documents, PDFs and slides keep their own white pages; the pages Paperview draws itself, for text, Markdown and spreadsheets, go dark with the rest.
+
+## If something goes wrong
+
+If the window stops, Paperview starts it again with the same folder and file. If it stops again within a minute, the file it stopped on stays closed. Text you were editing comes back; a signature or text you had placed but not saved doesn't.
+
+What went wrong is written to a small log on your PC, which goes nowhere by itself. **Show problem log** in **About and updates** opens its folder, once there is one. It can hold names of files and folders.
 
 ## New versions
 

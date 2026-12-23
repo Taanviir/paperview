@@ -89,7 +89,9 @@ function createView(parent) {
   win.on('resize', cover);
   win.on('closed', () => (view = win = null));
   win.contentView.addChildView(view);
-  loaded = view.webContents.loadFile(path.join(__dirname, 'index.html'));
+  const load = () => (loaded = view.webContents.loadFile(path.join(__dirname, 'index.html')));
+  view.webContents.on('render-process-gone', (_e, { reason }) => { if (reason !== 'clean-exit' && win) { hidePicker(); load(); } });
+  load();
 }
 
 // start: the folder to show first; in Compare, the open file.

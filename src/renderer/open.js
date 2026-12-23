@@ -161,9 +161,11 @@ function onFileChanged(path, gone) {
 const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare;
 
 // true when listed, false if dir is not a folder, null if a newer listing replaced this one.
+let listing = 0;  // being read now
 async function loadFiles(dir, deep) {
   const seq = ++listSeq;
-  const r = await busy(window.api.listDocs(dir, deep, hiddenFolders()));
+  listing++;
+  const r = await busy(window.api.listDocs(dir, deep, hiddenFolders())).finally(() => listing--);
   if (seq !== listSeq) return null;
   if (!r) return false;
   state.files = r.files;
@@ -197,6 +199,33 @@ async function refreshList() {
     if (!state.reading) state.files = [...state.files, state.path];  // e.g. a copy just saved under the folder
   }
   renderList();
+}
+
+// Reads the listed folder once more, out of sight, and draws the list only if something came,
+// went or changed. The rows in view stay where they are, and new folders come folded.
+let freshAt = 0;
+async function freshenList() {
+  const dir = listDir(), seq = listSeq;
+  if (!dir || listing || state.reading || Date.now() - freshAt < 2000) return;
+  const r = await window.api.listDocs(dir, Boolean(state.root), hiddenFolders()).catch(() => null);
+  freshAt = Date.now();
+  await afterPress();
+  if (!r || seq !== listSeq || dir !== listDir()) return;
+  const known = new Set(state.files);
+  const same = r.files.length === known.size && r.files.every((f) => known.has(f));
+  if (!same) {
+    const had = foldersOf(state.files), now = foldersOf(r.files);
+    for (const key of now) if (!had.has(key)) state.collapsed.add(key);
+    state.files = r.files;
+    pdfText.clear();
+  }
+  state.repos = r.repos;
+  const before = state.times;
+  if (state.sort === 'date' && (!same || timesTook < 1000)) await loadTimes(true);
+  if (seq !== listSeq) return;
+  if (!same || (state.times !== before && state.files.some((f) => state.times[f] !== before[f]))) keepingPlace(renderList);
+  else state.times = before;
+  if (browsing()) readCardFolder(cards.dir);
 }
 
 // F5: read the open file and the folder again.

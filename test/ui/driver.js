@@ -119,9 +119,12 @@ app.once('browser-window-created', (_e, win) => {
     try {
       const main = new Page(win.webContents);
       // The page's own questions would wait for someone to click. Yes, unless a test says no.
-      await main.js('window.questions = []; window.answer = true; void (window.confirm = (q) => { questions.push(q); return answer; })');
+      const answerQuestions = () => main.js('window.questions = []; window.answer = true; void (window.confirm = (q) => { questions.push(q); return answer; })');
+      await answerQuestions();
       const cases = require('./cases.js')({
-        main, pageAt, wait, docs: config.docs, repo: config.repo,
+        main, pageAt, wait, docs: config.docs, repo: config.repo, userData: config.userData,
+        answerQuestions,
+        forgive: () => errors.splice(0),  // what a test broke on purpose
         saveAs: (name) => (saveTo = path.join(config.docs, name)),
       });
       for (const [name, run] of Object.entries(cases)) {

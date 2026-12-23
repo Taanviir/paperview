@@ -45,6 +45,8 @@ pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`)
 | `src/search.js` | Searching inside files: the text of Word documents, slides, spreadsheets and text files. Also used by the test. |
 | `src/walk.js` | Reading folder trees, nearest folders first. Also used by the test. |
 | `src/git.js` | What changed in a Git repository, and files as they were. Also used by the test. |
+| `src/wsl.js` | Running programs inside WSL, where reading many files is far faster than from Windows. |
+| `src/problems.js` | The log of what went wrong, and how often a page that stopped is started again. Also used by the test. |
 | `src/moves.js` | Moving a file or folder without replacing anything. Also used by the test. |
 | `src/updates.js` | Updates from GitHub releases, with electron-updater. |
 | `src/whats-new.json` | What's new in each version, shown in About. A release needs an entry, which a test checks. |
@@ -75,6 +77,7 @@ pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`)
 | `test/text-file.test.js` | Saving a text file keeps its encoding and line endings. |
 | `test/walk.test.js` | Folder trees are read nearest first, and a folder is found by letters of its name. |
 | `test/git.test.js` | What changed is found in a repository it makes, and nothing the repository names is run. |
+| `test/problems.test.js` | The log stays small, and a page that keeps stopping isn't started for ever. |
 | `test/moves.test.js` | A move never replaces or loses a file, also between drives. |
 | `test/web.test.js` | An HTML page loads only what's beside it, and only the types pages are made of. |
 | `test/media.test.js` | A video is read in the pieces the player asks for, and only media files are. |

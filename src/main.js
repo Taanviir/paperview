@@ -2,23 +2,39 @@
 // opened for real.
 if (process.argv.includes('--warm-up')) process.exit(0);
 
+const { Log, Restarts } = require('./problems.js');
 const { app, BrowserWindow, ipcMain, dialog, Menu, shell, session, screen, clipboard, ClipboardItem } = require('electron');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const fs = require('fs/promises');
 const { statSync, readFileSync, writeFileSync, watchFile, unwatchFile, realpathSync } = require('fs');
 
+// Set up before the rest loads. Without it Electron shows an error window full of code.
+const log = new Log(path.join(app.getPath('userData'), 'logs', 'problems.log'));
+const restarts = new Restarts();
+let win, started = false;
+let restarted = null;  // for the page, once: how it was started again
+process.on('uncaughtException', (e) => {
+  log.add(`Paperview ${app.getVersion()}`, e);
+  if (started) return win?.webContents.send('problem');
+  dialog.showErrorBox('Paperview couldn\'t start', `Installing it again usually helps. What went wrong is in:\n${log.file}`);
+  app.exit(1);
+});
+process.on('unhandledRejection', (e) => log.add(`Paperview ${app.getVersion()}`, e));
+app.on('child-process-gone', (_e, d) => d.reason !== 'clean-exit' && d.reason !== 'killed' && log.add(`Paperview ${app.getVersion()}`, `The ${d.type} process stopped: ${d.reason}`));
+
 const { Access, Chosen } = require('./access.js');
 const { search } = require('./search.js');
 const { walk, skipDir } = require('./walk.js');
 const { moveInto } = require('./moves.js');
 const { repoOf, changesIn, contentOf } = require('./git.js');
+const { inWsl, timesInWsl } = require('./wsl.js');
 const { setupUpdates, installed } = require('./updates.js');
 const { setupPicker, createView, showPicker } = require('./picker/main.js');
-const { setupEditor, attachEditor, settleAll } = require('./editor/main.js');
+const { setupEditor, attachEditor, settleAll, setEditorAside } = require('./editor/main.js');
 require('./voice/main.js');
 const { setupMedia } = require('./media.js');
-const { setupWeb, attachWeb, webPdf } = require('./web/main.js');
+const { setupWeb, attachWeb, webPdf, closeWeb } = require('./web/main.js');
 
 // HTML files shown as pages get scrollbars that float over them, so a page that starts to
 // scroll doesn't shift sideways. Paperview's own are in style.css.
@@ -109,7 +125,6 @@ ipcMain.handle('set-theme', (_e, theme) => {
 });
 // The app's folder: src/ plus the node_modules the page loads from.
 const APP_URL = pathToFileURL(path.join(__dirname, '..')).href + '/';
-let win;
 
 const { kindOf, OTHER_LIMIT } = require('./renderer/file-types.js');
 
@@ -168,7 +183,10 @@ function createWindow() {
     try { writeFileSync(windowStatePath(), JSON.stringify(state)); } catch {}
   });
   win.on('closed', () => (win = null));
+  started = true;
   win.on('focus', () => win.webContents.send('window-focus'));
+  win.webContents.on('console-message', (e) => e.level === 'error' && !/^ResizeObserver loop/.test(e.message) && log.add(`Paperview ${app.getVersion()}, in the page`, e.message));
+  win.webContents.on('render-process-gone', (_e, { reason }) => reason !== 'clean-exit' && startAgain(reason));
   win.webContents.on('will-prevent-unload', (e) => {
     const choice = dialog.showMessageBoxSync(win, {
       type: 'question',
@@ -197,6 +215,28 @@ function createWindow() {
   attachEditor(win);
   attachWeb(win);
 }
+
+// The page stopped, perhaps on a file it couldn't take. It starts again where it was. What's
+// being edited is in a page of its own, and stays.
+async function startAgain(reason) {
+  log.add(`Paperview ${app.getVersion()}`, `The page stopped: ${reason}`);
+  setEditorAside();
+  closeWeb();
+  restarted = restarts.next();
+  if (restarted === 'ask') {
+    restarted = 'without file';
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'warning', buttons: ['Try again', 'Close Paperview'], defaultId: 0, cancelId: 1, noLink: true,
+      message: 'Paperview keeps stopping.', detail: `What went wrong is in:\n${log.file}`,
+    });
+    if (response === 1) return win?.close();
+    restarts.forget();
+  }
+  win?.webContents.reload();
+}
+ipcMain.handle('restarted', () => { const how = restarted; restarted = null; return how; });
+ipcMain.handle('has-log', () => log.exists());
+ipcMain.handle('show-log', () => shell.showItemInFolder(log.file));
 
 // Links always ask first. Besides being polite, it means a document can't quietly send
 // anything out by opening an address with data in it. One question at a time.
@@ -595,14 +635,16 @@ ipcMain.handle('file-info', async (_e, p) => {
 
 // Modified times, for sorting the list by date. Read on demand: over a WSL share,
 // asking for every file's time costs as much again as listing them.
-ipcMain.handle('file-times', async (_e, files) => {
-  const times = {};
-  const list = (Array.isArray(files) ? files : []).filter((f) => typeof f === 'string' && access.allows(f));
+ipcMain.handle('file-times', async (_e, files, root) => {
+  const list = (Array.isArray(files) ? files : []).map((f) => (typeof f === 'string' && access.allows(f) ? f : null));
+  // One by one, tens of thousands of files in WSL take many seconds.
+  if (typeof root === 'string' && inWsl(root) && access.allows(root)) {
+    const all = await timesInWsl(root).catch(() => null);
+    if (all) return list.map((f) => all.get(f) || 0);
+  }
+  const times = [];
   for (let i = 0; i < list.length; i += 64) {
-    await Promise.all(list.slice(i, i + 64).map(async (f) => {
-      const st = await fs.stat(f).catch(() => null);
-      if (st) times[f] = st.mtimeMs;
-    }));
+    times.push(...await Promise.all(list.slice(i, i + 64).map((f) => (f ? fs.stat(f).then((st) => st.mtimeMs, () => 0) : 0))));
   }
   return times;
 });

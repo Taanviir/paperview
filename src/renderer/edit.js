@@ -40,6 +40,14 @@ async function startEditing() {
   syncEditor();
 }
 
+// The editor stopped, and what it held with it, except for the copies of unsaved edits.
+window.api.onEditLost(() => {
+  edit.files.clear();
+  edit.shown = null;
+  syncEditor();
+  recoverEdits();
+});
+
 // After a crash: the files with unsaved edits open again, with the edits.
 async function recoverEdits() {
   const back = [];

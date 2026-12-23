@@ -169,6 +169,19 @@ function createView() {
   view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   view.webContents.on('will-frame-navigate', (e) => e.preventDefault());
   win.contentView.addChildView(view);
+  // Stopped, it's made anew when next asked for. Unsaved edits are in the backups.
+  view.webContents.on('render-process-gone', (_e, { reason }) => {
+    if (reason === 'clean-exit' || !win) return;
+    const { webContents } = view;
+    win.contentView.removeChildView(view);
+    setImmediate(() => webContents.close());
+    view = loaded = null;
+    files.clear();
+    dirty.clear();
+    for (const answer of waiting.values()) answer(null);
+    waiting.clear();
+    win.webContents.send('edit-lost');
+  });
   return (loaded = view.webContents.loadFile(path.join(__dirname, 'index.html')));
 }
 
@@ -199,6 +212,12 @@ async function settle(paths) {
   return true;
 }
 
+// The page that shows files stopped, and starts again: it asks for what it needs then.
+function setEditorAside() {
+  view?.setVisible(false);
+  for (const p of [...files.keys()].filter((f) => !dirty.has(f))) { files.delete(p); ask('close', p); }
+}
+
 function attachEditor(parent) {
   win = parent;
   // Closing the window waits for an answer about unsaved changes, then closes again.
@@ -210,4 +229,4 @@ function attachEditor(parent) {
   win.on('closed', () => (view = win = null));
 }
 
-module.exports = { setupEditor, attachEditor, settleAll: () => settle([...files.keys()]) };
+module.exports = { setupEditor, attachEditor, setEditorAside, settleAll: () => settle([...files.keys()]) };

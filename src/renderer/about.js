@@ -52,6 +52,7 @@ async function showAbout() {
   $('about-news').querySelector('h3').textContent = `What's new in ${version}`;
   $('about-news').querySelector('ul').replaceChildren(...(now?.items || []).map((t) => Object.assign(document.createElement('li'), { textContent: t })));
   $('about-defaults').hidden = !installed;
+  $('about-log').hidden = !(await window.api.hasLog());
   if (!$('about-dialog').open) $('about-dialog').showModal();
 }
 $('btn-about').onclick = showAbout;
@@ -64,4 +65,5 @@ about.then(({ version, news }) => {
   localStorage.setItem('version', version);
   if (before && before !== version && news.some((n) => n.version === version)) offer("What's new", `Paperview was updated to ${version}`);
 });
+$('about-log').onclick = () => window.api.showLog();
 $('about-defaults').onclick = () => window.api.chooseDefaults();

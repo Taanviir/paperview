@@ -207,10 +207,14 @@ function saveSession() {
   localStorage.setItem('session', JSON.stringify({ root: state.root, path: state.path, folder: browsing() ? cards.dir : null, collapsed: [...state.collapsed] }));
 }
 
-async function restoreSession() {
+async function restoreSession(withFile = true) {
   let s;
   try { s = JSON.parse(localStorage.getItem('session')); } catch { return; }
   if (!s) return;
+  if (!withFile && s.path) {
+    toast(`Paperview stopped on "${baseName(s.path)}", so that file is closed for now.`, 9000);
+    s.path = null;
+  }
   if (s.root) await openFolder(s.root, true);
   if (s.root && state.root === s.root && Array.isArray(s.collapsed)) {
     state.collapsed = new Set(s.collapsed);
@@ -245,4 +249,14 @@ window.api.onFileChanged(onFileChanged);
 setDocLoaded(false);
 // A file or folder Paperview was started with wins over the last session.
 // The first start asks a few things, unless there's a file to show.
-window.api.initialFile().then((p) => (p ? openAny(p) : firstStart().then(restoreSession))).then(recoverEdits);
+async function start() {
+  const how = await window.api.restarted();  // after the page stopped
+  if (how) {
+    if (how === 'same') toast('Paperview had a problem and started again.', 5000);
+    return restoreSession(how === 'same');
+  }
+  const p = await window.api.initialFile();
+  return p ? openAny(p) : firstStart().then(() => restoreSession());
+}
+start().then(recoverEdits);
+window.api.onProblem(() => toast('Something went wrong. If Paperview acts up, close it and open it again.', 7000));

@@ -3,7 +3,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 
-module.exports = ({ main, pageAt, wait, docs, repo, saveAs }) => {
+module.exports = ({ main, pageAt, wait, docs, repo, userData, answerQuestions, forgive, saveAs }) => {
   const row = (name) => `document.querySelector('#doc-list li[title$=${JSON.stringify('\\\\' + name)}]')`;
   const showing = (name) => main.until(`document.title.startsWith(${JSON.stringify(name + ' ')}) && document.getElementById('folder-view').hidden`, `${name} to open`);
   const says = (text) => main.until(`document.getElementById('doc').innerText.includes(${JSON.stringify(text)})`, `"${text}" on the page`);
@@ -785,6 +785,91 @@ module.exports = ({ main, pageAt, wait, docs, repo, saveAs }) => {
       assert.equal(await main.js("document.getElementById('side-title').textContent"), 'first', 'the repository is named');
       await main.click('#btn-changes');
       await main.until("!document.querySelector('.pv-changes') && document.getElementById('doc-list').offsetParent !== null", 'the file list');
+    },
+
+    'coming back to the window shows files that came and went': async () => {
+      const back = () => require('electron').BrowserWindow.getAllWindows()[0].emit('focus');
+      const has = (name) => `state.files.some((f) => f.endsWith('${name}'))`;
+      await main.js(`openFolder(${JSON.stringify(path.dirname(repo))})`);
+      await main.until("state.root.includes('paperview-ui-repos') && !state.reading && !listing && state.files.length > 5");
+      fs.mkdirSync(path.join(repo, 'later', 'deep'), { recursive: true });
+      fs.writeFileSync(path.join(repo, 'later', 'deep', 'came.txt'), 'Came');
+      fs.unlinkSync(path.join(repo, 'same.txt'));
+      await wait(2100);
+      back();
+      await main.until(`${has('came.txt')} && !${has('first\\\\same.txt')}`, 'the list to follow');
+      assert(await main.js("state.collapsed.has('first/later') && !state.collapsed.has('first')"), 'a new folder comes folded, the others stay as they were');
+      await main.js("void (document.querySelector('#doc-list li').kept = true)");
+      await wait(2100);
+      back();
+      await wait(1200);
+      assert(await main.js("document.querySelector('#doc-list li').kept === true"), 'nothing changed, so nothing is drawn again');
+    },
+
+    'news that comes while the mouse is down waits for the click': async () => {
+      await main.click('.repo-changes');
+      await main.until("changes.on && document.querySelectorAll('#changes-list button').length > 1");
+      const at = await main.js("(() => { const b = [...document.querySelectorAll('#changes-list button')].find((x) => x.dataset.path.endsWith('fresh.md')).getBoundingClientRect(); return { x: b.left + 60, y: b.top + 14 }; })()");
+      const mouse = (type) => main.send('Input.dispatchMouseEvent', { type, ...at, button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: 1 });
+      await mouse('mousePressed');
+      fs.writeFileSync(path.join(repo, 'aaa.txt'), 'Another\n');
+      await main.js('void followChanges(true)');
+      await wait(1500);
+      await mouse('mouseReleased');
+      await showing('fresh.md');
+      await main.until("[...document.querySelectorAll('#changes-list button')].some((b) => b.dataset.path.endsWith('aaa.txt'))", 'the news, after the click');
+      await main.click('#btn-changes');
+      await main.until('!changes.on');
+    },
+
+    'the newest files come first, also in WSL': async () => {
+      const late = new Date(Date.now() + 3600e3);
+      fs.utimesSync(path.join(repo, 'code', 'app.js'), late, late);
+      await main.js("setSort('date')");
+      assert.equal(await main.js('Object.keys(state.times).length === state.files.length'), true, 'every file has its time');
+      assert(await main.js("treeCache.order[0].endsWith('first\\\\code\\\\app.js')"), 'the newest file is first');
+      await main.js("setSort('name')");
+    },
+
+    'the editor stops, and unsaved text is still there': async () => {
+      await main.until('state.root && !state.reading && !listing');
+      if (!(await main.js("state.root.includes('paperview-ui-repos')"))) await main.drop(path.dirname(repo), '.pane');
+      await main.until("state.root.includes('paperview-ui-repos') && !state.reading && !listing");
+      await main.js(`openPath(${JSON.stringify(path.join(repo, 'fresh.md'))})`);
+      await showing('fresh.md');
+      await main.key('Ctrl+e');
+      const editor = await pageAt(/editor\/index\.html/);
+      await editor.until("document.querySelector('.cm-content')?.textContent.includes('Fresh')");
+      await editor.type('Typed before it stopped. ');
+      await main.until('unsaved(state.path)');
+      await wait(1500);  // a copy is kept every second
+      editor.contents.forcefullyCrashRenderer();
+      for (let i = 0; i < 100 && !editor.contents.isDestroyed(); i++) await wait(30);
+      await main.until("edit.files.size === 1 && unsaved(state.path) && editActive()", 'the editor again');
+      const again = await pageAt(/editor\/index\.html/);
+      await again.until("document.querySelector('.cm-content')?.textContent.includes('Typed before it stopped.')", 'the text');
+      forgive();
+    },
+
+    'the page stops, and starts again where it was': async () => {
+      const seen = (code, what) => main.until(`typeof state === 'object' && (${code})`, what);
+      const crash = async () => { main.contents.forcefullyCrashRenderer(); await wait(300); for (let i = 0; i < 100 && main.contents.isLoading(); i++) await wait(50); };
+      await crash();
+      await seen("state.path?.endsWith('fresh.md') && state.root?.includes('paperview-ui-repos')", 'the same folder and file');
+      await seen("document.getElementById('toast').textContent.length > 0 && unsaved(state.path)", 'word of it, and the unsaved text');
+      await answerQuestions();
+      await main.js(`openPath(${JSON.stringify(path.join(repo, 'code', 'app.js'))})`);
+      await wait(1300);
+      await crash();
+      await seen("state.root?.includes('paperview-ui-repos') && document.getElementById('toast').textContent.includes('\"app.js\"')", 'the folder, without the file it stopped on');
+      assert.equal(await main.js("Boolean(state.path?.endsWith('app.js'))"), false);
+      await answerQuestions();
+
+      process.emit('uncaughtException', new Error('Broken for the test'));
+      await seen("document.getElementById('toast').textContent.startsWith('Something went wrong')", 'plain words about an error');
+      const log = fs.readFileSync(path.join(userData, 'logs', 'problems.log'), 'utf8');
+      assert(log.includes('The page stopped: ') && log.includes('Error: Broken for the test\n    at '), 'both are in the log');
+      forgive();
     },
   };
 };

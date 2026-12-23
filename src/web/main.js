@@ -206,4 +206,4 @@ async function webPdf() {
   return view.webContents.printToPDF({ printBackground: true, preferCSSPageSize: true });
 }
 
-module.exports = { setupWeb, attachWeb, webPdf };
+module.exports = { closeWeb: close, setupWeb, attachWeb, webPdf };

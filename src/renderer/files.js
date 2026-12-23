@@ -181,8 +181,14 @@ function askNewFolder() {
 
 // ---------- sort and refresh ----------
 
-async function loadTimes() {
-  state.times = await busy(window.api.fileTimes(state.files)).catch(() => ({}));
+let timesTook = 0;  // ms, the last time
+async function loadTimes(quiet = false) {
+  const from = performance.now();
+  const { files } = state;
+  const asked = window.api.fileTimes(files, state.root);
+  const found = await (quiet ? asked : busy(asked)).catch(() => []);
+  state.times = Object.fromEntries(files.flatMap((f, i) => (found[i] ? [[f, found[i]]] : [])));
+  timesTook = performance.now() - from;
 }
 
 async function setSort(sort) {

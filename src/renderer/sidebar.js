@@ -186,6 +186,30 @@ function drawRows(rebuild = false) {
   for (const [i, li] of drawn) li.tabIndex = i === tree.focus ? 0 : -1;
 }
 
+// The folders files are in, as keys of the tree.
+function foldersOf(files) {
+  const from = listRoot().length + 1;
+  const keys = new Set();
+  let last;
+  for (const f of files) {
+    const dir = f.slice(from, Math.max(from, f.lastIndexOf('\\')));
+    if (dir === last) continue;
+    last = dir;
+    for (let key = dir.replaceAll('\\', '/'); key && !keys.has(key); key = key.slice(0, Math.max(0, key.lastIndexOf('/')))) keys.add(key);
+  }
+  return keys;
+}
+
+// Draws the list without moving what's in view, though rows above it came or went.
+function keepingPlace(draw) {
+  const side = $('side-list');
+  const at = Math.max(0, Math.floor((side.scrollTop - $('doc-list').offsetTop) / ROW));
+  const key = tree.rows[at]?.key;
+  draw();
+  const now = tree.rows.findIndex((r) => r.key === key);
+  if (now >= 0 && now !== at) { side.scrollTop += (now - at) * ROW; drawRows(); }
+}
+
 function scrollRowIntoView(i) {
   const side = $('side-list');
   const y = $('doc-list').offsetTop + i * ROW;
