@@ -47,7 +47,7 @@ One file is open at a time, and each keeps its page, zoom and unsaved edits whil
 
 ### The top of the window
 
-The top bar shows the path of the open file, or of the folder you're [browsing](#browsing-folders). Click a part of it to go to that folder, or the arrow to go up. The bar also holds **Edit** for text and code, and **⋯** with everything else, each with its shortcut. **Save** appears once there's something to save. The page number and the zoom show in the page's bottom right corner while you scroll or zoom, then fade. Point at the corner to see them again. Click the page number to go to a page, and the zoom to fit the window or go back to actual size.
+The top bar shows the path of the open file, or of the folder you're [browsing](#browsing-folders). Click a part of it to go to that folder, or the arrow to go up. The bar also holds **Edit** for text and code, and **⋯** with everything else, each with its shortcut. **Save** appears once there's something to save. In a long path, the folders further up are behind **⋯**. The page number and the zoom are in the page's bottom right corner. Click the page number to go to a page, **−** and **+** to zoom, and the percentage to fit the window or go back to actual size.
 
 ## Getting around
 

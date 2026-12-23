@@ -76,6 +76,8 @@ $('btn-every').onclick = copyToEveryPage;
 $('btn-save').onclick = save;
 $('btn-pdf').onclick = exportPdf;
 $('btn-browser').onclick = () => window.api.openInBrowser(state.path).catch((e) => toast(e.message, 5000));
+$('btn-smaller').onclick = () => zoomBy(-0.1);
+$('btn-larger').onclick = () => zoomBy(0.1);
 $('btn-fit').onclick = () => (webShown() ? zoomWeb(1) : state.fit ? zoomTo(1) : fit());
 $('btn-sidebar').onclick = () => setSidebar(!sidebarShown());
 $('btn-keys').onclick = () => $('keys-dialog').showModal();

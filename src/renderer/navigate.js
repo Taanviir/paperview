@@ -257,7 +257,6 @@ function askPage() {
   box.value = Math.max(1, pages().indexOf(visiblePage()) + 1);
   btn.hidden = true;
   box.hidden = false;
-  flashSpot();
   box.focus();
   box.select();
 }
@@ -280,7 +279,7 @@ $('page-input').addEventListener('keydown', (e) => {
 });
 $('page-input').addEventListener('blur', () => endAskPage(false));
 let pageFrame;
-viewer.addEventListener('scroll', () => { cancelAnimationFrame(pageFrame); pageFrame = requestAnimationFrame(() => { updatePageIndicator(); if (!$('btn-page').hidden) flashSpot(); }); }, { passive: true });
+viewer.addEventListener('scroll', () => { cancelAnimationFrame(pageFrame); pageFrame = requestAnimationFrame(updatePageIndicator); }, { passive: true });
 
 // ---------- the place in each file ----------
 

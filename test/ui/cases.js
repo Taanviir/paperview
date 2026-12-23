@@ -421,7 +421,7 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
       await wait(400);
       const hiddenAt = await at();
       assert.deepEqual(hiddenAt[0], shownAt[0]);
-      assert(hiddenAt[1].left >= hiddenAt[0].right && hiddenAt[1].left < 60, `the path starts at ${hiddenAt[1].left}`);
+      assert(hiddenAt[1].left >= hiddenAt[0].right && hiddenAt[1].left < 160, `the path starts at ${hiddenAt[1].left}`);
       await main.click('#btn-sidebar');
       await wait(400);
       assert.deepEqual(await at(), shownAt);
@@ -450,19 +450,52 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
       }
     },
 
-    'the page and zoom show in the corner while they change': async () => {
+    'the page and zoom controls stay in the corner, and work': async () => {
       await open('paper.pdf');
-      await main.until("getComputedStyle(document.getElementById('spot')).opacity === '0'", 'the label to fade');
-      await main.js("viewer.scrollTop = viewer.scrollHeight");
-      await main.until("getComputedStyle(document.getElementById('spot')).opacity === '1'", 'the label to show');
-      assert.equal(await main.js("document.getElementById('btn-page').textContent"), '2 / 2');
+      await wait(2000);
+      const page = () => main.js("document.getElementById('btn-page').textContent");
+      const zoom = () => main.js("parseInt(document.getElementById('btn-fit').textContent)");
+      assert.equal(await main.js("getComputedStyle(document.getElementById('spot')).opacity"), '1', 'they do not fade');
+      await main.js('viewer.scrollTop = viewer.scrollHeight');
+      await main.until("document.getElementById('btn-page').textContent === '2 / 2'");
       await main.click('#btn-page');
       await main.type('1');
       await main.key('Enter');
       await main.until("document.getElementById('btn-page').textContent === '1 / 2'", 'to be on the first page');
-      await main.js('void document.activeElement.blur()');
-      await main.click('#viewer');
-      await main.until("getComputedStyle(document.getElementById('spot')).opacity === '0'", 'the label to fade again');
+      const before = await zoom();
+      await main.click('#btn-larger');
+      assert(await zoom() > before);
+      await main.click('#btn-smaller');
+      await main.click('#btn-smaller');
+      assert(await zoom() < before);
+      await main.key('Ctrl+0');
+      assert.equal(await page(), '1 / 2');
+    },
+
+    'a long path keeps its last folder and the file, with the rest in a menu': async () => {
+      const deep = path.join(docs, 'far', 'first folder in', 'second folder in', 'third folder in', 'fourth folder in', 'last');
+      fs.mkdirSync(deep, { recursive: true });
+      const name = 'A rather long name for a file about very little at all, final version 3.txt';
+      fs.writeFileSync(path.join(deep, name), 'deep down');
+      try {
+        await main.js(`openPath(${JSON.stringify(path.join(deep, name))})`);
+        await says('deep down');
+        const seen = await main.js("[...document.querySelectorAll('#cards-path button:not([hidden])')].map((b) => b.textContent)");
+        assert.equal(seen.at(-1), 'last');
+        assert(!seen.includes('far'), seen.join());
+        assert(await main.js("(() => { const p = document.getElementById('cards-path'), end = p.querySelector('.end').getBoundingClientRect(); return end.right <= p.getBoundingClientRect().right + 1 && p.querySelector('.end').textContent.endsWith('.txt'); })()"), 'the ending shows');
+        await main.click('#path-more');
+        await main.click("[...document.querySelectorAll('#path-menu button')].find((b) => b.textContent === 'far')");
+        await main.until("browsing() && cards.dir.endsWith('far')", 'the folder picked in the menu');
+        await main.js('setSidebar(false)');
+        assert(await main.js("document.querySelector('.brand').getBoundingClientRect().right < document.getElementById('cards-up').getBoundingClientRect().left"), 'the name stays, before the path');
+        await main.js('setSidebar(true)');
+      } finally {
+        await open('notes.txt');
+        fs.rmSync(path.join(docs, 'far'), { recursive: true });
+        await main.key('F5');
+        await wait(300);
+      }
     },
 
     'a folder is pinned, gone to, moved into, reordered and unpinned': async () => {

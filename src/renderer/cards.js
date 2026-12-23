@@ -76,7 +76,7 @@ const placeShown = () => (browsing() ? cards.dir : state.path ? dirName(state.pa
 
 // The path of that folder in the top bar, each part clickable: the folders below the list's
 // one, that one, and up to three above, or the last four when it's somewhere else. An open
-// file's name ends it.
+// file's name ends it. What's further up, or doesn't fit, is behind the ⋯ before it.
 let pathDrawn = '';
 function drawPath() {
   const dir = placeShown();
@@ -87,8 +87,7 @@ function drawPath() {
   if (pathDrawn === (pathDrawn = [dir, file, unsaved(file), listRoot()].join('|'))) return;
   const arrow = () => Object.assign(document.createElement('span'), { textContent: '›', className: 'sep' });
   const crumbs = [];
-  let left = keyOf(dir) === null ? 4 : 3;
-  for (let d = trimSep(dir); d && (keyOf(d) !== null || left--); d = trimSep(dirName(d))) {
+  for (let d = trimSep(dir); d; d = trimSep(dirName(d))) {
     crumbs.unshift(d);
     if (isTop(d)) break;
   }
@@ -98,13 +97,48 @@ function drawPath() {
     b.textContent = baseName(d) || d;
     b.dataset.folder = /^[a-z]:$/i.test(d) ? d + '\\' : d;
     b.className = keyOf(d) === null ? 'above' : '';
+    b.title = d;
     b.onclick = () => goTo(b.dataset.folder);
     return i ? [arrow(), b] : [b];
   }));
-  if (!file) return;
-  const name = Object.assign(document.createElement('span'), { className: 'file' + (unsaved(file) ? ' unsaved' : ''), textContent: baseName(file), title: file + (unsaved(file) ? '\nNot saved' : '') });
-  $('cards-path').append(arrow(), name);
+  if (file) {
+    const name = Object.assign(document.createElement('span'), { className: 'file' + (unsaved(file) ? ' unsaved' : ''), title: file + (unsaved(file) ? '\nNot saved' : '') });
+    // A long name gives way before its ending: "Report for the….pdf".
+    const end = baseName(file).match(/\S{0,12}\.[^.\s]{1,8}$/)?.[0] || '';
+    const part = (text, className) => Object.assign(document.createElement('span'), { textContent: text, className });
+    name.append(part(baseName(file).slice(0, baseName(file).length - end.length), 'start'), part(end, 'end'));
+    $('cards-path').append(arrow(), name);
+  }
+  fitPath();
 }
+
+// Takes folders off the front until the rest fits; the last one and the file always stay.
+function fitPath() {
+  const path = $('cards-path');
+  const folders = [...path.querySelectorAll('button')];
+  const show = (b, on) => { b.hidden = !on; if (b.nextSibling) b.nextSibling.hidden = !on; };
+  const inList = folders.filter((b) => !b.classList.contains('above')).length;
+  const from = Math.max(0, folders.length - (inList ? inList + 3 : 4));
+  folders.forEach((b, i) => show(b, i >= from));
+  path.classList.remove('tight');
+  $('path-more').hidden = !from;
+  for (let i = from; i < folders.length - 1 && path.scrollWidth > path.clientWidth; i++) {
+    show(folders[i], false);
+    $('path-more').hidden = false;
+  }
+  path.classList.toggle('tight', path.scrollWidth > path.clientWidth);
+}
+new ResizeObserver(fitPath).observe($('cards-head'));
+$('path-more').onclick = () => {
+  const folders = [...$('cards-path').querySelectorAll('button[hidden]')].reverse();
+  $('path-menu').replaceChildren(...folders.map((b) => {
+    const item = Object.assign(document.createElement('button'), { type: 'button', textContent: b.textContent, title: b.title });
+    item.role = 'menuitem';
+    item.onclick = () => { closeMenu(); goTo(b.dataset.folder); };
+    return item;
+  }));
+  toggleMenu($('path-menu'), $('path-more'));
+};
 
 const fileFolder = () => (state.path ? dirName(state.path) : listDir());
 

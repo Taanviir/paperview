@@ -35,6 +35,9 @@ const ICONS = {
   subtitles: '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 11h5"/><path d="M14 11h4"/><path d="M6 15h3"/><path d="M12 15h6"/>',
   full: '<path d="M8 3H3v5"/><path d="M16 3h5v5"/><path d="M8 21H3v-5"/><path d="M16 21h5v-5"/>',
   pin: '<path d="M9 3h6l-1 7 4 4H6l4-4z" fill="currentColor"/><path d="M12 14v7"/>',
+  caret: '<path d="M7.5 10h9L12 15z" fill="currentColor" stroke-width="2"/>',
+  minus: '<path d="M6 12h12"/>',
+  plus: '<path d="M6 12h12"/><path d="M12 6v12"/>',
   chevron: '<path d="m6 9 6 6 6-6"/>',
 };
 // A pinned folder: a sign for the ones Windows makes, else the first letter of its name.
