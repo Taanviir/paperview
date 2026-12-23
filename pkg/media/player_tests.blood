@@ -1,0 +1,131 @@
+namespace media
+
+test "fit keeps the shape and never enlarges" {
+    assert fit(1920, 1080, 960, 960) == (960, 540)
+    assert fit(1080, 1920, 960, 960) == (540, 960)
+    assert fit(320, 240, 1920, 1080) == (320, 240)
+    assert fit(320, 240, 0, 0) == (320, 240)
+    assert fit(3840, 2160, 0, 540) == (960, 540)
+    assert fit(60000, 10, 0, 0) == (16384, 3)
+    assert fit(10000, 1, 100, 100) == (100, 1)
+    assert fit(0, 0, 10, 10) == (0, 0)
+}
+
+test "display size makes pixels square by growing one side" {
+    assert display_size(640.0, 360.0, 16.0, 9.0) == (640, 360)
+    assert display_size(320.0, 240.0, 16.0, 9.0) == (427, 240)
+    assert display_size(720.0, 576.0, 4.0, 3.0) == (768, 576)
+    assert display_size(720.0, 480.0, 4.0, 3.0) == (720, 540)
+    assert display_size(640.0, 360.0, 0.0, 0.0) == (640, 360)
+    assert display_size(0.0, 0.0, 0.0, 0.0) == (0, 0)
+}
+
+priv fn raw_state() -> [f64; 15] {
+    [1.0, 60.0, 5.0, 0.0, 0.0, 1.0, 640.0, 360.0, 16.0, 9.0, 60.0, 0.0, 0.0, 0.0, 0.0]
+}
+
+test "decode_state reads a playing video" {
+    let s = decode_state(raw_state())
+    assert s.ready && s.playing && s.has_video && !s.ended
+    assert s.width == 640 && s.height == 360 && s.duration == 60.0
+}
+
+test "decode_state survives unknown lengths" {
+    let raw = raw_state()
+    raw[DURATION] = 0.0 / 0.0
+    raw[BUFFERED] = 1.0 / 0.0
+    let s = decode_state(raw)
+    assert s.duration == 0.0 && s.buffered == 0.0
+}
+
+test "decode_state explains a failure" {
+    let raw = raw_state()
+    raw[ERROR] = 4.0
+    raw[ERROR_DETAIL] = 3222091460.0
+    let s = decode_state(raw)
+    assert s.failed == .Some("Windows does not recognise this file as video or music.")
+    assert !s.ready && !s.playing
+}
+
+test "reason names an unknown code" {
+    assert reason(0x8000FFFF) == "Windows could not play this file (error 0x8000FFFF)."
+}
+
+test "check maps status codes to errors" {
+    assert (try check(0)) is .Ok(_)
+    assert (try check(1)) is .Ok(_)
+    assert (try check(-2147467263)) is .Err(.Unsupported)
+    assert (try check(-2147024890)) is .Err(.Closed)
+    assert (try check(-2147024894)) is .Err(.Failed { .. })
+}
+
+@target(os = "linux")
+test "Live is unsupported away from Windows" {
+    provide { MediaSys, Player.Live } {
+        assert (try Player.open("/tmp/a.mp4")) is .Err(.Unsupported)
+        assert (try Player.open("")) is .Err(.InvalidInput { .. })
+        assert (try Player.set_rate(Handle { raw: 1 }, 9.0)) is .Err(.InvalidInput { .. })
+        assert (try Player.play(Handle { raw: 1 })) is .Err(.Unsupported)
+        let px: Vec<u8> = []
+        assert (try Player.frame(Handle { raw: 1 }, 0, 0, mut px)) is .Err(.Unsupported)
+    }
+}
+
+test "Memory plays a clip through to its end and again" {
+    provide { Player.Memory } {
+        MemoryPlayer.add("a.mp4", Clip { duration: 10.0, width: 640, height: 360 })
+        let h = Player.open("a.mp4")?
+        MemoryPlayer.advance(1.0)
+        assert Player.state(h)?.position == 0.0
+        Player.play(h)?
+        Player.set_rate(h, 2.0)?
+        MemoryPlayer.advance(2.0)
+        assert Player.state(h)?.position == 4.0
+        assert Player.state(h)?.playing
+        Player.seek(h, 99.0)?
+        assert Player.state(h)?.ended && !Player.state(h)?.playing
+        Player.play(h)?
+        assert Player.state(h)?.position == 0.0
+        Player.close(h)?
+        assert MemoryPlayer.open_count() == 0
+        assert (try Player.play(h)) is .Err(.Closed)
+    }
+}
+
+test "Memory hands out a picture once, and again when its size changes" {
+    provide { Player.Memory } {
+        MemoryPlayer.add("a.mp4", Clip { duration: 10.0, width: 640, height: 360 })
+        let h = Player.open("a.mp4")?
+        let px: Vec<u8> = []
+        assert Player.frame(h, 64, 64, mut px)?
+        assert px.len() == 64 * 36 * 4 && px[0] == 0 && px[3] == 255
+        assert !Player.frame(h, 64, 64, mut px)?
+        assert Player.frame(h, 32, 32, mut px)?
+        assert px.len() == 32 * 18 * 4
+        Player.seek(h, 10.0)?
+        assert Player.frame(h, 32, 32, mut px)?
+        assert px[0] == 255
+        assert Player.state(h)?.frame_width == 32
+    }
+}
+
+test "Memory reports missing and broken files, and music has no picture" {
+    provide { Player.Memory } {
+        assert (try Player.open("none.mp4")) is .Err(.Failed { .. })
+        MemoryPlayer.add("bad.mp4", Clip { duration: 0.0, failed: .Some("Broken.") })
+        let bad = Player.open("bad.mp4")?
+        assert Player.state(bad)?.failed == .Some("Broken.")
+        MemoryPlayer.add("song.mp3", Clip { duration: 3.0 })
+        let song = Player.open("song.mp3")?
+        let px: Vec<u8> = [7]
+        assert !Player.frame(song, 0, 0, mut px)? && px.len() == 1
+        assert !Player.state(song)?.has_video
+        Player.set_volume(song, 0.5)?
+        assert MemoryPlayer.loudness(song)? == 0.5
+        Player.set_muted(song, true)?
+        assert MemoryPlayer.loudness(song)? == 0.0
+        assert (try Player.set_volume(song, 1.5)) is .Err(.InvalidInput { .. })
+        assert (try Player.set_rate(song, 0.1)) is .Err(.InvalidInput { .. })
+        assert (try Player.seek(song, 0.0 / 0.0)) is .Err(.InvalidInput { .. })
+    }
+}

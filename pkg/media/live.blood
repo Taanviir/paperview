@@ -1,0 +1,205 @@
+/// `Player.Live`, over the C in `win/media_win.c`.
+namespace media
+
+priv const CMD_PLAY: u32 = 0
+priv const CMD_PAUSE: u32 = 1
+priv const CMD_SEEK: u32 = 2
+priv const CMD_RATE: u32 = 3
+priv const CMD_VOLUME: u32 = 4
+priv const CMD_MUTED: u32 = 5
+
+priv const READY_STATE: u64 = 0
+priv const DURATION: u64 = 1
+priv const POSITION: u64 = 2
+priv const PAUSED: u64 = 3
+priv const ENDED: u64 = 4
+priv const HAS_VIDEO: u64 = 5
+priv const NATIVE_WIDTH: u64 = 6
+priv const NATIVE_HEIGHT: u64 = 7
+priv const ASPECT_X: u64 = 8
+priv const ASPECT_Y: u64 = 9
+priv const BUFFERED: u64 = 10
+priv const ERROR: u64 = 11
+priv const ERROR_DETAIL: u64 = 12
+priv const FRAME_WIDTH: u64 = 13
+priv const FRAME_HEIGHT: u64 = 14
+priv const STATE_COUNT: u64 = 15
+
+pub extern service MediaSys {
+    @target(os = "macos", os = "linux", os = "windows")
+    fn open(path: [u8], mut handle: u64) -> i32 = "pv_media_open"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn close(handle: u64) -> i32 = "pv_media_close"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn command(handle: u64, command: u32, value: f64) -> i32 = "pv_media_command"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn state(handle: u64, mut out: [f64]) -> i32 = "pv_media_state"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn tick(handle: u64) -> i32 = "pv_media_tick"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn draw(handle: u64, width: u32, height: u32, mut out: [u8]) -> i32 = "pv_media_draw"
+}
+
+/// What a Windows or Media Foundation error code means to the person at the screen.
+pub fn reason(code: u64) -> str {
+    match code {
+        0x80070002 | 0x80070003 => "The file was not found."
+        0x80070005 => "Windows did not allow the file to be read."
+        0x80070020 => "Another program is using the file."
+        0x80070004 => "Too many media files are open."
+        0x8007000E => "There is not enough memory to play this file."
+        0xC00D36C4 => "Windows does not recognise this file as video or music."
+        0xC00D36B4 | 0xC00D5212 => "Windows has no codec for this file."
+        0xC00D36CB | 0xC00D3E84 => "The file is damaged, or is not video or music."
+        0x80004005 => "Windows could not decode this file. It may lack the codec."
+        0xC00D4E85 => "Another program is using the sound device."
+        0xC00D4E86 => "The sound device was disconnected."
+        _ => "Windows could not play this file (error ${hex(code)})."
+    }
+}
+
+priv fn hex(code: u64) -> str {
+    let out = "0x"
+    for i in 0..8 {
+        let digit: u64 = (code >> (28 - i * 4)) & 15
+        out.push("0123456789ABCDEF"[digit..digit + 1])
+    }
+    out
+}
+
+priv fn check(status: i32) fails { Error } {
+    if status >= 0 { return }
+    let code: u64 = (status.to_i64() + 0x1_0000_0000).to_u64()
+    if code == 0x80004001 { fail .Unsupported }
+    if code == 0x80070006 { fail .Closed }
+    fail .Failed { message: reason(code) }
+}
+
+priv fn seconds(value: f64) -> f64 {
+    if std.f64.is_finite(value) && value > 0.0 { value } else { 0.0 }
+}
+
+/// The picture's size once its pixels are made square. Only one side grows, so no detail is lost.
+priv fn display_size(width: f64, height: f64, aspect_x: f64, aspect_y: f64) -> (u32, u32) {
+    if width < 1.0 || height < 1.0 { return (0, 0) }
+    let shape = if aspect_x >= 1.0 && aspect_y >= 1.0 { aspect_x / aspect_y } else { width / height }
+    if shape >= width / height {
+        (side(height * shape, 65535), side(height, 65535))
+    } else {
+        (side(width, 65535), side(width / shape, 65535))
+    }
+}
+
+priv fn decode_state(raw: [f64]) -> State {
+    let size = display_size(raw[NATIVE_WIDTH], raw[NATIVE_HEIGHT], raw[ASPECT_X], raw[ASPECT_Y])
+    let failed: Option<str> = if raw[ERROR] > 0.0 {
+        .Some(if raw[ERROR_DETAIL] > 0.0 {
+            reason(raw[ERROR_DETAIL].to_u64())
+        } else {
+            "Windows could not play this file."
+        })
+    } else {
+        .None
+    }
+    let duration = seconds(raw[DURATION])
+    let position = seconds(raw[POSITION])
+    // After a jump to the very end the engine can run on without ever saying it ended.
+    let ended = raw[ENDED] != 0.0 || (duration > 0.0 && position >= duration)
+    State {
+        ready: raw[READY_STATE] >= 1.0 && failed.is_none()
+        duration
+        position: if duration > 0.0 { std.f64.min(position, duration) } else { position }
+        playing: raw[PAUSED] == 0.0 && !ended && failed.is_none()
+        ended
+        has_video: raw[HAS_VIDEO] != 0.0
+        width: size.0
+        height: size.1
+        buffered: seconds(raw[BUFFERED])
+        frame_width: raw[FRAME_WIDTH].to_u32()
+        frame_height: raw[FRAME_HEIGHT].to_u32()
+        failed: move failed
+    }
+}
+
+priv fn send(handle: Handle, command: u32, value: f64) needs { MediaSys } fails { Error } {
+    if std.os.target() is .Wasm { fail .Unsupported }
+    check(MediaSys.command(handle.raw, command, value))?
+}
+
+priv fn read_state(handle: Handle) -> State needs { MediaSys } fails { Error } {
+    if std.os.target() is .Wasm { fail .Unsupported }
+    let raw: [f64; 15] = [0.0; 15]
+    check(MediaSys.state(handle.raw, mut raw[0..STATE_COUNT]))?
+    decode_state(raw)
+}
+
+pub layer Player.Live: Player needs { MediaSys } {
+    fn open(path: str) -> Handle fails { Error } {
+        check_path(path)?
+        if std.os.target() is .Wasm { fail .Unsupported }
+        let raw: u64 = 0
+        check(MediaSys.open(path, mut raw))?
+        Handle { raw }
+    }
+
+    fn close(handle: Handle) fails { Error } {
+        if std.os.target() is .Wasm { fail .Unsupported }
+        check(MediaSys.close(handle.raw))?
+    }
+
+    fn play(handle: Handle) fails { Error } {
+        if read_state(handle)?.ended { send(handle, CMD_SEEK, 0.0)? }
+        send(handle, CMD_PLAY, 0.0)?
+    }
+
+    fn pause(handle: Handle) fails { Error } { send(handle, CMD_PAUSE, 0.0)? }
+
+    fn seek(handle: Handle, seconds: f64) fails { Error } {
+        check_seek(seconds)?
+        let now = read_state(handle)?
+        // A forward jump in a file that does not give its length stops the engine for good.
+        if now.ready && now.duration == 0.0 && seconds > 0.0 {
+            fail .Failed { message: "This file does not give its length, so it cannot be skipped through." }
+        }
+        let last = if now.duration > 0.0 { now.duration } else { std.f64.max(seconds, 0.0) }
+        send(handle, CMD_SEEK, std.f64.clamp(seconds, 0.0, last))?
+    }
+
+    fn set_rate(handle: Handle, rate: f64) fails { Error } {
+        check_between(rate, MIN_RATE, MAX_RATE, "Speed")?
+        send(handle, CMD_RATE, rate)?
+    }
+
+    fn set_volume(handle: Handle, volume: f64) fails { Error } {
+        check_between(volume, 0.0, 1.0, "Volume")?
+        send(handle, CMD_VOLUME, volume)?
+    }
+
+    fn set_muted(handle: Handle, muted: bool) fails { Error } {
+        send(handle, CMD_MUTED, if muted { 1.0 } else { 0.0 })?
+    }
+
+    fn state(handle: Handle) -> State fails { Error } { read_state(handle)? }
+
+    fn frame(handle: Handle, max_width: u32, max_height: u32, mut into: Vec<u8>) -> bool fails { Error } {
+        if std.os.target() is .Wasm { fail .Unsupported }
+        let now = read_state(handle)?
+        if !now.has_video || now.width == 0 { return false }
+        let fresh = MediaSys.tick(handle.raw)
+        check(fresh)?
+        let size = fit(now.width, now.height, max_width, max_height)
+        let drawn = now.frame_width != 0
+        let resized = drawn && (now.frame_width != size.0 || now.frame_height != size.1)
+        if fresh != 0 && !resized { return false }
+        let bytes: u64 = size.0.to_u64() * size.1.to_u64() * 4
+        into.truncate(bytes)
+        std.Vec.resize_u8(mut into, bytes, 0)
+        check(MediaSys.draw(handle.raw, size.0, size.1, mut into.slice_mut(0, bytes)))?
+        true
+    }
+}

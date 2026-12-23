@@ -1,0 +1,187 @@
+/// Subtitles from SubRip (`.srt`) and WebVTT (`.vtt`) files.
+namespace media
+
+/// Longest file read. Later text is ignored.
+priv const MAX_TEXT: u64 = 33554432
+priv const MAX_CUES: u64 = 200000
+
+/// Words to show from `start` until `end`, in seconds.
+@derive(Eq, Show)
+pub struct Cue {
+    start: f64
+    end: f64
+    text: str
+}
+
+/// Reads the cues of an SRT or WebVTT file, sorted by start time. A cue that cannot be read is
+/// skipped. Lines keep their breaks, and markup such as `<i>` is removed.
+pub fn subtitles(text: str) -> Vec<Cue> {
+    let src: [u8] = text
+    let len = std.num.min(src.len(), MAX_TEXT)
+    let cues: Vec<Cue> = []
+    let at: u64 = if text.starts_with("\u{FEFF}") { 3 } else { 0 }
+    while at < len && cues.len() < MAX_CUES {
+        let line = line_at(src, at, len)
+        at = line.next
+        let .Some(times) = timing(src[line.from..line.to]) else { continue }
+        let raw = std.bytes.Bytes.new()
+        while at < len {
+            let next = line_at(src, at, len)
+            if is_blank(src[next.from..next.to]) || timing(src[next.from..next.to]).is_some() { break }
+            if is_number(src[next.from..next.to]) && next.next < len {
+                let after = line_at(src, next.next, len)
+                if timing(src[after.from..after.to]).is_some() { break }
+            }
+            if !raw.is_empty() { raw.push_byte('\n') }
+            raw.push_bytes(src[next.from..next.to])
+            at = next.next
+        }
+        let words = plain(raw.view_of())
+        if times.1 > times.0 && !words.is_empty() {
+            cues.push(Cue { start: times.0, end: times.1, text: move words })
+        }
+    }
+    cues.sort_by { a, b => if a.start < b.start { .Less } else if a.start > b.start { .Greater } else { .Equal } }
+    cues
+}
+
+@derive(Copy)
+priv struct Line {
+    from: u64
+    to: u64
+    next: u64
+}
+
+priv fn line_at(src: [u8], from: u64, len: u64) -> Line {
+    let to = from
+    while to < len && src[to] != '\n' && src[to] != '\r' { to += 1 }
+    let next = if to + 1 < len && src[to] == '\r' && src[to + 1] == '\n' { to + 2 } else { to + 1 }
+    Line { from, to, next }
+}
+
+priv fn is_space(b: u8) -> bool { b == ' ' || b == '\t' }
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+priv fn is_blank(line: [u8]) -> bool {
+    for b in line { if !is_space(b) { return false } }
+    true
+}
+
+priv fn is_number(line: [u8]) -> bool {
+    let digits: u64 = 0
+    for b in line {
+        if is_digit(b) { digits += 1 } else if !is_space(b) { return false }
+    }
+    digits > 0
+}
+
+priv fn skip_spaces(line: [u8], from: u64) -> u64 {
+    let at = from
+    while at < line.len() && is_space(line[at]) { at += 1 }
+    at
+}
+
+/// `start --> end`, with any WebVTT cue settings after it ignored.
+priv fn timing(line: [u8]) -> Option<(f64, f64)> {
+    let start = clock(line, skip_spaces(line, 0))?
+    let arrow = skip_spaces(line, start.1)
+    if arrow + 3 > line.len() || line[arrow] != '-' || line[arrow + 1] != '-' || line[arrow + 2] != '>' {
+        return .None
+    }
+    let end = clock(line, skip_spaces(line, arrow + 3))?
+    if end.1 < line.len() && !is_space(line[end.1]) { return .None }
+    .Some((start.0, end.0))
+}
+
+/// `[hours:]minutes:seconds[.,]fraction` at `from`: its seconds, and where it stops.
+priv fn clock(line: [u8], from: u64) -> Option<(f64, u64)> {
+    let at = from
+    let total: f64 = 0.0
+    let parts: u64 = 0
+    loop {
+        let value: f64 = 0.0
+        let first = at
+        while at < line.len() && is_digit(line[at]) && at - first < 9 {
+            value = value * 10.0 + (line[at] - '0').to_f64()
+            at += 1
+        }
+        if at == first { return .None }
+        total = total * 60.0 + value
+        parts += 1
+        if parts == 3 || at >= line.len() || line[at] != ':' { break }
+        at += 1
+    }
+    if parts < 2 { return .None }
+    if at < line.len() && (line[at] == '.' || line[at] == ',') {
+        at += 1
+        let place: f64 = 0.0
+        let scale: f64 = 1.0
+        let first = at
+        while at < line.len() && is_digit(line[at]) && at - first < 9 {
+            place = place * 10.0 + (line[at] - '0').to_f64()
+            scale *= 10.0
+            at += 1
+        }
+        total += place / scale
+    }
+    .Some((total, at))
+}
+
+/// Drops `<i>`-style tags and `{\an8}`-style overrides, and decodes the entities WebVTT allows.
+priv fn plain(raw: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let at: u64 = 0
+    while at < raw.len() {
+        let b = raw[at]
+        if b == '<' || b == '{' {
+            if markup_end(raw, at) is .Some(end) {
+                at = end
+                continue
+            }
+        }
+        if b == '&' {
+            if entity(raw, at) is .Some(found) {
+                out.push_str(found.0)
+                at = found.1
+                continue
+            }
+        }
+        out.push_byte(b)
+        at += 1
+    }
+    let text = out.to_str() ?? ""
+    text.trim()
+}
+
+priv fn markup_end(raw: [u8], at: u64) -> Option<u64> {
+    if at + 1 >= raw.len() { return .None }
+    let next = raw[at + 1]
+    let close: u8 = if raw[at] == '{' { '}' } else { '>' }
+    let opens = if raw[at] == '{' {
+        next == '\\'
+    } else {
+        next == '/' || std.text.is_ascii_alpha(next) || (is_digit(next) && clock(raw, at + 1).is_some())
+    }
+    if !opens { return .None }
+    let end = at + 1
+    while end < raw.len() && raw[end] != '\n' && end - at < 1024 {
+        if raw[end] == close { return .Some(end + 1) }
+        end += 1
+    }
+    .None
+}
+
+priv fn entity(raw: [u8], at: u64) -> Option<(str, u64)> {
+    let names: [(str, str); 8] = [
+        ("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"),
+        ("&nbsp;", "\u{A0}"), ("&lrm;", "\u{200E}"), ("&rlm;", "\u{200F}"),
+    ]
+    for i in 0..8 {
+        let name: [u8] = names[i].0
+        if raw.len() - at >= name.len() && raw[at..at + name.len()].eq(name) {
+            return .Some((names[i].1.clone(), at + name.len()))
+        }
+    }
+    .None
+}

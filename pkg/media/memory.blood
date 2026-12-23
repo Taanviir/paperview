@@ -1,0 +1,200 @@
+/// `Player.Memory`: a player with no sound, no files and a clock the test moves by hand.
+namespace media
+
+/// What `Player.Memory` finds at a path.
+@derive(Eq, Show)
+pub struct Clip {
+    duration: f64
+    /// 0 by 0 for music.
+    width: u32 = 0
+    height: u32 = 0
+    failed: Option<str> = .None
+}
+
+priv struct Playing {
+    raw: u64
+    clip: Clip
+    position: f64 = 0.0
+    paused: bool = true
+    rate: f64 = 1.0
+    volume: f64 = 1.0
+    muted: bool = false
+    fresh: bool = true
+    frame_width: u32 = 0
+    frame_height: u32 = 0
+}
+
+priv struct Shelf {
+    clips: Map<str, Clip>
+    playing: Vec<Playing>
+    last: u64
+}
+
+/// Steers `Player.Memory` from a test.
+pub service MemoryPlayer {
+    /// Puts a clip at a path, for `Player.open` to find.
+    fn add(path: str, clip: Clip)
+    /// Moves every playing clip on by `seconds` of real time.
+    fn advance(seconds: f64)
+    fn rate(handle: Handle) -> f64 fails { Error }
+    /// 0 when muted.
+    fn loudness(handle: Handle) -> f64 fails { Error }
+    /// How many clips are open.
+    fn open_count() -> u64
+}
+
+priv fn locate(shelf: Shelf, handle: Handle) -> u64 fails { Error } {
+    for i in 0..shelf.playing.len() {
+        if shelf.playing[i].raw == handle.raw { return i }
+    }
+    fail .Closed
+}
+
+pub layer Player.Memory: Player, MemoryPlayer {
+    let shelf: Shared<Mutex<Shelf>> =
+        std.sync.Shared.new_mutex<Shelf>(Shelf { clips: Map.new(), playing: [], last: 0 })
+
+    fn add(path: str, clip: Clip) {
+        shelf.with_mutex { mut s => s.clips.insert(path.clone(), clip.clone()) }
+    }
+
+    fn advance(seconds: f64) {
+        shelf.with_mutex { mut s =>
+            for p in mut s.playing {
+                if !p.paused && p.position < p.clip.duration {
+                    p.position = std.f64.min(p.position + seconds * p.rate, p.clip.duration)
+                    p.fresh = true
+                }
+            }
+        }
+    }
+
+    fn rate(handle: Handle) -> f64 fails { Error } {
+        shelf.with_mutex { mut s => s.playing[locate(s, handle)?].rate }
+    }
+
+    fn loudness(handle: Handle) -> f64 fails { Error } {
+        shelf.with_mutex { mut s =>
+            let i = locate(s, handle)?
+            if s.playing[i].muted { 0.0 } else { s.playing[i].volume }
+        }
+    }
+
+    fn open_count() -> u64 {
+        shelf.with_mutex { mut s => s.playing.len() }
+    }
+
+    fn open(path: str) -> Handle fails { Error } {
+        check_path(path)?
+        shelf.with_mutex { mut s =>
+            let .Some(clip) = s.clips.lookup(path) else { fail Error.Failed { message: "The file was not found." } }
+            s.last += 1
+            s.playing.push(Playing { raw: s.last, clip: move clip })
+            Handle { raw: s.last }
+        }
+    }
+
+    fn close(handle: Handle) fails { Error } {
+        shelf.with_mutex { mut s =>
+            let _ = locate(s, handle)?
+            s.playing.retain { p => p.raw != handle.raw }
+        }
+    }
+
+    fn play(handle: Handle) fails { Error } {
+        shelf.with_mutex { mut s =>
+            let i = locate(s, handle)?
+            if s.playing[i].position >= s.playing[i].clip.duration { s.playing[i].position = 0.0 }
+            s.playing[i].paused = false
+        }
+    }
+
+    fn pause(handle: Handle) fails { Error } {
+        shelf.with_mutex { mut s =>
+            let i = locate(s, handle)?
+            s.playing[i].paused = true
+        }
+    }
+
+    fn seek(handle: Handle, seconds: f64) fails { Error } {
+        check_seek(seconds)?
+        shelf.with_mutex { mut s =>
+            let i = locate(s, handle)?
+            s.playing[i].position = std.f64.clamp(seconds, 0.0, s.playing[i].clip.duration)
+            s.playing[i].fresh = true
+        }
+    }
+
+    fn set_rate(handle: Handle, rate: f64) fails { Error } {
+        check_between(rate, MIN_RATE, MAX_RATE, "Speed")?
+        shelf.with_mutex { mut s =>
+            let i = locate(s, handle)?
+            s.playing[i].rate = rate
+        }
+    }
+
+    fn set_volume(handle: Handle, volume: f64) fails { Error } {
+        check_between(volume, 0.0, 1.0, "Volume")?
+        shelf.with_mutex { mut s =>
+            let i = locate(s, handle)?
+            s.playing[i].volume = volume
+        }
+    }
+
+    fn set_muted(handle: Handle, muted: bool) fails { Error } {
+        shelf.with_mutex { mut s =>
+            let i = locate(s, handle)?
+            s.playing[i].muted = muted
+        }
+    }
+
+    fn state(handle: Handle) -> State fails { Error } {
+        shelf.with_mutex { mut s =>
+            let i = locate(s, handle)?
+            let p: view Playing = s.playing[i]
+            if p.clip.failed.is_some() { return State { failed: p.clip.failed.clone() } }
+            let ended = p.position >= p.clip.duration
+            State {
+                ready: true
+                duration: p.clip.duration
+                position: p.position
+                playing: !p.paused && !ended
+                ended
+                has_video: p.clip.width > 0
+                width: p.clip.width
+                height: p.clip.height
+                buffered: p.clip.duration
+                frame_width: p.frame_width
+                frame_height: p.frame_height
+            }
+        }
+    }
+
+    /// Every pixel is a grey that brightens from the start of the clip to its end.
+    fn frame(handle: Handle, max_width: u32, max_height: u32, mut into: Vec<u8>) -> bool fails { Error } {
+        let picture: Option<(u64, u8)> = shelf.with_mutex { mut s =>
+            let i = locate(s, handle)?
+            let clip: view Clip = s.playing[i].clip
+            if clip.width == 0 || clip.failed.is_some() { return .None }
+            let size = fit(clip.width, clip.height, max_width, max_height)
+            let shade = if clip.duration > 0.0 { s.playing[i].position / clip.duration * 255.0 } else { 0.0 }
+            if !s.playing[i].fresh && s.playing[i].frame_width == size.0 && s.playing[i].frame_height == size.1 {
+                return .None
+            }
+            s.playing[i].fresh = false
+            s.playing[i].frame_width = size.0
+            s.playing[i].frame_height = size.1
+            .Some((size.0.to_u64() * size.1.to_u64(), std.f64.round(shade).to_u8()))
+        }
+        let .Some((pixels, grey)) = picture else { return false }
+        into.clear()
+        into.reserve(pixels * 4)
+        for _ in 0..pixels {
+            into.push(grey)
+            into.push(grey)
+            into.push(grey)
+            into.push(255)
+        }
+        true
+    }
+}

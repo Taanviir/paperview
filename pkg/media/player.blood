@@ -1,0 +1,105 @@
+/// Plays video and music files.
+///
+/// A program opens a file, polls `state`, and copies each new picture out with `frame`. The system
+/// plays the sound and keeps the picture in step with it.
+namespace media
+
+pub const MIN_RATE: f64 = 0.25
+pub const MAX_RATE: f64 = 3.0
+
+/// Longest side of a frame. A larger picture is scaled down to it.
+pub const MAX_SIDE: u32 = 16384
+
+@derive(Eq, Show)
+pub enum Error {
+    /// This system has no player.
+    Unsupported
+    /// The handle was closed, or never opened.
+    Closed
+    InvalidInput { message: str }
+    Failed { message: str }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Handle {
+    priv raw: u64
+}
+
+@derive(Eq, Show)
+pub struct State {
+    /// The length and picture size are known.
+    ready: bool = false
+    /// Seconds, or 0 until `ready`.
+    duration: f64 = 0.0
+    position: f64 = 0.0
+    playing: bool = false
+    ended: bool = false
+    has_video: bool = false
+    /// The size to show the picture at, upright and with square pixels.
+    width: u32 = 0
+    height: u32 = 0
+    /// Seconds of the file read so far.
+    buffered: f64 = 0.0
+    /// The size of the last picture `frame` returned.
+    frame_width: u32 = 0
+    frame_height: u32 = 0
+    /// Why the file cannot be played.
+    failed: Option<str> = .None
+}
+
+pub service Player {
+    /// Starts loading a file, paused at its start. A missing file fails here. One that cannot be
+    /// decoded is reported later, in `State.failed`.
+    fn open(path: str) -> Handle fails { Error }
+    fn close(handle: Handle) fails { Error }
+    /// Plays, from the start again once the end was reached.
+    fn play(handle: Handle) fails { Error }
+    fn pause(handle: Handle) fails { Error }
+    /// Moves to a time in seconds. Past the end means the end. Fails when the file does not give
+    /// its length, except for a jump to 0.
+    fn seek(handle: Handle, seconds: f64) fails { Error }
+    /// `MIN_RATE` to `MAX_RATE`.
+    fn set_rate(handle: Handle, rate: f64) fails { Error }
+    /// 0 to 1.
+    fn set_volume(handle: Handle, volume: f64) fails { Error }
+    fn set_muted(handle: Handle, muted: bool) fails { Error }
+    fn state(handle: Handle) -> State fails { Error }
+    /// Fills `into` with the newest picture as packed BGRA, scaled down to fit `max_width` by
+    /// `max_height`, where 0 means no limit. Returns false, leaving `into` alone, when the picture
+    /// and its size have not changed since the last call. `State.frame_width` and `frame_height`
+    /// give the size it was drawn at.
+    fn frame(handle: Handle, max_width: u32, max_height: u32, mut into: Vec<u8>) -> bool fails { Error }
+}
+
+/// The largest size with the picture's shape that fits the limits. It never enlarges.
+pub fn fit(width: u32, height: u32, max_width: u32, max_height: u32) -> (u32, u32) {
+    if width == 0 || height == 0 { return (0, 0) }
+    let w = width.to_f64()
+    let h = height.to_f64()
+    let limit_w = if max_width == 0 || max_width > MAX_SIDE { MAX_SIDE } else { max_width }
+    let limit_h = if max_height == 0 || max_height > MAX_SIDE { MAX_SIDE } else { max_height }
+    let scale = std.f64.min(1.0, std.f64.min(limit_w.to_f64() / w, limit_h.to_f64() / h))
+    (side(w * scale, limit_w), side(h * scale, limit_h))
+}
+
+priv fn side(length: f64, limit: u32) -> u32 {
+    std.f64.clamp(std.f64.round(length), 1.0, limit.to_f64()).to_u32()
+}
+
+priv fn check_path(path: str) fails { Error } {
+    if path.is_empty() || path.len() > 32768 || path.contains("\0") {
+        fail .InvalidInput { message: "That is not a file path." }
+    }
+}
+
+priv fn check_between(value: f64, low: f64, high: f64, what: str) fails { Error } {
+    if !(value >= low && value <= high) {
+        fail .InvalidInput { message: "$what must be between $low and $high." }
+    }
+}
+
+priv fn check_seek(seconds: f64) fails { Error } {
+    if !std.f64.is_finite(seconds) {
+        fail .InvalidInput { message: "That is not a time." }
+    }
+}
