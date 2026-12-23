@@ -70,9 +70,11 @@ const fitWidth = () => (docEl.style.width = viewer.clientWidth / state.zoom + 'p
 // they count only when the content really is larger than #doc.
 const docSize = $('doc-size');
 function sizeToScale() {
-  const scaled = (content, box, boxScaled) => Math.floor(content > box + 1 ? content * state.zoom : boxScaled) + 'px';
-  docSize.style.width = scaled(docEl.scrollWidth, docEl.clientWidth, viewer.clientWidth);
-  docSize.style.height = scaled(docEl.scrollHeight, docEl.clientHeight, docEl.getBoundingClientRect().height);
+  // As wide as the viewer by itself, unless the content is wider: a width in pixels is still the
+  // last one when the viewer narrows, and a scrollbar would flash along the bottom.
+  docSize.style.width = docEl.scrollWidth > docEl.clientWidth + 1 ? Math.floor(docEl.scrollWidth * state.zoom) + 'px' : '';
+  const tall = docEl.scrollHeight > docEl.clientHeight + 1;
+  docSize.style.height = Math.floor(tall ? docEl.scrollHeight * state.zoom : docEl.getBoundingClientRect().height) + 'px';
 }
 new ResizeObserver(sizeToScale).observe(docEl);
 
@@ -137,12 +139,15 @@ function onZoomWheel(e) {
   pinch.y = e.clientY - r.top;
 }
 
-// Hiding the file list or resizing the window refits a file that is still fitted, once
-// the size settles: refitting a long document every frame of the slide would stutter.
+// Hiding the file list or resizing the window refits a file that is still fitted, along the
+// way: it's only scaled then, and drawn sharp again once the size settles.
 let refitTimer;
 new ResizeObserver(() => {
-  fitWidth();
-  sizeToScale();
+  if (state.path && state.fit && !browsing()) applyZoom(fitZoom());
+  else {
+    fitWidth();
+    sizeToScale();
+  }
   clearTimeout(refitTimer);
   refitTimer = setTimeout(() => {
     if (!state.path) return;
