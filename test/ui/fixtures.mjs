@@ -83,7 +83,7 @@ async function longPdf() {
 // The parts every Office file has: a list of its types, and one that says where it starts.
 const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const rels = (list) => `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${list.map(([id, type, target]) => `<Relationship Id="${id}" Type="${REL}/${type}" Target="${target}"/>`).join('')}</Relationships>`;
-function office(start, types) {
+export function office(start, types) {
   const JSZip = require('jszip');
   const zip = new JSZip();
   const xml = (name, body) => zip.file(name, '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' + body);
@@ -100,7 +100,7 @@ function word() {
 }
 
 // Two slides with a line of text each, and nothing else a deck can do without.
-function deck() {
+export function deck() {
   const NS = `xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="${REL}" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"`;
   const slides = ['Opening slide', 'Closing slide'];
   const { xml, bytes } = office('ppt/presentation.xml', [['ppt/presentation.xml', 'presentationml.presentation.main'], ...slides.map((_, i) => [`ppt/slides/slide${i + 1}.xml`, 'presentationml.slide'])]);

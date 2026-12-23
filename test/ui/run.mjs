@@ -1,5 +1,8 @@
 // Runs the interface tests (cases.js) in the real app: pnpm test:ui
 //
+// pnpm shots runs it with --shots instead: it opens a sample folder (shots/) and takes the
+// pictures the site and the README show, into site/shots.
+//
 // It runs from WSL, on the packed app that build:win just made, dist/win-unpacked, under a
 // copy of its own Electron kept in Windows' temp folder. It has settings and files of its
 // own, so an installed Paperview is left alone.
@@ -8,8 +11,11 @@ import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { makeFixtures } from './fixtures.mjs';
+import { makeTrip } from './shots/trip.mjs';
 
 const require = createRequire(import.meta.url);
+const shots = process.argv[2] === '--shots';
+const DOCS = shots ? 'Weekend trip' : 'docs';
 const here = import.meta.dirname;
 const root = path.join(here, '..', '..');
 if (!process.env.WSL_DISTRO_NAME) {
@@ -28,8 +34,8 @@ const temp = run('wslpath', run('cmd.exe', '/c', 'echo %TEMP%'));
 const base = path.join(temp, 'paperview-ui-tests');
 
 const dir = path.join(base, 'run-' + process.pid);
-fs.mkdirSync(path.join(dir, 'docs'), { recursive: true });
-await makeFixtures(path.join(dir, 'docs'));
+fs.mkdirSync(path.join(dir, DOCS), { recursive: true });
+await (shots ? makeTrip : makeFixtures)(path.join(dir, DOCS));
 
 // The voice for reading aloud, so the tests don't download it each time.
 const voice = path.join(root, 'node_modules/.cache/voice');
@@ -46,7 +52,8 @@ if (!fs.existsSync(path.join(runtime, 'complete'))) {
 const app = path.join(runtime, 'resources', 'app');
 fs.rmSync(app, { recursive: true, force: true });
 fs.mkdirSync(app);
-for (const f of ['driver.js', 'cases.js']) fs.copyFileSync(path.join(here, f), path.join(app, f));
+fs.copyFileSync(path.join(here, 'driver.js'), path.join(app, 'driver.js'));
+fs.copyFileSync(path.join(here, shots ? 'shots/shots.js' : 'cases.js'), path.join(app, 'cases.js'));
 fs.writeFileSync(path.join(app, 'package.json'), JSON.stringify({ name: 'paperview-ui-tests', version: '0.0.0', main: 'driver.js' }));
 // PAPERVIEW_ASAR: another build to test.
 const asar = process.env.PAPERVIEW_ASAR || path.join(built, 'resources', 'app.asar');
@@ -54,8 +61,8 @@ fs.copyFileSync(asar, path.join(dir, 'paperview.asar'));
 fs.cpSync(asar + '.unpacked', path.join(dir, 'paperview.asar.unpacked'), { recursive: true });
 
 const config = {
-  app: win(path.join(dir, 'paperview.asar')), docs: win(path.join(dir, 'docs')), userData: win(path.join(dir, 'settings')),
-  out: win(dir), only: process.argv[2] || '',
+  app: win(path.join(dir, 'paperview.asar')), docs: win(path.join(dir, DOCS)), userData: win(path.join(dir, 'settings')),
+  out: win(dir), only: shots ? '' : process.argv[2] || '',
 };
 fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify(config));
 const child = spawn(path.join(runtime, 'Paperview.exe'), [config.docs, '--ui-config=' + win(path.join(dir, 'config.json'))], { cwd: dir, stdio: 'ignore' });
@@ -66,6 +73,7 @@ const report = path.join(dir, 'report.txt');
 const text = fs.existsSync(report) ? fs.readFileSync(report, 'utf8') : 'not ok - the app did not start\n';
 process.stdout.write(text);
 const passed = /^ok - all /m.test(text);
+if (shots && passed) fs.cpSync(path.join(dir, 'shots'), path.join(root, 'site', 'shots'), { recursive: true });
 if (passed) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 else console.log(`Pictures of the window when each failed: ${dir}`);
 process.exit(passed ? 0 : 1);

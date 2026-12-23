@@ -4,7 +4,7 @@ A small Windows app for reading Word documents, PDFs, slides, spreadsheets, imag
 
 Website: https://taanviir.github.io/paperview/
 
-![A Word document open in Paperview with a signature and a date placed on it](docs/images/document.png)
+![A PDF of train tickets open in Paperview, with the rest of the folder in the sidebar](site/shots/pdf.webp)
 
 ## Download
 
@@ -29,9 +29,11 @@ There's also a [portable version](https://github.com/Taanviir/paperview/releases
 - Lets you draw or load a signature, or type a line of text, and drag it onto a page.
 - Saves a signed copy of a Word document, a PDF or an image, and exports documents, slides and images to PDF. Spreadsheets and text files are for reading.
 
-| Slides | Your signature |
+| Slides | Pictures |
 | --- | --- |
-| ![A slide deck open in Paperview](docs/images/slides.png) | ![The signature pad](docs/images/signature.png) |
+| ![A slide deck open in Paperview](site/shots/slides.webp) | ![A picture of a lake open in Paperview](site/shots/picture.webp) |
+| **Videos** | **Folders** |
+| ![A video playing in Paperview](site/shots/video.webp) | ![A folder shown as cards](site/shots/folder.webp) |
 
 ## Docs
 
