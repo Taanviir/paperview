@@ -4,6 +4,7 @@
 
 import * as XLSX from '../../node_modules/xlsx/xlsx.mjs';
 import { readLook } from './sheet-look.mjs';
+import { calculator, isFault, parse, sheetsIn } from './sheet-formulas.mjs';
 
 // A sheet this big is shown in part: a table of a million cells would freeze the window.
 const MAX_CELLS = 250000;
@@ -43,6 +44,82 @@ function headingRows({ firstRow, firstCol, rows, kinds }, look) {
   return null;
 }
 
+// ---------- formulas without results, and conditions ----------
+
+const isDone = (v) => !(v instanceof Error);
+async function solve(name, look) {
+  const trees = new Map();
+  for (const text of [...look.unsolved.map((u) => u.formula), ...look.rules.flatMap((r) => r.formulas)]) {
+    if (!trees.has(text)) try { trees.set(text, parse(text)); } catch (e) { trees.set(text, e); }
+  }
+  const others = new Set([...trees.values()].flatMap((t) => (isDone(t) ? sheetsIn(t) : [])));
+  for (const other of others) {
+    const n = book.SheetNames.indexOf(other);
+    if (n >= 0) book.Sheets[other] ||= (await read(n)).Sheets[other];
+  }
+  // Another sheet's formulas without results: reading those as empty would give a wrong answer.
+  const unknown = new Map([...others].map((other) => [other, new Set(readLook(part, book.SheetNames.indexOf(other))?.unsolved.map((u) => u.r + ',' + u.c))]));
+  const open = new Map(look.unsolved.map((u) => [u.r + ',' + u.c, u]));
+  const sizeOf = (of) => {
+    const ws = book.Sheets[of];
+    // Only part of a long sheet is read, so nothing that counts its rows would be right.
+    if (!ws?.['!ref'] || (ws['!fullref'] && ws['!fullref'] !== ws['!ref'])) throw new Error('not all here');
+    const { e } = XLSX.utils.decode_range(ws['!ref']);
+    return { rows: e.r + 1, cols: e.c + 1 };
+  };
+  const work = calculator({
+    sizeOf,
+    cellAt(of, r, c) {
+      const waiting = of === name && open.get(r + ',' + c);
+      if (waiting) return resultOf(waiting);
+      if (of !== name && unknown.get(of)?.has(r + ',' + c)) return new Error('no result saved');
+      const cell = book.Sheets[of]?.['!data']?.[r]?.[c];
+      if (!cell || cell.t === 'z' || cell.v === undefined) return null;
+      return ['n', 's', 'b'].includes(cell.t) ? cell.v : new Error('a date or an error');
+    },
+  });
+  function resultOf(u) {
+    if (!('result' in u)) {
+      u.result = new Error('goes round in a circle');
+      try {
+        const tree = trees.get(u.formula);
+        u.result = isDone(tree) ? work(tree, { sheet: name }) : tree;
+      } catch (e) { u.result = e; }
+    }
+    return u.result;
+  }
+  look.unsolved.forEach(resultOf);
+
+  const compared = { equal: '=', notEqual: '<>', lessThan: '<', greaterThan: '>', lessThanOrEqual: '<=', greaterThanOrEqual: '>=' };
+  const end = XLSX.utils.decode_range(book.Sheets[name]['!ref']).e;
+  const stopped = new Set(), changes = new Map();
+  for (const { areas, type, operator, formulas, change, last } of look.rules) {
+    const [first, second] = formulas.map((f) => trees.get(f));
+    if (!first || !isDone(first) || (second && !isDone(second))) continue;
+    // cellIs compares the cell itself, which a formula here would write as its own address.
+    const { from } = areas[0];
+    const own = { from: { ...from, rowFixed: false, colFixed: false }, sheet: null };
+    const test = type === 'expression' ? first
+      : type !== 'cellIs' ? null
+      : compared[operator] ? { op: compared[operator], args: [own, first] }
+      : operator === 'between' && second ? { call: 'AND', args: [{ op: '>=', args: [own, first] }, { op: '<=', args: [own, second] }] }
+      : operator === 'notBetween' && second ? { call: 'OR', args: [{ op: '<', args: [own, first] }, { op: '>', args: [own, second] }] } : null;
+    if (!test) continue;
+    try {
+      for (const area of areas) for (let r = area.from.r; r <= Math.min(area.to.r, end.r); r++) for (let c = area.from.c; c <= Math.min(area.to.c, end.c); c++) {
+        const key = r + ',' + c;
+        if (stopped.has(key)) continue;
+        let holds = false;
+        try { holds = work(test, { sheet: name, down: r - from.r, across: c - from.c }); } catch (e) { if (!isFault(e)) throw e; }
+        if (!holds || typeof holds === 'string') continue;
+        changes.set(key, { ...change, ...changes.get(key) });  // the rule that comes first wins
+        look.change(r, c, changes.get(key));
+        if (last) stopped.add(key);
+      }
+    } catch { /* it needs something this can't work out: the cells keep their own look */ }
+  }
+}
+
 async function sheet(i) {
   const name = book.SheetNames[i];
   book.Sheets[name] ||= (await read(i)).Sheets[name];
@@ -51,6 +128,9 @@ async function sheet(i) {
   const { s, e } = XLSX.utils.decode_range(ws['!ref']);
   const cols = e.c - s.c + 1;
   const lastRow = Math.min(e.r, s.r + Math.floor(MAX_CELLS / cols) - 1, s.r + MAX_ROWS - 1);
+  let look = null;
+  try { look = readLook(part, i); } catch (e) { console.warn('Drawn plain:', e); }
+  if (look && (look.unsolved.length || look.rules.length)) await solve(name, look);
   const rows = [], kinds = [];
   for (let r = s.r; r <= lastRow; r++) {
     const text = [], kind = [];
@@ -62,9 +142,15 @@ async function sheet(i) {
     rows.push(text);
     kinds.push(kind);
   }
+  for (const { r, c, formula, result } of look?.unsolved || []) {
+    if (r < s.r || r > lastRow || c < s.c || c > e.c) continue;
+    const failed = result instanceof Error;
+    rows[r - s.r][c - s.c] = failed ? (isFault(result) ? result.message : '=' + (formula.length > 40 ? formula.slice(0, 40) + '…' : formula))
+      : typeof result === 'number' ? XLSX.SSF.format(look.lookAt(r, c).format || 0, result)
+      : typeof result === 'boolean' ? String(result).toUpperCase() : result ?? '0';
+    kinds[r - s.r][c - s.c] = failed && isFault(result) ? 'err' : typeof result === 'number' ? 'num' : '';
+  }
   const merges = (ws['!merges'] || []).filter((m) => m.s.r <= lastRow);
-  let look = null;
-  try { look = readLook(part, i); } catch (e) { console.warn('Drawn plain:', e); }
   // looks[row][column]: which of styles, counted from 1, or 0 for a plain cell.
   const looks = [], styles = [], wraps = [];
   if (look) {

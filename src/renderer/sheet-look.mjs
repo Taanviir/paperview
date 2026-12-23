@@ -8,6 +8,8 @@ const attrsOf = (tag = '') => Object.fromEntries([...tag.matchAll(/([\w:]+)\s*=\
 // The elements with this name, which can't hold others of the same name.
 const all = (xml, name) => [...xml.matchAll(new RegExp(`<${name}(\\s[^>]*?)?(?:/>|>([\\s\\S]*?)</${name}>)`, 'g'))].map((m) => ({ ...attrsOf(m[1]), xml: m[2] || '' }));
 const one = (xml, name) => all(xml, name)[0];
+// Text as the file means it.
+const unescaped = (s) => s.replace(/&(?:#x([\da-f]+)|#(\d+)|(lt|gt|quot|apos|amp));/gi, (_, hex, dec, name) => (name ? { lt: '<', gt: '>', quot: '"', apos: "'", amp: '&' }[name] : String.fromCodePoint(hex ? parseInt(hex, 16) : dec)));
 const isOn = (el) => Boolean(el) && !['0', 'false', 'none'].includes(el.val);
 
 // ---------- colours ----------
@@ -50,7 +52,7 @@ function lineCss(line, hex) {
 
 const readable = (fill) => (lightness(fill) > 0.55 ? '1F1F23' : 'FFFFFF');
 
-function textCss({ fill, colour, bold, italic, underline, strike, size, across, down, indent }) {
+function textCss({ fill, colour, bold, italic, underline, strike, mono, size, across, down, indent }) {
   const css = [];
   const light = `oklch(from #${colour || 'FFFFFF'} 0.86 min(c, 0.1) h)`;
   if (fill && lightness(fill) > 0.7) css.push(`background: light-dark(#${fill}, oklch(from #${fill} 0.36 min(c * 1.2, 0.09) h))`, `color: light-dark(#${colour || readable(fill)}, ${light})`);
@@ -59,6 +61,7 @@ function textCss({ fill, colour, bold, italic, underline, strike, size, across, 
   if (bold) css.push('font-weight: 600');
   if (italic) css.push('font-style: italic');
   if (underline || strike) css.push(`text-decoration: ${[underline && 'underline', strike && 'line-through'].filter(Boolean).join(' ')}`);
+  if (mono) css.push('font-family: Consolas, monospace');
   if (size) css.push(`font-size: ${size}px`);
   if (across) css.push(`text-align: ${across}`);
   if (down) css.push(`vertical-align: ${down}`);
@@ -77,9 +80,11 @@ function readStyles(xml, themeXml) {
     return /^[\dA-F]{6}$/.test(hex) ? tinted(hex, Number(el.tint) || 0) : null;
   };
   const inside = (name) => one(xml, name)?.xml || '';
-  const fonts = all(inside('fonts'), 'font').map(({ xml: f }) => ({
-    colour: colourOf(one(f, 'color')), bold: isOn(one(f, 'b')), italic: isOn(one(f, 'i')), underline: isOn(one(f, 'u')), strike: isOn(one(f, 'strike')), points: Number(one(f, 'sz')?.val) || 11,
-  }));
+  const fontOf = ({ xml: f }) => ({
+    colour: colourOf(one(f, 'color')), bold: isOn(one(f, 'b')), italic: isOn(one(f, 'i')), underline: isOn(one(f, 'u')), strike: isOn(one(f, 'strike')),
+    points: Number(one(f, 'sz')?.val) || 11, mono: /^(consolas|courier|cascadia|lucida console|menlo|monaco)|\bmono\b/i.test(one(f, 'name')?.val || ''),
+  });
+  const fonts = all(inside('fonts'), 'font').map(fontOf);
   const fills = all(inside('fills'), 'fill').map(({ xml: f }) => {
     const pattern = one(f, 'patternFill');
     if (!pattern) return colourOf(one(f, 'color'));  // a gradient: its first colour
@@ -90,6 +95,7 @@ function readStyles(xml, themeXml) {
     const el = one(b, side);
     return [side, el?.style ? lineCss(el.style, colourOf(one(el.xml, 'color'))) : ''];
   })));
+  const formats = Object.fromEntries(all(inside('numFmts'), 'numFmt').map((f) => [f.numFmtId, unescaped(f.formatCode || '')]));
   const looks = all(inside('cellXfs'), 'xf').map((xf) => {
     const font = fonts[xf.fontId] || {};
     const at = one(xf.xml, 'alignment') || {};
@@ -102,9 +108,17 @@ function readStyles(xml, themeXml) {
       indent: Number(at.indent) || 0,
       wrap: ['1', 'true'].includes(at.wrapText),
       border: borders[xf.borderId] || {},
+      format: formats[xf.numFmtId] ?? (Number(xf.numFmtId) || 0),
     };
   });
-  return { looks, theme };
+  // What a condition changes about a cell: only what it names.
+  const changes = all(inside('dxfs'), 'dxf').map(({ xml: d }) => {
+    const pattern = one(one(d, 'fill')?.xml || '', 'patternFill');
+    const font = fontOf(one(d, 'font') || { xml: '' });
+    const fill = pattern && (colourOf(one(pattern.xml, 'bgColor')) || colourOf(one(pattern.xml, 'fgColor')));
+    return Object.fromEntries(Object.entries({ fill, colour: font.colour, bold: font.bold, italic: font.italic, underline: font.underline, strike: font.strike }).filter(([, v]) => v));
+  });
+  return { looks, theme, changes };
 }
 
 // ---------- one sheet ----------
@@ -133,7 +147,7 @@ export function readLook(parts, i) {
   const file = full(rels('xl/_rels/workbook.xml.rels')[all(one(book, 'sheets')?.xml || '', 'sheet')[i]?.id] || '', 'xl');
   const xml = parts(file);
   if (!xml) return null;
-  const { looks, theme } = readStyles(parts('xl/styles.xml'), parts('xl/theme/theme1.xml'));
+  const { looks, theme, changes } = readStyles(parts('xl/styles.xml'), parts('xl/theme/theme1.xml'));
 
   const cells = [];  // cells[row][column]: which of looks
   const used = [];  // how many cells have each of looks
@@ -163,8 +177,31 @@ export function readLook(parts, i) {
   const tables = Object.values(rels(sheetRels)).filter((t) => /tables\/[^/]+$/.test(t))
     .map((t) => one(plain(parts(full(t, 'xl/worksheets')) || ''), 'table')).filter(Boolean).map((t) => tableLook(t, theme)).filter(Boolean);
 
+  const end = xml.slice(xml.lastIndexOf('</', xml.search(/<(?:\w+:)?conditionalFormatting/)));
+  const rules = all(plain(end), 'conditionalFormatting').flatMap(({ sqref = '', xml: group }) => {
+    const areas = sqref.split(/\s+/).map((a) => a.split(':').map(cellAt)).filter(([from]) => from).map(([from, to = from]) => ({ from, to }));
+    return all(group, 'cfRule').map((rule) => ({
+      areas, type: rule.type, operator: rule.operator, priority: Number(rule.priority) || 0, last: rule.stopIfTrue === '1',
+      formulas: all(rule.xml, 'formula').map((f) => unescaped(f.xml)), change: changes[rule.dxfId],
+    }));
+  }).filter((rule) => rule.change && rule.areas.length).sort((a, b) => a.priority - b.priority);
+  // Formulas saved without a result. One marked as text has an empty one.
+  const unsolved = [];
+  if (/<(\w+:)?f[ >]/.test(xml)) {
+    for (const m of xml.matchAll(/<(?:\w+:)?c ([^>]*[^>/])>\s*<(?:\w+:)?f(?: [^>]*[^>/])?>([^<]+)<\/(?:\w+:)?f>\s*(?:<(?:\w+:)?v\s*\/>|<(?:\w+:)?v><\/(?:\w+:)?v>)?\s*<\/(?:\w+:)?c>/g)) {
+      const { r = '', t } = attrsOf(m[1]);
+      const at = t !== 'str' && cellAt(r);
+      if (at) unsolved.push({ ...at, formula: unescaped(m[2]) });
+    }
+  }
+
+  const changed = new Map();  // "row,column" -> what a condition changes there
   const NONE = { border: {} };
   const lookAt = (r, c) => {
+    const change = changed.size && changed.get(r + ',' + c);
+    return change ? { ...ownLook(r, c), ...change } : ownLook(r, c);
+  };
+  const ownLook = (r, c) => {
     const own = looks[cells[r]?.[c]] || NONE;
     const table = tables.find((t) => r >= t.from.r && r <= t.to.r && c >= t.from.c && c <= t.to.c);
     if (!table) return own;
@@ -173,12 +210,13 @@ export function readLook(parts, i) {
   };
   const known = new Map();  // the same few looks side by side, again and again
   return {
-    lookAt,
+    lookAt, rules, unsolved,
+    change: (r, c, what) => changed.set(r + ',' + c, what),
     // A line between two cells can belong to either, and the browser would give it to the
     // left or upper one, line or not. So that one gets it. to: where a merged cell ends.
     cssAt: (r, c, to = { r, c }) => {
       const row = cells[r], last = cells[to.r];
-      const key = tables.length ? null : `${row?.[c]},${row?.[to.c]},${row?.[to.c + 1]},${last?.[c]},${cells[to.r + 1]?.[c]}`;
+      const key = tables.length || (changed.size && changed.has(r + ',' + c)) ? null : `${row?.[c]},${row?.[to.c]},${row?.[to.c + 1]},${last?.[c]},${cells[to.r + 1]?.[c]}`;
       if (known.has(key)) return known.get(key);
       const look = lookAt(r, c);
       const lines = {

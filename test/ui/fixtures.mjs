@@ -19,6 +19,7 @@ export async function makeFixtures(dir) {
   for (let i = 1; i <= 8; i++) put(`more/item ${i}.txt`, `Item ${i}\n`);
   put('book.xlsx', workbook());
   put('styled.xlsx', await styled());
+  put('checks.xlsx', await checks());
   put('report.docx', await word());
   put('paper.pdf', await pdf());
   put('deck.pptx', await deck());
@@ -49,6 +50,25 @@ async function styled() {
     [/<fills[^]*<\/fills>/, '<fills><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFAA2020"/></patternFill></fill></fills>'],
     [/<cellXfs[^]*<\/cellXfs>/, '<cellXfs><xf fontId="0" fillId="0" borderId="0"/><xf fontId="0" fillId="1" borderId="0"/></cellXfs>']);
   await change('xl/worksheets/sheet1.xml', [/<c r="([AB]1)"/g, '<c r="$1" s="1"']);
+  return zip.generateAsync({ type: 'nodebuffer' });
+}
+
+// As a script writes it: a formula with no result saved, a condition that colours a cell, and
+// a note too long for the empty cells beside it. Wider than the window.
+async function checks() {
+  const XLSX = require('xlsx');
+  const sheet = XLSX.utils.aoa_to_sheet([['TOTAL'], ['A note that goes on past every column beside it. '.repeat(12)], ['Check', 'Status', 'Notes', 'More'], ['Disk', 'DONE', 'a', 'b'], ['Network', 'WAITING', 'c', 'd']]);
+  sheet['!cols'] = [{ wch: 20 }, { wch: 15 }, { wch: 70 }, { wch: 70 }];
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book, sheet, 'Checks');
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['TWO', 'x']]), 'Totals');
+  const zip = await require('jszip').loadAsync(XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }));
+  const change = async (name, from, to) => zip.file(name, (await zip.file(name).async('string')).replace(from, to));
+  await change('xl/styles.xml', /<dxfs[^>]*\/>/, '<dxfs count="1"><dxf><fill><patternFill patternType="solid"><bgColor rgb="FF22AA44"/></patternFill></fill></dxf></dxfs>');
+  await change('xl/worksheets/sheet1.xml', /<c r="A1"[^]*?<\/c>/, '<c r="A1"><f>"Done "&amp;COUNTIFS($B$4:$B$5,"DONE",$C$4:$C$5,"&lt;&gt;")&amp;"/2"</f><v></v></c>');
+  await change('xl/worksheets/sheet1.xml', /<c r="D5"[^]*?<\/c>/, '<c r="D5"><f>Totals!A1+1</f><v></v></c>');
+  await change('xl/worksheets/sheet2.xml', /<c r="A1"[^]*?<\/c>/, '<c r="A1"><f>1+1</f><v></v></c>');
+  await change('xl/worksheets/sheet1.xml', '</sheetData>', '</sheetData><conditionalFormatting sqref="B4:B5"><cfRule type="expression" priority="1" dxfId="0"><formula>B4="DONE"</formula></cfRule></conditionalFormatting>');
   return zip.generateAsync({ type: 'nodebuffer' });
 }
 

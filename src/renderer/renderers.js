@@ -808,6 +808,12 @@ async function renderSheet(bytes, host, path) {
     head.className = 'sheet-head';
     head.append(makeTable([headRow]));
 
+    // Bold, larger and fixed-width text is wider than it measures here.
+    const scaleOf = (look) => {
+      const css = ws.styles[look - 1] || '';
+      return ((parseFloat(/font-size: ([\d.]+)/.exec(css)?.[1]) || 13) / 13) * (css.includes('font-family') ? 1.4 : 1.15);
+    };
+    const fillOf = (r, c) => /background: [^;]*/.exec(ws.styles[ws.looks[r - firstRow]?.[c - firstCol] - 1])?.[0];
     // The text that runs on does so only while it fits: over a cell with text it would cover it.
     const running = new Map();  // the cell's element -> where it is, and how wide its text is
     const runOn = (cells = running) => {
@@ -842,11 +848,18 @@ async function renderSheet(bytes, host, path) {
           const kind = ws.kinds[r - firstRow][c - firstCol];
           const look = ws.looks[r - firstRow]?.[c - firstCol];
           if (kind || look) td.className = kind + (look ? ' s' + look : '');
-          // Bold and larger text is wider than it measures here.
-          if (text.length * 5 > widths[c - firstCol + 1] && runsOn(r, c)) mayRun.set(td, { r, c, wide: textWidth([text]) * 1.15 * (parseFloat(/font-size: ([\d.]+)/.exec(ws.styles[look - 1])?.[1]) || 13) / 13 });
+          if (text.length * 7 * scaleOf(look) > widths[c - firstCol + 1] && runsOn(r, c)) {
+            const wide = textWidth([text]) * scaleOf(look);
+            let room = widths[c - firstCol + 1], to = c;
+            while (to < lastCol && !textAt(r, to + 1) && alone(r, to + 1) && fillOf(r, to + 1) === fillOf(r, c)) room += widths[++to - firstCol + 1];
+            // Too long even for the empty cells beside it: it takes them all, and wraps there.
+            if (wide > room) td.colSpan = to - c + 1;
+            else mayRun.set(td, { r, c, wide });
+          }
           const span = spans.get(r + ',' + c);
           if (span) [td.rowSpan, td.colSpan] = span;
           tr.append(td);
+          if (!span) c += td.colSpan - 1;
         }
         rows.push(tr);
       }

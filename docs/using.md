@@ -256,7 +256,9 @@ Paperview's other shortcuts work from the editor too, such as Ctrl+P and Ctrl+B.
 
 ## Spreadsheets and text
 
-Spreadsheets open with a tab for each sheet, column letters and row numbers, merged cells, column widths and the number formats from the file. In .xlsx and .xlsm files the cells also keep their colours, bold and italic text, borders and alignment, and pale colours go darker in the dark theme. Charts, pictures and colours that depend on a cell's value (conditional formatting) aren't shown. A very large sheet shows its first 5,000 rows.
+Spreadsheets open with a tab for each sheet, column letters and row numbers, merged cells, column widths and the number formats from the file. In .xlsx and .xlsm files the cells also keep their colours, bold and italic text, borders and alignment, and pale colours go darker in the dark theme. So do colours that depend on a cell's value, when a rule compares cells or uses a formula. Colour scales, data bars, charts and pictures aren't shown.
+
+A file made by a script can hold formulas with no results saved. Paperview works out the common ones, such as SUM, COUNTIFS and IF, and shows the formula itself for the others. A very large sheet shows its first 5,000 rows.
 
 Long text wraps instead of making a column very wide. The heading row stays in view as you scroll: the rows frozen in Excel, or the first row that looks like headings.
 

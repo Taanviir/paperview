@@ -178,6 +178,18 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
       await main.until("(() => { const cell = document.querySelector('.sheet-rows td'), at = cell.getBoundingClientRect(); return viewer.scrollTop > 1000 && document.elementFromPoint(at.left + 5, at.top + 5) === cell; })()", 'the headings to stay in view');
     },
 
+    'a sheet works out formulas saved without results, and colours cells by their conditions': async () => {
+      await open('checks.xlsx');
+      await main.until("document.querySelector('.sheet-rows td')?.textContent === 'Done 1/2'", 'the result of the formula');
+      // It rests on a result another sheet hasn't saved either, so it's shown as it is.
+      await main.until("[...document.querySelectorAll('.sheet-rows td')].some((c) => c.textContent === '=Totals!A1+1')", 'the formula itself');
+      const cell = (text) => `[...document.querySelectorAll('.sheet-rows td')].find((c) => c.textContent.startsWith('${text}'))`;
+      const [done, waiting] = await main.js(`[${cell('DONE')}, ${cell('WAITING')}].map((c) => getComputedStyle(c).backgroundColor)`);
+      if (done !== 'rgb(34, 170, 68)' || waiting === done) throw new Error(`done is ${done}, waiting ${waiting}`);
+      const [note, column] = await main.js(`[${cell('A note')}, ${cell('Disk')}].map((c) => c.offsetWidth)`);
+      if (note < column * 4) throw new Error(`the note is ${note}px wide, its column ${column}px`);
+    },
+
     'an HTML file runs as a page, and its code can be read': async () => {
       await open('page.html');
       const page = await pageAt(/page\.html/);
