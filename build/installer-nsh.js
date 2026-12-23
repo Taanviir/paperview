@@ -33,9 +33,6 @@ const ICON = `'"${EXE}",0'`;
 const set = (key, name, value) => `  WriteRegStr HKCU "${key}" "${name}" ${value}`;
 
 const install = [
-  '  ; Left from the PowerShell installer that came before this one.',
-  '  DeleteRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Paperview"',
-  '  Delete "$INSTDIR\\uninstall.ps1"',
   set(`${C}\\Applications\\${APP}.exe`, 'FriendlyAppName', `"${APP}"`),
   set(`${C}\\Applications\\${APP}.exe\\shell\\open\\command`, '', OPEN),
   ...EXTS.flatMap((ext) => [

@@ -60,7 +60,7 @@ window.api.updateState().then(showUpdate);
 
 // The first start after an update says so, once.
 about.then(({ version, news }) => {
-  const before = localStorage.getItem('version') || (localStorage.getItem('session') && 'older');
+  const before = localStorage.getItem('version');
   localStorage.setItem('version', version);
   if (before && before !== version && news.some((n) => n.version === version)) offer("What's new", `Paperview was updated to ${version}`);
 });

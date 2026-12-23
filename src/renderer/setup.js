@@ -5,7 +5,7 @@ const setup = { steps: [], at: 0, folders: new Set(), done: null };
 
 // Resolves once the user is through, or at once if this isn't the first start.
 async function firstStart() {
-  if (localStorage.getItem('setUp') || localStorage.getItem('session')) return localStorage.setItem('setUp', 'yes');
+  if (localStorage.getItem('setUp')) return;
   const { installed } = await about;
   setup.steps = [...document.querySelectorAll('.setup-step')].filter((s) => installed || s.dataset.step !== 'files');
   $('setup-dots').replaceChildren(...setup.steps.map(() => document.createElement('i')));

@@ -1,8 +1,6 @@
 // Checks that stamps land in the paragraph the viewer showed them next to,
 // and that the saved package is still well formed.
 const assert = require('assert');
-const fs = require('fs');
-const path = require('path');
 const JSZip = require('jszip');
 const { DOMParser, XMLSerializer } = require('@xmldom/xmldom');
 const { applyStamps, tagParagraphs } = require('../src/renderer/docx-edit.js');
@@ -41,8 +39,6 @@ const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJA
 
 (async () => {
   const input = await sampleDocx();
-  fs.mkdirSync(path.join(__dirname, 'fixtures'), { recursive: true });
-  fs.writeFileSync(path.join(__dirname, 'fixtures', 'sample.docx'), input);
 
   // The viewer tags paragraphs in docx-preview's parse tree; the numbers must agree with docx-edit's XML walk.
   global.DOMParser = DOMParser;
@@ -94,8 +90,6 @@ const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJA
   const reparsed = await docx.parseAsync(out, {});
   const drawings = JSON.stringify(reparsed.documentPart.body, (k, v) => (k === 'parent' ? undefined : v)).match(/"type":"image"/g) || [];
   assert.strictEqual(drawings.length, 2);
-
-  fs.writeFileSync(path.join(__dirname, 'fixtures', 'sample-stamped.docx'), out);
 
   // Some generators name the main part differently; the root rels point to it.
   const renamed = await JSZip.loadAsync(await applyStamps(await sampleDocx('word/document2.xml'), [

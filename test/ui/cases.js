@@ -355,7 +355,7 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
     },
 
     'the first start sets things up, once': async () => {
-      await main.js("localStorage.removeItem('setUp'); localStorage.removeItem('session'); void firstStart()");
+      await main.js("localStorage.removeItem('setUp'); void firstStart()");
       await main.until(shown('setup'));
       assert.equal(await main.js("document.querySelector('.main').inert"), true, 'the rest waits');
       await main.click('#setup-folders [data-folder="desktop"]');
