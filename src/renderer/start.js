@@ -167,7 +167,12 @@ document.addEventListener('keydown', (e) => {
   else if ((e.key === 'Delete' || e.key === 'Backspace') && state.selected && !editing) removeStamp(state.selected);
   else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !mod && !e.altKey && !editing && !state.selected && !$('sign-dialog').open) {
     e.preventDefault();
-    stepFile(e.key === 'ArrowLeft' ? -1 : 1, e.repeat);
+    const way = e.key === 'ArrowLeft' ? -1 : 1;
+    // A page wider than the window scrolls, and stops at its edge: going on to the next file
+    // from there would take the user away while they hold the key down. At once, since a press
+    // cuts short the smooth scrolling of the one before it.
+    if (viewer.scrollWidth > viewer.clientWidth + 1) viewer.scrollLeft += way * 80;
+    else stepFile(way, e.repeat);
   }
 });
 document.addEventListener('keyup', (e) => { if (e.key.startsWith('Arrow')) openFollowed(); });

@@ -190,6 +190,20 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
       if (note < column * 4) throw new Error(`the note is ${note}px wide, its column ${column}px`);
     },
 
+    'the arrow keys scroll a page wider than the window, and change files otherwise': async () => {
+      await open('checks.xlsx');
+      await main.until("document.querySelector('.sheet-rows td')?.textContent === 'Done 1/2' && viewer.scrollWidth > viewer.clientWidth + 100", 'a sheet wider than the window');
+      for (let i = 0; i < 3; i++) await main.key('ArrowRight');
+      await main.until('viewer.scrollLeft > 190', 'every press to scroll the sheet sideways');
+      await main.js('viewer.scrollLeft = 1e6');
+      await main.key('ArrowRight');
+      await wait(300);
+      assert.equal(await main.js("state.path.split(/[\\\\/]/).pop()"), 'checks.xlsx');
+      await open('notes.txt');
+      await main.key('ArrowRight');
+      await main.until("!state.path.endsWith('notes.txt')", 'the next file');
+    },
+
     'an HTML file runs as a page, and its code can be read': async () => {
       await open('page.html');
       const page = await pageAt(/page\.html/);

@@ -33,7 +33,7 @@ You can also drop a file or folder on the window, or use the right-click menu if
 
 A folder opens with every file in it and its subfolders, grouped by subfolder. Type in the search box over the list, or press Ctrl+Shift+F first, to narrow it. Esc clears the box, and Esc again goes into the list. Hidden and system folders are skipped.
 
-With a single file open, the sidebar lists the other files in its folder. Click one to switch to it, or step through the list with the arrow keys: ← and → from anywhere, ↑ and ↓ in the list. They skip files in folded folders. Click a folder to [browse it](#browsing-folders), or the arrow beside it to only fold or unfold it. Opening a file unfolds the folders above it.
+With a single file open, the sidebar lists the other files in its folder. Click one to switch to it, or step through the list with the arrow keys: ← and → from anywhere, ↑ and ↓ in the list. On a page wider than the window, such as a wide spreadsheet or one you've zoomed into, ← and → scroll sideways instead, and stop at the edge. Stepping skips files in folded folders. Click a folder to [browse it](#browsing-folders), or the arrow beside it to only fold or unfold it. Opening a file unfolds the folders above it.
 
 If you open a file from somewhere else, such as from Explorer, the list changes to that file's folder. Going back to a file from the first folder brings its list back.
 
@@ -78,7 +78,7 @@ Click the list, or press Ctrl+Shift+F then ↓, to move through it with the keyb
 | Space | Fold or unfold the folder |
 | → on a folder | Unfold it, then step into it |
 | ← on a folder | Fold it, or go up to its parent |
-| ← → on a file | Previous and next file, as anywhere else |
+| ← → on a file | Previous and next file, or scroll sideways, as anywhere else |
 | A letter | Jump to the next row starting with it |
 | Shift+F10 or the menu key on a folder | Hide it (as right-click does) |
 
@@ -302,7 +302,7 @@ F1, or **⋯** and **Keyboard shortcuts**, shows these in the app.
 | F7, Shift+F7 | Next and previous change |
 | Ctrl+W | Close the file |
 | Ctrl+Tab | Flip between the last two files |
-| ← → | Previous and next file in the list, or 5 seconds back or on in a [video](#videos-and-music) |
+| ← → | Previous and next file in the list, sideways on a page wider than the window, or 5 seconds back or on in a [video](#videos-and-music) |
 | Alt+← Alt+→, mouse side buttons | Back and forward |
 | Ctrl+F | Find in the document |
 | F3, Shift+F3 | Next and previous match |
