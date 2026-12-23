@@ -1,0 +1,94 @@
+/// JBIG2 pattern dictionaries and the halftone regions drawn with them.
+namespace scancodec
+
+/// The most patterns a halftone may be across times down.
+priv const MAX_CELLS: u64 = 1 << 23
+
+/// Cuts a pattern dictionary's bitmap into its patterns.
+fn patterns(d: [u8], from: u64, to: u64, fax_codes: FaxCodes, mut work: Work) -> Vec<Bits> fails { Error } {
+    if from + 7 > to { fail .Malformed }
+    let flags = d[from].to_u64()
+    let w = d[from + 1].to_u64()
+    let h = d[from + 2].to_u64()
+    let count = std.bytes.load_u32_be(d, from + 3).to_u64() + 1
+    if w == 0 || h == 0 { fail .Malformed }
+    if count > 0x1_0000 { fail .TooLarge }
+    let template = (flags >> 1) & 3
+    let sheet: Bits = if flags & 1 != 0 {
+        let at = from + 7
+        mmr(fax_codes, d, mut at, to, w * count, h)?
+    } else {
+        let at = usual_at(template)
+        at[0] = At { x: 0 - w.to_i64(), y: 0 }
+        let m = Mq.new(d, from + 7, to)
+        let cx = Vec.zeroed_u8(generic_contexts(template))
+        generic(d, mut m, mut cx, Generic { w: w * count, h, template, at }, .None, mut work)?
+    }
+    let out: Vec<Bits> = Vec.with_capacity(count)
+    for i in 0..count { out.push(sheet.columns(i * w, w)?) }
+    out
+}
+
+/// Draws the halftone at `from` on `out`. On a failure what was drawn stays.
+fn halftone(d: [u8], from: u64, to: u64, patterns: Vec<Bits>, fax_codes: FaxCodes, mut out: Bits, mut work: Work) fails { Error } {
+    if from + 21 > to || patterns.len() == 0 { fail .Malformed }
+    let flags = d[from].to_u64()
+    let template = (flags >> 1) & 3
+    let mix = Mix.of((flags >> 4) & 7)
+    if flags & 0x80 != 0 { out.data.items.fill(0xff) }
+    let w = std.bytes.load_u32_be(d, from + 1).to_u64()
+    let h = std.bytes.load_u32_be(d, from + 5).to_u64()
+    let x0 = std.bytes.load_i32_be(d, from + 9).to_i64()
+    let y0 = std.bytes.load_i32_be(d, from + 13).to_i64()
+    let rx = std.bytes.load_u16_be(d, from + 17).to_i64()
+    let ry = std.bytes.load_u16_be(d, from + 19).to_i64()
+    let pw = patterns[0].w.to_i64()
+    let ph = patterns[0].h.to_i64()
+    let planes = bits_for(patterns.len())
+    if w > 0 && h > MAX_CELLS / w { fail .TooLarge }
+    work.spend(w, h * 4)?
+    let skip: Option<Bits> = .None
+    if flags & 8 != 0 {
+        let s = Bits.blank(w, h)?
+        for row in 0..h {
+            for col in 0..w {
+                let x = (x0 + row.to_i64() * ry + col.to_i64() * rx) >> 8
+                let y = (y0 + row.to_i64() * rx - col.to_i64() * ry) >> 8
+                if x + pw <= 0 || y + ph <= 0 || x >= out.w.to_i64() || y >= out.h.to_i64() {
+                    s.data[row * s.stride + col / 8] |= 0x80u8 >> (col & 7).to_u8()
+                }
+            }
+        }
+        skip = .Some(move s)
+    }
+    let gray: Vec<u32> = Vec.filled(w * h, 0)
+    let at = from + 21
+    let m = Mq.new(d, at, to)
+    let cx = Vec.zeroed_u8(generic_contexts(template))
+    let spots = usual_at(template)
+    let last: Option<Bits> = .None
+    for _ in 0..planes {
+        let plane: Bits = if flags & 1 != 0 {
+            work.spend(w, h)?
+            mmr(fax_codes, d, mut at, to, w, h)?
+        } else {
+            generic(d, mut m, mut cx, Generic { w, h, template, at: spots.clone() }, skip, mut work)?
+        }
+        if last is .Some(above) { plane.draw(above, 0, 0, .Xor) }
+        for i in 0..gray.len() {
+            let row = i / w
+            let col = i - row * w
+            gray[i] = gray[i] * 2 + ((plane.data[row * plane.stride + col / 8] >> (7 - (col & 7)).to_u8()) & 1).to_u32()
+        }
+        last = .Some(move plane)
+    }
+    for row in 0..h {
+        for col in 0..w {
+            let x = (x0 + row.to_i64() * ry + col.to_i64() * rx) >> 8
+            let y = (y0 + row.to_i64() * rx - col.to_i64() * ry) >> 8
+            let i = std.num.min(gray[row * w + col].to_u64(), patterns.len() - 1)
+            work.spend(16, 1)?
+            out.draw(patterns[i], x, y, mix)
+        }
+    }
+}

@@ -1,0 +1,151 @@
+/// JBIG2 symbol dictionaries.
+namespace scancodec
+
+/// The most symbols a dictionary may see or add.
+priv const MAX_SYMBOLS: u64 = 1 << 20
+
+struct Dictionary {
+    huffman: bool
+    refine: bool
+    template: u64
+    refine_template: u64
+    at: Vec<At>
+    refine_at: Vec<At>
+    added: u64
+    /// Heights, widths, collective bitmap sizes and symbols in an aggregate.
+    codes: Vec<Huffman>
+}
+
+/// Decodes a dictionary, adds its bitmaps to `symbols` and gives the places of those it exports.
+/// `known` are the places of the symbols it builds on.
+fn dictionary(d: [u8], from: u64, to: u64, dict: Dictionary, known: [u32], mut cx: [u8], mut refine_cx: [u8], fax_codes: FaxCodes, mut symbols: Vec<Bits>, mut work: Work) -> Vec<u32> fails { Error } {
+    if known.len() + dict.added > MAX_SYMBOLS { fail .TooLarge }
+    let ids: Vec<u32> = known.to_vec()
+    let total = known.len() + dict.added
+    let id_bits = bits_for(total)
+    if dict.huffman { id_bits = std.num.max(id_bits, 1) }
+    let n = Numbers.new(id_bits)
+    let s = Source { m: Mq.new(d, from, to), p: BitPos { at: from * 8, end: to * 8 } }
+    let text_codes: Option<TextCodes> = .None
+    if dict.huffman && dict.refine {
+        text_codes = .Some(TextCodes {
+            ids: Huffman.of_lengths(Vec.filled(total, id_bits.to_u8()))?
+            fs: standard(6)?, ds: standard(8)?, dt: standard(11)?
+            rdw: standard(15)?, rdh: standard(15)?, rdx: standard(15)?, rdy: standard(15)?, size: standard(1)?
+        })
+    }
+    let height: i64 = 0
+    while ids.len() < total {
+        let dh = if dict.huffman { dict.codes[0].read(d, mut s.p)? } else { n.read(d, mut s.m, DH) }
+        height += dh ?? 0
+        if height < 0 || height > 0x100_0000 { fail .Malformed }
+        let width: i64 = 0
+        let widths: Vec<u64> = []
+        let all: u64 = 0
+        work.spend(256, 1)?
+        while true {
+            let dw = if dict.huffman { dict.codes[1].read(d, mut s.p)? } else { n.read(d, mut s.m, DW) }
+            let .Some(more) = dw else { break }
+            if ids.len() + widths.len() >= total { fail .Malformed }
+            width += more
+            if width < 0 || width > 0x100_0000 { fail .Malformed }
+            let w = width.to_u64()
+            let h = height.to_u64()
+            if dict.huffman && !dict.refine {
+                widths.push(w)
+                all += w
+                continue
+            }
+            let glyph = if dict.refine {
+                aggregate(d, mut s, dict, text_codes, mut n, mut refine_cx, symbols, ids, w, h, mut work)?
+            } else {
+                let g = Generic { w, h, template: dict.template, at: dict.at.clone() }
+                generic(d, mut s.m, mut cx, g, .None, mut work)?
+            }
+            ids.push(symbols.len().to_u32())
+            symbols.push(move glyph)
+        }
+        if dict.huffman && !dict.refine {
+            let size = (dict.codes[2].read(d, mut s.p)? ?? 0).to_u64()
+            s.p.align()
+            let at = s.p.at / 8
+            if at > to { fail .Malformed }
+            work.spend(all + 8, height.to_u64())?
+            let sheet: Bits = if size == 0 {
+                let b = Bits.blank(all, height.to_u64())?
+                if b.data.len() > to - at { fail .Malformed }
+                b.data.copy_from_slice(0, d, at, b.data.len())
+                at += b.data.len()
+                b
+            } else {
+                if size > to - at { fail .Malformed }
+                let begin = at
+                let b = mmr(fax_codes, d, mut begin, at + size, all, height.to_u64())?
+                at += size
+                b
+            }
+            s.p.at = at * 8
+            let x: u64 = 0
+            for w in widths {
+                ids.push(symbols.len().to_u32())
+                symbols.push(sheet.columns(x, w)?)
+                x += w
+            }
+        }
+    }
+    let out: Vec<u32> = []
+    let at: u64 = 0
+    let keep = false
+    let idle: u64 = 0
+    let one: Huffman = standard(1)?
+    while at < total {
+        let run = if dict.huffman { one.read(d, mut s.p)? } else { n.read(d, mut s.m, EX) }
+        let .Some(len) = run else { fail .Malformed }
+        if len < 0 || len.to_u64() > total - at { fail .Malformed }
+        idle = if len == 0 { idle + 1 } else { 0 }
+        if idle > 4 { fail .Malformed }
+        if keep {
+            for i in at..at + len.to_u64() { out.push(ids[i]) }
+        }
+        at += len.to_u64()
+        keep = !keep
+    }
+    out
+}
+
+fn standard(n: u64) -> Huffman fails { Error } { Huffman.new(standard_lines(n))? }
+
+/// A symbol made by refining one symbol, or several drawn together.
+priv fn aggregate(d: [u8], mut s: Source, dict: Dictionary, codes: Option<TextCodes>, mut n: Numbers, mut cx: [u8], symbols: Vec<Bits>, ids: [u32], w: u64, h: u64, mut work: Work) -> Bits fails { Error } {
+    let count = (if dict.huffman { dict.codes[3].read(d, mut s.p)? } else { n.read(d, mut s.m, AI) }) ?? 0
+    if count < 1 { fail .Malformed }
+    if count > 1 {
+        let out = Bits.blank(w, h)?
+        work.spend(w + 8, h)?
+        let t = Text { count: count.to_u64(), refine: true, refine_template: dict.refine_template, refine_at: dict.refine_at.clone() }
+        text(d, mut s, codes, mut n, mut cx, t, symbols, ids, mut out, mut work)?
+        return out
+    }
+    let id: u64 = 0
+    let dx: i64 = 0
+    let dy: i64 = 0
+    let size: u64 = 0
+    if codes is .Some(c) {
+        id = s.p.take(d, n.id_bits)
+        dx = c.rdx.read(d, mut s.p)? ?? 0
+        dy = c.rdy.read(d, mut s.p)? ?? 0
+        size = (c.size.read(d, mut s.p)? ?? 0).to_u64()
+        s.p.align()
+    } else {
+        id = n.id(d, mut s.m)
+        dx = n.read(d, mut s.m, RDX) ?? 0
+        dy = n.read(d, mut s.m, RDY) ?? 0
+    }
+    if id >= ids.len() { fail .Malformed }
+    let r = Refine { w, h, template: dict.refine_template, dx, dy, at: dict.refine_at.clone() }
+    if dict.huffman {
+        sized_refine(d, mut s.p, size, mut cx, r, symbols[ids[id]], mut work)?
+    } else {
+        refine(d, mut s.m, mut cx, r, symbols[ids[id]], mut work)?
+    }
+}

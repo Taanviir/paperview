@@ -1,0 +1,319 @@
+/// CCITT T.4 (Group 3) and T.6 (Group 4) fax pictures.
+namespace scancodec
+
+/// The parameters of PDF's CCITTFaxDecode, with its defaults.
+@derive(Copy)
+pub struct FaxOptions {
+    /// Below 0 is Group 4, 0 is Group 3 in one dimension, above 0 is Group 3 with both.
+    pub k: i64 = 0
+    pub columns: u32 = 1728
+    /// 0 when the height is not known. Fewer decoded rows are filled up with white.
+    pub rows: u32 = 0
+    /// Ends of line are found whether or not this is set.
+    pub end_of_line: bool = false
+    pub byte_align: bool = false
+    /// The data ends with a pattern, which then counts for more than `rows`.
+    pub end_of_block: bool = true
+    pub black_is_1: bool = false
+    /// Up to this many damaged rows on end repeat the row above. Later ones keep the part that
+    /// could be read. Decoding goes on either way as long as the next row can be found.
+    pub damaged_rows: u32 = 0
+}
+
+priv const WHITE: [u8] = b"00110101 000111 0111 1000 1011 1100 1110 1111 10011 10100 00111 01000 001000 000011 110100 110101 101010 101011 0100111 0001100 0001000 0010111 0000011 0000100 0101000 0101011 0010011 0100100 0011000 00000010 00000011 00011010 00011011 00010010 00010011 00010100 00010101 00010110 00010111 00101000 00101001 00101010 00101011 00101100 00101101 00000100 00000101 00001010 00001011 01010010 01010011 01010100 01010101 00100100 00100101 01011000 01011001 01011010 01011011 01001010 01001011 00110010 00110011 00110100 11011 10010 010111 0110111 00110110 00110111 01100100 01100101 01101000 01100111 011001100 011001101 011010010 011010011 011010100 011010101 011010110 011010111 011011000 011011001 011011010 011011011 010011000 010011001 010011010 011000 010011011 "
+priv const BLACK: [u8] = b"0000110111 010 11 10 011 0011 0010 00011 000101 000100 0000100 0000101 0000111 00000100 00000111 000011000 0000010111 0000011000 0000001000 00001100111 00001101000 00001101100 00000110111 00000101000 00000010111 00000011000 000011001010 000011001011 000011001100 000011001101 000001101000 000001101001 000001101010 000001101011 000011010010 000011010011 000011010100 000011010101 000011010110 000011010111 000001101100 000001101101 000011011010 000011011011 000001010100 000001010101 000001010110 000001010111 000001100100 000001100101 000001010010 000001010011 000000100100 000000110111 000000111000 000000100111 000000101000 000001011000 000001011001 000000101011 000000101100 000001011010 000001100110 000001100111 0000001111 000011001000 000011001001 000001011011 000000110011 000000110100 000000110101 0000001101100 0000001101101 0000001001010 0000001001011 0000001001100 0000001001101 0000001110010 0000001110011 0000001110100 0000001110101 0000001110110 0000001110111 0000001010010 0000001010011 0000001010100 0000001010101 0000001011010 0000001011011 0000001100100 0000001100101 "
+/// Runs of 1792 and up, for both colours.
+priv const LONG: [u8] = b"00000001000 00000001100 00000001101 000000010010 000000010011 000000010100 000000010101 000000010110 000000010111 000000011100 000000011101 000000011110 000000011111 "
+
+priv const RUN_BITS: u64 = 13
+
+/// Every 13 bit prefix to `run << 4 | code length`, or 0 where no code starts so.
+struct FaxCodes { white: Vec<u16>, black: Vec<u16> }
+
+fn FaxCodes.new() -> FaxCodes {
+    let white: Vec<u16> = Vec.filled(1 << RUN_BITS, 0)
+    let black: Vec<u16> = Vec.filled(1 << RUN_BITS, 0)
+    add_codes(mut white, WHITE, 0)
+    add_codes(mut white, LONG, 91)
+    add_codes(mut black, BLACK, 0)
+    add_codes(mut black, LONG, 91)
+    FaxCodes { white, black }
+}
+
+/// The first 64 codes are the runs 0 to 63, later ones are multiples of 64.
+priv fn add_codes(mut table: Vec<u16>, codes: [u8], first: u64) {
+    let index = first
+    let code: u64 = 0
+    let len: u64 = 0
+    for c in codes {
+        if c != ' ' {
+            code = code * 2 + (c - '0').to_u64()
+            len += 1
+            continue
+        }
+        let run: u64 = if index < 64 { index } else { (index - 63) * 64 }
+        let from = code << (RUN_BITS - len)
+        for i in from..from + (1u64 << (RUN_BITS - len)) { table[i] = (run * 16 + len).to_u16() }
+        index += 1
+        code = 0
+        len = 0
+    }
+}
+
+/// A place in a run of bits. Reading past `end` gives zeros.
+@derive(Copy)
+struct BitPos { at: u64, end: u64 }
+
+/// The next `n` bits, up to 32, without taking them.
+@inline
+fn BitPos.peek(p: BitPos, d: [u8], n: u64) -> u64 {
+    if p.at >= p.end { return 0 }
+    let byte = p.at / 8
+    let word: u64 = 0
+    if byte + 8 <= d.len() {
+        word = std.bytes.load_u64_be(d, byte)
+    } else {
+        for i in 0..8u64 {
+            word = (word << 8) | if byte + i < d.len() { d[byte + i].to_u64() } else { 0 }
+        }
+    }
+    let got = (word << (p.at & 7)) >> (64 - n)
+    let left = p.end - p.at
+    if left >= n { got } else { (got >> (n - left)) << (n - left) }
+}
+
+@inline
+fn BitPos.take(mut p: BitPos, d: [u8], n: u64) -> u64 {
+    let v = p.peek(d, n)
+    p.at += n
+    v
+}
+
+fn BitPos.align(mut p: BitPos) { p.at = (p.at + 7) & ~7u64 }
+
+/// The columns where a row changes colour. It starts white, so even places turn black.
+struct FaxRow { turns: Vec<u32>, w: u32 }
+
+@inline
+priv fn FaxRow.turn(r: FaxRow, i: u64) -> u32 { if i < r.turns.len() { r.turns[i] } else { r.w } }
+
+/// Two turns at one column cancel out, so only real changes stay.
+@inline
+priv fn FaxRow.add(mut r: FaxRow, x: u32) {
+    let n = r.turns.len()
+    if n > 0 && r.turns[n - 1] >= x { r.turns.truncate(n - 1) } else { r.turns.push(x) }
+}
+
+/// Reads one run with its make-up codes, or `.None` at bits no code has.
+@inline
+priv fn run_of(codes: FaxCodes, black: bool, d: [u8], mut p: BitPos) -> Option<u32> {
+    let total: u32 = 0
+    while true {
+        let i = p.peek(d, RUN_BITS)
+        let v: u16 = if black { codes.black[i] } else { codes.white[i] }
+        if v == 0 || p.at >= p.end { return .None }
+        p.at += (v & 15).to_u64()
+        let run = (v >> 4).to_u32()
+        total = std.num.min(total + run, 0x100_0000)
+        if run < 64 { return .Some(total) }
+    }
+    .None
+}
+
+/// Reads a one dimensional row. False when it is damaged.
+priv fn row_1d(codes: FaxCodes, d: [u8], mut p: BitPos, mut row: FaxRow) -> bool {
+    row.turns.clear()
+    let x: u32 = 0
+    let black = false
+    while x < row.w {
+        let .Some(n) = run_of(codes, black, d, mut p) else { return false }
+        x += n
+        if x < row.w { row.add(x) }
+        black = !black
+    }
+    true
+}
+
+/// Reads a row told by its changes from `above`. False when it is damaged.
+priv fn row_2d(codes: FaxCodes, d: [u8], mut p: BitPos, above: FaxRow, mut row: FaxRow) -> bool {
+    row.turns.clear()
+    let w = row.w
+    let x: u32 = 0
+    let black = false
+    let at: u64 = 0
+    let start = true
+    while x < w {
+        let odd: u64 = if black { 1 } else { 0 }
+        at = (std.num.max(at, 1) - 1) & ~1u64 | odd
+        while at >= 2 && above.turn(at - 2) > x { at -= 2 }
+        while true {
+            let t = above.turn(at)
+            if t > x || t >= w || (start && t == 0) { break }
+            at += 2
+        }
+        let b1 = above.turn(at)
+        if p.at >= p.end { return false }
+        let v = p.peek(d, 7)
+        let to: u32 = 0
+        if v >= 64 {
+            p.at += 1
+            to = b1
+        } else if v >= 32 {
+            p.at += 3
+            to = if v >= 48 { b1 + 1 } else { std.num.max(b1, 1) - 1 }
+        } else if v >= 16 {
+            p.at += 3
+            let .Some(a) = run_of(codes, black, d, mut p) else { return false }
+            if x + a < w { row.add(x + a) }
+            let .Some(b) = run_of(codes, !black, d, mut p) else { return false }
+            x += a + b
+            if x < w { row.add(x) }
+            start = false
+            continue
+        } else if v >= 8 {
+            p.at += 4
+            x = above.turn(at + 1)
+            start = false
+            continue
+        } else if v >= 4 {
+            p.at += 6
+            to = if v >= 6 { b1 + 2 } else { std.num.max(b1, 2) - 2 }
+        } else if v >= 2 {
+            p.at += 7
+            to = if v == 3 { b1 + 3 } else { std.num.max(b1, 3) - 3 }
+        } else {
+            return false
+        }
+        if to < x { return false }
+        x = to
+        start = false
+        if x < w { row.add(x) }
+        black = !black
+    }
+    true
+}
+
+/// Sets the ink of `row` in a cleared line.
+priv fn ink_row(row: FaxRow, mut line: [u8]) {
+    let i: u64 = 0
+    while i < row.turns.len() {
+        ink_run(mut line, row.turns[i].to_u64(), row.turn(i + 1).to_u64())
+        i += 2
+    }
+}
+
+/// Sets the bits `from` up to `to`.
+fn ink_run(mut line: [u8], from: u64, to: u64) {
+    if from >= to { return }
+    let a = from / 8
+    let b = (to - 1) / 8
+    let head: u8 = 0xffu8 >> (from & 7).to_u8()
+    let tail: u8 = 0xffu8 << (7 - ((to - 1) & 7)).to_u8()
+    if a == b {
+        line[a] |= head & tail
+        return
+    }
+    line[a] |= head
+    for i in a + 1..b { line[i] = 0xff }
+    line[b] |= tail
+}
+
+/// Takes one end of line with its fill, if that is what comes next.
+priv fn take_eol(d: [u8], mut p: BitPos) -> bool {
+    if p.peek(d, 11) != 0 { return false }
+    let q = p
+    while q.at < q.end {
+        let v = q.peek(d, 32)
+        if v != 0 {
+            q.at += v.leading_zeros() - 32 + 1
+            if q.at > q.end { return false }
+            p = q
+            return true
+        }
+        q.at += 32
+    }
+    false
+}
+
+/// Decodes a CCITT fax picture. Damaged data gives the rows up to the damage.
+pub fn fax(data: [u8], o: FaxOptions) -> Bits fails { Error } {
+    let w = o.columns.to_u64()
+    if w == 0 { fail .Malformed }
+    let stride = (w + 7) / 8
+    let most = MAX_BITS / 8 / stride
+    if most == 0 || o.rows > most { fail .TooLarge }
+    if !o.end_of_block && o.rows > 0 { most = o.rows.to_u64() }
+    let codes = FaxCodes.new()
+    let out: Vec<u8> = []
+    let row = FaxRow { turns: [], w: o.columns }
+    let above = FaxRow { turns: [], w: o.columns }
+    let p = BitPos { at: 0, end: data.len() * 8 }
+    let h: u64 = 0
+    let damaged: u32 = 0
+    while h < most {
+        let flat = o.k == 0
+        if o.k < 0 {
+            if o.byte_align { p.align() }
+            if p.peek(data, 12) == 1 {
+                p.at += 12
+                if p.peek(data, 12) == 1 { break }
+            }
+        } else {
+            let lines: u64 = 0
+            while take_eol(data, mut p) {
+                lines += 1
+                if o.k > 0 { flat = p.take(data, 1) == 1 }
+            }
+            if lines > 1 && o.end_of_block && h > 0 { break }
+            if lines == 0 {
+                if o.byte_align { p.align() }
+                if o.k > 0 { flat = p.take(data, 1) == 1 }
+            }
+        }
+        if p.at >= p.end { break }
+        let whole = if flat { row_1d(codes, data, mut p, mut row) } else { row_2d(codes, data, mut p, above, mut row) }
+        let next = false
+        if !whole {
+            if o.k >= 0 {
+                while p.at < p.end && !next {
+                    let q = p
+                    next = take_eol(data, mut q)
+                    if !next { p.at += 1 }
+                }
+            }
+            damaged += 1
+            if row.turns.len() == 0 && !next { break }
+        } else {
+            damaged = 0
+        }
+        if whole || damaged > o.damaged_rows { std.mem.swap(mut row, mut above) }
+        if out.len() < (h + 1) * stride { out.resize_u8(std.num.min((h + 1) * 2, most) * stride, 0) }
+        ink_row(above, mut out.items.slice_mut(h * stride, (h + 1) * stride))
+        h += 1
+        if !whole && !next { break }
+    }
+    if h == 0 { fail .Malformed }
+    h = std.num.max(h, o.rows.to_u64())
+    out.resize_u8(h * stride, 0)
+    if !o.black_is_1 { flip(mut out, w, stride) }
+    Bits { w: o.columns, h: h.to_u32(), stride, data: move out }
+}
+
+/// Reads `h` Group 4 rows as JBIG2 stores them, with ink as 1, and moves `at` past them.
+fn mmr(codes: FaxCodes, data: [u8], mut at: u64, end: u64, w: u64, h: u64) -> Bits fails { Error } {
+    let out = Bits.blank(w, h)?
+    let row = FaxRow { turns: [], w: w.to_u32() }
+    let above = FaxRow { turns: [], w: w.to_u32() }
+    let p = BitPos { at: at * 8, end: end * 8 }
+    for y in 0..h {
+        if w == 0 { break }
+        let whole = row_2d(codes, data, mut p, above, mut row)
+        std.mem.swap(mut row, mut above)
+        ink_row(above, mut out.data.items.slice_mut(y * out.stride, (y + 1) * out.stride))
+        if !whole { break }
+    }
+    if p.peek(data, 24) == 0x1001 { p.at += 24 }
+    p.align()
+    at = std.num.min(p.at / 8, end)
+    out
+}

@@ -1,0 +1,386 @@
+/// JPEG 2000 headers: the JP2 boxes and the codestream's markers (T.800 annexes A and I).
+namespace scancodec
+
+/// More components than any picture we could show has.
+priv const MAX_PARTS: u64 = 256
+
+/// How one component of a tile is coded.
+struct Coding {
+    levels: u64 = 0
+    /// Code block sizes as powers of two.
+    block_w: u64 = 6
+    block_h: u64 = 6
+    style: u8 = 0
+    whole: bool = false
+    /// Precinct sizes as powers of two for each resolution, width in the low half.
+    precincts: [u8; 33] = [0xff; 33]
+    /// Bits the region of interest is raised by.
+    raise: u32 = 0
+    guard: u32 = 0
+    /// 0 without quantisation, 1 with one step for all bands, 2 with one for each.
+    steps_kind: u8 = 0
+    /// Exponent above 11 bits of mantissa.
+    steps: [u16; 97] = [0; 97]
+    /// Whether the main header (1) or the tile (2) told this component apart from the others.
+    own_coding: u8 = 0
+    own_steps: u8 = 0
+}
+
+/// A change of progression.
+@derive(Copy)
+struct Change { r0: u64, c0: u64, layers: u64, r1: u64, c1: u64, order: u8 }
+
+/// Everything a tile may set for itself.
+struct Rules {
+    order: u8 = 0
+    layers: u64 = 1
+    mix: bool = false
+    starts: bool = false
+    ends: bool = false
+    parts: Vec<Coding>
+    changes: Vec<Change>
+    changes_from_tile: bool = false
+}
+
+@derive(Copy)
+struct Part { bits: u32, signed: bool, dx: u64, dy: u64 }
+
+/// The data of a tile part, and which one it is counted over all tiles.
+@derive(Copy)
+struct TilePart { tile: u64, header: u64, from: u64, to: u64, index: u64 }
+
+@derive(Copy)
+struct Packed { number: u64, from: u64, to: u64 }
+
+struct Stream {
+    x0: u64
+    y0: u64
+    x1: u64
+    y1: u64
+    tile_x: u64
+    tile_y: u64
+    tile_w: u64
+    tile_h: u64
+    across: u64
+    down: u64
+    parts: Vec<Part>
+    rules: Rules
+    tiles: Vec<TilePart>
+    /// Packet headers kept in the main header, by their place in it.
+    packed: Vec<Packed>
+}
+
+fn up_div(a: u64, b: u64) -> u64 { (a + b - 1) / b }
+fn up_shift(a: u64, n: u64) -> u64 { (a + (1u64 << n) - 1) >> n }
+
+priv fn be16(d: [u8], at: u64) -> u64 { if at + 2 <= d.len() { d[at].to_u64() * 256 + d[at + 1].to_u64() } else { 0 } }
+priv fn be32(d: [u8], at: u64) -> u64 { be16(d, at) * 65536 + be16(d, at + 2) }
+
+/// Reads the codestream's headers and lists its tile parts.
+fn stream(d: [u8], start: u64) -> Stream fails { Error } {
+    if be32(d, start) != 0xff4f_ff51 || start + 42 > d.len() { fail .Malformed }
+    let at = start + 4
+    let count = be16(d, at + 36)
+    let s = Stream {
+        x1: be32(d, at + 4), y1: be32(d, at + 8), x0: be32(d, at + 12), y0: be32(d, at + 16)
+        tile_w: be32(d, at + 20), tile_h: be32(d, at + 24), tile_x: be32(d, at + 28), tile_y: be32(d, at + 32)
+        across: 0, down: 0, parts: [], rules: Rules { parts: [], changes: [] }, tiles: [], packed: []
+    }
+    if s.x1 <= s.x0 || s.y1 <= s.y0 || s.tile_w == 0 || s.tile_h == 0 || s.tile_x > s.x0 || s.tile_y > s.y0 { fail .Malformed }
+    if s.tile_x + s.tile_w <= s.x0 || s.tile_y + s.tile_h <= s.y0 || count == 0 { fail .Malformed }
+    if count > MAX_PARTS { fail .Unsupported }
+    s.across = up_div(s.x1 - s.tile_x, s.tile_w)
+    s.down = up_div(s.y1 - s.tile_y, s.tile_h)
+    if s.across > 65535 || s.down > 65535 || s.across * s.down > 65535 { fail .Malformed }
+    for i in 0..count {
+        let a = at + 38 + i * 3
+        if a + 3 > d.len() || d[a + 1] == 0 || d[a + 2] == 0 { fail .Malformed }
+        let bits = (d[a] & 127).to_u32() + 1
+        if bits > 26 { fail .Unsupported }
+        s.parts.push(Part { bits, signed: d[a] & 128 != 0, dx: d[a + 1].to_u64(), dy: d[a + 2].to_u64() })
+        s.rules.parts.push(Coding {})
+    }
+    at += be16(d, at)
+    let none: Vec<Packed> = []
+    let body = s.rules.read(d, at, d.len(), false, mut s.packed, mut none)?
+    at = body
+    while at + 12 <= d.len() && be16(d, at) == 0xff90 {
+        let len = be32(d, at + 6)
+        let to = if len == 0 { d.len() } else { std.num.min(at + len, d.len()) }
+        let header = at + 12
+        let from = after_header(d, header, to)
+        let tile = be16(d, at + 4)
+        if tile < s.across * s.down && from <= to { s.tiles.push(TilePart { tile, header, from, to, index: s.tiles.len() }) }
+        if len == 0 || to <= at + 12 { break }
+        at = to
+    }
+    if s.tiles.len() == 0 { fail .Malformed }
+    s
+}
+
+/// Markers with no length after them.
+priv fn is_bare(mark: u64) -> bool { mark >= 0xff30 && mark <= 0xff3f }
+
+/// Where the data after a tile part's header begins, or past `to` when there is none.
+priv fn after_header(d: [u8], from: u64, to: u64) -> u64 {
+    let at = from
+    while at + 2 <= to {
+        let mark = be16(d, at)
+        if mark == 0xff93 { return at + 2 }
+        if mark < 0xff00 { break }
+        if is_bare(mark) {
+            at += 2
+            continue
+        }
+        at += 2 + std.num.max(be16(d, at + 2), 2)
+    }
+    to + 1
+}
+
+/// Reads markers up to the first that ends a header, and gives its place.
+fn Rules.read(mut r: Rules, d: [u8], from: u64, to: u64, tile: bool, mut main_packed: Vec<Packed>, mut tile_packed: Vec<Packed>) -> u64 fails { Error } {
+    let at = from
+    while at + 4 <= to {
+        let mark = be16(d, at)
+        if mark == 0xff90 || mark == 0xff93 || mark == 0xffd9 || mark < 0xff00 { break }
+        if is_bare(mark) {
+            at += 2
+            continue
+        }
+        let end = at + 2 + be16(d, at + 2)
+        if end > to || end < at + 4 { break }
+        let a = at + 4
+        match mark {
+            0xff50 => fail .Unsupported
+            0xff52 => r.coding(d, a, end, tile)?
+            0xff53 => {
+                let wide: u64 = if r.parts.len() < 257 { 1 } else { 2 }
+                if a + wide + 6 > end { fail .Malformed }
+                let c = d[a].to_u64()
+                if c < r.parts.len() {
+                    read_coding(mut r.parts[c], d, a + 2, end, d[a + 1] & 1 != 0)?
+                    r.parts[c].own_coding = if tile { 2 } else { 1 }
+                }
+            }
+            0xff5c => {
+                let own: u8 = if tile { 1 } else { 0 }
+                for p in mut r.parts {
+                    if p.own_steps > own { continue }
+                    read_steps(mut p, d, a, end)?
+                }
+            }
+            0xff5d => {
+                if a + 2 > end { fail .Malformed }
+                let c = d[a].to_u64()
+                if c < r.parts.len() {
+                    read_steps(mut r.parts[c], d, a + 1, end)?
+                    r.parts[c].own_steps = if tile { 2 } else { 1 }
+                }
+            }
+            0xff5e => {
+                if a + 3 <= end && d[a].to_u64() < r.parts.len() { r.parts[d[a].to_u64()].raise = d[a + 2].to_u32() }
+            }
+            0xff5f => {
+                if tile && !r.changes_from_tile {
+                    r.changes.clear()
+                    r.changes_from_tile = true
+                }
+                let p = a
+                while p + 7 <= end && r.changes.len() < 4096 {
+                    let c1 = d[p + 5].to_u64()
+                    r.changes.push(Change {
+                        r0: d[p].to_u64(), c0: d[p + 1].to_u64(), layers: be16(d, p + 2), r1: d[p + 4].to_u64()
+                        c1: if c1 == 0 { 256 } else { c1 }, order: d[p + 6]
+                    })
+                    p += 7
+                }
+            }
+            0xff60 | 0xff61 => {
+                if a < end {
+                    let v = Packed { number: d[a].to_u64(), from: a + 1, to: end }
+                    if mark == 0xff60 { main_packed.push(v) } else { tile_packed.push(v) }
+                }
+            }
+            _ => {}
+        }
+        at = end
+    }
+    at
+}
+
+priv fn Rules.coding(mut r: Rules, d: [u8], a: u64, end: u64, tile: bool) fails { Error } {
+    if a + 10 > end { fail .Malformed }
+    r.starts = d[a] & 2 != 0
+    r.ends = d[a] & 4 != 0
+    r.order = d[a + 1]
+    r.layers = be16(d, a + 2)
+    r.mix = d[a + 4] != 0
+    let own: u8 = if tile { 1 } else { 0 }
+    for p in mut r.parts {
+        if p.own_coding > own { continue }
+        read_coding(mut p, d, a + 5, end, d[a] & 1 != 0)?
+    }
+}
+
+priv fn read_coding(mut c: Coding, d: [u8], a: u64, end: u64, precincts: bool) fails { Error } {
+    if a + 5 > end { fail .Malformed }
+    let levels = d[a].to_u64()
+    let w = (d[a + 1] & 15).to_u64() + 2
+    let h = (d[a + 2] & 15).to_u64() + 2
+    if levels > 32 || w > 10 || h > 10 || w + h > 12 { fail .Malformed }
+    if d[a + 3] & 0x40 != 0 { fail .Unsupported }
+    c.levels = levels
+    c.block_w = w
+    c.block_h = h
+    c.style = d[a + 3]
+    c.whole = d[a + 4] == 1
+    for i in 0..33u64 {
+        let v: u8 = 0xff
+        if precincts && i <= levels {
+            if a + 5 + i >= end { fail .Malformed }
+            v = d[a + 5 + i]
+            if i > 0 && (v & 15 == 0 || v >> 4 == 0) { fail .Malformed }
+        }
+        c.precincts[i] = v
+    }
+}
+
+priv fn read_steps(mut c: Coding, d: [u8], a: u64, end: u64) fails { Error } {
+    if a >= end { fail .Malformed }
+    c.guard = (d[a] >> 5).to_u32()
+    c.steps_kind = d[a] & 31
+    if c.steps_kind > 2 { fail .Malformed }
+    for i in 0..97u64 {
+        c.steps[i] = 0
+        if c.steps_kind == 0 {
+            if a + 1 + i < end { c.steps[i] = (d[a + 1 + i] >> 3).to_u16() << 11 }
+        } else if i == 0 || c.steps_kind == 2 {
+            if a + 3 + i * 2 <= end { c.steps[i] = be16(d, a + 1 + i * 2).to_u16() }
+        } else {
+            let first = c.steps[0] >> 11
+            let down = ((i - 1) / 3).to_u16()
+            c.steps[i] = (if first > down { first - down } else { 0 }) << 11 | (c.steps[0] & 0x7ff)
+        }
+    }
+}
+
+struct Palette {
+    /// Entries for each channel, one after another, brought to 8 bits.
+    size: u64
+    channels: Vec<Vec<u8>>
+}
+
+/// Which component a channel comes from, and through which column of the palette.
+@derive(Copy)
+struct Route { part: u64, column: Option<u64> }
+
+@derive(Copy)
+struct Meaning { channel: u64, kind: u64, goes: u64 }
+
+/// What the JP2 boxes say about the codestream.
+struct Boxes {
+    stream: u64
+    color: JpxColor
+    /// The file names a space, even if it is not one of ours.
+    told: bool
+    palette: Option<Palette>
+    map: Vec<Route>
+    meanings: Vec<Meaning>
+}
+
+/// Finds the codestream and the boxes that explain it. A bare codestream has none.
+fn boxes(d: [u8]) -> Boxes fails { Error } {
+    let b = Boxes { stream: d.len(), color: .Unknown, told: false, palette: .None, map: [], meanings: [] }
+    if be32(d, 0) == 0xff4f_ff51 {
+        b.stream = 0
+        return b
+    }
+    b.walk(d, 0, d.len(), 0)
+    if b.stream == d.len() {
+        for i in 0..d.len() {
+            if d[i] == 0xff && be32(d, i) == 0xff4f_ff51 {
+                b.stream = i
+                return b
+            }
+        }
+        fail .Malformed
+    }
+    b
+}
+
+priv fn Boxes.walk(mut b: Boxes, d: [u8], from: u64, to: u64, depth: u64) {
+    let at = from
+    while at + 8 <= to && b.stream == d.len() {
+        let len = be32(d, at)
+        let kind = be32(d, at + 4)
+        let body = at + 8
+        if len == 1 {
+            if at + 16 > to || be32(d, at + 8) != 0 { return }
+            len = be32(d, at + 12)
+            body = at + 16
+        }
+        let end = if len == 0 { to } else { std.num.min(at + len, to) }
+        if end < body { return }
+        match kind {
+            0x6a703263 => {
+                if be32(d, body) == 0xff4f_ff51 { b.stream = body }
+            }
+            0x6a703268 => {
+                if depth == 0 { b.walk(d, body, end, 1) }
+            }
+            0x636f6c72 => {
+                if b.color is .Unknown { b.color = color_of(d, body, end) }
+                b.told = true
+            }
+            0x70636c72 => b.palette = palette_of(d, body, end)
+            0x636d6170 => {
+                b.map.clear()
+                let p = body
+                while p + 4 <= end && b.map.len() < MAX_PARTS {
+                    b.map.push(Route { part: be16(d, p), column: if d[p + 2] == 1 { .Some(d[p + 3].to_u64()) } else { .None } })
+                    p += 4
+                }
+            }
+            0x63646566 => {
+                b.meanings.clear()
+                let p = body + 2
+                while p + 6 <= end && b.meanings.len() < MAX_PARTS {
+                    b.meanings.push(Meaning { channel: be16(d, p), kind: be16(d, p + 2), goes: be16(d, p + 4) })
+                    p += 6
+                }
+            }
+            _ => {}
+        }
+        at = end
+    }
+}
+
+priv fn color_of(d: [u8], at: u64, end: u64) -> JpxColor {
+    if at + 7 > end { return .Unknown }
+    if d[at] == 1 { return match be32(d, at + 3) { 12 => .Cmyk, 16 => .Rgb, 17 => .Gray, 18 | 24 => .Sycc, _ => .Unknown } }
+    if at + 3 + 20 > end { return .Unknown }
+    match be32(d, at + 3 + 16) { 0x52474220 => .Rgb, 0x47524159 => .Gray, 0x434d594b => .Cmyk, _ => .Unknown }
+}
+
+priv fn palette_of(d: [u8], at: u64, end: u64) -> Option<Palette> {
+    if at + 3 > end { return .None }
+    let size = be16(d, at)
+    let n = d[at + 2].to_u64()
+    if size == 0 || size > 1024 || n == 0 || at + 3 + n > end { return .None }
+    let channels: Vec<Vec<u8>> = []
+    for _ in 0..n { channels.push(Vec.with_capacity(size)) }
+    let p = at + 3 + n
+    for _ in 0..size {
+        for c in 0..n {
+            let bits = (d[at + 3 + c] & 127).to_u64() + 1
+            let wide = (bits + 7) / 8
+            if p + wide > end || bits > 32 { return .None }
+            let v: u64 = 0
+            for k in 0..wide { v = v * 256 + d[p + k].to_u64() }
+            let top = (1u64 << bits) - 1
+            channels[c].push(((std.num.min(v, top) * 255 + top / 2) / top).to_u8())
+            p += wide
+        }
+    }
+    .Some(Palette { size, channels })
+}

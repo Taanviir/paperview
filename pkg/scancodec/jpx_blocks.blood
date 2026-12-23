@@ -1,0 +1,330 @@
+/// JPEG 2000 code blocks: bit planes to wavelet coefficients (T.800 annex D).
+namespace scancodec
+
+/// The statistics after the nine for zero coding, the five for signs and the three for refinement.
+priv const RUN: u64 = 17
+priv const EVEN: u64 = 18
+
+const BYPASS: u8 = 1
+const RESET: u8 = 2
+const END_EACH: u8 = 4
+const CAUSAL: u8 = 8
+const MARKS: u8 = 32
+
+/// A flag word covers four rows of one column. Bits 0 to 17 tell which of the 3 by 6 pixels around
+/// them are significant, a row at a time. Then come the signs of the pixel above, the four, and the one
+/// below, with "refined before" and "seen in this plane" after each of the four.
+priv const NEAR: u32 = 0x1ef
+priv const SELF: u32 = 0x10
+priv const ABOVE_SIGN: u32 = 18
+priv const SIGN: u32 = 19
+priv const REFINED: u32 = 0x10_0000
+priv const SEEN: u32 = 0x20_0000
+priv const BELOW_SIGN: u32 = 31
+
+/// A stretch of data with `passes` coding passes.
+@derive(Copy)
+struct Stretch { from: u64, to: u64, passes: u64 }
+
+struct Blocks {
+    /// Statistics numbers by surroundings, for each of the three kinds of band.
+    zero: Vec<u8>
+    /// Sign statistics times two, plus whether the bit is turned.
+    sign: Vec<u8>
+    flags: Vec<u32>
+    /// Coefficients with one bit of fraction.
+    data: Vec<i32>
+    cx: Vec<u8>
+}
+
+fn Blocks.new() -> Blocks {
+    let zero = Vec.zeroed_u8(3 * 512)
+    for i in 0..512u64 {
+        let on = i
+        let h = ((on >> 3) & 1) + ((on >> 5) & 1)
+        let v = ((on >> 1) & 1) + ((on >> 7) & 1)
+        let d = (on & 1) + ((on >> 2) & 1) + ((on >> 6) & 1) + ((on >> 8) & 1)
+        zero[i] = zero_context(h, v, d)
+        zero[512 + i] = zero_context(v, h, d)
+        let hv = h + v
+        zero[1024 + i] = if d >= 3 { 8 } else if d == 2 { if hv >= 1 { 7 } else { 6 } } else if d == 1 { if hv >= 2 { 5 } else if hv == 1 { 4 } else { 3 } } else if hv >= 2 { 2 } else { hv.to_u8() }
+    }
+    let sign = Vec.zeroed_u8(256)
+    for i in 0..256u64 {
+        let h = push_of(i, 3, 0) + push_of(i, 5, 2)
+        let v = push_of(i, 1, 4) + push_of(i, 7, 6)
+        h = std.num.clamp(h, -1, 1)
+        v = std.num.clamp(v, -1, 1)
+        let turn = h < 0 || (h == 0 && v < 0)
+        if turn {
+            h = 0 - h
+            v = 0 - v
+        }
+        let n = if h == 0 { 9 + v } else { 12 + v }
+        sign[i] = (n * 2 + if turn { 1 } else { 0 }).to_u8()
+    }
+    Blocks { zero, sign, flags: [], data: [], cx: Vec.zeroed_u8(19) }
+}
+
+priv fn zero_context(h: u64, v: u64, d: u64) -> u8 {
+    if h == 2 { return 8 }
+    if h == 1 { return if v >= 1 { 7 } else if d >= 1 { 6 } else { 5 } }
+    if v > 0 { return (v + 2).to_u8() }
+    std.num.min(d, 2).to_u8()
+}
+
+/// What a neighbour says of the sign: nothing, 1 for plus, -1 for minus.
+priv fn push_of(i: u64, on: u64, minus: u64) -> i64 { if (i >> on) & 1 == 0 { 0 } else if (i >> minus) & 1 == 1 { -1 } else { 1 } }
+
+priv fn first_statistics(mut cx: [u8]) {
+    for i in 0..19 { cx[i] = 0 }
+    cx[0] = 4 * 2
+    cx[RUN] = 3 * 2
+    cx[EVEN] = 46 * 2
+}
+
+/// Decodes a `w` by `h` block of `planes` bit planes into `b.data`. `kind` is 0 for LL and LH, 1 for HL
+/// and 2 for HH bands.
+fn Blocks.decode(mut b: Blocks, d: [u8], parts: Vec<Stretch>, w: u64, h: u64, planes: u32, kind: u64, style: u8) {
+    let stride = w + 2
+    let rows = (h + 3) / 4 + 2
+    b.flags.clear()
+    b.data.clear()
+    b.flags.reserve(stride * rows)
+    b.data.reserve(w * h)
+    for _ in 0..stride * rows { b.flags.push(0) }
+    for _ in 0..w * h { b.data.push(0) }
+    first_statistics(mut b.cx)
+    let zero: [u8] = b.zero.view_of()[kind * 512..kind * 512 + 512]
+    let pass: u64 = 0
+    let plane = planes
+    let causal = style & CAUSAL != 0
+    for part in parts {
+        let raw = style & BYPASS != 0 && pass >= 10 && pass % 3 != 0
+        let m = if raw { Mq { a: 0, c: 0, ct: 0, at: part.from, end: std.num.min(part.to, d.len()) } } else { Mq.new(d, part.from, part.to) }
+        for _ in 0..part.passes {
+            if plane == 0 { return }
+            let one = 1i32 << plane.to_i32()
+            let value = one | (one >> 1)
+            match pass % 3 {
+                1 => {
+                    if raw { spread_raw(d, mut m, mut b.flags, mut b.data, w, h, value, causal) } else { spread(d, mut m, mut b.cx, zero, b.sign, mut b.flags, mut b.data, w, h, value, causal) }
+                }
+                2 => {
+                    if raw { sharpen_raw(d, mut m, mut b.flags, mut b.data, w, h, one >> 1) } else { sharpen(d, mut m, mut b.cx, mut b.flags, mut b.data, w, h, one >> 1) }
+                }
+                _ => {
+                    sweep(d, mut m, mut b.cx, zero, b.sign, mut b.flags, mut b.data, w, h, value, causal)
+                    if style & MARKS != 0 {
+                        for _ in 0..4 { let _ = m.bit(d, mut b.cx, EVEN) }
+                    }
+                    plane -= 1
+                }
+            }
+            pass += 1
+            if style & RESET != 0 { first_statistics(mut b.cx) }
+        }
+    }
+}
+
+/// One bit past the arithmetic coder. A byte after 0xff carries seven.
+@inline
+@overflow(wrap)
+priv fn raw_bit(d: [u8], mut m: Mq) -> u32 {
+    if m.ct == 0 {
+        let full = m.c == 0xff
+        m.c = if m.at < m.end { d[m.at].to_u32() } else { 0xff }
+        m.at += 1
+        m.ct = if full { 7 } else { 8 }
+    }
+    m.ct -= 1
+    (m.c >> m.ct) & 1
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn sign_index(flags: [u32], f: u64, k: u32) -> u64 {
+    let own = flags[f]
+    let i = (own >> k) & 0xaa
+    i |= (flags[f - 1] >> (SIGN + k)) & 1
+    i |= ((flags[f + 1] >> (SIGN + k)) & 1) << 2
+    i |= if k == 0 { ((own >> ABOVE_SIGN) & 1) << 4 } else { ((own >> (SIGN + k - 3)) & 1) << 4 }
+    i |= if k == 9 { (own >> BELOW_SIGN) << 6 } else { ((own >> (SIGN + k + 3)) & 1) << 6 }
+    i.to_u64()
+}
+
+/// Tells the surroundings that a pixel became significant.
+@inline(always)
+@overflow(wrap)
+priv fn mark(mut flags: [u32], f: u64, stride: u64, k: u32, minus: u32, causal: bool) {
+    flags[f - 1] |= 0x20u32 << k
+    flags[f] |= ((minus << SIGN) | SELF) << k
+    flags[f + 1] |= 8u32 << k
+    if k == 0 && !causal {
+        let up = f - stride
+        flags[up - 1] |= 1u32 << 17
+        flags[up] |= (minus << BELOW_SIGN) | (1u32 << 16)
+        flags[up + 1] |= 1u32 << 15
+    }
+    if k == 9 {
+        let down = f + stride
+        flags[down - 1] |= 4
+        flags[down] |= (minus << ABOVE_SIGN) | 2
+        flags[down + 1] |= 1
+    }
+}
+
+/// Finds newly significant pixels beside those already so.
+@overflow(wrap)
+priv fn spread(d: [u8], mut m: Mq, mut cx: [u8], zero: [u8], sign: [u8], mut flags: [u32], mut data: [i32], w: u64, h: u64, value: i32, causal: bool) {
+    let stride = w + 2
+    let q = m
+    let y: u64 = 0
+    let base = stride + 1
+    while y < h {
+        let rows = std.num.min(h - y, 4)
+        for x in 0..w {
+            let f = base + x
+            if flags[f] == 0 { continue }
+            let k: u32 = 0
+            for r in 0..rows {
+                let v = flags[f] >> k
+                if v & (SELF | SEEN) == 0 && v & NEAR != 0 {
+                    if q.bit(d, mut cx, zero[(v & NEAR).to_u64()].to_u64()) == 1 {
+                        let s = sign[sign_index(flags, f, k)]
+                        let minus = q.bit(d, mut cx, (s >> 1).to_u64()) ^ (s & 1).to_u32()
+                        data[(y + r) * w + x] = if minus == 1 { 0 - value } else { value }
+                        mark(mut flags, f, stride, k, minus, causal)
+                    }
+                    flags[f] |= SEEN << k
+                }
+                k += 3
+            }
+        }
+        y += 4
+        base += stride
+    }
+    m = q
+}
+
+@overflow(wrap)
+priv fn spread_raw(d: [u8], mut m: Mq, mut flags: [u32], mut data: [i32], w: u64, h: u64, value: i32, causal: bool) {
+    let stride = w + 2
+    let y: u64 = 0
+    while y < h {
+        for x in 0..w {
+            let f = (y / 4 + 1) * stride + 1 + x
+            if flags[f] == 0 { continue }
+            let k: u32 = 0
+            for r in y..std.num.min(y + 4, h) {
+                let v = flags[f] >> k
+                if v & (SELF | SEEN) == 0 && v & NEAR != 0 {
+                    if raw_bit(d, mut m) == 1 {
+                        let minus = raw_bit(d, mut m)
+                        data[r * w + x] = if minus == 1 { 0 - value } else { value }
+                        mark(mut flags, f, stride, k, minus, causal)
+                    }
+                    flags[f] |= SEEN << k
+                }
+                k += 3
+            }
+        }
+        y += 4
+    }
+}
+
+/// Reads one more bit of the pixels that were significant before this plane.
+@overflow(wrap)
+priv fn sharpen(d: [u8], mut m: Mq, mut cx: [u8], mut flags: [u32], mut data: [i32], w: u64, h: u64, half: i32) {
+    let stride = w + 2
+    let q = m
+    let y: u64 = 0
+    let base = stride + 1
+    while y < h {
+        let rows = std.num.min(h - y, 4)
+        for x in 0..w {
+            let f = base + x
+            let word = flags[f]
+            if word & 0x2490 == 0 { continue }
+            let k: u32 = 0
+            for r in 0..rows {
+                let v = word >> k
+                if v & (SELF | SEEN) == SELF {
+                    let i: u64 = if v & REFINED != 0 { 16 } else if v & NEAR != 0 { 15 } else { 14 }
+                    let more = q.bit(d, mut cx, i) == 1
+                    let at = (y + r) * w + x
+                    let old = data[at]
+                    data[at] = if more == (old < 0) { old - half } else { old + half }
+                    flags[f] |= REFINED << k
+                }
+                k += 3
+            }
+        }
+        y += 4
+        base += stride
+    }
+    m = q
+}
+
+@overflow(wrap)
+priv fn sharpen_raw(d: [u8], mut m: Mq, mut flags: [u32], mut data: [i32], w: u64, h: u64, half: i32) {
+    let stride = w + 2
+    let y: u64 = 0
+    while y < h {
+        for x in 0..w {
+            let f = (y / 4 + 1) * stride + 1 + x
+            let k: u32 = 0
+            for r in y..std.num.min(y + 4, h) {
+                if (flags[f] >> k) & (SELF | SEEN) == SELF {
+                    let more = raw_bit(d, mut m) == 1
+                    let old = data[r * w + x]
+                    data[r * w + x] = if more == (old < 0) { old - half } else { old + half }
+                    flags[f] |= REFINED << k
+                }
+                k += 3
+            }
+        }
+        y += 4
+    }
+}
+
+/// Reads the pixels the other two passes left, with runs of empty columns told together.
+@overflow(wrap)
+priv fn sweep(d: [u8], mut m: Mq, mut cx: [u8], zero: [u8], sign: [u8], mut flags: [u32], mut data: [i32], w: u64, h: u64, value: i32, causal: bool) {
+    let stride = w + 2
+    let q = m
+    let y: u64 = 0
+    let base = stride + 1
+    while y < h {
+        let rows = std.num.min(h - y, 4)
+        for x in 0..w {
+            let f = base + x
+            let r: u64 = 0
+            let known = false
+            if flags[f] == 0 && rows == 4 {
+                if q.bit(d, mut cx, RUN) == 0 { continue }
+                r = (q.bit(d, mut cx, EVEN) * 2).to_u64()
+                r += q.bit(d, mut cx, EVEN).to_u64()
+                known = true
+            }
+            while r < rows {
+                let k = r.to_u32() * 3
+                let v = flags[f] >> k
+                if known || v & (SELF | SEEN) == 0 {
+                    if known || q.bit(d, mut cx, zero[(v & NEAR).to_u64()].to_u64()) == 1 {
+                        let s = sign[sign_index(flags, f, k)]
+                        let minus = q.bit(d, mut cx, (s >> 1).to_u64()) ^ (s & 1).to_u32()
+                        data[(y + r) * w + x] = if minus == 1 { 0 - value } else { value }
+                        mark(mut flags, f, stride, k, minus, causal)
+                    }
+                    known = false
+                }
+                r += 1
+            }
+            flags[f] &= ~(SEEN | SEEN << 3 | SEEN << 6 | SEEN << 9)
+        }
+        y += 4
+        base += stride
+    }
+    m = q
+}

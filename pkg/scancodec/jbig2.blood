@@ -1,0 +1,430 @@
+/// JBIG2 (ITU-T T.88) as PDF embeds it: segments without a file header, and shared ones apart.
+namespace scancodec
+
+priv const MAX_SEGMENTS: u64 = 1 << 16
+priv const UNKNOWN: u64 = 0xffff_ffff
+
+priv struct Segment {
+    number: u32
+    kind: u8
+    refers: Vec<u32>
+    from: u64
+    to: u64
+    /// Told after the data when its length was not known beforehand.
+    rows: u64 = UNKNOWN
+}
+
+/// What a segment leaves for later ones.
+priv enum Result {
+    Symbols { ids: Vec<u32> }
+    Patterns(Vec<Bits>)
+    Region(Bits)
+    Table(Vec<Line>)
+}
+
+priv struct Kept { number: u32, result: Result }
+
+/// Statistics a dictionary asked to keep, by the segment's number.
+priv struct Learned { number: u32, cx: Vec<u8>, refine_cx: Vec<u8> }
+
+priv struct Page {
+    out: Bits
+    kept: Vec<Kept>
+    learned: Vec<Learned>
+    symbols: Vec<Bits>
+    fax_codes: FaxCodes
+    work: Work
+    seen: bool = false
+    drawn: bool = false
+    failed: bool = false
+}
+
+/// Where a region goes on the page.
+@derive(Copy)
+priv struct Place { w: u64, h: u64, x: i64, y: i64, mix: Mix }
+
+/// Decodes the JBIG2 page in `data`, which may use the segments in `globals`. The answer is always
+/// `w` by `h`, or the size the page gives when either is 0. A damaged segment is left out, or drawn
+/// as far as it goes.
+pub fn jbig2(data: [u8], globals: [u8], w: u32, h: u32) -> Bits fails { Error } {
+    let own = segments(data)
+    let width = w.to_u64()
+    let height = h.to_u64()
+    if w == 0 || h == 0 {
+        for s in own {
+            if s.kind != 48 || s.from + 19 > s.to { continue }
+            width = std.bytes.load_u32_be(data, s.from).to_u64()
+            height = std.bytes.load_u32_be(data, s.from + 4).to_u64()
+            if height == UNKNOWN { height = stripe_end(data, own) }
+            break
+        }
+        if width == 0 || height == 0 { fail .Malformed }
+    }
+    let p = Page {
+        out: Bits.blank(width, height)?
+        kept: [], learned: [], symbols: [], fax_codes: FaxCodes.new()
+        work: Work { left: width * height * 4 + 0x200_0000 }
+    }
+    for s in segments(globals) { p.take(globals, s) }
+    for s in own {
+        if s.kind == 49 || s.kind == 51 { break }
+        p.take(data, s)
+    }
+    if !p.drawn && (p.failed || !p.seen) { fail .Malformed }
+    flip(mut p.out.data, width, p.out.stride)
+    move p.out
+}
+
+/// The height the last stripe gives a page that did not know its own.
+priv fn stripe_end(d: [u8], all: Vec<Segment>) -> u64 {
+    let most: u64 = 0
+    for s in all {
+        if s.kind == 50 && s.from + 4 <= s.to { most = std.num.max(most, std.bytes.load_u32_be(d, s.from).to_u64() + 1) }
+    }
+    most
+}
+
+/// Lists the segments up to the first that makes no sense. A cut one keeps what is there.
+priv fn segments(d: [u8]) -> Vec<Segment> {
+    let out: Vec<Segment> = []
+    let at: u64 = 0
+    while at + 11 <= d.len() && out.len() < MAX_SEGMENTS {
+        let number = std.bytes.load_u32_be(d, at)
+        let flags = d[at + 4]
+        let count = (d[at + 5] >> 5).to_u64()
+        at += 6
+        if count == 7 {
+            count = (std.bytes.load_u32_be(d, at - 1) & 0x1fff_ffff).to_u64()
+            at += 3 + (count + 8) / 8
+        }
+        let size: u64 = if number <= 256 { 1 } else if number <= 65536 { 2 } else { 4 }
+        let page: u64 = if flags & 0x40 != 0 { 4 } else { 1 }
+        if at + count * size + page + 4 > d.len() { break }
+        let refers: Vec<u32> = Vec.with_capacity(count)
+        for _ in 0..count {
+            let v: u32 = 0
+            for k in 0..size { v = (v << 8) | d[at + k].to_u32() }
+            refers.push(v)
+            at += size
+        }
+        at += page
+        let len = std.bytes.load_u32_be(d, at).to_u64()
+        at += 4
+        let kind = flags & 63
+        let open = len == UNKNOWN
+        if open {
+            if kind != 38 { break }
+            len = open_length(d, at)
+        }
+        let to = std.num.min(at + len, d.len())
+        let s = Segment { number, kind, refers, from: at, to }
+        if open && len > 22 { s.rows = std.bytes.load_u32_be(d, to - 4).to_u64() }
+        out.push(s)
+        at = to
+    }
+    out
+}
+
+/// A generic region of unknown length ends with a marker and its number of rows.
+priv fn open_length(d: [u8], from: u64) -> u64 {
+    if from + 18 > d.len() { return d.len() - from }
+    let mmr = d[from + 17] & 1 != 0
+    let a: u8 = if mmr { 0 } else { 0xff }
+    let b: u8 = if mmr { 0 } else { 0xac }
+    for i in from + 18..d.len() {
+        if i + 6 > d.len() { break }
+        if d[i] == a && d[i + 1] == b { return i + 6 - from }
+    }
+    d.len() - from
+}
+
+/// Works through a segment. A failure only marks the page.
+priv fn Page.take(mut p: Page, d: [u8], s: Segment) {
+    let r = try p.segment(d, s)
+    if r.is_err() { p.failed = true }
+}
+
+priv fn Page.segment(mut p: Page, d: [u8], s: Segment) fails { Error } {
+    match s.kind {
+        0 => p.symbol_dictionary(d, s)?
+        4 | 6 | 7 => p.text_region(d, s)?
+        16 => {
+            let made = patterns(d, s.from, s.to, p.fax_codes, mut p.work)?
+            p.kept.push(Kept { number: s.number, result: .Patterns(made) })
+        }
+        20 | 22 | 23 => p.halftone_region(d, s)?
+        36 | 38 | 39 => p.generic_region(d, s)?
+        40 | 42 | 43 => p.refinement_region(d, s)?
+        48 => {
+            if p.seen { return }
+            if s.from + 19 > s.to { fail .Malformed }
+            p.seen = true
+            if d[s.from + 16] & 4 != 0 { p.out.data.items.fill(0xff) }
+        }
+        53 => {
+            let made = table_segment(d, s.from, s.to)?
+            p.kept.push(Kept { number: s.number, result: .Table(made.lines.clone()) })
+        }
+        _ => {}
+    }
+}
+
+priv fn Page.find(p: Page, number: u32) -> Option<u64> {
+    let i = p.kept.len()
+    while i > 0 {
+        i -= 1
+        if p.kept[i].number == number { return .Some(i) }
+    }
+    .None
+}
+
+priv fn place_of(d: [u8], s: Segment) -> Place fails { Error } {
+    if s.from + 18 > s.to { fail .Malformed }
+    Place {
+        w: std.bytes.load_u32_be(d, s.from).to_u64()
+        h: std.bytes.load_u32_be(d, s.from + 4).to_u64()
+        x: std.bytes.load_i32_be(d, s.from + 8).to_i64()
+        y: std.bytes.load_i32_be(d, s.from + 12).to_i64()
+        mix: Mix.of((d[s.from + 16] & 7).to_u64())
+    }
+}
+
+/// Puts a finished region on the page, or keeps it when its kind says others will use it.
+priv fn Page.settle(mut p: Page, s: Segment, move b: Bits, at: Place) {
+    if s.kind == 4 || s.kind == 20 || s.kind == 36 || s.kind == 40 {
+        p.kept.push(Kept { number: s.number, result: .Region(b) })
+        return
+    }
+    p.out.draw(b, at.x, at.y, at.mix)
+    p.drawn = true
+}
+
+/// Reads up to `n` pairs of signed offsets.
+priv fn read_at(d: [u8], mut at: u64, to: u64, n: u64) -> Vec<At> fails { Error } {
+    if at + n * 2 > to { fail .Malformed }
+    let out: Vec<At> = []
+    for i in 0..n { out.push(At { x: d[at + i * 2].to_i8().to_i64(), y: d[at + i * 2 + 1].to_i8().to_i64() }) }
+    at += n * 2
+    out
+}
+
+priv fn Page.generic_region(mut p: Page, d: [u8], s: Segment) fails { Error } {
+    let place = place_of(d, s)?
+    let flags = d[s.from + 17].to_u64()
+    let at = s.from + 18
+    let template = (flags >> 1) & 3
+    if flags & 0x11 == 0x10 { fail .Unsupported }
+    let h = std.num.min(place.h, s.rows)
+    let b: Bits = if flags & 1 != 0 {
+        p.work.spend(place.w, h)?
+        mmr(p.fax_codes, d, mut at, s.to, place.w, h)?
+    } else {
+        let spots = read_at(d, mut at, s.to, if template == 0 { 4 } else { 1 })?
+        let m = Mq.new(d, at, s.to)
+        let cx = Vec.zeroed_u8(generic_contexts(template))
+        generic(d, mut m, mut cx, Generic { w: place.w, h, template, repeats: flags & 8 != 0, at: spots }, .None, mut p.work)?
+    }
+    p.settle(s, move b, place)
+}
+
+priv fn Page.refinement_region(mut p: Page, d: [u8], s: Segment) fails { Error } {
+    let place = place_of(d, s)?
+    let flags = d[s.from + 17].to_u64()
+    let at = s.from + 18
+    let template = flags & 1
+    let spots: Vec<At> = if template == 0 { read_at(d, mut at, s.to, 2)? } else { [] }
+    let r = Refine { w: place.w, h: place.h, template, dx: 0, dy: 0, typical: flags & 2 != 0, at: spots }
+    let m = Mq.new(d, at, s.to)
+    let cx = Vec.zeroed_u8(refine_contexts(template))
+    let from: Option<u64> = .None
+    for n in s.refers {
+        let .Some(i) = p.find(n) else { continue }
+        if p.kept[i].result is .Region(_) { from = .Some(i) }
+    }
+    let b: Bits = match from {
+        .Some(i) => {
+            let .Region(old) = p.kept[i].result else { fail .Malformed }
+            refine(d, mut m, mut cx, r, old, mut p.work)?
+        }
+        .None => {
+            r.dx = 0 - place.x
+            r.dy = 0 - place.y
+            refine(d, mut m, mut cx, r, p.out, mut p.work)?
+        }
+    }
+    p.settle(s, move b, place)
+}
+
+priv fn Page.halftone_region(mut p: Page, d: [u8], s: Segment) fails { Error } {
+    let place = place_of(d, s)?
+    let b = Bits.blank(place.w, place.h)?
+    p.work.spend(place.w / 8 + 8, place.h)?
+    for n in s.refers {
+        let .Some(i) = p.find(n) else { continue }
+        let .Patterns(all) = p.kept[i].result else { continue }
+        let r = try halftone(d, s.from + 17, s.to, all, p.fax_codes, mut b, mut p.work)
+        if r.is_err() { p.failed = true }
+        p.settle(s, move b, place)
+        return
+    }
+    fail .Malformed
+}
+
+/// The places of the symbols in every dictionary `s` refers to.
+priv fn Page.known(p: Page, s: Segment) -> Vec<u32> fails { Error } {
+    let out: Vec<u32> = []
+    for n in s.refers {
+        let .Some(i) = p.find(n) else { continue }
+        if p.kept[i].result is .Symbols(ids) {
+            if out.len() + ids.len() > MAX_SYMBOLS { fail .TooLarge }
+            out.append_copy(ids)
+        }
+    }
+    out
+}
+
+/// Picks a standard table, or the next one from the file when `choice` is 3.
+priv fn Page.table(p: Page, s: Segment, mut used: u64, choice: u64, standards: [u64]) -> Huffman fails { Error } {
+    if choice < standards.len() { return standard(standards[choice])? }
+    let skip = used
+    for n in s.refers {
+        let .Some(i) = p.find(n) else { continue }
+        let .Table(lines) = p.kept[i].result else { continue }
+        if skip == 0 {
+            used += 1
+            return Huffman.new(lines.clone())?
+        }
+        skip -= 1
+    }
+    fail .Malformed
+}
+
+priv fn Page.symbol_dictionary(mut p: Page, d: [u8], s: Segment) fails { Error } {
+    if s.from + 10 > s.to { fail .Malformed }
+    let flags = std.bytes.load_u16_be(d, s.from).to_u64()
+    let huffman = flags & 1 != 0
+    let refined = flags & 2 != 0
+    let template = (flags >> 10) & 3
+    let refine_template = (flags >> 12) & 1
+    let at = s.from + 2
+    let spots: Vec<At> = if huffman { [] } else { read_at(d, mut at, s.to, if template == 0 { 4 } else { 1 })? }
+    let refine_spots: Vec<At> = if refined && refine_template == 0 { read_at(d, mut at, s.to, 2)? } else { [] }
+    if at + 8 > s.to { fail .Malformed }
+    let codes: Vec<Huffman> = []
+    if huffman {
+        let used: u64 = 0
+        codes.push(p.table(s, mut used, (flags >> 2) & 3, [4, 5])?)
+        codes.push(p.table(s, mut used, (flags >> 4) & 3, [2, 3])?)
+        codes.push(p.table(s, mut used, (flags >> 6) & 1, [1])?)
+        codes.push(p.table(s, mut used, (flags >> 7) & 1, [1])?)
+    }
+    let dict = Dictionary {
+        huffman, refine: refined, template, refine_template, at: spots, refine_at: refine_spots
+        added: std.bytes.load_u32_be(d, at + 4).to_u64(), codes
+    }
+    at += 8
+    let known = p.known(s)?
+    p.work.spend(known.len() + 64, 4)?
+    let cx = Vec.zeroed_u8(generic_contexts(template))
+    let refine_cx = Vec.zeroed_u8(refine_contexts(refine_template))
+    if flags & 0x100 != 0 && s.refers.len() > 0 {
+        let from = s.refers[s.refers.len() - 1]
+        for l in p.learned {
+            if l.number != from { continue }
+            if l.cx.len() == cx.len() { let _ = std.slice.copy_from(mut cx, l.cx) }
+            if l.refine_cx.len() == refine_cx.len() { let _ = std.slice.copy_from(mut refine_cx, l.refine_cx) }
+        }
+    }
+    let ids = dictionary(d, at, s.to, dict, known, mut cx, mut refine_cx, p.fax_codes, mut p.symbols, mut p.work)?
+    if flags & 0x200 != 0 {
+        p.work.spend(cx.len(), 16)?
+        p.learned.push(Learned { number: s.number, cx, refine_cx })
+    }
+    p.kept.push(Kept { number: s.number, result: .Symbols(ids) })
+}
+
+priv fn Page.text_region(mut p: Page, d: [u8], s: Segment) fails { Error } {
+    let place = place_of(d, s)?
+    let at = s.from + 17
+    if at + 2 > s.to { fail .Malformed }
+    let flags = std.bytes.load_u16_be(d, at).to_u64()
+    at += 2
+    let huffman = flags & 1 != 0
+    let choice: u64 = 0
+    if huffman {
+        if at + 2 > s.to { fail .Malformed }
+        choice = std.bytes.load_u16_be(d, at).to_u64()
+        at += 2
+    }
+    let refined = flags & 2 != 0
+    let refine_template = flags >> 15
+    let t = Text {
+        count: 0
+        strip: (flags >> 2) & 3
+        corner: match (flags >> 4) & 3 { 0 => .BottomLeft, 1 => .TopLeft, 2 => .BottomRight, _ => .TopRight }
+        transposed: flags & 0x40 != 0
+        mix: Mix.of((flags >> 7) & 3)
+        spacing: (((flags >> 10) & 31).to_i64() ^ 16) - 16
+        refine: refined
+        refine_template
+        refine_at: if refined && refine_template == 0 { read_at(d, mut at, s.to, 2)? } else { [] }
+    }
+    if at + 4 > s.to { fail .Malformed }
+    t.count = std.bytes.load_u32_be(d, at).to_u64()
+    at += 4
+    let ids = p.known(s)?
+    p.work.spend(ids.len() + 64, 4)?
+    let b = Bits.blank(place.w, place.h)?
+    p.work.spend(place.w / 8 + 8, place.h)?
+    if flags & 0x200 != 0 { b.data.items.fill(0xff) }
+    let source = Source { m: Mq { a: 0, c: 0, ct: 0, at: 0, end: 0 }, p: BitPos { at: at * 8, end: s.to * 8 } }
+    let codes: Option<TextCodes> = .None
+    if huffman {
+        let used: u64 = 0
+        let fs = p.table(s, mut used, choice & 3, [6, 7])?
+        let ds = p.table(s, mut used, (choice >> 2) & 3, [8, 9, 10])?
+        let dt = p.table(s, mut used, (choice >> 4) & 3, [11, 12, 13])?
+        let rdw = p.table(s, mut used, (choice >> 6) & 3, [14, 15])?
+        let rdh = p.table(s, mut used, (choice >> 8) & 3, [14, 15])?
+        let rdx = p.table(s, mut used, (choice >> 10) & 3, [14, 15])?
+        let rdy = p.table(s, mut used, (choice >> 12) & 3, [14, 15])?
+        let size = p.table(s, mut used, (choice >> 14) & 1, [1])?
+        codes = .Some(TextCodes { ids: symbol_codes(d, mut source.p, ids.len())?, fs, ds, dt, rdw, rdh, rdx, rdy, size })
+    } else {
+        source.m = Mq.new(d, at, s.to)
+    }
+    let n = Numbers.new(bits_for(ids.len()))
+    let cx = Vec.zeroed_u8(refine_contexts(refine_template))
+    let r = try text(d, mut source, codes, mut n, mut cx, t, p.symbols, ids, mut b, mut p.work)
+    if r.is_err() { p.failed = true }
+    p.settle(s, move b, place)
+}
+
+/// The codes of a text region's symbols, themselves packed (T.88 7.4.3.1.7).
+priv fn symbol_codes(d: [u8], mut p: BitPos, count: u64) -> Huffman fails { Error } {
+    let runs: Vec<u8> = []
+    for _ in 0..35 { runs.push(p.take(d, 4).to_u8()) }
+    let codes = Huffman.of_lengths(runs)?
+    let lengths: Vec<u8> = Vec.with_capacity(count)
+    while lengths.len() < count {
+        let v = codes.read(d, mut p)? ?? 0
+        let n: u64 = 1
+        let len: u8 = 0
+        if v < 32 {
+            len = v.to_u8()
+        } else if v == 32 {
+            if lengths.len() == 0 { fail .Malformed }
+            len = lengths[lengths.len() - 1]
+            n = p.take(d, 2) + 3
+        } else if v == 33 {
+            n = p.take(d, 3) + 3
+        } else {
+            n = p.take(d, 7) + 11
+        }
+        for _ in 0..n {
+            if lengths.len() < count { lengths.push(len) }
+        }
+    }
+    p.align()
+    Huffman.of_lengths(lengths)?
+}

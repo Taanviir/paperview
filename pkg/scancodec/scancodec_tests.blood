@@ -1,0 +1,144 @@
+namespace scancodec
+
+@overflow(wrap)
+priv fn hash_of(d: [u8]) -> u64 {
+    let h: u64 = 0xcbf2_9ce4_8422_2325
+    for b in d { h = (h ^ b.to_u64()) * 0x100_0000_01b3 }
+    h
+}
+
+test "fax decodes the same picture from all three codings" {
+    let o = FaxOptions { columns: 120, rows: 24, black_is_1: true }
+    assert hash_of(fax(FAX_1D, o)?.data) == FAX_HASH
+    o.k = 1
+    assert hash_of(fax(FAX_2D, o)?.data) == FAX_HASH
+    o.k = -1
+    let b = fax(FAX_G4, o)?
+    assert b.w == 120 && b.h == 24 && b.stride == 15
+    assert hash_of(b.data) == FAX_HASH
+}
+
+test "fax finds the height from the end of the data" {
+    let b = fax(FAX_G4, FaxOptions { k: -1, columns: 120, black_is_1: true })?
+    assert b.h == 24
+    assert hash_of(b.data) == FAX_HASH
+}
+
+test "fax gives white as 1 unless told otherwise, with clear padding" {
+    // One row of two white, three black and four white pixels.
+    let row: [u8; 3] = [0b0111_1010, 0b1100_0000, 0]
+    let o = FaxOptions { columns: 9, rows: 1, end_of_block: false }
+    let b = fax(row, o)?
+    assert b.data[0] == 0b1100_0111 && b.data[1] == 0b1000_0000
+    o.black_is_1 = true
+    let c = fax(row, o)?
+    assert c.data[0] == 0b0011_1000 && c.data[1] == 0
+}
+
+test "a cut fax keeps its rows and fills up with white" {
+    let o = FaxOptions { k: -1, columns: 120, rows: 24, black_is_1: true }
+    let whole = fax(FAX_G4, o)?
+    let half = fax(FAX_G4[0..FAX_G4.len() / 2], o)?
+    assert half.h == 24
+    assert std.bytes.eq(half.data.view_of()[0..15 * 5], whole.data.view_of()[0..15 * 5])
+    assert half.data[23 * 15 + 7] == 0
+}
+
+test "fax with rows aligned to bytes" {
+    // Two white and three black pixels, twice, each row in a byte of its own.
+    let d: [u8; 2] = [0b0111_1000, 0b0111_1000]
+    let b = fax(d, FaxOptions { columns: 5, rows: 2, byte_align: true, end_of_block: false, black_is_1: true })?
+    assert b.data[0] == 0b0011_1000 && b.data[1] == 0b0011_1000
+}
+
+test "fax refuses what cannot be a picture" {
+    assert (try fax([], FaxOptions {})).is_err()
+    assert (try fax(FAX_G4, FaxOptions { columns: 0 })).is_err()
+    assert (try fax(FAX_G4, FaxOptions { k: -1, columns: 0xffff_ffff })).is_err()
+}
+
+test "the standard huffman tables leave no code unused" {
+    for n in 1..16u64 {
+        let sum: u64 = 0
+        for l in standard_lines(n) { sum += 1u64 << (32 - l.prefix.to_u64()) }
+        assert sum == 1u64 << 32
+    }
+}
+
+test "jbig2 decodes the page in annex H" {
+    let b = jbig2(ANNEX_H, [], 64, 56)?
+    assert hash_of(b.data) == ANNEX_HASH
+    assert hash_of(jbig2(ANNEX_H, [], 0, 0)?.data) == ANNEX_HASH
+}
+
+test "jbig2 answers in the size asked for" {
+    let b = jbig2(ANNEX_H, [], 70, 20)?
+    assert b.w == 70 && b.h == 20 && b.data.len() == 9 * 20
+}
+
+test "drawing a bitmap off the edges keeps to the overlap" {
+    let page = Bits.blank(20, 4)?
+    let ink = Bits.blank(11, 2)?
+    ink.data.items.fill(0xff)
+    page.draw(ink, -3, -1, .Or)
+    assert page.data[0] == 0xff && page.data[1] == 0 && page.data[3] == 0
+    page.draw(ink, 15, 3, .Xor)
+    assert page.data[10] == 1 && page.data[11] == 0xf0
+    page.draw(ink, 0, 0, .Xnor)
+    assert page.data[0] == 0xff && page.data[1] == 0
+}
+
+test "jpx decodes a lossless JP2 exactly" {
+    let p = jpx(JPX_WHOLE, .Full)?
+    assert p.w == 41 && p.h == 30 && p.channels == 3 && p.color == .Rgb && !p.has_alpha
+    assert hash_of(p.data) == JPX_WHOLE_HASH
+}
+
+test "jpx decodes smaller sizes" {
+    let p = jpx(JPX_WHOLE, .Halve(1))?
+    assert p.w == 21 && p.h == 15
+    assert hash_of(p.data) == JPX_HALF_HASH
+    assert jpx(JPX_WHOLE, .Halve(9))?.w == 11
+    assert jpx(JPX_WHOLE, .Cover { w: 20, h: 15 })?.w == 21
+    assert jpx(JPX_WHOLE, .Cover { w: 22, h: 15 })?.w == 41
+    assert jpx(JPX_WHOLE, .Within(200))?.w == 11
+}
+
+test "jpx decodes a tiled, layered lossy codestream" {
+    let p = jpx(JPX_REAL, .Full)?
+    assert p.color == .Rgb
+    assert hash_of(p.data) == JPX_REAL_HASH
+}
+
+test "sYCC turns into RGB" {
+    let p = Jpx { w: 2, h: 1, channels: 3, data: [100, 128, 128, 81, 90, 240], color: .Sycc, has_alpha: false }
+    p.to_rgb()
+    assert p.data[0] == 100 && p.data[1] == 100 && p.data[2] == 100
+    assert p.data[3] == 238 && p.data[4] == 14 && p.data[5] == 14
+    assert p.color == .Rgb
+}
+
+priv fn check_damaged(d: [u8], decode: [u8] -> bool) -> u64 {
+    let good: u64 = 0
+    for cut in 0..d.len() {
+        if decode(d[0..cut]) { good += 1 }
+    }
+    let copy = d.to_vec()
+    for i in 0..d.len() {
+        for v: u8 in [0u8, 0xff, d[i] ^ 1, d[i] ^ 0x80] {
+            copy[i] = v
+            if decode(copy) { good += 1 }
+        }
+        copy[i] = d[i]
+    }
+    good
+}
+
+test "every cut and four changes to every byte end without a trap" {
+    let o = FaxOptions { k: -1, columns: 120 }
+    assert check_damaged(FAX_G4) { d => (try fax(d, o)).is_ok() } > 100
+    o.k = 1
+    assert check_damaged(FAX_2D) { d => (try fax(d, o)).is_ok() } > 100
+    assert check_damaged(ANNEX_H) { d => (try jbig2(d, [], 64, 56)).is_ok() } > 100
+    assert check_damaged(JPX_REAL) { d => (try jpx(d, .Full)).is_ok() } > 100
+}

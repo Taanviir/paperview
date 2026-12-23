@@ -1,0 +1,436 @@
+/// JPEG 2000 (ITU-T T.800) pictures, as JP2 files or bare codestreams.
+namespace scancodec
+
+/// The most samples decoded at once, over all components.
+priv const MAX_SAMPLES: u64 = 1 << 28
+/// Samples allowed whatever the size of the data, and more for each byte of it.
+priv const FREE_SAMPLES: u64 = 1 << 26
+priv const SAMPLES_A_BYTE: u64 = 4000
+
+@derive(Copy, Eq, Show)
+pub enum JpxColor {
+    Gray
+    Rgb
+    Cmyk
+    /// Luma and two colour differences around 128. `Jpx.to_rgb` turns it into RGB.
+    Sycc
+    /// Not told, or a space of its own, such as Lab.
+    Unknown
+}
+
+/// Which of the smaller sizes stored in the picture to decode. Each halves the one before.
+@derive(Copy)
+pub enum Shrink {
+    Full
+    /// Halve this many times, or as often as the picture allows.
+    Halve(u32)
+    /// The smallest size that still covers this one.
+    Cover { w: u32, h: u32 }
+    /// The largest size with no more pixels than this, or the smallest there is.
+    Within(u64)
+}
+
+pub struct Jpx {
+    pub w: u32
+    pub h: u32
+    /// Colours, then opacity when `has_alpha`.
+    pub channels: u32
+    /// Eight bits a sample, the channels of a pixel together.
+    pub data: Vec<u8>
+    pub color: JpxColor
+    pub has_alpha: bool
+}
+
+/// Decodes a JPEG 2000 picture. Samples of any depth come back as 8 bits, colour differences at the
+/// full size and palettes looked up. The colour is what the file says, or a guess from the number of
+/// channels when it says nothing: 1 is gray, 3 are RGB, or sYCC when the last
+/// two are stored smaller, and 4 are CMYK. Damaged tiles keep what could be
+/// read, and missing ones are blank.
+pub fn jpx(data: [u8], want: Shrink) -> Jpx fails { Error } {
+    let b = boxes(data)?
+    let s = stream(data, b.stream)?
+    let drop = choose(data, s, want)
+    let c = Canvas.new(b, s, drop, data.len())?
+    let (heads, head_parts) = main_heads(data, s)
+    let tables = Blocks.new()
+    let order: Vec<u64> = [i for i in 0..s.tiles.len()]
+    order.sort_by { a, b => s.tiles[a].tile.cmp(s.tiles[b].tile).then(a.cmp(b)) }
+    let done: u64 = 0
+    let i: u64 = 0
+    while i < order.len() {
+        let parts: Vec<TilePart> = []
+        let n = s.tiles[order[i]].tile
+        while i < order.len() && s.tiles[order[i]].tile == n {
+            parts.push(s.tiles[order[i]])
+            i += 1
+        }
+        let r = try decode_tile(data, s, n, parts, drop, heads, head_parts, mut tables, mut c)
+        match r {
+            .Ok(_) => done += 1
+            .Err(.TooLarge) => {
+                if done == 0 { fail .TooLarge }
+            }
+            .Err(_) => {}
+        }
+    }
+    if done == 0 { fail .Malformed }
+    Jpx { w: c.w.to_u32(), h: c.h.to_u32(), channels: c.routes.len().to_u32(), color: c.color, has_alpha: c.has_alpha, data: c.out }
+}
+
+/// Turns sYCC into RGB in place. Other pictures stay as they are.
+pub fn Jpx.to_rgb(mut j: Jpx) {
+    if j.color != .Sycc || j.channels < 3 { return }
+    j.color = .Rgb
+    let n = j.channels.to_u64()
+    let i: u64 = 0
+    while i + n <= j.data.len() {
+        let y = j.data[i].to_f32()
+        let cb = j.data[i + 1].to_f32() - 128.0
+        let cr = j.data[i + 2].to_f32() - 128.0
+        j.data[i] = (y + 1.402 * cr + 0.5).to_u8()
+        j.data[i + 1] = (y - 0.344136 * cb - 0.714136 * cr + 0.5).to_u8()
+        j.data[i + 2] = (y + 1.772 * cb + 0.5).to_u8()
+        i += n
+    }
+}
+
+/// How often to halve: what is asked, as far as every tile has the resolutions.
+priv fn choose(d: [u8], s: Stream, want: Shrink) -> u64 {
+    if want is .Full { return 0 }
+    let most: u64 = 32
+    for p in s.rules.parts { most = std.num.min(most, p.levels) }
+    let last = s.across * s.down
+    for t in s.tiles {
+        let head = t.header
+        if head + 2 > d.len() || (d[head] == 0xff && d[head + 1] == 0x93) || t.tile == last { continue }
+        last = t.tile
+        let r = try tile_rules(d, s, [t])
+        if r is .Ok((rules, _)) {
+            for p in rules.parts { most = std.num.min(most, p.levels) }
+        }
+    }
+    let n: u64 = 0
+    match want {
+        .Full => {}
+        .Halve(v) => n = v.to_u64()
+        .Cover { w, h } => {
+            while n < most && up_shift(s.x1, n + 1) - up_shift(s.x0, n + 1) >= w && up_shift(s.y1, n + 1) - up_shift(s.y0, n + 1) >= h { n += 1 }
+        }
+        .Within(pixels) => {
+            while n < most && (up_shift(s.x1, n) - up_shift(s.x0, n)) * (up_shift(s.y1, n) - up_shift(s.y0, n)) > pixels { n += 1 }
+        }
+    }
+    std.num.min(n, most)
+}
+
+/// The main header's rules as the tile's own headers change them, and the tile's packet headers.
+priv fn tile_rules(d: [u8], s: Stream, parts: [TilePart]) -> (Rules, Vec<Packed>) fails { Error } {
+    let r = s.rules.clone()
+    let unused: Vec<Packed> = []
+    let packed: Vec<Packed> = []
+    for p in parts { let _ = r.read(d, p.header, p.from, true, mut unused, mut packed)? }
+    (r, packed)
+}
+
+/// Joins the packet headers of the main header and finds each tile part's share.
+priv fn main_heads(d: [u8], s: Stream) -> (Vec<u8>, Vec<(u64, u64)>) {
+    let all = joined(d, s.packed)
+    let parts: Vec<(u64, u64)> = []
+    let at: u64 = 0
+    while at + 4 <= all.len() {
+        let len = std.bytes.load_u32_be(all, at).to_u64()
+        let to = std.num.min(at + 4 + len, all.len())
+        parts.push((at + 4, to))
+        at = to
+    }
+    (all, parts)
+}
+
+priv fn joined(d: [u8], pieces: Vec<Packed>) -> Vec<u8> {
+    let sorted = pieces.clone()
+    sorted.sort_by { a, b => a.number.cmp(b.number) }
+    let out: Vec<u8> = []
+    for p in sorted { out.push_bytes(d[p.from..p.to]) }
+    out
+}
+
+/// What the picture is drawn on, and how components become its channels.
+priv struct Canvas {
+    w: u64
+    h: u64
+    /// The finest spacing of samples, and the first column and row at the size asked for.
+    dx: u64
+    dy: u64
+    x: u64
+    y: u64
+    out: Vec<u8>
+    routes: Vec<Route>
+    palette: Option<Palette>
+    color: JpxColor
+    has_alpha: bool
+}
+
+priv fn Canvas.new(b: Boxes, s: Stream, drop: u64, bytes: u64) -> Canvas fails { Error } {
+    let routes: Vec<Route> = []
+    let palette: Option<Palette> = .None
+    if b.palette is .Some(p) {
+        let good = b.map.len() > 0
+        for m in b.map {
+            if m.part >= s.parts.len() { good = false }
+            if m.column is .Some(k) {
+                if k >= p.channels.len() { good = false }
+            }
+        }
+        if good {
+            routes = b.map.clone()
+            palette = .Some(p.clone())
+            // Some files send every channel through the first column or none; they mean one each.
+            let first = 0u64
+            for m in b.map {
+                if (m.column ?? 0) == 0 { first += 1 }
+            }
+            if s.parts.len() == 1 && first > 1 && routes.len() == p.channels.len() {
+                for i in 0..routes.len() { routes[i].column = .Some(i) }
+            }
+        }
+    }
+    if routes.len() == 0 {
+        for i in 0..s.parts.len() { routes.push(Route { part: i, column: .None }) }
+    }
+    let color = b.color
+    let has_alpha = false
+    if b.meanings.len() > 0 {
+        let colors: Vec<(u64, Route)> = []
+        let alpha: Option<Route> = .None
+        for m in b.meanings {
+            if m.channel >= routes.len() { continue }
+            if m.kind == 0 { colors.push((if m.goes == 0 { 65536 + m.channel } else { m.goes }, routes[m.channel])) }
+            if (m.kind == 1 || m.kind == 2) && alpha.is_none() { alpha = .Some(routes[m.channel]) }
+        }
+        if colors.len() > 0 {
+            colors.sort_by { a, b => a.0.cmp(b.0) }
+            routes.clear()
+            for (_, r) in colors { routes.push(r) }
+            if alpha is .Some(r) {
+                routes.push(r)
+                has_alpha = true
+            }
+        }
+    }
+    let plain = routes.len() - if has_alpha { 1 } else { 0 }
+    let needs: u64 = match color { .Gray => 1, .Cmyk => 4, .Unknown => plain, _ => 3 }
+    if plain < needs { color = .Unknown }
+    if color is .Unknown && !b.told { color = match plain { 1 => .Gray, 3 => .Rgb, 4 => .Cmyk, _ => .Unknown } }
+    if color is .Rgb && !b.told && s.parts[routes[0].part].dx < s.parts[routes[1].part].dx { color = .Sycc }
+    // Channels past the ones the colour has mean nothing we know.
+    if !has_alpha && b.meanings.len() == 0 && plain > needs { routes.truncate(needs) }
+    let dx: u64 = 255
+    let dy: u64 = 255
+    for r in routes {
+        dx = std.num.min(dx, s.parts[r.part].dx)
+        dy = std.num.min(dy, s.parts[r.part].dy)
+    }
+    let x = up_shift(up_div(s.x0, dx), drop)
+    let y = up_shift(up_div(s.y0, dy), drop)
+    let w = up_shift(up_div(s.x1, dx), drop) - x
+    let h = up_shift(up_div(s.y1, dy), drop) - y
+    if w == 0 || h == 0 { fail .Malformed }
+    let most = std.num.min(MAX_SAMPLES, FREE_SAMPLES + bytes * SAMPLES_A_BYTE)
+    if w * h > most / std.num.max(routes.len(), s.parts.len()) { fail .TooLarge }
+    let blank: u8 = if color is .Cmyk { 0 } else { 255 }
+    let out: Vec<u8> = []
+    out.resize_u8(w * h * routes.len(), blank)
+    Canvas { w, h, dx, dy, x, y, out, routes, palette, color, has_alpha }
+}
+
+/// The coefficients and later the samples of one component. Only one of the two is filled.
+priv struct Grid { whole: Vec<i32>, real: Vec<f32> }
+
+priv fn decode_tile(d: [u8], s: Stream, n: u64, parts: Vec<TilePart>, drop: u64, heads: Vec<u8>, head_parts: Vec<(u64, u64)>, mut tables: Blocks, mut c: Canvas) fails { Error } {
+    let (rules, packed) = tile_rules(d, s, parts)?
+    for p in rules.parts {
+        if p.levels < drop { fail .Malformed }
+    }
+    let t = lay_out(s, rules, n, drop)?
+    let own: Vec<u8> = []
+    let apart = packed.len() > 0 || head_parts.len() > 0
+    if packed.len() > 0 {
+        own = joined(d, packed)
+    } else {
+        for p in parts {
+            if p.index < head_parts.len() {
+                let (a, z) = head_parts[p.index]
+                own.push_bytes(heads.view_of()[a..z])
+            }
+        }
+    }
+    let from = Reader { parts: parts.clone(), now: 0, at: parts[0].from, heads: own, head_at: 0, apart }
+    t.packets(d, rules, mut from)
+    let grids: Vec<Grid> = []
+    let scratch: Vec<u8> = []
+    for i in 0..t.planes.len() {
+        let g = Grid { whole: [], real: [] }
+        let size = t.planes[i].w * t.planes[i].h
+        if rules.parts[i].whole { g.whole = Vec.filled(size, 0) } else { g.real = Vec.filled(size, 0.0) }
+        fill_grid(d, t, i, rules.parts[i], mut tables, mut scratch, mut g)
+        for l in t.planes[i].levels {
+            if rules.parts[i].whole { whole(mut g.whole, t.planes[i].w, l) } else { real(mut g.real, t.planes[i].w, l) }
+        }
+        grids.push(g)
+    }
+    if rules.mix && grids.len() >= 3 { unmix(mut grids) }
+    for k in 0..c.routes.len() {
+        let part = c.routes[k].part
+        put(mut c, k, t.planes[part], grids[part], s.parts[part], t, drop)
+    }
+}
+
+/// Decodes every block of component `i` into its bands.
+priv fn fill_grid(d: [u8], t: Tile, i: u64, code: Coding, mut tables: Blocks, mut scratch: Vec<u8>, mut g: Grid) {
+    let stride = t.planes[i].w
+    for n in t.planes[i].first_block..t.planes[i].end_block {
+        if t.blocks[n].first == NOTHING { continue }
+        let band = t.blocks[n].band
+        if !t.bands[band].wanted { continue }
+        let planes = t.bands[band].planes + code.raise
+        // The exponent and guard bits count one plane more than there are.
+        if planes <= t.blocks[n].zeros + 1 || planes - 1 - t.blocks[n].zeros > 30 { continue }
+        planes -= 1 + t.blocks[n].zeros
+        let w = t.blocks[n].w.to_u64()
+        let h = t.blocks[n].h.to_u64()
+        let parts = t.stretches(d, n, mut scratch)
+        if scratch.len() > 0 { tables.decode(scratch, parts, w, h, planes, t.bands[band].kind, code.style) } else { tables.decode(d, parts, w, h, planes, t.bands[band].kind, code.style) }
+        if code.raise > 0 && code.raise < 31 { lower(mut tables.data, code.raise.to_i32()) }
+        let at = (t.bands[band].put_y + t.blocks[n].y.to_u64()) * stride + t.bands[band].put_x + t.blocks[n].x.to_u64()
+        let step = t.bands[band].step
+        for y in 0..h {
+            let from: [i32] = tables.data.view_of()[y * w..y * w + w]
+            if code.whole {
+                let to: [i32] = g.whole.items.slice_mut(at + y * stride, at + y * stride + w)
+                for x in 0..w { to[x] = from[x] / 2 }
+            } else {
+                let to: [f32] = g.real.items.slice_mut(at + y * stride, at + y * stride + w)
+                for x in 0..w { to[x] = from[x].to_f32() * step }
+            }
+        }
+    }
+}
+
+/// Brings the region of interest back down among the other coefficients.
+priv fn lower(mut data: [i32], by: i32) {
+    let from = 1i64 << (by.to_i64() + 1)
+    for v in mut data {
+        if v.to_i64() >= from { v = v >> by } else if v.to_i64() <= 0 - from { v = 0 - ((0 - v) >> by) }
+    }
+}
+
+/// Undoes the colour transform of the first three components.
+@overflow(wrap)
+priv fn unmix(mut grids: Vec<Grid>) {
+    let whole = grids[0].whole.len()
+    let reals = grids[0].real.len()
+    let y = std.mem.replace(mut grids[0], Grid { whole: [], real: [] })
+    let u = std.mem.replace(mut grids[1], Grid { whole: [], real: [] })
+    let v = std.mem.replace(mut grids[2], Grid { whole: [], real: [] })
+    if u.whole.len() == whole && v.whole.len() == whole && u.real.len() == reals && v.real.len() == reals {
+        for i in 0..whole {
+            let green = y.whole[i] - ((u.whole[i] + v.whole[i]) >> 2)
+            let blue = u.whole[i] + green
+            y.whole[i] = v.whole[i] + green
+            u.whole[i] = green
+            v.whole[i] = blue
+        }
+        for i in 0..reals {
+            let (a, b, c) = (y.real[i], u.real[i], v.real[i])
+            y.real[i] = a + 1.402 * c
+            u.real[i] = a - 0.34413 * b - 0.71414 * c
+            v.real[i] = a + 1.772 * b
+        }
+    }
+    grids[0] = y
+    grids[1] = u
+    grids[2] = v
+}
+
+/// Writes channel `k` of a tile to the picture.
+priv fn put(mut c: Canvas, k: u64, p: Plane, g: Grid, part: Part, t: Tile, drop: u64) {
+    if p.w == 0 || p.h == 0 { return }
+    let n = c.routes.len()
+    let top = (1i32 << part.bits.to_i32()) - 1
+    let middle = 1i32 << (part.bits.to_i32() - 1)
+    let shades: Vec<u8> = []
+    let column: Vec<u8> = []
+    if c.routes[k].column is .Some(i) {
+        if c.palette is .Some(all) { column = all.channels[i].clone() }
+    } else if part.bits != 8 && part.bits <= 16 {
+        for v in 0..top + 1 { shades.push(((v.to_i64() * 255 + top.to_i64() / 2) / top.to_i64()).to_u8()) }
+    }
+    let x0 = up_shift(up_div(t.x0, c.dx), drop) - c.x
+    let y0 = up_shift(up_div(t.y0, c.dy), drop) - c.y
+    let x1 = std.num.min(up_shift(up_div(t.x1, c.dx), drop) - c.x, c.w)
+    let y1 = std.num.min(up_shift(up_div(t.y1, c.dy), drop) - c.y, c.h)
+    let from_x: Vec<u32> = []
+    for x in x0..x1 { from_x.push(spot(x + c.x, c.dx, part.dx, p.x, p.w).to_u32()) }
+    let line: Vec<u8> = Vec.zeroed_u8(p.w)
+    let values: Vec<i32> = Vec.filled(p.w + 8, 0)
+    let last = p.h
+    for y in y0..y1 {
+        let row = spot(y + c.y, c.dy, part.dy, p.y, p.h)
+        if row != last {
+            last = row
+            samples(g, row * p.w, p.w, middle, top, mut values)
+            if column.len() > 0 {
+                for i in 0..p.w { line[i] = column[std.num.min(values[i].to_u64(), column.len() - 1)] }
+            } else if part.bits == 8 {
+                for i in 0..p.w { line[i] = values[i].to_u8() }
+            } else if part.bits <= 16 {
+                for i in 0..p.w { line[i] = shades[values[i].to_u64()] }
+            } else {
+                for i in 0..p.w { line[i] = (values[i] >> (part.bits.to_i32() - 8)).to_u8() }
+            }
+        }
+        let at = (y * c.w + x0) * n + k
+        if p.w == x1 - x0 && part.dx == c.dx {
+            for i in 0..p.w { c.out[at + i * n] = line[i] }
+        } else {
+            for i in 0..from_x.len() { c.out[at + i * n] = line[from_x[i]] }
+        }
+    }
+}
+
+/// Rounds `n` samples from `at`, raises them by `middle` and keeps them from 0 to `top`.
+@overflow(wrap)
+priv fn samples(g: Grid, at: u64, n: u64, middle: i32, top: i32, mut out: [i32]) {
+    let i: u64 = 0
+    let up = std.simd.i32x8.splat(middle)
+    if g.whole.len() > 0 {
+        while i + 8 <= n {
+            let v = std.simd.i32x8.load_slice(g.whole, at + i) + up
+            std.simd.i32x8.store_slice(std.simd.i32x8.clamp(v, 0, top), mut out, i)
+            i += 8
+        }
+        while i < n {
+            out[i] = std.num.clamp(g.whole[at + i] + middle, 0, top)
+            i += 1
+        }
+        return
+    }
+    // Adding and taking away 1.5 * 2^23 rounds to the nearest whole number, and halves to even.
+    let far = std.simd.f32x8.splat(12582912.0)
+    while i + 8 <= n {
+        let x = std.simd.f32x8.clamp(std.simd.f32x8.load_slice(g.real, at + i), -4194304.0, 4194304.0)
+        let v = std.simd.f32x8.to_i32((x + far) - far) + up
+        std.simd.i32x8.store_slice(std.simd.i32x8.clamp(v, 0, top), mut out, i)
+        i += 8
+    }
+    while i < n {
+        out[i] = std.num.clamp(g.real[at + i].round_ties_even().to_i32() + middle, 0, top)
+        i += 1
+    }
+}
+
+/// The sample of a component `own` apart that lies at `v` in a grid `fine` apart.
+priv fn spot(v: u64, fine: u64, own: u64, first: u64, count: u64) -> u64 {
+    let i = v * fine / own
+    if i <= first { 0 } else { std.num.min(i - first, count - 1) }
+}

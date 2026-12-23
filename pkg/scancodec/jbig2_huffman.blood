@@ -1,0 +1,131 @@
+/// JBIG2's prefix codes: the fifteen standard tables, those in the file, and symbol codes.
+namespace scancodec
+
+@derive(Copy)
+priv enum LineKind { Up, Down, Gap }
+
+/// One row of a table: a code of `prefix` bits, then `extra` bits counted up or down from `low`.
+/// `Gap` stands for the out-of-band value.
+@derive(Copy)
+priv struct Line { low: i64, prefix: u8, extra: u8, kind: LineKind = .Up }
+
+struct Huffman {
+    lines: Vec<Line>
+    /// Line numbers, by code length and then place.
+    order: Vec<u32>
+    /// For each code length: its first code, how many there are, and where they start in `order`.
+    first: [u64; 33]
+    count: [u64; 33]
+    start: [u64; 33]
+}
+
+fn Huffman.new(move lines: Vec<Line>) -> Huffman fails { Error } {
+    let h = Huffman { lines: [], order: [], first: [0; 33], count: [0; 33], start: [0; 33] }
+    for l in lines {
+        if l.prefix > 32 { fail .Malformed }
+        if l.prefix > 0 { h.count[l.prefix] += 1 }
+    }
+    for n in 1..33u64 {
+        h.first[n] = ((h.first[n - 1] + h.count[n - 1]) & 0xffff_ffff) * 2
+        h.start[n] = h.start[n - 1] + h.count[n - 1]
+    }
+    let at = h.start
+    h.order = Vec.filled(lines.len(), 0)
+    for i in 0..lines.len() {
+        let n = lines[i].prefix
+        if n > 0 {
+            h.order[at[n]] = i.to_u32()
+            at[n] += 1
+        }
+    }
+    h.lines = move lines
+    h
+}
+
+/// Codes of the given lengths for the numbers from 0 up.
+fn Huffman.of_lengths(lengths: [u8]) -> Huffman fails { Error } {
+    let lines: Vec<Line> = Vec.with_capacity(lengths.len())
+    for i in 0..lengths.len() { lines.push(Line { low: i.to_i64(), prefix: lengths[i], extra: 0 }) }
+    Huffman.new(move lines)?
+}
+
+/// The next value, or `.None` for the out-of-band one.
+fn Huffman.read(h: Huffman, d: [u8], mut p: BitPos) -> Option<i64> fails { Error } {
+    let code: u64 = 0
+    for n in 1..33u64 {
+        if p.at >= p.end { fail .Malformed }
+        code = code * 2 + p.take(d, 1)
+        if code >= h.first[n] && code - h.first[n] < h.count[n] {
+            let line = h.lines[h.order[h.start[n] + code - h.first[n]]]
+            if line.kind is .Gap { return .None }
+            let extra = if line.extra == 0 { 0i64 } else { p.take(d, line.extra.to_u64()).to_i64() }
+            return .Some(if line.kind is .Down { line.low - extra } else { line.low + extra })
+        }
+    }
+    fail .Malformed
+}
+
+/// A table from the file (T.88 annex B.2).
+fn table_segment(d: [u8], from: u64, to: u64) -> Huffman fails { Error } {
+    if from + 9 > to { fail .Malformed }
+    let flags = d[from].to_u64()
+    let low = std.bytes.load_i32_be(d, from + 1).to_i64()
+    let high = std.bytes.load_i32_be(d, from + 5).to_i64()
+    let prefix_bits = ((flags >> 1) & 7) + 1
+    let extra_bits = ((flags >> 4) & 7) + 1
+    let p = BitPos { at: (from + 9) * 8, end: to * 8 }
+    let lines: Vec<Line> = []
+    let at = low
+    while at < high {
+        if p.at >= p.end { fail .Malformed }
+        let prefix = p.take(d, prefix_bits).to_u8()
+        let extra = p.take(d, extra_bits).to_u8()
+        if extra > 32 { fail .Malformed }
+        lines.push(Line { low: at, prefix, extra })
+        at += 1i64 << extra.to_i64()
+    }
+    lines.push(Line { low: low - 1, prefix: p.take(d, prefix_bits).to_u8(), extra: 32, kind: .Down })
+    lines.push(Line { low: at, prefix: p.take(d, prefix_bits).to_u8(), extra: 32 })
+    if flags & 1 != 0 { lines.push(Line { low: 0, prefix: p.take(d, prefix_bits).to_u8(), extra: 0, kind: .Gap }) }
+    if p.at > p.end { fail .Malformed }
+    Huffman.new(move lines)?
+}
+
+priv const UP: i64 = 0
+priv const DOWN: i64 = 1
+priv const GAP: i64 = 2
+
+/// Tables B.1 to B.15 as low, prefix, extra, kind.
+priv const B1: [i64; 16] = [0, 1, 4, UP, 16, 2, 8, UP, 272, 3, 16, UP, 65808, 3, 32, UP]
+priv const B2: [i64; 28] = [0, 1, 0, UP, 1, 2, 0, UP, 2, 3, 0, UP, 3, 4, 3, UP, 11, 5, 6, UP, 75, 6, 32, UP, 0, 6, 0, GAP]
+priv const B3: [i64; 36] = [-256, 8, 8, UP, 0, 1, 0, UP, 1, 2, 0, UP, 2, 3, 0, UP, 3, 4, 3, UP, 11, 5, 6, UP, -257, 8, 32, DOWN, 75, 7, 32, UP, 0, 6, 0, GAP]
+priv const B4: [i64; 24] = [1, 1, 0, UP, 2, 2, 0, UP, 3, 3, 0, UP, 4, 4, 3, UP, 12, 5, 6, UP, 76, 5, 32, UP]
+priv const B5: [i64; 32] = [-255, 7, 8, UP, 1, 1, 0, UP, 2, 2, 0, UP, 3, 3, 0, UP, 4, 4, 3, UP, 12, 5, 6, UP, -256, 7, 32, DOWN, 76, 6, 32, UP]
+priv const B6: [i64; 56] = [-2048, 5, 10, UP, -1024, 4, 9, UP, -512, 4, 8, UP, -256, 4, 7, UP, -128, 5, 6, UP, -64, 5, 5, UP, -32, 4, 5, UP, 0, 2, 7, UP, 128, 3, 7, UP, 256, 3, 8, UP, 512, 4, 9, UP, 1024, 4, 10, UP, -2049, 6, 32, DOWN, 2048, 6, 32, UP]
+priv const B7: [i64; 60] = [-1024, 4, 9, UP, -512, 3, 8, UP, -256, 4, 7, UP, -128, 5, 6, UP, -64, 5, 5, UP, -32, 4, 5, UP, 0, 4, 5, UP, 32, 5, 5, UP, 64, 5, 6, UP, 128, 4, 7, UP, 256, 3, 8, UP, 512, 3, 9, UP, 1024, 3, 10, UP, -1025, 5, 32, DOWN, 2048, 5, 32, UP]
+priv const B8: [i64; 84] = [-15, 8, 3, UP, -7, 9, 1, UP, -5, 8, 1, UP, -3, 9, 0, UP, -2, 7, 0, UP, -1, 4, 0, UP, 0, 2, 1, UP, 2, 5, 0, UP, 3, 6, 0, UP, 4, 3, 4, UP, 20, 6, 1, UP, 22, 4, 4, UP, 38, 4, 5, UP, 70, 5, 6, UP, 134, 5, 7, UP, 262, 6, 7, UP, 390, 7, 8, UP, 646, 6, 10, UP, -16, 9, 32, DOWN, 1670, 9, 32, UP, 0, 2, 0, GAP]
+priv const B9: [i64; 88] = [-31, 8, 4, UP, -15, 9, 2, UP, -11, 8, 2, UP, -7, 9, 1, UP, -5, 7, 1, UP, -3, 4, 1, UP, -1, 3, 1, UP, 1, 3, 1, UP, 3, 5, 1, UP, 5, 6, 1, UP, 7, 3, 5, UP, 39, 6, 2, UP, 43, 4, 5, UP, 75, 4, 6, UP, 139, 5, 7, UP, 267, 5, 8, UP, 523, 6, 8, UP, 779, 7, 9, UP, 1291, 6, 11, UP, -32, 9, 32, DOWN, 3339, 9, 32, UP, 0, 2, 0, GAP]
+priv const B10: [i64; 84] = [-21, 7, 4, UP, -5, 8, 0, UP, -4, 7, 0, UP, -3, 5, 0, UP, -2, 2, 2, UP, 2, 5, 0, UP, 3, 6, 0, UP, 4, 7, 0, UP, 5, 8, 0, UP, 6, 2, 6, UP, 70, 5, 5, UP, 102, 6, 5, UP, 134, 6, 6, UP, 198, 6, 7, UP, 326, 6, 8, UP, 582, 6, 9, UP, 1094, 6, 10, UP, 2118, 7, 11, UP, -22, 8, 32, DOWN, 4166, 8, 32, UP, 0, 2, 0, GAP]
+priv const B11: [i64; 52] = [1, 1, 0, UP, 2, 2, 1, UP, 4, 4, 0, UP, 5, 4, 1, UP, 7, 5, 1, UP, 9, 5, 2, UP, 13, 6, 2, UP, 17, 7, 2, UP, 21, 7, 3, UP, 29, 7, 4, UP, 45, 7, 5, UP, 77, 7, 6, UP, 141, 7, 32, UP]
+priv const B12: [i64; 52] = [1, 1, 0, UP, 2, 2, 0, UP, 3, 3, 1, UP, 5, 5, 0, UP, 6, 5, 1, UP, 8, 6, 1, UP, 10, 7, 0, UP, 11, 7, 1, UP, 13, 7, 2, UP, 17, 7, 3, UP, 25, 7, 4, UP, 41, 8, 5, UP, 73, 8, 32, UP]
+priv const B13: [i64; 52] = [1, 1, 0, UP, 2, 3, 0, UP, 3, 4, 0, UP, 4, 5, 0, UP, 5, 4, 1, UP, 7, 3, 3, UP, 15, 6, 1, UP, 17, 6, 2, UP, 21, 6, 3, UP, 29, 6, 4, UP, 45, 6, 5, UP, 77, 7, 6, UP, 141, 7, 32, UP]
+priv const B14: [i64; 20] = [-2, 3, 0, UP, -1, 3, 0, UP, 0, 1, 0, UP, 1, 3, 0, UP, 2, 3, 0, UP]
+priv const B15: [i64; 52] = [-24, 7, 4, UP, -8, 6, 2, UP, -4, 5, 1, UP, -2, 4, 0, UP, -1, 3, 0, UP, 0, 1, 0, UP, 1, 3, 0, UP, 2, 4, 0, UP, 3, 5, 1, UP, 5, 6, 2, UP, 9, 7, 4, UP, -25, 7, 32, DOWN, 25, 7, 32, UP]
+
+priv fn lines_of(rows: [i64]) -> Vec<Line> {
+    let lines: Vec<Line> = []
+    for i in 0..rows.len() / 4 {
+        let kind: LineKind = match rows[i * 4 + 3] { 0 => .Up, 1 => .Down, _ => .Gap }
+        lines.push(Line { low: rows[i * 4], prefix: rows[i * 4 + 1].to_u8(), extra: rows[i * 4 + 2].to_u8(), kind })
+    }
+    lines
+}
+
+/// Standard table `n`, from 1 to 15.
+fn standard_lines(n: u64) -> Vec<Line> {
+    match n {
+        1 => lines_of(B1), 2 => lines_of(B2), 3 => lines_of(B3), 4 => lines_of(B4), 5 => lines_of(B5)
+        6 => lines_of(B6), 7 => lines_of(B7), 8 => lines_of(B8), 9 => lines_of(B9), 10 => lines_of(B10)
+        11 => lines_of(B11), 12 => lines_of(B12), 13 => lines_of(B13), 14 => lines_of(B14), _ => lines_of(B15)
+    }
+}

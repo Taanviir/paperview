@@ -1,0 +1,460 @@
+/// The layout of a JPEG 2000 tile and its packets (T.800 annex B).
+namespace scancodec
+
+priv const MAX_BLOCKS: u64 = 1 << 22
+priv const MAX_PRECINCTS: u64 = 1 << 21
+/// How many times precincts may be looked at for one tile while putting packets in order.
+priv const MAX_VISITS: u64 = 1 << 28
+priv const NOTHING: u32 = 0xffff_ffff
+
+@derive(Copy)
+struct Band {
+    /// 0 for LL and LH, 1 for HL, 2 for HH.
+    kind: u64
+    /// Where its coefficients go, and whether this size of the picture needs them.
+    put_x: u64
+    put_y: u64
+    wanted: bool
+    planes: u32
+    step: f32
+}
+
+@derive(Copy)
+struct Block {
+    band: u32
+    x: u32
+    y: u32
+    w: u16
+    h: u16
+    seen: bool = false
+    zeros: u32 = 0
+    length_bits: u32 = 3
+    passes: u32 = 0
+    /// Passes the current stretch still takes, and how many it could at first.
+    room: u32 = 0
+    size: u32 = 0
+    first: u32 = NOTHING
+    last: u32 = NOTHING
+}
+
+/// Data one packet has for a block.
+@derive(Copy)
+struct Chunk { from: u64, to: u64, passes: u32, starts: bool, next: u32 }
+
+/// The blocks of one band in a precinct, with their two tag trees.
+@derive(Copy)
+priv struct Cell { first: u64, w: u64, h: u64, seen: u64, zeros: u64 }
+
+priv struct Precinct { part: u64, level: u64, x: u64, y: u64, next: u64 = 0, cells: [Cell; 3], count: u64 }
+
+/// A tag tree's node knows its value is `low`, or only that it is no less.
+@derive(Copy)
+priv struct Node { low: u16, done: bool }
+
+/// A component within a tile.
+struct Plane {
+    /// The size and first coordinates at the resolution asked for.
+    x: u64
+    y: u64
+    w: u64
+    h: u64
+    levels: Vec<Level>
+    first_block: u64
+    end_block: u64
+}
+
+struct Tile {
+    x0: u64
+    y0: u64
+    x1: u64
+    y1: u64
+    planes: Vec<Plane>
+    bands: Vec<Band>
+    blocks: Vec<Block>
+    chunks: Vec<Chunk>
+    precincts: Vec<Precinct>
+    nodes: Vec<Node>
+}
+
+/// Lays out tile `n` for a picture with `drop` resolutions left off.
+fn lay_out(s: Stream, r: Rules, n: u64, drop: u64) -> Tile fails { Error } {
+    let col = n % s.across
+    let row = n / s.across
+    let t = Tile {
+        x0: std.num.max(s.tile_x + col * s.tile_w, s.x0), y0: std.num.max(s.tile_y + row * s.tile_h, s.y0)
+        x1: std.num.min(s.tile_x + (col + 1) * s.tile_w, s.x1), y1: std.num.min(s.tile_y + (row + 1) * s.tile_h, s.y1)
+        planes: [], bands: [], blocks: [], chunks: [], precincts: [], nodes: []
+    }
+    for c in 0..s.parts.len() { t.lay_part(s.parts[c], r.parts[c], c, drop)? }
+    t
+}
+
+priv fn Tile.lay_part(mut t: Tile, part: Part, code: Coding, c: u64, drop: u64) fails { Error } {
+    let x0 = up_div(t.x0, part.dx)
+    let y0 = up_div(t.y0, part.dy)
+    let x1 = up_div(t.x1, part.dx)
+    let y1 = up_div(t.y1, part.dy)
+    let keep = code.levels - drop
+    let p = Plane {
+        x: up_shift(x0, drop), y: up_shift(y0, drop), w: up_shift(x1, drop) - up_shift(x0, drop), h: up_shift(y1, drop) - up_shift(y0, drop)
+        levels: [], first_block: t.blocks.len(), end_block: 0
+    }
+    let low_w: u64 = 0
+    let low_h: u64 = 0
+    for level in 0..code.levels + 1 {
+        let down = code.levels - level
+        let rx0 = up_shift(x0, down)
+        let ry0 = up_shift(y0, down)
+        let rx1 = up_shift(x1, down)
+        let ry1 = up_shift(y1, down)
+        if level > 0 && level <= keep { p.levels.push(Level { x: rx0, y: ry0, w: rx1 - rx0, h: ry1 - ry0, low_w, low_h }) }
+        let half: u64 = if level > 0 { 1 } else { 0 }
+        let pw = (code.precincts[level] & 15).to_u64()
+        let ph = (code.precincts[level] >> 4).to_u64()
+        let first_band = t.bands.len()
+        // Each band's rectangle in its own coordinates.
+        let rects: Vec<(u64, u64, u64, u64)> = []
+        for b in 0..if level > 0 { 3u64 } else { 1 } {
+            let index = if level > 0 { level * 3 - 2 + b } else { 0 }
+            let right = level > 0 && b != 1
+            let below = level > 0 && b != 0
+            let step = code.steps[index].to_u32()
+            let exponent = step >> 11
+            t.bands.push(Band {
+                kind: if level == 0 || b == 1 { 0 } else if b == 0 { 1 } else { 2 }
+                put_x: if right { low_w } else { 0 }, put_y: if below { low_h } else { 0 }, wanted: level <= keep
+                planes: code.guard + exponent
+                step: two_to(part.bits.to_i32() - exponent.to_i32()) * (1.0 + (step & 0x7ff).to_f32() / 2048.0) * 0.5
+            })
+            if level == 0 {
+                rects.push((rx0, ry0, rx1, ry1))
+            } else {
+                rects.push((band_edge(x0, down + 1, right), band_edge(y0, down + 1, below), band_edge(x1, down + 1, right), band_edge(y1, down + 1, below)))
+            }
+        }
+        if rx1 > rx0 && ry1 > ry0 {
+            let px = rx0 >> pw
+            let py = ry0 >> ph
+            let across = up_shift(rx1, pw) - px
+            let down_count = up_shift(ry1, ph) - py
+            if across * down_count > MAX_PRECINCTS - t.precincts.len() { fail .TooLarge }
+            let bw = std.num.min(code.block_w, pw - half)
+            let bh = std.num.min(code.block_h, ph - half)
+            for j in 0..down_count {
+                for i in 0..across {
+                    let cells: [Cell; 3] = [Cell { first: 0, w: 0, h: 0, seen: 0, zeros: 0 }; 3]
+                    for b in 0..rects.len() {
+                        let (ax, ay, zx, zy) = rects[b]
+                        let l = std.num.max(ax, (px + i) << (pw - half))
+                        let u = std.num.max(ay, (py + j) << (ph - half))
+                        let rr = std.num.min(zx, (px + i + 1) << (pw - half))
+                        let d = std.num.min(zy, (py + j + 1) << (ph - half))
+                        if l >= rr || u >= d { continue }
+                        let bx = l >> bw
+                        let by = u >> bh
+                        let w = up_shift(rr, bw) - bx
+                        let h = up_shift(d, bh) - by
+                        if w * h > MAX_BLOCKS - t.blocks.len() { fail .TooLarge }
+                        let seen = t.nodes.len()
+                        t.add_tree(w, h)
+                        cells[b] = Cell { first: t.blocks.len(), w, h, seen, zeros: t.nodes.len() }
+                        t.add_tree(w, h)
+                        for v in by..by + h {
+                            for q in bx..bx + w {
+                                let left = std.num.max(l, q << bw)
+                                let top = std.num.max(u, v << bh)
+                                t.blocks.push(Block {
+                                    band: (first_band + b).to_u32(), x: (left - ax).to_u32(), y: (top - ay).to_u32()
+                                    w: (std.num.min(rr, (q + 1) << bw) - left).to_u16(), h: (std.num.min(d, (v + 1) << bh) - top).to_u16()
+                                })
+                            }
+                        }
+                    }
+                    let gx = if i == 0 && rx0 & ((1u64 << pw) - 1) != 0 { t.x0 } else { (((px + i) << pw) << down) * part.dx }
+                    let gy = if j == 0 && ry0 & ((1u64 << ph) - 1) != 0 { t.y0 } else { (((py + j) << ph) << down) * part.dy }
+                    t.precincts.push(Precinct { part: c, level, x: gx, y: gy, cells, count: rects.len() })
+                }
+            }
+        }
+        low_w = rx1 - rx0
+        low_h = ry1 - ry0
+    }
+    p.end_block = t.blocks.len()
+    t.planes.push(p)
+}
+
+priv fn band_edge(v: u64, n: u64, high: bool) -> u64 {
+    let off: u64 = if high { 1u64 << (n - 1) } else { 0 }
+    if v <= off { 0 } else { up_shift(v - off, n) }
+}
+
+priv fn two_to(n: i32) -> f32 {
+    let v: f32 = 1.0
+    for _ in 0..n.abs() { v = if n < 0 { v * 0.5 } else { v * 2.0 } }
+    v
+}
+
+priv fn Tile.add_tree(mut t: Tile, w: u64, h: u64) {
+    let a = w
+    let b = h
+    while true {
+        for _ in 0..a * b { t.nodes.push(Node { low: 0, done: false }) }
+        if a * b <= 1 { break }
+        a = (a + 1) / 2
+        b = (b + 1) / 2
+    }
+}
+
+/// Bits of a packet header. A byte after 0xff carries seven.
+@derive(Copy)
+priv struct HeadBits { at: u64, end: u64, byte: u32, left: u32 }
+
+@inline
+priv fn HeadBits.bit(mut b: HeadBits, d: [u8]) -> u32 fails { Error } {
+    if b.left == 0 {
+        if b.at >= b.end { fail .Malformed }
+        b.left = if b.byte == 0xff { 7 } else { 8 }
+        b.byte = d[b.at].to_u32()
+        b.at += 1
+    }
+    b.left -= 1
+    (b.byte >> b.left) & 1
+}
+
+priv fn HeadBits.bits(mut b: HeadBits, d: [u8], n: u32) -> u64 fails { Error } {
+    let v: u64 = 0
+    for _ in 0..n { v = v * 2 + b.bit(d)?.to_u64() }
+    v
+}
+
+/// Reads a tag tree up to `limit`. True when the leaf's value is below it.
+priv fn tag(mut nodes: [Node], tree: u64, w: u64, h: u64, x: u64, y: u64, limit: u64, mut b: HeadBits, d: [u8]) -> bool fails { Error } {
+    let at: [u64; 24] = [0; 24]
+    let wide: [u64; 24] = [0; 24]
+    let n: u64 = 0
+    let next = tree
+    let a = w
+    let z = h
+    while true {
+        at[n] = next
+        wide[n] = a
+        next += a * z
+        n += 1
+        if a * z <= 1 || n == 24 { break }
+        a = (a + 1) / 2
+        z = (z + 1) / 2
+    }
+    let low: u64 = 0
+    let below = false
+    while n > 0 {
+        n -= 1
+        let i = at[n] + (y >> n) * wide[n] + (x >> n)
+        let v = nodes[i]
+        if v.low < low { v.low = low.to_u16() }
+        while !v.done && v.low < limit {
+            if b.bit(d)? == 1 { v.done = true } else { v.low += 1 }
+        }
+        nodes[i] = v
+        low = v.low.to_u64()
+        below = v.done && low < limit
+    }
+    below
+}
+
+/// Where the next packet is.
+struct Reader {
+    parts: Vec<TilePart>
+    now: u64
+    at: u64
+    /// Packet headers kept apart from the data, when there are any.
+    heads: Vec<u8>
+    head_at: u64
+    apart: bool
+}
+
+/// Reads all packets of the tile, or as many as are sound.
+fn Tile.packets(mut t: Tile, d: [u8], r: Rules, mut from: Reader) {
+    let done = try t.all_packets(d, r, mut from)
+    let _ = done.is_ok()
+}
+
+priv fn Tile.all_packets(mut t: Tile, d: [u8], r: Rules, mut from: Reader) fails { Error } {
+    let visits: u64 = 0
+    let steps = r.changes.clone()
+    if steps.len() == 0 { steps.push(Change { r0: 0, c0: 0, layers: r.layers, r1: 33, c1: MAX_PARTS, order: r.order }) }
+    for s in steps {
+        let layers = std.num.min(s.layers, r.layers)
+        let order: Vec<u32> = []
+        for i in 0..t.precincts.len() {
+            let p = t.precincts.get_view(i)
+            if p is .Some(v) {
+                if v.level >= s.r0 && v.level < s.r1 && v.part >= s.c0 && v.part < s.c1 { order.push(i.to_u32()) }
+            }
+        }
+        visits += order.len()
+        order.sort_by { a, b => before(t.precincts[a], t.precincts[b], s.order).then(a.cmp(b)) }
+        if s.order > 1 {
+            for i in order {
+                while t.precincts[i].next < layers { t.packet(d, r, i.to_u64(), mut from)? }
+            }
+            continue
+        }
+        let begin: u64 = 0
+        while begin < order.len() {
+            let end = order.len()
+            if s.order == 1 {
+                end = begin + 1
+                while end < order.len() && t.precincts[order[end]].level == t.precincts[order[begin]].level { end += 1 }
+            }
+            for l in 0..layers {
+                for i in order.view_of()[begin..end] {
+                    visits += 1
+                    if visits > MAX_VISITS { fail .TooLarge }
+                    if t.precincts[i].next == l { t.packet(d, r, i.to_u64(), mut from)? }
+                }
+            }
+            begin = end
+        }
+    }
+}
+
+priv fn before(a: Precinct, b: Precinct, order: u8) -> Ordering {
+    let place = a.y.cmp(b.y).then(a.x.cmp(b.x))
+    let level = a.level.cmp(b.level)
+    let part = a.part.cmp(b.part)
+    match order {
+        0 | 1 => level.then(part)
+        2 => level.then(place).then(part)
+        3 => place.then(part).then(level)
+        _ => part.then(place).then(level)
+    }
+}
+
+priv fn Tile.packet(mut t: Tile, d: [u8], r: Rules, n: u64, mut from: Reader) fails { Error } {
+    while from.at >= from.parts[from.now].to {
+        if from.now + 1 >= from.parts.len() { fail .Malformed }
+        from.now += 1
+        from.at = from.parts[from.now].from
+    }
+    let end = from.parts[from.now].to
+    if r.starts && from.at + 6 <= end && d[from.at] == 0xff && d[from.at + 1] == 0x91 { from.at += 6 }
+    let layer = t.precincts[n].next
+    t.precincts[n].next += 1
+    let first = t.chunks.len()
+    let owners: Vec<u32> = []
+    if from.apart {
+        let b = HeadBits { at: from.head_at, end: from.heads.len(), byte: 0, left: 0 }
+        t.head(from.heads, mut b, r, n, layer, mut owners)?
+        from.head_at = after_head(from.heads, b)
+    } else {
+        let b = HeadBits { at: from.at, end, byte: 0, left: 0 }
+        t.head(d, mut b, r, n, layer, mut owners)?
+        from.at = after_head(d, b)
+    }
+    for i in 0..owners.len() {
+        let at = first + i
+        let len = t.chunks[at].to
+        let room = if from.at < end { end - from.at } else { 0 }
+        t.chunks[at].from = from.at
+        t.chunks[at].to = from.at + std.num.min(len, room)
+        let o = owners[i]
+        if t.blocks[o].first == NOTHING { t.blocks[o].first = at.to_u32() } else { t.chunks[t.blocks[o].last].next = at.to_u32() }
+        t.blocks[o].last = at.to_u32()
+        if len > room { fail .Malformed }
+        from.at += len
+    }
+}
+
+/// Where a header ends, past the bits that fill it up and its end marker.
+priv fn after_head(d: [u8], b: HeadBits) -> u64 {
+    let at = b.at
+    if b.byte == 0xff && b.at < b.end { at += 1 }
+    if at + 2 <= b.end && d[at] == 0xff && d[at + 1] == 0x92 { at += 2 }
+    at
+}
+
+/// Reads a packet's header. Each new chunk has its length in `to`, and its block in `owners`.
+priv fn Tile.head(mut t: Tile, d: [u8], mut b: HeadBits, r: Rules, n: u64, layer: u64, mut owners: Vec<u32>) fails { Error } {
+    if b.bit(d)? == 0 { return }
+    let style = r.parts[t.precincts[n].part].style
+    for k in 0..t.precincts[n].count {
+        let cell = t.precincts[n].cells[k]
+        for i in 0..cell.w * cell.h {
+            let x = i % cell.w
+            let y = i / cell.w
+            let o = cell.first + i
+            if t.blocks[o].seen {
+                if b.bit(d)? == 0 { continue }
+            } else {
+                if !tag(mut t.nodes, cell.seen, cell.w, cell.h, x, y, layer + 1, mut b, d)? { continue }
+                let zeros: u64 = 1
+                while !tag(mut t.nodes, cell.zeros, cell.w, cell.h, x, y, zeros, mut b, d)? {
+                    zeros += 1
+                    if zeros > 80 { fail .Malformed }
+                }
+                t.blocks[o].zeros = (zeros - 1).to_u32()
+                t.blocks[o].seen = true
+            }
+            let passes = passes_of(d, mut b)?
+            while b.bit(d)? == 1 { t.blocks[o].length_bits += 1 }
+            if t.blocks[o].length_bits > 32 { fail .Malformed }
+            while passes > 0 {
+                let starts = t.blocks[o].room == 0
+                if starts {
+                    let size: u32 = if style & END_EACH != 0 { 1 } else if style & BYPASS == 0 { 1000 } else if t.blocks[o].size == 0 { 10 } else if t.blocks[o].size == 2 { 1 } else { 2 }
+                    t.blocks[o].size = size
+                    t.blocks[o].room = size
+                }
+                let now = std.num.min(passes, t.blocks[o].room)
+                let len = b.bits(d, t.blocks[o].length_bits + 31 - now.leading_zeros())?
+                t.blocks[o].room -= now
+                t.blocks[o].passes += now
+                passes -= now
+                t.chunks.push(Chunk { from: 0, to: len, passes: now, starts, next: NOTHING })
+                owners.push(o.to_u32())
+            }
+        }
+    }
+}
+
+priv fn passes_of(d: [u8], mut b: HeadBits) -> u32 fails { Error } {
+    if b.bit(d)? == 0 { return 1 }
+    if b.bit(d)? == 0 { return 2 }
+    let v = b.bits(d, 2)?.to_u32()
+    if v < 3 { return v + 3 }
+    v = b.bits(d, 5)?.to_u32()
+    if v < 31 { return v + 6 }
+    b.bits(d, 7)?.to_u32() + 37
+}
+
+/// Lists a block's stretches of data. One told in pieces is put together in `joined`, and then all are.
+fn Tile.stretches(t: Tile, d: [u8], n: u64, mut joined: Vec<u8>) -> Vec<Stretch> {
+    let out: Vec<Stretch> = []
+    joined.clear()
+    let split = false
+    let i = t.blocks[n].first
+    while i != NOTHING {
+        if !t.chunks[i].starts { split = true }
+        i = t.chunks[i].next
+    }
+    i = t.blocks[n].first
+    while i != NOTHING {
+        let c = t.chunks[i]
+        let from = c.from
+        let to = c.to
+        if split {
+            from = joined.len()
+            joined.push_bytes(d[c.from..c.to])
+            to = joined.len()
+        }
+        if c.starts || out.len() == 0 {
+            out.push(Stretch { from, to, passes: c.passes.to_u64() })
+        } else {
+            let last = out.len() - 1
+            out[last].to = to
+            out[last].passes += c.passes.to_u64()
+        }
+        i = c.next
+    }
+    out
+}
