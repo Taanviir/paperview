@@ -1,7 +1,7 @@
-// Writes build/installer.nsh, the part of the NSIS installer that adds Paperview to Windows:
-// "Open with" for every file type it opens (from src/renderer/file-types.js), "Open with
-// Paperview" on documents, "Open folder in Paperview" on folders, and what Settings needs
-// to offer it as a default app. The uninstaller takes it all away again.
+// Writes build/installer.nsh, Paperview's part of the NSIS installer: what it says while it
+// works, "Open with" for every file type it opens (from src/renderer/file-types.js), "Open
+// with Paperview" on documents, "Open folder in Paperview" on folders, and what Settings
+// needs to offer it as a default app. The uninstaller asks once, then takes it all away.
 const fs = require('fs');
 const path = require('path');
 const { KINDS, ALL_EXTS } = require('../src/renderer/file-types.js');
@@ -19,10 +19,12 @@ const NAMES = {
 };
 const missing = ALL_EXTS.filter((e) => !NAMES[e]);
 if (missing.length) throw new Error('No Windows name for: ' + missing.join(', '));
+// Another name and file, for trying the installer beside an installed Paperview.
+const [, , APP = 'Paperview', OUT = path.join(__dirname, 'installer.nsh'), PACKAGE = 'paperview'] = process.argv;
 const MENU = ['docx', 'pdf', 'pptx'];  // these also get their own "Open with Paperview"
 
 const C = 'Software\\Classes';
-const EXE = '$INSTDIR\\Paperview.exe';
+const EXE = `$INSTDIR\\${APP}.exe`;
 const OPEN = `'"${EXE}" "%1"'`;
 const ICON = `'"${EXE}",0'`;
 const set = (key, name, value) => `  WriteRegStr HKCU "${key}" "${name}" ${value}`;
@@ -31,45 +33,147 @@ const install = [
   '  ; Left from the PowerShell installer that came before this one.',
   '  DeleteRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Paperview"',
   '  Delete "$INSTDIR\\uninstall.ps1"',
-  set(`${C}\\Applications\\Paperview.exe`, 'FriendlyAppName', '"Paperview"'),
-  set(`${C}\\Applications\\Paperview.exe\\shell\\open\\command`, '', OPEN),
+  set(`${C}\\Applications\\${APP}.exe`, 'FriendlyAppName', `"${APP}"`),
+  set(`${C}\\Applications\\${APP}.exe\\shell\\open\\command`, '', OPEN),
   ...ALL_EXTS.flatMap((ext) => [
-    set(`${C}\\Paperview.${ext}`, '', `"${NAMES[ext]}"`),
-    set(`${C}\\Paperview.${ext}`, 'FriendlyTypeName', `"${NAMES[ext]}"`),
-    set(`${C}\\Paperview.${ext}\\DefaultIcon`, '', ICON),
-    set(`${C}\\Paperview.${ext}\\shell\\open\\command`, '', OPEN),
-    set(`${C}\\.${ext}\\OpenWithProgids`, `Paperview.${ext}`, '""'),
-    set(`${C}\\Applications\\Paperview.exe\\SupportedTypes`, `.${ext}`, '""'),
-    set('Software\\Paperview\\Capabilities\\FileAssociations', `.${ext}`, `"Paperview.${ext}"`),
+    set(`${C}\\${APP}.${ext}`, '', `"${NAMES[ext]}"`),
+    set(`${C}\\${APP}.${ext}`, 'FriendlyTypeName', `"${NAMES[ext]}"`),
+    set(`${C}\\${APP}.${ext}\\DefaultIcon`, '', ICON),
+    set(`${C}\\${APP}.${ext}\\shell\\open\\command`, '', OPEN),
+    set(`${C}\\.${ext}\\OpenWithProgids`, `${APP}.${ext}`, '""'),
+    set(`${C}\\Applications\\${APP}.exe\\SupportedTypes`, `.${ext}`, '""'),
+    set(`Software\\${APP}\\Capabilities\\FileAssociations`, `.${ext}`, `"${APP}.${ext}"`),
   ]),
   ...MENU.flatMap((ext) => [
-    set(`${C}\\SystemFileAssociations\\.${ext}\\shell\\Paperview`, '', '"Open with Paperview"'),
-    set(`${C}\\SystemFileAssociations\\.${ext}\\shell\\Paperview`, 'Icon', ICON),
-    set(`${C}\\SystemFileAssociations\\.${ext}\\shell\\Paperview\\command`, '', OPEN),
+    set(`${C}\\SystemFileAssociations\\.${ext}\\shell\\${APP}`, '', `"Open with ${APP}"`),
+    set(`${C}\\SystemFileAssociations\\.${ext}\\shell\\${APP}`, 'Icon', ICON),
+    set(`${C}\\SystemFileAssociations\\.${ext}\\shell\\${APP}\\command`, '', OPEN),
   ]),
   ...['Directory', 'Directory\\Background'].flatMap((k) => [
-    set(`${C}\\${k}\\shell\\Paperview`, '', '"Open folder in Paperview"'),
-    set(`${C}\\${k}\\shell\\Paperview`, 'Icon', ICON),
-    set(`${C}\\${k}\\shell\\Paperview\\command`, '', `'"${EXE}" "%V"'`),
+    set(`${C}\\${k}\\shell\\${APP}`, '', `"Open folder in ${APP}"`),
+    set(`${C}\\${k}\\shell\\${APP}`, 'Icon', ICON),
+    set(`${C}\\${k}\\shell\\${APP}\\command`, '', `'"${EXE}" "%V"'`),
   ]),
-  set('Software\\Paperview\\Capabilities', 'ApplicationName', '"Paperview"'),
-  set('Software\\Paperview\\Capabilities', 'ApplicationDescription', '"View documents, slides and images, and add a signature or text."'),
-  set('Software\\RegisteredApplications', 'Paperview', '"Software\\Paperview\\Capabilities"'),
-  "  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'",
+  set(`Software\\${APP}\\Capabilities`, 'ApplicationName', `"${APP}"`),
+  set(`Software\\${APP}\\Capabilities`, 'ApplicationDescription', '"Read documents, PDFs, slides and pictures, sign them, and play videos."'),
+  set('Software\\RegisteredApplications', APP, `"Software\\${APP}\\Capabilities"`),
+  // Settings runs this: quietly, except for the uninstaller's own question.
+  `  WriteRegStr HKCU "\${UNINSTALL_REGISTRY_KEY}" "UninstallString" '"$INSTDIR\\Uninstall ${APP}.exe" /currentuser /S --ask'`,
+  "  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'",  // Windows checks a new program the first time it starts, which can take many seconds. This
+  // way that's while the progress window still shows.
+  '  ${ifNot} ${Silent}',
+  `    nsExec::Exec '"${EXE}" --warm-up'`,
+  '    Pop $0',
+  '  ${endIf}',
 ];
 
 const uninstall = [
   '  ${ifNot} ${isUpdated}',
-  ...[`${C}\\Applications\\Paperview.exe`, 'Software\\Paperview', `${C}\\Directory\\shell\\Paperview`, `${C}\\Directory\\Background\\shell\\Paperview`,
-    ...ALL_EXTS.map((e) => `${C}\\Paperview.${e}`), ...MENU.map((e) => `${C}\\SystemFileAssociations\\.${e}\\shell\\Paperview`)]
+  ...[`${C}\\Applications\\${APP}.exe`, `Software\\${APP}`, `${C}\\Directory\\shell\\${APP}`, `${C}\\Directory\\Background\\shell\\${APP}`,
+    ...ALL_EXTS.map((e) => `${C}\\${APP}.${e}`), ...MENU.map((e) => `${C}\\SystemFileAssociations\\.${e}\\shell\\${APP}`)]
     .map((k) => `    DeleteRegKey HKCU "${k}"`),
-  ...ALL_EXTS.map((e) => `    DeleteRegValue HKCU "${C}\\.${e}\\OpenWithProgids" "Paperview.${e}"`),
-  '    DeleteRegValue HKCU "Software\\RegisteredApplications" "Paperview"',
+  ...ALL_EXTS.map((e) => `    DeleteRegValue HKCU "${C}\\.${e}\\OpenWithProgids" "${APP}.${e}"`),
+  `    DeleteRegValue HKCU "Software\\RegisteredApplications" "${APP}"`,
   "    System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'",
-  '    MessageBox MB_YESNO|MB_ICONQUESTION "Also delete your saved signatures and settings?" /SD IDNO IDNO +2',
-  '      RMDir /r "$APPDATA\\Paperview"',
+  // Downloaded updates, which would otherwise stay behind.
+  `    RMDir /r "$LOCALAPPDATA\\${PACKAGE}-updater"`,
+  '    ${if} $DeleteData == 1',
+  `      RMDir /r "$APPDATA\\${APP}"`,
+  '    ${endIf}',
   '  ${endIf}',
 ];
 
-const out = `; Written by build/installer-nsh.js. Change that, not this.\n!macro customInstall\n${install.join('\n')}\n!macroend\n\n!macro customUnInstall\n${uninstall.join('\n')}\n!macroend\n`;
-fs.writeFileSync(path.join(__dirname, 'installer.nsh'), out);
+// Windows' own kind of dialog, which NSIS has no command for. `text` puts a string in memory.
+const text = (s, reg) => `      System::Call '*(&w${s.length + 1} "${s}")p.${reg}'`;
+const ask = [
+  'ManifestDPIAware true',
+  '!ifdef BUILD_UNINSTALLER',
+  '  Var DeleteData',
+  '!endif',
+  // Both the installer and the uninstaller come here before they close a running copy.
+  '!macro customCheckAppRunning',
+  '  !ifdef BUILD_UNINSTALLER',
+  '    StrCpy $DeleteData 0',
+  '    ${GetParameters} $R8',
+  '    ClearErrors',
+  '    ${GetOptions} $R8 "--ask" $R9',
+  '    ${ifNot} ${Errors}',
+  '    ${andIfNot} ${isUpdated}',
+  text(APP, 'r1'),
+  text(`Remove ${APP}?`, 'r2'),
+  text('Your documents stay where they are.', 'r3'),
+  text('Also delete my signatures, pinned folders and settings', 'r4'),
+  text('Remove', 'r5'),
+  "      System::Call '*(i 100, p r5)p.r6'",
+  "      System::Call 'kernel32::GetModuleHandle(p 0)p.r7'",
+  "      System::Call 'user32::LoadIcon(p r7, p 103)p.r7'",
+  // TASKDIALOGCONFIG: the icon is one of ours, Esc cancels, one button beside Cancel.
+  "      System::Call '*(i 96, p 0, p 0, i 0x100000A, i 8, p r1, p r7, p r2, p r3, i 1, p r6, i 100, i 0, p 0, i 0, p r4, p 0, p 0, p 0, p 0, p 0, p 0, p 0, i 0)p.r8'",
+  "      System::Call 'comctl32::TaskDialogIndirect(p r8, *i .R1, p 0, *i .R2)i.R0'",
+  '      ${if} $R0 != 0',
+  `        MessageBox MB_OKCANCEL "Remove ${APP}? Your documents, signatures and settings stay." IDOK +2`,
+  '        Quit',
+  '        StrCpy $R1 100',
+  '        StrCpy $R2 0',
+  '      ${endIf}',
+  '      ${if} $R1 != 100',
+  '        Quit',
+  '      ${endIf}',
+  '      StrCpy $DeleteData $R2',
+  '    ${endIf}',
+  '  !else',
+  '    ${ifNot} ${Silent}',
+  `      StrCpy $R9 "Installing ${APP}. It opens by itself when it's done."`,
+  '      ${if} ${isUpdated}',
+  `        StrCpy $R9 "Updating ${APP}. It opens again by itself."`,
+  '      ${endIf}',
+  '      FindWindow $0 "#32770" "" $hwndparent',
+  '      FindWindow $0 "#32770" "" $hwndparent $0',
+  '      GetDlgItem $0 $0 1000',
+  `      SendMessage $0 \${WM_SETTEXT} 0 "STR:$R9"`,
+  '    ${endIf}',
+  '  !endif',
+  // electron-builder's own check starts PowerShell a few times, which takes most of an update.
+  // An update waits for Paperview to finish closing. Else it's asked to close, and may ask
+  // about unsaved changes; only a silent install ends one that doesn't.
+  '  StrCpy $R7 0',
+  '  ${do}',
+  '    ${nsProcess::FindProcess} "${APP_EXECUTABLE_FILENAME}" $R6',
+  '    ${if} $R6 != 0',
+  '      ${exitDo}',
+  '    ${endIf}',
+  '    ${if} $R7 == 0',
+  '    ${andIfNot} ${isUpdated}',
+  '    ${orIf} $R7 == 40',
+  '      ${nsProcess::CloseProcess} "${APP_EXECUTABLE_FILENAME}" $R6',
+  '    ${endIf}',
+  '    ${if} $R7 > 80',
+  '      ${if} ${Silent}',
+  '        ${nsProcess::KillProcess} "${APP_EXECUTABLE_FILENAME}" $R6',
+  '      ${else}',
+  `        MessageBox MB_RETRYCANCEL "${APP} is still open, perhaps with a question about unsaved changes. Close it, then press Retry." IDRETRY +2`,
+  '        Quit',
+  '        StrCpy $R7 1',
+  '      ${endIf}',
+  '    ${endIf}',
+  '    ${if} $R7 > 120',
+  '      ${exitDo}',
+  '    ${endIf}',
+  '    Sleep 250',
+  '    IntOp $R7 $R7 + 1',
+  '  ${loop}',
+  '!macroend',
+];
+
+const out = `; Written by build/installer-nsh.js. Change that, not this.
+${ask.join('\n')}
+
+!macro customInstall
+${install.join('\n')}
+!macroend
+
+!macro customUnInstall
+${uninstall.join('\n')}
+!macroend
+`;
+fs.writeFileSync(OUT, out);

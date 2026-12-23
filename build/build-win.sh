@@ -26,7 +26,7 @@ PATH="$PWD/build/bin:$PATH" pnpm exec electron-builder --win nsis --publish neve
 python3 -I - "$NAME" <<'PY'
 import os, sys, zipfile
 name = sys.argv[1]
-with zipfile.ZipFile(f'dist/{name}-win-x64.zip', 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+with zipfile.ZipFile(f'dist/{name}-portable.zip', 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
     for root, _, files in os.walk('dist/win-unpacked'):
         for f in files:
             full = os.path.join(root, f)

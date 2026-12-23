@@ -1,3 +1,7 @@
+// The installer starts Paperview this way once, so that Windows has checked it before it's
+// opened for real.
+if (process.argv.includes('--warm-up')) process.exit(0);
+
 const { app, BrowserWindow, ipcMain, dialog, Menu, shell, session, screen, clipboard } = require('electron');
 const path = require('path');
 const { pathToFileURL } = require('url');
@@ -8,7 +12,7 @@ const { Access, Chosen } = require('./access.js');
 const { search } = require('./search.js');
 const { walk, skipDir } = require('./walk.js');
 const { moveInto } = require('./moves.js');
-const { setupUpdates } = require('./updates.js');
+const { setupUpdates, installed } = require('./updates.js');
 const { setupPicker, createView, showPicker } = require('./picker/main.js');
 const { setupEditor, attachEditor, settleAll } = require('./editor/main.js');
 require('./voice/main.js');
@@ -58,6 +62,26 @@ ipcMain.handle('set-pins', async (_e, dirs) => {
     list.push(d);
   }
   access.setPins(list);
+  writeFileSync(pinsPath(), JSON.stringify(pinned()));
+  return pinned();
+});
+
+// For the first start and About: what this copy is, and what's new in each version.
+ipcMain.handle('about', () => ({
+  version: require('../package.json').version,
+  installed: installed(),
+  news: require('./whats-new.json'),
+}));
+
+// Windows lets only the user choose what opens a file, on a page of Settings.
+ipcMain.handle('choose-defaults', () => shell.openExternal('ms-settings:defaultapps?registeredAppUser=' + encodeURIComponent(app.getName())));
+
+// Pins some of the user's own folders. Right after a click only, since it opens them to the
+// page.
+const USUAL = ['downloads', 'documents', 'desktop'];
+ipcMain.handle('pin-usual', (_e, names) => {
+  if (!Array.isArray(names) || Date.now() - inputAt > 1500) return pinned();
+  access.setPins([...pinned(), ...USUAL.filter((n) => names.includes(n)).map((n) => app.getPath(n))]);
   writeFileSync(pinsPath(), JSON.stringify(pinned()));
   return pinned();
 });

@@ -193,6 +193,7 @@ window.addEventListener('beforeunload', (e) => {
 // Paperview reopens where it was closed: the folder, its folded folders and the open file,
 // which goes back to its own place. Closing to update it costs a second, not your place.
 function saveSession() {
+  if (!$('setup').hidden) return;  // closed partway through the first start: it asks again
   savePlace();
   localStorage.setItem('session', JSON.stringify({ root: state.root, path: state.path, folder: browsing() ? cards.dir : null, collapsed: [...state.collapsed] }));
 }
@@ -234,4 +235,5 @@ window.api.onOpenPath(openAny);
 window.api.onFileChanged(onFileChanged);
 setDocLoaded(false);
 // A file or folder Paperview was started with wins over the last session.
-window.api.initialFile().then((p) => (p ? openAny(p) : restoreSession())).then(recoverEdits);
+// The first start asks a few things, unless there's a file to show.
+window.api.initialFile().then((p) => (p ? openAny(p) : firstStart().then(restoreSession))).then(recoverEdits);

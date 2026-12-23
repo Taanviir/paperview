@@ -15,13 +15,13 @@ function drawPins() {
   box.replaceChildren(...pins.list.map((p, i) => {
     const b = document.createElement('button');
     b.type = 'button';
-    b.innerHTML = `${pinIcon(names[i])}<span class="name"></span>`;
+    b.innerHTML = `${pinIcon(names[i])}<span class="name"></span>${icon('pin', 'pin')}`;
     b.querySelector('.name').textContent = names[i];
     // Two with the same name say where they are.
     if (names.filter((n) => n.toLowerCase() === names[i].toLowerCase()).length > 1) {
       b.append(Object.assign(document.createElement('span'), { className: 'where', textContent: baseName(trimSep(dirName(trimSep(p)))) || dirName(p) }));
     }
-    b.title = `${names[i]}\n${p}`;
+    b.title = `${names[i]} (pinned)\n${p}`;
     b.dataset.folder = p;
     b.dataset.index = i;
     b.tabIndex = i === pins.focus ? 0 : -1;

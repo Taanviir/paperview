@@ -1,5 +1,5 @@
-// Present mode (Shift+F5), turning pictures and PDFs (Ctrl+R), printing (Ctrl+Shift+P),
-// and the note that a new release is out.
+// Present mode (Shift+F5), turning pictures and PDFs (Ctrl+R), and printing
+// (Ctrl+Shift+P).
 
 // ---------- present ----------
 
@@ -86,13 +86,3 @@ async function printDoc() {
     toast('Printing failed: ' + e.message, 5000);
   }
 }
-
-// ---------- updates ----------
-
-window.api.onUpdate(({ version, ready }) => {
-  const b = $('btn-release');
-  b.hidden = false;
-  b.textContent = ready ? `Restart to update to ${version}` : `Paperview ${version} is out`;
-  b.title = ready ? 'It also updates the next time you close Paperview.' : 'Opens the download page.';
-  b.onclick = () => (ready ? confirmDiscard() && window.api.installUpdate() : window.open('https://github.com/Taanviir/paperview/releases/latest'));
-});

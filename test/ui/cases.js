@@ -282,6 +282,42 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
       await main.key('Ctrl+0');
     },
 
+    'the first start sets things up, once': async () => {
+      await main.js("localStorage.removeItem('setUp'); localStorage.removeItem('session'); void firstStart()");
+      await main.until(shown('setup'));
+      assert.equal(await main.js("document.querySelector('.main').inert"), true, 'the rest waits');
+      await main.click('#setup-folders [data-folder="desktop"]');
+      assert.equal(await main.js("[...setup.folders].join()"), 'desktop');
+      await main.click('#setup-folders [data-folder="desktop"]');
+      await main.click('#setup-next');
+      await main.click('#setup-look [data-theme="dark"]');
+      await main.until("matchMedia('(prefers-color-scheme: dark)').matches", 'the dark theme');
+      await main.click('#setup-look [data-theme="system"]');
+      await main.click('#setup-back');
+      assert(await main.js("!document.querySelector('[data-step=folders]').hidden"), 'back to the folders');
+      await main.click('#setup-next');
+      await main.click('#setup-next');
+      await main.until("document.getElementById('setup').hidden && !document.querySelector('.main').inert", 'the window to be there');
+      await main.js('firstStart()');
+      assert(await main.js("document.getElementById('setup').hidden"), 'it does not come back');
+    },
+
+    'About says which version this is, and leads through an update': async () => {
+      await more('#btn-about');
+      await main.until("document.getElementById('about-dialog').open");
+      assert.match(await main.js("document.getElementById('about-version').textContent"), /^Version \d+\.\d+\.\d+$/);
+      assert(await main.js("document.querySelectorAll('#about-news li').length > 0"), 'what is new');
+      await main.js("showUpdate({ state: 'downloading', version: '9.0.0', percent: 40 })");
+      assert(await main.js("document.getElementById('about-do').disabled && document.getElementById('about-update').textContent.includes('40%')"));
+      await main.js("showUpdate({ state: 'ready', version: '9.0.0' })");
+      assert.equal(await main.js("document.getElementById('about-do').textContent"), 'Restart to update');
+      await main.key('Escape');
+      await main.click('#btn-release');
+      await main.until("document.getElementById('about-dialog').open", 'the button in the bar to lead there');
+      await main.key('Escape');
+      await main.js("showUpdate({ state: 'current' }); document.getElementById('btn-release').hidden = true");
+    },
+
     'Ctrl+Tab flips between two files, unsaved edits stay marked, and Ctrl+W closes': async () => {
       await open('readme.md');
       await open('people.csv');

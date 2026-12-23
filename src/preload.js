@@ -38,6 +38,11 @@ contextBridge.exposeInMainWorld('api', {
   print: call('print'),
   onUpdate: (fn) => ipcRenderer.on('update', (_e, u) => fn(u)),
   installUpdate: call('install-update'),
+  updateState: call('update-state'),
+  checkUpdate: call('check-update'),
+  about: call('about'),
+  chooseDefaults: call('choose-defaults'),
+  pinUsual: call('pin-usual'),
   // A dropped file's path. Getting it here also lets the page read it: only a real file
   // the user dropped has a path.
   pathForFile: (file) => {

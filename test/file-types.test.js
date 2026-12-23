@@ -16,4 +16,8 @@ assert.ok(!text('\ufeffhello', 'utf16le'), 'UTF-16 that says so');
 assert.ok(text('MZ\u0000\u0003'), 'a program');
 assert.ok(looksBinary(Buffer.from([1, 2, 3, 4, 200, 201])), 'control characters');
 
+// About shows what's new in the version it is.
+const { version } = require('../package.json');
+assert.ok(require('../src/whats-new.json').some((n) => n.version === version && n.items.length), `src/whats-new.json says what's new in ${version}`);
+
 console.log('ok: text and data are told apart');
