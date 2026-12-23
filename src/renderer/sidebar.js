@@ -579,8 +579,6 @@ function setSidebarWidth(w, keep = true) {
 (function setupSidebar() {
   setSidebarWidth(Number(localStorage.getItem('sidebarWidth')) || SIDEBAR_WIDTH);
   setSidebar(!localStorage.getItem('sidebarHidden'));
-  // No animation on the first paint, only when toggled.
-  requestAnimationFrame(() => requestAnimationFrame(() => document.body.classList.add('animate')));
   const edge = $('sidebar-edge');
   edge.addEventListener('pointerdown', (e) => {
     e.preventDefault();

@@ -139,8 +139,8 @@ function onZoomWheel(e) {
   pinch.y = e.clientY - r.top;
 }
 
-// Hiding the file list or resizing the window refits a file that is still fitted, along the
-// way: it's only scaled then, and drawn sharp again once the size settles.
+// Hiding the file list or resizing the window refits a file that is still fitted right away:
+// it's only scaled then, and drawn sharp again once the size settles.
 let refitTimer;
 new ResizeObserver(() => {
   if (state.path && state.fit && !browsing()) applyZoom(fitZoom());

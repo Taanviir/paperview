@@ -416,15 +416,15 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
       assert.deepEqual(await at(), shownAt);
     },
 
-    'the page moves and grows evenly while the list slides, with no scrollbar flashing by': async () => {
-      await main.js(`void (window.slide = async () => {
+    'the list hides and shows in one step, with the page at its new size and no scrollbar flashing by': async () => {
+      await main.js(`void (window.toggle = async () => {
         const seen = [], { port1, port2 } = new MessageChannel();
         let go = true;
         // Read once a frame is laid out.
-        port1.onmessage = () => { const p = pages()[0].getBoundingClientRect(); seen.push([p.left, p.width, viewer.offsetHeight - viewer.clientHeight]); };
-        (function frame() { port2.postMessage(0); if (go) requestAnimationFrame(frame); })();
+        port1.onmessage = () => { const p = pages()[0].getBoundingClientRect(); seen.push([p.left, p.width, viewer.offsetHeight - viewer.clientHeight].map(Math.round).join()); };
         setSidebar(!sidebarShown());
-        await new Promise((r) => setTimeout(r, 500));
+        (function frame() { requestAnimationFrame(() => { port2.postMessage(0); if (go) frame(); }); })();
+        await new Promise((r) => setTimeout(r, 400));
         go = false;
         return seen;
       })`);
@@ -432,11 +432,9 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
         await open(name);
         await wait(300);
         for (const way of ['closing', 'opening']) {
-          const seen = await main.js('slide()');
-          const forth = Math.sign(seen.at(-1)[0] - seen[0][0]);
-          const back = seen.findIndex(([left, width], i) => i && ((left - seen[i - 1][0]) * forth < -1.5 || (width - seen[i - 1][1]) * forth > 1.5));
-          assert.equal(back, -1, `${name}, ${way}: ${JSON.stringify(seen.slice(Math.max(0, back - 2), back + 2))}`);
-          assert(seen.every(([, , bar]) => bar === 0), `${name}, ${way}: a scrollbar showed along the bottom`);
+          const seen = [...new Set(await main.js('toggle()'))];
+          assert.equal(seen.length, 1, `${name}, ${way}: ${seen.join(' then ')}`);
+          assert(seen[0].endsWith(',0'), 'no scrollbar along the bottom');
         }
       }
     },
