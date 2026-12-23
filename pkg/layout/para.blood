@@ -1,0 +1,187 @@
+/// What callers say about a paragraph. Lengths are in points.
+namespace layout
+
+@derive(Copy, Eq, Show)
+pub enum Underline { None, Single, Double, Thick, Dotted, Dashed, Wavy }
+
+@derive(Copy, Eq, Show)
+pub enum Script { Normal, Super, Sub }
+
+/// How a run of text looks.
+pub struct Style {
+    pub family: str = "Calibri"
+    /// Used instead of `family` for Chinese, Japanese and Korean, unless empty.
+    pub east_family: str = ""
+    /// Used instead of `family` for Arabic, Hebrew and other scripts that need shaping, unless empty.
+    pub complex_family: str = ""
+    pub size: f64 = 11.0
+    pub bold: bool = false
+    pub italic: bool = false
+    pub underline: Underline = .None
+    /// The text's own colour if none.
+    pub underline_color: Option<svg.Rgba8> = .None
+    pub strike: bool = false
+    pub double_strike: bool = false
+    pub color: svg.Rgba8 = svg.Rgba8 { r: 0, g: 0, b: 0, a: 255 }
+    pub highlight: Option<svg.Rgba8> = .None
+    /// Room the highlight takes left and right of the run, and how round its corners are.
+    pub highlight_pad: f64 = 0.0
+    pub highlight_round: f64 = 0.0
+    pub script: Script = .Normal
+    /// How far the text is lifted off the baseline.
+    pub raise: f64 = 0.0
+    pub small_caps: bool = false
+    pub all_caps: bool = false
+    /// Extra room after each letter.
+    pub spacing: f64 = 0.0
+    /// Letters stretched sideways by this much.
+    pub stretch: f64 = 1.0
+    pub kerning: bool = false
+    pub ligatures: bool = false
+    /// Where the text leads, or empty.
+    pub link: str = ""
+    /// Such as `en-GB` or `ja`. Picks the font for Chinese characters no named font has.
+    pub language: str = ""
+}
+
+pub enum Piece {
+    /// A tab character is a tab, and a line feed breaks the line without ending the paragraph.
+    Text { text: str, style: Style }
+    /// `Doc.images[image]`, standing on the baseline, or `below` under it.
+    Picture { image: u32, w: f64, h: f64, below: f64 = 0.0, link: str = "" }
+    /// Room for something the caller draws: `draw` answers where it goes, under the same `id`.
+    Space { id: u32, w: f64, h: f64, below: f64 = 0.0 }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Align {
+    /// The side the text begins at: left, or right in a right-to-left paragraph.
+    Start
+    End
+    Left
+    Right
+    Center
+    /// Both sides, but for the last line.
+    Justify
+}
+
+@derive(Copy, Eq, Show)
+pub enum Spacing {
+    /// Times the height the fonts ask for.
+    Multiple(f64)
+    Exactly(f64)
+    AtLeast(f64)
+}
+
+@derive(Copy, Eq, Show)
+pub enum TabKind { Left, Center, Right, Decimal }
+
+@derive(Copy, Eq, Show)
+pub enum Leader { None, Dots, Dashes, Line, MiddleDots }
+
+/// `at` is measured from the start side of the paragraph's box, not from its indent.
+@derive(Copy, Eq, Show)
+pub struct TabStop { pub at: f64, pub kind: TabKind = .Left, pub leader: Leader = .None }
+
+pub struct Para {
+    pub pieces: Vec<Piece> = []
+    pub align: Align = .Start
+    /// Right to left: `start` is then the right side.
+    pub rtl: bool = false
+    /// Indents from the side the text begins at and the one it ends at. `first` is added to `start`
+    /// on the first line, and is negative for a hanging indent.
+    pub start: f64 = 0.0
+    pub end: f64 = 0.0
+    pub first: f64 = 0.0
+    /// Space above and below. `set` hands these on and adds them to nothing.
+    pub before: f64 = 0.0
+    pub after: f64 = 0.0
+    pub spacing: Spacing = .Multiple(1.0)
+    pub tabs: Vec<TabStop> = []
+    /// The distance between stops after the last of `tabs`.
+    pub tab_every: f64 = 36.0
+    /// The paragraph mark's look: the height of an empty line, and at least that of the last one.
+    pub mark: Option<Style> = .None
+}
+
+pub fn Para.text(mut p: Para, text: str, style: Style) { p.pieces.push(.Text { text: "$text", style: style.clone() }) }
+
+/// The part of a line's width that is free, measured from the left of the paragraph's box.
+@derive(Copy, Eq, Show)
+pub struct Slot { pub x: f64, pub w: f64 }
+
+/// A line ready to draw.
+@derive(Copy)
+pub struct Line {
+    /// From the top of the first line.
+    pub y: f64
+    pub height: f64
+    /// From the line's top to its baseline.
+    pub ascent: f64
+    /// The left edge of what is drawn, and its width without the spaces at the end.
+    pub x: f64
+    pub width: f64
+    /// Bytes of `Lines.text`.
+    pub from: u32
+    pub to: u32
+    priv text_ascent: f64
+    priv text_descent: f64
+    priv first: u32
+    /// One past the last atom, and one past the last that is drawn.
+    priv end: u32
+    priv shown: u32
+    /// Extra room at each gap of a justified line, from this atom on.
+    priv extra: f64
+    priv stretch_from: u32
+    /// One past the mark of the hyphen the line ends in, or 0.
+    priv hyphen: u32
+}
+
+pub struct Lines {
+    pub lines: Vec<Line> = []
+    /// The text of every piece. Pictures and spaces stand in it as U+FFFC.
+    pub text: str = ""
+    pub before: f64 = 0.0
+    pub after: f64 = 0.0
+    priv looks: Vec<Look> = []
+    priv atoms: Vec<Atom> = []
+    priv marks: Vec<Mark> = []
+}
+
+/// The height of lines `from..to`, gaps around floating pictures included.
+pub fn Lines.height_of(l: Lines, from: u64, to: u64) -> f64 {
+    let end = std.num.min<u64>(to, l.lines.len())
+    if from >= end { return 0.0 }
+    l.lines[end - 1].y + l.lines[end - 1].height - l.lines[from].y
+}
+
+pub fn Lines.height(l: Lines) -> f64 { l.height_of(0, l.lines.len()) }
+
+/// What drawing needs of a piece. Its text is the part of `Lines.text` up to `end`.
+priv struct Look { piece: Piece, size: f64, rise: f64, end: u64 = 0 }
+
+@derive(Copy, Eq)
+priv enum Kind { Text, Space, Tab, Break, Box }
+
+/// A stretch of one piece in one font that a line keeps together.
+@derive(Copy)
+priv struct Atom {
+    kind: Kind
+    level: u8 = 0
+    /// Whether a line may end before this: 1 freely, 2 only when nothing else fits.
+    may_break: u8 = 0
+    /// A Chinese character or the like: justified lines may open a gap after it.
+    wide: bool = false
+    /// Ends in a soft hyphen.
+    soft: bool = false
+    /// Set in small capitals, so a size smaller.
+    small: bool = false
+    leader: Leader = .None
+    piece: u32
+    face: u32 = 0
+    from: u32
+    to: u32
+    glyph: u32 = 0
+    glyphs: u32 = 0
+    w: f64 = 0.0
+}

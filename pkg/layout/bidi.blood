@@ -1,0 +1,371 @@
+/// The Unicode bidirectional algorithm (UAX #9), over one paragraph.
+namespace layout
+
+priv const BC_L: u8 = 0
+priv const BC_R: u8 = 1
+priv const BC_AL: u8 = 2
+priv const BC_EN: u8 = 3
+priv const BC_ES: u8 = 4
+priv const BC_ET: u8 = 5
+priv const BC_AN: u8 = 6
+priv const BC_CS: u8 = 7
+priv const BC_NSM: u8 = 8
+priv const BC_BN: u8 = 9
+priv const BC_B: u8 = 10
+priv const BC_S: u8 = 11
+priv const BC_WS: u8 = 12
+priv const BC_ON: u8 = 13
+priv const BC_LRE: u8 = 14
+priv const BC_LRO: u8 = 15
+priv const BC_RLE: u8 = 16
+priv const BC_RLO: u8 = 17
+priv const BC_PDF: u8 = 18
+priv const BC_LRI: u8 = 19
+priv const BC_RLI: u8 = 20
+priv const BC_FSI: u8 = 21
+priv const BC_PDI: u8 = 22
+
+priv const MAX_DEPTH: u8 = 125
+priv const NO_MATCH: u32 = 0xffff_ffff
+
+/// The bidi class in the high bits and the break class in the low four.
+priv fn props_of(cp: u32) -> u32 {
+    let lo: u64 = 0
+    let hi: u64 = PROPS.len()
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if (PROPS[mid] >> 11) <= cp { lo = mid } else { hi = mid }
+    }
+    PROPS[lo] & 0x7ff
+}
+
+@inline
+priv fn is_isolate(t: u8) -> bool { t >= BC_LRI && t <= BC_FSI }
+@inline
+priv fn is_removed(t: u8) -> bool { t == BC_BN || (t >= BC_LRE && t <= BC_PDF) }
+@inline
+priv fn is_neutral(t: u8) -> bool { (t >= BC_B && t <= BC_ON) || t >= BC_LRI }
+
+/// The direction of the first strong character in `from..to`, skipping what isolates hold.
+priv fn first_strong(types: [u8], from: u64, to: u64) -> Option<u8> {
+    let depth: u64 = 0
+    for i in from..to {
+        let t = types[i]
+        if is_isolate(t) {
+            depth += 1
+        } else if t == BC_PDI {
+            if depth > 0 { depth -= 1 }
+        } else if depth == 0 {
+            if t == BC_L { return .Some(0) }
+            if t == BC_R || t == BC_AL { return .Some(1) }
+        }
+    }
+    .None
+}
+
+/// For each isolate the place of the `PDI` that ends it.
+priv fn isolate_ends(types: [u8]) -> Vec<u32> {
+    let ends = Vec.filled<u32>(types.len(), NO_MATCH)
+    let open: Vec<u32> = []
+    for i in 0..types.len() {
+        if is_isolate(types[i]) {
+            open.push(i.to_u32())
+        } else if types[i] == BC_PDI && open.len() > 0 {
+            ends[open[open.len() - 1].to_u64()] = i.to_u32()
+            open.truncate(open.len() - 1)
+        }
+    }
+    ends
+}
+
+@derive(Copy)
+priv struct Embed { level: u8, override: u8, isolate: bool }
+
+/// The embedding level of every character. Characters the algorithm removes take the level before
+/// them. Rule L1, which depends on where lines end, is left to `trail_level`.
+priv fn bidi_levels(cps: [u32], classes: [u8], base: u8) -> Vec<u8> {
+    let n = classes.len()
+    let types: Vec<u8> = classes.to_vec()
+    let levels = Vec.filled<u8>(n, base)
+    let ends = isolate_ends(classes)
+    embed(classes, ends, base, mut types, mut levels)
+    let given = levels.clone()
+
+    // Runs of one level, joined across isolates into sequences.
+    let runs: Vec<(u32, u32)> = []
+    let run_at = Vec.filled<u32>(n, 0)
+    let last: Option<u64> = .None
+    for i in 0..n {
+        if is_removed(classes[i]) { continue }
+        let same = if last is .Some(p) { levels[p] == levels[i] } else { false }
+        if same {
+            runs[runs.len() - 1].1 = i.to_u32()
+        } else {
+            runs.push((i.to_u32(), i.to_u32()))
+        }
+        run_at[i] = (runs.len() - 1).to_u32()
+        last = .Some(i)
+    }
+    let taken = Vec.filled<bool>(runs.len(), false)
+    let seq: Vec<u32> = []
+    for r in 0..runs.len() {
+        if taken[r] { continue }
+        seq.clear()
+        let k = r
+        let open_end = false
+        loop {
+            taken[k] = true
+            let (from, to) = runs[k]
+            for i in from.to_u64()..to.to_u64() + 1 {
+                if !is_removed(classes[i]) { seq.push(i.to_u32()) }
+            }
+            let end = to.to_u64()
+            if !is_isolate(classes[end]) { break }
+            let close = ends[end]
+            if close == NO_MATCH {
+                open_end = true
+                break
+            }
+            let next = run_at[close.to_u64()].to_u64()
+            if taken[next] { break }
+            k = next
+        }
+        let level = levels[seq[0].to_u64()]
+        let before = level_near(classes, given, seq[0].to_u64(), false, base)
+        let after = if open_end { base } else { level_near(classes, given, seq[seq.len() - 1].to_u64(), true, base) }
+        let sos: u8 = if std.num.max<u8>(level, before) % 2 == 1 { BC_R } else { BC_L }
+        let eos: u8 = if std.num.max<u8>(level, after) % 2 == 1 { BC_R } else { BC_L }
+        resolve(cps, classes, seq, level, sos, eos, mut types)
+        for i in seq {
+            let at = i.to_u64()
+            let t = types[at]
+            if level % 2 == 0 {
+                levels[at] = if t == BC_R { level + 1 } else if t == BC_AN || t == BC_EN { level + 2 } else { level }
+            } else {
+                levels[at] = if t == BC_R { level } else { level + 1 }
+            }
+        }
+    }
+    let prev = base
+    for i in 0..n {
+        if is_removed(classes[i]) { levels[i] = prev } else { prev = levels[i] }
+    }
+    levels
+}
+
+priv fn level_near(classes: [u8], levels: [u8], from: u64, ahead: bool, base: u8) -> u8 {
+    let i = from
+    if ahead {
+        while i + 1 < classes.len() {
+            i += 1
+            if !is_removed(classes[i]) { return levels[i] }
+        }
+        return base
+    }
+    while i > 0 {
+        i -= 1
+        if !is_removed(classes[i]) { return levels[i] }
+    }
+    base
+}
+
+/// Rules X1 to X8.
+priv fn embed(classes: [u8], ends: [u32], base: u8, mut types: Vec<u8>, mut levels: Vec<u8>) {
+    let stack: Vec<Embed> = [Embed { level: base, override: BC_ON, isolate: false }]
+    let lost_isolates: u64 = 0
+    let lost_embeds: u64 = 0
+    let isolates: u64 = 0
+    for i in 0..classes.len() {
+        let t = classes[i]
+        let top = stack[stack.len() - 1]
+        if t >= BC_LRE && t <= BC_RLO {
+            levels[i] = top.level
+            let next = if t >= BC_RLE { (top.level + 1) | 1 } else { (top.level + 2) & 0xfe }
+            if next <= MAX_DEPTH && lost_isolates == 0 && lost_embeds == 0 {
+                let override = if t == BC_LRO { BC_L } else if t == BC_RLO { BC_R } else { BC_ON }
+                stack.push(Embed { level: next, override, isolate: false })
+            } else if lost_isolates == 0 {
+                lost_embeds += 1
+            }
+        } else if is_isolate(t) {
+            levels[i] = top.level
+            if top.override != BC_ON { types[i] = top.override }
+            let end = if ends[i] == NO_MATCH { classes.len() } else { ends[i].to_u64() }
+            let rtl = t == BC_RLI || (t == BC_FSI && (first_strong(classes, i + 1, end) ?? 0) == 1)
+            let next = if rtl { (top.level + 1) | 1 } else { (top.level + 2) & 0xfe }
+            if next <= MAX_DEPTH && lost_isolates == 0 && lost_embeds == 0 {
+                isolates += 1
+                stack.push(Embed { level: next, override: BC_ON, isolate: true })
+            } else {
+                lost_isolates += 1
+            }
+        } else if t == BC_PDI {
+            if lost_isolates > 0 {
+                lost_isolates -= 1
+            } else if isolates > 0 {
+                lost_embeds = 0
+                while !stack[stack.len() - 1].isolate { stack.truncate(stack.len() - 1) }
+                stack.truncate(stack.len() - 1)
+                isolates -= 1
+            }
+            let now = stack[stack.len() - 1]
+            levels[i] = now.level
+            if now.override != BC_ON { types[i] = now.override }
+        } else if t == BC_PDF {
+            levels[i] = top.level
+            if lost_isolates == 0 {
+                if lost_embeds > 0 {
+                    lost_embeds -= 1
+                } else if !top.isolate && stack.len() > 1 {
+                    stack.truncate(stack.len() - 1)
+                }
+            }
+        } else if t == BC_B {
+            levels[i] = base
+        } else {
+            levels[i] = top.level
+            if top.override != BC_ON && t != BC_BN { types[i] = top.override }
+        }
+    }
+}
+
+/// Rules W1 to N2 over one isolating run sequence.
+priv fn resolve(cps: [u32], classes: [u8], seq: [u32], level: u8, sos: u8, eos: u8, mut types: Vec<u8>) {
+    let n = seq.len()
+    let t: Vec<u8> = Vec.with_capacity<u8>(n)
+    for i in seq { t.push(types[i.to_u64()]) }
+    let prev = sos
+    let strong = sos
+    for i in 0..n {
+        if t[i] == BC_NSM { t[i] = if is_isolate(prev) || prev == BC_PDI { BC_ON } else { prev } }
+        prev = t[i]
+        if t[i] == BC_R || t[i] == BC_L || t[i] == BC_AL { strong = t[i] }
+        if t[i] == BC_EN && strong == BC_AL { t[i] = BC_AN }
+    }
+    for i in 0..n { if t[i] == BC_AL { t[i] = BC_R } }
+    if n > 2 {
+        for i in 1..n - 1 {
+            let same = t[i - 1] == t[i + 1]
+            if t[i] == BC_ES && same && t[i - 1] == BC_EN { t[i] = BC_EN }
+            if t[i] == BC_CS && same && (t[i - 1] == BC_EN || t[i - 1] == BC_AN) { t[i] = t[i - 1] }
+        }
+    }
+    let i: u64 = 0
+    while i < n {
+        if t[i] != BC_ET {
+            i += 1
+            continue
+        }
+        let end = i
+        while end < n && t[end] == BC_ET { end += 1 }
+        let number = (i > 0 && t[i - 1] == BC_EN) || (end < n && t[end] == BC_EN)
+        for k in i..end { t[k] = if number { BC_EN } else { BC_ON } }
+        i = end
+    }
+    strong = sos
+    for k in 0..n {
+        if t[k] == BC_ES || t[k] == BC_CS { t[k] = BC_ON }
+        if t[k] == BC_R || t[k] == BC_L { strong = t[k] }
+        if t[k] == BC_EN && strong == BC_L { t[k] = BC_L }
+    }
+    pair_brackets(cps, classes, seq, level, sos, mut t)
+    let own: u8 = if level % 2 == 1 { BC_R } else { BC_L }
+    let k: u64 = 0
+    while k < n {
+        if !is_neutral(t[k]) {
+            k += 1
+            continue
+        }
+        let end = k
+        while end < n && is_neutral(t[end]) { end += 1 }
+        let left = if k == 0 { sos } else { strong_of(t[k - 1]) }
+        let right = if end == n { eos } else { strong_of(t[end]) }
+        for j in k..end { t[j] = if left == right { left } else { own } }
+        k = end
+    }
+    for j in 0..n { types[seq[j].to_u64()] = t[j] }
+}
+
+@inline
+priv fn strong_of(t: u8) -> u8 { if t == BC_EN || t == BC_AN { BC_R } else { t } }
+
+@derive(Copy)
+priv struct Bracket { open: u32, close: u32 }
+
+/// Whether a character opens a bracket pair, closes one, or neither, with a name both share.
+priv fn bracket_of(cp: u32) -> (u8, u32) {
+    if cp < 0x80 && cp != '(' && cp != ')' && cp != '[' && cp != ']' && cp != '{' && cp != '}' { return (0, 0) }
+    if (cp > 0x7d && cp < 0xf3a) || (cp > 0x301b && cp < 0xfe59) || cp > 0xff63 { return (0, 0) }
+    for i in 0..BRACKETS.len() {
+        if BRACKETS[i] == cp {
+            let open = BRACKETS[i & 0xffff_fffe]
+            // The two forms of the angle bracket count as one.
+            return ((1 + i % 2).to_u8(), if open == 0x2329 { 0x3008 } else { open })
+        }
+    }
+    (0, 0)
+}
+
+priv fn pair_brackets(cps: [u32], classes: [u8], seq: [u32], level: u8, sos: u8, mut t: Vec<u8>) {
+    let stack: Vec<(u32, u32)> = []
+    let pairs: Vec<Bracket> = []
+    for i in 0..t.len() {
+        if t[i] != BC_ON { continue }
+        let (kind, name) = bracket_of(cps[seq[i].to_u64()])
+        if kind == 1 {
+            if stack.len() == 63 { break }
+            stack.push((name, i.to_u32()))
+        } else if kind == 2 {
+            let k = stack.len()
+            while k > 0 {
+                k -= 1
+                if stack[k].0 == name {
+                    pairs.push(Bracket { open: stack[k].1, close: i.to_u32() })
+                    stack.truncate(k)
+                    break
+                }
+            }
+        }
+    }
+    if pairs.len() == 0 { return }
+    pairs.sort_by { a, b => a.open.cmp(b.open) }
+    let own: u8 = if level % 2 == 1 { BC_R } else { BC_L }
+    for p in pairs {
+        let found: Option<u8> = .None
+        for i in p.open.to_u64() + 1..p.close.to_u64() {
+            let s = strong_of(t[i])
+            if s == own {
+                found = .Some(own)
+                break
+            }
+            if s == BC_L || s == BC_R { found = .Some(s) }
+        }
+        let .Some(inside) = found else { continue }
+        let to = inside
+        if inside != own {
+            let context = sos
+            let i = p.open.to_u64()
+            while i > 0 {
+                i -= 1
+                let s = strong_of(t[i])
+                if s == BC_L || s == BC_R {
+                    context = s
+                    break
+                }
+            }
+            to = if context == inside { inside } else { own }
+        }
+        for at in [p.open.to_u64(), p.close.to_u64()] {
+            t[at] = to
+            let k = at + 1
+            while k < t.len() && classes[seq[k].to_u64()] == BC_NSM {
+                t[k] = to
+                k += 1
+            }
+        }
+    }
+}
+
+/// Rule L1: whether a character takes the paragraph's level when only its like follow it in the line.
+@inline
+priv fn is_trailing(t: u8) -> bool { t == BC_WS || is_isolate(t) || t == BC_PDI || is_removed(t) }

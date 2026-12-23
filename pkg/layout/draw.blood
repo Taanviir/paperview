@@ -1,0 +1,360 @@
+/// Lines to page ops, spans and links.
+namespace layout
+
+/// Where a `Piece.Space` went: its top left corner on the page.
+@derive(Copy, Eq, Show)
+pub struct Placed { pub id: u32, pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+
+/// Where text decorations sit under or over the baseline and how thick they are, in ems.
+priv const UNDERLINE_AT: f64 = 0.11
+priv const LINE_THICK: f64 = 0.055
+priv const STRIKE_AT: f64 = 0.26
+priv const MAX_LEADERS: f64 = 2000.0
+
+/// An atom's place in a line.
+@derive(Copy)
+priv struct Spot { atom: u32, x: f64, w: f64 }
+
+/// Draws lines `from..to` with the first one's top left at (x, y), where `x` is the left of the
+/// paragraph's box. Answers where the callers' own boxes go. The texts of a paragraph's spans,
+/// one after the other, are its whole text.
+pub fn draw(l: Lines, from: u64, to: u64, x: f64, y: f64, mut out: page.Page, para: Option<u32>) -> Vec<Placed> {
+    let placed: Vec<Placed> = []
+    let end = std.num.min<u64>(to, l.lines.len())
+    if from >= end { return placed }
+    let left = sane(x, -MAX_LENGTH, MAX_LENGTH)
+    let top = sane(y, -MAX_LENGTH, MAX_LENGTH) - l.lines[from].y
+    let spots: Vec<Spot> = []
+    let order: Vec<u32> = []
+    for i in from..end {
+        let line = l.lines[i]
+        set_spots(l, line, left, mut spots, mut order)
+        let base = top + line.y + line.ascent
+        highlights(l, line, spots, order, base, mut out)
+        boxes(l, spots, base, mut out, mut placed)
+        glyphs(l, line, spots, order, base, mut out)
+        decorations(l, spots, order, base, mut out)
+        add_spans(l, line, spots, left, base, para, mut out)
+        add_links(l, line, spots, order, base, mut out)
+    }
+    placed
+}
+
+/// The place of each atom, in reading order, and the order they lie in from left to right.
+priv fn set_spots(l: Lines, line: Line, x: f64, mut spots: Vec<Spot>, mut order: Vec<u32>) {
+    spots.clear()
+    order.clear()
+    let first = line.first.to_u64()
+    let shown = line.shown.to_u64()
+    let mixed = false
+    for k in first..shown {
+        let w = l.atoms[k].w
+        if line.extra > 0.0 && k >= line.stretch_from { w += line.extra * gaps_in(l.atoms, k, shown) }
+        order.push(spots.len().to_u32())
+        spots.push(Spot { atom: k.to_u32(), x: 0.0, w })
+        if l.atoms[k].level != 0 { mixed = true }
+    }
+    if mixed {
+        let high: u8 = 0
+        let low: u8 = 255
+        for k in first..shown {
+            let v = l.atoms[k].level
+            high = std.num.max<u8>(high, v)
+            if v % 2 == 1 { low = std.num.min<u8>(low, v) }
+        }
+        while high >= low && high > 0 {
+            let i: u64 = 0
+            while i < order.len() {
+                if l.atoms[first + order[i].to_u64()].level < high {
+                    i += 1
+                    continue
+                }
+                let j = i
+                while j < order.len() && l.atoms[first + order[j].to_u64()].level >= high { j += 1 }
+                let a = i
+                let b = j - 1
+                while a < b {
+                    order.swap(a, b)
+                    a += 1
+                    b -= 1
+                }
+                i = j
+            }
+            high -= 1
+        }
+    }
+    let pen = x + line.x
+    for k in order {
+        spots[k.to_u64()].x = pen
+        pen += spots[k.to_u64()].w
+    }
+}
+
+priv fn solid(color: svg.Rgba8) -> page.Paint { .Solid { color } }
+
+priv fn rect(x: f64, y: f64, w: f64, h: f64, round: f64, color: svg.Rgba8, mut out: page.Page) {
+    if !(w > 0.0) || !(h > 0.0) || color.a == 0 { return }
+    let path = svg.path_buf_new(if round > 0.0 { 10 } else { 5 })
+    svg.build_rect_path(mut path, x, y, w, h, round, round)
+    out.ops.push(.Fill { cmds: move path.cmds, rule: .NonZero, paint: solid(color) })
+}
+
+priv fn highlights(l: Lines, line: Line, spots: [Spot], order: [u32], base: f64, mut out: page.Page) {
+    let i: u64 = 0
+    while i < order.len() {
+        let s = spots[order[i].to_u64()]
+        let piece = l.atoms[s.atom.to_u64()].piece
+        let x1 = s.x + s.w
+        i += 1
+        let (color, round) = highlight_of(l, piece)
+        let .Some(ink) = color else { continue }
+        while i < order.len() {
+            let next = spots[order[i].to_u64()]
+            let other = l.atoms[next.atom.to_u64()].piece
+            if other != piece && (round > 0.0 || highlight_of(l, other) != (color, round)) { break }
+            x1 = next.x + next.w
+            i += 1
+        }
+        if round > 0.0 {
+            let size = l.looks[piece.to_u64()].size
+            rect(s.x, base - size * 0.92, x1 - s.x, size * 1.22, round, ink, mut out)
+        } else {
+            rect(s.x, base - line.text_ascent, x1 - s.x, line.text_ascent + line.text_descent, 0.0, ink, mut out)
+        }
+    }
+}
+
+priv fn highlight_of(l: Lines, piece: u32) -> (Option<svg.Rgba8>, f64) {
+    if l.looks[piece.to_u64()].piece is .Text { style, .. } { return (style.highlight, sane(style.highlight_round, 0.0, 100.0)) }
+    (.None, 0.0)
+}
+
+priv fn boxes(l: Lines, spots: [Spot], base: f64, mut out: page.Page, mut placed: Vec<Placed>) {
+    for s in spots {
+        let a = l.atoms[s.atom.to_u64()]
+        if !(a.kind is .Box) { continue }
+        match l.looks[a.piece.to_u64()].piece {
+            .Picture { image, below, .. } => {
+                let (w, h) = box_size(l.looks[a.piece.to_u64()].piece)
+                let y = base - h + sane(below, -MAX_LENGTH, MAX_LENGTH)
+                out.ops.push(.Image { image, m: page.Matrix { a: w, d: h, e: s.x, f: y }, alpha: 1.0 })
+            }
+            .Space { id, below, .. } => {
+                let (w, h) = box_size(l.looks[a.piece.to_u64()].piece)
+                placed.push(Placed { id, x: s.x, y: base - h + sane(below, -MAX_LENGTH, MAX_LENGTH), w, h })
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Atoms next to each other in one font, size and colour make one run.
+priv fn glyphs(l: Lines, line: Line, spots: [Spot], order: [u32], base: f64, mut out: page.Page) {
+    let run: Vec<page.Glyph> = []
+    let at: Option<Atom> = .None
+    let x0: f64 = 0.0
+    let em: f64 = 1.0
+    for k in order {
+        let s = spots[k.to_u64()]
+        let a = l.atoms[s.atom.to_u64()]
+        if a.kind is .Space | .Box | .Break { continue }
+        if a.kind is .Tab {
+            if !(a.leader is .None) { leader(l, a, s, base, mut out) }
+            continue
+        }
+        let joins = if at is .Some(p) { p.face == a.face && p.small == a.small && (p.piece == a.piece || same_ink(l, p.piece, a.piece)) } else { false }
+        if !joins {
+            if at is .Some(p) { push_run(l, p, move run, x0, base, mut out) }
+            run = []
+            at = .Some(a)
+            x0 = s.x
+            em = em_of(l, a)
+        }
+        let shift = (s.x - x0) / em
+        for g in a.glyph.to_u64()..(a.glyph + a.glyphs).to_u64() {
+            let m = l.marks[g]
+            if m.gid != 0 || l.marks[g].advance > 0.0 { run.push(page.Glyph { id: m.gid, x: shift + m.x.to_f64(), y: m.y.to_f64() }) }
+        }
+        if line.hyphen > 0 && s.atom + 1 == line.shown && a.level % 2 == 0 {
+            run.push(page.Glyph { id: l.marks[line.hyphen.to_u64() - 1].gid, x: shift + a.w / em, y: 0.0 })
+        }
+    }
+    if at is .Some(p) { push_run(l, p, move run, x0, base, mut out) }
+}
+
+priv fn em_of(l: Lines, a: Atom) -> f64 { l.looks[a.piece.to_u64()].size * (if a.small { SMALL_CAPS } else { 1.0 }) * stretch_of(l, a.piece) }
+
+priv fn stretch_of(l: Lines, piece: u32) -> f64 {
+    if l.looks[piece.to_u64()].piece is .Text { style, .. } { return sane(style.stretch, 0.05, 20.0) }
+    1.0
+}
+
+priv fn same_ink(l: Lines, a: u32, b: u32) -> bool {
+    let i = a.to_u64()
+    let j = b.to_u64()
+    if l.looks[i].size != l.looks[j].size || l.looks[i].rise != l.looks[j].rise { return false }
+    if l.looks[i].piece is .Text { style: s, .. } {
+        if l.looks[j].piece is .Text { style: o, .. } { return s.color == o.color && s.stretch == o.stretch }
+    }
+    false
+}
+
+priv fn push_run(l: Lines, a: Atom, move run: Vec<page.Glyph>, x: f64, base: f64, mut out: page.Page) {
+    if run.len() == 0 { return }
+    let i = a.piece.to_u64()
+    if l.looks[i].piece is .Text { style, .. } {
+        let size = l.looks[i].size * (if a.small { SMALL_CAPS } else { 1.0 })
+        let m = page.Matrix { a: size * sane(style.stretch, 0.05, 20.0), d: 0.0 - size, e: x, f: base - l.looks[i].rise }
+        out.ops.push(.Glyphs { run: page.GlyphRun { font: a.face, m, glyphs: move run, paint: solid(style.color) } })
+    }
+}
+
+/// Dots or dashes across a tab, on a grid of their own so that they line up from line to line.
+priv fn leader(l: Lines, a: Atom, s: Spot, base: f64, mut out: page.Page) {
+    let i = a.piece.to_u64()
+    let size = l.looks[i].size
+    if !(l.looks[i].piece is .Text { .. }) { return }
+    if l.looks[i].piece is .Text { style, .. } {
+        if a.leader is .Line {
+            rect(s.x, base + size * UNDERLINE_AT, s.w, size * LINE_THICK, 0.0, style.color, mut out)
+            return
+        }
+        let step = size * (if a.leader is .Dashes { 0.35 } else { 0.27 })
+        let side = size * (if a.leader is .Dashes { 0.2 } else { 0.09 })
+        let y = if a.leader is .Dots { base - side } else { base - size * 0.28 }
+        let k = std.f64.ceil((s.x + size * 0.1) / step)
+        if s.w / step > MAX_LEADERS { return }
+        let cmds: Vec<svg.PathCmd> = []
+        while k * step + side <= s.x + s.w - size * 0.05 {
+            let x = k * step
+            let h = if a.leader is .Dashes { size * 0.06 } else { side }
+            cmds.push(.Move { x, y })
+            cmds.push(.Line { x: x + side, y })
+            cmds.push(.Line { x: x + side, y: y + h })
+            cmds.push(.Line { x, y: y + h })
+            cmds.push(.Close)
+            k += 1.0
+        }
+        if cmds.len() > 0 { out.ops.push(.Fill { cmds: move cmds, rule: .NonZero, paint: solid(style.color) }) }
+    }
+}
+
+priv fn decorations(l: Lines, spots: [Spot], order: [u32], base: f64, mut out: page.Page) {
+    let i: u64 = 0
+    while i < order.len() {
+        let s = spots[order[i].to_u64()]
+        let a = l.atoms[s.atom.to_u64()]
+        i += 1
+        if a.kind is .Box { continue }
+        let x1 = s.x + s.w
+        let p = a.piece.to_u64()
+        if l.looks[p].piece is .Text { style, .. } {
+            if style.underline is .None && !style.strike && !style.double_strike { continue }
+            while i < order.len() && l.atoms[spots[order[i].to_u64()].atom.to_u64()].piece == a.piece {
+                x1 = spots[order[i].to_u64()].x + spots[order[i].to_u64()].w
+                i += 1
+            }
+            let size = l.looks[p].size
+            let y = base - l.looks[p].rise
+            let thick = std.f64.max(size * LINE_THICK * (if style.bold { 1.5 } else { 1.0 }), 0.4)
+            underline(style.underline, s.x, x1, y + size * UNDERLINE_AT, thick, style.underline_color ?? style.color, mut out)
+            if style.double_strike {
+                rect(s.x, y - size * STRIKE_AT - thick, x1 - s.x, thick, 0.0, style.color, mut out)
+                rect(s.x, y - size * STRIKE_AT + thick, x1 - s.x, thick, 0.0, style.color, mut out)
+            } else if style.strike {
+                rect(s.x, y - size * STRIKE_AT - thick / 2.0, x1 - s.x, thick, 0.0, style.color, mut out)
+            }
+        }
+    }
+}
+
+priv fn underline(kind: Underline, x0: f64, x1: f64, y: f64, thick: f64, color: svg.Rgba8, mut out: page.Page) {
+    match kind {
+        .None => {}
+        .Single => rect(x0, y - thick / 2.0, x1 - x0, thick, 0.0, color, mut out)
+        .Thick => rect(x0, y - thick / 2.0, x1 - x0, thick * 2.0, 0.0, color, mut out)
+        .Double => {
+            rect(x0, y - thick / 2.0, x1 - x0, thick * 0.8, 0.0, color, mut out)
+            rect(x0, y + thick * 1.1, x1 - x0, thick * 0.8, 0.0, color, mut out)
+        }
+        .Dotted | .Dashed | .Wavy => {
+            let cmds: Vec<svg.PathCmd> = [.Move { x: x0, y }]
+            let style = svg.StrokeStyle { width: thick, cap: .Butt, join: .Round, miter_limit: 4.0 }
+            let dash: Vec<f64> = []
+            if kind is .Wavy {
+                let half = thick * 2.0
+                let x = x0
+                let up = true
+                while x < x1 && cmds.len() < 4000 {
+                    let next = std.f64.min(x + half, x1)
+                    cmds.push(.Quad { cx: (x + next) / 2.0, cy: if up { y - half } else { y + half }, x: next, y })
+                    up = !up
+                    x = next
+                }
+            } else {
+                cmds.push(.Line { x: x1, y })
+                dash = if kind is .Dotted { [thick, thick] } else { [thick * 4.0, thick * 2.0] }
+            }
+            out.ops.push(.Stroke { cmds: move cmds, style, dash: move dash, dash_at: 0.0, paint: solid(color) })
+        }
+    }
+}
+
+/// One span for each stretch of a piece that reads in one direction. The spaces a line ends in
+/// belong to its last span but take no room.
+priv fn add_spans(l: Lines, line: Line, spots: [Spot], x: f64, base: f64, para: Option<u32>, mut out: page.Page) {
+    let y = base - line.text_ascent
+    let h = line.text_ascent + line.text_descent
+    let tail = if spots.len() > 0 { l.atoms[spots[spots.len() - 1].atom.to_u64()].to } else { line.from }
+    let i: u64 = 0
+    while i < spots.len() {
+        let a = l.atoms[spots[i].atom.to_u64()]
+        let x0 = spots[i].x
+        let x1 = x0 + spots[i].w
+        let end = a.to
+        i += 1
+        if a.kind is .Box { continue }
+        while i < spots.len() && a.kind is .Text | .Space {
+            let next = l.atoms[spots[i].atom.to_u64()]
+            if next.piece != a.piece || next.level != a.level || !(next.kind is .Text | .Space) { break }
+            x0 = std.f64.min(x0, spots[i].x)
+            x1 = std.f64.max(x1, spots[i].x + spots[i].w)
+            end = next.to
+            i += 1
+        }
+        if i == spots.len() { end = line.to }
+        out.spans.push(page.Span { text: l.text[a.from.to_u64()..end.to_u64()].clone(), x: x0, y, w: x1 - x0, h, para })
+    }
+    let boxed = spots.len() > 0 && l.atoms[spots[spots.len() - 1].atom.to_u64()].kind is .Box
+    if line.to > tail && (spots.len() == 0 || boxed) {
+        let at = if spots.len() > 0 { spots[spots.len() - 1].x + spots[spots.len() - 1].w } else { x + line.x }
+        out.spans.push(page.Span { text: l.text[tail.to_u64()..line.to.to_u64()].clone(), x: at, y, w: 0.0, h, para })
+    }
+}
+
+priv fn link_of(l: Lines, piece: u32) -> str {
+    match l.looks[piece.to_u64()].piece {
+        .Text { style, .. } => style.link.clone()
+        .Picture { link, .. } => link.clone()
+        _ => ""
+    }
+}
+
+priv fn add_links(l: Lines, line: Line, spots: [Spot], order: [u32], base: f64, mut out: page.Page) {
+    let i: u64 = 0
+    while i < order.len() {
+        let s = spots[order[i].to_u64()]
+        let piece = l.atoms[s.atom.to_u64()].piece
+        let url = link_of(l, piece)
+        let x1 = s.x + s.w
+        i += 1
+        if url.len() == 0 { continue }
+        while i < order.len() {
+            let next = l.atoms[spots[order[i].to_u64()].atom.to_u64()].piece
+            if next != piece && link_of(l, next) != url { break }
+            x1 = spots[order[i].to_u64()].x + spots[order[i].to_u64()].w
+            i += 1
+        }
+        out.links.push(page.Link { x: s.x, y: base - line.text_ascent, w: x1 - s.x, h: line.text_ascent + line.text_descent, url })
+    }
+}

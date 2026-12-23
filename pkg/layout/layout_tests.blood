@@ -1,0 +1,196 @@
+/// With no fonts at hand every character is half an em wide, which makes widths easy to state.
+namespace layout
+
+priv fn plain(text: str) -> Para {
+    let p = Para {}
+    p.text(text, Style { size: 10.0 })
+    p
+}
+
+priv fn text_of(l: Lines, i: u64) -> str { l.text[l.lines[i].from.to_u64()..l.lines[i].to.to_u64()].clone() }
+
+priv fn rows(p: Para, w: f64) -> str needs { FontFiles } {
+    let b = Book.new(font.Library.new())
+    let l = set(p, w, mut b)
+    let s = ""
+    for i in 0..l.lines.len() {
+        if i > 0 { s.push("|") }
+        s.push(text_of(l, i))
+    }
+    s
+}
+
+priv fn drawn(p: Para, w: f64) -> page.Page needs { FontFiles } {
+    let b = Book.new(font.Library.new())
+    let l = set(p, w, mut b)
+    let out = page.Page { w, h: 1000.0 }
+    let _ = draw(l, 0, l.lines.len(), 0.0, 0.0, mut out, .Some(4))
+    out
+}
+
+test "English breaks at spaces and after hyphens" {
+    provide { FontFiles.None } {
+        assert rows(plain("one two three"), 40.0) == "one two |three"
+        assert rows(plain("one two    three"), 35.0) == "one two    |three"
+        assert rows(plain("well-known fact"), 40.0) == "well-|known |fact"
+        assert rows(plain("a -5 b"), 15.0) == "a |-5 |b"
+        assert rows(plain("and/or (this)"), 40.0) == "and/or |(this)"
+        assert rows(plain("no\u{a0}gap here"), 35.0) == "no\u{a0}gap |here"
+    }
+}
+
+test "words longer than a line are cut" {
+    provide { FontFiles.None } {
+        assert rows(plain("ab abcdefghij"), 20.0) == "ab |abcd|efgh|ij"
+        assert rows(plain("x"), 1.0) == "x"
+        let two = plain("ab abc")
+        two.text("def", Style { size: 10.0, bold: true })
+        assert rows(two, 20.0) == "ab |abcd|ef"
+    }
+}
+
+test "Chinese breaks between characters but not before closing marks" {
+    provide { FontFiles.None } {
+        assert rows(plain("中文字符"), 10.0) == "中文|字符"
+        assert rows(plain("中文，字"), 10.0) == "中|文，|字"
+        assert rows(plain("中（文）"), 15.0) == "中|（文）"
+    }
+}
+
+test "a line feed breaks the line and an empty paragraph has one line" {
+    provide { FontFiles.None } {
+        assert rows(plain("a\nb\n"), 100.0) == "a\n|b\n|"
+        let b = Book.new(font.Library.new())
+        let l = set(Para { mark: .Some(Style { size: 20.0 }) }, 100.0, mut b)
+        assert l.lines.len() == 1
+        assert (l.height() - 23.0).abs() < 0.001
+    }
+}
+
+test "spacing goes under the text when loose and comes off the top when tight" {
+    provide { FontFiles.None } {
+        let b = Book.new(font.Library.new())
+        let p = plain("a")
+        p.spacing = .Multiple(2.0)
+        let l = set(p, 100.0, mut b)
+        assert (l.lines[0].height - 23.0).abs() < 0.001 && (l.lines[0].ascent - 9.0).abs() < 0.001
+        p.spacing = .Exactly(8.0)
+        l = set(p, 100.0, mut b)
+        assert l.lines[0].height == 8.0 && (l.lines[0].ascent - 5.5).abs() < 0.001
+        p.spacing = .AtLeast(20.0)
+        l = set(p, 100.0, mut b)
+        assert l.lines[0].height == 20.0 && (l.lines[0].ascent - 17.5).abs() < 0.001
+    }
+}
+
+test "alignment moves lines, and justified ones reach both edges but the last" {
+    provide { FontFiles.None } {
+        let b = Book.new(font.Library.new())
+        let p = plain("aa bb cc")
+        let wants: [(Align, f64); 3] = [(.Start, 0.0), (.Center, 6.0), (.Right, 12.0)]
+        for want in wants {
+            p.align = want.0
+            let l = set(p, 37.0, mut b)
+            assert l.lines[0].x == want.1 && l.lines[0].width == 25.0
+        }
+        p.align = .Justify
+        let l = set(p, 37.0, mut b)
+        assert l.lines[0].width == 37.0 && l.lines[1].width == 10.0
+    }
+}
+
+test "tabs stop where they are told" {
+    provide { FontFiles.None } {
+        let p = plain("a\tb\tcc\t1.25")
+        p.tabs = [TabStop { at: 50.0, kind: .Center }, TabStop { at: 100.0, kind: .Right }, TabStop { at: 150.0, kind: .Decimal }]
+        let xs: Vec<f64> = []
+        for s in drawn(p, 200.0).spans { if s.text != "\t" { xs.push(s.x) } }
+        assert xs == [0.0, 47.5, 90.0, 145.0]
+        let hang = plain("1.\tabc")
+        hang.start = 20.0
+        hang.first = -20.0
+        assert drawn(hang, 200.0).spans[2].x == 20.0
+    }
+}
+
+test "spans hold the whole text in reading order, boxes where it is drawn" {
+    provide { FontFiles.None } {
+        let p = drawn(plain("ab \u{5d0}\u{5d1} 12 cd"), 25.0)
+        let all = ""
+        for s in p.spans {
+            all.push(s.text)
+            assert s.para == .Some(4)
+        }
+        assert all == "ab \u{5d0}\u{5d1} 12 cd"
+        let r = plain("\u{5d0}\u{5d1} 12")
+        r.rtl = true
+        let q = drawn(r, 100.0)
+        assert q.spans.len() == 2
+        assert q.spans[0].x == 85.0 && q.spans[0].w == 15.0
+        assert q.spans[1].text == "12" && q.spans[1].x == 75.0
+    }
+}
+
+test "text flows around what stands in its way" {
+    provide { FontFiles.None } {
+        let b = Book.new(font.Library.new())
+        let l = set_around(plain("aaaa bb cc"), 50.0, mut b) { y, _ => if y < 11.0 { Slot { x: 40.0, w: 10.0 } } else { Slot { x: 0.0, w: 50.0 } } }
+        assert l.lines[0].y > 11.0 && l.lines[0].x == 0.0
+        l = set_around(plain("aa bb cc"), 50.0, mut b) { y, _ => if y < 11.0 { Slot { x: 35.0, w: 15.0 } } else { Slot { x: 0.0, w: 50.0 } } }
+        assert l.lines[0].x == 35.0 && l.lines[1].x == 0.0
+    }
+}
+
+test "links and boxes are found again" {
+    provide { FontFiles.None } {
+        let p = plain("see ")
+        p.text("this page", Style { size: 10.0, link: "x" })
+        p.pieces.push(.Space { id: 9, w: 12.0, h: 30.0, below: 5.0 })
+        let b = Book.new(font.Library.new())
+        let l = set(p, 200.0, mut b)
+        assert l.lines[0].height == 30.0
+        let out = page.Page { w: 200.0, h: 100.0 }
+        let placed = draw(l, 0, 1, 10.0, 0.0, mut out, .None)
+        assert placed.len() == 1 && placed[0] == Placed { id: 9, x: 75.0, y: 0.0, w: 12.0, h: 30.0 }
+        assert out.links.len() == 1 && out.links[0].x == 30.0 && out.links[0].w == 45.0
+    }
+}
+
+test "narrowest and widest" {
+    provide { FontFiles.None } {
+        let b = Book.new(font.Library.new())
+        assert widths(plain("aaaa bb\ncccccccccc"), mut b) == (50.0, 50.0)
+        assert widths(plain("aaaa bb"), mut b) == (20.0, 35.0)
+    }
+}
+
+test "nonsense sizes do not trap" {
+    provide { FontFiles.None } {
+        let values: [f64; 5] = [std.f64.NAN, 1.0e300, -1.0e300, std.f64.INFINITY, 0.0]
+        for v in values {
+            let b = Book.new(font.Library.new())
+            let p = Para { start: v, end: v, first: v, before: v, tab_every: v, spacing: .Multiple(v), tabs: [TabStop { at: v, kind: .Right, leader: .Dots }] }
+            p.text("ab\tcd \u{5d0}\u{ad}ef", Style { size: v, spacing: v, stretch: v, raise: v, underline: .Wavy, highlight_pad: v })
+            p.pieces.push(.Picture { image: 7, w: v, h: v, below: v })
+            for align in [Align.Justify, Align.Center] {
+                p.align = align
+                let l = set(p, v, mut b)
+                let out = page.Page { w: 100.0, h: 100.0 }
+                let _ = draw(l, 0, 99, v, v, mut out, .None)
+                assert l.lines.len() > 0
+            }
+        }
+    }
+}
+
+test "counting rows agrees with setting them" {
+    provide { FontFiles.None } {
+        let b = Book.new(font.Library.new())
+        for text in ["one two three-four  five (six) seven", "abcdefghijklmnop q r", "   lead", "a--b -c x-- ------------- y", "https://example.com/a/very-long/path?q=1&r=2", "aaaa bbbb    cccc", "1234567890"] {
+            for columns in 1..20 {
+                let set_rows = set(plain(text), columns.to_f64() * 5.0, mut b).lines.len()
+                assert fixed_rows(b, text, columns) == .Some(set_rows)
+            }
+        }
+    }
+}

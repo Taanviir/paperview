@@ -1,0 +1,72 @@
+namespace layout
+
+priv fn classes_of(cps: [u32]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for c in cps { out.push((props_of(c) >> 4).to_u8()) }
+    out
+}
+
+/// Levels as a line on its own would have them, one digit each, `x` for removed characters.
+priv fn whole_line(cps: [u32], base: u8) -> str {
+    let classes = classes_of(cps)
+    let levels = bidi_levels(cps, classes, base)
+    let trail = true
+    let i = cps.len()
+    while i > 0 {
+        i -= 1
+        let t = classes[i]
+        if t == BC_S || t == BC_B { trail = true }
+        if trail && (is_trailing(t) || t == BC_S || t == BC_B) { levels[i] = base } else { trail = false }
+    }
+    let s = ""
+    for k in 0..cps.len() {
+        if k > 0 { s.push(" ") }
+        if is_removed(classes[k]) { s.push("x") } else { s.push_u64(levels[k].to_u64()) }
+    }
+    s
+}
+
+test "properties follow the Unicode data" {
+    assert props_of('a') >> 4 == BC_L.to_u32()
+    assert props_of(0x627) >> 4 == BC_AL.to_u32()
+    assert props_of(0x5d0) >> 4 == BC_R.to_u32()
+    assert props_of('5') >> 4 == BC_EN.to_u32()
+    assert props_of(0x664) >> 4 == BC_AN.to_u32()
+}
+
+test "numbers keep their order inside Arabic" {
+    // "car 12-3 car", in Arabic
+    assert whole_line([0x633, 0x64a, 0x20, '1', '2', '-', '3', 0x20, 0x633], 1) == "1 1 1 2 2 1 2 1 1"
+}
+
+test "brackets take the direction of what they hold" {
+    assert whole_line(['a', '(', 'b', ')', 0x20, 0x5d0], 1) == "2 2 2 2 1 1"
+}
+
+/// Set BIDI_TEST to the path of BidiCharacterTest.txt to run all of it.
+test "agrees with the Unicode conformance test" {
+    provide { std.sys.Host } {
+        let .Some(path) = std.sys.Env.var("BIDI_TEST") else { return }
+        let text = std.sys.Fs.read_text(path)?
+        let bad: u64 = 0
+        let ran: u64 = 0
+        for line in text.lines() {
+            if line.len() == 0 || line.byte(0) == '#' { continue }
+            let f = line.split(";")
+            let cps: Vec<u32> = []
+            for h in f[0].split(" ") {
+                let v: u32 = 0
+                for c in h.chars() { v = v * 16 + if c >= 'A' { c - 'A' + 10 } else { c - '0' } }
+                cps.push(v)
+            }
+            let base: u8 = if f[2] == "1" { 1 } else { 0 }
+            ran += 1
+            if whole_line(cps, base) != f[3] {
+                bad += 1
+                if bad < 5 { std.sys.Stdio.eprintln("$line -> ${whole_line(cps, base)}") }
+            }
+        }
+        std.sys.Stdio.eprintln("bidi: $bad wrong of $ran")
+        assert bad == 0
+    }
+}

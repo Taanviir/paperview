@@ -1,0 +1,763 @@
+/// Text to lines: characters become atoms, and atoms fill lines.
+namespace layout
+
+priv const BK_ID: u32 = 1
+priv const BK_NS: u32 = 2
+priv const BK_OP: u32 = 3
+priv const BK_GL: u32 = 4
+priv const BK_CM: u32 = 5
+priv const BK_SP: u32 = 6
+priv const BK_BA: u32 = 7
+priv const BK_ZW: u32 = 8
+priv const BK_BK: u32 = 9
+priv const BK_QU: u32 = 10
+priv const BK_SHY: u32 = 11
+priv const BK_RI: u32 = 12
+priv const BK_OPW: u32 = 13
+priv const BK_ZWJ: u32 = 14
+priv const BK_NSW: u32 = 15
+
+/// Superscripts and subscripts, as Word draws them.
+priv const SCRIPT_SIZE: f64 = 0.65
+priv const SUPER_RISE: f64 = 0.35
+priv const SUB_DROP: f64 = 0.14
+priv const SMALL_CAPS: f64 = 0.8
+priv const BOX_CHAR: u32 = 0xfffc
+/// A sum of widths may pass the edge by this and still fit.
+priv const SLACK: f64 = 0.01
+priv const MAX_LENGTH: f64 = 1.0e6
+
+priv fn sane(x: f64, lo: f64, hi: f64) -> f64 { if x.is_nan() { lo } else { std.f64.clamp(x, lo, hi) } }
+
+/// Whether a line may end between two characters with no space between them, going by their break
+/// classes. English only breaks at spaces and after hyphens, as in Word; Chinese and its like
+/// anywhere but before closing and after opening punctuation.
+priv fn breaks_between(a: u32, b: u32, before_a: u32, flags: u64) -> bool {
+    if b == BK_CM || b == BK_ZWJ || b == BK_SP || b == BK_ZW || b == BK_BK { return false }
+    if a == BK_SP || a == BK_ZW || a == BK_BK || a == BK_SHY { return true }
+    if a == BK_ZWJ || a == BK_GL || b == BK_GL || a == BK_OP || a == BK_OPW || a == BK_QU || b == BK_QU { return false }
+    if b == BK_NS || b == BK_NSW || b == BK_BA || b == BK_SHY { return false }
+    if a == BK_BA { return before_a != BK_SP && before_a != BK_BK && before_a != BK_BA && before_a != BK_OP }
+    if a == BK_RI && b == BK_RI { return flags % 2 == 0 }
+    a == BK_ID || b == BK_ID || a == BK_NSW || b == BK_OPW || a == BK_RI || b == BK_RI
+}
+
+/// Characters a font may join, reorder or place marks on, and those that are never drawn.
+priv fn needs_shaping(cp: u32) -> bool {
+    if cp < 0x300 { return false }
+    if cp < 0x590 { return cp < 0x370 || (cp >= 0x483 && cp < 0x48a) }
+    if cp < 0x1200 { return cp < 0x10a0 || cp >= 0x1100 }
+    if cp < 0x2070 { return (cp >= 0x1700 && cp < 0x1cd0) || (cp >= 0x1dc0 && cp < 0x1e00) || (cp >= 0x200b && cp < 0x2010) || (cp >= 0x202a && cp < 0x202f) || cp >= 0x2060 }
+    (cp >= 0x20d0 && cp < 0x2100) || (cp >= 0x302a && cp < 0x3030) || cp == 0x3099 || cp == 0x309a || (cp >= 0xa8e0 && cp < 0xac00) || (cp >= 0xfb1d && cp < 0xfe10) || (cp >= 0xfe20 && cp < 0xfe30) || (cp >= 0xfe70 && cp <= 0xfeff) || (cp >= 0x10800 && cp < 0x11fc0) || (cp >= 0x1f1e6 && cp < 0x1f200) || (cp >= 0x1f3fb && cp < 0x1f400) || cp >= 0xe0000
+}
+
+@inline
+priv fn is_right_to_left(class: u32) -> bool { class == 1 || class == 2 || class == 6 || (class >= 14 && class <= 17) || class == 20 || class == 21 }
+
+/// How wide a space of some kind is when the font has none.
+priv fn space_width(cp: u32) -> f64 {
+    match cp {
+        0x2001 | 0x2003 | 0x3000 => 1.0
+        0x2000 | 0x2002 => 0.5
+        0x2004 => 0.333
+        0x2006 | 0x2009 | 0x205f => 0.17
+        0x200a => 0.1
+        _ => 0.25
+    }
+}
+
+/// Arabic letters that join the one before but never the one after, and those that join neither.
+priv fn joins_after(cp: u32) -> bool {
+    if !(cp >= 0x620 && cp <= 0x64a) && !(cp >= 0x66e && cp <= 0x6d3) && !(cp >= 0x750 && cp <= 0x77f) { return false }
+    !((cp >= 0x621 && cp <= 0x625) || cp == 0x627 || cp == 0x629 || (cp >= 0x62f && cp <= 0x632) || cp == 0x648 || cp == 0x649 || (cp >= 0x671 && cp <= 0x677) || (cp >= 0x688 && cp <= 0x699) || cp == 0x6c0 || (cp >= 0x6c3 && cp <= 0x6cb) || cp == 0x6cd || cp == 0x6cf || cp == 0x6d2 || cp == 0x6d3)
+}
+priv fn joins_before(cp: u32) -> bool { cp != 0x621 && ((cp >= 0x620 && cp <= 0x64a) || (cp >= 0x66e && cp <= 0x6d3) || (cp >= 0x750 && cp <= 0x77f)) }
+
+priv fn look_of(piece: Piece) -> Look {
+    match piece {
+        .Text { style, .. } => {
+            let size = sane(style.size, 0.5, 4000.0)
+            let rise = sane(style.raise, -4000.0, 4000.0)
+            let drawn = if style.script is .Normal { size } else { size * SCRIPT_SIZE }
+            if style.script is .Super { rise += size * SUPER_RISE }
+            if style.script is .Sub { rise -= size * SUB_DROP }
+            Look { piece: .Text { text: "", style: style.clone() }, size: drawn, rise }
+        }
+        _ => Look { piece: piece.clone(), size: 0.0, rise: 0.0 }
+    }
+}
+
+/// Everything about the text that does not depend on where lines end.
+priv struct Text {
+    cps: Vec<u32> = []
+    at: Vec<u32> = []
+    props: Vec<u16> = []
+    levels: Vec<u8> = []
+}
+
+priv fn read_text(para: Para, b: Book, mut l: Lines) -> Text {
+    let t = Text {}
+    let turned = para.rtl
+    for piece in para.pieces {
+        l.looks.push(look_of(piece))
+        let from = l.text.len()
+        if piece is .Text { text, .. } { l.text.push(text) } else { l.text.push("\u{fffc}") }
+        l.looks[l.looks.len() - 1].end = l.text.len()
+        while from < l.text.len() {
+            let c = std.text.decode_char(l.text, from)
+            let cp: u32 = c.c
+            let p = prop(b, cp)
+            t.cps.push(cp)
+            t.at.push(from.to_u32())
+            t.props.push(p.to_u16())
+            if is_right_to_left(p >> 4) { turned = true }
+            from += c.len
+        }
+    }
+    t.at.push(l.text.len().to_u32())
+    if turned {
+        let classes: Vec<u8> = Vec.with_capacity<u8>(t.cps.len())
+        for i in 0..t.cps.len() { classes.push(if t.cps[i] == '\n' { BC_WS } else { (t.props[i] >> 4).to_u8() }) }
+        t.levels = bidi_levels(t.cps, classes, if para.rtl { 1 } else { 0 })
+    }
+    t
+}
+
+@inline
+priv fn upper(cp: u32) -> u32 {
+    if cp < 0x80 { return if cp >= 'a' && cp <= 'z' { cp - 32 } else { cp } }
+    let .Some(c) = std.text.Char.check(cp) else { return cp }
+    std.text.upper_char(c)
+}
+
+/// Splits the text into atoms and measures them.
+priv fn split(t: Text, mut l: Lines, mut b: Book, base: u8) needs { FontFiles } {
+    let i: u64 = 0
+    let before: u32 = BK_BK
+    let last: u32 = BK_BK
+    let regions: u64 = 0
+    for p in 0..l.looks.len() {
+        if !(l.looks[p].piece is .Text { .. }) {
+            let (w, _) = box_size(l.looks[p].piece)
+            let can = breaks_between(last, BK_ID, before, 0)
+            l.atoms.push(Atom { kind: .Box, level: level_at(t, i), may_break: if can { 1 } else { 0 }, piece: p.to_u32(), from: t.at[i], to: t.at[i + 1], w })
+            before = last
+            last = BK_ID
+            i += 1
+            continue
+        }
+        let start = i
+        let style = Style {}
+        let size = l.looks[p].size
+        if l.looks[p].piece is .Text { style: s, .. } { style = s.clone() }
+        let n = piece_end(t.at, i, l.looks[p].end)
+        let main = b.pick(style.family, style.bold, style.italic)
+        let caps = style.all_caps || style.small_caps
+        let stretch = sane(style.stretch, 0.05, 20.0)
+        let spacing = sane(style.spacing, -200.0, 2000.0)
+        let shaped = style.kerning || style.ligatures
+        let a = Atom { kind: .Text, piece: p.to_u32(), from: 0, to: 0 }
+        let open = false
+        // The first character of the open atom.
+        let first = i
+        let complex = false
+        while i < n {
+            let cp = t.cps[i]
+            let bk = (t.props[i] & 15).to_u32()
+            let level = level_at(t, i)
+            let can = breaks_between(last, bk, before, regions)
+            let kind: Kind = if cp == '\t' { .Tab } else if bk == BK_BK { .Break } else if bk == BK_SP { .Space } else { .Text }
+            regions = if bk == BK_RI { regions + 1 } else { 0 }
+            let small = style.small_caps && !style.all_caps && upper(cp) != cp
+            let shown = if caps { upper(cp) } else { cp }
+            let face = main
+            let c = Cell { gid: 0, advance: 0.0 }
+            if kind is .Text | .Space {
+                if cp > 0x2ff {
+                    // Asked for only when a letter needs one: a Chinese font can be 20 MB.
+                    if style.east_family.len() > 0 && (bk == BK_ID || bk == BK_NSW || bk == BK_OPW) { face = b.pick(style.east_family, style.bold, style.italic) }
+                    if style.complex_family.len() > 0 && level % 2 == 1 { face = b.pick(style.complex_family, style.bold, style.italic) }
+                }
+                if open && bk == BK_CM { face = a.face }
+                c = cell(mut b, face, shown)
+                if c.gid == 0 && kind is .Text {
+                    if bk == BK_CM || bk == BK_ZWJ || bk == BK_ZW || (cp >= 0x200b && cp < 0x2070) {
+                        if open { face = a.face }
+                    } else {
+                        // A run of fallback text stays in one font as long as it can.
+                        let near = if open { cell(mut b, a.face, shown) } else { c }
+                        if near.gid != 0 {
+                            face = a.face
+                            c = near
+                        } else {
+                            face = stand_in(mut b, face, shown, style.bold, style.italic, style.language)
+                            c = cell(mut b, face, shown)
+                        }
+                    }
+                }
+            }
+            if open && (can || !(kind == a.kind) || kind is .Tab | .Break || level != a.level || face != a.face || small != a.small) {
+                close(t, first, i, complex || shaped, mut a, style, size, stretch, spacing, mut l, mut b)
+                open = false
+            }
+            if !open {
+                a = Atom { kind, level, may_break: if can { 1 } else { 0 }, small, piece: p.to_u32(), face, from: t.at[i], to: 0, glyph: l.marks.len().to_u32() }
+                first = i
+                complex = false
+                open = true
+            }
+            if kind is .Tab {
+                a.level = base
+                let k = l.atoms.len()
+                while k > 0 && l.atoms[k - 1].kind is .Space {
+                    k -= 1
+                    l.atoms[k].level = base
+                }
+            }
+            if kind is .Text | .Space {
+                a.wide = bk == BK_ID || bk == BK_NSW
+                a.soft = bk == BK_SHY
+                if level % 2 == 1 || needs_shaping(cp) { complex = true }
+                let em = size * stretch * (if small { SMALL_CAPS } else { 1.0 })
+                if kind is .Space && c.gid == 0 && cp != ' ' { c.advance = space_width(cp).to_f32() }
+                if bk != BK_SHY {
+                    l.marks.push(Mark { gid: if kind is .Space { 0 } else { c.gid }, x: (a.w / em).to_f32(), y: 0.0, advance: c.advance })
+                    a.w += c.advance.to_f64() * em + spacing
+                }
+            }
+            before = last
+            last = bk
+            i += 1
+        }
+        if open { close(t, first, i, complex || shaped, mut a, style, size, stretch, spacing, mut l, mut b) }
+        if style.highlight_pad > 0.0 && i > start { pad(mut l, p.to_u32(), sane(style.highlight_pad, 0.0, 100.0)) }
+    }
+}
+
+@inline
+priv fn level_at(t: Text, i: u64) -> u8 { if t.levels.len() == 0 { 0 } else { t.levels[i] } }
+
+priv fn piece_end(at: [u32], from: u64, until: u64) -> u64 {
+    let lo = from
+    let hi = at.len() - 1
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if at[mid] < until { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// Leaves room at both ends of a piece.
+priv fn pad(mut l: Lines, piece: u32, by: f64) {
+    let from = l.atoms.len()
+    while from > 0 && l.atoms[from - 1].piece == piece { from -= 1 }
+    if from == l.atoms.len() { return }
+    let end = l.atoms.len() - 1
+    // The first letter moves over by the pad, and both ends count it as width.
+    let a = l.atoms[from]
+    if a.kind is .Text {
+        let em = l.looks[piece.to_u64()].size
+        for k in a.glyph.to_u64()..(a.glyph + a.glyphs).to_u64() { l.marks[k].x += (by / em).to_f32() }
+    }
+    l.atoms[from].w += by
+    l.atoms[end].w += by
+}
+
+priv fn close(t: Text, from: u64, to: u64, shape: bool, mut a: Atom, style: Style, size: f64, stretch: f64, spacing: f64, mut l: Lines, mut b: Book) {
+    a.to = t.at[to]
+    if a.kind is .Text && shape {
+        l.marks.truncate(a.glyph.to_u64())
+        let joined_before = from > 0 && level_at(t, from) % 2 == 1 && joins_after(t.cps[from - 1]) && joins_before(t.cps[from])
+        let joined_after = to < t.cps.len() && level_at(t, from) % 2 == 1 && joins_after(t.cps[to - 1]) && joins_before(t.cps[to])
+        let s = Shaping { rtl: a.level % 2 == 1, kerning: style.kerning, ligatures: style.ligatures && spacing == 0.0, from_before: joined_before, to_after: joined_after }
+        let em = size * stretch * (if a.small { SMALL_CAPS } else { 1.0 })
+        let start = l.marks.len()
+        let width: f64 = if a.small || style.all_caps {
+            let raised = ""
+            for i in from..to { raised.push_scalar(upper(t.cps[i])) }
+            shape_word(mut b, a.face, raised, s, mut l.marks)
+        } else {
+            let word: view str = l.text[a.from.to_u64()..a.to.to_u64()]
+            shape_word(mut b, a.face, word, s, mut l.marks)
+        }
+        a.w = width * em
+        // Letters that join would come apart.
+        if spacing != 0.0 && !(joins_before(t.cps[from]) && a.level % 2 == 1) {
+            let k: f64 = 0.0
+            for i in start..l.marks.len() {
+                l.marks[i].x += (k * spacing / em).to_f32()
+                if l.marks[i].advance > 0.0 { k += 1.0 }
+            }
+            a.w += k * spacing
+        }
+    }
+    a.glyphs = l.marks.len().to_u32() - a.glyph
+    l.atoms.push(a)
+}
+
+priv fn box_size(p: Piece) -> (f64, f64) {
+    match p {
+        .Picture { w, h, .. } | .Space { w, h, .. } => (sane(w, 0.0, MAX_LENGTH), sane(h, 0.0, MAX_LENGTH))
+        _ => (0.0, 0.0)
+    }
+}
+
+/// Cuts words wider than a whole line into letters, to be broken only where nothing else fits.
+priv fn cut_long(t: Text, mut l: Lines, mut b: Book, limit: f64) {
+    let long: Vec<bool> = []
+    let any = false
+    let k: u64 = 0
+    while k < l.atoms.len() {
+        let end = k + 1
+        let w = l.atoms[k].w
+        while end < l.atoms.len() && l.atoms[end].may_break == 0 && l.atoms[end].kind is .Text && l.atoms[k].kind is .Text {
+            w += l.atoms[end].w
+            end += 1
+        }
+        let cut = w > limit && l.atoms[k].kind is .Text && (end > k + 1 || l.atoms[k].glyphs > 1)
+        for _ in k..end { long.push(cut) }
+        any = any || cut
+        k = end
+    }
+    if !any { return }
+    let old = std.mem.take(mut l.atoms)
+    for n in 0..old.len() {
+        let a = old[n]
+        if !long[n] {
+            l.atoms.push(a)
+            continue
+        }
+        // Later parts of a word in several pieces can break before their first letter too.
+        if a.may_break == 0 && n > 0 && long[n - 1] { a.may_break = 2 }
+        let i = piece_end(t.at, 0, a.from.to_u64())
+        let end = piece_end(t.at, 0, a.to.to_u64())
+        let look = l.looks[a.piece.to_u64()].clone()
+        let .Text { style, .. } = look.piece else { continue }
+        let stretch = sane(style.stretch, 0.05, 20.0)
+        let spacing = sane(style.spacing, -200.0, 2000.0)
+        let simple = a.glyphs == end - i && a.level % 2 == 0
+        let em = look.size * stretch * (if a.small { SMALL_CAPS } else { 1.0 })
+        let first = true
+        while i < end {
+            let next = i + 1
+            while next < end && ((t.props[next] & 15) == BK_CM || (t.props[next] & 15) == BK_ZWJ || (t.props[next - 1] & 15) == BK_ZWJ) { next += 1 }
+            let part = Atom { from: t.at[i], to: t.at[next], may_break: if first { a.may_break } else { 2 }, w: 0.0, soft: a.soft && next == end, ..a }
+            if simple {
+                part.glyph = l.marks.len().to_u32()
+                let at = a.glyph.to_u64() + (i - piece_end(t.at, 0, a.from.to_u64()))
+                for k in 0..next - i {
+                    let m = l.marks[at + k]
+                    l.marks.push(Mark { x: (part.w / em).to_f32(), ..m })
+                    part.w += m.advance.to_f64() * em + spacing
+                }
+                part.glyphs = (next - i).to_u32()
+                l.atoms.push(part)
+            } else {
+                part.glyph = l.marks.len().to_u32()
+                close(t, i, next, true, mut part, style, look.size, stretch, spacing, mut l, mut b)
+            }
+            first = false
+            i = next
+        }
+    }
+}
+
+/// Sets a paragraph in a box `width` wide.
+pub fn set(para: Para, width: f64, mut book: Book) -> Lines needs { FontFiles } {
+    let w = sane(width, 1.0, MAX_LENGTH)
+    set_around(para, w, mut book) { _, _ => Slot { x: 0.0, w } }
+}
+
+/// Sets a paragraph around things that stand in its way. `slot` is asked for each line, with its
+/// top measured from the first line's top and its likely height, and answers which part is free.
+/// A line whose first word does not fit in a narrowed slot moves down.
+pub fn set_around(para: Para, width: f64, mut book: Book, slot: (f64, f64) -> Slot) -> Lines needs { FontFiles } {
+    let w = sane(width, 1.0, MAX_LENGTH)
+    let l = Lines { before: sane(para.before, 0.0, MAX_LENGTH), after: sane(para.after, 0.0, MAX_LENGTH) }
+    let base: u8 = if para.rtl { 1 } else { 0 }
+    let t = read_text(para, book, mut l)
+    split(t, mut l, mut book, base)
+    let start = sane(para.start, -MAX_LENGTH, MAX_LENGTH)
+    let end = sane(para.end, -MAX_LENGTH, MAX_LENGTH)
+    let first = sane(para.first, -MAX_LENGTH, MAX_LENGTH)
+    cut_long(t, mut l, mut book, std.f64.max(w - start - end - std.f64.max(first, 0.0), 1.0))
+
+    let mark = mark_height(para, mut book)
+    let n = l.atoms.len()
+    let i: u64 = 0
+    let y: f64 = 0.0
+    let more = true
+    while more {
+        let likely = if i < n { atom_height(l, book, l.atoms[i]) } else { mark }
+        let guess = spaced(para.spacing, likely.0, likely.1).0
+        let indent = start + (if l.lines.len() == 0 { first } else { 0.0 })
+        let from: f64 = indent
+        let to: f64 = w - end
+        let free = slot(y, guess)
+        for tries in 0..400 {
+            let near = if para.rtl { w - free.x - free.w } else { free.x }
+            from = std.f64.max(indent, near)
+            to = std.f64.min(w - end, near + free.w)
+            let whole = from <= indent && to >= w - end
+            if whole || tries == 399 || i >= n || from + first_word(l.atoms, i) <= to + SLACK { break }
+            y += std.f64.max(guess, 1.0)
+            free = slot(y, guess)
+        }
+        let line = fill(para, mut l, i, from, to)
+        i = line.end.to_u64()
+        let last = i >= n
+        let hard = i > 0 && i <= n && line.end > line.first && l.atoms[i - 1].kind is .Break
+        more = !last || hard
+        place(para, mut line, l, from, to, w, !more || hard)
+        measure_line(para, mut line, l, book, if more { .None } else { .Some(mark) })
+        if line.hyphen > 0 {
+            let c = cell(mut book, l.atoms[line.shown.to_u64() - 1].face, '-')
+            l.marks.push(Mark { gid: c.gid, x: 0.0, y: 0.0, advance: c.advance })
+            line.hyphen = l.marks.len().to_u32()
+        }
+        line.y = y
+        y += line.height
+        l.lines.push(line)
+    }
+    l
+}
+
+/// The narrowest a paragraph can be without cutting a word, and its width all on one line.
+pub fn widths(para: Para, mut book: Book) -> (f64, f64) needs { FontFiles } {
+    let l = Lines {}
+    let t = read_text(para, book, mut l)
+    split(t, mut l, mut book, if para.rtl { 1 } else { 0 })
+    let indent = sane(para.start, 0.0, MAX_LENGTH) + sane(para.end, 0.0, MAX_LENGTH)
+    let first = sane(para.first, -MAX_LENGTH, MAX_LENGTH)
+    let least: f64 = 0.0
+    let most: f64 = 0.0
+    let i: u64 = 0
+    let from = indent + first
+    while i < l.atoms.len() {
+        let line = fill(para, mut l, i, from, 1.0e9)
+        most = std.f64.max(most, from + line.width)
+        i = std.num.max<u64>(line.end.to_u64(), i + 1)
+        from = indent
+    }
+    for k in 0..l.atoms.len() {
+        let a = l.atoms[k]
+        if (k == 0 || a.may_break > 0) && !(a.kind is .Space | .Break) { least = std.f64.max(least, first_word(l.atoms, k)) }
+    }
+    (indent + least, std.f64.max(most, indent + least))
+}
+
+/// The width of what stays together from atom `i` on.
+priv fn first_word(atoms: [Atom], i: u64) -> f64 {
+    let w: f64 = 0.0
+    let k = i
+    while k < atoms.len() && (k == i || atoms[k].may_break == 0) && atoms[k].kind is .Text | .Box {
+        w += atoms[k].w
+        k += 1
+    }
+    w
+}
+
+/// Takes atoms from `i` on for one line between `from` and `to`, and gives its tabs their widths.
+priv fn fill(para: Para, mut l: Lines, i: u64, from: f64, to: f64) -> Line {
+    let n = l.atoms.len()
+    let pen = from
+    let j = i
+    let free: Option<u64> = .None
+    let forced: Option<u64> = .None
+    let stretch_from = i
+    while j < n {
+        let a = l.atoms[j]
+        if j > i && a.may_break == 1 { free = .Some(j) }
+        if j > i && a.may_break == 2 { forced = .Some(j) }
+        if a.kind is .Break {
+            j += 1
+            break
+        }
+        let w = a.w
+        if a.kind is .Tab {
+            let stop = next_stop(para, pen, from, to)
+            if j > i && stop.at > to + SLACK && pen > from {
+                free = .Some(j)
+                j = cut_at(j, i, free, forced)
+                break
+            }
+            let ahead: f64 = match stop.kind {
+                .Left => 0.0
+                .Center => stretch(l, j + 1, false, (stop.at - pen) * 2.0) / 2.0
+                .Right => stretch(l, j + 1, false, stop.at - pen)
+                .Decimal => stretch(l, j + 1, true, stop.at - pen)
+            }
+            w = std.f64.max(stop.at - pen - ahead, 0.0)
+            l.atoms[j].w = w
+            l.atoms[j].leader = stop.leader
+            stretch_from = j + 1
+        } else if !(a.kind is .Space) && pen + w > to + SLACK && j > i {
+            if free.is_some() || forced.is_some() {
+                j = cut_at(j, i, free, forced)
+                break
+            }
+        }
+        pen += w
+        j += 1
+    }
+    let shown = j
+    while shown > i && l.atoms[shown - 1].kind is .Space | .Break { shown -= 1 }
+    let width: f64 = 0.0
+    for k in i..shown { width += l.atoms[k].w }
+    let last = if j > i { l.atoms[j - 1].to } else { l.text.len().to_u32() }
+    Line {
+        y: 0.0
+        height: 0.0
+        ascent: 0.0
+        x: 0.0
+        width
+        from: if i < n { l.atoms[i].from } else { l.text.len().to_u32() }
+        to: last
+        text_ascent: 0.0
+        text_descent: 0.0
+        first: i.to_u32()
+        end: j.to_u32()
+        shown: shown.to_u32()
+        extra: 0.0
+        stretch_from: std.num.min<u64>(stretch_from, shown).to_u32()
+        hyphen: if shown > i && j < n && l.atoms[shown - 1].soft && shown == j { 1 } else { 0 }
+    }
+}
+
+priv fn cut_at(j: u64, i: u64, free: Option<u64>, forced: Option<u64>) -> u64 {
+    if free is .Some(k) { return k }
+    if forced is .Some(k) { return k }
+    std.num.max<u64>(j, i + 1)
+}
+
+/// The width of the text from atom `i` to the next tab or break, or to its decimal point. Stops
+/// counting once past `enough`.
+priv fn stretch(l: Lines, i: u64, decimal: bool, enough: f64) -> f64 {
+    let w: f64 = 0.0
+    let spaces: f64 = 0.0
+    for k in i..l.atoms.len() {
+        let a = l.atoms[k]
+        if a.kind is .Tab | .Break || w > enough { break }
+        if a.kind is .Space {
+            spaces += a.w
+            continue
+        }
+        w += spaces
+        spaces = 0.0
+        if decimal && a.kind is .Text {
+            let part: view str = l.text[a.from.to_u64()..a.to.to_u64()]
+            let at = decimal_point(part)
+            if at < part.len() {
+                if a.glyphs > 0 {
+                    // One glyph a character is near enough: decimals are digits.
+                    let g = std.num.min<u64>(at, a.glyphs.to_u64() - 1)
+                    w += l.marks[a.glyph.to_u64() + g].x.to_f64() * l.looks[a.piece.to_u64()].size
+                }
+                return w
+            }
+        }
+        w += a.w
+    }
+    w
+}
+
+/// Where the point or comma that parts a number from its decimals is, or the length if it has none.
+priv fn decimal_point(s: str) -> u64 {
+    let i = s.len()
+    while i > 0 {
+        i -= 1
+        if (s.byte(i) == '.' || s.byte(i) == ',') && (i + 1 == s.len() || std.text.is_ascii_digit(s.byte(i + 1))) { return i }
+    }
+    s.len()
+}
+
+priv fn next_stop(para: Para, pen: f64, from: f64, to: f64) -> TabStop {
+    let best: Option<TabStop> = .None
+    let after: f64 = 0.0
+    for s in para.tabs {
+        if s.at.is_nan() { continue }
+        after = std.f64.max(after, s.at)
+        if s.at > pen + SLACK {
+            let nearer = if best is .Some(x) { s.at < x.at } else { true }
+            if nearer { best = .Some(s) }
+        }
+    }
+    // A hanging indent is a stop of its own.
+    if para.first < 0.0 && para.start > pen + SLACK {
+        let nearer = if best is .Some(x) { para.start < x.at } else { true }
+        if nearer { return TabStop { at: para.start } }
+    }
+    if best is .Some(x) {
+        // A right stop past the edge, as tables of contents have, ends at the edge.
+        return if !(x.kind is .Left) && x.at > to { TabStop { at: to, ..x } } else { x }
+    }
+    let every = sane(para.tab_every, 1.0, MAX_LENGTH)
+    TabStop { at: (std.f64.floor((pen + SLACK) / every) + 1.0) * every }
+}
+
+/// Moves a line to where its alignment puts it.
+priv fn place(para: Para, mut line: Line, l: Lines, from: f64, to: f64, w: f64, last: bool) {
+    let spare = to - from - line.width
+    let shift: f64 = 0.0
+    let align = match para.align {
+        .Left => if para.rtl { Align.End } else { Align.Start }
+        .Right => if para.rtl { Align.Start } else { Align.End }
+        _ => para.align
+    }
+    match align {
+        .Center => { shift = std.f64.max(spare / 2.0, 0.0) }
+        .End => { shift = std.f64.max(spare, 0.0) }
+        .Justify => if !last && spare > 0.0 {
+            let gaps: f64 = 0.0
+            for k in line.stretch_from.to_u64()..line.shown.to_u64() { gaps += gaps_in(l.atoms, k, line.shown.to_u64()) }
+            if gaps > 0.0 {
+                line.extra = spare / gaps
+                line.width += spare
+            }
+        }
+        _ => {}
+    }
+    line.x = if para.rtl { w - from - shift - line.width } else { from + shift }
+}
+
+/// How many places in an atom a justified line can open up.
+@inline
+priv fn gaps_in(atoms: [Atom], k: u64, shown: u64) -> f64 {
+    let a = atoms[k]
+    if a.kind is .Space { return (a.to - a.from).to_f64() }
+    if k + 1 < shown && a.kind is .Text && atoms[k + 1].kind is .Text && atoms[k + 1].may_break == 1 && (a.wide || atoms[k + 1].wide) { return 1.0 }
+    0.0
+}
+
+/// Ascent and what hangs below, line gap included, of one atom.
+priv fn atom_height(l: Lines, b: Book, a: Atom) -> (f64, f64) {
+    let look = l.looks.view_of()[a.piece.to_u64()..a.piece.to_u64() + 1]
+    match look[0].piece {
+        .Text { style, .. } => {
+            let size = sane(style.size, 0.5, 4000.0)
+            let m = b.metrics(a.face)
+            let raise = sane(style.raise, -4000.0, 4000.0)
+            (m.0 * size + raise, (m.1 + m.2) * size - raise)
+        }
+        .Picture { h, below, .. } | .Space { h, below, .. } => {
+            let tall = sane(h, 0.0, MAX_LENGTH)
+            let under = sane(below, -MAX_LENGTH, MAX_LENGTH)
+            (tall - under, under)
+        }
+    }
+}
+
+priv fn mark_height(para: Para, mut b: Book) -> (f64, f64) needs { FontFiles } {
+    let style = Style {}
+    if para.mark is .Some(m) {
+        style = m.clone()
+    } else {
+        let i = para.pieces.len()
+        while i > 0 {
+            i -= 1
+            if para.pieces[i] is .Text { style: s, .. } {
+                style = s.clone()
+                break
+            }
+        }
+        if para.pieces.len() > 0 && !(para.pieces[para.pieces.len() - 1] is .Text { .. }) { return (0.0, 0.0) }
+    }
+    let face = b.pick(style.family, style.bold, style.italic)
+    let m = b.metrics(face)
+    let size = sane(style.size, 0.5, 4000.0)
+    (m.0 * size, (m.1 + m.2) * size)
+}
+
+/// A line's height and where its baseline goes. More than single spacing opens room under the text;
+/// less, and exact heights, take it from above.
+priv fn spaced(s: Spacing, ascent: f64, below: f64) -> (f64, f64) {
+    let natural = ascent + below
+    match s {
+        .Multiple(m) => {
+            let height = natural * sane(m, 0.0, 200.0)
+            (height, if height < natural { ascent - (natural - height) } else { ascent })
+        }
+        .Exactly(h) => {
+            let height = sane(h, 0.0, MAX_LENGTH)
+            (height, height - below)
+        }
+        .AtLeast(h) => {
+            let height = std.f64.max(natural, sane(h, 0.0, MAX_LENGTH))
+            (height, height - below)
+        }
+    }
+}
+
+priv fn measure_line(para: Para, mut line: Line, l: Lines, b: Book, mark: Option<(f64, f64)>) {
+    let up: f64 = 0.0
+    let down: f64 = 0.0
+    let any = false
+    let piece: u32 = NO_MATCH
+    let face: u32 = NO_MATCH
+    for k in line.first.to_u64()..line.end.to_u64() {
+        let a = l.atoms[k]
+        if a.piece == piece && a.face == face { continue }
+        piece = a.piece
+        face = a.face
+        let h = atom_height(l, b, a)
+        up = if any { std.f64.max(up, h.0) } else { h.0 }
+        down = if any { std.f64.max(down, h.1) } else { h.1 }
+        any = true
+    }
+    if mark is .Some(m) {
+        up = if any { std.f64.max(up, m.0) } else { m.0 }
+        down = if any { std.f64.max(down, m.1) } else { m.1 }
+    }
+    let s = spaced(para.spacing, up, down)
+    line.height = s.0
+    line.ascent = s.1
+    line.text_ascent = up
+    line.text_descent = down
+}
+
+/// How many lines text takes in a face whose characters are all as wide, `columns` to a line, by the
+/// rules `set` follows. For counting the lines of long files: none if the text has anything but
+/// plain ASCII in it, or tabs.
+pub fn fixed_rows(b: Book, text: [u8], columns: u64) -> Option<u64> {
+    let n = text.len()
+    let wide = std.num.max<u64>(columns, 1)
+    for c in text { if c >= 0x7f || c < ' ' { return .None } }
+    if n <= wide { return .Some(1) }
+    let rows: u64 = 1
+    let start: u64 = 0
+    let free: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let bk = (b.props[text[i].to_u64()] & 15).to_u32()
+        if i > start {
+            let last = (b.props[text[i - 1].to_u64()] & 15).to_u32()
+            let before = if i > 1 { (b.props[text[i - 2].to_u64()] & 15).to_u32() } else { BK_BK }
+            if breaks_between(last, bk, before, 0) { free = i }
+        }
+        if bk != BK_SP && i - start >= wide {
+            if free <= start { free = i }
+            start = free
+            i = free
+            rows += 1
+            continue
+        }
+        i += 1
+    }
+    .Some(rows)
+}
+
+/// Whether a text's first letter reads from the right, or none if it has no letters. What HTML
+/// calls the automatic direction.
+pub fn reads_from_right(text: str) -> Option<bool> {
+    for c in text.chars() {
+        let cp: u32 = c
+        if cp < 0x80 {
+            if (cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z') { return .Some(false) }
+            continue
+        }
+        let class = (props_of(cp) >> 4).to_u8()
+        if class == BC_L { return .Some(false) }
+        if class == BC_R || class == BC_AL { return .Some(true) }
+    }
+    .None
+}
