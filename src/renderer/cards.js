@@ -332,11 +332,11 @@ function activateCard(i) {
 async function hideCardFolder(i, how) {
   const it = cards.items[i];
   if (!it?.folder) return;
-  if (it.key === null) return toast('Only folders in the list on the left can be hidden.');
-  if (it.system) return toast('Paperview always leaves this folder out of the list.');
+  if (it.key === null) return toast('Only folders in the sidebar can be hidden.');
+  if (it.system) return toast('Paperview always hides this folder.');
   if (it.by?.length) {
     for (const [kind, value] of it.by) await showHiddenAgain(kind, value);
-    toast(it.by.some(([kind]) => kind === 'names') ? `Folders named "${it.name}" are back in the list.` : `"${it.name}" is back in the list.`);
+    toast(it.by.some(([kind]) => kind === 'names') ? `Folders named "${it.name}" are back in the sidebar.` : `"${it.name}" is back in the sidebar.`);
   } else {
     hideFolder(how, it, true);
   }

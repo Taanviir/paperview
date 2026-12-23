@@ -39,7 +39,6 @@ async function finishSetup() {
 $('setup-next').onclick = () => (setup.at < setup.steps.length - 1 ? showStep(setup.at + 1) : finishSetup());
 $('setup-back').onclick = () => showStep(setup.at - 1);
 $('setup-defaults').onclick = () => window.api.chooseDefaults();
-$('setup-kinds').innerHTML = ['pdf', 'docx', 'pptx', 'sheet', 'image', 'media'].map((k) => icon(k)).join('');
 
 for (const b of $('setup-folders').children) {
   b.querySelector('i').innerHTML = pinIcon(b.dataset.folder);

@@ -318,6 +318,17 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
       await main.js("showUpdate({ state: 'current' }); document.getElementById('btn-release').hidden = true");
     },
 
+    'the signature window starts on Add signature, and the Open panel lists places': async () => {
+      await open('report.docx');
+      await more('#btn-sign');
+      await main.until("document.getElementById('sign-dialog').open && document.activeElement.id === 'sign-place'");
+      await main.key('Escape');
+      await main.key('Ctrl+o');
+      const picker = await pageAt(/picker\/index\.html/);
+      await picker.until("document.visibilityState === 'visible' && document.querySelectorAll('#list li').length > 0", 'the panel');
+      await picker.key('Escape');
+    },
+
     'Ctrl+Tab flips between two files, unsaved edits stay marked, and Ctrl+W closes': async () => {
       await open('readme.md');
       await open('people.csv');
@@ -508,7 +519,7 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
       await main.js(`focusRow(tree.rows.findIndex((r) => r.path?.endsWith('notes.txt')))`);
       await main.key('Ctrl+m');
       const picker = await pageAt(/picker\/index\.html/);
-      await picker.until("document.visibilityState === 'visible' && document.querySelector('#list li')?.textContent.includes('Pinned')", 'the pins first in Move to');
+      await picker.until("document.visibilityState === 'visible' && document.querySelector('#list li')?.textContent.includes('more')", 'the pins first in Move to');
       assert.equal(await picker.js("document.querySelector('#list .label').textContent"), 'more', 'not the folder it is in already');
       await picker.key('Escape');
 

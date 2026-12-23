@@ -16,7 +16,6 @@ window.api.onShow(async (start, mode, twins, count) => {
   document.body.classList.toggle('move', mode === 'move');
   panel.hint = { compare: 'Pick a file to compare with', move: `Move ${count === 1 ? 'it' : count + ' items'} to: type a folder's name or a path` }[mode] || 'Type a folder\'s name or a path';
   $('path').placeholder = panel.hint;
-  $('verb').textContent = mode === 'move' ? 'move there' : 'open';
   if (!$('picker').open) $('picker').showModal();
   if (twins.length) return setPath('');
   goTo(start || localStorage.getItem('last') || (await panel.places).home);
@@ -89,7 +88,7 @@ async function list() {
 
 const nameOf = (dir) => dir.split('\\').filter(Boolean).pop();
 const shown = (dir) => { const { distro, text } = fromWindows(dir); return distro ? `${text} in ${distro}` : text; };
-const pins = (places) => places.pinned.map((d) => ({ open: panel.mode === 'compare' ? null : d, goTo: d, label: nameOf(d), icon: 'folder', where: 'Pinned · ' + shown(d) }));
+const pins = (places) => places.pinned.map((d) => ({ open: panel.mode === 'compare' ? null : d, goTo: d, label: nameOf(d), icon: 'pin', where: shown(d) }));
 
 // Nothing typed, or not a path: the places to start from, narrowed by what's typed.
 async function showPlaces(query, stale) {
@@ -97,7 +96,7 @@ async function showPlaces(query, stale) {
   if (stale()) return;
   $('where').hidden = true;
   const all = [
-    ...panel.twins.map((f) => ({ open: f, label: f.split('\\').slice(-2).join(' / '), icon: FileTypes.iconOf(f), where: 'Same name, next folder' })),
+    ...panel.twins.map((f) => ({ open: f, label: nameOf(f), icon: FileTypes.iconOf(f), where: nameOf(f.split('\\').slice(0, -1).join('\\')) })),
     ...pins(p),
     ...p.recent.filter((d) => !p.pinned.includes(d)).slice(0, 6).map((d) => ({ open: panel.mode === 'compare' ? null : d, goTo: d, label: nameOf(d), icon: 'recent', where: shown(d) })),
     ...[p.home, ...p.folders].map((d) => ({ goTo: d, label: d === p.home ? 'Home' : nameOf(d), icon: 'folder', where: d })),

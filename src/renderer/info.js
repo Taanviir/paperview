@@ -81,9 +81,9 @@ async function updateInfo() {
       dd.textContent = v;
       dl.append(dt, dd);
     }
-    return [Object.assign(document.createElement('h3'), { textContent: title }), dl];
+    return title ? [Object.assign(document.createElement('h3'), { textContent: title }), dl] : [dl];
   };
-  props.replaceChildren(...section('File', rows), ...section('Document', extra || []));
+  props.replaceChildren(...section(null, rows), ...section('Document', extra || []));
   $('info-outline-head').hidden = !list?.length;
   outline.replaceChildren(...(list || []).map((item) => {
     const b = document.createElement('button');

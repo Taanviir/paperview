@@ -195,5 +195,5 @@ async function rereadFolder() {
   else if (state.path) await openPath(state.path, true);
   if (!listDir() || !(await loadFiles(listDir(), Boolean(state.root)))) return;
   renderList();
-  toast('Read again.', 1500);
+  toast('Refreshed.', 1500);
 }

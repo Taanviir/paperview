@@ -43,7 +43,7 @@ function showQuick(empty) {
     const li = document.createElement('li');
     li.role = 'option';
     li.id = 'quick-option-' + i;
-    li.innerHTML = `${icon(it.search ? 'search' : iconOf(it.path))}<span class="qname"></span><span class="qdir"></span>`;
+    li.innerHTML = `${icon(it.search ? 'search' : iconOf(it.path))}<span class="qname"></span><span class="qdir"></span><span class="qnote"></span>`;
     const where = it.path && (it.path.startsWith(root + '\\') ? dirName(it.path).slice(root.length + 1) : dirName(it.path));
     if (it.search) li.querySelector('.qname').textContent = `Search inside files for "${it.search}"`;
     else if (it.line) {
@@ -54,7 +54,8 @@ function showQuick(empty) {
       text.append(it.line.before, Object.assign(document.createElement('mark'), { textContent: it.line.match }), it.line.after);
       name.append(text);
     } else li.querySelector('.qname').textContent = baseName(it.path);
-    li.querySelector('.qdir').textContent = it.line ? '' : [it.recent && unsaved(it.path) && 'Not saved', where].filter(Boolean).join(' · ');
+    li.querySelector('.qdir').textContent = it.line ? '' : where || '';
+    li.querySelector('.qnote').textContent = it.recent && unsaved(it.path) ? 'Not saved' : '';
     li.title = it.path || '';
     li.onpointerdown = (e) => e.preventDefault();
     li.onclick = () => chooseQuick(i);

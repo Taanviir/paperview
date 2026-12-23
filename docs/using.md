@@ -19,7 +19,7 @@ Paperview opens:
 
 Any other file opens as text, with code in its language's colours. Of a big one, the first 2 MB show. A file that holds data instead of text, such as a program or a zip, shows a page saying so, with a button to find it in Explorer. That includes old .doc and .ppt files. Old .xls files do open, since the spreadsheet reader handles them.
 
-Press Ctrl+O, or click the folder's name over the file list and pick **Open**, and type a few letters of a folder's name to go there, wherever it is: `hack`, Enter. Several words can come from anywhere in its path, such as `hackathon studio`. It finds folders in your home folder, on Windows and in the WSL distributions you've used, and beside any folder you opened before. Folders you opened before come first.
+Press Ctrl+O, or click the folder's name in the sidebar and pick **Open**, and type a few letters of a folder's name to go there, wherever it is: `hack`, Enter. Several words can come from anywhere in its path, such as `hackathon studio`. It finds folders in your home folder, on Windows and in the WSL distributions you've used, and beside any folder you opened before. Folders you opened before come first.
 
 Or type a path, and the panel lists what's under it:
 
@@ -59,19 +59,19 @@ The top bar shows the path of the open file, or of the folder you're [browsing](
 - **Each file remembers its place.** Going back to a file opens it at the page and zoom you left it at. The last 300 files are remembered.
 - **Opened files** appear in the jump list of Paperview's taskbar button, if you [installed it](installing.md).
 
-## The file list
+## The sidebar
 
 Ctrl+B or the button at the top left hides the list and gives the page the whole window. Drag the list's right edge to make it wider; double-click the edge to reset it. Paperview remembers both, and the window's size and place, for next time.
 
-Click the folder's name for the list's options. **Sort by newest** puts the most recently changed files, and the folders holding them, first. **Read the folder again** does what F5 does, and **Fold all folders** closes them all. Point at the name to see the full path and how many files there are.
+Click the folder's name for the list's options. **Sort by newest** puts the most recently changed files, and the folders holding them, first. **Refresh** (F5) looks for new files, and **Collapse all folders** closes them all. Point at the name to see the full path and how many files there are.
 
 Right-click a file, or select it and press Shift+F10, for **Open in its usual app** (Word for a .docx, for example; not offered for scripts and programs, which it would run), **Show in Explorer**, **Copy path** and **Rename**. Drag a file from the list or the card view into an email, a chat or Explorer to hand it over.
 
-**Ctrl+I**, or **Details and outline** under **⋯**, opens the details panel: the file's size and dates, what the document says about itself (title, author, when it was written), and its outline. Click an outline entry to go there. PDFs use their bookmarks; Word files and Markdown use their headings.
+**Ctrl+I**, or **Details** under **⋯**, opens the details panel: the file's size and dates, what the document says about itself (title, author, when it was written), and its outline. Click an outline entry to go there. PDFs use their bookmarks; Word files and Markdown use their headings.
 
 Click the list, or press Ctrl+Shift+F then ↓, to move through it with the keyboard:
 
-| Keys | In the file list |
+| Keys | In the sidebar |
 | --- | --- |
 | ↑ ↓, Home, End | Move, showing each file as you reach it. Held down, text and pictures show in passing, and other files where you let go. ← and → do the same |
 | Enter | Browse the folder; again to move into it. On a file, open it |
@@ -92,7 +92,7 @@ Point at a folder in the list and click the eye to hide it, or select it and pre
 
 Right-click a folder and pick **Pin to sidebar** to keep it as a tile at the top of the sidebar, for places you go to often. It works on folders in the list, on cards, on the name above the list and on the parts of a path. The tile has the folder's first letter, or a sign for Downloads, Documents, Desktop, Pictures, Videos and Music. Point at it for the full name and path.
 
-- Click a pinned folder to go there: the file list and the page both show it. Alt+← goes back to the folder and file you were on.
+- Click a pinned folder to go there: the sidebar and the page both show it. Alt+← goes back to the folder and file you were on.
 - Drop files on it to move them there.
 - Drag it to change its place, or press Ctrl and an arrow key on it.
 - Right-click it for **Unpin**.
@@ -143,7 +143,7 @@ A video starts when you click it, and goes on where you stopped the last time. A
 | M | Mute |
 | C | Subtitles on or off |
 
-While one is open, ← and → don't go to the next file. ↑ and ↓ in the file list do.
+While one is open, ← and → don't go to the next file. ↑ and ↓ in the sidebar do.
 
 Subtitles show if a .srt or .vtt file beside the video has its name: `talk.srt` or `talk.en.srt` for `talk.mp4`.
 
@@ -168,7 +168,7 @@ Click a folder in the list and what's in it fills the window, like large icons i
 - Click a file, or press Enter on it, to open it.
 - Type, or press Ctrl+F, to search every file under the opened folder. Outside it, the search covers the folder you're looking at.
 - Point at a folder card and click the eye to hide it, or press Ctrl+H on it.
-- **Show hidden folders** under **⋯**, or Ctrl+Alt+H, also shows the folders you hid and the ones Paperview always skips, such as `.git` and `node_modules`. They have a dashed outline, and you can go into them and open what's there. The eye or Ctrl+H on one you hid puts it back in the list. Paperview remembers the setting. The file list stays as it is, and search doesn't look inside hidden folders.
+- **Show hidden folders** under **⋯**, or Ctrl+Alt+H, also shows the folders you hid and the ones Paperview always skips, such as `.git` and `node_modules`. They have a dashed outline, and you can go into them and open what's there. The eye or Ctrl+H on one you hid puts it back in the list. Paperview remembers the setting. The sidebar stays as it is, and search doesn't look inside hidden folders.
 - Arrow keys move between cards. Esc clears the search, then goes back to the file.
 
 ## Zoom
@@ -199,7 +199,7 @@ Run `paperview` on its own, or with `--help`, to see these examples.
 
 ## Adding a signature
 
-Pick **Add signature** under **⋯**, then draw with the mouse or a pen, or press **Load image…** to use a scan of your signature. Press **Place** and it lands in the middle of the page you're looking at. Drag it into position and drag the blue corner to resize it.
+Pick **Add signature** under **⋯**, then draw with the mouse or a pen, or press **Load image…** to use a scan of your signature. Press **Add signature** and it lands in the middle of the page you're looking at. Drag it into position and drag the blue corner to resize it.
 
 "Save for next time" keeps it on this computer. Saved signatures show at the top the next time you press Signature; click one to place it as it was saved. Up to eight are kept, so initials and a company stamp can sit next to your signature. Hover one and press × to forget it.
 
@@ -236,7 +236,7 @@ Saving never changes the original file. Text you add is saved as a picture, so i
 
 **Edit** (Ctrl+E) turns a text file into an editor. **Save** (Ctrl+S) writes it, and **Done** (Ctrl+E again) goes back to reading. It works on code, JSON, logs, settings, .txt, .md and .html files up to 2 MB. Word documents, slides, sheets and PDFs can't be edited.
 
-- A dot beside a file's name, in the top bar and the file list, means it has changes you haven't saved. You can open other files meanwhile: each keeps its changes, its undo history and its place. Ctrl+P lists unsaved files first. Closing the file or Paperview asks first.
+- A dot beside a file's name, in the top bar and the sidebar, means it has changes you haven't saved. You can open other files meanwhile: each keeps its changes, its undo history and its place. Ctrl+P lists unsaved files first. Closing the file or Paperview asks first.
 - Unsaved changes are copied to Paperview's own folder as you type. After a crash or a power cut, the files open again with your changes in them.
 - Markdown shows a live preview beside the text, which scrolls along. In a narrow window there's only the text.
 - If another program changes a file you're editing, the editor takes the new text over when you had no changes of your own. When you had, it shows yours with the differences marked, and you choose: **Keep mine** or **Take the one on disk**, for the whole file or for each place.
@@ -306,11 +306,11 @@ F1, or **⋯** and **Keyboard shortcuts**, shows these in the app.
 | F3, Shift+F3 | Next and previous match |
 | Ctrl+Shift+U | Read aloud |
 | Ctrl+Shift+G | Go to page |
-| Ctrl+B | Show or hide the file list |
-| Ctrl+Shift+F | Search the file list |
+| Ctrl+B | Show or hide the sidebar |
+| Ctrl+Shift+F | Search files in the sidebar |
 | Ctrl+G | Browse the folder, or back to the file |
 | Alt+↑ | Up: the file's folder, then the one it's in |
-| Ctrl+Shift+O | Put the folder you're browsing in the file list |
+| Ctrl+Shift+O | Put the folder you're browsing in the sidebar |
 | Ctrl+Shift+V | HTML files: the page or its code |
 | Ctrl+Shift+N | New folder |
 | Ctrl+X, Ctrl+V | Move: cut, then paste in another folder |
@@ -319,7 +319,7 @@ F1, or **⋯** and **Keyboard shortcuts**, shows these in the app.
 | Ctrl+H | Hide the selected folder |
 | Ctrl+Shift+H | Hide every folder with the selected folder's name |
 | Ctrl+Alt+H | Show hidden folders, or leave them out again |
-| Ctrl+I | Details and outline |
+| Ctrl+I | Details |
 | F5 | Read the open file and the folder again |
 | Shift+F5 | Present |
 | Ctrl+=, Ctrl+-, pinch, Ctrl+wheel | Zoom |

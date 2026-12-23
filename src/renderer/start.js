@@ -138,7 +138,7 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     const r = $('doc-list').contains(document.activeElement) ? tree.rows[tree.focus] : null;
     if (r?.folder) hideFolder(e.shiftKey ? 'name' : 'path', r);
-    else toast('Select a folder in the file list or among the cards, then press Ctrl+H.');
+    else toast('Select a folder, then press Ctrl+H.');
   }
   else if (mod && e.shiftKey && k === 'f') { e.preventDefault(); focusFilter(); }
   else if (mod && k === 'f') { e.preventDefault(); openFind(); }

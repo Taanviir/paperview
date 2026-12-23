@@ -100,7 +100,6 @@ async function placeSignature(png) {
 // one as it was saved, never redrawn, so it stays sharp.
 async function fillSaved() {
   const saved = await window.api.listSignatures().catch(() => []);
-  $('sign-saved-head').hidden = !saved.length;
   $('sign-saved').replaceChildren(...saved.map(({ id, png }) => {
     const item = document.createElement('div');
     item.className = 'saved-sig';
