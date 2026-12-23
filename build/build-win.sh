@@ -1,35 +1,23 @@
-#!/usr/bin/env bash
-# Builds the Windows app from WSL: the installer, the files it updates from, and a zip.
-set -euo pipefail
+#!/bin/sh
+# Builds dist/Paperview.exe. Set up the toolchain once with build/toolchain/windows-sdk.sh.
+set -eu
 cd "$(dirname "$0")/.."
+export PATH="$HOME/.local/llvm21/bin:$HOME/.blood/bin:$PATH"
+export BLOOD_CC="$HOME/.local/blood-win/bin/clang"
+mkdir -p dist
+blood build paperview.main --target x86_64-pc-windows-msvc -o dist/Paperview.exe "$@"
 
-RCEDIT=node_modules/.cache/rcedit/rcedit-x64.exe
-RCEDIT_SHA256=3e7801db1a5edbec91b49a24a094aad776cb4515488ea5a4ca2289c400eade2a
-if [ ! -f "$RCEDIT" ]; then
-  mkdir -p "$(dirname "$RCEDIT")"
-  curl -sSL -o "$RCEDIT" https://github.com/electron/rcedit/releases/download/v2.0.0/rcedit-x64.exe
-  chmod +x "$RCEDIT"
-fi
-echo "$RCEDIT_SHA256  $RCEDIT" | sha256sum -c --quiet || { rm -f "$RCEDIT"; echo "rcedit download does not match the pinned hash" >&2; exit 1; }
-
-NAME=$(node -p 'require("./package.json").build.productName')
-
-rm -rf dist
-node build/installer-nsh.js
-pnpm build:editor
-# Makes dist/win-unpacked (with build/after-pack.js stamping the exe), the installer, and
-# latest.yml with the .blockmap that installed copies read to update themselves.
-# build/bin/wine stands in for Wine, which electron-builder runs to get the uninstaller out.
-PATH="$PWD/build/bin:$PATH" pnpm exec electron-builder --win nsis --publish never
-
-# The release zip holds a single "$NAME" folder, so it extracts cleanly anywhere.
-python3 -I - "$NAME" <<'PY'
-import os, sys, zipfile
-name = sys.argv[1]
-with zipfile.ZipFile(f'dist/{name}-win-x64.zip', 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
-    for root, _, files in os.walk('dist/win-unpacked'):
-        for f in files:
-            full = os.path.join(root, f)
-            z.write(full, os.path.join(name, os.path.relpath(full, 'dist/win-unpacked')))
+# Blood links a console program, and Windows opens a terminal beside one of those. This marks it as
+# a windowed one: the subsystem in its header goes from 3 to 2.
+python3 -I - dist/Paperview.exe <<'PY'
+import struct, sys
+with open(sys.argv[1], "r+b") as f:
+    f.seek(0x3c)
+    at = struct.unpack("<I", f.read(4))[0]
+    f.seek(at)
+    assert f.read(4) == b"PE\0\0"
+    f.seek(at + 24 + 68)
+    assert struct.unpack("<H", f.read(2))[0] in (2, 3)
+    f.seek(at + 24 + 68)
+    f.write(struct.pack("<H", 2))
 PY
-ls -l dist/*.zip dist/*.exe dist/latest.yml
