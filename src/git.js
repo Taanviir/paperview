@@ -69,7 +69,8 @@ async function ownFilters(root) {
 }
 
 // "git status --porcelain=v2 --branch -z", read into { branch, head, files }. files: path below
-// the root -> { kind: 'new', 'edited' or 'deleted', before: the object holding it as it was }.
+// the root -> { kind: 'new', 'edited' or 'deleted', letter: as Git and editors mark it, before:
+// the object holding it as it was }.
 function readStatus(text) {
   const parts = text.split('\0');
   const out = { branch: '', head: '', files: new Map() };
@@ -82,7 +83,7 @@ function readStatus(text) {
     if (type === '?') {
       const name = line.slice(2);
       const was = out.files.get(name);  // taken out of Git, but still there
-      out.files.set(name, was ? { ...was, kind: 'edited' } : { kind: 'new' });
+      out.files.set(name, was ? { ...was, kind: 'edited', letter: 'M' } : { kind: 'new', letter: 'U' });
       continue;
     }
     const skip = { 1: 8, 2: 9, u: 10 }[type];
@@ -95,7 +96,8 @@ function readStatus(text) {
     const isNew = /^0+$/.test(before);
     const gone = state[1] === 'D' || (state[0] === 'D' && state[1] === '.');
     if (isNew && gone) continue;
-    out.files.set(name, isNew ? { kind: 'new' } : { kind: gone ? 'deleted' : 'edited', before });
+    const letter = type === 'u' ? '!' : gone ? 'D' : isNew ? 'A' : type === '2' ? 'R' : 'M';
+    out.files.set(name, isNew ? { kind: 'new', letter } : { kind: gone ? 'deleted' : 'edited', letter, before });
   }
   return out;
 }

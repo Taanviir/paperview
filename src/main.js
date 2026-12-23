@@ -578,7 +578,7 @@ ipcMain.handle('git-changes', async (_e, dir) => {
   if (!found) { repos.delete(root); return null; }
   const files = new Map(found.files.filter((f) => access.allows(f.path)).map((f) => [f.path, f]));
   repos.set(root, files);
-  return { root, branch: found.branch, head: found.head, files: [...files.values()].map(({ path: p, kind }) => ({ path: p, kind })) };
+  return { root, branch: found.branch, head: found.head, files: [...files.values()].map(({ path: p, kind, letter }) => ({ path: p, kind, letter })) };
 });
 // A changed file as it was at the last commit.
 ipcMain.handle('git-before', (_e, p) => {

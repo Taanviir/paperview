@@ -4,8 +4,8 @@
 // asks Git.
 
 const changes = {
-  repos: new Map(),   // root -> { root, branch, head, files: [{ path, kind }] }, kind: new, edited or deleted
-  marks: new Map(),   // path -> kind, for every changed file in them
+  repos: new Map(),   // root -> { root, branch, head, files: [{ path, kind, letter }] }, kind: new, edited or deleted
+  marks: new Map(),   // path -> { kind, letter }, for every changed file in them
   folders: new Set(), // the folders those are in
   asking: new Map(),  // root -> the answer being waited for
   on: false,          // the changed files of `repo` show in place of the file list
@@ -18,7 +18,7 @@ const changes = {
 };
 const MAX_REPOS = 30;
 
-const kindOfChange = (path) => changes.marks.get(path);
+const kindOfChange = (path) => changes.marks.get(path)?.kind;
 const isDeleted = (path) => kindOfChange(path) === 'deleted';
 const DIFFED = new Set(['text', 'html', 'other']);
 // Whether a file opens beside what it was. From the list of changes it does, and from the file
@@ -88,7 +88,7 @@ window.api.onWindowFocus(() => { if (changes.repos.size && Date.now() - changes.
 // ---------- the file list ----------
 
 function markAll() {
-  changes.marks = new Map([...changes.repos.values()].flatMap((r) => r.files.map((f) => [f.path, f.kind])));
+  changes.marks = new Map([...changes.repos.values()].flatMap((r) => r.files.map((f) => [f.path, f])));
   changes.folders = new Set();
   for (const { root, files } of changes.repos.values()) for (const f of files) {
     for (let dir = dirName(f.path); isInside(dir, root) || dir === root; dir = dirName(dir)) {
@@ -102,16 +102,27 @@ function markAll() {
   updateTools();
 }
 
+const LETTERS = { U: 'New, not added to Git yet', A: 'New, added to Git', M: 'Edited', R: 'Renamed or moved', D: 'Deleted', '!': 'In conflict' };
+function letterOf({ kind, letter }) {
+  const el = document.createElement('span');
+  el.className = 'letter';
+  el.dataset.kind = kind;
+  el.textContent = letter;
+  el.title = LETTERS[letter];
+  el.setAttribute('aria-label', el.title);
+  return el;
+}
+
 const countText = (n) => (n === 1 ? '1 change' : `${n.toLocaleString()} changes`);
 
-// A row of the list, or a card: in the colour of its change. A repository says how many.
+// A row of the list, or a card: in the colour of its change. In the list a file has Git's
+// letter for it, and a repository says how many.
 function markRow(el) {
   const path = el.dataset.drag;
   const kind = kindOfChange(path) || (changes.folders.has(path) ? 'edited' : '');
   if (kind !== (el.dataset.change || '')) kind ? (el.dataset.change = kind) : delete el.dataset.change;
-  const what = changes.folders.has(path) ? 'Holds changes' : kind === 'new' ? 'New' : 'Edited';
-  el.querySelector('.name').title = kind ? `${el.title}\n${what} since the last commit` : '';
-  el.querySelector('.repo-changes')?.remove();
+  el.querySelector('.repo-changes, .letter')?.remove();
+  if (el.role === 'treeitem' && changes.marks.has(path)) el.append(letterOf(changes.marks.get(path)));
   const n = el.role === 'treeitem' && changes.repos.get(path)?.files.length;
   if (!n) return;
   const b = document.createElement('button');
@@ -153,10 +164,10 @@ function drawChanges() {
     b.dataset.path = f.path;
     b.dataset.kind = f.kind;
     b.title = f.path;
-    b.innerHTML = `${icon(iconOf(f.path))}<span class="name"></span><span class="where"></span><span class="kind"></span>`;
+    b.innerHTML = `${icon(iconOf(f.path))}<span class="name"></span><span class="where"></span>`;
     b.querySelector('.name').textContent = baseName(f.path);
     b.querySelector('.where').textContent = dirName(f.path).slice(trimSep(repo.root).length + 1).replaceAll('\\', '/');
-    b.querySelector('.kind').textContent = f.kind === 'edited' ? '' : f.kind;
+    b.append(letterOf(f));
     return b;
   }));
   $('changes-view').scrollTop = top;

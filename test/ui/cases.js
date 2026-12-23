@@ -714,7 +714,7 @@ module.exports = ({ main, pageAt, wait, docs, repo, saveAs }) => {
     },
 
     'a Git folder shows what changed since the last commit': async () => {
-      const list = () => main.js("[...document.querySelectorAll('#changes-list button')].map((b) => b.querySelector('.name').textContent + (b.querySelector('.kind').textContent && ' ' + b.querySelector('.kind').textContent))");
+      const list = () => main.js("[...document.querySelectorAll('#changes-list button')].map((b) => b.querySelector('.name').textContent + ' ' + b.querySelector('.letter').textContent)");
       const changed = (name) => `[...document.querySelectorAll('#changes-list button')].find((b) => b.dataset.path.endsWith(${JSON.stringify(name)}))`;
       const lines = (which) => main.js(`[...document.querySelectorAll('.pv-changes .line.${which}')].map((l) => l.dataset.n + ' ' + l.textContent)`);
       await open('people.csv');
@@ -722,8 +722,8 @@ module.exports = ({ main, pageAt, wait, docs, repo, saveAs }) => {
       await main.drop(repo, '.pane');
       await main.until("document.getElementById('btn-changes').textContent === '4 changes' && !document.getElementById('btn-changes').hidden", 'the number of changes');
       // In the file list: colours, and a button for the open file.
-      const marks = () => main.js("Object.fromEntries([...document.querySelectorAll('#doc-list li')].map((li) => [li.querySelector('.name').textContent, li.dataset.change || '']))");
-      assert.deepEqual(await marks(), { code: 'edited', app: 'edited', fresh: 'new', logo: 'edited', same: '' });
+      const marks = () => main.js("Object.fromEntries([...document.querySelectorAll('#doc-list li')].map((li) => [li.querySelector('.name').textContent, (li.dataset.change || '') + ' ' + (li.querySelector('.letter')?.textContent || '')]))");
+      assert.deepEqual(await marks(), { code: 'edited ', app: 'edited M', fresh: 'new U', logo: 'edited M', same: ' ' });
       await open('app.js');
       assert(!(await main.js("Boolean(document.querySelector('.pv-changes'))")), 'the file itself shows first');
       await main.click('#btn-diff');
@@ -733,7 +733,7 @@ module.exports = ({ main, pageAt, wait, docs, repo, saveAs }) => {
 
       await main.click('#btn-changes');
       await main.until("document.querySelector('.pv-changes')", 'what changed in the open file');
-      assert.deepEqual(await list(), ['app.js', 'fresh.md new', 'gone.txt deleted', 'logo.png']);
+      assert.deepEqual(await list(), ['app.js M', 'fresh.md U', 'gone.txt D', 'logo.png M']);
       assert.deepEqual([await lines('gone'), await lines('fresh')], [['30 const n30 = 30;'], ['30 const n30 = 3000;']]);
       assert.equal(await main.js("CSS.highlights.get('diff-ins')?.size"), 1, 'the word that changed is marked');
       const drawn = await main.js("document.querySelectorAll('.pv-changes .row').length");
@@ -755,7 +755,7 @@ module.exports = ({ main, pageAt, wait, docs, repo, saveAs }) => {
       fs.writeFileSync(path.join(repo, 'gone.txt'), 'It was here\n');
       await wait(2100);
       await main.js('followChanges(true)');
-      assert.deepEqual(await list(), ['app.js', 'fresh.md new', 'logo.png', 'same.txt']);
+      assert.deepEqual(await list(), ['app.js M', 'fresh.md U', 'logo.png M', 'same.txt M']);
       await main.click(changed('app.js'));
       await showing('app.js');
       await main.click('#btn-changes');
