@@ -1,0 +1,306 @@
+// Drawing spreadsheets into the page.
+
+// Asks sheet-worker.js, one worker for each file. Starting one takes a while, and it reads
+// faster after its first file, so one is kept ready and used again.
+let spareWorker;
+const readySheets = () => (spareWorker ||= new Worker('sheet-worker.js', { type: 'module' }));
+function sheetReader() {
+  const worker = readySheets();
+  spareWorker = null;
+  const asked = new Map();
+  let count = 0;
+  const fail = (e) => { asked.forEach(({ reject }) => reject(e)); asked.clear(); };
+  worker.onmessage = ({ data: { id, value, error } }) => {
+    if (!asked.has(id)) return;
+    const { resolve, reject } = asked.get(id);
+    asked.delete(id);
+    if (error) reject(new Error(error));
+    else resolve(value);
+  };
+  worker.onerror = (e) => fail(new Error(e.message || 'The spreadsheet reader did not start'));
+  return {
+    ask: (message) => new Promise((resolve, reject) => {
+      asked.set(++count, { resolve, reject });
+      worker.postMessage({ id: count, ...message });
+    }),
+    stop: () => {
+      if (asked.size || spareWorker) worker.terminate();
+      else (spareWorker = worker).postMessage({ source: '' });  // lets go of the file
+      fail(new Error('Closed'));
+    },
+  };
+}
+
+// The room a cell needs for the widest of these, as style.css draws it.
+let measure;
+function textWidth(texts) {
+  if (!measure) {
+    measure = document.createElement('canvas').getContext('2d');
+    measure.font = '13px Calibri, "Segoe UI", sans-serif';
+  }
+  return Math.ceil(Math.max(...texts.map((t) => measure.measureText(t).width))) + 14;
+}
+
+// The edge of a column's letter: dragged, it sets the column's width; double-clicked, it
+// sets null, for the width the column came with.
+function columnEdge(cell, width, set) {
+  const edge = document.createElement('div');
+  edge.className = 'col-edge';
+  edge.title = 'Drag to resize. Double-click to reset.';
+  edge.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const from = e.clientX, was = width();
+    const scale = cell.getBoundingClientRect().width / was;
+    edge.setPointerCapture(e.pointerId);
+    edge.onpointermove = (ev) => set(Math.max(24, Math.round(was + (ev.clientX - from) / scale)));
+    edge.onlostpointercapture = () => (edge.onpointermove = null);
+  });
+  edge.addEventListener('dblclick', () => set(null));
+  return edge;
+}
+
+// View only: each sheet as a table, with the column letters and row numbers Excel shows,
+// merged cells, column widths, and numbers and cells looking as the file says. Long text
+// wraps, and the headings stay in view. The rows go in as
+// blocks, each a table of its own: the first at once, the rest while the page is already
+// usable, and the browser lays out only the blocks in view.
+const BLOCK_ROWS = 100;
+const WIDEST = 320;  // px a column grows to for its text; longer text wraps
+const WIDEST_WORD = 160;  // the same for a single word
+let sheetCount = 0;
+async function renderSheet(bytes, host, path) {
+  const ext = extOf(path);
+  const reader = sheetReader();
+  let names, first;
+  try {
+    [names, first] = await Promise.all([
+      reader.ask({ ext, source: ext === 'csv' || ext === 'tsv' ? decodeText(bytes) : bytes }),
+      reader.ask({ sheet: 0 }),
+    ]);
+  } catch (e) {
+    reader.stop();
+    throw e;
+  }
+  // The other sheets are read while the first is on screen.
+  const sheets = names.map((_, i) => (i ? null : Promise.resolve(first)));
+  const sheet = (i) => (sheets[i] ||= reader.ask({ sheet: i }));
+
+  const view = document.createElement('div');
+  view.className = 'pv-sheets';
+  const tabs = document.createElement('div');
+  tabs.className = 'sheet-tabs';
+  tabs.role = 'tablist';
+  const page = document.createElement('div');
+  const name = 'sheet-' + ++sheetCount;  // its styles are its own
+  page.className = 'pv-page pv-sheet ' + name;
+  const rules = document.createElement('style');
+  const note = document.createElement('p');
+  note.className = 'sheet-note';
+
+  let filled = Promise.resolve();
+  let turn = 0;
+  const resized = names.map(() => new Map());  // for each sheet, the columns the user resized
+  async function show(i) {
+    const mine = ++turn;
+    [...tabs.children].forEach((t, n) => t.setAttribute('aria-selected', n === i));
+    const ws = i ? await sheet(i) : first;
+    if (mine !== turn) return;
+    note.hidden = true;
+    if (!ws) {
+      page.replaceChildren(Object.assign(document.createElement('p'), { className: 'sheet-empty', textContent: 'This sheet is empty.' }));
+      return;
+    }
+    const { firstRow, firstCol, lastRow, letters, merges, pinned } = ws;
+    const lastCol = firstCol + letters.length - 1;
+    if (ws.cut) {
+      note.hidden = false;
+      note.textContent = `Showing the first ${(lastRow - firstRow + 1).toLocaleString()} rows.`;
+    }
+    const covered = new Set();
+    const spans = new Map();
+    for (const m of merges) {
+      spans.set(m.s.r + ',' + m.s.c, [Math.min(m.e.r, lastRow) - m.s.r + 1, m.e.c - m.s.c + 1]);
+      for (let r = m.s.r; r <= m.e.r; r++) for (let c = m.s.c; c <= m.e.c; c++) if (r !== m.s.r || c !== m.s.c) covered.add(r + ',' + c);
+    }
+
+    const textAt = (r, c) => ws.rows[r - firstRow][c - firstCol];
+    const alone = (r, c) => !spans.has(r + ',' + c) && !covered.has(r + ',' + c);
+    // Text Excel lets run on over the empty cells beside it, such as a title.
+    const runsOn = (r, c) => c < lastCol && !ws.kinds[r - firstRow][c - firstCol] && !ws.wraps[r - firstRow]?.[c - firstCol]
+      && !textAt(r, c + 1) && alone(r, c) && !textAt(r, c).includes('\n') && !covered.has(r + ',' + (c + 1));
+
+    const widths = [Math.max(40, textWidth([String(lastRow + 1)]))];
+    for (let c = firstCol; c <= lastCol; c++) {
+      // Wider if its text needs it, up to a point; a number is never cut or wrapped. The
+      // longest few by letters include the widest.
+      // Text the file wraps needs no more room than its longest word, or all of it if short.
+      const words = ['', '', ''], numbers = ['', '', ''];
+      let word = '';
+      for (let r = firstRow; r <= lastRow; r++) {
+        const text = textAt(r, c);
+        if (ws.wraps[r - firstRow]?.[c - firstCol] && alone(r, c)) {
+          for (const w of text.length <= 12 ? [text] : text.split(/\s+/)) if (w.length > word.length) word = w;
+        }
+        const longest = ws.kinds[r - firstRow][c - firstCol] ? numbers : words;
+        if (text.length <= longest[2].length || !alone(r, c) || (longest === words && (ws.wraps[r - firstRow]?.[c - firstCol] || runsOn(r, c)))) continue;
+        longest[2] = text;
+        longest.sort((x, y) => y.length - x.length);
+      }
+      widths.push(Math.max(40, Math.min(500, ws.widths[c - firstCol]), Math.min(WIDEST, textWidth(words)), Math.min(WIDEST_WORD, textWidth([word]) * 1.1), textWidth(numbers)));
+    }
+    const auto = [...widths];
+    for (const [n, w] of resized[i]) widths[n] = w;
+    const total = () => widths.reduce((n, w) => n + w, 0);
+    const makeTable = (rows) => {
+      const table = document.createElement('table');
+      table.style.width = total() + 'px';
+      const colgroup = document.createElement('colgroup');
+      for (const w of widths) colgroup.append(Object.assign(document.createElement('col'), { style: `width: ${w}px` }));
+      table.append(colgroup, ...rows);
+      return table;
+    };
+    const th = (text) => Object.assign(document.createElement('th'), { textContent: text });
+
+    const headRow = document.createElement('tr');
+    headRow.append(th(''), ...letters.map(th));
+    const setWidth = (n, w) => {
+      if (w === auto[n]) resized[i].delete(n);
+      else resized[i].set(n, w);
+      widths[n] = w;
+      page.style.width = total() + 'px';
+      for (const table of page.querySelectorAll('table')) {
+        table.style.width = page.style.width;
+        table.querySelector('colgroup').children[n].style.width = w + 'px';
+      }
+      runOn();
+      sizeToScale();
+    };
+    [...headRow.children].slice(1).forEach((cell, k) => cell.append(columnEdge(cell, () => widths[k + 1], (w) => setWidth(k + 1, w ?? auto[k + 1]))));
+    const head = document.createElement('div');
+    head.className = 'sheet-head';
+    head.append(makeTable([headRow]));
+
+    // Bold, larger and fixed-width text is wider than it measures here.
+    const scaleOf = (look) => {
+      const css = ws.styles[look - 1] || '';
+      return ((parseFloat(/font-size: ([\d.]+)/.exec(css)?.[1]) || 13) / 13) * (css.includes('font-family') ? 1.4 : 1.15);
+    };
+    const fillOf = (r, c) => /background: [^;]*/.exec(ws.styles[ws.looks[r - firstRow]?.[c - firstCol] - 1])?.[0];
+    // The text that runs on does so only while it fits: over a cell with text it would cover it.
+    const running = new Map();  // the cell's element -> where it is, and how wide its text is
+    const runOn = (cells = running) => {
+      for (const [td, { r, c, wide }] of cells) {
+        let room = widths[c - firstCol + 1];
+        for (let n = c + 1; n <= lastCol && room < wide && !textAt(r, n) && !covered.has(r + ',' + n); n++) room += widths[n - firstCol + 1];
+        td.classList.toggle('runs-on', wide > widths[c - firstCol + 1] && wide <= room);
+      }
+    };
+
+    // A block never ends inside a merged cell. The headings are one of their own.
+    const blocks = [];
+    for (let from = firstRow; from <= lastRow;) {
+      let to = Math.min(from + BLOCK_ROWS - 1, lastRow);
+      if (from === pinned?.[0]) to = Math.min(pinned[1], lastRow);
+      else if (from < pinned?.[0]) to = Math.min(to, pinned[0] - 1);
+      for (let m; (m = merges.find((x) => x.s.r <= to && Math.min(x.e.r, lastRow) > to));) to = Math.min(m.e.r, lastRow);
+      const el = document.createElement('div');
+      el.className = 'sheet-rows' + (from === pinned?.[0] ? ' pinned' : '');
+      blocks.push({ el, from, to });
+      from = to + 1;
+    }
+    const fill = ({ el, from, to }) => {
+      const rows = [], mayRun = new Map();
+      for (let r = from; r <= to; r++) {
+        const tr = document.createElement('tr');
+        tr.append(th(r + 1));
+        for (let c = firstCol; c <= lastCol; c++) {
+          if (covered.has(r + ',' + c)) continue;
+          const td = document.createElement('td');
+          const text = td.textContent = textAt(r, c);
+          const kind = ws.kinds[r - firstRow][c - firstCol];
+          const look = ws.looks[r - firstRow]?.[c - firstCol];
+          if (kind || look) td.className = kind + (look ? ' s' + look : '');
+          if (text.length * 7 * scaleOf(look) > widths[c - firstCol + 1] && runsOn(r, c)) {
+            const wide = textWidth([text]) * scaleOf(look);
+            let room = widths[c - firstCol + 1], to = c;
+            while (to < lastCol && !textAt(r, to + 1) && alone(r, to + 1) && fillOf(r, to + 1) === fillOf(r, c)) room += widths[++to - firstCol + 1];
+            // Too long even for the empty cells beside it: it takes them all, and wraps there.
+            if (wide > room) td.colSpan = to - c + 1;
+            else mayRun.set(td, { r, c, wide });
+          }
+          const span = spans.get(r + ',' + c);
+          if (span) [td.rowSpan, td.colSpan] = span;
+          tr.append(td);
+          if (!span) c += td.colSpan - 1;
+        }
+        rows.push(tr);
+      }
+      runOn(mayRun);
+      mayRun.forEach((at, td) => running.set(td, at));
+      el.replaceChildren(makeTable(rows));
+      el.style.height = '';
+    };
+    page.style.width = total() + 'px';
+    page.classList.toggle('no-grid', !ws.grid);
+    rules.textContent = ws.styles.map((css, n) => `.pv-sheet.${name} .s${n + 1} { ${css} }`).join('\n');
+    page.replaceChildren(head, ...blocks.map((b) => b.el));
+    let drawn = 0;
+    for (let rows = 0; drawn < blocks.length && rows < BLOCK_ROWS / 2; drawn++) {
+      fill(blocks[drawn]);
+      rows += blocks[drawn].to - blocks[drawn].from + 1;
+    }
+    page.style.setProperty('--head', head.offsetHeight - 1 + 'px');
+    // Headings that would take up much of the window scroll away as usual.
+    const heading = page.querySelector('.pinned');
+    if (heading && heading.offsetHeight > viewer.clientHeight * 0.4) heading.classList.remove('pinned');
+    // The others hold their place until they're filled, and again whenever they're out of view.
+    // How high is a guess from how many lines their text wraps to.
+    for (const { el, from, to } of blocks.slice(drawn)) {
+      let lines = 0;
+      for (let r = from; r <= to; r++) {
+        let most = 1;
+        for (let c = firstCol; c <= lastCol; c++) {
+          const { length } = textAt(r, c);
+          if (length * 6.5 > widths[c - firstCol + 1] * most && !ws.kinds[r - firstRow][c - firstCol] && alone(r, c) && !runsOn(r, c)) most = Math.ceil((length * 6.5) / (widths[c - firstCol + 1] - 13));
+        }
+        lines += most;
+      }
+      const height = lines * 17.5 + (to - from + 1) * 5 + 'px';
+      el.style.height = height;
+      el.style.containIntrinsicSize = `${total()}px auto ${height}`;
+    }
+    await (async () => {
+      let since = performance.now();
+      for (const b of blocks.slice(drawn)) {
+        if (performance.now() - since > 12) {
+          await new Promise((r) => setTimeout(r));
+          since = performance.now();
+        }
+        if (mine !== turn) return;
+        fill(b);
+      }
+    })();
+  }
+
+  names.forEach((title, i) => {
+    const tab = document.createElement('button');
+    tab.role = 'tab';
+    tab.textContent = title;
+    tab.onclick = () => {
+      filled = show(i).catch(() => toast('This sheet could not be read.', 5000));
+      if (findOpen()) filled.then(runFind);
+    };
+    tabs.append(tab);
+  });
+  tabs.hidden = names.length < 2;
+  view.append(rules, tabs, note, page);
+  host.append(view);
+  filled = show(0);
+  const later = setTimeout(() => names.forEach((_, i) => sheet(i).catch(() => {})), 400);
+  return {
+    cleanup: () => { turn++; clearTimeout(later); reader.stop(); },
+    ensureText: () => filled,
+    info: async () => [['Sheets', String(names.length)], ...(await officeProps(bytes))],
+  };
+}

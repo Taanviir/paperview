@@ -1,0 +1,315 @@
+// Drawing PDFs into the page, and saving signatures, text and notes into them.
+
+let pdfModule;
+const loadPdf = () =>
+  (pdfModule ||= import(NODE_MODULES + 'pdfjs-dist/build/pdf.min.mjs')
+    .then((m) => {
+      m.GlobalWorkerOptions.workerSrc = NODE_MODULES + 'pdfjs-dist/build/pdf.worker.min.mjs';
+      return m;
+    })
+    .catch((e) => { pdfModule = null; throw e; }));
+
+const PT = 96 / 72;  // CSS pixels per PDF point at 100%
+
+// A highlight or note as a real PDF annotation, so other PDF readers show it and its note.
+// Corners are turned into PDF points through the page's viewport, which handles turned pages.
+function annotation({ PDFHexString, PDFString }, doc, s, viewport) {
+  const pt = (x, y) => viewport.convertToPdfPoint(x, y);
+  const common = { Type: 'Annot', F: 4, M: PDFString.fromDate(new Date()), Contents: PDFHexString.fromText(s.note || '') };
+  if (s.kind === 'note') {
+    const [x, y] = pt(s.x, s.y);
+    return doc.context.obj({ ...common, Subtype: 'Text', Name: 'Comment', Open: false, C: [1, 0.84, 0.2], Rect: [x, y - 18, x + 18, y] });
+  }
+  const quads = s.rects.flatMap((r) => [pt(r.x, r.y), pt(r.x + r.w, r.y), pt(r.x, r.y + r.h), pt(r.x + r.w, r.y + r.h)].flat());
+  const xs = quads.filter((_v, i) => i % 2 === 0), ys = quads.filter((_v, i) => i % 2 === 1);
+  return doc.context.obj({ ...common, Subtype: 'Highlight', C: [1, 0.84, 0.2], QuadPoints: quads, Rect: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] });
+}
+const MAX_CANVAS_PIXELS = 24e6;  // an A4 page at 400% on a 125% screen
+
+// Pages are laid out at once from their sizes, and drawn as they scroll near, so a
+// 300-page file opens as fast as a 3-page one. Each is drawn at exactly the size it's shown,
+// and again after a zoom: scaled either way, small text goes soft and thin lines vanish.
+// Out of view, the last few stay drawn, up to about 300 MB.
+// The text layer on top makes the text selectable.
+const KEPT_PIXELS = 80e6;
+async function renderPdf(bytes, host, _path, rotation) {
+  const pdfjs = await loadPdf();
+  const task = pdfjs.getDocument({
+    data: bytes.slice(),  // the worker takes ownership of what it's given; state.data is saved later
+    cMapUrl: NODE_MODULES + 'pdfjs-dist/cmaps/',
+    standardFontDataUrl: NODE_MODULES + 'pdfjs-dist/standard_fonts/',
+    wasmUrl: NODE_MODULES + 'pdfjs-dist/wasm/',
+    iccUrl: NODE_MODULES + 'pdfjs-dist/iccs/',
+    isEvalSupported: false,
+    enableXfa: false,
+  });
+  try {
+    return await drawPdf(pdfjs, task, host, rotation);
+  } catch (e) {
+    task.destroy();
+    throw e;
+  }
+}
+
+async function drawPdf(pdfjs, task, host, rotation) {
+  const doc = await task.promise;
+  const stack = document.createElement('div');
+  stack.className = 'pv-stack pv-pdf';
+  const views = [];
+  for (let i = 1; i <= doc.numPages; i++) {
+    const page = await doc.getPage(i);
+    // Ctrl+R turns pages on top of any turn the PDF gives them.
+    const viewport = page.getViewport({ scale: PT, rotation: (page.rotate + rotation) % 360 });
+    const el = document.createElement('div');
+    el.className = 'pv-page pv-pdf-page';
+    el.style.width = Math.floor(viewport.width) + 'px';
+    el.style.height = Math.floor(viewport.height) + 'px';
+    el.style.setProperty('--total-scale-factor', PT);
+    const canvas = document.createElement('canvas');
+    el.append(canvas);
+    stack.append(el);
+    views.push({ page, viewport, el, shown: canvas, url: null, res: 0, task: null, text: false });
+    el.pdfView = views.at(-1);
+  }
+  host.append(stack);
+
+  // Frees a canvas's memory now; otherwise it waits for the garbage collector, and a long
+  // export piles up gigabytes first.
+  const free = (canvas) => (canvas.width = canvas.height = 0);
+
+  // Swapped in whole, so a redraw never flashes blank.
+  function show(v, el, url = null) {
+    v.shown.replaceWith(el);
+    if (!v.url) free(v.shown);
+    if (v.url) URL.revokeObjectURL(v.url);
+    Object.assign(v, { shown: el, url });
+  }
+
+  // Notes already in the PDF show when the pointer rests on them.
+  async function addNoteTips(v) {
+    v.tips = true;
+    for (const a of await v.page.getAnnotations({ intent: 'display' }).catch(() => [])) {
+      const note = a.contentsObj?.str?.trim();
+      if (!note || !a.rect) continue;
+      const [x1, y1] = v.viewport.convertToViewportPoint(a.rect[0], a.rect[1]);
+      const [x2, y2] = v.viewport.convertToViewportPoint(a.rect[2], a.rect[3]);
+      // Over a highlight, the text stays selectable: its tip sits under the text layer.
+      const tip = Object.assign(document.createElement('div'), { className: 'pv-annot-tip' + (a.subtype === 'Text' ? ' icon' : ''), title: note });
+      Object.assign(tip.style, { left: Math.min(x1, x2) + 'px', top: Math.min(y1, y2) + 'px', width: Math.abs(x2 - x1) + 'px', height: Math.abs(y2 - y1) + 'px' });
+      v.el.append(tip);
+    }
+  }
+
+  function addTextLayer(v) {
+    const layer = document.createElement('div');
+    layer.className = 'textLayer';
+    v.el.append(layer);
+    v.words = new pdfjs.TextLayer({ textContentSource: v.page.streamTextContent(), container: layer, viewport: v.viewport });
+    return (v.text = v.words.render().catch(() => layer.remove()));
+  }
+
+  // A canvas of the page at res pixels per CSS pixel, or null if a newer drawing of it
+  // took over.
+  async function paint(v, res) {
+    v.task?.cancel();
+    const vp = v.page.getViewport({ scale: PT * res, rotation: v.viewport.rotation });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(vp.width);
+    canvas.height = Math.round(vp.height);
+    v.res = res;
+    const task = (v.task = v.page.render({ canvas, viewport: vp }));
+    try {
+      await task.promise;
+      return v.task === task ? canvas : null;
+    } catch (e) {
+      if (e instanceof pdfjs.RenderingCancelledException) return null;
+      if (v.task === task) v.res = 0;  // so it's tried again
+      throw e;
+    }
+  }
+  const atMost = (v, res) => Math.min(res, Math.sqrt(MAX_CANVAS_PIXELS / (v.viewport.width * v.viewport.height)));
+
+  const near = new Set();
+  const drawn = new Set();  // oldest first
+  let printing = false;
+  let closed = false;
+
+  async function draw(v) {
+    const res = atMost(v, devicePixelRatio * state.zoom);
+    if (Math.abs(v.res - res) < 0.001) return line(v);
+    const canvas = await paint(v, res);
+    if (closed) return;
+    if (canvas) {
+      show(v, canvas);
+      line(v);
+    }
+    if (!v.text) addTextLayer(v);
+    if (!v.tips) addNoteTips(v);
+    drawn.delete(v);
+    drawn.add(v);
+    if (!printing) blankFar(KEPT_PIXELS);
+  }
+
+  // Lines the drawing up with the screen's pixels, one for one. Between two of them, each
+  // letter would be smeared over both. The browser rounds a box's place and size to whole
+  // screen pixels before it applies the zoom, so the drawing gets a box that's whole then,
+  // and is moved by what the zoom leaves over.
+  function line(v) {
+    if (v.url || !v.res) return;
+    const dpr = devicePixelRatio, { zoom } = state, { style } = v.shown;
+    const at = v.el.getBoundingClientRect(), doc = docEl.getBoundingClientRect(), port = viewer.getBoundingClientRect();
+    const off = (page, from, corner) => {
+      // Halves go up; the 0.01 is for ones measured a hair under.
+      const x = (from - corner) * dpr + Math.round(((page - from) * dpr) / zoom + 0.01) * zoom;
+      return (Math.round(x) - x) / (dpr * zoom);
+    };
+    style.width = v.shown.width / dpr + 'px';
+    style.height = v.shown.height / dpr + 'px';
+    style.transformOrigin = '0 0';
+    style.transform = `translate(${off(at.left, doc.left, port.left)}px, ${off(at.top, doc.top, port.top)}px) scale(${dpr / v.res})`;
+  }
+
+  // Frees the drawings that have been out of view longest, down to keep pixels in all.
+  function blankFar(keep) {
+    let all = 0;
+    for (const v of drawn) all += v.shown.width * v.shown.height;
+    for (const v of drawn) {
+      if (all <= keep) return;
+      if (near.has(v)) continue;
+      all -= v.shown.width * v.shown.height;
+      v.task?.cancel();
+      v.task = null;
+      v.res = 0;
+      show(v, document.createElement('canvas'));
+      drawn.delete(v);
+    }
+  }
+
+  const seen = new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      const v = e.target.pdfView;
+      if (e.isIntersecting) { near.add(v); draw(v).catch(console.error); }
+      else near.delete(v);
+    }
+  }, { root: viewer, rootMargin: '1200px 0px' });
+  views.forEach((v) => seen.observe(v.el));
+
+  // Printing needs every page in the document at once. As canvases, 300 pages would take
+  // 4 GB, so each is drawn, packed as a PNG and shown as a picture instead.
+  async function beforePrint() {
+    printing = true;
+    const left = [...views];
+    const work = async () => {
+      for (let v = left.shift(); v; v = left.shift()) {
+        let canvas = null;
+        while (!canvas) {
+          if (closed) throw new Error('the file was closed.');
+          canvas = await paint(v, atMost(v, 2));
+        }
+        const url = URL.createObjectURL(await new Promise((r) => canvas.toBlob(r)));
+        free(canvas);
+        show(v, await loadImage(url), url);
+        drawn.add(v);
+      }
+    };
+    await Promise.all([work(), work(), work(), work()]);
+  }
+  function afterPrint() {
+    printing = false;
+    blankFar(0);
+  }
+
+  // Find needs the text of every page, not just the drawn ones, and to its end: a page being
+  // drawn may have its text still coming.
+  const ensureText = () => Promise.all(views.map((v) => v.text || addTextLayer(v)));
+
+  const pdfDate = (s) => {
+    const d = s && pdfjs.PDFDateString.toDateObject(s);
+    return d ? fmtDate(d.getTime()) : '';
+  };
+  async function info() {
+    const { info: m = {} } = await doc.getMetadata().catch(() => ({}));
+    return [['Title', m.Title], ['Author', m.Author], ['Subject', m.Subject], ['Made in', m.Creator],
+      ['Made by', m.Producer], ['Created', pdfDate(m.CreationDate)], ['Saved', pdfDate(m.ModDate)]];
+  }
+  // The PDF's bookmarks, three levels deep.
+  async function outline() {
+    const out = [];
+    (function walk(items, level) {
+      for (const it of items || []) {
+        if (out.length >= 500) return;
+        out.push({ title: it.title, level, dest: it.dest });
+        if (level < 3) walk(it.items, level + 1);
+      }
+    })(await doc.getOutline().catch(() => null), 1);
+    return out.map((o) => ({
+      ...o,
+      go: async () => {
+        const dest = typeof o.dest === 'string' ? await doc.getDestination(o.dest) : o.dest;
+        if (!Array.isArray(dest)) return;
+        const i = typeof dest[0] === 'object' ? await doc.getPageIndex(dest[0]) : dest[0];
+        goToPage(i + 1);
+      },
+    }));
+  }
+
+  return {
+    ensureText,
+    info,
+    outline,
+    cleanup: () => {
+      closed = true;
+      seen.disconnect();
+      for (const v of views) {
+        v.task?.cancel();
+        v.words?.cancel();  // PDF.js keeps a page for good while its text is loading
+        if (v.url) URL.revokeObjectURL(v.url);
+      }
+      task.destroy();
+    },
+    onZoom: () => near.forEach((v) => draw(v).catch(console.error)),
+    beforePrint,
+    afterPrint,
+  };
+}
+
+// Writes the items onto the original PDF, so its own text stays text. Each item goes in
+// as a picture at the spot it was shown, turned to match a rotated page.
+async function savePdf() {
+  if (state.selected) stopEditing(state.selected);
+  if (!state.stamps.length) return toast('Nothing to save yet. Add a signature or text first.');
+  const target = await window.api.saveDialog(withoutExt(state.path) + ' (signed).pdf', 'pdf');
+  if (!target) return;
+  try {
+    const lib = await import(NODE_MODULES + 'pdf-lib/dist/pdf-lib.esm.min.js');
+    const { PDFDocument, degrees } = lib;
+    const doc = await PDFDocument.load(state.data, { updateMetadata: false });
+    for (const s of state.stamps) {
+      const { page, viewport } = s.page.pdfView;
+      if (s.kind === 'highlight' || s.kind === 'note') {
+        doc.getPage(page.pageNumber - 1).node.addAnnot(doc.context.register(annotation(lib, doc, s, viewport)));
+        continue;
+      }
+      const { png, w, h } = s.kind === 'text' ? textToPng(s) : s;
+      const image = await doc.embedPng(DocxEdit.dataUrlBytes(png));
+      const at = PdfPlace.pdfPlacement({ x: s.x, y: s.y, w, h }, viewport, PT);
+      doc.getPage(page.pageNumber - 1).drawImage(image, {
+        x: at.x, y: at.y, width: at.width, height: at.height, rotate: degrees(at.rotation),
+      });
+    }
+    for (const p of state.rotation ? doc.getPages() : []) {
+      p.setRotation(degrees((p.getRotation().angle + state.rotation + 360) % 360));
+    }
+    await window.api.writeFile(target, await doc.save());
+  } catch (e) {
+    console.error(e);
+    const locked = e.name === 'EncryptedPDFError' || /encrypt/i.test(e.message);
+    return toast(locked
+      ? 'This PDF is locked against changes. Use Export PDF to save a copy with your items.'
+      : 'Saving failed: ' + e.message, 6000);
+  }
+  state.stamps = [];
+  updateTools();
+  await openPath(target, false, 0);  // the turn is saved in the file now
+  toast('Saved ' + baseName(target));
+}

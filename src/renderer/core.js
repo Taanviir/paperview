@@ -4,6 +4,7 @@ const $ = (id) => document.getElementById(id);
 for (const b of document.querySelectorAll('[data-icon]')) b.innerHTML = icon(b.dataset.icon);
 const docEl = $('doc');
 const viewer = $('viewer');
+const NODE_MODULES = new URL('../../node_modules/', location.href).href;
 
 const state = {
   path: null,
