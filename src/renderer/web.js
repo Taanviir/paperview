@@ -3,7 +3,7 @@
 
 const web = { path: null, code: localStorage.getItem('htmlAs') === 'code', zoom: 1, visible: false, note: null, sites: [] };
 
-const webShown = () => state.kind === 'html' && !compare && !state.presenting && !browsing()
+const webShown = () => state.kind === 'html' && !compare && !state.view?.changes && !state.presenting && !browsing()
   && (editActive() ? document.body.classList.contains('previewing') : !web.code);
 
 // Follows what's open; called along with syncEditor.

@@ -292,7 +292,7 @@ function places() {
 }
 
 function savePlace() {
-  if (!state.path || !viewer.scrollHeight) return;
+  if (!state.path || !viewer.scrollHeight || state.view?.changes) return;
   const all = places();
   all[state.path] = { at: viewer.scrollTop / viewer.scrollHeight, zoom: state.zoom, fit: state.fit, mark: state.view?.mark?.() || undefined, t: Date.now() };
   const keys = Object.keys(all);

@@ -159,6 +159,16 @@ The older file goes on the left, going by names such as before and after, old an
 
 It compares the text, so a change only in a picture or a chart doesn't show.
 
+## What changed in a Git folder
+
+In a folder that Git keeps track of, the sidebar shows how many files changed since the last commit, across from the folder's name. Click it to list them in place of the files, each marked if it's new or deleted, and click it again to go back.
+
+A changed file shows what it was on the left and what it is now on the right. Lines that went are red, lines that came are green, and long unchanged stretches are folded away until you click them. In a narrow window the two are one over the other. Pictures and documents show both versions side by side, as **Compare** does, and Esc leaves the new one alone.
+
+The list follows you: it's for the repository of the file or folder you're looking at. It's read again when you come back to the window, save, or press F5. Paperview only looks. It never changes a repository.
+
+It asks Git, so Git has to be installed: inside WSL for folders there, and on Windows for the rest.
+
 ## Browsing folders
 
 Click a folder in the list and what's in it fills the window, like large icons in Explorer. **Ctrl+G** does the same for the open file's folder, and goes back to the file when pressed again. So does Esc. The folder's name at the top of the list shows the whole opened folder.

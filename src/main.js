@@ -12,6 +12,7 @@ const { Access, Chosen } = require('./access.js');
 const { search } = require('./search.js');
 const { walk, skipDir } = require('./walk.js');
 const { moveInto } = require('./moves.js');
+const { repoOf, changesIn, contentOf } = require('./git.js');
 const { setupUpdates, installed } = require('./updates.js');
 const { setupPicker, createView, showPicker } = require('./picker/main.js');
 const { setupEditor, attachEditor, settleAll } = require('./editor/main.js');
@@ -167,6 +168,7 @@ function createWindow() {
     try { writeFileSync(windowStatePath(), JSON.stringify(state)); } catch {}
   });
   win.on('closed', () => (win = null));
+  win.on('focus', () => win.webContents.send('window-focus'));
   win.webContents.on('will-prevent-unload', (e) => {
     const choice = dialog.showMessageBoxSync(win, {
       type: 'question',
@@ -561,6 +563,27 @@ ipcMain.handle('move-files', async (_e, files, dir) => {
 ipcMain.handle('search-text', (_e, files, query) => {
   if (!Array.isArray(files) || typeof query !== 'string' || query.trim().length < 2) return [];
   return search(files.filter((f) => typeof f === 'string'), query.trim(), { allowed: reaches });
+});
+
+// What changed in the repository a folder is in, or null when it's in none or Git can't say.
+// known: the repository the page has the changes of already, which needn't be asked again.
+// Only files the page may read are named.
+let repo = null, gitAsked = 0;
+ipcMain.handle('git-changes', async (_e, dir, known) => {
+  const mine = ++gitAsked;
+  if (!(await reaches(dir))) return null;
+  const root = await repoOf(dir);
+  if (root && root === known && repo?.root === root) return { same: true };
+  const found = root && await changesIn(root).catch((e) => console.warn('Git:', e.message));
+  if (mine !== gitAsked) return null;  // the page has asked about another place since
+  if (!found) return (repo = null);
+  repo = { ...found, files: found.files.filter((f) => access.allows(f.path)) };
+  return { ...repo, files: repo.files.map(({ path: p, kind }) => ({ path: p, kind })) };
+});
+// A changed file as it was at the last commit.
+ipcMain.handle('git-before', (_e, p) => {
+  const file = repo?.files.find((f) => f.path === p && f.before);
+  return file && access.allows(p) ? contentOf(repo.root, file.before) : null;
 });
 
 // Size and dates, for the info panel.

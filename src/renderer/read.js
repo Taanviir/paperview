@@ -20,7 +20,7 @@ const player = new Audio();
 const VOICE_REST = 60000;  // closed this long, the voice's memory is freed
 
 const readerOpen = () => Boolean(reader.items);
-const canRead = () => Boolean(state.path) && ['docx', 'pdf', 'text'].includes(state.kind) && !browsing() && !compare && !state.presenting && !editActive() && !docEl.querySelector('.pv-cannot');
+const canRead = () => Boolean(state.path) && ['docx', 'pdf', 'text'].includes(state.kind) && !browsing() && !compare && !state.view?.changes && !state.presenting && !editActive() && !docEl.querySelector('.pv-cannot');
 
 // ---------- the voice ----------
 

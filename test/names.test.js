@@ -4,6 +4,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
 
 const dir = path.join(__dirname, '..', 'src', 'renderer');
 const html = fs.readFileSync(path.join(dir, 'index.html'), 'utf8');
@@ -19,3 +20,9 @@ for (const file of scripts) {
   }
 }
 console.log(`ok - ${seen.size} names in the page's scripts, none used twice`);
+
+// A script that can't be read stops the app at its start, with an error window.
+const src = path.join(__dirname, '..', 'src');
+const all = fs.readdirSync(src, { recursive: true }).filter((f) => f.endsWith('.js') && !/codemirror|worker\.js$/.test(f));
+for (const f of all) new vm.Script(fs.readFileSync(path.join(src, f), 'utf8'), { filename: f });
+console.log(`ok - ${all.length} scripts can be read`);

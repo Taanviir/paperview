@@ -121,7 +121,7 @@ app.once('browser-window-created', (_e, win) => {
       // The page's own questions would wait for someone to click. Yes, unless a test says no.
       await main.js('window.questions = []; window.answer = true; void (window.confirm = (q) => { questions.push(q); return answer; })');
       const cases = require('./cases.js')({
-        main, pageAt, wait, docs: config.docs,
+        main, pageAt, wait, docs: config.docs, repo: config.repo,
         saveAs: (name) => (saveTo = path.join(config.docs, name)),
       });
       for (const [name, run] of Object.entries(cases)) {

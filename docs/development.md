@@ -44,6 +44,7 @@ pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`)
 | `src/main.js` | The Electron main process: the window, reading and listing files, file actions, printing, PDF export and the theme. |
 | `src/search.js` | Searching inside files: the text of Word documents, slides, spreadsheets and text files. Also used by the test. |
 | `src/walk.js` | Reading folder trees, nearest folders first. Also used by the test. |
+| `src/git.js` | What changed in a Git repository, and files as they were. Also used by the test. |
 | `src/moves.js` | Moving a file or folder without replacing anything. Also used by the test. |
 | `src/updates.js` | Updates from GitHub releases, with electron-updater. |
 | `src/whats-new.json` | What's new in each version, shown in About. A release needs an entry, which a test checks. |
@@ -55,7 +56,7 @@ pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`)
 | `src/media.js` | Hands videos and music to the player in pieces, under an address of their own (`paperview-media:`). Also used by the test. |
 | `src/voice/` | Read aloud's voice, [nano-edge-tts](https://huggingface.co/drmhse/nano-edge-tts-standalone), a small version of Kokoro (Apache 2.0). `files.js` pins its files and downloads them, `main.js` is its main-process side, `worker.js` makes the speech with ONNX Runtime, `words.mjs` turns text into sounds and `speaker.mjs` turns sounds into speech. |
 | `src/renderer/index.html`, `style.css` | The page. |
-| `src/renderer/*.js` | The page's code, loaded in the order `index.html` lists, one script per part: `icons`, `core` (state and helpers), `media` (the video and music player), `draw-pdf`, `draw-sheet` and `renderers` (drawing each file type), `open`, `sidebar`, `cards` (browsing folders), `ahead` (reading and drawing the next files early), `view` (zoom), `stamps` (items, highlights and notes), `signature`, `save`, `find`, `compare`, `read-text` (what is read aloud), `read` (reading aloud), `navigate` (quick open, search inside files, history, pages), `files` (file menu, sorting), `move` (moving files), `info`, `present` (present, turn, print), `about` (About and updates), `setup` (the first start), `edit` (which file the editor shows, and the Markdown preview), `web` (HTML files as pages), then `start`, which wires up keys and starts the app once everything is defined. |
+| `src/renderer/*.js` | The page's code, loaded in the order `index.html` lists, one script per part: `icons`, `core` (state and helpers), `media` (the video and music player), `draw-pdf`, `draw-sheet` and `renderers` (drawing each file type), `open`, `sidebar`, `cards` (browsing folders), `ahead` (reading and drawing the next files early), `view` (zoom), `stamps` (items, highlights and notes), `signature`, `save`, `find`, `compare`, `changes` (what changed in a Git folder), `read-text` (what is read aloud), `read` (reading aloud), `navigate` (quick open, search inside files, history, pages), `files` (file menu, sorting), `move` (moving files), `info`, `present` (present, turn, print), `about` (About and updates), `setup` (the first start), `edit` (which file the editor shows, and the Markdown preview), `web` (HTML files as pages), then `start`, which wires up keys and starts the app once everything is defined. |
 | `src/renderer/docx-edit.js` | Writes items into a .docx as floating pictures. Also used by the test. |
 | `src/renderer/pdf-place.js` | Where an item shown on a PDF page goes in the PDF. Also used by the test. |
 | `src/renderer/diff.js` | The word diff behind Compare. Also used by the test. |
@@ -73,6 +74,7 @@ pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`)
 | `test/file-types.test.js` | Text and data are told apart. |
 | `test/text-file.test.js` | Saving a text file keeps its encoding and line endings. |
 | `test/walk.test.js` | Folder trees are read nearest first, and a folder is found by letters of its name. |
+| `test/git.test.js` | What changed is found in a repository it makes, and nothing the repository names is run. |
 | `test/moves.test.js` | A move never replaces or loses a file, also between drives. |
 | `test/web.test.js` | An HTML page loads only what's beside it, and only the types pages are made of. |
 | `test/media.test.js` | A video is read in the pieces the player asks for, and only media files are. |
@@ -107,6 +109,7 @@ Each item is anchored to a paragraph on its page, so it stays in place when Word
 
 Paperview opens files from anywhere, so the page is treated as untrusted:
 
+- A Git repository's own settings can name programs that Git runs, even to say what changed. `src/git.js` turns those off, along with anything that would download, and only ever reads.
 - The page may load only the app's own files plus `blob:` and `data:` URLs. A document can't reach the disk or a network share, which on Windows would send the user's credentials.
 - Read aloud's voice is downloaded by the main process, from one fixed address, on a connection of its own. Each file is checked against a pinned SHA-256. The page can only ask for the download, not say what to fetch.
 - Links open in the browser only for http, https and mailto. The window never navigates away from the app.

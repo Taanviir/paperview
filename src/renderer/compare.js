@@ -6,6 +6,7 @@ let compare = null;  // { path, cleanup, hunks, index }
 
 function pickCompare() {
   if (!state.path) return toast('Open a file first, then compare it with another.');
+  if (state.view?.changes) return;
   if (state.kind === 'media') return toast('Videos and music can\'t be compared.');
   if (edit.files.get(state.path)?.dirty) return toast('Save your changes first, then compare.', 4000);
   window.api.showPicker(state.path, 'compare');
@@ -25,6 +26,22 @@ async function compareWith(other) {
   } catch (e) {
     return toast('Could not read the file: ' + e.message, 4000);
   }
+  const heads = [state.path, other].map((p) => baseName(dirName(p)) + ' / ' + baseName(p));
+  if (seq === openSeq && !(await putBeside(other, bytes, heads, await olderFirst(state.path, other)))) toast(OPEN_FAILED[kind], 5000);
+}
+
+// A picture or document with what it was at the last commit.
+async function showBefore(path) {
+  const seq = openSeq;
+  const bytes = await busy(window.api.gitBefore(path)).catch(() => null);
+  if (!bytes || seq !== openSeq || compare || editActive()) return;
+  if (await putBeside(path, bytes, ['Now', 'Before'], false) && compare) compare.before = true;
+}
+
+// Draws another file, or another version, beside the open one. False if it can't be drawn.
+async function putBeside(other, bytes, heads, openFirst) {
+  const seq = openSeq;
+  const kind = kindOf(other);
   const host = document.createElement('div');
   host.className = 'stage';
   docEl.append(host);
@@ -34,38 +51,40 @@ async function compareWith(other) {
   } catch (e) {
     console.error(e);
     host.remove();
-    return toast(OPEN_FAILED[kind], 5000);
+    return false;
   }
   const cleanup = typeof r === 'function' ? r : r?.cleanup;
-  if (seq !== openSeq) { host.remove(); return cleanup?.(); }
+  if (seq !== openSeq) { host.remove(); cleanup?.(); return true; }
   host.classList.remove('stage');
 
-  const column = (content, path, other) => {
+  const column = (content, path, title, other) => {
     const col = document.createElement('div');
     col.className = 'pv-column' + (other ? ' pv-other' : '');
     const head = document.createElement('div');
     head.className = 'pv-column-head';
-    head.textContent = baseName(dirName(path)) + ' / ' + baseName(path);
+    head.textContent = title;
     head.title = path;
     col.append(head, content);
     return col;
   };
   const wrap = document.createElement('div');
   wrap.className = 'pv-compare';
-  const cols = [column(docEl.firstElementChild, state.path), column(host, other, true)];
-  wrap.append(...((await olderFirst(state.path, other)) ? cols : cols.reverse()));
+  const cols = [column(docEl.firstElementChild, state.path, heads[0]), column(host, other, heads[1], true)];
+  wrap.append(...(openFirst ? cols : cols.reverse()));
   docEl.replaceChildren(wrap);
-  compare = { path: other, cleanup, hunks: [], index: -1 };
+  const mine = (compare = { path: other, cleanup, hunks: [], index: -1 });
   document.body.classList.add('comparing');
   updateTools();
   syncEditor();
   fit();
 
   // A PDF has text to compare only where its text layer is made; make all of it.
-  await Promise.all([state.view?.ensureText?.(), r?.ensureText?.()]);
-  if (compare?.path !== other) return;
-  markChanges(wrap);
-  updatePageIndicator();
+  Promise.all([state.view?.ensureText?.(), r?.ensureText?.()]).then(() => {
+    if (compare !== mine) return;
+    markChanges(wrap);
+    updatePageIndicator();
+  });
+  return true;
 }
 
 // Whether a is the older of the two. Folder and file names say it best (before and after,
@@ -118,8 +137,8 @@ function markChanges(wrap) {
     h.delRanges = h.del.map(range);
     h.insRanges = h.ins.map(range);
   }
-  CSS.highlights.set('diff-del', new Highlight(...hunks.flatMap((h) => h.delRanges)));
-  CSS.highlights.set('diff-ins', new Highlight(...hunks.flatMap((h) => h.insRanges)));
+  compare.lit = { 'diff-del': new Highlight(...hunks.flatMap((h) => h.delRanges)), 'diff-ins': new Highlight(...hunks.flatMap((h) => h.insRanges)) };
+  for (const [name, lit] of Object.entries(compare.lit)) CSS.highlights.set(name, lit);
   compare.hunks = hunks;
   compare.index = -1;
   $('compare-count').textContent = !hunks.length ? 'No changes in the text' : hunks.length === 1 ? '1 change' : `${hunks.length.toLocaleString()} changes`;
@@ -142,9 +161,12 @@ function stepChange(delta) {
 // Back to the open file alone, without drawing it again.
 function endCompare() {
   if (!compare) return;
-  compare.cleanup?.();
+  const { cleanup, lit = {} } = compare;
+  cleanup?.();
   compare = null;
-  for (const name of ['diff-del', 'diff-ins', 'diff-current']) CSS.highlights.delete(name);
+  // The next file may have marked its own by now.
+  for (const name in lit) if (CSS.highlights.get(name) === lit[name]) CSS.highlights.delete(name);
+  CSS.highlights.delete('diff-current');
   $('compare-bar').hidden = true;
   document.body.classList.remove('comparing');
   updateTools();
@@ -152,6 +174,7 @@ function endCompare() {
 
 async function closeCompare() {
   if (!compare) return;
+  if (compare.before) changes.alone = state.path;
   endCompare();
   await openPath(state.path, true);
   fit();

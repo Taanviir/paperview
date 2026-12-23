@@ -82,6 +82,8 @@ function drawPath() {
   const dir = placeShown();
   $('cards-list').hidden = !browsing() || cards.key !== null;
   $('cards-up').hidden = !dir;
+  followChanges();
+  markChange();
   $('cards-up').disabled = browsing() && isTop(trimSep(dir));
   const file = browsing() ? null : state.path;
   if (pathDrawn === (pathDrawn = [dir, file, unsaved(file), listRoot()].join('|'))) return;

@@ -434,6 +434,7 @@ function showFolderMenu(r, anchor, x, y) {
 }
 
 function focusFilter() {
+  if (changes.on) showChanges(false);
   setSidebar(true);
   $('doc-filter').focus();
   $('doc-filter').select();
@@ -460,6 +461,10 @@ function onFilterKey(e) {
 // The files before and after the open one, in the order the sidebar shows them (filter
 // included). Files in folded folders are skipped, even when the open file is one of them.
 function neighbours(path = state.path) {
+  if (changes.on) {
+    const list = changes.repo.files, at = list.findIndex((f) => f.path === path);
+    return { prev: list[at - 1]?.path || null, next: list[at + 1]?.path || null };
+  }
   const near = state.beside.indexOf(path);
   if (near >= 0) return { prev: state.beside[near - 1] || null, next: state.beside[near + 1] || null };
   const shown = new Set(tree.rows.filter((r) => !r.folder).map((r) => r.path));

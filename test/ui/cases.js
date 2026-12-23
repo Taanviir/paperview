@@ -3,7 +3,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 
-module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
+module.exports = ({ main, pageAt, wait, docs, repo, saveAs }) => {
   const row = (name) => `document.querySelector('#doc-list li[title$=${JSON.stringify('\\\\' + name)}]')`;
   const showing = (name) => main.until(`document.title.startsWith(${JSON.stringify(name + ' ')}) && document.getElementById('folder-view').hidden`, `${name} to open`);
   const says = (text) => main.until(`document.getElementById('doc').innerText.includes(${JSON.stringify(text)})`, `"${text}" on the page`);
@@ -711,6 +711,46 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
       await main.js('answer = true');
       await open('people.csv');
       assert.equal(await main.js('questions.splice(0).length'), 2);
+    },
+
+    'a Git folder shows what changed since the last commit': async () => {
+      const list = () => main.js("[...document.querySelectorAll('#changes-list button')].map((b) => b.querySelector('.name').textContent + (b.querySelector('.kind').textContent && ' ' + b.querySelector('.kind').textContent))");
+      const changed = (name) => `[...document.querySelectorAll('#changes-list button')].find((b) => b.dataset.path.endsWith(${JSON.stringify(name)}))`;
+      const lines = (which) => main.js(`[...document.querySelectorAll('.pv-changes .line.${which}')].map((l) => l.dataset.n + ' ' + l.textContent)`);
+      await open('people.csv');
+      assert(await main.js("document.getElementById('btn-changes').hidden"), 'nothing outside a repository');
+      await main.drop(repo, '.pane');
+      await main.until("document.getElementById('btn-changes').textContent === '4 changes' && !document.getElementById('btn-changes').hidden", 'the number of changes');
+      await main.click('#btn-changes');
+      await showing('app.js');
+      assert.deepEqual(await list(), ['app.js', 'fresh.md new', 'gone.txt deleted', 'logo.png']);
+      assert.deepEqual([await lines('gone'), await lines('fresh')], [['30 const n30 = 30;'], ['30 const n30 = 3000;']]);
+      assert.equal(await main.js("CSS.highlights.get('diff-ins')?.size"), 1, 'the word that changed is marked');
+      const drawn = await main.js("document.querySelectorAll('.pv-changes .row').length");
+      await main.click('.change-more');
+      assert.equal(await main.js("document.querySelectorAll('.pv-changes .row').length"), drawn + 26, 'the lines folded away');
+
+      await main.key('ArrowRight');
+      await showing('fresh.md');
+      await says('Fresh');
+      await main.click(changed('gone.txt'));
+      await showing('gone.txt');
+      assert.deepEqual(await lines('gone'), ['1 It was here']);
+      assert(await main.js("document.getElementById('btn-edit').hidden"), 'what is gone can\'t be edited');
+      await main.click(changed('logo.png'));
+      await main.until("[...document.querySelectorAll('.pv-compare .pv-column-head')].map((h) => h.textContent).join() === 'Before,Now'", 'both pictures');
+
+      // Another program saves a file: coming back to the window shows it.
+      fs.writeFileSync(path.join(repo, 'same.txt'), 'Not the same\n');
+      fs.writeFileSync(path.join(repo, 'gone.txt'), 'It was here\n');
+      await wait(2100);
+      await main.js('followChanges(true)');
+      assert.deepEqual(await list(), ['app.js', 'fresh.md new', 'logo.png', 'same.txt']);
+      await main.click(changed('app.js'));
+      await showing('app.js');
+      await main.click('#btn-changes');
+      await main.until("!document.querySelector('.pv-changes') && document.querySelector('.pv-text pre')?.textContent.includes('3000')", 'the whole file again');
+      assert(await main.js("document.getElementById('changes-list').offsetParent === null && document.getElementById('doc-list').offsetParent !== null"), 'the file list is back');
     },
   };
 };

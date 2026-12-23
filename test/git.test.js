@@ -1,0 +1,59 @@
+// What changed in a repository, as Git tells it, and that a repository can't run anything.
+const assert = require('assert');
+const { execFileSync } = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { repoOf, changesIn, contentOf } = require('../src/git.js');
+
+(async () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'paperview-git-')));
+  try {
+    const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: dir, stdio: ['ignore', 'pipe', 'ignore'] }).toString();
+    const put = (name, text) => { fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true }); fs.writeFileSync(path.join(dir, name), text); };
+    git('init', '-q', '-b', 'main');
+    put('first.txt', 'one\n');
+    assert.deepEqual((await changesIn(dir)).files.map((f) => f.kind), ['new'], 'before any commit everything is new');
+    for (const name of ['edited.txt', 'staged.txt', 'gone.txt', 'moved.txt', 'same.txt', 'untracked again.txt']) put(name, `${name} as it was\n`.repeat(5));
+    git('add', '.');
+    git('commit', '-q', '-m', 'First');
+    assert.deepEqual((await changesIn(dir)).files, []);
+
+    put('edited.txt', 'different\n');
+    put('staged.txt', 'different too\n'); git('add', 'staged.txt');
+    fs.unlinkSync(path.join(dir, 'gone.txt'));
+    git('mv', 'moved.txt', 'its new name.txt');
+    git('rm', '-q', '--cached', 'untracked again.txt');
+    put('deep/er/añadido 文件.txt', 'new\n');
+    put('added then gone.txt', 'x'); git('add', 'added then gone.txt'); fs.unlinkSync(path.join(dir, 'added then gone.txt'));
+    const now = await changesIn(dir);
+    assert.equal(now.branch, 'main');
+    assert.match(now.head, /^[0-9a-f]{40}/);
+    const kinds = Object.fromEntries(now.files.map((f) => [path.relative(dir, f.path), f.kind]));
+    assert.deepEqual(kinds, { 'edited.txt': 'edited', 'staged.txt': 'edited', 'gone.txt': 'deleted', 'its new name.txt': 'edited', 'untracked again.txt': 'edited', 'deep/er/añadido 文件.txt': 'new' });
+    const before = async (name) => (await contentOf(dir, now.files.find((f) => f.path === path.join(dir, name)).before)).toString();
+    assert.equal(await before('gone.txt'), 'gone.txt as it was\n'.repeat(5));
+    assert.equal(await before('its new name.txt'), 'moved.txt as it was\n'.repeat(5), 'a moved file is compared with what it was');
+    await assert.rejects(contentOf(dir, '--help'), /Not an object/);
+
+    assert.equal(await repoOf(path.join(dir, 'deep', 'er')), dir);
+    assert.equal(await repoOf(os.tmpdir()), null);
+
+    // A repository from anywhere can name programs for Git to run. Plain Git runs these two.
+    const ran = path.join(dir, '.git', 'ran');
+    git('config', 'core.fsmonitor', `touch '${ran}-monitor'; false`);
+    git('config', 'filter.bad = name.clean', `touch '${ran}-filter'; cat`);
+    git('config', 'filter.trap.clean', `touch '${ran}-filter'; cat`);
+    put('.gitattributes', '*.txt filter=trap\n');
+    put('same.txt', 'same.txt as it was\n'.repeat(5));  // a new time, so Git reads it again
+    execFileSync('git', ['--no-optional-locks', 'status'], { cwd: dir, stdio: 'ignore' });
+    const left = () => fs.readdirSync(path.join(dir, '.git')).filter((n) => n.startsWith('ran-'));
+    assert.deepEqual(left().sort(), ['ran-filter', 'ran-monitor'], 'the trap works on plain Git');
+    left().forEach((n) => fs.unlinkSync(path.join(dir, '.git', n)));
+    assert((await changesIn(dir)).files.length > 5);
+    assert.deepEqual(left(), [], 'nothing the repository names is run');
+    console.log('ok - what changed in a repository is found, and it can\'t run anything');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+})().catch((e) => { console.error(e); process.exit(1); });

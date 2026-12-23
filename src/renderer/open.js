@@ -14,10 +14,11 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   const kind = kindOf(path);
   const seq = ++openSeq;
   const discarded = new Set(state.stamps);
+  const change = changeOf(path);
   let bytes, ready;
   try {
-    ready = reload || rotation ? null : await busy(takeAhead(path));
-    bytes = ready?.bytes || await busy(window.api.readFile(path));
+    ready = reload || rotation || change ? null : await busy(takeAhead(path));
+    bytes = ready?.bytes || await busy(change?.kind === 'deleted' ? window.api.gitBefore(path) : window.api.readFile(path));
   } catch (e) {
     if (seq !== openSeq) return;
     if (/ENOENT|no such file/i.test(e.message)) toast(`"${baseName(path)}" was moved or deleted.`, 5000);
@@ -33,7 +34,9 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
     docEl.append(stage);
     try {
       // A renderer returns nothing, a cleanup function, or { cleanup, onZoom, beforePrint }.
-      const r = await busy(RENDERERS[kind](bytes, stage, path, rotation));
+      const before = change && change.kind !== 'new' && DIFFED.has(kind) && await busy(change.kind === 'deleted' ? bytes : window.api.gitBefore(path)).catch(() => null);
+      const r = (before && await busy(renderChanges(before, change.kind === 'deleted' ? new Uint8Array() : bytes, stage, path)))
+        || await busy(RENDERERS[kind](bytes, stage, path, rotation));
       cleanup = typeof r === 'function' ? r : r?.cleanup;
       view = typeof r === 'object' ? r : null;
     } catch (e) {
@@ -56,6 +59,7 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   endCompare();
   state.cleanup?.();
   state.cleanup = cleanup || null;
+  const switched = Boolean(state.view?.changes) !== Boolean(view?.changes);
   state.view = view;
   stage.classList.remove('stage');
   const keep = { zoom: state.zoom, fit: state.fit, top: viewer.scrollTop, left: viewer.scrollLeft, mark: reload && keepMark };
@@ -72,13 +76,14 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   state.selected = null;
   $('text-bar').hidden = true;
   setDocLoaded(true);
-  if (reload) {
+  if (switched && reload) fit();
+  else if (reload) {
     state.fit = keep.fit;
     applyZoom(keep.fit ? fitZoom() : keep.zoom);
     if (keep.mark && state.view?.toMark) state.view.toMark(keep.mark);
     else viewer.scrollTop = keep.top;
     viewer.scrollLeft = keep.left;
-  } else if (!restorePlace(path)) {
+  } else if (view?.changes || !restorePlace(path)) {
     fit();
   }
   if (ready) {
@@ -104,6 +109,8 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   updateInfo();
   if (state.presenting) showWhole(pages()[0]);
   if (findOpen()) Promise.resolve(state.view?.ensureText?.()).then(runFind);
+  if (!reload) changes.alone = null;
+  if (change?.kind === 'edited' && !DIFFED.has(kind) && changes.alone !== path) showBefore(path);
   return true;
 }
 
@@ -172,6 +179,8 @@ async function loadFiles(dir, deep) {
 }
 
 async function refreshList() {
+  markChange();
+  if (isDeleted(state.path)) return;
   // A file opened while browsing outside the listed folder leaves the list as it is. ← and →
   // then go through the files beside it.
   state.beside = [];
@@ -195,5 +204,6 @@ async function rereadFolder() {
   else if (state.path) await openPath(state.path, true);
   if (!listDir() || !(await loadFiles(listDir(), Boolean(state.root)))) return;
   renderList();
+  followChanges(true);
   toast('Refreshed.', 1500);
 }

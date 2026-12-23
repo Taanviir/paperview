@@ -1,10 +1,33 @@
 // The files the interface tests open, made afresh in dir for each run.
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const root = path.join(import.meta.dirname, '..', '..');
+
+// A Git repository with one commit, and changes since. It's made inside WSL, where Git is.
+export function makeRepo(dir) {
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: dir, stdio: 'ignore' });
+  const put = (name, data) => {
+    fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+    fs.writeFileSync(path.join(dir, name), data);
+  };
+  const lines = Array.from({ length: 60 }, (_v, i) => `const n${i + 1} = ${i + 1};`);
+  git('init', '-q', '-b', 'main');
+  put('code/app.js', lines.join('\n') + '\n');
+  put('gone.txt', 'It was here\n');
+  put('same.txt', 'The same\n');
+  put('logo.png', fs.readFileSync(path.join(root, 'build/icon.png')));
+  git('add', '.');
+  git('commit', '-q', '-m', 'First');
+  lines[29] = 'const n30 = 3000;';
+  put('code/app.js', lines.join('\n') + '\n');
+  put('fresh.md', '# Fresh\n');
+  put('logo.png', fs.readFileSync(path.join(root, 'site/link-preview.png')));
+  fs.unlinkSync(path.join(dir, 'gone.txt'));
+}
 
 export async function makeFixtures(dir) {
   const put = (name, data) => {

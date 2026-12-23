@@ -11,7 +11,7 @@ const edit = {
 };
 
 const editActive = () => edit.files.has(state.path) && !compare && !state.presenting && !browsing();
-const canEdit = () => ['text', 'html', 'other'].includes(state.kind) && !docEl.querySelector('.pv-cannot');
+const canEdit = () => ['text', 'html', 'other'].includes(state.kind) && !docEl.querySelector('.pv-cannot') && !isDeleted(state.path);
 const previewable = () => ['md', 'markdown', 'html', 'htm'].includes(extOf(state.path || ''));
 
 const unsaved = (path) => Boolean(edit.files.get(path)?.dirty);
@@ -128,6 +128,7 @@ window.api.onEditDirty((path, dirty) => {
   const f = edit.files.get(path);
   if (!f) return;
   f.dirty = dirty;
+  if (!dirty && changes.repo) followChanges(true);
   updateTools();
   markUnsaved();
 });
