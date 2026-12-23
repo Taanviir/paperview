@@ -1,0 +1,196 @@
+/// What each glyph of a page reads as, worked out from the page's spans of text.
+namespace pdfsave
+
+struct Reading {
+    text: str = ""
+    /// The text has a space before this glyph, counted from the left.
+    spaced: bool = false
+    /// Part of letters that another glyph already reads as.
+    joined: bool = false
+}
+
+/// A glyph on the page: its run among the ops, its place in the run and where its origin is.
+@derive(Copy)
+priv struct Seen { op: u32, at: u32, font: u32, gid: u32, x: f64 }
+
+priv const ROW: f64 = 16.0
+priv const MAX_SPAN: u64 = 20_000
+
+/// Readings of the glyphs of each run, one list for each op. A span's text is shaped
+/// again with the fonts of the glyphs inside its box, and each glyph found in the result reads as
+/// the letters it came from. Glyphs no span accounts for read as their font's own tables say.
+fn read_glyphs(p: page.Page, faces: paint.Faces, mut backs: Map<u32, Map<u32, u32>>) -> Vec<Vec<Reading>> {
+    let out: Vec<Vec<Reading>> = []
+    let rows: Map<i64, Vec<u32>> = Map.new()
+    for i in 0..p.spans.len() {
+        let s = p.spans[i]
+        if !(s.w > 0.0) || !(s.h > 0.0) || !(s.y + s.h).is_finite() || s.text.len() > MAX_SPAN { continue }
+        let from = (s.y / ROW).floor().to_i64()
+        let to = std.num.min(((s.y + s.h) / ROW).floor().to_i64(), from + 200)
+        for r in from..to + 1 { rows.push_entry(r, i.to_u32()) }
+    }
+    let inside: Map<u32, Vec<Seen>> = Map.new()
+    let m = page.identity()
+    let saved: Vec<page.Matrix> = []
+    for i in 0..p.ops.len() {
+        out.push([])
+        match p.ops[i] {
+            .Save | .GroupStart { .. } => saved.push(m)
+            .Restore | .GroupEnd => { if saved.try_pop() is .Some(was) { m = was } }
+            .Concat { m: more } => { if sane(more) { m = page.concat(m, more) } }
+            .Glyphs { run } => {
+                let to_page = page.concat(m, run.m)
+                let last: u32 = 0xffff_ffff
+                for k in 0..run.glyphs.len() {
+                    let g = run.glyphs[k]
+                    let (x, y) = page.apply(to_page, g.x, g.y)
+                    if !(x + y).is_finite() { continue }
+                    let em = std.f64.hypot(to_page.a, to_page.b)
+                    // The middle of the letter's foot, which only its own span is around.
+                    let (mx, my) = middle(faces, run.font, g, to_page)
+                    if last == 0xffff_ffff || !(miss_of(p.spans[last.to_u64()], mx, my, em) < 0.15) {
+                        last = 0xffff_ffff
+                        let least: f64 = 1.0
+                        if rows.get_view((my / ROW).floor().to_i64()) is .Some(row) {
+                            for n in 0..std.num.min(row.len(), 4000) {
+                                let miss = miss_of(p.spans[row[n].to_u64()], mx, my, em)
+                                if miss < least {
+                                    least = miss
+                                    last = row[n]
+                                }
+                            }
+                        }
+                    }
+                    if last != 0xffff_ffff { inside.push_entry(last, Seen { op: i.to_u32(), at: k.to_u32(), font: run.font, gid: g.id, x: x * p_dir(to_page) }) }
+                }
+                out[i] = Vec.filled<Reading>(run.glyphs.len(), Reading {})
+            }
+            _ => {}
+        }
+    }
+    for span in inside.keys_view() {
+        let .Some(seen) = inside.get_view(span) else { continue }
+        match_span(p.spans[span.to_u64()].text, seen.view_of(), faces, mut out)
+    }
+    for i in 0..p.ops.len() {
+        if p.ops[i] is .Glyphs { run } {
+            let missing: Vec<(u64, u32)> = []
+            for k in 0..out[i].len() {
+                if out[i][k].text.len() == 0 && !out[i][k].joined && run.glyphs[k].id != 0 { missing.push((k, run.glyphs[k].id)) }
+            }
+            if missing.len() == 0 { continue }
+            let f = run.font.to_u64()
+            if f >= faces.fonts.len() { continue }
+            if !backs.contains(run.font) {
+                if faces.fonts[faces.real(f)].face is .Some(face) { backs.insert(run.font, back_map(face)) } else { continue }
+            }
+            let found: Vec<(u64, u32)> = []
+            if backs.get_view(run.font) is .Some(back) {
+                for q in missing { if back.lookup(q.1) is .Some(c) { found.push((q.0, c)) } }
+            }
+            for q in found { out[i][q.0].text.push_scalar(q.1) }
+        }
+    }
+    out
+}
+
+/// 1 when text runs to the right on the page or down it, -1 otherwise.
+priv fn p_dir(m: page.Matrix) -> f64 { if m.a + m.b * 0.001 >= 0.0 { 1.0 } else { -1.0 } }
+
+priv fn middle(faces: paint.Faces, font: u32, g: page.Glyph, m: page.Matrix) -> (f64, f64) {
+    let wide: f64 = 0.0
+    if font < faces.fonts.len() { if faces.fonts[faces.real(font.to_u64())].face is .Some(face) { wide = face.advance(g.id) } }
+    page.apply(m, g.x + wide / 2.0, g.y)
+}
+
+/// How far a place is from where a span's letters stand, in heights of the span; 1 is outside it.
+/// Lines set close together have boxes that overlap.
+priv fn miss_of(s: page.Span, x: f64, y: f64, em: f64) -> f64 {
+    let near = em * 0.02 + 0.01
+    if !(x >= s.x - near && x <= s.x + s.w + near && s.h > 0.0) { return 1.0 }
+    ((y - s.y) / s.h - 0.78).abs()
+}
+
+priv fn right_to_left(c: u32) -> bool { (c >= 0x590 && c < 0x900) || (c >= 0xfb1d && c < 0xfe00) || (c >= 0xfe70 && c < 0xff00) }
+
+priv fn match_span(text: str, seen: [Seen], faces: paint.Faces, mut out: Vec<Vec<Reading>>) {
+    let rtl = false
+    for c in text.chars() { if right_to_left(c) { rtl = true } }
+    let order: Vec<Seen> = std.slice.to_vec(seen)
+    order.sort_by { (a: Seen, b: Seen) -> Ordering => if a.x < b.x { .Less } else if a.x > b.x { .Greater } else { .Equal } }
+    let fonts: Vec<u32> = []
+    for s in order { if !fonts.contains(s.font) && fonts.len() < 16 { fonts.push(s.font) } }
+    let matched: u64 = 0
+    for f in fonts {
+        if f.to_u64() >= faces.fonts.len() { continue }
+        let shaped: Vec<font.Shaped> = []
+        if faces.fonts[faces.real(f.to_u64())].face is .Some(face) { shaped = font.shape(face, text, rtl) }
+        let starts: Vec<u32> = []
+        for s in shaped { starts.push(s.at) }
+        starts.push(text.len().to_u32())
+        starts.sort()
+        starts.dedup()
+        let told: Map<u32, bool> = Map.new()
+        let next: u64 = 0
+        for s in order {
+            if s.font != f { continue }
+            let j = next
+            while j < shaped.len() && shaped[j].gid != s.gid { j += 1 }
+            if j >= shaped.len() || j > next + 64 { continue }
+            let spaced = false
+            for n in next..j { if text.byte(shaped[n].at.to_u64()) == ' ' { spaced = true } }
+            let at = shaped[j].at
+            let k = starts.view_of().partition_point { x => x <= at }
+            let joined = told.contains(at)
+            if !joined { told.insert(at, true) }
+            next = j + 1
+            matched += 1
+            let r = Reading { text: if joined { "" } else { text[at.to_u64()..starts[k].to_u64()].clone() }, spaced, joined }
+            out[s.op.to_u64()][s.at.to_u64()] = r
+        }
+    }
+    if matched * 2 >= order.len() { return }
+    let inked: Vec<Seen> = []
+    let path = svg.path_buf_new(64)
+    for s in order {
+        path.clear()
+        if s.font < faces.fonts.len() { if faces.fonts[faces.real(s.font.to_u64())].face is .Some(face) { face.outline(s.gid, mut path) } }
+        if path.is_empty() { out[s.op.to_u64()][s.at.to_u64()] = Reading { text: " " } } else { inked.push(s) }
+    }
+    if matched * 2 < inked.len() { deal_out(text, inked, rtl, mut out) }
+}
+
+/// For a font that cannot say which glyph a letter is, as many fonts inside PDFs cannot: one letter
+/// to each glyph when the numbers agree, and otherwise the whole text to the first glyph.
+priv fn deal_out(text: str, order: [Seen], rtl: bool, mut out: Vec<Vec<Reading>>) {
+    let letters: Vec<Reading> = []
+    let gap = false
+    for c in text.chars() {
+        if c == ' ' {
+            gap = true
+            continue
+        }
+        let one = ""
+        one.push_scalar(c)
+        letters.push(Reading { text: move one, spaced: gap && letters.len() > 0 })
+        gap = false
+    }
+    if letters.len() == 0 { return }
+    let even = letters.len() == order.len()
+    for i in 0..order.len() {
+        let r = if even { letters[if rtl { order.len() - 1 - i } else { i }].clone() } else if i == 0 { Reading { text: text.trim() } } else { Reading { joined: true } }
+        out[order[i].op.to_u64()][order[i].at.to_u64()] = r
+    }
+}
+
+/// The first character each glyph stands for.
+priv fn back_map(face: font.Face) -> Map<u32, u32> {
+    let out: Map<u32, u32> = Map.new()
+    for part in [(0x20u32, 0xd800u32), (0xe000, 0xfffe), (0x1d400, 0x1d800), (0x1f000, 0x1fb00), (0x20000, 0x323b0)] {
+        for c in part.0..part.1 {
+            let g = face.glyph(c)
+            if g != 0 && !out.contains(g) { out.insert(g, c) }
+        }
+    }
+    out
+}

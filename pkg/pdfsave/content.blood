@@ -1,0 +1,72 @@
+/// Page contents as they were, made safe to draw after.
+namespace pdfsave
+
+/// What has to follow a page's contents so that a drawing after them starts from a clean state.
+struct Tail {
+    text: str
+    /// The contents rewritten, when they cannot stay as they are.
+    fixed: Option<Vec<u8>>
+}
+
+/// Follows the operators that open and close something. Contents that close more saves than they
+/// open cannot be wrapped in one more, as every reader ignores the extra ones and a wrapper would
+/// give them something to close, so those are blanked out. Contents that stop inside a string,
+/// a dictionary or an inline image are cut before it.
+fn tail_of(mut f: pdfpage.File, move data: Vec<u8>) -> Tail {
+    data.push('\n')
+    let c = pdfpage.Arena {}
+    let at: u64 = 0
+    let depth: u64 = 0
+    let marks: u64 = 0
+    let in_text = false
+    let in_path = false
+    let extra: Vec<u64> = []
+    let cut: Option<u64> = .None
+    loop {
+        let before = at
+        match c.next(data, mut at, 0) {
+            .End => break
+            .Word { from, to } => {
+                c.clear()
+                let b0 = data[from]
+                let b1: u8 = if to - from > 1 { data[from + 1] } else { 0 }
+                let b2: u8 = if to - from > 2 { data[from + 2] } else { 0 }
+                if to - from > 3 { continue }
+                match (b0, b1, b2) {
+                    ('q', 0, 0) => depth += 1
+                    ('Q', 0, 0) => if depth > 0 { depth -= 1 } else { extra.push(from) }
+                    ('B', 'T', 0) => in_text = true
+                    ('E', 'T', 0) => in_text = false
+                    ('B', 'D', 'C') | ('B', 'M', 'C') => marks += 1
+                    ('E', 'M', 'C') => if marks > 0 { marks -= 1 }
+                    ('B', 'I', 0) => {
+                        let _ = f.inline_image(data, mut at)
+                        if at >= data.len() { cut = .Some(from) }
+                    }
+                    ('m', 0, 0) | ('l', 0, 0) | ('c', 0, 0) | ('v', 0, 0) | ('y', 0, 0) | ('h', 0, 0) | ('r', 'e', 0) | ('W', _, 0) => in_path = true
+                    ('n', 0, 0) | ('f', _, 0) | ('F', 0, 0) | ('S', 0, 0) | ('s', 0, 0) | ('B', _, 0) | ('b', _, 0) => in_path = false
+                    _ => {}
+                }
+            }
+            .Val(v) => {
+                let holds = v is .Str { .. } | .Array { .. } | .Dict { .. }
+                // Whatever is complete ends before the newline added above.
+                if at >= data.len() && holds {
+                    cut = .Some(before)
+                }
+                if c.pool.len() > 1_000_000 || c.items.len() > 100_000 { c.clear() }
+            }
+            _ => {}
+        }
+        if cut.is_some() { break }
+    }
+    let text = "\n"
+    if in_path { text.push("n ") }
+    if in_text { text.push("ET ") }
+    text.push("EMC ".repeat(std.num.min(marks, 100_000)))
+    text.push("Q ".repeat(std.num.min(depth, 100_000)))
+    if extra.len() == 0 && cut.is_none() { return Tail { text, fixed: .None } }
+    for i in extra { data[i] = ' ' }
+    if cut is .Some(n) { data.truncate(n) }
+    Tail { text, fixed: .Some(move data) }
+}

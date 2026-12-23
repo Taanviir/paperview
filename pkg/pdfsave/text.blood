@@ -1,0 +1,172 @@
+/// Text set in lines for a stamp: mixed directions, and a face for each letter that has it.
+namespace pdfsave
+
+@derive(Copy)
+priv struct Letter { at: u32, c: u32, level: u8 = 0, face: u32 = 0 }
+
+/// Lays `text` out with its top left at (0, 0), each line below the last, in the first of `faces`
+/// that has each letter. The page's fonts count as `faces` does, so drawing it with them shows
+/// what `add` will write. Its size is the room the text takes.
+pub fn set_text(text: str, points: f64, color: svg.Rgba8, faces: paint.Faces) -> page.Page {
+    let out = page.Page { w: 0.0, h: 0.0 }
+    let size = if points > 0.0 && points < 10_000.0 { points } else { 12.0 }
+    let (ascent, descent, gap) = (0.8f64, 0.2f64, 0.0f64)
+    for f in faces.fonts {
+        if f.face is .Some(face) {
+            ascent = face.ascent()
+            descent = face.descent()
+            gap = face.line_gap()
+            break
+        }
+    }
+    let y: f64 = 0.0
+    let plain = text.replace("\r\n", "\n").replace("\t", "    ")
+    for line in plain.split("\n") {
+        let w = set_line(line, size, y + (gap / 2.0 + ascent) * size, (ascent, descent), color, faces, mut out)
+        out.w = std.f64.max(out.w, w)
+        y += (ascent + descent + gap) * size
+    }
+    out.h = y
+    out
+}
+
+priv fn set_line(line: str, size: f64, base: f64, reach: (f64, f64), color: svg.Rgba8, faces: paint.Faces, mut out: page.Page) -> f64 {
+    let letters: Vec<Letter> = []
+    let at: u64 = 0
+    while at < line.len() && letters.len() < 100_000 {
+        let d = std.text.decode_char(line, at)
+        letters.push(Letter { at: at.to_u32(), c: d.c })
+        at += d.len
+    }
+    set_levels(mut letters)
+    pick_faces(mut letters, faces)
+    let runs: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    for i in 1..letters.len() + 1 {
+        if i < letters.len() && letters[i].level == letters[from].level && letters[i].face == letters[from].face { continue }
+        if from < letters.len() { runs.push((from, i)) }
+        from = i
+    }
+    let high: u8 = 0
+    for l in letters { high = std.num.max(high, l.level) }
+    while high > 0 {
+        let i: u64 = 0
+        while i < runs.len() {
+            let j = i
+            while j < runs.len() && letters[runs[j].0].level >= high { j += 1 }
+            for h in 0..(j - i) / 2 { runs.swap(i + h, j - 1 - h) }
+            i = std.num.max(j, i + 1)
+        }
+        high -= 1
+    }
+    let x: f64 = 0.0
+    for r in runs {
+        let head = letters[r.0]
+        let end = if r.1 < letters.len() { letters[r.1].at.to_u64() } else { line.len() }
+        let text: str = line[head.at.to_u64()..end].clone()
+        let glyphs: Vec<page.Glyph> = []
+        let pen: f64 = 0.0
+        if head.face < faces.fonts.len() {
+            if faces.fonts[faces.real(head.face.to_u64())].face is .Some(face) {
+                for g in font.shape(face, text, head.level % 2 == 1) {
+                    glyphs.push(page.Glyph { id: g.gid, x: pen + g.dx, y: g.dy })
+                    pen += g.advance
+                }
+            }
+        }
+        if glyphs.len() == 0 { continue }
+        out.ops.push(.Glyphs { run: page.GlyphRun { font: head.face, m: page.Matrix { a: size, d: 0.0 - size, e: x, f: base }, glyphs: move glyphs, paint: .Solid { color } } })
+        out.spans.push(page.Span { text: move text, x, y: base - reach.0 * size, w: pen * size, h: (reach.0 + reach.1) * size })
+        x += pen * size
+    }
+    x
+}
+
+@derive(Copy, Eq)
+priv enum Way { Left, Right, Number, None }
+
+priv fn way_of(c: u32) -> Way {
+    if (c >= '0' && c <= '9') || (c >= 0x660 && c <= 0x669) || (c >= 0x6f0 && c <= 0x6f9) { return .Number }
+    if c == 0x60c || c == 0x61b { return .None }
+    if c == 0x200f || right_to_left(c) { return .Right }
+    if c < 'A' || (c > 'Z' && c < 'a') || (c > 'z' && c < 0xaa) || c == 0xab || c == 0xbb || c == 0xd7 || c == 0xf7 { return .None }
+    if (c >= 0x2000 && c < 0x2070 && c != 0x200e) || (c >= 0x2190 && c < 0x2c00) || (c >= 0x3000 && c < 0x3004) || (c >= 0x3008 && c < 0x3021) || (c >= 0xff00 && c < 0xff10) || (c >= 0x1f000 && c < 0x1fb00) { return .None }
+    .Left
+}
+
+/// The order letters are drawn in: a small part of the Unicode rules, without its overrides and
+/// isolates. The first letter with a direction decides the line's.
+priv fn set_levels(mut letters: [Letter]) {
+    let ways: Vec<Way> = []
+    let base: Way = .Left
+    let known = false
+    for l in letters {
+        let w = way_of(l.c)
+        if !known && (w == .Left || w == .Right) {
+            base = w
+            known = true
+        }
+        ways.push(w)
+    }
+    let last = base
+    for i in 0..ways.len() {
+        let w = ways[i]
+        // A number after Latin letters is part of them; a point or colon inside a number is part of it.
+        if w == .Number && last == .Left { ways[i] = .Left }
+        if w == .None && i > 0 && i + 1 < ways.len() && ways[i - 1] == .Number && ways[i + 1] == .Number && (letters[i].c == '.' || letters[i].c == ',' || letters[i].c == ':' || letters[i].c == '/' || letters[i].c == '-') { ways[i] = .Number }
+        if w == .Left || w == .Right { last = w }
+    }
+    let i: u64 = 0
+    while i < ways.len() {
+        if ways[i] != .None {
+            i += 1
+            continue
+        }
+        let j = i
+        while j < ways.len() && ways[j] == .None { j += 1 }
+        let before = if i == 0 { base } else { sided(ways[i - 1]) }
+        let after = if j == ways.len() { base } else { sided(ways[j]) }
+        for k in i..j { ways[k] = if before == after { before } else { base } }
+        i = j
+    }
+    for k in 0..ways.len() {
+        letters[k].level = match ways[k] { .Right => 1, .Number => 2, _ => if base == .Right { 2 } else { 0 } }
+    }
+}
+
+priv fn sided(w: Way) -> Way { if w == .Number { .Right } else { w } }
+
+priv fn pick_faces(mut letters: [Letter], faces: paint.Faces) {
+    let last: Option<u32> = .None
+    for l in mut letters {
+        let quiet = way_of(l.c) == .None || (l.c >= 0x300 && l.c < 0x370) || (l.c >= 0x64b && l.c < 0x660)
+        let found: Option<u32> = .None
+        if quiet && last is .Some(f) && has_letter(faces, f, l.c) { found = last }
+        let f: u32 = 0
+        while found.is_none() && f < faces.fonts.len() {
+            if has_letter(faces, f, l.c) { found = .Some(f) }
+            f += 1
+        }
+        l.face = found ?? (last ?? 0)
+        if found.is_some() { last = found }
+    }
+}
+
+priv fn has_letter(faces: paint.Faces, f: u32, c: u32) -> bool {
+    match faces.fonts[faces.real(f.to_u64())].face { .Some(face) => face.glyph(c) != 0, .None => false }
+}
+
+test "a line of two directions is ordered by its first letter" {
+    let show = levels_of("abc 12 شكرا 34 def")
+    assert show == "000000011111220000"
+    assert levels_of("مرحبا abc 1.5 نعم") == "11111122222221111"
+}
+
+priv fn levels_of(s: str) -> str {
+    let letters: Vec<Letter> = []
+    for c in s.chars() { letters.push(Letter { at: 0, c }) }
+    set_levels(mut letters)
+    let out = ""
+    for l in letters { out.push_u64(l.level.to_u64()) }
+    out
+}

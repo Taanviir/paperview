@@ -1,0 +1,151 @@
+/// `page` documents as PDF files.
+namespace pdfsave
+
+/// A place in the document that links reach as `#id`.
+pub struct Place { pub id: str, pub page: u32, pub y: f64 }
+
+pub struct Extras {
+    pub title: str = ""
+    /// The JPEG files pictures came from, by their place in `Doc.images`. One that readers would
+    /// show differently, being turned by its Exif data or of another size, is not used.
+    pub jpegs: Map<u32, Vec<u8>> = Map.new()
+    pub places: Vec<Place> = []
+}
+
+/// The largest side a page may have before its unit has to grow, in points.
+priv const MAX_SIDE: f64 = 14_400.0
+
+/// Writes every page as a PDF with its text, fonts, pictures and links. `faces` are the fonts of
+/// `doc.fonts`, as for painting; glyphs of a font with no face there are left out.
+pub fn from_pages(doc: page.Doc, faces: paint.Faces, move extras: Extras) -> Vec<u8> {
+    let p = Press { b: Book.new(), jpegs: std.mem.take(mut extras.jpegs) }
+    p.b.out = std.slice.to_vec(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
+    let (top, tree) = (p.b.take(), p.b.take())
+    let first = p.b.next
+    let count = std.num.max(doc.pages.len(), 1).to_u32()
+    p.b.next += count
+    let backs: Map<u32, Map<u32, u32>> = Map.new()
+    for i in 0..doc.pages.len() {
+        let now = doc.pages[i]
+        let reads = read_glyphs(now, faces, mut backs)
+        p.write_sheet(now, doc, faces, reads, first + i.to_u32(), tree, (first, count), extras.places)
+    }
+    if doc.pages.len() == 0 { p.b.plain(first, std.bytes.of_str("<</Type/Page/Parent $tree 0 R/MediaBox[0 0 595 842]/Resources<<>>>>")) }
+    p.write_fonts(faces)
+    let kids: Vec<u8> = std.bytes.of_str("<</Type/Pages/Count $count/Kids[")
+    for i in 0..count { put_ref(mut kids, first + i, 0) }
+    kids.push_str("]>>")
+    p.b.plain(tree, kids)
+    p.b.plain(top, std.bytes.of_str("<</Type/Catalog/Pages $tree 0 R${if extras.title.len() > 0 { "/ViewerPreferences<</DisplayDocTitle true>>" } else { "" }}>>"))
+    let info = p.b.take()
+    p.b.start(info, 0)
+    p.b.out.push_str("<</Producer(Paperview)")
+    if extras.title.len() > 0 {
+        p.b.out.push_str("/Title")
+        p.b.string(info, 0, text_bytes(extras.title))
+    }
+    p.b.out.push_str(">>")
+    p.b.end()
+    let trailer = std.bytes.of_str("/Root $top 0 R/Info $info 0 R/ID[")
+    let hash = std.crypto.md5(p.b.out)
+    put_hex(mut trailer, hash)
+    put_hex(mut trailer, hash)
+    trailer.push(']')
+    p.b.finish(trailer, 0, false)
+    std.mem.take(mut p.b.out)
+}
+
+priv fn side_of(x: f64) -> f64 { if x > 1.0 && x.is_finite() { std.f64.min(x, 1.0e7) } else { 1.0 } }
+
+/// Takes a page to PDF's own space, which is a flip and, for a huge page, a scale; and that scale.
+priv fn space_of(p: page.Page) -> (page.Matrix, f64) {
+    let h = side_of(p.h)
+    let unit = std.f64.max(std.f64.max(side_of(p.w), h) / MAX_SIDE, 1.0)
+    (page.Matrix { a: 1.0 / unit, d: -1.0 / unit, f: h / unit }, unit)
+}
+
+fn Press.write_sheet(mut p: Press, now: page.Page, doc: page.Doc, faces: paint.Faces, reads: [Vec<Reading>], num: u32, tree: u32, all: (u32, u32), places: [Place]) {
+    let w = side_of(now.w)
+    let h = side_of(now.h)
+    let (to, unit) = space_of(now)
+    let back = page.Matrix { a: unit, d: 0.0 - unit, f: h }
+    let k = Canvas.new(to, back, w, h)
+    put_matrix(mut k.c, to)
+    k.c.push_str("cm\n")
+    p.draw(mut k, now.ops, doc, faces, reads)
+    let body = p.b.take()
+    p.b.stream(body, [], k.c)
+
+    let links: Vec<u32> = []
+    for l in now.links { if p.link(l, to, all, doc, places) is .Some(n) { links.push(n) } }
+    let dict = std.bytes.of_str("<</Type/Page/Parent $tree 0 R/Contents $body 0 R/MediaBox[")
+    put_nums(mut dict, [0.0, 0.0, w / unit, h / unit])
+    dict.push(']')
+    if unit > 1.0 {
+        dict.push_str("/UserUnit ")
+        put_num(mut dict, unit, 6)
+    }
+    // Blending is done in the colours the page is written in.
+    dict.push_str("/Group<</S/Transparency/CS/DeviceRGB>>")
+    k.put_resources(mut dict)
+    if links.len() > 0 {
+        dict.push_str("/Annots[")
+        for n in links { put_ref(mut dict, n, 0) }
+        dict.push(']')
+    }
+    dict.push_str(">>")
+    p.b.plain(num, dict)
+}
+
+/// A web address, `#page=N` for a page of the same document, or `#id` for one of `places`. Links
+/// that lead nowhere are left out.
+fn Press.link(mut p: Press, l: page.Link, to: page.Matrix, all: (u32, u32), doc: page.Doc, places: [Place]) -> Option<u32> {
+    if l.url.len() == 0 || l.url.len() > 32_000 || !(l.w > 0.0) || !(l.h > 0.0) || !(l.x + l.y + l.w + l.h).is_finite() { return .None }
+    let target: Option<u32> = .None
+    let top: Option<f64> = .None
+    if l.url.starts_with("#") {
+        let n = if l.url.starts_with("#page=") { std.num.parse_u64(l.url[6..]) ?? 0 } else { 0 }
+        for q in places {
+            if q.id == l.url[1..] {
+                n = q.page.to_u64() + 1
+                top = .Some(q.y)
+                break
+            }
+        }
+        if n == 0 || n > all.1 { return .None }
+        target = .Some(all.0 + n.to_u32() - 1)
+    }
+    let num = p.b.take()
+    p.b.start(num, 0)
+    p.b.out.push_str("<</Type/Annot/Subtype/Link/F 4/Border[0 0 0]/Rect[")
+    let (x0, y0) = page.apply(to, l.x, l.y + l.h)
+    let (x1, y1) = page.apply(to, l.x + l.w, l.y)
+    put_nums(mut p.b.out, [x0, y0, x1, y1])
+    if target is .Some(n) {
+        p.b.out.push_str("]/Dest[$n 0 R")
+        if top is .Some(y) && y.is_finite() {
+            p.b.out.push_str("/XYZ null ")
+            put_num(mut p.b.out, page.apply(space_of(doc.pages[(n - all.0).to_u64()]).0, 0.0, y).1, 2)
+            p.b.out.push_str(" null]>>")
+        } else { p.b.out.push_str("/XYZ null null null]>>") }
+    } else {
+        p.b.out.push_str("]/A<</S/URI/URI")
+        p.b.string(num, 0, address(l.url))
+        p.b.out.push_str(">>>>")
+    }
+    p.b.end()
+    .Some(num)
+}
+
+/// An address in the plain letters PDF allows, with the rest as percent codes.
+priv fn address(url: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for c in std.bytes.of_str(url) {
+        if c > 32 && c < 127 { out.push(c) } else {
+            out.push('%')
+            out.push(hex_digit(c >> 4))
+            out.push(hex_digit(c & 15))
+        }
+    }
+    out
+}

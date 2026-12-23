@@ -1,0 +1,357 @@
+/// The file being added to: its values written out again, and its pages with something changed.
+namespace pdfsave
+
+/// What a page gains and loses.
+struct Change {
+    /// Forms drawn over the page, in order.
+    forms: Vec<u32> = []
+    notes: Vec<u32> = []
+    /// Places in the page's own list of annotations to leave out.
+    gone: Vec<u64> = []
+}
+
+struct Source {
+    f: pdfpage.File
+    b: Book
+    /// The object of each page, 0 for one that is not an object of its own.
+    page_nums: Vec<u32>
+    /// Every object is written again, as the file's own index cannot be built on.
+    whole: bool
+    changes: Map<u64, Change> = Map.new()
+    /// Every page is to be written with the turn it has now.
+    turned: bool = false
+    /// Objects nothing should find any more.
+    emptied: Vec<u32> = []
+}
+
+priv const MAX_CONTENT: u64 = 268_435_456
+
+fn Source.gen(mut s: Source, num: u32) -> u32 { if s.whole { 0 } else { s.f.gen_of(num) } }
+
+/// Writes a value of object `num`, whose strings are encrypted by its number.
+fn Source.put(mut s: Source, o: pdfpage.Obj, num: u32, gen: u32) {
+    match o {
+        .Null | .Stream(_) => s.b.out.push_str("null")
+        .Bool(v) => s.b.out.push_str(if v { "true" } else { "false" })
+        .Int(v) => s.b.out.push_i64(v)
+        .Real(v) => put_num(mut s.b.out, v, 9)
+        .Name { .. } => put_name(mut s.b.out, s.f.a.text(o))
+        .Str { .. } => {
+            let bytes: Vec<u8> = std.slice.to_vec(s.f.a.text(o))
+            s.b.string(num, gen, bytes)
+        }
+        .Ref(n) => {
+            let g = s.gen(n)
+            s.b.out.push_str("$n $g R")
+        }
+        .Array { at, n } => {
+            s.b.out.push('[')
+            for i in 0..n.to_u64() {
+                if i > 0 { s.b.out.push(' ') }
+                s.put(s.f.a.items[at.to_u64() + i], num, gen)
+            }
+            s.b.out.push(']')
+        }
+        .Dict { .. } => {
+            s.b.out.push_str("<<")
+            s.put_entries(o, [], num, gen)
+            s.b.out.push_str(">>")
+        }
+    }
+}
+
+/// The entries of a dictionary except those named in `skip`.
+fn Source.put_entries(mut s: Source, dict: pdfpage.Obj, skip: [str], num: u32, gen: u32) {
+    let .Dict { at, n } = dict else { return }
+    for i in 0..n.to_u64() {
+        let e = s.f.a.entries[at.to_u64() + i]
+        let key: Vec<u8> = std.slice.to_vec(s.f.a.text(.Name { at: e.key_at, n: e.key_n }))
+        let skipped = false
+        for k in skip { if std.bytes.eq(k, key) { skipped = true } }
+        if skipped { continue }
+        put_name(mut s.b.out, key)
+        s.b.out.push(' ')
+        s.put(e.val, num, gen)
+    }
+}
+
+/// Everything a page draws, one stream after another.
+fn Source.contents(mut s: Source, contents: pdfpage.Obj) -> Vec<u8> {
+    if contents is .Stream(_) { return s.f.stream_data(contents, MAX_CONTENT) }
+    let data: Vec<u8> = []
+    for k in 0..s.f.a.count(contents) {
+        if data.len() > MAX_CONTENT { break }
+        let part = s.f.at(contents, k)
+        data.push_bytes(s.f.stream_data(part, MAX_CONTENT))
+        data.push('\n')
+    }
+    data
+}
+
+/// Writes page `i` as object `num`, with its changes. `parent` is the new page tree of a file
+/// written whole, whose pages say for themselves what they used to inherit.
+fn Source.write_page(mut s: Source, i: u64, num: u32, parent: u32, wrap: u32) {
+    let p = s.f.pages[i]
+    let change = s.changes.remove(i) ?? Change {}
+    let gen = if s.page_nums[i] == num { s.gen(num) } else { 0 }
+    let skip: Vec<str> = []
+    if parent > 0 { skip = ["Parent", "MediaBox", "CropBox", "Rotate", "Resources"] }
+
+    let list: Vec<u8> = []
+    if change.forms.len() > 0 {
+        let raw = s.f.a.find(p.dict, b"Contents")
+        let contents = s.f.get(raw)
+        let tail = tail_of(mut s.f, s.contents(contents))
+        put_ref(mut list, wrap, 0)
+        if tail.fixed is .Some(data) {
+            let n = s.b.take()
+            s.b.stream(n, [], data)
+            put_ref(mut list, n, 0)
+        } else if contents is .Stream(_) {
+            if raw is .Ref(n) { put_ref(mut list, n, s.gen(n)) }
+        } else {
+            for k in 0..s.f.a.count(contents) {
+                if s.f.a.item(contents, k) is .Ref(n) && s.f.obj(n) is .Stream(_) { put_ref(mut list, n, s.gen(n)) }
+            }
+        }
+        let text = "${tail.text}Q q\n"
+        for x in change.forms { text.push("/${s.form_name(p.res, x)} Do\n") }
+        text.push("Q\n")
+        let n = s.b.take()
+        s.b.stream(n, [], std.bytes.of_str(text))
+        put_ref(mut list, n, 0)
+        skip.push("Contents")
+        if parent == 0 { skip.push("Resources") }
+    }
+    let notes = s.f.key(p.dict, b"Annots")
+    let marked = change.notes.len() > 0 || change.gone.len() > 0
+    if marked { skip.push("Annots") }
+
+    let turned = s.turned && parent == 0
+    if turned { skip.push("Rotate") }
+    s.b.start(num, gen)
+    s.b.out.push_str("<<")
+    s.put_entries(p.dict, skip, num, gen)
+    if turned { s.b.out.push_str("/Rotate ${p.turn * 90}") }
+    if parent > 0 {
+        s.b.out.push_str("/Parent $parent 0 R/Rotate ${p.turn * 90}/MediaBox")
+        let own = s.f.key(p.dict, b"MediaBox")
+        if s.f.a.count(own) >= 4 { s.put(own, num, gen) } else { s.put_area(p.box) }
+        s.b.out.push_str("/CropBox")
+        s.put_area(p.box)
+    }
+    if change.forms.len() > 0 {
+        s.b.out.push_str("/Contents[")
+        s.b.out.push_bytes(list)
+        s.b.out.push(']')
+        s.put_resources(p.res, change.forms, num, gen)
+    } else if parent > 0 {
+        s.b.out.push_str("/Resources ")
+        if p.res is .Null { s.b.out.push_str("<<>>") } else { s.put(p.res, num, gen) }
+    }
+    if marked {
+        s.b.out.push_str("/Annots[")
+        for k in 0..s.f.a.count(notes) {
+            if change.gone.contains(k) { continue }
+            s.put(s.f.a.item(notes, k), num, gen)
+            s.b.out.push(' ')
+        }
+        for n in change.notes { put_ref(mut s.b.out, n, 0) }
+        s.b.out.push(']')
+    }
+    s.b.out.push_str(">>")
+    s.b.end()
+}
+
+fn Source.put_area(mut s: Source, a: pdfpage.Area) {
+    s.b.out.push('[')
+    put_nums(mut s.b.out, [a.x0, a.y0, a.x1, a.y1])
+    s.b.out.push(']')
+}
+
+/// The name a form goes by on a page, which must not be one the page uses already.
+fn Source.form_name(mut s: Source, res: pdfpage.Obj, form: u32) -> str {
+    let own = s.f.key(res, b"XObject")
+    let name = "Pv$form"
+    for _ in 0..100 {
+        if s.f.a.find(own, std.bytes.of_str(name)) is .Null { break }
+        name.push("x")
+    }
+    name
+}
+
+/// The page's resources, own or inherited, with the forms among them. Written into the page, as the
+/// ones it had may belong to other pages too.
+fn Source.put_resources(mut s: Source, res: pdfpage.Obj, forms: [u32], num: u32, gen: u32) {
+    let dict = s.f.get(res)
+    s.b.out.push_str("/Resources<<")
+    s.put_entries(dict, ["XObject"], num, gen)
+    s.b.out.push_str("/XObject<<")
+    s.put_entries(s.f.key(dict, b"XObject"), [], num, gen)
+    for x in forms { s.b.out.push_str("/${s.form_name(res, x)} $x 0 R") }
+    s.b.out.push_str(">>>>")
+}
+
+priv fn put_ref(mut out: Vec<u8>, num: u32, gen: u32) { out.push_str("$num $gen R ") }
+
+/// Writes the changed pages, and in a file written whole everything else too, then the index.
+fn Source.finish(mut s: Source, original: [u8]) -> Vec<u8> {
+    let wrap: u32 = 0
+    let list: Vec<u64> = s.changes.keys()
+    list.sort()
+    for i in list {
+        if s.changes.get_view(i) is .Some(c) && c.forms.len() > 0 && wrap == 0 { wrap = s.b.take() }
+    }
+    if wrap > 0 {
+        s.b.stream_as_is(wrap, 0, [], b"q\n", true)
+    }
+    let root = s.f.root
+    if !s.whole {
+        for i in list { s.write_page(i, s.page_nums[i], 0, wrap) }
+        for n in s.emptied {
+            let gen = s.gen(n)
+            s.b.start(n, gen)
+            s.b.out.push_str("null")
+            s.b.end()
+        }
+        let old = s.last_trailer()
+        let mark = s.b.out.len()
+        let id = s.f.id
+        s.put_trailer(root, s.f.a.find(old, b"Info"), id)
+        s.b.out.push_str("/Prev ${start_of(original) ?? 0}")
+        let trailer: Vec<u8> = std.slice.to_vec(s.b.out.view_of()[mark..])
+        s.b.out.truncate(mark)
+        let size = s.f.a.find(old, b"Size").uint(0, 8_388_608).to_u32()
+        s.b.finish(trailer, if sound_size(s, size) { size } else { 0 }, old is .Stream(_))
+        return std.mem.take(mut s.b.out)
+    }
+
+    let tree = s.b.take()
+    let kids: Vec<u8> = []
+    let is_page: Map<u32, bool> = Map.new()
+    for i in 0..s.f.pages.len() {
+        let num = if s.page_nums[i] > 0 { s.page_nums[i] } else { s.b.take() }
+        is_page.insert(num, true)
+        put_ref(mut kids, num, 0)
+        s.write_page(i, num, tree, wrap)
+    }
+    s.b.plain(tree, std.bytes.of_str("<</Type/Pages/Count ${s.f.pages.len()}/Kids[${std.text.from_utf8_lossy(kids)}]>>"))
+    let top: u32 = match root { .Ref(n) if !is_page.contains(n) => n, _ => s.b.take() }
+    s.b.start(top, 0)
+    s.b.out.push_str("<</Type/Catalog/Pages $tree 0 R")
+    s.put_entries(s.f.get(root), ["Type", "Pages"], top, 0)
+    s.b.out.push_str(">>")
+    s.b.end()
+    let sealed: u32 = match s.f.encrypt { .Ref(n) => n, _ => 0 }
+    for n in 1..s.f.slots.len() {
+        let num = n.to_u32()
+        if num == top || is_page.contains(num) || s.f.slots[n] is .Free || s.emptied.contains(num) { continue }
+        s.copy_object(num, num == sealed)
+    }
+    let mark = s.b.out.len()
+    let info = info_of(s.f.data)
+    let id = s.f.id
+    s.put_trailer(.Ref(top), info, id)
+    let trailer: Vec<u8> = std.slice.to_vec(s.b.out.view_of()[mark..])
+    s.b.out.truncate(mark)
+    s.b.finish(trailer, 0, false)
+    std.mem.take(mut s.b.out)
+}
+
+fn Source.put_trailer(mut s: Source, root: pdfpage.Obj, info: pdfpage.Obj, id: pdfpage.Obj) {
+    // Nothing in a trailer is encrypted, nor is the dictionary that says how the rest is.
+    let crypt = std.mem.take(mut s.b.crypt)
+    let hash = std.crypto.md5(s.b.out)
+    s.b.out.push_str("/Root ")
+    s.put(root, 0, 0)
+    if info is .Ref(_) {
+        s.b.out.push_str("/Info ")
+        s.put(info, 0, 0)
+    }
+    if !(s.f.encrypt is .Null) {
+        s.b.out.push_str("/Encrypt ")
+        s.put(s.f.encrypt, 0, 0)
+    }
+    if s.f.a.count(id) >= 2 {
+        // The first half names the document and feeds its key; the second is this version of it.
+        s.b.out.push_str("/ID[")
+        s.put(s.f.a.item(id, 0), 0, 0)
+        put_hex(mut s.b.out, hash)
+        s.b.out.push(']')
+    } else if !(id is .Null) {
+        s.b.out.push_str("/ID ")
+        s.put(id, 0, 0)
+    }
+    s.b.crypt = move crypt
+}
+
+fn Source.copy_object(mut s: Source, num: u32, bare: bool) {
+    let o = s.f.obj(num)
+    let crypt: Option<pdfpage.Crypt> = .None
+    if bare { std.mem.swap(mut crypt, mut s.b.crypt) }
+    match o {
+        .Null => {}
+        .Stream(k) => {
+            let dict = s.f.a.streams[k].dict
+            let kind = s.f.a.find(dict, b"Type")
+            if !s.f.a.is_name(kind, b"XRef") && !s.f.a.is_name(kind, b"ObjStm") {
+                let open = s.f.own_crypt(dict) || (s.f.a.is_name(kind, b"Metadata") && s.metadata_plain())
+                let raw = s.f.stream_raw(o)
+                // Written as the start of the object it will be in, then taken back.
+                let mark = s.b.out.len()
+                s.put_entries(dict, ["Length"], num, 0)
+                let entries: Vec<u8> = std.slice.to_vec(s.b.out.view_of()[mark..])
+                s.b.out.truncate(mark)
+                s.b.stream_as_is(num, 0, entries, raw, !open)
+            }
+        }
+        _ => {
+            if !s.f.a.is_name(s.f.a.find(o, b"Type"), b"Pages") {
+                s.b.start(num, 0)
+                s.put(o, num, 0)
+                s.b.end()
+            }
+        }
+    }
+    if bare { std.mem.swap(mut crypt, mut s.b.crypt) }
+}
+
+fn Source.metadata_plain(s: Source) -> bool { match s.b.crypt { .Some(c) => c.plain_metadata, .None => false } }
+
+/// Where the original's newest index starts, as its last line says.
+priv fn start_of(d: [u8]) -> Option<u64> {
+    let i = d.len()
+    while i >= 9 {
+        i -= 1
+        if d[i] != 's' || i + 9 > d.len() || !std.bytes.eq(d[i..i + 9], b"startxref") { continue }
+        let c = pdfpage.Arena {}
+        let at = i + 9
+        return if c.next(d, mut at, 0) is .Val(.Int(v)) && v >= 0 { .Some(v.to_u64()) } else { .None }
+    }
+    .None
+}
+
+fn Source.last_trailer(mut s: Source) -> pdfpage.Obj {
+    let .Some(at) = start_of(s.f.data) else { return .Null }
+    s.f.read_section(at)
+}
+
+/// A size far past the last object is damage, and building on it would number things out of reach.
+priv fn sound_size(s: Source, size: u32) -> bool { size <= s.f.slots.len() + 100_000 && size.to_u64() < s.f.data.len() + 50_000 }
+
+/// The document information a damaged file's trailers name, the last one first.
+priv fn info_of(d: [u8]) -> pdfpage.Obj {
+    let c = pdfpage.Arena {}
+    let i = d.len()
+    while i >= 5 {
+        i -= 1
+        if d[i] != '/' || i + 5 > d.len() || !std.bytes.eq(d[i..i + 5], b"/Info") { continue }
+        let at = i + 5
+        if at < d.len() && (d[at] == ' ' || (d[at] >= '0' && d[at] <= '9')) {
+            if c.next(d, mut at, 0) is .Val(.Int(n)) && c.next(d, mut at, 0) is .Val(.Int(_)) && c.next(d, mut at, 0) is .Word { from, .. } {
+                if d[from] == 'R' && n > 0 && n < 8_388_608 { return .Ref(n.to_u32()) }
+            }
+        }
+    }
+    .Null
+}

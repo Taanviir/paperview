@@ -1,0 +1,208 @@
+/// A TrueType font cut down to the glyphs a document uses.
+namespace pdfsave
+
+priv fn u16_of(d: [u8], at: u64) -> u32 { if at + 2 <= d.len() { d[at].to_u32() * 256 + d[at + 1].to_u32() } else { 0 } }
+priv fn i16_of(d: [u8], at: u64) -> i32 { u16_of(d, at).to_i16().to_i32() }
+priv fn u32_of(d: [u8], at: u64) -> u32 { (u16_of(d, at) << 16) | u16_of(d, at + 2) }
+
+/// A table of the face, looked up in the directory that also names its `glyf`.
+priv fn table_of(face: font.Face, tag: str) -> [u8] from { face } {
+    let d = face.data.view_of()
+    let head: u64 = if u32_of(d, 0) == 0x74746366 { u32_of(d, 8).to_u64() } else { 1 }
+    for k in 0..std.num.min(head, 1024) {
+        let dir: u64 = if u32_of(d, 0) == 0x74746366 { u32_of(d, 12 + k * 4).to_u64() } else { 0 }
+        let count = std.num.min(u16_of(d, dir + 4).to_u64(), 512)
+        let own = false
+        let found: (u64, u64) = (0, 0)
+        for i in 0..count {
+            let row = dir + 12 + i * 16
+            if row + 16 > d.len() { break }
+            let at = u32_of(d, row + 8).to_u64()
+            if u32_of(d, row) == 0x676c7966 && at == face.glyf.at { own = true }
+            if std.bytes.eq(d[row..row + 4], tag) { found = (at, u32_of(d, row + 12).to_u64()) }
+        }
+        if own && found.0 < d.len() { return d[found.0..std.num.min(found.0 + found.1, d.len())] }
+    }
+    d[0..0]
+}
+
+/// The bytes of a glyph; none for one that is empty or broken.
+priv fn glyph_of(face: font.Face, gid: u32) -> [u8] from { face } {
+    let d = face.data.view_of()
+    let i = gid.to_u64()
+    let wide = face.long_loca
+    let from: u64 = 0
+    let to: u64 = 0
+    if wide && (i + 2) * 4 <= face.loca.len {
+        from = u32_of(d, face.loca.at + i * 4).to_u64()
+        to = u32_of(d, face.loca.at + i * 4 + 4).to_u64()
+    } else if !wide && (i + 2) * 2 <= face.loca.len {
+        from = u16_of(d, face.loca.at + i * 2).to_u64() * 2
+        to = u16_of(d, face.loca.at + i * 2 + 2).to_u64() * 2
+    }
+    to = std.num.min(to, face.glyf.len)
+    if from + 10 > to || face.glyf.at + to > d.len() { return d[0..0] }
+    d[face.glyf.at + from..face.glyf.at + to]
+}
+
+priv fn units_of(face: font.Face) -> f64 { if face.unit > 0.0 { std.f64.clamp((1.0 / face.unit).round(), 16.0, 16384.0) } else { 1000.0 } }
+
+/// Glyph `i` of the new font is `gids[i]` of the old. Parts of composite glyphs are added at the end.
+priv fn cut_truetype(face: font.Face, gids: [u32]) -> Vec<u8> {
+    let list: Vec<u32> = std.slice.to_vec(gids)
+    let new_of: Map<u32, u32> = Map.new()
+    for i in 0..list.len() { if !new_of.contains(list[i]) { new_of.insert(list[i], i.to_u32()) } }
+    let glyf: Vec<u8> = []
+    let loca: Vec<u8> = []
+    let i: u64 = 0
+    while i < list.len() {
+        loca.push_u32_be(glyf.len().to_u32())
+        let start = glyf.len()
+        glyf.push_bytes(glyph_of(face, list[i]))
+        i += 1
+        if glyf.len() == start { continue }
+        if i16_of(glyf, start) < 0 {
+            let at = start + 10
+            while at + 4 <= glyf.len() {
+                let flags = u16_of(glyf, at)
+                let old = u16_of(glyf, at + 2)
+                let part: u32 = match new_of.lookup(old) {
+                    .Some(n) => n
+                    .None => {
+                        if list.len() >= 65_000 { 0 } else {
+                            let n = list.len().to_u32()
+                            list.push(old)
+                            new_of.insert(old, n)
+                            n
+                        }
+                    }
+                }
+                glyf.put_u16_be(at + 2, part.to_u16())
+                at += 4 + (if flags & 1 != 0 { 4u64 } else { 2u64 }) + (if flags & 8 != 0 { 2u64 } else if flags & 0x40 != 0 { 4u64 } else if flags & 0x80 != 0 { 8u64 } else { 0u64 })
+                if flags & 0x20 == 0 { break }
+            }
+        }
+        while glyf.len() % 4 != 0 { glyf.push(0) }
+    }
+    loca.push_u32_be(glyf.len().to_u32())
+    let count = list.len()
+
+    let hmtx: Vec<u8> = []
+    let widest: u32 = 0
+    for gid in list {
+        let row = face.hmtx.at + gid.to_u64() * 4
+        let wide = std.num.min((face.advance(gid) / face.unit).round().to_u32(), 65_535)
+        let lsb: u32 = if gid < face.long_metrics { u16_of(face.data, row + 2) } else {
+            let short = face.long_metrics.to_u64() * 4 + (gid - face.long_metrics).to_u64() * 2
+            if short + 2 <= face.hmtx.len { u16_of(face.data, face.hmtx.at + short) } else { u16_of(glyph_of(face, gid), 2) }
+        }
+        hmtx.push_u16_be(wide.to_u16())
+        hmtx.push_u16_be(lsb.to_u16())
+        widest = std.num.max(widest, wide)
+    }
+
+    let head: Vec<u8> = std.slice.to_vec(table_of(face, "head"))
+    if head.len() < 54 {
+        head = Vec.filled<u8>(54, 0)
+        head.put_u32_be(0, 0x0001_0000)
+        head.put_u32_be(4, 0x0001_0000)
+        head.put_u16_be(18, units_of(face).to_u16())
+        head.put_u16_be(36, 0xf000)
+        head.put_u16_be(38, 0xf000)
+        head.put_u16_be(40, 0x0fff)
+        head.put_u16_be(42, 0x0fff)
+        head.put_u16_be(46, 8)
+    }
+    head.truncate(54)
+    head.put_u32_be(8, 0)
+    head.put_u32_be(12, 0x5f0f_3cf5)
+    head.put_u16_be(50, 1)
+    head.put_u16_be(52, 0)
+
+    let hhea: Vec<u8> = std.slice.to_vec(table_of(face, "hhea"))
+    if hhea.len() < 36 {
+        hhea = Vec.filled<u8>(36, 0)
+        hhea.put_u32_be(0, 0x0001_0000)
+        hhea.put_u16_be(4, (face.ascent() / face.unit).to_i32().to_u16())
+        hhea.put_u16_be(6, (0 - (face.descent() / face.unit).to_i32()).to_u16())
+        hhea.put_u16_be(18, 1)
+    }
+    hhea.truncate(36)
+    hhea.put_u16_be(10, widest.to_u16())
+    hhea.put_u16_be(34, count.to_u16())
+
+    let maxp: Vec<u8> = std.slice.to_vec(table_of(face, "maxp"))
+    if maxp.len() < 32 {
+        maxp = []
+        maxp.push_u32_be(0x0001_0000)
+        maxp.push_u16_be(0)
+        for v in [4000u16, 200, 4000, 200, 2, 64, 256, 256, 0, 1024, 4000, 64, 8] { maxp.push_u16_be(v) }
+    }
+    maxp.truncate(32)
+    maxp.put_u16_be(4, count.to_u16())
+
+    let tables: Vec<(str, Vec<u8>)> = []
+    for tag in ["cvt ", "fpgm"] {
+        let t = table_of(face, tag)
+        if t.len() > 0 { tables.push((tag.clone(), std.slice.to_vec(t))) }
+    }
+    tables.push(("glyf", move glyf))
+    tables.push(("head", move head))
+    tables.push(("hhea", move hhea))
+    tables.push(("hmtx", move hmtx))
+    tables.push(("loca", move loca))
+    tables.push(("maxp", move maxp))
+    let prep = table_of(face, "prep")
+    if prep.len() > 0 { tables.push(("prep", std.slice.to_vec(prep))) }
+    join_tables(tables)
+}
+
+priv fn join_tables(tables: [(str, Vec<u8>)]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let n = tables.len()
+    let near: u64 = 1
+    let shift: u64 = 0
+    while near * 2 <= n {
+        near *= 2
+        shift += 1
+    }
+    out.push_u32_be(0x0001_0000)
+    out.push_u16_be(n.to_u16())
+    out.push_u16_be((near * 16).to_u16())
+    out.push_u16_be(shift.to_u16())
+    out.push_u16_be(((n - near) * 16).to_u16())
+    let at = 12 + n * 16
+    let head_at: u64 = 0
+    for t in tables {
+        if t.0 == "head" { head_at = at }
+        out.push_str(t.0)
+        out.push_u32_be(sum_of(t.1))
+        out.push_u32_be(at.to_u32())
+        out.push_u32_be(t.1.len().to_u32())
+        at += (t.1.len() + 3) / 4 * 4
+    }
+    for t in tables {
+        out.push_bytes(t.1)
+        while out.len() % 4 != 0 { out.push(0) }
+    }
+    out.put_u32_be(head_at + 8, std.u32.wrapping_sub(0xb1b0_afba, sum_of(out)))
+    out
+}
+
+@overflow(wrap)
+priv fn sum_of(d: [u8]) -> u32 {
+    let sum: u32 = 0
+    let i: u64 = 0
+    while i + 4 <= d.len() {
+        sum += u32_of(d, i)
+        i += 4
+    }
+    let last: u32 = 0
+    let shift: u32 = 24
+    while i < d.len() {
+        last |= d[i].to_u32() << shift
+        shift = if shift >= 8 { shift - 8 } else { 0 }
+        i += 1
+    }
+    sum + last
+}

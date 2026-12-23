@@ -1,0 +1,163 @@
+namespace pdfsave
+
+priv fn small(page_more: str, contents: str) -> Vec<u8> {
+    let out = "%PDF-1.7\n"
+    let at: Vec<u64> = []
+    let objects: Vec<str> = [
+        "<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>"
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Contents 4 0 R$page_more>>"
+        "<</Length ${contents.len()}>>\nstream\n$contents\nendstream"
+    ]
+    for i in 0..objects.len() {
+        at.push(out.len())
+        out.push("${i + 1} 0 obj\n${objects[i]}\nendobj\n")
+    }
+    let start = out.len()
+    let index: Vec<u8> = std.bytes.of_str("${out}xref\n0 5\n0000000000 65535 f \n")
+    for x in at {
+        put_padded(mut index, x, 10)
+        index.push_str(" 00000 n \n")
+    }
+    index.push_str("trailer\n<</Size 5/Root 1 0 R>>\nstartxref\n$start\n%%EOF")
+    index
+}
+
+priv fn dot() -> page.Picture { page.Picture { w: 1, h: 2, rgba: [255, 0, 0, 255, 0, 0, 255, 128] } }
+
+priv fn drawn(file: Vec<u8>) -> page.Page fails { pdfpage.Error } {
+    let f = pdfpage.File.open(file.clone(), "")?
+    let doc = page.Doc {}
+    f.page(0, mut doc)?
+}
+
+/// Where the last picture on a page went: its box, and where its top left corner is.
+priv fn picture_at(p: page.Page) -> (f64, f64, f64, f64) {
+    let m = page.identity()
+    let saved: Vec<page.Matrix> = []
+    let out = (0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    for op in p.ops {
+        match op {
+            .Save | .GroupStart { .. } => saved.push(m)
+            .Restore | .GroupEnd => { m = saved.try_pop() ?? page.identity() }
+            .Concat { m: more } => m = page.concat(m, more)
+            .Image { m: own, .. } => {
+                let all = page.concat(m, own)
+                let (x, y) = page.apply(all, 0.0, 0.0)
+                let (x1, y1) = page.apply(all, 1.0, 1.0)
+                out = (x, y, x1, y1)
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+test "a picture lands where it was put, whatever the page's turn, crop and leftover state" {
+    for turn in ["0", "90", "180", "270", "-90"] {
+        for contents in ["0 g 1 1 5 5 re f", "q 3 0 0 3 9 9 cm q", "2 0 0 2 5 5 cm Q Q 1 1 5 5 re f", "BT 1 1 Td", "q 2 0 0 2 0 0 cm (cut", "/A BMC 5 5 m"] {
+            let file = small("/Rotate $turn/CropBox[10 5 180 90]", contents)
+            let out = add(file, "", [.Picture { page: 0, x: 20.0, y: 10.0, w: 40.0, h: 30.0, picture: dot() }], paint.Faces.new(), 0)?
+            assert std.bytes.eq(out.view_of()[..file.len()], file)
+            let (x, y, x1, y1) = picture_at(drawn(out)?)
+            assert (x - 20.0).abs() < 0.01 && (y - 10.0).abs() < 0.01 && (x1 - 60.0).abs() < 0.01 && (y1 - 40.0).abs() < 0.01
+        }
+    }
+}
+
+test "extra restores are blanked and the rest is kept" {
+    let f = pdfpage.File.open(small("", ""), "")?
+    let t = tail_of(mut f, std.bytes.of_str("1 w Q (Q) Tj q Q Q"))
+    assert t.fixed is .Some(d) && d == std.bytes.of_str("1 w   (Q) Tj q Q  \n")
+    let u = tail_of(mut f, std.bytes.of_str("q /A BMC BT"))
+    assert u.fixed.is_none() && u.text == "\nET EMC Q "
+}
+
+test "highlights and notes are listed and taken out" {
+    let file = small("/Rotate 90", "")
+    let items: Vec<Item> = [
+        .Highlight { page: 0, boxes: [Area { x: 10.0, y: 20.0, w: 50.0, h: 12.0 }, Area { x: 10.0, y: 34.0, w: 20.0, h: 12.0 }], color: svg.rgba(255, 220, 0, 255), text: "سؤال" }
+        .Note { page: 0, x: 60.0, y: 70.0, text: "line one\nline two", author: "Me" }
+    ]
+    let out = add(file, "", items, paint.Faces.new(), 1_797_500_000)?
+    let found = notes(out, "")?
+    assert found.len() == 2
+    assert found[0].kind == .Highlight && found[0].ours && found[0].text == "سؤال"
+    assert found[0].boxes.len() == 2 && (found[0].boxes[1].y - 34.0).abs() < 0.01 && (found[0].boxes[1].w - 20.0).abs() < 0.01
+    assert found[1].kind == .Note && found[1].author == "Me" && found[1].text == "line one\nline two"
+    assert (found[1].area.x - 60.0).abs() < 0.01 && (found[1].area.y - 70.0).abs() < 0.01
+    let less = remove(out, "", found[0])?
+    let left = notes(less, "")?
+    assert left.len() == 1 && left[0].kind == .Note
+    assert std.bytes.eq(less.view_of()[..out.len()], out)
+    let again = try remove(less, "", found[0])
+    assert again is .Err(e) && e == .NoSuchNote
+}
+
+test "a file without a sound index is written whole" {
+    let file = small("", "0 0 9 9 re f")
+    file.truncate(file.len() - 20)
+    let out = add(file, "", [.Picture { page: 0, x: 1.0, y: 2.0, w: 3.0, h: 4.0, picture: dot() }], paint.Faces.new(), 0)?
+    let f = pdfpage.File.open(out.clone(), "")?
+    assert !f.rebuilt && f.count() == 1
+    assert drawn(out)?.ops.len() > 5
+}
+
+test "pages past the end and odd places do not trap" {
+    let file = small("", "")
+    let past = try add(file, "", [.Note { page: 1, x: 0.0, y: 0.0, text: "", author: "" }], paint.Faces.new(), 0)
+    assert past is .Err(e) && e == .NoSuchPage { index: 1 }
+    let bad = 0.0f64 / 0.0
+    let items: Vec<Item> = [
+        .Picture { page: 0, x: bad, y: 0.0, w: 1.0e300, h: 0.0, picture: page.Picture { w: 9, h: 9, rgba: [1] } }
+        .Text { page: 0, x: 1.0, y: bad, size: bad, text: "no face for this", color: svg.rgba(0, 0, 0, 255) }
+        .Highlight { page: 0, boxes: [Area { x: bad, y: 1.0, w: 1.0, h: 1.0 }], color: svg.rgba(0, 0, 0, 0) }
+        .Note { page: 0, x: bad, y: 1.0 / 0.0, text: "", author: "" }
+    ]
+    assert notes(add(file, "", items, paint.Faces.new(), -5)?, "")?.len() == 0
+}
+
+priv fn same_shape(a: font.Face, ga: u32, b: font.Face, gb: u32) -> bool {
+    let (p, q) = (svg.path_buf_new(32), svg.path_buf_new(32))
+    a.outline(ga, mut p)
+    b.outline(gb, mut q)
+    let (x, y) = (svg.path_bbox(p), svg.path_bbox(q))
+    x.valid == y.valid && (x.min_x - y.min_x).abs() < 0.001 && (x.max_y - y.max_y).abs() < 0.001 && (x.max_x - y.max_x).abs() < 0.001 && (a.advance(ga) - b.advance(gb)).abs() < 0.001
+}
+
+test "a cut font draws the glyphs it was given" {
+    for hex in [TINY_TTF, TINY_CFF, TINY_PFA] {
+        let face = font.Face.parse(std.text.from_hex(hex) ?? [], 0)?
+        let gids: Vec<u32> = [0]
+        let i = face.count()
+        while i > 1 {
+            i -= 1
+            gids.push(i)
+        }
+        let data = if face.outlines is .TrueType { cut_truetype(face, gids) } else { make_cff(face, gids, "Test").0 }
+        let cut = font.Face.parse(move data, 0)?
+        for k in 0..gids.len() { assert same_shape(face, gids[k], cut, cut.glyph_cid(k.to_u32())) }
+    }
+}
+
+test "text set in a face reads back from the PDF" {
+    let faces = paint.Faces.new()
+    faces.set(0, font.Face.parse(std.text.from_hex(TINY_TTF) ?? [], 0)?, false, false)
+    let p = set_text("AB A", 20.0, svg.rgba(0, 0, 0, 255), faces)
+    p.w = 200.0
+    p.h = 100.0
+    p.links.push(page.Link { x: 1.0, y: 2.0, w: 3.0, h: 4.0, url: "#end" })
+    let out = from_pages(page.Doc { pages: [move p] }, faces, Extras { places: [Place { id: "end", page: 0, y: 50.0 }] })
+    let back = drawn(out)?
+    let said = ""
+    for s in back.spans { said.push(s.text) }
+    assert said == "AB A"
+    assert back.links.len() == 1 && back.links[0].url == "#page=1" && (back.links[0].y - 2.0).abs() < 0.01
+}
+
+test "an empty document, a huge page and unmatched ops still make a PDF" {
+    assert pdfpage.File.open(from_pages(page.Doc {}, paint.Faces.new(), Extras {}), "")?.count() == 1
+    let odd = page.Page { w: 30_000.0, h: 100.0, ops: [.Restore, .GroupEnd, .GroupStart { alpha: 0.5, blend: .Multiply }, .Save, .Fill { cmds: [.Line { x: 5.0, y: 5.0 }], rule: .NonZero, paint: .Solid { color: svg.rgba(1, 2, 3, 4) } }] }
+    let f = pdfpage.File.open(from_pages(page.Doc { pages: [move odd] }, paint.Faces.new(), Extras {}), "")?
+    let (w, h) = f.size(0)
+    assert (w - 30_000.0).abs() < 1.0 && (h - 100.0).abs() < 0.1
+}

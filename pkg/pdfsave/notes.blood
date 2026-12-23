@@ -1,0 +1,223 @@
+/// Highlights and notes: written, listed and taken out.
+namespace pdfsave
+
+/// How the names of this package's annotations begin.
+priv const OURS: str = "paperview-"
+
+priv fn put_alpha(mut out: Vec<u8>, a: u8) { put_num(mut out, a.to_f64() / 255.0, 3) }
+
+/// The entries an annotation of either kind has.
+fn Source.put_common(mut s: Source, i: u64, num: u32, area: svg.BBox, color: svg.Rgba8, text: str, author: str, when: i64) {
+    let on = s.page_nums[i]
+    if on > 0 {
+        let gen = s.gen(on)
+        s.b.out.push_str("/P $on $gen R")
+    }
+    s.b.out.push_str("/F 4/Rect[")
+    put_nums(mut s.b.out, [area.min_x, area.min_y, area.max_x, area.max_y])
+    s.b.out.push_str("]/C[")
+    put_color(mut s.b.out, color)
+    s.b.out.push(']')
+    if color.a != 255 {
+        s.b.out.push_str("/CA ")
+        put_alpha(mut s.b.out, color.a)
+    }
+    s.b.out.push_str("/Contents")
+    s.b.string(num, 0, text_bytes(text))
+    if author.len() > 0 {
+        s.b.out.push_str("/T")
+        s.b.string(num, 0, text_bytes(author))
+    }
+    if when > 0 && when < 250_000_000_000 {
+        let day = std.time.civil_from_days(when / 86_400)
+        let left = when % 86_400
+        let date = std.bytes.of_str("D:")
+        put_padded(mut date, day.year.to_u64(), 4)
+        for n in [day.month.to_i64(), day.day.to_i64(), left / 3600, left / 60 % 60, left % 60] { put_padded(mut date, n.to_u64(), 2) }
+        date.push('Z')
+        s.b.out.push_str("/M")
+        s.b.string(num, 0, date)
+        s.b.out.push_str("/CreationDate")
+        s.b.string(num, 0, date)
+    }
+    let seed = std.bytes.of_str("$i $num $when $text")
+    let name = std.bytes.of_str(OURS)
+    for c in std.crypto.md5(seed) {
+        name.push(hex_digit(c >> 4))
+        name.push(hex_digit(c & 15))
+    }
+    s.b.out.push_str("/NM")
+    s.b.string(num, 0, name)
+}
+
+fn Source.keep_note(mut s: Source, i: u64, num: u32) {
+    let c = s.changes.remove(i) ?? Change {}
+    c.notes.push(num)
+    s.changes.insert(i, move c)
+}
+
+fn Source.add_highlight(mut s: Source, i: u64, boxes: [Area], color: svg.Rgba8, text: str, author: str, when: i64) {
+    let .Some(back) = inverse(shown_of(s.f.pages[i])) else { return }
+    let area = svg.bbox_empty()
+    let quads: Vec<f64> = []
+    let shape = std.bytes.of_str("/G gs ")
+    put_color(mut shape, color)
+    shape.push_str("rg\n")
+    for a in boxes {
+        if !(a.w > 0.0) || !(a.h > 0.0) || !(a.x + a.y + a.w + a.h).is_finite() || quads.len() > 80_000 { continue }
+        // Top left, top right, bottom left, bottom right: the order readers use, whatever the standard says.
+        let corners: [(f64, f64); 4] = [page.apply(back, a.x, a.y), page.apply(back, a.x + a.w, a.y), page.apply(back, a.x, a.y + a.h), page.apply(back, a.x + a.w, a.y + a.h)]
+        for c in corners {
+            quads.push(c.0)
+            quads.push(c.1)
+            svg.bbox_include(mut area, c.0, c.1)
+        }
+        for c in [(corners[0], "m "), (corners[1], "l "), (corners[3], "l "), (corners[2], "l h\n")] {
+            put_nums(mut shape, [c.0.0, c.0.1])
+            shape.push_str(c.1)
+        }
+    }
+    if quads.len() == 0 { return }
+    shape.push_str("f")
+    let (num, form) = (s.b.take(), s.b.take())
+    s.b.start(num, 0)
+    s.b.out.push_str("<</Type/Annot/Subtype/Highlight")
+    s.put_common(i, num, area, color, text, author, when)
+    s.b.out.push_str("/QuadPoints[")
+    put_nums(mut s.b.out, quads)
+    s.b.out.push_str("]/AP<</N $form 0 R>>>>")
+    s.b.end()
+    let dict = std.bytes.of_str("/Type/XObject/Subtype/Form/BBox[")
+    put_nums(mut dict, [area.min_x, area.min_y, area.max_x, area.max_y])
+    dict.push_str("]/Resources<</ExtGState<</G<</BM/Multiply/ca ")
+    put_alpha(mut dict, color.a)
+    dict.push_str(">>>>>>")
+    s.b.stream(form, dict, shape)
+    s.keep_note(i, num)
+}
+
+/// A speech bubble with lines of writing in it, on a square of `NOTE_SIDE`.
+priv const NOTE_ART: str = "1 0.84 0.2 rg 0.35 0.28 0.05 RG 1 w 1 j\n2.5 16 m 15.5 16 l 15.5 5.5 l 8 5.5 l 4.5 2 l 4.5 5.5 l 2.5 5.5 l h B\n1 J 5 12.7 m 13 12.7 l 5 9 m 10.5 9 l S"
+
+fn Source.add_note(mut s: Source, i: u64, x: f64, y: f64, text: str, author: str, when: i64) {
+    let p = s.f.pages[i]
+    let .Some(back) = inverse(shown_of(p)) else { return }
+    if !(x + y).is_finite() { return }
+    let area = svg.bbox_empty()
+    for c in [(x, y), (x + NOTE_SIDE, y + NOTE_SIDE)] {
+        let (px, py) = page.apply(back, c.0, c.1)
+        svg.bbox_include(mut area, px, py)
+    }
+    let (num, form) = (s.b.take(), s.b.take())
+    s.b.start(num, 0)
+    s.b.out.push_str("<</Type/Annot/Subtype/Text/Name/Comment/Open false")
+    s.put_common(i, num, area, svg.rgba(255, 214, 51, 255), text, author, when)
+    s.b.out.push_str("/AP<</N $form 0 R>>>>")
+    s.b.end()
+    // Turned against the page, so the bubble is upright when the page is.
+    let turn = page.concat(page.Matrix { e: 0.0, f: 0.0, ..back }, page.Matrix { d: -1.0 })
+    let dict = std.bytes.of_str("/Type/XObject/Subtype/Form/BBox[0 0 18 18]/Resources<<>>/Matrix[")
+    put_matrix(mut dict, turn)
+    dict.push(']')
+    s.b.stream(form, dict, std.bytes.of_str(NOTE_ART))
+    s.keep_note(i, num)
+}
+
+fn Source.text_at(mut s: Source, dict: pdfpage.Obj, key: [u8]) -> str {
+    let o = s.f.key(dict, key)
+    text_of(s.f.a.text(o))
+}
+
+priv fn shown_area(m: page.Matrix, v: [f64]) -> Area {
+    let b = svg.bbox_empty()
+    for i in 0..v.len() / 2 {
+        let (x, y) = page.apply(m, v[i * 2], v[i * 2 + 1])
+        svg.bbox_include(mut b, x, y)
+    }
+    Area { x: b.min_x, y: b.min_y, w: b.max_x - b.min_x, h: b.max_y - b.min_y }
+}
+
+/// The highlights and notes of a file, page by page in the order they are drawn, whoever made them.
+pub fn notes(original: [u8], password: str) -> Vec<Found> fails { Error } {
+    let s = open(original, password)?
+    let out: Vec<Found> = []
+    for i in 0..s.f.pages.len() {
+        let p = s.f.pages[i]
+        let shown = shown_of(p)
+        let list = s.f.key(p.dict, b"Annots")
+        for k in 0..std.num.min(s.f.a.count(list), 100_000) {
+            if out.len() >= 200_000 { return out }
+            let item = s.f.a.item(list, k)
+            let note = s.f.get(item)
+            let kind = s.f.key(note, b"Subtype")
+            let highlight = s.f.a.is_name(kind, b"Highlight")
+            if !highlight && !s.f.a.is_name(kind, b"Text") { continue }
+            // Hidden ones, and replies, which are Text notes hung on another.
+            if s.f.key(note, b"F").uint(0, 0xffff) & 2 != 0 || !(s.f.a.find(note, b"IRT") is .Null) { continue }
+            let rect = s.f.nums(s.f.key(note, b"Rect"), 4)
+            if rect.len() < 4 { continue }
+            let boxes: Vec<Area> = []
+            if highlight {
+                let q = s.f.nums(s.f.key(note, b"QuadPoints"), 80_000)
+                for n in 0..q.len() / 8 { boxes.push(shown_area(shown, q.view_of()[n * 8..n * 8 + 8])) }
+            }
+            let c = s.f.nums(s.f.key(note, b"C"), 4)
+            let alpha = tone(s.f.key(note, b"CA").f64_or(1.0))
+            let color: Option<svg.Rgba8> = match c.len() {
+                1 => .Some(svg.rgba(tone(c[0]), tone(c[0]), tone(c[0]), alpha))
+                3 => .Some(svg.rgba(tone(c[0]), tone(c[1]), tone(c[2]), alpha))
+                4 => .Some(svg.rgba(tone((1.0 - c[0]) * (1.0 - c[3])), tone((1.0 - c[1]) * (1.0 - c[3])), tone((1.0 - c[2]) * (1.0 - c[3])), alpha))
+                _ => .None
+            }
+            out.push(Found {
+                page: i, at: k, num: match item { .Ref(n) => n, _ => 0 }, kind: if highlight { .Highlight } else { .Note }
+                area: shown_area(shown, rect), boxes: move boxes, color
+                text: s.text_at(note, b"Contents"), author: s.text_at(note, b"T"), ours: s.text_at(note, b"NM").starts_with(OURS)
+            })
+        }
+    }
+    out
+}
+
+priv fn tone(x: f64) -> u8 { (std.f64.clamp(x, 0.0, 1.0) * 255.0 + 0.5).to_u8() }
+
+fn Source.drop_note(mut s: Source, note: Found) fails { Error } {
+    s.need(note.page)?
+    let p = s.f.pages[note.page]
+    let list = s.f.key(p.dict, b"Annots")
+    let item = s.f.a.item(list, note.at)
+    let num: u32 = match item { .Ref(n) => n, _ => 0 }
+    let kind = s.f.key(item, b"Subtype")
+    if num != note.num || !s.f.a.is_name(kind, std.bytes.of_str(if note.kind is .Highlight { "Highlight" } else { "Text" })) { fail .NoSuchNote }
+    let gone: Vec<u64> = [note.at]
+    let nums: Vec<u32> = []
+    if num > 0 { nums.push(num) }
+    // Its popup and replies name it, and replies may have replies of their own.
+    let again = num > 0
+    for _ in 0..100 {
+        if !again { break }
+        again = false
+        for k in 0..s.f.a.count(list) {
+            if gone.contains(k) { continue }
+            let one = s.f.a.item(list, k)
+            let dict = s.f.get(one)
+            let up = s.f.a.find(dict, b"IRT")
+            if up is .Null && s.f.a.is_name(s.f.key(dict, b"Subtype"), b"Popup") { up = s.f.a.find(dict, b"Parent") }
+            if up is .Ref(n) && nums.contains(n) {
+                gone.push(k)
+                if one is .Ref(m) { nums.push(m) }
+                again = true
+            }
+        }
+    }
+    let c = s.changes.remove(note.page) ?? Change {}
+    c.gone.append_copy(gone)
+    s.changes.insert(note.page, move c)
+    // Emptied too, unless another page lists the same one, as none should.
+    for i in 0..s.f.pages.len() {
+        if i == note.page { continue }
+        let others = s.f.key(s.f.pages[i].dict, b"Annots")
+        for k in 0..s.f.a.count(others) { if s.f.a.item(others, k) is .Ref(n) { nums.retain { m => m != n } } }
+    }
+    s.emptied.append_copy(nums)
+}

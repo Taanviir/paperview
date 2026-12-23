@@ -1,0 +1,218 @@
+/// Additions to a PDF: pictures and text drawn on its pages, highlights and notes as annotations.
+///
+/// Places are in points on a page as it is shown, upright and cropped, from its top left with y
+/// growing down, as `pdfpage` gives them. Pages count from 0.
+namespace pdfsave
+
+@derive(Eq, Show)
+pub enum Error {
+    NotPdf
+    /// Encrypted, and the empty password does not open it.
+    NeedsPassword
+    WrongPassword
+    Unsupported { what: str }
+    Damaged { what: str }
+    NoSuchPage { index: u64 }
+    /// The annotation to remove is not where `notes` found it: the file is another version.
+    NoSuchNote
+}
+
+@derive(Copy, Eq, Show)
+pub struct Area { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+
+pub enum Item {
+    /// Its alpha is kept.
+    Picture { page: u64, x: f64, y: f64, w: f64, h: f64, picture: page.Picture }
+    /// (x, y) is the top left of what `set_text` lays out.
+    Text { page: u64, x: f64, y: f64, size: f64, text: str, color: svg.Rgba8 }
+    /// A box for each line of the highlighted text. `text` is a note on it, and may be empty.
+    Highlight { page: u64, boxes: Vec<Area>, color: svg.Rgba8, text: str = "", author: str = "" }
+    /// (x, y) is the top left of its icon, `NOTE_SIDE` wide and high.
+    Note { page: u64, x: f64, y: f64, text: str, author: str }
+}
+
+pub const NOTE_SIDE: f64 = 18.0
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Highlight, Note }
+
+/// A highlight or note in a file.
+pub struct Found {
+    pub page: u64
+    /// Its place in the page's list of annotations, and its object if it is one.
+    pub at: u64
+    pub num: u32
+    pub kind: Kind
+    pub area: Area
+    /// A highlight's lines.
+    pub boxes: Vec<Area>
+    pub color: Option<svg.Rgba8>
+    pub text: str
+    pub author: str
+    /// Made by this package.
+    pub ours: bool
+}
+
+/// The original with `items` added. The original's bytes come first, untouched, so signatures over
+/// them still hold; only a file whose index is broken is written anew. `faces` are the fonts for
+/// text, tried in order for each letter. `when` is the time in seconds since 1970 to date notes
+/// with, or 0 for none.
+pub fn add(original: [u8], password: str, items: [Item], faces: paint.Faces, when: i64) -> Vec<u8> fails { Error } {
+    add_turned(original, password, 0, items, faces, when)?
+}
+
+/// As `add`, with every page turned by quarters clockwise first. The items are placed on the
+/// turned pages.
+pub fn add_turned(original: [u8], password: str, quarters: u64, items: [Item], faces: paint.Faces, when: i64) -> Vec<u8> fails { Error } {
+    let s = open(original, password)?
+    s.turn(quarters)
+    if !s.whole {
+        s.add_all(items, faces, when)?
+        let done = s.finish(original)
+        // Damage in the way of an update is only found by reading that part of the file.
+        if !s.f.rebuilt { return done }
+        s = open_file(move s.f, original)
+        s.turned = quarters % 4 != 0
+    }
+    s.add_all(items, faces, when)?
+    s.finish(original)
+}
+
+/// The original without one highlight or note, and without the replies to it. As with `add` the
+/// original's bytes stay, so the words can still be recovered from the file.
+pub fn remove(original: [u8], password: str, note: Found) -> Vec<u8> fails { Error } {
+    let s = open(original, password)?
+    if !s.whole {
+        s.drop_note(note)?
+        let done = s.finish(original)
+        if !s.f.rebuilt { return done }
+        s = open_file(move s.f, original)
+    }
+    s.drop_note(note)?
+    s.finish(original)
+}
+
+priv fn Source.turn(mut s: Source, quarters: u64) {
+    if quarters % 4 == 0 { return }
+    s.f.turn_all(quarters)
+    s.turned = true
+    for i in 0..s.f.pages.len() { s.changes.insert(i, Change {}) }
+}
+
+priv fn open(original: [u8], password: str) -> Source fails { Error } {
+    let opened = try pdfpage.File.open(std.slice.to_vec(original), password)
+    match move opened {
+        .Ok(f) => return open_file(move f, original)
+        .Err(e) => fail match e {
+            .NotPdf => Error.NotPdf
+            .NeedsPassword => Error.NeedsPassword
+            .WrongPassword => Error.WrongPassword
+            .Unsupported { what } => Error.Unsupported { what: what.clone() }
+            .Damaged { what } => Error.Damaged { what: what.clone() }
+            .NoSuchPage { index } => Error.NoSuchPage { index }
+        }
+    }
+}
+
+priv fn open_file(move f: pdfpage.File, original: [u8]) -> Source {
+    let page_nums: Vec<u32> = Vec.filled<u32>(f.pages.len(), 0)
+    for num in f.page_of.keys_view() {
+        if f.page_of.lookup(num) is .Some(i) && i < page_nums.len() { page_nums[i] = num }
+    }
+    let b = Book.new()
+    b.crypt = f.crypt.clone()
+    b.next = std.num.max(f.slots.len(), 1).to_u32()
+    let whole = f.rebuilt
+    for n in page_nums { if n == 0 { whole = true } }
+    let s = Source { f: move f, b: move b, page_nums: move page_nums, whole }
+    if !whole {
+        let old = s.last_trailer()
+        if old is .Null || !(s.f.root is .Ref(_)) { s.whole = true } else {
+            let size = s.f.a.find(old, b"Size").uint(0, 8_388_608).to_u32()
+            if sound_size(s, size) { s.b.next = std.num.max(s.b.next, size) }
+        }
+    }
+    // Numbers past the reach of a file this size would not be found again.
+    if s.f.slots.len() > s.f.data.len() + 50_000 { s.whole = true }
+    if s.whole {
+        s.b.next = 1
+        for x in s.f.slots { s.b.used.push(!(x is .Free)) }
+        for n in s.page_nums { while s.b.used.len() <= n { s.b.used.push(false) }
+            s.b.used[n.to_u64()] = true
+        }
+        let same = original.len() > 8 && std.bytes.eq(original[0..5], b"%PDF-") && original[5] >= '1' && original[5] <= '9' && original[6] == '.' && original[7] >= '0' && original[7] <= '9'
+        if same { s.b.out.push_bytes(original[0..8]) } else { s.b.out.push_str("%PDF-1.7") }
+        s.b.out.push_bytes(b"\n%\xe2\xe3\xcf\xd3\n")
+    } else {
+        s.b.out = Vec.with_capacity_u8(original.len() + 65_536)
+        s.b.out.push_bytes(original)
+        s.b.skip = original.len() - s.f.data.len()
+        if s.b.out[s.b.out.len() - 1] != '\n' { s.b.out.push('\n') }
+    }
+    s
+}
+
+fn Source.need(s: Source, i: u64) fails { Error } { if i >= s.page_nums.len() { fail .NoSuchPage { index: i } } }
+
+/// Takes a page's own space to the page as shown.
+priv fn shown_of(p: pdfpage.PageAt) -> page.Matrix { p.base() }
+
+fn Source.add_all(mut s: Source, items: [Item], faces: paint.Faces, when: i64) fails { Error } {
+    let pages: Map<u64, page.Page> = Map.new()
+    let doc = page.Doc {}
+    let drawn: Vec<u64> = []
+    for item in items {
+        let i = match item { .Picture { page, .. } => page, .Text { page, .. } => page, .Highlight { page, .. } => page, .Note { page, .. } => page }
+        s.need(i)?
+        if item is .Picture { .. } | .Text { .. } && !pages.contains(i) {
+            let (w, h) = s.f.size(i)
+            pages.insert(i, page.Page { w, h })
+            drawn.push(i)
+        }
+    }
+    for item in items {
+        match item {
+            .Picture { page: i, x, y, w, h, picture } => {
+                let known = doc.images.find_index({ q => q.w == picture.w && q.h == picture.h && std.bytes.eq(q.rgba, picture.rgba) })
+                let image = known ?? doc.images.len()
+                if known.is_none() { doc.images.push(picture.clone()) }
+                let sheet = pages.remove(i) ?? page.Page { w: 0.0, h: 0.0 }
+                sheet.ops.push(.Image { image: image.to_u32(), m: page.Matrix { a: w, d: h, e: x, f: y }, alpha: 1.0 })
+                pages.insert(i, move sheet)
+            }
+            .Text { page: i, x, y, size, text, color } => {
+                let set = set_text(text, size, color, faces)
+                let sheet = pages.remove(i) ?? page.Page { w: 0.0, h: 0.0 }
+                for op in set.ops {
+                    if op is .Glyphs { run } {
+                        sheet.ops.push(.Glyphs { run: page.GlyphRun { font: run.font, m: page.concat(page.translate(x, y), run.m), glyphs: run.glyphs.clone(), paint: run.paint.clone() } })
+                    }
+                }
+                for q in set.spans { sheet.spans.push(page.Span { text: q.text.clone(), x: q.x + x, y: q.y + y, w: q.w, h: q.h }) }
+                pages.insert(i, move sheet)
+            }
+            .Highlight { page: i, boxes, color, text, author } => s.add_highlight(i, boxes, color, text, author, when)
+            .Note { page: i, x, y, text, author } => s.add_note(i, x, y, text, author, when)
+        }
+    }
+    if drawn.len() == 0 { return }
+    let p = Press { b: std.mem.replace(mut s.b, Book.new()) }
+    let backs: Map<u32, Map<u32, u32>> = Map.new()
+    for i in drawn {
+        let .Some(sheet) = pages.get_view(i) else { continue }
+        let .Some(back) = inverse(shown_of(s.f.pages[i])) else { continue }
+        // The form counts up from the bottom of the page as shown, so that letters stand upright in it.
+        let flip = page.Matrix { d: -1.0, f: sheet.h }
+        let k = Canvas.new(flip, flip, sheet.w, sheet.h)
+        put_matrix(mut k.c, flip)
+        k.c.push_str("cm\n")
+        let reads = read_glyphs(sheet, faces, mut backs)
+        p.draw(mut k, sheet.ops, doc, faces, reads)
+        let form = p.form(k, page.concat(back, flip), [0.0, 0.0, sheet.w, sheet.h], "")
+        let c = s.changes.remove(i) ?? Change {}
+        c.forms.push(form)
+        s.changes.insert(i, move c)
+    }
+    p.write_fonts(faces)
+    s.b = std.mem.replace(mut p.b, Book.new())
+}

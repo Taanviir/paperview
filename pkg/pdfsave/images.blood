@@ -1,0 +1,118 @@
+/// Pictures as image objects.
+namespace pdfsave
+
+/// The object of `doc.images[image]`, none if its pixels are not all there.
+fn Press.image(mut p: Press, doc: page.Doc, image: u32) -> Option<u32> {
+    if p.images.lookup(image) is .Some(n) { return .Some(n) }
+    if image >= doc.images.len() { return .None }
+    let pic = doc.images[image.to_u64()]
+    let count = pic.w.to_u64() * pic.h.to_u64()
+    if count == 0 || pic.rgba.len() / 4 < count { return .None }
+    let px = pic.rgba.view_of()[0..count * 4]
+    let gray = true
+    let solid = true
+    for i in 0..count {
+        let at = i * 4
+        if px[at + 3] != 255 { solid = false }
+        if px[at] != px[at + 1] || px[at] != px[at + 2] { gray = false }
+    }
+    let num = p.b.take()
+    p.images.insert(image, num)
+    let dict: Vec<u8> = std.bytes.of_str("/Type/XObject/Subtype/Image/Width ${pic.w}/Height ${pic.h}/BitsPerComponent 8")
+    if !solid {
+        let mask = p.b.take()
+        let alpha: Vec<u8> = Vec.with_capacity_u8(count)
+        for i in 0..count { alpha.push(px[i * 4 + 3]) }
+        let own: Vec<u8> = dict.clone()
+        own.push_str("/ColorSpace/DeviceGray")
+        p.b.stream(mask, own, alpha)
+        dict.push_str("/SMask $mask 0 R")
+    }
+    if p.jpegs.get_view(image) is .Some(file) {
+        if jpeg_fits(file.view_of(), pic.w, pic.h) is .Some(parts) {
+            dict.push_str(match parts {
+                1 => "/ColorSpace/DeviceGray"
+                3 => "/ColorSpace/DeviceRGB"
+                _ => "/ColorSpace/DeviceCMYK/Decode[1 0 1 0 1 0 1 0]"
+            })
+            dict.push_str("/Filter/DCTDecode")
+            p.b.stream_as_is(num, 0, dict, file.view_of(), true)
+            return .Some(num)
+        }
+    }
+    let data: Vec<u8> = Vec.with_capacity_u8(if gray { count } else { count * 3 })
+    if gray {
+        for i in 0..count { data.push(px[i * 4]) }
+        dict.push_str("/ColorSpace/DeviceGray")
+    } else {
+        for i in 0..count { data.push_bytes(px[i * 4..i * 4 + 3]) }
+        dict.push_str("/ColorSpace/DeviceRGB")
+    }
+    p.b.stream(num, dict, data)
+    .Some(num)
+}
+
+/// How many colours a JPEG has, if it can stand in for a picture of this size: eight bits a
+/// sample, Huffman coded, and not turned by its own metadata, which PDF readers do not look at.
+priv fn jpeg_fits(d: [u8], w: u32, h: u32) -> Option<u32> {
+    if u16_of(d, 0) != 0xffd8 { return .None }
+    let at: u64 = 2
+    let adobe = false
+    let found: Option<u32> = .None
+    while at + 4 <= d.len() {
+        if d[at] != 0xff { return .None }
+        let kind = d[at + 1]
+        if kind == 0xff {
+            at += 1
+            continue
+        }
+        let len = u16_of(d, at + 2).to_u64()
+        let body = at + 4
+        if len < 2 || at + 2 + len > d.len() { return .None }
+        match kind {
+            0xc0 | 0xc1 | 0xc2 => {
+                let parts: u32 = if body + 6 <= d.len() { d[body + 5].to_u32() } else { 0 }
+                if body + 6 > d.len() || d[body] != 8 || u16_of(d, body + 1) != h || u16_of(d, body + 3) != w || !(parts == 1 || parts == 3 || parts == 4) { return .None }
+                found = .Some(parts)
+            }
+            0xc3 | 0xc5 | 0xc6 | 0xc7 | 0xc9 | 0xca | 0xcb | 0xcd | 0xce | 0xcf => return .None
+            0xe1 => if turned(d[body..at + 2 + len]) { return .None }
+            0xee => if len >= 14 && std.bytes.eq(d[body..body + 5], b"Adobe") { adobe = true }
+            0xda => return match found { .Some(4) if !adobe => .None, _ => found }
+            _ => {}
+        }
+        at += 2 + len
+    }
+    .None
+}
+
+/// Whether Exif data asks for the picture to be turned or mirrored.
+priv fn turned(d: [u8]) -> bool {
+    if d.len() < 14 || !std.bytes.eq(d[0..4], b"Exif") { return false }
+    let t = d[6..]
+    let little = t[0] == 'I'
+    let first = if little { le32(t, 4) } else { u32_of(t, 4).to_u64() }
+    let count = std.num.min(short_of(t, first, little).to_u64(), 512)
+    for i in 0..count {
+        let row = first + 2 + i * 12
+        if short_of(t, row, little) == 0x112 { return short_of(t, row + 8, little) > 1 }
+    }
+    false
+}
+
+priv fn short_of(d: [u8], at: u64, little: bool) -> u32 {
+    let v = u16_of(d, at)
+    if little { ((v & 255) << 8) | (v >> 8) } else { v }
+}
+
+priv fn le32(d: [u8], at: u64) -> u64 { (short_of(d, at, true) | (short_of(d, at + 2, true) << 16)).to_u64() }
+
+test "a JPEG is used as it is only when readers would show it the same" {
+    let plain: Vec<u8> = std.slice.to_vec(b"\xff\xd8\xff\xc0\x00\x0b\x08\x00\x02\x00\x03\x01\x01\x11\x00\xff\xda\x00\x02")
+    assert jpeg_fits(plain, 3, 2) == Option.Some(1u32)
+    assert jpeg_fits(plain, 2, 3).is_none()
+    let spun: Vec<u8> = std.slice.to_vec(b"\xff\xd8\xff\xe1\x00\x22Exif\x00\x00MM\x00*\x00\x00\x00\x08\x00\x01\x01\x12\x00\x03\x00\x00\x00\x01\x00\x06\x00\x00\x00\x00\x00\x00")
+    spun.push_bytes(plain.view_of()[2..])
+    assert jpeg_fits(spun, 3, 2).is_none()
+    for n in 0..spun.len() { let _ = jpeg_fits(spun.view_of()[..n], 3, 2) }
+}

@@ -1,0 +1,582 @@
+/// Page drawing as PDF operators.
+namespace pdfsave
+
+/// Everything the pages of one file share.
+struct Press {
+    b: Book
+    fonts: Vec<FontUse> = []
+    images: Map<u32, u32> = Map.new()
+    jpegs: Map<u32, Vec<u8>> = Map.new()
+    /// Graphics states by fill alpha, stroke alpha and blend mode.
+    states: Map<(u8, u8, str), u32> = Map.new()
+}
+
+@derive(Copy)
+priv struct Look {
+    ctm: page.Matrix
+    /// The last solid colours set. None at the start, as a form begins with its user's colours, and
+    /// after a pattern.
+    fill: Option<u32> = .None
+    stroke: Option<u32> = .None
+    fill_alpha: u8 = 255
+    stroke_alpha: u8 = 255
+}
+
+/// A stream of operators being written: a page, or a group or mask drawn apart.
+struct Canvas {
+    c: Vec<u8> = []
+    now: Look
+    saved: Vec<Look> = []
+    /// What it names, by kind and object. The name is the kind and the number.
+    uses: Map<(u8, u32), bool> = Map.new()
+    alpha: f64 = 1.0
+    blend: page.Blend = .Normal
+    /// The page, in the space of the page.
+    w: f64
+    h: f64
+    /// Where this canvas starts in the space of the page.
+    base: page.Matrix
+}
+
+fn Canvas.new(start: page.Matrix, base: page.Matrix, w: f64, h: f64) -> Canvas { Canvas { now: Look { ctm: start }, base, w, h } }
+
+fn Canvas.name(mut k: Canvas, kind: u8, num: u32) {
+    if !k.uses.contains((kind, num)) { k.uses.insert((kind, num), true) }
+    k.c.push('/')
+    k.c.push(kind)
+    k.c.push_u64(num.to_u64())
+    k.c.push(' ')
+}
+
+/// More digits where the page is scaled up.
+fn Canvas.places(k: Canvas) -> u64 {
+    let m = k.now.ctm
+    let s = std.f64.max(m.a.abs() + m.c.abs(), m.b.abs() + m.d.abs())
+    if s > 1000.0 { 8 } else if s > 100.0 { 6 } else if s > 8.0 { 5 } else if s > 0.2 { 3 } else { 2 }
+}
+
+fn Canvas.point(mut k: Canvas, x: f64, y: f64, places: u64) {
+    put_num(mut k.c, x, places)
+    k.c.push(' ')
+    put_num(mut k.c, y, places)
+    k.c.push(' ')
+}
+
+fn Canvas.path(mut k: Canvas, cmds: [svg.PathCmd]) {
+    let n = k.places()
+    let (px, py) = (0.0f64, 0.0f64)
+    let (sx, sy) = (0.0f64, 0.0f64)
+    let open = false
+    for c in cmds {
+        if !open && !(c is .Move { .. }) {
+            if c is .Close { continue }
+            k.point(px, py, n)
+            k.c.push_str("m\n")
+            open = true
+        }
+        match c {
+            .Move { x, y } => {
+                k.point(x, y, n)
+                k.c.push_str("m\n")
+                px = x
+                py = y
+                sx = x
+                sy = y
+                open = true
+            }
+            .Line { x, y } => {
+                k.point(x, y, n)
+                k.c.push_str("l\n")
+                px = x
+                py = y
+            }
+            .Quad { cx, cy, x, y } => {
+                k.point(px + (cx - px) * 2.0 / 3.0, py + (cy - py) * 2.0 / 3.0, n)
+                k.point(x + (cx - x) * 2.0 / 3.0, y + (cy - y) * 2.0 / 3.0, n)
+                k.point(x, y, n)
+                k.c.push_str("c\n")
+                px = x
+                py = y
+            }
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => {
+                k.point(c1x, c1y, n)
+                k.point(c2x, c2y, n)
+                k.point(x, y, n)
+                k.c.push_str("c\n")
+                px = x
+                py = y
+            }
+            .Close => {
+                k.c.push_str("h\n")
+                px = sx
+                py = sy
+                open = false
+            }
+        }
+    }
+}
+
+priv fn put_color(mut out: Vec<u8>, c: svg.Rgba8) {
+    for v in [c.r, c.g, c.b] {
+        put_num(mut out, v.to_f64() / 255.0, 4)
+        out.push(' ')
+    }
+}
+
+fn Press.state(mut p: Press, fill: u8, stroke: u8, blend: str) -> u32 {
+    let key = (fill, stroke, blend.clone())
+    if p.states.lookup(key) is .Some(n) { return n }
+    let n = p.b.take()
+    let body = std.bytes.of_str("<</Type/ExtGState/ca ")
+    put_num(mut body, fill.to_f64() / 255.0, 4)
+    body.push_str("/CA ")
+    put_num(mut body, stroke.to_f64() / 255.0, 4)
+    if blend.len() > 0 { body.push_str("/BM/$blend") }
+    body.push_str(">>")
+    p.b.plain(n, body)
+    p.states.insert(key, n)
+    n
+}
+
+/// Sets how solid fills or strokes are, leaving the other as it was.
+fn Press.fade(mut p: Press, mut k: Canvas, alpha: u8, stroke: bool) {
+    if (if stroke { k.now.stroke_alpha } else { k.now.fill_alpha }) == alpha { return }
+    if stroke { k.now.stroke_alpha = alpha } else { k.now.fill_alpha = alpha }
+    let n = p.state(k.now.fill_alpha, k.now.stroke_alpha, "")
+    k.name('G', n)
+    k.c.push_str("gs\n")
+}
+
+/// Makes `paint` the colour of fills or strokes. False when it leaves no mark.
+fn Press.ink(mut p: Press, mut k: Canvas, doc: page.Doc, paint: page.Paint, stroke: bool) -> bool {
+    let (space, set) = if stroke { ("/Pattern CS ", "SCN\n") } else { ("/Pattern cs ", "scn\n") }
+    match paint {
+        .Solid { color } => {
+            if color.a == 0 { return false }
+            p.fade(mut k, color.a, stroke)
+            let key = color.r.to_u32() * 65_536 + color.g.to_u32() * 256 + color.b.to_u32()
+            if (if stroke { k.now.stroke } else { k.now.fill }) == Option.Some(key) { return true }
+            put_color(mut k.c, color)
+            k.c.push_str(if stroke { "RG\n" } else { "rg\n" })
+            if stroke { k.now.stroke = .Some(key) } else { k.now.fill = .Some(key) }
+        }
+        .Tile { image, m } => {
+            let .Some(tile) = p.image(doc, image) else { return false }
+            let n = p.b.take()
+            let dict = std.bytes.of_str("/Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 1 1]/XStep 1/YStep 1/Resources<</XObject<</I$tile $tile 0 R>>>>/Matrix[")
+            put_matrix(mut dict, page.concat(k.now.ctm, m))
+            dict.push(']')
+            p.b.stream(n, dict, std.bytes.of_str("1 0 0 -1 0 1 cm /I$tile Do"))
+            p.fade(mut k, 255, stroke)
+            k.c.push_str(space)
+            k.name('P', n)
+            k.c.push_str(set)
+            if stroke { k.now.stroke = .None } else { k.now.fill = .None }
+        }
+        _ => {
+            let Some((stops, own)) = gradient_of(paint) else { return false }
+            let low: u8 = 255
+            let high: u8 = 0
+            for s in stops {
+                low = std.num.min(low, s.color.a)
+                high = std.num.max(high, s.color.a)
+            }
+            if high == 0 { return false }
+            let shade = p.shading(paint, stops, false)
+            let n = p.b.take()
+            let body = std.bytes.of_str("<</Type/Pattern/PatternType 2/Shading $shade 0 R/Matrix[")
+            put_matrix(mut body, page.concat(k.now.ctm, own))
+            body.push_str("]>>")
+            p.b.plain(n, body)
+            if low == high { p.fade(mut k, low, stroke) } else {
+                p.fade(mut k, 255, stroke)
+                p.fading_mask(mut k, paint, stops, own)
+            }
+            k.c.push_str(space)
+            k.name('P', n)
+            k.c.push_str(set)
+            if stroke { k.now.stroke = .None } else { k.now.fill = .None }
+        }
+    }
+    true
+}
+
+/// A gradient's colours and matrix; none for one that has no colours or no length.
+priv fn gradient_of(paint: page.Paint) -> Option<(Vec<page.Stop>, page.Matrix)> {
+    match paint {
+        .Linear { x0, y0, x1, y1, stops, m, .. } => {
+            let len = (x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0)
+            if stops.len() == 0 || !(len > 0.0) || !len.is_finite() || !turns_back(m) { return .None }
+            .Some((stops.clone(), m))
+        }
+        .Radial { r0, r1, stops, m, .. } => {
+            if stops.len() == 0 || !(r0 >= 0.0) || !(r1 >= 0.0) || !turns_back(m) { return .None }
+            .Some((stops.clone(), m))
+        }
+        _ => .None
+    }
+}
+
+priv fn turns_back(m: page.Matrix) -> bool {
+    let det = m.a * m.d - m.b * m.c
+    det.is_finite() && det.abs() > 1.0e-18 && (m.e + m.f).is_finite()
+}
+
+/// A shading object in colour, or of the colours' alpha as greys.
+fn Press.shading(mut p: Press, paint: page.Paint, stops: [page.Stop], alpha: bool) -> u32 {
+    let body = std.bytes.of_str("<</ColorSpace/${if alpha { "DeviceGray" } else { "DeviceRGB" }}/Extend[")
+    match paint {
+        .Linear { x0, y0, x1, y1, extend_start, extend_end, .. } => {
+            body.push_str("$extend_start $extend_end]/ShadingType 2/Coords[")
+            for x in [x0, y0, x1, y1] {
+                put_factor(mut body, x)
+                body.push(' ')
+            }
+        }
+        .Radial { x0, y0, r0, x1, y1, r1, extend_start, extend_end, .. } => {
+            body.push_str("$extend_start $extend_end]/ShadingType 3/Coords[")
+            for x in [x0, y0, r0, x1, y1, r1] {
+                put_factor(mut body, x)
+                body.push(' ')
+            }
+        }
+        _ => {}
+    }
+    body.push_str("]/Function ")
+    put_ramp(mut body, stops, alpha)
+    body.push_str(">>")
+    let n = p.b.take()
+    p.b.plain(n, body)
+    n
+}
+
+/// The colours along a gradient as a function of 0 to 1.
+priv fn put_ramp(mut out: Vec<u8>, stops: [page.Stop], alpha: bool) {
+    let at: Vec<f64> = [0.0]
+    let pairs: Vec<(svg.Rgba8, svg.Rgba8)> = []
+    let last = stops[0].color
+    let from: f64 = 0.0
+    for s in stops {
+        let to = std.f64.max(std.f64.clamp(s.at, 0.0, 1.0), from)
+        if to > from + 1.0e-6 {
+            pairs.push((last, s.color))
+            at.push(to)
+            from = to
+        }
+        last = s.color
+    }
+    if from < 1.0 - 1.0e-6 || pairs.len() == 0 {
+        pairs.push((last, last))
+        at.push(1.0)
+    }
+    if pairs.len() > 1 { out.push_str("<</FunctionType 3/Domain[0 1]/Functions[") }
+    for q in pairs {
+        out.push_str("<</FunctionType 2/Domain[0 1]/N 1/C0[")
+        put_tone(mut out, q.0, alpha)
+        out.push_str("]/C1[")
+        put_tone(mut out, q.1, alpha)
+        out.push_str("]>>")
+    }
+    if pairs.len() == 1 { return }
+    out.push_str("]/Bounds[")
+    for i in 1..at.len() - 1 {
+        put_num(mut out, at[i], 6)
+        out.push(' ')
+    }
+    out.push_str("]/Encode[${"0 1 ".repeat(pairs.len())}]>>")
+}
+
+priv fn put_tone(mut out: Vec<u8>, c: svg.Rgba8, alpha: bool) {
+    if alpha { put_num(mut out, c.a.to_f64() / 255.0, 4) } else { put_color(mut out, c) }
+}
+
+/// Lets what is drawn until the next restore through only as far as the gradient's alpha says.
+fn Press.fading_mask(mut p: Press, mut k: Canvas, paint: page.Paint, stops: [page.Stop], own: page.Matrix) {
+    let shade = p.shading(paint, stops, true)
+    let form = p.b.take()
+    let dict = std.bytes.of_str("/Type/XObject/Subtype/Form/Group<</S/Transparency/CS/DeviceGray>>/Resources<</Shading<</S$shade $shade 0 R>>>>/BBox[")
+    put_nums(mut dict, k.around())
+    dict.push(']')
+    let body: Vec<u8> = []
+    put_matrix(mut body, own)
+    body.push_str("cm /S$shade sh")
+    p.b.stream(form, dict, body)
+    let state = p.b.take()
+    p.b.plain(state, std.bytes.of_str("<</Type/ExtGState/SMask<</S/Luminosity/G $form 0 R>>>>"))
+    k.name('G', state)
+    k.c.push_str("gs\n")
+}
+
+/// The whole page in the space being drawn in now, as a box.
+fn Canvas.around(k: Canvas) -> Vec<f64> {
+    let Some(back) = inverse(page.concat(k.base, k.now.ctm)) else { return [0.0, 0.0, 1.0, 1.0] }
+    let b = svg.bbox_empty()
+    for p in [(0.0f64, 0.0f64), (k.w, 0.0), (0.0, k.h), (k.w, k.h)] {
+        let (x, y) = page.apply(back, p.0, p.1)
+        svg.bbox_include(mut b, x, y)
+    }
+    let most: f64 = 1.0e7
+    [std.f64.max(b.min_x - 1.0, -most), std.f64.max(b.min_y - 1.0, -most), std.f64.min(b.max_x + 1.0, most), std.f64.min(b.max_y + 1.0, most)]
+}
+
+priv fn inverse(m: page.Matrix) -> Option<page.Matrix> {
+    let det = m.a * m.d - m.b * m.c
+    let inv = 1.0 / det
+    if !inv.is_finite() || !det.is_finite() || !(m.e + m.f).is_finite() { return .None }
+    .Some(page.Matrix {
+        a: m.d * inv, b: -m.b * inv, c: -m.c * inv, d: m.a * inv
+        e: (m.c * m.f - m.d * m.e) * inv, f: (m.b * m.e - m.a * m.f) * inv
+    })
+}
+
+priv fn sane(m: page.Matrix) -> bool { (m.a + m.b + m.c + m.d + m.e + m.f).is_finite() }
+
+/// Whether a paint needs the state put back after it, for its mask.
+priv fn masks(paint: page.Paint) -> bool {
+    let Some((stops, _)) = gradient_of(paint) else { return false }
+    for s in stops { if s.color.a != stops[0].color.a { return true } }
+    false
+}
+
+fn Canvas.save(mut k: Canvas) {
+    k.c.push_str("q\n")
+    k.saved.push(k.now)
+}
+
+fn Canvas.restore(mut k: Canvas) {
+    let .Some(was) = k.saved.try_pop() else { return }
+    k.c.push_str("Q\n")
+    k.now = was
+}
+
+/// Draws `ops` onto `k`. `reads` holds what the glyphs of each run read as.
+fn Press.draw(mut p: Press, mut k: Canvas, ops: [page.Op], doc: page.Doc, faces: paint.Faces, reads: [Vec<Reading>]) {
+    let outer: Vec<Canvas> = []
+    for i in 0..ops.len() {
+        match ops[i] {
+            .Save => k.save()
+            .Restore => k.restore()
+            .Concat { m } => {
+                if !sane(m) { continue }
+                put_matrix(mut k.c, m)
+                k.c.push_str("cm\n")
+                k.now.ctm = page.concat(k.now.ctm, m)
+            }
+            .Clip { cmds, rule } => {
+                let mark = k.c.len()
+                k.path(cmds)
+                if k.c.len() == mark { k.c.push_str("0 0 0 0 re\n") }
+                k.c.push_str(if rule is .EvenOdd { "W* n\n" } else { "W n\n" })
+            }
+            .Fill { cmds, rule, paint } => {
+                if cmds.len() == 0 { continue }
+                let apart = masks(paint)
+                if apart { k.save() }
+                if p.ink(mut k, doc, paint, false) {
+                    k.path(cmds)
+                    k.c.push_str(if rule is .EvenOdd { "f*\n" } else { "f\n" })
+                }
+                if apart { k.restore() }
+            }
+            .Stroke { cmds, style, dash, dash_at, paint } => {
+                if cmds.len() == 0 || !(style.width >= 0.0) { continue }
+                let apart = masks(paint)
+                if apart { k.save() }
+                if p.ink(mut k, doc, paint, true) {
+                    k.pen(style, dash, dash_at)
+                    k.path(cmds)
+                    k.c.push_str("S\n")
+                }
+                if apart { k.restore() }
+            }
+            .Glyphs { run } => {
+                p.glyphs(mut k, run, doc, faces, reads[i])
+            }
+            .Image { image, m, alpha } => {
+                if !sane(m) || !(alpha > 0.0) { continue }
+                let .Some(n) = p.image(doc, image) else { continue }
+                k.save()
+                p.fade(mut k, (std.f64.min(alpha, 1.0) * 255.0 + 0.5).to_u8(), false)
+                put_matrix(mut k.c, page.concat(m, page.Matrix { d: -1.0, f: 1.0 }))
+                k.c.push_str("cm ")
+                k.name('I', n)
+                k.c.push_str("Do\n")
+                k.restore()
+            }
+            .GroupStart { alpha, blend } => {
+                let inner = Canvas.new(page.identity(), page.concat(k.base, k.now.ctm), k.w, k.h)
+                inner.alpha = alpha
+                inner.blend = blend
+                outer.push(std.mem.replace(mut k, move inner))
+            }
+            .GroupEnd => {
+                if outer.try_pop() is .Some(under) { p.close_group(mut k, move under) }
+            }
+        }
+    }
+    while outer.try_pop() is .Some(under) { p.close_group(mut k, move under) }
+    while k.saved.len() > 0 { k.restore() }
+}
+
+/// Makes `k` a form of its own and draws it on `under`, which becomes `k`.
+fn Press.close_group(mut p: Press, mut k: Canvas, move under: Canvas) {
+    while k.saved.len() > 0 { k.restore() }
+    let alpha = if k.alpha > 0.0 { (std.f64.min(k.alpha, 1.0) * 255.0 + 0.5).to_u8() } else { 0 }
+    let blend = blend_name(k.blend)
+    let shown = k.c.len() > 0 && alpha > 0
+    let n: u32 = 0
+    if shown {
+        k.now.ctm = page.identity()
+        n = p.form(k, page.identity(), k.around(), "/Group<</S/Transparency/I true/CS/DeviceRGB>>")
+    }
+    k = under
+    if !shown { return }
+    k.save()
+    if alpha != 255 || blend.len() > 0 || k.now.fill_alpha != 255 {
+        let state = p.state(alpha, 255, if blend.len() > 0 { blend } else { "Normal" })
+        k.name('G', state)
+        k.c.push_str("gs ")
+    }
+    k.name('X', n)
+    k.c.push_str("Do\n")
+    k.restore()
+}
+
+priv fn blend_name(b: page.Blend) -> str {
+    match b {
+        .Normal => "", .Multiply => "Multiply", .Screen => "Screen", .Overlay => "Overlay", .Darken => "Darken", .Lighten => "Lighten"
+        .ColorDodge => "ColorDodge", .ColorBurn => "ColorBurn", .HardLight => "HardLight", .SoftLight => "SoftLight"
+        .Difference => "Difference", .Exclusion => "Exclusion"
+    }
+}
+
+fn Press.form(mut p: Press, k: Canvas, m: page.Matrix, box: [f64], more: str) -> u32 {
+    let n = p.b.take()
+    let dict = std.bytes.of_str("/Type/XObject/Subtype/Form$more/BBox[")
+    put_nums(mut dict, box)
+    dict.push_str("]/Matrix[")
+    put_matrix(mut dict, m)
+    dict.push(']')
+    k.put_resources(mut dict)
+    p.b.stream(n, dict, k.c)
+    n
+}
+
+fn Canvas.put_resources(k: Canvas, mut out: Vec<u8>) {
+    out.push_str("/Resources<<")
+    let kinds: [(str, [u8; 2]); 4] = [("Font", b"FF"), ("XObject", b"IX"), ("ExtGState", b"GG"), ("Pattern", b"PP")]
+    for kind in kinds {
+        let open = false
+        for u in k.uses.keys_view() {
+            if u.0 != kind.1[0] && u.0 != kind.1[1] { continue }
+            if !open { out.push_str("/${kind.0}<<") }
+            open = true
+            out.push('/')
+            out.push(u.0)
+            out.push_str("${u.1} ${u.1} 0 R")
+        }
+        if open { out.push_str(">>") }
+    }
+    out.push_str(">>")
+}
+
+fn Canvas.pen(mut k: Canvas, style: svg.StrokeStyle, dash: [f64], dash_at: f64) {
+    put_factor(mut k.c, style.width)
+    let cap = match style.cap { .Butt => 0u64, .Round => 1, .Square => 2 }
+    let join = match style.join { .Miter => 0u64, .Round => 1, .Bevel => 2 }
+    k.c.push_str(" w $cap J $join j ")
+    put_num(mut k.c, std.f64.max(style.miter_limit, 1.0), 3)
+    k.c.push_str(" M [")
+    let sum: f64 = 0.0
+    for d in dash { sum += if d >= 0.0 { d } else { 0.0 / 0.0 } }
+    if sum > 0.0 && sum.is_finite() {
+        for d in dash {
+            put_factor(mut k.c, d)
+            k.c.push(' ')
+        }
+        k.c.push(']')
+        put_num(mut k.c, dash_at, 4)
+        k.c.push_str(" d\n")
+    } else {
+        k.c.push_str("]0 d\n")
+    }
+}
+
+/// How paint fakes a bold or an italic: the width of the line round each letter, and the slant.
+priv const BOLD: f64 = 0.03
+priv const SLANT: f64 = 0.25
+
+fn Press.glyphs(mut p: Press, mut k: Canvas, run: page.GlyphRun, doc: page.Doc, faces: paint.Faces, reads: [Reading]) {
+    let .Some(num) = p.font(faces, run.font) else { return }
+    if run.glyphs.len() == 0 || !sane(run.m) { return }
+    let i = run.font.to_u64()
+    let m = run.m
+    if faces.fonts[i].italic { m = page.concat(m, page.Matrix { c: SLANT }) }
+    let size = std.f64.hypot(m.c, m.d)
+    if !(size > 0.0) { return }
+    let bold = faces.fonts[i].bold
+    let apart = masks(run.paint)
+    if bold || apart { k.save() }
+    let inked = p.ink(mut k, doc, run.paint, false)
+    if inked && bold {
+        let _ = p.ink(mut k, doc, run.paint, true)
+        put_factor(mut k.c, BOLD * std.f64.hypot(run.m.a, run.m.b))
+        k.c.push_str(" w 0 J 0 j 4 M []0 d 2 Tr\n")
+    }
+    if inked {
+        k.c.push_str("BT ")
+        k.name('F', num)
+        put_factor(mut k.c, size)
+        k.c.push_str(" Tf\n")
+        if faces.fonts[faces.real(i)].face is .Some(face) {
+            let at: u64 = 0
+            while at < run.glyphs.len() { p.line(mut k, face, run, m, size, reads, mut at) }
+        }
+        k.c.push_str("ET\n")
+    }
+    if bold || apart { k.restore() }
+}
+
+/// Shows the glyphs from `at` on that share a height, as one array of codes and shifts.
+fn Press.line(mut p: Press, mut k: Canvas, face: font.Face, run: page.GlyphRun, m: page.Matrix, size: f64, reads: [Reading], mut at: u64) {
+    let first = run.glyphs[at]
+    let start = page.concat(m, page.translate(if first.x.is_finite() { first.x } else { 0.0 }, if first.y.is_finite() { first.y } else { 0.0 }))
+    put_matrix(mut k.c, page.Matrix { a: start.a / size, b: start.b / size, c: start.c / size, d: start.d / size, e: start.e, f: start.f })
+    k.c.push_str("Tm[")
+    let pen: f64 = 0.0
+    let open = false
+    let space = face.glyph(' ')
+    while at < run.glyphs.len() {
+        let g = run.glyphs[at]
+        if (g.y - first.y).abs() > 1.0e-5 { break }
+        let x = (g.x - first.x) * 1000.0
+        if !x.is_finite() { x = pen }
+        // A real space where the text has one, so that readers need not guess it from the gap.
+        if at < reads.len() && reads[at].spaced && space != 0 && x - pen > 50.0 {
+            let code = p.code(run.font, space, " ")
+            let wide = width_of(face, space)
+            if !open { k.c.push('<') }
+            open = true
+            put_code(mut k.c, code)
+            pen += wide
+        }
+        let off = (x - pen) * 100.0
+        if off.abs() >= 40.0 {
+            if open { k.c.push('>') }
+            open = false
+            put_num(mut k.c, 0.0 - off.round() / 100.0, 2)
+            pen += off.round() / 100.0
+        }
+        if !open { k.c.push('<') }
+        open = true
+        put_code(mut k.c, if at < reads.len() { p.code(run.font, g.id, reads[at].text) } else { p.code(run.font, g.id, "") })
+        pen += width_of(face, g.id)
+        at += 1
+    }
+    if open { k.c.push('>') }
+    k.c.push_str("]TJ\n")
+}
+
+priv fn put_code(mut out: Vec<u8>, code: u32) {
+    for shift in [12u32, 8, 4, 0] { out.push(hex_digit(((code >> shift) & 15).to_u8())) }
+}

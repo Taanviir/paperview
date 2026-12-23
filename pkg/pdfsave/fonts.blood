@@ -1,0 +1,142 @@
+/// The fonts of a new file: which glyphs each page used, and the objects that hold them.
+namespace pdfsave
+
+/// A glyph and what it reads as. One glyph that reads two ways is kept twice, so that both can be
+/// told apart when the text is copied.
+priv struct Pick { gid: u32, text: str }
+
+struct FontUse {
+    num: u32 = 0
+    picks: Vec<Pick> = []
+    ids: Map<(u32, str), u32> = Map.new()
+}
+
+/// The object number of font `font`, or none when it has no face to embed.
+fn Press.font(mut p: Press, faces: paint.Faces, font: u32) -> Option<u32> {
+    let i = font.to_u64()
+    if i >= faces.fonts.len() || faces.fonts[faces.real(i)].face is .None { return .None }
+    while p.fonts.len() <= i { p.fonts.push(FontUse {}) }
+    if p.fonts[i].num == 0 {
+        p.fonts[i].num = p.b.take()
+        p.fonts[i].picks.push(Pick { gid: 0, text: "" })
+    }
+    .Some(p.fonts[i].num)
+}
+
+/// The two-byte code a glyph is shown by.
+fn Press.code(mut p: Press, font: u32, gid: u32, text: str) -> u32 {
+    let i = font.to_u64()
+    if p.fonts[i].ids.lookup((gid, text.clone())) is .Some(n) { return n }
+    let n = p.fonts[i].picks.len().to_u32()
+    // As many as two bytes can count, less room for the parts of composites.
+    if n >= 60_000 { return 0 }
+    p.fonts[i].picks.push(Pick { gid, text: text.clone() })
+    p.fonts[i].ids.insert((gid, text.clone()), n)
+    n
+}
+
+/// A width as the file states it, in thousandths of an em.
+priv fn width_of(face: font.Face, gid: u32) -> f64 { (face.advance(gid) * 10_000.0).round() / 10.0 }
+
+fn Press.write_fonts(mut p: Press, faces: paint.Faces) {
+    let fonts = std.mem.take(mut p.fonts)
+    for i in 0..fonts.len() {
+        if fonts[i].num == 0 { continue }
+        if faces.fonts[faces.real(i)].face is .Some(face) { write_font(mut p.b, face, fonts[i]) }
+    }
+}
+
+priv fn plain_name(face: font.Face) -> str {
+    let name: Vec<u8> = []
+    for c in face.family().chars() {
+        if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) && name.len() < 40 { name.push(c.to_u8()) }
+    }
+    if name.len() == 0 { name = std.bytes.of_str("Font") }
+    if face.is_bold() || face.is_italic() { name.push('-') }
+    if face.is_bold() { name.push_str("Bold") }
+    if face.is_italic() { name.push_str("Italic") }
+    std.text.from_utf8_lossy(name)
+}
+
+priv fn write_font(mut b: Book, face: font.Face, use: FontUse) {
+    let gids: Vec<u32> = []
+    let seed: Vec<u8> = []
+    for k in use.picks {
+        gids.push(k.gid)
+        seed.push_u32_be(k.gid)
+    }
+    let hash = std.crypto.md5(seed)
+    let name = ""
+    for i in 0..6 { name.push_scalar(65 + (hash[i] % 26).to_u32()) }
+    name.push("+${plain_name(face)}")
+
+    let (child, about, file, words) = (b.take(), b.take(), b.take(), b.take())
+    let true_type = face.outlines is .TrueType
+    let box: Vec<f64> = []
+    if true_type {
+        let data = cut_truetype(face, gids)
+        b.stream(file, std.bytes.of_str("/Length1 ${data.len()}"), data)
+        let head = table_of(face, "head")
+        for at in [36u64, 38, 40, 42] { box.push(i16_of(head, at).to_f64() * face.unit * 1000.0) }
+    } else {
+        let (data, around) = make_cff(face, gids, name)
+        b.stream(file, b"/Subtype/CIDFontType0C", data)
+        box = [around.min_x, around.min_y, around.max_x, around.max_y]
+    }
+
+    b.plain(use.num, std.bytes.of_str("<</Type/Font/Subtype/Type0/BaseFont/$name/Encoding/Identity-H/DescendantFonts[$child 0 R]/ToUnicode $words 0 R>>"))
+
+    b.start(child, 0)
+    b.out.push_str("<</Type/Font/Subtype/${if true_type { "CIDFontType2/CIDToGIDMap/Identity" } else { "CIDFontType0" }}/BaseFont/$name/CIDSystemInfo<</Registry")
+    b.string(child, 0, b"Adobe")
+    b.out.push_str("/Ordering")
+    b.string(child, 0, b"Identity")
+    b.out.push_str("/Supplement 0>>/FontDescriptor $about 0 R/DW 0/W[0[")
+    for gid in gids {
+        put_num(mut b.out, width_of(face, gid), 1)
+        b.out.push(' ')
+    }
+    b.out.push_str("]]>>")
+    b.end()
+
+    let flags: u64 = if face.is_italic() { 68 } else { 4 }
+    let more: Vec<u8> = std.bytes.of_str("<</Type/FontDescriptor/FontName/$name/Flags $flags/StemV ${if face.is_bold() { "140" } else { "80" }}/ItalicAngle ${if face.is_italic() { "-12" } else { "0" }}/Ascent ")
+    put_num(mut more, face.ascent() * 1000.0, 0)
+    more.push_str("/Descent ")
+    put_num(mut more, 0.0 - face.descent() * 1000.0, 0)
+    more.push_str("/CapHeight ")
+    put_num(mut more, face.cap_height() * 1000.0, 0)
+    more.push_str("/FontBBox[")
+    for x in box {
+        put_num(mut more, x, 0)
+        more.push(' ')
+    }
+    more.push_str("]/${if true_type { "FontFile2" } else { "FontFile3" }} $file 0 R>>")
+    b.plain(about, more)
+    b.stream(words, [], unicode_map(use.picks))
+}
+
+/// The table that says what each code reads as.
+priv fn unicode_map(picks: [Pick]) -> Vec<u8> {
+    let out = std.bytes.of_str("/CIDInit/ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo<</Registry(Adobe)/Ordering(UCS)/Supplement 0>>def\n/CMapName/Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000><FFFF>\nendcodespacerange\n")
+    let said: Vec<u64> = []
+    for i in 0..picks.len() { if picks[i].text.len() > 0 { said.push(i) } }
+    let from: u64 = 0
+    while from < said.len() {
+        let to = std.num.min(from + 100, said.len())
+        out.push_str("${to - from} beginbfchar\n")
+        for i in from..to {
+            let code: Vec<u8> = []
+            code.push_u16_be(said[i].to_u16())
+            put_hex(mut out, code)
+            let text: Vec<u8> = []
+            for c in picks[said[i]].text.chars() { if text.len() < 500 { put_utf16(mut text, c) } }
+            put_hex(mut out, text)
+            out.push('\n')
+        }
+        out.push_str("endbfchar\n")
+        from = to
+    }
+    out.push_str("endcmap\nCMapName currentdict/CMap defineresource pop\nend\nend\n")
+    out
+}
