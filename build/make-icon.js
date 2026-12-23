@@ -1,4 +1,5 @@
-// Renders icon.svg into icon.png (512px) and a multi-size icon.ico.
+// Renders icon.svg into icon.png (512px) and a multi-size icon.ico, and the app's own icons
+// for files (src/renderer/icons.js) into file-icons/*.ico, which File Explorer shows.
 // Run as an Electron main script; writes next to this file.
 const { app, BrowserWindow } = require('electron');
 const fs = require('fs');
@@ -54,7 +55,16 @@ app.whenReady().then(async () => {
     const pngs = await renderAll(svg, [...ICO_SIZES, 512]);
     fs.writeFileSync(path.join(__dirname, 'icon.ico'), ico(ICO_SIZES.map((size, i) => ({ size, png: pngs[i] }))));
     fs.writeFileSync(path.join(__dirname, 'icon.png'), pngs[pngs.length - 1]);
-    console.log('wrote icon.ico and icon.png');
+
+    const ICONS = new Function(fs.readFileSync(path.join(__dirname, '../src/renderer/icons.js'), 'utf8') + '\nreturn ICONS;')();
+    const out = path.join(__dirname, 'file-icons');
+    fs.mkdirSync(out, { recursive: true });
+    for (const name of ['pdf', 'docx', 'pptx', 'sheet', 'image', 'media', 'text', 'code']) {
+      const file = `<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0.5 0.5 23 23" fill="none" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]}</svg>`;
+      const drawn = await renderAll(file, ICO_SIZES);
+      fs.writeFileSync(path.join(out, name + '.ico'), ico(ICO_SIZES.map((size, i) => ({ size, png: drawn[i] }))));
+    }
+    console.log('wrote icon.ico, icon.png and file-icons');
   } catch (e) {
     console.error(e);
     process.exitCode = 1;

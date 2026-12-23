@@ -4,7 +4,9 @@
 // needs to offer it as a default app. The uninstaller asks once, then takes it all away.
 const fs = require('fs');
 const path = require('path');
-const { KINDS, ALL_EXTS } = require('../src/renderer/file-types.js');
+const { ALL_EXTS, TEXT_EXTS, iconOf } = require('../src/renderer/file-types.js');
+
+const EXTS = [...ALL_EXTS, ...TEXT_EXTS];
 
 // The name Windows shows for each type.
 const NAMES = {
@@ -14,10 +16,11 @@ const NAMES = {
   png: 'PNG Image', jpg: 'JPEG Image', jpeg: 'JPEG Image', gif: 'GIF Image', webp: 'WebP Image',
   bmp: 'Bitmap Image', avif: 'AVIF Image', svg: 'SVG Drawing', ico: 'Icon',
   txt: 'Text Document', md: 'Markdown File', markdown: 'Markdown File', html: 'HTML Document', htm: 'HTML Document',
+  xml: 'XML File', json: 'JSON File', yaml: 'YAML File', yml: 'YAML File', log: 'Log File', ini: 'Settings File',
   mp4: 'MP4 Video', m4v: 'MP4 Video', mov: 'QuickTime Video', webm: 'WebM Video', mkv: 'Matroska Video', ogv: 'Ogg Video',
   mp3: 'MP3 Audio', m4a: 'MPEG-4 Audio', aac: 'AAC Audio', wav: 'WAV Audio', flac: 'FLAC Audio', ogg: 'Ogg Audio', opus: 'Opus Audio',
 };
-const missing = ALL_EXTS.filter((e) => !NAMES[e]);
+const missing = EXTS.filter((e) => !NAMES[e]);
 if (missing.length) throw new Error('No Windows name for: ' + missing.join(', '));
 // Another name and file, for trying the installer beside an installed Paperview.
 const [, , APP = 'Paperview', OUT = path.join(__dirname, 'installer.nsh'), PACKAGE = 'paperview'] = process.argv;
@@ -35,12 +38,14 @@ const install = [
   '  Delete "$INSTDIR\\uninstall.ps1"',
   set(`${C}\\Applications\\${APP}.exe`, 'FriendlyAppName', `"${APP}"`),
   set(`${C}\\Applications\\${APP}.exe\\shell\\open\\command`, '', OPEN),
-  ...ALL_EXTS.flatMap((ext) => [
+  ...EXTS.flatMap((ext) => [
     set(`${C}\\${APP}.${ext}`, '', `"${NAMES[ext]}"`),
     set(`${C}\\${APP}.${ext}`, 'FriendlyTypeName', `"${NAMES[ext]}"`),
-    set(`${C}\\${APP}.${ext}\\DefaultIcon`, '', ICON),
+    set(`${C}\\${APP}.${ext}\\DefaultIcon`, '', `'"$INSTDIR\\resources\\file-icons\\${iconOf('a.' + ext)}.ico",0'`),
     set(`${C}\\${APP}.${ext}\\shell\\open\\command`, '', OPEN),
-    set(`${C}\\.${ext}\\OpenWithProgids`, `${APP}.${ext}`, '""'),
+    // Where no app is chosen yet, Windows takes this as the choice. Text and code types likely
+    // belong to an editor, so for those Paperview is only offered.
+    ...(TEXT_EXTS.includes(ext) ? [] : [set(`${C}\\.${ext}\\OpenWithProgids`, `${APP}.${ext}`, '""')]),
     set(`${C}\\Applications\\${APP}.exe\\SupportedTypes`, `.${ext}`, '""'),
     set(`Software\\${APP}\\Capabilities\\FileAssociations`, `.${ext}`, `"${APP}.${ext}"`),
   ]),
@@ -70,7 +75,7 @@ const install = [
 const uninstall = [
   '  ${ifNot} ${isUpdated}',
   ...[`${C}\\Applications\\${APP}.exe`, `Software\\${APP}`, `${C}\\Directory\\shell\\${APP}`, `${C}\\Directory\\Background\\shell\\${APP}`,
-    ...ALL_EXTS.map((e) => `${C}\\${APP}.${e}`), ...MENU.map((e) => `${C}\\SystemFileAssociations\\.${e}\\shell\\${APP}`)]
+    ...EXTS.map((e) => `${C}\\${APP}.${e}`), ...MENU.map((e) => `${C}\\SystemFileAssociations\\.${e}\\shell\\${APP}`)]
     .map((k) => `    DeleteRegKey HKCU "${k}"`),
   ...ALL_EXTS.map((e) => `    DeleteRegValue HKCU "${C}\\.${e}\\OpenWithProgids" "${APP}.${e}"`),
   `    DeleteRegValue HKCU "Software\\RegisteredApplications" "${APP}"`,

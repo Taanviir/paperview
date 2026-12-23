@@ -33,7 +33,7 @@ A release uploads all four files from `dist/`: the installer, its `.blockmap`, `
 
 Releases ship a zip, not a single-file portable exe. A single exe has to unpack the whole 363 MB app to a temp folder on every launch, which took 25 seconds before the window showed. Run from an extracted folder, the app opens in about 0.3 seconds.
 
-The icon is drawn in `build/icon.svg`. After changing it, run `pnpm exec electron build/make-icon.js` to regenerate `icon.png` and `icon.ico`.
+The icon is drawn in `build/icon.svg`. After changing it, run `pnpm exec electron build/make-icon.js` to regenerate `icon.png`, `icon.ico` and `file-icons/`, the icons File Explorer shows, which come from `src/renderer/icons.js`.
 
 pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`), because electron-builder and the page's `<script>` tags expect one.
 

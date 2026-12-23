@@ -10,6 +10,8 @@ The first time, Paperview asks which folders to keep in the sidebar, whether to 
 
 It installs only for you, without admin rights. You get shortcuts in the Start menu and on the desktop, and **Open with Paperview** when you right-click a document or a folder.
 
+Files that open in Paperview get an icon for their type in File Explorer: red for PDFs, blue for Word, green for spreadsheets and so on. If yours shows Paperview's own icon, it was set with **Open with**. Choose Paperview for that type in Windows Settings, under **Apps > Default apps > Paperview**, and it gets its own.
+
 ### Open PDFs and other files with Paperview
 
 Windows lets only you decide this. Open **⋯ → About and updates → Open files with Paperview…**, click a type such as .pdf in the list, and pick Paperview.

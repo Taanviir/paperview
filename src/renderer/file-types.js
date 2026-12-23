@@ -14,6 +14,9 @@
     html: { label: 'Web pages', exts: ['html', 'htm'] },
     media: { label: 'Videos and music', exts: ['mp4', 'm4v', 'mov', 'webm', 'mkv', 'ogv', 'mp3', 'm4a', 'aac', 'wav', 'flac', 'ogg', 'opus'] },
   };
+  // Shown as text or code like any other file, but common enough for Windows to offer
+  // Paperview for them, and to have their own icon there.
+  const TEXT_EXTS = ['xml', 'json', 'yaml', 'yml', 'log', 'ini'];
   const ALL_EXTS = Object.values(KINDS).flatMap((k) => k.exts);
   const extOf = (name) => (name.match(/\.([^.\\/]+)$/) || ['', ''])[1].toLowerCase();
   // A key of KINDS, or 'other': any other file shows as text, if text is what it holds.
@@ -47,5 +50,5 @@
     }
     return odd > n / 10;
   }
-  return { KINDS, ALL_EXTS, OTHER_LIMIT, extOf, kindOf, iconOf, looksBinary };
+  return { KINDS, ALL_EXTS, TEXT_EXTS, OTHER_LIMIT, extOf, kindOf, iconOf, looksBinary };
 });
