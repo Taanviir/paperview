@@ -3,8 +3,6 @@
 // ---------- wiring ----------
 
 for (const id of ['btn-open', 'btn-open-too', 'btn-open-empty']) $(id).onclick = openPicker;
-$('doc-filter').addEventListener('input', renderList);
-$('doc-filter').addEventListener('keydown', onFilterKey);
 $('doc-list').addEventListener('keydown', onTreeKey);
 $('doc-list').addEventListener('click', (e) => {
   const li = e.target.closest('[role=treeitem]');
@@ -40,12 +38,10 @@ $('cards-path').addEventListener('contextmenu', (e) => placeMenu(e, e.target.clo
 $('cards-list').onclick = listThisFolder;
 $('cards-new').onclick = askNewFolder;
 $('cards-up').onclick = goUp;
-$('cards-find').onclick = searchCards;
-$('cards-search').addEventListener('blur', () => { if (!$('cards-search').value) $('cards-search').hidden = true; });
+$('btn-search').onclick = $('cards-find').onclick = openQuick;
 $('doc-list').addEventListener('pointerover', (e) => pointAt(tree.rows[e.target.closest('[role=treeitem]')?.dataset.index]?.path));
 for (const type of ['pointerover', 'focusin']) $('cards-grid').addEventListener(type, (e) => { const it = cards.items[e.target.closest('.card')?.dataset.index]; pointAt(it?.folder ? null : it?.path); });
 $('cards-hidden').onclick = toggleHiddenCards;
-$('cards-search').addEventListener('input', drawCards);
 for (const id of ['folder-view', 'cards-head']) $(id).addEventListener('keydown', onCardsKey);
 $('cards-grid').addEventListener('click', (e) => {
   const card = e.target.closest('.card');
@@ -103,7 +99,7 @@ function onBrowseKey(e, mod, k) {
   else if (mod && !e.shiftKey && k === 'v') paste();
   else if (mod && e.altKey && k === 'h') toggleHiddenCards();
   else if (mod && !e.shiftKey && k === 'w') leaveFolder();
-  else if (mod && !e.shiftKey && k === 'f') searchCards();
+  else if (mod && !e.shiftKey && k === 'f') openQuick();
   else if (mod) return !(/^(o|b|h|tab|\/)$/.test(k) || (e.shiftKey ? /^[fn]$/.test(k) : /^[gp]$/.test(k)));
   else return !(e.altKey || (!e.shiftKey && ['F1', 'F5', 'F11'].includes(e.key)));
   e.preventDefault();
@@ -147,7 +143,7 @@ document.addEventListener('keydown', (e) => {
     if (r?.folder) hideFolder(e.shiftKey ? 'name' : 'path', r);
     else toast('Select a folder, then press Ctrl+H.');
   }
-  else if (mod && e.shiftKey && k === 'f') { e.preventDefault(); focusFilter(); }
+  else if (mod && e.shiftKey && k === 'f') { e.preventDefault(); openQuick(); }
   else if (mod && k === 'f') { e.preventDefault(); openFind(); }
   else if (e.key === 'F3') { e.preventDefault(); findOpen() ? stepFind(e.shiftKey ? -1 : 1) : openFind(); }
   else if (e.key === 'F5' && e.shiftKey) { e.preventDefault(); present(); }

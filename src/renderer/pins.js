@@ -86,7 +86,7 @@ function onPinKey(e) {
   const i = Number(document.activeElement.dataset.index);
   const go = (to) => {
     const b = $('pins').children[to];
-    if (!b) return e.key === 'ArrowDown' && focusFilter();
+    if (!b) return e.key === 'ArrowDown' && focusRow(Math.max(0, tree.focus));
     $('pins').children[i].tabIndex = -1;
     b.tabIndex = 0;
     pins.focus = to;

@@ -8,6 +8,7 @@ const quick = { items: [], pick: 0, searching: 0 };
 function openQuick() {
   if (!state.files.length && !visitedFiles().length) return toast('Open a folder first.');
   $('quick-input').value = '';
+  $('quick-input').placeholder = `Find a file in ${baseName(listRoot()) || listDir()}`;
   $('quick-dialog').showModal();
   $('quick-input').focus();
   fillQuick();

@@ -28,8 +28,6 @@ function showFolder(dir, { focus = true, at } = {}) {
   state.view?.media?.behind();
   cards.listing = null;
   cards.picked.clear();
-  $('cards-search').value = '';
-  $('cards-search').hidden = true;
   $('folder-view').hidden = false;
   viewer.inert = true;
   drawCards();
@@ -51,7 +49,7 @@ function leaveFolder() {
 function endBrowsing() {
   if (!browsing()) return;
   cards.open = false;
-  $('folder-view').hidden = $('cards-search').hidden = $('cards-picked').hidden = true;
+  $('folder-view').hidden = $('cards-picked').hidden = true;
   viewer.inert = false;
   document.body.classList.remove('browsing');
   markPin();
@@ -186,11 +184,6 @@ function showHiddenFolders() {
 }
 
 // The box shows once it's wanted: from the menu, Ctrl+F, or by typing on a card.
-function searchCards() {
-  $('cards-search').hidden = false;
-  $('cards-search').focus();
-}
-
 function toggleHiddenCards() {
   cards.showHidden = !cards.showHidden;
   localStorage.setItem('showHidden', cards.showHidden ? 'yes' : 'no');
@@ -206,7 +199,6 @@ async function readCardFolder(dir) {
   const r = await window.api.listFolder(dir).catch(() => null);
   if (cards.listing !== listing || !browsing()) return;
   Object.assign(listing, r, { reading: false, failed: !r });
-  if ($('cards-search').value.trim()) return;
   // Usually the list already knew what's in it, and nothing needs drawing again.
   const names = (items) => items.map((it) => it.name).join('/');
   if (!cards.items.length || names(folderItems().slice(0, MAX_CARDS)) !== names(cards.items)) redrawCards();
@@ -236,7 +228,7 @@ const isStart = (it) => it.path === cards.at;
 
 // What's in the folder shown: from the list at once, then as it was just read.
 function folderItems() {
-  let node = cards.key === null ? null : folderTree(state.files, listRoot(), '');
+  let node = cards.key === null ? null : folderTree(state.files, listRoot());
   for (const part of cards.key ? cards.key.split('/') : []) node = node?.dirs.get(part);
   const known = node?.dirs || new Map();
   const read = !cards.listing.reading && !cards.listing.failed;
@@ -256,27 +248,14 @@ function folderItems() {
 
 function drawCards() {
   cards.files = state.files;
-  const root = listRoot();
-  const query = $('cards-search').value.trim().toLowerCase();
   if (cards.listing?.dir !== cards.dir) readCardFolder(cards.dir);
-  $('cards-search').placeholder = cards.key === null ? 'Search this folder' : 'Search all files';
   $('cards-hidden').hidden = !state.root;
   $('cards-hidden').textContent = cards.showHidden ? 'Leave out hidden folders' : 'Show hidden folders';
 
-  let items;
-  if (query && cards.key === null) {
-    items = folderItems().filter((it) => it.name.toLowerCase().includes(query));
-  } else if (query) {
-    folderTree(state.files, root, '');
-    items = treeCache.order
-      .filter((p) => p.slice(root.length + 1).toLowerCase().includes(query))
-      .map((p) => ({ folder: false, path: p, name: baseName(p), where: dirName(p).slice(root.length + 1) || baseName(root) }));
-  } else {
-    items = folderItems();
-  }
+  const items = folderItems();
   $('cards-note').hidden = items.length <= MAX_CARDS && items.length > 0;
-  $('cards-note').textContent = !items.length ? (query ? 'No files match.' : cards.listing.reading ? 'Reading…' : cards.listing.failed ? 'This folder could not be read.' : 'This folder is empty.')
-    : `Showing ${MAX_CARDS.toLocaleString()} of ${items.length.toLocaleString()}. Search to narrow them down.`;
+  $('cards-note').textContent = !items.length ? (cards.listing.reading ? 'Reading…' : cards.listing.failed ? 'This folder could not be read.' : 'This folder is empty.')
+    : `Showing ${MAX_CARDS.toLocaleString()} of ${items.length.toLocaleString()}. Ctrl+P finds the rest.`;
   cards.items = items.slice(0, MAX_CARDS);
   cards.focus = Math.max(0, cards.items.findIndex(isStart));
   thumbsSeen.disconnect();
@@ -301,8 +280,6 @@ function cardElement(it, i) {
   name.textContent = it.name;
   if (it.count) name.append(Object.assign(document.createElement('span'), { className: 'count', textContent: it.count.toLocaleString() }));
   card.append(thumb, name);
-  // Found by a search, it says where it is.
-  if (it.where) card.append(Object.assign(document.createElement('div'), { className: 'sub', textContent: it.where }));
   card.title = it.path;
   card.draggable = true;
   card.dataset.drag = it.path;
@@ -388,22 +365,9 @@ function onCardsKey(e) {
   const grid = $('cards-grid');
   const mod = e.ctrlKey || e.metaKey;
   if (e.altKey) return;
-  if (e.key === 'Escape') {
-    if (!$('cards-search').value) return;  // back to the file, in start.js
-    e.preventDefault();
-    $('cards-search').value = '';
-    $('cards-search').hidden = true;
-    drawCards();
-    focusCard();
-    return;
-  }
   if (mod && e.key.toLowerCase() === 'h') {
     e.preventDefault();
     if (card) hideCardFolder(Number(card.dataset.index), e.shiftKey ? 'name' : 'path');
-    return;
-  }
-  if (e.target === $('cards-search')) {
-    if (e.key === 'ArrowDown' || e.key === 'Enter') { e.preventDefault(); grid.querySelector('.card')?.focus(); }
     return;
   }
   // An empty folder has no card to go up from.
@@ -441,7 +405,7 @@ function onCardsKey(e) {
     default:
       // Typing searches.
       if (e.key.length !== 1 || mod) return;
-      searchCards();
+      openQuick();
       return;
   }
   e.preventDefault();

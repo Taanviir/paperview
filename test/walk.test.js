@@ -27,6 +27,8 @@ const { nameScore } = require('../src/renderer/fuzzy.js');
   assert.strictEqual(best('hackstudio')[0], dirs[1], 'letters can span the path');
   assert.strictEqual(best('projects studio')[0], dirs[1], 'or be words from it');
   assert.strictEqual(best('lite')[0], '/home/me/work/projects/ethreatslite', 'near the top beats buried deep');
+  const files = ['shots/after-agent-5-feedback-for-admins.png', 'lite/apps/hunt/test/admin.test.ts', 'lite/web/src/admin-panel.css'];
+  assert.deepStrictEqual(files.toSorted((a, b) => nameScore('admin', b) - nameScore('admin', a)), [files[1], files[2], files[0]], 'a name that starts with it comes first');
   assert.deepStrictEqual(best('zzz'), []);
   console.log('ok: folder trees are read nearest first, and folders are found by name');
 })();

@@ -28,7 +28,8 @@ function nameScore(query, path) {
   const deep = Math.min(48, parts.length * 4) + path.length / 100;
   if (words.length > 1 && name.includes(words.at(-1)) && words.every((w) => path.includes(w))) return 130 - deep;
   const q = words.join('');
-  if (name.includes(q)) return 100 + (name === q ? 25 : name.startsWith(q) ? 10 : 0) + (/[ ._-]/.test(name[name.indexOf(q) - 1]) ? 4 : 0) - deep;
+  // A name that is what was typed, or starts with it, is worth a few folders of depth.
+  if (name.includes(q)) return 100 + (name === q || name.startsWith(q + '.') ? 30 : name.startsWith(q) ? 15 : 0) + (/[ ._-]/.test(name[name.indexOf(q) - 1]) ? 4 : 0) - deep;
   const score = Math.max(fuzzyScore(q, name) + 5, fuzzyScore(q, path));
   return fuzzyScore(q, path) < 0 ? -1 : Math.max(0, Math.min(IN_A_ROW - 1, score - deep / 4));
 }

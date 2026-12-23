@@ -31,7 +31,7 @@ Or type a path, and the panel lists what's under it:
 
 You can also drop a file or folder on the window, or use the right-click menu if you [installed it](installing.md).
 
-A folder opens with every file in it and its subfolders, grouped by subfolder. Type in the search box over the list, or press Ctrl+Shift+F first, to narrow it. Esc clears the box, and Esc again goes into the list. Hidden and system folders are skipped.
+A folder opens with every file in it and its subfolders, grouped by subfolder. To find one, press **Ctrl+P** or the search icon across from the folder's name. Hidden and system folders are skipped.
 
 With a single file open, the sidebar lists the other files in its folder. Click one to switch to it, or step through the list with the arrow keys: ← and → from anywhere, ↑ and ↓ in the list. On a page wider than the window, such as a wide spreadsheet or one you've zoomed into, ← and → scroll sideways instead, and stop at the edge. Stepping skips files in folded folders. Click a folder to [browse it](#browsing-folders), or the arrow beside it to only fold or unfold it. Opening a file unfolds the folders above it.
 
@@ -69,7 +69,7 @@ Right-click a file, or select it and press Shift+F10, for **Open in its usual ap
 
 **Ctrl+I**, or **Details** under **⋯**, opens the details panel: the file's size and dates, what the document says about itself (title, author, when it was written), and its outline. Click an outline entry to go there. PDFs use their bookmarks; Word files and Markdown use their headings.
 
-Click the list, or press Ctrl+Shift+F then ↓, to move through it with the keyboard:
+Click the list, or press Tab until you're in it, to move through it with the keyboard:
 
 | Keys | In the sidebar |
 | --- | --- |
@@ -180,10 +180,10 @@ Click a folder in the list and what's in it fills the window, like large icons i
 - Folders show how many files they hold. Click one, or press Enter, to go into it. **Alt+↑** or Backspace goes up, and so do the arrow and the path in the top bar. From a file, Alt+↑ goes to its folder. It also goes above the folder you opened. The path shows the nearest folders up there in grey, and a click goes to one. The list on the left stays on the folder you opened; **Open this folder** (Ctrl+Shift+O) puts the one you're looking at in it.
 - Pictures and PDFs show a preview: the picture, or a PDF's first page.
 - Click a file, or press Enter on it, to open it.
-- Type, or press Ctrl+F, to search every file under the opened folder. Outside it, the search covers the folder you're looking at.
+- Type, or press Ctrl+F, to find a file anywhere under the opened folder.
 - Point at a folder card and click the eye to hide it, or press Ctrl+H on it.
 - **Show hidden folders** under **⋯**, or Ctrl+Alt+H, also shows the folders you hid and the ones Paperview always skips, such as `.git` and `node_modules`. They have a dashed outline, and you can go into them and open what's there. The eye or Ctrl+H on one you hid puts it back in the list. Paperview remembers the setting. The sidebar stays as it is, and search doesn't look inside hidden folders.
-- Arrow keys move between cards. Esc clears the search, then goes back to the file.
+- Arrow keys move between cards. Esc goes back to the file.
 
 ## Zoom
 

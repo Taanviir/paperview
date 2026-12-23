@@ -600,7 +600,7 @@ module.exports = ({ main, pageAt, wait, docs, repo, saveAs }) => {
       await main.key('ArrowRight');
       assert.equal(await main.js("document.activeElement.querySelector('.name').textContent"), 'docs', 'the arrows go along the pins');
       await main.key('ArrowDown');
-      assert.equal(await main.js('document.activeElement.id'), 'doc-filter', 'and down to the search box');
+      assert(await main.js("document.getElementById('doc-list').contains(document.activeElement)"), 'and down to the files');
       await open('notes.txt');
 
       const from = path.join(docs, 'people.csv'), to = path.join(docs, 'more', 'people.csv');
@@ -636,15 +636,26 @@ module.exports = ({ main, pageAt, wait, docs, repo, saveAs }) => {
       assert(await main.js("document.getElementById('pins').hidden"));
     },
 
-    'typing in the filter leaves only the matches': async () => {
+    'every way to look for a file leads to Quick open': async () => {
+      const opened = async (how) => {
+        await main.until("document.getElementById('quick-dialog').open && document.activeElement.id === 'quick-input'", how);
+        assert.equal(await main.js("document.getElementById('quick-input').placeholder"), 'Find a file in docs');
+      };
+      await main.click('#btn-search');
+      await opened('the icon');
+      await main.key('Escape');
       await main.key('Ctrl+Shift+f');
+      await opened('Ctrl+Shift+F');
+      await main.key('Escape');
+      await main.key('Ctrl+g');
+      await main.until('browsing()');
+      await main.key('Ctrl+f');
+      await opened('Ctrl+F in a folder');
       await main.type('item 5');
-      await main.until("document.querySelectorAll('#doc-list li.file').length === 1");
-      await main.key('Escape');
-      await main.until("document.querySelectorAll('#doc-list li.file').length > 1", 'the whole list again');
-      await main.key('Escape');
-      assert(await main.js("document.getElementById('doc-list').contains(document.activeElement)"), 'Esc again goes into the list');
-      assert(await main.js(shown('doc-filter')), 'the box stays');
+      await main.until("document.querySelector('#quick-list li')?.textContent.includes('item 5')", 'the file');
+      await main.key('Enter');
+      await showing('item 5.txt');
+      assert.equal(await main.js("document.querySelector('#doc-list .current .name').textContent"), 'item 5', 'the list shows where it is');
     },
 
     'the Open panel opens over the window and closes': async () => {
@@ -771,7 +782,7 @@ module.exports = ({ main, pageAt, wait, docs, repo, saveAs }) => {
       await main.click(count('first'));
       await showing('app.js');
       assert.equal(await main.js("document.querySelectorAll('#changes-list button').length"), 4);
-      assert.equal(await main.js("document.getElementById('changes-repo').textContent"), 'first, main');
+      assert.equal(await main.js("document.getElementById('side-title').textContent"), 'first', 'the repository is named');
       await main.click('#btn-changes');
       await main.until("!document.querySelector('.pv-changes') && document.getElementById('doc-list').offsetParent !== null", 'the file list');
     },

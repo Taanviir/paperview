@@ -2,8 +2,7 @@
 
 // The sidebar: a folder tree under the opened folder (or the open file's own folder).
 // Folders come first, then files, both in natural order. Any folder can be folded; opening
-// a file unfolds the folders above it, as VS Code does. The filter shows only folders with
-// matches, all expanded.
+// a file unfolds the folders above it, as VS Code does.
 //
 // A folder can hold tens of thousands of files, so the tree is kept as data (tree.rows)
 // and only the rows in view are drawn, each 28px high. Laying out every row made each
@@ -11,22 +10,15 @@
 const ROW = 28;
 const tree = { rows: [], focus: -1, shown: null, dir: '' };  // shown: the open file last scrolled to; dir: the folder listed
 
-// What the filter holds. It opens every folder with a match, so folding waits until it's clear.
-const filterText = () => $('doc-filter').value.trim().toLowerCase();
-
 function renderList() {
   const dir = listDir();
-  $('doc-filter').hidden = !dir;
   drawPath();
-  if (dir !== tree.dir) $('doc-filter').value = '';
   tree.dir = dir;
-  $('btn-browse').hidden = !dir;
-  $('side-title').textContent = dir ? baseName(trimSep(dir)) || dir : 'Open';
+  $('btn-browse').hidden = $('btn-search').hidden = !dir;
+  if (!changes.on) $('side-title').textContent = dir ? baseName(trimSep(dir)) || dir : 'Open';
   $('btn-side').title = state.root ? `${state.root}\n${state.reading ? 'Reading…' : `${state.files.length.toLocaleString()} files`}` : '';
 
-  const query = filterText();
-  $('btn-collapse').disabled = Boolean(query);
-  const top = folderTree(state.files, listRoot(), query);
+  const top = folderTree(state.files, listRoot());
 
   // Only open folders are walked, so folding a big folder makes this cheap.
   const rows = [];
@@ -35,7 +27,7 @@ function renderList() {
     let pos = 0;
     for (const [name, child] of node.dirs) {
       const key = prefix ? prefix + '/' + name : name;
-      const open = Boolean(query) || !state.collapsed.has(key);
+      const open = !state.collapsed.has(key);
       rows.push({ folder: true, depth, key, name, open, pos: ++pos, size });
       if (open) walk(child, depth + 1, key);
     }
@@ -55,7 +47,7 @@ function renderList() {
   const same = focused ? rows.findIndex((r) => r.key === focused.key) : -1;
   const keep = same >= 0 && (focused.folder || !opened || current < 0);
   tree.focus = keep ? same : current >= 0 ? current : rows.length ? 0 : -1;
-  list.dataset.empty = rows.length ? '' : query ? 'No matches.' : state.root ? 'No files here.' : '';
+  list.dataset.empty = rows.length ? '' : state.root ? 'No files here.' : '';
   list.style.height = (rows.length || (list.dataset.empty ? 1 : 0)) * ROW + 'px';
   // Only for a newly opened file: any other redraw leaves the list where the user put it.
   if (opened && current >= 0) scrollRowIntoView(current);
@@ -77,25 +69,18 @@ function lowerPaths(files, root) {
   return known.paths;
 }
 
-// The files as a tree of folders, each sorted once. Rebuilt only when the files, the
-// opened folder or the filter change; folding and opening files reuse it. The whole tree is
-// kept beside the filtered one.
-let treeCache = {}, wholeTree = {};
-function folderTree(files, root, query) {
+// The files as a tree of folders, each sorted once. Rebuilt only when the files or the opened
+// folder change; folding and opening files reuse it.
+let treeCache = {};
+function folderTree(files, root) {
   const { sort, times } = state;
-  const fits = (t) => t.files === files && t.root === root && t.query === query && t.sort === sort && t.times === times;
-  if (fits(wholeTree)) treeCache = wholeTree;
-  if (fits(treeCache)) return treeCache.top;
+  const t = treeCache;
+  if (t.files === files && t.root === root && t.sort === sort && t.times === times) return t.top;
   const byDate = sort === 'date';
   const top = { dirs: new Map(), files: [], count: 0 };
-  for (const name of state.stubs) if (!query) top.dirs.set(name, { dirs: new Map(), files: [] });
-  // Taken from the whole tree, by name, what matches is in order already.
-  const sorted = query && !byDate && folderTree(files, root, '') && treeCache.order;
-  const from = sorted || files;
-  const lower = query && lowerPaths(from, root);
+  for (const name of state.stubs) top.dirs.set(name, { dirs: new Map(), files: [] });
   let last, node;  // files of one folder mostly come together
-  from.forEach((f, i) => {
-    if (query && !lower[i].includes(query)) return;
+  for (const f of files) {
     const cut = Math.max(f.lastIndexOf('\\'), f.lastIndexOf('/'));
     const dir = f.slice(root.length + 1, Math.max(cut, root.length + 1));
     if (dir !== last) {
@@ -110,7 +95,7 @@ function folderTree(files, root, query) {
     const name = f.slice(cut + 1);
     const dot = name.lastIndexOf('.');
     node.files.push({ folder: false, key: f, path: f, name: dot > 0 ? name.slice(0, dot) : name, ext: dot > 0 ? name.slice(dot) : '', full: name });
-  });
+  }
   // How many files are below each folder. By date: newest first, and folders by their newest
   // file, so recent work rises to the top at every level. Ties and unknown times fall back
   // to the name.
@@ -130,15 +115,12 @@ function folderTree(files, root, query) {
   // order: every file in the order the tree shows them with all folders open.
   const order = [];
   (function walk(node, depth) {
-    if (!sorted) {
-      node.dirs = new Map([...node.dirs].sort((a, b) => (byDate && b[1].latest - a[1].latest) || byName(a[0], b[0])));
-      node.files.sort((a, b) => (byDate && time(b) - time(a)) || byName(a.full, b.full));
-    }
+    node.dirs = new Map([...node.dirs].sort((a, b) => (byDate && b[1].latest - a[1].latest) || byName(a[0], b[0])));
+    node.files.sort((a, b) => (byDate && time(b) - time(a)) || byName(a.full, b.full));
     for (const child of node.dirs.values()) walk(child, depth + 1);
     for (const f of node.files) { f.depth = depth; order.push(f.path); }
   })(top, 0);
-  treeCache = { files, root, query, sort, times, top, order };
-  if (!query) wholeTree = treeCache;
+  treeCache = { files, root, sort, times, top, order };
   return top;
 }
 
@@ -228,7 +210,7 @@ function activateRow(i) {
   stopFollowing();
   if (r.folder) {
     if (isCurrentRow(r)) return foldRow(i);
-    if (!filterText()) state.collapsed.delete(r.key);
+    state.collapsed.delete(r.key);
     showFolder(folderPath(r.key), { focus: false });
   } else if (r.path !== state.path) {
     openPath(r.path);
@@ -239,7 +221,7 @@ function activateRow(i) {
 
 function foldRow(i) {
   const r = tree.rows[i];
-  if (!r?.folder || filterText()) return;
+  if (!r?.folder) return;
   tree.focus = i;
   if (state.collapsed.has(r.key)) state.collapsed.delete(r.key);
   else state.collapsed.add(r.key);
@@ -314,7 +296,7 @@ function onTreeKey(e) {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   switch (e.key) {
     case 'ArrowDown': stepTo(i + 1, e.repeat); break;
-    case 'ArrowUp': i === 0 && !$('doc-filter').hidden ? focusFilter() : stepTo(i - 1, e.repeat); break;
+    case 'ArrowUp': stepTo(i - 1, e.repeat); break;
     case 'Home': stepTo(0); break;
     case 'End': stepTo(rows.length - 1); break;
     case 'PageDown': stepTo(Math.min(rows.length - 1, i + 10), e.repeat); break;
@@ -331,7 +313,7 @@ function onTreeKey(e) {
       break;
     case 'ArrowLeft': {
       if (!r.folder) return;
-      if (r.open && !filterText()) foldRow(i);
+      if (r.open) foldRow(i);
       else focusRow(rows.slice(0, i).findLastIndex((x) => x.depth < r.depth));
       break;
     }
@@ -434,33 +416,8 @@ function showFolderMenu(r, anchor, x, y) {
   showMenu(menu, anchor, x, y);
 }
 
-function focusFilter() {
-  if (changes.on) showChanges(false);
-  setSidebar(true);
-  $('doc-filter').focus();
-  $('doc-filter').select();
-}
-
-function clearFilter() {
-  const had = filterText();
-  $('doc-filter').value = '';
-  if (had) renderList();
-}
-
-// In the filter: Down goes into the list, Enter opens the first match, Esc clears it, then goes into the list.
-function onFilterKey(e) {
-  const filter = $('doc-filter');
-  if (e.key === 'ArrowDown' && tree.rows.length) focusRow(0);
-  else if (e.key === 'Enter') activateRow(tree.rows.findIndex((r) => !r.folder));
-  else if (e.key === 'Escape' && filter.value) clearFilter();
-  else if (e.key === 'Escape') focusRow(Math.max(0, tree.focus));
-  else return;
-  e.preventDefault();
-  e.stopPropagation();
-}
-
-// The files before and after the open one, in the order the sidebar shows them (filter
-// included). Files in folded folders are skipped, even when the open file is one of them.
+// The files before and after the open one, in the order the sidebar shows them.
+// Files in folded folders are skipped, even when the open file is one of them.
 function neighbours(path = state.path) {
   if (changes.on) {
     const list = changes.repo.files, at = list.findIndex((f) => f.path === path);
@@ -486,7 +443,7 @@ function collapseAll() {
       state.collapsed.add(key);
       walk(child, key);
     }
-  })(folderTree(state.files, listRoot(), ''), '');
+  })(folderTree(state.files, listRoot()), '');
   renderList();
 }
 
@@ -529,7 +486,6 @@ async function openFolder(dir, quiet = false) {
   if (!quiet) setSidebar(true);
   state.collapsed = new Set(state.stubs);
   tree.shown = null;
-  clearFilter();
   renderList();
   if (!quiet) showFolder(dir);
 }
@@ -543,7 +499,7 @@ function restRead(fold) {
         if (prefix) state.collapsed.add(prefix + name);
         walk(child, prefix + name + '/');
       }
-    })(folderTree(state.files, listRoot(), ''), '');
+    })(folderTree(state.files, listRoot()), '');
     if (state.path) reveal(state.path);
     if (browsing() && cards.key) reveal(cards.dir);
   }
