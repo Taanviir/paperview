@@ -1,0 +1,290 @@
+/// Cuts sentences into words, and says of each what the tagger wants to know. A version of spaCy's
+/// tokenizer and hashes, after the voice's own nano_frontend.py (Apache License 2.0).
+namespace voice
+
+struct Token { text: str, space: bool = false, norm: Option<str> = .None }
+
+struct Splitter {
+    prefix: Pattern
+    suffix: Pattern
+    infix: Pattern
+    url: Pattern
+    specials: Map<str, Vec<Token>>
+    symbols: Map<str, u64>
+    base_norms: Map<str, str>
+    norms: Map<u64, str>
+    /// Exceptions that splitting takes apart ("a.m." and the like), by their first piece.
+    rejoins: Map<str, Vec<Rejoin>>
+    trail: Trail = Trail {}
+}
+
+priv struct Rejoin { pieces: Vec<str>, key: str }
+
+@overflow(wrap)
+fn murmur(text: str) -> u64 {
+    let d: [u8] = text
+    let m: u64 = 0xc6a4a7935bd1e995
+    let h = 1 ^ (d.len() * m)
+    let at: u64 = 0
+    while at + 8 <= d.len() {
+        let k = std.bytes.load_u64_le(d, at) * m
+        k ^= k >> 47
+        h = (h ^ (k * m)) * m
+        at += 8
+    }
+    if at < d.len() {
+        let k: u64 = 0
+        for i in at..d.len() { k |= d[i].to_u64() << ((i - at) * 8) }
+        h = (h ^ k) * m
+    }
+    h ^= h >> 47
+    h *= m
+    h ^ (h >> 47)
+}
+
+/// Four rows of a table from one key.
+@overflow(wrap)
+fn buckets(key: u64, seed: u64, rows: u64) -> [u64; 4] {
+    let s = seed ^ 8
+    let a = (key * 0x87c37b91114253d5).rotate_left(31) * 0x4cf5ad432745937f
+    a ^= s
+    let b = s
+    a += b
+    b += a
+    a = mixed(a)
+    b = mixed(b)
+    a += b
+    b += a
+    [(a & 0xffff_ffff) % rows, (a >> 32) % rows, (b & 0xffff_ffff) % rows, (b >> 32) % rows]
+}
+
+@overflow(wrap)
+priv fn mixed(h0: u64) -> u64 {
+    let h = (h0 ^ (h0 >> 33)) * 0xff51afd7ed558ccd
+    h = (h ^ (h >> 33)) * 0xc4ceb9fe1a85ec53
+    h ^ (h >> 33)
+}
+
+fn text_of(s: [u32]) -> str {
+    let t = ""
+    for c in s { push_char(mut t, c) }
+    t
+}
+
+fn Splitter.read(json: [u8]) -> Splitter fails { Error } {
+    try { read_rules(json)? } catch {
+        std.json.Bad { .. } | std.Malformed { .. } | std.Overflow { .. } => fail .Damaged { what: "the word rules cannot be read" },
+        _ => ?
+    }
+}
+
+priv fn read_rules(json: [u8]) -> Splitter fails { Error, std.json.Bad, std.Malformed, std.Overflow } {
+    let c = std.json.Cursor.new(json)
+    let sp = Splitter {
+        prefix: Pattern.parse(c.field("prefix_search")?.as_str()?)?
+        suffix: Pattern.parse(c.field("suffix_search")?.as_str()?)?
+        infix: Pattern.parse(c.field("infix_finditer")?.as_str()?)?
+        url: Pattern.parse(c.field("url_match")?.as_str()?)?
+        specials: Map.new()
+        symbols: Map.new()
+        base_norms: Map.new()
+        norms: Map.new()
+        rejoins: Map.new()
+    }
+    let all = c.field("symbols")?
+    while all.next_field()? is .Some(f) { sp.symbols.insert(f.key_str()?, f.value.as_u64()?) }
+    all = c.field("base_norms")?
+    while all.next_field()? is .Some(f) { sp.base_norms.insert(f.key_str()?, f.value.as_str()?) }
+    all = c.field("lexeme_norm")?
+    while all.next_field()? is .Some(f) { sp.norms.insert(std.num.parse_u64(f.key_str()?)?, f.value.as_str()?) }
+    all = c.field("exceptions")?
+    let keys: Vec<str> = []
+    while all.next_field()? is .Some(f) {
+        let parts: Vec<Token> = []
+        let list = f.value
+        while list.next_elem()? is .Some(e) { parts.push(Token { text: e.field("orth")?.as_str()?, norm: e.opt_str("norm")? }) }
+        let key = f.key_str()?
+        need(!parts.is_empty(), "a word rule without words")?
+        keys.push(key.clone())
+        sp.specials.insert(key, move parts)
+    }
+    for key in keys {
+        let k = points(key)
+        if key.contains(" ") || sp.start_of(k) > 0 || sp.end_of(k) > 0 || sp.infix.find(k, 0, mut sp.trail) is .Some(_) {
+            let out: Vec<Token> = []
+            sp.span(k, false, mut out)
+            if out.len() < 2 { continue }
+            let pieces = [t.text.clone() for t in out]
+            let first = pieces[0].clone()
+            let list = sp.rejoins.get(first) ?? []
+            list.push(Rejoin { pieces, key: key.clone() })
+            sp.rejoins.insert(first, move list)
+        }
+    }
+    sp
+}
+
+priv fn Splitter.start_of(mut sp: Splitter, s: [u32]) -> u64 {
+    if sp.prefix.find(s, 0, mut sp.trail) is .Some(f) { f.to } else { 0 }
+}
+
+priv fn Splitter.end_of(mut sp: Splitter, s: [u32]) -> u64 {
+    if sp.suffix.find(s, 0, mut sp.trail) is .Some(f) { s.len() - f.from } else { 0 }
+}
+
+/// One run without spaces, with what is stuck to its ends taken off.
+priv fn Splitter.span(mut sp: Splitter, run: [u32], special: bool, mut out: Vec<Token>) {
+    let from: u64 = 0
+    let to = run.len()
+    let after: Vec<str> = []
+    let whole = false
+    loop {
+        if from == to { break }
+        if special && sp.specials.contains(text_of(run[from..to])) {
+            whole = true
+            break
+        }
+        let pre = sp.start_of(run[from..to])
+        if pre > 0 && special && sp.specials.contains(text_of(run[from + pre..to])) {
+            out.push(Token { text: text_of(run[from..from + pre]) })
+            from += pre
+            whole = true
+            break
+        }
+        let suf = sp.end_of(run[from + pre..to])
+        if suf > 0 && special && sp.specials.contains(text_of(run[from..to - suf])) {
+            after.push(text_of(run[to - suf..to]))
+            to -= suf
+            whole = true
+            break
+        }
+        if pre > 0 { out.push(Token { text: text_of(run[from..from + pre]) }) }
+        if suf > 0 { after.push(text_of(run[to - suf..to])) }
+        from += pre
+        to -= suf
+        if pre + suf == 0 { break }
+    }
+    if from < to {
+        let s = run[from..to]
+        if whole { sp.push_special(text_of(s), mut out) } else if sp.url.find(s, 0, mut sp.trail) is .Some(_) { out.push(Token { text: text_of(s) }) } else {
+            let start: u64 = 0
+            let at: u64 = 0
+            while sp.infix.find(s, at, mut sp.trail) is .Some(f) {
+                at = if f.to == f.from { f.to + 1 } else { f.to }
+                if f.from == 0 { continue }
+                if f.from != start { out.push(Token { text: text_of(s[start..f.from]) }) }
+                if f.to > f.from { out.push(Token { text: text_of(s[f.from..f.to]) }) }
+                start = f.to
+                if at > s.len() { break }
+            }
+            if start < s.len() { out.push(Token { text: text_of(s[start..]) }) }
+        }
+    }
+    for i in 0..after.len() { out.push(Token { text: after[after.len() - 1 - i].clone() }) }
+}
+
+priv fn Splitter.push_special(sp: Splitter, key: str, mut out: Vec<Token>) {
+    if sp.specials.get_view(key) is .Some(parts) { for t in parts.view_of() { out.push(t.clone()) } }
+}
+
+/// The words of a text that has single spaces only, and none at its ends.
+fn Splitter.split(mut sp: Splitter, text: str) -> Vec<Token> {
+    let out: Vec<Token> = []
+    for run in text.split(" ") {
+        let before = out.len()
+        if sp.specials.contains(run) { sp.push_special(run, mut out) } else { sp.span(points(run), true, mut out) }
+        if out.len() > before { out[out.len() - 1].space = true }
+    }
+    if out.len() > 0 { out[out.len() - 1].space = false }
+    sp.rejoin(move out)
+}
+
+priv struct Joined { from: u64, to: u64, key: str }
+
+priv fn Splitter.rejoin(sp: Splitter, move tokens: Vec<Token>) -> Vec<Token> {
+    let spans: Vec<Joined> = []
+    for i in 0..tokens.len() {
+        if sp.rejoins.get_view(tokens[i].text) is .Some(list) {
+            for r in list.view_of() {
+                let to = i + r.pieces.len()
+                if to > tokens.len() { continue }
+                let same = true
+                let all = ""
+                for j in i..to {
+                    same = same && tokens[j].text == r.pieces[j - i]
+                    all.push(tokens[j].text)
+                    if j + 1 < to && tokens[j].space { all.push(" ") }
+                }
+                if same && all == r.key { spans.push(Joined { from: i, to, key: r.key.clone() }) }
+            }
+        }
+    }
+    if spans.is_empty() { return move tokens }
+    spans.sort_by { a, b => if a.to - a.from != b.to - b.from { (b.to - b.from).cmp(a.to - a.from) } else { a.from.cmp(b.from) } }
+    let seen: Vec<bool> = Vec.filled(tokens.len(), false)
+    let kept: Map<u64, u64> = Map.new()
+    for k in 0..spans.len() {
+        let s = spans[k]
+        if !seen[s.from] && !seen[s.to - 1] { kept.insert(s.from, k) }
+        for j in s.from..s.to { seen[j] = true }
+    }
+    let out: Vec<Token> = []
+    let i: u64 = 0
+    while i < tokens.len() {
+        if kept.lookup(i) is .Some(k) {
+            sp.push_special(spans[k].key, mut out)
+            out[out.len() - 1].space = tokens[spans[k].to - 1].space
+            i = spans[k].to
+        } else {
+            out.push(tokens[i].clone())
+            i += 1
+        }
+    }
+    out
+}
+
+priv fn Splitter.id(sp: Splitter, s: str) -> u64 { sp.symbols.lookup(s) ?? murmur(s) }
+
+priv fn Splitter.norm(sp: Splitter, t: Token) -> str {
+    if t.norm is .Some(n) { return n.clone() }
+    if sp.base_norms.lookup(t.text) is .Some(n) { return n }
+    if sp.norms.lookup(murmur(t.text)) is .Some(n) { return n }
+    lower(t.text)
+}
+
+/// Letters and digits as X, x and d, at most four of the same in a row.
+priv fn shape(all: [u32]) -> str {
+    if all.len() >= 100 { return "LONG" }
+    let out = ""
+    let run: u64 = 0
+    let last: u32 = 0
+    for c in all {
+        let kind = kind_of(c)
+        let s: u32 = if kind & CAPITAL != 0 { 'X' } else if kind & LETTER != 0 { 'x' } else if kind & DIGIT != 0 { 'd' } else { c }
+        run = if s == last { run + 1 } else { 1 }
+        last = s
+        if run <= 4 { push_char(mut out, s) }
+    }
+    out
+}
+
+/// What the tagger reads: six things about each word, each as four rows of a table.
+fn Splitter.rows(sp: Splitter, seeds: [u64], rows: [u64], tokens: [Token]) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for t in tokens {
+        let all = points(t.text)
+        let n = all.len()
+        let blank = n > 0
+        for c in all { blank = blank && is_space(c) }
+        let keys = [
+            sp.id(sp.norm(t)),
+            sp.id(text_of(all[0..std.num.min(n, 1)])),
+            sp.id(text_of(all[n - std.num.min(n, 3)..n])),
+            sp.id(shape(all)),
+            if t.space { 1 } else { 0 },
+            if blank { 1 } else { 0 },
+        ]
+        for j in 0u64..6 { for row in buckets(keys[j], seeds[j], rows[j]) { out.push(row.to_i64()) } }
+    }
+    out
+}

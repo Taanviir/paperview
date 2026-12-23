@@ -1,0 +1,284 @@
+/// Words that are in no list. After g2p_en and the voice's own nano_frontend.py (Apache License
+/// 2.0).
+namespace voice
+
+priv const ARPABET: str = "<pad> <unk> <s> </s> AA0 AA1 AA2 AE0 AE1 AE2 AH0 AH1 AH2 AO0 AO1 AO2 AW0 AW1 AW2 AY0 AY1 AY2 B CH D DH EH0 EH1 EH2 ER0 ER1 ER2 EY0 EY1 EY2 F G HH IH0 IH1 IH2 IY0 IY1 IY2 JH K L M N NG OW0 OW1 OW2 OY0 OY1 OY2 P R S SH T TH UH0 UH1 UH2 UW UW0 UW1 UW2 V W Y Z ZH"
+
+priv fn sound_of(p: str) -> str {
+    match p {
+        "AA" => "ɑ", "AE" => "æ", "AO" => "ɔ", "AW" => "W", "AY" => "I", "EH" => "ɛ", "EY" => "A", "IH" => "ɪ", "IY" => "i", "OW" => "O", "OY" => "Y", "UH" => "ʊ", "UW" => "u",
+        "B" => "b", "CH" => "ʧ", "D" => "d", "DH" => "ð", "F" => "f", "G" => "ɡ", "HH" => "h", "JH" => "ʤ", "K" => "k", "L" => "l", "M" => "m", "N" => "n", "NG" => "ŋ", "P" => "p", "R" => "ɹ",
+        "S" => "s", "SH" => "ʃ", "T" => "t", "TH" => "θ", "V" => "v", "W" => "w", "Y" => "j", "Z" => "z", "ZH" => "ʒ",
+        _ => "",
+    }
+}
+
+priv fn is_vowel(p: str) -> bool { p.ends_with("0") || p.ends_with("1") || p.ends_with("2") || p == "UW" }
+
+priv fn among(p: str, all: str) -> bool { !p.is_empty() && all.contains(" $p ") }
+
+/// The voice's own signs for sounds written the American way.
+fn from_arpabet(ps: [str], word: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < ps.len() {
+        let p = ps[i].clone()
+        let prev = if i > 0 { ps[i - 1].clone() } else { "" }
+        let next = if i + 1 < ps.len() { ps[i + 1].clone() } else { "" }
+        let after = if i + 2 < ps.len() { ps[i + 2].clone() } else { "" }
+        if p == "T" && is_vowel(prev) && next == "AH0" && after == "N" && !(i + 3 < ps.len() && is_vowel(ps[i + 3])) {
+            out.push("ʔn")
+            i += 3
+            continue
+        }
+        if is_vowel(p) {
+            let base = p.replace("0", "").replace("1", "").replace("2", "")
+            let weak = !p.ends_with("1") && !p.ends_with("2")
+            if p.ends_with("1") { out.push(PRIMARY) } else if p.ends_with("2") { out.push(SECONDARY) }
+            if base == "AH" {
+                let syllable = !prev.is_empty() && ((next == "L" && after.is_empty() && !is_vowel(prev) && !among(prev, " L R Y W SH ZH CH JH "))
+                    || (next == "N" && among(prev, " T D S Z ") && !is_vowel(after)))
+                out.push(if !weak { "ʌ" } else if syllable { "ᵊ" } else { "ə" })
+            } else if base == "ER" { out.push(if weak { "əɹ" } else { "ɜɹ" }) } else if base == "IH" && weak && ((next == "D" && after.is_empty() && among(prev, " T D "))
+                || (next == "S" && after == "T" && i + 3 == ps.len() && word.ends_with("est"))
+                || (next == "Z" && after.is_empty() && among(prev, " S Z SH ZH CH JH "))) { out.push("ᵻ") } else { out.push(sound_of(base)) }
+        } else if p == "T" && (is_vowel(prev) || prev == "R") && next.ends_with("0") { out.push("ɾ") } else { out.push(sound_of(p)) }
+        i += 1
+    }
+    out
+}
+
+/// Tensors of floats by their names, from a .safetensors file. `want` picks them.
+fn read_tensors(b: [u8], want: str -> bool) -> Map<str, Tensor> fails { Error } {
+    need(b.len() >= 8, "a file of tensors that breaks off")?
+    let size = std.bytes.load_u64_le(b, 0)
+    need(size <= b.len() - 8, "a file of tensors that breaks off")?
+    let rest = b[8 + size..]
+    let out: Map<str, Tensor> = Map.new()
+    try {
+        let c = std.json.Cursor.new(b[8..8 + size])
+        while c.next_field()? is .Some(f) {
+            let name = f.key_str()?
+            if name == "__metadata__" || !want(name) { continue }
+            need(f.value.field("dtype")?.as_str()? == "F32", "a file of tensors that are not floats")?
+            let dims: Vec<u64> = []
+            let shape = f.value.field("shape")?
+            while shape.next_elem()? is .Some(d) { dims.push(d.as_u64()?) }
+            let ends = f.value.field("data_offsets")?
+            let from = ends.index(0)?.as_u64()?
+            let to = ends.index(1)?.as_u64()?
+            need(from <= to && to <= rest.len() && to - from == volume(dims)? * 4, "a tensor outside of its file")?
+            out.insert(name, Tensor { dims, f: floats_of(rest[from..to]) })
+        }
+    } catch {
+        std.json.Bad { .. } => fail .Damaged { what: "a file of tensors cannot be read" },
+        _ => ?
+    }
+    out
+}
+
+/// A small network that reads a word's letters and says how it probably sounds.
+struct Guesser { t: Map<str, Tensor> }
+
+priv const WIDTH: u64 = 256
+
+fn Guesser.new(file: [u8]) -> Guesser fails { Error } {
+    let g = Guesser { t: read_tensors(file, { _ => true })? }
+    for (name, rows) in [("enc_emb", 29u64), ("dec_emb", 74), ("enc_w_ih", 768), ("enc_w_hh", 768), ("dec_w_ih", 768), ("dec_w_hh", 768), ("fc_w", 74)] {
+        let ok = false
+        if g.t.get_view(name) is .Some(t) { ok = t.dims == [rows, WIDTH] }
+        need(ok, "the network for unknown words is not whole")?
+    }
+    for (name, rows) in [("enc_b_ih", 768u64), ("enc_b_hh", 768), ("dec_b_ih", 768), ("dec_b_hh", 768), ("fc_b", 74)] {
+        let ok = false
+        if g.t.get_view(name) is .Some(t) { ok = t.dims == [rows] }
+        need(ok, "the network for unknown words is not whole")?
+    }
+    g
+}
+
+priv fn times(w: Tensor, bias: Tensor, x: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for r in 0..w.dims[0] {
+        let sum = all_of(0.0)
+        let at: u64 = 0
+        while at < WIDTH {
+            sum = fma8(load8(w.f, r * WIDTH + at), load8(x, at), sum)
+            at += LANES
+        }
+        out.push(bias.f[r] + std.simd.f32x8.reduce_add(sum))
+    }
+    out
+}
+
+priv fn Guesser.step(g: Guesser, part: str, x: [f32], h: Vec<f32>) -> Vec<f32> fails { NotFound } {
+    let a = times(g.t.get_view("${part}_w_ih") ?? fail NotFound {}, g.t.get_view("${part}_b_ih") ?? fail NotFound {}, x)
+    let b = times(g.t.get_view("${part}_w_hh") ?? fail NotFound {}, g.t.get_view("${part}_b_hh") ?? fail NotFound {}, h)
+    let out: Vec<f32> = []
+    for i in 0..WIDTH {
+        let reset = sigmoid(a[i] + b[i])
+        let keep = sigmoid(a[WIDTH + i] + b[WIDTH + i])
+        out.push((1.0 - keep) * (a[2 * WIDTH + i] + reset * b[2 * WIDTH + i]).tanh() + keep * h[i])
+    }
+    out
+}
+
+priv fn sigmoid(x: f32) -> f32 { 1.0 / (1.0 + (-x).exp()) }
+
+/// How a word of plain small letters probably sounds.
+fn Guesser.say(g: Guesser, w: str) -> Option<str> {
+    let b: [u8] = w
+    for c in b { if c < 'a' || c > 'z' { return .None } }
+    if b.is_empty() || b.len() > 1000 { return .None }
+    (try g.spell(b)).ok() ?? .None
+}
+
+priv fn Guesser.spell(g: Guesser, b: [u8]) -> Option<str> fails { NotFound } {
+    let names = ARPABET.split(" ")
+    let h: Vec<f32> = Vec.filled(WIDTH, 0.0)
+    let letters = g.t.get_view("enc_emb") ?? fail NotFound {}
+    for i in 0..b.len() + 1 {
+        let row: u64 = if i < b.len() { (b[i] - 94).to_u64() } else { 2 }
+        h = g.step("enc", letters.f[row * WIDTH..(row + 1) * WIDTH], h)?
+    }
+    let out: Vec<str> = []
+    let last: u64 = 2
+    let sounds = g.t.get_view("dec_emb") ?? fail NotFound {}
+    while out.len() < 20 {
+        h = g.step("dec", sounds.f[last * WIDTH..(last + 1) * WIDTH], h)?
+        let scores = times(g.t.get_view("fc_w") ?? fail NotFound {}, g.t.get_view("fc_b") ?? fail NotFound {}, h)
+        last = highest(scores)
+        if last <= 3 { break }
+        out.push(names[last].clone())
+    }
+    if out.is_empty() { .None } else { .Some(from_arpabet(out, std.text.from_utf8_lossy(b))) }
+}
+
+fn highest(xs: [f32]) -> u64 {
+    let best: u64 = 0
+    for i in 0..xs.len() { if xs[i] > xs[best] { best = i } }
+    best
+}
+
+/// The long list of rarer words, and the network after it.
+struct Fallback { table: Lines, guesser: Guesser }
+
+priv const LINKS: str = ";:,.!?—…\"“”"
+
+fn Fallback.look(x: Fallback, w: str) -> Option<str> {
+    if w.is_empty() { .None } else { x.table.find("", w) }
+}
+
+/// Where a small letter is followed by a capital.
+priv fn humps(w: str) -> Vec<str> {
+    let b: [u8] = w
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 1..b.len() {
+        if b[i - 1] >= 'a' && b[i - 1] <= 'z' && b[i] >= 'A' && b[i] <= 'Z' {
+            out.push(w[from..i].clone())
+            from = i
+        }
+    }
+    if from < b.len() { out.push(w[from..].clone()) }
+    out
+}
+
+priv fn Fallback.word(x: Fallback, w0: str, p: Pieces, depth: u64) -> Option<str> {
+    if depth > 60 { return .None }
+    let w = w0.replace("’", "'")
+    while w.starts_with("'") { w = w[1..].clone() }
+    while w.ends_with("'") { w = w[..w.len() - 1].clone() }
+    let parts = humps(w)
+    if parts.len() > 1 {
+        let said: Vec<str> = []
+        for part in parts { said.push(x.word(part, p, depth + 1) ?? "") }
+        if parts[0] == "Mc" { said[0] = (if said[1].starts_with("k") || said[1].starts_with("ɡ") { "mə" } else { "mək" }).clone() }
+        let out = ""
+        for s in said {
+            if s.is_empty() { continue }
+            if !out.is_empty() { out.push(" ") }
+            out.push(s)
+        }
+        return .Some(out)
+    }
+    let low = lower(w)
+    if x.look(low) is .Some(s) { return .Some(s) }
+    if x.look(p.fold(low)) is .Some(s) { return .Some(s) }
+    if (try w.rfind("'")).ok() is .Some(cut) {
+        let head = w[..cut]
+        let tail = lower(w[cut + 1..])
+        let ending: Option<str> = match tail { "s" => .Some(""), "ll" => .Some("l"), "d" => .Some("d"), "ve" => .Some("v"), "re" => .Some("ɹ"), "t" => .Some("t"), "m" => .Some("m"), _ => .None }
+        if !head.is_empty() && ending is .Some(_) {
+            let said = x.word(head, p, depth + 1) ?? ""
+            if tail == "s" {
+                if said.is_empty() { return .Some(said) }
+                let h = lower(head)
+                let hiss = h.ends_with("s") || h.ends_with("x") || h.ends_with("z") || h.ends_with("sh") || h.ends_with("ch")
+                return .Some("$said${if hiss { "ᵻz" } else { "z" }}")
+            }
+            return .Some("$said${ending ?? ""}")
+        }
+        let first = w.find("'") ?? 0
+        let start = w[..first]
+        let short: Option<str> = match lower(start) { "o" => .Some("O"), "d" => .Some("d"), "l" => .Some("l"), _ => x.word(start, p, depth + 1) }
+        return .Some("${short ?? ""}${x.word(w[first + 1..], p, depth + 1) ?? ""}")
+    }
+    x.guesser.say(p.fold(lower(w.replace("æ", "ae").replace("œ", "oe").replace("Æ", "Ae").replace("Œ", "Oe"))))
+}
+
+/// Text cut where letters, digits, spaces and signs meet. Letters go on over a quote.
+priv fn runs_of(text: str) -> Vec<str> {
+    let s = points(text)
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at < s.len() {
+        let from = at
+        let kind = kind_of(s[at])
+        at += 1
+        if kind & (LETTER | OTHER_NUMBER) != 0 {
+            while at < s.len() {
+                if is_kind(s[at], LETTER | OTHER_NUMBER) { at += 1 } else if at + 1 < s.len() && (s[at] == 0x27 || s[at] == 0x2019) && is_kind(s[at + 1], LETTER | OTHER_NUMBER) { at += 2 } else { break }
+            }
+        } else if kind & DIGIT != 0 { while at < s.len() && is_kind(s[at], DIGIT) { at += 1 } } else if is_space(s[from]) { while at < s.len() && is_space(s[at]) { at += 1 } }
+        out.push(text_of(s[from..at]))
+    }
+    out
+}
+
+priv fn run_kind(r: str) -> str {
+    let c = points(r)[0]
+    if is_kind(c, LETTER) { "L" } else if is_kind(c, DIGIT) { "D" } else if is_space(c) { " " } else { r.clone() }
+}
+
+fn Fallback.say(x: Fallback, text: str, lexicon: Lexicon, p: Pieces) -> Option<str> {
+    if humps(text).len() < 2 && x.look(lower(text)) is .Some(s) { return .Some(s) }
+    let runs = runs_of(text)
+    let kinds: Vec<str> = []
+    for r in runs { kinds.push(run_kind(r)) }
+    let out = ""
+    for i in 0..runs.len() {
+        let k = kinds[i]
+        let prev = if i > 0 { kinds[i - 1].clone() } else { "" }
+        let next = if i + 1 < runs.len() { kinds[i + 1].clone() } else { "" }
+        if k == "L" || k == "D" {
+            let said = ""
+            if k == "L" { said = x.word(runs[i], p, 0) ?? "" } else if x.look(runs[i]) is .Some(s) { said = s } else { said = std.text.join(lexicon.say_words(cardinal(runs[i])), " ") }
+            if said.is_empty() { continue }
+            if !out.is_empty() && (prev == "L" || prev == "D") && prev != k { out.push(" ") }
+            out.push(said)
+        } else if k == "-" {
+            if prev == "D" && next == "D" { out.push(" ${x.word("dash", p, 0) ?? ""} ") } else if !(prev == "L" && next == "L") { out.push(" ") }
+        } else if one_of(LINKS, k) { out.push(k) } else if k == "–" || k == " " { out.push(" ") } else {
+            let name = match k { "+" => "plus", "°" => "degrees", "%" => "percent", "&" => "and", "=" => "equals", "@" => "at", "/" => "slash", _ => "" }
+            if !name.is_empty() { out.push(" ${x.word(name, p, 0) ?? ""} ") }
+        }
+    }
+    let tidy = ""
+    for part in out.split(" ") {
+        if part.is_empty() { continue }
+        if !tidy.is_empty() { tidy.push(" ") }
+        tidy.push(part)
+    }
+    if tidy.is_empty() { .None } else { .Some(tidy) }
+}

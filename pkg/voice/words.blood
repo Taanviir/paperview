@@ -1,0 +1,335 @@
+/// A sentence to the sounds the voice reads. After the voice's own nano_frontend.py, which builds
+/// on misaki and Kokoro by hexgrad (Apache License 2.0).
+namespace voice
+
+priv const JUNK: str = "',-._‘’/"
+priv const DIPHTHONGS: str = "AIOQWYʤʧ"
+priv const PIECES: str = r"^['‘’]+|\p{Lu}(?=\p{Lu}\p{Ll})|(?:^-)?(?:\d?[,.]?\d)+|[-_]+|['‘’]{2,}|\p{L}*?(?:['‘’]\p{L})*?\p{Ll}(?=\p{Lu})|\p{L}+(?:['‘’]\p{L})*|[^-_\p{L}'‘’\d]|['‘’]+$"
+/// The most sounds the voice was made for at once.
+priv const MOST_SOUNDS: u64 = 510
+
+struct Word {
+    text: str
+    tag: str
+    space: bool = false
+    /// Whether nothing is written right before it.
+    head: bool = true
+    apart: bool = false
+    currency: str = ""
+    alias: Option<str> = .None
+    sound: Option<str> = .None
+}
+
+/// What the voice takes: a number for each sound and for the tag of its word, and which word it
+/// belongs to.
+struct Sounds { ids: Vec<i64> = [], tags: Vec<i64> = [], word: Vec<Option<u64>> = [] }
+
+struct Speller {
+    splitter: Splitter
+    pieces: Pattern
+    characters: Pieces
+    lexicon: Lexicon
+    /// The rarer words, packed until one is needed.
+    rare: Vec<u8>
+    fallback: Option<Fallback> = .None
+    guesser: Vec<u8>
+    vocab: Map<str, i64>
+    tag_ids: Map<str, i64>
+    seeds: Vec<u64>
+    rows: Vec<u64>
+    labels: Vec<str>
+}
+
+struct SpellerFiles { config: Vec<u8>, tokenizer: Vec<u8>, tagger: Vec<u8>, guesser: Vec<u8>, lexicon: Vec<u8>, rare: Vec<u8>, british: bool }
+
+fn Speller.new(move f: SpellerFiles) -> Speller fails { Error } {
+    let SpellerFiles { config, tokenizer, tagger, guesser, lexicon, rare, british } = move f
+    let s = Speller {
+        splitter: Splitter.read(tokenizer)?
+        pieces: Pattern.parse(PIECES)?
+        characters: Pieces.new()
+        lexicon: Lexicon { lines: Lines.new(lexicon, true)?, british }
+        rare
+        guesser
+        vocab: Map.new()
+        tag_ids: Map.new()
+        seeds: []
+        rows: []
+        labels: []
+    }
+    try {
+        let c = std.json.Cursor.new(config)
+        let all = c.field("vocab")?
+        while all.next_field()? is .Some(x) { s.vocab.insert(x.key_str()?, x.value.as_i64()?) }
+        all = c.field("tags")?
+        while all.next_field()? is .Some(x) { s.tag_ids.insert(x.key_str()?, x.value.as_i64()?) }
+        c = std.json.Cursor.new(tagger)
+        let list = c.field("seeds")?
+        while list.next_elem()? is .Some(x) { s.seeds.push(x.as_u64()?) }
+        list = c.field("rows")?
+        while list.next_elem()? is .Some(x) { s.rows.push(x.as_u64()?) }
+        list = c.field("labels")?
+        while list.next_elem()? is .Some(x) { s.labels.push(x.as_str()?) }
+    } catch { std.json.Bad { .. } => fail .Damaged { what: "the settings cannot be read" } }
+    need(s.seeds.len() == 6 && s.rows.len() == 6 && !s.rows.contains(0) && s.labels.len() > 0 && s.vocab.contains(" "), "the settings are not whole")?
+    s
+}
+
+/// Words that belong together. When they were written without a space between them, how each is
+/// said depends on the others.
+priv struct Group { words: Vec<Word>, open: bool }
+
+/// Words cut at capitals, digits and hyphens.
+priv fn regroup(tokens: [Word], pieces: Pattern, mut trail: Trail) -> Vec<Group> {
+    let out: Vec<Group> = []
+    let currency = ""
+    for i in 0..tokens.len() {
+        let token = tokens[i]
+        let text = points(token.text)
+        let parts: Vec<Word> = []
+        let at: u64 = 0
+        while at < text.len() {
+            let .Some(f) = pieces.find(text, at, mut trail) else { break }
+            if f.to == f.from { break }
+            parts.push(Word { text: text_of(text[f.from..f.to]), tag: token.tag.clone() })
+            at = f.to
+        }
+        if parts.is_empty() { parts.push(Word { text: token.text.clone(), tag: token.tag.clone() }) }
+        let last = parts.len() - 1
+        parts[last].space = token.space
+        for j in 0..parts.len() {
+            let t = parts[j].clone()
+            if t.tag == "$" && (t.text == "$" || t.text == "£" || t.text == "€") {
+                currency = t.text.clone()
+                t.sound = .Some("")
+            } else if t.tag == ":" && (t.text == "-" || t.text == "–") { t.sound = .Some("—") } else if is_sign(t.tag) && !is_latin(t.text) { t.sound = .Some(sign_sound(t.tag, t.text)) } else if !currency.is_empty() {
+                if t.tag != "CD" { currency = "" } else if j == last && !(i + 1 < tokens.len() && tokens[i + 1].tag == "CD") { t.currency = currency.clone() }
+            } else if j > 0 && j < last && t.text == "2" && is_alpha(from_end(parts[j - 1].text, 0)) && is_alpha(char_str(points(parts[j + 1].text)[0])) { t.alias = .Some("to") }
+            if t.alias is .Some(_) || t.sound is .Some(_) {
+                out.push(Group { words: [t], open: false })
+                continue
+            }
+            let n = out.len()
+            if n > 0 && out[n - 1].open && !out[n - 1].words[out[n - 1].words.len() - 1].space {
+                t.head = false
+                out[n - 1].words.push(t)
+            } else {
+                let open = !t.space
+                out.push(Group { words: [t], open })
+            }
+        }
+    }
+    out
+}
+
+priv fn is_sign(tag: str) -> bool {
+    match tag { "." | "," | "-LRB-" | "-RRB-" | "``" | "\"\"" | "''" | ":" | "$" | "#" | "NFP" => true, _ => false }
+}
+
+priv fn is_latin(s: str) -> bool {
+    let b: [u8] = s
+    for c in b { if !((c | 32) >= 'a' && (c | 32) <= 'z') { return false } }
+    !b.is_empty()
+}
+
+priv fn sign_sound(tag: str, text: str) -> str {
+    match tag { "-LRB-" => return "(", "-RRB-" => return ")", "``" => return "“", "\"\"" | "''" => return "”", _ => {} }
+    let out = ""
+    for c in points(text) {
+        let x = char_str(c)
+        if one_of(";:,.!?—…\"“”", x) { out.push(x) }
+    }
+    out
+}
+
+/// The words as one, with what is said of them joined when `saying`.
+priv fn joined(words: [Word], saying: bool) -> Word {
+    let text = ""
+    let sound = ""
+    let currency = ""
+    let best: u64 = 0
+    let most: u64 = 0
+    for i in 0..words.len() {
+        let t = words[i]
+        text.push(t.text)
+        if i + 1 < words.len() && t.space { text.push(" ") }
+        let weight: u64 = 0
+        for c in points(t.text) { weight += if is_lower(char_str(c)) { 1 } else { 2 } }
+        if i == 0 || weight > most {
+            best = i
+            most = weight
+        }
+        // In JavaScript's order the dollar comes first and the euro last.
+        if !t.currency.is_empty() && (currency.is_empty() || t.currency > currency) { currency = t.currency.clone() }
+        let said = t.sound ?? ""
+        if t.apart && !sound.is_empty() && !sound.ends_with(" ") && !said.is_empty() { sound.push(" ") }
+        sound.push(said)
+    }
+    Word { text, tag: words[best].tag.clone(), space: words[words.len() - 1].space, head: words[0].head, apart: words[0].apart, currency, sound: if saying { .Some(sound) } else { .None } }
+}
+
+/// In a word made of parts, only some keep their full stress.
+priv fn settle(mut words: Vec<Word>) {
+    let text = joined(words, false).text
+    let kinds: [bool; 3] = [false; 3]
+    for c in points(text) {
+        if JUNK.contains(char_str(c)) { continue }
+        let k: u64 = if is_kind(c, LETTER) { 0 } else if c >= '0' && c <= '9' { 1 } else { 2 }
+        kinds[k] = true
+    }
+    let count: u64 = 0
+    for k in kinds { if k { count += 1 } }
+    let apart = text.contains(" ") || text.contains("/") || count > 1
+    let n = words.len()
+    for i in 0..n {
+        if words[i].sound is .None {
+            if i + 1 == n && one_of(PAUSES, words[i].text) && points(words[i].text).len() == 1 { words[i].sound = .Some(words[i].text.clone()) } else if every_in(words[i].text, JUNK) { words[i].sound = .Some("") }
+        } else if i > 0 { words[i].apart = apart }
+    }
+    if apart { return }
+    // Whether it has the main stress, how long it is, and where it stands.
+    let said: Vec<(u64, u64, u64)> = []
+    let high: u64 = 0
+    for i in 0..n {
+        let s = words[i].sound ?? ""
+        if s.is_empty() { continue }
+        let weight: u64 = 0
+        for c in points(s) { weight += if DIPHTHONGS.contains(char_str(c)) { 2 } else { 1 } }
+        let main: u64 = if s.contains(PRIMARY) { 1 } else { 0 }
+        high += main
+        said.push((main, weight, i))
+    }
+    if said.len() == 2 && units(words[said[0].2].text) == 1 {
+        soften(mut words[said[1].2])
+        return
+    }
+    if said.len() < 2 || high <= (said.len() + 1) / 2 { return }
+    said.sort()
+    for k in 0..said.len() / 2 { soften(mut words[said[k].2]) }
+}
+
+priv fn soften(mut w: Word) { w.sound = stressed(w.sound, .Some(-0.5)) }
+
+priv fn plain_quotes(s: str) -> str { s.replace("‘", "'").replace("’", "'") }
+
+/// How a word is said by the lists and rules, if they know it.
+priv fn Speller.known(s: Speller, w: Word, next: Next) -> Option<str> {
+    let text = if w.alias is .Some(a) { a.clone() } else { w.text.clone() }
+    s.lexicon.say(s.characters.join(plain_quotes(text)), w.tag, w.currency, w.head, next)
+}
+
+priv fn Speller.unknown(mut s: Speller, text: str) -> Option<str> fails { Error } {
+    if s.fallback is .None {
+        s.fallback = .Some(Fallback { table: Lines.new(s.rare, false)?, guesser: Guesser.new(s.guesser)? })
+        s.rare = []
+        s.guesser = []
+    }
+    if s.fallback is .Some(f) { f.say(text, s.lexicon, s.characters) } else { .None }
+}
+
+/// Finds the longest runs of the parts that are words, from the right.
+priv fn Speller.say_parts(mut s: Speller, mut w: Vec<Word>, next0: Next) -> Next fails { Error } {
+    let next = next0
+    let left: u64 = 0
+    let right = w.len()
+    while left < right {
+        let open = true
+        for i in left..right { open = open && w[i].alias is .None && w[i].sound is .None }
+        let whole = joined(w[left..right], false)
+        let sound = if open { s.known(whole, next) ?? "" } else { "" }
+        if !sound.is_empty() {
+            for i in left..right { w[i].sound = .Some(if i == left { sound.clone() } else { "" }) }
+            next = next.before(sound, whole.text, whole.tag)
+            right = left
+            left = 0
+        } else if left + 1 < right { left += 1 } else {
+            right -= 1
+            left = 0
+            if w[right].sound is .Some(_) { continue }
+            if every_in(w[right].text, JUNK) { w[right].sound = .Some("") } else {
+                let all = s.unknown(joined(w, false).text)?
+                for i in 0..w.len() { w[i].sound = if i == 0 { all } else { .Some("") } }
+                return next
+            }
+        }
+    }
+    settle(mut w)
+    next
+}
+
+/// The words of a sentence, each with its tag and sound. `scores` has what the tagger found for
+/// each of `tokens`.
+fn Speller.words(mut s: Speller, tokens: [Token], scores: [f32]) -> Vec<Word> fails { Error } {
+    let wide = s.labels.len()
+    need(scores.len() == tokens.len() * wide, "the tagger left words out")?
+    let tagged: Vec<Word> = []
+    for i in 0..tokens.len() {
+        tagged.push(Word { text: tokens[i].text.clone(), space: tokens[i].space, tag: s.labels[highest(scores[i * wide..(i + 1) * wide])].clone() })
+    }
+    let trail = Trail {}
+    let groups = regroup(tagged, s.pieces, mut trail)
+    let next = Next {}
+    // From the end back, since how a word is said depends on the one after it.
+    for k in 0..groups.len() {
+        let at = groups.len() - 1 - k
+        if groups[at].words.len() > 1 {
+            let words = std.mem.replace(mut groups[at].words, [])
+            next = s.say_parts(mut words, next)?
+            groups[at].words = move words
+            continue
+        }
+        let w = groups[at].words[0].clone()
+        if w.sound is .None {
+            w.sound = s.known(w, next)
+            if w.sound is .None { w.sound = s.unknown(w.text)? }
+        }
+        next = next.before(w.sound ?? "", w.text, w.tag)
+        groups[at].words[0] = move w
+    }
+    let out: Vec<Word> = []
+    for g in groups {
+        let w = if g.words.len() == 1 { g.words[0].clone() } else { joined(g.words, true) }
+        w.sound = .Some((w.sound ?? "").replace("ɾ", "T").replace("ʔ", "t"))
+        out.push(w)
+    }
+    out
+}
+
+/// None when there is nothing to say.
+fn Speller.sounds(s: Speller, words: [Word]) -> Option<Sounds> {
+    let gap = s.vocab.lookup(" ") ?? 0
+    let blank = s.tag_ids.lookup("<sp>") ?? 0
+    let all = Sounds {}
+    for i in 0..words.len() {
+        let w = words[i]
+        let tag = s.tag_ids.lookup(w.tag) ?? 0
+        for c in points(w.sound ?? "") {
+            if s.vocab.lookup(char_str(c)) is .Some(id) {
+                all.ids.push(id)
+                all.tags.push(tag)
+                all.word.push(.Some(i))
+            }
+        }
+        if w.space {
+            all.ids.push(gap)
+            all.tags.push(blank)
+            all.word.push(.None)
+        }
+    }
+    let from: u64 = 0
+    let to = all.ids.len()
+    while from < to && all.ids[from] == gap { from += 1 }
+    while to > from && all.ids[to - 1] == gap { to -= 1 }
+    if from == to { return .None }
+    to = std.num.min(to, from + MOST_SOUNDS)
+    let out = Sounds { ids: [0], tags: [0], word: [.None] }
+    for i in from..to {
+        out.ids.push(all.ids[i])
+        out.tags.push(all.tags[i])
+        out.word.push(all.word[i])
+    }
+    out.ids.push(0)
+    out.tags.push(0)
+    out.word.push(.None)
+    .Some(out)
+}

@@ -1,0 +1,488 @@
+/// Steps that only move numbers around.
+namespace voice
+
+/// How two tensors are walked together to make a third: the sizes, and how far each side goes on
+/// for every one of them. Sizes that can be walked as one are one.
+struct Plan { dims: Vec<u64>, a: Vec<u64>, b: Vec<u64> }
+
+/// The sizes of what comes from two tensors, where a size of 1 goes with any other.
+fn shared_dims(a: [u64], b: [u64]) -> Vec<u64> fails { Error } {
+    let rank = std.num.max(a.len(), b.len())
+    let out: Vec<u64> = []
+    for i in 0..rank {
+        let x = if i + a.len() >= rank { a[i + a.len() - rank] } else { 1 }
+        let y = if i + b.len() >= rank { b[i + b.len() - rank] } else { 1 }
+        need(x == y || x == 1 || y == 1, "two tensors do not fit together")?
+        out.push(if x == 1 { y } else { x })
+    }
+    volume(out)?
+    move out
+}
+
+priv fn strides(dims: [u64], rank: u64) -> Vec<u64> {
+    let out: Vec<u64> = Vec.filled(rank, 0)
+    let step: u64 = 1
+    for k in 0..dims.len() {
+        let i = dims.len() - 1 - k
+        if dims[i] != 1 { out[i + rank - dims.len()] = step }
+        step *= dims[i]
+    }
+    move out
+}
+
+fn Plan.new(a: [u64], b: [u64], out: [u64]) -> Plan {
+    let sa = strides(a, out.len())
+    let sb = strides(b, out.len())
+    let p = Plan { dims: [], a: [], b: [] }
+    for i in 0..out.len() {
+        if out[i] == 1 { continue }
+        let n = p.dims.len()
+        if n > 0 && p.a[n - 1] == sa[i] * out[i] && p.b[n - 1] == sb[i] * out[i] {
+            p.dims[n - 1] *= out[i]
+            p.a[n - 1] = sa[i]
+            p.b[n - 1] = sb[i]
+        } else {
+            p.dims.push(out[i])
+            p.a.push(sa[i])
+            p.b.push(sb[i])
+        }
+    }
+    if p.dims.is_empty() {
+        p.dims.push(1)
+        p.a.push(0)
+        p.b.push(0)
+    }
+    move p
+}
+
+/// Where a walk is.
+struct Place { at: Vec<u64>, a: u64 = 0, b: u64 = 0 }
+
+/// Where run number `n` starts.
+fn Plan.start(p: Plan, n: u64) -> Place {
+    let w = Place { at: Vec.filled(p.dims.len(), 0) }
+    let left = n
+    let i = p.dims.len() - 1
+    while i > 0 {
+        i -= 1
+        w.at[i] = left % p.dims[i]
+        left /= p.dims[i]
+        w.a += w.at[i] * p.a[i]
+        w.b += w.at[i] * p.b[i]
+    }
+    w
+}
+
+/// How many runs of the last size there are.
+fn Plan.count(p: Plan) -> u64 {
+    let last = p.dims.len() - 1
+    if p.dims[last] == 0 { 0 } else { span_of(p.dims[0..last]) }
+}
+
+/// On to the start of the next run.
+fn Plan.next(p: Plan, mut w: Place) {
+    let i = p.dims.len() - 1
+    while i > 0 {
+        i -= 1
+        w.at[i] += 1
+        w.a += p.a[i]
+        w.b += p.b[i]
+        if w.at[i] < p.dims[i] { return }
+        w.at[i] = 0
+        w.a -= p.a[i] * p.dims[i]
+        w.b -= p.b[i] * p.dims[i]
+    }
+}
+
+/// Calls `f` with where each run starts: in `a`, in `b` and in what is made.
+@inline(always)
+fn Plan.runs(p: Plan, f: (u64, u64, u64) -> ()) {
+    let run = p.dims[p.dims.len() - 1]
+    let w = p.start(0)
+    for n in 0..p.count() {
+        f(w.a, w.b, n * run)
+        p.next(mut w)
+    }
+}
+
+/// The tensor repeated to fill `dims`.
+fn stretch(t: Tensor, dims: [u64], mut pool: Pool) -> Tensor fails { Error } {
+    let full = shared_dims(t.dims, dims)?
+    let p = Plan.new(t.dims, [], full)
+    let run = p.dims[p.dims.len() - 1]
+    let same = p.a[p.dims.len() - 1] == 0
+    let n = volume(full)?
+    if t.kind == .Int {
+        let out: Vec<i64> = Vec.filled(n, 0)
+        p.runs({ a, _, o => for k in 0..run { out[o + k] = t.i[if same { a } else { a + k }] } })
+        return Tensor.ints(move out, move full)
+    }
+    need(t.kind != .Double, "doubles cannot be repeated")?
+    let out = pool.tensor(full)?
+    out.kind = t.kind
+    p.runs({ a, _, o =>
+        if same { std.slice.fill(mut out.f[o..o + run], t.f[a]) } else { let _ = std.slice.copy_from(mut out.f[o..o + run], t.f[a..a + run]) }
+    })
+    move out
+}
+
+/// An empty tensor to be filled in, of the same kind as `like`.
+priv fn blank(like: Tensor, dims: [u64], mut pool: Pool) -> Tensor fails { Error } {
+    let n = volume(dims)?
+    let t = Tensor { kind: like.kind, dims: dims.to_vec() }
+    match like.kind {
+        .Int => t.i = Vec.filled(n, 0),
+        .Double => t.d = Vec.filled(n, 0.0),
+        _ => t.f = pool.take(n),
+    }
+    move t
+}
+
+/// Copies `n` numbers between two tensors of one kind.
+@inline
+priv fn copy_run(mut to: Tensor, at: u64, from: Tensor, start: u64, n: u64) {
+    match from.kind {
+        .Int => { let _ = std.slice.copy_from(mut to.i[at..at + n], from.i[start..start + n]) },
+        .Double => { let _ = std.slice.copy_from(mut to.d[at..at + n], from.d[start..start + n]) },
+        _ => { let _ = std.slice.copy_from(mut to.f[at..at + n], from.f[start..start + n]) },
+    }
+}
+
+fn duplicate(t: Tensor, mut pool: Pool) -> Tensor fails { Error } {
+    let out = blank(t, t.dims, mut pool)?
+    copy_run(mut out, 0, t, 0, t.count())
+    move out
+}
+
+fn transpose(t: Tensor, perm: [i64], mut pool: Pool) -> Tensor fails { Error } {
+    let rank = t.dims.len()
+    let order: Vec<u64> = []
+    if perm.is_empty() { for i in 0..rank { order.push(rank - 1 - i) } } else {
+        need(perm.len() == rank, "an order of the wrong length")?
+        for x in perm {
+            let at = axis_of(x, rank)?
+            need(!order.contains(at), "an order names an axis twice")?
+            order.push(at)
+        }
+    }
+    let dims = [t.dims[x] for x in order]
+    let out = blank(t, dims, mut pool)?
+    // Sizes that stay together count as one.
+    let from = strides(t.dims, rank)
+    let sizes: Vec<u64> = []
+    let steps: Vec<u64> = []
+    for x in order {
+        if t.dims[x] == 1 { continue }
+        let n = sizes.len()
+        if n > 0 && steps[n - 1] == from[x] * t.dims[x] {
+            sizes[n - 1] *= t.dims[x]
+            steps[n - 1] = from[x]
+        } else {
+            sizes.push(t.dims[x])
+            steps.push(from[x])
+        }
+    }
+    let run: u64 = 1
+    let n = sizes.len()
+    if n > 0 && steps[n - 1] == 1 {
+        run = sizes[n - 1]
+        sizes.truncate(n - 1)
+        steps.truncate(n - 1)
+    }
+    if t.kind == .Float && run == 1 && sizes.len() == 2 && steps[1] == sizes[0] {
+        turn(t.f, sizes[0], sizes[1], mut out.f)
+        return move out
+    }
+    let p = Plan { dims: move sizes, a: move steps, b: [] }
+    p.b = Vec.filled(p.dims.len(), 0)
+    p.dims.push(1)
+    p.a.push(0)
+    p.b.push(0)
+    if span_of(dims) > 0 { p.runs({ a, _, o => copy_run(mut out, o * run, t, a, run) }) }
+    move out
+}
+
+/// `out` gets `rows` rows of `cols`, which are the columns of `t`.
+fn turn(t: [f32], rows: u64, cols: u64, mut out: [f32]) {
+    let c: u64 = 0
+    while c < cols {
+        let across = std.num.min(cols, c + 16)
+        for r in 0..rows {
+            for k in c..across { out[r * cols + k] = t[k * rows + r] }
+        }
+        c = across
+    }
+}
+
+/// How often something is done, for how many numbers, before and from an axis on.
+priv fn around(dims: [u64], axis: u64) -> (u64, u64) { (span_of(dims[0..axis]), span_of(dims[axis + 1..])) }
+
+fn concat(parts: [u64], values: [Tensor], axis: i64, mut pool: Pool) -> Tensor fails { Error } {
+    need(parts.len() > 0, "nothing to join")?
+    let first = values[parts[0]]
+    let at = axis_of(axis, first.dims.len())?
+    let dims = first.dims.clone()
+    dims[at] = 0
+    for x in parts {
+        let t = values[x]
+        need(t.kind == first.kind && t.dims.len() == dims.len(), "tensors to join differ")?
+        for i in 0..dims.len() { need(i == at || t.dims[i] == dims[i], "tensors to join differ")? }
+        dims[at] += t.dims[at]
+    }
+    let out = blank(first, dims, mut pool)?
+    let (before, after) = around(dims, at)
+    let width = dims[at] * after
+    let done: u64 = 0
+    for x in parts {
+        let t = values[x]
+        let n = t.dims[at] * after
+        for i in 0..before { copy_run(mut out, i * width + done, t, i * n, n) }
+        done += n
+    }
+    move out
+}
+
+/// The part of `t` from `from` on, `n` long, along one axis.
+fn cut(t: Tensor, axis: u64, from: u64, n: u64, mut pool: Pool) -> Tensor fails { Error } {
+    need(from <= t.dims[axis] && n <= t.dims[axis] - from, "a part outside of its tensor")?
+    let dims = t.dims.clone()
+    dims[axis] = n
+    let out = blank(t, dims, mut pool)?
+    let (before, after) = around(dims, axis)
+    let width = t.dims[axis] * after
+    for i in 0..before { copy_run(mut out, i * n * after, t, i * width + from * after, n * after) }
+    move out
+}
+
+fn slice(t: Tensor, starts: [i64], ends: [i64], axes: Vec<i64>, mut pool: Pool) -> Tensor fails { Error } {
+    need(starts.len() == ends.len() && axes.len() == starts.len() && starts.len() == 1, "a cut along several axes")?
+    let axis = axis_of(axes[0], t.dims.len())?
+    let size = t.dims[axis].to_i64()
+    let from = clamp_end(starts[0], size)
+    let to = clamp_end(ends[0], size)
+    cut(t, axis, from.to_u64(), std.num.max(to - from, 0).to_u64(), mut pool)?
+}
+
+priv fn clamp_end(x: i64, size: i64) -> i64 {
+    if x < 0 { return if x < -size { 0 } else { x + size } }
+    std.num.min(x, size)
+}
+
+/// The values at `index` along an axis, in the shape of `index`.
+fn gather(t: Tensor, index: Tensor, axis: i64, mut pool: Pool) -> Tensor fails { Error } {
+    need(index.kind == .Int, "places that are not whole numbers")?
+    let at = axis_of(axis, t.dims.len())?
+    let dims = t.dims[0..at].to_vec()
+    for d in index.dims { dims.push(d) }
+    for d in t.dims[at + 1..] { dims.push(d) }
+    let out = blank(t, dims, mut pool)?
+    let (before, after) = around(t.dims, at)
+    let size = t.dims[at]
+    let n = index.i.len()
+    for k in 0..n {
+        let x = axis_of(index.i[k], size)?
+        for i in 0..before { copy_run(mut out, (i * n + k) * after, t, (i * size + x) * after, after) }
+    }
+    move out
+}
+
+/// `index` with its last size, which must be 1, left out.
+fn drop_last(index: Tensor) -> Tensor fails { Error } {
+    let rank = index.dims.len()
+    need(index.kind == .Int && rank > 0 && index.dims[rank - 1] == 1, "places with several parts")?
+    Tensor.ints(index.i.clone(), index.dims[0..rank - 1].to_vec())
+}
+
+/// For every place in `index`, the value that far along the axis.
+fn gather_each(t: Tensor, index: Tensor, axis: i64, mut pool: Pool) -> Tensor fails { Error } {
+    let at = axis_of(axis, t.dims.len())?
+    check_each(t, index, at)?
+    need(t.kind == .Float, "only floats can be picked one by one")?
+    let out = pool.tensor(index.dims)?
+    let (before, after) = around(t.dims, at)
+    let n = index.dims[at]
+    let size = t.dims[at]
+    for i in 0..before {
+        for k in 0..n {
+            for j in 0..after {
+                let o = (i * n + k) * after + j
+                out.f[o] = t.f[(i * size + axis_of(index.i[o], size)?) * after + j]
+            }
+        }
+    }
+    move out
+}
+
+priv fn check_each(t: Tensor, index: Tensor, at: u64) fails { Error } {
+    need(index.kind == .Int && index.dims.len() == t.dims.len(), "places that do not fit")?
+    for i in 0..t.dims.len() { need(i == at || t.dims[i] == index.dims[i], "places that do not fit")? }
+}
+
+/// `t` with every number of `more` added at its place in `index`.
+fn scatter_each(t: Tensor, index: Tensor, more: Tensor, axis: i64, mut pool: Pool) -> Tensor fails { Error } {
+    let at = axis_of(axis, t.dims.len())?
+    check_each(t, index, at)?
+    need(t.kind == .Float && more.kind == .Float && more.dims == index.dims, "numbers that do not fit")?
+    let out = pool.tensor(t.dims)?
+    copy_run(mut out, 0, t, 0, t.count())
+    let (before, after) = around(t.dims, at)
+    let n = index.dims[at]
+    let size = t.dims[at]
+    for i in 0..before {
+        for k in 0..n {
+            for j in 0..after {
+                let o = (i * n + k) * after + j
+                out.f[(i * size + axis_of(index.i[o], size)?) * after + j] += more.f[o]
+            }
+        }
+    }
+    move out
+}
+
+/// `t` with the rows at `index` replaced.
+fn scatter_rows(t: Tensor, index: Tensor, rows: Tensor, mut pool: Pool) -> Tensor fails { Error } {
+    let at = drop_last(index)?
+    need(t.kind == .Float && rows.kind == .Float && t.dims.len() > 0, "rows that do not fit")?
+    let (_, after) = around(t.dims, 0)
+    need(rows.count() == at.i.len() * after, "rows that do not fit")?
+    let out = pool.tensor(t.dims)?
+    copy_run(mut out, 0, t, 0, t.count())
+    for k in 0..at.i.len() { copy_run(mut out, axis_of(at.i[k], t.dims[0])? * after, rows, k * after, after) }
+    move out
+}
+
+/// More numbers before and after the last axis: zeros, or those inside mirrored.
+fn pad(t: Tensor, pads: [i64], mirror: bool, mut pool: Pool) -> Tensor fails { Error } {
+    let rank = t.dims.len()
+    need(t.kind == .Float && rank > 0 && pads.len() == rank * 2, "a margin that does not fit")?
+    for i in 0..rank * 2 { need(pads[i] >= 0 && (i % rank == rank - 1 || pads[i] == 0), "a margin elsewhere than along the last axis")? }
+    let before = pads[rank - 1].to_u64()
+    let after = pads[rank * 2 - 1].to_u64()
+    let n = t.dims[rank - 1]
+    need(before <= MOST && after <= MOST, "a margin that is too large")?
+    need(!mirror || (before < n && after < n), "a margin longer than what it mirrors")?
+    let dims = t.dims.clone()
+    dims[rank - 1] = before + n + after
+    let out = pool.tensor(dims)?
+    let width = before + n + after
+    for i in 0..span_of(t.dims[0..rank - 1]) {
+        let from = i * n
+        let to = i * width
+        for k in 0..before { out.f[to + k] = if mirror { t.f[from + before - k] } else { 0.0 } }
+        copy_run(mut out, to + before, t, from, n)
+        for k in 0..after { out.f[to + before + n + k] = if mirror { t.f[from + n - 2 - k] } else { 0.0 } }
+    }
+    move out
+}
+
+/// The last axis made `sizes`' last long by repeating or leaving out.
+fn resize(t: Tensor, sizes: [i64], mut pool: Pool) -> Tensor fails { Error } {
+    let rank = t.dims.len()
+    need(t.kind == .Float && rank > 0 && sizes.len() == rank, "a size that does not fit")?
+    for i in 0..rank - 1 { need(sizes[i] == t.dims[i].to_i64(), "a new size elsewhere than along the last axis")? }
+    let n = t.dims[rank - 1]
+    need(sizes[rank - 1] > 0 && n > 0, "a new size of nothing")?
+    let wide = sizes[rank - 1].to_u64()
+    let dims = t.dims.clone()
+    dims[rank - 1] = wide
+    let out = pool.tensor(dims)?
+    let scale = wide.to_f32() / n.to_f32()
+    let from: Vec<u64> = []
+    for k in 0..wide { from.push(std.num.min((k.to_f32() / scale).floor().to_u64(), n - 1)) }
+    for i in 0..span_of(t.dims[0..rank - 1]) {
+        let row = t.f[i * n..(i + 1) * n]
+        for k in 0..wide { out.f[i * wide + k] = row[from[k]] }
+    }
+    move out
+}
+
+/// The sizes `t` gets from a Reshape step: 0 keeps one, -1 is what is left.
+fn reshaped(t: Tensor, want: [i64]) -> Vec<u64> fails { Error } {
+    let dims: Vec<u64> = []
+    let open: Option<u64> = .None
+    for i in 0..want.len() {
+        let w = want[i]
+        if w == -1 {
+            need(open is .None, "two open sizes")?
+            open = .Some(i)
+            dims.push(1)
+        } else if w == 0 {
+            need(i < t.dims.len(), "a size kept that is not there")?
+            dims.push(t.dims[i])
+        } else {
+            need(w > 0, "a size below zero")?
+            dims.push(w.to_u64())
+        }
+    }
+    let n = volume(dims)?
+    let all = volume(t.dims)?
+    if open is .Some(i) {
+        need(n > 0 && all % n == 0, "numbers that do not fill their new shape")?
+        dims[i] = all / n
+    } else { need(n == all, "numbers that do not fill their new shape")? }
+    move dims
+}
+
+fn squeezed(dims: [u64], axes: [i64]) -> Vec<u64> fails { Error } {
+    let out: Vec<u64> = []
+    let gone: Vec<u64> = []
+    for x in axes { gone.push(axis_of(x, dims.len())?) }
+    for i in 0..dims.len() {
+        let drop = if axes.is_empty() { dims[i] == 1 } else { gone.contains(i) }
+        need(!drop || dims[i] == 1, "a size left out that is not 1")?
+        if !drop { out.push(dims[i]) }
+    }
+    move out
+}
+
+fn unsqueezed(dims: [u64], axes: [i64]) -> Vec<u64> fails { Error } {
+    let rank = dims.len() + axes.len()
+    let new: Vec<u64> = []
+    for x in axes {
+        let at = axis_of(x, rank)?
+        need(!new.contains(at), "an axis added twice")?
+        new.push(at)
+    }
+    let out: Vec<u64> = []
+    let next: u64 = 0
+    for i in 0..rank {
+        if new.contains(i) { out.push(1) } else {
+            out.push(dims[next])
+            next += 1
+        }
+    }
+    move out
+}
+
+test "a transposed tensor has its numbers in the right places" {
+    let pool = Pool {}
+    let t = Tensor { dims: [2, 3, 4, 5], f: [i.to_f32() for i in 0u64..120] }
+    for perm in [[0i64, 1, 3, 2], [2, 0, 3, 1], [3, 2, 1, 0], [1, 0, 2, 3], [0, 2, 3, 1]] {
+        let out = transpose(t, perm, mut pool)?
+        let same = true
+        let at: u64 = 0
+        let d = out.dims.clone()
+        for a in 0..d[0] {
+            for b in 0..d[1] {
+                for c in 0..d[2] {
+                    for e in 0..d[3] {
+                        let place: [u64; 4] = [0; 4]
+                        place[perm[0].to_u64()] = a
+                        place[perm[1].to_u64()] = b
+                        place[perm[2].to_u64()] = c
+                        place[perm[3].to_u64()] = e
+                        same = same && out.f[at] == t.f[((place[0] * 3 + place[1]) * 4 + place[2]) * 5 + place[3]]
+                        at += 1
+                    }
+                }
+            }
+        }
+        assert same
+    }
+}
+
+test "a mirrored margin leaves the edge itself out" {
+    let pool = Pool {}
+    let t = Tensor { dims: [1, 4], f: [1.0, 2.0, 3.0, 4.0] }
+    assert pad(t, [0, 2, 0, 3], true, mut pool)?.floats().to_vec() == [3.0, 2.0, 1.0, 2.0, 3.0, 4.0, 3.0, 2.0, 1.0]
+}

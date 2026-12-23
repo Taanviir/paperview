@@ -1,0 +1,527 @@
+/// Steps that calculate.
+namespace voice
+
+/// So many numbers are worth waking another thread for.
+priv const CROWD: u64 = 60_000
+
+/// How many numbers each thread gets of `n`, which come in runs: whole runs, or parts of one when
+/// there is only one.
+priv fn part_of(n: u64, run: u64) -> u64 needs { std.tasks.Tasks } {
+    let hands = std.num.min(std.num.min(std.tasks.Tasks.width(), MOST_THREADS), n / CROWD)
+    if hands < 2 { return std.num.max(n, 1) }
+    let unit = if run == n { LANES } else { run }
+    (n / unit + hands) / hands * unit
+}
+
+/// `f` of two tensors of floats, for the part of the result from number `first` on.
+@inline(always)
+priv fn both(a: [f32], b: [f32], p: Plan, first: u64, mut out: [f32], f: (simd<f32, 8>, simd<f32, 8>) -> simd<f32, 8>) {
+    let last = p.dims.len() - 1
+    let run = p.dims[last]
+    let one_a = p.a[last] == 0
+    let one_b = p.b[last] == 0
+    let w = p.start(first / run)
+    // Either a part of the only run, or whole runs.
+    let skip = first % run
+    let wide = std.num.min(run - skip, out.len())
+    let done: u64 = 0
+    while done < out.len() {
+        let from = a[w.a..if one_a { w.a + 1 } else { w.a + run }]
+        let with = b[w.b..if one_b { w.b + 1 } else { w.b + run }]
+        let first_a = all_of(from[0])
+        let first_b = all_of(with[0])
+        let at: u64 = 0
+        while at < wide {
+            let whole = wide - at >= LANES
+            let x = if one_a { first_a } else if whole { load8(from, skip + at) } else { load_rest(from[0..skip + wide], skip + at) }
+            let y = if one_b { first_b } else if whole { load8(with, skip + at) } else { load_rest(with[0..skip + wide], skip + at) }
+            let z = f(x, y)
+            if whole { store8(z, mut out, done + at) } else { store_rest(z, mut out[0..done + wide], done + at) }
+            at += LANES
+        }
+        done += wide
+        p.next(mut w)
+    }
+}
+
+@inline(always)
+priv fn both_ints(a: Tensor, b: Tensor, f: (i64, i64) -> i64) -> Tensor fails { Error } {
+    let dims = shared_dims(a.dims, b.dims)?
+    let out: Vec<i64> = Vec.filled(volume(dims)?, 0)
+    let p = Plan.new(a.dims, b.dims, dims)
+    let last = p.dims.len() - 1
+    let run = p.dims[last]
+    let sa = p.a[last]
+    let sb = p.b[last]
+    p.runs({ x, y, o => for k in 0..run { out[o + k] = f(a.i[x + k * sa], b.i[y + k * sb]) } })
+    Tensor.ints(move out, move dims)
+}
+
+@inline(always)
+priv fn both_doubles(a: Tensor, b: Tensor, f: (f64, f64) -> f64) -> Tensor fails { Error } {
+    let dims = shared_dims(a.dims, b.dims)?
+    let out: Vec<f64> = Vec.filled(volume(dims)?, 0.0)
+    let p = Plan.new(a.dims, b.dims, dims)
+    let last = p.dims.len() - 1
+    let run = p.dims[last]
+    let sa = p.a[last]
+    let sb = p.b[last]
+    p.runs({ x, y, o => for k in 0..run { out[o + k] = f(a.d[x + k * sa], b.d[y + k * sb]) } })
+    Tensor { kind: .Double, dims, d: move out }
+}
+
+@inline(always)
+priv fn yes_no(m: simd<bool, 8>) -> simd<f32, 8> { pick8(m, all_of(1.0), all_of(0.0)) }
+
+priv fn is_one(t: Tensor, x: f32) -> bool { t.kind == .Float && t.count() == 1 && t.f[0] == x }
+
+priv fn combine_floats(op: str, a: Tensor, b: Tensor, mut pool: Pool) -> Tensor needs { std.tasks.Tasks } fails { Error } {
+    if op == "Pow" {
+        if is_one(b, 2.0) { return combine_floats("Mul", a, a, mut pool)? }
+        if is_one(a, 2.0) { return function("Exp2", b, mut pool)? }
+        fail .Unsupported { what: "powers other than of and to 2" }
+    }
+    let answer = match op {
+        "Add" | "Sub" | "Mul" | "Div" | "Min" | "Max" => false,
+        "Or" | "And" | "Greater" | "GreaterOrEqual" | "Less" | "LessOrEqual" | "Equal" => true,
+        _ => fail .Unsupported { what: "$op of floats" },
+    }
+    let dims = shared_dims(a.dims, b.dims)?
+    let out = pool.tensor(dims)?
+    if answer { out.kind = .Bool }
+    let n = span_of(dims)
+    if n == 0 { return move out }
+    let p = Plan.new(a.dims, b.dims, dims)
+    let part = part_of(n, p.dims[p.dims.len() - 1])
+    let fa: [f32] = a.f
+    let fb: [f32] = b.f
+    if part >= n { combine_part(op, fa, fb, p, 0, mut out.f[0..n]) } else {
+        std.tasks.par_for_chunks_mut(mut out.f[0..n], part, { i: u64, mut to: [f32] => combine_part(op, fa, fb, p, i * part, mut to) })
+    }
+    move out
+}
+
+priv fn combine_part(op: str, a: [f32], b: [f32], p: Plan, first: u64, mut out: [f32]) {
+    match op {
+        "Add" => both(a, b, p, first, mut out, { x, y => x + y }),
+        "Sub" => both(a, b, p, first, mut out, { x, y => x - y }),
+        "Mul" => both(a, b, p, first, mut out, { x, y => x * y }),
+        "Div" => both(a, b, p, first, mut out, { x, y => x / y }),
+        "Min" | "And" => both(a, b, p, first, mut out, { x, y => min8(x, y) }),
+        "Max" | "Or" => both(a, b, p, first, mut out, { x, y => max8(x, y) }),
+        "Greater" => both(a, b, p, first, mut out, { x, y => yes_no(x > y) }),
+        "GreaterOrEqual" => both(a, b, p, first, mut out, { x, y => yes_no(x >= y) }),
+        "Less" => both(a, b, p, first, mut out, { x, y => yes_no(x < y) }),
+        "LessOrEqual" => both(a, b, p, first, mut out, { x, y => yes_no(x <= y) }),
+        _ => both(a, b, p, first, mut out, { x, y => yes_no(x == y) }),
+    }
+}
+
+fn combine(op: str, a: Tensor, b: Tensor, mut pool: Pool) -> Tensor needs { std.tasks.Tasks } fails { Error } {
+    need(a.kind == b.kind, "two kinds of numbers in one step")?
+    match a.kind {
+        .Float | .Bool => combine_floats(op, a, b, mut pool)?,
+        .Int => match op {
+            "Add" => both_ints(a, b, { x, y => x.wrapping_add(y) })?,
+            "Sub" => both_ints(a, b, { x, y => x.wrapping_sub(y) })?,
+            "Mul" => both_ints(a, b, { x, y => x.wrapping_mul(y) })?,
+            "Div" => {
+                for y in b.i { need(y > 0, "a division by nothing")? }
+                both_ints(a, b, { x, y => x / y })?
+            },
+            "Mod" => {
+                for y in b.i { need(y > 0, "a division by nothing")? }
+                both_ints(a, b, { x, y => (x % y + y) % y })?
+            },
+            "Min" => both_ints(a, b, { x, y => if x < y { x } else { y } })?,
+            "Max" => both_ints(a, b, { x, y => if x > y { x } else { y } })?,
+            "Greater" => bools(both_ints(a, b, { x, y => if x > y { 1 } else { 0 } })?, mut pool)?,
+            "GreaterOrEqual" => bools(both_ints(a, b, { x, y => if x >= y { 1 } else { 0 } })?, mut pool)?,
+            "Less" => bools(both_ints(a, b, { x, y => if x < y { 1 } else { 0 } })?, mut pool)?,
+            "LessOrEqual" => bools(both_ints(a, b, { x, y => if x <= y { 1 } else { 0 } })?, mut pool)?,
+            "Equal" => bools(both_ints(a, b, { x, y => if x == y { 1 } else { 0 } })?, mut pool)?,
+            _ => fail .Unsupported { what: "$op of whole numbers" },
+        },
+        .Double => match op {
+            "Add" => both_doubles(a, b, { x, y => x + y })?,
+            "Sub" => both_doubles(a, b, { x, y => x - y })?,
+            "Mul" => both_doubles(a, b, { x, y => x * y })?,
+            "Div" => both_doubles(a, b, { x, y => x / y })?,
+            _ => fail .Unsupported { what: "$op of doubles" },
+        },
+    }
+}
+
+priv fn bools(move t: Tensor, mut pool: Pool) -> Tensor fails { Error } {
+    let out = cast(t, .Bool, mut pool)?
+    move out
+}
+
+fn function(op: str, a: Tensor, mut pool: Pool) -> Tensor needs { std.tasks.Tasks } fails { Error } {
+    if op == "Abs" && a.kind == .Int { return Tensor.ints([if x < 0 { 0i64.wrapping_sub(x) } else { x } for x in a.i], a.dims.clone()) }
+    if op == "Floor" && a.kind == .Double { return Tensor { kind: .Double, dims: a.dims.clone(), d: [x.floor() for x in a.d] } }
+    need(a.kind == .Float, "a function of something else than floats")?
+    let n = a.count()
+    let out = pool.tensor(a.dims)?
+    let from: [f32] = a.f[0..n]
+    let part = part_of(n, n)
+    if part >= n { function_part(op, from, mut out.f[0..n]) } else {
+        std.tasks.par_for_chunks_mut(mut out.f[0..n], part, { i: u64, mut to: [f32] => function_part(op, from[i * part..i * part + to.len()], mut to) })
+    }
+    move out
+}
+
+priv fn function_part(op: str, a: [f32], mut out: [f32]) {
+    match op {
+        "Sqrt" => map8(a, mut out, { x => std.simd.f32x8.sqrt(x) }),
+        "Reciprocal" => map8(a, mut out, { x => all_of(1.0) / x }),
+        "Exp" => map8(a, mut out, { x => exp8(x) }),
+        "Exp2" => map8(a, mut out, { x => exp2_8(x) }),
+        "Log" => map8(a, mut out, { x => log8(x) }),
+        "Sin" => map8(a, mut out, { x => sin8(x) }),
+        "Cos" => map8(a, mut out, { x => cos8(x) }),
+        "Abs" => map8(a, mut out, { x => std.simd.f32x8.abs(x) }),
+        "Floor" => map8(a, mut out, { x => floor8(x) }),
+        "Round" => map8(a, mut out, { x => round8(x) }),
+        "Gelu" => map8(a, mut out, { x => gelu8(x) }),
+        // Tanh, which is only used on one short row.
+        _ => for i in 0..out.len() { out[i] = a[i].tanh() },
+    }
+}
+
+fn clip(a: Tensor, low: Option<view Tensor>, high: Option<view Tensor>, mut pool: Pool) -> Tensor fails { Error } {
+    if a.kind == .Int {
+        let lo = std.i64.MIN
+        let hi = std.i64.MAX
+        if low is .Some(t) { lo = one_int(t)? }
+        if high is .Some(t) { hi = one_int(t)? }
+        return Tensor.ints([std.num.min(std.num.max(x, lo), hi) for x in a.i], a.dims.clone())
+    }
+    let lo: f32 = -std.f32.INFINITY
+    let hi: f32 = std.f32.INFINITY
+    if low is .Some(t) { lo = one_float(t)? }
+    if high is .Some(t) { hi = one_float(t)? }
+    need(a.kind == .Float, "limits of something else than numbers")?
+    let n = a.count()
+    let out = pool.tensor(a.dims)?
+    map8(a.f[0..n], mut out.f[0..n], { x => min8(max8(x, all_of(lo)), all_of(hi)) })
+    move out
+}
+
+fn one_int(t: Tensor) -> i64 fails { Error } {
+    need(t.kind == .Int && t.i.len() == 1, "one whole number was expected")?
+    t.i[0]
+}
+
+fn one_float(t: Tensor) -> f32 fails { Error } {
+    need(t.kind == .Float && t.count() == 1, "one number was expected")?
+    t.f[0]
+}
+
+fn cast(a: Tensor, to: Kind, mut pool: Pool) -> Tensor fails { Error } {
+    let dims = a.dims.clone()
+    let n = a.count()
+    match to {
+        .Int => match a.kind {
+            .Int => Tensor.ints(a.i.clone(), move dims),
+            .Double => Tensor.ints([x.to_i64() for x in a.d], move dims),
+            _ => Tensor.ints([x.to_i64() for x in a.floats()], move dims),
+        },
+        .Double => match a.kind {
+            .Int => Tensor { kind: .Double, dims, d: [x.to_f64() for x in a.i] },
+            .Double => Tensor { kind: .Double, dims, d: a.d.clone() },
+            _ => Tensor { kind: .Double, dims, d: [x.to_f64() for x in a.floats()] },
+        },
+        _ => {
+            let out = pool.tensor(dims)?
+            out.kind = to
+            match a.kind {
+                .Int => for i in 0..n { out.f[i] = a.i[i].to_f32() },
+                .Double => for i in 0..n { out.f[i] = a.d[i].to_f32() },
+                _ => { let _ = std.slice.copy_from(mut out.f[0..n], a.f[0..n]) },
+            }
+            if to == .Bool && a.kind != .Bool { for i in 0..n { out.f[i] = if out.f[i] != 0.0 { 1.0 } else { 0.0 } } }
+            move out
+        },
+    }
+}
+
+/// `yes` where `ask` is true, and `no` elsewhere.
+fn choose(ask: Tensor, yes: Tensor, no: Tensor, mut pool: Pool) -> Tensor fails { Error } {
+    need(ask.kind == .Bool && yes.kind == .Float && no.kind == .Float, "a choice between something else than floats")?
+    let dims = shared_dims(shared_dims(ask.dims, yes.dims)?, no.dims)?
+    let n = span_of(dims)
+    let a = stretch(ask, dims, mut pool)?
+    let b = stretch(yes, dims, mut pool)?
+    let c = stretch(no, dims, mut pool)?
+    let out = pool.tensor(dims)?
+    let at: u64 = 0
+    while at + LANES <= n {
+        store8(pick8(load8(a.f, at) != all_of(0.0), load8(b.f, at), load8(c.f, at)), mut out.f, at)
+        at += LANES
+    }
+    for i in at..n { out.f[i] = if a.f[i] != 0.0 { b.f[i] } else { c.f[i] } }
+    pool.retire(move a)
+    pool.retire(move b)
+    pool.retire(move c)
+    move out
+}
+
+/// The sum, mean or largest along one axis.
+fn reduce(op: str, t: Tensor, axes: [i64], keep: bool, mut pool: Pool) -> Tensor fails { Error } {
+    need(axes.len() == 1, "a sum along several axes")?
+    let at = axis_of(axes[0], t.dims.len())?
+    let before = span_of(t.dims[0..at])
+    let n = t.dims[at]
+    let after = span_of(t.dims[at + 1..])
+    need(n > 0, "a sum of nothing")?
+    let dims: Vec<u64> = []
+    for i in 0..t.dims.len() {
+        if i != at { dims.push(t.dims[i]) } else if keep { dims.push(1) }
+    }
+    if t.kind == .Int {
+        let out: Vec<i64> = Vec.filled(before * after, 0)
+        for i in 0..before {
+            for j in 0..after {
+                let sum = t.i[i * n * after + j]
+                for k in 1..n {
+                    let x = t.i[(i * n + k) * after + j]
+                    sum = match op { "ReduceSum" => sum.wrapping_add(x), "ReduceMax" => std.num.max(sum, x), _ => fail .Unsupported { what: "$op of whole numbers" } }
+                }
+                out[i * after + j] = sum
+            }
+        }
+        return Tensor.ints(move out, move dims)
+    }
+    need(t.kind == .Float, "a sum of something else than floats")?
+    let out = pool.tensor(dims)?
+    let largest = op == "ReduceMax"
+    let share: f32 = if op == "ReduceMean" { 1.0 / n.to_f32() } else { 1.0 }
+    for i in 0..before {
+        let from = i * n * after
+        if after == 1 {
+            let row = t.f[from..from + n]
+            if largest {
+                let most = row[0]
+                for x in row { if x > most { most = x } }
+                out.f[i] = most
+            } else { out.f[i] = sum8(row) * share }
+            continue
+        }
+        let to = i * after
+        let _ = std.slice.copy_from(mut out.f[to..to + after], t.f[from..from + after])
+        for k in 1..n { add_row(mut out.f[to..to + after], t.f[from + k * after..from + (k + 1) * after], largest) }
+        if share != 1.0 { for k in to..to + after { out.f[k] *= share } }
+    }
+    move out
+}
+
+priv fn add_row(mut to: [f32], row: [f32], largest: bool) {
+    let n = to.len()
+    let at: u64 = 0
+    while at + LANES <= n {
+        let x = load8(to, at)
+        let y = load8(row, at)
+        store8(if largest { max8(x, y) } else { x + y }, mut to, at)
+        at += LANES
+    }
+    for i in at..n { to[i] = if largest { std.num.max(to[i], row[i]) } else { to[i] + row[i] } }
+}
+
+fn running_sum(t: Tensor, axis: i64) -> Tensor fails { Error } {
+    let at = axis_of(axis, t.dims.len())?
+    need(at + 1 == t.dims.len(), "a running sum along another than the last axis")?
+    let n = t.dims[at]
+    if t.kind == .Int {
+        let out = t.i.clone()
+        for i in 0..out.len() { if i % n != 0 { out[i] = out[i].wrapping_add(out[i - 1]) } }
+        return Tensor.ints(move out, t.dims.clone())
+    }
+    need(t.kind == .Double, "a running sum of floats")?
+    let out = t.d.clone()
+    let sum: f64 = 0.0
+    for i in 0..out.len() {
+        if i % n == 0 { sum = 0.0 }
+        sum += out[i]
+        out[i] = sum
+    }
+    Tensor { kind: .Double, dims: t.dims.clone(), d: move out }
+}
+
+fn range(from: Tensor, to: Tensor, by: Tensor, mut pool: Pool) -> Tensor fails { Error } {
+    need(from.kind == to.kind && by.kind == to.kind && from.count() == 1 && to.count() == 1 && by.count() == 1, "a range of several kinds")?
+    match from.kind {
+        .Int => {
+            need(by.i[0] == 1 && to.i[0] >= from.i[0] && to.i[0].wrapping_sub(from.i[0]) >= 0, "a range with larger steps")?
+            let n = (to.i[0] - from.i[0]).to_u64()
+            volume([n])?
+            Tensor.ints([from.i[0] + k.to_i64() for k in 0..n], [n])
+        },
+        .Double => {
+            need(by.d[0] == 1.0, "a range with larger steps")?
+            let n = (to.d[0] - from.d[0]).ceil().to_u64()
+            volume([n])?
+            Tensor { kind: .Double, dims: [n], d: [from.d[0] + k.to_f64() for k in 0..n] }
+        },
+        _ => {
+            need(by.f[0] == 1.0, "a range with larger steps")?
+            let n = (to.f[0] - from.f[0]).ceil().to_u64()
+            let out = pool.tensor([n])?
+            for k in 0..n { out.f[k] = from.f[0] + k.to_f32() }
+            move out
+        },
+    }
+}
+
+/// The places of the numbers that are not zero, of a single row.
+fn nonzero(t: Tensor) -> Tensor fails { Error } {
+    need(t.kind == .Bool && t.dims.len() == 1, "places in more than a row")?
+    let out: Vec<i64> = []
+    let n = t.count()
+    for i in 0..n { if t.f[i] != 0.0 { out.push(i.to_i64()) } }
+    let found = out.len()
+    Tensor.ints(move out, [1, found])
+}
+
+/// Every last row given a mean of 0 and a variance of 1, times `scale` and plus `shift`.
+fn normalize(t: Tensor, scale: Tensor, shift: Option<view Tensor>, epsilon: f32, mut pool: Pool) -> Tensor fails { Error } {
+    let rank = t.dims.len()
+    need(t.kind == .Float && rank > 0 && t.dims[rank - 1] > 0, "rows of something else than floats")?
+    let n = t.dims[rank - 1]
+    need(scale.kind == .Float && scale.count() == n, "a scale that does not fit")?
+    if shift is .Some(s) { need(s.kind == .Float && s.count() == n, "a shift that does not fit")? }
+    let out = pool.tensor(t.dims)?
+    let count = t.count() / n
+    for i in 0..count {
+        let row = t.f[i * n..(i + 1) * n]
+        let mean = sum8(row) / n.to_f32()
+        let squares = all_of(0.0)
+        let m = all_of(mean)
+        let at: u64 = 0
+        while at + LANES <= n {
+            let x = load8(row, at) - m
+            squares = fma8(x, x, squares)
+            at += LANES
+        }
+        let total = std.simd.f32x8.reduce_add(squares)
+        for k in at..n { total += (row[k] - mean) * (row[k] - mean) }
+        let by = 1.0 / (total / n.to_f32() + epsilon).sqrt()
+        zip8(row, scale.f[0..n], mut out.f[i * n..(i + 1) * n], { x, s => (x - all_of(mean)) * all_of(by) * s })
+        if shift is .Some(s) { for k in 0..n { out.f[i * n + k] += s.f[k] } }
+    }
+    move out
+}
+
+fn softmax(t: Tensor, axis: i64, mut pool: Pool) -> Tensor fails { Error } {
+    let rank = t.dims.len()
+    need(axis_of(axis, rank)? == rank - 1 && t.dims[rank - 1] > 0, "a softmax along another than the last axis")?
+    let n = t.dims[rank - 1]
+    need(t.kind == .Float, "a softmax of something else than floats")?
+    let out = pool.tensor(t.dims)?
+    for i in 0..t.count() / n {
+        let row = t.f[i * n..(i + 1) * n]
+        let most = row[0]
+        for x in row { if x > most { most = x } }
+        map8(row, mut out.f[i * n..(i + 1) * n], { x => exp8(x - all_of(most)) })
+        let by = 1.0 / sum8(out.f[i * n..(i + 1) * n])
+        for k in i * n..(i + 1) * n { out.f[k] *= by }
+    }
+    move out
+}
+
+/// A product of matrices, or of rows of them. `ready` is the right side when it is always the
+/// same.
+fn matmul(a: Tensor, b: Tensor, ready: Option<view Packed>, mut pool: Pool) -> Tensor needs { std.tasks.Tasks } fails { Error } {
+    let ra = a.dims.len()
+    let rb = b.dims.len()
+    need(a.kind == .Float && ra >= 2, "a product of something else than matrices")?
+    let rows = a.dims[ra - 2]
+    let inner = a.dims[ra - 1]
+    if ready is .Some(p) {
+        need(p.rows == inner && inner > 0, "matrices that do not fit together")?
+        let dims = a.dims.clone()
+        dims[ra - 1] = p.cols
+        let out = pool.tensor(dims)?
+        let all = span_of(a.dims[0..ra - 1])
+        multiply(a.f[0..all * inner], all, inner, p.data, p.cols, mut out.f)
+        return move out
+    }
+    need(b.kind == .Float && rb >= 2 && b.dims[rb - 2] == inner && inner > 0, "matrices that do not fit together")?
+    let cols = b.dims[rb - 1]
+    let na = span_of(a.dims[0..ra - 2])
+    let nb = span_of(b.dims[0..rb - 2])
+    let dims = if ra >= rb { a.dims[0..ra - 2].to_vec() } else { b.dims[0..rb - 2].to_vec() }
+    let n = span_of(dims)
+    need((na == n || na == 1) && (nb == n || nb == 1), "rows of matrices that do not fit together")?
+    dims.push(rows)
+    dims.push(cols)
+    let out = pool.tensor(dims)?
+    let strips = pool.take(packed_len(inner, cols))
+    for i in 0..n {
+        if i < nb { pack_into(b.f[i * inner * cols..(i + 1) * inner * cols], inner, cols, mut strips) }
+        let from = if na == 1 { 0 } else { i * rows * inner }
+        multiply(a.f[from..from + rows * inner], rows, inner, strips, cols, mut out.f[i * rows * cols..(i + 1) * rows * cols])
+    }
+    pool.give(move strips)
+    move out
+}
+
+/// A filter run along the last axis: one of its own for every channel, or a mix of the channels
+/// that looks at one place at a time.
+fn convolve(x: Tensor, w: Tensor, bias: Option<view Tensor>, group: i64, pads: [i64], mut pool: Pool) -> Tensor needs { std.tasks.Tasks } fails { Error } {
+    need(x.kind == .Float && w.kind == .Float && x.dims.len() == 3 && w.dims.len() == 3 && x.dims[0] == 1, "a filter that does not fit")?
+    let channels = x.dims[1]
+    let n = x.dims[2]
+    let made = w.dims[0]
+    let size = w.dims[2]
+    if bias is .Some(b) { need(b.kind == .Float && b.count() == made, "a bias that does not fit")? }
+    for p in pads { need(p >= 0 && p <= 1024, "a margin that is too large")? }
+    let before = if pads.is_empty() { 0 } else { pads[0].to_u64() }
+    let after = if pads.len() < 2 { 0 } else { pads[1].to_u64() }
+    if group == 1 && size == 1 && w.dims[1] == channels && before + after == 0 {
+        let out = pool.tensor([1, made, n])?
+        let strips = pool.take(packed_len(channels, n))
+        pack_into(x.f[0..channels * n], channels, n, mut strips)
+        multiply(w.f, made, channels, strips, n, mut out.f)
+        pool.give(move strips)
+        if bias is .Some(b) {
+            for c in 0..made { map8(out.f[c * n..(c + 1) * n].to_vec(), mut out.f[c * n..(c + 1) * n], { v => v + all_of(b.f[c]) }) }
+        }
+        return move out
+    }
+    need(group == channels.to_i64() && made == channels && w.dims[1] == 1, "a filter of an unknown form")?
+    need(size > 0 && size <= 64 && n + before + after >= size, "a filter longer than what it is run along")?
+    let wide = n + before + after - size + 1
+    let out = pool.tensor([1, channels, wide])?
+    let line = pool.take(n + before + after)
+    std.slice.fill(mut line, 0.0)
+    for c in 0..channels {
+        let _ = std.slice.copy_from(mut line[before..before + n], x.f[c * n..(c + 1) * n])
+        let add: f32 = if bias is .Some(b) { b.f[c] } else { 0.0 }
+        filter(line, w.f[c * size..(c + 1) * size], add, mut out.f[c * wide..(c + 1) * wide])
+    }
+    pool.give(move line)
+    move out
+}
+
+priv fn filter(line: [f32], w: [f32], bias: f32, mut out: [f32]) {
+    let n = out.len()
+    let at: u64 = 0
+    while at + LANES * 2 <= n {
+        let a = all_of(bias)
+        let b = a
+        for k in 0..w.len() {
+            let v = all_of(w[k])
+            a = fma8(v, load8(line, at + k), a)
+            b = fma8(v, load8(line, at + k + 8), b)
+        }
+        store8(a, mut out, at)
+        store8(b, mut out, at + 8)
+        at += LANES * 2
+    }
+    for i in at..n {
+        let sum = bias
+        for k in 0..w.len() { sum += w[k] * line[i + k] }
+        out[i] = sum
+    }
+}

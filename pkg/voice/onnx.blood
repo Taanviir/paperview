@@ -1,0 +1,245 @@
+/// Reads networks stored as ONNX: a list of steps, and the numbers they start from.
+namespace voice
+
+priv const NOWHERE: u64 = 0xffff_ffff_ffff_ffff
+
+/// One step. `inputs` and `outputs` count into the network's values, and an input left out is
+/// `NOWHERE`.
+struct Step {
+    op: str
+    inputs: Vec<u64> = []
+    outputs: Vec<u64> = []
+    axis: i64 = 0
+    keep: bool = true
+    to: i64 = 0
+    from: i64 = 0
+    until: i64 = 0x7fff_ffff_ffff_ffff
+    epsilon: f32 = 0.00001
+    group: i64 = 1
+    perm: Vec<i64> = []
+    pads: Vec<i64> = []
+    mode: str = ""
+    plain: bool = true
+}
+
+struct Net {
+    names: Vec<str> = []
+    values: Vec<Tensor> = []
+    /// Whether a value is there from the start.
+    fixed: Vec<bool> = []
+    steps: Vec<Step> = []
+    inputs: Vec<u64> = []
+    outputs: Vec<u64> = []
+}
+
+priv const LIMITS: proto.Options = proto.Options { max_message_bytes: 64_000_000, max_depth: 12, max_fields: 1_000_000 }
+
+/// The network of an .onnx file, whose larger tensors are in `weights`.
+fn Net.read(file: [u8], weights: [u8]) -> Net fails { Error } {
+    try {
+        let r = proto.Reader.new(file, LIMITS)?
+        while r.next(file)? is .Some(f) {
+            if f.number() == 7 { return read_graph(r.child(file, f)?, file, weights)? }
+        }
+    } catch {
+        proto.Error { .. } => fail .Damaged { what: "the network cannot be read" },
+        _ => ?
+    }
+    fail .Damaged { what: "there is no network" }
+}
+
+priv fn read_graph(move r: proto.Reader, d: [u8], weights: [u8]) -> Net fails { Error, proto.Error } {
+    let net = Net {}
+    let known: Map<str, u64> = Map.new()
+    while r.next(d)? is .Some(f) {
+        match f.number() {
+            1 => {
+                let step = read_step(r.child(d, f)?, d, mut net, mut known)?
+                net.steps.push(move step)
+            },
+            5 => {
+                let (name, t) = read_tensor(r.child(d, f)?, d, weights)?
+                let at = net.value(mut known, name)
+                net.values[at] = move t
+                net.fixed[at] = true
+            },
+            11 => net.inputs.push(read_name(r.child(d, f)?, d, mut net, mut known)?),
+            12 => net.outputs.push(read_name(r.child(d, f)?, d, mut net, mut known)?),
+            _ => {},
+        }
+    }
+    move net
+}
+
+priv fn Net.value(mut net: Net, mut known: Map<str, u64>, name: str) -> u64 {
+    if known.lookup(name) is .Some(at) { return at }
+    let at = net.values.len()
+    known.insert(name.clone(), at)
+    net.names.push(name.clone())
+    net.values.push(Tensor {})
+    net.fixed.push(false)
+    at
+}
+
+priv fn read_name(move r: proto.Reader, d: [u8], mut net: Net, mut known: Map<str, u64>) -> u64 fails { proto.Error } {
+    let name = ""
+    while r.next(d)? is .Some(f) {
+        if f.number() == 1 { name = r.string(d, f)? }
+    }
+    net.value(mut known, name)
+}
+
+priv fn read_step(move r: proto.Reader, d: [u8], mut net: Net, mut known: Map<str, u64>) -> Step fails { Error, proto.Error } {
+    let step = Step { op: "" }
+    while r.next(d)? is .Some(f) {
+        match f.number() {
+            1 => {
+                let name = r.string(d, f)?
+                step.inputs.push(if name.is_empty() { NOWHERE } else { net.value(mut known, name) })
+            },
+            2 => {
+                let name = r.string(d, f)?
+                step.outputs.push(net.value(mut known, name))
+            },
+            4 => step.op = r.string(d, f)?,
+            5 => read_attribute(r.child(d, f)?, d, mut step)?,
+            7 => need(r.string(d, f)?.is_empty(), "a step is from an unknown set")?,
+            _ => {},
+        }
+    }
+    move step
+}
+
+priv fn read_attribute(move r: proto.Reader, d: [u8], mut step: Step) fails { Error, proto.Error } {
+    let name = ""
+    let f1: f32 = 0.0
+    let i1: i64 = 0
+    let s1 = ""
+    let ints: Vec<i64> = []
+    while r.next(d)? is .Some(f) {
+        match f.number() {
+            1 => name = r.string(d, f)?,
+            2 => f1 = r.float(d, f)?,
+            3 => i1 = r.int64(d, f)?,
+            4 => s1 = r.string(d, f)?,
+            8 => r.read_repeated_int64(d, f, mut ints)?,
+            5 | 6 | 10 | 11 => fail .Unsupported { what: "a tensor or network inside of a step" },
+            _ => {},
+        }
+    }
+    match name {
+        "axis" => step.axis = i1,
+        "keepdims" => step.keep = i1 != 0,
+        "to" => step.to = i1,
+        "start" => step.from = i1,
+        "end" => step.until = i1,
+        "epsilon" => step.epsilon = f1,
+        "group" => step.group = i1,
+        "perm" => step.perm = move ints,
+        "pads" => step.pads = move ints,
+        "mode" | "reduction" => step.mode = move s1,
+        // Anything else is only accepted as what it is in every network of the voice.
+        "num_outputs" | "allowzero" | "kernel_shape" | "stash_type" | "extrapolation_value" | "cubic_coeff_a" | "keep_aspect_ratio_policy" => {},
+        "batch_dims" | "noop_with_empty_axes" | "reverse" | "exclusive" | "fmod" | "antialias" | "exclude_outside" | "transA" => step.plain = step.plain && i1 == 0,
+        "transB" => step.plain = step.plain && i1 == 1,
+        "alpha" | "beta" => step.plain = step.plain && f1 == 1.0,
+        "strides" | "dilations" => for x in ints { step.plain = step.plain && x == 1 },
+        "auto_pad" => step.plain = step.plain && s1 == "NOTSET",
+        "nearest_mode" => step.plain = step.plain && s1 == "floor",
+        "coordinate_transformation_mode" => step.plain = step.plain && s1 == "asymmetric",
+        "approximate" => step.plain = step.plain && s1 == "none",
+        _ => fail .Unsupported { what: "the setting $name" },
+    }
+}
+
+priv fn read_tensor(move r: proto.Reader, d: [u8], weights: [u8]) -> (str, Tensor) fails { Error, proto.Error } {
+    let name = ""
+    let kind: i64 = 0
+    let sizes: Vec<i64> = []
+    let floats: Vec<f32> = []
+    let ints: Vec<i64> = []
+    let raw: Vec<u8> = []
+    let outside = false
+    let offset: u64 = 0
+    let length: u64 = 0
+    while r.next(d)? is .Some(f) {
+        match f.number() {
+            1 => r.read_repeated_int64(d, f, mut sizes)?,
+            2 => kind = r.int64(d, f)?,
+            4 => r.read_repeated_float(d, f, mut floats)?,
+            5 | 7 => r.read_repeated_int64(d, f, mut ints)?,
+            8 => name = r.string(d, f)?,
+            9 => raw = r.bytes(d, f)?,
+            13 => {
+                outside = true
+                let (key, said) = read_pair(r.child(d, f)?, d)?
+                match key {
+                    "offset" => offset = std.num.parse_u64(said) ?? NOWHERE,
+                    "length" => length = std.num.parse_u64(said) ?? NOWHERE,
+                    _ => {},
+                }
+            },
+            _ => {},
+        }
+    }
+    let dims: Vec<u64> = []
+    for s in sizes {
+        need(s >= 0, "a size below zero")?
+        dims.push(s.to_u64())
+    }
+    let n = volume(dims)?
+    let bytes: [u8] = raw
+    if outside {
+        need(offset <= weights.len() && length <= weights.len() - offset, "the numbers are not in their file")?
+        bytes = weights[offset..offset + length]
+    }
+    let t = Tensor { dims: move dims }
+    match kind {
+        1 => if floats.len() > 0 { t.f = move floats } else { t.f = floats_of(bytes) },
+        7 => {
+            t.kind = .Int
+            if ints.len() > 0 { t.i = move ints } else {
+                for i in 0..bytes.len() / 8 { t.i.push(std.bytes.load_u64_le(bytes, i * 8).to_i64()) }
+            }
+        },
+        9 => {
+            t.kind = .Bool
+            if ints.len() > 0 { for x in ints { t.f.push(if x != 0 { 1.0 } else { 0.0 }) } } else {
+                for b in bytes { t.f.push(if b != 0 { 1.0 } else { 0.0 }) }
+            }
+        },
+        11 => {
+            t.kind = .Double
+            for i in 0..bytes.len() / 8 { t.d.push(std.f64.from_bits(std.bytes.load_u64_le(bytes, i * 8))) }
+        },
+        _ => fail .Unsupported { what: "numbers of kind $kind" },
+    }
+    need(t.f.len() + t.i.len() + t.d.len() == n, "a tensor has too few or too many numbers")?
+    (move name, move t)
+}
+
+priv fn read_pair(move r: proto.Reader, d: [u8]) -> (str, str) fails { proto.Error } {
+    let key = ""
+    let said = ""
+    while r.next(d)? is .Some(f) {
+        match f.number() {
+            1 => key = r.string(d, f)?,
+            2 => said = r.string(d, f)?,
+            _ => {},
+        }
+    }
+    (move key, move said)
+}
+
+/// Little-endian floats.
+fn floats_of(b: [u8]) -> Vec<f32> {
+    let n = b.len() / 4
+    let out: Vec<f32> = Vec.filled(n, 0.0)
+    let at: u64 = 0
+    while at + LANES <= n {
+        store8(std.simd.f32x8.load(b, at * 4), mut out, at)
+        at += LANES
+    }
+    for i in at..n { out[i] = std.f32.from_bits(std.bytes.load_u32_le(b, i * 4)) }
+    move out
+}

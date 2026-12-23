@@ -1,0 +1,326 @@
+/// The voice itself: a sentence in, its sound out.
+namespace voice
+
+/// Samples in a second.
+pub const RATE: u64 = 24_000
+priv const PER_FRAME: u64 = 600
+
+@derive(Copy, Eq)
+pub enum Voice {
+    /// `af_heart`, an American woman's.
+    AfHeart
+    /// `am_michael`, an American man's.
+    AmMichael
+    /// `bf_emma`, a British woman's.
+    BfEmma
+}
+
+pub fn Voice.name(v: Voice) -> str { match v { .AfHeart => "af_heart", .AmMichael => "am_michael", .BfEmma => "bf_emma" } }
+
+pub fn Voice.from_name(name: str) -> Option<Voice> {
+    match name { "af_heart" => .Some(.AfHeart), "am_michael" => .Some(.AmMichael), "bf_emma" => .Some(.BfEmma), _ => .None }
+}
+
+/// How much louder each voice is made, so they match.
+priv fn Voice.gain(v: Voice) -> f32 { match v { .AfHeart => 1.6, .AmMichael => 1.9, .BfEmma => 0.9 } }
+priv fn Voice.is_british(v: Voice) -> bool { v == .BfEmma }
+
+/// A word that is said: where it stands in the text, in bytes, and when it is heard, in seconds.
+@derive(Copy)
+pub struct Spoken { pub from: u64, pub to: u64, pub start: f64, pub end: f64 }
+
+/// Mono samples from -1 to 1, and the words heard in them.
+pub struct Speech { pub samples: Vec<f32>, pub words: Vec<Spoken> }
+
+pub struct Speaker {
+    priv files: Map<str, Vec<u8>>
+    priv tagger: Engine
+    priv encoder: Engine
+    priv frames: Engine
+    priv decoder: Engine
+    priv styles: Map<str, Tensor>
+    /// American and British, read when first needed.
+    priv spellers: [Option<Speller>; 2]
+}
+
+/// `files` are all of those that `files()` lists. Their sizes are looked at, but not their hashes.
+pub fn Speaker.open(move files: Vec<Loaded>) -> Speaker fails { Error } {
+    let have: Map<str, Vec<u8>> = Map.new()
+    for f in move files {
+        let Loaded { name, data } = move f
+        have.insert(name, move data)
+    }
+    for (name, bytes, _) in LIST {
+        let size = if have.get_view(name) is .Some(d) { d.len() } else { fail .Missing { name: name.clone() } }
+        if size != bytes { fail .Damaged { what: "$name has the wrong size" } }
+    }
+    let styles = read_tensors(take_file(mut have, "voices.safetensors")?, { name => Voice.from_name(name) is .Some(_) })?
+    for name in ["af_heart", "am_michael", "bf_emma"] {
+        let ok = false
+        if styles.get_view(name) is .Some(t) { ok = t.dims.len() == 2 && t.dims[0] > 0 && t.dims[1] == 256 }
+        need(ok, "a voice is missing")?
+    }
+    let tagger = open_engine(mut have, "tagger", 1, 1)?
+    let encoder = open_engine(mut have, "text_encoder", 4, 3)?
+    let frames = open_engine(mut have, "text_frames", 5, 3)?
+    let decoder = open_engine(mut have, "decoder", 6, 1)?
+    Speaker { files: have, tagger, encoder, frames, decoder, styles, spellers: [.None, .None] }
+}
+
+priv fn take_file(mut have: Map<str, Vec<u8>>, name: str) -> Vec<u8> fails { Error } {
+    have.remove(name) ?? fail .Missing { name: name.clone() }
+}
+
+priv fn open_engine(mut have: Map<str, Vec<u8>>, name: str, inputs: u64, outputs: u64) -> Engine fails { Error } {
+    let e = Engine.new(Net.read(take_file(mut have, "onnx/$name.onnx")?, take_file(mut have, "onnx/$name.onnx.data")?)?)?
+    need(e.net.inputs.len() == inputs && e.net.outputs.len() == outputs, "a network with other inputs or results")?
+    e
+}
+
+/// Text with single spaces only, and where each of its bytes, and its end, were in the original.
+priv fn tidy(text: str) -> (str, Vec<u64>) {
+    let out = ""
+    let places: Vec<u64> = []
+    let at: u64 = 0
+    let gap = false
+    for c in points(text) {
+        let s = char_str(c)
+        let from = at
+        at += s.len()
+        if is_space(c) {
+            gap = true
+            continue
+        }
+        if c == 0 { continue }
+        if gap && !out.is_empty() {
+            out.push(" ")
+            places.push(from - 1)
+        }
+        gap = false
+        for i in 0..s.len() { places.push(from + i) }
+        out.push(s)
+    }
+    places.push(at)
+    (out, places)
+}
+
+priv fn Speaker.wake(mut s: Speaker, british: bool) -> Speller fails { Error } {
+    let which = if british { "gb" } else { "us" }
+    Speller.new(SpellerFiles {
+        config: s.files.get("config.json") ?? []
+        tokenizer: s.files.get("frontend/tokenizer.json") ?? []
+        tagger: s.files.get("frontend/tagger.json") ?? []
+        guesser: s.files.get("frontend/g2p.safetensors") ?? []
+        lexicon: take_file(mut s.files, "frontend/lexicon-$which.tsv.gz")?
+        rare: take_file(mut s.files, "frontend/espeak-$which.tsv.gz")?
+        british
+    })?
+}
+
+/// The words of a sentence and the numbers the voice reads for them.
+fn Speaker.spell(mut s: Speaker, text: str, british: bool) -> (Vec<Word>, Option<Sounds>) needs { std.tasks.Tasks } fails { Error } {
+    let at: u64 = if british { 1 } else { 0 }
+    if s.spellers[at] is .None {
+        let new = s.wake(british)?
+        s.spellers[at] = .Some(move new)
+    }
+    let mine = std.mem.replace(mut s.spellers[at], .None)
+    let .Some(speller) = move mine else { return ([], .None) }
+    let result = try s.spell_with(mut speller, text)
+    s.spellers[at] = .Some(move speller)
+    result?
+}
+
+priv fn Speaker.spell_with(mut s: Speaker, mut speller: Speller, text: str) -> (Vec<Word>, Option<Sounds>) needs { std.tasks.Tasks } fails { Error } {
+    let tokens = speller.splitter.split(text)
+    if tokens.is_empty() { return ([], .None) }
+    let rows = speller.splitter.rows(speller.seeds, speller.rows, tokens)
+    let out = s.tagger.run([Tensor.ints(move rows, [tokens.len(), 6, 4])])?
+    need(out[0].kind == .Float, "the tagger gave something else than scores")?
+    let words = speller.words(tokens, out[0].floats())?
+    let sounds = speller.sounds(words)
+    (words, sounds)
+}
+
+/// Says one sentence, of which only the first 510 sounds are said: `sentences` keeps well below
+/// that. A `speed` of 2 takes about half as long. Nothing comes of text with nothing to say.
+pub fn Speaker.say(mut s: Speaker, text: str, voice: Voice, speed: f64) -> Vec<f32> needs { std.tasks.Tasks } fails { Error } {
+    let Speech { samples, .. } = s.speak(text, voice, speed)?
+    move samples
+}
+
+/// Says one sentence, and tells when each word is heard.
+pub fn Speaker.speak(mut s: Speaker, text: str, voice: Voice, speed: f64) -> Speech needs { std.tasks.Tasks } fails { Error } {
+    let (clean, places) = tidy(text)
+    if clean.is_empty() { return Speech { samples: [], words: [] } }
+    let (words, said) = s.spell(clean, voice.is_british())?
+    let .Some(sounds) = said else { return Speech { samples: [], words: [] } }
+    let n = sounds.ids.len()
+    let style = Tensor { dims: [1, 256] }
+    if s.styles.get_view(voice.name()) is .Some(pack) {
+        let row = std.num.min(n - 3, pack.dims[0] - 1)
+        style.f = pack.f[row * 256..(row + 1) * 256].to_vec()
+    }
+    let pace = if speed >= 0.1 && speed <= 10.0 { speed.to_f32() } else { 1.0 }
+    let read = s.encoder.run([Tensor.ints(sounds.ids.clone(), [1, n]), Tensor.ints(sounds.tags.clone(), [1, n]), style.clone(), Tensor { dims: [1], f: [pace] }])?
+    let lengths = read[2].i.clone()
+    need(lengths.len() == n, "sounds without a length")?
+    let total: u64 = 0
+    for x in lengths {
+        need(x > 0 && x < 10_000, "a sound of a strange length")?
+        total += x.to_u64()
+    }
+    // The most sounds take about half a minute at the usual speed.
+    need(total * PER_FRAME <= RATE * 120, "a sentence that takes too long")?
+    let drawn = s.frames.run([read[0].clone(), read[1].clone(), read[2].clone(), style.clone(), Tensor { dims: [total], f: Vec.filled(total, 0.0) }])?
+    let size = total * PER_FRAME
+    let inputs: Vec<Tensor> = []
+    for t in move drawn { inputs.push(move t) }
+    inputs.push(move style)
+    inputs.push(Tensor { dims: [1, size], f: noise(size, 1) })
+    inputs.push(Tensor { dims: [1, size], f: drift(size, 2) })
+    let sound = s.decoder.run(move inputs)?
+    need(sound[0].kind == .Float && sound[0].count() == size, "a sound of another length")?
+    let samples: Vec<f32> = Vec.filled(size, 0.0)
+    let gain = voice.gain()
+    map8(sound[0].f[0..size], mut samples, { x => max8(min8(x * all_of(gain), all_of(1.0)), all_of(-1.0)) })
+    s.decoder.pool.retire(sound.pop() ?? Tensor {})
+
+    // When each word starts and ends.
+    let times: Vec<Option<(f64, f64)>> = [.None for _ in words]
+    let at: f64 = 0.0
+    for i in 0..n {
+        let end = at + (lengths[i].to_u64() * PER_FRAME).to_f64() / RATE.to_f64()
+        if sounds.word[i] is .Some(w) {
+            let start = if times[w] is .Some(t) { t.0 } else { at }
+            times[w] = .Some((start, end))
+        }
+        at = end
+    }
+    let spans: Vec<Spoken> = []
+    let letter: u64 = 0
+    for i in 0..words.len() {
+        let long = words[i].text.len()
+        if times[i] is .Some(t) { if has_word(words[i].text) && letter + long < places.len() { spans.push(Spoken { from: places[letter], to: places[letter + long - 1] + 1, start: t.0, end: t.1 }) } }
+        letter += long + if words[i].space { 1 } else { 0 }
+    }
+    Speech { samples, words: spans }
+}
+
+/// Random numbers around zero, the same every time, for the breath in the voice.
+@overflow(wrap)
+priv fn noise(n: u64, seed: u32) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(n, 0.0)
+    let s = seed
+    let i: u64 = 0
+    while i < n {
+        let r = (-2.0 * (1.0 - next_random(mut s)).ln()).sqrt()
+        let a = 2.0 * std.f64.PI * next_random(mut s)
+        out[i] = (r * a.cos()).to_f32()
+        if i + 1 < n { out[i + 1] = (r * a.sin()).to_f32() }
+        i += 2
+    }
+    out
+}
+
+@overflow(wrap)
+priv fn next_random(mut s: u32) -> f64 {
+    s += 0x6d2b79f5
+    let t = (s ^ (s >> 15)) * (1 | s)
+    t = (t + (t ^ (t >> 7)) * (61 | t)) ^ t
+    (t ^ (t >> 14)).to_f64() / 4294967296.0
+}
+
+/// The same, changing no faster than 25 times a second: how unsteady the voice is.
+priv fn drift(n: u64, seed: u32) -> Vec<f32> {
+    let top = 25 * n / RATE
+    let parts = noise(2 * top + 2, seed)
+    let out: Vec<f32> = Vec.filled(n, 0.0)
+    let scale = (2.0 / n.to_f64()).sqrt()
+    // Turning by a fixed step each sample is much faster than a cosine for each. Sixteen speeds
+    // are turned at once, each with a row of two numbers.
+    let k: u64 = 0
+    while k <= top {
+        let x: [[f64; 4]; 4] = [[0.0; 4]; 4]
+        let y: [[f64; 4]; 4] = [[0.0; 4]; 4]
+        let c: [[f64; 4]; 4] = [[1.0; 4]; 4]
+        let s: [[f64; 4]; 4] = [[0.0; 4]; 4]
+        for i in 0u64..16 {
+            if k + i > top { break }
+            let step = 2.0 * std.f64.PI * (k + i).to_f64() / n.to_f64()
+            c[i / 4][i % 4] = step.cos()
+            s[i / 4][i % 4] = step.sin()
+            x[i / 4][i % 4] = parts[2 * (k + i)].to_f64() * scale * if k + i > 0 { 1.0 } else { 0.7071067811865476 }
+            y[i / 4][i % 4] = if k + i > 0 { parts[2 * (k + i) + 1].to_f64() * scale } else { 0.0 }
+        }
+        turn_and_add(x, y, c, s, mut out)
+        k += 16
+    }
+    out
+}
+
+priv fn turn_and_add(x: [[f64; 4]; 4], y: [[f64; 4]; 4], c: [[f64; 4]; 4], s: [[f64; 4]; 4], mut out: [f32]) {
+    let x0 = std.simd.f64x4.from_array(x[0])
+    let x1 = std.simd.f64x4.from_array(x[1])
+    let x2 = std.simd.f64x4.from_array(x[2])
+    let x3 = std.simd.f64x4.from_array(x[3])
+    let y0 = std.simd.f64x4.from_array(y[0])
+    let y1 = std.simd.f64x4.from_array(y[1])
+    let y2 = std.simd.f64x4.from_array(y[2])
+    let y3 = std.simd.f64x4.from_array(y[3])
+    let c0 = std.simd.f64x4.from_array(c[0])
+    let c1 = std.simd.f64x4.from_array(c[1])
+    let c2 = std.simd.f64x4.from_array(c[2])
+    let c3 = std.simd.f64x4.from_array(c[3])
+    let s0 = std.simd.f64x4.from_array(s[0])
+    let s1 = std.simd.f64x4.from_array(s[1])
+    let s2 = std.simd.f64x4.from_array(s[2])
+    let s3 = std.simd.f64x4.from_array(s[3])
+    for v in mut out {
+        v += std.simd.f64x4.reduce_add((x0 + x1) + (x2 + x3)).to_f32()
+        let t0 = x0 * c0 - y0 * s0
+        let t1 = x1 * c1 - y1 * s1
+        let t2 = x2 * c2 - y2 * s2
+        let t3 = x3 * c3 - y3 * s3
+        y0 = x0 * s0 + y0 * c0
+        y1 = x1 * s1 + y1 * c1
+        y2 = x2 * s2 + y2 * c2
+        y3 = x3 * s3 + y3 * c3
+        x0 = t0
+        x1 = t1
+        x2 = t2
+        x3 = t3
+    }
+}
+
+/// The samples as a sound file: 16 bits, one channel.
+pub fn wav(samples: [f32]) -> Vec<u8> {
+    let size = samples.len() * 2
+    let b = std.bytes.Bytes.with_capacity(44 + size)
+    b.push_str("RIFF")
+    b.push_u32_le((36 + size).to_u32())
+    b.push_str("WAVEfmt ")
+    b.push_u32_le(16)
+    b.push_u16_le(1)
+    b.push_u16_le(1)
+    b.push_u32_le(RATE.to_u32())
+    b.push_u32_le((RATE * 2).to_u32())
+    b.push_u16_le(2)
+    b.push_u16_le(16)
+    b.push_str("data")
+    b.push_u32_le(size.to_u32())
+    for x in samples { b.push_u16_le((std.f32.clamp(x, -1.0, 1.0) * 32767.0).to_i16().to_u16()) }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "a sound file has its size in the right places" {
+    let b = wav([0.0, 1.0, -1.0])
+    assert b.len() == 50 && b[4] == 42 && b[40] == 6
+    assert b[44..].to_vec() == [0, 0, 0xff, 0x7f, 0x01, 0x80]
+}
+
+test "extra spaces are left out, and words still found" {
+    let (clean, places) = tidy("  a\n b\u{a0}ç ")
+    assert clean == "a b ç"
+    assert places == [2, 4, 5, 7, 8, 9, 11]
+}

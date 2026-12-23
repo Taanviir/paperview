@@ -1,0 +1,62 @@
+/// Tests with the real voice. They need its files, in a folder named by VOICE_DIR, and pass
+/// without looking when it is not set.
+namespace voice
+
+priv fn real_voice() -> Option<Speaker> needs { std.sys.Env, std.sys.Fs } fails { Error, std.sys.IoError } {
+    let dir = std.sys.Env.var("VOICE_DIR") ?? ""
+    if dir.is_empty() { return .None }
+    let all: Vec<Loaded> = []
+    for f in files() {
+        let data = std.sys.Fs.read("$dir/${f.name}")?
+        assert check(f.name, data)
+        all.push(Loaded { name: f.name.clone(), data })
+    }
+    .Some(Speaker.open(move all)?)
+}
+
+/// How a sentence is said, without its stress.
+priv fn sounds_of(mut s: Speaker, text: str) -> str needs { std.tasks.Tasks } fails { Error } {
+    let (words, _) = s.spell(text, false)?
+    let out: Vec<str> = []
+    for w in words { if has_word(w.text) { out.push((w.sound ?? "").clone()) } }
+    std.text.join(out, " ")
+}
+
+priv fn bare(s: str) -> str { s.replace(PRIMARY, "").replace(SECONDARY, "") }
+
+test "clips are as long as the author's own, and words follow one another" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let .Some(s) = real_voice()? else { return }
+        assert s.say("The lighthouse keeper climbed the stairs each evening, counting every step out of habit, and lit the lamp before the first ships came into view.", .AfHeart, 1.0)?.len() == 195_000
+        assert s.say("After three days of rain the valley finally cleared, and the whole town came out to see how far the water had risen.", .AmMichael, 1.0)?.len() == 190_200
+        let text = "It  is the study of vector spaces."
+        let speech = s.speak(text, .BfEmma, 1.0)?
+        let said = [text[w.from..w.to].clone() for w in speech.words]
+        assert said == ["It", "is", "the", "study", "of", "vector", "spaces"]
+        let at: f64 = 0.0
+        let loudest: f32 = 0.0
+        let ordered = true
+        for w in speech.words {
+            ordered = ordered && w.start < w.end && w.start >= at - 1e-9
+            at = w.end
+        }
+        for x in speech.samples { loudest = std.num.max(loudest, x.abs()) }
+        assert ordered && loudest > 0.2 && loudest <= 1.0
+        assert s.say("It is the study of vector spaces.", .BfEmma, 2.0)?.len() < speech.samples.len() * 2 / 3
+        assert s.say("—", .AfHeart, 1.0)?.len() > 0 && s.say("  ", .AfHeart, 1.0)?.is_empty() && s.speak("👍🏽", .AfHeart, 1.0)?.words.is_empty()
+    }
+}
+
+test "words, numbers and names are said as they should be" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let .Some(s) = real_voice()? else { return }
+        assert sounds_of(mut s, "I read it yesterday.")?.contains("ɹˈɛd") && sounds_of(mut s, "I will read it to him.")?.contains("ɹˈid")
+        for (a, b) in [("It was 1998.", "It was nineteen ninety eight."), ("The 42nd one", "The forty second one"), ("Dr. Smith", "Doctor Smith")] {
+            assert bare(sounds_of(mut s, a)?) == bare(sounds_of(mut s, b)?)
+        }
+        assert sounds_of(mut s, "It cost $$3.50.")?.contains("dˈɑləɹz")
+        let long = ""
+        for _ in 0u64..400 { long.push("a") }
+        for odd in ["constructor", "x² + y = z", "你好 there", "99999999999999999999999999", "O’Brien’s MacBook-Pro v2.0.1", "\0\u{1}\u{ffff}", long] { assert s.say(odd, .AfHeart, 1.0)?.len() % 600 == 0 }
+    }
+}

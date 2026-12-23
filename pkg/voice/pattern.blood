@@ -1,0 +1,390 @@
+/// The part of regular expressions that the voice's word rules are written in: classes, choices,
+/// repeats, and looking ahead and behind. They work on characters and take the first way that fits,
+/// as JavaScript's and Python's do.
+namespace voice
+
+@derive(Copy)
+priv enum Op {
+    Char(u32)
+    Set(u64)
+    /// Goes on at the first, and at the second when that comes to nothing. Counted from here.
+    Split(i64, i64)
+    Jump(i64)
+    Start
+    End
+    /// The `size` steps after this one have to fit, or must not, `behind` characters back.
+    Look { yes: bool, behind: u64, size: u64 }
+    Done
+}
+
+priv struct Set { ranges: Vec<(u32, u32)>, kinds: u16 = 0, space: bool = false, not_space: bool = false, not: bool = false }
+
+struct Pattern { ops: Vec<Op>, sets: Vec<Set>, anchored: bool }
+
+/// Where a pattern was found.
+@derive(Copy, Eq)
+struct Found { from: u64, to: u64 }
+
+/// What a search needs again and again.
+struct Trail { stack: Vec<(u64, u64)> = [], steps: u64 = 0 }
+
+/// So that text made for it cannot keep a search busy: longer ones are given up as not found.
+priv const MOST_STEPS: u64 = 2_000_000
+
+fn Pattern.parse(source: str) -> Pattern fails { Error } {
+    let s = points(source.replace("(?u)", ""))
+    let p = Pattern { ops: [], sets: [], anchored: false }
+    let at: u64 = 0
+    let ops = p.choices(s, mut at, 0)?
+    need(at == s.len(), "a word rule with a bracket too many")?
+    ops.push(.Done)
+    p.ops = move ops
+    // One that starts with ^ whichever way is taken.
+    let first = true
+    let i: u64 = 0
+    while first {
+        match p.ops[i] {
+            .Split(a, b) if a == 1 => {
+                first = p.ops[i + 1] is .Start
+                i = (i.to_i64() + b).to_u64()
+            },
+            .Start => break,
+            _ => first = false,
+        }
+    }
+    p.anchored = first
+    p
+}
+
+priv fn Pattern.choices(mut p: Pattern, s: [u32], mut at: u64, depth: u64) -> Vec<Op> fails { Error } {
+    need(depth < 20, "a word rule with too many brackets")?
+    let parts: Vec<Vec<Op>> = [p.sequence(s, mut at, depth)?]
+    while at < s.len() && s[at] == '|' {
+        at += 1
+        parts.push(p.sequence(s, mut at, depth)?)
+    }
+    let out: Vec<Op> = []
+    let tail: u64 = 0
+    // From the back, so that how far there is to jump is known.
+    for k in 0..parts.len() {
+        let part = parts[parts.len() - 1 - k]
+        if k == 0 {
+            out = part.clone()
+            tail = out.len()
+            continue
+        }
+        let joined: Vec<Op> = [.Split(1, part.len().to_i64() + 2)]
+        for op in part { joined.push(op) }
+        joined.push(.Jump(tail.to_i64() + 1))
+        for op in out { joined.push(op) }
+        out = move joined
+        tail = out.len()
+    }
+    out
+}
+
+priv fn Pattern.sequence(mut p: Pattern, s: [u32], mut at: u64, depth: u64) -> Vec<Op> fails { Error } {
+    let out: Vec<Op> = []
+    while at < s.len() && s[at] != '|' && s[at] != ')' {
+        let one = p.item(s, mut at, depth)?
+        if at < s.len() {
+            let (least, most) = read_repeat(s, mut at)?
+            let lazy = (least != 1 || most != 1) && at < s.len() && s[at] == '?'
+            if lazy { at += 1 }
+            one = repeated(one, least, most, lazy)
+        }
+        for op in one { out.push(op) }
+        need(out.len() < 200_000, "a word rule that is too long")?
+    }
+    out
+}
+
+/// How often what came before may be there, where 0xffff stands for any number.
+priv fn read_repeat(s: [u32], mut at: u64) -> (u64, u64) fails { Error } {
+    let c = s[at]
+    if c == '*' || c == '+' || c == '?' {
+        at += 1
+        return (if c == '+' { 1 } else { 0 }, if c == '?' { 1 } else { 0xffff })
+    }
+    if c != '{' { return (1, 1) }
+    at += 1
+    let least = read_count(s, mut at)
+    let most = least
+    if at < s.len() && s[at] == ',' {
+        at += 1
+        most = if at < s.len() && s[at] == '}' { 0xffff } else { read_count(s, mut at) }
+    }
+    need(at < s.len() && s[at] == '}' && least <= 100 && (most <= 100 || most == 0xffff) && least <= most, "a word rule with a strange number")?
+    at += 1
+    (least, most)
+}
+
+priv fn read_count(s: [u32], mut at: u64) -> u64 {
+    let n: u64 = 0
+    while at < s.len() && s[at] >= '0' && s[at] <= '9' && n < 1000 {
+        n = n * 10 + (s[at] - '0').to_u64()
+        at += 1
+    }
+    n
+}
+
+priv fn repeated(one: Vec<Op>, least: u64, most: u64, lazy: bool) -> Vec<Op> {
+    if least == 1 && most == 1 { return one.clone() }
+    let out: Vec<Op> = []
+    let n = one.len().to_i64()
+    for _ in 0..least { for op in one { out.push(op) } }
+    if most == 0xffff {
+        out.push(if lazy { .Split(n + 2, 1) } else { .Split(1, n + 2) })
+        for op in one { out.push(op) }
+        out.push(.Jump(-n - 1))
+    } else {
+        let more = most - least
+        for k in 0..more {
+            let end = (more - k).to_i64() * (n + 1)
+            out.push(if lazy { .Split(end, 1) } else { .Split(1, end) })
+            for op in one { out.push(op) }
+        }
+    }
+    out
+}
+
+priv fn Pattern.item(mut p: Pattern, s: [u32], mut at: u64, depth: u64) -> Vec<Op> fails { Error } {
+    let c = s[at]
+    at += 1
+    if c == '^' { return [.Start] }
+    if c == '$' { return [.End] }
+    if c == '.' {
+        p.sets.push(Set { ranges: [(10, 10), (13, 13), (0x2028, 0x2029)], not: true })
+        return [.Set(p.sets.len() - 1)]
+    }
+    if c == '[' {
+        let set = read_set(s, mut at)?
+        p.sets.push(move set)
+        return [.Set(p.sets.len() - 1)]
+    }
+    if c == '(' {
+        let look: Option<bool> = .None
+        let back = false
+        if at + 1 < s.len() && s[at] == '?' {
+            at += 1
+            if s[at] == '<' {
+                back = true
+                at += 1
+            }
+            need(at < s.len(), "a word rule that breaks off")?
+            match s[at] {
+                '=' => look = .Some(true),
+                '!' => look = .Some(false),
+                ':' => need(!back, "a word rule with a strange bracket")?,
+                _ => fail .Unsupported { what: "a kind of bracket in a word rule" },
+            }
+            at += 1
+        }
+        let inside = p.choices(s, mut at, depth + 1)?
+        need(at < s.len() && s[at] == ')', "a word rule with an open bracket")?
+        at += 1
+        if look is .Some(yes) {
+            let behind: u64 = 0
+            if back {
+                for op in inside {
+                    match op { .Char(_) | .Set(_) => behind += 1, _ => fail .Unsupported { what: "looking back in a word rule at more than characters" } }
+                }
+            }
+            let out: Vec<Op> = [.Look { yes, behind, size: inside.len() + 1 }]
+            for op in inside { out.push(op) }
+            out.push(.Done)
+            return out
+        }
+        return inside
+    }
+    if c == '\\' {
+        let set = Set { ranges: [] }
+        if read_escape(s, mut at, mut set)? is .Some(x) { return [.Char(x)] }
+        p.sets.push(move set)
+        return [.Set(p.sets.len() - 1)]
+    }
+    [.Char(c)]
+}
+
+/// After a backslash: the character it stands for, or a class, which goes into `set`.
+priv fn read_escape(s: [u32], mut at: u64, mut set: Set) -> Option<u32> fails { Error } {
+    need(at < s.len(), "a word rule that breaks off")?
+    let c = s[at]
+    at += 1
+    match c {
+        'w' => {
+            set.kinds |= LETTER | NUMBER
+            set.ranges.push(('_', '_'))
+        },
+        'p' => {
+            need(at < s.len() && s[at] == '{', "a word rule with a strange escape")?
+            let name = ""
+            while at + 1 < s.len() && s[at + 1] != '}' && name.len() < 8 {
+                at += 1
+                push_char(mut name, s[at])
+            }
+            at += 2
+            set.kinds |= match name { "L" => LETTER, "Lu" => CAPITAL, "Ll" => SMALL, _ => fail .Unsupported { what: "a kind of character in a word rule" } }
+        },
+        'd' => set.ranges.push(('0', '9')),
+        's' => set.space = true,
+        'S' => set.not_space = true,
+        'n' => return .Some(10),
+        't' => return .Some(9),
+        'r' => return .Some(13),
+        'u' | 'U' => {
+            let n: u64 = if c == 'u' { 4 } else { 8 }
+            let x: u32 = 0
+            need(at + n <= s.len(), "a word rule that breaks off")?
+            for _ in 0..n {
+                let d = s[at]
+                let v: u32 = if d >= '0' && d <= '9' { d - '0' } else if d >= 'A' && d <= 'F' { d - 'A' + 10 } else if d >= 'a' && d <= 'f' { d - 'a' + 10 } else { 16 }
+                need(v < 16 && x < 0x110000, "a word rule with a strange character")?
+                x = x * 16 + v
+                at += 1
+            }
+            return .Some(x)
+        },
+        _ => {
+            if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') { fail .Unsupported { what: "an escape in a word rule" } }
+            return .Some(c)
+        },
+    }
+    .None
+}
+
+priv fn read_set(s: [u32], mut at: u64) -> Set fails { Error } {
+    let set = Set { ranges: [] }
+    if at < s.len() && s[at] == '^' {
+        set.not = true
+        at += 1
+    }
+    while at < s.len() && s[at] != ']' {
+        let from = s[at]
+        at += 1
+        if from == '\\' {
+            if read_escape(s, mut at, mut set)? is .Some(x) { from = x } else { continue }
+        }
+        let to = from
+        if at + 1 < s.len() && s[at] == '-' && s[at + 1] != ']' {
+            to = s[at + 1]
+            at += 2
+            if to == '\\' {
+                if read_escape(s, mut at, mut set)? is .Some(x) { to = x } else { fail .Unsupported { what: "a range in a word rule" } }
+            }
+        }
+        need(from <= to, "a word rule with a range the wrong way round")?
+        set.ranges.push((from, to))
+    }
+    need(at < s.len(), "a word rule with an open class")?
+    at += 1
+    set.ranges.sort_by { a, b => a.0.cmp(b.0) }
+    let merged: Vec<(u32, u32)> = []
+    for r in set.ranges {
+        let n = merged.len()
+        if n > 0 && r.0 <= merged[n - 1].1 + 1 { merged[n - 1].1 = std.num.max(merged[n - 1].1, r.1) } else { merged.push(r) }
+    }
+    set.ranges = move merged
+    set
+}
+
+priv fn Set.has(set: Set, c: u32) -> bool {
+    let lo: u64 = 0
+    let hi = set.ranges.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if set.ranges[mid].1 < c { lo = mid + 1 } else { hi = mid }
+    }
+    let inside = lo < set.ranges.len() && set.ranges[lo].0 <= c
+    if !inside && set.kinds != 0 { inside = is_kind(c, set.kinds) }
+    if !inside && (set.space || set.not_space) { inside = if is_space(c) { set.space } else { set.not_space } }
+    inside != set.not
+}
+
+/// Where the pattern ends when it starts at `at`.
+priv fn Pattern.fit(p: Pattern, text: [u32], at: u64, start: u64, mut trail: Trail) -> Option<u64> {
+    let floor = trail.stack.len()
+    let pc = start
+    let i = at
+    loop {
+        trail.steps += 1
+        if trail.steps > MOST_STEPS {
+            trail.stack.truncate(floor)
+            return .None
+        }
+        let ok = true
+        match p.ops[pc] {
+            .Char(c) => {
+                ok = i < text.len() && text[i] == c
+                pc += 1
+                i += 1
+            },
+            .Set(n) => {
+                ok = i < text.len() && p.sets[n].has(text[i])
+                pc += 1
+                i += 1
+            },
+            .Split(a, b) => {
+                trail.stack.push(((pc.to_i64() + b).to_u64(), i))
+                pc = (pc.to_i64() + a).to_u64()
+            },
+            .Jump(by) => pc = (pc.to_i64() + by).to_u64(),
+            .Start => {
+                ok = i == 0
+                pc += 1
+            },
+            .End => {
+                ok = i == text.len()
+                pc += 1
+            },
+            .Look { yes, behind, size } => {
+                let fits = behind <= i && p.fit(text, i - behind, pc + 1, mut trail) is .Some(_)
+                ok = fits == yes
+                pc += size + 1
+            },
+            .Done => {
+                trail.stack.truncate(floor)
+                return .Some(i)
+            },
+        }
+        if ok { continue }
+        if trail.stack.len() == floor { return .None }
+        let (next, place) = trail.stack[trail.stack.len() - 1]
+        trail.stack.truncate(trail.stack.len() - 1)
+        pc = next
+        i = place
+    }
+}
+
+/// The first place from `from` on where the pattern fits.
+fn Pattern.find(p: Pattern, text: [u32], from: u64, mut trail: Trail) -> Option<Found> {
+    trail.steps = 0
+    for i in from..text.len() + 1 {
+        if p.anchored && i > 0 { break }
+        if p.fit(text, i, 0, mut trail) is .Some(to) { return .Some(Found { from: i, to }) }
+        if trail.steps > MOST_STEPS { break }
+    }
+    .None
+}
+
+test "patterns find what JavaScript's would" {
+    let cases: Vec<(str, str, u64, u64)> = [
+        (r"\.\.+|…", "a...b", 1, 4),
+        (r"(?<=[0-9])[+\-\*^](?=[0-9-])", "a-1-2", 3, 4),
+        (r"(?:km|km²|m)$", "5km²", 1, 4),
+        (r"(?<=°[FfCcKk])\.$", "20°C.", 4, 5),
+        (r"a|ab", "xab", 1, 2),
+        (r"[^a-c]{2,3}$", "abcdefg", 4, 7),
+        (r"(?u)^(?:[\w\+]{2,}://)?(?!10)\d{1,3}(?:\.\d)*$", "http://192.1.2", 0, 14),
+        (r"\p{L}*?\p{Ll}(?=\p{Lu})", "xMacBookPro", 0, 1),
+        ("[\\u0041-\\U00000043]+x?", "zzABCx", 2, 6),
+    ]
+    let trail = Trail {}
+    for (source, text, from, to) in cases {
+        let p = Pattern.parse(source)?
+        assert p.find(points(text), 0, mut trail) == .Some(Found { from, to })
+    }
+    assert Pattern.parse("^a|^b")?.anchored && !Pattern.parse("^a|b")?.anchored
+    assert Pattern.parse("^a")?.find(points("ba"), 0, mut trail) is .None
+    assert Pattern.parse("(?:a*)*b")?.find(points("aaaaaaaaaaaaaaaaaaaaaaaaaaaac"), 0, mut trail) is .None
+}

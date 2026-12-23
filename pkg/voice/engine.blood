@@ -1,0 +1,253 @@
+/// Runs a network, one step after another.
+namespace voice
+
+priv const KNOWN: str = " Abs Add And Cast Clip Concat ConstantOfShape Conv Cos CumSum Div Equal Exp Expand Floor Gather GatherElements GatherND Gelu Gemm Greater GreaterOrEqual LayerNormalization Less LessOrEqual Log MatMul Max Min Mod Mul NonZero Or Pad Pow Range Reciprocal ReduceMax ReduceMean ReduceSum Reshape Resize Round ScatterElements ScatterND Shape Sin Slice Softmax Split Sqrt Squeeze Sub Tanh Transpose Unsqueeze Where "
+
+/// A network made ready: what never changes is worked out, and the right sides of its products
+/// are laid out for `multiply`.
+struct Engine {
+    net: Net
+    ready: Vec<Packed>
+    /// For each step, its place in `ready` or `NOWHERE`.
+    sides: Vec<u64>
+    /// The values nobody asks for after a step.
+    done: Vec<Vec<u64>>
+    pool: Pool = Pool {}
+    /// Leaves every value where it is after a run, to be compared.
+    keep_all: bool = false
+}
+
+fn Engine.new(move net: Net) -> Engine fails { Error } {
+    let made = net.fixed.clone()
+    for x in net.inputs { made[x] = true }
+    let steps: Vec<Step> = []
+    let pool = Pool {}
+    for s in std.mem.take(mut net.steps) {
+        need(KNOWN.contains(" ${s.op} "), "an unknown step")?
+        if !s.plain { fail .Unsupported { what: "a setting of ${s.op}" } }
+        need(s.outputs.len() == (if s.op == "Split" { 2 } else { 1 }), "a step with more results than it has")?
+        let ready = true
+        for x in s.inputs {
+            if x == NOWHERE { continue }
+            need(made[x], "a step comes before what it needs")?
+            ready = ready && net.fixed[x]
+        }
+        for o in s.outputs {
+            need(!made[o], "a value is made twice")?
+            made[o] = true
+        }
+        if ready {
+            for k in 0..s.outputs.len() {
+                let t = provide { std.tasks.Tasks.Deterministic } { run_step(s, k, net.values, .None, mut pool)? }
+                net.values[s.outputs[k]] = move t
+                net.fixed[s.outputs[k]] = true
+            }
+        } else { steps.push(s.clone()) }
+    }
+    for x in net.outputs { need(made[x], "a result that is never made")? }
+    let sides: Vec<u64> = []
+    let ready: Vec<Packed> = []
+    let where_from: Map<u64, u64> = Map.new()
+    let used: Vec<bool> = Vec.filled(net.values.len(), false)
+    for x in net.outputs { used[x] = true }
+    for s in steps {
+        let side = NOWHERE
+        if (s.op == "MatMul" || s.op == "Gemm") && s.inputs.len() >= 2 && s.inputs[1] != NOWHERE {
+            let b = s.inputs[1]
+            let w = net.values[b]
+            if net.fixed[b] && w.kind == .Float && w.dims.len() == 2 {
+                // Gemm is only used with its right side turned, so a value is used by one of the two.
+                let key = b * 2 + if s.op == "Gemm" { 1 } else { 0 }
+                if where_from.lookup(key) is .Some(at) { side = at } else {
+                    side = ready.len()
+                    where_from.insert(key, side)
+                    ready.push(if s.op == "Gemm" {
+                        let t = transpose(w, [1, 0], mut pool)?
+                        Packed.new(t.floats(), t.dims[0], t.dims[1])
+                    } else { Packed.new(w.floats(), w.dims[0], w.dims[1]) })
+                }
+            }
+        }
+        need(s.op != "Gemm" || side != NOWHERE, "a Gemm without fixed weights")?
+        for i in 0..s.inputs.len() { if s.inputs[i] != NOWHERE && !(i == 1 && side != NOWHERE) { used[s.inputs[i]] = true } }
+        sides.push(side)
+    }
+    for i in 0..used.len() { if !used[i] { net.values[i] = Tensor {} } }
+    let done: Vec<Vec<u64>> = [[] for _ in steps]
+    let seen: Vec<bool> = Vec.filled(net.values.len(), false)
+    for x in net.outputs { seen[x] = true }
+    for n in 0..steps.len() {
+        let at = steps.len() - 1 - n
+        let last: Vec<u64> = []
+        for x in steps[at].inputs {
+            if x == NOWHERE || seen[x] || net.fixed[x] { continue }
+            seen[x] = true
+            last.push(x)
+        }
+        for x in steps[at].outputs { if !seen[x] { last.push(x) } }
+        done[at] = move last
+    }
+    net.steps = move steps
+    Engine { net, ready, sides, done }
+}
+
+/// The network's results for `inputs`, which are in its own order.
+fn Engine.run(mut e: Engine, move inputs: Vec<Tensor>) -> Vec<Tensor> needs { std.tasks.Tasks } fails { Error } {
+    need(inputs.len() == e.net.inputs.len(), "too few or too many inputs")?
+    let at: u64 = 0
+    for t in move inputs {
+        e.net.values[e.net.inputs[at]] = move t
+        at += 1
+    }
+    for n in 0..e.net.steps.len() {
+        let s = e.net.steps[n]
+        let moved = false
+        if s.op == "Reshape" || s.op == "Unsqueeze" || s.op == "Squeeze" {
+            let x = s.inputs[0]
+            if !e.keep_all && e.done[n].contains(x) {
+                let dims = shape_after(s, e.net.values)?
+                let t = std.mem.replace(mut e.net.values[x], Tensor {})
+                t.dims = move dims
+                e.net.values[s.outputs[0]] = move t
+                moved = true
+            }
+        }
+        if !moved {
+            for k in 0..s.outputs.len() {
+                let side = e.sides[n]
+                let t = run_step(s, k, e.net.values, if side == NOWHERE { .None } else { .Some(e.ready[side]) }, mut e.pool)?
+                e.net.values[s.outputs[k]] = move t
+            }
+        }
+        if e.keep_all { continue }
+        for x in e.done[n] { e.pool.retire(std.mem.replace(mut e.net.values[x], Tensor {})) }
+    }
+    let out: Vec<Tensor> = []
+    if e.keep_all { return move out }
+    for x in e.net.outputs { out.push(std.mem.replace(mut e.net.values[x], Tensor {})) }
+    move out
+}
+
+/// Whole numbers given as an input, or none when it was left out.
+priv fn list(s: Step, k: u64, values: [Tensor]) -> Vec<i64> fails { Error } {
+    if k >= s.inputs.len() || s.inputs[k] == NOWHERE { return [] }
+    let t = values[s.inputs[k]]
+    need(t.kind == .Int, "whole numbers were expected")?
+    t.i.clone()
+}
+
+priv fn shape_after(s: Step, values: [Tensor]) -> Vec<u64> fails { Error } {
+    let t = values[s.inputs[0]]
+    let how = list(s, 1, values)?
+    match s.op {
+        "Reshape" => reshaped(t, how)?,
+        "Squeeze" => squeezed(t.dims, how)?,
+        _ => unsqueezed(t.dims, how)?,
+    }
+}
+
+priv fn maybe(s: Step, k: u64, values: [Tensor]) -> Option<view Tensor> {
+    if k >= s.inputs.len() || s.inputs[k] == NOWHERE { return .None }
+    .Some(values[s.inputs[k]])
+}
+
+/// Result number `k` of a step.
+priv fn run_step(s: Step, k: u64, values: [Tensor], ready: Option<view Packed>, mut pool: Pool) -> Tensor needs { std.tasks.Tasks } fails { Error } {
+    let least: u64 = match s.op {
+        "ScatterElements" | "ScatterND" | "Where" | "Range" | "Slice" => 3,
+        "Add" | "And" | "Conv" | "CumSum" | "Div" | "Equal" | "Expand" | "Gather" | "GatherElements" | "GatherND" | "Gemm" | "Greater" | "GreaterOrEqual" | "LayerNormalization"
+        | "Less" | "LessOrEqual" | "MatMul" | "Max" | "Min" | "Mod" | "Mul" | "Or" | "Pad" | "Pow" | "Reshape" | "Sub" | "Unsqueeze" => 2,
+        _ => 1,
+    }
+    need(s.inputs.len() >= least, "a step with too few inputs")?
+    for i in 0..least { need(s.inputs[i] != NOWHERE, "a step with too few inputs")? }
+    let a = values[s.inputs[0]]
+    let b = if least > 1 { values[s.inputs[1]] } else { a }
+    match s.op {
+        "MatMul" => matmul(a, b, ready, mut pool)?,
+        "Gemm" => {
+            let out = matmul(a, b, ready, mut pool)?
+            if maybe(s, 2, values) is .Some(c) {
+                let sum = combine("Add", out, c, mut pool)?
+                pool.retire(move out)
+                return move sum
+            }
+            move out
+        },
+        "Conv" => convolve(a, b, maybe(s, 2, values), s.group, s.pads, mut pool)?,
+        "Reshape" | "Squeeze" | "Unsqueeze" => {
+            let out = duplicate(a, mut pool)?
+            out.dims = shape_after(s, values)?
+            move out
+        },
+        "Transpose" => transpose(a, s.perm, mut pool)?,
+        "Concat" => {
+            for x in s.inputs { need(x != NOWHERE, "a part to join is missing")? }
+            concat(s.inputs, values, s.axis, mut pool)?
+        },
+        "Slice" => {
+            let axes = list(s, 3, values)?
+            for x in list(s, 4, values)? { if x != 1 { fail .Unsupported { what: "cuts in steps" } } }
+            slice(a, list(s, 1, values)?, list(s, 2, values)?, if axes.is_empty() { [0] } else { move axes }, mut pool)?
+        },
+        "Split" => {
+            let at = axis_of(s.axis, a.dims.len())?
+            need(s.inputs.len() == 1 && a.dims[at] % 2 == 0, "a split into uneven parts")?
+            let half = a.dims[at] / 2
+            cut(a, at, k * half, half, mut pool)?
+        },
+        "Gather" => gather(a, b, s.axis, mut pool)?,
+        "GatherND" => gather(a, drop_last(b)?, 0, mut pool)?,
+        "GatherElements" => gather_each(a, b, s.axis, mut pool)?,
+        "ScatterElements" => {
+            if s.mode != "add" { fail .Unsupported { what: "scattering that does not add" } }
+            scatter_each(a, b, values[s.inputs[2]], s.axis, mut pool)?
+        },
+        "ScatterND" => {
+            if s.mode != "" && s.mode != "none" { fail .Unsupported { what: "scattering rows that adds" } }
+            scatter_rows(a, b, values[s.inputs[2]], mut pool)?
+        },
+        "Pad" => {
+            if s.mode != "reflect" && s.mode != "constant" && s.mode != "" { fail .Unsupported { what: "a margin that is ${s.mode}" } }
+            pad(a, list(s, 1, values)?, s.mode == "reflect", mut pool)?
+        },
+        "Resize" => {
+            if s.mode != "nearest" { fail .Unsupported { what: "a new size that is ${s.mode}" } }
+            resize(a, list(s, 3, values)?, mut pool)?
+        },
+        "Expand" => stretch(a, sizes(list(s, 1, values)?)?, mut pool)?,
+        "ConstantOfShape" => {
+            let out = pool.tensor(sizes(list(s, 0, values)?)?)?
+            std.slice.fill(mut out.f, 0.0)
+            move out
+        },
+        "Shape" => {
+            let to = std.num.min(s.until, a.dims.len().to_i64())
+            let out: Vec<i64> = []
+            for i in 0..a.dims.len() { if i.to_i64() >= s.from && i.to_i64() < to { out.push(a.dims[i].to_i64()) } }
+            let n = out.len()
+            Tensor.ints(move out, [n])
+        },
+        "Cast" => cast(a, match s.to { 1 => .Float, 7 => .Int, 9 => .Bool, 11 => .Double, _ => fail .Unsupported { what: "numbers of kind ${s.to}" } }, mut pool)?,
+        "Where" => choose(a, b, values[s.inputs[2]], mut pool)?,
+        "Clip" => clip(a, maybe(s, 1, values), maybe(s, 2, values), mut pool)?,
+        "ReduceSum" | "ReduceMean" | "ReduceMax" => reduce(s.op, a, list(s, 1, values)?, s.keep, mut pool)?,
+        "CumSum" => running_sum(a, one_int(b)?)?,
+        "Range" => range(a, b, values[s.inputs[2]], mut pool)?,
+        "NonZero" => nonzero(a)?,
+        "LayerNormalization" => normalize(a, b, maybe(s, 2, values), s.epsilon, mut pool)?,
+        "Softmax" => softmax(a, s.axis, mut pool)?,
+        "Abs" | "Cos" | "Exp" | "Floor" | "Gelu" | "Log" | "Reciprocal" | "Round" | "Sin" | "Sqrt" | "Tanh" => function(s.op, a, mut pool)?,
+        _ => combine(s.op, a, b, mut pool)?,
+    }
+}
+
+priv fn sizes(v: [i64]) -> Vec<u64> fails { Error } {
+    let out: Vec<u64> = []
+    for x in v {
+        need(x >= 0, "a size below zero")?
+        out.push(x.to_u64())
+    }
+    volume(out)?
+    move out
+}

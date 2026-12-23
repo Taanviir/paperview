@@ -1,0 +1,56 @@
+/// The voice for reading aloud: which files it is made of. The app downloads them the first time
+/// someone reads aloud.
+namespace voice
+
+/// One file to download. `sha256` is in hexadecimal.
+pub struct File { pub name: str, pub url: str, pub bytes: u64, pub sha256: str }
+
+/// One downloaded file, by the name `files` gives it.
+pub struct Loaded { pub name: str, pub data: Vec<u8> }
+
+// One version, so the voice cannot change under us.
+priv const FROM: str = "https://huggingface.co/drmhse/nano-edge-tts-standalone/resolve/4a13cf6c24be11412108a1f31d63da86137ca815/"
+priv const LIST: [(str, u64, str); 17] = [
+    ("config.json", 2831, "07a427c064a8ccec23c6b6a310a40dc39f7ad26f61e1a5653796358a670fa590"),
+    ("voices.safetensors", 14625000, "792976381ed89db1102fd8e07dd925d5225ec0689bec01ce4805b949b24c795c"),
+    ("frontend/tokenizer.json", 284979, "a77a7cd75d30205d793974c1f0630480d56c3f710fa43256dbb17861ea812202"),
+    ("frontend/tagger.json", 521, "0298b01f19d2a6b54e3c7d52a372b9d16eafcfe41a8ea1dd1f5ee84867c8376a"),
+    ("frontend/g2p.safetensors", 3340544, "a6d11170f62732f85dd5187031320973a994cc2893697bab62512f488c44cd38"),
+    ("frontend/lexicon-us.tsv.gz", 1385785, "654a407e7b485982807cad5f521f9313c6f24c57a322b29cfe71a12de935a4b1"),
+    ("frontend/lexicon-gb.tsv.gz", 1477960, "ba3f1be6bd99371d3bcd963d838ffe4f2b6b2d345e286127cb9d21b51acdf3e1"),
+    ("frontend/espeak-us.tsv.gz", 5449429, "619bb09ef33f010dca599f1f1750e01fae31fc0cb5e1c275e6d6a0b6a25e334a"),
+    ("frontend/espeak-gb.tsv.gz", 6065565, "0b739a978f9982050e8f64ce7bad038710006d86b3d4f135547e31a9af4a75e2"),
+    ("onnx/tagger.onnx", 114942, "27aa3bf2ef69dd9da00aac56f56dfaecf5dec52f5157bd46f31e3982ace70c2e"),
+    ("onnx/text_encoder.onnx", 406025, "aeaac6c4ec4e45f252499396e35785845bc02c47ff8fcd4b431702a87799c634"),
+    ("onnx/text_frames.onnx", 109725, "ebfc495e7f9973f92451df5645a02dabbb3024d8797840dfa3cf53eaa8bc33bc"),
+    ("onnx/decoder.onnx", 722761, "fd56ed745ce4dc8baab16afc050ef7698ec20ab74ab583d05d04e58ea5f6181b"),
+    ("onnx/tagger.onnx.data", 6281856, "8cebfb04d4122a0548636e032d36c78fcbebf0b676300f3e4b211550b4cd2761"),
+    ("onnx/text_encoder.onnx.data", 5803008, "95816a1791695af0b566b8c9ff4adb6890d19c372154b21b9e54649e2e785b52"),
+    ("onnx/text_frames.onnx.data", 273664, "19ce2c56e8f990d74da1c50d051b840e9ab4dc15e0dcf2ff4be87c46fde40327"),
+    ("onnx/decoder.onnx.data", 10540568, "31f7d54b85bb7b5c786f47899d2caa7810bb875bf2662199bf0ba9cf146b9c62"),
+]
+
+/// Everything the voice needs, some 57 MB.
+pub fn files() -> Vec<File> {
+    let out: Vec<File> = []
+    for (name, bytes, sha256) in LIST { out.push(File { name: name.clone(), url: "$FROM$name", bytes, sha256: sha256.clone() }) }
+    out
+}
+
+/// Whether `data` is the file `name` just as it should be.
+pub fn check(name: str, data: [u8]) -> bool {
+    for (known, bytes, sha256) in LIST {
+        if known == name { return data.len() == bytes && std.enc.hex_32(std.crypto.sha256(data)) == sha256 }
+    }
+    false
+}
+
+test "every file is there once, and a damaged one is noticed" {
+    let all = files()
+    assert all.len() == 17
+    let total: u64 = 0
+    for f in all { total += f.bytes }
+    assert total == 56_885_163
+    assert all[0].name == "config.json" && all[0].url.ends_with("/config.json") && all[0].sha256.len() == 64
+    assert !check("config.json", b"{}") && !check("other", b"")
+}

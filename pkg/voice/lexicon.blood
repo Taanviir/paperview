@@ -1,0 +1,494 @@
+/// How words are said: looked up in a list, or worked out from their endings. After misaki by
+/// hexgrad, as the voice's own nano_frontend.py has it (Apache License 2.0).
+namespace voice
+
+const PRIMARY: str = "ˈ"
+const SECONDARY: str = "ˌ"
+priv const VOWELS: str = "AIOQWYaiuæɑɒɔəɛɜɪʊʌᵻ"
+priv const CONSONANTS: str = "bdfhjklmnpstvwzðŋɡɹɾʃʒʤʧθ"
+priv const US_TAUS: str = "AIOWYiuæɑəɛɪɹʊʌ"
+const PAUSES: str = ";:,.!?—…"
+
+/// The lines of a list, found by their words.
+struct Lines {
+    text: str
+    /// Where in `text` a line starts, plus one, at a place given by its word.
+    slots: Vec<u32>
+    /// Whether a letter for the kind of list comes first.
+    marked: bool
+}
+
+@overflow(wrap)
+priv fn hash_of(key: [u8]) -> u64 {
+    let h: u64 = key.len() * 0x9e3779b97f4a7c15
+    let at: u64 = 0
+    while at + 8 <= key.len() {
+        h = (h ^ std.bytes.load_u64_le(key, at)) * 0xff51afd7ed558ccd
+        h ^= h >> 32
+        at += 8
+    }
+    while at < key.len() {
+        h = (h ^ key[at].to_u64()) * 0x100000001b3
+        at += 1
+    }
+    h ^= h >> 29
+    h * 0xc4ceb9fe1a85ec53 >> 20
+}
+
+/// `packed` is the list as downloaded, compressed.
+fn Lines.new(packed: [u8], marked: bool) -> Lines fails { Error } {
+    let text = ""
+    try { text = std.text.from_utf8(std.compress.gzip.decompress(packed, 100_000_000)?)? } catch {
+        _ => fail .Damaged { what: "a word list cannot be read" }
+    }
+    let b: [u8] = text
+    let count = std.bytes.count_byte(b, '\n') + 1
+    let size: u64 = 1024
+    while size < count * 3 / 2 { size *= 2 }
+    let slots: Vec<u32> = Vec.filled(size, 0)
+    let from: u64 = 0
+    while from < b.len() {
+        let to = std.bytes.find_byte(b, from, b.len(), '\n')
+        let start = if marked { from + 2 } else { from }
+        if start < to {
+            let tab = std.bytes.find_byte(b, start, to, '\t')
+            if tab > start && tab + 1 < to + (if marked { 0 } else { 1 }) {
+                let key = b[from..tab]
+                let at = hash_of(key) & (size - 1)
+                while slots[at] != 0 && !key_is(b, slots[at].to_u64() - 1, key) { at = (at + 1) & (size - 1) }
+                slots[at] = (from + 1).to_u32()
+            }
+        }
+        from = to + 1
+    }
+    Lines { text, slots, marked }
+}
+
+@inline
+priv fn key_is(b: [u8], from: u64, key: [u8]) -> bool {
+    let to = from + key.len()
+    to < b.len() && b[to] == '\t' && std.slice.eq(b[from..to], key)
+}
+
+/// What is said for a word. `list` is "g\t" or "s\t" in a list that has both.
+fn Lines.find(l: Lines, list: str, word: str) -> Option<str> {
+    let key = "$list$word"
+    let k: [u8] = key
+    let b: [u8] = l.text
+    let size = l.slots.len()
+    let at = hash_of(k) & (size - 1)
+    while l.slots[at] != 0 {
+        let from = l.slots[at].to_u64() - 1
+        if key_is(b, from, k) {
+            let start = from + k.len() + 1
+            let to = std.bytes.find_byte(b, start, b.len(), '\n')
+            return .Some(l.text[start..to].clone())
+        }
+        at = (at + 1) & (size - 1)
+    }
+    .None
+}
+
+/// Whether the next word starts with a vowel, which changes how "the", "to" and "a" are said, and
+/// whether it is "to". No answer at the end or before a pause.
+@derive(Copy)
+struct Next { vowel: Option<bool> = .None, to: bool = false }
+
+/// The last character of `s`, `back` characters from the end.
+fn from_end(s: str, back: u64) -> str {
+    let all = points(s)
+    if all.len() <= back { "" } else { char_str(all[all.len() - 1 - back]) }
+}
+
+fn one_of(set: str, c: str) -> bool { !c.is_empty() && set.contains(c) }
+
+fn every_in(s: str, set: str) -> bool {
+    for c in points(s) { if !set.contains(char_str(c)) { return false } }
+    true
+}
+
+/// `s` without its last `n` bytes, which are plain letters.
+fn cut_end(s: str, n: u64) -> str { s[..s.len() - n] }
+
+/// Sounds with the stress moved up or down.
+fn stressed(ps: Option<str>, stress: Option<f64>) -> Option<str> {
+    let .Some(s) = ps else { return .None }
+    let .Some(by) = stress else { return .Some(s.clone()) }
+    let high = s.contains(PRIMARY)
+    let marked = high || s.contains(SECONDARY)
+    if by < -1.0 { return .Some(s.replace(PRIMARY, "").replace(SECONDARY, "")) }
+    if by == -1.0 || ((by == 0.0 || by == -0.5) && high) { return .Some(s.replace(SECONDARY, "").replace(PRIMARY, SECONDARY)) }
+    if (by == 0.0 || by == 0.5 || by == 1.0) && !marked { return .Some(marked_with(s, SECONDARY)) }
+    if by >= 1.0 && !high && marked { return .Some(s.replace(SECONDARY, PRIMARY)) }
+    if by > 1.0 && !marked { return .Some(marked_with(s, PRIMARY)) }
+    .Some(s.clone())
+}
+
+/// The mark goes right before the first vowel.
+priv fn marked_with(s: str, mark: str) -> str {
+    let out = ""
+    let done = false
+    for c in points(s) {
+        let x = char_str(c)
+        if !done && VOWELS.contains(x) {
+            out.push(mark)
+            done = true
+        }
+        out.push(x)
+    }
+    out
+}
+
+fn kind_of_tag(tag: str) -> str {
+    if tag.starts_with("VB") { "VERB" } else if tag.starts_with("NN") { "NOUN" } else if tag.starts_with("ADV") || tag.starts_with("RB") { "ADV" } else if tag.starts_with("ADJ") || tag.starts_with("JJ") { "ADJ" } else { tag.clone() }
+}
+
+struct Lexicon { lines: Lines, british: bool }
+
+fn symbol_word(s: str) -> str {
+    match s { "%" => "percent", "&" => "and", "+" => "plus", "@" => "at", _ => "" }
+}
+
+const GOLD: str = "g\t"
+const SILVER: str = "s\t"
+
+/// A word listed in lower case counts with a capital too, and the other way round.
+priv fn Lexicon.find(x: Lexicon, list: str, word: str) -> Option<str> {
+    let found = x.lines.find(list, word)
+    if found is .Some(_) || units(word) < 2 { return found }
+    let low = lower(word)
+    let all = points(low)
+    let cap = upper(char_str(all[0]))
+    cap.push(text_of(all[1..]))
+    if low == cap { .None } else if word == cap { x.lines.find(list, low) } else if word == low { x.lines.find(list, cap) } else { .None }
+}
+
+priv fn Lexicon.is_gold(x: Lexicon, word: str) -> bool { x.find(GOLD, word) is .Some(_) }
+priv fn Lexicon.is_listed(x: Lexicon, word: str) -> bool { x.is_gold(word) || x.find(SILVER, word) is .Some(_) }
+
+/// Of what is said for each part of speech, that for `tag` when there is one. What is listed for
+/// it can be nothing.
+priv fn by_tag(said: str, tag: str) -> Option<Option<str>> {
+    // A list that cannot be read has nothing for any tag.
+    (try read_tag(said, tag)).ok() ?? .None
+}
+
+priv fn read_tag(said: str, tag: str) -> Option<Option<str>> fails { std.json.Bad } {
+    let .Some(v) = std.json.Cursor.new(said).get_field(tag)? else { return .None }
+    .Some(if v.kind()? is .Null { .None } else { .Some(v.as_str()?) })
+}
+
+/// Letter by letter.
+priv fn Lexicon.spelled(x: Lexicon, word: str) -> Option<str> {
+    let all = ""
+    for c in points(word) {
+        if !is_kind(c, LETTER) { continue }
+        if x.find(GOLD, upper(char_str(c))) is .Some(s) { all.push(s) } else { return .None }
+    }
+    let .Some(ps) = stressed(.Some(all), .Some(0.0)) else { return .None }
+    let last = ps.rfind(SECONDARY) ?? NOWHERE
+    if last == NOWHERE { return .Some(ps) }
+    .Some("${ps[..last]}$PRIMARY${ps[last + SECONDARY.len()..]}")
+}
+
+priv fn Lexicon.special(x: Lexicon, word: str, tag: str, stress: Option<f64>, next: Next) -> Option<str> {
+    let plain = (stress ?? 0.0) <= 0.0
+    if tag == "ADD" && (word == "." || word == "/") { return x.lookup(if word == "." { "dot" } else { "slash" }, "", .Some(-0.5), .None) }
+    let sign = symbol_word(word)
+    if !sign.is_empty() { return x.lookup(sign, "", .None, .Some(next)) }
+    if word.contains(".") {
+        let from: u64 = 0
+        let to = word.len()
+        while from < to && word.byte(from) == '.' { from += 1 }
+        while to > from && word.byte(to - 1) == '.' { to -= 1 }
+        if word[from..to].contains(".") && is_alpha(word.replace(".", "")) {
+            let short = true
+            for p in word.split(".") { short = short && units(p) < 3 }
+            if short { return x.spelled(word) }
+        }
+    }
+    match word {
+        "a" | "A" => return .Some(if tag == "DT" { "ɐ" } else { "ˈA" }),
+        "am" | "Am" | "AM" => {
+            if tag.starts_with("NN") { return x.spelled(word) }
+            return if next.vowel is .None || word != "am" || !plain { x.find(GOLD, "am") } else { .Some("ɐm") }
+        },
+        "an" | "An" | "AN" => return if word == "AN" && tag.starts_with("NN") { x.spelled(word) } else { .Some("ɐn") },
+        "I" => if tag == "PRP" { return .Some("ˌI") },
+        "by" | "By" | "BY" => if kind_of_tag(tag) == "ADV" { return .Some("bˈI") },
+        "to" | "To" | "TO" => if word != "TO" || tag == "TO" || tag == "IN" {
+            return match next.vowel { .None => x.find(GOLD, "to"), .Some(v) => .Some(if v { "tʊ" } else { "tə" }) }
+        },
+        "in" | "In" | "IN" => if word != "IN" || tag != "NNP" { return .Some(if next.vowel is .None || tag != "IN" { "ˈɪn" } else { "ɪn" }) },
+        "the" | "The" | "THE" => if word != "THE" || tag == "DT" { return .Some(if next.vowel ?? false { "ði" } else { "ðə" }) },
+        "used" | "Used" | "USED" => if x.find(GOLD, "used") is .Some(s) {
+            let past = (tag == "VBD" || tag == "JJ") && next.to
+            return by_tag(s, if past { "VBD" } else { "DEFAULT" }) ?? .None
+        },
+        _ => {},
+    }
+    if tag == "IN" {
+        let low = lower(word)
+        if low == "vs" || low == "vs." { return x.lookup("versus", "", .None, .Some(next)) }
+    }
+    .None
+}
+
+priv fn Lexicon.knows(x: Lexicon, word: str) -> bool {
+    if x.is_listed(word) || !symbol_word(word).is_empty() { return true }
+    let b: [u8] = word
+    for c in b { if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) { return false } }
+    if b.is_empty() { return false }
+    if b.len() == 1 { return true }
+    if is_upper(word) && x.is_gold(lower(word)) { return true }
+    is_upper(word[1..])
+}
+
+priv fn Lexicon.lookup(x: Lexicon, word0: str, tag0: str, stress: Option<f64>, next: Option<Next>) -> Option<str> {
+    let word = word0.clone()
+    let tag = tag0.clone()
+    let name = false
+    if is_upper(word) && !x.is_gold(word) {
+        word = lower(word)
+        name = tag == "NNP"
+    }
+    let ps = x.find(GOLD, word)
+    if ps is .None && !name { ps = x.find(SILVER, word) }
+    let list = ""
+    if ps is .Some(s) { if s.starts_with("{") { list = s.clone() } }
+    if !list.is_empty() {
+        let bare = next is .Some(n) && n.vowel is .None
+        if bare && by_tag(list, "None") is .Some(_) { tag = "None" } else if by_tag(list, tag) is .None { tag = kind_of_tag(tag) }
+        ps = by_tag(list, tag) ?? (by_tag(list, "DEFAULT") ?? .None)
+    }
+    let spell = ps is .None
+    if ps is .Some(s) { spell = name && !s.contains(PRIMARY) }
+    if spell {
+        let letters = x.spelled(word)
+        if letters is .Some(_) { return letters }
+    }
+    stressed(ps, stress)
+}
+
+priv fn Lexicon.with_s(x: Lexicon, stem: Option<str>) -> Option<str> {
+    let .Some(s) = stem else { return .None }
+    let end = from_end(s, 0)
+    if end.is_empty() { return .None }
+    .Some(if one_of("ptkfθ", end) { "${s}s" } else if one_of("szʃʒʧʤ", end) { "$s${if x.british { "ɪ" } else { "ᵻ" }}z" } else { "${s}z" })
+}
+
+priv fn Lexicon.with_ed(x: Lexicon, stem: Option<str>) -> Option<str> {
+    let .Some(s) = stem else { return .None }
+    let end = from_end(s, 0)
+    if end.is_empty() { return .None }
+    if one_of("pkfθʃsʧ", end) { return .Some("${s}t") }
+    if end == "d" { return .Some("$s${if x.british { "ɪ" } else { "ᵻ" }}d") }
+    if end != "t" { return .Some("${s}d") }
+    let before = from_end(s, 1)
+    if x.british || before.is_empty() { return .Some("${s}ɪd") }
+    .Some(if one_of(US_TAUS, before) { "${cut_end(s, 1)}ɾᵻd" } else { "${s}ᵻd" })
+}
+
+priv fn Lexicon.with_ing(x: Lexicon, stem: Option<str>) -> Option<str> {
+    let .Some(s) = stem else { return .None }
+    let end = from_end(s, 0)
+    if end.is_empty() || (x.british && one_of("əː", end)) { return .None }
+    .Some(if !x.british && end == "t" && one_of(US_TAUS, from_end(s, 1)) { "${cut_end(s, 1)}ɾɪŋ" } else { "${s}ɪŋ" })
+}
+
+priv fn Lexicon.stem_s(x: Lexicon, word: str, tag: str, stress: Option<f64>, next: Option<Next>) -> Option<str> {
+    let n = units(word)
+    if n < 3 || !word.ends_with("s") { return .None }
+    let stem = ""
+    if !word.ends_with("ss") && x.knows(cut_end(word, 1)) { stem = cut_end(word, 1) } else if (word.ends_with("'s") || (n > 4 && word.ends_with("es") && !word.ends_with("ies"))) && x.knows(cut_end(word, 2)) { stem = cut_end(word, 2) } else if n > 4 && word.ends_with("ies") {
+        let y = "${cut_end(word, 3)}y"
+        if x.knows(y) { stem = y }
+    }
+    if stem.is_empty() { .None } else { x.with_s(x.lookup(stem, tag, stress, next)) }
+}
+
+priv fn Lexicon.stem_ed(x: Lexicon, word: str, tag: str, stress: Option<f64>, next: Option<Next>) -> Option<str> {
+    let n = units(word)
+    if n < 4 || !word.ends_with("d") { return .None }
+    let stem = ""
+    if !word.ends_with("dd") && x.knows(cut_end(word, 1)) { stem = cut_end(word, 1) } else if n > 4 && word.ends_with("ed") && !word.ends_with("eed") && x.knows(cut_end(word, 2)) { stem = cut_end(word, 2) }
+    if stem.is_empty() { .None } else { x.with_ed(x.lookup(stem, tag, stress, next)) }
+}
+
+priv fn Lexicon.stem_ing(x: Lexicon, word: str, tag: str, stress: Option<f64>, next: Option<Next>) -> Option<str> {
+    let n = units(word)
+    if n < 5 || !word.ends_with("ing") { return .None }
+    let base = cut_end(word, 3)
+    let silent = "${base}e"
+    let single = cut_end(base, 1)
+    let stem = ""
+    if n > 5 && x.knows(base) { stem.push(base) } else if x.knows(silent) { stem.push(silent) } else if n > 5 && doubled(base) && x.knows(single) { stem.push(single) }
+    if stem.is_empty() { .None } else { x.with_ing(x.lookup(stem, tag, stress, next)) }
+}
+
+/// Whether a consonant was doubled before an ending: "run" as "runn".
+priv fn doubled(s: str) -> bool {
+    let b: [u8] = s
+    let n = b.len()
+    if n < 2 { return false }
+    s.ends_with("ck") || (b[n - 1] == b[n - 2] && "bcdgklmnprstvxz".contains(char_str(b[n - 1].to_u32())))
+}
+
+fn Lexicon.word(x: Lexicon, word0: str, tag: str, stress: Option<f64>, next: Next) -> Option<str> {
+    let special = x.special(word0, tag, stress, next)
+    if special is .Some(_) { return special }
+    let ctx: Option<Next> = .Some(next)
+    let word = word0.clone()
+    let low = lower(word)
+    let n = units(word)
+    if n > 1 && word != low && is_alpha(word.replace("'", "")) && (tag != "NNP" || n > 7) && !x.is_listed(word) {
+        let all = points(word)
+        if (is_upper(word) || is_lower(text_of(all[1..])))
+            && (x.is_listed(low) || filled(x.stem_s(low, tag, stress, ctx)) || filled(x.stem_ed(low, tag, stress, ctx)) || filled(x.stem_ing(low, tag, stress, ctx))) { word = low.clone() }
+    }
+    if x.knows(word) { return x.lookup(word, tag, stress, ctx) }
+    if word.ends_with("s'") {
+        let own = "${cut_end(word, 2)}'s"
+        if x.knows(own) { return x.lookup(own, tag, stress, ctx) }
+    }
+    if word.ends_with("'") && x.knows(cut_end(word, 1)) { return x.lookup(cut_end(word, 1), tag, stress, ctx) }
+    let s = x.stem_s(word, tag, stress, ctx)
+    if s is .Some(_) { return s }
+    let ed = x.stem_ed(word, tag, stress, ctx)
+    if ed is .Some(_) { return ed }
+    x.stem_ing(word, tag, .Some(stress ?? 0.5), ctx)
+}
+
+priv fn filled(s: Option<str>) -> bool { !(s ?? "").is_empty() }
+
+/// Number words, said one by one. "and" is left out, as Americans do.
+fn Lexicon.say_words(x: Lexicon, text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let b: [u8] = text
+    let at: u64 = 0
+    while at < b.len() {
+        let from = at
+        while at < b.len() && b[at] >= 'a' && b[at] <= 'z' { at += 1 }
+        let w = text[from..at]
+        if !w.is_empty() && w != "and" { out.push(x.lookup(w, "", if w == "point" { .Some(-2.0) } else { .None }, .None) ?? "") }
+        if at == from { at += 1 }
+    }
+    out
+}
+
+priv fn Lexicon.one_by_one(x: Lexicon, digits: str, mut out: Vec<str>) {
+    let b: [u8] = digits
+    for c in b { x.say_number(char_str(c.to_u32()), mut out) }
+}
+
+priv fn Lexicon.say_number(x: Lexicon, digits: str, mut out: Vec<str>) { for w in x.say_words(cardinal(digits)) { out.push(w.clone()) } }
+
+priv fn is_zero(digits: str) -> bool { digits.replace("0", "").is_empty() }
+
+fn unit_of(currency: str) -> (str, str) {
+    match currency { "£" => ("pound", "pence"), "€" => ("euro", "cent"), _ => ("dollar", "cent") }
+}
+
+priv fn Lexicon.number(x: Lexicon, all: str, currency: str, head: bool) -> Option<str> {
+    let b: [u8] = all
+    let cut = b.len()
+    while cut > 0 && ((b[cut - 1] >= 'a' && b[cut - 1] <= 'z') || b[cut - 1] == 0x27) { cut -= 1 }
+    let suffix = all[cut..]
+    let word = all[..cut].clone()
+    let out: Vec<str> = []
+    if word.starts_with("-") {
+        out.push(x.lookup("minus", "", .None, .None) ?? "")
+        word = word[1..].clone()
+    }
+    let plain = word.replace(",", "")
+    let ordered = suffix == "st" || suffix == "nd" || suffix == "rd" || suffix == "th"
+    let parts = word.split(".")
+    if is_digits(word) && ordered {
+        for w in x.say_words(ordinal(word)) { out.push(w.clone()) }
+    } else if out.is_empty() && word.len() == 4 && currency.is_empty() && is_digits(word) {
+        for w in x.say_words(year(word)) { out.push(w.clone()) }
+    } else if !head && parts.len() == 1 {
+        if plain.starts_with("0") || plain.len() > 3 { x.one_by_one(plain, mut out) } else if plain.len() == 3 && !plain.ends_with("00") {
+            x.say_number(plain[..1], mut out)
+            if plain.byte(1) == '0' {
+                out.push(x.lookup("O", "", .Some(-2.0), .None) ?? "")
+                x.say_number(plain[2..], mut out)
+            } else { x.say_number(plain[1..], mut out) }
+        } else { x.say_number(plain, mut out) }
+    } else if parts.len() > 2 || !head {
+        for part in plain.split(".") {
+            if part.is_empty() { continue }
+            if part.starts_with("0") || (part.len() != 2 && !is_zero(part[1..])) { x.one_by_one(part, mut out) } else { x.say_number(part, mut out) }
+        }
+    } else if !currency.is_empty() && (parts.len() == 1 || parts[1].len() < 3) {
+        let (one, small) = unit_of(currency)
+        let sums = plain.split(".")
+        let first: u64 = 0
+        let last = sums.len()
+        if last > 1 { if is_zero(sums[1]) { last = 1 } else if is_zero(sums[0]) { first = 1 } }
+        for i in first..last {
+            let digits: view str = if sums[i].is_empty() { "0" } else { sums[i] }
+            let unit: view str = if i == 0 { one } else { small }
+            if i > first { out.push(x.lookup("and", "", .None, .None) ?? "") }
+            x.say_number(digits, mut out)
+            let single = digits.ends_with("1") && is_zero(cut_end(digits, 1))
+            out.push((if !single && unit != "pence" { x.stem_s("${unit}s", "", .None, .None) } else { x.lookup(unit, "", .None, .None) }) ?? "")
+        }
+    } else if parts.len() == 1 {
+        for w in x.say_words(if ordered { ordinal(plain) } else { cardinal(plain) }) { out.push(w.clone()) }
+    } else if plain.starts_with(".") {
+        for w in x.say_words("point ${digit_words(plain)}") { out.push(w.clone()) }
+    } else { for w in x.say_words(decimal(plain)) { out.push(w.clone()) } }
+    if out.is_empty() { return .None }
+    let ps = std.text.join(out, " ")
+    match suffix { "s" | "'s" => x.with_s(.Some(ps)), "ed" | "'d" => x.with_ed(.Some(ps)), "ing" => x.with_ing(.Some(ps)), _ => .Some(ps) }
+}
+
+priv fn is_number(word: str, head: bool) -> bool {
+    let b: [u8] = word
+    let any = false
+    for c in b { any = any || (c >= '0' && c <= '9') }
+    if !any { return false }
+    let to = b.len()
+    for end in ["ing", "'d", "ed", "'s", "st", "nd", "rd", "th", "s"] {
+        if word.ends_with(end) {
+            to -= end.len()
+            break
+        }
+    }
+    let from: u64 = if head && b[0] == '-' { 1 } else { 0 }
+    for i in from..to { if !((b[i] >= '0' && b[i] <= '9') || b[i] == ',' || b[i] == '.') { return false } }
+    true
+}
+
+/// How a word is said, if the lists and rules know. `text` has straight quotes only.
+fn Lexicon.say(x: Lexicon, word: str, tag: str, currency: str, head: bool, next: Next) -> Option<str> {
+    let stress: Option<f64> = if is_lower(word) { .None } else if is_upper(word) { .Some(2.0) } else { .Some(0.5) }
+    if x.word(word, tag, stress, next) is .Some(ps) {
+        if currency.is_empty() { return .Some(ps) }
+        let (one, _) = unit_of(currency)
+        return .Some("$ps ${x.stem_s("${one}s", "", .None, .None) ?? "null"}")
+    }
+    if is_number(word, head) { x.number(word, currency, head) } else { .None }
+}
+
+/// What a word means for the one before it.
+fn Next.before(n: Next, sound: str, text: str, tag: str) -> Next {
+    let vowel = n.vowel
+    for c in points(sound) {
+        let x = char_str(c)
+        if VOWELS.contains(x) {
+            vowel = .Some(true)
+            break
+        }
+        if CONSONANTS.contains(x) {
+            vowel = .Some(false)
+            break
+        }
+        if PAUSES.contains(x) {
+            vowel = .None
+            break
+        }
+    }
+    Next { vowel, to: text == "to" || text == "To" || (text == "TO" && (tag == "TO" || tag == "IN")) }
+}
