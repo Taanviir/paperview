@@ -1,0 +1,75 @@
+namespace paint
+
+// Three glyphs of 600 units: nothing, then an upright box drawn clockwise, then anticlockwise.
+priv const BOXES: str = "000100000007000000000000636d6170000000000000007c00000024676c796600000000000000a0000000446865616400000000000000e40000003668686561000000000000011c00000024686d747800000000000001400000000c6c6f6361000000000000014c000000106d617870000000000000015c0000002000000001000300010000000c0004001800000002000200000000ffff0000ffff0001000000010064000001f403e800030000010101010064000001900000000003e80000fc1800010064000001f403e8000300000101010101f40000fe700000000003e80000fc180001000000000000000000005f0f3cf5000003e80000000000000000000000000000000000000000025803e8000000080002000100000000000100000320ff3800000258000000000000000100000000000000000000000000000003025800000258006402580064000000000000000000000022000000440001000000030004000100000000000100000000000000000000000000000000"
+
+priv fn boxes() -> font.Face fails { font.Error } {
+    let hex: [u8] = BOXES
+    let out: Vec<u8> = []
+    for i in 0..hex.len() / 2 { out.push(nibble(hex[i * 2]) * 16 + nibble(hex[i * 2 + 1])) }
+    font.Face.parse(move out, 0)?
+}
+
+priv fn nibble(c: u8) -> u8 { if c >= 'a' { c - 'a' + 10 } else { c - '0' } }
+
+priv fn typed(id: u32, size: f64, x: f64, y: f64, move paint: page.Paint) -> page.Op {
+    .Glyphs { run: page.GlyphRun { font: 0, m: page.Matrix { a: size, d: -size, e: x, f: y }, glyphs: [page.Glyph { id, x: 0.0, y: 0.0 }], paint: move paint } }
+}
+
+priv fn darkness(b: Bitmap) -> i64 {
+    let sum: i64 = 0
+    for i in 0..b.rgba.len() / 4 { sum += 255 - b.rgba[i * 4].to_i64() }
+    sum
+}
+
+priv fn typeset(move ops: Vec<page.Op>, bold: bool, italic: bool) -> Bitmap fails { Error, font.Error } {
+    let faces = Faces.new()
+    faces.set(0, boxes()?, bold, italic)
+    render(page.Page { w: 40.0, h: 40.0, ops: move ops }, page.Doc {}, mut faces, 1.0, 0, .None)?
+}
+
+test "glyphs sit on their baseline at quarter pixels" {
+    let b = typeset([typed(1, 20.0, 5.0, 30.0, ink(0, 0, 0, 255))], false, false)?
+    assert red(b, 7, 29) == 0 && red(b, 14, 10) == 0
+    assert red(b, 6, 20) == 255 && red(b, 15, 20) == 255 && red(b, 10, 30) == 255 && red(b, 10, 9) == 255
+    let c = typeset([typed(1, 20.0, 5.26, 30.2, ink(0, 0, 0, 255))], false, false)?
+    assert (red(c, 7, 20) - 64).abs() <= 1
+    assert red(c, 10, 29) == 0 && red(c, 10, 30) == 255
+}
+
+test "faked bold thickens whichever way the outline runs" {
+    let plain = darkness(typeset([typed(1, 20.0, 5.0, 30.0, ink(0, 0, 0, 255))], false, false)?)
+    let one = darkness(typeset([typed(1, 20.0, 5.0, 30.0, ink(0, 0, 0, 255))], true, false)?)
+    let two = darkness(typeset([typed(2, 20.0, 5.0, 30.0, ink(0, 0, 0, 255))], true, false)?)
+    // Sides of 8 and 20 pixels each gain 0.6.
+    let want = plain * 86 * 206 / 16000
+    assert (one - want).abs() < want / 50
+    assert (two - want).abs() < want / 50
+}
+
+test "faked italic leans right" {
+    let b = typeset([typed(1, 20.0, 5.0, 30.0, ink(0, 0, 0, 255))], false, true)?
+    assert red(b, 8, 29) == 0 && red(b, 8, 11) == 255 && red(b, 17, 11) == 0
+}
+
+test "large, clipped, faded and coloured glyphs agree with cached ones" {
+    let circle: Vec<svg.PathCmd> = [.Move { x: 0.0, y: 0.0 }, .Line { x: 80.0, y: 0.0 }, .Line { x: 0.0, y: 80.0 }, .Close]
+    let clipped = typeset([.Clip { cmds: move circle, rule: .NonZero }, typed(1, 20.0, 5.0, 30.0, ink(0, 0, 0, 255))], false, false)?
+    assert red(clipped, 10, 20) == 0
+    let big = typeset([typed(1, 200.0, -10.0, 30.0, ink(0, 0, 0, 255))], false, false)?
+    assert red(big, 11, 5) == 0 && red(big, 9, 5) == 255 && red(big, 11, 30) == 255
+    let same = page.Stop { at: 0.0, color: svg.rgba(0, 0, 0, 255) }
+    let shaded = typeset([typed(1, 20.0, 5.0, 30.0, .Linear { x0: 0.0, y0: 0.0, x1: 9.0, y1: 0.0, stops: [same], extend_start: true, extend_end: true, m: page.identity() })], false, false)?
+    let flat = typeset([typed(1, 20.0, 5.0, 30.0, ink(0, 0, 0, 255))], false, false)?
+    assert shaded.rgba == flat.rgba
+}
+
+test "missing fonts and glyphs are skipped" {
+    let faces = Faces.new()
+    faces.set(3, boxes()?, false, false)
+    let ops: Vec<page.Op> = []
+    for f in 0..5 {
+        ops.push(.Glyphs { run: page.GlyphRun { font: f.to_u32(), m: page.Matrix { a: 9.0, d: -9.0, e: 9.0, f: 9.0 }, glyphs: [page.Glyph { id: 4_000_000_000, x: 0.0, y: 0.0 }, page.Glyph { id: 1, x: std.f64.NAN, y: 0.0 }], paint: ink(0, 0, 0, 255) } })
+    }
+    assert darkness(render(page.Page { w: 20.0, h: 20.0, ops: move ops }, page.Doc {}, mut faces, 1.0, 0, .None)?) == 0
+}

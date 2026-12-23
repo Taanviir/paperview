@@ -1,0 +1,359 @@
+/// Flattened outlines: curves to lines, dashes, strokes, and rectangles lined up with the pixels.
+namespace paint
+
+@derive(Copy)
+priv struct Pt { x: f64, y: f64 }
+
+@derive(Copy)
+priv struct Sub { start: u64, end: u64, closed: bool }
+
+priv struct Poly { pts: Vec<Pt> = [], subs: Vec<Sub> = [] }
+
+// Far enough out that no page reaches it, near enough that products stay finite.
+priv const FAR: f64 = 1.0e8
+priv const MAX_CURVE_STEPS: f64 = 256.0
+priv const MAX_DASHES: f64 = 100_000.0
+
+@inline(always)
+priv fn tame(v: f64) -> f64 { if v >= -FAR { if v <= FAR { v } else { FAR } } else if v < -FAR { -FAR } else { 0.0 } }
+
+@inline(always)
+priv fn place(m: page.Matrix, x: f64, y: f64) -> Pt {
+    Pt { x: tame(m.a * x + m.c * y + m.e), y: tame(m.b * x + m.d * y + m.f) }
+}
+
+priv fn poly_clear(mut p: Poly) {
+    p.pts.clear()
+    p.subs.clear()
+}
+
+priv fn end_sub(mut p: Poly, start: u64, closed: bool) {
+    let end = p.pts.len()
+    if end > start + 1 { p.subs.push(Sub { start, end, closed }) } else { p.pts.truncate(start) }
+}
+
+priv fn steps_for(bend: f64, per: f64) -> u64 {
+    let n = std.f64.ceil(std.f64.sqrt(bend * per))
+    if n >= MAX_CURVE_STEPS { MAX_CURVE_STEPS.to_u64() } else if n > 1.0 { n.to_u64() } else { 1 }
+}
+
+priv fn bend_of(a: Pt, b: Pt, c: Pt) -> f64 {
+    let x = a.x - 2.0 * b.x + c.x
+    let y = a.y - 2.0 * b.y + c.y
+    std.f64.sqrt(x * x + y * y)
+}
+
+priv fn add_cubic(mut pts: Vec<Pt>, p0: Pt, p1: Pt, p2: Pt, p3: Pt, tol: f64) {
+    let n = steps_for(std.f64.max(bend_of(p0, p1, p2), bend_of(p1, p2, p3)), 0.75 / tol)
+    let dt = 1.0 / n.to_f64()
+    for i in 1..n {
+        let t = i.to_f64() * dt
+        let u = 1.0 - t
+        let a = u * u * u
+        let b = 3.0 * u * u * t
+        let c = 3.0 * u * t * t
+        let d = t * t * t
+        pts.push(Pt { x: a * p0.x + b * p1.x + c * p2.x + d * p3.x, y: a * p0.y + b * p1.y + c * p2.y + d * p3.y })
+    }
+    pts.push(p3)
+}
+
+priv fn add_quad(mut pts: Vec<Pt>, p0: Pt, p1: Pt, p2: Pt, tol: f64) {
+    let n = steps_for(bend_of(p0, p1, p2), 0.25 / tol)
+    let dt = 1.0 / n.to_f64()
+    for i in 1..n {
+        let t = i.to_f64() * dt
+        let u = 1.0 - t
+        let a = u * u
+        let b = 2.0 * u * t
+        let c = t * t
+        pts.push(Pt { x: a * p0.x + b * p1.x + c * p2.x, y: a * p0.y + b * p1.y + c * p2.y })
+    }
+    pts.push(p2)
+}
+
+/// Appends `cmds` through `m`, straying at most `tol` from the curves.
+priv fn flatten(cmds: [svg.PathCmd], m: page.Matrix, tol: f64, mut out: Poly) {
+    let start = out.pts.len()
+    let first = Pt { x: 0.0, y: 0.0 }
+    let cur = first
+    let open = false
+    let begun = false
+    for cmd in cmds {
+        if cmd is .Move { x, y } {
+            if open { end_sub(mut out, start, false) }
+            first = place(m, x, y)
+            cur = first
+            start = out.pts.len()
+            out.pts.push(first)
+            open = true
+            begun = true
+            continue
+        }
+        if !begun { continue }
+        if cmd is .Close {
+            if open { end_sub(mut out, start, true) }
+            open = false
+            cur = first
+            continue
+        }
+        if !open {
+            start = out.pts.len()
+            out.pts.push(first)
+            open = true
+        }
+        match cmd {
+            .Line { x, y } => {
+                cur = place(m, x, y)
+                out.pts.push(cur)
+            }
+            .Quad { cx, cy, x, y } => {
+                let to = place(m, x, y)
+                add_quad(mut out.pts, cur, place(m, cx, cy), to, tol)
+                cur = to
+            }
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => {
+                let to = place(m, x, y)
+                add_cubic(mut out.pts, cur, place(m, c1x, c1y), place(m, c2x, c2y), to, tol)
+                cur = to
+            }
+            _ => {}
+        }
+    }
+    if open { end_sub(mut out, start, false) }
+}
+
+@derive(Copy)
+priv struct Bounds { x0: f64, y0: f64, x1: f64, y1: f64 }
+
+priv fn bounds_of(p: Poly) -> Bounds {
+    let b = Bounds { x0: FAR, y0: FAR, x1: -FAR, y1: -FAR }
+    for q in p.pts {
+        if q.x < b.x0 { b.x0 = q.x }
+        if q.x > b.x1 { b.x1 = q.x }
+        if q.y < b.y0 { b.y0 = q.y }
+        if q.y > b.y1 { b.y1 = q.y }
+    }
+    b
+}
+
+/// A pixel rectangle, right and bottom edges excluded.
+@derive(Copy, Eq, Show)
+priv struct Box4 { x0: i64, y0: i64, x1: i64, y1: i64 }
+
+priv fn is_void(b: Box4) -> bool { b.x0 >= b.x1 || b.y0 >= b.y1 }
+
+priv fn meet(a: Box4, b: Box4) -> Box4 {
+    Box4 {
+        x0: std.num.max(a.x0, b.x0)
+        y0: std.num.max(a.y0, b.y0)
+        x1: std.num.min(a.x1, b.x1)
+        y1: std.num.min(a.y1, b.y1)
+    }
+}
+
+priv fn pixels_around(b: Bounds) -> Box4 {
+    Box4 {
+        x0: std.f64.floor(b.x0).to_i64()
+        y0: std.f64.floor(b.y0).to_i64()
+        x1: std.f64.ceil(b.x1).to_i64()
+        y1: std.f64.ceil(b.y1).to_i64()
+    }
+}
+
+/// Rounds down, taking a number a hair under a whole one as whole. Parts of a page are drawn from
+/// different corners, and this keeps rounding noise from moving an edge between them.
+@inline(always)
+priv fn floor_near(v: f64) -> f64 { std.f64.floor(v + 1.0e-6) }
+
+/// The nearest whole pixels to `lo..hi`, never fewer than one.
+priv fn snap(lo: f64, hi: f64) -> (i64, i64) {
+    let a = floor_near(lo + 0.5).to_i64()
+    let b = floor_near(hi + 0.5).to_i64()
+    if a < b { return (a, b) }
+    let c = floor_near((lo + hi) * 0.5).to_i64()
+    (c, c + 1)
+}
+
+priv const LEVEL: f64 = 1.0e-3
+
+@inline
+priv fn close_to(a: f64, b: f64) -> bool { (a - b).abs() < LEVEL }
+
+/// The rectangle a contour draws, and which way round it goes, if its sides follow the axes.
+priv fn rect_of(p: Poly, s: Sub) -> Option<(Bounds, f64)> {
+    let n = s.end - s.start
+    if n != 4 && n != 5 { return .None }
+    let a = p.pts[s.start]
+    let b = p.pts[s.start + 1]
+    let c = p.pts[s.start + 2]
+    let d = p.pts[s.start + 3]
+    if n == 5 {
+        let e = p.pts[s.start + 4]
+        if !close_to(e.x, a.x) || !close_to(e.y, a.y) { return .None }
+    }
+    let flat = close_to(a.y, b.y) && close_to(b.x, c.x) && close_to(c.y, d.y) && close_to(d.x, a.x)
+    let tall = close_to(a.x, b.x) && close_to(b.y, c.y) && close_to(c.x, d.x) && close_to(d.y, a.y)
+    if !flat && !tall { return .None }
+    let turn = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x)
+    .Some((Bounds { x0: std.f64.min(a.x, c.x), y0: std.f64.min(a.y, c.y), x1: std.f64.max(a.x, c.x), y1: std.f64.max(a.y, c.y) }, turn))
+}
+
+/// Moves upright rectangles onto whole pixels, so neighbours meet without a seam and thin rules
+/// stay one crisp pixel. Leaves any other shape alone.
+priv fn snap_rects(mut p: Poly) -> bool {
+    if p.subs.len() == 0 { return false }
+    let way: f64 = 0.0
+    for s in p.subs {
+        let .Some((_, turn)) = rect_of(p, s) else { return false }
+        if turn * way < 0.0 { return false }
+        if turn != 0.0 { way = turn }
+    }
+    for i in 0..p.subs.len() {
+        let s = p.subs[i]
+        let .Some((b, _)) = rect_of(p, s) else { return false }
+        if b.x1 - b.x0 < LEVEL && b.y1 - b.y0 < LEVEL { continue }
+        let (x0, x1) = snap(b.x0, b.x1)
+        let (y0, y1) = snap(b.y0, b.y1)
+        let q = Pt { x: x0.to_f64(), y: y0.to_f64() }
+        let r = Pt { x: x1.to_f64(), y: y1.to_f64() }
+        p.pts[s.start] = q
+        p.pts[s.start + 1] = Pt { x: r.x, y: q.y }
+        p.pts[s.start + 2] = r
+        p.pts[s.start + 3] = Pt { x: q.x, y: r.y }
+        if s.end - s.start == 5 { p.pts[s.start + 4] = q }
+    }
+    true
+}
+
+/// Moves thin upright lines onto pixel centres. False, with nothing moved, if any line slants.
+priv fn snap_lines(mut p: Poly) -> bool {
+    for s in p.subs {
+        for i in s.start + 1..s.end {
+            let a = p.pts[i - 1]
+            let b = p.pts[i]
+            if !close_to(a.x, b.x) && !close_to(a.y, b.y) { return false }
+        }
+        let a = p.pts[s.end - 1]
+        let b = p.pts[s.start]
+        if s.closed && !close_to(a.x, b.x) && !close_to(a.y, b.y) { return false }
+    }
+    for s in p.subs {
+        for i in s.start..s.end {
+            let q = p.pts[i]
+            p.pts[i] = Pt { x: floor_near(q.x) + 0.5, y: floor_near(q.y) + 0.5 }
+        }
+        if s.closed { continue }
+        // Loose ends reach the outer edge of their pixel, so lines drawn apart still meet in corners.
+        stretch_end(mut p.pts, s.start, s.start + 1)
+        stretch_end(mut p.pts, s.end - 1, s.end - 2)
+    }
+    true
+}
+
+priv fn stretch_end(mut pts: Vec<Pt>, end: u64, inner: u64) {
+    let a = pts[end]
+    let b = pts[inner]
+    if a.x < b.x { pts[end].x = a.x - 0.5 } else if a.x > b.x { pts[end].x = a.x + 0.5 }
+    if a.y < b.y { pts[end].y = a.y - 0.5 } else if a.y > b.y { pts[end].y = a.y + 0.5 }
+}
+
+@inline
+priv fn gap(a: Pt, b: Pt) -> f64 {
+    let x = b.x - a.x
+    let y = b.y - a.y
+    std.f64.sqrt(x * x + y * y)
+}
+
+/// Cuts `src` into dashes. False if the pattern cannot be followed, and the line should stay solid.
+priv fn dash_into(src: Poly, dash: [f64], dash_at: f64, mut out: Poly) -> bool {
+    let sum: f64 = 0.0
+    for d in dash {
+        if !(d >= 0.0) || !d.is_finite() { return false }
+        sum += d
+    }
+    if !(sum > 0.0) || !sum.is_finite() || !dash_at.is_finite() { return false }
+    let total: f64 = 0.0
+    for s in src.subs {
+        for i in s.start + 1..s.end { total += gap(src.pts[i - 1], src.pts[i]) }
+    }
+    if total / sum * dash.len().to_f64() > MAX_DASHES { return false }
+
+    let cycle = if dash.len() % 2 == 1 { sum * 2.0 } else { sum }
+    let phase = dash_at - std.f64.floor(dash_at / cycle) * cycle
+    let k0: u64 = 0
+    while k0 < dash.len() * 2 && phase > 0.0 && phase >= dash[k0 % dash.len()] {
+        phase -= dash[k0 % dash.len()]
+        k0 += 1
+    }
+    let left0 = std.f64.max(dash[k0 % dash.len()] - phase, 0.0)
+
+    for s in src.subs {
+        let k = k0
+        let left = left0
+        let first_sub = out.subs.len()
+        let start = out.pts.len()
+        let on = k % 2 == 0
+        if on { out.pts.push(src.pts[s.start]) }
+        let n = s.end - s.start
+        let segs = if s.closed { n } else { n - 1 }
+        for i in 0..segs {
+            let a = src.pts[s.start + i]
+            let b = src.pts[s.start + (i + 1) % n]
+            let len = gap(a, b)
+            let done: f64 = 0.0
+            while len - done > left {
+                done += left
+                let t = done / len
+                let p = Pt { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }
+                if on {
+                    out.pts.push(p)
+                    out.subs.push(Sub { start, end: out.pts.len(), closed: false })
+                } else {
+                    start = out.pts.len()
+                    out.pts.push(p)
+                }
+                on = !on
+                k += 1
+                left = dash[k % dash.len()]
+            }
+            left -= len - done
+            if on { out.pts.push(b) }
+        }
+        if !on { continue }
+        if s.closed && k0 % 2 == 0 && out.subs.len() > first_sub {
+            // The last dash runs on into the first.
+            let head = out.subs[first_sub]
+            for i in head.start + 1..head.end {
+                let q = out.pts[i]
+                out.pts.push(q)
+            }
+            out.subs[first_sub] = Sub { start, end: out.pts.len(), closed: false }
+        } else {
+            out.subs.push(Sub { start, end: out.pts.len(), closed: s.closed && out.subs.len() == first_sub })
+        }
+    }
+    true
+}
+
+priv struct Pen {
+    scratch: svg.StrokeScratch
+    line: svg.PathBuf
+    outline: svg.PathBuf
+}
+
+priv fn pen_new() -> Pen {
+    Pen { scratch: svg.stroke_scratch_new(), line: svg.path_buf_new(64), outline: svg.path_buf_new(256) }
+}
+
+/// Appends the outline of `src` drawn with `style`, through `m`.
+priv fn outline_into(mut pen: Pen, src: Poly, style: svg.StrokeStyle, tol: f64, m: page.Matrix, mut out: Poly) {
+    for s in src.subs {
+        pen.line.clear()
+        pen.line.move_to(src.pts[s.start].x, src.pts[s.start].y)
+        for i in s.start + 1..s.end { pen.line.line_to(src.pts[i].x, src.pts[i].y) }
+        if s.closed { pen.line.close() }
+        svg.expand_stroke(pen.line, style, tol, mut pen.scratch, mut pen.outline)
+        flatten(pen.outline.cmds, m, tol, mut out)
+    }
+}

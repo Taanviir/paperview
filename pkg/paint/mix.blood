@@ -1,0 +1,243 @@
+/// Pixel arithmetic on premultiplied RGBA8, four bytes a pixel, red first.
+namespace paint
+
+@inline(always)
+@overflow(wrap)
+priv fn div255(x: u32) -> u32 {
+    let t = x + 128
+    (t + (t >> 8)) >> 8
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn scale_px(px: u32, by: u32) -> u32 {
+    let rb = (px & 0x00FF_00FF) * by + 0x0080_0080
+    let ag = ((px >> 8) & 0x00FF_00FF) * by + 0x0080_0080
+    (((rb + ((rb >> 8) & 0x00FF_00FF)) >> 8) & 0x00FF_00FF) | ((ag + ((ag >> 8) & 0x00FF_00FF)) & 0xFF00_FF00)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn scale_px8(px: simd<u32, 8>, by: simd<u32, 8>) -> simd<u32, 8> {
+    let m = std.simd.u32x8.splat(0x00FF_00FFu32)
+    let half = std.simd.u32x8.splat(0x0080_0080u32)
+    let s8 = std.simd.u32x8.splat(8u32)
+    let rb = (px & m) * by + half
+    let ag = ((px >> s8) & m) * by + half
+    (((rb + ((rb >> s8) & m)) >> s8) & m) | ((ag + ((ag >> s8) & m)) & std.simd.u32x8.splat(0xFF00_FF00u32))
+}
+
+/// Eight mask bytes as eight lanes.
+@inline(always)
+@overflow(wrap)
+priv fn lanes8(mask: [u8], at: u64) -> simd<u32, 8> {
+    let lo = std.bytes.load_u32_le(mask, at)
+    let hi = std.bytes.load_u32_le(mask, at + 4)
+    let v = std.simd.u32x8.from_array([lo, lo, lo, lo, hi, hi, hi, hi])
+    (v >> std.simd.u32x8.from_array([0u32, 8u32, 16u32, 24u32, 0u32, 8u32, 16u32, 24u32])) & std.simd.u32x8.splat(255u32)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn over(dst: u32, src: u32) -> u32 { src + scale_px(dst, 255 - (src >> 24)) }
+
+@inline(always)
+@overflow(wrap)
+priv fn over8(dst: simd<u32, 8>, src: simd<u32, 8>) -> simd<u32, 8> {
+    src + scale_px8(dst, std.simd.u32x8.splat(255u32) - (src >> std.simd.u32x8.splat(24u32)))
+}
+
+/// One colour over `n` pixels of `dst` from byte `at`.
+@overflow(wrap)
+priv fn blend_solid(mut dst: [u8], at: u64, n: u64, color: u32) {
+    let end = at + n * 4
+    let i = at
+    let v = std.simd.u32x8.splat(color)
+    if (color >> 24) == 255 {
+        while i + 32 <= end {
+            std.simd.u32x8.store(v, mut dst, i)
+            i += 32
+        }
+        while i < end {
+            std.bytes.store_u32_le_slice(mut dst, i, color)
+            i += 4
+        }
+        return
+    }
+    let inv = 255 - (color >> 24)
+    let vinv = std.simd.u32x8.splat(inv)
+    while i + 32 <= end {
+        std.simd.u32x8.store(v + scale_px8(std.simd.u32x8.load(dst, i), vinv), mut dst, i)
+        i += 32
+    }
+    while i < end {
+        std.bytes.store_u32_le_slice(mut dst, i, color + scale_px(std.bytes.load_u32_le(dst, i), inv))
+        i += 4
+    }
+}
+
+/// One colour through `n` mask bytes.
+@overflow(wrap)
+priv fn blend_mask(mut dst: [u8], at: u64, mask: [u8], mask_at: u64, n: u64, color: u32) {
+    let i: u64 = 0
+    let v = std.simd.u32x8.splat(color)
+    while i + 8 <= n {
+        if std.bytes.load_u32_le(mask, mask_at + i) | std.bytes.load_u32_le(mask, mask_at + i + 4) != 0 {
+            let o = at + i * 4
+            std.simd.u32x8.store(over8(std.simd.u32x8.load(dst, o), scale_px8(v, lanes8(mask, mask_at + i))), mut dst, o)
+        }
+        i += 8
+    }
+    while i < n {
+        let c = mask[mask_at + i].to_u32()
+        if c != 0 {
+            let o = at + i * 4
+            std.bytes.store_u32_le_slice(mut dst, o, over(std.bytes.load_u32_le(dst, o), scale_px(color, c)))
+        }
+        i += 1
+    }
+}
+
+/// `n` premultiplied pixels of `src`, all at coverage `cover`.
+@overflow(wrap)
+priv fn blend_pixels(mut dst: [u8], at: u64, src: [u8], src_at: u64, n: u64, cover: u32) {
+    let i: u64 = 0
+    let end = n * 4
+    let vc = std.simd.u32x8.splat(cover)
+    while i + 32 <= end {
+        let s = std.simd.u32x8.load(src, src_at + i)
+        if cover != 255 { s = scale_px8(s, vc) }
+        std.simd.u32x8.store(over8(std.simd.u32x8.load(dst, at + i), s), mut dst, at + i)
+        i += 32
+    }
+    while i < end {
+        let s = scale_px(std.bytes.load_u32_le(src, src_at + i), cover)
+        std.bytes.store_u32_le_slice(mut dst, at + i, over(std.bytes.load_u32_le(dst, at + i), s))
+        i += 4
+    }
+}
+
+/// `n` premultiplied pixels of `src` through `n` mask bytes.
+@overflow(wrap)
+priv fn blend_pixels_mask(mut dst: [u8], at: u64, src: [u8], src_at: u64, mask: [u8], mask_at: u64, n: u64) {
+    let i: u64 = 0
+    while i + 8 <= n {
+        let o = at + i * 4
+        let s = scale_px8(std.simd.u32x8.load(src, src_at + i * 4), lanes8(mask, mask_at + i))
+        std.simd.u32x8.store(over8(std.simd.u32x8.load(dst, o), s), mut dst, o)
+        i += 8
+    }
+    while i < n {
+        let o = at + i * 4
+        let s = scale_px(std.bytes.load_u32_le(src, src_at + i * 4), mask[mask_at + i].to_u32())
+        std.bytes.store_u32_le_slice(mut dst, o, over(std.bytes.load_u32_le(dst, o), s))
+        i += 1
+    }
+}
+
+/// Multiplies `n` bytes of `mask` by `by`.
+@overflow(wrap)
+priv fn mask_times(mut mask: [u8], at: u64, by: [u8], by_at: u64, n: u64) {
+    for i in 0..n {
+        let c = by[by_at + i].to_u32()
+        if c != 255 { mask[at + i] = div255(mask[at + i].to_u32() * c).to_u8() }
+    }
+}
+
+@overflow(wrap)
+priv fn mask_scale(mut mask: [u8], at: u64, n: u64, by: u32) {
+    if by == 255 { return }
+    for i in at..at + n { mask[i] = div255(mask[i].to_u32() * by).to_u8() }
+}
+
+priv fn soft_light(cb: f32, cs: f32) -> f32 {
+    if cs <= 0.5f32 { return cb - (1.0f32 - 2.0f32 * cs) * cb * (1.0f32 - cb) }
+    let d = if cb <= 0.25f32 { ((16.0f32 * cb - 12.0f32) * cb + 4.0f32) * cb } else { std.f32.sqrt(cb) }
+    cb + (2.0f32 * cs - 1.0f32) * (d - cb)
+}
+
+/// `sa * da * B(cb, cs)` in 255ths of 255, from premultiplied channels, which spares most modes a
+/// division.
+@inline
+priv fn mixed(mode: page.Blend, s: i32, sa: i32, d: i32, da: i32) -> i32 {
+    match mode {
+        .Normal => s * da
+        .Multiply => s * d
+        .Screen => s * da + d * sa - s * d
+        .Darken => std.num.min(s * da, d * sa)
+        .Lighten => std.num.max(s * da, d * sa)
+        .Difference => (s * da - d * sa).abs()
+        .Exclusion => s * da + d * sa - 2 * s * d
+        .HardLight => if 2 * s <= sa { 2 * s * d } else { sa * da - 2 * (da - d) * (sa - s) }
+        .Overlay => if 2 * d <= da { 2 * s * d } else { sa * da - 2 * (da - d) * (sa - s) }
+        .ColorDodge => {
+            if d == 0 { 0 } else if s >= sa { sa * da } else { std.num.min(sa * da, d * sa * sa / (sa - s)) }
+        }
+        .ColorBurn => {
+            if d >= da { sa * da } else if s == 0 { 0 } else { sa * da - std.num.min(sa * da, (da - d) * sa * sa / s) }
+        }
+        .SoftLight => {
+            if sa == 0 || da == 0 { return 0 }
+            let b = soft_light(d.to_f32() / da.to_f32(), s.to_f32() / sa.to_f32())
+            (b * (sa * da).to_f32() + 0.5f32).to_i32()
+        }
+    }
+}
+
+priv fn mix_px(mode: page.Blend, dst: u32, src: u32) -> u32 {
+    let sa = (src >> 24).to_i32()
+    let da = (dst >> 24).to_i32()
+    let out = (sa + da - div255((sa * da).to_u32()).to_i32()).to_u32()
+    let top = out
+    out = out << 24
+    for k in 0..3 {
+        let shift = k.to_u32() * 8
+        let s = ((src >> shift) & 255).to_i32()
+        let d = ((dst >> shift) & 255).to_i32()
+        let sum = s * (255 - da) + d * (255 - sa) + mixed(mode, s, sa, d, da)
+        let c = div255(std.num.max(sum, 0).to_u32())
+        out |= std.num.min(c, top) << shift
+    }
+    out
+}
+
+/// Channel by channel products of eight pixels.
+@inline(always)
+@overflow(wrap)
+priv fn times8(a: simd<u32, 8>, b: simd<u32, 8>) -> simd<u32, 8> {
+    let m = std.simd.u32x8.splat(255u32)
+    let half = std.simd.u32x8.splat(128u32)
+    let s8 = std.simd.u32x8.splat(8u32)
+    let s16 = std.simd.u32x8.splat(16u32)
+    let s24 = std.simd.u32x8.splat(24u32)
+    let r = (a & m) * (b & m) + half
+    let g = ((a >> s8) & m) * ((b >> s8) & m) + half
+    let l = ((a >> s16) & m) * ((b >> s16) & m) + half
+    let t = (a >> s24) * (b >> s24) + half
+    ((r + (r >> s8)) >> s8) | (((g + (g >> s8)) >> s8) << s8) | (((l + (l >> s8)) >> s8) << s16) | (((t + (t >> s8)) >> s8) << s24)
+}
+
+/// Like `blend_pixels_mask`, through a blend mode.
+@overflow(wrap)
+priv fn mix_pixels(mut dst: [u8], at: u64, src: [u8], src_at: u64, mask: [u8], n: u64, mode: page.Blend) {
+    let i: u64 = 0
+    let alpha = std.simd.u32x8.splat(0xFF00_0000u32)
+    // Multiply is what highlights use, and over solid paper it needs no per-channel work.
+    while mode is .Multiply && i + 8 <= n {
+        let o = at + i * 4
+        let d = std.simd.u32x8.load(dst, o)
+        if std.simd.u32x8.reduce_min(d) < 0xFF00_0000 { break }
+        let s = scale_px8(std.simd.u32x8.load(src, src_at + i * 4), lanes8(mask, i))
+        let rest = scale_px8(d, std.simd.u32x8.splat(255u32) - (s >> std.simd.u32x8.splat(24u32)))
+        std.simd.u32x8.store((times8(s, d) + rest) | alpha, mut dst, o)
+        i += 8
+    }
+    while i < n {
+        let s = scale_px(std.bytes.load_u32_le(src, src_at + i * 4), mask[i].to_u32())
+        if s != 0 {
+            let o = at + i * 4
+            std.bytes.store_u32_le_slice(mut dst, o, mix_px(mode, std.bytes.load_u32_le(dst, o), s))
+        }
+        i += 1
+    }
+}

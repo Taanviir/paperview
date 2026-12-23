@@ -1,0 +1,354 @@
+namespace paint
+
+priv fn ink(r: u8, g: u8, b: u8, a: u8) -> page.Paint { .Solid { color: svg.rgba(r, g, b, a) } }
+
+priv fn box_path(x: f64, y: f64, w: f64, h: f64) -> Vec<svg.PathCmd> {
+    [.Move { x, y }, .Line { x: x + w, y }, .Line { x: x + w, y: y + h }, .Line { x, y: y + h }, .Close]
+}
+
+priv fn drawn(move ops: Vec<page.Op>, w: f64, h: f64) -> Bitmap fails { Error } {
+    let faces = Faces.new()
+    render(page.Page { w, h, ops: move ops }, page.Doc {}, mut faces, 1.0, 0, .None)?
+}
+
+priv fn red(b: Bitmap, x: u64, y: u64) -> i32 { b.rgba[(y * b.w.to_u64() + x) * 4].to_i32() }
+
+priv fn fill_op(move cmds: Vec<svg.PathCmd>, move paint: page.Paint) -> page.Op { .Fill { cmds: move cmds, rule: .NonZero, paint: move paint } }
+
+/// Winding of the polygon round a point, by counting crossings to its right.
+priv fn winding(pts: [Pt], x: f64, y: f64) -> i64 {
+    let n = pts.len()
+    let w: i64 = 0
+    for i in 0..n {
+        let a = pts[i]
+        let b = pts[(i + 1) % n]
+        if (a.y <= y) == (b.y <= y) { continue }
+        if a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x) > x { w += if b.y > a.y { 1 } else { -1 } }
+    }
+    w
+}
+
+test "coverage agrees with counting sub-pixel samples" (seed: u64) {
+    let rng = seed * 7919 + 1
+    let pts: Vec<Pt> = []
+    let cmds: Vec<svg.PathCmd> = []
+    for i in 0..3 {
+        let x = next(mut rng, 5000).to_f64() / 100.0 - 5.0
+        let y = next(mut rng, 5000).to_f64() / 100.0 - 5.0
+        pts.push(Pt { x, y })
+        cmds.push(if i == 0 { .Move { x, y } } else { .Line { x, y } })
+    }
+    let b = drawn([fill_op(move cmds, ink(0, 0, 0, 255))], 40.0, 40.0)?
+    let worst: i32 = 0
+    for y in 0..40 {
+        for x in 0..40 {
+            let hits: i32 = 0
+            for j in 0..32 {
+                for i in 0..32 {
+                    if winding(pts, x.to_f64() + (i.to_f64() + 0.5) / 32.0, y.to_f64() + (j.to_f64() + 0.5) / 32.0) != 0 { hits += 1 }
+                }
+            }
+            worst = std.num.max(worst, (255 - red(b, x, y) - hits * 255 / 1024).abs())
+        }
+    }
+    assert worst <= 6
+}
+
+test "rules differ where a path covers itself twice" {
+    let twice = box_path(2.0, 2.0, 16.0, 16.0)
+    twice.append_copy(box_path(6.0, 6.0, 8.0, 8.0))
+    let solid = drawn([.Fill { cmds: twice.clone(), rule: .NonZero, paint: ink(0, 0, 0, 255) }], 20.0, 20.0)?
+    let holed = drawn([.Fill { cmds: move twice, rule: .EvenOdd, paint: ink(0, 0, 0, 255) }], 20.0, 20.0)?
+    assert red(solid, 10, 10) == 0
+    assert red(holed, 10, 10) == 255
+    assert red(holed, 3, 3) == 0
+}
+
+test "touching boxes leave no seam" {
+    let b = drawn([fill_op(box_path(2.3, 2.0, 7.4, 10.0), ink(0, 0, 0, 255)), fill_op(box_path(9.7, 2.0, 7.4, 10.0), ink(0, 0, 0, 255))], 20.0, 20.0)?
+    for x in 2..17 { assert red(b, x, 5) == 0 }
+}
+
+test "the thinnest lines and boxes still show" {
+    let style = svg.StrokeStyle { width: 0.0, cap: .Butt, join: .Miter, miter_limit: 10.0 }
+    let b = drawn([
+        .Stroke { cmds: [.Move { x: 2.0, y: 4.4 }, .Line { x: 18.0, y: 4.4 }], style, dash: [], dash_at: 0.0, paint: ink(0, 0, 0, 255) },
+        fill_op(box_path(2.0, 9.9, 16.0, 0.0), ink(0, 0, 0, 255)),
+        .Stroke { cmds: [.Move { x: 2.0, y: 12.0 }, .Line { x: 18.0, y: 17.0 }], style, dash: [], dash_at: 0.0, paint: ink(0, 0, 0, 255) },
+    ], 20.0, 20.0)?
+    assert red(b, 10, 4) == 0
+    assert red(b, 10, 9) == 0
+    assert red(b, 10, 14) + red(b, 10, 15) < 300
+}
+
+test "dashes start on, repeat and honour the offset" {
+    let style = svg.StrokeStyle { width: 4.0, cap: .Butt, join: .Miter, miter_limit: 10.0 }
+    let cmds: Vec<svg.PathCmd> = [.Move { x: 0.0, y: 10.0 }, .Line { x: 20.0, y: 10.0 }]
+    let b = drawn([.Stroke { cmds: cmds.clone(), style, dash: [4.0, 2.0], dash_at: 0.0, paint: ink(0, 0, 0, 255) }], 20.0, 20.0)?
+    assert red(b, 1, 10) == 0 && red(b, 5, 10) == 255 && red(b, 7, 10) == 0
+    let c = drawn([.Stroke { cmds: move cmds, style, dash: [4.0, 2.0], dash_at: 4.0, paint: ink(0, 0, 0, 255) }], 20.0, 20.0)?
+    assert red(c, 1, 10) == 255 && red(c, 3, 10) == 0
+}
+
+test "restore brings back matrix and clip" {
+    let b = drawn([
+        .Save,
+        .Clip { cmds: box_path(0.0, 0.0, 5.0, 20.0), rule: .NonZero },
+        .Clip { cmds: [.Move { x: 0.0, y: 0.0 }, .Line { x: 20.0, y: 0.0 }, .Line { x: 0.0, y: 20.0 }, .Close], rule: .NonZero },
+        .Concat { m: page.translate(100.0, 0.0) },
+        fill_op(box_path(-100.0, 0.0, 20.0, 20.0), ink(0, 0, 0, 255)),
+        .Restore,
+        fill_op(box_path(15.0, 15.0, 5.0, 5.0), ink(0, 0, 0, 255)),
+    ], 20.0, 20.0)?
+    assert red(b, 2, 2) == 0
+    assert red(b, 7, 2) == 255
+    assert red(b, 4, 18) == 255
+    assert red(b, 17, 17) == 0
+}
+
+test "a group fades as one" {
+    let b = drawn([
+        .GroupStart { alpha: 0.5, blend: .Normal },
+        fill_op(box_path(0.0, 0.0, 12.0, 20.0), ink(0, 0, 0, 255)),
+        fill_op(box_path(8.0, 0.0, 12.0, 20.0), ink(0, 0, 0, 255)),
+        .GroupEnd,
+    ], 20.0, 20.0)?
+    assert red(b, 2, 2) == red(b, 10, 2)
+    assert (red(b, 10, 2) - 127).abs() <= 1
+}
+
+/// The published formulas on straight colours, against the premultiplied ones `mix_px` uses.
+priv fn by_the_book(mode: page.Blend, b: f64, s: f64) -> f64 {
+    match mode {
+        .Normal => s
+        .Multiply => b * s
+        .Screen => b + s - b * s
+        .Overlay => by_the_book(.HardLight, s, b)
+        .Darken => std.f64.min(b, s)
+        .Lighten => std.f64.max(b, s)
+        .ColorDodge => if b == 0.0 { 0.0 } else if s >= 1.0 { 1.0 } else { std.f64.min(1.0, b / (1.0 - s)) }
+        .ColorBurn => if b >= 1.0 { 1.0 } else if s <= 0.0 { 0.0 } else { 1.0 - std.f64.min(1.0, (1.0 - b) / s) }
+        .HardLight => if s <= 0.5 { b * 2.0 * s } else { b + (2.0 * s - 1.0) - b * (2.0 * s - 1.0) }
+        .SoftLight => {
+            let d = if b <= 0.25 { ((16.0 * b - 12.0) * b + 4.0) * b } else { std.f64.sqrt(b) }
+            if s <= 0.5 { b - (1.0 - 2.0 * s) * b * (1.0 - b) } else { b + (2.0 * s - 1.0) * (d - b) }
+        }
+        .Difference => (b - s).abs()
+        .Exclusion => b + s - 2.0 * b * s
+    }
+}
+
+priv const MODES: [page.Blend; 12] = [.Normal, .Multiply, .Screen, .Overlay, .Darken, .Lighten, .ColorDodge, .ColorBurn, .HardLight, .SoftLight, .Difference, .Exclusion]
+
+test "blend modes follow the formulas" {
+    for mode in MODES {
+        for i in 0..18 {
+            for j in 0..18 {
+                let b = (i * 15).to_u8()
+                let s = (j * 15).to_u8()
+                let dst = svg.pack_premul_rgba(svg.rgba(b, b, b, 255))
+                let src = svg.pack_premul_rgba(svg.rgba(s, s, s, 255))
+                let want = by_the_book(mode, b.to_f64() / 255.0, s.to_f64() / 255.0) * 255.0
+                assert ((mix_px(mode, dst, src) & 255).to_f64() - want).abs() <= 2.0
+                assert mix_px(mode, dst, src) >> 24 == 255
+            }
+        }
+    }
+}
+
+test "wide multiply matches one pixel at a time" (seed: u64) {
+    let rng = seed + 3
+    let src: Vec<u8> = []
+    let dst: Vec<u8> = []
+    let mask: Vec<u8> = []
+    for _ in 0..19 {
+        for v in [next(mut rng, 256), next(mut rng, 256), next(mut rng, 256), next(mut rng, 256)] { src.push(v.to_u8()) }
+        for v in [next(mut rng, 256), next(mut rng, 256), next(mut rng, 256), 255] { dst.push(v.to_u8()) }
+        mask.push(next(mut rng, 256).to_u8())
+    }
+    let flat = src.clone()
+    premultiply(src, mut flat.slice_mut(0, flat.len()))
+    let out = dst.clone()
+    mix_pixels(mut out.slice_mut(0, out.len()), 0, flat, 0, mask, 19, .Multiply)
+    for i in 0..19 {
+        let want = mix_px(.Multiply, std.bytes.load_u32_le(dst, i * 4), scale_px(std.bytes.load_u32_le(flat, i * 4), mask[i].to_u32()))
+        for k in 0..3 { assert (out[i * 4 + k].to_i32() - ((want >> (k.to_u32() * 8)) & 255).to_i32()).abs() <= 1 }
+        assert out[i * 4 + 3] == 255
+    }
+}
+
+priv fn quads() -> page.Picture {
+    let px: Vec<u8> = []
+    for y in 0..40 {
+        for x in 0..40 {
+            let v: u8 = if y < 20 { if x < 20 { 10 } else { 80 } } else if x < 20 { 150 } else { 220 }
+            for _ in 0..3 { px.push(v) }
+            px.push(255)
+        }
+    }
+    page.Picture { w: 40, h: 40, rgba: move px }
+}
+
+priv fn corners(m: page.Matrix, turn: u32) -> (i32, i32, i32, i32) fails { Error } {
+    let faces = Faces.new()
+    let d = page.Doc { images: [quads()] }
+    let b = render(page.Page { w: 20.0, h: 20.0, ops: [.Image { image: 0, m, alpha: 1.0 }] }, d, mut faces, 1.0, turn, .None)?
+    (red(b, 4, 4), red(b, 15, 4), red(b, 4, 15), red(b, 15, 15))
+}
+
+test "pictures land the right way up, flipped and turned" {
+    assert corners(page.scale(20.0, 20.0), 0)? == (10, 80, 150, 220)
+    assert corners(page.Matrix { a: -20.0, d: 20.0, e: 20.0 }, 0)? == (80, 10, 220, 150)
+    assert corners(page.Matrix { a: 20.0, d: -20.0, f: 20.0 }, 0)? == (150, 220, 10, 80)
+    assert corners(page.Matrix { a: 0.0, b: 20.0, c: 20.0, d: 0.0 }, 0)? == (10, 150, 80, 220)
+    assert corners(page.scale(20.0, 20.0), 1)? == (150, 10, 220, 80)
+    assert corners(page.scale(20.0, 20.0), 2)? == (220, 150, 80, 10)
+    assert corners(page.scale(20.0, 20.0), 3)? == (80, 220, 10, 150)
+}
+
+test "shrinking averages every pixel it covers" {
+    let px: Vec<u8> = []
+    for i in 0..64 {
+        let v: u8 = if (i % 8 + i / 8) % 2 == 0 { 255 } else { 0 }
+        for _ in 0..3 { px.push(v) }
+        px.push(255)
+    }
+    let out = resize(page.Picture { w: 8, h: 8, rgba: move px }, 2, 2, 0, 2, 0, 2)
+    for i in 0..4 { assert (out[i * 4].to_i32() - 128).abs() <= 1 }
+}
+
+test "a picture drawn at its own size is untouched" {
+    let faces = Faces.new()
+    let d = page.Doc { images: [quads()] }
+    let b = render(page.Page { w: 40.0, h: 40.0, ops: [.Image { image: 0, m: page.scale(40.0, 40.0), alpha: 1.0 }] }, d, mut faces, 1.0, 0, .None)?
+    assert b.rgba == d.images[0].rgba
+}
+
+test "gradients stop where they are told to" {
+    let stops: Vec<page.Stop> = [page.Stop { at: 0.0, color: svg.rgba(0, 0, 0, 255) }, page.Stop { at: 1.0, color: svg.rgba(200, 0, 0, 255) }]
+    let b = drawn([fill_op(box_path(0.0, 0.0, 30.0, 10.0), .Linear { x0: 10.0, y0: 0.0, x1: 20.0, y1: 0.0, stops: move stops, extend_start: true, extend_end: false, m: page.identity() })], 30.0, 10.0)?
+    assert red(b, 3, 5) == 0
+    assert (red(b, 14, 5) - 90).abs() <= 2
+    assert red(b, 25, 5) == 255
+}
+
+test "refuses sizes it cannot draw" {
+    let faces = Faces.new()
+    let p = page.Page { w: 100.0, h: 100.0 }
+    assert (try render(p, page.Doc {}, mut faces, 0.0, 0, .None)) is .Err(.Empty)
+    assert (try render(p, page.Doc {}, mut faces, std.f64.NAN, 0, .None)) is .Err(.Empty)
+    assert (try render(p, page.Doc {}, mut faces, 1000.0, 0, .None)) is .Err(.TooLarge { .. })
+    let far = render(p, page.Doc {}, mut faces, 1000.0, 0, .Some(Region { x: 99_990, y: 0, w: 20, h: 20 }))?
+    assert far.rgba.len() == 1600
+}
+
+priv fn next(mut rng: u64, below: u64) -> u64 {
+    rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    (rng >> 33) % below
+}
+
+priv fn number(mut rng: u64, wild: bool) -> f64 {
+    if wild && next(mut rng, 6) == 0 {
+        let odd: [f64; 7] = [0.0, -0.0, 1.0e300, -1.0e12, 1.0e-300, std.f64.NAN, std.f64.INFINITY]
+        return odd[next(mut rng, 7)]
+    }
+    next(mut rng, 1200).to_f64() / 10.0 - 30.0
+}
+
+priv fn matrix(mut rng: u64, wild: bool) -> page.Matrix {
+    if next(mut rng, 3) == 0 { return page.Matrix { a: number(mut rng, wild), d: number(mut rng, wild), e: number(mut rng, wild), f: number(mut rng, wild) } }
+    page.Matrix { a: number(mut rng, wild), b: number(mut rng, wild), c: number(mut rng, wild), d: number(mut rng, wild), e: number(mut rng, wild), f: number(mut rng, wild) }
+}
+
+priv fn scribble(mut rng: u64, wild: bool) -> Vec<svg.PathCmd> {
+    if next(mut rng, 3) == 0 { return box_path(number(mut rng, wild), number(mut rng, wild), number(mut rng, wild), number(mut rng, wild)) }
+    let v: Vec<svg.PathCmd> = []
+    for i in 0..next(mut rng, 8) {
+        let x = number(mut rng, wild)
+        let y = number(mut rng, wild)
+        let cx = number(mut rng, wild)
+        let cy = number(mut rng, wild)
+        v.push(match next(mut rng, 5) + (if i == 0 && !wild { 10 } else { 0 }) {
+            1 | 2 => .Line { x, y }
+            3 => .Quad { cx, cy, x, y }
+            4 => .Cubic { c1x: cx, c1y: y, c2x: x, c2y: cy, x, y }
+            0 => .Close
+            _ => .Move { x, y }
+        })
+    }
+    v
+}
+
+priv fn some_paint(mut rng: u64, wild: bool) -> page.Paint {
+    let color = svg.rgba(next(mut rng, 256).to_u8(), next(mut rng, 256).to_u8(), next(mut rng, 256).to_u8(), (55 + next(mut rng, 201)).to_u8())
+    let stops: Vec<page.Stop> = [page.Stop { at: number(mut rng, wild) / 50.0, color }, page.Stop { at: 0.7, color: svg.rgba(9, 200, 90, 255) }]
+    let a = next(mut rng, 2) == 0
+    match next(mut rng, 6) {
+        0 => .Linear { x0: number(mut rng, wild), y0: 3.0, x1: number(mut rng, wild), y1: number(mut rng, wild), stops: move stops, extend_start: a, extend_end: !a, m: page.identity() }
+        1 => .Radial { x0: number(mut rng, wild), y0: 3.0, r0: number(mut rng, wild), x1: number(mut rng, wild), y1: 9.0, r1: number(mut rng, wild), stops: move stops, extend_start: a, extend_end: a, m: page.identity() }
+        2 => .Tile { image: next(mut rng, 4).to_u32(), m: matrix(mut rng, wild) }
+        _ => .Solid { color }
+    }
+}
+
+priv fn some_page(mut rng: u64, wild: bool) -> page.Page {
+    let ops: Vec<page.Op> = []
+    for _ in 0..24 {
+        ops.push(match next(mut rng, 14) {
+            0 => .Save
+            1 => .Restore
+            2 => .Concat { m: if wild { matrix(mut rng, true) } else { page.Matrix { a: 0.9, b: 0.1, c: -0.1, d: 0.9, e: 2.0, f: 1.0 } } }
+            3 => .Clip { cmds: scribble(mut rng, wild), rule: .EvenOdd }
+            4 => .GroupStart { alpha: number(mut rng, wild) / 40.0, blend: MODES[next(mut rng, 12)] }
+            5 => .GroupEnd
+            6 | 7 => .Image { image: next(mut rng, 4).to_u32(), m: matrix(mut rng, wild), alpha: 0.8 }
+            8 | 9 | 10 => .Stroke {
+                cmds: scribble(mut rng, wild)
+                style: svg.StrokeStyle { width: number(mut rng, wild) / 8.0, cap: .Round, join: .Round, miter_limit: number(mut rng, wild) }
+                dash: if next(mut rng, 2) == 0 { [] } else { [number(mut rng, wild).abs(), 3.0, 1.0] }
+                dash_at: number(mut rng, wild)
+                paint: some_paint(mut rng, wild)
+            }
+            _ => .Fill { cmds: scribble(mut rng, wild), rule: .NonZero, paint: some_paint(mut rng, wild) }
+        })
+    }
+    page.Page { w: 80.0, h: 70.0, ops: move ops }
+}
+
+priv fn album() -> Vec<page.Picture> {
+    [quads(), page.Picture { w: 1, h: 1, rgba: [9, 99, 200, 90] }, page.Picture { w: 4_000_000_000, h: 4_000_000_000, rgba: [1, 2, 3] }]
+}
+
+test "no page makes it trap, and every pixel stays opaque" (seed: u64) {
+    let rng = seed * 1_000_003 + 17
+    let faces = Faces.new()
+    let d = page.Doc { images: album() }
+    for _ in 0..40 {
+        let p = some_page(mut rng, true)
+        let b = render(p, d, mut faces, 1.0 + next(mut rng, 30).to_f64() / 10.0, next(mut rng, 5).to_u32(), .None)?
+        for i in 0..b.rgba.len() / 4 { assert b.rgba[i * 4 + 3] == 255 }
+    }
+}
+
+test "a part of the page matches the same part of the whole" (seed: u64) {
+    let rng = seed * 99_991 + 5
+    let faces = Faces.new()
+    let d = page.Doc { images: album() }
+    for _ in 0..30 {
+        let p = some_page(mut rng, false)
+        let turn = next(mut rng, 4).to_u32()
+        let whole = render(p, d, mut faces, 1.5, turn, .None)?
+        let r = Region { x: next(mut rng, 60).to_u32(), y: next(mut rng, 60).to_u32(), w: 40, h: 40 }
+        let part = render(p, d, mut faces, 1.5, turn, .Some(r))?
+        // Dodge and burn can turn one level of rounding into several, so a lone pixel may stray.
+        let stray: u64 = 0
+        for y in 0..40 {
+            for x in 0..40 {
+                let wx = r.x.to_u64() + x
+                let wy = r.y.to_u64() + y
+                if wx < whole.w && wy < whole.h && (red(part, x, y) - red(whole, wx, wy)).abs() > 4 { stray += 1 }
+            }
+        }
+        assert stray <= 1
+    }
+}

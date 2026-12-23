@@ -1,0 +1,285 @@
+/// Fonts ready to draw, and the masks of glyphs already drawn from them.
+namespace paint
+
+/// `like` is the place of another typeface whose font this one draws with. A font file can be 20 MB, so
+/// a faked bold or slant of one doesn't hold it again.
+priv struct Typeface { face: Option<font.Face> = .None, bold: bool = false, italic: bool = false, like: Option<u64> = .None }
+
+/// A font at one size and slant; the number is part of its glyphs' keys.
+@derive(Copy)
+priv struct Size { font: u32, a: f64, b: f64, c: f64, d: f64, id: u64 }
+
+@derive(Copy)
+priv struct Shape { at: u64 = 0, w: u64 = 0, h: u64 = 0, left: i64 = 0, top: i64 = 0, big: bool = false }
+
+/// A document's fonts by index, with everything `render` keeps from one call to the next.
+pub struct Faces {
+    priv fonts: Vec<Typeface>
+    priv sizes: Vec<Size>
+    priv next_size: u64
+    // Open addressing; a key of zero is a free place.
+    priv keys: Vec<u64>
+    priv slots: Vec<u32>
+    priv shapes: Vec<Shape>
+    priv masks: Vec<u8>
+    priv kit: Kit
+}
+
+priv const MAX_FONTS: u32 = 65_536
+priv const MAX_SIZES: u64 = 1024
+priv const MAX_MASK_BYTES: u64 = 32 * 1024 * 1024
+priv const MAX_SHAPES: u64 = 262_144
+// Larger glyphs are filled afresh each time.
+priv const MAX_CACHED_SIZE: f64 = 128.0
+priv const MAX_CACHED_SIDE: i64 = 256
+priv const BOLD: f64 = 0.03
+priv const SLANT: f64 = 0.25
+priv const TOL: f64 = 0.1
+
+pub fn Faces.new() -> Faces {
+    Faces { fonts: [], sizes: [], next_size: 1, keys: Vec.filled<u64>(1024, 0), slots: Vec.filled<u32>(1024, 0), shapes: [], masks: [], kit: kit_new() }
+}
+
+/// `font` counts as `Doc.fonts` does. Setting it again replaces the font.
+pub fn Faces.set(mut f: Faces, font: u32, move face: font.Face, fake_bold: bool, fake_italic: bool) {
+    if font >= MAX_FONTS { return }
+    let i = font.to_u64()
+    while f.fonts.len() <= i { f.fonts.push(Typeface {}) }
+    f.fonts[i] = Typeface { face: .Some(move face), bold: fake_bold, italic: fake_italic }
+    f.sizes.clear()
+}
+
+/// Sets `font` to draw with the font at `like`, faking bold or a slant.
+pub fn Faces.set_like(mut f: Faces, font: u32, like: u32, fake_bold: bool, fake_italic: bool) {
+    if font >= MAX_FONTS { return }
+    let i = font.to_u64()
+    while f.fonts.len() <= i { f.fonts.push(Typeface {}) }
+    f.fonts[i] = Typeface { bold: fake_bold, italic: fake_italic, like: .Some(f.real(like.to_u64())) }
+    f.sizes.clear()
+}
+
+/// The place that holds the font `font` draws with.
+pub fn Faces.real(f: Faces, font: u64) -> u64 {
+    if font >= f.fonts.len() { return font }
+    f.fonts[font].like ?? font
+}
+
+/// Whether `font` has a font to draw with.
+pub fn Faces.has(f: Faces, font: u32) -> bool {
+    let i = f.real(font.to_u64())
+    i < f.fonts.len() && f.fonts[i].face.is_some()
+}
+
+/// The glyph of a character and how wide it is, glyph 0 when there's none.
+pub fn Faces.glyph(f: Faces, font: u32, cp: u32) -> (u32, f64) {
+    let i = f.real(font.to_u64())
+    if i < f.fonts.len() { if f.fonts[i].face is .Some(face) { let g = face.glyph(cp); return (g, face.advance(g)) } }
+    (0, 0.5)
+}
+
+pub fn Faces.shape(f: Faces, number: u32, text: str, rtl: bool, o: font.Options) -> Vec<font.Shaped> {
+    let i = f.real(number.to_u64())
+    if i < f.fonts.len() { if f.fonts[i].face is .Some(face) { return font.shape_with(face, text, rtl, o) } }
+    []
+}
+
+priv fn drop_shapes(mut f: Faces) {
+    for k in mut f.keys { k = 0 }
+    f.shapes.clear()
+    f.masks.clear()
+}
+
+priv fn size_id(mut f: Faces, font: u32, m: page.Matrix) -> u64 {
+    let i = f.sizes.len()
+    while i > 0 {
+        i -= 1
+        let s = f.sizes[i]
+        if s.font == font && s.a == m.a && s.b == m.b && s.c == m.c && s.d == m.d { return s.id }
+    }
+    if f.sizes.len() >= MAX_SIZES { f.sizes.clear() }
+    let id = f.next_size
+    f.next_size += 1
+    f.sizes.push(Size { font, a: m.a, b: m.b, c: m.c, d: m.d, id })
+    id
+}
+
+@inline
+@overflow(wrap)
+priv fn home_of(key: u64, mask: u64) -> u64 {
+    let h = key * 0x9E37_79B9_7F4A_7C15
+    (h ^ (h >> 32)) & mask
+}
+
+priv fn place_of(f: Faces, key: u64) -> u64 {
+    let mask = f.keys.len() - 1
+    let i = home_of(key, mask)
+    while f.keys[i] != 0 && f.keys[i] != key { i = (i + 1) & mask }
+    i
+}
+
+priv fn remember(mut f: Faces, key: u64, s: Shape) {
+    if (f.shapes.len() + 1) * 2 > f.keys.len() {
+        let wider = f.keys.len() * 2
+        let old = std.mem.replace(mut f.keys, Vec.filled<u64>(wider, 0))
+        let was = std.mem.replace(mut f.slots, Vec.filled<u32>(wider, 0))
+        for i in 0..old.len() {
+            if old[i] != 0 {
+                let at = place_of(f, old[i])
+                f.keys[at] = old[i]
+                f.slots[at] = was[i]
+            }
+        }
+    }
+    let at = place_of(f, key)
+    f.keys[at] = key
+    f.slots[at] = f.shapes.len().to_u32()
+    f.shapes.push(s)
+}
+
+/// The one place that asks a font for an outline: in ems, y up.
+priv fn outline_of(t: Typeface, gid: u32, mut out: svg.PathBuf) {
+    out.clear()
+    if t.face is .Some(face) { face.outline(gid, mut out) }
+}
+
+priv fn area_of(p: Poly) -> f64 {
+    let sum: f64 = 0.0
+    for s in p.subs {
+        let a = p.pts[s.end - 1]
+        for i in s.start..s.end {
+            let b = p.pts[i]
+            sum += a.x * b.y - b.x * a.y
+            a = b
+        }
+    }
+    sum
+}
+
+/// Leaves the glyph's outline in `k.poly`, taken through `m`, which already holds any slant.
+priv fn trace(t: Typeface, bold: bool, gid: u32, m: page.Matrix, size: f64, mut k: Kit) {
+    outline_of(t, gid, mut k.path)
+    poly_clear(mut k.poly)
+    flatten(k.path.cmds, m, TOL, mut k.poly)
+    if !bold || k.poly.subs.len() == 0 { return }
+    poly_clear(mut k.other)
+    flatten(k.path.cmds, page.identity(), TOL / size, mut k.other)
+    for s in mut k.other.subs { s.closed = true }
+    let first = k.poly.subs.len()
+    let style = svg.StrokeStyle { width: BOLD, cap: .Butt, join: .Miter, miter_limit: 4.0 }
+    outline_into(mut k.pen, k.other, style, TOL / size, m, mut k.poly)
+    // Strokes come out clockwise. A fill going the other way would cancel them, so turn them round.
+    if area_of(k.other) > 0.0 {
+        for i in first..k.poly.subs.len() {
+            let s = k.poly.subs[i]
+            let lo = s.start
+            let hi = s.end - 1
+            while lo < hi {
+                let q = k.poly.pts[lo]
+                k.poly.pts[lo] = k.poly.pts[hi]
+                k.poly.pts[hi] = q
+                lo += 1
+                hi -= 1
+            }
+        }
+    }
+}
+
+priv fn draw_shape(mut f: Faces, font: u32, gid: u32, m: page.Matrix, size: f64) -> Shape {
+    if size > MAX_CACHED_SIZE { return Shape { big: true } }
+    trace(f.fonts[f.real(font.to_u64())], f.fonts[font.to_u64()].bold, gid, m, size, mut f.kit)
+    if f.kit.poly.subs.len() == 0 { return Shape {} }
+    let b = pixels_around(bounds_of(f.kit.poly))
+    let w = b.x1 - b.x0
+    let h = b.y1 - b.y0
+    if w <= 0 || h <= 0 { return Shape {} }
+    if w > MAX_CACHED_SIDE || h > MAX_CACHED_SIDE { return Shape { big: true } }
+    if f.masks.len() > MAX_MASK_BYTES || f.shapes.len() >= MAX_SHAPES { drop_shapes(mut f) }
+    let s = Shape { at: f.masks.len(), w: w.to_u64(), h: h.to_u64(), left: b.x0, top: b.y0 }
+    let zeros: Vec<u8> = Vec.filled<u8>(s.w * s.h, 0)
+    f.masks.append_copy(zeros)
+    load_edges(mut f.kit.raster, f.kit.poly, b)
+    for y in 0..s.h {
+        let at = s.at + y * s.w
+        sweep_bytes(mut f.kit.raster, y, false, mut f.kit.cov, mut f.masks.slice_mut(at, at + s.w))
+    }
+    s
+}
+
+/// The whole pixel at or before `v`, and the quarter of it that `v` is nearest to.
+@inline(always)
+priv fn quarter(v: f64) -> (f64, u64) {
+    let q = floor_near(v * 4.0 + 0.5)
+    let whole = std.f64.floor(q * 0.25)
+    (whole, (q - whole * 4.0).to_u64())
+}
+
+priv fn draw_run(mut pt: Painter, mut f: Faces, run: page.GlyphRun, ink: Ink) {
+    if run.font >= f.fonts.len() { return }
+    let face = run.font.to_u64()
+    if !f.has(run.font) { return }
+    let m = page.concat(pt.st.m, run.m)
+    let size = std.f64.max(std.f64.hypot(m.a, m.b), std.f64.hypot(m.c, m.d))
+    if !(size > 0.2) || !(size + m.e.abs() + m.f.abs()).is_finite() { return }
+    let lean = page.Matrix { e: 0.0, f: 0.0, ..m }
+    if f.fonts[face].italic {
+        lean.c += m.a * SLANT
+        lean.d += m.b * SLANT
+    }
+    let id = size_id(mut f, run.font, lean)
+    // Upright or sideways text sits on whole pixels across its line, so its letters stay level.
+    let split_x = m.a.abs() >= m.b.abs() * 1.0e-3
+    let split_y = m.b.abs() >= m.a.abs() * 1.0e-3
+    let reach = size * 4.0 + 2.0
+    let area = pt.st.clip
+    let lo_x = area.x0.to_f64() - reach
+    let hi_x = area.x1.to_f64() + reach
+    let lo_y = area.y0.to_f64() - reach
+    let hi_y = area.y1.to_f64() + reach
+    let plain = ink.kind is .Flat && pt.st.mask < 0
+    let top = pt.layers.len() - 1
+    for g in run.glyphs {
+        let (x, y) = page.apply(m, g.x, g.y)
+        if !(x > lo_x && x < hi_x && y > lo_y && y < hi_y) { continue }
+        let (ix, qx): (f64, u64) = if split_x { quarter(x) } else { (floor_near(x + 0.5), 0) }
+        let (iy, qy): (f64, u64) = if split_y { quarter(y) } else { (floor_near(y + 0.5), 0) }
+        let key = (id << 36) | (g.id.to_u64() << 4) | (qx << 2) | qy
+        let at = place_of(f, key)
+        let s = Shape {}
+        if f.keys[at] == key { s = f.shapes[f.slots[at].to_u64()] } else {
+            let own = page.Matrix { e: qx.to_f64() * 0.25, f: qy.to_f64() * 0.25, ..lean }
+            s = draw_shape(mut f, run.font, g.id, own, size)
+            remember(mut f, key, s)
+        }
+        if s.big {
+            trace(f.fonts[f.real(face)], f.fonts[face].bold, g.id, page.Matrix { e: x, f: y, ..lean }, size, mut f.kit)
+            paint_shape(mut pt, mut f.kit, false, ink, 255)
+            continue
+        }
+        if s.w == 0 { continue }
+        let gx = ix.to_i64() + s.left
+        let gy = iy.to_i64() + s.top
+        let view = meet(Box4 { x0: gx, y0: gy, x1: gx + s.w.to_i64(), y1: gy + s.h.to_i64() }, area)
+        if is_void(view) { continue }
+        let n = (view.x1 - view.x0).to_u64()
+        let from = s.at + (view.y0 - gy).to_u64() * s.w + (view.x0 - gx).to_u64()
+        touch(mut pt.layers[top], view)
+        if plain {
+            let o = offset_in(pt.layers[top], view.x0, view.y0)
+            let stride = pt.layers[top].w * 4
+            for _ in view.y0..view.y1 {
+                blend_mask(mut pt.layers[top].px.slice_mut(o, o + n * 4), 0, f.masks, from, n, ink.color)
+                o += stride
+                from += s.w
+            }
+            continue
+        }
+        if f.kit.cov.mask.len() < n { f.kit.cov.mask = Vec.filled<u8>(n, 0) }
+        for row in view.y0..view.y1 {
+            let _ = std.slice.copy_bytes(mut f.kit.cov.mask.slice_mut(0, n), f.masks.view_of()[from..from + n])
+            f.kit.cov.runs.clear()
+            f.kit.cov.runs.push(Run { x0: 0, x1: n, cover: VARIED })
+            lay_row(mut pt, mut f.kit, view.x0, row, ink, 255)
+            from += s.w
+        }
+    }
+}

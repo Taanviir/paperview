@@ -1,0 +1,559 @@
+/// Turns pages into pixels.
+namespace paint
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// The page, scale or region leaves no pixels to draw.
+    Empty
+    /// More pixels than one bitmap may hold: 32,768 a side and 50 million in all.
+    TooLarge { w: u64, h: u64 }
+}
+
+/// Opaque RGBA in sRGB, top row first.
+pub struct Bitmap { pub w: u32, pub h: u32, pub rgba: Vec<u8> }
+
+/// Pixels of the whole drawn page, counted from its top left after turning.
+@derive(Copy, Eq, Show)
+pub struct Region { pub x: u32, pub y: u32, pub w: u32, pub h: u32 }
+
+priv const MAX_SIDE: u64 = 32_768
+priv const MAX_PIXELS: u64 = 50_000_000
+// Rasteriser cells held on to between calls.
+priv const MAX_KEPT: u64 = 8_000_000
+priv const MAX_LAYER_BYTES: u64 = 400_000_000
+priv const MAX_CLIP_BYTES: u64 = 256_000_000
+// How far from the axes a picture's sides may stray, in pixels, and still count as upright.
+priv const UPRIGHT: f64 = 0.02
+
+/// What shapes are built in on their way to the page. Kept between calls to spare allocations.
+priv struct Kit {
+    raster: Raster
+    cov: Coverage
+    poly: Poly
+    other: Poly
+    pen: Pen
+    path: svg.PathBuf
+    colors: Vec<u8>
+}
+
+priv fn kit_new() -> Kit {
+    Kit { raster: Raster {}, cov: Coverage {}, poly: Poly {}, other: Poly {}, pen: pen_new(), path: svg.path_buf_new(64), colors: [] }
+}
+
+@derive(Copy)
+priv struct State {
+    m: page.Matrix
+    clip: Box4
+    // Index into `Painter.masks`, or -1 when the clip is just its box.
+    mask: i64 = -1
+}
+
+/// Coverage over `area`, one byte a pixel.
+priv struct Mask { area: Box4, a: Vec<u8> }
+
+priv struct Layer {
+    x0: i64
+    y0: i64
+    w: u64
+    px: Vec<u8>
+    used: Box4
+}
+
+@derive(Copy)
+priv struct Frame {
+    st: State
+    masks: u64
+    group: bool = false
+    // False for a group that draws straight onto what is below it.
+    apart: bool = false
+    alpha: u32 = 255
+    blend: page.Blend = page.Blend.Normal
+}
+
+priv struct Painter {
+    st: State
+    frames: Vec<Frame>
+    masks: Vec<Mask>
+    mask_bytes: u64 = 0
+    layers: Vec<Layer>
+    layer_bytes: u64 = 0
+    // Zeroed pixels from layers already laid down.
+    spare: Vec<Vec<u8>>
+}
+
+@derive(Copy, Eq)
+priv enum InkKind { Flat, Ramp, Texture, Stamp }
+
+/// Pixels ready to copy: device pixel (x0, y0) is at byte `at`.
+priv struct Stamp { px: Vec<u8> = [], x0: i64 = 0, y0: i64 = 0, at: i64 = 0, step_x: i64 = 4, step_y: i64 = 0 }
+
+priv struct Ink {
+    kind: InkKind = InkKind.Flat
+    color: u32 = 0
+    ramp: Gradient = Gradient {}
+    texture: Sampler = Sampler {}
+    stamp: Stamp = Stamp {}
+}
+
+priv fn stamp_row(s: Stamp, x: i64, y: i64, n: u64, mut out: [u8]) {
+    let at = s.at + (x - s.x0) * s.step_x + (y - s.y0) * s.step_y
+    if s.step_x == 4 {
+        let from = at.to_u64()
+        let _ = std.slice.copy_bytes(mut out, s.px.view_of()[from..from + n * 4])
+        return
+    }
+    for i in 0..n {
+        std.bytes.store_u32_le_slice(mut out, i * 4, std.bytes.load_u32_le(s.px, at.to_u64()))
+        at += s.step_x
+    }
+}
+
+priv fn ink_row(ink: Ink, x: i64, y: i64, n: u64, mut out: Vec<u8>) {
+    if out.len() < n * 4 { out = Vec.filled<u8>(n * 4, 0) }
+    let row = out.slice_mut(0, n * 4)
+    match ink.kind {
+        .Flat => {}
+        .Ramp => gradient_row(ink.ramp, x, y, n, mut row)
+        .Texture => sampler_row(ink.texture, x, y, n, mut row)
+        .Stamp => stamp_row(ink.stamp, x, y, n, mut row)
+    }
+}
+
+/// `.None` when the paint would leave no mark.
+priv fn ink_of(paint: page.Paint, doc: page.Doc, to_device: page.Matrix) -> Option<Ink> {
+    match paint {
+        .Solid { color } => {
+            if color.a == 0 { return .None }
+            .Some(Ink { color: svg.pack_premul_rgba(color) })
+        }
+        .Tile { image, m } => {
+            if image >= doc.images.len() { return .None }
+            let .Some(texture) = sampler_of(doc.images[image.to_u64()], page.concat(to_device, m), true) else { return .None }
+            .Some(Ink { kind: .Texture, texture: move texture })
+        }
+        _ => {
+            let .Some(ramp) = gradient_of(paint, to_device) else { return .None }
+            .Some(Ink { kind: .Ramp, ramp: move ramp })
+        }
+    }
+}
+
+@inline
+priv fn offset_in(l: Layer, x: i64, y: i64) -> u64 { ((y - l.y0).to_u64() * l.w + (x - l.x0).to_u64()) * 4 }
+
+priv fn touch(mut l: Layer, b: Box4) {
+    if is_void(l.used) {
+        l.used = b
+        return
+    }
+    l.used = Box4 {
+        x0: std.num.min(l.used.x0, b.x0)
+        y0: std.num.min(l.used.y0, b.y0)
+        x1: std.num.max(l.used.x1, b.x1)
+        y1: std.num.max(l.used.y1, b.y1)
+    }
+}
+
+/// Where in the clip mask's bytes device pixel (x, y) is.
+@inline
+priv fn mask_at(m: Mask, x: i64, y: i64) -> u64 {
+    (y - m.area.y0).to_u64() * (m.area.x1 - m.area.x0).to_u64() + (x - m.area.x0).to_u64()
+}
+
+/// Lays `k.cov`, whose runs count from device pixel (x0, y), on the top layer in `ink`.
+priv fn lay_row(mut pt: Painter, mut k: Kit, x0: i64, y: i64, ink: Ink, alpha: u32) {
+    let top = pt.layers.len() - 1
+    for i in 0..k.cov.runs.len() {
+        let run = k.cov.runs[i]
+        let n = run.x1 - run.x0
+        let x = x0 + run.x0.to_i64()
+        let cover = run.cover
+        if pt.st.mask >= 0 {
+            let clip = pt.st.mask.to_u64()
+            if cover != VARIED {
+                let c = cover.to_u8()
+                for j in run.x0..run.x1 { k.cov.mask[j] = c }
+                cover = VARIED
+            }
+            mask_times(mut k.cov.mask.slice_mut(run.x0, run.x1), 0, pt.masks[clip].a, mask_at(pt.masks[clip], x, y), n)
+        }
+        if alpha != 255 {
+            if cover == VARIED { mask_scale(mut k.cov.mask.slice_mut(run.x0, run.x1), 0, n, alpha) } else { cover = div255(cover * alpha) }
+        }
+        let o = offset_in(pt.layers[top], x, y)
+        let px = pt.layers[top].px.slice_mut(o, o + n * 4)
+        if ink.kind is .Flat {
+            if cover == VARIED { blend_mask(mut px, 0, k.cov.mask, run.x0, n, ink.color) } else { blend_solid(mut px, 0, n, scale_px(ink.color, cover)) }
+            continue
+        }
+        ink_row(ink, x, y, n, mut k.colors)
+        if cover == VARIED { blend_pixels_mask(mut px, 0, k.colors, 0, k.cov.mask, run.x0, n) } else { blend_pixels(mut px, 0, k.colors, 0, n, cover) }
+    }
+}
+
+/// Fills all of `view`, which lies inside the clip.
+priv fn paint_box(mut pt: Painter, mut k: Kit, view: Box4, ink: Ink, alpha: u32) {
+    let n = (view.x1 - view.x0).to_u64()
+    if k.cov.mask.len() < n { k.cov.mask = Vec.filled<u8>(n, 0) }
+    for y in view.y0..view.y1 {
+        k.cov.runs.clear()
+        k.cov.runs.push(Run { x0: 0, x1: n, cover: 255 })
+        lay_row(mut pt, mut k, view.x0, y, ink, alpha)
+    }
+    let top = pt.layers.len() - 1
+    touch(mut pt.layers[top], view)
+}
+
+priv fn load_edges(mut r: Raster, p: Poly, view: Box4) {
+    raster_begin(mut r, (view.x1 - view.x0).to_u64(), (view.y1 - view.y0).to_u64())
+    let ox = view.x0.to_f64()
+    let oy = view.y0.to_f64()
+    for s in p.subs {
+        let a = p.pts[s.end - 1]
+        for i in s.start..s.end {
+            let b = p.pts[i]
+            add_edge(mut r, a.x - ox, a.y - oy, b.x - ox, b.y - oy)
+            a = b
+        }
+    }
+}
+
+/// Fills `k.poly`, which is in device pixels.
+priv fn paint_shape(mut pt: Painter, mut k: Kit, even_odd: bool, ink: Ink, alpha: u32) {
+    if k.poly.subs.len() == 0 { return }
+    let view = meet(pixels_around(bounds_of(k.poly)), pt.st.clip)
+    if is_void(view) { return }
+    load_edges(mut k.raster, k.poly, view)
+    for y in view.y0..view.y1 {
+        sweep(mut k.raster, (y - view.y0).to_u64(), even_odd, mut k.cov)
+        lay_row(mut pt, mut k, view.x0, y, ink, alpha)
+    }
+    let top = pt.layers.len() - 1
+    touch(mut pt.layers[top], view)
+}
+
+priv fn fill(mut pt: Painter, mut k: Kit, cmds: [svg.PathCmd], rule: svg.FillRule, ink: Ink) {
+    poly_clear(mut k.poly)
+    flatten(cmds, pt.st.m, TOL, mut k.poly)
+    let even_odd = rule is .EvenOdd
+    let one = k.poly.subs.len() == 1
+    if (one || !even_odd) && snap_rects(mut k.poly) && one {
+        let view = meet(pixels_around(bounds_of(k.poly)), pt.st.clip)
+        if !is_void(view) { paint_box(mut pt, mut k, view, ink, 255) }
+        return
+    }
+    paint_shape(mut pt, mut k, even_odd, ink, 255)
+}
+
+priv fn stroke(mut pt: Painter, mut k: Kit, cmds: [svg.PathCmd], style: svg.StrokeStyle, dash: Vec<f64>, dash_at: f64, ink: Ink) {
+    let m = pt.st.m
+    let s = std.f64.sqrt((m.a * m.d - m.b * m.c).abs())
+    if !(s > 1.0e-9) || !s.is_finite() || !(style.width >= 0.0) || !style.width.is_finite() { return }
+    let wide = std.f64.max(style.width * s, 1.0)
+    poly_clear(mut k.poly)
+    flatten(cmds, m, TOL, mut k.poly)
+    let b = bounds_of(k.poly)
+    let edge = wide * std.f64.max(2.0, std.f64.min(style.miter_limit, 100.0))
+    let around = pixels_around(Bounds { x0: b.x0 - edge, y0: b.y0 - edge, x1: b.x1 + edge, y1: b.y1 + edge })
+    if is_void(meet(around, pt.st.clip)) { return }
+
+    let through = page.identity()
+    let tol = TOL
+    let unit = s
+    let own = style
+    if wide <= 1.5 && snap_lines(mut k.poly) { own.width = 1.0 } else {
+        through = m
+        tol = TOL / s
+        unit = 1.0
+        own.width = wide / s
+        poly_clear(mut k.poly)
+        flatten(cmds, page.identity(), tol, mut k.poly)
+    }
+    let pattern: Vec<f64> = []
+    for d in dash { pattern.push(d * unit) }
+    poly_clear(mut k.other)
+    let dashed = dash.len() > 0 && dash_into(k.poly, pattern, dash_at * unit, mut k.other)
+    if !dashed { std.mem.swap(mut k.poly, mut k.other) }
+    poly_clear(mut k.poly)
+    outline_into(mut k.pen, k.other, own, tol, through, mut k.poly)
+    paint_shape(mut pt, mut k, false, ink, 255)
+}
+
+priv fn clip(mut pt: Painter, mut k: Kit, cmds: [svg.PathCmd], rule: svg.FillRule) {
+    poly_clear(mut k.poly)
+    flatten(cmds, pt.st.m, TOL, mut k.poly)
+    if k.poly.subs.len() == 0 {
+        pt.st.clip.x1 = pt.st.clip.x0
+        return
+    }
+    let upright = k.poly.subs.len() == 1 && snap_rects(mut k.poly)
+    let area = meet(pixels_around(bounds_of(k.poly)), pt.st.clip)
+    pt.st.clip = area
+    if upright || is_void(area) { return }
+    let w = (area.x1 - area.x0).to_u64()
+    let h = (area.y1 - area.y0).to_u64()
+    if pt.mask_bytes + w * h > MAX_CLIP_BYTES { return }
+    let a: Vec<u8> = Vec.filled<u8>(w * h, 0)
+    load_edges(mut k.raster, k.poly, area)
+    for y in 0..h { sweep_bytes(mut k.raster, y, rule is .EvenOdd, mut k.cov, mut a.slice_mut(y * w, (y + 1) * w)) }
+    if pt.st.mask >= 0 {
+        let old = pt.st.mask.to_u64()
+        for y in 0..h {
+            mask_times(mut a.slice_mut(y * w, (y + 1) * w), 0, pt.masks[old].a, mask_at(pt.masks[old], area.x0, area.y0 + y.to_i64()), w)
+        }
+    }
+    // A mask made since the last save has no other user.
+    let kept = if pt.frames.len() == 0 { 0u64 } else { pt.frames[pt.frames.len() - 1].masks }
+    drop_masks(mut pt, kept)
+    pt.mask_bytes += w * h
+    pt.st.mask = pt.masks.len().to_i64()
+    pt.masks.push(Mask { area, a: move a })
+}
+
+priv fn drop_masks(mut pt: Painter, kept: u64) {
+    for i in kept..pt.masks.len() { pt.mask_bytes -= pt.masks[i].a.len() }
+    pt.masks.truncate(kept)
+}
+
+/// Outputs `lo..hi` of a side, where within them the first pixel drawn is, and which way to go.
+@derive(Copy)
+priv struct Reach { lo: i64, hi: i64, first: i64, step: i64 }
+
+priv fn reach_of(from: i64, to: i64, len: i64, flipped: bool) -> Reach {
+    if flipped { Reach { lo: len - to, hi: len - from, first: to - from - 1, step: -1 } } else { Reach { lo: from, hi: to, first: 0, step: 1 } }
+}
+
+/// The part of an upright picture inside `clip`, lined up with whole pixels.
+priv fn stamp_of(p: page.Picture, m: page.Matrix, clip: Box4) -> Option<(Box4, Stamp)> {
+    let along = m.b.abs() < UPRIGHT && m.c.abs() < UPRIGHT
+    let far_x = m.e + m.a + m.c
+    let far_y = m.f + m.b + m.d
+    let (x0, x1) = snap(tame(std.f64.min(m.e, far_x)), tame(std.f64.max(m.e, far_x)))
+    let (y0, y1) = snap(tame(std.f64.min(m.f, far_y)), tame(std.f64.max(m.f, far_y)))
+    let view = meet(Box4 { x0, y0, x1, y1 }, clip)
+    if is_void(view) { return .None }
+    let w = x1 - x0
+    let h = y1 - y0
+    let xs = reach_of(view.x0 - x0, view.x1 - x0, w, (if along { m.a } else { m.c }) < 0.0)
+    let ys = reach_of(view.y0 - y0, view.y1 - y0, h, (if along { m.d } else { m.b }) < 0.0)
+    if along {
+        let row = (xs.hi - xs.lo) * 4
+        let px = resize(p, w.to_u64(), h.to_u64(), xs.lo.to_u64(), xs.hi.to_u64(), ys.lo.to_u64(), ys.hi.to_u64())
+        return .Some((view, Stamp { px: move px, x0: view.x0, y0: view.y0, at: xs.first * 4 + ys.first * row, step_x: xs.step * 4, step_y: ys.step * row }))
+    }
+    // The picture's rows run down the page.
+    let row = (ys.hi - ys.lo) * 4
+    let px = resize(p, h.to_u64(), w.to_u64(), ys.lo.to_u64(), ys.hi.to_u64(), xs.lo.to_u64(), xs.hi.to_u64())
+    .Some((view, Stamp { px: move px, x0: view.x0, y0: view.y0, at: xs.first * row + ys.first * 4, step_x: xs.step * row, step_y: ys.step * 4 }))
+}
+
+priv fn alpha_byte(alpha: f64) -> u32 { if alpha > 0.0 { (std.f64.min(alpha, 1.0) * 255.0 + 0.5).to_u32() } else { 0 } }
+
+priv fn picture(mut pt: Painter, mut k: Kit, p: page.Picture, own: page.Matrix, alpha: f64) {
+    let a = alpha_byte(alpha)
+    let m = page.concat(pt.st.m, own)
+    if a == 0 || !sound(p) || !(m.a + m.b + m.c + m.d + m.e + m.f).is_finite() { return }
+    if (m.b.abs() < UPRIGHT && m.c.abs() < UPRIGHT) || (m.a.abs() < UPRIGHT && m.d.abs() < UPRIGHT) {
+        let .Some((view, stamp)) = stamp_of(p, m, pt.st.clip) else { return }
+        paint_box(mut pt, mut k, view, Ink { kind: .Stamp, stamp: move stamp }, a)
+        return
+    }
+    poly_clear(mut k.poly)
+    let square: [svg.PathCmd; 5] = [.Move { x: 0.0, y: 0.0 }, .Line { x: 1.0, y: 0.0 }, .Line { x: 1.0, y: 1.0 }, .Line { x: 0.0, y: 1.0 }, .Close]
+    flatten(square, m, TOL, mut k.poly)
+    if is_void(meet(pixels_around(bounds_of(k.poly)), pt.st.clip)) { return }
+    let .Some(texture) = sampler_of(p, m, false) else { return }
+    paint_shape(mut pt, mut k, false, Ink { kind: .Texture, texture: move texture }, a)
+}
+
+priv fn save(mut pt: Painter) { pt.frames.push(Frame { st: pt.st, masks: pt.masks.len() }) }
+
+/// A group keeps its own saves, so one left open inside cannot be closed from outside.
+priv fn restore(mut pt: Painter) {
+    let n = pt.frames.len()
+    if n == 0 || pt.frames[n - 1].group { return }
+    leave(mut pt, pt.frames[n - 1])
+}
+
+priv fn leave(mut pt: Painter, f: Frame) {
+    pt.st = f.st
+    drop_masks(mut pt, f.masks)
+    pt.frames.truncate(pt.frames.len() - 1)
+}
+
+priv fn group_start(mut pt: Painter, alpha: f64, blend: page.Blend, apart: bool) {
+    let f = Frame { st: pt.st, masks: pt.masks.len(), group: true, alpha: alpha_byte(alpha), blend }
+    let c = pt.st.clip
+    if f.alpha == 0 { pt.st.clip.x1 = c.x0 } else if apart && !is_void(c) {
+        let w = (c.x1 - c.x0).to_u64()
+        let len = w * (c.y1 - c.y0).to_u64() * 4
+        if pt.layer_bytes + len <= MAX_LAYER_BYTES {
+            let px: Vec<u8> = []
+            let old = try pt.spare.pop()
+            if move old is .Ok(v) { px = move v }
+            if px.len() < len { px = Vec.filled<u8>(len, 0) }
+            pt.layer_bytes += len
+            pt.layers.push(Layer { x0: c.x0, y0: c.y0, w, px: move px, used: Box4 { x0: 0, y0: 0, x1: 0, y1: 0 } })
+            pt.st.mask = -1
+            f.apart = true
+        }
+    }
+    pt.frames.push(f)
+}
+
+/// Closes the innermost open group, and any saves left open in it. False if there is none.
+priv fn group_end(mut pt: Painter, mut k: Kit) -> bool {
+    let n = pt.frames.len()
+    while n > 0 && !pt.frames[n - 1].group { n -= 1 }
+    if n == 0 { return false }
+    pt.frames.truncate(n)
+    let f = pt.frames[n - 1]
+    leave(mut pt, f)
+    if !f.apart { return true }
+    let popped = try pt.layers.pop()
+    let .Ok(top) = move popped else { return true }
+    pt.layer_bytes -= top.w * (f.st.clip.y1 - f.st.clip.y0).to_u64() * 4
+    let b = top.used
+    if !is_void(b) {
+        lay_group(mut pt, mut k, top, f)
+        for y in b.y0..b.y1 {
+            let o = offset_in(top, b.x0, y)
+            let _ = std.slice.fill<u8>(mut top.px.slice_mut(o, o + (b.x1 - b.x0).to_u64() * 4), 0)
+        }
+    }
+    if pt.spare.len() < 4 { pt.spare.push(move top.px) }
+    true
+}
+
+priv fn lay_group(mut pt: Painter, mut k: Kit, top: Layer, f: Frame) {
+    let b = top.used
+    let n = (b.x1 - b.x0).to_u64()
+    let into = pt.layers.len() - 1
+    touch(mut pt.layers[into], b)
+    if k.cov.mask.len() < n { k.cov.mask = Vec.filled<u8>(n, 0) }
+    for y in b.y0..b.y1 {
+        let from = offset_in(top, b.x0, y)
+        let o = offset_in(pt.layers[into], b.x0, y)
+        let px = pt.layers[into].px.slice_mut(o, o + n * 4)
+        if f.blend is .Normal && f.st.mask < 0 {
+            blend_pixels(mut px, 0, top.px, from, n, f.alpha)
+            continue
+        }
+        let line = k.cov.mask.slice_mut(0, n)
+        for i in 0..n { line[i] = f.alpha.to_u8() }
+        if f.st.mask >= 0 {
+            let mask = f.st.mask.to_u64()
+            mask_times(mut line, 0, pt.masks[mask].a, mask_at(pt.masks[mask], b.x0, y), n)
+        }
+        if f.blend is .Normal { blend_pixels_mask(mut px, 0, top.px, from, line, 0, n) } else { mix_pixels(mut px, 0, top.px, from, line, n, f.blend) }
+    }
+}
+
+/// For each group, in order, whether it has to be drawn apart. One that is opaque and plain, with
+/// no blending just inside to feel the difference, does not.
+priv fn groups_apart(ops: [page.Op]) -> Vec<bool> {
+    let out: Vec<bool> = []
+    let open: Vec<u64> = []
+    for op in ops {
+        if op is .GroupStart { alpha, blend } {
+            let blends = !(blend is .Normal)
+            if blends && open.len() > 0 { out[open[open.len() - 1]] = true }
+            open.push(out.len())
+            out.push(blends || alpha < 1.0)
+        } else if op is .GroupEnd && open.len() > 0 {
+            open.truncate(open.len() - 1)
+        }
+    }
+    out
+}
+
+priv fn side(len: f64, scale: f64) -> u32 {
+    let n = std.f64.floor(len * scale + 0.5)
+    if !(len > 0.0) || !(scale > 0.0) || !n.is_finite() { 0 } else { std.f64.clamp(n, 1.0, FAR).to_u32() }
+}
+
+/// The whole page's size in pixels at `scale` pixels a point, after `turn` quarter turns.
+pub fn size(p: page.Page, scale: f64, turn: u32) -> (u32, u32) {
+    let w = side(p.w, scale)
+    let h = side(p.h, scale)
+    if turn % 2 == 0 { (w, h) } else { (h, w) }
+}
+
+/// Draws `p` at `scale` pixels a point, turned clockwise by `turn` quarters. With `clip` the bitmap
+/// is just that part, white wherever it runs past the page.
+pub fn render(p: page.Page, doc: page.Doc, mut faces: Faces, scale: f64, turn: u32, clip: Option<Region>) -> Bitmap fails { Error } {
+    let (pw, ph) = size(p, scale, turn)
+    let r = clip ?? Region { x: 0, y: 0, w: pw, h: ph }
+    if pw == 0 || ph == 0 || r.w == 0 || r.h == 0 { fail .Empty }
+    let w = r.w.to_u64()
+    let h = r.h.to_u64()
+    if w > MAX_SIDE || h > MAX_SIDE || w * h > MAX_PIXELS { fail .TooLarge { w, h } }
+
+    let turned = match turn % 4 {
+        0 => page.identity()
+        1 => page.Matrix { a: 0.0, b: 1.0, c: -1.0, d: 0.0, e: pw.to_f64() }
+        2 => page.Matrix { a: -1.0, d: -1.0, e: pw.to_f64(), f: ph.to_f64() }
+        _ => page.Matrix { a: 0.0, b: -1.0, c: 1.0, d: 0.0, f: ph.to_f64() }
+    }
+    let base = page.concat(page.translate(-r.x.to_f64(), -r.y.to_f64()), page.concat(turned, page.scale(scale, scale)))
+    let sheet = Box4 {
+        x0: 0
+        y0: 0
+        x1: std.num.min(w.to_i64(), pw.to_i64() - r.x.to_i64())
+        y1: std.num.min(h.to_i64(), ph.to_i64() - r.y.to_i64())
+    }
+    let pt = Painter {
+        st: State { m: base, clip: sheet }
+        frames: []
+        masks: []
+        layers: []
+        spare: []
+    }
+    pt.layers.push(Layer { x0: 0, y0: 0, w, px: Vec.filled<u8>(w * h * 4, 255), used: sheet })
+    if !is_void(sheet) { draw(mut pt, p, doc, mut faces) }
+    if faces.kit.raster.acc.len() > MAX_KEPT { faces.kit.raster = Raster {} }
+    let popped = try pt.layers.pop()
+    let .Ok(out) = move popped else { fail .Empty }
+    Bitmap { w: r.w, h: r.h, rgba: move out.px }
+}
+
+priv fn draw(mut pt: Painter, p: page.Page, doc: page.Doc, mut faces: Faces) {
+    let apart = groups_apart(p.ops)
+    let group: u64 = 0
+    for op in p.ops {
+        match op {
+            .Save => save(mut pt)
+            .Restore => restore(mut pt)
+            .Concat { m } => { pt.st.m = page.concat(pt.st.m, m) }
+            .GroupStart { alpha, blend } => {
+                group_start(mut pt, alpha, blend, apart[group])
+                group += 1
+            }
+            .GroupEnd => { let _ = group_end(mut pt, mut faces.kit) }
+            _ => if !is_void(pt.st.clip) { mark(mut pt, op, doc, mut faces) }
+        }
+    }
+    while group_end(mut pt, mut faces.kit) {}
+}
+
+priv fn mark(mut pt: Painter, op: page.Op, doc: page.Doc, mut faces: Faces) {
+    match op {
+        .Clip { cmds, rule } => clip(mut pt, mut faces.kit, cmds, rule)
+        .Fill { cmds, rule, paint } => {
+            let .Some(ink) = ink_of(paint, doc, pt.st.m) else { return }
+            fill(mut pt, mut faces.kit, cmds, rule, ink)
+        }
+        .Stroke { cmds, style, dash, dash_at, paint } => {
+            let .Some(ink) = ink_of(paint, doc, pt.st.m) else { return }
+            stroke(mut pt, mut faces.kit, cmds, style, dash, dash_at, ink)
+        }
+        .Glyphs { run } => {
+            let .Some(ink) = ink_of(run.paint, doc, pt.st.m) else { return }
+            draw_run(mut pt, mut faces, run, ink)
+        }
+        .Image { image, m, alpha } => {
+            if image < doc.images.len() { picture(mut pt, mut faces.kit, doc.images[image.to_u64()], m, alpha) }
+        }
+        _ => {}
+    }
+}
