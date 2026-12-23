@@ -1,0 +1,189 @@
+namespace winshell
+
+priv fn refused<T>(r: Result<T, Error>) -> bool { r is .Err(.InvalidInput { .. }) }
+priv fn dots(w: u32, h: u32) -> Picture { Picture { w, h, rgba: Vec.filled<u8>((w * h * 4).to_u64(), 200) } }
+
+test "paths are made Windows' way or refused" {
+    assert win_path("C:/a//b/")? == "C:\\a\\b"
+    assert win_path("c:\\")? == "c:\\"
+    assert win_path("//wsl.localhost/Ubuntu/home")? == "\\\\wsl.localhost\\Ubuntu\\home"
+    for p in ["", "a.txt", "C:a", "\\a", "/a", "\\\\server", "\\\\?\\C:\\a", "\\\\.\\pipe\\x", "C:\\a\\..\\b", "C:\\a.txt:hidden", "C:\\a*", "C:\\a\0b"] {
+        assert refused(try win_path(p))
+    }
+    assert any_path("/tmp/a")? == "/tmp/a"
+}
+
+test "names" {
+    assert clean_name("  Ünï 文件.pdf ")? == "Ünï 文件.pdf"
+    for n in ["", " ", ".", "..", "a.", "a/b", "a\\b", "a:b", "nul", "COM1.txt", "a\nb"] { assert refused(try clean_name(n)) }
+    assert clean_name("console.txt")? == "console.txt"
+}
+
+test "splitting and joining" {
+    assert folder_of("C:\\a.txt") == "C:\\"
+    assert folder_of("C:\\a\\b.txt") == "C:\\a"
+    assert folder_of("/a") == "/"
+    assert base_name("C:\\a\\b.txt") == "b.txt"
+    assert join("C:\\", "a") == "C:\\a"
+    assert join("/x", "a") == "/x/a"
+    assert is_root("C:\\") && is_root("\\\\s\\share") && !is_root("C:\\a") && !is_root("\\\\s\\share\\a")
+}
+
+test "moves that make no sense" {
+    assert move_target("C:\\a\\b", "D:\\")? == "D:\\b"
+    assert refused(try move_target("C:\\a\\b", "c:\\A"))
+    assert refused(try move_target("C:\\a", "C:\\a\\x"))
+    assert move_target("C:\\a", "C:\\ab")? == "C:\\ab\\a"
+    assert refused(try move_target("C:\\", "D:\\"))
+    assert move_target("C:\\é", "C:\\文文文")? == "C:\\文文文\\é"
+}
+
+test "long paths" {
+    let deep = "C:\\${std.text.join(Vec.filled<str>(60, "abcdef"), "\\")}"
+    assert long_path(deep).starts_with("\\\\?\\C:\\abcdef")
+    assert long_path("\\\\s\\h\\${deep[3..deep.len()]}").starts_with("\\\\?\\UNC\\s\\h\\")
+    assert long_path("C:\\a") == "C:\\a"
+}
+
+test "links" {
+    for u in ["https://example.com/a?b=1#c", "HTTP://x.org", "mailto:a@b.com?subject=hi"] { check_url(u)? }
+    for u in ["", "file:///C:/x.exe", "javascript:alert(1)", "https:", "https:///x", "https:x.org", "mailto:", "mailto:/x", "https://a b", "ms-settings:", "C:\\x.exe", "https://a\0b", "https://a\" --x"] {
+        assert refused(try check_url(u))
+    }
+}
+
+test "UTF-16 lists survive the trip" {
+    let l = ["C:\\文件\\😀.pdf", "", "b"]
+    assert texts_of(wide_list(l)) == l
+    assert texts_of([0xd800, 0, 'a', 0]) == ["a"]
+    assert texts_of(['a']) == Vec.new<str>()
+}
+
+test "clipboard files" {
+    let b = drop_files(["C:\\a"])
+    assert b.len() == 20 + 10 + 2
+    assert b[0] == 20 && b[16] == 1 && b[20] == 'C' && b[21] == 0
+}
+
+test "clipboard picture is bottom up" {
+    let b = dib_v5(Picture { w: 1, h: 2, rgba: [1, 2, 3, 255, 4, 5, 6, 128] })?
+    assert b.len() == 124 + 8
+    assert b[124..132].to_vec() == [6u8, 5, 4, 128, 3, 2, 1, 255]
+    assert refused(try dib_v5(Picture { w: 2, h: 2, rgba: [0] }))
+    assert refused(try dib_v5(Picture { w: 0, h: 2, rgba: [] }))
+}
+
+test "printing over white" {
+    assert on_white(Picture { w: 3, h: 1, rgba: [10, 20, 30, 255, 0, 0, 0, 0, 0, 0, 0, 51] }) == [30u8, 20, 10, 0, 255, 255, 255, 0, 204, 204, 204, 0]
+}
+
+test "a page sits in the middle of the paper" {
+    let a4 = Paper { w: 2480, h: 3508, left: 50, top: 60, dpi_x: 300, dpi_y: 300 }
+    assert place(a4, 595.2, 841.92)? == Spot { x: -50, y: -60, w: 2480, h: 3508 }
+    assert place(a4, 144.0, 72.0)? == Spot { x: 890, y: 1544, w: 600, h: 300 }
+    let big = place(a4, 1190.4, 841.92)?
+    assert big.w == 2480 && big.h == 1754
+    assert (try place(Paper { w: 0, h: 0, left: 0, top: 0, dpi_x: 0, dpi_y: 0 }, 1.0, 1.0)).is_err()
+}
+
+test "picked pages" {
+    assert picked_pages([], 3) == [0u64, 1, 2]
+    assert picked_pages([2, 3, 5, 9], 6) == [1u64, 2, 4, 5]
+    assert picked_pages([0, 4000000000], 2) == [0u64, 1]
+    assert picked_pages([3, 1], 4) == Vec.new<u64>()
+}
+
+priv fn ico(sizes: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(0x10000)
+    b.push_u16_le(sizes.len().to_u16())
+    for i in 0..sizes.len() {
+        b.push_byte(sizes[i])
+        b.push_byte(sizes[i])
+        b.push_u16_le(0)
+        b.push_u16_le(1)
+        b.push_u16_le(32)
+        b.push_u32_le(16)
+        b.push_u32_le((6 + sizes.len() * 16 + i * 16).to_u32())
+    }
+    for s in sizes { for _ in 0..16 { b.push_byte(s) } }
+    b.into_vec()
+}
+
+test "the icon that fits" {
+    let f = ico([0, 48, 16, 32])
+    assert icon_image(f, 16)?[0] == 16
+    assert icon_image(f, 20)?[0] == 32
+    assert icon_image(f, 40)?[0] == 48
+    assert icon_image(f, 100)?[0] == 0
+    assert icon_image(ico([16, 32]), 64)?[0] == 32
+    assert refused(try icon_image(f[0..f.len() - 1], 32))
+    assert refused(try icon_image([], 32))
+    assert refused(try icon_image([0, 0, 1, 0, 255, 255], 32))
+}
+
+test "drives and fonts" {
+    assert drives_of(0b1100) == ["C:\\", "D:\\"]
+    assert is_font("Arial.TTF") && is_font("x.ttc") && !is_font("desktop.ini") && !is_font("a.fon")
+}
+
+test "programs" {
+    assert is_program("C:\\a\\Run.PY") && is_program("C:\\x.jar")
+    assert !is_program("C:\\a.py\\notes.pdf") && !is_program("C:\\happy")
+}
+
+test "memory: dialogs, files and errors" {
+    provide { Host.Memory } {
+        assert Host.open_dialog("Open", .None, false, true)?.is_empty()
+        MemoryControl.reply(["C:\\a.pdf", "C:\\b.pdf"])
+        assert Host.open_dialog("Open", .Some("C:\\"), false, true)?.len() == 2
+        assert Host.save_dialog("Save", .None, "a.pdf", ["pdf"])? is .None
+        assert refused(try Host.save_dialog("Save", .None, "a.pdf", ["*.pdf"]))
+        assert Host.rename("C:\\x\\a.txt", "b.txt")? == "C:\\x\\b.txt"
+        MemoryControl.take_path("D:\\a.txt")
+        assert (try Host.move_to("C:\\x\\a.txt", "D:\\")) is .Err(.Exists)
+        MemoryControl.fail_next(.Denied)
+        assert (try Host.recycle(["C:\\a"])) is .Err(.Denied)
+        Host.recycle(["C:\\a", "C:\\b"])?
+        assert refused(try Host.recycle([]))
+        Host.set_clipboard_text("hi")?
+        assert Host.clipboard_text()? == "hi"
+        MemoryControl.drop_paths(["C:\\d"])
+        assert Host.take_drops()? == ["C:\\d"]
+        assert Host.take_drops()?.is_empty()
+        assert MemoryControl.calls().contains("recycle C:\\a C:\\b")
+    }
+}
+
+test "print tells Windows how it went" {
+    provide { Host.Memory } {
+        let pages = [PrintPage { picture: dots(2, 3), w_pt: 100.0, h_pt: 200.0 }, PrintPage { picture: dots(4, 5), w_pt: 100.0, h_pt: 200.0 }]
+        assert !print(pages, "Doc")?
+        MemoryControl.reply(["yes"])
+        assert print(pages, "Doc")?
+        assert MemoryControl.calls() == ["print_start Doc 2", "print_start Doc 2", "print_page 2x3", "print_page 4x5", "print_end true"]
+        assert refused(try print([PrintPage { picture: dots(2, 3), w_pt: 0.0, h_pt: 1.0 }], "Doc"))
+        assert refused(try print([], "Doc"))
+    }
+}
+
+test "off Windows everything says so" {
+    if std.os.target() is .Windows { assert error_of(5) is .Denied } else {
+        provide { Shell, Host.Live } {
+            assert (try Host.dark_mode()) is .Err(.Unsupported)
+            assert (try Host.drives()) is .Err(.Unsupported)
+            assert (try Host.open_dialog("a", .None, false, false)) is .Err(.Unsupported)
+            assert (try Host.open_with_default("C:\\a.pdf")) is .Err(.Unsupported)
+            assert (try Host.recycle(["C:\\a"])) is .Err(.Unsupported)
+            assert (try Host.move_to("C:\\a", "D:\\")) is .Err(.Unsupported)
+            assert (try Host.set_clipboard_text("a")) is .Err(.Unsupported)
+            assert (try Host.wsl_distros()) is .Err(.Unsupported)
+            assert (try Host.system_fonts()) is .Err(.Unsupported)
+            assert (try Host.single_instance("a", [])) is .Err(.Unsupported)
+            assert (try Host.take_drops()) is .Err(.Unsupported)
+            assert (try Host.set_icon(0, ico([16, 32]))) is .Err(.Unsupported)
+            assert (try Host.print_start("a", 1)) is .Err(.Unsupported)
+            assert refused(try Host.reveal("a.txt"))
+        }
+    }
+}

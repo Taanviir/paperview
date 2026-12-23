@@ -1,0 +1,311 @@
+/// `Host.Live`, on the C calls in `webview_abi.h`.
+namespace webview
+
+pub extern service Web {
+    fn available() -> u32 = "pv_web_available"
+    fn open(window: u64, file: [u16], url: [u16], rule: std.ffi.CFn<u64>, mut handle: u64) -> u32 = "pv_web_open"
+    fn start(handle: u64, allowed: u32, args: [u16], script: [u16]) -> u32 = "pv_web_start"
+    fn close(handle: u64) -> u32 = "pv_web_close"
+    fn end() = "pv_web_end"
+    fn begin(handle: u64) = "pv_web_begin"
+    fn holes(handle: u64, at: [i32]) -> u32 = "pv_web_holes"
+    fn place(handle: u64, x: i32, y: i32, w: u32, h: u32, visible: u32) -> u32 = "pv_web_place"
+    fn act(handle: u64, what: u32, value: f64) -> u32 = "pv_web_do"
+    fn draft(handle: u64, text: [u8]) -> u32 = "pv_web_draft"
+    fn find(handle: u64, text: [u16], forward: u32) -> u32 = "pv_web_find"
+    fn answer(handle: u64, accept: u32, text: [u16]) -> u32 = "pv_web_answer"
+    fn pdf(handle: u64, path: [u16]) -> u32 = "pv_web_pdf"
+    fn state(handle: u64, mut out: [f64]) -> u32 = "pv_web_state"
+    fn text_len(handle: u64, which: u32) -> u64 = "pv_web_text_len"
+    fn text(handle: u64, which: u32, mut out: [u16]) -> u64 = "pv_web_text"
+    @c_symbol("pv_web_rule_cb")
+    fn rule_sym() -> std.ffi.CFn<u64>
+}
+
+priv const UNSUPPORTED: u32 = 0xffffffff
+
+priv const RELOAD: u32 = 0
+priv const BACK: u32 = 1
+priv const FORWARD: u32 = 2
+priv const ZOOM: u32 = 3
+priv const STOP_FIND: u32 = 4
+priv const FOCUS: u32 = 5
+priv const BLUR: u32 = 6
+
+priv const S_READY: u64 = 0
+priv const S_LOADING: u64 = 1
+priv const S_FAIL: u64 = 2
+priv const S_FAIL_CODE: u64 = 3
+priv const S_ZOOM: u64 = 4
+priv const S_MATCHES: u64 = 5
+priv const S_MATCH_AT: u64 = 6
+priv const S_FOCUSED: u64 = 7
+priv const S_BACK: u64 = 8
+priv const S_FORWARD: u64 = 9
+priv const S_PDF: u64 = 10
+priv const S_PDF_CODE: u64 = 11
+priv const S_DIALOG: u64 = 12
+priv const S_COUNT: u64 = 13
+
+priv const T_TITLE: u32 = 0
+priv const T_ADDRESS: u32 = 1
+priv const T_SITES: u32 = 2
+priv const T_LINKS: u32 = 3
+priv const T_FILES: u32 = 4
+priv const T_KEYS: u32 = 5
+priv const T_MESSAGE: u32 = 6
+priv const T_PROMPT: u32 = 7
+
+/// What every browser is started with. WebRTC may use only a proxy, so it can't tell a site this
+/// PC's addresses, and the browser asks for nothing on its own account.
+priv const ALWAYS: str = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp --webrtc-ip-handling-policy=disable_non_proxied_udp --disable-background-networking --disable-component-update --disable-domain-reliability --disable-sync --disable-client-side-phishing-detection --no-pings --no-first-run --disable-features=msSmartScreenProtection,OptimizationHints,OptimizationGuideModelDownloading,MediaRouter,DialMediaRouteProvider,AutofillServerCommunication,msEdgeEnhanceImages"
+
+/// Without permission for the internet, everything goes to a proxy that isn't there, and no name has
+/// an address. That also stops what no request handler sees: WebSockets, WebTransport, WebRTC and
+/// looking up a site's name ahead of time.
+priv const SEALED: str = "--proxy-server=127.0.0.1:9 --proxy-bypass-list=<-loopback> --host-resolver-rules=\"MAP * ~NOTFOUND\" --dns-prefetch-disable"
+
+pub fn browser_args(allowed: bool) -> str { if allowed { ALWAYS } else { "$ALWAYS $SEALED" } }
+
+/// Printing is Paperview's to offer, and the browser's own print window would cover it.
+priv const SCRIPT: str = "window.print = () => {};"
+
+/// No request handler hears of a WebSocket. This asks for a picture from the same site, which is
+/// stopped like the socket, so that the user still learns what the page wants.
+priv const TELL_SOCKETS: str = "{ const W = WebSocket; window.WebSocket = class WebSocket extends W { constructor(u, p) { try { new Image().src = 'https://' + new URL(u, location).host } catch {} super(u, p) } } }"
+
+priv fn page_script(allowed: bool) -> str { if allowed { SCRIPT } else { "$SCRIPT $TELL_SOCKETS" } }
+
+priv fn text_from(units: [u16]) -> str { std.utf16.utf16_to_utf8_lossy(units) }
+
+/// Writes `s` and its NUL. False when it doesn't fit.
+priv fn put(s: str, mut out: [u16]) -> bool {
+    let units = std.sys.utf8_to_utf16_nul(s)
+    if units.len() > out.len() { return false }
+    for i in 0..units.len() { out[i] = units[i] }
+    true
+}
+
+/// The spelling with which Windows takes a path as it is, at any length.
+priv fn exact_path(path: str) -> str {
+    if path.starts_with("\\\\?\\") { return path.clone() }
+    if path.starts_with("\\\\") { "\\\\?\\UNC\\${path[2..path.len()]}" } else { "\\\\?\\$path" }
+}
+
+priv fn plain_path(path: str) -> str {
+    if path.starts_with("\\\\?\\UNC\\") { return "\\\\${path[8..path.len()]}" }
+    if path.starts_with("\\\\?\\") { path[4..path.len()].clone() } else { path.clone() }
+}
+
+/// One answer for all that `webview_abi.h` asks.
+priv fn decide(about: u32, flags: u32, url: str, page: str, mut out: str) -> u32 {
+    match about {
+        0 => on_request(url, page, flags & 1 != 0, mut out)
+        1 => on_leave(url, page, flags & 1 != 0, flags & 2 != 0, mut out)
+        2 => on_link(url, page, flags & 2 != 0, mut out)
+        3 => on_file(plain_path(url), if page.ends_with("\\") { page } else { "$page\\" }, flags & 1 != 0, mut out)
+        4 => on_key(flags & 0xffff, flags >> 16)
+        _ => STOP
+    }
+}
+
+@c_fn("pv_web_rule_cb")
+pub fn rule(about: u32, flags: u32, url: [u16], page: [u16], mut out: [u16]) -> u32 {
+    let text = ""
+    let answer = decide(about, flags, text_from(url), plain_path(text_from(page)), mut text)
+    if answer == FILE { text = exact_path(text) }
+    if out.len() > 0 && !put(text, mut out) { return STOP }
+    answer
+}
+
+priv fn wide(s: str) -> Vec<u16> { std.sys.utf8_to_utf16_nul(s) }
+
+priv fn hex(code: u32) -> str {
+    let out = "0x"
+    for i in 0..8 {
+        let digit = ((code >> (28 - i.to_u32() * 4)) & 15).to_u64()
+        out.push("0123456789ABCDEF"[digit..digit + 1])
+    }
+    out
+}
+
+/// What a Windows error code means to the person at the screen.
+priv fn reason(code: u32) -> str {
+    match code {
+        2 | 3 => "The file is no longer there."
+        5 => "Windows didn't allow the file to be read."
+        32 | 33 => "Another program is using the file."
+        4 => "Too many pages are open."
+        8 | 14 => "There isn't enough memory."
+        267 => "That's a folder."
+        0x80004002 => "Windows' browser engine, WebView2, is too old. Update Microsoft Edge."
+        _ => "Windows couldn't show the page (error ${hex(code)})."
+    }
+}
+
+priv fn error_of(code: u32) -> Error {
+    match code {
+        UNSUPPORTED => .Unsupported
+        6 => .Closed
+        21 => .NotReady
+        1400 => .NoWindow
+        87 => .InvalidInput { message: "Windows doesn't take that." }
+        170 => .Failed { message: "A PDF is already being written." }
+        _ => .Failed { message: reason(code) }
+    }
+}
+
+priv fn done(code: u32) fails { Error } { if code != 0 { fail error_of(code) } }
+
+priv fn pdf_trouble(code: u32) -> str {
+    match code {
+        2 | 3 => "The folder for the PDF isn't there."
+        5 | 19 => "Windows didn't allow the PDF to be written there."
+        32 | 33 => "Another program is using that PDF."
+        39 | 112 => "There isn't room for the PDF there."
+        _ => "The PDF couldn't be made (error ${hex(code)})."
+    }
+}
+
+/// The page's trouble in words. `kind` is `PV_FAIL_*`.
+priv fn trouble(kind: u32, code: u32) -> Option<str> {
+    match kind {
+        0 => .None
+        1 => .Some(if code == 2 { "This PC doesn't have WebView2, Windows' browser engine." } else { reason(code) })
+        2 => .Some(reason(code))
+        3 => .Some("The page couldn't be loaded.")
+        _ => .Some("This page stopped working.")
+    }
+}
+
+priv fn units(handle: u64, which: u32) -> Vec<u16> needs { Web } {
+    let n = Web.text_len(handle, which)
+    if n == 0 { return [] }
+    let out = Vec.filled<u16>(n, 0)
+    let got = Web.text(handle, which, mut out.slice_mut(0, n))
+    out.truncate(got)
+    out
+}
+
+priv fn text_of(handle: u64, which: u32) -> str needs { Web } { text_from(units(handle, which)) }
+
+priv fn list_of(units: [u16]) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..units.len() {
+        if units[i] != 0 { continue }
+        if i > start { out.push(text_from(units[start..i])) }
+        start = i + 1
+    }
+    out
+}
+
+priv fn keys_of(units: [u16]) -> Vec<Key> {
+    let out: Vec<Key> = []
+    for i in 0..units.len() / 2 { out.push(key_of(units[i * 2].to_u32() | units[i * 2 + 1].to_u32() << 16)) }
+    out
+}
+
+priv fn checked(handle: Handle) needs { Web } fails { Error } {
+    let raw = Vec.filled<f64>(S_COUNT, 0.0)
+    done(Web.state(handle.raw, mut raw.slice_mut(0, S_COUNT)))?
+}
+
+priv fn quiet_end() needs { Web } { Web.end() }
+
+pub layer Host.Live: Host needs { Web } {
+    defer quiet_end()
+
+    fn available() -> bool { Web.available() == 0 }
+
+    fn open(window: u64, file: str) -> Handle fails { Error } {
+        let path = page_path(file)?
+        let raw: u64 = 0
+        done(Web.open(window, wide(exact_path(path)), wide(url_for(path)), Web.rule_sym(), mut raw))?
+        let code = Web.start(raw, 0, wide(browser_args(false)), wide(page_script(false)))
+        if code != 0 {
+            let _ = Web.close(raw)
+            fail error_of(code)
+        }
+        Handle { raw }
+    }
+
+    fn begin(handle: Handle) { Web.begin(handle.raw) }
+    fn close(handle: Handle) fails { Error } { done(Web.close(handle.raw))? }
+
+    fn holes(handle: Handle, at: [i32]) fails { Error } { done(Web.holes(handle.raw, at))? }
+    fn place(handle: Handle, x: i32, y: i32, w: u32, h: u32, visible: bool) fails { Error } {
+        check_place(w, h)?
+        done(Web.place(handle.raw, x, y, w, h, if visible { 1 } else { 0 }))?
+    }
+
+    fn show_draft(handle: Handle, text: str) fails { Error } { done(Web.draft(handle.raw, std.bytes.of_str(text).view_of()))? }
+    fn reload(handle: Handle) fails { Error } { done(Web.act(handle.raw, RELOAD, 0.0))? }
+    fn back(handle: Handle) fails { Error } { done(Web.act(handle.raw, BACK, 0.0))? }
+    fn forward(handle: Handle) fails { Error } { done(Web.act(handle.raw, FORWARD, 0.0))? }
+    fn zoom(handle: Handle, factor: f64) fails { Error } { done(Web.act(handle.raw, ZOOM, fit_zoom(factor)))? }
+
+    fn find(handle: Handle, text: str, forward: bool) fails { Error } {
+        check_find(text)?
+        done(Web.find(handle.raw, wide(text), if forward { 1 } else { 0 }))?
+    }
+
+    fn stop_find(handle: Handle) fails { Error } { done(Web.act(handle.raw, STOP_FIND, 0.0))? }
+    fn focus(handle: Handle) fails { Error } { done(Web.act(handle.raw, FOCUS, 0.0))? }
+    fn blur(handle: Handle) fails { Error } { done(Web.act(handle.raw, BLUR, 0.0))? }
+
+    fn state(handle: Handle) -> State fails { Error } {
+        let raw = Vec.filled<f64>(S_COUNT, 0.0)
+        done(Web.state(handle.raw, mut raw.slice_mut(0, S_COUNT)))?
+        let sites = list_of(units(handle.raw, T_SITES))
+        let dialog: Option<Dialog> = if raw[S_DIALOG] == 0.0 { .None } else {
+            .Some(Dialog {
+                kind: if raw[S_DIALOG] == 1.0 { .Alert } else if raw[S_DIALOG] == 2.0 { .Confirm } else { .Prompt }
+                message: text_of(handle.raw, T_MESSAGE)
+                text: text_of(handle.raw, T_PROMPT)
+            })
+        }
+        State {
+            ready: raw[S_READY] != 0.0
+            title: text_of(handle.raw, T_TITLE)
+            address: text_of(handle.raw, T_ADDRESS)
+            loading: raw[S_LOADING] != 0.0
+            failed: trouble(raw[S_FAIL].to_u32(), raw[S_FAIL_CODE].to_u32())
+            wants_internet: !sites.is_empty()
+            sites
+            zoom: raw[S_ZOOM]
+            matches: std.f64.max(raw[S_MATCHES], 0.0).to_u32()
+            match_at: std.f64.max(raw[S_MATCH_AT], 0.0).to_u32()
+            focused: raw[S_FOCUSED] != 0.0
+            can_go_back: raw[S_BACK] != 0.0
+            can_go_forward: raw[S_FORWARD] != 0.0
+            pdf: if raw[S_PDF] == 0.0 { .None } else if raw[S_PDF] == 1.0 { .Writing } else if raw[S_PDF] == 2.0 { .Done } else { .Failed { message: pdf_trouble(raw[S_PDF_CODE].to_u32()) } }
+            dialog
+        }
+    }
+
+    fn allow_internet(handle: Handle, allow: bool) fails { Error } {
+        done(Web.start(handle.raw, if allow { 1 } else { 0 }, wide(browser_args(allow)), wide(page_script(allow))))?
+    }
+
+    fn take_links(handle: Handle) -> Vec<str> fails { Error } {
+        checked(handle)?
+        list_of(units(handle.raw, T_LINKS))
+    }
+
+    fn take_files(handle: Handle) -> Vec<str> fails { Error } {
+        checked(handle)?
+        [plain_path(f) for f in list_of(units(handle.raw, T_FILES))]
+    }
+
+    fn take_keys(handle: Handle) -> Vec<Key> fails { Error } {
+        checked(handle)?
+        keys_of(units(handle.raw, T_KEYS))
+    }
+
+    fn answer(handle: Handle, accept: bool, text: str) fails { Error } {
+        done(Web.answer(handle.raw, if accept { 1 } else { 0 }, wide(text)))?
+    }
+
+    fn print_pdf(handle: Handle, path: str) fails { Error } { done(Web.pdf(handle.raw, wide(exact_path(full_path(path)?))))? }
+}

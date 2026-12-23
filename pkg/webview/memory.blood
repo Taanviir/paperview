@@ -1,0 +1,223 @@
+/// `Host.Memory`: pages with no browser. A test says what the user and the page do.
+namespace webview
+
+priv struct Open {
+    raw: u64
+    file: str
+    allowed: bool = false
+    draft: str = ""
+    visible: bool = false
+    term: str = ""
+    state: State
+    links: Vec<str> = []
+    files: Vec<str> = []
+    keys: Vec<Key> = []
+    answers: Vec<(bool, str)> = []
+}
+
+priv struct Desk {
+    pages: Vec<Open>
+    last: u64
+}
+
+/// Steers `Host.Memory` from a test.
+pub service MemoryPages {
+    /// The page is up, with this title.
+    fn load(handle: Handle, title: str) fails { Error }
+    /// The page asks for something, as `serve.blood` sees it. True when it gets it.
+    fn request(handle: Handle, url: str) -> bool fails { Error }
+    /// The user clicks a link, or with `user` false the page follows it by itself.
+    fn click(handle: Handle, url: str, user: bool) fails { Error }
+    fn press(handle: Handle, key: Key) fails { Error }
+    fn ask(handle: Handle, dialog: Dialog) fails { Error }
+    /// What was answered so far.
+    fn answers(handle: Handle) -> Vec<(bool, str)> fails { Error }
+    fn break_down(handle: Handle, why: str) fails { Error }
+    fn is_visible(handle: Handle) -> bool fails { Error }
+    fn draft_of(handle: Handle) -> str fails { Error }
+    fn is_allowed(handle: Handle) -> bool fails { Error }
+    fn open_count() -> u64
+}
+
+priv fn spot(desk: Desk, handle: Handle) -> u64 fails { Error } {
+    for i in 0..desk.pages.len() { if desk.pages[i].raw == handle.raw { return i } }
+    fail .Closed
+}
+
+priv fn fresh(file: str, zoom: f64) -> State { State { loading: true, address: url_for(file), zoom } }
+
+pub layer Host.Memory: Host, MemoryPages {
+    let desk: Shared<Mutex<Desk>> = std.sync.Shared.new_mutex<Desk>(Desk { pages: [], last: 0 })
+
+    fn load(handle: Handle, title: str) fails { Error } {
+        desk.with_mutex { mut d =>
+            let i = spot(d, handle)?
+            d.pages[i].state.ready = true
+            d.pages[i].state.loading = false
+            d.pages[i].state.title = title.clone()
+        }
+    }
+
+    fn request(handle: Handle, url: str) -> bool fails { Error } {
+        desk.with_mutex { mut d =>
+            let i = spot(d, handle)?
+            let out = ""
+            let answer = on_request(url, d.pages[i].file, d.pages[i].allowed, mut out)
+            if answer == WANTS_WEB {
+                d.pages[i].state.wants_internet = true
+                if !d.pages[i].state.sites.contains(out) && d.pages[i].state.sites.len() < 20 { d.pages[i].state.sites.push(move out) }
+            }
+            answer != STOP && answer != WANTS_WEB
+        }
+    }
+
+    fn click(handle: Handle, url: str, user: bool) fails { Error } {
+        desk.with_mutex { mut d =>
+            let i = spot(d, handle)?
+            let out = ""
+            let answer = on_leave(url, d.pages[i].file, false, user, mut out)
+            if answer == LINK { d.pages[i].links.push(move out) } else if answer == FILE { d.pages[i].files.push(move out) }
+        }
+    }
+
+    fn press(handle: Handle, key: Key) fails { Error } {
+        desk.with_mutex { mut d =>
+            let i = spot(d, handle)?
+            let mods = (if key.ctrl { CTRL } else { 0 }) | (if key.shift { SHIFT } else { 0 }) | (if key.alt { ALT } else { 0 })
+            if on_key(key.code, mods) != 0 { d.pages[i].keys.push(key.clone()) }
+        }
+    }
+
+    fn ask(handle: Handle, dialog: Dialog) fails { Error } {
+        desk.with_mutex { mut d => d.pages[spot(d, handle)?].state.dialog = .Some(dialog.clone()) }
+    }
+
+    fn answers(handle: Handle) -> Vec<(bool, str)> fails { Error } {
+        desk.with_mutex { mut d => d.pages[spot(d, handle)?].answers.clone() }
+    }
+
+    fn break_down(handle: Handle, why: str) fails { Error } {
+        desk.with_mutex { mut d =>
+            let i = spot(d, handle)?
+            d.pages[i].state.failed = .Some(why.clone())
+            d.pages[i].state.loading = false
+        }
+    }
+
+    fn is_visible(handle: Handle) -> bool fails { Error } { desk.with_mutex { mut d => d.pages[spot(d, handle)?].visible } }
+    fn is_allowed(handle: Handle) -> bool fails { Error } { desk.with_mutex { mut d => d.pages[spot(d, handle)?].allowed } }
+    fn open_count() -> u64 { desk.with_mutex { mut d => d.pages.len() } }
+
+    fn available() -> bool { true }
+
+    fn open(window: u64, file: str) -> Handle fails { Error } {
+        let _ = window
+        let path = page_path(file)?
+        desk.with_mutex { mut d =>
+            d.last += 1
+            let state = fresh(path, 1.0)
+            d.pages.push(Open { raw: d.last, file: path.clone(), state: move state })
+            Handle { raw: d.last }
+        }
+    }
+
+    fn begin(handle: Handle) {}
+    fn close(handle: Handle) fails { Error } {
+        desk.with_mutex { mut d =>
+            let _ = spot(d, handle)?
+            d.pages.retain { p => p.raw != handle.raw }
+        }
+    }
+
+    fn holes(handle: Handle, at: [i32]) fails { Error } {}
+    fn place(handle: Handle, x: i32, y: i32, w: u32, h: u32, visible: bool) fails { Error } {
+        let _ = (x, y)
+        check_place(w, h)?
+        desk.with_mutex { mut d =>
+            let i = spot(d, handle)?
+            d.pages[i].visible = visible
+            if !visible { d.pages[i].state.focused = false }
+        }
+    }
+
+    fn show_draft(handle: Handle, text: str) fails { Error } {
+        desk.with_mutex { mut d => let i = spot(d, handle)?; d.pages[i].draft = text.clone() }
+    }
+    fn draft_of(handle: Handle) -> str fails { Error } { desk.with_mutex { mut d => let i = spot(d, handle)?; d.pages[i].draft.clone() } }
+
+    fn reload(handle: Handle) fails { Error } {
+        desk.with_mutex { mut d =>
+            let i = spot(d, handle)?
+            d.pages[i].state.failed = .None
+            d.pages[i].state.loading = true
+        }
+    }
+
+    fn back(handle: Handle) fails { Error } { desk.with_mutex { mut d => let _ = spot(d, handle)? } }
+    fn forward(handle: Handle) fails { Error } { desk.with_mutex { mut d => let _ = spot(d, handle)? } }
+
+    fn zoom(handle: Handle, factor: f64) fails { Error } {
+        desk.with_mutex { mut d => d.pages[spot(d, handle)?].state.zoom = fit_zoom(factor) }
+    }
+
+    /// There's one match, and it's the text itself.
+    fn find(handle: Handle, text: str, forward: bool) fails { Error } {
+        let _ = forward
+        check_find(text)?
+        desk.with_mutex { mut d =>
+            let i = spot(d, handle)?
+            if !d.pages[i].state.ready { fail Error.NotReady }
+            d.pages[i].term = text.clone()
+            d.pages[i].state.matches = 1
+            d.pages[i].state.match_at = 1
+        }
+    }
+
+    fn stop_find(handle: Handle) fails { Error } {
+        desk.with_mutex { mut d =>
+            let i = spot(d, handle)?
+            d.pages[i].term = ""
+            d.pages[i].state.matches = 0
+            d.pages[i].state.match_at = 0
+        }
+    }
+
+    fn focus(handle: Handle) fails { Error } {
+        desk.with_mutex { mut d =>
+            let i = spot(d, handle)?
+            d.pages[i].state.focused = d.pages[i].visible
+        }
+    }
+
+    fn blur(handle: Handle) fails { Error } { desk.with_mutex { mut d => d.pages[spot(d, handle)?].state.focused = false } }
+    fn state(handle: Handle) -> State fails { Error } { desk.with_mutex { mut d => d.pages[spot(d, handle)?].state.clone() } }
+
+    fn allow_internet(handle: Handle, allow: bool) fails { Error } {
+        desk.with_mutex { mut d =>
+            let i = spot(d, handle)?
+            d.pages[i].allowed = allow
+            d.pages[i].state = fresh(d.pages[i].file, d.pages[i].state.zoom)
+        }
+    }
+
+    fn take_links(handle: Handle) -> Vec<str> fails { Error } { desk.with_mutex { mut d => std.mem.take(mut d.pages[spot(d, handle)?].links) } }
+    fn take_files(handle: Handle) -> Vec<str> fails { Error } { desk.with_mutex { mut d => std.mem.take(mut d.pages[spot(d, handle)?].files) } }
+    fn take_keys(handle: Handle) -> Vec<Key> fails { Error } { desk.with_mutex { mut d => std.mem.take(mut d.pages[spot(d, handle)?].keys) } }
+
+    fn answer(handle: Handle, accept: bool, text: str) fails { Error } {
+        desk.with_mutex { mut d =>
+            let i = spot(d, handle)?
+            if d.pages[i].state.dialog.is_some() { d.pages[i].answers.push((accept, text.clone())) }
+            d.pages[i].state.dialog = .None
+        }
+    }
+
+    fn print_pdf(handle: Handle, path: str) fails { Error } {
+        let _ = full_path(path)?
+        desk.with_mutex { mut d =>
+            let i = spot(d, handle)?
+            if !d.pages[i].state.ready { fail Error.NotReady }
+            d.pages[i].state.pdf = .Done
+        }
+    }
+}

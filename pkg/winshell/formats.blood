@@ -1,0 +1,169 @@
+/// The bytes Windows expects for clipboard data, icons and printed pictures.
+namespace winshell
+
+/// Each text as UTF-16 with a NUL after it.
+pub fn wide_list(texts: [str]) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for t in texts {
+        std.utf16.utf8_to_utf16_into(t, mut out)
+        out.push(0)
+    }
+    out
+}
+
+/// Splits what `wide_list` joins. A name that isn't valid UTF-16 couldn't be opened, so it's left out.
+pub fn texts_of(units: [u16]) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..units.len() {
+        if units[i] != 0 { continue }
+        if (try std.utf16.utf16_to_utf8_strict(units[start..i])).ok() is .Some(t) { out.push(t.clone()) }
+        start = i + 1
+    }
+    out
+}
+
+pub fn units_le(units: [u16]) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(units.len() * 2)
+    for u in units { b.push_u16_le(u) }
+    b.into_vec()
+}
+
+/// CF_HDROP: DROPFILES, then the paths and one more NUL.
+pub fn drop_files(paths: [str]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(20)
+    b.push_u64_le(0)
+    b.push_u32_le(0)
+    b.push_u32_le(1)
+    b.push_bytes(units_le(wide_list(paths)))
+    b.push_u16_le(0)
+    b.into_vec()
+}
+
+/// CF_DIBV5: a BITMAPV5HEADER and rows from the bottom up.
+pub fn dib_v5(p: Picture) -> Vec<u8> fails { Error } {
+    check_picture(p)?
+    let w = p.w.to_u64()
+    let h = p.h.to_u64()
+    let b = std.bytes.Bytes.with_capacity(124 + w * h * 4)
+    b.push_u32_le(124)
+    b.push_u32_le(p.w)
+    b.push_u32_le(p.h)
+    b.push_u16_le(1)
+    b.push_u16_le(32)
+    b.push_u32_le(3)
+    b.push_u32_le((w * h * 4).to_u32())
+    for _ in 0..4 { b.push_u32_le(0) }
+    b.push_u32_le(0x00ff0000)
+    b.push_u32_le(0x0000ff00)
+    b.push_u32_le(0x000000ff)
+    b.push_u32_le(0xff000000)
+    b.push_u32_le(0x73524742)
+    for _ in 0..12 { b.push_u32_le(0) }
+    b.push_u32_le(4)
+    for _ in 0..3 { b.push_u32_le(0) }
+    let px: [u8] = p.rgba.view_of()
+    for y in 0..h {
+        let row = px[(h - 1 - y) * w * 4..(h - y) * w * 4]
+        for x in 0..w {
+            let i = x * 4
+            b.push_u32_le(row[i + 2].to_u32() | row[i + 1].to_u32() << 8 | row[i].to_u32() << 16 | row[i + 3].to_u32() << 24)
+        }
+    }
+    b.into_vec()
+}
+
+/// Blue, green, red and a spare byte, over white paper.
+pub fn on_white(p: Picture) -> Vec<u8> {
+    let px: [u8] = p.rgba.view_of()
+    let b = std.bytes.Bytes.with_capacity(px.len())
+    for i in 0..px.len() / 4 {
+        let a = px[i * 4 + 3].to_u32()
+        let bg = (255 - a) * 255
+        let r = (px[i * 4].to_u32() * a + bg + 127) / 255
+        let g = (px[i * 4 + 1].to_u32() * a + bg + 127) / 255
+        let bl = (px[i * 4 + 2].to_u32() * a + bg + 127) / 255
+        b.push_u32_le(bl | g << 8 | r << 16)
+    }
+    b.into_vec()
+}
+
+/// A sheet in the printer's dots, and how far its printable area starts from the paper's corner.
+@derive(Copy, Eq, Show)
+pub struct Paper { w: i32, h: i32, left: i32, top: i32, dpi_x: i32, dpi_y: i32 }
+
+@derive(Copy, Eq, Show)
+pub struct Spot { x: i32, y: i32, w: i32, h: i32 }
+
+/// A page at its real size in the middle of the sheet, or smaller when the sheet is.
+pub fn place(paper: Paper, w_pt: f32, h_pt: f32) -> Spot fails { Error } {
+    if paper.w <= 0 || paper.h <= 0 || paper.dpi_x <= 0 || paper.dpi_y <= 0 { fail .Failed { code: 1801 } }
+    let w = w_pt.to_f64() * paper.dpi_x.to_f64() / 72.0
+    let h = h_pt.to_f64() * paper.dpi_y.to_f64() / 72.0
+    let k = std.num.min(1.0, std.num.min(paper.w.to_f64() / w, paper.h.to_f64() / h))
+    let pw = std.num.max(1.0, w * k)
+    let ph = std.num.max(1.0, h * k)
+    Spot {
+        x: ((paper.w.to_f64() - pw) / 2.0 + 0.5).to_i32() - paper.left
+        y: ((paper.h.to_f64() - ph) / 2.0 + 0.5).to_i32() - paper.top
+        w: (pw + 0.5).to_i32()
+        h: (ph + 0.5).to_i32()
+    }
+}
+
+/// The dialog's page ranges, counted from 1, as pages counted from 0. No ranges means every page.
+pub fn picked_pages(ranges: [u32], pages: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if ranges.is_empty() {
+        for i in 0..pages { out.push(i) }
+        return out
+    }
+    for r in 0..ranges.len() / 2 {
+        let from = std.num.max(ranges[r * 2].to_u64(), 1)
+        let to = std.num.min(ranges[r * 2 + 1].to_u64(), pages)
+        if from > to { continue }
+        for i in from..=to {
+            if out.len() < MAX_LIST { out.push(i - 1) }
+        }
+    }
+    out
+}
+
+priv fn le(b: [u8], at: u64, n: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..n { v = v | b[at + i].to_u64() << (i * 8) }
+    v
+}
+
+/// The image in a .ico file that suits `px` best: the smallest that's big enough, or the biggest.
+pub fn icon_image(ico: [u8], px: u32) -> Vec<u8> fails { Error } {
+    if ico.len() > MAX_ICON || ico.len() < 6 || le(ico, 0, 4) != 0x10000 { fail bad_icon() }
+    let n = le(ico, 4, 2)
+    if n == 0 || n > 64 || ico.len() < 6 + n * 16 { fail bad_icon() }
+    let want = px.to_u64()
+    let best: Option<u64> = .None
+    let best_w: u64 = 0
+    let best_deep: u64 = 0
+    for i in 0..n {
+        let at = 6 + i * 16
+        let w = if ico[at] == 0 { 256 } else { ico[at].to_u64() }
+        let deep = le(ico, at + 6, 2)
+        let better = if best is .None { true }
+            else if w == best_w { deep > best_deep }
+            else if best_w >= want { w >= want && w < best_w }
+            else { w > best_w }
+        if better {
+            best = .Some(at)
+            best_w = w
+            best_deep = deep
+        }
+    }
+    let .Some(at) = best else { fail bad_icon() }
+    let size = le(ico, at + 8, 4)
+    let from = le(ico, at + 12, 4)
+    if size < 16 || from > ico.len() || size > ico.len() - from { fail bad_icon() }
+    std.slice.to_vec(ico[from..from + size])
+}
+
+priv fn bad_icon() -> Error { .InvalidInput { message: "That isn't a usable .ico file." } }

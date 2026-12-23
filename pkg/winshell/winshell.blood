@@ -1,0 +1,255 @@
+/// Dialogs, files, clipboard, printing and the other places where Paperview meets Windows.
+namespace winshell
+
+/// The longest path Windows takes.
+pub const MAX_PATH_UNITS: u64 = 32000
+pub const MAX_URL: u64 = 65536
+pub const MAX_TEXT: u64 = 16_777_216
+pub const MAX_LIST: u64 = 10000
+pub const MAX_PICTURE: u64 = 536_870_912
+pub const MAX_ICON: u64 = 4_194_304
+
+@derive(Eq, Show)
+pub enum Error {
+    /// This isn't Windows.
+    Unsupported
+    InvalidInput { message: str }
+    /// Something with that name is already there. It was left alone.
+    Exists
+    Missing
+    /// Not allowed, or open in another program.
+    Denied
+    Full
+    /// It can't go to the Recycle Bin, so nothing was deleted.
+    NoBin
+    /// The move to `path` is complete, but the original couldn't be removed.
+    Leftover { path: str }
+    /// No window of this program to work on, or it belongs to another thread.
+    NoWindow
+    Failed { code: u32 }
+}
+
+/// The error in words, about the thing called `name`.
+pub fn Error.text(e: Error, name: str) -> str {
+    match e {
+        .Unsupported => "This works only on Windows."
+        .InvalidInput { message } => message.clone()
+        .Exists => "Something named \"$name\" is already there."
+        .Missing => "\"$name\" is no longer there."
+        .Denied => "Windows wouldn't allow it. \"$name\" may be open in another program, or not yours to change."
+        .Full => "There isn't room for \"$name\" there."
+        .NoBin => "\"$name\" can't go to the Recycle Bin, so it wasn't deleted."
+        .Leftover { path } => "\"$name\" is now at $path, but the original couldn't be removed."
+        .NoWindow => "Paperview's window isn't ready."
+        .Failed { code } => "Windows couldn't do that with \"$name\" (error $code)."
+    }
+}
+
+/// A drop comes with the paths in `take_drops`.
+@derive(Copy, Eq, Show)
+pub enum PressKind { Right, Back, Forward, MenuKey, Drop }
+
+/// In the window's pixels.
+@derive(Copy, Eq, Show)
+pub struct Press { pub kind: PressKind, pub x: i32, pub y: i32 }
+
+@derive(Copy, Eq, Show)
+pub enum Folder { Documents, Downloads, Desktop, Pictures, Videos, Home }
+
+/// Straight-alpha RGBA rows from the top.
+@derive(Eq)
+pub struct Picture {
+    w: u32
+    h: u32
+    rgba: Vec<u8>
+}
+
+/// A picture of a page and the page's size in points.
+@derive(Eq)
+pub struct PrintPage {
+    picture: Picture
+    w_pt: f32
+    h_pt: f32
+}
+
+/// `window` is an HWND, or 0 or a `ui.Window.host_handle` for the window `ui` made.
+pub service Host {
+    /// The files or folders chosen; none when cancelled.
+    fn open_dialog(title: str, folder: Option<str>, pick_folders: bool, many: bool) -> Vec<str> fails { Error }
+    /// Windows asks before a chosen file would be replaced. `exts` are without dots.
+    fn save_dialog(title: str, folder: Option<str>, name: str, exts: [str]) -> Option<str> fails { Error }
+    /// Whether the user has apps set to dark.
+    fn dark_mode() -> bool fails { Error }
+    fn reveal(path: str) fails { Error }
+    /// Refuses programs, scripts and the like.
+    fn open_with_default(path: str) fails { Error }
+    fn open_with_dialog(path: str) fails { Error }
+    /// http, https and mailto only.
+    fn open_url(url: str) fails { Error }
+    /// All of them or an error; `NoBin` when any would be deleted for good instead.
+    fn recycle(paths: [str]) fails { Error }
+    /// These three return the new path and never replace anything.
+    fn new_folder(folder: str, name: str) -> str fails { Error }
+    fn rename(path: str, name: str) -> str fails { Error }
+    fn move_to(path: str, folder: str) -> str fails { Error }
+    /// Empty when the clipboard holds no text.
+    fn clipboard_text() -> str fails { Error }
+    fn set_clipboard_text(text: str) fails { Error }
+    fn set_clipboard_files(paths: [str]) fails { Error }
+    fn set_clipboard_picture(p: Picture) fails { Error }
+    fn drives() -> Vec<str> fails { Error }
+    fn known_folder(which: Folder) -> str fails { Error }
+    /// `\\wsl.localhost\Name` for each distribution, the default one first.
+    fn wsl_distros() -> Vec<str> fails { Error }
+    /// Shows the print dialog. The pages to print, from 0, or `.None` when cancelled. Then
+    /// `print_page` for each, and `print_end`.
+    fn print_start(title: str, pages: u64) -> Option<Vec<u64>> fails { Error }
+    fn print_page(page: PrintPage) fails { Error }
+    /// Without `keep`, the job is dropped.
+    fn print_end(keep: bool) fails { Error }
+    /// Call from the thread that made the window.
+    fn accept_drops(window: u64) fails { Error }
+    /// Has Windows load its graphics and text systems on a thread of their own, so the first window
+    /// finds them ready.
+    fn warm_up()
+    /// Takes the window away at once, before what's left to do on closing.
+    fn hide_window()
+    /// A screen reader is on.
+    fn has_reader() -> bool
+    /// Paths dropped since the last call.
+    fn take_drops() -> Vec<str> fails { Error }
+    /// Runs Paperview's own installer, which waits for Paperview to close. Check the file first.
+    fn run_setup(path: str) fails { Error }
+    /// Windows' page for choosing what opens each type of file.
+    fn default_apps() fails { Error }
+    /// This program's own file.
+    fn program() -> str fails { Error }
+    /// Adds a file to the taskbar button's list, and Windows' own of recent files.
+    fn note_recent(path: str) fails { Error }
+    /// A picture in a format only Windows can read, such as AVIF or an icon.
+    fn read_picture(path: str) -> Picture fails { Error }
+    /// x, y, width and height in pixels, and 1 when it's maximized.
+    fn window_place() -> Vec<i32> fails { Error }
+    /// Puts the window back. Refused when that's on no screen.
+    fn place_window(place: [i32]) fails { Error }
+    /// Takes Windows' title bar away. The window's top `bar[0]` pixels move it instead, but for the
+    /// window buttons, 46 units wide each at the right, and the spans that follow, as start and end. The first call
+    /// comes before the window is made.
+    fn set_bar(bar: [i32]) fails { Error }
+    fn frame() -> Frame fails { Error }
+    /// What `ui` leaves out, since the last call. `accept_drops` starts it.
+    fn take_presses() -> Vec<Press>
+    /// Drags files to another program, until the button is let go. Whether one took them.
+    fn drag_out(paths: [str]) -> bool fails { Error }
+    fn system_fonts() -> Vec<str> fails { Error }
+    /// True for the first running copy. Otherwise that copy got `args` and its window came
+    /// forward, and this one should end. Make relative paths absolute before sending them.
+    fn single_instance(name: str, args: [str]) -> bool fails { Error }
+    /// Arguments other copies sent since the last call.
+    fn take_messages() -> Vec<str> fails { Error }
+    /// Starts downloading an https address to a file, one at a time. Check what arrives: `fetched`
+    /// only tells whether something did.
+    fn fetch(url: str, path: str) fails { Error }
+    fn fetched() -> Fetch fails { Error }
+    /// Sets the window's small and large icon from a .ico file.
+    fn set_icon(window: u64, ico: [u8]) fails { Error }
+}
+
+/// The window as its buttons should show it.
+@derive(Copy, Eq, Show)
+pub struct Frame {
+    pub maximized: bool = false
+    /// Full screen, where there are no buttons.
+    pub bare: bool = false
+    /// The button under the mouse, and the one held down: 1 minimize, 2 maximize, 3 close.
+    pub hot: i32 = 0
+    pub held: i32 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub enum Fetch { None, Busy, Done, Failed }
+
+pub fn check_fetch(url: str) fails { Error } {
+    check_text("address", url, 2048)?
+    if !url.starts_with("https://") { fail .InvalidInput { message: "Only https addresses are downloaded." } }
+}
+
+/// Prints pages already drawn. False when cancelled. To draw each page only as it's needed, use
+/// `Host.print_start` and the calls after it.
+pub fn print(pages: [PrintPage], title: str) -> bool needs { Host } fails { Error } {
+    for p in pages { check_page(p)? }
+    let .Some(picked) = Host.print_start(title, pages.len())? else { return false }
+    try {
+        for i in picked { Host.print_page(pages[i])? }
+    } catch {
+        e => {
+            Host.print_end(false)?
+            fail e
+        }
+    }
+    Host.print_end(true)?
+    true
+}
+
+pub fn check_text(what: str, s: str, max: u64) fails { Error } {
+    if s.len() > max { fail .InvalidInput { message: "The $what is too long." } }
+    if std.bytes.find_byte_opt(s, 0) is .Some(_) { fail .InvalidInput { message: "The $what holds a NUL." } }
+}
+
+pub fn check_url(url: str) fails { Error } {
+    check_text("link", url, MAX_URL)?
+    for i in 0..url.len() {
+        let b = url.byte(i)
+        if b <= ' ' || b == 127 || b == '\\' || b == '"' { fail .InvalidInput { message: "The link isn't valid." } }
+    }
+    let u = try { std.url.parse_view(url)? } catch { std.Malformed { .. } => fail .InvalidInput { message: "The link isn't valid." } }
+    let web = std.text.eq_ignore_ascii_case(u.scheme, "https") || std.text.eq_ignore_ascii_case(u.scheme, "http")
+    if web {
+        if u.host.is_empty() || !url[u.scheme.len()..url.len()].starts_with("://") { fail .InvalidInput { message: "The link has no site." } }
+    } else if std.text.eq_ignore_ascii_case(u.scheme, "mailto") {
+        if url.len() == 7 || url.byte(7) == '/' { fail .InvalidInput { message: "The link has no address." } }
+    } else { fail .InvalidInput { message: "Only web and email links can be opened." } }
+}
+
+pub fn check_picture(p: Picture) fails { Error } {
+    let bytes = p.w.to_u64() * p.h.to_u64() * 4
+    if p.w == 0 || p.h == 0 || p.w > 65535 || p.h > 65535 || bytes > MAX_PICTURE { fail .InvalidInput { message: "The picture's size can't be used." } }
+    if p.rgba.len() != bytes { fail .InvalidInput { message: "The picture's data doesn't match its size." } }
+}
+
+pub fn check_page(p: PrintPage) fails { Error } {
+    check_picture(p.picture)?
+    if !(p.w_pt > 0.0 && p.h_pt > 0.0 && p.w_pt < 100000.0 && p.h_pt < 100000.0) { fail .InvalidInput { message: "The page's size can't be used." } }
+}
+
+pub fn check_count(n: u64) fails { Error } {
+    if n == 0 || n > MAX_LIST { fail .InvalidInput { message: "Between 1 and $MAX_LIST items, please." } }
+}
+
+/// Letters, digits, dots, dashes and underscores: it names things Windows shares between programs.
+pub fn check_instance(name: str, args: [str]) fails { Error } {
+    let ok = !name.is_empty() && name.len() <= 64
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '.' || b == '-' || b == '_') { ok = false }
+    }
+    if !ok { fail .InvalidInput { message: "That isn't a usable program name." } }
+    let total: u64 = 0
+    for a in args {
+        check_text("argument", a, 1_048_576)?
+        total += a.len() + 1
+    }
+    if total > 1_048_576 { fail .InvalidInput { message: "The arguments are too long." } }
+}
+
+pub fn check_exts(exts: [str]) fails { Error } {
+    if exts.len() > 100 { fail .InvalidInput { message: "Too many file types." } }
+    for e in exts {
+        let ok = !e.is_empty() && e.len() <= 32
+        for i in 0..e.len() {
+            let b = e.byte(i)
+            if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_' || b == '-') { ok = false }
+        }
+        if !ok { fail .InvalidInput { message: "That isn't a file type." } }
+    }
+}

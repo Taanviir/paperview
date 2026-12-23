@@ -1,0 +1,92 @@
+namespace webview
+
+test "the page keeps the keys for editing and Paperview gets the rest" {
+    assert on_key('B', CTRL) == 3 && on_key('O', CTRL) == 3 && on_key('W', CTRL) == 3 && on_key('F', CTRL) == 3
+    assert on_key('F', CTRL | SHIFT) == 3 && on_key(37, ALT) == 3 && on_key(112, 0) == 3 && on_key(116, 0) == 3
+    assert on_key('H', CTRL | ALT) == 3 && on_key('H', META | ALT) == 3
+    for mine in [65u32, 67, 86, 88, 89, 90] { assert on_key(mine, CTRL) == 0 }
+    assert on_key(17, CTRL) == 0 && on_key('Q', CTRL | ALT) == 0 && on_key('B', 0) == 0 && on_key(113, 0) == 0 && on_key('F', ALT) == 0
+}
+
+test "Escape reaches both" { assert on_key(27, 0) == 1 }
+
+test "keys have names" {
+    assert key_of('B' | CTRL << 16) == Key { code: 'B', name: "b", ctrl: true }
+    assert key_of(112 | 16 << 16) == Key { code: 112, name: "f1", repeat: true }
+    assert key_name('7') == "7" && key_name(103) == "7" && key_name(187) == "+" && key_name(27) == "escape" && key_name(255) == ""
+}
+
+test "only full paths of web pages open" {
+    assert (try page_path("C:/a/b.HTML")) == .Ok("C:\\a\\b.HTML")
+    assert (try page_path("\\\\wsl.localhost\\Ubuntu\\b.htm")).is_ok()
+    for no in ["b.html", "C:b.html", "C:\\a\\..\\b.html", "C:\\a.txt", "\\\\?\\C:\\a.html", "C:\\a.txt:b.html", "C:\\nul.html", "\\\\server\\a.html", "C:\\a\0.html"] { assert (try page_path(no)).is_err() }
+}
+
+test "paths go to Windows as they are and come back plain" {
+    for p in ["C:\\a\\b.html", "\\\\srv\\share\\b.html"] { assert plain_path(exact_path(p)) == p }
+    assert exact_path("\\\\srv\\share\\b") == "\\\\?\\UNC\\srv\\share\\b"
+}
+
+test "without permission the browser has no way out" {
+    let sealed = browser_args(false)
+    assert sealed.contains("--proxy-server=127.0.0.1:9") && sealed.contains("MAP * ~NOTFOUND") && sealed.contains("<-loopback>")
+    assert !browser_args(true).contains("proxy-server") && browser_args(true).contains("disable_non_proxied_udp")
+}
+
+test "the rule answers in UTF-16" {
+    let out = Vec.filled<u16>(200, 7)
+    let page = std.utf16.utf8_to_utf16("\\\\?\\C:\\s\\a.html")
+    let url = std.utf16.utf8_to_utf16("paperview-page://${site_of("C:\\s\\")}/x.png")
+    assert rule(0, 0, url, page, mut out.slice_mut(0, 200)) == FILE
+    assert list_of(out.view_of()[0..15]) == ["\\\\?\\C:\\s\\x.png"]
+    assert rule(0, 0, url, page, mut out.slice_mut(0, 5)) == STOP
+}
+
+test "the rule finds a file in the folder it's in" {
+    let text = ""
+    assert decide(3, 0, "\\\\?\\C:\\s\\x.png", "C:\\s", mut text) == PASS
+    assert decide(3, 0, "\\\\?\\C:\\x.png", "C:\\", mut text) == PASS
+    assert decide(3, 0, "\\\\?\\UNC\\a\\b\\x.png", "\\\\a\\b", mut text) == PASS
+    assert decide(3, 0, "\\\\?\\C:\\s2\\x.png", "C:\\s", mut text) == STOP
+}
+
+test "lists and codes" {
+    assert list_of([65, 0, 66, 67, 0]) == ["A", "BC"]
+    assert error_of(6) == .Closed && error_of(UNSUPPORTED) == .Unsupported && error_of(1400) == .NoWindow && error_of(21) == .NotReady
+    assert trouble(0, 9) is .None && trouble(4, 0) == .Some("This page stopped working.")
+    assert fit_zoom(9.0) == MAX_ZOOM && fit_zoom(0.0) == MIN_ZOOM && fit_zoom(0.0 / 0.0) == 1.0
+}
+
+test "Host.Live says so where there is no WebView2" {
+    provide { Web, Host.Live } {
+        assert !Host.available()
+        assert (try Host.open(0, "/a/b.html")) == .Err(.Unsupported)
+    }
+}
+
+test "Host.Memory follows the rules of a page" {
+    provide { Host.Memory } {
+        let h = Host.open(0, "/docs/a.html")?
+        assert Host.state(h)?.loading && !Host.state(h)?.ready
+        assert (try Host.find(h, "x", true)) is .Err(.NotReady)
+        MemoryPages.load(h, "A page")?
+        assert Host.state(h)?.title == "A page"
+        assert !MemoryPages.request(h, "https://a.example/x.js")? && !MemoryPages.request(h, "https://a.example/y.js")?
+        assert Host.state(h)?.wants_internet && Host.state(h)?.sites == ["a.example"]
+        Host.allow_internet(h, true)?
+        assert !Host.state(h)?.wants_internet && MemoryPages.request(h, "https://a.example/x.js")?
+        MemoryPages.click(h, "https://b.example/", false)?
+        MemoryPages.click(h, "https://c.example/", true)?
+        MemoryPages.click(h, url_for("/docs/b.html"), true)?
+        assert Host.take_links(h)? == ["https://c.example/"] && Host.take_links(h)?.is_empty()
+        assert Host.take_files(h)? == ["/docs/b.html"]
+        MemoryPages.press(h, Key { code: 'C', name: "c", ctrl: true })?
+        MemoryPages.press(h, Key { code: 'B', name: "b", ctrl: true })?
+        assert Host.take_keys(h)? == [Key { code: 'B', name: "b", ctrl: true }]
+        MemoryPages.ask(h, Dialog { kind: .Prompt, message: "Name?", text: "" })?
+        Host.answer(h, true, "me")?
+        assert Host.state(h)?.dialog is .None && MemoryPages.answers(h)? == [(true, "me")]
+        Host.close(h)?
+        assert (try Host.state(h)) == .Err(.Closed) && MemoryPages.open_count() == 0
+    }
+}

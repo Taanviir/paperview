@@ -1,0 +1,484 @@
+/// `Host.Live`, on the C calls in `shell_abi.h`.
+namespace winshell
+
+pub extern service Shell {
+    fn answer_len() -> u64 = "pv_shell_answer_len"
+    fn answer(mut out: [u16]) -> u64 = "pv_shell_answer"
+    fn window(wanted: u64, mut window: u64) -> u32 = "pv_shell_window"
+    fn open_dialog(owner: u64, title: [u16], folder: [u16], pick_folders: u32, many: u32) -> u32 = "pv_shell_open_dialog"
+    fn save_dialog(owner: u64, title: [u16], folder: [u16], name: [u16], filter: [u16], ext: [u16]) -> u32 = "pv_shell_save_dialog"
+    fn open(target: [u16]) -> u32 = "pv_shell_open"
+    fn open_with(owner: u64, path: [u16]) -> u32 = "pv_shell_open_with"
+    fn reveal(path: [u16]) -> u32 = "pv_shell_reveal"
+    fn runs(path: [u16]) -> u32 = "pv_shell_runs"
+    fn reg_value(key: [u16], name: [u16], mut number: u32) -> u32 = "pv_shell_reg_value"
+    fn reg_keys(key: [u16]) -> u32 = "pv_shell_reg_keys"
+    fn drives() -> u32 = "pv_shell_drives"
+    fn folder(which: u32) -> u32 = "pv_shell_folder"
+    fn names(pattern: [u16]) -> u32 = "pv_shell_names"
+    fn make_folder(path: [u16]) -> u32 = "pv_shell_make_folder"
+    fn drop_folder(path: [u16]) -> u32 = "pv_shell_drop_folder"
+    fn move_item(from: [u16], to: [u16], copy_files: u32) -> u32 = "pv_shell_move"
+    fn copy_into(from: [u16], folder: [u16]) -> u32 = "pv_shell_copy_into"
+    fn erase(path: [u16]) -> u32 = "pv_shell_erase"
+    fn recycle(paths: [u16]) -> u32 = "pv_shell_recycle"
+    fn volume(path: [u16], mut kind: u32) -> u32 = "pv_shell_volume"
+    fn measure(path: [u16], mut bytes: u64, mut items: u64) -> u32 = "pv_shell_measure"
+    fn is_folder(path: [u16], mut folder: u32) -> u32 = "pv_shell_is_folder"
+    fn clip_text() -> u32 = "pv_shell_clip_text"
+    fn clip_set(format: u32, data: [u8]) -> u32 = "pv_shell_clip_set"
+    fn print_start(owner: u64, title: [u16], pages: u32, mut ranges: [u32], mut used: u32) -> u32 = "pv_shell_print_start"
+    fn print_sheet(landscape: u32, mut paper: [i32]) -> u32 = "pv_shell_print_sheet"
+    fn print_picture(bgrx: [u8], w: u32, h: u32, x: i32, y: i32, dw: i32, dh: i32) -> u32 = "pv_shell_print_picture"
+    fn print_end(keep: u32) -> u32 = "pv_shell_print_end"
+    fn warm_up() = "pv_shell_warm_up"
+    fn hide() = "pv_shell_hide"
+    fn reader() -> u32 = "pv_shell_reader"
+    fn accept_drops(window: u64) -> u32 = "pv_shell_accept_drops"
+    fn take_drops() -> u32 = "pv_shell_take_drops"
+    fn start(program: [u16], args: [u16]) -> u32 = "pv_shell_start"
+    fn program() -> u32 = "pv_shell_program"
+    fn note_recent(path: [u16]) -> u32 = "pv_shell_note_recent"
+    fn picture_open(path: [u16], mut w: u32, mut h: u32) -> u32 = "pv_shell_picture_open"
+    fn picture_take(mut out: [u8]) -> u32 = "pv_shell_picture_take"
+    fn place_get(mut out: [i32]) -> u32 = "pv_shell_place_get"
+    fn place_set(place: [i32]) -> u32 = "pv_shell_place_set"
+    fn frame_set(bar: [i32]) -> u32 = "pv_shell_frame_set"
+    fn frame_get(mut out: [i32]) -> u32 = "pv_shell_frame_get"
+    fn take_presses(mut out: [i32]) -> u32 = "pv_shell_take_presses"
+    fn drag_out(window: u64, paths: [u16], mut taken: u32) -> u32 = "pv_shell_drag_out"
+    fn single(name: [u16], args: [u16], mut first: u32) -> u32 = "pv_shell_single"
+    fn take_messages() -> u32 = "pv_shell_take_messages"
+    fn fetch(url: [u16], path: [u16]) -> u32 = "pv_shell_fetch"
+    fn fetched() -> u32 = "pv_shell_fetched"
+    fn icon_px(window: u64, big: u32) -> u32 = "pv_shell_icon_px"
+    fn set_icon(window: u64, big: u32, px: u32, image: [u8]) -> u32 = "pv_shell_set_icon"
+}
+
+const UNSUPPORTED: u32 = 0xffffffff
+priv const FILE_NOT_FOUND: u32 = 2
+priv const NOT_SAME_DEVICE: u32 = 17
+priv const CANCELLED: u32 = 1223
+priv const ABORTED: u32 = 0x80004004
+priv const FIXED_DRIVE: u32 = 3
+priv const TEXT_FORMAT: u32 = 13
+priv const FILES_FORMAT: u32 = 15
+priv const PICTURE_FORMAT: u32 = 17
+
+priv const THEME: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"
+priv const LXSS: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Lxss"
+priv const BIN: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume"
+priv const RULES: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer"
+
+pub fn error_of(code: u32) -> Error {
+    if code == UNSUPPORTED { return .Unsupported }
+    if code == 80 || code == 183 { return .Exists }
+    if code == 2 || code == 3 { return .Missing }
+    if code == 5 || code == 19 || code == 32 || code == 33 { return .Denied }
+    if code == 39 || code == 112 { return .Full }
+    if code == 1400 || code == 1444 { return .NoWindow }
+    .Failed { code }
+}
+
+priv fn done(code: u32) fails { Error } {
+    if code != 0 { fail error_of(code) }
+}
+
+priv fn wide(s: str) -> Vec<u16> { std.sys.utf8_to_utf16_nul(s) }
+
+priv fn answers() -> Vec<str> needs { Shell } {
+    let n = Shell.answer_len()
+    if n == 0 { return [] }
+    let units = Vec.filled<u16>(n, 0)
+    let got = Shell.answer(mut units.slice_mut(0, n))
+    if got == n { texts_of(units) } else { [] }
+}
+
+fn last(move v: Vec<str>) -> Option<str> { (try v.pop()).ok() }
+
+priv fn first_answer() -> str needs { Shell } { last(answers()) ?? "" }
+
+/// The window dialogs belong to, or 0 before there is one.
+priv fn owner() -> u64 needs { Shell } {
+    let w: u64 = 0
+    let _ = Shell.window(0, mut w)
+    w
+}
+
+priv fn window_of(wanted: u64) -> u64 needs { Shell } fails { Error } {
+    let w: u64 = 0
+    done(Shell.window(wanted, mut w))?
+    w
+}
+
+priv fn number(key: str, name: str) -> Option<u32> needs { Shell } {
+    let n: u32 = 0
+    if Shell.reg_value(wide(key), wide(name), mut n) == 0 { .Some(n) } else { .None }
+}
+
+priv fn setting(key: str, name: str) -> Option<str> needs { Shell } {
+    let n: u32 = 0
+    if Shell.reg_value(wide(key), wide(name), mut n) != 0 { return .None }
+    last(answers())
+}
+
+priv fn folder_path(which: u32) -> str needs { Shell } fails { Error } {
+    done(Shell.folder(which))?
+    first_answer()
+}
+
+priv fn there(path: str) -> bool needs { Shell } {
+    let folder: u32 = 0
+    Shell.is_folder(wide(long_path(path)), mut folder) == 0
+}
+
+/// Fails unless Windows would put `path`, `bytes` big, in the Recycle Bin.
+fn check_bin(path: str, bytes: u64) needs { Shell } fails { Error } {
+    if path.starts_with("\\\\") || is_root(path) { fail .NoBin }
+    let kind: u32 = 0
+    done(Shell.volume(wide(path), mut kind))?
+    let volume = first_answer()
+    if kind != FIXED_DRIVE { fail .NoBin }
+    if number(RULES, "NoRecycleFiles") is .Some(n) && n != 0 { fail .NoBin }
+    let open = volume.find("{") ?? volume.len()
+    let end = volume.find("}") ?? volume.len()
+    if end == volume.len() || open > end { fail .NoBin }
+    let key = "$BIN\\${volume[open..end + 1]}"
+    if number(key, "NukeOnDelete") is .Some(n) && n != 0 { fail .NoBin }
+    if number(key, "MaxCapacity") is .Some(mb) && bytes > mb.to_u64() * 1048576 { fail .NoBin }
+}
+
+priv fn size_of_tree(path: str) -> (u64, u64) needs { Shell } fails { Error } {
+    let bytes: u64 = 0
+    let items: u64 = 0
+    done(Shell.measure(wide(long_path(path)), mut bytes, mut items))?
+    (bytes, items)
+}
+
+/// Windows can't move a folder to another drive in one step. This copies it under a name of our
+/// own, checks the copy, gives it the real name, and only then removes the original.
+fn move_folder_across(from: str, folder: str, to: str) needs { Shell } fails { Error } {
+    if there(to) { fail .Exists }
+    let before = size_of_tree(from)?
+    let stage = ""
+    for i in 0..100 {
+        stage = join(folder, ".paperview-moving-$i")
+        let code = Shell.make_folder(wide(long_path(stage)))
+        if code == 0 { break }
+        if i == 99 || !(error_of(code) is .Exists) { fail error_of(code) }
+    }
+    try {
+        done(Shell.copy_into(wide(from), wide(stage)))?
+        let copy = join(stage, base_name(from))
+        if size_of_tree(copy)? != before { fail .Failed { code: 13 } }
+        done(Shell.move_item(wide(long_path(copy)), wide(long_path(to)), 0))?
+    } catch {
+        e => {
+            let _ = Shell.erase(wide(stage))
+            fail e
+        }
+    }
+    let _ = Shell.drop_folder(wide(long_path(stage)))
+    if Shell.erase(wide(from)) != 0 || there(from) { fail .Leftover { path: to.clone() } }
+}
+
+pub layer Host.Live: Host needs { Shell } {
+    fn open_dialog(title: str, folder: Option<str>, pick_folders: bool, many: bool) -> Vec<str> fails { Error } {
+        check_text("title", title, 1024)?
+        let at = if folder is .Some(f) { win_path(f)? } else { "" }
+        let code = Shell.open_dialog(owner(), wide(title), wide(at), if pick_folders { 1 } else { 0 }, if many { 1 } else { 0 })
+        if code == CANCELLED { return [] }
+        done(code)?
+        answers()
+    }
+
+    fn save_dialog(title: str, folder: Option<str>, name: str, exts: [str]) -> Option<str> fails { Error } {
+        check_text("title", title, 1024)?
+        check_exts(exts)?
+        let at = if folder is .Some(f) { win_path(f)? } else { "" }
+        let start = if name.is_empty() { "" } else { clean_name(name)? }
+        let filter = std.text.join(["*.$e" for e in exts], ";")
+        let ext = if exts.is_empty() { "" } else { exts[0].clone() }
+        let code = Shell.save_dialog(owner(), wide(title), wide(at), wide(start), wide(filter), wide(ext))
+        if code == CANCELLED { return .None }
+        done(code)?
+        last(answers())
+    }
+
+    fn dark_mode() -> bool fails { Error } {
+        let light: u32 = 0
+        let code = Shell.reg_value(wide(THEME), wide("AppsUseLightTheme"), mut light)
+        if code == FILE_NOT_FOUND { return false }
+        done(code)?
+        light == 0
+    }
+
+    fn reveal(path: str) fails { Error } { done(Shell.reveal(wide(win_path(path)?)))? }
+
+    fn open_with_default(path: str) fails { Error } {
+        let p = wide(win_path(path)?)
+        let runs = Shell.runs(p)
+        if runs == UNSUPPORTED { fail .Unsupported }
+        if runs != 0 || is_program(path) { fail .InvalidInput { message: "Paperview doesn't start programs." } }
+        done(Shell.open(p))?
+    }
+
+    fn open_with_dialog(path: str) fails { Error } {
+        let code = Shell.open_with(owner(), wide(win_path(path)?))
+        if code != CANCELLED { done(code)? }
+    }
+
+    fn open_url(url: str) fails { Error } {
+        check_url(url)?
+        done(Shell.open(wide(url)))?
+    }
+
+    fn recycle(paths: [str]) fails { Error } {
+        check_count(paths.len())?
+        let full: Vec<str> = []
+        for p in paths { full.push(win_path(p)?) }
+        let total: u64 = 0
+        for p in full {
+            if p.starts_with("\\\\") { fail .NoBin }
+            total += size_of_tree(p)?.0
+        }
+        for p in full { check_bin(p, total)? }
+        let code = Shell.recycle(wide_list(full))
+        if code == ABORTED || code == CANCELLED { fail .NoBin }
+        done(code)?
+    }
+
+    fn new_folder(folder: str, name: str) -> str fails { Error } {
+        let to = join(win_path(folder)?, clean_name(name)?)
+        done(Shell.make_folder(wide(long_path(to))))?
+        to
+    }
+
+    fn rename(path: str, name: str) -> str fails { Error } {
+        let from = win_path(path)?
+        if is_root(from) { fail .InvalidInput { message: "A whole drive can't be renamed." } }
+        let to = join(folder_of(from), clean_name(name)?)
+        if to != from { done(Shell.move_item(wide(long_path(from)), wide(long_path(to)), 0))? }
+        to
+    }
+
+    fn move_to(path: str, folder: str) -> str fails { Error } {
+        let from = win_path(path)?
+        let into = win_path(folder)?
+        let to = move_target(from, into)?
+        let is_folder: u32 = 0
+        done(Shell.is_folder(wide(long_path(from)), mut is_folder))?
+        let code = Shell.move_item(wide(long_path(from)), wide(long_path(to)), if is_folder == 0 { 1 } else { 0 })
+        if code == NOT_SAME_DEVICE && is_folder != 0 {
+            move_folder_across(from, into, to)?
+            return to
+        }
+        done(code)?
+        if there(from) { fail .Leftover { path: move to } }
+        to
+    }
+
+    fn clipboard_text() -> str fails { Error } {
+        done(Shell.clip_text())?
+        first_answer()
+    }
+
+    fn set_clipboard_text(text: str) fails { Error } {
+        check_text("text", text, MAX_TEXT)?
+        let data: Vec<u8> = if text.is_empty() { [] } else { units_le(wide(text)) }
+        done(Shell.clip_set(TEXT_FORMAT, data))?
+    }
+
+    fn set_clipboard_files(paths: [str]) fails { Error } {
+        check_count(paths.len())?
+        let full: Vec<str> = []
+        for p in paths { full.push(win_path(p)?) }
+        done(Shell.clip_set(FILES_FORMAT, drop_files(full)))?
+    }
+
+    fn set_clipboard_picture(p: Picture) fails { Error } { done(Shell.clip_set(PICTURE_FORMAT, dib_v5(p)?))? }
+
+    fn drives() -> Vec<str> fails { Error } {
+        let mask = Shell.drives()
+        if mask == UNSUPPORTED { fail .Unsupported }
+        drives_of(mask)
+    }
+
+    fn known_folder(which: Folder) -> str fails { Error } {
+        folder_path(match which { .Documents => 0, .Downloads => 1, .Desktop => 2, .Pictures => 3, .Videos => 4, .Home => 5 })?
+    }
+
+    fn wsl_distros() -> Vec<str> fails { Error } {
+        let code = Shell.reg_keys(wide(LXSS))
+        if code == FILE_NOT_FOUND { return [] }
+        done(code)?
+        let ids = answers()
+        let main = setting(LXSS, "DefaultDistribution") ?? ""
+        let out: Vec<str> = []
+        for first in [true, false] {
+            for id in ids {
+                if (id == main) != first { continue }
+                let .Some(name) = setting("$LXSS\\$id", "DistributionName") else { continue }
+                if !name.is_empty() && !name.starts_with("docker-desktop") { out.push("\\\\wsl.localhost\\$name") }
+            }
+        }
+        out
+    }
+
+    fn print_start(title: str, pages: u64) -> Option<Vec<u64>> fails { Error } {
+        check_text("title", title, 1024)?
+        check_count(pages)?
+        let ranges = Vec.filled<u32>(64, 0)
+        let used: u32 = 0
+        let code = Shell.print_start(window_of(0)?, wide(title), pages.to_u32(), mut ranges.slice_mut(0, 64), mut used)
+        if code == CANCELLED { return .None }
+        done(code)?
+        .Some(picked_pages(ranges.view_of()[0..std.num.min(used.to_u64(), 64)], pages))
+    }
+
+    fn print_page(page: PrintPage) fails { Error } {
+        check_page(page)?
+        let m = Vec.filled<i32>(6, 0)
+        done(Shell.print_sheet(if page.w_pt > page.h_pt { 1 } else { 0 }, mut m.slice_mut(0, 6)))?
+        let at = place(Paper { w: m[0], h: m[1], left: m[2], top: m[3], dpi_x: m[4], dpi_y: m[5] }, page.w_pt, page.h_pt)?
+        done(Shell.print_picture(on_white(page.picture), page.picture.w, page.picture.h, at.x, at.y, at.w, at.h))?
+    }
+
+    fn print_end(keep: bool) fails { Error } { done(Shell.print_end(if keep { 1 } else { 0 }))? }
+
+    fn warm_up() { Shell.warm_up() }
+    fn hide_window() { Shell.hide() }
+    fn has_reader() -> bool { Shell.reader() != 0 }
+    fn accept_drops(window: u64) fails { Error } { done(Shell.accept_drops(window_of(window)?))? }
+
+    fn take_drops() -> Vec<str> fails { Error } {
+        done(Shell.take_drops())?
+        answers()
+    }
+
+    fn run_setup(path: str) fails { Error } {
+        if base_name(path) != "Paperview-Blood-Setup.exe" { fail .Denied }
+        done(Shell.start(wide(win_path(path)?), wide("/S --update")))?
+    }
+
+    fn default_apps() fails { Error } { done(Shell.open(wide("ms-settings:defaultapps?registeredAppUser=Paperview%20Blood")))? }
+
+    fn program() -> str fails { Error } {
+        done(Shell.program())?
+        first_answer()
+    }
+
+    fn note_recent(path: str) fails { Error } { done(Shell.note_recent(wide(win_path(path)?)))? }
+
+    fn read_picture(path: str) -> Picture fails { Error } {
+        let w: u32 = 0
+        let h: u32 = 0
+        done(Shell.picture_open(wide(long_path(win_path(path)?)), mut w, mut h))?
+        let n = w.to_u64() * h.to_u64() * 4
+        let rgba = Vec.filled<u8>(n, 0)
+        done(Shell.picture_take(mut rgba.slice_mut(0, n)))?
+        Picture { w: w, h: h, rgba: rgba }
+    }
+
+    fn window_place() -> Vec<i32> fails { Error } {
+        let out = Vec.filled<i32>(5, 0)
+        done(Shell.place_get(mut out.slice_mut(0, 5)))?
+        out
+    }
+
+    fn place_window(place: [i32]) fails { Error } { done(Shell.place_set(place))? }
+
+    fn set_bar(bar: [i32]) fails { Error } { done(Shell.frame_set(bar))? }
+
+    fn frame() -> Frame fails { Error } {
+        let out = Vec.filled<i32>(4, 0)
+        done(Shell.frame_get(mut out.slice_mut(0, 4)))?
+        Frame { maximized: out[0] != 0, bare: out[1] != 0, hot: out[2], held: out[3] }
+    }
+
+    fn take_presses() -> Vec<Press> {
+        let raw = Vec.filled<i32>(96, 0)
+        let n = Shell.take_presses(mut raw.slice_mut(0, 96)).to_u64()
+        let out: Vec<Press> = []
+        for i in 0..std.num.min(n, 32) {
+            let kind: PressKind = match raw[i * 3] { 1 => .Right, 2 => .Back, 3 => .Forward, 4 => .MenuKey, _ => .Drop }
+            out.push(Press { kind: kind, x: raw[i * 3 + 1], y: raw[i * 3 + 2] })
+        }
+        out
+    }
+
+    fn drag_out(paths: [str]) -> bool fails { Error } {
+        check_count(paths.len())?
+        let full: Vec<str> = []
+        for p in paths { full.push(win_path(p)?) }
+        let taken: u32 = 0
+        done(Shell.drag_out(window_of(0)?, wide_list(full), mut taken))?
+        taken != 0
+    }
+
+    fn system_fonts() -> Vec<str> fails { Error } {
+        let out: Vec<str> = []
+        for dir in [folder_path(7)?, join(folder_path(6)?, "Microsoft\\Windows\\Fonts")] {
+            let code = Shell.names(wide(join(dir, "*")))
+            if error_of(code) is .Missing { continue }
+            done(code)?
+            for name in answers() {
+                if is_font(name) { out.push(join(dir, name)) }
+            }
+        }
+        out
+    }
+
+    fn single_instance(name: str, args: [str]) -> bool fails { Error } {
+        check_instance(name, args)?
+        let first: u32 = 0
+        done(Shell.single(wide(name), wide_list(args), mut first))?
+        first != 0
+    }
+
+    fn take_messages() -> Vec<str> fails { Error } {
+        done(Shell.take_messages())?
+        answers()
+    }
+
+    fn fetch(url: str, path: str) fails { Error } {
+        check_fetch(url)?
+        done(Shell.fetch(wide(url), wide(win_path(path)?)))?
+    }
+
+    fn fetched() -> Fetch fails { Error } {
+        match Shell.fetched() { 0 => .None, 1 => .Busy, 2 => .Done, 3 => .Failed, code => fail error_of(code) }
+    }
+
+    fn set_icon(window: u64, ico: [u8]) fails { Error } {
+        let _ = icon_image(ico, 16)?
+        let w = window_of(window)?
+        for big in [0u32, 1u32] {
+            let px = Shell.icon_px(w, big)
+            done(Shell.set_icon(w, big, px, icon_image(ico, px)?))?
+        }
+    }
+}
+
+/// One bit for each letter, A first.
+pub fn drives_of(mask: u32) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..26 {
+        if (mask >> i.to_u32()) & 1 == 1 { out.push("${"ABCDEFGHIJKLMNOPQRSTUVWXYZ"[i..i + 1]}:\\") }
+    }
+    out
+}
+
+pub fn is_font(name: str) -> bool {
+    let n = std.text.ascii_lower_str(name)
+    n.ends_with(".ttf") || n.ends_with(".otf") || n.ends_with(".ttc") || n.ends_with(".otc")
+}
+
+/// Kinds that run when opened and that Windows' own list of dangerous ones leaves out.
+pub fn is_program(path: str) -> bool {
+    let name = std.text.ascii_lower_str(base_name(path)).trim().clone()
+    for e in [".jar", ".jnlp", ".py", ".pyw", ".pyz", ".pyzw", ".pl", ".rb", ".sh", ".appx", ".msix", ".appinstaller", ".application", ".appref-ms", ".library-ms", ".search-ms", ".settingcontent-ms"] {
+        if name.ends_with(e) { return true }
+    }
+    false
+}

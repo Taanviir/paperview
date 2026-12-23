@@ -1,0 +1,75 @@
+// The C side of `winshell.Shell`. Text is UTF-16 and its last unit is NUL; a list is one text after
+// another, each with its NUL. Calls return 0, a Win32 error code, a failing HRESULT, or
+// PV_UNSUPPORTED. Text answers wait on the calling thread for pv_shell_answer.
+#ifndef PV_SHELL_ABI_H
+#define PV_SHELL_ABI_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define PV_UNSUPPORTED 0xFFFFFFFFu
+
+uint64_t pv_shell_answer_len(void);
+uint64_t pv_shell_answer(uint16_t *out, size_t cap);
+
+uint32_t pv_shell_window(uint64_t wanted, uint64_t *window);
+uint32_t pv_shell_open_dialog(uint64_t owner, const uint16_t *title, size_t title_n, const uint16_t *folder, size_t folder_n, uint32_t pick_folders, uint32_t many);
+uint32_t pv_shell_save_dialog(uint64_t owner, const uint16_t *title, size_t title_n, const uint16_t *folder, size_t folder_n, const uint16_t *name, size_t name_n, const uint16_t *filter, size_t filter_n, const uint16_t *ext, size_t ext_n);
+uint32_t pv_shell_open(const uint16_t *target, size_t target_n);
+uint32_t pv_shell_open_with(uint64_t owner, const uint16_t *path, size_t path_n);
+uint32_t pv_shell_reveal(const uint16_t *path, size_t path_n);
+uint32_t pv_shell_runs(const uint16_t *path, size_t path_n);
+
+uint32_t pv_shell_reg_value(const uint16_t *key, size_t key_n, const uint16_t *name, size_t name_n, uint32_t *number);
+uint32_t pv_shell_reg_keys(const uint16_t *key, size_t key_n);
+uint32_t pv_shell_drives(void);
+uint32_t pv_shell_folder(uint32_t which);
+uint32_t pv_shell_names(const uint16_t *pattern, size_t pattern_n);
+
+uint32_t pv_shell_make_folder(const uint16_t *path, size_t path_n);
+uint32_t pv_shell_drop_folder(const uint16_t *path, size_t path_n);
+uint32_t pv_shell_move(const uint16_t *from, size_t from_n, const uint16_t *to, size_t to_n, uint32_t copy_files);
+uint32_t pv_shell_copy_into(const uint16_t *from, size_t from_n, const uint16_t *folder, size_t folder_n);
+uint32_t pv_shell_erase(const uint16_t *path, size_t path_n);
+uint32_t pv_shell_recycle(const uint16_t *paths, size_t paths_n);
+uint32_t pv_shell_volume(const uint16_t *path, size_t path_n, uint32_t *kind);
+uint32_t pv_shell_measure(const uint16_t *path, size_t path_n, uint64_t *bytes, uint64_t *items);
+uint32_t pv_shell_is_folder(const uint16_t *path, size_t path_n, uint32_t *folder);
+
+uint32_t pv_shell_clip_text(void);
+uint32_t pv_shell_clip_set(uint32_t format, const uint8_t *data, size_t n);
+
+uint32_t pv_shell_print_start(uint64_t owner, const uint16_t *title, size_t title_n, uint32_t pages, uint32_t *ranges, size_t cap, uint32_t *used);
+uint32_t pv_shell_print_sheet(uint32_t landscape, int32_t *paper, size_t cap);
+uint32_t pv_shell_print_picture(const uint8_t *bgrx, size_t n, uint32_t w, uint32_t h, int32_t x, int32_t y, int32_t dw, int32_t dh);
+uint32_t pv_shell_print_end(uint32_t keep);
+
+uint32_t pv_shell_start(const uint16_t *program, size_t program_n, const uint16_t *args, size_t args_n);
+uint32_t pv_shell_program(void);
+uint32_t pv_shell_note_recent(const uint16_t *path, size_t path_n);
+uint32_t pv_shell_accept_drops(uint64_t window);
+// Decodes a picture with what Windows has. Take its RGBA rows next.
+uint32_t pv_shell_picture_open(const uint16_t *path, size_t path_n, uint32_t *w, uint32_t *h);
+uint32_t pv_shell_picture_take(uint8_t *out, size_t n);
+// x, y, width, height and whether it's maximized.
+uint32_t pv_shell_place_get(int32_t *out, size_t n);
+uint32_t pv_shell_place_set(const int32_t *in, size_t n);
+void pv_shell_warm_up(void);
+void pv_shell_hide(void);
+uint32_t pv_shell_reader(void);
+uint32_t pv_shell_frame_set(const int32_t *bar, size_t n);
+uint32_t pv_shell_frame_get(int32_t *out, size_t n);
+uint32_t pv_shell_take_drops(void);
+// Three numbers each: 1 right, 2 back, 3 forward, 4 the menu key, 5 a drop, then x and y in pixels.
+uint32_t pv_shell_take_presses(int32_t *out, size_t n);
+uint32_t pv_shell_drag_out(uint64_t window, const uint16_t *paths, size_t paths_n, uint32_t *taken);
+uint32_t pv_shell_single(const uint16_t *name, size_t name_n, const uint16_t *args, size_t args_n, uint32_t *first);
+uint32_t pv_shell_take_messages(void);
+// Downloads on a thread of its own. pv_shell_fetched: 0 nothing asked, 1 busy, 2 done, 3 failed.
+uint32_t pv_shell_fetch(const uint16_t *url, size_t url_n, const uint16_t *path, size_t path_n);
+uint32_t pv_shell_fetched(void);
+
+uint32_t pv_shell_icon_px(uint64_t window, uint32_t big);
+uint32_t pv_shell_set_icon(uint64_t window, uint32_t big, uint32_t px, const uint8_t *image, size_t n);
+
+#endif

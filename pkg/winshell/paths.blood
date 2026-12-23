@@ -1,0 +1,110 @@
+/// Windows paths and names, checked before Windows sees them.
+namespace winshell
+
+priv fn bad(message: str) -> Error { .InvalidInput { message: message.clone() } }
+
+/// Turns `/` into `\` and drops doubled and trailing separators. Only full paths pass: `C:\...` or
+/// `\\server\share...`, without `.` or `..`.
+pub fn win_path(path: str) -> str fails { Error } {
+    check_text("path", path, MAX_PATH_UNITS)?
+    let p = path.replace("/", "\\")
+    let share = p.starts_with("\\\\")
+    if p.starts_with("\\\\?\\") || p.starts_with("\\\\.\\") { fail bad("Device paths can't be used.") }
+    if !share && (p.len() < 3 || !std.text.is_ascii_alpha(p.byte(0)) || p.byte(1) != ':' || p.byte(2) != '\\') { fail bad("That isn't a full path.") }
+    let head = p[0..if share { 2 } else { 3 }].clone()
+    let kept: Vec<str> = []
+    let rest = p[head.len()..p.len()].clone()
+    for part in rest.split("\\") {
+        if part.is_empty() { continue }
+        if part == "." || part == ".." { fail bad("That isn't a full path.") }
+        for i in 0..part.len() {
+            if unfit(part.byte(i)) { fail bad("That path has characters Windows doesn't allow.") }
+        }
+        kept.push(part.clone())
+    }
+    if share && kept.len() < 2 { fail bad("That isn't a full path.") }
+    "$head${std.text.join(kept, "\\")}"
+}
+
+/// `win_path`, and for tests off Windows also `/full/paths`, left as they are.
+pub fn any_path(path: str) -> str fails { Error } {
+    if path.starts_with("/") && !path.starts_with("//") {
+        check_text("path", path, MAX_PATH_UNITS)?
+        return path.clone()
+    }
+    win_path(path)?
+}
+
+priv fn unfit(b: u8) -> bool {
+    b < ' ' || b == '<' || b == '>' || b == '"' || b == '|' || b == '?' || b == '*' || b == ':'
+}
+
+/// A name for a file or folder, trimmed.
+pub fn clean_name(name: str) -> str fails { Error } {
+    let n = name.trim().clone()
+    let ok = !n.is_empty() && !n.ends_with(".") && std.utf16.utf8_to_utf16(n).len() <= 255
+    for i in 0..n.len() {
+        let b = n.byte(i)
+        if unfit(b) || b == '\\' || b == '/' { ok = false }
+    }
+    if !ok { fail bad("A name can't be empty, end with a dot, or contain \\ / : * ? \" < > |") }
+    if is_device(n) { fail bad("Windows keeps that name for itself.") }
+    n
+}
+
+priv fn is_device(name: str) -> bool {
+    let stem = std.text.ascii_lower_str(name.split(".")[0].trim())
+    if stem == "con" || stem == "prn" || stem == "aux" || stem == "nul" { return true }
+    stem.len() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) && stem.byte(3) >= '1' && stem.byte(3) <= '9'
+}
+
+priv fn cut(path: str) -> u64 {
+    loop (i: u64 = path.len()) {
+        if i == 0 { break 0 }
+        if path.byte(i - 1) == '\\' || path.byte(i - 1) == '/' { break i }
+        continue(i - 1)
+    }
+}
+
+pub fn is_root(path: str) -> bool {
+    if path.starts_with("\\\\") {
+        let seps: u64 = 0
+        for i in 2..path.len() { if path.byte(i) == '\\' { seps += 1 } }
+        return seps <= 1
+    }
+    path.len() <= 3 && !path.starts_with("/") || path == "/"
+}
+
+pub fn base_name(path: str) -> str { path[cut(path)..path.len()].clone() }
+
+/// The folder a path is in, keeping the separator of a drive's root.
+pub fn folder_of(path: str) -> str {
+    let c = cut(path)
+    if c == 0 { return "" }
+    if c == 1 || c == 3 && path.byte(1) == ':' { return path[0..c].clone() }
+    path[0..c - 1].clone()
+}
+
+pub fn join(folder: str, name: str) -> str {
+    if folder.ends_with("\\") || folder.ends_with("/") { return "$folder$name" }
+    if folder.starts_with("/") { "$folder/$name" } else { "$folder\\$name" }
+}
+
+/// Where `path` goes when it's put in `folder`.
+pub fn move_target(path: str, folder: str) -> str fails { Error } {
+    if is_root(path) { fail bad("A whole drive can't be moved.") }
+    let name = base_name(path)
+    let to = join(folder, name)
+    if std.text.eq_ignore_ascii_case(to, path) { fail bad("\"$name\" is already in that folder.") }
+    let at = to.len()
+    if at > path.len() && std.text.eq_ignore_ascii_case(to[0..to.floor_char_boundary(path.len())], path) && (to.byte(path.len()) == '\\' || to.byte(path.len()) == '/') {
+        fail bad("\"$name\" can't go inside itself.")
+    }
+    to
+}
+
+/// The spelling Windows needs for paths past its old limit of 260.
+pub fn long_path(path: str) -> str {
+    if path.len() < 240 { return path.clone() }
+    if path.starts_with("\\\\") { "\\\\?\\UNC\\${path[2..path.len()]}" } else { "\\\\?\\$path" }
+}

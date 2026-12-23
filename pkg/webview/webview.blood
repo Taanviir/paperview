@@ -1,0 +1,227 @@
+/// HTML files shown as pages. A page runs its own code, so it gets a browser of its own with nothing
+/// of Paperview's in it: no files but those `serve.blood` allows, no permissions, and no internet
+/// until the user allows it.
+///
+/// Open a file, `place` it, and call `state` on every turn of the window's loop. Leave the page's
+/// place in the window clear with `ui.Style { vibrancy: true }`: what `ui` draws lies above the page.
+namespace webview
+
+pub const MIN_ZOOM: f64 = 0.3
+pub const MAX_ZOOM: f64 = 4.0
+
+@derive(Eq, Show)
+pub enum Error {
+    /// This isn't Windows.
+    Unsupported
+    /// The handle was closed, or never opened.
+    Closed
+    /// No window of this program to show it in, or it belongs to another thread.
+    NoWindow
+    /// The page isn't showing yet.
+    NotReady
+    InvalidInput { message: str }
+    Failed { message: str }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Handle {
+    priv raw: u64
+}
+
+@derive(Eq, Show)
+pub enum Pdf {
+    None
+    Writing
+    Done
+    Failed { message: str }
+}
+
+@derive(Copy, Eq, Show)
+pub enum DialogKind { Alert, Confirm, Prompt }
+
+/// A question the page asks. It waits, and nothing in it moves, until `answer`.
+@derive(Eq, Show)
+pub struct Dialog {
+    kind: DialogKind
+    /// The page's own words. Say so when showing them.
+    message: str
+    /// What a prompt starts with.
+    text: str
+}
+
+@derive(Eq, Show)
+pub struct State {
+    /// The page is up. What was asked of it before then is done once it is.
+    ready: bool = false
+    title: str = ""
+    /// The made-up address the page is served from.
+    address: str = ""
+    loading: bool = false
+    /// Why it can't be shown, or what went wrong. `reload` tries again.
+    failed: Option<str> = .None
+    /// It asked for something on the internet and didn't get it.
+    wants_internet: bool = false
+    /// The sites it asked for, up to 20.
+    sites: Vec<str> = []
+    zoom: f64 = 1.0
+    /// How many times the text to find is there, and which one is shown, from 1.
+    matches: u32 = 0
+    match_at: u32 = 0
+    focused: bool = false
+    can_go_back: bool = false
+    can_go_forward: bool = false
+    pdf: Pdf = .None
+    dialog: Option<Dialog> = .None
+}
+
+/// A key pressed while the page had the focus. `code` is Windows' number for it, `name` a small
+/// letter or digit, `f1` to `f24`, `escape`, `left`, `right`, `up`, `down` and the like.
+@derive(Eq, Show)
+pub struct Key {
+    code: u32
+    name: str
+    ctrl: bool = false
+    shift: bool = false
+    alt: bool = false
+    repeat: bool = false
+}
+
+/// Everything here belongs to the thread that made the window.
+pub service Host {
+    /// Whether this PC has the browser engine.
+    fn available() -> bool
+    /// Starts loading an .html or .htm file, hidden until `place`. `window` is an HWND, or 0 or a
+    /// `ui.Window.host_handle` for the window `ui` made.
+    fn open(window: u64, file: str) -> Handle fails { Error }
+    /// Lets the browser of a page opened before there's a window get going.
+    fn begin(handle: Handle)
+    /// Everything the page stored is deleted with it.
+    fn close(handle: Handle) fails { Error }
+    /// Where the page goes, in pixels of the window.
+    fn place(handle: Handle, x: i32, y: i32, w: u32, h: u32, visible: bool) fails { Error }
+    /// Leaves part of the page out, in the window's pixels, for a menu to show there. None when
+    /// `w` is 0.
+    fn holes(handle: Handle, at: [i32]) fails { Error }
+    /// Shows this text in place of the file, which isn't touched, scrolled to where the page was.
+    fn show_draft(handle: Handle, text: str) fails { Error }
+    fn reload(handle: Handle) fails { Error }
+    fn back(handle: Handle) fails { Error }
+    fn forward(handle: Handle) fails { Error }
+    /// Kept between `MIN_ZOOM` and `MAX_ZOOM`.
+    fn zoom(handle: Handle, factor: f64) fails { Error }
+    /// Shows the next place `text` is at, or the one before.
+    fn find(handle: Handle, text: str, forward: bool) fails { Error }
+    fn stop_find(handle: Handle) fails { Error }
+    fn focus(handle: Handle) fails { Error }
+    /// Gives the keyboard back to the window.
+    fn blur(handle: Handle) fails { Error }
+    fn state(handle: Handle) -> State fails { Error }
+    /// Loads the page again with or without the internet, in a new browser that knows nothing of
+    /// what the page did before.
+    fn allow_internet(handle: Handle, allow: bool) fails { Error }
+    /// Links the user clicked that lead out of the page's folder: http, https and mailto. Ask before
+    /// opening one, showing its address, since a page can put what it knows in it.
+    fn take_links(handle: Handle) -> Vec<str> fails { Error }
+    /// Files in the page's folder that the user clicked a link to.
+    fn take_files(handle: Handle) -> Vec<str> fails { Error }
+    /// Shortcuts pressed while the page had the focus.
+    fn take_keys(handle: Handle) -> Vec<Key> fails { Error }
+    /// Answers `State.dialog`. `text` is what a prompt was given.
+    fn answer(handle: Handle, accept: bool, text: str) fails { Error }
+    /// Starts writing the page as a PDF, laid out the way it asks to be printed. `State.pdf` tells
+    /// when it's done. Replaces the file.
+    fn print_pdf(handle: Handle, path: str) fails { Error }
+}
+
+priv fn bad(message: str) -> Error { .InvalidInput { message: message.clone() } }
+
+/// Turns `/` into `\`. Only full paths pass: `C:\...` or `\\server\share\...`, without `.` or `..`,
+/// and for tests off Windows also `/full/paths`.
+priv fn full_path(path: str) -> str fails { Error } {
+    if path.len() > 32000 { fail bad("The path is too long.") }
+    if std.bytes.find_byte_opt(path, 0) is .Some(_) { fail bad("The path holds a NUL.") }
+    if path.starts_with("/") && !path.starts_with("//") { return path.clone() }
+    let p = path.replace("/", "\\")
+    let share = p.starts_with("\\\\")
+    let drive = p.len() > 3 && std.text.is_ascii_alpha(p.byte(0)) && p.byte(1) == ':' && p.byte(2) == '\\'
+    if !share && !drive || p.starts_with("\\\\?\\") || p.starts_with("\\\\.\\") { fail bad("That isn't a full path.") }
+    let parts = p[if share { 2 } else { 3 }..p.len()].clone().split("\\")
+    for part in parts { if part == "." || part == ".." || !is_plain(part) { fail bad("That isn't a full path.") } }
+    if share && parts.len() < 3 { fail bad("That isn't a full path.") }
+    p
+}
+
+priv fn page_path(path: str) -> str fails { Error } {
+    let p = full_path(path)?
+    let name = std.text.ascii_lower_str(p)
+    if !name.ends_with(".html") && !name.ends_with(".htm") { fail bad("Only .html and .htm files can be shown as pages.") }
+    p
+}
+
+priv fn check_find(text: str) fails { Error } {
+    if text.is_empty() || text.len() > 4096 { fail bad("There's nothing to find.") }
+    if std.bytes.find_byte_opt(text, 0) is .Some(_) { fail bad("The text to find holds a NUL.") }
+}
+
+priv fn check_place(w: u32, h: u32) fails { Error } {
+    if w > 32767 || h > 32767 { fail bad("The page's place is too big.") }
+}
+
+priv fn fit_zoom(z: f64) -> f64 { if std.f64.is_finite(z) { std.f64.clamp(z, MIN_ZOOM, MAX_ZOOM) } else { 1.0 } }
+
+priv const CTRL: u32 = 1
+priv const SHIFT: u32 = 2
+priv const ALT: u32 = 4
+priv const META: u32 = 8
+priv const VK_ESCAPE: u32 = 27
+
+/// What becomes of a key: 0 leaves it to the page, 1 tells Paperview too, 3 keeps it from the page.
+/// The page has the keys for editing text. Any other shortcut is Paperview's.
+priv fn on_key(code: u32, mods: u32) -> u32 {
+    if code == VK_ESCAPE && mods == 0 { return 1 }
+    // Shift, Ctrl, Alt, the Windows keys, and the left and right ones of each.
+    if code >= 16 && code <= 18 || code == 91 || code == 92 || code >= 160 && code <= 165 { return 0 }
+    let ours = if mods & (CTRL | META) != 0 {
+        if mods & ALT != 0 { code == 'H' } else { !(code == 'A' || code == 'C' || code == 'V' || code == 'X' || code == 'Y' || code == 'Z') }
+    } else if mods & ALT != 0 { code == 37 || code == 38 || code == 39 }
+    else { code == 112 || code == 114 || code == 116 || code == 118 || code == 122 }
+    if ours { 3 } else { 0 }
+}
+
+priv fn key_name(code: u32) -> str {
+    if code >= 'A' && code <= 'Z' {
+        let i = (code - 'A').to_u64()
+        return "abcdefghijklmnopqrstuvwxyz"[i..i + 1].clone()
+    }
+    if code >= '0' && code <= '9' { return "${code - '0'}" }
+    if code >= 96 && code <= 105 { return "${code - 96}" }
+    if code >= 112 && code <= 135 { return "f${code - 111}" }
+    match code {
+        8 => "backspace"
+        9 => "tab"
+        13 => "enter"
+        27 => "escape"
+        32 => "space"
+        33 => "pageup"
+        34 => "pagedown"
+        35 => "end"
+        36 => "home"
+        37 => "left"
+        38 => "up"
+        39 => "right"
+        40 => "down"
+        45 => "insert"
+        46 => "delete"
+        107 | 187 => "+"
+        109 | 189 => "-"
+        188 => ","
+        190 => "."
+        _ => ""
+    }
+}
+
+priv fn key_of(packed: u32) -> Key {
+    let mods = packed >> 16
+    let code = packed & 0xffff
+    Key { code, name: key_name(code), ctrl: mods & (CTRL | META) != 0, shift: mods & SHIFT != 0, alt: mods & ALT != 0, repeat: mods & 16 != 0 }
+}

@@ -1,0 +1,223 @@
+/// `Host.Memory`: the same checks as `Host.Live`, with nothing behind them but what a test sets.
+namespace winshell
+
+struct MemoryState {
+    calls: Vec<str> = []
+    replies: Vec<Vec<str>> = []
+    error: Option<Error> = .None
+    dark: bool = false
+    taken: Vec<str> = []
+    text: str = ""
+    drops: Vec<str> = []
+    messages: Vec<str> = []
+}
+
+/// Steers `Host.Memory` and shows what was asked of it.
+pub service MemoryControl {
+    /// What the next dialog returns. Without one, it's cancelled. For the print dialog, any reply
+    /// means every page.
+    fn reply(paths: Vec<str>)
+    /// The next call fails with this.
+    fn fail_next(e: Error)
+    fn set_dark(on: bool)
+    /// A path that new_folder, rename and move_to find in the way.
+    fn take_path(path: str)
+    fn drop_paths(paths: Vec<str>)
+    fn send_messages(args: Vec<str>)
+    /// Each call in order, as its name and its arguments: `rename C:\a.txt b.txt`.
+    fn calls() -> Vec<str>
+}
+
+priv fn asked(s: view std.sync.Shared<std.sync.Mutex<MemoryState>>, line: str) fails { Error } {
+    let e: Option<Error> = .None
+    std.sync.Shared.with_mutex<MemoryState, ()>(s, { mut st =>
+        st.calls.push(line.clone())
+        e = std.mem.take(mut st.error)
+    })
+    if move e is .Some(e) { fail e }
+}
+
+priv fn next_reply(s: view std.sync.Shared<std.sync.Mutex<MemoryState>>) -> Vec<str> {
+    std.sync.Shared.with_mutex<MemoryState, Vec<str>>(s, { mut st => st.replies.remove(0) ?? [] })
+}
+
+priv fn claim(s: view std.sync.Shared<std.sync.Mutex<MemoryState>>, to: str) fails { Error } {
+    if std.sync.Shared.with_mutex<MemoryState, bool>(s, { mut st => st.taken.contains(to) }) { fail .Exists }
+}
+
+priv fn checked(paths: [str]) -> str fails { Error } {
+    check_count(paths.len())?
+    let full: Vec<str> = []
+    for p in paths { full.push(any_path(p)?) }
+    std.text.join(full, " ")
+}
+
+pub layer Host.Memory: Host, MemoryControl {
+    let state: std.sync.Shared<std.sync.Mutex<MemoryState>> = std.sync.Shared.new_mutex<MemoryState>(MemoryState {})
+
+    fn reply(paths: Vec<str>) { std.sync.Shared.with_mutex<MemoryState, ()>(state, { mut st => st.replies.push(paths.clone()) }) }
+    fn fail_next(e: Error) { std.sync.Shared.with_mutex<MemoryState, ()>(state, { mut st => st.error = .Some(e.clone()) }) }
+    fn set_dark(on: bool) { std.sync.Shared.with_mutex<MemoryState, ()>(state, { mut st => st.dark = on }) }
+    fn take_path(path: str) { std.sync.Shared.with_mutex<MemoryState, ()>(state, { mut st => st.taken.push(path.clone()) }) }
+    fn drop_paths(paths: Vec<str>) { std.sync.Shared.with_mutex<MemoryState, ()>(state, { mut st => st.drops = paths.clone() }) }
+    fn send_messages(args: Vec<str>) { std.sync.Shared.with_mutex<MemoryState, ()>(state, { mut st => st.messages = args.clone() }) }
+    fn calls() -> Vec<str> { std.sync.Shared.with_mutex<MemoryState, Vec<str>>(state, { mut st => st.calls.clone() }) }
+
+    fn open_dialog(title: str, folder: Option<str>, pick_folders: bool, many: bool) -> Vec<str> fails { Error } {
+        check_text("title", title, 1024)?
+        if folder is .Some(f) { let _ = any_path(f)? }
+        asked(state, "open_dialog $title $pick_folders $many")?
+        next_reply(state)
+    }
+
+    fn save_dialog(title: str, folder: Option<str>, name: str, exts: [str]) -> Option<str> fails { Error } {
+        check_text("title", title, 1024)?
+        check_exts(exts)?
+        if folder is .Some(f) { let _ = any_path(f)? }
+        if !name.is_empty() { let _ = clean_name(name)? }
+        asked(state, "save_dialog $title $name")?
+        last(next_reply(state))
+    }
+
+    fn dark_mode() -> bool fails { Error } {
+        asked(state, "dark_mode")?
+        std.sync.Shared.with_mutex<MemoryState, bool>(state, { mut st => st.dark })
+    }
+
+    fn reveal(path: str) fails { Error } { asked(state, "reveal ${any_path(path)?}")? }
+    fn open_with_default(path: str) fails { Error } { asked(state, "open_with_default ${any_path(path)?}")? }
+    fn open_with_dialog(path: str) fails { Error } { asked(state, "open_with_dialog ${any_path(path)?}")? }
+
+    fn open_url(url: str) fails { Error } {
+        check_url(url)?
+        asked(state, "open_url $url")?
+    }
+
+    fn recycle(paths: [str]) fails { Error } { asked(state, "recycle ${checked(paths)?}")? }
+
+    fn new_folder(folder: str, name: str) -> str fails { Error } {
+        let to = join(any_path(folder)?, clean_name(name)?)
+        asked(state, "new_folder $to")?
+        claim(state, to)?
+        to
+    }
+
+    fn rename(path: str, name: str) -> str fails { Error } {
+        let from = any_path(path)?
+        let n = clean_name(name)?
+        let to = join(folder_of(from), n)
+        asked(state, "rename $from $n")?
+        if to != from { claim(state, to)? }
+        to
+    }
+
+    fn move_to(path: str, folder: str) -> str fails { Error } {
+        let from = any_path(path)?
+        let into = any_path(folder)?
+        let to = move_target(from, into)?
+        asked(state, "move_to $from $into")?
+        claim(state, to)?
+        to
+    }
+
+    fn clipboard_text() -> str fails { Error } {
+        asked(state, "clipboard_text")?
+        std.sync.Shared.with_mutex<MemoryState, str>(state, { mut st => st.text.clone() })
+    }
+
+    fn set_clipboard_text(text: str) fails { Error } {
+        check_text("text", text, MAX_TEXT)?
+        asked(state, "set_clipboard_text $text")?
+        std.sync.Shared.with_mutex<MemoryState, ()>(state, { mut st => st.text = text.clone() })
+    }
+
+    fn set_clipboard_files(paths: [str]) fails { Error } {
+        asked(state, "set_clipboard_files ${checked(paths)?}")?
+        std.sync.Shared.with_mutex<MemoryState, ()>(state, { mut st => st.text = "" })
+    }
+
+    fn set_clipboard_picture(p: Picture) fails { Error } {
+        check_picture(p)?
+        asked(state, "set_clipboard_picture ${p.w}x${p.h}")?
+        std.sync.Shared.with_mutex<MemoryState, ()>(state, { mut st => st.text = "" })
+    }
+
+    fn drives() -> Vec<str> fails { Error } {
+        asked(state, "drives")?
+        ["C:\\"]
+    }
+
+    fn known_folder(which: Folder) -> str fails { Error } {
+        asked(state, "known_folder $which")?
+        if which is .Home { "C:\\Users\\me" } else { "C:\\Users\\me\\$which" }
+    }
+
+    fn wsl_distros() -> Vec<str> fails { Error } {
+        asked(state, "wsl_distros")?
+        ["\\\\wsl.localhost\\Ubuntu"]
+    }
+
+    fn print_start(title: str, pages: u64) -> Option<Vec<u64>> fails { Error } {
+        check_text("title", title, 1024)?
+        check_count(pages)?
+        asked(state, "print_start $title $pages")?
+        if next_reply(state).is_empty() { .None } else { .Some(picked_pages([], pages)) }
+    }
+
+    fn print_page(page: PrintPage) fails { Error } {
+        check_page(page)?
+        asked(state, "print_page ${page.picture.w}x${page.picture.h}")?
+    }
+
+    fn print_end(keep: bool) fails { Error } { asked(state, "print_end $keep")? }
+    fn accept_drops(window: u64) fails { Error } { asked(state, "accept_drops $window")? }
+
+    fn take_drops() -> Vec<str> fails { Error } { std.sync.Shared.with_mutex<MemoryState, Vec<str>>(state, { mut st => std.mem.take(mut st.drops) }) }
+
+    fn run_setup(path: str) fails { Error } { asked(state, "run_setup $path")? }
+    fn default_apps() fails { Error } { asked(state, "default_apps")? }
+    fn program() -> str fails { Error } { "C:\\Paperview\\Paperview Blood.exe" }
+    fn note_recent(path: str) fails { Error } { asked(state, "note_recent $path")? }
+    fn read_picture(path: str) -> Picture fails { Error } {
+        asked(state, "read_picture $path")?
+        Picture { w: 1, h: 1, rgba: [0, 0, 0, 255] }
+    }
+    fn window_place() -> Vec<i32> fails { Error } { [0, 0, 1100, 760, 0] }
+    fn place_window(place: [i32]) fails { Error } { asked(state, "place_window")? }
+    fn set_bar(bar: [i32]) fails { Error } { asked(state, "set_bar ${bar.len()}")? }
+    fn frame() -> Frame fails { Error } { Frame {} }
+    fn take_presses() -> Vec<Press> { [] }
+    fn warm_up() {}
+    fn hide_window() {}
+    fn has_reader() -> bool { false }
+
+    fn drag_out(paths: [str]) -> bool fails { Error } {
+        asked(state, "drag_out ${paths.len()}")?
+        true
+    }
+
+    fn system_fonts() -> Vec<str> fails { Error } {
+        asked(state, "system_fonts")?
+        []
+    }
+
+    fn single_instance(name: str, args: [str]) -> bool fails { Error } {
+        check_instance(name, args)?
+        asked(state, "single_instance $name")?
+        true
+    }
+
+    fn take_messages() -> Vec<str> fails { Error } { std.sync.Shared.with_mutex<MemoryState, Vec<str>>(state, { mut st => std.mem.take(mut st.messages) }) }
+
+    fn fetch(url: str, path: str) fails { Error } {
+        check_fetch(url)?
+        asked(state, "fetch $url $path")?
+    }
+
+    fn fetched() -> Fetch fails { Error } { .Done }
+
+    fn set_icon(window: u64, ico: [u8]) fails { Error } {
+        let _ = icon_image(ico, 32)?
+        asked(state, "set_icon $window")?
+    }
+}

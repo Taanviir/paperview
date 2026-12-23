@@ -1,0 +1,231 @@
+/// What an HTML file shown as a page may load from this PC: itself, and the styles, scripts,
+/// pictures, fonts and media in its own folder and below. And where it may go: nowhere by itself.
+namespace webview
+
+pub const SCHEME: str = "paperview-page"
+
+/// The web is let through here and stopped in `on_request`, which sees what was asked for. Files on
+/// this PC can't be fetched or framed: once a page is allowed the internet, it could send off
+/// whatever text it can read.
+pub const POLICY: str = "default-src 'self' https: data: blob: 'unsafe-inline' 'unsafe-eval'; connect-src https: wss: data: blob:; frame-src https: data: blob:; worker-src blob:; object-src 'none'; form-action 'none'; base-uri 'self'"
+
+/// A URL of the page longer than this names no file.
+priv const MAX_URL: u64 = 65536
+
+/// The answers of `rule`, which `webview_abi.h` lists too.
+priv const STOP: u32 = 0
+priv const PASS: u32 = 1
+/// Stopped because the page isn't allowed the internet. `out` holds the site.
+priv const WANTS_WEB: u32 = 2
+priv const PAGE: u32 = 3
+priv const FILE: u32 = 4
+/// The user clicked a link that leads out of the folder.
+priv const LINK: u32 = 5
+
+pub fn type_of(path: str) -> Option<str> {
+    let name = last_part(path)
+    let dot: Option<u64> = .None
+    for i in 1..std.num.max(name.len(), 1) { if name.byte(i) == '.' { dot = .Some(i) } }
+    let .Some(at) = dot else { return .None }
+    let t = match std.text.ascii_lower_str(name[at + 1..name.len()].clone()) {
+        "css" => "text/css"
+        "js" | "mjs" => "text/javascript"
+        "png" => "image/png"
+        "jpg" | "jpeg" => "image/jpeg"
+        "gif" => "image/gif"
+        "webp" => "image/webp"
+        "avif" => "image/avif"
+        "bmp" => "image/bmp"
+        "svg" => "image/svg+xml"
+        "ico" => "image/x-icon"
+        "woff" => "font/woff"
+        "woff2" => "font/woff2"
+        "ttf" => "font/ttf"
+        "otf" => "font/otf"
+        "mp4" => "video/mp4"
+        "webm" => "video/webm"
+        "mp3" => "audio/mpeg"
+        "m4a" => "audio/mp4"
+        "wav" => "audio/wav"
+        "ogg" => "audio/ogg"
+        "vtt" => "text/vtt"
+        _ => return .None
+    }
+    .Some(t)
+}
+
+priv fn is_sep(b: u8) -> bool { b == '/' || b == '\\' }
+
+priv fn last_sep(path: str) -> u64 {
+    loop (i: u64 = path.len()) {
+        if i == 0 { break 0 }
+        if is_sep(path.byte(i - 1)) { break i }
+        continue(i - 1)
+    }
+}
+
+priv fn last_part(path: str) -> str { path[last_sep(path)..path.len()].clone() }
+
+/// The folder a file is in, with the separator at its end.
+priv fn home_of(path: str) -> str { path[0..last_sep(path)].clone() }
+
+/// Each folder is a site of its own, so pages from two folders can't see each other's storage.
+priv fn site_of(home: str) -> str {
+    let hash = std.crypto.sha256(std.bytes.of_str(home))
+    let out = ""
+    for i in 0..20 {
+        let b = hash[i].to_u64()
+        out.push("0123456789abcdef"[b >> 4..(b >> 4) + 1])
+        out.push("0123456789abcdef"[b & 15..(b & 15) + 1])
+    }
+    out
+}
+
+priv fn prefix_of(page: str) -> str { "$SCHEME://${site_of(home_of(page))}/" }
+
+pub fn url_for(page: str) -> str {
+    let out = prefix_of(page)
+    let name = last_part(page)
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if std.text.is_ascii_alnum(b) || b == '-' || b == '_' || b == '.' || b == '~' { out.push(name[i..i + 1]) }
+        else {
+            out.push("%")
+            out.push("0123456789ABCDEF"[b.to_u64() >> 4..(b.to_u64() >> 4) + 1])
+            out.push("0123456789ABCDEF"[b.to_u64() & 15..(b.to_u64() & 15) + 1])
+        }
+    }
+    out
+}
+
+priv fn until(s: str, stop: u8) -> str {
+    for i in 0..s.len() { if s.byte(i) == stop { return s[0..i].clone() } }
+    s.clone()
+}
+
+/// Windows opens these names as devices in any folder, whatever follows the first dot.
+priv fn is_device(name: str) -> bool {
+    let stem = std.text.ascii_lower_str(until(until(name, '.'), ':').trim())
+    if stem == "con" || stem == "prn" || stem == "aux" || stem == "nul" || stem == "conin$" || stem == "conout$" { return true }
+    if !stem.starts_with("com") && !stem.starts_with("lpt") { return false }
+    let n = stem[3..stem.len()].clone()
+    n == "¹" || n == "²" || n == "³" || n.len() == 1 && n.byte(0) >= '0' && n.byte(0) <= '9'
+}
+
+/// Whether Windows would take a name as it stands. It drops dots and spaces at the end, and a
+/// colon starts the name of a hidden stream inside the file.
+priv fn is_plain(name: str) -> bool {
+    if name.is_empty() || name.ends_with(".") || name.ends_with(" ") || is_device(name) { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b < ' ' || b == 127 || b == ':' || b == '<' || b == '>' || b == '"' || b == '|' || b == '?' || b == '*' { return false }
+    }
+    true
+}
+
+/// The file a URL of the page names, or none outside its folder.
+pub fn file_for(url: str, page: str) -> Option<str> {
+    let prefix = prefix_of(page)
+    if url.len() > MAX_URL || !url.starts_with(prefix) { return .None }
+    let raw = until(until(url[prefix.len()..url.len()].clone(), '#'), '?')
+    let rel = ""
+    try { std.enc.push_percent_decode(mut rel, raw)? } catch { std.Malformed { .. } => return .None }
+    let parts: Vec<str> = []
+    let all = rel.replace("\\", "/").split("/")
+    for i in 0..all.len() {
+        let part = all[i].clone()
+        if part == ".." {
+            if parts.is_empty() { return .None }
+            parts.truncate(parts.len() - 1)
+        } else if part.is_empty() || part == "." {
+            if i + 1 == all.len() { return .None }
+        } else {
+            if !is_plain(part) { return .None }
+            parts.push(move part)
+        }
+    }
+    if parts.is_empty() { return .None }
+    let home = home_of(page)
+    .Some("$home${std.text.join(parts, if home.ends_with("\\") { "\\" } else { "/" })}")
+}
+
+/// Whether a page in the folder `home` may load the file: a type pages are made of, and nothing
+/// hidden (.env, .git).
+priv fn may_load_from(file: str, home: str) -> bool {
+    if home.is_empty() || !file.starts_with(home) || type_of(file) is .None { return false }
+    for part in file[home.len()..file.len()].clone().replace("\\", "/").split("/") {
+        if part.starts_with(".") || !is_plain(part) { return false }
+    }
+    true
+}
+
+pub fn may_load(file: str, page: str) -> bool { may_load_from(file, home_of(page)) }
+
+/// The part of a URL before its colon, in small letters.
+priv fn scheme_of(url: str) -> str {
+    let end = std.num.min(url.len(), 32)
+    for i in 0..end { if url.byte(i) == ':' { return std.text.ascii_lower_str(url[0..i].clone()) } }
+    ""
+}
+
+priv fn site_in(url: str) -> str {
+    try { std.url.parse_view(url)?.host.to_owned() } catch { std.Malformed { .. } => "the internet" }
+}
+
+/// The page itself, wherever in it the URL points.
+priv fn is_page(url: str, page: str) -> bool {
+    !until(url, '#').contains("?") && file_for(url, page) is .Some(f) && f == page
+}
+
+/// A request for `url` by the page or anything in it.
+priv fn on_request(url: str, page: str, allowed: bool, mut out: str) -> u32 {
+    match scheme_of(url) {
+        s if s == SCHEME => {
+            let .Some(file) = file_for(url, page) else { return STOP }
+            if file == page { return PAGE }
+            if !may_load(file, page) { return STOP }
+            out = file
+            FILE
+        }
+        "data" | "blob" | "about" => PASS
+        "http" | "https" | "ws" | "wss" => {
+            if allowed { return PASS }
+            out = site_in(url)
+            WANTS_WEB
+        }
+        _ => STOP
+    }
+}
+
+/// The page, or a frame in it, wants to be somewhere else. `user`: right after a click or key.
+priv fn on_leave(url: str, page: str, frame: bool, user: bool, mut out: str) -> u32 {
+    let scheme = scheme_of(url)
+    if frame { return if scheme == "https" || scheme == "about" || scheme == "data" || scheme == "blob" { PASS } else { STOP } }
+    if is_page(url, page) { return PASS }
+    on_link(url, page, user, mut out)
+}
+
+/// Where a link goes: another file in the page's folder opens in Paperview, the web in the browser.
+/// Only right after a click or key, so a page can't send the user off by itself.
+priv fn on_link(url: str, page: str, user: bool, mut out: str) -> u32 {
+    if !user || url.len() > MAX_URL { return STOP }
+    if file_for(url, page) is .Some(f) {
+        out = f
+        return FILE
+    }
+    let scheme = scheme_of(url)
+    if scheme != "https" && scheme != "http" && scheme != "mailto" { return STOP }
+    out = url.clone()
+    LINK
+}
+
+/// The headers a file is served with, once it's open and Windows has said where it really is.
+/// `home` is where the page's folder really is. The page itself is wherever the user opened it.
+priv fn on_file(real: str, home: str, page: bool, mut out: str) -> u32 {
+    let kind = if page { "text/html" } else {
+        if !may_load_from(real, home) { return STOP }
+        type_of(real) ?? "application/octet-stream"
+    }
+    out = "Content-Type: $kind\r\nContent-Security-Policy: $POLICY\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nCross-Origin-Resource-Policy: same-origin"
+    PASS
+}

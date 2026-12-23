@@ -1,0 +1,124 @@
+/// What an HTML page may load from this PC.
+namespace webview
+
+priv const PAGE_FILE: str = "/docs/site/a page#1.html"
+
+priv fn at(rel: str) -> Option<str> {
+    let url = try { std.url.resolve(url_for(PAGE_FILE), rel)?.href() } catch { std.Malformed { .. } => return .None }
+    file_for(url, PAGE_FILE)
+}
+
+/// Without a URL parser before it, as a browser that doesn't tidy its addresses would send it.
+priv fn raw(rel: str) -> Option<str> { file_for("${prefix_for_tests()}$rel", PAGE_FILE) }
+priv fn prefix_for_tests() -> str { "paperview-page://${site_of("/docs/site/")}/" }
+
+test "a URL leads to the file beside the page" {
+    assert file_for(url_for(PAGE_FILE), PAGE_FILE) == .Some(PAGE_FILE)
+    assert at("css/a.css") == .Some("/docs/site/css/a.css")
+    assert at("css/a.css?v=2#top") == .Some("/docs/site/css/a.css")
+    assert at("%C3%BCn%C3%AF.png") == .Some("/docs/site/ünï.png")
+    assert raw("css%5Ca.css") == .Some("/docs/site/css/a.css")
+}
+
+test "a URL can't climb out" {
+    assert at("../../secret.css") == .Some("/docs/site/secret.css")
+    for sly in ["..%2f..%2fsecret.css", "%2e%2e%2f%2e%2e%2fsecret.css", "a/..%2f..%2f..%2fx.css", "x%00.css"] { assert at(sly) is .None }
+    for sly in ["../secret.css", "..%5csecret.css", "a/..%5c..%5cx.css", "..\\x.css", "", "/", ".", "a/..", "a.css/", "%ff.css", "%zz.css"] { assert raw(sly) is .None }
+}
+
+test "a name Windows reads another way is no name" {
+    for sly in ["secret.txt:x.css", "x.css::$$DATA", "secret.txt%3Ax.css", "C:/x.css", "a.css.", "a.css%20", "a.css...", "a%20/x.css", "a./x.css", "a*.css", "a%3f.css", "a%7c.css", "a%0a.css"] { assert raw(sly) is .None }
+    for device in ["con.css", "NUL.css", "aux", "PRN.a.css", "com1.css", "LPT9.js", "com%C2%B9.css", "con%20.css", "CONIN$", "nul/a.css"] { assert raw(device) is .None }
+    for fine in ["console.css", "com.css", "com10.css", "auxiliary.js", "nullable.js"] { assert raw(fine) == .Some("/docs/site/$fine") }
+}
+
+test "only the page's own site has files" {
+    let url = url_for(PAGE_FILE)
+    assert file_for(url.replace(site_of("/docs/site/"), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), PAGE_FILE) is .None
+    assert file_for(url_for("/docs/site2/a.html"), PAGE_FILE) is .None
+    assert file_for("file:///etc/passwd", PAGE_FILE) is .None
+    assert file_for("https://${site_of("/docs/site/")}/a.css", PAGE_FILE) is .None
+    assert file_for("paperview-page://${site_of("/docs/site/")}.evil.com/a.css", PAGE_FILE) is .None
+}
+
+test "Windows paths keep their separators" {
+    let page = "C:\\Docs\\Site\\index.html"
+    assert file_for(url_for(page), page) == .Some(page.clone())
+    assert raw_at("img/x.png", page) == .Some("C:\\Docs\\Site\\img\\x.png")
+    let root = "C:\\index.html"
+    assert raw_at("x.png", root) == .Some("C:\\x.png")
+    let share = "\\\\wsl.localhost\\Ubuntu\\home\\a.html"
+    assert raw_at("x.png", share) == .Some("\\\\wsl.localhost\\Ubuntu\\home\\x.png")
+}
+
+priv fn raw_at(rel: str, page: str) -> Option<str> { file_for("paperview-page://${site_of(home_of(page))}/$rel", page) }
+
+test "a page loads only what pages are made of" {
+    for yes in ["a.css", "js/app.js", "img/x.PNG", "f/a.woff2", "v.mp4"] { assert may_load("/docs/site/$yes", PAGE_FILE) }
+    for no in [".env", "keys.json", "notes.txt", "report.docx", "other.html", ".git/x.js", "a", "id_rsa", ".css", "a.css/", "x.txt:a.css"] { assert !may_load("/docs/site/$no", PAGE_FILE) }
+    for outside in ["/docs/a.css", "/docs/site2/a.css", "/docs/sitea.css", "a.css", ""] { assert !may_load(outside, PAGE_FILE) }
+}
+
+priv fn part(name: str) -> str {
+    for p in POLICY.split("; ") { if p.starts_with("$name ") { return p.clone() } }
+    ""
+}
+
+test "files here can't be fetched or framed" {
+    for name in ["connect-src", "frame-src", "worker-src", "object-src", "form-action"] {
+        assert !part(name).is_empty()
+        assert !part(name).contains("'self'")
+        assert !part(name).contains("paperview-page")
+    }
+}
+
+priv fn asked(url: str, allowed: bool) -> (u32, str) {
+    let out = ""
+    let answer = on_request(url, PAGE_FILE, allowed, mut out)
+    (answer, move out)
+}
+
+test "requests" {
+    assert asked(url_for(PAGE_FILE), false) == (PAGE, "")
+    assert asked("${prefix_for_tests()}a.css", false) == (FILE, "/docs/site/a.css")
+    assert asked("${prefix_for_tests()}other.html", true).0 == STOP
+    assert asked("${prefix_for_tests()}notes.txt", true).0 == STOP
+    assert asked("data:text/css,a", false).0 == PASS
+    assert asked("https://example.com/x?y", false) == (WANTS_WEB, "example.com")
+    assert asked("HTTPS://example.com/x", false).0 == WANTS_WEB
+    assert asked("wss://example.com:81/x", false) == (WANTS_WEB, "example.com")
+    assert asked("https://example.com/x", true).0 == PASS
+    for never in ["file:///C:/x.css", "ftp://a/b", "edge://settings", "chrome://gpu", "view-source:https://a.b", "ms-settings:", "", "nonsense"] { assert asked(never, true).0 == STOP }
+}
+
+priv fn left(url: str, frame: bool, user: bool) -> (u32, str) {
+    let out = ""
+    let answer = on_leave(url, PAGE_FILE, frame, user, mut out)
+    (answer, move out)
+}
+
+test "the page goes nowhere by itself" {
+    let url = url_for(PAGE_FILE)
+    assert left(url, false, false).0 == PASS
+    assert left("$url#part", false, false).0 == PASS
+    assert left("https://example.com/", false, false).0 == STOP
+    assert left("https://example.com/", false, true) == (LINK, "https://example.com/")
+    assert left("mailto:a@b.c", false, true) == (LINK, "mailto:a@b.c")
+    assert left("${prefix_for_tests()}next.html#x", false, true) == (FILE, "/docs/site/next.html")
+    assert left("${prefix_for_tests()}next.html", false, false).0 == STOP
+    for never in ["file:///C:/x.html", "ms-settings:", "javascript:1", "data:text/html,x", "about:blank", "ftp://a"] { assert left(never, false, true).0 == STOP }
+}
+
+test "frames show the web and what the page makes itself" {
+    for yes in ["https://a.b/", "about:blank", "about:srcdoc", "data:text/html,x", "blob:x"] { assert left(yes, true, false).0 == PASS }
+    for no in [url_for(PAGE_FILE), "${prefix_for_tests()}a.svg", "file:///C:/x", "http://a.b/", "ms-settings:"] { assert left(no, true, true).0 == STOP }
+}
+
+test "a file is judged by where it really is" {
+    let out = ""
+    assert on_file("\\\\?\\C:\\site\\a.css", "\\\\?\\C:\\site\\", false, mut out) == PASS
+    assert out.contains("Content-Type: text/css\r\n") && out.contains("Content-Security-Policy: default-src") && out.contains("nosniff")
+    for no in ["\\\\?\\C:\\sites\\a.css", "\\\\?\\C:\\a.css", "\\\\?\\C:\\site\\a.cssx", "\\\\?\\C:\\site\\.git\\a.css", "\\\\?\\UNC\\evil\\site\\a.css"] { assert on_file(no, "\\\\?\\C:\\site\\", false, mut out) == STOP }
+    assert on_file("\\\\?\\D:\\elsewhere\\p.html", "\\\\?\\C:\\site\\", true, mut out) == PASS
+    assert out.contains("Content-Type: text/html\r\n")
+}
