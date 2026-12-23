@@ -1,0 +1,421 @@
+/// The page tree, whole pages, links, annotations, layers and the outline.
+namespace pdfpage
+
+/// A page as the tree leaves it. `box` is what shows, `turn` counts quarters clockwise, and `res` may be
+/// inherited.
+pub struct PageAt { pub dict: Obj, pub box: Area, pub turn: u64, unit: f64, pub res: Obj }
+
+priv const MAX_PAGES: u64 = 200_000
+
+pub struct Bookmark {
+    pub title: str
+    /// Counted from 0. None when it leads somewhere outside the file.
+    pub page: Option<u64>
+    pub depth: u32
+}
+
+fn File.read_pages(mut f: File) {
+    let top = f.root
+    f.pages.clear()
+    f.page_of.clear()
+    let tree = f.key(top, b"Pages")
+    let visited: Map<u32, bool> = Map.new()
+    let none = PageAt { dict: .Null, box: Area { x0: 0.0, y0: 0.0, x1: 612.0, y1: 792.0 }, turn: 0, unit: 1.0, res: .Null }
+    f.walk(tree, none, 0, mut visited)
+    if f.pages.len() == 0 && f.rebuilt {
+        for num in 1..f.slots.len() {
+            if f.slots[num] is .Free { continue }
+            let o: Obj = .Ref(num.to_u32())
+            if f.a.is_name(f.key(o, b"Type"), b"Page") { f.walk(o, none, 0, mut visited) }
+        }
+    }
+}
+
+fn File.walk(mut f: File, node: Obj, from: PageAt, depth: u64, mut visited: Map<u32, bool>) {
+    if depth > 64 || f.pages.len() >= MAX_PAGES { return }
+    if node is .Ref(n) {
+        if visited.contains(n) { return }
+        visited.insert(n, true)
+    }
+    let d = f.get(node)
+    let .Dict { .. } = d else { return }
+    let here = PageAt { dict: d, box: from.box, turn: from.turn, unit: from.unit, res: from.res }
+    let media = f.nums(f.key(d, b"MediaBox"), 4)
+    if box_of(media) is .Some(b) { here.box = b }
+    let res = f.a.find(d, b"Resources")
+    if !(res is .Null) { here.res = res }
+    if f.key(d, b"Rotate").num() is .Some(r) { here.turn = (std.f64.rem_euclid(r, 360.0) / 90.0 + 0.5).to_u64() % 4 }
+    let kids = f.key(d, b"Kids")
+    if kids is .Array { .. } && !f.a.is_name(f.key(d, b"Type"), b"Page") {
+        // CropBox is inherited too; it is cut to the MediaBox at the page.
+        let crop = f.nums(f.key(d, b"CropBox"), 4)
+        if box_of(crop) is .Some(c) { if !meet(c, here.box).empty() { here.box = meet(c, here.box) } }
+        for i in 0..f.a.count(kids) { f.walk(f.a.item(kids, i), here, depth + 1, mut visited) }
+        return
+    }
+    let crop = f.nums(f.key(d, b"CropBox"), 4)
+    if box_of(crop) is .Some(c) {
+        let cut = meet(c, here.box)
+        if cut.x1 - cut.x0 >= 1.0 && cut.y1 - cut.y0 >= 1.0 { here.box = cut }
+    }
+    here.unit = clamp_to(f.key(d, b"UserUnit").f64_or(1.0), 0.01, 1000.0)
+    if node is .Ref(n) { f.page_of.insert(n, f.pages.len()) }
+    f.pages.push(here)
+}
+
+priv fn box_of(v: Vec<f64>) -> Option<Area> {
+    if v.len() < 4 { return .None }
+    let a = Area { x0: std.f64.min(v[0], v[2]), y0: std.f64.min(v[1], v[3]), x1: std.f64.max(v[0], v[2]), y1: std.f64.max(v[1], v[3]) }
+    if a.x1 - a.x0 < 1.0 || a.y1 - a.y0 < 1.0 || a.x1 - a.x0 > 1.0e6 || a.y1 - a.y0 > 1.0e6 || a.x0.abs() > 1.0e7 || a.y0.abs() > 1.0e7 { return .None }
+    .Some(a)
+}
+
+pub fn File.count(f: File) -> u64 { f.pages.len() }
+
+/// Width and height in points after the crop and the rotation. (0, 0) past the last page.
+pub fn File.size(f: File, i: u64) -> (f64, f64) {
+    if i >= f.pages.len() { return (0.0, 0.0) }
+    let p = f.pages[i]
+    let w = (p.box.x1 - p.box.x0) * p.unit
+    let h = (p.box.y1 - p.box.y0) * p.unit
+    if p.turn % 2 == 1 { (h, w) } else { (w, h) }
+}
+
+/// Takes PDF space to the upright page with y down.
+pub fn PageAt.base(p: PageAt) -> page.Matrix {
+    let b = p.box
+    let m = match p.turn {
+        1 => page.Matrix { a: 0.0, b: 1.0, c: 1.0, d: 0.0, e: -b.y0, f: -b.x0 }
+        2 => page.Matrix { a: -1.0, b: 0.0, c: 0.0, d: 1.0, e: b.x1, f: -b.y0 }
+        3 => page.Matrix { a: 0.0, b: -1.0, c: -1.0, d: 0.0, e: b.y1, f: b.x1 }
+        _ => page.Matrix { a: 1.0, b: 0.0, c: 0.0, d: -1.0, e: -b.x0, f: b.y1 }
+    }
+    page.concat(page.scale(p.unit, p.unit), m)
+}
+
+/// Draws page `i`. Fonts and pictures it needs join `doc`, each once: keep passing the same `doc`,
+/// or call `forget` first.
+pub fn File.page(mut f: File, i: u64, mut doc: page.Doc) -> page.Page fails { Error } {
+    if i >= f.pages.len() { fail .NoSuchPage { index: i } }
+    let p = f.pages[i]
+    let (w, h) = f.size(i)
+    let base = p.base()
+    f.unpacked = 0
+    f.pixels = MAX_PAGE_PIXELS
+    let d = Draw.new(base, Area { x0: 0.0, y0: 0.0, x1: w, y1: h }, w, h)
+    d.ops.push(.Concat { m: base })
+    let contents = f.key(p.dict, b"Contents")
+    let data: Vec<u8> = []
+    if contents is .Stream(_) {
+        data = f.stream_data(contents, MAX_STREAM)
+    } else {
+        for k in 0..f.a.count(contents) {
+            let part = f.at(contents, k)
+            if data.len() > MAX_STREAM { break }
+            data.push_bytes(f.stream_data(part, MAX_STREAM))
+            data.push('\n')
+        }
+    }
+    let scope = Scope { res: f.get(p.res), base, depth: 0 }
+    // Annotations start afresh, whatever matrix and clip the contents leave behind.
+    let noted = f.a.count(f.key(p.dict, b"Annots")) > 0
+    if noted { d.save() }
+    f.run(mut doc, mut d, data, scope)
+    f.end_mask(mut doc, mut d)
+    if noted { f.restore(mut doc, mut d) }
+    d.gs = Gs { ctm: base, clip: Area { x0: 0.0, y0: 0.0, x1: w, y1: h } }
+    d.fixed = false
+    d.hidden = 0
+    let links = f.annotations(mut doc, mut d, p, scope)
+    let spans = d.words.finish()
+    page.Page { w, h, ops: std.mem.take(mut d.ops), spans, links }
+}
+
+/// Lets go of what earlier pages put in a `Doc`, so the next page can be drawn into a new one.
+pub fn File.forget(mut f: File) {
+    f.pictures.clear()
+    f.asked.clear()
+    f.glyph_ops.clear()
+    f.tiles.clear()
+    f.painted.clear()
+    f.painter = paint.Faces.new()
+    for x in mut f.files { x.out = .None }
+}
+
+/// Fonts page `i` needs that are not in the file and have no face yet, as places in `doc.fonts`,
+/// where each is a `Named`. Without a face their text has no glyphs, only spans.
+pub fn File.want_fonts(mut f: File, i: u64, mut doc: page.Doc) -> Vec<u32> {
+    if i >= f.pages.len() { return [] }
+    let p = f.pages[i]
+    let visited: Map<u32, bool> = Map.new()
+    let used: Vec<u32> = []
+    f.fonts_in(p.res, 0, mut visited, mut used)
+    let notes = f.key(p.dict, b"Annots")
+    for k in 0..std.num.min(f.a.count(notes), 10_000) {
+        if f.appearance(f.at(notes, k)) is .Some(form) { f.fonts_in(f.a.find(form, b"Resources"), 1, mut visited, mut used) }
+    }
+    let out: Vec<u32> = []
+    for file in used {
+        if !f.files[file].embedded && f.files[file].face.is_none() {
+            let n = f.font_out(file, mut doc)
+            if !out.contains(n) { out.push(n) }
+        }
+    }
+    out
+}
+
+/// Gives a `Named` font of `doc.fonts` its face, for every page drawn from now on.
+pub fn File.give_font(mut f: File, font: u32, move face: font.Face) {
+    let given: Option<font.Face> = .Some(move face)
+    for i in 0..f.files.len() {
+        if f.files[i].embedded || !(f.files[i].out is .Some(n) && n == font) { continue }
+        f.files[i].face = std.mem.take(mut given)
+        let _ = f.painted.remove(font)
+        for k in 0..f.fonts.len() { if f.fonts[k].kind != .Type3 && f.fonts[k].file == i { f.map_glyphs(k.to_u32()) } }
+        return
+    }
+}
+
+fn File.fonts_in(mut f: File, res: Obj, depth: u64, mut visited: Map<u32, bool>, mut used: Vec<u32>) {
+    if depth > 8 || visited.len() > 20_000 { return }
+    if res is .Ref(n) {
+        if visited.contains(n) { return }
+        visited.insert(n, true)
+    }
+    let list = f.key(res, b"Font")
+    if list is .Dict { at, n } {
+        for i in at..at + n {
+            if f.font(f.a.entries[i.to_u64()].val) is .Some(id) && f.fonts[id].kind != .Type3 { used.push(f.fonts[id].file) }
+        }
+    }
+    for key in ["XObject", "Pattern"] {
+        let forms = f.key(res, std.bytes.of_str(key))
+        let .Dict { at, n } = forms else { continue }
+        for i in at..at + n {
+            let v = f.a.entries[i.to_u64()].val
+            if v is .Ref(num) {
+                if visited.contains(num) { continue }
+                visited.insert(num, true)
+            }
+            let own = f.a.find(f.get(v), b"Resources")
+            if !(own is .Null) { f.fonts_in(own, depth + 1, mut visited, mut used) }
+        }
+    }
+}
+
+/// The normal appearance of an annotation, in its current state.
+fn File.appearance(mut f: File, note: Obj) -> Option<Obj> {
+    let normal = f.key(f.key(note, b"AP"), b"N")
+    if normal is .Stream(_) { return .Some(normal) }
+    let state: Vec<u8> = std.slice.to_vec(f.a.text(f.key(note, b"AS")))
+    if state.len() == 0 { return .None }
+    let one = f.key(normal, state)
+    if one is .Stream(_) { .Some(one) } else { .None }
+}
+
+fn File.annotations(mut f: File, mut doc: page.Doc, mut d: Draw, p: PageAt, scope: Scope) -> Vec<page.Link> {
+    let links: Vec<page.Link> = []
+    let notes = f.key(p.dict, b"Annots")
+    for i in 0..std.num.min(f.a.count(notes), 20_000) {
+        let note = f.at(notes, i)
+        let flags = f.key(note, b"F").uint(0, 0xffff)
+        let kind = f.key(note, b"Subtype")
+        let Some(rect) = box_loose(f.nums(f.key(note, b"Rect"), 4)) else { continue }
+        // Hidden or NoView.
+        if flags & 0x22 != 0 || f.a.is_name(kind, b"Popup") { continue }
+        if f.off(f.a.find(note, b"OC"), 0) { continue }
+        if f.a.is_name(kind, b"Link") {
+            if f.link_url(note) is .Some(url) {
+                let r = area_through(scope.base, rect)
+                links.push(page.Link { x: r.x0, y: r.y0, w: r.x1 - r.x0, h: r.y1 - r.y0, url })
+            }
+        }
+        let .Some(form) = f.appearance(note) else { continue }
+        let b = f.nums(f.key(form, b"BBox"), 4)
+        if b.len() < 4 { continue }
+        let m = matrix_of(f.nums(f.key(form, b"Matrix"), 6))
+        let t = area_through(m, Area { x0: b[0], y0: b[1], x1: b[2], y1: b[3] })
+        let sx = if t.x1 > t.x0 { (rect.x1 - rect.x0) / (t.x1 - t.x0) } else { 1.0 }
+        let sy = if t.y1 > t.y0 { (rect.y1 - rect.y0) / (t.y1 - t.y0) } else { 1.0 }
+        f.form(mut doc, mut d, scope, form, page.Matrix { a: sx, d: sy, e: rect.x0 - t.x0 * sx, f: rect.y0 - t.y0 * sy })
+    }
+    links
+}
+
+priv fn box_loose(v: Vec<f64>) -> Option<Area> {
+    if v.len() < 4 { return .None }
+    .Some(Area { x0: std.f64.min(v[0], v[2]), y0: std.f64.min(v[1], v[3]), x1: std.f64.max(v[0], v[2]), y1: std.f64.max(v[1], v[3]) })
+}
+
+/// A web address, or `#page=N` counted from 1 for a place in this file.
+fn File.link_url(mut f: File, note: Obj) -> Option<str> {
+    let act = f.key(note, b"A")
+    if f.a.is_name(f.key(act, b"S"), b"URI") {
+        let url = text_string(f.a.text(f.key(act, b"URI")))
+        return if url.len() > 0 && url.len() < 65_536 { .Some(url) } else { .None }
+    }
+    let .Some(n) = f.target(note) else { return .None }
+    .Some("#page=${n + 1}")
+}
+
+/// The page a link or bookmark leads to.
+fn File.target(mut f: File, from: Obj) -> Option<u64> {
+    let top = f.root
+    let dest = f.key(from, b"Dest")
+    if dest is .Null {
+        let act = f.key(from, b"A")
+        if !f.a.is_name(f.key(act, b"S"), b"GoTo") { return .None }
+        dest = f.key(act, b"D")
+    }
+    if dest is .Name { .. } | .Str { .. } {
+        let key: Vec<u8> = std.slice.to_vec(f.a.text(dest))
+        let found = f.key(f.key(top, b"Dests"), key)
+        if found is .Null { found = f.find_name(f.key(f.key(top, b"Names"), b"Dests"), key, 0) }
+        dest = found
+        if dest is .Dict { .. } { dest = f.key(dest, b"D") }
+    }
+    let first = f.a.item(dest, 0)
+    match first {
+        .Ref(n) => f.page_of.lookup(n)
+        .Int(v) => if v >= 0 && v.to_u64() < f.pages.len() { .Some(v.to_u64()) } else { .None }
+        _ => .None
+    }
+}
+
+fn File.find_name(mut f: File, node: Obj, key: [u8], depth: u64) -> Obj {
+    if depth > 32 { return .Null }
+    let limits = f.key(node, b"Limits")
+    if f.a.count(limits) >= 2 {
+        let lo = f.at(limits, 0)
+        let hi = f.at(limits, 1)
+        if std.slice.cmp(key, f.a.text(lo)) is .Less || std.slice.cmp(key, f.a.text(hi)) is .Greater { return .Null }
+    }
+    let names = f.key(node, b"Names")
+    for i in 0..f.a.count(names) / 2 {
+        let k = f.at(names, i * 2)
+        if std.bytes.eq(f.a.text(k), key) { return f.at(names, i * 2 + 1) }
+    }
+    let kids = f.key(node, b"Kids")
+    for i in 0..std.num.min(f.a.count(kids), 10_000) {
+        let v = f.find_name(f.a.item(kids, i), key, depth + 1)
+        if !(v is .Null) { return v }
+    }
+    .Null
+}
+
+/// What the file says about itself, by what to call it.
+pub fn File.about(mut f: File) -> Vec<(str, str)> {
+    let top = f.info
+    let out: Vec<(str, str)> = []
+    out.push(("Title", text_string(f.a.text(f.key(top, b"Title")))))
+    out.push(("Subject", text_string(f.a.text(f.key(top, b"Subject")))))
+    out.push(("Author", text_string(f.a.text(f.key(top, b"Author")))))
+    out.push(("Written", text_string(f.a.text(f.key(top, b"CreationDate")))))
+    out
+}
+
+/// The notes written on page `i`: where each is, in points from the top left, and its words.
+pub fn File.notes_on(mut f: File, i: u64) -> Vec<(Area, str)> {
+    let out: Vec<(Area, str)> = []
+    if i >= f.pages.len() { return out }
+    let base = f.pages[i].base()
+    let notes = f.key(f.pages[i].dict, b"Annots")
+    for k in 0..std.num.min(f.a.count(notes), 2_000) {
+        let note = f.at(notes, k)
+        let kind = f.key(note, b"Subtype")
+        if f.a.is_name(kind, b"Link") || f.a.is_name(kind, b"Popup") || f.a.is_name(kind, b"Widget") || f.a.is_name(kind, b"FreeText") { continue }
+        let Some(rect) = box_loose(f.nums(f.key(note, b"Rect"), 4)) else { continue }
+        let words = text_string(f.a.text(f.key(note, b"Contents")))
+        if words.trim() != "" { out.push((area_through(base, rect), words)) }
+    }
+    out
+}
+
+/// Turns every page by quarters clockwise, for as long as the file is open.
+pub fn File.turn_all(mut f: File, quarters: u64) {
+    for i in 0..f.pages.len() { f.pages[i].turn = (f.pages[i].turn + quarters) % 4 }
+}
+
+/// The bookmarks in reading order.
+pub fn File.outline(mut f: File) -> Vec<Bookmark> {
+    let top = f.root
+    let out: Vec<Bookmark> = []
+    let visited: Map<u32, bool> = Map.new()
+    let todo: Vec<(Obj, u32)> = [(f.a.find(f.key(top, b"Outlines"), b"First"), 0)]
+    while todo.try_pop() is .Some((o, depth)) {
+        if out.len() >= 50_000 { break }
+        let .Ref(n) = o else { continue }
+        if visited.contains(n) { continue }
+        visited.insert(n, true)
+        let title = text_string(f.a.text(f.key(o, b"Title")))
+        let page = f.target(f.get(o))
+        out.push(Bookmark { title, page, depth })
+        let d = f.get(o)
+        todo.push((f.a.find(d, b"Next"), depth))
+        if depth < 32 { todo.push((f.a.find(d, b"First"), depth + 1)) }
+    }
+    out
+}
+
+/// A string meant for people: UTF-16, UTF-8 or PDFDocEncoding.
+priv fn text_string(s: [u8]) -> str {
+    let out = ""
+    if s.len() >= 2 && ((s[0] == 0xfe && s[1] == 0xff) || (s[0] == 0xff && s[1] == 0xfe)) {
+        let hi: u64 = if s[0] == 0xfe { 0 } else { 1 }
+        let i: u64 = 2
+        while i + 1 < s.len() {
+            let u = s[i + hi].to_u32() * 256 + s[i + 1 - hi].to_u32()
+            i += 2
+            if u >= 0xd800 && u < 0xdc00 && i + 1 < s.len() {
+                let low = s[i + hi].to_u32() * 256 + s[i + 1 - hi].to_u32()
+                i += 2
+                if low >= 0xdc00 && low < 0xe000 { u = 0x1_0000 + ((u - 0xd800) << 10) + (low - 0xdc00) }
+            }
+            push_plain(mut out, u)
+        }
+        return out
+    }
+    if s.len() >= 3 && s[0] == 0xef && s[1] == 0xbb && s[2] == 0xbf { return std.text.from_utf8_lossy(s[3..]) }
+    let odd: [u32; 33] = [
+        0x2022, 0x2020, 0x2021, 0x2026, 0x2014, 0x2013, 0x192, 0x2044, 0x2039, 0x203a, 0x2212, 0x2030, 0x201e, 0x201c, 0x201d, 0x2018,
+        0x2019, 0x201a, 0x2122, 0xfb01, 0xfb02, 0x141, 0x152, 0x160, 0x178, 0x17d, 0x131, 0x142, 0x153, 0x161, 0x17e, 0, 0x20ac
+    ]
+    for c in s { push_plain(mut out, if c >= 0x80 && c <= 0xa0 { odd[(c - 0x80).to_u64()] } else { c.to_u32() }) }
+    out
+}
+
+/// Which layers start hidden.
+fn File.read_layers(mut f: File) {
+    let top = f.root
+    let config = f.key(f.key(top, b"OCProperties"), b"D")
+    if f.a.is_name(f.key(config, b"BaseState"), b"OFF") {
+        let all = f.key(f.key(top, b"OCProperties"), b"OCGs")
+        for i in 0..std.num.min(f.a.count(all), 100_000) { if f.a.item(all, i) is .Ref(n) { f.hidden.insert(n, true) } }
+        let on = f.key(config, b"ON")
+        for i in 0..std.num.min(f.a.count(on), 100_000) { if f.a.item(on, i) is .Ref(n) { let _ = f.hidden.remove(n) } }
+    }
+    let off = f.key(config, b"OFF")
+    for i in 0..std.num.min(f.a.count(off), 100_000) { if f.a.item(off, i) is .Ref(n) { f.hidden.insert(n, true) } }
+}
+
+/// Whether a layer, or a group of layers with a policy, is hidden.
+fn File.off(mut f: File, o: Obj, depth: u64) -> bool {
+    if o is .Null || f.hidden.len() == 0 || depth > 4 { return false }
+    if o is .Ref(n) && f.hidden.contains(n) { return true }
+    let d = f.get(o)
+    if !f.a.is_name(f.key(d, b"Type"), b"OCMD") { return false }
+    let members = f.a.find(d, b"OCGs")
+    if members is .Ref(_) && !(f.get(members) is .Array { .. }) { return f.off(members, depth + 1) }
+    let list = f.get(members)
+    let count = f.a.count(list)
+    if count == 0 { return false }
+    let hid: u64 = 0
+    for i in 0..count { if f.off(f.a.item(list, i), depth + 1) { hid += 1 } }
+    let policy = std.text.from_utf8_lossy(f.a.text(f.key(d, b"P")))
+    match policy {
+        "AllOn" => hid > 0
+        "AnyOff" => hid == 0
+        "AllOff" => hid < count
+        _ => hid == count
+    }
+}

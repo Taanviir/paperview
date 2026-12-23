@@ -1,0 +1,187 @@
+/// CMaps: how a string splits into codes, and what each code means.
+namespace pdfpage
+
+@derive(Copy)
+struct CodeSpan { bytes: u8, lo: u32, hi: u32 }
+
+@derive(Copy)
+struct CidSpan { lo: u32, hi: u32, cid: u32 }
+
+@derive(Copy, Eq)
+enum CodeMeaning { Cid, Ucs2, Utf16, Unknown }
+
+/// `Ucs2` and `Utf16` are the predefined CMaps whose codes are Unicode already.
+struct Cmap {
+    spans: Vec<CodeSpan> = []
+    /// Sorted by `lo`. Empty with `Cid` means the code is the id.
+    cids: Vec<CidSpan> = []
+    identity: bool = true
+    meaning: CodeMeaning = .Cid
+    vertical: bool = false
+    /// Two bytes from this lead byte on, for the East Asian encodings.
+    lead: u8 = 0
+    kana: bool = false
+}
+
+priv const MAX_CMAP: u64 = 400_000
+
+/// The code at `at` and how many bytes it takes.
+fn Cmap.code(m: Cmap, s: [u8], at: u64) -> (u32, u64) {
+    let b0 = s[at].to_u32()
+    let left = s.len() - at
+    if m.lead > 0 {
+        if b0 < m.lead || (m.kana && b0 >= 0xa0 && b0 < 0xe0) || left < 2 { return (b0, 1) }
+        return (b0 * 256 + s[at + 1].to_u32(), 2)
+    }
+    if m.spans.len() == 0 {
+        if left < 2 { return (b0, 1) }
+        let code = b0 * 256 + s[at + 1].to_u32()
+        if m.meaning is .Utf16 && code >= 0xd800 && code < 0xdc00 && left >= 4 {
+            return ((code << 16) | (s[at + 2].to_u32() * 256 + s[at + 3].to_u32()), 4)
+        }
+        return (code, 2)
+    }
+    let code: u32 = 0
+    let shortest: u64 = 4
+    for n in 1..=std.num.min(left, 4) {
+        code = (code << 8) | s[at + n - 1].to_u32()
+        for r in m.spans {
+            if r.bytes == n && inside(code, r) { return (code, n) }
+        }
+    }
+    for r in m.spans { shortest = std.num.min(shortest, r.bytes.to_u64()) }
+    let n = std.num.max(std.num.min(shortest, left), 1)
+    (be_at(s, at, n).to_u32(), n)
+}
+
+/// Each byte of a code has to be in range on its own.
+priv fn inside(code: u32, r: CodeSpan) -> bool {
+    for i in 0u32..r.bytes.to_u32() {
+        let c = (code >> (i * 8)) & 255
+        if c < (r.lo >> (i * 8)) & 255 || c > (r.hi >> (i * 8)) & 255 { return false }
+    }
+    true
+}
+
+fn Cmap.cid(m: Cmap, code: u32) -> u32 {
+    if m.identity { return code }
+    let i = m.cids.view_of().partition_point { r => r.lo <= code }
+    if i == 0 { return 0 }
+    let r = m.cids[i - 1]
+    if code <= r.hi { r.cid + (code - r.lo) } else { 0 }
+}
+
+priv fn named_cmap(name: str) -> Cmap {
+    let vertical = name.ends_with("-V") || name == "V"
+    if name.starts_with("Identity") { return Cmap { vertical } }
+    if name.contains("UCS2") { return Cmap { vertical, meaning: .Ucs2 } }
+    if name.contains("UTF16") { return Cmap { vertical, meaning: .Utf16 } }
+    Cmap { vertical, meaning: .Unknown, identity: false, lead: 0x81, kana: name.contains("RKSJ") }
+}
+
+/// Reads a CMap program. `texts` gets the characters of a ToUnicode one, `m` the rest.
+priv fn read_cmap(d: [u8], mut m: Cmap, mut texts: Map<u32, str>) {
+    let a = Arena {}
+    let at: u64 = 0
+    let ops: Vec<Obj> = []
+    let made: u64 = 0
+    loop {
+        match a.next(d, mut at, 0) {
+            .End => break
+            .Val(v) => {
+                if ops.len() < 1000 { ops.push(v) }
+            }
+            .Word { from, to } => {
+                let w = std.text.from_utf8_lossy(d[from..to])
+                match w {
+                    "endcodespacerange" => {
+                        for i in 0..ops.len() / 2 {
+                            let lo = a.text(ops[i * 2])
+                            let n = lo.len()
+                            if n >= 1 && n <= 4 && m.spans.len() < 256 {
+                                m.spans.push(CodeSpan { bytes: n.to_u8(), lo: be_at(lo, 0, n).to_u32(), hi: be_at(a.text(ops[i * 2 + 1]), 0, n).to_u32() })
+                            }
+                        }
+                    }
+                    "endcidchar" => {
+                        for i in 0..ops.len() / 2 {
+                            let c = code_of(a.text(ops[i * 2]))
+                            m.cids.push(CidSpan { lo: c, hi: c, cid: ops[i * 2 + 1].uint(0, 0xff_ffff).to_u32() })
+                        }
+                        m.identity = false
+                    }
+                    "endcidrange" => {
+                        for i in 0..ops.len() / 3 {
+                            let lo = code_of(a.text(ops[i * 3]))
+                            let hi = code_of(a.text(ops[i * 3 + 1]))
+                            if hi - std.num.min(lo, hi) < 0x100_0000 { m.cids.push(CidSpan { lo, hi, cid: ops[i * 3 + 2].uint(0, 0xff_ffff).to_u32() }) }
+                        }
+                        m.identity = false
+                    }
+                    "endbfchar" => {
+                        for i in 0..ops.len() / 2 {
+                            if made > MAX_CMAP { break }
+                            made += 1
+                            texts.insert(code_of(a.text(ops[i * 2])), utf16(a.text(ops[i * 2 + 1]), 0))
+                        }
+                    }
+                    "endbfrange" => {
+                        for i in 0..ops.len() / 3 {
+                            let lo = code_of(a.text(ops[i * 3]))
+                            let hi = code_of(a.text(ops[i * 3 + 1]))
+                            let to = ops[i * 3 + 2]
+                            if hi < lo { continue }
+                            for k in 0u32..std.num.min(hi - lo, 65_535) + 1 {
+                                if made > MAX_CMAP { break }
+                                made += 1
+                                if to is .Array { .. } {
+                                    if k.to_u64() >= a.count(to) { break }
+                                    texts.insert(lo + k, utf16(a.text(a.item(to, k.to_u64())), 0))
+                                } else {
+                                    texts.insert(lo + k, utf16(a.text(to), k))
+                                }
+                            }
+                        }
+                    }
+                    "def" => {
+                        if ops.len() >= 2 && a.is_name(ops[ops.len() - 2], b"WMode") { m.vertical = ops[ops.len() - 1].int_or(0) == 1 }
+                    }
+                    "usecmap" => {
+                        if ops.len() > 0 {
+                            let base = named_cmap(std.text.from_utf8_lossy(a.text(ops[ops.len() - 1])))
+                            if base.meaning != .Unknown { m.meaning = base.meaning }
+                        }
+                    }
+                    _ => {}
+                }
+                ops.clear()
+                a.clear()
+            }
+            _ => {}
+        }
+    }
+    m.cids.sort_by { (x: CidSpan, y: CidSpan) -> Ordering => x.lo.cmp(y.lo) }
+}
+
+priv fn code_of(s: [u8]) -> u32 { be_at(s, 0, std.num.min(s.len(), 4)).to_u32() }
+
+/// UTF-16BE text with `add` on its last unit, as a bfrange counts.
+priv fn utf16(s: [u8], add: u32) -> str {
+    let out = ""
+    if s.len() == 1 {
+        push_plain(mut out, s[0].to_u32() + add)
+        return out
+    }
+    let i: u64 = 0
+    while i + 1 < s.len() && out.len() < 256 {
+        let u = s[i].to_u32() * 256 + s[i + 1].to_u32()
+        i += 2
+        if u >= 0xd800 && u < 0xdc00 && i + 1 < s.len() {
+            let low = s[i].to_u32() * 256 + s[i + 1].to_u32()
+            i += 2
+            if low >= 0xdc00 && low < 0xe000 { u = 0x1_0000 + ((u - 0xd800) << 10) + (low - 0xdc00) }
+        }
+        push_plain(mut out, if i + 1 >= s.len() { u + add } else { u })
+    }
+    out
+}

@@ -1,0 +1,658 @@
+/// Shadings, tiling patterns, and the soft masks that only pixels can express.
+namespace pdfpage
+
+/// A shading as a gradient the painter knows, or as a picture of it.
+enum Shade { Ramp(page.Paint), Shot { image: u32, m: page.Matrix } }
+
+priv const TILE_OPS: u64 = 40_000
+priv const MAX_SHOT: f64 = 4_000_000.0
+priv const MAX_PAGE_PIXELS: u64 = 200_000_000
+priv const MAX_NESTED: u64 = 3
+
+/// Values of `t` where a function bends, for the stops of a gradient.
+priv fn knots(fns: [Func], id: u32, lo: f64, hi: f64, depth: u64, mut out: Vec<f64>) {
+    if depth > 4 || id.to_u64() >= fns.len() || out.len() > 1000 { return }
+    let fun: view Func = fns[id]
+    let even: u64 = match fun.kind {
+        .Power { n, .. } => if n == 1.0 { 1 } else { 16 }
+        .Same => 1
+        .Each { parts } => {
+            for p in parts { knots(fns, p, lo, hi, depth + 1, mut out) }
+            1
+        }
+        .Stitch { parts, bounds, .. } => {
+            for i in 0..parts.len() {
+                let a = if i == 0 { lo } else { bounds[i - 1] }
+                let b = if i + 1 == parts.len() { hi } else { bounds[i] }
+                if i > 0 && a > lo && a < hi {
+                    out.push(a - (hi - lo) * 1.0e-6)
+                    out.push(a)
+                }
+                if fns[parts[i]].kind is .Power { n, .. } && n == 1.0 { continue }
+                for s in 1..8 { out.push(a + (b - a) * s.to_f64() / 8.0) }
+            }
+            1
+        }
+        .Sampled { size, .. } => std.num.min(size[0], 256)
+        .Program { .. } => 64
+    }
+    for i in 1..even { out.push(lo + (hi - lo) * i.to_f64() / even.to_f64()) }
+}
+
+fn File.color_at(mut f: File, func: Option<u32>, space: u32, c: Vec<f64>) -> svg.Rgba8 {
+    match func { .Some(id) => rgb_of(f.spaces, f.fns, space, eval(f.fns, id, c, 0)), .None => rgb_of(f.spaces, f.fns, space, c) }
+}
+
+fn File.stops(mut f: File, func: Option<u32>, space: u32, lo: f64, hi: f64, alpha: f64) -> Vec<page.Stop> {
+    let ts: Vec<f64> = [lo, hi]
+    if hi > lo {
+        if func is .Some(id) { knots(f.fns, id, lo, hi, 0, mut ts) }
+        if space != RGB && space != GRAY { for i in 1..12 { ts.push(lo + (hi - lo) * i.to_f64() / 12.0) } }
+        ts.sort_by { (a: f64, b: f64) -> Ordering => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    } else if hi < lo {
+        for i in 1..32 { ts.push(lo + (hi - lo) * i.to_f64() / 32.0) }
+        ts.sort_by { (a: f64, b: f64) -> Ordering => if a > b { .Less } else if a < b { .Greater } else { .Equal } }
+    }
+    let out: Vec<page.Stop> = []
+    for t in ts {
+        let at = if hi == lo { if out.len() == 0 { 0.0 } else { 1.0 } } else { (t - lo) / (hi - lo) }
+        out.push(page.Stop { at: clamp_to(at, 0.0, 1.0), color: with_alpha(f.color_at(func, space, [t]), alpha) })
+    }
+    out
+}
+
+/// `m` takes the shading's space to the ops' space, and `zoom` is how large a unit of it is drawn.
+fn File.shade(mut f: File, mut doc: page.Doc, sh: Obj, m: page.Matrix, res: Obj, alpha: f64, zoom: f64) -> Option<Shade> {
+    let space = f.space(f.either(sh, b"ColorSpace", b"CS"), res, 0) ?? GRAY
+    if f.spaces[space] is .Pattern { .. } { return .None }
+    let given = f.a.find(sh, b"Function")
+    let func: Option<u32> = if given is .Null { .None } else { f.func(given, 0) }
+    if !(given is .Null) && func.is_none() { return .None }
+    let kind = f.key(sh, b"ShadingType").int_or(0)
+    if kind == 2 || kind == 3 {
+        let c = f.nums(f.key(sh, b"Coords"), 6)
+        if c.len() < (if kind == 2 { 4 } else { 6 }) || func.is_none() { return .None }
+        let domain = f.nums(f.key(sh, b"Domain"), 2)
+        if domain.len() < 2 { domain = [0.0, 1.0] }
+        let extend = f.key(sh, b"Extend")
+        let extend_start = f.at(extend, 0).is_true()
+        let extend_end = f.at(extend, 1).is_true()
+        let stops = f.stops(func, space, domain[0], domain[1], alpha)
+        if kind == 2 { return .Some(.Ramp(.Linear { x0: c[0], y0: c[1], x1: c[2], y1: c[3], stops, extend_start, extend_end, m })) }
+        return .Some(.Ramp(.Radial { x0: c[0], y0: c[1], r0: std.f64.max(c[2], 0.0), x1: c[3], y1: c[4], r1: std.f64.max(c[5], 0.0), stops, extend_start, extend_end, m }))
+    }
+    let num: u32 = match sh { .Stream(i) => f.a.streams[i].num, _ => 0 }
+    let key: (u32, u32, u32, u32) = (num, kind.to_u32(), (std.f64.min(zoom, 1.0e6) * 16.0).to_u32(), 0)
+    if num > 0 && f.tiles.lookup(key) is .Some((image, own)) { return .Some(.Shot { image, m: page.concat(m, own) }) }
+    let made: Option<(page.Picture, page.Matrix)> = match kind {
+        1 => f.field(sh, func, space)
+        4 | 5 | 6 | 7 => f.mesh(sh, kind, func, space, zoom)
+        _ => .None
+    }
+    let .Some((p, own)) = move made else { return .None }
+    let image = add_picture(mut doc, move p)
+    if num > 0 { f.tiles.insert(key, (image, own)) }
+    .Some(.Shot { image, m: page.concat(m, own) })
+}
+
+/// A shading that is a function of the place.
+fn File.field(mut f: File, sh: Obj, func: Option<u32>, space: u32) -> Option<(page.Picture, page.Matrix)> {
+    if func.is_none() { return .None }
+    let d = f.nums(f.key(sh, b"Domain"), 4)
+    if d.len() < 4 { d = [0.0, 1.0, 0.0, 1.0] }
+    let n: u64 = 160
+    let rgba: Vec<u8> = Vec.with_capacity(n * n * 4)
+    for y in 0..n {
+        for x in 0..n {
+            let c = f.color_at(func, space, [d[0] + (d[1] - d[0]) * (x.to_f64() + 0.5) / n.to_f64(), d[2] + (d[3] - d[2]) * (y.to_f64() + 0.5) / n.to_f64()])
+            push_rgba(mut rgba, c)
+        }
+    }
+    let own = page.Matrix { a: d[1] - d[0], d: d[3] - d[2], e: d[0], f: d[2] }
+    .Some((page.Picture { w: n.to_u32(), h: n.to_u32(), rgba }, page.concat(matrix_of(f.nums(f.key(sh, b"Matrix"), 6)), own)))
+}
+
+priv fn push_rgba(mut out: Vec<u8>, c: svg.Rgba8) {
+    out.push(c.r)
+    out.push(c.g)
+    out.push(c.b)
+    out.push(c.a)
+}
+
+@derive(Copy)
+struct Corner { x: f64, y: f64, c: svg.Rgba8 }
+
+/// Reads whole fields of bits.
+struct BitsIn { d: Vec<u8>, at: u64 = 0 }
+
+fn BitsIn.take(mut b: BitsIn, n: u64) -> u64 {
+    let v: u64 = 0
+    for _ in 0..n {
+        let i = b.at / 8
+        let bit: u64 = if i < b.d.len() { ((b.d[i] >> (7 - b.at % 8).to_u8()) & 1).to_u64() } else { 0 }
+        v = (v << 1) | bit
+        b.at += 1
+    }
+    v
+}
+
+fn BitsIn.ended(b: BitsIn) -> bool { b.at / 8 >= b.d.len() }
+
+struct MeshIn { bits: BitsIn, per_point: u64, per_color: u64, per_flag: u64, decode: Vec<f64>, n: u64, func: Option<u32>, space: u32 }
+
+fn MeshIn.part(mut m: MeshIn, i: u64, bits: u64) -> f64 {
+    let v = m.bits.take(bits).to_f64() / ((1u64 << bits) - 1).to_f64()
+    m.decode[i * 2] + v * (m.decode[i * 2 + 1] - m.decode[i * 2])
+}
+
+fn MeshIn.point(mut m: MeshIn) -> (f64, f64) {
+    let x = m.part(0, m.per_point)
+    (x, m.part(1, m.per_point))
+}
+
+fn File.mesh_color(mut f: File, mut m: MeshIn) -> svg.Rgba8 {
+    let c: Vec<f64> = []
+    for i in 0..m.n { c.push(m.part(2 + i, m.per_color)) }
+    f.color_at(m.func, m.space, c)
+}
+
+fn File.mesh(mut f: File, sh: Obj, kind: i64, func: Option<u32>, space: u32, zoom: f64) -> Option<(page.Picture, page.Matrix)> {
+    let n: u64 = if func.is_some() { 1 } else { space_size(f.spaces, space) }
+    let m = MeshIn {
+        bits: BitsIn { d: f.stream_data(sh, 64_000_000) }, per_point: f.key(sh, b"BitsPerCoordinate").uint(0, 33), per_color: f.key(sh, b"BitsPerComponent").uint(0, 33)
+        per_flag: f.key(sh, b"BitsPerFlag").uint(if kind == 5 { 1 } else { 0 }, 33), decode: f.nums(f.key(sh, b"Decode"), 80), n, func, space
+    }
+    if m.per_point == 0 || m.per_point > 32 || m.per_color == 0 || m.per_color > 32 || m.per_flag == 0 || m.per_flag > 32 || m.decode.len() < 4 + n * 2 { return .None }
+    let tris: Vec<Corner> = []
+    match kind {
+        4 => {
+            let last: Vec<Corner> = []
+            while !m.bits.ended() && tris.len() < 900_000 {
+                let flag = m.bits.take(m.per_flag) & 3
+                let (x, y) = m.point()
+                let v = Corner { x, y, c: f.mesh_color(mut m) }
+                m.bits.at = (m.bits.at + 7) / 8 * 8
+                if flag == 0 || last.len() < 3 {
+                    if last.len() >= 3 { last.clear() }
+                    last.push(v)
+                } else {
+                    last = if flag == 1 { [last[1], last[2], v] } else { [last[0], last[2], v] }
+                }
+                if last.len() == 3 { for c in last { tris.push(c) } }
+            }
+        }
+        5 => {
+            let row = f.key(sh, b"VerticesPerRow").uint(0, 100_000)
+            if row < 2 { return .None }
+            let above: Vec<Corner> = []
+            while !m.bits.ended() && tris.len() < 900_000 {
+                let line: Vec<Corner> = []
+                for _ in 0..row {
+                    if m.bits.ended() { break }
+                    let (x, y) = m.point()
+                    line.push(Corner { x, y, c: f.mesh_color(mut m) })
+                }
+                if line.len() < row { break }
+                if above.len() == row {
+                    for i in 0..row - 1 { push_square(mut tris, above[i], above[i + 1], line[i], line[i + 1]) }
+                }
+                above = move line
+            }
+        }
+        _ => f.patches(mut m, kind == 7, mut tris)
+    }
+    draw_mesh(tris, zoom)
+}
+
+priv fn push_square(mut out: Vec<Corner>, a: Corner, b: Corner, c: Corner, d: Corner) {
+    for v in [a, b, c, b, d, c] { out.push(v) }
+}
+
+priv fn blend_two(a: svg.Rgba8, b: svg.Rgba8, t: f64) -> svg.Rgba8 {
+    svg.Rgba8 {
+        r: (a.r.to_f64() + (b.r.to_f64() - a.r.to_f64()) * t + 0.5).to_u8(), g: (a.g.to_f64() + (b.g.to_f64() - a.g.to_f64()) * t + 0.5).to_u8()
+        b: (a.b.to_f64() + (b.b.to_f64() - a.b.to_f64()) * t + 0.5).to_u8(), a: 255
+    }
+}
+
+/// Coons and tensor patches, each cut into small squares.
+fn File.patches(mut f: File, mut m: MeshIn, tensor: bool, mut out: Vec<Corner>) {
+    let edge: Vec<(f64, f64)> = []
+    let c: Vec<svg.Rgba8> = []
+    let cuts: u64 = 10
+    while !m.bits.ended() && out.len() < 900_000 {
+        let flag = m.bits.take(m.per_flag) & 3
+        if flag != 0 && edge.len() == 12 {
+            let s = flag * 3
+            edge = [edge[s], edge[s + 1], edge[s + 2], edge[(s + 3) % 12]]
+            c = [c[flag], c[(flag + 1) % 4]]
+        } else {
+            edge = []
+            c = []
+        }
+        while edge.len() < 12 { edge.push(m.point()) }
+        let mid: Vec<(f64, f64)> = []
+        if tensor { for _ in 0..4 { mid.push(m.point()) } }
+        while c.len() < 4 { c.push(f.mesh_color(mut m)) }
+        m.bits.at = (m.bits.at + 7) / 8 * 8
+        // Row by row: p[i][j] with i along the first edge's far side and j along the first edge.
+        let e = edge.clone()
+        let p: Vec<(f64, f64)> = [e[0], e[1], e[2], e[3], e[11], (0.0, 0.0), (0.0, 0.0), e[4], e[10], (0.0, 0.0), (0.0, 0.0), e[5], e[9], e[8], e[7], e[6]]
+        if tensor {
+            p[5] = mid[0]
+            p[6] = mid[1]
+            p[10] = mid[2]
+            p[9] = mid[3]
+        } else {
+            p[5] = inner(p[0], p[1], p[4], p[3], p[12], p[7], p[13], p[15])
+            p[6] = inner(p[3], p[2], p[7], p[0], p[15], p[4], p[14], p[12])
+            p[9] = inner(p[12], p[13], p[8], p[15], p[0], p[11], p[1], p[3])
+            p[10] = inner(p[15], p[14], p[11], p[12], p[3], p[8], p[2], p[0])
+        }
+        let grid: Vec<Corner> = []
+        for i in 0..cuts + 1 {
+            let u = i.to_f64() / cuts.to_f64()
+            let bu = bernstein(u)
+            for j in 0..cuts + 1 {
+                let v = j.to_f64() / cuts.to_f64()
+                let bv = bernstein(v)
+                let x = 0.0
+                let y = 0.0
+                for a in 0..4 {
+                    for b in 0..4 {
+                        x += bu[a] * bv[b] * p[a * 4 + b].0
+                        y += bu[a] * bv[b] * p[a * 4 + b].1
+                    }
+                }
+                grid.push(Corner { x, y, c: blend_two(blend_two(c[0], c[1], v), blend_two(c[3], c[2], v), u) })
+            }
+        }
+        for i in 0..cuts {
+            for j in 0..cuts {
+                let at = i * (cuts + 1) + j
+                push_square(mut out, grid[at], grid[at + 1], grid[at + cuts + 1], grid[at + cuts + 2])
+            }
+        }
+    }
+}
+
+/// The tensor point a Coons patch implies next to corner `a`.
+priv fn inner(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64), e: (f64, f64), g: (f64, f64), h: (f64, f64), i: (f64, f64)) -> (f64, f64) {
+    (
+        (-4.0 * a.0 + 6.0 * (b.0 + c.0) - 2.0 * (d.0 + e.0) + 3.0 * (g.0 + h.0) - i.0) / 9.0,
+        (-4.0 * a.1 + 6.0 * (b.1 + c.1) - 2.0 * (d.1 + e.1) + 3.0 * (g.1 + h.1) - i.1) / 9.0
+    )
+}
+
+priv fn bernstein(t: f64) -> [f64; 4] {
+    let s = 1.0 - t
+    [s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t]
+}
+
+priv fn draw_mesh(tris: Vec<Corner>, zoom: f64) -> Option<(page.Picture, page.Matrix)> {
+    if tris.len() < 3 { return .None }
+    let a = Area { x0: 1.0e30, y0: 1.0e30, x1: -1.0e30, y1: -1.0e30 }
+    for v in tris { a = grow(a, v.x, v.y) }
+    let tw = a.x1 - a.x0
+    let th = a.y1 - a.y0
+    if !(tw > 0.0) || !(th > 0.0) || !tw.is_finite() || !th.is_finite() { return .None }
+    let w = clamp_to(tw * zoom * 2.0, 8.0, 1000.0).to_u64()
+    let h = clamp_to(th * zoom * 2.0, 8.0, 1000.0).to_u64()
+    let rgba = Vec.zeroed_u8(w * h * 4)
+    let kx = w.to_f64() / tw
+    let ky = h.to_f64() / th
+    let spent: u64 = 0
+    for i in 0..tris.len() / 3 {
+        if spent > 100_000_000 { break }
+        let p = tris[i * 3]
+        let q = tris[i * 3 + 1]
+        let r = tris[i * 3 + 2]
+        let (px, py) = ((p.x - a.x0) * kx, (p.y - a.y0) * ky)
+        let (qx, qy) = ((q.x - a.x0) * kx, (q.y - a.y0) * ky)
+        let (rx, ry) = ((r.x - a.x0) * kx, (r.y - a.y0) * ky)
+        let det = (qy - ry) * (px - rx) + (rx - qx) * (py - ry)
+        if det == 0.0 { continue }
+        let y0 = std.f64.max(std.f64.min(py, std.f64.min(qy, ry)) - 1.0, 0.0).to_u64()
+        let y1 = std.num.min(std.f64.max(py, std.f64.max(qy, ry)).to_u64() + 1, h)
+        let x0 = std.f64.max(std.f64.min(px, std.f64.min(qx, rx)) - 1.0, 0.0).to_u64()
+        let x1 = std.num.min(std.f64.max(px, std.f64.max(qx, rx)).to_u64() + 1, w)
+        // A little past each side, so that neighbours leave no crack.
+        let slack = -0.6 * (kx + ky) / (kx + ky) / det.abs().sqrt()
+        for y in y0..y1 {
+            spent += x1 - std.num.min(x0, x1)
+            for x in x0..x1 {
+                let cx = x.to_f64() + 0.5
+                let cy = y.to_f64() + 0.5
+                let l0 = ((qy - ry) * (cx - rx) + (rx - qx) * (cy - ry)) / det
+                let l1 = ((ry - py) * (cx - rx) + (px - rx) * (cy - ry)) / det
+                let l2 = 1.0 - l0 - l1
+                if l0 < slack || l1 < slack || l2 < slack { continue }
+                let o = (y * w + x) * 4
+                rgba[o] = clamp_to(p.c.r.to_f64() * l0 + q.c.r.to_f64() * l1 + r.c.r.to_f64() * l2, 0.0, 255.0).to_u8()
+                rgba[o + 1] = clamp_to(p.c.g.to_f64() * l0 + q.c.g.to_f64() * l1 + r.c.g.to_f64() * l2, 0.0, 255.0).to_u8()
+                rgba[o + 2] = clamp_to(p.c.b.to_f64() * l0 + q.c.b.to_f64() * l1 + r.c.b.to_f64() * l2, 0.0, 255.0).to_u8()
+                rgba[o + 3] = 255
+            }
+        }
+    }
+    .Some((page.Picture { w: w.to_u32(), h: h.to_u32(), rgba: move rgba }, page.Matrix { a: tw, d: th, e: a.x0, f: a.y0 }))
+}
+
+/// Opens a clip to the shading's own box, if it has one.
+fn File.shading_box(mut f: File, mut d: Draw, sh: Obj, m: page.Matrix) -> bool {
+    let b = f.nums(f.key(sh, b"BBox"), 4)
+    if b.len() < 4 { return false }
+    let shape: Vec<svg.PathCmd> = []
+    path_through(m, rect_path(Area { x0: b[0], y0: b[1], x1: b[2], y1: b[3] }), mut shape)
+    d.ops.push(.Save)
+    d.ops.push(.Clip { cmds: shape, rule: .NonZero })
+    true
+}
+
+/// The `sh` operator: a shading over everything the clip leaves.
+fn File.paint_shading(mut f: File, mut doc: page.Doc, mut d: Draw, sh: Obj, scope: Scope) {
+    let open = meet(d.gs.clip, Area { x0: 0.0, y0: 0.0, x1: d.w, y1: d.h })
+    let .Some(back) = invert(d.gs.ctm) else { return }
+    if open.empty() { return }
+    let .Some(shade) = f.shade(mut doc, sh, page.identity(), scope.res, d.gs.fill_alpha, scale_of(d.gs.ctm)) else { return }
+    let boxed = f.shading_box(mut d, sh, page.identity())
+    match move shade {
+        .Ramp(paint) => d.see(.Fill { cmds: rect_path(area_through(back, open)), rule: .NonZero, paint })
+        .Shot { image, m } => d.see(.Image { image, m, alpha: d.gs.fill_alpha })
+    }
+    if boxed { d.ops.push(.Restore) }
+}
+
+/// Where a pattern's space lies, seen from the current ops.
+fn File.pattern_space(mut f: File, d: Draw, scope: Scope, pattern: Obj) -> Option<page.Matrix> {
+    let .Some(back) = invert(d.gs.ctm) else { return .None }
+    .Some(page.concat(back, page.concat(scope.base, matrix_of(f.nums(f.key(pattern, b"Matrix"), 6)))))
+}
+
+/// Fills a path with a pattern. False leaves it to a plain fill with `paint_of`.
+fn File.fill_pattern(mut f: File, mut doc: page.Doc, mut d: Draw, scope: Scope, cmds: Vec<svg.PathCmd>, rule: svg.FillRule, seen: Area) -> bool {
+    let ink = d.gs.fill
+    let pattern = ink.pattern
+    let .Some(m) = f.pattern_space(d, scope, pattern) else { return true }
+    let alpha = d.gs.fill_alpha
+    if f.key(pattern, b"PatternType").int_or(0) == 2 {
+        let sh = f.key(pattern, b"Shading")
+        let back = f.nums(f.key(sh, b"Background"), 32)
+        if back.len() > 0 {
+            let space = f.space(f.a.find(sh, b"ColorSpace"), scope.res, 0) ?? GRAY
+            d.see(.Fill { cmds: cmds.clone(), rule, paint: .Solid(with_alpha(rgb_of(f.spaces, f.fns, space, back), alpha)) })
+        }
+        let .Some(shade) = f.shade(mut doc, sh, m, scope.res, alpha, scale_of(page.concat(d.gs.ctm, m))) else { return true }
+        let boxed = f.shading_box(mut d, sh, m)
+        match move shade {
+            .Ramp(paint) => d.see(.Fill { cmds: cmds.clone(), rule, paint })
+            .Shot { image, m: own } => {
+                d.ops.push(.Save)
+                d.ops.push(.Clip { cmds: cmds.clone(), rule })
+                d.see(.Image { image, m: own, alpha })
+                d.ops.push(.Restore)
+            }
+        }
+        if boxed { d.ops.push(.Restore) }
+        return true
+    }
+    let .Some(t) = f.tiling(pattern) else { return true }
+    let to_page = page.concat(d.gs.ctm, m)
+    let .Some(from_page) = invert(to_page) else { return true }
+    let reach = area_through(from_page, meet(meet(seen, d.gs.clip), Area { x0: 0.0, y0: 0.0, x1: d.w, y1: d.h }))
+    if reach.empty() { return true }
+    let i0 = ((reach.x0 - t.area.x1) / t.xs).ceil()
+    let i1 = ((reach.x1 - t.area.x0) / t.xs).floor()
+    let j0 = ((reach.y0 - t.area.y1) / t.ys).ceil()
+    let j1 = ((reach.y1 - t.area.y0) / t.ys).floor()
+    if !(i1 >= i0) || !(j1 >= j0) { return true }
+    let tiles = (i1 - i0 + 1.0) * (j1 - j0 + 1.0)
+    if tiles > 5000.0 { return false }
+    let cell = f.cell(mut doc, mut d, scope, pattern, ink, to_page)
+    if cell.len() == 0 { return true }
+    if tiles * (cell.len() + 4).to_f64() > TILE_OPS.to_f64() { return false }
+    let apart = alpha < 1.0 || !(d.gs.blend is .Normal)
+    if apart { d.ops.push(.GroupStart { alpha, blend: d.gs.blend }) }
+    d.ops.push(.Save)
+    d.ops.push(.Clip { cmds: cmds.clone(), rule })
+    d.ops.push(.Concat { m })
+    for j in 0..(j1 - j0 + 1.0).to_u64() {
+        for i in 0..(i1 - i0 + 1.0).to_u64() {
+            d.ops.push(.Save)
+            d.ops.push(.Concat { m: page.translate((i0 + i.to_f64()) * t.xs, (j0 + j.to_f64()) * t.ys) })
+            d.ops.push(.Clip { cmds: rect_path(t.area), rule: .NonZero })
+            d.ops.append_cloned(cell)
+            d.ops.push(.Restore)
+        }
+    }
+    d.ops.push(.Restore)
+    if apart { d.ops.push(.GroupEnd) }
+    true
+}
+
+@derive(Copy)
+struct Tiling { area: Area, xs: f64, ys: f64 }
+
+fn File.tiling(mut f: File, pattern: Obj) -> Option<Tiling> {
+    let .Stream(_) = pattern else { return .None }
+    let b = f.nums(f.key(pattern, b"BBox"), 4)
+    if b.len() < 4 { return .None }
+    let area = Area { x0: std.f64.min(b[0], b[2]), y0: std.f64.min(b[1], b[3]), x1: std.f64.max(b[0], b[2]), y1: std.f64.max(b[1], b[3]) }
+    let xs = f.key(pattern, b"XStep").f64_or(0.0).abs()
+    let ys = f.key(pattern, b"YStep").f64_or(0.0).abs()
+    if xs == 0.0 { xs = area.x1 - area.x0 }
+    if ys == 0.0 { ys = area.y1 - area.y0 }
+    if !(xs > 0.0) || !(ys > 0.0) || !(area.x1 > area.x0) || !(area.y1 > area.y0) { return .None }
+    .Some(Tiling { area, xs, ys })
+}
+
+/// What one tile draws, in the pattern's space.
+fn File.cell(mut f: File, mut doc: page.Doc, mut d: Draw, scope: Scope, pattern: Obj, ink: Ink, to_page: page.Matrix) -> Vec<page.Op> {
+    if scope.depth >= MAX_DEPTH { return [] }
+    let g = Draw.new(to_page, WIDE, d.w, d.h)
+    g.steps = d.steps
+    if f.key(pattern, b"PaintType").int_or(1) == 2 {
+        g.gs.fill = Ink { color: ink.color }
+        g.gs.stroke = g.gs.fill
+        g.fixed = true
+    }
+    let res = f.key(pattern, b"Resources")
+    let data = f.stream_data(pattern, 64_000_000)
+    f.run(mut doc, mut g, data, Scope { res: if res is .Null { scope.res } else { res }, base: to_page, depth: scope.depth + 1 })
+    f.end_mask(mut doc, mut g)
+    d.steps = g.steps
+    std.mem.take(mut g.ops)
+}
+
+/// A single paint for a pattern: a gradient, or a picture of one tile that repeats.
+fn File.pattern_paint(mut f: File, mut doc: page.Doc, mut d: Draw, scope: Scope, ink: Ink, alpha: f64) -> Option<page.Paint> {
+    let .Some(m) = f.pattern_space(d, scope, ink.pattern) else { return .None }
+    let to_page = page.concat(d.gs.ctm, m)
+    if f.key(ink.pattern, b"PatternType").int_or(0) == 2 {
+        let .Some(shade) = f.shade(mut doc, f.key(ink.pattern, b"Shading"), m, scope.res, alpha, scale_of(to_page)) else { return .None }
+        return match move shade { .Ramp(p) => .Some(p), .Shot { image, m: own } => .Some(.Tile { image, m: own }) }
+    }
+    let .Some(t) = f.tiling(ink.pattern) else { return .None }
+    let across = std.f64.hypot(to_page.a, to_page.b) * t.xs
+    let down = std.f64.hypot(to_page.c, to_page.d) * t.ys
+    let w = clamp_to((across * 3.0).ceil(), 1.0, 1200.0)
+    let h = clamp_to((down * 3.0).ceil(), 1.0, 1200.0)
+    let place = page.concat(m, page.Matrix { a: t.xs, d: t.ys, e: t.area.x0, f: t.area.y0 })
+    let num: u32 = match ink.pattern { .Stream(i) => f.a.streams[i].num, _ => 0 }
+    let key = (num, pack(with_alpha(ink.color, alpha)), w.to_u32(), h.to_u32())
+    if f.tiles.lookup(key) is .Some((image, _)) { return .Some(.Tile { image, m: place }) }
+    let cell = f.cell(mut doc, mut d, scope, ink.pattern, ink, to_page)
+    if cell.len() == 0 { return .None }
+    let ops: Vec<page.Op> = [.Concat { m: page.Matrix { a: w / t.xs, d: h / t.ys, e: -t.area.x0 * w / t.xs, f: -t.area.y0 * h / t.ys } }]
+    ops.append_move(move cell)
+    let whole = Area { x0: 0.0, y0: 0.0, x1: w, y1: h }
+    let .Some(p) = f.clear_shot(doc, move ops, whole, w, h, 1.0) else { return .None }
+    if alpha < 1.0 { for i in 0..p.rgba.len() / 4 { p.rgba[i * 4 + 3] = (p.rgba[i * 4 + 3].to_f64() * alpha).to_u8() } }
+    let image = add_picture(mut doc, move p)
+    f.tiles.insert(key, (image, page.identity()))
+    .Some(.Tile { image, m: place })
+}
+
+fn File.set_mask(mut f: File, mut d: Draw, scope: Scope, v: Obj) {
+    let .Dict { .. } = v else {
+        d.gs.mask = .None
+        return
+    }
+    let form = f.key(v, b"G")
+    let light = f.a.is_name(f.key(v, b"S"), b"Luminosity")
+    let back = svg.rgba_black()
+    let bc = f.nums(f.key(v, b"BC"), 32)
+    if bc.len() > 0 {
+        let space = f.space(f.a.find(f.key(form, b"Group"), b"CS"), scope.res, 0) ?? (if bc.len() == 3 { RGB } else if bc.len() == 4 { CMYK } else { GRAY })
+        back = rgb_of(f.spaces, f.fns, space, bc)
+    }
+    let tr = f.key(v, b"TR")
+    let curve: Option<u32> = if tr is .Null || tr is .Name { .. } { .None } else { f.func(tr, 0) }
+    if d.masks.len() > 10_000 { return }
+    d.masks.push(SoftMask { form, ctm: d.gs.ctm, light, back, curve, res: scope.res })
+    d.gs.mask = .Some((d.masks.len() - 1).to_u32())
+}
+
+/// Turns what was drawn under a soft mask into a picture with the mask in its alpha.
+fn File.end_mask(mut f: File, mut doc: page.Doc, mut d: Draw) {
+    let .Some(k) = d.masking else { return }
+    d.masking = .None
+    if k.from >= d.ops.len() || f.nested >= MAX_NESTED { return }
+    let under: Vec<page.Op> = []
+    let state: Vec<page.Op> = []
+    for i in k.from..d.ops.len() {
+        if d.ops[i] is .Save | .Restore | .Concat { .. } | .Clip { .. } { state.push(d.ops[i].clone()) }
+    }
+    let kept = std.mem.take(mut d.ops)
+    let i: u64 = 0
+    for op in move kept {
+        if i < k.from { d.ops.push(move op) } else { under.push(move op) }
+        i += 1
+    }
+    let mask: view SoftMask = d.masks[k.id]
+    let g = Draw.new(mask.ctm, WIDE, d.w, d.h)
+    g.steps = d.steps
+    g.ops.push(.Concat { m: mask.ctm })
+    f.nested += 1
+    f.form(mut doc, mut g, Scope { res: mask.res, base: mask.ctm, depth: 8 }, mask.form, page.identity())
+    f.nested -= 1
+    d.steps = g.steps
+    let shape = std.mem.take(mut g.ops)
+    f.through(mut doc, mut d, move under, k.ctm, k.clip, move shape, mask.light, mask.back, mask.curve)
+    d.ops.append_move(move state)
+}
+
+/// The part of the page that ops starting from `ctm` can reach.
+priv fn ops_area(ops: [page.Op], ctm: page.Matrix) -> Area {
+    let m = ctm
+    let stack: Vec<page.Matrix> = []
+    let out = Area { x0: 1.0e30, y0: 1.0e30, x1: -1.0e30, y1: -1.0e30 }
+    for op in ops {
+        match op {
+            .Save => stack.push(m)
+            .Restore => { if stack.try_pop() is .Some(old) { m = old } }
+            .Concat { m: inner } => m = page.concat(m, inner)
+            .Fill { cmds, .. } => out = join_area(out, area_through(m, path_area(cmds)))
+            .Stroke { cmds, style, .. } => {
+                let a = path_area(cmds)
+                let r = style.width * std.f64.max(style.miter_limit, 1.0) + 0.5
+                out = join_area(out, area_through(m, Area { x0: a.x0 - r, y0: a.y0 - r, x1: a.x1 + r, y1: a.y1 + r }))
+            }
+            .Glyphs { run } => {
+                let own = page.concat(m, run.m)
+                // Glyphs can reach well past their origins, though rarely by more than this.
+                for g in run.glyphs { out = join_area(out, area_through(own, Area { x0: g.x - 1.5, y0: g.y - 1.5, x1: g.x + 3.0, y1: g.y + 2.0 })) }
+            }
+            .Image { m: own, .. } => out = join_area(out, area_through(page.concat(m, own), Area { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 }))
+            _ => {}
+        }
+    }
+    Area { x0: out.x0 - 1.0, y0: out.y0 - 1.0, x1: out.x1 + 1.0, y1: out.y1 + 1.0 }
+}
+
+/// Draws `under`, whose ops start from `ctm`, with its alpha multiplied by what `shape` draws.
+fn File.through(mut f: File, mut doc: page.Doc, mut d: Draw, move under: Vec<page.Op>, ctm: page.Matrix, clip: Area, move shape: Vec<page.Op>, light: bool, back: svg.Rgba8, curve: Option<u32>) {
+    let open = meet(meet(clip, ops_area(under, ctm)), Area { x0: 0.0, y0: 0.0, x1: d.w, y1: d.h })
+    let .Some(home) = invert(ctm) else { return }
+    if open.empty() || open.x1 - open.x0 < 0.01 || open.y1 - open.y0 < 0.01 { return }
+    let size = (open.x1 - open.x0) * (open.y1 - open.y0)
+    let scale = std.f64.min(3.0, (MAX_SHOT / size).sqrt())
+    let ops: Vec<page.Op> = [.Concat { m: ctm }]
+    ops.append_move(move under)
+    let .Some(p) = f.clear_shot(doc, move ops, open, d.w, d.h, scale) else { return }
+    let levels: Vec<u8> = []
+    for v in 0..256 {
+        let r: Vec<f64> = match curve { .Some(id) => eval(f.fns, id, [v.to_f64() / 255.0], 0), .None => [v.to_f64() / 255.0] }
+        levels.push(unit8(if r.len() > 0 { r[0] } else { 1.0 }))
+    }
+    if light {
+        let .Some(b) = f.shot(doc, shape, open, d.w, d.h, scale, .Some(back)) else { return }
+        for i in 0..std.num.min(p.rgba.len(), b.rgba.len()) / 4 {
+            let y = (b.rgba[i * 4].to_u32() * 77 + b.rgba[i * 4 + 1].to_u32() * 151 + b.rgba[i * 4 + 2].to_u32() * 28) >> 8
+            p.rgba[i * 4 + 3] = (p.rgba[i * 4 + 3].to_u32() * levels[y].to_u32() / 255).to_u8()
+        }
+    } else {
+        let .Some(b) = f.clear_shot(doc, move shape, open, d.w, d.h, scale) else { return }
+        for i in 0..std.num.min(p.rgba.len(), b.rgba.len()) / 4 {
+            p.rgba[i * 4 + 3] = (p.rgba[i * 4 + 3].to_u32() * levels[b.rgba[i * 4 + 3]].to_u32() / 255).to_u8()
+        }
+    }
+    let r = region_of(open, scale)
+    let place = page.Matrix { a: r.w.to_f64() / scale, d: r.h.to_f64() / scale, e: r.x.to_f64() / scale, f: r.y.to_f64() / scale }
+    d.ops.push(.Image { image: add_picture(mut doc, move p), m: page.concat(home, place), alpha: 1.0 })
+}
+
+priv fn region_of(a: Area, scale: f64) -> paint.Region {
+    let x = std.f64.max(a.x0 * scale, 0.0).to_u32()
+    let y = std.f64.max(a.y0 * scale, 0.0).to_u32()
+    paint.Region { x, y, w: std.num.max((a.x1 * scale).ceil().to_u32(), x + 1) - x, h: std.num.max((a.y1 * scale).ceil().to_u32(), y + 1) - y }
+}
+
+/// Paints ops, which start in page space, over `back` or white.
+fn File.shot(mut f: File, doc: page.Doc, ops: Vec<page.Op>, area: Area, w: f64, h: f64, scale: f64, back: Option<svg.Rgba8>) -> Option<paint.Bitmap> {
+    for i in 0..f.files.len() {
+        let .Some(out) = f.files[i].out else { continue }
+        if f.painted.contains(out) { continue }
+        if f.files[i].face is .Some(face) {
+            f.painter.set(out, face.clone(), false, false)
+            f.painted.insert(out, true)
+        }
+    }
+    let r = region_of(area, scale)
+    let cost = r.w.to_u64() * r.h.to_u64()
+    if cost > f.pixels { return .None }
+    f.pixels -= cost
+    let p = page.Page { w, h }
+    if back is .Some(c) { p.ops.push(.Fill { cmds: rect_path(Area { x0: -1.0, y0: -1.0, x1: w + 1.0, y1: h + 1.0 }), rule: .NonZero, paint: .Solid(c) }) }
+    p.ops.append_cloned(ops)
+    let made = try paint.render(p, doc, mut f.painter, scale, 0, .Some(r))
+    made.ok()
+}
+
+/// Paints ops over nothing. The painter only knows solid paper, so it is asked twice, on white and
+/// on black, and the difference is the alpha.
+fn File.clear_shot(mut f: File, doc: page.Doc, move ops: Vec<page.Op>, area: Area, w: f64, h: f64, scale: f64) -> Option<page.Picture> {
+    let .Some(white) = f.shot(doc, ops, area, w, h, scale, .None) else { return .None }
+    let .Some(black) = f.shot(doc, ops, area, w, h, scale, .Some(svg.rgba_black())) else { return .None }
+    let rgba = move black.rgba
+    for i in 0..rgba.len() / 4 {
+        let o = i * 4
+        let gap: u32 = 0
+        for c in 0..3 { gap = std.num.max(gap, white.rgba[o + c].to_u32() - std.num.min(rgba[o + c], white.rgba[o + c]).to_u32()) }
+        let a = 255 - gap
+        if a > 0 && a < 255 { for c in 0..3 { rgba[o + c] = std.num.min(rgba[o + c].to_u32() * 255 / a, 255).to_u8() } }
+        rgba[o + 3] = a.to_u8()
+    }
+    .Some(page.Picture { w: white.w, h: white.h, rgba: move rgba })
+}
+
+/// An image mask painted with a pattern: the pattern over its square, cut out by the mask.
+fn File.stencil_pattern(mut f: File, mut doc: page.Doc, mut d: Draw, scope: Scope, image: u32, shape: page.Matrix) {
+    let g = Draw.new(d.gs.ctm, d.gs.clip, d.w, d.h)
+    g.gs.fill = d.gs.fill
+    g.gs.fill_alpha = d.gs.fill_alpha
+    let square = Area { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 }
+    f.paint_path(mut doc, mut g, scope, rect_path(square), .NonZero, false)
+    let cut: Vec<page.Op> = [.Concat { m: d.gs.ctm }, .Image { image, m: shape, alpha: 1.0 }]
+    f.through(mut doc, mut d, std.mem.take(mut g.ops), d.gs.ctm, meet(d.gs.clip, area_through(d.gs.ctm, square)), move cut, false, svg.rgba_black(), .None)
+}

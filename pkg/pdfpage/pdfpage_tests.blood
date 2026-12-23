@@ -1,0 +1,351 @@
+namespace pdfpage
+
+/// Objects 1 to 3 are the catalog, the page tree and one page of `size`; `rest` starts at 4, the contents.
+priv fn small(attrs: str, rest: str) -> str {
+    let out = "%PDF-1.7\n1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n2 0 obj\n<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n"
+    out.push("3 0 obj\n<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Contents 4 0 R/Resources<<$attrs>>>>\nendobj\n$rest")
+    out
+}
+
+priv fn stream(num: u64, dict: str, body: str) -> str { "$num 0 obj\n<<$dict/Length ${body.len()}>>\nstream\n$body\nendstream\nendobj\n" }
+
+const HELV: str = "/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding/FirstChar 32/LastChar 33/Widths[278 278]>>>>"
+
+test "a file with streams but no xref is rebuilt" {
+    let body = small("", stream(4, "", "1 0 0 rg 10 10 50 20 re f"))
+    body.push(stream(5, "/Type/XObject/Subtype/Form/BBox[0 0 1 1]", "0 0 1 1 re f"))
+    let f = File.open(std.bytes.of_str(body), "")?
+    assert f.count() == 1
+    let (w, h) = f.size(0)
+    assert w == 200.0 && h == 100.0
+    let doc = page.Doc {}
+    let p = f.page(0, mut doc)?
+    let fills: u64 = 0
+    for op in p.ops {
+        if op is .Fill { cmds, paint, .. } {
+            fills += 1
+            assert cmds.len() == 5
+            assert paint is .Solid(c) && c.r == 255 && c.g == 0
+        }
+    }
+    assert fills == 1
+}
+
+test "a wrong length and a trailer without an xref still open" {
+    let body = small("", "4 0 obj\n<</Length 9999>>\nstream\n0 g 1 1 5 5 re f\nendstream\nendobj\ntrailer\n<</Root 1 0 R>>\n")
+    let f = File.open(std.bytes.of_str(body), "")?
+    let doc = page.Doc {}
+    assert f.page(0, mut doc)?.ops.len() == 2
+}
+
+test "every truncation of a file opens or fails, and never traps" {
+    let body = small(HELV, stream(4, "", "BT /F 12 Tf 10 50 Td (Hi there) Tj ET q 5 0 0 5 0 0 cm BI /W 1 /H 1 /BPC 8 /CS /G ID a EI Q"))
+    let whole: Vec<u8> = std.bytes.of_str(body)
+    let opened: u64 = 0
+    for n in 0..whole.len() {
+        let got = try File.open(whole.slice(0, n), "")
+        let .Ok(f) = move got else { continue }
+        opened += 1
+        let doc = page.Doc {}
+        let _ = try f.page(0, mut doc)
+    }
+    assert opened > 100
+}
+
+test "text that is not a PDF is told apart" {
+    let got = try File.open(std.bytes.of_str("hello, this is not one"), "")
+    assert got is .Err(e) && e == .NotPdf
+}
+
+priv fn words_of(attrs: str, rest: str) -> Vec<page.Span> fails { Error } {
+    let f = File.open(std.bytes.of_str(small(attrs, rest)), "")?
+    let doc = page.Doc {}
+    f.page(0, mut doc)?.spans
+}
+
+test "text becomes words, with a space where one follows on the line" {
+    let s = words_of("/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Courier/Encoding/WinAnsiEncoding/FirstChar 32/LastChar 122/Widths[${"600 ".repeat(91)}]>>>>", stream(4, "", "BT /F 10 Tf 20 50 Td [(He) 20 (llo) -900 (big)] TJ 0 -12 Td (world) Tj ET"))?
+    assert s.len() == 3
+    assert s[0].text == "Hello " && s[1].text == "big" && s[2].text == "world"
+    assert (s[0].x - 20.0).abs() < 0.01 && (s[0].w - 29.8).abs() < 0.01
+    assert s[0].y > 40.0 && s[0].y + s[0].h < 53.0
+    assert s[2].y > s[0].y
+}
+
+test "Arabic drawn from the left is put back in reading order" {
+    let cmap = "beginbfchar <01> <0645> <02> <0644> <03> <FEB3> endbfchar"
+    let font = "/Font<</F<</Type/Font/Subtype/Type1/BaseFont/X/ToUnicode 5 0 R/FirstChar 1/LastChar 4/Widths[500 500 500 500]>>>>"
+    let s = words_of(font, "${stream(4, "", "BT /F 10 Tf 20 50 Td <010203> Tj ET")}${stream(5, "", cmap)}")?
+    assert s.len() == 1
+    assert s[0].text == "سلم"
+}
+
+test "invisible text is still found, and hidden layers are not" {
+    let s = words_of("$HELV/Properties<</L 5 0 R>>", stream(4, "", "BT /F 10 Tf 3 Tr 20 50 Td (!) Tj ET"))?
+    assert s.len() == 1
+    let body = small("$HELV/Properties<</L 5 0 R>>", stream(4, "", "/OC /L BDC 0 0 9 9 re f BT /F 10 Tf 20 50 Td (!) Tj ET EMC 1 1 2 2 re f"))
+    body.push("5 0 obj\n<</Type/OCG>>\nendobj\n")
+    let hidden = body.replace("/Pages 2 0 R", "/Pages 2 0 R/OCProperties<</OCGs[5 0 R]/D<</OFF[5 0 R]>>>>")
+    let f = File.open(std.bytes.of_str(hidden), "")?
+    let doc = page.Doc {}
+    let p = f.page(0, mut doc)?
+    assert p.spans.len() == 0 && p.ops.len() == 2
+}
+
+test "rotation turns the size and the links" {
+    let body = small("", stream(4, "", "")).replace("/Contents", "/CropBox[10 10 110 60]/Rotate 90/Annots[<</Subtype/Link/Rect[10 10 30 20]/A<</S/URI/URI(https://a.example/)>>>> <</Subtype/Link/Rect[0 0 5 5]/Dest[3 0 R/Fit]>>]/Contents")
+    let f = File.open(std.bytes.of_str(body), "")?
+    let (w, h) = f.size(0)
+    assert w == 50.0 && h == 100.0
+    let doc = page.Doc {}
+    let p = f.page(0, mut doc)?
+    assert p.links.len() == 2
+    assert p.links[0].url == "https://a.example/" && p.links[1].url == "#page=1"
+    assert p.links[0].x == 0.0 && p.links[0].y == 0.0 && p.links[0].w == 10.0 && p.links[0].h == 20.0
+}
+
+test "the outline keeps its order and depth, and loops end" {
+    let body = small("", stream(4, "", "")).replace("/Pages 2 0 R", "/Pages 2 0 R/Outlines 6 0 R")
+    body.push("6 0 obj\n<</First 7 0 R>>\nendobj\n7 0 obj\n<</Title(One)/Dest[3 0 R/Fit]/First 8 0 R/Next 9 0 R>>\nendobj\n8 0 obj\n<</Title<FEFF06440627>/Next 7 0 R>>\nendobj\n9 0 obj\n<</Title(Two)>>\nendobj\n")
+    let f = File.open(std.bytes.of_str(body), "")?
+    let o = f.outline()
+    assert o.len() == 3
+    assert o[0].title == "One" && o[0].depth == 0 && o[0].page == Option.Some(0u64)
+    assert o[1].title == "لا" && o[1].depth == 1 && o[1].page.is_none()
+    assert o[2].title == "Two" && o[2].depth == 0
+}
+
+test "filters" {
+    assert ascii85(b"87cURD]j7BEbo80~>") == std.bytes.of_str("Hello world!")
+    assert ascii85(b"z87c~>") == std.slice.to_vec(b"\x00\x00\x00\x00He")
+    assert ascii_hex(b"48 65 6c6C 7>") == std.bytes.of_str("Hellp")
+    assert run_length(b"\x02abc\xfed\x80zz", 100) == std.bytes.of_str("abcddd")
+    assert lzw(b"\x80\x0b\x60\x50\x22\x0c\x0c\x85\x01", true, 100) == std.bytes.of_str("-----A---B")
+    let rows = unpredict(Predict { kind: 12, colors: 1, bits: 8, columns: 2 }, std.slice.to_vec(b"\x02\x01\x02\x02\x01\x01"))
+    assert rows == std.slice.to_vec(b"\x01\x02\x02\x03")
+}
+
+test "damaged Flate data gives what came before the damage" {
+    let plain: Vec<u8> = []
+    for i in 0..60_000 { plain.push(((i * i) >> 7).to_u8()) }
+    let packed = std.compress.deflate.deflate_zlib(plain)
+    let half = packed.len() / 2
+    for i in half..half + 40 { packed[i] = 0xff }
+    let out: Vec<u8> = []
+    inflate(packed, 1_000_000, mut out)
+    assert out.len() > 8_000
+    assert std.bytes.eq(out.view_of()[..8_000], plain.view_of()[..8_000])
+}
+
+test "AES and RC4 match their published vectors" {
+    let key: Vec<u8> = []
+    for i in 0..16 { key.push(i.to_u8()) }
+    let b: [u8; 16] = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]
+    let clear = b
+    let k = Aes.new(key)
+    k.seal(mut b)
+    assert b == [0x69, 0xc4, 0xe0, 0xd8, 0x6a, 0x7b, 0x04, 0x30, 0xd8, 0xcd, 0xb7, 0x80, 0x70, 0xb4, 0xc5, 0x5a]
+    k.open(mut b)
+    assert b == clear
+    let d: Vec<u8> = std.bytes.of_str("Plaintext")
+    rc4(b"Key", mut d)
+    assert d == std.slice.to_vec(b"\xbb\xf3\x16\xe8\xd9\x40\xaf\x0a\xd3")
+}
+
+test "a locked file asks for its password and says when it is wrong" {
+    let pad = "28BF4E5E4E758A4164004E56FFFA01082E2E00B6D0683E802F0CA9FE6453697A"
+    let body = small("", stream(4, "", "0 0 1 1 re f"))
+    body.push("trailer\n<</Root 1 0 R/Encrypt<</Filter/Standard/V 1/R 2/P -4/O<$pad>/U<$pad>>>/ID[<00><00>]>>\n")
+    let none = try File.open(std.bytes.of_str(body), "")
+    assert none is .Err(e) && e == .NeedsPassword
+    let wrong = try File.open(std.bytes.of_str(body), "nope")
+    assert wrong is .Err(e2) && e2 == .WrongPassword
+}
+
+test "a calculator function branches" {
+    let steps: Vec<Calc> = []
+    let at: u64 = 0
+    assert compile(b" dup 0.5 gt { 1 exch sub } { 2 mul } ifelse 3 1 roll }", mut at, mut steps, 0)
+    let s: Vec<f64> = [7.0, 8.0, 0.75]
+    calculate(steps, mut s)
+    assert s == [0.25, 7.0, 8.0]
+}
+
+test "a soft mask that uses itself ends" {
+    let form = "/Type/XObject/Subtype/Form/BBox[0 0 50 50]/Group<</S/Transparency>>/Resources<</ExtGState<</M<</SMask<</S/Luminosity/G 5 0 R>>>>>>>>"
+    let body = small("/ExtGState<</M<</SMask<</S/Luminosity/G 5 0 R>>>>>>", stream(4, "", "/M gs 0 0 20 20 re f"))
+    body.push(stream(5, form, "/M gs 1 g 0 0 50 50 re f"))
+    let f = File.open(std.bytes.of_str(body), "")?
+    let doc = page.Doc {}
+    let _ = f.page(0, mut doc)?
+    assert doc.images.len() > 0
+}
+
+test "an image is added once, and again after forget" {
+    let body = small("/XObject<</I 5 0 R>>", stream(4, "", "/I Do /I Do"))
+    body.push(stream(5, "/Subtype/Image/Width 2/Height 1/BitsPerComponent 4/ColorSpace[/Indexed/DeviceRGB 1<FF000000FF00>]", "\u{10}"))
+    let f = File.open(std.bytes.of_str(body), "")?
+    let doc = page.Doc {}
+    let p = f.page(0, mut doc)?
+    assert p.ops.len() == 3 && doc.images.len() == 1
+    assert doc.images[0].rgba == [0, 255, 0, 255, 255, 0, 0, 255]
+    f.forget()
+    let fresh = page.Doc {}
+    let _ = f.page(0, mut fresh)?
+    assert fresh.images.len() == 1
+}
+
+test "font names" {
+    assert split_name("ABCDEF+TimesNewRomanPS-BoldItalicMT") == ("Times New Roman", true, true)
+    assert split_name("Arial,Bold") == ("Arial", true, false)
+    assert split_name("Helvetica-Oblique") == ("Helvetica", false, true)
+}
+
+/// A file locked with the password "usr" whose catalog and pages are in an object stream. `at` is
+/// what startxref says, or the right place when there is none.
+priv fn locked(at: Option<u64>) -> Vec<u8> {
+    let h = Handler { r: 3, n: 16, o: Vec.filled<u8>(32, 'o'), u: [], p: 0xffff_fffc, id: [1, 2], metadata: true }
+    let key = h.key(b"usr")
+    let m: Vec<u8> = std.slice.to_vec(PAD)
+    m.push_bytes(h.id)
+    let u: Vec<u8> = std.slice.to_vec(std.crypto.md5(m))
+    for i in 0..20 { rc4(xor_key(key, i.to_u8()), mut u) }
+    u.resize_u8(32, 0)
+    let c = Crypt { key: move key, strings: .Rc4, streams: .Rc4, plain_metadata: false, wide: false }
+
+    let parts: [str; 3] = [
+        "<</Type/Catalog/Pages 3 0 R/Outlines<</First 8 0 R>>>>"
+        "<</Type/Pages/Kids[4 0 R]/Count 1/MediaBox[0 0 200 100]>>"
+        "<</Type/Page/Parent 3 0 R/Contents 5 0 R/Resources<<>>>>"
+    ]
+    let head = ""
+    let body = ""
+    for i in 0..3 {
+        head.push("${i + 2} ${body.len()} ")
+        body.push(parts[i])
+        body.push(" ")
+    }
+    let out: Vec<u8> = std.bytes.of_str("%PDF-1.7\n")
+    let places: Vec<u64> = [0, out.len(), 0, 0, 0]
+    let packed = c.undo(.Rc4, 1, 0, std.bytes.of_str("$head$body"))
+    out.push_str("1 0 obj\n<</Type/ObjStm/N 3/First ${head.len()}/Length ${packed.len()}>>\nstream\n")
+    out.push_bytes(packed)
+    out.push_str("\nendstream\nendobj\n")
+    places.push(out.len())
+    let content = c.undo(.Rc4, 5, 0, std.bytes.of_str("0 g 10 10 50 20 re f"))
+    out.push_str("5 0 obj\n<</Length ${content.len()}>>\nstream\n")
+    out.push_bytes(content)
+    out.push_str("\nendstream\nendobj\n")
+    places.push(out.len())
+    out.push_str("6 0 obj\n<</Filter/Standard/V 2/R 3/Length 128/P -4/O<${std.text.to_hex(h.o)}>/U<${std.text.to_hex(u)}>>>\nendobj\n")
+    places.push(out.len())
+    places.push(out.len())
+    let title = c.undo(.Rc4, 8, 0, std.bytes.of_str("Start"))
+    out.push_str("8 0 obj\n<</Title<${std.text.to_hex(title)}>/Dest[4 0 R/Fit]>>\nendobj\n")
+    let index_at = out.len()
+    places[7] = index_at
+    let rows: Vec<u8> = []
+    for n in 0..9 {
+        let kept = n >= 2 && n <= 4
+        rows.push(if n == 0 { 0 } else if kept { 2 } else { 1 })
+        rows.push_u16_be(if kept { 1 } else { places[n].to_u16() })
+        rows.push(if kept { (n - 2).to_u8() } else { 0 })
+    }
+    out.push_str("7 0 obj\n<</Type/XRef/W[1 2 1]/Size 9/Root 2 0 R/Encrypt 6 0 R/ID[<0102><0102>]/Length ${rows.len()}>>\nstream\n")
+    out.push_bytes(rows)
+    out.push_str("\nendstream\nendobj\nstartxref\n${at ?? index_at}\n%%EOF\n")
+    out
+}
+
+priv fn opens_locked(at: Option<u64>, rebuilt: bool) -> bool fails { Error } {
+    let f = File.open(locked(at), "usr")?
+    let marks = f.outline()
+    let doc = page.Doc {}
+    let p = f.page(0, mut doc)?
+    let how = f.obj(6)
+    let same = std.bytes.eq(f.a.text(f.a.find(how, b"O")), Vec.filled<u8>(32, 'o'))
+    f.rebuilt == rebuilt && f.count() == 1 && p.ops.len() == 2 && marks.len() == 1 && marks[0].title == "Start" && marks[0].page == Option.Some(0u64) && same
+}
+
+test "a locked file with its pages in an object stream opens by its own index" {
+    assert opens_locked(.None, false)?
+}
+
+test "and when that index is broken, its objects are found once there is a key" {
+    assert opens_locked(.Some(3), true)?
+    assert opens_locked(.Some(99_999), true)?
+}
+
+test "locked object streams still tell a missing password from a wrong one" {
+    for at: Option<u64> in [Option<u64>.None, Option<u64>.Some(3)] {
+        let none = try File.open(locked(at), "")
+        assert none is .Err(e) && e == .NeedsPassword
+        let wrong = try File.open(locked(at), "nope")
+        assert wrong is .Err(e2) && e2 == .WrongPassword
+    }
+}
+
+/// The one picture of a page that draws it 2 by 2 points.
+priv fn shown_picture(dict: str, hex: str) -> page.Picture fails { Error } {
+    let body = small("/XObject<</I 5 0 R>>", stream(4, "", "2 0 0 2 0 0 cm /I Do"))
+    body.push(stream(5, "/Subtype/Image$dict", hex))
+    let f = File.open(std.bytes.of_str(body), "")?
+    let doc = page.Doc {}
+    let _ = f.page(0, mut doc)?
+    if doc.images.len() != 1 { fail .Damaged { what: "${doc.images.len()} pictures" } }
+    doc.images[0].clone()
+}
+
+test "a fax page is white where it says so, whichever way its bits go" {
+    let plain = shown_picture("/Width 8/Height 2/BitsPerComponent 1/ColorSpace/DeviceGray/Filter[/AHx/CCITTFaxDecode]/DecodeParms[null<</K -1/Columns 8>>]", "C0040040>")?
+    assert plain.w == 8 && plain.h == 2 && plain.rgba.all({ v => v == 255 })
+    let turned = shown_picture("/Width 8/Height 2/BitsPerComponent 1/ColorSpace/DeviceGray/Filter[/AHx/CCF]/DecodeParms[null<</K -1/Columns 8/BlackIs1 true>>]", "C0040040>")?
+    assert turned.rgba[0] == 0 && turned.rgba[3] == 255
+}
+
+/// Two columns of (200, 80, 40), opaque and a quarter opaque, with nothing to say which channel that is.
+const VEILED_J2K: str = "ff4fff510032000000000002000000020000000000000000000000020000000200000000000000000004070101070101070101070101ff52000c00000001010004040001ff5c00044040ff90000a00000000002c0001ff93c3e70808818e7fc7d408088c4edfcfb41401ca10307fcfb414015b4acc53ffd9>"
+
+test "JPEG 2000 opacity counts only when SMaskInData says so" {
+    let size = "/Width 2/Height 2/Filter[/AHx/JPXDecode]"
+    let used = shown_picture("$size/SMaskInData 1", VEILED_J2K)?
+    assert used.w == 2 && used.rgba.view_of()[0..8] == [200, 80, 40, 255, 200, 80, 40, 64]
+    let spaced = shown_picture("$size/ColorSpace/DeviceRGB/SMaskInData 1", VEILED_J2K)?
+    assert spaced.rgba == used.rgba
+    let left = shown_picture("$size/ColorSpace/DeviceRGB", VEILED_J2K)?
+    assert left.rgba.view_of()[0..8] == [200, 80, 40, 255, 200, 80, 40, 255]
+}
+
+test "annotations are not moved by what the page's contents leave behind" {
+    let body = small("", stream(4, "", "0 0 1 1 re W n 5 0 0 5 90 90 cm")).replace("/Contents", "/Annots[<</Subtype/Square/Rect[20 30 40 50]/AP<</N 5 0 R>>>>]/Contents")
+    body.push(stream(5, "/Subtype/Form/BBox[0 0 10 10]", "0 0 10 10 re f"))
+    let f = File.open(std.bytes.of_str(body), "")?
+    let doc = page.Doc {}
+    let p = f.page(0, mut doc)?
+    let m = page.identity()
+    let stack: Vec<page.Matrix> = []
+    let depth: Vec<u64> = []
+    let clips: u64 = 0
+    let at = Area { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+    for op in p.ops {
+        match op {
+            .Save => {
+                stack.push(m)
+                depth.push(clips)
+            }
+            .Restore => {
+                m = stack.pop()?
+                clips = depth.pop()?
+            }
+            .Concat { m: inner } => m = page.concat(m, inner)
+            .Clip { .. } => clips += 1
+            .Fill { cmds, .. } => {
+                at = area_through(m, path_area(cmds))
+                // The form's own box is the only clip on it.
+                assert clips == 1
+            }
+            _ => {}
+        }
+    }
+    assert at.x0 == 20.0 && at.y0 == 50.0 && at.x1 == 40.0 && at.y1 == 70.0
+}

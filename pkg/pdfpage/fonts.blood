@@ -1,0 +1,457 @@
+/// Fonts: from the codes in a string to glyphs, widths and characters.
+namespace pdfpage
+
+@derive(Copy, Eq)
+enum FontKind { Simple, Composite, Type3 }
+
+@derive(Copy)
+struct WidthSpan { from: u32, to: u32, w: f64 }
+
+@derive(Copy)
+struct DropSpan { from: u32, to: u32, w: f64, x: f64, y: f64 }
+
+struct Font {
+    kind: FontKind
+    /// Index in `File.files`, for all but Type 3.
+    file: u32 = 0
+    widths: Vec<f64> = []
+    spans: Vec<WidthSpan> = []
+    other: f64 = 0.0
+    drops: Vec<DropSpan> = []
+    drop_y: f64 = 0.88
+    drop_w: f64 = -1.0
+    texts: Map<u32, str> = Map.new()
+    /// Glyph name and character of each code, for simple fonts.
+    names: Vec<str> = []
+    chars: Vec<u32> = []
+    gids: Vec<u32> = []
+    symbolic: bool = false
+    encoded: bool = false
+    cmap: Cmap = Cmap {}
+    cid_gid: Option<Vec<u8>> = .None
+    latin_cids: bool = false
+    ascent: f64 = 0.8
+    descent: f64 = -0.2
+    matrix: page.Matrix = page.Matrix {}
+    procs: Vec<Obj> = []
+    res: Obj = .Null
+}
+
+/// A font program, embedded or to be looked for, shared by every font that uses it.
+struct FontFile {
+    source: Obj
+    family: str
+    bold: bool
+    italic: bool
+    truetype: bool
+    embedded: bool
+    face: Option<font.Face>
+    /// Where it is in the caller's `Doc.fonts`.
+    out: Option<u32>
+}
+
+/// One shown character.
+struct Shown { code: u32, bytes: u64, gid: u32, w: f64, x: f64, y: f64, text: str }
+
+priv const MAX_FONTS: u64 = 65_536
+
+fn File.font(mut f: File, o: Obj) -> Option<u32> {
+    if f.fonts.len() >= MAX_FONTS { return .None }
+    if o is .Ref(n) {
+        if f.font_of.lookup(n) is .Some(i) { return .Some(i) }
+    }
+    let d = f.get(o)
+    let .Dict { .. } = d else { return .None }
+    let made = f.read_font(d)
+    f.fonts.push(move made)
+    let i = (f.fonts.len() - 1).to_u32()
+    if o is .Ref(n) { f.font_of.insert(n, i) }
+    f.map_glyphs(i)
+    f.guess_texts(i)
+    .Some(i)
+}
+
+fn File.read_font(mut f: File, d: Obj) -> Font {
+    let kind = f.key(d, b"Subtype")
+    let texts: Map<u32, str> = Map.new()
+    let to_unicode = f.key(d, b"ToUnicode")
+    if to_unicode is .Stream(_) {
+        let ignored = Cmap {}
+        read_cmap(f.stream_data(to_unicode, 16_000_000), mut ignored, mut texts)
+    }
+    if f.a.is_name(kind, b"Type0") {
+        let t = f.composite(d)
+        t.texts = move texts
+        return t
+    }
+    let first = f.key(d, b"FirstChar").uint(0, 255)
+    let list = f.nums(f.key(d, b"Widths"), 256)
+    let desc = f.key(d, b"FontDescriptor")
+    let t3 = f.a.is_name(kind, b"Type3")
+    let missing = f.key(desc, b"MissingWidth").f64_or(if list.len() == 0 { -1000.0 } else { 0.0 })
+    let widths: Vec<f64> = Vec.filled(256, missing)
+    for i in 0..list.len() { if first + i < 256 { widths[first + i] = list[i] } }
+    let t = Font { kind: .Simple, texts: move texts }
+    f.read_encoding(d, desc, mut t)
+    if t3 {
+        t.kind = .Type3
+        let m = f.nums(f.key(d, b"FontMatrix"), 6)
+        t.matrix = if m.len() == 6 { page.Matrix { a: m[0], b: m[1], c: m[2], d: m[3], e: m[4], f: m[5] } } else { page.scale(0.001, 0.001) }
+        t.widths = widths.map { w => if w < 0.0 { 0.0 } else { w } }
+        t.res = f.key(d, b"Resources")
+        let procs = f.key(d, b"CharProcs")
+        for i in 0..256 {
+            let name: Vec<u8> = std.bytes.of_str(t.names[i])
+            t.procs.push(if name.len() == 0 { .Null } else { f.a.find(procs, name) })
+        }
+        let bbox = f.nums(f.key(d, b"FontBBox"), 4)
+        if bbox.len() == 4 && bbox[3] > bbox[1] {
+            t.ascent = bbox[3] * t.matrix.d.abs()
+            t.descent = bbox[1] * t.matrix.d.abs()
+        }
+        return t
+    }
+    t.widths = widths.map { w => w / 1000.0 }
+    f.read_metrics(desc, mut t)
+    t.file = f.font_file(d, desc, f.a.is_name(kind, b"TrueType"))
+    t
+}
+
+fn File.read_metrics(mut f: File, desc: Obj, mut t: Font) {
+    let up = f.key(desc, b"Ascent").f64_or(0.0) / 1000.0
+    let down = f.key(desc, b"Descent").f64_or(0.0) / 1000.0
+    if up > 0.3 && up < 2.0 { t.ascent = up }
+    if down.abs() > 0.02 && down.abs() < 1.0 { t.descent = -down.abs() }
+}
+
+fn File.read_encoding(mut f: File, d: Obj, desc: Obj, mut t: Font) {
+    let flags = f.key(desc, b"Flags").uint(0, 0xffff_ffff)
+    t.symbolic = flags & 4 != 0
+    let e = f.key(d, b"Encoding")
+    let base = if e is .Name { .. } { e } else { f.key(e, b"BaseEncoding") }
+    let base_name = std.text.from_utf8_lossy(f.a.text(base))
+    let own = std.text.from_utf8_lossy(f.a.text(f.key(d, b"BaseFont")))
+    let zapf = own.contains("Dingbats")
+    let symbol = own == "Symbol" || own.starts_with("Symbol,") || own.ends_with("+Symbol")
+    let names: Vec<str> = match base_name {
+        "WinAnsiEncoding" => encoding_names(WIN_ANSI)
+        "MacRomanEncoding" => encoding_names(MAC_ROMAN)
+        "StandardEncoding" => encoding_names(STANDARD)
+        _ => Vec.filled(256, "")
+    }
+    t.encoded = base_name.ends_with("Encoding") && !(symbol || zapf)
+    if symbol { names = encoding_names(SYMBOL) }
+    if zapf { names = Vec.filled(256, "") }
+    let list = f.key(e, b"Differences")
+    let code: u64 = 0
+    for i in 0..std.num.min(f.a.count(list), 4096) {
+        let v = f.at(list, i)
+        match v {
+            .Int(_) | .Real(_) => code = v.uint(0, 256)
+            .Name { .. } => {
+                if code < 256 {
+                    names[code] = std.text.from_utf8_lossy(f.a.text(v))
+                    code += 1
+                }
+            }
+            _ => {}
+        }
+    }
+    let standard: Vec<str> = encoding_names(STANDARD)
+    for i in 0..256 {
+        let cp: u32 = 0
+        if names[i].len() > 0 {
+            cp = font.unicode_of_name(names[i])
+        } else if zapf {
+            cp = dingbat(i.to_u32())
+        } else if standard[i].len() > 0 {
+            cp = font.unicode_of_name(standard[i])
+        }
+        t.chars.push(cp)
+    }
+    t.names = move names
+}
+
+fn File.composite(mut f: File, d: Obj) -> Font {
+    let child = f.at(f.key(d, b"DescendantFonts"), 0)
+    let desc = f.key(child, b"FontDescriptor")
+    let t = Font { kind: .Composite, other: f.key(child, b"DW").f64_or(1000.0) / 1000.0 }
+    let e = f.key(d, b"Encoding")
+    if e is .Stream(_) {
+        let m = Cmap { identity: true }
+        let base = f.key(e, b"UseCMap")
+        let none: Map<u32, str> = Map.new()
+        if base is .Name { .. } { m = named_cmap(std.text.from_utf8_lossy(f.a.text(base))) }
+        if base is .Stream(_) { read_cmap(f.stream_data(base, 16_000_000), mut m, mut none) }
+        read_cmap(f.stream_data(e, 16_000_000), mut m, mut none)
+        if f.key(e, b"WMode").int_or(0) == 1 { m.vertical = true }
+        t.cmap = move m
+    } else {
+        t.cmap = named_cmap(std.text.from_utf8_lossy(f.a.text(e)))
+    }
+    let w = f.key(child, b"W")
+    let i: u64 = 0
+    while i + 1 < f.a.count(w) && t.spans.len() < 200_000 {
+        let from = f.at(w, i).uint(0, 0xff_ffff).to_u32()
+        let next = f.at(w, i + 1)
+        if next is .Array { .. } {
+            for k in 0..std.num.min(f.a.count(next), 65_536) {
+                let cid = from + k.to_u32()
+                t.spans.push(WidthSpan { from: cid, to: cid, w: f.at(next, k).f64_or(0.0) / 1000.0 })
+            }
+            i += 2
+        } else {
+            t.spans.push(WidthSpan { from, to: next.uint(0, 0xff_ffff).to_u32(), w: f.at(w, i + 2).f64_or(0.0) / 1000.0 })
+            i += 3
+        }
+    }
+    t.spans.sort_by { (x: WidthSpan, y: WidthSpan) -> Ordering => x.from.cmp(y.from) }
+    if t.cmap.vertical { f.read_drops(child, mut t) }
+    let gids = f.key(child, b"CIDToGIDMap")
+    if gids is .Stream(_) { t.cid_gid = .Some(f.stream_data(gids, 200_000)) }
+    let order = std.text.from_utf8_lossy(f.a.text(f.key(f.key(child, b"CIDSystemInfo"), b"Ordering")))
+    t.latin_cids = order == "GB1" || order == "CNS1" || order == "Japan1" || order == "Korea1"
+    f.read_metrics(desc, mut t)
+    t.file = f.font_file(child, desc, f.a.is_name(f.key(child, b"Subtype"), b"CIDFontType2"))
+    t
+}
+
+fn File.read_drops(mut f: File, child: Obj, mut t: Font) {
+    let d = f.nums(f.key(child, b"DW2"), 2)
+    if d.len() == 2 {
+        t.drop_y = d[0] / 1000.0
+        t.drop_w = d[1] / 1000.0
+    }
+    let w = f.key(child, b"W2")
+    let i: u64 = 0
+    while i + 1 < f.a.count(w) && t.drops.len() < 100_000 {
+        let from = f.at(w, i).uint(0, 0xff_ffff).to_u32()
+        let next = f.at(w, i + 1)
+        if next is .Array { .. } {
+            for k in 0..std.num.min(f.a.count(next) / 3, 65_536) {
+                let cid = from + k.to_u32()
+                t.drops.push(DropSpan { from: cid, to: cid, w: f.at(next, k * 3).f64_or(0.0) / 1000.0, x: f.at(next, k * 3 + 1).f64_or(0.0) / 1000.0, y: f.at(next, k * 3 + 2).f64_or(0.0) / 1000.0 })
+            }
+            i += 2
+        } else {
+            t.drops.push(DropSpan { from, to: next.uint(0, 0xff_ffff).to_u32(), w: f.at(w, i + 2).f64_or(0.0) / 1000.0, x: f.at(w, i + 3).f64_or(0.0) / 1000.0, y: f.at(w, i + 4).f64_or(0.0) / 1000.0 })
+            i += 5
+        }
+    }
+    t.drops.sort_by { (x: DropSpan, y: DropSpan) -> Ordering => x.from.cmp(y.from) }
+}
+
+/// The font's program: embedded if it can be read, or else a name to look for.
+fn File.font_file(mut f: File, d: Obj, desc: Obj, truetype: bool) -> u32 {
+    let source: Obj = .Null
+    for key in ["FontFile2", "FontFile3", "FontFile"] {
+        if source is .Null { source = f.a.find(desc, std.bytes.of_str(key)) }
+    }
+    if source is .Ref(n) {
+        if f.faces.lookup(n) is .Some(i) { return i }
+    }
+    let program = f.get(source)
+    if program is .Stream(_) {
+        let parsed = try font.Face.parse(f.stream_data(program, 64_000_000), 0)
+        if parsed is .Ok(face) {
+            f.files.push(FontFile { source, family: "", bold: false, italic: false, truetype, embedded: true, face: .Some(face.clone()), out: .None })
+            let i = (f.files.len() - 1).to_u32()
+            if source is .Ref(n) { f.faces.insert(n, i) }
+            return i
+        }
+    }
+    let name = std.text.from_utf8_lossy(f.a.text(f.key(d, b"BaseFont")))
+    let flags = f.key(desc, b"Flags").uint(0, 0xffff_ffff)
+    let (family, bold, italic) = split_name(name)
+    let bold = bold || flags & 0x4_0000 != 0 || f.key(desc, b"FontWeight").f64_or(400.0) >= 600.0
+    let italic = italic || flags & 0x40 != 0
+    for i in 0..f.files.len() {
+        let x = f.files[i]
+        if !x.embedded && x.family == family && x.bold == bold && x.italic == italic { return i.to_u32() }
+    }
+    f.files.push(FontFile { source: .Null, family, bold, italic, truetype, embedded: false, face: .None, out: .None })
+    (f.files.len() - 1).to_u32()
+}
+
+/// `ABCDEF+TimesNewRomanPS-BoldItalicMT` is Times New Roman, bold and italic.
+priv fn split_name(full: str) -> (str, bool, bool) {
+    let d: [u8] = full
+    let from: u64 = if d.len() > 7 && d[6] == '+' { 7 } else { 0 }
+    let name: str = full[from..]
+    let low = name.lower()
+    let bold = low.contains("bold") || low.contains("black") || low.contains("heavy") || low.contains("demi")
+    let italic = low.contains("italic") || low.contains("oblique")
+    let cut = std.num.min(name.find(",") ?? name.len(), name.find("-") ?? name.len())
+    let base: str = name[..cut]
+    for tail in ["PSMT", "MT", "PS"] {
+        if base.ends_with(tail) && base.len() > tail.len() + 2 { base = base[..base.len() - tail.len()] }
+    }
+    let b: [u8] = base
+    let family = ""
+    for i in 0..b.len() {
+        if i > 0 && std.text.is_ascii_upper(b[i]) && std.text.is_ascii_lower(b[i - 1]) { family.push(" ") }
+        if b[i] < 128 { family.push_scalar(b[i].to_u32()) }
+    }
+    if !is_ascii(base) { family = base.clone() }
+    for tail in [" Bold", " Italic", " Regular"] {
+        if family.ends_with(tail) && family.len() > tail.len() { family = std.text.strip_suffix(family, tail) ?? "" }
+    }
+    (family, bold, italic)
+}
+
+priv fn is_ascii(s: str) -> bool {
+    let d: [u8] = s
+    for b in d { if b >= 128 { return false } }
+    true
+}
+
+/// Works out the glyph of each code of a simple font.
+fn File.map_glyphs(mut f: File, i: u32) {
+    if f.fonts[i].kind != .Simple { return }
+    let gids: Vec<u32> = Vec.filled(256, 0)
+    let t: view Font = f.fonts[i]
+    let file: view FontFile = f.files[t.file]
+    match file.face {
+        .None => {}
+        .Some(face) => {
+            for code in 0..256 {
+                let c = code.to_u32()
+                let name = t.names[code]
+                let cp = t.chars[code]
+                let g: u32 = 0
+                if !file.embedded {
+                    if cp != 0 { g = face.glyph(cp) }
+                    if g == 0 && name.len() > 0 { g = face.glyph_named(name) }
+                    if g == 0 && (cp == 0 || t.symbolic) { g = face.glyph_symbol(c) }
+                } else if file.truetype && (!t.encoded || t.symbolic) && name.len() == 0 {
+                    g = face.glyph_symbol(c)
+                    if g == 0 && cp != 0 { g = face.glyph(cp) }
+                } else if file.truetype {
+                    if name.len() > 0 && cp != 0 { g = face.glyph(cp) }
+                    if g == 0 && name.len() > 0 { g = face.glyph_named(name) }
+                    if g == 0 { g = face.glyph_symbol(c) }
+                } else {
+                    if name.len() > 0 { g = face.glyph_named(name) }
+                    if g == 0 && name.len() == 0 { g = face.glyph_code(c.to_u8()) }
+                    if g == 0 && name.len() > 0 && cp != 0 { g = face.glyph(cp) }
+                }
+                gids[code] = g
+            }
+        }
+    }
+    f.fonts[i].gids = move gids
+}
+
+/// An embedded font whose codes are bare glyph ids and that says nothing about what they read as:
+/// asks the font itself which character leads to each glyph.
+fn File.guess_texts(mut f: File, i: u32) {
+    let t: view Font = f.fonts[i]
+    if t.kind != .Composite || t.texts.len() > 0 || t.cmap.meaning != .Cid || t.latin_cids { return }
+    if !t.cmap.identity { return }
+    let file: view FontFile = f.files[t.file]
+    if !file.embedded { return }
+    let texts: Map<u32, str> = Map.new()
+    match file.face {
+        .None => return
+        .Some(face) => {
+            if face.is_cid() { return }
+            for cp: u32 in 0x20u32..0x1_0000u32 {
+                if cp >= 0xd800 && cp < 0xf900 { continue }
+                let g = face.glyph(cp)
+                if g == 0 || texts.contains(g) { continue }
+                let text = ""
+                push_plain(mut text, cp)
+                texts.insert(g, move text)
+            }
+            if t.cid_gid is .Some(map) {
+                let by_glyph = std.mem.take(mut texts)
+                for code in 0..map.len() / 2 {
+                    let g = map[code * 2].to_u32() * 256 + map[code * 2 + 1].to_u32()
+                    if by_glyph.lookup(g) is .Some(text) { texts.insert(code.to_u32(), text) }
+                }
+            }
+        }
+    }
+    f.fonts[i].texts = move texts
+}
+
+priv fn first_char(s: str) -> u32 {
+    for c in s.chars() { return c }
+    0
+}
+
+priv fn width_in(spans: [WidthSpan], cid: u32, other: f64) -> f64 {
+    let i = spans.partition_point { s => s.from <= cid }
+    if i > 0 && spans[i - 1].to >= cid { spans[i - 1].w } else { other }
+}
+
+/// Reads the character at `at` of a shown string.
+fn File.shown(f: File, i: u32, s: [u8], at: u64) -> Shown {
+    let t: view Font = f.fonts[i]
+    if t.kind != .Composite {
+        let code = s[at].to_u32()
+        let w = t.widths[code]
+        let gid: u32 = if t.kind is .Simple { t.gids[code] } else { code }
+        if w <= -1.0 && t.kind is .Simple { w = f.advance(t.file, gid, 0.5) }
+        let text = t.texts.lookup(code) ?? ""
+        if text.len() == 0 && t.chars[code] != 0 { push_plain(mut text, t.chars[code]) }
+        return Shown { code, bytes: 1, gid, w, x: 0.0, y: 0.0, text }
+    }
+    let (code, bytes) = t.cmap.code(s, at)
+    let cid = t.cmap.cid(code)
+    let cp: u32 = match t.cmap.meaning {
+        .Ucs2 => code
+        .Utf16 => if code > 0xffff { 0x1_0000 + (((code >> 16) & 0x3ff) << 10) + (code & 0x3ff) } else { code }
+        .Cid => if t.latin_cids && cid >= 1 && cid <= 95 { cid + 31 } else { 0 }
+        .Unknown => if code < 128 { code } else { 0 }
+    }
+    let text = t.texts.lookup(code) ?? ""
+    if text.len() == 0 && cp != 0 { push_plain(mut text, cp) }
+    let gid: u32 = 0
+    let file: view FontFile = f.files[t.file]
+    match file.face {
+        .None => {}
+        .Some(face) => {
+            if file.embedded {
+                match t.cid_gid {
+                    .Some(map) => {
+                        let p = cid.to_u64() * 2
+                        if p + 1 < map.len() { gid = map[p].to_u32() * 256 + map[p + 1].to_u32() }
+                    }
+                    .None => { if t.cmap.meaning is .Cid { gid = face.glyph_cid(cid) } }
+                }
+            }
+            if gid == 0 && (!file.embedded || !(t.cmap.meaning is .Cid)) {
+                if cp == 0 { cp = first_char(text) }
+                if cp != 0 { gid = face.glyph(cp) }
+            }
+        }
+    }
+    let w = width_in(t.spans, cid, t.other)
+    if !t.cmap.vertical { return Shown { code, bytes, gid, w, x: 0.0, y: 0.0, text } }
+    let k = t.drops.view_of().partition_point { d => d.from <= cid }
+    if k > 0 && t.drops[k - 1].to >= cid {
+        let d = t.drops[k - 1]
+        return Shown { code, bytes, gid, w: d.w, x: d.x, y: d.y, text }
+    }
+    Shown { code, bytes, gid, w: t.drop_w, x: w / 2.0, y: t.drop_y, text }
+}
+
+fn File.advance(f: File, file: u32, gid: u32, other: f64) -> f64 {
+    match f.files[file].face { .Some(face) => face.advance(gid), .None => other }
+}
+
+/// The place of a font program in `doc.fonts`, adding it the first time.
+fn File.font_out(mut f: File, file: u32, mut doc: page.Doc) -> u32 {
+    if f.files[file].out is .Some(n) && n.to_u64() < doc.fonts.len() { return n }
+    let source = f.get(f.files[file].source)
+    let made: page.FontSource = if f.files[file].embedded {
+        .Data(f.stream_data(source, 64_000_000))
+    } else {
+        .Named { family: f.files[file].family.clone(), bold: f.files[file].bold, italic: f.files[file].italic }
+    }
+    doc.fonts.push(move made)
+    let n = (doc.fonts.len() - 1).to_u32()
+    f.files[file].out = .Some(n)
+    n
+}

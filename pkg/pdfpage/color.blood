@@ -1,0 +1,216 @@
+/// Colour spaces, and turning their colours into RGB.
+namespace pdfpage
+
+/// The first three of `File.spaces` are always the device ones.
+priv const GRAY: u32 = 0
+priv const RGB: u32 = 1
+priv const CMYK: u32 = 2
+
+enum Space {
+    Gray
+    Rgb
+    Cmyk
+    Lab { range: [f64; 4] }
+    Indexed { table: Vec<svg.Rgba8> }
+    /// Separation and DeviceN: `func` turns the tints into `base`. `clear` is the None colorant.
+    Tint { n: u32, base: u32, func: u32, clear: bool }
+    Pattern { base: u32 }
+}
+
+priv const MAX_SPACES: u64 = 65_536
+
+/// Finds a colour space by name or from its array. `res` holds the page's own names.
+fn File.space(mut f: File, o: Obj, res: Obj, depth: u64) -> Option<u32> {
+    if depth > 8 || f.spaces.len() > MAX_SPACES { return .None }
+    if o is .Ref(n) {
+        if f.space_of.lookup(n) is .Some(s) { return .Some(s) }
+        let made = f.space(f.get(o), res, depth + 1)
+        if made is .Some(s) { f.space_of.insert(n, s) }
+        return made
+    }
+    if o is .Name { .. } {
+        let w = std.text.from_utf8_lossy(f.a.text(o))
+        match w {
+            "DeviceGray" | "G" | "CalGray" => return .Some(GRAY)
+            "DeviceRGB" | "RGB" | "CalRGB" => return .Some(RGB)
+            "DeviceCMYK" | "CMYK" | "CalCMYK" => return .Some(CMYK)
+            "Pattern" => return .Some(f.add_space(.Pattern { base: GRAY }))
+            _ => {}
+        }
+        let key: Vec<u8> = std.slice.to_vec(f.a.text(o))
+        let named = f.a.find(f.key(res, b"ColorSpace"), key)
+        if named is .Null || f.a.is_name(named, key) { return .None }
+        return f.space(named, res, depth + 1)
+    }
+    let .Array { .. } = o else { return .None }
+    let kind = f.at(o, 0)
+    let w = std.text.from_utf8_lossy(f.a.text(kind))
+    match w {
+        "ICCBased" => {
+            let icc = f.at(o, 1)
+            match f.key(icc, b"N").int_or(0) {
+                1 => return .Some(GRAY)
+                3 => {
+                    let other = f.key(icc, b"Alternate")
+                    if f.a.is_name(f.at(other, 0), b"Lab") { return f.space(other, res, depth + 1) }
+                    return .Some(RGB)
+                }
+                4 => return .Some(CMYK)
+                _ => return f.space(f.a.find(icc, b"Alternate"), res, depth + 1)
+            }
+        }
+        "Lab" => {
+            let range = f.nums(f.key(f.at(o, 1), b"Range"), 4)
+            if range.len() < 4 { range = [-100.0, 100.0, -100.0, 100.0] }
+            return .Some(f.add_space(.Lab { range: [range[0], range[1], range[2], range[3]] }))
+        }
+        "Indexed" | "I" => {
+            let .Some(base) = f.space(f.a.item(o, 1), res, depth + 1) else { return .None }
+            if f.spaces[base] is .Indexed { .. } | .Pattern { .. } { return .None }
+            let high = f.at(o, 2).uint(0, 255)
+            let source = f.at(o, 3)
+            let bytes: Vec<u8> = if source is .Stream(_) { f.stream_data(source, 1_000_000) } else { std.slice.to_vec(f.a.text(source)) }
+            let n = space_size(f.spaces, base)
+            let scale = plain_decode(f.spaces, base, 8)
+            let table: Vec<svg.Rgba8> = []
+            for i in 0..high + 1 {
+                let c: Vec<f64> = []
+                for k in 0..n {
+                    let v = if i * n + k < bytes.len() { bytes[i * n + k].to_f64() / 255.0 } else { 0.0 }
+                    c.push(scale[k * 2] + v * (scale[k * 2 + 1] - scale[k * 2]))
+                }
+                table.push(rgb_of(f.spaces, f.fns, base, c))
+            }
+            return .Some(f.add_space(.Indexed { table }))
+        }
+        "Separation" | "DeviceN" => {
+            let names = f.at(o, 1)
+            let n: u64 = if names is .Name { .. } { 1 } else { f.a.count(names) }
+            if n == 0 || n > 32 { return .None }
+            let .Some(base) = f.space(f.a.item(o, 2), res, depth + 1) else { return .None }
+            if f.spaces[base] is .Indexed { .. } | .Pattern { .. } { return .None }
+            let .Some(func) = f.func(f.a.item(o, 3), 0) else { return .None }
+            return .Some(f.add_space(.Tint { n: n.to_u32(), base, func, clear: f.a.is_name(names, b"None") }))
+        }
+        "Pattern" => {
+            let base = f.space(f.a.item(o, 1), res, depth + 1) ?? GRAY
+            return .Some(f.add_space(.Pattern { base }))
+        }
+        _ => return f.space(kind, res, depth + 1)
+    }
+}
+
+fn File.add_space(mut f: File, move s: Space) -> u32 {
+    f.spaces.push(move s)
+    (f.spaces.len() - 1).to_u32()
+}
+
+priv fn space_size(spaces: [Space], id: u32) -> u64 {
+    match spaces[id] {
+        .Gray | .Indexed { .. } => 1
+        .Rgb | .Lab { .. } => 3
+        .Cmyk => 4
+        .Tint { n, .. } => n.to_u64()
+        .Pattern { .. } => 0
+    }
+}
+
+/// The Decode array an image in this space has when it does not give one.
+priv fn plain_decode(spaces: [Space], id: u32, bits: u64) -> Vec<f64> {
+    match spaces[id] {
+        .Lab { range } => [0.0, 100.0, range[0], range[1], range[2], range[3]]
+        .Indexed { .. } => [0.0, ((1u64 << bits) - 1).to_f64()]
+        _ => {
+            let out: Vec<f64> = []
+            for _ in 0..space_size(spaces, id) {
+                out.push(0.0)
+                out.push(1.0)
+            }
+            out
+        }
+    }
+}
+
+/// The colour a space starts with.
+priv fn first_color(spaces: [Space], id: u32) -> Vec<f64> {
+    match spaces[id] {
+        .Cmyk => [0.0, 0.0, 0.0, 1.0]
+        .Tint { n, .. } => Vec.filled(n.to_u64(), 1.0)
+        _ => Vec.filled(space_size(spaces, id), 0.0)
+    }
+}
+
+priv fn unit8(x: f64) -> u8 { (clamp_to(x, 0.0, 1.0) * 255.0 + 0.5).to_u8() }
+
+priv fn opaque(r: f64, g: f64, b: f64) -> svg.Rgba8 { svg.Rgba8 { r: unit8(r), g: unit8(g), b: unit8(b), a: 255 } }
+
+/// Weighs the sixteen corners of the ink cube, as printed on coated paper.
+priv fn cmyk_rgb(c: f64, m: f64, y: f64, k: f64) -> svg.Rgba8 {
+    let ink: [f64; 4] = [clamp_to(c, 0.0, 1.0), clamp_to(m, 0.0, 1.0), clamp_to(y, 0.0, 1.0), clamp_to(k, 0.0, 1.0)]
+    let r = 0.0
+    let g = 0.0
+    let b = 0.0
+    for i in 0..16 {
+        let w = (if i & 8 != 0 { ink[0] } else { 1.0 - ink[0] }) * (if i & 4 != 0 { ink[1] } else { 1.0 - ink[1] })
+            * (if i & 2 != 0 { ink[2] } else { 1.0 - ink[2] }) * (if i & 1 != 0 { ink[3] } else { 1.0 - ink[3] })
+        r += w * INK[i * 3]
+        g += w * INK[i * 3 + 1]
+        b += w * INK[i * 3 + 2]
+    }
+    opaque(r, g, b)
+}
+
+priv const INK: [f64; 48] = [
+    1.0, 1.0, 1.0, 0.1373, 0.1216, 0.1255,
+    1.0, 0.9490, 0.0, 0.1098, 0.1020, 0.0,
+    0.9255, 0.0, 0.5490, 0.1412, 0.0, 0.0,
+    0.9294, 0.1098, 0.1412, 0.1333, 0.0, 0.0,
+    0.0, 0.6784, 0.9373, 0.0, 0.0588, 0.1412,
+    0.0, 0.6510, 0.3137, 0.0, 0.0745, 0.0,
+    0.1804, 0.1922, 0.5725, 0.0, 0.0, 0.0078,
+    0.2118, 0.2119, 0.2235, 0.0, 0.0, 0.0
+]
+
+priv fn lab_part(x: f64) -> f64 { if x >= 0.20689655172413793 { x * x * x } else { 0.12841854934601665 * (x - 0.13793103448275862) } }
+
+priv fn gamma_out(x: f64) -> f64 { if x <= 0.0031308 { 12.92 * x } else { 1.055 * x.pow(0.4166666666666667) - 0.055 } }
+
+/// Drawn against sRGB's own white rather than the space's, so paper white stays white.
+priv fn lab_rgb(l: f64, a: f64, b: f64, range: [f64; 4]) -> svg.Rgba8 {
+    let m = (clamp_to(l, 0.0, 100.0) + 16.0) / 116.0
+    let x = 0.9505 * lab_part(m + clamp_to(a, range[0], range[1]) / 500.0)
+    let y = lab_part(m)
+    let z = 1.089 * lab_part(m - clamp_to(b, range[2], range[3]) / 200.0)
+    opaque(
+        gamma_out(3.2406 * x - 1.5372 * y - 0.4986 * z),
+        gamma_out(-0.9689 * x + 1.8758 * y + 0.0415 * z),
+        gamma_out(0.0557 * x - 0.2040 * y + 1.0570 * z)
+    )
+}
+
+priv fn rgb_of(spaces: [Space], fns: [Func], space: u32, color: [f64]) -> svg.Rgba8 {
+    let id = space
+    let c: Vec<f64> = std.slice.to_vec(color)
+    for _ in 0..8 {
+        while c.len() < 4 { c.push(0.0) }
+        match spaces[id] {
+            .Gray => return opaque(c[0], c[0], c[0])
+            .Rgb => return opaque(c[0], c[1], c[2])
+            .Cmyk => return cmyk_rgb(c[0], c[1], c[2], c[3])
+            .Lab { range } => return lab_rgb(c[0], c[1], c[2], range)
+            .Indexed { table } => {
+                let i: u64 = c[0].to_u64()
+                return if table.len() == 0 { svg.rgba_black() } else { table[std.num.min(i, table.len() - 1)] }
+            }
+            .Tint { n, base, func, clear } => {
+                if clear { return svg.rgba_transparent() }
+                c.truncate(n.to_u64())
+                while c.len() < n { c.push(0.0) }
+                c = eval(fns, func, c, 0)
+                id = base
+            }
+            .Pattern { .. } => return svg.rgba_black()
+        }
+    }
+    svg.rgba_black()
+}

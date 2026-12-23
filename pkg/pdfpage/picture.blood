@@ -1,0 +1,426 @@
+/// Images: samples in any space and depth to straight RGBA, with their masks.
+namespace pdfpage
+
+/// Larger pictures are averaged down to about this many pixels.
+priv const MAX_PIXELS: u64 = 16_000_000
+/// A JPEG up to this is read whole before it's made smaller.
+priv const MAX_WHOLE: u64 = 100_000_000
+priv const MAX_SOURCE: u64 = 400_000_000
+
+/// Samples are `bits` wide and run from 0 to `top`.
+struct Samples { w: u64, h: u64, n: u64, bits: u64, top: u64, stride: u64, data: Vec<u8> }
+
+/// The picture's own opacity, as JPEG 2000 can carry.
+struct Opacity { plane: Samples, blended: bool }
+
+/// Reads the image `dict`, whose packed bytes are `raw`. `ink` is what a stencil paints with, and
+/// `need` the pixels worth having, for a format that can be read at a smaller size.
+fn File.picture(mut f: File, dict: Obj, move raw: Vec<u8>, res: Obj, ink: svg.Rgba8, need: (u32, u32), depth: u64) -> Option<page.Picture> {
+    if depth > 2 { return .None }
+    let left: Left = .Nothing
+    let w = f.key2(dict, b"Width", b"W").uint(0, 1_000_000)
+    let h = f.key2(dict, b"Height", b"H").uint(0, 1_000_000)
+    let stencil = f.key2(dict, b"ImageMask", b"IM").is_true()
+    let bits = f.key2(dict, b"BitsPerComponent", b"BPC").uint(8, 16)
+    if stencil { bits = 1 }
+    let data = f.unfilter(dict, move raw, MAX_STREAM, mut left)
+    let decode = f.nums(f.key2(dict, b"Decode", b"D"), 64)
+    let named: Option<u32> = if stencil { .None } else { f.space(f.either(dict, b"ColorSpace", b"CS"), res, 0) }
+    let opacity: Option<Opacity> = .None
+    let s: Samples = match left {
+        .Nothing => {
+            if w == 0 || h == 0 || w * h > MAX_SOURCE { return .None }
+            if bits != 1 && bits != 2 && bits != 4 && bits != 8 && bits != 16 { return .None }
+            let n: u64 = match named { .Some(id) => space_size(f.spaces, id), .None => 1 }
+            if n == 0 { return .None }
+            Samples { w, h, n, bits, top: (1u64 << bits) - 1, stride: (w * n * bits + 7) / 8, data: move data }
+        }
+        .Jpeg => {
+            let .Some(j) = jpeg(data, need) else { return .None }
+            if j.w < w { f.shrunk = true }
+            j
+        }
+        .Fax(o) => {
+            let .Ok(b) = try scancodec.fax(data, o) else { return .None }
+            from_bits(move b, w, h)
+        }
+        .Jbig2 { globals } => {
+            let .Ok(b) = try scancodec.jbig2(data, globals, w.to_u32(), h.to_u32()) else { return .None }
+            from_bits(move b, w, h)
+        }
+        .Jpx => {
+            let .Some(j) = jpx(data, need) else { return .None }
+            f.shrunk = true
+            let given: u64 = match named { .Some(id) => space_size(f.spaces, id), .None => 0 }
+            if named.is_none() || named is .Some(id) && id == RGB { j.to_rgb() }
+            let role = f.key(dict, b"SMaskInData").int_or(0)
+            // Not every writer labels the opacity channel that SMaskInData promises.
+            let all = j.channels.to_u64()
+            let veiled = j.has_alpha || ((role == 1 || role == 2) && if given > 0 { all == given + 1 } else { all == 2 || all == 4 })
+            let colors: u64 = if veiled { all - 1 } else { all }
+            if given == 0 || given > all { given = colors }
+            if veiled && (role == 1 || role == 2) { opacity = .Some(Opacity { plane: planes(j, colors, 1), blended: role == 2 }) }
+            decode = []
+            planes(j, 0, given)
+        }
+    }
+    if stencil { return .Some(paint_stencil(s, decode.len() > 0 && decode[0] > 0.5, ink)) }
+    let space: u32 = match named {
+        .Some(id) => if space_size(f.spaces, id) == s.n { id } else { plain_space(s.n) }
+        .None => plain_space(s.n)
+    }
+    if space_size(f.spaces, space) != s.n { return .None }
+    let mask = f.key(dict, b"Mask")
+    let keys: Vec<f64> = if mask is .Array { .. } { f.nums(mask, 64) } else { [] }
+    let p = f.convert(s, space, decode, keys)
+    if opacity is .Some(o) {
+        let mask = f.convert(o.plane, GRAY, [], [])
+        p = join_mask(move p, move mask, 0)
+        if o.blended { unmatte(mut p, [0.0]) }
+        return .Some(move p)
+    }
+    .Some(f.masked(dict, res, move p, need, depth))
+}
+
+priv fn plain_space(n: u64) -> u32 { if n == 3 { RGB } else if n == 4 { CMYK } else { GRAY } }
+
+/// `key` or its short form, not followed, so a shared colour space is found by its number.
+fn File.either(f: File, dict: Obj, key: [u8], short: [u8]) -> Obj {
+    let v = f.a.find(dict, key)
+    if v is .Null { f.a.find(dict, short) } else { v }
+}
+
+/// A one-bit picture. Columns past the width the image gives are left out.
+priv fn from_bits(move b: scancodec.Bits, w: u64, h: u64) -> Samples {
+    let bw = b.w.to_u64()
+    let bh = b.h.to_u64()
+    let stride = b.stride
+    Samples {
+        w: if w > 0 && w < bw { w } else { bw }, h: if h > 0 && h < bh { h } else { bh }, n: 1, bits: 1, top: 1
+        stride, data: move b.data
+    }
+}
+
+priv fn jpx(d: [u8], need: (u32, u32)) -> Option<scancodec.Jpx> {
+    let made = try scancodec.jpx(d, .Cover { w: need.0, h: need.1 })
+    if made is .Err(e) && e == .TooLarge { made = try scancodec.jpx(d, .Within(MAX_PIXELS)) }
+    let .Ok(j) = move made else { return .None }
+    if j.w == 0 || j.h == 0 || j.channels == 0 || j.data.len() < j.w.to_u64() * j.h.to_u64() * j.channels.to_u64() { return .None }
+    .Some(move j)
+}
+
+/// `n` of the channels, from `first` on.
+priv fn planes(j: scancodec.Jpx, first: u64, n: u64) -> Samples {
+    let all = j.channels.to_u64()
+    let count = j.w.to_u64() * j.h.to_u64()
+    let data: Vec<u8> = []
+    if n == all {
+        data = j.data.clone()
+    } else {
+        data = Vec.with_capacity(count * n)
+        for i in 0..count { for k in 0..n { data.push(j.data[i * all + first + k]) } }
+    }
+    let w = j.w.to_u64()
+    Samples { w, h: j.h.to_u64(), n, bits: 8, top: 255, stride: w * n, data }
+}
+
+/// Read whole, then made about the size `need` asks for. The decoder can also read at half size and
+/// less, but only whole does it use the processor's quick instructions, and that's three times faster.
+priv fn jpeg(d: [u8], need: (u32, u32)) -> Option<Samples> {
+    let caps = image.Caps { max_pixels: 268_000_000 }
+    let .Some(head) = image.probe(d, caps) else { return .None }
+    if head.format != .Jpeg { return .None }
+    let px = head.w.to_u64() * head.h.to_u64()
+    let options = image.JpegOptions { scale: if px > MAX_WHOLE * 16 { 1 } else if px > MAX_WHOLE * 4 { 2 } else if px > MAX_WHOLE { 4 } else { 8 } }
+    let out: Vec<u8> = []
+    if head.channels == 4 { return jpeg_ink(d, caps, options) }
+    let size = try image.decode_jpeg_into(d, caps, options, mut out)
+    let .Ok((w, h)) = size else { return .None }
+    let n: u64 = if head.channels == 1 { 1 } else { 3 }
+    if out.len() < w.to_u64() * h.to_u64() * 4 { return .None }
+    let most = (MAX_PIXELS.to_f64() / (w.to_f64() * h.to_f64())).sqrt()
+    let to_w = (w.to_f64() * std.f64.min(std.f64.min(need.0.to_f64() * 1.15 / w.to_f64(), most), 1.0)).ceil().to_u32()
+    let to_h = (h.to_f64() * std.f64.min(std.f64.min(need.1.to_f64() * 1.15 / h.to_f64(), most), 1.0)).ceil().to_u32()
+    if to_w > 0 && to_h > 0 && to_w.to_u64() * to_h.to_u64() * 4 < w.to_u64() * h.to_u64() * 3 {
+        let whole = image.Image { w: w, h: h, pixels: move out }
+        let small = try image.resample(whole, to_w, to_h, .Box)
+        let .Ok(s) = move small else { return .None }
+        w = s.w
+        h = s.h
+        out = s.pixels.clone()
+    }
+    let count = w.to_u64() * h.to_u64()
+    for i in 0..count {
+        for k in 0..n { out[i * n + k] = out[i * 4 + k] }
+    }
+    out.truncate(count * n)
+    .Some(Samples { w: w.to_u64(), h: h.to_u64(), n, bits: 8, top: 255, stride: w.to_u64() * n, data: move out })
+}
+
+/// The decoder only gives CMYK already multiplied by K. Flattening K, then the other three, by
+/// zeroing their quantisers gives each part back on its own.
+priv fn jpeg_ink(d: [u8], caps: image.Caps, options: image.JpegOptions) -> Option<Samples> {
+    let frame: u64 = 0
+    let scan: u64 = 0
+    let inverted = false
+    let at: u64 = 2
+    while at + 4 <= d.len() && scan == 0 {
+        if d[at] != 0xff { return .None }
+        let kind = d[at + 1]
+        if kind == 0xff {
+            at += 1
+            continue
+        }
+        if kind == 0xda {
+            scan = at
+        } else {
+            if kind >= 0xc0 && kind <= 0xc2 { frame = at }
+            if kind == 0xee && at + 16 <= d.len() && std.bytes.eq(d[at + 4..at + 9], b"Adobe") { inverted = d[at + 15] != 0 }
+            at += 2 + be_at(d, at + 2, 2)
+        }
+    }
+    if frame == 0 || scan == 0 || frame + 22 > d.len() { return .None }
+    let tables: [u8; 4] = [d[frame + 12] & 3, d[frame + 15] & 3, d[frame + 18] & 3, d[frame + 21] & 3]
+    let (color, w, h) = flattened(d, frame, scan, tables, false, caps, options)?
+    let (black, _, _) = flattened(d, frame, scan, tables, true, caps, options)?
+    let count = w.to_u64() * h.to_u64()
+    if color.len() < count * 4 || black.len() < count * 4 { return .None }
+    let gray: u32 = if inverted { 127 } else { 128 }
+    let out: Vec<u8> = Vec.with_capacity(count * 4)
+    for i in 0..count {
+        for k in 0..3 { out.push(std.num.min((color[i * 4 + k].to_u32() * 255 + 64) / 128, 255).to_u8()) }
+        out.push(std.num.min((black[i * 4].to_u32() * 255 + 64) / gray, 255).to_u8())
+    }
+    .Some(Samples { w: w.to_u64(), h: h.to_u64(), n: 4, bits: 8, top: 255, stride: w.to_u64() * 4, data: out })
+}
+
+priv fn flattened(d: [u8], frame: u64, scan: u64, tables: [u8; 4], ink: bool, caps: image.Caps, options: image.JpegOptions) -> Option<(Vec<u8>, u32, u32)> {
+    let free: u8 = 0
+    for t: u8 in [0u8, 1, 2, 3] {
+        let used = if ink { t == tables[3] } else { t == tables[0] || t == tables[1] || t == tables[2] }
+        if !used { free = t }
+    }
+    let copy: Vec<u8> = std.slice.to_vec(d[..scan])
+    if ink {
+        for k in 0..3 { copy[frame + 12 + k * 3] = free }
+    } else {
+        copy[frame + 21] = free
+    }
+    copy.push_bytes(b"\xff\xdb\x00\x43")
+    copy.push(free)
+    for _ in 0..64 { copy.push(0) }
+    copy.push_bytes(d[scan..])
+    let out: Vec<u8> = []
+    let size = try image.decode_jpeg_into(copy, caps, options, mut out)
+    let .Ok((w, h)) = size else { return .None }
+    .Some((out, w, h))
+}
+
+priv fn shrink_by(w: u64, h: u64) -> u64 {
+    let s: u64 = 1
+    while (w / s) * (h / s) > MAX_PIXELS { s += 1 }
+    s
+}
+
+/// Averages rows of RGBA `s` by `s` into the picture.
+struct Sink { s: u64, w: u64, h: u64, sums: Vec<u32>, rows: u64, out: Vec<u8> }
+
+fn Sink.new(w: u64, h: u64) -> Sink {
+    let s = shrink_by(w, h)
+    let ow = std.num.max(w / s, 1)
+    let oh = std.num.max(h / s, 1)
+    Sink { s, w: ow, h: oh, sums: if s > 1 { Vec.filled(ow * 4, 0) } else { [] }, rows: 0, out: Vec.with_capacity(ow * oh * 4) }
+}
+
+fn Sink.row(mut k: Sink, row: [u8]) {
+    if k.s == 1 {
+        k.out.push_bytes(row)
+        return
+    }
+    if k.out.len() >= k.w * k.h * 4 { return }
+    for x in 0..std.num.min(k.w * k.s, row.len() / 4) {
+        let o = x / k.s * 4
+        if o >= k.sums.len() { break }
+        for c in 0..4 { k.sums[o + c] = k.sums[o + c] + row[x * 4 + c].to_u32() }
+    }
+    k.rows += 1
+    if k.rows == k.s {
+        let all = (k.s * k.s).to_u32()
+        for sum in mut k.sums {
+            k.out.push((sum / all).to_u8())
+            sum = 0
+        }
+        k.rows = 0
+    }
+}
+
+fn Sink.finish(move k: Sink) -> page.Picture {
+    let w = k.w.to_u32()
+    let h = k.h.to_u32()
+    let want = k.w * k.h * 4
+    let out = move k.out
+    out.resize_u8(want, 0)
+    page.Picture { w, h, rgba: move out }
+}
+
+priv fn paint_stencil(s: Samples, flip: bool, ink: svg.Rgba8) -> page.Picture {
+    let sink = Sink.new(s.w, s.h)
+    let stride = s.stride
+    let row: Vec<u8> = Vec.with_capacity(s.w * 4)
+    for y in 0..std.num.min(s.h, (s.data.len() + stride - 1) / stride) {
+        row.clear()
+        for x in 0..s.w {
+            let v = bits_at(s.data, y * stride, x, s.bits)
+            row.push(ink.r)
+            row.push(ink.g)
+            row.push(ink.b)
+            row.push(if (v == 0) != flip { ink.a } else { 0 })
+        }
+        sink.row(row)
+    }
+    sink.finish()
+}
+
+fn File.convert(mut f: File, s: Samples, space: u32, decode: Vec<f64>, keys: Vec<f64>) -> page.Picture {
+    let n = s.n
+    let plain = plain_decode(f.spaces, space, s.bits)
+    let given = decode.len() >= n * 2 && decode != plain
+    let scale: Vec<f64> = if given { decode.clone() } else { move plain }
+    let keyed = keys.len() >= n * 2
+    let stride = s.stride
+    let sink = Sink.new(s.w, s.h)
+    let row: Vec<u8> = Vec.with_capacity(s.w * 4)
+    let table: Vec<svg.Rgba8> = []
+    let shift: u64 = if s.bits == 16 { 8 } else { 0 }
+    let top = s.top >> shift
+    if n == 1 {
+        for v in 0..top + 1 {
+            let x = scale[0] + v.to_f64() * (scale[1] - scale[0]) / top.to_f64()
+            table.push(rgb_of(f.spaces, f.fns, space, [x]))
+        }
+    }
+    let direct = space == RGB && !given && s.bits == 8 && !keyed
+    let memo: u64 = std.u64.MAX
+    let memo_rgb = svg.rgba_black()
+    for y in 0..std.num.min(s.h, (s.data.len() + stride - 1) / stride) {
+        let at = y * stride
+        row.clear()
+        if direct && at + s.w * 3 <= s.data.len() {
+            for x in 0..s.w {
+                row.push(s.data[at + x * 3])
+                row.push(s.data[at + x * 3 + 1])
+                row.push(s.data[at + x * 3 + 2])
+                row.push(255)
+            }
+            sink.row(row)
+            continue
+        }
+        for x in 0..s.w {
+            let c = svg.rgba_black()
+            let out = keyed
+            if n == 1 {
+                let raw = bits_at(s.data, at, x, s.bits)
+                c = table[std.num.min(raw >> shift, top)]
+                if keyed { out = raw.to_f64() >= keys[0] && raw.to_f64() <= keys[1] }
+            } else {
+                let key: u64 = 0
+                for k in 0..n {
+                    let raw = bits_at(s.data, at, x * n + k, s.bits)
+                    key = (key << 8) | (raw >> shift)
+                    if keyed && (raw.to_f64() < keys[k * 2] || raw.to_f64() > keys[k * 2 + 1]) { out = false }
+                }
+                if key != memo || n > 8 {
+                    let v: Vec<f64> = []
+                    for k in 0..n {
+                        let raw = bits_at(s.data, at, x * n + k, s.bits)
+                        v.push(scale[k * 2] + raw.to_f64() * (scale[k * 2 + 1] - scale[k * 2]) / s.top.to_f64())
+                    }
+                    memo_rgb = rgb_of(f.spaces, f.fns, space, v)
+                    memo = key
+                }
+                c = memo_rgb
+            }
+            row.push(c.r)
+            row.push(c.g)
+            row.push(c.b)
+            row.push(if out { 0 } else { 255 })
+        }
+        sink.row(row)
+    }
+    sink.finish()
+}
+
+/// Applies the image's soft mask or stencil mask.
+fn File.masked(mut f: File, dict: Obj, res: Obj, move p: page.Picture, need: (u32, u32), depth: u64) -> page.Picture {
+    let soft = f.key(dict, b"SMask")
+    if soft is .Stream(_) {
+        let made = f.picture(soft, f.stream_raw(soft), res, svg.rgba_black(), need, depth + 1)
+        let .Some(m) = made else { return p }
+        let matte = f.nums(f.key(soft, b"Matte"), 4)
+        let r = join_mask(move p, move m, 0)
+        if matte.len() == 3 || matte.len() == 1 { unmatte(mut r, matte) }
+        return r
+    }
+    let hard = f.key(dict, b"Mask")
+    if hard is .Stream(_) {
+        let made = f.picture(hard, f.stream_raw(hard), res, svg.rgba_black(), need, depth + 1)
+        let .Some(m) = made else { return p }
+        return join_mask(move p, move m, if f.key(hard, b"ImageMask").is_true() { 3 } else { 0 })
+    }
+    p
+}
+
+/// Puts channel `from` of the mask into the picture's alpha, at the size of the finer of the two.
+priv fn join_mask(move p: page.Picture, move m: page.Picture, from: u64) -> page.Picture {
+    let base = move p
+    let mask = move m
+    if mask.w.to_u64() * mask.h.to_u64() > base.w.to_u64() * base.h.to_u64() {
+        base = stretch(base, mask.w, mask.h)
+    } else if mask.w != base.w || mask.h != base.h {
+        mask = stretch(mask, base.w, base.h)
+    }
+    for i in 0..std.num.min(base.rgba.len(), mask.rgba.len()) / 4 {
+        base.rgba[i * 4 + 3] = (base.rgba[i * 4 + 3].to_u32() * mask.rgba[i * 4 + from].to_u32() / 255).to_u8()
+    }
+    base
+}
+
+priv fn stretch(p: page.Picture, w: u32, h: u32) -> page.Picture {
+    if p.w == 0 || p.h == 0 { return page.Picture { w, h, rgba: Vec.zeroed_u8(w.to_u64() * h.to_u64() * 4) } }
+    let out: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4)
+    let pw = p.w.to_u64()
+    let ph = p.h.to_u64()
+    let xs: Vec<(u64, u64, u32)> = []
+    for x in 0..w.to_u64() { xs.push(between(x, w.to_u64(), pw)) }
+    for y in 0..h.to_u64() {
+        let (y0, y1, fy) = between(y, h.to_u64(), ph)
+        for x in 0..w.to_u64() {
+            let (x0, x1, fx) = xs[x]
+            for c in 0..4 {
+                let a = p.rgba[(y0 * pw + x0) * 4 + c].to_u32() * (256 - fx) + p.rgba[(y0 * pw + x1) * 4 + c].to_u32() * fx
+                let b = p.rgba[(y1 * pw + x0) * 4 + c].to_u32() * (256 - fx) + p.rgba[(y1 * pw + x1) * 4 + c].to_u32() * fx
+                out.push(((a * (256 - fy) + b * fy + 32_768) >> 16).to_u8())
+            }
+        }
+    }
+    page.Picture { w, h, rgba: out }
+}
+
+/// The two source pixels around the middle of pixel `i`, and how far to lean to the second, of 256.
+priv fn between(i: u64, count: u64, size: u64) -> (u64, u64, u32) {
+    let at = std.f64.max((i.to_f64() + 0.5) * size.to_f64() / count.to_f64() - 0.5, 0.0)
+    let lo = std.num.min(at.to_u64(), size - 1)
+    (lo, std.num.min(lo + 1, size - 1), ((at - lo.to_f64()) * 256.0).to_u32())
+}
+
+/// Takes back a matte colour the picture was blended with.
+priv fn unmatte(mut p: page.Picture, matte: Vec<f64>) {
+    for i in 0..p.rgba.len() / 4 {
+        let a = p.rgba[i * 4 + 3].to_f64()
+        if a == 0.0 || a == 255.0 { continue }
+        for c in 0..3 {
+            let m = matte[if matte.len() == 3 { c } else { 0 }] * 255.0
+            p.rgba[i * 4 + c] = clamp_to(m + (p.rgba[i * 4 + c].to_f64() - m) * 255.0 / a, 0.0, 255.0).to_u8()
+        }
+    }
+}

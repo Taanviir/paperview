@@ -1,0 +1,768 @@
+/// Runs content streams and turns them into drawing ops.
+namespace pdfpage
+
+@derive(Copy)
+struct Ink { space: u32 = 0, color: svg.Rgba8, pattern: Obj = .Null }
+
+@derive(Copy)
+pub struct Area { pub x0: f64, pub y0: f64, pub x1: f64, pub y1: f64 }
+
+struct Gs {
+    ctm: page.Matrix
+    /// The part of the page the clip leaves, roughly.
+    clip: Area
+    fill: Ink = Ink { color: svg.Rgba8 { r: 0, g: 0, b: 0, a: 255 } }
+    stroke: Ink = Ink { color: svg.Rgba8 { r: 0, g: 0, b: 0, a: 255 } }
+    fill_alpha: f64 = 1.0
+    stroke_alpha: f64 = 1.0
+    blend: page.Blend = .Normal
+    /// Index in `Draw.masks`.
+    mask: Option<u32> = .None
+    width: f64 = 1.0
+    cap: svg.LineCap = .Butt
+    join: svg.LineJoin = .Miter
+    miter: f64 = 10.0
+    dash: Vec<f64> = []
+    dash_at: f64 = 0.0
+    font: Option<u32> = .None
+    size: f64 = 0.0
+    char_gap: f64 = 0.0
+    word_gap: f64 = 0.0
+    stretch: f64 = 1.0
+    leading: f64 = 0.0
+    rise: f64 = 0.0
+    mode: i64 = 0
+}
+
+/// A soft mask from the graphics state: `form` drawn with `ctm`.
+struct SoftMask { form: Obj, ctm: page.Matrix, light: bool, back: svg.Rgba8, curve: Option<u32>, res: Obj }
+
+/// Ops from `from` on are drawn through mask `id`.
+@derive(Copy)
+struct Masking { from: u64, id: u32, ctm: page.Matrix, clip: Area, level: u64 }
+
+struct Draw {
+    ops: Vec<page.Op> = []
+    gs: Gs
+    stack: Vec<Gs> = []
+    masks: Vec<SoftMask> = []
+    masking: Option<Masking> = .None
+    words: Words = Words {}
+    steps: u64 = 0
+    /// Set while an uncoloured pattern or glyph is drawn: colour operators do nothing.
+    fixed: bool = false
+    /// How many hidden layers the content is inside.
+    hidden: u64 = 0
+    w: f64
+    h: f64
+}
+
+/// Where names are looked up, and the space patterns are placed in.
+@derive(Copy)
+struct Scope { res: Obj, base: page.Matrix, depth: u64 }
+
+priv const MAX_STEPS: u64 = 4_000_000
+priv const MAX_OPS: u64 = 2_000_000
+priv const MAX_DEPTH: u64 = 20
+priv const MAX_SAVES: u64 = 512
+priv const WIDE: Area = Area { x0: -1.0e9, y0: -1.0e9, x1: 1.0e9, y1: 1.0e9 }
+
+priv fn invert(m: page.Matrix) -> Option<page.Matrix> {
+    let det = m.a * m.d - m.b * m.c
+    if det == 0.0 || !det.is_finite() || !(1.0 / det).is_finite() { return .None }
+    .Some(page.Matrix {
+        a: m.d / det, b: -m.b / det, c: -m.c / det, d: m.a / det
+        e: (m.c * m.f - m.d * m.e) / det, f: (m.b * m.e - m.a * m.f) / det
+    })
+}
+
+priv fn matrix_of(v: Vec<f64>) -> page.Matrix {
+    if v.len() < 6 { return page.identity() }
+    page.Matrix { a: v[0], b: v[1], c: v[2], d: v[3], e: v[4], f: v[5] }
+}
+
+priv fn scale_of(m: page.Matrix) -> f64 { (m.a * m.d - m.b * m.c).abs().sqrt() }
+
+priv fn area_through(m: page.Matrix, a: Area) -> Area {
+    let out = Area { x0: 1.0e30, y0: 1.0e30, x1: -1.0e30, y1: -1.0e30 }
+    for p in [(a.x0, a.y0), (a.x1, a.y0), (a.x0, a.y1), (a.x1, a.y1)] {
+        let (x, y) = page.apply(m, p.0, p.1)
+        out = grow(out, x, y)
+    }
+    out
+}
+
+priv fn grow(a: Area, x: f64, y: f64) -> Area {
+    Area { x0: std.f64.min(a.x0, x), y0: std.f64.min(a.y0, y), x1: std.f64.max(a.x1, x), y1: std.f64.max(a.y1, y) }
+}
+
+priv fn meet(a: Area, b: Area) -> Area {
+    Area { x0: std.f64.max(a.x0, b.x0), y0: std.f64.max(a.y0, b.y0), x1: std.f64.min(a.x1, b.x1), y1: std.f64.min(a.y1, b.y1) }
+}
+
+fn Area.empty(a: Area) -> bool { !(a.x1 >= a.x0 && a.y1 >= a.y0) }
+
+priv fn path_area(cmds: [svg.PathCmd]) -> Area {
+    let a = Area { x0: 1.0e30, y0: 1.0e30, x1: -1.0e30, y1: -1.0e30 }
+    for c in cmds {
+        match c {
+            .Move { x, y } | .Line { x, y } => a = grow(a, x, y)
+            .Quad { cx, cy, x, y } => a = grow(grow(a, cx, cy), x, y)
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => a = grow(grow(grow(a, c1x, c1y), c2x, c2y), x, y)
+            .Close => {}
+        }
+    }
+    a
+}
+
+priv fn rect_path(a: Area) -> Vec<svg.PathCmd> {
+    [.Move { x: a.x0, y: a.y0 }, .Line { x: a.x1, y: a.y0 }, .Line { x: a.x1, y: a.y1 }, .Line { x: a.x0, y: a.y1 }, .Close]
+}
+
+priv fn path_through(m: page.Matrix, cmds: [svg.PathCmd], mut out: Vec<svg.PathCmd>) {
+    for c in cmds {
+        out.push(match c {
+            .Move { x, y } => {
+                let (px, py) = page.apply(m, x, y)
+                .Move { x: px, y: py }
+            }
+            .Line { x, y } => {
+                let (px, py) = page.apply(m, x, y)
+                .Line { x: px, y: py }
+            }
+            .Quad { cx, cy, x, y } => {
+                let (pcx, pcy) = page.apply(m, cx, cy)
+                let (px, py) = page.apply(m, x, y)
+                .Quad { cx: pcx, cy: pcy, x: px, y: py }
+            }
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => {
+                let (p1x, p1y) = page.apply(m, c1x, c1y)
+                let (p2x, p2y) = page.apply(m, c2x, c2y)
+                let (px, py) = page.apply(m, x, y)
+                .Cubic { c1x: p1x, c1y: p1y, c2x: p2x, c2y: p2y, x: px, y: py }
+            }
+            .Close => .Close
+        })
+    }
+}
+
+fn Draw.new(ctm: page.Matrix, clip: Area, w: f64, h: f64) -> Draw { Draw { gs: Gs { ctm, clip }, w, h } }
+
+fn Draw.see(mut d: Draw, move op: page.Op) {
+    if d.ops.len() >= MAX_OPS { return }
+    if d.gs.blend is .Normal {
+        d.ops.push(move op)
+        return
+    }
+    d.ops.push(.GroupStart { alpha: 1.0, blend: d.gs.blend })
+    d.ops.push(move op)
+    d.ops.push(.GroupEnd)
+}
+
+fn Draw.concat(mut d: Draw, m: page.Matrix) {
+    d.gs.ctm = page.concat(d.gs.ctm, m)
+    d.ops.push(.Concat { m })
+}
+
+fn Draw.save(mut d: Draw) {
+    d.stack.push(d.gs.clone())
+    d.ops.push(.Save)
+}
+
+fn Draw.clip(mut d: Draw, move cmds: Vec<svg.PathCmd>, rule: svg.FillRule) {
+    d.gs.clip = meet(d.gs.clip, area_through(d.gs.ctm, path_area(cmds)))
+    if cmds.len() == 0 { d.gs.clip = Area { x0: 0.0, y0: 0.0, x1: -1.0, y1: -1.0 } }
+    d.ops.push(.Clip { cmds, rule })
+}
+
+fn File.restore(mut f: File, mut doc: page.Doc, mut d: Draw) {
+    if d.masking is .Some(k) && k.level >= d.stack.len() { f.end_mask(mut doc, mut d) }
+    let .Some(old) = d.stack.try_pop() else { return }
+    d.gs = move old
+    d.ops.push(.Restore)
+}
+
+/// Called before anything is painted, so that ops under a soft mask can be told apart.
+fn File.sync(mut f: File, mut doc: page.Doc, mut d: Draw) {
+    let open: Option<u32> = match d.masking { .Some(k) => .Some(k.id), .None => .None }
+    if open == d.gs.mask { return }
+    f.end_mask(mut doc, mut d)
+    if d.gs.mask is .Some(id) {
+        d.masking = .Some(Masking { from: d.ops.len(), id, ctm: d.gs.ctm, clip: d.gs.clip, level: d.stack.len() })
+    }
+}
+
+priv fn with_alpha(c: svg.Rgba8, alpha: f64) -> svg.Rgba8 {
+    svg.Rgba8 { r: c.r, g: c.g, b: c.b, a: (c.a.to_f64() * clamp_to(alpha, 0.0, 1.0) + 0.5).to_u8() }
+}
+
+/// Fills or strokes `cmds` with the current colour or pattern.
+fn File.paint_path(mut f: File, mut doc: page.Doc, mut d: Draw, scope: Scope, move cmds: Vec<svg.PathCmd>, rule: svg.FillRule, stroke: bool) {
+    if d.hidden > 0 || cmds.len() == 0 || d.gs.clip.empty() { return }
+    let seen = area_through(d.gs.ctm, path_area(cmds))
+    let reach = if stroke { (d.gs.width * (d.gs.ctm.a.abs() + d.gs.ctm.b.abs() + d.gs.ctm.c.abs() + d.gs.ctm.d.abs())) * std.f64.max(d.gs.miter, 1.0) + 1.0 } else { 1.0 }
+    if meet(Area { x0: seen.x0 - reach, y0: seen.y0 - reach, x1: seen.x1 + reach, y1: seen.y1 + reach }, d.gs.clip).empty() { return }
+    f.sync(mut doc, mut d)
+    let ink = if stroke { d.gs.stroke } else { d.gs.fill }
+    if !stroke && !(ink.pattern is .Null) {
+        if f.fill_pattern(mut doc, mut d, scope, cmds, rule, seen) { return }
+    }
+    let .Some(paint) = f.paint_of(mut doc, mut d, scope, stroke) else { return }
+    if stroke {
+        let style = svg.StrokeStyle { width: d.gs.width.abs(), cap: d.gs.cap, join: d.gs.join, miter_limit: std.f64.max(d.gs.miter, 1.0) }
+        d.see(.Stroke { cmds, style, dash: d.gs.dash.clone(), dash_at: d.gs.dash_at, paint })
+    } else {
+        d.see(.Fill { cmds, rule, paint })
+    }
+}
+
+/// The current colour, or the nearest a single paint can come to the current pattern.
+fn File.paint_of(mut f: File, mut doc: page.Doc, mut d: Draw, scope: Scope, stroke: bool) -> Option<page.Paint> {
+    let ink = if stroke { d.gs.stroke } else { d.gs.fill }
+    let alpha = if stroke { d.gs.stroke_alpha } else { d.gs.fill_alpha }
+    if ink.pattern is .Null {
+        let color = with_alpha(ink.color, alpha)
+        return if color.a == 0 { .None } else { .Some(.Solid(color)) }
+    }
+    f.pattern_paint(mut doc, mut d, scope, ink, alpha)
+}
+
+/// Draws a form: its matrix, its box, then its content, set apart when it has to be blended as one.
+fn File.form(mut f: File, mut doc: page.Doc, mut d: Draw, scope: Scope, form: Obj, extra: page.Matrix) {
+    if scope.depth >= MAX_DEPTH || d.stack.len() >= MAX_SAVES || d.ops.len() >= MAX_OPS { return }
+    let .Stream(_) = form else { return }
+    let m = page.concat(extra, matrix_of(f.nums(f.key(form, b"Matrix"), 6)))
+    let bbox = f.nums(f.key(form, b"BBox"), 4)
+    let ctm = page.concat(d.gs.ctm, m)
+    if bbox.len() == 4 {
+        let on_page = area_through(ctm, Area { x0: bbox[0], y0: bbox[1], x1: bbox[2], y1: bbox[3] })
+        if meet(on_page, d.gs.clip).empty() && d.hidden == 0 { return }
+    }
+    let group = f.key(form, b"Group")
+    let see_through = f.a.is_name(f.key(group, b"S"), b"Transparency")
+    let apart = see_through && (d.gs.fill_alpha < 1.0 || !(d.gs.blend is .Normal) || f.key(group, b"I").is_true() && f.blends(f.key(form, b"Resources")))
+    let res = f.key(form, b"Resources")
+    if res is .Null { res = scope.res }
+    f.sync(mut doc, mut d)
+    let outer = d.masking
+    d.save()
+    let level = d.stack.len()
+    if apart {
+        d.ops.push(.GroupStart { alpha: d.gs.fill_alpha, blend: d.gs.blend })
+        d.gs.fill_alpha = 1.0
+        d.gs.stroke_alpha = 1.0
+        d.gs.blend = .Normal
+    }
+    if apart || d.gs.mask.is_some() {
+        d.masking = .None
+        d.gs.mask = .None
+    }
+    d.concat(m)
+    if bbox.len() == 4 { d.clip(rect_path(Area { x0: bbox[0], y0: bbox[1], x1: bbox[2], y1: bbox[3] }), .NonZero) }
+    let data = f.stream_data(form, MAX_STREAM)
+    f.run(mut doc, mut d, data, Scope { res, base: d.gs.ctm, depth: scope.depth + 1 })
+    while d.stack.len() > level { f.restore(mut doc, mut d) }
+    f.end_mask(mut doc, mut d)
+    if apart { d.ops.push(.GroupEnd) }
+    d.masking = .None
+    f.restore(mut doc, mut d)
+    d.masking = outer
+}
+
+/// Whether these resources ask for any blend mode, which is when an isolated group shows.
+fn File.blends(mut f: File, res: Obj) -> bool {
+    let states = f.key(res, b"ExtGState")
+    let .Dict { at, n } = states else { return false }
+    for i in 0..std.num.min(n, 64) {
+        let mode = f.key(f.a.entries[(at + i).to_u64()].val, b"BM")
+        if !(mode is .Null) && !f.a.is_name(mode, b"Normal") && !f.a.is_name(mode, b"Compatible") { return true }
+    }
+    false
+}
+
+/// Draws an image XObject or an inline image over the unit square.
+fn File.image(mut f: File, mut doc: page.Doc, mut d: Draw, scope: Scope, dict: Obj, inline_data: Option<Vec<u8>>) {
+    if f.words_only || d.hidden > 0 || meet(area_through(d.gs.ctm, Area { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 }), d.gs.clip).empty() { return }
+    f.sync(mut doc, mut d)
+    let stencil = f.key2(dict, b"ImageMask", b"IM").is_true()
+    let ink = svg.rgba_black()
+    let shape: page.Matrix = page.Matrix { a: 1.0, d: -1.0, f: 1.0 }
+    let patterned = stencil && !(d.gs.fill.pattern is .Null)
+    if stencil && !patterned { ink = d.gs.fill.color }
+    let num: u32 = match dict { .Stream(i) => f.a.streams[i].num, _ => 0 }
+    let key = (num, if stencil { pack(ink) } else { 0 })
+    // Pictures read smaller than they are stored are read again if they turn up much larger.
+    let m = d.gs.ctm
+    let across = std.f64.hypot(m.a, m.b) * f.density
+    let down = std.f64.hypot(m.c, m.d) * f.density
+    let fit = std.f64.min((MAX_PIXELS.to_f64() / std.f64.max(across * down, 1.0)).sqrt(), 1.0)
+    let need = ((across * fit).ceil().to_u32(), (down * fit).ceil().to_u32())
+    let outgrown = match f.asked.lookup(num) { .Some((w, h)) => need.0.to_f64() > w.to_f64() * 1.25 || need.1.to_f64() > h.to_f64() * 1.25, .None => false }
+    let found: Option<Option<u32>> = if num > 0 && !outgrown { f.pictures.lookup(key) } else { .None }
+    let at: Option<u32> = match found {
+        .Some(p) => p
+        .None => {
+            let raw: Vec<u8> = match inline_data { .Some(b) => b.clone(), .None => f.stream_raw(dict) }
+            f.shrunk = false
+            let made = f.picture(dict, move raw, scope.res, ink, need, 0)
+            let p: Option<u32> = match move made { .Some(p) => .Some(add_picture(mut doc, move p)), .None => .None }
+            if num > 0 {
+                f.pictures.insert(key, p)
+                if f.shrunk { f.asked.insert(num, need) }
+            }
+            p
+        }
+    }
+    let .Some(image) = at else { return }
+    if patterned {
+        f.stencil_pattern(mut doc, mut d, scope, image, shape)
+        return
+    }
+    d.see(.Image { image, m: shape, alpha: d.gs.fill_alpha })
+}
+
+priv fn pack(c: svg.Rgba8) -> u32 { (c.r.to_u32() << 24) | (c.g.to_u32() << 16) | (c.b.to_u32() << 8) | c.a.to_u32() }
+
+priv fn add_picture(mut doc: page.Doc, move p: page.Picture) -> u32 {
+    doc.images.push(move p)
+    (doc.images.len() - 1).to_u32()
+}
+
+/// Copies a value from a content stream's own arena.
+fn Arena.adopt(mut a: Arena, from: Arena, o: Obj, depth: u64) -> Obj {
+    if depth > 8 { return .Null }
+    match o {
+        .Name { n, .. } => {
+            let at = a.pool.len()
+            a.pool.push_bytes(from.text(o))
+            .Name { at: at.to_u32(), n }
+        }
+        .Str { n, .. } => {
+            let at = a.pool.len()
+            a.pool.push_bytes(from.text(o))
+            .Str { at: at.to_u32(), n }
+        }
+        .Array { n, .. } => {
+            let got: Vec<Obj> = []
+            for i in 0..n.to_u64() { got.push(a.adopt(from, from.item(o, i), depth + 1)) }
+            let at = a.items.len()
+            a.items.append_copy(got)
+            .Array { at: at.to_u32(), n }
+        }
+        .Dict { at: start, n } => {
+            let base = a.tmp.len()
+            for i in start.to_u64()..start.to_u64() + n.to_u64() {
+                let e = from.entries[i]
+                let k = a.adopt(from, .Name { at: e.key_at, n: e.key_n }, depth + 1)
+                let v = a.adopt(from, e.val, depth + 1)
+                a.tmp.push(k)
+                a.tmp.push(v)
+            }
+            a.close_dict(base)
+        }
+        _ => o
+    }
+}
+
+/// A content stream's operands.
+struct Args { c: Arena = Arena {}, v: Vec<Obj> = [] }
+
+fn Args.n(a: Args, i: u64) -> f64 { if i < a.v.len() { a.v[i].f64_or(0.0) } else { 0.0 } }
+fn Args.o(a: Args, i: u64) -> Obj { if i < a.v.len() { a.v[i] } else { .Null } }
+fn Args.last(a: Args) -> Obj { if a.v.len() > 0 { a.v[a.v.len() - 1] } else { .Null } }
+fn Args.has(a: Args, n: u64) -> bool { a.v.len() >= n }
+fn Args.matrix(a: Args) -> page.Matrix { page.Matrix { a: a.n(0), b: a.n(1), c: a.n(2), d: a.n(3), e: a.n(4), f: a.n(5) } }
+
+@derive(Copy)
+struct Marked { hides: bool, says: bool }
+
+@derive(Copy, Eq)
+enum Ending { Nothing, Fill, Stroke, Both }
+
+fn File.run(mut f: File, mut doc: page.Doc, mut d: Draw, data: [u8], scope: Scope) {
+    let args = Args {}
+    let at: u64 = 0
+    let path: Vec<svg.PathCmd> = []
+    let px = 0.0
+    let py = 0.0
+    let sx = 0.0
+    let sy = 0.0
+    let clip: Option<svg.FillRule> = .None
+    let t = TextAt { tm: page.identity(), line: page.identity(), outlines: [] }
+    let marks: Vec<Marked> = []
+    let floor = d.stack.len()
+    loop {
+        let from: u64 = 0
+        let to: u64 = 0
+        match args.c.next(data, mut at, 0) {
+            .Val(v) => {
+                if args.v.len() < 1024 { args.v.push(v) }
+                continue
+            }
+            .End => break
+            .Word { from: a, to: b } => {
+                from = a
+                to = b
+            }
+            _ => continue
+        }
+        d.steps += 1
+        if d.steps > MAX_STEPS || d.ops.len() >= MAX_OPS { break }
+        let b0 = data[from]
+        let b1: u8 = if to - from > 1 { data[from + 1] } else { 0 }
+        let b2: u8 = if to - from > 2 { data[from + 2] } else { 0 }
+        let end: Ending = .Nothing
+        let rule: svg.FillRule = .NonZero
+        let done = false
+        match (b0, b1, b2) {
+            ('q', 0, 0) => { if d.stack.len() < MAX_SAVES { d.save() } }
+            ('Q', 0, 0) => { if d.stack.len() > floor { f.restore(mut doc, mut d) } }
+            ('c', 'm', 0) => { if args.has(6) { d.concat(args.matrix()) } }
+            ('w', 0, 0) => d.gs.width = args.n(0)
+            ('J', 0, 0) => d.gs.cap = cap_of(args.n(0))
+            ('j', 0, 0) => d.gs.join = join_of(args.n(0))
+            ('M', 0, 0) => d.gs.miter = args.n(0)
+            ('d', 0, 0) => {
+                let list = args.o(0)
+                let dash: Vec<f64> = []
+                for i in 0..std.num.min(args.c.count(list), 64) { dash.push(args.c.item(list, i).f64_or(0.0)) }
+                d.set_dash(move dash, args.n(1))
+            }
+            ('g', 's', 0) => f.set_state(mut doc, mut d, scope, f.key(f.key(scope.res, b"ExtGState"), args.c.text(args.o(0))))
+            ('m', 0, 0) => {
+                px = args.n(0)
+                py = args.n(1)
+                sx = px
+                sy = py
+                path.push(.Move { x: px, y: py })
+            }
+            ('l', 0, 0) => {
+                px = args.n(0)
+                py = args.n(1)
+                path.push(if path.len() == 0 { .Move { x: px, y: py } } else { .Line { x: px, y: py } })
+            }
+            ('c', 0, 0) | ('v', 0, 0) | ('y', 0, 0) => {
+                if path.len() == 0 { path.push(.Move { x: args.n(0), y: args.n(1) }) }
+                let k: u64 = if b0 == 'c' { 4 } else { 2 }
+                let (x1, y1) = if b0 == 'v' { (px, py) } else { (args.n(0), args.n(1)) }
+                let (x2, y2) = if b0 == 'c' { (args.n(2), args.n(3)) } else if b0 == 'v' { (args.n(0), args.n(1)) } else { (args.n(2), args.n(3)) }
+                px = args.n(k)
+                py = args.n(k + 1)
+                path.push(.Cubic { c1x: x1, c1y: y1, c2x: x2, c2y: y2, x: px, y: py })
+            }
+            ('h', 0, 0) => {
+                if path.len() > 0 { path.push(.Close) }
+                px = sx
+                py = sy
+            }
+            ('r', 'e', 0) => {
+                px = args.n(0)
+                py = args.n(1)
+                sx = px
+                sy = py
+                let x = px + args.n(2)
+                let y = py + args.n(3)
+                path.push(.Move { x: px, y: py })
+                path.push(.Line { x, y: py })
+                path.push(.Line { x, y })
+                path.push(.Line { x: px, y })
+                path.push(.Close)
+            }
+            ('n', 0, 0) => done = true
+            ('f', 0, 0) | ('F', 0, 0) => {
+                end = .Fill
+                done = true
+            }
+            ('f', '*', 0) => {
+                end = .Fill
+                rule = .EvenOdd
+                done = true
+            }
+            ('S', 0, 0) => {
+                end = .Stroke
+                done = true
+            }
+            ('s', 0, 0) => {
+                path.push(.Close)
+                end = .Stroke
+                done = true
+            }
+            ('B', _, 0) | ('b', 0, 0) | ('b', '*', 0) if b1 == 0 || b1 == '*' => {
+                if b0 == 'b' { path.push(.Close) }
+                if b1 == '*' { rule = .EvenOdd }
+                end = .Both
+                done = true
+            }
+            ('W', 0, 0) => clip = .Some(.NonZero)
+            ('W', '*', 0) => clip = .Some(.EvenOdd)
+            ('g', 0, 0) => f.device_color(mut d, args, GRAY, false)
+            ('G', 0, 0) => f.device_color(mut d, args, GRAY, true)
+            ('r', 'g', 0) => f.device_color(mut d, args, RGB, false)
+            ('R', 'G', 0) => f.device_color(mut d, args, RGB, true)
+            ('k', 0, 0) => f.device_color(mut d, args, CMYK, false)
+            ('K', 0, 0) => f.device_color(mut d, args, CMYK, true)
+            ('c', 's', 0) => f.pick_space(mut d, args, scope, false)
+            ('C', 'S', 0) => f.pick_space(mut d, args, scope, true)
+            ('s', 'c', _) => f.pick_color(mut d, args, scope, false)
+            ('S', 'C', _) => f.pick_color(mut d, args, scope, true)
+            ('s', 'h', 0) => {
+                if d.hidden == 0 {
+                    f.sync(mut doc, mut d)
+                    f.paint_shading(mut doc, mut d, f.key(f.key(scope.res, b"Shading"), args.c.text(args.o(0))), scope)
+                }
+            }
+            ('D', 'o', 0) => {
+                let o = f.key(f.key(scope.res, b"XObject"), args.c.text(args.o(0)))
+                let kind = f.key(o, b"Subtype")
+                if o is .Stream(_) && !f.off(f.a.find(o, b"OC"), 0) {
+                    if f.a.is_name(kind, b"Image") {
+                        f.image(mut doc, mut d, scope, o, .None)
+                    } else if f.a.is_name(kind, b"Form") || kind is .Null {
+                        f.form(mut doc, mut d, scope, o, page.identity())
+                    }
+                }
+            }
+            ('B', 'I', 0) => {
+                let (dict, body) = f.inline_image(data, mut at)
+                f.image(mut doc, mut d, scope, dict, .Some(body))
+            }
+            ('B', 'T', 0) => {
+                t.tm = page.identity()
+                t.line = page.identity()
+            }
+            ('E', 'T', 0) => {
+                if t.outlines.len() > 0 { d.clip(std.mem.take(mut t.outlines), .NonZero) }
+            }
+            ('T', 'c', 0) => d.gs.char_gap = args.n(0)
+            ('T', 'w', 0) => d.gs.word_gap = args.n(0)
+            ('T', 'z', 0) => d.gs.stretch = args.n(0) / 100.0
+            ('T', 'L', 0) => d.gs.leading = args.n(0)
+            ('T', 's', 0) => d.gs.rise = args.n(0)
+            ('T', 'r', 0) => d.gs.mode = args.o(0).int_or(0)
+            ('T', 'f', 0) => {
+                d.gs.size = args.n(1)
+                d.gs.font = f.font(f.a.find(f.key(scope.res, b"Font"), args.c.text(args.o(0))))
+            }
+            ('T', 'd', 0) => t.move_line(args.n(0), args.n(1))
+            ('T', 'D', 0) => {
+                d.gs.leading = -args.n(1)
+                t.move_line(args.n(0), args.n(1))
+            }
+            ('T', 'm', 0) => {
+                t.tm = args.matrix()
+                t.line = t.tm
+            }
+            ('T', '*', 0) => t.move_line(0.0, -d.gs.leading)
+            ('T', 'j', 0) | ('T', 'J', 0) => f.show(mut doc, mut d, mut t, scope, args.c, args.o(0))
+            ('\'', 0, 0) => {
+                t.move_line(0.0, -d.gs.leading)
+                f.show(mut doc, mut d, mut t, scope, args.c, args.o(0))
+            }
+            ('"', 0, 0) => {
+                d.gs.word_gap = args.n(0)
+                d.gs.char_gap = args.n(1)
+                t.move_line(0.0, -d.gs.leading)
+                f.show(mut doc, mut d, mut t, scope, args.c, args.o(2))
+            }
+            ('B', 'D', 'C') | ('B', 'M', 'C') => {
+                let mark = Marked { hides: false, says: false }
+                if b1 == 'D' {
+                    let props = args.o(1)
+                    let tag = args.c.text(args.o(0))
+                    if std.bytes.eq(tag, b"OC") {
+                        mark.hides = f.off(f.a.find(f.key(scope.res, b"Properties"), args.c.text(props)), 0)
+                    } else {
+                        let said: Vec<u8> = std.slice.to_vec(args.c.text(args.c.find(props, b"ActualText")))
+                        let has = !(args.c.find(props, b"ActualText") is .Null)
+                        if props is .Name { .. } {
+                            let own = f.key(f.key(scope.res, b"Properties"), args.c.text(props))
+                            let text = f.key(own, b"ActualText")
+                            has = !(text is .Null)
+                            said = std.slice.to_vec(f.a.text(text))
+                        }
+                        if has {
+                            mark.says = true
+                            d.words.instead = .Some(text_string(said))
+                        }
+                    }
+                }
+                if mark.hides { d.hidden += 1 }
+                if marks.len() < 10_000 { marks.push(mark) } else if mark.hides { d.hidden -= 1 }
+            }
+            ('E', 'M', 'C') => {
+                if marks.try_pop() is .Some(m) {
+                    if m.hides { d.hidden -= 1 }
+                    if m.says { d.words.instead = .None }
+                }
+            }
+            ('d', '1', 0) => d.fixed = true
+            _ => {}
+        }
+        if done {
+            let shape: Vec<svg.PathCmd> = std.mem.take(mut path)
+            let keep: Vec<svg.PathCmd> = if clip.is_some() { shape.clone() } else { [] }
+            match end {
+                .Nothing => {}
+                .Fill => f.paint_path(mut doc, mut d, scope, move shape, rule, false)
+                .Stroke => f.paint_path(mut doc, mut d, scope, move shape, rule, true)
+                .Both => {
+                    f.paint_path(mut doc, mut d, scope, shape.clone(), rule, false)
+                    f.paint_path(mut doc, mut d, scope, move shape, rule, true)
+                }
+            }
+            if clip is .Some(r) { d.clip(move keep, r) }
+            clip = .None
+        }
+        args.v.clear()
+        args.c.clear()
+        if path.len() > 4_000_000 { break }
+    }
+    for m in marks { if m.hides { d.hidden -= 1 } }
+    while d.stack.len() > floor { f.restore(mut doc, mut d) }
+}
+
+priv fn cap_of(x: f64) -> svg.LineCap { if x == 1.0 { .Round } else if x == 2.0 { .Square } else { .Butt } }
+priv fn join_of(x: f64) -> svg.LineJoin { if x == 1.0 { .Round } else if x == 2.0 { .Bevel } else { .Miter } }
+
+fn Draw.set_dash(mut d: Draw, move dash: Vec<f64>, at: f64) {
+    let sum = 0.0
+    for x in dash {
+        if x < 0.0 { return }
+        sum += x
+    }
+    d.gs.dash = if sum > 0.0 { dash } else { [] }
+    d.gs.dash_at = at
+}
+
+fn File.set_state(mut f: File, mut doc: page.Doc, mut d: Draw, scope: Scope, state: Obj) {
+    let .Dict { at, n } = state else { return }
+    for i in 0..n {
+        let e = f.a.entries[(at + i).to_u64()]
+        let key = std.text.from_utf8_lossy(f.a.text(.Name { at: e.key_at, n: e.key_n }))
+        let v = f.get(e.val)
+        match key {
+            "LW" => d.gs.width = v.f64_or(1.0)
+            "LC" => d.gs.cap = cap_of(v.f64_or(0.0))
+            "LJ" => d.gs.join = join_of(v.f64_or(0.0))
+            "ML" => d.gs.miter = v.f64_or(10.0)
+            "D" => d.set_dash(f.nums(f.at(v, 0), 64), f.at(v, 1).f64_or(0.0))
+            "ca" => d.gs.fill_alpha = clamp_to(v.f64_or(1.0), 0.0, 1.0)
+            "CA" => d.gs.stroke_alpha = clamp_to(v.f64_or(1.0), 0.0, 1.0)
+            "BM" => {
+                let mode = if v is .Array { .. } { f.at(v, 0) } else { v }
+                d.gs.blend = blend_of(std.text.from_utf8_lossy(f.a.text(mode)))
+            }
+            "Font" => {
+                d.gs.font = f.font(f.a.item(v, 0))
+                d.gs.size = f.at(v, 1).f64_or(1.0)
+            }
+            "SMask" => f.set_mask(mut d, scope, v)
+            _ => {}
+        }
+    }
+}
+
+priv fn blend_of(w: str) -> page.Blend {
+    match w {
+        "Multiply" => .Multiply, "Screen" => .Screen, "Overlay" => .Overlay, "Darken" => .Darken, "Lighten" => .Lighten,
+        "ColorDodge" => .ColorDodge, "ColorBurn" => .ColorBurn, "HardLight" => .HardLight, "SoftLight" => .SoftLight,
+        "Difference" => .Difference, "Exclusion" => .Exclusion, _ => .Normal
+    }
+}
+
+fn Draw.set_ink(mut d: Draw, stroke: bool, ink: Ink) {
+    if d.fixed { return }
+    if stroke { d.gs.stroke = ink } else { d.gs.fill = ink }
+}
+
+fn File.device_color(mut f: File, mut d: Draw, args: Args, space: u32, stroke: bool) {
+    let c: [f64; 4] = [args.n(0), args.n(1), args.n(2), args.n(3)]
+    d.set_ink(stroke, Ink { space, color: rgb_of(f.spaces, f.fns, space, c) })
+}
+
+fn File.pick_space(mut f: File, mut d: Draw, args: Args, scope: Scope, stroke: bool) {
+    let name = args.c.text(args.o(0))
+    let id: Option<u32> = if std.bytes.eq(name, b"DeviceGray") || std.bytes.eq(name, b"G") {
+        .Some(GRAY)
+    } else if std.bytes.eq(name, b"DeviceRGB") || std.bytes.eq(name, b"RGB") {
+        .Some(RGB)
+    } else if std.bytes.eq(name, b"DeviceCMYK") || std.bytes.eq(name, b"CMYK") {
+        .Some(CMYK)
+    } else {
+        let found = f.a.find(f.key(scope.res, b"ColorSpace"), name)
+        // A space written out in the resources is found again by where it sits.
+        let key: u32 = match found { .Array { at, .. } => at | 0x8000_0000, _ => 0 }
+        let known: Option<u32> = if key != 0 { f.space_of.lookup(key) } else { .None }
+        match known {
+            .Some(id) => .Some(id)
+            .None => {
+                let made = if found is .Null { f.space(f.a.adopt(args.c, args.o(0), 0), scope.res, 0) } else { f.space(found, scope.res, 0) }
+                if key != 0 && made is .Some(id) { f.space_of.insert(key, id) }
+                made
+            }
+        }
+    }
+    let space = id ?? GRAY
+    d.set_ink(stroke, Ink { space, color: rgb_of(f.spaces, f.fns, space, first_color(f.spaces, space)) })
+}
+
+fn File.pick_color(mut f: File, mut d: Draw, args: Args, scope: Scope, stroke: bool) {
+    if d.fixed { return }
+    let space = if stroke { d.gs.stroke.space } else { d.gs.fill.space }
+    let c: Vec<f64> = []
+    for v in args.v { if v.num() is .Some(x) { c.push(x) } }
+    if args.last() is .Name { .. } {
+        let base: u32 = match f.spaces[space] { .Pattern { base } => base, _ => GRAY }
+        let color = if c.len() > 0 { rgb_of(f.spaces, f.fns, base, c) } else { svg.rgba_black() }
+        let pattern = f.key(f.key(scope.res, b"Pattern"), args.c.text(args.last()))
+        d.set_ink(stroke, Ink { space, color, pattern })
+        return
+    }
+    d.set_ink(stroke, Ink { space, color: rgb_of(f.spaces, f.fns, space, c) })
+}
+
+/// Reads an inline image's entries and data, leaving `at` after its `EI`.
+pub fn File.inline_image(mut f: File, data: [u8], mut at: u64) -> (Obj, Vec<u8>) {
+    let c = Arena {}
+    loop {
+        match c.next(data, mut at, 0) {
+            .Val(v) => c.tmp.push(v)
+            .Word { from, to } if word_is(data, from, to, b"ID") => break
+            .End => return (.Null, [])
+            _ => {}
+        }
+    }
+    let dict = f.a.adopt(c, c.close_dict(0), 0)
+    if at < data.len() && is_space(data[at]) { at += 1 }
+    let from = at
+    let w = f.key2(dict, b"Width", b"W").uint(0, 100_000)
+    let h = f.key2(dict, b"Height", b"H").uint(0, 100_000)
+    if f.key2(dict, b"Filter", b"F") is .Null {
+        let bits = f.key2(dict, b"BitsPerComponent", b"BPC").uint(8, 16)
+        let n: u64 = 1
+        if f.key2(dict, b"ImageMask", b"IM").is_true() {
+            bits = 1
+        } else if f.key2(dict, b"ColorSpace", b"CS") is .Name { .. } {
+            let name = f.key2(dict, b"ColorSpace", b"CS")
+            n = if f.a.is_name(name, b"RGB") || f.a.is_name(name, b"DeviceRGB") { 3 } else if f.a.is_name(name, b"CMYK") || f.a.is_name(name, b"DeviceCMYK") { 4 } else { 1 }
+        }
+        at = std.num.min(from + (w * n * bits + 7) / 8 * h, data.len())
+    }
+    while at < data.len() {
+        if data[at] == 'E' && at + 1 < data.len() && data[at + 1] == 'I' && (at + 2 >= data.len() || is_space(data[at + 2])) && looks_like_ops(data, at + 2) {
+            let end = at
+            at += 2
+            return (dict, std.slice.to_vec(data[from..end]))
+        }
+        at += 1
+    }
+    (dict, std.slice.to_vec(data[from..]))
+}
+
+/// Whether what follows an `EI` reads as text, not as the middle of packed data.
+priv fn looks_like_ops(d: [u8], from: u64) -> bool {
+    for i in from..std.num.min(from + 12, d.len()) {
+        if d[i] >= 127 || (d[i] < 32 && !is_space(d[i])) { return false }
+    }
+    true
+}

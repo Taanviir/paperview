@@ -1,0 +1,335 @@
+/// Shown text: glyph runs for the painter, and words with their boxes for the reader.
+namespace pdfpage
+
+struct TextAt { tm: page.Matrix, line: page.Matrix, outlines: Vec<svg.PathCmd> }
+
+fn TextAt.move_line(mut t: TextAt, x: f64, y: f64) {
+    t.line = page.concat(t.line, page.translate(x, y))
+    t.tm = t.line
+}
+
+priv const MAX_GLYPH_ART: u64 = 20_000
+
+/// Shows a string, or an array of strings and shifts.
+fn File.show(mut f: File, mut doc: page.Doc, mut d: Draw, mut t: TextAt, scope: Scope, c: Arena, what: Obj) {
+    let .Some(id) = d.gs.font else { return }
+    let size = d.gs.size
+    if size == 0.0 { return }
+    let count: u64 = if what is .Array { .. } { c.count(what) } else { 1 }
+    let rm = page.concat(t.tm, page.Matrix { a: size * d.gs.stretch, d: size, f: d.gs.rise })
+    let to_page = page.concat(d.gs.ctm, rm)
+    let vertical = f.fonts[id].cmap.vertical && f.fonts[id].kind is .Composite
+    let type3 = f.fonts[id].kind is .Type3
+    let em = if vertical { (to_page.c * to_page.c + to_page.d * to_page.d).sqrt() } else { scale_of(to_page) }
+    let ascent = f.fonts[id].ascent
+    let descent = f.fonts[id].descent
+    let x = 0.0
+    let y = 0.0
+    let glyphs: Vec<page.Glyph> = []
+    let squeezed: Vec<(u32, page.Matrix)> = []
+    for i in 0..count {
+        let o = if what is .Array { .. } { c.item(what, i) } else { what }
+        if o.num() is .Some(n) {
+            if vertical { y -= n / 1000.0 } else { x -= n / 1000.0 }
+            continue
+        }
+        let .Str { .. } = o else { continue }
+        let s = c.text(o)
+        let at: u64 = 0
+        while at < s.len() {
+            let g = f.shown(id, s, at)
+            at += std.num.max(g.bytes, 1)
+            d.steps += 1
+            if d.steps > MAX_STEPS { return }
+            let w = if type3 { g.w * f.fonts[id].matrix.a } else { g.w }
+            if type3 {
+                f.draw_glyph(mut doc, mut d, scope, id, g.code, page.concat(rm, page.translate(x, y)))
+            } else if g.gid != 0 || f.files[f.fonts[id].file].embedded {
+                let own = f.advance(f.fonts[id].file, g.gid, w)
+                if !f.files[f.fonts[id].file].embedded && w > 0.0 && own > w * 1.03 {
+                    squeezed.push((g.gid, page.Matrix { a: w / own, e: x - g.x, f: y - g.y }))
+                } else {
+                    glyphs.push(page.Glyph { id: g.gid, x: x - g.x, y: y - g.y })
+                }
+            }
+            let gap = (d.gs.char_gap + (if g.code == 32 && g.bytes == 1 { d.gs.word_gap } else { 0.0 })) / size
+            if d.hidden == 0 {
+                if vertical {
+                    d.words.add(g.text, to_page, x - g.x, y, 0.0, w, 0.0, g.x * 2.0, em)
+                } else {
+                    d.words.add(g.text, to_page, x, y, w, 0.0, descent, ascent, em)
+                }
+            }
+            if vertical { y += w + gap } else { x += w + gap }
+        }
+    }
+    t.tm = page.concat(t.tm, page.translate(x * size * d.gs.stretch, y * size))
+    if type3 || d.hidden > 0 || (glyphs.len() == 0 && squeezed.len() == 0) { return }
+    let around = area_through(to_page, Area { x0: std.f64.min(x, 0.0) - 1.0, y0: std.f64.min(y, 0.0) - 1.5, x1: std.f64.max(x, 0.0) + 1.0, y1: std.f64.max(y, 0.0) + 1.5 })
+    if meet(around, d.gs.clip).empty() { return }
+    let mode = d.gs.mode
+    let fills = mode == 0 || mode == 2 || mode == 4 || mode == 6
+    let strokes = mode == 1 || mode == 2 || mode == 5 || mode == 6
+    if fills || strokes { f.sync(mut doc, mut d) }
+    if strokes || mode >= 4 {
+        let shape: Vec<svg.PathCmd> = []
+        for g in glyphs { f.glyph_shape(id, g.id, page.concat(rm, page.translate(g.x, g.y)), mut shape) }
+        for g in squeezed { f.glyph_shape(id, g.0, page.concat(rm, g.1), mut shape) }
+        if mode >= 4 { t.outlines.append_copy(shape) }
+        if fills { f.paint_path(mut doc, mut d, scope, shape.clone(), .NonZero, false) }
+        if strokes { f.paint_path(mut doc, mut d, scope, move shape, .NonZero, true) }
+        return
+    }
+    if !fills { return }
+    let .Some(paint) = f.paint_of(mut doc, mut d, scope, false) else { return }
+    let font = f.font_out(f.fonts[id].file, mut doc)
+    for g in squeezed {
+        d.see(.Glyphs(page.GlyphRun { font, m: page.concat(rm, g.1), glyphs: [page.Glyph { id: g.0, x: 0.0, y: 0.0 }], paint: paint.clone() }))
+    }
+    if glyphs.len() > 0 { d.see(.Glyphs(page.GlyphRun { font, m: rm, glyphs, paint })) }
+}
+
+fn File.glyph_shape(f: File, id: u32, gid: u32, m: page.Matrix, mut out: Vec<svg.PathCmd>) {
+    match f.files[f.fonts[id].file].face {
+        .Some(face) => {
+            if out.len() > 1_000_000 { return }
+            let p = svg.path_buf_new(64)
+            face.outline(gid, mut p)
+            path_through(m, p.cmds, mut out)
+        }
+        .None => {}
+    }
+}
+
+/// Draws one Type 3 glyph. What it draws is kept, as the same few come up again and again.
+fn File.draw_glyph(mut f: File, mut doc: page.Doc, mut d: Draw, scope: Scope, id: u32, code: u32, at: page.Matrix) {
+    if d.hidden > 0 || d.gs.mode == 3 || scope.depth >= MAX_DEPTH || code > 255 { return }
+    f.sync(mut doc, mut d)
+    let key = (id, code, pack(with_alpha(d.gs.fill.color, d.gs.fill_alpha)))
+    let plain = d.gs.fill.pattern is .Null
+    let art: Vec<page.Op> = []
+    let found = false
+    if plain && f.glyph_ops.get_view(key) is .Some(kept) {
+        art = kept.to_owned()
+        found = true
+    }
+    if !found {
+        let proc = f.get(f.fonts[id].procs[code])
+        let .Stream(_) = proc else { return }
+        let data = f.stream_data(proc, 4_000_000)
+        let own = f.fonts[id].res
+        let g = Draw.new(page.identity(), WIDE, d.w, d.h)
+        g.gs.fill = d.gs.fill
+        g.gs.stroke = d.gs.fill
+        g.gs.fill_alpha = d.gs.fill_alpha
+        g.gs.stroke_alpha = d.gs.fill_alpha
+        g.steps = d.steps
+        g.fixed = d.fixed
+        f.run(mut doc, mut g, data, Scope { res: if own is .Null { scope.res } else { own }, base: page.identity(), depth: scope.depth + 1 })
+        f.end_mask(mut doc, mut g)
+        d.steps = g.steps
+        art = std.mem.take(mut g.ops)
+        if plain && art.len() < 5000 && f.glyph_ops.len() < MAX_GLYPH_ART { f.glyph_ops.insert(key, art.clone()) }
+    }
+    if art.len() == 0 || d.ops.len() + art.len() > MAX_OPS { return }
+    if !(d.gs.blend is .Normal) { d.ops.push(.GroupStart { alpha: 1.0, blend: d.gs.blend }) }
+    d.ops.push(.Save)
+    d.ops.push(.Concat { m: page.concat(at, f.fonts[id].matrix) })
+    d.ops.append_move(move art)
+    d.ops.push(.Restore)
+    if !(d.gs.blend is .Normal) { d.ops.push(.GroupEnd) }
+}
+
+/// A word being put together. Places are measured along its direction from where it began.
+struct Word {
+    parts: Vec<str> = []
+    at: Vec<f64> = []
+    x: f64 = 0.0
+    y: f64 = 0.0
+    dx: f64 = 1.0
+    dy: f64 = 0.0
+    lo: f64 = 0.0
+    hi: f64 = 0.0
+    em: f64 = 0.0
+    area: Area
+}
+
+@derive(Copy)
+struct LineOf { line: u32, mid: f64 }
+
+struct Words {
+    word: Option<Word> = .None
+    spans: Vec<page.Span> = []
+    lines: Vec<LineOf> = []
+    line: u32 = 0
+    /// Where the last word ended, to tell whether the next is on its line.
+    last: Option<(f64, f64, f64, f64, f64)> = .None
+    /// What the file says the coming glyphs read as. Given to the first; the rest say nothing.
+    instead: Option<str> = .None
+}
+
+priv const MAX_SPANS: u64 = 1_000_000
+
+/// Adds a character whose origin is (x, y) and which moves the pen by (w, h), in the space of `m`.
+/// It reaches from `low` to `high` across its direction.
+fn Words.add(mut k: Words, text: str, m: page.Matrix, x: f64, y: f64, w: f64, h: f64, low: f64, high: f64, em: f64) {
+    if k.spans.len() >= MAX_SPANS || !(em > 0.0) { return }
+    let says = text.clone()
+    let told = k.instead.is_some()
+    if k.instead is .Some(t) {
+        says = t.clone()
+        k.instead = .Some("")
+    }
+    // A glyph nobody can read, often a space, leaves its gap.
+    if says.len() == 0 && !told { return }
+    let (ax, ay) = page.apply(m, x, y)
+    let (bx, by) = page.apply(m, x + w, y + h)
+    let blank = says.len() > 0 && says.trim_view().len() == 0
+    if blank {
+        k.close()
+        return
+    }
+    let along = if h != 0.0 { (-m.c, -m.d) } else { (m.a, m.b) }
+    let len = std.f64.hypot(along.0, along.1)
+    if !(len > 0.0) || !ax.is_finite() || !bx.is_finite() || !ay.is_finite() || !by.is_finite() { return }
+    let dx = along.0 / len
+    let dy = along.1 / len
+    let area = if h != 0.0 { area_through(m, Area { x0: x + low, y0: y + h, x1: x + high, y1: y }) } else { area_through(m, Area { x0: x, y0: y + low, x1: x + w, y1: y + high }) }
+    if k.word is .Some(cur) {
+        let a = (ax - cur.x) * cur.dx + (ay - cur.y) * cur.dy
+        let b = (bx - cur.x) * cur.dx + (by - cur.y) * cur.dy
+        let off = ((ax - cur.x) * -cur.dy + (ay - cur.y) * cur.dx).abs()
+        let same = off < cur.em * 0.3 && cur.dx * dx + cur.dy * dy > 0.99 && em < cur.em * 1.6 && em > cur.em * 0.6
+        let gap = cur.em * 0.18
+        let after = a > cur.hi - cur.em * 0.5 && a < cur.hi + gap
+        let before = is_rtl(says) && b < cur.lo + cur.em * 0.3 && b > cur.lo - gap
+        if same && says.len() == 0 {
+            if after { k.stretch(std.f64.max(b, cur.hi), area) }
+            return
+        }
+        if same && (after || before) && cur.parts.len() < 2000 {
+            let n = cur.parts.len()
+            if n > 0 && cur.parts[n - 1] == says && (cur.at[n - 1] - a).abs() < cur.em * 0.1 { return }
+            k.join(move says, a, b, area)
+            return
+        }
+    }
+    if says.len() == 0 { return }
+    k.close()
+    k.word = .Some(Word { parts: [says], at: [0.0], x: ax, y: ay, dx, dy, lo: std.f64.min((bx - ax) * dx + (by - ay) * dy, 0.0), hi: std.f64.max((bx - ax) * dx + (by - ay) * dy, 0.0), em, area })
+}
+
+priv fn join_area(a: Area, b: Area) -> Area { grow(grow(a, b.x0, b.y0), b.x1, b.y1) }
+
+fn Words.stretch(mut k: Words, hi: f64, area: Area) {
+    let .Some(w) = std.mem.take(mut k.word) else { return }
+    w.hi = hi
+    w.area = join_area(w.area, area)
+    k.word = .Some(move w)
+}
+
+fn Words.join(mut k: Words, move text: str, a: f64, b: f64, area: Area) {
+    let .Some(w) = std.mem.take(mut k.word) else { return }
+    w.parts.push(move text)
+    w.at.push(a)
+    w.lo = std.f64.min(w.lo, std.f64.min(a, b))
+    w.hi = std.f64.max(w.hi, std.f64.max(a, b))
+    w.area = join_area(w.area, area)
+    k.word = .Some(move w)
+}
+
+priv fn rtl_char(c: u32) -> bool { (c >= 0x590 && c < 0x900) || (c >= 0xfb1d && c < 0xfe00) || (c >= 0xfe70 && c < 0xff00) }
+
+priv fn is_rtl(s: str) -> bool {
+    for c in s.chars() { if rtl_char(c) { return true } }
+    false
+}
+
+/// Ends the word. Arabic and Hebrew drawn from left to right are turned back into reading order.
+fn Words.close(mut k: Words) {
+    let .Some(w) = std.mem.take(mut k.word) else { return }
+    let rtl = false
+    for p in w.parts { if is_rtl(p) { rtl = true } }
+    let text = ""
+    let n = w.parts.len()
+    if rtl && n > 1 && w.at[n - 1] > w.at[0] {
+        let i = n
+        while i > 0 {
+            i -= 1
+            let from = i
+            while from > 0 && !is_rtl(w.parts[i]) && reads_left(w.parts[i]) && reads_left(w.parts[from - 1]) { from -= 1 }
+            for j in from..i + 1 { text.push(w.parts[j]) }
+            i = from
+        }
+    } else {
+        for p in w.parts { text.push(p) }
+    }
+    let sx = w.x + w.dx * w.lo
+    let sy = w.y + w.dy * w.lo
+    let same = false
+    if k.last is .Some((lx, ly, ldx, ldy, lem)) {
+        let off = ((sx - lx) * -ldy + (sy - ly) * ldx).abs()
+        same = ldx * w.dx + ldy * w.dy > 0.99 && off < std.f64.max(lem, w.em) * 0.4
+    }
+    let a = w.area
+    let near = w.em * 0.12
+    let from = if k.spans.len() > 32 { k.spans.len() - 32 } else { 0 }
+    for i in from..k.spans.len() {
+        let s = k.spans[i]
+        if (s.x - a.x0).abs() < near && (s.y - a.y0).abs() < near && s.text.trim_view() == text { return }
+    }
+    if same {
+        let i = k.spans.len() - 1
+        if !k.spans[i].text.ends_with(" ") { k.spans[i].text.push(" ") }
+    } else {
+        k.line += 1
+    }
+    k.last = .Some((w.x + w.dx * w.hi, w.y + w.dy * w.hi, w.dx, w.dy, w.em))
+    k.spans.push(page.Span { text, x: a.x0, y: a.y0, w: a.x1 - a.x0, h: a.y1 - a.y0 })
+    k.lines.push(LineOf { line: k.line, mid: (a.x0 + a.x1) / 2.0 })
+}
+
+priv fn reads_left(s: str) -> bool {
+    for c in s.chars() { if !rtl_char(c) && ((c >= '0' && c <= '9') || c >= 'A') || c == '.' || c == ',' || c == ':' || c == '/' { return true } }
+    false
+}
+
+/// The words, with lines that mostly read from the right put in that order.
+fn Words.finish(mut k: Words) -> Vec<page.Span> {
+    k.close()
+    let from: u64 = 0
+    let n = k.spans.len()
+    while from < n {
+        let to = from
+        let right: u64 = 0
+        while to < n && k.lines[to].line == k.lines[from].line {
+            if is_rtl(k.spans[to].text) { right += 1 }
+            to += 1
+        }
+        if right * 2 > to - from && to - from > 1 { k.turn(from, to) }
+        from = to
+    }
+    std.mem.take(mut k.spans)
+}
+
+fn Words.turn(mut k: Words, from: u64, to: u64) {
+    let order: Vec<u64> = []
+    for i in from..to { order.push(i) }
+    order.sort_by { (a: u64, b: u64) -> Ordering => if k.lines[a].mid > k.lines[b].mid { .Less } else if k.lines[a].mid < k.lines[b].mid { .Greater } else { .Equal } }
+    // A run of left-to-right words keeps its own order.
+    let i: u64 = 0
+    while i < order.len() {
+        let j = i
+        while j < order.len() && !is_rtl(k.spans[order[j]].text) { j += 1 }
+        for h in 0..(j - i) / 2 { order.swap(i + h, j - 1 - h) }
+        i = std.num.max(j, i + 1)
+    }
+    let out: Vec<page.Span> = []
+    for h in 0..order.len() {
+        let s = k.spans[order[h]].clone()
+        s.text = s.text.trim()
+        if h + 1 < order.len() { s.text.push(" ") }
+        out.push(move s)
+    }
+    for h in 0..out.len() { k.spans[from + h] = out[h].clone() }
+}

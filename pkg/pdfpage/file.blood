@@ -1,0 +1,698 @@
+/// The file: where its objects are, how they are read, and how a broken index is rebuilt.
+namespace pdfpage
+
+@derive(Eq, Show)
+pub enum Error {
+    NotPdf
+    /// Encrypted, and the empty password does not open it.
+    NeedsPassword
+    /// The password given does not open it.
+    WrongPassword
+    Unsupported { what: str }
+    Damaged { what: str }
+    NoSuchPage { index: u64 }
+}
+
+@derive(Copy)
+pub enum Slot {
+    Free
+    At { at: u64 }
+    In { stream: u32, index: u32 }
+}
+
+priv const MAX_OBJECTS: u64 = 8_388_608
+priv const MAX_FILE: u64 = 2_000_000_000
+/// Everything opening the file, or drawing one page, may unpack.
+priv const MAX_UNPACK: u64 = 1_073_741_824
+
+/// An object stream, unpacked, and where each of its objects starts.
+struct Pack { data: Vec<u8>, starts: Vec<(u32, u64)> }
+
+/// A PDF being read. Fonts, colour spaces and pictures are kept between pages.
+pub struct File {
+    /// The file from its `%PDF` on, which is what offsets count from.
+    pub data: Vec<u8>
+    /// What has been read. Every `Obj` this file gives points into it.
+    pub a: Arena
+    /// Where each object is, by number.
+    pub slots: Vec<Slot>
+    priv seen: Vec<Obj>
+    /// 0 not read, 1 being read, 2 in `seen`.
+    priv state: Vec<u8>
+    priv packs: Map<u32, Pack>
+    pub root: Obj
+    /// The dictionary of title, author and dates.
+    pub info: Obj
+    pub encrypt: Obj
+    pub id: Obj
+    pub crypt: Option<Crypt>
+    priv crypt_from: u64
+    priv unpacked: u64
+    /// The file's own index was no use, and `slots` was made by searching.
+    pub rebuilt: bool
+    pub pages: Vec<PageAt>
+    /// The place of each page in `pages`, by object number.
+    pub page_of: Map<u32, u64>
+    priv spaces: Vec<Space>
+    priv space_of: Map<u32, u32>
+    priv fns: Vec<Func>
+    priv fonts: Vec<Font>
+    priv font_of: Map<u32, u32>
+    priv files: Vec<FontFile>
+    /// Font programs by the object that holds them.
+    priv faces: Map<u32, u32>
+    priv pictures: Map<(u32, u32), Option<u32>>
+    /// The size each picture that was read smaller than it's stored was read for.
+    priv asked: Map<u32, (u32, u32)>
+    /// Pixels to a point worth reading pictures at. Three stay sharp at a good zoom.
+    pub density: f64
+    /// Pages are read for their words alone, and pictures are passed over.
+    pub words_only: bool
+    /// The picture just read is smaller than it's stored.
+    priv shrunk: bool
+    priv glyph_ops: Map<(u32, u32, u32), Vec<page.Op>>
+    priv hidden: Map<u32, bool>
+    /// For what only pixels can express: soft masks and very fine patterns.
+    priv painter: paint.Faces
+    priv painted: Map<u32, bool>
+    /// Pictures of pattern tiles and mesh shadings by object, colour and size, and where they lie.
+    priv tiles: Map<(u32, u32, u32, u32), (u32, page.Matrix)>
+    /// Soft masks being drawn inside one another.
+    priv nested: u64
+    /// Pixels this page may still have painted for it.
+    priv pixels: u64
+}
+
+fn File.blank(move data: Vec<u8>) -> File {
+    File {
+        data: move data, a: Arena {}, slots: [], seen: [], state: [], packs: Map.new(), root: .Null, info: .Null, encrypt: .Null, id: .Null
+        crypt: .None, crypt_from: 0, unpacked: 0, rebuilt: false, pages: [], page_of: Map.new(), spaces: [.Gray, .Rgb, .Cmyk]
+        space_of: Map.new(), fns: [], fonts: [], font_of: Map.new(), files: [], faces: Map.new(), pictures: Map.new(), asked: Map.new(), density: 3.0, words_only: false, shrunk: false, glyph_ops: Map.new(), hidden: Map.new()
+        painter: paint.Faces.new(), painted: Map.new(), tiles: Map.new(), nested: 0, pixels: 0
+    }
+}
+
+/// Opens a PDF held in memory. An empty `password` means none was given.
+pub fn File.open(move data: Vec<u8>, password: str) -> File fails { Error } {
+    if data.len() > MAX_FILE { fail .Unsupported { what: "files over 2 GB" } }
+    let head = find_from(data, 0, std.num.min(data.len(), 4096), b"%PDF-")
+    if head is .Some(n) && n > 0 { data.drop_front(n) }
+    let f = File.blank(move data)
+    f.read_index()
+    f.unlock(password)?
+    let top = f.root
+    let good = f.key(top, b"Pages") is .Dict { .. }
+    // Looking for the key can itself find the index broken, before anything in a stream could be read.
+    if !good || (f.rebuilt && f.crypt.is_some()) { f.recover(password)? }
+    if head.is_none() && f.root is .Null { fail .NotPdf }
+    f.read_pages()
+    if f.pages.len() == 0 && !f.rebuilt {
+        f.recover(password)?
+        f.read_pages()
+    }
+    if f.pages.len() == 0 {
+        if head.is_none() { fail .NotPdf }
+        fail .Damaged { what: "no pages found" }
+    }
+    f.read_layers()
+    f
+}
+
+/// Rebuilds the index. In an encrypted file the objects kept in streams only show once there is a
+/// key, and a broken index may be what hid the way to it.
+fn File.recover(mut f: File, password: str) fails { Error } {
+    f.rebuild()
+    if f.crypt.is_some() { return }
+    f.unlock(password)?
+    if f.crypt.is_some() { f.rebuild() }
+}
+
+priv fn find_from(d: [u8], from: u64, to: u64, w: [u8]) -> Option<u64> {
+    let end = std.num.min(to, d.len())
+    if w.len() == 0 || end < w.len() { return .None }
+    let first = w[0]
+    let i = from
+    while i + w.len() <= end {
+        if d[i] == first && std.bytes.eq(d[i..i + w.len()], w) { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+priv fn find_last(d: [u8], w: [u8]) -> Option<u64> {
+    let i = d.len()
+    while i >= w.len() && i > 0 {
+        if i + w.len() <= d.len() && std.bytes.eq(d[i..i + w.len()], w) { return .Some(i) }
+        i -= 1
+    }
+    .None
+}
+
+fn File.set_slot(mut f: File, num: u64, s: Slot, over: bool) {
+    // A small file does not hold millions of objects, whatever number it writes.
+    if num == 0 || num >= std.num.min(MAX_OBJECTS, f.data.len() + 100_000) { return }
+    while f.slots.len() <= num { f.slots.push(.Free) }
+    if over || f.slots[num] is .Free { f.slots[num] = s }
+}
+
+/// Follows startxref through every older section. The first to mention something wins.
+fn File.read_index(mut f: File) {
+    let .Some(tail) = find_last(f.data, b"startxref") else { return }
+    let at = tail + 9
+    skip_space(f.data, mut at)
+    let next: Vec<u64> = [number_at(f.data, mut at).uint(0, MAX_FILE)]
+    let done: Vec<u64> = []
+    while next.try_pop() is .Some(p) {
+        if done.contains(p) || done.len() > 4096 { continue }
+        done.push(p)
+        let dict = f.read_section(p)
+        if dict is .Null { continue }
+        if f.root is .Null { f.root = f.a.find(dict, b"Root") }
+        if f.encrypt is .Null { f.encrypt = f.a.find(dict, b"Encrypt") }
+        if f.id is .Null { f.id = f.a.find(dict, b"ID") }
+        let prev = f.a.find(dict, b"Prev").uint(0, MAX_FILE)
+        if prev > 0 { next.push(prev) }
+        let hybrid = f.a.find(dict, b"XRefStm").uint(0, MAX_FILE)
+        if hybrid > 0 { next.push(hybrid) }
+    }
+}
+
+/// Reads the index at `p` into `slots`, leaving what is there, and gives its trailer.
+pub fn File.read_section(mut f: File, p: u64) -> Obj {
+    let at = p
+    skip_space(f.data, mut at)
+    if !word_is(f.data, at, at + 4, b"xref") { return f.read_xref_stream(at) }
+    at += 4
+    loop {
+        match f.a.next(f.data, mut at, 0) {
+            .Val(.Int(first)) => {
+                let .Val(.Int(count)) = f.a.next(f.data, mut at, 0) else { return .Null }
+                if first < 0 || count < 0 { return .Null }
+                for i in 0..count.to_u64() {
+                    if i >= MAX_OBJECTS { return .Null }
+                    let .Val(.Int(offset)) = f.a.next(f.data, mut at, 0) else { return .Null }
+                    let .Val(.Int(_)) = f.a.next(f.data, mut at, 0) else { return .Null }
+                    let .Word { from, .. } = f.a.next(f.data, mut at, 0) else { return .Null }
+                    if f.data[from] == 'n' && offset > 0 && first < 0x7fff_ffff {
+                        f.set_slot(first.to_u64() + i, .At { at: offset.to_u64() }, false)
+                    }
+                }
+            }
+            .Word { from, to } => {
+                if !word_is(f.data, from, to, b"trailer") { return .Null }
+                return match f.a.next(f.data, mut at, 0) { .Val(v) => v, _ => .Null }
+            }
+            _ => return .Null
+        }
+    }
+}
+
+priv fn be_at(d: [u8], at: u64, n: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..std.num.min(n, 8) { v = (v << 8) | (if at + i < d.len() { d[at + i].to_u64() } else { 0 }) }
+    v
+}
+
+fn File.read_xref_stream(mut f: File, p: u64) -> Obj {
+    let .Some((_, o)) = f.object_at(p) else { return .Null }
+    let .Stream(_) = o else { return .Null }
+    let widths = f.a.find(o, b"W")
+    let w: [u64; 3] = [f.a.item(widths, 0).uint(0, 16), f.a.item(widths, 1).uint(0, 16), f.a.item(widths, 2).uint(0, 16)]
+    let row = w[0] + w[1] + w[2]
+    if row == 0 { return .Null }
+    let d = f.stream_data(o, 128_000_000)
+    let size = f.a.find(o, b"Size").uint(0, MAX_OBJECTS)
+    let index = f.a.find(o, b"Index")
+    let at: u64 = 0
+    for s in 0..std.num.max(f.a.count(index) / 2, 1) {
+        let first = f.a.item(index, s * 2).uint(0, MAX_OBJECTS)
+        let count = f.a.item(index, s * 2 + 1).uint(size, MAX_OBJECTS)
+        for i in 0..count {
+            if at + row > d.len() { break }
+            let kind = if w[0] == 0 { 1 } else { be_at(d, at, w[0]) }
+            let x = be_at(d, at + w[0], w[1])
+            let y = be_at(d, at + w[0] + w[1], w[2])
+            at += row
+            if kind == 1 {
+                f.set_slot(first + i, .At { at: x }, false)
+            } else if kind == 2 && x < MAX_OBJECTS && y < MAX_OBJECTS {
+                f.set_slot(first + i, .In { stream: x.to_u32(), index: y.to_u32() }, false)
+            }
+        }
+    }
+    o
+}
+
+/// Reads `12 0 obj ...` at `p`: the number and the value. The stream's bytes are found later.
+fn File.object_at(mut f: File, p: u64) -> Option<(u32, Obj)> {
+    if p >= f.data.len() { return .None }
+    let at = p
+    let .Val(.Int(num)) = f.a.next(f.data, mut at, 0) else { return .None }
+    let .Val(.Int(gen)) = f.a.next(f.data, mut at, 0) else { return .None }
+    let .Word { from, to } = f.a.next(f.data, mut at, 0) else { return .None }
+    if num < 0 || num >= 0x7fff_ffff || !word_is(f.data, from, to, b"obj") { return .None }
+    let mark = f.a.mark()
+    let v: Obj = match f.a.next(f.data, mut at, 0) { .Val(v) => v, _ => .Null }
+    if v is .Int(_) {
+        let after = at
+        if f.a.next(f.data, mut after, 0) is .Val(.Int(_)) && f.a.next(f.data, mut after, 0) is .Word { from: r, .. } && f.data[r] == 'R' {
+            v = ref_to(v)
+        }
+    }
+    if v is .Dict { .. } {
+        let after = at
+        skip_space(f.data, mut after)
+        if word_is(f.data, after, after + 6, b"stream") {
+            after += 6
+            if after < f.data.len() && f.data[after] == '\r' { after += 1 }
+            if after < f.data.len() && f.data[after] == '\n' { after += 1 }
+            f.a.streams.push(StreamAt { dict: v, start: after, num: num.to_u32() })
+            v = .Stream((f.a.streams.len() - 1).to_u32())
+        }
+    }
+    f.undo_strings(mark, mut v, num.to_u32(), gen.to_u32())
+    .Some((num.to_u32(), v))
+}
+
+fn File.undo_strings(mut f: File, mark: Mark, mut v: Obj, num: u32, gen: u32) {
+    let how: Cipher = match f.crypt { .Some(c) => c.strings, .None => .None }
+    // What says how the file is locked is not itself locked, nor is an index.
+    if how is .None || f.encrypt is .Ref(n) && n == num || f.a.is_name(f.a.find(v, b"Type"), b"XRef") { return }
+    v = f.undo_one(v, how, num, gen)
+    for i in mark.items..f.a.items.len() { f.a.items[i] = f.undo_one(f.a.items[i], how, num, gen) }
+    for i in mark.entries..f.a.entries.len() { f.a.entries[i].val = f.undo_one(f.a.entries[i].val, how, num, gen) }
+}
+
+fn File.undo_one(mut f: File, v: Obj, how: Cipher, num: u32, gen: u32) -> Obj {
+    let .Str { .. } = v else { return v }
+    let sealed: Vec<u8> = std.slice.to_vec(f.a.text(v))
+    let clear: Vec<u8> = match f.crypt { .Some(c) => c.undo(how, num, gen, move sealed), .None => return v }
+    let at = f.a.pool.len()
+    f.a.pool.push_bytes(clear)
+    .Str { at: at.to_u32(), n: clear.len().to_u32() }
+}
+
+/// Object `num`, read once.
+pub fn File.obj(mut f: File, num: u32) -> Obj {
+    let n = num.to_u64()
+    if n >= f.slots.len() { return .Null }
+    while f.state.len() <= n {
+        f.state.push(0)
+        f.seen.push(.Null)
+    }
+    if f.state[n] == 2 { return f.seen[n] }
+    if f.state[n] == 1 { return .Null }
+    f.state[n] = 1
+    let v: Obj = match f.slots[n] {
+        .Free => .Null
+        .At { at } => {
+            match f.object_at(at) {
+                .Some((got, v)) if got == num => v
+                _ => {
+                    if !f.rebuilt {
+                        f.rebuild()
+                        return f.obj(num)
+                    }
+                    .Null
+                }
+            }
+        }
+        .In { stream, index } => f.packed(stream, index, num)
+    }
+    if n < f.state.len() {
+        f.state[n] = 2
+        f.seen[n] = v
+    }
+    v
+}
+
+fn File.packed(mut f: File, stream: u32, index: u32, num: u32) -> Obj {
+    if !f.packs.contains(stream) && !f.unpack(stream) { return .Null }
+    let .Some(k) = f.packs.index_of_opt(stream) else { return .Null }
+    let pack = f.packs.values_view()[k]
+    let i = index.to_u64()
+    if i < pack.starts.len() && pack.starts[i].0 == num {
+        let at = pack.starts[i].1
+        return match f.a.next(pack.data, mut at, 0) { .Val(v) => v, _ => .Null }
+    }
+    for s in pack.starts {
+        if s.0 == num {
+            let at = s.1
+            return match f.a.next(pack.data, mut at, 0) { .Val(v) => v, _ => .Null }
+        }
+    }
+    .Null
+}
+
+fn File.unpack(mut f: File, stream: u32) -> bool {
+    if stream.to_u64() < f.slots.len() && f.slots[stream] is .In { .. } { return false }
+    let o = f.obj(stream)
+    let .Stream(_) = o else { return false }
+    let data = f.stream_data(o, 268_435_456)
+    let count = f.key(o, b"N").uint(0, MAX_OBJECTS)
+    let first = f.key(o, b"First").uint(0, MAX_FILE)
+    let starts: Vec<(u32, u64)> = []
+    let at: u64 = 0
+    for _ in 0..count {
+        let .Val(.Int(num)) = f.a.next(data, mut at, 0) else { break }
+        let .Val(offset) = f.a.next(data, mut at, 0) else { break }
+        let num32: u32 = if num > 0 && num < 0x7fff_ffff { num.to_u32() } else { 0 }
+        starts.push((num32, first + offset.uint(0, MAX_FILE)))
+    }
+    f.packs.insert(stream, Pack { data: move data, starts: move starts })
+    true
+}
+
+/// Follows references to a value.
+pub fn File.get(mut f: File, o: Obj) -> Obj {
+    let v = o
+    for _ in 0..32 {
+        let .Ref(n) = v else { return v }
+        v = f.obj(n)
+    }
+    .Null
+}
+
+/// The value under `key`, with references followed on both sides.
+pub fn File.key(mut f: File, dict: Obj, key: [u8]) -> Obj {
+    let d = f.get(dict)
+    f.get(f.a.find(d, key))
+}
+
+/// `key`, or its short form in an inline image.
+fn File.key2(mut f: File, dict: Obj, key: [u8], short: [u8]) -> Obj {
+    let v = f.key(dict, key)
+    if v is .Null { f.key(dict, short) } else { v }
+}
+
+/// Item `i` of an array, followed if it is a reference.
+pub fn File.at(mut f: File, array: Obj, i: u64) -> Obj {
+    f.get(f.a.item(array, i))
+}
+
+/// Up to `n` numbers of an array.
+pub fn File.nums(mut f: File, array: Obj, most: u64) -> Vec<f64> {
+    let list = f.get(array)
+    let out: Vec<f64> = []
+    for i in 0..std.num.min(f.a.count(list), most) { out.push(f.at(list, i).f64_or(0.0)) }
+    out
+}
+
+/// A stream's own bytes, decrypted but still packed.
+pub fn File.stream_raw(mut f: File, o: Obj) -> Vec<u8> {
+    let .Stream(i) = o else { return [] }
+    let s = f.a.streams[i]
+    if s.start >= f.data.len() { return [] }
+    let said = f.key(s.dict, b"Length").uint(MAX_FILE, MAX_FILE)
+    let end = s.start + said
+    let good = false
+    if end <= f.data.len() {
+        let after = end
+        while after < f.data.len() && after < end + 4 && is_space(f.data[after]) { after += 1 }
+        good = word_is(f.data, after, after + 9, b"endstream") || word_is(f.data, after, after + 6, b"endobj")
+    }
+    if !good {
+        let limit = f.data.len()
+        end = find_from(f.data, s.start, limit, b"endstream") ?? (find_from(f.data, s.start, limit, b"endobj") ?? limit)
+        if end > s.start && f.data[end - 1] == '\n' { end -= 1 }
+        if end > s.start && f.data[end - 1] == '\r' { end -= 1 }
+    }
+    let raw: Vec<u8> = std.slice.to_vec(f.data.view_of()[s.start..end])
+    let how: Cipher = match f.crypt { .Some(c) => c.streams, .None => .None }
+    if how is .None || f.a.is_name(f.a.find(s.dict, b"Type"), b"XRef") || f.own_crypt(s.dict) { return raw }
+    let gen = f.gen_of(s.num)
+    match f.crypt {
+        .Some(c) => {
+            if !c.plain_metadata || !f.a.is_name(f.a.find(s.dict, b"Type"), b"Metadata") {
+                return c.undo(how, s.num, gen, move raw)
+            }
+        }
+        .None => {}
+    }
+    raw
+}
+
+/// A stream with its own Crypt filter: only Identity is in use, so it is left alone.
+pub fn File.own_crypt(mut f: File, dict: Obj) -> bool {
+    let names = f.key(dict, b"Filter")
+    f.a.is_name(names, b"Crypt") || f.a.is_name(f.at(names, 0), b"Crypt")
+}
+
+/// The generation an object is written with.
+pub fn File.gen_of(mut f: File, num: u32) -> u32 {
+    if num.to_u64() >= f.slots.len() { return 0 }
+    let .At { at } = f.slots[num] else { return 0 }
+    let p = at
+    if at >= f.data.len() { return 0 }
+    skip_space(f.data, mut p)
+    let _ = number_at(f.data, mut p)
+    skip_space(f.data, mut p)
+    number_at(f.data, mut p).uint(0, 65_535).to_u32()
+}
+
+/// What is left to do to a stream after its general filters: the image codec that ends the chain.
+enum Left { Nothing, Jpeg, Jpx, Fax(scancodec.FaxOptions), Jbig2 { globals: Vec<u8> } }
+
+/// A stream's bytes with its general filters undone, at most `most` of them.
+pub fn File.stream_data(mut f: File, o: Obj, most: u64) -> Vec<u8> {
+    let left: Left = .Nothing
+    f.unfilter(o, f.stream_raw(o), most, mut left)
+}
+
+/// Runs the filters `dict` names. An image codec stops the chain and is reported in `left`.
+fn File.unfilter(mut f: File, dict: Obj, move data: Vec<u8>, most: u64, mut left: Left) -> Vec<u8> {
+    let room = std.num.min(most, MAX_UNPACK - std.num.min(f.unpacked, MAX_UNPACK))
+    let names = f.key2(dict, b"Filter", b"F")
+    let parms = f.key2(dict, b"DecodeParms", b"DP")
+    let count: u64 = if names is .Name { .. } { 1 } else { std.num.min(f.a.count(names), 16) }
+    for i in 0..count {
+        let name = if names is .Name { .. } { names } else { f.at(names, i) }
+        let p = if parms is .Dict { .. } { parms } else { f.at(parms, i) }
+        let w = std.text.from_utf8_lossy(f.a.text(name))
+        match w {
+            "FlateDecode" | "Fl" => {
+                let out: Vec<u8> = []
+                inflate(data, room, mut out)
+                data = f.unpredicted(p, move out)
+            }
+            "LZWDecode" | "LZW" => {
+                let out = lzw(data, f.key(p, b"EarlyChange").int_or(1) != 0, room)
+                data = f.unpredicted(p, move out)
+            }
+            "ASCII85Decode" | "A85" => data = ascii85(data)
+            "ASCIIHexDecode" | "AHx" => data = ascii_hex(data)
+            "RunLengthDecode" | "RL" => data = run_length(data, room)
+            "Crypt" => {}
+            "DCTDecode" | "DCT" => {
+                left = .Jpeg
+                return data
+            }
+            "JPXDecode" => {
+                left = .Jpx
+                return data
+            }
+            "CCITTFaxDecode" | "CCF" => {
+                left = .Fax(f.fax_options(dict, p))
+                return data
+            }
+            "JBIG2Decode" => {
+                let shared = f.key(p, b"JBIG2Globals")
+                left = .Jbig2 { globals: if shared is .Stream(_) { f.stream_data(shared, 64_000_000) } else { [] } }
+                return data
+            }
+            _ => return []
+        }
+    }
+    f.unpacked += data.len()
+    data
+}
+
+fn File.unpredicted(mut f: File, p: Obj, move data: Vec<u8>) -> Vec<u8> {
+    let how = Predict {
+        kind: f.key(p, b"Predictor").uint(1, 15), colors: std.num.max(f.key(p, b"Colors").uint(1, 32), 1)
+        bits: std.num.max(f.key(p, b"BitsPerComponent").uint(8, 16), 1), columns: f.key(p, b"Columns").uint(1, 1_000_000)
+    }
+    if how.bits != 1 && how.bits != 2 && how.bits != 4 && how.bits != 8 && how.bits != 16 { return data }
+    unpredict(how, move data)
+}
+
+fn File.fax_options(mut f: File, dict: Obj, p: Obj) -> scancodec.FaxOptions {
+    let rows = f.key(p, b"Rows").uint(0, 1_000_000)
+    if rows == 0 { rows = f.key2(dict, b"Height", b"H").uint(0, 1_000_000) }
+    scancodec.FaxOptions {
+        k: f.key(p, b"K").int_or(0), columns: f.key(p, b"Columns").uint(1728, 1_000_000).to_u32(), rows: rows.to_u32()
+        black_is_1: f.key(p, b"BlackIs1").is_true(), byte_align: f.key(p, b"EncodedByteAlign").is_true()
+        end_of_line: f.key(p, b"EndOfLine").is_true(), end_of_block: !(f.key(p, b"EndOfBlock") is .Bool(false))
+        damaged_rows: f.key(p, b"DamagedRowsBeforeError").uint(0, 1_000_000).to_u32()
+    }
+}
+
+/// Finds every object by looking for `N G obj` through the whole file, then the root.
+fn File.rebuild(mut f: File) {
+    f.rebuilt = true
+    f.slots.clear()
+    f.state.clear()
+    f.seen.clear()
+    f.packs.clear()
+    let packs: Vec<u64> = []
+    let root: Obj = .Null
+    let i: u64 = 0
+    let n = f.data.len()
+    while i + 3 <= n {
+        let c = f.data[i]
+        if c == 'o' && f.data[i + 1] == 'b' && f.data[i + 2] == 'j' && i > 3 && !(i + 3 < n && is_plain(f.data[i + 3]) && !is_digit(f.data[i + 3])) {
+            if object_before(f.data, i) is .Some((at, num)) {
+                f.set_slot(num, .At { at }, true)
+                let p = i + 3
+                let mark = f.a.mark()
+                skip_space(f.data, mut p)
+                if word_is(f.data, p, p + 2, b"<<") {
+                    if f.a.next(f.data, mut p, 0) is .Val(d) {
+                        let kind = f.a.find(d, b"Type")
+                        if f.a.is_name(kind, b"ObjStm") { packs.push(num) }
+                        if f.a.is_name(kind, b"Catalog") && !(f.a.find(d, b"Pages") is .Null) { root = .Ref(num.to_u32()) }
+                        let keep = f.a.is_name(kind, b"XRef")
+                        if keep { f.take_trailer(d) }
+                        let raw_len = f.a.find(d, b"Length").uint(0, MAX_FILE)
+                        if !keep { f.a.cut(mark) }
+                        skip_space(f.data, mut p)
+                        if word_is(f.data, p, p + 6, b"stream") {
+                            let to = p + 6 + raw_len
+                            i = if to < n && find_from(f.data, to, to + 24, b"endstream") is .Some(_) { to } else { p + 6 }
+                            continue
+                        }
+                    }
+                }
+            }
+            i += 3
+        } else if c == 't' && word_is(f.data, i, i + 7, b"trailer") {
+            let p = i + 7
+            if f.a.next(f.data, mut p, 0) is .Val(d) { f.take_trailer(d) }
+            i += 7
+        } else {
+            i += 1
+        }
+    }
+    for s in packs {
+        if !f.unpack(s.to_u32()) { continue }
+        let .Some(k) = f.packs.index_of_opt(s.to_u32()) else { continue }
+        let found: Vec<u32> = []
+        for e in f.packs.values_view()[k].starts { found.push(e.0) }
+        for j in 0..found.len() {
+            f.set_slot(found[j].to_u64(), .In { stream: s.to_u32(), index: j.to_u32() }, false)
+        }
+    }
+    let top = f.root
+    if !(f.key(top, b"Pages") is .Dict { .. }) {
+        if root is .Null {
+            for num in 1..f.slots.len() {
+                if f.slots[num] is .In { .. } && f.a.is_name(f.key(.Ref(num.to_u32()), b"Type"), b"Catalog") { root = .Ref(num.to_u32()) }
+            }
+        }
+        f.root = root
+    }
+}
+
+/// The last trailer in the file is the newest, so later ones replace earlier.
+fn File.take_trailer(mut f: File, d: Obj) {
+    let root = f.a.find(d, b"Root")
+    if root is .Ref(_) { f.root = root }
+    let e = f.a.find(d, b"Encrypt")
+    if !(e is .Null) { f.encrypt = e }
+    let info = f.a.find(d, b"Info")
+    if !(info is .Null) { f.info = info }
+    let id = f.a.find(d, b"ID")
+    if !(id is .Null) { f.id = id }
+}
+
+fn Arena.cut(mut a: Arena, m: Mark) {
+    a.items.truncate(m.items)
+    a.entries.truncate(m.entries)
+}
+
+/// The two numbers before `obj` at `p`: where they start, and the object number.
+priv fn object_before(d: [u8], p: u64) -> Option<(u64, u64)> {
+    let i = p
+    let space = i
+    while i > 0 && is_space(d[i - 1]) { i -= 1 }
+    let gen_end = i
+    while i > 0 && is_digit(d[i - 1]) { i -= 1 }
+    if i == gen_end || i == 0 || !is_space(d[i - 1]) || space - gen_end > 8 { return .None }
+    while i > 0 && is_space(d[i - 1]) { i -= 1 }
+    let num_end = i
+    while i > 0 && is_digit(d[i - 1]) && num_end - i < 9 { i -= 1 }
+    if i == num_end { return .None }
+    let at = i
+    let num = number_at(d, mut at).uint(0, MAX_OBJECTS)
+    if num == 0 { return .None }
+    .Some((i, num))
+}
+
+fn File.unlock(mut f: File, password: str) fails { Error } {
+    if f.encrypt is .Null { return }
+    f.crypt = .None
+    let sealed = f.encrypt
+    let e = f.get(sealed)
+    let .Dict { .. } = e else { return }
+    if !f.a.is_name(f.key(e, b"Filter"), b"Standard") { fail .Unsupported { what: "this kind of encryption" } }
+    let v = f.key(e, b"V").uint(0, 100)
+    let r = f.key(e, b"R").uint(0, 100)
+    let bits = f.key(e, b"Length").uint(40, 256)
+    let strings: Cipher = .Rc4
+    let streams: Cipher = .Rc4
+    if v == 4 || v == 5 {
+        let filters = f.key(e, b"CF")
+        streams = f.cipher_of(filters, f.key(e, b"StmF"))
+        strings = f.cipher_of(filters, f.key(e, b"StrF"))
+        bits = if v == 4 { 128 } else { 256 }
+    } else if v == 0 || v > 5 || v == 3 {
+        fail .Unsupported { what: "this version of encryption" }
+    } else if v == 1 {
+        bits = 40
+    }
+    let o: Vec<u8> = std.slice.to_vec(f.a.text(f.key(e, b"O")))
+    let u: Vec<u8> = std.slice.to_vec(f.a.text(f.key(e, b"U")))
+    let metadata = !(f.key(e, b"EncryptMetadata") is .Bool(false))
+    let pw: Vec<u8> = std.bytes.of_str(password)
+    let found: Option<Vec<u8>> = .None
+    if v == 5 {
+        let oe: Vec<u8> = std.slice.to_vec(f.a.text(f.key(e, b"OE")))
+        let ue: Vec<u8> = std.slice.to_vec(f.a.text(f.key(e, b"UE")))
+        found = wide_key(pw, o, u, oe, ue, r >= 6)
+    } else {
+        let id = f.id
+        let first = f.at(id, 0)
+        let h = Handler {
+            r, n: bits / 8, o: move o, u: move u, p: f.key(e, b"P").int_or(0).to_u32()
+            id: std.slice.to_vec(f.a.text(first)), metadata
+        }
+        found = h.open(pw)
+        if found.is_none() {
+            let narrow = latin1(password)
+            found = h.open(narrow)
+        }
+    }
+    let .Some(key) = found else {
+        if password.len() == 0 { fail .NeedsPassword }
+        fail .WrongPassword
+    }
+    f.crypt = .Some(Crypt { key, strings, streams, plain_metadata: !metadata, wide: v == 5 })
+    // What was read before the key was known has its strings still sealed, so it is read again.
+    f.packs.clear()
+    for s in mut f.state { s = 0 }
+}
+
+priv fn latin1(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for c in s.chars() { out.push(if c < 256 { c.to_u8() } else { '?' }) }
+    out
+}
+
+fn File.cipher_of(mut f: File, filters: Obj, name: Obj) -> Cipher {
+    let key: Vec<u8> = std.slice.to_vec(f.a.text(name))
+    if name is .Null || std.bytes.eq(key, b"Identity") { return .None }
+    let how = f.key(f.key(filters, key), b"CFM")
+    if f.a.is_name(how, b"V2") { return .Rc4 }
+    if f.a.is_name(how, b"AESV2") || f.a.is_name(how, b"AESV3") { return .Aes }
+    .None
+}
