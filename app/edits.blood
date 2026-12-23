@@ -1,0 +1,225 @@
+/// Copies of unsaved edits, so a crash or a power cut doesn't take them. Each edited file has one,
+/// in Paperview's own folder, gone once the edits are saved or dropped.
+namespace paperview
+
+@derive(std.Json, Eq)
+pub struct Kept {
+    pub path: str = ""
+    pub text: str = ""
+    /// The hash of the file the edits were made on.
+    pub base: str = ""
+}
+
+pub fn hash_of(b: [u8]) -> str {
+    let out = ""
+    for x in std.crypto.sha256(b) { out.push(std.text.join([hex_digit(x / 16), hex_digit(x % 16)], "")) }
+    out
+}
+
+priv fn hex_digit(n: u8) -> str { "0123456789abcdef"[n.to_u64()..n.to_u64() + 1].clone() }
+
+priv fn kept_at(path: str) -> str needs { std.sys.Env } { join(join(home(), "edits"), "${hash_of(std.bytes.of_str(path).view_of())[0..32]}.json") }
+
+pub fn keep_edits(path: str, text: str, base: str) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let to = kept_at(path)
+    std.sys.Fs.make_dir_all(dir_name(to))?
+    std.sys.Fs.write(to, std.bytes.of_str(std.json.encode(Kept { path: path.clone(), text: text.clone(), base: base.clone() })))?
+}
+
+pub fn drop_edits(path: str) needs { std.sys.Env, std.sys.Fs } { let _: Option<()> = try std.sys.Fs.remove(kept_at(path)) }
+
+pub fn read_edits(path: str) -> Option<Kept> needs { std.sys.Env, std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(kept_at(path))
+    let .Some(t) = text else { return .None }
+    let got: Option<Kept> = try std.json.decode<Kept>(t)
+    match got { .Some(k) => if k.path == path { .Some(k.clone()) } else { .None }, .None => .None }
+}
+
+/// Writes over a file's own bytes, so a link still leads to it and its permissions stay. If the
+/// power goes halfway, the copy in `edits` has it all.
+fn write_in_place(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let at: u64 = 0
+    while at < bytes.len {
+        let n = std.sys.Fs.write_at(fd, at, bytes[at..bytes.len])?
+        at += n
+    }
+    std.sys.Fs.truncate(fd, bytes.len)?
+    std.sys.Fs.sync(fd, .Stable)?
+}
+
+/// Files bigger than this aren't edited.
+pub const EDIT_LIMIT: u64 = 2097152
+
+/// Opens the shown text file for editing, with edits left from last time if there are any.
+pub fn start_edit(mut s: State) needs { std.sys.Env, std.sys.Fs } {
+    let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(s.path, EDIT_LIMIT)
+    let .Some(b) = bytes else { s.toast = "Files over 2 MB can't be edited."; return }
+    let .Some((text, format)) = read_text(b.view_of()) else { s.toast = "This file can't be edited without damaging it."; return }
+    let d = Edit { e: open_editor(text, format), base: hash_of(b.view_of()) }
+    if read_edits(s.path) is .Some(k) {
+        if k.text != text {
+            d.e.put(Pos {}, false)
+            d.e.go(.Bottom, true)
+            d.e.replace(k.text, false)
+            d.e.put(Pos {}, false)
+            if k.base != d.base { start_clash(mut d, b.view_of()) }
+            d.kept = d.e.rev
+            s.changed = true
+            s.toast = "Your unsaved edits from last time are back. Ctrl+Z goes to the saved file."
+        } else { drop_edits(s.path) }
+    }
+    s.edit = .Some(move d)
+}
+
+/// Writes the edited file in place, so it keeps its permissions. True once it's saved.
+pub fn save_edit(mut s: State, over: bool) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let .Some(d) = std.mem.take(mut s.edit) else { return false }
+    let done = false
+    let text = d.e.text()
+    let format = d.e.format
+    if d.widen { format = Format { encoding: .Utf8, bom: true, ending: format.ending } }
+    let made = write_text(text, format)
+    let now: Option<Vec<u8>> = try std.sys.Fs.read(s.path)
+    let theirs = match now { .Some(b) => hash_of(b.view_of()), .None => "" }
+    if theirs != "" && theirs != d.base && !over { if now is .Some(b) { start_clash(mut d, b.view_of()) } }
+    else if made is .Some(b) {
+        // The copy is whole before the file is touched, in case the power goes halfway.
+        let safe: Option<()> = try keep_edits(s.path, text, d.base)
+        let wrote: Option<()> = if safe.is_some() { try write_in_place(s.path, b.view_of()) } else { .None }
+        if wrote.is_some() {
+            drop_edits(s.path)
+            d.base = hash_of(b.view_of())
+            d.e.format = format
+            d.e.mark_saved()
+            d.conflict = false
+            d.widen = false
+            s.changed = false
+            s.toast = "Saved."
+            done = true
+        } else { s.toast = "${base_name(s.path)} couldn't be saved. It may be open in another program, or read-only." }
+    } else {
+        d.widen = true
+        s.toast = "This file's old encoding lacks some of these letters. Save again to make it UTF-8."
+    }
+    s.edit = .Some(move d)
+    done
+}
+
+/// Keeps a copy of new edits, and looks whether another program changed the file. Without edits
+/// here, the new text is taken over.
+pub fn watch_edit(mut s: State) needs { std.sys.Env, std.sys.Fs } {
+    let .Some(d) = std.mem.take(mut s.edit) else { return }
+    if d.e.is_changed() && d.kept != d.e.rev {
+        let kept: Option<()> = try keep_edits(s.path, d.e.text(), d.base)
+        if kept.is_some() { d.kept = d.e.rev }
+    }
+    let now: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(s.path, EDIT_LIMIT)
+    if now is .Some(b) {
+        if !d.conflict && hash_of(b.view_of()) != d.base {
+            if d.e.is_changed() { start_clash(mut d, b.view_of()) } else { take_disk(mut d, b.view_of()) }
+        }
+    }
+    s.edit = .Some(move d)
+}
+
+/// The file and the text here have both changed: finds where, to be settled place by place.
+pub fn start_clash(mut d: Edit, disk: [u8]) {
+    d.conflict = true
+    if read_text(disk) is .Some(t) { d.theirs = t.0.split("\n"); d.find_clashes() }
+}
+
+/// Settles the place being looked at, or all of them. With none left, saving is safe again.
+pub fn settle_edit(mut s: State, mine: bool, all: bool) needs { std.sys.Fs } {
+    let .Some(d) = std.mem.take(mut s.edit) else { return }
+    if d.clash_rev != d.e.rev { d.find_clashes() }
+    if all { while d.clash.len() > 0 { d.settle_clash(0, mine) } } else { let k = d.on_clash; d.settle_clash(k, mine) }
+    if d.clash.is_empty() {
+        d.conflict = false
+        let now: Option<Vec<u8>> = try std.sys.Fs.read(s.path)
+        if now is .Some(b) {
+            d.base = hash_of(b.view_of())
+            if read_text(b.view_of()) is .Some(t) { if t.0 == d.e.text() { d.e.mark_saved() } else { d.e.saved = .None } }
+        }
+    } else { d.e.put(Pos { line: std.num.min(d.clash[d.on_clash].from, d.e.lines.len() - 1), at: 0 }, false) }
+    d.lay_out(d.cols)
+    s.changed = d.e.is_changed()
+    s.edit = .Some(move d)
+}
+
+/// Puts the open file's unsaved edits aside, so another file can be opened.
+pub fn put_aside(mut s: State) needs { std.sys.Env, std.sys.Fs } {
+    if s.edit.is_none() || !s.changed { return }
+    let .Some(d) = std.mem.take(mut s.edit) else { return }
+    if !d.image.is_none() { s.loose.push(d.image) }
+    d.image = ui.ImageId.none()
+    d.drawn = .None
+    let _: Option<()> = try keep_edits(s.path, d.e.text(), d.base)
+    d.kept = d.e.rev
+    s.drafts.push(Draft { path: s.path.clone(), edit: move d })
+    s.changed = false
+}
+
+/// Takes a file's edits up again. True when it had some.
+pub fn take_up(mut s: State) -> bool {
+    for i in 0..s.drafts.len() {
+        if s.drafts[i].path != s.path { continue }
+        if s.drafts.try_remove(i) is .Some(d) { s.edit = .Some(d.edit); s.changed = true; return true }
+    }
+    false
+}
+
+/// A file with edits that aren't saved, while another is open.
+pub struct Draft { pub path: str, pub edit: Edit }
+
+/// The edits left from last time, after a crash or a power cut.
+pub fn read_drafts() -> Vec<Draft> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<Draft> = []
+    let dir = join(home(), "edits")
+    let got: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
+    let .Some(all) = got else { return out }
+    for e in all {
+        if ext_of(e.name) != "json" || out.len() >= 50 { continue }
+        let text: Option<str> = try std.sys.Fs.read_text(join(dir, e.name))
+        let .Some(t) = text else { continue }
+        let kept: Option<Kept> = try std.json.decode<Kept>(t)
+        let .Some(k) = kept else { continue }
+        let s = State { path: k.path.clone() }
+        let there: Option<bool> = try std.sys.Fs.exists(k.path)
+        if there != .Some(true) { continue }
+        start_edit(mut s)
+        if s.changed { if std.mem.take(mut s.edit) is .Some(d) { out.push(Draft { path: k.path.clone(), edit: move d }) } }
+    }
+    out
+}
+
+/// Saves every file put aside. False when one couldn't be.
+pub fn save_drafts(mut s: State) -> bool needs { std.sys.Env, std.sys.Fs } {
+    while s.drafts.len() > 0 {
+        let .Some(d) = s.drafts.try_pop() else { break }
+        let t = State { path: d.path.clone() }
+        t.edit = .Some(d.edit)
+        if !save_edit(mut t, false) {
+            s.toast = "${base_name(t.path)} couldn't be saved: ${t.toast}"
+            if std.mem.take(mut t.edit) is .Some(e) { s.drafts.push(Draft { path: t.path.clone(), edit: move e }) }
+            return false
+        }
+    }
+    true
+}
+
+/// Swaps in the file as it is on the disk. What was here can be had back with undo.
+pub fn take_disk(mut d: Edit, b: [u8]) {
+    let .Some((text, format)) = read_text(b) else { return }
+    let at = d.e.caret
+    d.e.put(Pos {}, false)
+    d.e.go(.Bottom, true)
+    d.e.replace(text, false)
+    let line = std.num.min(at.line, d.e.lines.len() - 1)
+    d.e.put(Pos { line: line, at: d.e.lines[line].floor_char_boundary(std.num.min(at.at, d.e.lines[line].len())) }, false)
+    d.e.format = format
+    d.e.mark_saved()
+    d.base = hash_of(b)
+    d.conflict = false
+}

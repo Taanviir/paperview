@@ -1,0 +1,190 @@
+/// The words on the pages: finding, selecting and copying them.
+namespace paperview
+
+/// A place in a page's text: a span, and a byte in it.
+@derive(Copy, Eq, Show)
+pub struct Spot { pub page: u64, pub span: u64, pub at: u64 }
+
+@derive(Copy, Eq, Show)
+pub struct Range { pub from: Spot, pub to: Spot }
+
+/// In points on the page.
+@derive(Copy, Eq, Show)
+pub struct Mark { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+
+pub struct Find {
+    pub query: str = ""
+    pub hits: Vec<Range> = []
+    pub now: u64 = 0
+    /// Pages searched so far.
+    pub read: u64 = 0
+}
+
+priv const MAX_HITS: u64 = 10000
+
+pub fn before(a: Spot, b: Spot) -> bool {
+    if a.page != b.page { return a.page < b.page }
+    if a.span != b.span { return a.span < b.span }
+    a.at < b.at
+}
+
+/// The place in page `i`'s text nearest a point.
+pub fn spot_at(p: page.Page, i: u64, x: f64, y: f64) -> Option<Spot> {
+    let best: Option<u64> = .None
+    let least = 0.0f64
+    for k in 0..p.spans.len() {
+        let s = p.spans[k]
+        let up = if y < s.y { s.y - y } else if y > s.y + s.h { y - s.y - s.h } else { 0.0 }
+        let along = if x < s.x { s.x - x } else if x > s.x + s.w { x - s.x - s.w } else { 0.0 }
+        // The line comes first: past a line's end means its last word, not one below.
+        let far = up * 1000.0 + along
+        if best.is_none() || far < least {
+            best = .Some(k)
+            least = far
+        }
+    }
+    let .Some(k) = best else { return .None }
+    let s = p.spans[k]
+    let share = if s.w > 0.0 { (x - s.x) / s.w } else { 0.0 }
+    if right_to_left(s.text) { share = 1.0 - share }
+    // The gap between two letters that's nearest.
+    let all = room_of(s.text, s.text.len())
+    let letter: u64 = 0
+    let past = 0.0f64
+    for c in s.text.chars() {
+        let w = letter_room(c) / all
+        if share < past + w / 2.0 { break }
+        past += w
+        letter += 1
+    }
+    .Some(Spot { page: i, span: k, at: byte_of(s.text, letter) })
+}
+
+/// About how wide a letter is beside a plain one. The page only says how wide its whole word is.
+priv fn letter_room(c: u32) -> f64 {
+    match c {
+        ' ' | '.' | ',' | ':' | ';' | '\'' | '|' | '!' | 'i' | 'j' | 'l' => 0.5
+        'f' | 't' | 'r' | 'I' | '(' | ')' | '[' | ']' | '/' | '-' => 0.68
+        'm' | 'w' | 'M' | 'W' | '@' | '%' => 1.55
+        _ => if c >= 'A' && c <= 'Z' { 1.22 } else if c >= 0x2e80 { 2.0 } else { 1.0 }
+    }
+}
+
+/// How far into a text byte `at` is. A space at its end isn't part of the width a page gives.
+priv fn room_of(s: str, at: u64) -> f64 {
+    let end = s.len()
+    if s.ends_with(" ") && end > 1 { end -= 1 }
+    let out = 0.0f64
+    for c in s[0..std.num.min(at, end)].clone().chars() { out += letter_room(c) }
+    out
+}
+
+/// How wide a button or a name has to be for its words, which are set a little apart.
+pub fn wide_as(s: str) -> f32 { (room_of(s, s.len()).to_f32() * 7.3).ceil() + 3.0 }
+
+pub fn letters_in(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() { if s.is_char_boundary(i) { n += 1 } }
+    n
+}
+
+/// Where letter `letter` starts, or the end of the text.
+pub fn byte_of(s: str, letter: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() {
+        if !s.is_char_boundary(i) { continue }
+        if n == letter { return i }
+        n += 1
+    }
+    s.len()
+}
+
+priv fn right_to_left(s: str) -> bool {
+    for c in s.chars() {
+        if (c >= 0x590 && c < 0x900) || (c >= 0xfb1d && c < 0xff00) { return true }
+        if c >= 'A' { return false }
+    }
+    false
+}
+
+/// The boxes that cover `r` on page `i`.
+pub fn marks(p: page.Page, i: u64, r: Range) -> Vec<Mark> {
+    let out: Vec<Mark> = []
+    if i < r.from.page || i > r.to.page { return out }
+    let first = if i == r.from.page { r.from.span } else { 0 }
+    let last = if i == r.to.page { r.to.span } else { p.spans.len() }
+    for k in first..=last {
+        if k >= p.spans.len() || out.len() >= 2000 { break }
+        let s = p.spans[k]
+        if s.text == "" { continue }
+        let a = if i == r.from.page && k == r.from.span { share_of(s.text, r.from.at) } else { 0.0 }
+        let b = if i == r.to.page && k == r.to.span { share_of(s.text, r.to.at) } else { 1.0 }
+        if b <= a { continue }
+        let left = if right_to_left(s.text) { 1.0 - b } else { a }
+        out.push(Mark { x: s.x + left * s.w, y: s.y, w: (b - a) * s.w, h: s.h })
+    }
+    out
+}
+
+priv fn share_of(s: str, at: u64) -> f64 { std.f64.min(room_of(s, at) / std.f64.max(room_of(s, s.len()), 0.1), 1.0) }
+
+/// The words in `r`, with a new line wherever the page has one.
+pub fn text_of(doc: page.Doc, r: Range) -> str {
+    let out = ""
+    for i in r.from.page..=r.to.page {
+        if i >= doc.pages.len() { break }
+        let spans = doc.pages[i].spans
+        let first = if i == r.from.page { r.from.span } else { 0 }
+        let last = if i == r.to.page { r.to.span } else { spans.len() }
+        if i > r.from.page { out.push("\n") }
+        for k in first..=last {
+            if k >= spans.len() { break }
+            let s = spans[k]
+            if k > first && new_line(spans[k - 1], s) {
+                while out.ends_with(" ") { out = out[0..(out.len() - 1)].clone() }
+                out.push("\n")
+            }
+            let a = if i == r.from.page && k == r.from.span { r.from.at } else { 0 }
+            let b = if i == r.to.page && k == r.to.span { r.to.at } else { s.text.len() }
+            if a < b && b <= s.text.len() { out.push(s.text[a..b]) }
+        }
+    }
+    out
+}
+
+priv fn new_line(a: page.Span, b: page.Span) -> bool {
+    let middle = b.y + b.h / 2.0
+    middle < a.y || middle > a.y + a.h
+}
+
+/// Adds the places `f.query` is on page `i`, in any case, also where it runs over a line's end.
+pub fn search_page(mut f: Find, p: page.Page, i: u64) {
+    let want = f.query.lower()
+    if want == "" { return }
+    let text = ""
+    let starts: Vec<u64> = []
+    for k in 0..p.spans.len() {
+        if k > 0 && new_line(p.spans[k - 1], p.spans[k]) && !text.ends_with(" ") { text.push(" ") }
+        starts.push(text.len())
+        let low = p.spans[k].text.lower()
+        // A few letters change length in lower case, which would put the marks out of place.
+        text.push(if low.len() == p.spans[k].text.len() { low } else { p.spans[k].text })
+    }
+    let from: u64 = 0
+    loop {
+        let hit: Option<u64> = try text.find_from(want, from)
+        let .Some(at) = hit else { break }
+        if f.hits.len() >= MAX_HITS { break }
+        f.hits.push(Range { from: spot_in(starts, i, at, false), to: spot_in(starts, i, at + want.len(), true) })
+        from = at + want.len()
+    }
+}
+
+/// An end that falls between two spans belongs to the first.
+priv fn spot_in(starts: Vec<u64>, page: u64, at: u64, end: bool) -> Spot {
+    let k: u64 = 0
+    for i in 0..starts.len() {
+        if starts[i] < at || (!end && starts[i] == at) { k = i }
+    }
+    Spot { page: page, span: k, at: at - starts[k] }
+}

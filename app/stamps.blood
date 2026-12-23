@@ -1,0 +1,268 @@
+/// What the user puts on pages: signatures, lines of text, notes and highlights.
+namespace paperview
+
+pub enum StampKind {
+    Signature
+    Text { text: str, size: f64, rgb: u32 }
+    Note { text: str }
+    Highlight { boxes: Vec<Mark>, text: str }
+}
+
+/// In points on its page.
+pub struct Stamp {
+    pub kind: StampKind
+    pub page: u64
+    pub x: f64
+    pub y: f64
+    pub w: f64
+    pub h: f64
+    pub picture: page.Picture = page.Picture { w: 0, h: 0, rgba: [] }
+    pub image: ui.ImageId = ui.ImageId.none()
+    /// `picture` or its place on the graphics card is out of date.
+    pub stale: bool = true
+}
+
+/// A stamp being dragged: which, where it was taken hold of, and whether by its corner.
+@derive(Copy)
+pub struct Held { pub index: u64, pub dx: f64, pub dy: f64, pub corner: bool }
+
+/// The signature being drawn, in window units from the pad's top left.
+pub struct Pad {
+    pub strokes: Vec<Vec<(f32, f32)>> = []
+    pub down: bool = false
+    /// A picture of a signature, instead of one drawn here.
+    pub loaded: Option<page.Picture> = .None
+    /// Kept for next time.
+    pub keep: bool = true
+    pub image: ui.ImageId = ui.ImageId.none()
+    pub stale: bool = true
+}
+
+pub const PAD_W: f32 = 520.0
+pub const PAD_H: f32 = 200.0
+pub const TEXT_SIZE: f64 = 12.0
+priv const CORNER: f64 = 9.0
+priv const LEAST: f64 = 12.0
+
+/// The first is what new text and drawn signatures are in.
+pub const INKS: [u32; 5] = [0x1b2f7a, 0x111111, 0xc92a2a, 0x2b8a3e, 0x1c7ed6]
+pub const INK_NAMES: [str; 5] = ["Dark blue", "Black", "Red", "Green", "Blue"]
+
+pub fn ink_of(rgb: u32) -> svg.Rgba8 { svg.rgba((rgb >> 16).to_u8(), ((rgb >> 8) & 255).to_u8(), (rgb & 255).to_u8(), 255) }
+pub fn pen() -> svg.Rgba8 { ink_of(INKS[0]) }
+
+/// A signature kept for next time, and its file.
+pub struct KeptInk { pub file: str, pub picture: page.Picture, pub image: ui.ImageId = ui.ImageId.none() }
+
+pub const MOST_KEPT: u64 = 8
+
+/// A scan of a signature without its paper: what's nearly white becomes clear, unless the picture
+/// has clear parts already.
+pub fn off_paper(p: page.Picture) -> page.Picture {
+    let clear = false
+    for i in 0..p.rgba.len() / 4 { if p.rgba[i * 4 + 3] < 200 { clear = true; break } }
+    let w = p.w.to_u64()
+    let h = p.h.to_u64()
+    let out = p.rgba.clone()
+    let x0 = w
+    let x1: u64 = 0
+    let y0 = h
+    let y1: u64 = 0
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) * 4
+            if !clear {
+                let least = std.num.min(std.num.min(out[i], out[i + 1]), out[i + 2]).to_u32()
+                // From paper at 215 to full ink at 135.
+                let a = if least >= 215 { 0u32 } else if least <= 135 { 255u32 } else { (215 - least) * 255 / 80 }
+                out[i + 3] = a.to_u8()
+            }
+            if out[i + 3] > 8 {
+                x0 = std.num.min(x0, x)
+                x1 = std.num.max(x1, x + 1)
+                y0 = std.num.min(y0, y)
+                y1 = y + 1
+            }
+        }
+    }
+    if x1 == 0 { return p.clone() }
+    let cut: Vec<u8> = Vec.with_capacity<u8>((x1 - x0) * (y1 - y0) * 4)
+    for y in y0..y1 { for k in (y * w + x0) * 4..(y * w + x1) * 4 { cut.push(out[k]) } }
+    page.Picture { w: (x1 - x0).to_u32(), h: (y1 - y0).to_u32(), rgba: cut }
+}
+
+/// Turns a picture by quarters clockwise.
+pub fn turn_picture(img: image.Image, quarters: u64) -> image.Image {
+    let q = quarters % 4
+    if q == 0 { return img.clone() }
+    let w = img.w.to_u64()
+    let h = img.h.to_u64()
+    let (tw, th) = if q == 2 { (w, h) } else { (h, w) }
+    let out: Vec<u8> = Vec.with_capacity<u8>(img.pixels.len())
+    for y in 0..th {
+        for x in 0..tw {
+            let (sx, sy) = if q == 1 { (y, h - 1 - x) } else if q == 2 { (w - 1 - x, h - 1 - y) } else { (w - 1 - y, x) }
+            let i = (sy * w + sx) * 4
+            for k in 0..4u64 { out.push(img.pixels[i + k]) }
+        }
+    }
+    image.Image { w: tw.to_u32(), h: th.to_u32(), pixels: out }
+}
+
+/// The stamp under a point, the last one added first.
+pub fn stamp_at(stamps: Vec<Stamp>, page: u64, x: f64, y: f64) -> Option<Held> {
+    for back in 0..stamps.len() {
+        let i = stamps.len() - 1 - back
+        let t = stamps[i]
+        if t.page != page { continue }
+        if t.kind is .Highlight { boxes, .. } {
+            for b in boxes { if x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h { return .Some(Held { index: i, dx: 0.0, dy: 0.0, corner: false }) } }
+            continue
+        }
+        if x < t.x || y < t.y || x > t.x + t.w || y > t.y + t.h { continue }
+        let corner = t.kind is .Signature && x > t.x + t.w - CORNER && y > t.y + t.h - CORNER
+        return .Some(Held { index: i, dx: x - t.x, dy: y - t.y, corner: corner })
+    }
+    .None
+}
+
+/// Moves or resizes a stamp to follow the mouse. It stays on its page, and keeps its shape.
+pub fn drag_stamp(mut t: Stamp, h: Held, x: f64, y: f64, page_w: f64, page_h: f64) {
+    if t.kind is .Highlight { .. } { return }
+    if h.corner {
+        let shape = t.h / t.w
+        let w = std.f64.max(x - t.x, LEAST)
+        w = std.f64.min(w, page_w - t.x)
+        w = std.f64.min(w, (page_h - t.y) / shape)
+        t.w = w
+        t.h = w * shape
+        return
+    }
+    t.x = std.f64.max(std.f64.min(x - h.dx, page_w - t.w), 0.0)
+    t.y = std.f64.max(std.f64.min(y - h.dy, page_h - t.h), 0.0)
+}
+
+/// What was drawn on the pad as a page the size of the pad.
+pub fn pad_page(p: Pad) -> page.Page {
+    let out = page.Page { w: PAD_W.to_f64(), h: PAD_H.to_f64() }
+    for s in p.strokes {
+        if s.is_empty() { continue }
+        let cmds: Vec<svg.PathCmd> = [.Move { x: s[0].0.to_f64(), y: s[0].1.to_f64() }]
+        if s.len() == 1 { cmds.push(.Line { x: s[0].0.to_f64() + 0.1, y: s[0].1.to_f64() }) }
+        // Through the middles between points, so the line bends instead of having corners.
+        for i in 1..s.len() {
+            let (ax, ay) = s[i - 1]
+            let (bx, by) = s[i]
+            cmds.push(.Quad { cx: ax.to_f64(), cy: ay.to_f64(), x: ((ax + bx) / 2.0).to_f64(), y: ((ay + by) / 2.0).to_f64() })
+        }
+        out.ops.push(.Stroke {
+            cmds: cmds, style: svg.StrokeStyle { width: 2.6, cap: .Round, join: .Round, miter_limit: 4.0 }
+            dash: [], dash_at: 0.0, paint: .Solid { color: svg.rgba(0, 0, 0, 255) }
+        })
+    }
+    out
+}
+
+/// Turns black on white into `ink` on nothing, trimmed to what was drawn. None if that's nothing.
+pub fn cut_out(b: paint.Bitmap, ink: svg.Rgba8, trim: bool) -> Option<page.Picture> {
+    let w = b.w.to_u64()
+    let h = b.h.to_u64()
+    let x0 = w
+    let x1: u64 = 0
+    let y0 = h
+    let y1: u64 = 0
+    for y in 0..h {
+        for x in 0..w {
+            if b.rgba[(y * w + x) * 4] == 255 { continue }
+            x0 = std.num.min(x0, x)
+            x1 = std.num.max(x1, x + 1)
+            y0 = std.num.min(y0, y)
+            y1 = y + 1
+        }
+    }
+    if x1 == 0 { return .None }
+    if !trim { x0 = 0; x1 = w; y0 = 0; y1 = h }
+    let out: Vec<u8> = Vec.with_capacity<u8>((x1 - x0) * (y1 - y0) * 4)
+    for y in y0..y1 {
+        for x in x0..x1 {
+            out.push(ink.r)
+            out.push(ink.g)
+            out.push(ink.b)
+            out.push(255 - b.rgba[(y * w + x) * 4])
+        }
+    }
+    .Some(page.Picture { w: (x1 - x0).to_u32(), h: (y1 - y0).to_u32(), rgba: out })
+}
+
+/// The stamps as `pdfsave` writes them.
+pub fn pdf_items(stamps: Vec<Stamp>) -> Vec<pdfsave.Item> {
+    let out: Vec<pdfsave.Item> = []
+    for t in stamps {
+        match t.kind {
+            .Signature => out.push(.Picture { page: t.page, x: t.x, y: t.y, w: t.w, h: t.h, picture: t.picture.clone() })
+            .Text { text, size, rgb } => { if text.trim() != "" { out.push(.Text { page: t.page, x: t.x, y: t.y, size: size, text: text.clone(), color: ink_of(rgb) }) } }
+            .Note { text } => out.push(.Note { page: t.page, x: t.x, y: t.y, text: text.clone(), author: "" })
+            .Highlight { boxes, text } => {
+                let areas: Vec<pdfsave.Area> = []
+                for b in boxes { areas.push(pdfsave.Area { x: b.x, y: b.y, w: b.w, h: b.h }) }
+                out.push(.Highlight { page: t.page, boxes: areas, color: svg.rgba(255, 212, 0, 255), text: text.clone() })
+            }
+        }
+    }
+    out
+}
+
+/// "Lease.pdf" is offered as "Lease (signed).pdf".
+pub fn copy_name(path: str, word: str, ext: str) -> str {
+    let name = base_name(path)
+    let e = ext_of(path)
+    let stem = if e == "" { name.clone() } else { name[0..(name.len() - e.len() - 1)].clone() }
+    if word == "" { "$stem.$ext" } else { "$stem $word.$ext" }
+}
+
+/// Lays page `page`'s stamps over a picture of it, `unit` points to each pixel.
+/// What was see-through stays so where nothing covers it.
+pub fn stamp_picture(mut img: image.Image, stamps: Vec<Stamp>, page: u64, unit: f64) fails { image.Error } {
+    let iw = img.w.to_i64()
+    let ih = img.h.to_i64()
+    for t in stamps {
+        if t.page != page { continue }
+        if t.kind is .Highlight { boxes, .. } {
+            for b in boxes {
+                for y in std.f64.max(b.y / unit, 0.0).to_u64()..std.num.min(std.f64.max((b.y + b.h) / unit, 0.0).to_u64(), img.h.to_u64()) {
+                    for x in std.f64.max(b.x / unit, 0.0).to_u64()..std.num.min(std.f64.max((b.x + b.w) / unit, 0.0).to_u64(), img.w.to_u64()) {
+                        // As a marker does: white turns yellow, and black stays black.
+                        let at = (y * img.w.to_u64() + x) * 4
+                        img.pixels[at + 1] = (img.pixels[at + 1].to_u32() * 212 / 255).to_u8()
+                        img.pixels[at + 2] = 0
+                    }
+                }
+            }
+            continue
+        }
+        if t.picture.w == 0 { continue }
+        let w = std.f64.max((t.w / unit).round(), 1.0).to_u32()
+        let h = std.f64.max((t.h / unit).round(), 1.0).to_u32()
+        let ink = image.resample(image.Image { w: t.picture.w, h: t.picture.h, pixels: t.picture.rgba.clone() }, w, h, .Lanczos)?
+        let x0 = (t.x / unit).round().to_i64()
+        let y0 = (t.y / unit).round().to_i64()
+        for y in 0..h.to_i64() {
+            for x in 0..w.to_i64() {
+                let dx = x0 + x
+                let dy = y0 + y
+                if dx < 0 || dy < 0 || dx >= iw || dy >= ih { continue }
+                let from = ((y * w.to_i64() + x) * 4).to_u64()
+                let to = ((dy * iw + dx) * 4).to_u64()
+                let a = ink.pixels[from + 3].to_u32()
+                if a == 0 { continue }
+                let under = img.pixels[to + 3].to_u32() * (255 - a) / 255
+                let all = a + under
+                for c in 0..3u64 {
+                    let mixed = (ink.pixels[from + c].to_u32() * a + img.pixels[to + c].to_u32() * under + all / 2) / all
+                    img.pixels[to + c] = mixed.to_u8()
+                }
+                img.pixels[to + 3] = all.to_u8()
+            }
+        }
+    }
+}

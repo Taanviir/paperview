@@ -1,0 +1,65 @@
+/// The open PDF or slides, kept by the crew: it draws the pages, so scrolling never waits for one.
+namespace paperview
+
+pub struct Paper { pub path: str, pub s: State, pub desk: Desk, turn: u64 = 0, sharp: Vec<f64> = [] }
+
+/// A page that's been drawn. `page` has its words and links, without what it's drawn from.
+pub struct Painted { pub path: str, pub turn: u64, pub i: u64, pub sharp: f32, pub page: page.Page, pub notes: Vec<(u64, Mark, str)> = [], pub bits: Option<paint.Bitmap> = .None }
+
+/// The most decoded pictures the crew holds on to. The drawn pages are with the graphics card, so
+/// these are only wanted again after a zoom.
+priv const HELD: u64 = 64000000
+
+/// Leaves the file with the crew. What goes to the window has the pages' sizes, and opens the file
+/// for itself only to print or search it.
+pub fn keep_paper(mut o: Opened) -> Option<Paper> {
+    if !o.desk.by_page() || o.s.doc.pages.is_empty() { return .None }
+    let light = State {}
+    for p in o.s.doc.pages { light.doc.pages.push(page.Page { w: p.w, h: p.h, spans: p.spans.clone(), links: p.links.clone() }) }
+    let away = o.desk.away()
+    let mine = State { path: o.path.clone(), deck: o.s.deck }
+    std.mem.swap(mut mine.doc, mut o.s.doc)
+    std.mem.swap(mut light.doc, mut o.s.doc)
+    std.mem.swap(mut away, mut o.desk)
+    let sharp = Vec.filled<f64>(mine.doc.pages.len(), 0.0)
+    for d in o.drawn { sharp[d.page] = (d.sharp * 4.0 / 3.0).to_f64() }
+    .Some(Paper { path: o.path.clone(), s: move mine, desk: move away, sharp: move sharp })
+}
+
+pub fn Paper.paint(mut p: Paper, i: u64, sharp: f32, turn: u64) -> Painted needs { std.sys.Fs } {
+    let out = Painted { path: p.path.clone(), turn: turn, i: i, sharp: sharp, page: page.Page { w: 0.0, h: 0.0 } }
+    if i >= p.s.doc.pages.len() { return out }
+    if turn != p.turn {
+        p.desk.turn_pages(mut p.s, (turn + 4 - p.turn) % 4)
+        p.turn = turn
+        for k in 0..p.sharp.len() { p.sharp[k] = 0.0 }
+    }
+    let scale = (sharp * 4.0 / 3.0).to_f64()
+    p.desk.drop_past(mut p.s, HELD)
+    // Its pictures were read for a smaller size.
+    if scale > p.sharp[i] * 1.25 { p.desk.unmake(i); p.sharp[i] = scale }
+    p.desk.fine_as(mut p.s, scale)
+    p.s.notes.clear()
+    p.desk.ready(mut p.s, i)
+    let bits: Option<paint.Bitmap> = try paint.render(p.s.doc.pages[i], p.s.doc, mut p.desk.faces, scale, 0, .None)
+    out.bits = move bits
+    out.notes = p.s.notes.clone()
+    let from = p.s.doc.pages[i]
+    out.page = page.Page { w: from.w, h: from.h, spans: from.spans.clone(), links: from.links.clone() }
+    out
+}
+
+/// Asks for the pages that show and aren't drawn at this zoom, then the ones next to them, a couple
+/// at a time so that what's asked for is still wanted when its turn comes.
+pub fn next_page(s: State, asked: Vec<(u64, f32)>) -> Option<(u64, f32)> {
+    if asked.len() >= 2 { return .None }
+    let (first, end) = in_view(s, 0.0)
+    let (near, near_end) = in_view(s, viewer_h(s))
+    for (from, to) in [(first, end), (end, near_end), (near, first)] {
+        for i in from..to {
+            let want = (i, sharp_for(s, i))
+            if s.leaves[i].sharp != want.1 && !asked.contains(want) { return .Some(want) }
+        }
+    }
+    .None
+}

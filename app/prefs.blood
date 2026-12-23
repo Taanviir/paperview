@@ -1,0 +1,49 @@
+/// Settings, in place of the page.
+namespace paperview
+
+priv const LINE: f32 = 46.0
+
+pub fn settings_view(s: State, mut v: ui.View<Msg>, l: Look) {
+    let w = std.f32.min(560.0, viewer_w(s) - 48.0)
+    let side = std.f32.max((viewer_w(s) - w) / 2.0, 0.0)
+    v.scroll("settings", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(l.panel), pad: ui.Insets { left: side, top: 26.0, right: side, bottom: 30.0 } }) }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed { pt: LINE }, align: .Center }) { mut v =>
+            v.text("t", "Settings", strong_of(mut v, 22.0, l.text))
+            v.space()
+            tool(mut v, "close", "close", l, .Settings)
+        }
+        v.row("theme", ui.Box { h: .Fixed { pt: LINE }, gap: 4.0, align: .Center }) { mut v =>
+            v.text("t", "Theme", text_of_size(mut v, 14.0, l.text))
+            v.space()
+            for (i, name, text) in [(0u64, "", "Same as Windows"), (1u64, "light", "Light"), (2u64, "dark", "Dark")] {
+                let on = s.theme == name
+                act(mut v, "", .Some(i), text, .One { on: on }, false, ui.Box { w: .Hug }, ui.Style { radius: 7.0, pad: ui.Insets.xy(12.0, 6.0), bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.hover }) }, .SetupTheme { name: name.clone() }) { mut v =>
+                    v.text("n", text, text_of_size(mut v, 13.0, if on { l.sel_fg } else { l.text }))
+                }
+            }
+        }
+        if s.installed { v.row("types", ui.Box { h: .Fixed { pt: LINE }, gap: 4.0, align: .Center }) { mut v =>
+            v.text("t", "File types", text_of_size(mut v, 14.0, l.text))
+            v.space()
+            word(mut v, "go", "Choose in Windows Settings", l, .DefaultApps)
+        } }
+        v.row("keys", ui.Box { h: .Fixed { pt: LINE }, gap: 4.0, align: .Center }) { mut v =>
+            v.text("t", "Keyboard shortcuts", text_of_size(mut v, 14.0, l.text))
+            v.space()
+            word(mut v, "go", "Show shortcuts", l, .Keys)
+        }
+        v.row("version", ui.Box { h: .Fixed { pt: LINE }, gap: 4.0, align: .Center }) { mut v =>
+            v.text("t", "Version $VERSION", text_of_size(mut v, 14.0, l.text))
+            v.space()
+            if s.update is .Ready { .. } { primary(mut v, "go", "Restart to update", l, .UpdateGo) }
+            else if s.update is .Out { .. } { primary(mut v, "go", "Open download page", l, .UpdateGo) }
+            else if !(s.update is .Asking) && !(s.update is .Getting { .. }) { word(mut v, "ask", "Check for updates", l, .UpdateAsk) }
+        }
+        let say = update_text(s.update)
+        if say != "" { v.text_box("say", say, .Fill, .Hug, v.style(ui.Style { font: font(12.5), color: .Some(l.muted), pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 8.0 } })) }
+if s.show_news {
+            v.text("new", "What's new", v.style(ui.Style { font: font(15.0), color: .Some(l.text), pad: ui.Insets { left: 0.0, top: 22.0, right: 0.0, bottom: 8.0 } }))
+        for i in 0..NEWS.len() { v.row_ix(i, ui.Box { pad: ui.Insets.xy(0.0, 4.0) }) { mut v => v.text_box("t", NEWS[i], .Fill, .Hug, text_of_size(mut v, 13.0, l.text)) } }
+        }
+    }
+}

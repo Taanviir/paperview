@@ -1,0 +1,34 @@
+namespace paperview
+
+test "versions compare by number" {
+    assert is_newer("0.10.0", "0.9.9") && is_newer("1.0", "0.9") && !is_newer("0.5.0", "0.5.0") && !is_newer("0.4.9", "0.5")
+}
+
+priv fn listed_release(tag: str, name: str, url: str, digest: str) -> str { "{\"tag_name\":\"$tag\",\"draft\":false,\"prerelease\":false,\"body\":\"x\",\"assets\":[{\"name\":\"$name\",\"browser_download_url\":\"$url\",\"digest\":\"$digest\",\"size\":5,\"state\":\"uploaded\"}]}" }
+
+test "only this program's own installer with a checksum counts as an update" {
+    let sha = "sha256:${"ab".repeat(32)}"
+    let good = "https://github.com/Taanviir/paperview/releases/download/v9.1.0/Paperview-Blood-Setup.exe"
+    let .Some(.Some(f)) = newest("[${listed_release("v9.0.0", SETUP_FILE, good, sha)},${listed_release("v9.1.0", SETUP_FILE, good, sha)}]") else { assert false; return }
+    assert f.version == "9.1.0" && f.sha == "ab".repeat(32)
+    for bad in [listed_release("v9.0.0", "Paperview-Setup.exe", good, sha), listed_release("v9.0.0", SETUP_FILE, good, ""), listed_release("v9.0.0", SETUP_FILE, "https://evil.example/x.exe", sha), listed_release("v0.1.0", SETUP_FILE, good, sha)] {
+        let .Some(got) = newest("[$bad]") else { assert false; return }
+        assert got.is_none()
+    }
+    assert newest("<html>").is_none()
+}
+
+test "a download that isn't what GitHub said is thrown away" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?), winshell.Host.Memory } {
+        let s = State {}
+        let u = Updater { installed: true }
+        u.step(mut s, 1000)
+        assert s.update is .Asking
+        std.sys.write_text(list_file(), "[${listed_release("v9.0.0", SETUP_FILE, "https://github.com/Taanviir/paperview/releases/download/v9.0.0/$SETUP_FILE", "sha256:${"ab".repeat(32)}")}]")?
+        u.step(mut s, 1001)
+        assert s.update is .Getting { .. }
+        std.sys.write_text(setup_file(), "not it")?
+        u.step(mut s, 1002)
+        assert s.update is .Failed && !std.sys.Fs.exists(setup_file())?
+    }
+}

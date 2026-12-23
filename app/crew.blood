@@ -1,0 +1,157 @@
+/// Work done beside the window's own thread, so the window never waits for it.
+namespace paperview
+
+/// The computer's font files, and where a list of what's in them is kept.
+@derive(Eq)
+pub struct Places { pub files: Vec<str> = [], pub index: str = "" }
+
+/// One kind of icon, drawn. No pixels when that failed.
+pub struct IconRun { pub which: Strip, pub look: str, pub w: u64 = 0, pub h: u64 = 0, pub pixels: Vec<u8> = [] }
+
+pub enum Job {
+    Icons { which: Strip, scale: f32, dark: bool }
+    Preview { path: str }
+    Open { s: State, path: str }
+    /// Lists every file under a folder.
+    Walk { run: u64, root: str, rules: Rules }
+    /// Searches inside some files, the first of which is number `from`.
+    Dig { run: u64, query: str, from: u64, files: Vec<str> }
+    /// Reads a file that may be next, and `Keep` then makes it the open one.
+    Ahead { s: State, path: str }
+    Keep { file: Opened }
+    /// A picture at its own size, for zooming in.
+    Whole { path: str, turn: u64 }
+    /// Writes a copy of a file.
+    Copy { what: Copying }
+    /// Page `i` of the open PDF or slides.
+    Page { path: str, i: u64, sharp: f32, turn: u64 }
+}
+
+pub enum Done {
+    Icons { run: IconRun }
+    Preview { path: str, picture: Option<image.Image> }
+    Open { file: Opened }
+    Whole { path: str, turn: u64, picture: Option<image.Image> }
+    Page { page: Painted }
+    Copied { to: str, good: bool }
+    Changed { news: News }
+    Said { said: Said }
+    Found { run: u64, files: Vec<str>, last: bool }
+    Dug { run: u64, hits: Vec<(u64, DeepHit)> }
+    Ahead { file: Opened }
+}
+
+/// What icons are drawn for. Others are needed when this changes.
+pub fn icon_look(scale: f32, dark: bool) -> str { "$scale $dark" }
+
+pub const STRIPS: [Strip; 4] = [.Large, .Tools, .Fine, .Small]
+
+pub fn draw_icons(which: Strip, scale: f32, dark: bool) -> IconRun {
+    let run = IconRun { which: which, look: icon_look(scale, dark) }
+    let got: Option<svg.Surface> = try draw_strip(which, scale, dark)
+    if got is .Some(x) { run.w = x.width; run.h = x.height; run.pixels = x.pixels.clone() }
+    run
+}
+
+/// Takes jobs until there are no more to come.
+/// `walk` and `dig` say which listing and which search are still wanted.
+pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, places: Places, walk: std.sync.Atomic<u64>, dig: std.sync.Atomic<u64>) needs { std.sys.Fs } {
+    let desk = Desk { places: places.clone() }
+    let paper: Option<Paper> = .None
+    loop {
+        let .Ok(job) = try jobs.recv() else { return }
+        let out: Done = match move job {
+            .Icons { which, scale, dark } => .Icons { run: draw_icons(which, scale, dark) }
+            .Preview { path } => .Preview { path: path.clone(), picture: desk.preview(path) }
+            .Open { s, path } => {
+                let o = open_file(move s, Desk { places: places.clone() }, path, "")
+                paper = keep_paper(mut o)
+                .Open { file: move o }
+            }
+            .Walk { run, root, rules } => {
+                let q = start_quick(root, rules)
+                let more = true
+                let sent: u64 = 0
+                while more && walk.load(.Relaxed) == run {
+                    more = q.walk_on()
+                    if more && q.files.len() < sent + 200 { continue }
+                    let part: Vec<str> = []
+                    for i in sent..q.files.len() { part.push(q.files[i].clone()) }
+                    sent = q.files.len()
+                    if more { let _ = done.try_send(.Found { run: run, files: part, last: false }) } else { more = false; q.files = part; break }
+                }
+                .Found { run: run, files: if walk.load(.Relaxed) == run { q.files.clone() } else { [] }, last: true }
+            }
+            .Dig { run, query, from, files } => {
+                let hits: Vec<(u64, DeepHit)> = []
+                for i in 0..files.len() {
+                    if dig.load(.Relaxed) != run { break }
+                    let d = Deep { query: query.clone(), files: [files[i].clone()] }
+                    let w = DeepWork {}
+                    while dig.load(.Relaxed) == run && d.step(mut w) {}
+                    for h in d.hits { hits.push((from + i, h.clone())) }
+                }
+                .Dug { run: run, hits: hits }
+            }
+            .Ahead { s, path } => {
+                let fits = fit_of(s)
+                let seen = stamp_of(path)
+                let o = open_file(move s, Desk { places: places.clone() }, path, "")
+                o.fits = move fits
+                o.seen = move seen
+                .Ahead { file: move o }
+            }
+            .Keep { file } => {
+                let o = move file
+                paper = keep_paper(mut o)
+                .Open { file: move o }
+            }
+            .Copy { what } => .Copied { to: what.to.clone(), good: write_copy(what, places) }
+            .Page { path, i, sharp, turn } => .Page { page: paint_page(mut paper, places, path, i, sharp, turn) }
+            .Whole { path, turn } => .Whole { path: path.clone(), turn: turn, picture: whole_picture(path, turn) }
+        }
+        let _ = done.try_send(move out)
+    }
+}
+
+/// The computer's fonts by name. Reading that out of every font file takes up to a second, so it's
+/// kept for next time, for as long as the files are the same ones.
+pub fn read_library(places: Places) -> font.Library needs { std.sys.Fs } {
+    let stamp: u64 = 14695981039346656037
+    for p in places.files { for b in std.bytes.of_str(p).view_of() { stamp = (stamp ^ b.to_u64()).wrapping_mul(1099511628211) } }
+    let kept: Option<str> = try std.sys.Fs.read_text(places.index)
+    if kept is .Some(t) { if font.Library.read(t, "$stamp") is .Some(l) { return l.clone() } }
+    let l = font.Library.new()
+    for path in places.files {
+        try {
+            let map = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path))?
+            l.add(path, map.view_of())
+            let _: Option<()> = try std.ReadMap.close(move map)
+        } catch { _ => {} }
+    }
+    if places.files.len() > 0 && places.index != "" {
+        let _: Option<()> = try std.sys.Fs.make_dir_all(dir_name(places.index))
+        let _: Option<()> = try std.sys.Fs.write_atomic(places.index, std.bytes.of_str(l.write("$stamp")).view_of())
+    }
+    l
+}
+
+priv fn whole_picture(path: str, turn: u64) -> Option<image.Image> needs { std.sys.Fs } {
+    let got: Option<image.Image> = try load_image(path)
+    match got { .Some(i) => .Some(turn_picture(i, turn)), .None => .None }
+}
+
+priv fn paint_page(mut paper: Option<Paper>, places: Places, path: str, i: u64, sharp: f32, turn: u64) -> Painted needs { std.sys.Fs } {
+    let had = match paper { .Some(p) => p.path == path, .None => false }
+    if !had {
+        // Another file was opened and left again since.
+        let o = open_file(State { path: path.clone() }, Desk { places: places.clone() }, path, "")
+        paper = keep_paper(mut o)
+    }
+    if std.mem.take(mut paper) is .Some(p) {
+        let out = p.paint(i, sharp, turn)
+        paper = .Some(move p)
+        return out
+    }
+    Painted { path: path.clone(), turn: turn, i: i, sharp: sharp, page: page.Page { w: 0.0, h: 0.0 } }
+}

@@ -1,0 +1,155 @@
+/// The folder list: rows in the order they show, folders first, read one folder at a time as
+/// they are opened.
+namespace paperview
+
+pub struct Row { pub path: str, pub name: str, pub depth: u64, pub is_dir: bool, pub open: bool = false, pub hidden: bool = false, pub time: i64 = 0 }
+
+pub struct Tree { pub root: str = "", pub rows: Vec<Row> = [], pub rules: Rules = Rules {} }
+
+/// Which folders are left out, and in what order the rest go.
+@derive(std.Json, Eq)
+pub struct Rules {
+    pub paths: Vec<str> = []
+    /// Hidden wherever they are.
+    pub names: Vec<str> = []
+    pub show: bool = false
+    pub newest: bool = false
+}
+
+pub fn Rules.has(r: Rules, path: str) -> bool { r.paths.contains(path) || r.names.contains(base_name(path)) }
+
+/// Hidden, system and package folders never hold documents worth listing.
+pub fn skip_name(name: str) -> bool { name.starts_with(".") || name.starts_with("$$") || name == "node_modules" || name == "System Volume Information" }
+
+priv const MAX_ENTRIES: u64 = 20000
+
+/// Digits compare as numbers and case doesn't count, so "Page 2" comes before "page 10".
+pub fn name_order(a: str, b: str) -> std.Ordering {
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.len() && j < b.len() {
+        let x = fold(a.byte(i))
+        let y = fold(b.byte(j))
+        if digit(x) && digit(y) {
+            while i < a.len() && a.byte(i) == '0' { i += 1 }
+            while j < b.len() && b.byte(j) == '0' { j += 1 }
+            let i0 = i
+            let j0 = j
+            while i < a.len() && digit(a.byte(i)) { i += 1 }
+            while j < b.len() && digit(b.byte(j)) { j += 1 }
+            if i - i0 != j - j0 { return if i - i0 < j - j0 { .Less } else { .Greater } }
+            for k in 0..(i - i0) {
+                let p = a.byte(i0 + k)
+                let q = b.byte(j0 + k)
+                if p != q { return if p < q { .Less } else { .Greater } }
+            }
+        } else {
+            if x != y { return if x < y { .Less } else { .Greater } }
+            i += 1
+            j += 1
+        }
+    }
+    let left = a.len() - i
+    let right = b.len() - j
+    if left == right { .Equal } else if left < right { .Less } else { .Greater }
+}
+
+priv fn fold(b: u8) -> u8 { if b >= 'A' && b <= 'Z' { b + 32 } else { b } }
+priv fn digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// With `all`, and hidden folders shown, the ones always skipped are listed too.
+pub fn read_dir(dir: str, depth: u64, rules: Rules, all: bool) -> Vec<Row> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let rows: Vec<Row> = []
+    for e in std.sys.Fs.list(dir)? {
+        if rows.len() >= MAX_ENTRIES { break }
+        if e.name.starts_with("~$") { continue }
+        let path = join(dir, e.name)
+        let skipped = e.hidden || skip_name(e.name)
+        if skipped && !(all && rules.show) { continue }
+        let is_dir = match e.kind {
+            .Dir => true
+            .Symlink => try { std.sys.Fs.stat(path)?.kind == .Dir } catch { std.sys.IoError { .. } => false }
+            _ => false
+        }
+        let left_out = is_dir && rules.has(path)
+        if left_out && !rules.show { continue }
+        let time: i64 = 0
+        if rules.newest {
+            let st: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+            if st is .Some(x) { time = x.modified.ns }
+        }
+        rows.push(Row { path: path, name: e.name.clone(), depth: depth, is_dir: is_dir, hidden: left_out || skipped, time: time })
+    }
+    rows.sort_by({ a, b =>
+        if a.is_dir != b.is_dir { if a.is_dir { std.Ordering.Less } else { std.Ordering.Greater } }
+        else if a.time != b.time { if a.time > b.time { std.Ordering.Less } else { std.Ordering.Greater } }
+        else { name_order(a.name, b.name) }
+    })
+    rows
+}
+
+pub fn open_tree(root: str, rules: Rules) -> Tree needs { std.sys.Fs } fails { std.sys.IoError } {
+    Tree { root: root.clone(), rows: read_dir(root, 0, rules, false)?, rules: rules.clone() }
+}
+
+/// Folds or unfolds the folder at `at`.
+pub fn toggle(mut t: Tree, at: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if at >= t.rows.len() || !t.rows[at].is_dir { return }
+    let depth = t.rows[at].depth
+    let was_open = t.rows[at].open
+    let end = at + 1
+    if was_open {
+        while end < t.rows.len() && t.rows[end].depth > depth { end += 1 }
+    }
+    let inside: Vec<Row> = if was_open { [] } else { read_dir(t.rows[at].path.clone(), depth + 1, t.rules, false)? }
+    let after: Vec<Row> = []
+    while t.rows.len() > end {
+        if t.rows.try_pop() is .Some(row) { after.push(move row) }
+    }
+    t.rows.truncate(at + 1)
+    t.rows[at].open = !was_open
+    t.rows.append_move(move inside)
+    while after.len() > 0 {
+        if after.try_pop() is .Some(row) { t.rows.push(move row) }
+    }
+}
+
+pub fn row_of(t: Tree, path: str) -> Option<u64> {
+    for i in 0..t.rows.len() {
+        if t.rows[i].path == path { return .Some(i) }
+    }
+    .None
+}
+
+/// The next file in the list from `path`, forwards or back.
+pub fn beside(t: Tree, path: str, forward: bool) -> Option<str> {
+    let .Some(at) = row_of(t, path) else { return .None }
+    let i = at
+    loop {
+        if forward {
+            i += 1
+            if i >= t.rows.len() { return .None }
+        } else {
+            if i == 0 { return .None }
+            i -= 1
+        }
+        if !t.rows[i].is_dir { return .Some(t.rows[i].path.clone()) }
+    }
+}
+
+/// Whether `path` is in `dir` or below it.
+pub fn is_inside(path: str, dir: str) -> bool {
+    if dir == "" || !path.starts_with(dir) { return false }
+    if dir.ends_with("/") || dir.ends_with("\\") { return true }
+    path.len() > dir.len() && (path.byte(dir.len()) == '/' || path.byte(dir.len()) == '\\')
+}
+
+/// Opens the folders on the way down to `path`, so its row shows.
+pub fn uncover(mut t: Tree, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !is_inside(path, t.root) { return }
+    let i: u64 = 0
+    while i < t.rows.len() {
+        if t.rows[i].is_dir && !t.rows[i].open && is_inside(path, t.rows[i].path) { toggle(mut t, i)? }
+        i += 1
+    }
+}

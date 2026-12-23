@@ -1,0 +1,52 @@
+namespace paperview
+
+test "the name stays clear of the buttons beside it, at any width" {
+    for w in [480.0f32, 640.0, 900.0, 1100.0, 2400.0] {
+        let s = State { win_w: w, win_h: 700.0, path: "/d/a.md", joined: true, changed: true }
+        s.tree.root = "/d"
+        let (x, long) = name_box(s)
+        let spans = bar_spans(s)
+        assert spans.len() == 7 && spans[0] == 43
+        // Left buttons, the name, right buttons, each after the last, and all short of the window's own.
+        for i in 1..6u64 { assert spans[i] <= spans[i + 1] }
+        assert spans[3] <= x.to_i32() && spans[4] == (x + long).round().to_i32() && spans[4] <= spans[5] && long >= 40.0
+        assert spans[6] == (w - FRAME_W).to_i32()
+    }
+}
+
+test "with a menu or the search open, a press on the bar closes it instead of moving the window" {
+    let s = State { win_w: 1000.0, path: "/d/a.pdf" }
+    s.tree.root = "/d"
+    send(mut s, .MenuMore)
+    assert bar_spans(s) == [43, 0, 862]
+    s.menu = .None
+    send(mut s, .QuickOpen)
+    assert bar_spans(s) == [43, 0, 862]
+}
+
+test "back goes to the folder that was being browsed, and to the file behind it" {
+    let s = State { path: "/d/a.pdf" }
+    s.folder = .Some(Folder { dir: "/d" })
+    let folder = stop_of(s)
+    note_opened(mut s, "/d/a.pdf", folder)
+    s.folder = .None
+    note_opened(mut s, folder, "/d/b.pdf")
+    s.path = "/d/b.pdf"
+    assert s.past.len() == 2 && s.recent == ["/d/b.pdf"]
+    send(mut s, .Back)
+    assert s.todo == [Todo.Browse { dir: "/d" }]
+    s.folder = .Some(Folder { dir: "/d" })
+    s.no_stop = false
+    s.todo.clear()
+    send(mut s, .Forward)
+    assert s.folder.is_none() && s.todo.is_empty()
+}
+
+test "closing over a menu asks about unsaved changes with nothing else in the way" {
+    let s = State { win_w: 1000.0, path: "/d/a.pdf", changed: true }
+    send(mut s, .MenuMore)
+    send(mut s, .Close)
+    assert s.menu.is_none() && s.leaving == .Some("")
+    send(mut s, .Escape)
+    assert s.leaving.is_none() && !s.quitting
+}

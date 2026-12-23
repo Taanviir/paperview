@@ -1,0 +1,131 @@
+/// This version, what's new in it, and looking for the next one.
+namespace paperview
+
+pub const VERSION: str = "0.5.0"
+pub const NEWS: [str; 6] = [
+    "Paperview is now one small program of its own, without a browser inside.",
+    "New icons, one simple shape for every type of file.",
+    "Diagrams, tables and pictures in Markdown show while you edit it.",
+    "Slides, spreadsheets, text and pictures can all be exported as PDF.",
+    "Select cells in a spreadsheet and copy them into Excel.",
+    "Copy a picture from its menu, or with Ctrl+C while it's open.",
+]
+
+pub const RELEASES: str = "https://github.com/Taanviir/paperview/releases/latest"
+priv const ASK: str = "https://api.github.com/repos/Taanviir/paperview/releases?per_page=10"
+pub const SETUP_FILE: str = "Paperview-Blood-Setup.exe"
+/// How long between looks, in seconds.
+priv const EVERY: i64 = 21600
+
+pub enum Update { Unknown, Asking, Newest, Getting { version: str }, Ready { version: str }, Out { version: str }, Failed }
+
+@derive(std.Json)
+priv struct Asset { pub name: str = "", pub browser_download_url: str = "", pub digest: str = "", pub size: u64 = 0 }
+@derive(std.Json)
+priv struct Release { pub tag_name: str = "", pub draft: bool = false, pub prerelease: bool = false, pub assets: Vec<Asset> = [] }
+
+/// A newer version that has this program's installer.
+pub struct Found { pub version: str, pub url: str, pub sha: str }
+
+/// Whether `a` is a later version than `b`.
+pub fn is_newer(a: str, b: str) -> bool {
+    let x: Vec<u64> = []
+    for p in a.split(".") { let n: Option<u64> = try std.num.parse_u64(p); x.push(n ?? 0) }
+    let y: Vec<u64> = []
+    for p in b.split(".") { let n: Option<u64> = try std.num.parse_u64(p); y.push(n ?? 0) }
+    for i in 0..std.num.max(x.len(), y.len()) {
+        let m = if i < x.len() { x[i] } else { 0 }
+        let n = if i < y.len() { y[i] } else { 0 }
+        if m != n { return m > n }
+    }
+    false
+}
+
+/// Reads GitHub's list of releases. None when it can't be read. Only a file with a checksum, from
+/// where releases are kept, is ever taken.
+pub fn newest(list: str) -> Option<Option<Found>> {
+    let got: Option<Vec<Release>> = try std.json.decode<Vec<Release>>(list)
+    let .Some(all) = got else { return .None }
+    let best: Option<Found> = .None
+    let top = VERSION
+    for r in all {
+        if r.draft || r.prerelease { continue }
+        let v = if r.tag_name.starts_with("v") { r.tag_name[1..r.tag_name.len()].clone() } else { r.tag_name.clone() }
+        if !is_newer(v, top) { continue }
+        for a in r.assets {
+            if a.name != SETUP_FILE || !a.digest.starts_with("sha256:") || a.digest.len() != 71 { continue }
+            if !a.browser_download_url.starts_with("https://github.com/Taanviir/paperview/releases/download/") { continue }
+            top = v.clone()
+            best = .Some(Found { version: v.clone(), url: a.browser_download_url.clone(), sha: a.digest[7..71].lower() })
+        }
+    }
+    .Some(best)
+}
+
+/// Looks for updates between frames. An installed copy gets the new one and checks it. Another only
+/// says it's out.
+pub struct Updater {
+    pub installed: bool = false
+    priv next: i64 = 0
+    priv busy: bool = false
+    priv found: Option<Found> = .None
+}
+
+pub fn list_file() -> str needs { std.sys.Env } { join(home(), "releases.json") }
+pub fn setup_file() -> str needs { std.sys.Env } { join(join(home(), "update"), SETUP_FILE) }
+
+/// Asks again now, unless it's at it.
+pub fn Updater.ask(mut u: Updater) { u.next = 0 }
+
+pub fn Updater.step(mut u: Updater, mut s: State, now: i64) needs { std.sys.Env, std.sys.Fs, winshell.Host } {
+    if u.busy {
+        let how: Option<winshell.Fetch> = try winshell.Host.fetched()
+        if how == .Some(.Busy) { return }
+        u.busy = false
+        if how != .Some(.Done) { s.update = .Failed; u.found = .None; return }
+        if u.found is .Some(f) {
+            // The checksum came from GitHub over its own connection. A file that isn't that is thrown away.
+            let bytes: Option<Vec<u8>> = try std.sys.Fs.read(setup_file())
+            let good = if bytes is .Some(b) { hash_of(b.view_of()) == f.sha } else { false }
+            if good { s.update = .Ready { version: f.version.clone() } } else { let _: Option<()> = try std.sys.Fs.remove(setup_file()); s.update = .Failed }
+            return
+        }
+        let text: Option<str> = try std.sys.Fs.read_text(list_file())
+        let _: Option<()> = try std.sys.Fs.remove(list_file())
+        let .Some(t) = text else { s.update = .Failed; return }
+        let .Some(got) = newest(t) else { s.update = .Failed; return }
+        let .Some(f) = got else { s.update = .Newest; return }
+        if !u.installed { s.update = .Out { version: f.version.clone() }; return }
+        let ready: Option<()> = try std.sys.Fs.make_dir_all(dir_name(setup_file()))
+        let sent: Option<()> = if ready.is_some() { try winshell.Host.fetch(f.url, setup_file()) } else { .None }
+        if sent.is_none() { s.update = .Failed; return }
+        s.update = .Getting { version: f.version.clone() }
+        u.found = .Some(f.clone())
+        u.busy = true
+        return
+    }
+    // The voice comes the same way, one download at a time.
+    if s.update is .Ready { .. } || now < u.next || s.aloud.is_some() { return }
+    u.next = now + EVERY
+    u.found = .None
+    let here: Option<()> = try std.sys.Fs.make_dir_all(home())
+    let sent: Option<()> = if here.is_some() { try winshell.Host.fetch(ASK, list_file()) } else { .None }
+    if sent.is_none() { s.update = .Failed; return }
+    s.update = .Asking
+    u.busy = true
+}
+
+pub fn update_text(u: Update) -> str {
+    match u {
+        .Unknown => ""
+        .Asking => "Looking for a new version"
+        .Newest => "You have the newest version."
+        .Getting { version } => "Getting version $version"
+        .Ready { version } => "Version $version is ready. Paperview closes, updates and opens again."
+        .Out { version } => "Version $version is out. This copy runs from a folder, so get the new one from the download page."
+        .Failed => "Couldn't look for a new version. Check your internet connection."
+    }
+}
+
+/// The questions on the first start.
+pub struct Setup { pub step: u64 = 0, pub picked: [bool; 3] = [false; 3] }

@@ -1,0 +1,247 @@
+/// The sidebar: pinned folders, and the list with its mouse and keys. Where things are
+/// is worked out here, so a click, a right click and a drop all find the same row.
+namespace paperview
+
+pub const SIDE_PAD: f32 = 8.0
+pub const SIDE_WIDE: f32 = 250.0
+/// The eye at the end of a folder's row.
+pub const EYE: f32 = 30.0
+
+pub fn row_h(s: State) -> f32 { snap(s, 28.0) }
+/// The line with the opened folder's name, over its files.
+pub fn name_h(s: State) -> f32 { snap(s, 34.0) }
+
+/// Pinned folders are rows like the rest, with some room after them.
+pub fn pins_h(s: State) -> f32 { if s.pins.is_empty() { 0.0 } else { s.pins.len().to_f32() * row_h(s) + snap(s, 10.0) } }
+
+/// Whether the open file is of a kind that can have headings.
+pub fn has_outline(s: State) -> bool { s.folder.is_none() && s.edit.is_none() && s.doc.pages.len() > 0 && !s.picture && (s.leaves.len() > 1 || s.joined && kind_of(s.path) == .Text) }
+
+/// The two words over the list: its files, or the headings.
+pub fn seg_h(s: State) -> f32 { if has_outline(s) { snap(s, 38.0) } else { 0.0 } }
+
+pub fn pins_top(s: State) -> f32 { bar_h(s) + seg_h(s) }
+pub fn list_top(s: State) -> f32 { pins_top(s) + pins_h(s) + name_h(s) }
+pub fn list_h(s: State) -> f32 { s.win_h - list_top(s) - 6.0 }
+
+pub fn settle_side(mut s: State) {
+    let most = s.tree.rows.len().to_f32() * row_h(s) - list_h(s)
+    if s.side_scroll > most { s.side_scroll = most }
+    if !(s.side_scroll > 0.0) { s.side_scroll = 0.0 }
+}
+
+/// The rows in view, first and one past the last.
+pub fn side_rows(s: State) -> (u64, u64) {
+    let first = (s.side_scroll / row_h(s)).to_u64()
+    let end = ((s.side_scroll + list_h(s)) / row_h(s)).to_u64() + 1
+    (std.num.min(first, s.tree.rows.len()), std.num.min(end, s.tree.rows.len()))
+}
+
+pub fn show_row(mut s: State, i: u64) {
+    let y = i.to_f32() * row_h(s)
+    if y < s.side_scroll { s.side_scroll = y }
+    if y + row_h(s) > s.side_scroll + list_h(s) { s.side_scroll = y + row_h(s) - list_h(s) }
+    settle_side(mut s)
+}
+
+@derive(Copy, Eq, Show)
+pub enum Under { Nothing, Row { i: u64 }, Pin { i: u64 }, Card { i: u64 }, Cards, Name }
+
+/// What's at a point of the window.
+pub fn under(s: State, x: f32, y: f32) -> Under {
+    if s.present { return .Nothing }
+    let left = side_room(s)
+    if x < (if side_shown(s) { side_w(s) } else { 0.0 }) {
+        let top = pins_top(s)
+        if s.outlined && has_outline(s) { return .Nothing }
+        if y < top { return .Nothing }
+        if y < top + pins_h(s) {
+            let i = ((y - top) / row_h(s)).to_u64()
+            return if i < s.pins.len() { .Pin { i: i } } else { .Nothing }
+        }
+        if y < list_top(s) { return .Name }
+        let i = ((y - list_top(s) + s.side_scroll) / row_h(s)).to_u64()
+        return if i < s.tree.rows.len() { .Row { i: i } } else { .Nothing }
+    }
+    if s.folder is .Some(f) {
+        if s.quick.is_some() || s.deep.is_some() || s.keys || s.settings || s.panel.is_some() { return .Nothing }
+        let top = s.win_h - viewer_h(s)
+        if y < top { return .Nothing }
+        let n = across(s)
+        let cx = x - left - cards_left(s)
+        let cy = y - top + f.scroll - MARGIN
+        if cx < 0.0 || cy < 0.0 { return .Cards }
+        let col = (cx / (CARD_W + CARD_GAP)).to_u64()
+        let row = (cy / (CARD_H + CARD_GAP)).to_u64()
+        let i = row * n + col
+        let on = col < n && cx - col.to_f32() * (CARD_W + CARD_GAP) < CARD_W && cy - row.to_f32() * (CARD_H + CARD_GAP) < CARD_H
+        return if on && i < f.cards.len() { .Card { i: i } } else { .Cards }
+    }
+    .Nothing
+}
+
+/// The file or folder there, and whether it's a folder. The space around the cards is their folder.
+pub fn thing_at(s: State, at: Under) -> Option<(str, bool)> {
+    match at {
+        .Row { i } => if i < s.tree.rows.len() { .Some((s.tree.rows[i].path.clone(), s.tree.rows[i].is_dir)) } else { .None }
+        .Pin { i } => if i < s.pins.len() { .Some((s.pins[i].clone(), true)) } else { .None }
+        .Card { i } => match s.folder { .Some(f) => if i < f.cards.len() { .Some((f.cards[i].path.clone(), f.cards[i].is_dir)) } else { .None }, .None => .None }
+        .Cards => match s.folder { .Some(f) => .Some((f.dir.clone(), true)), .None => .None }
+        .Name => if s.tree.root != "" { .Some((s.tree.root.clone(), true)) } else { .None }
+        .Nothing => .None
+    }
+}
+
+/// What the mouse went down on, until it's let go.
+pub struct Press {
+    pub from: Under
+    pub path: str
+    pub is_dir: bool
+    pub x: f32
+    pub y: f32
+    pub to_x: f32 = 0.0
+    pub to_y: f32 = 0.0
+    pub dragging: bool = false
+}
+
+/// The files a drag, a cut or a move is about: everything selected when `path` is part of that.
+pub fn with_picked(s: State, path: str) -> Vec<str> {
+    if s.folder is .Some(f) { if f.picked.contains(path) { return f.picked.clone() } }
+    [path.clone()]
+}
+
+pub fn press(mut s: State, x: f32, y: f32, ctrl: bool, shift: bool) {
+    let at = under(s, x, y)
+    let .Some((path, is_dir)) = thing_at(s, at) else { return }
+    if at is .Card { i } {
+        if ctrl || shift { pick_card(mut s, i, shift); return }
+    }
+    if at is .Cards {
+        if std.mem.take(mut s.folder) is .Some(f) { f.picked.clear(); s.folder = .Some(move f) }
+        return
+    }
+    s.press = .Some(Press { from: at, path: path, is_dir: is_dir, x: x, y: y, to_x: x, to_y: y })
+}
+
+pub fn press_move(mut s: State, x: f32, y: f32) {
+    if std.mem.take(mut s.press) is .Some(p) {
+        p.to_x = x
+        p.to_y = y
+        if (x - p.x).abs() > 6.0 || (y - p.y).abs() > 6.0 { p.dragging = true }
+        // Out of the window, it becomes a drag other programs can take.
+        if p.dragging && !(p.from is .Pin { .. }) && (x < 0.0 || y < 0.0 || x >= s.win_w || y >= s.win_h) {
+            s.dragged = with_picked(s, p.path)
+            s.todo.push(.DragOut { paths: s.dragged.clone() })
+            return
+        }
+        s.press = .Some(move p)
+    }
+}
+
+/// The folder something held over a point would go into.
+pub fn drop_dir(s: State, x: f32, y: f32) -> Option<str> {
+    let .Some((path, is_dir)) = thing_at(s, under(s, x, y)) else { return .None }
+    if is_dir { .Some(path) } else { .None }
+}
+
+pub fn press_up(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let .Some(p) = std.mem.take(mut s.press) else { return }
+    if p.dragging {
+        if p.from is .Pin { i } {
+            if under(s, p.to_x, p.to_y) is .Pin { i: to } { move_pin(mut s, i, to) }
+            return
+        }
+        if drop_dir(s, p.to_x, p.to_y) is .Some(dir) {
+            if dir != p.path { s.todo.push(.Move { paths: with_picked(s, p.path), dir: dir, undo: false }) }
+        }
+        return
+    }
+    match p.from {
+        .Row { i } => {
+            s.side_focus = true
+            s.side_on = p.path.clone()
+            if i >= s.tree.rows.len() || s.tree.rows[i].path != p.path { return }
+            if p.is_dir && p.x > side_w(s) - EYE - 6.0 { on(mut s, .HideFolder { path: p.path.clone() }, mut cmds); return }
+            if p.is_dir && p.x < 28.0 + 14.0 * s.tree.rows[i].depth.to_f32() { s.todo.push(.Toggle { row: i }); return }
+            if p.is_dir && !s.tree.rows[i].open { s.todo.push(.Toggle { row: i }) }
+            s.todo.push(if p.is_dir { Todo.Browse { dir: p.path.clone() } } else { .OpenPath { path: p.path.clone() } })
+        }
+        .Pin { .. } => s.todo.push(.GoTo { dir: p.path.clone() })
+        .Card { i } => {
+            s.side_focus = false
+            on(mut s, .CardPick { index: i }, mut cmds)
+        }
+        _ => {}
+    }
+}
+
+priv fn move_pin(mut s: State, from: u64, to: u64) {
+    if from == to || to >= s.pins.len() { return }
+    if s.pins.try_remove(from) is .Some(p) { let _: Option<()> = try s.pins.insert(to, move p) }
+}
+
+/// The row the keyboard is on: the one last moved to, or the open file's.
+pub fn side_row(s: State) -> Option<u64> {
+    if s.side_on != "" { if row_of(s.tree, s.side_on) is .Some(i) { return .Some(i) } }
+    row_of(s.tree, s.path)
+}
+
+pub fn side_go(mut s: State, i: u64) {
+    if i >= s.tree.rows.len() { return }
+    s.side_on = s.tree.rows[i].path.clone()
+    show_row(mut s, i)
+    if !s.tree.rows[i].is_dir { s.side_next = s.side_on.clone() }
+}
+
+pub fn side_move(mut s: State, by: i64) {
+    let n = s.tree.rows.len()
+    if n == 0 { return }
+    let to = match side_row(s) { .Some(i) => i.to_i64() + by, .None => 0 }
+    side_go(mut s, (if to < 0 { 0i64 } else if to >= n.to_i64() { n.to_i64() - 1 } else { to }).to_u64())
+}
+
+/// Right unfolds a folder, then steps into it. Left folds it, or goes to the folder it's in.
+/// False on a file, where the arrows step through the files.
+pub fn side_fold(mut s: State, open: bool) -> bool {
+    let .Some(i) = side_row(s) else { return false }
+    if !s.tree.rows[i].is_dir { return false }
+    if s.tree.rows[i].open != open {
+        s.todo.push(.Toggle { row: i })
+        return true
+    }
+    if open { side_move(mut s, 1); return true }
+    let depth = s.tree.rows[i].depth
+    let k = i
+    while k > 0 { k -= 1; if s.tree.rows[k].depth < depth { side_go(mut s, k); break } }
+    true
+}
+
+/// The next row that starts with a letter.
+pub fn side_letter(mut s: State, text: str) {
+    let n = s.tree.rows.len()
+    if n == 0 { return }
+    let from = side_row(s) ?? n - 1
+    let want = text.lower()
+    for k in 1..=n {
+        let i = (from + k) % n
+        if s.tree.rows[i].name.lower().starts_with(want) { side_go(mut s, i); return }
+    }
+}
+
+/// What has a scrollbar of its own.
+@derive(Copy, Eq)
+pub enum Scroller { Side, Cards }
+
+/// How long a scrollbar's thumb is and how far down it, in a view `room` high. None when all of
+/// `long` is in view.
+pub fn thumb_of(room: f32, long: f32, at: f32) -> Option<(f32, f32)> {
+    if long <= room + 0.5 || room < 60.0 { return .None }
+    let h = std.f32.max(room * room / long, 32.0)
+    .Some((h, (room - h) * at / (long - room)))
+}
+
+/// A thumb moved this far from where it was taken hold of: how far that scrolls.
+pub fn thumb_scroll(room: f32, long: f32, by: f32) -> f32 {
+    let h = std.f32.max(room * room / long, 32.0)
+    if room > h { by * (long - room) / (room - h) } else { 0.0 }
+}

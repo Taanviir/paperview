@@ -1,0 +1,63 @@
+/// Moving files and folders, and what Paperview remembers about them going along.
+namespace paperview
+
+/// Where a path is after `from` became `to`: itself, the moved thing, or something inside it.
+pub fn moved(path: str, from: str, to: str) -> str {
+    if path == from { return to.clone() }
+    if is_inside(path, from) { "$to${path[from.len()..path.len()]}" } else { path.clone() }
+}
+
+priv fn touches(path: str, paths: Vec<str>) -> bool {
+    for p in paths { if path == p || is_inside(path, p) { return true } }
+    false
+}
+
+/// Moves what it can and says what stayed. Nothing is ever replaced.
+pub fn move_files(mut s: State, paths: Vec<str>, dir: str, undo: bool) needs { winshell.Host } {
+    let going: Vec<str> = []
+    for p in paths { if dir_name(p) != dir && p != dir { going.push(p.clone()) } }
+    if going.is_empty() { return }
+    if s.changed && touches(s.path, going) { s.toast = "Save your changes to ${base_name(s.path)} first."; return }
+    let done: Vec<(str, str)> = []
+    let wrong = ""
+    let stayed: u64 = 0
+    for p in going {
+        try {
+            let to = winshell.Host.move_to(p, dir)?
+            done.push((p.clone(), to))
+        } catch { e => { stayed += 1; if wrong == "" { wrong = e.text(base_name(p)) } } }
+    }
+    s.cut.clear()
+    if std.mem.take(mut s.folder) is .Some(f) { f.picked.clear(); s.folder = .Some(move f) }
+    for d in done { follow_move(mut s, d.0, d.1) }
+    let what = if done.len() == 1 { base_name(done[0].1) } else { "${done.len()} items" }
+    let into = if base_name(dir) == "" { dir.clone() } else { base_name(dir) }
+    let said = if done.is_empty() { "" } else if undo { "Moved $what back." } else { "Moved $what to $into. Ctrl+Z undoes it." }
+    if stayed > 1 { wrong = "$wrong ${stayed - 1} more stayed too." }
+    s.toast = "$said $wrong".trim().clone()
+    if done.len() > 0 {
+        if !undo { s.moves.push(move done) }
+        s.todo.push(.Reread)
+    }
+}
+
+/// Everything kept by path goes with the file.
+pub fn follow_move(mut s: State, from: str, to: str) {
+    s.path = moved(s.path, from, to)
+    s.side_on = moved(s.side_on, from, to)
+    for i in 0..s.past.len() { s.past[i] = moved(s.past[i], from, to) }
+    for i in 0..s.ahead.len() { s.ahead[i] = moved(s.ahead[i], from, to) }
+    for i in 0..s.recent.len() { s.recent[i] = moved(s.recent[i], from, to) }
+    for i in 0..s.pins.len() { s.pins[i] = moved(s.pins[i], from, to) }
+    for i in 0..s.spots.len() { s.spots[i].path = moved(s.spots[i].path, from, to) }
+    for i in 0..s.tree.rules.paths.len() { s.tree.rules.paths[i] = moved(s.tree.rules.paths[i], from, to) }
+    for i in 0..s.tree.rows.len() { s.tree.rows[i].path = moved(s.tree.rows[i].path, from, to) }
+    s.tree.root = moved(s.tree.root, from, to)
+    if std.mem.take(mut s.folder) is .Some(f) { f.dir = moved(f.dir, from, to); s.folder = .Some(move f) }
+}
+
+pub fn undo_move(mut s: State) needs { winshell.Host } {
+    let .Some(last) = s.moves.try_pop() else { s.toast = "Nothing to undo."; return }
+    for m in last { move_files(mut s, [m.1.clone()], dir_name(m.0), true) }
+    if last.len() > 1 { s.toast = "Moved ${last.len()} items back." }
+}

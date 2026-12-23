@@ -1,0 +1,149 @@
+/// Menus, and the small box that asks for a name or a page.
+namespace paperview
+
+@derive(Eq)
+pub struct Entry { pub icon: str = "", pub label: str = "", pub key: str = "", pub msg: Option<Msg> = .None }
+
+/// `on` is one past the last until the keyboard picks something.
+pub struct Menu { pub entries: Vec<Entry>, pub x: f32, pub y: f32, pub on: u64 = 999 }
+
+pub const MENU_W: f32 = 290.0
+pub const ENTRY_H: f32 = 32.0
+pub const LINE_H: f32 = 9.0
+pub const MENU_PAD: f32 = 5.0
+
+pub enum AskKind { Rename { path: str }, NewFolder { dir: str } }
+pub struct AskBox { pub kind: AskKind, pub text: str = "", pub wrong: str = "" }
+
+fn entry(icon: str, label: str, key: str, move msg: Msg) -> Entry { Entry { icon: icon.clone(), label: label.clone(), key: key.clone(), msg: .Some(move msg) } }
+
+priv fn line(mut m: Vec<Entry>) { if m.len() > 0 && m[m.len() - 1].msg.is_some() { m.push(Entry {}) } }
+
+pub fn menu_h(m: Menu) -> f32 {
+    let h = 2.0 * MENU_PAD
+    for e in m.entries { h += if e.msg.is_some() { ENTRY_H } else { LINE_H } }
+    h
+}
+
+/// Opens a menu by a point, moved so all of it is in the window.
+pub fn show_menu(mut s: State, move entries: Vec<Entry>, x: f32, y: f32) {
+    while entries.len() > 0 && entries[entries.len() - 1].msg.is_none() { let _ = entries.try_pop() }
+    if entries.is_empty() { return }
+    let m = Menu { entries: move entries, x: x, y: y }
+    let h = menu_h(m)
+    if m.x + MENU_W > s.win_w - 6.0 { m.x = s.win_w - 6.0 - MENU_W }
+    if m.y + h > s.win_h - 6.0 { m.y = s.win_h - 6.0 - h }
+    if m.x < 6.0 { m.x = 6.0 }
+    if m.y < 6.0 { m.y = 6.0 }
+    s.menu = .Some(move m)
+}
+
+pub fn menu_step(mut s: State, down: bool) {
+    if std.mem.take(mut s.menu) is .Some(m) {
+        let n = m.entries.len()
+        let i = if m.on < n { m.on } else if down { n - 1 } else { 0u64 }
+        for _ in 0..n {
+            i = if down { (i + 1) % n } else { (i + n - 1) % n }
+            if m.entries[i].msg.is_some() { break }
+        }
+        m.on = i
+        s.menu = .Some(move m)
+    }
+}
+
+/// Everything for what's open, behind the ... button.
+pub fn more_menu(s: State) -> Vec<Entry> {
+    let m: Vec<Entry> = []
+    let read = s.doc.pages.len() > 0 && s.edit.is_none()
+    if s.folder is .Some(f) {
+        m.push(entry("newfolder", "New folder", "Ctrl+Shift+N", .NewFolderAsk))
+        line(mut m)
+    } else {
+        if findable(s) { m.push(entry("search", "Find", "Ctrl+F", .FindOpen)) }
+        if kind_of(s.path) == .Web && s.edit.is_none() {
+            m.push(entry("code", if s.web.is_some() { "Show the code" } else { "Show the page" }, "Ctrl+Shift+V", .Web { ask: .Code }))
+            m.push(entry("external", "Open in browser", "", .OpenBrowser))
+        }
+        if read {
+            m.push(entry("present", "Present", "Shift+F5", .Present))
+        }
+        if (read || s.table.is_some() || s.web.is_some()) && s.edit.is_none() {
+            m.push(entry("export", "Export PDF", if s.joined { "" } else { "Ctrl+E" }, .Export))
+            m.push(entry("print", "Print", "Ctrl+Shift+P", .Print))
+        }
+        if s.picture || kind_of(s.path) == .Pdf && read { m.push(entry("turn", "Turn", "Ctrl+R", .Turn { right: true })) }
+        if s.turn != 0 { m.push(entry("save", "Save turned copy", "Ctrl+S", .Save)) }
+        if s.path != "" { m.push(entry("info", "Details", "Ctrl+I", .Info)) }
+        if read && !s.picture { m.push(entry("compare", "Compare with", "Ctrl+D", .CompareWith)) }
+        line(mut m)
+    }
+    m.push(entry("settings", "Settings", "", .Settings))
+    m
+}
+
+pub fn side_menu(s: State) -> Vec<Entry> {
+    let m: Vec<Entry> = []
+    m.push(entry("cards", "Browse this folder", "Ctrl+G", .BrowseTo { dir: s.tree.root.clone() }))
+    line(mut m)
+    m.push(if s.tree.rules.newest { entry("sort", "Sort by name", "", .Newest) } else { entry("sort", "Sort by newest", "", .Newest) })
+    m.push(entry("above", "Collapse all folders", "", .Collapse))
+    m.push(entry("turn", "Refresh", "F5", .Refresh))
+    line(mut m)
+    m.push(entry(if s.tree.rules.show { "hidden" } else { "eye" }, if s.tree.rules.show { "Leave out hidden folders" } else { "Show hidden folders" }, "Ctrl+Alt+H", .HideShown))
+    let root = s.tree.root.clone()
+    m.push(if s.pins.contains(root) { entry("pin", "Unpin from sidebar", "", .PinDrop { path: root }) } else { entry("pin", "Pin to sidebar", "", .PinAdd { path: root }) })
+    m
+}
+
+/// For a file or folder that was right-clicked. A folder's own space has no row to act on.
+pub fn file_menu(s: State, at: Under, path: str, is_dir: bool) -> Vec<Entry> {
+    let m: Vec<Entry> = []
+    let many = with_picked(s, path)
+    let itself = !(at is .Cards) && !(at is .Name)
+    let pinned = s.pins.contains(path)
+    if !is_dir && many.len() == 1 { m.push(entry("external", "Open in its usual app", "", .OpenUsual { path: path.clone() })) }
+    if is_dir && itself { m.push(entry("folder", "Open this folder", "", .OpenHere { dir: path.clone() })) }
+    m.push(entry("external", "Show in Explorer", "", .RevealPath { path: path.clone() }))
+    m.push(entry("copy", "Copy path", "", .CopyPath { path: path.clone() }))
+    if !is_dir && many.len() == 1 && kind_of(path) == .Image { m.push(entry("image", "Copy image", "", .CopyImage { path: path.clone() })) }
+    if is_dir {
+        m.push(if pinned { entry("pin", "Unpin", "", .PinDrop { path: path.clone() }) } else { entry("pin", "Pin to sidebar", "", .PinAdd { path: path.clone() }) })
+        if itself && !(at is .Pin { .. }) {
+            line(mut m)
+            m.push(entry("hidden", if s.tree.rules.has(path) { "Show this folder again" } else { "Hide this folder" }, "Ctrl+H", .HideFolder { path: path.clone() }))
+            m.push(entry("hidden", "Hide every “${shorten(base_name(path), 14)}”", "Ctrl+Shift+H", .HideName { name: base_name(path) }))
+        }
+    }
+    line(mut m)
+    if itself && !(at is .Pin { .. }) {
+        if many.len() == 1 { m.push(entry("edit", "Rename", "", .RenameAsk { path: path.clone() })) }
+        m.push(entry("cut", if many.len() == 1 { "Cut" } else { "Cut ${many.len()} items" }, "Ctrl+X", .Cut { paths: many.clone() }))
+        m.push(entry("right", "Move to", "Ctrl+M", .MoveAsk { paths: many.clone() }))
+    }
+    if is_dir && s.cut.len() > 0 { m.push(entry("below", "Paste here", "Ctrl+V", .Paste { dir: path.clone() })) }
+    if at is .Cards { m.push(entry("newfolder", "New folder", "Ctrl+Shift+N", .NewFolderAsk)) }
+    m
+}
+
+/// For the page itself.
+pub fn page_menu(s: State) -> Vec<Entry> {
+    let m: Vec<Entry> = []
+    if s.edit.is_some() {
+        m.push(entry("cut", "Cut", "Ctrl+X", .Edit { act: .Cut }))
+        m.push(entry("copy", "Copy", "Ctrl+C", .Edit { act: .Copy }))
+        m.push(entry("below", "Paste", "Ctrl+V", .Edit { act: .Paste }))
+        return m
+    }
+    if s.selected.is_some() {
+        m.push(entry("copy", "Copy", "Ctrl+C", .Copy))
+        if s.signable && !s.word && !s.picture && !s.deck { m.push(entry("highlight", "Highlight", "", .Highlight)) }
+        if !s.picture { m.push(entry("aloud", "Read aloud from here", "Ctrl+Shift+U", .ReadAloud)) }
+        line(mut m)
+    }
+    if s.path == "" { return m }
+    if s.picture { m.push(entry("image", "Copy image", "Ctrl+C", .CopyImage { path: s.path.clone() })) }
+    m.push(entry("external", "Open in its usual app", "", .OpenUsual { path: s.path.clone() }))
+    m.push(entry("external", "Show in Explorer", "Ctrl+Shift+E", .Reveal))
+    m.push(entry("copy", "Copy path", "", .CopyPath { path: s.path.clone() }))
+    m
+}

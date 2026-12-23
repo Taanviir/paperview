@@ -1,0 +1,31 @@
+/// Writes the app's own .ico, and those the installer gives each type of file in Explorer, from the same drawings
+/// the app uses: `Paperview.exe --write-icons FOLDER`.
+namespace paperview
+
+priv const NAMES: [str; 8] = ["word", "pdf", "slides", "sheet", "image", "video", "text", "code"]
+priv const SIDES: [u64; 7] = [16, 20, 24, 32, 48, 64, 256]
+
+/// An .ico holds the picture at several sizes, each a PNG.
+pub fn icon_file(kind: Option<u64>) -> Vec<u8> fails { svg.Error, image.Error } {
+    let head = std.bytes.Bytes.new()
+    let body: Vec<u8> = []
+    for b in [0u8, 0, 1, 0, 7, 0] { head.push_byte(b) }
+    for side in SIDES {
+        let x = if kind is .Some(k) { draw_file(k, side)? } else { draw_app(side)? }
+        let png = image.png_encode(image.Image { w: side.to_u32(), h: side.to_u32(), pixels: x.pixels.clone() })?
+        let at = 6 + 16 * SIDES.len() + body.len()
+        let small: u8 = if side == 256 { 0 } else { side.to_u8() }
+        for b in [small, small, 0u8, 0, 1, 0, 32, 0] { head.push_byte(b) }
+        for n in [png.len(), at] { for k in 0..4u64 { head.push_byte(((n >> (8 * k)) & 255).to_u8()) } }
+        for b in png { body.push(b) }
+    }
+    let out: Vec<u8> = head.view_of().to_vec()
+    for b in body { out.push(b) }
+    out
+}
+
+fn write_icons(to: str) needs { std.sys.Fs } fails { std.sys.IoError, svg.Error, image.Error } {
+    std.sys.Fs.make_dir_all(to)?
+    for n in NAMES { std.sys.Fs.write("$to/$n.ico", icon_file(.Some(file_named(n)))?)? }
+    std.sys.Fs.write("$to/app.ico", icon_file(.None)?)?
+}

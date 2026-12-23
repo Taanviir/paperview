@@ -1,0 +1,85 @@
+namespace paperview
+
+priv fn talk() -> State {
+    let p = page.Page { w: 300.0, h: 100.0 }
+    for (text, x, y) in [("Hello ", 10.0f64, 10.0f64), ("there. ", 70.0f64, 10.0f64), ("Second ", 10.0f64, 30.0f64), ("one.", 70.0f64, 30.0f64)] {
+        p.spans.push(page.Span { text: text.clone(), x: x, y: y, w: 50.0, h: 12.0 })
+    }
+    let s = State { win_w: 1000.0, win_h: 843.0 }
+    s.doc.pages.push(move p)
+    s.leaves.push(Leaf { w: 400.0, h: 133.0 })
+    s
+}
+
+test "a page is read by the sentence, and each is marked where it stands" {
+    let s = talk()
+    start_aloud(mut s)
+    let .Some(a) = s.aloud else { assert false; return }
+    assert a.pieces.len() == 2
+    assert text_of(s.doc, piece_range(a, 0)).trim() == "Hello there."
+    assert text_of(s.doc, piece_range(a, 1)).trim() == "Second one."
+}
+
+test "reading starts at the selected words" {
+    let s = talk()
+    s.selected = .Some(Range { from: Spot { page: 0, span: 3, at: 0 }, to: Spot { page: 0, span: 3, at: 3 } })
+    start_aloud(mut s)
+    let .Some(a) = s.aloud else { assert false; return }
+    assert a.at == 1
+}
+
+test "the voice is only downloaded after a yes, and a wrong file is thrown away" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?), media.Player.Memory, winshell.Host.Memory } {
+        let s = talk()
+        let d = Desk {}
+        let r = Reader {}
+        let lines = std.sync.Channel.unbounded<Line>()
+        start_aloud(mut s)
+        r.step(mut s, mut d, lines)
+        r.step(mut s, mut d, lines)
+        let .Some(a) = s.aloud else { assert false; return }
+        assert a.asking && a.getting.is_none()
+        assert winshell.MemoryControl.calls().len() == 0
+        send(mut s, .AloudGet)
+        r.step(mut s, mut d, lines)
+        assert winshell.MemoryControl.calls().len() == 1
+        let first = voice.files()[voice.files().len() - 1]
+        let part = "/app/Paperview Blood/voice/${first.name}.part"
+        let _: Option<()> = try std.sys.write_text(part, "not the voice")
+        r.step(mut s, mut d, lines)
+        assert s.aloud.is_none() && s.toast.contains("isn't the right one")
+        let left: Option<bool> = try std.sys.Fs.exists(part)
+        assert left == .Some(false)
+        std.sync.Channel.release(move lines)
+    }
+}
+
+test "headers, page numbers and contents dots aren't read, and nothing moves" {
+    let doc = page.Doc {}
+    for n in 0..3u64 {
+        let p = page.Page { w: 600.0, h: 800.0 }
+        for (text, y) in [("Annual report", 20.0f64), ("Page body $n. ", 300.0f64), ("Costs ...... 4", 320.0f64), ("$n", 780.0f64)] { p.spans.push(page.Span { text: text.clone(), x: 10.0, y: y, w: 100.0, h: 12.0 }) }
+        doc.pages.push(move p)
+    }
+    assert is_margin(doc, 1, 0) && is_margin(doc, 1, 3) && !is_margin(doc, 1, 1)
+    let a = Aloud { page: 1 }
+    load_page(mut a, doc, false, [(1, 295.0, 296.0)])
+    assert !a.text.contains("Annual") && !a.text.contains("..") && a.text.contains("Page body")
+    assert text_of(doc, piece_range(a, 0)).contains("Page body")
+}
+
+test "a click on a sentence goes on from it" {
+    let s = talk()
+    start_aloud(mut s)
+    aloud_from(mut s, Spot { page: 0, span: 3, at: 1 })
+    let .Some(a) = s.aloud else { assert false; return }
+    assert a.at == 1 && a.jump
+}
+
+test "a sentence made for a place that's been left isn't played" {
+    let r = Reader { asked: .Some((0, 1, 1.0, "af_heart")) }
+    r.hear(Said { page: 0, at: 0, voice: "af_heart", speed: 1.0, why: "x" })
+    assert r.asked.is_some() && r.trouble == ""
+    r.hear(Said { page: 0, at: 1, voice: "af_heart", speed: 1.0, why: "It broke." })
+    assert r.asked.is_none() && r.trouble == "It broke."
+}

@@ -1,0 +1,484 @@
+/// The editor on screen: a grid of equal cells, as code editors have, with long lines wrapped.
+/// Arabic and Hebrew are set as whole phrases inside it, so their letters still join.
+namespace paperview
+
+pub struct Edit {
+    pub e: Editor
+    /// Letters across, and the row each line starts on, with the number of rows at the end.
+    pub cols: u64 = 80
+    pub tops: Vec<u64> = [0, 1]
+    /// How far it's scrolled, in points.
+    pub scroll: f64 = 0.0
+    pub image: ui.ImageId = ui.ImageId.none()
+    pub px_w: u32 = 0
+    pub px_h: u32 = 0
+    pub drawn: Option<EditShot> = .None
+    /// The state of the colouring at the start of each line, as far as it's been worked out.
+    lexers: Vec<Option<syntax.Lexer>> = []
+    /// The file as it was read or last saved, to notice another program changing it.
+    pub base: str = ""
+    /// It was changed by another program while there are edits here.
+    pub conflict: bool = false
+    /// The user agreed to save it as UTF-8, as its own encoding lacks some letters.
+    pub widen: bool = false
+    /// Long lines go on in the next row. Otherwise the view moves sideways, by `side` points.
+    pub wrap: bool = true
+    pub side: f64 = 0.0
+    /// The size of the view in points, as it was last drawn.
+    pub wide: f64 = 400.0
+    pub tall: f64 = 400.0
+    /// The file as another program left it, by the line, and where it differs from the text here.
+    pub theirs: Vec<str> = []
+    pub clash: Vec<Clash> = []
+    pub on_clash: u64 = 0
+    pub clash_rev: u64 = 0
+    /// The `rev` that a copy was last kept of.
+    pub kept: u64 = 0
+}
+
+/// Lines `from` on, `mine` of them, stand where the file has its own from `their_from` on.
+@derive(Copy, Eq, Show)
+pub struct Clash { pub from: u64, pub mine: u64, pub their_from: u64, pub theirs: u64 }
+
+@derive(Copy, Eq)
+pub struct EditShot { looked: u64, side: f64, wrap: bool, on_clash: u64, clashes: u64, rev: u64, caret: Pos, anchor: Pos, scroll: f64, w: f32, h: f32, sharp: f32, dark: bool }
+
+@derive(Copy, Eq)
+pub enum EditAct {
+    Go { go: Go, select: bool }
+    Up { rows: u64, select: bool }
+    Down { rows: u64, select: bool }
+    Page { down: bool, select: bool }
+    Delete { go: Go }
+    Enter
+    Tab { out: bool }
+    Undo
+    Redo
+    All
+    Copy
+    Cut
+    Paste
+    Point { x: f32, y: f32, clicks: u32, select: bool }
+    Scroll { dy: f32 }
+    Side { dx: f32 }
+    /// Selects the word, then adds a caret at the next one like it.
+    AddNext
+    MoveLine { down: bool }
+    /// Left to the state, which knows the language.
+    Comment
+    Wrap
+}
+
+pub const SIZE: f64 = 10.5
+pub const ROW: f64 = 15.75
+/// Consolas is this wide, in ems.
+pub const CELL: f64 = 10.5 * 0.5498046875
+priv const TAB: u64 = 4
+
+priv fn wide(c: u32) -> bool {
+    (c >= 0x1100 && c < 0x1160) || (c >= 0x2e80 && c < 0xa4d0) || (c >= 0xac00 && c < 0xd7a4) || (c >= 0xf900 && c < 0xfb00) || (c >= 0xfe30 && c < 0xfe70) || (c >= 0xff00 && c < 0xff61) || (c >= 0x1f300 && c < 0x1fb00) || (c >= 0x20000 && c < 0x40000)
+}
+
+priv fn rtl(c: u32) -> bool { (c >= 0x590 && c < 0x900) || (c >= 0xfb1d && c < 0xfe00) || (c >= 0xfe70 && c < 0xff00) }
+
+/// How many cells a letter takes when it starts at cell `at`.
+priv fn cells_of(s: str, i: u64, c: u32, at: u64) -> u64 {
+    if c == '\t' { return TAB - at % TAB }
+    if joins(s, i) { return 0 }
+    if wide(c) { 2 } else { 1 }
+}
+
+/// Where each row of a line starts. Breaks fall after spaces when there are any.
+pub fn rows_of(s: str, cols: u64) -> Vec<u64> {
+    let out: Vec<u64> = [0]
+    // Every letter is at most as many bytes as cells or more, so a short line needs no look.
+    if s.len() <= cols && std.bytes.find_byte_opt(s, '\t') is .None { return out }
+    let cell: u64 = 0
+    let from: u64 = 0
+    let space: Option<u64> = .None
+    let i: u64 = 0
+    for ch in s.chars() {
+        let c: u32 = ch
+        let n: u64 = if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+        let need = cells_of(s, i, c, cell)
+        if cell + need > cols && i > from && c != ' ' {
+            let cut = match space { .Some(k) => if k > from { k } else { i }, .None => i }
+            out.push(cut)
+            from = cut
+            space = .None
+            cell = width_of(s, cut, i)
+            need = cells_of(s, i, c, cell)
+        }
+        cell += need
+        i += n
+        if c == ' ' || c == '\t' { space = .Some(i) }
+    }
+    out
+}
+
+/// Cells from byte `a` to byte `b`, where `a` starts a row.
+priv fn width_of(s: str, a: u64, b: u64) -> u64 {
+    let cell: u64 = 0
+    let i = a
+    for ch in s[a..b].chars() {
+        let c: u32 = ch
+        cell += cells_of(s, i, c, cell)
+        i += if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+    }
+    cell
+}
+
+/// Works the rows out again from the first line that changed, or all of them for a new width.
+pub fn Edit.lay_out(mut d: Edit, room: u64) {
+    let cols = if d.wrap { room } else { 1_000_000 }
+    let from = d.e.touched
+    if cols != d.cols { d.cols = cols; from = 0 }
+    if from >= d.e.lines.len() && d.tops.len() == d.e.lines.len() + 1 { return }
+    from = std.num.min(from, std.num.min(d.tops.len() - 1, d.e.lines.len()))
+    d.tops.truncate(from + 1)
+    let top = d.tops[from]
+    for i in from..d.e.lines.len() {
+        top += rows_of(d.e.lines[i], cols).len()
+        d.tops.push(top)
+    }
+    if d.lexers.len() > from + 1 { d.lexers.truncate(from + 1) }
+    d.e.touched = std.u64.MAX
+}
+
+pub fn Edit.gutter(d: Edit) -> f64 {
+    let n = d.e.lines.len()
+    let digits: u64 = 1
+    while n >= 10 { n /= 10; digits += 1 }
+    (std.num.max(digits, 2) + 3).to_f64() * CELL
+}
+
+/// The row and cell a place is shown at.
+pub fn Edit.seen_at(d: Edit, p: Pos) -> (u64, u64) {
+    let s = d.e.lines[p.line]
+    let rows = rows_of(s, d.cols)
+    let k = rows.len() - 1
+    while k > 0 && rows[k] > p.at { k -= 1 }
+    (d.tops[p.line] + k, width_of(s, rows[k], p.at))
+}
+
+/// The place nearest a row and a point across it, in cells.
+pub fn Edit.place(d: Edit, row: u64, across: f64) -> Pos {
+    let last = d.tops[d.tops.len() - 1] - 1
+    let r = std.num.min(row, last)
+    let line = index_of_row(d.tops, r)
+    let s = d.e.lines[line]
+    let rows = rows_of(s, d.cols)
+    let k = std.num.min(r - d.tops[line], rows.len() - 1)
+    let end = if k + 1 < rows.len() { rows[k + 1] } else { s.len() }
+    let cell: u64 = 0
+    let i = rows[k]
+    while i < end {
+        let next = after_letter(s, i)
+        let w = width_of(s, rows[k], next) - cell
+        if cell.to_f64() + w.to_f64() / 2.0 > across { break }
+        // The end of a wrapped row is the start of the next, which is where it would show.
+        if next >= end && k + 1 < rows.len() { break }
+        cell += w
+        i = next
+    }
+    Pos { line: line, at: i }
+}
+
+priv fn index_of_row(tops: Vec<u64>, row: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = tops.len() - 2
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2
+        if tops[mid] <= row { lo = mid } else { hi = mid - 1 }
+    }
+    lo
+}
+
+pub fn Edit.height(d: Edit) -> f64 { d.tops[d.tops.len() - 1].to_f64() * ROW + 12.0 }
+
+pub fn Edit.keep_in(mut d: Edit, view: f64) {
+    // The last line can come up to the middle.
+    let most = d.height() - view / 2.0
+    d.scroll = std.f64.max(std.f64.min(d.scroll, most), 0.0)
+}
+
+pub fn Edit.show_caret(mut d: Edit, view: f64) {
+    let (row, cell) = d.seen_at(d.e.caret)
+    if d.wrap { d.side = 0.0 } else {
+        let x = cell.to_f64() * CELL
+        let room = d.wide - d.gutter() - 3.0 * CELL
+        if x < d.side + 4.0 * CELL { d.side = std.f64.max(x - 8.0 * CELL, 0.0) }
+        if x > d.side + room { d.side = x - room + 8.0 * CELL }
+    }
+    let y = row.to_f64() * ROW + 6.0
+    if y < d.scroll + ROW { d.scroll = y - ROW }
+    if y + 2.0 * ROW > d.scroll + view { d.scroll = y + 2.0 * ROW - view }
+    d.keep_in(view)
+}
+
+/// Moves the caret by rows on the screen.
+priv fn Edit.climb(mut d: Edit, rows: u64, down: bool, select: bool) {
+    let (row, cell) = d.seen_at(d.e.caret)
+    let aim = d.e.aim ?? cell
+    let last = d.tops[d.tops.len() - 1] - 1
+    if !down && row == 0 { d.e.go(.Top, select); return }
+    if down && row == last { d.e.go(.Bottom, select); return }
+    let to = if down { std.num.min(row + rows, last) } else if row > rows { row - rows } else { 0 }
+    let p = d.place(to, aim.to_f64())
+    d.e.put(p, select)
+    d.e.aim = .Some(aim)
+}
+
+/// Does what a key or the mouse asks. `view` is the height in points. Copying is left to the loop.
+pub fn Edit.act(mut d: Edit, act: EditAct, view: f64) {
+    match act {
+        .Go { go, select } => d.e.go(go, select)
+        .Up { rows, select } => d.climb(rows, false, select)
+        .Down { rows, select } => d.climb(rows, true, select)
+        .Page { down, select } => {
+            let rows = std.f64.max(view / ROW - 2.0, 1.0).to_u64()
+            d.scroll += rows.to_f64() * ROW * (if down { 1.0 } else { -1.0 })
+            d.climb(rows, down, select)
+        }
+        .Delete { go } => d.e.delete(go)
+        .Enter => d.e.enter()
+        .Tab { out } => d.e.tab(out)
+        .Undo => d.e.step_back()
+        .Redo => d.e.step_forward()
+        .All => { d.e.put(Pos {}, false); d.e.go(.Bottom, true); return }
+        .Copy | .Cut | .Paste | .Comment => return
+        .AddNext => d.e.add_next()
+        .MoveLine { down } => d.e.move_lines(down)
+        .Wrap => { d.wrap = !d.wrap; d.side = 0.0; d.e.touched = 0 }
+        .Side { dx } => { if !d.wrap { d.side = std.f64.max(d.side + dx.to_f64(), 0.0) }; return }
+        .Scroll { dy } => { d.scroll += dy.to_f64(); d.keep_in(view); return }
+        .Point { x, y, clicks, select } => {
+            let row = (y.to_f64() + d.scroll - 6.0) / ROW
+            let p = d.place(if row > 0.0 { row.to_u64() } else { 0 }, (x.to_f64() - d.gutter() + d.side) / CELL)
+            d.e.one_caret()
+            if clicks == 2 { d.e.pick_word(p) }
+            else if clicks == 3 { d.e.put(Pos { line: p.line, at: 0 }, false); d.e.go(.LineEnd, true) }
+            else { d.e.put(p, select) }
+        }
+    }
+    d.lay_out(d.cols)
+    d.show_caret(view)
+}
+
+/// Draws the part of the text in view, `w` by `h` points.
+pub fn draw_editor(mut d: Edit, name: str, w: f64, h: f64, dark: bool, mut book: layout.Book) -> page.Page needs { layout.FontFiles } {
+    let look = if dark { textpage.dark() } else { textpage.light() }
+    let p = page.Page { w: w, h: h }
+    fill(mut p, 0.0, 0.0, w, h, look.paper)
+    let edge = d.gutter()
+    let gutter = edge - d.side
+    let spans: Vec<(Pos, Pos)> = [d.e.span()]
+    for o in d.e.others { spans.push(if earlier(o.0, o.1) { (o.0, o.1) } else { (o.1, o.0) }) }
+    let (a, b) = spans[0]
+    let rows = d.tops[d.tops.len() - 1]
+    let row = std.f64.max((d.scroll - 6.0) / ROW, 0.0).to_u64()
+    if row >= rows { return p }
+    let line = index_of_row(d.tops, row)
+    d.colour_to(name, line)
+    let mark = if dark { svg.rgba(0x3a, 0x4d, 0x7a, 255) } else { svg.rgba(0xc9, 0xd8, 0xfb, 255) }
+    let here = if dark { svg.rgba(0x2b, 0x2b, 0x31, 255) } else { svg.rgba(0xf5, 0xf6, 0xf9, 255) }
+    let mild = if dark { svg.rgba(0x3d, 0x36, 0x24, 255) } else { svg.rgba(0xff, 0xf6, 0xdc, 255) }
+    let warm = if dark { svg.rgba(0x5a, 0x4a, 0x22, 255) } else { svg.rgba(0xff, 0xe7, 0xa8, 255) }
+    let strong = svg.rgba(0xe0, 0x9a, 0x1a, 255)
+    let plain = layout.Style { family: textpage.CODE_FAMILY, size: SIZE, color: look.text }
+    let number = layout.Style { family: textpage.CODE_FAMILY, size: SIZE * 0.88, color: look.muted }
+    let i = line
+    while i < d.e.lines.len() {
+        let top = d.tops[i].to_f64() * ROW + 6.0 - d.scroll
+        if top > h { break }
+        let s = d.e.lines[i]
+        let starts = rows_of(s, d.cols)
+        if i == d.e.caret.line && a == b { fill(mut p, gutter - CELL, top, w - gutter + CELL, starts.len().to_f64() * ROW, here) }
+        for n in 0..d.clash.len() {
+            let k = d.clash[n]
+            if i >= k.from && i < k.from + k.mine { fill(mut p, 0.0, top, w, starts.len().to_f64() * ROW, if n == d.on_clash { warm } else { mild }) }
+            else if k.mine == 0 && i == k.from { fill(mut p, 0.0, top - 1.0, w, 2.0, if n == d.on_clash { strong } else { warm }) }
+        }
+        let lexer: Option<syntax.Lexer> = if i < d.lexers.len() { d.lexers[i] } else { .None }
+        let coloured = layout.Para {}
+        let scratch: Vec<syntax.Span> = []
+        // A line this long is data, and colouring it would take longer than drawing it.
+        if s.len() < 20000 { textpage.add_code(mut lexer, s, plain, look, mut scratch, mut coloured) } else { coloured.text(s, plain) }
+        if d.lexers.len() == i + 1 { d.lexers.push(lexer) }
+        for k in 0..starts.len() {
+            let y = top + k.to_f64() * ROW
+            if y + ROW < 0.0 { continue }
+            if y > h { break }
+            let end = if k + 1 < starts.len() { starts[k + 1] } else { s.len() }
+            for (a, b) in spans { if a != b && i >= a.line && i <= b.line {
+                let from = if i == a.line { std.num.max(a.at, starts[k]) } else { starts[k] }
+                let to = if i == b.line { std.num.min(b.at, end) } else { end }
+                if from <= to && from <= end {
+                    let x0 = width_of(s, starts[k], from).to_f64()
+                    let x1 = width_of(s, starts[k], to).to_f64() + (if i < b.line && k + 1 == starts.len() { 0.6 } else { 0.0 })
+                    fill(mut p, gutter + x0 * CELL, y, (x1 - x0) * CELL, ROW, mark)
+                }
+            } }
+            row_of_text(mut p, s, coloured, starts[k], end, gutter, y, mut book)
+        }
+        i += 1
+    }
+    let carets: Vec<Pos> = [d.e.caret]
+    for o in d.e.others { carets.push(o.1) }
+    for c in carets {
+        let (crow, ccell) = d.seen_at(c)
+        fill(mut p, gutter + ccell.to_f64() * CELL - 0.6, crow.to_f64() * ROW + 6.0 - d.scroll + 1.0, 1.4, ROW - 2.0, look.accent)
+    }
+    // The numbers go last, over what has moved sideways under them.
+    if d.side > 0.0 { fill(mut p, 0.0, 0.0, edge - CELL, h, look.paper) }
+    let k = line
+    while k < d.e.lines.len() {
+        let top = d.tops[k].to_f64() * ROW + 6.0 - d.scroll
+        if top > h { break }
+        let digits = "${k + 1}"
+        words_at(mut p, digits, number, edge - (digits.len().to_f64() * 0.88 + 1.6) * CELL, top + 0.9, mut book)
+        k += 1
+    }
+    p
+}
+
+/// Where two texts differ, by the line.
+pub fn clashes(mine: Vec<str>, theirs: Vec<str>) -> Vec<Clash> {
+    let top: u64 = 0
+    while top < mine.len() && top < theirs.len() && mine[top] == theirs[top] { top += 1 }
+    let end: u64 = 0
+    while end < mine.len() - top && end < theirs.len() - top && mine[mine.len() - 1 - end] == theirs[theirs.len() - 1 - end] { end += 1 }
+    let n = mine.len() - top - end
+    let m = theirs.len() - top - end
+    if n == 0 && m == 0 { return [] }
+    // Comparing every line with every other would take too long, so this is one place.
+    if n * m > 4_000_000 || n == 0 || m == 0 { return [Clash { from: top, mine: n, their_from: top, theirs: m }] }
+    let same = Vec.filled<u32>((n + 1) * (m + 1), 0)
+    for bi in 0..n {
+        let i = n - 1 - bi
+        for bj in 0..m {
+            let j = m - 1 - bj
+            same[i * (m + 1) + j] = if mine[top + i] == theirs[top + j] { same[(i + 1) * (m + 1) + j + 1] + 1 } else { std.num.max(same[(i + 1) * (m + 1) + j], same[i * (m + 1) + j + 1]) }
+        }
+    }
+    let out: Vec<Clash> = []
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < n || j < m {
+        if i < n && j < m && mine[top + i] == theirs[top + j] { i += 1; j += 1; continue }
+        let c = Clash { from: top + i, mine: 0, their_from: top + j, theirs: 0 }
+        while i < n || j < m {
+            if i < n && j < m && mine[top + i] == theirs[top + j] { break }
+            if j >= m || (i < n && same[(i + 1) * (m + 1) + j] >= same[i * (m + 1) + j + 1]) { i += 1; c.mine += 1 } else { j += 1; c.theirs += 1 }
+        }
+        out.push(c)
+    }
+    out
+}
+
+/// Settles one place: the text here becomes the file's, or counts as what the file has.
+pub fn Edit.settle_clash(mut d: Edit, k: u64, mine: bool) {
+    if k >= d.clash.len() { return }
+    let c = d.clash[k]
+    if mine {
+        let rows = d.theirs.slice(0, c.their_from)
+        for i in c.from..c.from + c.mine { rows.push(d.e.lines[i].clone()) }
+        for i in c.their_from + c.theirs..d.theirs.len() { rows.push(d.theirs[i].clone()) }
+        d.theirs = move rows
+    } else {
+        let text = std.text.join(d.theirs.slice(c.their_from, c.their_from + c.theirs), "\n")
+        d.e.one_caret()
+        if c.mine > 0 && c.theirs > 0 {
+            d.e.anchor = Pos { line: c.from, at: 0 }
+            d.e.caret = Pos { line: c.from + c.mine - 1, at: d.e.lines[c.from + c.mine - 1].len() }
+            d.e.replace(text, false)
+        } else if c.theirs > 0 {
+            if c.from < d.e.lines.len() { d.e.put(Pos { line: c.from, at: 0 }, false); d.e.replace("$text\n", false) }
+            else { d.e.go(.Bottom, false); d.e.replace("\n$text", false) }
+        } else if c.from + c.mine < d.e.lines.len() {
+            d.e.anchor = Pos { line: c.from, at: 0 }
+            d.e.caret = Pos { line: c.from + c.mine, at: 0 }
+            d.e.replace("", false)
+        } else {
+            d.e.anchor = if c.from > 0 { Pos { line: c.from - 1, at: d.e.lines[c.from - 1].len() } } else { Pos {} }
+            d.e.caret = Pos { line: d.e.lines.len() - 1, at: d.e.lines[d.e.lines.len() - 1].len() }
+            d.e.replace("", false)
+        }
+    }
+    d.find_clashes()
+}
+
+pub fn Edit.find_clashes(mut d: Edit) {
+    d.clash = clashes(d.e.lines, d.theirs)
+    d.clash_rev = d.e.rev
+    if d.on_clash >= d.clash.len() { d.on_clash = 0 }
+}
+
+/// Works out the colouring up to the first line in view.
+priv fn Edit.colour_to(mut d: Edit, name: str, line: u64) {
+    if d.lexers.is_empty() { d.lexers.push(textpage.lexer_for(ext_of(name))) }
+    if d.lexers[0] is .None { while d.lexers.len() <= line { d.lexers.push(.None) }; return }
+    while d.lexers.len() <= line {
+        let i = d.lexers.len() - 1
+        let l = d.lexers[i]
+        let scratch: Vec<syntax.Span> = []
+        let none = layout.Para {}
+        if d.e.lines[i].len() < 20000 { textpage.add_code(mut l, d.e.lines[i], layout.Style {}, textpage.light(), mut scratch, mut none) }
+        d.lexers.push(l)
+    }
+}
+
+/// Sets the bytes `from` to `to` of a line, piece by piece, each at its own cell.
+priv fn row_of_text(mut p: page.Page, s: str, coloured: layout.Para, from: u64, to: u64, x: f64, y: f64, mut book: layout.Book) needs { layout.FontFiles } {
+    let at: u64 = 0
+    for piece in coloured.pieces {
+        let .Text { text, style } = piece else { continue }
+        let a = std.num.max(at, from)
+        let b = std.num.min(at + text.len(), to)
+        at += text.len()
+        if a >= b { continue }
+        let i = a
+        while i < b {
+            // A run is letters of one cell, one wide letter, or a whole right-to-left phrase.
+            let j = i
+            let kind: u8 = 0
+            let phrase = i
+            let k = i
+            for ch in s[i..b].chars() {
+                let c: u32 = ch
+                let n: u64 = if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+                let this: u8 = if rtl(c) { 3 } else if c == '\t' { 4 } else if wide(c) { 2 } else { 1 }
+                if kind == 0 { kind = this }
+                else if kind == 3 { if this == 2 || this == 4 { break } }
+                else if this != kind && !joins(s, k) { break }
+                k += n
+                if kind == 3 { if this == 3 { phrase = k } } else { j = k }
+                if (kind == 2 || kind == 4) && !joins_next(s, k, b) { break }
+            }
+            if kind == 3 { j = phrase }
+            let left = width_of(s, from, i).to_f64() * CELL
+            if kind == 3 {
+                let room = (width_of(s, from, j) - width_of(s, from, i)).to_f64() * CELL
+                let para = layout.Para { rtl: true, align: .Left }
+                para.text(s[i..j].clone(), style)
+                let first = layout.set(para, 100000.0, mut book)
+                let natural = if first.lines.is_empty() { room } else { std.f64.max(first.lines[0].width, 1.0) }
+                let fit = layout.Para { rtl: true, align: .Left }
+                fit.text(s[i..j].clone(), layout.Style { stretch: std.f64.max(std.f64.min(room / natural, 1.6), 0.6), ..style.clone() })
+                let lines = layout.set(fit, 100000.0, mut book)
+                let _ = layout.draw(lines, 0, 1, x + left, y + (ROW - lines.height()) / 2.0, mut p, .None)
+            } else if kind != 4 { words_at(mut p, s[i..j].clone(), style, x + left, y, mut book) }
+            i = j
+        }
+    }
+}
+
+priv fn joins_next(s: str, at: u64, end: u64) -> bool { at < end && joins(s, at) }
+
+priv fn words_at(mut p: page.Page, text: str, style: layout.Style, x: f64, y: f64, mut book: layout.Book) needs { layout.FontFiles } {
+    if text.trim() == "" { return }
+    let para = layout.Para { align: .Left }
+    para.text(text, style)
+    let lines = layout.set(para, 100000.0, mut book)
+    if !lines.lines.is_empty() { let _ = layout.draw(lines, 0, 1, x, y + (ROW - lines.lines[0].height) / 2.0, mut p, .None) }
+}

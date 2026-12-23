@@ -1,0 +1,191 @@
+/// What changed between two versions of a document, word by word.
+namespace paperview
+
+/// A change: what the older file had there, and what the newer has.
+pub struct Hunk { pub old: Option<Range> = .None, pub new: Option<Range> = .None }
+
+pub struct Compare {
+    pub path: str
+    /// The open file is the older one, on the left.
+    pub open_is_old: bool = true
+    pub hunks: Vec<Hunk> = []
+    pub on: u64 = 0
+}
+
+pub struct Words { pub text: Vec<str> = [], pub at: Vec<Range> = [] }
+
+/// Past this many changes the best match isn't looked for any longer, and the whole part that
+/// differs is marked. It keeps two unrelated files from taking seconds.
+priv const MOST_EDITS: i64 = 3000
+
+pub fn words_in(doc: page.Doc) -> Words {
+    let w = Words {}
+    for i in 0..doc.pages.len() {
+        let (text, starts) = page_text(doc.pages[i])
+        let from: Option<u64> = .None
+        for k in 0..=text.len() {
+            let gap = k == text.len() || text.byte(k) == ' ' || text.byte(k) == '\n' || text.byte(k) == '\t'
+            if !gap { if from is .None { from = .Some(k) }; continue }
+            if from is .Some(a) {
+                w.text.push(text[a..k].clone())
+                w.at.push(Range { from: spot_in(starts, i, a, false), to: spot_in(starts, i, k, true) })
+            }
+            from = .None
+        }
+    }
+    w
+}
+
+/// Which words of `a` are gone from `b`, and which of `b` are new: Myers' algorithm, after setting
+/// aside what the two share at the start and end.
+pub fn diff_words(a: Vec<str>, b: Vec<str>) -> (Vec<bool>, Vec<bool>) {
+    let gone = Vec.filled<bool>(a.len(), false)
+    let new = Vec.filled<bool>(b.len(), false)
+    let start: u64 = 0
+    while start < a.len() && start < b.len() && a[start] == b[start] { start += 1 }
+    let ea = a.len()
+    let eb = b.len()
+    while ea > start && eb > start && a[ea - 1] == b[eb - 1] { ea -= 1; eb -= 1 }
+    let n = (ea - start).to_i64()
+    let m = (eb - start).to_i64()
+    if n == 0 || m == 0 {
+        for i in start..ea { gone[i] = true }
+        for i in start..eb { new[i] = true }
+        return (gone, new)
+    }
+    let most = if n + m < MOST_EDITS { n + m } else { MOST_EDITS }
+    let mid = most + 1
+    let v = Vec.filled<i64>((2 * most + 3).to_u64(), 0)
+    // Of each step only the part it could have changed is kept, -d to d.
+    let trail: Vec<Vec<i32>> = []
+    let found: Option<i64> = .None
+    let d: i64 = 0
+    while d <= most && found is .None {
+        let kept: Vec<i32> = Vec.with_capacity<i32>((2 * d + 3).to_u64())
+        for k in -d - 1..=d + 1 { kept.push(v[(mid + k).to_u64()].to_i32()) }
+        trail.push(move kept)
+        let k = -d
+        while k <= d {
+            let down = k == -d || (k != d && v[(mid + k - 1).to_u64()] < v[(mid + k + 1).to_u64()])
+            let x = if down { v[(mid + k + 1).to_u64()] } else { v[(mid + k - 1).to_u64()] + 1 }
+            let y = x - k
+            while x < n && y < m && a[start + x.to_u64()] == b[start + y.to_u64()] { x += 1; y += 1 }
+            v[(mid + k).to_u64()] = x
+            if x >= n && y >= m { found = .Some(d); break }
+            k += 2
+        }
+        d += 1
+    }
+    let .Some(steps) = found else {
+        for i in start..ea { gone[i] = true }
+        for i in start..eb { new[i] = true }
+        return (gone, new)
+    }
+    let x = n
+    let y = m
+    let e = steps
+    while e > 0 {
+        let k = x - y
+        let left = kept_at_step(trail[e.to_u64()], e, k - 1)
+        let right = kept_at_step(trail[e.to_u64()], e, k + 1)
+        let down = k == -e || (k != e && left < right)
+        let px = if down { right } else { left }
+        let py = px - (if down { k + 1 } else { k - 1 })
+        while x > px && y > py { x -= 1; y -= 1 }
+        if down { y -= 1; new[start + y.to_u64()] = true } else { x -= 1; gone[start + x.to_u64()] = true }
+        e -= 1
+    }
+    (gone, new)
+}
+
+priv fn kept_at_step(row: Vec<i32>, d: i64, k: i64) -> i64 {
+    let i = k + d + 1
+    if i < 0 || i.to_u64() >= row.len() { 0 } else { row[i.to_u64()].to_i64() }
+}
+
+/// Neighbouring changed words as one change.
+pub fn hunks_of(a: Words, b: Words) -> Vec<Hunk> {
+    let (gone, new) = diff_words(a.text, b.text)
+    let out: Vec<Hunk> = []
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.text.len() || j < b.text.len() {
+        let i0 = i
+        let j0 = j
+        while i < a.text.len() && gone[i] { i += 1 }
+        while j < b.text.len() && new[j] { j += 1 }
+        if i > i0 || j > j0 {
+            out.push(Hunk {
+                old: if i > i0 { .Some(Range { from: a.at[i0].from, to: a.at[i - 1].to }) } else { .None }
+                new: if j > j0 { .Some(Range { from: b.at[j0].from, to: b.at[j - 1].to }) } else { .None }
+            })
+        } else { i += 1; j += 1 }
+    }
+    out
+}
+
+/// Whether the first file is the older, going by names such as before and after, old and new, or
+/// v1 and v2, then by when each was saved.
+pub fn is_older(a: str, b: str, saved_a: i64, saved_b: i64) -> bool {
+    let x = a.lower()
+    let y = b.lower()
+    for (old, new) in [("before", "after"), ("old", "new"), ("draft", "final"), ("original", "revised")] {
+        if x.contains(old) && !y.contains(old) && y.contains(new) { return true }
+        if y.contains(old) && !x.contains(old) && x.contains(new) { return false }
+    }
+    let p = version_in(x)
+    let q = version_in(y)
+    if p is .Some(m) && q is .Some(n) { if m != n { return m < n } }
+    saved_a <= saved_b
+}
+
+priv fn version_in(s: str) -> Option<u64> {
+    let out: Option<u64> = .None
+    for i in 0..s.len() {
+        if s.byte(i) != 'v' || (i > 0 && wordy(s.byte(i - 1))) { continue }
+        let n: u64 = 0
+        let k = i + 1
+        while k < s.len() && s.byte(k) >= '0' && s.byte(k) <= '9' && k < i + 8 { n = n * 10 + (s.byte(k) - '0').to_u64(); k += 1 }
+        if k > i + 1 { out = .Some(n) }
+    }
+    out
+}
+
+/// Keeps the file beside the open one at the same place, zoom and size.
+pub fn follow_beside(mut s: State) {
+    let .Some(o) = s.beside.try_pop() else { return }
+    o.win_w = viewer_w(s)
+    o.win_h = viewer_h(s) + bar_h(s)
+    o.scale = s.scale
+    o.dark = s.dark
+    o.fit = s.fit
+    o.zoom = s.zoom
+    let mine = content_h(s) - viewer_h(s)
+    let theirs = content_h(o) - viewer_h(o)
+    o.scroll = if mine > 0.5 { s.scroll / mine * theirs } else { 0.0 }
+    settle(mut o)
+    s.beside.push(move o)
+}
+
+/// Goes to a change in both files.
+pub fn go_hunk(mut s: State, on: u64) {
+    let .Some(c) = std.mem.take(mut s.compare) else { return }
+    if c.hunks.len() > 0 {
+        c.on = on % c.hunks.len()
+        let h = c.hunks[c.on]
+        let mine = if c.open_is_old { h.old } else { h.new }
+        let theirs = if c.open_is_old { h.new } else { h.old }
+        if mine is .Some(r) { show(mut s, r) }
+        else if theirs is .Some(r) {
+            if s.beside.try_pop() is .Some(o) {
+                show(mut o, r)
+                let room = content_h(o) - viewer_h(o)
+                if room > 0.5 { s.scroll = o.scroll / room * (content_h(s) - viewer_h(s)) }
+                settle(mut s)
+                s.beside.push(move o)
+            }
+        }
+    }
+    s.compare = .Some(move c)
+    follow_beside(mut s)
+}

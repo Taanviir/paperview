@@ -1,0 +1,36 @@
+namespace paperview
+
+priv fn same(b: [u8], f: Format) -> bool {
+    let .Some((text, got)) = read_text(b) else { return false }
+    if got != f { return false }
+    let .Some(back) = write_text(text, got) else { return false }
+    std.bytes.eq(back.view_of(), b)
+}
+
+test "every kind of text file is written back byte for byte" {
+    assert same(b"one\ntwo\n", Format {})
+    assert same(b"one\r\ntwo\r\n", Format { ending: .Crlf })
+    assert same(b"one\r\ntwo\nthree", Format { ending: .Mixed })
+    assert same(b"old\rmac\r", Format { ending: .Mixed })
+    assert same(b"", Format {})
+    assert same([0xef, 0xbb, 0xbf, 'h', 'i'], Format { bom: true })
+    assert same([0xff, 0xfe, 'h', 0, 0x0d, 0, 0x0a, 0, 0x3d, 0xd8, 0x00, 0xde], Format { encoding: .Utf16Le, bom: true, ending: .Crlf })
+    assert same([0xfe, 0xff, 0x06, 0x33, 0, '\n'], Format { encoding: .Utf16Be, bom: true })
+}
+
+test "every byte of Windows-1252 goes both ways" {
+    let b: Vec<u8> = []
+    for i in 1..256u64 { if i != 13 && i != 10 { b.push(i.to_u8()) } }
+    assert same(b.view_of(), Format { encoding: .Western })
+}
+
+test "letters an old encoding lacks are refused, not lost" {
+    let f = Format { encoding: .Western }
+    assert write_text("café €", f) is .Some(_)
+    assert write_text("مرحبا", f) is .None
+}
+
+test "broken UTF-16 isn't opened for editing" {
+    assert read_text([0xff, 0xfe, 'h']) is .None
+    assert read_text([0xff, 0xfe, 0x00, 0xdc]) is .None
+}

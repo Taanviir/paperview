@@ -1,0 +1,196 @@
+namespace paperview
+
+priv fn listed() -> State {
+    let s = State { win_w: 1100.0, win_h: 760.0, path: "/d/b.txt" }
+    s.tree.root = "/d"
+    for (p, dir) in [("/d/sub", true), ("/d/a.txt", false), ("/d/b.txt", false)] { s.tree.rows.push(Row { path: p.clone(), name: base_name(p), depth: 0, is_dir: dir }) }
+    s
+}
+
+priv fn row_y(s: State, i: u64) -> f32 { list_top(s) + (i.to_f32() + 0.5) * row_h(s) }
+
+priv fn click(mut s: State, x: f32, y: f32) {
+    send(mut s, .PressAt { x: x, y: y, ctrl: false, shift: false })
+    send(mut s, .PressUp)
+}
+
+test "a click finds the row under it, with and without pinned folders" {
+    let s = listed()
+    click(mut s, 120.0, row_y(s, 1))
+    assert s.todo == [Todo.OpenPath { path: "/d/a.txt" }]
+    s.todo.clear()
+    s.pins = ["/p", "/q"]
+    click(mut s, 120.0, row_y(s, 1))
+    assert s.todo == [Todo.OpenPath { path: "/d/a.txt" }]
+    s.todo.clear()
+    click(mut s, 90.0, bar_h(s) + 1.5 * row_h(s))
+    assert s.todo == [Todo.GoTo { dir: "/q" }]
+}
+
+test "the arrow only unfolds a folder, its name browses it, and the eye hides it" {
+    let s = listed()
+    click(mut s, 14.0, row_y(s, 0))
+    assert s.todo == [Todo.Toggle { row: 0 }]
+    s.todo.clear()
+    click(mut s, 100.0, row_y(s, 0))
+    assert s.todo.contains(Todo.Browse { dir: "/d/sub" })
+    s.todo.clear()
+    click(mut s, side_w(s) - 20.0, row_y(s, 0))
+    assert s.tree.rules.paths == ["/d/sub"] && s.todo == [Todo.Reread]
+    assert s.side_on == "/d/a.txt"
+}
+
+test "a file dragged onto a folder is moved there, and onto a file isn't" {
+    let s = listed()
+    for (to, moves) in [(0u64, true), (1u64, false)] {
+        s.todo.clear()
+        send(mut s, .PressAt { x: 100.0, y: row_y(s, 2), ctrl: false, shift: false })
+        send(mut s, .PressMove { x: 104.0, y: row_y(s, to) })
+        send(mut s, .PressUp)
+        if moves { assert s.todo == [Todo.Move { paths: ["/d/b.txt"], dir: "/d/sub", undo: false }] } else { assert s.todo.is_empty() }
+    }
+}
+
+test "arrows go through the list, and a letter jumps" {
+    let s = listed()
+    s.side_focus = true
+    send(mut s, .SideMove { by: -1 })
+    assert s.side_on == "/d/a.txt" && s.side_next == "/d/a.txt"
+    send(mut s, .SideShow)
+    assert s.todo == [Todo.OpenPath { path: "/d/a.txt" }]
+    s.todo.clear()
+    send(mut s, .SideLetter { text: "s" })
+    assert s.side_on == "/d/sub"
+    assert side_fold(mut s, true)
+    assert s.todo == [Todo.Toggle { row: 0 }]
+}
+
+test "hidden folders are left out until they're shown, and the newest come first when asked" {
+    provide { std.sys.MemFs } {
+        for d in ["/d/keep", "/d/dist", "/d/.git", "/d/node_modules"] { std.sys.Fs.make_dir_all(d)? }
+        let rules = Rules { names: ["dist"] }
+        assert read_dir("/d", 0, rules, true)?.len() == 1
+        rules.show = true
+        assert read_dir("/d", 0, rules, false)?.len() == 2
+        assert read_dir("/d", 0, rules, true)?.len() == 4
+    }
+}
+
+test "menus stay in the window, and picking one does it" {
+    let s = listed()
+    send(mut s, .RightAt { x: 100.0, y: row_y(s, 2) })
+    let .Some(m) = s.menu else { assert false; return }
+    assert m.y + menu_h(m) <= s.win_h
+    let at: u64 = 99
+    for i in 0..m.entries.len() { if m.entries[i].label == "Copy path" { at = i } }
+    send(mut s, .MenuPick { index: at })
+    assert s.menu.is_none() && s.todo == [Todo.CopyText { text: "/d/b.txt" }]
+    send(mut s, .MenuMore)
+    let .Some(w) = s.menu else { assert false; return }
+    assert w.x + MENU_W <= s.win_w && w.y + menu_h(w) <= s.win_h
+}
+
+test "a move is followed by all that's remembered, and can be undone" {
+    provide { winshell.Host.Memory } {
+        let s = State { path: "C:\\a\\x.pdf", past: ["C:\\a\\x.pdf"], pins: ["C:\\a"], spots: [Placed { path: "C:\\a\\x.pdf", down: 0.5 }] }
+        follow_move(mut s, "C:\\a", "D:\\b\\a")
+        assert s.path == "D:\\b\\a\\x.pdf" && s.past == ["D:\\b\\a\\x.pdf"] && s.pins == ["D:\\b\\a"] && s.spots[0].path == s.path
+        assert moved("C:\\abc", "C:\\a", "D:\\b") == "C:\\abc"
+        undo_move(mut s)
+        assert s.toast == "Nothing to undo."
+    }
+}
+
+test "typed paths can be Windows or Linux ones, and show the way they were typed" {
+    assert typed_path("C:/Users/me", "", "H") == .Some("C:\\Users\\me")
+    assert typed_path("\"C:\\a b\"", "", "H") == .Some("C:\\a b")
+    assert typed_path("d:", "", "H") == .Some("d:\\")
+    assert typed_path("~/Docs", "", "C:\\Users\\me") == .Some("C:\\Users\\me\\Docs")
+    assert typed_path("/mnt/c/x/y", "", "H") == .Some("C:\\x\\y")
+    assert typed_path("/home/me", "Ubuntu", "H") == .Some("\\\\wsl.localhost\\Ubuntu\\home\\me")
+    assert typed_path("/home/me", "", "H") == .None
+    assert typed_path("hack", "Ubuntu", "H") == .None
+    assert shown_path("\\\\wsl.localhost\\Ubuntu\\home\\me") == ("/home/me", "Ubuntu")
+    assert split_path("C:\\Users\\m") == ("C:\\Users\\", "m")
+}
+
+test "a folder is found by its name first, and by words from its path" {
+    assert folder_score("C:\\me\\hackathon", ["hack"]) > folder_score("C:\\me\\old hack", ["hack"])
+    assert folder_score("C:\\hackathon\\studio", ["hackathon", "studio"]) > 0
+    assert folder_score("C:\\hackathon\\studio", ["hack"]) == -1
+    assert folder_score("C:\\me\\docs", ["hack"]) == -1
+}
+
+test "zooming keeps what's under the pointer, and a wide page moves sideways" {
+    let s = State { win_w: 1000.0, win_h: 843.0, sidebar: false, fit: false }
+    for _ in 0..5u64 { s.leaves.push(Leaf { w: 816.0, h: 1056.0 }); s.doc.pages.push(page.Page { w: 612.0, h: 792.0 }) }
+    s.zoom = 1.5
+    s.scroll = 1500.0
+    let .Some(before) = page_under(s, 700.0, 300.0) else { assert false; return }
+    for _ in 0..8u64 { send(mut s, .ZoomAt { x: 700.0, y: 300.0, up: true }) }
+    let .Some(after) = page_under(s, 700.0, 300.0) else { assert false; return }
+    assert before.0 == after.0 && std.f64.abs(before.1 - after.1) < 1.0 && std.f64.abs(before.2 - after.2) < 1.0
+    assert too_wide(s)
+    let x = s.scroll_x
+    send(mut s, .Next)
+    assert s.scroll_x == x + 80.0 && s.todo.is_empty()
+    for _ in 0..40u64 { send(mut s, .Next) }
+    assert s.scroll_x == content_w(s) - viewer_w(s)
+}
+
+test "presenting goes page by page, then to the next file" {
+    let s = listed()
+    s.path = "/d/a.txt"
+    for _ in 0..2u64 { s.leaves.push(Leaf { w: 800.0, h: 600.0 }) }
+    send(mut s, .Present)
+    assert s.present && viewer_w(s) == s.win_w
+    send(mut s, .PresentStep { forward: true })
+    assert s.present_at == 1 && s.todo.is_empty()
+    send(mut s, .PresentStep { forward: true })
+    assert s.todo == [Todo.OpenPath { path: "/d/b.txt" }]
+    send(mut s, .Escape)
+    assert !s.present
+}
+
+test "several cards are selected with Ctrl and Shift, and dragged together" {
+    let s = State { win_w: 1000.0, win_h: 700.0, sidebar: false }
+    let f = Folder { dir: "/d" }
+    for i in 0..6u64 { f.cards.push(Card { path: "/d/$i", name: "$i", is_dir: i == 0 }) }
+    s.folder = .Some(move f)
+    pick_card(mut s, 2, false)
+    pick_card(mut s, 4, true)
+    assert with_picked(s, "/d/3") == ["/d/2", "/d/3", "/d/4"] && with_picked(s, "/d/5") == ["/d/5"]
+    let x = cards_left(s)
+    let y = bar_h(s) + MARGIN + 20.0
+    assert under(s, x + 10.0, y) == .Card { i: 0 }
+    assert under(s, x + CARD_W + CARD_GAP + 10.0, y) == .Card { i: 1 }
+    send(mut s, .PressAt { x: x + 3.0 * (CARD_W + CARD_GAP) + 10.0, y: y, ctrl: false, shift: false })
+    send(mut s, .PressMove { x: x + 10.0, y: y })
+    send(mut s, .PressUp)
+    assert s.todo == [Todo.Move { paths: ["/d/2", "/d/3", "/d/4"], dir: "/d/0", undo: false }]
+}
+
+test "the wheel scrolls the list over a row, and the cards over a card" {
+    let s = listed()
+    s.side_browse = true
+    for i in 0..200u64 { s.tree.rows.push(Row { path: "/d/z$i.txt", name: "z$i.txt", depth: 0, is_dir: false }) }
+    let f = Folder { dir: "/d" }
+    for i in 0..200u64 { f.cards.push(Card { path: "/d/$i", name: "$i", is_dir: false }) }
+    s.folder = .Some(move f)
+    let w = ui.Scene.open<Msg>(4096, 1100.0, 760.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Wheel { x: 100.0, y: 300.0, dy: 24.0 }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    assert s.side_scroll == 24.0 * WHEEL
+    w.input_with(mut s, .Wheel { x: 700.0, y: 300.0, dy: 24.0 }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    let .Some(g) = s.folder else { assert false; return }
+    assert g.scroll == 24.0 * WHEEL
+}
+
+test "a scrollbar's thumb goes from one end to the other" {
+    assert thumb_of(400.0, 300.0, 0.0).is_none()
+    let .Some(top) = thumb_of(400.0, 4000.0, 0.0) else { assert false; return }
+    let .Some(end) = thumb_of(400.0, 4000.0, 3600.0) else { assert false; return }
+    assert top.1 == 0.0 && (end.1 + end.0 - 400.0).abs() < 0.5
+    assert (thumb_scroll(400.0, 4000.0, 400.0 - top.0) - 3600.0).abs() < 1.0
+}

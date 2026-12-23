@@ -1,0 +1,92 @@
+/// The file types Paperview opens.
+namespace paperview
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Word, Pdf, Slides, Sheet, Image, Text, Web, Media, Other }
+
+priv const KINDS: [(Kind, str); 8] = [
+    (.Word, "docx"),
+    (.Pdf, "pdf"),
+    (.Slides, "pptx"),
+    (.Sheet, "xlsx xlsm xls ods csv tsv"),
+    (.Image, "png jpg jpeg gif webp bmp avif svg ico"),
+    (.Text, "txt md markdown"),
+    (.Web, "html htm"),
+    (.Media, "mp4 m4v mov webm mkv ogv mp3 m4a aac wav flac ogg opus"),
+]
+
+pub fn base_name(path: str) -> str {
+    let from: u64 = 0
+    for i in 0..path.len() {
+        if path.byte(i) == '/' || path.byte(i) == '\\' { from = i + 1 }
+    }
+    path[from..path.len()].clone()
+}
+
+/// A folder without the separator at its end, which would leave it without a name. A drive and the
+/// top of a Linux distribution keep theirs.
+pub fn bare(dir: str) -> str {
+    let n = dir.len()
+    if n < 2 || !(dir.ends_with("\\") || dir.ends_with("/")) || dir.byte(n - 2) == ':' { return dir.clone() }
+    dir[0..n - 1].clone()
+}
+
+/// A drive root keeps its separator: on Windows "C:" alone means C's current folder.
+pub fn dir_name(path: str) -> str {
+    let at: Option<u64> = .None
+    for i in 0..path.len() {
+        if path.byte(i) == '/' || path.byte(i) == '\\' { at = .Some(i) }
+    }
+    let .Some(i) = at else { return path.clone() }
+    let keep = i == 0 || path.byte(i - 1) == ':'
+    path[0..(if keep { i + 1 } else { i })].clone()
+}
+
+pub fn join(dir: str, name: str) -> str {
+    let sep = if dir.contains("\\") || (dir.len() == 2 && dir.byte(1) == ':') { "\\" } else { "/" }
+    if dir.ends_with("/") || dir.ends_with("\\") { "${dir}${name}" } else { "${dir}${sep}${name}" }
+}
+
+priv fn lower(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        out.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b })
+    }
+    out.to_str() ?? s.clone()
+}
+
+/// Lower case, without the dot. Empty when there is none.
+pub fn ext_of(path: str) -> str {
+    let name = base_name(path)
+    let at: Option<u64> = .None
+    for i in 0..name.len() {
+        if name.byte(i) == '.' { at = .Some(i) }
+    }
+    let .Some(i) = at else { return "" }
+    lower(name[(i + 1)..name.len()].clone())
+}
+
+/// Whether bytes are something other than text, going by the start as git does: text has no zero
+/// bytes (UTF-16 does, but says so with its first two) and few control characters.
+pub fn looks_binary(b: [u8]) -> bool {
+    if b.len() >= 2 && ((b[0] == 0xff && b[1] == 0xfe) || (b[0] == 0xfe && b[1] == 0xff)) { return false }
+    let n = std.num.min(b.len(), 8000)
+    let odd: u64 = 0
+    for i in 0..n {
+        if b[i] == 0 { return true }
+        if b[i] < 9 || (b[i] > 13 && b[i] < 32 && b[i] != 27) { odd += 1 }
+    }
+    odd > n / 10
+}
+
+pub fn kind_of(path: str) -> Kind {
+    let ext = ext_of(path)
+    if ext == "" { return .Other }
+    for (kind, exts) in KINDS {
+        for e in exts.split(" ") {
+            if e == ext { return kind }
+        }
+    }
+    .Other
+}

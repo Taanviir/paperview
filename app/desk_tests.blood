@@ -1,0 +1,70 @@
+namespace paperview
+
+/// Two pages, without the index a PDF ends with, so opening it also tries the repair.
+priv const TINY: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 /MediaBox [0 0 300 150] >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 20 >>\nstream\n10 10 50 50 re f    \nendstream\nendobj\n5 0 obj\n<< /Type /Page /Parent 2 0 R /Rotate 90 >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n"
+
+test "a PDF lays out every page at once and reads each when it's needed" {
+    provide { std.sys.MemFs, winshell.Host.Memory } {
+        let s = State {}
+        let d = Desk {}
+        d.open_pdf(mut s, std.bytes.of_str(TINY), "")?
+        assert s.leaves.len() == 2
+        assert s.leaves[0].w == 400.0 && s.leaves[0].h == 200.0
+        assert s.leaves[1].w == 200.0 && s.leaves[1].h == 400.0
+        assert s.doc.pages[0].ops.len() == 0
+        d.ready(mut s, 0)
+        assert s.doc.pages[0].ops.len() > 0
+        let b = paint.render(s.doc.pages[0], s.doc, mut d.faces, 1.0, 0, .None)?
+        // Inside the square, then outside it.
+        assert b.rgba[(120 * 300 + 30) * 4] == 0
+        assert b.rgba[(20 * 300 + 200) * 4] == 255
+    }
+}
+
+test "what isn't a PDF says so" {
+    let s = State {}
+    let d = Desk {}
+    let got = try d.open_pdf(mut s, std.bytes.of_str("hello"), "")
+    assert got is .Err(.NotPdf)
+    assert s.leaves.is_empty()
+}
+
+test "Markdown and plain text open as pages that can be searched" {
+    provide { std.sys.MemFs, winshell.Host.Memory } {
+        let s = State {}
+        let d = Desk {}
+        d.open_text(mut s, std.bytes.of_str("# Plan\n\nBuy *milk* today.\n").view_of(), "/notes/plan.md")
+        assert s.leaves.len() == 1 && s.joined
+        d.ready(mut s, 0)
+        s.find = .Some(Find { query: "milk" })
+        assert !d.search(mut s)
+        let .Some(f) = s.find else { assert false; return }
+        assert f.hits.len() == 1
+
+        let t = State {}
+        let e = Desk {}
+        e.open_text(mut t, std.bytes.of_str("one\ntwo\n").view_of(), "/notes/list.txt")
+        e.ready(mut t, 0)
+        let words = ""
+        for p in t.doc.pages[0].spans { words.push(p.text) }
+        assert words.contains("one") && words.contains("two")
+    }
+}
+
+test "a spreadsheet draws once until it's scrolled" {
+    provide { std.sys.MemFs, winshell.Host.Memory } {
+        let s = State { win_w: 600.0, win_h: 400.0, sidebar: false }
+        let d = Desk {}
+        let csv = ""
+        for r in 0..500u64 { csv.push("$r,x\n") }
+        d.open_sheet(mut s, std.bytes.of_str(csv), "csv")?
+        let .Some(b) = d.table_picture(mut s) else { assert false; return }
+        assert b.w == 600
+        assert d.table_picture(mut s) is .None
+        slide(mut s, 0.0, 200.0)
+        assert d.table_picture(mut s) is .Some(_)
+        slide(mut s, 0.0, 1.0e9)
+        let .Some(t) = s.table else { assert false; return }
+        assert t.y > 0.0 && t.y < t.h
+    }
+}

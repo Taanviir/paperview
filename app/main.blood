@@ -1,0 +1,1581 @@
+/// The window loop. Between frames it does what `State.todo` asks: reading files, and handing
+/// pictures to the graphics card.
+namespace paperview
+
+@derive(Copy, Eq, Show)
+pub enum Win { Main }
+
+priv fn drop_preview(mut s: State) {
+    if s.preview.try_pop() is .Some(o) { for l in o.leaves { if !l.image.is_none() { s.loose.push(l.image) } } }
+    s.preview_rev = 0
+}
+
+/// Lays the edited Markdown out as it reads. The old pages' pictures go once the new ones are here.
+priv fn make_preview(mut s: State, mut desk: Desk) needs { std.sys.Fs, winshell.Host } {
+    let .Some(d) = s.edit else { return }
+    let o = State { path: s.path.clone(), sidebar: false, dark: s.dark, scale: s.scale, passive: true }
+    let text = d.e.text()
+    drop_preview(mut s)
+    desk.clear()
+    desk.open_text(mut o, std.bytes.of_str(text).view_of(), s.path)
+    s.preview.push(move o)
+}
+
+/// Keeps the preview the size of its half, and as far down as the text is.
+priv fn follow_preview(mut s: State) {
+    let w = viewer_w(s)
+    let h = viewer_h(s)
+    let part = match s.edit { .Some(d) => { let room = d.height() - h.to_f64() / (shown_zoom(s) * 4.0 / 3.0).to_f64(); if room > 1.0 { std.f64.min(d.scroll / room, 1.0) } else { 0.0 } }, .None => 0.0 }
+    if s.preview.is_empty() { return }
+    s.preview[0].win_w = w
+    s.preview[0].win_h = h + bar_h(s)
+    s.preview[0].scale = s.scale
+    s.preview[0].art = s.art
+    let most = content_h(s.preview[0]) - h
+    s.preview[0].scroll = if most > 0.0 { most * part.to_f32() } else { 0.0 }
+    settle(mut s.preview[0])
+}
+
+priv fn close_file(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk) needs { ui.WindowHost, media.Player, webview.Host } {
+    if s.playing is .Some(p) { let _: Option<()> = try media.Player.close(p.handle) }
+    s.playing = .None
+    s.cinema = false
+    if s.web is .Some(w) { let _: Option<()> = try webview.Host.close(w.handle) }
+    s.web = .None
+    s.web_pdf = ""
+    s.web_rev = 0
+    for l in s.leaves {
+        if !l.image.is_none() { release(mut r, l.image) }
+    }
+    if s.table is .Some(t) { if !t.image.is_none() { release(mut r, t.image) } }
+    s.table = .None
+    s.joined = false
+    s.picture = false
+    s.whole = false
+    s.signable = false
+    s.deck = false
+    s.turn = 0
+    s.notes.clear()
+    s.noted = .None
+    s.word = false
+    s.places.clear()
+    s.heads.clear()
+    s.codes.clear()
+    s.aloud = .None
+    end_compare(mut s)
+    if s.edit is .Some(d) { if !d.image.is_none() { release(mut r, d.image) } }
+    s.edit = .None
+    s.held_text = false
+    drop_preview(mut s)
+    s.pressed = .None
+    s.link = .None
+    s.changed = false
+    s.picked = .None
+    s.held = .None
+    s.pad = .None
+    for t in s.stamps { if !t.image.is_none() { release(mut r, t.image) } }
+    s.stamps.clear()
+    s.zoom = 1.0
+    s.leaves.clear()
+    s.doc = page.Doc {}
+    desk.clear()
+    s.scroll = 0.0
+    s.find = .None
+    s.selected = .None
+    s.grip = .None
+    s.password = .None
+    s.note = ""
+    s.fit = true
+}
+
+priv fn release(mut r: ui.app.Runner<Win, Msg>, id: ui.ImageId) needs { ui.WindowHost } {
+    let _ = r.with_window(.Main, { mut w => w.release_image(id) })
+}
+
+priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, path: str, password: str, move ready: Option<Opened>) needs { std.sys.Fs, ui.WindowHost, media.Player, webview.Host, winshell.Host } {
+    try {
+        if std.sys.Fs.stat(path)?.kind == .Dir {
+            s.tree = open_tree(bare(path), s.tree.rules)?
+            note_folder(mut s, bare(path))
+            s.side_scroll = 0.0
+            s.side_on = ""
+            s.todo.push(.Browse { dir: s.tree.root.clone() })
+            return
+        }
+        if row_of(s.tree, path) is .None {
+            uncover(mut s.tree, path)?
+            if row_of(s.tree, path) is .None && !is_inside(path, s.tree.root) { s.tree = open_tree(dir_name(path), s.tree.rules)?; note_folder(mut s, s.tree.root.clone()); s.side_scroll = 0.0 }
+        }
+        if row_of(s.tree, path) is .Some(i) { show_row(mut s, i) }
+    } catch { std.sys.IoError { kind, .. } => { s.note = "Couldn't open ${base_name(path)}: ${kind}."; return } }
+    free_cards(mut s)
+    s.folder = .None
+    s.settings = false
+    s.keys = false
+    close_file(mut s, mut r, mut desk)
+    s.path = path.clone()
+    let pages = webview.Host.available()
+    let o = match move ready { .Some(x) => x, .None => open_file(stand_in(s, path), Desk { places: desk.places.clone(), library: desk.library.clone() }, path, password) }
+    o.give(mut s, mut desk)
+    s.paging = .None
+    s.side_over = false
+    // The headings' tab takes some of the list's room.
+    if row_of(s.tree, path) is .Some(i) { show_row(mut s, i) }
+    for d in o.drawn {
+        if d.page >= s.leaves.len() || d.sharp != sharp_for(s, d.page) { continue }
+        let id = ui.ImageId.none()
+        let _ = r.with_window(.Main, { mut w => id = w.upload_image(d.bits.rgba.view_of(), d.bits.w.to_u64(), d.bits.h.to_u64()) })
+        s.leaves[d.page].image = id
+        s.leaves[d.page].px_w = d.bits.w
+        s.leaves[d.page].px_h = d.bits.h
+        s.leaves[d.page].sharp = d.sharp
+    }
+    match kind_of(path) {
+        .Image => {
+            let own = std.mem.take(mut o.picture)
+            if own is .None {
+                let got: Option<winshell.Picture> = try winshell.Host.read_picture(path)
+                if got is .Some(p) { own = .Some(image.Image { w: p.w, h: p.h, pixels: p.rgba.clone() }); o.full_w = p.w; o.full_h = p.h }
+            }
+            match own {
+                .Some(img) => {
+                    let id = ui.ImageId.none()
+                    let _ = r.with_window(.Main, { mut w => id = w.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64()) })
+                    s.leaves.push(Leaf { w: o.full_w.to_f32(), h: o.full_h.to_f32(), image: id, px_w: img.w, px_h: img.h })
+                    s.doc.pages.push(page.Page { w: o.full_w.to_f64() * 0.75, h: o.full_h.to_f64() * 0.75 })
+                    s.picture = true
+                    s.signable = true
+                }
+                .None => s.note = "${base_name(path)} isn't a picture Paperview can read."
+            }
+        }
+        .Web if !s.web_code && pages => {
+            try {
+                let begun = std.mem.take(mut s.early)
+                let h = match begun { .Some(e) => if e.0 == path { e.1 } else { webview.Host.close(e.1)?; webview.Host.open(0, path)? }, .None => webview.Host.open(0, path)? }
+                s.web = .Some(Web { handle: h, now: webview.Host.state(h)? })
+            } catch { _ => s.note = "${base_name(path)} can't be shown as a page. Ctrl+Shift+V shows its code." }
+        }
+        .Text | .Web | .Other | .Word | .Slides | .Sheet | .Pdf => {}
+        .Media => {
+            try {
+                let h = media.Player.open(path)?
+                if !s.quiet { media.Player.play(h)? }
+                let _: Option<()> = try media.Player.set_volume(h, s.volume)
+                let _: Option<()> = try media.Player.set_muted(h, s.muted)
+                let from = 0.0f64
+                for p in s.spots { if p.path == path { from = p.at } }
+                if from > 0.0 { let _: Option<()> = try media.Player.seek(h, from) }
+                s.playing = .Some(Playing { handle: h, now: media.Player.state(h)?, muted: s.muted, cues: read_cues(path) })
+            } catch { _ => s.note = "Windows can't play ${base_name(path)}. Another player may." }
+            s.quiet = false
+        }
+    }
+}
+
+priv fn drop_far(mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost } {
+    let (near, near_end) = in_view(s, viewer_h(s))
+    for i in 0..s.leaves.len() {
+        if (i < near || i >= near_end) && !s.leaves[i].image.is_none() {
+            release(mut r, s.leaves[i].image)
+            s.leaves[i].image = ui.ImageId.none()
+            s.leaves[i].sharp = 0.0
+        }
+    }
+}
+
+/// Shows the pages the crew has drawn, and asks for the next.
+priv fn show_pages(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, mut crew: Crew, files: std.sync.Channel<Job>) needs { ui.WindowHost } {
+    drop_far(mut s, mut r)
+    let (near, near_end) = in_view(s, viewer_h(s))
+    for p in move std.mem.take(mut crew.pages) {
+        let was = (p.i, p.sharp)
+        crew.drawing.retain({ d => d != was })
+        if p.path != s.path || p.turn != s.turn || p.i >= s.leaves.len() { continue }
+        s.leaves[p.i].sharp = p.sharp
+        let .Some(b) = p.bits else { continue }
+        s.doc.pages[p.i] = p.page.clone()
+        desk.unmake(p.i)
+        desk.take_words(p.i)
+        let i = p.i
+        s.notes.retain({ n => n.0 != i })
+        for n in p.notes { s.notes.push(n.clone()) }
+        // It went out of sight while it was drawn.
+        if p.i < near || p.i >= near_end { s.leaves[p.i].sharp = 0.0; continue }
+        let old = s.leaves[p.i].image
+        let _ = r.with_window(.Main, { mut w => s.leaves[p.i].image = w.upload_image(b.rgba.view_of(), b.w.to_u64(), b.h.to_u64()) })
+        if !old.is_none() { release(mut r, old) }
+        s.leaves[p.i].px_w = b.w
+        s.leaves[p.i].px_h = b.h
+        r.invalidate(.Main)
+    }
+    loop {
+        let .Some((i, sharp)) = next_page(s, crew.drawing) else { break }
+        crew.drawing.push((i, sharp))
+        let _ = files.try_send(.Page { path: s.path.clone(), i: i, sharp: sharp, turn: s.turn })
+    }
+    s.drawing = crew.drawing.len()
+}
+
+/// Draws the pages in view that aren't drawn at this zoom yet, one a turn so the window stays
+/// quick, then the ones next to them. Lets go of pages far away.
+priv fn draw_pages(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk) needs { std.sys.Fs, ui.WindowHost, winshell.Host } {
+    if s.doc.pages.is_empty() || s.picture { return }
+    drop_far(mut s, mut r)
+    let (near, near_end) = in_view(s, viewer_h(s))
+    let (first, end) = in_view(s, 0.0)
+    let next: Option<u64> = .None
+    for i in near..near_end {
+        if s.leaves[i].sharp == sharp_for(s, i) { continue }
+        if next.is_none() || (i >= first && i < end) { next = .Some(i) }
+        if i >= first && i < end { break }
+    }
+    let .Some(i) = next else { return }
+    let sharp = sharp_for(s, i)
+    desk.ready(mut s, i)
+    let drawn: Option<paint.Bitmap> = try paint.render(s.doc.pages[i], s.doc, mut desk.faces, (sharp * 4.0 / 3.0).to_f64(), 0, .None)
+    if drawn is .Some(b) {
+        let id = ui.ImageId.none()
+        let _ = r.with_window(.Main, { mut w => id = w.upload_image(b.rgba.view_of(), b.w.to_u64(), b.h.to_u64()) })
+        if !s.leaves[i].image.is_none() { release(mut r, s.leaves[i].image) }
+        s.leaves[i].image = id
+        s.leaves[i].px_w = b.w
+        s.leaves[i].px_h = b.h
+    }
+    s.leaves[i].sharp = sharp
+    r.invalidate(.Main)
+    r.wake_now()
+}
+
+/// Takes the player's newest state and video frame.
+priv fn follow(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut frame: Vec<u8>) needs { ui.WindowHost, media.Player } {
+    let .Some(p) = std.mem.take(mut s.playing) else { return }
+    let wide = (viewer_w(s) * s.scale).to_u32()
+    let high = (s.win_h * s.scale).to_u32()
+    try {
+        let fresh = media.Player.frame(p.handle, wide, high, mut frame)?
+        p.now = media.Player.state(p.handle)?
+        if fresh {
+            let w = p.now.frame_width.to_u64()
+            let h = p.now.frame_height.to_u64()
+            let _ = r.with_window(.Main, { mut win => p.shown = win.upload_external(FRAME_SLOT, frame.view_of(), w, h, .Bgra8) })
+        }
+    } catch { _ => {} }
+    s.playing = .Some(p)
+    r.invalidate(.Main)
+}
+
+/// Puts the page in its place, and acts on what was clicked and pressed in it. Whether anything
+/// changed that shows.
+priv fn follow_web(mut s: State) -> bool needs { webview.Host } {
+    let .Some(w) = std.mem.take(mut s.web) else { return false }
+    let before = w.now.clone()
+    let asked = w.now.dialog.is_some()
+    let links: Vec<str> = []
+    let files: Vec<str> = []
+    let keys: Vec<webview.Key> = []
+    try {
+        w.now = webview.Host.state(w.handle)?
+        links = webview.Host.take_links(w.handle)?
+        files = webview.Host.take_files(w.handle)?
+        keys = webview.Host.take_keys(w.handle)?
+    } catch { _ => {} }
+    // Beside its text a page has no room to ask anything, and waits for the answer.
+    if w.now.dialog.is_some() && s.edit.is_some() { let _: Option<()> = try webview.Host.answer(w.handle, false, "") }
+    if w.now.dialog is .Some(d) { if !asked { w.reply = d.text.clone() } }
+    let h = w.handle
+    let news = w.now != before
+    let was = w.place
+    let had = w.zoom
+    s.web = .Some(move w)
+    let place = web_place(s)
+    let zoom = shown_zoom(s)
+    // What floats over the page, which is a window of its own and would cover it.
+    let holes: Vec<Place> = []
+    let floats: Vec<(f32, f32, f32, f32)> = [dock_box(s), find_box(s)]
+    if s.menu is .Some(m) { floats.push((m.x, m.y, MENU_W, menu_h(m))) }
+    if s.quick is .Some(q) { floats.push(search_box(s, q)) }
+    if s.toast != "" { floats.push(toast_box(s)) }
+    if s.tip is .Some(tip) { if tip.shown { floats.push(tip_box(s, tip)) } }
+    for f in floats { if f.2 > 0.0 { holes.push(Place { x: (f.0 * s.scale).to_i32(), y: (f.1 * s.scale).to_i32(), w: (f.2 * s.scale).to_u32(), h: (f.3 * s.scale).to_u32(), visible: true }) } }
+    if was != .Some(place) { let _: Option<()> = try webview.Host.place(h, place.x, place.y, place.w, place.h, place.visible) }
+    if had != zoom { let _: Option<()> = try webview.Host.zoom(h, zoom.to_f64()) }
+    if std.mem.take(mut s.web) is .Some(now) {
+        if now.holes != holes || was != .Some(place) {
+            let flat: Vec<i32> = []
+            for q in holes { for n in [q.x, q.y, q.w.to_i32(), q.h.to_i32()] { flat.push(n) } }
+            let _: Option<()> = try webview.Host.holes(h, flat.view_of())
+        }
+        now.holes = move holes
+        now.place = .Some(place)
+        now.zoom = zoom
+        s.web = .Some(move now)
+    }
+    if links.len() > 0 { s.link = .Some(links[0].clone()) }
+    if files.len() > 0 { s.todo.push(.OpenPath { path: files[0].clone() }) }
+    for k in keys {
+        if web_key(k) is .Some(m) {
+            // Typing goes to Paperview's own box from here.
+            if m == .FindOpen || m == .QuickOpen { let _: Option<()> = try webview.Host.blur(h) }
+            let sink = ui.Cmds<Msg>.new()
+            on(mut s, move m, mut sink)
+        }
+    }
+    news || was != .Some(place) || links.len() + files.len() + keys.len() > 0
+}
+
+/// What a shortcut pressed inside a page does in Paperview.
+pub fn web_key(k: webview.Key) -> Option<Msg> {
+    if k.alt || k.repeat { return .None }
+    if k.name == "escape" { return .Some(.Escape) }
+    if !k.ctrl { return if k.name == "f5" { .Some(.Web { ask: .Reload }) } else { .None } }
+    if k.shift {
+        return match k.name { "v" => .Some(.Web { ask: .Code }), "o" => .Some(.Pick { folder: true }), "e" => .Some(.Reveal), _ => .None }
+    }
+    match k.name {
+        "b" => .Some(.Sidebar)
+        "o" => .Some(.Pick { folder: false })
+        "p" => .Some(.QuickOpen)
+        "f" => .Some(.FindOpen)
+        "0" => .Some(.Actual)
+        _ => .None
+    }
+}
+
+priv fn ask_web(mut s: State, ask: WebAsk) needs { webview.Host } {
+    let .Some(w) = s.web else { return }
+    let text = match s.find { .Some(f) => f.query.clone(), .None => "" }
+    try {
+        match ask {
+            .Allow => webview.Host.allow_internet(w.handle, true)?
+            .Reload => webview.Host.reload(w.handle)?
+            .Answer { yes } => webview.Host.answer(w.handle, yes, w.reply)?
+            .Find { forward } => { if text != "" { webview.Host.find(w.handle, text, forward)? } }
+            .StopFind => webview.Host.stop_find(w.handle)?
+            .Code => {}
+        }
+    } catch { _ => s.toast = "The page didn't answer." }
+}
+
+priv fn ask_player(mut s: State, ask: Ask) needs { media.Player } {
+    let .Some(p) = std.mem.take(mut s.playing) else { return }
+    try {
+        match ask {
+            .PlayPause => {
+                if p.now.playing { media.Player.pause(p.handle)? } else {
+                    if p.now.ended { media.Player.seek(p.handle, 0.0)? }
+                    media.Player.play(p.handle)?
+                }
+            }
+            .By { seconds } => {
+                let to = p.now.position + seconds
+                media.Player.seek(p.handle, if to > 0.0 { to } else { 0.0 })?
+            }
+            .To { seconds } => media.Player.seek(p.handle, seconds)?
+            .Faster => { p.rate = step_rate(p.rate, true); media.Player.set_rate(p.handle, p.rate)? }
+            .Slower => { p.rate = step_rate(p.rate, false); media.Player.set_rate(p.handle, p.rate)? }
+            .Mute => { p.muted = !p.muted; s.muted = p.muted; media.Player.set_muted(p.handle, p.muted)? }
+            .Volume { to } => { p.muted = false; s.muted = false; s.volume = to; media.Player.set_muted(p.handle, false)?; media.Player.set_volume(p.handle, to)? }
+            .Pause => { if p.now.playing { media.Player.pause(p.handle)? } }
+        }
+    } catch { _ => {} }
+    s.playing = .Some(p)
+}
+
+/// The subtitles beside a video, named as it is: talk.srt or talk.en.srt for talk.mp4.
+priv fn read_cues(path: str) -> Vec<media.Cue> needs { std.sys.Fs } {
+    let stem = path[0..(path.len() - ext_of(path).len() - 1)].clone()
+    for end in [".srt", ".vtt", ".en.srt", ".en.vtt"] {
+        let got: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded("$stem$end", OTHER_LIMIT)
+        if got is .Some(b) { return media.subtitles(textpage.decode(b.view_of())) }
+    }
+    []
+}
+
+/// A file's size and when it was saved, to tell whether it changed. Empty when it can't be read.
+pub fn stamp_of(path: str) -> str needs { std.sys.Fs } {
+    let st: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+    match st { .Some(x) => "${x.len} ${x.modified.ns}", .None => "" }
+}
+
+/// Lists the open folder again, with the same folders open in it.
+priv fn reread_tree(mut s: State) needs { std.sys.Fs } {
+    if s.tree.root == "" { return }
+    let open: Vec<str> = []
+    for r in s.tree.rows { if r.is_dir && r.open { open.push(r.path.clone()) } }
+    let got: Option<Tree> = try open_tree(s.tree.root, s.tree.rules)
+    let .Some(t) = std.mem.take(mut got) else { return }
+    for path in open {
+        if row_of(t, path) is .Some(i) { let _: Option<()> = try toggle(mut t, i) }
+    }
+    s.tree = move t
+    settle_side(mut s)
+}
+
+priv fn note_folder(mut s: State, dir: str) {
+    s.opened.retain({ d => d != dir })
+    let _: Option<()> = try s.opened.insert(0, dir.clone())
+    s.opened.truncate(12)
+}
+
+/// Shows a folder as cards, and in the list when that's asked or it isn't in there.
+priv fn go_to(mut s: State, given: str) needs { std.sys.Fs } {
+    let dir = bare(given)
+    let got: Option<Tree> = try open_tree(dir, s.tree.rules)
+    let .Some(t) = std.mem.take(mut got) else { s.toast = "${base_name(dir)} can't be opened."; return }
+    s.tree = move t
+    s.side_scroll = 0.0
+    s.side_on = ""
+    note_folder(mut s, dir)
+    s.todo.push(.Browse { dir: dir.clone() })
+}
+
+/// Lays another file out beside the open one and marks the words that differ.
+priv fn start_compare(mut s: State, mut desk: Desk, mut second: Desk, path: str) needs { std.sys.Fs, winshell.Host } {
+    second.clear()
+    let o = State { path: path.clone(), sidebar: false, dark: s.dark, scale: s.scale, passive: true }
+    let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, MAX_FILE)
+    let .Some(b) = bytes else { s.toast = "Couldn't read ${base_name(path)}."; return }
+    let ok: Option<()> = match kind_of(path) {
+        .Word => try second.open_word(mut o, b.clone().into_vec())
+        .Pdf => try second.open_pdf(mut o, b.clone().into_vec(), "")
+        .Slides => try second.open_slides(mut o, b.clone().into_vec())
+        .Text | .Web | .Other => if looks_binary(b.view_of()) { .None } else { second.open_text(mut o, b.view_of(), path); .Some(()) }
+        _ => .None
+    }
+    if ok.is_none() || o.doc.pages.is_empty() { s.toast = "${base_name(path)} can't be compared."; return }
+    for i in 0..s.doc.pages.len() { desk.words(mut s, i) }
+    for i in 0..o.doc.pages.len() { second.ready(mut o, i) }
+    let saved: Vec<i64> = []
+    for p in [s.path.clone(), path.clone()] {
+        let st: Option<std.sys.Stat> = try std.sys.Fs.stat(p)
+        saved.push(match st { .Some(x) => x.modified.ns, .None => 0 })
+    }
+    let mine_old = is_older(s.path, path, saved[0], saved[1])
+    let mine = words_in(s.doc)
+    let theirs = words_in(o.doc)
+    let hunks = if mine_old { hunks_of(mine, theirs) } else { hunks_of(theirs, mine) }
+    s.differs.clear()
+    for h in hunks {
+        if (if mine_old { h.old } else { h.new }) is .Some(x) { s.differs.push(x) }
+        if (if mine_old { h.new } else { h.old }) is .Some(x) { o.differs.push(x) }
+    }
+    s.mark_rgb = if mine_old { 0xe03131 } else { 0x2f9e44 }
+    o.mark_rgb = if mine_old { 0x2f9e44 } else { 0xe03131 }
+    s.find = .None
+    s.compare = .Some(Compare { path: path.clone(), open_is_old: mine_old, hunks: hunks })
+    s.beside.push(move o)
+    follow_beside(mut s)
+    go_hunk(mut s, 0)
+}
+
+/// Draws the icons for the screen's scale and the look, when either changes.
+/// What the crew has sent back and isn't used yet.
+priv struct Crew {
+    runs: Vec<IconRun> = []
+    previews: Vec<(str, Option<image.Image>)> = []
+    asked: str = ""
+    copied: Option<(str, bool)> = .None
+    news: Vec<News> = []
+    said: Vec<Said> = []
+    /// The listing under way and what it's found, then the last one that ended and what it was of.
+    walk: u64 = 0
+    found: Vec<str> = []
+    found_new: bool = false
+    found_last: bool = false
+    taken: u64 = 0
+    listed: Vec<str> = []
+    listed_of: str = ""
+    walking_of: str = ""
+    dig: u64 = 0
+    dug: Vec<Vec<(u64, DeepHit)>> = []
+    /// Pages that were drawn, and the ones asked for that aren't yet, with how sharp.
+    pages: Vec<Painted> = []
+    drawing: Vec<(u64, f32)> = []
+    whole: Option<(str, u64, image.Image)> = .None
+    /// The file being read, and the one that has been.
+    opening: str = ""
+    opened: Option<Opened> = .None
+    /// The open file's neighbours, read in case one is next.
+    ahead: Vec<Opened> = []
+}
+
+priv fn Crew.has_ahead(c: Crew, path: str) -> bool { for a in c.ahead { if a.path == path { return true } }; false }
+
+/// A file read ahead, if it hasn't changed since and the window hasn't either.
+priv fn Crew.take_ahead(mut c: Crew, path: str, fits: str, seen: str) -> Option<Opened> {
+    for i in 0..c.ahead.len() {
+        if c.ahead[i].path != path { continue }
+        let good = seen != "" && c.ahead[i].seen == seen && c.ahead[i].fits == fits
+        let got = c.ahead.try_remove(i)
+        return if good { got } else { .None }
+    }
+    .None
+}
+
+/// A bigger file isn't read on the chance that it's next.
+priv const AHEAD_LIMIT: u64 = 50000000
+
+/// Whether a file is read by the crew. A video and a web page have their own programs for that.
+priv fn read_ahead(path: str) -> bool { kind_of(path) != .Media && kind_of(path) != .Web }
+
+priv fn searching(s: State) -> bool {
+    if s.quick is .Some(q) { if q.looking() { return true } }
+    if s.deep is .Some(d) { return d.out > 0 || d.listing }
+    false
+}
+
+/// Has the crew list files and look inside them, and shows what came back. Whether anything did.
+priv fn Crew.search(mut c: Crew, mut s: State, jobs: std.sync.Channel<Job>, walk: std.sync.Atomic<u64>, dig: std.sync.Atomic<u64>) -> bool {
+    let news = false
+    if std.mem.take(mut s.quick) is .Some(q) {
+        if q.walk == 0 && q.dirs.len() > 0 {
+            let of = "${q.dirs[0]} ${std.json.encode(q.rules)}"
+            // The last list shows at once, and gives way to a new one when that's done.
+            if of == c.listed_of { q.add(c.listed) }
+            c.walk += 1
+            c.found.clear()
+            c.taken = 0
+            c.walking_of = of
+            walk.store(c.walk, .Relaxed)
+            q.walk = c.walk
+            q.more = true
+            let _ = jobs.try_send(.Walk { run: c.walk, root: q.dirs[0].clone(), rules: q.rules.clone() })
+            news = true
+        }
+        if c.found_new && q.walk == c.walk {
+            let old = c.listed_of == c.walking_of
+            if !old {
+                let part: Vec<str> = []
+                for i in c.taken..c.found.len() { part.push(c.found[i].clone()) }
+                q.add(part)
+            } else if c.found_last && s.deep.is_none() {
+                q.restart()
+                q.add(c.found)
+            }
+            c.taken = c.found.len()
+            if c.found_last { q.more = false }
+            news = true
+        }
+        s.quick = .Some(move q)
+    }
+    if c.found_new {
+        c.found_new = false
+        if c.found_last { c.found_last = false; c.listed = std.mem.take(mut c.found); c.listed_of = c.walking_of.clone() }
+    }
+    if std.mem.take(mut s.deep) is .Some(d) {
+        if d.run == 0 {
+            c.dig += 1
+            c.dug.clear()
+            d.run = c.dig
+            dig.store(c.dig, .Relaxed)
+        }
+        if s.quick is .Some(q) {
+            for i in d.files.len()..q.files.len() { d.files.push(q.files[i].clone()) }
+            d.listing = q.looking()
+        }
+        for part in c.dug { d.out -= std.num.min(d.out, 1); d.add(part); news = true }
+        c.dug.clear()
+        while d.out < 6 && d.at < d.files.len() && d.hits.len() < 2000 {
+            let some: Vec<str> = []
+            let from = d.at
+            while some.len() < 12 && d.at < d.files.len() { some.push(d.files[d.at].clone()); d.at += 1 }
+            let _ = jobs.try_send(.Dig { run: d.run, query: d.query.clone(), from: from, files: some })
+            d.out += 1
+            news = true
+        }
+        s.deep = .Some(move d)
+    } else if dig.load(.Relaxed) != 0 { dig.store(0, .Relaxed) }
+    news
+}
+
+/// Waits a moment for a file being read.
+priv fn Crew.wait_open(mut c: Crew, done: std.sync.Channel<Done>, path: str, millis: u64) -> Option<Opened> needs { std.sys.Clock } {
+    let until = std.sys.Clock.wall().ns + millis.to_i64() * 1000000
+    loop {
+        if std.mem.take(mut c.opened) is .Some(x) { if x.path == path { return .Some(move x) } }
+        let left = until - std.sys.Clock.wall().ns
+        if left <= 0 { return .None }
+        let .Ok(d) = std.sync.Channel.recv_timeout(done, left.to_u64()) else { return .None }
+        c.take(move d)
+    }
+}
+
+priv fn Crew.take(mut c: Crew, move d: Done) {
+    match move d {
+        .Icons { run } => c.runs.push(move run)
+        .Preview { path, picture } => c.previews.push((path, move picture))
+        .Page { page } => c.pages.push(move page)
+        .Copied { to, good } => c.copied = .Some((to, good))
+        .Said { said } => c.said.push(move said)
+        .Changed { news } => c.news.push(move news)
+        .Found { run, files, last } => { if run == c.walk { for f in files { c.found.push(f.clone()) }; c.found_last = last; c.found_new = true } }
+        .Dug { run, hits } => { if run == c.dig { c.dug.push(move hits) } }
+        .Ahead { file } => {
+            if c.ahead.len() >= 3 { let _ = c.ahead.try_remove(0) }
+            c.ahead.push(move file)
+        }
+        .Whole { path, turn, picture } => c.whole = .Some((path, turn, picture ?? image.Image { w: 0, h: 0, pixels: [] }))
+        // Another file may have been asked for since.
+        .Open { file } => { if file.path == c.opening { c.opened = .Some(move file) } }
+    }
+}
+
+/// Puts the icons for this scale and look on the graphics card. The first ones were asked for
+/// before the window was.
+priv fn draw_art(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut crew: Crew, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>) needs { ui.WindowHost } {
+    let now = icon_look(s.scale, s.dark)
+    if now == s.art_for { return }
+    if crew.asked != now {
+        crew.asked = now.clone()
+        crew.runs.clear()
+        for which in STRIPS { let _ = jobs.try_send(.Icons { which: which, scale: s.scale, dark: s.dark }) }
+    }
+    loop {
+        let came: u64 = 0
+        for x in crew.runs { if x.look == now { came += 1 } }
+        if came == STRIPS.len() { break }
+        let .Ok(d) = try done.recv() else { return }
+        crew.take(move d)
+    }
+    s.art_for = now.clone()
+    let old = s.art
+    let art = Art { scale: s.scale }
+    for x in crew.runs {
+        if x.look != now || x.pixels.is_empty() { continue }
+        let id = ui.ImageId.none()
+        let _ = r.with_window(.Main, { mut w => id = w.upload_image(x.pixels.view_of(), x.w, x.h) })
+        match x.which { .Small => art.small = id, .Large => art.large = id, .Tools => art.tools = id, .Fine => art.fine = id }
+    }
+    crew.runs.clear()
+    for id in [old.small, old.large, old.tools, old.fine] { if !id.is_none() { s.loose.push(id) } }
+    s.art = art
+    r.invalidate(.Main)
+}
+
+/// Brings the list, the cards and the open file up to what's on the disk.
+priv fn take_news(mut s: State, news: Vec<News>) needs { std.sys.Fs } {
+    let list = false
+    let cards = false
+    let edited: Vec<str> = []
+    let dir = match s.folder { .Some(f) => f.dir.clone(), .None => "" }
+    for n in news {
+        if n.all { list = true; cards = true }
+        for c in n.changes {
+            if c.shown && lists(s, dir_name(c.path)) { list = true }
+            if dir != "" && dir_name(c.path) == dir { cards = true; if !c.shown { edited.push(c.path.clone()) } }
+            if c.path == s.path && !c.shown { let sink = ui.Cmds<Msg>.new(); on(mut s, .CheckDisk, mut sink) }
+        }
+    }
+    if list { reread_tree(mut s) }
+    if !cards { return }
+    let got: Option<Folder> = try open_folder(dir, s.tree.rules)
+    let .Some(new) = std.mem.take(mut got) else { return }
+    if std.mem.take(mut s.folder) is .Some(old) {
+        let still: Set<str> = Set.new()
+        for n in new.cards { let _ = still.insert(n.path.clone()) }
+        for c in old.cards { if !c.image.is_none() && !still.contains(c.path) { s.loose.push(c.image) } }
+        let f = renewed(old, move new, edited)
+        settle_folder(s, mut f)
+        s.folder = .Some(move f)
+    }
+}
+
+priv fn free_cards(mut s: State) {
+    if s.folder is .Some(f) { for c in f.cards { if !c.image.is_none() { s.loose.push(c.image) } } }
+}
+
+/// Makes one preview a turn, for the cards in view.
+/// Asks for a preview of every card in view that hasn't one.
+/// The kinds whose first page tells one file from another.
+priv fn has_face(path: str) -> bool { match kind_of(path) { .Image | .Pdf | .Word | .Slides | .Text => true, _ => false } }
+
+priv fn fill_cards(mut s: State, mut r: ui.app.Runner<Win, Msg>, jobs: std.sync.Channel<Job>) needs { ui.WindowHost, winshell.Host } {
+    let .Some(f) = std.mem.take(mut s.folder) else { return }
+    let n = across(s)
+    let (first, end) = card_rows(s, f)
+    for i in first * n..std.num.min(end * n, f.cards.len()) {
+        if f.cards[i].tried { continue }
+        f.cards[i].tried = true
+        if f.cards[i].is_dir || !has_face(f.cards[i].path) { continue }
+        if !needs_windows(f.cards[i].path) {
+            let _ = jobs.try_send(.Preview { path: f.cards[i].path.clone() })
+            s.waiting += 1
+            continue
+        }
+        let got: Option<winshell.Picture> = try winshell.Host.read_picture(f.cards[i].path)
+        if got is .Some(p) {
+            let small: Option<image.Image> = shrunk(image.Image { w: p.w, h: p.h, pixels: p.rgba.clone() })
+            if small is .Some(x) { set_preview(mut f.cards[i], mut r, x) }
+        }
+        r.invalidate(.Main)
+        r.wake_now()
+        break
+    }
+    s.folder = .Some(move f)
+}
+
+priv fn set_preview(mut c: Card, mut r: ui.app.Runner<Win, Msg>, p: image.Image) needs { ui.WindowHost } {
+    let id = ui.ImageId.none()
+    let _ = r.with_window(.Main, { mut w => id = w.upload_image(p.pixels.view_of(), p.w.to_u64(), p.h.to_u64()) })
+    c.image = id
+    let z = std.f32.min(std.f32.min(THUMB_W / p.w.to_f32(), THUMB_H / p.h.to_f32()), 1.0)
+    c.w = p.w.to_f32() * z
+    c.h = p.h.to_f32() * z
+}
+
+/// Puts the previews that came back on their cards. One for a folder that's been left is dropped.
+priv fn show_previews(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut crew: Crew) needs { ui.WindowHost } {
+    if crew.previews.is_empty() { return }
+    s.waiting -= std.num.min(s.waiting, crew.previews.len())
+    if std.mem.take(mut s.folder) is .Some(f) {
+        for p in crew.previews {
+            let .Some(x) = p.1 else { continue }
+            for i in 0..f.cards.len() {
+                if f.cards[i].path != p.0 { continue }
+                if !f.cards[i].image.is_none() { s.loose.push(f.cards[i].image) }
+                set_preview(mut f.cards[i], mut r, x)
+                break
+            }
+        }
+        s.folder = .Some(move f)
+    }
+    crew.previews.clear()
+    r.invalidate(.Main)
+}
+
+/// Copies, cuts or pastes in the editor.
+priv fn clip_edit(mut s: State, act: EditAct) needs { winshell.Host } {
+    let .Some(d) = std.mem.take(mut s.edit) else { return }
+    if act is .Paste {
+        let got: Option<str> = try winshell.Host.clipboard_text()
+        if got is .Some(t) { d.e.replace(if d.e.format.ending == .Mixed { t } else { t.replace("\r\n", "\n").replace("\r", "\n") }, false) }
+    } else {
+        let text = d.e.selected()
+        if text != "" {
+            let sent = try winshell.Host.set_clipboard_text(if d.e.format.ending == .Mixed { text } else { text.replace("\n", "\r\n") })
+            if sent is .Err(_) { s.toast = "It couldn't be copied." } else if act is .Cut { d.e.replace("", false) }
+        }
+    }
+    d.lay_out(d.cols)
+    d.show_caret(d.tall)
+    s.changed = d.e.is_changed()
+    s.edit = .Some(move d)
+}
+
+/// Hands stamps and the signature pad to the graphics card where they changed.
+priv fn show_stamps(mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost } {
+    for id in s.loose { release(mut r, id) }
+    s.loose.clear()
+    for k in 0..s.stamps.len() {
+        if !s.stamps[k].stale { continue }
+        s.stamps[k].stale = false
+        if !s.stamps[k].image.is_none() { release(mut r, s.stamps[k].image) }
+        s.stamps[k].image = ui.ImageId.none()
+        if s.stamps[k].picture.w > 0 {
+            let id = ui.ImageId.none()
+            let _ = r.with_window(.Main, { mut w => id = w.upload_image(s.stamps[k].picture.rgba.view_of(), s.stamps[k].picture.w.to_u64(), s.stamps[k].picture.h.to_u64()) })
+            s.stamps[k].image = id
+        }
+        r.invalidate(.Main)
+    }
+    if s.pad.is_some() {
+        for k in 0..s.kept.len() {
+            if !s.kept[k].image.is_none() { continue }
+            let id = ui.ImageId.none()
+            let _ = r.with_window(.Main, { mut w => id = w.upload_image(s.kept[k].picture.rgba.view_of(), s.kept[k].picture.w.to_u64(), s.kept[k].picture.h.to_u64()) })
+            s.kept[k].image = id
+        }
+    }
+    if std.mem.take(mut s.pad) is .Some(p) {
+        if p.stale {
+            p.stale = false
+            let faces = paint.Faces.new()
+            let shown = pad_page(p)
+            let with = page.Doc {}
+            if p.loaded is .Some(got) {
+                let z = std.f64.min(std.f64.min(PAD_W.to_f64() * 0.9 / got.w.to_f64(), PAD_H.to_f64() * 0.9 / got.h.to_f64()), 1.0)
+                let gw = got.w.to_f64() * z
+                let gh = got.h.to_f64() * z
+                with.images.push(got.clone())
+                shown.ops.push(.Image { image: 0, m: page.concat(page.translate((PAD_W.to_f64() - gw) / 2.0, (PAD_H.to_f64() - gh) / 2.0), page.scale(gw, gh)), alpha: 1.0 })
+            }
+            let drawn: Option<paint.Bitmap> = try paint.render(shown, with, mut faces, s.scale.to_f64(), 0, .None)
+            if drawn is .Some(b) {
+                let _ = r.with_window(.Main, { mut w =>
+                    p.image = if p.image.is_none() { w.upload_image(b.rgba.view_of(), b.w.to_u64(), b.h.to_u64()) } else { w.replace_image(p.image, b.rgba.view_of(), b.w.to_u64(), b.h.to_u64()) }
+                })
+            }
+            r.invalidate(.Main)
+        }
+        s.pad = .Some(move p)
+    }
+}
+
+priv fn kept_dir() -> str needs { std.sys.Env } { join(home(), "signatures") }
+
+/// Cuts the drawing out of the pad, or takes the picture loaded into it, and puts it on the page.
+priv fn keep_signature(mut s: State) needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let .Some(p) = std.mem.take(mut s.pad) else { return }
+    if !p.image.is_none() { s.loose.push(p.image) }
+    let pic = page.Picture { w: 0, h: 0, rgba: [] }
+    if p.loaded is .Some(got) { pic = got.clone() } else {
+        let faces = paint.Faces.new()
+        let drawn: Option<paint.Bitmap> = try paint.render(pad_page(p), page.Doc {}, mut faces, 3.0, 0, .None)
+        let .Some(b) = drawn else { return }
+        let .Some(cut) = cut_out(b, pen(), true) else { return }
+        pic = move cut
+    }
+    if p.keep {
+        let file = join(kept_dir(), "${std.sys.Clock.wall().ns / 1000000}.png")
+        try {
+            std.sys.Fs.make_dir_all(kept_dir())?
+            let png = image.png_encode(image.Image { w: pic.w, h: pic.h, pixels: pic.rgba.clone() })?
+            std.sys.Fs.write_atomic(file, png.view_of())?
+        } catch { _ => s.toast = "Your signature couldn't be kept for next time." }
+        let _: Option<()> = try s.kept.insert(0, KeptInk { file: file, picture: pic.clone() })
+        while s.kept.len() > MOST_KEPT { let last = s.kept.len() - 1; forget_kept(mut s, last) }
+    }
+    place_signature(mut s, pic)
+}
+
+priv fn forget_kept(mut s: State, i: u64) needs { std.sys.Fs } {
+    if s.kept.try_remove(i) is .Some(k) {
+        if !k.image.is_none() { s.loose.push(k.image) }
+        let _: Option<()> = try std.sys.Fs.remove(k.file)
+    }
+}
+
+priv fn read_kept() -> Vec<KeptInk> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<KeptInk> = []
+    let names: Vec<str> = []
+    let got: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(kept_dir())
+    if got is .Some(all) { for e in all { if ext_of(e.name) == "png" { names.push(e.name.clone()) } } }
+    names.sort_by({ a, b => name_order(b, a) })
+    for n in names {
+        if out.len() >= MOST_KEPT { break }
+        let file = join(kept_dir(), n)
+        let img: Option<image.Image> = try load_image(file)
+        if img is .Some(i) { out.push(KeptInk { file: file, picture: page.Picture { w: i.w, h: i.h, rgba: i.pixels.clone() } }) }
+    }
+    out
+}
+
+/// Uses a scan or a photo of a signature.
+priv fn load_signature(mut s: State) needs { std.sys.Fs, winshell.Host } {
+    try {
+        let got = winshell.Host.open_dialog("Choose a picture of your signature", .None, false, false)?
+        if got.is_empty() { return }
+        let img: Option<image.Image> = try load_image(got[0])
+        let .Some(i) = img else { s.toast = "${base_name(got[0])} isn't a picture Paperview can read."; return }
+        // More detail than this is lost on a page.
+        let z = 1200.0f64 / std.num.max(i.w, i.h).to_f64()
+        let small: Option<image.Image> = if z < 1.0 { try image.resample(i, std.f64.max(i.w.to_f64() * z, 1.0).to_u32(), std.f64.max(i.h.to_f64() * z, 1.0).to_u32(), .Lanczos) } else { .Some(i.clone()) }
+        if small is .Some(k) {
+            if std.mem.take(mut s.pad) is .Some(p) {
+                p.strokes.clear()
+                p.loaded = .Some(off_paper(page.Picture { w: k.w, h: k.h, rgba: k.pixels.clone() }))
+                p.stale = true
+                s.pad = .Some(move p)
+            }
+        }
+    } catch { e => s.toast = e.text("the window for choosing files") }
+}
+
+/// Prints the document with what was added to it, a page at a time so a long one isn't all in
+/// memory at once.
+priv fn print(mut s: State, mut desk: Desk) needs { std.sys.Fs, winshell.Host } {
+    let sheets = if s.table.is_some() { desk.sheet_pages() } else { page.Doc {} }
+    let n = if s.table.is_some() { sheets.pages.len() } else { s.doc.pages.len() }
+    // Text is printed on white, whatever the look is.
+    let own = Desk {}
+    own.share_fonts(desk)
+    let light = State { path: s.path.clone() }
+    let redo = s.joined && s.dark
+    try {
+        if redo {
+            light.dark = false
+            own.open_text(mut light, std.sys.Fs.read(s.path)?.view_of(), s.path)
+            n = light.doc.pages.len()
+        }
+    } catch { _ => { s.toast = "${base_name(s.path)} couldn't be read."; return } }
+    try {
+        let .Some(picked) = winshell.Host.print_start(base_name(s.path), n)? else { return }
+        for i in picked {
+            let page = if s.table.is_some() { desk.printed_of(sheets, i) } else if redo { own.printed(mut light, i) } else { desk.printed(mut s, i) }
+            let sent = try winshell.Host.print_page(page)
+            if sent is .Err(_) {
+                winshell.Host.print_end(false)?
+                s.toast = "${base_name(s.path)} couldn't be printed."
+                return
+            }
+        }
+        winshell.Host.print_end(true)?
+    } catch { e => s.toast = e.text("the printer") }
+}
+
+/// Writes the open web page as a PDF. `follow_web` sees when it's done.
+priv fn web_pdf(mut s: State, path: str, print: bool) needs { webview.Host } {
+    let .Some(w) = s.web else { return }
+    let sent: Option<()> = try webview.Host.print_pdf(w.handle, path)
+    if sent.is_none() { s.toast = "The page couldn't be made into a PDF."; return }
+    s.web_pdf = path.clone()
+    s.web_print = print
+}
+
+/// Prints a PDF Paperview made of something else.
+priv fn print_file(mut s: State, desk: Desk, path: str) needs { std.sys.Fs, winshell.Host } {
+    let own = Desk {}
+    own.share_fonts(desk)
+    let t = State { path: path.clone() }
+    let bytes: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    let .Some(b) = bytes else { s.toast = "The page couldn't be printed."; return }
+    let ok: Option<()> = try own.open_pdf(mut t, b.clone(), "")
+    if ok.is_none() { s.toast = "The page couldn't be printed."; return }
+    let name = base_name(s.path)
+    t.path = name.clone()
+    print(mut t, mut own)
+    if t.toast != "" { s.toast = t.toast.clone() }
+}
+
+/// Saves a copy with what was added where the user says, and opens it. The open file is only
+/// replaced if they pick it themselves.
+priv fn save(mut s: State, desk: Desk, jobs: std.sync.Channel<Job>) needs { std.sys.Clock, std.sys.Fs, webview.Host, winshell.Host } {
+    if s.deck { export(mut s, desk, jobs); return }
+    if !s.signable { s.toast = "This kind of file is for reading. Export PDF makes a copy."; return }
+    if !s.changed && s.turn == 0 { s.toast = "Nothing to save yet. Add a signature or text first."; return }
+    let e = ext_of(s.path)
+    let ext = if s.word { "docx" } else if !s.picture { "pdf" } else if e == "jpg" || e == "jpeg" || e == "webp" { e } else { "png" }
+    try {
+        let to = winshell.Host.save_dialog("Save a copy", .Some(dir_name(s.path)), copy_name(s.path, if s.stamps.is_empty() { "(turned)" } else { "(signed)" }, ext), [ext])?
+        let .Some(path) = to else { return }
+        write_away(mut s, desk, jobs, path, false, .Some(std.mem.take(mut s.leaving) ?? path))
+    } catch { _ => s.toast = "It couldn't be saved. The original hasn't been changed." }
+}
+
+priv fn export(mut s: State, desk: Desk, jobs: std.sync.Channel<Job>) needs { std.sys.Clock, std.sys.Fs, webview.Host, winshell.Host } {
+    try {
+        let to = winshell.Host.save_dialog("Export PDF", .Some(dir_name(s.path)), copy_name(s.path, if s.stamps.len() > 0 { "(signed)" } else if ext_of(s.path) == "pdf" { "(copy)" } else { "" }, "pdf"), ["pdf"])?
+        let .Some(path) = to else { return }
+        if s.web.is_some() { web_pdf(mut s, path, false); return }
+        write_away(mut s, desk, jobs, path, true, if s.deck { std.mem.take(mut s.leaving) } else { .None })
+    } catch { _ => s.toast = "It couldn't be exported." }
+}
+
+/// Has the crew write a copy. What was added counts as saved from here, and comes back as unsaved if
+/// that fails.
+priv fn write_away(mut s: State, desk: Desk, jobs: std.sync.Channel<Job>, to: str, pdf: bool, then: Option<str>) needs { std.sys.Clock, std.sys.Fs, winshell.Host } {
+    if s.saving != "" { s.toast = "${base_name(s.saving)} is still being saved."; return }
+    let c = Copying { path: s.path.clone(), to: to.clone(), pdf: pdf, password: desk.secret(), stamps: s.stamps.clone(), turn: s.turn, now: std.sys.Clock.wall().ns / 1000000000 }
+    if s.table is .Some(t) { c.active = t.active; if t.rev > 0 { c.xs = t.xs.clone() } }
+    if s.picture && needs_windows(s.path) { c.whole = any_picture(s.path) }
+    s.saving = to.clone()
+    s.saving_of = s.path.clone()
+    s.saving_then = then.clone()
+    if !pdf || s.deck { s.changed = false }
+    s.toast = "Saving ${base_name(to)}"
+    let _ = jobs.try_send(.Copy { what: move c })
+}
+
+/// A copy has been written, or couldn't be.
+priv fn copied(mut s: State, to: str, good: bool) {
+    let of = std.mem.take(mut s.saving_of)
+    let then = std.mem.take(mut s.saving_then)
+    s.saving = ""
+    if !good {
+        if s.path == of && s.stamps.len() > 0 { s.changed = true }
+        s.toast = "${base_name(to)} couldn't be saved. The original hasn't been changed."
+        return
+    }
+    s.toast = "Saved ${base_name(to)}."
+    s.todo.push(.Reread)
+    // Whoever has gone on to something else since stays there.
+    if then is .Some(next) { if s.path == of && !s.changed { s.todo.push(if next == "" { Todo.Quit } else { .OpenPath { path: next.clone() } }) } }
+}
+
+/// Turns the pages. A picture is read again, since only the graphics card has it.
+priv fn turn(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, by: u64) needs { std.sys.Fs, ui.WindowHost, winshell.Host } {
+    s.turn = (s.turn + by) % 4
+    s.selected = .None
+    s.find = .None
+    if !s.picture { desk.turn_pages(mut s, by); s.fit = true; settle(mut s); return }
+    let got: Option<image.Image> = any_picture(s.path)
+    let .Some(raw) = got else { s.toast = "${base_name(s.path)} couldn't be read."; return }
+    let img = turn_picture(raw, s.turn)
+    let id = ui.ImageId.none()
+    let _ = r.with_window(.Main, { mut w => id = w.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64()) })
+    if !s.leaves[0].image.is_none() { s.loose.push(s.leaves[0].image) }
+    s.leaves[0] = Leaf { w: img.w.to_f32(), h: img.h.to_f32(), image: id, px_w: img.w, px_h: img.h }
+    s.doc.pages[0] = page.Page { w: img.w.to_f64() * 0.75, h: img.h.to_f64() * 0.75 }
+    s.fit = true
+    settle(mut s)
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    provide { ui.WindowHost, media.MediaSys, media.Player.Live, winshell.Shell, winshell.Host.Live, webview.Web, webview.Host.Live, std.tasks.PoolTasks, std.os.Libc } { run() }
+}
+
+priv fn run() -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, ui.WindowHost, media.Player, webview.Host, winshell.Host } {
+    // The installer has the icons for Explorer made on the spot, so they're always the app's own.
+    let asked = std.os.args()
+    if asked.len() == 2 && asked[0] == "--write-icons" {
+        let done: Option<()> = try write_icons(asked[1])
+        return if done.is_some() { 0 } else { 1 }
+    }
+    winshell.Host.warm_up()
+    let args: Vec<str> = []
+    for a in asked {
+        let whole: Option<str> = try std.sys.Fs.resolve(a)
+        args.push(whole ?? a.clone())
+    }
+    let first: Option<bool> = try winshell.Host.single_instance("Paperview Blood", args.view_of())
+    if first == .Some(false) { return 0 }
+    let kept = read_settings()
+    let system: Option<bool> = try winshell.Host.dark_mode()
+    let fonts: Option<Vec<str>> = try winshell.Host.system_fonts()
+    let places = Places { files: fonts ?? [], index: join(home(), "fonts.txt") }
+    let jobs = std.sync.Channel.unbounded<Job>()
+    let done = std.sync.Channel.unbounded<Done>()
+    // Files have a hand of their own, so a folder full of previews can't hold one up.
+    let files = std.sync.Channel.unbounded<Job>()
+    let lines = std.sync.Channel.unbounded<Line>()
+    let roots = std.sync.Channel.unbounded<Vec<str>>()
+    // The icons are got ready while Windows makes the window.
+    let dark = if kept.theme == "" { system ?? true } else { kept.theme == "dark" }
+    for which in STRIPS { let _ = jobs.try_send(.Icons { which: which, scale: kept.scale.to_f32(), dark: dark }) }
+    let walk = std.sync.Atomic.new(0u64)
+    let dig = std.sync.Atomic.new(0u64)
+    let code: u8 = 0
+    scope {
+        let a = fork { work(jobs, done, places, walk, dig) }
+        let b = fork { work(jobs, done, places, walk, dig) }
+        let c = fork { work(jobs, done, places, walk, dig) }
+        let d = fork { work(files, done, places, walk, dig) }
+        let e = fork { speak(lines, done) }
+        let f = fork { watch_folders(roots, done) }
+        code = window_loop(args, move kept, system ?? true, places, jobs, files, lines, roots, done, walk, dig)
+        std.sync.Channel.close(roots)
+        walk.store(0, .Relaxed)
+        dig.store(0, .Relaxed)
+        loop { let .Ok(_) = jobs.try_recv() else { break } }
+        loop { let .Ok(_) = files.try_recv() else { break } }
+        std.sync.Channel.close(jobs)
+        std.sync.Channel.close(files)
+        loop { let .Ok(_) = lines.try_recv() else { break } }
+        std.sync.Channel.close(lines)
+        std.tasks.Task.join_ok(move a)
+        std.tasks.Task.join_ok(move b)
+        std.tasks.Task.join_ok(move c)
+        std.tasks.Task.join_ok(move d)
+        std.tasks.Task.join_ok(move e)
+        std.tasks.Task.join_ok(move f)
+    }
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move files)
+    std.sync.Channel.release(move lines)
+    std.sync.Channel.release(move roots)
+    std.sync.Channel.release(move done)
+    code
+}
+
+priv fn window_loop(args: Vec<str>, move kept: Settings, system: bool, places: Places, jobs: std.sync.Channel<Job>, files: std.sync.Channel<Job>, lines: std.sync.Channel<Line>, roots: std.sync.Channel<Vec<str>>, done: std.sync.Channel<Done>, walk: std.sync.Atomic<u64>, dig: std.sync.Atomic<u64>) -> u8 needs { std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, ui.WindowHost, media.Player, webview.Host, winshell.Host } {
+    let frame: Vec<u8> = []
+    let desk = Desk { places: places.clone() }
+    let follows: Vec<str> = []
+    let reader = Reader {}
+    let second = Desk { places: places.clone() }
+    let known = Known {}
+    let third = Desk { places: places.clone() }
+    let crew = Crew { asked: icon_look(kept.scale.to_f32(), if kept.theme == "" { system } else { kept.theme == "dark" }) }
+    let changed_at: i64 = 0
+    let last_rev: u64 = 0
+    let s = State { theme: kept.theme.clone(), sidebar: kept.sidebar, dark: if kept.theme == "" { system } else { kept.theme == "dark" }, recent: kept.recent.clone(), spots: kept.spots.clone(), pins: kept.pins.clone(), opened: kept.opened.clone(), side_wide: kept.wide.to_f32(), info: kept.info, system_dark: system, web_code: kept.web_code, volume: kept.volume, muted: kept.muted, no_cues: kept.no_cues, aloud_speed: kept.aloud_speed, aloud_voice: kept.aloud_voice.clone(), fresh: kept.version != "" && kept.version != VERSION }
+    if !kept.set_up && kept.folder == "" && kept.file == "" { s.setup = .Some(Setup {}) }
+    let own: Option<str> = try winshell.Host.program()
+    if own is .Some(p) { let u: Option<bool> = try std.sys.Fs.exists(join(dir_name(p), "Uninstall.exe")); s.installed = u == .Some(true) }
+    let updater = Updater { installed: s.installed }
+    s.tree.rules = kept.rules.clone()
+    let ready = false
+    let iconed = false
+    let focus_in: u64 = 0
+    s.kept = read_kept()
+    s.drafts = read_drafts()
+    if s.drafts.len() > 0 { s.toast = if s.drafts.len() == 1 { "Unsaved edits to ${base_name(s.drafts[0].path)} are back from last time." } else { "Unsaved edits to ${s.drafts.len()} files are back from last time." } }
+    let here: Option<std.time.DateTime> = try std.time.local(std.sys.Clock.wall())
+    if here is .Some(t) {
+        let date = std.time.format_civil(t, "%d %B %Y")
+        s.today = if date.starts_with("0") { date[1..date.len()].clone() } else { date }
+    }
+    if kept.folder != "" {
+        let tree: Option<Tree> = try open_tree(bare(kept.folder), kept.rules)
+        if std.mem.take(mut tree) is .Some(t) { s.tree = move t }
+    }
+    s.quiet = args.is_empty()
+    if args.len() > 0 { s.todo.push(.OpenPath { path: args[0].clone() }) }
+    else if kept.file != "" {
+        let there: Option<bool> = try std.sys.Fs.exists(kept.file)
+        if there == .Some(true) { s.todo.push(.OpenPath { path: kept.file.clone() }) }
+    } else if s.tree.root != "" { s.todo.push(.Browse { dir: s.tree.root.clone() }) }
+    s.scale = kept.scale.to_f32()
+    if kept.inside.len() == 2 && kept.place.len() == 5 { s.win_w = kept.inside[0].to_f32(); s.win_h = kept.inside[1].to_f32() }
+    // The file is read while Windows makes the window.
+    if s.todo.len() > 0 { if s.todo[0] is .OpenPath { path } { if read_ahead(path) {
+        crew.opening = path.clone()
+        let _ = files.try_send(.Open { s: stand_in(s, path), path: path.clone() })
+    } else if kind_of(path) == .Web && !s.web_code && webview.Host.available() {
+        // The browser takes longer to start than the window does, so it goes first.
+        let begun: Option<webview.Handle> = try webview.Host.open(0, path)
+        if begun is .Some(h) { webview.Host.begin(h); s.early = .Some((path.clone(), h)) }
+    } } }
+    let told = bar_spans(s)
+    let _: Option<()> = try winshell.Host.set_bar(told.view_of())
+    let r = ui.app.Runner.open<Win, Msg>()
+    defer r.close()
+    loop {
+        // Looks in on the page and the crew this often. A timer would redraw the window each time.
+        r.set_idle_wait_ms(if s.drawing > 0 { 3 } else if s.saving != "" { 30 } else if searching(s) { 8 } else if s.waiting > 0 || (s.whole && s.picture && s.leaves.len() > 0 && s.leaves[0].px_w.to_f32() < s.leaves[0].w) { 8 } else if s.web.is_some() { 50 } else { 250 })
+        let more = r.next(mut s, { s, mut sh =>
+            sh.window_with(.Main, if s.path == "" { "Paperview" } else { "${base_name(s.path)} - Paperview" }, ui.app.WindowSpec {
+                kind: .Standard { initial_size: ui.app.Size.new(1100.0, 760.0), min: .Some(ui.app.Size.new(480.0, 320.0)), close: .Ask }
+                theme: if s.dark { .Dark } else { .Light }
+                capacity: 4096
+            })
+            // Straight after the window: a timer or `frame` in between makes `ui.app` drop these.
+            sh.on_close(.Close)
+            sh.on_change { w => .Resized { w: w.w, h: w.h, scale: w.scale } }
+            if s.playing is .Some(p) { if p.now.playing { sh.frame() } else { sh.every("player", std.time.millis(100), .Tick) } }
+            if s.path != "" && s.edit.is_none() { sh.every("disk", std.time.millis(1500), .CheckDisk) }
+            if s.edit.is_some() { sh.every("edit", std.time.millis(2000), .EditWatch) }
+            if s.aloud.is_some() { sh.every("aloud", std.time.millis(40), .Tick) }
+            if s.cinema && s.stirred { sh.every("rest", std.time.millis(2500), .Rest) }
+            sh.every("news", std.time.millis(if s.update is .Asking || s.update is .Getting { .. } { 400 } else { 60000 }), .Tick)
+            if s.side_next != "" { sh.every("step", std.time.millis(140), .SideShow) }
+            if s.tip is .Some(t) { if !t.shown { sh.every("tip", std.time.millis(450), .TipOn) } }
+            if s.toast != "" { sh.every("toast", std.time.millis(4000), .ToastDone) }
+        }, { _w, s, mut v => draw(s, mut v) }, { mut s, move m, mut c => on(mut s, move m, mut c) })
+        if s.drop_copy != "" { drop_edits(s.drop_copy); s.drop_copy = "" }
+        if s.drop_drafts { s.drop_drafts = false; for d in s.drafts { drop_edits(d.path) }; s.drafts.clear() }
+        if !more || s.quitting { break }
+        if !r.is_open(.Main) { continue }
+        // What isn't drawn yet can't take the keyboard, so this waits a few turns.
+        if focus_in > 0 {
+            focus_in -= 1
+            if focus_in == 0 { let _ = r.send(mut s, .Main, .EditFocus, { mut s, move m, mut c => on(mut s, move m, mut c) }) }
+            r.wake_now()
+            r.invalidate(.Main)
+        }
+        if !ready {
+            ready = true
+            let _: Option<()> = try winshell.Host.accept_drops(0)
+            if kept.place.len() == 5 { let _: Option<()> = try winshell.Host.place_window(kept.place.view_of()) }
+        }
+        let spans = bar_spans(s)
+        if spans != told { let _: Option<()> = try winshell.Host.set_bar(spans.view_of()); told = move spans }
+        if winshell.Host.has_reader() != s.reader { s.reader = !s.reader; r.invalidate(.Main) }
+        let framed: Option<winshell.Frame> = try winshell.Host.frame()
+        if framed is .Some(now) { if now != s.frame { s.frame = now; r.invalidate(.Main) } }
+        let dropped: Option<Vec<str>> = try winshell.Host.take_drops()
+        let sent: Option<Vec<str>> = try winshell.Host.take_messages()
+        if sent is .Some(paths) { if paths.len() > 0 { s.todo.push(.OpenPath { path: paths[0].clone() }) } }
+        for p in winshell.Host.take_presses() {
+            let x = p.x.to_f32() / s.scale
+            let y = p.y.to_f32() / s.scale
+            let m: Msg = match p.kind {
+                .Right => .RightAt { x: x, y: y }
+                .Back => .Back
+                .Forward => .Forward
+                .MenuKey => .MenuKey
+                .Drop => .Dropped { x: x, y: y, paths: (match dropped { .Some(d) => d.clone(), .None => [] }) }
+            }
+            if (p.kind == .Back || p.kind == .Forward) && is_modal(s) { continue }
+            let _ = r.send(mut s, .Main, move m, { mut s, move m, mut c => on(mut s, move m, mut c) })
+            r.invalidate(.Main)
+        }
+        if std.mem.take(mut s.panel) is .Some(p) {
+            start_known(mut known, s.opened)
+            if read_known(mut known) { p.stale = true }
+            if known.at < known.dirs.len() { r.wake_now() }
+            if p.stale { fill_panel(mut p, s, known); r.invalidate(.Main) }
+            s.panel = .Some(move p)
+        }
+        if std.mem.take(mut s.quick) is .Some(q) {
+            if q.without == "" {
+                start_known(mut known, s.opened)
+                if read_known(mut known) { q.stale = true }
+                if known.at < known.dirs.len() { r.wake_now() }
+                if q.stale {
+                    let here = if s.path != "" { s.path.clone() } else { s.tree.root.clone() }
+                    let p = Panel { text: q.query.clone(), distro: shown_path(here).1 }
+                    fill_panel(mut p, s, known)
+                    q.places = std.mem.take(mut p.rows)
+                    q.by_path = p.by_path
+                    q.stale = false
+                    r.invalidate(.Main)
+                }
+            }
+            s.quick = .Some(move q)
+        }
+        loop {
+            let .Ok(d) = done.try_recv() else { break }
+            crew.take(move d)
+        }
+        if crew.search(mut s, jobs, walk, dig) { r.invalidate(.Main) }
+        show_previews(mut s, mut r, mut crew)
+        if std.mem.take(mut crew.copied) is .Some(c) { copied(mut s, c.0, c.1); r.invalidate(.Main); r.wake_now() }
+        for x in move std.mem.take(mut crew.said) { reader.hear(x) }
+        // Zoomed in past what a shrunk picture has to show, it's got whole.
+        if s.picture && !s.whole && s.leaves.len() > 0 && s.leaves[0].px_w.to_f32() < s.leaves[0].w && shown_zoom(s) * s.scale * s.leaves[0].w > s.leaves[0].px_w.to_f32() * 1.04 {
+            s.whole = true
+            let _ = files.try_send(.Whole { path: s.path.clone(), turn: s.turn })
+        }
+        if std.mem.take(mut crew.whole) is .Some(got) {
+            if s.picture && got.0 == s.path && got.2.w == 0 { s.leaves[0].px_w = s.leaves[0].w.to_u32() }
+            else if s.picture && got.0 == s.path && got.1 == s.turn && s.leaves[0].px_w < got.2.w {
+                if !s.leaves[0].image.is_none() { s.loose.push(s.leaves[0].image) }
+                let _ = r.with_window(.Main, { mut w => s.leaves[0].image = w.upload_image(got.2.pixels.view_of(), got.2.w.to_u64(), got.2.h.to_u64()) })
+                s.leaves[0].px_w = got.2.w
+                s.leaves[0].px_h = got.2.h
+                r.invalidate(.Main)
+            }
+        }
+        let now_followed = followed(s)
+        if now_followed != follows { follows = now_followed.clone(); let _ = roots.try_send(move now_followed) }
+        // Not while a file is being dragged over them.
+        if crew.news.len() > 0 && s.press.is_none() { take_news(mut s, std.mem.take(mut crew.news)); r.invalidate(.Main); r.wake_now() }
+        if crew.opened.is_some() && crew.opening != "" && s.todo.is_empty() { s.waiting -= std.num.min(s.waiting, 1); s.todo.push(.OpenPath { path: crew.opening.clone() }) }
+        let looked = match s.find { .Some(f) => f.read, .None => 0 }
+        if desk.search(mut s) { r.wake_now() }
+        if s.find is .Some(f) { if f.read != looked { r.invalidate(.Main) } }
+        if desk.is_away { show_pages(mut s, mut r, mut desk, mut crew, files) } else { draw_pages(mut s, mut r, mut desk) }
+        if s.compare.is_some() {
+            follow_beside(mut s)
+            if s.beside.try_pop() is .Some(o) { draw_pages(mut o, mut r, mut second); s.beside.push(move o) }
+        }
+        // The Markdown beside its text, once the typing pauses.
+        let rev = match s.edit { .Some(d) => d.e.rev + 1, .None => 0 }
+        if rev > 0 && kind_of(s.path) == .Web && has_room(s) {
+            if rev != last_rev { last_rev = rev; changed_at = std.sys.Clock.wall().ns }
+            // A page that was open is still what the file holds until something's typed.
+            if s.web is .Some(w) {
+                if s.web_rev == 0 { s.web_rev = if s.changed { 1 } else { rev } }
+                if s.web_rev != rev && std.sys.Clock.wall().ns - changed_at > 350000000 {
+                    s.web_rev = rev
+                    let text = match s.edit { .Some(d) => d.e.text(), .None => "" }
+                    let _: Option<()> = try webview.Host.show_draft(w.handle, text)
+                }
+            } else if focus_in == 0 && webview.Host.available() {
+                let h: Option<webview.Handle> = try webview.Host.open(0, s.path)
+                if h is .Some(x) {
+                    let text = match s.edit { .Some(d) => d.e.text(), .None => "" }
+                    let _: Option<()> = try webview.Host.show_draft(x, text)
+                    let now: Option<webview.State> = try webview.Host.state(x)
+                    s.web = .Some(Web { handle: x, now: now ?? webview.State {} })
+                    s.web_rev = rev
+                    r.invalidate(.Main)
+                }
+            }
+        }
+        if rev == 0 || kind_of(s.path) != .Text || ext_of(s.path) == "txt" || !has_room(s) { if s.preview.len() > 0 { drop_preview(mut s); r.invalidate(.Main) } }
+        else {
+            if rev != last_rev { last_rev = rev; changed_at = std.sys.Clock.wall().ns }
+            // The keyboard comes first, so nothing typed while the preview is made gets lost.
+            let due = focus_in == 0 && (s.preview.is_empty() || (s.preview_rev != rev && std.sys.Clock.wall().ns - changed_at > 250000000))
+            if s.preview_rev != rev { r.wake_now() }
+            if due { third.share_fonts(desk); make_preview(mut s, mut third); s.preview_rev = rev; r.invalidate(.Main) }
+            follow_preview(mut s)
+            if s.preview.try_pop() is .Some(o) { draw_pages(mut o, mut r, mut third); s.preview.push(move o) }
+        }
+        desk.draw_stamps(mut s)
+        show_stamps(mut s, mut r)
+        if desk.table_picture(mut s) is .Some(b) {
+            if std.mem.take(mut s.table) is .Some(t) {
+                t.px_w = b.w
+                t.px_h = b.h
+                let _ = r.with_window(.Main, { mut w =>
+                    t.image = if t.image.is_none() { w.upload_image(b.rgba.view_of(), b.w.to_u64(), b.h.to_u64()) } else { w.replace_image(t.image, b.rgba.view_of(), b.w.to_u64(), b.h.to_u64()) }
+                })
+                s.table = .Some(move t)
+            }
+            r.invalidate(.Main)
+        }
+        if s.info || s.outlined && has_outline(s) && side_shown(s) {
+            let about = "${s.path} ${s.seen} ${s.leaves.len()} ${match s.playing { .Some(p) => p.now.duration.to_u64(), .None => 0 }}"
+            if about != s.facts_for { s.facts = desk.describe_file(mut s); s.facts_for = about; r.invalidate(.Main) }
+        }
+        draw_art(mut s, mut r, mut crew, jobs, done)
+        fill_cards(mut s, mut r, jobs)
+        if desk.edit_picture(mut s) is .Some(b) {
+            if std.mem.take(mut s.edit) is .Some(t) {
+                t.px_w = b.w
+                t.px_h = b.h
+                let _ = r.with_window(.Main, { mut w =>
+                    t.image = if t.image.is_none() { w.upload_image(b.rgba.view_of(), b.w.to_u64(), b.h.to_u64()) } else { w.replace_image(t.image, b.rgba.view_of(), b.w.to_u64(), b.h.to_u64()) }
+                })
+                s.edit = .Some(move t)
+            }
+            r.invalidate(.Main)
+        }
+        let reading = s.aloud.is_some()
+        reader.step(mut s, mut desk, lines)
+        if reading { r.invalidate(.Main) }
+        if s.web.is_some() {
+            if follow_web(mut s) { r.invalidate(.Main) }
+            if s.web_pdf != "" {
+                let done = if s.web is .Some(w) { w.now.pdf is .Done } else { false }
+                let failed = if s.web is .Some(w) { w.now.pdf is .Failed { .. } } else { true }
+                if done || failed {
+                    r.invalidate(.Main)
+                    let path = std.mem.take(mut s.web_pdf)
+                    if failed { s.toast = "The page couldn't be made into a PDF." }
+                    else if s.web_print { print_file(mut s, desk, path); let _: Option<()> = try std.sys.Fs.remove(path) }
+                    else { s.toast = "Exported ${base_name(path)}."; s.todo.push(.Reread) }
+                }
+            }
+        }
+        if s.installed || !(s.update is .Unknown) { updater.step(mut s, std.sys.Clock.wall().ns / 1000000000) }
+        if s.playing.is_some() { follow(mut s, mut r, mut frame) }
+        if s.todo.is_empty() {
+            // The first page comes before the taskbar's icon.
+            if !iconed && crew.opening == "" {
+                iconed = true
+                let icon: Option<Vec<u8>> = try std.enc.base64_decode_vec(std.bytes.of_str(ICON_BASE64).view_of(), .Standard)
+                if icon is .Some(ico) { let _: Option<()> = try winshell.Host.set_icon(0, ico.view_of()) }
+            }
+            continue
+        }
+        // The pages are asked for further up, so that comes straight after instead of at the next look.
+        r.wake_now()
+        for t in move std.mem.take(mut s.todo) {
+            match move t {
+                .OpenPath { path } => {
+                    if s.edit.is_some() && path != s.path { put_aside(mut s) }
+                    if s.changed { s.leaving = .Some(path.clone()) } else {
+                        let had = std.mem.take(mut crew.opened)
+                        let ready: Option<Opened> = .None
+                        if move had is .Some(x) { if x.path == path { ready = .Some(move x) } }
+                        if ready.is_none() && read_ahead(path) {
+                            if crew.opening != path {
+                                crew.opening = path.clone()
+                                if crew.take_ahead(path, fit_of(s), stamp_of(path)) is .Some(a) { let _ = files.try_send(.Keep { file: move a }) }
+                                else { let _ = files.try_send(.Open { s: stand_in(s, path), path: path.clone() }) }
+                            }
+                            // Most files are read in less than anyone would notice. Past that, the window goes on.
+                            ready = crew.wait_open(done, path, 150)
+                            if ready.is_none() { s.toast = "Opening ${base_name(path)}"; s.waiting += 1; continue }
+                        }
+                        if s.toast.starts_with("Opening ") { s.toast = "" }
+                        crew.opening = ""
+                        crew.drawing.clear()
+                        crew.pages.clear()
+                        s.drawing = 0
+                        let from = s.path.clone()
+                        let left = stop_of(s)
+                        keep_spot(mut s)
+                        open_path(mut s, mut r, mut desk, path, "", move ready)
+                        if take_up(mut s) { focus_in = 3; desk.for_editing() }
+                        if s.path != left { note_opened(mut s, left, s.path.clone()) }
+                        if s.path != from { back_to_spot(mut s) }
+                        // The files either side are likely next, the way it's going first.
+                        let near: Vec<str> = []
+                        for forward in [!s.backward, s.backward] { if beside(s.tree, s.path, forward) is .Some(p) { near.push(p) } }
+                        crew.ahead.retain({ a => near.contains(a.path) })
+                        for p in near {
+                            let size: Option<std.sys.Stat> = try std.sys.Fs.stat(p)
+                            if crew.has_ahead(p) || !read_ahead(p) { continue }
+                            if size is .Some(x) && x.len < AHEAD_LIMIT { let _ = jobs.try_send(.Ahead { s: stand_in(s, p), path: p.clone() }) }
+                        }
+                        if s.present {
+                            s.fit = true
+                            s.present_at = if s.present_back && s.leaves.len() > 0 { s.leaves.len() - 1 } else { 0 }
+                            show_presented(mut s)
+                            if s.leaves.is_empty() { let _ = r.send(mut s, .Main, .Present, { mut s, move m, mut c => on(mut s, move m, mut c) }) }
+                        }
+                        if s.installed && s.path != from { let _: Option<()> = try winshell.Host.note_recent(s.path) }
+                        s.seen = stamp_of(s.path)
+                        let what = std.mem.take(mut s.find_next)
+                        if what != "" && (s.doc.pages.len() > 0 && !s.picture || s.table.is_some()) { s.find = .Some(Find { query: what }) }
+                    }
+                }
+                .Save => {
+                    if s.edit.is_none() { save(mut s, desk, jobs); continue }
+                    if save_edit(mut s, false) { if s.leaving == .Some("") && !save_drafts(mut s) { s.leaving = .None; continue }; if std.mem.take(mut s.leaving) is .Some(next) { s.todo.push(if next == "" { Todo.Quit } else { .OpenPath { path: next.clone() } }) } }
+                    // What went wrong is behind the question.
+                    else { s.leaving = .None }
+                }
+                .Browse { dir } => {
+                    let got: Option<Folder> = try open_folder(dir, s.tree.rules)
+                    if std.mem.take(mut got) is .Some(f) {
+                        // Coming up from a folder, or from the file, starts on it.
+                        let from = match s.folder { .Some(old) => old.dir.clone(), .None => s.path.clone() }
+                        for i in 0..f.cards.len() { if f.cards[i].path == from { f.on = i } }
+                        let left = stop_of(s)
+                        s.settings = false
+                        s.keys = false
+                        free_cards(mut s)
+                        move_card(s, mut f, 0)
+                        f.anchor = f.on
+                        s.folder = .Some(move f)
+                        note_opened(mut s, left, stop_of(s))
+                        s.quick = .None
+                        // Behind the cards a video stops, and music goes on.
+                        if s.playing is .Some(p) { if p.now.has_video { ask_player(mut s, .Pause) } }
+                    } else { s.toast = "${base_name(dir)} can't be opened." }
+                }
+                .Compare { path } => { second.share_fonts(desk); start_compare(mut s, mut desk, mut second, path) }
+                .Reload => {
+                    keep_spot(mut s)
+                    reread_tree(mut s)
+                    let path = s.path.clone()
+                    open_path(mut s, mut r, mut desk, path, "", .None)
+                    back_to_spot(mut s)
+                    s.seen = stamp_of(s.path)
+                }
+                .CheckDisk => {
+                    let now = stamp_of(s.path)
+                    if now != "" && s.seen != "" && now != s.seen { s.todo.push(.Reload) }
+                }
+                .CloseFile => {
+                    keep_spot(mut s)
+                    let from = s.path.clone()
+                    close_file(mut s, mut r, mut desk)
+                    note_opened(mut s, from, "")
+                    let _ = s.recent.try_remove(0)
+                    s.path = ""
+                    if from != "" { s.todo.push(.Browse { dir: dir_name(from) }) }
+                }
+                .Edit => {
+                    start_edit(mut s)
+                    desk.for_editing()
+                    if s.edit.is_some() { focus_in = 3 }
+                }
+                .EditWatch => watch_edit(mut s)
+                .Settle { mine, all } => settle_edit(mut s, mine, all)
+                .EditMine => { let _ = save_edit(mut s, true) }
+                .EditTheirs => {
+                    let now: Option<Vec<u8>> = try std.sys.Fs.read(s.path)
+                    if now is .Some(b) {
+                        if std.mem.take(mut s.edit) is .Some(d) { take_disk(mut d, b.view_of()); s.changed = false; s.edit = .Some(move d) }
+                        drop_edits(s.path)
+                    }
+                }
+                .EditClip { act } => clip_edit(mut s, act)
+                .Sign => { let sink = ui.Cmds<Msg>.new(); on(mut s, .Sign, mut sink) }
+                .Quit => s.quitting = true
+                .Print => { if s.web.is_some() { web_pdf(mut s, join(home(), "print.pdf"), true) } else { print(mut s, mut desk) } }
+                .Web { ask } => {
+                    if ask == .Code {
+                        if kind_of(s.path) == .Web {
+                            s.web_code = s.web.is_some()
+                            let path = s.path.clone()
+                            open_path(mut s, mut r, mut desk, path, "", .None)
+                        }
+                    } else { ask_web(mut s, ask) }
+                }
+                .OpenLink { url } => { try { winshell.Host.open_url(url)? } catch { e => s.toast = e.text("the link") } }
+                .KeepSignature => keep_signature(mut s)
+                .GoTo { dir } => go_to(mut s, dir)
+                .OpenHere { dir } => go_to(mut s, dir)
+                .Reread => {
+                    reread_tree(mut s)
+                    if s.folder is .Some(f) { s.todo.push(.Browse { dir: f.dir.clone() }) }
+                }
+                .Move { paths, dir, undo } => move_files(mut s, paths, dir, undo)
+                .UndoMove => undo_move(mut s)
+                .Rename { path, name } => {
+                    try {
+                        let to = winshell.Host.rename(path, name)?
+                        follow_move(mut s, path, to)
+                        s.todo.push(.Reread)
+                    } catch { e => s.toast = e.text(name) }
+                }
+                .NewFolder { dir, name } => {
+                    try {
+                        let _ = winshell.Host.new_folder(dir, name)?
+                        s.todo.push(.Reread)
+                    } catch { e => s.toast = e.text(name) }
+                }
+                .OpenUsual { path } => { try { winshell.Host.open_with_default(path)? } catch { e => s.toast = e.text(base_name(path)) } }
+                .RevealPath { path } => { try { winshell.Host.reveal(path)? } catch { e => s.toast = e.text(base_name(path)) } }
+                .CopyText { text } => { try { winshell.Host.set_clipboard_text(text)?; s.toast = "Copied." } catch { e => s.toast = e.text("the clipboard") } }
+                .Turn { by } => turn(mut s, mut r, mut desk, by)
+                .Export => export(mut s, desk, jobs)
+                .PadLoad => load_signature(mut s)
+                .KeptForget { index } => forget_kept(mut s, index)
+                .UpdateAsk => { updater.ask(); if s.update is .Unknown { s.update = .Newest } }
+                .UpdateGo => {
+                    try { winshell.Host.run_setup(setup_file())?; s.quitting = true } catch { e => s.toast = e.text("the update") }
+                }
+                .DefaultApps => { try { winshell.Host.default_apps()? } catch { e => s.toast = e.text("Windows Settings") } }
+                .SetupDone { picked } => {
+                    let first = ""
+                    for (n, which) in [(0u64, winshell.Folder.Downloads), (1u64, winshell.Folder.Documents), (2u64, winshell.Folder.Desktop)] {
+                        if !picked.contains(n) { continue }
+                        let d: Option<str> = try winshell.Host.known_folder(which)
+                        if d is .Some(p) { s.pins.push(p.clone()); if first == "" { first = p.clone() } }
+                    }
+                    if first != "" && s.path == "" { s.todo.push(.GoTo { dir: first }) }
+                }
+                .CopyImage { path } => {
+                    let got = any_picture(path)
+                    if got is .Some(i) {
+                        let img = if path == s.path { turn_picture(i, s.turn) } else { i.clone() }
+                        if path == s.path { let _: Option<()> = try stamp_picture(mut img, s.stamps, 0, 0.75) }
+                        try { winshell.Host.set_clipboard_picture(winshell.Picture { w: img.w, h: img.h, rgba: img.pixels.clone() })?; s.toast = "Image copied." } catch { e => s.toast = e.text("the picture") }
+                    } else { s.toast = "${base_name(path)} can't be read." }
+                }
+                .DragOut { paths } => { let _: Option<bool> = try winshell.Host.drag_out(paths) }
+                .Toggle { row } => { try { toggle(mut s.tree, row)? } catch { std.sys.IoError { .. } => {} } }
+                .Pick { folder } => {
+                    try {
+                        let got = winshell.Host.open_dialog("Open", .None, folder, false)?
+                        if got.len() > 0 { s.todo.push(.OpenPath { path: got[0].clone() }) }
+                    } catch { e => s.toast = e.text("the window for choosing files") }
+                }
+                .Reveal => { try { winshell.Host.reveal(s.path)? } catch { e => s.toast = e.text(base_name(s.path)) } }
+                .Unlock => {
+                    let typed = match s.password { .Some(t) => t.clone(), .None => "" }
+                    let path = s.path.clone()
+                    open_path(mut s, mut r, mut desk, path, typed, .None)
+                }
+                .Tab { index } => { try { desk.show_tab(mut s, index)? } catch { _ => s.toast = "That sheet can't be read." } }
+                .Copy => {
+                    if s.table.is_some() {
+                        let cells = desk.selected_cells(s)
+                        if cells != "" { try { winshell.Host.set_clipboard_text(cells)? } catch { e => s.toast = e.text("the clipboard") } }
+                        continue
+                    }
+                    let .Some(sel) = s.selected else { continue }
+                    for i in sel.from.page..=sel.to.page { if i < s.doc.pages.len() { desk.words(mut s, i) } }
+                    try { winshell.Host.set_clipboard_text(text_of(s.doc, sel))? } catch { e => s.toast = e.text("the clipboard") }
+                }
+                .Player { ask } => ask_player(mut s, ask)
+            }
+        }
+        let now = settings_of(s)
+        // These change with every step of a resize, so they wait for the end.
+        now.place = kept.place.clone()
+        now.inside = kept.inside.clone()
+        now.scale = kept.scale
+        if now != kept {
+            let _: Option<()> = try write_settings(now)
+            kept = move now
+        }
+        if s.quitting { break }
+        // What one thing asked for next is done now, not when the mouse moves again.
+        if s.todo.len() > 0 { r.wake_now() }
+        r.invalidate(.Main)
+    }
+    let place: Option<Vec<i32>> = try winshell.Host.window_place()
+    winshell.Host.hide_window()
+    // A copy that's being written is finished first.
+    while s.saving != "" {
+        let .Ok(d) = try done.recv() else { break }
+        if d is .Copied { .. } { s.saving = "" }
+    }
+    let last = settings_of(s)
+    last.place = match place { .Some(p) => p.clone(), .None => kept.place.clone() }
+    let _: Option<()> = try write_settings(last)
+    // The page keeps files in a folder of its own until it's closed.
+    if s.web is .Some(w) { let _: Option<()> = try webview.Host.close(w.handle) }
+    0
+}

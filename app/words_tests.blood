@@ -1,0 +1,45 @@
+namespace paperview
+
+priv fn sample() -> page.Doc {
+    let p = page.Page { w: 300.0, h: 100.0 }
+    for (text, x, y, w) in [("Hello ", 10.0f64, 10.0f64, 60.0f64), ("wide ", 70.0f64, 10.0f64, 50.0f64), ("world", 10.0f64, 30.0f64, 50.0f64), ("سلام", 200.0f64, 50.0f64, 40.0f64)] {
+        p.spans.push(page.Span { text: text.clone(), x: x, y: y, w: w, h: 12.0 })
+    }
+    page.Doc { pages: [p] }
+}
+
+test "search ignores case and runs over the end of a line" {
+    let d = sample()
+    let f = Find { query: "WIDE WORLD" }
+    search_page(mut f, d.pages[0], 0)
+    assert f.hits.len() == 1
+    assert text_of(d, f.hits[0]) == "wide\nworld"
+    let m = marks(d.pages[0], 0, f.hits[0])
+    assert m.len() == 2
+    assert m[1] == Mark { x: 10.0, y: 30.0, w: 50.0, h: 12.0 }
+}
+
+test "a mark covers just the letters found" {
+    let d = sample()
+    let f = Find { query: "l" }
+    search_page(mut f, d.pages[0], 0)
+    assert f.hits.len() == 3
+    let m = marks(d.pages[0], 0, f.hits[0])[0]
+    // An l is narrow and the H before it is wide, and the space after the word isn't in its width.
+    assert (m.x - 41.56).abs() < 0.1 && (m.w - 7.1).abs() < 0.1 && m.y == 10.0
+}
+
+test "dragging from word to word selects what's between" {
+    let d = sample()
+    let .Some(a) = spot_at(d.pages[0], 0, 38.0, 15.0) else { assert false; return }
+    let .Some(b) = spot_at(d.pages[0], 0, 299.0, 35.0) else { assert false; return }
+    assert text_of(d, Range { from: a, to: b }) == "llo wide\nworld"
+}
+
+test "Arabic is marked from the right" {
+    let d = sample()
+    let f = Find { query: "س" }
+    search_page(mut f, d.pages[0], 0)
+    assert f.hits.len() == 1
+    assert marks(d.pages[0], 0, f.hits[0])[0] == Mark { x: 230.0, y: 50.0, w: 10.0, h: 12.0 }
+}

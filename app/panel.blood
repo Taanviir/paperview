@@ -1,0 +1,243 @@
+/// Folders anywhere by a few letters of their names, or by their path, a Windows or a Linux one. The
+/// search lists them, and "Move to" picks one.
+namespace paperview
+
+pub struct PanelRow { pub path: str, pub name: str, pub note: str = "", pub is_dir: bool = true }
+
+pub struct Panel {
+    pub text: str = ""
+    pub rows: Vec<PanelRow> = []
+    pub on: u64 = 0
+    /// What's being moved, when a folder is picked for that.
+    pub moving: Vec<str> = []
+    /// The distribution Linux paths are in.
+    pub distro: str = ""
+    /// The text changed and the rows are to be worked out again.
+    pub stale: bool = true
+    /// What's typed is a path.
+    pub by_path: bool = false
+}
+
+/// Folders found by name, read a few at a time while the panel is open.
+pub struct Known {
+    pub found: Vec<str> = []
+    pub dirs: Vec<(str, u64)> = []
+    pub at: u64 = 0
+    pub started: bool = false
+}
+
+priv const DEPTH: u64 = 7
+priv const MOST_FOLDERS: u64 = 30000
+pub const PANEL_ROWS: u64 = 12
+
+/// What's typed as a path for Windows, or nothing when it isn't one. /mnt/c is the C: drive.
+pub fn typed_path(text: str, distro: str, home: str) -> Option<str> {
+    let t = text.trim().replace("\"", "")
+    if t == "~" || t.starts_with("~/") || t.starts_with("~\\") { return .Some("$home${t[1..t.len()].clone().replace("/", "\\").clone()}") }
+    if t.starts_with("/mnt/") && t.len() >= 6 && is_letter(t.byte(5)) && (t.len() == 6 || t.byte(6) == '/') {
+        let rest = if t.len() > 7 { t[7..t.len()].clone().replace("/", "\\").clone() } else { "" }
+        return .Some("${t[5..6].upper()}:\\$rest")
+    }
+    if t.starts_with("/") { return if distro == "" { .None } else { .Some("\\\\wsl.localhost\\$distro${t.replace("/", "\\")}") } }
+    if t.len() >= 2 && is_letter(t.byte(0)) && t.byte(1) == ':' {
+        let w = t.replace("/", "\\")
+        return .Some(if w.len() == 2 { "$w\\" } else { w })
+    }
+    if t.starts_with("\\\\") { return .Some(t.clone()) }
+    .None
+}
+
+priv fn is_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+
+/// A Windows path as the panel shows it, and the distribution it's in.
+pub fn shown_path(path: str) -> (str, str) {
+    let low = path.lower()
+    for lead in ["\\\\wsl.localhost\\", "\\\\wsl$$\\"] {
+        if low.starts_with(lead) {
+            let rest = path[lead.len()..path.len()].clone()
+            let cut: Option<u64> = try rest.find("\\")
+            let k = cut ?? rest.len()
+            let inside = rest[k..rest.len()].clone().replace("\\", "/").clone()
+            return (if inside == "" { "/" } else { inside }, rest[0..k].clone())
+        }
+    }
+    (path.clone(), "")
+}
+
+pub fn as_folder(text: str) -> str { if text.ends_with("/") || text.ends_with("\\") { text.clone() } else if text.starts_with("/") { "$text/" } else { "$text\\" } }
+
+/// The folder to list and the start of a name in it.
+pub fn split_path(path: str) -> (str, str) {
+    let cut: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '\\' || path.byte(i) == '/' { cut = i + 1 } }
+    (path[0..cut].clone(), path[cut..path.len()].clone())
+}
+
+pub fn open_panel(mut s: State, moving: Vec<str>) {
+    let here = if s.folder is .Some(f) { f.dir.clone() } else if s.path != "" { dir_name(s.path) } else { s.tree.root.clone() }
+    s.panel = .Some(Panel { moving: moving.clone(), distro: shown_path(here).1 })
+}
+
+pub fn panel_text(mut s: State, text: str) {
+    if std.mem.take(mut s.panel) is .Some(p) {
+        p.text = text.clone()
+        p.on = 0
+        p.stale = true
+        s.panel = .Some(move p)
+    }
+}
+
+/// Tab goes into the picked folder.
+pub fn panel_into(mut s: State) {
+    let .Some(p) = s.panel else { return }
+    if p.on >= p.rows.len() || !p.rows[p.on].is_dir { return }
+    let (text, distro) = shown_path(p.rows[p.on].path)
+    let to = as_folder(text)
+    if std.mem.take(mut s.panel) is .Some(q) { if distro != "" { q.distro = distro }; s.panel = .Some(move q) }
+    panel_text(mut s, to)
+}
+
+pub fn panel_go(mut s: State, index: u64) {
+    let .Some(p) = std.mem.take(mut s.panel) else { return }
+    if index >= p.rows.len() { s.panel = .Some(move p); return }
+    let r = p.rows[index]
+    s.todo.push(.Move { paths: p.moving.clone(), dir: r.path.clone(), undo: false })
+}
+
+/// How well a folder fits the words typed, or -1. Each word can be anywhere in its path, but the
+/// folder's own name counts most.
+pub fn folder_score(path: str, words: Vec<str>) -> i64 {
+    let low = path.lower()
+    let name = base_name(low)
+    let score: i64 = 1000 - low.len().to_i64()
+    for w in words {
+        if w == "" { continue }
+        if name.starts_with(w) { score += 3000 } else if name.contains(w) { score += 1500 } else if !low.contains(w) { return -1 }
+        if name == w { score += 2000 }
+    }
+    if words.len() > 0 && !name.contains(words[words.len() - 1]) { return -1 }
+    score
+}
+
+priv fn usual() -> Vec<(winshell.Folder, str)> { [(winshell.Folder.Desktop, "Desktop"), (winshell.Folder.Documents, "Documents"), (winshell.Folder.Downloads, "Downloads"), (winshell.Folder.Pictures, "Pictures"), (winshell.Folder.Videos, "Videos"), (winshell.Folder.Home, "Home")] }
+
+fn home_dir() -> str needs { winshell.Host } {
+    let got: Option<str> = try winshell.Host.known_folder(.Home)
+    got ?? ""
+}
+
+/// Works out the rows for what's typed.
+pub fn fill_panel(mut p: Panel, s: State, known: Known) needs { std.sys.Fs, winshell.Host } {
+    p.stale = false
+    p.by_path = false
+    p.rows.clear()
+    let text = p.text.trim().clone()
+    let folders_only = p.moving.len() > 0
+    if text == "" {
+        for d in s.pins { p.rows.push(PanelRow { path: d.clone(), name: base_name(d), note: "Pinned" }) }
+        for (which, name) in usual() {
+            let got: Option<str> = try winshell.Host.known_folder(which)
+            if got is .Some(d) { if !s.pins.contains(d) { p.rows.push(PanelRow { path: d.clone(), name: name.clone() }) } }
+        }
+        let drives: Option<Vec<str>> = try winshell.Host.drives()
+        if drives is .Some(all) { for d in all { p.rows.push(PanelRow { path: d.clone(), name: d.clone(), note: "Drive" }) } }
+        let distros: Option<Vec<str>> = try winshell.Host.wsl_distros()
+        if distros is .Some(all) { for d in all { p.rows.push(PanelRow { path: d.clone(), name: base_name(d), note: "Linux" }) } }
+        for d in s.opened { p.rows.push(PanelRow { path: d.clone(), name: base_name(d), note: shown_path(dir_name(d)).0 }) }
+        return
+    }
+    if p.distro == "" && text.starts_with("/") {
+        let distros: Option<Vec<str>> = try winshell.Host.wsl_distros()
+        if distros is .Some(all) { if all.len() > 0 { p.distro = base_name(all[0]) } }
+    }
+    if typed_path(text, p.distro, home_dir()) is .Some(path) {
+        p.by_path = true
+        let (dir, start) = split_path(path)
+        let want = start.lower()
+        if start == "" { p.rows.push(PanelRow { path: bare(dir), name: if folders_only { "Move here" } else { "Open this folder" } }) }
+        let got: Option<Vec<Row>> = try read_dir(dir, 0, Rules {}, false)
+        if got is .Some(rows) {
+            for first in [true, false] {
+                for r in rows {
+                    if folders_only && !r.is_dir { continue }
+                    let low = r.name.lower()
+                    let starts = low.starts_with(want)
+                    if starts == first && (starts || low.contains(want)) && p.rows.len() < 400 { p.rows.push(PanelRow { path: r.path.clone(), name: r.name.clone(), is_dir: r.is_dir }) }
+                }
+                if want == "" { break }
+            }
+        }
+        return
+    }
+    let words: Vec<str> = []
+    for w in text.lower().split(" ") { if w != "" { words.push(w.clone()) } }
+    let best: Vec<(i64, str)> = []
+    // Pinned folders, those opened before and those in the list come first.
+    let near = s.pins.clone()
+    for d in s.opened { near.push(d.clone()) }
+    for r in s.tree.rows { if r.is_dir { near.push(r.path.clone()) } }
+    for lately in [true, false] {
+        for d in if lately { near } else { known.found } {
+            let score = folder_score(d, words)
+            if score < 0 { continue }
+            let k = best.len()
+            let total = if lately { score + 5000 } else { score }
+            while k > 0 && best[k - 1].0 < total { k -= 1 }
+            if k >= 40 { continue }
+            let had = false
+            for b in best { if b.1 == d { had = true } }
+            if had { continue }
+            let _: Option<()> = try best.insert(k, (total, d.clone()))
+            best.truncate(40)
+        }
+    }
+    for b in best { p.rows.push(PanelRow { path: b.1.clone(), name: base_name(b.1), note: shown_path(dir_name(b.1)).0 }) }
+}
+
+/// Looks under the home folder and beside folders opened before.
+pub fn start_known(mut k: Known, opened: Vec<str>) needs { std.sys.Env, std.sys.Fs, winshell.Host } {
+    if k.started { return }
+    k.started = true
+    let kept: Option<str> = try std.sys.Fs.read_text(join(home(), "folders.json"))
+    if kept is .Some(t) { let got: Option<Vec<str>> = try std.json.decode<Vec<str>>(t); if got is .Some(v) { k.found = v.clone() } }
+    let h = home_dir()
+    if h != "" { k.dirs.push((h.clone(), 0)) }
+    for d in opened {
+        let up = dir_name(d)
+        if up == "" || is_inside(up, h) || parent_of(up).is_none() { continue }
+        let had = false
+        for x in k.dirs { if x.0 == up { had = true } }
+        if !had { k.dirs.push((up, DEPTH - 3)) }
+    }
+}
+
+/// Reads for a few milliseconds. True when it found folders it didn't know.
+pub fn read_known(mut k: Known) -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    if k.at >= k.dirs.len() { return false }
+    let until = std.sys.Clock.wall().ns + 12000000
+    let fresh = false
+    while k.at < k.dirs.len() && std.sys.Clock.wall().ns < until {
+        let (dir, depth) = (k.dirs[k.at].0.clone(), k.dirs[k.at].1)
+        k.at += 1
+        let got: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
+        let .Some(entries) = got else { continue }
+        for e in entries {
+            if !(e.kind is .Dir) || e.hidden || skip_name(e.name) || e.name == "AppData" { continue }
+            let path = join(dir, e.name)
+            if k.dirs.len() < MOST_FOLDERS && depth + 1 < DEPTH { k.dirs.push((path, depth + 1)) }
+            fresh = true
+        }
+    }
+    if k.at >= k.dirs.len() {
+        // The first ones are where the reading started. The list on disk is replaced as a whole.
+        k.found.clear()
+        for d in k.dirs { k.found.push(d.0.clone()) }
+        let _: Option<()> = try {
+            std.sys.Fs.make_dir_all(home())?
+            std.sys.Fs.write_atomic(join(home(), "folders.json"), std.bytes.of_str(std.json.encode(k.found)).view_of())?
+        }
+        return true
+    }
+    if fresh && k.found.len() < k.dirs.len() { k.found.clear(); for d in k.dirs { k.found.push(d.0.clone()) } }
+    fresh
+}

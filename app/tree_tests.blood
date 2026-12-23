@@ -1,0 +1,71 @@
+namespace paperview
+
+test "a file's kind comes from its extension, in any case" {
+    assert kind_of("C:\\Docs\\Report.PDF") == .Pdf
+    assert kind_of("/home/a.b/notes") == .Other
+    assert kind_of("x.tar.JPG") == .Image
+}
+
+test "paths split and join on either separator" {
+    assert base_name("C:\\Docs\\a.pdf") == "a.pdf"
+    assert dir_name("C:\\a.pdf") == "C:\\"
+    assert dir_name("/home/x/a.pdf") == "/home/x"
+    assert join("C:\\", "a.pdf") == "C:\\a.pdf"
+    assert join("C:\\Docs", "a.pdf") == "C:\\Docs\\a.pdf"
+    assert join("/home", "a") == "/home/a"
+}
+
+test "names sort by number and without case" {
+    assert name_order("Page 2", "page 10") == .Less
+    assert name_order("b", "A") == .Greater
+    assert name_order("a01", "a1") == .Equal
+}
+
+test "a folder opens in place, folds again, and arrows skip it" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d/sub/deep")?
+        std.sys.write_text("/d/b.txt", "b")?
+        std.sys.write_text("/d/a.txt", "a")?
+        std.sys.write_text("/d/sub/c.txt", "c")?
+        let t = open_tree("/d", Rules {})?
+        assert t.rows.len() == 3
+        assert t.rows[0].name == "sub" && t.rows[0].is_dir
+        toggle(mut t, 0)?
+        assert t.rows.len() == 5
+        assert t.rows[2].path == "/d/sub/c.txt" && t.rows[2].depth == 1
+        assert beside(t, "/d/a.txt", false) == .Some("/d/sub/c.txt")
+        toggle(mut t, 0)?
+        assert t.rows.len() == 3
+        assert beside(t, "/d/b.txt", true) == .None
+    }
+}
+
+test "a file deep in the open folder is uncovered, not swapped for its own folder" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d/one/two")?
+        std.sys.Fs.make_dir_all("/d/one-more")?
+        std.sys.write_text("/d/one/two/x.txt", "x")?
+        let t = open_tree("/d", Rules {})?
+        uncover(mut t, "/d/one/two/x.txt")?
+        assert row_of(t, "/d/one/two/x.txt").is_some()
+        let .Some(i) = row_of(t, "/d/one-more") else { assert false; return }
+        assert !t.rows[i].open
+        assert !is_inside("/d/one-more/a", "/d/one")
+    }
+}
+
+test "settings come back, and damaged ones start afresh" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?) } {
+        assert read_settings() == Settings {}
+        let s = Settings { theme: "dark", sidebar: false, folder: "C:\\Docs", file: "C:\\Docs\\عقد.pdf" }
+        write_settings(s)?
+        assert read_settings() == s
+        std.sys.write_text("/app/Paperview Blood/settings.json", "{oops")?
+        assert read_settings() == Settings {}
+    }
+}
+
+test "a folder typed with a separator at its end still has its name" {
+    assert base_name(bare("\\\\wsl.localhost\\Ubuntu\\home\\me\\work\\")) == "work"
+    assert bare("C:\\") == "C:\\" && bare("/") == "/" && bare("/home/") == "/home" && bare("C:\\a") == "C:\\a"
+}

@@ -1,0 +1,65 @@
+namespace paperview
+
+priv fn many(n: u64) -> Folder {
+    let f = Folder { dir: "/d" }
+    for i in 0..n { f.cards.push(Card { path: "/d/$i", name: "$i", is_dir: false }) }
+    f
+}
+
+test "arrows move between cards, by row and by column, and stay inside" {
+    let s = State { win_w: 800.0, win_h: 500.0, sidebar: false }
+    let n = across(s).to_i64()
+    assert n == 4
+    let f = many(10)
+    move_card(s, mut f, 1)
+    move_card(s, mut f, n)
+    assert f.on == 5
+    move_card(s, mut f, n)
+    assert f.on == 9
+    move_card(s, mut f, n)
+    assert f.on == 9
+    move_card(s, mut f, -n)
+    move_card(s, mut f, -n)
+    move_card(s, mut f, -n)
+    assert f.on == 1
+    move_card(s, mut f, -1)
+    move_card(s, mut f, -1)
+    assert f.on == 0
+}
+
+test "the card that's picked is scrolled into view" {
+    let s = State { win_w: 800.0, win_h: 500.0, sidebar: false }
+    let f = many(400)
+    for _ in 0..60u64 { move_card(s, mut f, 4) }
+    let (a, b) = card_rows(s, f)
+    assert f.on / 4 >= a && f.on / 4 < b
+    assert b - a <= 4
+}
+
+test "going up stops at the drive" {
+    assert parent_of("C:\\Docs\\2026") == .Some("C:\\Docs")
+    assert parent_of("C:\\Docs") == .Some("C:\\")
+    assert parent_of("C:\\") == .None
+    assert parent_of("/home") == .Some("/")
+    assert parent_of("/") == .None
+}
+
+test "browsing opens, goes in and comes back to the file" {
+    let s = State { path: "/d/a.txt", win_w: 800.0, win_h: 500.0 }
+    s.tree.root = "/d"
+    send(mut s, .Browse)
+    assert s.todo.len() == 1 && s.todo[0] == .Browse { dir: "/d" }
+    s.todo.clear()
+    s.folder = .Some(Folder { dir: "/d", cards: [Card { path: "/d/sub", name: "sub", is_dir: true }, Card { path: "/d/a.txt", name: "a.txt", is_dir: false }] })
+    send(mut s, .Enter)
+    assert s.todo[0] == .Browse { dir: "/d/sub" }
+    s.todo.clear()
+    send(mut s, .CardMove { by: 1 })
+    send(mut s, .Enter)
+    assert s.todo[0] == .OpenPath { path: "/d/a.txt" }
+    s.todo.clear()
+    send(mut s, .BrowseUp)
+    assert s.todo[0] == .Browse { dir: "/" }
+    send(mut s, .Escape)
+    assert s.folder.is_none()
+}

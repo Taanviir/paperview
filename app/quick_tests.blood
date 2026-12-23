@@ -1,0 +1,87 @@
+namespace paperview
+
+test "a name is found by its words in any order, or by some of its letters" {
+    let q = Quick { files: ["/d/Budget for the lease 2026.xlsx", "/d/Lease v1.md", "/d/annual report.pdf", "/d/report 2026.pdf", "/lease/plan.txt"] }
+    for (typed, wants) in [("lease budget", "/d/Budget for the lease 2026.xlsx"), ("LEASE v", "/d/Lease v1.md"), ("rep", "/d/report 2026.pdf"), ("anrep", "/d/annual report.pdf")] {
+        q.query = typed.clone()
+        q.pick()
+        assert !q.shown.is_empty() && q.files[q.shown[0]] == wants
+    }
+    // The folder it's in doesn't count.
+    q.query = "lease"
+    q.pick()
+    assert q.shown.len() == 2
+    q.query = "xyz"
+    q.pick()
+    assert q.shown.is_empty()
+}
+
+test "files are found through all folders but the ones programs keep" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d/a/b")?
+        std.sys.Fs.make_dir_all("/d/node_modules/z")?
+        std.sys.write_text("/d/a/b/lease.docx", "")?
+        std.sys.write_text("/d/node_modules/z/lease.js", "")?
+        std.sys.write_text("/d/release.txt", "")?
+        let q = start_quick("/d", Rules {})
+        q.query = "lease"
+        while q.walk_on() {}
+        q.pick()
+        assert q.shown.len() == 2
+        assert q.files[q.shown[0]] == "/d/a/b/lease.docx"
+    }
+}
+
+test "arrows and Enter open the file picked" {
+    let s = State { tree: Tree { root: "/d" } }
+    send(mut s, .QuickOpen)
+    let .Some(q) = std.mem.take(mut s.quick) else { assert false; return }
+    q.files = ["/d/one.txt", "/d/two.txt"]
+    q.pick()
+    s.quick = .Some(move q)
+    send(mut s, .QuickMove { down: true })
+    send(mut s, .Enter)
+    assert s.quick.is_none()
+    assert s.todo.len() == 1 && s.todo[0] == .OpenPath { path: "/d/two.txt" }
+}
+
+test "another version of a file is looked for by its name without the version" {
+    assert plain_stem("C:\\x\\Lease v1.md") == "Lease"
+    assert plain_stem("/x/report-2026.docx") == "report"
+    assert plain_stem("/x/deck (2).pptx") == "deck"
+    assert plain_stem("/x/2026.pdf") == "2026"
+    assert plain_stem("/x/Nov.pdf") == "Nov"
+}
+
+test "the open file isn't offered to compare with itself" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        std.sys.write_text("/d/Lease v1.md", "")?
+        std.sys.write_text("/d/Lease v2.md", "")?
+        let q = Quick { query: "Lease", without: "/d/Lease v1.md", ..start_quick("/d", Rules {}) }
+        while q.walk_on() {}
+        q.pick()
+        assert q.shown.len() == 1 && q.files[q.shown[0]] == "/d/Lease v2.md"
+    }
+}
+
+test "one search lists files, folders, and what else can be done with the words" {
+    let s = State { path: "/d/a.pdf" }
+    s.tree.root = "/d"
+    s.doc = sample()
+    let q = Quick { query: "con", files: ["/d/icons.txt"], shown: [0], places: [PanelRow { path: "/d/Contracts", name: "Contracts" }, PanelRow { path: "/d/bacon", name: "bacon" }] }
+    // A folder that starts with it comes first.
+    assert found_rows(s, q) == [Listed.Place { i: 0 }, .File { i: 0 }, .Place { i: 1 }, .Inside, .Here]
+    s.quick = .Some(move q)
+    send(mut s, .QuickPick { index: 0 })
+    assert s.quick.is_none() && s.todo == [Todo.GoTo { dir: "/d/Contracts" }]
+    s.quick = .Some(Quick { query: "rent", files: ["/d/icons.txt"] })
+    send(mut s, .QuickPick { index: 1 })
+    assert s.quick.is_none() && match s.find { .Some(f) => f.query == "rent", .None => false }
+    // Looking inside the files keeps the box, and Escape goes back to the names.
+    s.quick = .Some(Quick { query: "rent", files: ["/d/icons.txt"] })
+    send(mut s, .QuickPick { index: 0 })
+    assert s.deep.is_some() && s.quick.is_some()
+    send(mut s, .Escape)
+    assert s.deep.is_none() && s.quick.is_some()
+}

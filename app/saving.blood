@@ -1,0 +1,31 @@
+/// Writing a copy of the open file, away from the window.
+namespace paperview
+
+/// What goes into a copy: all it takes, since the file may be closed before it's written.
+pub struct Copying {
+    pub path: str
+    pub to: str
+    pub pdf: bool
+    pub password: str = ""
+    pub stamps: Vec<Stamp> = []
+    pub turn: u64 = 0
+    pub active: u64 = 0
+    pub xs: Vec<f64> = []
+    pub now: i64 = 0
+    /// A picture only Windows could read.
+    pub whole: Option<image.Image> = .None
+}
+
+pub fn write_copy(c: Copying, places: Places) -> bool needs { std.sys.Fs } {
+    let o = open_file(State { path: c.path.clone(), web_code: true, dark: false }, Desk { places: places.clone() }, c.path, c.password)
+    if o.s.note != "" && c.whole.is_none() && kind_of(c.path) != .Image { return false }
+    o.s.picture = kind_of(c.path) == .Image
+    o.s.turn = c.turn
+    for t in c.stamps { let k = t.clone(); k.image = ui.ImageId.none(); o.s.stamps.push(move k) }
+    try {
+        if o.s.table.is_some() { o.desk.set_sheet(mut o.s, c.active, c.xs)? }
+        let bytes = if c.pdf { o.desk.as_pdf(mut o.s, c.now, c.whole)? } else { o.desk.copy_of(mut o.s, c.now, c.whole)? }
+        std.sys.Fs.write_atomic(c.to, bytes.view_of())?
+        true
+    } catch { _ => false }
+}

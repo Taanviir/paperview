@@ -1,0 +1,55 @@
+namespace paperview
+
+test "columns are lettered as in Excel" {
+    assert column_name(0) == "A"
+    assert column_name(25) == "Z"
+    assert column_name(26) == "AA"
+    assert column_name(701) == "ZZ"
+    assert column_name(702) == "AAA"
+}
+
+test "the cell under a point is found by its edges" {
+    let e: Vec<f64> = [0.0, 10.0, 10.0, 30.0]
+    assert index_at(e, 0.0) == 0
+    assert index_at(e, 9.9) == 0
+    assert index_at(e, 10.0) == 2
+    assert index_at(e, 500.0) == 2
+}
+
+test "a sheet draws the cells in view and nothing else" {
+    let csv = ""
+    for r in 0..5000u64 { csv.push("row $r,$r\n") }
+    provide { layout.FontFiles.None } {
+        let t = open_table(sheet.open(std.bytes.of_str(csv), "csv")?, 0)?
+        let book = layout.Book.new(font.Library.new())
+        let p = draw_table(t, 400.0, 150.0, 0.0, 15.0 * 3000.0, false, mut book)
+        let seen = ""
+        for s in p.spans { seen.push(s.text) }
+        assert seen.contains("row 3000") && seen.contains("3001")
+        assert !seen.contains("row 2990") && !seen.contains("row 3020")
+    }
+}
+
+test "every grid line is one pixel thick at 125%" {
+    provide { layout.FontFiles.None } {
+        let t = open_table(sheet.open(std.bytes.of_str("a\n"), "csv")?, 0)?
+        let book = layout.Book.new(font.Library.new())
+        let p = draw_table(t, 300.0, 200.0, 0.0, 0.0, false, mut book)
+        let faces = paint.Faces.new()
+        let b = paint.render(p, page.Doc {}, mut faces, 5.0 / 3.0, 0, .None)?
+        // Down a column's middle, past the headings.
+        let x: u64 = 300
+        let lines: u64 = 0
+        let run: u64 = 0
+        for y in 40..b.h.to_u64() {
+            if b.rgba[(y * b.w.to_u64() + x) * 4] < 250 {
+                run += 1
+                assert run == 1
+            } else if run > 0 {
+                lines += 1
+                run = 0
+            }
+        }
+        assert lines > 8
+    }
+}

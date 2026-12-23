@@ -1,0 +1,172 @@
+/// Searching inside every file under the open folder.
+namespace paperview
+
+pub struct DeepHit { pub path: str, pub line: str, pub place: str }
+
+pub struct Deep {
+    pub query: str
+    pub files: Vec<str> = []
+    pub at: u64 = 0
+    pub hits: Vec<DeepHit> = []
+    pub on: u64 = 0
+    pub scroll: f32 = 0.0
+    /// The folders are still being listed.
+    pub listing: bool = false
+    /// Which search by the crew this is, 0 until it's begun, and how many of its parts are still out.
+    pub run: u64 = 0
+    pub out: u64 = 0
+    /// The place in `files` each of `hits` came from.
+    pub from: Vec<u64> = []
+}
+
+/// Puts in what one part of the search found, in the order of the files. The one that's picked stays
+/// picked.
+pub fn Deep.add(mut d: Deep, found: Vec<(u64, DeepHit)>) {
+    for f in found {
+        if d.hits.len() >= MOST_HITS { return }
+        let k = d.hits.len()
+        while k > 0 && d.from[k - 1] > f.0 { k -= 1 }
+        let _: Option<()> = try d.hits.insert(k, f.1.clone())
+        let _: Option<()> = try d.from.insert(k, f.0)
+        if k <= d.on && d.on > 0 { d.on += 1 }
+    }
+}
+
+/// The PDF being searched, which takes many turns.
+pub struct DeepWork { pdf: Option<pdfpage.File> = .None, page: u64 = 0 }
+
+priv const MOST_HITS: u64 = 2000
+priv const MOST_FROM_ONE: u64 = 50
+priv const MOST_BYTES: u64 = 52428800
+
+/// The text of a Word or PowerPoint part: what's between the `t` tags, a line for each paragraph.
+pub fn xml_lines(x: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let line = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let inside = false
+    while i < x.len {
+        if x[i] == '<' {
+            let j = i + 1
+            while j < x.len && x[j] != '>' { j += 1 }
+            let tag = x[i + 1..std.num.min(j, x.len)]
+            let closing = tag.len > 0 && tag[0] == '/'
+            let from: u64 = if closing { 1 } else { 0 }
+            let to = from
+            while to < tag.len && tag[to] != ' ' && tag[to] != '/' { to += 1 }
+            let name = tag[from..to]
+            let empty = tag.len > 0 && tag[tag.len - 1] == '/'
+            if std.bytes.eq(name, b"w:t") || std.bytes.eq(name, b"a:t") { inside = !closing && !empty }
+            else if std.bytes.eq(name, b"w:tab") { line.push_byte(' ') }
+            else if closing && (std.bytes.eq(name, b"w:p") || std.bytes.eq(name, b"a:p")) {
+                let text = line.to_str() ?? ""
+                if text.trim() != "" { out.push(text) }
+                line.clear()
+            }
+            i = j + 1
+            continue
+        }
+        if inside {
+            if x[i] == '&' {
+                let hit = false
+                for (code, letter) in [("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&apos;", "'")] {
+                    let n = code.len()
+                    if i + n <= x.len && std.bytes.eq(x[i..i + n], std.bytes.of_str(code).view_of()) { line.push_str(letter); i += n; hit = true; break }
+                }
+                if hit { continue }
+            }
+            line.push_byte(x[i])
+        }
+        i += 1
+    }
+    out
+}
+
+/// A piece of a long line around the match, short enough to show.
+pub fn around(line: str, at: u64, n: u64) -> str {
+    let from = if at > 40 { line.floor_char_boundary(at - 40) } else { 0 }
+    let to = line.floor_char_boundary(std.num.min(at + n + 90, line.len()))
+    let a = if from > 0 { "…" } else { "" }
+    let b = if to < line.len() { "…" } else { "" }
+    "$a${line[from..to].clone().trim()}$b"
+}
+
+priv fn Deep.look(mut d: Deep, path: str, line: str, place: str, mut found: u64) {
+    if found >= MOST_FROM_ONE || d.hits.len() >= MOST_HITS { return }
+    let low = line.lower()
+    if low.len() != line.len() { low = line.clone() }
+    let hit: Option<u64> = try low.find(d.query.lower())
+    if hit is .Some(at) {
+        d.hits.push(DeepHit { path: path.clone(), line: around(line, at, d.query.len()), place: place.clone() })
+        found += 1
+    }
+}
+
+/// Searches the next file, or the next few pages of a PDF. False when there's nothing left.
+pub fn Deep.step(mut d: Deep, mut w: DeepWork) -> bool needs { std.sys.Fs } {
+    if d.at >= d.files.len() || d.hits.len() >= MOST_HITS { return false }
+    let path = d.files[d.at].clone()
+    let found: u64 = 0
+    if std.mem.take(mut w.pdf) is .Some(f) {
+        let stop = std.num.min(w.page + 12, f.count())
+        let doc = page.Doc {}
+        f.words_only = true
+        while w.page < stop {
+            let got: Option<page.Page> = try f.page(w.page, mut doc)
+            if got is .Some(p) {
+                let line = ""
+                for k in 0..p.spans.len() {
+                    if k > 0 && new_line(p.spans[k - 1], p.spans[k]) { d.look(path, line, "page ${w.page + 1}", mut found); line = "" }
+                    line.push(p.spans[k].text)
+                }
+                d.look(path, line, "page ${w.page + 1}", mut found)
+            }
+            w.page += 1
+        }
+        f.forget()
+        if w.page < f.count() { w.pdf = .Some(move f) } else { d.at += 1 }
+        return true
+    }
+    d.at += 1
+    let kind = kind_of(path)
+    if kind == .Image || kind == .Media { return true }
+    let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, if kind == .Other { EDIT_LIMIT } else { MOST_BYTES })
+    let .Some(b) = bytes else { return true }
+    match kind {
+        .Pdf => {
+            let got: Option<pdfpage.File> = try pdfpage.File.open(b.clone().into_vec(), "")
+            if std.mem.take(mut got) is .Some(f) { w.pdf = .Some(move f); w.page = 0; d.at -= 1 }
+        }
+        .Word | .Slides => {
+            let got: Option<zip.Archive> = try zip.Archive.from_bytes(b.view_of())
+            let .Some(z) = got else { return true }
+            let names: Vec<str> = []
+            for e in z.entries() {
+                if e.path == "word/document.xml" || (e.path.starts_with("ppt/slides/slide") && e.path.ends_with(".xml")) { names.push(e.path.clone()) }
+            }
+            names.sort_by({ a, b => name_order(a, b) })
+            for i in 0..names.len() {
+                let part: Option<Vec<u8>> = try z.bytes(names[i], zip.Options.default())
+                let .Some(x) = part else { continue }
+                for line in xml_lines(x.view_of()) { d.look(path, line, if kind == .Slides { "slide ${i + 1}" } else { "" }, mut found) }
+            }
+        }
+        .Sheet => {
+            let got: Option<sheet.Book> = try sheet.open(b.clone().into_vec(), ext_of(path))
+            if std.mem.take(mut got) is .Some(book) {
+                let names = book.names()
+                for i in 0..names.len() {
+                    let one: Option<sheet.Sheet> = try book.load(i)
+                    let .Some(s) = one else { continue }
+                    for r in 0..s.rows { for c in s.row(r) { d.look(path, c.text, "${names[i]} ${column_name(c.col.to_u64())}${r + 1}", mut found) } }
+                }
+            }
+        }
+        _ => {
+            if looks_binary(b.view_of()) { return true }
+            let lines = textpage.decode(b.view_of()).split("\n")
+            for i in 0..lines.len() { d.look(path, lines[i], "line ${i + 1}", mut found) }
+        }
+    }
+    true
+}

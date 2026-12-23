@@ -1,0 +1,62 @@
+namespace paperview
+
+priv fn split(s: str) -> Vec<str> { if s == "" { [] } else { s.split(" ") } }
+
+priv fn marks_text(words: Vec<str>, on: Vec<bool>) -> str {
+    let out: Vec<str> = []
+    for i in 0..words.len() { if on[i] { out.push(words[i].clone()) } }
+    std.text.join(out, " ")
+}
+
+test "added and removed words are found" {
+    let a = split("the total fee is 9,600 due on signing")
+    let b = split("the total fee is 9,900 due fully on signing")
+    let (gone, new) = diff_words(a, b)
+    assert marks_text(a, gone) == "9,600"
+    assert marks_text(b, new) == "9,900 fully"
+}
+
+test "taking out what's gone and putting in what's new always gives the other file" {
+    let seed: u64 = 11
+    for _ in 0..300u64 {
+        let a: Vec<str> = []
+        let b: Vec<str> = []
+        for _ in 0..40u64 {
+            seed = (seed * 48271) % 2147483647
+            let w = "${seed % 5}"
+            if seed % 7 != 0 { a.push(w.clone()) }
+            if seed % 11 > 1 { b.push(w) }
+        }
+        let (gone, new) = diff_words(a, b)
+        let x: Vec<str> = []
+        let y: Vec<str> = []
+        for i in 0..a.len() { if !gone[i] { x.push(a[i].clone()) } }
+        for i in 0..b.len() { if !new[i] { y.push(b[i].clone()) } }
+        assert x == y
+    }
+}
+
+test "two unrelated long texts don't take long" {
+    let a: Vec<str> = []
+    let b: Vec<str> = []
+    for i in 0..20000u64 { a.push("a$i"); b.push("b$i") }
+    let (gone, _) = diff_words(a, b)
+    assert gone[0] && gone[19999]
+}
+
+test "the older file is told by its name, then by its date" {
+    assert is_older("C:\\before\\report.docx", "C:\\after\\report.docx", 9, 1)
+    assert !is_older("deck v3.pptx", "deck v2.pptx", 1, 9)
+    assert is_older("a.docx", "b.docx", 1, 9)
+}
+
+test "a change is one place in each file" {
+    let a = sample()
+    let b = sample()
+    b.pages[0].spans[1].text = "narrow "
+    let h = hunks_of(words_in(a), words_in(b))
+    assert h.len() == 1
+    let .Some(old) = h[0].old else { assert false; return }
+    let .Some(new) = h[0].new else { assert false; return }
+    assert text_of(a, old).trim() == "wide" && text_of(b, new).trim() == "narrow"
+}

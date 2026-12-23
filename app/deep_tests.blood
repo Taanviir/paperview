@@ -1,0 +1,34 @@
+namespace paperview
+
+test "text comes out of Word's XML a paragraph at a time" {
+    let x = b"<w:body><w:p><w:r><w:t>Rent &amp; </w:t></w:r><w:r><w:t xml:space=\"preserve\">fees</w:t></w:r></w:p><w:p><w:pPr/></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p></w:body>"
+    assert xml_lines(x) == ["Rent & fees", "Two"]
+}
+
+test "every file is searched, and each match says where it is" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        std.sys.write_text("/d/a.txt", "one\nThe LEASE starts\n")?
+        std.sys.write_text("/d/b.csv", "x,y\nlease,2\n")?
+        std.sys.Fs.write("/d/c.docx", tiny_word()?)?
+        std.sys.Fs.write("/d/junk.bin", [0, 1, 2, 'l', 'e', 'a', 's', 'e'])?
+        let d = Deep { query: "lease", files: ["/d/a.txt", "/d/b.csv", "/d/c.docx", "/d/junk.bin", "/d/gone.txt"] }
+        let w = DeepWork {}
+        while d.step(mut w) {}
+        assert d.hits.len() == 2
+        assert d.hits[0].place == "line 2" && d.hits[0].line == "The LEASE starts"
+        assert d.hits[1].place.ends_with("A2")
+        let e = Deep { query: "two", files: ["/d/c.docx"] }
+        while e.step(mut w) {}
+        assert e.hits.len() == 1 && e.hits[0].line == "Two"
+    }
+}
+
+test "a long line is cut around its match" {
+    let line = ""
+    for _ in 0..60u64 { line.push("مرحبا ") }
+    line.push("lease")
+    let at = line.len() - 5
+    let cut = around(line, at, 5)
+    assert cut.ends_with("lease") && cut.starts_with("…") && cut.len() < 60
+}

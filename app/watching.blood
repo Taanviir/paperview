@@ -1,0 +1,87 @@
+/// Follows what other programs do to the open folder, so the list and the cards are never out of date.
+namespace paperview
+
+/// `shown` is whether it changes what's listed: a file that came or went. Otherwise what's in it changed.
+@derive(Eq, Show)
+pub struct Touched { pub path: str, pub shown: bool }
+
+/// What changed since the last word. `all` is when there was too much to keep up with.
+pub struct News { pub changes: Vec<Touched> = [], pub all: bool = false }
+
+/// A build or a sync can change thousands of files at once: past this many, everything's read again.
+priv const MOST_CHANGES: u64 = 200
+/// The window hears of changes this often at most.
+priv const PAUSE: i64 = 300
+
+/// Takes in the folders to follow, each time in place of the ones before, until there are no more to come.
+pub fn watch_folders(roots: std.sync.Channel<Vec<str>>, done: std.sync.Channel<Done>) needs { std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    let got: Option<Vec<str>> = try roots.recv()
+    while got is .Some(now) {
+        let next: Option<Option<Vec<str>>> = try follow_folders(now, roots, done)
+        // A folder that can't be followed, as on some networks, is only read again with F5.
+        got = match move next { .Some(n) => n, .None => try roots.recv() }
+    }
+}
+
+priv fn follow_folders(now: Vec<str>, roots: std.sync.Channel<Vec<str>>, done: std.sync.Channel<Done>) -> Option<Vec<str>> needs { std.os.Libc, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let w = watch.Watch.open(watch.Config.opencode())?
+    defer watch.Watch.close(move w)
+    for dir in now { let _ = w.attach(dir) }
+    let batch: Vec<watch.Event> = []
+    let missed: Vec<watch.Overflow> = []
+    loop {
+        match roots.try_recv() {
+            .Ok(next) => return .Some(next)
+            .Err(e) => if e == .Closed { return .None }
+        }
+        let _ = w.next_batch(mut batch, PAUSE.to_u64())?
+        let lost = w.take_overflow(mut missed) > 0
+        missed.clear()
+        if batch.is_empty() && !lost { continue }
+        let news = News { all: lost || batch.len() > MOST_CHANGES }
+        if !news.all { for e in batch { news.changes.push(Touched { path: e.path.clone(), shown: !(e.kind is .Update) }) } }
+        batch.clear()
+        let _ = done.try_send(.Changed { news: move news })
+        std.sys.Clock.sleep(std.time.millis(PAUSE))
+    }
+}
+
+/// The folders whose changes show: the open one, and one that's browsed outside it.
+pub fn followed(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    if s.tree.root != "" { out.push(s.tree.root.clone()) }
+    if s.folder is .Some(f) { if s.tree.root == "" || f.dir != s.tree.root && !is_inside(f.dir, s.tree.root) { out.push(f.dir.clone()) } }
+    out
+}
+
+/// Whether the list has a row for what's in `dir`.
+pub fn lists(s: State, dir: str) -> bool {
+    if dir == s.tree.root { return true }
+    for r in s.tree.rows { if r.is_dir && r.open && r.path == dir { return true } }
+    false
+}
+
+/// The same folder read again. Cards that are still there keep their pictures, and stay selected.
+pub fn renewed(old: Folder, move new: Folder, edited: Vec<str>) -> Folder {
+    let on = if old.on < old.cards.len() { old.cards[old.on].path.clone() } else { "" }
+    let start = if old.anchor < old.cards.len() { old.cards[old.anchor].path.clone() } else { on.clone() }
+    new.on = std.num.min(old.on, new.cards.len() - std.num.min(new.cards.len(), 1))
+    new.anchor = new.on
+    let places: Map<str, u64> = Map.new()
+    for i in 0..old.cards.len() { places.insert(old.cards[i].path.clone(), i) }
+    for i in 0..new.cards.len() {
+        let path = new.cards[i].path.clone()
+        if path == on { new.on = i }
+        if path == start { new.anchor = i }
+        if places.lookup(path) is .Some(k) {
+            new.cards[i].image = old.cards[k].image
+            new.cards[i].w = old.cards[k].w
+            new.cards[i].h = old.cards[k].h
+            // An edited one is drawn again, and shows as it was until then.
+            new.cards[i].tried = old.cards[k].tried && !edited.contains(path)
+            if old.picked.contains(path) { new.picked.push(path) }
+        }
+    }
+    new.scroll = old.scroll
+    new
+}

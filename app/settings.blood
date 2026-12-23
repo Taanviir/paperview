@@ -1,0 +1,55 @@
+/// What Paperview remembers between runs.
+namespace paperview
+
+@derive(std.Json, Eq)
+pub struct Settings {
+    /// "dark", "light", or empty to follow Windows.
+    pub theme: str = ""
+    pub sidebar: bool = true
+    pub folder: str = ""
+    pub file: str = ""
+    pub recent: Vec<str> = []
+    pub spots: Vec<Placed> = []
+    pub pins: Vec<str> = []
+    pub opened: Vec<str> = []
+    pub rules: Rules = Rules {}
+    pub wide: f64 = 250.0
+    pub info: bool = false
+    /// HTML files open as their code.
+    pub web_code: bool = false
+    pub volume: f64 = 1.0
+    pub muted: bool = false
+    pub no_cues: bool = false
+    pub aloud_speed: f64 = 1.0
+    pub aloud_voice: str = ""
+    /// Where the window was: x, y, width, height, and 1 when maximized.
+    pub place: Vec<i32> = []
+    /// The first questions have been answered.
+    pub set_up: bool = false
+    /// The screen's scale, to have the icons ready for before there's a window.
+    pub scale: f64 = 1.0
+    /// The size of the window's inside, to draw the first page for before there's a window.
+    pub inside: Vec<f64> = []
+    /// The version that ran last, to say once what's new.
+    pub version: str = ""
+}
+
+/// Where Paperview keeps its settings and the signature.
+pub fn home() -> str needs { std.sys.Env } { join(std.sys.Env.var("APPDATA") ?? ".", "Paperview Blood") }
+
+/// Settings that are missing or damaged start afresh.
+pub fn read_settings() -> Settings needs { std.sys.Env, std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(join(home(), "settings.json"))
+    let .Some(t) = text else { return Settings {} }
+    let got: Option<Settings> = try std.json.decode<Settings>(t)
+    match got { .Some(s) => s.clone(), .None => Settings {} }
+}
+
+pub fn write_settings(s: Settings) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(home())?
+    std.sys.Fs.write_atomic(join(home(), "settings.json"), std.bytes.of_str(std.json.encode(s)).view_of())?
+}
+
+pub fn settings_of(s: State) -> Settings {
+    Settings { theme: s.theme.clone(), sidebar: s.sidebar, folder: s.tree.root.clone(), file: s.path.clone(), recent: s.recent.clone(), spots: s.spots.clone(), pins: s.pins.clone(), opened: s.opened.clone(), rules: s.tree.rules.clone(), wide: s.side_wide.to_f64(), info: s.info, web_code: s.web_code, volume: s.volume, muted: s.muted, no_cues: s.no_cues, aloud_speed: s.aloud_speed, aloud_voice: s.aloud_voice.clone(), set_up: s.setup.is_none(), scale: s.scale.to_f64(), inside: [s.win_w.to_f64(), s.win_h.to_f64()], version: VERSION }
+}

@@ -1,0 +1,526 @@
+/// The text being edited: its lines, the caret, what's selected, and undo. How it's drawn is in
+/// editor_view.blood.
+namespace paperview
+
+/// A line, and a byte in it.
+@derive(Copy, Eq, Show)
+pub struct Pos { pub line: u64 = 0, pub at: u64 = 0 }
+
+pub fn earlier(a: Pos, b: Pos) -> bool { a.line < b.line || (a.line == b.line && a.at < b.at) }
+
+/// `removed` was at `from`, and `added` is there now.
+priv struct Change { from: Pos, removed: str, added: str, caret: Pos, typing: bool, group: u64 = 0 }
+
+pub struct Editor {
+    pub lines: Vec<str> = [""]
+    pub caret: Pos = Pos {}
+    pub anchor: Pos = Pos {}
+    pub format: Format = Format {}
+    pub unit: str = "    "
+    pub undo: Vec<Change> = []
+    pub redo: Vec<Change> = []
+    /// Goes up with every change.
+    pub rev: u64 = 0
+    /// How many changes could be undone when the file was last saved, so undoing back to there
+    /// counts as saved again. None once that point can't be reached.
+    pub saved: Option<u64> = .Some(0)
+    /// Where up and down aim for, in letters, so a short line on the way doesn't pull the caret in.
+    pub aim: Option<u64> = .None
+    /// The first line that changed since the view last looked.
+    pub touched: u64 = 0
+    /// More places being typed in at once: an anchor and a caret for each.
+    pub others: Vec<(Pos, Pos)> = []
+    /// Goes up when `others` changes, for the view.
+    pub looked: u64 = 0
+    /// Changes made together have the same number, and are undone together. 0 is by itself.
+    pub group: u64 = 0
+    priv groups: u64 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub enum Go { Left, Right, WordLeft, WordRight, LineStart, LineEnd, Top, Bottom }
+
+priv const MAX_UNDO: u64 = 2000
+
+pub fn open_editor(text: str, format: Format) -> Editor {
+    let lines = text.split("\n")
+    let unit = indent_unit(lines)
+    Editor { lines: move lines, format: format, unit: unit }
+}
+
+pub fn Editor.text(e: Editor) -> str { std.text.join(e.lines, "\n") }
+pub fn Editor.is_changed(e: Editor) -> bool { e.saved != .Some(e.undo.len()) }
+pub fn Editor.mark_saved(mut e: Editor) { e.saved = .Some(e.undo.len()) }
+
+pub fn Editor.span(e: Editor) -> (Pos, Pos) { if earlier(e.anchor, e.caret) { (e.anchor, e.caret) } else { (e.caret, e.anchor) } }
+
+pub fn Editor.selected(e: Editor) -> str {
+    let (a, b) = e.span()
+    e.between(a, b)
+}
+
+priv fn Editor.between(e: Editor, a: Pos, b: Pos) -> str {
+    if a.line == b.line { return e.lines[a.line][a.at..b.at].clone() }
+    let out = e.lines[a.line][a.at..e.lines[a.line].len()].clone()
+    for i in a.line + 1..b.line { out.push("\n"); out.push(e.lines[i]) }
+    out.push("\n")
+    out.push(e.lines[b.line][0..b.at])
+    out
+}
+
+/// Where `added`, put in at `from`, ends.
+priv fn end_of(from: Pos, added: str) -> Pos {
+    let line = from.line
+    let last: Option<u64> = .None
+    for i in 0..added.len() { if added.byte(i) == '\n' { line += 1; last = .Some(i) } }
+    match last { .Some(i) => Pos { line: line, at: added.len() - i - 1 }, .None => Pos { line: line, at: from.at + added.len() } }
+}
+
+/// Swaps the text between two places for `added`.
+priv fn Editor.splice(mut e: Editor, a: Pos, b: Pos, added: str) {
+    let head = e.lines[a.line][0..a.at].clone()
+    let tail = e.lines[b.line][b.at..e.lines[b.line].len()].clone()
+    let parts = added.split("\n")
+    if parts.len() == 1 && a.line == b.line {
+        e.lines[a.line] = "$head$added$tail"
+    } else {
+        let fresh: Vec<str> = []
+        for i in 0..parts.len() {
+            let start = if i == 0 { head.clone() } else { "" }
+            let end = if i + 1 == parts.len() { tail.clone() } else { "" }
+            fresh.push("$start${parts[i]}$end")
+        }
+        let after = e.lines.slice(b.line + 1, e.lines.len())
+        e.lines.truncate(a.line)
+        e.lines.append_move(move fresh)
+        e.lines.append_move(move after)
+    }
+    if a.line < e.touched { e.touched = a.line }
+    e.rev += 1
+    e.aim = .None
+}
+
+/// Puts `text` in place of what's selected, everywhere there's a caret.
+pub fn Editor.replace(mut e: Editor, text: str, typing: bool) {
+    if e.others.len() > 0 { e.everywhere({ mut e => e.replace_one(text, false) }); return }
+    e.replace_one(text, typing)
+}
+
+/// Does something at every caret, from the last to the first so the places before stay true.
+priv fn Editor.everywhere(mut e: Editor, what: |mut Editor| -> ()) {
+    let all = std.mem.take(mut e.others)
+    all.push((e.anchor, e.caret))
+    let mine = e.caret
+    all.sort_by({ a, b => if earlier(a.1, b.1) { std.Ordering.Greater } else if a.1 == b.1 { std.Ordering.Equal } else { std.Ordering.Less } })
+    let own = e.group == 0
+    if own { e.groups += 1; e.group = e.groups }
+    let done: Vec<(Pos, Pos)> = []
+    let main: u64 = 0
+    for k in 0..all.len() {
+        e.anchor = all[k].0
+        e.caret = all[k].1
+        if e.caret == mine { main = k }
+        let rows = e.lines.len()
+        let line = e.caret.line
+        let (_, end) = e.span()
+        what(mut e)
+        // Carets further on, already done, move with what changed before them.
+        let (_, now) = e.span()
+        for d in 0..done.len() { done[d] = (carried(done[d].0, end, now, rows, e.lines.len()), carried(done[d].1, end, now, rows, e.lines.len())) }
+        let _ = line
+        done.push((e.anchor, e.caret))
+    }
+    if own { e.group = 0 }
+    let keep: Vec<(Pos, Pos)> = []
+    for k in 0..done.len() { if k == main { continue }; if done[k].1 != done[main].1 && !keep.contains(done[k]) { keep.push(done[k]) } }
+    e.anchor = done[main].0
+    e.caret = done[main].1
+    e.others = move keep
+    e.looked += 1
+}
+
+/// Where a place after `end` is, once `end` has become `now`.
+priv fn carried(p: Pos, end: Pos, now: Pos, before: u64, after: u64) -> Pos {
+    if p.line == end.line { return Pos { line: now.line, at: p.at + now.at - end.at } }
+    Pos { line: p.line + after - before, at: p.at }
+}
+
+/// Selects the word at the caret, and after that adds a caret at the next place it is.
+pub fn Editor.add_next(mut e: Editor) {
+    if e.anchor == e.caret { let p = e.caret; e.pick_word(p); return }
+    let what = e.selected()
+    if what.contains("\n") || what == "" { return }
+    let (a, c) = (e.anchor, e.caret)
+    let taken = e.others.clone()
+    taken.push((a, c))
+    // On from the one added last, round to the start.
+    let from = e.span().1
+    let n = e.lines.len()
+    for step in 0..=n {
+        let i = (from.line + step) % n
+        let at: u64 = if step == 0 { from.at } else { 0 }
+        loop {
+            let hit: Option<u64> = try e.lines[i].find_from(what, at)
+            let .Some(k) = hit else { break }
+            let next = (Pos { line: i, at: k }, Pos { line: i, at: k + what.len() })
+            let had = false
+            for t in taken { if t == next || (t.1, t.0) == next { had = true } }
+            if !had {
+                e.others.push((a, c))
+                e.anchor = next.0
+                e.caret = next.1
+                e.looked += 1
+                return
+            }
+            at = k + what.len()
+        }
+    }
+}
+
+pub fn Editor.one_caret(mut e: Editor) { if e.others.len() > 0 { e.others.clear(); e.looked += 1 } }
+
+/// Swaps the selected lines with the one above or below.
+pub fn Editor.move_lines(mut e: Editor, down: bool) {
+    e.one_caret()
+    let (a, b) = e.span()
+    let last = if b.at == 0 && b.line > a.line { b.line - 1 } else { b.line }
+    if (down && last + 1 >= e.lines.len()) || (!down && a.line == 0) { return }
+    let (anchor, caret) = (e.anchor, e.caret)
+    let top = if down { a.line } else { a.line - 1 }
+    let low = if down { last + 1 } else { last }
+    let rows: Vec<str> = []
+    if down { rows.push(e.lines[low].clone()) }
+    for i in a.line..=last { rows.push(e.lines[i].clone()) }
+    if !down { rows.push(e.lines[top].clone()) }
+    e.anchor = Pos { line: top, at: 0 }
+    e.caret = Pos { line: low, at: e.lines[low].len() }
+    e.replace_one(std.text.join(rows, "\n"), false)
+    e.anchor = Pos { line: if down { anchor.line + 1 } else { anchor.line - 1 }, at: anchor.at }
+    e.caret = Pos { line: if down { caret.line + 1 } else { caret.line - 1 }, at: caret.at }
+    if e.caret.line >= e.lines.len() { let n = e.lines.len() - 1; e.caret = Pos { line: n, at: e.lines[n].len() } }
+    if e.anchor.line >= e.lines.len() { let n = e.lines.len() - 1; e.anchor = Pos { line: n, at: e.lines[n].len() } }
+}
+
+/// Comments the selected lines out, or back in when all of them are. `open` starts a comment and
+/// `close` ends it, if the language needs that.
+pub fn Editor.comment(mut e: Editor, open: str, close: str) {
+    if open == "" { return }
+    e.one_caret()
+    let (a, b) = e.span()
+    let last = if b.at == 0 && b.line > a.line { b.line - 1 } else { b.line }
+    let all = true
+    let least = std.u64.MAX
+    for i in a.line..=last {
+        let s = e.lines[i]
+        if s.trim() == "" { continue }
+        let n: u64 = 0
+        while n < s.len() && (s.byte(n) == ' ' || s.byte(n) == '\t') { n += 1 }
+        least = std.num.min(least, n)
+        if !s[n..s.len()].starts_with(open) { all = false }
+    }
+    if least == std.u64.MAX { return }
+    let rows: Vec<str> = []
+    for i in a.line..=last {
+        let s = e.lines[i].clone()
+        if s.trim() == "" { rows.push(s); continue }
+        if all {
+            let n: u64 = 0
+            while n < s.len() && (s.byte(n) == ' ' || s.byte(n) == '\t') { n += 1 }
+            let rest = s[n + open.len()..s.len()].clone()
+            if rest.starts_with(" ") { rest = rest[1..rest.len()].clone() }
+            if close != "" && rest.ends_with(close) { rest = rest[0..rest.len() - close.len()].clone(); if rest.ends_with(" ") { rest = rest[0..rest.len() - 1].clone() } }
+            rows.push("${s[0..n]}$rest")
+        } else { rows.push("${s[0..least]}$open ${s[least..s.len()]}${if close == "" { "" } else { " $close" }}") }
+    }
+    let was = e.lines[last].len()
+    let at = e.caret
+    e.anchor = Pos { line: a.line, at: 0 }
+    e.caret = Pos { line: last, at: was }
+    e.replace_one(std.text.join(rows, "\n"), false)
+    if a == b {
+        let now = e.lines[at.line].len()
+        let to = if now > was { at.at + now - was } else if at.at + now > was { at.at + now - was } else { 0 }
+        e.put(Pos { line: at.line, at: e.lines[at.line].floor_char_boundary(std.num.min(to, now)) }, false)
+    } else { e.anchor = Pos { line: a.line, at: 0 } }
+}
+
+/// How a language writes a comment.
+pub fn comment_of(ext: str) -> (str, str) {
+    let e = " $ext "
+    if " py rb sh bash zsh yaml yml toml conf cfg env ps1 r ini gitignore dockerfile ".contains(e) { return ("#", "") }
+    if " html htm xml svg md markdown vue svelte ".contains(e) { return ("<!--", "-->") }
+    if " css ".contains(e) { return ("/*", "*/") }
+    if " sql lua ".contains(e) { return ("--", "") }
+    if " bat cmd ".contains(e) { return ("REM", "") }
+    if " txt csv tsv json log ".contains(e) || ext == "" { return ("", "") }
+    ("//", "")
+}
+
+/// Swaps every place `what` is for `with`, as one change. How many there were.
+pub fn Editor.replace_all(mut e: Editor, what: str, with: str) -> u64 {
+    e.one_caret()
+    if what == "" { return 0 }
+    let want = what.lower()
+    let n: u64 = 0
+    e.groups += 1
+    e.group = e.groups
+    let at = e.caret
+    for i in 0..e.lines.len() {
+        let s = e.lines[i].clone()
+        let low = s.lower()
+        if low.len() != s.len() { low = s.clone() }
+        let out = ""
+        let from: u64 = 0
+        loop {
+            let hit: Option<u64> = try low.find_from(want, from)
+            let .Some(k) = hit else { break }
+            out.push(s[from..k])
+            out.push(with)
+            from = k + want.len()
+            n += 1
+        }
+        if from == 0 { continue }
+        out.push(s[from..s.len()])
+        e.anchor = Pos { line: i, at: 0 }
+        e.caret = Pos { line: i, at: s.len() }
+        e.replace_one(out, false)
+    }
+    e.group = 0
+    let line = std.num.min(at.line, e.lines.len() - 1)
+    e.put(Pos { line: line, at: e.lines[line].floor_char_boundary(std.num.min(at.at, e.lines[line].len())) }, false)
+    n
+}
+
+priv fn Editor.replace_one(mut e: Editor, text: str, typing: bool) {
+    let (a, b) = e.span()
+    if a == b && text == "" { return }
+    let removed = e.between(a, b)
+    let caret = e.caret
+    e.splice(a, b, text)
+    e.caret = end_of(a, text)
+    e.anchor = e.caret
+    e.redo.clear()
+    if e.saved is .Some(n) { if n > e.undo.len() { e.saved = .None } }
+    // Letters typed one after another are undone together, a word at a time.
+    if typing && removed == "" && e.undo.len() > 0 && e.saved != .Some(e.undo.len()) {
+        let k = e.undo.len() - 1
+        let u = e.undo[k]
+        if e.group == 0 && u.group == 0 && u.typing && u.removed == "" && end_of(u.from, u.added) == a && !(text == " " || text == "\n") && !u.added.ends_with("\n") {
+            let grown = "${u.added}$text"
+            e.undo[k].added = grown
+            return
+        }
+    }
+    if e.undo.len() >= MAX_UNDO {
+        let _ = e.undo.try_remove(0)
+        e.saved = match e.saved { .Some(n) => if n > 0 { .Some(n - 1) } else { .None }, .None => .None }
+    }
+    e.undo.push(Change { from: a, removed: removed, added: text.clone(), caret: caret, typing: typing, group: e.group })
+}
+
+pub fn Editor.step_back(mut e: Editor) {
+    e.one_caret()
+    let g = if e.undo.is_empty() { 0 } else { e.undo[e.undo.len() - 1].group }
+    e.back_one()
+    while g != 0 && e.undo.len() > 0 { if e.undo[e.undo.len() - 1].group != g { break }; e.back_one() }
+}
+
+priv fn Editor.back_one(mut e: Editor) {
+    let .Some(c) = e.undo.try_pop() else { return }
+    e.splice(c.from, end_of(c.from, c.added), c.removed)
+    e.caret = end_of(c.from, c.removed)
+    e.anchor = c.from
+    if c.removed == "" { e.anchor = e.caret }
+    e.redo.push(move c)
+}
+
+pub fn Editor.step_forward(mut e: Editor) {
+    e.one_caret()
+    let g = if e.redo.is_empty() { 0 } else { e.redo[e.redo.len() - 1].group }
+    e.forward_one()
+    while g != 0 && e.redo.len() > 0 { if e.redo[e.redo.len() - 1].group != g { break }; e.forward_one() }
+}
+
+priv fn Editor.forward_one(mut e: Editor) {
+    let .Some(c) = e.redo.try_pop() else { return }
+    e.splice(c.from, end_of(c.from, c.removed), c.added)
+    e.caret = end_of(c.from, c.added)
+    e.anchor = e.caret
+    e.undo.push(move c)
+}
+
+priv fn before_letter(s: str, at: u64) -> u64 { if at == 0 { 0 } else { std.text.prev_grapheme(s, at) } }
+priv fn after_letter(s: str, at: u64) -> u64 { if at >= s.len() { s.len() } else { std.text.next_grapheme(s, at) } }
+
+/// Marks that belong to the letter before them, so the caret never lands between the two.
+priv fn joins(s: str, at: u64) -> bool {
+    for x in s[at..s.len()].chars() {
+        let c: u32 = x
+        return (c >= 0x300 && c < 0x370) || (c >= 0x64b && c <= 0x65f) || c == 0x670 || (c >= 0xfe00 && c <= 0xfe0f) || c == 0x200d || (c >= 0x1f3fb && c <= 0x1f3ff)
+    }
+    false
+}
+
+priv fn wordy(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b >= 128 }
+
+priv fn Editor.going(e: Editor, from: Pos, go: Go) -> Pos {
+    let s = e.lines[from.line]
+    let last = e.lines.len() - 1
+    match go {
+        .Left => if from.at > 0 { Pos { at: before_letter(s, from.at), ..from } } else if from.line > 0 { Pos { line: from.line - 1, at: e.lines[from.line - 1].len() } } else { from }
+        .Right => if from.at < s.len() { Pos { at: after_letter(s, from.at), ..from } } else if from.line < last { Pos { line: from.line + 1, at: 0 } } else { from }
+        .WordLeft => {
+            if from.at == 0 { return e.going(from, .Left) }
+            let i = from.at
+            while i > 0 && !wordy(s.byte(i - 1)) { i -= 1 }
+            while i > 0 && wordy(s.byte(i - 1)) { i -= 1 }
+            Pos { at: i, ..from }
+        }
+        .WordRight => {
+            if from.at == s.len() { return e.going(from, .Right) }
+            let i = from.at
+            while i < s.len() && wordy(s.byte(i)) { i += 1 }
+            while i < s.len() && !wordy(s.byte(i)) { i += 1 }
+            Pos { at: i, ..from }
+        }
+        .LineStart => {
+            // First to where the words start, then to the edge.
+            let i: u64 = 0
+            while i < s.len() && (s.byte(i) == ' ' || s.byte(i) == '\t') { i += 1 }
+            Pos { at: if from.at == i { 0 } else { i }, ..from }
+        }
+        .LineEnd => Pos { at: s.len(), ..from }
+        .Top => Pos {}
+        .Bottom => Pos { line: last, at: e.lines[last].len() }
+    }
+}
+
+pub fn Editor.go(mut e: Editor, go: Go, select: bool) {
+    if e.others.len() > 0 { if go == .Top || go == .Bottom { e.one_caret() } else { e.each_caret(go, select); return } }
+    e.go_one(go, select)
+}
+
+priv fn Editor.each_caret(mut e: Editor, go: Go, select: bool) {
+    let all = std.mem.take(mut e.others)
+    all.push((e.anchor, e.caret))
+    for k in 0..all.len() { e.anchor = all[k].0; e.caret = all[k].1; e.go_one(go, select); all[k] = (e.anchor, e.caret) }
+    let _ = all.try_pop()
+    let keep: Vec<(Pos, Pos)> = []
+    for x in all { if x.1 != e.caret && !keep.contains(x) { keep.push(x) } }
+    e.others = move keep
+    e.looked += 1
+}
+
+priv fn Editor.go_one(mut e: Editor, go: Go, select: bool) {
+    let (a, b) = e.span()
+    if !select && a != b && (go == .Left || go == .Right) { e.caret = if go == .Left { a } else { b } }
+    else { e.caret = e.going(e.caret, go) }
+    if !select { e.anchor = e.caret }
+    e.aim = .None
+}
+
+pub fn Editor.put(mut e: Editor, p: Pos, select: bool) {
+    e.caret = p
+    if !select { e.anchor = p }
+    e.aim = .None
+}
+
+/// Deletes what's selected, or else up to where `go` leads.
+pub fn Editor.delete(mut e: Editor, go: Go) {
+    if e.others.len() > 0 {
+        for k in 0..e.others.len() { if e.others[k].0 == e.others[k].1 { let to = e.going(e.others[k].1, go); e.others[k].0 = to } }
+        if e.caret == e.anchor { e.anchor = e.going(e.caret, go) }
+        e.replace("", false)
+        return
+    }
+    if e.caret == e.anchor { e.anchor = e.going(e.caret, go) }
+    e.replace("", false)
+}
+
+/// A new line starts as far in as the one before it.
+pub fn Editor.enter(mut e: Editor) {
+    let (a, _) = e.span()
+    let s = e.lines[a.line]
+    let i: u64 = 0
+    while i < a.at && (s.byte(i) == ' ' || s.byte(i) == '\t') { i += 1 }
+    let lead = s[0..i].clone()
+    e.replace("\n$lead", true)
+}
+
+/// Moves the selected lines in or out, or puts in a tab. Files that use spaces get spaces.
+pub fn Editor.tab(mut e: Editor, out: bool) {
+    let unit = e.unit.clone()
+    let (a, b) = e.span()
+    if a == b && !out { e.replace(unit, false); return }
+    let last = if b.at == 0 && b.line > a.line { b.line - 1 } else { b.line }
+    let text = ""
+    for i in a.line..=last {
+        let s = e.lines[i]
+        if i > a.line { text.push("\n") }
+        if !out { if s != "" { text.push(unit) }; text.push(s); continue }
+        let cut: u64 = 0
+        if s.starts_with("\t") { cut = 1 } else { while cut < unit.len() && cut < 4 && cut < s.len() && s.byte(cut) == ' ' { cut += 1 } }
+        text.push(s[cut..s.len()])
+    }
+    e.anchor = Pos { line: a.line, at: 0 }
+    e.caret = Pos { line: last, at: e.lines[last].len() }
+    e.replace(text, false)
+    e.anchor = Pos { line: a.line, at: 0 }
+}
+
+/// What the file indents with, going by its first line that does.
+priv fn indent_unit(lines: Vec<str>) -> str {
+    for i in 0..std.num.min(lines.len(), 400) {
+        let s = lines[i]
+        if s.starts_with("\t") { return "\t" }
+        if s.starts_with("  ") && s.trim() != "" {
+            let n: u64 = 0
+            while n < s.len() && s.byte(n) == ' ' { n += 1 }
+            return if n % 4 == 0 { "    " } else { "  " }
+        }
+    }
+    "    "
+}
+
+pub fn Editor.pick_word(mut e: Editor, p: Pos) {
+    let s = e.lines[p.line]
+    let a = p.at
+    let b = p.at
+    while a > 0 && wordy(s.byte(a - 1)) { a -= 1 }
+    while b < s.len() && wordy(s.byte(b)) { b += 1 }
+    e.anchor = Pos { at: a, ..p }
+    e.caret = Pos { at: b, ..p }
+}
+
+/// Selects the next place `what` is, in any case, going round at the end. False if it's nowhere.
+pub fn Editor.find(mut e: Editor, what: str, forward: bool) -> bool {
+    let want = what.lower()
+    if want == "" { return false }
+    let n = e.lines.len()
+    let (a, b) = e.span()
+    for step in 0..=n {
+        let i = if forward { (b.line + step) % n } else { (a.line + n + n - step) % n }
+        let low = e.lines[i].lower()
+        if low.len() != e.lines[i].len() { low = e.lines[i].clone() }
+        let hit: Option<u64> = .None
+        if forward {
+            hit = try low.find_from(want, if step == 0 { b.at } else { 0 })
+        } else {
+            let from: u64 = 0
+            loop {
+                let next: Option<u64> = try low.find_from(want, from)
+                let .Some(k) = next else { break }
+                if step == 0 && k >= a.at { break }
+                hit = .Some(k)
+                from = k + 1
+            }
+        }
+        if hit is .Some(k) {
+            e.anchor = Pos { line: i, at: k }
+            e.caret = Pos { line: i, at: k + want.len() }
+            e.aim = .None
+            return true
+        }
+    }
+    false
+}

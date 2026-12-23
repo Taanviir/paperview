@@ -1,0 +1,143 @@
+/// The one bar over everything. It stands in for Windows' title bar: the open file's name is in the
+/// middle and opens the search, and the empty parts move the window.
+namespace paperview
+
+/// Windows' own three buttons, which we draw and Windows presses.
+pub const FRAME_W: f32 = 138.0
+priv const TOOL_W: f32 = 34.0
+priv const TOOL_GAP: f32 = 2.0
+priv const EDGE: f32 = 8.0
+priv const NAME_MOST: f32 = 420.0
+
+priv fn frame_w(s: State) -> f32 { if s.frame.bare { 0.0 } else { FRAME_W } }
+
+/// A small window leaves back to the keyboard and the mouse's side buttons.
+priv fn cramped(s: State) -> bool { s.win_w < 620.0 }
+
+priv fn left_end(s: State) -> f32 { EDGE + (if cramped(s) || s.past.is_empty() { TOOL_W } else { 2.0 * TOOL_W + TOOL_GAP }) }
+
+pub fn findable(s: State) -> bool { s.folder.is_none() && (s.doc.pages.len() > 0 && !s.picture || s.web.is_some() || s.table.is_some() || s.edit.is_some()) }
+
+/// Whether there are words that can be read out.
+priv fn readable(s: State) -> bool { s.folder.is_none() && s.doc.pages.len() > 0 && !s.picture && s.edit.is_none() && s.web.is_none() }
+
+/// What the bar says about a new version, when there's room.
+priv fn news_word(s: State) -> str {
+    if s.win_w < 860.0 { return "" }
+    if s.update is .Ready { .. } { "Update" } else if s.update is .Out { .. } { "New version" } else if s.fresh { "What's new" } else { "" }
+}
+
+/// Where the buttons at the right may start. Words are measured roughly, on the wide side.
+priv fn right_start(s: State) -> f32 {
+    let w = frame_w(s) + EDGE + 2.0 * TOOL_W + TOOL_GAP
+    let words: Vec<str> = []
+    if s.folder is .Some(f) {
+        if f.picked.len() > 0 { words.push("99 selected") }
+        if f.dir != s.tree.root { words.push("Open this folder") }
+    } else {
+        if readable(s) { w += TOOL_W + TOOL_GAP }
+        if s.signable { w += TOOL_W + TOOL_GAP }
+        if s.changed { words.push("Save") }
+        if s.joined || s.web.is_some() { words.push("Done") }
+    }
+    if news_word(s) != "" { words.push(news_word(s)) }
+    for t in words { w += letters_in(t).to_f32() * 7.5 + 32.0 }
+    s.win_w - w
+}
+
+/// The folder it's in, and the open file's or folder's own name.
+priv fn crumbs(s: State) -> (str, str) {
+    let path = if s.folder is .Some(f) { f.dir.clone() } else { s.path.clone() }
+    if path == "" { return ("", "") }
+    let up = if s.folder is .Some(f) { parent_of(f.dir) ?? "" } else { dir_name(path) }
+    (if up == "" || cramped(s) { "" } else if base_name(up) == "" { up } else { base_name(up) }, if base_name(path) == "" { path } else { base_name(path) })
+}
+
+priv fn crumb_w(text: str, most: u64) -> f32 { if text == "" { 0.0 } else { wide_as(shorten(text, most)) + 18.0 } }
+
+/// Where the names start, how wide they are together, and the most letters the last can have.
+priv fn name_room(s: State) -> (f32, f32, f32, u64) {
+    let from = left_end(s) + 6.0
+    let (up, name) = crumbs(s)
+    let first = if up == "" { 0.0 } else { crumb_w(up, 22) + 14.0 }
+    let room = std.f32.max(right_start(s) - 12.0 - from - first, 40.0)
+    let most = std.f32.max((room - 46.0) / 7.6, 4.0).to_u64()
+    (from, first, std.f32.min(crumb_w(name, most) + 30.0, room), most)
+}
+
+/// The last name's left end and width.
+pub fn name_box(s: State) -> (f32, f32) { let r = name_room(s); (snap(s, r.0 + r.1), snap(s, r.2)) }
+
+priv fn pixels(s: State, v: f32) -> i32 { (v * s.scale).round().to_i32() }
+
+/// The bar's height and where its own controls are, in pixels, so Windows knows which part moves
+/// the window.
+pub fn bar_spans(s: State) -> Vec<i32> {
+    let out: Vec<i32> = [pixels(s, bar_h(s))]
+    if s.setup.is_some() { return out }
+    let end = s.win_w - frame_w(s)
+    if is_modal(s) || s.quick.is_some() { out.push(0); out.push(pixels(s, end)); return out }
+    let (x, w) = name_box(s)
+    for v in [EDGE, left_end(s), name_room(s).0, x + w, right_start(s), end] { out.push(pixels(s, v)) }
+    out
+}
+
+pub fn bar(s: State, mut v: ui.View<Msg>, l: Look) {
+    v.stack("bar", ui.Box { h: .Fixed { pt: bar_h(s) }, style: v.style(ui.Style { bg: .Some(l.panel), clip_children: true }) }) { mut v =>
+        v.row("tools", ui.Box { h: .Fill, gap: TOOL_GAP, align: .Center, pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE + frame_w(s), bottom: 0.0 } }) { mut v =>
+            tool(mut v, "side", "sidebar", l, .Sidebar)
+            if !cramped(s) && s.past.len() > 0 { tool(mut v, "back", "back", l, .Back) }
+            v.space()
+            right_tools(s, mut v, l)
+        }
+        v.col("under", ui.Box { h: .Fill, justify: .End }) { mut v => v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) }) }
+        if crumbs(s).1 != "" { v.row("mid", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets { left: name_room(s).0 } }) { mut v => names(s, mut v, l) } }
+    }
+}
+
+priv fn right_tools(s: State, mut v: ui.View<Msg>, l: Look) {
+    if s.folder is .Some(f) {
+        if f.picked.len() > 0 { v.text("picked", "${f.picked.len()} selected", v.style(ui.Style { font: font(12.5), color: .Some(l.muted), pad: ui.Insets.xy(8.0, 0.0) })) }
+        if f.dir != s.tree.root { word(mut v, "here", "Open this folder", l, .OpenHere { dir: f.dir.clone() }) }
+    } else {
+        if s.changed { primary(mut v, "save", "Save", l, .Save) }
+        if s.joined || s.web.is_some() { word(mut v, "edit", if s.edit.is_some() { "Done" } else { "Edit" }, l, .EditToggle) }
+    }
+    let news = news_word(s)
+    if news != "" { word(mut v, "news", news, l, .Settings) }
+    tool_on(mut v, "search", "search", s.quick.is_some(), l, .QuickOpen)
+    if readable(s) { tool_on(mut v, "read", "aloud", s.aloud.is_some(), l, if s.aloud.is_some() { Msg.AloudStop } else { .ReadAloud }) }
+    if s.folder.is_none() && s.signable { tool_on(mut v, "mark", "sign", s.marking, l, .MarkUp) }
+    tool(mut v, "more", "dots", l, .MenuMore)
+}
+
+/// The folder, which goes up to it, and the open file, which has its own menu.
+priv fn names(s: State, mut v: ui.View<Msg>, l: Look) {
+    let (up, name) = crumbs(s)
+    let (_, _, w, most) = name_room(s)
+    let st = ui.Style { radius: 7.0, pad: ui.Insets.xy(8.0, 0.0), hover_bg: .Some(l.hover), pressed_bg: .Some(l.active), clip_children: true }
+    if up != "" {
+        act(mut v, "up", .None, "Up to $up", .Plain, false, ui.Box { w: .Fixed { pt: crumb_w(up, 22) }, h: .Fixed { pt: 29.0 }, align: .Center, justify: .Center }, st, .BrowseUp) { mut v => v.text("n", shorten(up, 22), text_of_size(mut v, 13.0, l.muted)) }
+        v.row("then", ui.Box { w: .Fixed { pt: 14.0 }, justify: .Center }) { mut v => icon(mut v, "i", 11.0, l.art, .Tools, tool_at("right")) }
+    }
+    let art = if s.folder.is_some() { folder_art(false) } else { file_art(s.path) }
+    act(mut v, "name", .None, name, .Plain, false, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 29.0 }, gap: 7.0, align: .Center }, st, .NameMenu) { mut v =>
+        icon(mut v, "i", 16.0, l.art, .Small, art)
+        v.text("n", if s.changed && s.folder.is_none() { "${shorten(name, most)} •" } else { shorten(name, most) }, strong_of(mut v, 13.0, l.text))
+    }
+}
+
+/// Minimize, maximize and close. Windows takes the clicks, so its own snapping menu works.
+pub fn frame_buttons(s: State, mut v: ui.View<Msg>, l: Look) {
+    if s.frame.bare || s.present || s.cinema { return }
+    v.row("frame", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.max(s.win_w - FRAME_W, 0.0) } }) { mut v =>
+        for i in 0..3u64 {
+            let mine = i.to_i32() + 1
+            let hot = s.frame.hot == mine
+            let held = hot && s.frame.held == mine
+            let bg: Option<ui.Color> = if !hot { .None } else if i == 2 { .Some(ui.Color.from_rgb(if held { 0xb3271a } else { 0xc42b1c }, 1.0)) } else { .Some(if held { l.active } else { l.hover }) }
+            let art = if i == 0 { "minimize" } else if i == 1 { if s.frame.maximized { "restore" } else { "maximize" } } else if hot { "shut" } else { "close" }
+            v.row_ix(i, ui.Box { w: .Fixed { pt: FRAME_W / 3.0 }, h: .Fixed { pt: bar_h(s) }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: bg }) }) { mut v => icon(mut v, "i", 15.0, l.art, .Tools, tool_at(art)) }
+        }
+    }
+}

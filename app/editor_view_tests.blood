@@ -1,0 +1,64 @@
+namespace paperview
+
+priv fn view_of(text: str, cols: u64) -> Edit {
+    let d = Edit { e: open_editor(text, Format {}) }
+    d.lay_out(cols)
+    d
+}
+
+test "long lines wrap after a space, and words too long are cut" {
+    assert rows_of("one two three", 8) == [0, 8]
+    assert rows_of("abcdefghij", 4) == [0, 4, 8]
+    assert rows_of("", 8) == [0]
+    // Chinese letters are two cells each.
+    assert rows_of("中文中文", 4) == [0, 6]
+}
+
+test "every place is found again from where it shows" {
+    let d = view_of("one two three four\n\tif x\n\nمرحبا بالعالم and more\n中文 mixed text here", 9)
+    for line in 0..d.e.lines.len() {
+        let s = d.e.lines[line]
+        for at in 0..=s.len() {
+            if at < s.len() && (!s.is_char_boundary(at) || joins(s, at)) { continue }
+            let (row, cell) = d.seen_at(Pos { line: line, at: at })
+            let back = d.place(row, cell.to_f64())
+            assert back == Pos { line: line, at: at }
+        }
+    }
+}
+
+test "up and down keep to their column over short lines" {
+    let d = view_of("abcdef\nx\nabcdef", 80)
+    d.e.put(Pos { line: 0, at: 5 }, false)
+    d.act(.Down { rows: 1, select: false }, 300.0)
+    assert d.e.caret == Pos { line: 1, at: 1 }
+    d.act(.Down { rows: 1, select: false }, 300.0)
+    assert d.e.caret == Pos { line: 2, at: 5 }
+}
+
+test "rows stay right after edits in the middle" {
+    let text = ""
+    for i in 0..200u64 { text.push("line $i with some words\n") }
+    let d = view_of(text, 12)
+    let seed: u64 = 3
+    for _ in 0..200u64 {
+        seed = (seed * 48271) % 2147483647
+        let line = seed % d.e.lines.len()
+        d.e.put(Pos { line: line, at: d.e.lines[line].len() }, false)
+        d.act(if seed % 3 == 0 { EditAct.Enter } else if seed % 3 == 1 { .Delete { go: .Left } } else { .Delete { go: .Right } }, 200.0)
+        let fresh = view_of(d.e.text(), 12)
+        assert d.tops == fresh.tops
+    }
+}
+
+test "the caret stays in view" {
+    let text = ""
+    for i in 0..500u64 { text.push("$i\n") }
+    let d = view_of(text, 80)
+    d.act(.Go { go: .Bottom, select: false }, 200.0)
+    let (row, _) = d.seen_at(d.e.caret)
+    let y = row.to_f64() * ROW - d.scroll
+    assert y > 0.0 && y < 200.0
+    d.act(.Go { go: .Top, select: false }, 200.0)
+    assert d.scroll == 0.0
+}

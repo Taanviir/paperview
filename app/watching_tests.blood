@@ -1,0 +1,28 @@
+namespace paperview
+
+test "a folder read again keeps its place, its pictures and what's selected" {
+    let old = Folder { dir: "/d", on: 1, scroll: 40.0, picked: ["/d/b", "/d/c"] }
+    for n in ["a", "b", "c"] { old.cards.push(Card { path: "/d/$n", name: n.clone(), is_dir: false, w: 9.0, tried: true }) }
+    let new = Folder { dir: "/d" }
+    for n in ["0", "a", "b"] { new.cards.push(Card { path: "/d/$n", name: n.clone(), is_dir: false }) }
+    let f = renewed(old, move new, ["/d/a"])
+    assert f.cards[f.on].path == "/d/b" && f.scroll == 40.0 && f.picked == ["/d/b"]
+    // The new one and the edited one are drawn, and the edited one shows as it was until then.
+    assert !f.cards[0].tried && !f.cards[1].tried && f.cards[2].tried && f.cards[1].w == 9.0
+    // The one that was on is gone, and so is everything else.
+    let none = renewed(f, Folder { dir: "/d" }, [])
+    assert none.cards.is_empty() && none.on == 0
+}
+
+test "only folders that show are followed and read again" {
+    let s = State {}
+    assert followed(s).is_empty()
+    s.tree.root = "/d"
+    s.tree.rows.push(Row { path: "/d/open", name: "open", depth: 0, is_dir: true, open: true })
+    s.tree.rows.push(Row { path: "/d/shut", name: "shut", depth: 0, is_dir: true })
+    assert lists(s, "/d") && lists(s, "/d/open") && !lists(s, "/d/shut") && !lists(s, "/e")
+    s.folder = .Some(Folder { dir: "/d/open" })
+    assert followed(s) == ["/d"]
+    s.folder = .Some(Folder { dir: "/e" })
+    assert followed(s) == ["/d", "/e"]
+}

@@ -1,0 +1,32 @@
+namespace paperview
+
+test "a copy is written with what was added, and the original stays as it was" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        std.sys.Fs.write("/d/a.csv", std.bytes.of_str("Item,Price\nDesk,120\n"))?
+        assert write_copy(Copying { path: "/d/a.csv", to: "/d/a.pdf", pdf: true }, Places {})
+        let out = std.sys.Fs.read("/d/a.pdf")?
+        let f = pdfpage.File.open(out.clone(), "")?
+        assert f.count() == 1
+        let img = image.Image { w: 90, h: 60, pixels: Vec.filled<u8>(90 * 60 * 4, 255) }
+        std.sys.Fs.write_atomic("/d/p.png", image.png_encode(img)?.view_of())?
+        let before = std.sys.Fs.read("/d/p.png")?
+        assert write_copy(Copying { path: "/d/p.png", to: "/d/q.png", pdf: false, turn: 1 }, Places {})
+        let q = image.decode(std.sys.Fs.read("/d/q.png")?.view_of(), image.Caps.default())?
+        assert q.w == 60 && q.h == 90 && std.sys.Fs.read("/d/p.png")? == before
+        assert !write_copy(Copying { path: "/d/gone.pdf", to: "/d/x.pdf", pdf: true }, Places {})
+        assert !std.sys.Fs.exists("/d/x.pdf")?
+    }
+}
+
+test "after a copy the window goes on to it, unless something else was opened or added since" {
+    for (path, more, goes) in [("/a.pdf", false, true), ("/b.pdf", false, false), ("/a.pdf", true, false)] {
+        let s = State { path: path.clone(), changed: more, saving: "/c.pdf", saving_of: "/a.pdf", saving_then: .Some("/c.pdf") }
+        copied(mut s, "/c.pdf", true)
+        assert s.saving == "" && s.todo.contains(Todo.OpenPath { path: "/c.pdf" }) == goes
+    }
+    let s = State { path: "/a.pdf", saving: "/c.pdf", saving_of: "/a.pdf", saving_then: .Some("") }
+    s.stamps.push(Stamp { kind: .Note { text: "x" }, page: 0, x: 0.0, y: 0.0, w: 1.0, h: 1.0 })
+    copied(mut s, "/c.pdf", false)
+    assert s.changed && s.todo.is_empty() && s.toast.contains("couldn't be saved")
+}

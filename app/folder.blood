@@ -1,0 +1,110 @@
+/// Browsing a folder: what's in it as cards, with previews of pictures and PDFs.
+namespace paperview
+
+pub struct Card {
+    pub path: str
+    pub name: str
+    pub is_dir: bool
+    pub hidden: bool = false
+    pub image: ui.ImageId = ui.ImageId.none()
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+    /// The preview has been tried, whether or not there is one.
+    pub tried: bool = false
+}
+
+pub struct Folder {
+    pub dir: str
+    pub cards: Vec<Card> = []
+    pub on: u64 = 0
+    pub scroll: f32 = 0.0
+    /// The cards selected to be moved together, and where the last run began.
+    pub picked: Vec<str> = []
+    pub anchor: u64 = 0
+}
+
+pub const CARD_W: f32 = 152.0
+pub const CARD_H: f32 = 154.0
+pub const CARD_GAP: f32 = 8.0
+pub const THUMB_W: f32 = 128.0
+pub const THUMB_H: f32 = 100.0
+
+pub fn open_folder(dir: str, rules: Rules) -> Folder needs { std.sys.Fs } fails { std.sys.IoError } {
+    let cards: Vec<Card> = []
+    for r in read_dir(dir, 0, rules, true)? { cards.push(Card { path: r.path.clone(), name: r.name.clone(), is_dir: r.is_dir, hidden: r.hidden }) }
+    Folder { dir: dir.clone(), cards: cards }
+}
+
+/// The folder a folder is in, or nothing at the top of a drive.
+pub fn parent_of(dir: str) -> Option<str> {
+    let bare = dir.clone()
+    while bare.len() > 1 && (bare.ends_with("\\") || bare.ends_with("/")) && !bare.ends_with(":\\") { bare = bare[0..(bare.len() - 1)].clone() }
+    let up = dir_name(bare)
+    if up == bare || up == "" || up == "\\\\" || up == "\\" { .None } else { .Some(up) }
+}
+
+pub fn across(s: State) -> u64 {
+    let n = (viewer_w(s) - 2.0 * MARGIN + CARD_GAP) / (CARD_W + CARD_GAP)
+    if n < 1.0 { 1 } else { n.to_u64() }
+}
+
+/// How far the cards start from the left, to sit in the middle.
+pub fn cards_left(s: State) -> f32 { snap(s, (viewer_w(s) - across(s).to_f32() * (CARD_W + CARD_GAP) + CARD_GAP) / 2.0) }
+
+/// Ctrl takes one in or out. Shift takes everything from the last one.
+pub fn pick_card(mut s: State, i: u64, run: bool) {
+    if std.mem.take(mut s.folder) is .Some(f) {
+        if i < f.cards.len() {
+            let path = f.cards[i].path.clone()
+            if run {
+                f.picked.clear()
+                for k in std.num.min(f.anchor, i)..=std.num.max(f.anchor, i) { if k < f.cards.len() { f.picked.push(f.cards[k].path.clone()) } }
+            } else {
+                if f.picked.contains(path) { f.picked.retain({ p => p != path }) } else { f.picked.push(path) }
+                f.anchor = i
+            }
+            f.on = i
+        }
+        s.folder = .Some(move f)
+    }
+}
+
+pub fn folder_h(s: State, f: Folder) -> f32 {
+    let n = across(s)
+    2.0 * MARGIN + ((f.cards.len() + n - 1) / n).to_f32() * (CARD_H + CARD_GAP)
+}
+
+/// The rows of cards in view, first and one past the last.
+pub fn card_rows(s: State, f: Folder) -> (u64, u64) {
+    let n = across(s)
+    let all = (f.cards.len() + n - 1) / n
+    let first = (f.scroll - MARGIN) / (CARD_H + CARD_GAP)
+    let a = if first > 0.0 { first.to_u64() } else { 0u64 }
+    let b = ((f.scroll + viewer_h(s) - MARGIN) / (CARD_H + CARD_GAP)).to_u64() + 1
+    (std.num.min(a, all), std.num.min(b, all))
+}
+
+pub fn settle_folder(s: State, mut f: Folder) {
+    let most = folder_h(s, f) - viewer_h(s)
+    if f.scroll > most { f.scroll = most }
+    if !(f.scroll > 0.0) { f.scroll = 0.0 }
+}
+
+/// Moves to another card and brings it into view.
+pub fn move_card(s: State, mut f: Folder, by: i64) {
+    if f.cards.is_empty() { return }
+    let to = f.on.to_i64() + by
+    let last = f.cards.len().to_i64() - 1
+    if by > 1 && to > last && f.on.to_i64() / by == last / by { return }
+    f.on = (if to < 0 { f.on.to_i64() % (if by < -1 { -by } else { 1 }) } else if to > last { last } else { to }).to_u64()
+    let y = MARGIN + (f.on / across(s)).to_f32() * (CARD_H + CARD_GAP)
+    if y < f.scroll + 8.0 { f.scroll = y - 8.0 }
+    if y + CARD_H + 8.0 > f.scroll + viewer_h(s) { f.scroll = y + CARD_H + 8.0 - viewer_h(s) }
+    settle_folder(s, mut f)
+}
+
+/// The size of a preview that fits the card, never blown up.
+pub fn thumb_size(w: f64, h: f64) -> (u32, u32) {
+    let z = std.f64.min(std.f64.min(THUMB_W.to_f64() * 2.0 / w, THUMB_H.to_f64() * 2.0 / h), 1.0)
+    (std.f64.max((w * z).round(), 1.0).to_u32(), std.f64.max((h * z).round(), 1.0).to_u32())
+}

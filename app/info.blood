@@ -1,0 +1,144 @@
+/// The details panel: the file, what the document says about itself, and its outline.
+namespace paperview
+
+pub struct Fact { pub name: str, pub value: str }
+/// A heading or bookmark, and where it is: its page and how far down it, in points.
+pub struct Lead { pub title: str, pub depth: u32, pub page: u64, pub down: f64 }
+
+pub struct Info {
+    pub file: Vec<Fact> = []
+    pub about: Vec<Fact> = []
+    pub outline: Vec<Lead> = []
+}
+
+pub fn size_text(n: u64) -> str {
+    if n == 1 { return "1 byte" }
+    if n < 1024 { return "$n bytes" }
+    let (unit, name) = if n < 1048576 { (1024.0f64, "KB") } else if n < 1073741824 { (1048576.0f64, "MB") } else { (1073741824.0f64, "GB") }
+    let tenths = (n.to_f64() / unit * 10.0 + 0.5).to_u64()
+    "${tenths / 10}.${tenths % 10} $name"
+}
+
+pub fn when_text(t: std.time.Timestamp) -> str needs { std.sys.Clock } {
+    let got: Option<std.time.DateTime> = try std.time.local(t)
+    let .Some(d) = got else { return "" }
+    let s = std.time.format_civil(d, "%d %B %Y, %H:%M")
+    if s.starts_with("0") { s[1..s.len()].clone() } else { s }
+}
+
+/// The text inside one tag of a small XML file.
+pub fn tag_text(xml: str, tag: str) -> str {
+    let open: Option<u64> = try xml.find("<$tag")
+    let .Some(a) = open else { return "" }
+    let rest = xml[a..xml.len()].clone()
+    let from: Option<u64> = try rest.find(">")
+    let to: Option<u64> = try rest.find("</$tag>")
+    let .Some(f) = from else { return "" }
+    let .Some(t) = to else { return "" }
+    if f + 1 >= t { return "" }
+    rest[f + 1..t].clone().replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&").trim().clone()
+}
+
+/// "2024-03-05T10:20:30Z" and a PDF's "D:20240305102030" both read "5 March 2024".
+pub fn day_text(s: str) -> str {
+    let digits = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= '0' && b <= '9' { digits.push(s[i..i + 1]) } else if b != '-' && b != 'D' && b != ':' { break }
+        if digits.len() == 8 { break }
+    }
+    if digits.len() < 8 { return "" }
+    let y = digits[0..4].clone()
+    let m: Option<u64> = try std.num.parse_u64(digits[4..6])
+    let d: Option<u64> = try std.num.parse_u64(digits[6..8])
+    let names = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+    let .Some(month) = m else { return "" }
+    let .Some(day) = d else { return "" }
+    if month < 1 || month > 12 { return "" }
+    "$day ${names[month - 1]} $y"
+}
+
+/// What an Office file says about itself.
+pub fn office_facts(bytes: [u8]) -> Vec<Fact> {
+    let out: Vec<Fact> = []
+    let got: Option<Vec<u8>> = try { zip.Archive.from_bytes(bytes)?.bytes("docProps/core.xml", zip.Options {})? }
+    let .Some(raw) = got else { return out }
+    let xml = std.text.from_utf8_lossy(raw.view_of())
+    for (name, tag, day) in [("Title", "dc:title", false), ("Subject", "dc:subject", false), ("Author", "dc:creator", false), ("Last saved by", "cp:lastModifiedBy", false), ("Written", "dcterms:created", true), ("Last saved", "dcterms:modified", true)] {
+        let t = tag_text(xml, tag)
+        let v = if day { day_text(t) } else { t }
+        if v != "" { out.push(Fact { name: name.clone(), value: v }) }
+    }
+    out
+}
+
+/// Headings by how they look: lines set larger than most of the text.
+pub fn headings(doc: page.Doc) -> Vec<Lead> {
+    let sizes: Map<i64, u64> = Map.new()
+    for p in doc.pages { for x in p.spans { let k = (x.h * 2.0).round().to_i64(); sizes.insert(k, (sizes.lookup(k) ?? 0) + x.text.len()) } }
+    let body: i64 = 0
+    let most: u64 = 0
+    for k in sizes.keys() { let n = sizes.lookup(k) ?? 0; if n > most { most = n; body = k } }
+    let out: Vec<Lead> = []
+    let tall: Vec<i64> = []
+    let last: Option<(u64, f64, i64)> = .None
+    for i in 0..doc.pages.len() {
+        for x in doc.pages[i].spans {
+            let k = (x.h * 2.0).round().to_i64()
+            if k.to_f64() < body.to_f64() * 1.12 || x.text.trim() == "" { last = .None; continue }
+            // The rest of a heading on its line, or its next line.
+            if last is .Some(l) {
+                if l.0 == i && l.2 == k && x.y - l.1 < x.h * 1.6 && x.y - l.1 > -1.0 && out.len() > 0 && letters_in(out[out.len() - 1].title) < 120 {
+                    let n = out.len() - 1
+                    let gap = if out[n].title.ends_with(" ") || x.y - l.1 < 1.0 { "" } else { " " }
+                    out[n].title = "${out[n].title}$gap${x.text}"
+                    last = .Some((i, x.y, k))
+                    continue
+                }
+            }
+            if !tall.contains(k) { tall.push(k) }
+            out.push(Lead { title: x.text.clone(), depth: k.to_u32(), page: i, down: x.y })
+            last = .Some((i, x.y, k))
+            if out.len() >= 500 { break }
+        }
+    }
+    tall.sort_by({ a, b => if a > b { std.Ordering.Less } else if a < b { std.Ordering.Greater } else { std.Ordering.Equal } })
+    let kept: Vec<Lead> = []
+    for l in out {
+        let depth: u32 = 0
+        for n in 0..tall.len() { if tall[n] == l.depth.to_i64() { depth = std.num.min(n, 3).to_u32() } }
+        let title = l.title.trim().clone()
+        if title != "" && letters_in(title) < 140 { kept.push(Lead { title: title, depth: depth, page: l.page, down: l.down }) }
+    }
+    kept
+}
+
+/// Works out the details of the open file.
+pub fn Desk.describe_file(mut d: Desk, mut s: State) -> Info needs { std.sys.Fs, std.sys.Clock } {
+    let i = Info {}
+    if s.path == "" { return i }
+    let kind = kind_of(s.path)
+    if s.picture { i.file.push(Fact { name: "Size in pixels", value: "${s.leaves[0].w.to_u64()} × ${s.leaves[0].h.to_u64()}" }) }
+    if s.playing is .Some(p) {
+        if p.now.has_video { i.file.push(Fact { name: "Picture", value: "${p.now.width} × ${p.now.height}" }) }
+    }
+    let st: Option<std.sys.Stat> = try std.sys.Fs.stat(s.path)
+    if st is .Some(x) {
+        i.file.push(Fact { name: "File size", value: size_text(x.len) })
+        i.file.push(Fact { name: "Changed", value: when_text(x.modified) })
+        if (kind == .Word || kind == .Slides || kind == .Sheet) && x.len < 200000000 {
+            let bytes: Option<Vec<u8>> = try std.sys.Fs.read(s.path)
+            if bytes is .Some(b) { i.about = office_facts(b.view_of()) }
+        }
+    }
+    d.fetch(mut s)
+    if std.mem.take(mut d.pdf) is .Some(f) {
+        for (name, value) in f.about() {
+            let v = if name == "Written" { day_text(value) } else { value.trim().clone() }
+            if v != "" { i.about.push(Fact { name: name.clone(), value: v }) }
+        }
+        for b in f.outline() { if b.page is .Some(at) { i.outline.push(Lead { title: b.title.clone(), depth: std.num.min(b.depth, 5), page: at, down: 0.0 }) }; if i.outline.len() >= 1000 { break } }
+        d.pdf = .Some(move f)
+    } else if s.heads.len() > 0 { i.outline = s.heads.clone() } else if kind == .Word { i.outline = headings(s.doc) }
+    i
+}
