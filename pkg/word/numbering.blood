@@ -1,0 +1,378 @@
+/// Lists: what each level looks like, and the numbers as they are counted out.
+namespace word
+
+@derive(Copy, Eq)
+pub enum After { Tab, Space, Nothing }
+
+pub struct Level {
+    start: i64 = 1
+    format: str = "decimal"
+    text: str = ""
+    after: After = .Tab
+    align: layout.Align = .Start
+    /// Higher levels in this one's text are written in digits.
+    legal: bool = false
+    /// The level, counted from 1, whose items start this one over; 0 for never.
+    restart: Option<i64> = .None
+    para: ParaProps = ParaProps {}
+    run: RunProps = RunProps {}
+    style: str = ""
+    picture: bool = false
+}
+
+priv struct Abstract { id: i64, levels: Vec<u32>, link: str, own_link: str }
+
+priv struct Override { level: u32, start: Option<i64>, own: Option<u32> }
+
+priv struct Num { id: i64, base: u64, overrides: Vec<Override> }
+
+/// Lists keep their levels by index into `levels`.
+pub struct Numbering { levels: Vec<Level> = [], bases: Vec<Abstract> = [], nums: Vec<Num> = [], by_id: Map<i64, u64> = Map.new<i64, u64>() }
+
+priv const MAX_LISTS: u64 = 60_000
+
+priv fn read_level(t: Tree, id: u32, th: Theme) -> Level {
+    let after = t.child(id, "suff")
+    let format = t.child(id, "numFmt")
+    if format == 0 { format = t.child(t.choice(t.child(id, "AlternateContent")), "numFmt") }
+    let legal = t.child(id, "isLgl")
+    let align = t.raw(t.child(id, "lvlJc"), "val")
+    Level {
+        start: std.num.clamp<i64>(t.int(t.child(id, "start"), "val") ?? 0, 0, 1_000_000_000)
+        format: if format == 0 { "decimal" } else { t.attr(format, "val") }
+        text: t.attr(t.child(id, "lvlText"), "val")
+        after: if t.attr_is(after, "val", "space") { .Space } else if t.attr_is(after, "val", "nothing") { .Nothing } else { .Tab }
+        align: match align { .Some(v) => read_align(v), .None => .Start }
+        legal: legal != 0 && t.on(legal)
+        restart: t.int(t.child(id, "lvlRestart"), "val")
+        para: read_para(t, t.child(id, "pPr"), th)
+        run: read_run(t, t.child(id, "rPr"), th)
+        style: t.attr(t.child(id, "pStyle"), "val")
+        picture: t.child(id, "lvlPicBulletId") != 0
+    }
+}
+
+priv fn read_numbering(t: Tree, th: Theme) -> Numbering {
+    let n = Numbering {}
+    let c = t.at(t.top()).child
+    while c != 0 {
+        if t.is(c, "abstractNum") && n.bases.len() < MAX_LISTS {
+            let a = Abstract { id: t.int(c, "abstractNumId") ?? -1, levels: [], link: t.attr(t.child(c, "numStyleLink"), "val"), own_link: t.attr(t.child(c, "styleLink"), "val") }
+            let k = t.at(c).child
+            while k != 0 {
+                if t.is(k, "lvl") && a.levels.len() < 9 {
+                    let at = std.num.clamp<i64>(t.int(k, "ilvl") ?? a.levels.len().to_i64(), 0, 8).to_u64()
+                    while a.levels.len() < at { a.levels.push(keep_level(mut n, Level {})) }
+                    let l = keep_level(mut n, read_level(t, k, th))
+                    if at < a.levels.len() { a.levels[at] = l } else { a.levels.push(l) }
+                }
+                k = t.at(k).next
+            }
+            n.bases.push(move a)
+        } else if t.is(c, "num") && n.nums.len() < MAX_LISTS {
+            let want = t.int(t.child(c, "abstractNumId"), "val") ?? -1
+            let base = for i in 0..n.bases.len() { if n.bases[i].id == want { break i } } else { std.u64.MAX }
+            let id = t.int(c, "numId") ?? -1
+            let row = Num { id, base, overrides: [] }
+            let k = t.at(c).child
+            while k != 0 && row.overrides.len() < 9 {
+                if t.is(k, "lvlOverride") {
+                    let own = t.child(k, "lvl")
+                    row.overrides.push(Override { level: std.num.clamp<i64>(t.int(k, "ilvl") ?? 0, 0, 8).to_u32(), start: t.int(t.child(k, "startOverride"), "val"), own: if own == 0 { .None } else { .Some(keep_level(mut n, read_level(t, own, th))) } })
+                }
+                k = t.at(k).next
+            }
+            if base != std.u64.MAX {
+                n.by_id.insert(id, n.nums.len())
+                n.nums.push(move row)
+            }
+        }
+        c = t.at(c).next
+    }
+    // A list that only names a list style borrows the levels of the one that defines it.
+    for i in 0..n.bases.len() {
+        if n.bases[i].link.len() == 0 || n.bases[i].levels.len() > 0 { continue }
+        for j in 0..n.bases.len() {
+            if j != i && n.bases[j].own_link == n.bases[i].link {
+                n.bases[i].levels = n.bases[j].levels.clone()
+                break
+            }
+        }
+    }
+    n
+}
+
+priv fn keep_level(mut n: Numbering, move l: Level) -> u32 {
+    n.levels.push(move l)
+    (n.levels.len() - 1).to_u32()
+}
+
+/// The look of a level of a list, as an index into `levels`.
+pub fn Numbering.level(n: Numbering, num: i64, level: u32) -> Option<u64> {
+    let .Some(at) = n.by_id.lookup(num) else { return .None }
+    for o in n.nums[at].overrides {
+        if o.level == level { if o.own is .Some(l) { return .Some(l.to_u64()) } }
+    }
+    let base = n.nums[at].base
+    if level.to_u64() < n.bases[base].levels.len() { .Some(n.bases[base].levels[level.to_u64()].to_u64()) } else { .None }
+}
+
+/// The level a list gives to a paragraph style.
+pub fn Numbering.level_for_style(n: Numbering, num: i64, style: str) -> Option<u32> {
+    if style.len() == 0 { return .None }
+    let .Some(at) = n.by_id.lookup(num) else { return .None }
+    let base = n.nums[at].base
+    for i in 0..n.bases[base].levels.len() { if n.levels[n.bases[base].levels[i].to_u64()].style == style { return .Some(i.to_u32()) } }
+    .None
+}
+
+/// How far each list has counted. Lists made from one definition count together.
+pub struct Counters { counts: Map<u64, [i64; 9]> = Map.new<u64, [i64; 9]>(), begun: Set<i64> = Set.new<i64>() }
+
+priv const UNUSED: i64 = std.i64.MIN
+
+/// Counts one item and answers its label.
+pub fn Counters.next(mut c: Counters, n: Numbering, num: i64, level: u32) -> str {
+    let .Some(at) = n.by_id.lookup(num) else { return "" }
+    let base = n.nums[at].base
+    let k = level.to_u64()
+    let row: [i64; 9] = c.counts.lookup(base) ?? [UNUSED, UNUSED, UNUSED, UNUSED, UNUSED, UNUSED, UNUSED, UNUSED, UNUSED]
+    let first: i64 = match n.level(num, level) { .Some(l) => n.levels[l].start, .None => 1 }
+    for o in n.nums[at].overrides {
+        if o.level == level && o.start.is_some() {
+            first = o.start ?? first
+            if c.begun.insert(num * 16 + level.to_i64()) { row[k] = UNUSED }
+        }
+    }
+    row[k] = if row[k] == UNUSED { first } else { row[k] + 1 }
+    for d in k + 1..9 {
+        let restart: Option<i64> = match n.level(num, d.to_u32()) { .Some(l) => n.levels[l].restart, .None => .None }
+        let over = match restart { .None => true, .Some(r) => r > 0 && (k + 1).to_i64() <= r }
+        if over { row[d] = UNUSED }
+    }
+    c.counts.insert(base, row)
+    let .Some(at) = n.level(num, level) else { return "" }
+    label_of(n, num, level, n.levels[at], row)
+}
+
+priv fn label_of(n: Numbering, num: i64, level: u32, l: Level, row: [i64; 9]) -> str {
+    let out = ""
+    let text: [u8] = l.text
+    let i: u64 = 0
+    let from: u64 = 0
+    while i < text.len() {
+        if text[i] == '%' && i + 1 < text.len() && text[i + 1] >= '1' && text[i + 1] <= '9' {
+            out.push(l.text[from..i])
+            let d = (text[i + 1] - '1').to_u32()
+            if n.level(num, d) is .Some(o) {
+                let other: view Level = n.levels[o]
+                let count = if row[d.to_u64()] == UNUSED { other.start } else { row[d.to_u64()] }
+                out.push(written(count, if l.legal && d < level && other.format != "none" { "decimal" } else { other.format }))
+            }
+            i += 2
+            from = i
+            continue
+        }
+        i += 1
+    }
+    out.push(l.text[from..])
+    if out.len() == 0 && l.picture { return "•" }
+    out
+}
+
+// ---------- numbers in words and letters ----------
+
+priv fn roman(n: i64) -> str {
+    if n <= 0 || n > 32767 { return "$n" }
+    let parts: [(i64, str); 13] = [(1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")]
+    let left = n
+    let out = ""
+    for p in parts {
+        while left >= p.0 {
+            out.push(p.1)
+            left -= p.0
+        }
+    }
+    out
+}
+
+/// a to z, then aa, bb and so on.
+priv fn letters(n: i64, first: u32, count: i64) -> str {
+    if n <= 0 { return "" }
+    let out = ""
+    let c = first + ((n - 1) % count).to_u32()
+    for _ in 0..std.num.min<i64>((n - 1) / count + 1, 40) { out.push_scalar(c) }
+    out
+}
+
+/// The same with letters that do not lie in a row.
+priv fn letters_of(n: i64, set: str) -> str {
+    if n <= 0 { return "" }
+    let all: Vec<u32> = []
+    for c in set.chars() {
+        let v: u32 = c
+        all.push(v)
+    }
+    let k = all.len().to_i64()
+    let out = ""
+    for _ in 0..std.num.min<i64>((n - 1) / k + 1, 20) { out.push_scalar(all[((n - 1) % k).to_u64()]) }
+    out
+}
+
+priv const ONES: [str; 20] = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]
+priv const TENS: [str; 10] = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+priv const ORDINALS: [str; 20] = ["zeroth", "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth", "eleventh", "twelfth", "thirteenth", "fourteenth", "fifteenth", "sixteenth", "seventeenth", "eighteenth", "nineteenth"]
+
+priv fn in_words(n: i64, ordinal: bool) -> str {
+    if n < 0 || n > 999_999 { return "$n" }
+    if n >= 1000 {
+        let rest = n % 1000
+        let head = in_words(n / 1000, false)
+        return if rest == 0 { if ordinal { "$head thousandth" } else { "$head thousand" } } else { "$head thousand ${in_words(rest, ordinal)}" }
+    }
+    if n >= 100 {
+        let rest = n % 100
+        let head = ONES[(n / 100).to_u64()]
+        return if rest == 0 { if ordinal { "$head hundredth" } else { "$head hundred" } } else { "$head hundred ${in_words(rest, ordinal)}" }
+    }
+    if n >= 20 {
+        let tens = TENS[(n / 10).to_u64()]
+        if n % 10 == 0 { return if ordinal { "${tens[0..tens.len() - 1]}ieth" } else { tens.clone() } }
+        return "$tens-${in_words(n % 10, ordinal)}"
+    }
+    if ordinal { ORDINALS[n.to_u64()].clone() } else { ONES[n.to_u64()].clone() }
+}
+
+priv fn capital(s: str) -> str { if s.len() == 0 { "" } else { "${std.text.upper(s[0..1])}${s[1..]}" } }
+
+priv const DIGITS: [str; 10] = ["〇", "一", "二", "三", "四", "五", "六", "七", "八", "九"]
+priv const FORMAL: [str; 10] = ["零", "壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖"]
+
+/// 23 as 二十三. `zero` stands where places are skipped.
+priv fn chinese(n: i64, digits: [str; 10], units: [str; 4], ten_thousand: str, zero: str, drop_one: bool) -> str {
+    if n <= 0 || n >= 100_000_000 { return "$n" }
+    if n >= 10_000 {
+        let rest = n % 10_000
+        let gap = if rest > 0 && rest < 1000 { zero.clone() } else { "" }
+        return "${chinese(n / 10_000, digits, units, ten_thousand, zero, drop_one)}$ten_thousand$gap${if rest > 0 { chinese(rest, digits, units, ten_thousand, zero, false) } else { "" }}"
+    }
+    let out = ""
+    let skipped = false
+    let place: i64 = 1000
+    for i in 0..4 {
+        let d = (n / place) % 10
+        if d == 0 { if out.len() > 0 { skipped = true } }
+        else {
+            if skipped { out.push(zero) }
+            skipped = false
+            let u = units[3 - i]
+            if !(drop_one && d == 1 && place == 10 && out.len() == 0) && !(place > 1 && d == 1 && zero.len() == 0) { out.push(digits[d.to_u64()]) }
+            out.push(u)
+        }
+        place /= 10
+    }
+    out
+}
+
+priv fn each_digit(n: i64, digits: [str; 10]) -> str {
+    let out = ""
+    for c in "$n".chars() { if c >= '0' && c <= '9' { out.push(digits[(c - '0').to_u64()]) } else { out.push_scalar(c) } }
+    out
+}
+
+priv fn hebrew(n: i64) -> str {
+    if n <= 0 || n > 999 { return "$n" }
+    let out = ""
+    let left = n
+    let marks: [(i64, u32); 22] = [(400, 0x5EA), (300, 0x5E9), (200, 0x5E8), (100, 0x5E7), (90, 0x5E6), (80, 0x5E4), (70, 0x5E2), (60, 0x5E1), (50, 0x5E0), (40, 0x5DE), (30, 0x5DC), (20, 0x5DB), (10, 0x5D9), (9, 0x5D8), (8, 0x5D7), (7, 0x5D6), (6, 0x5D5), (5, 0x5D4), (4, 0x5D3), (3, 0x5D2), (2, 0x5D1), (1, 0x5D0)]
+    for m in marks {
+        while left >= m.0 {
+            if left == 15 || left == 16 {
+                out.push_scalar(0x5D8)
+                left -= 9
+                break
+            }
+            out.push_scalar(m.1)
+            left -= m.0
+        }
+    }
+    out
+}
+
+/// A number in one of Word's formats.
+priv fn written(n: i64, format: str) -> str {
+    if format == "decimal" || format == "" { return "$n" }
+    if format == "none" { return "" }
+    if format == "bullet" { return "•" }
+    if format == "lowerRoman" { return roman(n) }
+    if format == "upperRoman" { return std.text.upper(roman(n)) }
+    if format == "lowerLetter" { return letters(n, 'a', 26) }
+    if format == "upperLetter" { return letters(n, 'A', 26) }
+    if format == "decimalZero" { return if n >= 0 && n < 10 { "0$n" } else { "$n" } }
+    if format == "ordinal" {
+        let tail = if (n / 10) % 10 == 1 { "th" } else if n % 10 == 1 { "st" } else if n % 10 == 2 { "nd" } else if n % 10 == 3 { "rd" } else { "th" }
+        return "$n$tail"
+    }
+    if format == "cardinalText" { return capital(in_words(n, false)) }
+    if format == "ordinalText" { return capital(in_words(n, true)) }
+    if format == "hex" {
+        let b = std.text.Builder.new()
+        b.push_hex(n.to_u64(), 1, .Upper)
+        return b.to_str()
+    }
+    if format == "chicago" { return letters_of(n, "*†‡§") }
+    if format == "numberInDash" { return "- $n -" }
+    if format == "decimalEnclosedCircle" || format == "decimalEnclosedCircleChinese" { return if n >= 1 && n <= 20 { std.text.from_scalar(0x2460 + n.to_u32() - 1) } else { "$n" } }
+    if format == "decimalEnclosedParen" { return if n >= 1 && n <= 20 { std.text.from_scalar(0x2474 + n.to_u32() - 1) } else { "($n)" } }
+    if format == "decimalEnclosedFullstop" { return if n >= 1 && n <= 20 { std.text.from_scalar(0x2488 + n.to_u32() - 1) } else { "$n." } }
+    if format == "decimalFullWidth" || format == "decimalFullWidth2" { return each_digit(n, ["０", "１", "２", "３", "４", "５", "６", "７", "８", "９"]) }
+    if format == "ideographDigital" || format == "japaneseDigitalTenThousand" || format == "taiwaneseDigital" || format == "koreanDigital2" { return each_digit(n, DIGITS) }
+    if format == "chineseCounting" || format == "chineseCountingThousand" || format == "taiwaneseCounting" || format == "taiwaneseCountingThousand" { return chinese(n, DIGITS, ["", "十", "百", "千"], if format == "taiwaneseCountingThousand" { "萬" } else { "万" }, "零", true) }
+    if format == "japaneseCounting" { return chinese(n, DIGITS, ["", "十", "百", "千"], "万", "", true) }
+    if format == "chineseLegalSimplified" { return chinese(n, FORMAL, ["", "拾", "佰", "仟"], "万", "零", false) }
+    if format == "ideographLegalTraditional" { return chinese(n, ["零", "壹", "貳", "參", "肆", "伍", "陸", "柒", "捌", "玖"], ["", "拾", "佰", "仟"], "萬", "零", false) }
+    if format == "japaneseLegal" { return chinese(n, ["零", "壱", "弐", "参", "四", "伍", "六", "七", "八", "九"], ["", "拾", "百", "阡"], "萬", "", false) }
+    if format == "koreanCounting" || format == "koreanDigital" { return each_digit(n, ["영", "일", "이", "삼", "사", "오", "육", "칠", "팔", "구"]) }
+    if format == "ideographTraditional" { return letters_of(n, "甲乙丙丁戊己庚辛壬癸") }
+    if format == "ideographZodiac" { return letters_of(n, "子丑寅卯辰巳午未申酉戌亥") }
+    if format == "ideographEnclosedCircle" { return if n >= 1 && n <= 10 { std.text.from_scalar(0x3280 + n.to_u32() - 1) } else { "$n" } }
+    if format == "aiueo" || format == "aiueoFullWidth" { return letters_of(n, "アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワヲン") }
+    if format == "iroha" || format == "irohaFullWidth" { return letters_of(n, "イロハニホヘトチリヌルヲワカヨタレソツネナラムウヰノオクヤマケフコエテアサキユメミシヱヒモセスン") }
+    if format == "ganada" { return letters_of(n, "가나다라마바사아자차카타파하") }
+    if format == "chosung" { return letters_of(n, "ㄱㄴㄷㄹㅁㅂㅅㅇㅈㅊㅋㅌㅍㅎ") }
+    if format == "russianLower" { return letters_of(n, "абвгдежзиклмнопрстуфхцчшщыэюя") }
+    if format == "russianUpper" { return letters_of(n, "АБВГДЕЖЗИКЛМНОПРСТУФХЦЧШЩЫЭЮЯ") }
+    if format == "arabicAlpha" { return letters_of(n, "أبتثجحخدذرزسشصضطظعغفقكلمنهوي") }
+    if format == "arabicAbjad" { return letters_of(n, "أبجدهوزحطيكلمنسعفصقرشتثخذضظغ") }
+    if format == "hebrew1" { return hebrew(n) }
+    if format == "hebrew2" { return letters_of(n, "אבגדהוזחטיכלמנסעפצקרשת") }
+    if format == "hindiVowels" { return letters_of(n, "कखगघङचछजझञटठडढणतथदधनपफबभमयरलवशषसह") }
+    if format == "hindiNumbers" { return each_digit(n, ["०", "१", "२", "३", "४", "५", "६", "७", "८", "९"]) }
+    if format == "thaiNumbers" || format == "thaiCounting" { return each_digit(n, ["๐", "๑", "๒", "๓", "๔", "๕", "๖", "๗", "๘", "๙"]) }
+    if format == "thaiLetters" { return letters_of(n, "กขคงจฉชซฌญฎฏฐฑฒณดตถทธนบปผฝพฟภมยรลวศษสหฬอฮ") }
+    "$n"
+}
+
+test "numbers are written as Word writes them" {
+    assert written(4, "lowerRoman") == "iv" && written(1999, "upperRoman") == "MCMXCIX"
+    assert written(28, "upperLetter") == "BB" && written(26, "lowerLetter") == "z"
+    assert written(21, "ordinal") == "21st" && written(12, "ordinal") == "12th"
+    assert written(42, "cardinalText") == "Forty-two" && written(120, "ordinalText") == "One hundred twentieth"
+    assert written(23, "chineseCounting") == "二十三" && written(105, "chineseCountingThousand") == "一百零五" && written(10, "japaneseCounting") == "十"
+    assert written(15, "hebrew1") == "טו" && written(3, "decimalEnclosedCircle") == "③" && written(5, "chicago") == "**"
+}
+
+test "levels start over under a new parent, and lists made from one definition count on" {
+    let xml = "<w:numbering xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:abstractNum w:abstractNumId=\"7\"><w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/><w:numFmt w:val=\"upperRoman\"/><w:lvlText w:val=\"%1.\"/></w:lvl><w:lvl w:ilvl=\"1\"><w:start w:val=\"1\"/><w:numFmt w:val=\"decimal\"/><w:isLgl/><w:lvlText w:val=\"%1.%2\"/></w:lvl></w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"7\"/></w:num><w:num w:numId=\"2\"><w:abstractNumId w:val=\"7\"/><w:lvlOverride w:ilvl=\"0\"><w:startOverride w:val=\"5\"/></w:lvlOverride></w:num></w:numbering>"
+    let n = read_numbering(read_tree(std.bytes.of_str(xml)), Theme {})
+    let c = Counters {}
+    assert c.next(n, 1, 0) == "I."
+    assert c.next(n, 1, 1) == "1.1"
+    assert c.next(n, 1, 1) == "1.2"
+    assert c.next(n, 1, 0) == "II."
+    assert c.next(n, 1, 1) == "2.1"
+    assert c.next(n, 2, 0) == "V."
+    assert c.next(n, 2, 0) == "VI."
+    assert c.next(n, 1, 0) == "VII."
+    assert c.next(n, 9, 0) == ""
+}

@@ -1,0 +1,342 @@
+/// Setting one paragraph in the room it has, and drawing its lines with their borders and shading.
+namespace word
+
+/// A piece of the page that text keeps out of.
+@derive(Copy)
+pub struct Block4 { x0: f64, y0: f64, x1: f64, y1: f64, side: WrapSide = .Both, art: u32 = 0 }
+
+/// Text does not go beside a thing with less room than this next to it.
+priv const LEAST_ROOM: f64 = 72.0
+
+/// Bytes `from..to` of a paragraph's text, as a paragraph.
+priv fn slice_para(p: layout.Para, from: u32, to: u32) -> layout.Para {
+    let out = layout.Para { align: p.align, rtl: p.rtl, start: p.start, end: p.end, first: if from == 0 { p.first } else { 0.0 }, spacing: p.spacing, tabs: p.tabs.clone(), tab_every: p.tab_every, mark: p.mark.clone() }
+    // A hanging indent is a tab stop on every line.
+    if from > 0 && p.first < 0.0 { out.tabs.push(layout.TabStop { at: p.start }) }
+    let at: u64 = 0
+    let a = from.to_u64()
+    let b = to.to_u64()
+    for i in 0..p.pieces.len() {
+        let n = piece_len(p.pieces[i])
+        let end = at + n
+        if end > a && at < b {
+            match p.pieces[i] {
+                .Text { text, style } => {
+                    let lo = if a > at { text.floor_char_boundary(a - at) } else { 0 }
+                    let hi = if b < end { text.floor_char_boundary(b - at) } else { n }
+                    if hi > lo { out.text(text[lo..hi], style) }
+                }
+                _ => if at >= a { out.pieces.push(p.pieces[i].clone()) }
+            }
+        }
+        at = end
+    }
+    out
+}
+
+priv fn text_len(p: layout.Para) -> u32 {
+    let n: u64 = 0
+    for x in p.pieces { n += piece_len(x) }
+    n.to_u32()
+}
+
+/// Sets part of a paragraph in lines. Obstacles are measured from the paragraph's own top left.
+priv fn set_part(p: Paragraph, from: u32, to: u32, width: f64, obstacles: [Block4], grid: Option<f64>, anew: bool, mut book: layout.Book) -> layout.Lines needs { layout.FontFiles } {
+    let whole = from == 0 && to >= text_len(p.text)
+    let l = if whole && p.end_tabs.len() == 0 { set_around(p.text, width, obstacles, mut book) } else {
+        let q = slice_para(p.text, from, to)
+        if anew { q.first = p.text.first }
+        for s in p.end_tabs { q.tabs.push(layout.TabStop { at: s.at * width, ..s }) }
+        set_around(q, width, obstacles, mut book)
+    }
+    relead(mut l, p.text, from, mut book)
+    if grid is .Some(pitch) { if p.snap { snap_lines(mut l, pitch, p.text.spacing) } }
+    l
+}
+
+priv fn set_around(p: layout.Para, width: f64, obstacles: [Block4], mut book: layout.Book) -> layout.Lines needs { layout.FontFiles } {
+    if obstacles.len() == 0 { return layout.set(p, width, mut book) }
+    layout.set_around(p, width, mut book) { y, h => free_slot(obstacles, y, h, width) }
+}
+
+@derive(Copy)
+priv struct Reach { end: u64, up: f64, down: f64, gap: f64 }
+
+/// Word puts a font's line gap above its letters. In lines of one font that comes to the same, but
+/// where fonts mix the line is lower than with the gaps below.
+priv fn relead(mut l: layout.Lines, p: layout.Para, from: u32, mut book: layout.Book) needs { layout.FontFiles } {
+    match p.spacing {
+        .Multiple(times) => relead_by(mut l, p, from, times, mut book)
+        .AtLeast(_) => relead_by(mut l, p, from, 1.0, mut book)
+        .Exactly(_) => {}
+    }
+}
+
+priv fn relead_by(mut l: layout.Lines, p: layout.Para, from: u32, times: f64, mut book: layout.Book) needs { layout.FontFiles } {
+    if p.pieces.len() < 2 { return }
+    let tall: Vec<Reach> = []
+    let at: u64 = 0
+    let mixed = false
+    for x in p.pieces {
+        at += piece_len(x)
+        match x {
+            .Text { text, style } => {
+                // Other scripts may be drawn in fonts that are not known here.
+                for i in 0..text.len() { if text.byte(i) >= 0xE3 && !(text.byte(i) == 0xEF && i + 1 < text.len() && text.byte(i + 1) == 0xAC) || text.byte(i) >= 0xD6 && text.byte(i) < 0xE1 { return } }
+                let m = book.metrics(book.pick(style.family, style.bold, style.italic))
+                let t = Reach { end: at, up: m.0 * style.size + style.raise, down: m.1 * style.size - style.raise, gap: m.2 * style.size }
+                if tall.len() > 0 && (tall[0].up != t.up || tall[0].down != t.down || tall[0].gap != t.gap) { mixed = true }
+                tall.push(t)
+            }
+            _ => return
+        }
+    }
+    if !mixed { return }
+    let least: f64 = if p.spacing is .AtLeast(v) { v } else { 0.0 }
+    let k: u64 = 0
+    let shift: f64 = 0.0
+    for i in 0..l.lines.len() {
+        let a = from.to_u64() + l.lines[i].from.to_u64()
+        let b = from.to_u64() + l.lines[i].to.to_u64()
+        while k + 1 < tall.len() && tall[k].end <= a { k += 1 }
+        let (up, down, low): (f64, f64, f64) = (tall[k].up + tall[k].gap, tall[k].down, tall[k].down + tall[k].gap)
+        let bare = tall[k].up
+        let q = k + 1
+        while q < tall.len() && tall[q - 1].end < b {
+            up = std.f64.max(up, tall[q].up + tall[q].gap)
+            down = std.f64.max(down, tall[q].down)
+            low = std.f64.max(low, tall[q].down + tall[q].gap)
+            bare = std.f64.max(bare, tall[q].up)
+            q += 1
+        }
+        l.lines[i].y -= shift
+        let less = bare + low - up - down
+        if less <= 0.001 || i + 1 == l.lines.len() { continue }
+        let was = l.lines[i].height
+        let new = std.f64.max(least, was - less * times)
+        if new < was {
+            l.lines[i].height = new
+            shift += was - new
+        }
+    }
+}
+
+/// The widest free part of a line between things that stand in its way.
+priv fn free_slot(obstacles: [Block4], y: f64, h: f64, width: f64) -> layout.Slot {
+    let best = layout.Slot { x: 0.0, w: 0.0 }
+    let x: f64 = 0.0
+    // From each obstacle's right edge to the next one's left.
+    for _ in 0..obstacles.len() + 1 {
+        let next: f64 = width
+        let after: f64 = width
+        for o in obstacles {
+            if o.y1 <= y + 0.01 || o.y0 >= y + h - 0.01 || o.x1 <= x + 0.01 || o.x0 >= next { continue }
+            next = std.f64.max(o.x0, x)
+            after = o.x1
+        }
+        let w = next - x
+        let allowed = for o in obstacles {
+            if o.y1 <= y + 0.01 || o.y0 >= y + h - 0.01 { continue }
+            if o.side is .Left && x + 0.1 >= o.x1 || o.side is .Right && next <= o.x0 + 0.1 { break false }
+        } else { true }
+        if w > best.w && allowed && (w >= std.f64.min(LEAST_ROOM, width) || w >= width - 0.1) { best = layout.Slot { x, w } }
+        x = std.f64.max(after, x)
+        if x >= width { break }
+    }
+    best
+}
+
+/// Puts lines on the page's grid, each in the middle of the rows it takes.
+priv fn snap_lines(mut l: layout.Lines, pitch: f64, spacing: layout.Spacing) {
+    if spacing is .Exactly(_) { return }
+    let times: f64 = if spacing is .Multiple(m) { m } else { 1.0 }
+    let y: f64 = 0.0
+    let shift: f64 = 0.0
+    for i in 0..l.lines.len() {
+        let line = l.lines[i]
+        if line.height <= 0.0 { continue }
+        // Room left for something floating stays as it was.
+        let gap = std.f64.max(line.y + shift - y, 0.0)
+        let single = if times > 0.0 { line.height / std.f64.max(times, 0.01) } else { line.height }
+        let rows = std.f64.max(std.f64.ceil(single / pitch - 0.02), 1.0)
+        let height = rows * pitch * (if times > 0.0 { times } else { 1.0 })
+        let natural = if times > 1.0 { single } else { line.height }
+        l.lines[i].ascent = line.ascent + std.f64.max((rows * pitch - natural) / 2.0, 0.0)
+        l.lines[i].height = height
+        l.lines[i].y = y + gap
+        shift = y + gap + height - (line.y + line.height)
+        y = y + gap + height
+    }
+}
+
+/// The line a place in the text falls on.
+priv fn line_at(l: layout.Lines, at: u32) -> u64 {
+    for i in 0..l.lines.len() { if at < l.lines[i].to { return i } }
+    if l.lines.len() > 0 { l.lines.len() - 1 } else { 0 }
+}
+
+// ---------- space, borders and shading ----------
+
+/// What the next paragraph needs to know about the one before.
+pub struct Before { after: f64 = 0.0, auto: bool = false, contextual: bool = false, style: Option<u32> = .None, para: bool = false }
+
+priv fn before_of(p: Paragraph) -> Before { Before { after: p.after, auto: p.after_auto, contextual: p.contextual, style: p.style, para: true } }
+
+/// The space between two paragraphs, and how much of it is the second's own.
+priv fn gap_between(b: Before, p: Paragraph, sums: bool) -> (f64, f64) {
+    let same = b.para && b.style == p.style
+    let below = if b.contextual && same { 0.0 } else { b.after }
+    let above = if p.contextual && same { 0.0 } else { p.before }
+    if sums && !(b.auto && p.before_auto) { return (below + above, above) }
+    (std.f64.max(below, above), above)
+}
+
+/// Whether two paragraphs in a row share one box.
+priv fn boxed_together(a: Paragraph, b: Paragraph) -> bool {
+    let any = a.top.is_some() || a.bottom.is_some() || a.left.is_some() || a.right.is_some() || a.between.is_some()
+    any && a.top == b.top && a.bottom == b.bottom && a.left == b.left && a.right == b.right && a.between == b.between && left_of(a) == left_of(b) && a.text.end == b.text.end
+}
+
+/// Whether shading runs on from one paragraph to the next.
+priv fn shaded_together(a: Paragraph, b: Paragraph) -> bool { a.shade.is_some() && a.shade == b.shade && left_of(a) == left_of(b) && a.text.end == b.text.end }
+
+priv fn left_of(p: Paragraph) -> f64 { std.f64.min(p.text.start, p.text.start + p.text.first) }
+
+/// Room for the line above a paragraph, and below.
+priv fn edge_room(e: Option<Edge>) -> f64 { match e { .Some(x) => x.width + x.space, .None => 0.0 } }
+
+/// How a paragraph's box joins those around it.
+@derive(Copy)
+pub struct Joins { above: bool = false, below: bool = false, shade_above: bool = false, shade_below: bool = false }
+
+priv fn room_above(p: Paragraph, j: Joins) -> f64 { if j.above { edge_room(p.between) } else { edge_room(p.top) } }
+priv fn room_below(p: Paragraph, j: Joins) -> f64 { if j.below { 0.0 } else { edge_room(p.bottom) } }
+
+/// Shading and borders behind lines that fill `y0..y1`, in a column at `x`, `w` wide.
+priv fn draw_box(p: Paragraph, j: Joins, first: bool, last: bool, x: f64, w: f64, y0: f64, y1: f64, mut out: page.Page) {
+    let lo = left_of(p)
+    let (a, b) = if p.text.rtl { (p.text.end, lo) } else { (lo, p.text.end) }
+    let x0 = x + a - edge_space(p.left)
+    let x1 = x + w - b + edge_space(p.right)
+    let top = y0 - (if first { if j.above { edge_space(p.between) } else { edge_space(p.top) } } else { 0.0 })
+    let bottom = y1 + (if last && !j.below { edge_space(p.bottom) } else { 0.0 })
+    if p.shade is .Some(c) { fill_rect(x0, top, x1 - x0, bottom - top, c, mut out) }
+    let line_top = if first && !j.above { width_of(p.top) } else { 0.0 }
+    let line_bottom = if last && !j.below { width_of(p.bottom) } else { 0.0 }
+    if first {
+        let e = if j.above { p.between } else { p.top }
+        if e is .Some(e) { draw_edge(e, x0, top - e.width / 2.0, x1, top - e.width / 2.0, mut out) }
+    }
+    if last && !j.below { if p.bottom is .Some(e) { draw_edge(e, x0, bottom + e.width / 2.0, x1, bottom + e.width / 2.0, mut out) } }
+    if p.left is .Some(e) { draw_edge(e, x0 - e.width / 2.0, top - line_top, x0 - e.width / 2.0, bottom + line_bottom, mut out) }
+    if p.right is .Some(e) { draw_edge(e, x1 + e.width / 2.0, top - line_top, x1 + e.width / 2.0, bottom + line_bottom, mut out) }
+    if p.bar is .Some(e) { draw_edge(e, x - e.space - e.width, top, x - e.space - e.width, bottom, mut out) }
+}
+
+priv fn edge_space(e: Option<Edge>) -> f64 { match e { .Some(x) => x.space, .None => 0.0 } }
+priv fn width_of(e: Option<Edge>) -> f64 { match e { .Some(x) => x.width, .None => 0.0 } }
+
+priv fn fill_rect(x: f64, y: f64, w: f64, h: f64, color: svg.Rgba8, mut out: page.Page) {
+    if !(w > 0.0) || !(h > 0.0) { return }
+    out.ops.push(.Fill { cmds: [.Move { x, y }, .Line { x: x + w, y }, .Line { x: x + w, y: y + h }, .Line { x, y: y + h }, .Close], rule: .NonZero, paint: .Solid { color } })
+}
+
+priv fn stroke(cmds: Vec<svg.PathCmd>, width: f64, dash: Vec<f64>, color: svg.Rgba8, mut out: page.Page) {
+    out.ops.push(.Stroke { cmds: cmds.clone(), style: svg.StrokeStyle { width, cap: .Butt, join: .Miter, miter_limit: 4.0 }, dash: dash.clone(), dash_at: 0.0, paint: .Solid { color } })
+}
+
+/// A border along a line that runs across or down.
+priv fn draw_edge(e: Edge, x0: f64, y0: f64, x1: f64, y1: f64, mut out: page.Page) {
+    let color = e.color ?? BLACK
+    let w = e.width
+    let flat = (y1 - y0).abs() < 0.001
+    let bar = Bar { x0, y0, x1, y1, flat }
+    match e.line {
+        .None => {}
+        .Single | .Thick | .Inset | .Outset => bar_at(bar, 0.0, w, color, mut out)
+        .Double => {
+            bar_at(bar, 0.0 - w / 3.0, w / 3.0, color, mut out)
+            bar_at(bar, w / 3.0, w / 3.0, color, mut out)
+        }
+        .Triple => {
+            bar_at(bar, w * -0.4, w / 5.0, color, mut out)
+            bar_at(bar, 0.0, w / 5.0, color, mut out)
+            bar_at(bar, w * 0.4, w / 5.0, color, mut out)
+        }
+        .Dotted => stroke([.Move { x: x0, y: y0 }, .Line { x: x1, y: y1 }], w, [w, w], color, mut out)
+        .Dashed => stroke([.Move { x: x0, y: y0 }, .Line { x: x1, y: y1 }], w, [w * 4.0, w * 2.0], color, mut out)
+        .DotDash => stroke([.Move { x: x0, y: y0 }, .Line { x: x1, y: y1 }], w, [w * 5.0, w * 2.0, w, w * 2.0], color, mut out)
+        .DotDotDash => stroke([.Move { x: x0, y: y0 }, .Line { x: x1, y: y1 }], w, [w * 5.0, w * 2.0, w, w * 2.0, w, w * 2.0], color, mut out)
+        .Wave => {
+            let cmds: Vec<svg.PathCmd> = [.Move { x: x0, y: y0 }]
+            let len = if flat { x1 - x0 } else { y1 - y0 }
+            let at: f64 = 0.0
+            let up = true
+            while at < len && cmds.len() < 4000 {
+                let n = std.f64.min(at + 2.5, len)
+                let off = if up { -1.8 } else { 1.8 }
+                cmds.push(if flat { .Quad { cx: x0 + (at + n) / 2.0, cy: y0 + off, x: x0 + n, y: y0 } } else { .Quad { cx: x0 + off, cy: y0 + (at + n) / 2.0, x: x0, y: y0 + n } })
+                up = !up
+                at = n
+            }
+            stroke(cmds, std.f64.min(w, 1.0), [], color, mut out)
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Bar { x0: f64, y0: f64, x1: f64, y1: f64, flat: bool }
+
+/// One solid line of a border, `off` its middle.
+priv fn bar_at(b: Bar, off: f64, w: f64, color: svg.Rgba8, mut out: page.Page) {
+    if b.flat { fill_rect(b.x0, b.y0 + off - w / 2.0, b.x1 - b.x0, w, color, mut out) } else { fill_rect(b.x0 + off - w / 2.0, b.y0, w, b.y1 - b.y0, color, mut out) }
+}
+
+/// Boxes around text, over lines already drawn. `base` is where the lines' text starts in the
+/// paragraph's.
+priv fn draw_run_borders(p: Paragraph, l: layout.Lines, base: u32, from: u64, spans: u64, mut out: page.Page) {
+    if p.borders.len() == 0 { return }
+    let at = base + (if from < l.lines.len() { l.lines[from].from } else { 0 })
+    let hits: Vec<(Block4, Edge)> = []
+    for i in spans..out.spans.len() {
+        let end = at + out.spans[i].text.len().to_u32()
+        for b in p.borders {
+            if b.from < end && b.to > at {
+                let s = Block4 { x0: out.spans[i].x, y0: out.spans[i].y, x1: out.spans[i].x + out.spans[i].w, y1: out.spans[i].y + out.spans[i].h }
+                let k = hits.len()
+                if k > 0 && (hits[k - 1].0.y0 - s.y0).abs() < 0.5 && (hits[k - 1].0.x1 - s.x0).abs() < 0.5 { hits[k - 1] = (Block4 { x1: s.x1, ..hits[k - 1].0 }, b.edge) } else { hits.push((s, b.edge)) }
+                break
+            }
+        }
+        at = end
+    }
+    for h in hits {
+        let b = h.0
+        draw_edge(h.1, b.x0, b.y0, b.x1, b.y0, mut out)
+        draw_edge(h.1, b.x0, b.y1, b.x1, b.y1, mut out)
+        draw_edge(h.1, b.x0, b.y0, b.x0, b.y1, mut out)
+        draw_edge(h.1, b.x1, b.y0, b.x1, b.y1, mut out)
+    }
+}
+
+test "a free slot is the widest gap that is wide enough" {
+    let a = [Block4 { x0: 0.0, y0: 0.0, x1: 100.0, y1: 50.0 }]
+    assert free_slot(a, 0.0, 10.0, 400.0) == layout.Slot { x: 100.0, w: 300.0 }
+    assert free_slot(a, 50.0, 10.0, 400.0) == layout.Slot { x: 0.0, w: 400.0 }
+    let two = [Block4 { x0: 150.0, y0: 0.0, x1: 200.0, y1: 50.0 }, Block4 { x0: 380.0, y0: 0.0, x1: 400.0, y1: 50.0 }]
+    assert free_slot(two, 0.0, 10.0, 400.0) == layout.Slot { x: 200.0, w: 180.0 }
+    let tight = [Block4 { x0: 50.0, y0: 0.0, x1: 350.0, y1: 50.0 }]
+    assert free_slot(tight, 0.0, 10.0, 400.0).w == 0.0
+    let sided = [Block4 { x0: 100.0, y0: 0.0, x1: 200.0, y1: 50.0, side: .Left }]
+    assert free_slot(sided, 0.0, 10.0, 400.0) == layout.Slot { x: 0.0, w: 100.0 }
+}
+
+test "part of a paragraph keeps whole characters and its looks" {
+    let p = layout.Para { first: 20.0 }
+    p.text("ab\u{e9}", layout.Style {})
+    p.text("cdef", layout.Style { bold: true })
+    let q = slice_para(p, 4, 6)
+    assert q.pieces.len() == 1 && q.first == 0.0
+    if q.pieces[0] is .Text { text, style } { assert text == "cd" && style.bold }
+    assert text_len(slice_para(p, 0, 5)) == 5 && slice_para(p, 0, 5).first == 20.0
+}

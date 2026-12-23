@@ -1,0 +1,185 @@
+/// The style sheet, with each style's inheritance worked out once.
+namespace word
+
+@derive(Copy, Eq)
+pub enum StyleKind { Para, Char, Table, List }
+
+pub struct StyleDef {
+    kind: StyleKind
+    id: str
+    name: str = ""
+    based: str = ""
+    para: ParaProps = ParaProps {}
+    run: RunProps = RunProps {}
+    table: TableProps = TableProps {}
+    cell: CellProps = CellProps {}
+    parts: Vec<StylePart> = []
+}
+
+/// What a table style says about one part of the table: `which` indexes `PARTS`.
+pub struct StylePart { which: u32, para: ParaProps, run: RunProps, table: TableProps, cell: CellProps }
+
+/// In the order they are laid on, the last one on top.
+priv const PARTS: [str; 13] = ["wholeTable", "band1Vert", "band2Vert", "band1Horz", "band2Horz", "firstCol", "lastCol", "firstRow", "lastRow", "neCell", "nwCell", "seCell", "swCell"]
+
+pub struct Styles {
+    list: Vec<StyleDef> = []
+    by_id: Map<str, u32> = Map.new<str, u32>()
+    run: RunProps = RunProps {}
+    para: ParaProps = ParaProps {}
+    normal: Option<u32> = .None
+    normal_table: Option<u32> = .None
+    /// By style, with what it inherits, numbering's indents included.
+    whole_para: Vec<ParaProps> = []
+    whole_run: Vec<RunProps> = []
+}
+
+priv const MAX_STYLES: u64 = 20_000
+priv const MAX_CHAIN: u64 = 40
+
+priv fn read_styles(t: Tree, th: Theme) -> Styles {
+    let s = Styles {}
+    let top = t.top()
+    let d = t.child(top, "docDefaults")
+    s.run = read_run(t, t.path(d, "rPrDefault/rPr"), th)
+    s.para = read_para(t, t.path(d, "pPrDefault/pPr"), th)
+    // Pages writes an empty frame here, which Word takes no notice of.
+    s.para.frame = .None
+    let c = t.at(top).child
+    while c != 0 && s.list.len() < MAX_STYLES {
+        if t.is(c, "style") {
+            let kind = if t.attr_is(c, "type", "character") { StyleKind.Char } else if t.attr_is(c, "type", "table") { StyleKind.Table } else if t.attr_is(c, "type", "numbering") { StyleKind.List } else { StyleKind.Para }
+            let def = StyleDef {
+                kind
+                id: t.attr(c, "styleId")
+                name: std.text.lower(t.attr(t.child(c, "name"), "val"))
+                based: t.attr(t.child(c, "basedOn"), "val")
+                para: read_para(t, t.child(c, "pPr"), th)
+                run: read_run(t, t.child(c, "rPr"), th)
+            }
+            if kind is .Table {
+                def.table = read_table_props(t, t.child(c, "tblPr"), th)
+                def.cell = read_cell_props(t, t.child(c, "tcPr"), th)
+                let k = t.at(c).child
+                while k != 0 && def.parts.len() < 40 {
+                    if t.is(k, "tblStylePr") {
+                        let which = t.attr(k, "type")
+                        for i in 0..PARTS.len() {
+                            if PARTS[i] == which {
+                                def.parts.push(StylePart { which: i.to_u32(), para: read_para(t, t.child(k, "pPr"), th), run: read_run(t, t.child(k, "rPr"), th), table: read_table_props(t, t.child(k, "tblPr"), th), cell: read_cell_props(t, t.child(k, "tcPr"), th) })
+                            }
+                        }
+                    }
+                    k = t.at(k).next
+                }
+            }
+            let at = s.list.len().to_u32()
+            if t.attr_on(c, "default", false) {
+                if kind is .Para { s.normal = .Some(at) }
+                if kind is .Table { s.normal_table = .Some(at) }
+            }
+            // Some have no name to go by, and nothing should seem to be based on them.
+            if def.id.len() > 0 { s.by_id.insert(def.id.clone(), at) }
+            s.list.push(move def)
+        }
+        c = t.at(c).next
+    }
+    s
+}
+
+/// A style and those it is based on, itself last.
+priv fn chain_of(s: Styles, id: u32) -> Vec<u32> {
+    let out: Vec<u32> = [id]
+    let at = id
+    while out.len() < MAX_CHAIN {
+        let .Some(up) = s.by_id.lookup_str(s.list[at.to_u64()].based) else { break }
+        if out.contains(up) || s.list[up.to_u64()].kind != s.list[id.to_u64()].kind { break }
+        out.push(up)
+        at = up
+    }
+    out.reverse()
+    out
+}
+
+/// Works out inheritance. Numbering's indents lie under those of the style that names the list.
+priv fn settle_styles(mut s: Styles, nums: Numbering) {
+    for i in 0..s.list.len() {
+        let p = ParaProps {}
+        let r = RunProps {}
+        if s.list[i].kind is .Para | .Char {
+            for k in chain_of(s, i.to_u32()) {
+                let k = k.to_u64()
+                if s.list[k].para.num is .Some(num) {
+                    let level = nums.level_for_style(num, s.list[k].id) ?? s.list[k].para.level ?? 0
+                    if nums.level(num, level) is .Some(l) { merge_para(mut p, indents_of(nums.levels[l].para)) }
+                    merge_para(mut p, s.list[k].para)
+                    p.level = .Some(level)
+                } else {
+                    merge_para(mut p, s.list[k].para)
+                }
+                merge_run(mut r, s.list[k].run)
+            }
+        }
+        s.whole_para.push(move p)
+        s.whole_run.push(move r)
+    }
+}
+
+/// A style's paragraph properties without its list, for a paragraph that leaves it.
+priv fn para_without_list(s: Styles, id: u32) -> ParaProps {
+    let p = ParaProps {}
+    for k in chain_of(s, id) { merge_para(mut p, s.list[k.to_u64()].para) }
+    p.num = .None
+    p
+}
+
+priv fn indents_of(p: ParaProps) -> ParaProps {
+    ParaProps { start: p.start, end: p.end, first: p.first, start_chars: p.start_chars, first_chars: p.first_chars, tabs: p.tabs.clone(), bidi: .None }
+}
+
+pub fn Styles.find(s: Styles, id: Option<str>, kind: StyleKind) -> Option<u32> {
+    let .Some(name) = id else { return .None }
+    let .Some(at) = s.by_id.lookup_str(name) else { return .None }
+    if s.list[at.to_u64()].kind == kind { .Some(at) } else { .None }
+}
+
+/// 1 to 9 for a heading style, going by its name, which stays English whatever language Word runs in.
+priv fn heading_depth(s: Styles, id: Option<u32>) -> u32 {
+    let .Some(at) = id else { return 0 }
+    for k in chain_of(s, at) {
+        let name: view str = s.list[k.to_u64()].name
+        if name == "title" { return 1 }
+        if name.starts_with("heading ") && name.len() == 9 {
+            let d = name.byte(8)
+            if d >= '1' && d <= '9' { return (d - '0').to_u32() }
+        }
+    }
+    0
+}
+
+/// A table style with what it inherits: properties for the whole table and for each part.
+pub struct TableStyle { table: TableProps = TableProps {}, cell: CellProps = CellProps {}, para: ParaProps = ParaProps {}, run: RunProps = RunProps {}, parts: Vec<StylePart> = [] }
+
+priv fn table_style(s: Styles, id: Option<str>) -> TableStyle {
+    let out = TableStyle {}
+    let .Some(at) = (match s.find(id, .Table) { .Some(x) => Option.Some(x), .None => s.normal_table }) else { return out }
+    for k in chain_of(s, at) {
+        let k = k.to_u64()
+        merge_table(mut out.table, s.list[k].table)
+        merge_cell(mut out.cell, s.list[k].cell)
+        merge_para(mut out.para, s.list[k].para)
+        merge_run(mut out.run, s.list[k].run)
+        for p in s.list[k].parts {
+            let had: Option<u64> = .None
+            for i in 0..out.parts.len() { if out.parts[i].which == p.which { had = .Some(i) } }
+            if had is .Some(i) {
+                merge_para(mut out.parts[i].para, p.para)
+                merge_run(mut out.parts[i].run, p.run)
+                merge_table(mut out.parts[i].table, p.table)
+                merge_cell(mut out.parts[i].cell, p.cell)
+            } else { out.parts.push(p.clone()) }
+        }
+    }
+    out.parts.sort_by { a, b => a.which.cmp(b.which) }
+    out
+}

@@ -1,0 +1,209 @@
+/// Content set in a box of its own, as tall as it gets: cells, text boxes, headers and notes.
+namespace word
+
+/// What cannot be parted: a line, or a row of an inner table.
+@derive(Copy)
+pub struct Strip {
+    item: u32
+    line: u32
+    y: f64
+    h: f64
+    /// A page may not end above this one.
+    stays: bool = false
+}
+
+pub enum Stacked { Para { p: Paragraph, lines: layout.Lines, joins: Joins }, Table(PlacedTable) }
+
+@derive(Copy)
+pub struct Afloat { art: u32, rect: Rect, strip: u32 }
+
+pub struct Stack { w: f64, h: f64 = 0.0, items: Vec<Stacked> = [], strips: Vec<Strip> = [], floats: Vec<Afloat> = [] }
+
+/// The page around a stack, in the stack's own measure, for what is placed from the page's edges.
+@derive(Copy)
+pub struct Home { page: Rect, margin: Rect, odd: bool = true }
+
+priv fn stack_blocks(src: Source, shelf: Shelf, move blocks: Vec<Block>, width: f64, home: Option<Home>, depth: u32, mut book: layout.Book) -> Stack needs { layout.FontFiles } {
+    let st = Stack { w: width }
+    if depth > MAX_NESTING { return st }
+    let y: f64 = 0.0
+    let before = Before {}
+    let obstacles: Vec<Block4> = []
+    let n = blocks.len()
+    // How each paragraph's box joins its neighbours', before they are taken apart.
+    let joins: Vec<Joins> = []
+    for i in 0..n { joins.push(joins_at(blocks, i)) }
+    let k: u64 = 0
+    for b in move blocks {
+        let i = k
+        k += 1
+        match move b {
+            .Para(p) => {
+                let j = joins[i]
+                let (gap, own) = gap_between(before, p, src.settings.sums)
+                // A cell that ends in a table has an empty paragraph after it, which Word hides.
+                y += gap
+                let top = y - own
+                let item = st.items.len().to_u32()
+                for m in p.marks {
+                    if m.what is .Float(id) {
+                        let a: view Art = shelf.arts[id.to_u64()]
+                        let r = place_art(a, spots_in(home, width, top, y), size_frame(src, shelf, a, width, depth, mut book))
+                        st.floats.push(Afloat { art: id, rect: r, strip: st.strips.len().to_u32() })
+                        if !(a.wrap is .None) {
+                            let o = block_of(a, r, id)
+                            if a.wrap is .TopBottom {
+                                o.x0 = -1.0e6
+                                o.x1 = 1.0e6
+                            }
+                            obstacles.push(o)
+                        }
+                    }
+                }
+                y += room_above(p, j)
+                let near: Vec<Block4> = []
+                for o in obstacles {
+                    if o.y1 > y {
+                        // What takes the whole width moves the paragraph under it.
+                        if is_wide(o, Column { x: 0.0, w: width }) && o.y0 <= y + 1.0 { y = o.y1 } else { near.push(o) }
+                    }
+                }
+                for o in mut near {
+                    o.y0 -= y
+                    o.y1 -= y
+                }
+                let lines = set_part(p, 0, std.u32.MAX, width, near, .None, false, mut book)
+                let count = lines.lines.len()
+                for r in 0..count {
+                    let l = lines.lines[r]
+                    st.strips.push(Strip { item, line: r.to_u32(), y: y + l.y, h: l.height, stays: r > 0 && (p.keep_lines || p.widow && (r == 1 || r + 1 == count)) })
+                }
+                y += (if count > 0 { lines.lines[count - 1].y + lines.lines[count - 1].height } else { 0.0 }) + room_below(p, j)
+                before = before_of(p)
+                st.items.push(.Para { p, lines: move lines, joins: j })
+            }
+            .Table(t) => {
+                y += before.after
+                before = Before {}
+                let item = st.items.len().to_u32()
+                let placed = place_table(src, shelf, t, width, true, depth + 1, mut book)
+                for r in 0..placed.rows.len() {
+                    st.strips.push(Strip { item, line: r.to_u32(), y, h: placed.rows[r].h })
+                    y += placed.rows[r].h
+                }
+                y += placed.tail
+                st.items.push(.Table(move placed))
+            }
+        }
+    }
+    st.h = y + before.after
+    // A cell is as tall as what floats in it, if text keeps off that.
+    if home.is_none() { for f in st.floats { if !(shelf.arts[f.art.to_u64()].wrap is .None) { st.h = std.f64.max(st.h, f.rect.y + f.rect.h) } } }
+    st
+}
+
+priv fn joins_at(blocks: [Block], i: u64) -> Joins {
+    let j = Joins {}
+    if blocks[i] is .Para(p) {
+        if i > 0 {
+            if blocks[i - 1] is .Para(q) {
+                j.above = boxed_together(q, p)
+                j.shade_above = shaded_together(q, p)
+            }
+        }
+        if i + 1 < blocks.len() {
+            if blocks[i + 1] is .Para(q) {
+                j.below = boxed_together(p, q)
+                j.shade_below = shaded_together(p, q)
+            }
+        }
+    }
+    j
+}
+
+/// Without a page around it, a cell or box is its own page.
+priv fn spots_in(home: Option<Home>, width: f64, para_y: f64, line_y: f64) -> Spots {
+    let own = Rect { w: width }
+    match home {
+        .Some(h) => Spots { page: h.page, margin: h.margin, column: own, para_y, line_y, char_x: 0.0, odd: h.odd }
+        .None => Spots { page: own, margin: own, column: own, para_y, line_y, char_x: 0.0 }
+    }
+}
+
+/// Draws strips `from..to` with the first one's top at `y`; from the first strip on, `y` is the top
+/// of the stack.
+priv fn draw_stack(src: Source, shelf: Shelf, st: Stack, from: u64, to: u64, x: f64, y: f64, depth: u32, mut book: layout.Book, mut out: page.Page) needs { layout.FontFiles } {
+    if depth > MAX_NESTING { return }
+    let end = std.num.min<u64>(to, st.strips.len())
+    let top = if from == 0 || from >= st.strips.len() { y } else { y - st.strips[from].y }
+    draw_floats(src, shelf, st, from, to, x, top, true, depth, mut book, mut out)
+    let i = from
+    while i < end {
+        let item = st.strips[i].item
+        let k = i
+        while k < end && st.strips[k].item == item { k += 1 }
+        let a = st.strips[i]
+        let z = st.strips[k - 1]
+        match st.items[item.to_u64()] {
+            .Para { p, lines, joins } => {
+                let first = a.line == 0
+                let last = z.line.to_u64() + 1 == lines.lines.len()
+                let y0 = top + a.y
+                // The box starts at the paragraph's top, the text where its first line is.
+                let up = if first { lines.lines[0].y } else { 0.0 }
+                let y1 = top + z.y + z.h
+                // Shading fills the space to the next paragraph if that one is shaded the same.
+                if joins.shade_below && last && k < end { y1 = std.f64.max(y1, top + st.strips[k].y) }
+                draw_box(p, joins, first, last, x, st.w, y0 - up, y1, mut out)
+                draw_lines(src, shelf, p, lines, 0, a.line.to_u64(), z.line.to_u64() + 1, x, st.w, y0, depth, mut book, mut out)
+            }
+            .Table(t) => {
+                let parts: Vec<RowPart> = []
+                for r in a.line..z.line + 1 { parts.push(RowPart { row: r.to_u64(), h: t.rows[r.to_u64()].h }) }
+                draw_rows(src, shelf, t, parts, x, top + a.y, depth, mut book, mut out)
+            }
+        }
+        i = k
+    }
+    draw_floats(src, shelf, st, from, to, x, top, false, depth, mut book, mut out)
+}
+
+priv fn draw_floats(src: Source, shelf: Shelf, st: Stack, from: u64, to: u64, x: f64, top: f64, behind: bool, depth: u32, mut book: layout.Book, mut out: page.Page) needs { layout.FontFiles } {
+    for f in st.floats {
+        if f.strip.to_u64() < from || f.strip.to_u64() >= to && !(to >= st.strips.len()) { continue }
+        let a: view Art = shelf.arts[f.art.to_u64()]
+        if a.behind != behind { continue }
+        draw_art(src, shelf, a, Rect { x: f.rect.x + x, y: f.rect.y + top, ..f.rect }, depth + 1, mut book, mut out)
+    }
+}
+
+/// Lines `from..to` of a paragraph with the first one's top at `y`, and the drawings that stand in
+/// them. `base` is where the lines' text starts in the paragraph's.
+priv fn draw_lines(src: Source, shelf: Shelf, p: Paragraph, l: layout.Lines, base: u32, from: u64, to: u64, x: f64, w: f64, y: f64, depth: u32, mut book: layout.Book, mut out: page.Page) needs { layout.FontFiles } {
+    let spans = out.spans.len()
+    let placed = layout.draw(l, from, to, x, y, mut out, p.number)
+    if p.borders.len() > 0 { draw_run_borders(p, l, base, from, spans, mut out) }
+    if p.label > 0 && from == 0 && base == 0 { clean_label(p.label, spans, mut out) }
+    for q in placed {
+        if q.id.to_u64() >= shelf.arts.len() { continue }
+        let a: view Art = shelf.arts[q.id.to_u64()]
+        if a.full {
+            draw_art(src, shelf, a, Rect { x, y: q.y, w, h: a.h }, depth + 1, mut book, mut out)
+            continue
+        }
+        draw_art(src, shelf, a, Rect { x: q.x + a.extra[0], y: q.y + a.extra[1], w: a.w, h: a.h }, depth + 1, mut book, mut out)
+    }
+}
+
+/// Bullets of symbol fonts read as bullets.
+priv fn clean_label(label: u32, spans: u64, mut out: page.Page) {
+    let left = label.to_u64()
+    for i in spans..out.spans.len() {
+        if left == 0 { return }
+        let n = out.spans[i].text.len()
+        let text = ""
+        for c in out.spans[i].text.chars() { text.push_scalar(if c >= 0xF000 && c < 0xF100 { 0x2022 } else { c }) }
+        out.spans[i].text = move text
+        left = if n > left { 0 } else { left - n }
+    }
+}

@@ -1,0 +1,581 @@
+/// Windows metafiles, EMF and WMF: lines, shapes, text and bitmaps. Patterns, regions and what only
+/// EMF+ says are left out.
+namespace word
+
+priv enum Tool { None, Pen { width: f64, color: svg.Rgba8, style: u32 }, Brush { color: Option<svg.Rgba8> }, Font { height: f64, bold: bool, italic: bool, turn: f64, family: str } }
+
+@derive(Copy)
+priv struct Pencil { width: f64 = 0.0, color: svg.Rgba8 = BLACK, style: u32 = 0 }
+
+priv struct Pose {
+    world: page.Matrix = page.Matrix {}
+    window: (f64, f64)
+    window_size: (f64, f64)
+    view: (f64, f64)
+    view_size: (f64, f64)
+    pen: Pencil = Pencil {}
+    brush: Option<svg.Rgba8> = .Some(WHITE)
+    height: f64 = 12.0
+    bold: bool = false
+    italic: bool = false
+    turn: f64 = 0.0
+    family: str = "Arial"
+    ink: svg.Rgba8 = BLACK
+    align: u32 = 0
+    winding: bool = false
+    at: (f64, f64)
+}
+
+priv struct Player {
+    out: page.Page = page.Page { w: 0.0, h: 0.0 }
+    texts: Vec<Shape> = []
+    pose: Pose
+    saved: Vec<Pose> = []
+    saves: Vec<u64> = []
+    tools: Vec<Tool> = []
+    /// Takes the device's space to the picture's box.
+    fit: page.Matrix = page.Matrix {}
+    path: Option<Vec<svg.PathCmd>> = .None
+    clips: u64 = 0
+}
+
+priv fn fresh_pose() -> Pose { Pose { window: (0.0, 0.0), window_size: (1.0, 1.0), view: (0.0, 0.0), view_size: (1.0, 1.0), at: (0.0, 0.0) } }
+
+@inline
+priv fn u16_of(b: [u8], at: u64) -> u32 { if at + 2 <= b.len() { std.bytes.load_u16_le(b, at).to_u32() } else { 0 } }
+@inline
+priv fn i16_of(b: [u8], at: u64) -> f64 { u16_of(b, at).to_u16().to_i16().to_f64() }
+@inline
+priv fn u32_of(b: [u8], at: u64) -> u32 { if at + 4 <= b.len() { std.bytes.load_u32_le(b, at) } else { 0 } }
+@inline
+priv fn i32_of(b: [u8], at: u64) -> f64 { u32_of(b, at).to_i32().to_f64() }
+priv fn f32_of(b: [u8], at: u64) -> f64 {
+    let v = std.f32.from_bits(u32_of(b, at)).to_f64()
+    if v.is_finite() { std.f64.clamp(v, -1.0e9, 1.0e9) } else { 0.0 }
+}
+
+priv fn gdi_color(v: u32) -> svg.Rgba8 { svg.rgba(v.to_u8(), (v >> 8).to_u8(), (v >> 16).to_u8(), 255) }
+
+priv fn matrix_of(p: Player) -> page.Matrix {
+    let s = p.pose.window_size
+    let v = p.pose.view_size
+    let kx = if s.0 != 0.0 { v.0 / s.0 } else { 1.0 }
+    let ky = if s.1 != 0.0 { v.1 / s.1 } else { 1.0 }
+    let own = page.Matrix { a: kx, d: ky, e: p.pose.view.0 - p.pose.window.0 * kx, f: p.pose.view.1 - p.pose.window.1 * ky }
+    page.concat(p.fit, page.concat(own, p.pose.world))
+}
+
+priv fn zoom_of(m: page.Matrix) -> f64 {
+    let z = std.f64.sqrt((m.a * m.d - m.b * m.c).abs())
+    if z.is_finite() { z } else { 1.0 }
+}
+
+/// Fills and strokes an outline, or keeps it for the path that is being made.
+priv fn put_outline(mut p: Player, cmds: Vec<svg.PathCmd>, filled: bool, stroked: bool) {
+    if cmds.len() == 0 { return }
+    let m = matrix_of(p)
+    let q = moved(cmds, m)
+    if p.path is .Some(old) {
+        let all = old.clone()
+        if all.len() + q.len() < 2_000_000 { for c in q { all.push(c) } }
+        p.path = .Some(move all)
+        return
+    }
+    paint_outline(mut p, q, filled, stroked)
+}
+
+priv fn paint_outline(mut p: Player, q: Vec<svg.PathCmd>, filled: bool, stroked: bool) {
+    if p.out.ops.len() > 500_000 { return }
+    if filled { if p.pose.brush is .Some(color) { p.out.ops.push(.Fill { cmds: q.clone(), rule: if p.pose.winding { .NonZero } else { .EvenOdd }, paint: .Solid { color } }) } }
+    let pen = p.pose.pen
+    if stroked && pen.style & 15 != 5 {
+        let width = std.f64.clamp(pen.width * zoom_of(matrix_of(p)), 0.5, 500.0)
+        let dash: Vec<f64> = match pen.style & 15 { 1 => [width * 4.0, width * 2.0], 2 => [width, width], 3 => [width * 4.0, width * 2.0, width, width * 2.0], 4 => [width * 4.0, width * 2.0, width, width * 2.0, width, width * 2.0], _ => [] }
+        p.out.ops.push(.Stroke { cmds: q.clone(), style: svg.StrokeStyle { width, cap: .Round, join: .Round, miter_limit: 4.0 }, dash, dash_at: 0.0, paint: .Solid { color: pen.color } })
+    }
+}
+
+priv fn box_of(l: f64, t: f64, r: f64, b: f64) -> Vec<svg.PathCmd> { moved(box_path(r - l, b - t), page.translate(l, t)) }
+
+priv fn read_points(b: [u8], at: u64, count: u64, wide: bool) -> Vec<(f64, f64)> {
+    let size: u64 = if wide { 8 } else { 4 }
+    let out: Vec<(f64, f64)> = []
+    let n = std.num.min<u64>(count, if at < b.len() { (b.len() - at) / size } else { 0 })
+    for i in 0..n {
+        let k = at + i * size
+        out.push(if wide { (i32_of(b, k), i32_of(b, k + 4)) } else { (i16_of(b, k), i16_of(b, k + 2)) })
+    }
+    out
+}
+
+priv fn lines_of(p: [(f64, f64)], closed: bool) -> Vec<svg.PathCmd> {
+    let out: Vec<svg.PathCmd> = []
+    for i in 0..p.len() { out.push(if i == 0 { .Move { x: p[i].0, y: p[i].1 } } else { .Line { x: p[i].0, y: p[i].1 } }) }
+    if closed && out.len() > 0 { out.push(.Close) }
+    out
+}
+
+priv fn curves_of(p: [(f64, f64)]) -> Vec<svg.PathCmd> {
+    let out: Vec<svg.PathCmd> = []
+    if p.len() == 0 { return out }
+    out.push(.Move { x: p[0].0, y: p[0].1 })
+    let i: u64 = 1
+    while i + 2 < p.len() {
+        out.push(.Cubic { c1x: p[i].0, c1y: p[i].1, c2x: p[i + 1].0, c2y: p[i + 1].1, x: p[i + 2].0, y: p[i + 2].1 })
+        i += 3
+    }
+    out
+}
+
+/// Part of an ellipse in a box, counter-clockwise from the direction of one point to that of
+/// another. `kind` is 0 for the arc alone, 1 for a chord, 2 for a slice.
+priv fn arc_in(l: f64, t: f64, r: f64, b: f64, x1: f64, y1: f64, x2: f64, y2: f64, kind: u32) -> Vec<svg.PathCmd> {
+    let (cx, cy) = ((l + r) / 2.0, (t + b) / 2.0)
+    let (rx, ry) = ((r - l).abs() / 2.0, (b - t).abs() / 2.0)
+    if !(rx > 0.0) || !(ry > 0.0) { return [] }
+    let from = std.f64.atan2((y1 - cy) / ry, (x1 - cx) / rx)
+    let to = std.f64.atan2((y2 - cy) / ry, (x2 - cx) / rx)
+    let sweep = 0.0 - std.f64.rem_euclid(from - to, 2.0 * std.f64.PI)
+    if sweep == 0.0 { sweep = -2.0 * std.f64.PI }
+    let out: Vec<svg.PathCmd> = []
+    add_arc(mut out, cx, cy, rx, ry, from, sweep, true)
+    if kind == 2 { out.push(.Line { x: cx, y: cy }) }
+    if kind > 0 { out.push(.Close) }
+    out
+}
+
+/// A device-independent bitmap: put behind the header a BMP file starts with, it is one.
+priv fn draw_dib(mut p: Player, mut shelf: Shelf, head: [u8], bits: [u8], x: f64, y: f64, w: f64, h: f64) {
+    if head.len() < 12 || w == 0.0 || h == 0.0 { return }
+    let file = std.bytes.Bytes.with_capacity(head.len() + bits.len() + 14)
+    file.push_str("BM")
+    file.push_u32_le((head.len() + bits.len() + 14).to_u32())
+    file.push_u32_le(0)
+    file.push_u32_le((head.len() + 14).to_u32())
+    file.push_bytes(head)
+    file.push_bytes(bits)
+    let .Some(image) = add_image(file, mut shelf) else { return }
+    let m = page.concat(matrix_of(p), page.Matrix { a: w, d: h, e: x, f: y })
+    p.out.ops.push(.Image { image, m, alpha: 1.0 })
+}
+
+/// How long the header, masks and colours of a DIB are.
+priv fn dib_head(b: [u8], at: u64) -> u64 {
+    let size = u32_of(b, at).to_u64()
+    if size == 12 { return 12 + 3 * (1u64 << std.num.min<u32>(u16_of(b, at + 10), 8).to_u64()) }
+    let depth = u16_of(b, at + 14)
+    let used = u32_of(b, at + 32).to_u64()
+    let colors: u64 = if used > 0 { std.num.min<u64>(used, 256) } else if depth <= 8 { 1u64 << depth.to_u64() } else { 0 }
+    size + colors * 4 + (if size == 40 && u32_of(b, at + 16) == 3 { 12 } else { 0 })
+}
+
+priv fn put_text(mut p: Player, text: str, x: f64, y: f64) {
+    if text.trim().len() == 0 || p.texts.len() > 20_000 { return }
+    let m = matrix_of(p)
+    let at = page.apply(m, x, y)
+    let size = std.f64.clamp(p.pose.height.abs() * std.f64.hypot(m.c, m.d), 1.0, 400.0)
+    let para = Paragraph { widow: false }
+    let side = p.pose.align & 6
+    para.text.align = if side == 6 { .Center } else if side == 2 { .End } else { .Start }
+    para.text.text(text, layout.Style { family: p.pose.family.clone(), size, bold: p.pose.bold, italic: p.pose.italic, color: p.pose.ink })
+    let wide: f64 = 1000.0
+    // A height below nought counts letters without the space above them.
+    let up = if p.pose.align & 24 == 24 { size * 0.93 } else if p.pose.align & 8 != 0 { size * 1.15 } else { 0.0 }
+    let left = if side == 6 { wide / 2.0 } else if side == 2 { wide } else { 0.0 }
+    let (sin, cos) = std.f64.sin_cos((0.0 - p.pose.turn) * std.f64.PI / 180.0)
+    // The box turns about its middle, so that goes where the turn about the text's start puts it.
+    let (mx, my) = (wide / 2.0 - left, size * 0.65 - up)
+    let cx = at.0 + mx * cos - my * sin
+    let cy = at.1 + mx * sin + my * cos
+    p.texts.push(Shape { x: cx - wide / 2.0, y: cy - size * 0.65, w: wide, h: size * 1.3, turn: std.f64.rem_euclid(0.0 - p.pose.turn, 360.0), kind: .Plain, text: .Some(TextBox { blocks: [.Para(move para)], insets: [0.0, 0.0, 0.0, 0.0] }) })
+}
+
+priv fn use_tool(mut p: Player, i: u64) {
+    if i >= p.tools.len() { return }
+    let t = p.tools[i].clone()
+    match t {
+        .Pen { width, color, style } => { p.pose.pen = Pencil { width, color, style } }
+        .Brush { color } => { p.pose.brush = color }
+        .Font { height, bold, italic, turn, family } => {
+            p.pose.height = height
+            p.pose.bold = bold
+            p.pose.italic = italic
+            p.pose.turn = turn
+            p.pose.family = family.clone()
+        }
+        .None => {}
+    }
+}
+
+priv fn save_pose(mut p: Player) {
+    if p.saved.len() > 1000 { return }
+    p.saved.push(p.pose.clone())
+    p.saves.push(p.out.ops.len())
+    p.out.ops.push(.Save)
+}
+
+priv fn load_pose(mut p: Player, back: f64) {
+    let n = p.saved.len().to_f64()
+    let to = if back < 0.0 { n + back } else { back - 1.0 }
+    if to < 0.0 || to >= n { return }
+    while p.saved.len().to_f64() > to {
+        let old = (try p.saved.pop()).ok() ?? fresh_pose()
+        p.pose = move old
+        let _ = p.saves.pop() ?? 0
+        p.out.ops.push(.Restore)
+    }
+}
+
+priv fn finish_player(mut p: Player, w: f64, h: f64) -> Option<ShapeKind> {
+    while p.saves.len() > 0 {
+        let _ = p.saves.pop() ?? 0
+        p.out.ops.push(.Restore)
+    }
+    let draws = for o in p.out.ops { if o is .Fill { .. } | .Stroke { .. } | .Image { .. } { break true } } else { false }
+    if !draws && p.texts.len() == 0 { return .None }
+    let parts: Vec<Shape> = [Shape { w, h, kind: .Drawn { page: std.mem.replace(mut p.out, page.Page { w, h }), w, h } }]
+    for t in p.texts { parts.push(t.clone()) }
+    .Some(.Group { parts: move parts, w, h })
+}
+
+priv fn read_metafile(raw: Vec<u8>, mut shelf: Shelf) -> Option<ShapeKind> {
+    let b = if raw.len() > 2 && raw[0] == 0x1F && raw[1] == 0x8B { return .None } else { raw.view_of() }
+    if u32_of(b, 0) == 1 && u32_of(b, 40) == 0x464D4520 { return play_emf(b, mut shelf) }
+    play_wmf(b, mut shelf)
+}
+
+priv const MAX_RECORDS: u64 = 1_000_000
+
+priv fn play_emf(b: [u8], mut shelf: Shelf) -> Option<ShapeKind> {
+    let frame = Rect { x: i32_of(b, 24), y: i32_of(b, 28), w: i32_of(b, 32) - i32_of(b, 24), h: i32_of(b, 36) - i32_of(b, 28) }
+    let (dx, dy) = (i32_of(b, 72), i32_of(b, 76))
+    let (mx, my) = (i32_of(b, 80), i32_of(b, 84))
+    if !(frame.w > 0.0) || !(frame.h > 0.0) || !(dx > 0.0) || !(dy > 0.0) || !(mx > 0.0) || !(my > 0.0) { return .None }
+    // Hundredths of a millimetre.
+    let w = frame.w / 2540.0 * 72.0
+    let h = frame.h / 2540.0 * 72.0
+    let kx = mx * 100.0 / dx / 2540.0 * 72.0
+    let ky = my * 100.0 / dy / 2540.0 * 72.0
+    let p = Player { pose: fresh_pose(), fit: page.Matrix { a: kx, d: ky, e: 0.0 - frame.x / 2540.0 * 72.0, f: 0.0 - frame.y / 2540.0 * 72.0 } }
+    p.out = page.Page { w, h }
+    let at: u64 = 0
+    for _ in 0..MAX_RECORDS {
+        if at + 8 > b.len() { break }
+        let size = u32_of(b, at + 4).to_u64()
+        if size < 8 || at + size > b.len() { break }
+        let kind = u32_of(b, at)
+        if kind == 14 { break }
+        emf_record(mut p, b[at..at + size], kind, mut shelf)
+        at += size
+    }
+    finish_player(mut p, w, h)
+}
+
+priv fn emf_record(mut p: Player, r: [u8], kind: u32, mut shelf: Shelf) {
+    let wide = kind < 80
+    match kind {
+        2 | 85 => put_outline(mut p, curves_of(read_points(r, 28, u32_of(r, 24).to_u64(), wide)), false, true)
+        3 | 86 => put_outline(mut p, lines_of(read_points(r, 28, u32_of(r, 24).to_u64(), wide), true), true, true)
+        4 | 87 => put_outline(mut p, lines_of(read_points(r, 28, u32_of(r, 24).to_u64(), wide), false), false, true)
+        5 | 88 | 6 | 89 => {
+            let pts: Vec<(f64, f64)> = [p.pose.at]
+            for q in read_points(r, 28, u32_of(r, 24).to_u64(), wide) { pts.push(q) }
+            p.pose.at = pts[pts.len() - 1]
+            let cmds = if kind == 5 || kind == 88 { curves_of(pts) } else { lines_of(pts, false) }
+            go_on(mut p, cmds)
+        }
+        7 | 8 | 90 | 91 => {
+            let groups = u32_of(r, 24).to_u64()
+            let start = 32 + groups * 4
+            if groups > 100_000 || start > r.len() { return }
+            let cmds: Vec<svg.PathCmd> = []
+            for i in 0..groups {
+                let n = u32_of(r, 32 + i * 4).to_u64()
+                let closed = kind == 8 || kind == 91
+                for c in lines_of(read_points(r, start, n, wide), closed) { cmds.push(c) }
+                start += std.num.min<u64>(n, r.len()) * (if wide { 8 } else { 4 })
+            }
+            put_outline(mut p, cmds, kind == 8 || kind == 91, true)
+        }
+        9 => { p.pose.window_size = (i32_of(r, 8), i32_of(r, 12)) }
+        10 => { p.pose.window = (i32_of(r, 8), i32_of(r, 12)) }
+        11 => { p.pose.view_size = (i32_of(r, 8), i32_of(r, 12)) }
+        12 => { p.pose.view = (i32_of(r, 8), i32_of(r, 12)) }
+        17 => if u32_of(r, 8) == 1 {
+            p.pose.window_size = (1.0, 1.0)
+            p.pose.view_size = (1.0, 1.0)
+        }
+        19 => { p.pose.winding = u32_of(r, 8) == 2 }
+        22 => { p.pose.align = u32_of(r, 8) }
+        24 => { p.pose.ink = gdi_color(u32_of(r, 8)) }
+        27 => {
+            p.pose.at = (i32_of(r, 8), i32_of(r, 12))
+            if p.path.is_some() { put_outline(mut p, [.Move { x: p.pose.at.0, y: p.pose.at.1 }], false, false) }
+        }
+        30 => {
+            let q = moved(box_of(i32_of(r, 8), i32_of(r, 12), i32_of(r, 16), i32_of(r, 20)), matrix_of(p))
+            p.out.ops.push(.Clip { cmds: q, rule: .NonZero })
+        }
+        33 => save_pose(mut p)
+        34 => load_pose(mut p, i32_of(r, 8))
+        35 => { p.pose.world = world_of(r, 8) }
+        36 => {
+            let m = world_of(r, 8)
+            match u32_of(r, 32) {
+                1 => { p.pose.world = page.identity() }
+                2 => { p.pose.world = page.concat(p.pose.world, m) }
+                3 => { p.pose.world = page.concat(m, p.pose.world) }
+                _ => { p.pose.world = m }
+            }
+        }
+        37 => {
+            let id = u32_of(r, 8)
+            if id >= 0x8000_0000 { stock_tool(mut p, id & 255) } else { use_tool(mut p, id.to_u64()) }
+        }
+        38 => keep_tool(mut p, u32_of(r, 8), .Pen { width: i32_of(r, 16).abs(), color: gdi_color(u32_of(r, 24)), style: u32_of(r, 12) })
+        95 => keep_tool(mut p, u32_of(r, 8), .Pen { width: u32_of(r, 32).to_f64(), color: gdi_color(u32_of(r, 40)), style: u32_of(r, 28) })
+        39 => keep_tool(mut p, u32_of(r, 8), .Brush { color: if u32_of(r, 12) == 1 { .None } else { .Some(gdi_color(u32_of(r, 16))) } })
+        82 => {
+            let family = ""
+            for i in 0..32u64 {
+                let c = u16_of(r, 12 + 28 + i * 2)
+                if c == 0 || c >= 0xD800 && c < 0xE000 { break }
+                family.push_scalar(c)
+            }
+            keep_tool(mut p, u32_of(r, 8), .Font { height: i32_of(r, 12), turn: i32_of(r, 20) / 10.0, bold: i32_of(r, 28) >= 600.0, italic: r.len() > 32 && r[32] != 0, family })
+        }
+        40 => keep_tool(mut p, u32_of(r, 8), .None)
+        42 => {
+            let (x0, y0, x1, y1) = (i32_of(r, 8), i32_of(r, 12), i32_of(r, 16), i32_of(r, 20))
+            put_outline(mut p, moved(ellipse(x1 - x0, y1 - y0), page.translate(x0, y0)), true, true)
+        }
+        43 => put_outline(mut p, box_of(i32_of(r, 8), i32_of(r, 12), i32_of(r, 16), i32_of(r, 20)), true, true)
+        44 => {
+            let (x0, y0, x1, y1) = (i32_of(r, 8), i32_of(r, 12), i32_of(r, 16), i32_of(r, 20))
+            put_outline(mut p, moved(rounded(x1 - x0, y1 - y0, i32_of(r, 24).abs() / 2.0), page.translate(x0, y0)), true, true)
+        }
+        45 | 46 | 47 => put_outline(mut p, arc_in(i32_of(r, 8), i32_of(r, 12), i32_of(r, 16), i32_of(r, 20), i32_of(r, 24), i32_of(r, 28), i32_of(r, 32), i32_of(r, 36), kind - 45), kind > 45, true)
+        54 => {
+            let to = (i32_of(r, 8), i32_of(r, 12))
+            let from = p.pose.at
+            p.pose.at = to
+            go_on(mut p, [.Move { x: from.0, y: from.1 }, .Line { x: to.0, y: to.1 }])
+        }
+        59 => { p.path = .Some([]) }
+        61 => if p.path is .Some(q) {
+            let all = q.clone()
+            if all.len() > 0 { all.push(.Close) }
+            p.path = .Some(move all)
+        }
+        62 | 63 | 64 => {
+            let q: Option<Vec<svg.PathCmd>> = std.mem.replace(mut p.path, .None)
+            if move q is .Some(cmds) { paint_outline(mut p, cmds, kind != 64, kind != 62) }
+        }
+        67 => {
+            let q: Option<Vec<svg.PathCmd>> = std.mem.replace(mut p.path, .None)
+            if move q is .Some(cmds) { if cmds.len() > 0 && u32_of(r, 8) == 1 { p.out.ops.push(.Clip { cmds, rule: .NonZero }) } }
+        }
+        76 | 77 => {
+            let head = u32_of(r, 84).to_u64()
+            let (x, y, w, h) = (i32_of(r, 24), i32_of(r, 28), i32_of(r, 32), i32_of(r, 36))
+            if head == 0 {
+                // Without a picture it is a rectangle in the brush's colour.
+                if u32_of(r, 40) == 0x00F0_0021 { put_outline(mut p, box_of(x, y, x + w, y + h), true, false) }
+            } else { emf_bits(mut p, mut shelf, r, head, u32_of(r, 88).to_u64(), u32_of(r, 92).to_u64(), u32_of(r, 96).to_u64(), x, y, w, h) }
+        }
+        80 => emf_bits(mut p, mut shelf, r, u32_of(r, 48).to_u64(), u32_of(r, 52).to_u64(), u32_of(r, 56).to_u64(), u32_of(r, 60).to_u64(), i32_of(r, 24), i32_of(r, 28), i32_of(r, 40), i32_of(r, 44))
+        81 => emf_bits(mut p, mut shelf, r, u32_of(r, 48).to_u64(), u32_of(r, 52).to_u64(), u32_of(r, 56).to_u64(), u32_of(r, 60).to_u64(), i32_of(r, 24), i32_of(r, 28), i32_of(r, 72), i32_of(r, 76))
+        83 | 84 => {
+            let n = std.num.min<u64>(u32_of(r, 44).to_u64(), 10_000)
+            let off = u32_of(r, 48).to_u64()
+            let text = ""
+            for i in 0..n {
+                let c: u32 = if kind == 84 { u16_of(r, off + i * 2) } else if off + i < r.len() { r[off + i].to_u32() } else { 0 }
+                if c >= 32 && !(c >= 0xD800 && c < 0xE000) { text.push_scalar(c) }
+            }
+            let to = if p.pose.align & 1 != 0 { p.pose.at } else { (i32_of(r, 36), i32_of(r, 40)) }
+            put_text(mut p, text, to.0, to.1)
+        }
+        _ => {}
+    }
+}
+
+/// A line that goes on from the last point: in a path it joins what is there.
+priv fn go_on(mut p: Player, cmds: Vec<svg.PathCmd>) {
+    let joins = if p.path is .Some(q) { q.len() > 0 && !(q[q.len() - 1] is .Close) } else { false }
+    if joins { put_outline(mut p, cmds.view_of()[1..].to_vec(), false, true) } else { put_outline(mut p, cmds, false, true) }
+}
+
+priv fn world_of(r: [u8], at: u64) -> page.Matrix { page.Matrix { a: f32_of(r, at), b: f32_of(r, at + 4), c: f32_of(r, at + 8), d: f32_of(r, at + 12), e: f32_of(r, at + 16), f: f32_of(r, at + 20) } }
+
+priv fn emf_bits(mut p: Player, mut shelf: Shelf, r: [u8], head: u64, head_len: u64, bits: u64, bits_len: u64, x: f64, y: f64, w: f64, h: f64) {
+    if head > r.len() || head_len > r.len() - head || bits > r.len() || bits_len > r.len() - bits { return }
+    draw_dib(mut p, mut shelf, r[head..head + head_len], r[bits..bits + bits_len], x, y, w, h)
+}
+
+priv fn keep_tool(mut p: Player, id: u32, move t: Tool) {
+    if id > 60_000 { return }
+    while p.tools.len() <= id.to_u64() { p.tools.push(.None) }
+    p.tools[id.to_u64()] = move t
+}
+
+priv fn stock_tool(mut p: Player, id: u32) {
+    match id {
+        0 => { p.pose.brush = .Some(WHITE) }
+        1 => { p.pose.brush = .Some(svg.rgba(192, 192, 192, 255)) }
+        2 => { p.pose.brush = .Some(svg.rgba(128, 128, 128, 255)) }
+        3 => { p.pose.brush = .Some(svg.rgba(64, 64, 64, 255)) }
+        4 => { p.pose.brush = .Some(BLACK) }
+        5 => { p.pose.brush = .None }
+        6 => { p.pose.pen = Pencil { color: WHITE } }
+        7 => { p.pose.pen = Pencil {} }
+        8 => { p.pose.pen = Pencil { style: 5 } }
+        _ => {}
+    }
+}
+
+priv fn play_wmf(b: [u8], mut shelf: Shelf) -> Option<ShapeKind> {
+    let at: u64 = 0
+    let size: Option<(f64, f64, f64, f64, f64)> = .None
+    if u32_of(b, 0) == 0x9AC6_CDD7 {
+        let inch = std.f64.max(u16_of(b, 14).to_f64(), 1.0)
+        size = .Some((i16_of(b, 6), i16_of(b, 8), i16_of(b, 10), i16_of(b, 12), inch))
+        at = 22
+    }
+    if u16_of(b, at) != 1 && u16_of(b, at) != 2 || u16_of(b, at + 2) != 9 { return .None }
+    at += 18
+    let p = Player { pose: fresh_pose() }
+    let w: f64 = 100.0
+    let h: f64 = 100.0
+    // The window is the picture; if the header gives none, the first one set does.
+    if size is .Some(s) {
+        w = std.f64.max((s.2 - s.0).abs() / s.4 * 72.0, 1.0)
+        h = std.f64.max((s.3 - s.1).abs() / s.4 * 72.0, 1.0)
+        p.pose.window = (s.0, s.1)
+        p.pose.window_size = (s.2 - s.0, s.3 - s.1)
+    }
+    p.pose.view_size = (w, h)
+    p.out = page.Page { w, h }
+    for _ in 0..MAX_RECORDS {
+        if at + 6 > b.len() { break }
+        let words = u32_of(b, at).to_u64()
+        let kind = u16_of(b, at + 4)
+        if kind == 0 || words < 3 || words > (b.len() - at) / 2 { break }
+        wmf_record(mut p, b[at + 6..at + words * 2], kind, mut shelf)
+        at += words * 2
+    }
+    finish_player(mut p, w, h)
+}
+
+priv fn new_tool(mut p: Player, move t: Tool) {
+    // Objects take the first free place.
+    for i in 0..p.tools.len() {
+        if p.tools[i] is .Font { family, .. } { if family == "\u{0}" {
+            p.tools[i] = move t
+            return
+        } }
+    }
+    if p.tools.len() < 60_000 { p.tools.push(move t) }
+}
+
+priv fn free_place() -> Tool { .Font { height: 0.0, bold: false, italic: false, turn: 0.0, family: "\u{0}" } }
+
+priv fn wmf_record(mut p: Player, r: [u8], kind: u32, mut shelf: Shelf) {
+    match kind {
+        0x020B => { p.pose.window = (i16_of(r, 2), i16_of(r, 0)) }
+        0x020C => { p.pose.window_size = (i16_of(r, 2), i16_of(r, 0)) }
+        0x0106 => { p.pose.winding = u16_of(r, 0) == 2 }
+        0x012E => { p.pose.align = u16_of(r, 0) }
+        0x0209 => { p.pose.ink = gdi_color(u32_of(r, 0)) }
+        0x001E => save_pose(mut p)
+        0x0127 => load_pose(mut p, i16_of(r, 0))
+        0x0416 => {
+            let q = moved(box_of(i16_of(r, 6), i16_of(r, 4), i16_of(r, 2), i16_of(r, 0)), matrix_of(p))
+            p.out.ops.push(.Clip { cmds: q, rule: .NonZero })
+        }
+        0x0214 => { p.pose.at = (i16_of(r, 2), i16_of(r, 0)) }
+        0x0213 => {
+            let to = (i16_of(r, 2), i16_of(r, 0))
+            let from = p.pose.at
+            p.pose.at = to
+            put_outline(mut p, [.Move { x: from.0, y: from.1 }, .Line { x: to.0, y: to.1 }], false, true)
+        }
+        0x0324 => put_outline(mut p, lines_of(read_points(r, 2, u16_of(r, 0).to_u64(), false), true), true, true)
+        0x0325 => put_outline(mut p, lines_of(read_points(r, 2, u16_of(r, 0).to_u64(), false), false), false, true)
+        0x0538 => {
+            let groups = u16_of(r, 0).to_u64()
+            let start = 2 + groups * 2
+            let cmds: Vec<svg.PathCmd> = []
+            for i in 0..groups {
+                let n = u16_of(r, 2 + i * 2).to_u64()
+                for c in lines_of(read_points(r, start, n, false), true) { cmds.push(c) }
+                start += n * 4
+            }
+            put_outline(mut p, cmds, true, true)
+        }
+        0x041B => put_outline(mut p, box_of(i16_of(r, 6), i16_of(r, 4), i16_of(r, 2), i16_of(r, 0)), true, true)
+        0x0418 => {
+            let (x0, y0, x1, y1) = (i16_of(r, 6), i16_of(r, 4), i16_of(r, 2), i16_of(r, 0))
+            put_outline(mut p, moved(ellipse(x1 - x0, y1 - y0), page.translate(x0, y0)), true, true)
+        }
+        0x061C => {
+            let (x0, y0, x1, y1) = (i16_of(r, 10), i16_of(r, 8), i16_of(r, 6), i16_of(r, 4))
+            put_outline(mut p, moved(rounded(x1 - x0, y1 - y0, i16_of(r, 2).abs() / 2.0), page.translate(x0, y0)), true, true)
+        }
+        0x0817 | 0x0830 | 0x081A => put_outline(mut p, arc_in(i16_of(r, 14), i16_of(r, 12), i16_of(r, 10), i16_of(r, 8), i16_of(r, 6), i16_of(r, 4), i16_of(r, 2), i16_of(r, 0), if kind == 0x0817 { 0 } else if kind == 0x0830 { 1 } else { 2 }), kind != 0x0817, true)
+        0x02FA => new_tool(mut p, .Pen { width: i16_of(r, 2).abs(), color: gdi_color(u32_of(r, 6)), style: u16_of(r, 0) })
+        0x02FC => new_tool(mut p, .Brush { color: if u16_of(r, 0) == 1 { .None } else { .Some(gdi_color(u32_of(r, 2))) } })
+        0x02FB => {
+            let end = 18u64
+            while end < r.len() && r[end] != 0 && end < 50 { end += 1 }
+            new_tool(mut p, .Font { height: i16_of(r, 0), turn: i16_of(r, 4) / 10.0, bold: i16_of(r, 8) >= 600.0, italic: r.len() > 10 && r[10] != 0, family: if r.len() > 18 { std.text.from_windows_1252(r[18..end]) } else { "Arial" } })
+        }
+        0x00F7 | 0x01F9 | 0x0142 | 0x06FF => new_tool(mut p, .None)
+        0x012D => use_tool(mut p, u16_of(r, 0).to_u64())
+        0x01F0 => {
+            let i = u16_of(r, 0).to_u64()
+            if i < p.tools.len() { p.tools[i] = free_place() }
+        }
+        0x0521 => {
+            let n = u16_of(r, 0).to_u64()
+            if 2 + n > r.len() { return }
+            let k = 2 + n + n % 2
+            put_text(mut p, std.text.from_windows_1252(r[2..2 + n]), i16_of(r, k + 2), i16_of(r, k))
+        }
+        0x0A32 => {
+            let n = u16_of(r, 4).to_u64()
+            let from: u64 = if u16_of(r, 6) & 6 != 0 { 16 } else { 8 }
+            if from + n > r.len() { return }
+            let to = if p.pose.align & 1 != 0 { p.pose.at } else { (i16_of(r, 2), i16_of(r, 0)) }
+            put_text(mut p, std.text.from_windows_1252(r[from..from + n]), to.0, to.1)
+        }
+        0x0F43 | 0x0B41 | 0x0940 => {
+            let at: u64 = if kind == 0x0F43 { 22 } else if kind == 0x0B41 { 20 } else { 16 }
+            if at + 16 > r.len() { return }
+            let head = dib_head(r, at)
+            if head > r.len() - at { return }
+            let (h, w, y, x) = if kind == 0x0940 { (i16_of(r, 8), i16_of(r, 10), i16_of(r, 12), i16_of(r, 14)) } else { (i16_of(r, at - 8), i16_of(r, at - 6), i16_of(r, at - 4), i16_of(r, at - 2)) }
+            draw_dib(mut p, mut shelf, r[at..at + head], r[at + head..], x, y, w, h)
+        }
+        _ => {}
+    }
+}
+
+test "a small WMF draws its rectangle and its text" {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(0x9AC6_CDD7)
+    for v in [0u16, 0, 0, 1440, 720, 1440, 0, 0, 0] { b.push_u16_le(v) }
+    for v in [1u16, 9, 0x300, 0, 0, 0, 0, 0, 0] { b.push_u16_le(v) }
+    // A brush, taken up, a rectangle, and "Hi".
+    for v in [7u16, 0, 0x02FC, 0, 0x00FF, 0, 0] { b.push_u16_le(v) }
+    for v in [4u16, 0, 0x012D, 0] { b.push_u16_le(v) }
+    for v in [7u16, 0, 0x041B, 720, 1440, 0, 0] { b.push_u16_le(v) }
+    for v in [7u16, 0, 0x0521, 2, 0x6948, 100, 200] { b.push_u16_le(v) }
+    for v in [3u16, 0, 0] { b.push_u16_le(v) }
+    let shelf = Shelf {}
+    let got = read_metafile(std.bytes.Bytes.into_vec(move b), mut shelf)
+    let sound = false
+    if got is .Some(.Group { parts, w, h }) { sound = parts.len() == 2 && w == 72.0 && h == 36.0 }
+    assert sound
+    assert read_metafile([1, 2, 3], mut shelf).is_none()
+}

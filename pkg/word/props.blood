@@ -1,0 +1,766 @@
+/// What styles and direct formatting say about runs, paragraphs, tables and cells. A field left
+/// `None` says nothing, so the level below shows through.
+namespace word
+
+@derive(Copy, Eq)
+pub enum Line { None, Single, Thick, Double, Dotted, Dashed, DotDash, DotDotDash, Triple, Wave, Inset, Outset }
+
+/// One side of a border. Width and `space` are in points.
+@derive(Copy, Eq)
+pub struct Edge { pub line: Line = .None, pub width: f64 = 0.0, pub space: f64 = 0.0, pub color: Option<svg.Rgba8> = .None }
+
+/// Automatic, or a colour.
+@derive(Copy, Eq)
+pub enum Ink { Auto, Is(svg.Rgba8) }
+
+pub struct RunProps {
+    ascii: Option<str> = .None
+    east: Option<str> = .None
+    complex: Option<str> = .None
+    size: Option<f64> = .None
+    size_cs: Option<f64> = .None
+    bold: Option<bool> = .None
+    italic: Option<bool> = .None
+    bold_cs: Option<bool> = .None
+    italic_cs: Option<bool> = .None
+    caps: Option<bool> = .None
+    small_caps: Option<bool> = .None
+    strike: Option<bool> = .None
+    double_strike: Option<bool> = .None
+    vanish: Option<bool> = .None
+    rtl: Option<bool> = .None
+    cs: Option<bool> = .None
+    color: Option<Ink> = .None
+    underline: Option<layout.Underline> = .None
+    underline_color: Option<Ink> = .None
+    highlight: Option<Ink> = .None
+    shade: Option<Ink> = .None
+    border: Option<Edge> = .None
+    script: Option<layout.Script> = .None
+    raise: Option<f64> = .None
+    spacing: Option<f64> = .None
+    stretch: Option<f64> = .None
+    kern: Option<f64> = .None
+    ligatures: Option<bool> = .None
+    language: Option<str> = .None
+    east_language: Option<str> = .None
+}
+
+@inline
+priv fn over<T: std.Clone>(mut base: Option<T>, top: Option<T>) { if top.is_some() { base = top.clone() } }
+
+/// Lays `b` over `a`.
+priv fn merge_run(mut a: RunProps, b: RunProps) {
+    over(mut a.ascii, b.ascii)
+    over(mut a.east, b.east)
+    over(mut a.complex, b.complex)
+    over(mut a.size, b.size)
+    over(mut a.size_cs, b.size_cs)
+    over(mut a.bold, b.bold)
+    over(mut a.italic, b.italic)
+    over(mut a.bold_cs, b.bold_cs)
+    over(mut a.italic_cs, b.italic_cs)
+    over(mut a.caps, b.caps)
+    over(mut a.small_caps, b.small_caps)
+    over(mut a.strike, b.strike)
+    over(mut a.double_strike, b.double_strike)
+    over(mut a.vanish, b.vanish)
+    over(mut a.rtl, b.rtl)
+    over(mut a.cs, b.cs)
+    over(mut a.color, b.color)
+    over(mut a.underline, b.underline)
+    over(mut a.underline_color, b.underline_color)
+    over(mut a.highlight, b.highlight)
+    over(mut a.shade, b.shade)
+    over(mut a.border, b.border)
+    over(mut a.script, b.script)
+    over(mut a.raise, b.raise)
+    over(mut a.spacing, b.spacing)
+    over(mut a.stretch, b.stretch)
+    over(mut a.kern, b.kern)
+    over(mut a.ligatures, b.ligatures)
+    over(mut a.language, b.language)
+    over(mut a.east_language, b.east_language)
+}
+
+/// Lays one kind of style over another. Bold and its like switch each other off: bold text in a
+/// style that is bold already comes out plain.
+priv fn merge_style_run(mut a: RunProps, b: RunProps, defaults: RunProps) {
+    let was = (a.bold, a.italic, a.bold_cs, a.italic_cs, a.caps, a.small_caps, a.strike, a.vanish)
+    merge_run(mut a, b)
+    a.bold = toggled(was.0, b.bold, defaults.bold)
+    a.italic = toggled(was.1, b.italic, defaults.italic)
+    a.bold_cs = toggled(was.2, b.bold_cs, defaults.bold_cs)
+    a.italic_cs = toggled(was.3, b.italic_cs, defaults.italic_cs)
+    a.caps = toggled(was.4, b.caps, defaults.caps)
+    a.small_caps = toggled(was.5, b.small_caps, defaults.small_caps)
+    a.strike = toggled(was.6, b.strike, defaults.strike)
+    a.vanish = toggled(was.7, b.vanish, defaults.vanish)
+}
+
+priv fn toggled(under: Option<bool>, top: Option<bool>, default: Option<bool>) -> Option<bool> {
+    let .Some(t) = top else { return under }
+    let .Some(u) = under else { return top }
+    if (default ?? false) && t { return .Some(true) }
+    .Some(t != u)
+}
+
+@derive(Copy)
+priv struct TabChange { stop: layout.TabStop, clear: bool }
+
+/// Where a frame, a paragraph taken out of the text, stands.
+@derive(Copy)
+pub struct Frame {
+    w: f64 = 0.0
+    h: f64 = 0.0
+    exact: bool = false
+    x: f64 = 0.0
+    y: f64 = 0.0
+    from_x: Origin = .Column
+    from_y: Origin = .Paragraph
+    align_x: Side = .None
+    align_y: Side = .None
+    pad_x: f64 = 0.0
+    pad_y: f64 = 0.0
+    around: bool = true
+    /// Lines a dropped capital takes, and whether it stands in the margin.
+    drop: u32 = 0
+    in_margin: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum Origin { Page, Margin, Column, Paragraph, Line, Character, LeftMargin, RightMargin, TopMargin, BottomMargin, Inside, Outside }
+
+@derive(Copy, Eq)
+pub enum Side { None, Start, Center, End, Inside, Outside }
+
+pub struct ParaProps {
+    style: Option<str> = .None
+    align: Option<layout.Align> = .None
+    /// `left` and `right` in the file count as these in a left-to-right paragraph.
+    start: Option<f64> = .None
+    end: Option<f64> = .None
+    first: Option<f64> = .None
+    /// In hundredths of a character, which win over the lengths.
+    start_chars: Option<f64> = .None
+    end_chars: Option<f64> = .None
+    first_chars: Option<f64> = .None
+    before: Option<f64> = .None
+    after: Option<f64> = .None
+    before_lines: Option<f64> = .None
+    after_lines: Option<f64> = .None
+    before_auto: Option<bool> = .None
+    after_auto: Option<bool> = .None
+    spacing: Option<layout.Spacing> = .None
+    contextual: Option<bool> = .None
+    keep_next: Option<bool> = .None
+    keep_lines: Option<bool> = .None
+    page_break: Option<bool> = .None
+    widow: Option<bool> = .None
+    num: Option<i64> = .None
+    level: Option<u32> = .None
+    tabs: Vec<TabChange> = []
+    shade: Option<Ink> = .None
+    top: Option<Edge> = .None
+    bottom: Option<Edge> = .None
+    left: Option<Edge> = .None
+    right: Option<Edge> = .None
+    between: Option<Edge> = .None
+    bar: Option<Edge> = .None
+    bidi: Option<bool> = .None
+    outline: Option<u32> = .None
+    snap: Option<bool> = .None
+    no_numbers: Option<bool> = .None
+    mirror: Option<bool> = .None
+    frame: Option<Frame> = .None
+}
+
+priv fn merge_para(mut a: ParaProps, b: ParaProps) {
+    over(mut a.style, b.style)
+    over(mut a.align, b.align)
+    if b.start.is_some() && b.start_chars.is_none() { a.start_chars = .None }
+    if b.end.is_some() && b.end_chars.is_none() { a.end_chars = .None }
+    if b.first.is_some() && b.first_chars.is_none() { a.first_chars = .None }
+    over(mut a.start, b.start)
+    over(mut a.end, b.end)
+    over(mut a.first, b.first)
+    over(mut a.start_chars, b.start_chars)
+    over(mut a.end_chars, b.end_chars)
+    over(mut a.first_chars, b.first_chars)
+    if b.before.is_some() {
+        a.before_lines = .None
+        a.before_auto = .None
+    }
+    if b.after.is_some() {
+        a.after_lines = .None
+        a.after_auto = .None
+    }
+    over(mut a.before, b.before)
+    over(mut a.after, b.after)
+    over(mut a.before_lines, b.before_lines)
+    over(mut a.after_lines, b.after_lines)
+    over(mut a.before_auto, b.before_auto)
+    over(mut a.after_auto, b.after_auto)
+    over(mut a.spacing, b.spacing)
+    over(mut a.contextual, b.contextual)
+    over(mut a.keep_next, b.keep_next)
+    over(mut a.keep_lines, b.keep_lines)
+    over(mut a.page_break, b.page_break)
+    over(mut a.widow, b.widow)
+    over(mut a.num, b.num)
+    over(mut a.level, b.level)
+    merge_tabs(mut a.tabs, b.tabs)
+    over(mut a.shade, b.shade)
+    over(mut a.top, b.top)
+    over(mut a.bottom, b.bottom)
+    over(mut a.left, b.left)
+    over(mut a.right, b.right)
+    over(mut a.between, b.between)
+    over(mut a.bar, b.bar)
+    over(mut a.bidi, b.bidi)
+    over(mut a.outline, b.outline)
+    over(mut a.snap, b.snap)
+    over(mut a.no_numbers, b.no_numbers)
+    over(mut a.mirror, b.mirror)
+    over(mut a.frame, b.frame)
+}
+
+priv const MAX_TABS: u64 = 200
+
+priv fn merge_tabs(mut a: Vec<TabChange>, b: [TabChange]) {
+    for c in b {
+        a.retain { t => (t.stop.at - c.stop.at).abs() > 0.06 }
+        if a.len() < MAX_TABS { a.push(c) }
+    }
+}
+
+// ---------- reading ----------
+
+priv fn line_of(v: [u8]) -> Line {
+    if std.bytes.eq(v, b"nil") || std.bytes.eq(v, b"none") { return .None }
+    if std.bytes.eq(v, b"thick") { return .Thick }
+    if std.bytes.eq(v, b"double") || std.bytes.starts_with(v, b"thinThick") || std.bytes.starts_with(v, b"thickThin") { return .Double }
+    if std.bytes.eq(v, b"triple") { return .Triple }
+    if std.bytes.eq(v, b"dotted") { return .Dotted }
+    if std.bytes.eq(v, b"dashed") || std.bytes.eq(v, b"dashSmallGap") { return .Dashed }
+    if std.bytes.eq(v, b"dotDash") || std.bytes.eq(v, b"dashDotStroked") { return .DotDash }
+    if std.bytes.eq(v, b"dotDotDash") { return .DotDotDash }
+    if std.bytes.eq(v, b"wave") || std.bytes.eq(v, b"doubleWave") { return .Wave }
+    if std.bytes.eq(v, b"inset") { return .Inset }
+    if std.bytes.eq(v, b"outset") { return .Outset }
+    .Single
+}
+
+priv fn read_edge(t: Tree, id: u32, th: Theme) -> Option<Edge> {
+    if id == 0 { return .None }
+    let .Some(v) = t.raw(id, "val") else { return .None }
+    let line = line_of(v)
+    if line == .None { return .Some(Edge {}) }
+    let width = std.f64.clamp((t.num(id, "sz") ?? 4.0) / 8.0, 0.25, 12.0)
+    // The width is of one of the lines.
+    if line is .Double | .Triple { width *= if line is .Double { 3.0 } else { 5.0 } }
+    .Some(Edge { line, width, space: std.f64.clamp(t.num(id, "space") ?? 0.0, 0.0, 100.0), color: word_color(t, id, th, "color", "themeColor", "themeTint", "themeShade") })
+}
+
+/// Shading: a fill, or a pattern of dots worked out to the colour it looks like from afar.
+priv fn read_shade(t: Tree, id: u32, th: Theme) -> Option<Ink> {
+    if id == 0 { return .None }
+    let val = t.raw_or(id, "val", b"clear")
+    let fill = word_color(t, id, th, "fill", "themeFill", "themeFillTint", "themeFillShade")
+    let part: f64 = if std.bytes.eq(val, b"solid") { 1.0 } else if std.bytes.starts_with(val, b"pct") { (number(val[3..]) ?? 0.0) / 100.0 }
+        else if std.bytes.starts_with(val, b"thin") { 0.25 } else if std.bytes.ends_with(val, b"Stripe") || std.bytes.ends_with(val, b"Cross") { 0.5 } else { 0.0 }
+    if part > 0.0 {
+        let ink = word_color(t, id, th, "color", "themeColor", "themeTint", "themeShade") ?? BLACK
+        return .Some(.Is(mix(fill ?? WHITE, ink, std.f64.clamp(part, 0.0, 1.0))))
+    }
+    match fill { .Some(c) => .Some(.Is(c)), .None => .Some(.Auto) }
+}
+
+/// The font one of the four slots of `rFonts` names.
+priv fn slot_font(t: Tree, id: u32, th: Theme, name: str, theme: str) -> Option<str> {
+    if t.raw(id, theme) is .Some(v) {
+        let set = if std.bytes.starts_with(v, b"major") { th.major.clone() } else { th.minor.clone() }
+        let f = if std.bytes.ends_with(v, b"EastAsia") { set.east } else if std.bytes.ends_with(v, b"Bidi") { set.complex } else { set.latin }
+        if f.len() > 0 { return .Some(f) }
+    }
+    let v = t.attr(id, name)
+    if v.len() > 0 { .Some(v) } else { .None }
+}
+
+priv fn read_underline(v: [u8]) -> layout.Underline {
+    if std.bytes.eq(v, b"none") { return .None }
+    if std.bytes.eq(v, b"double") || std.bytes.eq(v, b"wavyDouble") { return .Double }
+    if std.bytes.eq(v, b"thick") { return .Thick }
+    if std.bytes.starts_with(v, b"dotted") { return .Dotted }
+    if std.bytes.starts_with(v, b"dash") || std.bytes.starts_with(v, b"dotDash") || std.bytes.starts_with(v, b"dotDotDash") { return .Dashed }
+    if std.bytes.starts_with(v, b"wav") { return .Wavy }
+    .Single
+}
+
+priv fn read_run(t: Tree, id: u32, th: Theme) -> RunProps {
+    let p = RunProps {}
+    let c = t.at(id).child
+    while c != 0 {
+        let n = t.at(c)
+        if n.space is .Word {
+            let name = t.name(c)
+            match name.len() {
+                1 => {
+                    if name[0] == 'b' { p.bold = .Some(t.on(c)) } else if name[0] == 'i' { p.italic = .Some(t.on(c)) }
+                    else if name[0] == 'w' { p.stretch = .Some(std.f64.clamp(percent(t, c, "val") ?? 1.0, 0.01, 6.0)) }
+                    else if name[0] == 'u' {
+                        if t.raw(c, "val") is .Some(v) { p.underline = .Some(read_underline(v)) }
+                        p.underline_color = .Some(ink(word_color(t, c, th, "color", "themeColor", "themeTint", "themeShade")))
+                    }
+                }
+                2 => {
+                    if t.is(c, "sz") { p.size = half_points(t, c) } else if t.is(c, "cs") { p.cs = .Some(t.on(c)) }
+                }
+                3 => {
+                    if t.is(c, "bCs") { p.bold_cs = .Some(t.on(c)) } else if t.is(c, "iCs") { p.italic_cs = .Some(t.on(c)) }
+                    else if t.is(c, "rtl") { p.rtl = .Some(t.on(c)) } else if t.is(c, "shd") { p.shade = read_shade(t, c, th) }
+                    else if t.is(c, "bdr") { p.border = read_edge(t, c, th) }
+                }
+                4 => {
+                    if t.is(c, "szCs") { p.size_cs = half_points(t, c) } else if t.is(c, "caps") { p.caps = .Some(t.on(c)) }
+                    else if t.is(c, "kern") { p.kern = half_points(t, c) }
+                    else if t.is(c, "lang") {
+                        let v = t.attr(c, "val")
+                        if v.len() > 0 { p.language = .Some(v) }
+                        let e = t.attr(c, "eastAsia")
+                        if e.len() > 0 { p.east_language = .Some(e) }
+                    }
+                }
+                _ => {
+                    if t.is(c, "rFonts") {
+                        p.ascii = either(slot_font(t, c, th, "ascii", "asciiTheme"), slot_font(t, c, th, "hAnsi", "hAnsiTheme"))
+                        p.east = slot_font(t, c, th, "eastAsia", "eastAsiaTheme")
+                        p.complex = slot_font(t, c, th, "cs", "cstheme")
+                    } else if t.is(c, "color") { p.color = .Some(ink(word_color(t, c, th, "val", "themeColor", "themeTint", "themeShade"))) }
+                    else if t.is(c, "smallCaps") { p.small_caps = .Some(t.on(c)) }
+                    else if t.is(c, "strike") { p.strike = .Some(t.on(c)) }
+                    else if t.is(c, "dstrike") { p.double_strike = .Some(t.on(c)) }
+                    else if t.is(c, "vanish") { p.vanish = .Some(t.on(c)) }
+                    else if t.is(c, "spacing") { p.spacing = t.twips(c, "val") }
+                    else if t.is(c, "position") { p.raise = half_points(t, c) }
+                    else if t.is(c, "highlight") {
+                        p.highlight = .Some(.Auto)
+                        let v = t.raw_or(c, "val", b"")
+                        for row in HIGHLIGHTS { if std.bytes.eq(v, row.0) { p.highlight = .Some(.Is(rgb(row.1))) } }
+                    }
+                    else if t.is(c, "vertAlign") {
+                        p.script = .Some(if t.attr_is(c, "val", "superscript") { .Super } else if t.attr_is(c, "val", "subscript") { .Sub } else { .Normal })
+                    }
+                }
+            }
+        } else if t.is(c, "ligatures") { p.ligatures = .Some(!t.attr_is(c, "val", "none")) }
+        c = n.next
+    }
+    p
+}
+
+priv fn ink(c: Option<svg.Rgba8>) -> Ink { match c { .Some(x) => .Is(x), .None => .Auto } }
+
+priv fn half_points(t: Tree, id: u32) -> Option<f64> {
+    let .Some(v) = t.raw(id, "val") else { return .None }
+    let .Some(x) = length(v, 2.0) else { return .None }
+    .Some(std.f64.clamp(x, -1638.0, 1638.0))
+}
+
+/// `150` or `150%` as 1.5.
+priv fn percent(t: Tree, id: u32, name: str) -> Option<f64> {
+    let .Some(v) = t.raw(id, name) else { return .None }
+    let .Some(x) = number(if v.len() > 1 && v[v.len() - 1] == '%' { v[..v.len() - 1] } else { v }) else { return .None }
+    .Some(x / 100.0)
+}
+
+priv fn read_align(v: [u8]) -> layout.Align {
+    if std.bytes.eq(v, b"center") { return .Center }
+    // In a right-to-left paragraph `left` and `right` mean start and end.
+    if std.bytes.eq(v, b"right") || std.bytes.eq(v, b"end") { return .End }
+    if std.bytes.eq(v, b"both") || std.bytes.eq(v, b"distribute") || std.bytes.ends_with(v, b"Kashida") || std.bytes.eq(v, b"thaiDistribute") { return .Justify }
+    .Start
+}
+
+priv fn read_origin(v: Option<[u8]>, absent: Origin) -> Origin {
+    let .Some(s) = v else { return absent }
+    if std.bytes.eq(s, b"page") { return .Page }
+    if std.bytes.eq(s, b"margin") { return .Margin }
+    if std.bytes.eq(s, b"column") { return .Column }
+    if std.bytes.eq(s, b"paragraph") || std.bytes.eq(s, b"text") { return if absent is .Column { .Column } else { .Paragraph } }
+    if std.bytes.eq(s, b"line") { return .Line }
+    if std.bytes.eq(s, b"character") || std.bytes.eq(s, b"char") { return .Character }
+    if std.bytes.starts_with(s, b"left") { return .LeftMargin }
+    if std.bytes.starts_with(s, b"right") { return .RightMargin }
+    if std.bytes.starts_with(s, b"top") { return .TopMargin }
+    if std.bytes.starts_with(s, b"bottom") { return .BottomMargin }
+    if std.bytes.starts_with(s, b"inside") || std.bytes.starts_with(s, b"inner") { return .Inside }
+    if std.bytes.starts_with(s, b"outside") || std.bytes.starts_with(s, b"outer") { return .Outside }
+    absent
+}
+
+priv fn read_side(v: Option<[u8]>) -> Side {
+    let .Some(s) = v else { return .None }
+    if std.bytes.eq(s, b"left") || std.bytes.eq(s, b"top") { return .Start }
+    if std.bytes.eq(s, b"center") { return .Center }
+    if std.bytes.eq(s, b"right") || std.bytes.eq(s, b"bottom") { return .End }
+    if std.bytes.eq(s, b"inside") { return .Inside }
+    if std.bytes.eq(s, b"outside") { return .Outside }
+    .None
+}
+
+priv fn read_frame(t: Tree, c: u32) -> Frame {
+    let f = Frame {
+        w: std.f64.clamp(t.twips(c, "w") ?? 0.0, 0.0, 2000.0)
+        h: std.f64.clamp(t.twips(c, "h") ?? 0.0, 0.0, 2000.0)
+        exact: t.attr_is(c, "hRule", "exact")
+        x: t.twips(c, "x") ?? 0.0
+        y: t.twips(c, "y") ?? 0.0
+        from_x: read_origin(t.raw(c, "hAnchor"), .Column)
+        from_y: read_origin(t.raw(c, "vAnchor"), .Page)
+        align_x: read_side(t.raw(c, "xAlign"))
+        align_y: read_side(t.raw(c, "yAlign"))
+        pad_x: std.f64.clamp(t.twips(c, "hSpace") ?? 0.0, 0.0, 500.0)
+        pad_y: std.f64.clamp(t.twips(c, "vSpace") ?? 0.0, 0.0, 500.0)
+        around: !t.attr_is(c, "wrap", "none") && !t.attr_is(c, "wrap", "notBeside")
+    }
+    if t.raw(c, "dropCap") is .Some(v) {
+        if !std.bytes.eq(v, b"none") {
+            f.drop = std.f64.clamp(t.num(c, "lines") ?? 1.0, 1.0, 10.0).to_u32()
+            f.in_margin = std.bytes.eq(v, b"margin")
+            f.from_y = .Paragraph
+        }
+    }
+    f
+}
+
+priv fn read_para(t: Tree, id: u32, th: Theme) -> ParaProps {
+    let p = ParaProps {}
+    let c = t.at(id).child
+    while c != 0 {
+        let n = t.at(c)
+        if !(n.space is .Word) {
+            c = n.next
+            continue
+        }
+        if t.is(c, "pStyle") { p.style = .Some(t.attr(c, "val")) }
+        else if t.is(c, "jc") { if t.raw(c, "val") is .Some(v) { p.align = .Some(read_align(v)) } }
+        else if t.is(c, "ind") {
+            p.start = either(t.twips(c, "start"), t.twips(c, "left"))
+            p.end = either(t.twips(c, "end"), t.twips(c, "right"))
+            p.start_chars = either(t.num(c, "startChars"), t.num(c, "leftChars"))
+            p.end_chars = either(t.num(c, "endChars"), t.num(c, "rightChars"))
+            if t.twips(c, "firstLine") is .Some(v) { p.first = .Some(v) }
+            if t.twips(c, "hanging") is .Some(v) { p.first = .Some(0.0 - v) }
+            if t.num(c, "firstLineChars") is .Some(v) { p.first_chars = .Some(v) }
+            if t.num(c, "hangingChars") is .Some(v) { p.first_chars = .Some(0.0 - v) }
+        }
+        else if t.is(c, "spacing") {
+            p.before = t.twips(c, "before")
+            p.after = t.twips(c, "after")
+            p.before_lines = t.num(c, "beforeLines")
+            p.after_lines = t.num(c, "afterLines")
+            if t.has(c, "beforeAutospacing") { p.before_auto = .Some(t.attr_on(c, "beforeAutospacing", false)) }
+            if t.has(c, "afterAutospacing") { p.after_auto = .Some(t.attr_on(c, "afterAutospacing", false)) }
+            if t.raw(c, "line") is .Some(v) {
+                let points = length(v, 20.0) ?? 12.0
+                p.spacing = .Some(if t.attr_is(c, "lineRule", "exact") { .Exactly(points.abs()) }
+                    else if t.attr_is(c, "lineRule", "atLeast") { .AtLeast(points.abs()) }
+                    else if points < 0.0 { .Exactly(points.abs()) } else { .Multiple(points / 12.0) })
+            }
+        }
+        else if t.is(c, "contextualSpacing") { p.contextual = .Some(t.on(c)) }
+        else if t.is(c, "keepNext") { p.keep_next = .Some(t.on(c)) }
+        else if t.is(c, "keepLines") { p.keep_lines = .Some(t.on(c)) }
+        else if t.is(c, "pageBreakBefore") { p.page_break = .Some(t.on(c)) }
+        else if t.is(c, "widowControl") { p.widow = .Some(t.on(c)) }
+        else if t.is(c, "numPr") {
+            p.num = t.int(t.child(c, "numId"), "val")
+            if t.int(t.child(c, "ilvl"), "val") is .Some(v) { p.level = .Some(std.num.clamp<i64>(v, 0, 8).to_u32()) }
+        }
+        else if t.is(c, "tabs") {
+            let k = t.at(c).child
+            while k != 0 && p.tabs.len() < MAX_TABS {
+                if t.twips(k, "pos") is .Some(at) {
+                    let v = t.raw_or(k, "val", b"")
+                    let kind = if std.bytes.eq(v, b"center") { layout.TabKind.Center } else if std.bytes.eq(v, b"right") || std.bytes.eq(v, b"end") { layout.TabKind.Right } else if std.bytes.eq(v, b"decimal") { layout.TabKind.Decimal } else { layout.TabKind.Left }
+                    let l = t.raw_or(k, "leader", b"")
+                    let leader = if std.bytes.eq(l, b"dot") { layout.Leader.Dots } else if std.bytes.eq(l, b"hyphen") { layout.Leader.Dashes } else if std.bytes.eq(l, b"underscore") || std.bytes.eq(l, b"heavy") { layout.Leader.Line } else if std.bytes.eq(l, b"middleDot") { layout.Leader.MiddleDots } else { layout.Leader.None }
+                    // A bar only draws a line.
+                    if !std.bytes.eq(v, b"bar") { p.tabs.push(TabChange { stop: layout.TabStop { at, kind, leader }, clear: std.bytes.eq(v, b"clear") }) }
+                }
+                k = t.at(k).next
+            }
+        }
+        else if t.is(c, "shd") { p.shade = read_shade(t, c, th) }
+        else if t.is(c, "pBdr") {
+            p.top = read_edge(t, t.child(c, "top"), th)
+            p.bottom = read_edge(t, t.child(c, "bottom"), th)
+            p.left = either(read_edge(t, t.child(c, "left"), th), read_edge(t, t.child(c, "start"), th))
+            p.right = either(read_edge(t, t.child(c, "right"), th), read_edge(t, t.child(c, "end"), th))
+            p.between = read_edge(t, t.child(c, "between"), th)
+            p.bar = read_edge(t, t.child(c, "bar"), th)
+        }
+        else if t.is(c, "bidi") { p.bidi = .Some(t.on(c)) }
+        else if t.is(c, "outlineLvl") { if t.int(c, "val") is .Some(v) { p.outline = .Some(std.num.clamp<i64>(v, 0, 9).to_u32()) } }
+        else if t.is(c, "snapToGrid") { p.snap = .Some(t.on(c)) }
+        else if t.is(c, "suppressLineNumbers") { p.no_numbers = .Some(t.on(c)) }
+        else if t.is(c, "mirrorIndents") { p.mirror = .Some(t.on(c)) }
+        else if t.is(c, "framePr") { p.frame = .Some(read_frame(t, c)) }
+        c = n.next
+    }
+    p
+}
+
+// ---------- tables ----------
+
+/// A width as the file gives it.
+@derive(Copy, Eq)
+pub enum Width { Auto, Points(f64), Share(f64) }
+
+priv fn read_width(t: Tree, id: u32) -> Option<Width> {
+    if id == 0 { return .None }
+    let v = t.raw_or(id, "w", b"0")
+    if t.attr_is(id, "type", "nil") { return .Some(.Points(0.0)) }
+    if t.attr_is(id, "type", "auto") { return .Some(.Auto) }
+    if v.len() > 1 && v[v.len() - 1] == '%' { return .Some(.Share(std.f64.clamp((number(v[..v.len() - 1]) ?? 0.0) / 100.0, 0.0, 10.0))) }
+    if t.attr_is(id, "type", "pct") { return .Some(.Share(std.f64.clamp((number(v) ?? 0.0) / 5000.0, 0.0, 10.0))) }
+    .Some(.Points(std.f64.clamp(length(v, 20.0) ?? 0.0, -2000.0, 5000.0)))
+}
+
+/// The sides a table, row or cell sets: top, left, bottom, right, and between its cells across and
+/// down.
+@derive(Copy)
+pub struct Borders {
+    top: Option<Edge> = .None
+    left: Option<Edge> = .None
+    bottom: Option<Edge> = .None
+    right: Option<Edge> = .None
+    across: Option<Edge> = .None
+    down: Option<Edge> = .None
+    /// Corner to corner, from the top left and from the top right.
+    fall: Option<Edge> = .None
+    rise: Option<Edge> = .None
+}
+
+priv fn read_borders(t: Tree, id: u32, th: Theme) -> Borders {
+    if id == 0 { return Borders {} }
+    Borders {
+        top: read_edge(t, t.child(id, "top"), th)
+        left: either(read_edge(t, t.child(id, "left"), th), read_edge(t, t.child(id, "start"), th))
+        bottom: read_edge(t, t.child(id, "bottom"), th)
+        right: either(read_edge(t, t.child(id, "right"), th), read_edge(t, t.child(id, "end"), th))
+        across: read_edge(t, t.child(id, "insideH"), th)
+        down: read_edge(t, t.child(id, "insideV"), th)
+        fall: read_edge(t, t.child(id, "tl2br"), th)
+        rise: read_edge(t, t.child(id, "tr2bl"), th)
+    }
+}
+
+priv fn merge_borders(mut a: Borders, b: Borders) {
+    over(mut a.top, b.top)
+    over(mut a.left, b.left)
+    over(mut a.bottom, b.bottom)
+    over(mut a.right, b.right)
+    over(mut a.across, b.across)
+    over(mut a.down, b.down)
+    over(mut a.fall, b.fall)
+    over(mut a.rise, b.rise)
+}
+
+/// Room between a cell's edge and its text.
+@derive(Copy)
+pub struct Pads { top: Option<f64> = .None, left: Option<f64> = .None, bottom: Option<f64> = .None, right: Option<f64> = .None }
+
+priv fn read_pads(t: Tree, id: u32) -> Pads {
+    if id == 0 { return Pads {} }
+    Pads { top: pad(t, t.child(id, "top")), left: either(pad(t, t.child(id, "left")), pad(t, t.child(id, "start"))), bottom: pad(t, t.child(id, "bottom")), right: either(pad(t, t.child(id, "right")), pad(t, t.child(id, "end"))) }
+}
+
+priv fn pad(t: Tree, id: u32) -> Option<f64> {
+    let .Some(v) = read_width(t, id) else { return .None }
+    if v is .Points(x) { .Some(std.f64.clamp(x, 0.0, 500.0)) } else { .None }
+}
+
+priv fn merge_pads(mut a: Pads, b: Pads) {
+    over(mut a.top, b.top)
+    over(mut a.left, b.left)
+    over(mut a.bottom, b.bottom)
+    over(mut a.right, b.right)
+}
+
+@derive(Copy, Eq)
+pub enum Anchor { Top, Center, Bottom }
+
+pub struct TableProps {
+    style: Option<str> = .None
+    width: Option<Width> = .None
+    indent: Option<Width> = .None
+    align: Option<layout.Align> = .None
+    fixed: Option<bool> = .None
+    borders: Borders = Borders {}
+    pads: Pads = Pads {}
+    /// From one cell to the next: the file gives half of it.
+    gap: Option<f64> = .None
+    shade: Option<Ink> = .None
+    bidi: Option<bool> = .None
+    look: Option<u32> = .None
+    row_band: Option<u32> = .None
+    col_band: Option<u32> = .None
+    float: Option<Frame> = .None
+    float_pads: Pads = Pads {}
+    overlap: bool = true
+}
+
+priv fn read_table_props(t: Tree, id: u32, th: Theme) -> TableProps {
+    let p = TableProps {}
+    if id == 0 { return p }
+    let s = t.child(id, "tblStyle")
+    if s != 0 { p.style = .Some(t.attr(s, "val")) }
+    p.width = read_width(t, t.child(id, "tblW"))
+    p.indent = read_width(t, t.child(id, "tblInd"))
+    if t.raw(t.child(id, "jc"), "val") is .Some(v) { p.align = .Some(read_align(v)) }
+    let l = t.child(id, "tblLayout")
+    if l != 0 { p.fixed = .Some(t.attr_is(l, "type", "fixed")) }
+    p.borders = read_borders(t, t.child(id, "tblBorders"), th)
+    p.pads = read_pads(t, t.child(id, "tblCellMar"))
+    if read_width(t, t.child(id, "tblCellSpacing")) is .Some(.Points(x)) { p.gap = .Some(std.f64.clamp(x * 2.0, 0.0, 100.0)) }
+    p.shade = read_shade(t, t.child(id, "shd"), th)
+    p.bidi = t.flag(id, "bidiVisual")
+    p.look = read_look(t, t.child(id, "tblLook"))
+    if t.int(t.child(id, "tblStyleRowBandSize"), "val") is .Some(v) { p.row_band = .Some(std.num.clamp<i64>(v, 0, 1000).to_u32()) }
+    if t.int(t.child(id, "tblStyleColBandSize"), "val") is .Some(v) { p.col_band = .Some(std.num.clamp<i64>(v, 0, 1000).to_u32()) }
+    let f = t.child(id, "tblpPr")
+    if f != 0 {
+        p.float = .Some(Frame {
+            x: t.twips(f, "tblpX") ?? 0.0
+            y: t.twips(f, "tblpY") ?? 0.0
+            from_x: read_origin(t.raw(f, "horzAnchor"), .Column)
+            from_y: read_origin(t.raw(f, "vertAnchor"), .Page)
+            align_x: read_side(t.raw(f, "tblpXSpec"))
+            align_y: read_side(t.raw(f, "tblpYSpec"))
+        })
+        p.float_pads = Pads { top: t.twips(f, "topFromText"), left: t.twips(f, "leftFromText"), bottom: t.twips(f, "bottomFromText"), right: t.twips(f, "rightFromText") }
+    }
+    p
+}
+
+priv const LOOK_FIRST_ROW: u32 = 0x20
+priv const LOOK_LAST_ROW: u32 = 0x40
+priv const LOOK_FIRST_COL: u32 = 0x80
+priv const LOOK_LAST_COL: u32 = 0x100
+priv const LOOK_NO_ROW_BANDS: u32 = 0x200
+priv const LOOK_NO_COL_BANDS: u32 = 0x400
+
+priv fn read_look(t: Tree, id: u32) -> Option<u32> {
+    if id == 0 { return .None }
+    let v: u32 = 0
+    if t.raw(id, "val") is .Some(s) { v = hex_number(s) ?? 0 }
+    let names: [(str, u32); 6] = [("firstRow", LOOK_FIRST_ROW), ("lastRow", LOOK_LAST_ROW), ("firstColumn", LOOK_FIRST_COL), ("lastColumn", LOOK_LAST_COL), ("noHBand", LOOK_NO_ROW_BANDS), ("noVBand", LOOK_NO_COL_BANDS)]
+    for row in names {
+        if t.has(id, row.0) { v = if t.attr_on(id, row.0, false) { v | row.1 } else { v & ~row.1 } }
+    }
+    .Some(v)
+}
+
+priv fn merge_table(mut a: TableProps, b: TableProps) {
+    over(mut a.width, b.width)
+    over(mut a.indent, b.indent)
+    over(mut a.align, b.align)
+    over(mut a.fixed, b.fixed)
+    merge_borders(mut a.borders, b.borders)
+    merge_pads(mut a.pads, b.pads)
+    over(mut a.gap, b.gap)
+    over(mut a.shade, b.shade)
+    over(mut a.bidi, b.bidi)
+    over(mut a.look, b.look)
+    over(mut a.row_band, b.row_band)
+    over(mut a.col_band, b.col_band)
+    over(mut a.float, b.float)
+}
+
+pub struct RowProps {
+    height: Option<f64> = .None
+    exact: bool = false
+    header: Option<bool> = .None
+    whole: Option<bool> = .None
+    before: u32 = 0
+    after: u32 = 0
+    before_width: Option<Width> = .None
+    after_width: Option<Width> = .None
+    align: Option<layout.Align> = .None
+    gone: bool = false
+    hidden: bool = false
+}
+
+priv fn read_row_props(t: Tree, id: u32) -> RowProps {
+    let p = RowProps {}
+    if id == 0 { return p }
+    let h = t.child(id, "trHeight")
+    if h != 0 && !t.attr_is(h, "hRule", "auto") {
+        p.height = .Some(std.f64.clamp(t.twips(h, "val") ?? 0.0, 0.0, 1600.0))
+        p.exact = t.attr_is(h, "hRule", "exact")
+    }
+    p.header = t.flag(id, "tblHeader")
+    p.whole = t.flag(id, "cantSplit")
+    p.before = std.num.clamp<i64>(t.int(t.child(id, "gridBefore"), "val") ?? 0, 0, 63).to_u32()
+    p.after = std.num.clamp<i64>(t.int(t.child(id, "gridAfter"), "val") ?? 0, 0, 63).to_u32()
+    p.before_width = read_width(t, t.child(id, "wBefore"))
+    p.after_width = read_width(t, t.child(id, "wAfter"))
+    if t.raw(t.child(id, "jc"), "val") is .Some(v) { p.align = .Some(read_align(v)) }
+    p.gone = t.child(id, "del") != 0
+    p.hidden = t.flag(id, "hidden") ?? false
+    p
+}
+
+@derive(Copy, Eq)
+pub enum Turn { None, Down, Up }
+
+pub struct CellProps {
+    width: Option<Width> = .None
+    span: u32 = 1
+    /// Whether the cell starts a tall one, goes on with the one above, or neither.
+    tall: Tall = .No
+    borders: Borders = Borders {}
+    shade: Option<Ink> = .None
+    pads: Pads = Pads {}
+    anchor: Option<Anchor> = .None
+    turn: Turn = .None
+    no_wrap: Option<bool> = .None
+}
+
+@derive(Copy, Eq)
+pub enum Tall { No, Starts, GoesOn }
+
+priv fn read_cell_props(t: Tree, id: u32, th: Theme) -> CellProps {
+    let p = CellProps {}
+    if id == 0 { return p }
+    p.width = read_width(t, t.child(id, "tcW"))
+    p.span = std.num.clamp<i64>(t.int(t.child(id, "gridSpan"), "val") ?? 1, 1, 63).to_u32()
+    let m = t.child(id, "vMerge")
+    if m != 0 { p.tall = if t.attr_is(m, "val", "restart") { .Starts } else { .GoesOn } }
+    p.borders = read_borders(t, t.child(id, "tcBorders"), th)
+    p.shade = read_shade(t, t.child(id, "shd"), th)
+    p.pads = read_pads(t, t.child(id, "tcMar"))
+    let a = t.child(id, "vAlign")
+    if a != 0 { p.anchor = .Some(if t.attr_is(a, "val", "center") || t.attr_is(a, "val", "both") { .Center } else if t.attr_is(a, "val", "bottom") { .Bottom } else { .Top }) }
+    p.turn = read_turn(t.raw(t.child(id, "textDirection"), "val"))
+    p.no_wrap = t.flag(id, "noWrap")
+    p
+}
+
+priv fn read_turn(v: Option<[u8]>) -> Turn {
+    let .Some(s) = v else { return .None }
+    if std.bytes.eq(s, b"btLr") || std.bytes.eq(s, b"lr") { return .Up }
+    if std.bytes.starts_with(s, b"tb") && s.len() > 3 && s[2] == 'R' || std.bytes.eq(s, b"rl") { return .Down }
+    .None
+}
+
+priv fn merge_cell(mut a: CellProps, b: CellProps) {
+    over(mut a.width, b.width)
+    merge_borders(mut a.borders, b.borders)
+    over(mut a.shade, b.shade)
+    merge_pads(mut a.pads, b.pads)
+    over(mut a.anchor, b.anchor)
+    over(mut a.no_wrap, b.no_wrap)
+}

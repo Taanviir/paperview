@@ -1,0 +1,460 @@
+/// The outlines of shapes: Office's presets, and those a file draws itself.
+namespace word
+
+priv fn box_path(w: f64, h: f64) -> Vec<svg.PathCmd> {
+    [.Move { x: 0.0, y: 0.0 }, .Line { x: w, y: 0.0 }, .Line { x: w, y: h }, .Line { x: 0.0, y: h }, .Close]
+}
+
+priv fn polygon(points: [(f64, f64)], w: f64, h: f64) -> Vec<svg.PathCmd> {
+    let out: Vec<svg.PathCmd> = []
+    for i in 0..points.len() {
+        let x = points[i].0 * w
+        let y = points[i].1 * h
+        out.push(if i == 0 { .Move { x, y } } else { .Line { x, y } })
+    }
+    out.push(.Close)
+    out
+}
+
+priv fn open_line(points: [(f64, f64)], w: f64, h: f64) -> Vec<svg.PathCmd> {
+    let out = polygon(points, w, h)
+    let _ = out.pop() ?? .Close
+    out
+}
+
+/// Part of an ellipse, from `from` through `sweep`, in radians and clockwise.
+priv fn add_arc(mut out: Vec<svg.PathCmd>, cx: f64, cy: f64, rx: f64, ry: f64, from: f64, sweep: f64, start: bool) {
+    let steps = std.f64.clamp(std.f64.ceil(sweep.abs() / (std.f64.PI / 2.0)), 1.0, 16.0)
+    let step = sweep / steps
+    let k = 4.0 / 3.0 * std.f64.tan(step / 4.0)
+    let a = from
+    let (s0, c0) = std.f64.sin_cos(a)
+    if start { out.push(.Move { x: cx + rx * c0, y: cy + ry * s0 }) }
+    let i: f64 = 0.0
+    while i < steps {
+        let (sa, ca) = std.f64.sin_cos(a)
+        let (sb, cb) = std.f64.sin_cos(a + step)
+        out.push(.Cubic { c1x: cx + rx * (ca - k * sa), c1y: cy + ry * (sa + k * ca), c2x: cx + rx * (cb + k * sb), c2y: cy + ry * (sb - k * cb), x: cx + rx * cb, y: cy + ry * sb })
+        a += step
+        i += 1.0
+    }
+}
+
+priv fn ellipse(w: f64, h: f64) -> Vec<svg.PathCmd> {
+    let p = svg.path_buf_new(6)
+    svg.build_ellipse_path(mut p, w / 2.0, h / 2.0, w / 2.0, h / 2.0)
+    move p.cmds
+}
+
+priv fn rounded(w: f64, h: f64, r: f64) -> Vec<svg.PathCmd> {
+    let p = svg.path_buf_new(10)
+    svg.build_rect_path(mut p, 0.0, 0.0, w, h, r, r)
+    move p.cmds
+}
+
+priv fn star(points: u64, inner: f64, w: f64, h: f64) -> Vec<svg.PathCmd> {
+    let list: Vec<(f64, f64)> = []
+    for i in 0..points * 2 {
+        let r = if i % 2 == 0 { 0.5 } else { inner }
+        let (s, c) = std.f64.sin_cos(i.to_f64() * std.f64.PI / points.to_f64() - std.f64.PI / 2.0)
+        list.push((0.5 + r * c, 0.5 + r * s))
+    }
+    polygon(list, w, h)
+}
+
+priv fn regular(sides: u64, turn: f64, w: f64, h: f64) -> Vec<svg.PathCmd> {
+    let list: Vec<(f64, f64)> = []
+    for i in 0..sides {
+        let (s, c) = std.f64.sin_cos(turn + i.to_f64() * 2.0 * std.f64.PI / sides.to_f64())
+        list.push((0.5 + 0.5 * c, 0.5 + 0.5 * s))
+    }
+    polygon(list, w, h)
+}
+
+/// An adjustment of a preset, as a share of one.
+priv fn adjust(t: Tree, geom: u32, name: str, absent: f64) -> f64 {
+    let c = t.at(t.child(geom, "avLst")).child
+    while c != 0 {
+        if t.attr_is(c, "name", name) {
+            let f = t.attr(c, "fmla")
+            if f.starts_with("val ") { return (number(f[4..]) ?? absent * 100_000.0) / 100_000.0 }
+        }
+        c = t.at(c).next
+    }
+    absent
+}
+
+priv fn read_geometry(t: Tree, p: u32, w: f64, h: f64) -> Vec<Outline> {
+    let own = t.child(p, "custGeom")
+    if own != 0 { return custom_geometry(t, own, w, h) }
+    let g = t.child(p, "prstGeom")
+    if g == 0 { return [] }
+    preset(t, g, t.attr(g, "prst"), w, h)
+}
+
+priv fn one(cmds: Vec<svg.PathCmd>) -> Vec<Outline> { [Outline { cmds: cmds.clone() }] }
+
+priv fn line_only(cmds: Vec<svg.PathCmd>) -> Vec<Outline> { [Outline { cmds: cmds.clone(), filled: false }] }
+
+priv fn arrow(w: f64, h: f64, thick: f64, head: f64) -> Vec<(f64, f64)> {
+    let k = std.f64.clamp(head * std.f64.min(w, h) / std.f64.max(w, 0.001), 0.0, 1.0)
+    let a = (1.0 - thick) / 2.0
+    [(0.0, a), (1.0 - k, a), (1.0 - k, 0.0), (1.0, 0.5), (1.0 - k, 1.0), (1.0 - k, 1.0 - a), (0.0, 1.0 - a)]
+}
+
+priv fn with_tail(list: Vec<(f64, f64)>, more: [(f64, f64)]) -> Vec<(f64, f64)> {
+    let out = list.clone()
+    for p in more { out.push(p) }
+    out
+}
+
+priv fn turned(points: Vec<(f64, f64)>, how: u32) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    for p in points { out.push(match how { 1 => (1.0 - p.0, p.1), 2 => (p.1, p.0), 3 => (p.1, 1.0 - p.0), _ => p }) }
+    out
+}
+
+priv fn preset(t: Tree, g: u32, name: str, w: f64, h: f64) -> Vec<Outline> {
+    let least = std.f64.min(w, h)
+    let a = if w > 0.0 { least / w } else { 1.0 }
+    let b = if h > 0.0 { least / h } else { 1.0 }
+    if name == "rect" || name == "flowChartProcess" || name == "textPlain" { return one(box_path(w, h)) }
+    if name == "line" || name == "straightConnector1" || name == "flowChartConnectorLine" { return line_only(open_line([(0.0, 0.0), (1.0, 1.0)], w, h)) }
+    if name == "roundRect" || name == "flowChartAlternateProcess" { return one(rounded(w, h, least * adjust(t, g, "adj", 0.16667))) }
+    if name == "ellipse" || name == "flowChartConnector" { return one(ellipse(w, h)) }
+    if name == "flowChartTerminator" { return one(rounded(w, h, least / 2.0)) }
+    if name == "triangle" || name == "flowChartExtract" { return one(polygon([(adjust(t, g, "adj", 0.5), 0.0), (1.0, 1.0), (0.0, 1.0)], w, h)) }
+    if name == "flowChartMerge" { return one(polygon([(0.0, 0.0), (1.0, 0.0), (0.5, 1.0)], w, h)) }
+    if name == "rtTriangle" { return one(polygon([(0.0, 0.0), (1.0, 1.0), (0.0, 1.0)], w, h)) }
+    if name == "diamond" || name == "flowChartDecision" || name == "flowChartSort" { return one(polygon([(0.5, 0.0), (1.0, 0.5), (0.5, 1.0), (0.0, 0.5)], w, h)) }
+    if name == "parallelogram" || name == "flowChartInputOutput" {
+        let k = if name == "parallelogram" { adjust(t, g, "adj", 0.25) * a } else { 0.2 }
+        return one(polygon([(k, 0.0), (1.0, 0.0), (1.0 - k, 1.0), (0.0, 1.0)], w, h))
+    }
+    if name == "trapezoid" || name == "flowChartManualOperation" {
+        let k = if name == "trapezoid" { adjust(t, g, "adj", 0.25) * a } else { 0.2 }
+        return one(if name == "trapezoid" { polygon([(k, 0.0), (1.0 - k, 0.0), (1.0, 1.0), (0.0, 1.0)], w, h) } else { polygon([(0.0, 0.0), (1.0, 0.0), (1.0 - k, 1.0), (k, 1.0)], w, h) })
+    }
+    if name == "pentagon" { return one(regular(5, 0.0 - std.f64.PI / 2.0, w, h)) }
+    if name == "hexagon" || name == "flowChartPreparation" {
+        let k = if name == "hexagon" { adjust(t, g, "adj", 0.25) * a } else { 0.2 }
+        return one(polygon([(k, 0.0), (1.0 - k, 0.0), (1.0, 0.5), (1.0 - k, 1.0), (k, 1.0), (0.0, 0.5)], w, h))
+    }
+    if name == "heptagon" { return one(regular(7, 0.0 - std.f64.PI / 2.0, w, h)) }
+    if name == "octagon" {
+        let k = adjust(t, g, "adj", 0.29289)
+        let (x, y) = (k * a, k * b)
+        return one(polygon([(x, 0.0), (1.0 - x, 0.0), (1.0, y), (1.0, 1.0 - y), (1.0 - x, 1.0), (x, 1.0), (0.0, 1.0 - y), (0.0, y)], w, h))
+    }
+    if name == "plus" || name == "mathPlus" {
+        let k = if name == "plus" { adjust(t, g, "adj", 0.25) } else { 0.38 }
+        let (x, y) = (k * a, k * b)
+        return one(polygon([(x, 0.0), (1.0 - x, 0.0), (1.0 - x, y), (1.0, y), (1.0, 1.0 - y), (1.0 - x, 1.0 - y), (1.0 - x, 1.0), (x, 1.0), (x, 1.0 - y), (0.0, 1.0 - y), (0.0, y), (x, y)], w, h))
+    }
+    if name == "mathMinus" { return one(polygon([(0.13, 0.38), (0.87, 0.38), (0.87, 0.62), (0.13, 0.62)], w, h)) }
+    if name == "star4" { return one(star(4, adjust(t, g, "adj", 0.125), w, h)) }
+    if name == "star5" { return one(star(5, 0.19, w, h)) }
+    if name == "star6" { return one(star(6, adjust(t, g, "adj", 0.28868), w, h)) }
+    if name == "star8" || name == "star10" || name == "star12" || name == "star16" || name == "star24" || name == "star32" {
+        let n = number(name[4..]) ?? 8.0
+        return one(star(n.to_u64(), adjust(t, g, "adj", 0.375), w, h))
+    }
+    if name == "irregularSeal1" || name == "irregularSeal2" { return one(star(12, 0.33, w, h)) }
+    let thick = std.f64.clamp(adjust(t, g, "adj1", 0.5), 0.0, 1.0)
+    let head = std.f64.clamp(adjust(t, g, "adj2", 0.5), 0.0, 10.0)
+    if name == "rightArrow" || name == "notchedRightArrow" || name == "stripedRightArrow" { return one(polygon(arrow(w, h, thick, head), w, h)) }
+    if name == "leftArrow" { return one(polygon(turned(arrow(w, h, thick, head), 1), w, h)) }
+    if name == "downArrow" { return one(polygon(turned(arrow(h, w, thick, head), 2), w, h)) }
+    if name == "upArrow" { return one(polygon(turned(arrow(h, w, thick, head), 3), w, h)) }
+    if name == "leftRightArrow" || name == "upDownArrow" {
+        let across = name == "leftRightArrow"
+        let k = std.f64.clamp(head * least / std.f64.max(if across { w } else { h }, 0.001), 0.0, 0.5)
+        let e = (1.0 - thick) / 2.0
+        let list: Vec<(f64, f64)> = [(0.0, 0.5), (k, 0.0), (k, e), (1.0 - k, e), (1.0 - k, 0.0), (1.0, 0.5), (1.0 - k, 1.0), (1.0 - k, 1.0 - e), (k, 1.0 - e), (k, 1.0)]
+        return one(polygon(if across { list } else { turned(list, 2) }, w, h))
+    }
+    if name == "homePlate" || name == "flowChartOffpageConnector" {
+        if name != "homePlate" { return one(polygon([(0.0, 0.0), (1.0, 0.0), (1.0, 0.8), (0.5, 1.0), (0.0, 0.8)], w, h)) }
+        let k = std.f64.clamp(adjust(t, g, "adj", 0.5) * a, 0.0, 1.0)
+        return one(polygon([(0.0, 0.0), (1.0 - k, 0.0), (1.0, 0.5), (1.0 - k, 1.0), (0.0, 1.0)], w, h))
+    }
+    if name == "chevron" {
+        let k = std.f64.clamp(adjust(t, g, "adj", 0.5) * a, 0.0, 1.0)
+        return one(polygon([(0.0, 0.0), (1.0 - k, 0.0), (1.0, 0.5), (1.0 - k, 1.0), (0.0, 1.0), (k, 0.5)], w, h))
+    }
+    if name.starts_with("wedge") {
+        let x = 0.5 + adjust(t, g, "adj1", -0.20833)
+        let y = 0.5 + adjust(t, g, "adj2", 0.625)
+        if name == "wedgeEllipseCallout" {
+            let turn = std.f64.atan2((y - 0.5) * h, (x - 0.5) * w)
+            let from = std.f64.atan2(std.f64.sin(turn) * w, std.f64.cos(turn) * h)
+            let out: Vec<svg.PathCmd> = [.Move { x: x * w, y: y * h }]
+            let (s0, c0) = std.f64.sin_cos(from + 0.19)
+            out.push(.Line { x: w / 2.0 * (1.0 + c0), y: h / 2.0 * (1.0 + s0) })
+            add_arc(mut out, w / 2.0, h / 2.0, w / 2.0, h / 2.0, from + 0.19, 2.0 * std.f64.PI - 0.38, false)
+            out.push(.Close)
+            return one(out)
+        }
+        // The tail leaves the side it points to most.
+        let list: Vec<(f64, f64)> = [(0.0, 0.0)]
+        let dx = x - 0.5
+        let dy = y - 0.5
+        let upright = dy.abs() * h / std.f64.max(h, 0.001) >= dx.abs()
+        let c0: f64 = if dx < 0.0 { 0.1667 } else { 0.5833 }
+        let r0: f64 = if dy < 0.0 { 0.1667 } else { 0.5833 }
+        if upright && dy < 0.0 { list = with_tail(list, [(c0, 0.0), (x, y), (c0 + 0.25, 0.0)]) }
+        list.push((1.0, 0.0))
+        if !upright && dx > 0.0 { list = with_tail(list, [(1.0, r0), (x, y), (1.0, r0 + 0.25)]) }
+        list.push((1.0, 1.0))
+        if upright && dy >= 0.0 { list = with_tail(list, [(c0 + 0.25, 1.0), (x, y), (c0, 1.0)]) }
+        list.push((0.0, 1.0))
+        if !upright && dx <= 0.0 { list = with_tail(list, [(0.0, r0 + 0.25), (x, y), (0.0, r0)]) }
+        return one(polygon(list, w, h))
+    }
+    if name == "can" || name == "flowChartMagneticDisk" {
+        let ry = if name == "can" { least * std.f64.clamp(adjust(t, g, "adj", 0.25), 0.0, 1.0) / 2.0 } else { h / 6.0 }
+        let body: Vec<svg.PathCmd> = [.Move { x: 0.0, y: ry }]
+        add_arc(mut body, w / 2.0, ry, w / 2.0, ry, std.f64.PI, std.f64.PI, false)
+        body.push(.Line { x: w, y: h - ry })
+        add_arc(mut body, w / 2.0, h - ry, w / 2.0, ry, 0.0, std.f64.PI, false)
+        body.push(.Close)
+        let rim: Vec<svg.PathCmd> = []
+        add_arc(mut rim, w / 2.0, ry, w / 2.0, ry, 0.0, std.f64.PI, true)
+        return [Outline { cmds: move body }, Outline { cmds: move rim, filled: false }]
+    }
+    if name == "donut" {
+        let k = least * std.f64.clamp(adjust(t, g, "adj", 0.25), 0.0, 0.5)
+        let out = ellipse(w, h)
+        // Drawn the other way round, so that it stays open.
+        add_arc(mut out, w / 2.0, h / 2.0, w / 2.0 - k, h / 2.0 - k, 0.0, -2.0 * std.f64.PI, true)
+        out.push(.Close)
+        return one(out)
+    }
+    if name == "frame" {
+        let k = least * std.f64.clamp(adjust(t, g, "adj1", 0.125), 0.0, 0.5)
+        let out = box_path(w, h)
+        for p in [(k, k), (k, h - k), (w - k, h - k), (w - k, k)] { out.push(if p == (k, k) { .Move { x: p.0, y: p.1 } } else { .Line { x: p.0, y: p.1 } }) }
+        out.push(.Close)
+        return one(out)
+    }
+    if name == "arc" || name == "chord" || name == "pie" {
+        let from = adjust(t, g, "adj1", if name == "arc" { 162.0 } else { 0.0 }) * 100_000.0 / 60_000.0 * std.f64.PI / 180.0
+        let to = adjust(t, g, "adj2", if name == "arc" { 0.0 } else { 162.0 }) * 100_000.0 / 60_000.0 * std.f64.PI / 180.0
+        let sweep = std.f64.rem_euclid(to - from, 2.0 * std.f64.PI)
+        let out: Vec<svg.PathCmd> = []
+        add_arc(mut out, w / 2.0, h / 2.0, w / 2.0, h / 2.0, from, sweep, true)
+        if name == "arc" { return line_only(out) }
+        if name == "pie" { out.push(.Line { x: w / 2.0, y: h / 2.0 }) }
+        out.push(.Close)
+        return one(out)
+    }
+    if name == "leftBracket" || name == "rightBracket" || name == "leftBrace" || name == "rightBrace" || name == "bracketPair" || name == "bracePair" { return brackets(t, g, name, w, h, least) }
+    if name == "bentConnector2" { return line_only(open_line([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)], w, h)) }
+    if name.starts_with("bentConnector") {
+        let k = adjust(t, g, "adj1", 0.5)
+        return line_only(open_line([(0.0, 0.0), (k, 0.0), (k, 1.0), (1.0, 1.0)], w, h))
+    }
+    if name.starts_with("curvedConnector") { return line_only([.Move { x: 0.0, y: 0.0 }, .Cubic { c1x: w / 2.0, c1y: 0.0, c2x: w / 2.0, c2y: h, x: w, y: h }]) }
+    if name == "flowChartDocument" {
+        return one([.Move { x: 0.0, y: 0.0 }, .Line { x: w, y: 0.0 }, .Line { x: w, y: h * 0.8 }, .Cubic { c1x: w * 0.5, c1y: h * 0.8, c2x: w * 0.5, c2y: h * 1.1, x: 0.0, y: h * 0.93 }, .Close])
+    }
+    if name == "flowChartPredefinedProcess" { return [Outline { cmds: box_path(w, h) }, Outline { cmds: [.Move { x: w / 8.0, y: 0.0 }, .Line { x: w / 8.0, y: h }, .Move { x: w * 7.0 / 8.0, y: 0.0 }, .Line { x: w * 7.0 / 8.0, y: h }], filled: false }] }
+    if name == "flowChartDelay" {
+        let out: Vec<svg.PathCmd> = [.Move { x: 0.0, y: 0.0 }, .Line { x: w / 2.0, y: 0.0 }]
+        add_arc(mut out, w / 2.0, h / 2.0, w / 2.0, h / 2.0, 0.0 - std.f64.PI / 2.0, std.f64.PI, false)
+        out.push(.Line { x: 0.0, y: h })
+        out.push(.Close)
+        return one(out)
+    }
+    if name == "flowChartPunchedCard" || name == "snip1Rect" {
+        let k = if name == "snip1Rect" { adjust(t, g, "adj", 0.16667) } else { 0.2 }
+        return one(if name == "snip1Rect" { polygon([(0.0, 0.0), (1.0 - k * a, 0.0), (1.0, k * b), (1.0, 1.0), (0.0, 1.0)], w, h) } else { polygon([(0.2, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.2)], w, h) })
+    }
+    if name == "flowChartManualInput" { return one(polygon([(0.0, 0.2), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)], w, h)) }
+    if name == "round2SameRect" || name == "round1Rect" || name == "round2DiagRect" {
+        let r = least * std.f64.clamp(adjust(t, g, if name == "round1Rect" { "adj" } else { "adj1" }, 0.16667), 0.0, 0.5)
+        let top_left = name != "round1Rect"
+        let top_right = name != "round2DiagRect"
+        let low = name == "round2DiagRect"
+        let out: Vec<svg.PathCmd> = [.Move { x: 0.0, y: if top_left { r } else { 0.0 } }]
+        if top_left { add_arc(mut out, r, r, r, r, std.f64.PI, std.f64.PI / 2.0, false) }
+        out.push(.Line { x: if top_right { w - r } else { w }, y: 0.0 })
+        if top_right { add_arc(mut out, w - r, r, r, r, 0.0 - std.f64.PI / 2.0, std.f64.PI / 2.0, false) }
+        out.push(.Line { x: w, y: if low { h - r } else { h } })
+        if low { add_arc(mut out, w - r, h - r, r, r, 0.0, std.f64.PI / 2.0, false) }
+        out.push(.Line { x: 0.0, y: h })
+        out.push(.Close)
+        return one(out)
+    }
+    if name == "foldedCorner" {
+        let k = least * adjust(t, g, "adj", 0.16667)
+        return [Outline { cmds: [.Move { x: 0.0, y: 0.0 }, .Line { x: w, y: 0.0 }, .Line { x: w, y: h - k }, .Line { x: w - k, y: h }, .Line { x: 0.0, y: h }, .Close] }, Outline { cmds: [.Move { x: w - k, y: h }, .Line { x: w - k * 0.8, y: h - k * 0.8 }, .Line { x: w, y: h - k }], filled: false }]
+    }
+    if name == "cube" {
+        let k = least * adjust(t, g, "adj", 0.25)
+        return [Outline { cmds: [.Move { x: 0.0, y: k }, .Line { x: k, y: 0.0 }, .Line { x: w, y: 0.0 }, .Line { x: w, y: h - k }, .Line { x: w - k, y: h }, .Line { x: 0.0, y: h }, .Close] }, Outline { cmds: [.Move { x: 0.0, y: k }, .Line { x: w - k, y: k }, .Line { x: w - k, y: h }, .Move { x: w - k, y: k }, .Line { x: w, y: 0.0 }], filled: false }]
+    }
+    if name == "heart" {
+        return one([.Move { x: w / 2.0, y: h / 4.0 }, .Cubic { c1x: w * 0.71, c1y: 0.0 - h * 0.33, c2x: w * 1.52, c2y: h / 4.0, x: w / 2.0, y: h }, .Cubic { c1x: 0.0 - w * 0.52, c1y: h / 4.0, c2x: w * 0.29, c2y: 0.0 - h * 0.33, x: w / 2.0, y: h / 4.0 }, .Close])
+    }
+    if name == "cloud" || name == "cloudCallout" {
+        let out: Vec<svg.PathCmd> = []
+        for i in 0..10 {
+            let (s, c) = std.f64.sin_cos(i.to_f64() * std.f64.PI / 5.0)
+            add_arc(mut out, w * (0.5 + 0.32 * c), h * (0.5 + 0.3 * s), w * 0.18, h * 0.2, i.to_f64() * std.f64.PI / 5.0 - 1.3, 2.6, i == 0)
+        }
+        out.push(.Close)
+        return one(out)
+    }
+    one(box_path(w, h))
+}
+
+priv fn brackets(t: Tree, g: u32, name: str, w: f64, h: f64, least: f64) -> Vec<Outline> {
+    let pi = std.f64.PI
+    let out: Vec<svg.PathCmd> = []
+    if name == "bracketPair" {
+        let r = least * adjust(t, g, "adj", 0.16667)
+        out.push(.Move { x: r, y: h })
+        add_arc(mut out, r, h - r, r, r, pi / 2.0, pi / 2.0, false)
+        out.push(.Line { x: 0.0, y: r })
+        add_arc(mut out, r, r, r, r, pi, pi / 2.0, false)
+        out.push(.Move { x: w - r, y: 0.0 })
+        add_arc(mut out, w - r, r, r, r, 0.0 - pi / 2.0, pi / 2.0, false)
+        out.push(.Line { x: w, y: h - r })
+        add_arc(mut out, w - r, h - r, r, r, 0.0, pi / 2.0, false)
+        return line_only(out)
+    }
+    let left = name.starts_with("left") || name == "bracePair"
+    let curly = name.contains("race")
+    let ry = std.f64.min(least * adjust(t, g, if curly { "adj1" } else { "adj" }, 0.08333), h / 4.0)
+    let sides: Vec<bool> = if name == "bracePair" { [true, false] } else { [left] }
+    for is_left in sides {
+        let wide = if name == "bracePair" { least * 0.16 } else { w }
+        let x0 = if is_left { wide } else { w - wide }
+        let x1 = if is_left { 0.0 } else { w }
+        let mid = (x0 + x1) / 2.0
+        if curly {
+            out.push(.Move { x: x0, y: 0.0 })
+            out.push(.Quad { cx: mid, cy: 0.0, x: mid, y: ry })
+            out.push(.Line { x: mid, y: h / 2.0 - ry })
+            out.push(.Quad { cx: mid, cy: h / 2.0, x: x1, y: h / 2.0 })
+            out.push(.Quad { cx: mid, cy: h / 2.0, x: mid, y: h / 2.0 + ry })
+            out.push(.Line { x: mid, y: h - ry })
+            out.push(.Quad { cx: mid, cy: h, x: x0, y: h })
+        } else {
+            out.push(.Move { x: x0, y: 0.0 })
+            out.push(.Quad { cx: x1, cy: 0.0, x: x1, y: ry })
+            out.push(.Line { x: x1, y: h - ry })
+            out.push(.Quad { cx: x1, cy: h, x: x0, y: h })
+        }
+    }
+    line_only(out)
+}
+
+// ---------- outlines a file draws itself ----------
+
+/// The guides of a custom shape: names worked out one after the other.
+priv struct Guides { values: Map<str, f64> = Map.new<str, f64>() }
+
+priv fn guide(g: Guides, word: str) -> f64 {
+    if g.values.lookup_str(word) is .Some(v) { return v }
+    number(word) ?? 0.0
+}
+
+priv fn work_out(g: Guides, formula: str) -> f64 {
+    let w = formula.trim().split(" ")
+    w.retain { x => x.len() > 0 }
+    if w.len() == 0 { return 0.0 }
+    let x = if w.len() > 1 { guide(g, w[1]) } else { 0.0 }
+    let y = if w.len() > 2 { guide(g, w[2]) } else { 0.0 }
+    let z = if w.len() > 3 { guide(g, w[3]) } else { 0.0 }
+    let op: view str = w[0]
+    let angle = std.f64.PI / 10_800_000.0
+    let v = if op == "val" { x } else if op == "*/" { if z == 0.0 { 0.0 } else { x * y / z } } else if op == "+-" { x + y - z } else if op == "+/" { if z == 0.0 { 0.0 } else { (x + y) / z } }
+        else if op == "?:" { if x > 0.0 { y } else { z } } else if op == "abs" { x.abs() } else if op == "max" { std.f64.max(x, y) } else if op == "min" { std.f64.min(x, y) }
+        else if op == "pin" { if y < x { x } else if y > z { z } else { y } } else if op == "sqrt" { std.f64.sqrt(std.f64.max(x, 0.0)) } else if op == "mod" { std.f64.sqrt(x * x + y * y + z * z) }
+        else if op == "sin" { x * std.f64.sin(y * angle) } else if op == "cos" { x * std.f64.cos(y * angle) } else if op == "tan" { x * std.f64.tan(y * angle) }
+        else if op == "at2" { std.f64.atan2(y, x) / angle } else if op == "cat2" { x * std.f64.cos(std.f64.atan2(z, y)) } else if op == "sat2" { x * std.f64.sin(std.f64.atan2(z, y)) } else { 0.0 }
+    if v.is_finite() { v } else { 0.0 }
+}
+
+priv fn custom_geometry(t: Tree, id: u32, w: f64, h: f64) -> Vec<Outline> {
+    let out: Vec<Outline> = []
+    let p = t.at(t.child(id, "pathLst")).child
+    let count: u64 = 0
+    while p != 0 && out.len() < 200 {
+        if t.is(p, "path") {
+            // Coordinates count in the path's own size, or in EMU.
+            let pw = t.num(p, "w") ?? 0.0
+            let ph = t.num(p, "h") ?? 0.0
+            let bw = if pw > 0.0 { pw } else { w * 12700.0 }
+            let bh = if ph > 0.0 { ph } else { h * 12700.0 }
+            let g = Guides {}
+            let least = std.f64.min(bw, bh)
+            let known: [(str, f64); 22] = [("l", 0.0), ("t", 0.0), ("r", bw), ("b", bh), ("w", bw), ("h", bh), ("hc", bw / 2.0), ("vc", bh / 2.0), ("wd2", bw / 2.0), ("hd2", bh / 2.0), ("wd3", bw / 3.0), ("hd3", bh / 3.0), ("wd4", bw / 4.0), ("hd4", bh / 4.0), ("ss", least), ("ssd2", least / 2.0), ("ls", std.f64.max(bw, bh)), ("cd2", 10_800_000.0), ("cd4", 5_400_000.0), ("cd8", 2_700_000.0), ("3cd4", 16_200_000.0), ("wd6", bw / 6.0)]
+            for k in known { g.values.insert(k.0.clone(), k.1) }
+            for list in ["avLst", "gdLst"] {
+                let c = t.at(t.child(id, list)).child
+                while c != 0 && g.values.len() < 3000 {
+                    let v = work_out(g, t.attr(c, "fmla"))
+                    g.values.insert(t.attr(c, "name"), v)
+                    c = t.at(c).next
+                }
+            }
+            let sx = if bw > 0.0 { w / bw } else { 0.0 }
+            let sy = if bh > 0.0 { h / bh } else { 0.0 }
+            let cmds: Vec<svg.PathCmd> = []
+            let at: (f64, f64) = (0.0, 0.0)
+            let c = t.at(p).child
+            while c != 0 && count < 200_000 {
+                count += 1
+                let pts: Vec<(f64, f64)> = []
+                let k = t.at(c).child
+                while k != 0 && pts.len() < 3 {
+                    pts.push((guide(g, t.attr(k, "x")) * sx, guide(g, t.attr(k, "y")) * sy))
+                    k = t.at(k).next
+                }
+                if t.is(c, "moveTo") && pts.len() > 0 {
+                    cmds.push(.Move { x: pts[0].0, y: pts[0].1 })
+                    at = pts[0]
+                } else if t.is(c, "lnTo") && pts.len() > 0 {
+                    cmds.push(.Line { x: pts[0].0, y: pts[0].1 })
+                    at = pts[0]
+                } else if t.is(c, "quadBezTo") && pts.len() > 1 {
+                    cmds.push(.Quad { cx: pts[0].0, cy: pts[0].1, x: pts[1].0, y: pts[1].1 })
+                    at = pts[1]
+                } else if t.is(c, "cubicBezTo") && pts.len() > 2 {
+                    cmds.push(.Cubic { c1x: pts[0].0, c1y: pts[0].1, c2x: pts[1].0, c2y: pts[1].1, x: pts[2].0, y: pts[2].1 })
+                    at = pts[2]
+                } else if t.is(c, "arcTo") {
+                    let rx = guide(g, t.attr(c, "wR")) * sx
+                    let ry = guide(g, t.attr(c, "hR")) * sy
+                    let from = guide(g, t.attr(c, "stAng")) / 10_800_000.0 * std.f64.PI
+                    let sweep = std.f64.clamp(guide(g, t.attr(c, "swAng")) / 10_800_000.0 * std.f64.PI, -6.2832, 6.2832)
+                    let (s, k) = std.f64.sin_cos(from)
+                    let (cx, cy) = (at.0 - rx * k, at.1 - ry * s)
+                    if cmds.len() > 0 { add_arc(mut cmds, cx, cy, rx, ry, from, sweep, false) }
+                    let (s2, k2) = std.f64.sin_cos(from + sweep)
+                    at = (cx + rx * k2, cy + ry * s2)
+                } else if t.is(c, "close") { if cmds.len() > 0 { cmds.push(.Close) } }
+                c = t.at(c).next
+            }
+            if cmds.len() > 0 { out.push(Outline { cmds: move cmds, filled: !t.attr_is(p, "fill", "none"), stroked: t.attr_on(p, "stroke", true) }) }
+        }
+        p = t.at(p).next
+    }
+    out
+}
+
+test "every preset with a name draws something inside or near its box" {
+    let t = read_tree(b"<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>")
+    for name in ["rect", "roundRect", "ellipse", "triangle", "star5", "rightArrow", "upArrow", "leftRightArrow", "chevron", "can", "donut", "arc", "leftBrace", "bracketPair", "cloud", "heart", "wedgeRectCallout", "wedgeEllipseCallout", "round2SameRect", "cube", "nonsense"] {
+        let got = preset(t, t.top(), name, 100.0, 50.0)
+        assert got.len() > 0 && got[0].cmds.len() > 1
+        let p = svg.path_buf_new(1)
+        p.cmds = got[0].cmds.clone()
+        let b = svg.path_bbox(p)
+        // Control points of curves count, and those lie outside.
+        assert b.max_x <= 160.0 && b.min_x >= -60.0 && b.max_y <= 80.0
+    }
+}

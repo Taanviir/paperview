@@ -1,0 +1,22 @@
+/// Word documents as pages.
+///
+/// `word.open(move data, mut book)` lays a whole document out. To show the first pages sooner, take
+/// `let job = word.start(data, word.Options {})?`, then `job.more(2, mut book)` and later
+/// `job.more(std.u64.MAX, mut book)`, and read `job.doc` and `job.done` in between. Page counts in
+/// headers are those Word last saved until the job is done.
+///
+/// To add a signature, `Doc.hang` finds the paragraph to hang it from and `word.stamp` writes it
+/// into a copy of the file.
+namespace word
+
+test "a tree keeps names, attributes and text" {
+    let t = read_tree(b"<?xml version=\"1.0\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:p a=\"1\"><w:t xml:space=\"preserve\"> </w:t><w:t>x &amp; y</w:t></w:p>\n<w:p w:val=\"12pt\"/></w:document>")
+    let r = t.top()
+    assert t.is(r, "document") && t.at(r).space == .Word
+    let p = t.child(r, "p")
+    let a = t.child(p, "t")
+    assert t.text(a) == " " && t.text(t.at(a).next) == "x & y"
+    let q = t.at(p).next
+    assert t.is(q, "p") && t.twips(q, "val") == .Some(12.0)
+    assert t.int(p, "a") == .Some(1) && t.at(p).end > t.at(a).end
+}

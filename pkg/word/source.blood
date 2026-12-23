@@ -1,0 +1,184 @@
+/// Everything in the file that stays the same while pages are made, and the document's settings.
+namespace word
+
+/// One XML part with text in it, and what it refers to.
+pub struct Story { tree: Tree = Tree {}, rels: Vec<Rel> = [], name: str = "" }
+
+pub struct Source {
+    files: Files
+    main: Story
+    theme: Theme
+    styles: Styles
+    nums: Numbering
+    settings: Settings
+    footnotes: Story
+    endnotes: Story
+    /// Every `w:p` of the main part, in the order of the file.
+    paras: Vec<u32>
+    sections: Vec<Section>
+    /// The `sectPr` of each section.
+    ends: Vec<u32>
+}
+
+@derive(Copy, Eq)
+pub enum Restart { Never, Section, Page }
+
+@derive(Copy)
+pub struct NoteLook { format: u32 = 0, start: i64 = 1, restart: Restart = .Never }
+
+pub struct Settings {
+    tab: f64 = 36.0
+    odd_even: bool = false
+    /// 15 for Word 2013 and later. Files that do not say are from before 2010.
+    mode: i64 = 12
+    mirror: bool = false
+    gutter_top: bool = false
+    foot: NoteLook = NoteLook {}
+    end: NoteLook = NoteLook { format: 1 }
+    /// The table grid counts for single-spaced lines only.
+    no_leading: bool = false
+    split_break: bool = false
+    background: bool = false
+    /// Space below one paragraph and above the next add up. If not, the larger counts, as on the web.
+    sums: bool = false
+    /// Space before a paragraph goes at the top of a page that follows a page break.
+    drop_before_after_break: bool = false
+}
+
+/// Formats notes can be numbered in, by index.
+priv const NOTE_FORMATS: [str; 10] = ["decimal", "lowerRoman", "upperRoman", "lowerLetter", "upperLetter", "chicago", "decimalEnclosedCircle", "chineseCounting", "decimalFullWidth", "ideographTraditional"]
+
+priv fn read_note_look(t: Tree, id: u32, base: NoteLook) -> NoteLook {
+    let out = base
+    if id == 0 { return out }
+    let f = t.child(id, "numFmt")
+    if f != 0 {
+        let name = t.attr(f, "val")
+        for i in 0..NOTE_FORMATS.len() { if NOTE_FORMATS[i] == name { out.format = i.to_u32() } }
+    }
+    if t.int(t.child(id, "numStart"), "val") is .Some(v) { out.start = std.num.clamp<i64>(v, 0, 1_000_000) }
+    let r = t.child(id, "numRestart")
+    if r != 0 { out.restart = if t.attr_is(r, "val", "eachPage") { .Page } else if t.attr_is(r, "val", "eachSect") { .Section } else { .Never } }
+    out
+}
+
+priv fn read_settings(t: Tree, mut th: Theme) -> Settings {
+    let s = Settings {}
+    let top = t.top()
+    if top == 0 { return s }
+    s.tab = std.f64.clamp(t.twips(t.child(top, "defaultTabStop"), "val") ?? 36.0, 0.0, 800.0)
+    if s.tab < 1.0 { s.tab = 36.0 }
+    s.odd_even = t.flag(top, "evenAndOddHeaders") ?? false
+    s.mirror = t.flag(top, "mirrorMargins") ?? false
+    s.gutter_top = t.flag(top, "gutterAtTop") ?? false
+    s.background = t.flag(top, "displayBackgroundShape") ?? false
+    s.foot = read_note_look(t, t.child(top, "footnotePr"), s.foot)
+    s.end = read_note_look(t, t.child(top, "endnotePr"), s.end)
+    let compat = t.child(top, "compat")
+    s.split_break = t.flag(compat, "splitPgBreakAndParaMark") ?? false
+    s.sums = t.flag(compat, "doNotUseHTMLParagraphAutoSpacing") ?? false
+    s.no_leading = t.flag(compat, "noLeading") ?? false
+    s.drop_before_after_break = t.flag(compat, "suppressSpBfAfterPgBrk") ?? false
+    let c = t.at(compat).child
+    while c != 0 {
+        if t.is(c, "compatSetting") && t.attr_is(c, "name", "compatibilityMode") { s.mode = t.int(c, "val") ?? 12 }
+        c = t.at(c).next
+    }
+    let map = t.child(top, "clrSchemeMapping")
+    if map != 0 {
+        let names = ["bg1", "t1", "bg2", "t2"]
+        for i in 0..4 {
+            if t.raw(map, names[i]) is .Some(v) {
+                let at: u64 = if std.bytes.eq(v, b"dark1") { 0 } else if std.bytes.eq(v, b"light1") { 1 } else if std.bytes.eq(v, b"dark2") { 2 } else if std.bytes.eq(v, b"light2") { 3 } else { th.map[i] }
+                th.map[i] = at
+            }
+        }
+    }
+    s
+}
+
+priv fn open_story(f: Files, name: str) -> Story {
+    if name.len() == 0 { return Story {} }
+    Story { tree: f.tree(name), rels: f.rels(name), name: name.clone() }
+}
+
+priv fn open_source(data: [u8]) -> Source fails { Error } {
+    let f = open_files(data)?
+    let name = f.main_part()?
+    let main = open_story(f, name)
+    let body = main.tree.child(main.tree.top(), "body")
+    if body == 0 { fail if main.tree.top() == 0 { Error.Malformed } else { Error.NotWord } }
+    let th = read_theme(f.tree(rel_target(main.rels, "/theme")))
+    let settings = read_settings(f.tree(rel_target(main.rels, "/settings")), mut th)
+    let styles = read_styles(f.tree(rel_target(main.rels, "/styles")), th)
+    let nums = read_numbering(f.tree(rel_target(main.rels, "/numbering")), th)
+    settle_styles(mut styles, nums)
+    let footnotes = open_story(f, rel_target(main.rels, "/footnotes"))
+    let endnotes = open_story(f, rel_target(main.rels, "/endnotes"))
+    let paras: Vec<u32> = []
+    for i in 0..main.tree.nodes.len() {
+        let n = main.tree.nodes[i]
+        if n.space is .Word && n.name_to == n.name_from + 1 && main.tree.src[n.name_from.to_u64()] == 'p' { paras.push(i.to_u32()) }
+    }
+    let ends: Vec<u32> = []
+    let sections = read_sections(main, th, settings, mut ends)
+    Source { sections: move sections, ends: move ends, files: move f, main: move main, theme: move th, styles: move styles, nums: move nums, settings, footnotes: move footnotes, endnotes: move endnotes, paras: move paras }
+}
+
+/// The number of a paragraph of the main part.
+priv fn para_number(s: Source, node: u32) -> Option<u32> {
+    let lo: u64 = 0
+    let hi = s.paras.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if s.paras[mid] < node { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < s.paras.len() && s.paras[lo] == node { .Some(lo.to_u32()) } else { .None }
+}
+
+priv const MAX_EMBEDDED: u64 = 64
+
+/// Gives the book the fonts the file carries. Word scrambles their first bytes with a key it keeps
+/// beside them.
+priv fn add_fonts(src: Source, mut book: layout.Book) {
+    let name = rel_target(src.main.rels, "/fontTable")
+    if name.len() == 0 { return }
+    let t = src.files.tree(name)
+    let rels: Vec<Rel> = src.files.rels(name)
+    if rels.len() == 0 { return }
+    let styles: [(str, bool, bool); 4] = [("embedRegular", false, false), ("embedBold", true, false), ("embedItalic", false, true), ("embedBoldItalic", true, true)]
+    let count: u64 = 0
+    let c = t.at(t.top()).child
+    while c != 0 {
+        for s in styles {
+            let e = t.child(c, s.0)
+            if e == 0 || count >= MAX_EMBEDDED { continue }
+            count += 1
+            let data = src.files.part(rel_by_id(rels, t.attr(e, "id")))
+            if data.len() < 100 { continue }
+            unscramble(mut data, t.attr(e, "fontKey"))
+            let _ = try book.add(t.attr(c, "name"), s.1, s.2, move data)
+        }
+        c = t.at(c).next
+    }
+}
+
+priv fn unscramble(mut data: Vec<u8>, key: str) {
+    let k: Vec<u8> = []
+    let high: Option<u32> = .None
+    for i in 0..key.len() {
+        let .Some(d) = hex_digit(key.byte(i)) else { continue }
+        if high is .Some(h) {
+            k.push(((h << 4) | d).to_u8())
+            high = .None
+        } else { high = .Some(d) }
+    }
+    if k.len() != 16 { return }
+    for i in 0..std.num.min<u64>(32, data.len()) { data[i] = data[i] ^ k[15 - i % 16] }
+}
+
+test "a font's first bytes come back with its key" {
+    let d: Vec<u8> = Vec.filled<u8>(40, 0)
+    unscramble(mut d, "{00112233-4455-6677-8899-AABBCCDDEEFF}")
+    assert d[0] == 0xFF && d[15] == 0 && d[16] == 0xFF && d[31] == 0 && d[32] == 0
+}

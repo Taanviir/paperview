@@ -1,0 +1,573 @@
+/// Pictures, shapes and text boxes: what the file says about them.
+namespace word
+
+@derive(Copy, Eq)
+pub enum Wrap { None, Square, TopBottom }
+
+@derive(Copy, Eq)
+pub enum WrapSide { Both, Left, Right, Largest }
+
+/// Something drawn: in the line, or floating at a place of its own.
+pub struct Art {
+    w: f64
+    h: f64
+    /// Room the drawing takes past its own box: left, top, right, bottom.
+    extra: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    link: str = ""
+    float: bool = false
+    from_x: Origin = .Column
+    from_y: Origin = .Paragraph
+    align_x: Side = .None
+    align_y: Side = .None
+    x: f64 = 0.0
+    y: f64 = 0.0
+    /// A place or size as a share of what it is measured from.
+    share_x: Option<f64> = .None
+    share_y: Option<f64> = .None
+    share_w: Option<(f64, Origin)> = .None
+    share_h: Option<(f64, Origin)> = .None
+    wrap: Wrap = .None
+    side: WrapSide = .Both
+    /// Left, top, right, bottom.
+    pads: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    behind: bool = false
+    order: i64 = 0
+    /// Kept inside the table cell it is anchored in.
+    in_cell: bool = true
+    /// A rule across the whole width.
+    full: bool = false
+    /// A frame or a table set apart: as wide and tall as what it holds, unless this says.
+    frame: Option<Frame> = .None
+    shape: Shape
+}
+
+pub struct Shape {
+    x: f64 = 0.0
+    y: f64 = 0.0
+    w: f64 = 0.0
+    h: f64 = 0.0
+    /// Clockwise, in degrees.
+    turn: f64 = 0.0
+    flip_x: bool = false
+    flip_y: bool = false
+    kind: ShapeKind
+    outlines: Vec<Outline> = []
+    fill: Option<page.Paint> = .None
+    stroke: Option<Pen> = .None
+    text: Option<TextBox> = .None
+}
+
+pub enum ShapeKind {
+    Empty
+    Plain
+    /// An index into `Shelf.images`, and how much of it is cut off each side: left, top, right, bottom.
+    Picture { image: u32, crop: [f64; 4], alpha: f64 }
+    /// A picture this package cannot read: an empty frame.
+    Missing
+    Group { parts: Vec<Shape>, w: f64, h: f64 }
+    /// Text stretched to fill the box.
+    Banner { text: str, look: layout.Style, alpha: f64 }
+    /// Ops in the shape's own box.
+    Drawn { page: page.Page, w: f64, h: f64 }
+}
+
+pub struct Outline { cmds: Vec<svg.PathCmd>, filled: bool = true, stroked: bool = true }
+
+pub struct Pen { width: f64, color: svg.Rgba8, dash: Vec<f64> = [], head: bool = false, tail: bool = false, round: bool = false }
+
+pub struct TextBox { blocks: Vec<Block>, insets: [f64; 4] = [7.2, 3.6, 7.2, 3.6], anchor: Anchor = .Top, turn: Turn = .None, fits: bool = false, wrap: bool = true }
+
+priv const MAX_ARTS: u64 = 50_000
+priv const MAX_PIXELS: u64 = 400_000_000
+
+/// A `w:drawing`, `w:pict` or `w:object`: added to the shelf, and to the text where it stands.
+priv fn read_drawing(src: Source, story: Story, id: u32, depth: u32, mut shelf: Shelf, mut b: Builder) needs { layout.FontFiles } {
+    let t: view Tree = story.tree
+    if depth > MAX_NESTING { return }
+    if !t.is(id, "drawing") {
+        read_vml(src, story, id, depth, mut shelf, mut b)
+        return
+    }
+    let c = t.at(id).child
+    while c != 0 {
+        if t.is(c, "inline") || t.is(c, "anchor") {
+            let art = read_placed(src, story, c, depth, mut shelf)
+            put_art(move art, mut shelf, mut b)
+        }
+        c = t.at(c).next
+    }
+}
+
+priv fn put_art(move art: Art, mut shelf: Shelf, mut b: Builder) {
+    if shelf.arts.len() >= MAX_ARTS { return }
+    let at = shelf.arts.len().to_u32()
+    let w = art.w + art.extra[0] + art.extra[2]
+    let h = art.h + art.extra[1] + art.extra[3]
+    if art.float { b.mark(.Float(at)) } else {
+        b.para.pieces.push(.Space { id: at, w, h })
+        b.len += 3
+        b.joins = false
+    }
+    shelf.arts.push(move art)
+}
+
+priv fn read_placed(src: Source, story: Story, id: u32, depth: u32, mut shelf: Shelf) -> Art needs { layout.FontFiles } {
+    let t: view Tree = story.tree
+    let e = t.child(id, "extent")
+    let a = Art { shape: Shape { kind: .Empty }, w: std.f64.clamp(t.emu(e, "cx") ?? 0.0, 0.0, 10_000.0), h: std.f64.clamp(t.emu(e, "cy") ?? 0.0, 0.0, 10_000.0) }
+    let x = t.child(id, "effectExtent")
+    let sides = ["l", "t", "r", "b"]
+    for i in 0..4 { a.extra[i] = std.f64.clamp(t.emu(x, sides[i]) ?? 0.0, 0.0, 400.0) }
+    let click = t.child(t.child(id, "docPr"), "hlinkClick")
+    if click != 0 { a.link = rel_by_id(story.rels, t.attr(click, "id")) }
+    if t.is(id, "anchor") {
+        a.float = true
+        a.behind = t.attr_on(id, "behindDoc", false)
+        a.order = t.int(id, "relativeHeight") ?? 0
+        a.in_cell = t.attr_on(id, "layoutInCell", true)
+        let names = ["distL", "distT", "distR", "distB"]
+        for i in 0..4 { a.pads[i] = std.f64.clamp(t.emu(id, names[i]) ?? 0.0, 0.0, 400.0) }
+        if t.attr_on(id, "simplePos", false) {
+            let p = t.child(id, "simplePos")
+            a.from_x = .Page
+            a.from_y = .Page
+            a.x = t.emu(p, "x") ?? 0.0
+            a.y = t.emu(p, "y") ?? 0.0
+        } else {
+            read_place(t, t.child(id, "positionH"), .Column, mut a.from_x, mut a.align_x, mut a.x, mut a.share_x)
+            read_place(t, t.child(id, "positionV"), .Paragraph, mut a.from_y, mut a.align_y, mut a.y, mut a.share_y)
+        }
+        // `positionH` may stand in an AlternateContent, with the share in its choice.
+        let c = t.at(id).child
+        while c != 0 {
+            if t.is(c, "AlternateContent") {
+                let k = t.at(t.choice(c)).child
+                while k != 0 {
+                    if t.is(k, "positionH") { read_place(t, k, .Column, mut a.from_x, mut a.align_x, mut a.x, mut a.share_x) }
+                    if t.is(k, "positionV") { read_place(t, k, .Paragraph, mut a.from_y, mut a.align_y, mut a.y, mut a.share_y) }
+                    k = t.at(k).next
+                }
+            }
+            if t.is(c, "wrapSquare") || t.is(c, "wrapTight") || t.is(c, "wrapThrough") {
+                a.wrap = .Square
+                a.side = if t.attr_is(c, "wrapText", "left") { .Left } else if t.attr_is(c, "wrapText", "right") { .Right } else if t.attr_is(c, "wrapText", "largest") { .Largest } else { .Both }
+            }
+            if t.is(c, "wrapTopAndBottom") { a.wrap = .TopBottom }
+            if t.is(c, "sizeRelH") {
+                let v = number_in(t, t.child(c, "pctWidth")) / 100_000.0
+                if v > 0.0 { a.share_w = .Some((v, read_origin(t.raw(c, "relativeFrom"), .Page))) }
+            }
+            if t.is(c, "sizeRelV") {
+                let v = number_in(t, t.child(c, "pctHeight")) / 100_000.0
+                if v > 0.0 { a.share_h = .Some((v, read_origin(t.raw(c, "relativeFrom"), .Page))) }
+            }
+            c = t.at(c).next
+        }
+    }
+    // Text that runs around a drawing cannot also run over it.
+    if !(a.wrap is .None) { a.behind = false }
+    let data = t.path(id, "graphic/graphicData")
+    a.shape = read_graphic(src, story, data, a.w, a.h, depth + 1, mut shelf)
+    a
+}
+
+priv fn number_in(t: Tree, id: u32) -> f64 { if id == 0 { 0.0 } else { number(std.bytes.of_str(t.text(id))) ?? 0.0 } }
+
+priv fn read_place(t: Tree, id: u32, absent: Origin, mut origin: Origin, mut side: Side, mut at: f64, mut part: Option<f64>) {
+    if id == 0 { return }
+    origin = read_origin(t.raw(id, "relativeFrom"), absent)
+    let c = t.at(id).child
+    while c != 0 {
+        if t.is(c, "posOffset") { at = number_in(t, c) / 12700.0 }
+        else if t.is(c, "align") { side = read_side(.Some(std.bytes.of_str(t.text(c).trim()))) }
+        else if t.is(c, "pctPosHOffset") || t.is(c, "pctPosVOffset") { part = .Some(number_in(t, c) / 100_000.0) }
+        c = t.at(c).next
+    }
+}
+
+/// What a `graphicData` holds, `w` by `h`.
+priv fn read_graphic(src: Source, story: Story, id: u32, w: f64, h: f64, depth: u32, mut shelf: Shelf) -> Shape needs { layout.FontFiles } {
+    let t: view Tree = story.tree
+    let c = t.at(id).child
+    while c != 0 {
+        let s = Shape { kind: .Empty, w, h }
+        if t.is(c, "chart") {
+            s.kind = read_chart(src, story, t.attr(c, "id"), w, h)
+            return s
+        }
+        if t.is(c, "relIds") { return read_diagram(src, story, t.attr(c, "dm"), w, h, depth, mut shelf) }
+        if read_shape(src, story, c, depth, mut shelf) is .Some(found) {
+            let r = found.clone()
+            // The outer size wins over the one the shape remembers.
+            r.x = 0.0
+            r.y = 0.0
+            let quarter = std.f64.rem_euclid(r.turn, 180.0) > 45.0 && std.f64.rem_euclid(r.turn, 180.0) < 135.0
+            // Outlines were made for the size it remembers.
+            let (ow, oh) = (r.w, r.h)
+            if quarter {
+                r.w = h
+                r.h = w
+                r.x = (w - h) / 2.0
+                r.y = (h - w) / 2.0
+            } else {
+                r.w = w
+                r.h = h
+            }
+            fit_outlines(mut r, ow, oh)
+            return r
+        }
+        c = t.at(c).next
+    }
+    Shape { w, h, kind: .Missing }
+}
+
+priv fn fit_outlines(mut s: Shape, w: f64, h: f64) {
+    if w <= 0.0 && h <= 0.0 || (w - s.w).abs() < 0.01 && (h - s.h).abs() < 0.01 { return }
+    let m = page.scale(if w > 0.0 { s.w / w } else { 1.0 }, if h > 0.0 { s.h / h } else { 1.0 })
+    for i in 0..s.outlines.len() { s.outlines[i].cmds = moved(s.outlines[i].cmds, m) }
+}
+
+priv fn moved(cmds: [svg.PathCmd], m: page.Matrix) -> Vec<svg.PathCmd> {
+    let out: Vec<svg.PathCmd> = Vec.with_capacity<svg.PathCmd>(cmds.len())
+    for c in cmds {
+        out.push(match c {
+            .Move { x, y } => {
+                let p = page.apply(m, x, y)
+                svg.PathCmd.Move { x: p.0, y: p.1 }
+            }
+            .Line { x, y } => {
+                let p = page.apply(m, x, y)
+                svg.PathCmd.Line { x: p.0, y: p.1 }
+            }
+            .Quad { cx, cy, x, y } => {
+                let a = page.apply(m, cx, cy)
+                let p = page.apply(m, x, y)
+                svg.PathCmd.Quad { cx: a.0, cy: a.1, x: p.0, y: p.1 }
+            }
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => {
+                let a = page.apply(m, c1x, c1y)
+                let b = page.apply(m, c2x, c2y)
+                let p = page.apply(m, x, y)
+                svg.PathCmd.Cubic { c1x: a.0, c1y: a.1, c2x: b.0, c2y: b.1, x: p.0, y: p.1 }
+            }
+            .Close => svg.PathCmd.Close
+        })
+    }
+    out
+}
+
+/// The place and turn an `xfrm` gives.
+priv fn read_frame_of(t: Tree, x: u32, mut s: Shape) {
+    if x == 0 { return }
+    s.turn = std.f64.rem_euclid((t.num(x, "rot") ?? 0.0) / 60_000.0, 360.0)
+    s.flip_x = t.attr_on(x, "flipH", false)
+    s.flip_y = t.attr_on(x, "flipV", false)
+    let o = t.child(x, "off")
+    s.x = std.f64.clamp(t.emu(o, "x") ?? 0.0, -1.0e6, 1.0e6)
+    s.y = std.f64.clamp(t.emu(o, "y") ?? 0.0, -1.0e6, 1.0e6)
+    let e = t.child(x, "ext")
+    s.w = std.f64.clamp(t.emu(e, "cx") ?? 0.0, 0.0, 1.0e6)
+    s.h = std.f64.clamp(t.emu(e, "cy") ?? 0.0, 0.0, 1.0e6)
+}
+
+priv fn read_shape(src: Source, story: Story, id: u32, depth: u32, mut shelf: Shelf) -> Option<Shape> needs { layout.FontFiles } {
+    let t: view Tree = story.tree
+    if depth > MAX_NESTING { return .None }
+    if t.is(id, "AlternateContent") {
+        let c = t.at(t.choice(id)).child
+        while c != 0 {
+            if read_shape(src, story, c, depth + 1, mut shelf) is .Some(s) { return .Some(s.clone()) }
+            c = t.at(c).next
+        }
+        return .None
+    }
+    let s = Shape { kind: .Empty }
+    if t.is(id, "pic") {
+        let p = t.child(id, "spPr")
+        read_frame_of(t, t.child(p, "xfrm"), mut s)
+        s.kind = read_picture(src, story, t.child(id, "blipFill"), mut shelf)
+        s.stroke = read_pen(t, t.child(p, "ln"), src.theme, BLACK, .None)
+        s.outlines = read_geometry(t, p, s.w, s.h)
+        return .Some(s)
+    }
+    if t.is(id, "wsp") || t.is(id, "sp") || t.is(id, "cxnSp") {
+        let p = t.child(id, "spPr")
+        read_frame_of(t, t.child(p, "xfrm"), mut s)
+        s.kind = .Plain
+        let style = t.child(id, "style")
+        read_looks(src, story, p, style, mut s, mut shelf)
+        let box = t.path(id, "txbx/txbxContent")
+        let props = t.child(id, "bodyPr")
+        if props == 0 { props = t.child(t.child(id, "txBody"), "bodyPr") }
+        if box != 0 || t.child(id, "txBody") != 0 {
+            let around = Around { depth }
+            let f = t.at(t.child(style, "fontRef")).child
+            if art_color(t, f, src.theme, BLACK) is .Some(c) { around.run.color = .Some(.Is(c)) }
+            around.behind = match s.fill { .Some(.Solid { color }) => .Some(color), _ => .None }
+            let blocks: Vec<Block> = []
+            if box != 0 { read_blocks(src, story, box, around, mut shelf, mut blocks) } else { read_art_text(t, t.child(id, "txBody"), src.theme, around, mut blocks) }
+            s.text = .Some(read_text_box(t, props, move blocks))
+        }
+        return .Some(s)
+    }
+    if t.is(id, "wgp") || t.is(id, "grpSp") || t.is(id, "wpc") || t.is(id, "spTree") {
+        let x = t.child(t.child(id, "grpSpPr"), "xfrm")
+        read_frame_of(t, x, mut s)
+        let o = t.child(x, "chOff")
+        let e = t.child(x, "chExt")
+        let (ox, oy) = (t.emu(o, "x") ?? 0.0, t.emu(o, "y") ?? 0.0)
+        let parts: Vec<Shape> = []
+        let c = t.at(id).child
+        while c != 0 && parts.len() < 5000 {
+            if read_shape(src, story, c, depth + 1, mut shelf) is .Some(found) {
+                let k = found.clone()
+                k.x -= ox
+                k.y -= oy
+                parts.push(move k)
+            }
+            c = t.at(c).next
+        }
+        s.kind = .Group { parts: move parts, w: t.emu(e, "cx") ?? s.w, h: t.emu(e, "cy") ?? s.h }
+        return .Some(s)
+    }
+    if t.is(id, "graphicFrame") {
+        read_frame_of(t, t.child(id, "xfrm"), mut s)
+        let k = read_graphic(src, story, t.path(id, "graphic/graphicData"), s.w, s.h, depth + 1, mut shelf)
+        return .Some(Shape { x: s.x, y: s.y, ..k })
+    }
+    .None
+}
+
+priv fn read_text_box(t: Tree, props: u32, move blocks: Vec<Block>) -> TextBox {
+    let b = TextBox { blocks: move blocks }
+    if props == 0 { return b }
+    let names = ["lIns", "tIns", "rIns", "bIns"]
+    for i in 0..4 { if t.emu(props, names[i]) is .Some(v) { b.insets[i] = std.f64.clamp(v, 0.0, 1000.0) } }
+    b.anchor = if t.attr_is(props, "anchor", "ctr") { .Center } else if t.attr_is(props, "anchor", "b") { .Bottom } else { .Top }
+    b.turn = if t.attr_is(props, "vert", "vert270") { .Up } else if t.attr_is(props, "vert", "vert") || t.attr_is(props, "vert", "eaVert") { .Down } else { .None }
+    b.fits = t.child(props, "spAutoFit") != 0
+    b.wrap = !t.attr_is(props, "wrap", "none")
+    b
+}
+
+/// Outline, fill and line of a shape, from its own properties over those of its style.
+priv fn read_looks(src: Source, story: Story, p: u32, style: u32, mut s: Shape, mut shelf: Shelf) {
+    let t: view Tree = story.tree
+    s.outlines = read_geometry(t, p, s.w, s.h)
+    let fill = fill_node(t, p)
+    let own = BLACK
+    if fill != 0 {
+        if t.is(fill, "blipFill") {
+            s.kind = read_picture(src, story, fill, mut shelf)
+        } else { s.fill = read_fill(t, fill, src.theme, own, s.w, s.h) }
+    } else {
+        let r = t.child(style, "fillRef")
+        let k = t.int(r, "idx") ?? 0
+        if k > 0 && k < 1000 {
+            let c = art_color(t, t.at(r).child, src.theme, own) ?? own
+            s.fill = .Some(.Solid { color: c })
+            let th: view Tree = src.theme.tree
+            let f = th.at(src.theme.fills).child
+            for _ in 1..std.num.min<i64>(k, 10) { if f != 0 { f = th.at(f).next } }
+            if f != 0 && src.theme.fills != 0 { if read_fill(th, f, src.theme, c, s.w, s.h) is .Some(x) { s.fill = .Some(x.clone()) } }
+        }
+    }
+    let r = t.child(style, "lnRef")
+    let k = t.int(r, "idx") ?? 0
+    let base: Option<Pen> = .None
+    let c = art_color(t, t.at(r).child, src.theme, own) ?? own
+    if k > 0 {
+        let th: view Tree = src.theme.tree
+        let l = th.at(src.theme.lines).child
+        for _ in 1..std.num.min<i64>(k, 10) { if l != 0 { l = th.at(l).next } }
+        base = if src.theme.lines != 0 { read_pen(th, l, src.theme, c, .None) } else { .None }
+        if base.is_none() { base = .Some(Pen { width: 0.75, color: c }) }
+    }
+    s.stroke = read_pen(t, t.child(p, "ln"), src.theme, c, move base)
+}
+
+/// The fill among a shape's properties, or 0.
+priv fn fill_node(t: Tree, p: u32) -> u32 {
+    let c = t.at(p).child
+    while c != 0 {
+        if t.is(c, "solidFill") || t.is(c, "gradFill") || t.is(c, "blipFill") || t.is(c, "pattFill") || t.is(c, "noFill") { return c }
+        c = t.at(c).next
+    }
+    0
+}
+
+priv fn read_fill(t: Tree, id: u32, th: Theme, own: svg.Rgba8, w: f64, h: f64) -> Option<page.Paint> {
+    if t.is(id, "solidFill") {
+        let .Some(c) = art_color(t, t.at(id).child, th, own) else { return .None }
+        return .Some(.Solid { color: c })
+    }
+    if t.is(id, "pattFill") {
+        let a = art_color(t, t.at(t.child(id, "fgClr")).child, th, own) ?? BLACK
+        let b = art_color(t, t.at(t.child(id, "bgClr")).child, th, own) ?? WHITE
+        return .Some(.Solid { color: mix(b, a, 0.4) })
+    }
+    if t.is(id, "gradFill") {
+        let stops: Vec<page.Stop> = []
+        let c = t.at(t.child(id, "gsLst")).child
+        while c != 0 && stops.len() < 100 {
+            if art_color(t, t.at(c).child, th, own) is .Some(color) { stops.push(page.Stop { at: std.f64.clamp(share(t, c, "pos"), 0.0, 1.0), color }) }
+            c = t.at(c).next
+        }
+        if stops.len() == 0 { return .None }
+        stops.sort_by { a, b => if a.at < b.at { Ordering.Less } else if a.at > b.at { Ordering.Greater } else { Ordering.Equal } }
+        let path = t.child(id, "path")
+        if path != 0 {
+            let r = std.f64.hypot(w, h) / 2.0
+            let f = t.child(path, "fillToRect")
+            let cx = w * (share(t, f, "l") + 1.0 - share(t, f, "r")) / 2.0
+            let cy = h * (share(t, f, "t") + 1.0 - share(t, f, "b")) / 2.0
+            return .Some(.Radial { x0: cx, y0: cy, r0: 0.0, x1: cx, y1: cy, r1: r, stops: move stops, extend_start: true, extend_end: true, m: page.identity() })
+        }
+        let turn = (t.num(t.child(id, "lin"), "ang") ?? 0.0) / 60_000.0 * std.f64.PI / 180.0
+        let (sin, cos) = std.f64.sin_cos(turn)
+        let half = (w * cos.abs() + h * sin.abs()) / 2.0
+        return .Some(.Linear { x0: w / 2.0 - cos * half, y0: h / 2.0 - sin * half, x1: w / 2.0 + cos * half, y1: h / 2.0 + sin * half, stops: move stops, extend_start: true, extend_end: true, m: page.identity() })
+    }
+    .None
+}
+
+priv fn read_pen(t: Tree, id: u32, th: Theme, own: svg.Rgba8, move base: Option<Pen>) -> Option<Pen> {
+    if id == 0 { return base }
+    let f = fill_node(t, id)
+    if f != 0 && t.is(f, "noFill") { return .None }
+    if f == 0 && base.is_none() && !t.has(id, "w") { return .None }
+    let pen = base.clone() ?? Pen { width: 0.75, color: own }
+    if f != 0 {
+        match read_fill(t, f, th, own, 1.0, 1.0) {
+            .Some(.Solid { color }) => { pen.color = color }
+            .Some(.Linear { stops, .. }) => { pen.color = stops[0].color }
+            _ => {}
+        }
+    } else if base.is_none() { return .None }
+    if t.emu(id, "w") is .Some(w) { pen.width = std.f64.clamp(w, 0.1, 500.0) }
+    let d = t.raw_or(t.child(id, "prstDash"), "val", b"")
+    let w = pen.width
+    pen.dash = if d.len() == 0 { pen.dash.clone() } else if std.bytes.eq(d, b"solid") { [] } else { dashes(d, w) }
+    let head = t.child(id, "headEnd")
+    let tail = t.child(id, "tailEnd")
+    pen.head = head != 0 && !t.attr_is(head, "type", "none") && t.has(head, "type")
+    pen.tail = tail != 0 && !t.attr_is(tail, "type", "none") && t.has(tail, "type")
+    pen.round = t.attr_is(id, "cap", "rnd")
+    .Some(pen)
+}
+
+priv fn dashes(name: [u8], w: f64) -> Vec<f64> {
+    let k: Vec<f64> = if std.bytes.eq(name, b"dot") || std.bytes.eq(name, b"sysDot") || std.bytes.eq(name, b"1 1") { [1.0, 1.0] }
+        else if std.bytes.eq(name, b"lgDash") || std.bytes.eq(name, b"longdash") { [8.0, 3.0] }
+        else if std.bytes.eq(name, b"dashDot") || std.bytes.eq(name, b"dashdot") { [4.0, 3.0, 1.0, 3.0] }
+        else if std.bytes.eq(name, b"lgDashDot") || std.bytes.eq(name, b"longdashdot") { [8.0, 3.0, 1.0, 3.0] }
+        else if std.bytes.eq(name, b"lgDashDotDot") || std.bytes.eq(name, b"longdashdotdot") { [8.0, 3.0, 1.0, 3.0, 1.0, 3.0] }
+        else if std.bytes.eq(name, b"sysDash") || std.bytes.eq(name, b"3 1") { [3.0, 1.0] }
+        else if std.bytes.eq(name, b"sysDashDot") { [3.0, 1.0, 1.0, 1.0] }
+        else { [4.0, 3.0] }
+    for x in mut k { x *= std.f64.max(w, 0.5) }
+    k
+}
+
+// ---------- pictures ----------
+
+priv fn read_picture(src: Source, story: Story, id: u32, mut shelf: Shelf) -> ShapeKind {
+    let t: view Tree = story.tree
+    let blip = t.child(id, "blip")
+    let part = rel_by_id(story.rels, t.attr(blip, "embed"))
+    let alpha: f64 = if t.child(blip, "alphaModFix") != 0 { std.f64.clamp(share(t, t.child(blip, "alphaModFix"), "amt"), 0.0, 1.0) } else { 1.0 }
+    let r = t.child(id, "srcRect")
+    let crop: [f64; 4] = [share(t, r, "l"), share(t, r, "t"), share(t, r, "r"), share(t, r, "b")]
+    picture_of(src, part, crop, alpha, mut shelf)
+}
+
+priv fn picture_of(src: Source, part: str, crop: [f64; 4], alpha: f64, mut shelf: Shelf) -> ShapeKind {
+    let c = crop
+    for i in 0..4 { c[i] = std.f64.clamp(c[i], -10.0, 0.99) }
+    if c[0] + c[2] > 0.99 || c[1] + c[3] > 0.99 { c = [0.0, 0.0, 0.0, 0.0] }
+    let low = std.text.lower(part)
+    if low.ends_with(".emf") || low.ends_with(".wmf") {
+        return read_metafile(src.files.part(part), mut shelf) ?? .Missing
+    }
+    match load_image(src.files, part, mut shelf) { .Some(image) => .Picture { image, crop: c, alpha }, .None => .Missing }
+}
+
+/// Reads a picture once, however often it is shown.
+priv fn load_image(f: Files, part: str, mut shelf: Shelf) -> Option<u32> {
+    if part.len() == 0 { return .None }
+    if shelf.by_part.lookup_str(part) is .Some(known) { return known }
+    let got = add_image(f.part(part), mut shelf)
+    shelf.by_part.insert(part.clone(), got)
+    got
+}
+
+priv fn add_image(bytes: [u8], mut shelf: Shelf) -> Option<u32> {
+    let caps = image.Caps { max_pixels: 64_000_000 }
+    if shelf.pixels > MAX_PIXELS { return .None }
+    // Photos far finer than any screen shows them are read at half or a quarter of their size.
+    let scale: u32 = 8
+    if std.bytes.starts_with(bytes, b"\xFF\xD8") {
+        let .Ok(head) = try image.inspect(bytes, image.Caps { max_pixels: 268_000_000 }) else { return .None }
+        let size = head.w.to_u64() * head.h.to_u64()
+        scale = if size > 24_000_000 { 2 } else if size > 6_000_000 { 4 } else { 8 }
+    }
+    let got = if scale < 8 { try image.jpeg_decode_with(bytes, image.Caps { max_pixels: 268_000_000 }, image.JpegOptions { scale }) } else { try image.decode(bytes, caps) }
+    let .Ok(i) = move got else { return .None }
+    if i.w == 0 || i.h == 0 { return .None }
+    shelf.pixels += i.w.to_u64() * i.h.to_u64()
+    shelf.images.push(page.Picture { w: i.w, h: i.h, rgba: move i.pixels })
+    .Some((shelf.images.len() - 1).to_u32())
+}
+
+// ---------- SmartArt ----------
+
+/// A diagram is drawn from the copy Word keeps of how it last looked.
+priv fn read_diagram(src: Source, story: Story, data: str, w: f64, h: f64, depth: u32, mut shelf: Shelf) -> Shape needs { layout.FontFiles } {
+    let part = ""
+    let d = src.files.tree(rel_by_id(story.rels, data))
+    let x = d.find(d.top(), "dataModelExt")
+    if x != 0 { part = rel_by_id(story.rels, d.attr(x, "relId")) }
+    if part.len() == 0 { part = rel_target(story.rels, "/diagramDrawing") }
+    if part.len() == 0 { return Shape { w, h, kind: .Missing } }
+    let inner = open_story(src.files, part)
+    let tree = inner.tree.child(inner.tree.top(), "spTree")
+    if tree == 0 { return Shape { w, h, kind: .Missing } }
+    let .Some(s) = read_shape(src, inner, tree, depth + 1, mut shelf) else { return Shape { w, h, kind: .Missing } }
+    let out = s.clone()
+    if out.kind is .Group { parts, .. } { out.kind = .Group { parts: parts.clone(), w, h } }
+    Shape { x: 0.0, y: 0.0, w, h, ..out }
+}
+
+/// Text as DrawingML writes it (`a:p`), for diagrams.
+priv fn read_art_text(t: Tree, id: u32, th: Theme, around: Around, mut out: Vec<Block>) {
+    let c = t.at(id).child
+    while c != 0 && out.len() < 2000 {
+        if t.is(c, "p") {
+            let p = t.child(c, "pPr")
+            let para = Paragraph { widow: false }
+            para.text.align = if t.attr_is(p, "algn", "ctr") { .Center } else if t.attr_is(p, "algn", "r") { .End } else if t.attr_is(p, "algn", "just") { .Justify } else { .Start }
+            let s = t.path(p, "lnSpc/spcPct")
+            if s != 0 { para.text.spacing = .Multiple(std.f64.clamp(share(t, s, "val"), 0.1, 10.0)) }
+            let a = t.path(p, "spcAft/spcPct")
+            let k = t.at(c).child
+            let size: f64 = 18.0
+            while k != 0 {
+                if t.is(k, "r") || t.is(k, "fld") || t.is(k, "br") {
+                    let r = t.child(k, "rPr")
+                    let look = layout.Style { family: th.minor.latin.clone(), size: std.f64.clamp((t.num(r, "sz") ?? 1800.0) / 100.0, 1.0, 400.0), bold: t.attr_on(r, "b", false), italic: t.attr_on(r, "i", false) }
+                    size = look.size
+                    let own = match around.run.color { .Some(.Is(c)) => c, _ => BLACK }
+                    look.color = own
+                    if t.child(r, "solidFill") != 0 { look.color = art_color(t, t.at(t.child(r, "solidFill")).child, th, own) ?? own }
+                    let face = t.attr(t.child(r, "latin"), "typeface")
+                    if face.len() > 0 { look.family = if face.starts_with("+mj") { th.major.latin.clone() } else if face.starts_with("+") { th.minor.latin.clone() } else { face } }
+                    para.text.text(if t.is(k, "br") { "\n" } else { t.text(t.child(k, "t")) }, look)
+                }
+                k = t.at(k).next
+            }
+            if a != 0 { para.after = size * std.f64.clamp(share(t, a, "val"), 0.0, 5.0) }
+            out.push(.Para(move para))
+        }
+        c = t.at(c).next
+    }
+}

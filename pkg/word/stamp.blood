@@ -1,0 +1,267 @@
+/// Puts pictures and lines of text on the pages of a Word file, and leaves everything else in it
+/// as it was.
+namespace word
+
+/// Something to add, hanging from paragraph `para` (counted as `page.Span.para` counts). `x` is
+/// measured from the left of the paragraph's column, or of its cell's text in a table, and `y`
+/// from the paragraph's top with the space before it, all in points. `Doc.hang` works these out.
+pub struct Item {
+    pub para: u32
+    pub x: f64
+    pub y: f64
+    pub w: f64
+    pub h: f64
+    pub what: Added
+    /// Hangs from the paragraph's end instead, with `y` measured from the top of the page.
+    pub from_end: bool = false
+}
+
+/// Where something hangs: the first fields of an `Item`.
+@derive(Copy)
+pub struct Hook { pub para: u32, pub x: f64, pub y: f64, pub from_end: bool }
+
+pub enum Added {
+    /// A PNG file.
+    Picture { png: Vec<u8> }
+    /// A line of text, its first line's top at the top of the box.
+    Text { text: str, family: str, size: f64, bold: bool, italic: bool, color: svg.Rgba8 }
+}
+
+priv const IMAGE_REL: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
+priv const PIC: str = "http://schemas.openxmlformats.org/drawingml/2006/picture"
+priv const SHAPE: str = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
+
+/// The paragraph to hang something from that stands at (x, y) on a page, and where it is from
+/// there: what `Item` wants. None for a page without paragraphs.
+pub fn Doc.hang(d: Doc, on: u32, x: f64, y: f64, w: f64) -> Option<Hook> {
+    let best: Option<Start> = .None
+    let middle = x + w / 2.0
+    // The last one above it outside tables, or the first below; in a table, one in its cell.
+    for pass in 0..3 {
+        for s in d.starts {
+            if s.page != on || pass == 0 && s.in_table || pass == 1 && !(s.in_table && middle >= s.x - 1.0 && middle <= s.right + 6.0) { continue }
+            let beside = middle >= s.x - 1.0 && middle <= s.right + 1.0
+            let better = if best is .Some(b) {
+                let had = middle >= b.x - 1.0 && middle <= b.right + 1.0
+                if pass == 0 && had != beside { beside } else if s.y <= y + 0.01 { b.y > y || s.y >= b.y } else { b.y > y && s.y < b.y }
+            } else { true }
+            if better { best = .Some(s) }
+        }
+        if best.is_some() { break }
+    }
+    let .Some(s) = best else { return .None }
+    .Some(Hook { para: s.para, x: x - s.x, y: y - s.y, from_end: s.tail })
+}
+
+priv fn emu_of(points: f64) -> i64 { std.f64.round(std.f64.clamp(if points.is_nan() { 0.0 } else { points }, -20_000.0, 20_000.0) * 12700.0).to_i64() }
+
+/// A floating drawing in a run of its own, with every prefix it uses declared.
+priv fn anchor_run(id: i64, name: str, it: Item, graphic: str, uri: str) -> str {
+    let (x, y, w, h) = (emu_of(it.x), emu_of(it.y), std.num.max<i64>(emu_of(it.w), 1), std.num.max<i64>(emu_of(it.h), 1))
+    let head = "<w:r xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:pic=\"$PIC\" xmlns:wps=\"$SHAPE\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><w:drawing>"
+    let place = "<wp:anchor distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\" simplePos=\"0\" relativeHeight=\"${251_660_000 + id % 100_000}\" behindDoc=\"0\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"1\"><wp:simplePos x=\"0\" y=\"0\"/><wp:positionH relativeFrom=\"column\"><wp:posOffset>$x</wp:posOffset></wp:positionH><wp:positionV relativeFrom=\"${if it.from_end { "page" } else { "paragraph" }}\"><wp:posOffset>$y</wp:posOffset></wp:positionV><wp:extent cx=\"$w\" cy=\"$h\"/><wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/><wp:wrapNone/><wp:docPr id=\"$id\" name=\"$name\"/><wp:cNvGraphicFramePr/>"
+    "$head$place<a:graphic><a:graphicData uri=\"$uri\">$graphic</a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>"
+}
+
+priv fn frame_of(it: Item) -> str { "<a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"${std.num.max<i64>(emu_of(it.w), 1)}\" cy=\"${std.num.max<i64>(emu_of(it.h), 1)}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>" }
+
+priv fn hex_of(c: svg.Rgba8) -> str {
+    let b = std.text.Builder.new()
+    b.push_hex((c.r.to_u64() << 16) | (c.g.to_u64() << 8) | c.b.to_u64(), 6, .Upper)
+    b.to_str()
+}
+
+priv fn escaped(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    xml.escape_attr(mut b, s)
+    b.to_str() ?? ""
+}
+
+priv fn text_shape(it: Item, text: str, family: str, size: f64, bold: bool, italic: bool, color: svg.Rgba8) -> str {
+    let half = std.f64.round(std.f64.clamp(if size.is_nan() { 11.0 } else { size }, 1.0, 1638.0) * 2.0).to_i64()
+    let font = escaped(family)
+    let look = "<w:rPr><w:rFonts w:ascii=\"$font\" w:hAnsi=\"$font\" w:eastAsia=\"$font\" w:cs=\"$font\"/>${if bold { "<w:b/>" } else { "" }}${if italic { "<w:i/>" } else { "" }}<w:color w:val=\"${hex_of(color)}\"/><w:sz w:val=\"$half\"/><w:szCs w:val=\"$half\"/></w:rPr>"
+    let runs = ""
+    let first = true
+    for line in text.split("\n") {
+        if !first { runs.push("<w:br/>") }
+        first = false
+        runs.push("<w:t xml:space=\"preserve\">${escaped(line)}</w:t>")
+    }
+    "<wps:wsp><wps:cNvSpPr txBox=\"1\"/><wps:spPr>${frame_of(it)}<a:noFill/><a:ln><a:noFill/></a:ln></wps:spPr><wps:txbx><w:txbxContent><w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr><w:r>$look$runs</w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr wrap=\"none\" lIns=\"0\" tIns=\"0\" rIns=\"0\" bIns=\"0\" anchor=\"t\"><a:noAutofit/></wps:bodyPr></wps:wsp>"
+}
+
+/// Where in the file's bytes a run can go into a paragraph, and what to put around it.
+@derive(Copy)
+priv struct Gap { at: u64, empty: bool }
+
+/// A paragraph in a text box or in a fallback cannot hold a floating drawing, so the one around it
+/// does.
+priv fn host_of(t: Tree, id: u32) -> u32 {
+    let host = id
+    let up = t.at(id).parent
+    for _ in 0..MAX_DEPTH + 1 {
+        if up == 0 { break }
+        if t.at(up).space is .Word && t.is(up, "p") { host = up }
+        up = t.at(up).parent
+    }
+    host
+}
+
+/// Adds `items` to a copy of the file. Of the parts already in it only the text, its relations and
+/// the list of content types change, and those only where something is added.
+pub fn stamp(original: [u8], items: Vec<Item>) -> Vec<u8> fails { Error } {
+    let f = open_files(original)?
+    if items.len() == 0 { return original.to_vec() }
+    let name = f.main_part()?
+    let t = f.tree(name)
+    let nodes: Vec<u32> = []
+    for i in 0..t.nodes.len() { if t.nodes[i].space is .Word && t.is(i.to_u32(), "p") { nodes.push(i.to_u32()) } }
+    if nodes.len() == 0 { fail .Malformed }
+    let folder = folder_of(name)
+    let base = if folder.len() == 0 { "" } else { "$folder/" }
+    let rels_name = rels_path(name)
+    let raw_rels = f.part(rels_name)
+    if raw_rels.len() == 0 { raw_rels = b"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"></Relationships>" }
+    let known = f.rels(name)
+    let types = f.part("[Content_Types].xml")
+    if types.len() == 0 { fail .Malformed }
+
+    let id: i64 = 0
+    for i in 0..t.nodes.len() { if t.is(i.to_u32(), "docPr") { id = std.num.max<i64>(id, std.num.clamp<i64>(t.int(i.to_u32(), "id") ?? 0, 0, 2_000_000_000)) } }
+    let new_rels = ""
+    let inserts: Vec<(u64, u64, str)> = []
+    let media: Vec<(str, u64)> = []
+    let rel_n: u64 = known.len() + 1
+    let file_n: u64 = 1
+    let spare: Set<u32> = Set.new<u32>()
+    for k in 0..items.len() {
+        let node = host_of(t, nodes[std.num.min<u64>(items[k].para.to_u64(), nodes.len() - 1)])
+        id += 1
+        let run = match items[k].what {
+            .Picture { .. } => {
+                while f.find("${base}media/stamp$file_n.png").is_some() { file_n += 1 }
+                let file = "stamp$file_n.png"
+                file_n += 1
+                while rel_by_id(known, "rIdStamp$rel_n").len() > 0 { rel_n += 1 }
+                let rel = "rIdStamp$rel_n"
+                rel_n += 1
+                new_rels.push("<Relationship Id=\"$rel\" Type=\"$IMAGE_REL\" Target=\"media/$file\"/>")
+                media.push(("${base}media/$file", k))
+                let label = "Stamp $id"
+                anchor_run(id, label, items[k], "<pic:pic><pic:nvPicPr><pic:cNvPr id=\"$id\" name=\"$label.png\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"$rel\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr>${frame_of(items[k])}</pic:spPr></pic:pic>", PIC)
+            }
+            .Text { text, family, size, bold, italic, color } => anchor_run(id, "Text $id", items[k], text_shape(items[k], text, family, size, bold, italic, color), SHAPE)
+        }
+        let n = t.at(node)
+        // An empty paragraph written as one tag is opened up, once.
+        if n.end == n.to && t.src[n.to.to_u64() - 2] == '/' {
+            let _ = spare.insert(node)
+            inserts.push((n.to.to_u64() - 2, k, move run))
+        } else {
+            let p = t.child(node, "pPr")
+            let at = if p != 0 { t.at(p).end } else { n.to }
+            if items[k].from_end {
+                // In front of the end tag.
+                at = n.end
+                while at > n.to && t.src[at.to_u64() - 1] != '<' { at -= 1 }
+                at = std.num.max<u32>(at, n.to + 1) - 1
+            }
+            inserts.push((at.to_u64(), k, move run))
+        }
+    }
+    inserts.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
+    let out = std.bytes.Bytes.with_capacity(t.src.len() + 4096)
+    let src: [u8] = t.src
+    let at: u64 = 0
+    let i: u64 = 0
+    while i < inserts.len() {
+        let here = inserts[i].0
+        out.push_bytes(src[at..here])
+        at = here
+        let closed = here + 1 < src.len() && src[here] == '/' && src[here + 1] == '>'
+        if closed { out.push_byte('>') }
+        while i < inserts.len() && inserts[i].0 == here {
+            out.push_str(inserts[i].2)
+            i += 1
+        }
+        if closed {
+            out.push_str("</")
+            for node in spare.items_view() {
+                let n = t.at(node)
+                if n.to.to_u64() - 2 == here {
+                    let end = n.name_to.to_u64()
+                    out.push_bytes(src[n.from.to_u64() + 1..end])
+                }
+            }
+            out.push_byte('>')
+            at = here + 2
+        }
+    }
+    out.push_bytes(src[at..])
+
+    let z = f.zip
+    put_part(mut z, f_name(z, name), out)?
+    if new_rels.len() > 0 {
+        let rels = with_child(raw_rels, "Relationships", new_rels, true)?
+        put_part(mut z, f_name(z, rels_name), rels)?
+        let kinds = read_tree(types.clone())
+        let has = false
+        let c = kinds.at(kinds.top()).child
+        while c != 0 {
+            if kinds.is(c, "Default") && std.text.lower(kinds.attr(c, "Extension")) == "png" { has = true }
+            c = kinds.at(c).next
+        }
+        if !has {
+            let more = with_child(types, "Types", "<Default Extension=\"png\" ContentType=\"image/png\"/>", false)?
+            put_part(mut z, f_name(z, "[Content_Types].xml"), more)?
+        }
+        for m in media { if items[m.1].what is .Picture { png } { z.put(m.0, png, .Stored) catch { e => fail zip_error(e) } } }
+    }
+    z.to_bytes()
+}
+
+/// A part's name as the file spells it.
+priv fn f_name(z: zip.Archive, name: str) -> str {
+    let want = std.text.lower(name)
+    if z.find(name).is_some() { return name.clone() }
+    for e in z.entries() { if std.text.lower(e.path.replace("\\", "/")) == want || std.text.lower(e.path) == "/$want" { return e.path.clone() } }
+    name.clone()
+}
+
+priv fn put_part(mut z: zip.Archive, name: str, bytes: [u8]) fails { Error } { z.put(name, bytes, .Deflated) catch { e => fail zip_error(e) } }
+
+/// `xml` with elements added to its root, at the end or the beginning. The root's own prefix, if it
+/// has one, goes onto them.
+priv fn with_child(raw: Vec<u8>, root: str, more: str, last: bool) -> std.bytes.Bytes fails { Error } {
+    let t = read_tree(raw.clone())
+    let top = t.top()
+    if !t.is(top, root) { fail .Malformed }
+    let n = t.at(top)
+    let src: [u8] = t.src
+    let full = src[n.from.to_u64() + 1..n.name_to.to_u64()]
+    let prefix = (try std.text.from_utf8_slice(src[n.from.to_u64() + 1..n.name_from.to_u64()])).ok() ?? ""
+    let text = if prefix.len() > 0 { more.replace("<", "<$prefix") } else { more.clone() }
+    let out = std.bytes.Bytes.with_capacity(src.len() + text.len() + 64)
+    if n.end == n.to {
+        // `<Relationships .../>`
+        out.push_bytes(src[..n.to.to_u64() - 2])
+        out.push_byte('>')
+        out.push_str(text)
+        out.push_str("</")
+        out.push_bytes(full)
+        out.push_byte('>')
+        out.push_bytes(src[n.to.to_u64()..])
+        return out
+    }
+    let at = n.to.to_u64()
+    if last {
+        at = n.end.to_u64()
+        while at > n.to.to_u64() && src[at - 1] != '<' { at -= 1 }
+        at -= 1
+    }
+    out.push_bytes(src[..at])
+    out.push_str(text)
+    out.push_bytes(src[at..])
+    out
+}

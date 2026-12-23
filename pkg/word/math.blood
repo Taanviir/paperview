@@ -1,0 +1,143 @@
+/// Equations, as a line of readable text: letters in Cambria Math, powers raised, fractions with a
+/// slash.
+namespace word
+
+priv fn math_look(b: Builder, plain: bool) -> layout.Style {
+    let p = b.base.clone()
+    p.ascii = .Some("Cambria Math")
+    p.italic = .Some(!plain)
+    let look = look_of_run(p, b.behind, "")
+    look
+}
+
+priv fn math_say(mut b: Builder, text: str, script: layout.Script, plain: bool) {
+    let look = math_look(b, plain)
+    look.script = script
+    b.add(text, look)
+}
+
+/// Whether an expression needs brackets in front of or behind a slash.
+priv fn needs_brackets(t: Tree, id: u32) -> bool {
+    let n: u64 = 0
+    let end = t.at(id).end
+    let i = id + 1
+    while i.to_u64() < t.nodes.len() && t.at(i).from < end {
+        if t.is(i, "t") { n += t.text(i).len() }
+        if t.is(i, "f") || t.is(i, "rad") { return true }
+        i += 1
+    }
+    n > 2
+}
+
+priv fn read_math(src: Source, t: Tree, id: u32, depth: u32, mut b: Builder) { math_in(src, t, id, depth, .Normal, mut b) }
+
+priv fn math_in(src: Source, t: Tree, id: u32, depth: u32, script: layout.Script, mut b: Builder) {
+    if depth > 60 || id == 0 { return }
+    let c = t.at(id).child
+    while c != 0 {
+        if t.is(c, "r") {
+            let p = t.child(c, "rPr")
+            let plain = t.attr_is(t.child(p, "sty"), "val", "p") || t.attr_is(t.child(p, "sty"), "val", "b") || t.child(p, "nor") != 0
+            let k = t.at(c).child
+            while k != 0 {
+                if t.is(k, "t") {
+                    let s = t.text(k)
+                    let digits = true
+                    for ch in s.chars() { if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch > 0x2FF { digits = false } }
+                    math_say(mut b, s, script, plain || digits)
+                }
+                k = t.at(k).next
+            }
+        } else if t.is(c, "f") {
+            let num = t.child(c, "num")
+            let den = t.child(c, "den")
+            math_part(src, t, num, depth, script, needs_brackets(t, num), mut b)
+            math_say(mut b, "/", script, true)
+            math_part(src, t, den, depth, script, needs_brackets(t, den), mut b)
+        } else if t.is(c, "sSup") || t.is(c, "sSub") || t.is(c, "sSubSup") || t.is(c, "sPre") {
+            math_in(src, t, t.child(c, "e"), depth + 1, script, mut b)
+            math_in(src, t, t.child(c, "sub"), depth + 1, .Sub, mut b)
+            math_in(src, t, t.child(c, "sup"), depth + 1, .Super, mut b)
+        } else if t.is(c, "rad") {
+            let deg = t.child(c, "deg")
+            if t.at(deg).child != 0 { math_in(src, t, deg, depth + 1, .Super, mut b) }
+            math_say(mut b, "√", script, true)
+            math_part(src, t, t.child(c, "e"), depth, script, needs_brackets(t, t.child(c, "e")), mut b)
+        } else if t.is(c, "d") {
+            let p = t.child(c, "dPr")
+            let open = if t.child(p, "begChr") != 0 { t.attr(t.child(p, "begChr"), "val") } else { "(" }
+            let close = if t.child(p, "endChr") != 0 { t.attr(t.child(p, "endChr"), "val") } else { ")" }
+            let part = if t.child(p, "sepChr") != 0 { t.attr(t.child(p, "sepChr"), "val") } else { "|" }
+            math_say(mut b, open, script, true)
+            let k = t.at(c).child
+            let first = true
+            while k != 0 {
+                if t.is(k, "e") {
+                    if !first { math_say(mut b, part, script, true) }
+                    first = false
+                    math_in(src, t, k, depth + 1, script, mut b)
+                }
+                k = t.at(k).next
+            }
+            math_say(mut b, close, script, true)
+        } else if t.is(c, "nary") {
+            let sign = t.child(t.child(c, "naryPr"), "chr")
+            math_say(mut b, if sign != 0 { t.attr(sign, "val") } else { "∫" }, script, true)
+            math_in(src, t, t.child(c, "sub"), depth + 1, .Sub, mut b)
+            math_in(src, t, t.child(c, "sup"), depth + 1, .Super, mut b)
+            math_say(mut b, "\u{2009}", script, true)
+            math_in(src, t, t.child(c, "e"), depth + 1, script, mut b)
+        } else if t.is(c, "func") {
+            math_in(src, t, t.child(c, "fName"), depth + 1, script, mut b)
+            math_say(mut b, "\u{2009}", script, true)
+            math_in(src, t, t.child(c, "e"), depth + 1, script, mut b)
+        } else if t.is(c, "limLow") || t.is(c, "limUpp") {
+            math_in(src, t, t.child(c, "e"), depth + 1, script, mut b)
+            math_in(src, t, t.child(c, "lim"), depth + 1, if t.is(c, "limLow") { .Sub } else { .Super }, mut b)
+        } else if t.is(c, "acc") {
+            math_in(src, t, t.child(c, "e"), depth + 1, script, mut b)
+            let sign = t.child(t.child(c, "accPr"), "chr")
+            math_say(mut b, if sign != 0 { t.attr(sign, "val") } else { "\u{302}" }, script, false)
+        } else if t.is(c, "m") {
+            math_say(mut b, "[", script, true)
+            let row = t.at(c).child
+            let first = true
+            while row != 0 {
+                if t.is(row, "mr") {
+                    if !first { math_say(mut b, "; ", script, true) }
+                    first = false
+                    math_list(src, t, row, depth, script, ", ", mut b)
+                }
+                row = t.at(row).next
+            }
+            math_say(mut b, "]", script, true)
+        } else if t.is(c, "eqArr") {
+            math_list(src, t, c, depth, script, "\n", mut b)
+        } else if t.is(c, "oMath") {
+            math_in(src, t, c, depth + 1, script, mut b)
+            if t.at(c).next != 0 && t.is(t.at(c).next, "oMath") { math_say(mut b, "\n", script, true) }
+        } else if t.at(c).name_to > t.at(c).name_from && !std.bytes.ends_with(t.name(c), b"Pr") {
+            math_in(src, t, c, depth + 1, script, mut b)
+        }
+        c = t.at(c).next
+    }
+}
+
+priv fn math_part(src: Source, t: Tree, id: u32, depth: u32, script: layout.Script, brackets: bool, mut b: Builder) {
+    if brackets { math_say(mut b, "(", script, true) }
+    math_in(src, t, id, depth + 1, script, mut b)
+    if brackets { math_say(mut b, ")", script, true) }
+}
+
+priv fn math_list(src: Source, t: Tree, id: u32, depth: u32, script: layout.Script, between: str, mut b: Builder) {
+    let k = t.at(id).child
+    let first = true
+    while k != 0 {
+        if t.is(k, "e") {
+            if !first { math_say(mut b, between, script, true) }
+            first = false
+            math_in(src, t, k, depth + 1, script, mut b)
+        }
+        k = t.at(k).next
+    }
+}

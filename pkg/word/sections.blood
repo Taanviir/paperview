@@ -1,0 +1,180 @@
+/// Sections: page size, margins, columns, and which headers and footers they use.
+namespace word
+
+@derive(Copy, Eq)
+pub enum Break { NextPage, Continuous, Even, Odd, NextColumn }
+
+@derive(Copy, Eq)
+pub enum Upright { Top, Center, Bottom, Both }
+
+@derive(Copy)
+pub struct Column { pub x: f64, pub w: f64 }
+
+/// Line numbers in the margin.
+@derive(Copy)
+pub struct Numbered { every: u32, start: i64, gap: f64, restart: Restart }
+
+pub struct Section {
+    w: f64 = 612.0
+    h: f64 = 792.0
+    top: f64 = 72.0
+    bottom: f64 = 72.0
+    left: f64 = 72.0
+    right: f64 = 72.0
+    /// Text keeps to these margins even if a header is taller.
+    fixed_top: bool = false
+    fixed_bottom: bool = false
+    header: f64 = 36.0
+    footer: f64 = 36.0
+    gutter: f64 = 0.0
+    columns: Vec<Column> = []
+    column_line: bool = false
+    kind: Break = .NextPage
+    /// The first page has headers of its own.
+    title: bool = false
+    /// Parts for ordinary, first and even pages.
+    headers: [str; 3] = ["", "", ""]
+    footers: [str; 3] = ["", "", ""]
+    number_from: Option<i64> = .None
+    number_format: str = "decimal"
+    upright: Upright = .Top
+    /// Lines sit on a grid this far apart.
+    grid: Option<f64> = .None
+    borders: Borders = Borders {}
+    borders_from_page: bool = false
+    /// 0 all pages, 1 the first, 2 all but the first.
+    borders_on: u32 = 0
+    lines: Option<Numbered> = .None
+    bidi: bool = false
+}
+
+/// Every section of the main part, in order. `ends` are the nodes of their `sectPr`.
+priv fn read_sections(story: Story, th: Theme, set: Settings, mut ends: Vec<u32>) -> Vec<Section> {
+    let t: view Tree = story.tree
+    let body = t.child(t.top(), "body")
+    let end = t.at(body).end
+    let i = body + 1
+    while i.to_u64() < t.nodes.len() && t.at(i).from < end {
+        if t.is(i, "sectPr") && ends.len() < 20_000 {
+            let up = t.at(i).parent
+            let own = t.is(up, "pPr") && t.at(t.at(up).parent).space is .Word
+            if own || up == body { ends.push(i) }
+        }
+        i += 1
+    }
+    let out: Vec<Section> = []
+    for id in ends {
+        let s = read_section(t, id, story.rels, th, set)
+        if out.len() > 0 {
+            let last = out.len() - 1
+            for k in 0..3 {
+                if s.headers[k].len() == 0 { s.headers[k] = out[last].headers[k].clone() }
+                if s.footers[k].len() == 0 { s.footers[k] = out[last].footers[k].clone() }
+            }
+        }
+        out.push(move s)
+    }
+    let whole = ends.len() > 0 && t.at(ends[ends.len() - 1]).parent == body
+    if !whole {
+        let s = Section {}
+        s.columns = [Column { x: s.left, w: s.w - s.left - s.right }]
+        out.push(move s)
+    }
+    out
+}
+
+priv fn read_section(t: Tree, id: u32, rels: [Rel], th: Theme, set: Settings) -> Section {
+    let s = Section {}
+    let size = t.child(id, "pgSz")
+    s.w = std.f64.clamp(t.twips(size, "w") ?? 612.0, 36.0, 3000.0)
+    s.h = std.f64.clamp(t.twips(size, "h") ?? 792.0, 36.0, 3000.0)
+    let m = t.child(id, "pgMar")
+    if m != 0 {
+        let top = t.twips(m, "top") ?? 72.0
+        let bottom = t.twips(m, "bottom") ?? 72.0
+        s.fixed_top = top < 0.0
+        s.fixed_bottom = bottom < 0.0
+        s.top = std.f64.clamp(top.abs(), 0.0, s.h * 0.9)
+        s.bottom = std.f64.clamp(bottom.abs(), 0.0, s.h * 0.9)
+        s.left = std.f64.clamp(either(t.twips(m, "left"), t.twips(m, "start")) ?? 72.0, 0.0, s.w * 0.9)
+        s.right = std.f64.clamp(either(t.twips(m, "right"), t.twips(m, "end")) ?? 72.0, 0.0, s.w * 0.9)
+        s.header = std.f64.clamp(t.twips(m, "header") ?? 36.0, 0.0, s.h * 0.9)
+        s.footer = std.f64.clamp(t.twips(m, "footer") ?? 36.0, 0.0, s.h * 0.9)
+        s.gutter = std.f64.clamp(t.twips(m, "gutter") ?? 0.0, 0.0, s.w * 0.5)
+    }
+    if s.top + s.bottom > s.h - 20.0 {
+        s.top = std.f64.min(s.top, s.h * 0.4)
+        s.bottom = std.f64.min(s.bottom, s.h * 0.4)
+    }
+    s.bidi = t.flag(id, "bidi") ?? false
+    if s.gutter > 0.0 {
+        if set.gutter_top { s.top += s.gutter } else if t.flag(id, "rtlGutter") ?? false { s.right += s.gutter } else { s.left += s.gutter }
+    }
+    if s.left + s.right > s.w - 20.0 {
+        s.left = std.f64.min(s.left, s.w * 0.4)
+        s.right = std.f64.min(s.right, s.w * 0.4)
+    }
+    let kind = t.child(id, "type")
+    s.kind = if t.attr_is(kind, "val", "continuous") { .Continuous } else if t.attr_is(kind, "val", "evenPage") { .Even } else if t.attr_is(kind, "val", "oddPage") { .Odd } else if t.attr_is(kind, "val", "nextColumn") { .NextColumn } else { .NextPage }
+    s.title = t.flag(id, "titlePg") ?? false
+    let c = t.at(id).child
+    while c != 0 {
+        let head = t.is(c, "headerReference")
+        if head || t.is(c, "footerReference") {
+            let k: u64 = if t.attr_is(c, "type", "first") { 1 } else if t.attr_is(c, "type", "even") { 2 } else { 0 }
+            let part = rel_by_id(rels, t.attr(c, "id"))
+            if head { s.headers[k] = part } else { s.footers[k] = part }
+        }
+        c = t.at(c).next
+    }
+    let n = t.child(id, "pgNumType")
+    s.number_from = t.int(n, "start")
+    let f = t.attr(n, "fmt")
+    if f.len() > 0 { s.number_format = f }
+    let v = t.child(id, "vAlign")
+    s.upright = if t.attr_is(v, "val", "center") { .Center } else if t.attr_is(v, "val", "bottom") { .Bottom } else if t.attr_is(v, "val", "both") { .Both } else { .Top }
+    let g = t.child(id, "docGrid")
+    if t.attr_is(g, "type", "lines") || t.attr_is(g, "type", "linesAndChars") || t.attr_is(g, "type", "snapToChars") {
+        let pitch = t.twips(g, "linePitch") ?? 0.0
+        if pitch >= 1.0 { s.grid = .Some(pitch) }
+    }
+    let b = t.child(id, "pgBorders")
+    if b != 0 {
+        s.borders = read_borders(t, b, th)
+        s.borders_from_page = t.attr_is(b, "offsetFrom", "page")
+        s.borders_on = if t.attr_is(b, "display", "firstPage") { 1 } else if t.attr_is(b, "display", "notFirstPage") { 2 } else { 0 }
+    }
+    let l = t.child(id, "lnNumType")
+    if l != 0 {
+        let every = std.num.clamp<i64>(t.int(l, "countBy") ?? 0, 0, 1000).to_u32()
+        if every > 0 {
+            s.lines = .Some(Numbered { every, start: t.int(l, "start") ?? 1, gap: t.twips(l, "distance") ?? 18.0, restart: if t.attr_is(l, "restart", "continuous") { .Never } else if t.attr_is(l, "restart", "newSection") { .Section } else { .Page } })
+        }
+    }
+    read_columns(t, t.child(id, "cols"), mut s)
+    s
+}
+
+priv fn read_columns(t: Tree, id: u32, mut s: Section) {
+    let whole = std.f64.max(s.w - s.left - s.right, 10.0)
+    let n = std.num.clamp<i64>(t.int(id, "num") ?? 1, 1, 45).to_u64()
+    s.column_line = t.attr_on(id, "sep", false)
+    if t.child(id, "col") != 0 && !t.attr_on(id, "equalWidth", true) {
+        let x: f64 = 0.0
+        let c = t.at(id).child
+        while c != 0 && s.columns.len() < 45 {
+            if t.is(c, "col") {
+                let w = std.f64.clamp(t.twips(c, "w") ?? whole, 5.0, whole)
+                s.columns.push(Column { x: s.left + x, w })
+                x += w + std.f64.clamp(t.twips(c, "space") ?? 0.0, 0.0, whole)
+            }
+            c = t.at(c).next
+        }
+    } else {
+        let gap = std.f64.clamp(t.twips(id, "space") ?? 36.0, 0.0, whole)
+        let w = std.f64.max((whole - gap * (n - 1).to_f64()) / n.to_f64(), 5.0)
+        for i in 0..n { s.columns.push(Column { x: s.left + (w + gap) * i.to_f64(), w }) }
+    }
+    if s.columns.len() == 0 { s.columns.push(Column { x: s.left, w: whole }) }
+    if s.bidi { s.columns.reverse() }
+}

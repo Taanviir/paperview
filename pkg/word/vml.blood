@@ -1,0 +1,367 @@
+/// The drawings of older files, in VML: pictures, text boxes, lines and watermarks.
+namespace word
+
+/// A CSS length in points. A bare number counts in `unit`s.
+priv fn css_length(v: str, unit: f64) -> f64 {
+    let s: [u8] = v
+    let n = s.len()
+    while n > 0 && (s[n - 1] >= 'a' && s[n - 1] <= 'z' || s[n - 1] == '%') { n -= 1 }
+    let x = number(s[..n]) ?? 0.0
+    let u: view str = v[n..]
+    if u == "pt" { return x }
+    if u == "in" { return x * 72.0 }
+    if u == "cm" { return x * 72.0 / 2.54 }
+    if u == "mm" { return x * 72.0 / 25.4 }
+    if u == "px" { return x * 0.75 }
+    if u == "pc" { return x * 12.0 }
+    if u == "emu" { return x / 12700.0 }
+    x * unit
+}
+
+priv struct Css { names: Vec<str> = [], values: Vec<str> = [] }
+
+priv fn read_css(s: str) -> Css {
+    let c = Css {}
+    for part in s.split(";") {
+        let at = part.find(":") ?? part.len()
+        if at == part.len() || c.names.len() > 100 { continue }
+        c.names.push(std.text.lower(part[..at].trim()))
+        c.values.push(part[at + 1..].trim())
+    }
+    c
+}
+
+priv fn css(c: Css, name: str) -> str {
+    for i in 0..c.names.len() { if c.names[i] == name { return c.values[i].clone() } }
+    ""
+}
+
+/// A VML colour: `#rgb`, `#rrggbb`, a name, or either with a palette index after it.
+priv fn vml_color(v: str) -> Option<svg.Rgba8> {
+    let s = v.trim().split(" ")
+    if s.len() == 0 { return .None }
+    let w = s[0].clone()
+    if w.len() == 4 && w.starts_with("#") {
+        let n = hex_number(w[1..]) ?? 0
+        return .Some(svg.rgba(((n >> 8 & 15) * 17).to_u8(), ((n >> 4 & 15) * 17).to_u8(), ((n & 15) * 17).to_u8(), 255))
+    }
+    if hex_color(w) is .Some(c) { return .Some(c) }
+    named_color(w)
+}
+
+/// `.5`, `50%` or `32768f`, as a share of one.
+priv fn vml_share(v: str, absent: f64) -> f64 {
+    let s: [u8] = v
+    if s.len() == 0 { return absent }
+    let last = s[s.len() - 1]
+    if last == 'f' { return (number(s[..s.len() - 1]) ?? 0.0) / 65536.0 }
+    if last == '%' { return (number(s[..s.len() - 1]) ?? 0.0) / 100.0 }
+    number(s) ?? absent
+}
+
+priv fn read_vml(src: Source, story: Story, id: u32, depth: u32, mut shelf: Shelf, mut b: Builder) needs { layout.FontFiles } {
+    let t: view Tree = story.tree
+    if depth > MAX_NESTING { return }
+    let c = t.at(id).child
+    while c != 0 {
+        let kind = t.at(c).space
+        if t.is(c, "drawing") { read_drawing(src, story, c, depth + 1, mut shelf, mut b) }
+        else if kind is .Vml && !t.is(c, "shapetype") {
+            let style = read_css(t.attr(c, "style"))
+            if css(style, "visibility") != "hidden" {
+                let art = vml_art(src, story, c, style, depth + 1, mut shelf)
+                put_art(move art, mut shelf, mut b)
+            }
+        }
+        c = t.at(c).next
+    }
+}
+
+priv fn vml_art(src: Source, story: Story, id: u32, s: Css, depth: u32, mut shelf: Shelf) -> Art needs { layout.FontFiles } {
+    let t: view Tree = story.tree
+    let a = Art { shape: Shape { kind: .Empty }, w: std.f64.clamp(css_length(css(s, "width"), 1.0), 0.0, 5000.0), h: std.f64.clamp(css_length(css(s, "height"), 1.0), 0.0, 5000.0) }
+    let ends = Rect {}
+    if t.is(id, "line") {
+        let from = vml_point(t.attr(id, "from"))
+        let to = vml_point(t.attr(id, "to"))
+        ends = Rect { x: from.0, y: from.1, w: to.0 - from.0, h: to.1 - from.1 }
+        a.w = ends.w.abs()
+        a.h = ends.h.abs()
+    }
+    a.link = t.attr(id, "href")
+    a.full = t.attr_on(id, "hr", false) && css(s, "width") == "0"
+    if css(s, "position") == "absolute" || css(s, "position") == "relative" && t.is(id, "group") {
+        a.float = true
+        a.x = css_length(css(s, "margin-left"), 1.0) + css_length(css(s, "left"), 1.0)
+        a.y = css_length(css(s, "margin-top"), 1.0) + css_length(css(s, "top"), 1.0)
+        if t.is(id, "line") {
+            a.x += std.f64.min(ends.x, ends.x + ends.w)
+            a.y += std.f64.min(ends.y, ends.y + ends.h)
+        }
+        a.from_x = vml_origin(css(s, "mso-position-horizontal-relative"), .Column)
+        a.from_y = vml_origin(css(s, "mso-position-vertical-relative"), .Paragraph)
+        a.align_x = vml_side(css(s, "mso-position-horizontal"))
+        a.align_y = vml_side(css(s, "mso-position-vertical"))
+        a.order = (number(css(s, "z-index")) ?? 0.0).to_i64()
+        a.behind = a.order < 0
+        let names = ["mso-wrap-distance-left", "mso-wrap-distance-top", "mso-wrap-distance-right", "mso-wrap-distance-bottom"]
+        a.pads = [9.0, 0.0, 9.0, 0.0]
+        for i in 0..4 { if css(s, names[i]).len() > 0 { a.pads[i] = std.f64.clamp(css_length(css(s, names[i]), 1.0), 0.0, 400.0) } }
+        let w = t.child(id, "wrap")
+        if w != 0 {
+            a.wrap = if t.attr_is(w, "type", "topAndBottom") { .TopBottom } else if t.attr_is(w, "type", "none") || !t.has(w, "type") { .None } else { .Square }
+            a.side = if t.attr_is(w, "side", "left") { .Left } else if t.attr_is(w, "side", "right") { .Right } else if t.attr_is(w, "side", "largest") { .Largest } else { .Both }
+            if t.has(w, "anchorx") { a.from_x = read_origin(t.raw(w, "anchorx"), .Column) }
+            if t.has(w, "anchory") { a.from_y = read_origin(t.raw(w, "anchory"), .Paragraph) }
+        }
+        let share_w = number(css(s, "mso-width-percent")) ?? 0.0
+        if share_w > 0.0 { a.share_w = .Some((share_w / 1000.0, vml_origin(css(s, "mso-width-relative"), .Page))) }
+        let share_h = number(css(s, "mso-height-percent")) ?? 0.0
+        if share_h > 0.0 { a.share_h = .Some((share_h / 1000.0, vml_origin(css(s, "mso-height-relative"), .Page))) }
+    }
+    a.shape = vml_shape(src, story, id, s, a.w, a.h, depth, mut shelf)
+    a.shape.x = 0.0
+    a.shape.y = 0.0
+    if t.is(id, "line") && ends.w * ends.h < 0.0 { a.shape.flip_y = true }
+    if t.attr_on(id, "hr", false) {
+        // A rule across the page.
+        a.full = !t.has(id, "hrpct") || (t.num(id, "hrpct") ?? 1000.0) >= 1000.0 || a.w <= 0.0
+        if a.h < 0.5 { a.h = 1.5 }
+        a.shape.h = a.h
+    }
+    a
+}
+
+priv fn vml_point(v: str) -> (f64, f64) {
+    let p = v.split(",")
+    if p.len() < 2 { return (0.0, 0.0) }
+    (css_length(p[0].trim(), 1.0), css_length(p[1].trim(), 1.0))
+}
+
+priv fn vml_origin(v: str, absent: Origin) -> Origin {
+    if v == "text" || v == "" { return absent }
+    if v.ends_with("-area") {
+        let head: view str = v[..v.len() - 5]
+        return read_origin(.Some(std.bytes.of_str(head)), absent)
+    }
+    read_origin(.Some(std.bytes.of_str(v)), absent)
+}
+
+priv fn vml_side(v: str) -> Side { if v == "" || v == "absolute" { .None } else { read_side(.Some(std.bytes.of_str(v))) } }
+
+/// What a shape looks like, `w` by `h` in the space it is placed in.
+priv fn vml_shape(src: Source, story: Story, id: u32, s: Css, w: f64, h: f64, depth: u32, mut shelf: Shelf) -> Shape needs { layout.FontFiles } {
+    let t: view Tree = story.tree
+    let out = Shape { kind: .Plain, w, h, turn: std.f64.rem_euclid(number(css(s, "rotation")) ?? 0.0, 360.0), flip_x: css(s, "flip").contains("x"), flip_y: css(s, "flip").contains("y") }
+    if css(s, "rotation").ends_with("fd") { out.turn = std.f64.rem_euclid((number(css(s, "rotation")[..css(s, "rotation").len() - 2]) ?? 0.0) / 65536.0, 360.0) }
+    if depth > MAX_NESTING { return out }
+    if t.is(id, "group") {
+        let size = vml_point(t.attr(id, "coordsize"))
+        let from = vml_point(t.attr(id, "coordorigin"))
+        let parts: Vec<Shape> = []
+        let c = t.at(id).child
+        while c != 0 && parts.len() < 5000 {
+            if t.at(c).space is .Vml && !t.is(c, "shapetype") {
+                let cs = read_css(t.attr(c, "style"))
+                let box = Rect { x: css_length(css(cs, "left"), 1.0), y: css_length(css(cs, "top"), 1.0), w: css_length(css(cs, "width"), 1.0), h: css_length(css(cs, "height"), 1.0) }
+                if t.is(c, "line") {
+                    let a = vml_point(t.attr(c, "from"))
+                    let b = vml_point(t.attr(c, "to"))
+                    box = Rect { x: std.f64.min(a.0, b.0), y: std.f64.min(a.1, b.1), w: (b.0 - a.0).abs(), h: (b.1 - a.1).abs() }
+                }
+                let k = vml_shape(src, story, c, cs, box.w, box.h, depth + 1, mut shelf)
+                k.x = box.x - from.0
+                k.y = box.y - from.1
+                parts.push(move k)
+            }
+            c = t.at(c).next
+        }
+        let gw = if size.0 > 0.0 { size.0 } else { 1000.0 }
+        let gh = if size.1 > 0.0 { size.1 } else { 1000.0 }
+        out.kind = .Group { parts: move parts, w: gw, h: gh }
+        return out
+    }
+    let kind = vml_type(t, id)
+    let alpha = vml_share(t.attr(t.child(id, "fill"), "opacity"), 1.0)
+    let color = vml_color(t.attr(id, "fillcolor"))
+    let data = t.child(id, "imagedata")
+    if data != 0 {
+        let crop: [f64; 4] = [vml_share(t.attr(data, "cropleft"), 0.0), vml_share(t.attr(data, "croptop"), 0.0), vml_share(t.attr(data, "cropright"), 0.0), vml_share(t.attr(data, "cropbottom"), 0.0)]
+        // A washed out picture, as behind letters.
+        let faint = t.has(data, "gain") && t.has(data, "blacklevel")
+        out.kind = picture_of(src, rel_by_id(story.rels, first_of(t, data, "id", "pict", "href")), crop, if faint { 0.35 } else { 1.0 }, mut shelf)
+        if out.kind is .Missing && !t.has(data, "id") { out.kind = .Empty }
+        if t.attr_on(id, "stroked", false) {
+            out.outlines = [Outline { cmds: box_path(w, h), filled: false }]
+            out.stroke = .Some(vml_pen(t, id))
+        }
+        return out
+    }
+    let letters = t.child(id, "textpath")
+    if letters != 0 && t.has(letters, "string") {
+        let ls = read_css(t.attr(letters, "style"))
+        let family = css(ls, "font-family").replace("\"", "").replace("&quot;", "")
+        let look = layout.Style { family: if family.len() > 0 { family } else { "Arial" }, size: 72.0, color: color ?? svg.rgba(192, 192, 192, 255), bold: css(ls, "font-weight") == "bold", italic: css(ls, "font-style") == "italic" }
+        out.kind = .Banner { text: t.attr(letters, "string"), look, alpha: std.f64.clamp(alpha, 0.0, 1.0) }
+        return out
+    }
+    let filled = t.attr_on(id, "filled", kind != "202" || color.is_some() || !t.has(id, "filled")) && !(t.is(id, "line") || kind == "32" || kind == "20")
+    if filled {
+        let c = color ?? WHITE
+        c.a = byte_of(std.f64.clamp(alpha, 0.0, 1.0))
+        out.fill = .Some(.Solid { color: c })
+        let f = t.child(id, "fill")
+        if t.attr(f, "type").starts_with("gradient") {
+            let to = vml_color(t.attr(f, "color2")) ?? WHITE
+            let turn = (number(t.attr(f, "angle")) ?? 0.0) * std.f64.PI / 180.0
+            let (sin, cos) = std.f64.sin_cos(turn)
+            out.fill = .Some(.Linear { x0: w / 2.0 + sin * w / 2.0, y0: h / 2.0 + cos * h / 2.0, x1: w / 2.0 - sin * w / 2.0, y1: h / 2.0 - cos * h / 2.0, stops: [page.Stop { at: 0.0, color: c }, page.Stop { at: 1.0, color: to }], extend_start: true, extend_end: true, m: page.identity() })
+        }
+        if (t.attr_is(f, "type", "frame") || t.attr_is(f, "type", "tile")) && t.has(f, "id") { out.kind = picture_of(src, rel_by_id(story.rels, t.attr(f, "id")), [0.0, 0.0, 0.0, 0.0], 1.0, mut shelf) }
+    }
+    if t.attr_on(id, "stroked", true) && t.attr_on(t.child(id, "stroke"), "on", true) { out.stroke = .Some(vml_pen(t, id)) }
+    out.outlines = [Outline { cmds: vml_outline(t, id, kind, w, h), filled: !(t.is(id, "line") || kind == "32" || kind == "20") }]
+    let box = t.child(id, "textbox")
+    let content = t.child(box, "txbxContent")
+    if content != 0 {
+        let around = Around { depth }
+        around.behind = match out.fill { .Some(.Solid { color: c }) => .Some(c), _ => .None }
+        let blocks: Vec<Block> = []
+        read_blocks(src, story, content, around, mut shelf, mut blocks)
+        let text = TextBox { blocks: move blocks }
+        let inset = t.attr(box, "inset").split(",")
+        for i in 0..std.num.min<u64>(inset.len(), 4) { if inset[i].trim().len() > 0 { text.insets[i] = std.f64.clamp(css_length(inset[i].trim(), 1.0), 0.0, 1000.0) } }
+        let bs = read_css(t.attr(box, "style"))
+        if css(bs, "layout-flow").starts_with("vertical") { text.turn = if css(bs, "mso-layout-flow-alt") == "bottom-to-top" { .Up } else { .Down } }
+        let place = css(s, "v-text-anchor")
+        text.anchor = if place.starts_with("middle") { .Center } else if place.starts_with("bottom") { .Bottom } else { .Top }
+        text.fits = css(bs, "mso-fit-shape-to-text") == "t"
+        out.text = .Some(text)
+    }
+    out
+}
+
+priv fn first_of(t: Tree, id: u32, a: str, b: str, c: str) -> str {
+    for name in [a.clone(), b.clone(), c.clone()] { if t.has(id, name) { return t.attr(id, name) } }
+    ""
+}
+
+/// The number of a shape's type, such as 75 for pictures and 202 for text boxes.
+priv fn vml_type(t: Tree, id: u32) -> str {
+    let v = t.attr(id, "type")
+    let at = v.rfind("_t") ?? v.len()
+    if at < v.len() { v[at + 2..].clone() } else { "" }
+}
+
+priv fn vml_pen(t: Tree, id: u32) -> Pen {
+    let k = t.child(id, "stroke")
+    let w = t.attr(id, "strokeweight")
+    if w.len() == 0 { w = t.attr(k, "weight") }
+    let width = if w.len() > 0 { std.f64.clamp(css_length(w, 1.0 / 12700.0), 0.1, 200.0) } else { 0.75 }
+    let color = vml_color(t.attr(id, "strokecolor")) ?? vml_color(t.attr(k, "color")) ?? BLACK
+    let dash = t.attr(k, "dashstyle")
+    Pen { width, color, dash: if dash.len() == 0 || dash == "solid" { [] } else { dashes(dash, width) }, head: t.has(k, "startarrow") && !t.attr_is(k, "startarrow", "none"), tail: t.has(k, "endarrow") && !t.attr_is(k, "endarrow", "none") }
+}
+
+/// Types of shape by number, and the preset each is.
+priv const VML_TYPES: [(str, str); 36] = [
+    ("2", "roundRect"), ("3", "ellipse"), ("4", "diamond"), ("5", "triangle"), ("6", "rtTriangle"), ("7", "parallelogram"), ("8", "trapezoid"), ("9", "hexagon"), ("10", "octagon"),
+    ("11", "plus"), ("12", "star5"), ("13", "rightArrow"), ("15", "homePlate"), ("16", "cube"), ("22", "can"), ("23", "donut"), ("55", "chevron"), ("56", "pentagon"), ("61", "wedgeRectCallout"),
+    ("62", "wedgeRoundRectCallout"), ("63", "wedgeEllipseCallout"), ("66", "leftArrow"), ("67", "downArrow"), ("68", "upArrow"), ("69", "leftRightArrow"), ("70", "upDownArrow"), ("85", "leftBracket"), ("86", "rightBracket"),
+    ("87", "leftBrace"), ("88", "rightBrace"), ("109", "flowChartProcess"), ("110", "flowChartDecision"), ("114", "flowChartDocument"), ("116", "flowChartTerminator"), ("185", "bracketPair"), ("186", "bracePair"),
+]
+
+priv fn vml_outline(t: Tree, id: u32, kind: str, w: f64, h: f64) -> Vec<svg.PathCmd> {
+    if t.is(id, "line") || kind == "32" || kind == "20" { return open_line([(0.0, 0.0), (1.0, 1.0)], w, h) }
+    if t.is(id, "oval") { return ellipse(w, h) }
+    if t.is(id, "roundrect") { return rounded(w, h, std.f64.min(w, h) * vml_share(t.attr(id, "arcsize"), 0.2)) }
+    if t.is(id, "polyline") {
+        let n = t.attr(id, "points").replace(" ", ",").split(",")
+        let out: Vec<svg.PathCmd> = []
+        let i: u64 = 0
+        while i + 1 < n.len() && i < 20_000 {
+            let x = css_length(n[i], 1.0)
+            let y = css_length(n[i + 1], 1.0)
+            out.push(if i == 0 { .Move { x, y } } else { .Line { x, y } })
+            i += 2
+        }
+        if out.len() > 1 { return out }
+    }
+    let path = t.attr(id, "path")
+    if path.len() > 0 && !path.contains("@") {
+        let size = vml_point(t.attr(id, "coordsize"))
+        let from = vml_point(t.attr(id, "coordorigin"))
+        let got = vml_path(path, from, w / (if size.0 > 0.0 { size.0 } else { 1000.0 }), h / (if size.1 > 0.0 { size.1 } else { 1000.0 }))
+        if got.len() > 1 { return got }
+    }
+    for row in VML_TYPES {
+        if row.0 == kind {
+            let got = preset(t, id, row.1, w, h)
+            if got.len() > 0 { return got[0].cmds.clone() }
+        }
+    }
+    box_path(w, h)
+}
+
+/// The path language of VML: letters that take runs of whole numbers.
+priv fn vml_path(s: str, from: (f64, f64), sx: f64, sy: f64) -> Vec<svg.PathCmd> {
+    let out: Vec<svg.PathCmd> = []
+    let b: [u8] = s
+    let i: u64 = 0
+    let op: u8 = 'm'
+    let n: Vec<f64> = []
+    let at: (f64, f64) = (0.0, 0.0)
+    while i <= b.len() && out.len() < 100_000 {
+        let c: u8 = if i < b.len() { b[i] } else { 'e' }
+        let digit = c >= '0' && c <= '9' || c == '-' || c == '.'
+        if digit {
+            let k = i + 1
+            while k < b.len() && (b[k] >= '0' && b[k] <= '9' || b[k] == '.') { k += 1 }
+            n.push(number(b[i..k]) ?? 0.0)
+            i = k
+            continue
+        }
+        if c == ',' {
+            // Two commas in a row leave a zero out.
+            if i + 1 < b.len() && (b[i + 1] == ',' || b[i + 1] >= 'a' && b[i + 1] <= 'z') { n.push(0.0) }
+            i += 1
+            continue
+        }
+        if c == ' ' {
+            i += 1
+            continue
+        }
+        let k: u64 = 0
+        let rel = op == 't' || op == 'r' || op == 'v'
+        let step: u64 = if op == 'c' || op == 'v' { 6 } else { 2 }
+        if op == 'm' || op == 'l' || op == 'c' || rel {
+            while k + step <= n.len() {
+                let p: [f64; 6] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+                for q in 0..step { p[q] = n[k + q] + (if rel { if q % 2 == 0 { at.0 } else { at.1 } } else { 0.0 }) }
+                at = (p[step - 2], p[step - 1])
+                let x = (at.0 - from.0) * sx
+                let y = (at.1 - from.1) * sy
+                if op == 'm' || op == 't' { out.push(.Move { x, y }) } else if step == 2 { out.push(.Line { x, y }) }
+                else { out.push(.Cubic { c1x: (p[0] - from.0) * sx, c1y: (p[1] - from.1) * sy, c2x: (p[2] - from.0) * sx, c2y: (p[3] - from.1) * sy, x, y }) }
+                k += step
+            }
+        }
+        if op == 'x' && out.len() > 0 { out.push(.Close) }
+        n.clear()
+        if i >= b.len() { break }
+        op = c
+        // Two-letter commands are not drawn.
+        if (c == 'a' || c == 'w' || c == 'q' || c == 'h' || c == 'n') && i + 1 < b.len() && b[i + 1] >= 'a' && b[i + 1] <= 'z' { i += 1 }
+        i += 1
+    }
+    out
+}
+
+test "VML lengths, styles and paths" {
+    assert css_length("12pt", 1.0) == 12.0 && css_length("1in", 1.0) == 72.0 && css_length("24", 0.5) == 12.0
+    let c = read_css("position:absolute;margin-left:36pt; z-index:-1")
+    assert css(c, "margin-left") == "36pt" && css(c, "z-index") == "-1" && css(c, "top") == ""
+    assert vml_share("32768f", 1.0) == 0.5 && vml_color("#f00 [3]") == .Some(svg.rgba(255, 0, 0, 255))
+    let p = vml_path("m0,0l100,0,100,100xe", (0.0, 0.0), 1.0, 1.0)
+    assert p.len() == 4 && p[3] is .Close
+}

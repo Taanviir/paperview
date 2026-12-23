@@ -1,0 +1,1730 @@
+/// Filling pages: the text runs from column to column and page to page, as Word would break it.
+namespace word
+
+pub struct Heading { pub title: str, pub page: u32, pub y: f64, pub depth: u32 }
+
+/// Where a paragraph starts, for hanging a signature from it: the left edge of its column or cell,
+/// and its top with the space before it. A `tail` is the end of one that began on an earlier page.
+@derive(Copy)
+pub struct Start { pub para: u32, pub page: u32, pub x: f64, pub y: f64, pub right: f64, pub in_table: bool, pub tail: bool = false }
+
+pub struct Doc {
+    pub pages: page.Doc = page.Doc {}
+    pub headings: Vec<Heading> = []
+    pub starts: Vec<Start> = []
+}
+
+@derive(Copy, Eq)
+priv enum Sort { Para, Table, Rule }
+
+/// A piece of the text on its way to the pages. `Rule` is the short line above endnotes.
+priv struct Step {
+    sort: Sort
+    p: Paragraph = Paragraph {}
+    /// The paragraph's lines when nothing stands in their way, and the width they were made for.
+    lines: Option<layout.Lines> = .None
+    w: f64 = 0.0
+    table: Option<Table> = .None
+    placed: Option<PlacedTable> = .None
+    /// How far under the text before it a table that was set apart stands.
+    down: f64 = 0.0
+}
+
+/// How far the text has come: the item, the text of a paragraph or the rows of a table that are
+/// done.
+@derive(Copy)
+priv struct Cursor { item: u64 = 0, text: u32 = 0, breaks: u32 = 0, row: u64 = 0, anew: bool = false }
+
+/// A tall cell's content that did not fit on the page before.
+@derive(Copy)
+pub struct Carry { row: u64, cell: u64, from: u64, to: u64 }
+
+priv struct NotePart { stack: Stack, from: u64, to: u64 }
+
+priv struct Lifted { behind: bool, order: i64, page: page.Page }
+
+/// The page being filled.
+priv struct Sheet {
+    body: page.Page = page.Page { w: 0.0, h: 0.0 }
+    lifted: Vec<Lifted> = []
+    section: u64 = 0
+    number: i64 = 1
+    /// Counted from the section's first page.
+    turn: u64 = 0
+    y: f64 = 0.0
+    col: u64 = 0
+    /// Where the columns start and end.
+    top: f64 = 0.0
+    bottom: f64 = 0.0
+    /// A lower end for columns that are being evened out.
+    cap: Option<f64> = .None
+    /// The lowest any column has come.
+    low: f64 = 0.0
+    fresh: bool = true
+    /// The page or column began at a break in the text, so space above its first paragraph stays.
+    hard: bool = true
+    before: Before = Before {}
+    /// The paragraph a hard page break came after.
+    after: Before = Before {}
+    notes: Vec<NotePart> = []
+    notes_h: f64 = 0.0
+    floats: Vec<Block4> = []
+    /// Drawings of this paragraph that have their place already, by mark.
+    hung: u64 = 0
+    line: i64 = 0
+    /// Text began on this page.
+    used: bool = false
+    /// The section has something in it.
+    filled: bool = false
+    /// The lines between columns are drawn.
+    ruled: bool = false
+}
+
+/// What to go back to when the page has to be filled again.
+priv struct Save {
+    at: Cursor
+    split: Vec<u64>
+    left: f64
+    carry: Vec<Carry>
+    ops: u64, spans: u64, links: u64, lifted: u64, notes: u64, floats: u64, headings: u64, starts: u64
+    section: u64, y: f64, col: u64, top: f64, low: f64, fresh: bool, hard: bool, before: Before, notes_h: f64, hung: u64, line: i64, used: bool, columns_of: u64
+}
+
+/// How a finished page's header and footer were made, to make them again once pages are counted.
+@derive(Copy)
+priv struct Head { ops: u64, spans: u64, links: u64, total: bool, section: u64, number: i64, turn: u64, index: u64, paper: bool = false }
+
+pub struct Job {
+    pub doc: Doc = Doc {}
+    pub done: bool = false
+    priv src: Source
+    priv shelf: Shelf = Shelf {}
+    priv nodes: Vec<u32>
+    priv next: u64 = 0
+    priv held: Option<Paragraph> = .None
+    priv group: Group = Group {}
+    priv closed: bool = false
+    priv items: Vec<Step> = []
+    priv at: Cursor = Cursor {}
+    /// For a table row split over pages: the strips of each cell already shown.
+    priv split: Vec<u64> = []
+    /// How much of that row's height is still to come.
+    priv left: f64 = 0.0
+    priv carry: Vec<Carry> = []
+    priv sheet: Sheet = Sheet {}
+    /// The section whose columns are being filled.
+    priv section: u64 = 0
+    priv page_start: Option<Save> = .None
+    priv band_start: Option<Save> = .None
+    priv known: Vec<Block4> = []
+    priv heads: Vec<Head> = []
+    priv margins: Map<str, f64> = Map.new<str, f64>()
+    priv stories: Map<str, Vec<Block>> = Map.new<str, Vec<Block>>()
+    priv note_left: Option<NotePart> = .None
+    priv total: u64 = 0
+    /// Pages in a section are counted for fields that ask.
+    priv counts: Vec<u64> = []
+    priv trying: bool = false
+    priv spilled: bool = false
+    priv hints: bool = true
+    priv steps: u64 = 0
+}
+
+priv const MAX_PAGES: u64 = 20_000
+priv const NOTE_LINE: f64 = 144.0
+
+pub struct Options {
+    /// Break pages where Word last did, when that is near where they would break here.
+    pub hints: bool = true
+}
+
+/// Opens a document. Its pages come with `more`.
+pub fn start(data: [u8], options: Options) -> Job fails { Error } {
+    let src = open_source(data)?
+    let body = src.main.tree.child(src.main.tree.top(), "body")
+    let nodes: Vec<u32> = []
+    list_blocks(src.main.tree, body, 0, mut nodes)
+    // What Word counted last time stands in until the pages are counted here.
+    let app = src.files.tree("docProps/app.xml")
+    let total = number_in(app, app.child(app.top(), "Pages")).to_u64()
+    let job = Job { src: move src, nodes: move nodes, total: std.num.clamp<u64>(total, 1, MAX_PAGES), hints: options.hints }
+    job.counts = Vec.filled<u64>(job.src.sections.len(), 0)
+    job
+}
+
+/// Content controls and the like can hold the whole text, which is still read bit by bit.
+priv fn list_blocks(t: Tree, id: u32, depth: u32, mut out: Vec<u32>) {
+    let c = t.at(id).child
+    while c != 0 {
+        if depth < MAX_NESTING && t.is(c, "sdt") { list_blocks(t, t.child(c, "sdtContent"), depth + 1, mut out) }
+        else if depth < MAX_NESTING && is_wrapper(t, c) { list_blocks(t, c, depth + 1, mut out) }
+        else { out.push(c) }
+        c = t.at(c).next
+    }
+}
+
+/// Lays out pages until there are `count` or the document ends.
+pub fn Job.more(mut j: Job, count: u64, mut book: layout.Book) needs { layout.FontFiles } {
+    if j.done { return }
+    if j.doc.pages.pages.len() == 0 && !j.sheet.used && j.page_start.is_none() {
+        add_fonts(j.src, mut book)
+        open_page(mut j, true, mut book)
+    }
+    while !j.done && j.doc.pages.pages.len() < count { step(mut j, mut book) }
+    j.doc.pages.fonts = book.fonts()
+}
+
+/// Lays out a whole document.
+pub fn open(move data: Vec<u8>, mut book: layout.Book) -> Doc needs { layout.FontFiles } fails { Error } {
+    let j = start(data, Options {})?
+    j.more(std.u64.MAX, mut book)
+    move j.doc
+}
+
+// ---------- items ----------
+
+/// Reads on until there is an item at `i`.
+priv fn have(mut j: Job, i: u64) -> bool needs { layout.FontFiles } {
+    while i >= j.items.len() {
+        let got: Vec<Block> = []
+        if j.next < j.nodes.len() {
+            let raw: Vec<Block> = []
+            read_block(j.src, j.src.main, j.nodes[j.next], Around {}, mut j.shelf, mut raw, mut j.held)
+            j.next += 1
+            let room = j.src.sections[std.num.min<u64>(j.section, j.src.sections.len() - 1)].columns[0].w
+            for b in move raw { absorb(move b, room, mut j.group, mut j.shelf, mut got) }
+        } else if !j.closed {
+            j.closed = true
+            let last: Vec<Block> = []
+            if std.mem.take(mut j.held) is .Some(p) { absorb(.Para(p.clone()), 0.0, mut j.group, mut j.shelf, mut last) }
+            flush_group(mut j.group, mut j.shelf, mut last)
+            got = move last
+            for b in move got { put_item(mut j, move b) }
+            add_endnotes(mut j)
+            continue
+        } else { return false }
+        for b in move got { put_item(mut j, move b) }
+    }
+    true
+}
+
+priv fn put_item(mut j: Job, move b: Block) {
+    match move b {
+        .Para(p) => j.items.push(Step { sort: .Para, p })
+        .Table(t) => j.items.push(Step { sort: .Table, table: .Some(t) })
+    }
+}
+
+priv fn add_endnotes(mut j: Job) needs { layout.FontFiles } {
+    let ids = j.shelf.notes.end_ids.clone()
+    if ids.len() == 0 { return }
+    j.items.push(Step { sort: .Rule })
+    for id in ids {
+        for b in note_blocks(j.src, true, id, mut j.shelf) { put_item(mut j, b.clone()) }
+    }
+}
+
+priv fn note_blocks(src: Source, end: bool, id: i64, mut shelf: Shelf) -> Vec<Block> needs { layout.FontFiles } {
+    let story: view Story = if end { src.endnotes } else { src.footnotes }
+    let out: Vec<Block> = []
+    let c = story.tree.at(story.tree.top()).child
+    while c != 0 {
+        if story.tree.int(c, "id") == .Some(id) && (story.tree.is(c, "footnote") || story.tree.is(c, "endnote")) {
+            read_blocks(src, story, c, Around { depth: 1 }, mut shelf, mut out)
+            break
+        }
+        c = story.tree.at(c).next
+    }
+    let label = shelf.notes.labels.lookup(note_key(end, id)) ?? ""
+    for i in 0..out.len() {
+        if out[i] is .Para(p) {
+            let q = p.clone()
+            for k in 0..q.text.pieces.len() {
+                if q.text.pieces[k] is .Text { text, style } { if text == NOTE_NUMBER { q.text.pieces[k] = .Text { text: label.clone(), style: style.clone() } } }
+            }
+            out[i] = .Para(move q)
+        }
+    }
+    out
+}
+
+/// Whether lines may be kept: numbers that depend on the page have to be right.
+priv fn has_numbers(p: Paragraph) -> bool {
+    for m in p.marks { if m.what is .Number { .. } { return true } }
+    false
+}
+
+/// Puts page numbers in their pieces. The format of the field follows a NUL in the piece.
+priv fn fill_numbers(p: Paragraph, number: i64, format: str, total: u64, section: u64) -> Paragraph {
+    let q = p.clone()
+    let moved: Vec<(u32, i64)> = []
+    for m in p.marks {
+        let .Number { piece, kind } = m.what else { continue }
+        if piece.to_u64() >= q.text.pieces.len() { continue }
+        if q.text.pieces[piece.to_u64()] is .Text { text, style } {
+            let own = ""
+            let at = text.find("\u{0}") ?? text.len()
+            if at < text.len() { own = text[at + 1..].clone() }
+            let n = match kind { .Page => number, .Pages => total.to_i64(), .SectionPages => section.to_i64() }
+            let f = field_format(own)
+            let shown = written(n, if f.len() > 0 { f } else if kind is .Page { format.clone() } else { "decimal" })
+            moved.push((m.at + text.len().to_u32(), shown.len().to_i64() - text.len().to_i64()))
+            let look = style.clone()
+            q.text.pieces[piece.to_u64()] = .Text { text: move shown, style: move look }
+        }
+    }
+    for i in 0..q.marks.len() {
+        let at = p.marks[i].at.to_i64()
+        for s in moved { if p.marks[i].at >= s.0 { at += s.1 } }
+        q.marks[i].at = std.num.max<i64>(at, 0).to_u32()
+    }
+    q
+}
+
+/// The number format a field's `\*` switch asks for.
+priv fn field_format(s: str) -> str {
+    if s == "roman" { return "lowerRoman" }
+    if s == "ROMAN" || s == "Roman" { return "upperRoman" }
+    if s == "alphabetic" { return "lowerLetter" }
+    if s == "ALPHABETIC" { return "upperLetter" }
+    if s == "Arabic" || s == "ARABIC" { return "decimal" }
+    if s == "Ordinal" { return "ordinal" }
+    if s == "CardText" { return "cardinalText" }
+    if s == "OrdText" { return "ordinalText" }
+    if s == "ArabicDash" { return "numberInDash" }
+    ""
+}
+
+// ---------- pages ----------
+
+/// Which of a section's three headers a page uses: ordinary, first or even.
+priv fn head_kind(src: Source, s: Section, turn: u64, number: i64) -> u64 {
+    if s.title && turn == 0 { return 1 }
+    if src.settings.odd_even && number % 2 == 0 { return 2 }
+    0
+}
+
+/// How tall a header or footer is, with the space after its last paragraph.
+priv fn head_height(mut j: Job, part: str, s: u64, mut book: layout.Book) -> f64 needs { layout.FontFiles } {
+    if part.len() == 0 { return 0.0 }
+    let key = "$part|$s"
+    if j.margins.lookup_str(key) is .Some(h) { return h }
+    load_head(mut j, part)
+    let w = j.src.sections[s].w - j.src.sections[s].left - j.src.sections[s].right
+    let blocks: Vec<Block> = []
+    if j.stories.get_view_str(part) is .Some(b) { blocks = b.to_owned() }
+    let st = stack_blocks(j.src, j.shelf, move blocks, w, .Some(home_of(j.src.sections[s], 0.0, true)), 1, mut book)
+    let h = st.h
+    j.margins.insert(key, h)
+    h
+}
+
+priv fn load_head(mut j: Job, part: str) needs { layout.FontFiles } {
+    if j.stories.contains_str(part) { return }
+    let story = open_story(j.src.files, part)
+    let blocks: Vec<Block> = []
+    // Lists in headers count apart from the text.
+    let counters = std.mem.replace(mut j.shelf.counters, Counters {})
+    read_blocks(j.src, story, story.tree.top(), Around { depth: 1 }, mut j.shelf, mut blocks)
+    j.shelf.counters = move counters
+    j.stories.insert(part.clone(), move blocks)
+}
+
+/// The page as seen from a stack at the left margin whose top is at `y`.
+priv fn home_of(s: Section, y: f64, odd: bool) -> Home {
+    Home { page: Rect { x: 0.0 - s.left, y: 0.0 - y, w: s.w, h: s.h }, margin: Rect { x: 0.0, y: s.top - y, w: s.w - s.left - s.right, h: s.h - s.top - s.bottom }, odd }
+}
+
+/// Starts a page for the section the text is in.
+priv fn open_page(mut j: Job, hard: bool, mut book: layout.Book) needs { layout.FontFiles } {
+    let k = j.section
+    let old = j.sheet.number
+    let first = j.doc.pages.pages.len() == 0
+    let new_section = first || j.sheet.section != k
+    let after = if hard && !first { j.sheet.before.clone() } else { Before {} }
+    let number = if first { 1 } else { old + 1 }
+    let turn = if new_section { 0 } else { j.sheet.turn + 1 }
+    if new_section { if j.src.sections[k].number_from is .Some(v) { number = v } }
+    if new_section && !first {
+        if j.src.sections[k].kind is .Even && number % 2 != 0 || j.src.sections[k].kind is .Odd && number % 2 == 0 { number += 1 }
+    }
+    let kind = head_kind(j.src, j.src.sections[k], turn, number)
+    let header = j.src.sections[k].headers[kind].clone()
+    let footer = j.src.sections[k].footers[kind].clone()
+    let hh = head_height(mut j, header, k, mut book)
+    let fh = head_height(mut j, footer, k, mut book)
+    let s: view Section = j.src.sections[k]
+    let top = if s.fixed_top || hh <= 0.0 { s.top } else { std.f64.max(s.top, s.header + hh) }
+    let foot = if s.fixed_bottom || fh <= 0.0 { s.bottom } else { std.f64.max(s.bottom, s.footer + fh) }
+    // A header taller than the page would leave no room at all.
+    top = std.f64.min(top, s.h * 0.75)
+    let bottom = std.f64.max(s.h - foot, top + 24.0)
+    j.sheet = Sheet { body: page.Page { w: s.w, h: s.h }, section: k, number, turn, y: top, top, bottom, low: top, hard, after: move after, filled: !new_section && !first && j.sheet.filled, floats: j.known.clone(), line: if s.lines is .Some(n) { if n.restart is .Page || n.restart is .Section && new_section { 0 } else { j.sheet.line } } else { 0 } }
+    if std.mem.take(mut j.note_left) is .Some(n) { put_note(mut j, n.stack.clone(), n.from, mut book) }
+    j.page_start = .Some(save(j))
+    j.band_start = .Some(save(j))
+}
+
+priv fn save(j: Job) -> Save {
+    let s: view Sheet = j.sheet
+    Save {
+        at: j.at
+        split: j.split.clone()
+        left: j.left
+        carry: j.carry.clone()
+        ops: s.body.ops.len(), spans: s.body.spans.len(), links: s.body.links.len(), lifted: s.lifted.len(), notes: s.notes.len(), floats: s.floats.len()
+        headings: j.doc.headings.len(), starts: j.doc.starts.len()
+        section: j.section, y: s.y, col: s.col, top: s.top, low: s.low, fresh: s.fresh, hard: s.hard, before: s.before.clone(), notes_h: s.notes_h, hung: s.hung, line: s.line, used: s.used, columns_of: s.section
+    }
+}
+
+priv fn restore(mut j: Job, k: Save) {
+    j.at = k.at
+    j.split = k.split.clone()
+    j.carry = k.carry.clone()
+    j.left = k.left
+    j.section = k.section
+    j.sheet.body.ops.truncate(k.ops)
+    j.sheet.body.spans.truncate(k.spans)
+    j.sheet.body.links.truncate(k.links)
+    j.sheet.lifted.truncate(k.lifted)
+    j.sheet.notes.truncate(k.notes)
+    j.sheet.floats.truncate(k.floats)
+    j.doc.headings.truncate(k.headings)
+    j.doc.starts.truncate(k.starts)
+    j.sheet.y = k.y
+    j.sheet.col = k.col
+    j.sheet.top = k.top
+    j.sheet.low = k.low
+    j.sheet.fresh = k.fresh
+    j.sheet.hard = k.hard
+    j.sheet.before = k.before.clone()
+    j.sheet.notes_h = k.notes_h
+    j.sheet.hung = k.hung
+    j.sheet.line = k.line
+    j.sheet.used = k.used
+}
+
+priv fn column(j: Job) -> Column { j.src.sections[j.section].columns[std.num.min<u64>(j.sheet.col, j.src.sections[j.section].columns.len() - 1)] }
+
+priv fn limit_of(j: Job) -> f64 { std.f64.min(j.sheet.cap ?? 1.0e9, j.sheet.bottom - j.sheet.notes_h) }
+
+/// Goes to the next column, or the next page after the last.
+priv fn next_column(mut j: Job, hard: bool, mut book: layout.Book) needs { layout.FontFiles } {
+    j.sheet.low = std.f64.max(j.sheet.low, j.sheet.y)
+    if j.sheet.col + 1 < j.src.sections[j.section].columns.len() {
+        j.sheet.col += 1
+        j.sheet.y = j.sheet.top
+        j.sheet.fresh = true
+        j.sheet.hard = hard
+        j.sheet.before = Before {}
+        return
+    }
+    if j.trying {
+        j.spilled = true
+        return
+    }
+    next_page(mut j, hard, mut book)
+}
+
+priv fn next_page(mut j: Job, hard: bool, mut book: layout.Book) needs { layout.FontFiles } {
+    if j.trying {
+        j.spilled = true
+        return
+    }
+    close_page(mut j, mut book)
+    j.known.clear()
+    // What is behind is not needed again.
+    let done = j.at.item
+    if done > 0 {
+        let old = std.mem.take(mut j.items)
+        let at: u64 = 0
+        for x in move old {
+            if at >= done { j.items.push(x) }
+            at += 1
+        }
+        j.at.item = 0
+    }
+    if j.doc.pages.pages.len() >= MAX_PAGES {
+        finish(mut j, mut book)
+        return
+    }
+    open_page(mut j, hard, mut book)
+}
+
+/// Header and footer of a page, as a page of their own.
+priv fn draw_heads(mut j: Job, h: Head, mut book: layout.Book) -> page.Page needs { layout.FontFiles } {
+    // Text boxes in headers and footers show page numbers too.
+    let k = head_kind(j.src, j.src.sections[h.section], h.turn, h.number)
+    let ids: Vec<u32> = []
+    for part in [j.src.sections[h.section].headers[k].clone(), j.src.sections[h.section].footers[k].clone()] { if j.stories.get_view_str(part) is .Some(b) { list_arts(b.view_of(), mut ids) } }
+    let format = j.src.sections[h.section].number_format.clone()
+    let kept: Vec<(u32, Shape)> = []
+    for id in ids {
+        let s = j.shelf.arts[id.to_u64()].shape.clone()
+        let old = s.clone()
+        if number_shape(mut s, h.number, format, j.total, j.counts[h.section], 0) {
+            j.shelf.arts[id.to_u64()].shape = move s
+            kept.push((id, move old))
+        }
+    }
+    let out = draw_heads_as_is(j, h, mut book)
+    for x in kept { j.shelf.arts[x.0.to_u64()].shape = x.1.clone() }
+    out
+}
+
+priv fn list_arts(blocks: [Block], mut out: Vec<u32>) {
+    for b in blocks {
+        match b {
+            .Para(p) => {
+                for m in p.marks { if m.what is .Float(id) { out.push(id) } }
+                for x in p.text.pieces { if x is .Space { id, .. } { out.push(id) } }
+            }
+            .Table(t) => for r in t.rows { for c in r.cells { list_arts(c.blocks, mut out) } }
+        }
+    }
+}
+
+/// Fills in page numbers inside a shape. Answers whether there were any.
+priv fn number_shape(mut s: Shape, number: i64, format: str, total: u64, section: u64, depth: u32) -> bool {
+    let any = false
+    if depth > 20 { return false }
+    if s.text is .Some(t) {
+        let q = t.clone()
+        for i in 0..q.blocks.len() {
+            let new: Option<Block> = match q.blocks[i] {
+                .Para(p) => if has_numbers(p) { .Some(.Para(fill_numbers(p, number, format, total, section))) } else { .None }
+                .Table(x) => .Some(.Table(number_table(x, number, format, total, section)))
+            }
+            if move new is .Some(b) {
+                q.blocks[i] = b
+                any = true
+            }
+        }
+        if any { s.text = .Some(move q) }
+    }
+    if s.kind is .Group { parts, w, h } {
+        let q = parts.clone()
+        let (gw, gh) = (w, h)
+        let inner = false
+        for i in 0..q.len() { if number_shape(mut q[i], number, format, total, section, depth + 1) { inner = true } }
+        if inner {
+            s.kind = .Group { parts: move q, w: gw, h: gh }
+            any = true
+        }
+    }
+    any
+}
+
+priv fn draw_heads_as_is(j: Job, h: Head, mut book: layout.Book) -> page.Page needs { layout.FontFiles } {
+    let s: view Section = j.src.sections[h.section]
+    let out = page.Page { w: s.w, h: s.h }
+    let kind = head_kind(j.src, s, h.turn, h.number)
+    let w = s.w - s.left - s.right
+    let odd = h.number % 2 != 0
+    for foot in [false, true] {
+        let part: view str = if foot { s.footers[kind] } else { s.headers[kind] }
+        let .Some(kept) = j.stories.get_view_str(part) else { continue }
+        let blocks: Vec<Block> = []
+        for b in kept.view_of() {
+            match b {
+                .Para(p) => blocks.push(.Para(fill_numbers(p, h.number, s.number_format, j.total, j.counts[h.section])))
+                .Table(t) => blocks.push(.Table(number_table(t, h.number, s.number_format, j.total, j.counts[h.section])))
+            }
+        }
+        let tall = j.margins.lookup_str("$part|${h.section}") ?? 0.0
+        let y = if foot { s.h - s.footer - tall } else { s.header }
+        let st = stack_blocks(j.src, j.shelf, move blocks, w, .Some(home_of(s, y, odd)), 1, mut book)
+        draw_stack(j.src, j.shelf, st, 0, st.strips.len(), s.left, y, 1, mut book, mut out)
+    }
+    for i in 0..out.spans.len() { out.spans[i].para = .None }
+    out
+}
+
+priv fn number_table(t: Table, number: i64, format: str, total: u64, section: u64) -> Table {
+    let q = t.clone()
+    for r in 0..q.rows.len() {
+        for c in 0..q.rows[r].cells.len() {
+            for b in 0..q.rows[r].cells[c].blocks.len() {
+                if q.rows[r].cells[c].blocks[b] is .Para(p) {
+                    if has_numbers(p) {
+                        let n = fill_numbers(p, number, format, total, section)
+                        q.rows[r].cells[c].blocks[b] = .Para(move n)
+                    }
+                }
+            }
+        }
+    }
+    q
+}
+
+/// Whether a header or footer shows how many pages there are.
+priv fn counts_pages(blocks: [Block]) -> bool {
+    for b in blocks {
+        match b {
+            .Para(p) => for m in p.marks {
+                if m.what is .Number { kind, .. } { if !(kind is .Page) { return true } }
+                // What is in a text box is not looked into.
+                if m.what is .Float(_) { return true }
+            }
+            .Table(t) => for r in t.rows { for c in r.cells { if counts_pages(c.blocks) { return true } } }
+        }
+    }
+    false
+}
+
+/// Puts the finished page together: colour, header and footer, what lies behind, text, what lies
+/// in front.
+priv fn close_page(mut j: Job, mut book: layout.Book) needs { layout.FontFiles } {
+    let last = j.section
+    if !j.sheet.ruled { draw_column_lines(mut j, last) }
+    draw_notes(mut j, mut book)
+    let k = j.sheet.section
+    let index = j.doc.pages.pages.len()
+    j.counts[k] += 1
+    let kind = head_kind(j.src, j.src.sections[k], j.sheet.turn, j.sheet.number)
+    let total = false
+    for part in [j.src.sections[k].headers[kind].clone(), j.src.sections[k].footers[kind].clone()] { if j.stories.get_view_str(part) is .Some(b) { if counts_pages(b.view_of()) { total = true } } }
+    let h = Head { ops: 0, spans: 0, links: 0, total, section: k, number: j.sheet.number, turn: j.sheet.turn, index }
+    let top = draw_heads(mut j, h, mut book)
+    j.heads.push(Head { ops: top.ops.len(), spans: top.spans.len(), links: top.links.len(), ..h })
+    let out = move top
+    let s: view Section = j.src.sections[k]
+    draw_page_borders(s, j.sheet.turn, mut out)
+    let paper: Option<svg.Rgba8> = .None
+    if j.src.settings.background {
+        let t: view Tree = j.src.main.tree
+        let b = t.child(t.top(), "background")
+        if word_color(t, b, j.src.theme, "color", "themeColor", "themeTint", "themeShade") is .Some(c) { paper = .Some(c) }
+    }
+    if paper is .Some(c) {
+        let ops: Vec<page.Op> = [.Fill { cmds: box_path(s.w, s.h), rule: .NonZero, paint: .Solid { color: c } }]
+        for o in out.ops { ops.push(o.clone()) }
+        out.ops = move ops
+        let k = j.heads.len() - 1
+        j.heads[k].paper = true
+    }
+    let sheet = std.mem.replace(mut j.sheet, Sheet { section: k, number: j.sheet.number, turn: j.sheet.turn, line: j.sheet.line, before: j.sheet.before.clone(), filled: j.sheet.filled })
+    // Text that stands in the middle or at the bottom of the page.
+    let spare = sheet.bottom - sheet.notes_h - std.f64.max(sheet.low, sheet.y)
+    let shift = if spare > 0.0 { match s.upright { .Center => spare / 2.0, .Bottom => spare, _ => 0.0 } } else { 0.0 }
+    let order: Vec<u32> = []
+    for i in 0..sheet.lifted.len() { order.push(i.to_u32()) }
+    order.sort_by { a, b => sheet.lifted[a.to_u64()].order.cmp(sheet.lifted[b.to_u64()].order) }
+    for i in order { if sheet.lifted[i.to_u64()].behind { join_page(sheet.lifted[i.to_u64()].page, 0.0, mut out) } }
+    join_page(sheet.body, shift, mut out)
+    for i in order { if !sheet.lifted[i.to_u64()].behind { join_page(sheet.lifted[i.to_u64()].page, 0.0, mut out) } }
+    if shift > 0.0 {
+        for i in 0..j.doc.headings.len() { if j.doc.headings[i].page.to_u64() == index { j.doc.headings[i].y += shift } }
+        for i in 0..j.doc.starts.len() { if j.doc.starts[i].page.to_u64() == index { j.doc.starts[i].y += shift } }
+    }
+    j.doc.pages.pages.push(move out)
+    // Pictures go along as they are read.
+    let had = j.doc.pages.images.len()
+    if j.shelf.images.len() > had { for i in had..j.shelf.images.len() { j.doc.pages.images.push(std.mem.replace(mut j.shelf.images[i], page.Picture { w: 0, h: 0, rgba: [] })) } }
+}
+
+priv fn join_page(p: page.Page, down: f64, mut out: page.Page) {
+    if down > 0.0 {
+        add_page(p, page.translate(0.0, down), mut out)
+        return
+    }
+    for o in p.ops { out.ops.push(o.clone()) }
+    for s in p.spans { out.spans.push(s.clone()) }
+    for l in p.links { out.links.push(l.clone()) }
+}
+
+priv fn draw_page_borders(s: Section, turn: u64, mut out: page.Page) {
+    if s.borders_on == 1 && turn > 0 || s.borders_on == 2 && turn == 0 { return }
+    let b = s.borders
+    let x0 = if s.borders_from_page { edge_space(b.left) } else { s.left - edge_space(b.left) }
+    let x1 = if s.borders_from_page { s.w - edge_space(b.right) } else { s.w - s.right + edge_space(b.right) }
+    let y0 = if s.borders_from_page { edge_space(b.top) } else { s.top - edge_space(b.top) }
+    let y1 = if s.borders_from_page { s.h - edge_space(b.bottom) } else { s.h - s.bottom + edge_space(b.bottom) }
+    if drawn_edge(b.top) is .Some(e) { draw_edge(e, x0, y0, x1, y0, mut out) }
+    if drawn_edge(b.bottom) is .Some(e) { draw_edge(e, x0, y1, x1, y1, mut out) }
+    if drawn_edge(b.left) is .Some(e) { draw_edge(e, x0, y0, x0, y1, mut out) }
+    if drawn_edge(b.right) is .Some(e) { draw_edge(e, x1, y0, x1, y1, mut out) }
+}
+
+priv fn finish(mut j: Job, mut book: layout.Book) needs { layout.FontFiles } {
+    j.done = true
+    let total = j.doc.pages.pages.len()
+    j.total = total
+    for i in 0..j.heads.len() {
+        let h = j.heads[i]
+        if !h.total { continue }
+            let new = draw_heads(mut j, h, mut book)
+        let p = h.index
+        let ops: Vec<page.Op> = []
+        // The paper's colour lies under the header.
+        let under: u64 = if h.paper { 1 } else { 0 }
+        if h.paper { ops.push(j.doc.pages.pages[p].ops[0].clone()) }
+        for o in new.ops { ops.push(o.clone()) }
+        let spans = new.spans.clone()
+        let links = new.links.clone()
+        for k in h.ops + under..j.doc.pages.pages[p].ops.len() { ops.push(j.doc.pages.pages[p].ops[k].clone()) }
+        for k in h.spans..j.doc.pages.pages[p].spans.len() { spans.push(j.doc.pages.pages[p].spans[k].clone()) }
+        for k in h.links..j.doc.pages.pages[p].links.len() { links.push(j.doc.pages.pages[p].links[k].clone()) }
+        j.doc.pages.pages[p].ops = move ops
+        j.doc.pages.pages[p].spans = move spans
+        j.doc.pages.pages[p].links = move links
+    }
+}
+
+// ---------- footnotes ----------
+
+/// Room the line above footnotes takes.
+priv fn note_rule(mut j: Job, mut book: layout.Book) -> f64 needs { layout.FontFiles } {
+    if j.margins.lookup_str("|rule") is .Some(h) { return h }
+    let blocks: Vec<Block> = []
+    let t: view Tree = j.src.footnotes.tree
+    let c = t.at(t.top()).child
+    while c != 0 {
+        if t.attr_is(c, "type", "separator") {
+            read_blocks(j.src, j.src.footnotes, c, Around { depth: 1 }, mut j.shelf, mut blocks)
+            break
+        }
+        c = t.at(c).next
+    }
+    let h: f64 = if blocks.len() > 0 { stack_blocks(j.src, j.shelf, move blocks, 200.0, .None, 1, mut book).h } else { 12.0 }
+    j.margins.insert("|rule", h)
+    h
+}
+
+/// Gives a note its place at the foot of the page, as much of it as fits.
+priv fn put_note(mut j: Job, move st: Stack, from: u64, mut book: layout.Book) needs { layout.FontFiles } {
+    let rule = if j.sheet.notes.len() == 0 { note_rule(mut j, mut book) } else { 0.0 }
+    let room = j.sheet.bottom - j.sheet.notes_h - rule - (if j.sheet.fresh { j.sheet.top + 24.0 } else { j.sheet.y })
+    let n = st.strips.len()
+    if n == 0 { return }
+    let y0 = if from == 0 { 0.0 } else { st.strips[from].y }
+    let to = from
+    while to < n && st.strips[to].y + st.strips[to].h - y0 <= room + 0.01 { to += 1 }
+    if to == from { to += 1 }
+    let tall = if to == n { st.h - y0 } else { st.strips[to - 1].y + st.strips[to - 1].h - y0 }
+    j.sheet.notes_h += rule + tall
+    if to < n { j.note_left = .Some(NotePart { stack: st.clone(), from: to, to: n }) }
+    j.sheet.notes.push(NotePart { stack: move st, from, to })
+}
+
+priv fn draw_notes(mut j: Job, mut book: layout.Book) needs { layout.FontFiles } {
+    if j.sheet.notes.len() == 0 { return }
+    let c = j.src.sections[j.sheet.section].columns[0]
+    let rule = note_rule(mut j, mut book)
+    let y = j.sheet.bottom - j.sheet.notes_h
+    fill_rect(c.x, y + rule * 0.55, std.f64.min(NOTE_LINE, c.w), 0.5, BLACK, mut j.sheet.body)
+    y += rule
+    let notes = std.mem.take(mut j.sheet.notes)
+    for n in notes {
+        draw_stack(j.src, j.shelf, n.stack, n.from, n.to, c.x, y, 1, mut book, mut j.sheet.body)
+        let y0 = if n.from == 0 { 0.0 } else { n.stack.strips[n.from].y }
+        y += (if n.to == n.stack.strips.len() { n.stack.h } else { n.stack.strips[n.to - 1].y + n.stack.strips[n.to - 1].h }) - y0
+    }
+}
+
+/// The notes a stretch of text refers to, laid out.
+priv fn notes_in(mut j: Job, marks: [Mark], from: u32, to: u32, last: bool, mut book: layout.Book) -> Vec<Stack> needs { layout.FontFiles } {
+    let out: Vec<Stack> = []
+    let w = j.src.sections[j.section].columns[0].w
+    for m in marks {
+        if m.at < from || m.at >= to && !(last && m.at == to) { continue }
+        if m.what is .Note { end, id, .. } {
+            if end || out.len() > 200 { continue }
+            let blocks = note_blocks(j.src, false, id, mut j.shelf)
+            if blocks.len() > 0 { out.push(stack_blocks(j.src, j.shelf, move blocks, w, .None, 1, mut book)) }
+        }
+    }
+    out
+}
+
+// ---------- filling ----------
+
+priv const MAX_STEPS: u64 = 20_000_000
+
+priv fn step(mut j: Job, mut book: layout.Book) needs { layout.FontFiles } {
+    j.steps += 1
+    if !have(mut j, j.at.item) || j.steps > MAX_STEPS {
+        if j.trying { return }
+        // Text a note still owes gets a page of its own.
+        close_page(mut j, mut book)
+        while j.note_left.is_some() && j.doc.pages.pages.len() < MAX_PAGES {
+            open_page(mut j, false, mut book)
+            close_page(mut j, mut book)
+        }
+        finish(mut j, mut book)
+        return
+    }
+    let _ = have(mut j, j.at.item + 1)
+    let i = j.at.item
+    match j.items[i].sort {
+        .Para => step_para(mut j, i, mut book)
+        .Table => step_table(mut j, i, mut book)
+        .Rule => {
+            if j.sheet.y + 20.0 > limit_of(j) && !j.sheet.fresh {
+                next_column(mut j, false, mut book)
+                return
+            }
+            let c = column(j)
+            j.sheet.y += j.sheet.before.after
+            fill_rect(c.x, j.sheet.y + 7.0, std.f64.min(NOTE_LINE, c.w), 0.5, BLACK, mut j.sheet.body)
+            j.sheet.y += 13.0
+            j.sheet.before = Before {}
+            j.sheet.fresh = false
+            j.at = Cursor { item: i + 1 }
+        }
+    }
+}
+
+priv fn is_para(j: Job, i: u64) -> bool { i < j.items.len() && j.items[i].sort is .Para }
+
+priv fn joins_of(j: Job, i: u64) -> Joins {
+    let out = Joins {}
+    if !is_para(j, i) { return out }
+    let p: view Paragraph = j.items[i].p
+    if i > 0 && is_para(j, i - 1) {
+        out.above = boxed_together(j.items[i - 1].p, p)
+        out.shade_above = shaded_together(j.items[i - 1].p, p)
+    }
+    if is_para(j, i + 1) {
+        out.below = boxed_together(p, j.items[i + 1].p)
+        out.shade_below = shaded_together(p, j.items[i + 1].p)
+    }
+    out
+}
+
+/// Makes sure a paragraph's lines are known for a width, when nothing stands in its way.
+priv fn settle_lines(mut j: Job, i: u64, w: f64, mut book: layout.Book) needs { layout.FontFiles } {
+    let grid = j.src.sections[j.section].grid
+    if j.items[i].lines.is_some() && j.items[i].w == w { return }
+    let l = set_part(j.items[i].p, 0, std.u32.MAX, w, [], grid, false, mut book)
+    j.items[i].lines = .Some(move l)
+    j.items[i].w = w
+}
+
+/// The height of a paragraph's lines, and of as many as have to stay together at its start.
+priv fn heights(mut j: Job, i: u64, w: f64, mut book: layout.Book) -> (f64, f64) needs { layout.FontFiles } {
+    settle_lines(mut j, i, w, mut book)
+    let (keep, widow) = (j.items[i].p.keep_lines, j.items[i].p.widow)
+    if j.items[i].lines is .Some(l) {
+        let n = l.lines.len()
+        let whole = l.height()
+        let first = if keep || n <= 1 { whole } else if widow { if n <= 3 { whole } else { l.height_of(0, 2) } } else { l.height_of(0, 1) }
+        return (whole, first)
+    }
+    (0.0, 0.0)
+}
+
+/// How much room those a paragraph must stay with need under it.
+priv fn chain_height(mut j: Job, i: u64, w: f64, room: f64, mut book: layout.Book) -> f64 needs { layout.FontFiles } {
+    let total: f64 = 0.0
+    let k = i
+    for _ in 0..60 {
+        if !is_para(j, k) || !j.items[k].p.keep_next || j.items[k].p.ends.is_some() || total > room { break }
+        if next_break(j.items[k].p, 0).is_some() { return total }
+        let before = before_of(j.items[k].p)
+        total += room_below(j.items[k].p, joins_of(j, k))
+        if !have(mut j, k + 1) { break }
+        let _ = have(mut j, k + 2)
+        k += 1
+        if j.items[k].sort is .Table {
+            let _ = settle_table(mut j, k, mut book)
+            if j.items[k].placed is .Some(t) {
+                total += before.after
+                for r in 0..t.rows.len() {
+                    total += t.rows[r].h
+                    if r >= t.heads && !t.rows[r].keep || total > room { break }
+                }
+            }
+            break
+        }
+        if !is_para(j, k) || j.items[k].p.page_break { break }
+        total += gap_between(before, j.items[k].p, j.src.settings.sums).0 + room_above(j.items[k].p, joins_of(j, k))
+        let goes_on = j.items[k].p.keep_next
+        let h = heights(mut j, k, w, mut book)
+        total += if goes_on { h.0 } else { h.1 }
+        if !goes_on { break }
+    }
+    total
+}
+
+/// Where the paragraph's text stops for the next page or column break, and which it is.
+priv fn next_break(p: Paragraph, skip: u32) -> Option<(u32, bool)> {
+    let left = skip
+    for m in p.marks {
+        if m.what is .PageBreak | .ColumnBreak {
+            if left == 0 { return .Some((m.at, m.what is .PageBreak)) }
+            left -= 1
+        }
+    }
+    .None
+}
+
+/// Whether there is anything to show after a place in the text.
+priv fn empty_after(p: Paragraph, at: u32) -> bool {
+    text_len(p.text) <= at
+}
+
+priv fn step_para(mut j: Job, i: u64, mut book: layout.Book) needs { layout.FontFiles } {
+    let starts = j.at.text == 0 && j.at.breaks == 0
+    if j.items[i].p.hollow && j.sheet.filled {
+        // A paragraph that only ends a section takes no room.
+        let own = before_of(j.items[i].p)
+        let k = j.items[i].p.ends ?? 0
+        if own.after > j.sheet.before.after { j.sheet.before = move own }
+        j.at = Cursor { item: i + 1 }
+        end_section(mut j, k.to_u64(), mut book)
+        return
+    }
+    if starts {
+        if j.items[i].p.page_break && j.sheet.used && !(j.sheet.fresh && j.sheet.col == 0) {
+            next_page(mut j, true, mut book)
+            return
+        }
+        if has_numbers(j.items[i].p) {
+            let k = j.sheet.section
+            let q = fill_numbers(j.items[i].p, j.sheet.number, j.src.sections[k].number_format, j.total, 1)
+            j.items[i].p = move q
+            j.items[i].lines = .None
+        }
+    }
+    let p = j.items[i].p.clone()
+    let end = text_len(p.text)
+    let cut = next_break(p, j.at.breaks)
+    let to = if cut is .Some(c) { c.0 } else { end }
+    if !place_part(mut j, i, p, to, starts || j.at.anew, cut.is_none(), mut book) { return }
+    j.at.text = to
+    if cut is .Some(c) {
+        j.at.breaks += 1
+        let ends = empty_after(p, to) && next_break(p, j.at.breaks).is_none() && !j.src.settings.split_break
+        if ends {
+            pass_on_floats(mut j, i, p, j.at.breaks)
+            end_para(mut j, i, p, mut book)
+        }
+        if j.spilled || j.done { return }
+        if ends && (p.ends.is_some() && j.sheet.fresh || !have(mut j, i + 1)) { return }
+        // Up to Word 2010, what follows a break begins like a paragraph of its own.
+        j.at.anew = j.src.settings.mode < 15 && !empty_after(p, to)
+        if c.1 { next_page(mut j, true, mut book) } else { next_column(mut j, true, mut book) }
+        return
+    }
+    end_para(mut j, i, p, mut book)
+}
+
+/// Drawings behind the last break of a paragraph belong on the page after it, so they hang from the
+/// paragraph that comes next.
+priv fn pass_on_floats(mut j: Job, i: u64, p: Paragraph, breaks: u32) {
+    if !is_para(j, i + 1) { return }
+    let left = breaks
+    let marks: Vec<Mark> = []
+    for m in p.marks {
+        if left > 0 {
+            if m.what is .PageBreak | .ColumnBreak { left -= 1 }
+            continue
+        }
+        if m.what is .Float(_) { marks.push(Mark { at: 0, what: m.what }) }
+    }
+    if marks.len() == 0 { return }
+    for m in j.items[i + 1].p.marks { marks.push(m) }
+    j.items[i + 1].p.marks = move marks
+}
+
+priv fn end_para(mut j: Job, i: u64, p: Paragraph, mut book: layout.Book) needs { layout.FontFiles } {
+    j.at = Cursor { item: i + 1 }
+    j.sheet.hung = 0
+    j.sheet.filled = true
+    j.sheet.before = before_of(p)
+    if p.ends is .Some(k) { end_section(mut j, k.to_u64(), mut book) }
+}
+
+/// Places text from the cursor up to `to`. Answers whether all of it found room; if not, the next
+/// column or page has begun.
+priv fn place_part(mut j: Job, i: u64, p: Paragraph, to: u32, begins: bool, ends: bool, mut book: layout.Book) -> bool needs { layout.FontFiles } {
+    let c = column(j)
+    let joins = joins_of(j, i)
+    let starts = begins
+    let (gap, own): (f64, f64) = if starts { gap_between(j.sheet.before, p, j.src.settings.sums) } else { (0.0, 0.0) }
+    if starts && j.sheet.fresh {
+        let kept = j.sheet.hard && !(j.src.settings.drop_before_after_break && j.doc.pages.pages.len() > 0)
+        // The space below the paragraph before counts, though it lies on the page before.
+        let after = j.sheet.after.after
+        gap = if kept && !p.before_auto { std.f64.max(gap_between(j.sheet.after, p, false).0 - (if j.sheet.after.contextual && j.sheet.after.style == p.style { 0.0 } else { after }), 0.0) } else { 0.0 }
+        own = gap
+    }
+    let para_y = j.sheet.y + gap - own
+    let from_y = j.sheet.y + gap + (if starts { room_above(p, joins) } else { 0.0 })
+    let whole_at = std.num.min<u64>(j.sheet.hung, p.marks.len())
+    // Drawings that hang from this text get their place first, as the text runs around them. They
+    // stay there even if the text then has to move under them.
+    let floats: Vec<Afloat> = []
+    let blocks = j.sheet.floats.clone()
+    for m in whole_at..p.marks.len() {
+        if p.marks[m].at > to || p.marks[m].at == to && !ends && (to > j.at.text || behind_break(p, m, j.at.breaks)) { break }
+        if p.marks[m].what is .Float(id) {
+            let r = place_float(j, id, c, para_y, from_y, mut book)
+            if spills(j, id, r, c) {
+                ground_table(mut j, i, m, id, r, c)
+                return false
+            }
+            floats.push(Afloat { art: id, rect: r, strip: m.to_u32() })
+            let a: view Art = j.shelf.arts[id.to_u64()]
+            if a.wrap is .None { continue }
+            let b = band(a, block_of(a, r, id), c)
+            let known = for o in j.known { if o.art == id { break true } } else { false }
+            if known { continue }
+            if b.y0 < para_y - 1.0 && b.y1 > j.sheet.top && !j.sheet.fresh && b.x1 > c.x && b.x0 < c.x + c.w && j.known.len() < 40 && !j.trying {
+                // It reaches up into text already placed, so the page starts over knowing it.
+                j.known.push(b)
+                if j.page_start is .Some(s) {
+                    let back = s.clone()
+                    restore(mut j, back)
+                    j.sheet.floats = j.known.clone()
+                }
+                return false
+            }
+            blocks.push(b)
+        }
+    }
+    // Each turn fills the room down to the next thing that stands across the column.
+    for turn in 0..2000 {
+        let y = if turn == 0 { from_y } else { j.sheet.y }
+        // Under whatever fills the whole width here.
+        for _ in 0..20 {
+            let moved = false
+            for o in blocks { if is_wide(o, c) && o.y0 <= y + 0.5 && o.y1 > y + 0.01 {
+                y = o.y1
+                moved = true
+            } }
+            if !moved { break }
+        }
+        let limit = limit_of(j)
+        let wall = limit
+        for o in blocks { if is_wide(o, c) && o.y0 > y && o.y0 < wall { wall = o.y0 } }
+        let near: Vec<Block4> = []
+        for o in blocks { if !is_wide(o, c) && o.y1 > y && o.x1 > c.x && o.x0 < c.x + c.w { near.push(Block4 { x0: o.x0 - c.x, x1: o.x1 - c.x, y0: o.y0 - y, y1: o.y1 - y, side: o.side, art: o.art }) } }
+
+        // The lines, kept from before when the room is the same.
+        let base = j.at.text
+        let skip: u64 = 0
+        let reused = near.len() == 0 && to >= text_len(p.text) && (base == 0 || keeps_line(j, i, base, c.w))
+        let lines = if reused { take_lines(mut j, i, c.w, mut book) } else { set_part(p, j.at.text, to, c.w, near, j.src.sections[j.section].grid, j.at.anew, mut book) }
+        if reused {
+            if base > 0 { skip = line_starting(lines, base) ?? 0 }
+            base = 0
+        }
+        let n = lines.lines.len()
+        // A first line may stand lower than the paragraph's top, beside or under something.
+        let y0 = if n > skip && skip > 0 { lines.lines[skip].y } else { 0.0 }
+
+        let k = skip
+        let notes: Vec<Stack> = []
+        let notes_h: f64 = 0.0
+        while k < n {
+            let line = lines.lines[k]
+            let low = y + line.y + line.height - y0
+            if low + notes_h > wall + 0.05 { break }
+            let last = k + 1 == n
+            if has_notes(p.marks, base + line.from, base + line.to, last) {
+                let more = notes_in(mut j, p.marks, base + line.from, base + line.to, last, mut book)
+                let extra: f64 = if notes.len() == 0 && j.sheet.notes.len() == 0 { note_rule(mut j, mut book) } else { 0.0 }
+                let least = extra
+                for m in more {
+                    extra += m.h
+                    least += if m.strips.len() > 2 { m.strips[1].y + m.strips[1].h } else { m.h }
+                }
+                // A long note may go on on the next page, but has to begin here.
+                if low + notes_h + (if notes.len() == 0 { least } else { extra }) > limit + 0.05 && !(j.sheet.fresh && k == skip) { break }
+                for m in more { notes.push(m.clone()) }
+                notes_h += extra
+            }
+            k += 1
+        }
+        let hit_wall = k < n && wall < limit - 0.01
+        let natural = k
+        if k < n && !hit_wall {
+            // No line of a paragraph stays alone on a page.
+            if p.keep_lines { k = skip }
+            else if p.widow {
+                if n - k == 1 && k > skip { k -= 1 }
+                if k == skip + 1 && starts && skip == 0 { k = skip }
+            }
+        }
+        if starts && k == n && !j.sheet.fresh && p.keep_next && !hit_wall {
+            let room = j.sheet.bottom - j.sheet.top
+            let tall = lines.height() + chain_height(mut j, i, c.w, room, mut book)
+            if y + tall > limit + 0.05 && tall <= room {
+                if reused { j.items[i].lines = .Some(move lines) }
+                next_column(mut j, false, mut book)
+                return false
+            }
+        }
+        k = with_hints(mut j, i, p, lines, base, skip, k, natural, y, y0, limit, starts, ends, mut book)
+        if k == skip && n > skip && !hit_wall {
+            // A line with nothing in it but a break never needs a page of its own.
+            if !j.sheet.fresh && !ends && to == j.at.text && floats.len() == 0 { return true }
+            if !j.sheet.fresh {
+                if reused { j.items[i].lines = .Some(move lines) }
+                next_column(mut j, false, mut book)
+                return false
+            }
+            // A page of its own is not enough for the rules, so they give way.
+            k = std.num.max<u64>(natural, skip + 1)
+        }
+        // Notes of lines that go to the next page after all go with them.
+        if k < natural && notes.len() > 0 {
+            notes.clear()
+            for r in skip..k { for m in notes_in(mut j, p.marks, base + lines.lines[r].from, base + lines.lines[r].to, r + 1 == n, mut book) { notes.push(m.clone()) } }
+        }
+        let last = k == n
+        // A drawing hangs from a line; if that is on the next page, so is the drawing.
+        let shown = if last { std.u32.MAX } else if k > skip { base + lines.lines[k - 1].to } else { 0 }
+        if k > skip || last {
+            for f in floats {
+                if p.marks[f.strip.to_u64()].at < shown || last { hang(mut j, f, c, mut book) }
+            }
+            for m in whole_at..p.marks.len() { if (p.marks[m].at < shown || last) && p.marks[m].at <= to && (ends || !behind_break(p, m, j.at.breaks)) { j.sheet.hung = m + 1 } }
+        }
+        if starts && (k > skip || n == skip) { note_start(mut j, p, para_y, c) }
+        else if last && ends && j.sheet.fresh && k > skip { if p.number is .Some(number) { j.doc.starts.push(Start { para: number, page: j.doc.pages.pages.len().to_u32(), x: c.x, y: 0.0, right: c.x + c.w, in_table: false, tail: true }) } }
+        if k > skip {
+            let y1 = y + lines.lines[k - 1].y + lines.lines[k - 1].height - y0
+            let low = y1
+            if last && ends && joins.shade_below && !(joins.below) {
+                if is_para(j, i + 1) { low = y1 + gap_between(before_of(p), j.items[i + 1].p, j.src.settings.sums).0 }
+                low = std.f64.min(low, limit)
+            } else if last && ends && joins.below {
+                if is_para(j, i + 1) { low = std.f64.min(y1 + gap_between(before_of(p), j.items[i + 1].p, j.src.settings.sums).0, limit) }
+            }
+            draw_box(p, joins, starts, last && ends, c.x, c.w, y, low, mut j.sheet.body)
+            draw_lines(j.src, j.shelf, p, lines, base, skip, k, c.x, c.w, y + lines.lines[skip].y - y0, 1, mut book, mut j.sheet.body)
+            number_lines(mut j, p, lines, skip, k, c.x, y - y0, mut book)
+            j.sheet.y = y1 + (if last && ends { room_below(p, joins) } else { 0.0 })
+            j.sheet.fresh = false
+            j.sheet.used = true
+            for m in notes { put_note(mut j, m.clone(), 0, mut book) }
+            starts = false
+            j.at.text = base + lines.lines[k - 1].to
+            j.at.anew = false
+        } else if n == skip {
+            j.sheet.y = y
+            starts = false
+        }
+        if reused { j.items[i].lines = .Some(move lines) }
+        if last { return true }
+        if hit_wall && k <= natural {
+            // On with the text below what stands in the way.
+            j.sheet.y = std.f64.max(j.sheet.y, wall)
+            continue
+        }
+        next_column(mut j, false, mut book)
+        return false
+    }
+    true
+}
+
+/// Whether a mark comes after the break the text now runs up to.
+priv fn behind_break(p: Paragraph, at: u64, done: u32) -> bool {
+    let n: u32 = 0
+    for k in 0..at { if p.marks[k].what is .PageBreak | .ColumnBreak { n += 1 } }
+    n > done
+}
+
+priv fn is_wide(o: Block4, c: Column) -> bool { o.x0 - c.x < LEAST_ROOM && c.x + c.w - o.x1 < LEAST_ROOM && o.x1 > c.x && o.x0 < c.x + c.w }
+
+/// What lets no text beside it takes the whole width.
+priv fn band(a: Art, b: Block4, c: Column) -> Block4 { if a.wrap is .TopBottom { Block4 { x0: std.f64.min(b.x0, c.x - 1.0), x1: std.f64.max(b.x1, c.x + c.w + 1.0), ..b } } else { b } }
+
+priv fn has_notes(marks: [Mark], from: u32, to: u32, last: bool) -> bool {
+    for m in marks { if m.at >= from && (m.at < to || last && m.at == to) { if m.what is .Note { end, .. } { if !end { return true } } } }
+    false
+}
+
+priv fn line_starting(l: layout.Lines, at: u32) -> Option<u64> {
+    for r in 0..l.lines.len() { if l.lines[r].from == at { return .Some(r) } }
+    .None
+}
+
+priv fn keeps_line(j: Job, i: u64, at: u32, w: f64) -> bool {
+    if j.items[i].lines is .Some(l) { return j.items[i].w == w && line_starting(l, at).is_some() }
+    false
+}
+
+/// Takes the lines out while they are drawn, for they go back afterwards.
+priv fn take_lines(mut j: Job, i: u64, w: f64, mut book: layout.Book) -> layout.Lines needs { layout.FontFiles } {
+    settle_lines(mut j, i, w, mut book)
+    let kept: Option<layout.Lines> = std.mem.replace(mut j.items[i].lines, .None)
+    if move kept is .Some(l) { return l }
+    set_part(j.items[i].p, 0, std.u32.MAX, w, [], .None, false, mut book)
+}
+
+priv fn note_start(mut j: Job, p: Paragraph, y: f64, c: Column) {
+    let on = j.doc.pages.pages.len().to_u32()
+    if j.at.anew { return }
+    if p.number is .Some(n) { j.doc.starts.push(Start { para: n, page: on, x: c.x, y, right: c.x + c.w, in_table: false }) }
+    if p.heading > 0 {
+        let title = title_of(p)
+        if title.len() > 0 { j.doc.headings.push(Heading { title, page: on, y, depth: p.heading }) }
+    }
+}
+
+/// A heading's text, without its number.
+priv fn title_of(p: Paragraph) -> str {
+    let out = ""
+    let at: u64 = 0
+    for x in p.text.pieces {
+        if x is .Text { text, .. } { if at >= p.label.to_u64() { out.push(text) } }
+        at += piece_len(x)
+    }
+    let flat = out.replace("\t", " ").replace("\n", " ").replace("\u{ad}", "")
+    flat.trim()
+}
+
+priv fn number_lines(mut j: Job, p: Paragraph, l: layout.Lines, from: u64, to: u64, x: f64, top: f64, mut book: layout.Book) needs { layout.FontFiles } {
+    let .Some(n) = j.src.sections[j.section].lines else { return }
+    if p.no_numbers { return }
+    for r in from..to {
+        let at = n.start + j.sheet.line
+        j.sheet.line += 1
+        if at % n.every.to_i64() != 0 { continue }
+        let q = layout.Para {}
+        q.text("$at", look_of_run(j.src.styles.run, .None, ""))
+        let s = layout.set(q, 200.0, mut book)
+        if s.lines.len() == 0 { continue }
+        let y = top + l.lines[r].y + l.lines[r].ascent - s.lines[0].ascent
+        let _ = layout.draw(s, 0, 1, x - n.gap - s.lines[0].width, y, mut j.sheet.body, .None)
+    }
+}
+
+// ---------- what floats ----------
+
+priv fn spots_of(j: Job, c: Column, para_y: f64, line_y: f64) -> Spots {
+    let s: view Section = j.src.sections[j.sheet.section]
+    Spots { page: Rect { w: s.w, h: s.h }, margin: Rect { x: s.left, y: s.top, w: s.w - s.left - s.right, h: s.h - s.top - s.bottom }, column: Rect { x: c.x, y: j.sheet.top, w: c.w, h: 0.0 }, para_y, line_y, char_x: c.x, odd: j.sheet.number % 2 != 0 || !j.src.settings.mirror }
+}
+
+priv fn place_float(j: Job, id: u32, c: Column, para_y: f64, line_y: f64, mut book: layout.Book) -> Rect needs { layout.FontFiles } {
+    let a: view Art = j.shelf.arts[id.to_u64()]
+    let size = size_frame(j.src, j.shelf, a, c.w, 1, mut book)
+    let r = place_art(a, spots_of(j, c, para_y, line_y), size)
+    // Word keeps what hangs from text on the page.
+    let s: view Section = j.src.sections[j.sheet.section]
+    if a.from_y is .Paragraph | .Line {
+        if r.y + r.h > s.h && r.h < s.h { r.y = s.h - r.h }
+        if r.y < 0.0 && !a.behind { r.y = std.f64.max(r.y, 0.0 - r.h / 2.0) }
+    }
+    r
+}
+
+/// Whether a table set apart reaches past the end of the page, or leaves no room beside it.
+priv fn spills(j: Job, id: u32, r: Rect, c: Column) -> bool {
+    let a: view Art = j.shelf.arts[id.to_u64()]
+    if !holds_table(a) { return false }
+    r.y + r.h > j.sheet.bottom + 1.0 && (r.h > 40.0 || !j.sheet.fresh)
+}
+
+priv fn holds_table(a: Art) -> bool {
+    if a.shape.text is .Some(t) { if t.blocks.len() == 1 { if t.blocks[0] is .Table(_) { return true } } }
+    false
+}
+
+/// Puts such a table into the text in front of the paragraph it hangs from, so that it can go on on
+/// the next page.
+priv fn ground_table(mut j: Job, i: u64, mark: u64, id: u32, r: Rect, c: Column) {
+    let table: Option<Table> = .None
+    if j.shelf.arts[id.to_u64()].shape.text is .Some(t) { if t.blocks[0] is .Table(x) { table = .Some(x.clone()) } }
+    let .Some(t) = move table else { return }
+    t.props.indent = .Some(.Points(r.x - c.x))
+    let keep: Vec<Mark> = []
+    for k in 0..j.items[i].p.marks.len() { if k != mark { keep.push(j.items[i].p.marks[k]) } }
+    j.items[i].p.marks = move keep
+    let old = std.mem.take(mut j.items)
+    let k: u64 = 0
+    for x in move old {
+        if k == i { j.items.push(Step { sort: .Table, table: .Some(t.clone()), down: r.y - j.sheet.y }) }
+        j.items.push(x)
+        k += 1
+    }
+}
+
+/// Draws a floating thing on this page and keeps the text off it.
+priv fn hang(mut j: Job, f: Afloat, c: Column, mut book: layout.Book) needs { layout.FontFiles } {
+    let id = f.art.to_u64()
+    let a = j.shelf.arts[id].clone()
+    let p = page.Page { w: j.sheet.body.w, h: j.sheet.body.h }
+    draw_art(j.src, j.shelf, a, f.rect, 1, mut book, mut p)
+    j.sheet.lifted.push(Lifted { behind: a.behind, order: a.order, page: move p })
+    if a.wrap is .None { return }
+    let known = for o in j.known { if o.art == f.art { break true } } else { false }
+    if !known { j.sheet.floats.push(band(a, block_of(a, f.rect, f.art), c)) }
+}
+
+// ---------- where Word broke its pages ----------
+
+/// How far short of the end of a page Word's own break still counts, and how far past it.
+priv const HINT_SHORT: f64 = 0.2
+priv const HINT_OVER: f64 = 30.0
+
+/// The place in the text where Word started a page, at or after `from`. `skip` breaks are done
+/// with, and what follows the next one is another page's matter.
+priv fn hint_after(p: Paragraph, from: u32, skip: u32) -> Option<u32> {
+    let left = skip
+    for m in p.marks {
+        if m.what is .PageBreak | .ColumnBreak {
+            if left == 0 { return .None }
+            left -= 1
+        }
+        if m.what is .Hint && m.at >= from && left == 0 { return .Some(m.at) }
+    }
+    .None
+}
+
+/// Moves a page break to where Word last had it, if that is close by: fonts and rules differ a
+/// little, and over many pages that adds up.
+priv fn with_hints(mut j: Job, i: u64, p: Paragraph, l: layout.Lines, base: u32, skip: u64, k: u64, natural: u64, y: f64, y0: f64, limit: f64, starts: bool, ends: bool, mut book: layout.Book) -> u64 needs { layout.FontFiles } {
+    if !j.hints || j.trying || j.src.sections[j.section].columns.len() > 1 { return k }
+    let n = l.lines.len()
+    if n <= skip { return k }
+    let tall = j.sheet.bottom - j.sheet.top
+    if hint_after(p, if starts { 0 } else { j.at.text + 1 }, j.at.breaks) is .Some(at) {
+        let r = if starts && at <= p.label { skip } else { line_at(l, if at >= base { at - base } else { 0 }) }
+        if r < skip { return k }
+        let line_y = y + l.lines[r].y - y0
+        if r <= natural {
+            if line_y > limit - tall * HINT_SHORT && !(r == skip && j.sheet.fresh) { return r }
+            return k
+        }
+        if line_y - limit < HINT_OVER && line_y < j.src.sections[j.sheet.section].h - 10.0 { return r }
+        return k
+    }
+    // The next paragraph starts Word's page: this one still fits on the page here if it nearly does.
+    if ends && k < n {
+        let low = y + l.lines[n - 1].y + l.lines[n - 1].height - y0
+        if low - limit < HINT_OVER && low < j.src.sections[j.sheet.section].h - 10.0 && starts_page(mut j, i + 1) { return n }
+    }
+    k
+}
+
+/// Whether Word started a page with this item.
+priv fn starts_page(mut j: Job, i: u64) -> bool needs { layout.FontFiles } {
+    if !have(mut j, i) { return false }
+    if is_para(j, i) { return match hint_after(j.items[i].p, 0, 0) { .Some(at) => at <= j.items[i].p.label, .None => false } }
+    if j.items[i].table is .Some(t) { return t.rows.len() > 0 && row_hint(t.rows[0]) }
+    if j.items[i].placed is .Some(t) { return t.rows.len() > 0 && t.rows[0].hint }
+    false
+}
+
+priv fn row_hint(r: Row) -> bool {
+    for c in r.cells { for b in c.blocks { if b is .Para(p) { for m in p.marks { if m.what is .Hint && m.at <= p.label { return true } } } } }
+    false
+}
+
+// ---------- tables ----------
+
+priv fn settle_table(mut j: Job, i: u64, mut book: layout.Book) -> bool needs { layout.FontFiles } {
+    let w = column(j).w
+    if j.items[i].placed.is_some() { return true }
+    let raw: Option<Table> = std.mem.replace(mut j.items[i].table, .None)
+    let .Some(t) = move raw else { return false }
+    let got = place_table(j.src, j.shelf, t, w, false, 1, mut book)
+    j.items[i].placed = .Some(move got)
+    true
+}
+
+/// The height of a row of which some is on the page before.
+priv fn rest_height(row: PlacedRow, split: [u64], left: f64) -> f64 {
+    if split.len() == 0 { return row.h }
+    let h: f64 = 0.0
+    for k in 0..row.cells.len() {
+        let c: view PlacedCell = row.cells[k]
+        let n = c.stack.strips.len()
+        if c.tall != 1 || k >= split.len() || split[k] >= n { continue }
+        h = std.f64.max(h, c.stack.h - c.stack.strips[split[k]].y + c.pads[1] + c.pads[3])
+    }
+    std.f64.max(h + row.lead, left)
+}
+
+/// The strips of a cell from `from` on that fit in `room`.
+priv fn strips_in(st: Stack, from: u64, room: f64) -> u64 {
+    let n = st.strips.len()
+    if from >= n { return n }
+    let y0 = if from == 0 { 0.0 } else { st.strips[from].y }
+    let to = from
+    while to < n && st.strips[to].y + st.strips[to].h - y0 <= room + 0.05 { to += 1 }
+    while to > from && to < n && st.strips[to].stays { to -= 1 }
+    to
+}
+
+priv fn row_marks(row: PlacedRow, split: Option<RowSplit>) -> Vec<Mark> {
+    let out: Vec<Mark> = []
+    for k in 0..row.cells.len() {
+        let st: view Stack = row.cells[k].stack
+        let from: u64 = if split is .Some(s) { s.from[k] } else { 0 }
+        let to: u64 = if split is .Some(s) { s.to[k] } else { st.strips.len() }
+        for i in from..to {
+            let s = st.strips[i]
+            if st.items[s.item.to_u64()] is .Para { p, lines, .. } {
+                let line = lines.lines[s.line.to_u64()]
+                let last = s.line.to_u64() + 1 == lines.lines.len()
+                for m in p.marks { if m.what is .Note { end, .. } { if !end && m.at >= line.from && (m.at < line.to || last && m.at == line.to) { out.push(Mark { at: 0, what: m.what }) } } }
+            }
+        }
+    }
+    out
+}
+
+priv fn step_table(mut j: Job, i: u64, mut book: layout.Book) needs { layout.FontFiles } {
+    if !settle_table(mut j, i, mut book) {
+        j.at = Cursor { item: i + 1 }
+        return
+    }
+    let whole: Option<PlacedTable> = std.mem.replace(mut j.items[i].placed, .None)
+    let .Some(table) = move whole else { return }
+    let done = fill_table(mut j, i, table, mut book)
+    // The page may have moved on, and with it the place of the item.
+    let at = j.at.item
+    if done {
+        j.at = Cursor { item: at + 1 }
+        j.sheet.filled = true
+    }
+    if at < j.items.len() { j.items[at].placed = .Some(move table) }
+    if !done && !j.done && !j.spilled {
+        // The rest goes on in the next column or on the next page.
+        let back = j.sheet.fresh
+        if !back { next_column(mut j, false, mut book) }
+    }
+}
+
+/// Places rows from the cursor on. Answers whether the table is done; if not, the column is full.
+priv fn fill_table(mut j: Job, i: u64, t: PlacedTable, mut book: layout.Book) -> bool needs { layout.FontFiles } {
+    let c = column(j)
+    let n = t.rows.len()
+    if j.at.row == 0 && j.split.len() == 0 && t.new_page && j.sheet.used && !(j.sheet.fresh && j.sheet.col == 0) { return false }
+    let y = j.sheet.y + (if j.sheet.fresh { 0.0 } else { j.sheet.before.after })
+    if j.at.row == 0 && j.split.len() == 0 { y += std.f64.clamp(j.items[i].down, 0.0, std.f64.max(j.sheet.bottom - y, 0.0)) }
+    // A table does not run around things, so it goes below them.
+    let first_h = if j.at.row < n { t.rows[j.at.row].h } else { 0.0 }
+    for _ in 0..20 {
+        let moved = false
+        for o in j.sheet.floats { if o.y0 < y + first_h - 0.5 && o.y1 > y + 0.01 && o.x1 > c.x + t.x + 0.5 && o.x0 < c.x + t.x + t.w - 0.5 {
+            y = o.y1
+            moved = true
+        } }
+        if !moved { break }
+    }
+    let parts: Vec<RowPart> = []
+    let splits: Vec<RowSplit> = []
+    let top = y
+    let again = j.at.row >= t.heads && t.heads > 0 && (j.at.row > t.heads || j.split.len() > 0)
+    if again && j.sheet.fresh {
+        let tall: f64 = 0.0
+        for r in 0..t.heads { tall += t.rows[r].h }
+        if tall < (limit_of(j) - y) * 0.7 {
+            for r in 0..t.heads { parts.push(RowPart { row: r, h: t.rows[r].h }) }
+            y += tall
+        }
+    }
+    let heads = parts.len()
+    let row = j.at.row
+    let split = j.split.clone()
+    let marks: Vec<Mark> = []
+    let full = false
+    while row < n {
+        let limit = limit_of(j)
+        let r: view PlacedRow = t.rows[row]
+        let h = rest_height(r, split, j.left)
+        let empty = j.sheet.fresh && parts.len() == heads
+        let extra: f64 = 0.0
+        let own_marks = row_marks(r, .None)
+        if own_marks.len() > 0 && split.len() == 0 {
+            for s in notes_in(mut j, own_marks, 0, 1, false, mut book) { extra += s.h }
+            if j.sheet.notes.len() == 0 { extra += note_rule(mut j, mut book) }
+        }
+        // Word began a page with this row.
+        if j.hints && !empty && r.hint && split.len() == 0 && j.src.sections[j.section].columns.len() == 1 && y > limit - (j.sheet.bottom - j.sheet.top) * HINT_SHORT {
+            full = true
+            break
+        }
+        let over = y + h + extra - limit
+        let squeezed = over > 0.05 && over < HINT_OVER && j.hints && j.src.sections[j.section].columns.len() == 1 && row + 1 < n && t.rows[row + 1].hint
+        if over <= 0.05 || squeezed {
+            if !empty && split.len() == 0 && r.keep && row + 1 < n {
+                // Rows that keep with the next move together.
+                let k = row
+                let sum: f64 = 0.0
+                while k < n && t.rows[k].keep && k - row < 100 {
+                    sum += t.rows[k].h
+                    k += 1
+                }
+                if k < n { sum += t.rows[k].h }
+                if y + sum > limit + 0.05 && sum <= j.sheet.bottom - j.sheet.top {
+                    full = true
+                    break
+                }
+            }
+            if split.len() > 0 {
+                let to: Vec<u64> = []
+                for cell in r.cells { to.push(cell.stack.strips.len()) }
+                parts.push(RowPart { row, h, split: .Some(splits.len().to_u32()) })
+                splits.push(RowSplit { from: split.clone(), to: move to })
+                split.clear()
+                j.left = 0.0
+            } else { parts.push(RowPart { row, h }) }
+            for m in own_marks { marks.push(m) }
+            y += h
+            if own_marks.len() > 0 { for s in notes_in(mut j, own_marks, 0, 1, false, mut book) { put_table_note(mut j, s.clone(), y, mut book) } }
+            row += 1
+            continue
+        }
+        // Part of the row, if every cell can show something of what it has.
+        let forced = empty
+        let room = limit - y - r.lead
+        if (!r.whole || forced) && !r.exact && (room > 8.0 || forced) {
+            let from: Vec<u64> = if split.len() > 0 { split.clone() } else { Vec.filled<u64>(r.cells.len(), 0) }
+            let to: Vec<u64> = []
+            let shows = false
+            let stuck = false
+            let tall: f64 = 0.0
+            for k in 0..r.cells.len() {
+                let cell: view PlacedCell = r.cells[k]
+                let count = cell.stack.strips.len()
+                if cell.tall != 1 || !(cell.turn is .None) {
+                    to.push(if cell.tall == 1 { count } else { from[k] })
+                    continue
+                }
+                let end = strips_in(cell.stack, from[k], room - cell.pads[1] - cell.pads[3])
+                if forced && end == from[k] && end < count { end += 1 }
+                if end == from[k] && end < count { stuck = true }
+                if end > from[k] {
+                    shows = true
+                    let y0 = if from[k] == 0 { 0.0 } else { cell.stack.strips[from[k]].y }
+                    tall = std.f64.max(tall, (if end == count { cell.stack.h } else { cell.stack.strips[end - 1].y + cell.stack.strips[end - 1].h }) - y0 + cell.pads[1] + cell.pads[3])
+                }
+                to.push(end)
+            }
+            let all = for k in 0..to.len() { if r.cells[k].tall == 1 && r.cells[k].turn is .None && to[k] < r.cells[k].stack.strips.len() { break false } } else { true }
+            // A row that is only too tall by its set height goes to the next page whole.
+            let owed = if split.len() > 0 { j.left } else { r.h }
+            if (shows || r.stretched) && !stuck && !(all && !forced && !r.stretched) {
+                let h2 = if forced || r.stretched || split.len() > 0 { std.f64.max(tall + r.lead, std.f64.min(owed, limit - y)) } else { tall + r.lead }
+                let rest = if forced || r.stretched { owed - h2 } else { 0.0 }
+                parts.push(RowPart { row, h: h2, split: .Some(splits.len().to_u32()) })
+                splits.push(RowSplit { from: move from, to: to.clone() })
+                y += h2
+                j.left = std.f64.max(rest, 0.0)
+                if all && j.left < 1.0 {
+                    j.left = 0.0
+                    split.clear()
+                    row += 1
+                } else { split = move to }
+            } else if forced {
+                parts.push(RowPart { row, h })
+                y += h
+                row += 1
+                split.clear()
+                j.left = 0.0
+            }
+        } else if forced {
+            parts.push(RowPart { row, h })
+            y += h
+            row += 1
+            split.clear()
+            j.left = 0.0
+        }
+        full = true
+        break
+    }
+    if row >= n && split.len() == 0 { full = false }
+    if parts.len() > heads {
+        if parts.len() > 0 {
+            let carry = carried(t, mut parts, heads, mut splits, j.carry.clone(), split.len() > 0, mut j)
+            draw_split_rows(j.src, j.shelf, t, parts, splits, carry, c.x, top, 1, mut book, mut j.sheet.body)
+            note_cells(mut j, t, parts, splits, heads, c.x, top)
+        }
+        j.sheet.y = y
+        j.sheet.fresh = false
+        j.sheet.used = true
+    } else if parts.len() > 0 && full && j.sheet.fresh {
+        // Headings alone fill the page: go on without them.
+        j.sheet.fresh = false
+    }
+    j.at.row = row
+    j.split = move split
+    if full { return false }
+    j.sheet.y = y + t.tail
+    j.sheet.before = Before {}
+    j.carry.clear()
+    true
+}
+
+priv fn put_table_note(mut j: Job, move st: Stack, y: f64, mut book: layout.Book) needs { layout.FontFiles } {
+    let was = (j.sheet.y, j.sheet.fresh)
+    j.sheet.y = y
+    j.sheet.fresh = false
+    put_note(mut j, move st, 0, mut book)
+    j.sheet.y = was.0
+    j.sheet.fresh = was.1
+}
+
+/// Tall cells that go on past the rows on this page show what fits here and leave the rest for the
+/// next. Answers what is left over from the page before.
+priv fn carried(t: PlacedTable, mut parts: Vec<RowPart>, heads: u64, mut splits: Vec<RowSplit>, old: [Carry], unfinished: bool, mut j: Job) -> Vec<Carry> {
+    let out: Vec<Carry> = []
+    let next: Vec<Carry> = []
+    let last = parts[parts.len() - 1].row
+    let begin = parts[heads].row
+    for c in old {
+        let cell: view PlacedCell = t.rows[c.row].cells[c.cell]
+        if begin >= c.row + cell.tall { continue }
+        let h: f64 = 0.0
+        for p in heads..parts.len() { if parts[p].row < c.row + cell.tall { h += parts[p].h } }
+        let ends = last + 1 >= c.row + cell.tall && !unfinished
+        let to = if ends { cell.stack.strips.len() } else { strips_in(cell.stack, c.from, h - cell.pads[1] - cell.pads[3]) }
+        out.push(Carry { to, ..c })
+        if !ends { next.push(Carry { from: to, ..c }) }
+    }
+    for p in heads..parts.len() {
+        let r = parts[p].row
+        for k in 0..t.rows[r].cells.len() {
+            let cell: view PlacedCell = t.rows[r].cells[k]
+            if cell.tall < 2 || r + cell.tall <= last + 1 && parts[parts.len() - 1].split.is_none() { continue }
+            let h = height_over(parts, p, cell.tall)
+            if parts[p].split.is_none() {
+                let from: Vec<u64> = []
+                let to: Vec<u64> = []
+                for x in t.rows[r].cells {
+                    from.push(0)
+                    to.push(x.stack.strips.len())
+                }
+                parts[p].split = .Some(splits.len().to_u32())
+                splits.push(RowSplit { from: move from, to: move to })
+            }
+            let s = (parts[p].split ?? 0).to_u64()
+            let to = strips_in(cell.stack, 0, h - t.rows[r].lead - cell.pads[1] - cell.pads[3])
+            splits[s].from[k] = 0
+            splits[s].to[k] = to
+            next.push(Carry { row: r, cell: k, from: to, to: cell.stack.strips.len() })
+        }
+    }
+    j.carry = move next
+    out
+}
+
+/// Where the paragraphs of the cells drawn start.
+priv fn note_cells(mut j: Job, t: PlacedTable, parts: [RowPart], splits: [RowSplit], heads: u64, x: f64, y: f64) {
+    let on = j.doc.pages.pages.len().to_u32()
+    let top = y
+    for p in 0..parts.len() {
+        let row: view PlacedRow = t.rows[parts[p].row]
+        if p >= heads {
+            for k in 0..row.cells.len() {
+                let c: view PlacedCell = row.cells[k]
+                if c.tall == 0 || !(c.turn is .None) { continue }
+                let from: u64 = if parts[p].split is .Some(s) { splits[s.to_u64()].from[k] } else { 0 }
+                let to: u64 = if parts[p].split is .Some(s) { splits[s.to_u64()].to[k] } else { c.stack.strips.len() }
+                let spare = height_over(parts, p, c.tall) - row.lead - c.pads[1] - c.pads[3] - c.stack.h
+                let shift = if from > 0 || spare < 0.0 { 0.0 } else { match c.anchor { .Top => 0.0, .Center => spare / 2.0, .Bottom => spare } }
+                let left = x + t.x + c.x + c.pads[0]
+                let base = top + row.lead + c.pads[1] + shift - (if from > 0 && from < c.stack.strips.len() { c.stack.strips[from].y } else { 0.0 })
+                for i in from..to {
+                    let s = c.stack.strips[i]
+                    if s.line != 0 { continue }
+                    if c.stack.items[s.item.to_u64()] is .Para { p: q, .. } { if q.number is .Some(n) { j.doc.starts.push(Start { para: n, page: on, x: left, y: base + s.y - q.before, right: left + c.stack.w, in_table: true }) } }
+                }
+            }
+        }
+        top += parts[p].h
+    }
+}
+
+// ---------- the end of a section ----------
+
+priv fn end_section(mut j: Job, k: u64, mut book: layout.Book) needs { layout.FontFiles } {
+    if k + 1 >= j.src.sections.len() { return }
+    if j.trying {
+        // Everything found room.
+        j.sheet.low = std.f64.max(j.sheet.low, j.sheet.y)
+        j.done = true
+        return
+    }
+    let now = j.src.sections[k].columns.len()
+    let next: view Section = j.src.sections[k + 1]
+    let kind = next.kind
+    let same = (next.w - j.src.sections[k].w).abs() < 0.5 && (next.h - j.src.sections[k].h).abs() < 0.5
+    let start = j.src.sections[k + 1].number_from
+    if kind is .Continuous && same {
+        if now > 1 { even_out(mut j, k, mut book) }
+        draw_column_lines(mut j, k)
+        let low = std.f64.max(j.sheet.low, j.sheet.y)
+        j.section = k + 1
+        j.sheet.filled = false
+        j.sheet.y = low
+        if now > 1 || j.src.sections[k + 1].columns.len() > 1 {
+            j.sheet.y += j.sheet.before.after
+            j.sheet.before = Before {}
+        }
+        j.sheet.top = j.sheet.y
+        j.sheet.low = low
+        j.sheet.col = 0
+        j.sheet.cap = .None
+        if j.sheet.fresh { j.sheet.section = k + 1 }
+        if start is .Some(v) { if !j.sheet.used { j.sheet.number = v } }
+        j.band_start = .Some(save(j))
+        return
+    }
+    draw_column_lines(mut j, k)
+    j.sheet.ruled = true
+    j.section = k + 1
+    if kind is .NextColumn && same && j.sheet.col + 1 < j.src.sections[k + 1].columns.len() {
+        next_column(mut j, true, mut book)
+        return
+    }
+    next_page(mut j, true, mut book)
+}
+
+priv fn draw_column_lines(mut j: Job, k: u64) {
+    let s: view Section = j.src.sections[k]
+    if !s.column_line || s.columns.len() < 2 { return }
+    let low = std.f64.max(j.sheet.low, j.sheet.y)
+    for i in 1..s.columns.len() {
+        let x = (s.columns[i - 1].x + s.columns[i - 1].w + s.columns[i].x) / 2.0
+        fill_rect(x - 0.25, j.sheet.top, 0.5, low - j.sheet.top, BLACK, mut j.sheet.body)
+    }
+}
+
+/// Columns before a continuous break end level: the lowest end at which all the text still fits is
+/// found by trying.
+priv fn even_out(mut j: Job, k: u64, mut book: layout.Book) needs { layout.FontFiles } {
+    let .Some(back) = j.band_start.clone() else { return }
+    if back.section != k { return }
+    let stop = j.at.item
+    let low = back.top
+    let high = std.f64.max(j.sheet.low, j.sheet.y)
+    let bottom = j.sheet.bottom - j.sheet.notes_h
+    if high - low < 1.0 { return }
+    j.trying = true
+    for _ in 0..12 {
+        if high - low < 2.0 { break }
+        let mid = (low + high) / 2.0
+        if try_cap(mut j, back, mid, stop, mut book) { high = mid } else { low = mid }
+    }
+    let _ = try_cap(mut j, back, std.f64.min(high + 0.5, bottom), stop, mut book) || try_cap(mut j, back, bottom, stop, mut book)
+    j.trying = false
+    j.spilled = false
+    j.done = false
+    j.at = Cursor { item: stop }
+    j.section = k
+}
+
+priv fn try_cap(mut j: Job, back: Save, cap: f64, stop: u64, mut book: layout.Book) -> bool needs { layout.FontFiles } {
+    restore(mut j, back.clone())
+    j.sheet.cap = .Some(cap)
+    j.spilled = false
+    j.done = false
+    for _ in 0..100_000 {
+        if j.spilled || j.done || j.at.item >= stop { break }
+        step(mut j, mut book)
+    }
+    let ok = !j.spilled
+    j.sheet.low = std.f64.max(j.sheet.low, j.sheet.y)
+    ok
+}

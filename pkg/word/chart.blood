@@ -1,0 +1,422 @@
+/// Charts, drawn plainly from the numbers the file keeps: columns, bars, lines, areas, pies and
+/// scattered points, with axes, gridlines and a legend.
+namespace word
+
+priv struct Series { name: str, color: svg.Rgba8, values: Vec<Option<f64>>, across: Vec<Option<f64>>, own: Vec<(u64, svg.Rgba8)> }
+
+@derive(Copy, Eq)
+priv enum Plot { Column, Bar, Line, Area, Pie, Ring, Dots }
+
+priv struct Part { plot: Plot, series: Vec<Series>, stacked: bool, whole: bool, gap: f64, overlap: f64 }
+
+priv const MAX_POINTS: u64 = 10_000
+priv const INK: svg.Rgba8 = svg.Rgba8 { r: 89, g: 89, b: 89, a: 255 }
+priv const GRID: svg.Rgba8 = svg.Rgba8 { r: 217, g: 217, b: 217, a: 255 }
+
+priv fn read_chart(src: Source, story: Story, id: str, w: f64, h: f64) -> ShapeKind {
+    let t = src.files.tree(rel_by_id(story.rels, id))
+    let chart = t.child(t.top(), "chart")
+    let area = t.child(chart, "plotArea")
+    if area == 0 || !(w > 10.0) || !(h > 10.0) { return .Missing }
+    let parts: Vec<Part> = []
+    let labels: Vec<str> = []
+    let count: u64 = 0
+    let c = t.at(area).child
+    while c != 0 && parts.len() < 20 {
+        if plot_of(t, c) is .Some(plot) {
+            let p = Part { plot, series: [], stacked: false, whole: false, gap: std.f64.clamp((t.num(t.child(c, "gapWidth"), "val") ?? 150.0) / 100.0, 0.0, 5.0), overlap: std.f64.clamp((t.num(t.child(c, "overlap"), "val") ?? 0.0) / 100.0, -1.0, 1.0) }
+            let g = t.child(c, "grouping")
+            p.whole = t.attr_is(g, "val", "percentStacked")
+            p.stacked = p.whole || t.attr_is(g, "val", "stacked")
+            let s = t.at(c).child
+            while s != 0 && p.series.len() < 200 {
+                if t.is(s, "ser") {
+                    if labels.len() == 0 { labels = texts_of(t, t.child(s, "cat")) }
+                    let color = series_color(t, s, src.theme, count, plot)
+                    let one = Series { name: first_text(t, t.child(s, "tx")), color, values: numbers_of(t, if t.child(s, "val") != 0 { t.child(s, "val") } else { t.child(s, "yVal") }), across: numbers_of(t, t.child(s, "xVal")), own: [] }
+                    let k = t.at(s).child
+                    while k != 0 && one.own.len() < 1000 {
+                        if t.is(k, "dPt") {
+                            let f = fill_node(t, t.child(k, "spPr"))
+                            if f != 0 { if read_fill(t, f, src.theme, color, 1.0, 1.0) is .Some(.Solid { color: x }) { one.own.push(((t.num(t.child(k, "idx"), "val") ?? 0.0).to_u64(), x)) } }
+                        }
+                        k = t.at(k).next
+                    }
+                    count += 1
+                    p.series.push(move one)
+                }
+                s = t.at(s).next
+            }
+            if p.series.len() > 0 { parts.push(move p) }
+        }
+        c = t.at(c).next
+    }
+    if parts.len() == 0 { return .Missing }
+    let title = art_words(t, t.child(chart, "title"))
+    if t.child(chart, "title") != 0 && title.len() == 0 && !t.attr_on(t.child(chart, "autoTitleDeleted"), "val", false) { title = if parts.len() == 1 && parts[0].series.len() == 1 { parts[0].series[0].name.clone() } else { "" } }
+    let legend = t.child(chart, "legend")
+    let side = t.raw_or(t.child(legend, "legendPos"), "val", b"r")
+    let max: Option<f64> = .None
+    let min: Option<f64> = .None
+    let format = ""
+    let lined = false
+    c = t.at(area).child
+    while c != 0 {
+        if t.is(c, "valAx") && format.len() == 0 {
+            max = t.num(t.child(t.child(c, "scaling"), "max"), "val")
+            min = t.num(t.child(t.child(c, "scaling"), "min"), "val")
+            format = t.attr(t.child(c, "numFmt"), "formatCode")
+            lined = t.child(c, "majorGridlines") != 0
+        }
+        c = t.at(c).next
+    }
+    let d = Drawing { page: page.Page { w, h }, texts: [], accents: if src.theme.colors.len() > 9 { src.theme.colors.view_of()[4..10].to_vec() } else { [BLACK] } }
+    let back = fill_node(t, t.child(t.top(), "spPr"))
+    if back != 0 { if read_fill(t, back, src.theme, WHITE, w, h) is .Some(paint) { d.page.ops.push(.Fill { cmds: box_path(w, h), rule: .NonZero, paint: paint.clone() }) } }
+    if read_pen(t, t.child(t.child(t.top(), "spPr"), "ln"), src.theme, GRID, .None) is .Some(p) { stroke(box_path(w, h), p.width, [], p.color, mut d.page) }
+
+    let room = Rect { x: 8.0, y: 8.0, w: w - 16.0, h: h - 16.0 }
+    if title.len() > 0 {
+        d.texts.push(Caption { text: title, x: w / 2.0, y: room.y, size: 14.0, side: .Center, color: INK })
+        let lines = std.f64.clamp(std.f64.ceil(width_guess(d.texts[0].text, 14.0) / std.f64.max(w - 16.0, 50.0)), 1.0, 4.0)
+        room.y += 6.0 + 18.0 * lines
+        room.h -= 6.0 + 18.0 * lines
+    }
+    if legend != 0 { place_legend(parts, labels, side, w, mut room, mut d) }
+    let round = parts[0].plot is .Pie | .Ring
+    if round { draw_pie(parts[0], room, mut d) } else { draw_axes(parts, labels, max, min, format, lined, room, mut d) }
+    chart_shape(move d, src.theme.minor.latin, w, h)
+}
+
+/// The labels become text boxes, so that the fonts are found when the page is drawn.
+priv fn chart_shape(move d: Drawing, family: str, w: f64, h: f64) -> ShapeKind {
+    let parts: Vec<Shape> = [Shape { w, h, kind: .Drawn { page: d.page.clone(), w, h } }]
+    for c in d.texts {
+        if c.text.len() == 0 { continue }
+        let p = Paragraph { widow: false }
+        p.text.align = match c.side { .Center => .Center, .End => .End, _ => .Start }
+        p.text.text(c.text, layout.Style { family: if family.len() > 0 { family.clone() } else { "Calibri" }, size: c.size, color: c.color })
+        let wide: f64 = if c.size > 10.0 { std.f64.max(w - 16.0, 50.0) } else { 400.0 }
+        let x = match c.side { .Center => c.x - wide / 2.0, .End => c.x - wide, _ => c.x }
+        parts.push(Shape { x, y: c.y, w: wide, h: c.size * 1.3, kind: .Plain, text: .Some(TextBox { blocks: [.Para(move p)], insets: [0.0, 0.0, 0.0, 0.0] }) })
+    }
+    .Group { parts: move parts, w, h }
+}
+
+priv struct Caption { text: str, x: f64, y: f64, size: f64, side: Side, color: svg.Rgba8 }
+
+priv struct Drawing { page: page.Page, texts: Vec<Caption>, accents: Vec<svg.Rgba8> }
+
+priv fn plot_of(t: Tree, c: u32) -> Option<Plot> {
+    if t.is(c, "barChart") || t.is(c, "bar3DChart") { return .Some(if t.attr_is(t.child(c, "barDir"), "val", "bar") { .Bar } else { .Column }) }
+    if t.is(c, "lineChart") || t.is(c, "line3DChart") || t.is(c, "stockChart") || t.is(c, "radarChart") { return .Some(.Line) }
+    if t.is(c, "areaChart") || t.is(c, "area3DChart") { return .Some(.Area) }
+    if t.is(c, "pieChart") || t.is(c, "pie3DChart") || t.is(c, "ofPieChart") { return .Some(.Pie) }
+    if t.is(c, "doughnutChart") { return .Some(.Ring) }
+    if t.is(c, "scatterChart") || t.is(c, "bubbleChart") { return .Some(.Dots) }
+    .None
+}
+
+priv fn series_color(t: Tree, s: u32, th: Theme, i: u64, plot: Plot) -> svg.Rgba8 {
+    let p = t.child(s, "spPr")
+    let accent = if th.colors.len() > 9 { th.colors[4 + i % 6] } else { BLACK }
+    let f = if plot is .Line | .Dots { fill_node(t, t.child(p, "ln")) } else { fill_node(t, p) }
+    if plot is .Dots && (f == 0 || t.is(f, "noFill")) { f = fill_node(t, t.child(t.child(s, "marker"), "spPr")) }
+    if f != 0 {
+        match read_fill(t, f, th, accent, 1.0, 1.0) {
+            .Some(.Solid { color }) => return color
+            .Some(.Linear { stops, .. }) => return stops[0].color
+            _ => {}
+        }
+    }
+    accent
+}
+
+/// The cached points of a reference, by index.
+priv fn points_of(t: Tree, id: u32) -> Vec<str> {
+    let out: Vec<str> = []
+    let i = id + 1
+    if id == 0 { return out }
+    let end = t.at(id).end
+    let sized: u64 = 0
+    while i.to_u64() < t.nodes.len() && t.at(i).from < end {
+        if t.is(i, "ptCount") { sized = std.f64.clamp(t.num(i, "val") ?? 0.0, 0.0, MAX_POINTS.to_f64()).to_u64() }
+        if t.is(i, "pt") {
+            let k = std.f64.clamp(t.num(i, "idx") ?? 0.0, 0.0, MAX_POINTS.to_f64()).to_u64()
+            while out.len() <= k { out.push("") }
+            out[k] = t.text(t.child(i, "v"))
+        }
+        // Levels above the first name groups.
+        if t.is(i, "lvl") && out.len() > 0 { break }
+        i += 1
+    }
+    while out.len() < sized { out.push("") }
+    out
+}
+
+priv fn texts_of(t: Tree, id: u32) -> Vec<str> { points_of(t, id) }
+
+priv fn numbers_of(t: Tree, id: u32) -> Vec<Option<f64>> {
+    let out: Vec<Option<f64>> = []
+    for s in points_of(t, id) { out.push(number(s)) }
+    out
+}
+
+priv fn first_text(t: Tree, id: u32) -> str {
+    let p = points_of(t, id)
+    if p.len() > 0 { p[0].clone() } else { t.text(t.child(id, "v")) }
+}
+
+priv fn art_words(t: Tree, id: u32) -> str {
+    let out = ""
+    if id == 0 { return out }
+    let i = id + 1
+    while i.to_u64() < t.nodes.len() && t.at(i).from < t.at(id).end && out.len() < 1000 {
+        if t.is(i, "t") { out.push(t.text(i)) }
+        i += 1
+    }
+    out
+}
+
+priv fn width_guess(s: str, size: f64) -> f64 {
+    let n: f64 = 0.0
+    for _ in s.chars() { n += 1.0 }
+    n * size * 0.5
+}
+
+priv fn place_legend(parts: [Part], labels: [str], side: [u8], w: f64, mut room: Rect, mut d: Drawing) {
+    let names: Vec<(str, svg.Rgba8)> = []
+    if parts[0].plot is .Pie | .Ring {
+        for i in 0..std.num.min<u64>(labels.len(), 40) { names.push((labels[i].clone(), slice_color(parts[0].series[0], i, d))) }
+    } else { for p in parts { for s in p.series { if names.len() < 40 { names.push((s.name.clone(), s.color)) } } } }
+    let size: f64 = 9.0
+    let widest: f64 = 0.0
+    let total: f64 = 0.0
+    for n in names {
+        widest = std.f64.max(widest, width_guess(n.0, size))
+        total += width_guess(n.0, size) + 22.0
+    }
+    if std.bytes.eq(side, b"b") || std.bytes.eq(side, b"t") {
+        let y = if std.bytes.eq(side, b"b") { room.y + room.h - 12.0 } else { room.y }
+        if std.bytes.eq(side, b"t") { room.y += 16.0 }
+        room.h -= 16.0
+        let x = std.f64.max((w - total) / 2.0, 4.0)
+        for n in names {
+            fill_rect(x, y + 3.0, 6.0, 6.0, n.1, mut d.page)
+            d.texts.push(Caption { text: n.0.clone(), x: x + 9.0, y, size, side: .Start, color: INK })
+            x += width_guess(n.0, size) + 22.0
+        }
+        return
+    }
+    let wide = std.f64.min(widest + 18.0, room.w * 0.4)
+    let left = std.bytes.eq(side, b"l")
+    let x = if left { room.x } else { room.x + room.w - wide }
+    let y = room.y + std.f64.max(room.h - names.len().to_f64() * 14.0, 0.0) / 2.0
+    for n in names {
+        if y > room.y + room.h - 10.0 { break }
+        fill_rect(x, y + 3.0, 6.0, 6.0, n.1, mut d.page)
+        d.texts.push(Caption { text: n.0.clone(), x: x + 9.0, y, size, side: .Start, color: INK })
+        y += 14.0
+    }
+    if left { room.x += wide + 6.0 }
+    room.w -= wide + 6.0
+}
+
+/// Slices take the theme's accents in turn, darker the second time round.
+priv fn slice_color(s: Series, i: u64, d: Drawing) -> svg.Rgba8 {
+    for o in s.own { if o.0 == i { return o.1 } }
+    let n = d.accents.len()
+    let (h, sat, l) = to_hsl(d.accents[i % n])
+    from_hsl(h, sat, l * (if (i / n) % 2 == 0 { 1.0 } else { 0.6 }), 255)
+}
+
+priv fn draw_pie(p: Part, room: Rect, mut d: Drawing) {
+    let s: view Series = p.series[0]
+    let total: f64 = 0.0
+    for v in s.values { total += std.f64.max(v ?? 0.0, 0.0) }
+    if !(total > 0.0) { return }
+    let r = std.f64.max(std.f64.min(room.w, room.h) / 2.0 - 4.0, 1.0)
+    let (cx, cy) = (room.x + room.w / 2.0, room.y + room.h / 2.0)
+    let from = 0.0 - std.f64.PI / 2.0
+    for i in 0..s.values.len() {
+        let v = std.f64.max(s.values[i] ?? 0.0, 0.0)
+        if v <= 0.0 { continue }
+        let sweep = v / total * 2.0 * std.f64.PI
+        let cmds: Vec<svg.PathCmd> = []
+        add_arc(mut cmds, cx, cy, r, r, from, sweep, true)
+        if p.plot is .Ring {
+            let (sin, cos) = std.f64.sin_cos(from + sweep)
+            cmds.push(.Line { x: cx + r / 2.0 * cos, y: cy + r / 2.0 * sin })
+            add_arc(mut cmds, cx, cy, r / 2.0, r / 2.0, from + sweep, 0.0 - sweep, false)
+        } else { cmds.push(.Line { x: cx, y: cy }) }
+        cmds.push(.Close)
+        d.page.ops.push(.Fill { cmds: cmds.clone(), rule: .NonZero, paint: .Solid { color: slice_color(s, i, d) } })
+        stroke(cmds, 1.0, [], WHITE, mut d.page)
+        from += sweep
+    }
+}
+
+/// A round distance between gridlines, for about five of them.
+priv fn nice_step(range: f64) -> f64 {
+    if !(range > 0.0) || !range.is_finite() { return 1.0 }
+    let raw = range / 5.0
+    let ten = std.f64.pow(10.0, std.f64.floor(std.f64.log10(raw)))
+    let k = raw / ten
+    ten * (if k <= 1.0 { 1.0 } else if k <= 2.0 { 2.0 } else if k <= 5.0 { 5.0 } else { 10.0 })
+}
+
+priv fn tick_text(v: f64, step: f64, format: str) -> str {
+    let share = format.contains("%")
+    let x = if share { v * 100.0 } else { v }
+    let s = if share { step * 100.0 } else { step }
+    let places = std.f64.clamp(std.f64.ceil(0.0 - std.f64.log10(std.f64.max(s, 1.0e-9)) - 0.001), 0.0, 6.0).to_u64()
+    let t = std.text.fmt_f64_fixed(x, places)
+    if format.contains(",") && x.abs() >= 1000.0 {
+        let dot = t.find(".") ?? t.len()
+        let out = ""
+        for i in 0..dot {
+            if i > 0 && (dot - i) % 3 == 0 && t.byte(i - 1) != '-' { out.push(",") }
+            out.push(t[i..i + 1])
+        }
+        out.push(t[dot..])
+        t = move out
+    }
+    if share { "$t%" } else { t }
+}
+
+priv fn draw_axes(parts: [Part], labels: [str], max: Option<f64>, min: Option<f64>, format: str, lined: bool, area: Rect, mut d: Drawing) {
+    let points: u64 = labels.len()
+    let hi: f64 = 0.0
+    let lo: f64 = 0.0
+    let x_hi: f64 = 0.0
+    let x_lo: f64 = 1.0e300
+    let whole = false
+    for p in parts {
+        whole = whole || p.whole
+        for s in p.series { points = std.num.max<u64>(points, s.values.len()) }
+    }
+    points = std.num.clamp<u64>(points, 1, MAX_POINTS)
+    for p in parts {
+        for i in 0..points {
+            let up: f64 = 0.0
+            let down: f64 = 0.0
+            for s in p.series {
+                let v: f64 = if i < s.values.len() { s.values[i] ?? 0.0 } else { 0.0 }
+                if p.stacked { if v > 0.0 { up += v } else { down += v } } else {
+                    up = std.f64.max(up, v)
+                    down = std.f64.min(down, v)
+                }
+                if i < s.across.len() {
+                    if s.across[i] is .Some(x) {
+                        x_hi = std.f64.max(x_hi, x)
+                        x_lo = std.f64.min(x_lo, x)
+                    }
+                }
+            }
+            hi = std.f64.max(hi, up)
+            lo = std.f64.min(lo, down)
+        }
+    }
+    if whole {
+        hi = 1.0
+        lo = 0.0
+    }
+    if !(hi > lo) { hi = lo + 1.0 }
+    let step = nice_step(hi - lo)
+    let top = max ?? step * std.f64.ceil(hi / step + (if whole { 0.0 } else { 0.05 }))
+    let low = min ?? step * std.f64.floor(lo / step)
+    if !(top > low) { top = low + 1.0 }
+    step = nice_step(top - low)
+    let shown = if whole { "0%" } else { format.clone() }
+    let sideways = parts[0].plot is .Bar
+    let scattered = parts[0].plot is .Dots
+    // Room for the labels of both axes.
+    let widest: f64 = 0.0
+    let ticks = std.f64.clamp(std.f64.floor((top - low) / step + 0.001), 1.0, 40.0).to_u64()
+    if sideways { for s in labels { widest = std.f64.max(widest, width_guess(s, 9.0)) } } else { for i in 0..ticks + 1 { widest = std.f64.max(widest, width_guess(tick_text(low + step * i.to_f64(), step, shown), 9.0)) } }
+    widest = std.f64.min(widest, area.w * 0.35)
+    let r = Rect { x: area.x + widest + 6.0, y: area.y + 4.0, w: std.f64.max(area.w - widest - 10.0, 1.0), h: std.f64.max(area.h - 20.0, 1.0) }
+    for i in 0..ticks + 1 {
+        let v = low + step * i.to_f64()
+        let k = (v - low) / (top - low)
+        if k > 1.001 { break }
+        let text = tick_text(v, step, shown)
+        if sideways {
+            if lined { fill_rect(r.x + r.w * k, r.y, 0.75, r.h, GRID, mut d.page) }
+            d.texts.push(Caption { text, x: r.x + r.w * k, y: r.y + r.h + 3.0, size: 9.0, side: .Center, color: INK })
+        } else {
+            let y = r.y + r.h * (1.0 - k)
+            if lined || i == 0 { fill_rect(r.x, y - 0.375, r.w, 0.75, GRID, mut d.page) }
+            d.texts.push(Caption { text, x: r.x - 4.0, y: y - 6.0, size: 9.0, side: .End, color: INK })
+        }
+    }
+    let slot = (if sideways { r.h } else { r.w }) / points.to_f64()
+    // Labels that would run into each other are thinned out.
+    let need: f64 = 0.0
+    for s in labels { need = std.f64.max(need, if sideways { 11.0 } else { width_guess(s, 9.0) + 4.0 }) }
+    let every = std.f64.clamp(std.f64.ceil(need / std.f64.max(slot, 0.01)), 1.0, 1.0e6).to_u64()
+    if !scattered {
+        for i in 0..labels.len() {
+            if i % every != 0 { continue }
+            let at = slot * (i.to_f64() + 0.5)
+            if sideways { d.texts.push(Caption { text: labels[i].clone(), x: r.x - 4.0, y: r.y + r.h - at - 6.0, size: 9.0, side: .End, color: INK }) } else { d.texts.push(Caption { text: labels[i].clone(), x: r.x + at, y: r.y + r.h + 3.0, size: 9.0, side: .Center, color: INK }) }
+        }
+    }
+    let zero = std.f64.clamp((0.0 - low) / (top - low), 0.0, 1.0)
+    for p in parts {
+        let n = p.series.len().to_f64()
+        let sums: Vec<(f64, f64)> = Vec.filled<(f64, f64)>(points, (0.0, 0.0))
+        let totals: Vec<f64> = Vec.filled<f64>(points, 0.0)
+        if p.whole { for s in p.series { for i in 0..std.num.min<u64>(points, s.values.len()) { totals[i] += (s.values[i] ?? 0.0).abs() } } }
+        for q in 0..p.series.len() {
+            let s: view Series = p.series[q]
+            let path: Vec<svg.PathCmd> = []
+            let under: Vec<(f64, f64)> = []
+            for i in 0..std.num.min<u64>(points, s.values.len()) {
+                let .Some(raw) = s.values[i] else { continue }
+                let v = if p.whole { if totals[i] > 0.0 { raw / totals[i] } else { 0.0 } } else { raw }
+                let base: f64 = 0.0
+                if p.stacked {
+                    base = if v >= 0.0 { sums[i].0 } else { sums[i].1 }
+                    if v >= 0.0 { sums[i] = (sums[i].0 + v, sums[i].1) } else { sums[i] = (sums[i].0, sums[i].1 + v) }
+                }
+                let k1 = std.f64.clamp((base + v - low) / (top - low), 0.0, 1.0)
+                let k0 = if p.stacked { std.f64.clamp((base - low) / (top - low), 0.0, 1.0) } else { zero }
+                let color = for o in s.own { if o.0 == i { break o.1 } } else { s.color }
+                match p.plot {
+                    .Column | .Bar => {
+                        let across = if p.stacked { 1.0 } else { n - (n - 1.0) * p.overlap }
+                        let thick = slot / (across + p.gap)
+                        let at = slot * i.to_f64() + thick * p.gap / 2.0 + (if p.stacked { 0.0 } else { thick * (1.0 - p.overlap) * q.to_f64() })
+                        let lo = std.f64.min(k0, k1)
+                        let len = (k1 - k0).abs()
+                        if sideways { fill_rect(r.x + r.w * lo, r.y + r.h - at - thick, r.w * len, thick, color, mut d.page) } else { fill_rect(r.x + at, r.y + r.h * (1.0 - lo - len), thick, r.h * len, color, mut d.page) }
+                    }
+                    .Dots => {
+                        let x_at = if i < s.across.len() { s.across[i] ?? i.to_f64() } else { i.to_f64() }
+                        let from = std.f64.min(x_lo, 0.0)
+                        let x = r.x + r.w * (if x_hi > from { (x_at - from) / (x_hi - from) } else { 0.5 })
+                        let y = r.y + r.h * (1.0 - k1)
+                        d.page.ops.push(.Fill { cmds: moved(ellipse(5.0, 5.0), page.translate(x - 2.5, y - 2.5)), rule: .NonZero, paint: .Solid { color } })
+                    }
+                    _ => {
+                        let x = r.x + slot * (i.to_f64() + 0.5)
+                        path.push(if path.len() == 0 { .Move { x, y: r.y + r.h * (1.0 - k1) } } else { .Line { x, y: r.y + r.h * (1.0 - k1) } })
+                        under.push((x, r.y + r.h * (1.0 - k0)))
+                    }
+                }
+            }
+            if path.len() == 0 { continue }
+            if p.plot is .Area {
+                let j = under.len()
+                while j > 0 {
+                    j -= 1
+                    path.push(.Line { x: under[j].0, y: under[j].1 })
+                }
+                path.push(.Close)
+                d.page.ops.push(.Fill { cmds: move path, rule: .NonZero, paint: .Solid { color: s.color } })
+            } else { stroke(path, 2.0, [], s.color, mut d.page) }
+        }
+    }
+    if sideways { fill_rect(r.x, r.y, 0.75, r.h, GRID, mut d.page) }
+}

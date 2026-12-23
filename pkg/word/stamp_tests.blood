@@ -1,0 +1,115 @@
+/// The same checks as test/stamp.test.js: items land in the paragraph they were shown next to, and
+/// the file stays whole.
+namespace word
+
+priv const TINY: [u8; 70] = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 218, 99, 100, 96, 248, 95, 15, 0, 2, 135, 1, 128, 235, 71, 186, 146, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]
+
+priv fn tiny() -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in TINY { out.push(b) }
+    out
+}
+
+priv fn para(t: str) -> str { "<w:p><w:r><w:t>$t</w:t></w:r></w:p>" }
+
+priv fn body_xml() -> str {
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>${para("P0 intro")}<w:tbl><w:tblGrid><w:gridCol w:w=\"4000\"/><w:gridCol w:w=\"4000\"/></w:tblGrid><w:tr><w:tc>${para("P1 cell A")}</w:tc><w:tc>${para("P2 cell B")}</w:tc></w:tr></w:tbl><w:sdt><w:sdtContent>${para("P3 in content control")}</w:sdtContent></w:sdt><w:p><w:r><w:t>P4 before break</w:t></w:r><w:r><w:br w:type=\"page\"/><w:t>still P4</w:t></w:r></w:p>${para("P5 Signature:")}<w:p w:rsidR=\"1\"/><w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr></w:body></w:document>"
+}
+
+priv fn package(part: str, xml: str) -> Vec<u8> fails { zip.Error } {
+    let z = zip.Archive.new()
+    z.put("[Content_Types].xml", "<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"xml\" ContentType=\"application/xml\"/></Types>", .Deflated)?
+    z.put("_rels/.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"$part\"/></Relationships>", .Deflated)?
+    z.put(part, xml, .Deflated)?
+    z.put("docProps/odd.bin", b"left alone", .Stored)?
+    z.to_bytes()
+}
+
+priv fn text_in(bytes: [u8], name: str) -> str {
+    let .Ok(f) = try open_files(bytes) else { return "" }
+    f.part(name).to_str() ?? ""
+}
+
+priv fn picture(para: u32, x: f64, y: f64, w: f64, h: f64) -> Item { Item { para, x, y, w, h, what: .Picture { png: tiny() } } }
+
+test "items land in their paragraphs and the package stays whole" {
+    let raw = package("word/document.xml", body_xml())?
+    let out = stamp(raw, [picture(5, 7.5, -3.0, 135.0, 45.0), picture(2, 0.0, 0.0, 37.5, 15.0)])?
+    let xml = text_in(out, "word/document.xml")
+    let t = read_tree(std.bytes.of_str(xml))
+    let found: Vec<str> = []
+    for i in 0..t.nodes.len() { if t.is(i.to_u32(), "p") && t.find(i.to_u32(), "drawing") != 0 { found.push(t.text(t.find(i.to_u32(), "t"))) } }
+    assert found.len() == 2 && found[0] == "P2 cell B" && found[1] == "P5 Signature:"
+    assert xml.contains("<wp:posOffset>95250</wp:posOffset>") && xml.contains("<wp:posOffset>-38100</wp:posOffset>")
+    assert xml.contains("cx=\"1714500\" cy=\"571500\"")
+    let rels = text_in(out, "word/_rels/document.xml.rels")
+    assert rels.count("relationships/image") == 2 && read_tree(std.bytes.of_str(rels)).top() != 0
+    let f = open_files(out)?
+    assert f.find("word/media/stamp1.png").is_some() && f.find("word/media/stamp2.png").is_some()
+    assert text_in(out, "[Content_Types].xml").contains("Extension=\"png\"")
+    assert text_in(out, "docProps/odd.bin") == "left alone"
+    // What was there is there still, byte for byte, around what was added.
+    let bare = xml
+    while bare.contains("<w:r xmlns:w=") {
+        let a = bare.find("<w:r xmlns:w=") ?? 0
+        let b = (bare.find_from("</w:drawing></w:r>", a) ?? 0) + 18
+        bare = "${bare[..a]}${bare[b..]}"
+    }
+    assert bare == body_xml()
+    // Again on the result, without names that clash.
+    let again = stamp(out, [picture(0, 0.0, 0.0, 10.0, 10.0)])?
+    assert open_files(again)?.find("word/media/stamp3.png").is_some()
+}
+
+test "text and one-tag paragraphs take items too, and the main part may have any name" {
+    let raw = package("word/document2.xml", body_xml())?
+    let words = Item { para: 6, x: 1.0, y: 2.0, w: 80.0, h: 14.0, what: .Text { text: "A & B", family: "Arial", size: 11.0, bold: true, italic: false, color: svg.rgba(0, 0, 255, 255) } }
+    let out = stamp(raw, [words, picture(6, 0.0, 0.0, 10.0, 10.0)])?
+    let xml = text_in(out, "word/document2.xml")
+    assert xml.contains("A &amp; B") && xml.contains("<w:color w:val=\"0000FF\"/>") && xml.contains("<w:p w:rsidR=\"1\"><w:r xmlns") && xml.contains("</w:drawing></w:r></w:p><w:sectPr>")
+    assert text_in(out, "word/_rels/document2.xml.rels").contains("media/stamp1.png")
+    provide { layout.FontFiles.None } {
+        let b = layout.Book.new(font.Library.new())
+        let d = open(out.clone(), mut b)?
+        let shows = false
+        for p in d.pages.pages { for s in p.spans { if s.text == "A & B" { shows = true } } }
+        assert shows && d.pages.images.len() == 1
+    }
+}
+
+test "a place on a page finds its paragraph, and the item comes out where it was put" {
+    provide { layout.FontFiles.None } {
+        let b = layout.Book.new(font.Library.new())
+        let raw = package("word/document.xml", body_xml())?
+        let d = open(raw.clone(), mut b)?
+        assert d.pages.pages.len() == 2
+        let at = d.hang(1, 200.0, 130.0, 40.0) ?? Hook { para: 99, x: 0.0, y: 0.0, from_end: false }
+        assert at.para == 5 || at.para == 6
+        let out = stamp(raw, [Item { para: at.para, x: at.x, y: at.y, w: 40.0, h: 20.0, what: .Picture { png: tiny() } }])?
+        let c = layout.Book.new(font.Library.new())
+        let e = open(move out, mut c)?
+        let seen = false
+        for o in e.pages.pages[1].ops { if o is .Image { m, .. } { if (m.e - 200.0).abs() < 0.1 && (m.f - 130.0).abs() < 0.1 { seen = true } } }
+        assert seen
+        assert d.hang(7, 0.0, 0.0, 1.0).is_none()
+    }
+}
+
+test "on a page with only the end of a paragraph, the item hangs from that end" {
+    provide { layout.FontFiles.None } {
+        let words = ""
+        for _ in 0..900 { words.push("abcdefghi ") }
+        let raw = package("word/document.xml", "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>${para(words)}<w:sectPr/></w:body></w:document>")?
+        let b = layout.Book.new(font.Library.new())
+        let d = open(raw.clone(), mut b)?
+        assert d.pages.pages.len() == 2
+        let at = d.hang(1, 200.0, 130.0, 40.0) ?? Hook { para: 99, x: 0.0, y: 0.0, from_end: false }
+        assert at.para == 0 && at.from_end
+        let out = stamp(raw, [Item { para: at.para, x: at.x, y: at.y, w: 40.0, h: 20.0, what: .Picture { png: tiny() }, from_end: true }])?
+        let c = layout.Book.new(font.Library.new())
+        let e = open(move out, mut c)?
+        let seen = false
+        for o in e.pages.pages[1].ops { if o is .Image { m, .. } { if (m.e - 200.0).abs() < 0.1 && (m.f - 130.0).abs() < 0.1 { seen = true } } }
+        assert seen
+    }
+}

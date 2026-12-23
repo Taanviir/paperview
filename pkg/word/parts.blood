@@ -1,0 +1,533 @@
+/// The parts of the zipped package, and each XML part as a tree.
+namespace word
+
+pub enum Error {
+    /// Not a zip file, or one that is damaged past reading.
+    Malformed
+    /// A zip file with no Word document in it, or one of the old binary .doc files.
+    NotWord
+    /// Locked with a password.
+    Encrypted
+    TooLarge
+}
+
+priv const MAX_NODES: u64 = 12_000_000
+priv const MAX_DEPTH: u64 = 400
+priv const MAX_LINKS: u64 = 100_000
+priv const NO_NODE: u32 = 0
+
+/// An element, or a stretch of text (which has no name). Node 0 stands for "none".
+@derive(Copy)
+pub struct Node {
+    /// Local name, in `Tree.src`; empty for text.
+    name_from: u32 = 0
+    name_to: u32 = 0
+    space: Space = .Other
+    next: u32 = 0
+    child: u32 = 0
+    parent: u32 = 0
+    /// The token in `src`: a start tag up to its `>`, or the text.
+    from: u32 = 0
+    to: u32 = 0
+    /// Where the end tag stops; `to` for an empty tag.
+    end: u32 = 0
+}
+
+/// The namespaces whose local names clash.
+@derive(Copy, Eq)
+pub enum Space { Word, Math, Art, Chart, Vml, Shape, Compat, Rel, Other }
+
+pub struct Tree { src: Vec<u8> = [], nodes: Vec<Node> = [Node {}] }
+
+priv fn space_of(uri: [u8]) -> Space {
+    if std.bytes.ends_with(uri, b"/wordprocessingml/main") || std.bytes.ends_with(uri, b"/wordprocessingml/2006/main") { return .Word }
+    if std.bytes.ends_with(uri, b"/officeDocument/math") || std.bytes.ends_with(uri, b"/officeDocument/2006/math") { return .Math }
+    if std.bytes.ends_with(uri, b"/drawingml/main") || std.bytes.ends_with(uri, b"/drawingml/2006/main") { return .Art }
+    if std.bytes.ends_with(uri, b"/drawingml/chart") || std.bytes.ends_with(uri, b"/drawingml/2006/chart") { return .Chart }
+    if std.bytes.ends_with(uri, b"-com:vml") { return .Vml }
+    if std.bytes.ends_with(uri, b"/wordprocessingShape") { return .Shape }
+    if std.bytes.ends_with(uri, b"/markup-compatibility/2006") { return .Compat }
+    if std.bytes.ends_with(uri, b"/officeDocument/relationships") || std.bytes.ends_with(uri, b"/officeDocument/2006/relationships") { return .Rel }
+    .Other
+}
+
+/// What a prefix means when nothing declares it.
+priv fn usual_space(prefix: [u8]) -> Space {
+    if std.bytes.eq(prefix, b"w") { return .Word }
+    if std.bytes.eq(prefix, b"m") { return .Math }
+    if std.bytes.eq(prefix, b"a") { return .Art }
+    if std.bytes.eq(prefix, b"c") { return .Chart }
+    if std.bytes.eq(prefix, b"v") { return .Vml }
+    if std.bytes.eq(prefix, b"wps") { return .Shape }
+    if std.bytes.eq(prefix, b"mc") { return .Compat }
+    if std.bytes.eq(prefix, b"r") { return .Rel }
+    .Other
+}
+
+priv struct Prefix { name: Vec<u8>, space: Space, depth: u64 }
+
+/// Damage ends the tree there, keeping what came before.
+priv fn read_tree(move src: Vec<u8>) -> Tree {
+    let t = Tree {}
+    if src.len() > 1_073_741_824 { return t }
+    let start: u64 = if std.bytes.starts_with(src, b"\xEF\xBB\xBF") { 3 } else { 0 }
+    let sc = xml.Scanner.with_options(xml.Options { max_token_bytes: 67_108_864, reject_duplicate_attrs: false })
+    t.nodes.reserve(src.len() / 24)
+    sc.push(src.view_of()[start..])
+    sc.finish()
+    let base = sc.offset()
+    let open: Vec<(u32, u32)> = [(0, 0)]
+    let prefixes: Vec<Prefix> = []
+    // The last prefix looked up; runs of tags share one.
+    let last_name: (u64, u64) = (0, 0)
+    let last_space = Space.Other
+    let known = false
+    while t.nodes.len() < MAX_NODES {
+        let .Ok(step) = try sc.next() else { break }
+        let .Token(k) = step else { break }
+        let buf = sc.buffer()
+        let from = (k.start - base + start).to_u32()
+        let to = (k.end - base + start).to_u32()
+        match k.kind {
+            .StartTag | .EmptyTag => {
+                if open.len() > MAX_DEPTH { break }
+                let attrs = k.attrs(buf)
+                while attrs.next(buf) is .Some(a) {
+                    let name = a.qualified(buf)
+                    if name.len() < 5 || !std.bytes.starts_with(name, b"xmlns") { continue }
+                    let short = if name.len() > 6 { name[6..] } else { name[5..] }
+                    if prefixes.len() < 1000 {
+                        prefixes.push(Prefix { name: short.to_vec(), space: space_of(a.raw_value(buf)), depth: open.len() })
+                        known = false
+                    }
+                }
+                let prefix = k.prefix(buf)
+                let same = known && std.bytes.eq(prefix, buf[last_name.0..last_name.1])
+                if !same {
+                    last_space = usual_space(prefix)
+                    let i = prefixes.len()
+                    while i > 0 {
+                        i -= 1
+                        if std.bytes.eq(prefixes[i].name, prefix) {
+                            last_space = prefixes[i].space
+                            break
+                        }
+                    }
+                    last_name = (k.name_start, k.name_start + prefix.len())
+                    known = true
+                }
+                let local = k.local(buf)
+                let shift = (k.local_start - base + start).to_u32()
+                let id = add_node(mut t, mut open, Node { name_from: shift, name_to: shift + local.len().to_u32(), space: last_space, from, to, end: to })
+                if k.kind is .StartTag { open.push((id, 0)) }
+            }
+            .EndTag => {
+                if open.len() < 2 { break }
+                let top = open[open.len() - 1].0.to_u64()
+                t.nodes[top].end = to
+                let depth = open.len() - 1
+                open.truncate(depth)
+                while prefixes.len() > 0 && prefixes[prefixes.len() - 1].depth >= depth {
+                    prefixes.truncate(prefixes.len() - 1)
+                    known = false
+                }
+            }
+            .Text | .Cdata => {
+                if k.kind is .Text && blank(k.content(buf)) && !holds_text(t, buf, open[open.len() - 1].0, start) { continue }
+                let _ = add_node(mut t, mut open, Node { from, to, end: to, space: if k.kind is .Cdata { .Compat } else { .Other } })
+            }
+            _ => {}
+        }
+    }
+    // A document cut short closes where it ends.
+    for o in open { if o.0 != 0 && t.nodes[o.0.to_u64()].end == t.nodes[o.0.to_u64()].to { t.nodes[o.0.to_u64()].end = src.len().to_u32() } }
+    t.src = move src
+    t
+}
+
+priv fn blank(s: [u8]) -> bool {
+    for c in s { if c != ' ' && c != '\n' && c != '\r' && c != '\t' { return false } }
+    true
+}
+
+/// Whether blanks in this element are part of the document, as in `<w:t> </w:t>`.
+priv fn holds_text(t: Tree, buf: [u8], id: u32, start: u64) -> bool {
+    let n = t.nodes[id.to_u64()]
+    let len = n.name_to - n.name_from
+    if len != 1 || n.name_from.to_u64() < start { return false }
+    let c = buf[n.name_from.to_u64() - start]
+    c == 't'
+}
+
+priv fn add_node(mut t: Tree, mut open: Vec<(u32, u32)>, n: Node) -> u32 {
+    let id = t.nodes.len().to_u32()
+    let (up, last) = open[open.len() - 1]
+    if last == 0 { t.nodes[up.to_u64()].child = id } else { t.nodes[last.to_u64()].next = id }
+    let top = open.len() - 1
+    open[top] = (up, id)
+    t.nodes.push(Node { parent: up, ..n })
+    id
+}
+
+@inline
+pub fn Tree.at(t: Tree, id: u32) -> Node { t.nodes[id.to_u64()] }
+
+@inline
+pub fn Tree.name(t: Tree, id: u32) -> [u8] { t.src.view_of()[t.nodes[id.to_u64()].name_from.to_u64()..t.nodes[id.to_u64()].name_to.to_u64()] }
+
+/// Whether an element has this local name.
+@inline
+pub fn Tree.is(t: Tree, id: u32, name: str) -> bool {
+    let n = t.nodes[id.to_u64()]
+    (n.name_to - n.name_from).to_u64() == name.len() && std.bytes.eq(t.src.view_of()[n.name_from.to_u64()..n.name_to.to_u64()], name)
+}
+
+/// The first child element with this name, or 0.
+pub fn Tree.child(t: Tree, id: u32, name: str) -> u32 {
+    if id == 0 { return 0 }
+    let c = t.at(id).child
+    while c != 0 {
+        if t.is(c, name) { return c }
+        c = t.at(c).next
+    }
+    0
+}
+
+/// Follows a path of child names, such as `spPr/xfrm/off`.
+pub fn Tree.path(t: Tree, id: u32, path: str) -> u32 {
+    let at = id
+    for name in path.split("/") {
+        at = t.child(at, name)
+        if at == 0 { return 0 }
+    }
+    at
+}
+
+/// The first element with this name anywhere under `id`, or 0.
+pub fn Tree.find(t: Tree, id: u32, name: str) -> u32 {
+    if id == 0 { return 0 }
+    let end = t.at(id).end
+    let i = id + 1
+    while i.to_u64() < t.nodes.len() && t.at(i).from < end {
+        if t.is(i, name) { return i }
+        i += 1
+    }
+    0
+}
+
+/// The root element.
+pub fn Tree.top(t: Tree) -> u32 {
+    let c = t.at(0).child
+    while c != 0 {
+        if t.at(c).name_to > t.at(c).name_from { return c }
+        c = t.at(c).next
+    }
+    0
+}
+
+priv fn attr_token(t: Tree, n: Node) -> xml.Token {
+    xml.Token {
+        kind: if n.to - n.from > 2 && t.src[n.to.to_u64() - 2] == '/' { .EmptyTag } else { .StartTag }
+        start: n.from.to_u64()
+        end: n.to.to_u64()
+        name_start: n.name_from.to_u64()
+        name_end: n.name_to.to_u64()
+        prefix_end: n.name_from.to_u64()
+        local_start: n.name_from.to_u64()
+        body_start: n.name_to.to_u64()
+        body_end: n.to.to_u64()
+        attr_count: 0
+    }
+}
+
+/// The raw bytes of an attribute, by its local name.
+pub fn Tree.raw(t: Tree, id: u32, name: str) -> Option<[u8]> from { t } {
+    if id == 0 { return .None }
+    let buf = t.src.view_of()
+    let attrs = attr_token(t, t.at(id)).attrs(buf)
+    while attrs.next(buf) is .Some(a) {
+        if a.named(buf, name) { return .Some(a.raw_value(buf)) }
+    }
+    .None
+}
+
+pub fn Tree.raw_or(t: Tree, id: u32, name: str, absent: [u8]) -> [u8] from { t, absent } {
+    match t.raw(id, name) { .Some(v) => v, .None => absent }
+}
+
+priv fn either<T>(move a: Option<T>, move b: Option<T>) -> Option<T> { if a.is_some() { a } else { b } }
+
+/// An attribute by the name it is written with, prefix and all.
+pub fn Tree.raw_exact(t: Tree, id: u32, name: str) -> Option<str> {
+    if id == 0 { return .None }
+    let buf = t.src.view_of()
+    match attr_token(t, t.at(id)).attr_qualified(buf, name) { .Some(a) => .Some(a.value(buf)), .None => .None }
+}
+
+/// An attribute as text, or empty.
+pub fn Tree.attr(t: Tree, id: u32, name: str) -> str {
+    match t.raw(id, name) { .Some(v) => xml.decode(v), .None => "" }
+}
+
+pub fn Tree.has(t: Tree, id: u32, name: str) -> bool { t.raw(id, name).is_some() }
+
+pub fn Tree.attr_is(t: Tree, id: u32, name: str, want: str) -> bool {
+    match t.raw(id, name) { .Some(v) => std.bytes.eq(v, want), .None => false }
+}
+
+/// A whole or decimal number.
+priv fn number(v: [u8]) -> Option<f64> {
+    let a: u64 = 0
+    let b = v.len()
+    while a < b && v[a] == ' ' { a += 1 }
+    while b > a && v[b - 1] == ' ' { b -= 1 }
+    if b == a || b - a > 40 { return .None }
+    // Most are short whole numbers.
+    let n: u64 = 0
+    let i = a
+    if v[i] == '-' { i += 1 }
+    if i < b && b - i <= 15 {
+        let whole = for k in i..b {
+            if v[k] < '0' || v[k] > '9' { break false }
+            n = n * 10 + (v[k] - '0').to_u64()
+        } else { true }
+        if whole { return .Some(if v[a] == '-' { 0.0 - n.to_f64() } else { n.to_f64() }) }
+    }
+    let .Some(x) = (try std.num.parse_f64_bytes(v[a..b])).ok() else { return .None }
+    if x.is_finite() && x.abs() < 1.0e12 { .Some(x) } else { .None }
+}
+
+pub fn Tree.num(t: Tree, id: u32, name: str) -> Option<f64> {
+    let .Some(v) = t.raw(id, name) else { return .None }
+    number(v)
+}
+
+pub fn Tree.int(t: Tree, id: u32, name: str) -> Option<i64> {
+    let .Some(x) = t.num(id, name) else { return .None }
+    .Some(x.to_i64())
+}
+
+/// A length in `per` to the point where it has no unit: twentieths of a point, or half points.
+/// Newer files may write `12pt` or `2.5cm`.
+priv fn length(v: [u8], per: f64) -> Option<f64> {
+    if v.len() > 2 {
+        let factor: f64 = match (v[v.len() - 2], v[v.len() - 1]) {
+            ('p', 't') => 1.0
+            ('i', 'n') => 72.0
+            ('c', 'm') => 72.0 / 2.54
+            ('m', 'm') => 72.0 / 25.4
+            ('p', 'c') | ('p', 'i') => 12.0
+            ('p', 'x') => 0.75
+            _ => 0.0
+        }
+        if factor > 0.0 {
+            let .Some(x) = number(v[..v.len() - 2]) else { return .None }
+            return .Some(x * factor)
+        }
+    }
+    let .Some(x) = number(v) else { return .None }
+    .Some(x / per)
+}
+
+/// A length in twentieths of a point, in points.
+pub fn Tree.twips(t: Tree, id: u32, name: str) -> Option<f64> {
+    let .Some(v) = t.raw(id, name) else { return .None }
+    length(v, 20.0)
+}
+
+/// A length in English metric units, in points.
+pub fn Tree.emu(t: Tree, id: u32, name: str) -> Option<f64> {
+    let .Some(v) = t.raw(id, name) else { return .None }
+    length(v, 12700.0)
+}
+
+priv fn is_off(v: [u8]) -> bool { std.bytes.eq(v, b"0") || std.bytes.eq(v, b"false") || std.bytes.eq(v, b"off") || std.bytes.eq(v, b"none") }
+
+/// A property that is on when it is there, unless its `val` says otherwise.
+pub fn Tree.on(t: Tree, id: u32) -> bool {
+    match t.raw(id, "val") { .Some(v) => !is_off(v), .None => true }
+}
+
+/// Like `on`, for a child that may be missing.
+pub fn Tree.flag(t: Tree, id: u32, name: str) -> Option<bool> {
+    let c = t.child(id, name)
+    if c == 0 { .None } else { .Some(t.on(c)) }
+}
+
+pub fn Tree.attr_on(t: Tree, id: u32, name: str, absent: bool) -> bool {
+    match t.raw(id, name) { .Some(v) => !is_off(v), .None => absent }
+}
+
+/// The text straight inside an element.
+pub fn Tree.text(t: Tree, id: u32) -> str {
+    if id == 0 { return "" }
+    let out = std.bytes.Bytes.new()
+    let c = t.at(id).child
+    while c != 0 {
+        let n = t.at(c)
+        if n.name_from == n.name_to {
+            let s = t.src.view_of()[n.from.to_u64()..n.to.to_u64()]
+            if n.space is .Compat { if s.len() > 12 { out.push_bytes(s[9..s.len() - 3]) } } else { xml.decode_into(s, mut out) }
+        }
+        c = n.next
+    }
+    (try out.to_str()).ok() ?? std.text.from_utf8_lossy(out)
+}
+
+/// The element an `AlternateContent` stands for: the choice this package can draw, or the fallback.
+pub fn Tree.choice(t: Tree, id: u32) -> u32 {
+    let c = t.at(id).child
+    let fallback: u32 = 0
+    while c != 0 {
+        if t.is(c, "Choice") {
+            let known = true
+            for p in t.attr(c, "Requires").split(" ") {
+                if p.len() > 0 && !(p == "wps" || p == "wpg" || p == "wpc" || p == "w14" || p == "w15" || p == "wp14" || p == "a14" || p == "w16se" || p == "w16cid" || p == "w16") { known = false }
+            }
+            if known { return c }
+        }
+        if t.is(c, "Fallback") { fallback = c }
+        c = t.at(c).next
+    }
+    fallback
+}
+
+// ---------- the package ----------
+
+pub struct Files { zip: zip.Archive }
+
+priv fn open_files(data: [u8]) -> Files fails { Error } {
+    if std.bytes.starts_with(data, b"\xD0\xCF\x11\xE0") {
+        // Word wraps a document with a password in the container of the old format.
+        let locked: [u8] = b"E\x00n\x00c\x00r\x00y\x00p\x00t\x00e\x00d\x00P\x00a\x00c\x00k\x00a\x00g\x00e\x00"
+        if std.bytes.find(data, 0, data.len(), locked) < data.len() { fail .Encrypted }
+        fail .NotWord
+    }
+    let z = zip.Archive.from_bytes_with(data, zip_options()) catch { e => fail zip_error(e) }
+    Files { zip: move z }
+}
+
+priv fn zip_options() -> zip.Options { zip.Options { max_archive_bytes: 1_073_741_824, max_entry_bytes: 536_870_912, max_inflated_bytes: 2_147_483_648, max_inflate_bytes: 536_870_912 } }
+
+priv fn zip_error(e: zip.Error) -> Error {
+    match e {
+        .ArchiveTooLarge { .. } | .InflatedTooLarge { .. } | .EntryTooLarge { .. } | .TooManyEntries { .. } => .TooLarge
+        .Unsupported { feature } if feature is .Encrypted => .Encrypted
+        _ => .Malformed
+    }
+}
+
+@inline
+priv fn lower(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+
+/// Some writers use the wrong case or a backslash in names.
+pub fn Files.find(f: Files, name: str) -> Option<u64> {
+    if f.zip.find(name) is .Some(i) { return .Some(i) }
+    let want: [u8] = name
+    let entries = f.zip.entries()
+    for i in 0..entries.len() {
+        let have: [u8] = entries[i].path
+        let skip: u64 = if have.len() > 0 && (have[0] == '/' || have[0] == '\\') { 1 } else { 0 }
+        if have.len() != want.len() + skip { continue }
+        let same = for j in 0..want.len() {
+            let c: u8 = if have[j + skip] == '\\' { '/' } else { have[j + skip] }
+            if lower(c) != lower(want[j]) { break false }
+        } else { true }
+        if same { return .Some(i) }
+    }
+    .None
+}
+
+/// A part's bytes, or none if it is missing or damaged.
+pub fn Files.part(f: Files, name: str) -> Vec<u8> {
+    if name.len() == 0 { return [] }
+    let .Some(i) = f.find(name) else { return [] }
+    let raw = (try f.zip.bytes_at(i, zip_options())).ok() ?? []
+    if raw.len() >= 2 && (raw[0] == 0xFF && raw[1] == 0xFE || raw[0] == 0xFE && raw[1] == 0xFF) { return from_utf16(raw.view_of()[2..], raw[0] == 0xFE) }
+    raw
+}
+
+pub fn Files.tree(f: Files, name: str) -> Tree { read_tree(f.part(name)) }
+
+priv fn from_utf16(s: [u8], big: bool) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(s.len())
+    let at: u64 = 0
+    while at + 1 < s.len() {
+        let u = if big { std.bytes.load_u16_be(s, at) } else { std.bytes.load_u16_le(s, at) }.to_u32()
+        at += 2
+        if u >= 0xD800 && u < 0xDC00 && at + 1 < s.len() {
+            let v = if big { std.bytes.load_u16_be(s, at) } else { std.bytes.load_u16_le(s, at) }.to_u32()
+            if v >= 0xDC00 && v < 0xE000 {
+                at += 2
+                let _ = out.push_scalar(0x10000 + ((u - 0xD800) << 10) + (v - 0xDC00))
+                continue
+            }
+        }
+        let _ = out.push_scalar(if u >= 0xD800 && u < 0xE000 { 0xFFFD } else { u })
+    }
+    out
+}
+
+/// `target` as seen from a part in `folder`.
+priv fn resolve(folder: str, target: str) -> str {
+    let stack: Vec<str> = if target.starts_with("/") { [] } else { folder.split("/") }
+    let steps = target.replace("\\", "/").split("/")
+    for step in steps {
+        if step == ".." { stack.truncate(if stack.len() > 0 { stack.len() - 1 } else { 0 }) }
+        else if step.len() > 0 && step != "." { stack.push(step.clone()) }
+    }
+    stack.retain { s => s.len() > 0 }
+    std.text.join(stack, "/")
+}
+
+priv fn folder_of(name: str) -> str {
+    let at = name.rfind("/") ?? 0
+    let head: view str = name[..at]
+    head.to_owned()
+}
+
+pub struct Rel { id: str, kind: str, target: str, outside: bool = false }
+
+priv fn rels_path(name: str) -> str {
+    let folder = folder_of(name)
+    let from: u64 = if folder.len() == 0 { 0 } else { folder.len() + 1 }
+    let leaf: view str = name[from..]
+    if folder.len() == 0 { "_rels/$leaf.rels" } else { "$folder/_rels/$leaf.rels" }
+}
+
+/// What a part refers to, with the targets of parts inside the file resolved.
+pub fn Files.rels(f: Files, name: str) -> Vec<Rel> {
+    let folder = folder_of(name)
+    let out: Vec<Rel> = []
+    let t = f.tree(rels_path(name))
+    let c = t.at(t.top()).child
+    while c != 0 && out.len() < MAX_LINKS {
+        if t.is(c, "Relationship") {
+            let target = t.attr(c, "Target")
+            let outside = t.attr_is(c, "TargetMode", "External")
+            out.push(Rel { id: t.attr(c, "Id"), kind: t.attr(c, "Type"), target: if outside { move target } else { resolve(folder, target) }, outside })
+        }
+        c = t.at(c).next
+    }
+    out
+}
+
+/// The target of the first relation whose type ends with `kind`.
+priv fn rel_target(rels: [Rel], kind: str) -> str {
+    for r in rels { if r.kind.ends_with(kind) { return r.target.clone() } }
+    ""
+}
+
+priv fn rel_by_id(rels: [Rel], id: str) -> str {
+    if id.len() == 0 { return "" }
+    for r in rels { if r.id == id { return r.target.clone() } }
+    ""
+}
+
+/// The package's main part: usually word/document.xml, but the root relations decide.
+pub fn Files.main_part(f: Files) -> str fails { Error } {
+    let main = rel_target(f.rels(""), "/officeDocument")
+    if main.len() == 0 { main = "word/document.xml" }
+    if f.find(main).is_none() { fail .NotWord }
+    main
+}

@@ -1,0 +1,1027 @@
+/// Paragraphs and tables as they come out of the file, formatting settled, before they get a place.
+namespace word
+
+pub enum Block { Para(Paragraph), Table(Table) }
+
+/// Something at a place in a paragraph's text that the pages have to know about.
+@derive(Copy, Eq)
+pub enum What {
+    PageBreak
+    ColumnBreak
+    /// Where Word last started a page.
+    Hint
+    Note { end: bool, id: i64, custom: bool }
+    /// A picture or shape that floats: an index into `Shelf.arts`.
+    Float(u32)
+    /// Text that depends on the page: which piece, which number, and its format.
+    Number { piece: u32, kind: Counted }
+    Bookmark(u32)
+}
+
+@derive(Copy, Eq)
+pub enum Counted { Page, Pages, SectionPages }
+
+/// `at` counts bytes of the paragraph's text, a picture being three.
+@derive(Copy)
+pub struct Mark { at: u32, what: What }
+
+pub struct Paragraph {
+    /// Its number in the document, if it is in the main part.
+    number: Option<u32> = .None
+    text: layout.Para = layout.Para {}
+    marks: Vec<Mark> = []
+    style: Option<u32> = .None
+    before: f64 = 0.0
+    after: f64 = 0.0
+    before_auto: bool = false
+    after_auto: bool = false
+    contextual: bool = false
+    keep_next: bool = false
+    keep_lines: bool = false
+    page_break: bool = false
+    widow: bool = true
+    shade: Option<svg.Rgba8> = .None
+    top: Option<Edge> = .None
+    bottom: Option<Edge> = .None
+    left: Option<Edge> = .None
+    right: Option<Edge> = .None
+    between: Option<Edge> = .None
+    bar: Option<Edge> = .None
+    frame: Option<Frame> = .None
+    heading: u32 = 0
+    /// Bytes of the text that are its list label.
+    label: u32 = 0
+    snap: bool = true
+    no_numbers: bool = false
+    listed: bool = false
+    /// Tabs to the middle or end of the line whatever its width.
+    end_tabs: Vec<layout.TabStop> = []
+    /// The section this paragraph is the last of.
+    ends: Option<u32> = .None
+    /// Nothing but a section's end.
+    hollow: bool = false
+    borders: Vec<RunBorder> = []
+}
+
+/// A box around some of the text.
+@derive(Copy)
+pub struct RunBorder { from: u32, to: u32, edge: Edge }
+
+pub struct Cell { props: CellProps, blocks: Vec<Block> }
+
+pub struct Row { props: RowProps, cells: Vec<Cell>, borders: Borders = Borders {}, pads: Pads = Pads {}, gap: Option<f64> = .None }
+
+pub struct Table {
+    props: TableProps
+    grid: Vec<f64> = []
+    rows: Vec<Row> = []
+    /// Columns in all, whatever the grid says.
+    columns: u64 = 0
+}
+
+/// What a paragraph takes from where it stands.
+priv struct Around {
+    para: ParaProps = ParaProps {}
+    run: RunProps = RunProps {}
+    behind: Option<svg.Rgba8> = .None
+    depth: u32 = 0
+    in_cell: bool = false
+}
+
+/// What is gathered while reading: drawings, pictures and how far lists have counted.
+pub struct Shelf {
+    arts: Vec<Art> = []
+    images: Vec<page.Picture> = []
+    by_part: Map<str, Option<u32>> = Map.new<str, Option<u32>>()
+    pixels: u64 = 0
+    counters: Counters = Counters {}
+    names: Vec<str> = []
+    notes: Notes = Notes {}
+}
+
+/// Notes in the order they are referred to.
+pub struct Notes { foot: i64 = 0, end: i64 = 0, end_ids: Vec<i64> = [], labels: Map<i64, str> = Map.new<i64, str>() }
+
+priv fn note_key(end: bool, id: i64) -> i64 { std.num.clamp<i64>(id, -1_000_000_000, 1_000_000_000) * 2 + (if end { 1 } else { 0 }) }
+
+priv const MAX_NESTING: u32 = 24
+priv const TOTAL_MARKS: u64 = 5_000
+/// Stands for a note's own number until the note is placed.
+priv const NOTE_NUMBER: str = "\u{fdd0}"
+
+/// Containers whose content reads as if they were not there.
+priv fn is_wrapper(t: Tree, c: u32) -> bool {
+    t.is(c, "ins") || t.is(c, "moveTo") || t.is(c, "customXml") || t.is(c, "smartTag") || t.is(c, "dir") || t.is(c, "bdo") || t.is(c, "sdtContent")
+}
+
+priv fn read_blocks(src: Source, story: Story, id: u32, around: Around, mut shelf: Shelf, mut out: Vec<Block>) needs { layout.FontFiles } {
+    let held: Option<Paragraph> = .None
+    let all: Vec<Block> = []
+    read_blocks_into(src, story, id, around, mut shelf, mut all, mut held)
+    if move held is .Some(p) { all.push(.Para(p)) }
+    let group = Group {}
+    for b in move all { absorb(move b, 0.0, mut group, mut shelf, mut out) }
+    flush_group(mut group, mut shelf, mut out)
+}
+
+/// Paragraphs of one frame, gathered until one that is not in it comes along.
+pub struct Group { frame: Option<Frame> = .None, blocks: Vec<Block> = [], waiting: Vec<u32> = [] }
+
+/// Passes a block on, but for framed paragraphs and tables set apart: those float, hanging from
+/// the next paragraph. `room` is the width a table must leave some of, if known.
+priv fn absorb(move b: Block, room: f64, mut g: Group, mut shelf: Shelf, mut out: Vec<Block>) {
+    match move b {
+        .Para(p) => {
+            if p.frame is .Some(f) {
+                if !(g.frame is .Some(o) && same_frame(o, f)) { close_group(mut g, mut shelf) }
+                g.frame = .Some(f)
+                let q = move p
+                q.frame = .None
+                g.blocks.push(.Para(move q))
+                return
+            }
+            close_group(mut g, mut shelf)
+            let q = move p
+            if g.waiting.len() > 0 {
+                let marks: Vec<Mark> = []
+                for id in g.waiting { marks.push(Mark { at: 0, what: .Float(id) }) }
+                for m in q.marks { marks.push(m) }
+                q.marks = move marks
+                g.waiting.clear()
+            }
+            out.push(.Para(move q))
+        }
+        .Table(t) => {
+            close_group(mut g, mut shelf)
+            if t.props.float is .Some(f) {
+                let wide: f64 = 0.0
+                for w in t.grid { wide += w }
+                if t.rows.len() < 60 && (room <= 0.0 || wide < room - LEAST_ROOM) && shelf.arts.len() < MAX_ARTS {
+                    let pads = t.props.float_pads
+                    let q = move t
+                    q.props.float = .None
+                    q.props.indent = .None
+                    q.props.align = .None
+                    shelf.arts.push(framed(f, [.Table(move q)], pads))
+                    g.waiting.push((shelf.arts.len() - 1).to_u32())
+                    return
+                }
+                let q = move t
+                // Too wide for text beside it, so it stands in the text.
+                if f.align_x is .Center { q.props.align = .Some(.Center) } else if f.align_x is .End { q.props.align = .Some(.End) }
+                out.push(.Table(move q))
+                return
+            }
+            out.push(.Table(t))
+        }
+    }
+}
+
+priv fn same_frame(a: Frame, b: Frame) -> bool { a.w == b.w && a.h == b.h && a.x == b.x && a.y == b.y && a.from_x == b.from_x && a.from_y == b.from_y && a.align_x == b.align_x && a.align_y == b.align_y && a.drop == b.drop }
+
+priv fn close_group(mut g: Group, mut shelf: Shelf) {
+    if g.blocks.len() == 0 { return }
+    let blocks = std.mem.take(mut g.blocks)
+    let f = g.frame ?? Frame {}
+    g.frame = .None
+    if shelf.arts.len() >= MAX_ARTS { return }
+    shelf.arts.push(framed(f, move blocks, Pads {}))
+    g.waiting.push((shelf.arts.len() - 1).to_u32())
+}
+
+/// At the end of a story what still floats needs a paragraph to hang from.
+priv fn flush_group(mut g: Group, mut shelf: Shelf, mut out: Vec<Block>) {
+    close_group(mut g, mut shelf)
+    if g.waiting.len() == 0 { return }
+    let p = Paragraph {}
+    p.text.mark = .Some(layout.Style { size: 1.0 })
+    absorb(.Para(move p), 0.0, mut g, mut shelf, mut out)
+}
+
+/// `held` is a paragraph whose mark was deleted: the next one goes on in it.
+priv fn read_blocks_into(src: Source, story: Story, id: u32, around: Around, mut shelf: Shelf, mut out: Vec<Block>, mut held: Option<Paragraph>) needs { layout.FontFiles } {
+    if around.depth > MAX_NESTING { return }
+    let c = story.tree.at(id).child
+    while c != 0 {
+        read_block(src, story, c, around, mut shelf, mut out, mut held)
+        c = story.tree.at(c).next
+    }
+}
+
+priv fn read_block(src: Source, story: Story, c: u32, around: Around, mut shelf: Shelf, mut out: Vec<Block>, mut held: Option<Paragraph>) needs { layout.FontFiles } {
+    let t: view Tree = story.tree
+    if t.is(c, "p") {
+        let p = read_paragraph(src, story, c, around, mut shelf)
+        if std.mem.take(mut held) is .Some(h) { p = joined(h, move p) }
+        let mark = t.path(c, "pPr/rPr")
+        let gone = t.child(mark, "del") != 0 || t.child(mark, "moveFrom") != 0
+        if gone && p.ends.is_none() { held = .Some(move p) }
+        else if hides(story, c, p) { if hint_after(p, 0, 0).is_some() { held = .Some(Paragraph { marks: [Mark { at: 0, what: .Hint }] }) } }
+        else { out.push(.Para(move p)) }
+        return
+    }
+    if t.is(c, "tbl") {
+        let table = read_table(src, story, c, around, mut shelf)
+        if table.rows.len() > 0 { out.push(.Table(move table)) }
+        return
+    }
+    if t.is(c, "sdt") {
+        read_blocks_into(src, story, t.child(c, "sdtContent"), Around { depth: around.depth + 1, ..around.clone() }, mut shelf, mut out, mut held)
+        return
+    }
+    if t.is(c, "AlternateContent") {
+        read_blocks_into(src, story, t.choice(c), Around { depth: around.depth + 1, ..around.clone() }, mut shelf, mut out, mut held)
+        return
+    }
+    if is_wrapper(t, c) {
+        read_blocks_into(src, story, c, Around { depth: around.depth + 1, ..around.clone() }, mut shelf, mut out, mut held)
+        return
+    }
+    if t.is(c, "oMathPara") || t.is(c, "oMath") {
+        let b = Builder { base: around.run.clone() }
+        read_math(src, t, c, 0, mut b)
+        out.push(.Para(Paragraph { text: move b.para, marks: move b.marks }))
+    }
+}
+
+/// A paragraph whose mark is hidden and that shows nothing.
+priv fn hides(story: Story, id: u32, p: Paragraph) -> bool {
+    if p.ends.is_some() { return false }
+    for m in p.marks { if !(m.what is .Hint | .Bookmark(_)) { return false } }
+    let mark = story.tree.path(id, "pPr/rPr")
+    if story.tree.flag(mark, "vanish") != .Some(true) { return false }
+    for i in 0..p.text.pieces.len() {
+        match p.text.pieces[i] {
+            .Text { text, .. } => if text.len() > 0 && !(i == 0 && p.label > 0) { return false }
+            _ => return false
+        }
+    }
+    true
+}
+
+priv fn piece_len(p: layout.Piece) -> u64 { match p { .Text { text, .. } => text.len(), _ => 3 } }
+
+/// The first paragraph's content in front of the second's, with the second's formatting.
+priv fn joined(a: Paragraph, move b: Paragraph) -> Paragraph {
+    let out = move b
+    let b_number = out.number
+    let had: u64 = 0
+    for p in a.text.pieces { had += piece_len(p) }
+    let count = a.text.pieces.len().to_u32()
+    let pieces = a.text.pieces.clone()
+    for p in out.text.pieces { pieces.push(p.clone()) }
+    out.text.pieces = move pieces
+    let marks = a.marks.clone()
+    for m in out.marks {
+        let what = match m.what { .Number { piece, kind } => What.Number { piece: piece + count, kind }, _ => m.what }
+        marks.push(Mark { at: m.at + had.to_u32(), what })
+    }
+    out.marks = move marks
+    out.number = either(a.number, b_number)
+    if count > 0 { out.label = a.label }
+    out
+}
+
+/// Builds up one paragraph's text.
+pub struct Builder {
+    para: layout.Para = layout.Para {}
+    marks: Vec<Mark> = []
+    borders: Vec<RunBorder> = []
+    end_tabs: Vec<layout.TabStop> = []
+    len: u64 = 0
+    /// The paragraph's own run formatting, under that of each run.
+    base: RunProps = RunProps {}
+    behind: Option<svg.Rgba8> = .None
+    /// The formatting last used, by the source it came from, to join runs that look the same.
+    last_from: u32 = 0
+    last_to: u32 = 0
+    last_style: str = ""
+    last_props: RunProps = RunProps {}
+    last_look: layout.Style = layout.Style {}
+    ready: bool = false
+    /// The last piece is text in the look last used, so more can join it.
+    joins: bool = false
+    fields: Vec<Field> = []
+    links: Vec<str> = []
+}
+
+/// A field that is open: its instruction until the result begins.
+pub struct Field { code: str = "", in_result: bool = false, silent: bool = false, linked: bool = false, look: Option<layout.Style> = .None, form: str = "" }
+
+pub fn Builder.add(mut b: Builder, text: str, look: layout.Style) {
+    if text.len() == 0 { return }
+    b.para.text(text, look)
+    b.len += text.len()
+    b.joins = false
+}
+
+/// Whether text is hidden inside a field's instruction, or in a result that is replaced.
+priv fn muted(b: Builder) -> bool {
+    for f in b.fields { if !f.in_result || f.silent { return true } }
+    false
+}
+
+pub fn Builder.mark(mut b: Builder, what: What) { if b.marks.len() < TOTAL_MARKS { b.marks.push(Mark { at: b.len.to_u32(), what }) } }
+
+priv const SYMBOL_FONTS: str = "|symbol|wingdings|wingdings 2|wingdings 3|webdings|marlett|mt extra|zapfdingbats|monotype sorts|"
+
+priv fn is_symbol_font(name: str) -> bool { name.len() > 5 && name.len() < 20 && SYMBOL_FONTS.contains("|${std.text.lower(name)}|") }
+
+priv const NARROW: f64 = 0.82
+
+/// The look of text with these properties.
+priv fn look_of_run(p: RunProps, behind: Option<svg.Rgba8>, link: str) -> layout.Style {
+    let turned = (p.rtl ?? false) || (p.cs ?? false)
+    let latin = p.ascii.clone() ?? "Times New Roman"
+    // Comes with Office, not with Windows; squeezed Arial has its widths.
+    let narrow = latin == "Arial Narrow"
+    if narrow { latin = "Arial" }
+    let complex = p.complex.clone() ?? "Times New Roman"
+    let size = if turned { p.size_cs ?? 10.0 } else { p.size ?? 10.0 }
+    let under: Option<svg.Rgba8> = match p.shade { .Some(.Is(c)) => .Some(c), _ => .None }
+    let back: Option<svg.Rgba8> = match p.highlight { .Some(.Is(c)) => .Some(c), _ => under }
+    let color = match p.color {
+        .Some(.Is(c)) => c
+        _ => if is_dark(back ?? behind ?? WHITE) { WHITE } else { BLACK }
+    }
+    layout.Style {
+        family: if turned { complex.clone() } else { move latin }
+        east_family: p.east.clone() ?? ""
+        complex_family: move complex
+        size: std.f64.clamp(size, 1.0, 1638.0)
+        bold: if turned { p.bold_cs ?? false } else { p.bold ?? false }
+        italic: if turned { p.italic_cs ?? false } else { p.italic ?? false }
+        underline: p.underline ?? .None
+        underline_color: match p.underline_color { .Some(.Is(c)) => .Some(c), _ => .None }
+        strike: p.strike ?? false
+        double_strike: p.double_strike ?? false
+        color
+        highlight: back
+        script: p.script ?? .Normal
+        raise: p.raise ?? 0.0
+        small_caps: p.small_caps ?? false
+        all_caps: p.caps ?? false
+        spacing: p.spacing ?? 0.0
+        stretch: (p.stretch ?? 1.0) * (if narrow { NARROW } else { 1.0 })
+        kerning: (p.kern ?? 0.0) > 0.0 && size >= (p.kern ?? 0.0)
+        ligatures: p.ligatures ?? false
+        link: link.clone()
+        language: p.east_language.clone() ?? ""
+    }
+}
+
+/// The formatting of a run: the paragraph's, its character style's, then its own.
+priv fn run_props(src: Source, t: Tree, rpr: u32, base: RunProps) -> RunProps {
+    let p = base.clone()
+    if rpr == 0 { return p }
+    let s = t.child(rpr, "rStyle")
+    if s != 0 {
+        if src.styles.find(.Some(t.attr(s, "val")), .Char) is .Some(at) { merge_style_run(mut p, src.styles.whole_run[at.to_u64()], src.styles.run) }
+    }
+    merge_run(mut p, read_run(t, rpr, src.theme))
+    p
+}
+
+/// Makes `b.last_look` that of a run whose properties are `rpr`.
+priv fn use_look(src: Source, t: Tree, rpr: u32, mut b: Builder) {
+    let n = t.at(rpr)
+    let link = if b.links.len() > 0 { b.links[b.links.len() - 1].clone() } else { "" }
+    if b.ready && b.last_look.link == link {
+        // Runs differ in revision marks more often than in looks, so compare what they say.
+        let (from, to) = (b.last_from, b.last_to)
+        let old = t.src.view_of()[from.to_u64()..to.to_u64()]
+        let new = if rpr == 0 { t.src.view_of()[0..0] } else { t.src.view_of()[n.from.to_u64()..n.end.to_u64()] }
+        if std.bytes.eq(old, new) { return }
+    }
+    b.joins = false
+    b.last_from = if rpr == 0 { 0 } else { n.from }
+    b.last_to = if rpr == 0 { 0 } else { n.end }
+    b.last_props = run_props(src, t, rpr, b.base)
+    b.last_look = look_of_run(b.last_props, b.behind, link)
+    b.ready = true
+}
+
+/// Adds text in the current look, to the piece before if it looks the same.
+priv fn say(mut b: Builder, text: str, fresh: bool) {
+    if text.len() == 0 { return }
+    let k = b.para.pieces.len()
+    if !fresh && b.joins && k > 0 {
+        if b.para.pieces[k - 1] is .Text { text: old, style } {
+            let joined = old.clone()
+            joined.push(text)
+            let look = style.clone()
+            b.para.pieces[k - 1] = .Text { text: move joined, style: move look }
+            b.len += text.len()
+            return
+        }
+    }
+    b.para.text(text, b.last_look)
+    b.len += text.len()
+    b.joins = true
+}
+
+/// Characters of a symbol font typed as letters live in a private range.
+priv fn in_symbols(text: str) -> str {
+    let out = ""
+    for c in text.chars() { out.push_scalar(if c > 0x20 && c < 0x100 { 0xF000 + c } else { c }) }
+    out
+}
+
+priv fn read_inline(src: Source, story: Story, id: u32, depth: u32, mut shelf: Shelf, mut b: Builder) needs { layout.FontFiles } {
+    if depth > MAX_NESTING { return }
+    let t: view Tree = story.tree
+    let c = t.at(id).child
+    while c != 0 {
+        if t.is(c, "r") && t.at(c).space is .Word { read_run_content(src, story, c, depth, mut shelf, mut b) }
+        else if t.is(c, "hyperlink") {
+            let to = rel_by_id(story.rels, t.attr(c, "id"))
+            let place = t.attr(c, "anchor")
+            if place.len() > 0 { to = "$to#$place" }
+            b.links.push(move to)
+            read_inline(src, story, c, depth + 1, mut shelf, mut b)
+            let left = b.links.len() - 1
+            b.links.truncate(left)
+        }
+        else if t.is(c, "fldSimple") {
+            let f = Field { code: t.attr(c, "instr") }
+            begin_result(src, t, t.child(t.child(c, "r"), "rPr"), mut f, mut b)
+            b.fields.push(move f)
+            read_inline(src, story, c, depth + 1, mut shelf, mut b)
+            end_field(mut b)
+        }
+        else if t.is(c, "sdt") { read_inline(src, story, t.child(c, "sdtContent"), depth + 1, mut shelf, mut b) }
+        else if t.is(c, "AlternateContent") { read_inline(src, story, t.choice(c), depth + 1, mut shelf, mut b) }
+        else if is_wrapper(t, c) { read_inline(src, story, c, depth + 1, mut shelf, mut b) }
+        else if t.is(c, "bookmarkStart") {
+            shelf.names.push(t.attr(c, "name"))
+            b.mark(.Bookmark((shelf.names.len() - 1).to_u32()))
+        }
+        else if t.is(c, "oMath") || t.is(c, "oMathPara") { if !muted(b) { read_math(src, t, c, 0, mut b) } }
+        c = t.at(c).next
+    }
+}
+
+/// The words of a field instruction, quotes taken off.
+priv fn words_of(code: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    let quoted = false
+    let any = false
+    let was: u32 = 0
+    for c in code.chars() {
+        if c == '"' && was != '\\' || c == 0x201C || c == 0x201D {
+            quoted = !quoted
+            any = true
+        } else if !quoted && (c == ' ' || c == '\t' || c == '\n' || c == 0xA0) {
+            if any { out.push(std.mem.take(mut word)) }
+            any = false
+        } else {
+            word.push_scalar(c)
+            any = true
+        }
+        let now: u32 = c
+        was = now
+        if out.len() > 200 { break }
+    }
+    if any { out.push(move word) }
+    out
+}
+
+/// What a field's instruction asks for, once it is complete.
+priv fn begin_result(src: Source, t: Tree, rpr: u32, mut f: Field, mut b: Builder) {
+    f.in_result = true
+    let w = words_of(f.code)
+    if w.len() == 0 { return }
+    let name = std.text.upper(w[0])
+    let kind: Option<Counted> = if name == "PAGE" { .Some(.Page) } else if name == "NUMPAGES" { .Some(.Pages) } else if name == "SECTIONPAGES" { .Some(.SectionPages) } else { .None }
+    if kind is .Some(k) {
+        f.silent = true
+        if muted(b) { return }
+        use_look(src, t, rpr, mut b)
+        let look = f.look.clone() ?? b.last_look.clone()
+        b.mark(.Number { piece: b.para.pieces.len().to_u32(), kind: k })
+        let text = "1"
+        for i in 1..w.len() { if w[i] == "\\*" && i + 1 < w.len() { text = "1\u{0}${w[i + 1]}" } }
+        // The format rides along until the number is known.
+        b.para.pieces.push(.Text { text: move text, style: move look })
+        b.len += piece_len(b.para.pieces[b.para.pieces.len() - 1])
+        b.joins = false
+        return
+    }
+    if name == "HYPERLINK" {
+        let to = ""
+        let i: u64 = 1
+        while i < w.len() {
+            if w[i] == "\\l" && i + 1 < w.len() {
+                to = "$to#${w[i + 1]}"
+                i += 1
+            } else if (w[i] == "\\o" || w[i] == "\\t") && i + 1 < w.len() { i += 1 }
+            else if !w[i].starts_with("\\") && to.len() == 0 { to = w[i].clone() }
+            i += 1
+        }
+        if to.len() > 0 {
+            f.linked = true
+            b.links.push(move to)
+        }
+        return
+    }
+    if name == "SYMBOL" && w.len() > 1 {
+        f.silent = true
+        if muted(b) { return }
+        let code: u32 = if w[1].starts_with("0x") { hex_number(w[1][2..]) ?? 0 } else { (number(w[1]) ?? 0.0).to_u32() }
+        if code == 0 || code > 0xFFFF { return }
+        use_look(src, t, rpr, mut b)
+        let look = b.last_look.clone()
+        for i in 1..w.len() {
+            if w[i] == "\\f" && i + 1 < w.len() { look.family = w[i + 1].clone() }
+            if w[i] == "\\s" && i + 1 < w.len() { look.size = std.f64.clamp(number(w[i + 1]) ?? look.size, 1.0, 1638.0) }
+        }
+        let text = std.text.from_scalar(if code >= 0xD800 && code < 0xE000 { 0xFFFD } else { code })
+        b.add(if is_symbol_font(look.family) { in_symbols(text) } else { text }, look)
+        return
+    }
+    if (name == "MACROBUTTON" || name == "GOTOBUTTON") && w.len() > 2 {
+        f.silent = true
+        if muted(b) { return }
+        use_look(src, t, rpr, mut b)
+        say(mut b, std.text.join(w.view_of()[2..].to_vec(), " "), true)
+        return
+    }
+    if name == "FORMCHECKBOX" {
+        f.silent = true
+        if muted(b) { return }
+        use_look(src, t, rpr, mut b)
+        say(mut b, f.form, true)
+    }
+}
+
+priv fn end_field(mut b: Builder) {
+    let .Some(f) = (try b.fields.pop()).ok() else { return }
+    if f.linked && b.links.len() > 0 {
+        let left = b.links.len() - 1
+        b.links.truncate(left)
+    }
+}
+
+priv fn read_run_content(src: Source, story: Story, id: u32, depth: u32, mut shelf: Shelf, mut b: Builder) needs { layout.FontFiles } {
+    let t: view Tree = story.tree
+    let rpr = t.child(id, "rPr")
+    let was = (b.last_from, b.last_to)
+    let ready = b.ready
+    use_look(src, t, rpr, mut b)
+    // Whether text may join the piece before.
+    let fresh = !ready || was != (b.last_from, b.last_to) || b.para.pieces.len() == 0
+    let hidden = b.last_props.vanish ?? false
+    let symbols = is_symbol_font(b.last_look.family)
+    let from = b.len.to_u32()
+    let c = t.at(id).child
+    while c != 0 {
+        let n = t.at(c)
+        let quiet = hidden || muted(b)
+        if t.is(c, "t") {
+            if !quiet {
+                let s = t.text(c)
+                // A line break typed into the text shows as a space.
+                if s.contains("\n") || s.contains("\r") { s = s.replace("\r\n", " ").replace("\n", " ").replace("\r", " ") }
+                say(mut b, if symbols { in_symbols(s) } else { s }, fresh)
+                fresh = false
+            }
+        } else if t.is(c, "tab") {
+            if !quiet {
+                say(mut b, "\t", fresh)
+                fresh = false
+            }
+        } else if t.is(c, "br") {
+            if !quiet {
+                if t.attr_is(c, "type", "page") { b.mark(.PageBreak) }
+                else if t.attr_is(c, "type", "column") { b.mark(.ColumnBreak) }
+                else {
+                    say(mut b, "\n", fresh)
+                    fresh = false
+                }
+            }
+        } else if t.is(c, "cr") {
+            if !quiet {
+                say(mut b, "\n", fresh)
+                fresh = false
+            }
+        } else if t.is(c, "noBreakHyphen") {
+            if !quiet {
+                say(mut b, "\u{2011}", fresh)
+                fresh = false
+            }
+        } else if t.is(c, "softHyphen") {
+            if !quiet {
+                say(mut b, "\u{ad}", fresh)
+                fresh = false
+            }
+        } else if t.is(c, "sym") {
+            if !quiet {
+                let code = hex_number(t.raw_or(c, "char", b"")) ?? 0
+                if code > 0x1F && code < 0xD800 || code > 0xDFFF && code < 0x10FFFF {
+                    let look = b.last_look.clone()
+                    let family = t.attr(c, "font")
+                    if family.len() > 0 { look.family = move family }
+                    let s = std.text.from_scalar(code)
+                    b.add(if is_symbol_font(look.family) { in_symbols(s) } else { s }, look)
+                    fresh = true
+                }
+            }
+        } else if t.is(c, "fldChar") {
+            if t.attr_is(c, "fldCharType", "begin") {
+                let f = Field { look: .Some(b.last_look.clone()) }
+                let box = t.path(c, "ffData/checkBox")
+                if box != 0 {
+                    let on = t.flag(box, "checked") ?? t.flag(box, "default") ?? false
+                    f.form = if on { "☒" } else { "☐" }
+                }
+                if b.fields.len() < 60 { b.fields.push(move f) }
+            } else if t.attr_is(c, "fldCharType", "separate") {
+                if (try b.fields.pop()).ok() is .Some(f) {
+                    let open = f.clone()
+                    begin_result(src, t, rpr, mut open, mut b)
+                    b.fields.push(move open)
+                    fresh = true
+                }
+            } else {
+                if (try b.fields.pop()).ok() is .Some(f) {
+                    let open = f.clone()
+                    if !open.in_result { begin_result(src, t, rpr, mut open, mut b) }
+                    b.fields.push(move open)
+                    end_field(mut b)
+                    fresh = true
+                }
+            }
+            use_look(src, t, rpr, mut b)
+        } else if t.is(c, "instrText") {
+            let k = b.fields.len()
+            if k > 0 && !b.fields[k - 1].in_result {
+                let s = t.text(c)
+                if b.fields[k - 1].code.len() + s.len() < 20_000 { b.fields[k - 1].code.push(s) }
+            }
+        } else if t.is(c, "lastRenderedPageBreak") { b.mark(.Hint) }
+        else if t.is(c, "drawing") || t.is(c, "pict") || t.is(c, "object") {
+            if !quiet {
+                read_drawing(src, story, c, depth, mut shelf, mut b)
+                fresh = true
+            }
+        } else if t.is(c, "AlternateContent") {
+            let k = t.at(t.choice(c)).child
+            while k != 0 {
+                if !quiet && (t.is(k, "drawing") || t.is(k, "pict") || t.is(k, "object")) { read_drawing(src, story, k, depth, mut shelf, mut b) }
+                else if !quiet && t.is(k, "t") { say(mut b, t.text(k), true) }
+                k = t.at(k).next
+            }
+            fresh = true
+        } else if t.is(c, "footnoteReference") || t.is(c, "endnoteReference") {
+            if !quiet {
+                add_note(src, t, c, t.is(c, "endnoteReference"), mut shelf, mut b)
+                fresh = true
+            }
+        } else if t.is(c, "footnoteRef") || t.is(c, "endnoteRef") {
+            // The note's own number, put in by whoever places the note.
+            if !quiet { b.add(NOTE_NUMBER, b.last_look.clone()) }
+            fresh = true
+        } else if t.is(c, "ptab") {
+            if !quiet {
+                let kind = if t.attr_is(c, "alignment", "center") { layout.TabKind.Center } else if t.attr_is(c, "alignment", "right") { layout.TabKind.Right } else { layout.TabKind.Left }
+                let leader = if t.attr_is(c, "leader", "dot") { layout.Leader.Dots } else if t.attr_is(c, "leader", "hyphen") { layout.Leader.Dashes } else if t.attr_is(c, "leader", "underscore") { layout.Leader.Line } else if t.attr_is(c, "leader", "middleDot") { layout.Leader.MiddleDots } else { layout.Leader.None }
+                if b.end_tabs.len() < 10 { b.end_tabs.push(layout.TabStop { at: if kind is .Center { 0.5 } else if kind is .Right { 1.0 } else { 0.0 }, kind, leader }) }
+                say(mut b, "\t", true)
+                fresh = true
+            }
+        } else if t.is(c, "pgNum") {
+            if !quiet {
+                b.mark(.Number { piece: b.para.pieces.len().to_u32(), kind: .Page })
+                b.add("1", b.last_look.clone())
+                fresh = true
+            }
+        } else if t.is(c, "ruby") {
+            if !quiet {
+                read_inline(src, story, t.child(c, "rubyBase"), depth + 1, mut shelf, mut b)
+                fresh = true
+            }
+        } else if n.space is .Math && t.is(c, "oMath") { if !quiet { read_math(src, t, c, 0, mut b) } }
+        c = n.next
+    }
+    if b.last_props.border is .Some(e) {
+        if !(e.line is .None) && b.len.to_u32() > from {
+            let k = b.borders.len()
+            if k > 0 && b.borders[k - 1].to == from && b.borders[k - 1].edge == e { b.borders[k - 1].to = b.len.to_u32() }
+            else if k < 2000 { b.borders.push(RunBorder { from, to: b.len.to_u32(), edge: e }) }
+        }
+    }
+}
+
+priv fn add_note(src: Source, t: Tree, c: u32, end: bool, mut shelf: Shelf, mut b: Builder) {
+    let id = t.int(c, "id") ?? 0
+    let custom = t.attr_on(c, "customMarkFollows", false)
+    b.mark(.Note { end, id, custom })
+    if custom {
+        if end { shelf.notes.end_ids.push(id) }
+        return
+    }
+    let look = if end { src.settings.end } else { src.settings.foot }
+    let n: i64 = 0
+    if end {
+        n = shelf.notes.end + look.start
+        shelf.notes.end += 1
+        shelf.notes.end_ids.push(id)
+    } else {
+        n = shelf.notes.foot + look.start
+        shelf.notes.foot += 1
+    }
+    let label = written(n, NOTE_FORMATS[look.format.to_u64()])
+    shelf.notes.labels.insert(note_key(end, id), label.clone())
+    b.add(label, b.last_look.clone())
+}
+
+/// A list label takes the look of the paragraph's mark, then the list's own.
+priv fn add_label(src: Source, t: Tree, ppr: u32, num: i64, level: u32, mut shelf: Shelf, mut b: Builder, mut after: After) -> bool {
+    let .Some(at) = src.nums.level(num, level) else { return false }
+    let text = shelf.counters.next(src.nums, num, level)
+    let l: view Level = src.nums.levels[at]
+    after = l.after
+    let p = run_props(src, t, t.child(ppr, "rPr"), b.base)
+    p.underline = .None
+    p.vanish = .None
+    p.border = .None
+    p.script = .None
+    merge_run(mut p, l.run)
+    if p.vanish ?? false { return true }
+    let look = look_of_run(p, b.behind, "")
+    if is_symbol_font(look.family) { text = in_symbols(text) }
+    b.add(text, look)
+    match l.after {
+        .Tab => b.add("\t", look)
+        .Space => b.add(" ", look)
+        .Nothing => {}
+    }
+    true
+}
+
+/// Space above or below that Word works out itself, as a browser would.
+priv const AUTO_SPACE: f64 = 14.0
+
+priv fn read_paragraph(src: Source, story: Story, id: u32, around: Around, mut shelf: Shelf) -> Paragraph needs { layout.FontFiles } {
+    let t: view Tree = story.tree
+    let ppr = t.child(id, "pPr")
+    let own = read_para(t, ppr, src.theme)
+    let style: Option<u32> = match src.styles.find(own.style, .Para) { .Some(x) => .Some(x), .None => src.styles.normal }
+    let p = src.styles.para.clone()
+    merge_para(mut p, around.para)
+    let list: ParaProps = ParaProps {}
+    if style is .Some(s) {
+        if own.num == .Some(0) { merge_para(mut p, para_without_list(src.styles, s)) } else { merge_para(mut p, src.styles.whole_para[s.to_u64()]) }
+    }
+    let num = own.num ?? p.num ?? 0
+    let level = own.level ?? (if own.num.is_some() { 0 } else { p.level ?? 0 })
+    if num != 0 && (own.num.is_some() || own.level.is_some()) {
+        if src.nums.level(num, level) is .Some(at) { list = indents_of(src.nums.levels[at].para) }
+        merge_para(mut p, list)
+    }
+    merge_para(mut p, own)
+
+    let base = src.styles.run.clone()
+    merge_run(mut base, around.run)
+    if style is .Some(s) { merge_style_run(mut base, src.styles.whole_run[s.to_u64()], src.styles.run) }
+
+    let shade: Option<svg.Rgba8> = match p.shade { .Some(.Is(c)) => .Some(c), _ => .None }
+    let behind: Option<svg.Rgba8> = if shade.is_some() { shade } else { around.behind }
+    let b = Builder { base: move base, behind }
+    let after = After.Tab
+    let bidi = p.bidi ?? false
+    let listed = false
+    if num != 0 {
+        listed = add_label(src, t, ppr, num, level, mut shelf, mut b, mut after)
+    }
+    let label = b.len.to_u32()
+    read_inline(src, story, id, 0, mut shelf, mut b)
+
+    let mark = look_of_run(run_props(src, t, t.child(ppr, "rPr"), b.base), behind, "")
+    let em = b.base.size ?? 10.0
+    let out = Paragraph {
+        number: if story.name == src.main.name { para_number(src, id) } else { .None }
+        style
+        before: std.f64.clamp(if p.before_lines is .Some(n) { n * 0.12 } else { p.before ?? 0.0 }, 0.0, 1600.0)
+        after: std.f64.clamp(if p.after_lines is .Some(n) { n * 0.12 } else { p.after ?? 0.0 }, 0.0, 1600.0)
+        before_auto: p.before_auto ?? false
+        after_auto: p.after_auto ?? false
+        contextual: p.contextual ?? false
+        keep_next: p.keep_next ?? false
+        keep_lines: p.keep_lines ?? false
+        page_break: p.page_break ?? false
+        widow: p.widow ?? true
+        shade
+        top: drawn_edge(p.top)
+        bottom: drawn_edge(p.bottom)
+        left: drawn_edge(p.left)
+        right: drawn_edge(p.right)
+        between: drawn_edge(p.between)
+        bar: drawn_edge(p.bar)
+        // In a table these only repeat that the table itself stands apart.
+        frame: if around.in_cell { match p.frame { .Some(f) if f.drop > 0 => .Some(f), _ => .None } } else { p.frame }
+        heading: heading_of(src.styles, p, style)
+        label
+        snap: p.snap ?? true
+        no_numbers: p.no_numbers ?? false
+        listed
+        end_tabs: move b.end_tabs
+        borders: move b.borders
+    }
+    if out.before_auto { out.before = if listed { 0.0 } else { AUTO_SPACE } }
+    if out.after_auto { out.after = if listed { 0.0 } else { AUTO_SPACE } }
+    let text = move b.para
+    text.align = p.align ?? .Start
+    text.rtl = bidi
+    text.start = in_chars(p.start_chars, em) ?? p.start ?? 0.0
+    text.end = in_chars(p.end_chars, em) ?? p.end ?? 0.0
+    text.first = in_chars(p.first_chars, em) ?? p.first ?? 0.0
+    text.spacing = p.spacing ?? .Multiple(1.0)
+    for c in p.tabs { if !c.clear { text.tabs.push(c.stop) } }
+    text.tab_every = src.settings.tab
+    text.mark = .Some(mark)
+    out.text = move text
+    out.marks = move b.marks
+    if out.end_tabs.len() > 0 { out.text.tabs.clear() }
+    let end = t.child(ppr, "sectPr")
+    if end != 0 && out.number.is_some() {
+        for i in 0..src.ends.len() { if src.ends[i] == end { out.ends = .Some(i.to_u32()) } }
+        out.hollow = out.text.pieces.len() == 0 && next_break(out, 0).is_none() && !has_floats(out)
+        if src.settings.foot.restart is .Section { shelf.notes.foot = 0 }
+        if src.settings.end.restart is .Section { shelf.notes.end = 0 }
+    }
+    out
+}
+
+priv fn has_floats(p: Paragraph) -> bool {
+    for m in p.marks { if m.what is .Float(_) { return true } }
+    false
+}
+
+priv fn in_chars(n: Option<f64>, em: f64) -> Option<f64> { match n { .Some(x) if x != 0.0 => .Some(x / 100.0 * em), _ => .None } }
+
+priv fn drawn_edge(e: Option<Edge>) -> Option<Edge> { match e { .Some(x) if !(x.line is .None) => .Some(x), _ => .None } }
+
+/// 1 to 9 for a heading. The outline level counts too, for headings in styles of one's own.
+priv fn heading_of(s: Styles, p: ParaProps, style: Option<u32>) -> u32 {
+    if p.outline is .Some(v) { if v < 9 { return v + 1 } }
+    heading_depth(s, style)
+}
+
+// ---------- tables ----------
+
+priv const MAX_COLUMNS: u64 = 256
+priv const MAX_ROWS: u64 = 200_000
+
+priv fn read_table(src: Source, story: Story, id: u32, around: Around, mut shelf: Shelf) -> Table needs { layout.FontFiles } {
+    let t: view Tree = story.tree
+    let own = read_table_props(t, t.child(id, "tblPr"), src.theme)
+    let style = table_style(src.styles, own.style)
+    let props = style.table.clone()
+    merge_table(mut props, own)
+    props.float_pads = own.float_pads
+    let look = props.look ?? 0x4A0
+    let out = Table { props: props.clone() }
+    let g = t.at(t.child(id, "tblGrid")).child
+    while g != 0 && out.grid.len() < MAX_COLUMNS {
+        if t.is(g, "gridCol") { out.grid.push(std.f64.clamp(t.twips(g, "w") ?? 0.0, 0.0, 3000.0)) }
+        g = t.at(g).next
+    }
+    let rows: Vec<u32> = []
+    list_rows(t, id, 0, mut rows)
+    // Bands count without the heading rows and columns.
+    let band_rows = std.num.max<u32>(props.row_band ?? 1, 1).to_u64()
+    let band_cols = std.num.max<u32>(props.col_band ?? 1, 1).to_u64()
+    let count = rows.len()
+    for r in 0..count {
+        let row = Row { props: read_row_props(t, t.child(rows[r], "trPr")), cells: [] }
+        if row.props.gone || row.props.hidden { continue }
+        let ex = t.child(rows[r], "tblPrEx")
+        if ex != 0 {
+            let e = read_table_props(t, ex, src.theme)
+            row.borders = e.borders
+            row.pads = e.pads
+            row.gap = e.gap
+        }
+        let cells: Vec<u32> = []
+        list_cells(t, rows[r], 0, mut cells)
+        let col = row.props.before.to_u64()
+        for i in 0..cells.len() {
+            if col >= MAX_COLUMNS { break }
+            let direct = read_cell_props(t, t.child(cells[i], "tcPr"), src.theme)
+            let cell = style.cell.clone()
+            let inner = Around { para: style.para.clone(), run: style.run.clone(), depth: around.depth + 1, in_cell: true }
+            for p in style.parts {
+                if !applies(p.which, look, r, count, i, cells.len(), band_rows, band_cols) { continue }
+                merge_para(mut inner.para, p.para)
+                merge_run(mut inner.run, p.run)
+                let part = p.cell.clone()
+                fit_part(mut part.borders, p.which, look, r, count, i, cells.len(), band_rows)
+                merge_cell(mut cell, part)
+            }
+            merge_cell(mut cell, direct)
+            cell.span = direct.span
+            cell.tall = direct.tall
+            cell.turn = direct.turn
+            let shade = cell.shade ?? props.shade ?? .Auto
+            inner.behind = if shade is .Is(c) { .Some(c) } else { around.behind }
+            let blocks: Vec<Block> = []
+            read_blocks(src, story, cells[i], inner, mut shelf, mut blocks)
+            settle_cell(mut blocks)
+            col += cell.span.to_u64()
+            row.cells.push(Cell { props: move cell, blocks: move blocks })
+        }
+        out.columns = std.num.max<u64>(out.columns, std.num.min<u64>(col + row.props.after.to_u64(), MAX_COLUMNS))
+        if row.cells.len() > 0 { out.rows.push(move row) }
+    }
+    out
+}
+
+/// Space above the first and below the last paragraph of a cell counts for nothing if it is
+/// automatic.
+priv fn settle_cell(mut blocks: Vec<Block>) {
+    let n = blocks.len()
+    if n == 0 { return }
+    if blocks[0] is .Para(p) {
+        if p.before_auto {
+            let q = p.clone()
+            q.before = 0.0
+            blocks[0] = .Para(move q)
+        }
+    }
+    if blocks[n - 1] is .Para(p) {
+        if p.after_auto {
+            let q = p.clone()
+            q.after = 0.0
+            blocks[n - 1] = .Para(move q)
+        }
+    }
+}
+
+priv fn list_rows(t: Tree, id: u32, depth: u32, mut out: Vec<u32>) {
+    if depth > MAX_NESTING { return }
+    let c = t.at(id).child
+    while c != 0 && out.len() < MAX_ROWS {
+        if t.is(c, "tr") { out.push(c) } else if t.is(c, "sdt") { list_rows(t, t.child(c, "sdtContent"), depth + 1, mut out) } else if is_wrapper(t, c) { list_rows(t, c, depth + 1, mut out) }
+        c = t.at(c).next
+    }
+}
+
+priv fn list_cells(t: Tree, id: u32, depth: u32, mut out: Vec<u32>) {
+    if depth > MAX_NESTING { return }
+    let c = t.at(id).child
+    while c != 0 && out.len() < MAX_COLUMNS {
+        if t.is(c, "tc") { out.push(c) } else if t.is(c, "sdt") { list_cells(t, t.child(c, "sdtContent"), depth + 1, mut out) } else if is_wrapper(t, c) { list_cells(t, c, depth + 1, mut out) }
+        c = t.at(c).next
+    }
+}
+
+/// Whether a part of a table style covers a cell. `which` indexes `PARTS`.
+priv fn applies(which: u32, look: u32, r: u64, rows: u64, c: u64, cols: u64, band_rows: u64, band_cols: u64) -> bool {
+    let top = look & LOOK_FIRST_ROW != 0 && r == 0
+    let bottom = look & LOOK_LAST_ROW != 0 && r + 1 == rows && rows > 1
+    let left = look & LOOK_FIRST_COL != 0 && c == 0
+    let right = look & LOOK_LAST_COL != 0 && c + 1 == cols && cols > 1
+    let row = if look & LOOK_FIRST_ROW != 0 { r - (if r > 0 { 1 } else { 0 }) } else { r }
+    let col = if look & LOOK_FIRST_COL != 0 { c - (if c > 0 { 1 } else { 0 }) } else { c }
+    match which {
+        0 => true
+        1 => look & LOOK_NO_COL_BANDS == 0 && !left && !right && (col / band_cols) % 2 == 0
+        2 => look & LOOK_NO_COL_BANDS == 0 && !left && !right && (col / band_cols) % 2 == 1
+        3 => look & LOOK_NO_ROW_BANDS == 0 && !top && !bottom && (row / band_rows) % 2 == 0
+        4 => look & LOOK_NO_ROW_BANDS == 0 && !top && !bottom && (row / band_rows) % 2 == 1
+        5 => left
+        6 => right
+        7 => top
+        8 => bottom
+        9 => top && right
+        10 => top && left
+        11 => bottom && right
+        12 => bottom && left
+        _ => false
+    }
+}
+
+/// A part's borders go around the whole part, so a cell inside it takes the inner ones.
+priv fn fit_part(mut b: Borders, which: u32, look: u32, r: u64, rows: u64, c: u64, cols: u64, band_rows: u64) {
+    let across = b.across
+    let down = b.down
+    let first_row = if look & LOOK_FIRST_ROW != 0 && rows > 1 { 1u64 } else { 0u64 }
+    let (top, bottom, left, right) = match which {
+        7 | 8 => (true, true, c == 0, c + 1 == cols)
+        5 | 6 | 1 | 2 => (r == 0, r + 1 == rows, true, true)
+        3 | 4 => {
+            let k = if r >= first_row { r - first_row } else { 0 }
+            (k % band_rows == 0, k % band_rows == band_rows - 1 || r + 1 == rows, c == 0, c + 1 == cols)
+        }
+        0 => (r == 0, r + 1 == rows, c == 0, c + 1 == cols)
+        _ => (true, true, true, true)
+    }
+    if !top { b.top = across }
+    if !bottom { b.bottom = across }
+    if !left { b.left = down }
+    if !right { b.right = down }
+    b.across = .None
+    b.down = .None
+}

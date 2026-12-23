@@ -1,0 +1,290 @@
+/// Where drawings go, and drawing them.
+namespace word
+
+@derive(Copy)
+pub struct Rect { x: f64 = 0.0, y: f64 = 0.0, w: f64 = 0.0, h: f64 = 0.0 }
+
+/// What a floating thing can be placed from.
+@derive(Copy)
+pub struct Spots { page: Rect, margin: Rect, column: Rect, para_y: f64, line_y: f64, char_x: f64, odd: bool = true }
+
+/// A side of a stretch that starts at `at` and is `room` long, for something `size` long.
+priv fn along(side: Side, at: f64, room: f64, size: f64, offset: f64, part: Option<f64>, odd: bool) -> f64 {
+    match side {
+        .None => at + (match part { .Some(v) => v * room, .None => offset })
+        .Start => at
+        .Center => at + (room - size) / 2.0
+        .End => at + room - size
+        .Inside => if odd { at } else { at + room - size }
+        .Outside => if odd { at + room - size } else { at }
+    }
+}
+
+priv fn across_of(o: Origin, s: Spots) -> (f64, f64) {
+    let left = (s.page.x, s.margin.x - s.page.x)
+    let right = (s.margin.x + s.margin.w, s.page.x + s.page.w - s.margin.x - s.margin.w)
+    match o {
+        .Page => (s.page.x, s.page.w)
+        .Margin => (s.margin.x, s.margin.w)
+        .LeftMargin => left
+        .RightMargin => right
+        .Inside => if s.odd { left } else { right }
+        .Outside => if s.odd { right } else { left }
+        .Character => (s.char_x, 0.0)
+        _ => (s.column.x, s.column.w)
+    }
+}
+
+priv fn down_of(o: Origin, s: Spots) -> (f64, f64) {
+    match o {
+        .Page => (s.page.y, s.page.h)
+        .Margin | .Column => (s.margin.y, s.margin.h)
+        .TopMargin | .Inside => (s.page.y, s.margin.y - s.page.y)
+        .BottomMargin | .Outside => (s.margin.y + s.margin.h, s.page.y + s.page.h - s.margin.y - s.margin.h)
+        .Line => (s.line_y, 0.0)
+        _ => (s.para_y, 0.0)
+    }
+}
+
+/// Where a floating drawing goes and its size.
+priv fn place_art(a: Art, s: Spots, size: (f64, f64)) -> Rect {
+    let (w, h) = size
+    if a.share_w is .Some(v) { if across_of(v.1, s).1 > 1.0 { w = v.0 * across_of(v.1, s).1 } }
+    if a.share_h is .Some(v) { if down_of(v.1, s).1 > 1.0 { h = v.0 * down_of(v.1, s).1 } }
+    let c = across_of(a.from_x, s)
+    let d = down_of(a.from_y, s)
+    Rect { x: along(a.align_x, c.0, c.1, w, a.x, a.share_x, s.odd), y: along(a.align_y, d.0, d.1, h, a.y, a.share_y, s.odd), w, h }
+}
+
+/// A frame's size comes from what it holds.
+priv fn size_frame(src: Source, shelf: Shelf, a: Art, room: f64, depth: u32, mut book: layout.Book) -> (f64, f64) needs { layout.FontFiles } {
+    let .Some(f) = a.frame else { return (a.w, a.h) }
+    let .Some(box) = a.shape.text else { return (a.w, a.h) }
+    let w = if f.w > 0.0 { f.w } else { std.f64.min(blocks_widths(shelf, box.blocks, depth, mut book).1 + 0.5, room) }
+    let st = stack_blocks(src, shelf, box.blocks.clone(), w, .None, depth + 1, mut book)
+    if f.w <= 0.0 { for i in st.items { if i is .Table(t) { w = std.f64.max(w, t.w) } } }
+    (w, if f.exact && f.h > 0.0 { f.h } else { std.f64.max(st.h, f.h) })
+}
+
+/// A frame around some paragraphs or a table, as something that floats.
+priv fn framed(f: Frame, move blocks: Vec<Block>, pads: Pads) -> Art {
+    let text = TextBox { blocks: move blocks, insets: [0.0, 0.0, 0.0, 0.0] }
+    let a = Art { w: f.w, h: f.h, float: true, shape: Shape { kind: .Plain, text: .Some(text) }, frame: .Some(f) }
+    a.from_x = f.from_x
+    a.from_y = f.from_y
+    a.align_x = f.align_x
+    a.align_y = f.align_y
+    a.x = f.x
+    a.y = f.y
+    a.wrap = if f.around { .Square } else { .TopBottom }
+    a.pads = [pads.left ?? f.pad_x, pads.top ?? f.pad_y, pads.right ?? f.pad_x, pads.bottom ?? f.pad_y]
+    if f.in_margin {
+        a.from_x = .LeftMargin
+        a.align_x = .End
+    }
+    a
+}
+
+/// What the text must keep out of, with the drawing's margins.
+priv fn block_of(a: Art, r: Rect, id: u32) -> Block4 {
+    Block4 { x0: r.x - a.pads[0] - a.extra[0], y0: r.y - a.pads[1] - a.extra[1], x1: r.x + r.w + a.pads[2] + a.extra[2], y1: r.y + r.h + a.pads[3] + a.extra[3], side: a.side, art: id }
+}
+
+
+priv fn draw_art(src: Source, shelf: Shelf, a: Art, r: Rect, depth: u32, mut book: layout.Book, mut out: page.Page) needs { layout.FontFiles } {
+    if depth > 8 { return }
+    let s = a.shape.clone()
+    // A size given as a share of the page is not the size the shape was made for.
+    if a.frame.is_some() {
+        s.w = r.w
+        s.h = r.h
+    } else if (r.w - a.w).abs() > 0.01 || (r.h - a.h).abs() > 0.01 {
+        let (ow, oh) = (s.w, s.h)
+        s.w = r.w
+        s.h = r.h
+        fit_outlines(mut s, ow, oh)
+    }
+    draw_shape(src, shelf, s, page.translate(r.x, r.y), 0.0, depth, mut book, mut out)
+    if a.link.len() > 0 { out.links.push(page.Link { x: r.x, y: r.y, w: r.w, h: r.h, url: a.link.clone() }) }
+}
+
+priv fn spin(degrees: f64) -> page.Matrix {
+    let (s, c) = std.f64.sin_cos(degrees * std.f64.PI / 180.0)
+    page.Matrix { a: c, b: s, c: 0.0 - s, d: c }
+}
+
+priv fn placed_paint(p: page.Paint, m: page.Matrix) -> page.Paint {
+    let q = p.clone()
+    match q {
+        .Linear { x0, y0, x1, y1, stops, extend_start, extend_end, m: own } => .Linear { x0, y0, x1, y1, stops: stops.clone(), extend_start, extend_end, m: page.concat(m, own) }
+        .Radial { x0, y0, r0, x1, y1, r1, stops, extend_start, extend_end, m: own } => .Radial { x0, y0, r0, x1, y1, r1, stops: stops.clone(), extend_start, extend_end, m: page.concat(m, own) }
+        _ => q
+    }
+}
+
+/// `m` takes the space the shape is placed in to the page; `turn` is how far that space is turned.
+priv fn draw_shape(src: Source, shelf: Shelf, s: Shape, m: page.Matrix, turn: f64, depth: u32, mut book: layout.Book, mut out: page.Page) needs { layout.FontFiles } {
+    if depth > MAX_NESTING || out.ops.len() > 5_000_000 { return }
+    let own = page.concat(m, page.translate(s.x, s.y))
+    if s.turn != 0.0 || s.flip_x || s.flip_y {
+        let mid = page.concat(own, page.translate(s.w / 2.0, s.h / 2.0))
+        let bent = page.concat(mid, page.concat(spin(s.turn), page.scale(if s.flip_x { -1.0 } else { 1.0 }, if s.flip_y { -1.0 } else { 1.0 })))
+        own = page.concat(bent, page.translate(0.0 - s.w / 2.0, 0.0 - s.h / 2.0))
+    }
+    let zoom = std.f64.sqrt((own.a * own.d - own.b * own.c).abs())
+    if !(zoom.is_finite()) { return }
+    let whole = turn + s.turn
+    match s.kind {
+        .Empty => {}
+        .Plain => {}
+        .Missing => {
+            let gray = svg.rgba(160, 160, 160, 255)
+            stroke(moved(box_path(s.w, s.h), own), 0.75, [], gray, mut out)
+        }
+        .Picture { image, crop, alpha } => draw_picture(s, own, image, crop, alpha, mut out)
+        .Group { parts, w, h } => {
+            let inner = page.concat(own, page.scale(if w > 0.0 { s.w / w } else { 1.0 }, if h > 0.0 { s.h / h } else { 1.0 }))
+            for p in parts { draw_shape(src, shelf, p, inner, whole, depth + 1, mut book, mut out) }
+        }
+        .Banner { text, look, alpha } => draw_banner(text, look, alpha, s, own, mut book, mut out)
+        .Drawn { page: p, w, h } => if w > 0.0 && h > 0.0 { add_page(p, page.concat(own, page.scale(s.w / w, s.h / h)), mut out) }
+    }
+    for o in s.outlines {
+        if o.filled && !(s.kind is .Picture { .. }) { if s.fill is .Some(paint) { out.ops.push(.Fill { cmds: moved(o.cmds, own), rule: .EvenOdd, paint: placed_paint(paint, own) }) } }
+        if o.stroked {
+            if s.stroke is .Some(pen) {
+                if zoom > 0.0 && pen.color.a > 0 {
+                    let cmds = moved(o.cmds, own)
+                    // A line is as wide as it says, whatever is done to the group it is in.
+                    let width = std.f64.max(pen.width, 0.2)
+                    out.ops.push(.Stroke { cmds: cmds.clone(), style: svg.StrokeStyle { width, cap: if pen.round { .Round } else { .Butt }, join: .Miter, miter_limit: 8.0 }, dash: pen.dash.clone(), dash_at: 0.0, paint: .Solid { color: pen.color } })
+                    if pen.head || pen.tail { draw_ends(cmds, pen, width, mut out) }
+                }
+            }
+        }
+    }
+    if s.text is .Some(box) {
+        // Text keeps its size and stays the right way round, whatever is done to the shape.
+        let w = s.w * std.f64.hypot(own.a, own.b)
+        let h = s.h * std.f64.hypot(own.c, own.d)
+        let mid = page.apply(own, s.w / 2.0, s.h / 2.0)
+        draw_text_box(src, shelf, box, w, h, mid, whole, depth, mut book, mut out)
+    }
+}
+
+/// Arrow heads at the two ends of a line.
+priv fn draw_ends(cmds: [svg.PathCmd], pen: Pen, width: f64, mut out: page.Page) {
+    let pts: Vec<(f64, f64)> = []
+    for c in cmds {
+        match c {
+            .Move { x, y } | .Line { x, y } => pts.push((x, y))
+            .Quad { cx, cy, x, y } => {
+                pts.push((cx, cy))
+                pts.push((x, y))
+            }
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => {
+                pts.push((c1x, c1y))
+                pts.push((c2x, c2y))
+                pts.push((x, y))
+            }
+            .Close => return
+        }
+    }
+    let n = pts.len()
+    if n < 2 { return }
+    if pen.head { arrow_head(pts[1], pts[0], width, pen.color, mut out) }
+    if pen.tail { arrow_head(pts[n - 2], pts[n - 1], width, pen.color, mut out) }
+}
+
+priv fn arrow_head(from: (f64, f64), to: (f64, f64), width: f64, color: svg.Rgba8, mut out: page.Page) {
+    let len = std.f64.hypot(to.0 - from.0, to.1 - from.1)
+    if !(len > 0.01) { return }
+    let (ux, uy) = ((to.0 - from.0) / len, (to.1 - from.1) / len)
+    let k = std.f64.max(width * 3.0, 4.0)
+    let (bx, by) = (to.0 - ux * k, to.1 - uy * k)
+    out.ops.push(.Fill { cmds: [.Move { x: to.0, y: to.1 }, .Line { x: bx - uy * k / 2.0, y: by + ux * k / 2.0 }, .Line { x: bx + uy * k / 2.0, y: by - ux * k / 2.0 }, .Close], rule: .NonZero, paint: .Solid { color } })
+}
+
+priv fn draw_picture(s: Shape, own: page.Matrix, image: u32, crop: [f64; 4], alpha: f64, mut out: page.Page) {
+    let w = s.w / (1.0 - crop[0] - crop[2])
+    let h = s.h / (1.0 - crop[1] - crop[3])
+    let m = page.concat(own, page.Matrix { a: w, d: h, e: 0.0 - crop[0] * w, f: 0.0 - crop[1] * h })
+    let shaped = s.outlines.len() > 0 && s.outlines[0].cmds.len() != 5
+    let cut = shaped || crop[0] > 0.0 || crop[1] > 0.0 || crop[2] > 0.0 || crop[3] > 0.0
+    if cut {
+        out.ops.push(.Save)
+        out.ops.push(.Clip { cmds: if shaped { moved(s.outlines[0].cmds, own) } else { moved(box_path(s.w, s.h), own) }, rule: .NonZero })
+    }
+    out.ops.push(.Image { image, m, alpha })
+    if cut { out.ops.push(.Restore) }
+}
+
+/// Text stretched over a box, as in a watermark.
+priv fn draw_banner(text: str, look: layout.Style, alpha: f64, s: Shape, own: page.Matrix, mut book: layout.Book, mut out: page.Page) needs { layout.FontFiles } {
+    let p = layout.Para {}
+    p.text(text, look)
+    let l = layout.set(p, 100_000.0, mut book)
+    if l.lines.len() == 0 { return }
+    let w = l.lines[0].width
+    if !(w > 0.0) { return }
+    let t = page.Page { w: 1.0, h: 1.0 }
+    // The letters fill the box from top to baseline, near enough.
+    let tall = l.lines[0].height * 0.78
+    let _ = layout.draw(l, 0, 1, 0.0, 0.0 - l.lines[0].height * 0.12, mut t, .None)
+    t.spans.clear()
+    if alpha < 1.0 { out.ops.push(.GroupStart { alpha, blend: .Normal }) }
+    add_page(t, page.concat(own, page.scale(s.w / w, s.h / tall)), mut out)
+    if alpha < 1.0 { out.ops.push(.GroupEnd) }
+}
+
+/// Puts one page's content onto another.
+priv fn add_page(p: page.Page, m: page.Matrix, mut out: page.Page) {
+    if p.ops.len() > 0 {
+        out.ops.push(.Save)
+        out.ops.push(.Concat { m })
+        for o in p.ops { out.ops.push(o.clone()) }
+        out.ops.push(.Restore)
+    }
+    for s in p.spans {
+        let r = cover(m, s.x, s.y, s.w, s.h)
+        out.spans.push(page.Span { text: s.text.clone(), x: r.x, y: r.y, w: r.w, h: r.h, para: s.para })
+    }
+    for l in p.links {
+        let r = cover(m, l.x, l.y, l.w, l.h)
+        out.links.push(page.Link { x: r.x, y: r.y, w: r.w, h: r.h, url: l.url.clone() })
+    }
+}
+
+priv fn cover(m: page.Matrix, x: f64, y: f64, w: f64, h: f64) -> Rect {
+    let a = page.apply(m, x, y)
+    let b = page.apply(m, x + w, y)
+    let c = page.apply(m, x, y + h)
+    let d = page.apply(m, x + w, y + h)
+    let x0 = std.f64.min(std.f64.min(a.0, b.0), std.f64.min(c.0, d.0))
+    let y0 = std.f64.min(std.f64.min(a.1, b.1), std.f64.min(c.1, d.1))
+    Rect { x: x0, y: y0, w: std.f64.max(std.f64.max(a.0, b.0), std.f64.max(c.0, d.0)) - x0, h: std.f64.max(std.f64.max(a.1, b.1), std.f64.max(c.1, d.1)) - y0 }
+}
+
+/// The text of a shape `w` by `h` whose middle is at `mid`.
+priv fn draw_text_box(src: Source, shelf: Shelf, box: TextBox, w: f64, h: f64, mid: (f64, f64), turn: f64, depth: u32, mut book: layout.Book, mut out: page.Page) needs { layout.FontFiles } {
+    if box.blocks.len() == 0 { return }
+    let whole = turn + (match box.turn { .Down => 90.0, .Up => -90.0, .None => 0.0 })
+    let (bw, bh) = if box.turn is .None { (w, h) } else { (h, w) }
+    let i = box.insets
+    let room = std.f64.max(bw - i[0] - i[2], 1.0)
+    // Text that does not wrap runs out of its box, on the side it is not aligned to.
+    let wide = if box.wrap { room } else { std.f64.max(room, blocks_widths(shelf, box.blocks, depth, mut book).1) }
+    let st = stack_blocks(src, shelf, box.blocks.clone(), wide, .None, depth + 1, mut book)
+    let spare = bh - i[1] - i[3] - st.h
+    let y = i[1] + (match box.anchor { .Top => 0.0, .Center => spare / 2.0, .Bottom => spare })
+    let align = if box.blocks[0] is .Para(p) { p.text.align } else { layout.Align.Start }
+    let left = i[0] - (match align { .Center => (wide - room) / 2.0, .End | .Right => wide - room, _ => 0.0 })
+    let k = std.f64.rem_euclid(whole, 360.0)
+    if k < 0.01 || k > 359.99 {
+        draw_stack(src, shelf, st, 0, st.strips.len(), mid.0 - bw / 2.0 + left, mid.1 - bh / 2.0 + y, depth + 1, mut book, mut out)
+        return
+    }
+    let t = page.Page { w: bw, h: bh }
+    draw_stack(src, shelf, st, 0, st.strips.len(), left, y, depth + 1, mut book, mut t)
+    add_page(t, page.concat(page.concat(page.translate(mid.0, mid.1), spin(whole)), page.translate(0.0 - bw / 2.0, 0.0 - bh / 2.0)), mut out)
+}

@@ -1,0 +1,659 @@
+/// Tables: how wide the columns are, how tall the rows, which border wins, and drawing them.
+namespace word
+
+pub struct PlacedCell {
+    col: u64
+    span: u64
+    /// Rows it covers.
+    tall: u64 = 1
+    x: f64
+    w: f64
+    pads: [f64; 4]
+    stack: Stack
+    anchor: Anchor = .Top
+    shade: Option<svg.Rgba8> = .None
+    turn: Turn = .None
+    fall: Option<Edge> = .None
+    rise: Option<Edge> = .None
+}
+
+pub struct PlacedRow {
+    h: f64
+    /// Room the border above takes.
+    lead: f64 = 0.0
+    exact: bool = false
+    whole: bool = false
+    /// Stays on the page of the row after it.
+    keep: bool = false
+    /// Made taller for a cell that ends here and began in a row above.
+    stretched: bool = false
+    cells: Vec<PlacedCell> = []
+    /// Where Word last started a page: before this row, or inside it.
+    hint: bool = false
+}
+
+pub struct PlacedTable {
+    x: f64
+    w: f64
+    edges: Vec<f64>
+    rows: Vec<PlacedRow>
+    /// Rows repeated at the top of each page.
+    heads: u64 = 0
+    /// Room the last border takes.
+    tail: f64 = 0.0
+    /// Borders along the grid: `across[row * columns + column]` lies above a row.
+    across: Vec<Option<Edge>> = []
+    down: Vec<Option<Edge>> = []
+    gap: f64 = 0.0
+    /// Each cell has borders of its own, even with no space between cells.
+    loose: bool = false
+    outer: Borders = Borders {}
+    columns: u64 = 0
+    /// Its first paragraph asks for a new page.
+    new_page: bool = false
+}
+
+/// Part of a table on one page.
+@derive(Copy)
+pub struct RowPart { row: u64, h: f64, split: Option<u32> = .None }
+
+/// For a row that is split over pages: the strips of each cell drawn in one part of it.
+pub struct RowSplit { from: Vec<u64>, to: Vec<u64> }
+
+priv const CELL_PAD: f64 = 5.4
+
+priv fn place_table(src: Source, shelf: Shelf, move t: Table, room: f64, inner: bool, depth: u32, mut book: layout.Book) -> PlacedTable needs { layout.FontFiles } {
+    let n = std.num.max<u64>(t.columns, 1)
+    let base: [f64; 4] = [t.props.pads.left ?? CELL_PAD, t.props.pads.top ?? 0.0, t.props.pads.right ?? CELL_PAD, t.props.pads.bottom ?? 0.0]
+    // Up to Word 2010 a table's text lines up with the text around it, and its border hangs out.
+    let hangs = src.settings.mode < 15 && !inner
+    let avail = room + (if hangs { base[0] + base[2] } else { 0.0 })
+    let widths = column_widths(shelf, t, n, avail, base, depth, mut book)
+    let edges: Vec<f64> = [0.0]
+    let total: f64 = 0.0
+    for w in widths {
+        total += w
+        edges.push(total)
+    }
+    let align = t.props.align ?? .Start
+    if align is .Start && t.rows.len() > 0 { align = t.rows[0].props.align ?? .Start }
+    let indent: f64 = match t.props.indent { .Some(.Points(v)) => v, .Some(.Share(v)) => v * room, _ => 0.0 }
+    let x = match align {
+        .Center => (room - total) / 2.0
+        .End => room - total
+        _ => indent - (if hangs { base[0] } else { 0.0 })
+    }
+    let mirrored = t.props.bidi ?? false
+    if mirrored { x = room - x - total }
+    let out = PlacedTable { x, w: total, edges: edges.clone(), rows: [], columns: n, gap: t.props.gap ?? 0.0, loose: t.props.gap.is_some(), outer: t.props.borders }
+    settle_borders(t, n, mut out)
+    if t.rows.len() > 0 && t.rows[0].cells.len() > 0 && t.rows[0].cells[0].blocks.len() > 0 { if t.rows[0].cells[0].blocks[0] is .Para(p) { out.new_page = p.page_break } }
+    let count = t.rows.len()
+    let heads: u64 = 0
+    while heads < count && (t.rows[heads].props.header ?? false) { heads += 1 }
+    out.heads = if heads < count { heads } else { 0 }
+    let tall = tall_cells(t)
+    let rows = std.mem.take(mut t.rows)
+    let r: u64 = 0
+    for row in move rows {
+        let lead = widest(out.across, r * n, n) + out.gap / 2.0
+        let placed = PlacedRow { h: 0.0, lead, exact: row.props.exact, whole: row.props.whole ?? false }
+        let col = row.props.before.to_u64()
+        let need: f64 = 0.0
+        let k: u64 = 0
+        let own_pads = row.pads
+        for c in move row.cells {
+            if col >= n { break }
+            let span = std.num.min<u64>(c.props.span.to_u64(), n - col)
+            let w = edges[col + span] - edges[col]
+            let pads = cell_pads(c.props, own_pads, base)
+            let goes_on = c.props.tall is .GoesOn
+            let blocks: Vec<Block> = if goes_on { [] } else { move c.blocks }
+            if k == 0 { placed.keep = keeps_next(blocks) }
+            for b in blocks { if b is .Para(p) { for m in p.marks { if m.what is .Hint && m.at == p.label { placed.hint = true } } } }
+            let turned = !(c.props.turn is .None)
+            let inside = std.f64.max(w - pads[0] - pads[2] - out.gap, 1.0)
+            let st = if goes_on { Stack { w: inside } } else {
+                // Turned text runs along the cell's height.
+                let along: f64 = if turned { std.f64.max((row.props.height ?? 0.0) - pads[1] - pads[3], 0.0) } else { inside }
+                if turned && along < 10.0 { along = longest(blocks, mut book) }
+                stack_blocks(src, shelf, blocks, along, .None, depth + 1, mut book)
+            }
+            let covers = if tall.lookup(r * MAX_COLUMNS + col) is .Some(v) { v } else { 1u64 }
+            let high = (if turned { st.w } else { st.h }) + pads[1] + pads[3]
+            if covers == 1 && !goes_on { need = std.f64.max(need, high) }
+            let shade: Option<svg.Rgba8> = match c.props.shade { .Some(.Is(v)) => .Some(v), .Some(.Auto) => .None, .None => match t.props.shade { .Some(.Is(v)) => .Some(v), _ => .None } }
+            placed.cells.push(PlacedCell {
+                col, span
+                tall: if goes_on { 0 } else { covers }
+                x: if mirrored { total - edges[col + span] } else { edges[col] }
+                w, pads
+                stack: move st
+                anchor: c.props.anchor ?? .Top
+                shade
+                turn: c.props.turn
+                fall: c.props.borders.fall
+                rise: c.props.borders.rise
+            })
+            col += span
+            k += 1
+        }
+        let least = row.props.height ?? 0.0
+        // Cells set apart have a border of their own below too.
+        let foot = if out.loose { out.gap / 2.0 + widest(out.across, (r + 1) * n, n) } else { 0.0 }
+        placed.h = if row.props.exact { std.f64.max(least, 1.0) } else { std.f64.max(need + lead + foot, least) }
+        out.rows.push(move placed)
+        r += 1
+    }
+    // A cell over several rows makes the last of them taller if it has to.
+    for r in 0..out.rows.len() {
+        for c in 0..out.rows[r].cells.len() {
+            let covers = out.rows[r].cells[c].tall
+            if covers < 2 { continue }
+            let high = out.rows[r].cells[c].stack.h + out.rows[r].cells[c].pads[1] + out.rows[r].cells[c].pads[3] + out.rows[r].lead
+            if !(out.rows[r].cells[c].turn is .None) { high = out.rows[r].cells[c].stack.w }
+            let last = std.num.min<u64>(r + covers, out.rows.len()) - 1
+            let have: f64 = 0.0
+            for i in r..last + 1 { have += out.rows[i].h }
+            if high > have && !out.rows[last].exact {
+                out.rows[last].h += high - have
+                out.rows[last].stretched = true
+            }
+        }
+    }
+    if mirrored { mirror_borders(mut out, n) }
+    out.tail = widest(out.across, count * n, n) + out.gap
+    out
+}
+
+priv fn widest(e: [Option<Edge>], from: u64, n: u64) -> f64 {
+    let w: f64 = 0.0
+    for i in from..std.num.min<u64>(from + n, e.len()) { w = std.f64.max(w, width_of(e[i])) }
+    w
+}
+
+priv fn cell_pads(c: CellProps, row: Pads, base: [f64; 4]) -> [f64; 4] {
+    [c.pads.left ?? row.left ?? base[0], c.pads.top ?? row.top ?? base[1], c.pads.right ?? row.right ?? base[2], c.pads.bottom ?? row.bottom ?? base[3]]
+}
+
+priv fn keeps_next(blocks: [Block]) -> bool {
+    if blocks.len() == 0 { return false }
+    if blocks[0] is .Para(p) { p.keep_next } else { false }
+}
+
+/// The longest line text can make, for text that runs up a cell of no set height.
+priv fn longest(blocks: [Block], mut book: layout.Book) -> f64 needs { layout.FontFiles } {
+    let w: f64 = 10.0
+    for b in blocks { if b is .Para(p) { w = std.f64.max(w, layout.widths(p.text, mut book).1 + 1.0) } }
+    w
+}
+
+/// For cells that cover several rows, by row and column, how many.
+priv fn tall_cells(t: Table) -> Map<u64, u64> {
+    let out: Map<u64, u64> = Map.new<u64, u64>()
+    let open: Map<u64, u64> = Map.new<u64, u64>()
+    for r in 0..t.rows.len() {
+        let col = t.rows[r].props.before.to_u64()
+        let still: Map<u64, u64> = Map.new<u64, u64>()
+        for c in t.rows[r].cells {
+            match c.props.tall {
+                .Starts => still.insert(col, r)
+                .GoesOn => {
+                    let from = open.lookup(col) ?? r
+                    still.insert(col, from)
+                    if from != r { out.insert(from * MAX_COLUMNS + col, r - from + 1) }
+                }
+                .No => {}
+            }
+            col += c.props.span.to_u64()
+        }
+        open = move still
+    }
+    out
+}
+
+// ---------- column widths ----------
+
+priv fn column_widths(shelf: Shelf, t: Table, n: u64, avail: f64, base: [f64; 4], depth: u32, mut book: layout.Book) -> Vec<f64> needs { layout.FontFiles } {
+    let grid = t.grid.clone()
+    grid.truncate(std.num.min<u64>(n, grid.len()))
+    while grid.len() < n { grid.push(0.0) }
+    let whole: Option<f64> = match t.props.width { .Some(.Points(v)) if v > 0.0 => .Some(v), .Some(.Share(v)) if v > 0.0 => .Some(v * avail), _ => .None }
+    // What cells ask for, by column; the widest wins.
+    let want: Vec<f64> = Vec.filled<f64>(n, 0.0)
+    let wide: Vec<(u64, u64, f64)> = []
+    for r in t.rows {
+        let col = r.props.before.to_u64()
+        for c in r.cells {
+            if col >= n { break }
+            let span = std.num.min<u64>(c.props.span.to_u64(), n - col)
+            let w: f64 = match c.props.width { .Some(.Points(v)) => v, .Some(.Share(v)) => v * (whole ?? avail), _ => 0.0 }
+            if w > 0.0 { if span == 1 { want[col] = std.f64.max(want[col], w) } else if wide.len() < 5000 { wide.push((col, span, w)) } }
+            col += span
+        }
+    }
+    let grid_sum: f64 = 0.0
+    let grid_full = true
+    for g in grid {
+        grid_sum += g
+        if g < 0.5 { grid_full = false }
+    }
+    let fixed = t.props.fixed ?? false
+    let out: Vec<f64> = []
+    for i in 0..n { out.push(if want[i] > 0.0 { want[i] } else { grid[i] }) }
+    // Cells over several columns settle what single ones leave open.
+    for w in wide {
+        let sum: f64 = 0.0
+        let open: u64 = 0
+        for i in w.0..w.0 + w.1 {
+            sum += out[i]
+            if out[i] < 0.5 { open += 1 }
+        }
+        if open > 0 && w.2 > sum { for i in w.0..w.0 + w.1 { if out[i] < 0.5 { out[i] = (w.2 - sum) / open.to_f64() } } }
+    }
+    if fixed {
+        let sum: f64 = 0.0
+        let open: u64 = 0
+        for w in out {
+            sum += w
+            if w < 0.5 { open += 1 }
+        }
+        if open > 0 {
+            let rest = std.f64.max((whole ?? avail) - sum, 0.0) / open.to_f64()
+            for w in mut out { if w < 0.5 { w = std.f64.max(rest, 5.0) } }
+        }
+        return out
+    }
+    let (least, most) = content_widths(shelf, t, n, base, depth, mut book)
+    // Word leaves the widths it worked out in the grid. They hold if every word still fits.
+    let asked: f64 = 0.0
+    let all_asked = true
+    for i in 0..n {
+        asked += out[i]
+        if want[i] <= 0.0 { all_asked = false }
+    }
+    let holds = grid_full && grid_sum <= std.f64.max(avail, whole ?? 0.0) * 1.3
+    if holds { for i in 0..n { if grid[i] + 0.6 < least[i] { holds = false } } }
+    if holds && all_asked && asked <= avail + 2.0 { for i in 0..n { if (grid[i] - want[i]).abs() > 2.0 { holds = false } } }
+    if holds && whole.is_some() { if (grid_sum - (whole ?? 0.0)).abs() > (whole ?? 0.0) * 0.08 { holds = false } }
+    if holds { return grid }
+
+    let limit = whole ?? avail
+    if all_asked {
+        for i in 0..n { out[i] = std.f64.max(want[i], least[i]) }
+        let scale_to: Option<f64> = match t.props.width { .Some(.Share(_)) => whole, _ => .None }
+        fit_widths(mut out, least, scale_to, limit)
+        return out
+    }
+    // Columns that ask for nothing share what is left by how much they hold.
+    let used: f64 = 0.0
+    let free_most: f64 = 0.0
+    let free_least: f64 = 0.0
+    for i in 0..n {
+        if want[i] > 0.0 {
+            out[i] = std.f64.max(want[i], least[i])
+            used += out[i]
+        } else {
+            free_most += most[i]
+            free_least += least[i]
+        }
+    }
+    let rest = std.f64.max(limit - used, 0.0)
+    for i in 0..n {
+        if want[i] > 0.0 { continue }
+        out[i] = if free_most <= rest {
+            if whole.is_some() && free_most > 0.0 { most[i] * rest / free_most } else { most[i] }
+        } else if free_most > free_least && rest > free_least { least[i] + (most[i] - least[i]) * (rest - free_least) / (free_most - free_least) } else { least[i] }
+    }
+    fit_widths(mut out, least, .None, limit)
+    out
+}
+
+/// Brings widths to a total, or down to a limit, taking from columns that have room to give.
+priv fn fit_widths(mut w: Vec<f64>, least: [f64], target: Option<f64>, limit: f64) {
+    let sum: f64 = 0.0
+    for x in w { sum += x }
+    if !(sum > 0.0) {
+        let each = limit / w.len().to_f64()
+        for x in mut w { x = each }
+        return
+    }
+    let goal = target ?? std.f64.min(sum, limit)
+    if sum < goal {
+        for x in mut w { x *= goal / sum }
+        return
+    }
+    let over = sum - goal
+    if over < 0.01 { return }
+    let slack: f64 = 0.0
+    for i in 0..w.len() { slack += std.f64.max(w[i] - least[i], 0.0) }
+    if slack <= 0.0 { return }
+    let k = std.f64.min(over / slack, 1.0)
+    for i in 0..w.len() { w[i] -= std.f64.max(w[i] - least[i], 0.0) * k }
+}
+
+/// The narrowest and the widest each column's content can be, margins included.
+priv fn content_widths(shelf: Shelf, t: Table, n: u64, base: [f64; 4], depth: u32, mut book: layout.Book) -> (Vec<f64>, Vec<f64>) needs { layout.FontFiles } {
+    let least: Vec<f64> = Vec.filled<f64>(n, 0.0)
+    let most: Vec<f64> = Vec.filled<f64>(n, 0.0)
+    let wide: Vec<(u64, u64, f64, f64)> = []
+    // The first few hundred rows speak for the rest of a very long table.
+    for r in 0..std.num.min<u64>(t.rows.len(), 400) {
+        let col = t.rows[r].props.before.to_u64()
+        for c in t.rows[r].cells {
+            if col >= n { break }
+            let span = std.num.min<u64>(c.props.span.to_u64(), n - col)
+            let pads = cell_pads(c.props, t.rows[r].pads, base)
+            let (a, b): (f64, f64) = if c.props.turn is .None { blocks_widths(shelf, c.blocks, depth, mut book) } else { (12.0, 12.0) }
+            // A cell told not to wrap still does at the width it asks for.
+            if c.props.no_wrap ?? false { a = std.f64.max(a, if c.props.width is .Some(.Points(v)) { std.f64.min(b, v - pads[0] - pads[2]) } else { b }) }
+            let lo = a + pads[0] + pads[2]
+            let hi = b + pads[0] + pads[2]
+            if span == 1 {
+                least[col] = std.f64.max(least[col], lo)
+                most[col] = std.f64.max(most[col], hi)
+            } else { wide.push((col, span, lo, hi)) }
+            col += span
+        }
+    }
+    for w in wide {
+        let a: f64 = 0.0
+        let b: f64 = 0.0
+        for i in w.0..w.0 + w.1 {
+            a += least[i]
+            b += most[i]
+        }
+        let k = w.1.to_f64()
+        if w.2 > a { for i in w.0..w.0 + w.1 { least[i] += (w.2 - a) / k } }
+        if w.3 > b { for i in w.0..w.0 + w.1 { most[i] += (w.3 - b) / k } }
+    }
+    for i in 0..n { most[i] = std.f64.max(most[i], least[i]) }
+    (least, most)
+}
+
+priv fn blocks_widths(shelf: Shelf, blocks: [Block], depth: u32, mut book: layout.Book) -> (f64, f64) needs { layout.FontFiles } {
+    let a: f64 = 0.0
+    let b: f64 = 0.0
+    if depth > MAX_NESTING { return (a, b) }
+    for x in blocks {
+        match x {
+            .Para(p) => {
+                let w = layout.widths(p.text, mut book)
+                a = std.f64.max(a, w.0)
+                b = std.f64.max(b, w.1 + 0.2)
+            }
+            .Table(t) => {
+                let n = std.num.max<u64>(t.columns, 1)
+                let base: [f64; 4] = [t.props.pads.left ?? CELL_PAD, 0.0, t.props.pads.right ?? CELL_PAD, 0.0]
+                let (lo, hi) = content_widths(shelf, t, n, base, depth + 1, mut book)
+                let l: f64 = 0.0
+                let h: f64 = 0.0
+                for v in lo { l += v }
+                for v in hi { h += v }
+                let own: f64 = if t.props.width is .Some(.Points(v)) { v } else { 0.0 }
+                a = std.f64.max(a, std.f64.max(l, own))
+                b = std.f64.max(b, std.f64.max(h, own))
+            }
+        }
+    }
+    (a, b)
+}
+
+// ---------- borders ----------
+
+/// Between two borders for the same line, the heavier one wins, then the darker.
+priv fn heavier(a: Edge, b: Edge) -> Edge {
+    if a.line is .None { return b }
+    if b.line is .None { return a }
+    let wa = a.width * lines_in(a.line)
+    let wb = b.width * lines_in(b.line)
+    if wa != wb { return if wa > wb { a } else { b } }
+    let ca = a.color ?? BLACK
+    let cb = b.color ?? BLACK
+    if cb.r.to_u32() + cb.b.to_u32() + 2 * cb.g.to_u32() < ca.r.to_u32() + ca.b.to_u32() + 2 * ca.g.to_u32() { b } else { a }
+}
+
+priv fn lines_in(l: Line) -> f64 { match l { .Double => 2.0, .Triple => 3.0, .None => 0.0, _ => 1.0 } }
+
+/// The border between two cells: what either says beats what the table says.
+priv fn between(a: Option<Edge>, b: Option<Edge>, table: Option<Edge>) -> Option<Edge> {
+    let won: Option<Edge> = if a is .Some(x) { if b is .Some(y) { .Some(heavier(x, y)) } else { a } } else if b.is_some() { b } else { table }
+    drawn_edge(won)
+}
+
+/// Works out the border on every piece of the grid.
+priv fn settle_borders(t: Table, n: u64, mut out: PlacedTable) {
+    let count = t.rows.len()
+    // The cell on each place of the grid: its row and place in the row, counted from 1.
+    let at: Vec<(u32, u32)> = Vec.filled<(u32, u32)>(count * n, (0, 0))
+    for r in 0..count {
+        let col = t.rows[r].props.before.to_u64()
+        for k in 0..t.rows[r].cells.len() {
+            let c: view Cell = t.rows[r].cells[k]
+            let from: (u32, u32) = if c.props.tall is .GoesOn && r > 0 && col < n && at[(r - 1) * n + col].1 > 0 { at[(r - 1) * n + col] } else { (r.to_u32(), k.to_u32() + 1) }
+            for i in col..std.num.min<u64>(col + c.props.span.to_u64(), n) { at[r * n + i] = from }
+            col += c.props.span.to_u64()
+        }
+    }
+    let table: view Borders = t.props.borders
+    for r in 0..count + 1 {
+        for i in 0..n {
+            let above = if r > 0 { at[(r - 1) * n + i] } else { (0u32, 0u32) }
+            let below = if r < count { at[r * n + i] } else { (0u32, 0u32) }
+            if above.1 == 0 && below.1 == 0 || above == below {
+                out.across.push(.None)
+                continue
+            }
+            let own_row = if r < count { r } else { count - 1 }
+            let a: Option<Edge> = if above.1 > 0 { last_row_cell(t, above, r - 1, i).bottom } else { .None }
+            let b: Option<Edge> = if below.1 > 0 { cell_at(t, below).top } else { .None }
+            let row: view Borders = t.rows[own_row].borders
+            let base: Option<Edge> = if above.1 == 0 { either(row.top, table.top) } else if below.1 == 0 { either(row.bottom, table.bottom) } else { either(row.across, table.across) }
+            out.across.push(between(a, b, base))
+        }
+    }
+    for r in 0..count {
+        let row: view Borders = t.rows[r].borders
+        for i in 0..n + 1 {
+            let left = if i > 0 { at[r * n + i - 1] } else { (0u32, 0u32) }
+            let right = if i < n { at[r * n + i] } else { (0u32, 0u32) }
+            if left.1 == 0 && right.1 == 0 || left == right {
+                out.down.push(.None)
+                continue
+            }
+            let a: Option<Edge> = if left.1 > 0 { cell_at(t, left).right } else { .None }
+            let b: Option<Edge> = if right.1 > 0 { cell_at(t, right).left } else { .None }
+            let base: Option<Edge> = if left.1 == 0 { either(row.left, table.left) } else if right.1 == 0 { either(row.right, table.right) } else { either(row.down, table.down) }
+            out.down.push(between(a, b, base))
+        }
+    }
+}
+
+priv fn cell_at(t: Table, at: (u32, u32)) -> Borders { t.rows[at.0.to_u64()].cells[at.1.to_u64() - 1].props.borders }
+
+/// The cell that ends a tall one keeps the bottom border.
+priv fn last_row_cell(t: Table, start: (u32, u32), r: u64, col: u64) -> Borders {
+    if start.0.to_u64() == r { return cell_at(t, start) }
+    let c = t.rows[r].props.before.to_u64()
+    for k in 0..t.rows[r].cells.len() {
+        let span = t.rows[r].cells[k].props.span.to_u64()
+        if col >= c && col < c + span { return t.rows[r].cells[k].props.borders }
+        c += span
+    }
+    cell_at(t, start)
+}
+
+priv fn mirror_borders(mut out: PlacedTable, n: u64) {
+    let across: Vec<Option<Edge>> = []
+    for r in 0..out.rows.len() + 1 { for i in 0..n { across.push(out.across[r * n + n - 1 - i]) } }
+    out.across = move across
+    let down: Vec<Option<Edge>> = []
+    for r in 0..out.rows.len() { for i in 0..n + 1 { down.push(out.down[r * (n + 1) + n - i]) } }
+    out.down = move down
+    let edges: Vec<f64> = []
+    for i in 0..n + 1 { edges.push(out.w - out.edges[n - i]) }
+    out.edges = move edges
+}
+
+// ---------- drawing ----------
+
+/// Draws rows one under the other from `y`. `x` is the left of the column the table stands in.
+priv fn draw_rows(src: Source, shelf: Shelf, t: PlacedTable, parts: [RowPart], x: f64, y: f64, depth: u32, mut book: layout.Book, mut out: page.Page) needs { layout.FontFiles } { draw_split_rows(src, shelf, t, parts, [], [], x, y, depth, mut book, mut out) }
+
+priv fn draw_split_rows(src: Source, shelf: Shelf, t: PlacedTable, parts: [RowPart], splits: [RowSplit], carry: [Carry], x: f64, y: f64, depth: u32, mut book: layout.Book, mut out: page.Page) needs { layout.FontFiles } {
+    if depth > MAX_NESTING { return }
+    let left = x + t.x
+    let n = t.columns
+    // Shading first, so that it covers no border.
+    let top = y
+    for i in 0..parts.len() {
+        for c in t.rows[parts[i].row].cells {
+            if c.tall == 0 { continue }
+            if c.shade is .Some(color) { fill_rect(left + c.x + t.gap / 2.0, top + t.gap / 2.0, c.w - t.gap, height_over(parts, i, c.tall) - t.gap, color, mut out) }
+        }
+        top += parts[i].h
+    }
+    draw_carried(src, shelf, t, parts, carry, left, y, depth, mut book, mut out)
+    top = y
+    for i in 0..parts.len() {
+        let r = parts[i].row
+        for k in 0..t.rows[r].cells.len() {
+            let c: view PlacedCell = t.rows[r].cells[k]
+            if c.tall == 0 { continue }
+            let h = height_over(parts, i, c.tall)
+            let from: u64 = if parts[i].split is .Some(s) { splits[s.to_u64()].from[k] } else { 0 }
+            let to: u64 = if parts[i].split is .Some(s) { splits[s.to_u64()].to[k] } else { c.stack.strips.len() }
+            draw_cell(src, shelf, t, c, t.rows[r].lead, t.rows[r].exact && parts[i].split.is_none(), from, to, left, top, h, depth, mut book, mut out)
+        }
+        top += parts[i].h
+    }
+    if t.loose {
+        draw_loose_borders(t, parts, left, y, mut out)
+        return
+    }
+    close_tall(t, parts, carry, left, y, mut out)
+    top = y
+    for i in 0..parts.len() {
+        let r = parts[i].row
+        let bottom = top + parts[i].h
+        for k in 0..n + 1 {
+            if t.down[r * (n + 1) + k] is .Some(e) { draw_edge(e, left + t.edges[k], top, left + t.edges[k], bottom, mut out) }
+        }
+        if i == 0 { draw_across(t, r * n, left, top, mut out) }
+        // Where the page ends inside a row, the line under it closes the table off.
+        draw_across(t, (r + 1) * n, left, bottom, mut out)
+        top = bottom
+    }
+}
+
+/// A tall cell cut by the end of a page is closed off there, and opened again on the next.
+priv fn close_tall(t: PlacedTable, parts: [RowPart], carry: [Carry], left: f64, y: f64, mut out: page.Page) {
+    if parts.len() == 0 { return }
+    let n = t.columns
+    let bottom = y
+    for p in parts { bottom += p.h }
+    let last = parts[parts.len() - 1].row
+    for i in 0..parts.len() {
+        for c in t.rows[parts[i].row].cells {
+            if c.tall < 2 || parts[i].row + c.tall <= last + 1 { continue }
+            if t.across[std.num.min<u64>(parts[i].row + c.tall, t.rows.len()) * n + c.col] is .Some(e) { draw_edge(e, left + c.x, bottom + e.width / 2.0, left + c.x + c.w, bottom + e.width / 2.0, mut out) }
+        }
+    }
+    for k in carry {
+        let c: view PlacedCell = t.rows[k.row].cells[k.cell]
+        let top = y
+        for p in parts { if p.row <= k.row { top += p.h } }
+        if t.across[k.row * n + c.col] is .Some(e) { draw_edge(e, left + c.x, top + e.width / 2.0, left + c.x + c.w, top + e.width / 2.0, mut out) }
+        if last + 1 < k.row + c.tall { if t.across[std.num.min<u64>(k.row + c.tall, t.rows.len()) * n + c.col] is .Some(e) { draw_edge(e, left + c.x, bottom + e.width / 2.0, left + c.x + c.w, bottom + e.width / 2.0, mut out) } }
+    }
+}
+
+/// The rest of tall cells that began on the page before.
+priv fn draw_carried(src: Source, shelf: Shelf, t: PlacedTable, parts: [RowPart], carry: [Carry], left: f64, y: f64, depth: u32, mut book: layout.Book, mut out: page.Page) needs { layout.FontFiles } {
+    for k in carry {
+        let c: view PlacedCell = t.rows[k.row].cells[k.cell]
+        let top = y
+        let h: f64 = 0.0
+        for p in parts {
+            if p.row <= k.row { top += p.h } else if p.row < k.row + c.tall { h += p.h }
+        }
+        if c.shade is .Some(color) { fill_rect(left + c.x, top, c.w, h, color, mut out) }
+        draw_cell(src, shelf, t, c, 0.0, false, k.from, k.to, left, top, h, depth, mut book, mut out)
+    }
+}
+
+/// Lines along one edge of the grid, joined where they are alike. They lie under `y`, in the room
+/// the row below keeps for them.
+priv fn draw_across(t: PlacedTable, from: u64, left: f64, y: f64, mut out: page.Page) {
+    let n = t.columns
+    let i: u64 = 0
+    while i < n {
+        let e = t.across[from + i]
+        let k = i + 1
+        while k < n && t.across[from + k] == e { k += 1 }
+        if e is .Some(x) { draw_edge(x, left + t.edges[i] - (if i == 0 { x.width / 2.0 } else { 0.0 }), y + x.width / 2.0, left + t.edges[k] + x.width / 2.0, y + x.width / 2.0, mut out) }
+        i = k
+    }
+}
+
+/// With space between cells each has borders of its own, and so has the table.
+priv fn draw_loose_borders(t: PlacedTable, parts: [RowPart], left: f64, y: f64, mut out: page.Page) {
+    let n = t.columns
+    let top = y
+    let half = t.gap / 2.0
+    for i in 0..parts.len() {
+        let r = parts[i].row
+        for c in t.rows[r].cells {
+            if c.tall == 0 { continue }
+            let h = height_over(parts, i, c.tall)
+            let x0 = left + c.x + half
+            let x1 = left + c.x + c.w - half
+            let y0 = top + half
+            let y1 = top + h - half
+            if either(t.across[r * n + c.col], drawn_edge(t.outer.across)) is .Some(e) { draw_edge(e, x0, y0, x1, y0, mut out) }
+            if either(t.across[std.num.min<u64>(r + c.tall, t.rows.len()) * n + c.col], drawn_edge(t.outer.across)) is .Some(e) { draw_edge(e, x0, y1, x1, y1, mut out) }
+            if either(t.down[r * (n + 1) + c.col], drawn_edge(t.outer.down)) is .Some(e) { draw_edge(e, x0, y0, x0, y1, mut out) }
+            if either(t.down[r * (n + 1) + c.col + c.span], drawn_edge(t.outer.down)) is .Some(e) { draw_edge(e, x1, y0, x1, y1, mut out) }
+        }
+        top += parts[i].h
+    }
+    let x1 = left + t.w
+    if drawn_edge(t.outer.top) is .Some(e) { draw_edge(e, left, y, x1, y, mut out) }
+    if drawn_edge(t.outer.bottom) is .Some(e) { draw_edge(e, left, top, x1, top, mut out) }
+    if drawn_edge(t.outer.left) is .Some(e) { draw_edge(e, left, y, left, top, mut out) }
+    if drawn_edge(t.outer.right) is .Some(e) { draw_edge(e, x1, y, x1, top, mut out) }
+}
+
+priv fn height_over(parts: [RowPart], i: u64, tall: u64) -> f64 {
+    let h: f64 = 0.0
+    let r = parts[i].row
+    for k in i..parts.len() { if parts[k].row < r + tall && parts[k].row >= r { h += parts[k].h } else { break } }
+    h
+}
+
+priv fn draw_cell(src: Source, shelf: Shelf, t: PlacedTable, c: PlacedCell, lead: f64, exact: bool, from: u64, to: u64, left: f64, top: f64, h: f64, depth: u32, mut book: layout.Book, mut out: page.Page) needs { layout.FontFiles } {
+    let x = left + c.x + c.pads[0] + t.gap / 2.0
+    let st: view Stack = c.stack
+    let inner = h - lead - c.pads[1] - c.pads[3]
+    let tall: f64 = if from == 0 && to >= st.strips.len() { st.h } else if to > from { st.strips[to - 1].y + st.strips[to - 1].h - st.strips[from].y } else { 0.0 }
+    if exact {
+        out.ops.push(.Save)
+        out.ops.push(.Clip { cmds: moved(box_path(c.w, h), page.translate(left + c.x, top)), rule: .NonZero })
+    }
+    if c.turn is .None {
+        let shift = match c.anchor { .Top => 0.0, .Center => std.f64.max((inner - tall) / 2.0, 0.0), .Bottom => std.f64.max(inner - tall, 0.0) }
+        draw_stack(src, shelf, st, from, to, x, top + lead + c.pads[1] + shift, depth, mut book, mut out)
+    } else {
+        // Turned text is as wide as the cell is tall.
+        let p = page.Page { w: st.w, h: c.w }
+        let spare = std.f64.max(c.w - st.h, 0.0)
+        let shift = match c.anchor { .Top => 0.0, .Center => spare / 2.0, .Bottom => spare }
+        draw_stack(src, shelf, st, from, to, 0.0, shift, depth, mut book, mut p)
+        let y0 = top + lead + c.pads[1]
+        let m = if c.turn is .Up { page.Matrix { a: 0.0, b: -1.0, c: 1.0, d: 0.0, e: left + c.x, f: y0 + std.f64.max(inner, st.w) } } else { page.Matrix { a: 0.0, b: 1.0, c: -1.0, d: 0.0, e: left + c.x + c.w, f: y0 } }
+        add_page(p, m, mut out)
+    }
+    if exact { out.ops.push(.Restore) }
+    if drawn_edge(c.fall) is .Some(e) { stroke([.Move { x: left + c.x, y: top }, .Line { x: left + c.x + c.w, y: top + h }], e.width, [], e.color ?? BLACK, mut out) }
+    if drawn_edge(c.rise) is .Some(e) { stroke([.Move { x: left + c.x + c.w, y: top }, .Line { x: left + c.x, y: top + h }], e.width, [], e.color ?? BLACK, mut out) }
+}
