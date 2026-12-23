@@ -292,49 +292,7 @@ If you close Paperview or open another file with unsaved items, it asks first.
 
 ## Shortcuts
 
-F1, or **⋯** and **Keyboard shortcuts**, shows these in the app.
-
-| Keys | Action |
-| --- | --- |
-| Ctrl+O | Open a file or folder |
-| Ctrl+P | Quick open, and search inside files |
-| Ctrl+D | Compare with another file |
-| F7, Shift+F7 | Next and previous change |
-| Ctrl+W | Close the file |
-| Ctrl+Tab | Flip between the last two files |
-| ← → | Previous and next file in the list, sideways on a page wider than the window, or 5 seconds back or on in a [video](#videos-and-music) |
-| Alt+← Alt+→, mouse side buttons | Back and forward |
-| Ctrl+F | Find in the document |
-| F3, Shift+F3 | Next and previous match |
-| Ctrl+Shift+U | Read aloud |
-| Ctrl+Shift+G | Go to page |
-| Ctrl+B | Show or hide the sidebar |
-| Ctrl+Shift+F | Search files in the sidebar |
-| Ctrl+G | Browse the folder, or back to the file |
-| Alt+↑ | Up: the file's folder, then the one it's in |
-| Ctrl+Shift+O | Put the folder you're browsing in the sidebar |
-| Ctrl+Shift+V | HTML files: the page or its code |
-| Ctrl+Shift+N | New folder |
-| Ctrl+X, Ctrl+V | Move: cut, then paste in another folder |
-| Ctrl+M | Move to a folder picked by name |
-| Ctrl+Z | Undo the last move |
-| Ctrl+H | Hide the selected folder |
-| Ctrl+Shift+H | Hide every folder with the selected folder's name |
-| Ctrl+Alt+H | Show hidden folders, or leave them out again |
-| Ctrl+I | Details |
-| F5 | Read the open file and the folder again |
-| Shift+F5 | Present |
-| Ctrl+=, Ctrl+-, pinch, Ctrl+wheel | Zoom |
-| Ctrl+0 | Fit to the window |
-| Ctrl+1 | Actual size |
-| Ctrl+C | Copy the open picture, or the selected text |
-| Ctrl+R, Ctrl+Shift+R | Turn a picture or PDF |
-| F11 | Full screen |
-| Ctrl+S | Save |
-| Ctrl+E | Edit a text file, or export a document as PDF |
-| Ctrl+Shift+P | Print |
-| Delete | Remove the selected item |
-| Esc | Deselect |
+Press F1, or choose **Keyboard shortcuts** under **⋯**, for the list. The menus show them too.
 
 ## What looks different from Office
 
