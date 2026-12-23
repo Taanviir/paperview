@@ -1,0 +1,370 @@
+/// Text to placed glyphs: Arabic joining, ligatures, kerning and mark placement.
+namespace font
+
+/// A glyph placed by `shape`. `advance`, `dx` and `dy` are in ems: draw the glyph at the pen moved
+/// by (dx, dy), then move the pen by `advance`. `at` is the byte in the text its character starts at.
+@derive(Copy, Eq, Show)
+pub struct Shaped { pub gid: u32, pub advance: f64, pub dx: f64 = 0.0, pub dy: f64 = 0.0, pub at: u32 }
+
+/// Optional features of simple scripts such as Latin. Scripts that need shaping, such as Arabic,
+/// always get theirs.
+@derive(Copy, Eq, Show)
+pub struct Options { pub ligatures: bool = false, pub kerning: bool = false }
+
+/// Turns a run of text in one direction into glyphs in the order they are drawn, left to right.
+/// The caller splits text of mixed direction first, so digits inside Arabic are a run of their own.
+/// Ligatures and kerning of Latin text are off, as they are in Word unless a document asks.
+pub fn shape(f: Face, text: str, rtl: bool) -> Vec<Shaped> { shape_with(f, text, rtl, Options {}) }
+
+pub fn shape_with(f: Face, text: str, rtl: bool, o: Options) -> Vec<Shaped> {
+    let s = Shaper { rtl }
+    let script = Script { tag: 0x44464c54, complex: false }
+    let plain = !o.ligatures && !o.kerning
+    let at: u64 = 0
+    while at < text.len() {
+        let c = std.text.decode_char(text, at)
+        let cp: u32 = c.c
+        if script_of(cp) is .Some(found) && (script.tag == 0x44464c54 || (found.complex && !script.complex)) { script = found }
+        // Letters that stand alone in every font need none of the layout tables.
+        if !(cp < 0x300 || (cp >= 0x370 && cp < 0x483) || (cp >= 0x3000 && cp < 0xa000 && cp != 0x3099 && cp != 0x309a)) { plain = false }
+        if cp == 0xe33 || cp == 0xeb3 {
+            // Thai and Lao "am" is a ring over the letter before it, under any tone mark, and an "aa".
+            place_cell(new_cell(f, cp + 0x1a, at, rtl), mut s)
+            place_cell(new_cell(f, cp - 1, at, rtl), mut s)
+        } else {
+            place_cell(new_cell(f, cp, at, rtl), mut s)
+        }
+        at += c.len
+    }
+    s.limit = s.cells.len() * 8 + 1024
+    s.work_limit = s.cells.len() * 5000 + 200_000
+    if !plain && f.layout.gsub.len > 0 { substitute_all(f, script, o, mut s) }
+    for c in mut s.cells { c.advance = advance_units(f, c.gid) }
+    if !plain { position_all(f, script, o, mut s) }
+    let out: Vec<Shaped> = Vec.with_capacity<Shaped>(s.cells.len())
+    for c in s.cells {
+        if is_ignorable(c.cp) && c.untouched { continue }
+        out.push(Shaped { gid: c.gid, advance: c.advance.to_f64() * f.unit, dx: c.dx.to_f64() * f.unit, dy: c.dy.to_f64() * f.unit, at: c.at })
+    }
+    if rtl { out.reverse() }
+    out
+}
+
+priv fn new_cell(f: Face, cp: u32, at: u64, rtl: bool) -> Cell {
+    let cell = Cell { cp, at: at.to_u32() }
+    set_glyph(f, mut cell, f.glyph(if rtl { mirrored(cp) } else { cp }))
+    cell.hidden = is_ignorable(cp) && cp != 0x200c
+    cell
+}
+
+/// Adds a cell, putting marks on one letter in the order fonts expect whatever order they were
+/// typed in.
+priv fn place_cell(c: Cell, mut s: Shaper) {
+    s.cells.push(c)
+    let rank = mark_rank(c.cp)
+    if rank == 0 { return }
+    let i = s.cells.len() - 1
+    let least = if i > 32 { i - 32 } else { 0 }
+    while i > least && mark_rank(s.cells[i - 1].cp) > rank {
+        s.cells.swap(i - 1, i)
+        i -= 1
+    }
+}
+
+/// Unicode combining classes, renumbered as HarfBuzz does: shadda before vowels, and the Hebrew
+/// points of a letter before its vowels. 0 means a character is not moved.
+priv fn mark_rank(cp: u32) -> u32 {
+    if cp >= 0x5b0 && cp <= 0x5c2 {
+        return match cp {
+            0x5b0 => 22
+            0x5b1 => 15
+            0x5b2 => 16
+            0x5b3 => 17
+            0x5b4 => 23
+            0x5b5 => 18
+            0x5b6 => 19
+            0x5b7 => 20
+            0x5b8 => 21
+            0x5b9 | 0x5ba => 14
+            0x5bb => 24
+            0x5bc => 12
+            0x5bd => 25
+            0x5bf => 13
+            0x5c1 => 10
+            0x5c2 => 11
+            _ => 0
+        }
+    }
+    if cp >= 0x64b && cp <= 0x65f {
+        return match cp {
+            0x64b => 28
+            0x64c => 29
+            0x64d => 30
+            0x64e => 31
+            0x64f => 32
+            0x650 => 33
+            0x651 => 27
+            0x652 => 34
+            0x655 => 25
+            0x654 | 0x658 => 26
+            0x656 | 0x65c | 0x65f => 220
+            _ => 230
+        }
+    }
+    if cp == 0x670 { return 35 }
+    if cp >= 0x6d6 && cp <= 0x6ed {
+        return match cp {
+            0x6e3 => 25
+            0x6dc | 0x6e7 | 0x6e8 => 26
+            0x6ea | 0x6ed => 220
+            0x6dd | 0x6de | 0x6e5 | 0x6e6 | 0x6e9 => 0
+            _ => 230
+        }
+    }
+    if cp == 0xe4d || cp == 0xecd { return 106 }
+    if (cp >= 0xe48 && cp <= 0xe4b) || (cp >= 0xec8 && cp <= 0xecb) { return 107 }
+    0
+}
+
+@derive(Copy)
+priv struct Script { tag: u32, tag2: u32 = 0, complex: bool }
+
+priv const FORM_ANY: u32 = 1
+priv const FORM_ISOL: u32 = 2
+priv const FORM_FINA: u32 = 4
+priv const FORM_MEDI: u32 = 8
+priv const FORM_INIT: u32 = 16
+
+/// One glyph while it is being shaped, in the order of the text.
+@derive(Copy)
+priv struct Cell {
+    gid: u32 = 0
+    cp: u32
+    at: u32
+    /// 1 is a base, 2 a ligature, 3 a mark, 4 a component.
+    class: u32 = 0
+    attach_class: u32 = 0
+    forms: u32 = 1
+    /// The ligature this came from, and which part of it a mark belongs to.
+    ligature: u32 = 0
+    part: u32 = 0
+    hidden: bool = false
+    untouched: bool = true
+    advance: i32 = 0
+    dx: i32 = 0
+    dy: i32 = 0
+    /// One past the cell this hangs from, 0 for none.
+    parent: u64 = 0
+    cursive: bool = false
+}
+
+priv struct Shaper {
+    cells: Vec<Cell> = []
+    rtl: bool
+    gpos: bool = false
+    ligatures: u32 = 0
+    /// Steps taken, and the most a broken or hostile font may take.
+    work: u64 = 0
+    work_limit: u64 = 0
+    /// The most cells substitution may grow the text to.
+    limit: u64 = 0
+}
+
+priv fn advance_units(f: Face, gid: u32) -> i32 {
+    if f.long_metrics > 0 && gid < f.count {
+        return u16_at(f.data, f.hmtx.at + std.num.min<u32>(gid, f.long_metrics - 1).to_u64() * 4).to_i32()
+    }
+    if f.unit > 0.0 { (f.advance(gid) / f.unit).round().to_i32() } else { 0 }
+}
+
+priv fn set_glyph(f: Face, mut c: Cell, gid: u32) {
+    c.gid = gid
+    c.hidden = false
+    if f.layout.glyph_classes > 0 {
+        c.class = class_of(f.data, f.layout.glyph_classes, gid)
+    } else if c.class == 0 {
+        c.class = if joining_of(c.cp) == 'T' { 3 } else { 1 }
+    }
+    if c.class == 3 { c.attach_class = class_of(f.data, f.layout.attach_classes, gid) }
+}
+
+/// Characters that steer layout but are never seen.
+priv fn is_ignorable(cp: u32) -> bool {
+    (cp >= 0x200b && cp <= 0x200f) || (cp >= 0x202a && cp <= 0x202e) || (cp >= 0x2060 && cp <= 0x206f) || (cp >= 0xfe00 && cp <= 0xfe0f) || cp == 0xfeff || cp == 0x61c || cp == 0x34f || (cp >= 0xe0000 && cp <= 0xe0fff)
+}
+
+priv fn mirrored(cp: u32) -> u32 {
+    match cp {
+        0x28 => 0x29
+        0x29 => 0x28
+        0x5b => 0x5d
+        0x5d => 0x5b
+        0x7b => 0x7d
+        0x7d => 0x7b
+        0x3c => 0x3e
+        0x3e => 0x3c
+        0xab => 0xbb
+        0xbb => 0xab
+        0x2039 => 0x203a
+        0x203a => 0x2039
+        0x2264 => 0x2265
+        0x2265 => 0x2264
+        _ => cp
+    }
+}
+
+priv fn script_of(cp: u32) -> Option<Script> {
+    if cp < 0x41 || (cp >= 0x5b && cp < 0x61) || (cp >= 0x7b && cp < 0xc0) { return .None }
+    if cp < 0x250 { return .Some(Script { tag: 0x6c61746e, complex: false }) }
+    if cp >= 0x370 && cp < 0x400 { return .Some(Script { tag: 0x6772656b, complex: false }) }
+    if cp >= 0x400 && cp < 0x530 { return .Some(Script { tag: 0x6379726c, complex: false }) }
+    if cp >= 0x591 && cp < 0x600 { return .Some(Script { tag: 0x68656272, complex: true }) }
+    if (cp >= 0x620 && cp < 0x700) || (cp >= 0x750 && cp < 0x780) || (cp >= 0x870 && cp < 0x900) || (cp >= 0xfb50 && cp < 0xfe00) || (cp >= 0xfe70 && cp < 0xfeff) { return .Some(Script { tag: 0x61726162, complex: true }) }
+    if cp >= 0x700 && cp < 0x750 { return .Some(Script { tag: 0x73797263, complex: true }) }
+    if cp >= 0x780 && cp < 0x7c0 { return .Some(Script { tag: 0x74686161, complex: true }) }
+    if cp >= 0x7c0 && cp < 0x800 { return .Some(Script { tag: 0x6e6b6f20, complex: true }) }
+    if cp >= 0x900 && cp < 0x980 { return .Some(Script { tag: 0x64657632, tag2: 0x64657661, complex: true }) }
+    if cp >= 0x980 && cp < 0xa00 { return .Some(Script { tag: 0x626e6732, tag2: 0x62656e67, complex: true }) }
+    if cp >= 0xe00 && cp < 0xe80 { return .Some(Script { tag: 0x74686169, complex: true }) }
+    if cp >= 0xe80 && cp < 0xf00 { return .Some(Script { tag: 0x6c616f20, complex: true }) }
+    if cp >= 0x3040 && cp < 0x3100 { return .Some(Script { tag: 0x6b616e61, complex: false }) }
+    if cp >= 0x3400 && cp < 0xa000 { return .Some(Script { tag: 0x68616e69, complex: false }) }
+    if (cp >= 0xac00 && cp < 0xd7b0) || (cp >= 0x1100 && cp < 0x1200) { return .Some(Script { tag: 0x68616e67, complex: false }) }
+    .None
+}
+
+priv fn joining_of(cp: u32) -> u8 {
+    if cp >= 0x600 && cp < 0x900 { return JOINING.byte((cp - 0x600).to_u64()) }
+    if cp == 0x200d { return 'C' }
+    if cp == 0x200c { return 'U' }
+    if (cp >= 0x300 && cp < 0x370) || (cp >= 0xfe20 && cp < 0xfe30) || is_ignorable(cp) || (cp >= 0x591 && cp <= 0x5bd) || cp == 0x5bf || cp == 0x5c1 || cp == 0x5c2 || cp == 0x5c4 || cp == 0x5c5 || cp == 0x5c7 { return 'T' }
+    'U'
+}
+
+/// Picks the isolated, initial, medial or final form of each joining letter.
+priv fn join_letters(mut s: Shaper) {
+    let last: Option<u64> = .None
+    let open = false
+    for i in 0..s.cells.len() {
+        let kind = joining_of(s.cells[i].cp)
+        if kind == 'T' { continue }
+        let takes = kind == 'R' || kind == 'D' || kind == 'C'
+        let letter = kind == 'R' || kind == 'D' || kind == 'L'
+        if open && takes {
+            if last is .Some(p) {
+                if s.cells[p].forms == (FORM_ANY | FORM_ISOL) { s.cells[p].forms = FORM_ANY | FORM_INIT }
+                if s.cells[p].forms == (FORM_ANY | FORM_FINA) { s.cells[p].forms = FORM_ANY | FORM_MEDI }
+            }
+            if letter { s.cells[i].forms = FORM_ANY | FORM_FINA }
+        } else if letter {
+            s.cells[i].forms = FORM_ANY | FORM_ISOL
+        }
+        last = .Some(i)
+        open = kind == 'D' || kind == 'L' || kind == 'C'
+    }
+}
+
+// ---- which lookups run ----
+
+@derive(Copy)
+priv struct Step { lookup: u32, forms: u32 }
+
+/// Runs the lookups of some features together, in the font's own order.
+priv fn run_features(f: Face, t: Table, script: Script, features: [(u32, u32)], mut s: Shaper) {
+    let steps: Vec<Step> = []
+    for want in features {
+        for i in feature_lookups(f.data, t, [script.tag, script.tag2], want.0) {
+            let known = false
+            for k in 0..steps.len() {
+                if steps[k].lookup == i {
+                    steps[k].forms = steps[k].forms | want.1
+                    known = true
+                }
+            }
+            if !known { steps.push(Step { lookup: i, forms: want.1 }) }
+        }
+    }
+    steps.sort_by { a, b => a.lookup.cmp(b.lookup) }
+    for step in steps { run_lookup(f, lookup_at(f.data, t, step.lookup), step.forms, mut s) }
+}
+
+priv fn substitute_all(f: Face, script: Script, o: Options, mut s: Shaper) {
+    let t = f.layout.gsub
+    let joins = script.tag == 0x61726162 || script.tag == 0x73797263 || script.tag == 0x6e6b6f20
+    // ccmp, locl
+    run_features(f, t, script, [(0x63636d70, FORM_ANY), (0x6c6f636c, FORM_ANY)], mut s)
+    if joins {
+        join_letters(mut s)
+        run_features(f, t, script, [(0x69736f6c, FORM_ISOL)], mut s)
+        run_features(f, t, script, [(0x66696e61, FORM_FINA)], mut s)
+        run_features(f, t, script, [(0x6d656469, FORM_MEDI)], mut s)
+        run_features(f, t, script, [(0x696e6974, FORM_INIT)], mut s)
+    }
+    // rlig, then rclt and calt, then liga, clig and mset
+    run_features(f, t, script, [(0x726c6967, FORM_ANY)], mut s)
+    if script.complex || o.ligatures {
+        if joins {
+            run_features(f, t, script, [(0x72636c74, FORM_ANY), (0x63616c74, FORM_ANY)], mut s)
+            run_features(f, t, script, [(0x6c696761, FORM_ANY), (0x636c6967, FORM_ANY), (0x6d736574, FORM_ANY)], mut s)
+        } else {
+            run_features(f, t, script, [(0x72636c74, FORM_ANY), (0x63616c74, FORM_ANY), (0x6c696761, FORM_ANY), (0x636c6967, FORM_ANY)], mut s)
+        }
+    }
+}
+
+priv fn position_all(f: Face, script: Script, o: Options, mut s: Shaper) {
+    let t = f.layout.gpos
+    let kerning = o.kerning || script.complex
+    s.gpos = true
+    if t.len > 0 {
+        // curs, dist, abvm, blwm, mark, mkmk, and kern
+        let marks: [(u32, u32); 6] = [(0x63757273, FORM_ANY), (0x64697374, FORM_ANY), (0x6162766d, FORM_ANY), (0x626c776d, FORM_ANY), (0x6d61726b, FORM_ANY), (0x6d6b6d6b, FORM_ANY)]
+        if kerning {
+            run_features(f, t, script, [marks[0], marks[1], marks[2], marks[3], marks[4], marks[5], (0x6b65726e, FORM_ANY)], mut s)
+        } else {
+            run_features(f, t, script, marks, mut s)
+        }
+    }
+    if kerning && !s.rtl && f.layout.kern_lookups.len() == 0 && f.kern.len > 0 {
+        for i in 1..s.cells.len() {
+            s.cells[i - 1].advance += kern_pair(f.data, f.kern, s.cells[i - 1].gid, s.cells[i].gid)
+        }
+    }
+    if f.layout.glyph_classes > 0 || t.len > 0 {
+        for i in 0..s.cells.len() {
+            if s.cells[i].class == 3 { s.cells[i].advance = 0 }
+        }
+    }
+    hang_marks(mut s)
+}
+
+/// Moves each glyph that hangs from another along with it.
+priv fn hang_marks(mut s: Shaper) {
+    let path: Vec<u64> = []
+    for start in 0..s.cells.len() {
+        path.clear()
+        let i = start
+        while s.cells[i].parent > 0 {
+            path.push(i)
+            let up = s.cells[i].parent - 1
+            // Clearing the link as it is followed keeps a circle of parents from looping.
+            s.cells[i].parent = 0
+            path.push(up)
+            i = up
+        }
+        while path.len() >= 2 {
+            let up = path[path.len() - 1]
+            let k = path[path.len() - 2]
+            path.truncate(path.len() - 2)
+            s.cells[k].dy += s.cells[up].dy
+            if s.cells[k].cursive { continue }
+            s.cells[k].dx += s.cells[up].dx
+            if up >= k { continue }
+            if s.rtl {
+                for j in up + 1..k + 1 { s.cells[k].dx += s.cells[j].advance }
+            } else {
+                for j in up..k { s.cells[k].dx -= s.cells[j].advance }
+            }
+        }
+    }
+}

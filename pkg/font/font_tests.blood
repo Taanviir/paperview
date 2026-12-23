@@ -1,0 +1,175 @@
+namespace font
+
+priv fn tiny(hex: str) -> Face fails { Error } {
+    Face.parse(std.text.from_hex(hex) ?? [], 0)?
+}
+
+priv fn drawing(f: Face, gid: u32) -> str {
+    let out = svg.path_buf_new(16)
+    f.outline(gid, mut out)
+    let s = ""
+    for c in out.cmds {
+        match c {
+            .Move { x, y } => s.push("M${mil(x)},${mil(y)} ")
+            .Line { x, y } => s.push("L${mil(x)},${mil(y)} ")
+            .Quad { cx, cy, x, y } => s.push("Q${mil(cx)},${mil(cy)},${mil(x)},${mil(y)} ")
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => s.push("C${mil(c1x)},${mil(c1y)},${mil(c2x)},${mil(c2y)},${mil(x)},${mil(y)} ")
+            .Close => s.push("Z ")
+        }
+    }
+    s.trim()
+}
+
+/// Thousandths of an em.
+priv fn mil(x: f64) -> i64 { (x * 1000.0).round().to_i64() }
+
+test "truetype metrics, names and characters" {
+    let f = tiny(TINY_TTF)?
+    assert f.count() == 14
+    assert f.family() == "Tiny Test"
+    assert f.is_bold() && !f.is_italic()
+    assert mil(f.ascent()) == 900 && mil(f.descent()) == 250 && mil(f.line_gap()) == 150
+    assert mil(f.cap_height()) == 700
+    assert f.glyph(0x41) == 2 && f.glyph(0x1f600) == 3 && f.glyph(0x42) == 0
+    assert f.glyph(0xa0) == f.glyph(0x20)
+    assert f.glyph_named("Aacute") == 5 && f.glyph_named("nothing") == 0
+    assert f.name_of(8) == "f_i"
+    assert mil(f.advance(2)) == 502 && f.advance(99) == 0.0
+    assert mil(f.kern(2, 3)) == -80 && f.kern(3, 2) == 0.0
+}
+
+test "truetype outlines, curves and composites" {
+    let f = tiny(TINY_TTF)?
+    assert drawing(f, 2) == "M50,0 L50,700 L452,700 L452,0 Z"
+    assert drawing(f, 3) == "M0,0 Q0,700,250,700 Q500,700,500,0 Z"
+    assert drawing(f, 5) == "M50,0 L50,700 L452,700 L452,0 Z M125,700 L125,1050 L327,1050 L327,700 Z"
+    assert drawing(f, 1) == "" && drawing(f, 500) == ""
+}
+
+test "bare cff: widths, hints, subroutines and flexes" {
+    let f = tiny(TINY_CFF)?
+    assert f.family() == "Tiny Test" && f.is_italic() && !f.is_bold()
+    let a = f.glyph(0x41)
+    assert a == f.glyph_named("A") && a == f.glyph_code(65)
+    assert mil(f.advance(a)) == 540 && mil(f.advance(1)) == 300
+    assert drawing(f, a) == "M50,0 L450,0 L450,700 L50,700 Z"
+    assert drawing(f, f.glyph_named("flexy")) == "M0,0 C10,0,30,30,70,30 C120,30,180,0,250,0 C255,5,260,10,265,15 C270,20,275,25,250,34 Z"
+    assert !f.is_cid() && f.glyph_cid(3) == 3 && f.glyph_cid(50) == 0
+}
+
+test "type 1 in both wrappers" {
+    for hex in [TINY_PFB, TINY_PFA] {
+        let f = tiny(hex)?
+        assert f.count() == 5 && f.family() == "Tiny Test" && f.is_bold()
+        assert f.name_of(0) == ".notdef"
+        let a = f.glyph_named("A")
+        assert a != 0 && f.glyph(0x41) == a && f.glyph_code(65) == a
+        assert f.glyph_code(66) == f.glyph_named("flexy") && f.glyph_code(67) == 0
+        assert mil(f.advance(a)) == 540
+        assert drawing(f, a) == "M50,0 L450,0 L450,700 L50,700 Z"
+        // seac puts the accent at adx, less its own side bearing, from the letter's.
+        assert drawing(f, f.glyph_named("Aacute")) == "M50,0 L450,0 L450,700 L50,700 Z M700,200 L800,200 L800,300 Z"
+        assert drawing(f, f.glyph_named("flexy")) == "M100,0 C110,0,130,10,150,10 C170,10,190,0,200,0 L200,100 Z"
+    }
+}
+
+/// The bytes of the tiny font with one table's tag spoilt, so the font has no such table.
+priv fn without(tag: str) -> Vec<u8> {
+    let d = std.text.from_hex(TINY_TTF) ?? []
+    let at = std.bytes.find(d, 0, d.len(), std.bytes.of_str(tag))
+    d[at] = '?'
+    d
+}
+
+test "subset fonts may lack most tables" {
+    for tag in ["cmap", "name", "OS/2", "post", "hmtx", "hhea", "GPOS", "GSUB", "GDEF", "head", "maxp"] {
+        let f = Face.parse(without(tag), 0)?
+        assert f.count() == 14
+        assert drawing(f, 3).starts_with("M")
+        assert f.ascent() > 0.0
+    }
+    let bare = Face.parse(without("cmap"), 0)?
+    assert bare.glyph_symbol(2) == 2
+    assert bare.glyph(0x41) == 2
+}
+
+test "bytes that are not a font" {
+    assert (try tiny("")).is_err()
+    assert (try tiny("00010000")).is_err()
+    assert (try tiny("74746366000100000000000200000014")).is_err()
+    assert (try Face.parse(std.text.from_hex(TINY_TTF) ?? [], 1)).is_err()
+    assert face_count(std.text.from_hex(TINY_TTF) ?? []) == 1
+    assert face_count(b"hello") == 0
+}
+
+test "damaged fonts never trap" {
+    let read: u64 = 0
+    for hex in [TINY_TTF, TINY_CFF, TINY_PFB, TINY_PFA] {
+        let whole = std.text.from_hex(hex) ?? []
+        for i in 0..whole.len() {
+            let d = whole.clone()
+            d[i] = d[i] ^ 0xff
+            if i % 7 == 0 { d.truncate(i) }
+            let l = Library.new()
+            l.add("x", d)
+            let .Some(f) = (try Face.parse(move d, 0)).ok() else { continue }
+            read += 1
+            for g in 0..std.num.min<u32>(f.count(), 16) {
+                let _ = drawing(f, g)
+                let _ = f.advance(g)
+            }
+            let _ = shape_with(f, "fi AV بَبب", true, Options { ligatures: true, kerning: true })
+        }
+    }
+    assert read > 1000
+}
+
+test "arabic letters join and carry their marks" {
+    let f = tiny(TINY_TTF)?
+    let run = shape(f, "بببَ", true)
+    // Drawn left to right: the mark and the last letter come first.
+    assert [g.gid for g in run] == [13, 12, 11, 10]
+    assert [g.at for g in run] == [6, 4, 2, 0]
+    assert run[0].advance == 0.0
+    assert mil(run[0].dx) == -50 && mil(run[0].dy) == 700
+    assert shape(f, "ب", true)[0].gid == 9
+    assert [g.gid for g in shape(f, "ب ب", true)] == [9, 1, 9]
+    // A zero-width non-joiner parts two letters and is not drawn.
+    assert [g.gid for g in shape(f, "ب‌ب", true)] == [9, 9]
+}
+
+test "ligatures and kerning wait to be asked for" {
+    let f = tiny(TINY_TTF)?
+    assert [g.gid for g in shape(f, "fiAV", false)] == [6, 7, 2, 3]
+    let run = shape_with(f, "fiAV", false, Options { ligatures: true, kerning: true })
+    assert [g.gid for g in run] == [8, 2, 3]
+    assert [g.at for g in run] == [0, 2, 3]
+    assert mil(run[1].advance) == 422
+    assert shape(f, "", false).len() == 0
+}
+
+test "library finds families, styles and lookalikes" {
+    let l = Library.new()
+    l.add("tiny.ttf", std.text.from_hex(TINY_TTF) ?? [])
+    assert l.find("ABCDEF+TinyTest-Bold", false, false) == .Some(("tiny.ttf", 0u32, false, false))
+    assert l.find("Tiny Test", true, true) == .Some(("tiny.ttf", 0u32, false, true))
+    assert l.find("Helvetica", false, false).is_none()
+    enter(mut l, Entry { path: "arial.ttf", index: 0, bold: false, italic: false, weight: 400 }, ["Arial"])
+    enter(mut l, Entry { path: "arialbd.ttf", index: 0, bold: true, italic: false, weight: 700 }, ["Arial", "Arial Bold"])
+    enter(mut l, Entry { path: "simsun.ttc", index: 1, bold: false, italic: false, weight: 400 }, ["SimSun", "宋体"])
+    assert l.find("Helvetica-Bold", false, false) == .Some(("arialbd.ttf", 0u32, false, false))
+    assert l.find("Arial,BoldItalic", false, false) == .Some(("arialbd.ttf", 0u32, false, true))
+    assert l.find("宋体", true, false) == .Some(("simsun.ttc", 1u32, true, false))
+    assert l.find("sans-serif", false, false) == .Some(("arial.ttf", 0u32, false, false))
+    assert l.find("No Such Font", false, false).is_none() && l.find("", false, false).is_none()
+    assert l.fallbacks(0x4e2d, false, false).len() == 1
+}
+
+test "a list of fonts comes back as it was written, and not for other files" {
+    let l = Library.new()
+    l.add("C:\\Fonts\\one.ttf", std.text.from_hex(TINY_TTF) ?? [])
+    let text = l.write("7")
+    let .Some(back) = Library.read(text, "7") else { assert false; return }
+    assert back.write("7") == text && !back.is_empty()
+    assert Library.read(text, "8").is_none() && Library.read("", "7").is_none() && Library.read("fonts 1 7\nN\ta\t9\n", "7").is_none()
+}

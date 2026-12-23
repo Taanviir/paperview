@@ -1,0 +1,35 @@
+/// Big-endian reads that answer 0 past the end, so a wrong offset in a font can not trap.
+namespace font
+
+@derive(Copy)
+priv struct Table { at: u64 = 0, len: u64 = 0 }
+
+@inline
+priv fn u8_at(d: [u8], at: u64) -> u32 {
+    if at < d.len() { d[at].to_u32() } else { 0 }
+}
+
+@inline
+priv fn u16_at(d: [u8], at: u64) -> u32 {
+    if at < d.len() && d.len() - at >= 2 { std.bytes.load_u16_be(d, at).to_u32() } else { 0 }
+}
+
+@inline
+priv fn i16_at(d: [u8], at: u64) -> i32 {
+    if at < d.len() && d.len() - at >= 2 { std.bytes.load_i16_be(d, at).to_i32() } else { 0 }
+}
+
+@inline
+priv fn u32_at(d: [u8], at: u64) -> u32 {
+    if at < d.len() && d.len() - at >= 4 { std.bytes.load_u32_be(d, at) } else { 0 }
+}
+
+/// The part of `len` bytes from `at` that the data really has.
+priv fn clamp_table(d: [u8], at: u64, len: u64) -> Table {
+    if at >= d.len() { return Table {} }
+    Table { at, len: std.num.min<u64>(len, d.len() - at) }
+}
+
+priv fn view_table(d: [u8], t: Table) -> [u8] from { d } {
+    if t.at > d.len() || t.len > d.len() - t.at { d[0..0] } else { d[t.at..t.at + t.len] }
+}

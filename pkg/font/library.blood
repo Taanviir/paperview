@@ -1,0 +1,266 @@
+/// The fonts installed on a computer, found by the names documents use for them.
+namespace font
+
+priv struct Entry { path: str, index: u32, bold: bool, italic: bool, weight: i32 }
+
+pub struct Library {
+    priv faces: Vec<Entry> = []
+    /// Faces by family, full and PostScript name in every language, folded by `name_key`.
+    priv names: Map<str, Vec<u32>> = Map.new<str, Vec<u32>>()
+}
+
+pub fn Library.new() -> Library { Library {} }
+
+pub fn Library.is_empty(l: Library) -> bool { l.faces.len() == 0 }
+
+/// Lists every face of a font file. Reads names and styles only, so a mapped file is enough. Data
+/// that is not a font adds nothing.
+pub fn Library.add(mut l: Library, path: str, data: [u8]) {
+    if is_type1(data) {
+        let clear = data[0..std.bytes.find(data, 0, data.len(), b"eexec")]
+        let ps_name = key_text(clear, b"/FontName")
+        let weight: i32 = if says_bold(ps_name) || says_bold(key_text(clear, b"/Weight")) { 700 } else { 400 }
+        enter(mut l, Entry { path: path.clone(), index: 0, bold: weight == 700, italic: says_italic(ps_name), weight }, [ps_name, key_text(clear, b"/FamilyName")])
+        return
+    }
+    let collection = u32_at(data, 0) == 0x74746366
+    for index in 0..face_count(data) {
+        let at: u64 = if collection { u32_at(data, 12 + index.to_u64() * 4).to_u64() } else { 0 }
+        let names = find_table(data, at, 0x6e616d65)
+        let os2 = find_table(data, at, 0x4f532f32)
+        let head = find_table(data, at, 0x68656164)
+        let selection: u32 = if os2.len >= 64 { u16_at(data, os2.at + 62) } else { 0 }
+        let style: u32 = if head.len >= 46 { u16_at(data, head.at + 44) } else { 0 }
+        let bold = (selection & 32) != 0 || (style & 1) != 0
+        let weight = if os2.len >= 6 { u16_at(data, os2.at + 4).to_i32() } else if bold { 700 } else { 400 }
+        let known: Vec<str> = []
+        for i in 0..name_rows(data, names) {
+            let r = name_row(data, names, i)
+            if r.id == 1 || r.id == 4 || r.id == 6 || r.id == 16 { known.push(decode_name(data, r.platform, r.text)) }
+        }
+        enter(mut l, Entry { path: path.clone(), index, bold: bold || weight >= 600, italic: (selection & 1) != 0 || (style & 2) != 0, weight }, known)
+    }
+}
+
+priv fn enter(mut l: Library, move e: Entry, names: [str]) {
+    let id = l.faces.len().to_u32()
+    l.faces.push(move e)
+    for n in names {
+        let key = name_key(n)
+        if key.len() == 0 { continue }
+        let list = l.names.lookup(key) ?? []
+        if !list.contains(id) {
+            list.push(id)
+            l.names.insert(move key, move list)
+        }
+    }
+}
+
+/// The list as text, for `read` to bring back while `stamp` still says it's right.
+pub fn Library.write(l: Library, stamp: str) -> str {
+    let out = "fonts 1 $stamp\n"
+    for e in l.faces { out.push("F\t${e.path}\t${e.index}\t${e.bold}\t${e.italic}\t${e.weight}\n") }
+    for (key, ids) in l.names.entries() {
+        out.push("N\t$key")
+        for id in ids { out.push("\t$id") }
+        out.push("\n")
+    }
+    out
+}
+
+/// None when the text is damaged, or was written for another stamp.
+pub fn Library.read(text: str, stamp: str) -> Option<Library> {
+    let l = Library {}
+    let first = true
+    for line in text.split("\n") {
+        if first { if line != "fonts 1 $stamp" { return .None }; first = false; continue }
+        if line == "" { continue }
+        let parts: Vec<str> = []
+        for w in line.split("\t") { parts.push(w.clone()) }
+        if parts[0] == "F" && parts.len() == 6 {
+            let index: Option<u64> = try std.num.parse_u64(parts[2])
+            let weight: Option<u64> = try std.num.parse_u64(parts[5])
+            let (.Some(i), .Some(w)) = (index, weight) else { return .None }
+            l.faces.push(Entry { path: parts[1].clone(), index: i.to_u32(), bold: parts[3] == "true", italic: parts[4] == "true", weight: w.to_i32() })
+        } else if parts[0] == "N" && parts.len() > 2 {
+            let ids: Vec<u32> = []
+            for k in 2..parts.len() {
+                let id: Option<u64> = try std.num.parse_u64(parts[k])
+                let .Some(x) = id else { return .None }
+                if x >= l.faces.len() { return .None }
+                ids.push(x.to_u32())
+            }
+            l.names.insert(parts[1].clone(), move ids)
+        } else { return .None }
+    }
+    if first || l.faces.is_empty() { .None } else { .Some(move l) }
+}
+
+/// Finds a face for a family name out of a document: its path, its index in the file, and whether
+/// bold and italic have to be faked. Takes names as PDF writes them (`ABCDEF+Arial-BoldMT`) and
+/// falls back to a lookalike for well-known fonts that are missing. `serif`, `sans-serif` and
+/// `monospace` work as names, for a caller that gets nothing and wants a last resort.
+pub fn Library.find(l: Library, family: str, bold: bool, italic: bool) -> Option<(str, u32, bool, bool)> {
+    let key = name_key(family)
+    let b = bold
+    let i = italic
+    let faked: Option<(str, u32, bool, bool)> = .None
+    for _ in 0..8 {
+        let found = best_face(l, key, b, i)
+        if found.is_none() {
+            for other in substitutes(key) {
+                found = best_face(l, other, b, i)
+                if found.is_some() { break }
+            }
+        }
+        if found is .Some(x) {
+            // "Arial Bold" names one face, but asked for in italic it means Arial Bold Italic.
+            if !x.2 && !x.3 { return found }
+            if faked.is_none() { faked = found.clone() }
+        }
+        let cut: u64 = 0
+        for s in STYLE_WORDS {
+            if key.len() > s.0.len() && key.ends_with(s.0) {
+                cut = s.0.len()
+                b = b || s.1
+                i = i || s.2
+                break
+            }
+        }
+        if cut == 0 || (faked.is_some() && (key.ends_with("black") || key.ends_with("heavy"))) { return faked }
+        key = key[0..key.len() - cut].clone()
+    }
+    faked
+}
+
+/// Faces likely to have a character that a document's own font lacks, best first. Check each with
+/// `Face.glyph`.
+pub fn Library.fallbacks(l: Library, cp: u32, bold: bool, italic: bool) -> Vec<(str, u32, bool, bool)> {
+    let out: Vec<(str, u32, bool, bool)> = []
+    for name in families_for(cp).split(",") {
+        if best_face(l, name, bold, italic) is .Some(found) { out.push(found) }
+    }
+    out
+}
+
+priv fn best_face(l: Library, key: str, bold: bool, italic: bool) -> Option<(str, u32, bool, bool)> {
+    let .Some(ids) = l.names.get_view(key) else { return .None }
+    let best: Option<u32> = .None
+    let best_cost: i32 = std.i32.MAX
+    let want: i32 = if bold { 700 } else { 400 }
+    for id in ids.view_of() {
+        let e = l.faces[id.to_u64()]
+        let cost: i32 = (e.weight - want).abs()
+        // A style that is missing can be faked, one that is not wanted can not be taken away.
+        if e.bold != bold { cost += if bold { 2000 } else { 8000 } }
+        if e.italic != italic { cost += if italic { 1500 } else { 8000 } }
+        if cost < best_cost {
+            best_cost = cost
+            best = .Some(id)
+        }
+    }
+    let .Some(id) = best else { return .None }
+    let e = l.faces[id.to_u64()]
+    .Some((e.path.clone(), e.index, bold && !e.bold, italic && !e.italic))
+}
+
+/// A name without case, spaces, punctuation or the prefix PDF gives a subset.
+priv fn name_key(name: str) -> str {
+    let b: [u8] = name
+    let from: u64 = 0
+    if b.len() > 7 && b[6] == '+' {
+        from = 7
+        for c in b[0..6] { if c < 'A' || c > 'Z' { from = 0 } }
+    }
+    if from < b.len() && b[from] == '@' { from += 1 }
+    let s = ""
+    for c in std.text.lower(name[from..]).chars() {
+        if c == ' ' || c == '-' || c == '_' || c == ',' || c == '.' || c == 0x3000 { continue }
+        // Full-width letters, as in the Japanese name of MS Mincho.
+        let plain: u32 = if c >= 0xff01 && c <= 0xff5e { c - 0xfee0 } else { c }
+        s.push_scalar(if plain >= 'A' && plain <= 'Z' { plain + 32 } else { plain })
+    }
+    s
+}
+
+/// Endings that can come off a name, and whether they mean bold or italic.
+priv const STYLE_WORDS: [(str, bool, bool); 27] = [
+    ("italic", false, true), ("oblique", false, true), ("semibold", true, false), ("demibold", true, false),
+    ("extrabold", true, false), ("bold", true, false), ("black", true, false), ("heavy", true, false), ("demi", true, false),
+    ("regular", false, false), ("normal", false, false), ("medium", false, false), ("light", false, false), ("book", false, false),
+    ("condensed", false, false), ("narrow", false, false), ("display", false, false), ("text", false, false),
+    ("psmt", false, false), ("mt", false, false), ("ps", false, false), ("std", false, false), ("pro", false, false),
+    ("lt", false, false), ("roman", false, false), ("w3", false, false), ("w6", true, false),
+]
+
+priv const SANS: str = "arial,segoeui,liberationsans,dejavusans"
+priv const SERIF: str = "timesnewroman,georgia,liberationserif,dejavuserif"
+priv const UI: str = "segoeui,arial,liberationsans"
+
+/// Names on the left, folded, are drawn with the first family on the right that is installed.
+priv const LOOKALIKES: [(str, str); 37] = [
+    ("helvetica,helveticaneue,arial,arialnova,nimbussans,nimbussansl,liberationsans,sansserif,swiss,geneva,microsoftsansserif,mssansserif,univers,akzidenzgrotesk", SANS),
+    ("times,timesnewroman,nimbusroman,nimbusromno9l,liberationserif,tms,serif,garamond,agaramond,adobegaramond,minion,baskerville,baskervilleoldface,centuryschoolbook,century,caslon,sabon,utopia,charter,cmr10,latinmodernroman,trajan,perpetua,bembo,didot,bodoni,hoeflertext,playfairdisplay,merriweather,lora,ptserif,librebaskerville,ebgaramond,crimsontext,notoserif,sourceserif", SERIF),
+    ("courier,couriernew,nimbusmono,nimbusmonl,liberationmono,lettergothic,monospace,ocrb", "couriernew,consolas,liberationmono,dejavusansmono"),
+    ("menlo,monaco,sfmono,sourcecode,cascadiacode,cascadiamono,firacode,jetbrainsmono,robotomono,ubuntumono,andalemono,lucidasanstypewriter,inconsolata,consolas,aptosmono,ibmplexmono,dejavusansmono", "consolas,cascadiamono,couriernew,liberationmono"),
+    ("symbol,standardsymbolsl", "symbol,segoeuisymbol"),
+    ("zapfdingbats,dingbats,itczapfdingbats,d050000l,wingdings2,wingdings3", "segoeuisymbol,wingdings"),
+    ("aptos,aptos(body),aptos(headings),aptosserif,calibri,carlito,corbel", "calibri,carlito,segoeui,arial"),
+    ("aptosdisplay,calibrilight", "calibrilight,calibri,carlito,segoeuilight,segoeui,arial"),
+    ("aptosnarrow", "arialnarrow,calibri,arial"),
+    ("cambria,cambriamath,caladea,latinmodernmath,xitsmath,stix,stixgeneral,stixtwomath", "cambriamath,cambria,caladea,timesnewroman"),
+    ("bookantiqua,palatino,palatinolinotype,urwpalladiol", "palatinolinotype,georgia,timesnewroman"),
+    ("bookmanoldstyle,bookman,constantia,rockwell,cooperblack,lucidabright,americantypewriter,dejavuserif,robotoslab", "georgia,cambria,timesnewroman"),
+    ("sanfrancisco,sf,applesystem,blinkmacsystemfont,systemui,uisansserif,roboto,opensans,lato,inter,montserrat,sourcesans,sourcesans3,notosans,ubuntu,cantarell,poppins,nunito,raleway,worksans,dmsans,segoeui,segoeuivariable,frutiger,myriad,lucidagrande,lucidasans,ptsans,firasans,ibmplexsans", UI),
+    ("centurygothic,futura,avantgarde,itcavantgardegothic,avenir,avenirnext,gillsans,twcen,optima", "segoeui,trebuchetms,arial"),
+    ("franklingothic,itcfranklingothic", "franklingothicmedium,arial"),
+    ("haettenschweiler,bebasneue,oswald", "impact,arialblack,arial"),
+    ("comicsans,comicneue,chalkboard,cursive,markerfelt,papyrus,bradleyhand,kristen", "comicsansms,segoeprint,arial"),
+    ("brushscript,lucidahandwriting,monotypecorsiva,zapfchancery,itczapfchancery,edwardianscript,fantasy", "segoescript,segoeprint,comicsansms"),
+    ("arialunicode,arialunicodems", "microsoftyahei,segoeui,arial"),
+    ("verdana,tahoma,trebuchetms,dejavusans,bitstreamverasans", "verdana,segoeui,arial"),
+    ("宋体,新宋体,simsun,nsimsun,stsong,songti,songtisc,华文宋体,adobesong,sourcehanserif,sourcehanserifsc,notoserifcjksc,notoserifsc,思源宋体,方正书宋简体,方正小标宋简体", "simsun,nsimsun,microsoftyahei"),
+    ("kaiti,楷体,kaitigb2312,楷体gb2312,stkaiti,华文楷体,adobekaiti", "kaiti,simsun,microsoftyahei"),
+    ("fangsong,仿宋,fangsonggb2312,仿宋gb2312,stfangsong,华文仿宋,adobefangsong", "fangsong,simsun,microsoftyahei"),
+    ("simhei,黑体,stheiti,stxihei,华文细黑,华文黑体,微软雅黑,dengxian,等线,pingfang,pingfangsc,hiraginosansgb,adobeheiti,sourcehansans,sourcehansanssc,sourcehansanscn,notosanscjksc,notosanssc,思源黑体,方正黑体简体", "microsoftyahei,simhei,dengxian,simsun"),
+    ("mingliu,pmingliu,細明體,新細明體,msung,adobeming,mingliuhkscs,sourcehanseriftc,notoserifcjktc,notoseriftc,dfkaisb,標楷體,biaukai", "mingliu,pmingliu,microsoftjhenghei,mingliuextb"),
+    ("微軟正黑體,mhei,pingfangtc,pingfanghk,sourcehansanstc,notosanscjktc,notosanstc", "microsoftjhenghei,mingliu,microsoftyahei"),
+    ("msmincho,ms明朝,mspmincho,msp明朝,yumincho,游明朝,heiseimin,kozmin,kozminpr6n,hiraginomincho,ryumin,sourcehanserifjp,notoserifcjkjp,notoserifjp", "msmincho,yumincho,msgothic,yugothic"),
+    ("msゴシック,mspゴシック,游ゴシック,meiryo,メイリオ,heiseikakugo,kozgo,kozgopr6n,hiraginosans,hiraginokakugothic,sourcehansansjp,notosanscjkjp,notosansjp,gothicbbb", "yugothic,msgothic,meiryo"),
+    ("맑은고딕,gulim,굴림,gulimche,dotum,돋움,dotumche,hygothic,applesdgothicneo,sourcehansanskr,notosanscjkkr,notosanskr,nanumgothic,나눔고딕", "malgungothic,gulim"),
+    ("batang,바탕,batangche,gungsuh,궁서,hysmyeongjo,adobemyungjo,nanummyeongjo,notoserifkr", "batang,malgungothic,gulim"),
+    ("traditionalarabic,arabictypesetting,sakkalmajalla,simplifiedarabicfixed,adobearabic,adobenaskh,amiri,scheherazade,notonaskharabic,geezapro,albayan,arabictransparent,andalus,aldhabi,urdutypesetting,notonastaliqurdu,jameelnoorinastaleeq", "traditionalarabic,sakkalmajalla,arabictypesetting,timesnewroman,arial"),
+    ("simplifiedarabic,dubai,notosansarabic,notokufiarabic,cairo,tajawal,almarai,gess,droidarabicnaskh,droidarabickufi", "simplifiedarabic,arial,segoeui"),
+    ("david,frankruehl,narkisim,miriam,rod,gisha,levenimmt,aharoni", "david,timesnewroman,arial"),
+    ("mangal,kokila,aparajita,latha,vijaya,vrinda,shonarbangla,gautami,vani,tunga,kartika,raavi,shruti,kalinga,nirmala,notosansdevanagari", "nirmalaui,mangal,segoeui"),
+    ("angsananew,angsanaupc,browallianew,cordianew,cordiaupc,thsarabunnew,thsarabunpsk,leelawadee,notosansthai", "leelawadeeui,leelawadee,tahoma"),
+    ("applecoloremoji,notocoloremoji,notoemoji,twemoji", "segoeuiemoji,segoeuisymbol"),
+    ("applesymbols,notosanssymbols,notosanssymbols2,opensymbol", "segoeuisymbol,segoeuiemoji,wingdings"),
+]
+
+priv fn substitutes(key: str) -> Vec<str> {
+    for row in LOOKALIKES {
+        for name in row.0.split(",") {
+            if name == key { return row.1.split(",") }
+        }
+    }
+    []
+}
+
+priv fn families_for(cp: u32) -> str {
+    if (cp >= 0x590 && cp < 0x780) || (cp >= 0x860 && cp < 0x900) || (cp >= 0xfb1d && cp < 0xfe00) || (cp >= 0xfe70 && cp < 0xff00) { return "segoeui,arial,timesnewroman,tahoma,dejavusans" }
+    if (cp >= 0x3040 && cp < 0x3100) || (cp >= 0x31f0 && cp < 0x3200) || (cp >= 0xff61 && cp < 0xffa0) { return "yugothic,msgothic,meiryo,microsoftyahei" }
+    if (cp >= 0x1100 && cp < 0x1200) || (cp >= 0x3130 && cp < 0x3190) || (cp >= 0xac00 && cp < 0xd7b0) { return "malgungothic,gulim,batang,microsoftyahei" }
+    if (cp >= 0x2e80 && cp < 0xa000) || (cp >= 0xf900 && cp < 0xfb00) || (cp >= 0xfe30 && cp < 0xfe50) || (cp >= 0xff00 && cp < 0xfff0) { return "microsoftyahei,simsun,microsoftjhenghei,yugothic,msgothic,malgungothic,simsunextg" }
+    if cp >= 0x20000 && cp < 0x40000 { return "simsunextb,mingliuextb,simsunextg,microsoftyahei,microsoftjhenghei" }
+    if cp >= 0x1f000 && cp < 0x1fb00 { return "segoeuiemoji,segoeuisymbol" }
+    if cp >= 0x900 && cp < 0xe00 { return "nirmalaui,mangal,segoeui" }
+    if (cp >= 0xe00 && cp < 0xf00) || (cp >= 0x1780 && cp < 0x1800) { return "leelawadeeui,leelawadee,tahoma" }
+    if cp >= 0xf00 && cp < 0x1000 { return "microsofthimalaya" }
+    if cp >= 0x1000 && cp < 0x10a0 { return "myanmartext" }
+    if (cp >= 0x1200 && cp < 0x13a0) || (cp >= 0x7c0 && cp < 0x800) { return "ebrima,segoeui" }
+    if cp >= 0x13a0 && cp < 0x1700 { return "gadugi,segoeui,segoeuisymbol" }
+    if (cp >= 0x2190 && cp < 0x2c00) || (cp >= 0x1d400 && cp < 0x1d800) { return "segoeuisymbol,cambriamath,segoeui,segoeuiemoji,microsoftyahei" }
+    if cp >= 0xf000 && cp < 0xf100 { return "wingdings,symbol,webdings" }
+    "segoeui,arial,timesnewroman,segoeuisymbol,cambriamath,microsoftyahei,sansserifcollection,dejavusans"
+}

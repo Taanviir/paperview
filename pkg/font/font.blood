@@ -1,0 +1,225 @@
+/// Fonts as glyph outlines and metrics. Lengths are in ems, with y growing up.
+namespace font
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// The bytes are not a font this package reads.
+    NotAFont
+    /// It is a font, but the parts that hold its glyphs are missing or broken.
+    Malformed
+    /// The collection has fewer faces than the index asked for.
+    NoSuchFace { index: u32, faces: u32 }
+}
+
+@derive(Copy, Eq)
+priv enum Outlines { TrueType, Cff, Type1 }
+
+/// Vertical metrics in ems. `descent` counts downward from the baseline, so it is usually positive.
+@derive(Copy)
+priv struct Vertical { ascent: f64 = 0.8, descent: f64 = 0.2, line_gap: f64 = 0.0, cap_height: f64 = 0.0 }
+
+/// Where a glyph's name lies: in the font's bytes, or in one of the built-in lists.
+@derive(Copy)
+priv enum GlyphName {
+    None
+    Bytes { at: u32, len: u32 }
+    Cff(u16)
+    Mac(u16)
+}
+
+pub struct Face {
+    priv data: Vec<u8>
+    priv outlines: Outlines
+    priv count: u32
+    /// Ems per font unit.
+    priv unit: f64
+    priv vertical: Vertical = Vertical {}
+    priv family: str = ""
+    priv bold: bool = false
+    priv italic: bool = false
+    priv cmaps: Cmaps = Cmaps {}
+    priv glyf: Table = Table {}
+    priv loca: Table = Table {}
+    priv long_loca: bool = false
+    priv hmtx: Table = Table {}
+    priv long_metrics: u32 = 0
+    priv kern: Table = Table {}
+    priv layout: Layout = Layout {}
+    priv cff: Cff = Cff {}
+    priv type1: Type1 = Type1 {}
+    priv glyph_names: Vec<GlyphName> = []
+    /// A 40-bit hash of each name above its glyph id, sorted.
+    priv name_index: Vec<u64> = []
+    /// Characters above glyph ids, sorted, for fonts that only name their glyphs.
+    priv named_chars: Vec<u64> = []
+    /// The glyph of each byte in the font's built-in encoding.
+    priv codes: Vec<u32> = []
+}
+
+/// Reads one face. `index` picks it from a collection and is 0 for any other font.
+pub fn Face.parse(move data: Vec<u8>, index: u32) -> Face fails { Error } {
+    let magic = u32_at(data, 0)
+    if magic == 0x74746366 {
+        let faces = u32_at(data, 8)
+        if index >= faces { fail .NoSuchFace { index, faces } }
+        let at = u32_at(data, 12 + index.to_u64() * 4).to_u64()
+        return parse_sfnt(move data, at)?
+    }
+    if index > 0 { fail .NoSuchFace { index, faces: 1 } }
+    if magic == 0x00010000 || magic == 0x74727565 || magic == 0x4f54544f || magic == 0x00020000 {
+        return parse_sfnt(move data, 0)?
+    }
+    if is_type1(data) { return parse_type1(move data)? }
+    if u8_at(data, 0) == 1 && u8_at(data, 2) >= 4 && u8_at(data, 3) >= 1 && u8_at(data, 3) <= 4 {
+        return parse_bare_cff(move data)?
+    }
+    fail .NotAFont
+}
+
+/// How many faces the bytes hold: more than 1 only for a collection, 0 if they are not a font.
+pub fn face_count(data: [u8]) -> u32 {
+    let magic = u32_at(data, 0)
+    if magic == 0x74746366 { return std.num.min<u32>(u32_at(data, 8), 1024) }
+    if magic == 0x00010000 || magic == 0x74727565 || magic == 0x4f54544f || magic == 0x00020000 || is_type1(data) { 1 } else { 0 }
+}
+
+pub fn Face.count(f: Face) -> u32 { f.count }
+pub fn Face.ascent(f: Face) -> f64 { f.vertical.ascent }
+/// The distance below the baseline, positive for ordinary fonts.
+pub fn Face.descent(f: Face) -> f64 { f.vertical.descent }
+pub fn Face.line_gap(f: Face) -> f64 { f.vertical.line_gap }
+pub fn Face.cap_height(f: Face) -> f64 { f.vertical.cap_height }
+pub fn Face.family(f: Face) -> str { f.family.clone() }
+pub fn Face.is_bold(f: Face) -> bool { f.bold }
+pub fn Face.is_italic(f: Face) -> bool { f.italic }
+
+priv fn Face.in_range(f: Face, gid: u32) -> u32 { if gid < f.count { gid } else { 0 } }
+
+/// The glyph of a Unicode character, 0 if the font has none.
+pub fn Face.glyph(f: Face, cp: u32) -> u32 {
+    if f.cmaps.unicode is .Some(c) {
+        let g = lookup(f.data, c, cp)
+        if g != 0 { return f.in_range(g) }
+        if cp == 0xa0 { return f.in_range(lookup(f.data, c, 0x20)) }
+        if cp == 0xad || cp == 0x2011 { return f.in_range(lookup(f.data, c, 0x2d)) }
+        return 0
+    }
+    if f.cmaps.symbol is .Some(_) && f.outlines is .TrueType {
+        return if cp < 0x100 || (cp >= 0xf000 && cp < 0xf100) { f.glyph_symbol(cp) } else { 0 }
+    }
+    let from = f.named_chars.view_of().partition_point { x => (x >> 32) < cp.to_u64() }
+    if from < f.named_chars.len() && (f.named_chars[from] >> 32) == cp { return f.named_chars[from].to_u32() }
+    if f.cmaps.mac is .Some(c) {
+        for b in 0u32..256u32 {
+            if mac_roman(b) == cp { return f.in_range(lookup(f.data, c, b)) }
+        }
+    }
+    0
+}
+
+/// The glyph of a character code as a PDF simple TrueType font means it: through the symbol cmap,
+/// then the Mac one, then any other. A font with no cmap at all uses the code as the glyph id.
+pub fn Face.glyph_symbol(f: Face, code: u32) -> u32 {
+    if f.cmaps.symbol is .Some(c) {
+        for page: u32 in [0u32, 0xf000, 0xf100, 0xf200] {
+            let g = lookup(f.data, c, code | page)
+            if g != 0 { return f.in_range(g) }
+        }
+    }
+    if f.cmaps.mac is .Some(c) {
+        let g = lookup(f.data, c, code)
+        if g != 0 { return f.in_range(g) }
+    }
+    if f.cmaps.unicode is .Some(c) { return f.in_range(lookup(f.data, c, code)) }
+    if f.cmaps.symbol is .None && f.cmaps.mac is .None { return if code < 256 && f.codes.len() == 256 { f.codes[code.to_u64()] } else { f.in_range(code) } }
+    0
+}
+
+/// The glyph a CFF or Type 1 font's own encoding gives to a byte. TrueType fonts have no encoding
+/// of that kind and answer as `glyph_symbol` does.
+pub fn Face.glyph_code(f: Face, code: u8) -> u32 {
+    if f.codes.len() == 256 { f.codes[code.to_u64()] } else { f.glyph_symbol(code.to_u32()) }
+}
+
+/// The glyph of a character id. Fonts that are not CID-keyed use the id as the glyph id.
+pub fn Face.glyph_cid(f: Face, cid: u32) -> u32 {
+    if !f.cff.cid { return f.in_range(cid) }
+    if cid < f.cff.gids.len() { f.cff.gids[cid.to_u64()] } else { 0 }
+}
+
+/// Whether the font is a CID-keyed CFF, whose glyphs have character ids instead of names.
+pub fn Face.is_cid(f: Face) -> bool { f.cff.cid }
+
+/// The glyph with a PostScript name, 0 if there is none.
+pub fn Face.glyph_named(f: Face, name: str) -> u32 {
+    let key = name_hash(name)
+    let at = f.name_index.view_of().partition_point { x => (x >> 24) < key }
+    while at < f.name_index.len() && (f.name_index[at] >> 24) == key {
+        let gid = (f.name_index[at] & 0xffffff).to_u32()
+        if f.name_of(gid) == name { return gid }
+        at += 1
+    }
+    0
+}
+
+/// The PostScript name of a glyph, empty if the font does not say.
+pub fn Face.name_of(f: Face, gid: u32) -> str {
+    if gid >= f.glyph_names.len() { return "" }
+    match f.glyph_names[gid.to_u64()] {
+        .None => ""
+        .Cff(i) => if i.to_u64() < CFF_STRINGS.len() { CFF_STRINGS[i.to_u64()].clone() } else { "" }
+        .Mac(i) => if i.to_u64() < MAC_GLYPHS.len() { MAC_GLYPHS[i.to_u64()].clone() } else { "" }
+        .Bytes { at, len } => std.text.from_utf8_lossy(view_table(f.data, Table { at: at.to_u64(), len: len.to_u64() }))
+    }
+}
+
+@overflow(wrap)
+priv fn name_hash(b: [u8]) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for c in b { h = (h ^ c.to_u64()) * 0x100000001b3 }
+    h >> 24
+}
+
+priv fn index_names(mut f: Face, chars: bool) {
+    for i in 0..f.glyph_names.len() {
+        let name = f.name_of(i.to_u32())
+        if name.len() == 0 { continue }
+        f.name_index.push((name_hash(name) << 24) | i)
+        if !chars || i == 0 { continue }
+        let cp = unicode_of_name(name)
+        if cp != 0 { f.named_chars.push((cp.to_u64() << 32) | i) }
+    }
+    f.name_index.sort()
+    f.named_chars.sort()
+}
+
+/// How far the pen moves after a glyph.
+pub fn Face.advance(f: Face, gid: u32) -> f64 {
+    if gid >= f.count { return 0.0 }
+    if f.long_metrics > 0 {
+        let row = std.num.min<u32>(gid, f.long_metrics - 1).to_u64()
+        return u16_at(f.data, f.hmtx.at + row * 4).to_f64() * f.unit
+    }
+    match f.outlines {
+        .TrueType => 0.0
+        .Cff => cff_advance(f.data, f.cff, gid)
+        .Type1 => type1_advance(f.data, f.type1, gid)
+    }
+}
+
+/// The extra space between two glyphs, negative to bring them together.
+pub fn Face.kern(f: Face, left: u32, right: u32) -> f64 {
+    let units = if f.layout.kern_lookups.len() > 0 { gpos_kern(f.data, f.layout, left, right) } else { kern_pair(f.data, f.kern, left, right) }
+    units.to_f64() * f.unit
+}
+
+/// Adds a glyph's outline to `out`. A glyph that is empty or broken adds nothing or as much as
+/// can be read.
+pub fn Face.outline(f: Face, gid: u32, mut out: svg.PathBuf) {
+    if gid >= f.count { return }
+    match f.outlines {
+        .TrueType => glyf_outline(f, gid, mut out)
+        .Cff => cff_outline(f.data, f.cff, gid, mut out)
+        .Type1 => type1_outline(f.data, f.type1, gid, mut out)
+    }
+}

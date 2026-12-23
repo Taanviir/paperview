@@ -1,0 +1,387 @@
+/// The drawing programs of CFF glyphs (Type 2 charstrings). Hints are read past, not used.
+namespace font
+
+priv const MAX_STEPS: u32 = 500_000
+priv const MAX_CALLS: u32 = 16
+priv const MAX_STACK: u64 = 520
+
+/// Follows a charstring's relative moves and writes them out in ems.
+@derive(Copy)
+priv struct Pen { x: f64 = 0.0, y: f64 = 0.0, open: bool = false, m: Affine = Affine {} }
+
+priv fn pen_at(p: Pen, x: f64, y: f64) -> (f64, f64) {
+    (p.m.a * x + p.m.c * y + p.m.e, p.m.b * x + p.m.d * y + p.m.f)
+}
+
+priv fn pen_close(mut p: Pen, mut out: svg.PathBuf) {
+    if p.open { out.close() }
+    p.open = false
+}
+
+priv fn pen_move(mut p: Pen, dx: f64, dy: f64, mut out: svg.PathBuf) {
+    pen_close(mut p, mut out)
+    p.x += dx
+    p.y += dy
+}
+
+priv fn pen_begin(mut p: Pen, mut out: svg.PathBuf) {
+    if p.open { return }
+    let to = pen_at(p, p.x, p.y)
+    out.move_to(to.0, to.1)
+    p.open = true
+}
+
+priv fn pen_line(mut p: Pen, dx: f64, dy: f64, mut out: svg.PathBuf) {
+    pen_begin(mut p, mut out)
+    p.x += dx
+    p.y += dy
+    let to = pen_at(p, p.x, p.y)
+    out.line_to(to.0, to.1)
+}
+
+priv fn pen_curve(mut p: Pen, dx1: f64, dy1: f64, dx2: f64, dy2: f64, dx3: f64, dy3: f64, mut out: svg.PathBuf) {
+    pen_begin(mut p, mut out)
+    let x1 = p.x + dx1
+    let y1 = p.y + dy1
+    let x2 = x1 + dx2
+    let y2 = y1 + dy2
+    p.x = x2 + dx3
+    p.y = y2 + dy3
+    let a = pen_at(p, x1, y1)
+    let b = pen_at(p, x2, y2)
+    let c = pen_at(p, p.x, p.y)
+    out.cubic_to(a.0, a.1, b.0, b.1, c.0, c.1)
+}
+
+priv struct Type2 {
+    st: Vec<f64> = []
+    pen: Pen = Pen {}
+    width: Option<f64> = .None
+    width_read: bool = false
+    hints: u64 = 0
+    steps: u32 = 0
+    done: bool = false
+    saved: Vec<f64> = []
+    /// Set while drawing the parts of an accented character, which may not have parts themselves.
+    part: bool = false
+}
+
+priv fn cff_advance(d: [u8], c: Cff, gid: u32) -> f64 {
+    let out = svg.path_buf_new(64)
+    let v = run_glyph(d, c, gid, mut out)
+    let p = private_of(d, c, gid)
+    let units: f64 = if v.width is .Some(w) { p.nominal_width + w } else { p.default_width }
+    units * p.m.a
+}
+
+priv fn cff_outline(d: [u8], c: Cff, gid: u32, mut out: svg.PathBuf) {
+    let _ = run_glyph(d, c, gid, mut out)
+}
+
+priv fn run_glyph(d: [u8], c: Cff, gid: u32, mut out: svg.PathBuf) -> Type2 {
+    let p = private_of(d, c, gid)
+    let v = Type2 { pen: Pen { m: p.m } }
+    run_type2(d, c, p, index_item(d, c.chars, gid.to_u64()), 0, mut v, mut out)
+    pen_close(mut v.pen, mut out)
+    v
+}
+
+/// The odd argument in front of a glyph's first move or hint is its width. Answers how many
+/// arguments that took.
+priv fn take_width(mut v: Type2, extra: bool) -> u64 {
+    if v.width_read { return 0 }
+    v.width_read = true
+    if !extra || v.st.len() == 0 { return 0 }
+    v.width = .Some(v.st[0])
+    1
+}
+
+priv fn arg(st: [f64], i: u64) -> f64 { if i < st.len() { st[i] } else { 0.0 } }
+
+priv fn pop(mut st: Vec<f64>) -> f64 {
+    let n = st.len()
+    if n == 0 { return 0.0 }
+    let x = st[n - 1]
+    st.truncate(n - 1)
+    x
+}
+
+priv fn subr_bias(n: u64) -> i64 { if n < 1240 { 107 } else if n < 33900 { 1131 } else { 32768 } }
+
+priv fn call_type2(d: [u8], c: Cff, p: Private, subrs: Index, depth: u32, mut v: Type2, mut out: svg.PathBuf) {
+    let i = pop(mut v.st).to_i32().to_i64() + subr_bias(subrs.count)
+    if i >= 0 && depth < MAX_CALLS { run_type2(d, c, p, index_item(d, subrs, i.to_u64()), depth + 1, mut v, mut out) }
+}
+
+priv fn run_type2(d: [u8], c: Cff, p: Private, code: Table, depth: u32, mut v: Type2, mut out: svg.PathBuf) {
+    let b = view_table(d, code)
+    let at: u64 = 0
+    while at < b.len() && !v.done {
+        v.steps += 1
+        if v.steps > MAX_STEPS || v.st.len() > MAX_STACK {
+            v.done = true
+            return
+        }
+        let op = b[at].to_u32()
+        at += 1
+        if op >= 32 {
+            if op <= 246 {
+                v.st.push(op.to_f64() - 139.0)
+            } else if op <= 250 {
+                v.st.push((op.to_f64() - 247.0) * 256.0 + u8_at(b, at).to_f64() + 108.0)
+                at += 1
+            } else if op <= 254 {
+                v.st.push((251.0 - op.to_f64()) * 256.0 - u8_at(b, at).to_f64() - 108.0)
+                at += 1
+            } else {
+                v.st.push(u32_at(b, at).to_i32().to_f64() / 65536.0)
+                at += 4
+            }
+            continue
+        }
+        if op == 28 {
+            v.st.push(i16_at(b, at).to_f64())
+            at += 2
+            continue
+        }
+        if op == 10 {
+            call_type2(d, c, p, p.subrs, depth, mut v, mut out)
+            continue
+        }
+        if op == 29 {
+            call_type2(d, c, p, c.global, depth, mut v, mut out)
+            continue
+        }
+        if op == 11 { return }
+        if op == 12 {
+            let sub = u8_at(b, at)
+            at += 1
+            if sub < 34 { arithmetic(sub, mut v) } else { flex(sub, mut v, mut out) }
+            continue
+        }
+        let n = v.st.len()
+        match op {
+            1 | 3 | 18 | 23 | 19 | 20 => {
+                let _ = take_width(mut v, n % 2 == 1)
+                v.hints += n / 2
+                if op == 19 || op == 20 { at += (v.hints + 7) / 8 }
+            }
+            21 => {
+                let _ = take_width(mut v, n > 2)
+                if n >= 2 { pen_move(mut v.pen, v.st[n - 2], v.st[n - 1], mut out) }
+            }
+            22 => {
+                let _ = take_width(mut v, n > 1)
+                if n >= 1 { pen_move(mut v.pen, v.st[n - 1], 0.0, mut out) }
+            }
+            4 => {
+                let _ = take_width(mut v, n > 1)
+                if n >= 1 { pen_move(mut v.pen, 0.0, v.st[n - 1], mut out) }
+            }
+            14 => {
+                let from = take_width(mut v, n == 1 || n == 5)
+                pen_close(mut v.pen, mut out)
+                if n - from >= 4 && !v.part { accented(d, c, p, from, mut v, mut out) }
+                v.done = true
+            }
+            _ => draw(op, mut v, mut out)
+        }
+        v.st.clear()
+    }
+}
+
+/// `endchar` with four arguments: a base letter and an accent, both by StandardEncoding.
+priv fn accented(d: [u8], c: Cff, p: Private, from: u64, mut v: Type2, mut out: svg.PathBuf) {
+    let codes = [v.st[from + 2].to_u64() & 255, v.st[from + 3].to_u64() & 255]
+    for i in 0u64..2u64 {
+        let gid = gid_of_sid(c, STANDARD_ENCODING[codes[i]])
+        if gid == 0 { continue }
+        let pen = if i == 0 { Pen { m: p.m } } else { Pen { m: p.m, x: v.st[from], y: v.st[from + 1] } }
+        let w = Type2 { pen, part: true, steps: v.steps }
+        run_type2(d, c, p, index_item(d, c.chars, gid.to_u64()), 0, mut w, mut out)
+        pen_close(mut w.pen, mut out)
+        v.steps = w.steps
+    }
+}
+
+priv fn draw(op: u32, mut v: Type2, mut out: svg.PathBuf) {
+    draw_args(op, v.st, mut v.pen, mut out)
+}
+
+priv fn draw_args(op: u32, s: [f64], mut p: Pen, mut out: svg.PathBuf) {
+    let n = s.len()
+    let i: u64 = 0
+    match op {
+        5 => {
+            while i + 2 <= n {
+                pen_line(mut p, s[i], s[i + 1], mut out)
+                i += 2
+            }
+        }
+        6 | 7 => {
+            let flat = op == 6
+            while i < n {
+                if flat { pen_line(mut p, s[i], 0.0, mut out) } else { pen_line(mut p, 0.0, s[i], mut out) }
+                flat = !flat
+                i += 1
+            }
+        }
+        8 | 24 => {
+            while i + 6 <= n {
+                pen_curve(mut p, s[i], s[i + 1], s[i + 2], s[i + 3], s[i + 4], s[i + 5], mut out)
+                i += 6
+            }
+            if op == 24 && i + 2 <= n { pen_line(mut p, s[i], s[i + 1], mut out) }
+        }
+        25 => {
+            while i + 8 <= n {
+                pen_line(mut p, s[i], s[i + 1], mut out)
+                i += 2
+            }
+            if i + 6 <= n { pen_curve(mut p, s[i], s[i + 1], s[i + 2], s[i + 3], s[i + 4], s[i + 5], mut out) }
+        }
+        26 | 27 => {
+            let side: f64 = 0.0
+            if n % 4 == 1 {
+                side = s[0]
+                i = 1
+            }
+            while i + 4 <= n {
+                if op == 26 {
+                    pen_curve(mut p, side, s[i], s[i + 1], s[i + 2], 0.0, s[i + 3], mut out)
+                } else {
+                    pen_curve(mut p, s[i], side, s[i + 1], s[i + 2], s[i + 3], 0.0, mut out)
+                }
+                side = 0.0
+                i += 4
+            }
+        }
+        30 | 31 => {
+            let flat = op == 31
+            while i + 4 <= n {
+                let last: f64 = if n - i == 5 { s[i + 4] } else { 0.0 }
+                if flat {
+                    pen_curve(mut p, s[i], 0.0, s[i + 1], s[i + 2], last, s[i + 3], mut out)
+                } else {
+                    pen_curve(mut p, 0.0, s[i], s[i + 1], s[i + 2], s[i + 3], last, mut out)
+                }
+                flat = !flat
+                i += 4
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn flex(op: u32, mut v: Type2, mut out: svg.PathBuf) {
+    flex_args(op, v.st, mut v.pen, mut out)
+    v.st.clear()
+}
+
+priv fn flex_args(op: u32, s: [f64], mut p: Pen, mut out: svg.PathBuf) {
+    match op {
+        34 => {
+            pen_curve(mut p, arg(s, 0), 0.0, arg(s, 1), arg(s, 2), arg(s, 3), 0.0, mut out)
+            pen_curve(mut p, arg(s, 4), 0.0, arg(s, 5), 0.0 - arg(s, 2), arg(s, 6), 0.0, mut out)
+        }
+        35 => {
+            pen_curve(mut p, arg(s, 0), arg(s, 1), arg(s, 2), arg(s, 3), arg(s, 4), arg(s, 5), mut out)
+            pen_curve(mut p, arg(s, 6), arg(s, 7), arg(s, 8), arg(s, 9), arg(s, 10), arg(s, 11), mut out)
+        }
+        36 => {
+            pen_curve(mut p, arg(s, 0), arg(s, 1), arg(s, 2), arg(s, 3), arg(s, 4), 0.0, mut out)
+            pen_curve(mut p, arg(s, 5), 0.0, arg(s, 6), arg(s, 7), arg(s, 8), 0.0 - (arg(s, 1) + arg(s, 3) + arg(s, 7)), mut out)
+        }
+        37 => {
+            let dx = arg(s, 0) + arg(s, 2) + arg(s, 4) + arg(s, 6) + arg(s, 8)
+            let dy = arg(s, 1) + arg(s, 3) + arg(s, 5) + arg(s, 7) + arg(s, 9)
+            let flat = dx.abs() > dy.abs()
+            let x6: f64 = if flat { arg(s, 10) } else { 0.0 - dx }
+            let y6: f64 = if flat { 0.0 - dy } else { arg(s, 10) }
+            pen_curve(mut p, arg(s, 0), arg(s, 1), arg(s, 2), arg(s, 3), arg(s, 4), arg(s, 5), mut out)
+            pen_curve(mut p, arg(s, 6), arg(s, 7), arg(s, 8), arg(s, 9), x6, y6, mut out)
+        }
+        _ => {}
+    }
+}
+
+priv fn truth(x: bool) -> f64 { if x { 1.0 } else { 0.0 } }
+
+priv fn arithmetic(op: u32, mut v: Type2) {
+    match op {
+        3 | 4 | 10 | 11 | 12 | 15 | 24 => {
+            let b = pop(mut v.st)
+            let a = pop(mut v.st)
+            let r: f64 = match op {
+                3 => truth(a != 0.0 && b != 0.0)
+                4 => truth(a != 0.0 || b != 0.0)
+                10 => a + b
+                11 => a - b
+                12 => if b == 0.0 { 0.0 } else { a / b }
+                15 => truth(a == b)
+                _ => a * b
+            }
+            v.st.push(r)
+        }
+        5 | 9 | 14 | 26 => {
+            let a = pop(mut v.st)
+            let r: f64 = match op {
+                5 => truth(a == 0.0)
+                9 => a.abs()
+                14 => 0.0 - a
+                _ => a.abs().sqrt()
+            }
+            v.st.push(r)
+        }
+        18 => { let _ = pop(mut v.st) }
+        20 => {
+            let i = pop(mut v.st).to_u64()
+            let x = pop(mut v.st)
+            if i < 32 {
+                while v.saved.len() <= i { v.saved.push(0.0) }
+                v.saved[i] = x
+            }
+        }
+        21 => {
+            let i = pop(mut v.st).to_u64()
+            v.st.push(arg(v.saved, i))
+        }
+        22 => {
+            let v2 = pop(mut v.st)
+            let v1 = pop(mut v.st)
+            let s2 = pop(mut v.st)
+            let s1 = pop(mut v.st)
+            v.st.push(if v1 <= v2 { s1 } else { s2 })
+        }
+        23 => v.st.push(0.5)
+        27 => {
+            let x = pop(mut v.st)
+            v.st.push(x)
+            v.st.push(x)
+        }
+        28 => {
+            let b = pop(mut v.st)
+            let a = pop(mut v.st)
+            v.st.push(b)
+            v.st.push(a)
+        }
+        29 => {
+            let i = pop(mut v.st).to_u64()
+            let n = v.st.len()
+            let x: f64 = if i < n { v.st[n - 1 - i] } else { 0.0 }
+            v.st.push(x)
+        }
+        30 => {
+            let by = pop(mut v.st).to_i32().to_i64()
+            let count = pop(mut v.st).to_u64()
+            let n = v.st.len()
+            if count == 0 || count > n { return }
+            let size = count.to_i64()
+            let turn = (((by % size) + size) % size).to_u64()
+            let from = n - count
+            let old = v.st.slice(from, n)
+            for i in 0..count { v.st[from + (i + turn) % count] = old[i] }
+        }
+        _ => {}
+    }
+}

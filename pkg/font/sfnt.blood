@@ -1,0 +1,350 @@
+/// The tables TrueType and OpenType fonts share: directory, metrics, names, cmap, post and kern.
+namespace font
+
+@derive(Copy)
+priv struct Cmap { at: u64, format: u32, sorted: bool = true }
+
+@derive(Copy)
+priv struct Cmaps { unicode: Option<Cmap> = .None, symbol: Option<Cmap> = .None, mac: Option<Cmap> = .None }
+
+priv fn find_table(d: [u8], font_at: u64, tag: u32) -> Table {
+    let n = std.num.min<u32>(u16_at(d, font_at + 4), 512).to_u64()
+    for i in 0..n {
+        let row = font_at + 12 + i * 16
+        if u32_at(d, row) == tag { return clamp_table(d, u32_at(d, row + 8).to_u64(), u32_at(d, row + 12).to_u64()) }
+    }
+    Table {}
+}
+
+priv fn parse_sfnt(move data: Vec<u8>, at: u64) -> Face fails { Error } {
+    let d: [u8] = data
+    let head = find_table(d, at, 0x68656164)
+    let maxp = find_table(d, at, 0x6d617870)
+    let hhea = find_table(d, at, 0x68686561)
+    let hmtx = find_table(d, at, 0x686d7478)
+    let os2 = find_table(d, at, 0x4f532f32)
+    let glyf = find_table(d, at, 0x676c7966)
+    let loca = find_table(d, at, 0x6c6f6361)
+    let cff_table = find_table(d, at, 0x43464620)
+    let upem: u32 = if head.len >= 20 { u16_at(d, head.at + 18) } else { 0 }
+    let long_loca = if head.len >= 52 { i16_at(d, head.at + 50) != 0 } else { loca.len / 4 >= u16_at(d, maxp.at + 4).to_u64() + 1 && maxp.len > 0 }
+    let cff = Cff {}
+    let count: u32 = if maxp.len >= 6 { u16_at(d, maxp.at + 4) } else { 0 }
+    let outlines: Outlines = if cff_table.len > 0 && (glyf.len == 0 || loca.len == 0) { .Cff } else { .TrueType }
+    if outlines is .Cff {
+        cff = parse_cff(d, cff_table, if upem > 0 { 1.0 / upem.to_f64() } else { 0.0 })?
+        count = cff.chars.count.to_u32()
+        if upem == 0 { upem = 1000 }
+    } else {
+        if loca.len == 0 { fail .Malformed }
+        if upem == 0 { upem = 2048 }
+        let located = (loca.len / (if long_loca { 4u64 } else { 2u64 })).to_u32()
+        let held = if located > 0 { located - 1 } else { 0 }
+        if count == 0 || count > held { count = std.num.min<u32>(held, 0xffff) }
+    }
+    let long_metrics: u32 = if hhea.len >= 36 { u16_at(d, hhea.at + 34) } else if hmtx.len > 0 { count } else { 0 }
+    long_metrics = std.num.min<u32>(long_metrics, (hmtx.len / 4).to_u32())
+    let mac_style: u32 = if head.len >= 46 { u16_at(d, head.at + 44) } else { 0 }
+    let selection: u32 = if os2.len >= 64 { u16_at(d, os2.at + 62) } else { 0 }
+    let unit = 1.0 / upem.to_f64()
+    let names = find_table(d, at, 0x6e616d65)
+    let family = english_name(d, names, 1)
+    let post = find_table(d, at, 0x706f7374)
+    let glyph_names = if outlines is .Cff { cff_names(d, cff) } else { post_names(d, post, count) }
+    let cmaps = read_cmaps(d, find_table(d, at, 0x636d6170))
+    let vertical = read_vertical(d, hhea, os2, head, unit)
+    let layout = read_layout(d, find_table(d, at, 0x47444546), find_table(d, at, 0x47535542), find_table(d, at, 0x47504f53))
+    let codes = if outlines is .Cff { cff_codes(d, cff) } else { [] }
+    let kern = find_table(d, at, 0x6b65726e)
+    let f = Face {
+        data: move data
+        outlines, count, unit, vertical
+        family: move family
+        bold: (selection & 32) != 0 || (mac_style & 1) != 0
+        italic: (selection & 1) != 0 || (mac_style & 2) != 0
+        cmaps, glyf, loca, long_loca, hmtx, long_metrics, kern
+        layout: move layout
+        cff: move cff
+        glyph_names: move glyph_names
+        codes: move codes
+    }
+    index_names(mut f, cmaps.unicode is .None)
+    measure_capitals(mut f)
+    f
+}
+
+/// Windows lays lines out from the OS/2 `win` metrics, and takes the line gap from `hhea` only as
+/// far as the win metrics have not already covered it.
+priv fn read_vertical(d: [u8], hhea: Table, os2: Table, head: Table, unit: f64) -> Vertical {
+    let v = Vertical {}
+    let up: i32 = 0
+    let down: i32 = 0
+    let gap: i32 = 0
+    if hhea.len >= 10 {
+        up = i16_at(d, hhea.at + 4)
+        down = 0 - i16_at(d, hhea.at + 6)
+        gap = i16_at(d, hhea.at + 8)
+    }
+    if os2.len >= 78 {
+        let win_up: i32 = u16_at(d, os2.at + 74).to_i32()
+        let win_down: i32 = u16_at(d, os2.at + 76).to_i32()
+        if (u16_at(d, os2.at + 62) & 128) != 0 {
+            up = i16_at(d, os2.at + 68)
+            down = 0 - i16_at(d, os2.at + 70)
+            gap = i16_at(d, os2.at + 72)
+        } else if win_up + win_down > 0 {
+            gap -= win_up + win_down - (up + down)
+            up = win_up
+            down = win_down
+        }
+    }
+    if up + down <= 0 && head.len >= 44 {
+        up = i16_at(d, head.at + 42)
+        down = 0 - i16_at(d, head.at + 38)
+    }
+    if up + down > 0 {
+        v.ascent = up.to_f64() * unit
+        v.descent = down.to_f64() * unit
+        v.line_gap = std.num.max<i32>(gap, 0).to_f64() * unit
+    }
+    if os2.len >= 90 && u16_at(d, os2.at) >= 2 { v.cap_height = std.num.max<i32>(i16_at(d, os2.at + 88), 0).to_f64() * unit }
+    v
+}
+
+/// Fonts that do not state a capital height have it measured from the letter H.
+priv fn measure_capitals(mut f: Face) {
+    if f.vertical.cap_height > 0.0 { return }
+    f.vertical.cap_height = 0.7
+    let g = f.glyph(0x48)
+    if g == 0 { return }
+    let out = svg.path_buf_new(16)
+    f.outline(g, mut out)
+    let b = svg.path_bbox(out)
+    if b.valid && b.max_y > 0.0 { f.vertical.cap_height = b.max_y }
+}
+
+// ---- name ----
+
+priv fn decode_name(d: [u8], platform: u32, t: Table) -> str {
+    let s = ""
+    let b = view_table(d, t)
+    if platform == 1 {
+        for c in b { s.push_scalar(mac_roman(c.to_u32())) }
+        return s
+    }
+    let i: u64 = 0
+    while i + 1 < b.len() {
+        let u = u16_at(b, i)
+        i += 2
+        if u >= 0xd800 && u < 0xdc00 {
+            let low = u16_at(b, i)
+            if low >= 0xdc00 && low < 0xe000 {
+                i += 2
+                s.push_scalar(0x10000 + ((u - 0xd800) << 10) + (low - 0xdc00))
+            }
+        } else if u != 0 && (u < 0xdc00 || u >= 0xe000) {
+            s.push_scalar(u)
+        }
+    }
+    s
+}
+
+@derive(Copy)
+priv struct NameRow { platform: u32, encoding: u32, language: u32, id: u32, text: Table }
+
+priv fn name_row(d: [u8], names: Table, i: u64) -> NameRow {
+    let row = names.at + 6 + i * 12
+    let at = names.at + u16_at(d, names.at + 4).to_u64() + u16_at(d, row + 10).to_u64()
+    NameRow {
+        platform: u16_at(d, row)
+        encoding: u16_at(d, row + 2)
+        language: u16_at(d, row + 4)
+        id: u16_at(d, row + 6)
+        text: clamp_table(d, at, std.num.min<u32>(u16_at(d, row + 8), 512).to_u64())
+    }
+}
+
+priv fn name_rows(d: [u8], names: Table) -> u64 {
+    if names.len < 6 { 0 } else { std.num.min<u32>(u16_at(d, names.at + 2), 4096).to_u64() }
+}
+
+priv fn english_name(d: [u8], names: Table, id: u32) -> str {
+    let best = ""
+    let best_rank: u32 = 0
+    for i in 0..name_rows(d, names) {
+        let r = name_row(d, names, i)
+        if r.id != id { continue }
+        let rank: u32 = if r.platform == 3 && r.language == 0x409 { 4 } else if r.platform == 1 && r.encoding == 0 && r.language == 0 { 3 } else if r.platform == 0 { 2 } else if r.platform == 3 { 1 } else { 0 }
+        if rank <= best_rank { continue }
+        let s = decode_name(d, r.platform, r.text)
+        if s.len() == 0 { continue }
+        best = move s
+        best_rank = rank
+    }
+    best
+}
+
+// ---- cmap ----
+
+priv fn read_cmaps(d: [u8], t: Table) -> Cmaps {
+    let out = Cmaps {}
+    if t.len < 4 { return out }
+    let best: u32 = 0
+    for i in 0..std.num.min<u32>(u16_at(d, t.at + 2), 256).to_u64() {
+        let row = t.at + 4 + i * 8
+        let platform = u16_at(d, row)
+        let encoding = u16_at(d, row + 2)
+        let at = t.at + u32_at(d, row + 4).to_u64()
+        let format = u16_at(d, at)
+        if at >= d.len() || !(format == 0 || format == 4 || format == 6 || format == 12) { continue }
+        let c = Cmap { at, format, sorted: format != 4 || segments_sorted(d, at) }
+        if platform == 3 && encoding == 0 {
+            out.symbol = .Some(c)
+        } else if platform == 1 {
+            if encoding == 0 || out.mac is .None { out.mac = .Some(c) }
+        } else if platform == 0 || (platform == 3 && (encoding == 1 || encoding == 10)) {
+            let rank: u32 = if format == 12 { 3 } else if platform == 3 { 2 } else { 1 }
+            if rank > best {
+                best = rank
+                out.unicode = .Some(c)
+            }
+        }
+    }
+    out
+}
+
+priv fn segments_sorted(d: [u8], at: u64) -> bool {
+    let n = (u16_at(d, at + 6) / 2).to_u64()
+    let last: u32 = 0
+    for i in 0..n {
+        let end = u16_at(d, at + 14 + i * 2)
+        if end < last { return false }
+        last = end
+    }
+    true
+}
+
+priv fn lookup(d: [u8], c: Cmap, cp: u32) -> u32 {
+    let at = c.at
+    if c.format == 0 { return if cp < 256 { u8_at(d, at + 6 + cp.to_u64()) } else { 0 } }
+    if c.format == 6 {
+        let first = u16_at(d, at + 6)
+        return if cp >= first && cp - first < u16_at(d, at + 8) { u16_at(d, at + 10 + (cp - first).to_u64() * 2) } else { 0 }
+    }
+    if c.format == 12 { return lookup_groups(d, at, cp) }
+    if cp > 0xffff { return 0 }
+    let n = (u16_at(d, at + 6) / 2).to_u64()
+    let lo: u64 = 0
+    if c.sorted {
+        let hi = n
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if u16_at(d, at + 14 + mid * 2) < cp { lo = mid + 1 } else { hi = mid }
+        }
+        return if lo < n { segment_glyph(d, at, n, lo, cp) } else { 0 }
+    }
+    for i in 0..n {
+        let g = segment_glyph(d, at, n, i, cp)
+        if g != 0 { return g }
+    }
+    0
+}
+
+priv fn segment_glyph(d: [u8], at: u64, n: u64, i: u64, cp: u32) -> u32 {
+    let starts = at + 16 + n * 2
+    let start = u16_at(d, starts + i * 2)
+    if cp < start || cp > u16_at(d, at + 14 + i * 2) { return 0 }
+    let delta = u16_at(d, starts + (n + i) * 2)
+    let range_at = starts + (n * 2 + i) * 2
+    let range = u16_at(d, range_at)
+    if range == 0 { return (cp + delta) & 0xffff }
+    if range == 0xffff { return 0 }
+    let g = u16_at(d, range_at + range.to_u64() + (cp - start).to_u64() * 2)
+    if g == 0 { 0 } else { (g + delta) & 0xffff }
+}
+
+priv fn lookup_groups(d: [u8], at: u64, cp: u32) -> u32 {
+    let lo: u64 = 0
+    let hi = std.num.min<u64>(u32_at(d, at + 12).to_u64(), d.len() / 12)
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let g = at + 16 + mid * 12
+        let start = u32_at(d, g)
+        if cp < start {
+            hi = mid
+        } else if cp > u32_at(d, g + 4) {
+            lo = mid + 1
+        } else {
+            return u32_at(d, g + 8).wrapping_add(cp - start)
+        }
+    }
+    0
+}
+
+// ---- post ----
+
+priv fn post_names(d: [u8], post: Table, count: u32) -> Vec<GlyphName> {
+    let out: Vec<GlyphName> = []
+    let version = u32_at(d, post.at)
+    if post.len < 32 { return out }
+    if version == 0x00010000 {
+        for i in 0..std.num.min<u32>(count, 258) { out.push(.Mac(i.to_u16())) }
+        return out
+    }
+    if version != 0x00020000 { return out }
+    let n = std.num.min<u32>(u16_at(d, post.at + 32), count).to_u64()
+    let texts: Vec<GlyphName> = []
+    let at = post.at + 34 + u16_at(d, post.at + 32).to_u64() * 2
+    let end = post.at + post.len
+    while at < end && texts.len() < 65536 {
+        let len = u8_at(d, at).to_u64()
+        if len > end - at - 1 { break }
+        texts.push(.Bytes { at: (at + 1).to_u32(), len: len.to_u32() })
+        at += 1 + len
+    }
+    for i in 0..n {
+        let k = u16_at(d, post.at + 34 + i * 2)
+        if k < 258 {
+            out.push(.Mac(k.to_u16()))
+        } else {
+            out.push(if (k - 258).to_u64() < texts.len() { texts[(k - 258).to_u64()] } else { .None })
+        }
+    }
+    out
+}
+
+// ---- kern ----
+
+priv fn kern_pair(d: [u8], t: Table, left: u32, right: u32) -> i32 {
+    if t.len < 4 || left > 0xffff || right > 0xffff { return 0 }
+    let apple = u16_at(d, t.at) == 1
+    let tables = std.num.min<u32>(if apple { u32_at(d, t.at + 4) } else { u16_at(d, t.at + 2) }, 64)
+    let at = t.at + (if apple { 8u64 } else { 4u64 })
+    let end = t.at + t.len
+    let sum: i32 = 0
+    for i in 0..tables {
+        if at >= end { break }
+        let head: u64 = if apple { 8 } else { 6 }
+        let len = if apple { u32_at(d, at).to_u64() } else { u16_at(d, at + 2).to_u64() }
+        let flags = u16_at(d, at + 4)
+        let level = if apple { (flags & 0xe000) == 0 && (flags & 255) == 0 } else { (flags & 0xff07) == 1 }
+        if level {
+            let key = (left << 16) | right
+            let rows = at + head + 8
+            let lo: u64 = 0
+            let hi = u16_at(d, at + head).to_u64()
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                let pair = u32_at(d, rows + mid * 6)
+                if pair == key {
+                    sum += i16_at(d, rows + mid * 6 + 4)
+                    break
+                }
+                if pair < key { lo = mid + 1 } else { hi = mid }
+            }
+        }
+        if len == 0 { break }
+        at += len
+    }
+    sum
+}

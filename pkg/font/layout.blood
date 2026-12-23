@@ -1,0 +1,181 @@
+/// OpenType layout tables: GDEF classes, and where the GSUB and GPOS lookups of a feature are.
+namespace font
+
+priv struct Layout {
+    gsub: Table = Table {}
+    gpos: Table = Table {}
+    glyph_classes: u64 = 0
+    attach_classes: u64 = 0
+    mark_sets: u64 = 0
+    /// GPOS lookups of the default script's `kern` feature.
+    kern_lookups: Vec<u64> = []
+}
+
+priv fn read_layout(d: [u8], gdef: Table, gsub: Table, gpos: Table) -> Layout {
+    let l = Layout { gsub, gpos }
+    if gdef.len >= 12 {
+        l.glyph_classes = offset16(d, gdef.at, 4)
+        l.attach_classes = offset16(d, gdef.at, 10)
+        if u32_at(d, gdef.at) >= 0x00010002 { l.mark_sets = offset16(d, gdef.at, 12) }
+    }
+    for i in feature_lookups(d, gpos, [0x6c61746e], 0x6b65726e) { l.kern_lookups.push(lookup_at(d, gpos, i)) }
+    l
+}
+
+/// The absolute place a 16-bit offset stored at `base + field` leads to, 0 if it is null.
+priv fn offset16(d: [u8], base: u64, field: u64) -> u64 {
+    let o = u16_at(d, base + field)
+    if o == 0 { 0 } else { base + o.to_u64() }
+}
+
+/// The lookup indices of one feature, for the first of `scripts` the table has, or the default.
+priv fn feature_lookups(d: [u8], t: Table, scripts: [u32], feature: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if t.len < 10 { return out }
+    let script = find_script(d, t, scripts)
+    if script == 0 { return out }
+    let language = offset16(d, script, 0)
+    if language == 0 && u16_at(d, script + 2) > 0 { language = offset16(d, script, 8) }
+    let features = offset16(d, t.at, 6)
+    if language == 0 || features == 0 { return out }
+    let have = u16_at(d, features)
+    for i in 0..u16_at(d, language + 4).to_u64() {
+        let k = u16_at(d, language + 6 + i * 2)
+        if k >= have { continue }
+        let row = features + 2 + k.to_u64() * 6
+        if u32_at(d, row) != feature { continue }
+        let f = offset16(d, features, 2 + k.to_u64() * 6 + 4)
+        for j in 0..u16_at(d, f + 2).to_u64() { out.push(u16_at(d, f + 4 + j * 2)) }
+    }
+    out
+}
+
+priv fn find_script(d: [u8], t: Table, scripts: [u32]) -> u64 {
+    let list = offset16(d, t.at, 4)
+    if list == 0 { return 0 }
+    let n = u16_at(d, list).to_u64()
+    for want in scripts {
+        for i in 0..n {
+            if u32_at(d, list + 2 + i * 6) == want { return offset16(d, list, 6 + i * 6) }
+        }
+    }
+    for want in [0x44464c54u32, 0x64666c74, 0x6c61746e] {
+        for i in 0..n {
+            if u32_at(d, list + 2 + i * 6) == want { return offset16(d, list, 6 + i * 6) }
+        }
+    }
+    0
+}
+
+priv fn lookup_at(d: [u8], t: Table, i: u32) -> u64 {
+    let list = offset16(d, t.at, 8)
+    if list == 0 || i >= u16_at(d, list) { return 0 }
+    offset16(d, list, 2 + i.to_u64() * 2)
+}
+
+/// A lookup's subtable and its real kind, with extension subtables followed.
+priv fn subtable(d: [u8], lookup: u64, i: u64, extension: u32) -> (u32, u64) {
+    let kind = u16_at(d, lookup)
+    let at = offset16(d, lookup, 6 + i * 2)
+    if at == 0 { return (0, 0) }
+    if kind != extension { return (kind, at) }
+    (u16_at(d, at + 2), at + u32_at(d, at + 4).to_u64())
+}
+
+/// Where a glyph stands in a coverage table.
+priv fn coverage(d: [u8], at: u64, gid: u32) -> Option<u64> {
+    if at == 0 { return .None }
+    let ranges = u16_at(d, at) == 2
+    let lo: u64 = 0
+    let hi = u16_at(d, at + 2).to_u64()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if ranges {
+            let row = at + 4 + mid * 6
+            let first = u16_at(d, row)
+            if gid < first {
+                hi = mid
+            } else if gid > u16_at(d, row + 2) {
+                lo = mid + 1
+            } else {
+                return .Some((u16_at(d, row + 4) + (gid - first)).to_u64())
+            }
+        } else {
+            let g = u16_at(d, at + 4 + mid * 2)
+            if g == gid { return .Some(mid) }
+            if g < gid { lo = mid + 1 } else { hi = mid }
+        }
+    }
+    .None
+}
+
+priv fn class_of(d: [u8], at: u64, gid: u32) -> u32 {
+    if at == 0 { return 0 }
+    if u16_at(d, at) == 1 {
+        let first = u16_at(d, at + 2)
+        return if gid >= first && gid - first < u16_at(d, at + 4) { u16_at(d, at + 6 + (gid - first).to_u64() * 2) } else { 0 }
+    }
+    let lo: u64 = 0
+    let hi = u16_at(d, at + 2).to_u64()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let row = at + 4 + mid * 6
+        if gid < u16_at(d, row) { hi = mid } else if gid > u16_at(d, row + 2) { lo = mid + 1 } else { return u16_at(d, row + 4) }
+    }
+    0
+}
+
+priv fn bits_in(x: u32) -> u64 { x.popcount().to_u64() }
+
+/// The two value records a pair of glyphs matches in a pair adjustment subtable.
+@derive(Copy)
+priv struct Pair { first: u64, first_kind: u32, second: u64, second_kind: u32 }
+
+priv fn find_pair(d: [u8], at: u64, left: u32, right: u32) -> Option<Pair> {
+    let .Some(i) = coverage(d, offset16(d, at, 2), left) else { return .None }
+    let k1 = u16_at(d, at + 4)
+    let k2 = u16_at(d, at + 6)
+    let size1 = bits_in(k1) * 2
+    let size2 = bits_in(k2) * 2
+    if u16_at(d, at) == 1 {
+        if i >= u16_at(d, at + 8) { return .None }
+        let set = offset16(d, at, 10 + i * 2)
+        if set == 0 { return .None }
+        let row = 2 + size1 + size2
+        let lo: u64 = 0
+        let hi = u16_at(d, set).to_u64()
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            let p = set + 2 + mid * row
+            let g = u16_at(d, p)
+            if g == right { return .Some(Pair { first: p + 2, first_kind: k1, second: p + 2 + size1, second_kind: k2 }) }
+            if g < right { lo = mid + 1 } else { hi = mid }
+        }
+        return .None
+    }
+    let c1 = class_of(d, offset16(d, at, 8), left)
+    let c2 = class_of(d, offset16(d, at, 10), right)
+    if c1 >= u16_at(d, at + 12) || c2 >= u16_at(d, at + 14) { return .None }
+    let p = at + 16 + (c1.to_u64() * u16_at(d, at + 14).to_u64() + c2.to_u64()) * (size1 + size2)
+    .Some(Pair { first: p, first_kind: k1, second: p + size1, second_kind: k2 })
+}
+
+/// One field of a value record: 1 is x placement, 2 y placement, 4 x advance.
+priv fn value_field(d: [u8], at: u64, kind: u32, field: u32) -> i32 {
+    if (kind & field) == 0 { 0 } else { i16_at(d, at + bits_in(kind & (field - 1)) * 2) }
+}
+
+priv fn gpos_kern(d: [u8], l: Layout, left: u32, right: u32) -> i32 {
+    let sum: i32 = 0
+    for lookup in l.kern_lookups {
+        for i in 0..u16_at(d, lookup + 4).to_u64() {
+            let s = subtable(d, lookup, i, 9)
+            if s.0 != 2 { continue }
+            if find_pair(d, s.1, left, right) is .Some(p) {
+                sum += value_field(d, p.first, p.first_kind, 4)
+                break
+            }
+        }
+    }
+    sum
+}

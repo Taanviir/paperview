@@ -1,0 +1,254 @@
+/// TrueType outlines, simple and composite.
+namespace font
+
+priv const MAX_POINTS: u64 = 200_000
+priv const MAX_PARTS: u32 = 512
+priv const MAX_NESTING: u32 = 8
+
+@derive(Copy)
+priv struct Point { x: f64, y: f64, on: bool }
+
+priv struct Contours {
+    points: Vec<Point> = []
+    /// One past the last point of each contour.
+    ends: Vec<u64> = []
+    parts: u32 = 0
+}
+
+priv fn glyph_span(f: Face, gid: u32) -> Table {
+    let i = gid.to_u64()
+    let from: u64 = 0
+    let to: u64 = 0
+    if f.long_loca {
+        if (i + 2) * 4 > f.loca.len { return Table {} }
+        from = u32_at(f.data, f.loca.at + i * 4).to_u64()
+        to = u32_at(f.data, f.loca.at + i * 4 + 4).to_u64()
+    } else {
+        if (i + 2) * 2 > f.loca.len { return Table {} }
+        from = u16_at(f.data, f.loca.at + i * 2).to_u64() * 2
+        to = u16_at(f.data, f.loca.at + i * 2 + 2).to_u64() * 2
+    }
+    if from >= to || from >= f.glyf.len { return Table {} }
+    Table { at: f.glyf.at + from, len: std.num.min<u64>(to, f.glyf.len) - from }
+}
+
+/// The left side bearing, if the font's metrics reach this glyph.
+priv fn side_bearing(f: Face, gid: u32) -> Option<i32> {
+    if f.long_metrics == 0 { return .None }
+    let at: u64 = if gid < f.long_metrics { gid.to_u64() * 4 + 2 } else { f.long_metrics.to_u64() * 4 + (gid - f.long_metrics).to_u64() * 2 }
+    if at + 2 > f.hmtx.len { .None } else { .Some(i16_at(f.data, f.hmtx.at + at)) }
+}
+
+priv fn glyf_outline(f: Face, gid: u32, mut out: svg.PathBuf) {
+    let span = glyph_span(f, gid)
+    if span.len < 10 { return }
+    let c = Contours {}
+    collect(f, gid, 0, mut c)
+    let shift = origin_shift(f, gid, 0).to_f64()
+    let from: u64 = 0
+    for end in c.ends {
+        draw_contour(c.points.view_of()[from..end], f.unit, shift, mut out)
+        from = end
+    }
+}
+
+/// Glyphs start at their side bearing, wherever the outline itself says it is. A composite takes
+/// this from the part flagged USE_MY_METRICS.
+priv fn origin_shift(f: Face, gid: u32, depth: u32) -> i32 {
+    let span = glyph_span(f, gid)
+    if span.len < 10 { return 0 }
+    let g = view_table(f.data, span)
+    if i16_at(g, 0) < 0 && depth < MAX_NESTING {
+        let at: u64 = 10
+        let from: Option<u32> = .None
+        while at + 4 <= g.len() {
+            let flags = u16_at(g, at)
+            if (flags & 0x200) != 0 { from = .Some(u16_at(g, at + 2)) }
+            if (flags & 0x20) == 0 { break }
+            at += (if (flags & 1) != 0 { 8u64 } else { 6u64 }) + (if (flags & 8) != 0 { 2u64 } else if (flags & 0x40) != 0 { 4u64 } else if (flags & 0x80) != 0 { 8u64 } else { 0u64 })
+        }
+        if from is .Some(part) { return origin_shift(f, part, depth + 1) }
+    }
+    if side_bearing(f, gid) is .Some(lsb) { lsb - i16_at(g, 2) } else { 0 }
+}
+
+priv fn draw_contour(p: [Point], unit: f64, shift: f64, mut out: svg.PathBuf) {
+    let n = p.len()
+    if n < 2 { return }
+    let start = p[0]
+    let first: u64 = 1
+    let steps = n
+    if !start.on {
+        if p[n - 1].on {
+            start = p[n - 1]
+            first = 0
+            steps = n
+        } else {
+            start = Point { x: (p[0].x + p[n - 1].x) / 2.0, y: (p[0].y + p[n - 1].y) / 2.0, on: true }
+            first = 0
+            steps = n + 1
+        }
+    }
+    let px = start.x + shift
+    out.move_to(px * unit, start.y * unit)
+    let held: Option<Point> = .None
+    for k in 0..steps {
+        let q: Point = if k + 1 == steps { start } else { p[(first + k) % n] }
+        if held is .Some(h) {
+            if q.on {
+                out.quad_to((h.x + shift) * unit, h.y * unit, (q.x + shift) * unit, q.y * unit)
+                held = .None
+            } else {
+                out.quad_to((h.x + shift) * unit, h.y * unit, ((h.x + q.x) / 2.0 + shift) * unit, (h.y + q.y) / 2.0 * unit)
+                held = .Some(q)
+            }
+        } else if q.on {
+            if k + 1 < steps { out.line_to((q.x + shift) * unit, q.y * unit) }
+        } else {
+            held = .Some(q)
+        }
+    }
+    out.close()
+}
+
+priv fn collect(f: Face, gid: u32, depth: u32, mut c: Contours) {
+    let t = glyph_span(f, gid)
+    if t.len < 10 { return }
+    let contours = i16_at(f.data, t.at)
+    if contours >= 0 {
+        read_simple(view_table(f.data, t), contours.to_u64(), mut c)
+    } else if depth < MAX_NESTING {
+        read_composite(f, t, depth, mut c)
+    }
+}
+
+priv fn read_simple(g: [u8], contours: u64, mut c: Contours) {
+    let base = c.points.len()
+    if contours == 0 || 12 + contours * 2 > g.len() { return }
+    let count = u16_at(g, 8 + contours * 2).to_u64() + 1
+    if base + count > MAX_POINTS { return }
+    let at = 10 + contours * 2
+    at += 2 + u16_at(g, at).to_u64()
+    let flags: Vec<u8> = Vec.with_capacity<u8>(count)
+    while flags.len() < count {
+        if at >= g.len() { return }
+        let flag = g[at]
+        at += 1
+        flags.push(flag)
+        if (flag & 8) != 0 {
+            let more = u8_at(g, at)
+            at += 1
+            for _ in 0..more {
+                if flags.len() < count { flags.push(flag) }
+            }
+        }
+    }
+    let x: i32 = 0
+    for flag in flags {
+        if (flag & 2) != 0 {
+            let step = u8_at(g, at).to_i32()
+            at += 1
+            x += if (flag & 16) != 0 { step } else { 0 - step }
+        } else if (flag & 16) == 0 {
+            x += i16_at(g, at)
+            at += 2
+        }
+        c.points.push(Point { x: x.to_f64(), y: 0.0, on: (flag & 1) != 0 })
+    }
+    let y: i32 = 0
+    for i in 0..count {
+        let flag = flags[i]
+        if (flag & 4) != 0 {
+            let step = u8_at(g, at).to_i32()
+            at += 1
+            y += if (flag & 32) != 0 { step } else { 0 - step }
+        } else if (flag & 32) == 0 {
+            y += i16_at(g, at)
+            at += 2
+        }
+        c.points[base + i].y = y.to_f64()
+    }
+    let last: u64 = 0
+    for i in 0..contours {
+        let end = u16_at(g, 10 + i * 2).to_u64() + 1
+        if end < last || end > count { end = count }
+        last = end
+        c.ends.push(base + end)
+    }
+}
+
+priv fn read_composite(f: Face, t: Table, depth: u32, mut c: Contours) {
+    let g = view_table(f.data, t)
+    let first = c.points.len()
+    let at: u64 = 10
+    loop {
+        if at + 4 > g.len() || c.parts >= MAX_PARTS { return }
+        c.parts += 1
+        let flags = u16_at(g, at)
+        let gid = u16_at(g, at + 2)
+        at += 4
+        let e: f64 = 0.0
+        let h: f64 = 0.0
+        let parent: u64 = 0
+        let child: u64 = 0
+        let placed = (flags & 2) != 0
+        if (flags & 1) != 0 {
+            e = i16_at(g, at).to_f64()
+            h = i16_at(g, at + 2).to_f64()
+            parent = u16_at(g, at).to_u64()
+            child = u16_at(g, at + 2).to_u64()
+            at += 4
+        } else {
+            e = u8_at(g, at).to_i8().to_f64()
+            h = u8_at(g, at + 1).to_i8().to_f64()
+            parent = u8_at(g, at).to_u64()
+            child = u8_at(g, at + 1).to_u64()
+            at += 2
+        }
+        let xx: f64 = 1.0
+        let xy: f64 = 0.0
+        let yx: f64 = 0.0
+        let yy: f64 = 1.0
+        if (flags & 8) != 0 {
+            xx = fixed14(g, at)
+            yy = xx
+            at += 2
+        } else if (flags & 0x40) != 0 {
+            xx = fixed14(g, at)
+            yy = fixed14(g, at + 2)
+            at += 4
+        } else if (flags & 0x80) != 0 {
+            xx = fixed14(g, at)
+            xy = fixed14(g, at + 2)
+            yx = fixed14(g, at + 4)
+            yy = fixed14(g, at + 6)
+            at += 8
+        }
+        let from = c.points.len()
+        collect(f, gid, depth + 1, mut c)
+        if (flags & 0x800) != 0 {
+            e *= xx.hypot(xy)
+            h *= yx.hypot(yy)
+        }
+        for i in from..c.points.len() {
+            let p = c.points[i]
+            c.points[i].x = p.x * xx + p.y * yx
+            c.points[i].y = p.x * xy + p.y * yy
+        }
+        if !placed {
+            e = 0.0
+            h = 0.0
+            if first + parent < from && from + child < c.points.len() {
+                e = c.points[first + parent].x - c.points[from + child].x
+                h = c.points[first + parent].y - c.points[from + child].y
+            }
+        }
+        for i in from..c.points.len() {
+            c.points[i].x += e
+            c.points[i].y += h
+        }
+        if (flags & 0x20) == 0 { return }
+    }
+}
+
+priv fn fixed14(g: [u8], at: u64) -> f64 { i16_at(g, at).to_f64() / 16384.0 }

@@ -1,0 +1,95 @@
+/// Pages are measured in points (1/72 inch) with the origin at the top left and y growing down.
+/// Readers whose format counts from the bottom, such as PDF, flip on the way in.
+namespace page
+
+/// Maps (x, y) to (a*x + c*y + e, b*x + d*y + f).
+@derive(Copy, Eq, Show)
+pub struct Matrix { pub a: f64 = 1.0, pub b: f64 = 0.0, pub c: f64 = 0.0, pub d: f64 = 1.0, pub e: f64 = 0.0, pub f: f64 = 0.0 }
+
+pub fn identity() -> Matrix { Matrix {} }
+pub fn translate(x: f64, y: f64) -> Matrix { Matrix { e: x, f: y } }
+pub fn scale(x: f64, y: f64) -> Matrix { Matrix { a: x, d: y } }
+
+/// `inner` first, then `outer`.
+pub fn concat(outer: Matrix, inner: Matrix) -> Matrix {
+    Matrix {
+        a: outer.a * inner.a + outer.c * inner.b
+        b: outer.b * inner.a + outer.d * inner.b
+        c: outer.a * inner.c + outer.c * inner.d
+        d: outer.b * inner.c + outer.d * inner.d
+        e: outer.a * inner.e + outer.c * inner.f + outer.e
+        f: outer.b * inner.e + outer.d * inner.f + outer.f
+    }
+}
+
+pub fn apply(m: Matrix, x: f64, y: f64) -> (f64, f64) {
+    (m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f)
+}
+
+@derive(Copy)
+pub struct Stop { pub at: f64, pub color: svg.Rgba8 }
+
+pub enum Paint {
+    Solid { color: svg.Rgba8 }
+    /// Colour runs from (x0, y0) to (x1, y1), in the space of `m`.
+    Linear { x0: f64, y0: f64, x1: f64, y1: f64, stops: Vec<Stop>, extend_start: bool, extend_end: bool, m: Matrix }
+    /// Colour runs from the first circle to the second, in the space of `m`.
+    Radial { x0: f64, y0: f64, r0: f64, x1: f64, y1: f64, r1: f64, stops: Vec<Stop>, extend_start: bool, extend_end: bool, m: Matrix }
+    /// Repeats `Doc.images[image]`, each copy the unit square mapped by `m`.
+    Tile { image: u32, m: Matrix }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Blend { Normal, Multiply, Screen, Overlay, Darken, Lighten, ColorDodge, ColorBurn, HardLight, SoftLight, Difference, Exclusion }
+
+/// Where a glyph's origin sits, in the run's own space before `GlyphRun.m`, in ems.
+@derive(Copy)
+pub struct Glyph { pub id: u32, pub x: f64, pub y: f64 }
+
+/// Glyph outlines are in ems with y growing up; `m` takes them to the page, so it carries the
+/// size and the flip.
+pub struct GlyphRun { pub font: u32, pub m: Matrix, pub glyphs: Vec<Glyph>, pub paint: Paint }
+
+pub enum Op {
+    /// `Restore` brings back the matrix and clip of the matching `Save`.
+    Save
+    Restore
+    Concat { m: Matrix }
+    Clip { cmds: Vec<svg.PathCmd>, rule: svg.FillRule }
+    Fill { cmds: Vec<svg.PathCmd>, rule: svg.FillRule, paint: Paint }
+    Stroke { cmds: Vec<svg.PathCmd>, style: svg.StrokeStyle, dash: Vec<f64>, dash_at: f64, paint: Paint }
+    Glyphs { run: GlyphRun }
+    /// Draws `Doc.images[image]` over the unit square, its top row at y = 0.
+    Image { image: u32, m: Matrix, alpha: f64 }
+    /// Everything up to the matching `GroupEnd` is drawn apart, then laid down as one.
+    GroupStart { alpha: f64, blend: Blend }
+    GroupEnd
+}
+
+/// Straight RGBA, top row first.
+pub struct Picture { pub w: u32, pub h: u32, pub rgba: Vec<u8> }
+
+pub enum FontSource {
+    /// The bytes of a TrueType, OpenType, CFF or Type 1 font.
+    Data { bytes: Vec<u8> }
+    /// A font to look for on this computer.
+    Named { family: str, bold: bool, italic: bool }
+}
+
+/// A piece of text and the box it fills on the page, for finding, selecting and reading aloud.
+pub struct Span {
+    pub text: str
+    pub x: f64
+    pub y: f64
+    pub w: f64
+    pub h: f64
+    /// The paragraph it came from, counted through the whole document.
+    pub para: Option<u32> = .None
+}
+
+pub struct Link { pub x: f64, pub y: f64, pub w: f64, pub h: f64, pub url: str }
+
+pub struct Page { pub w: f64, pub h: f64, pub ops: Vec<Op> = [], pub spans: Vec<Span> = [], pub links: Vec<Link> = [] }
+
+/// Pages share the document's fonts and pictures by index.
+pub struct Doc { pub pages: Vec<Page> = [], pub fonts: Vec<FontSource> = [], pub images: Vec<Picture> = [] }
