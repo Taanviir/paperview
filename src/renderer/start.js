@@ -64,6 +64,11 @@ $('cards-grid').addEventListener('contextmenu', (e) => {
   e.preventDefault();
   cardMenu(Number(card.dataset.index), card, e.clientX, e.clientY);
 });
+docEl.addEventListener('contextmenu', (e) => {
+  if (state.kind !== 'image' || !e.target.closest('.pv-image')) return;
+  e.preventDefault();
+  showFileMenu(state.path, docEl, e.clientX, e.clientY);
+});
 let drawFrame;
 const drawSoon = () => { cancelAnimationFrame(drawFrame); drawFrame = requestAnimationFrame(() => drawRows()); };
 $('side-list').addEventListener('scroll', drawSoon, { passive: true });
@@ -147,6 +152,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'F3') { e.preventDefault(); findOpen() ? stepFind(e.shiftKey ? -1 : 1) : openFind(); }
   else if (e.key === 'F5' && e.shiftKey) { e.preventDefault(); present(); }
   else if (e.key === 'F5') { e.preventDefault(); rereadFolder(); }
+  else if (mod && !e.shiftKey && !e.altKey && k === 'c' && state.kind === 'image' && !editing && !state.selected && getSelection().isCollapsed) { e.preventDefault(); fileAction('copy-image', state.path); }
   else if (mod && k === 'i') { e.preventDefault(); setInfo(!infoShown()); }
   else if (mod && k === 'r') { e.preventDefault(); rotate(e.shiftKey ? -90 : 90); }
   else if (mod && e.shiftKey && k === 'p') { e.preventDefault(); printDoc(); }

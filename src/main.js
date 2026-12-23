@@ -2,7 +2,7 @@
 // opened for real.
 if (process.argv.includes('--warm-up')) process.exit(0);
 
-const { app, BrowserWindow, ipcMain, dialog, Menu, shell, session, screen, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, shell, session, screen, clipboard, ClipboardItem } = require('electron');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const fs = require('fs/promises');
@@ -489,8 +489,11 @@ ipcMain.handle('open-default', async (_e, p) => {
 
 ipcMain.handle('copy-path', async (_e, p) => {
   await mustAllow(p);
-  clipboard.writeText(p);
+  await clipboard.writeText(p);
 });
+
+// A PNG the page drew, whatever the picture's own format: every app can paste that.
+ipcMain.handle('copy-image', (_e, png) => clipboard.write([new ClipboardItem({ 'image/png': new Blob([png], { type: 'image/png' }) })]));
 
 // A name can't hold a path, or what Windows doesn't allow in one.
 function cleanName(name) {

@@ -271,6 +271,36 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
       assert.equal(await main.js("(state.view.ensureText(), state.view.ensureText()).then(() => findRanges('of the paper').length)"), 2);
     },
 
+    'a picture is copied from its menu, and with Ctrl+C as it shows': async () => {
+      // Kept off the real clipboard, which belongs to whoever is using this PC.
+      const { clipboard, nativeImage } = require('electron');
+      const copied = [], write = clipboard.write;
+      assert.equal(typeof write, 'function');
+      clipboard.write = async ([item]) => { copied.push(nativeImage.createFromBuffer(Buffer.from(await (await item.getType('image/png')).arrayBuffer()))); };
+      const menuOn = (name) => main.js(`void ${row(name)}.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 60, clientY: 200 }))`);
+      const offered = "!document.querySelector('#file-menu [data-do=\"copy-image\"]').parentElement.hidden";
+      const next = async (n) => { for (let i = 0; i < 100 && copied.length < n; i++) await wait(30); assert.equal(copied.length, n, 'a picture on the clipboard'); return copied[n - 1].getSize(); };
+      try {
+        await open('notes.txt');
+        await menuOn('notes.txt');
+        assert.equal(await main.js(offered), false);
+        await main.key('Escape');
+        await menuOn('picture.png');
+        assert.equal(await main.js(offered), true);
+        await main.click('#file-menu [data-do="copy-image"]');
+        const size = await next(1);
+        assert(await main.js("state.path.endsWith('notes.txt')"), 'the open file stays open');
+        await open('picture.png');
+        const real = await main.js("(() => { const i = document.querySelector('.pv-image img'); return { width: i.naturalWidth, height: i.naturalHeight }; })()");
+        assert.deepEqual(size, real);
+        await main.key('Ctrl+c');
+        assert.deepEqual(await next(2), real);
+        assert(copied[1].toBitmap().equals(copied[0].toBitmap()), 'the same picture either way');
+      } finally {
+        clipboard.write = write;
+      }
+    },
+
     'the menu works with the mouse and the keyboard': async () => {
       await open('report.docx');
       await main.click('#btn-more');

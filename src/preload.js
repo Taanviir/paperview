@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld('api', {
   showInFolder: call('show-in-folder'),
   openDefault: call('open-default'),
   copyPath: call('copy-path'),
+  copyImage: call('copy-image'),
   renameFile: call('rename-file'),
   makeFolder: call('make-folder'),
   moveFiles: call('move-files'),

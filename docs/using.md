@@ -65,7 +65,7 @@ Ctrl+B or the button at the top left hides the list and gives the page the whole
 
 Click the folder's name for the list's options. **Sort by newest** puts the most recently changed files, and the folders holding them, first. **Refresh** (F5) looks for new files, and **Collapse all folders** closes them all. Point at the name to see the full path and how many files there are.
 
-Right-click a file, or select it and press Shift+F10, for **Open in its usual app** (Word for a .docx, for example; not offered for scripts and programs, which it would run), **Show in Explorer**, **Copy path** and **Rename**. Drag a file from the list or the card view into an email, a chat or Explorer to hand it over.
+Right-click a file, or select it and press Shift+F10, for **Open in its usual app** (Word for a .docx, for example; not offered for scripts and programs, which it would run), **Show in Explorer**, **Copy path** and **Rename**. A picture also has **Copy image**, to paste it into a chat or a document. For the open picture, Ctrl+C does the same, and copies it as it shows, turned and signed. Drag a file from the list or the card view into an email, a chat or Explorer to hand it over.
 
 **Ctrl+I**, or **Details** under **⋯**, opens the details panel: the file's size and dates, what the document says about itself (title, author, when it was written), and its outline. Click an outline entry to go there. PDFs use their bookmarks; Word files and Markdown use their headings.
 
@@ -327,6 +327,7 @@ F1, or **⋯** and **Keyboard shortcuts**, shows these in the app.
 | Ctrl+=, Ctrl+-, pinch, Ctrl+wheel | Zoom |
 | Ctrl+0 | Fit to the window |
 | Ctrl+1 | Actual size |
+| Ctrl+C | Copy the open picture, or the selected text |
 | Ctrl+R, Ctrl+Shift+R | Turn a picture or PDF |
 | F11 | Full screen |
 | Ctrl+S | Save |

@@ -78,7 +78,49 @@ const loadImage = (src) => new Promise((resolve, reject) => {
   img.src = src;
 });
 
-// Draws the items onto the picture at its full resolution.
+// A picture's page at its full size, with the items on it. Drawn from the picture on screen,
+// which holds its full pixels. A drawing (SVG) has none of its own, so it's twice the size shown.
+async function drawPicture(page, path, stamps) {
+  const img = page.querySelector('img');
+  const svg = extOf(path) === 'svg';
+  const [w, h] = [parseFloat(page.style.width), parseFloat(page.style.height)];
+  const c = document.createElement('canvas');
+  c.width = svg ? w * 2 : img.naturalWidth;
+  c.height = svg ? h * 2 : img.naturalHeight;
+  const k = c.width / w;
+  const ctx = c.getContext('2d');
+  ctx.drawImage(img, 0, 0, c.width, c.height);
+  for (const s of stamps) {
+    const { png, w, h } = s.kind === 'text' ? textToPng(s) : s;
+    ctx.drawImage(await loadImage(png), s.x * k, s.y * k, w * k, h * k);
+  }
+  return c;
+}
+
+// The open picture is copied as it shows: turned, and with what was added to it.
+async function copyImage(path) {
+  const host = document.createElement('div');
+  const shown = path === state.path && state.kind === 'image';
+  let done;
+  if (shown && state.selected) stopEditing(state.selected);
+  try {
+    await busy((async () => {
+      if (!shown) {
+        const bytes = await window.api.readPreview(path);
+        if (!bytes) throw new Error('This picture is too large to copy, or can no longer be read.');
+        done = await renderImage(bytes, host, path, 0);
+      }
+      const c = await drawPicture(shown ? pages()[0] : host.querySelector('.pv-page'), path, shown ? state.stamps : []);
+      const blob = await new Promise((resolve) => c.toBlob(resolve, 'image/png'));
+      if (!blob) throw new Error('This picture is too large to copy.');
+      await window.api.copyImage(new Uint8Array(await blob.arrayBuffer()));
+    })());
+  } finally {
+    done?.();
+  }
+  toast('Image copied.', 1500);
+}
+
 async function saveImage() {
   if (state.selected) stopEditing(state.selected);
   if (!state.stamps.length) return toast('Nothing to save yet. Add a signature or text first.');
@@ -87,22 +129,7 @@ async function saveImage() {
   const target = await window.api.saveDialog(withoutExt(state.path) + ' (signed).' + ext, ext);
   if (!target) return;
   try {
-    // Drawn from the picture on screen, which holds its full pixels. A drawing (SVG) has
-    // none of its own, so it's saved at twice the size shown.
-    const img = page.querySelector('img');
-    const svg = extOf(state.path) === 'svg';
-    const width = svg ? page.offsetWidth * 2 : img.naturalWidth;
-    const height = svg ? page.offsetHeight * 2 : img.naturalHeight;
-    const k = width / page.offsetWidth;
-    const c = document.createElement('canvas');
-    c.width = width;
-    c.height = height;
-    const ctx = c.getContext('2d');
-    ctx.drawImage(img, 0, 0, width, height);
-    for (const s of state.stamps) {
-      const { png, w, h } = s.kind === 'text' ? textToPng(s) : s;
-      ctx.drawImage(await loadImage(png), s.x * k, s.y * k, w * k, h * k);
-    }
+    const c = await drawPicture(page, state.path, state.stamps);
     const type = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
     const blob = await new Promise((resolve) => c.toBlob(resolve, type, 0.95));
     await window.api.writeFile(target, new Uint8Array(await blob.arrayBuffer()));

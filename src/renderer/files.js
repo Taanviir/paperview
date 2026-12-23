@@ -1,5 +1,5 @@
 // Files in the list and among the cards: the right-click menu (open with, show in Explorer,
-// copy path, rename), new folders, sorting by date, and refreshing.
+// copy, rename), new folders, sorting by date, and refreshing.
 
 // ---------- the file menu ----------
 
@@ -39,6 +39,7 @@ function updateTools() {
   if (!canRead()) stopReading();
   $('btn-find').hidden = $('btn-compare').hidden = $('btn-present').hidden = state.kind === 'media';
   $('btn-web').hidden = state.kind !== 'html' || editActive();
+  $('btn-copy').hidden = state.kind !== 'image';
   $('btn-browser').hidden = state.kind !== 'html';
   $('btn-pdf').hidden = $('btn-print').hidden = !can.print;
   $('btn-present').hidden = !can.sign;
@@ -55,6 +56,7 @@ $('btn-more').onclick = () => toggleMenu($('more-menu'), $('btn-more'));
 $('btn-side').onclick = () => toggleMenu($('side-menu'), $('btn-side'));
 for (const id of ['more-menu', 'side-menu']) $(id).addEventListener('click', closeMenu);
 $('btn-find').onclick = openFind;
+$('btn-copy').onclick = () => fileAction('copy-image', state.path);
 $('btn-print').onclick = () => printDoc();
 $('btn-present').onclick = () => present();
 
@@ -78,6 +80,7 @@ function showFileMenu(filePath, anchor, x, y) {
   fileMenuPath = filePath;
   // For a script or program, its usual app would run it.
   $('file-menu').querySelector('[data-do="open"]').parentElement.hidden = kindOf(filePath) === 'other';
+  $('file-menu').querySelector('[data-do="copy-image"]').parentElement.hidden = kindOf(filePath) !== 'image';
   showMenu($('file-menu'), anchor, x, y);
 }
 
@@ -86,6 +89,7 @@ async function fileAction(what, p) {
     if (what === 'open') await window.api.openDefault(p);
     else if (what === 'show') await window.api.showInFolder(p);
     else if (what === 'copy') { await window.api.copyPath(p); toast('Path copied.', 1500); }
+    else if (what === 'copy-image') await copyImage(p);
     else if (what === 'rename') askRename(p);
     else if (what === 'cut') cut(pickedWith(p));
     else if (what === 'move') moveTo(pickedWith(p));
