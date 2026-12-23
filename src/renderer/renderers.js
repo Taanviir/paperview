@@ -949,10 +949,11 @@ async function renderText(bytes, host, path) {
   // Web pages show as source: drawing them would run their scripts. Open in browser runs them.
   if (!['md', 'markdown'].includes(extOf(path))) {
     const pre = document.createElement('pre');
-    const colored = extOf(path) !== 'txt' && await colorCode(text, extOf(path)).catch(() => null);
+    const long = text.length > BLOCK_CHARS * 3;
+    const colored = !long && extOf(path) !== 'txt' && await colorCode(text, extOf(path)).catch(() => null);
     page.append(pre);
     host.append(stack);
-    if (text.length > BLOCK_CHARS * 3) return textInBlocks(pre, text, colored);
+    if (long) return textInBlocks(pre, text, extOf(path));
     if (colored) pre.innerHTML = colored;
     else pre.textContent = text || 'This file is empty.';
     return;
@@ -968,48 +969,121 @@ const MAX_COLORED = 300 * 1024;
 const LANGUAGES = { jsonl: 'json', html: 'xml', htm: 'xml' };
 const loadHljs = () => import(NODE_MODULES + '@highlightjs/cdn-assets/es/highlight.min.js').then((m) => m.default);
 async function colorCode(text, ext) {
-  if (!text || text.length > MAX_COLORED) return null;
+  if (!text) return null;
   const hljs = await loadHljs();
   const language = LANGUAGES[ext] || ext;
   return hljs.getLanguage(language) ? hljs.highlight(text, { language, ignoreIllegals: true }).value : null;
 }
 
+// The same for a long text, in a worker: a hundred thousand characters take a quarter of a
+// second, and the page would stand still for it.
+let colorWorker, colorCount = 0;
+function colorAside(text, ext) {
+  if (ext === 'txt' || text.length > MAX_COLORED) return Promise.resolve(null);
+  colorWorker ||= new Worker('color-worker.js', { type: 'module' });
+  const id = ++colorCount;
+  return new Promise((resolve) => {
+    const answer = ({ data }) => {
+      if (data.id !== id) return;
+      colorWorker.removeEventListener('message', answer);
+      resolve(data.html);
+    };
+    colorWorker.addEventListener('message', answer);
+    colorWorker.postMessage({ id, text, language: LANGUAGES[ext] || ext });
+  });
+}
+
 // A long text goes in as blocks of whole lines, and the browser lays out only those in view:
 // all at once, a big log takes half a second. Until a block has been laid out its height is
-// worked out from its lines; the real heights follow while the user pauses.
+// worked out from its lines; the real heights follow while the user pauses. It shows plain
+// first, and the colours follow too.
 const BLOCK_CHARS = 8000;
-function textInBlocks(pre, text, colored) {
+
+// Coloured code cut every `size` characters, counting what shows: a tag is nothing, an entity one.
+function cutHtml(html, size) {
+  const out = [];
+  let piece = '', room = size;
+  for (const [part] of html.matchAll(/<[^>]+>|&[^;]+;|[^<&]+/g)) {
+    if (part[0] === '<') { piece += part; continue; }
+    for (let at = 0; at < part.length;) {
+      if (!room) { out.push(piece); piece = ''; room = size; }
+      const take = part[0] === '&' ? part.length : Math.min(room, part.length - at);
+      piece += part.slice(at, at + take);
+      room -= part[0] === '&' ? 1 : take;
+      at += take;
+    }
+  }
+  return [...out, piece];
+}
+function textInBlocks(pre, text, ext) {
   const lines = text.split('\n');
-  const shown = colored ? colored.split('\n') : lines;
   const font = document.createElement('canvas').getContext('2d');
   font.font = '13px Consolas, "Cascadia Mono", monospace';
   const perLine = Math.max(20, Math.floor(708 / font.measureText('0').width));  // the page's width inside its margins
+  // A line can be the whole file, as in minified JSON. Those go in pieces of whole rows, cut
+  // where they wrap anyway, each a block of its own.
+  const longest = Math.ceil(BLOCK_CHARS / 2 / perLine) * perLine;
+  const isLong = (line) => line.length > longest * 2;
+  const end = (i) => (i < lines.length - 1 ? '\n' : '');
+  const spans = [];  // for each block: the lines it holds, or the piece of one
   const blocks = [];
-  let open = [];  // the colour tags the next block starts inside of
+  const add = (content, rows, span) => {
+    const el = document.createElement('div');
+    el.className = 'text-block';
+    el.textContent = content;
+    el.style.containIntrinsicHeight = rows * 19.5 + 'px';
+    blocks.push(el);
+    spans.push(span);
+  };
   for (let from = 0; from < lines.length;) {
+    const line = lines[from];
+    if (isLong(line)) {
+      for (let n = 0; n * longest < line.length; n++) {
+        const part = line.slice(n * longest, (n + 1) * longest);
+        add(part + ((n + 1) * longest < line.length ? '' : end(from)), Math.ceil(part.length / perLine), { from, piece: n, last: (n + 1) * longest >= line.length });
+      }
+      from++;
+      continue;
+    }
     let to = from, chars = 0, rows = 0;
-    for (; to < lines.length && (to === from || chars < BLOCK_CHARS); to++) {
+    for (; to < lines.length && chars < BLOCK_CHARS && !isLong(lines[to]); to++) {
       chars += lines[to].length + 1;
       rows += Math.max(1, Math.ceil((lines[to].length + 7 * (lines[to].match(/\t/g)?.length || 0)) / perLine));
     }
-    const part = shown.slice(from, to).join('\n') + (to < lines.length ? '\n' : '');
-    const el = document.createElement('div');
-    el.className = 'text-block';
-    if (colored) {
+    add(lines.slice(from, to).join('\n') + end(to - 1), rows, { from, to });
+    from = to;
+  }
+
+  let gone = false;
+  colorAside(text, ext).then(async (html) => {
+    if (!html || gone) return;
+    const shown = html.split('\n');
+    let open = [], cut = [];  // the colour tags the next block starts inside of; the line being cut
+    for (let i = 0; i < blocks.length; i++) {
+      const { from, to, piece, last } = spans[i];
+      if (piece === 0) cut = cutHtml(shown[from], longest);
+      const part = piece === undefined ? shown.slice(from, to).join('\n') + end(to - 1) : cut[piece] + (last ? end(from) : '');
       const before = open.join('');
       open = [...open];
       for (const [tag] of part.matchAll(/<span[^>]*>|<\/span>/g)) tag === '</span>' ? open.pop() : open.push(tag);
-      el.innerHTML = before + part + '</span>'.repeat(open.length);
-    } else {
-      el.textContent = part;
+      // New nodes would drop what's found or selected in the old ones, so that goes first.
+      while (!gone && pre.isConnected && (findOpen() || !getSelection().isCollapsed)) await new Promise((r) => setTimeout(r, 300));
+      if (gone) return;
+      blocks[i].innerHTML = before + part + '</span>'.repeat(open.length);
+      if (i % 2) await new Promise((r) => setTimeout(r));
     }
-    el.style.containIntrinsicHeight = rows * 19.5 + 'px';
-    blocks.push(el);
-    from = to;
-  }
+  });
+
+  // As the file has it: a copy across blocks would otherwise get a line break at each.
+  pre.addEventListener('copy', (e) => {
+    const picked = getSelection();
+    if (!picked.rangeCount || !pre.contains(picked.getRangeAt(0).commonAncestorContainer)) return;
+    e.clipboardData.setData('text/plain', picked.getRangeAt(0).cloneContents().textContent);
+    e.preventDefault();
+  });
   pre.replaceChildren(...blocks);
 
-  const left = new Set(blocks);
+  const left = new Set(blocks.filter((_b, i) => spans[i].piece === undefined));  // a piece's height is known
   const measure = (el) => {
     if (!left.delete(el)) return;
     el.style.contentVisibility = 'visible';
@@ -1019,7 +1093,7 @@ function textInBlocks(pre, text, colored) {
   };
   const rest = drawRest(left, measure);
   return {
-    cleanup: rest.stop,
+    cleanup: () => { gone = true; rest.stop(); },
     ensureText: rest.now,
     // The place in the text, as a block and how far down it: heights above may still change.
     mark() {

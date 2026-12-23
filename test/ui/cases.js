@@ -119,6 +119,22 @@ module.exports = ({ main, pageAt, wait, docs, saveAs }) => {
       }
     },
 
+    'a file that is one huge line opens in pieces, and copies as it is': async () => {
+      const data = JSON.stringify({ note: 'a < b && c > "d"', list: Array.from({ length: 9000 }, (_, i) => [i, 'item ' + i]) });
+      fs.writeFileSync(path.join(docs, 'more', 'one line.json'), data);
+      try {
+        await main.js(`openPath(${JSON.stringify(path.join(docs, 'more', 'one line.json'))})`);
+        await main.until("document.querySelectorAll('.text-block').length > 10");
+        assert(await main.js("[...document.querySelectorAll('.text-block')].every((b) => b.textContent.length <= 8200)"), 'no piece is large');
+        const text = await main.js("(() => { const p = document.querySelector('.pv-text pre'); const r = new Range(); r.selectNodeContents(p); getSelection().removeAllRanges(); getSelection().addRange(r); const d = new DataTransfer(); p.dispatchEvent(new ClipboardEvent('copy', { clipboardData: d, bubbles: true, cancelable: true })); getSelection().removeAllRanges(); return d.getData('text/plain'); })()");
+        assert(text === data, 'the copy is the file');
+        assert.equal(await main.js("findRanges('item 8999').length"), 1);
+      } finally {
+        await open('notes.txt');
+        fs.rmSync(path.join(docs, 'more', 'one line.json'));
+      }
+    },
+
     'a workbook changes sheets': async () => {
       await open('book.xlsx');
       await main.click("[...document.querySelectorAll('.sheet-tabs button')].find((b) => b.textContent === 'Income')");
