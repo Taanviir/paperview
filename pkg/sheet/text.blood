@@ -1,0 +1,171 @@
+/// Text with separated columns: csv, tsv and what else saves itself that way.
+namespace sheet
+
+priv fn open_text(move raw: Vec<u8>, ext: str) -> Book {
+    let data = as_utf8(move raw)
+    // Some programs name the separator on a first line of its own.
+    let named: Option<u8> = .None
+    if word_at(data, 0, "sep=") && data.len() > 5 && (data[5] == '\n' || data[5] == '\r') {
+        named = .Some(data[4])
+        data.consume(if data[5] == '\r' && data.len() > 6 && data[6] == '\n' { 7 } else { 6 })
+    }
+    let delimiter: u8 = named ?? (if ext_is(ext, "tsv") { '\t' } else { guess_separator(data) })
+    if delimiter == '"' || delimiter == '\n' || delimiter == '\r' { delimiter = ',' }
+    let b = Book { source: .Text, data: move data, delimiter }
+    b.formats.push(parse_format("General"))
+    b.styles.push(Style {})
+    b.tabs.push(Tab { name: "Sheet1" })
+    b
+}
+
+/// UTF-8 or UTF-16 by its mark or its look, and otherwise Windows-1252.
+priv fn as_utf8(move raw: Vec<u8>) -> Vec<u8> {
+    if std.bytes.starts_with(raw, b"\xEF\xBB\xBF") { raw.consume(3) }
+    else if std.bytes.starts_with(raw, b"\xFF\xFE") { return from_utf16(raw.view_of()[2..], false) }
+    else if std.bytes.starts_with(raw, b"\xFE\xFF") { return from_utf16(raw.view_of()[2..], true) }
+    else {
+        let head = std.num.min(raw.len(), 4096) / 2
+        let even: u64 = 0
+        let odd: u64 = 0
+        for i in 0..head {
+            if raw[i * 2] == 0 { even += 1 }
+            if raw[i * 2 + 1] == 0 { odd += 1 }
+        }
+        if head > 1 && odd * 2 > head && even * 8 < head { return from_utf16(raw, false) }
+        if head > 1 && even * 2 > head && odd * 8 < head { return from_utf16(raw, true) }
+    }
+    if std.bytes.is_valid_utf8(raw) { return raw }
+    let text = std.text.from_windows_1252(raw)
+    std.bytes.of_str(text)
+}
+
+priv const SEPARATORS: [u8; 4] = b",;\t|"
+
+/// The separator that splits the first lines most evenly.
+priv fn guess_separator(s: [u8]) -> u8 {
+    let best: u8 = ','
+    let most: u64 = 0
+    for k in 0..4 {
+        let sep = SEPARATORS[k]
+        let counts: Map<u64, u64> = Map.new()
+        let quoted = false
+        let here: u64 = 0
+        let lines: u64 = 0
+        let blank = true
+        let at: u64 = 0
+        let end = std.num.min(s.len(), 65_536)
+        while at <= end && lines < 50 {
+            let c: u8 = if at < end { s[at] } else { '\n' }
+            if c == '"' { quoted = !quoted }
+            if !quoted && c == sep { here += 1 }
+            if c == '\n' && (!quoted || at == end) {
+                if !blank {
+                    counts.insert(here, (counts.get_cloned(here) ?? 0) + 1)
+                    lines += 1
+                }
+                here = 0
+                blank = true
+            } else if c != '\r' { blank = false }
+            at += 1
+        }
+        let score: u64 = 0
+        for n in 1..200 {
+            let same = counts.get_cloned(n) ?? 0
+            // Agreement between lines first, then the number of columns.
+            if same > 0 { score = std.num.max(score, same * 1000 + n) }
+        }
+        if score > most {
+            most = score
+            best = sep
+        }
+    }
+    best
+}
+
+/// Whether a field reads as a number. Codes such as 007 and long ids do not.
+priv fn reads_as_number(s: [u8]) -> bool {
+    let t = std.bytes.trim_ascii(s)
+    if t.len() == 0 || t.len() > 32 { return false }
+    let at: u64 = 0
+    let paren = t[0] == '('
+    if paren || t[0] == '-' || t[0] == '+' { at += 1 }
+    if at < t.len() && t[at] == '$' { at += 1 }
+    let from = at
+    let digits: u64 = 0
+    while at < t.len() && (t[at] >= '0' && t[at] <= '9' || t[at] == ',' && digits > 0) {
+        if t[at] != ',' { digits += 1 }
+        at += 1
+    }
+    if digits > 1 && t[from] == '0' { return false }
+    if at < t.len() && t[at] == '.' {
+        at += 1
+        while at < t.len() && t[at] >= '0' && t[at] <= '9' {
+            digits += 1
+            at += 1
+        }
+    } else if digits > 15 { return false }
+    if digits == 0 { return false }
+    if at + 1 < t.len() && low(t[at]) == 'e' {
+        let e = at + 1
+        if t[e] == '-' || t[e] == '+' { e += 1 }
+        let start = e
+        while e < t.len() && t[e] >= '0' && t[e] <= '9' { e += 1 }
+        if e > start { at = e }
+    }
+    if at < t.len() && t[at] == '%' { at += 1 }
+    if paren {
+        if at >= t.len() || t[at] != ')' { return false }
+        at += 1
+    }
+    at == t.len()
+}
+
+priv fn load_text(mut b: Book) -> Sheet {
+    let g = Grid {}
+    let opts = csv.Options { delimiter: b.delimiter, track_lines: false }
+    let cur = csv.Cursor.new(0, 1)
+    let rec = csv.OwnedRecord.new()
+    let row: u32 = 0
+    let at: u64 = 0
+    while !g.full {
+        let .Ok(next) = try cur.next_record(b.data, opts, mut rec) else {
+            // A quote that never closes would swallow the rest, so from here on quotes are plain.
+            put_rest(b, mut g, row, at)
+            break
+        }
+        let .Some(got) = next else { break }
+        for i in 0..rec.len() {
+            let field = rec.field(i)
+            if field.len() > 0 {
+                let kind: Kind = if reads_as_number(field) { .Number } else { .Text }
+                let shown = if kind is .Number { std.bytes.trim_ascii(field) } else { field }
+                put_cell(mut g, Cell { row, col: i.to_u32(), text: std.text.from_utf8_lossy(shown), kind, style: 0 }, true)
+            }
+        }
+        at = got.next
+        row += 1
+    }
+    finish_grid(mut b, move g)
+}
+
+priv fn put_rest(b: Book, mut g: Grid, from_row: u32, from: u64) {
+    let s = b.data.view_of()
+    let row = from_row
+    let col: u32 = 0
+    let start = from
+    for at in from..s.len() + 1 {
+        if g.full { return }
+        let c: u8 = if at < s.len() { s[at] } else { '\n' }
+        if c != b.delimiter && c != '\n' { continue }
+        let field = std.bytes.trim_ascii(s[start..at])
+        if field.len() > 0 {
+            put_cell(mut g, Cell { row, col, text: std.text.from_utf8_lossy(field), kind: if reads_as_number(field) { .Number } else { .Text }, style: 0 }, true)
+        }
+        start = at + 1
+        col += 1
+        if c == '\n' {
+            row += 1
+            col = 0
+        }
+    }
+}

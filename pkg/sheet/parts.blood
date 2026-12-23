@@ -1,0 +1,213 @@
+/// Reading the XML parts of a zipped workbook.
+namespace sheet
+
+priv struct Reader { sc: xml.Scanner, broken: bool = false }
+
+priv fn reader(bytes: [u8]) -> Reader {
+    let sc = xml.Scanner.with_options(xml.Options { max_token_bytes: 67_108_864, reject_duplicate_attrs: false })
+    let from: u64 = if std.bytes.starts_with(bytes, b"\xEF\xBB\xBF") { 3 } else { 0 }
+    sc.push(bytes[from..])
+    sc.finish()
+    Reader { sc }
+}
+
+/// The next token. Damage ends the part there, keeping what came before.
+@inline
+priv fn next_token(mut r: Reader) -> Option<xml.Token> {
+    let .Ok(step) = try r.sc.next() else {
+        r.broken = true
+        return .None
+    }
+    match step { .Token(token) => .Some(token), _ => .None }
+}
+
+priv fn opens(t: xml.Token) -> bool { t.kind is .StartTag | .EmptyTag }
+
+priv fn attr_text(r: Reader, t: xml.Token, name: str) -> Option<str> {
+    match t.attr(r.sc.buffer(), name) { .Some(a) => .Some(a.value(r.sc.buffer())), .None => .None }
+}
+
+priv fn attr_f64(r: Reader, t: xml.Token, name: str) -> Option<f64> {
+    let .Some(a) = t.attr(r.sc.buffer(), name) else { return .None }
+    let .Some(v) = (try std.num.parse_f64_bytes(a.raw_value(r.sc.buffer()))).ok() else { return .None }
+    if v.is_finite() { .Some(v) } else { .None }
+}
+
+priv fn attr_u64(r: Reader, t: xml.Token, name: str) -> Option<u64> {
+    match t.attr(r.sc.buffer(), name) { .Some(a) => digits_of(a.raw_value(r.sc.buffer())), .None => .None }
+}
+
+priv fn attr_is(r: Reader, t: xml.Token, name: str, want: str) -> bool {
+    let .Some(a) = t.attr(r.sc.buffer(), name) else { return false }
+    std.bytes.eq(a.raw_value(r.sc.buffer()), want)
+}
+
+/// An on/off attribute, or `absent` without it.
+priv fn attr_on(r: Reader, t: xml.Token, name: str, absent: bool) -> bool {
+    let .Some(a) = t.attr(r.sc.buffer(), name) else { return absent }
+    let v = a.raw_value(r.sc.buffer())
+    !(std.bytes.eq(v, "0") || std.bytes.eq(v, "false") || std.bytes.eq(v, "none") || std.bytes.eq(v, "off"))
+}
+
+/// A whole number of at most nine digits.
+priv fn digits_of(s: [u8]) -> Option<u64> {
+    if s.len() == 0 || s.len() > 9 { return .None }
+    let n: u64 = 0
+    for c in s {
+        if c < '0' || c > '9' { return .None }
+        n = n * 10 + (c - '0').to_u64()
+    }
+    .Some(n)
+}
+
+/// Row and column, from 0, of a reference such as `$AB$12`.
+priv fn cell_ref(s: [u8]) -> Option<(u32, u32)> {
+    let at: u64 = 0
+    let col: u32 = 0
+    let row: u32 = 0
+    if at < s.len() && s[at] == '$' { at += 1 }
+    while at < s.len() && at < 5 && s[at] >= 'A' && s[at] <= 'Z' {
+        col = col * 26 + (s[at] - 'A').to_u32() + 1
+        at += 1
+    }
+    if at < s.len() && s[at] == '$' { at += 1 }
+    if s.len() - at > 7 { return .None }
+    while at < s.len() {
+        if s[at] < '0' || s[at] > '9' { return .None }
+        row = row * 10 + (s[at] - '0').to_u32()
+        at += 1
+    }
+    if col == 0 || row == 0 { return .None }
+    .Some((row - 1, col - 1))
+}
+
+/// First and last cell of `A1:B2` or `A1`.
+priv fn range_ref(s: [u8]) -> Option<(u32, u32, u32, u32)> {
+    let colon: u64 = 0
+    while colon < s.len() && s[colon] != ':' { colon += 1 }
+    let .Some(a) = cell_ref(s[..colon]) else { return .None }
+    if colon >= s.len() { return .Some((a.0, a.1, a.0, a.1)) }
+    let .Some(z) = cell_ref(s[colon + 1..]) else { return .None }
+    if z.0 < a.0 || z.1 < a.1 { return .None }
+    .Some((a.0, a.1, z.0, z.1))
+}
+
+/// Some writers use the wrong case or a backslash in names.
+priv fn find_part(files: zip.Archive, name: str) -> Option<u64> {
+    if files.find(name) is .Some(i) { return .Some(i) }
+    let want: [u8] = name
+    let entries = files.entries()
+    for i in 0..entries.len() {
+        let have: [u8] = entries[i].path
+        let skip: u64 = if have.len() > 0 && (have[0] == '/' || have[0] == '\\') { 1 } else { 0 }
+        if have.len() != want.len() + skip { continue }
+        let same = for j in 0..want.len() {
+            let c: u8 = if have[j + skip] == '\\' { '/' } else { have[j + skip] }
+            if low(c) != low(want[j]) { break false }
+        } else { true }
+        if same { return .Some(i) }
+    }
+    .None
+}
+
+priv fn part(files: zip.Archive, name: str) -> Vec<u8> fails { Error } {
+    let .Some(i) = find_part(files, name) else { fail .Malformed }
+    let raw = files.bytes_at(i, zip.Options { max_entry_bytes: 536_870_912, max_inflated_bytes: 2_147_483_648, max_inflate_bytes: 536_870_912 }) catch { e => fail zip_error(e) }
+    if raw.len() >= 2 && (raw[0] == 0xFF && raw[1] == 0xFE || raw[0] == 0xFE && raw[1] == 0xFF) { return from_utf16(raw.view_of()[2..], raw[0] == 0xFE) }
+    raw
+}
+
+/// A part the workbook can do without.
+priv fn part_or_none(files: zip.Archive, name: str) -> Vec<u8> {
+    if name.len() == 0 { return [] }
+    (try part(files, name)).ok() ?? []
+}
+
+priv fn from_utf16(s: [u8], big: bool) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(s.len())
+    let at: u64 = 0
+    while at + 1 < s.len() {
+        let u = if big { std.bytes.load_u16_be(s, at) } else { std.bytes.load_u16_le(s, at) }.to_u32()
+        at += 2
+        if u >= 0xD800 && u < 0xDC00 && at + 1 < s.len() {
+            let v = if big { std.bytes.load_u16_be(s, at) } else { std.bytes.load_u16_le(s, at) }.to_u32()
+            if v >= 0xDC00 && v < 0xE000 {
+                at += 2
+                let _ = out.push_scalar(0x10000 + ((u - 0xD800) << 10) + (v - 0xDC00))
+                continue
+            }
+        }
+        let _ = out.push_scalar(if u >= 0xD800 && u < 0xE000 { 0xFFFD } else { u })
+    }
+    out
+}
+
+/// `target` as seen from a part in `folder`.
+priv fn resolve(folder: str, target: str) -> str {
+    let stack: Vec<str> = if target.starts_with("/") { [] } else { folder.split("/") }
+    let steps = target.split("/")
+    for step in steps {
+        if step == ".." { stack.truncate(if stack.len() > 0 { stack.len() - 1 } else { 0 }) }
+        else if step.len() > 0 && step != "." { stack.push(step.clone()) }
+    }
+    stack.retain { s => s.len() > 0 }
+    std.text.join(stack, "/")
+}
+
+priv fn folder_of(name: str) -> str {
+    let at = name.rfind("/") ?? 0
+    let head: view str = name[..at]
+    head.to_owned()
+}
+
+priv struct Rel { id: str, kind: str, target: str }
+
+/// What a part refers to, with the targets of parts inside the file resolved.
+priv fn rels_of(files: zip.Archive, name: str) -> Vec<Rel> {
+    let folder = folder_of(name)
+    let from: u64 = if folder.len() == 0 { 0 } else { folder.len() + 1 }
+    let leaf: view str = name[from..]
+    let path = if folder.len() == 0 { "_rels/$leaf.rels" } else { "$folder/_rels/$leaf.rels" }
+    let out: Vec<Rel> = []
+    let bytes = part_or_none(files, path)
+    let r = reader(bytes)
+    while next_token(mut r) is .Some(t) {
+        if !opens(t) || !t.named(r.sc.buffer(), "Relationship") || out.len() >= MAX_LINKS { continue }
+        let target = attr_text(r, t, "Target") ?? ""
+        let outside = attr_is(r, t, "TargetMode", "External")
+        out.push(Rel {
+            id: attr_text(r, t, "Id") ?? ""
+            kind: attr_text(r, t, "Type") ?? ""
+            target: if outside { move target } else { resolve(folder, target) }
+        })
+    }
+    out
+}
+
+/// The target of the first relation whose type ends with `kind`.
+priv fn rel_target(rels: Vec<Rel>, kind: str) -> str {
+    for r in rels { if r.kind.ends_with(kind) { return r.target.clone() } }
+    ""
+}
+
+/// Excel writes characters XML cannot hold as `_x000D_`.
+priv fn unescaped(move s: str) -> str {
+    if !s.contains("_x") { return s }
+    let b: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let at: u64 = 0
+    while at < b.len() {
+        if b[at] == '_' && at + 6 < b.len() && b[at + 1] == 'x' && b[at + 6] == '_' {
+            let stop = at + 2
+            let code = std.bytes.parse_u64(b[..at + 6], 16, mut stop) ?? 0x110000
+            if stop == at + 6 && code < 0xD800 {
+                if code == 9 || code == 10 || code >= 32 { let _ = out.push_scalar(code.to_u32()) }
+                at += 7
+                continue
+            }
+        }
+        out.push_byte(b[at])
+        at += 1
+    }
+    out.into_str_lossy()
+}

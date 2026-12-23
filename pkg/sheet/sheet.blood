@@ -1,0 +1,242 @@
+/// Spreadsheets for viewing: xlsx, xlsm, xls, ods, csv and tsv. A cell carries the text Excel would
+/// show. Formulas are not calculated, so a cell shows the result saved with it.
+namespace sheet
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// Damaged, or not a spreadsheet at all.
+    Malformed
+    /// Needs a password.
+    Encrypted
+    /// Past the limits set against files made to exhaust memory.
+    TooLarge
+    /// A spreadsheet of a kind this package does not read, such as xlsb.
+    Unsupported
+    NoSuchSheet
+}
+
+@derive(Copy, Eq, Show)
+pub struct Color { pub r: u8, pub g: u8, pub b: u8 }
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Text, Number, Bool, Error }
+
+/// `General` puts numbers on the right, text on the left, and errors and booleans in the middle.
+@derive(Copy, Eq, Show)
+pub enum Across { General, Left, Center, Right, Fill, Justify, CenterAcross, Distributed }
+
+@derive(Copy, Eq, Show)
+pub enum Down { Top, Middle, Bottom, Justify, Distributed }
+
+@derive(Copy, Eq, Show)
+pub enum Line { Solid, Dotted, Dashed, DashDot, DashDotDot, Double }
+
+/// `width` is in points.
+@derive(Copy, Eq, Show)
+pub struct Border { pub line: Line, pub width: f64, pub color: Color = Color { r: 0, g: 0, b: 0 } }
+
+pub struct Style {
+    pub bold: bool = false
+    pub italic: bool = false
+    pub underline: bool = false
+    pub strike: bool = false
+    /// In points.
+    pub size: f64 = 11.0
+    pub family: str = "Calibri"
+    /// `.None` is the reader's own text colour.
+    pub color: Option<Color> = .None
+    pub fill: Option<Color> = .None
+    pub left: Option<Border> = .None
+    pub right: Option<Border> = .None
+    pub top: Option<Border> = .None
+    pub bottom: Option<Border> = .None
+    pub across: Across = .General
+    pub down: Down = .Bottom
+    pub wrap: bool = false
+    /// Steps of about three spaces each.
+    pub indent: u32 = 0
+    /// Degrees, counter-clockwise; 255 stacks the letters.
+    pub turn: i32 = 0
+    priv format: u32 = 0
+}
+
+pub struct Cell {
+    pub row: u32
+    pub col: u32
+    pub text: str
+    pub kind: Kind
+    /// Into `Book.styles`.
+    pub style: u32
+    /// Into `Sheet.links`.
+    pub link: Option<u32> = .None
+    /// The byte of `text` where the column's spare width goes: accounting formats put the currency
+    /// at the left edge and the number at the right.
+    pub pad: Option<u16> = .None
+    /// The number behind `text`, as Excel keeps it.
+    pub value: Option<f64> = .None
+}
+
+@derive(Copy, Eq, Show)
+pub struct Merge { pub row: u32, pub col: u32, pub rows: u32, pub cols: u32 }
+
+@derive(Copy)
+priv struct RowInfo { from: u32 = 0, count: u32 = 0, height: Option<f32> = .None, style: u32 = 0, hidden: bool = false }
+
+@derive(Copy)
+priv struct ColInfo { width: f64, style: u32 = 0, hidden: bool = false }
+
+pub struct Sheet {
+    /// How far the cells with something to show reach.
+    pub rows: u64 = 0
+    pub cols: u64 = 0
+    pub merges: Vec<Merge> = []
+    /// Web and mail addresses, or `#Sheet2!A1` for a place in the workbook.
+    pub links: Vec<str> = []
+    pub frozen_rows: u64 = 0
+    pub frozen_cols: u64 = 0
+    pub grid: bool = true
+    pub right_to_left: bool = false
+    /// In points. For columns and rows past `cols` and `rows`, and rows without a height.
+    pub col_width: f64 = 48.0
+    pub row_height: f64 = 15.0
+    /// The sheet was too big to load whole, or damaged, so its end is missing.
+    pub cut: bool = false
+    priv cells: Vec<Cell> = []
+    priv row_info: Vec<RowInfo> = []
+    priv col_info: Vec<ColInfo> = []
+    priv open: Vec<Job> = []
+    priv rules: Vec<Rule> = []
+}
+
+pub fn Sheet.cell(s: Sheet, row: u64, col: u64) -> Option<view Cell> {
+    if row >= s.row_info.len() { return .None }
+    let r = s.row_info[row]
+    let lo = r.from.to_u64()
+    let end = lo + r.count.to_u64()
+    let hi = end
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if s.cells[mid].col < col { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < end && s.cells[lo].col.to_u64() == col { s.cells.get_view(lo) } else { .None }
+}
+
+/// A row's cells from left to right, without those that have nothing to show.
+pub fn Sheet.row(s: Sheet, row: u64) -> [Cell] from { s } {
+    if row >= s.row_info.len() { return s.cells.view_of()[0..0] }
+    let r = s.row_info[row]
+    s.cells.view_of()[r.from.to_u64()..r.from.to_u64() + r.count.to_u64()]
+}
+
+/// The style of a place, whether or not it has a cell: a whole row or column can have one.
+pub fn Sheet.style_at(s: Sheet, row: u64, col: u64) -> u32 {
+    if s.cell(row, col) is .Some(c) { return c.style }
+    if row < s.row_info.len() && s.row_info[row].style != 0 { return s.row_info[row].style }
+    if col < s.col_info.len() { s.col_info[col].style } else { 0 }
+}
+
+/// In points, also when hidden.
+pub fn Sheet.width_of(s: Sheet, col: u64) -> f64 { if col < s.col_info.len() { s.col_info[col].width } else { s.col_width } }
+
+/// In points, or `.None` when the file leaves it to the text in the row.
+pub fn Sheet.height_of(s: Sheet, row: u64) -> Option<f64> {
+    if row >= s.row_info.len() { return .None }
+    match s.row_info[row].height { .Some(h) => .Some(h.to_f64()), .None => .None }
+}
+
+pub fn Sheet.row_hidden(s: Sheet, row: u64) -> bool { row < s.row_info.len() && s.row_info[row].hidden }
+pub fn Sheet.col_hidden(s: Sheet, col: u64) -> bool { col < s.col_info.len() && s.col_info[col].hidden }
+
+@derive(Copy, Eq)
+priv enum Source { Xlsx, Xls, Ods, Text }
+
+/// Where a sheet is: a part of the zip, or a stretch of `Book.data`.
+priv struct Tab { name: str, part: str = "", at: u64 = 0, end: u64 = 0 }
+
+pub struct Book {
+    /// Grows as sheets are loaded; an index stays good.
+    pub styles: Vec<Style> = []
+    priv source: Source
+    priv tabs: Vec<Tab> = []
+    priv formats: Vec<Format> = []
+    priv files: zip.Archive = zip.Archive.new()
+    priv data: Vec<u8> = []
+    priv strings: Vec<str> = []
+    priv strings_part: str = ""
+    priv theme: Vec<Color> = []
+    /// Dates count from 1904, as on early Macs.
+    priv mac_dates: bool = false
+    /// Styles made from another: the text colour of a number format, or the look of a table.
+    priv variants: Map<u64, u32> = Map.new<u64, u32>()
+    priv unders: Vec<Under> = []
+    priv changes: Vec<Change> = []
+    priv ods: OdsLooks = OdsLooks {}
+    priv delimiter: u8 = ','
+    priv biff5: bool = false
+}
+
+pub const MAX_CELLS: u64 = 2_000_000
+pub const MAX_ROWS: u64 = 1_048_576
+pub const MAX_COLS: u64 = 16_384
+priv const MAX_TEXT_BYTES: u64 = 268_435_456
+priv const MAX_MERGES: u64 = 200_000
+priv const MAX_LINKS: u64 = 200_000
+priv const MAX_SHEETS: u64 = 4096
+priv const MAX_STYLES: u64 = 200_000
+
+/// Reads the workbook but none of its sheets. What the bytes are decides how; `ext` settles only
+/// what separates the columns of plain text.
+pub fn open(move data: Vec<u8>, ext: str) -> Book fails { Error } {
+    if std.bytes.starts_with(data, b"PK\x03\x04") {
+        let limits = zip.Options { max_entry_bytes: 536_870_912, max_inflated_bytes: 2_147_483_648, max_inflate_bytes: 536_870_912 }
+        let files = zip.Archive.from_bytes_with(data, limits) catch { e => fail zip_error(e) }
+        data = []
+        if find_part(files, "content.xml") is .Some(_) { return open_ods(move files)? }
+        return open_xlsx(move files)?
+    }
+    if std.bytes.starts_with(data, b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1") { return open_xls(book_stream(data)?)? }
+    if data.len() > 8 && data[0] == 9 && (data[1] == 8 || data[1] == 4 || data[1] == 2 || data[1] == 0) && data[3] == 0 { return open_xls(move data)? }
+    let head = std.bytes.trim_ascii_start(data.view_of()[..std.num.min(data.len(), 512)])
+    if std.bytes.starts_with(head, b"<") && !ext_is(ext, "csv") && !ext_is(ext, "tsv") { fail .Unsupported }
+    open_text(move data, ext)
+}
+
+priv fn ext_is(ext: str, want: str) -> bool {
+    let from: u64 = if ext.starts_with(".") { 1 } else { 0 }
+    let rest: view str = ext[from..]
+    std.text.eq_ignore_ascii_case(rest, want)
+}
+
+/// The sheets in order, without hidden ones.
+pub fn Book.names(b: Book) -> Vec<str> { [t.name.clone() for t in b.tabs] }
+
+/// Reads sheet `i` of `Book.names`.
+pub fn Book.load(mut b: Book, i: u64) -> Sheet fails { Error } {
+    if i >= b.tabs.len() { fail .NoSuchSheet }
+    match b.source {
+        .Xlsx => { let s = read_xlsx(mut b, i)?; solve_sheet(mut b, i, move s) }
+        .Xls => load_xls(mut b, i)
+        .Ods => load_ods(mut b, i)
+        .Text => load_text(mut b)
+    }
+}
+
+priv fn zip_error(e: zip.Error) -> Error {
+    match e {
+        .Unsupported { feature: .Encrypted } => .Encrypted
+        .TooManyEntries { .. } | .ArchiveTooLarge { .. } | .EntryTooLarge { .. } | .AggregateTooLarge { .. } | .InflatedTooLarge { .. } => .TooLarge
+        _ => .Malformed
+    }
+}
+
+priv fn rgb(hex: u32) -> Color { Color { r: (hex >> 16).to_u8(), g: (hex >> 8).to_u8(), b: hex.to_u8() } }
+
+priv const INDEXED: [u32; 56] = [
+    0x000000, 0xFFFFFF, 0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00, 0xFF00FF, 0x00FFFF,
+    0x800000, 0x008000, 0x000080, 0x808000, 0x800080, 0x008080, 0xC0C0C0, 0x808080,
+    0x9999FF, 0x993366, 0xFFFFCC, 0xCCFFFF, 0x660066, 0xFF8080, 0x0066CC, 0xCCCCFF,
+    0x000080, 0xFF00FF, 0xFFFF00, 0x00FFFF, 0x800080, 0x800000, 0x008080, 0x0000FF,
+    0x00CCFF, 0xCCFFFF, 0xCCFFCC, 0xFFFF99, 0x99CCFF, 0xFF99CC, 0xCC99FF, 0xFFCC99,
+    0x3366FF, 0x33CCCC, 0x99CC00, 0xFFCC00, 0xFF9900, 0xFF6600, 0x666699, 0x969696,
+    0x003366, 0x339966, 0x003300, 0x333300, 0x993300, 0x993366, 0x333399, 0x333333,
+]

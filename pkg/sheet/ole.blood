@@ -1,0 +1,90 @@
+/// The compound files that hold xls workbooks: a small file system of sectors in chains.
+namespace sheet
+
+/// Zero past the end, so a cut-off record reads as empty.
+@inline
+priv fn u16_at(s: [u8], at: u64) -> u64 { if at + 2 <= s.len() { std.bytes.load_u16_le(s, at).to_u64() } else { 0 } }
+
+@inline
+priv fn u32_at(s: [u8], at: u64) -> u64 { if at + 4 <= s.len() { std.bytes.load_u32_le(s, at).to_u64() } else { 0 } }
+
+@inline
+priv fn u8_at(s: [u8], at: u64) -> u64 { if at < s.len() { s[at].to_u64() } else { 0 } }
+
+priv const LAST_SECTOR: u64 = 0xFFFF_FFFA
+
+/// The sectors of a chain, joined, up to `size` bytes. A chain that loops ends at `size` too.
+priv fn read_chain(s: [u8], next: Vec<u32>, first: u64, sector: u64, start: u64, size: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at = first
+    let steps: u64 = 0
+    while at < LAST_SECTOR && steps <= next.len() && out.len() < size {
+        let from = start + at * sector
+        if from >= s.len() { break }
+        let to = std.num.min(std.num.min(from + sector, s.len()), from + size - out.len())
+        let chunk = s[from..to]
+        for c in chunk { out.push(c) }
+        if at >= next.len() { break }
+        at = next[at].to_u64()
+        steps += 1
+    }
+    out
+}
+
+/// The stream named `Workbook`, or `Book` in files of Excel 5 and 95.
+priv fn book_stream(s: [u8]) -> Vec<u8> fails { Error } {
+    let shift = u16_at(s, 30)
+    if shift != 9 && shift != 12 || u16_at(s, 32) != 6 { fail .Malformed }
+    let sector: u64 = 1 << shift
+    let sectors = s.len() / sector
+    let fat: Vec<u32> = []
+    let tables: Vec<u64> = []
+    for i in 0..109 { tables.push(u32_at(s, 76 + i * 4)) }
+    let more = u32_at(s, 68)
+    let hops: u64 = 0
+    while more < LAST_SECTOR && hops <= sectors {
+        let from = (more + 1) * sector
+        if from + sector > s.len() { break }
+        for i in 0..sector / 4 - 1 { tables.push(u32_at(s, from + i * 4)) }
+        more = u32_at(s, from + sector - 4)
+        hops += 1
+        if tables.len() > sectors + 256 { break }
+    }
+    for t in tables {
+        if t >= LAST_SECTOR || fat.len() > sectors + sector { continue }
+        let from = (t + 1) * sector
+        for i in 0..sector / 4 { fat.push(if from + i * 4 + 4 <= s.len() { u32_at(s, from + i * 4).to_u32() } else { 0xFFFF_FFFF }) }
+    }
+    let list = read_chain(s, fat, u32_at(s, 48), sector, sector, s.len())
+    let count = list.len() / 128
+    if count == 0 { fail .Malformed }
+    // Only the root's own streams: an embedded workbook has a storage to itself.
+    let queue: Vec<u64> = [u32_at(list, 76)]
+    let seen = Vec.filled(count, false)
+    let found: Option<u64> = .None
+    let old: Option<u64> = .None
+    while queue.len() > 0 {
+        let n = queue[queue.len() - 1]
+        queue.truncate(queue.len() - 1)
+        if n >= count || seen[n] { continue }
+        seen[n] = true
+        let e = n * 128
+        queue.push(u32_at(list, e + 68))
+        queue.push(u32_at(list, e + 72))
+        let len = std.num.min(u16_at(list, e + 64), 64)
+        let raw = from_utf16(list.view_range(e, e + (if len >= 2 { len - 2 } else { 0 })), false)
+        let name = std.text.from_utf8_lossy(raw)
+        if std.text.eq_ignore_ascii_case(name, "EncryptedPackage") { fail .Encrypted }
+        if std.text.eq_ignore_ascii_case(name, "Workbook") { found = .Some(e) } else if std.text.eq_ignore_ascii_case(name, "Book") { old = .Some(e) }
+    }
+    if found.is_none() { found = old }
+    let .Some(e) = found else { fail .Malformed }
+    let first = u32_at(list, e + 116)
+    let size = std.num.min(u32_at(list, e + 120), s.len())
+    if size >= u32_at(s, 56) { return read_chain(s, fat, first, sector, sector, size) }
+    let small = read_chain(s, fat, u32_at(list, 116), sector, sector, s.len())
+    let links = read_chain(s, fat, u32_at(s, 60), sector, sector, s.len())
+    let next: Vec<u32> = []
+    for i in 0..links.len() / 4 { next.push(u32_at(links, i * 4).to_u32()) }
+    read_chain(small, next, first, 64, 0, size)
+}

@@ -1,0 +1,350 @@
+/// OpenDocument spreadsheets. Their cells carry the text they show.
+namespace sheet
+
+@derive(Copy)
+priv struct TableLook { hidden: bool = false, right_to_left: bool = false }
+
+@derive(Copy)
+priv struct OdsView { frozen_rows: u64 = 0, frozen_cols: u64 = 0, grid: bool = true }
+
+priv struct OdsLooks {
+    cells: Map<str, u32> = Map.new<str, u32>()
+    cols: Map<str, f64> = Map.new<str, f64>()
+    rows: Map<str, f64> = Map.new<str, f64>()
+    tables: Map<str, TableLook> = Map.new<str, TableLook>()
+    fonts: Map<str, str> = Map.new<str, str>()
+    views: Map<str, OdsView> = Map.new<str, OdsView>()
+}
+
+/// A length such as `2.5cm`, in points.
+priv fn points_of(s: [u8]) -> Option<f64> {
+    let end: u64 = 0
+    while end < s.len() && (s[end] >= '0' && s[end] <= '9' || s[end] == '.' || s[end] == '-') { end += 1 }
+    let .Some(v) = (try std.num.parse_f64_bytes(s[..end])).ok() else { return .None }
+    let unit = s[end..]
+    let each = if std.bytes.eq(unit, "pt") { 1.0 } else if std.bytes.eq(unit, "cm") { 72.0 / 2.54 } else if std.bytes.eq(unit, "mm") { 72.0 / 25.4 }
+        else if std.bytes.eq(unit, "in") { 72.0 } else if std.bytes.eq(unit, "pc") { 12.0 } else if std.bytes.eq(unit, "px") { 0.75 } else { return .None }
+    .Some(std.f64.clamp(v * each, 0.0, 4000.0))
+}
+
+priv fn attr_points(r: Reader, t: xml.Token, name: str) -> Option<f64> {
+    match t.attr(r.sc.buffer(), name) { .Some(a) => points_of(a.raw_value(r.sc.buffer())), .None => .None }
+}
+
+priv fn web_color(s: [u8]) -> Option<Color> { if s.len() == 7 && s[0] == '#' { hex_color(s[1..]) } else { .None } }
+
+/// `0.74pt solid #000000`
+priv fn web_border(s: [u8]) -> Option<Border> {
+    let text = std.text.from_utf8_lossy(s)
+    let words = text.split(" ")
+    let width = 0.75
+    let line: Option<Line> = .None
+    let color = Color { r: 0, g: 0, b: 0 }
+    for w in words {
+        if points_of(w) is .Some(p) { width = p } else if web_color(w) is .Some(c) { color = c }
+        else if w == "solid" { line = .Some(.Solid) } else if w == "dotted" { line = .Some(.Dotted) } else if w == "dashed" || w == "fine-dashed" { line = .Some(.Dashed) }
+        else if w == "double" || w == "double-thin" { line = .Some(.Double) } else if w == "dash-dot" { line = .Some(.DashDot) } else if w == "dash-dot-dot" { line = .Some(.DashDotDot) }
+    }
+    match line { .Some(l) => .Some(Border { line: l, width: std.f64.clamp(width, 0.25, 6.0), color }), .None => .None }
+}
+
+priv fn read_ods_styles(mut b: Book, bytes: [u8]) {
+    let r = reader(bytes)
+    let name = ""
+    let kind = ""
+    let made: Option<u32> = .None
+    while next_token(mut r) is .Some(t) {
+        let buf = r.sc.buffer()
+        if t.kind is .EndTag {
+            if t.named(buf, "style") || t.named(buf, "default-style") {
+                name = ""
+                kind = ""
+                made = .None
+            }
+            continue
+        }
+        if !opens(t) { continue }
+        if t.named(buf, "font-face") {
+            let family = attr_text(r, t, "font-family") ?? ""
+            b.ods.fonts.insert(attr_text(r, t, "name") ?? "", family.replace("'", ""))
+        } else if t.named(buf, "style") || t.named(buf, "default-style") {
+            name = attr_text(r, t, "name") ?? ""
+            kind = attr_text(r, t, "family") ?? ""
+            made = .None
+            if kind != "table-cell" || b.styles.len() >= MAX_STYLES { continue }
+            if t.named(buf, "default-style") { made = .Some(0) } else {
+                let parent = attr_text(r, t, "parent-style-name") ?? "Default"
+                let base = b.styles[b.ods.cells.get_cloned(parent) ?? 0].clone()
+                let at = b.styles.len().to_u32()
+                b.styles.push(move base)
+                b.ods.cells.insert(name.clone(), at)
+                made = .Some(at)
+            }
+            if t.kind is .EmptyTag { made = .None }
+        } else if t.named(buf, "table-column-properties") && kind == "table-column" {
+            if attr_points(r, t, "column-width") is .Some(w) { b.ods.cols.insert(name.clone(), w) }
+        } else if t.named(buf, "table-row-properties") && kind == "table-row" {
+            if attr_points(r, t, "row-height") is .Some(h) { b.ods.rows.insert(name.clone(), h) }
+        } else if t.named(buf, "table-properties") && kind == "table" {
+            b.ods.tables.insert(name.clone(), TableLook { hidden: attr_is(r, t, "display", "false"), right_to_left: attr_is(r, t, "writing-mode", "rl-tb") })
+        } else if made is .Some(at) {
+            if t.named(buf, "table-cell-properties") { read_cell_look(r, t, mut b.styles[at]) }
+            else if t.named(buf, "paragraph-properties") {
+                if t.attr(buf, "text-align") is .Some(a) {
+                    let v = a.raw_value(buf)
+                    b.styles[at].across = if std.bytes.eq(v, "center") { .Center } else if std.bytes.eq(v, "end") || std.bytes.eq(v, "right") { .Right }
+                        else if std.bytes.eq(v, "justify") { .Justify } else { .Left }
+                }
+                if attr_points(r, t, "margin-left") is .Some(p) { b.styles[at].indent = std.f64.floor(p / 9.0 + 0.5).to_u32() }
+            } else if t.named(buf, "text-properties") {
+                if t.attr(buf, "font-weight") is .Some(a) {
+                    let v = a.raw_value(buf)
+                    b.styles[at].bold = std.bytes.eq(v, "bold") || (digits_of(v) ?? 400) >= 600
+                }
+                if t.attr(buf, "font-style") is .Some(a) { b.styles[at].italic = !std.bytes.eq(a.raw_value(buf), "normal") }
+                b.styles[at].underline = attr_on(r, t, "text-underline-style", b.styles[at].underline)
+                b.styles[at].strike = attr_on(r, t, "text-line-through-style", b.styles[at].strike)
+                if attr_points(r, t, "font-size") is .Some(p) { b.styles[at].size = std.f64.clamp(p, 1.0, 409.0) }
+                if t.attr(buf, "color") is .Some(a) { b.styles[at].color = web_color(a.raw_value(buf)) }
+                if attr_text(r, t, "font-name") is .Some(font) { b.styles[at].family = b.ods.fonts.get_cloned(font) ?? font }
+                else if attr_text(r, t, "font-family") is .Some(font) { b.styles[at].family = font.replace("'", "") }
+            }
+        }
+    }
+}
+
+priv fn read_cell_look(r: Reader, t: xml.Token, mut s: Style) {
+    let buf = r.sc.buffer()
+    let attrs = t.attrs(buf)
+    while attrs.next(buf) is .Some(a) {
+        let n = a.local(buf)
+        let v = a.raw_value(buf)
+        if std.bytes.eq(n, "background-color") { s.fill = web_color(v) }
+        else if std.bytes.eq(n, "border") {
+            let all = web_border(v)
+            s.left = all
+            s.right = all
+            s.top = all
+            s.bottom = all
+        } else if std.bytes.eq(n, "border-left") { s.left = web_border(v) } else if std.bytes.eq(n, "border-right") { s.right = web_border(v) }
+        else if std.bytes.eq(n, "border-top") { s.top = web_border(v) } else if std.bytes.eq(n, "border-bottom") { s.bottom = web_border(v) }
+        else if std.bytes.eq(n, "vertical-align") { s.down = if std.bytes.eq(v, "top") { .Top } else if std.bytes.eq(v, "middle") { .Middle } else { .Bottom } }
+        else if std.bytes.eq(n, "wrap-option") { s.wrap = std.bytes.eq(v, "wrap") }
+        else if std.bytes.eq(n, "rotation-angle") {
+            let turn = digits_of(v) ?? 0
+            s.turn = if turn > 180 && turn <= 360 { turn.to_i32() - 360 } else if turn <= 180 { turn.to_i32() } else { 0 }
+        }
+    }
+}
+
+/// Frozen panes and grid lines, which are settings of the program and not of the document.
+priv fn read_ods_views(mut b: Book, bytes: [u8]) {
+    let r = reader(bytes)
+    let name = ""
+    let item = ""
+    let view = OdsView {}
+    let across = false
+    let down = false
+    while next_token(mut r) is .Some(t) {
+        let buf = r.sc.buffer()
+        if t.kind is .StartTag {
+            if t.named(buf, "config-item-map-entry") {
+                name = attr_text(r, t, "name") ?? ""
+                view = OdsView {}
+                across = false
+                down = false
+            } else if t.named(buf, "config-item") { item = attr_text(r, t, "name") ?? "" }
+        } else if t.kind is .Text && item.len() > 0 {
+            let v = std.bytes.trim_ascii(t.content(buf))
+            if item == "HorizontalSplitMode" { across = std.bytes.eq(v, "2") } else if item == "VerticalSplitMode" { down = std.bytes.eq(v, "2") }
+            else if item == "HorizontalSplitPosition" { view.frozen_cols = digits_of(v) ?? 0 } else if item == "VerticalSplitPosition" { view.frozen_rows = digits_of(v) ?? 0 }
+            else if item == "ShowGrid" { view.grid = !std.bytes.eq(v, "false") }
+        } else if t.kind is .EndTag {
+            if t.named(buf, "config-item") { item = "" }
+            else if t.named(buf, "config-item-map-entry") && name.len() > 0 {
+                if !across { view.frozen_cols = 0 }
+                if !down { view.frozen_rows = 0 }
+                b.ods.views.insert(name.clone(), view)
+                name = ""
+            }
+        }
+    }
+}
+
+priv fn open_ods(move files: zip.Archive) -> Book fails { Error } {
+    let manifest = part_or_none(files, "META-INF/manifest.xml")
+    if std.bytes.rfind(manifest, b"encryption-data").is_some() { fail .Encrypted }
+    let data = part(files, "content.xml")?
+    let b = Book { source: .Ods, files: move files }
+    b.formats.push(parse_format("General"))
+    b.styles.push(Style { size: 10.0, family: "Liberation Sans" })
+    let common = part_or_none(b.files, "styles.xml")
+    read_ods_styles(mut b, common)
+    read_ods_styles(mut b, data)
+    let settings = part_or_none(b.files, "settings.xml")
+    read_ods_views(mut b, settings)
+    let hidden: Vec<Tab> = []
+    let r = reader(data)
+    let depth: u64 = 0
+    let known = false
+    let tab = Tab { name: "" }
+    let shown = true
+    let skip: u64 = if std.bytes.starts_with(data, b"\xEF\xBB\xBF") { 3 } else { 0 }
+    while next_token(mut r) is .Some(t) {
+        let buf = r.sc.buffer()
+        if t.named(buf, "spreadsheet") { known = true }
+        if !t.named(buf, "table") { continue }
+        if t.kind is .StartTag {
+            depth += 1
+            if depth > 1 { continue }
+            let look = b.ods.tables.get_cloned(attr_text(r, t, "style-name") ?? "") ?? TableLook {}
+            shown = !look.hidden
+            tab = Tab { name: attr_text(r, t, "name") ?? "", at: t.start + skip }
+        } else if t.kind is .EndTag && depth > 0 {
+            depth -= 1
+            if depth > 0 || b.tabs.len() + hidden.len() >= MAX_SHEETS { continue }
+            tab.end = t.end + skip
+            let done = std.mem.replace(mut tab, Tab { name: "" })
+            if shown { b.tabs.push(move done) } else { hidden.push(move done) }
+        }
+    }
+    if !known { fail .Malformed }
+    if b.tabs.len() == 0 { b.tabs = hidden }
+    b.data = data
+    b
+}
+
+@derive(Copy)
+priv struct OdsCell { style: u32 = 0, kind: Kind = .Text, times: u64 = 1, value: Option<f64> = .None, covered: bool = false, down: u32 = 1, right: u32 = 1 }
+
+/// Text that is in a cell but not of it.
+priv fn is_aside(name: [u8]) -> bool {
+    std.bytes.eq(name, "annotation") || std.bytes.eq(name, "shapes") || std.bytes.eq(name, "frame") || std.bytes.eq(name, "custom-shape") || std.bytes.eq(name, "ruby-text")
+}
+
+priv fn load_ods(mut b: Book, i: u64) -> Sheet {
+    let data = std.mem.take(mut b.data)
+    let r = reader(data.view_range(b.tabs[i].at, b.tabs[i].end))
+    b.data = data
+    let g = Grid { col_width: 64.0, row_height: 12.8 }
+    if b.ods.views.get_cloned(b.tabs[i].name) is .Some(v) {
+        g.frozen_rows = v.frozen_rows
+        g.frozen_cols = v.frozen_cols
+        g.grid = v.grid
+    }
+    let col_styles: Vec<u32> = []
+    let row: u64 = 0
+    let col: u64 = 0
+    let row_times: u64 = 1
+    let row_from: u64 = 0
+    let row_style: u32 = 0
+    let mark = RowMark { row: 0, height: .None, style: 0, hidden: false }
+    let c = OdsCell {}
+    let in_cell = false
+    let aside: u64 = 0
+    let in_text = false
+    let lines: u64 = 0
+    let text = std.bytes.Bytes.new()
+    let url = ""
+    while next_token(mut r) is .Some(t) {
+        if g.full { break }
+        let buf = r.sc.buffer()
+        if t.kind is .Text | .Cdata {
+            if in_text && aside == 0 { if t.kind is .Text { xml.decode_into(t.content(buf), mut text) } else { text.push_bytes(t.content(buf)) } }
+            continue
+        }
+        let name = t.local(buf)
+        if is_aside(name) {
+            if t.kind is .StartTag { aside += 1 } else if t.kind is .EndTag && aside > 0 { aside -= 1 }
+            continue
+        }
+        if aside > 0 { continue }
+        let is_cell = std.bytes.eq(name, "table-cell") || std.bytes.eq(name, "covered-table-cell")
+        if opens(t) {
+            if is_cell {
+                c = OdsCell { times: std.num.max(attr_u64(r, t, "number-columns-repeated") ?? 1, 1), covered: name[0] == 'c' }
+                c.style = match t.attr(buf, "style-name") {
+                    .Some(a) => b.ods.cells.get_cloned(a.value(buf)) ?? 0
+                    .None => if row_style != 0 { row_style } else if col < col_styles.len() { col_styles[col] } else { 0 }
+                }
+                if attr_text(r, t, "value-type") is .Some(sort) {
+                    c.kind = if sort == "string" { .Text } else if sort == "boolean" { .Bool } else { .Number }
+                }
+                if t.attr_qualified(buf, "calcext:value-type") is .Some(a) && std.bytes.eq(a.raw_value(buf), "error") { c.kind = .Error }
+                c.value = attr_f64(r, t, "value")
+                c.right = std.num.max(attr_u64(r, t, "number-columns-spanned") ?? 1, 1).to_u32()
+                c.down = std.num.max(attr_u64(r, t, "number-rows-spanned") ?? 1, 1).to_u32()
+                text.clear()
+                lines = 0
+                url = ""
+                in_cell = true
+            } else if in_cell {
+                if std.bytes.eq(name, "p") {
+                    if lines > 0 { text.push_byte('\n') }
+                    lines += 1
+                    in_text = t.kind is .StartTag
+                } else if std.bytes.eq(name, "s") {
+                    for _ in 0..std.num.min(attr_u64(r, t, "c") ?? 1, 1000) { text.push_byte(' ') }
+                } else if std.bytes.eq(name, "tab") { text.push_byte('\t') } else if std.bytes.eq(name, "line-break") { text.push_byte('\n') }
+                else if std.bytes.eq(name, "a") && url.len() == 0 { url = attr_text(r, t, "href") ?? "" }
+            } else if std.bytes.eq(name, "table-row") {
+                row_times = std.num.max(attr_u64(r, t, "number-rows-repeated") ?? 1, 1)
+                row_from = g.cells.len()
+                col = 0
+                row_style = b.ods.cells.get_cloned(attr_text(r, t, "default-cell-style-name") ?? "") ?? 0
+                let height = b.ods.rows.get_cloned(attr_text(r, t, "style-name") ?? "")
+                let shown = (attr_text(r, t, "visibility") ?? "visible") == "visible"
+                mark = RowMark { row: row.to_u32(), height: match height { .Some(h) => .Some(h.to_f32()), .None => .None }, style: 0, hidden: !shown }
+            } else if std.bytes.eq(name, "table-column") {
+                let times = std.num.max(attr_u64(r, t, "number-columns-repeated") ?? 1, 1)
+                let from = col_styles.len()
+                let to = std.num.min(from + times, MAX_COLS)
+                if to <= from { continue }
+                let style = b.ods.cells.get_cloned(attr_text(r, t, "default-cell-style-name") ?? "") ?? 0
+                for _ in from..to { col_styles.push(style) }
+                let shown = (attr_text(r, t, "visibility") ?? "visible") == "visible"
+                g.col_marks.push(ColMark { from: from.to_u32(), to: (to - 1).to_u32(), width: b.ods.cols.get_cloned(attr_text(r, t, "style-name") ?? ""), style: 0, hidden: !shown })
+            } else if std.bytes.eq(name, "table") {
+                g.right_to_left = (b.ods.tables.get_cloned(attr_text(r, t, "style-name") ?? "") ?? TableLook {}).right_to_left
+            }
+        }
+        if t.kind is .StartTag { continue }
+        if is_cell && in_cell {
+            in_cell = false
+            in_text = false
+            if !c.covered && row < MAX_ROWS && col < MAX_COLS { put_ods_cell(b, mut g, row.to_u32(), col.to_u32(), c, mut text, url) }
+            col += c.times
+        } else if std.bytes.eq(name, "p") { in_text = false }
+        else if std.bytes.eq(name, "table-row") {
+            let to = g.cells.len()
+            let last = std.num.min(row + row_times, MAX_ROWS)
+            for k in row..last {
+                if g.full || to == row_from && k >= row + 1000 { break }
+                if k > row { for j in row_from..to { copy_down(mut g, j, k.to_u32()) } }
+                if g.marks.len() < MAX_ROWS { g.marks.push(RowMark { row: k.to_u32(), ..mark }) }
+            }
+            row += row_times
+        }
+    }
+    g.full = g.full || r.broken
+    finish_grid(mut b, move g)
+}
+
+priv fn copy_down(mut g: Grid, from: u64, row: u32) {
+    let c = g.cells[from].clone()
+    c.row = row
+    put_cell(mut g, move c, true)
+}
+
+priv fn put_ods_cell(b: Book, mut g: Grid, row: u32, col: u32, c: OdsCell, mut text: std.bytes.Bytes, url: str) {
+    if text.is_empty() && c.value is .Some(v) { push_general(mut text, v) }
+    if c.right > 1 || c.down > 1 { put_merge(mut g, row, col, row + std.num.min(c.down, 1_048_576) - 1, col + std.num.min(c.right, 16_384) - 1) }
+    let visible = !text.is_empty() || style_shows(b.styles[c.style])
+    // Programs fill the unused rest of a sheet with one long run of empty cells.
+    if !visible || text.is_empty() && c.times > 256 { return }
+    if url.len() > 0 { put_link(mut g, row, col, row, col, url.clone()) }
+    for k in 0..std.num.min(c.times, MAX_COLS - col.to_u64()) {
+        if g.full { return }
+        put_cell(mut g, Cell { row, col: col + k.to_u32(), text: std.text.from_utf8_lossy(text), kind: c.kind, style: c.style }, true)
+    }
+}

@@ -1,0 +1,416 @@
+/// The records of Excel 5 to 2003 workbooks.
+namespace sheet
+
+@derive(Copy)
+priv struct Record { id: u64, from: u64, to: u64 }
+
+priv const NO_RECORD: Record = Record { id: 0x0A, from: 0, to: 0 }
+priv const CONTINUE: u64 = 0x3C
+priv const EOF: u64 = 0x0A
+priv const BOF: u64 = 0x809
+
+/// The record at `at`. The end of the stream reads as an end record.
+priv fn record_at(s: [u8], at: u64) -> Record {
+    if at + 4 > s.len() { return NO_RECORD }
+    Record { id: u16_at(s, at), from: at + 4, to: std.num.min(at + 4 + u16_at(s, at + 2), s.len()) }
+}
+
+/// Reads across a record and those that continue it.
+priv struct Tape { parts: Vec<(u64, u64)>, n: u64, at: u64 }
+
+priv fn tape_of(s: [u8], rec: Record, skip: u64) -> Tape {
+    let parts: Vec<(u64, u64)> = [(rec.from, rec.to)]
+    let next = record_at(s, rec.to)
+    while next.id == CONTINUE {
+        parts.push((next.from, next.to))
+        next = record_at(s, next.to)
+    }
+    Tape { parts, n: 0, at: std.num.min(rec.from + skip, rec.to) }
+}
+
+/// Moves on to the next part when this one is used up; `false` at the end.
+priv fn tape_more(mut t: Tape) -> bool {
+    while t.at >= t.parts[t.n].1 {
+        if t.n + 1 >= t.parts.len() { return false }
+        t.n += 1
+        t.at = t.parts[t.n].0
+    }
+    true
+}
+
+priv fn tape_u8(s: [u8], mut t: Tape) -> u64 {
+    if !tape_more(mut t) { return 0 }
+    t.at += 1
+    s[t.at - 1].to_u64()
+}
+
+priv fn tape_u16(s: [u8], mut t: Tape) -> u64 {
+    let a = tape_u8(s, mut t)
+    a | (tape_u8(s, mut t) << 8)
+}
+
+priv fn tape_skip(mut t: Tape, count: u64) {
+    let left = count
+    while left > 0 && tape_more(mut t) {
+        let step = std.num.min(left, t.parts[t.n].1 - t.at)
+        t.at += step
+        left -= step
+    }
+}
+
+/// `count` characters. Where they cross into the next record, it says anew how wide they are.
+priv fn tape_text(s: [u8], mut t: Tape, count: u64, wide_at_first: bool) -> str {
+    let units: Vec<u8> = []
+    let wide = wide_at_first
+    let left = count
+    while left > 0 {
+        if t.at >= t.parts[t.n].1 {
+            if !tape_more(mut t) { break }
+            wide = s[t.at] & 1 != 0
+            t.at += 1
+            continue
+        }
+        if wide {
+            if t.at + 2 > t.parts[t.n].1 { break }
+            units.push(s[t.at])
+            units.push(s[t.at + 1])
+            t.at += 2
+        } else {
+            units.push(s[t.at])
+            units.push(0)
+            t.at += 1
+        }
+        left -= 1
+    }
+    let raw = from_utf16(units, false)
+    std.text.from_utf8_lossy(raw)
+}
+
+/// A string whose length has been read: its flags, then its text, then what looks its parts have.
+priv fn tape_string(s: [u8], mut t: Tape, count: u64) -> str {
+    let flags = tape_u8(s, mut t)
+    let runs = if flags & 8 != 0 { tape_u16(s, mut t) } else { 0 }
+    let extra: u64 = 0
+    if flags & 4 != 0 {
+        extra = tape_u16(s, mut t)
+        extra |= tape_u16(s, mut t) << 16
+    }
+    let text = tape_text(s, mut t, count, flags & 1 != 0)
+    tape_skip(mut t, runs * 4 + extra)
+    text
+}
+
+/// Text at `at` in a record, after a length of `size` bytes.
+priv fn record_text(s: [u8], rec: Record, at: u64, size: u64, biff5: bool) -> str {
+    let count = if size == 1 { u8_at(s, rec.from + at) } else { u16_at(s, rec.from + at) }
+    let start = rec.from + at + size
+    if start >= rec.to { return "" }
+    if biff5 { return std.text.from_windows_1252(s[start..std.num.min(start + count, rec.to)]) }
+    let t = tape_of(s, rec, at + size)
+    tape_string(s, mut t, count)
+}
+
+priv struct XlsLooks { fonts: Vec<FontLook> = [], codes: Map<u64, str> = Map.new<u64, str>(), palette: Vec<Color> = [], xfs: Vec<Record> = [] }
+
+priv fn open_xls(move data: Vec<u8>) -> Book fails { Error } {
+    let head = record_at(data, 0)
+    let version = u16_at(data, head.from)
+    if head.id != BOF { fail if head.id == 9 || head.id == 0x209 || head.id == 0x409 { Error.Unsupported } else { Error.Malformed } }
+    if version != 0x600 && version != 0x500 { fail .Unsupported }
+    let b = Book { source: .Xls, biff5: version == 0x500 }
+    let looks = XlsLooks { palette: [rgb(INDEXED[if i < 8 { i } else { i - 8 }]) for i in 0..64] }
+    let hidden: Vec<Tab> = []
+    let rec = record_at(data, head.to)
+    while rec.id != EOF {
+        let from = rec.from
+        match rec.id {
+            0x2F => fail .Encrypted
+            0x22 => { b.mac_dates = u16_at(data, from) == 1 }
+            0x85 => if u8_at(data, from + 5) == 0 && b.tabs.len() + hidden.len() < MAX_SHEETS {
+                let tab = Tab { name: record_text(data, rec, 6, 1, b.biff5), at: u32_at(data, from) }
+                if u8_at(data, from + 4) & 3 == 0 { b.tabs.push(move tab) } else { hidden.push(move tab) }
+            }
+            0x31 => if looks.fonts.len() < MAX_STYLES {
+                let flags = u16_at(data, from + 2)
+                looks.fonts.push(FontLook {
+                    size: std.f64.clamp(u16_at(data, from).to_f64() / 20.0, 1.0, 409.0)
+                    italic: flags & 2 != 0, strike: flags & 8 != 0
+                    bold: u16_at(data, from + 6) >= 600, underline: u8_at(data, from + 10) != 0
+                    shade: Shade { ink: .Indexed(u16_at(data, from + 4)) }
+                    family: record_text(data, rec, 14, 1, b.biff5)
+                })
+            }
+            0x41E => if looks.codes.len() < MAX_STYLES { looks.codes.insert(u16_at(data, from), record_text(data, rec, 2, if b.biff5 { 1 } else { 2 }, b.biff5)) }
+            0xE0 => if looks.xfs.len() < MAX_STYLES { looks.xfs.push(rec) }
+            0x92 => for i in 0..std.num.min(u16_at(data, from), 56) {
+                let at = from + 2 + i * 4
+                if at + 3 <= rec.to { looks.palette[i + 8] = Color { r: data[at], g: data[at + 1], b: data[at + 2] } }
+            }
+            0xFC => {
+                let t = tape_of(data, rec, 8)
+                let count = u32_at(data, from + 4)
+                while b.strings.len() < count && tape_more(mut t) {
+                    let n = tape_u16(data, mut t)
+                    b.strings.push(tape_string(data, mut t, n))
+                }
+            }
+            _ => ()
+        }
+        rec = record_at(data, rec.to)
+    }
+    let known: Map<u64, u32> = Map.new()
+    for xf in looks.xfs {
+        let format = use_format(mut b, mut known, looks.codes, u16_at(data, xf.from + 2))
+        b.styles.push(xls_style(data, xf.from, looks, format, b.biff5))
+    }
+    if b.styles.len() == 0 {
+        b.formats.push(parse_format("General"))
+        b.styles.push(Style {})
+    }
+    if b.tabs.len() == 0 { b.tabs = hidden }
+    if b.tabs.len() == 0 { fail .Malformed }
+    b.data = data
+    b
+}
+
+priv fn xls_style(s: [u8], at: u64, looks: XlsLooks, format: u32, biff5: bool) -> Style {
+    let align = u8_at(s, at + 6)
+    let out = Style { format, wrap: align & 8 != 0 }
+    out.across = match align & 7 { 1 => .Left, 2 => .Center, 3 => .Right, 4 => .Fill, 5 => .Justify, 6 => .CenterAcross, 7 => .Distributed, _ => .General }
+    out.down = match (align >> 4) & 7 { 0 => .Top, 1 => .Middle, 3 => .Justify, 4 => .Distributed, _ => .Bottom }
+    // Font 4 does not exist.
+    let font = u16_at(s, at)
+    if font >= 4 { font -= 1 }
+    if font < looks.fonts.len() {
+        let f: view FontLook = looks.fonts[font]
+        out.bold = f.bold
+        out.italic = f.italic
+        out.underline = f.underline
+        out.strike = f.strike
+        out.size = f.size
+        out.family = f.family.clone()
+        out.color = shade_color(f.shade, [], looks.palette)
+    }
+    let lines: [u64; 4] = [0, 0, 0, 0]
+    let inks: [u64; 4] = [0, 0, 0, 0]
+    let pattern: u64 = 0
+    let front: u64 = 0
+    let back: u64 = 0
+    if biff5 {
+        let a = u32_at(s, at + 8)
+        let c = u32_at(s, at + 12)
+        out.turn = match u8_at(s, at + 7) & 3 { 1 => 255, 2 => 90, 3 => 0 - 90, _ => 0 }
+        front = a & 127
+        back = (a >> 7) & 127
+        pattern = (a >> 16) & 63
+        lines = [(c >> 3) & 7, (c >> 6) & 7, c & 7, (a >> 22) & 7]
+        inks = [(c >> 16) & 127, (c >> 23) & 127, (c >> 9) & 127, a >> 25]
+    } else {
+        let a = u32_at(s, at + 10)
+        let c = u32_at(s, at + 14)
+        let d = u16_at(s, at + 18)
+        out.turn = turn_of(u8_at(s, at + 7))
+        out.indent = (u8_at(s, at + 8) & 15).to_u32()
+        lines = [a & 15, (a >> 4) & 15, (a >> 8) & 15, (a >> 12) & 15]
+        inks = [(a >> 16) & 127, (a >> 23) & 127, c & 127, (c >> 7) & 127]
+        pattern = c >> 26
+        front = d & 127
+        back = (d >> 7) & 127
+    }
+    out.left = border_of(lines[0], indexed_color(inks[0], looks.palette))
+    out.right = border_of(lines[1], indexed_color(inks[1], looks.palette))
+    out.top = border_of(lines[2], indexed_color(inks[2], looks.palette))
+    out.bottom = border_of(lines[3], indexed_color(inks[3], looks.palette))
+    if pattern > 0 {
+        let share = match pattern { 1 => 1.0, 3 => 0.75, 4 => 0.25, 17 => 0.125, 18 => 0.0625, _ => 0.5 }
+        out.fill = .Some(mixed(indexed_color(front, looks.palette) ?? rgb(0), indexed_color(back, looks.palette) ?? rgb(0xFFFFFF), share))
+    }
+    out
+}
+
+/// A number packed into 30 bits.
+priv fn packed_number(rk: u64) -> f64 {
+    let v = if rk & 2 != 0 { (rk.to_u32().to_i32() >> 2).to_f64() } else { std.f64.from_bits((rk & 0xFFFF_FFFC) << 32) }
+    if rk & 1 != 0 { v / 100.0 } else { v }
+}
+
+priv fn error_name(code: u64) -> str {
+    match code { 0 => "#NULL!", 7 => "#DIV/0!", 0x0F => "#VALUE!", 0x17 => "#REF!", 0x1D => "#NAME?", 0x24 => "#NUM!", 0x2A => "#N/A", _ => "#ERR!" }
+}
+
+priv fn load_xls(mut b: Book, i: u64) -> Sheet {
+    let data = std.mem.take(mut b.data)
+    let g = Grid {}
+    read_xls_sheet(mut b, mut g, data, b.tabs[i].at)
+    b.data = data
+    finish_grid(mut b, move g)
+}
+
+priv fn read_xls_sheet(mut b: Book, mut g: Grid, s: [u8], start: u64) {
+    let styles = b.styles.len()
+    let depth: u64 = 0
+    let waiting: Option<Spot> = .None
+    let rec = record_at(s, start)
+    while !g.full {
+        if rec.id == EOF {
+            if depth <= 1 { break }
+            depth -= 1
+            rec = record_at(s, rec.to)
+            continue
+        }
+        if rec.id == BOF { depth += 1 }
+        // Charts inside the sheet have records of their own.
+        if depth > 1 {
+            rec = record_at(s, rec.to)
+            continue
+        }
+        let from = rec.from
+        let row = u16_at(s, from).to_u32()
+        let col = u16_at(s, from + 2).to_u32()
+        let style = xls_line_style(u16_at(s, from + 4), styles)
+        match rec.id {
+            0xFD => {
+                let n = u32_at(s, from + 6)
+                if n < b.strings.len() {
+                    let text = b.strings[n].clone()
+                    put_text(mut b, mut g, row, col, style, move text)
+                }
+            }
+            0x204 | 0xD6 => put_text(mut b, mut g, row, col, style, record_text(s, rec, 6, 2, b.biff5))
+            0x203 => if from + 14 <= rec.to { put_number(mut b, mut g, row, col, style, std.f64.from_bits(std.bytes.load_u64_le(s, from + 6))) }
+            0x27E => put_number(mut b, mut g, row, col, style, packed_number(u32_at(s, from + 6)))
+            0xBD => {
+                let at = from + 4
+                let c = col
+                while at + 8 <= rec.to {
+                    put_number(mut b, mut g, row, c, xls_line_style(u16_at(s, at), styles), packed_number(u32_at(s, at + 2)))
+                    at += 6
+                    c += 1
+                }
+            }
+            0x201 => put_blank(b, mut g, row, col, style)
+            0xBE => {
+                let at = from + 4
+                let c = col
+                while at + 4 <= rec.to {
+                    put_blank(b, mut g, row, c, xls_line_style(u16_at(s, at), styles))
+                    at += 2
+                    c += 1
+                }
+            }
+            0x205 => {
+                let v = u8_at(s, from + 6)
+                if u8_at(s, from + 7) != 0 { put_plain_text(b, mut g, row, col, style, error_name(v), .Error) }
+                else { put_plain_text(b, mut g, row, col, style, if v != 0 { "TRUE" } else { "FALSE" }, .Bool) }
+            }
+            0x06 | 0x206 | 0x406 => if from + 14 <= rec.to {
+                waiting = .None
+                if u16_at(s, from + 12) != 0xFFFF { put_number(mut b, mut g, row, col, style, std.f64.from_bits(std.bytes.load_u64_le(s, from + 6))) }
+                else {
+                    let v = u8_at(s, from + 8)
+                    match u8_at(s, from + 6) {
+                        0 => { waiting = .Some(Spot { row, col, style }) }
+                        1 => put_plain_text(b, mut g, row, col, style, if v != 0 { "TRUE" } else { "FALSE" }, .Bool)
+                        2 => put_plain_text(b, mut g, row, col, style, error_name(v), .Error)
+                        _ => put_blank(b, mut g, row, col, style)
+                    }
+                }
+            }
+            0x207 => if waiting is .Some(at) {
+                put_text(mut b, mut g, at.row, at.col, at.style, record_text(s, rec, 0, 2, b.biff5))
+                waiting = .None
+            }
+            0x208 => {
+                let height = u16_at(s, from + 6)
+                let flags = u16_at(s, from + 12)
+                let own = if flags & 0x80 != 0 { xls_line_style(u16_at(s, from + 14) & 0xFFF, styles) } else { 0 }
+                if own != 0 { g.styled_lines = true }
+                let points: Option<f32> = if height & 0x8000 == 0 && height > 0 { .Some(std.f64.min(height.to_f64() / 20.0, 409.5).to_f32()) } else { .None }
+                g.marks.push(RowMark { row, height: points, style: own, hidden: flags & 0x20 != 0 })
+            }
+            0x7D => if g.col_marks.len() < MAX_COLS {
+                let own = xls_line_style(u16_at(s, from + 6), styles)
+                if own != 0 { g.styled_lines = true }
+                g.col_marks.push(ColMark { from: row, to: col, width: .Some(chars_to_points(u16_at(s, from + 4).to_f64() / 256.0)), style: own, hidden: u16_at(s, from + 8) & 1 != 0 })
+            }
+            0x55 => { g.col_width = ((std.num.min(row.to_u64(), 255) * 7 + 12) / 8 * 8).to_f64() * 0.75 }
+            0x99 => { g.col_width = chars_to_points(row.to_f64() / 256.0) }
+            0x225 => {
+                g.hide_rows = row & 2 != 0
+                g.row_height = std.f64.min(col.to_f64() / 20.0, 409.5)
+            }
+            0xE5 => for n in 0..row.to_u64() {
+                let at = from + 2 + n * 8
+                if at + 8 > rec.to { break }
+                put_merge(mut g, u16_at(s, at).to_u32(), u16_at(s, at + 4).to_u32(), u16_at(s, at + 2).to_u32(), u16_at(s, at + 6).to_u32())
+            }
+            0x23E => {
+                g.grid = row & 2 != 0
+                g.right_to_left = row & 0x40 != 0
+                if row & 8 == 0 {
+                    g.frozen_rows = 0
+                    g.frozen_cols = 0
+                } else { g.frozen_rows = std.u64.MAX }
+            }
+            // Comes after 0x23E, which says whether the split is frozen.
+            0x41 => if g.frozen_rows > 0 {
+                g.frozen_cols = row.to_u64()
+                g.frozen_rows = col.to_u64()
+            }
+            0x1B8 => put_link(mut g, row, u16_at(s, from + 4).to_u32(), col, u16_at(s, from + 6).to_u32(), xls_link(s[from..rec.to]))
+            _ => ()
+        }
+        rec = record_at(s, rec.to)
+    }
+    if g.frozen_rows == std.u64.MAX { g.frozen_rows = 0 }
+}
+
+/// 15 is the look of cells nobody touched.
+priv fn xls_line_style(n: u64, count: u64) -> u32 { if n == 15 || n >= count { 0 } else { n.to_u32() } }
+
+/// Text of a link record: a length in characters, then UTF-16 ending in a zero.
+priv fn link_text(s: [u8], mut at: u64) -> str {
+    let len = u32_at(s, at) * 2
+    let from = std.num.min(at + 4, s.len())
+    let to = std.num.min(from + len, s.len())
+    at = to
+    until_zero(s[from..to])
+}
+
+priv fn until_zero(s: [u8]) -> str {
+    let end: u64 = 0
+    while end + 1 < s.len() && (s[end] != 0 || s[end + 1] != 0) { end += 2 }
+    let raw = from_utf16(s[..end], false)
+    std.text.from_utf8_lossy(raw)
+}
+
+priv fn xls_link(s: [u8]) -> str {
+    let flags = u32_at(s, 28)
+    let at: u64 = 32
+    if flags & 0x10 != 0 { let _ = link_text(s, mut at) }
+    if flags & 0x80 != 0 { let _ = link_text(s, mut at) }
+    let out = ""
+    if flags & 1 != 0 {
+        if flags & 0x100 != 0 { out = link_text(s, mut at) }
+        else if u32_at(s, at) == 0x79EA_C9E0 {
+            let len = u32_at(s, at + 16)
+            let from = std.num.min(at + 20, s.len())
+            let to = std.num.min(from + len, s.len())
+            out = until_zero(s[from..to])
+            at = to
+        } else if u32_at(s, at) == 0x303 {
+            // A file beside this one, as its short name and then its real one.
+            let len = u32_at(s, at + 18)
+            let from = std.num.min(at + 22, s.len())
+            let to = std.num.min(from + len, s.len())
+            out = std.text.from_windows_1252(s[from..if to > from { to - 1 } else { from }])
+            let extra = u32_at(s, to + 24)
+            at = std.num.min(to + 28 + extra, s.len())
+        } else { return "" }
+    }
+    if flags & 8 != 0 {
+        let place = link_text(s, mut at)
+        out = "$out#$place"
+    }
+    out
+}

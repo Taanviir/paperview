@@ -1,0 +1,318 @@
+/// Excel's zipped workbooks, xlsx and xlsm.
+namespace sheet
+
+priv fn open_xlsx(move files: zip.Archive) -> Book fails { Error } {
+    let main = rel_target(rels_of(files, ""), "/officeDocument")
+    if main.len() == 0 { main = "xl/workbook.xml" }
+    if main.ends_with(".bin") { fail .Unsupported }
+    let bytes = part(files, main)?
+    let rels = rels_of(files, main)
+    let b = Book { source: .Xlsx, files: move files, theme: office_theme() }
+    let theme = part_or_none(b.files, rel_target(rels, "/theme"))
+    if theme.len() > 0 { b.theme = read_theme(theme) }
+    let styles = part_or_none(b.files, rel_target(rels, "/styles"))
+    read_styles(mut b, styles)
+    b.changes = read_changes(styles, b.theme)
+    if b.styles.len() == 0 {
+        b.formats.push(parse_format("General"))
+        b.styles.push(Style {})
+    }
+    b.strings_part = rel_target(rels, "/sharedStrings")
+    let hidden: Vec<Tab> = []
+    let known = false
+    let r = reader(bytes)
+    while next_token(mut r) is .Some(t) {
+        let buf = r.sc.buffer()
+        if !opens(t) { continue }
+        if t.named(buf, "workbook") { known = true }
+        else if t.named(buf, "workbookPr") { b.mac_dates = attr_on(r, t, "date1904", false) }
+        else if t.named(buf, "sheet") && b.tabs.len() + hidden.len() < MAX_SHEETS {
+            let id = attr_text(r, t, "id") ?? ""
+            for rel in rels {
+                if rel.id == id && rel.kind.ends_with("/worksheet") {
+                    let tab = Tab { name: attr_text(r, t, "name") ?? "", part: rel.target.clone() }
+                    if attr_is(r, t, "state", "hidden") || attr_is(r, t, "state", "veryHidden") { hidden.push(move tab) } else { b.tabs.push(move tab) }
+                    break
+                }
+            }
+        }
+    }
+    if !known { fail .Malformed }
+    if b.tabs.len() == 0 { b.tabs = hidden }
+    b
+}
+
+/// The text of shared strings, without the looks of their parts or the reading aids of Japanese.
+priv fn read_strings(bytes: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let text = std.bytes.Bytes.new()
+    let inside = false
+    let aid = false
+    let r = reader(bytes)
+    while next_token(mut r) is .Some(t) {
+        let buf = r.sc.buffer()
+        match t.kind {
+            .StartTag => {
+                if t.named(buf, "t") { inside = !aid } else if t.named(buf, "si") { text.clear() } else if t.named(buf, "rPh") { aid = true }
+            }
+            .EndTag => {
+                if t.named(buf, "t") { inside = false } else if t.named(buf, "rPh") { aid = false }
+                else if t.named(buf, "si") { out.push(unescaped(text.to_str() ?? std.text.from_utf8_lossy(text))) }
+            }
+            .EmptyTag => if t.named(buf, "si") { out.push("") }
+            .Text => if inside { xml.decode_into(t.content(buf), mut text) }
+            .Cdata => if inside { text.push_bytes(t.content(buf)) }
+            _ => ()
+        }
+    }
+    out
+}
+
+/// Excel rounds a width in characters down to whole pixels of a font whose digits are 7 wide.
+priv fn chars_to_points(chars: f64) -> f64 { std.f64.floor(std.f64.clamp(chars, 0.0, 255.0) * 7.0 + 0.0703) * 0.75 }
+
+@derive(Copy, Eq)
+priv enum Sort { Number, Shared, Text, Bool, Error, Date }
+
+@derive(Copy)
+priv struct Spot { row: u32 = 0, col: u32 = 0, style: u32 = 0, sort: Sort = .Number }
+
+priv fn read_spot(buf: [u8], t: xml.Token, row: u32, col: u32, styles: u64) -> Spot {
+    let out = Spot { row, col }
+    let attrs = t.attrs(buf)
+    while attrs.next(buf) is .Some(a) {
+        if a.name_end - a.name_start != 1 { continue }
+        let v = a.raw_value(buf)
+        let name = buf[a.name_start]
+        if name == 'r' {
+            if cell_ref(v) is .Some(at) {
+                out.row = at.0
+                out.col = at.1
+            }
+        } else if name == 's' {
+            let n = digits_of(v) ?? 0
+            if n < styles { out.style = n.to_u32() }
+        } else if name == 't' && v.len() > 0 {
+            out.sort = if std.bytes.eq(v, "s") { .Shared } else if std.bytes.eq(v, "str") || std.bytes.eq(v, "inlineStr") { .Text }
+                else if v[0] == 'b' { .Bool } else if v[0] == 'e' { .Error } else if v[0] == 'd' { .Date } else { .Number }
+        }
+    }
+    out
+}
+
+priv fn read_xlsx(mut b: Book, i: u64) -> Sheet fails { Error } {
+    if b.strings_part.len() > 0 {
+        let name = std.mem.take(mut b.strings_part)
+        let packed = part(b.files, name)?
+        b.strings = read_strings(packed)
+    }
+    let name = b.tabs[i].part.clone()
+    let bytes = part(b.files, name)?
+    let base = b.styles.len()
+    let g = Grid {}
+    let links: Map<str, str> = Map.new()
+    let rels = rels_of(b.files, name)
+    let tables: Vec<str> = []
+    for rel in rels {
+        if rel.kind.ends_with("/hyperlink") { links.insert(rel.id.clone(), rel.target.clone()) }
+        if rel.kind.ends_with("/table") && tables.len() < 256 { tables.push(rel.target.clone()) }
+    }
+    let row: u32 = 0
+    let col: u32 = 0
+    let spot = Spot {}
+    let in_cell = false
+    let reading = false
+    let formula = false
+    let aid = false
+    let asking = false
+    let ruled = false
+    let areas: Vec<(u32, u32, u32, u32)> = []
+    let views: u64 = 0
+    let value = std.bytes.Bytes.new()
+    let code = std.bytes.Bytes.new()
+    let r = reader(bytes)
+    while next_token(mut r) is .Some(t) {
+        let buf = r.sc.buffer()
+        match t.kind {
+            .Text => {
+                if asking { xml.decode_into(t.content(buf), mut code) } else if reading { xml.decode_into(t.content(buf), mut value) } else if formula { xml.decode_into(t.content(buf), mut code) }
+                continue
+            }
+            .Cdata => {
+                if reading { value.push_bytes(t.content(buf)) }
+                continue
+            }
+            .EndTag => {
+                let name = t.local(buf)
+                if name.len() == 1 {
+                    if name[0] == 'c' && in_cell {
+                        in_cell = false
+                        if value.view_of().len() == 0 && code.len() > 0 && spot.sort != .Text && g.open.len() < 100_000 {
+                            // The formula stands in for its result until that's worked out.
+                            let words = std.text.from_utf8_lossy(code.view_of())
+                            put_plain_text(b, mut g, spot.row, spot.col, spot.style, "=$words", .Text)
+                            g.open.push(Job { row: spot.row, col: spot.col, style: spot.style, code: words })
+                        } else { put_value(mut b, mut g, spot, value) }
+                        if code.len() > 0 && link_formula(code) is .Some(url) { put_link(mut g, spot.row, spot.col, spot.row, spot.col, url) }
+                    } else if name[0] == 'v' || name[0] == 't' { reading = false } else if name[0] == 'f' { formula = false }
+                } else if std.bytes.eq(name, "rPh") { aid = false }
+                else if std.bytes.eq(name, "formula") && asking {
+                    asking = false
+                    if g.rules.len() > 0 { let n = g.rules.len() - 1; g.rules[n].codes.push(std.text.from_utf8_lossy(code.view_of())) }
+                    code.clear()
+                }
+                else if std.bytes.eq(name, "sheetView") { views += 1 }
+                if g.full { break }
+                continue
+            }
+            .StartTag | .EmptyTag => ()
+            _ => continue
+        }
+        let name = t.local(buf)
+        let open = t.kind is .StartTag
+        if name.len() == 1 {
+            if name[0] == 'c' {
+                spot = read_spot(buf, t, row, col, base)
+                row = spot.row
+                col = spot.col + 1
+                if open {
+                    in_cell = true
+                    value.clear()
+                    code.clear()
+                } else { put_blank(b, mut g, spot.row, spot.col, spot.style) }
+            } else if in_cell && open {
+                if name[0] == 'v' || name[0] == 't' && !aid { reading = true } else if name[0] == 'f' { formula = true }
+            }
+        } else if std.bytes.eq(name, "row") {
+            row = match attr_u64(r, t, "r") { .Some(n) if n > 0 => (n - 1).to_u32(), _ => if col > 0 || g.marks.len() > 0 { row + 1 } else { 0 } }
+            col = 0
+            let height: Option<f32> = match attr_f64(r, t, "ht") { .Some(h) => .Some(std.f64.clamp(h, 0.0, 409.5).to_f32()), .None => .None }
+            let style = if attr_on(r, t, "customFormat", false) { std.num.min(attr_u64(r, t, "s") ?? 0, base - 1).to_u32() } else { 0 }
+            if style != 0 { g.styled_lines = true }
+            if g.marks.len() < MAX_ROWS { g.marks.push(RowMark { row, height, style, hidden: attr_on(r, t, "hidden", false) }) }
+        } else if std.bytes.eq(name, "rPh") { aid = open }
+        else if std.bytes.eq(name, "col") {
+            let from = attr_u64(r, t, "min") ?? 0
+            let to = attr_u64(r, t, "max") ?? from
+            if from == 0 || to < from || g.col_marks.len() >= MAX_COLS { continue }
+            let width: Option<f64> = match attr_f64(r, t, "width") { .Some(w) => .Some(chars_to_points(w)), .None => .None }
+            let style = std.num.min(attr_u64(r, t, "style") ?? 0, base - 1).to_u32()
+            if style != 0 { g.styled_lines = true }
+            g.col_marks.push(ColMark { from: (from - 1).to_u32(), to: (to - 1).to_u32(), width, style, hidden: attr_on(r, t, "hidden", false) })
+        } else if std.bytes.eq(name, "sheetFormatPr") {
+            if attr_f64(r, t, "defaultColWidth") is .Some(w) { g.col_width = chars_to_points(w) }
+            else if attr_u64(r, t, "baseColWidth") is .Some(n) { g.col_width = ((std.num.min(n, 255) * 7 + 12) / 8 * 8).to_f64() * 0.75 }
+            g.row_height = std.f64.clamp(attr_f64(r, t, "defaultRowHeight") ?? 15.0, 0.0, 409.5)
+            g.hide_rows = attr_on(r, t, "zeroHeight", false)
+        } else if std.bytes.eq(name, "sheetView") {
+            if views > 0 { continue }
+            g.grid = attr_on(r, t, "showGridLines", true)
+            g.right_to_left = attr_on(r, t, "rightToLeft", false)
+            if !open { views += 1 }
+        } else if std.bytes.eq(name, "pane") {
+            if views > 0 || !(attr_is(r, t, "state", "frozen") || attr_is(r, t, "state", "frozenSplit")) { continue }
+            g.frozen_rows = (attr_f64(r, t, "ySplit") ?? 0.0).to_u64()
+            g.frozen_cols = (attr_f64(r, t, "xSplit") ?? 0.0).to_u64()
+        } else if std.bytes.eq(name, "conditionalFormatting") {
+            areas.clear()
+            for a in (attr_text(r, t, "sqref") ?? "").split(" ") { if range_ref(std.bytes.of_str(a).view_of()) is .Some(m) { areas.push(m) } }
+        } else if std.bytes.eq(name, "cfRule") {
+            let change = attr_u64(r, t, "dxfId") ?? std.u64.MAX
+            if change < b.changes.len() && areas.len() > 0 && g.rules.len() < 1000 {
+                g.rules.push(Rule { areas: areas.clone(), kind: attr_text(r, t, "type") ?? "", sign: attr_text(r, t, "operator") ?? "", codes: [], change: change.to_u32(), rank: (attr_u64(r, t, "priority") ?? 0).to_i64(), last: attr_on(r, t, "stopIfTrue", false) })
+                ruled = true
+            } else { ruled = false }
+        } else if std.bytes.eq(name, "formula") {
+            asking = ruled && open
+            code.clear()
+        } else if std.bytes.eq(name, "mergeCell") {
+            if t.attr(buf, "ref") is .Some(a) && range_ref(a.raw_value(buf)) is .Some(m) { put_merge(mut g, m.0, m.1, m.2, m.3) }
+        } else if std.bytes.eq(name, "hyperlink") {
+            let .Some(a) = t.attr(buf, "ref") else { continue }
+            let .Some(m) = range_ref(a.raw_value(buf)) else { continue }
+            let id = attr_text(r, t, "id") ?? ""
+            let url = links.get_cloned(id) ?? ""
+            if attr_text(r, t, "location") is .Some(place) { url = "$url#$place" }
+            put_link(mut g, m.0, m.1, m.2, m.3, move url)
+        }
+    }
+    g.full = g.full || r.broken
+    for path in tables {
+        let packed = part_or_none(b.files, path)
+        if read_table(mut b, packed) is .Some(table) { g.tables.push(table) }
+    }
+    g.rules.sort_by { x, y => x.rank.cmp(y.rank) }
+    finish_grid(mut b, move g)
+}
+
+/// The address in `HYPERLINK("address", ...)`, when it is written out there.
+priv fn link_formula(code: [u8]) -> Option<str> {
+    if !word_at(code, 0, "hyperlink(\"") { return .None }
+    let end: u64 = 11
+    while end < code.len() && code[end] != '"' { end += 1 }
+    (try std.bytes.to_str(code[11..end])).ok()
+}
+
+priv fn put_value(mut b: Book, mut g: Grid, at: Spot, value: std.bytes.Bytes) {
+    let raw = value.view_of()
+    if raw.len() == 0 {
+        put_blank(b, mut g, at.row, at.col, at.style)
+        return
+    }
+    match at.sort {
+        .Number => {
+            if (try std.num.parse_f64_bytes(std.bytes.trim_ascii(raw))).ok() is .Some(v) { put_number(mut b, mut g, at.row, at.col, at.style, v) }
+            else { put_text(mut b, mut g, at.row, at.col, at.style, std.text.from_utf8_lossy(raw)) }
+        }
+        .Shared => {
+            let n = digits_of(std.bytes.trim_ascii(raw)) ?? std.u64.MAX
+            if n < b.strings.len() {
+                let text = b.strings[n].clone()
+                put_text(mut b, mut g, at.row, at.col, at.style, move text)
+            } else { put_blank(b, mut g, at.row, at.col, at.style) }
+        }
+        .Text => put_text(mut b, mut g, at.row, at.col, at.style, unescaped(std.text.from_utf8_lossy(raw)))
+        .Bool => put_plain_text(b, mut g, at.row, at.col, at.style, if raw[0] == '0' || raw[0] == 'f' { "FALSE" } else { "TRUE" }, .Bool)
+        .Error => put_plain_text(b, mut g, at.row, at.col, at.style, std.text.from_utf8_lossy(raw), .Error)
+        .Date => {
+            if iso_serial(raw, b.mac_dates) is .Some(v) {
+                // General would show the serial, which the file never mentions.
+                if b.formats[b.styles[at.style].format].plain {
+                    g.out.clear()
+                    let f = parse_format(if v == std.f64.floor(v) { "m/d/yyyy" } else if v < 1.0 { "h:mm:ss" } else { "m/d/yyyy h:mm" })
+                    let shown = show_number(f, v, b.mac_dates, mut g.out)
+                    put_shown(mut b, mut g, at.row, at.col, at.style, shown, .Number)
+                } else { put_number(mut b, mut g, at.row, at.col, at.style, v) }
+            } else { put_plain_text(b, mut g, at.row, at.col, at.style, std.text.from_utf8_lossy(raw), .Text) }
+        }
+    }
+}
+
+priv fn two_digits(s: [u8], at: u64) -> Option<i64> {
+    if at + 2 > s.len() { return .None }
+    match digits_of(s[at..at + 2]) { .Some(n) => .Some(n.to_i64()), .None => .None }
+}
+
+/// The serial of `2024-01-31`, `2024-01-31T10:20:30.5Z` or `10:20:30`. Zones are ignored, as Excel does.
+priv fn iso_serial(s: [u8], mac_dates: bool) -> Option<f64> {
+    let day = 0.0
+    let at: u64 = 0
+    if s.len() >= 10 && s[4] == '-' && s[7] == '-' {
+        let .Some(year) = digits_of(s[..4]) else { return .None }
+        let .Some(month) = two_digits(s, 5) else { return .None }
+        let .Some(date) = two_digits(s, 8) else { return .None }
+        let .Some(n) = serial_of(year.to_i64(), month, date) else { return .None }
+        day = (if mac_dates { n - 1462 } else { n }).to_f64()
+        if s.len() < 16 { return .Some(day) }
+        at = 11
+    }
+    let .Some(h) = two_digits(s, at) else { return .None }
+    let .Some(m) = two_digits(s, at + 3) else { return .None }
+    let secs = (h * 3600 + m * 60).to_f64()
+    if at + 8 <= s.len() && s[at + 5] == ':' {
+        let end = at + 6
+        while end < s.len() && (s[end] >= '0' && s[end] <= '9' || s[end] == '.') { end += 1 }
+        secs += std.num.parse_f64_bytes(s[at + 6..end]) ?? 0.0
+    }
+    .Some(day + secs / 86_400.0)
+}

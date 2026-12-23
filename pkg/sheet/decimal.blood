@@ -1,0 +1,131 @@
+/// Numbers as decimal digits. Excel keeps 15 significant digits and rounds those, not the binary
+/// value underneath, so 1.005 at two decimals is 1.01.
+namespace sheet
+
+/// The value is 0.DDD... times ten to the `exp`; zero has no digits.
+@derive(Copy)
+priv struct Dec { d: [u8; 15], n: u64, exp: i64 }
+
+priv const NO_DIGITS: [u8; 15] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+priv const DEC_ZERO: Dec = Dec { d: NO_DIGITS, n: 0, exp: 0 }
+
+/// The digits of `x`, which must be finite and not negative.
+priv fn dec_of(x: f64) -> Dec {
+    if x == 0.0 { return DEC_ZERO }
+    let out = DEC_ZERO
+    if x < 1.0e15 && std.f64.trunc(x) == x {
+        let v = x.to_u64()
+        let len = std.text.decimal_len(v)
+        for i in 0..len {
+            out.d[len - 1 - i] = (v % 10).to_u8()
+            v /= 10
+        }
+        out.n = len
+        out.exp = len.to_i64()
+        return dec_trim(out)
+    }
+    let s: str = ""
+    std.text.push_f64_sci(mut s, x, 14)
+    let b: [u8] = s
+    let at: u64 = 0
+    while at < b.len() && b[at] != 'e' && b[at] != 'E' {
+        if b[at] >= '0' && b[at] <= '9' && out.n < 15 {
+            out.d[out.n] = b[at] - '0'
+            out.n += 1
+        }
+        at += 1
+    }
+    let negative = false
+    let e: i64 = 0
+    while at < b.len() {
+        if b[at] == '-' { negative = true }
+        if b[at] >= '0' && b[at] <= '9' { e = e * 10 + (b[at] - '0').to_i64() }
+        at += 1
+    }
+    out.exp = if negative { 1 - e } else { 1 + e }
+    dec_trim(out)
+}
+
+priv fn dec_trim(x: Dec) -> Dec {
+    let out = x
+    while out.n > 0 && out.d[out.n - 1] == 0 { out.n -= 1 }
+    if out.n == 0 { out.exp = 0 }
+    out
+}
+
+/// Rounded half up to `places` digits after the point; `places` may be negative.
+priv fn dec_round(x: Dec, places: i64) -> Dec {
+    let keep = x.exp + places
+    if keep >= x.n.to_i64() { return x }
+    if keep < 0 { return DEC_ZERO }
+    let k = keep.to_u64()
+    let out = x
+    let up = x.d[k] >= 5
+    for i in k..15 { out.d[i] = 0 }
+    out.n = k
+    if up {
+        let i = k
+        while i > 0 && out.d[i - 1] == 9 {
+            out.d[i - 1] = 0
+            i -= 1
+        }
+        if i > 0 { out.d[i - 1] += 1 } else {
+            out.d[0] = 1
+            out.exp += 1
+            out.n = 1
+        }
+    }
+    dec_trim(out)
+}
+
+/// The digit worth ten to the `power`.
+@inline
+priv fn dec_digit(x: Dec, power: i64) -> u8 {
+    let i = x.exp - 1 - power
+    if i < 0 || i >= x.n.to_i64() { 0 } else { x.d[i.to_u64()] }
+}
+
+priv fn dec_whole_len(x: Dec) -> u64 { if x.exp > 0 { x.exp.to_u64() } else { 0 } }
+
+/// How many digits follow the point.
+priv fn dec_places(x: Dec) -> i64 {
+    let n = x.n.to_i64() - x.exp
+    if n > 0 { n } else { 0 }
+}
+
+priv fn push_plain(mut out: std.bytes.Bytes, x: Dec) {
+    if x.exp <= 0 { out.push_byte('0') }
+    let p = dec_whole_len(x).to_i64() - 1
+    while p >= 0 {
+        out.push_byte('0' + dec_digit(x, p))
+        p -= 1
+    }
+    let places = dec_places(x)
+    if places > 0 { out.push_byte('.') }
+    for i in 1..=places { out.push_byte('0' + dec_digit(x, 0 - i)) }
+}
+
+/// A number under the General format, with no more than 11 characters after any sign.
+priv fn push_general(mut out: std.bytes.Bytes, v: f64) {
+    if !v.is_finite() {
+        out.push_str("#NUM!")
+        return
+    }
+    let x = dec_of(v.abs())
+    if v < 0.0 { out.push_byte('-') }
+    let e = x.exp - 1
+    if x.n == 0 { out.push_byte('0') }
+    else if e >= 0 && e <= 10 { push_plain(mut out, dec_round(x, if e == 10 { 0 } else { 9 - e })) }
+    else if e < 0 && e >= 0 - 4 { push_plain(mut out, dec_round(x, 9)) }
+    else if e < 0 && e >= 0 - 9 && dec_places(dec_round(x, 12)) <= 9 { push_plain(mut out, dec_round(x, 12)) }
+    else {
+        let m = dec_round(x, 5 - e)
+        let power = m.exp - 1
+        m.exp = 1
+        push_plain(mut out, m)
+        out.push_str(if power < 0 { "E-" } else { "E+" })
+        let p = (if power < 0 { 0 - power } else { power }).to_u64()
+        if p < 10 { out.push_byte('0') }
+        out.push_u64(p)
+    }
+}

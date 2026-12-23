@@ -1,0 +1,847 @@
+/// Formulas a workbook was saved without results for, as files made by a script are, and the
+/// conditions that colour its cells. It knows the common functions. Of anything else the formula is
+/// shown, so that nothing wrong ever is.
+namespace sheet
+
+/// Why there's no value: not a formula this can work out, or an error Excel would show itself.
+priv enum Stop { Unknown, Fault { s: str } }
+
+@derive(Eq)
+priv enum Val { Empty, Num { n: f64 }, Str { s: str }, Yes { b: bool }, Fault { s: str } }
+
+/// One corner of a reference. `row` is none for whole columns.
+@derive(Copy)
+priv struct Corner { row: Option<u32>, col: u32, row_fixed: bool, col_fixed: bool }
+
+priv enum Node {
+    Is { v: Val }
+    Ref { sheet: str, from: Corner, to: Corner, area: bool }
+    Call { name: str }
+    Op { sign: str }
+    Minus
+}
+
+/// `kids[i]` are the places in `nodes` of what node `i` works on.
+priv struct Tree { nodes: Vec<Node> = [], kids: Vec<Vec<u64>> = [], root: u64 = 0 }
+
+priv enum Piece { Val { v: Val }, Ref { sheet: str, from: Corner, to: Corner, area: bool }, Name { s: str }, Sign { s: str } }
+
+priv fn is_alpha(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+priv fn is_word(b: u8) -> bool { is_alpha(b) || is_digit(b) || b == '_' || b == '.' || b >= 128 }
+
+/// A cell or a column at `at`, and where it ends.
+priv fn corner_at(s: [u8], at: u64) -> Option<(Corner, u64)> {
+    let i = at
+    let c = Corner { row: .None, col: 0, row_fixed: false, col_fixed: false }
+    if i < s.len() && s[i] == '$' { c.col_fixed = true; i += 1 }
+    let from = i
+    while i < s.len() && is_alpha(s[i]) && i - from < 4 { c.col = c.col * 26 + (s[i] & 0xdf).to_u32() - 64; i += 1 }
+    if i == from || i - from > 3 { return .None }
+    c.col -= 1
+    let k = i
+    if k < s.len() && s[k] == '$' { c.row_fixed = true; k += 1 }
+    let digits = k
+    let row: u32 = 0
+    while k < s.len() && is_digit(s[k]) && k - digits < 8 { row = row * 10 + (s[k] - '0').to_u32(); k += 1 }
+    if k == digits { c.row_fixed = false; return .Some((c, i)) }
+    if row == 0 { return .None }
+    c.row = .Some(row - 1)
+    .Some((c, k))
+}
+
+priv fn piece(s: [u8], a: u64, b: u64) -> str { std.text.from_utf8_lossy(s[a..b]) }
+
+priv fn tokens(s: [u8]) -> Vec<Piece> fails { Stop } {
+    let out: Vec<Piece> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s[i]
+        if b == ' ' || b == '\n' || b == '\r' || b == '\t' { i += 1; continue }
+        if b == '"' {
+            let text = std.bytes.Bytes.new()
+            i += 1
+            loop {
+                if i >= s.len() { fail .Unknown }
+                if s[i] == '"' { if i + 1 < s.len() && s[i + 1] == '"' { i += 1 } else { break } }
+                text.push_byte(s[i])
+                i += 1
+            }
+            i += 1
+            out.push(.Val { v: .Str { s: std.text.from_utf8_lossy(text.view_of()) } })
+            continue
+        }
+        if b == '#' {
+            let from = i
+            i += 1
+            while i < s.len() && (is_alpha(s[i]) || is_digit(s[i]) || s[i] == '/') { i += 1 }
+            if i < s.len() && (s[i] == '!' || s[i] == '?') { i += 1 }
+            out.push(.Val { v: .Fault { s: piece(s, from, i) } })
+            continue
+        }
+        if is_digit(b) || (b == '.' && i + 1 < s.len() && is_digit(s[i + 1])) {
+            let from = i
+            while i < s.len() && (is_digit(s[i]) || s[i] == '.') { i += 1 }
+            if i + 1 < s.len() && (s[i] == 'e' || s[i] == 'E') && (is_digit(s[i + 1]) || ((s[i + 1] == '+' || s[i + 1] == '-') && i + 2 < s.len() && is_digit(s[i + 2]))) {
+                i += 2
+                while i < s.len() && is_digit(s[i]) { i += 1 }
+            }
+            let n: Option<f64> = try std.num.parse_f64_bytes(s[from..i])
+            let .Some(v) = n else { fail .Unknown }
+            out.push(.Val { v: .Num { n: v } })
+            continue
+        }
+        if is_alpha(b) || b == '$' || b == '\'' || b == '_' {
+            let sheet = ""
+            let at = i
+            if b == '\'' {
+                let name = std.bytes.Bytes.new()
+                at += 1
+                loop {
+                    if at >= s.len() { fail .Unknown }
+                    if s[at] == '\'' { if at + 1 < s.len() && s[at + 1] == '\'' { at += 1 } else { break } }
+                    name.push_byte(s[at])
+                    at += 1
+                }
+                at += 1
+                if at >= s.len() || s[at] != '!' { fail .Unknown }
+                at += 1
+                sheet = std.text.from_utf8_lossy(name.view_of())
+            } else {
+                let k = i
+                while k < s.len() && is_word(s[k]) { k += 1 }
+                if k < s.len() && s[k] == '!' && k > i { sheet = piece(s, i, k); at = k + 1 }
+            }
+            if corner_at(s, at) is .Some((a, end)) {
+                let to = a
+                let stop = end
+                let area = false
+                if end < s.len() && s[end] == ':' {
+                    if corner_at(s, end + 1) is .Some((z, last)) { to = z; stop = last; area = true }
+                }
+                let ends = stop >= s.len() || !(is_word(s[stop]) || s[stop] == '(' || s[stop] == '!')
+                if ends && (a.row.is_some() == to.row.is_some()) && (a.row.is_some() || area) {
+                    out.push(.Ref { sheet: sheet, from: a, to: to, area: area })
+                    i = stop
+                    continue
+                }
+            }
+            if sheet != "" || b == '$' { fail .Unknown }
+            let from = i
+            while i < s.len() && is_word(s[i]) { i += 1 }
+            let name = piece(s, from, i).upper()
+            if name.starts_with("_XLFN.") { name = name[6..name.len()].clone() }
+            if name == "TRUE" || name == "FALSE" {
+                // TRUE() is a function, and the same.
+                if i + 1 < s.len() && s[i] == '(' && s[i + 1] == ')' { i += 2 }
+                out.push(.Val { v: .Yes { b: name == "TRUE" } })
+            } else { out.push(.Name { s: name }) }
+            continue
+        }
+        if i + 1 < s.len() && ((b == '<' && (s[i + 1] == '>' || s[i + 1] == '=')) || (b == '>' && s[i + 1] == '=')) { out.push(.Sign { s: piece(s, i, i + 2) }); i += 2; continue }
+        if !"+-*/^&=<>%(),".contains(piece(s, i, i + 1)) { fail .Unknown }
+        out.push(.Sign { s: piece(s, i, i + 1) })
+        i += 1
+    }
+    out
+}
+
+priv struct Parser { toks: Vec<Piece>, at: u64 = 0, tree: Tree = Tree {}, depth: u64 = 0 }
+
+priv fn Parser.is(mut p: Parser, sign: str) -> bool {
+    if p.at < p.toks.len() { if p.toks[p.at] is .Sign { s } { if s == sign { p.at += 1; return true } } }
+    false
+}
+
+priv fn Parser.add(mut p: Parser, move n: Node, move kids: Vec<u64>) -> u64 {
+    p.tree.nodes.push(move n)
+    p.tree.kids.push(move kids)
+    p.tree.nodes.len() - 1
+}
+
+priv fn Parser.single(mut p: Parser) -> u64 fails { Stop } {
+    p.depth += 1
+    if p.depth > 200 { fail .Unknown }
+    defer p.depth -= 1
+    if p.is("-") { let a = p.single()?; return p.add(.Minus, [a]) }
+    if p.is("+") { return p.single()? }
+    let node: u64 = 0
+    if p.is("(") {
+        node = p.level(0)?
+        if !p.is(")") { fail .Unknown }
+    } else {
+        if p.at >= p.toks.len() { fail .Unknown }
+        let t = p.toks[p.at].clone()
+        p.at += 1
+        match t {
+            .Val { v } => node = p.add(.Is { v: v.clone() }, [])
+            .Ref { sheet, from, to, area } => node = p.add(.Ref { sheet: sheet.clone(), from: from, to: to, area: area }, [])
+            .Sign { .. } => fail .Unknown
+            .Name { s } => {
+                if !p.is("(") { fail .Unknown }
+                let args: Vec<u64> = []
+                if !p.is(")") {
+                    loop {
+                        let bare = if p.at < p.toks.len() { if p.toks[p.at] is .Sign { s: x } { x == "," || x == ")" } else { false } } else { false }
+                        args.push(if bare { p.add(.Is { v: .Empty }, []) } else { p.level(0)? })
+                        if !p.is(",") { break }
+                    }
+                    if !p.is(")") { fail .Unknown }
+                }
+                node = p.add(.Call { name: s.clone() }, args)
+            }
+        }
+    }
+    while p.is("%") { let h = p.add(.Is { v: .Num { n: 100.0 } }, []); node = p.add(.Op { sign: "/" }, [node, h]) }
+    node
+}
+
+priv fn Parser.level(mut p: Parser, n: u64) -> u64 fails { Stop } {
+    if n == 5 { return p.single()? }
+    let left = p.level(n + 1)?
+    loop {
+        let sign = ""
+        if p.at < p.toks.len() { if p.toks[p.at] is .Sign { s } { sign = s.clone() } }
+        let here = match n {
+            0 => sign == "=" || sign == "<>" || sign == "<" || sign == ">" || sign == "<=" || sign == ">="
+            1 => sign == "&"
+            2 => sign == "+" || sign == "-"
+            3 => sign == "*" || sign == "/"
+            _ => sign == "^"
+        }
+        if !here { return left }
+        p.at += 1
+        let right = p.level(n + 1)?
+        left = p.add(.Op { sign: sign }, [left, right])
+    }
+}
+
+priv fn parse_formula(code: str) -> Tree fails { Stop } {
+    let p = Parser { toks: tokens(std.bytes.of_str(code).view_of())? }
+    let root = p.level(0)?
+    if p.at < p.toks.len() { fail .Unknown }
+    p.tree.root = root
+    p.tree.clone()
+}
+
+/// A cell whose result is missing.
+priv struct Job { row: u32, col: u32, style: u32, code: str, state: u8 = 0, v: Val = .Empty }
+
+/// A condition that colours cells. `change` is a place in `Book.changes`.
+priv struct Rule { areas: Vec<(u32, u32, u32, u32)>, kind: str, sign: str, codes: Vec<str>, change: u32, rank: i64, last: bool }
+
+/// What a condition changes about a cell: only what it names.
+@derive(Copy)
+priv struct Change { fill: Option<Color> = .None, color: Option<Color> = .None, bold: bool = false, italic: bool = false, underline: bool = false, strike: bool = false }
+
+/// The sheet a formula is on, and how far from the cell it was written for.
+@derive(Copy)
+priv struct At { sheet: u64, down: i64 = 0, across: i64 = 0 }
+
+@derive(Copy)
+priv struct Area { sheet: u64, row: u64, col: u64, rows: u64, cols: u64 }
+
+/// `sheets[0]` is the one being shown.
+priv struct Solver {
+    names: Vec<str>
+    sheets: Vec<Sheet>
+    jobs: Vec<Job> = []
+    trees: Vec<Option<Tree>> = []
+    job_at: Map<u64, u64> = Map.new()
+    /// How many more cells may be read.
+    budget: u64 = 5_000_000
+    depth: u64 = 0
+}
+
+priv fn spot_key(row: u64, col: u64) -> u64 { row * MAX_COLS + col }
+
+priv fn number_of(v: Val) -> f64 fails { Stop } {
+    match v {
+        .Num { n } => n
+        .Empty => 0.0
+        .Yes { b } => if b { 1.0 } else { 0.0 }
+        .Str { s } => {
+            let n: Option<f64> = try std.num.parse_f64_bytes(std.bytes.of_str(s.trim()).view_of())
+            let .Some(x) = n else { fail .Fault { s: "#VALUE!" } }
+            x
+        }
+        .Fault { s } => fail .Fault { s: s.clone() }
+    }
+}
+
+/// A number as Excel writes it in text, to 15 digits.
+priv fn plain_number(n: f64) -> str {
+    if n == std.f64.floor(n) && std.f64.abs(n) < 1.0e15 { return "${n.to_i64()}" }
+    let f = parse_format("General")
+    let out = std.bytes.Bytes.new()
+    let _ = show_number(f, n, false, mut out)
+    out.to_str() ?? "$n"
+}
+
+priv fn text_of_val(v: Val) -> str {
+    match v { .Num { n } => plain_number(n), .Str { s } => s.clone(), .Yes { b } => if b { "TRUE" } else { "FALSE" }, .Empty => "", .Fault { s } => s.clone() }
+}
+
+priv fn truth_of(v: Val) -> bool fails { Stop } {
+    match v {
+        .Num { n } => n != 0.0
+        .Yes { b } => b
+        .Empty => false
+        .Str { s } => { let u = s.upper(); if u == "TRUE" { true } else if u == "FALSE" { false } else { fail .Fault { s: "#VALUE!" } } }
+        .Fault { s } => fail .Fault { s: s.clone() }
+    }
+}
+
+/// Numbers come before text, and text before TRUE and FALSE. Capitals make no difference.
+priv fn compare_vals(a: Val, b: Val) -> i64 {
+    let x = if a is .Empty { empty_like(b) } else { a.clone() }
+    let y = if b is .Empty { empty_like(a) } else { b.clone() }
+    let rx = rank_of(x)
+    let ry = rank_of(y)
+    if rx != ry { return rx - ry }
+    match x {
+        .Num { n } => { let .Num { n: m } = y else { return 0 }; if n < m { -1 } else if n > m { 1 } else { 0 } }
+        .Yes { b: p } => { let .Yes { b: q } = y else { return 0 }; if p == q { 0 } else if q { -1 } else { 1 } }
+        .Str { s } => { let .Str { s: o } = y else { return 0 }; let l = s.lower(); let r = o.lower(); if l < r { -1 } else if l > r { 1 } else { 0 } }
+        _ => 0
+    }
+}
+
+priv fn empty_like(v: Val) -> Val { match v { .Str { .. } => .Str { s: "" }, .Yes { .. } => .Yes { b: false }, _ => .Num { n: 0.0 } } }
+priv fn rank_of(v: Val) -> i64 { match v { .Num { .. } => 0, .Str { .. } => 1, .Yes { .. } => 2, _ => 3 } }
+
+priv fn holds(sign: str, n: i64) -> bool {
+    if sign == "=" { n == 0 } else if sign == "<>" { n != 0 } else if sign == "<" { n < 0 } else if sign == ">" { n > 0 } else if sign == "<=" { n <= 0 } else { n >= 0 }
+}
+
+/// What COUNTIF and its kind look for: "x", ">5", "<>", "a*".
+priv struct Want { sign: str, rest: Val, plain: bool }
+
+priv fn want_of(v: Val) -> Want {
+    let .Str { s } = v else { return Want { sign: "=", rest: if v is .Empty { .Num { n: 0.0 } } else { v.clone() }, plain: true } }
+    let sign = "="
+    let rest = s.clone()
+    let said = false
+    for lead in ["<>", "<=", ">=", "=", "<", ">"] {
+        if s.starts_with(lead) { sign = lead.clone(); rest = s[lead.len()..s.len()].clone(); said = true; break }
+    }
+    let n: Option<f64> = if rest.trim() == "" { .None } else { try std.num.parse_f64_bytes(std.bytes.of_str(rest.trim()).view_of()) }
+    if n is .Some(x) { return Want { sign: sign, rest: .Num { n: x }, plain: !said } }
+    Want { sign: sign, rest: .Str { s: rest }, plain: !said }
+}
+
+priv fn Want.fits(w: Want, v: Val) -> bool {
+    match w.rest {
+        .Num { n } => match v {
+            .Num { n: m } => holds(w.sign, if m < n { -1 } else if m > n { 1 } else { 0 })
+            .Str { s } => {
+                if w.sign == "<>" { return true }
+                let x: Option<f64> = if s.trim() == "" { .None } else { try std.num.parse_f64_bytes(std.bytes.of_str(s.trim()).view_of()) }
+                w.sign == "=" && x == .Some(n)
+            }
+            _ => w.sign == "<>"
+        }
+        .Str { s } => {
+            if s == "" {
+                if w.sign == "=" { return v is .Empty || (w.plain && v == Val.Str { s: "" }) }
+                return w.sign == "<>" && !(v is .Empty)
+            }
+            let .Str { s: t } = v else { return w.sign == "<>" }
+            if (w.sign == "=" || w.sign == "<>") && (s.contains("*") || s.contains("?") || s.contains("~")) {
+                return is_like(std.bytes.of_str(s.lower()).view_of(), std.bytes.of_str(t.lower()).view_of()) == (w.sign == "=")
+            }
+            holds(w.sign, compare_vals(v, w.rest))
+        }
+        _ => if v is .Yes { .. } { holds(w.sign, compare_vals(v, w.rest)) } else { w.sign == "<>" }
+    }
+}
+
+/// * is anything, ? is one letter, and ~ takes the next as it is.
+priv fn is_like(want: [u8], text: [u8]) -> bool {
+    let w: u64 = 0
+    let t: u64 = 0
+    let star: Option<(u64, u64)> = .None
+    while t < text.len() {
+        if w < want.len() && want[w] == '*' { star = .Some((w + 1, t)); w += 1; continue }
+        let kept = w + 1 < want.len() && want[w] == '~'
+        let c = if kept { want[w + 1] } else if w < want.len() { want[w] } else { 0u8 }
+        if w < want.len() && (c == text[t] || (!kept && c == '?')) {
+            w += if kept { 2 } else { 1 }
+            t += 1
+            // The rest of a letter of several bytes.
+            if !kept && c == '?' { while t < text.len() && text[t] & 0xc0 == 0x80 { t += 1 } }
+            continue
+        }
+        let .Some((back, from)) = star else { return false }
+        w = back
+        t = from + 1
+        star = .Some((back, from + 1))
+    }
+    while w < want.len() && want[w] == '*' { w += 1 }
+    w == want.len()
+}
+
+priv fn Solver.cell(mut z: Solver, sheet: u64, row: u64, col: u64) -> Val fails { Stop } {
+    if z.budget == 0 { fail .Unknown }
+    z.budget -= 1
+    if sheet == 0 { if z.job_at.get_cloned(spot_key(row, col)) is .Some(k) { return z.job(k)? } }
+    else { for j in z.sheets[sheet].open { if j.row.to_u64() == row && j.col.to_u64() == col { fail .Unknown } } }
+    let .Some(c) = z.sheets[sheet].cell(row, col) else { return .Empty }
+    if c.value is .Some(n) { return .Num { n: n } }
+    if c.text == "" { return .Empty }
+    match c.kind {
+        .Text => .Str { s: c.text.clone() }
+        .Bool => .Yes { b: c.text == "TRUE" }
+        .Error => fail .Fault { s: c.text.clone() }
+        .Number => fail .Unknown
+    }
+}
+
+/// Works out a cell once. One that needs itself has no value.
+priv fn Solver.job(mut z: Solver, k: u64) -> Val fails { Stop } {
+    let st = z.jobs[k].state
+    if st == 1 || st == 3 || z.depth > 150 { fail .Unknown }
+    if st == 2 {
+        let v = z.jobs[k].v.clone()
+        if v is .Fault { s } { fail .Fault { s: s.clone() } }
+        return v
+    }
+    z.jobs[k].state = 1
+    let tree = z.trees[k].clone()
+    let .Some(t) = tree else { z.jobs[k].state = 3; fail .Unknown }
+    z.depth += 1
+    let got = try z.value(t, t.root, At { sheet: 0 })
+    z.depth -= 1
+    match got {
+        .Ok(v) => {
+            // An empty cell reads as 0 in the cell that asks for it.
+            let own: Val = if v is .Empty { .Num { n: 0.0 } } else { v.clone() }
+            z.jobs[k].v = own.clone()
+            z.jobs[k].state = 2
+            own
+        }
+        .Err(e) => {
+            if e is .Fault { s } { z.jobs[k].v = .Fault { s: s.clone() }; z.jobs[k].state = 2; fail .Fault { s: s.clone() } }
+            z.jobs[k].state = 3
+            fail .Unknown
+        }
+    }
+}
+
+priv fn moved_by(n: u32, by: i64, fixed: bool) -> u64 fails { Stop } {
+    let to = n.to_i64() + (if fixed { 0 } else { by })
+    if to < 0 { fail .Fault { s: "#REF!" } }
+    to.to_u64()
+}
+
+priv fn Solver.area(mut z: Solver, t: Tree, node: u64, at: At) -> Area fails { Stop } {
+    let .Ref { sheet, from, to, .. } = t.nodes[node] else { fail .Unknown }
+    let n = at.sheet
+    if sheet != "" {
+        let found = false
+        for i in 0..z.names.len() { if z.names[i].lower() == sheet.lower() { n = i; found = true } }
+        if !found { fail .Unknown }
+    }
+    let c0 = moved_by(from.col, at.across, from.col_fixed)?
+    let c1 = moved_by(to.col, at.across, to.col_fixed)?
+    let (r0, r1) = if from.row is .Some(a) {
+        let .Some(b) = to.row else { fail .Unknown }
+        (moved_by(a, at.down, from.row_fixed)?, moved_by(b, at.down, to.row_fixed)?)
+    } else { (0u64, std.num.max(z.sheets[n].rows, 1) - 1) }
+    Area { sheet: n, row: std.num.min(r0, r1), col: std.num.min(c0, c1), rows: std.num.max(r0, r1) - std.num.min(r0, r1) + 1, cols: std.num.max(c0, c1) - std.num.min(c0, c1) + 1 }
+}
+
+/// The values in what's given. In a range, only cells with something in them.
+priv fn Solver.values(mut z: Solver, t: Tree, nodes: Vec<u64>, at: At) -> Vec<(Val, bool)> fails { Stop } {
+    let out: Vec<(Val, bool)> = []
+    for n in nodes {
+        if t.nodes[n] is .Ref { .. } {
+            let a = z.area(t, n, at)?
+            let rows = std.num.min(a.row + a.rows, z.sheets[a.sheet].rows)
+            let cols = std.num.min(a.col + a.cols, z.sheets[a.sheet].cols)
+            for r in std.num.min(a.row, rows)..rows {
+                for c in std.num.min(a.col, cols)..cols { let v = z.cell(a.sheet, r, c)?; if !(v is .Empty) { out.push((v, true)) } }
+            }
+        } else { out.push((z.value(t, n, at)?, false)) }
+    }
+    out
+}
+
+/// Text and TRUE in a range don't count as numbers, as in Excel.
+priv fn Solver.numbers(mut z: Solver, t: Tree, nodes: Vec<u64>, at: At) -> Vec<f64> fails { Stop } {
+    let out: Vec<f64> = []
+    for (v, ranged) in z.values(t, nodes, at)? {
+        if ranged { if v is .Num { n } { out.push(n) } } else { out.push(number_of(v)?) }
+    }
+    out
+}
+
+/// The numbers of `from` where every range beside it has what's looked for, and how many places do.
+priv fn Solver.matching(mut z: Solver, t: Tree, from: Option<u64>, pairs: Vec<u64>, at: At) -> (Vec<f64>, u64) fails { Stop } {
+    if pairs.len() < 2 || pairs.len() % 2 == 1 { fail .Unknown }
+    let areas: Vec<Area> = []
+    let wants: Vec<Want> = []
+    let k: u64 = 0
+    while k < pairs.len() { areas.push(z.area(t, pairs[k], at)?); wants.push(want_of(z.value(t, pairs[k + 1], at)?)); k += 2 }
+    for a in areas { if a.rows != areas[0].rows || a.cols != areas[0].cols { fail .Fault { s: "#VALUE!" } } }
+    let take: Option<Area> = match from { .Some(n) => .Some(z.area(t, n, at)?), .None => .None }
+    let rows: u64 = 0
+    for a in areas { let end = z.sheets[a.sheet].rows; if end > a.row { rows = std.num.max(rows, end - a.row) } }
+    rows = std.num.min(rows, areas[0].rows)
+    if rows < areas[0].rows && take.is_none() {
+        let all = true
+        for w in wants { if !w.fits(.Empty) { all = false } }
+        if all { fail .Unknown }
+    }
+    let out: Vec<f64> = []
+    let count: u64 = 0
+    for r in 0..rows {
+        for c in 0..areas[0].cols {
+            let ok = true
+            for i in 0..areas.len() { if !wants[i].fits(z.cell(areas[i].sheet, areas[i].row + r, areas[i].col + c)?) { ok = false; break } }
+            if !ok { continue }
+            count += 1
+            if take is .Some(a) { if z.cell(a.sheet, a.row + r, a.col + c)? is .Num { n } { out.push(n) } }
+        }
+    }
+    (out, count)
+}
+
+priv fn total(v: Vec<f64>) -> f64 { let n = 0.0f64; for x in v { n += x }; n }
+priv fn mean(v: Vec<f64>) -> f64 fails { Stop } { if v.is_empty() { fail .Fault { s: "#DIV/0!" } }; total(v) / v.len().to_f64() }
+
+/// The byte the `n`th letter starts at, or the end.
+priv fn letter_at(s: str, n: u64) -> u64 {
+    let k: u64 = 0
+    for i in 0..s.len() { if s.is_char_boundary(i) { if k == n { return i }; k += 1 } }
+    s.len()
+}
+
+priv fn letters(s: str) -> u64 { let k: u64 = 0; for i in 0..s.len() { if s.is_char_boundary(i) { k += 1 } }; k }
+
+priv fn count_of(v: Val) -> u64 fails { Stop } { let n = number_of(v)?; if n < 0.0 { fail .Fault { s: "#VALUE!" } }; if n > 1.0e9 { 1_000_000_000 } else { n.to_u64() } }
+
+/// Rounds the way `how` says, at a number of decimals. Fifteen digits are real, the rest is noise.
+priv fn rounded(n: f64, places: f64, how: u8) -> f64 {
+    let by = std.f64.pow(10.0, std.f64.trunc(places))
+    let x = std.f64.abs(n) * by
+    let near = std.f64.round(x)
+    if std.f64.abs(x - near) < x * 1.0e-15 + 1.0e-300 { x = near }
+    let half = std.f64.floor(x + 0.5)
+    // 2.675 is a hair under itself in binary, and Excel rounds what's written.
+    if how == 0 && std.f64.abs(x + 0.5 - std.f64.round(x + 0.5)) < x * 1.0e-14 { half = std.f64.round(x + 0.5) }
+    let r = if how == 0 { half } else if how == 1 { std.f64.ceil(x) } else { std.f64.floor(x) }
+    (if n < 0.0 { -r } else { r }) / by
+}
+
+priv fn num(n: f64) -> Val { .Num { n: n } }
+
+priv fn Solver.value(mut z: Solver, t: Tree, node: u64, at: At) -> Val fails { Stop } {
+    let kids = t.kids[node].clone()
+    match t.nodes[node] {
+        .Is { v } => { if v is .Fault { s } { fail .Fault { s: s.clone() } }; v.clone() }
+        .Ref { area, .. } => {
+            if area { fail .Unknown }
+            let a = z.area(t, node, at)?
+            z.cell(a.sheet, a.row, a.col)?
+        }
+        .Minus => num(-number_of(z.value(t, kids[0], at)?)?)
+        .Op { sign } => {
+            let a = z.value(t, kids[0], at)?
+            let b = z.value(t, kids[1], at)?
+            if sign == "&" { return .Str { s: "${text_of_val(a)}${text_of_val(b)}" } }
+            if sign == "=" || sign == "<>" || sign == "<" || sign == ">" || sign == "<=" || sign == ">=" { return .Yes { b: holds(sign, compare_vals(a, b)) } }
+            let x = number_of(a)?
+            let y = number_of(b)?
+            if sign == "+" { return num(x + y) }
+            if sign == "-" { return num(x - y) }
+            if sign == "*" { return num(x * y) }
+            if sign == "/" { if y == 0.0 { fail .Fault { s: "#DIV/0!" } }; return num(x / y) }
+            let r = std.f64.pow(x, y)
+            if !std.f64.is_finite(r) { fail .Fault { s: "#NUM!" } }
+            num(r)
+        }
+        .Call { name } => z.call(t, name.clone(), kids, at)?
+    }
+}
+
+priv fn Solver.call(mut z: Solver, t: Tree, name: str, k: Vec<u64>, at: At) -> Val fails { Stop } {
+    let one = k.len() == 1
+    let rest: Vec<u64> = if k.len() > 1 { k.slice(1, k.len()) } else { [] }
+    if name == "SUM" { return num(total(z.numbers(t, k, at)?)) }
+    if name == "AVERAGE" { return num(mean(z.numbers(t, k, at)?)?) }
+    if name == "PRODUCT" { let p = 1.0f64; for n in z.numbers(t, k, at)? { p *= n }; return num(p) }
+    if name == "MIN" || name == "MAX" {
+        let best: Option<f64> = .None
+        for n in z.numbers(t, k, at)? { best = match best { .Some(b) => .Some(if (n < b) == (name == "MIN") { n } else { b }), .None => .Some(n) } }
+        return num(best ?? 0.0)
+    }
+    if name == "COUNT" { let n: u64 = 0; for (v, _) in z.values(t, k, at)? { if v is .Num { .. } { n += 1 } }; return num(n.to_f64()) }
+    if name == "COUNTA" { return num(z.values(t, k, at)?.len().to_f64()) }
+    if name == "COUNTBLANK" && one {
+        let a = z.area(t, k[0], at)?
+        let full: u64 = 0
+        for (v, _) in z.values(t, k, at)? { if v != (Val.Str { s: "" }) { full += 1 } }
+        return num((a.rows * a.cols - full).to_f64())
+    }
+    if (name == "COUNTIF" && k.len() == 2) || name == "COUNTIFS" { return num(z.matching(t, .None, k, at)?.1.to_f64()) }
+    if (name == "SUMIF" || name == "AVERAGEIF") && (k.len() == 2 || k.len() == 3) {
+        let v = z.matching(t, .Some(if k.len() == 3 { k[2] } else { k[0] }), [k[0], k[1]], at)?.0
+        return num(if name == "SUMIF" { total(v) } else { mean(v)? })
+    }
+    if (name == "SUMIFS" || name == "AVERAGEIFS") && k.len() > 2 {
+        let v = z.matching(t, .Some(k[0]), rest, at)?.0
+        return num(if name == "SUMIFS" { total(v) } else { mean(v)? })
+    }
+    if name == "IF" && k.len() >= 1 && k.len() <= 3 {
+        if truth_of(z.value(t, k[0], at)?)? { return if k.len() > 1 { z.value(t, k[1], at)? } else { .Yes { b: true } } }
+        return if k.len() > 2 { z.value(t, k[2], at)? } else { .Yes { b: false } }
+    }
+    if name == "IFERROR" && k.len() == 2 {
+        let got = try z.value(t, k[0], at)
+        match got { .Ok(v) => return v.clone(), .Err(e) => { if e is .Fault { .. } { return z.value(t, k[1], at)? }; fail .Unknown } }
+    }
+    if name == "ISERROR" && one {
+        let got = try z.value(t, k[0], at)
+        match got { .Ok(_) => return .Yes { b: false }, .Err(e) => { if e is .Fault { .. } { return .Yes { b: true } }; fail .Unknown } }
+    }
+    if name == "AND" { for (v, _) in z.values(t, k, at)? { if !truth_of(v)? { return .Yes { b: false } } }; return .Yes { b: true } }
+    if name == "OR" { for (v, _) in z.values(t, k, at)? { if truth_of(v)? { return .Yes { b: true } } }; return .Yes { b: false } }
+    if name == "CONCAT" { let s = ""; for (v, _) in z.values(t, k, at)? { s.push(text_of_val(v)) }; return .Str { s: s } }
+    if name == "CONCATENATE" { let s = ""; for n in k { s.push(text_of_val(z.value(t, n, at)?)) }; return .Str { s: s } }
+    if k.is_empty() { fail .Unknown }
+    if (name == "ROUND" || name == "ROUNDUP" || name == "ROUNDDOWN") && k.len() <= 2 {
+        let n = number_of(z.value(t, k[0], at)?)?
+        let p = if k.len() == 2 { number_of(z.value(t, k[1], at)?)? } else { 0.0 }
+        return num(rounded(n, p, if name == "ROUND" { 0 } else if name == "ROUNDUP" { 1 } else { 2 }))
+    }
+    if (name == "LEFT" || name == "RIGHT") && k.len() <= 2 {
+        let s = text_of_val(z.value(t, k[0], at)?)
+        let n = if k.len() == 2 { count_of(z.value(t, k[1], at)?)? } else { 1 }
+        let all = letters(s)
+        if n >= all { return .Str { s: s } }
+        return .Str { s: if name == "LEFT" { s[0..letter_at(s, n)].clone() } else { s[letter_at(s, all - n)..s.len()].clone() } }
+    }
+    if name == "MID" && k.len() == 3 {
+        let s = text_of_val(z.value(t, k[0], at)?)
+        let from = count_of(z.value(t, k[1], at)?)?
+        let n = count_of(z.value(t, k[2], at)?)?
+        if from == 0 { fail .Fault { s: "#VALUE!" } }
+        return .Str { s: s[letter_at(s, from - 1)..letter_at(s, from - 1 + n)].clone() }
+    }
+    if (name == "SEARCH" || name == "FIND") && k.len() == 2 {
+        let what = text_of_val(z.value(t, k[0], at)?)
+        let s = text_of_val(z.value(t, k[1], at)?)
+        if name == "SEARCH" { what = what.lower(); s = s.lower(); if what.contains("*") || what.contains("?") || what.contains("~") { fail .Unknown } }
+        let hit: Option<u64> = try s.find(what)
+        let .Some(i) = hit else { fail .Fault { s: "#VALUE!" } }
+        return num((letters(s[0..i]) + 1).to_f64())
+    }
+    if !one { fail .Unknown }
+    let v = z.value(t, k[0], at)?
+    if name == "NOT" { return .Yes { b: !truth_of(v)? } }
+    if name == "ISBLANK" { return .Yes { b: v is .Empty } }
+    if name == "ISNUMBER" { return .Yes { b: v is .Num { .. } } }
+    if name == "ISTEXT" { return .Yes { b: v is .Str { .. } } }
+    if name == "ABS" { return num(std.f64.abs(number_of(v)?)) }
+    if name == "INT" { return num(std.f64.floor(number_of(v)?)) }
+    let s = text_of_val(v)
+    if name == "LEN" { return num(letters(s).to_f64()) }
+    if name == "UPPER" { return .Str { s: s.upper() } }
+    if name == "LOWER" { return .Str { s: s.lower() } }
+    if name == "TRIM" { let out: Vec<str> = []; for w in s.split(" ") { if w != "" { out.push(w.clone()) } }; return .Str { s: std.text.join(out, " ") } }
+    fail .Unknown
+}
+
+priv fn names_in(t: Tree, mut out: Vec<str>) { for n in t.nodes { if n is .Ref { sheet, .. } { if sheet != "" && !out.contains(sheet) { out.push(sheet.clone()) } } } }
+
+/// Fills in the missing results of the sheet just read, then colours the cells its conditions hold for.
+priv fn solve_sheet(mut b: Book, i: u64, move first: Sheet) -> Sheet {
+    if first.open.is_empty() && first.rules.is_empty() { return first }
+    let jobs = std.mem.take(mut first.open)
+    let rules = std.mem.take(mut first.rules)
+    let z = Solver { names: [b.tabs[i].name.clone()], sheets: [move first], jobs: move jobs }
+    let needs: Vec<str> = []
+    for k in 0..z.jobs.len() {
+        let t: Option<Tree> = try parse_formula(z.jobs[k].code)
+        if t is .Some(x) { names_in(x, mut needs) }
+        z.trees.push(t)
+        z.job_at.insert(spot_key(z.jobs[k].row.to_u64(), z.jobs[k].col.to_u64()), k)
+    }
+    let asked: Vec<Vec<Option<Tree>>> = []
+    for r in rules {
+        let own: Vec<Option<Tree>> = []
+        for c in r.codes { let t: Option<Tree> = try parse_formula(c); if t is .Some(x) { names_in(x, mut needs) }; own.push(t) }
+        asked.push(move own)
+    }
+    for name in needs {
+        if z.sheets.len() > 12 { break }
+        for n in 0..b.tabs.len() {
+            if n == i || b.tabs[n].name.lower() != name.lower() { continue }
+            let other: Option<Sheet> = try read_xlsx(mut b, n)
+            if std.mem.take(mut other) is .Some(s) { z.names.push(name.clone()); z.sheets.push(move s) }
+        }
+    }
+    let shown: Vec<(u64, Val)> = []
+    for k in 0..z.jobs.len() {
+        let got = try z.job(k)
+        match got { .Ok(v) => shown.push((k, v.clone())), .Err(e) => if e is .Fault { s } { shown.push((k, .Fault { s: s.clone() })) } }
+    }
+    let marks: Map<u64, u64> = Map.new()
+    let keys: Vec<u64> = []
+    let budget: u64 = 400_000
+    let stopped: Map<u64, bool> = Map.new()
+    for n in 0..rules.len() {
+        let r = rules[n]
+        if n >= 60 { break }
+        for a in r.areas {
+            let rows = std.num.min(a.2.to_u64() + 1, z.sheets[0].rows)
+            let cols = std.num.min(a.3.to_u64() + 1, z.sheets[0].cols)
+            for row in std.num.min(a.0.to_u64(), rows)..rows {
+                for col in std.num.min(a.1.to_u64(), cols)..cols {
+                    if budget == 0 { break }
+                    budget -= 1
+                    let key = spot_key(row, col)
+                    if stopped.contains(key) { continue }
+                    let at = At { sheet: 0, down: row.to_i64() - r.areas[0].0.to_i64(), across: col.to_i64() - r.areas[0].1.to_i64() }
+                    if !z.applies(r, asked[n], row, col, at) { continue }
+                    if r.last { stopped.insert(key, true) }
+                    let had = marks.get_cloned(key)
+                    if had.is_none() { keys.push(key) }
+                    marks.insert(key, (had ?? 0) | (1u64 << n))
+                }
+            }
+        }
+    }
+    let s = z.sheets.try_remove(0) ?? Sheet {}
+    for (k, v) in shown {
+        let row = z.jobs[k].row.to_u64()
+        let col = z.jobs[k].col.to_u64()
+        let .Some(at) = s.place(row, col) else { continue }
+        let style = z.jobs[k].style
+        match v {
+            .Num { n } => {
+                let out = std.bytes.Bytes.new()
+                let how = show_number(b.formats[b.styles[style].format], n, b.mac_dates, mut out)
+                s.cells[at].text = out.to_str() ?? ""
+                s.cells[at].kind = .Number
+                s.cells[at].value = .Some(n)
+                s.cells[at].pad = how.pad
+                s.cells[at].style = if how.color is .Some(c) { with_color(mut b, style, c) } else { style }
+            }
+            .Yes { b: yes } => { s.cells[at].text = if yes { "TRUE" } else { "FALSE" }; s.cells[at].kind = .Bool }
+            .Fault { s: why } => { s.cells[at].text = why.clone(); s.cells[at].kind = .Error }
+            .Str { s: words } => s.cells[at].text = words.clone()
+            .Empty => s.cells[at].text = ""
+        }
+    }
+    // Cells with nothing in them are coloured too, and have to be made first.
+    let fresh = false
+    for key in keys {
+        let row = key / MAX_COLS
+        let col = key % MAX_COLS
+        if s.place(row, col).is_none() { s.cells.push(Cell { row: row.to_u32(), col: col.to_u32(), text: "", kind: .Text, style: s.style_at(row, col) }); fresh = true }
+    }
+    if fresh {
+        s.cells.sort_by { x, y => if x.row == y.row { x.col.cmp(y.col) } else { x.row.cmp(y.row) } }
+        for r in 0..s.row_info.len() { s.row_info[r].count = 0; s.row_info[r].from = 0 }
+        for k in 0..s.cells.len() {
+            let r = s.cells[k].row.to_u64()
+            if s.row_info[r].count == 0 { s.row_info[r].from = k.to_u32() }
+            s.row_info[r].count += 1
+        }
+    }
+    let made: Map<(u32, u64), u32> = Map.new()
+    for key in keys {
+        let .Some(at) = s.place(key / MAX_COLS, key % MAX_COLS) else { continue }
+        let bits = marks.get_cloned(key) ?? 0
+        let from = s.cells[at].style
+        if made.get_cloned((from, bits)) is .Some(known) { s.cells[at].style = known; continue }
+        let look = b.styles[from].clone()
+        // The first rule that says something about a thing wins.
+        let filled = false
+        let inked = false
+        for n in 0..std.num.min(rules.len(), 60) {
+            if bits & (1u64 << n) == 0 { continue }
+            let c = b.changes[rules[n].change]
+            if !filled && c.fill.is_some() { look.fill = c.fill; filled = true }
+            if !inked && c.color.is_some() { look.color = c.color; inked = true }
+            look.bold = look.bold || c.bold
+            look.italic = look.italic || c.italic
+            look.underline = look.underline || c.underline
+            look.strike = look.strike || c.strike
+        }
+        let id = b.styles.len().to_u32()
+        b.styles.push(move look)
+        made.insert((from, bits), id)
+        s.cells[at].style = id
+    }
+    s
+}
+
+/// Whether a condition holds for a cell. One that can't be worked out doesn't.
+priv fn Solver.applies(mut z: Solver, r: Rule, trees: Vec<Option<Tree>>, row: u64, col: u64, at: At) -> bool {
+    if trees.is_empty() { return false }
+    let .Some(t) = trees[0] else { return false }
+    let first = try z.value(t, t.root, at)
+    let .Ok(a) = first else { return false }
+    if r.kind != "cellIs" { let yes: Option<bool> = try truth_of(a); return yes ?? false }
+    let own = try z.cell(0, row, col)
+    let .Ok(v) = own else { return false }
+    let sign = r.sign
+    for (word, mark) in [("equal", "="), ("notEqual", "<>"), ("lessThan", "<"), ("greaterThan", ">"), ("lessThanOrEqual", "<="), ("greaterThanOrEqual", ">=")] {
+        if sign == word { return holds(mark, compare_vals(v, a)) }
+    }
+    if trees.len() < 2 || !(sign == "between" || sign == "notBetween") { return false }
+    let .Some(u) = trees[1] else { return false }
+    let second = try z.value(u, u.root, at)
+    let .Ok(c) = second else { return false }
+    let inside = compare_vals(v, a) >= 0 && compare_vals(v, c) <= 0
+    inside == (sign == "between")
+}
+
+/// The place in `cells` of the one at a row and column.
+priv fn Sheet.place(s: Sheet, row: u64, col: u64) -> Option<u64> {
+    if row >= s.row_info.len() { return .None }
+    let lo = s.row_info[row].from.to_u64()
+    let end = lo + s.row_info[row].count.to_u64()
+    for i in lo..end { if s.cells[i].col.to_u64() == col { return .Some(i) } }
+    .None
+}
+
+/// What each condition's format changes, from the styles part.
+priv fn read_changes(bytes: [u8], theme: Vec<Color>) -> Vec<Change> {
+    let out: Vec<Change> = []
+    let inside = false
+    let part: u8 = 0
+    let front: Option<Color> = .None
+    let r = reader(bytes)
+    while next_token(mut r) is .Some(t) {
+        let buf = r.sc.buffer()
+        if t.kind is .EndTag {
+            if t.named(buf, "dxfs") { break }
+            if t.named(buf, "font") || t.named(buf, "fill") { part = 0 }
+            continue
+        }
+        if !opens(t) { continue }
+        if t.named(buf, "dxfs") { inside = true; continue }
+        if !inside { continue }
+        if t.named(buf, "dxf") { out.push(Change {}); part = 0; continue }
+        if out.is_empty() { continue }
+        let n = out.len() - 1
+        if t.named(buf, "font") { part = if t.kind is .StartTag { 1 } else { 0 } }
+        else if t.named(buf, "fill") { part = if t.kind is .StartTag { 2 } else { 0 } }
+        else if part == 1 {
+            if t.named(buf, "b") { out[n].bold = attr_on(r, t, "val", true) }
+            else if t.named(buf, "i") { out[n].italic = attr_on(r, t, "val", true) }
+            else if t.named(buf, "u") { out[n].underline = attr_on(r, t, "val", true) }
+            else if t.named(buf, "strike") { out[n].strike = attr_on(r, t, "val", true) }
+            else if t.named(buf, "color") { out[n].color = shade_color(read_shade(r, t), theme, []) }
+        } else if part == 2 {
+            // The background is the colour here, unlike in a cell's own fill.
+            if t.named(buf, "bgColor") { out[n].fill = shade_color(read_shade(r, t), theme, []) }
+            else if t.named(buf, "fgColor") && out[n].fill.is_none() { out[n].fill = shade_color(read_shade(r, t), theme, []) }
+        }
+    }
+    out
+}

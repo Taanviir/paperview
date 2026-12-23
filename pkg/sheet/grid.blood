@@ -1,0 +1,265 @@
+/// Gathers a sheet's cells in whatever order the file has them.
+namespace sheet
+
+@derive(Copy)
+priv struct RowMark { row: u32, height: Option<f32>, style: u32, hidden: bool }
+
+@derive(Copy)
+priv struct ColMark { from: u32, to: u32, width: Option<f64>, style: u32, hidden: bool }
+
+@derive(Copy)
+priv struct LinkMark { row: u32, col: u32, to_row: u32, to_col: u32, link: u32 }
+
+/// How a table made with "Format as table" looks beneath the cells' own styles.
+@derive(Copy)
+priv struct Under { bold: bool = false, color: Option<Color> = .None, fill: Option<Color> = .None, top: Option<Border> = .None, bottom: Option<Border> = .None }
+
+@derive(Copy)
+priv struct Table { row: u32, col: u32, to_row: u32, to_col: u32, head: Option<u32>, band: Option<u32>, total: Option<u32> }
+
+priv struct Grid {
+    cells: Vec<Cell> = []
+    sorted: bool = true
+    /// One past the last cell with something to show.
+    rows: u64 = 0
+    cols: u64 = 0
+    text_bytes: u64 = 0
+    full: bool = false
+    marks: Vec<RowMark> = []
+    col_marks: Vec<ColMark> = []
+    merges: Vec<Merge> = []
+    links: Vec<str> = []
+    link_marks: Vec<LinkMark> = []
+    tables: Vec<Table> = []
+    frozen_rows: u64 = 0
+    frozen_cols: u64 = 0
+    grid: bool = true
+    right_to_left: bool = false
+    col_width: f64 = 48.0
+    row_height: f64 = 15.0
+    hide_rows: bool = false
+    /// Some row or column has a style of its own, so a plain cell in it must be kept.
+    styled_lines: bool = false
+    out: std.bytes.Bytes = std.bytes.Bytes.new()
+    open: Vec<Job> = []
+    rules: Vec<Rule> = []
+}
+
+priv fn put_cell(mut g: Grid, move c: Cell, visible: bool) {
+    if g.cells.len() >= MAX_CELLS || g.text_bytes > MAX_TEXT_BYTES || c.row.to_u64() >= MAX_ROWS || c.col.to_u64() >= MAX_COLS {
+        g.full = true
+        return
+    }
+    let n = g.cells.len()
+    if n > 0 && (g.cells[n - 1].row > c.row || g.cells[n - 1].row == c.row && g.cells[n - 1].col >= c.col) { g.sorted = false }
+    if visible || c.text.len() > 0 {
+        g.rows = std.num.max(g.rows, c.row.to_u64() + 1)
+        g.cols = std.num.max(g.cols, c.col.to_u64() + 1)
+    }
+    g.text_bytes += c.text.len()
+    g.cells.push(move c)
+}
+
+priv fn style_shows(s: Style) -> bool {
+    s.fill.is_some() || s.left.is_some() || s.right.is_some() || s.top.is_some() || s.bottom.is_some()
+}
+
+/// An empty cell, kept when its style shows or hides that of its row or column.
+priv fn put_blank(b: Book, mut g: Grid, row: u32, col: u32, style: u32) {
+    let visible = style_shows(b.styles[style])
+    if visible || g.styled_lines { put_cell(mut g, Cell { row, col, text: "", kind: .Text, style }, visible) }
+}
+
+priv fn put_plain_text(b: Book, mut g: Grid, row: u32, col: u32, style: u32, move text: str, kind: Kind) {
+    if text.len() == 0 { put_blank(b, mut g, row, col, style) }
+    else { put_cell(mut g, Cell { row, col, text, kind, style }, true) }
+}
+
+priv fn put_text(mut b: Book, mut g: Grid, row: u32, col: u32, style: u32, move text: str) {
+    let f = b.styles[style].format
+    if b.formats[f].for_text.is_none() || text.len() == 0 {
+        put_plain_text(b, mut g, row, col, style, move text, .Text)
+        return
+    }
+    g.out.clear()
+    let shown = show_text(b.formats[f], text, mut g.out)
+    put_shown(mut b, mut g, row, col, style, shown, .Text)
+}
+
+priv fn put_number(mut b: Book, mut g: Grid, row: u32, col: u32, style: u32, v: f64) {
+    g.out.clear()
+    let shown = show_number(b.formats[b.styles[style].format], v, b.mac_dates, mut g.out)
+    let n = g.cells.len()
+    put_shown(mut b, mut g, row, col, style, shown, .Number)
+    if g.cells.len() > n { g.cells[n].value = .Some(v) }
+}
+
+priv fn put_shown(mut b: Book, mut g: Grid, row: u32, col: u32, style: u32, shown: Shown, kind: Kind) {
+    let look = if shown.color is .Some(c) { with_color(mut b, style, c) } else { style }
+    let text = g.out.to_str() ?? std.text.from_utf8_lossy(g.out)
+    put_cell(mut g, Cell { row, col, text, kind, style: look, pad: shown.pad }, true)
+}
+
+priv fn with_color(mut b: Book, style: u32, c: Color) -> u32 {
+    let key = (style.to_u64() << 32) | (c.r.to_u64() << 16) | (c.g.to_u64() << 8) | c.b.to_u64()
+    if b.variants.get_cloned(key) is .Some(known) { return known }
+    let s = b.styles[style].clone()
+    s.color = .Some(c)
+    add_variant(mut b, key, move s)
+}
+
+priv fn add_variant(mut b: Book, key: u64, move s: Style) -> u32 {
+    let at = b.styles.len().to_u32()
+    b.styles.push(move s)
+    b.variants.insert(key, at)
+    at
+}
+
+priv fn with_under(mut b: Book, style: u32, under: u32) -> u32 {
+    let key = (style.to_u64() << 32) | 0x8000_0000 | under.to_u64()
+    if b.variants.get_cloned(key) is .Some(known) { return known }
+    let s = b.styles[style].clone()
+    let u = b.unders[under]
+    if s.fill.is_none() {
+        s.fill = u.fill
+        if u.color.is_some() { s.color = u.color }
+    }
+    s.bold = s.bold || u.bold
+    if s.top.is_none() { s.top = u.top }
+    if s.bottom.is_none() { s.bottom = u.bottom }
+    add_variant(mut b, key, move s)
+}
+
+priv fn put_link(mut g: Grid, row: u32, col: u32, to_row: u32, to_col: u32, move url: str) {
+    if g.link_marks.len() >= MAX_LINKS || url.len() == 0 || url.len() > 8192 { return }
+    let link = g.links.len().to_u32()
+    g.links.push(move url)
+    g.link_marks.push(LinkMark { row, col, to_row, to_col, link })
+}
+
+priv fn put_merge(mut g: Grid, row: u32, col: u32, to_row: u32, to_col: u32) {
+    if g.merges.len() >= MAX_MERGES || to_row < row || to_col < col || row == to_row && col == to_col { return }
+    if to_row.to_u64() >= MAX_ROWS || to_col.to_u64() >= MAX_COLS { return }
+    g.merges.push(Merge { row, col, rows: to_row - row + 1, cols: to_col - col + 1 })
+}
+
+priv fn sort_cells(mut g: Grid) {
+    if g.sorted { return }
+    g.cells.sort_by { a, b => if a.row == b.row { a.col.cmp(b.col) } else { a.row.cmp(b.row) } }
+    g.sorted = true
+}
+
+priv fn index_rows(g: Grid) -> Vec<RowInfo> {
+    let info = Vec.filled(g.rows, RowInfo { hidden: g.hide_rows })
+    for m in g.marks {
+        if m.row.to_u64() < g.rows {
+            info[m.row].height = m.height
+            info[m.row].style = m.style
+            info[m.row].hidden = m.hidden
+        }
+    }
+    for i in 0..g.cells.len() {
+        let r = g.cells[i].row.to_u64()
+        if r >= g.rows { break }
+        if info[r].count == 0 { info[r].from = i.to_u32() }
+        info[r].count += 1
+    }
+    info
+}
+
+/// Gives the table's cells its look, adding cells where it has none.
+priv fn dress_tables(mut b: Book, mut g: Grid) {
+    let budget = MAX_CELLS
+    for n in 0..g.tables.len() {
+        let t = g.tables[n]
+        let info = index_rows(g)
+        let first = t.row.to_u64()
+        let last = std.num.min(t.to_row.to_u64() + 1, g.rows)
+        let width = (t.to_col - t.col).to_u64() + 1
+        let skip: u64 = if t.head.is_some() { 1 } else { 0 }
+        for r in std.num.min(first, last)..last {
+            let under: Option<u32> = if skip == 1 && r == first { t.head }
+                else if t.total.is_some() && r == t.to_row.to_u64() { t.total }
+                else if (r - first - skip) % 2 == 0 { t.band } else { .None }
+            let .Some(u) = under else { continue }
+            if budget < width { return }
+            budget -= width
+            let at = info[r].from.to_u64()
+            let end = at + info[r].count.to_u64()
+            for c in t.col..t.to_col + 1 {
+                while at < end && g.cells[at].col < c { at += 1 }
+                if at < end && g.cells[at].col == c {
+                    let look = with_under(mut b, g.cells[at].style, u)
+                    g.cells[at].style = look
+                } else {
+                    let style = with_under(mut b, 0, u)
+                    put_cell(mut g, Cell { row: r.to_u32(), col: c, text: "", kind: .Text, style }, true)
+                }
+            }
+        }
+        sort_cells(mut g)
+    }
+}
+
+priv fn attach_links(mut g: Grid, info: Vec<RowInfo>) {
+    let budget: u64 = 10_000_000
+    for n in 0..g.link_marks.len() {
+        let m = g.link_marks[n]
+        let last = std.num.min(m.to_row.to_u64() + 1, g.rows)
+        for r in std.num.min(m.row.to_u64(), last)..last {
+            if budget == 0 { return }
+            budget -= 1
+            let lo = info[r].from.to_u64()
+            let end = lo + info[r].count.to_u64()
+            let hi = end
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if g.cells[mid].col < m.col { lo = mid + 1 } else { hi = mid }
+            }
+            while lo < end && g.cells[lo].col <= m.to_col && budget > 0 {
+                g.cells[lo].link = .Some(m.link)
+                lo += 1
+                budget -= 1
+            }
+        }
+    }
+}
+
+priv fn finish_grid(mut b: Book, move done: Grid) -> Sheet {
+    let g = done
+    sort_cells(mut g)
+    // A merged heading can reach past the last filled column.
+    let rows = g.rows
+    let cols = g.cols
+    for m in g.merges {
+        if m.row < rows && m.col < cols && m.rows <= 1000 && m.cols <= 256 {
+            rows = std.num.max(rows, (m.row + m.rows).to_u64())
+            cols = std.num.max(cols, (m.col + m.cols).to_u64())
+        }
+    }
+    g.rows = rows
+    g.cols = cols
+    if g.tables.len() > 0 { dress_tables(mut b, mut g) }
+    let row_info = index_rows(g)
+    attach_links(mut g, row_info)
+    let col_info = Vec.filled(g.cols, ColInfo { width: g.col_width })
+    let budget: u64 = 4_000_000
+    for m in g.col_marks {
+        let last = std.num.min(m.to.to_u64() + 1, g.cols)
+        for c in std.num.min(m.from.to_u64(), last)..last {
+            if budget == 0 { break }
+            budget -= 1
+            col_info[c] = ColInfo { width: m.width ?? g.col_width, style: m.style, hidden: m.hidden }
+        }
+    }
+    Sheet {
+        rows: g.rows, cols: g.cols
+        merges: std.mem.take(mut g.merges), links: std.mem.take(mut g.links)
+        frozen_rows: std.num.min(g.frozen_rows, g.rows), frozen_cols: std.num.min(g.frozen_cols, g.cols)
+        grid: g.grid, right_to_left: g.right_to_left
+        col_width: g.col_width, row_height: g.row_height
+        cut: g.full
+        cells: std.mem.take(mut g.cells), row_info, col_info
+        open: std.mem.take(mut g.open), rules: std.mem.take(mut g.rules)
+    }
+}

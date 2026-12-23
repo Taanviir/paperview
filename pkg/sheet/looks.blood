@@ -1,0 +1,350 @@
+/// Colours, fonts, fills and borders from an xlsx's styles, theme and tables.
+namespace sheet
+
+@derive(Copy)
+priv enum Ink { None, Rgb { color: Color }, Theme { n: u64 }, Indexed { n: u64 } }
+
+@derive(Copy)
+priv struct Shade { ink: Ink = .None, tint: f64 = 0.0 }
+
+/// Office's own theme, light colours first.
+priv const OFFICE: [u32; 12] = [0xFFFFFF, 0x000000, 0xE7E6E6, 0x44546A, 0x4472C4, 0xED7D31, 0xA5A5A5, 0xFFC000, 0x5B9BD5, 0x70AD47, 0x0563C1, 0x954F72]
+priv const THEME_NAMES: [str; 12] = ["lt1", "dk1", "lt2", "dk2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink"]
+
+priv fn office_theme() -> Vec<Color> { [rgb(hex) for hex in OFFICE] }
+
+/// Six or eight hex digits; the first two of eight are opacity, which Excel ignores.
+priv fn hex_color(s: [u8]) -> Option<Color> {
+    if s.len() != 6 && s.len() != 8 { return .None }
+    let at = s.len() - 6
+    let v = std.bytes.parse_u64(s, 16, mut at) ?? 0x100_0000
+    if at != s.len() || v > 0xFFFFFF { .None } else { .Some(rgb(v.to_u32())) }
+}
+
+priv fn read_theme(bytes: [u8]) -> Vec<Color> {
+    let out = office_theme()
+    let r = reader(bytes)
+    let slot: Option<u64> = .None
+    while next_token(mut r) is .Some(t) {
+        let buf = r.sc.buffer()
+        if t.kind is .EndTag && t.named(buf, "clrScheme") { break }
+        if !opens(t) { continue }
+        for i in 0..12 { if t.named(buf, THEME_NAMES[i]) { slot = .Some(i) } }
+        let key = if t.named(buf, "srgbClr") { "val" } else if t.named(buf, "sysClr") { "lastClr" } else { continue }
+        if slot is .Some(i) && t.attr(buf, key) is .Some(a) {
+            out[i] = hex_color(a.raw_value(buf)) ?? out[i]
+            slot = .None
+        }
+    }
+    out
+}
+
+/// Lighter above 0, darker below, keeping hue and saturation.
+priv fn tinted(c: Color, tint: f64) -> Color {
+    if tint == 0.0 { return c }
+    let r = c.r.to_f64() / 255.0
+    let g = c.g.to_f64() / 255.0
+    let b = c.b.to_f64() / 255.0
+    let hi = std.f64.max(r, std.f64.max(g, b))
+    let lo = std.f64.min(r, std.f64.min(g, b))
+    let l = (hi + lo) / 2.0
+    let d = hi - lo
+    let s = if d == 0.0 { 0.0 } else if l > 0.5 { d / (2.0 - hi - lo) } else { d / (hi + lo) }
+    let h = if d == 0.0 { 0.0 } else if hi == r { (g - b) / d + (if g < b { 6.0 } else { 0.0 }) } else if hi == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 }
+    let t = std.f64.clamp(tint, -1.0, 1.0)
+    let l2 = if t < 0.0 { l * (1.0 + t) } else { l * (1.0 - t) + t }
+    let q = if l2 < 0.5 { l2 * (1.0 + s) } else { l2 + s - l2 * s }
+    let p = 2.0 * l2 - q
+    Color { r: hue_part(p, q, h + 2.0), g: hue_part(p, q, h), b: hue_part(p, q, h - 2.0) }
+}
+
+priv fn hue_part(p: f64, q: f64, sixths: f64) -> u8 {
+    let h = if sixths < 0.0 { sixths + 6.0 } else if sixths >= 6.0 { sixths - 6.0 } else { sixths }
+    let v = if h < 1.0 { p + (q - p) * h } else if h < 3.0 { q } else if h < 4.0 { p + (q - p) * (4.0 - h) } else { p }
+    std.f64.floor(v * 255.0 + 0.5).to_u8()
+}
+
+priv fn read_shade(r: Reader, t: xml.Token) -> Shade {
+    let buf = r.sc.buffer()
+    let tint = attr_f64(r, t, "tint") ?? 0.0
+    if attr_on(r, t, "auto", false) { return Shade {} }
+    if t.attr(buf, "rgb") is .Some(a) {
+        return match hex_color(a.raw_value(buf)) { .Some(color) => Shade { ink: .Rgb(color), tint }, .None => Shade {} }
+    }
+    if attr_u64(r, t, "theme") is .Some(n) { return Shade { ink: .Theme(n), tint } }
+    if attr_u64(r, t, "indexed") is .Some(n) { return Shade { ink: .Indexed(n), tint } }
+    Shade {}
+}
+
+priv fn shade_color(s: Shade, theme: Vec<Color>, palette: Vec<Color>) -> Option<Color> {
+    let base: Option<Color> = match s.ink {
+        .None => .None
+        .Rgb(color) => .Some(color)
+        .Theme(n) => if n < theme.len() { .Some(theme[n]) } else { .None }
+        .Indexed(n) => indexed_color(n, palette)
+    }
+    match base { .Some(c) => .Some(tinted(c, s.tint)), .None => .None }
+}
+
+/// 0 to 7 repeat 8 to 15; 64 and up are the system's own colours.
+priv fn indexed_color(n: u64, palette: Vec<Color>) -> Option<Color> {
+    if n < palette.len() { return .Some(palette[n]) }
+    if n < 8 { .Some(rgb(INDEXED[n])) } else if n < 64 { .Some(rgb(INDEXED[n - 8])) } else { .None }
+}
+
+/// Excel's thirteen line styles, numbered as xls files do.
+priv fn border_of(style: u64, color: Option<Color>) -> Option<Border> {
+    let c = color ?? Color { r: 0, g: 0, b: 0 }
+    let look: (Line, f64) = match style {
+        1 => (.Solid, 0.75), 2 => (.Solid, 1.5), 3 => (.Dashed, 0.75), 4 => (.Dotted, 0.75), 5 => (.Solid, 2.25)
+        6 => (.Double, 2.25), 7 => (.Dotted, 0.5), 8 => (.Dashed, 1.5), 9 => (.DashDot, 0.75), 10 => (.DashDot, 1.5)
+        11 => (.DashDotDot, 0.75), 12 => (.DashDotDot, 1.5), 13 => (.DashDot, 1.5)
+        _ => return .None
+    }
+    .Some(Border { line: look.0, width: look.1, color: c })
+}
+
+priv const LINE_NAMES: [str; 13] = ["thin", "medium", "dashed", "dotted", "thick", "double", "hair", "mediumDashed", "dashDot", "mediumDashDot", "dashDotDot", "mediumDashDotDot", "slantDashDot"]
+
+/// How much of a pattern is its foreground, for patterns drawn here as one flat colour.
+priv fn pattern_density(name: [u8]) -> f64 {
+    if std.bytes.eq(name, "solid") { 1.0 } else if std.bytes.eq(name, "darkGray") { 0.75 } else if std.bytes.eq(name, "gray125") { 0.125 }
+    else if std.bytes.eq(name, "gray0625") { 0.0625 } else if std.bytes.starts_with(name, "light") { 0.25 } else { 0.5 }
+}
+
+priv fn mixed(front: Color, back: Color, share: f64) -> Color {
+    Color { r: mix(front.r, back.r, share), g: mix(front.g, back.g, share), b: mix(front.b, back.b, share) }
+}
+
+priv fn mix(a: u8, b: u8, share: f64) -> u8 { std.f64.floor(a.to_f64() * share + b.to_f64() * (1.0 - share) + 0.5).to_u8() }
+
+priv struct FontLook { bold: bool = false, italic: bool = false, underline: bool = false, strike: bool = false, size: f64 = 11.0, family: str = "Calibri", shade: Shade = Shade {} }
+
+@derive(Copy)
+priv struct FillLook { on: bool = false, share: f64 = 1.0, front: Shade = Shade {}, back: Shade = Shade {}, seen: bool = false }
+
+priv struct BoxLook { lines: [u64; 4] = [0, 0, 0, 0], shades: [Shade; 4] = [Shade {}, Shade {}, Shade {}, Shade {}] }
+
+@derive(Copy)
+priv struct XfLook {
+    font: u64 = 0, fill: u64 = 0, box: u64 = 0, format: u64 = 0
+    across: Across = .General, down: Down = .Bottom, wrap: bool = false, indent: u32 = 0, turn: i32 = 0
+}
+
+@derive(Copy, Eq)
+priv enum Part { None, Fonts, Fills, Borders, Cells }
+
+/// Excel turns text up to 90 degrees left, then 91 to 180 to the right.
+priv fn turn_of(n: u64) -> i32 { if n == 255 { 255 } else if n <= 90 { n.to_i32() } else if n <= 180 { 90 - n.to_i32() } else { 0 } }
+
+priv fn across_of(v: [u8]) -> Across {
+    if std.bytes.eq(v, "left") { .Left } else if std.bytes.eq(v, "center") { .Center } else if std.bytes.eq(v, "right") { .Right }
+    else if std.bytes.eq(v, "fill") { .Fill } else if std.bytes.eq(v, "justify") { .Justify }
+    else if std.bytes.eq(v, "centerContinuous") { .CenterAcross } else if std.bytes.eq(v, "distributed") { .Distributed } else { .General }
+}
+
+priv fn read_styles(mut b: Book, bytes: [u8]) {
+    let codes: Map<u64, str> = Map.new()
+    let fonts: Vec<FontLook> = []
+    let fills: Vec<FillLook> = []
+    let boxes: Vec<BoxLook> = []
+    let xfs: Vec<XfLook> = []
+    let palette: Vec<Color> = []
+    let at: Part = .None
+    let side: u64 = 4
+    let r = reader(bytes)
+    while next_token(mut r) is .Some(t) {
+        let buf = r.sc.buffer()
+        if t.kind is .EndTag {
+            if t.named(buf, "fonts") || t.named(buf, "fills") || t.named(buf, "borders") || t.named(buf, "cellXfs") { at = .None }
+            continue
+        }
+        if !opens(t) { continue }
+        if t.kind is .StartTag {
+            if t.named(buf, "fonts") { at = .Fonts } else if t.named(buf, "fills") { at = .Fills }
+            else if t.named(buf, "borders") { at = .Borders } else if t.named(buf, "cellXfs") { at = .Cells }
+            else if t.named(buf, "dxfs") || t.named(buf, "cellStyleXfs") { at = .None }
+        }
+        if t.named(buf, "numFmt") {
+            if attr_u64(r, t, "numFmtId") is .Some(id) && codes.len() < MAX_STYLES { codes.insert(id, attr_text(r, t, "formatCode") ?? "General") }
+            continue
+        }
+        if t.named(buf, "rgbColor") && palette.len() < 64 {
+            let c: Option<Color> = match t.attr(buf, "rgb") { .Some(a) => hex_color(a.raw_value(buf)), .None => .None }
+            palette.push(c ?? Color { r: 0, g: 0, b: 0 })
+            continue
+        }
+        match at {
+            .None => ()
+            .Fonts => {
+                if t.named(buf, "font") {
+                    if fonts.len() < MAX_STYLES { fonts.push(FontLook {}) }
+                    continue
+                }
+                if fonts.len() == 0 { continue }
+                let n = fonts.len() - 1
+                if t.named(buf, "b") { fonts[n].bold = attr_on(r, t, "val", true) }
+                else if t.named(buf, "i") { fonts[n].italic = attr_on(r, t, "val", true) }
+                else if t.named(buf, "u") { fonts[n].underline = attr_on(r, t, "val", true) }
+                else if t.named(buf, "strike") { fonts[n].strike = attr_on(r, t, "val", true) }
+                else if t.named(buf, "sz") { fonts[n].size = std.f64.clamp(attr_f64(r, t, "val") ?? 11.0, 1.0, 409.0) }
+                else if t.named(buf, "color") { fonts[n].shade = read_shade(r, t) }
+                else if t.named(buf, "name") { fonts[n].family = attr_text(r, t, "val") ?? "Calibri" }
+            }
+            .Fills => {
+                if t.named(buf, "fill") {
+                    if fills.len() < MAX_STYLES { fills.push(FillLook {}) }
+                    continue
+                }
+                if fills.len() == 0 { continue }
+                let n = fills.len() - 1
+                if t.named(buf, "patternFill") {
+                    if t.attr(buf, "patternType") is .Some(a) {
+                        let name = a.raw_value(buf)
+                        fills[n].on = !std.bytes.eq(name, "none")
+                        fills[n].share = pattern_density(name)
+                    }
+                } else if t.named(buf, "gradientFill") { fills[n].on = true }
+                else if t.named(buf, "fgColor") { fills[n].front = read_shade(r, t) }
+                else if t.named(buf, "bgColor") { fills[n].back = read_shade(r, t) }
+                else if t.named(buf, "color") {
+                    // A gradient is drawn halfway between its first and last colour.
+                    if fills[n].seen { fills[n].back = read_shade(r, t) } else {
+                        fills[n].front = read_shade(r, t)
+                        fills[n].back = fills[n].front
+                    }
+                    fills[n].share = 0.5
+                    fills[n].seen = true
+                }
+            }
+            .Borders => {
+                if t.named(buf, "border") {
+                    if boxes.len() < MAX_STYLES { boxes.push(BoxLook {}) }
+                    side = 4
+                    continue
+                }
+                if boxes.len() == 0 { continue }
+                let n = boxes.len() - 1
+                if t.named(buf, "color") {
+                    if side < 4 { boxes[n].shades[side] = read_shade(r, t) }
+                    continue
+                }
+                side = if t.named(buf, "left") || t.named(buf, "start") { 0 } else if t.named(buf, "right") || t.named(buf, "end") { 1 }
+                    else if t.named(buf, "top") { 2 } else if t.named(buf, "bottom") { 3 } else { 4 }
+                if side < 4 && t.attr(buf, "style") is .Some(a) {
+                    for i in 0..13 { if std.bytes.eq(a.raw_value(buf), LINE_NAMES[i]) { boxes[n].lines[side] = i + 1 } }
+                }
+            }
+            .Cells => {
+                if t.named(buf, "xf") {
+                    if xfs.len() < MAX_STYLES {
+                        xfs.push(XfLook {
+                            font: attr_u64(r, t, "fontId") ?? 0, fill: attr_u64(r, t, "fillId") ?? 0
+                            box: attr_u64(r, t, "borderId") ?? 0, format: attr_u64(r, t, "numFmtId") ?? 0
+                        })
+                    }
+                } else if t.named(buf, "alignment") && xfs.len() > 0 {
+                    let n = xfs.len() - 1
+                    if t.attr(buf, "horizontal") is .Some(a) { xfs[n].across = across_of(a.raw_value(buf)) }
+                    if t.attr(buf, "vertical") is .Some(a) {
+                        let v = a.raw_value(buf)
+                        xfs[n].down = if std.bytes.eq(v, "top") { .Top } else if std.bytes.eq(v, "center") { .Middle }
+                            else if std.bytes.eq(v, "justify") { .Justify } else if std.bytes.eq(v, "distributed") { .Distributed } else { .Bottom }
+                    }
+                    xfs[n].wrap = attr_on(r, t, "wrapText", false)
+                    xfs[n].indent = std.num.min(attr_u64(r, t, "indent") ?? 0, 250).to_u32()
+                    xfs[n].turn = turn_of(attr_u64(r, t, "textRotation") ?? 0)
+                }
+            }
+        }
+    }
+    let known: Map<u64, u32> = Map.new()
+    for xf in xfs {
+        let format = use_format(mut b, mut known, codes, xf.format)
+        let s = Style { across: xf.across, down: xf.down, wrap: xf.wrap, indent: xf.indent, turn: xf.turn, format }
+        if xf.font < fonts.len() {
+            let f: view FontLook = fonts[xf.font]
+            s.bold = f.bold
+            s.italic = f.italic
+            s.underline = f.underline
+            s.strike = f.strike
+            s.size = f.size
+            s.family = f.family.clone()
+            s.color = shade_color(f.shade, b.theme, palette)
+        }
+        if xf.fill < fills.len() && fills[xf.fill].on {
+            let f = fills[xf.fill]
+            let front = shade_color(f.front, b.theme, palette)
+            let back = shade_color(f.back, b.theme, palette)
+            s.fill = if f.share >= 1.0 { front } else { .Some(mixed(front ?? rgb(0), back ?? rgb(0xFFFFFF), f.share)) }
+        }
+        if xf.box < boxes.len() {
+            let x: view BoxLook = boxes[xf.box]
+            s.left = border_of(x.lines[0], shade_color(x.shades[0], b.theme, palette))
+            s.right = border_of(x.lines[1], shade_color(x.shades[1], b.theme, palette))
+            s.top = border_of(x.lines[2], shade_color(x.shades[2], b.theme, palette))
+            s.bottom = border_of(x.lines[3], shade_color(x.shades[3], b.theme, palette))
+        }
+        b.styles.push(move s)
+    }
+}
+
+/// The index in `Book.formats` of the format with this number in the file.
+priv fn use_format(mut b: Book, mut known: Map<u64, u32>, codes: Map<u64, str>, id: u64) -> u32 {
+    if known.get_cloned(id) is .Some(at) { return at }
+    let at = b.formats.len().to_u32()
+    let made = match codes.get_view(id) { .Some(code) => parse_format(code), .None => parse_format(builtin_format(id)) }
+    b.formats.push(move made)
+    known.insert(id, at)
+    at
+}
+
+priv fn bright(c: Color) -> f64 { (0.299 * c.r.to_f64() + 0.587 * c.g.to_f64() + 0.114 * c.b.to_f64()) / 255.0 }
+
+/// The colours of a table style come from its name and the theme. Dark styles, and those past the
+/// fourteenth, look like the first ones here.
+priv fn read_table(mut b: Book, bytes: [u8]) -> Option<Table> {
+    let r = reader(bytes)
+    let out: Option<Table> = .None
+    let head = true
+    let total = false
+    while next_token(mut r) is .Some(t) {
+        let buf = r.sc.buffer()
+        if !opens(t) { continue }
+        if t.named(buf, "table") {
+            head = (attr_u64(r, t, "headerRowCount") ?? 1) > 0
+            total = (attr_u64(r, t, "totalsRowCount") ?? 0) > 0
+            let at: Option<(u32, u32, u32, u32)> = match t.attr(buf, "ref") { .Some(a) => range_ref(a.raw_value(buf)), .None => .None }
+            let .Some(box) = at else { return .None }
+            out = .Some(Table { row: box.0, col: box.1, to_row: box.2, to_col: box.3, head: .None, band: .None, total: .None })
+        } else if t.named(buf, "tableStyleInfo") {
+            let .Some(table) = out else { return .None }
+            let name = attr_text(r, t, "name") ?? ""
+            let light = name.starts_with("TableStyleLight")
+            let from: u64 = if light { 15 } else if name.starts_with("TableStyleMedium") { 16 } else if name.starts_with("TableStyleDark") { 14 } else { return .None }
+            let digits: [u8] = name
+            let n = digits_of(digits[from..]) ?? 0
+            if n == 0 { return .None }
+            let which = (n - 1) % 7
+            let accent = b.theme[if which == 0 { 1 } else { which + 3 }]
+            let line = border_of(1, .Some(accent))
+            let made = table
+            if head {
+                made.head = .Some(b.unders.len().to_u32())
+                b.unders.push(if light { Under { bold: true, bottom: line } } else {
+                    Under { bold: true, fill: .Some(accent), color: .Some(rgb(if bright(accent) > 0.7 { 0x000000 } else { 0xFFFFFF })) }
+                })
+            }
+            if attr_on(r, t, "showRowStripes", false) {
+                made.band = .Some(b.unders.len().to_u32())
+                b.unders.push(Under { fill: .Some(tinted(accent, 0.8)) })
+            }
+            if total {
+                made.total = .Some(b.unders.len().to_u32())
+                b.unders.push(Under { bold: true, top: line })
+            }
+            return .Some(made)
+        }
+    }
+    .None
+}
