@@ -31,7 +31,7 @@ try {
   $Link.Arguments = '/S'
   $Link.Save()
   Start-Process -FilePath explorer.exe -ArgumentList "`"$Work\install.lnk`""
-  $Deadline = (Get-Date).AddSeconds(30)
+  $Deadline = (Get-Date).AddSeconds(120)  # Windows may scan a new installer first
   do {
     Start-Sleep -Milliseconds 50
     $Setup = Get-Process setup -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq "$Work\setup.exe" } | Select-Object -First 1
