@@ -17,7 +17,7 @@ pnpm install:win
 | Command | What it does |
 | --- | --- |
 | `pnpm test` | Runs the tests below. |
-| `pnpm build:win` | Runs `build/build-win.sh`, which makes everything a release needs in `dist/`: the installer `Paperview-Setup-<version>.exe`, its `.blockmap` and `latest.yml` (installed copies read these to update), and `Paperview-win-x64.zip`. |
+| `pnpm build:win` | Runs `build/build-win.sh`, which makes everything a release needs in `dist/`: the installer `Paperview-Setup.exe`, its `.blockmap` and `latest.yml` (installed copies read these to update), and `Paperview-portable.zip`. |
 | `pnpm test:ui` | Opens the app that `build:win` made and uses it with real clicks and keys, off the screen and with its own settings and files. Takes a few seconds; run it before every push and release. `pnpm test:ui text` runs only the tests with "text" in their name. |
 | `pnpm install:win` | Runs the installer quietly, closing and reopening a running Paperview. See [installing.md](installing.md). |
 | `pnpm start` | Runs the app from source. On Linux this needs Electron's system libraries (`libnss3`, `libasound2`). |
@@ -25,6 +25,8 @@ pnpm install:win
 `build-win.sh` downloads rcedit from Electron's GitHub once and checks it against a pinned SHA-256. electron-builder can't set the icon itself from WSL without Wine, so `build/after-pack.js` runs rcedit through interop before the installer is made. electron-builder also runs the new installer under Wine to get its uninstaller out; `build/bin/wine` stands in and reads the uninstaller out of the installer instead.
 
 `build/installer-nsh.js` writes `build/installer.nsh`, the installer's registry entries, from `src/renderer/file-types.js`, so adding a file type there is enough.
+
+`node build/installer-nsh.js "<another name>" <file> <package>` writes the installer's part for a copy under another name, to try installing, updating and removing beside your own Paperview.
 
 A release uploads all four files from `dist/`: the installer, its `.blockmap`, `latest.yml` and the zip. Installed copies find new versions through `latest.yml` on the latest release, and download only what changed using the `.blockmap` files of both versions.
 
@@ -43,6 +45,7 @@ pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`)
 | `src/walk.js` | Reading folder trees, nearest folders first. Also used by the test. |
 | `src/moves.js` | Moving a file or folder without replacing anything. Also used by the test. |
 | `src/updates.js` | Updates from GitHub releases, with electron-updater. |
+| `src/whats-new.json` | What's new in each version, shown in About. A release needs an entry, which a test checks. |
 | `src/access.js` | Which paths the page may read: only inside places the user opened. Also the one-use rule for save paths. |
 | `src/preload.js` | The small API the page can call (`window.api`). |
 | `src/picker/` | The Open panel: its own page over the window, with its own small API. `main.js` is its main-process side, `paths.js` turns typed paths into Windows ones, `folders.js` keeps the folders it finds by name. |
@@ -51,7 +54,7 @@ pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`)
 | `src/media.js` | Hands videos and music to the player in pieces, under an address of their own (`paperview-media:`). Also used by the test. |
 | `src/voice/` | Read aloud's voice, [nano-edge-tts](https://huggingface.co/drmhse/nano-edge-tts-standalone), a small version of Kokoro (Apache 2.0). `files.js` pins its files and downloads them, `main.js` is its main-process side, `worker.js` makes the speech with ONNX Runtime, `words.mjs` turns text into sounds and `speaker.mjs` turns sounds into speech. |
 | `src/renderer/index.html`, `style.css` | The page. |
-| `src/renderer/*.js` | The page's code, loaded in the order `index.html` lists, one script per part: `icons`, `core` (state and helpers), `media` (the video and music player), `renderers` (drawing each file type), `open`, `sidebar`, `cards` (browsing folders), `ahead` (reading and drawing the next files early), `view` (zoom), `stamps` (items, highlights and notes), `signature`, `save`, `find`, `compare`, `read-text` (what is read aloud), `read` (reading aloud), `navigate` (quick open, search inside files, history, pages), `files` (file menu, sorting), `move` (moving files), `info`, `present` (present, turn, print, updates), `edit` (which file the editor shows, and the Markdown preview), `web` (HTML files as pages), then `start`, which wires up keys and starts the app once everything is defined. |
+| `src/renderer/*.js` | The page's code, loaded in the order `index.html` lists, one script per part: `icons`, `core` (state and helpers), `media` (the video and music player), `renderers` (drawing each file type), `open`, `sidebar`, `cards` (browsing folders), `ahead` (reading and drawing the next files early), `view` (zoom), `stamps` (items, highlights and notes), `signature`, `save`, `find`, `compare`, `read-text` (what is read aloud), `read` (reading aloud), `navigate` (quick open, search inside files, history, pages), `files` (file menu, sorting), `move` (moving files), `info`, `present` (present, turn, print), `about` (About and updates), `setup` (the first start), `edit` (which file the editor shows, and the Markdown preview), `web` (HTML files as pages), then `start`, which wires up keys and starts the app once everything is defined. |
 | `src/renderer/docx-edit.js` | Writes items into a .docx as floating pictures. Also used by the test. |
 | `src/renderer/pdf-place.js` | Where an item shown on a PDF page goes in the PDF. Also used by the test. |
 | `src/renderer/diff.js` | The word diff behind Compare. Also used by the test. |

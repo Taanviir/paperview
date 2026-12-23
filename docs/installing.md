@@ -1,35 +1,38 @@
-# Installing
+# Installing, updating and removing
 
-## The installer
+## Install
 
-1. Download `Paperview-Setup-<version>.exe` from the [latest release](https://github.com/Taanviir/paperview/releases/latest).
-2. Run it. Windows SmartScreen warns the first time, because the app isn't code-signed. Click "More info", then "Run anyway".
+1. [Download Paperview](https://github.com/Taanviir/paperview/releases/latest/download/Paperview-Setup.exe) and open the file.
+2. If Windows says it "protected your PC", click **More info**, then **Run anyway**. Paperview has no paid certificate, so Windows doesn't know it yet.
+3. Wait for it to open by itself. That takes about a minute, most of it Windows checking the new files.
 
-It installs for your Windows user only, so it needs no admin rights, into `%LOCALAPPDATA%\Programs\Paperview`. It adds:
+The first time, Paperview asks which folders to keep in the sidebar, whether to open your files with it, and light or dark.
 
-- Open with → Paperview in the right-click menu of every file type it opens
-- "Open with Paperview" under "Show more options" for .docx, .pdf and .pptx files
-- "Open folder in Paperview" under "Show more options" when you right-click a folder, or empty space inside one
-- Start menu and Desktop shortcuts
-- an entry in Settings → Apps
+It installs only for you, without admin rights. You get shortcuts in the Start menu and on the desktop, and **Open with Paperview** when you right-click a document or a folder.
 
-Windows doesn't let apps make themselves the default. To open a file type in Paperview on double-click, right-click a file of that type, then Open with → Choose another app → Paperview → Always.
+### Open PDFs and other files with Paperview
 
-## Updates
+Windows lets only you decide this. Open **⋯ → About and updates → Open files with Paperview…**, click a type such as .pdf in the list, and pick Paperview.
 
-An installed Paperview checks GitHub for a new release when it starts and every few hours. It downloads only the parts that changed, in the background. When it's ready, a button in the toolbar says **Restart to update**; otherwise it updates the next time you close Paperview. Nothing is sent besides the requests for the release files.
+## Update
 
-## The zip
+Paperview looks for a new version when it starts and every few hours, and downloads it in the background. You don't have to do anything: it updates the next time you close it.
 
-`Paperview-win-x64.zip` runs without installing, for example from a USB stick. Extract it, open the `Paperview` folder and double-click `Paperview.exe`. Keep the whole folder together, since `Paperview.exe` needs the files next to it.
+To update right away, click **Update ready** in the top bar, then **Restart to update**. Paperview closes, updates, and opens again where you were.
 
-The zip version can't update itself. When a new release is out, a button in the toolbar says so and opens the download page.
+**⋯ → About and updates** shows your version, what's new in it, and a button to check for updates. Paperview asks GitHub for the newest version and sends nothing else.
 
-## Removing it
+## Remove
 
-Uninstall it from Settings → Apps like any other app. That removes the menu entries, shortcuts and program folder, and asks whether to delete your saved signatures and settings too.
+1. Open Windows **Settings → Apps → Installed apps**, find Paperview, and choose **Uninstall**.
+2. Paperview asks once. Your documents always stay where they are.
+3. Tick **Also delete my signatures, pinned folders and settings** if you want those gone too. Leave it unticked if you might come back.
 
-For the zip version, delete the `Paperview` folder. Your saved signatures and settings stay in `%APPDATA%\Paperview`; delete that folder too if you want them gone.
+## The portable version
+
+[The portable version](https://github.com/Taanviir/paperview/releases/latest/download/Paperview-portable.zip) runs without installing, for example from a USB stick. Right-click the zip, choose **Extract All**, and open `Paperview.exe` in the Paperview folder. Keep the folder together.
+
+It can't update itself. When a new version is out, a button in the top bar says so and opens the download page. To remove it, delete the folder. Its settings are in `%APPDATA%\Paperview`.
 
 ## Building it yourself
 

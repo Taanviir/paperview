@@ -357,4 +357,4 @@ Paperview follows Windows' light or dark setting. **Theme** under **⋯** switch
 
 ## New versions
 
-See [Updates](installing.md#updates).
+See [Update](installing.md#update).
