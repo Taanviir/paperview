@@ -1,0 +1,586 @@
+/// Slides to pages: the tree of shapes, pictures, groups and frames.
+namespace slides
+
+/// One slide while it is being drawn.
+priv struct Scene {
+    page: page.Page
+    theme: Theme = Theme {}
+    /// Its place in the deck, and the number it shows.
+    at: u64 = 0
+    number: u64 = 1
+    slide: u32 = 0
+    layout: Option<u32> = .None
+    master: Option<u32> = .None
+    para: u32 = 0
+    text_fills: Vec<Fill> = []
+    text_shadow: Option<Shadow> = .None
+    /// Text colours of a diagram's shapes, which its drawing leaves out.
+    inks: Map<str, Color> = Map.new<str, Color>()
+    back: Fill = Fill.None
+    shapes: u64 = 0
+}
+
+/// Where the children of a group go: their own coordinates times `sx`, `sy`, plus `ox`, `oy`, then `m`.
+@derive(Copy)
+priv struct Frame { m: page.Matrix, sx: f64 = 1.0, sy: f64 = 1.0, ox: f64 = 0.0, oy: f64 = 0.0 }
+
+/// The fill of a group and the box it covers on the page, for children that share it.
+priv struct Shared { fill: Fill = Fill.None, m: page.Matrix = page.Matrix {}, w: f64 = 0.0, h: f64 = 0.0 }
+
+priv const MAX_SHAPES: u64 = 50_000
+priv const MAX_GROUPS: u64 = 40
+
+/// A shape's box: `m` takes (0, 0)..(w, h) to the page. (x, y) is its middle before that.
+@derive(Copy)
+priv struct Placement { m: page.Matrix, w: f64, h: f64, turn: f64, x: f64 = 0.0, y: f64 = 0.0 }
+
+priv fn placement(d: Deck, xfrm: At, f: Frame) -> Placement {
+    let off = kid(d, xfrm, "off")
+    let ext = kid(d, xfrm, "ext")
+    let x = points(d, off, "x", 0.0) * f.sx + f.ox
+    let y = points(d, off, "y", 0.0) * f.sy + f.oy
+    let own_w = std.f64.max(points(d, ext, "cx", 0.0), 0.0)
+    let own_h = std.f64.max(points(d, ext, "cy", 0.0), 0.0)
+    let w = own_w * f.sx.abs()
+    let h = own_h * f.sy.abs()
+    let turn = radians(num_or(d, xfrm, "rot", 0.0))
+    let cx = x + w / 2.0
+    let cy = y + h / 2.0
+    // A shape on its side takes the group's stretch the other way.
+    let quarter = std.f64.fract((turn / (PI / 2.0)).abs() / 2.0) * 2.0
+    if quarter > 0.5 && quarter < 1.5 {
+        w = own_w * f.sy.abs()
+        h = own_h * f.sx.abs()
+    }
+    let flip_x = on(d, xfrm, "flipH", false)
+    let flip_y = on(d, xfrm, "flipV", false)
+    let m = page.concat(page.concat(f.m, about(cx, cy, turn, flip_x, flip_y)), page.translate(cx - w / 2.0, cy - h / 2.0))
+    Placement { m, w, h, turn, x: cx, y: cy }
+}
+
+priv fn placed_turn(d: Deck, text: At, shape: At) -> f64 { radians(num_or(d, text, "rot", 0.0) + num_or(d, shape, "rot", 0.0)) }
+
+/// The turn that text takes: never mirrored.
+priv fn text_matrix(p: Placement) -> page.Matrix {
+    if p.m.a * p.m.d - p.m.b * p.m.c >= 0.0 { return p.m }
+    page.concat(p.m, page.Matrix { a: -1.0, d: 1.0, e: p.w })
+}
+
+priv fn angle_of(m: page.Matrix) -> f64 { std.f64.atan2(m.b, m.a) }
+
+/// Draws the children of a shape tree or group. Placeholders of layouts and masters are only models.
+priv fn put_tree(mut d: Deck, mut s: Scene, mut b: layout.Book, tree: At, f: Frame, model: bool, shared: Shared, depth: u64) needs { layout.FontFiles } {
+    if depth > MAX_GROUPS { return }
+    let k = first(d, tree)
+    while there(k) {
+        put_node(mut d, mut s, mut b, k, f, model, shared, depth)
+        k = next(d, k)
+    }
+}
+
+priv fn props_of(d: Deck, a: At) -> At {
+    let k = first(d, a)
+    while there(k) {
+        if named(d, k, "nvSpPr") || named(d, k, "nvPicPr") || named(d, k, "nvGrpSpPr") || named(d, k, "nvCxnSpPr") || named(d, k, "nvGraphicFramePr") { return k }
+        k = next(d, k)
+    }
+    k
+}
+
+priv fn put_node(mut d: Deck, mut s: Scene, mut b: layout.Book, a: At, f: Frame, model: bool, shared: Shared, depth: u64) needs { layout.FontFiles } {
+    if named(d, a, "AlternateContent") {
+        // What stands in for the newest features is what older readers, and this one, can draw.
+        let old = kid(d, a, "Fallback")
+        let pick = if there(first(d, old)) { old } else { kid(d, a, "Choice") }
+        if depth <= MAX_GROUPS { put_tree(mut d, mut s, mut b, pick, f, model, shared, depth + 1) }
+        return
+    }
+    let props = props_of(d, a)
+    if on(d, kid(d, props, "cNvPr"), "hidden", false) { return }
+    if model && there(kid2(d, props, "nvPr", "ph")) { return }
+    s.shapes += 1
+    if s.shapes > MAX_SHAPES { return }
+    if named(d, a, "sp") || named(d, a, "cxnSp") {
+        put_shape(mut d, mut s, mut b, a, f, shared)
+    } else if named(d, a, "pic") {
+        put_shape(mut d, mut s, mut b, a, f, shared)
+    } else if named(d, a, "grpSp") {
+        let own = kid(d, a, "grpSpPr")
+        let xfrm = kid(d, own, "xfrm")
+        let inner = f
+        let group = Shared { fill: shared.fill.clone(), m: shared.m, w: shared.w, h: shared.h }
+        if there(xfrm) {
+            let p = placement(d, xfrm, f)
+            let from = kid(d, xfrm, "chOff")
+            let size = kid(d, xfrm, "chExt")
+            let cw = points(d, size, "cx", 0.0)
+            let ch = points(d, size, "cy", 0.0)
+            let sx = if cw > 0.0 { p.w / cw } else { 1.0 }
+            let sy = if ch > 0.0 { p.h / ch } else { 1.0 }
+            inner = Frame { m: p.m, sx, sy, ox: 0.0 - points(d, from, "x", 0.0) * sx, oy: 0.0 - points(d, from, "y", 0.0) * sy }
+            let fill = fill_node(d, own)
+            if there(fill) && !named(d, fill, "grpFill") {
+                let theme = s.theme.clone()
+                group = Shared { fill: fill_at(mut d, theme, fill, .None, .None), m: p.m, w: p.w, h: p.h }
+            }
+        }
+        put_tree(mut d, mut s, mut b, a, inner, model, group, depth + 1)
+    } else if named(d, a, "graphicFrame") {
+        put_frame(mut d, mut s, mut b, a, f)
+    }
+}
+
+/// Form controls show the picture that was last taken of them.
+priv fn put_controls(mut d: Deck, mut s: Scene, mut b: layout.Book, list: At, depth: u64) needs { layout.FontFiles } {
+    if depth > 3 { return }
+    for k in kids(d, list, "") {
+        if named(d, k, "AlternateContent") { put_controls(mut d, mut s, mut b, kid(d, k, "Fallback"), depth + 1) }
+        if named(d, k, "control") && there(kid(d, k, "pic")) { put_shape(mut d, mut s, mut b, kid(d, k, "pic"), Frame { m: page.identity() }, Shared {}) }
+    }
+}
+
+/// What a placeholder is, as layouts and masters tell them apart.
+priv fn holder_kind(v: str) -> str {
+    match v { "ctrTitle" => "title", "subTitle" | "obj" | "chart" | "tbl" | "clipArt" | "dgm" | "media" | "pic" | "" => "body", _ => v.clone() }
+}
+
+priv fn find_holder(d: Deck, tree: At, ph: At, by_index: bool) -> At {
+    let kind = attr(d, ph, "type")
+    let idx = attr(d, ph, "idx")
+    let close = At {}
+    let same = At {}
+    let by_idx = At {}
+    let k = first(d, tree)
+    while there(k) {
+        let other = kid2(d, props_of(d, k), "nvPr", "ph")
+        if there(other) {
+            let its = attr(d, other, "type")
+            let alike = holder_kind(its) == holder_kind(kind)
+            let same_idx = attr(d, other, "idx") == idx
+            if by_index && same_idx && idx.len() > 0 && alike { return k }
+            if by_index && same_idx && idx.len() > 0 && !there(by_idx) { by_idx = k }
+            if alike && its == kind && !there(same) { same = k }
+            if alike && !there(close) { close = k }
+        }
+        k = next(d, k)
+    }
+    if there(by_idx) { by_idx } else if there(same) { same } else { close }
+}
+
+/// The shape, then what it is modelled on in the layout and the master.
+priv fn models_of(d: Deck, s: Scene, a: At) -> Vec<At> {
+    let out: Vec<At> = [a]
+    let ph = kid2(d, props_of(d, a), "nvPr", "ph")
+    if !there(ph) || a.part != s.slide { return out }
+    if s.layout is .Some(l) {
+        let on_layout = find_holder(d, kid2(d, root(d, l), "cSld", "spTree"), ph, true)
+        if there(on_layout) {
+            out.push(on_layout)
+            ph = kid2(d, props_of(d, on_layout), "nvPr", "ph")
+        }
+    }
+    if s.master is .Some(m) {
+        let above = find_holder(d, kid2(d, root(d, m), "cSld", "spTree"), ph, false)
+        if there(above) { out.push(above) }
+    }
+    out
+}
+
+/// An entry of one of the theme's style lists.
+priv fn theme_entry(d: Deck, t: Theme, list: str, i: u64) -> At {
+    let .Some(part) = t.part else { return At {} }
+    let top = root(d, part)
+    let elements = if named(d, top, "theme") { kid(d, top, "themeElements") } else { top }
+    let k = first(d, kid2(d, elements, "fmtScheme", list))
+    for _ in 0..i { k = next(d, k) }
+    k
+}
+
+priv fn style_index(d: Deck, a: At) -> u64 { sane(num_or(d, a, "idx", 0.0), 0.0, 5000.0).to_u64() }
+
+/// The fill a style's `fillRef` or a background's `bgRef` stands for.
+priv fn themed_fill(mut d: Deck, t: Theme, r: At) -> Fill {
+    let i = style_index(d, r)
+    if i == 0 || i == 1000 { return .None }
+    let ph = color_in(d, t, r, .None)
+    let entry = if i > 1000 { theme_entry(d, t, "bgFillStyleLst", i - 1001) } else { theme_entry(d, t, "fillStyleLst", i - 1) }
+    if !there(entry) { return if ph is .Some(color) { .Solid { color } } else { .None } }
+    fill_at(mut d, t, entry, ph, .None)
+}
+
+priv fn put_shape(mut d: Deck, mut s: Scene, mut b: layout.Book, a: At, f: Frame, shared: Shared) needs { layout.FontFiles } {
+    let models = models_of(d, s, a)
+    let looks: Vec<At> = []
+    for m in models { looks.push(kid(d, m, "spPr")) }
+    let picture = named(d, a, "pic")
+    let body = kid(d, a, "txBody")
+    let holder = there(kid2(d, props_of(d, a), "nvPr", "ph"))
+    let xfrm = At {}
+    for l in looks {
+        let x = kid(d, l, "xfrm")
+        if there(kid(d, x, "ext")) {
+            xfrm = x
+            break
+        }
+    }
+    if !there(xfrm) { return }
+    let p = placement(d, xfrm, f)
+
+    // A placeholder nobody filled in is not part of the show.
+    let theme = s.theme.clone()
+    if holder && !picture && !has_text(d, body) && !there(fill_node(d, looks[0])) && !there(kid(d, looks[0], "ln")) { return }
+
+    // What a shape's own style says comes before what it inherits.
+    let style = At {}
+    let depth: u64 = 0
+    for i in 0..models.len() {
+        let k = kid(d, models[i], "style")
+        if there(k) {
+            style = k
+            depth = i + 1
+            break
+        }
+    }
+    let near: Vec<At> = looks.clone()
+    if depth > 0 { near.truncate(depth) }
+    let custom = At {}
+    let chosen = At {}
+    for l in looks {
+        custom = kid(d, l, "custGeom")
+        chosen = kid(d, l, "prstGeom")
+        if there(custom) || there(chosen) { break }
+    }
+    let g = geometry_of(d, custom, chosen, p.w, p.h)
+    if named(d, a, "cxnSp") { for o in mut g.outlines { o.shade = .None } }
+
+    let fill: Fill = .None
+    let share = false
+    let fill_from = At {}
+    for l in near {
+        fill_from = fill_node(d, l)
+        if there(fill_from) { break }
+    }
+    if there(fill_from) {
+        share = named(d, fill_from, "grpFill")
+        fill = fill_at(mut d, theme, fill_from, .None, shared.fill)
+        if named(d, fill_from, "gradFill") && !there(kid(d, fill_from, "gsLst")) {
+            // Only the direction is its own; the colours are still the style's.
+            fill = themed_fill(mut d, theme, kid(d, style, "fillRef"))
+            let line = kid(d, fill_from, "lin")
+            if fill is .Shaded { g } && there(line) { fill = .Shaded { g: Gradient { angle: num_or(d, line, "ang", 0.0) / 60_000.0, scaled: on(d, line, "scaled", false), path: false, ..g.clone() } } }
+        }
+    } else if there(kid(d, style, "fillRef")) { fill = themed_fill(mut d, theme, kid(d, style, "fillRef")) }
+
+    let lines: Vec<At> = []
+    for l in near { if there(kid(d, l, "ln")) { lines.push(kid(d, l, "ln")) } }
+    let line_ref = kid(d, style, "lnRef")
+    let line_ink = color_in(d, theme, line_ref, .None)
+    let i = style_index(d, line_ref)
+    if i > 0 {
+        let entry = theme_entry(d, theme, "lnStyleLst", i - 1)
+        if there(entry) { lines.push(entry) }
+    }
+    let line = line_from(mut d, theme, lines, line_ink, shared.fill)
+
+    let effects = At {}
+    let effect_ink: Option<Color> = .None
+    for l in near {
+        effects = kid(d, l, "effectLst")
+        if there(effects) { break }
+    }
+    if !there(effects) {
+        let r = kid(d, style, "effectRef")
+        let n = style_index(d, r)
+        if n > 0 {
+            effect_ink = color_in(d, theme, r, .None)
+            effects = kid(d, theme_entry(d, theme, "effectStyleLst", n - 1), "effectLst")
+        }
+    }
+
+    let overlay = kid(d, effects, "fillOverlay")
+
+    let photo: Option<Photo> = .None
+    if picture {
+        photo = photo_at(mut d, theme, kid(d, a, "blipFill"), .None)
+        if photo.is_none() && line.is_none() && blank(fill) {
+            // Something was here that can not be read: leave its frame.
+            line = .Some(Line { w: 0.5, fill: .Solid { color: Color { r: 0.7, g: 0.7, b: 0.7 } } })
+        }
+    }
+
+    let full = angle_of(p.m)
+    let turn = if p.m.a * p.m.d - p.m.b * p.m.c < 0.0 { angle_of(text_matrix(p)) } else { full }
+    let canvas = Canvas { w: p.w, h: p.h, turn }
+    let own = page.Page { w: 1.0, h: 1.0 }
+    let solid = !blank(fill) || photo.is_some()
+    if (solid || line.is_some()) && p.m.a.is_finite() {
+        if shadow_at(d, theme, effects, effect_ink, turn) is .Some(shadow) {
+            let clear = if photo is .Some(q) { see_through(.Picture { p: q.clone() }) } else { see_through(fill) }
+            if !(clear && picture) { put_shadow(g.outlines, solid, if line is .Some(l) { l.w } else { 0.0 }, clear && solid, shadow, mut own) }
+        }
+    }
+    let glow = kid(d, effects, "glow")
+    if there(glow) && (solid || line.is_some()) {
+        if color_in(d, theme, glow, effect_ink) is .Some(color) { put_shadow(g.outlines, solid, if line is .Some(l) { l.w } else { 0.0 }, false, Shadow { color, blur: sane(points(d, glow, "rad", 0.0) * 2.0, 0.0, 200.0), dx: 0.0, dy: 0.0 }, mut own) }
+    }
+    if on(d, a, "useBgFill", false) && !there(fill_from) {
+        if inverse_of(p.m) is .Some(back) {
+            for o in g.outlines {
+                own.ops.push(.Save)
+                own.ops.push(.Clip { cmds: o.cmds.clone(), rule: .NonZero })
+                own.ops.push(.Concat { m: back })
+                let _ = put_fill(rect_cmds(0.0, 0.0, s.page.w, s.page.h), .NonZero, s.back, Canvas { w: s.page.w, h: s.page.h }, .Plain, mut own)
+                own.ops.push(.Restore)
+            }
+        }
+    } else if share && shared.w > 0.0 {
+        if inverse_of(p.m) is .Some(back) {
+            for o in g.outlines {
+                if o.shade is .None { continue }
+                own.ops.push(.Save)
+                own.ops.push(.Clip { cmds: o.cmds.clone(), rule: .NonZero })
+                own.ops.push(.Concat { m: page.concat(back, shared.m) })
+                let _ = put_fill(rect_cmds(0.0, 0.0, shared.w, shared.h), .NonZero, fill, Canvas { w: shared.w, h: shared.h }, o.shade, mut own)
+                own.ops.push(.Restore)
+            }
+        }
+    } else {
+        for o in g.outlines {
+            if o.shade is .None { continue }
+            // An overlay colours the fill, and the two together let nothing through.
+            if there(overlay) {
+                let over = fill_at(mut d, theme, fill_node(d, overlay), .None, .None)
+                let _ = put_fill(o.cmds, .NonZero, over, canvas, o.shade, mut own)
+                own.ops.push(.GroupStart { alpha: 1.0, blend: match attr(d, overlay, "blend") { "mult" => .Multiply, "screen" => .Screen, "darken" => .Darken, "lighten" => .Lighten, _ => .Normal } })
+            }
+            if !put_fill(o.cmds, .NonZero, fill, canvas, o.shade, mut own) { put_meta_fill(mut d, fill, o.cmds, canvas, mut b, mut own) }
+            if there(overlay) { own.ops.push(.GroupEnd) }
+        }
+    }
+    if photo is .Some(q) {
+        for o in g.outlines {
+            if o.shade is .None { continue }
+            if !put_fill(o.cmds, .NonZero, .Picture { p: q.clone() }, canvas, .Plain, mut own) { put_meta_fill(mut d, .Picture { p: q.clone() }, o.cmds, canvas, mut b, mut own) }
+        }
+    }
+    if line is .Some(l) {
+        for o in g.outlines { if o.stroke { put_line(o.cmds.clone(), l, canvas, mut own) } }
+    }
+    if own.ops.len() > 0 { merge(move own, p.m, mut s.page) }
+
+    let link = kid2(d, props_of(d, a), "cNvPr", "hlinkClick")
+    if there(link) {
+        let url = link_of(mut d, s, link)
+        if url.len() > 0 {
+            let q = moved_box(p.m, 0.0, 0.0, p.w, p.h)
+            s.page.links.push(page.Link { x: q.0, y: q.1, w: q.2, h: q.3, url })
+        }
+    }
+    if !has_text(d, body) { return }
+
+    let src = source_of(d, s, a, models, style, theme)
+    let tm = text_matrix(p)
+    let box = g.text
+    let placed = kid(d, a, "txXfrm")
+    if there(placed) {
+        // Its turn is on top of the shape's own.
+        let q = placement(d, placed, f)
+        let turned = placed_turn(d, placed, xfrm)
+        tm = page.concat(f.m, page.concat(about(q.x, q.y, turned, false, false), page.translate(q.x - q.w / 2.0, q.y - q.h / 2.0)))
+        box = Sides { r: q.w, b: q.h }
+    }
+    if attr_in(d, src.body, "upright") == "1" {
+        let c = page.apply(tm, p.w / 2.0, p.h / 2.0)
+        let side = std.f64.sin(turn).abs() > 0.7072
+        tm = page.translate(c.0 - (if side { p.h } else { p.w }) / 2.0, c.1 - (if side { p.w } else { p.h }) / 2.0)
+        if side { box = Sides { r: p.h, b: p.w } }
+    }
+    let _ = put_text(mut d, mut s, mut b, body, src, box, tm)
+}
+
+/// Whether what lies under a fill shows. The shadow of a picture that is not a full box is left out.
+priv fn see_through(f: Fill) -> bool {
+    match f {
+        .None => false
+        .Solid { color } => color.a < 0.99
+        .Shaded { g } => for x in g.steps { if x.color.a < 0.99 { break true } } else { false }
+        .Picture { p } => {
+            if p.blip.alpha < 0.99 { return true }
+            match p.blip.shown {
+                .Meta { .. } => true
+                .Bitmap { at } => at.clear
+            }
+        }
+    }
+}
+
+priv fn has_text(d: Deck, body: At) -> bool {
+    for p in kids(d, body, "p") { if there(kid(d, p, "r")) || there(kid(d, p, "fld")) || there(kid(d, p, "br")) || there(kid(d, p, "m")) { return true } }
+    false
+}
+
+priv fn inverse_of(m: page.Matrix) -> Option<page.Matrix> {
+    let det = m.a * m.d - m.b * m.c
+    if !det.is_finite() || det.abs() < 1.0e-9 { return .None }
+    .Some(page.Matrix { a: m.d / det, b: 0.0 - m.b / det, c: 0.0 - m.c / det, d: m.a / det, e: (m.c * m.f - m.d * m.e) / det, f: (m.b * m.e - m.a * m.f) / det })
+}
+
+/// Where a shape's text looks for what it does not say.
+priv fn source_of(d: Deck, s: Scene, a: At, models: Vec<At>, style: At, t: Theme) -> Source {
+    let src = Source {}
+    for m in models {
+        let body = kid(d, m, "txBody")
+        if there(kid(d, body, "bodyPr")) { src.body.push(kid(d, body, "bodyPr")) }
+        if there(kid(d, body, "lstStyle")) { src.lists.push(kid(d, body, "lstStyle")) }
+    }
+    src.near = src.lists.len()
+    let font = kid(d, style, "fontRef")
+    if there(font) {
+        src.color = color_in(d, t, font, .None)
+        src.major = attr_is(d, font, "idx", "major")
+        src.has_font = !attr_is(d, font, "idx", "none")
+    }
+    if has(d, a, "modelId") { if s.inks.lookup(attr(d, a, "modelId")) is .Some(c) { src.color = .Some(c) } }
+    let ph = kid2(d, props_of(d, a), "nvPr", "ph")
+    let kind = holder_kind(attr(d, ph, "type"))
+    if there(ph) && s.master is .Some(m) {
+        let styles = kid(d, root(d, m), "txStyles")
+        let own = kid(d, styles, if kind == "title" { "titleStyle" } else if kind == "body" { "bodyStyle" } else { "otherStyle" })
+        if there(own) { src.lists.push(own) }
+    }
+    if !there(ph) || (kind != "title" && kind != "body") { src.lists.push(kid(d, root(d, 0), "defaultTextStyle")) }
+    src
+}
+
+/// Tables, charts, diagrams and embedded objects.
+priv fn put_frame(mut d: Deck, mut s: Scene, mut b: layout.Book, a: At, f: Frame) needs { layout.FontFiles } {
+    let xfrm = kid(d, a, "xfrm")
+    for m in models_of(d, s, a) {
+        if there(kid(d, xfrm, "ext")) { break }
+        xfrm = kid(d, kid(d, m, "spPr"), "xfrm")
+    }
+    let p = placement(d, xfrm, f)
+    let data = kid2(d, a, "graphic", "graphicData")
+    let k = first(d, data)
+    while there(k) {
+        if named(d, k, "tbl") {
+            put_table(mut d, mut s, mut b, k, p)
+        } else if named(d, k, "chart") {
+            put_chart(mut d, mut s, mut b, k, p)
+        } else if named(d, k, "relIds") {
+            put_diagram(mut d, mut s, mut b, k, p)
+        } else if named(d, k, "AlternateContent") || named(d, k, "oleObj") || named(d, k, "pic") {
+            put_object(mut d, mut s, mut b, k, f, p, 0)
+        }
+        k = next(d, k)
+    }
+}
+
+/// Office 2007 keeps an object's picture in a drawing of an older kind, found by the shape's id.
+priv fn put_old_object(mut d: Deck, mut s: Scene, mut b: layout.Book, a: At, p: Placement) needs { layout.FontFiles } {
+    let id = attr(d, a, "spid")
+    if id.len() == 0 { return }
+    let .Some(part) = load(mut d, target_of_kind(mut d, a.part, "/vmlDrawing")) else { return }
+    for v in kids(d, root(d, part), "shape") {
+        if attr(d, v, "id") != id && attr(d, v, "spid") != id { continue }
+        let picture = kid(d, v, "imagedata")
+        let rel = attr(d, picture, "relid")
+        if rel.len() == 0 { rel = attr(d, picture, "id") }
+        let (path, _) = target_of(mut d, part, rel)
+        let shown: Shown = .Meta { path: path.clone() }
+        let is_meta = std.text.lower(path).ends_with("mf") && !is_bitmap(bytes_of(d, path))
+        if !is_meta {
+            let .Some(at) = picture_of(mut d, path, []) else { return }
+            shown = .Bitmap { at }
+        }
+        let own = page.Page { w: 1.0, h: 1.0 }
+        let fill: Fill = .Picture { p: Photo { blip: Blip { shown } } }
+        let area = Canvas { w: p.w, h: p.h }
+        let sheet = rect_cmds(0.0, 0.0, p.w, p.h)
+        if !put_fill(sheet, .NonZero, fill, area, .Plain, mut own) { put_meta_fill(mut d, fill, sheet, area, mut b, mut own) }
+        merge(move own, p.m, mut s.page)
+        return
+    }
+}
+
+/// The picture that stands for an embedded object.
+priv fn put_object(mut d: Deck, mut s: Scene, mut b: layout.Book, a: At, f: Frame, p: Placement, depth: u64) needs { layout.FontFiles } {
+    if depth > 4 { return }
+    if named(d, a, "pic") { return put_shape(mut d, mut s, mut b, a, f, Shared {}) }
+    if named(d, a, "oleObj") {
+        if there(kid(d, a, "pic")) { put_shape(mut d, mut s, mut b, kid(d, a, "pic"), f, Shared {}) } else { put_old_object(mut d, mut s, mut b, a, p) }
+        return
+    }
+    let old = kid2(d, a, "Fallback", "oleObj")
+    if there(kid(d, old, "pic")) { return put_object(mut d, mut s, mut b, old, f, p, depth + 1) }
+    put_object(mut d, mut s, mut b, kid2(d, a, "Choice", "oleObj"), f, p, depth + 1)
+}
+
+/// Reads which colour the text of each shape gets, through the diagram's colour part.
+priv fn diagram_inks(mut d: Deck, mut s: Scene, a: At, model: u32) {
+    s.inks = Map.new<str, Color>()
+    let (path, _) = target_of(mut d, a.part, attr(d, a, "cs"))
+    let .Some(part) = load(mut d, path) else { return }
+    let labels: Map<str, Color> = Map.new<str, Color>()
+    for l in kids(d, root(d, part), "styleLbl") { if color_in(d, s.theme, kid(d, l, "txFillClrLst"), .None) is .Some(c) { labels.insert(attr(d, l, "name"), c) } }
+    for pt in kids(d, kid(d, root(d, model), "ptLst"), "pt") {
+        if labels.lookup(attr(d, kid(d, pt, "prSet"), "presStyleLbl")) is .Some(c) { s.inks.insert(attr(d, pt, "modelId"), c) }
+    }
+}
+
+/// Diagrams are saved with a drawing of what they last looked like.
+priv fn put_diagram(mut d: Deck, mut s: Scene, mut b: layout.Book, a: At, p: Placement) needs { layout.FontFiles } {
+    let (data, _) = target_of(mut d, a.part, attr(d, a, "dm"))
+    let drawing = ""
+    let model = load(mut d, data)
+    if model is .Some(part) {
+        for x in kids(d, kid(d, root(d, part), "extLst"), "ext") {
+            let id = attr(d, kid(d, x, "dataModelExt"), "relId")
+            if id.len() > 0 { drawing = target_of(mut d, a.part, id).0 }
+        }
+    }
+    if model is .Some(part) {
+        let theme = s.theme.clone()
+        let top = root(d, part)
+        let own = page.Page { w: 1.0, h: 1.0 }
+        let area = Canvas { w: p.w, h: p.h }
+        let sheet = rect_cmds(0.0, 0.0, p.w, p.h)
+        let _ = put_fill(sheet, .NonZero, fill_at(mut d, theme, fill_node(d, kid(d, top, "bg")), .None, .None), area, .Plain, mut own)
+        if line_from(mut d, theme, [kid2(d, top, "whole", "ln")], .None, .None) is .Some(l) { put_line(move sheet, l, area, mut own) }
+        merge(move own, p.m, mut s.page)
+    }
+    if drawing.len() == 0 { drawing = target_of_kind(mut d, a.part, "/diagramDrawing") }
+    if load(mut d, drawing) is .Some(part) {
+        let tree = kid(d, root(d, part), "spTree")
+        if there(kid(d, tree, "sp")) || there(kid(d, tree, "grpSp")) || there(kid(d, tree, "pic")) || there(kid(d, tree, "cxnSp")) {
+            if model is .Some(m) { diagram_inks(mut d, mut s, a, m) }
+            put_tree(mut d, mut s, mut b, tree, Frame { m: p.m }, false, Shared {}, 1)
+            return
+        }
+    }
+    // Without the drawing, at least the words.
+    let .Some(part) = model else { return }
+    let bodies: Vec<At> = []
+    for pt in kids(d, kid(d, root(d, part), "ptLst"), "pt") {
+        if bodies.len() < 40 && has_text(d, kid(d, pt, "t")) { bodies.push(kid(d, pt, "t")) }
+    }
+    if bodies.len() == 0 { return }
+    let n = bodies.len().to_f64()
+    let across = std.f64.clamp(std.f64.round(std.f64.sqrt(n * p.w / std.f64.max(p.h, 1.0) / 1.6)), 1.0, n)
+    let down = std.f64.ceil(n / across)
+    let cell_w = p.w / across
+    let cell_h = p.h / down
+    let accent = scheme_color(s.theme, b"accent1") ?? BLACK
+    let body = snippet(mut d, "<bodyPr anchor='ctr'><normAutofit/></bodyPr>")
+    let list = snippet(mut d, "<lstStyle><lvl1pPr algn='ctr'><defRPr sz='2400'/></lvl1pPr></lstStyle>")
+    for i in 0..bodies.len() {
+        let x = cell_w * (i.to_f64() - across * std.f64.floor(i.to_f64() / across))
+        let y = cell_h * std.f64.floor(i.to_f64() / across)
+        let q = Sides { l: x + cell_w * 0.03, t: y + cell_h * 0.05, r: x + cell_w * 0.97, b: y + cell_h * 0.95 }
+        let own = page.Page { w: 1.0, h: 1.0 }
+        let _ = put_fill(rect_cmds(q.l, q.t, q.r - q.l, q.b - q.t), .NonZero, .Solid { color: accent }, Canvas { w: p.w, h: p.h }, .Plain, mut own)
+        merge(move own, p.m, mut s.page)
+        let src = Source { body: [body], lists: [list, kid(d, root(d, 0), "defaultTextStyle")], near: 1, color: scheme_color(s.theme, b"lt1") }
+        let _ = put_text(mut d, mut s, mut b, bodies[i], src, q, p.m)
+    }
+}

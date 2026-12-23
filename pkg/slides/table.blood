@@ -1,0 +1,272 @@
+/// Tables and their styles.
+namespace slides
+
+priv struct Cell {
+    node: At
+    row: u64
+    col: u64
+    rows: u64 = 1
+    cols: u64 = 1
+    /// Style parts that apply, the strongest first.
+    parts: Vec<At> = []
+    src: Source = Source {}
+}
+
+priv const MAX_CELLS: u64 = 40_000
+
+/// The style a table names: from the file, or built in.
+priv fn table_style(mut d: Deck, id: str) -> At {
+    if id.len() == 0 { return At {} }
+    let path = target_of_kind(mut d, 0, "/tableStyles")
+    if load(mut d, path) is .Some(part) {
+        for x in kids(d, root(d, part), "tblStyle") { if attr_is(d, x, "styleId", id) { return x } }
+    }
+    let bare = id.replace("{", "").replace("}", "")
+    for row in STYLE_IDS {
+        if row.0 != bare { continue }
+        let accent = if row.2 == 0 { "dk1" } else { "accent${row.2}" }
+        let after = "accent${row.2 % 6 + 1}"
+        let text = STYLE_LOOKS[row.1].replace("@@", after).replace("@", accent)
+        return snippet(mut d, "<tblStyle>$text</tblStyle>")
+    }
+    At {}
+}
+
+/// The parts of a style that touch a cell, the strongest first.
+priv fn parts_for(d: Deck, style: At, look: At, row: u64, col: u64, rows: u64, cols: u64) -> Vec<At> {
+    let out: Vec<At> = []
+    if !there(style) { return out }
+    let head = on(d, look, "firstRow", false)
+    let foot = on(d, look, "lastRow", false)
+    let left = on(d, look, "firstCol", false)
+    let right = on(d, look, "lastCol", false)
+    let is_head = head && row == 0
+    let is_foot = foot && row + 1 == rows && rows > 1
+    let is_left = left && col == 0
+    let is_right = right && col + 1 == cols
+    let names: Vec<str> = []
+    if is_head && is_left { names.push("nwCell") }
+    if is_head && is_right { names.push("neCell") }
+    if is_foot && is_left { names.push("swCell") }
+    if is_foot && is_right { names.push("seCell") }
+    if is_head { names.push("firstRow") }
+    if is_foot { names.push("lastRow") }
+    if is_left { names.push("firstCol") }
+    if is_right { names.push("lastCol") }
+    if on(d, look, "bandRow", false) && !is_head && !is_foot { names.push(if (row - (if head { 1 } else { 0 })) % 2 == 0 { "band1H" } else { "band2H" }) }
+    if on(d, look, "bandCol", false) && !is_left && !is_right { names.push(if (col - (if left { 1 } else { 0 })) % 2 == 0 { "band1V" } else { "band2V" }) }
+    names.push("wholeTbl")
+    for n in names {
+        let k = kid(d, style, n)
+        if there(k) { out.push(k) }
+    }
+    out
+}
+
+/// A style's line for one side: `ln` outright or a reference to the theme's.
+priv fn styled_line(mut d: Deck, t: Theme, part: At, side: str) -> (bool, Option<Line>) {
+    let k = kid(d, kid2(d, part, "tcStyle", "tcBdr"), side)
+    if !there(k) { return (false, .None) }
+    let own = kid(d, k, "ln")
+    if there(own) { return (there(fill_node(d, own)), line_from(mut d, t, [own], .None, .None)) }
+    let r = kid(d, k, "lnRef")
+    let i = style_index(d, r)
+    if i == 0 { return (there(r), .None) }
+    (true, line_from(mut d, t, [theme_entry(d, t, "lnStyleLst", i - 1)], color_in(d, t, r, .None), .None))
+}
+
+/// The line on one side of a cell: 0 left, 1 right, 2 top, 3 bottom.
+priv fn side_line(mut d: Deck, t: Theme, c: Cell, side: u64, rows: u64, cols: u64) -> (bool, Option<Line>) {
+    let own = kid(d, kid(d, c.node, "tcPr"), ["lnL", "lnR", "lnT", "lnB"][side])
+    if there(fill_node(d, own)) { return (true, line_from(mut d, t, [own], .None, .None)) }
+    let outer = match side { 0 => c.col == 0, 1 => c.col + c.cols >= cols, 2 => c.row == 0, _ => c.row + c.rows >= rows }
+    let name = ["left", "right", "top", "bottom"][side].clone()
+    let inner = if side < 2 { "insideV" } else { "insideH" }
+    for i in 0..c.parts.len() {
+        let whole = named(d, c.parts[i], "wholeTbl")
+        // Only the edges of the part a line belongs to show it; inside it is the inner line.
+        let edge = if whole { outer } else { part_edge(d, c.parts[i], side, outer) }
+        let got = styled_line(mut d, t, c.parts[i], if edge { name } else { inner })
+        if got.0 { return (true, got.1) }
+    }
+    (false, .None)
+}
+
+priv fn part_edge(d: Deck, part: At, side: u64, outer: bool) -> bool {
+    let n = name_at(d, part)
+    if n == "firstRow" || n == "lastRow" || n == "band1H" || n == "band2H" { return side >= 2 || outer }
+    if n == "firstCol" || n == "lastCol" || n == "band1V" || n == "band2V" { return side < 2 || outer }
+    true
+}
+
+priv fn put_table(mut d: Deck, mut s: Scene, mut b: layout.Book, a: At, p: Placement) needs { layout.FontFiles } {
+    let t = s.theme.clone()
+    let look = kid(d, a, "tblPr")
+    let own_style = kid(d, look, "tableStyle")
+    let style = if there(own_style) { own_style } else { table_style(mut d, text_in(d, kid(d, look, "tableStyleId")).trim()) }
+    let xs: Vec<f64> = [0.0]
+    for g in kids(d, kid(d, a, "tblGrid"), "gridCol") {
+        if xs.len() > 1000 { break }
+        xs.push(xs[xs.len() - 1] + std.f64.max(points(d, g, "w", 0.0), 0.0))
+    }
+    let cols = xs.len() - 1
+    if cols == 0 { return }
+    let rows = kids(d, a, "tr")
+    if rows.len() > 5000 { rows.truncate(5000) }
+    let fallback = kid(d, root(d, 0), "defaultTextStyle")
+    let cells: Vec<Cell> = []
+    let heights: Vec<f64> = []
+    for r in 0..rows.len() {
+        heights.push(std.f64.max(points(d, rows[r], "h", 0.0), 0.0))
+        let col: u64 = 0
+        for tc in kids(d, rows[r], "tc") {
+            if col >= cols || cells.len() >= MAX_CELLS { break }
+            if !on(d, tc, "hMerge", false) && !on(d, tc, "vMerge", false) {
+                let c = Cell { node: tc, row: r, col }
+                c.cols = std.num.min<u64>(sane(num_or(d, tc, "gridSpan", 1.0), 1.0, 1000.0).to_u64(), cols - col)
+                c.rows = std.num.min<u64>(sane(num_or(d, tc, "rowSpan", 1.0), 1.0, 5000.0).to_u64(), rows.len() - r)
+                c.parts = parts_for(d, style, look, r, col, rows.len(), cols)
+                c.src = Source { body: [kid2(d, tc, "txBody", "bodyPr")], lists: [kid2(d, tc, "txBody", "lstStyle"), fallback], near: 1 }
+                for part in c.parts {
+                    let tx = kid(d, part, "tcTxStyle")
+                    if !there(tx) { continue }
+                    if c.src.color.is_none() {
+                        c.src.color = color_in(d, t, tx, .None)
+                        if c.src.color.is_none() { c.src.color = color_in(d, t, kid(d, tx, "fontRef"), .None) }
+                    }
+                    if c.src.bold.is_none() && has(d, tx, "b") && !attr_is(d, tx, "b", "def") { c.src.bold = .Some(on(d, tx, "b", false)) }
+                    if c.src.italic.is_none() && has(d, tx, "i") && !attr_is(d, tx, "i", "def") { c.src.italic = .Some(on(d, tx, "i", false)) }
+                    if !c.src.has_font && there(kid(d, tx, "fontRef")) {
+                        c.src.has_font = true
+                        c.src.major = attr_is(d, kid(d, tx, "fontRef"), "idx", "major")
+                    }
+                }
+                cells.push(c)
+            }
+            col += 1
+        }
+    }
+
+    // Rows grow to hold their text; cells over several rows ask the last for what is missing.
+    let needs_h: Vec<f64> = []
+    let keep = s.para
+    for c in cells {
+        let pr = kid(d, c.node, "tcPr")
+        let sides = margins(d, pr)
+        let way = attr(d, pr, "vert")
+        let need: f64 = 0.0
+        if way.len() == 0 || way == "horz" { need = text_height(mut d, mut s, mut b, kid(d, c.node, "txBody"), c.src, xs[c.col + c.cols] - xs[c.col] - sides.l - sides.r) + sides.t + sides.b }
+        needs_h.push(need)
+        if c.rows == 1 { heights[c.row] = std.f64.max(heights[c.row], need) }
+    }
+    for i in 0..cells.len() {
+        if cells[i].rows == 1 { continue }
+        let have: f64 = 0.0
+        for r in cells[i].row..cells[i].row + cells[i].rows { have += heights[r] }
+        if needs_h[i] > have { heights[cells[i].row + cells[i].rows - 1] += needs_h[i] - have }
+    }
+    s.para = keep
+    let ys: Vec<f64> = [0.0]
+    for h in heights { ys.push(ys[ys.len() - 1] + h) }
+
+    let sheet = page.Page { w: 1.0, h: 1.0 }
+    let whole = Canvas { w: xs[cols], h: ys[rows.len()], turn: 0.0 }
+    let back = fill_node(d, look)
+    if !there(back) { back = fill_node(d, kid2(d, style, "tblBg", "fill")) }
+    if there(back) {
+        let f = fill_at(mut d, t, back, .None, .None)
+        let _ = put_fill(rect_cmds(0.0, 0.0, whole.w, whole.h), .NonZero, f, whole, .Plain, mut sheet)
+    } else if there(kid2(d, style, "tblBg", "fillRef")) {
+        let f = themed_fill(mut d, t, kid2(d, style, "tblBg", "fillRef"))
+        let _ = put_fill(rect_cmds(0.0, 0.0, whole.w, whole.h), .NonZero, f, whole, .Plain, mut sheet)
+    }
+    let turn = on(d, look, "rtl", false)
+    let boxes: Vec<Sides> = []
+    for c in cells {
+        let x0 = xs[c.col]
+        let x1 = xs[c.col + c.cols]
+        if turn {
+            x0 = xs[cols] - xs[c.col + c.cols]
+            x1 = xs[cols] - xs[c.col]
+        }
+        boxes.push(Sides { l: x0, t: ys[c.row], r: x1, b: ys[c.row + c.rows] })
+    }
+    for i in 0..cells.len() {
+        let q = boxes[i]
+        let own = fill_node(d, kid(d, cells[i].node, "tcPr"))
+        let f: Fill = .None
+        if there(own) { f = fill_at(mut d, t, own, .None, .None) } else {
+            for part in cells[i].parts {
+                let look_fill = kid2(d, part, "tcStyle", "fill")
+                let r = kid2(d, part, "tcStyle", "fillRef")
+                if there(look_fill) {
+                    f = fill_at(mut d, t, fill_node(d, look_fill), .None, .None)
+                    break
+                }
+                if there(r) {
+                    f = themed_fill(mut d, t, r)
+                    break
+                }
+            }
+        }
+        let area = Canvas { x: q.l, y: q.t, w: q.r - q.l, h: q.b - q.t, turn: 0.0 }
+        let _ = put_fill(rect_cmds(q.l, q.t, area.w, area.h), .NonZero, f, area, .Plain, mut sheet)
+    }
+    // Lines last, so that no fill covers half of one.
+    let drawn: Map<str, bool> = Map.new<str, bool>()
+    let hidden: Map<str, bool> = Map.new<str, bool>()
+    for strong in [true, false] {
+        for i in 0..cells.len() {
+            let q = boxes[i]
+            for side in 0..4u64 {
+                let own = there(fill_node(d, kid(d, kid(d, cells[i].node, "tcPr"), ["lnL", "lnR", "lnT", "lnB"][side])))
+                if own != strong { continue }
+                let real = if turn && side < 2 { 1 - side } else { side }
+                let e: [f64; 4] = match real { 0 => [q.l, q.t, q.l, q.b], 1 => [q.r, q.t, q.r, q.b], 2 => [q.l, q.t, q.r, q.t], _ => [q.l, q.b, q.r, q.b] }
+                let key = "${e[0]} ${e[1]} ${e[2]} ${e[3]}"
+                let (said, line) = side_line(mut d, t, cells[i], side, rows.len(), cols)
+                if !said || drawn.contains(key) || (!strong && hidden.contains(key)) { continue }
+                if strong && line.is_none() {
+                    hidden.insert(move key, true)
+                    continue
+                }
+                drawn.insert(move key, true)
+                if line is .Some(l) { put_line([.Move { x: e[0], y: e[1] }, .Line { x: e[2], y: e[3] }], Line { cap: if l.dash.len() == 0 { .Square } else { .Butt }, ..l.clone() }, whole, mut sheet) }
+            }
+            if strong {
+                let pr = kid(d, cells[i].node, "tcPr")
+                if line_from(mut d, t, [kid(d, pr, "lnTlToBr")], .None, .None) is .Some(l) { put_line([.Move { x: q.l, y: q.t }, .Line { x: q.r, y: q.b }], l, whole, mut sheet) }
+                if line_from(mut d, t, [kid(d, pr, "lnBlToTr")], .None, .None) is .Some(l) { put_line([.Move { x: q.l, y: q.b }, .Line { x: q.r, y: q.t }], l, whole, mut sheet) }
+            }
+        }
+    }
+    merge(move sheet, p.m, mut s.page)
+    for i in 0..cells.len() {
+        let pr = kid(d, cells[i].node, "tcPr")
+        let sides = margins(d, pr)
+        put_cell(mut d, mut s, mut b, cells[i], pr, Sides { l: boxes[i].l + sides.l, t: boxes[i].t + sides.t, r: boxes[i].r - sides.r, b: boxes[i].b - sides.b }, text_matrix(p))
+    }
+}
+
+priv fn margins(d: Deck, pr: At) -> Sides { Sides { l: points(d, pr, "marL", 7.2), t: points(d, pr, "marT", 3.6), r: points(d, pr, "marR", 7.2), b: points(d, pr, "marB", 3.6) } }
+
+priv fn text_height(mut d: Deck, mut s: Scene, mut b: layout.Book, body: At, src: Source, width: f64) -> f64 needs { layout.FontFiles } {
+    let counts = Counts {}
+    let blocks: Vec<Block> = []
+    s.text_fills.clear()
+    for p in kids(d, body, "p") {
+        if blocks.len() >= MAX_PARAS { break }
+        blocks.push(paragraph(mut d, mut s, p, src, mut counts, false))
+    }
+    flow_height(flow_of(blocks, std.f64.max(width, 1.0), true, mut b))
+}
+
+priv fn put_cell(mut d: Deck, mut s: Scene, mut b: layout.Book, c: Cell, pr: At, area: Sides, m: page.Matrix) needs { layout.FontFiles } {
+    let body = kid(d, c.node, "txBody")
+    if !has_text(d, body) { return }
+    let src = c.src.clone()
+    // `tcPr` has the anchor and direction that `bodyPr` has elsewhere.
+    let doc = "<bodyPr lIns='0' tIns='0' rIns='0' bIns='0' anchor='${attr(d, pr, "anchor")}' anchorCtr='${attr(d, pr, "anchorCtr")}' vert='${attr(d, pr, "vert")}'/>"
+    src.body = [snippet(mut d, doc)]
+    let _ = put_text(mut d, mut s, mut b, body, src, area, m)
+}

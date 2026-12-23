@@ -1,0 +1,386 @@
+/// Pictures the file holds: reading them once per deck, and the changes slides make to them.
+namespace slides
+
+/// Larger pictures are scaled down on the way in, unless `Deck.most` says to sooner.
+pub const MAX_PICTURE: u64 = 12_000_000
+priv const MAX_DECODE: u64 = 268_000_000
+/// Patterns are drawn this many pixels to the dot, so that they stay sharp when enlarged.
+priv const DOT: u64 = 4
+
+/// A picture in the document, and how large it is in points when nothing says otherwise.
+@derive(Copy)
+priv struct Known { image: u32, w: f64, h: f64, clear: bool = false }
+
+priv enum Shown {
+    Bitmap { at: Known }
+    /// A Windows metafile, to be drawn with lines and shapes.
+    Meta { path: str }
+}
+
+/// What `a:blip` shows.
+priv struct Blip { shown: Shown, alpha: f64 = 1.0 }
+
+@derive(Copy)
+priv enum Change {
+    Gray
+    TwoLevels { at: f64 }
+    Duotone { dark: Color, light: Color }
+    Light { bright: f64, contrast: f64 }
+    Swap { from: Color, to: Color }
+    Fade { by: f64 }
+    /// Repeats it mirrored, for tiles that flip.
+    Mirror { x: bool, y: bool }
+}
+
+priv fn key_of(path: str, changes: Vec<Change>) -> str {
+    let s = path.clone()
+    for c in changes {
+        match c {
+            .Gray => s.push("|gray")
+            .TwoLevels { at } => s.push("|two $at")
+            .Duotone { dark, light } => s.push("|duo $dark $light")
+            .Light { bright, contrast } => s.push("|light $bright $contrast")
+            .Swap { from, to } => s.push("|swap $from $to")
+            .Fade { by } => s.push("|fade $by")
+            .Mirror { x, y } => s.push("|mirror $x $y")
+        }
+    }
+    s
+}
+
+/// Reads a `blip`. `more` are changes on top of those it asks for.
+priv fn blip_at(mut d: Deck, t: Theme, a: At, ph: Option<Color>, move more: Vec<Change>) -> Option<Blip> {
+    if !there(a) { return .None }
+    let id = attr(d, a, "embed")
+    let (path, outside) = target_of(mut d, a.part, id)
+    if path.len() == 0 || outside { return .None }
+    let alpha: f64 = 1.0
+    let changes: Vec<Change> = []
+    let k = first(d, a)
+    while there(k) {
+        match name_at(d, k) {
+            "alphaModFix" => { alpha *= unit(num_or(d, k, "amt", 100_000.0) / 100_000.0) }
+            "grayscl" => changes.push(.Gray)
+            "biLevel" => changes.push(.TwoLevels { at: num_or(d, k, "thresh", 50_000.0) / 100_000.0 })
+            "lum" => changes.push(.Light { bright: num_or(d, k, "bright", 0.0) / 100_000.0, contrast: num_or(d, k, "contrast", 0.0) / 100_000.0 })
+            "duotone" => {
+                let list = kids(d, k, "")
+                if list.len() >= 2 { changes.push(.Duotone { dark: color_at(d, t, list[0], ph) ?? BLACK, light: color_at(d, t, list[1], ph) ?? WHITE }) }
+            }
+            "clrChange" => {
+                let from = color_in(d, t, kid(d, k, "clrFrom"), ph)
+                let to = color_in(d, t, kid(d, k, "clrTo"), ph)
+                if from is .Some(f) && to is .Some(g) { changes.push(.Swap { from: f, to: g }) }
+            }
+            _ => {}
+        }
+        k = next(d, k)
+    }
+    changes.append_move(move more)
+    let low_path = std.text.lower(path)
+    if low_path.ends_with(".emf") || low_path.ends_with(".wmf") || low_path.ends_with(".emz") || low_path.ends_with(".wmz") {
+        // Some are pictures of another kind under that name.
+        if !is_bitmap(bytes_of(d, path)) { return .Some(Blip { shown: .Meta { path }, alpha }) }
+    }
+    if picture_of(mut d, path, changes) is .Some(at) { return .Some(Blip { shown: .Bitmap { at }, alpha }) }
+    // A drawing may come with a picture for older readers, or the other way round.
+    for x in kids(d, kid(d, a, "extLst"), "ext") {
+        let s = kid(d, x, "svgBlip")
+        if there(s) {
+            let id2 = attr(d, s, "embed")
+            let (other, _) = target_of(mut d, a.part, id2)
+            if picture_of(mut d, other, changes) is .Some(at) { return .Some(Blip { shown: .Bitmap { at }, alpha }) }
+        }
+    }
+    .None
+}
+
+/// The picture of a part, read and changed the first time it is asked for.
+priv fn picture_of(mut d: Deck, path: str, changes: Vec<Change>) -> Option<Known> {
+    if path.len() == 0 { return .None }
+    let key = key_of(path, changes)
+    if d.pictures.lookup_str(key) is .Some(k) { return k }
+    let data = bytes_of(d, path)
+    let found: Option<Known> = .None
+    if decode(data, d.most) is .Some(p) {
+        let (pw, ph, dx, dy) = p.1
+        let bitmap = move p.0
+        for c in changes { bitmap = apply_change(move bitmap, c) }
+        // Mirroring doubles the sides.
+        let w = pw * 72.0 / dx * (bitmap.w.to_f64() / p.2)
+        let h = ph * 72.0 / dy * (bitmap.h.to_f64() / p.3)
+        found = .Some(add_picture(mut d, move bitmap, w, h))
+    }
+    d.pictures.insert(move key, found)
+    found
+}
+
+priv fn add_picture(mut d: Deck, move p: page.Picture, w: f64, h: f64) -> Known {
+    let at = d.given + d.made.len().to_u32()
+    let clear = for i in 0..p.rgba.len() / 4 { if p.rgba[i * 4 + 3] < 250 { break true } } else { false }
+    d.made.push(move p)
+    Known { image: at, clear, w: sane(w, 0.01, 1.0e6), h: sane(h, 0.01, 1.0e6) }
+}
+
+priv fn is_bitmap(b: [u8]) -> bool { b.len() > 8 && (std.bytes.starts_with(b, b"\x89PNG") || std.bytes.starts_with(b, b"\xFF\xD8") || std.bytes.starts_with(b, b"GIF8")) }
+
+priv fn sane(x: f64, lo: f64, hi: f64) -> f64 { if x.is_nan() { lo } else { std.f64.clamp(x, lo, hi) } }
+
+/// The pixels; the size and dots per inch the file claims; and the size the pixels came out at.
+priv fn decode(data: [u8], most: u64) -> Option<(page.Picture, (f64, f64, f64, f64), f64, f64)> {
+    if data.len() < 8 { return .None }
+    if looks_like_svg(data) { return drawn_svg(data) }
+    let caps = image.Caps { max_pixels: MAX_DECODE }
+    let .Some(head) = image.probe(data, caps) else { return tiff(data) }
+    let px = head.w.to_u64() * head.h.to_u64()
+    let dpi = resolution(data)
+    let got: Option<image.Image> = .None
+    if head.format == image.Format.Jpeg {
+        let scale: u32 = if px > MAX_PICTURE * 16 { 1 } else if px > MAX_PICTURE * 4 { 2 } else if px > MAX_PICTURE { 4 } else { 8 }
+        got = (try image.jpeg_decode(data, caps, scale)).ok()
+    } else { got = (try image.decode(data, caps)).ok() }
+    if got is .Some(big) {
+        let have = big.w.to_u64() * big.h.to_u64()
+        if have > most {
+            let k = std.f64.sqrt(most.to_f64() / have.to_f64())
+            let small = (try image.resample(big, std.num.max<u32>((big.w.to_f64() * k).to_u32(), 1), std.num.max<u32>((big.h.to_f64() * k).to_u32(), 1), .Bilinear)).ok()
+            if small.is_some() { got = move small }
+        }
+    }
+    let .Some(i) = got else { return .None }
+    if i.w == 0 || i.h == 0 || i.pixels.len() != i.w.to_u64() * i.h.to_u64() * 4 { return .None }
+    let w = i.w.to_f64()
+    let h = i.h.to_f64()
+    .Some((page.Picture { w: i.w, h: i.h, rgba: i.pixels }, (head.w.to_f64(), head.h.to_f64(), dpi.0, dpi.1), w, h))
+}
+
+priv fn looks_like_svg(data: [u8]) -> bool {
+    let head = data[0..std.num.min<u64>(data.len(), 1024)]
+    if head[0] != '<' && head[0] != 0xEF && head[0] != ' ' && head[0] != '\n' { return false }
+    std.text.from_utf8_lossy(head).contains("<svg")
+}
+
+priv fn drawn_svg(data: [u8]) -> Option<(page.Picture, (f64, f64, f64, f64), f64, f64)> {
+    let .Ok(v) = try svg.probe_svg_viewport(data, 0, 0) else { return .None }
+    if v.width == 0 || v.height == 0 || v.width > 20_000 || v.height > 20_000 { return .None }
+    let k = std.f64.max(1600.0 / std.num.max<u64>(v.width, v.height).to_f64(), 0.1)
+    let w = std.num.max<u64>((v.width.to_f64() * k).to_u64(), 1)
+    let h = std.num.max<u64>((v.height.to_f64() * k).to_u64(), 1)
+    let .Ok(s) = try svg.render(data, w, h) else { return .None }
+    .Some((page.Picture { w: w.to_u32(), h: h.to_u32(), rgba: s.pixels }, (v.width.to_f64(), v.height.to_f64(), 96.0, 96.0), w.to_f64(), h.to_f64()))
+}
+
+/// Dots per inch as a PNG or JPEG states them, 96 if it does not.
+priv fn resolution(b: [u8]) -> (f64, f64) {
+    let none = (96.0f64, 96.0f64)
+    if b[0] == 0x89 {
+        let at: u64 = 8
+        while at + 20 < b.len() {
+            let n = std.bytes.load_u32_be(b, at).to_u64()
+            if std.bytes.eq(b[at + 4..at + 8], b"pHYs") {
+                let x = std.bytes.load_u32_be(b, at + 8).to_f64() * 0.0254
+                let y = std.bytes.load_u32_be(b, at + 12).to_f64() * 0.0254
+                return if b[at + 16] == 1 && x > 10.0 && y > 10.0 { (std.f64.round(x), std.f64.round(y)) } else { none }
+            }
+            if std.bytes.eq(b[at + 4..at + 8], b"IDAT") { return none }
+            at += n + 12
+        }
+    }
+    if b[0] == 0xFF && b.len() > 18 && std.bytes.eq(b[6..10], b"JFIF") {
+        let times = if b[13] == 1 { 1.0 } else if b[13] == 2 { 2.54 } else { 0.0 }
+        let x = std.bytes.load_u16_be(b, 14).to_f64() * times
+        let y = std.bytes.load_u16_be(b, 16).to_f64() * times
+        if x > 10.0 && y > 10.0 { return (x, y) }
+    }
+    none
+}
+
+/// Uncompressed and PackBits TIFF of 8 bits a channel, which Mac writers put in slides.
+priv fn tiff(b: [u8]) -> Option<(page.Picture, (f64, f64, f64, f64), f64, f64)> {
+    let big = b[0] == 'M' && b[1] == 'M'
+    if !big && !(b[0] == 'I' && b[1] == 'I') { return .None }
+    let dir = word32(b, 4, big)
+    if dir + 2 > b.len() { return .None }
+    let n = word16(b, dir, big)
+    let w: u64 = 0
+    let h: u64 = 0
+    let packing: u64 = 1
+    let ink: u64 = 2
+    let per: u64 = 1
+    let bits: u64 = 1
+    let strips: (u64, u64, u64) = (0, 0, 4)
+    let sizes: (u64, u64, u64) = (0, 0, 4)
+    let predictor: u64 = 1
+    for i in 0..n {
+        let at = dir + 2 + i * 12
+        if at + 12 > b.len() { break }
+        let kind = word16(b, at + 2, big)
+        let count = word32(b, at + 4, big)
+        let size: u64 = if kind == 3 { 2 } else if kind == 1 { 1 } else { 4 }
+        let place = if count > 0x1000_0000 { return .None } else if count * size <= 4 { at + 8 } else { word32(b, at + 8, big) }
+        let one = if place + size > b.len() { 0 } else if size == 2 { word16(b, place, big) } else if size == 1 { b[place].to_u64() } else { word32(b, place, big) }
+        match word16(b, at, big) {
+            256 => { w = one }
+            257 => { h = one }
+            258 => { bits = one }
+            259 => { packing = one }
+            262 => { ink = one }
+            273 => { strips = (place, count, size) }
+            277 => { per = one }
+            279 => { sizes = (place, count, size) }
+            317 => { predictor = one }
+            _ => {}
+        }
+    }
+    if w == 0 || h == 0 || w * h > MAX_PICTURE * 4 || bits != 8 || per == 0 || per > 8 || (packing != 1 && packing != 32_773) || ink > 2 || predictor != 1 { return .None }
+    let raw: Vec<u8> = Vec.with_capacity<u8>(w * h * per)
+    let want = w * h * per
+    for i in 0..strips.1 {
+        let from = item(b, strips, i, big)
+        let len = item(b, sizes, i, big)
+        if from >= b.len() || raw.len() >= want { break }
+        let end = std.num.min<u64>(b.len(), from + len)
+        if packing == 1 {
+            for c in b[from..end] { raw.push(c) }
+            continue
+        }
+        let at = from
+        while at < end && raw.len() < want {
+            let c = b[at].to_u64()
+            at += 1
+            if c < 128 {
+                for k in at..std.num.min<u64>(at + c + 1, end) { raw.push(b[k]) }
+                at += c + 1
+            } else if c > 128 && at < end {
+                for _ in 0..257 - c { raw.push(b[at]) }
+                at += 1
+            }
+        }
+    }
+    while raw.len() < want { raw.push(0) }
+    let out: Vec<u8> = Vec.with_capacity<u8>(w * h * 4)
+    let rgb = ink == 2 && per >= 3
+    for i in 0..w * h {
+        for k in 0u64..3u64 {
+            let v = raw[i * per + (if rgb { k } else { 0 })]
+            out.push(if ink == 0 { 255 - v } else { v })
+        }
+        out.push(if rgb && per >= 4 { raw[i * per + 3] } else { 255 })
+    }
+    .Some((page.Picture { w: w.to_u32(), h: h.to_u32(), rgba: out }, (w.to_f64(), h.to_f64(), 72.0, 72.0), w.to_f64(), h.to_f64()))
+}
+
+priv fn word16(b: [u8], at: u64, big: bool) -> u64 {
+    if at + 2 > b.len() { return 0 }
+    (if big { std.bytes.load_u16_be(b, at) } else { std.bytes.load_u16_le(b, at) }).to_u64()
+}
+priv fn word32(b: [u8], at: u64, big: bool) -> u64 {
+    if at + 4 > b.len() { return 0 }
+    (if big { std.bytes.load_u32_be(b, at) } else { std.bytes.load_u32_le(b, at) }).to_u64()
+}
+priv fn item(b: [u8], list: (u64, u64, u64), i: u64, big: bool) -> u64 {
+    if i >= list.1 { return 0 }
+    if list.2 == 2 { word16(b, list.0 + i * 2, big) } else { word32(b, list.0 + i * 4, big) }
+}
+
+priv fn each(mut p: page.Picture, f: Color -> Color) {
+    let n = p.rgba.len() / 4
+    let last: u32 = 0
+    let made: u32 = 0
+    for i in 0..n {
+        let v = std.bytes.load_u32_le(p.rgba, i * 4)
+        if i == 0 || v != last {
+            last = v
+            let c = f(Color { r: p.rgba[i * 4].to_f64() / 255.0, g: p.rgba[i * 4 + 1].to_f64() / 255.0, b: p.rgba[i * 4 + 2].to_f64() / 255.0, a: p.rgba[i * 4 + 3].to_f64() / 255.0 })
+            let o = rgba8(c)
+            made = o.r.to_u32() | (o.g.to_u32() << 8) | (o.b.to_u32() << 16) | (o.a.to_u32() << 24)
+        }
+        p.rgba[i * 4] = made.to_u8()
+        p.rgba[i * 4 + 1] = (made >> 8).to_u8()
+        p.rgba[i * 4 + 2] = (made >> 16).to_u8()
+        p.rgba[i * 4 + 3] = (made >> 24).to_u8()
+    }
+}
+
+priv fn luma(c: Color) -> f64 { 0.299 * c.r + 0.587 * c.g + 0.114 * c.b }
+
+priv fn apply_change(move p: page.Picture, c: Change) -> page.Picture {
+    match c {
+        .Gray => each(mut p) { x => Color { r: luma(x), g: luma(x), b: luma(x), a: x.a } }
+        .TwoLevels { at } => each(mut p) { x => if luma(x) >= at { Color { a: x.a, ..WHITE } } else { Color { a: x.a, ..BLACK } } }
+        .Duotone { dark, light } => each(mut p) { x => mixed(dark, light, luma(x), x.a) }
+        .Light { bright, contrast } => {
+            let k = if contrast >= 0.0 { 1.0 / std.f64.max(1.0 - contrast, 0.01) } else { 1.0 + contrast }
+            // Low contrast weakens brightness too: that is how washed-out pictures stay visible.
+            let more = 0.5 + bright * (if k < 1.0 { (1.0 + k) / 2.0 } else { 1.0 })
+            each(mut p) { x => Color { r: (x.r - 0.5) * k + more, g: (x.g - 0.5) * k + more, b: (x.b - 0.5) * k + more, a: x.a } }
+        }
+        .Swap { from, to } => {
+            let f = rgba8(from)
+            each(mut p) { x =>
+                let v = rgba8(x)
+                if v.r == f.r && v.g == f.g && v.b == f.b { Color { a: x.a * to.a, ..to } } else { x }
+            }
+        }
+        .Fade { by } => each(mut p) { x => Color { a: x.a * by, ..x } }
+        .Mirror { x, y } => return mirrored(p, x, y)
+    }
+    p
+}
+
+priv fn mixed(a: Color, b: Color, t: f64, alpha: f64) -> Color { Color { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: alpha } }
+
+priv fn mirrored(p: page.Picture, x: bool, y: bool) -> page.Picture {
+    let w = p.w.to_u64()
+    let h = p.h.to_u64()
+    let nw = if x { w * 2 } else { w }
+    let nh = if y { h * 2 } else { h }
+    let out: Vec<u8> = Vec.with_capacity<u8>(nw * nh * 4)
+    for j in 0..nh {
+        let sy = if j < h { j } else { nh - 1 - j }
+        for i in 0..nw {
+            let sx = if i < w { i } else { nw - 1 - i }
+            for k in 0..4u64 { out.push(p.rgba[(sy * w + sx) * 4 + k]) }
+        }
+    }
+    page.Picture { w: nw.to_u32(), h: nh.to_u32(), rgba: out }
+}
+
+/// Eight rows of eight dots for each preset pattern, the leftmost dot in the highest bit.
+priv const PATTERNS: [(str, u64); 54] = [
+    ("pct5", 0x80000000_08000000), ("pct10", 0x80000800_80000800), ("pct20", 0x88002200_88002200), ("pct25", 0x88228822_88228822),
+    ("pct30", 0xaa44aa11_aa44aa11), ("pct40", 0xaa55aa51_aa55aa15), ("pct50", 0xaa55aa55_aa55aa55), ("pct60", 0xee55bb55_ee55bb55),
+    ("pct70", 0x77dd77dd_77dd77dd), ("pct75", 0x77ffddff_77ffddff), ("pct80", 0xeffffeff_effffeff), ("pct90", 0xfffffff7_ffffff7f),
+    ("horz", 0xff000000_00000000), ("vert", 0x80808080_80808080), ("ltHorz", 0xff000000_ff000000), ("ltVert", 0x88888888_88888888),
+    ("dkHorz", 0xffff0000_ffff0000), ("dkVert", 0xcccccccc_cccccccc), ("narHorz", 0xff00ff00_ff00ff00), ("narVert", 0xaaaaaaaa_aaaaaaaa),
+    ("dashHorz", 0xf0000000_0f000000), ("dashVert", 0x80808080_08080808), ("cross", 0xff808080_80808080), ("dnDiag", 0x80402010_08040201),
+    ("upDiag", 0x01020408_10204080), ("ltDnDiag", 0x88442211_88442211), ("ltUpDiag", 0x11224488_11224488), ("dkDnDiag", 0xcc663399_cc663399),
+    ("dkUpDiag", 0x3366cc99_3366cc99), ("wdDnDiag", 0xc1e07038_1c0e0783), ("wdUpDiag", 0xc183070e_1c3870e0), ("dashDnDiag", 0x00008844_22110000),
+    ("dashUpDiag", 0x00001122_44880000), ("diagCross", 0x81422418_18244281), ("smCheck", 0x99666699_99666699), ("lgCheck", 0xf0f0f0f0_0f0f0f0f),
+    ("smGrid", 0xff888888_ff888888), ("lgGrid", 0xff808080_80808080), ("dotGrid", 0xaa008000_80008000), ("smConfetti", 0x08800110_40020420),
+    ("lgConfetti", 0xb130031b_d8c00c8d), ("horzBrick", 0xff808080_ff080808), ("diagBrick", 0x01020408_18244281), ("solidDmnd", 0x10387cfe_7c381000),
+    ("openDmnd", 0x82442810_28448201), ("dotDmnd", 0x80002200_08002200), ("plaid", 0xaa55aa55_f0f0f0f0), ("sphere", 0x77898f8f_7798f8f8),
+    ("weave", 0x88542245_88142251), ("divot", 0x00100810_00800180), ("shingle", 0x03844830_0c020101), ("wave", 0x001825c0_001825c0),
+    ("trellis", 0xff66ff99_ff66ff99), ("zigZag", 0x81422418_81422418),
+]
+
+priv fn pattern_picture(mut d: Deck, name: [u8], ink: Color, back: Color) -> Known {
+    let bits: u64 = 0xaa55aa55_aa55aa55
+    for p in PATTERNS { if std.bytes.eq(p.0, name) { bits = p.1 } }
+    let key = "pattern $bits $ink $back"
+    if d.pictures.lookup_str(key) is .Some(k) { if k is .Some(known) { return known } }
+    let side = 8 * DOT
+    let rgba: Vec<u8> = Vec.with_capacity<u8>(side * side * 4)
+    for y in 0..side {
+        for x in 0..side {
+            let c = rgba8(if (bits >> (63 - (y / DOT * 8 + x / DOT))) & 1 == 1 { ink } else { back })
+            rgba.push(c.r)
+            rgba.push(c.g)
+            rgba.push(c.b)
+            rgba.push(c.a)
+        }
+    }
+    let known = add_picture(mut d, page.Picture { w: side.to_u32(), h: side.to_u32(), rgba }, 6.0, 6.0)
+    d.pictures.insert(move key, .Some(known))
+    known
+}

@@ -1,0 +1,505 @@
+/// Fills, lines, arrowheads and shadows, and how they go onto the page.
+namespace slides
+
+@derive(Copy)
+priv struct Step { at: f64, color: Color }
+
+priv struct Gradient {
+    steps: Vec<Step>
+    /// Degrees clockwise from left-to-right, for the straight kind.
+    angle: f64 = 0.0
+    scaled: bool = false
+    /// Runs outwards from `inner` instead.
+    path: bool = false
+    round: bool = false
+    inner: Sides = Sides {}
+    turns: bool = true
+}
+
+@derive(Copy)
+priv struct Tiling { x: f64, y: f64, sx: f64, sy: f64, across: f64, down: f64 }
+
+priv struct Photo {
+    blip: Blip
+    /// How much of each side is cut off, as a part of the whole.
+    crop: Sides = Sides {}
+    /// How far each side stays from the shape's.
+    inset: Sides = Sides {}
+    tile: Option<Tiling> = .None
+}
+
+priv enum Fill {
+    None
+    Solid { color: Color }
+    Shaded { g: Gradient }
+    Picture { p: Photo }
+}
+
+priv fn blank(f: Fill) -> bool { f is .None }
+
+priv fn is_fill(d: Deck, a: At) -> bool {
+    named(d, a, "solidFill") || named(d, a, "noFill") || named(d, a, "gradFill") || named(d, a, "blipFill") || named(d, a, "pattFill") || named(d, a, "grpFill")
+}
+
+/// The fill element inside `a`, or nothing.
+priv fn fill_node(d: Deck, a: At) -> At {
+    let k = first(d, a)
+    while there(k) && !is_fill(d, k) { k = next(d, k) }
+    k
+}
+
+priv fn sides_at(d: Deck, a: At) -> Sides {
+    Sides { l: part_of(d, a, "l"), t: part_of(d, a, "t"), r: part_of(d, a, "r"), b: part_of(d, a, "b") }
+}
+
+priv fn part_of(d: Deck, a: At, name: str) -> f64 { std.f64.clamp(num_or(d, a, name, 0.0) / 100_000.0, -100.0, 100.0) }
+
+/// Reads a fill element. `group` is what `grpFill` means here.
+priv fn fill_at(mut d: Deck, t: Theme, a: At, ph: Option<Color>, group: Fill) -> Fill {
+    if named(d, a, "solidFill") {
+        return if color_in(d, t, a, ph) is .Some(color) { .Solid { color } } else { .None }
+    }
+    if named(d, a, "gradFill") {
+        let g = Gradient { steps: [], turns: on(d, a, "rotWithShape", true) }
+        for s in kids(d, kid(d, a, "gsLst"), "gs") {
+            if g.steps.len() >= 100 { break }
+            if color_in(d, t, s, ph) is .Some(color) { g.steps.push(Step { at: unit(num_or(d, s, "pos", 0.0) / 100_000.0), color }) }
+        }
+        if g.steps.len() == 0 { return .None }
+        g.steps.sort_by { x, y => if x.at < y.at { .Less } else if x.at > y.at { .Greater } else { .Equal } }
+        if g.steps.len() == 1 { return .Solid { color: g.steps[0].color } }
+        let path = kid(d, a, "path")
+        if there(path) {
+            g.path = true
+            g.round = attr_is(d, path, "path", "circle")
+            let box = kid(d, path, "fillToRect")
+            g.inner = sides_at(d, box)
+        } else {
+            let line = kid(d, a, "lin")
+            g.angle = num_or(d, line, "ang", 0.0) / 60_000.0
+            g.scaled = on(d, line, "scaled", false)
+        }
+        return .Shaded { g }
+    }
+    if named(d, a, "pattFill") {
+        let ink = color_in(d, t, kid(d, a, "fgClr"), ph) ?? BLACK
+        let back = color_in(d, t, kid(d, a, "bgClr"), ph) ?? WHITE
+        let name = raw(d, a, "prst").to_vec()
+        let known = pattern_picture(mut d, name, ink, back)
+        return .Picture { p: Photo { blip: Blip { shown: .Bitmap { at: known } }, tile: .Some(Tiling { x: 0.0, y: 0.0, sx: 1.0, sy: 1.0, across: 0.0, down: 0.0 }) } }
+    }
+    if named(d, a, "blipFill") {
+        if photo_at(mut d, t, a, ph) is .Some(p) { return .Picture { p } }
+        return .None
+    }
+    if named(d, a, "grpFill") { return group.clone() }
+    .None
+}
+
+priv fn photo_at(mut d: Deck, t: Theme, a: At, ph: Option<Color>) -> Option<Photo> {
+    let tile = kid(d, a, "tile")
+    let more: Vec<Change> = []
+    let blip = kid(d, a, "blip")
+    if there(tile) {
+        let flip = raw(d, tile, "flip")
+        let x = std.bytes.eq(flip, b"x") || std.bytes.eq(flip, b"xy")
+        let y = std.bytes.eq(flip, b"y") || std.bytes.eq(flip, b"xy")
+        if x || y { more.push(.Mirror { x, y }) }
+        // A repeated picture is painted with, and paint has no transparency of its own.
+        let fade = num_or(d, kid(d, blip, "alphaModFix"), "amt", 100_000.0) / 100_000.0
+        if fade < 1.0 { more.push(.Fade { by: unit(fade) }) }
+    }
+    let .Some(b) = blip_at(mut d, t, blip, ph, move more) else { return .None }
+    let p = Photo { blip: b, crop: sides_at(d, kid(d, a, "srcRect")) }
+    if there(tile) {
+        let align = attr(d, tile, "algn")
+        let across = if align.contains("r") && align != "ctr" { 1.0 } else if align == "t" || align == "b" || align == "ctr" { 0.5 } else { 0.0 }
+        let down = if align.starts_with("b") { 1.0 } else if align == "l" || align == "r" || align == "ctr" { 0.5 } else { 0.0 }
+        p.tile = .Some(Tiling { x: points(d, tile, "tx", 0.0), y: points(d, tile, "ty", 0.0), sx: num_or(d, tile, "sx", 100_000.0) / 100_000.0, sy: num_or(d, tile, "sy", 100_000.0) / 100_000.0, across, down })
+    } else {
+        p.inset = sides_at(d, kid2(d, a, "stretch", "fillRect"))
+    }
+    .Some(p)
+}
+
+priv fn shaded(c: Color, s: Shade) -> Color {
+    match s {
+        .Lighten => mixed(c, WHITE, 0.4, c.a)
+        .LightenLess => mixed(c, WHITE, 0.2, c.a)
+        .Darken => mixed(c, BLACK, 0.4, c.a)
+        .DarkenLess => mixed(c, BLACK, 0.2, c.a)
+        _ => c
+    }
+}
+
+/// What a shape is painted against: its own box, or its group's, and how far it is turned.
+@derive(Copy)
+priv struct Canvas { x: f64 = 0.0, y: f64 = 0.0, w: f64, h: f64, turn: f64 = 0.0 }
+
+/// The paint for the fills that are one. Pictures that stretch and gradients in boxes are not.
+priv fn paint_of(f: Fill, c: Canvas, s: Shade) -> Option<page.Paint> {
+    match f {
+        .None => .None
+        .Solid { color } => .Some(.Solid { color: rgba8(shaded(color, s)) })
+        .Shaded { g } => {
+            let stops: Vec<page.Stop> = []
+            for x in g.steps { stops.push(page.Stop { at: x.at, color: rgba8(shaded(x.color, s)) }) }
+            if g.path {
+                let cx = c.x + c.w * unit((g.inner.l + 1.0 - g.inner.r) / 2.0)
+                let cy = c.y + c.h * unit((g.inner.t + 1.0 - g.inner.b) / 2.0)
+                let dx = std.f64.max(cx - c.x, c.x + c.w - cx)
+                let dy = std.f64.max(cy - c.y, c.y + c.h - cy)
+                return .Some(.Radial { x0: cx, y0: cy, r0: 0.0, x1: cx, y1: cy, r1: std.f64.max(std.f64.hypot(dx, dy), 0.01), stops, extend_start: true, extend_end: true, m: page.identity() })
+            }
+            let a = g.angle * PI / 180.0 - (if g.turns { 0.0 } else { c.turn })
+            let (sin, cos) = std.f64.sin_cos(a)
+            if g.scaled {
+                let r = (sin.abs() + cos.abs()) / 2.0
+                let m = page.Matrix { a: std.f64.max(c.w, 0.01), d: std.f64.max(c.h, 0.01), e: c.x, f: c.y }
+                return .Some(.Linear { x0: 0.5 - cos * r, y0: 0.5 - sin * r, x1: 0.5 + cos * r, y1: 0.5 + sin * r, stops, extend_start: true, extend_end: true, m })
+            }
+            let r = ((c.w * cos).abs() + (c.h * sin).abs()) / 2.0
+            let cx = c.x + c.w / 2.0
+            let cy = c.y + c.h / 2.0
+            .Some(.Linear { x0: cx - cos * r, y0: cy - sin * r, x1: cx + cos * r, y1: cy + sin * r, stops, extend_start: true, extend_end: true, m: page.identity() })
+        }
+        .Picture { p } => {
+            let .Bitmap { at } = p.blip.shown else { return .None }
+            if p.tile is .Some(tile) {
+                let w = std.f64.max((at.w * tile.sx).abs(), 0.05)
+                let h = std.f64.max((at.h * tile.sy).abs(), 0.05)
+                let x = c.x + (c.w - w) * tile.across + tile.x
+                let y = c.y + (c.h - h) * tile.down + tile.y
+                return .Some(.Tile { image: at.image, m: page.Matrix { a: w, d: h, e: x, f: y } })
+            }
+            .Some(.Tile { image: at.image, m: photo_place(p, c) })
+        }
+    }
+}
+
+/// Where the whole picture goes so that what is left after cropping fills the box.
+priv fn photo_place(p: Photo, c: Canvas) -> page.Matrix {
+    let x = c.x + c.w * p.inset.l
+    let y = c.y + c.h * p.inset.t
+    let w = c.w * (1.0 - p.inset.l - p.inset.r)
+    let h = c.h * (1.0 - p.inset.t - p.inset.b)
+    let keep_w = 1.0 - p.crop.l - p.crop.r
+    let keep_h = 1.0 - p.crop.t - p.crop.b
+    if keep_w.abs() < 0.0001 || keep_h.abs() < 0.0001 { return page.Matrix { a: w, d: h, e: x, f: y } }
+    page.Matrix { a: w / keep_w, d: h / keep_h, e: x - p.crop.l * w / keep_w, f: y - p.crop.t * h / keep_h }
+}
+
+priv const BOX_STEPS: u64 = 48
+
+/// Fills `cmds`. Metafiles are left to the caller: answers false when one is wanted.
+priv fn put_fill(cmds: Vec<svg.PathCmd>, rule: svg.FillRule, f: Fill, c: Canvas, s: Shade, mut out: page.Page) -> bool {
+    match f {
+        .None => {}
+        .Solid { .. } => { if paint_of(f, c, s) is .Some(paint) { out.ops.push(.Fill { cmds: cmds.clone(), rule, paint }) } }
+        .Shaded { g } => {
+            if g.path && !g.round {
+                put_box_gradient(cmds, rule, g, c, s, mut out)
+            } else if paint_of(f, c, s) is .Some(paint) {
+                out.ops.push(.Fill { cmds: cmds.clone(), rule, paint })
+            }
+        }
+        .Picture { p } => {
+            let .Bitmap { at } = p.blip.shown else { return false }
+            if p.tile.is_some() {
+                if paint_of(f, c, s) is .Some(paint) { out.ops.push(.Fill { cmds: cmds.clone(), rule, paint }) }
+            } else {
+                out.ops.push(.Save)
+                out.ops.push(.Clip { cmds: cmds.clone(), rule })
+                out.ops.push(.Image { image: at.image, m: photo_place(p, c), alpha: p.blip.alpha })
+                out.ops.push(.Restore)
+            }
+            if !(s is .Plain | .None) {
+                let dark = s is .Darken | .DarkenLess
+                let much = if s is .Darken | .Lighten { 0.4 } else { 0.2 }
+                out.ops.push(.Fill { cmds: cmds.clone(), rule, paint: .Solid { color: rgba8(Color { a: much, ..(if dark { BLACK } else { WHITE }) }) } })
+            }
+        }
+    }
+    true
+}
+
+/// Gradients that run in boxes: boxes inside boxes, each a step on.
+priv fn put_box_gradient(cmds: Vec<svg.PathCmd>, rule: svg.FillRule, g: Gradient, c: Canvas, s: Shade, mut out: page.Page) {
+    let seen = false
+    for x in g.steps { if x.color.a < 1.0 { seen = true } }
+    if seen {
+        let round = Gradient { round: true, ..g.clone() }
+        if paint_of(.Shaded { g: round }, c, s) is .Some(paint) { out.ops.push(.Fill { cmds: cmds.clone(), rule, paint }) }
+        return
+    }
+    out.ops.push(.Fill { cmds: cmds.clone(), rule, paint: .Solid { color: rgba8(shaded(g.steps[g.steps.len() - 1].color, s)) } })
+    out.ops.push(.Save)
+    out.ops.push(.Clip { cmds: cmds.clone(), rule })
+    let last = rgba8(shaded(g.steps[g.steps.len() - 1].color, s))
+    for i in 1..BOX_STEPS + 1 {
+        let k = i.to_f64() / BOX_STEPS.to_f64()
+        let color = rgba8(shaded(color_along(g, 1.0 - k), s))
+        if color == last { continue }
+        last = color
+        let x0 = c.x + c.w * unit(g.inner.l) * k
+        let y0 = c.y + c.h * unit(g.inner.t) * k
+        let x1 = c.x + c.w - c.w * unit(g.inner.r) * k
+        let y1 = c.y + c.h - c.h * unit(g.inner.b) * k
+        if x1 - x0 < 0.05 && y1 - y0 < 0.05 { break }
+        out.ops.push(.Fill { cmds: rect_cmds(x0, y0, x1 - x0, y1 - y0), rule: .NonZero, paint: .Solid { color } })
+    }
+    out.ops.push(.Restore)
+}
+
+priv fn color_along(g: Gradient, t: f64) -> Color {
+    let before = g.steps[0]
+    for x in g.steps {
+        if x.at >= t {
+            let gap = x.at - before.at
+            return if gap <= 0.0 { x.color } else { mixed(before.color, x.color, unit((t - before.at) / gap), before.color.a + (x.color.a - before.color.a) * unit((t - before.at) / gap)) }
+        }
+        before = x
+    }
+    before.color
+}
+
+@derive(Copy, Eq)
+priv enum Head { None, Triangle, Stealth, Diamond, Oval, Arrow }
+
+@derive(Copy)
+priv struct End { head: Head = .None, w: f64 = 3.0, l: f64 = 3.0 }
+
+priv struct Line {
+    w: f64 = 0.75
+    fill: Fill = Fill.None
+    cap: svg.LineCap = svg.LineCap.Butt
+    join: svg.LineJoin = svg.LineJoin.Round
+    miter: f64 = 8.0
+    dash: Vec<f64> = []
+    start: End = End {}
+    end: End = End {}
+}
+
+/// The first of `from` with a child called `name`.
+priv fn first_with(d: Deck, from: Vec<At>, name: str) -> At {
+    for a in from {
+        let k = kid(d, a, name)
+        if there(k) { return k }
+    }
+    At {}
+}
+
+/// A line out of `ln` elements, the closest first. Nothing says anything about a line: no line.
+priv fn line_from(mut d: Deck, t: Theme, from: Vec<At>, ph: Option<Color>, group: Fill) -> Option<Line> {
+    let l = Line {}
+    let found = for a in from {
+        let f = fill_node(d, a)
+        if there(f) {
+            l.fill = fill_at(mut d, t, f, ph, group)
+            break true
+        }
+    } else { false }
+    if !found || blank(l.fill) { return .None }
+    for a in from {
+        if has(d, a, "w") {
+            l.w = sane(points(d, a, "w", 0.75), 0.0, 2000.0)
+            break
+        }
+    }
+    for a in from {
+        if has(d, a, "cap") {
+            l.cap = if attr_is(d, a, "cap", "rnd") { .Round } else if attr_is(d, a, "cap", "sq") { .Square } else { .Butt }
+            break
+        }
+    }
+    for a in from {
+        if there(kid(d, a, "round")) { break }
+        if there(kid(d, a, "bevel")) {
+            l.join = .Bevel
+            break
+        }
+        let m = kid(d, a, "miter")
+        if there(m) {
+            l.join = .Miter
+            l.miter = sane(num_or(d, m, "lim", 800_000.0) / 100_000.0, 1.0, 100.0)
+            break
+        }
+    }
+    for a in from {
+        let k = kid(d, a, "prstDash")
+        if there(k) {
+            l.dash = preset_dash(raw(d, k, "val"))
+            break
+        }
+        let own = kid(d, a, "custDash")
+        if there(own) {
+            for x in kids(d, own, "ds") {
+                if l.dash.len() >= 32 { break }
+                l.dash.push(sane(num_or(d, x, "d", 100_000.0) / 100_000.0, 0.0, 1000.0))
+                l.dash.push(sane(num_or(d, x, "sp", 100_000.0) / 100_000.0, 0.0, 1000.0))
+            }
+            break
+        }
+    }
+    let least = std.f64.max(l.w, 0.25)
+    for i in 0..l.dash.len() {
+        // Caps stick out into the gaps.
+        let k = if l.cap is .Butt { l.dash[i] } else if i % 2 == 0 { std.f64.max(l.dash[i] - 1.0, 0.01) } else { l.dash[i] + 1.0 }
+        l.dash[i] = std.f64.max(k * least, 0.01)
+    }
+    l.start = end_at(d, first_with(d, from, "headEnd"))
+    l.end = end_at(d, first_with(d, from, "tailEnd"))
+    .Some(l)
+}
+
+priv fn preset_dash(v: [u8]) -> Vec<f64> {
+    let table: [(str, str); 10] = [
+        ("dot", "1 3"), ("sysDot", "1 1"), ("dash", "4 3"), ("sysDash", "3 1"), ("lgDash", "8 3"), ("dashDot", "4 3 1 3"),
+        ("sysDashDot", "3 1 1 1"), ("lgDashDot", "8 3 1 3"), ("sysDashDotDot", "3 1 1 1 1 1"), ("lgDashDotDot", "8 3 1 3 1 3"),
+    ]
+    let out: Vec<f64> = []
+    for row in table {
+        if std.bytes.eq(row.0, v) { for n in row.1.split(" ") { out.push(number_of(n) ?? 1.0) } }
+    }
+    out
+}
+
+priv fn end_at(d: Deck, a: At) -> End {
+    if !there(a) { return End {} }
+    let head: Head = match attr(d, a, "type") { "triangle" => .Triangle, "stealth" => .Stealth, "diamond" => .Diamond, "oval" => .Oval, "arrow" => .Arrow, _ => .None }
+    End { head, w: end_size(raw(d, a, "w")), l: end_size(raw(d, a, "len")) }
+}
+
+priv fn end_size(v: [u8]) -> f64 { if std.bytes.eq(v, b"sm") { 2.0 } else if std.bytes.eq(v, b"lg") { 5.0 } else { 3.0 } }
+
+/// Draws an outline with its line. Open paths get arrowheads.
+priv fn put_line(move cmds: Vec<svg.PathCmd>, l: Line, c: Canvas, mut out: page.Page) {
+    if cmds.len() < 2 { return }
+    let fill = l.fill.clone()
+    // Pictures and boxes have no paint that can follow a line.
+    let .Some(paint) = paint_of(fill, c, .Plain) else { return }
+    let w = std.f64.max(l.w, 0.25)
+    let heads: Vec<(Vec<svg.PathCmd>, bool)> = []
+    if !(l.start.head is .None) || !(l.end.head is .None) {
+        let closed = cmds[cmds.len() - 1] is .Close
+        if !closed {
+            if !(l.end.head is .None) { arrow(mut cmds, false, l.end, w, mut heads) }
+            if !(l.start.head is .None) { arrow(mut cmds, true, l.start, w, mut heads) }
+        }
+    }
+    let style = svg.StrokeStyle { width: w, cap: l.cap, join: l.join, miter_limit: l.miter }
+    out.ops.push(.Stroke { cmds, style, dash: l.dash.clone(), dash_at: 0.0, paint: paint.clone() })
+    for h in heads {
+        if h.1 { out.ops.push(.Fill { cmds: h.0.clone(), rule: .NonZero, paint: paint.clone() }) } else { out.ops.push(.Stroke { cmds: h.0.clone(), style: svg.StrokeStyle { width: w, cap: .Round, join: .Miter, miter_limit: 10.0 }, dash: [], dash_at: 0.0, paint: paint.clone() }) }
+    }
+}
+
+priv fn end_point(c: svg.PathCmd) -> Option<(f64, f64)> {
+    match c { .Move { x, y } | .Line { x, y } => .Some((x, y)), .Quad { x, y, .. } => .Some((x, y)), .Cubic { x, y, .. } => .Some((x, y)), .Close => .None }
+}
+
+/// Puts a head on one end of a path and shortens the line to make room for it.
+priv fn arrow(mut cmds: Vec<svg.PathCmd>, at_start: bool, e: End, width: f64, mut heads: Vec<(Vec<svg.PathCmd>, bool)>) {
+    let n = cmds.len()
+    let i: u64 = if at_start { 0 } else { n - 1 }
+    let .Some((tx, ty)) = end_point(cmds[i]) else { return }
+    // Where the line comes from: the nearest other point.
+    let from = (tx, ty)
+    if at_start {
+        for k in 1..n {
+            let p = match cmds[k] { .Line { x, y } => (x, y), .Quad { cx, cy, .. } => (cx, cy), .Cubic { c1x, c1y, .. } => (c1x, c1y), _ => break }
+            from = p
+            if std.f64.hypot(p.0 - tx, p.1 - ty) > 0.01 { break }
+            if end_point(cmds[k]) is .Some(q) { from = q }
+            if std.f64.hypot(from.0 - tx, from.1 - ty) > 0.01 { break }
+        }
+    } else {
+        let k = n - 1
+        while k > 0 {
+            let p = match cmds[k] { .Quad { cx, cy, .. } => (cx, cy), .Cubic { c2x, c2y, .. } => (c2x, c2y), _ => end_point(cmds[k - 1]) ?? (tx, ty) }
+            from = p
+            if std.f64.hypot(p.0 - tx, p.1 - ty) > 0.01 { break }
+            k -= 1
+        }
+    }
+    let len = std.f64.hypot(tx - from.0, ty - from.1)
+    if !(len > 0.001) { return }
+    let ux = (tx - from.0) / len
+    let uy = (ty - from.1) / len
+    // Heads of thin lines stay large enough to see.
+    let unit_w = std.f64.max(width, 2.0)
+    let long = e.l * unit_w
+    let half = e.w * unit_w / 2.0
+    let back: f64 = match e.head { .Triangle => long, .Stealth => long * 0.6, .Arrow => width * 0.8, _ => 0.0 }
+    match e.head {
+        .Triangle => heads.push((poly([place(tx, ty, ux, uy, 0.0, 0.0), place(tx, ty, ux, uy, long, half), place(tx, ty, ux, uy, long, 0.0 - half)], true), true))
+        .Stealth => heads.push((poly([place(tx, ty, ux, uy, 0.0, 0.0), place(tx, ty, ux, uy, long, half), place(tx, ty, ux, uy, long * 0.6, 0.0), place(tx, ty, ux, uy, long, 0.0 - half)], true), true))
+        .Diamond => heads.push((poly([place(tx, ty, ux, uy, 0.0 - long / 2.0, 0.0), place(tx, ty, ux, uy, 0.0, half), place(tx, ty, ux, uy, long / 2.0, 0.0), place(tx, ty, ux, uy, 0.0, 0.0 - half)], true), true))
+        .Arrow => heads.push((poly([place(tx, ty, ux, uy, long, half), place(tx, ty, ux, uy, width * 0.5, 0.0), place(tx, ty, ux, uy, long, 0.0 - half)], false), false))
+        .Oval => {
+            let p = svg.path_buf_new(8)
+            svg.build_ellipse_path(mut p, tx, ty, half, half)
+            heads.push((move p.cmds, true))
+        }
+        .None => {}
+    }
+    let cut = std.f64.min(back, len * 0.95)
+    let nx = tx - ux * cut
+    let ny = ty - uy * cut
+    cmds[i] = match cmds[i] {
+        .Move { .. } => .Move { x: nx, y: ny }
+        .Quad { cx, cy, .. } => .Quad { cx, cy, x: nx, y: ny }
+        .Cubic { c1x, c1y, c2x, c2y, .. } => .Cubic { c1x, c1y, c2x, c2y, x: nx, y: ny }
+        _ => .Line { x: nx, y: ny }
+    }
+}
+
+/// A point `back` along a line that ends at (x, y), and `side` off it.
+priv fn place(x: f64, y: f64, ux: f64, uy: f64, back: f64, side: f64) -> (f64, f64) { (x - ux * back - uy * side, y - uy * back + ux * side) }
+
+priv fn poly(pts: Vec<(f64, f64)>, closed: bool) -> Vec<svg.PathCmd> {
+    let out: Vec<svg.PathCmd> = []
+    for i in 0..pts.len() { out.push(if i == 0 { .Move { x: pts[i].0, y: pts[i].1 } } else { .Line { x: pts[i].0, y: pts[i].1 } }) }
+    if closed { out.push(.Close) }
+    out
+}
+
+@derive(Copy)
+priv struct Shadow { color: Color, blur: f64, dx: f64, dy: f64 }
+
+priv fn shadow_at(d: Deck, t: Theme, effects: At, ph: Option<Color>, turn: f64) -> Option<Shadow> {
+    let a = kid(d, effects, "outerShdw")
+    if !there(a) { return .None }
+    let .Some(color) = color_in(d, t, a, ph) else { return .None }
+    let dist = points(d, a, "dist", 0.0)
+    let dir = radians(num_or(d, a, "dir", 0.0)) - turn
+    .Some(Shadow { color, blur: sane(points(d, a, "blurRad", 0.0), 0.0, 200.0), dx: dist * std.f64.cos(dir), dy: dist * std.f64.sin(dir) })
+}
+
+/// A soft edge out of a few outlines laid over each other, each a little wider.
+/// `hollow` keeps it from showing through the shape itself.
+priv fn put_shadow(shapes: Vec<Outline>, filled: bool, line: f64, hollow: bool, s: Shadow, mut out: page.Page) {
+    let layers: u64 = if s.blur < 0.5 { 1 } else if s.blur < 6.0 { 3 } else { 5 }
+    let each_alpha = 1.0 - std.f64.pow(1.0 - unit(s.color.a), 1.0 / layers.to_f64())
+    let ink: page.Paint = .Solid { color: rgba8(Color { a: 1.0, ..s.color }) }
+    out.ops.push(.Save)
+    if hollow {
+        let around = rect_cmds(-10_000.0, -10_000.0, 20_000.0, 20_000.0)
+        for o in shapes { if !(o.shade is .None) { around.append_move(o.cmds.clone()) } }
+        out.ops.push(.Clip { cmds: around, rule: .EvenOdd })
+    }
+    out.ops.push(.Concat { m: page.translate(s.dx, s.dy) })
+    for i in 0..layers {
+        let grow = s.blur * 0.8 * i.to_f64() / layers.to_f64()
+        out.ops.push(.GroupStart { alpha: each_alpha, blend: .Normal })
+        for o in shapes {
+            if o.cmds.len() < 2 { continue }
+            let solid = filled && !(o.shade is .None)
+            if solid { out.ops.push(.Fill { cmds: o.cmds.clone(), rule: .NonZero, paint: ink.clone() }) }
+            let w = (if o.stroke { line } else { 0.0 }) + grow
+            if w > 0.0 && (solid || o.stroke) { out.ops.push(.Stroke { cmds: o.cmds.clone(), style: svg.StrokeStyle { width: w, cap: .Round, join: .Round, miter_limit: 4.0 }, dash: [], dash_at: 0.0, paint: ink.clone() }) }
+        }
+        out.ops.push(.GroupEnd)
+    }
+    out.ops.push(.Restore)
+}

@@ -1,0 +1,224 @@
+/// PowerPoint presentations: which slides there are, and what is on them.
+namespace slides
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// Not a presentation, or too damaged to find its slides.
+    Malformed
+    /// Old binary .ppt files and encrypted ones.
+    Unsupported
+    NoSuchSlide { i: u64 }
+}
+
+priv struct SlideRef { path: str }
+
+priv const MAX_SLIDES: u64 = 20_000
+
+pub struct Deck {
+    priv files: zip.Archive
+    priv slides: Vec<SlideRef> = []
+    priv w: f64 = 720.0
+    priv h: f64 = 540.0
+    /// Parts slides share stay; those of one slide are dropped after it is drawn.
+    priv parts: Vec<Part> = []
+    priv nothing: Vec<u8> = []
+    /// What each picture became, by its part and what was done to it.
+    priv pictures: Map<str, Option<Known>> = Map.new<str, Option<Known>>()
+    /// Pictures on their way into the document, and how many it already had.
+    priv made: Vec<page.Picture> = []
+    priv given: u32 = 0
+    /// The most pixels to keep of a picture.
+    pub most: u64 = MAX_PICTURE
+    /// Slides count from this on.
+    priv first_number: u64 = 1
+}
+
+/// Reads the pictures again when they're next asked for. The document's own go with them.
+pub fn Deck.forget(mut d: Deck, mut doc: page.Doc) {
+    d.pictures.clear()
+    doc.images.clear()
+}
+
+/// Reads which slides there are and little else.
+pub fn open(move data: Vec<u8>) -> Deck fails { Error } {
+    if data.len() > 8 && std.bytes.load_u32_be(data, 0) == 0xd0cf11e0 { fail .Unsupported }
+    let .Some(files) = open_files(data) else { fail .Malformed }
+    let d = Deck { files: move files }
+    let main = "ppt/presentation.xml"
+    for r in rels_of(d, "") { if r.kind.ends_with("/officeDocument") { main = r.target.clone() } }
+    let .Some(part) = load(mut d, main) else { fail .Malformed }
+    let top = root(d, part)
+    if !named(d, top, "presentation") { fail .Malformed }
+    let size = kid(d, top, "sldSz")
+    d.w = sane(points(d, size, "cx", 720.0), 1.0, 20_000.0)
+    d.h = sane(points(d, size, "cy", 540.0), 1.0, 20_000.0)
+    d.first_number = sane(num_or(d, top, "firstSlideNum", 1.0), 0.0, 1_000_000.0).to_u64()
+    for x in kids(d, kid(d, top, "sldIdLst"), "sldId") {
+        if d.slides.len() >= MAX_SLIDES { break }
+        // `id` is also the name of a plain attribute here; the relation is the later one.
+        let (path, _) = target_of(mut d, part, relation_id(d, x))
+        if path.len() > 0 { d.slides.push(SlideRef { path }) }
+    }
+    d
+}
+
+/// The `r:id` of an element that has an `id` as well.
+priv fn relation_id(d: Deck, a: At) -> str {
+    if !there(a) { return "" }
+    let part = a.part.to_u64()
+    let n = d.parts[part].nodes[a.node.to_u64()]
+    let out = ""
+    for i in n.from.to_u64()..n.to.to_u64() {
+        let q = d.parts[part].attrs[i]
+        if q.name_len == 2 && q.name > 0 && std.bytes.eq(d.parts[part].buf.view_of()[(q.name - 1).to_u64()..(q.name + 2).to_u64()], b":id") {
+            out = xml.decode(d.parts[part].buf.view_of()[q.value.to_u64()..(q.value + q.value_len).to_u64()])
+        }
+    }
+    out
+}
+
+pub fn Deck.count(d: Deck) -> u64 { d.slides.len() }
+
+/// Width and height of every slide in points.
+pub fn Deck.size(d: Deck) -> (f64, f64) { (d.w, d.h) }
+
+/// The text of each slide's title placeholder, or its first text if it has none.
+pub fn Deck.titles(d: Deck) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..d.slides.len() { out.push(outline_of(d, i).0.clone()) }
+    out
+}
+
+/// Which slides are left out of the show. They are counted and drawn like any other.
+pub fn Deck.hidden(d: Deck) -> Vec<bool> {
+    let out: Vec<bool> = []
+    for i in 0..d.slides.len() { out.push(outline_of(d, i).1) }
+    out
+}
+
+priv fn outline_of(d: Deck, i: u64) -> (str, bool) {
+    let own = Deck { files: zip.Archive.new() }
+    own.parts.push(parse_xml("", bytes_of(d, d.slides[i].path)))
+    let top = root(own, 0)
+    let best = ""
+    let first_text = ""
+    find_title(own, kid2(own, top, "cSld", "spTree"), 0, mut best, mut first_text)
+    (if best.len() > 0 { best } else { first_text }, !on(own, top, "show", true))
+}
+
+priv fn find_title(d: Deck, tree: At, depth: u64, mut best: str, mut any: str) {
+    let k = first(d, tree)
+    while there(k) && best.len() == 0 {
+        if named(d, k, "grpSp") && depth < MAX_GROUPS { find_title(d, k, depth + 1, mut best, mut any) }
+        if named(d, k, "sp") {
+            let kind = attr(d, kid2(d, props_of(d, k), "nvPr", "ph"), "type")
+            if kind == "title" || kind == "ctrTitle" { best = one_line(plain_text(d, kid(d, k, "txBody"))) } else if any.len() == 0 && kind != "sldNum" && kind != "dt" && kind != "ftr" { any = one_line(plain_text(d, kid(d, k, "txBody"))) }
+        }
+        k = next(d, k)
+    }
+}
+
+priv fn one_line(s: str) -> str {
+    let words: Vec<str> = []
+    for w in s.replace("\n", " ").replace("\t", " ").split(" ") { if w.len() > 0 { words.push(w.clone()) } }
+    std.text.join(words, " ")
+}
+
+/// A body's paragraphs, one a line.
+priv fn plain_text(d: Deck, body: At) -> str {
+    let out = ""
+    let begun = false
+    for p in kids(d, body, "p") {
+        if begun { out.push("\n") }
+        begun = true
+        let r = first(d, p)
+        while there(r) {
+            if named(d, r, "br") { out.push("\n") } else if named(d, r, "r") || named(d, r, "fld") { out.push(text_in(d, kid(d, r, "t"))) }
+            r = next(d, r)
+        }
+    }
+    out.replace("\u{b}", "\n").replace("_x000B_", "\n")
+}
+
+/// What the speaker wrote under a slide, empty if nothing.
+pub fn Deck.notes(mut d: Deck, i: u64) -> str {
+    if i >= d.slides.len() { return "" }
+    let path = ""
+    for r in rels_of(d, d.slides[i].path) { if r.kind.ends_with("/notesSlide") { path = r.target.clone() } }
+    if path.len() == 0 { return "" }
+    let own = Deck { files: zip.Archive.new() }
+    own.parts.push(parse_xml("", bytes_of(d, path)))
+    let out = ""
+    for k in kids(own, kid2(own, root(own, 0), "cSld", "spTree"), "sp") {
+        if attr(own, kid2(own, props_of(own, k), "nvPr", "ph"), "type") != "body" { continue }
+        if out.len() > 0 { out.push("\n") }
+        out.push(plain_text(own, kid(own, k, "txBody")))
+    }
+    out
+}
+
+/// Draws a slide. Its pictures join `doc.images`, each once for the whole deck, so every slide of a
+/// deck has to go to the same document. `doc.fonts` is the book's to fill. A link inside the deck
+/// is `#slide=3`, counted from one.
+pub fn Deck.page(mut d: Deck, i: u64, mut doc: page.Doc, mut book: layout.Book) -> page.Page needs { layout.FontFiles } fails { Error } {
+    if i >= d.slides.len() { fail Error.NoSuchSlide { i } }
+    let s = Scene { page: page.Page { w: d.w, h: d.h }, at: i, number: d.first_number + i, para: std.num.min<u64>(i, 65_535).to_u32() << 16 }
+    let path = d.slides[i].path.clone()
+    // The layout, master and theme first: they stay.
+    let above = ""
+    for r in rels_of(d, path) { if r.kind.ends_with("/slideLayout") { above = r.target.clone() } }
+    s.layout = load(mut d, above)
+    if s.layout is .Some(l) { s.master = load(mut d, target_of_kind(mut d, l, "/slideMaster")) }
+    if s.master is .Some(m) {
+        if load(mut d, target_of_kind(mut d, m, "/theme")) is .Some(t) { read_theme(d, t, mut s.theme) }
+        read_map(d, kid(d, root(d, m), "clrMap"), mut s.theme)
+    } else if load(mut d, target_of_kind(mut d, 0, "/theme")) is .Some(t) { read_theme(d, t, mut s.theme) }
+    if s.layout is .Some(l) {
+        if load(mut d, target_of_kind(mut d, l, "/themeOverride")) is .Some(t) { read_theme(d, t, mut s.theme) }
+        read_map(d, kid2(d, root(d, l), "clrMapOvr", "overrideClrMapping"), mut s.theme)
+    }
+    let _ = table_style(mut d, "none")
+    let keep = d.parts.len()
+    let .Some(slide) = load(mut d, path) else { fail .Malformed }
+    s.slide = slide
+    let top = root(d, slide)
+    if !named(d, top, "sld") { fail .Malformed }
+    if load(mut d, target_of_kind(mut d, slide, "/themeOverride")) is .Some(t) { read_theme(d, t, mut s.theme) }
+    read_map(d, kid2(d, top, "clrMapOvr", "overrideClrMapping"), mut s.theme)
+
+    d.given = doc.images.len().to_u32()
+    let whole = Canvas { w: d.w, h: d.h }
+    let sheet = rect_cmds(0.0, 0.0, d.w, d.h)
+    s.page.ops.push(.Fill { cmds: sheet.clone(), rule: .NonZero, paint: .Solid { color: svg.rgba(255, 255, 255, 255) } })
+    s.back = background(mut d, s)
+    if !put_fill(sheet, .NonZero, s.back, whole, .Plain, mut s.page) { put_meta_fill(mut d, s.back, sheet, whole, mut book, mut s.page) }
+    let all = Frame { m: page.identity() }
+    let with_models = on(d, top, "showMasterSp", true)
+    if with_models {
+        if s.layout is .Some(l) {
+            if on(d, root(d, l), "showMasterSp", true) {
+                if s.master is .Some(m) { put_tree(mut d, mut s, mut book, kid2(d, root(d, m), "cSld", "spTree"), all, true, Shared {}, 0) }
+            }
+            put_tree(mut d, mut s, mut book, kid2(d, root(d, l), "cSld", "spTree"), all, true, Shared {}, 0)
+        }
+    }
+    put_tree(mut d, mut s, mut book, kid2(d, top, "cSld", "spTree"), all, false, Shared {}, 0)
+    put_controls(mut d, mut s, mut book, kid2(d, top, "cSld", "controls"), 0)
+
+    d.parts.truncate(keep)
+    doc.images.append_move(std.mem.take(mut d.made))
+    s.page
+}
+
+priv fn background(mut d: Deck, s: Scene) -> Fill {
+    for part in [Option.Some(s.slide), s.layout, s.master] {
+        let .Some(n) = part else { continue }
+        let bg = kid2(d, root(d, n), "cSld", "bg")
+        if !there(bg) { continue }
+        let own = kid(d, bg, "bgPr")
+        if there(own) { return fill_at(mut d, s.theme, fill_node(d, own), .None, .None) }
+        let r = kid(d, bg, "bgRef")
+        if there(r) { return themed_fill(mut d, s.theme, r) }
+    }
+    .None
+}

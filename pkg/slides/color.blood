@@ -1,0 +1,212 @@
+/// Colours: theme colours, colour maps and the changes a file asks to make to them.
+namespace slides
+
+/// Straight sRGB from 0 to 1.
+@derive(Copy, Eq, Show)
+priv struct Color { r: f64 = 0.0, g: f64 = 0.0, b: f64 = 0.0, a: f64 = 1.0 }
+
+priv const BLACK: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+priv const WHITE: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+
+priv const SCHEME_NAMES: [str; 12] = ["dk1", "lt1", "dk2", "lt2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink"]
+/// The names slides use, which a colour map turns into those of the scheme.
+priv const MAP_NAMES: [str; 12] = ["tx1", "bg1", "tx2", "bg2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink"]
+
+/// What colours and fonts mean where something is drawn.
+priv struct Theme {
+    /// The part with the format scheme, if there is one.
+    part: Option<u32> = .None
+    scheme: [Color; 12] = [BLACK; 12]
+    map: [u8; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    major: [str; 3] = ["", "", ""]
+    minor: [str; 3] = ["", "", ""]
+}
+
+priv fn unit(x: f64) -> f64 { if x.is_nan() { 0.0 } else { std.f64.clamp(x, 0.0, 1.0) } }
+
+priv fn rgba8(c: Color) -> svg.Rgba8 {
+    svg.Rgba8 { r: (unit(c.r) * 255.0 + 0.5).to_u8(), g: (unit(c.g) * 255.0 + 0.5).to_u8(), b: (unit(c.b) * 255.0 + 0.5).to_u8(), a: (unit(c.a) * 255.0 + 0.5).to_u8() }
+}
+
+priv fn hex_digit(c: u8) -> Option<u32> {
+    if c >= '0' && c <= '9' { return .Some((c - '0').to_u32()) }
+    let l = low(c)
+    if l >= 'a' && l <= 'f' { .Some((l - 'a').to_u32() + 10) } else { .None }
+}
+
+priv fn hex_color(v: [u8]) -> Option<Color> {
+    let from: u64 = if v.len() == 7 && v[0] == '#' { 1 } else { 0 }
+    if v.len() - from != 6 { return .None }
+    let n: u32 = 0
+    for i in from..v.len() {
+        let .Some(h) = hex_digit(v[i]) else { return .None }
+        n = n * 16 + h
+    }
+    .Some(of_rgb(n))
+}
+
+priv fn of_rgb(n: u32) -> Color { Color { r: ((n >> 16) & 255).to_f64() / 255.0, g: ((n >> 8) & 255).to_f64() / 255.0, b: (n & 255).to_f64() / 255.0 } }
+
+priv fn to_linear(v: f64) -> f64 { if v <= 0.04045 { v / 12.92 } else { std.f64.pow((v + 0.055) / 1.055, 2.4) } }
+priv fn from_linear(v: f64) -> f64 { if v <= 0.0031308 { v * 12.92 } else { 1.055 * std.f64.pow(v, 1.0 / 2.4) - 0.055 } }
+
+/// Hue in turns, saturation and lightness.
+priv fn to_hsl(c: Color) -> (f64, f64, f64) {
+    let hi = std.f64.max(c.r, std.f64.max(c.g, c.b))
+    let lo = std.f64.min(c.r, std.f64.min(c.g, c.b))
+    let l = (hi + lo) / 2.0
+    let d = hi - lo
+    if d < 1.0e-9 { return (0.0, 0.0, l) }
+    let s = if l > 0.5 { d / (2.0 - hi - lo) } else { d / (hi + lo) }
+    let h = if hi == c.r { (c.g - c.b) / d } else if hi == c.g { (c.b - c.r) / d + 2.0 } else { (c.r - c.g) / d + 4.0 }
+    (std.f64.fract(h / 6.0 + 1.0), s, l)
+}
+
+priv fn from_hsl(h: f64, s: f64, l: f64, a: f64) -> Color {
+    let sat = unit(s)
+    let light = unit(l)
+    let q = if light < 0.5 { light * (1.0 + sat) } else { light + sat - light * sat }
+    let p = 2.0 * light - q
+    Color { r: hue_part(p, q, h + 1.0 / 3.0), g: hue_part(p, q, h), b: hue_part(p, q, h - 1.0 / 3.0), a }
+}
+
+priv fn hue_part(p: f64, q: f64, turn: f64) -> f64 {
+    let t = turn - std.f64.floor(turn)
+    if t < 1.0 / 6.0 { p + (q - p) * 6.0 * t } else if t < 0.5 { q } else if t < 2.0 / 3.0 { p + (q - p) * (2.0 / 3.0 - t) * 6.0 } else { p }
+}
+
+/// A preset colour's name with the short forms DrawingML has for CSS ones.
+priv fn preset_color(v: str) -> Option<Color> {
+    let s = std.text.lower(v)
+    if v.starts_with("dk") { s = "dark${s[2..]}" } else if v.starts_with("lt") { s = "light${s[2..]}" } else if v.starts_with("med") && !v.starts_with("medium") { s = "medium${s[3..]}" }
+    let raw: [u8] = s
+    let .Some(c) = svg.lookup_named_color(raw, svg.Span { start: 0, end: raw.len() }) else { return .None }
+    .Some(Color { r: c.r.to_f64() / 255.0, g: c.g.to_f64() / 255.0, b: c.b.to_f64() / 255.0 })
+}
+
+priv fn index_of(names: [str], v: [u8]) -> Option<u64> {
+    for i in 0..names.len() { if std.bytes.eq(names[i], v) { return .Some(i) } }
+    .None
+}
+
+priv fn scheme_color(t: Theme, v: [u8]) -> Option<Color> {
+    if index_of(MAP_NAMES, v) is .Some(i) { return .Some(t.scheme[t.map[i].to_u64()]) }
+    if index_of(SCHEME_NAMES, v) is .Some(i) { return .Some(t.scheme[i]) }
+    .None
+}
+
+/// The colour of one of the colour elements. `ph` stands in for `phClr`.
+priv fn color_at(d: Deck, t: Theme, a: At, ph: Option<Color>) -> Option<Color> {
+    if !there(a) { return .None }
+    let v = raw(d, a, "val")
+    let c: Option<Color> = .None
+    if named(d, a, "srgbClr") {
+        c = hex_color(v)
+    } else if named(d, a, "schemeClr") {
+        c = if std.bytes.eq(v, b"phClr") { ph } else { scheme_color(t, v) }
+    } else if named(d, a, "sysClr") {
+        c = hex_color(raw(d, a, "lastClr"))
+        if c.is_none() { c = .Some(if std.bytes.eq(v, b"window") { WHITE } else { BLACK }) }
+    } else if named(d, a, "prstClr") {
+        c = preset_color(attr(d, a, "val"))
+    } else if named(d, a, "scrgbClr") {
+        c = .Some(Color { r: from_linear(unit(num_or(d, a, "r", 0.0) / 100_000.0)), g: from_linear(unit(num_or(d, a, "g", 0.0) / 100_000.0)), b: from_linear(unit(num_or(d, a, "b", 0.0) / 100_000.0)) })
+    } else if named(d, a, "hslClr") {
+        c = .Some(from_hsl(num_or(d, a, "hue", 0.0) / 21_600_000.0, num_or(d, a, "sat", 0.0) / 100_000.0, num_or(d, a, "lum", 0.0) / 100_000.0, 1.0))
+    }
+    let .Some(out) = c else { return .None }
+    let m = first(d, a)
+    while there(m) {
+        out = changed(d, m, out)
+        m = next(d, m)
+    }
+    .Some(out)
+}
+
+/// The first colour inside an element such as `solidFill`.
+priv fn color_in(d: Deck, t: Theme, a: At, ph: Option<Color>) -> Option<Color> {
+    let k = first(d, a)
+    while there(k) {
+        if color_at(d, t, k, ph) is .Some(c) { return .Some(c) }
+        k = next(d, k)
+    }
+    .None
+}
+
+priv fn changed(d: Deck, m: At, c: Color) -> Color {
+    let v = num_or(d, m, "val", 0.0) / 100_000.0
+    let name = name_at(d, m)
+    match name {
+        "alpha" => Color { a: unit(v), ..c }
+        "alphaMod" => Color { a: unit(c.a * v), ..c }
+        "alphaOff" => Color { a: unit(c.a + v), ..c }
+        "tint" => lin(c) { x => x * v + (1.0 - v) }
+        "shade" => lin(c) { x => x * v }
+        "red" => Color { r: from_linear(unit(v)), ..c }
+        "green" => Color { g: from_linear(unit(v)), ..c }
+        "blue" => Color { b: from_linear(unit(v)), ..c }
+        "redMod" => Color { r: from_linear(unit(to_linear(c.r) * v)), ..c }
+        "greenMod" => Color { g: from_linear(unit(to_linear(c.g) * v)), ..c }
+        "blueMod" => Color { b: from_linear(unit(to_linear(c.b) * v)), ..c }
+        "redOff" => Color { r: from_linear(unit(to_linear(c.r) + v)), ..c }
+        "greenOff" => Color { g: from_linear(unit(to_linear(c.g) + v)), ..c }
+        "blueOff" => Color { b: from_linear(unit(to_linear(c.b) + v)), ..c }
+        "gamma" => lin(c) { x => from_linear(x) }
+        "invGamma" => lin(c) { x => to_linear(x) }
+        "inv" => lin(c) { x => 1.0 - x }
+        "gray" => {
+            let y = from_linear(unit(0.2126 * to_linear(c.r) + 0.7152 * to_linear(c.g) + 0.0722 * to_linear(c.b)))
+            Color { r: y, g: y, b: y, a: c.a }
+        }
+        "lum" | "lumMod" | "lumOff" | "sat" | "satMod" | "satOff" | "hue" | "hueMod" | "hueOff" | "comp" => {
+            let (h, s, l) = to_hsl(c)
+            match name {
+                "lum" => { l = v }
+                "lumMod" => { l = unit(l * v) }
+                "lumOff" => { l = unit(l + v) }
+                "sat" => { s = v }
+                "satMod" => { s = s * v }
+                "satOff" => { s = s + v }
+                "hue" => { h = v / 216.0 }
+                "hueMod" => { h = h * v }
+                "hueOff" => { h = h + v / 216.0 }
+                _ => { h = h + 0.5 }
+            }
+            from_hsl(h, s, l, c.a)
+        }
+        _ => c
+    }
+}
+
+priv fn lin(c: Color, f: f64 -> f64) -> Color { Color { r: from_linear(unit(f(to_linear(c.r)))), g: from_linear(unit(f(to_linear(c.g)))), b: from_linear(unit(f(to_linear(c.b)))), a: c.a } }
+
+/// Reads a theme part, which may only override parts of `t`.
+priv fn read_theme(d: Deck, part: u32, mut t: Theme) {
+    let top = root(d, part)
+    let elements = if named(d, top, "theme") { kid(d, top, "themeElements") } else { top }
+    let colors = kid(d, elements, "clrScheme")
+    for i in 0..12u64 {
+        if color_in(d, Theme {}, kid(d, colors, SCHEME_NAMES[i]), .None) is .Some(c) { t.scheme[i] = c }
+    }
+    if there(kid(d, elements, "fmtScheme")) { t.part = .Some(part) }
+    let fonts = kid(d, elements, "fontScheme")
+    if there(fonts) {
+        t.major = theme_fonts(d, kid(d, fonts, "majorFont"))
+        t.minor = theme_fonts(d, kid(d, fonts, "minorFont"))
+    }
+}
+
+priv fn theme_fonts(d: Deck, a: At) -> [str; 3] {
+    let latin = attr(d, kid(d, a, "latin"), "typeface")
+    let east = attr(d, kid(d, a, "ea"), "typeface")
+    let complex = attr(d, kid(d, a, "cs"), "typeface")
+    [latin, east, complex]
+}
+
+/// Applies `clrMap` or `overrideClrMapping`.
+priv fn read_map(d: Deck, a: At, mut t: Theme) {
+    if !there(a) { return }
+    for i in 0..12u64 {
+        if index_of(SCHEME_NAMES, raw(d, a, MAP_NAMES[i])) is .Some(j) { t.map[i] = j.to_u8() }
+    }
+}

@@ -1,0 +1,818 @@
+/// Windows metafiles (EMF and WMF), drawn with lines and shapes. Records it does not know are
+/// passed over, and so are the EMF+ ones: files carry the plain ones beside them.
+namespace slides
+
+@derive(Copy)
+priv struct Dc {
+    pen: Color = BLACK
+    pen_w: f64 = 1.0
+    pen_dash: u8 = 0
+    no_pen: bool = false
+    brush: Color = WHITE
+    no_brush: bool = false
+    font: u32 = NO_NODE
+    ink: Color = BLACK
+    back: Color = WHITE
+    opaque: bool = true
+    align: u32 = 0
+    winding: bool = false
+    wx: f64 = 0.0
+    wy: f64 = 0.0
+    ww: f64 = 1.0
+    wh: f64 = 1.0
+    vx: f64 = 0.0
+    vy: f64 = 0.0
+    vw: f64 = 1.0
+    vh: f64 = 1.0
+    scaled: bool = false
+    world: page.Matrix = page.Matrix {}
+    x: f64 = 0.0
+    y: f64 = 0.0
+}
+
+priv struct Face { name: str, size: f64, bold: bool, italic: bool, under: bool, strike: bool, turn: f64 }
+
+priv enum Tool {
+    Nothing
+    Pen { color: Color, w: f64, dash: u8, none: bool }
+    Brush { color: Color, none: bool }
+    Font { f: Face }
+}
+
+priv struct Player {
+    dc: Dc = Dc {}
+    stack: Vec<Dc> = []
+    clips: Vec<bool> = []
+    tools: Vec<Tool> = []
+    /// Device units to the canvas.
+    fit: page.Matrix = page.Matrix {}
+    small: bool = false
+    path: Vec<svg.PathCmd> = []
+    building: bool = false
+    out: page.Page
+}
+
+priv const MAX_RECORDS: u64 = 400_000
+priv const MAX_META_OPS: u64 = 200_000
+
+priv fn put_meta_fill(mut d: Deck, f: Fill, cmds: Vec<svg.PathCmd>, c: Canvas, mut b: layout.Book, mut out: page.Page) needs { layout.FontFiles } {
+    if !(f is .Picture { .. }) { return }
+    if f is .Picture { p } {
+        if !(p.blip.shown is .Meta { .. }) { return }
+        if p.blip.shown is .Meta { path } {
+            let m = photo_place(p, c)
+            let area = Canvas { x: 0.0, y: 0.0, w: m.a, h: m.d, turn: 0.0 }
+            let own = play(mut d, path, area, mut b)
+            if own.ops.len() == 0 { return }
+            out.ops.push(.Save)
+            out.ops.push(.Clip { cmds: cmds.clone(), rule: .NonZero })
+            out.ops.push(.Concat { m: page.translate(m.e, m.f) })
+            if p.blip.alpha < 1.0 { out.ops.push(.GroupStart { alpha: p.blip.alpha, blend: .Normal }) }
+            out.ops.append_move(std.mem.take(mut own.ops))
+            if p.blip.alpha < 1.0 { out.ops.push(.GroupEnd) }
+            out.ops.push(.Restore)
+        }
+    }
+}
+
+priv fn play(mut d: Deck, path: str, c: Canvas, mut b: layout.Book) -> page.Page needs { layout.FontFiles } {
+    let data = bytes_of(d, path)
+    if data.len() > 2 && data[0] == 0x1f && data[1] == 0x8b { data = unzipped(data) }
+    let p = Player { out: page.Page { w: 1.0, h: 1.0 } }
+    p.out.ops.push(.Save)
+    if data.len() > 88 && word32(data, 0, false) == 1 && word32(data, 40, false) == 0x464d_4520 {
+        play_emf(mut d, path, data, c, mut p, mut b)
+    } else if data.len() > 18 { play_wmf(mut d, path, data, c, mut p, mut b) }
+    for _ in p.stack { p.out.ops.push(.Restore) }
+    p.out.ops.push(.Restore)
+    if p.out.ops.len() <= 2 { return page.Page { w: 1.0, h: 1.0 } }
+    p.out
+}
+
+priv fn unzipped(data: [u8]) -> Vec<u8> {
+    let z = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: 134_217_728 })
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    for _ in 0..1_000_000 {
+        let .Ok((took, made)) = try z.push_bounded(data[at..], 1_048_576, mut out) else { break }
+        at += took
+        if took == 0 && made == 0 { break }
+    }
+    out
+}
+
+priv fn int32(b: [u8], at: u64) -> f64 { if at + 4 > b.len() { 0.0 } else { std.bytes.load_u32_le(b, at).to_i32().to_f64() } }
+priv fn int16(b: [u8], at: u64) -> f64 { if at + 2 > b.len() { 0.0 } else { std.bytes.load_u16_le(b, at).to_i16().to_f64() } }
+priv fn float32(b: [u8], at: u64) -> f64 {
+    if at + 4 > b.len() { return 0.0 }
+    let v = std.f32.from_bits(std.bytes.load_u32_le(b, at)).to_f64()
+    if v.is_finite() { std.f64.clamp(v, -1.0e9, 1.0e9) } else { 0.0 }
+}
+priv fn color_ref(b: [u8], at: u64) -> Color {
+    if at + 3 > b.len() { return BLACK }
+    Color { r: b[at].to_f64() / 255.0, g: b[at + 1].to_f64() / 255.0, b: b[at + 2].to_f64() / 255.0 }
+}
+
+/// From the numbers of a record to the canvas.
+priv fn mapping(p: Player) -> page.Matrix {
+    let q = p.dc
+    let m = page.Matrix {}
+    if q.scaled {
+        let sx = if q.ww != 0.0 { q.vw / q.ww } else { 1.0 }
+        let sy = if q.wh != 0.0 { q.vh / q.wh } else { 1.0 }
+        m = page.Matrix { a: sx, d: sy, e: q.vx - q.wx * sx, f: q.vy - q.wy * sy }
+    } else { m = page.translate(q.vx - q.wx, q.vy - q.wy) }
+    page.concat(p.fit, page.concat(m, q.world))
+}
+
+priv fn spot(p: Player, x: f64, y: f64) -> (f64, f64) {
+    let q = page.apply(mapping(p), x, y)
+    (sane(q.0, -1.0e6, 1.0e6), sane(q.1, -1.0e6, 1.0e6))
+}
+
+priv fn scale_of(m: page.Matrix) -> f64 { std.f64.sqrt((m.a * m.d - m.b * m.c).abs()) }
+
+priv fn begin_at(p: Player) -> svg.PathCmd {
+    let q = spot(p, p.dc.x, p.dc.y)
+    .Move { x: q.0, y: q.1 }
+}
+
+/// Adds to the path being built, or draws at once.
+priv fn shape(mut p: Player, move cmds: Vec<svg.PathCmd>, fill: bool, line: bool) {
+    if p.building {
+        if p.path.len() < 2_000_000 { p.path.append_move(move cmds) }
+        return
+    }
+    ink(mut p, cmds, fill, line)
+}
+
+priv fn ink(mut p: Player, cmds: Vec<svg.PathCmd>, fill: bool, line: bool) {
+    if cmds.len() < 2 || p.out.ops.len() > MAX_META_OPS { return }
+    if fill && !p.dc.no_brush { p.out.ops.push(.Fill { cmds: cmds.clone(), rule: if p.dc.winding { .NonZero } else { .EvenOdd }, paint: .Solid { color: rgba8(p.dc.brush) } }) }
+    if line && !p.dc.no_pen {
+        let w = std.f64.max(p.dc.pen_w * scale_of(mapping(p)), 0.5)
+        let dash: Vec<f64> = match p.dc.pen_dash { 1 => [w * 4.0, w * 2.0], 2 => [w, w * 2.0], 3 => [w * 4.0, w * 2.0, w, w * 2.0], 4 => [w * 4.0, w * 2.0, w, w * 2.0, w, w * 2.0], _ => [] }
+        p.out.ops.push(.Stroke { cmds: cmds.clone(), style: svg.StrokeStyle { width: w, cap: .Round, join: .Round, miter_limit: 4.0 }, dash, dash_at: 0.0, paint: .Solid { color: rgba8(p.dc.pen) } })
+    }
+}
+
+/// `n` points from `at` on, in 16 or 32 bits.
+priv fn points_in(p: Player, b: [u8], at: u64, n: u64, short: bool) -> Vec<(f64, f64)> {
+    let size: u64 = if short { 4 } else { 8 }
+    let m = mapping(p)
+    let out: Vec<(f64, f64)> = []
+    for i in 0..n {
+        let k = at + i * size
+        if k + size > b.len() { break }
+        let q = if short { page.apply(m, int16(b, k), int16(b, k + 2)) } else { page.apply(m, int32(b, k), int32(b, k + 4)) }
+        out.push((sane(q.0, -1.0e6, 1.0e6), sane(q.1, -1.0e6, 1.0e6)))
+    }
+    out
+}
+
+priv fn curve(pts: Vec<(f64, f64)>, first: Option<svg.PathCmd>) -> Vec<svg.PathCmd> {
+    let out: Vec<svg.PathCmd> = []
+    let i: u64 = 0
+    if first is .Some(c) { out.push(c) } else if pts.len() > 0 {
+        out.push(.Move { x: pts[0].0, y: pts[0].1 })
+        i = 1
+    }
+    while i + 2 < pts.len() {
+        out.push(.Cubic { c1x: pts[i].0, c1y: pts[i].1, c2x: pts[i + 1].0, c2y: pts[i + 1].1, x: pts[i + 2].0, y: pts[i + 2].1 })
+        i += 3
+    }
+    out
+}
+
+/// An ellipse in a box, or the part of it from one point to another against the clock.
+/// `how`: 0 whole, 1 arc, 2 chord, 3 pie.
+priv fn round_shape(p: Player, l: f64, t: f64, r: f64, b: f64, from: (f64, f64), to: (f64, f64), how: u64) -> Vec<svg.PathCmd> {
+    let cx = (l + r) / 2.0
+    let cy = (t + b) / 2.0
+    let rx = std.f64.max((r - l).abs() / 2.0, 0.001)
+    let ry = std.f64.max((b - t).abs() / 2.0, 0.001)
+    let pen = Pen {}
+    if how == 0 {
+        pen_move(mut pen, cx + rx, cy)
+        pen_sweep(mut pen, cx, cy, rx, ry, 0.0, 2.0 * PI)
+        pen_close(mut pen)
+    } else {
+        let a0 = std.f64.atan2((from.1 - cy) / ry, (from.0 - cx) / rx)
+        let a1 = std.f64.atan2((to.1 - cy) / ry, (to.0 - cx) / rx)
+        if a1 >= a0 { a1 -= 2.0 * PI }
+        if how == 3 { pen_move(mut pen, cx, cy) }
+        pen_line(mut pen, cx + rx * std.f64.cos(a0), cy + ry * std.f64.sin(a0))
+        pen_sweep(mut pen, cx, cy, rx, ry, a0, a1)
+        if how > 1 { pen_close(mut pen) }
+    }
+    moved(pen.cmds, mapping(p))
+}
+
+priv fn moved(cmds: Vec<svg.PathCmd>, m: page.Matrix) -> Vec<svg.PathCmd> {
+    let out: Vec<svg.PathCmd> = []
+    for c in cmds {
+        match c {
+            .Move { x, y } => {
+                let q = page.apply(m, x, y)
+                out.push(.Move { x: q.0, y: q.1 })
+            }
+            .Line { x, y } => {
+                let q = page.apply(m, x, y)
+                out.push(.Line { x: q.0, y: q.1 })
+            }
+            .Quad { cx, cy, x, y } => {
+                let k = page.apply(m, cx, cy)
+                let q = page.apply(m, x, y)
+                out.push(.Quad { cx: k.0, cy: k.1, x: q.0, y: q.1 })
+            }
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => {
+                let k = page.apply(m, c1x, c1y)
+                let j = page.apply(m, c2x, c2y)
+                let q = page.apply(m, x, y)
+                out.push(.Cubic { c1x: k.0, c1y: k.1, c2x: j.0, c2y: j.1, x: q.0, y: q.1 })
+            }
+            .Close => out.push(.Close)
+        }
+    }
+    out
+}
+
+priv fn box_shape(p: Player, l: f64, t: f64, r: f64, b: f64, ew: f64, eh: f64) -> Vec<svg.PathCmd> {
+    let q = svg.path_buf_new(10)
+    svg.build_rect_path(mut q, std.f64.min(l, r), std.f64.min(t, b), (r - l).abs(), (b - t).abs(), ew.abs() / 2.0, eh.abs() / 2.0)
+    moved(q.cmds, mapping(p))
+}
+
+priv fn save_dc(mut p: Player) {
+    if p.stack.len() > 1000 { return }
+    p.stack.push(p.dc)
+    p.out.ops.push(.Save)
+}
+
+priv fn restore_dc(mut p: Player, which: f64) {
+    let to = if which < 0.0 { p.stack.len().to_f64() + which } else { which - 1.0 }
+    if to < 0.0 || to >= p.stack.len().to_f64() { return }
+    let keep = to.to_u64()
+    p.dc = p.stack[keep]
+    for _ in keep..p.stack.len() { p.out.ops.push(.Restore) }
+    p.stack.truncate(keep)
+}
+
+priv fn select(mut p: Player, id: u64) {
+    if id >= 0x8000_0000 {
+        match id - 0x8000_0000 {
+            0 => {
+                p.dc.brush = WHITE
+                p.dc.no_brush = false
+            }
+            1 => {
+                p.dc.brush = of_rgb(0xc0c0c0)
+                p.dc.no_brush = false
+            }
+            2 => {
+                p.dc.brush = of_rgb(0x808080)
+                p.dc.no_brush = false
+            }
+            3 => {
+                p.dc.brush = of_rgb(0x404040)
+                p.dc.no_brush = false
+            }
+            4 => {
+                p.dc.brush = BLACK
+                p.dc.no_brush = false
+            }
+            5 => { p.dc.no_brush = true }
+            6 => {
+                p.dc.pen = WHITE
+                p.dc.no_pen = false
+                p.dc.pen_w = 0.0
+                p.dc.pen_dash = 0
+            }
+            7 => {
+                p.dc.pen = BLACK
+                p.dc.no_pen = false
+                p.dc.pen_w = 0.0
+                p.dc.pen_dash = 0
+            }
+            8 => { p.dc.no_pen = true }
+            _ => {}
+        }
+        return
+    }
+    if id >= p.tools.len() { return }
+    match p.tools[id] {
+        .Pen { color, w, dash, none } => {
+            p.dc.pen = color
+            p.dc.pen_w = w
+            p.dc.pen_dash = dash
+            p.dc.no_pen = none
+        }
+        .Brush { color, none } => {
+            p.dc.brush = color
+            p.dc.no_brush = none
+        }
+        .Font { .. } => { p.dc.font = id.to_u32() }
+        .Nothing => {}
+    }
+}
+
+priv fn keep_tool(mut p: Player, id: u64, move t: Tool) {
+    if id >= 65_536 { return }
+    while p.tools.len() <= id { p.tools.push(.Nothing) }
+    p.tools[id] = move t
+}
+
+/// WMF objects take the first free number.
+priv fn add_tool(mut p: Player, move t: Tool) {
+    for i in 0..p.tools.len() { if p.tools[i] is .Nothing {
+        p.tools[i] = move t
+        return
+    } }
+    if p.tools.len() < 65_536 { p.tools.push(move t) }
+}
+
+/// Bytes of the Windows Western code page.
+priv fn western(b: [u8]) -> str {
+    let high: [u32; 32] = [0x20ac, 0x81, 0x201a, 0x192, 0x201e, 0x2026, 0x2020, 0x2021, 0x2c6, 0x2030, 0x160, 0x2039, 0x152, 0x8d, 0x17d, 0x8f, 0x90, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x2dc, 0x2122, 0x161, 0x203a, 0x153, 0x9d, 0x17e, 0x178]
+    let out = ""
+    for c in b { if c >= 32 { out.push_scalar(if c >= 0x80 && c < 0xa0 { high[(c - 0x80).to_u64()] } else { c.to_u32() }) } }
+    out
+}
+
+/// `wide` is how far the letters go together, in the record's units, or 0.
+priv fn write_text(mut p: Player, text_in: str, x_in: f64, y_in: f64, wide: f64, mut b: layout.Book) needs { layout.FontFiles } {
+    if text_in.trim().len() == 0 || p.out.ops.len() > MAX_META_OPS { return }
+    let m = mapping(p)
+    let k = scale_of(m)
+    let st = layout.Style { family: "Arial", size: 12.0, color: rgba8(p.dc.ink) }
+    let turn: f64 = 0.0
+    let em: f64 = 12.0
+    if p.dc.font != NO_NODE { if p.tools[p.dc.font.to_u64()] is .Font { f } {
+        st.family = f.name.clone()
+        em = if f.size < 0.0 { 0.0 - f.size } else if f.size > 0.0 { f.size * 0.85 } else { 12.0 }
+        st.bold = f.bold
+        st.italic = f.italic
+        if f.under { st.underline = .Single }
+        st.strike = f.strike
+        turn = f.turn
+    } }
+    st.size = sane(em * k, 0.5, 2000.0)
+    let text = if is_symbol_font(st.family) { to_symbols(text_in) } else { text_in.clone() }
+    let para = layout.Para {}
+    para.text(text, st)
+    let natural = layout.widths(para, mut b).1
+    let want = wide * k
+    if want > 0.0 && natural > 0.0 && want / natural > 0.4 && want / natural < 2.5 {
+        para = layout.Para {}
+        para.text(text, layout.Style { stretch: want / natural, ..st })
+        natural = want
+    }
+    let l = layout.set(para, natural + 1000.0, mut b)
+    let x = x_in
+    let y = y_in
+    if p.dc.align & 1 == 1 {
+        x = p.dc.x
+        y = p.dc.y
+        if k > 0.0 { p.dc.x += natural / k }
+    }
+    let q = page.apply(m, x, y)
+    let side = p.dc.align & 6
+    let dx = if side == 6 { 0.0 - natural / 2.0 } else if side == 2 { 0.0 - natural } else { 0.0 }
+    let dy = if p.dc.align & 24 == 24 { 0.0 - l.lines[0].ascent } else if p.dc.align & 8 == 8 { 0.0 - l.lines[0].height } else { 0.0 }
+    let own = page.Page { w: 1.0, h: 1.0 }
+    let _ = layout.draw(l, 0, 1, dx, dy, mut own, .None)
+    p.out.ops.push(.Save)
+    p.out.ops.push(.Concat { m: page.concat(page.translate(q.0, q.1), about(0.0, 0.0, 0.0 - turn + angle_of(m) * (if m.a >= 0.0 { 1.0 } else { 0.0 }), false, false)) })
+    p.out.ops.append_move(std.mem.take(mut own.ops))
+    p.out.ops.push(.Restore)
+}
+
+/// A bitmap of a record: `rop` tells masks, which only darken, from pictures.
+priv fn put_bits(mut d: Deck, mut p: Player, key: str, head: [u8], bits: [u8], rop: u64, x: f64, y: f64, w: f64, h: f64) {
+    if p.out.ops.len() > MAX_META_OPS { return }
+    let mask = rop == 0x0088_00c6
+    let over = rop == 0x00ee_0086 || rop == 0x0066_0046
+    let name = "$key $rop"
+    let known: Option<Known> = .None
+    if d.pictures.lookup_str(name) is .Some(k) { known = k } else {
+        if dib(head, bits) is .Some(pic) {
+            if mask || over {
+                each(mut pic) { c =>
+                    let v = luma(c)
+                    if mask { Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 - v } } else if v < 0.004 { Color { a: 0.0, ..c } } else { c }
+                }
+            }
+            known = .Some(add_picture(mut d, move pic, 1.0, 1.0))
+        }
+        d.pictures.insert(move name, known)
+    }
+    let .Some(k) = known else { return }
+    p.out.ops.push(.Image { image: k.image, m: page.concat(mapping(p), page.Matrix { a: w, d: h, e: x, f: y }), alpha: 1.0 })
+}
+
+/// A device-independent bitmap: its header with any colour table, and its pixels.
+priv fn dib(head: [u8], bits: [u8]) -> Option<page.Picture> {
+    if head.len() < 12 { return .None }
+    let size = word32(head, 0, false)
+    let core = size == 12
+    let w = if core { word16(head, 4, false) } else { word32(head, 4, false) }
+    let tall = if core { word16(head, 6, false).to_f64() } else { int32(head, 8) }
+    let h = tall.abs().to_u64()
+    let depth = word16(head, if core { 10 } else { 14 }, false)
+    let packing = if core { 0 } else { word32(head, 16, false) }
+    if packing == 4 || packing == 5 { return if decode(bits, MAX_PICTURE) is .Some(q) { .Some(q.0) } else { .None } }
+    if w == 0 || h == 0 || w * h > MAX_PICTURE * 2 || w > 65_535 || !(packing == 0 || packing == 3) { return .None }
+    if depth != 1 && depth != 4 && depth != 8 && depth != 16 && depth != 24 && depth != 32 { return .None }
+    let step: u64 = if core { 3 } else { 4 }
+    let used = if core { 0 } else { word32(head, 32, false) }
+    let count = if depth > 8 { 0 } else if used > 0 && used <= 256 { used } else { 1u64 << depth }
+    let row = (w * depth + 31) / 32 * 4
+    let out: Vec<u8> = Vec.with_capacity<u8>(w * h * 4)
+    let five = packing == 3 && word32(head, 44, false) == 0x7e0
+    let any_alpha = false
+    for j in 0..h {
+        let line = (if tall > 0.0 { h - 1 - j } else { j }) * row
+        for i in 0..w {
+            let c: (u8, u8, u8, u8) = (0, 0, 0, 255)
+            if depth <= 8 {
+                let at = line + i * depth / 8
+                if at < bits.len() {
+                    let v = (bits[at] >> (8 - depth - i * depth % 8).to_u8()).to_u64() & ((1u64 << depth) - 1)
+                    let k = size + v * step
+                    if v < count && k + 3 <= head.len() { c = (head[k + 2], head[k + 1], head[k], 255) }
+                }
+            } else {
+                let at = line + i * depth / 8
+                if at + depth / 8 <= bits.len() {
+                    if depth == 16 {
+                        let v = word16(bits, at, false)
+                        c = if five { ((v >> 11 << 3).to_u8(), ((v >> 5 & 63) << 2).to_u8(), ((v & 31) << 3).to_u8(), 255) } else { (((v >> 10 & 31) << 3).to_u8(), ((v >> 5 & 31) << 3).to_u8(), ((v & 31) << 3).to_u8(), 255) }
+                    } else {
+                        c = (bits[at + 2], bits[at + 1], bits[at], if depth == 32 { bits[at + 3] } else { 255 })
+                        if depth == 32 && c.3 > 0 { any_alpha = true }
+                    }
+                }
+            }
+            out.push(c.0)
+            out.push(c.1)
+            out.push(c.2)
+            out.push(c.3)
+        }
+    }
+    // Most writers leave the fourth byte at zero and mean opaque.
+    if depth == 32 && !any_alpha { for i in 0..w * h { out[i * 4 + 3] = 255 } }
+    .Some(page.Picture { w: w.to_u32(), h: h.to_u32(), rgba: out })
+}
+
+priv fn face_at(b: [u8], at: u64, wide: bool) -> Tool {
+    let size = if wide { int32(b, at) } else { int16(b, at) }
+    let turn = (if wide { int32(b, at + 8) } else { int16(b, at + 4) }) / 10.0 * PI / 180.0
+    let weight = if wide { int32(b, at + 16) } else { int16(b, at + 8) }
+    let flags = at + (if wide { 20 } else { 10 })
+    if flags + 8 > b.len() { return .Nothing }
+    let name = ""
+    let from = flags + 8
+    if wide {
+        for i in 0..32u64 {
+            let c = word16(b, from + i * 2, false)
+            if c == 0 { break }
+            if c < 0xd800 || c >= 0xe000 { name.push_scalar(c.to_u32()) }
+        }
+    } else {
+        let end = from
+        while end < b.len() && end < from + 32 && b[end] != 0 { end += 1 }
+        name = western(b[std.num.min<u64>(from, b.len())..end])
+    }
+    .Font { f: Face { name, size: sane(size, -100_000.0, 100_000.0), bold: weight >= 600.0, italic: b[flags] != 0, under: b[flags + 1] != 0, strike: b[flags + 2] != 0, turn } }
+}
+
+priv fn wide_text(b: [u8], at: u64, n: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    let end = std.num.min<u64>(at + std.num.min<u64>(n, 100_000) * 2, b.len())
+    if at >= end { return "" }
+    let raw_text = from_utf16(b[at..end], false)
+    out.push_bytes(raw_text)
+    out.into_str_lossy()
+}
+
+priv fn play_emf(mut d: Deck, path: str, all: [u8], c: Canvas, mut p: Player, mut b: layout.Book) needs { layout.FontFiles } {
+    let dev_w = int32(all, 72)
+    let dev_h = int32(all, 76)
+    let mm_w = int32(all, 80)
+    let mm_h = int32(all, 84)
+    let fx = if mm_w > 0.0 { dev_w / mm_w / 100.0 } else { 0.0378 }
+    let fy = if mm_h > 0.0 { dev_h / mm_h / 100.0 } else { 0.0378 }
+    let l = int32(all, 24) * fx
+    let t = int32(all, 28) * fy
+    let w = int32(all, 32) * fx - l
+    let h = int32(all, 36) * fy - t
+    if !(w.abs() > 0.0) || !(h.abs() > 0.0) { return }
+    p.fit = page.concat(page.scale(c.w / w, c.h / h), page.translate(0.0 - l, 0.0 - t))
+    let at = word32(all, 4, false)
+    for _ in 0..MAX_RECORDS {
+        if at + 8 > all.len() { return }
+        let kind = word32(all, at, false)
+        let size = word32(all, at + 4, false)
+        if size < 8 || at + size > all.len() || kind == 14 { return }
+        let r = all[at..at + size]
+        emf_record(mut d, path, at, kind, r, mut p, mut b)
+        at += size
+    }
+}
+
+priv fn emf_record(mut d: Deck, path: str, at: u64, kind: u64, r: [u8], mut p: Player, mut b: layout.Book) needs { layout.FontFiles } {
+    match kind {
+        2 | 3 | 4 | 5 | 6 | 85 | 86 | 87 | 88 | 89 => {
+            let short = kind >= 85
+            let k = if short { kind - 83 } else { kind }
+            let n = word32(r, 24, false)
+            let pts = points_in(p, r, 28, n, short)
+            if pts.len() == 0 { return }
+            let last = 28 + (pts.len() - 1) * (if short { 4 } else { 8 })
+            let from: Option<svg.PathCmd> = if k >= 5 && !p.building { .Some(begin_at(p)) } else { .None }
+            let cmds: Vec<svg.PathCmd> = []
+            if k == 2 { cmds = curve(pts, .None) } else if k == 5 {
+                cmds = curve(pts, .Some(begin_at(p)))
+                if p.building && p.path.len() > 0 { let _ = try cmds.remove(0) }
+            } else {
+                if from is .Some(m) { cmds.push(m) }
+                let joins = k == 6 && (p.building || from.is_some())
+                if joins && p.building && p.path.len() == 0 { cmds.push(begin_at(p)) }
+                for i in 0..pts.len() { cmds.push(if i == 0 && !joins { .Move { x: pts[0].0, y: pts[0].1 } } else { .Line { x: pts[i].0, y: pts[i].1 } }) }
+                if k == 3 { cmds.push(.Close) }
+            }
+            shape(mut p, move cmds, k == 3, true)
+            if k >= 5 {
+                p.dc.x = if short { int16(r, last) } else { int32(r, last) }
+                p.dc.y = if short { int16(r, last + 2) } else { int32(r, last + 4) }
+            }
+        }
+        7 | 8 | 90 | 91 => {
+            let short = kind >= 90
+            let polys = std.num.min<u64>(word32(r, 24, false), 100_000)
+            let from = 32 + polys * 4
+            let cmds: Vec<svg.PathCmd> = []
+            for i in 0..polys {
+                let n = word32(r, 32 + i * 4, false)
+                let pts = points_in(p, r, from, n, short)
+                from += pts.len() * (if short { 4 } else { 8 })
+                cmds.append_move(poly(pts, kind == 8 || kind == 91))
+            }
+            shape(mut p, move cmds, kind == 8 || kind == 91, true)
+        }
+        9 => {
+            p.dc.ww = int32(r, 8)
+            p.dc.wh = int32(r, 12)
+        }
+        10 => {
+            p.dc.wx = int32(r, 8)
+            p.dc.wy = int32(r, 12)
+        }
+        11 => {
+            p.dc.vw = int32(r, 8)
+            p.dc.vh = int32(r, 12)
+        }
+        12 => {
+            p.dc.vx = int32(r, 8)
+            p.dc.vy = int32(r, 12)
+        }
+        17 => {
+            p.dc.scaled = word32(r, 8, false) != 1
+        }
+        18 => { p.dc.opaque = word32(r, 8, false) == 2 }
+        19 => { p.dc.winding = word32(r, 8, false) == 2 }
+        22 => { p.dc.align = word32(r, 8, false).to_u32() }
+        24 => { p.dc.ink = color_ref(r, 8) }
+        25 => { p.dc.back = color_ref(r, 8) }
+        27 => {
+            p.dc.x = int32(r, 8)
+            p.dc.y = int32(r, 12)
+            if p.building { p.path.push(begin_at(p)) }
+        }
+        54 => {
+            let cmds: Vec<svg.PathCmd> = []
+            if !p.building || p.path.len() == 0 { cmds.push(begin_at(p)) }
+            p.dc.x = int32(r, 8)
+            p.dc.y = int32(r, 12)
+            let q = spot(p, p.dc.x, p.dc.y)
+            cmds.push(.Line { x: q.0, y: q.1 })
+            shape(mut p, move cmds, false, true)
+        }
+        30 => p.out.ops.push(.Clip { cmds: box_shape(p, int32(r, 8), int32(r, 12), int32(r, 16), int32(r, 20), 0.0, 0.0), rule: .NonZero })
+        33 => save_dc(mut p)
+        34 => restore_dc(mut p, int32(r, 8))
+        35 | 36 => {
+            let m = page.Matrix { a: float32(r, 8), b: float32(r, 12), c: float32(r, 16), d: float32(r, 20), e: float32(r, 24), f: float32(r, 28) }
+            let how = if kind == 35 { 4 } else { word32(r, 32, false) }
+            p.dc.world = match how { 1 => page.identity(), 2 => page.concat(p.dc.world, m), 3 => page.concat(m, p.dc.world), _ => m }
+        }
+        37 => select(mut p, word32(r, 8, false))
+        38 => keep_tool(mut p, word32(r, 8, false), .Pen { color: color_ref(r, 24), w: int32(r, 16), dash: (word32(r, 12, false) & 15).to_u8(), none: word32(r, 12, false) & 15 == 5 })
+        95 => keep_tool(mut p, word32(r, 8, false), .Pen { color: color_ref(r, 40), w: int32(r, 32), dash: (word32(r, 28, false) & 15).to_u8(), none: word32(r, 28, false) & 15 == 5 })
+        39 => keep_tool(mut p, word32(r, 8, false), .Brush { color: color_ref(r, 16), none: word32(r, 12, false) == 1 })
+        93 | 94 => keep_tool(mut p, word32(r, 8, false), .Brush { color: of_rgb(0x808080), none: false })
+        82 => keep_tool(mut p, word32(r, 8, false), face_at(r, 12, true))
+        40 => {
+            let id = word32(r, 8, false)
+            if id < p.tools.len() && p.dc.font != id { p.tools[id] = .Nothing }
+        }
+        42 => shape(mut p, round_shape(p, int32(r, 8), int32(r, 12), int32(r, 16), int32(r, 20), (0.0, 0.0), (0.0, 0.0), 0), true, true)
+        43 => shape(mut p, box_shape(p, int32(r, 8), int32(r, 12), int32(r, 16), int32(r, 20), 0.0, 0.0), true, true)
+        44 => shape(mut p, box_shape(p, int32(r, 8), int32(r, 12), int32(r, 16), int32(r, 20), int32(r, 24), int32(r, 28)), true, true)
+        45 | 46 | 47 => shape(mut p, round_shape(p, int32(r, 8), int32(r, 12), int32(r, 16), int32(r, 20), (int32(r, 24), int32(r, 28)), (int32(r, 32), int32(r, 36)), kind - 44), kind > 45, true)
+        59 => {
+            p.path.clear()
+            p.building = true
+        }
+        60 => { p.building = false }
+        61 => { if p.path.len() > 0 { p.path.push(.Close) } }
+        62 | 63 | 64 => {
+            p.building = false
+            let cmds = std.mem.take(mut p.path)
+            ink(mut p, cmds, kind != 64, kind != 62)
+        }
+        67 => {
+            p.building = false
+            let cmds = std.mem.take(mut p.path)
+            if cmds.len() > 0 { p.out.ops.push(.Clip { cmds, rule: if p.dc.winding { .NonZero } else { .EvenOdd } }) }
+        }
+        68 => {
+            p.building = false
+            p.path.clear()
+        }
+        76 | 77 | 114 => {
+            let rop = word32(r, 40, false)
+            let x = int32(r, 24)
+            let y = int32(r, 28)
+            let w = int32(r, 32)
+            let h = int32(r, 36)
+            let head = word32(r, 84, false)
+            let head_n = word32(r, 88, false)
+            let bits = word32(r, 92, false)
+            let bits_n = word32(r, 96, false)
+            if head_n == 0 || head + head_n > r.len() || bits + bits_n > r.len() {
+                // With no bitmap it is the brush over a box.
+                if rop == 0x00f0_0021 || rop == 0x0000_0042 || rop == 0x00ff_0062 {
+                    let keep = p.dc
+                    if rop == 0x42 { p.dc.brush = BLACK }
+                    if rop == 0xff0062 { p.dc.brush = WHITE }
+                    ink(mut p, box_shape(p, x, y, x + w, y + h, 0.0, 0.0), true, false)
+                    p.dc = keep
+                }
+                return
+            }
+            put_bits(mut d, mut p, "$path#$at", r[head..head + head_n], r[bits..bits + bits_n], if kind == 114 { 0 } else { rop }, x, y, w, h)
+        }
+        81 | 80 => {
+            let head = word32(r, 48, false)
+            let head_n = word32(r, 52, false)
+            let bits = word32(r, 56, false)
+            let bits_n = word32(r, 60, false)
+            if head + head_n > r.len() || bits + bits_n > r.len() { return }
+            let w = if kind == 81 { int32(r, 72) } else { int32(r, 40) }
+            let h = if kind == 81 { int32(r, 76) } else { int32(r, 44) }
+            put_bits(mut d, mut p, "$path#$at", r[head..head + head_n], r[bits..bits + bits_n], if kind == 81 { word32(r, 68, false) } else { 0 }, int32(r, 24), int32(r, 28), w, h)
+        }
+        83 | 84 => {
+            let n = std.num.min<u64>(word32(r, 44, false), 100_000)
+            let from = word32(r, 48, false)
+            let gaps = word32(r, 72, false)
+            let end = std.num.min<u64>(from + n, r.len())
+            let text = if kind == 84 { wide_text(r, from, n) } else if from < end { western(r[from..end]) } else { "" }
+            let wide: f64 = 0.0
+            if gaps > 0 && gaps + n * 4 <= r.len() { for i in 0..n { wide += int32(r, gaps + i * 4) } }
+            write_text(mut p, text, int32(r, 36), int32(r, 40), wide, mut b)
+        }
+        _ => {}
+    }
+}
+
+priv fn play_wmf(mut d: Deck, path: str, all: [u8], c: Canvas, mut p: Player, mut b: layout.Book) needs { layout.FontFiles } {
+    let at: u64 = 0
+    p.dc.scaled = true
+    // Everything is measured against the window, which fills the canvas.
+    p.fit = page.scale(c.w, c.h)
+    if word32(all, 0, false) == 0x9ac6_cdd7 {
+        p.dc.wx = int16(all, 6)
+        p.dc.wy = int16(all, 8)
+        p.dc.ww = int16(all, 10) - p.dc.wx
+        p.dc.wh = int16(all, 12) - p.dc.wy
+        at = 22
+    }
+    if word16(all, at, false) > 2 { return }
+    at += word16(all, at + 2, false) * 2
+    for _ in 0..MAX_RECORDS {
+        if at + 6 > all.len() { return }
+        let size = word32(all, at, false) * 2
+        let kind = word16(all, at + 4, false)
+        if size < 6 || kind == 0 { return }
+        let r = all[at + 6..std.num.min<u64>(at + size, all.len())]
+        wmf_record(mut d, path, at, kind, r, mut p, mut b)
+        at += size
+    }
+}
+
+priv fn wmf_record(mut d: Deck, path: str, at: u64, kind: u64, r: [u8], mut p: Player, mut b: layout.Book) needs { layout.FontFiles } {
+    match kind {
+        0x0201 => { p.dc.back = color_ref(r, 0) }
+        0x0102 => { p.dc.opaque = word16(r, 0, false) == 2 }
+        0x0106 => { p.dc.winding = word16(r, 0, false) == 2 }
+        0x0209 => { p.dc.ink = color_ref(r, 0) }
+        0x012e => { p.dc.align = word16(r, 0, false).to_u32() }
+        0x020b => {
+            p.dc.wy = int16(r, 0)
+            p.dc.wx = int16(r, 2)
+        }
+        0x020c => {
+            // Some set it again for a part of the picture; the first is the whole.
+            if int16(r, 2) != 0.0 && int16(r, 0) != 0.0 {
+                p.dc.wh = int16(r, 0)
+                p.dc.ww = int16(r, 2)
+            }
+        }
+        0x0214 => {
+            p.dc.y = int16(r, 0)
+            p.dc.x = int16(r, 2)
+        }
+        0x0213 => {
+            let from = begin_at(p)
+            p.dc.y = int16(r, 0)
+            p.dc.x = int16(r, 2)
+            let q = spot(p, p.dc.x, p.dc.y)
+            shape(mut p, [from, .Line { x: q.0, y: q.1 }], false, true)
+        }
+        0x001e => save_dc(mut p)
+        0x0127 => restore_dc(mut p, int16(r, 0))
+        0x012d => select(mut p, word16(r, 0, false))
+        0x01f0 => {
+            let id = word16(r, 0, false)
+            if id < p.tools.len() {
+                if p.dc.font == id { p.dc.font = NO_NODE }
+                p.tools[id] = .Nothing
+            }
+        }
+        0x02fa => add_tool(mut p, .Pen { color: color_ref(r, 6), w: int16(r, 2), dash: (word16(r, 0, false) & 15).to_u8(), none: word16(r, 0, false) & 15 == 5 })
+        0x02fb => add_tool(mut p, face_at(r, 0, false))
+        0x02fc => add_tool(mut p, .Brush { color: color_ref(r, 2), none: word16(r, 0, false) == 1 })
+        0x0142 | 0x01f9 => add_tool(mut p, .Brush { color: of_rgb(0x808080), none: false })
+        // Palettes and regions take a number too. An empty pen in no use holds it.
+        0x00f7 | 0x06ff => add_tool(mut p, .Pen { color: BLACK, w: 0.0, dash: 0, none: true })
+        0x0324 | 0x0325 => {
+            let pts = points_in(p, r, 2, word16(r, 0, false), true)
+            shape(mut p, poly(pts, kind == 0x0324), kind == 0x0324, true)
+        }
+        0x0538 => {
+            let polys = word16(r, 0, false)
+            let from = 2 + polys * 2
+            let cmds: Vec<svg.PathCmd> = []
+            for i in 0..polys {
+                let pts = points_in(p, r, from, word16(r, 2 + i * 2, false), true)
+                from += pts.len() * 4
+                cmds.append_move(poly(pts, true))
+            }
+            shape(mut p, move cmds, true, true)
+        }
+        0x041b => shape(mut p, box_shape(p, int16(r, 6), int16(r, 4), int16(r, 2), int16(r, 0), 0.0, 0.0), true, true)
+        0x061c => shape(mut p, box_shape(p, int16(r, 10), int16(r, 8), int16(r, 6), int16(r, 4), int16(r, 2), int16(r, 0)), true, true)
+        0x0418 => shape(mut p, round_shape(p, int16(r, 6), int16(r, 4), int16(r, 2), int16(r, 0), (0.0, 0.0), (0.0, 0.0), 0), true, true)
+        0x0817 | 0x081a | 0x0830 => {
+            let how: u64 = if kind == 0x0817 { 1 } else if kind == 0x081a { 3 } else { 2 }
+            shape(mut p, round_shape(p, int16(r, 14), int16(r, 12), int16(r, 10), int16(r, 8), (int16(r, 6), int16(r, 4)), (int16(r, 2), int16(r, 0)), how), how > 1, true)
+        }
+        0x0416 => p.out.ops.push(.Clip { cmds: box_shape(p, int16(r, 6), int16(r, 4), int16(r, 2), int16(r, 0), 0.0, 0.0), rule: .NonZero })
+        0x061d => {
+            let x = int16(r, 10)
+            let y = int16(r, 8)
+            ink(mut p, box_shape(p, x, y, x + int16(r, 6), y + int16(r, 4), 0.0, 0.0), true, false)
+        }
+        0x0521 => {
+            let n = word16(r, 0, false)
+            let end = std.num.min<u64>(2 + n, r.len())
+            let after = 2 + (n + 1) / 2 * 2
+            if end > 2 { write_text(mut p, western(r[2..end]), int16(r, after + 2), int16(r, after), 0.0, mut b) }
+        }
+        0x0a32 => {
+            let n = word16(r, 4, false)
+            let from: u64 = if word16(r, 6, false) & 6 != 0 { 16 } else { 8 }
+            let end = std.num.min<u64>(from + n, r.len())
+            let gaps = from + (n + 1) / 2 * 2
+            let wide: f64 = 0.0
+            if gaps + n * 2 <= r.len() { for i in 0..n { wide += int16(r, gaps + i * 2) } }
+            if end > from { write_text(mut p, western(r[from..end]), int16(r, 2), int16(r, 0), wide, mut b) }
+        }
+        0x0f43 | 0x0b41 | 0x0940 => {
+            let rop = word32(r, 0, false)
+            let skip: u64 = if kind == 0x0f43 { 22 } else if kind == 0x0b41 { 20 } else { 16 }
+            if skip + 40 > r.len() { return }
+            let head = r[skip..]
+            let depth = word16(head, 14, false)
+            let used = word32(head, 32, false)
+            let table = word32(head, 0, false) + (if depth <= 8 { (if used > 0 && used <= 256 { used } else { 1u64 << depth }) * 4 } else if word32(head, 16, false) == 3 { 12 } else { 0 })
+            if table > head.len() { return }
+            let y = int16(r, skip - 4)
+            let x = int16(r, skip - 2)
+            put_bits(mut d, mut p, "$path#$at", head[..table], head[table..], rop, x, y, int16(r, skip - 6), int16(r, skip - 8))
+        }
+        _ => {}
+    }
+}

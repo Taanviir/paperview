@@ -1,0 +1,408 @@
+/// The parts of the file: their XML as flat trees, and what refers to what.
+namespace slides
+
+priv const NO_NODE: u32 = 0xffff_ffff
+priv const MAX_DEPTH: u64 = 200
+priv const MAX_NODES: u64 = 4_000_000
+priv const MAX_PART: u64 = 256 * 1024 * 1024
+priv const MAX_PARTS: u64 = 4096
+
+/// An element, or a stretch of text when it has no name. Spans are bytes of `Part.buf`.
+@derive(Copy)
+priv struct Node {
+    name: u32
+    name_len: u32
+    /// The attributes of an element, or the text itself.
+    from: u32
+    to: u32
+    first: u32 = NO_NODE
+    next: u32 = NO_NODE
+}
+
+@derive(Copy)
+priv struct AttrSpan { name: u32, name_len: u32, value: u32, value_len: u32 }
+
+priv struct Rel { id: str, kind: str, target: str, outside: bool }
+
+priv struct Part { path: str, buf: Vec<u8> = [], nodes: Vec<Node> = [], attrs: Vec<AttrSpan> = [], rels: Vec<Rel> = [], rels_read: bool = false }
+
+/// An element of a part, or nothing: asking nothing for its children gives nothing.
+@derive(Copy, Eq)
+priv struct At { part: u32 = 0, node: u32 = NO_NODE }
+
+@inline
+priv fn there(a: At) -> bool { a.node != NO_NODE }
+
+/// Reads the elements of `buf`. Damage ends the part there, keeping what came before.
+priv fn parse_xml(path: str, move buf: Vec<u8>) -> Part {
+    let p = Part { path: path.clone() }
+    p.nodes.push(Node { name: 0, name_len: 0, from: 0, to: 0 })
+    if buf.len() > MAX_PART { return p }
+    let from: u64 = if std.bytes.starts_with(buf, b"\xEF\xBB\xBF") { 3 } else { 0 }
+    let sc = xml.Scanner.with_options(xml.Options { max_token_bytes: MAX_PART, reject_duplicate_attrs: false })
+    sc.push(buf.view_of()[from..])
+    sc.finish()
+    // The open elements and the last child of each.
+    let open: Vec<u32> = [0]
+    let last: Vec<u32> = [NO_NODE]
+    let deep: u64 = 0
+    while p.nodes.len() < MAX_NODES {
+        let .Ok(step) = try sc.next() else { break }
+        let .Token(t) = step else { break }
+        let node = Node { name: 0, name_len: 0, from: 0, to: 0 }
+        match t.kind {
+            .EndTag => {
+                if deep > 0 { deep -= 1 } else if open.len() > 1 {
+                    open.truncate(open.len() - 1)
+                    last.truncate(last.len() - 1)
+                }
+                continue
+            }
+            .StartTag | .EmptyTag => {
+                if open.len() > MAX_DEPTH {
+                    if t.kind is .StartTag { deep += 1 }
+                    continue
+                }
+                node.name = (from + t.local_start).to_u32()
+                node.name_len = (t.name_end - t.local_start).to_u32()
+                node.from = p.attrs.len().to_u32()
+                if t.attr_count > 0 {
+                    let list = t.attrs(sc.buffer())
+                    while list.next(sc.buffer()) is .Some(a) {
+                        p.attrs.push(AttrSpan { name: (from + a.local_start).to_u32(), name_len: (a.name_end - a.local_start).to_u32(), value: (from + a.value_start).to_u32(), value_len: (a.value_end - a.value_start).to_u32() })
+                    }
+                }
+                node.to = p.attrs.len().to_u32()
+            }
+            .Text | .Cdata => {
+                node.from = (from + t.body_start).to_u32()
+                node.to = (from + t.body_end).to_u32()
+                // Marks text that is not to be decoded.
+                node.name = if t.kind is .Cdata { 1 } else { 0 }
+            }
+            _ => continue
+        }
+        if deep > 0 { continue }
+        let at = p.nodes.len().to_u32()
+        p.nodes.push(node)
+        let top = open.len() - 1
+        if last[top] == NO_NODE { p.nodes[open[top].to_u64()].first = at } else { p.nodes[last[top].to_u64()].next = at }
+        last[top] = at
+        if t.kind is .StartTag {
+            open.push(at)
+            last.push(NO_NODE)
+        }
+    }
+    p.buf = move buf
+    p
+}
+
+@inline
+priv fn same_name(p: Part, n: Node, name: str) -> bool {
+    n.name_len == name.len() && n.name_len > 0 && std.bytes.eq(p.buf.view_of()[n.name.to_u64()..(n.name + n.name_len).to_u64()], name)
+}
+
+/// The first child element called `name`, prefixes aside.
+priv fn kid(d: Deck, a: At, name: str) -> At {
+    if a.node == NO_NODE { return a }
+    let at = d.parts[a.part.to_u64()].nodes[a.node.to_u64()].first
+    while at != NO_NODE {
+        let n = d.parts[a.part.to_u64()].nodes[at.to_u64()]
+        if same_name(d.parts[a.part.to_u64()], n, name) { return At { part: a.part, node: at } }
+        at = n.next
+    }
+    At { part: a.part }
+}
+
+priv fn kid2(d: Deck, a: At, one: str, two: str) -> At { kid(d, kid(d, a, one), two) }
+
+/// The first child element, whatever its name.
+priv fn first(d: Deck, a: At) -> At {
+    if a.node == NO_NODE { return a }
+    element_from(d, a.part, d.parts[a.part.to_u64()].nodes[a.node.to_u64()].first)
+}
+
+priv fn next(d: Deck, a: At) -> At {
+    if a.node == NO_NODE { return a }
+    element_from(d, a.part, d.parts[a.part.to_u64()].nodes[a.node.to_u64()].next)
+}
+
+priv fn element_from(d: Deck, part: u32, from: u32) -> At {
+    let at = from
+    while at != NO_NODE && d.parts[part.to_u64()].nodes[at.to_u64()].name_len == 0 { at = d.parts[part.to_u64()].nodes[at.to_u64()].next }
+    At { part, node: at }
+}
+
+/// Every child element, or those called `name` unless that is empty.
+priv fn kids(d: Deck, a: At, name: str) -> Vec<At> {
+    let out: Vec<At> = []
+    let at = first(d, a)
+    while there(at) {
+        if name.len() == 0 || named(d, at, name) { out.push(at) }
+        at = next(d, at)
+    }
+    out
+}
+
+priv fn named(d: Deck, a: At, name: str) -> bool {
+    a.node != NO_NODE && same_name(d.parts[a.part.to_u64()], d.parts[a.part.to_u64()].nodes[a.node.to_u64()], name)
+}
+
+priv fn name_at(d: Deck, a: At) -> str {
+    if a.node == NO_NODE { return "" }
+    let n = d.parts[a.part.to_u64()].nodes[a.node.to_u64()]
+    std.text.from_utf8_lossy(d.parts[a.part.to_u64()].buf.view_of()[n.name.to_u64()..(n.name + n.name_len).to_u64()])
+}
+
+/// An attribute as written, empty if it is missing.
+priv fn raw(d: Deck, a: At, name: str) -> [u8] from { d } {
+    if a.node != NO_NODE {
+        let n = d.parts[a.part.to_u64()].nodes[a.node.to_u64()]
+        if n.name_len > 0 {
+            for i in n.from.to_u64()..n.to.to_u64() {
+                let s = d.parts[a.part.to_u64()].attrs[i]
+                if s.name_len == name.len() && std.bytes.eq(d.parts[a.part.to_u64()].buf.view_of()[s.name.to_u64()..(s.name + s.name_len).to_u64()], name) {
+                    return d.parts[a.part.to_u64()].buf.view_of()[s.value.to_u64()..(s.value + s.value_len).to_u64()]
+                }
+            }
+        }
+    }
+    d.nothing.view_of()[0..0]
+}
+
+priv fn has(d: Deck, a: At, name: str) -> bool { raw(d, a, name).len() > 0 }
+
+priv fn attr(d: Deck, a: At, name: str) -> str {
+    let v = raw(d, a, name)
+    if v.len() == 0 { "" } else { xml.decode(v) }
+}
+
+priv fn attr_is(d: Deck, a: At, name: str, want: str) -> bool { std.bytes.eq(raw(d, a, name), want) }
+
+/// A number, and a percentage as the thousandths the older format writes.
+priv fn number_of(v: [u8]) -> Option<f64> {
+    if v.len() == 0 || v.len() > 40 { return .None }
+    let whole = v[0] == '-' || (v[0] >= '0' && v[0] <= '9')
+    if whole && v.len() < 16 {
+        let n: i64 = 0
+        let i: u64 = if v[0] == '-' { 1 } else { 0 }
+        while i < v.len() && v[i] >= '0' && v[i] <= '9' {
+            n = n * 10 + (v[i] - '0').to_i64()
+            i += 1
+        }
+        if i == v.len() { return .Some(if v[0] == '-' { 0.0 - n.to_f64() } else { n.to_f64() }) }
+    }
+    let end = v.len()
+    let times: f64 = 1.0
+    if v[end - 1] == '%' {
+        end -= 1
+        times = 1000.0
+    } else if end > 2 && v[end - 2] >= 'a' && v[end - 2] <= 'z' {
+        // Lengths of the strict format, in EMU.
+        let unit = v[end - 2..]
+        times = if std.bytes.eq(unit, b"pt") { 12_700.0 } else if std.bytes.eq(unit, b"in") { 914_400.0 } else if std.bytes.eq(unit, b"cm") { 360_000.0 } else if std.bytes.eq(unit, b"mm") { 36_000.0 } else { 0.0 }
+        if times == 0.0 { return .None }
+        end -= 2
+    }
+    let .Some(x) = (try std.num.parse_f64_bytes(v[..end])).ok() else { return .None }
+    if x.is_finite() { .Some(x * times) } else { .None }
+}
+
+priv fn num(d: Deck, a: At, name: str) -> Option<f64> { number_of(raw(d, a, name)) }
+priv fn num_or(d: Deck, a: At, name: str, absent: f64) -> f64 { number_of(raw(d, a, name)) ?? absent }
+
+/// A length in points. The file counts 12,700 to one.
+priv fn points(d: Deck, a: At, name: str, absent: f64) -> f64 {
+    match num(d, a, name) { .Some(v) => std.f64.clamp(v / 12_700.0, -1.0e6, 1.0e6), .None => absent }
+}
+
+/// An on/off attribute, or `absent` without it.
+priv fn on(d: Deck, a: At, name: str, absent: bool) -> bool {
+    let v = raw(d, a, name)
+    if v.len() == 0 { return absent }
+    !(std.bytes.eq(v, b"0") || std.bytes.eq(v, b"false") || std.bytes.eq(v, b"off"))
+}
+
+/// The text directly inside an element.
+priv fn text_in(d: Deck, a: At) -> str {
+    if a.node == NO_NODE { return "" }
+    let out = ""
+    let at = d.parts[a.part.to_u64()].nodes[a.node.to_u64()].first
+    while at != NO_NODE {
+        let n = d.parts[a.part.to_u64()].nodes[at.to_u64()]
+        if n.name_len == 0 {
+            let part = d.parts[a.part.to_u64()].buf.view_of()[n.from.to_u64()..n.to.to_u64()]
+            out.push(if n.name == 1 { std.text.from_utf8_lossy(part) } else { xml.decode(part) })
+        }
+        at = n.next
+    }
+    out
+}
+
+/// The root element of a part.
+priv fn root(d: Deck, part: u32) -> At { first(d, At { part, node: 0 }) }
+
+/// Some writers use the wrong case or a backslash in names.
+priv fn find_entry(files: zip.Archive, name: str) -> Option<u64> {
+    if files.find(name) is .Some(i) { return .Some(i) }
+    let want: [u8] = name
+    let entries = files.entries()
+    for i in 0..entries.len() {
+        let have: [u8] = entries[i].path
+        let skip: u64 = if have.len() > 0 && (have[0] == '/' || have[0] == '\\') { 1 } else { 0 }
+        if have.len() != want.len() + skip { continue }
+        let same = for j in 0..want.len() {
+            let c: u8 = if have[j + skip] == '\\' { '/' } else { have[j + skip] }
+            if low(c) != low(want[j]) { break false }
+        } else { true }
+        if same { return .Some(i) }
+    }
+    .None
+}
+
+@inline
+priv fn low(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+
+/// The bytes of a part, empty if it is missing or damaged.
+priv fn bytes_of(d: Deck, name: str) -> Vec<u8> {
+    if name.len() == 0 { return [] }
+    let .Some(i) = find_entry(d.files, name) else { return [] }
+    (try d.files.bytes_at(i, zip_options())).ok() ?? []
+}
+
+priv fn zip_options() -> zip.Options {
+    zip.Options { max_entries: 65_536, max_archive_bytes: 4_294_967_296, max_entry_bytes: 4_294_967_296, max_inflated_bytes: 17_179_869_184, max_inflate_bytes: 536_870_912 }
+}
+
+/// Reads a part unless it is already there. Answers its number.
+priv fn load(mut d: Deck, path: str) -> Option<u32> {
+    for i in 0..d.parts.len() { if d.parts[i].path == path { return .Some(i.to_u32()) } }
+    if d.parts.len() >= MAX_PARTS || path.len() == 0 { return .None }
+    let got = bytes_of(d, path)
+    if got.len() == 0 { return .None }
+    if got.len() >= 2 && ((got[0] == 0xFF && got[1] == 0xFE) || (got[0] == 0xFE && got[1] == 0xFF)) { got = from_utf16(got.view_of()[2..], got[0] == 0xFE) }
+    d.parts.push(parse_xml(path, move got))
+    .Some((d.parts.len() - 1).to_u32())
+}
+
+priv fn from_utf16(s: [u8], big: bool) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let at: u64 = 0
+    while at + 1 < s.len() {
+        let u = (if big { std.bytes.load_u16_be(s, at) } else { std.bytes.load_u16_le(s, at) }).to_u32()
+        at += 2
+        if u >= 0xD800 && u < 0xDC00 && at + 1 < s.len() {
+            let v = (if big { std.bytes.load_u16_be(s, at) } else { std.bytes.load_u16_le(s, at) }).to_u32()
+            if v >= 0xDC00 && v < 0xE000 {
+                at += 2
+                let _ = out.push_scalar(0x10000 + ((u - 0xD800) << 10) + (v - 0xDC00))
+                continue
+            }
+        }
+        let _ = out.push_scalar(if u >= 0xD800 && u < 0xE000 { 0xFFFD } else { u })
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// `target` as seen from a part in `folder`.
+priv fn resolve(folder: str, target: str) -> str {
+    let stack: Vec<str> = if target.starts_with("/") { [] } else { folder.split("/") }
+    let steps = target.replace("\\", "/").split("/")
+    for step in steps {
+        if step == ".." { stack.truncate(if stack.len() > 0 { stack.len() - 1 } else { 0 }) }
+        else if step.len() > 0 && step != "." { stack.push(step.clone()) }
+    }
+    stack.retain { s => s.len() > 0 }
+    std.text.join(stack, "/")
+}
+
+priv fn folder_of(name: str) -> str {
+    let at = name.rfind("/") ?? 0
+    let head: view str = name[..at]
+    head.to_owned()
+}
+
+/// What a part refers to, with the targets of parts inside the file resolved.
+priv fn rels_of(d: Deck, name: str) -> Vec<Rel> {
+    let folder = folder_of(name)
+    let from: u64 = if folder.len() == 0 { 0 } else { folder.len() + 1 }
+    let leaf: view str = name[from..]
+    let path = if folder.len() == 0 { "_rels/$leaf.rels" } else { "$folder/_rels/$leaf.rels" }
+    let out: Vec<Rel> = []
+    let got = bytes_of(d, path)
+    if got.len() == 0 { return out }
+    let own = Deck { files: zip.Archive.new() }
+    own.parts.push(parse_xml(path, move got))
+    for r in kids(own, root(own, 0), "Relationship") {
+        let target = attr(own, r, "Target")
+        let outside = attr_is(own, r, "TargetMode", "External")
+        out.push(Rel { id: attr(own, r, "Id"), kind: attr(own, r, "Type"), target: if outside { move target } else { resolve(folder, target) }, outside })
+        if out.len() >= 100_000 { break }
+    }
+    out
+}
+
+priv fn read_rels(mut d: Deck, part: u32) {
+    let i = part.to_u64()
+    if d.parts[i].rels_read { return }
+    let path = d.parts[i].path.clone()
+    let rels = rels_of(d, path)
+    d.parts[i].rels = move rels
+    d.parts[i].rels_read = true
+}
+
+/// The target of a part's relation, with whether it lies outside the file.
+priv fn target_of(mut d: Deck, part: u32, id: str) -> (str, bool) {
+    if id.len() == 0 { return ("", false) }
+    read_rels(mut d, part)
+    for r in d.parts[part.to_u64()].rels { if r.id == id { return (r.target.clone(), r.outside) } }
+    ("", false)
+}
+
+/// The target of the first relation whose type ends with `kind`.
+priv fn target_of_kind(mut d: Deck, part: u32, kind: str) -> str {
+    read_rels(mut d, part)
+    for r in d.parts[part.to_u64()].rels { if r.kind.ends_with(kind) { return r.target.clone() } }
+    ""
+}
+
+/// Opens the archive, and where the strict reader gives up, takes what the directory or failing
+/// that the entries themselves say.
+priv fn open_files(data: [u8]) -> Option<zip.Archive> {
+    if (try zip.Archive.from_bytes_with(data, zip_options())).ok() is .Some(a) { return .Some(a) }
+    let out = zip.Archive.new()
+    let end = data.len()
+    while end > 22 && data.len() - end < 66_000 && word32(data, end - 22, false) != 0x0605_4b50 { end -= 1 }
+    let at: u64 = data.len()
+    if end > 22 && word32(data, end - 22, false) == 0x0605_4b50 { at = word32(data, end - 6, false) }
+    let count: u64 = 0
+    while at + 46 <= data.len() && word32(data, at, false) == 0x0201_4b50 && count < 65_536 {
+        let name = at + 46
+        let name_len = word16(data, at + 28, false)
+        add_entry(mut out, data, word32(data, at + 42, false), word16(data, at + 10, false), word32(data, at + 16, false), word32(data, at + 20, false), word32(data, at + 24, false), name, name_len)
+        at = name + name_len + word16(data, at + 30, false) + word16(data, at + 32, false)
+        count += 1
+    }
+    if count == 0 {
+        let p: u64 = 0
+        while p + 30 <= data.len() && count < 65_536 {
+            if word32(data, p, false) != 0x0403_4b50 {
+                p += 1
+                continue
+            }
+            let size = word32(data, p + 18, false)
+            add_entry(mut out, data, p, word16(data, p + 8, false), word32(data, p + 14, false), size, word32(data, p + 22, false), p + 30, word16(data, p + 26, false))
+            p += 30 + word16(data, p + 26, false) + word16(data, p + 28, false) + size
+            count += 1
+        }
+    }
+    if out.entries().len() == 0 { .None } else { .Some(out) }
+}
+
+priv fn add_entry(mut out: zip.Archive, data: [u8], local: u64, method: u64, crc: u64, packed: u64, size: u64, name: u64, name_len: u64) {
+    if local + 30 > data.len() || name + name_len > data.len() || (method != 0 && method != 8) { return }
+    let from = local + 30 + word16(data, local + 26, false) + word16(data, local + 28, false)
+    if from + packed > data.len() { return }
+    let .Ok(path) = try std.text.from_utf8_slice(data[name..name + name_len]) else { return }
+    let _ = try out.put_entry(zip.Entry { path, method: if method == 8 { .Deflated } else { .Stored }, crc32: crc.to_u32(), uncompressed_size: size, raw_compressed: data[from..from + packed].to_vec() })
+}

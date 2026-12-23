@@ -1,0 +1,1357 @@
+/// Charts, from the values the file keeps with them.
+namespace slides
+
+/// A piece of XML of our own, for settings that some elements leave unsaid.
+priv fn snippet(mut d: Deck, text: str) -> At {
+    let known = "own:$text"
+    for i in 0..d.parts.len() { if d.parts[i].path == known { return root(d, i.to_u32()) } }
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(text)
+    d.parts.push(parse_xml(known, std.bytes.Bytes.into_vec(move bytes)))
+    root(d, (d.parts.len() - 1).to_u32())
+}
+
+/// What the parts of one chart share.
+priv struct Sheet {
+    out: page.Page
+    w: f64
+    h: f64
+    /// Text settings that hold for the whole chart.
+    base: Vec<At> = []
+    size: f64 = 10.0
+    style: u64 = 2
+}
+
+priv struct Label { lines: layout.Lines, w: f64 = 0.0, h: f64 = 0.0 }
+
+priv fn text_look(mut d: Deck, mut s: Scene, sh: Sheet, from: At, extra: str) -> layout.Style {
+    let levels: Vec<At> = []
+    let own = kid(d, kid2(d, from, "txPr", "p"), "pPr")
+    if there(own) { levels.push(own) }
+    if extra.len() > 0 { levels.push(snippet(mut d, extra)) }
+    for a in sh.base { levels.push(a) }
+    style_of(mut d, mut s, At {}, levels, Source {})
+}
+
+priv fn label_of(text: str, st: layout.Style, limit: f64, mut b: layout.Book) -> Label needs { layout.FontFiles } {
+    let p = layout.Para { align: .Center }
+    p.text(text, st)
+    let natural = layout.widths(p, mut b).1 + 0.1
+    let l = layout.set(p, std.f64.min(natural, std.f64.max(limit, 1.0)), mut b)
+    let w: f64 = 0.0
+    for x in l.lines { w = std.f64.max(w, x.width) }
+    let h = l.height()
+    let wide = std.f64.min(natural, std.f64.max(limit, 1.0))
+    // A cut word can be wider than its limit.
+    Label { lines: l, w: std.f64.max(wide, w), h }
+}
+
+priv fn put_label(l: Label, x: f64, y: f64, mut s: Scene, mut out: page.Page) {
+    let _ = layout.draw(l.lines, 0, l.lines.lines.len(), x, y, mut out, .Some(s.para))
+    s.para += 1
+}
+
+/// Turned by `angle` around the middle of the label, which goes to (cx, cy).
+priv fn put_turned(l: Label, cx: f64, cy: f64, angle: f64, mut s: Scene, mut out: page.Page) {
+    let own = page.Page { w: 1.0, h: 1.0 }
+    put_label(l, 0.0 - l.w / 2.0, 0.0 - l.h / 2.0, mut s, mut own)
+    merge(move own, page.concat(page.translate(cx, cy), about(0.0, 0.0, angle, false, false)), mut out)
+}
+
+priv fn grey(t: Theme) -> Color { mixed(scheme_color(t, b"tx1") ?? BLACK, scheme_color(t, b"bg1") ?? WHITE, 0.5, 1.0) }
+
+/// The colour a chart gives its `i`th series of `n` by itself.
+priv fn series_color(t: Theme, i: u64, n: u64, style: u64) -> Color {
+    let kind = if style > 40 { style - 40 } else if style > 32 { style - 32 } else if style > 24 { style - 24 } else if style > 16 { style - 16 } else if style > 8 { style - 8 } else { style }
+    if kind == 1 {
+        let k = i.to_f64() / std.f64.max(n.to_f64(), 1.0)
+        return mixed(BLACK, WHITE, 0.3 + 0.5 * k, 1.0)
+    }
+    if kind >= 3 && kind <= 8 {
+        let base = t.scheme[4 + (kind - 3)]
+        let k = (i.to_f64() + 1.0) / (n.to_f64() + 1.0) - 0.5
+        return if k < 0.0 { mixed(base, BLACK, 0.0 - k, 1.0) } else { mixed(base, WHITE, k, 1.0) }
+    }
+    let base = t.scheme[4 + i % 6]
+    let round = i / 6
+    if round == 0 { return base }
+    let (h, sat, l) = to_hsl(base)
+    match (round - 1) % 4 { 0 => from_hsl(h, sat, l * 0.6, 1.0), 1 => from_hsl(h, sat, l * 0.8 + 0.2, 1.0), 2 => from_hsl(h, sat, l * 0.8, 1.0), _ => from_hsl(h, sat, l * 0.6 + 0.4, 1.0) }
+}
+
+priv fn own_fill(mut d: Deck, t: Theme, look: At, absent: Fill) -> Fill {
+    let f = fill_node(d, look)
+    if there(f) { fill_at(mut d, t, f, .None, .None) } else { absent.clone() }
+}
+
+priv fn own_line(mut d: Deck, t: Theme, look: At, absent: Option<Line>, width: f64) -> Option<Line> {
+    let ln = kid(d, look, "ln")
+    if !there(ln) { return absent.clone() }
+    if there(fill_node(d, ln)) {
+        let l = line_from(mut d, t, [ln], .None, .None)
+        if l is .Some(x) { if !has(d, ln, "w") { return .Some(Line { w: width, ..x.clone() }) } }
+        return l
+    }
+    if absent is .Some(x) { return .Some(Line { w: points(d, ln, "w", x.w), ..x.clone() }) }
+    .None
+}
+
+priv fn plain_line(c: Color, w: f64) -> Line { Line { w, fill: .Solid { color: c } } }
+
+/// Where a `manualLayout` puts something, as parts of the chart.
+priv fn placed_by_hand(d: Deck, a: At, sh: Sheet) -> Option<(Sides, bool)> {
+    let m = kid2(d, a, "layout", "manualLayout")
+    if !there(kid(d, m, "x")) || !there(kid(d, m, "y")) { return .None }
+    let x = sane(num_val(d, m, "x", 0.0), -1.0, 2.0) * sh.w
+    let y = sane(num_val(d, m, "y", 0.0), -1.0, 2.0) * sh.h
+    let w = sane(num_val(d, m, "w", 0.0), 0.0, 2.0) * sh.w
+    let h = sane(num_val(d, m, "h", 0.0), 0.0, 2.0) * sh.h
+    .Some((Sides { l: x, t: y, r: x + w, b: y + h }, attr_is(d, kid(d, m, "layoutTarget"), "val", "inner")))
+}
+
+/// A title's text, set. `up` is how it is turned: 0, or a quarter turn left.
+priv fn title_label(mut d: Deck, mut s: Scene, mut b: layout.Book, sh: Sheet, a: At, absent: str, scale: f64, limit: f64) -> Option<Label> needs { layout.FontFiles } {
+    let extra = "<pPr><defRPr sz='${(sh.size * scale * 100.0).to_u64()}' b='1'/></pPr>"
+    let rich = kid2(d, a, "tx", "rich")
+    if there(rich) {
+        let direct: Vec<At> = [snippet(mut d, extra)]
+        for x in sh.base { direct.push(x) }
+        let src = Source { direct, charted: true }
+        let counts = Counts {}
+        // Its paragraphs become lines of one label.
+        let whole = layout.Para { align: .Center }
+        for p in kids(d, rich, "p") {
+            let one = paragraph(mut d, mut s, p, src, mut counts, false)
+            if whole.pieces.len() > 0 { if one.para.mark is .Some(m) { whole.text("\n", m) } }
+            whole.pieces.append_move(std.mem.take(mut one.para.pieces))
+        }
+        if whole.pieces.len() == 0 { return .None }
+        let natural = std.f64.min(layout.widths(whole, mut b).1 + 0.1, std.f64.max(limit, 1.0))
+        let l = layout.set(whole, natural, mut b)
+        let h = l.height()
+        return .Some(Label { lines: l, w: natural, h })
+    }
+    let text = ""
+    for t in point_texts(d, cache_of(d, kid(d, a, "tx"))) { if t is .Some(v) { text.push(v) } }
+    if text.len() == 0 { text = absent.clone() }
+    if text.len() == 0 { return .None }
+    let st = text_look(mut d, mut s, sh, a, extra)
+    .Some(label_of(text, st, limit, mut b))
+}
+
+/// How far text of an axis or title is turned, in radians.
+priv fn turn_of(d: Deck, a: At, absent: f64) -> f64 {
+    let own = kid2(d, a, "txPr", "bodyPr")
+    if !there(own) { own = kid(d, kid2(d, a, "tx", "rich"), "bodyPr") }
+    if attr_is(d, own, "vert", "vert270") { return 0.0 - PI / 2.0 }
+    if attr_is(d, own, "vert", "vert") { return PI / 2.0 }
+    let r = num(d, own, "rot") ?? -60_000_000.0
+    if r <= -59_000_000.0 { absent } else { radians(sane(r, -5_400_000.0, 5_400_000.0)) }
+}
+
+priv struct Entry { label: Label, fill: Fill, line: Option<Line>, mark: str = "", bar: bool = true }
+
+priv fn put_chart(mut d: Deck, mut s: Scene, mut b: layout.Book, a: At, p: Placement) needs { layout.FontFiles } {
+    let (path, outside) = target_of(mut d, a.part, relation_id(d, a))
+    if outside { return }
+    let .Some(part) = load(mut d, path) else { return }
+    let kept = s.theme.clone()
+    if load(mut d, target_of_kind(mut d, part, "/themeOverride")) is .Some(o) { read_theme(d, o, mut s.theme) }
+    let space = root(d, part)
+    read_map(d, kid(d, space, "clrMapOvr"), mut s.theme)
+    let sh = Sheet { out: page.Page { w: 1.0, h: 1.0 }, w: p.w, h: p.h }
+    if p.w > 1.0 && p.h > 1.0 && p.w < 1.0e5 && p.h < 1.0e5 { draw_chart(mut d, mut s, mut b, space, mut sh) }
+    merge(std.mem.replace(mut sh.out, page.Page { w: 1.0, h: 1.0 }), text_matrix(p), mut s.page)
+    // Shapes drawn on top of the chart, placed by parts of its size.
+    if load(mut d, target_of(mut d, part, relation_id(d, kid(d, space, "userShapes"))).0) is .Some(over) {
+        for x in kids(d, root(d, over), "relSizeAnchor") { put_tree(mut d, mut s, mut b, x, Frame { m: p.m }, false, Shared {}, 2) }
+    }
+    s.theme = kept
+}
+
+priv fn draw_chart(mut d: Deck, mut s: Scene, mut b: layout.Book, space: At, mut sh: Sheet) needs { layout.FontFiles } {
+    let t = s.theme.clone()
+    let chart = kid(d, space, "chart")
+    let own = kid(d, kid2(d, space, "txPr", "p"), "pPr")
+    if there(own) { sh.base.push(own) }
+    sh.base.push(snippet(mut d, "<pPr><defRPr sz='1000'/></pPr>"))
+    sh.size = num_in(d, [kid(d, own, "defRPr")], "sz", 1000.0) / 100.0
+    sh.style = sane(num_val(d, space, "style", 2.0), 1.0, 148.0).to_u64()
+    if sh.style > 100 { sh.style -= 100 }
+
+    let whole = Canvas { w: sh.w, h: sh.h }
+    let look = kid(d, space, "spPr")
+    let round = on_val(d, space, "roundedCorners", false)
+    let edge = if round { (if preset_geometry("roundRect", [("adj", "val 5000")], sh.w, sh.h) is .Some(g) { g.outlines[0].cmds.clone() } else { rect_cmds(0.0, 0.0, sh.w, sh.h) }) } else { rect_cmds(0.0, 0.0, sh.w, sh.h) }
+    let _ = put_fill(edge, .NonZero, own_fill(mut d, t, look, .None), whole, .Plain, mut sh.out)
+    if own_line(mut d, t, look, .None, 0.75) is .Some(l) { put_line(edge.clone(), l, whole, mut sh.out) }
+
+    let c = read_chart(d, kid(d, chart, "plotArea"))
+    if c.series.len() == 0 { return }
+    let pad = 6.0
+    let free = Sides { l: pad, t: pad, r: sh.w - pad, b: sh.h - pad }
+
+    let title = kid(d, chart, "title")
+    let auto_title = c.series.len() == 1 && !on_val(d, chart, "autoTitleDeleted", true)
+    if there(title) || auto_title {
+        let absent = if c.series.len() == 1 { c.series[0].name.clone() } else if there(title) { "Chart Title" } else { "" }
+        if title_label(mut d, mut s, mut b, sh, title, absent, 1.2, sh.w * 0.8) is .Some(l) {
+            let x = (sh.w - l.w) / 2.0
+            let y = free.t
+            if placed_by_hand(d, title, sh) is .Some(q) {
+                x = q.0.l
+                y = q.0.t
+            }
+            put_label(l, x, y, mut s, mut sh.out)
+            if !on_val(d, title, "overlay", false) { free.t = std.f64.max(free.t, free.t + l.h + pad) }
+        }
+    }
+
+    let legend = kid(d, chart, "legend")
+    let entries: Vec<Entry> = []
+    if there(legend) { entries = legend_entries(mut d, mut s, mut b, c, sh, legend) }
+    if entries.len() > 0 { put_legend(mut d, mut s, (sh.w, sh.h), legend, entries, mut free, mut sh) }
+
+    let round_plot = c.groups[c.series[0].group].plot
+    let area = kid(d, chart, "plotArea")
+    let hand = placed_by_hand(d, area, sh)
+    if round_plot is .Pie | .Ring {
+        let box = if hand is .Some(q) { q.0 } else { free }
+        plot_back(mut d, t, area, box, mut sh)
+        draw_pie(mut d, mut s, mut b, c, box, mut sh)
+    } else if round_plot is .Radar {
+        draw_radar(mut d, mut s, mut b, mut c, if hand is .Some(q) { q.0 } else { free }, mut sh)
+    } else {
+        draw_plot(mut d, mut s, mut b, mut c, area, if hand is .Some(q) { q.0 } else { free }, if hand is .Some(q) { q.1 } else { false }, mut sh)
+    }
+}
+
+priv fn plot_back(mut d: Deck, t: Theme, area: At, q: Sides, mut sh: Sheet) {
+    let look = kid(d, area, "spPr")
+    let c = Canvas { x: q.l, y: q.t, w: q.r - q.l, h: q.b - q.t }
+    let cmds = rect_cmds(c.x, c.y, c.w, c.h)
+    let _ = put_fill(cmds, .NonZero, own_fill(mut d, t, look, .None), c, .Plain, mut sh.out)
+    if own_line(mut d, t, look, .None, 0.75) is .Some(l) { put_line(move cmds, l, c, mut sh.out) }
+}
+
+/// A point's own look, if the series gives it one.
+priv fn point_node(x: Series, i: u64) -> At { x.points.lookup(i) ?? At {} }
+
+priv fn colored_by_point(c: Chart, g: Group) -> bool { g.vary && (g.plot is .Pie | .Ring || c.series.len() == 1) }
+
+/// Fill and outline of a bar, slice or area.
+priv fn body_look(mut d: Deck, t: Theme, c: Chart, si: u64, i: Option<u64>, count: u64, style: u64) -> (Fill, Option<Line>) {
+    let g = c.groups[c.series[si].group]
+    let ser = c.series[si].node
+    let auto = if i is .Some(n) && colored_by_point(c, g) { series_color(t, n, count, style) } else { series_color(t, c.series[si].index, c.series.len(), style) }
+    let fill = own_fill(mut d, t, kid(d, ser, "spPr"), .Solid { color: auto })
+    let line = own_line(mut d, t, kid(d, ser, "spPr"), .None, 0.75)
+    if i is .Some(n) {
+        let own = kid(d, point_node(c.series[si], n), "spPr")
+        if there(own) {
+            fill = own_fill(mut d, t, own, fill)
+            line = own_line(mut d, t, own, line, 0.75)
+        }
+    }
+    (fill, line)
+}
+
+/// The line of a line or scatter series.
+priv fn stroke_look(mut d: Deck, t: Theme, c: Chart, si: u64, style: u64) -> Option<Line> {
+    let auto = series_color(t, c.series[si].index, c.series.len(), style)
+    let g = c.series[si].group
+    if c.groups[g].plot is .Stock { return own_line(mut d, t, kid(d, c.series[si].node, "spPr"), .None, 2.25) }
+    if c.groups[g].plot is .Scatter && attr_is(d, kid(d, c.groups[g].node, "scatterStyle"), "val", "marker") { return .None }
+    own_line(mut d, t, kid(d, c.series[si].node, "spPr"), .Some(Line { cap: .Round, ..plain_line(auto, 2.25) }), 2.25)
+}
+
+priv const MARKS: [str; 9] = ["diamond", "square", "triangle", "x", "star", "circle", "plus", "dot", "dash"]
+
+/// Shape, size, fill and line of a series' markers. No shape: none are drawn.
+priv fn mark_look(mut d: Deck, t: Theme, c: Chart, si: u64, i: Option<u64>, style: u64) -> (str, f64, Fill, Option<Line>) {
+    let ser = c.series[si].node
+    let g = c.groups[c.series[si].group]
+    let auto = series_color(t, c.series[si].index, c.series.len(), style)
+    let m = kid(d, ser, "marker")
+    if i is .Some(n) {
+        let own = kid(d, point_node(c.series[si], n), "marker")
+        if there(own) { m = own }
+    }
+    let shape = attr(d, kid(d, m, "symbol"), "val")
+    if shape.len() == 0 || shape == "auto" {
+        let wanted = if g.plot is .Line | .Radar { on_val(d, g.node, "marker", false) || attr_is(d, kid(d, g.node, "radarStyle"), "val", "marker") } else { g.plot is .Scatter }
+        shape = if wanted || there(m) { MARKS[c.series[si].index % 9].clone() } else { "none" }
+    }
+    let size = sane(num_val(d, m, "size", 5.0), 2.0, 72.0)
+    if !there(kid(d, m, "size")) { size = 7.0 }
+    let look = kid(d, m, "spPr")
+    (shape, size, own_fill(mut d, t, look, .Solid { color: auto }), own_line(mut d, t, look, .Some(plain_line(auto, 0.75)), 0.75))
+}
+
+priv fn put_mark(shape: str, size: f64, fill: Fill, line: Option<Line>, x: f64, y: f64, mut out: page.Page) {
+    if shape == "none" || !x.is_finite() || !y.is_finite() { return }
+    let r = size / 2.0
+    let c = Canvas { x: x - r, y: y - r, w: size, h: size }
+    let open = false
+    let cmds: Vec<svg.PathCmd> = match shape {
+        "square" => rect_cmds(x - r, y - r, size, size)
+        "diamond" => poly([(x, y - r), (x + r, y), (x, y + r), (x - r, y)], true)
+        "triangle" => poly([(x, y - r), (x + r, y + r), (x - r, y + r)], true)
+        "dash" => rect_cmds(x - r, y - r * 0.25, size, r * 0.5)
+        "dot" => rect_cmds(x, y - r * 0.25, r, r * 0.5)
+        "x" | "star" | "plus" => {
+            open = true
+            let path: Vec<svg.PathCmd> = []
+            if shape != "plus" { path = [.Move { x: x - r, y: y - r }, .Line { x: x + r, y: y + r }, .Move { x: x - r, y: y + r }, .Line { x: x + r, y: y - r }] }
+            if shape != "x" {
+                path.push(.Move { x, y: y - r })
+                path.push(.Line { x, y: y + r })
+            }
+            if shape == "plus" {
+                path.push(.Move { x: x - r, y })
+                path.push(.Line { x: x + r, y })
+            }
+            path
+        }
+        _ => {
+            let p = svg.path_buf_new(8)
+            svg.build_ellipse_path(mut p, x, y, r, r)
+            move p.cmds
+        }
+    }
+    if !open { let _ = put_fill(cmds, .NonZero, fill, c, .Plain, mut out) }
+    if line is .Some(l) { put_line(cmds, l, c, mut out) }
+}
+
+priv fn legend_entries(mut d: Deck, mut s: Scene, mut b: layout.Book, c: Chart, sh: Sheet, legend: At) -> Vec<Entry> needs { layout.FontFiles } {
+    let t = s.theme.clone()
+    let out: Vec<Entry> = []
+    let st = text_look(mut d, mut s, sh, legend, "")
+    let limit = sh.w * 0.45
+    if placed_by_hand(d, legend, sh) is .Some(q) { if q.0.r - q.0.l > st.size * 4.0 { limit = q.0.r - q.0.l - st.size * 2.0 } }
+    let gone: Vec<f64> = []
+    for e in kids(d, legend, "legendEntry") { if on_val(d, e, "delete", false) { gone.push(num_val(d, e, "idx", -1.0)) } }
+    let g0 = c.groups[c.series[0].group]
+    if colored_by_point(c, g0) {
+        let n = std.num.max<u64>(c.series[0].ys.len(), c.series[0].cats.len())
+        for i in 0..std.num.min<u64>(n, 60) {
+            if gone.contains(i.to_f64()) { continue }
+            let text = if i < c.series[0].cats.len() { c.series[0].cats[i].clone() } else { "${i + 1}" }
+            let (fill, line) = body_look(mut d, t, c, 0, .Some(i), n, sh.style)
+            out.push(Entry { label: label_of(text, st, limit, mut b), fill, line })
+        }
+        return out
+    }
+    for i in 0..std.num.min<u64>(c.series.len(), 60) {
+        if gone.contains(i.to_f64()) { continue }
+        let label = label_of(c.series[i].name, st, limit, mut b)
+        let plot = c.groups[c.series[i].group].plot
+        if plot is .Line | .Scatter | .Stock || (plot is .Radar && !attr_is(d, kid(d, c.groups[c.series[i].group].node, "radarStyle"), "val", "filled")) {
+            let m = mark_look(mut d, t, c, i, .None, sh.style)
+            // The mark is drawn from its own look again when the legend goes down.
+            out.push(Entry { label, fill: m.2, line: stroke_look(mut d, t, c, i, sh.style), mark: m.0, bar: false })
+        } else {
+            let (fill, line) = body_look(mut d, t, c, i, .None, 1, sh.style)
+            out.push(Entry { label, fill, line })
+        }
+    }
+    // A stack reads from the top down, and so does the list beside it.
+    if ((g0.plot is .Bar | .Area && !(g0.stack is .None) && !g0.across) || (g0.plot is .Bar && g0.across && g0.stack is .None)) && attr_is(d, kid(d, legend, "legendPos"), "val", "r") { out.reverse() }
+    out
+}
+
+priv fn put_legend(mut d: Deck, mut s: Scene, size: (f64, f64), legend: At, entries: Vec<Entry>, mut free: Sides, mut sh: Sheet) {
+    let side = attr(d, kid(d, legend, "legendPos"), "val")
+    if side.len() == 0 { side = "r" }
+    let high: f64 = 0.0
+    let wide: f64 = 0.0
+    let longest = false
+    for e in entries {
+        high = std.f64.max(high, e.label.h)
+        wide = std.f64.max(wide, e.label.w)
+        if !e.bar { longest = true }
+    }
+    let em = if entries[0].label.lines.lines.len() > 0 { entries[0].label.lines.lines[0].height } else { 12.0 }
+    let key = if longest { em * 1.9 } else { em * 0.55 }
+    let gap = em * 0.35
+    let item_w = key + gap + wide
+    let hand = placed_by_hand(d, legend, sh)
+    let flat = side == "b" || side == "t"
+    let box = Sides {}
+    let columns: u64 = 1
+    let spread: Vec<f64> = []
+    let one_row = false
+    if hand is .Some(q) {
+        box = q.0
+        if box.r <= box.l + 1.0 { box.r = box.l + item_w + gap }
+        if box.b <= box.t + 1.0 { box.b = box.t + (high + 2.0) * entries.len().to_f64() }
+        columns = std.num.max<u64>(((box.r - box.l) / (item_w + gap)).to_u64(), 1)
+        // As flat as its box: as many rows as fit.
+        let rows = std.num.max<u64>(((box.b - box.t) / (high + 1.0)).to_u64(), 1)
+        columns = std.num.min<u64>(columns, (entries.len() + rows - 1) / rows)
+        columns = std.num.max<u64>(columns, 1)
+    } else if flat {
+        let total: f64 = 0.0
+        for e in entries { total += key + gap + e.label.w + em }
+        total -= em
+        let room = size.0 * 0.94
+        if total <= room {
+            one_row = true
+            columns = entries.len()
+            let x = (size.0 - total) / 2.0
+            for e in entries {
+                spread.push(x)
+                x += key + gap + e.label.w + em
+            }
+        } else {
+            columns = std.num.max<u64>((room / (item_w + em)).to_u64(), 1)
+        }
+        let rows = (entries.len() + columns - 1) / columns
+        let h = high * rows.to_f64()
+        let w = if one_row { total } else { (item_w + em) * columns.to_f64() - em }
+        let y = if side == "b" { free.b - h } else { free.t }
+        box = Sides { l: (size.0 - w) / 2.0, t: y, r: (size.0 + w) / 2.0, b: y + h }
+        if !on_val(d, legend, "overlay", false) { if side == "b" { free.b = y - 6.0 } else { free.t = y + h + 6.0 } }
+    } else {
+        let row = high * 1.1
+        let h = std.f64.min(row * entries.len().to_f64(), free.b - free.t)
+        let x = if side == "l" { free.l } else { free.r - item_w }
+        let y = if side == "tr" { free.t } else { (free.t + free.b - h) / 2.0 }
+        box = Sides { l: x, t: y, r: x + item_w, b: y + h }
+        if !on_val(d, legend, "overlay", false) { if side == "l" { free.l = x + item_w + 8.0 } else { free.r = x - 8.0 } }
+    }
+    let t = s.theme.clone()
+    let back = Canvas { x: box.l, y: box.t, w: box.r - box.l, h: box.b - box.t }
+    let look = kid(d, legend, "spPr")
+    let _ = put_fill(rect_cmds(back.x, back.y, back.w, back.h), .NonZero, own_fill(mut d, t, look, .None), back, .Plain, mut sh.out)
+    if own_line(mut d, t, look, .None, 0.75) is .Some(l) { put_line(rect_cmds(back.x, back.y, back.w, back.h), l, back, mut sh.out) }
+    let rows = (entries.len() + columns - 1) / columns
+    let row_h = back.h / rows.to_f64()
+    let col_w = back.w / columns.to_f64()
+    for i in 0..entries.len() {
+        let row = i / columns
+        let x = if one_row { spread[i] } else { box.l + col_w * (i % columns).to_f64() }
+        let y = box.t + row_h * (row.to_f64() + 0.5)
+        if entries[i].bar {
+            let box_w = std.f64.min(key, em * 0.55)
+            let q = Canvas { x: x + (key - box_w) / 2.0, y: y - box_w / 2.0, w: box_w, h: box_w }
+            let _ = put_fill(rect_cmds(q.x, q.y, box_w, box_w), .NonZero, entries[i].fill, q, .Plain, mut sh.out)
+            if entries[i].line is .Some(l) { put_line(rect_cmds(q.x, q.y, box_w, box_w), Line { w: std.f64.min(l.w, 1.5), ..l.clone() }, q, mut sh.out) }
+        } else {
+            if entries[i].line is .Some(l) { put_line([.Move { x, y }, .Line { x: x + key, y }], l, back, mut sh.out) }
+            put_mark(entries[i].mark, std.f64.min(em * 0.45, 7.0), entries[i].fill, .None, x + key / 2.0, y, mut sh.out)
+        }
+        put_label(entries[i].label, x + key + gap, y - entries[i].label.h / 2.0, mut s, mut sh.out)
+    }
+}
+
+/// What to write on a point, or nothing, and how it is placed and set.
+priv struct Tag { text: str, side: str, look: At, dx: f64 = 0.0, dy: f64 = 0.0 }
+
+priv const MAX_TAGS: u64 = 3000
+
+priv fn tag_for(mut d: Deck, c: Chart, si: u64, i: u64, share: f64) -> Option<Tag> {
+    let g = c.series[si].group
+    let list = kid(d, c.series[si].node, "dLbls")
+    let nodes: Vec<At> = []
+    if i >= MAX_TAGS { return .None }
+    if c.series[si].tags.lookup(i) is .Some(k) { nodes.push(k) }
+    if there(list) { nodes.push(list) }
+    let common = kid(d, c.groups[g].node, "dLbls")
+    if there(common) { nodes.push(common) }
+    if nodes.len() == 0 || on_val(d, nodes[0], "delete", false) { return .None }
+    let flags: [bool; 4] = [false; 4]
+    let names: [str; 4] = ["showSerName", "showCatName", "showVal", "showPercent"]
+    let own_text = ""
+    if there(kid2(d, nodes[0], "tx", "rich")) { own_text = tag_text(d, kid2(d, nodes[0], "tx", "rich"), c, si, i, share) }
+    for f in 0..4u64 { for n in nodes { if there(kid(d, n, names[f])) {
+        flags[f] = on_val(d, n, names[f], false)
+        break
+    } } }
+    let y = if i < c.series[si].ys.len() { c.series[si].ys[i] } else { std.f64.NAN }
+    if y.is_nan() { return .None }
+    let code = ""
+    let side = ""
+    let gap = ", "
+    let look = nodes[0]
+    for n in nodes {
+        if code.len() == 0 && there(kid(d, n, "numFmt")) { code = if on(d, kid(d, n, "numFmt"), "sourceLinked", false) { c.series[si].format.clone() } else { attr(d, kid(d, n, "numFmt"), "formatCode") } }
+        if side.len() == 0 { side = attr(d, kid(d, n, "dLblPos"), "val") }
+        if there(kid(d, n, "separator")) { gap = text_in(d, kid(d, n, "separator")) }
+    }
+    for n in nodes { if there(kid(d, n, "txPr")) {
+        look = n
+        break
+    } }
+    let by_hand = kid2(d, nodes[0], "layout", "manualLayout")
+    let parts: Vec<str> = []
+    if flags[0] { parts.push(c.series[si].name.clone()) }
+    if flags[1] { parts.push(if i < c.series[si].cats.len() { c.series[si].cats[i].clone() } else if i < c.series[si].xs.len() { general(c.series[si].xs[i]) } else { "${i + 1}" }) }
+    if flags[2] { parts.push(written(y, if code.len() > 0 && !(flags[3] && code.contains("%")) { code } else { c.series[si].format })) }
+    if flags[3] { parts.push(written(share, if code.contains("%") { code } else { "0%" })) }
+    if parts.len() == 0 { return .None }
+    .Some(Tag { text: if own_text.len() > 0 { own_text } else { std.text.join(parts, gap) }, side, look, dx: sane(num_val(d, by_hand, "x", 0.0), -1.0, 1.0), dy: sane(num_val(d, by_hand, "y", 0.0), -1.0, 1.0) })
+}
+
+/// A label's own text, with its fields filled in.
+priv fn tag_text(d: Deck, rich: At, c: Chart, si: u64, i: u64, share: f64) -> str {
+    let out = ""
+    for p in kids(d, rich, "p") {
+        if out.len() > 0 { out.push("\n") }
+        for r in kids(d, p, "") {
+            let text = text_in(d, kid(d, r, "t"))
+            if named(d, r, "fld") {
+                match attr(d, r, "type") {
+                    "VALUE" | "YVALUE" => { text = if i < c.series[si].ys.len() { written(c.series[si].ys[i], c.series[si].format) } else { "" } }
+                    "CATEGORYNAME" => { if i < c.series[si].cats.len() { text = c.series[si].cats[i].clone() } }
+                    "XVALUE" => { if i < c.series[si].xs.len() { text = general(c.series[si].xs[i]) } }
+                    "SERIESNAME" => { text = c.series[si].name.clone() }
+                    "PERCENTAGE" => { text = written(share, "0%") }
+                    _ => {}
+                }
+            }
+            if named(d, r, "r") || named(d, r, "fld") { out.push(text) }
+        }
+    }
+    out
+}
+
+/// The plane bars and lines are drawn on. Parts of it run from 0 to 1; `across` swaps them.
+@derive(Copy)
+priv struct Plane { x: f64, y: f64, w: f64, h: f64, across: bool }
+
+priv fn on_plane(p: Plane, cat: f64, val: f64) -> (f64, f64) {
+    if p.across { (p.x + val * p.w, p.y + p.h - cat * p.h) } else { (p.x + cat * p.w, p.y + p.h - val * p.h) }
+}
+
+priv fn count_on(c: Chart, axis: u64) -> u64 {
+    let n: u64 = 1
+    for s in c.series { if c.groups[s.group].cat == axis { n = std.num.max<u64>(n, std.num.max<u64>(s.ys.len(), s.cats.len())) } }
+    std.num.min<u64>(n, MAX_POINTS)
+}
+
+/// Gives the axis `i` its range from everything drawn against it.
+priv fn range_axis(d: Deck, mut c: Chart, i: u64, want: f64) {
+    let lo = std.f64.INFINITY
+    let hi = 0.0 - std.f64.INFINITY
+    let whole = false
+    for g in 0..c.groups.len() {
+        let free = c.groups[g].plot is .Scatter | .Bubble
+        if c.groups[g].val != i && !(free && c.groups[g].cat == i) { continue }
+        if !(c.groups[g].stack is .None) {
+            if c.groups[g].stack is .Whole { whole = true }
+            let up: Vec<f64> = []
+            let down: Vec<f64> = []
+            for s in c.series {
+                if s.group != g { continue }
+                for k in 0..s.ys.len() {
+                    while up.len() <= k {
+                        up.push(0.0)
+                        down.push(0.0)
+                    }
+                    if s.ys[k] > 0.0 { up[k] += s.ys[k] } else if s.ys[k] < 0.0 { down[k] += s.ys[k] }
+                    lo = std.f64.min(lo, down[k])
+                    hi = std.f64.max(hi, up[k])
+                }
+            }
+            if lo == 0.0 && hi > 0.0 { for v in up { if v > 0.0 { lo = std.f64.max(lo, 0.0) } } }
+            continue
+        }
+        for s in c.series {
+            if s.group != g { continue }
+            let xs = free && c.groups[g].cat == i
+            for k in 0..(if xs { s.xs.len() } else { s.ys.len() }) {
+                let v = if xs { s.xs[k] } else { s.ys[k] }
+                if v.is_nan() { continue }
+                lo = std.f64.min(lo, v)
+                hi = std.f64.max(hi, v)
+            }
+        }
+        if c.groups[g].plot is .Bar | .Area && lo > 0.0 { lo = std.f64.min(lo, hi * 0.5) }
+        if c.groups[g].plot is .Bubble && hi > lo {
+            let more = (hi - lo) * 0.1
+            lo -= more
+            hi += more
+        }
+    }
+    c.axes[i].whole = whole
+    let node = c.axes[i].node
+    let linked = on(d, kid(d, node, "numFmt"), "sourceLinked", false) || c.axes[i].format.len() == 0
+    if linked {
+        for s in c.series { if c.groups[s.group].val == i || c.groups[s.group].plot is .Scatter {
+            c.axes[i].format = if s.format.len() > 0 { s.format.clone() } else { "General" }
+            break
+        } }
+    }
+    if whole && (linked || c.axes[i].format == "General") { c.axes[i].format = "0%" }
+    set_range(d, mut c.axes[i], lo, hi, want)
+}
+
+priv fn draw_plot(mut d: Deck, mut s: Scene, mut b: layout.Book, mut c: Chart, area: At, box: Sides, inner: bool, mut sh: Sheet) needs { layout.FontFiles } {
+    let t = s.theme.clone()
+    while c.axes.len() < 2 { c.axes.push(Axis { node: At {}, id: "", crosses_id: "", values: c.axes.len() == 1, gone: true, side: if c.axes.len() == 1 { "l" } else { "b" } }) }
+    if c.groups[0].cat == c.groups[0].val { for g in mut c.groups { if g.cat == g.val { g.val = if g.cat == 0 { 1 } else { 0 } } } }
+    let across = false
+    for g in c.groups { if g.plot is .Bar && g.across { across = true } }
+
+    // First the ranges, then the room labels need, then the plot in what is left.
+    let used: Vec<u64> = []
+    for g in c.groups { for i in [g.cat, g.val] { if !used.contains(i) { used.push(i) } } }
+    let labels: Vec<Vec<Label>> = []
+    let turns: Vec<f64> = []
+    for _ in 0..c.axes.len() {
+        labels.push([])
+        turns.push(0.0)
+    }
+    let q = box
+    for i in used {
+        let up = c.axes[i].side == "l" || c.axes[i].side == "r"
+        let length = if up { box.b - box.t } else { box.r - box.l }
+        let own = for g in c.groups { if g.val == i || (g.plot is .Scatter | .Bubble && g.cat == i) { break true } } else { false }
+        c.axes[i].values = own
+        if own {
+            let size = num_in(d, [kid(d, kid(d, kid2(d, c.axes[i].node, "txPr", "p"), "pPr"), "defRPr")], "sz", sh.size * 100.0) / 100.0
+            let want = std.f64.clamp(length / (size * 1.4), 1.0, 10.0)
+            range_axis(d, mut c, i, want)
+            // Side by side, numbers need room for their width.
+            while !up && want > 1.0 {
+                let widest: f64 = 0.0
+                for v in ticks_of(c.axes[i]) { widest = std.f64.max(widest, written(v, c.axes[i].format).len().to_f64() * size * 0.42) }
+                if length * c.axes[i].step / (c.axes[i].hi - c.axes[i].lo) >= widest * 1.5 + size { break }
+                want -= 1.0
+                range_axis(d, mut c, i, want)
+            }
+        }
+    }
+    let titles: Vec<Option<Label>> = []
+    for _ in 0..c.axes.len() { titles.push(.None) }
+    for i in used {
+        let a = c.axes[i].node
+        if there(kid(d, a, "title")) && !c.axes[i].gone { titles[i] = title_label(mut d, mut s, mut b, sh, kid(d, a, "title"), "Axis Title", 1.0, 1000.0) }
+        if c.axes[i].gone || attr_is(d, kid(d, a, "tickLblPos"), "val", "none") { continue }
+        if c.axes[i].values {
+            let st = text_look(mut d, mut s, sh, a, "")
+            for v in ticks_of(c.axes[i]) { labels[i].push(label_of(written(v, c.axes[i].format), st, 1000.0, mut b)) }
+        }
+    }
+    let near = sh.size * 0.5
+    if !inner {
+        for i in used {
+            let up = c.axes[i].side == "l" || c.axes[i].side == "r"
+            let room: f64 = 0.0
+            for l in labels[i] { room = std.f64.max(room, if up { l.w } else { l.h }) }
+            if room > 0.0 { room += near }
+            if titles[i] is .Some(l) { room += (if up && turn_of(d, kid(d, c.axes[i].node, "title"), 0.0 - PI / 2.0) == 0.0 { l.w } else { l.h }) + near }
+            match c.axes[i].side { "l" => { q.l += room }, "r" => { q.r -= room }, "t" => { q.t += room }, _ => { q.b -= room } }
+        }
+    }
+    // Category labels depend on how wide the plot came out.
+    for i in used {
+        if c.axes[i].values || c.axes[i].gone || attr_is(d, kid(d, c.axes[i].node, "tickLblPos"), "val", "none") { continue }
+        let n = count_on(c, i)
+        let st = text_look(mut d, mut s, sh, c.axes[i].node, "")
+        let texts: Vec<str> = []
+        for x in c.series { if c.groups[x.group].cat == i && x.cats.len() > 0 {
+            texts = x.cats.clone()
+            break
+        } }
+        if texts.len() == 0 { for k in 0..n { texts.push("${k + 1}") } }
+        if c.axes[i].format.len() > 0 && !on(d, kid(d, c.axes[i].node, "numFmt"), "sourceLinked", true) && c.axes[i].format != "General" { retext(d, c, i, mut texts) }
+        let up = c.axes[i].side == "l" || c.axes[i].side == "r"
+        let skip = std.num.max<u64>(sane(num_val(d, c.axes[i].node, "tickLblSkip", 1.0), 1.0, 10_000.0).to_u64(), 1)
+        let slot = (if up { q.b - q.t } else { q.r - q.l }) / n.to_f64()
+        let turn = turn_of(d, c.axes[i].node, 0.0)
+        let fixed_turn = turn != 0.0
+        let line_h: f64 = st.size * 1.22
+        if !there(kid(d, c.axes[i].node, "tickLblSkip")) { skip = std.num.max<u64>(std.f64.ceil(line_h * 0.95 / std.f64.max(slot, 0.01)).to_u64(), 1) }
+        let widest: f64 = 0.0
+        let longest_word: f64 = 0.0
+        for k in 0..std.num.min<u64>(texts.len(), 400) {
+            if k % skip != 0 { continue }
+            let p = layout.Para {}
+            p.text(texts[k], st)
+            let w = layout.widths(p, mut b)
+            widest = std.f64.max(widest, w.1)
+            longest_word = std.f64.max(longest_word, w.0)
+        }
+        let limit: f64 = 1000.0
+        if up { limit = (box.r - box.l) * 0.4 } else if !fixed_turn {
+            if longest_word <= slot * skip.to_f64() * 0.98 { limit = slot * skip.to_f64() * 0.98 } else if widest * 0.7 < (q.b - q.t) * 0.5 && slot * skip.to_f64() > line_h * 1.3 { turn = 0.0 - PI / 4.0 } else { turn = 0.0 - PI / 2.0 }
+        }
+        if turn != 0.0 { limit = (box.b - box.t) * 0.45 }
+        turns[i] = turn
+        for k in 0..n { labels[i].push(if k % skip == 0 && k < texts.len() { label_of(texts[k], st, limit, mut b) } else { label_of("", st, 1.0, mut b) }) }
+        if inner { continue }
+        let room: f64 = 0.0
+        for l in labels[i] { room = std.f64.max(room, if up { l.w } else { l.w * std.f64.sin(turn).abs() + l.h * std.f64.cos(turn).abs() }) }
+        let more: f64 = 0.0
+        for x in c.series { if c.groups[x.group].cat == i { more = std.f64.max(more, x.levels.len().to_f64() * line_h * 1.2) } }
+        room += near + more
+        match c.axes[i].side { "l" => { q.l += room }, "r" => { q.r -= room }, "t" => { q.t += room }, _ => { q.b -= room } }
+    }
+    if !inner {
+        // The outermost labels stick out by half.
+        let first_up = for i in used { if c.axes[i].side == "l" { break true } } else { false }
+        if q.t < box.t + sh.size * 0.5 && first_up { q.t = box.t + sh.size * 0.5 }
+        if across && q.r > box.r - sh.size { q.r = box.r - sh.size }
+    }
+    if q.r - q.l < 4.0 || q.b - q.t < 4.0 { return }
+    let p = Plane { x: q.l, y: q.t, w: q.r - q.l, h: q.b - q.t, across }
+    plot_back(mut d, t, area, q, mut sh)
+    let line_ink = grey(t)
+
+    for i in used { if !c.axes[i].values && named(d, c.axes[i].node, "dateAx") { set_dates(d, mut c, i) } }
+    for i in used { put_grid(mut d, t, c, i, p, line_ink, mut sh) }
+    let order: [Plot; 7] = [.Area, .Bar, .Stock, .Line, .Scatter, .Bubble, .Radar]
+    sh.out.ops.push(.Save)
+    sh.out.ops.push(.Clip { cmds: rect_cmds(p.x - 6.0, p.y - 6.0, p.w + 12.0, p.h + 12.0), rule: .NonZero })
+    let tags: Vec<(Label, f64, f64)> = []
+    for kind in order {
+        for g in 0..c.groups.len() {
+            if c.groups[g].plot != kind { continue }
+            match kind {
+                .Area => put_areas(mut d, mut s, mut b, c, g, p, mut tags, mut sh)
+                .Bar => put_bars(mut d, mut s, mut b, c, g, p, mut tags, mut sh)
+                _ => put_lines(mut d, mut s, mut b, c, g, p, mut tags, mut sh)
+            }
+        }
+    }
+    sh.out.ops.push(.Restore)
+    for i in used { put_axis(mut d, mut s, mut b, c, i, p, labels[i], turns[i], titles[i], line_ink, box, mut sh) }
+    for x in tags { put_label(x.0, x.1, x.2, mut s, mut sh.out) }
+}
+
+/// Points of a date axis stand as far apart as their dates.
+priv fn set_dates(d: Deck, mut c: Chart, axis: u64) {
+    let n = count_on(c, axis)
+    for x in c.series {
+        if c.groups[x.group].cat != axis { continue }
+        let v = numbers_of(d, kid(d, x.node, "cat"))
+        if v.len() != n || n < 2 { return }
+        let lo = std.f64.INFINITY
+        let hi = 0.0 - std.f64.INFINITY
+        for t in v {
+            if t.is_nan() { return }
+            lo = std.f64.min(lo, t)
+            hi = std.f64.max(hi, t)
+        }
+        if !(hi > lo) { return }
+        let out: Vec<f64> = []
+        for t in v { out.push((t - lo) / (hi - lo)) }
+        c.axes[axis].dates = out
+        return
+    }
+}
+
+/// Writes number categories again in the axis' own format.
+priv fn retext(d: Deck, c: Chart, axis: u64, mut texts: Vec<str>) {
+    for x in c.series {
+        if c.groups[x.group].cat != axis { continue }
+        let cache = cache_of(d, kid(d, x.node, "cat"))
+        if !named(d, cache, "numCache") { return }
+        let raw_texts = point_texts(d, cache)
+        for i in 0..std.num.min<u64>(raw_texts.len(), texts.len()) {
+            if raw_texts[i] is .Some(v) { if (try std.num.parse_f64(v)).ok() is .Some(n) { texts[i] = written(n, c.axes[axis].format) } }
+        }
+        return
+    }
+}
+
+priv fn is_upright(a: Axis) -> bool { a.side == "l" || a.side == "r" }
+
+priv fn put_grid(mut d: Deck, t: Theme, c: Chart, i: u64, p: Plane, ink: Color, mut sh: Sheet) {
+    let a = c.axes[i].node
+    let grid = kid(d, a, "majorGridlines")
+    if !there(grid) { return }
+    let .Some(line) = own_line(mut d, t, kid(d, grid, "spPr"), .Some(plain_line(ink, 0.75)), 0.75) else { return }
+    let cmds: Vec<svg.PathCmd> = []
+    let spots: Vec<f64> = []
+    if c.axes[i].values { for v in ticks_of(c.axes[i]) { spots.push(along(c.axes[i], v)) } } else {
+        let n = count_on(c, i)
+        if n <= 2000 { for k in 0..n + 1 { spots.push(k.to_f64() / n.to_f64()) } }
+    }
+    for f in spots {
+        if is_upright(c.axes[i]) {
+            let y = p.y + p.h - f * p.h
+            cmds.push(.Move { x: p.x, y })
+            cmds.push(.Line { x: p.x + p.w, y })
+        } else {
+            let x = p.x + f * p.w
+            cmds.push(.Move { x, y: p.y })
+            cmds.push(.Line { x, y: p.y + p.h })
+        }
+    }
+    put_line(move cmds, line, Canvas { x: p.x, y: p.y, w: p.w, h: p.h }, mut sh.out)
+}
+
+/// Where an axis stands, from 0 to 1 along the axis it crosses.
+priv fn crossing(d: Deck, c: Chart, i: u64) -> f64 {
+    let other: Option<u64> = .None
+    for j in 0..c.axes.len() { if j != i && c.axes[j].id == c.axes[i].crosses_id { other = .Some(j) } }
+    let far = c.axes[i].side == "r" || c.axes[i].side == "t"
+    let .Some(j) = other else { return if far { 1.0 } else { 0.0 } }
+    let how = attr(d, kid(d, c.axes[i].node, "crosses"), "val")
+    let exact = num(d, kid(d, c.axes[i].node, "crossesAt"), "val")
+    if how == "max" { return if c.axes[j].backwards { 0.0 } else { 1.0 } }
+    if how == "min" { return if c.axes[j].backwards { 1.0 } else { 0.0 } }
+    if c.axes[j].values {
+        let v = std.f64.clamp(exact ?? 0.0, c.axes[j].lo, c.axes[j].hi)
+        return unit(along(c.axes[j], v))
+    }
+    if exact is .Some(v) {
+        let f = unit((v - 1.0) / count_on(c, j).to_f64())
+        return if c.axes[j].backwards { 1.0 - f } else { f }
+    }
+    if c.axes[j].backwards { 1.0 } else { 0.0 }
+}
+
+priv fn put_axis(mut d: Deck, mut s: Scene, mut b: layout.Book, c: Chart, i: u64, p: Plane, labels: Vec<Label>, turn: f64, title: Option<Label>, ink: Color, box: Sides, mut sh: Sheet) needs { layout.FontFiles } {
+    if c.axes[i].gone { return }
+    let t = s.theme.clone()
+    let a = c.axes[i].node
+    let up = is_upright(c.axes[i])
+    let at = crossing(d, c, i)
+    let line = own_line(mut d, t, kid(d, a, "spPr"), .Some(plain_line(ink, 0.75)), 0.75)
+    let n = count_on(c, i)
+    let spots: Vec<f64> = []
+    let middle: Vec<f64> = []
+    let between = c.axes[i].values || slots_between(c, i)
+    if c.axes[i].values { for v in ticks_of(c.axes[i]) { spots.push(along(c.axes[i], v)) } } else {
+        for k in 0..n {
+            let f = cat_at(c, i, k, n, between)
+            middle.push(f)
+        }
+        if n <= 400 { for k in 0..n + 1 { spots.push(k.to_f64() / n.to_f64()) } }
+    }
+    let far = c.axes[i].side == "r" || c.axes[i].side == "t"
+    if line is .Some(l) {
+        let cmds: Vec<svg.PathCmd> = []
+        let how = attr(d, kid(d, a, "majorTickMark"), "val")
+        let tick: (f64, f64) = if how == "none" { (0.0, 0.0) } else if how == "in" { (0.0, 4.0) } else if how == "cross" { (4.0, 4.0) } else { (4.0, 0.0) }
+        let sign = if far { -1.0 } else { 1.0 }
+        if up {
+            let x = p.x + at * p.w
+            cmds.push(.Move { x, y: p.y })
+            cmds.push(.Line { x, y: p.y + p.h })
+            if tick.0 + tick.1 > 0.0 { for f in spots {
+                cmds.push(.Move { x: x - tick.0 * sign, y: p.y + p.h - f * p.h })
+                cmds.push(.Line { x: x + tick.1 * sign, y: p.y + p.h - f * p.h })
+            } }
+        } else {
+            let y = p.y + p.h - at * p.h
+            cmds.push(.Move { x: p.x, y })
+            cmds.push(.Line { x: p.x + p.w, y })
+            if tick.0 + tick.1 > 0.0 { for f in spots {
+                cmds.push(.Move { x: p.x + f * p.w, y: y - tick.1 * sign })
+                cmds.push(.Line { x: p.x + f * p.w, y: y + tick.0 * sign })
+            } }
+        }
+        put_line(move cmds, l, Canvas { x: p.x, y: p.y, w: p.w, h: p.h }, mut sh.out)
+    }
+    // Labels stand by the axis, or at an edge when told to.
+    let where = attr(d, kid(d, a, "tickLblPos"), "val")
+    let stand = if where == "low" { 0.0 } else if where == "high" { 1.0 } else { at }
+    let outside = if where == "high" { true } else if where == "low" { false } else { far }
+    let near = sh.size * 0.5
+    let deep: f64 = 0.0
+    let taken = 0.0 - std.f64.INFINITY
+    for k in 0..labels.len() {
+        let f = if c.axes[i].values { if k < spots.len() { spots[k] } else { continue } } else { middle[k] }
+        if labels[k].w < 0.2 { continue }
+        let l = labels[k]
+        if up {
+            let y = p.y + p.h - f * p.h
+            let x = p.x + stand * p.w
+            put_label(l, if outside { x + near } else { x - near - l.w }, y - l.h / 2.0, mut s, mut sh.out)
+            deep = std.f64.max(deep, l.w)
+        } else {
+            let x = p.x + f * p.w
+            let y = p.y + p.h - stand * p.h
+            // Dates close together would write over each other.
+            let half = (if turn == 0.0 { l.w } else { l.h }) / 2.0
+            if c.axes[i].dates.len() > 0 && x - half < taken { continue }
+            taken = x + half
+            if turn == 0.0 {
+                put_label(l, x - l.w / 2.0, if outside { y - near * 0.7 - l.h } else { y + near * 0.7 }, mut s, mut sh.out)
+                deep = std.f64.max(deep, l.h)
+            } else {
+                // The end of a turned label points at its tick.
+                let (sin, cos) = std.f64.sin_cos(turn)
+                let sign = if outside { -1.0 } else { 1.0 }
+                let lean = if sin.abs() > 0.99 { 0.0 } else { (if turn < 0.0 { -1.0 } else { 1.0 }) * sign * l.w * cos / 2.0 }
+                let tall = l.w * sin.abs() + l.h * cos.abs()
+                put_turned(l, x + lean, y + sign * (near * 0.7 + tall / 2.0), turn, mut s, mut sh.out)
+                deep = std.f64.max(deep, tall)
+            }
+        }
+    }
+    if !up && !c.axes[i].values { put_levels(mut d, mut s, mut b, c, i, n, p, p.y + p.h + near * 0.7 + deep, ink, mut sh) }
+    if title is .Some(l) {
+        let node = kid(d, a, "title")
+        let angle = turn_of(d, node, if up { 0.0 - PI / 2.0 } else { 0.0 })
+        let half = if angle == 0.0 { l.w / 2.0 } else { l.h / 2.0 }
+        let cx = if up { if far { box.r - half } else { box.l + half } } else { p.x + p.w / 2.0 }
+        let cy = if up { p.y + p.h / 2.0 } else if far { box.t + l.h / 2.0 } else { box.b - l.h / 2.0 }
+        if placed_by_hand(d, node, sh) is .Some(q) {
+            cx = q.0.l + half
+            cy = q.0.t + (if angle == 0.0 { l.h / 2.0 } else { l.w / 2.0 })
+        }
+        put_turned(l, cx, cy, angle, mut s, mut sh.out)
+    }
+}
+
+/// The outer levels of grouped categories, under the inner labels.
+priv fn put_levels(mut d: Deck, mut s: Scene, mut b: layout.Book, c: Chart, i: u64, n: u64, p: Plane, top: f64, ink: Color, mut sh: Sheet) needs { layout.FontFiles } {
+    for x in c.series {
+        if c.groups[x.group].cat != i || x.levels.len() == 0 { continue }
+        let st = text_look(mut d, mut s, sh, c.axes[i].node, "")
+        let y = top
+        for level in x.levels {
+            let tall = st.size * 1.22
+            for k in 0..level.len() {
+                let from = level[k].0
+                let to = if k + 1 < level.len() { level[k + 1].0 } else { n }
+                if from >= n || to <= from { continue }
+                let x0 = p.x + p.w * from.to_f64() / n.to_f64()
+                let x1 = p.x + p.w * to.to_f64() / n.to_f64()
+                let l = label_of(level[k].1, st, x1 - x0, mut b)
+                put_label(l, (x0 + x1 - l.w) / 2.0, y, mut s, mut sh.out)
+                put_line([.Move { x: x0, y: p.y + p.h }, .Line { x: x0, y: y + tall }], plain_line(ink, 0.75), Canvas { w: 1.0, h: 1.0 }, mut sh.out)
+            }
+            put_line([.Move { x: p.x + p.w, y: p.y + p.h }, .Line { x: p.x + p.w, y: y + tall }], plain_line(ink, 0.75), Canvas { w: 1.0, h: 1.0 }, mut sh.out)
+            y += tall * 1.2
+        }
+        return
+    }
+}
+
+/// Whether categories have slots of their own, or stand on the ticks as in most area charts.
+priv fn slots_between(c: Chart, axis: u64) -> bool {
+    for g in c.groups {
+        if g.cat != axis { continue }
+        if g.plot is .Bar { return true }
+        if !c.axes[g.val].between { return false }
+    }
+    true
+}
+
+priv fn cat_at(c: Chart, axis: u64, k: u64, n: u64, between: bool) -> f64 {
+    let dated = c.axes[axis].dates.len() == n
+    let f = if dated && between { (c.axes[axis].dates[k] * (n - 1).to_f64() + 0.5) / n.to_f64() } else if dated { c.axes[axis].dates[k] } else if between { (k.to_f64() + 0.5) / n.to_f64() } else if n > 1 { k.to_f64() / (n - 1).to_f64() } else { 0.5 }
+    if c.axes[axis].backwards { 1.0 - f } else { f }
+}
+
+/// The sum at each category that a whole stack is measured against.
+priv fn totals(c: Chart, g: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for s in c.series {
+        if s.group != g { continue }
+        for k in 0..s.ys.len() {
+            while out.len() <= k { out.push(0.0) }
+            if !s.ys[k].is_nan() { out[k] += s.ys[k].abs() }
+        }
+    }
+    out
+}
+
+priv fn put_bars(mut d: Deck, mut s: Scene, mut b: layout.Book, c: Chart, g: u64, p: Plane, mut tags: Vec<(Label, f64, f64)>, mut sh: Sheet) needs { layout.FontFiles } {
+    let t = s.theme.clone()
+    let axis = c.groups[g].cat
+    let val = c.axes[c.groups[g].val].clone()
+    let n = count_on(c, axis)
+    let members: Vec<u64> = []
+    for i in 0..c.series.len() { if c.series[i].group == g { members.push(i) } }
+    if members.len() == 0 { return }
+    let stacked = !(c.groups[g].stack is .None)
+    let whole = c.groups[g].stack is .Whole
+    let across: f64 = if stacked { 1.0 } else { members.len().to_f64() - (members.len().to_f64() - 1.0) * c.groups[g].overlap }
+    let thick = 1.0 / (across + c.groups[g].gap) / n.to_f64()
+    let up: Vec<f64> = Vec.filled<f64>(n, 0.0)
+    let down: Vec<f64> = Vec.filled<f64>(n, 0.0)
+    let sums = totals(c, g)
+    let zero = unit(along(val, std.f64.clamp(0.0, val.lo, val.hi)))
+    for m in 0..members.len() {
+        let si = members[m]
+        let same = body_look(mut d, t, c, si, .None, n, sh.style)
+        let single = colored_by_point(c, c.groups[g]) || there(kid(d, c.series[si].node, "dPt"))
+        let flip = on_val(d, c.series[si].node, "invertIfNegative", false)
+        for k in 0..std.num.min<u64>(c.series[si].ys.len(), n) {
+            let v = c.series[si].ys[k]
+            if v.is_nan() { continue }
+            let share = if sums[k] > 0.0 { v.abs() / sums[k] } else { 0.0 }
+            if whole { v = if v < 0.0 { 0.0 - share } else { share } }
+            let from = zero
+            let to: f64 = 0.0
+            if stacked {
+                let base = if v < 0.0 { down[k] } else { up[k] }
+                from = along(val, base)
+                to = along(val, base + v)
+                if v < 0.0 { down[k] += v } else { up[k] += v }
+            } else { to = along(val, v) }
+            from = unit(from)
+            to = unit(to)
+            let centre = cat_at(c, axis, k, n, true)
+            let offset = if stacked { 0.0 - thick / 2.0 } else { 0.0 - across * thick / 2.0 + m.to_f64() * thick * (1.0 - c.groups[g].overlap) }
+            // The first series lies nearest to where categories start.
+            let c0 = if c.axes[axis].backwards { centre - offset - thick } else { centre + offset }
+            let q0 = on_plane(p, c0, from)
+            let q1 = on_plane(p, c0 + thick, to)
+            let x = std.f64.min(q0.0, q1.0)
+            let y = std.f64.min(q0.1, q1.1)
+            let w = (q1.0 - q0.0).abs()
+            let h = (q1.1 - q0.1).abs()
+            let (fill, line) = if single { body_look(mut d, t, c, si, .Some(k), n, sh.style) } else { (same.0.clone(), same.1.clone()) }
+            if flip && v < 0.0 { fill = .Solid { color: WHITE } }
+            let area = Canvas { x, y, w, h }
+            let cmds = rect_cmds(x, y, w, h)
+            let _ = put_fill(cmds, .NonZero, fill, area, .Plain, mut sh.out)
+            if line is .Some(l) { put_line(move cmds, l, area, mut sh.out) }
+            if tag_for(mut d, c, si, k, share) is .Some(tag) {
+                let l = label_of(tag.text, text_look(mut d, mut s, sh, tag.look, ""), 300.0, mut b)
+                let side = if tag.side.len() > 0 { tag.side.clone() } else if stacked { "ctr" } else { "outEnd" }
+                let lx = x + (w - l.w) / 2.0
+                let ly = y + (h - l.h) / 2.0
+                let gap = 2.0
+                let grows = to >= from
+                if side == "outEnd" || side == "inEnd" || side == "inBase" {
+                    if p.across {
+                        let right = x + w
+                        lx = match side { "outEnd" => if grows { right + gap } else { x - l.w - gap }, "inEnd" => if grows { right - l.w - gap } else { x + gap }, _ => if grows { x + gap } else { right - l.w - gap } }
+                    } else {
+                        ly = match side { "outEnd" => if grows { y - l.h } else { y + h }, "inEnd" => if grows { y } else { y + h - l.h }, _ => if grows { y + h - l.h } else { y } }
+                    }
+                }
+                tags.push((l, lx + tag.dx * sh.w, ly + tag.dy * sh.h))
+            }
+        }
+    }
+}
+
+priv fn put_areas(mut d: Deck, mut s: Scene, mut b: layout.Book, c: Chart, g: u64, p: Plane, mut tags: Vec<(Label, f64, f64)>, mut sh: Sheet) needs { layout.FontFiles } {
+    let t = s.theme.clone()
+    let axis = c.groups[g].cat
+    let val = c.axes[c.groups[g].val].clone()
+    let n = count_on(c, axis)
+    let between = slots_between(c, axis)
+    let sums = totals(c, g)
+    let stacked = !(c.groups[g].stack is .None)
+    let base: Vec<f64> = Vec.filled<f64>(n, 0.0)
+    for si in 0..c.series.len() {
+        if c.series[si].group != g { continue }
+        let upper: Vec<(f64, f64)> = []
+        let lower: Vec<(f64, f64)> = []
+        for k in 0..n {
+            let v = if k < c.series[si].ys.len() { c.series[si].ys[k] } else { 0.0 }
+            if v.is_nan() { v = 0.0 }
+            if c.groups[g].stack is .Whole { v = if sums[k] > 0.0 { v / sums[k] } else { 0.0 } }
+            let from = if stacked { base[k] } else { std.f64.clamp(0.0, val.lo, val.hi) }
+            let to = if stacked { base[k] + v } else { v }
+            if stacked { base[k] += v }
+            let f = cat_at(c, axis, k, n, between)
+            upper.push(on_plane(p, f, unit(along(val, to))))
+            lower.push(on_plane(p, f, unit(along(val, from))))
+            if tag_for(mut d, c, si, k, v) is .Some(tag) {
+                let l = label_of(tag.text, text_look(mut d, mut s, sh, tag.look, ""), 300.0, mut b)
+                tags.push((l, upper[k].0 - l.w / 2.0, (upper[k].1 + lower[k].1 - l.h) / 2.0))
+            }
+        }
+        lower.reverse()
+        for q in lower { upper.push(q) }
+        let (fill, line) = body_look(mut d, t, c, si, .None, 1, sh.style)
+        let area = Canvas { x: p.x, y: p.y, w: p.w, h: p.h }
+        let cmds = poly(upper, true)
+        let _ = put_fill(cmds, .NonZero, fill, area, .Plain, mut sh.out)
+        if line is .Some(l) { put_line(move cmds, l, area, mut sh.out) }
+    }
+}
+
+/// Lines, points and bubbles.
+priv fn put_lines(mut d: Deck, mut s: Scene, mut b: layout.Book, c: Chart, g: u64, p: Plane, mut tags: Vec<(Label, f64, f64)>, mut sh: Sheet) needs { layout.FontFiles } {
+    let t = s.theme.clone()
+    let plot = c.groups[g].plot
+    let free = plot is .Scatter | .Bubble
+    let axis = c.groups[g].cat
+    let val = c.axes[c.groups[g].val].clone()
+    let cat_axis = c.axes[axis].clone()
+    let n = count_on(c, axis)
+    let between = slots_between(c, axis)
+    let area = Canvas { x: p.x, y: p.y, w: p.w, h: p.h }
+    let sums = totals(c, g)
+    let base: Vec<f64> = if free { [] } else { Vec.filled<f64>(n, 0.0) }
+    let largest: f64 = 0.0
+    if plot is .Bubble { for x in c.series { if x.group == g { for v in x.sizes { if !v.is_nan() { largest = std.f64.max(largest, v.abs()) } } } } }
+    let bubble = std.f64.min(p.w, p.h) * 0.25 / 2.0 * sane(num_val(d, c.groups[g].node, "bubbleScale", 100.0) / 100.0, 0.0, 3.0)
+    let blanks = attr(d, kid2(d, At { part: c.groups[g].node.part, node: 1 }, "chart", "dispBlanksAs"), "val")
+    let highs: Vec<f64> = []
+    let lows: Vec<f64> = []
+    let opens: Vec<f64> = []
+    let closes: Vec<f64> = []
+    let members: Vec<u64> = []
+    for i in 0..c.series.len() { if c.series[i].group == g { members.push(i) } }
+    let hi_lo = kid(d, c.groups[g].node, "hiLowLines")
+    let up_down = kid(d, c.groups[g].node, "upDownBars")
+    if there(hi_lo) || there(up_down) {
+        for k in 0..n {
+            let hi = 0.0 - std.f64.INFINITY
+            let lo = std.f64.INFINITY
+            for i in members { if k < c.series[i].ys.len() && !c.series[i].ys[k].is_nan() {
+                hi = std.f64.max(hi, c.series[i].ys[k])
+                lo = std.f64.min(lo, c.series[i].ys[k])
+            } }
+            highs.push(hi)
+            lows.push(lo)
+            let a = members[0]
+            let z = members[members.len() - 1]
+            opens.push(if k < c.series[a].ys.len() { c.series[a].ys[k] } else { std.f64.NAN })
+            closes.push(if k < c.series[z].ys.len() { c.series[z].ys[k] } else { std.f64.NAN })
+        }
+        if there(hi_lo) { if own_line(mut d, t, kid(d, hi_lo, "spPr"), .Some(plain_line(scheme_color(t, b"tx1") ?? BLACK, 0.75)), 0.75) is .Some(l) {
+            let cmds: Vec<svg.PathCmd> = []
+            for k in 0..n {
+                if !(highs[k] >= lows[k]) { continue }
+                let f = cat_at(c, axis, k, n, between)
+                let q0 = on_plane(p, f, along(val, lows[k]))
+                let q1 = on_plane(p, f, along(val, highs[k]))
+                cmds.push(.Move { x: q0.0, y: q0.1 })
+                cmds.push(.Line { x: q1.0, y: q1.1 })
+            }
+            put_line(move cmds, l, area, mut sh.out)
+        } }
+        if there(up_down) {
+            let thick = 1.0 / (1.0 + sane(num_val(d, up_down, "gapWidth", 150.0) / 100.0, 0.0, 5.0)) / n.to_f64()
+            for k in 0..n {
+                if opens[k].is_nan() || closes[k].is_nan() { continue }
+                let rises = closes[k] >= opens[k]
+                let look = kid2(d, up_down, if rises { "upBars" } else { "downBars" }, "spPr")
+                let f = cat_at(c, axis, k, n, between)
+                let q0 = on_plane(p, f - thick / 2.0, along(val, std.f64.max(opens[k], closes[k])))
+                let q1 = on_plane(p, f + thick / 2.0, along(val, std.f64.min(opens[k], closes[k])))
+                let q = Canvas { x: q0.0, y: q0.1, w: q1.0 - q0.0, h: q1.1 - q0.1 }
+                let cmds = rect_cmds(q.x, q.y, q.w, q.h)
+                let _ = put_fill(cmds, .NonZero, own_fill(mut d, t, look, .Solid { color: if rises { WHITE } else { grey(t) } }), q, .Plain, mut sh.out)
+                if own_line(mut d, t, look, .Some(plain_line(grey(t), 0.75)), 0.75) is .Some(l) { put_line(move cmds, l, q, mut sh.out) }
+            }
+        }
+    }
+    for si in members {
+        let count = std.num.min<u64>(c.series[si].ys.len(), if free { c.series[si].xs.len() } else { n })
+        let spots: Vec<Option<(f64, f64)>> = []
+        for k in 0..count {
+            let v = c.series[si].ys[k]
+            if free && c.series[si].xs[k].is_nan() { v = std.f64.NAN }
+            if v.is_nan() && blanks == "zero" { v = 0.0 }
+            if !free && !(c.groups[g].stack is .None) {
+                if v.is_nan() { v = 0.0 }
+                if c.groups[g].stack is .Whole { v = if sums[k] > 0.0 { v / sums[k] } else { 0.0 } }
+                base[k] += v
+                v = base[k]
+            }
+            if v.is_nan() {
+                if blanks != "span" { spots.push(.None) }
+                continue
+            }
+            let f = if free { along(cat_axis, c.series[si].xs[k]) } else { cat_at(c, axis, k, n, between) }
+            spots.push(.Some(on_plane(p, f, along(val, v))))
+        }
+        if plot is .Bubble {
+            let (fill, line) = body_look(mut d, t, c, si, .None, 1, sh.style)
+            for k in 0..spots.len() {
+                let .Some(q) = spots[k] else { continue }
+                let size = if k < c.series[si].sizes.len() && largest > 0.0 && !c.series[si].sizes[k].is_nan() { std.f64.sqrt(c.series[si].sizes[k].abs() / largest) * bubble * 2.0 } else { 0.0 }
+                put_mark("circle", size, fill, line, q.0, q.1, mut sh.out)
+            }
+        } else {
+            if stroke_look(mut d, t, c, si, sh.style) is .Some(l) { put_line(joined(spots, on_val(d, c.series[si].node, "smooth", false)), l, area, mut sh.out) }
+            let mark = mark_look(mut d, t, c, si, .None, sh.style)
+            let single = there(kid(d, c.series[si].node, "dPt"))
+            for k in 0..spots.len() {
+                let .Some(q) = spots[k] else { continue }
+                if single && there(point_node(c.series[si], k)) {
+                    let own = mark_look(mut d, t, c, si, .Some(k), sh.style)
+                    put_mark(own.0, own.1, own.2, own.3, q.0, q.1, mut sh.out)
+                } else if mark.0 != "none" { put_mark(mark.0, mark.1, mark.2, mark.3, q.0, q.1, mut sh.out) }
+            }
+        }
+        for k in 0..spots.len() {
+            let .Some(q) = spots[k] else { continue }
+            let .Some(tag) = tag_for(mut d, c, si, k, 0.0) else { continue }
+            let l = label_of(tag.text, text_look(mut d, mut s, sh, tag.look, ""), 300.0, mut b)
+            let gap = 4.0
+            let at: (f64, f64) = match tag.side { "t" => (q.0 - l.w / 2.0, q.1 - l.h - gap), "b" => (q.0 - l.w / 2.0, q.1 + gap), "l" => (q.0 - l.w - gap, q.1 - l.h / 2.0), "ctr" => (q.0 - l.w / 2.0, q.1 - l.h / 2.0), _ => if plot is .Bubble { (q.0 - l.w / 2.0, q.1 - l.h / 2.0) } else { (q.0 + gap, q.1 - l.h / 2.0) } }
+            tags.push((l, at.0 + tag.dx * sh.w, at.1 + tag.dy * sh.h))
+        }
+    }
+}
+
+/// A line through points, broken where one is missing.
+priv fn joined(spots: Vec<Option<(f64, f64)>>, smooth: bool) -> Vec<svg.PathCmd> {
+    let out: Vec<svg.PathCmd> = []
+    let run: Vec<(f64, f64)> = []
+    for i in 0..spots.len() + 1 {
+        let at: Option<(f64, f64)> = if i < spots.len() { spots[i] } else { .None }
+        if at is .Some(q) {
+            run.push(q)
+            continue
+        }
+        for k in 0..run.len() {
+            if k == 0 {
+                out.push(.Move { x: run[0].0, y: run[0].1 })
+                continue
+            }
+            if !smooth {
+                out.push(.Line { x: run[k].0, y: run[k].1 })
+                continue
+            }
+            let a = if k >= 2 { run[k - 2] } else { run[k - 1] }
+            let p0 = run[k - 1]
+            let p1 = run[k]
+            let z = if k + 1 < run.len() { run[k + 1] } else { p1 }
+            out.push(.Cubic { c1x: p0.0 + (p1.0 - a.0) / 6.0, c1y: p0.1 + (p1.1 - a.1) / 6.0, c2x: p1.0 - (z.0 - p0.0) / 6.0, c2y: p1.1 - (z.1 - p0.1) / 6.0, x: p1.0, y: p1.1 })
+        }
+        run.clear()
+    }
+    out
+}
+
+priv fn draw_pie(mut d: Deck, mut s: Scene, mut b: layout.Book, c: Chart, box: Sides, mut sh: Sheet) needs { layout.FontFiles } {
+    let t = s.theme.clone()
+    let g = c.series[0].group
+    let ring = c.groups[g].plot is .Ring
+    let members: Vec<u64> = []
+    for i in 0..c.series.len() { if c.series[i].group == g { members.push(i) } }
+    let rings = if ring { members.len() } else { 1 }
+    let side = std.f64.min(box.r - box.l, box.b - box.t)
+    let radius = side / 2.0
+    // Room for labels outside.
+    let outside = false
+    let pull: f64 = 0.0
+    for i in 0..std.num.min<u64>(c.series[members[0]].ys.len(), 200) {
+        if tag_for(mut d, c, members[0], i, 0.0) is .Some(tag) { if tag.side == "outEnd" { outside = true } }
+        let own = point_node(c.series[members[0]], i)
+        pull = std.f64.max(pull, num_val(d, own, "explosion", num_val(d, c.series[members[0]].node, "explosion", 0.0)))
+    }
+    if outside { radius -= sh.size * 1.8 }
+    pull = sane(pull / 100.0, 0.0, 4.0)
+    radius = std.f64.max(radius / (1.0 + pull), 2.0)
+    let cx = (box.l + box.r) / 2.0
+    let cy = (box.t + box.b) / 2.0
+    let hole = if ring { sane(num_val(d, c.groups[g].node, "holeSize", 50.0) / 100.0, 0.01, 0.95) } else { 0.0 }
+    let start = sane(num_val(d, c.groups[g].node, "firstSliceAng", 0.0), 0.0, 360.0) * PI / 180.0 - PI / 2.0
+    let tags: Vec<(Label, f64, f64)> = []
+    for m in 0..rings {
+        let si = members[m]
+        let total: f64 = 0.0
+        for v in c.series[si].ys { if !v.is_nan() { total += v.abs() } }
+        if !(total > 0.0) || !total.is_finite() { continue }
+        let r0 = radius * (hole + (1.0 - hole) * m.to_f64() / rings.to_f64())
+        let r1 = radius * (hole + (1.0 - hole) * (m + 1).to_f64() / rings.to_f64())
+        let a = start
+        let n = std.num.min<u64>(c.series[si].ys.len(), 2000)
+        for k in 0..n {
+            let v = c.series[si].ys[k]
+            if v.is_nan() || v == 0.0 { continue }
+            let sweep = v.abs() / total * 2.0 * PI
+            let mid = a + sweep / 2.0
+            let own = point_node(c.series[si], k)
+            let out_by = sane(num_val(d, own, "explosion", num_val(d, c.series[si].node, "explosion", 0.0)) / 100.0, 0.0, 4.0) * radius
+            let ox = cx + std.f64.cos(mid) * out_by
+            let oy = cy + std.f64.sin(mid) * out_by
+            let pen = Pen {}
+            if !ring {
+                if sweep < 2.0 * PI - 1.0e-6 { pen_move(mut pen, ox, oy) }
+                pen_line(mut pen, ox + r1 * std.f64.cos(a), oy + r1 * std.f64.sin(a))
+                pen_sweep(mut pen, ox, oy, r1, r1, a, a + sweep)
+            } else {
+                pen_move(mut pen, ox + r1 * std.f64.cos(a), oy + r1 * std.f64.sin(a))
+                pen_sweep(mut pen, ox, oy, r1, r1, a, a + sweep)
+                pen_line(mut pen, ox + r0 * std.f64.cos(a + sweep), oy + r0 * std.f64.sin(a + sweep))
+                pen_sweep(mut pen, ox, oy, r0, r0, a + sweep, a)
+            }
+            pen_close(mut pen)
+            let (fill, line) = body_look(mut d, t, c, si, .Some(k), n, sh.style)
+            let area = Canvas { x: ox - r1, y: oy - r1, w: r1 * 2.0, h: r1 * 2.0 }
+            let _ = put_fill(pen.cmds, .NonZero, fill, area, .Plain, mut sh.out)
+            if line is .Some(l) { put_line(move pen.cmds, l, area, mut sh.out) }
+            if tag_for(mut d, c, si, k, v.abs() / total) is .Some(tag) {
+                let l = label_of(tag.text, text_look(mut d, mut s, sh, tag.look, ""), radius * 1.2, mut b)
+                let reach = std.f64.hypot(l.w, l.h) / 2.0
+                let fits = sweep >= PI || 2.0 * (r1 - reach) * std.f64.sin(std.f64.min(sweep, PI) / 2.0) > reach * 1.3
+                let far = if ring { (r0 + r1) / 2.0 } else if tag.side == "ctr" { r1 * 0.55 } else if tag.side == "outEnd" || (tag.side != "inEnd" && !fits) { r1 + 3.0 + (std.f64.cos(mid).abs() * l.w + std.f64.sin(mid).abs() * l.h) / 2.0 } else { std.f64.max(r1 - reach - 2.0, r1 * 0.5) }
+                tags.push((l, ox + std.f64.cos(mid) * far - l.w / 2.0 + tag.dx * sh.w, oy + std.f64.sin(mid) * far - l.h / 2.0 + tag.dy * sh.h))
+            }
+            a += sweep
+        }
+    }
+    for x in tags { put_label(x.0, x.1, x.2, mut s, mut sh.out) }
+}
+
+priv fn draw_radar(mut d: Deck, mut s: Scene, mut b: layout.Book, mut c: Chart, box: Sides, mut sh: Sheet) needs { layout.FontFiles } {
+    let t = s.theme.clone()
+    while c.axes.len() < 2 { c.axes.push(Axis { node: At {}, id: "", crosses_id: "", values: c.axes.len() == 1 }) }
+    if c.groups[0].cat == c.groups[0].val { c.groups[0].val = if c.groups[0].cat == 0 { 1 } else { 0 } }
+    let g = c.groups[0]
+    let n = count_on(c, g.cat)
+    if n < 3 || n > 2000 { return }
+    let st = text_look(mut d, mut s, sh, c.axes[g.cat].node, "")
+    let labels: Vec<Label> = []
+    let wide: f64 = 0.0
+    for k in 0..n {
+        let text = if k < c.series[0].cats.len() { c.series[0].cats[k].clone() } else { "${k + 1}" }
+        labels.push(label_of(text, st, (box.r - box.l) * 0.25, mut b))
+        wide = std.f64.max(wide, labels[k].w)
+    }
+    let r = std.f64.max(std.f64.min((box.r - box.l) / 2.0 - wide - 6.0, (box.b - box.t) / 2.0 - st.size * 1.6), 4.0)
+    range_axis(d, mut c, g.val, std.f64.clamp(r / (st.size * 1.2), 2.0, 8.0))
+    let val = c.axes[g.val].clone()
+    let cx = (box.l + box.r) / 2.0
+    let cy = (box.t + box.b) / 2.0
+    let grid = kid(d, val.node, "majorGridlines")
+    if own_line(mut d, t, kid(d, grid, "spPr"), .Some(plain_line(grey(t), 0.75)), 0.75) is .Some(l) {
+        for v in ticks_of(val) {
+            let pts: Vec<(f64, f64)> = []
+            for k in 0..n { pts.push(spoke(cx, cy, r * along(val, v), k, n)) }
+            put_line(poly(pts, true), l, Canvas { x: cx - r, y: cy - r, w: r * 2.0, h: r * 2.0 }, mut sh.out)
+        }
+        for k in 0..n {
+            let q = spoke(cx, cy, r, k, n)
+            put_line([.Move { x: cx, y: cy }, .Line { x: q.0, y: q.1 }], l, Canvas { x: cx - r, y: cy - r, w: r * 2.0, h: r * 2.0 }, mut sh.out)
+        }
+    }
+    let filled = attr_is(d, kid(d, g.node, "radarStyle"), "val", "filled")
+    for si in 0..c.series.len() {
+        let pts: Vec<(f64, f64)> = []
+        for k in 0..n {
+            let v = if k < c.series[si].ys.len() { c.series[si].ys[k] } else { std.f64.NAN }
+            if !v.is_nan() { pts.push(spoke(cx, cy, r * unit(along(val, v)), k, n)) }
+        }
+        if pts.len() < 2 { continue }
+        let area = Canvas { x: cx - r, y: cy - r, w: r * 2.0, h: r * 2.0 }
+        if filled {
+            let (fill, line) = body_look(mut d, t, c, si, .None, 1, sh.style)
+            let _ = put_fill(poly(pts, true), .NonZero, fill, area, .Plain, mut sh.out)
+            if line is .Some(l) { put_line(poly(pts, true), l, area, mut sh.out) }
+            continue
+        }
+        if stroke_look(mut d, t, c, si, sh.style) is .Some(l) { put_line(poly(pts, true), l, area, mut sh.out) }
+        let mark = mark_look(mut d, t, c, si, .None, sh.style)
+        for q in pts { put_mark(mark.0, mark.1, mark.2, mark.3, q.0, q.1, mut sh.out) }
+    }
+    if !val.gone {
+        let small = text_look(mut d, mut s, sh, val.node, "")
+        for v in ticks_of(val) {
+            let l = label_of(written(v, val.format), small, 200.0, mut b)
+            put_label(l, cx - l.w - 4.0, cy - r * along(val, v) - l.h / 2.0, mut s, mut sh.out)
+        }
+    }
+    for k in 0..n {
+        let q = spoke(cx, cy, r + 4.0, k, n)
+        let l = labels[k]
+        let (sin, cos) = std.f64.sin_cos(2.0 * PI * k.to_f64() / n.to_f64())
+        put_label(l, q.0 + sin * l.w / 2.0 - l.w / 2.0, q.1 - cos * l.h / 2.0 - l.h / 2.0, mut s, mut sh.out)
+    }
+}
+
+priv fn spoke(cx: f64, cy: f64, r: f64, k: u64, n: u64) -> (f64, f64) {
+    let (sin, cos) = std.f64.sin_cos(2.0 * PI * k.to_f64() / n.to_f64())
+    (cx + r * sin, cy - r * cos)
+}

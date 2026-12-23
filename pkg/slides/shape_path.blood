@@ -1,0 +1,304 @@
+/// Shape geometry: the formulas of preset and custom shapes, and the outlines they give.
+namespace slides
+
+/// How a part of a shape is shaded against the shape's own fill.
+@derive(Copy, Eq, Show)
+priv enum Shade { Plain, None, Lighten, LightenLess, Darken, DarkenLess }
+
+priv struct Outline { cmds: Vec<svg.PathCmd>, shade: Shade, stroke: bool }
+
+@derive(Copy, Eq, Show)
+priv struct Sides { l: f64 = 0.0, t: f64 = 0.0, r: f64 = 0.0, b: f64 = 0.0 }
+
+/// Outlines in points from the shape's top left, and the box text goes in.
+priv struct Geometry { outlines: Vec<Outline> = [], text: Sides = Sides {} }
+
+priv const PI: f64 = 3.141592653589793
+priv const EMU: f64 = 12_700.0
+priv const MAX_GUIDES: u64 = 10_000
+priv const MAX_CMDS: u64 = 1_000_000
+
+/// Angles are in 60,000ths of a degree.
+priv fn radians(a: f64) -> f64 { a * PI / 10_800_000.0 }
+
+priv struct Vars { m: Map<str, f64> = Map.new<str, f64>() }
+
+priv fn sound(x: f64) -> f64 { if x.is_finite() { std.f64.clamp(x, -1.0e60, 1.0e60) } else { 0.0 } }
+
+priv fn vars_of(w: f64, h: f64) -> Vars {
+    let v = Vars {}
+    let ss = std.f64.min(w, h)
+    let set: [(str, f64); 40] = [
+        ("l", 0.0), ("t", 0.0), ("r", w), ("b", h), ("w", w), ("h", h), ("hc", w / 2.0), ("vc", h / 2.0), ("ss", ss), ("ls", std.f64.max(w, h)),
+        ("wd2", w / 2.0), ("wd3", w / 3.0), ("wd4", w / 4.0), ("wd5", w / 5.0), ("wd6", w / 6.0), ("wd8", w / 8.0), ("wd10", w / 10.0), ("wd12", w / 12.0), ("wd32", w / 32.0),
+        ("hd2", h / 2.0), ("hd3", h / 3.0), ("hd4", h / 4.0), ("hd5", h / 5.0), ("hd6", h / 6.0), ("hd8", h / 8.0), ("hd10", h / 10.0), ("hd12", h / 12.0),
+        ("ssd2", ss / 2.0), ("ssd4", ss / 4.0), ("ssd6", ss / 6.0), ("ssd8", ss / 8.0), ("ssd16", ss / 16.0), ("ssd32", ss / 32.0),
+        ("cd2", 10_800_000.0), ("cd4", 5_400_000.0), ("cd8", 2_700_000.0), ("3cd4", 16_200_000.0), ("3cd8", 8_100_000.0), ("5cd8", 13_500_000.0), ("7cd8", 18_900_000.0),
+    ]
+    for s in set { v.m.insert(s.0.clone(), s.1) }
+    v
+}
+
+/// The value of a number or a name.
+priv fn value_of(v: Vars, tok: str) -> f64 {
+    let b: [u8] = tok
+    if b.len() == 0 { return 0.0 }
+    if b[0] == '-' || (b[0] >= '0' && b[0] <= '9') { if number_of(b) is .Some(n) { return sound(n) } }
+    v.m.lookup_str(tok) ?? 0.0
+}
+
+/// Works out one guide from its formula.
+priv fn define(mut v: Vars, name: str, formula: str) {
+    if name.len() == 0 || v.m.len() > MAX_GUIDES { return }
+    let op = ""
+    let args: [f64; 3] = [0.0, 0.0, 0.0]
+    let n: u64 = 0
+    for tok in formula.split(" ") {
+        if tok.len() == 0 { continue }
+        if op.len() == 0 { op = tok.clone() } else if n < 3 {
+            args[n] = value_of(v, tok)
+            n += 1
+        }
+    }
+    let x = args[0]
+    let y = args[1]
+    let z = args[2]
+    let out: f64 = match op {
+        "val" => x
+        "*/" => if z == 0.0 { 0.0 } else { x * y / z }
+        "+-" => x + y - z
+        "+/" => if z == 0.0 { 0.0 } else { (x + y) / z }
+        "?:" => if x > 0.0 { y } else { z }
+        "abs" => x.abs()
+        "at2" => std.f64.atan2(y, x) * 10_800_000.0 / PI
+        "cat2" => x * std.f64.cos(std.f64.atan2(z, y))
+        "sat2" => x * std.f64.sin(std.f64.atan2(z, y))
+        "cos" => x * std.f64.cos(radians(y))
+        "sin" => x * std.f64.sin(radians(y))
+        "tan" => x * std.f64.tan(radians(y))
+        "max" => std.f64.max(x, y)
+        "min" => std.f64.min(x, y)
+        "mod" => std.f64.sqrt(x * x + y * y + z * z)
+        "pin" => if y < x { x } else if y > z { z } else { y }
+        "sqrt" => std.f64.sqrt(std.f64.max(x, 0.0))
+        _ => 0.0
+    }
+    v.m.insert(name.clone(), sound(out))
+}
+
+/// Draws one path of a shape, in the path's own units until `sx` and `sy` scale them.
+priv struct Pen { cmds: Vec<svg.PathCmd> = [], x: f64 = 0.0, y: f64 = 0.0, sx: f64 = 1.0, sy: f64 = 1.0, from_x: f64 = 0.0, from_y: f64 = 0.0 }
+
+priv fn pen_move(mut p: Pen, x: f64, y: f64) {
+    p.x = x
+    p.y = y
+    p.from_x = x
+    p.from_y = y
+    p.cmds.push(.Move { x: x * p.sx, y: y * p.sy })
+}
+
+priv fn pen_line(mut p: Pen, x: f64, y: f64) {
+    if p.cmds.len() == 0 { return pen_move(mut p, x, y) }
+    p.x = x
+    p.y = y
+    p.cmds.push(.Line { x: x * p.sx, y: y * p.sy })
+}
+
+priv fn pen_quad(mut p: Pen, x1: f64, y1: f64, x: f64, y: f64) {
+    if p.cmds.len() == 0 { pen_move(mut p, x1, y1) }
+    p.x = x
+    p.y = y
+    p.cmds.push(.Quad { cx: x1 * p.sx, cy: y1 * p.sy, x: x * p.sx, y: y * p.sy })
+}
+
+priv fn pen_cubic(mut p: Pen, x1: f64, y1: f64, x2: f64, y2: f64, x: f64, y: f64) {
+    if p.cmds.len() == 0 { pen_move(mut p, x1, y1) }
+    p.x = x
+    p.y = y
+    p.cmds.push(.Cubic { c1x: x1 * p.sx, c1y: y1 * p.sy, c2x: x2 * p.sx, c2y: y2 * p.sy, x: x * p.sx, y: y * p.sy })
+}
+
+priv fn pen_close(mut p: Pen) {
+    if p.cmds.len() == 0 { return }
+    p.x = p.from_x
+    p.y = p.from_y
+    p.cmds.push(.Close)
+}
+
+/// The angle along the ellipse's own circle of the point seen at angle `a` from its centre.
+priv fn on_ellipse(a: f64, rx: f64, ry: f64) -> f64 {
+    let turns = std.f64.round(a / (2.0 * PI))
+    let rest = a - turns * 2.0 * PI
+    std.f64.atan2(rx * std.f64.sin(rest), ry * std.f64.cos(rest)) + turns * 2.0 * PI
+}
+
+priv fn pen_arc(mut p: Pen, rx: f64, ry: f64, start: f64, sweep: f64) {
+    let r1 = rx.abs()
+    let r2 = ry.abs()
+    let turn = std.f64.clamp(radians(sweep), -2.0 * PI, 2.0 * PI)
+    if turn == 0.0 || (r1 == 0.0 && r2 == 0.0) { return }
+    let a0 = radians(start)
+    let a1 = a0 + turn
+    let t0 = if r1 > 0.0 && r2 > 0.0 { on_ellipse(a0, r1, r2) } else { a0 }
+    let t1 = if turn.abs() >= 2.0 * PI - 1.0e-6 { t0 + turn } else if r1 > 0.0 && r2 > 0.0 { on_ellipse(a1, r1, r2) } else { a1 }
+    // Rounding to whole turns can part the two ends by one.
+    if turn > 0.0 && t1 < t0 { t1 += 2.0 * PI }
+    if turn < 0.0 && t1 > t0 { t1 -= 2.0 * PI }
+    pen_sweep(mut p, p.x - r1 * std.f64.cos(t0), p.y - r2 * std.f64.sin(t0), r1, r2, t0, t1)
+}
+
+/// Follows an ellipse from one angle of its own circle to another.
+priv fn pen_sweep(mut p: Pen, cx: f64, cy: f64, r1: f64, r2: f64, t0: f64, t1: f64) {
+    let n = std.f64.max(std.f64.ceil((t1 - t0).abs() / (PI / 2.0) - 1.0e-9), 1.0)
+    let step = (t1 - t0) / n
+    let k = 4.0 / 3.0 * std.f64.tan(step / 4.0)
+    let a = t0
+    for _ in 0..n.to_u64() {
+        let b = a + step
+        let (sa, ca) = std.f64.sin_cos(a)
+        let (sb, cb) = std.f64.sin_cos(b)
+        pen_cubic(mut p, cx + r1 * (ca - k * sa), cy + r2 * (sa + k * ca), cx + r1 * (cb + k * sb), cy + r2 * (sb - k * cb), cx + r1 * cb, cy + r2 * sb)
+        a = b
+    }
+}
+
+priv fn shade_of(v: [u8]) -> Shade {
+    if std.bytes.eq(v, b"none") { .None } else if std.bytes.eq(v, b"lighten") { .Lighten } else if std.bytes.eq(v, b"lightenLess") { .LightenLess } else if std.bytes.eq(v, b"darken") { .Darken } else if std.bytes.eq(v, b"darkenLess") { .DarkenLess } else { .Plain }
+}
+
+priv fn pen_for(own_w: f64, own_h: f64, w: f64, h: f64) -> Pen {
+    Pen { sx: (if own_w > 0.0 { w / own_w } else { 1.0 }) / EMU, sy: (if own_h > 0.0 { h / own_h } else { 1.0 }) / EMU }
+}
+
+priv fn rect_cmds(x: f64, y: f64, w: f64, h: f64) -> Vec<svg.PathCmd> { [.Move { x, y }, .Line { x: x + w, y }, .Line { x: x + w, y: y + h }, .Line { x, y: y + h }, .Close] }
+
+priv fn plain_rect(w: f64, h: f64) -> Geometry { Geometry { outlines: [Outline { cmds: rect_cmds(0.0, 0.0, w, h), shade: .Plain, stroke: true }], text: Sides { r: w, b: h } } }
+
+/// The formulas of a preset shape by name.
+priv fn preset(name: str) -> Option<str> {
+    let lo: u64 = 0
+    let hi = PRESETS.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        match PRESETS[mid].0.cmp(name) {
+            .Equal => return .Some(PRESETS[mid].1.clone())
+            .Less => { lo = mid + 1 }
+            .Greater => { hi = mid }
+        }
+    }
+    .None
+}
+
+/// `w` and `h` are in points. `adjust` holds the adjust values the file sets.
+priv fn preset_geometry(name: str, adjust: Vec<(str, str)>, w: f64, h: f64) -> Option<Geometry> {
+    if name == "rect" { return .Some(plain_rect(w, h)) }
+    let .Some(all) = preset(name) else { return .None }
+    let parts = all.split("|")
+    if parts.len() < 4 { return .None }
+    let v = vars_of(w * EMU, h * EMU)
+    for g in parts[0].split(";") { define_from(mut v, g) }
+    for a in adjust { if v.m.contains(a.0) { define(mut v, a.0, a.1) } }
+    for g in parts[1].split(";") { define_from(mut v, g) }
+    let sides = parts[2].split(" ")
+    let out = Geometry { text: text_box(v, sides) }
+    let pen = Pen {}
+    let shade: Shade = .Plain
+    let stroke = true
+    let open = false
+    for step in parts[3].split(";") {
+        let t = step.split(" ")
+        let x: [f64; 6] = [0.0; 6]
+        for i in 1..std.num.min<u64>(t.len(), 7) { x[i - 1] = value_of(v, t[i]) }
+        match t[0] {
+            "P" => {
+                if open { out.outlines.push(Outline { cmds: std.mem.take(mut pen.cmds), shade, stroke }) }
+                pen = pen_for(x[0], x[1], w * EMU, h * EMU)
+                shade = shade_of(t[3])
+                stroke = t[4] == "1"
+                open = true
+            }
+            "M" => pen_move(mut pen, x[0], x[1])
+            "L" => pen_line(mut pen, x[0], x[1])
+            "A" => pen_arc(mut pen, x[0], x[1], x[2], x[3])
+            "Q" => pen_quad(mut pen, x[0], x[1], x[2], x[3])
+            "C" => pen_cubic(mut pen, x[0], x[1], x[2], x[3], x[4], x[5])
+            "Z" => pen_close(mut pen)
+            _ => {}
+        }
+    }
+    if open { out.outlines.push(Outline { cmds: move pen.cmds, shade, stroke }) }
+    .Some(out)
+}
+
+priv fn text_box(v: Vars, sides: Vec<str>) -> Sides {
+    if sides.len() < 4 { return Sides { r: value_of(v, "r") / EMU, b: value_of(v, "b") / EMU } }
+    Sides { l: value_of(v, sides[0]) / EMU, t: value_of(v, sides[1]) / EMU, r: value_of(v, sides[2]) / EMU, b: value_of(v, sides[3]) / EMU }
+}
+
+priv fn define_from(mut v: Vars, g: str) {
+    let at = g.find(" ") ?? 0
+    if at == 0 { return }
+    define(mut v, g[..at].clone(), g[at + 1..].clone())
+}
+
+priv fn guides_in(d: Deck, list: At, mut v: Vars) {
+    let g = first(d, list)
+    while there(g) {
+        define(mut v, attr(d, g, "name"), attr(d, g, "fmla"))
+        g = next(d, g)
+    }
+}
+
+/// A coordinate attribute: most are plain numbers.
+priv fn coord(d: Deck, v: Vars, a: At, name: str) -> f64 {
+    let r = raw(d, a, name)
+    if number_of(r) is .Some(n) { return sound(n) }
+    if r.len() == 0 { return 0.0 }
+    value_of(v, attr(d, a, name))
+}
+
+priv fn custom_geometry(d: Deck, a: At, w: f64, h: f64) -> Geometry {
+    let v = vars_of(w * EMU, h * EMU)
+    guides_in(d, kid(d, a, "avLst"), mut v)
+    guides_in(d, kid(d, a, "gdLst"), mut v)
+    let out = Geometry { text: Sides { r: w, b: h } }
+    let box = kid(d, a, "rect")
+    if there(box) { out.text = Sides { l: coord(d, v, box, "l") / EMU, t: coord(d, v, box, "t") / EMU, r: coord(d, v, box, "r") / EMU, b: coord(d, v, box, "b") / EMU } }
+    let total: u64 = 0
+    for path in kids(d, kid(d, a, "pathLst"), "path") {
+        let pen = pen_for(num_or(d, path, "w", 0.0), num_or(d, path, "h", 0.0), w * EMU, h * EMU)
+        let step = first(d, path)
+        while there(step) && total < MAX_CMDS {
+            total += 1
+            let x: [f64; 6] = [0.0; 6]
+            let n: u64 = 0
+            let pt = first(d, step)
+            while there(pt) && n < 6 {
+                x[n] = coord(d, v, pt, "x")
+                x[n + 1] = coord(d, v, pt, "y")
+                n += 2
+                pt = next(d, pt)
+            }
+            if named(d, step, "lnTo") { if n >= 2 { pen_line(mut pen, x[0], x[1]) } }
+            else if named(d, step, "moveTo") { if n >= 2 { pen_move(mut pen, x[0], x[1]) } }
+            else if named(d, step, "cubicBezTo") { if n >= 6 { pen_cubic(mut pen, x[0], x[1], x[2], x[3], x[4], x[5]) } }
+            else if named(d, step, "quadBezTo") { if n >= 4 { pen_quad(mut pen, x[0], x[1], x[2], x[3]) } }
+            else if named(d, step, "arcTo") { pen_arc(mut pen, coord(d, v, step, "wR"), coord(d, v, step, "hR"), coord(d, v, step, "stAng"), coord(d, v, step, "swAng")) }
+            else if named(d, step, "close") { pen_close(mut pen) }
+            step = next(d, step)
+        }
+        if pen.cmds.len() > 0 { out.outlines.push(Outline { cmds: move pen.cmds, shade: shade_of(raw(d, path, "fill")), stroke: on(d, path, "stroke", true) }) }
+    }
+    out
+}
+
+/// The geometry an `spPr` asks for, a plain box if it says nothing.
+priv fn geometry_of(d: Deck, custom: At, chosen: At, w: f64, h: f64) -> Geometry {
+    if there(custom) { return custom_geometry(d, custom, w, h) }
+    if there(chosen) {
+        let adjust: Vec<(str, str)> = []
+        for g in kids(d, kid(d, chosen, "avLst"), "gd") { adjust.push((attr(d, g, "name"), attr(d, g, "fmla"))) }
+        if preset_geometry(attr(d, chosen, "prst"), adjust, w, h) is .Some(g) { return g }
+    }
+    plain_rect(w, h)
+}

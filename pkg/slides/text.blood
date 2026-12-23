@@ -1,0 +1,798 @@
+/// Text bodies: where each property comes from, and setting the paragraphs in their box.
+namespace slides
+
+/// Where text gets what it does not say itself.
+priv struct Source {
+    /// `bodyPr` elements and list styles, the closest first.
+    body: Vec<At> = []
+    lists: Vec<At> = []
+    /// How many of `lists` win over the shape's or table's own style below.
+    near: u64 = 0
+    color: Option<Color> = .None
+    major: bool = false
+    has_font: bool = false
+    bold: Option<bool> = .None
+    italic: Option<bool> = .None
+    /// Paragraph properties that hold for every level, as charts have, the paragraph's own first.
+    direct: Vec<At> = []
+    charted: bool = false
+}
+
+priv const MAX_PARAS: u64 = 20_000
+priv const MAX_TEXT: u64 = 4_000_000
+/// Text painted with more than a colour is drawn in one of these, then painted over.
+priv const STAND_IN: u8 = 3
+
+priv fn stand_in(i: u64) -> svg.Rgba8 { svg.Rgba8 { r: i.to_u8(), g: 0xf1, b: 0x5e, a: STAND_IN } }
+
+priv const LEVELS: [str; 9] = ["lvl1pPr", "lvl2pPr", "lvl3pPr", "lvl4pPr", "lvl5pPr", "lvl6pPr", "lvl7pPr", "lvl8pPr", "lvl9pPr"]
+
+/// The value of the first of `from` with the attribute, or `absent`.
+priv fn num_in(d: Deck, from: [At], name: str, absent: f64) -> f64 {
+    for a in from { if num(d, a, name) is .Some(v) { return v } }
+    absent
+}
+
+priv fn attr_in(d: Deck, from: [At], name: str) -> str {
+    for a in from { if has(d, a, name) { return attr(d, a, name) } }
+    ""
+}
+
+priv fn theme_font(t: Theme, name: str) -> str {
+    if !name.starts_with("+") { return name.clone() }
+    let which: u64 = if name.ends_with("-ea") { 1 } else if name.ends_with("-cs") { 2 } else { 0 }
+    if name.starts_with("+mj") { t.major[which].clone() } else { t.minor[which].clone() }
+}
+
+/// The run's properties and, behind them, those of its level in each list style.
+priv fn run_chain(d: Deck, own: At, levels: [At]) -> Vec<At> {
+    let out: Vec<At> = [own]
+    for l in levels { out.push(kid(d, l, "defRPr")) }
+    out
+}
+
+priv fn face_in(d: Deck, chain: Vec<At>, kind: str, near: u64) -> (str, bool) {
+    for i in 0..chain.len() {
+        let k = kid(d, chain[i], kind)
+        if has(d, k, "typeface") { return (attr(d, k, "typeface"), i <= near) }
+    }
+    ("", false)
+}
+
+/// How a run looks. `levels` are its level in each list style.
+priv fn style_of(mut d: Deck, mut s: Scene, own: At, levels: Vec<At>, src: Source) -> layout.Style {
+    let chain = run_chain(d, own, levels)
+    let st = layout.Style {}
+    let (latin, close) = face_in(d, chain, "latin", src.near)
+    if src.has_font && !close { latin = if src.major { "+mj-lt" } else { "+mn-lt" } }
+    st.family = theme_font(s.theme, latin)
+    if st.family.len() == 0 { st.family = if s.theme.minor[0].len() > 0 { s.theme.minor[0].clone() } else { "Calibri" } }
+    let (east, _) = face_in(d, chain, "ea", 0)
+    st.east_family = theme_font(s.theme, east)
+    let (complex, _) = face_in(d, chain, "cs", 0)
+    st.complex_family = theme_font(s.theme, complex)
+    st.size = sane(num_in(d, chain, "sz", 1800.0) / 100.0, 1.0, 4000.0)
+    st.language = attr_in(d, chain, "lang")
+    for i in 0..chain.len() {
+        if i == src.near + 1 && src.bold is .Some(v) {
+            st.bold = v
+            break
+        }
+        if has(d, chain[i], "b") {
+            st.bold = on(d, chain[i], "b", false)
+            break
+        }
+    }
+    for i in 0..chain.len() {
+        if i == src.near + 1 && src.italic is .Some(v) {
+            st.italic = v
+            break
+        }
+        if has(d, chain[i], "i") {
+            st.italic = on(d, chain[i], "i", false)
+            break
+        }
+    }
+    let line = attr_in(d, chain, "u")
+    st.underline = if line.len() == 0 || line == "none" { .None } else if line == "dbl" || line == "wavyDbl" { .Double } else if line == "heavy" { .Thick } else if line.starts_with("dotted") { .Dotted } else if line.starts_with("d") { .Dashed } else if line.starts_with("wavy") { .Wavy } else { .Single }
+    if !(st.underline is .None) {
+        if color_in(d, s.theme, kid2(d, own, "uFill", "solidFill"), .None) is .Some(c) { st.underline_color = .Some(rgba8(c)) }
+    }
+    let struck = attr_in(d, chain, "strike")
+    st.strike = struck == "sngStrike"
+    st.double_strike = struck == "dblStrike"
+    let caps = attr_in(d, chain, "cap")
+    st.all_caps = caps == "all"
+    st.small_caps = caps == "small"
+    st.spacing = num_in(d, chain, "spc", 0.0) / 100.0
+    let kern = num_in(d, chain, "kern", 0.0) / 100.0
+    st.kerning = kern > 0.0 && st.size >= kern
+    let lift = num_in(d, chain, "baseline", 0.0) / 100_000.0
+    if lift > 0.0 {
+        st.script = .Super
+        st.raise = (lift - 0.35) * st.size
+    } else if lift < 0.0 {
+        st.script = .Sub
+        st.raise = (lift + 0.14) * st.size
+    }
+    if color_in(d, s.theme, first_with(d, chain, "highlight"), .None) is .Some(c) { st.highlight = .Some(rgba8(c)) }
+
+    let fill: Fill = .Solid { color: src.color ?? scheme_color(s.theme, b"tx1") ?? BLACK }
+    for i in 0..chain.len() {
+        if i == src.near + 1 && src.color.is_some() { break }
+        let f = fill_node(d, chain[i])
+        if there(f) {
+            let theme = s.theme.clone()
+            fill = fill_at(mut d, theme, f, .None, .None)
+            if named(d, f, "noFill") {
+                // Hollow letters: show them in the colour of their outline.
+                let edge = kid(d, chain[i], "ln")
+                fill = if color_in(d, s.theme, kid(d, edge, "solidFill"), .None) is .Some(color) { .Solid { color } } else { .None }
+            }
+            break
+        }
+    }
+    let effects = first_with(d, chain, "effectLst")
+    if s.text_shadow.is_none() && there(effects) { s.text_shadow = shadow_at(d, s.theme, effects, .None, 0.0) }
+    let link = kid(d, own, "hlinkClick")
+    if there(link) {
+        st.link = link_of(mut d, s, link)
+        let keeps = for x in kids(d, kid(d, link, "extLst"), "ext") { if attr_is(d, kid(d, x, "hlinkClr"), "val", "tx") { break true } } else { false }
+        if st.link.len() > 0 {
+            if !keeps { fill = .Solid { color: scheme_color(s.theme, b"hlink") ?? BLACK } }
+            if st.underline is .None { st.underline = .Single }
+        }
+    }
+    match fill {
+        .Solid { color } => { st.color = rgba8(color) }
+        .None => { st.color = svg.rgba(0, 0, 0, 0) }
+        _ => {
+            if s.text_fills.len() < 255 {
+                st.color = stand_in(s.text_fills.len())
+                s.text_fills.push(fill.clone())
+            }
+        }
+    }
+    st
+}
+
+/// Where a link goes: an address, or `#slide=3` for a slide of the deck.
+priv fn link_of(mut d: Deck, s: Scene, a: At) -> str {
+    let action = attr(d, a, "action")
+    if action.contains("hlinkshowjump") {
+        let last = d.slides.len()
+        let to = if action.ends_with("nextslide") { std.num.min<u64>(s.at + 2, last) } else if action.ends_with("previousslide") { std.num.max<u64>(s.at, 1) } else if action.ends_with("firstslide") { 1 } else if action.ends_with("lastslide") { last } else { 0 }
+        return if to > 0 { "#slide=$to" } else { "" }
+    }
+    let id = attr(d, a, "id")
+    let (target, outside) = target_of(mut d, a.part, id)
+    if outside { return if action.starts_with("ppaction://") && !action.contains("hlinkfile") && !action.contains("hlinkpres") { "" } else { target } }
+    for i in 0..d.slides.len() { if d.slides[i].path == target { return "#slide=${i + 1}" } }
+    ""
+}
+
+/// A paragraph ready to be set, with what is drawn upright inside vertical text.
+priv struct Block {
+    para: layout.Para
+    empty: bool = true
+    upright: Vec<(str, layout.Style)> = []
+    /// What stands before the first line, and how far before the text at the least.
+    bullet: Option<layout.Para> = .None
+    hang: f64 = 0.0
+}
+
+priv fn spacing_of(d: Deck, a: At, size: f64) -> f64 {
+    let pct = kid(d, a, "spcPct")
+    if there(pct) { return sane(num_or(d, pct, "val", 0.0) / 100_000.0 * size * 1.2, 0.0, 10_000.0) }
+    sane(num_or(d, kid(d, a, "spcPts"), "val", 0.0) / 100.0, 0.0, 10_000.0)
+}
+
+/// Whether a character stands upright where text runs down the page.
+priv fn stands_up(c: u32) -> bool {
+    if c < 0x2e80 || c > 0xffef { return false }
+    if (c >= 0x3008 && c <= 0x3011) || (c >= 0x3014 && c <= 0x301f) || c == 0x30fc { return false }
+    if c >= 0xff00 { return (c >= 0xff10 && c <= 0xff19) || (c >= 0xff21 && c <= 0xff3a) || (c >= 0xff41 && c <= 0xff5a) || c == 0xff01 || c == 0xff1f }
+    c < 0xa000 || c >= 0xac00
+}
+
+priv fn add_text(mut b: Block, text: str, st: layout.Style, east_down: bool) {
+    if !east_down {
+        b.para.text(text, st)
+        return
+    }
+    let run = ""
+    for c in text.chars() {
+        if !stands_up(c) {
+            run.push_scalar(c)
+            continue
+        }
+        if run.len() > 0 { b.para.text(run, st) }
+        run = ""
+        let one = ""
+        one.push_scalar(c)
+        b.para.pieces.push(.Space { id: b.upright.len().to_u32(), w: st.size, h: st.size, below: st.size * 0.12 })
+        b.upright.push((one, st.clone()))
+    }
+    if run.len() > 0 { b.para.text(run, st) }
+}
+
+priv fn paragraph(mut d: Deck, mut s: Scene, p: At, src: Source, mut counts: Counts, east_down: bool) -> Block {
+    let own = kid(d, p, "pPr")
+    let level = sane(num_or(d, own, "lvl", 0.0), 0.0, 8.0).to_u64()
+    let levels: Vec<At> = if src.charted { [own] } else { [] }
+    for l in src.direct { levels.push(l) }
+    for l in src.lists { levels.push(kid(d, l, LEVELS[level])) }
+    let chain: Vec<At> = [own]
+    for l in levels { chain.push(l) }
+    let b = Block { para: layout.Para {} }
+
+    let align = attr_in(d, chain, "algn")
+    b.para.align = match align { "ctr" => .Center, "r" => .Right, "just" | "dist" | "thaiDist" | "justLow" => .Justify, _ => .Left }
+    let turned = attr_in(d, chain, "rtl")
+    b.para.rtl = turned == "1" || turned == "true"
+    if b.para.rtl && b.para.align is .Justify && align == "" { b.para.align = .Right }
+    b.para.start = num_in(d, chain, "marL", 0.0) / EMU
+    b.para.end = num_in(d, chain, "marR", 0.0) / EMU
+    b.para.first = num_in(d, chain, "indent", 0.0) / EMU
+    if b.para.start + b.para.first < 0.0 { b.para.first = 0.0 - b.para.start }
+    b.para.tab_every = std.f64.max(num_in(d, chain, "defTabSz", 914_400.0) / EMU, 1.0)
+    for t in kids(d, first_with(d, chain, "tabLst"), "tab") {
+        if b.para.tabs.len() >= 100 { break }
+        let kind: layout.TabKind = match attr(d, t, "algn") { "ctr" => .Center, "r" => .Right, "dec" => .Decimal, _ => .Left }
+        b.para.tabs.push(layout.TabStop { at: points(d, t, "pos", 0.0), kind })
+    }
+
+    // The text itself.
+    let mark_node = kid(d, p, "endParaRPr")
+    let look: Option<layout.Style> = .None
+    let long: u64 = 0
+    let r = first(d, p)
+    while there(r) && long < MAX_TEXT {
+        if named(d, r, "r") || named(d, r, "fld") {
+            let st = style_of(mut d, mut s, kid(d, r, "rPr"), levels, src)
+            let text = text_in(d, kid(d, r, "t"))
+            if named(d, r, "fld") && attr(d, r, "type") == "slidenum" { text = "${s.number}" }
+            if text.contains("\u{b}") || text.contains("_x000B_") { text = text.replace("\u{b}", "\n").replace("_x000B_", "\n") }
+            if text.contains("\r") { text = text.replace("\r", "") }
+            long += text.len()
+            if text.len() > 0 {
+                if is_symbol_font(st.family) { text = to_symbols(text) } else {
+                    let sym = attr(d, kid2(d, r, "rPr", "sym"), "typeface")
+                    let c: u32 = std.text.decode_char(text, 0).c
+                    if sym.len() > 0 && c >= 0xf000 && c < 0xf100 { st.family = theme_font(s.theme, sym) }
+                }
+                add_text(mut b, text, st, east_down)
+                b.empty = false
+            }
+            if look.is_none() { look = .Some(st) }
+        } else if named(d, r, "br") {
+            let st = style_of(mut d, mut s, kid(d, r, "rPr"), levels, src)
+            b.para.text("\n", st)
+            b.empty = false
+            if look.is_none() { look = .Some(st) }
+        } else if named(d, r, "m") {
+            let text = math_text(d, r, 0)
+            if text.len() > 0 {
+                let st = style_of(mut d, mut s, find_run(d, r, 0), levels, src)
+                st.family = "Cambria Math"
+                st.italic = true
+                add_text(mut b, text, st, false)
+                b.empty = false
+            }
+        }
+        r = next(d, r)
+    }
+    let mark = if b.empty || mark_node.node != NO_NODE { style_of(mut d, mut s, mark_node, levels, src) } else { look.clone() ?? layout.Style {} }
+    let base = look ?? mark.clone()
+    if b.empty { b.para.mark = .Some(mark) } else { b.para.mark = .Some(base.clone()) }
+
+    let size = base.size
+    b.para.before = spacing_of(d, first_with(d, chain, "spcBef"), size)
+    b.para.after = spacing_of(d, first_with(d, chain, "spcAft"), size)
+    let lines = first_with(d, chain, "lnSpc")
+    let pts = kid(d, lines, "spcPts")
+    if there(pts) { b.para.spacing = .Exactly(sane(num_or(d, pts, "val", 0.0) / 100.0, 0.1, 5000.0)) } else if there(lines) { b.para.spacing = .Multiple(sane(num_or(d, kid(d, lines, "spcPct"), "val", 100_000.0) / 100_000.0, 0.05, 50.0)) }
+
+    if b.empty {
+        return b
+    }
+    put_bullet(mut d, mut s, chain, base, level, mut counts, mut b)
+    b
+}
+
+priv fn put_bullet(mut d: Deck, mut s: Scene, chain: Vec<At>, base: layout.Style, level: u64, mut counts: Counts, mut b: Block) {
+    let bullet = At {}
+    for a in chain {
+        let k = first(d, a)
+        while there(k) && !(named(d, k, "buNone") || named(d, k, "buChar") || named(d, k, "buAutoNum") || named(d, k, "buBlip")) { k = next(d, k) }
+        if there(k) {
+            bullet = k
+            break
+        }
+    }
+    let numbered = named(d, bullet, "buAutoNum")
+    let kind = if numbered { attr(d, bullet, "type") } else { "" }
+    let n = count_in(mut counts, level, if numbered && kind.len() == 0 { "arabicPeriod" } else { kind }, sane(num_or(d, bullet, "startAt", 1.0), 1.0, 32_767.0).to_u64())
+    if !there(bullet) || named(d, bullet, "buNone") { return }
+    let st = layout.Style { underline: .None, strike: false, double_strike: false, highlight: .None, script: .Normal, raise: 0.0, link: "", spacing: 0.0, small_caps: false, all_caps: false, ..base.clone() }
+    let scale: f64 = 1.0
+    for a in chain {
+        let k = first(d, a)
+        while there(k) && !(named(d, k, "buSzPct") || named(d, k, "buSzPts") || named(d, k, "buSzTx")) { k = next(d, k) }
+        if !there(k) { continue }
+        if named(d, k, "buSzPct") { scale = sane(num_or(d, k, "val", 100_000.0) / 100_000.0, 0.25, 4.0) }
+        if named(d, k, "buSzPts") { scale = sane(num_or(d, k, "val", 0.0) / 100.0, 1.0, 4000.0) / st.size }
+        break
+    }
+    st.size *= scale
+    for a in chain {
+        if there(kid(d, a, "buClrTx")) { break }
+        let k = kid(d, a, "buClr")
+        if there(k) {
+            if color_in(d, s.theme, k, .None) is .Some(c) { st.color = rgba8(c) }
+            break
+        }
+    }
+    let pieces: Vec<layout.Piece> = []
+    if named(d, bullet, "buBlip") {
+        let theme = s.theme.clone()
+        let .Some(blip) = blip_at(mut d, theme, kid(d, bullet, "blip"), .None, []) else { return }
+        let .Bitmap { at } = blip.shown else { return }
+        let h = st.size * 0.8
+        pieces.push(.Picture { image: at.image, w: h * at.w / at.h, h })
+    } else {
+        let text = if numbered { number_text(if kind.len() == 0 { "arabicPeriod" } else { kind }, n) } else { first_char(attr(d, bullet, "char")) }
+        if text.len() == 0 { return }
+        for a in chain {
+            if there(kid(d, a, "buFontTx")) { break }
+            let k = kid(d, a, "buFont")
+            if there(k) {
+                let face = theme_font(s.theme, attr(d, k, "typeface"))
+                if face.len() > 0 {
+                    st.family = face
+                    if is_symbol_font(st.family) && !numbered {
+                        text = to_symbols(text)
+                        st.bold = false
+                        st.italic = false
+                    }
+                }
+                break
+            }
+        }
+        pieces.push(.Text { text, style: st.clone() })
+    }
+    b.hang = std.f64.max(0.0 - b.para.first, 0.0)
+    b.bullet = .Some(layout.Para { pieces: move pieces, rtl: b.para.rtl })
+}
+
+priv fn first_char(s: str) -> str { if s.len() == 0 { "" } else { s[..std.text.decode_char(s, 0).len].clone() } }
+
+priv fn find_run(d: Deck, a: At, depth: u64) -> At {
+    if depth > 20 { return At {} }
+    let k = first(d, a)
+    while there(k) {
+        if named(d, k, "rPr") && there(kid(d, k, "latin")) { return k }
+        let deep = find_run(d, k, depth + 1)
+        if there(deep) { return deep }
+        k = next(d, k)
+    }
+    At {}
+}
+
+/// Formulas on one line: fractions as a/b, roots and scripts with their usual signs.
+priv fn math_text(d: Deck, a: At, depth: u64) -> str {
+    if depth > 60 { return "" }
+    match name_at(d, a) {
+        "t" => return plain_letters(text_in(d, a))
+        "f" => return "${wrapped(math_text(d, kid(d, a, "num"), depth + 1))}/${wrapped(math_text(d, kid(d, a, "den"), depth + 1))}"
+        "rad" => return "${math_text(d, kid(d, a, "deg"), depth + 1)}√${wrapped(math_text(d, kid(d, a, "e"), depth + 1))}"
+        "sSup" => return "${math_text(d, kid(d, a, "e"), depth + 1)}${scripted(math_text(d, kid(d, a, "sup"), depth + 1), true)}"
+        "sSub" => return "${math_text(d, kid(d, a, "e"), depth + 1)}${scripted(math_text(d, kid(d, a, "sub"), depth + 1), false)}"
+        "d" => {
+            let look = kid(d, a, "dPr")
+            let open = kid(d, look, "begChr")
+            let shut = kid(d, look, "endChr")
+            let inner = ""
+            for e in kids(d, a, "e") { inner.push(math_text(d, e, depth + 1)) }
+            return "${if there(open) { attr(d, open, "val") } else { "(" }}$inner${if there(shut) { attr(d, shut, "val") } else { ")" }}"
+        }
+        "nary" => {
+            let sign = attr(d, kid2(d, a, "naryPr", "chr"), "val")
+            return "${if sign.len() > 0 { sign } else { "∫" }}${scripted(math_text(d, kid(d, a, "sub"), depth + 1), false)}${scripted(math_text(d, kid(d, a, "sup"), depth + 1), true)}${math_text(d, kid(d, a, "e"), depth + 1)}"
+        }
+        _ => {}
+    }
+    let out = ""
+    let k = first(d, a)
+    while there(k) {
+        out.push(math_text(d, k, depth + 1))
+        k = next(d, k)
+    }
+    out
+}
+
+/// Formulas are written with letters of their own that hardly any font has: the usual ones, in italics.
+priv fn plain_letters(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        let at: u32 = c
+        if at >= 0x1d400 && at < 0x1d6a4 { at = (at - 0x1d400) % 52 } else if at >= 0x1d6a8 && at < 0x1d7ca {
+            out.push_scalar(0x391 + (at - 0x1d6a8) % 58 + (if (at - 0x1d6a8) % 58 >= 26 { 6 } else { 0 }))
+            continue
+        } else {
+            out.push_scalar(if at == 0x210e { 'h' } else { at })
+            continue
+        }
+        out.push_scalar(if at < 26 { 'A' + at } else { 'a' + at - 26 })
+    }
+    out
+}
+
+priv fn wrapped(s: str) -> str {
+    let n: u64 = 0
+    for _ in s.chars() { n += 1 }
+    if n > 1 { "($s)" } else { s.clone() }
+}
+
+/// Digits and a few signs have raised and lowered forms of their own.
+priv fn scripted(s: str, up: bool) -> str {
+    let plain = "0123456789+-=()n"
+    let forms = if up { "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿ" } else { "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₙ" }
+    let out = ""
+    for c in s.chars() {
+        let hit: Option<u32> = .None
+        let at: u64 = 0
+        for p in plain.chars() {
+            let f = std.text.decode_char(forms, at)
+            at += f.len
+            if p == c { hit = .Some(f.c) }
+        }
+        let .Some(f) = hit else { return if s.len() == 0 { "" } else { "${if up { "^" } else { "_" }}${wrapped(s)}" } }
+        out.push_scalar(f)
+    }
+    out
+}
+
+/// Changes a paragraph's sizes for text that shrinks to fit.
+priv fn shrink(mut p: layout.Para, k: f64, less: f64) {
+    for piece in mut p.pieces {
+        match piece {
+            .Text { text, style } => { piece = .Text { text: text.clone(), style: layout.Style { size: style.size * k, spacing: style.spacing * k, raise: style.raise * k, ..style.clone() } } }
+            .Picture { image, w, h, below, link } => { piece = .Picture { image, w: w * k, h: h * k, below: below * k, link: link.clone() } }
+            .Space { id, w, h, below } => { piece = .Space { id, w: w * k, h: h * k, below: below * k } }
+        }
+    }
+    if p.mark is .Some(m) { p.mark = .Some(layout.Style { size: m.size * k, ..m.clone() }) }
+    p.before *= k * (1.0 - less)
+    p.after *= k * (1.0 - less)
+    p.spacing = match p.spacing { .Multiple(m) => .Multiple(std.f64.max(m - less, 0.1)), .Exactly(h) => .Exactly(h * k), .AtLeast(h) => .AtLeast(h * k) }
+}
+
+/// Shrinks a paragraph and its bullet.
+priv fn shrink_block(mut b: Block, k: f64, less: f64) {
+    shrink(mut b.para, k, less)
+    if b.bullet is .Some(x) {
+        let own = x.clone()
+        shrink(mut own, k, less)
+        b.bullet = .Some(own)
+    }
+}
+
+/// Lines of every paragraph, how wide each was set, and its bullet with how far that stands before
+/// the text.
+priv struct Flow { lines: Vec<layout.Lines> = [], wide: Vec<f64> = [], bullets: Vec<Option<(layout.Lines, f64)>> = [] }
+
+priv fn flow_of(blocks: Vec<Block>, width: f64, wrap: bool, mut b: layout.Book) -> Flow needs { layout.FontFiles } {
+    let f = Flow {}
+    for x in blocks {
+        let w = width
+        let own = layout.Para {}
+        if x.bullet is .Some(bullet) {
+            own = x.para.clone()
+            let mark = layout.set(bullet, 10_000.0, mut b)
+            let room = layout.widths(bullet, mut b).1
+            // Text after a bullet too wide for its indent moves over.
+            let lead = if x.hang >= room { x.hang } else { room }
+            own.first += lead
+            f.bullets.push(.Some((mark, lead)))
+        } else { f.bullets.push(.None) }
+        if !wrap { w = std.f64.max(layout.widths(x.para, mut b).1 + 0.5, if x.para.align is .Center | .Right { 0.0 } else { width }) }
+        f.lines.push(if x.bullet.is_some() { layout.set(own, w, mut b) } else { layout.set(x.para, w, mut b) })
+        f.wide.push(w)
+    }
+    f
+}
+
+priv fn flow_height(f: Flow) -> f64 {
+    let y: f64 = 0.0
+    for i in 0..f.lines.len() {
+        if i > 0 { y += std.f64.max(f.lines[i].before, 0.0) + f.lines[i - 1].after }
+        y += f.lines[i].height()
+    }
+    y
+}
+
+/// A text body in its box. `m` takes the box to the page. Answers the height the text took.
+priv fn put_text(mut d: Deck, mut s: Scene, mut b: layout.Book, body: At, src: Source, box: Sides, m: page.Matrix) -> f64 needs { layout.FontFiles } {
+    let ps = kids(d, body, "p")
+    let any = for p in ps { if there(kid(d, p, "r")) || there(kid(d, p, "fld")) || there(kid(d, p, "br")) || there(kid(d, p, "m")) { break true } } else { false }
+    if !any { return 0.0 }
+    let left = num_in(d, src.body, "lIns", 91_440.0) / EMU
+    let top = num_in(d, src.body, "tIns", 45_720.0) / EMU
+    let right = num_in(d, src.body, "rIns", 91_440.0) / EMU
+    let bottom = num_in(d, src.body, "bIns", 45_720.0) / EMU
+    let area = Sides { l: box.l + left, t: box.t + top, r: std.f64.max(box.r - right, box.l + left), b: std.f64.max(box.b - bottom, box.t + top) }
+    let way = attr_in(d, src.body, "vert")
+    let turned = way == "vert" || way == "eaVert" || way == "mongolianVert" || way == "vert270"
+    let stacked = way == "wordArtVert" || way == "wordArtVertRtl"
+    let w = if turned { area.b - area.t } else { area.r - area.l }
+    let h = if turned { area.r - area.l } else { area.b - area.t }
+    let warp = At {}
+    for a in src.body {
+        warp = kid(d, a, "prstTxWarp")
+        if there(warp) { break }
+    }
+    let warped = there(warp) && !attr_is(d, warp, "prst", "textNoShape")
+    let wrap = attr_in(d, src.body, "wrap") != "none" && !stacked && !warped
+    let columns = sane(num_in(d, src.body, "numCol", 1.0), 1.0, 16.0)
+    let gap = if columns > 1.0 { sane(num_in(d, src.body, "spcCol", 0.0) / EMU, 0.0, 1000.0) } else { 0.0 }
+    let column = std.f64.max((w - gap * (columns - 1.0)) / columns, 1.0)
+
+    s.text_fills.clear()
+    s.text_shadow = .None
+    let counts = Counts {}
+    let blocks: Vec<Block> = []
+    for p in ps {
+        if blocks.len() >= MAX_PARAS { break }
+        blocks.push(paragraph(mut d, mut s, p, src, mut counts, way == "eaVert"))
+    }
+    if stacked { for x in mut blocks { stack_letters(mut x.para) } }
+
+    let fit = At {}
+    for a in src.body {
+        fit = kid(d, a, "normAutofit")
+        if there(fit) || there(kid(d, a, "spAutoFit")) || there(kid(d, a, "noAutofit")) { break }
+    }
+    let scale = sane(num_or(d, fit, "fontScale", 100_000.0) / 100_000.0, 0.05, 1.0)
+    let less = sane(num_or(d, fit, "lnSpcReduction", 0.0) / 100_000.0, 0.0, 0.9)
+    if scale < 1.0 || less > 0.0 { for x in mut blocks { shrink_block(mut x, scale, less) } }
+    let flow = flow_of(blocks, column, wrap, mut b)
+    if there(fit) && scale == 1.0 && less == 0.0 && h > 1.0 {
+        // PowerPoint works the scale out when it next edits the text. A little over is only other metrics.
+        let k: f64 = 1.0
+        let total = flow_height(flow)
+        while total > h * columns * 1.06 && k > 0.26 {
+            k -= if total > h * columns * 1.5 { 0.1 } else { 0.05 }
+            let tried: Vec<Block> = blocks.clone()
+            for x in mut tried { shrink_block(mut x, k, if k < 0.9 { 0.1 } else { 0.0 }) }
+            flow = flow_of(tried, column, wrap, mut b)
+            total = flow_height(flow)
+        }
+    }
+
+    let anchor = attr_in(d, src.body, "anchor")
+    let centred = attr_in(d, src.body, "anchorCtr") == "1"
+    let total = flow_height(flow)
+    let split = columns > 1.0 && total > h
+    let tall = if split { h } else { total }
+    let y0 = if anchor == "ctr" { (h - tall) / 2.0 } else if anchor == "b" { h - tall } else { 0.0 }
+    let x_shift: f64 = 0.0
+    if centred && !split {
+        let lo = w
+        let hi: f64 = 0.0
+        for i in 0..flow.lines.len() {
+            for line in flow.lines[i].lines {
+                lo = std.f64.min(lo, line.x)
+                hi = std.f64.max(hi, line.x + line.width)
+            }
+        }
+        if hi > lo { x_shift = (w - (hi - lo)) / 2.0 - lo }
+    }
+
+    // From the text's own space, with lines running right, to the page.
+    let place = if way == "vert270" { page.Matrix { a: 0.0, b: -1.0, c: 1.0, d: 0.0, e: area.l, f: area.b } } else if turned { page.Matrix { a: 0.0, b: 1.0, c: -1.0, d: 0.0, e: area.r, f: area.t } } else { page.translate(area.l, area.t) }
+    let spin = num_in(d, src.body, "rot", 0.0)
+    let whole = page.concat(m, place)
+    if spin != 0.0 { whole = page.concat(page.concat(m, about((box.l + box.r) / 2.0, (box.t + box.b) / 2.0, radians(spin), false, false)), place) }
+
+    let sheet = page.Page { w: 1.0, h: 1.0 }
+    let y = y0
+    let x = x_shift
+    let col: f64 = 0.0
+    if stacked {
+        // Letters go down, and on in the next column where the box ends.
+        let across: f64 = 0.0
+        for i in 0..flow.lines.len() { across += flow.wide[i] * std.f64.max(std.f64.ceil(flow.lines[i].height() / std.f64.max(h, 1.0) - 0.05), 1.0) }
+        x = if anchor == "ctr" { std.f64.max((w - across) / 2.0, 0.0) } else if anchor == "b" { std.f64.max(w - across, 0.0) } else { 0.0 }
+        for i in 0..flow.lines.len() {
+            y = 0.0
+            for j in 0..flow.lines[i].lines.len() {
+                let step = flow.lines[i].lines[j].height
+                if y > 0.0 && y + step > h * 1.02 {
+                    y = 0.0
+                    x += std.f64.max(flow.wide[i], step)
+                }
+                let _ = layout.draw(flow.lines[i], j, j + 1, x, y, mut sheet, .Some(s.para))
+                y += step
+            }
+            s.para += 1
+            x += flow.wide[i]
+        }
+    } else {
+        for i in 0..flow.lines.len() {
+            if i > 0 { y += flow.lines[i].before + flow.lines[i - 1].after }
+            let spare = column - flow.wide[i]
+            let dx = if wrap { 0.0 } else if blocks[i].para.align is .Center { spare / 2.0 } else if blocks[i].para.align is .Right { spare } else { 0.0 }
+            if split {
+                for j in 0..flow.lines[i].lines.len() {
+                    let tall_line = flow.lines[i].lines[j].height
+                    if y + tall_line > h * 1.02 && col + 1.0 < columns && y > y0 {
+                        col += 1.0
+                        y = y0
+                    }
+                    if j == 0 { draw_bullet(flow, i, blocks[i].para.rtl, x + dx + col * (column + gap), y, s.para, mut sheet) }
+                    let _ = layout.draw(flow.lines[i], j, j + 1, x + dx + col * (column + gap), y, mut sheet, .Some(s.para))
+                    y += tall_line
+                }
+            } else {
+                draw_bullet(flow, i, blocks[i].para.rtl, x + dx, y, s.para, mut sheet)
+                let placed = layout.draw(flow.lines[i], 0, flow.lines[i].lines.len(), x + dx, y, mut sheet, .Some(s.para))
+                for q in placed { if q.id < blocks[i].upright.len() { put_upright(blocks[i].upright[q.id.to_u64()].0, blocks[i].upright[q.id.to_u64()].1, q, s.para, mut b, mut sheet) } }
+                y += flow.lines[i].height()
+            }
+            s.para += 1
+        }
+    }
+    if warped {
+        if bend_of(d, warp, Sides { l: 0.0, t: 0.0, r: w, b: h }, sheet) is .Some(q) {
+            if q.round > 0 && blocks[0].para.align is .Left { q.start = .Some(q.a) }
+            bend(q, mut sheet)
+            y0 = 0.0
+            tall = h
+        }
+    }
+    if s.text_fills.len() > 0 { paint_over(s.text_fills, Canvas { x: 0.0, y: y0, w, h: std.f64.max(tall, 1.0) }, mut sheet) }
+    if s.text_shadow is .Some(shade) { cast(shade, mut sheet) }
+    merge(move sheet, whole, mut s.page)
+    total
+}
+
+/// Lays the shadow of the letters under them, without its blur.
+priv fn cast(shade: Shadow, mut sheet: page.Page) {
+    let under: Vec<page.Op> = [.Save, .Concat { m: page.translate(shade.dx, shade.dy) }]
+    let soft = if shade.blur > 2.0 { 0.6 } else { 1.0 }
+    let paint: page.Paint = .Solid { color: rgba8(Color { a: shade.color.a * soft, ..shade.color }) }
+    for op in sheet.ops {
+        if op is .Glyphs { run } { under.push(.Glyphs { run: page.GlyphRun { font: run.font, m: run.m, glyphs: run.glyphs.clone(), paint: paint.clone() } }) }
+    }
+    under.push(.Restore)
+    under.append_move(std.mem.take(mut sheet.ops))
+    sheet.ops = move under
+}
+
+/// Draws a paragraph's bullet on the baseline of its first line.
+priv fn draw_bullet(f: Flow, i: u64, rtl: bool, x: f64, y: f64, para: u32, mut sheet: page.Page) {
+    if f.bullets[i] is .Some(mark) {
+        if f.lines[i].lines.len() == 0 || mark.0.lines.len() == 0 { return }
+        let line = f.lines[i].lines[0]
+        let own = mark.0.lines[0]
+        let at = if rtl { x + line.x + line.width + mark.1 - own.width - own.x } else { x + line.x - mark.1 - own.x }
+        let _ = layout.draw(mark.0, 0, 1, at, y + line.ascent - own.ascent, mut sheet, .Some(para))
+    }
+}
+
+/// One letter a line, for text stacked from top to bottom.
+priv fn stack_letters(mut p: layout.Para) {
+    for piece in mut p.pieces {
+        if piece is .Text { text, style } {
+            let out = ""
+            for c in text.chars() {
+                if out.len() > 0 && c >= 0x300 && !(c >= 0x300 && c < 0x370) { out.push("\n") } else if out.len() > 0 && c < 0x300 && c != '\n' { out.push("\n") }
+                out.push_scalar(c)
+            }
+            piece = .Text { text: out, style: style.clone() }
+        }
+    }
+    p.align = .Center
+    p.start = 0.0
+    p.first = 0.0
+}
+
+/// Draws a character on its feet in text that runs down the page.
+priv fn put_upright(text: str, st: layout.Style, q: layout.Placed, para: u32, mut b: layout.Book, mut sheet: page.Page) needs { layout.FontFiles } {
+    let one = layout.Para {}
+    one.text(text, layout.Style { size: q.w, ..st.clone() })
+    let l = layout.set(one, 10_000.0, mut b)
+    let tile = page.Page { w: 1.0, h: 1.0 }
+    // Commas and full stops sit in the top right corner instead.
+    let shift = if text == "\u{3001}" || text == "\u{3002}" { q.w * 0.55 } else { 0.0 }
+    let _ = layout.draw(l, 0, 1, 0.0 - q.w / 2.0 + shift, 0.0 - l.height() / 2.0 - shift, mut tile, .Some(para))
+    merge(move tile, page.Matrix { a: 0.0, b: -1.0, c: 1.0, d: 0.0, e: q.x + q.w / 2.0, f: q.y + q.h / 2.0 }, mut sheet)
+}
+
+/// Swaps the stand-in colours for what the letters are really painted with.
+priv fn paint_over(fills: Vec<Fill>, c: Canvas, mut out: page.Page) {
+    for i in 0..out.ops.len() {
+        let changed: Option<page.Op> = .None
+        match out.ops[i] {
+            .Glyphs { run } => {
+                if real_paint(fills, run.paint, c) is .Some(paint) { changed = .Some(.Glyphs { run: page.GlyphRun { font: run.font, m: run.m, glyphs: run.glyphs.clone(), paint } }) }
+            }
+            .Fill { cmds, rule, paint } => {
+                if real_paint(fills, paint, c) is .Some(p) { changed = .Some(.Fill { cmds: cmds.clone(), rule, paint: p }) }
+            }
+            _ => {}
+        }
+        if changed is .Some(op) { out.ops[i] = op }
+    }
+}
+
+priv fn real_paint(fills: Vec<Fill>, p: page.Paint, c: Canvas) -> Option<page.Paint> {
+    if p is .Solid { color } {
+        for i in 0..fills.len() { if color == stand_in(i) { return .Some(paint_of(fills[i], c, .Plain) ?? .Solid { color: svg.rgba(0, 0, 0, 255) }) } }
+    }
+    .None
+}
+
+/// Turns and mirrors around a point.
+priv fn about(cx: f64, cy: f64, angle: f64, flip_x: bool, flip_y: bool) -> page.Matrix {
+    let (sin, cos) = std.f64.sin_cos(angle)
+    let fx = if flip_x { -1.0 } else { 1.0 }
+    let fy = if flip_y { -1.0 } else { 1.0 }
+    let r = page.Matrix { a: cos * fx, b: sin * fx, c: 0.0 - sin * fy, d: cos * fy }
+    page.concat(page.translate(cx, cy), page.concat(r, page.translate(0.0 - cx, 0.0 - cy)))
+}
+
+/// The upright box around a box that `m` has moved.
+priv fn moved_box(m: page.Matrix, x: f64, y: f64, w: f64, h: f64) -> (f64, f64, f64, f64) {
+    let (x0, y0) = page.apply(m, x, y)
+    let lo_x = x0
+    let hi_x = x0
+    let lo_y = y0
+    let hi_y = y0
+    let corners: [(f64, f64); 3] = [(x + w, y), (x, y + h), (x + w, y + h)]
+    for c in corners {
+        let (px, py) = page.apply(m, c.0, c.1)
+        lo_x = std.f64.min(lo_x, px)
+        hi_x = std.f64.max(hi_x, px)
+        lo_y = std.f64.min(lo_y, py)
+        hi_y = std.f64.max(hi_y, py)
+    }
+    (lo_x, lo_y, hi_x - lo_x, hi_y - lo_y)
+}
+
+/// Adds what was drawn on a sheet of its own, moved by `m`.
+priv fn merge(move sheet: page.Page, m: page.Matrix, mut out: page.Page) {
+    if sheet.ops.len() > 0 {
+        out.ops.push(.Save)
+        out.ops.push(.Concat { m })
+        out.ops.append_move(std.mem.take(mut sheet.ops))
+        out.ops.push(.Restore)
+    }
+    for x in mut sheet.spans {
+        let q = moved_box(m, x.x, x.y, x.w, x.h)
+        x.x = q.0
+        x.y = q.1
+        x.w = q.2
+        x.h = q.3
+        x.text = from_symbols(x.text)
+    }
+    out.spans.append_move(std.mem.take(mut sheet.spans))
+    for x in mut sheet.links {
+        let q = moved_box(m, x.x, x.y, x.w, x.h)
+        x.x = q.0
+        x.y = q.1
+        x.w = q.2
+        x.h = q.3
+    }
+    out.links.append_move(std.mem.take(mut sheet.links))
+}
+
+/// Characters of symbol fonts mean nothing outside them: read them as bullets.
+priv fn from_symbols(s: str) -> str {
+    let any = for c in s.chars() { if c >= 0xf000 && c < 0xf100 { break true } } else { false }
+    if !any { return s.clone() }
+    let out = ""
+    for c in s.chars() { out.push_scalar(if c >= 0xf000 && c < 0xf100 { 0x2022 } else { c }) }
+    out
+}
