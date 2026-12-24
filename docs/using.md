@@ -172,7 +172,7 @@ In a folder that Git keeps track of, names in the sidebar are coloured by what h
 
 Open an edited file and press **Show changes** at the top to see what changed in it, and **Show file** to go back.
 
-Click a repository's number to leave only its changed files in the tree, the deleted ones too. Inside a repository the number is also across from the folder's name; click that again to go back. From this list a file opens with its changes.
+Click a repository's number to leave only its changed files in the tree, the deleted ones too. Inside a repository the Git icon across from the folder's name does the same, and is amber when something changed; click it again to go back. From this list a file opens with its changes.
 
 A changed file shows what it was on the left and what it is now on the right. Lines that went are red, lines that came are green, and long unchanged stretches are folded away until you click them. In a narrow window the two are one over the other. Pictures and documents show both versions side by side, as **Compare** does, and Esc leaves the new one alone.
 

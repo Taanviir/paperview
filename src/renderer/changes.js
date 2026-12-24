@@ -156,12 +156,10 @@ function drawChanges() {
   const repo = changesListed() || changes.repos.get(changes.here);
   const n = repo?.files.length || 0;
   const button = $('btn-changes');
-  button.hidden = !n && !on;
+  button.hidden = !repo;
   button.setAttribute('aria-pressed', on);
-  const [number, word] = countText(n).split(' ');
-  button.replaceChildren(number, Object.assign(document.createElement('span'), { textContent: ' ' + word }));
-  button.setAttribute('aria-label', countText(n));
-  button.title = (on ? 'Back to all files' : `${countText(n)} since the last commit`) + (repo?.branch ? `\nBranch: ${repo.branch}` : '');
+  button.classList.toggle('some', n > 0);
+  button.title = (on ? 'Back to all files' : n ? `${countText(n)} since the last commit` : 'No changes since the last commit') + (repo?.branch ? `\nBranch: ${repo.branch}` : '');
   if (!on) return;
   $('side-title').textContent = baseName(repo.root);
   if (changes.drawn === repo.paths) return;

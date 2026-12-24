@@ -38,6 +38,7 @@ const ICONS = {
   caret: '<path d="M7.5 10h9L12 15z" fill="currentColor" stroke-width="2"/>',
   minus: '<path d="M6 12h12"/>',
   plus: '<path d="M6 12h12"/><path d="M12 6v12"/>',
+  git: '<circle cx="6" cy="5.5" r="2.5"/><circle cx="6" cy="18.5" r="2.5"/><circle cx="18" cy="7.5" r="2.5"/><path d="M6 8v8"/><path d="M18 10c0 4-4 4-7 4.500-3 .5-5 1-5 1.500"/>',
   collapse: '<path d="M8.5 4H18a2 2 0 0 1 2 2v9.5"/><rect x="4" y="8" width="12" height="12" rx="2"/><path d="M7.5 14h5"/>',
   chevron: '<path d="m6 9 6 6 6-6"/>',
 };

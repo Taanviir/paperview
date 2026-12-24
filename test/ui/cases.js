@@ -731,7 +731,9 @@ module.exports = ({ main, pageAt, wait, docs, repo, userData, answerQuestions, f
       await open('people.csv');
       assert(await main.js("document.getElementById('btn-changes').hidden"), 'nothing outside a repository');
       await main.drop(repo, '.pane');
-      await main.until("document.getElementById('btn-changes').textContent === '4 changes' && !document.getElementById('btn-changes').hidden", 'the number of changes');
+      await main.until("document.getElementById('btn-changes').title.startsWith('4 changes') && !document.getElementById('btn-changes').hidden", 'the number of changes');
+      const amber = () => main.js("(() => { const probe = document.createElement('i'); probe.style.color = 'var(--edited)'; document.body.append(probe); const c = getComputedStyle(probe).color; probe.remove(); return getComputedStyle(document.getElementById('btn-changes')).color === c; })()");
+      assert.equal(await amber(), true, 'the icon says something changed');
       // In the file list: colours, and a button for the open file.
       const marks = () => main.js("Object.fromEntries([...document.querySelectorAll('#doc-list li')].map((li) => [li.querySelector('.name').textContent, (li.dataset.change || '') + ' ' + (li.querySelector('.letter')?.textContent || '')]))");
       assert.deepEqual(await marks(), { code: 'edited ', app: 'edited M', fresh: 'new U', logo: 'edited M', same: ' ' });

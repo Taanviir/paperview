@@ -59,7 +59,7 @@ function renderList() {
   const same = focused ? rows.findIndex((r) => r.key === focused.key) : -1;
   const keep = same >= 0 && (focused.folder || !opened || current < 0);
   tree.focus = keep ? same : current >= 0 ? current : rows.length ? 0 : -1;
-  list.dataset.empty = rows.length ? '' : changesListed() ? 'Nothing changed since the last commit.' : state.root ? 'No files here.' : '';
+  list.dataset.empty = rows.length ? '' : changesListed() ? 'No changes.' : state.root ? 'No files here.' : '';
   list.style.height = (rows.length || (list.dataset.empty ? 1 : 0)) * ROW + 'px';
   if (tree.top !== null) $('side-list').scrollTop = tree.top;
   tree.top = null;
