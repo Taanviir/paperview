@@ -791,7 +791,7 @@ module.exports = ({ main, pageAt, wait, docs, repo, userData, answerQuestions, f
       const back = () => require('electron').BrowserWindow.getAllWindows()[0].emit('focus');
       const has = (name) => `state.files.some((f) => f.endsWith('${name}'))`;
       await main.js(`openFolder(${JSON.stringify(path.dirname(repo))})`);
-      await main.until("state.root.includes('paperview-ui-repos') && !state.reading && !listing && state.files.length > 5");
+      await main.until("state.root.includes('paperview-ui-repos') && listDone() && state.files.length > 5");
       fs.mkdirSync(path.join(repo, 'later', 'deep'), { recursive: true });
       fs.writeFileSync(path.join(repo, 'later', 'deep', 'came.txt'), 'Came');
       fs.unlinkSync(path.join(repo, 'same.txt'));
@@ -808,7 +808,7 @@ module.exports = ({ main, pageAt, wait, docs, repo, userData, answerQuestions, f
 
     'news that comes while the mouse is down waits for the click': async () => {
       await main.click('.repo-changes');
-      await main.until("changes.on && document.querySelectorAll('#changes-list button').length > 1");
+      await main.until("changesListed() && document.querySelectorAll('#changes-list button').length > 1");
       const at = await main.js("(() => { const b = [...document.querySelectorAll('#changes-list button')].find((x) => x.dataset.path.endsWith('fresh.md')).getBoundingClientRect(); return { x: b.left + 60, y: b.top + 14 }; })()");
       const mouse = (type) => main.send('Input.dispatchMouseEvent', { type, ...at, button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: 1 });
       await mouse('mousePressed');
@@ -819,7 +819,7 @@ module.exports = ({ main, pageAt, wait, docs, repo, userData, answerQuestions, f
       await showing('fresh.md');
       await main.until("[...document.querySelectorAll('#changes-list button')].some((b) => b.dataset.path.endsWith('aaa.txt'))", 'the news, after the click');
       await main.click('#btn-changes');
-      await main.until('!changes.on');
+      await main.until('!changesListed()');
     },
 
     'the newest files come first, also in WSL': async () => {
@@ -831,10 +831,113 @@ module.exports = ({ main, pageAt, wait, docs, repo, userData, answerQuestions, f
       await main.js("setSort('name')");
     },
 
+    'a folder or the editor ends a presentation, as they can\'t show in one': async () => {
+      await main.until("state.root?.endsWith('docs') ? listDone() : (listDone() && void openFolder(" + JSON.stringify(docs) + "))");
+      for (const [key, there] of [['Ctrl+g', 'browsing()'], ['Ctrl+e', 'edit.files.has(state.path)']]) {
+        await main.js(`openPath(${JSON.stringify(path.join(docs, 'notes.txt'))})`);
+        await main.js('present()');
+        await main.until('state.presenting');
+        await main.key(key);
+        await main.until(there);
+        assert.equal(await main.js("state.presenting || document.body.classList.contains('presenting')"), false, key);
+        if (key === 'Ctrl+e') await main.key('Ctrl+e');
+      }
+      await main.js('present()');
+      await main.js('endPresent()');
+      const zoom = await main.js('state.zoom');
+      await wait(400);
+      assert.equal(await main.js('state.zoom'), zoom, 'a presentation left at once changes nothing afterwards');
+    },
+
+    'the last of two comparisons asked for is the one that shows': async () => {
+      await main.js(`openPath(${JSON.stringify(path.join(docs, 'notes.txt'))})`);
+      const file = (name) => JSON.stringify(path.join(docs, name));
+      await main.js(`Promise.all([compareWith(${file('people.csv')}), compareWith(${file('readme.md')})])`);
+      assert.deepEqual(await main.js("[document.querySelectorAll('.pv-compare').length, document.querySelectorAll('.pv-column').length, baseName(compare.path)]"), [1, 2, 'readme.md']);
+      await main.js('closeCompare()');
+    },
+
+    'results of a search inside files don\'t replace what was typed since': async () => {
+      const { ipcMain } = require('electron');
+      let answer;
+      const real = ipcMain._invokeHandlers.get('search-text');
+      ipcMain._invokeHandlers.set('search-text', () => new Promise((r) => (answer = r)));
+      try {
+        await main.key('Ctrl+p');
+        await main.js("void searchInside('Second')");
+        for (let i = 0; i < 100 && !answer; i++) await wait(20);
+        await main.js("$('quick-input').value = 'people'; fillQuick()");
+        answer([{ path: path.join(docs, 'notes.txt'), lines: [{ line: 2, before: '', match: 'Second', after: ' line' }] }]);
+        await wait(400);
+        assert(await main.js("quick.items[0].path.endsWith('people.csv')"), 'the files for what is typed now');
+      } finally {
+        ipcMain._invokeHandlers.set('search-text', real);
+        await main.key('Escape');
+      }
+    },
+
+    'a page opened, closed and opened again is there once': async () => {
+      const { BrowserWindow } = require('electron');
+      const views = () => BrowserWindow.getAllWindows()[0].contentView.children.length;
+      await main.js(`openPath(${JSON.stringify(path.join(docs, 'notes.txt'))})`);
+      await wait(300);
+      const before = views();
+      const page = JSON.stringify(path.join(docs, 'page.html'));
+      await main.js(`Promise.all([window.api.webOpen(${page}), window.api.webClose(), window.api.webOpen(${page})]).catch(() => {})`);
+      await wait(600);
+      assert.equal(views(), before + 1);
+      await main.js('window.api.webClose()');
+      assert.equal(views(), before, 'and gone once closed');
+    },
+
+    'a folder that can\'t be read to the end is not left reading': async () => {
+      const { ipcMain } = require('electron');
+      const real = ipcMain._invokeHandlers.get('list-docs');
+      ipcMain._invokeHandlers.set('list-docs', async () => { await wait(500); throw new Error('Gone for the test'); });
+      try {
+        await main.js(`openFolder(${JSON.stringify(path.join(docs, 'more'))}).catch(() => {})`);
+        await wait(1000);
+        assert.equal(await main.js('listDone()'), true);
+      } finally {
+        ipcMain._invokeHandlers.set('list-docs', real);
+        forgive();
+        await main.js(`openFolder(${JSON.stringify(docs)})`);
+        await main.until('listDone()');
+      }
+    },
+
+    'a slow folder sorted by newest lists everything in it': async () => {
+      const { ipcMain } = require('electron');
+      const real = ['list-docs', 'file-times', 'list-folder'].map((name) => [name, ipcMain._invokeHandlers.get(name)]);
+      const later = { 'list-docs': 180, 'file-times': 600, 'list-folder': 250 };
+      const all = await main.js('state.files.length');
+      for (const [name, handler] of real) ipcMain._invokeHandlers.set(name, async (...args) => { await wait(later[name]); return handler(...args); });
+      try {
+        await main.js("state.sort = 'date'");
+        await main.js(`openFolder(${JSON.stringify(docs)})`);
+        await wait(1500);
+        assert.deepEqual(await main.js('[state.files.length, state.listing]'), [all, 'done']);
+      } finally {
+        for (const [name, handler] of real) ipcMain._invokeHandlers.set(name, handler);
+        await main.js("setSort('name')");
+      }
+    },
+
+    'read aloud stops looking busy once it speaks': async () => {
+      await main.js(`openPath(${JSON.stringify(path.join(docs, 'aloud', 'story.md'))})`);
+      await main.js('readAloud()');
+      await main.until('player.currentTime > 0');
+      // Off to a sentence not made yet, and at once back to one that is.
+      await main.js("(() => { const hold = new Promise((r) => setTimeout(r, 1500, null)); reader.made.set(3, hold); void playAt(3, true); void playAt(0, true); })()");
+      await wait(600);
+      assert.equal(await main.js("document.getElementById('read-bar').classList.contains('waiting')"), false);
+      await main.js('stopReading()');
+    },
+
     'the editor stops, and unsaved text is still there': async () => {
-      await main.until('state.root && !state.reading && !listing');
+      await main.until('state.root && listDone()');
       if (!(await main.js("state.root.includes('paperview-ui-repos')"))) await main.drop(path.dirname(repo), '.pane');
-      await main.until("state.root.includes('paperview-ui-repos') && !state.reading && !listing");
+      await main.until("state.root.includes('paperview-ui-repos') && listDone()");
       await main.js(`openPath(${JSON.stringify(path.join(repo, 'fresh.md'))})`);
       await showing('fresh.md');
       await main.key('Ctrl+e');

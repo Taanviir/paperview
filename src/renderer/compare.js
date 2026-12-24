@@ -3,6 +3,9 @@
 // was removed and what's marked on the right was added.
 
 let compare = null;  // { path, cleanup, hunks, index }
+// The comparison asked for last. Files take a while to read and draw, and one that's done after
+// another was asked for, or after it was ended, is dropped.
+let comparing = null;
 
 function pickCompare() {
   if (!state.path) return toast('Open a file first, then compare it with another.');
@@ -17,9 +20,10 @@ async function compareWith(other) {
   if (state.stamps.length) return toast('Save or remove the items on this file first.', 4000);
   const kind = kindOf(other);
   if (kind === 'media') return toast('Videos and music can\'t be compared.');
+  endPresent();
   endCompare();
   if (editActive()) await openPath(state.path, true);  // as last saved
-  const seq = openSeq;
+  const seq = openSeq, mine = (comparing = {});
   let bytes;
   try {
     bytes = await busy(window.api.readFile(other));
@@ -27,19 +31,20 @@ async function compareWith(other) {
     return toast('Could not read the file: ' + e.message, 4000);
   }
   const heads = [state.path, other].map((p) => baseName(dirName(p)) + ' / ' + baseName(p));
-  if (seq === openSeq && !(await putBeside(other, bytes, heads, await olderFirst(state.path, other)))) toast(OPEN_FAILED[kind], 5000);
+  const first = await olderFirst(state.path, other);
+  if (seq === openSeq && mine === comparing && !(await putBeside(other, bytes, heads, first, mine))) toast(OPEN_FAILED[kind], 5000);
 }
 
 // A picture or document with what it was at the last commit.
 async function showBefore(path) {
-  const seq = openSeq;
+  const seq = openSeq, mine = (comparing = {});
   const bytes = await busy(window.api.gitBefore(path)).catch(() => null);
-  if (!bytes || seq !== openSeq || compare || editActive()) return;
-  if (await putBeside(path, bytes, ['Now', 'Before'], false) && compare) compare.before = true;
+  if (!bytes || seq !== openSeq || mine !== comparing || editActive()) return;
+  if (await putBeside(path, bytes, ['Now', 'Before'], false, mine) && mine === comparing && compare) compare.before = true;
 }
 
 // Draws another file, or another version, beside the open one. False if it can't be drawn.
-async function putBeside(other, bytes, heads, openFirst) {
+async function putBeside(other, bytes, heads, openFirst, job) {
   const seq = openSeq;
   const kind = kindOf(other);
   const host = document.createElement('div');
@@ -54,7 +59,7 @@ async function putBeside(other, bytes, heads, openFirst) {
     return false;
   }
   const cleanup = typeof r === 'function' ? r : r?.cleanup;
-  if (seq !== openSeq) { host.remove(); cleanup?.(); return true; }
+  if (seq !== openSeq || job !== comparing) { host.remove(); cleanup?.(); return true; }
   host.classList.remove('stage');
 
   const column = (content, path, title, other) => {
@@ -160,6 +165,7 @@ function stepChange(delta) {
 
 // Back to the open file alone, without drawing it again.
 function endCompare() {
+  comparing = null;
   if (!compare) return;
   const { cleanup, lit = {} } = compare;
   cleanup?.();

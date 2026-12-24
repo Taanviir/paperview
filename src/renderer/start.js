@@ -207,14 +207,13 @@ function saveSession() {
   localStorage.setItem('session', JSON.stringify({ root: state.root, path: state.path, folder: browsing() ? cards.dir : null, collapsed: [...state.collapsed] }));
 }
 
+// Without its file if that may be what stopped the page; returns the name of the one left out.
 async function restoreSession(withFile = true) {
   let s;
   try { s = JSON.parse(localStorage.getItem('session')); } catch { return; }
   if (!s) return;
-  if (!withFile && s.path) {
-    toast(`Paperview stopped on "${baseName(s.path)}", so that file is closed for now.`, 9000);
-    s.path = null;
-  }
+  const left = !withFile && s.path ? baseName(s.path) : null;
+  if (left) s.path = null;
   if (s.root) await openFolder(s.root, true);
   if (s.root && state.root === s.root && Array.isArray(s.collapsed)) {
     state.collapsed = new Set(s.collapsed);
@@ -222,10 +221,11 @@ async function restoreSession(withFile = true) {
   }
   // The file goes back to its own place, as any file does when opened.
   if (s.path && (!s.root || state.root === s.root)) {
-    openQuietly = true;
-    await openPath(s.path).finally(() => (openQuietly = false));
+    quietFile = s.path;
+    await openPath(s.path).finally(() => (quietFile = null));
   }
   if (state.root && (!state.path || typeof s.folder === 'string')) showFolder(s.folder || state.root);
+  return left;
 }
 
 // The theme item steps through as Windows is set, light and dark, and the menu stays for more.
@@ -249,14 +249,16 @@ window.api.onFileChanged(onFileChanged);
 setDocLoaded(false);
 // A file or folder Paperview was started with wins over the last session.
 // The first start asks a few things, unless there's a file to show.
+// Returns what to say about it, if anything.
 async function start() {
   const how = await window.api.restarted();  // after the page stopped
   if (how) {
-    if (how === 'same') toast('Paperview had a problem and started again.', 5000);
-    return restoreSession(how === 'same');
+    const left = await restoreSession(how === 'same');
+    return left ? `Paperview stopped on "${left}", so that file is closed for now.` : 'Paperview had a problem and started again.';
   }
   const p = await window.api.initialFile();
-  return p ? openAny(p) : firstStart().then(() => restoreSession());
+  await (p ? openAny(p) : firstStart().then(() => restoreSession()));
+  return '';
 }
 start().then(recoverEdits);
 window.api.onProblem(() => toast('Something went wrong. If Paperview acts up, close it and open it again.', 7000));

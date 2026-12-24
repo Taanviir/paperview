@@ -8,9 +8,8 @@ const changes = {
   marks: new Map(),   // path -> { kind, letter }, for every changed file in them
   folders: new Set(), // the folders those are in
   asking: new Map(),  // root -> the answer being waited for
-  on: false,          // the changed files of `repo` show in place of the file list
-  repo: null,
-  listed: null,       // the files drawn there
+  root: null,         // the repository whose changed files show in place of the file list, or null
+  drawn: null,        // the files drawn there
   place: null,        // where the user is, and the repository that's in, or null
   here: null,
   flip: null,         // the open file, when it shows the other way than usual: see wantsDiff
@@ -19,12 +18,14 @@ const changes = {
 };
 const MAX_REPOS = 30;
 
+// The repository whose changes are listed, or null while the sidebar shows files.
+const changesListed = () => changes.repos.get(changes.root) || null;
 const kindOfChange = (path) => changes.marks.get(path)?.kind;
 const isDeleted = (path) => kindOfChange(path) === 'deleted';
 const DIFFED = new Set(['text', 'html', 'other']);
 // Whether a file opens beside what it was. From the list of changes it does, and from the file
 // list it doesn't, until the button in the toolbar says otherwise.
-const wantsDiff = (path) => Boolean(kindOfChange(path)) && changes.on !== (changes.flip === path);
+const wantsDiff = (path) => Boolean(kindOfChange(path)) && Boolean(changesListed()) !== (changes.flip === path);
 const flipDiff = (path) => (changes.flip = changes.flip === path ? null : path);
 
 // ---------- asking Git ----------
@@ -79,7 +80,7 @@ async function followChanges(again = false) {
     const root = place ? await window.api.gitRoot(place) : null;
     if (seq !== changes.seq) return;
     changes.here = root;
-    if (changes.on && root && root !== changes.repo?.root && changes.repos.has(root)) changes.repo = changes.repos.get(root);
+    if (changesListed() && changes.repos.has(root)) changes.root = root;
     drawChanges();
   } else if (!again) return;
   await askRepos(again);
@@ -148,10 +149,9 @@ function markRow(el) {
 // ---------- the changed files ----------
 
 function drawChanges() {
-  if (changes.on) changes.repo = changes.repos.get(changes.repo.root) || null;
-  if (changes.on && !changes.repo) return showChanges(false);
-  const { on } = changes;
-  const repo = on ? changes.repo : changes.repos.get(changes.here);
+  if (changes.root && !changesListed()) return showChanges(false);  // it's gone
+  const on = Boolean(changesListed());
+  const repo = changesListed() || changes.repos.get(changes.here);
   const n = repo?.files.length || 0;
   const button = $('btn-changes');
   button.hidden = !n && !on;
@@ -163,8 +163,8 @@ function drawChanges() {
   $('side-title').textContent = baseName(repo.root);
   $('changes-none').hidden = n > 0;
   const list = $('changes-list');
-  if (changes.listed === repo.files) return markChange();
-  changes.listed = repo.files;
+  if (changes.drawn === repo.files) return markChange();
+  changes.drawn = repo.files;
   const focused = list.contains(document.activeElement) && document.activeElement.dataset.path;
   const top = $('changes-view').scrollTop;
   list.replaceChildren(...repo.files.map((f) => {
@@ -188,7 +188,7 @@ const rowOf = (path) => [...$('changes-list').children].find((b) => b.dataset.pa
 
 // The open file's row.
 function markChange() {
-  if (!changes.on) return;
+  if (!changesListed()) return;
   for (const b of $('changes-list').children) {
     const here = !browsing() && b.dataset.path === state.path;
     if (here && !b.classList.contains('current')) b.scrollIntoView({ block: 'nearest' });
@@ -200,9 +200,9 @@ function markChange() {
 // changed in it, or itself again; if it hasn't changed, the first one that did opens.
 async function showChanges(on, root = changes.here) {
   const repo = on ? changes.repos.get(root) : null;
-  if (on ? !repo : !changes.on) return;
+  if (on ? !repo : !changes.root) return;
   const compared = state.view?.changes || compare?.before;
-  Object.assign(changes, { on, repo, flip: null });
+  Object.assign(changes, { root: on ? root : null, flip: null });
   drawChanges();
   if (!on) {
     if (isDeleted(state.path)) closeFile();
@@ -217,7 +217,7 @@ async function showChanges(on, root = changes.here) {
 }
 
 $('btn-diff').onclick = () => { flipDiff(state.path); openPath(state.path, true); };
-$('btn-changes').onclick = () => showChanges(!changes.on);
+$('btn-changes').onclick = () => showChanges(!changesListed());
 $('changes-list').onclick = (e) => {
   const path = e.target.closest('button')?.dataset.path;
   if (path && path !== state.path) openPath(path);

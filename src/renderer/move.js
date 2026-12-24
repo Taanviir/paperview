@@ -24,7 +24,7 @@ async function moveFiles(paths, dir, undoing = false) {
   if (done.length) {
     if (!undoing) moving.undo.push(done);
     cards.listing = null;
-    if (state.reading) readRest(state.root);  // it may have read them where they were
+    if (state.listing === 'top') readRest(state.root);  // it may have read them where they were
     if (open && done.some((r) => movedPath(open, r.from, r.to) !== open)) {
       await openPath(done.reduce((p, r) => movedPath(p, r.from, r.to), open), true);
     }

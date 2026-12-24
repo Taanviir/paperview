@@ -161,16 +161,16 @@ function onFileChanged(path, gone) {
 const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare;
 
 // true when listed, false if dir is not a folder, null if a newer listing replaced this one.
-let listing = 0;  // being read now
+const listDone = () => state.listing === 'done';
 async function loadFiles(dir, deep) {
   const seq = ++listSeq;
-  listing++;
-  const r = await busy(window.api.listDocs(dir, deep, hiddenFolders())).finally(() => listing--);
+  state.listing = 'reading';
+  const r = await busy(window.api.listDocs(dir, deep, hiddenFolders())).catch(() => null);
   if (seq !== listSeq) return null;
+  state.listing = 'done';
   if (!r) return false;
   state.files = r.files;
   state.repos = r.repos;
-  state.reading = false;
   askRepos();
   state.stubs = [];
   pdfText.clear();
@@ -196,7 +196,7 @@ async function refreshList() {
   } else if (!state.root) {
     if (!state.path || (await loadFiles(dirName(state.path), false)) === null) return;
   } else if (state.path && !state.files.includes(state.path) && !isLeftOut(state.path)) {
-    if (!state.reading) state.files = [...state.files, state.path];  // e.g. a copy just saved under the folder
+    if (state.listing !== 'top') state.files = [...state.files, state.path];  // e.g. a copy just saved under the folder
   }
   renderList();
 }
@@ -206,7 +206,7 @@ async function refreshList() {
 let freshAt = 0;
 async function freshenList() {
   const dir = listDir(), seq = listSeq;
-  if (!dir || listing || state.reading || Date.now() - freshAt < 2000) return;
+  if (!dir || !listDone() || Date.now() - freshAt < 2000) return;
   const r = await window.api.listDocs(dir, Boolean(state.root), hiddenFolders()).catch(() => null);
   freshAt = Date.now();
   await afterPress();

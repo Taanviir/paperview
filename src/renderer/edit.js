@@ -10,7 +10,6 @@ const edit = {
   preview: 0,
 };
 
-const editActive = () => edit.files.has(state.path) && !compare && !state.presenting && !browsing();
 const canEdit = () => ['text', 'html', 'other'].includes(state.kind) && !docEl.querySelector('.pv-cannot') && !isDeleted(state.path);
 const previewable = () => ['md', 'markdown', 'html', 'htm'].includes(extOf(state.path || ''));
 
@@ -31,11 +30,13 @@ async function startEditing() {
   const path = state.path;
   if (!path || edit.files.has(path)) return;
   if (!canEdit()) return toast('Text, code and Markdown files can be edited.');
+  endPresent();
   endCompare();
   closeFind();
   const problem = await busy(window.api.editOpen(path));
   if (problem) return toast(problem, 6000);
   edit.files.set(path, { dirty: false });
+  if (path !== state.path) return void endEditing(path);  // another file is open by now
   edit.focus = true;
   syncEditor();
 }
@@ -48,8 +49,9 @@ window.api.onEditLost(() => {
   recoverEdits();
 });
 
-// After a crash: the files with unsaved edits open again, with the edits.
-async function recoverEdits() {
+// After a crash: the files with unsaved edits open again, with the edits. said: what there is
+// to say already, which one message has to hold as well.
+async function recoverEdits(said = '') {
   const back = [];
   for (const path of await window.api.editUnsaved()) {
     const problem = await window.api.editOpen(path);
@@ -57,11 +59,11 @@ async function recoverEdits() {
     if (!edit.files.has(path)) edit.files.set(path, { dirty: true });
     back.push(path);
   }
-  if (!back.length) return;
+  if (!back.length) return void (said && toast(said, 7000));
   if (state.path === back[0]) syncEditor();
   else await openAndList(back[0]);
   markUnsaved();
-  toast(`Paperview closed before ${back.length === 1 ? `"${baseName(back[0])}" was` : `${back.length} files were`} saved. Your changes are back; press Ctrl+S to keep them.${back.length > 1 ? ' Ctrl+P lists the others.' : ''}`, 9000);
+  toast(`${said || 'Paperview closed without saving.'} Your changes to ${back.length === 1 ? `"${baseName(back[0])}"` : `${back.length} files`} are back. Press Ctrl+S to keep them.${back.length > 1 ? ' Ctrl+P lists the others.' : ''}`, 9000);
 }
 
 // Back to reading. Asks about unsaved changes; false if the user goes on editing.

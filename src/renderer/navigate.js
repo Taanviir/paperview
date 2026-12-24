@@ -3,6 +3,8 @@
 
 // ---------- quick open ----------
 
+// searching: goes up with each search inside files, and with whatever ends one, so results that
+// come after that are dropped.
 const quick = { items: [], pick: 0, searching: 0 };
 
 function openQuick() {
@@ -15,6 +17,7 @@ function openQuick() {
 }
 
 function fillQuick() {
+  quick.searching++;
   const root = listRoot();
   const q = $('quick-input').value.trim().toLowerCase().replace(/\s+/g, '');
   if (!q) {
@@ -82,7 +85,7 @@ async function searchInside(text) {
   const found = [];
   // PDFs take longest, so the rest show first and PDFs join as they're read.
   const show = (more, left) => {
-    if (seq !== quick.searching || !$('quick-dialog').open) return;
+    if (seq !== quick.searching) return;
     found.push(...more);
     quick.items = found.sort((a, b) => order.get(a.path) - order.get(b.path))
       .flatMap((f) => f.lines.map((line) => ({ path: f.path, line, query: text })));
@@ -156,26 +159,29 @@ $('quick-input').addEventListener('keydown', (e) => {
   e.preventDefault();
   markQuick();
 });
+$('quick-dialog').addEventListener('close', () => quick.searching++);
 $('quick-dialog').addEventListener('click', (e) => e.target === $('quick-dialog') && $('quick-dialog').close());
 
 // ---------- back and forward ----------
 
 // stack: a path for each file, { root, folder } for each folder browsed.
+// moving: the visit being gone back or forward to, or null.
 // roots: the folder the list had when a file was last visited, to go back to with it.
-const history_ = { stack: [], index: -1, moving: false, passing: false, roots: new Map() };
+const history_ = { stack: [], index: -1, moving: null, passing: false, roots: new Map() };
 const visitedFiles = () => history_.stack.filter((v) => typeof v === 'string');
 
 // Called after a file or folder is shown. Going back and forward moves along the list
 // instead. Files looked through one after another count as one stop.
+const sameVisit = (a, b) => a === b || Boolean(a?.root && a.root === b?.root && a.folder === b.folder);
+
 let sessionTimer;
 function rememberVisit(visit) {
   // Kept as it goes, for when there's no chance to at the end.
   clearTimeout(sessionTimer);
   sessionTimer = setTimeout(saveSession, 1000);
   if (typeof visit === 'string' && state.root) history_.roots.set(visit, state.root);
-  if (history_.moving) return;
-  const last = history_.stack[history_.index];
-  if (last === visit || (visit.root && last?.root === visit.root && last.folder === visit.folder)) return;
+  // Opening something else meanwhile is a visit like any other.
+  if (sameVisit(history_.moving, visit) || sameVisit(history_.stack[history_.index], visit)) return;
   const passing = Boolean(follow.opening) && follow.opening === visit;
   history_.stack.splice(history_.index + (passing && history_.passing ? 0 : 1));
   history_.stack.push(visit);
@@ -209,13 +215,13 @@ function flipFile() {
 async function goHistory(delta) {
   if (history_.moving) return;
   stopFollowing();
-  history_.moving = true;
   history_.passing = false;
   try {
     for (;;) {
       const to = history_.index + delta;
       const visit = history_.stack[to];
       if (!visit) return;
+      history_.moving = visit;
       const opened = await revisit(visit);
       if (opened) history_.index = to;
       if (opened !== false) return;
@@ -223,7 +229,7 @@ async function goHistory(delta) {
       if (delta < 0) history_.index--;
     }
   } finally {
-    history_.moving = false;
+    history_.moving = null;
   }
 }
 // Mouse side buttons, as in a browser.

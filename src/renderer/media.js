@@ -3,7 +3,7 @@
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
 const SOUND_ONLY = new Set(['mp3', 'm4a', 'aac', 'wav', 'flac', 'ogg', 'opus']);
-let openQuietly = false;  // the last session's file waits for the user to press play
+let quietFile = null;  // the last session's file, which waits for the user to press play
 
 const clock = (s) => {
   const t = Math.floor(s || 0), h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60;
@@ -25,7 +25,7 @@ async function subtitlesFor(path) {
 const asVtt = (text) => (/^WEBVTT/.test(text) ? text : 'WEBVTT\n\n' + text.replace(/\r/g, '').replace(/(\d+:\d\d:\d\d),(\d{3})/g, '$1.$2'));
 
 async function renderMedia(_bytes, host, path) {
-  const autoplay = path !== state.path && follow.opening !== path && !openQuietly;
+  const autoplay = path !== state.path && follow.opening !== path && quietFile !== path;
   const box = document.createElement('div');
   box.className = 'pv-media';
   box.innerHTML = `<video preload="metadata"></video>
@@ -187,7 +187,7 @@ async function renderMedia(_bytes, host, path) {
 window.addEventListener('keydown', (e) => {
   const player = state.view?.media;
   const el = document.activeElement;
-  if (!player || browsing() || state.presenting || e.altKey || document.querySelector('dialog[open], .menu:not([hidden])')) return;
+  if (!player || showing() !== 'file' || e.altKey || document.querySelector('dialog[open], .menu:not([hidden])')) return;
   if (el.matches('select, textarea, [contenteditable], input:not(.media-seek, .media-volume)')) return;
   const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
   // On another row of the file list, or a pin, the keys are its own.

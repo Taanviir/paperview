@@ -15,7 +15,7 @@ const state = {
   files: [],        // the paths the sidebar lists
   beside: [],       // the files beside an open file that isn't under root
   repos: [],        // the Git repositories under root
-  reading: false,   // still reading a big folder: files holds only its top level
+  listing: 'done',  // how far the listed folder is read: 'done', 'reading', or 'top' while files holds only its top level
   stubs: [],        // and these are the folders in it
   collapsed: new Set(), // folders folded shut in the sidebar, as paths relative to root
   data: null,       // original file bytes

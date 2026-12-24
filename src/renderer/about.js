@@ -1,10 +1,11 @@
 // About, with updates and what's new.
 
 const RELEASES = 'https://github.com/Taanviir/paperview/releases/latest';
-let update = { state: 'current' };
+let update = { state: 'unknown' };
 const about = window.api.about();
 
 const UPDATE_SAYS = {
+  unknown: () => 'Not looked for a new version yet.',
   checking: () => 'Looking for a new version…',
   current: () => 'You have the newest version.',
   downloading: (u) => `Getting version ${u.version}…${u.percent ? ` ${u.percent}%` : ''}`,

@@ -6,16 +6,18 @@
 // Full screen, one page at a time, as in PowerPoint's slide show. Arrows and clicks move by
 // page; past the last page they go on to the next file, so a folder of pictures plays as
 // a slideshow.
-function present() {
-  if (!state.path || state.presenting) return;
+// A folder, the editor or a comparison ends it: endPresent is called as each begins.
+async function present() {
+  if (['folder', 'nothing', 'presentation'].includes(showing())) return;
   if (state.kind === 'media') return state.view?.media?.full();
   if (editActive()) return toast('Go back to reading first (Ctrl+E).');
+  if (compare) await closeCompare();
   state.presenting = true;
   document.body.classList.add('presenting');
   closeFind();
   stopReading();
   document.documentElement.requestFullscreen().catch(() => {});
-  setTimeout(() => showWhole(visiblePage()), 200);
+  setTimeout(() => state.presenting && showWhole(visiblePage()), 200);
 }
 
 function endPresent() {

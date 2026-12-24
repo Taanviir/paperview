@@ -42,9 +42,9 @@ function setupWeb({ reaches, openLink }) {
     if (kindOf(p) !== 'html' || !(await reaches(p))) throw new Error('Paperview can only open files in folders you opened.');
     close();
     setupSession(reaches);
-    page = { path: p, text: null, blocked: new Set() };
+    const mine = (page = { path: p, text: null, blocked: new Set() });
     await sealOrOpen();
-    if (page.path !== p) return;
+    if (page !== mine) return;  // closed since, or opened once more
     createView(openLink);
     load();
   });

@@ -15,8 +15,8 @@ function renderList() {
   drawPath();
   tree.dir = dir;
   $('btn-browse').hidden = $('btn-search').hidden = !dir;
-  if (!changes.on) $('side-title').textContent = dir ? baseName(trimSep(dir)) || dir : 'Open';
-  $('btn-side').title = state.root ? `${state.root}\n${state.reading ? 'Reading…' : `${state.files.length.toLocaleString()} files`}` : '';
+  if (!changesListed()) $('side-title').textContent = dir ? baseName(trimSep(dir)) || dir : 'Open';
+  $('btn-side').title = state.root ? `${state.root}\n${state.listing === 'top' ? 'Reading…' : `${state.files.length.toLocaleString()} files`}` : '';
 
   const top = folderTree(state.files, listRoot());
 
@@ -443,8 +443,8 @@ function showFolderMenu(r, anchor, x, y) {
 // The files before and after the open one, in the order the sidebar shows them.
 // Files in folded folders are skipped, even when the open file is one of them.
 function neighbours(path = state.path) {
-  if (changes.on) {
-    const list = changes.repo.files, at = list.findIndex((f) => f.path === path);
+  if (changesListed()) {
+    const list = changesListed().files, at = list.findIndex((f) => f.path === path);
     return { prev: list[at - 1]?.path || null, next: list[at + 1]?.path || null };
   }
   const near = state.beside.indexOf(path);
@@ -499,12 +499,19 @@ async function openFolder(dir, quiet = false) {
   let top;
   if (!whole) top = await window.api.listFolder(dir);
   if (seq !== listSeq) return;
-  if (whole ? !whole.listed : !top) return unreadable();
-  if (!whole) {
+  if (whole && !whole.listed) return unreadable();
+  if (state.listing === 'reading') {
+    if (!top) return unreadable();
     state.files = top.files.map((n) => trimSep(dir) + '\\' + n);
-    state.reading = true;
+    state.listing = 'top';
     state.stubs = top.dirs.filter((n) => !isSystemFolder(n) && !hiddenBy(n, trimSep(dir) + '\\' + n).length);
-    reading.then(() => whole.listed && restRead(!quiet));
+    reading.then(() => {
+      if (whole.listed) restRead(!quiet);
+      else if (whole.listed === false) { renderList(); unreadable(); }
+    });
+  } else if (!whole) {
+    // All of it is here, except for the times to sort it by.
+    reading.then(() => seq === listSeq && renderList());
   }
   state.root = dir;
   if (!quiet) setSidebar(true);

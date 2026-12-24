@@ -21,6 +21,7 @@ const keyOf = (dir) => (trimSep(dir) === listRoot() ? '' : isInside(dir, listRoo
 function showFolder(dir, { focus = true, at } = {}) {
   if (!dir) { toast('Open a folder first.'); return false; }
   const from = browsing() ? cards.dir : null;
+  endPresent();
   cards.at = at ?? (from && dirName(from) === dir ? from : state.path);
   cards.dir = dir;
   cards.key = keyOf(dir);

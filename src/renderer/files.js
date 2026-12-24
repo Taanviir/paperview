@@ -41,7 +41,7 @@ function updateTools() {
   if (!canRead()) stopReading();
   $('btn-find').hidden = $('btn-compare').hidden = $('btn-present').hidden = state.kind === 'media';
   if (state.view?.changes) $('btn-compare').hidden = true;
-  $('btn-web').hidden = state.kind !== 'html' || editActive() || Boolean(state.view?.changes);
+  $('btn-web').hidden = state.kind !== 'html' || ['editor', 'changes'].includes(showing());
   $('btn-copy').hidden = state.kind !== 'image';
   $('btn-browser').hidden = state.kind !== 'html';
   $('btn-pdf').hidden = $('btn-print').hidden = !can.print;

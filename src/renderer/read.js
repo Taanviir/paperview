@@ -19,8 +19,11 @@ const reader = {
 const player = new Audio();
 const VOICE_REST = 60000;  // closed this long, the voice's memory is freed
 
-const readerOpen = () => Boolean(reader.items);
-const canRead = () => Boolean(state.path) && ['docx', 'pdf', 'text'].includes(state.kind) && !browsing() && !compare && !state.view?.changes && !state.presenting && !editActive() && !docEl.querySelector('.pv-cannot');
+// 'closed', 'making' while the sentence it's at has no speech yet, 'speaking' or 'paused'.
+const readerState = () => (!reader.items ? 'closed' : reader.loaded !== reader.at ? 'making' : reader.playing ? 'speaking' : 'paused');
+const readerOpen = () => readerState() !== 'closed';
+// The play button pulses while there's something to wait for, after a moment.
+const showReader = () => $('read-bar').classList.toggle('waiting', readerState() === 'making');
 
 // ---------- the voice ----------
 
@@ -130,7 +133,7 @@ async function readAloud() {
   const path = state.path;
   if (!(await haveVoice()) || path !== state.path || !canRead()) return;
   await busy(Promise.resolve(state.view?.ensureText?.()));
-  if (path !== state.path) return;
+  if (path !== state.path || !canRead()) return;
   const items = sentencesToRead(within);
   if (!items.length) return toast(state.kind === 'pdf' ? 'There is no text to read here. In a scan, the text is part of the picture.' : 'There is no text to read here.', 4000);
   stopReading();
@@ -152,6 +155,7 @@ function stopReading() {
   player.removeAttribute('src');
   forgetSpeech();
   Object.assign(reader, { items: null, loaded: -1, words: [], word: -1 });
+  showReader();
   CSS.highlights.delete('reading');
   CSS.highlights.delete('reading-word');
   if ($('read-bar').contains(document.activeElement)) reader.focus?.isConnected ? reader.focus.focus({ preventScroll: true }) : document.activeElement.blur();
@@ -170,7 +174,7 @@ function setPlaying(on) {
 
 function togglePlay() {
   setPlaying(!reader.playing);
-  if (reader.playing && reader.loaded === reader.at) startPlayer();
+  if (readerState() === 'speaking') startPlayer();
 }
 function startPlayer() {
   player.play().then(followWords, () => {});
@@ -182,12 +186,12 @@ async function playAt(i, jumped = false) {
   const run = ++reader.run;
   const follow = jumped || inSight(reader.items[reader.at].range);
   Object.assign(reader, { at: i, loaded: -1, words: [], word: -1 });
+  showReader();
   player.pause();
   CSS.highlights.set('reading', new Highlight(reader.items[i].range));
   CSS.highlights.delete('reading-word');
   if (follow) bringIntoSight(reader.items[i].range);
   forgetSpeech((n) => n >= i - 1 && n <= i + 3);
-  const slow = setTimeout(() => $('read-bar').classList.add('waiting'), 250);
   let made;
   try {
     made = await speechOf(i);
@@ -195,23 +199,21 @@ async function playAt(i, jumped = false) {
     if (run !== reader.run) return;
     stopReading();
     return toast('Could not read this aloud: ' + e.message, 5000);
-  } finally {
-    clearTimeout(slow);
-    if (run === reader.run) $('read-bar').classList.remove('waiting');
   }
   if (run !== reader.run) return;
   if (!made) return playAt(i + 1);
   Object.assign(reader, { loaded: i, words: made.words });
+  showReader();
   player.src = made.url;
   player.defaultPlaybackRate = player.playbackRate = Number($('read-speed').value);
-  if (reader.playing) startPlayer();
+  if (readerState() === 'speaking') startPlayer();
   for (let n = i + 1; n <= i + 3 && n < reader.items.length; n++) speechOf(n);
 }
 player.onended = () => readerOpen() && playAt(reader.at + 1);
 
 // Highlights the word being said.
 function followWords() {
-  if (!reader.playing || reader.loaded !== reader.at) return;
+  if (readerState() !== 'speaking') return;
   const now = player.currentTime;
   const w = reader.words.findLastIndex((x) => x[2] <= now);
   if (w !== reader.word) {
