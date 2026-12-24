@@ -169,3 +169,28 @@ test "a crowded page drawn on every core looks as it does drawn on one" {
         for i in 0..one.rgba.len() { assert std.num.max(one.rgba[i], all.rgba[i]) - std.num.min(one.rgba[i], all.rgba[i]) <= 1 }
     }
 }
+
+test "code fills the window with its numbers, and a click on one takes the line" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory } {
+        std.sys.write_text("/a.py", "def a():\n    return 1\n")?
+        std.sys.write_text("/a.txt", "def a():\n    return 1\n")?
+        let s = State { win_w: 1000.0, win_h: 700.0, sidebar: false }
+        let o = open_file(stand_in(s, "/a.py"), Desk {}, "/a.py", "")
+        assert o.s.code && o.s.gutter > 20.0 && page_left(o.s, 0) == 0.0 && shown_zoom(o.s) == 1.0 && top_of(o.s, 0) == 0.0
+        o.desk.ready(mut o.s, 0)
+        let y: f32 = 40.0
+        send(mut o.s, .Point { x: 5.0, y: y, clicks: 1 })
+        let .Some(sel) = o.s.selected else { assert false; return }
+        assert text_of(o.s.doc, sel) == "    return 1"
+        let t = open_file(stand_in(s, "/a.txt"), Desk {}, "/a.txt", "")
+        assert !t.s.code && t.s.gutter == 0.0
+        // A printed or exported one is a page.
+        let q = open_file(State { path: "/a.py" }, Desk {}, "/a.py", "")
+        assert !q.s.code
+    }
+}
+
+test "which files show as code goes by their names" {
+    for p in ["/a.ts", "/a.mts", "/x.log", "/Dockerfile", "/.gitignore", "/a.json"] { assert is_code(p) }
+    for p in ["/a.txt", "/a.md", "/a.rtf", "/notes", "/a.pdf"] { assert !is_code(p) }
+}

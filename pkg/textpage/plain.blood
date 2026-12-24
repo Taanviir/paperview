@@ -8,8 +8,19 @@ priv const LONG_LINE: u64 = 4000
 /// Past this size code stays in one colour.
 priv const MAX_COLORED: u64 = 300 * 1024
 
+/// In the code view a line longer than this goes on in the next row, as a page can't be any width.
+priv const LONG_CODE: u64 = 500
+priv const CODE_SIZE: f64 = 10.5
+priv const CODE_LINE: f64 = 15.75
+priv const CODE_TOP: f64 = 6.0
+/// The most a page of code covers, in square points: wide ones are cut shorter.
+priv const CODE_AREA: f64 = 500_000.0
+
+/// How code shows: as an editor has it, with its lines whole unless `wrap` gives a width for them.
+pub struct Code { pub wrap: Option<f64> = .None, pub numbers: bool = true }
+
 /// Where a page starts, and how high it is.
-priv struct Start { at: u32, para: u32, height: f64, lexer: Option<syntax.Lexer> }
+priv struct Start { at: u32, para: u32, line: u32, height: f64, lexer: Option<syntax.Lexer> }
 
 pub struct Plain {
     priv text: str
@@ -18,53 +29,135 @@ pub struct Plain {
     priv starts: Vec<Start>
     priv style: layout.Style
     priv tab: f64
+    /// Where the text starts from the left, how wide it may be, and where the first line is.
+    pub left: f64
+    priv inner: f64
+    priv top: f64
+    priv row: f64
+    priv em: f64
+    priv long: u64
+    priv code: bool = false
+    priv numbers: bool = false
+    /// Columns to a step of indentation.
+    priv step: u64 = 4
 }
 
 /// Finds where each page of a text begins. `name` is the file's name; its extension picks the
 /// colours. Fast enough for files of many megabytes, since only odd lines have to be set.
 pub fn Plain.open(move text: str, name: str, look: Look, width: f64, mut book: layout.Book) -> Plain needs { layout.FontFiles } {
-    let shown = if text.len() == 0 { "This file is empty." } else { move text }
     let w = page_width(width)
     let style = layout.Style { family: CODE_FAMILY, size: TEXT_SIZE, color: look.text }
     let em = advance_of(style, mut book)
-    let tab = em * 8.0
-    let inner = w - side_of(w) * 2.0
-    let columns = std.f64.floor((inner + 0.01) / em).to_u64()
-    let starts: Vec<Start> = []
-    let lexer: Option<syntax.Lexer> = if shown.len() <= MAX_COLORED { lexer_for(extension(name)) } else { .None }
+    let p = Plain { text: if text.len() == 0 { "This file is empty." } else { move text }, look: look.clone(), width: w, starts: [], style: move style, tab: em * 8.0, left: side_of(w), inner: w - side_of(w) * 2.0, top: TOP, row: TEXT_LINE, em, long: LONG_LINE }
+    p.split(name, mut book)
+    p
+}
+
+/// The same for code, as wide as its longest line.
+pub fn Plain.open_code(move text: str, name: str, look: Look, code: Code, mut book: layout.Book) -> Plain needs { layout.FontFiles } {
+    let empty = text.len() == 0
+    let shown = if empty { "This file is empty." } else { move text }
+    let style = layout.Style { family: CODE_FAMILY, size: CODE_SIZE, color: look.text }
+    let em = advance_of(style, mut book)
+    let numbers = code.numbers && !empty
+    let (lines, longest) = measure_code(shown)
+    let left = if numbers { (std.num.max(digits_of(lines), 2) + 3).to_f64() * em } else { 2.0 * em }
+    let width = match code.wrap { .Some(room) => std.f64.max(room, left + 22.0 * em), .None => left + (longest + 4).to_f64() * em }
+    let inner = if code.wrap.is_some() { width - left - 2.0 * em } else { 100_000.0 }
+    let step = step_of(shown)
+    let p = Plain { text: move shown, look: look.clone(), width: width, starts: [], style: move style, tab: em * 4.0, left, inner, top: CODE_TOP, row: CODE_LINE, em, long: if code.wrap.is_some() { LONG_LINE } else { LONG_CODE }, code: true, numbers, step }
+    p.split(name, mut book)
+    p
+}
+
+priv fn Plain.split(mut p: Plain, name: str, mut book: layout.Book) needs { layout.FontFiles } {
+    let columns = std.f64.floor((p.inner + 0.01) / p.em).to_u64()
+    let high = if p.code { std.f64.max(std.f64.min(CODE_AREA / p.width, PAGE_HEIGHT), 200.0) } else { PAGE_HEIGHT }
+    let lexer: Option<syntax.Lexer> = if p.text.len() <= MAX_COLORED { lexer_for(extension(name)) } else { .None }
     let spans: Vec<syntax.Span> = []
+    let starts: Vec<Start> = []
     let at: u64 = 0
     let para: u32 = 0
-    let y = TOP
-    let start = Start { at: 0, para: 0, height: 0.0, lexer }
-    while at < shown.len() {
-        let (end, next) = part_at(shown, at)
-        let line: view str = shown[at..end]
+    let number: u32 = 0
+    let y = p.top
+    let start = Start { at: 0, para: 0, line: 0, height: 0.0, lexer }
+    while at < p.text.len() {
+        let (end, next) = part_at(p.text, at, p.long)
+        let line: view str = p.text[at..end]
         let rows: u64 = 0
         if layout.fixed_rows(book, line, columns) is .Some(n) {
             rows = n
         } else {
-            let one = code_para(tab)
-            one.text(line, style)
-            rows = layout.set(one, inner, mut book).lines.len()
+            let one = code_para(p.tab, p.row)
+            one.text(line, p.style)
+            rows = layout.set(one, p.inner, mut book).lines.len()
         }
         if lexer.is_some() {
             spans.clear()
             lex(mut lexer, line, mut spans)
         }
-        y += rows.to_f64() * TEXT_LINE
+        y += rows.to_f64() * p.row
         at = next
         para += 1
-        if y >= PAGE_HEIGHT && at < shown.len() {
+        if p.text.byte(at - 1) == '\n' { number += 1 }
+        if y >= high && at < p.text.len() {
             start.height = y
-            starts.push(std.mem.replace(mut start, Start { at: at.to_u32(), para, height: 0.0, lexer }))
+            starts.push(std.mem.replace(mut start, Start { at: at.to_u32(), para, line: number, height: 0.0, lexer }))
             y = 0.0
         }
     }
-    start.height = y + TOP
-    if starts.len() == 0 { start.height = std.f64.max(start.height, 150.0) }
+    start.height = y + p.top
+    if starts.len() == 0 && !p.code { start.height = std.f64.max(start.height, 150.0) }
     starts.push(move start)
-    Plain { text: move shown, look: look.clone(), width: w, starts: move starts, style: move style, tab }
+    p.starts = move starts
+}
+
+/// How many lines a text has, and the columns its longest takes.
+priv fn measure_code(text: str) -> (u64, u64) {
+    let b: [u8] = text
+    let lines: u64 = 1
+    let most: u64 = 0
+    let at: u64 = 0
+    while at < b.len() {
+        let end = std.bytes.find_byte(b, at, b.len(), '\n')
+        let columns: u64 = 0
+        // One this long goes on in more rows, so its end is no wider.
+        for i in at..std.num.min(end, at + LONG_CODE) {
+            let c = b[i]
+            // The first byte of a letter from China or Japan, which is two columns wide, is one of these.
+            columns += if c == '\t' { 4 - columns % 4 } else if c >= 0x80 && c < 0xc0 { 0 } else if c >= 0xe3 { 2 } else { 1 }
+        }
+        if columns > most { most = columns }
+        if end < b.len() { lines += 1 }
+        at = end + 1
+    }
+    (lines, most)
+}
+
+priv fn digits_of(n: u64) -> u64 { let d: u64 = 1; let k = n; while k >= 10 { k /= 10; d += 1 }; d }
+
+/// The columns a line is indented by. `.None` for an empty one.
+priv fn indent_of(line: str) -> Option<u64> {
+    let columns: u64 = 0
+    for i in 0..line.len() {
+        let c = line.byte(i)
+        if c == '\t' { columns += 4 - columns % 4 } else if c == ' ' { columns += 1 } else { return .Some(columns) }
+    }
+    .None
+}
+
+/// The least any of the first lines is indented by.
+priv fn step_of(text: str) -> u64 {
+    let step: u64 = 8
+    let at: u64 = 0
+    for _ in 0..300u64 {
+        if at >= text.len() { break }
+        let (end, next) = part_at(text, at, LONG_CODE)
+        let line: view str = text[at..end]
+        if indent_of(line) is .Some(n) { if n >= 2 && n < step { step = n } }
+        at = next
+    }
+    if step == 8 { 4 } else { step }
 }
 
 pub fn Plain.count(p: Plain) -> u64 { p.starts.len() }
@@ -72,31 +165,76 @@ pub fn Plain.count(p: Plain) -> u64 { p.starts.len() }
 /// A page's width and height, known before it is made.
 pub fn Plain.size(p: Plain, i: u64) -> (f64, f64) { if i < p.starts.len() { (p.width, p.starts[i].height) } else { (p.width, 0.0) } }
 
+/// The line of the file at `y` on a page, from 0, and how far into it that is.
+pub fn Plain.line_at(p: Plain, i: u64, y: f64, mut book: layout.Book) -> (u64, f64) needs { layout.FontFiles } {
+    if i >= p.starts.len() { return (0, 0.0) }
+    let at = p.starts[i].at.to_u64()
+    let number = p.starts[i].line.to_u64()
+    let top = if i == 0 { p.top } else { 0.0 }
+    let from = top
+    let columns = std.f64.floor((p.inner + 0.01) / p.em).to_u64()
+    while at < p.text.len() {
+        let (end, next) = part_at(p.text, at, p.long)
+        let line: view str = p.text[at..end]
+        let rows: u64 = 0
+        if layout.fixed_rows(book, line, columns) is .Some(n) { rows = n } else {
+            let one = code_para(p.tab, p.row)
+            one.text(line, p.style)
+            rows = layout.set(one, p.inner, mut book).lines.len()
+        }
+        top += rows.to_f64() * p.row
+        if y < top { break }
+        at = next
+        if p.text.byte(at - 1) == '\n' { number += 1; from = top }
+    }
+    (number, std.f64.max(y - from, 0.0))
+}
+
 /// Makes one page. Its fonts are the book's, as `Book.fonts` lists them.
 pub fn Plain.page(p: Plain, i: u64, mut book: layout.Book) -> page.Page needs { layout.FontFiles } {
     let (w, h) = p.size(i)
     let out = page.Page { w, h }
     if i >= p.starts.len() { return out }
     out.ops.push(fill_rect(0.0, 0.0, w, h, 0.0, p.look.paper))
-    let side = side_of(w)
-    let up = half_leading(book, book.pick(CODE_FAMILY, false, false), TEXT_SIZE, TEXT_LINE)
+    let up = half_leading(book, book.pick(CODE_FAMILY, false, false), p.style.size, p.row)
     let lexer = p.starts[i].lexer
     let spans: Vec<syntax.Span> = []
     let at = p.starts[i].at.to_u64()
     let para = p.starts[i].para
+    let number = p.starts[i].line
     let end = if i + 1 < p.starts.len() { p.starts[i + 1].at.to_u64() } else { p.text.len() }
-    let y = if i == 0 { TOP } else { 0.0 }
+    let y = if i == 0 { p.top } else { 0.0 }
+    let small = layout.Style { size: p.style.size * 0.88, color: p.look.muted, ..p.style.clone() }
+    let aside = page.Page { w, h }
+    let indent: u64 = 0
     while at < end {
-        let part = part_at(p.text, at)
+        let part = part_at(p.text, at, p.long)
         let line: view str = p.text[at..part.0]
-        let one = code_para(p.tab)
+        let one = code_para(p.tab, p.row)
         add_code(mut lexer, line, p.style, p.look, mut spans, mut one)
-        let l = layout.set(one, w - side * 2.0, mut book)
-        let _ = layout.draw(l, 0, l.lines.len(), side, y - up, mut out, .Some(para))
+        let l = layout.set(one, p.inner, mut book)
+        if p.code {
+            let whole = at == 0 || p.text.byte(at - 1) == '\n'
+            // An empty line has the guides of the one above it.
+            if whole { indent = indent_of(line) ?? indent }
+            let k = p.step
+            while k < indent { out.ops.push(fill_rect(p.left + k.to_f64() * p.em, y, 0.75, l.height(), 0.0, p.look.rule)); k += p.step }
+            if whole && p.numbers {
+                let words = "${number + 1}"
+                let n = code_para(p.tab, p.row)
+                n.text(words, small)
+                let set = layout.set(n, 1000.0, mut book)
+                // Kept apart from the text, so numbers are never selected, found or read aloud.
+                let _ = layout.draw(set, 0, set.lines.len(), p.left - (words.len().to_f64() * 0.88 + 1.6) * p.em, y - up + 0.9, mut aside, .None)
+            }
+        }
+        let _ = layout.draw(l, 0, l.lines.len(), p.left, y - up, mut out, .Some(para))
         y += l.height()
         at = part.1
         para += 1
+        if p.text.byte(at - 1) == '\n' { number += 1 }
     }
+    out.ops.append_move(std.mem.take(mut aside.ops))
     out
 }
 
@@ -109,7 +247,7 @@ pub fn plain(text: str, name: str, look: Look, width: f64, mut book: layout.Book
     doc
 }
 
-priv fn code_para(tab: f64) -> layout.Para { layout.Para { spacing: .Exactly(TEXT_LINE), tab_every: tab } }
+priv fn code_para(tab: f64, row: f64) -> layout.Para { layout.Para { spacing: .Exactly(row), tab_every: tab } }
 
 /// The width of one character of a fixed-width style.
 priv fn advance_of(style: layout.Style, mut book: layout.Book) -> f64 needs { layout.FontFiles } {
@@ -120,14 +258,14 @@ priv fn advance_of(style: layout.Style, mut book: layout.Book) -> f64 needs { la
 
 /// A line's end, and where the next one starts. Very long lines end early, at a space if there
 /// is one.
-priv fn part_at(text: str, at: u64) -> (u64, u64) {
+priv fn part_at(text: str, at: u64, long: u64) -> (u64, u64) {
     let b: [u8] = text
-    let limit = std.num.min<u64>(at + LONG_LINE, b.len())
+    let limit = std.num.min<u64>(at + long, b.len())
     let end = std.bytes.find_byte(b, at, limit, '\n')
     if end < limit { return (if end > at && b[end - 1] == '\r' { end - 1 } else { end }, end + 1) }
     if limit == b.len() { return (limit, limit) }
     let cut = limit
-    while cut > at + LONG_LINE / 2 && b[cut - 1] != ' ' { cut -= 1 }
+    while cut > at + long / 2 && b[cut - 1] != ' ' { cut -= 1 }
     if b[cut - 1] != ' ' { cut = text.floor_char_boundary(limit) }
     (cut, cut)
 }

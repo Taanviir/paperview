@@ -142,6 +142,7 @@ pub enum Msg {
     Edit { act: EditAct }
     /// The editor is there now, and takes the keyboard.
     EditFocus
+    WrapCode
     EditType { text: str }
     EditWatch
     EditTheirs
@@ -302,6 +303,9 @@ pub struct Leaf {
     pub px_h: u32 = 0
 }
 
+/// How far past the view pages are kept drawn. Those of code are wide, and quick to draw.
+pub fn drawn_ahead(s: State) -> f32 { if s.code { viewer_h(s) * 0.3 } else { viewer_h(s) } }
+
 /// The nearest whole pixel of the screen. A picture set between two is blurred.
 pub fn snap(s: State, v: f32) -> f32 { (v * s.scale).round() / s.scale }
 
@@ -452,6 +456,14 @@ pub struct State {
     /// Rows of the list picked together, and the one a run of them starts at.
     pub side_picked: Vec<str> = []
     pub pick_from: str = ""
+    /// Code may show as an editor has it. Not for a card, a copy or a printed page.
+    pub as_code: bool = false
+    /// The open file does, with its text `gutter` points from the left, laid out for a view `code_w` wide.
+    pub code: bool = false
+    pub gutter: f64 = 0.0
+    pub code_w: f32 = 0.0
+    /// Long lines of code go on in the next row.
+    pub wrap_code: bool = false
     /// Which folders were open in each folder that's been listed, the last one first.
     pub folds: Vec<Folds> = []
     /// Says what's missing when a file is too big to show whole.
@@ -531,6 +543,9 @@ pub struct State {
 
 pub const MARGIN: f32 = 20.0
 pub const GAP: f32 = 16.0
+
+/// Around the pages. Code goes from edge to edge.
+pub fn rim(s: State) -> f32 { if s.code && !presenting(s) { 0.0 } else { MARGIN } }
 /// The most pixels one page's picture may have.
 priv const MAX_PIXELS: f32 = 24000000.0
 
@@ -553,6 +568,7 @@ pub fn shown_zoom(s: State) -> f32 {
     if s.edit.is_some() { return if s.fit { 1.0 } else { s.zoom } }
     if !s.fit || s.leaves.is_empty() { return s.zoom }
     let l = s.leaves[0]
+    if s.code && !presenting(s) { return 1.0 }
     let w = (viewer_w(s) - 2.0 * MARGIN) / l.w
     let h = (clear_h(s) - 2.0 * MARGIN) / l.h
     // One page by itself is seen whole. More are read by scrolling, as is text.
@@ -580,7 +596,7 @@ pub fn gap(s: State) -> f32 { if (s.what == .Text) { 0.0 } else { GAP } }
 
 /// Where the first page starts. One that's smaller than the view sits in its middle.
 priv fn first_top(s: State) -> f32 {
-    if s.leaves.len() != 1 || (s.what == .Text) || presenting(s) { return MARGIN }
+    if s.leaves.len() != 1 || (s.what == .Text) || presenting(s) { return rim(s) }
     let spare = (clear_h(s) - s.leaves[0].h * shown_zoom(s)) / 2.0
     if spare > MARGIN { spare } else { MARGIN }
 }
@@ -593,7 +609,7 @@ pub fn top_of(s: State, i: u64) -> f32 {
     y
 }
 
-pub fn content_h(s: State) -> f32 { top_of(s, s.leaves.len()) - gap(s) + MARGIN + viewer_h(s) - clear_h(s) }
+pub fn content_h(s: State) -> f32 { top_of(s, s.leaves.len()) - gap(s) + rim(s) + viewer_h(s) - clear_h(s) }
 
 /// The pages in view, first and one past the last, with `beyond` more window units either side.
 pub fn in_view(s: State, beyond: f32) -> (u64, u64) {
@@ -626,13 +642,14 @@ pub fn settle(mut s: State) {
 pub fn content_w(s: State) -> f32 {
     let most: f32 = 0.0
     for l in s.leaves { if l.w > most { most = l.w } }
-    most * shown_zoom(s) + 2.0 * MARGIN
+    most * shown_zoom(s) + 2.0 * rim(s)
 }
 
 pub fn too_wide(s: State) -> bool { !s.leaves.is_empty() && content_w(s) > viewer_w(s) + 0.5 }
 
 /// Where page `i` starts from the left of the view, in the middle, or left of the view itself.
 pub fn page_left(s: State, i: u64) -> f32 {
+    if s.code && !presenting(s) { return -s.scroll_x }
     let all = content_w(s)
     let room = if all > viewer_w(s) { all } else { viewer_w(s) }
     let left = (room - s.leaves[i].w * shown_zoom(s)) / 2.0
@@ -782,6 +799,11 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if act is .Point { .. } { s.held_text = true }
             edit_act(mut s, act)
         }
+        .WrapCode => {
+            if s.edit.is_some() { on(mut s, .Edit { act: .Wrap }, mut cmds); return }
+            s.wrap_code = !s.wrap_code
+            if s.code && s.edit.is_none() { s.scroll_x = 0.0; s.todo.push(.Reload) }
+        }
         .EditFocus => cmds.focus(content_id().child("two").child("text").child("edit"))
         .EditType { text } => {
             if std.mem.take(mut s.edit) is .Some(d) {
@@ -919,7 +941,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.paging is .Some(typed) {
                 let n: Option<u64> = try std.num.parse_u64(typed.trim())
                 s.paging = .None
-                if n is .Some(k) { let i = std.num.clamp(k, 1, s.leaves.len()) - 1; s.scroll = top_of(s, i) - MARGIN; settle(mut s) }
+                if n is .Some(k) { let i = std.num.clamp(k, 1, s.leaves.len()) - 1; s.scroll = top_of(s, i) - rim(s); settle(mut s) }
                 return
             }
             if s.over is .Menu(m) { let at = m.on; on(mut s, .MenuPick { index: at }, mut cmds); return }
@@ -1150,7 +1172,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let page = s.facts.outline[index].page
             let down = s.facts.outline[index].down
             if page >= s.leaves.len() { return }
-            s.scroll = top_of(s, page) + down.to_f32() * shown_zoom(s) * 4.0 / 3.0 - MARGIN
+            s.scroll = top_of(s, page) + down.to_f32() * shown_zoom(s) * 4.0 / 3.0 - rim(s)
             settle(mut s)
         }
         .Hover { x, y } => {
@@ -1650,6 +1672,14 @@ priv fn point(mut s: State, x: f32, y: f32, clicks: u32) {
         s.picked = .None
         s.pressed = link_at(s.doc.pages[i], px, py)
     }
+    // A click on a line's number takes the line.
+    if clicks > 0 && s.code && x < s.gutter.to_f32() * shown_zoom(s) * 4.0 / 3.0 {
+        if line_beside(s.doc.pages[i], py) is .Some((a, b)) {
+            s.grip = .None
+            s.selected = .Some(Range { from: Spot { page: i, span: a, at: 0 }, to: Spot { page: i, span: b, at: s.doc.pages[i].spans[b].text.len() } })
+        }
+        return
+    }
     let .Some(spot) = spot_at(s.doc.pages[i], i, px, py) else { return }
     if clicks == 1 {
         s.grip = .Some(spot)
@@ -1665,6 +1695,19 @@ priv fn point(mut s: State, x: f32, y: f32, clicks: u32) {
     let .Some(g) = s.grip else { return }
     if g == spot { return }
     s.selected = .Some(if before(g, spot) { Range { from: g, to: spot } } else { Range { from: spot, to: g } })
+}
+
+/// The first and the last piece of the line at `y`.
+priv fn line_beside(p: page.Page, y: f64) -> Option<(u64, u64)> {
+    for i in 0..p.spans.len() {
+        if y < p.spans[i].y || y >= p.spans[i].y + p.spans[i].h { continue }
+        let a = i
+        let b = i
+        while a > 0 && p.spans[a - 1].para == p.spans[i].para { a -= 1 }
+        while b + 1 < p.spans.len() && p.spans[b + 1].para == p.spans[i].para { b += 1 }
+        return .Some((a, b))
+    }
+    .None
 }
 
 priv fn step_find(mut s: State, forward: bool) {
@@ -1801,7 +1844,7 @@ priv fn follow_link(mut s: State, url: str) {
     for lead in ["#page=", "#slide="] {
         if url.starts_with(lead) {
             let n: Option<u64> = try std.num.parse_u64(url[lead.len()..url.len()].clone())
-            if n is .Some(k) && k >= 1 && k <= s.leaves.len() { s.scroll = top_of(s, k - 1) - MARGIN; settle(mut s) }
+            if n is .Some(k) && k >= 1 && k <= s.leaves.len() { s.scroll = top_of(s, k - 1) - rim(s); settle(mut s) }
             return
         }
     }
@@ -1809,7 +1852,7 @@ priv fn follow_link(mut s: State, url: str) {
         let id = url[1..url.len()].clone()
         for k in 0..s.places.len() {
             if s.places[k].0 == id {
-                s.scroll = top_of(s, s.places[k].1) + s.places[k].2.to_f32() * shown_zoom(s) * 4.0 / 3.0 - MARGIN
+                s.scroll = top_of(s, s.places[k].1) + s.places[k].2.to_f32() * shown_zoom(s) * 4.0 / 3.0 - rim(s)
                 settle(mut s)
                 return
             }

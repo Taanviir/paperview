@@ -127,3 +127,31 @@ test "code takes its colours from the file's extension" {
         assert extension("a/b.c/d") == "" && extension("C:\\x\\y.TXT") == "TXT"
     }
 }
+
+test "code keeps its lines whole, numbers them, and knows which line is where" {
+    provide { layout.FontFiles.None } {
+        let book = layout.Book.new(font.Library.new())
+        let text = "fn a() {\n    if b {\n\n        c()\n    }\n}\n"
+        for _ in 0..300u64 { text.push("let x = \"a rather long line of code that goes on well past the edge of any window anyone has, or nearly so\"\n") }
+        let p = Plain.open_code(text.clone(), "a.rs", light(), Code {}, mut book)
+        assert p.count() > 1 && p.width > 500.0 && p.left > 20.0
+        let one = p.page(0, mut book)
+        let second = ""
+        let down = 0.0f64
+        for s in one.spans { if s.para == .Some(1) { second.push(s.text); down = s.y } }
+        assert second == "    if b {" && (down - one.spans[0].y - CODE_LINE).abs() < 0.1
+        for s in one.spans { assert s.x >= p.left - 0.1 && s.text != "1" }
+        assert p.line_at(0, CODE_TOP + 3.5 * CODE_LINE, mut book) == (3, 0.5 * CODE_LINE)
+        // The next page goes on counting where this one stops.
+        let before = ((p.size(0).1 - CODE_TOP) / CODE_LINE).round().to_u64()
+        assert p.line_at(1, 1.0, mut book).0 == before
+        let narrow = Plain.open_code(text.clone(), "a.rs", light(), Code { wrap: .Some(300.0) }, mut book)
+        assert narrow.width == 300.0 && narrow.line_at(0, CODE_TOP + 6.0 * CODE_LINE + 20.0, mut book).0 == 6
+    }
+}
+
+test "indentation is measured, with tabs, and an empty line has none of its own" {
+    assert indent_of("\t  x") == .Some(6) && indent_of("x") == .Some(0) && indent_of("   ").is_none()
+    assert step_of("a\n  b\n    c\n") == 2 && step_of("a\n\tb\n") == 4 && step_of("abc") == 4
+    assert measure_code("ab\n\tcd\n中文") == (3, 6)
+}

@@ -718,7 +718,7 @@ static void add_drops(HDROP drop) {
 
 // Presses ui doesn't pass on: kind, x, y. Only the window's own thread touches them.
 #define PRESSES 32u
-enum { PRESS_RIGHT = 1, PRESS_BACK = 2, PRESS_FORWARD = 3, PRESS_MENU_KEY = 4, PRESS_DROP = 5, PRESS_FULL_KEY = 6 };
+enum { PRESS_RIGHT = 1, PRESS_BACK = 2, PRESS_FORWARD = 3, PRESS_MENU_KEY = 4, PRESS_DROP = 5, PRESS_FULL_KEY = 6, PRESS_WRAP_KEY = 7 };
 static int32_t g_press[PRESSES * 3u];
 static uint32_t g_press_n;
 
@@ -920,6 +920,12 @@ static LRESULT CALLBACK drop_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_P
         if (!(HIWORD(lp) & KF_REPEAT)) add_press(w, PRESS_FULL_KEY, 0, 0);
         return 0;
     }
+    // And it lets go of Alt with a letter. Windows would beep at the letter that follows the key.
+    if (msg == WM_SYSKEYDOWN && wp == 'Z' && GetKeyState(VK_CONTROL) >= 0 && GetKeyState(VK_SHIFT) >= 0) {
+        if (!(HIWORD(lp) & KF_REPEAT)) add_press(w, PRESS_WRAP_KEY, 0, 0);
+        return 0;
+    }
+    if (msg == WM_SYSCHAR && (wp == L'z' || wp == L'Z')) return 0;
     if (msg == WM_NCDESTROY) (void)RemoveWindowSubclass(w, drop_proc, id);
     return DefSubclassProc(w, msg, wp, lp);
 }

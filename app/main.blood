@@ -52,6 +52,7 @@ priv fn close_file(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk)
     s.what = .Pages
     s.whole = false
     s.short = ""
+    s.code = false
     s.signable = false
     s.turn = 0
     s.notes.clear()
@@ -163,7 +164,7 @@ priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, 
 }
 
 priv fn drop_far(mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost } {
-    let (near, near_end) = in_view(s, viewer_h(s))
+    let (near, near_end) = in_view(s, drawn_ahead(s))
     for i in 0..s.leaves.len() {
         if (i < near || i >= near_end) && !s.leaves[i].image.is_none() {
             release(mut r, s.leaves[i].image)
@@ -176,7 +177,7 @@ priv fn drop_far(mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { ui.Window
 /// Shows the pages the crew has drawn, and asks for the next.
 priv fn show_pages(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, mut crew: Crew, files: std.sync.Channel<Job>) needs { ui.WindowHost } {
     drop_far(mut s, mut r)
-    let (near, near_end) = in_view(s, viewer_h(s))
+    let (near, near_end) = in_view(s, drawn_ahead(s))
     for p in move std.mem.take(mut crew.pages) {
         let was = (p.i, p.sharp)
         crew.drawing.retain({ d => d != was })
@@ -211,7 +212,7 @@ priv fn show_pages(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk,
 priv fn draw_pages(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk) needs { std.sys.Fs, ui.WindowHost, winshell.Host } {
     if s.doc.pages.is_empty() || (s.what == .Picture) { return }
     drop_far(mut s, mut r)
-    let (near, near_end) = in_view(s, viewer_h(s))
+    let (near, near_end) = in_view(s, drawn_ahead(s))
     let (first, end) = in_view(s, 0.0)
     let next: Option<u64> = .None
     for i in near..near_end {
@@ -420,7 +421,7 @@ priv fn go_to(mut s: State, given: str) needs { std.sys.Fs } {
 /// Lays another file out beside the open one and marks the words that differ.
 priv fn start_compare(mut s: State, mut desk: Desk, mut second: Desk, path: str) needs { std.sys.Fs, winshell.Host } {
     second.clear()
-    let o = State { path: path.clone(), sidebar: false, dark: s.dark, scale: s.scale, passive: true }
+    let o = State { path: path.clone(), sidebar: false, dark: s.dark, scale: s.scale, passive: true, as_code: s.code, wrap_code: s.wrap_code, win_w: s.win_w, win_h: s.win_h }
     let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, MAX_FILE)
     let .Some(b) = bytes else { s.toast = "Couldn't read ${base_name(path)}."; return }
     let ok: Option<()> = match kind_of(path) {
@@ -870,7 +871,7 @@ priv fn print(mut s: State, mut desk: Desk) needs { std.sys.Fs, winshell.Host, w
     let own = Desk {}
     own.share_fonts(desk)
     let light = State { path: s.path.clone() }
-    let redo = (s.what == .Text) && s.dark
+    let redo = (s.what == .Text) && (s.dark || s.code)
     try {
         if redo {
             light.dark = false
@@ -1067,8 +1068,10 @@ priv fn window_loop(args: Vec<str>, move kept: Settings, system: bool, places: P
     let third = Desk { places: places.clone() }
     let crew = Crew { asked: icon_look(kept.scale.to_f32(), if kept.theme == "" { system } else { kept.theme == "dark" }) }
     let changed_at: i64 = 0
+    let wide_was: f32 = 0.0
+    let wide_at: i64 = 0
     let last_rev: u64 = 0
-    let s = State { theme: kept.theme.clone(), sidebar: kept.sidebar, dark: if kept.theme == "" { system } else { kept.theme == "dark" }, recent: kept.recent.clone(), spots: kept.spots.clone(), pins: kept.pins.clone(), opened: kept.opened.clone(), folds: kept.folds.clone(), side_wide: kept.wide.to_f32(), info: kept.info, system_dark: system, web_code: kept.web_code, volume: kept.volume, muted: kept.muted, no_cues: kept.no_cues, aloud_speed: kept.aloud_speed, aloud_voice: kept.aloud_voice.clone(), fresh: kept.version != "" && kept.version != VERSION }
+    let s = State { theme: kept.theme.clone(), sidebar: kept.sidebar, dark: if kept.theme == "" { system } else { kept.theme == "dark" }, recent: kept.recent.clone(), spots: kept.spots.clone(), pins: kept.pins.clone(), opened: kept.opened.clone(), folds: kept.folds.clone(), side_wide: kept.wide.to_f32(), info: kept.info, system_dark: system, web_code: kept.web_code, wrap_code: kept.wrap_code, volume: kept.volume, muted: kept.muted, no_cues: kept.no_cues, aloud_speed: kept.aloud_speed, aloud_voice: kept.aloud_voice.clone(), fresh: kept.version != "" && kept.version != VERSION }
     if !kept.set_up && kept.folder == "" && kept.file == "" { s.over = .Setup(Setup {}) }
     let own: Option<str> = try winshell.Host.program()
     if own is .Some(p) { let u: Option<bool> = try std.sys.Fs.exists(join(dir_name(p), "Uninstall.exe")); s.installed = u == .Some(true) }
@@ -1169,9 +1172,10 @@ priv fn window_loop(args: Vec<str>, move kept: Settings, system: bool, places: P
                 .Forward => .Forward
                 .MenuKey => .MenuKey
                 .FullKey => .FullScreen
+                .WrapKey => .WrapCode
                 .Drop => .Dropped { x: x, y: y, paths: (match dropped { .Some(d) => d.clone(), .None => [] }) }
             }
-            if (p.kind == .Back || p.kind == .Forward || p.kind == .FullKey) && is_modal(s) { continue }
+            if (p.kind == .Back || p.kind == .Forward || p.kind == .FullKey || p.kind == .WrapKey) && is_modal(s) { continue }
             let _ = r.send(mut s, .Main, move m, { mut s, move m, mut c => on(mut s, move m, mut c) })
             r.invalidate(.Main)
         }
@@ -1235,6 +1239,12 @@ priv fn window_loop(args: Vec<str>, move kept: Settings, system: bool, places: P
         if s.compare.is_some() {
             follow_beside(mut s)
             if s.beside.try_pop() is .Some(o) { draw_pages(mut o, mut r, mut second); s.beside.push(move o) }
+        }
+        // Wrapped code is laid out again once the window has stopped changing.
+        if s.code && s.wrap_code && s.edit.is_none() && s.folder.is_none() && s.compare.is_none() && !presenting(s) && (viewer_w(s) - s.code_w).abs() > 1.0 {
+            if wide_was != viewer_w(s) { wide_was = viewer_w(s); wide_at = std.sys.Clock.wall().ns }
+            if std.sys.Clock.wall().ns - wide_at > 250000000 { s.todo.push(.Reload) }
+            r.wake_now()
         }
         // The Markdown beside its text, once the typing pauses.
         let rev = match s.edit { .Some(d) => d.e.rev + 1, .None => 0 }
@@ -1432,7 +1442,14 @@ priv fn window_loop(args: Vec<str>, move kept: Settings, system: bool, places: P
                 }
                 .Edit => {
                     leave_screen(mut s)
+                    let from = desk.line_in_view(s)
+                    let (code, wrap) = (s.code, s.wrap_code)
                     start_edit(mut s)
+                    if std.mem.take(mut s.edit) is .Some(d) {
+                        d.start_at = from
+                        if code { d.wrap = wrap }
+                        s.edit = .Some(move d)
+                    }
                     desk.for_editing()
                     if s.edit.is_some() { focus_in = 3 }
                 }

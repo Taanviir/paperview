@@ -11,6 +11,8 @@ pub struct Desk {
     /// while it's out.
     priv book: Option<layout.Book> = .None
     priv plain: Option<textpage.Plain> = .None
+    /// Its lines are the file's own, which those of JSON that was laid out aren't.
+    priv whole_lines: bool = false
     priv table: Option<Table> = .None
     priv deck: Option<slides.Deck> = .None
     /// Where the open Word document's paragraphs start, to hang signatures from.
@@ -119,7 +121,8 @@ pub fn Desk.open_text(mut d: Desk, mut s: State, bytes: [u8], path: str) needs {
     d.list_fonts()
     let book = layout.Book.new(d.library.clone())
     let text = textpage.decode(bytes)
-    if ext_of(path) == "json" { if textpage.lay_json(text) is .Some(laid) { text = laid.clone() } }
+    let laid = false
+    if ext_of(path) == "json" { if textpage.lay_json(text) is .Some(t) { text = t.clone(); laid = true } }
     let look = if s.dark { textpage.dark() } else { textpage.light() }
     let ext = ext_of(path)
     provide { DiskFonts, Beside(dir_name(path)) } {
@@ -131,7 +134,11 @@ pub fn Desk.open_text(mut d: Desk, mut s: State, bytes: [u8], path: str) needs {
             for p in r.places { s.places.push((p.id.clone(), p.page.to_u64(), p.y)) }
             s.doc = r.doc.clone()
         } else {
-            let p = textpage.Plain.open(move text, base_name(path), look, TEXT_W, mut book)
+            s.code = s.as_code && is_code(path)
+            s.code_w = viewer_w(s)
+            d.whole_lines = !laid
+            let p = if s.code { textpage.Plain.open_code(move text, base_name(path), look, textpage.Code { wrap: if s.wrap_code { .Some((s.code_w * 0.75).to_f64()) } else { .None }, numbers: !laid }, mut book) } else { textpage.Plain.open(move text, base_name(path), look, TEXT_W, mut book) }
+            s.gutter = if s.code { p.left } else { 0.0 }
             for i in 0..p.count() {
                 let (w, h) = p.size(i)
                 s.doc.pages.push(page.Page { w: w, h: h })
@@ -240,6 +247,18 @@ pub fn Desk.table_picture(mut d: Desk, mut s: State) -> Option<paint.Bitmap> nee
 }
 
 /// The editor as the window shows it now, if that has changed since it was last drawn.
+/// The line of the file at the top of the view, from 0, and how far into it that is, in points.
+pub fn Desk.line_in_view(mut d: Desk, s: State) -> Option<(u64, f64)> needs { std.sys.Fs } {
+    let (i, _) = in_view(s, 0.0)
+    if !d.whole_lines || i >= s.leaves.len() || (i == 0 && s.scroll <= 0.0) { return .None }
+    let .Some(p) = d.plain else { return .None }
+    let .Some(book) = d.book_out() else { return .None }
+    let y = std.f32.max(s.scroll - top_of(s, i), 0.0) / shown_zoom(s) * 0.75
+    let at = provide { DiskFonts } { p.line_at(i, y.to_f64(), mut book) }
+    d.book_in(move book)
+    .Some(at)
+}
+
 pub fn Desk.edit_picture(mut d: Desk, mut s: State) -> Option<paint.Bitmap> needs { std.sys.Fs } {
     // Asked while the state still has the editor, as its size and zoom depend on there being one.
     let zoom = shown_zoom(s)
@@ -251,6 +270,11 @@ pub fn Desk.edit_picture(mut d: Desk, mut s: State) -> Option<paint.Bitmap> need
     t.wide = w.to_f64() / unit
     t.tall = h.to_f64() / unit
     t.lay_out(cols)
+    if std.mem.take(mut t.start_at) is .Some((line, down)) {
+        let k = std.num.min(line, t.e.lines.len() - 1)
+        t.e.put(Pos { line: k, at: 0 }, false)
+        t.scroll = t.tops[k].to_f64() * ROW + 6.0 + down
+    }
     t.keep_in(h.to_f64() / unit)
     let shot = EditShot { looked: t.e.looked, side: t.side, wrap: t.wrap, on_clash: t.on_clash, clashes: t.clash.len(), rev: t.e.rev, caret: t.e.caret, anchor: t.e.anchor, scroll: t.scroll, w: w, h: h, sharp: zoom * s.scale, dark: s.dark }
     let out: Option<paint.Bitmap> = .None

@@ -242,7 +242,8 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>, l: Look) {
 fn percent(s: State) -> str { "${(shown_zoom(s) * 100.0 + 0.5).to_u64()}%" }
 
 priv fn viewer(s: State, mut v: ui.View<Msg>, l: Look) {
-    let st = v.style(ui.Style { bg: .Some(l.bg), clip_children: true })
+    let code = s.code && !presenting(s)
+    let st = v.style(ui.Style { bg: .Some(if code { ui.Color.from_rgb(if s.dark { 0x232328 } else { 0xffffff }, 1.0) } else { l.bg }), clip_children: true })
     v.col("viewer", ui.Box { style: st, h: .Fill }) { mut v =>
         if s.leaves.is_empty() {
             let note = if s.note == "" { "Drop a file or folder here" } else { s.note.clone() }
@@ -269,7 +270,7 @@ priv fn viewer(s: State, mut v: ui.View<Msg>, l: Look) {
             return
         }
         // A sheet of paper on the desk.
-        let paper = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(if (s.what == .Text) && s.dark { 0x232328 } else { 0xffffff }, 1.0)), shadow_blur: 5.0, shadow_dy: 1.0, shadow_alpha: if presenting(s) { 0.0 } else { 0.22 } })
+        let paper = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(if (s.what == .Text) && s.dark { 0x232328 } else { 0xffffff }, 1.0)), shadow_blur: 5.0, shadow_dy: 1.0, shadow_alpha: if presenting(s) || code { 0.0 } else { 0.22 } })
         let z = shown_zoom(s)
         let (first, end) = if presenting(s) { (slide_at(s), slide_at(s) + 1) } else { in_view(s, 0.0) }
         // Padding can't be negative, so a list places the first page, which may start above the view.
@@ -290,6 +291,12 @@ priv fn viewer(s: State, mut v: ui.View<Msg>, l: Look) {
                                 v.image("p", ui.Size { w: w, h: h }, s.leaves[i].image)
                             }
                             if i < s.doc.pages.len() { over_page(s, i, z * 4.0 / 3.0, mut v) }
+                            // The numbers stay at the left when the lines move sideways: the same picture, cut off after them.
+                            if code && s.scroll_x > 0.0 && !s.leaves[i].image.is_none() {
+                                v.row("numbers", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: snap(s, s.scroll_x), top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                                    v.stack("cut", ui.Box { w: .Fixed { pt: snap(s, s.gutter.to_f32() * z * 4.0 / 3.0 - 4.0) }, h: .Fixed { pt: h }, style: v.style(ui.Style { clip_children: true }) }) { mut v => v.image("p", ui.Size { w: w, h: h }, s.leaves[i].image) }
+                                }
+                            }
                         }
                     }
                 }
@@ -573,7 +580,7 @@ priv const KEYS: [(str, str); 46] = [
     ("Ctrl+D", "Editing: a cursor at the next same word"),
     ("Alt+↑ Alt+↓", "Editing: move the line"),
     ("Ctrl+/", "Editing: comment the line out, or back in"),
-    ("Alt+Z", "Editing: wrap long lines"),
+    ("Alt+Z", "Wrap long lines of code"),
     ("Delete", "Remove what was added, or delete a file"),
     ("", "Folders"),
     ("Ctrl+Shift+N", "New folder"),
@@ -670,7 +677,6 @@ pub fn edit_input(e: ui.InputEvent, dragging: bool) -> Option<Msg> {
             .Enter => .Enter
             .Tab => if ctrl { return .None } else { .Tab { out: sel } }
             .Char { ch } => {
-                if e.mods.opt && ch == 'z' { return .Some(.Edit { act: .Wrap }) }
                 if !ctrl { return .None }
                 match ch {
                     'd' => .AddNext
