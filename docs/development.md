@@ -18,8 +18,9 @@ pnpm install:win
 | --- | --- |
 | `pnpm test` | Runs the tests below. |
 | `pnpm build:win` | Runs `build/build-win.sh`, which makes everything a release needs in `dist/`: the installer `Paperview-Setup.exe`, its `.blockmap` and `latest.yml` (installed copies read these to update), and `Paperview-portable.zip`. |
-| `pnpm test:ui` | Opens the app that `build:win` made and uses it with real clicks and keys, off the screen and with its own settings and files. Takes a few seconds; run it before every push and release. `pnpm test:ui text` runs only the tests with "text" in their name. |
-| `pnpm test:update` | Updates the last release to the build in `dist/`, as a copy of its own. Run it before a release. |
+| `pnpm test:ui` | Opens the app that `build:win` made and uses it with real clicks and keys, off the screen and with its own settings and files. Takes about a minute; run it before every push. `pnpm test:ui text` runs only the tests with "text" in their name. |
+| `pnpm test:update` | Updates the last release to the build in `dist/`, as a copy of its own. |
+| `pnpm release <notes.md>` | Tests and publishes the version in `package.json`. See [Releasing](#releasing). |
 | `pnpm shots` | Takes the pictures the site and the README show, from a sample folder it makes, into `site/shots`. Run it after `build:win` when the window's look changes. |
 | `pnpm install:win` | Runs the installer quietly, closing and reopening a running Paperview. See [installing.md](installing.md). |
 | `pnpm start` | Runs the app from source. On Linux this needs Electron's system libraries (`libnss3`, `libasound2`). |
@@ -30,15 +31,23 @@ pnpm install:win
 
 `node build/installer-nsh.js "<another name>" <file> <package>` writes the installer's part for a copy under another name, to try installing, updating and removing beside your own Paperview.
 
-A release uploads all four files from `dist/`: the installer, its `.blockmap`, `latest.yml` and the zip. Installed copies find new versions through `latest.yml` on the latest release, and download only what changed using the `.blockmap` files of both versions.
-
-`pnpm test:update`, after `build:win`, tries the update people will get before it's published: it installs the last release under another name, lets it find and install the build in `dist/`, and removes it again. Paperview Trial opens and closes on the screen meanwhile.
-
-Releases ship a zip, not a single-file portable exe. A single exe has to unpack the whole 363 MB app to a temp folder on every launch, which took 25 seconds before the window showed. Run from an extracted folder, the app opens in about 0.3 seconds.
-
 The icon is drawn in `build/icon.svg`. After changing it, run `pnpm exec electron build/make-icon.js` to regenerate `icon.png`, `icon.ico` and `file-icons/`, the icons File Explorer shows, which come from `src/renderer/icons.js`.
 
 pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`), because electron-builder and the page's `<script>` tags expect one.
+
+## Releasing
+
+1. Set the new version in `package.json`, say what's new in `src/whats-new.json`, and commit.
+2. Write the release notes in a file outside the repository.
+3. Run `pnpm release <notes.md>` on `main`. `pnpm release --check` builds and tests the same way, but doesn't touch GitHub or your own Paperview.
+
+`build/release.mjs` builds the commit and runs the unit tests. Then it runs the interface tests and the update test while the files upload to a draft release, which only you can see. If everything passes, and GitHub has the same files as `dist/`, it pushes `main`, publishes the draft and installs the new version here. If anything fails, it deletes the draft and publishes nothing. A second run on the same commit uses the build it already has. The logs are in `node_modules/.cache/release`.
+
+A release has all four files from `dist/`: the installer, its `.blockmap`, `latest.yml` and the zip. Installed copies find new versions through `latest.yml` on the latest release, and download only what changed using the `.blockmap` files of both versions.
+
+The update test, `pnpm test:update`, tries the update people will get before it's published: it installs the last release under another name, lets it find and install the build in `dist/`, and removes it again. Paperview Trial opens and closes on the screen meanwhile. It keeps the installers it can use again in `node_modules/.cache/update-test`.
+
+Releases ship a zip, not a single-file portable exe. A single exe has to unpack the whole 363 MB app to a temp folder on every launch, which took 25 seconds before the window showed. Run from an extracted folder, the app opens in about 0.3 seconds.
 
 ## Layout
 

@@ -8,6 +8,7 @@
 import assert from 'node:assert';
 import fs from 'node:fs';
 import http from 'node:http';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { execFile, execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -79,7 +80,16 @@ async function installerOf(version, files, scripts) {
   return { app, out };
 }
 
+// An installer is kept for as long as what makes it stays the same.
+const how = createHash('sha256').update(fs.readFileSync(import.meta.filename)).update(JSON.stringify(require('../../package.json').build.nsis))
+  .update(require('electron-builder/package.json').version).digest('hex').slice(0, 12);
 async function lastRelease() {
+  const kept = path.join(cache, `${last}-${how}`);
+  for (const name of fs.readdirSync(cache)) if (/^[\d.]+(-\w+|\.zip)$/.test(name) && ![last + '.zip', path.basename(kept)].includes(name)) fs.rmSync(path.join(cache, name), { recursive: true });
+  if (!fs.existsSync(kept)) fs.renameSync((await makeLast()).out, kept);
+  return { out: kept };
+}
+async function makeLast() {
   const zip = path.join(cache, last + '.zip');
   if (!fs.existsSync(zip)) {
     const r = await fetch(`${REPO}/v${last}/Paperview-portable.zip`);
@@ -182,7 +192,7 @@ try {
   await until(`${last} to be there`, 60, () => fs.existsSync(exe));
   if (running()) await close();
 
-  step('using it, and waiting for it to find the new version');
+  step('using it, and having it look for the new version');
   const start = (args = '') => outside(`"${win(exe)}" --remote-debugging-port=${DEBUG} ${args}`.trim(), { finish: false });
   await start(`"${win(path.join(base, 'docs'))}"`);
   const notes = JSON.stringify(win(path.join(base, 'docs', 'notes.txt')));
@@ -191,6 +201,7 @@ try {
     ["state.root && state.files.length === 2 && (localStorage.setItem('setUp', 'yes'), true)", 30],
     [`openPath(${notes}).then(() => state.path === ${notes})`, 10],
     ["window.api.setTheme('dark').then(() => setPins([state.root])).then(() => true)", 10],
+    ['window.api.checkUpdate().then(() => true)', 10],  // rather than wait for it to look by itself
     ["update.state === 'ready'", 240],
     ['(setTimeout(restart, 300), true)', 5],
   ]);
@@ -227,6 +238,11 @@ try {
   await remove();
   const left = await outside(`reg query HKCU\\Software /s /f "${NAME}"`);
   assert.doesNotMatch(left, /HKEY_CURRENT_USER\\Software\\(Classes|Paperview Trial|Microsoft\\Windows\\CurrentVersion\\Uninstall)[^\r\n]*Paperview Trial/, 'nothing is left in the registry');
+  // The next release's test starts from this one: build/release.mjs keeps it once it's published.
+  const tested = path.join(cache, 'tested');
+  fs.rmSync(tested, { recursive: true, force: true });
+  fs.mkdirSync(tested);
+  fs.renameSync(fresh.out, path.join(tested, `${next}-${how}`));
   console.log(`ok - ${last} updates itself to ${next}, keeps its settings, and can be removed`);
 } catch (e) {
   failed = e;
