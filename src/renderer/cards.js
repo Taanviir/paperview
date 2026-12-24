@@ -109,6 +109,7 @@ function drawPath() {
     name.append(part(baseName(file).slice(0, baseName(file).length - end.length), 'start'), part(end, 'end'));
     $('cards-path').append(arrow(), name);
   }
+  $('cards-path').classList.toggle('to-file', Boolean(file));
   fitPath();
 }
 

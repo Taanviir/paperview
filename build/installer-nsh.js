@@ -32,13 +32,23 @@ const OPEN = `'"${EXE}" "%1"'`;
 const ICON = `'"${EXE}",0'`;
 const set = (key, name, value) => `  WriteRegStr HKCU "${key}" "${name}" ${value}`;
 
+// Chosen with "Choose an app on your PC", a type gets an entry from Windows, <type>_auto_file,
+// which has no icon but the program's own. It gets the type's, while it's Paperview it opens.
+const iconFor = (ext) => `"$INSTDIR\\resources\\file-icons\\${iconOf('a.' + ext)}.ico",0`;
+const windowsOwn = (ext, does) => [
+  `  ReadRegStr $R0 HKCU "${C}\\${ext}_auto_file\\shell\\open\\command" ""`,
+  `  \${if} $R0 == ${OPEN}`,
+  `  ${does}`,
+  '  ${endIf}',
+];
+
 const install = [
   set(`${C}\\Applications\\${APP}.exe`, 'FriendlyAppName', `"${APP}"`),
   set(`${C}\\Applications\\${APP}.exe\\shell\\open\\command`, '', OPEN),
   ...EXTS.flatMap((ext) => [
     set(`${C}\\${APP}.${ext}`, '', `"${NAMES[ext]}"`),
     set(`${C}\\${APP}.${ext}`, 'FriendlyTypeName', `"${NAMES[ext]}"`),
-    set(`${C}\\${APP}.${ext}\\DefaultIcon`, '', `'"$INSTDIR\\resources\\file-icons\\${iconOf('a.' + ext)}.ico",0'`),
+    set(`${C}\\${APP}.${ext}\\DefaultIcon`, '', `'${iconFor(ext)}'`),
     set(`${C}\\${APP}.${ext}\\shell\\open\\command`, '', OPEN),
     // Where no app is chosen yet, Windows takes this as the choice. Text and code types likely
     // belong to an editor, so for those Paperview is only offered.
@@ -46,6 +56,7 @@ const install = [
     set(`${C}\\Applications\\${APP}.exe\\SupportedTypes`, `.${ext}`, '""'),
     set(`Software\\${APP}\\Capabilities\\FileAssociations`, `.${ext}`, `"${APP}.${ext}"`),
   ]),
+  ...EXTS.flatMap((ext) => windowsOwn(ext, set(`${C}\\${ext}_auto_file\\DefaultIcon`, '', `'${iconFor(ext)}'`))),
   ...MENU.flatMap((ext) => [
     set(`${C}\\SystemFileAssociations\\.${ext}\\shell\\${APP}`, '', `"Open with ${APP}"`),
     set(`${C}\\SystemFileAssociations\\.${ext}\\shell\\${APP}`, 'Icon', ICON),
@@ -74,6 +85,7 @@ const uninstall = [
   ...[`${C}\\Applications\\${APP}.exe`, `Software\\${APP}`, `${C}\\Directory\\shell\\${APP}`, `${C}\\Directory\\Background\\shell\\${APP}`,
     ...EXTS.map((e) => `${C}\\${APP}.${e}`), ...MENU.map((e) => `${C}\\SystemFileAssociations\\.${e}\\shell\\${APP}`)]
     .map((k) => `    DeleteRegKey HKCU "${k}"`),
+  ...EXTS.flatMap((e) => windowsOwn(e, `  DeleteRegKey HKCU "${C}\\${e}_auto_file\\DefaultIcon"`)),
   ...ALL_EXTS.map((e) => `    DeleteRegValue HKCU "${C}\\.${e}\\OpenWithProgids" "${APP}.${e}"`),
   `    DeleteRegValue HKCU "Software\\RegisteredApplications" "${APP}"`,
   "    System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'",

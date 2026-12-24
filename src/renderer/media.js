@@ -80,7 +80,7 @@ async function renderMedia(_bytes, host, path) {
   const stir = () => {
     box.classList.remove('idle');
     clearTimeout(idleTimer);
-    if (picture) idleTimer = setTimeout(() => box.classList.toggle('idle', !video.paused && !box.querySelector('.media-bar:hover')), 2200);
+    if (picture) idleTimer = setTimeout(() => box.classList.toggle('idle', !video.paused && !box.querySelector('.media-bar:hover, .media-bar :focus-visible')), 2200);
   };
   const label = (name, sign, says) => {
     part(name).innerHTML = icon(sign);

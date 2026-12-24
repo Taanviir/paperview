@@ -26,3 +26,7 @@ const src = path.join(__dirname, '..', 'src');
 const all = fs.readdirSync(src, { recursive: true }).filter((f) => f.endsWith('.js') && !/codemirror|worker\.js$/.test(f));
 for (const f of all) new vm.Script(fs.readFileSync(path.join(src, f), 'utf8'), { filename: f });
 console.log(`ok - ${all.length} scripts can be read`);
+
+// With :has() on something as large as the page, the browser looks through all of it again at
+// each change: laying out 120 slides took three times as long.
+assert.doesNotMatch(fs.readFileSync(path.join(dir, 'style.css'), 'utf8'), /:has\(/, 'style.css has no :has()');

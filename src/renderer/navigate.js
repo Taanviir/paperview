@@ -179,6 +179,12 @@ $('quick-input').addEventListener('keydown', (e) => {
 $('quick-dialog').addEventListener('close', () => { quick.searching++; quick.files = quick.among = null; });
 $('quick-dialog').addEventListener('click', (e) => e.target === $('quick-dialog') && $('quick-dialog').close());
 
+// The corner that holds the page and the zoom goes when it holds nothing.
+new MutationObserver(() => {
+  const empty = [...$('spot').children].every((el) => el.hidden);
+  if ($('spot').hidden !== empty) $('spot').hidden = empty;
+}).observe($('spot'), { subtree: true, attributeFilter: ['hidden'] });
+
 // ---------- back and forward ----------
 
 // stack: a path for each file, { root, folder } for each folder browsed.

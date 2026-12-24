@@ -9,6 +9,7 @@ function openFind() {
   if (editActive()) return window.api.editDo('find', $('find-input').value).then(() => window.api.editShow(state.path, true));
   const bar = $('find-bar');
   bar.hidden = false;
+  document.body.classList.add('finding');
   $('find-input').focus();
   $('find-input').select();
   findAgain();
@@ -17,6 +18,7 @@ function openFind() {
 function closeFind() {
   if (web.path) window.api.webFind('');
   $('find-bar').hidden = true;
+  document.body.classList.remove('finding');
   CSS.highlights.delete('find');
   CSS.highlights.delete('find-current');
   finder.ranges = [];

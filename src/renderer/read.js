@@ -141,6 +141,7 @@ async function readAloud() {
   reader.items = items;
   reader.focus = document.activeElement;
   $('read-bar').hidden = false;
+  document.body.classList.add('reading');
   $('read-play').focus();  // or Space would go to the file list
   const top = viewer.getBoundingClientRect().top;
   const first = within ? 0 : items.findIndex((it) => it.range.getBoundingClientRect().bottom > top + 4);
@@ -160,6 +161,7 @@ function stopReading() {
   CSS.highlights.delete('reading-word');
   if ($('read-bar').contains(document.activeElement)) reader.focus?.isConnected ? reader.focus.focus({ preventScroll: true }) : document.activeElement.blur();
   $('read-bar').hidden = true;
+  document.body.classList.remove('reading');
   reader.rest = setTimeout(dropVoice, VOICE_REST);
 }
 
