@@ -51,6 +51,7 @@ priv fn close_file(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk)
     s.table = .None
     s.what = .Pages
     s.whole = false
+    s.short = ""
     s.signable = false
     s.turn = 0
     s.notes.clear()
@@ -92,16 +93,14 @@ priv fn release(mut r: ui.app.Runner<Win, Msg>, id: ui.ImageId) needs { ui.Windo
 priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, path: str, password: str, how: How, move ready: Option<Opened>) needs { std.sys.Fs, std.tasks.Tasks, ui.WindowHost, media.Player, webview.Host, winshell.Host, winshell.Pictures } {
     try {
         if std.sys.Fs.stat(path)?.kind == .Dir {
-            s.tree = open_tree(bare(path), s.tree.rules)?
+            show_tree(mut s, open_tree(bare(path), s.tree.rules)?)
             note_folder(mut s, bare(path))
-            s.side_scroll = 0.0
-            s.side_on = ""
             s.todo.push(.Browse { dir: s.tree.root.clone() })
             return
         }
         if row_of(s.tree, path) is .None {
             uncover(mut s.tree, path)?
-            if row_of(s.tree, path) is .None && !is_inside(path, s.tree.root) { s.tree = open_tree(dir_name(path), s.tree.rules)?; note_folder(mut s, s.tree.root.clone()); s.side_scroll = 0.0 }
+            if row_of(s.tree, path) is .None && !is_inside(path, s.tree.root) { show_tree(mut s, open_tree(dir_name(path), s.tree.rules)?); note_folder(mut s, s.tree.root.clone()) }
         }
         if row_of(s.tree, path) is .Some(i) { show_row(mut s, i) }
     } catch { std.sys.IoError { kind, .. } => { s.note = "Couldn't open ${base_name(path)}: ${kind}."; return } }
@@ -413,9 +412,7 @@ priv fn go_to(mut s: State, given: str) needs { std.sys.Fs } {
     let dir = bare(given)
     let got: Option<Tree> = try open_tree(dir, s.tree.rules)
     let .Some(t) = std.mem.take(mut got) else { s.toast = "${base_name(dir)} can't be opened."; return }
-    s.tree = move t
-    s.side_scroll = 0.0
-    s.side_on = ""
+    show_tree(mut s, move t)
     note_folder(mut s, dir)
     s.todo.push(.Browse { dir: dir.clone() })
 }
@@ -1071,7 +1068,7 @@ priv fn window_loop(args: Vec<str>, move kept: Settings, system: bool, places: P
     let crew = Crew { asked: icon_look(kept.scale.to_f32(), if kept.theme == "" { system } else { kept.theme == "dark" }) }
     let changed_at: i64 = 0
     let last_rev: u64 = 0
-    let s = State { theme: kept.theme.clone(), sidebar: kept.sidebar, dark: if kept.theme == "" { system } else { kept.theme == "dark" }, recent: kept.recent.clone(), spots: kept.spots.clone(), pins: kept.pins.clone(), opened: kept.opened.clone(), side_wide: kept.wide.to_f32(), info: kept.info, system_dark: system, web_code: kept.web_code, volume: kept.volume, muted: kept.muted, no_cues: kept.no_cues, aloud_speed: kept.aloud_speed, aloud_voice: kept.aloud_voice.clone(), fresh: kept.version != "" && kept.version != VERSION }
+    let s = State { theme: kept.theme.clone(), sidebar: kept.sidebar, dark: if kept.theme == "" { system } else { kept.theme == "dark" }, recent: kept.recent.clone(), spots: kept.spots.clone(), pins: kept.pins.clone(), opened: kept.opened.clone(), folds: kept.folds.clone(), side_wide: kept.wide.to_f32(), info: kept.info, system_dark: system, web_code: kept.web_code, volume: kept.volume, muted: kept.muted, no_cues: kept.no_cues, aloud_speed: kept.aloud_speed, aloud_voice: kept.aloud_voice.clone(), fresh: kept.version != "" && kept.version != VERSION }
     if !kept.set_up && kept.folder == "" && kept.file == "" { s.over = .Setup(Setup {}) }
     let own: Option<str> = try winshell.Host.program()
     if own is .Some(p) { let u: Option<bool> = try std.sys.Fs.exists(join(dir_name(p), "Uninstall.exe")); s.installed = u == .Some(true) }
@@ -1090,7 +1087,7 @@ priv fn window_loop(args: Vec<str>, move kept: Settings, system: bool, places: P
     }
     if kept.folder != "" {
         let tree: Option<Tree> = try open_tree(bare(kept.folder), kept.rules)
-        if std.mem.take(mut tree) is .Some(t) { s.tree = move t }
+        if std.mem.take(mut tree) is .Some(t) { show_tree(mut s, move t) }
     }
     if args.len() > 0 { s.todo.push(.OpenPath { path: args[0].clone() }) }
     else if kept.file != "" {
@@ -1472,6 +1469,7 @@ priv fn window_loop(args: Vec<str>, move kept: Settings, system: bool, places: P
                 }
                 .Move { paths, dir, undo } => move_files(mut s, paths, dir, undo)
                 .UndoMove => undo_move(mut s)
+                .Delete { paths, for_good } => delete_files(mut s, paths, for_good)
                 .Rename { path, name } => {
                     try {
                         let to = winshell.Host.rename(path, name)?

@@ -52,3 +52,4 @@ uint32_t pv_shell_icon_px(uint64_t window, uint32_t big) { (void)window; (void)b
 uint32_t pv_shell_set_icon(uint64_t window, uint32_t big, uint32_t px, const uint8_t *image, size_t n) { (void)window; (void)big; (void)px; (void)image; (void)n; return PV_UNSUPPORTED; }
 uint32_t pv_shell_fetch(const uint16_t *url, size_t url_n, const uint16_t *path, size_t path_n) { (void)url; (void)url_n; (void)path; (void)path_n; return PV_UNSUPPORTED; }
 uint32_t pv_shell_fetched(void) { return PV_UNSUPPORTED; }
+uint32_t pv_shell_wsl_erase(const uint16_t *distro, size_t distro_n, const uint8_t *path, size_t path_n) { (void)distro; (void)distro_n; (void)path; (void)path_n; return PV_UNSUPPORTED; }

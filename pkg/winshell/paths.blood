@@ -108,3 +108,28 @@ pub fn long_path(path: str) -> str {
     if path.len() < 240 { return path.clone() }
     if path.starts_with("\\\\") { "\\\\?\\UNC\\${path[2..path.len()]}" } else { "\\\\?\\$path" }
 }
+
+/// The distribution a Windows path into WSL is in, and its path there.
+pub fn in_wsl(path: str) -> Option<(str, str)> {
+    for lead in ["\\\\wsl.localhost\\", "\\\\wsl$$\\"] {
+        if path.len() <= lead.len() || !path.is_char_boundary(lead.len()) || !std.text.eq_ignore_ascii_case(path[0..lead.len()], lead) { continue }
+        let rest = path[lead.len()..path.len()].clone()
+        let end = rest.len()
+        for i in 0..rest.len() { if rest.byte(i) == '\\' { end = i; break } }
+        let inside = ""
+        // Letters Windows can't have in a name, such as ":", come from WSL as others.
+        for c in rest[end..rest.len()].chars() { inside.push(std.text.from_scalar(if c == '\\' { 47u32 } else if c > 0xf000 && c < 0xf080 { c - 0xf000 } else { c })) }
+        return .Some((rest[0..end].clone(), if inside == "" { "/" } else { inside }))
+    }
+    .None
+}
+
+/// Only what's inside a folder of Linux may be deleted there, by its full path.
+fn check_wsl(distro: str, inside: str) fails { Error } {
+    let deep: u64 = 0
+    for part in inside.split("/") {
+        if part == "." || part == ".." { fail .Denied }
+        if part != "" { deep += 1 }
+    }
+    if distro == "" || deep < 2 { fail .Denied }
+}

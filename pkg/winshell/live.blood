@@ -22,6 +22,7 @@ pub extern service Shell {
     fn copy_into(from: [u16], folder: [u16]) -> u32 = "pv_shell_copy_into"
     fn erase(path: [u16]) -> u32 = "pv_shell_erase"
     fn recycle(paths: [u16]) -> u32 = "pv_shell_recycle"
+    fn wsl_erase(distro: [u16], path: [u8]) -> u32 = "pv_shell_wsl_erase"
     fn volume(path: [u16], mut kind: u32) -> u32 = "pv_shell_volume"
     fn measure(path: [u16], mut bytes: u64, mut items: u64) -> u32 = "pv_shell_measure"
     fn is_folder(path: [u16], mut folder: u32) -> u32 = "pv_shell_is_folder"
@@ -244,6 +245,17 @@ pub layer Host.Live: Host needs { Shell } {
         let code = Shell.recycle(wide_list(full))
         if code == ABORTED || code == CANCELLED { fail .NoBin }
         done(code)?
+    }
+
+    fn erase(path: str) fails { Error } {
+        let full = win_path(path)?
+        if is_root(full) { fail .Denied }
+        if in_wsl(full) is .Some((distro, inside)) {
+            check_wsl(distro, inside)?
+            done(Shell.wsl_erase(wide(distro), std.bytes.of_str(inside)))?
+            return
+        }
+        done(Shell.erase(wide_list([full])))?
     }
 
     fn new_folder(folder: str, name: str) -> str fails { Error } {

@@ -37,9 +37,41 @@ pub fn side_rows(s: State) -> (u64, u64) {
     (std.num.min(first, s.tree.rows.len()), std.num.min(end, s.tree.rows.len()))
 }
 
+/// The most folders kept at the top.
+priv const MOST_STUCK: u64 = 5
+
+/// The folders the top row is in, which stay in view: their rows, and how far down the list each is.
+pub fn stuck_rows(s: State) -> Vec<(u64, f32)> {
+    let out: Vec<(u64, f32)> = []
+    let h = row_h(s)
+    let n = s.tree.rows.len()
+    while out.len() < MOST_STUCK {
+        let depth = out.len()
+        let line = s.side_scroll + depth.to_f32() * h
+        let i = (line / h).to_u64()
+        if i >= n || s.tree.rows[i].depth < depth { break }
+        let k = i
+        while k > 0 && s.tree.rows[k].depth > depth { k -= 1 }
+        if !s.tree.rows[k].is_dir || !s.tree.rows[k].open || k.to_f32() * h >= line { break }
+        let end = i
+        while end < n && end < i + 2 && (end == k || s.tree.rows[end].depth > depth) { end += 1 }
+        // The next folder pushes it out.
+        out.push((k, std.f32.min(line, (end.to_f32() - 1.0) * h) - s.side_scroll))
+    }
+    out
+}
+
+priv fn stuck_at(s: State, y: f32) -> Option<u64> {
+    for (i, top) in stuck_rows(s) { if y >= top && y < top + row_h(s) { return .Some(i) } }
+    .None
+}
+
 pub fn show_row(mut s: State, i: u64) {
+    if i >= s.tree.rows.len() { return }
     let y = i.to_f32() * row_h(s)
-    if y < s.side_scroll { s.side_scroll = y }
+    // Below the folders that stay at the top.
+    let over = y - std.num.min(s.tree.rows[i].depth, MOST_STUCK).to_f32() * row_h(s)
+    if over < s.side_scroll { s.side_scroll = over }
     if y + row_h(s) > s.side_scroll + list_h(s) { s.side_scroll = y + row_h(s) - list_h(s) }
     settle_side(mut s)
 }
@@ -60,6 +92,7 @@ pub fn under(s: State, x: f32, y: f32) -> Under {
             return if i < s.pins.len() { .Pin { i: i } } else { .Nothing }
         }
         if y < list_top(s) { return .Name }
+        if stuck_at(s, y - list_top(s)) is .Some(k) { return .Row { i: k } }
         let i = ((y - list_top(s) + s.side_scroll) / row_h(s)).to_u64()
         return if i < s.tree.rows.len() { .Row { i: i } } else { .Nothing }
     }
@@ -102,25 +135,99 @@ pub struct Press {
     pub to_x: f32 = 0.0
     pub to_y: f32 = 0.0
     pub dragging: bool = false
+    pub clicks: u32 = 1
 }
 
 /// The files a drag, a cut or a move is about: everything selected when `path` is part of that.
 pub fn with_picked(s: State, path: str) -> Vec<str> {
     if s.folder is .Some(f) { if f.picked.contains(path) { return f.picked.clone() } }
+    if s.side_picked.contains(path) { return outermost(s.side_picked) }
     [path.clone()]
 }
 
-pub fn press(mut s: State, x: f32, y: f32, ctrl: bool, shift: bool) {
+/// Leaves out what's inside another of them.
+pub fn outermost(paths: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in paths {
+        let inner = false
+        for q in paths { if is_inside(p, q) { inner = true; break } }
+        if !inner { out.push(p.clone()) }
+    }
+    out
+}
+
+/// One row more or less. The one clicked before counts as the first.
+priv fn pick_row(mut s: State, i: u64) {
+    let path = s.tree.rows[i].path.clone()
+    let from = if s.pick_from != "" { s.pick_from.clone() } else { s.path.clone() }
+    if s.side_picked.is_empty() && from != path && row_of(s.tree, from).is_some() { s.side_picked.push(from) }
+    if s.side_picked.contains(path) { s.side_picked.retain({ p => p != path }) } else { s.side_picked.push(path.clone()) }
+    s.pick_from = path.clone()
+    s.side_on = path
+}
+
+/// Every row from the one last clicked to this.
+priv fn pick_rows(mut s: State, i: u64) {
+    if s.pick_from == "" { s.pick_from = match side_row(s) { .Some(k) => s.tree.rows[k].path.clone(), .None => s.tree.rows[i].path.clone() } }
+    let from = row_of(s.tree, s.pick_from) ?? i
+    s.side_picked.clear()
+    for k in std.num.min(from, i)..=std.num.max(from, i) { s.side_picked.push(s.tree.rows[k].path.clone()) }
+    s.side_on = s.tree.rows[i].path.clone()
+}
+
+pub fn side_run(mut s: State, by: i64) {
+    let n = s.tree.rows.len().to_i64()
+    let .Some(i) = side_row(s) else { return }
+    let to = std.num.clamp(i.to_i64() + by, 0i64, n - 1).to_u64()
+    pick_rows(mut s, to)
+    show_row(mut s, to)
+}
+
+/// Which folders are open in one that's listed.
+@derive(std.Json, Eq)
+pub struct Folds { pub dir: str = "", pub open: Vec<str> = [] }
+
+priv const MOST_FOLDS: u64 = 20
+priv const MOST_OPEN: u64 = 60
+
+/// What's open in each folder, with the one that's listed now.
+pub fn folds_now(s: State) -> Vec<Folds> {
+    if s.tree.root == "" { return s.folds.clone() }
+    let now = Folds { dir: s.tree.root.clone() }
+    for r in s.tree.rows { if r.is_dir && r.open && now.open.len() < MOST_OPEN { now.open.push(r.path.clone()) } }
+    let out: Vec<Folds> = [now]
+    for f in s.folds { if f.dir != s.tree.root && out.len() < MOST_FOLDS { out.push(f.clone()) } }
+    out
+}
+
+/// Lists another folder, with the folders in it as they were left.
+pub fn show_tree(mut s: State, move t: Tree) needs { std.sys.Fs } {
+    s.folds = folds_now(s)
+    s.tree = move t
+    s.side_picked.clear()
+    s.pick_from = ""
+    s.side_on = ""
+    s.side_scroll = 0.0
+    for f in s.folds {
+        if f.dir != s.tree.root { continue }
+        for path in f.open { if row_of(s.tree, path) is .Some(i) { if !s.tree.rows[i].open { let _: Option<()> = try toggle(mut s.tree, i) } } }
+    }
+}
+
+pub fn press(mut s: State, x: f32, y: f32, ctrl: bool, shift: bool, clicks: u32) {
     let at = under(s, x, y)
     let .Some((path, is_dir)) = thing_at(s, at) else { return }
     if at is .Card { i } {
         if ctrl || shift { pick_card(mut s, i, shift); return }
     }
+    if at is .Row { i } {
+        if ctrl || shift { s.side_focus = true; if shift { pick_rows(mut s, i) } else { pick_row(mut s, i) }; return }
+    }
     if at is .Cards {
         if std.mem.take(mut s.folder) is .Some(f) { f.picked.clear(); s.folder = .Some(move f) }
         return
     }
-    s.press = .Some(Press { from: at, path: path, is_dir: is_dir, x: x, y: y, to_x: x, to_y: y })
+    s.press = .Some(Press { from: at, path: path, is_dir: is_dir, x: x, y: y, to_x: x, to_y: y, clicks: clicks })
 }
 
 pub fn press_move(mut s: State, x: f32, y: f32) {
@@ -160,11 +267,15 @@ pub fn press_up(mut s: State, mut cmds: ui.Cmds<Msg>) {
         .Row { i } => {
             s.side_focus = true
             s.side_on = p.path.clone()
+            s.pick_from = p.path.clone()
+            s.side_picked.clear()
             if i >= s.tree.rows.len() || s.tree.rows[i].path != p.path { return }
             if p.is_dir && p.x > side_w(s) - EYE - 6.0 { on(mut s, .HideFolder { path: p.path.clone() }, mut cmds); return }
-            if p.is_dir && p.x < 28.0 + 14.0 * s.tree.rows[i].depth.to_f32() { s.todo.push(.Toggle { row: i }); return }
-            if p.is_dir && !s.tree.rows[i].open { s.todo.push(.Toggle { row: i }) }
-            s.todo.push(if p.is_dir { Todo.Browse { dir: p.path.clone() } } else { .OpenPath { path: p.path.clone() } })
+            if !p.is_dir { s.todo.push(.OpenPath { path: p.path.clone() }); return }
+            if stuck_at(s, p.y - list_top(s)) == .Some(i) { show_row(mut s, i); return }
+            // A second click opens again what the first one folded.
+            if p.clicks < 2 || !s.tree.rows[i].open { s.todo.push(.Toggle { row: i }) }
+            if p.clicks >= 2 { s.todo.push(.Browse { dir: p.path.clone() }) }
         }
         .Pin { .. } => s.todo.push(.GoTo { dir: p.path.clone() })
         .Card { i } => {

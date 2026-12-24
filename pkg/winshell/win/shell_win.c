@@ -496,6 +496,52 @@ uint32_t pv_shell_erase(const uint16_t *path, size_t path_n) {
     return file_op(OP_ERASE, W(path), path_n, NULL);
 }
 
+// Linux deletes it: seen from Windows, a link in WSL can look like the folder it leads to. The path
+// goes in as data, which nothing reads as an option or takes apart.
+uint32_t pv_shell_wsl_erase(const uint16_t *distro, size_t distro_n, const uint8_t *path, size_t path_n) {
+    NEED(text_ok(distro, distro_n) && path != NULL && path_n > 1u && path_n < 32768u && path[0] == '/' && memchr(path, 0, path_n) == NULL);
+    for (const wchar_t *c = W(distro); *c; c++) NEED(iswalnum(*c) || *c == L'-' || *c == L'_' || *c == L'.');
+    wchar_t dir[MAX_PATH], exe[MAX_PATH + 16], line[1024];
+    UINT dir_n = GetSystemDirectoryW(dir, MAX_PATH);
+    if (dir_n == 0u || dir_n >= MAX_PATH) return ERROR_FILE_NOT_FOUND;
+    if (swprintf_s(exe, MAX_PATH + 16, L"%ls\\wsl.exe", dir) < 0) return ERROR_FILE_NOT_FOUND;
+    if (wcslen(W(distro)) > 200u || swprintf_s(line, 1024, L"wsl.exe -d %ls --cd / -e xargs -0 -r rm -r --", W(distro)) < 0) return ERROR_INVALID_PARAMETER;
+    SECURITY_ATTRIBUTES shared = { .nLength = sizeof shared, .bInheritHandle = TRUE };
+    HANDLE in[2] = { NULL, NULL }, none = INVALID_HANDLE_VALUE;
+    STARTUPINFOEXW start = { .StartupInfo = { .cb = sizeof start, .dwFlags = STARTF_USESTDHANDLES } };
+    PROCESS_INFORMATION child = {0};
+    SIZE_T list_n = 0u;
+    uint32_t code = 0u;
+    if (!CreatePipe(&in[0], &in[1], &shared, 65536u)) return last_error();
+    SetHandleInformation(in[1], HANDLE_FLAG_INHERIT, 0u);
+    none = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &shared, OPEN_EXISTING, 0u, NULL);
+    InitializeProcThreadAttributeList(NULL, 1u, 0u, &list_n);
+    start.lpAttributeList = malloc(list_n);
+    HANDLE given[2] = { in[0], none };
+    bool listed = start.lpAttributeList != NULL && InitializeProcThreadAttributeList(start.lpAttributeList, 1u, 0u, &list_n);
+    if (none == INVALID_HANDLE_VALUE || !listed || !UpdateProcThreadAttribute(start.lpAttributeList, 0u, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, given, sizeof given, NULL, NULL)) code = ERROR_NOT_ENOUGH_MEMORY;
+    start.StartupInfo.hStdInput = in[0];
+    start.StartupInfo.hStdOutput = none;
+    start.StartupInfo.hStdError = none;
+    if (code == 0u && !CreateProcessW(exe, line, NULL, NULL, TRUE, CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, NULL, NULL, &start.StartupInfo, &child)) code = last_error();
+    if (code == 0u) {
+        DWORD put = 0u, status = 1u;
+        bool sent = WriteFile(in[1], path, (DWORD)path_n, &put, NULL) && put == path_n && WriteFile(in[1], "", 1u, &put, NULL);
+        CloseHandle(in[1]);
+        in[1] = NULL;
+        if (WaitForSingleObject(child.hProcess, 120000u) != WAIT_OBJECT_0) code = ERROR_TIMEOUT;
+        else if (!sent || !GetExitCodeProcess(child.hProcess, &status) || status != 0u) code = ERROR_ACCESS_DENIED;
+        CloseHandle(child.hThread);
+        CloseHandle(child.hProcess);
+    }
+    if (listed) DeleteProcThreadAttributeList(start.lpAttributeList);
+    free(start.lpAttributeList);
+    CloseHandle(in[0]);
+    if (in[1] != NULL) CloseHandle(in[1]);
+    if (none != INVALID_HANDLE_VALUE) CloseHandle(none);
+    return code;
+}
+
 uint32_t pv_shell_copy_into(const uint16_t *from, size_t from_n, const uint16_t *folder, size_t folder_n) {
     NEED(text_ok(from, from_n) && text_ok(folder, folder_n));
     return file_op(OP_COPY, W(from), from_n, W(folder));

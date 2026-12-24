@@ -61,3 +61,59 @@ pub fn undo_move(mut s: State) needs { winshell.Host } {
     for m in last { move_files(mut s, [m.1.clone()], dir_name(m.0), true) }
     if last.len() > 1 { s.toast = "Moved ${last.len()} items back." }
 }
+
+/// Whether Windows has a Recycle Bin for it: not for files in WSL or on a network.
+priv fn has_bin(path: str) -> bool { !path.starts_with("\\\\") }
+
+pub fn ask_delete(mut s: State, paths: Vec<str>) {
+    if paths.is_empty() { return }
+    if s.changed && touches(s.path, paths) { s.toast = "Save your changes to ${base_name(s.path)} first."; return }
+    for d in s.drafts { if touches(d.path, paths) { s.toast = "Save your changes to ${base_name(d.path)} first."; return } }
+    for p in paths { if !has_bin(p) { s.over = .Delete(paths.clone()); return } }
+    delete_soon(mut s, paths, false)
+}
+
+/// The open file is let go of first, or Windows wouldn't delete it.
+pub fn delete_soon(mut s: State, paths: Vec<str>, for_good: bool) {
+    if s.path != "" && touches(s.path, paths) { s.todo.push(.CloseFile) }
+    s.todo.push(.Delete { paths: paths.clone(), for_good: for_good })
+}
+
+/// Deletes what it can and says what stayed.
+pub fn delete_files(mut s: State, paths: Vec<str>, for_good: bool) needs { winshell.Host } {
+    let done: Vec<str> = []
+    let no_bin: Vec<str> = []
+    let wrong = ""
+    let stayed: u64 = 0
+    if paths.len() > 0 { next_after(mut s, paths[paths.len() - 1]) }
+    for p in paths {
+        try {
+            if for_good { winshell.Host.erase(p)? } else { winshell.Host.recycle([p.clone()])? }
+            done.push(p.clone())
+        } catch { e => if e is .NoBin { no_bin.push(p.clone()) } else { stayed += 1; if wrong == "" { wrong = e.text(base_name(p)) } } }
+    }
+    s.side_picked.clear()
+    if std.mem.take(mut s.folder) is .Some(f) { f.picked.clear(); s.folder = .Some(move f) }
+    // A drive without a Recycle Bin, or something too big for it.
+    if no_bin.len() > 0 { s.over = .Delete(no_bin) }
+    if done.len() > 0 {
+        forget(mut s, done)
+        let what = if done.len() == 1 { base_name(done[0]) } else { "${done.len()} items" }
+        s.toast = if for_good { "Deleted $what." } else { "Moved $what to the Recycle Bin." }
+        s.todo.push(.Reread)
+    } else { s.toast = "" }
+    if stayed > 1 { wrong = "$wrong ${stayed - 1} more stayed too." }
+    if wrong != "" { s.toast = "${s.toast} $wrong".trim().clone() }
+}
+
+/// Nothing leads to what's gone.
+priv fn forget(mut s: State, gone: Vec<str>) {
+    s.past.retain({ p => !touches(p, gone) })
+    s.ahead.retain({ p => !touches(p, gone) })
+    s.recent.retain({ p => !touches(p, gone) })
+    s.pins.retain({ p => !touches(p, gone) })
+    s.cut.retain({ p => !touches(p, gone) })
+    s.spots.retain({ p => !touches(p.path, gone) })
+    s.todo.retain({ t => match t { .Browse { dir, .. } => !touches(dir, gone), _ => true } })
+    if s.folder is .Some(f) { if touches(f.dir, gone) { s.todo.push(.Browse { dir: s.tree.root.clone() }) } }
+}

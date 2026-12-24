@@ -117,7 +117,7 @@ priv fn pressed(s: State, e: ui.InputEvent) -> ui.Reply<Msg> {
     let x = e.rect.x + e.x
     let y = e.rect.y + e.y
     match e.kind {
-        .Down { button: .Left, .. } => .Send(.PressAt { x: x, y: y, ctrl: e.mods.cmd, shift: e.mods.shift })
+        .Down { button: .Left, clicks } => .Send(.PressAt { x: x, y: y, ctrl: e.mods.cmd, shift: e.mods.shift, clicks: clicks })
         .Move => if s.press.is_some() { .Send(.PressMove { x: x, y: y }) } else { .Pass }
         .Up { .. } => if s.press.is_some() { .Send(.PressUp) } else { .Pass }
         // The wheel stops at what's under the mouse, so the row or card itself scrolls its list.
@@ -135,16 +135,16 @@ priv fn drop_on(s: State) -> str {
 
 priv fn side_id() -> ui.Id { ui.key("win").child("root").child("body").child("side") }
 
-priv fn file_row(s: State, mut v: ui.View<Msg>, i: u64, r: Row, target: str, l: Look) {
+priv fn file_row(s: State, mut v: ui.View<Msg>, i: u64, r: Row, target: str, id: ui.Id, l: Look) {
     let current = r.path == s.path
     let on = s.side_focus && (if s.side_on == "" { current } else { s.side_on == r.path })
     let ink = if current { l.sel_fg } else if r.hidden { l.muted } else { l.text }
-    let id = side_id().child("tree").child("files").index(i)
+    let picked = s.side_picked.contains(r.path)
     let st = ui.Style {
         radius: 6.0
         pad: ui.Insets { left: 2.0 + 14.0 * r.depth.to_f32(), top: 0.0, right: 6.0, bottom: 0.0 }
-        bg: if current { .Some(l.sel_bg) } else if target == r.path { .Some(l.active) } else { .None }
-        hover_bg: .Some(if current { l.sel_bg } else { l.hover })
+        bg: if current || picked { .Some(l.sel_bg) } else if target == r.path { .Some(l.active) } else { .None }
+        hover_bg: .Some(if current || picked { l.sel_bg } else { l.hover })
         border: .Some(if on && !current { l.line } else { ui.Color.clear() })
         border_w: 1.0
         opacity: if s.cut.contains(r.path) { 0.45 } else { 1.0 }
@@ -224,7 +224,15 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>, l: Look) {
         v.stack("tree", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
             let at = ui.ListAt { first: first, end: end, anchor: first, top: snap(s, first.to_f32() * row_h(s) - s.side_scroll), sticky: .None, count: s.tree.rows.len() }
             v.list("files", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }, at) { mut v =>
-                for i in first..end { file_row(s, mut v, i, s.tree.rows[i], target, l) }
+                for i in first..end { file_row(s, mut v, i, s.tree.rows[i], target, side_id().child("tree").child("files").index(i), l) }
+            }
+            let stuck = stuck_rows(s)
+            for back in 0..stuck.len() {
+                let k = stuck.len() - 1 - back
+                let (i, top) = stuck[k]
+                v.col_at("stuck", k, ui.Box { h: .Hug, pad: ui.Insets { left: 0.0, top: top, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    v.col("on", ui.Box { h: .Fixed { pt: row_h(s) }, style: v.style(ui.Style { bg: .Some(l.panel) }) }) { mut v => file_row(s, mut v, i, s.tree.rows[i], target, side_id().child("tree").child("stuck").index(k).child("on").index(i), l) }
+                }
             }
         }
         v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.SideScroll { dy: dy * WHEEL }) } else { .Pass } }
@@ -529,7 +537,7 @@ priv fn two_viewers(s: State, c: Compare, mut v: ui.View<Msg>, l: Look) {
 }
 
 /// By what they're for. A name with no keys starts a group.
-priv const KEYS: [(str, str); 45] = [
+priv const KEYS: [(str, str); 46] = [
     ("", "Finding"),
     ("Ctrl+P", "Search files and folders, and inside files"),
     ("Ctrl+F", "Find in the file, and replace while editing"),
@@ -566,11 +574,12 @@ priv const KEYS: [(str, str); 45] = [
     ("Alt+↑ Alt+↓", "Editing: move the line"),
     ("Ctrl+/", "Editing: comment the line out, or back in"),
     ("Alt+Z", "Editing: wrap long lines"),
-    ("Delete", "Remove what was added"),
+    ("Delete", "Remove what was added, or delete a file"),
     ("", "Folders"),
     ("Ctrl+Shift+N", "New folder"),
     ("Ctrl+X, Ctrl+V", "Cut, then paste in another folder"),
     ("Ctrl+M", "Move to a folder picked by name"),
+    ("F2", "Rename"),
     ("Ctrl+H, Ctrl+Shift+H", "Hide a folder, or every folder with its name"),
     ("Ctrl+Alt+H", "Show hidden folders"),
     ("Ctrl+click", "Select more than one"),
@@ -806,6 +815,24 @@ priv fn leave_view(s: State, mut v: ui.View<Msg>, l: Look) {
     v.on_input { move e => match e.kind { .Down { .. } | .Wheel { .. } => .Take, _ => .Pass } }
 }
 
+/// Asked before anything is deleted that can't be brought back.
+priv fn delete_view(paths: Vec<str>, mut v: ui.View<Msg>, l: Look) {
+    v.col("delete", ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.28)) }) }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(l.pop), radius: 14.0, pad: ui.Insets.xy(20.0, 18.0), shadow_blur: 30.0, shadow_dy: 8.0, shadow_alpha: 0.3 })
+        v.col("box", ui.Box { w: .Fixed { pt: 400.0 }, gap: 12.0, style: st }) { mut v =>
+            v.text("say", if paths.len() == 1 { "Delete ${shorten(base_name(paths[0]), 30)} for good?" } else { "Delete ${paths.len()} items for good?" }, strong_of(mut v, 15.0, l.text))
+            v.text("why", "There's no Recycle Bin to bring it back from.", text_of_size(mut v, 13.0, l.muted))
+            v.row("buttons", ui.Box { gap: 8.0, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.space()
+                word(mut v, "go", "Delete", l, .DeleteDone)
+                primary(mut v, "stay", "Cancel", l, .Escape)
+            }
+        }
+        v.on_input { move e => if e.kind is .Down { .. } { .Take } else { .Pass } }
+    }
+    v.on_input { move e => match e.kind { .Down { .. } | .Wheel { .. } => .Take, _ => .Pass } }
+}
+
 priv fn check_box(mut v: ui.View<Msg>, key: str, text: str, on: bool, l: Look, move msg: Msg) {
     act(mut v, key, .None, text, .Check { on: on }, false, ui.Box { w: .Hug, gap: 7.0, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(8.0, 6.0), hover_bg: .Some(l.hover) }, move msg) { mut v =>
         v.row("box", ui.Box { w: .Fixed { pt: 17.0 }, h: .Fixed { pt: 17.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 4.0, bg: .Some(if on { ui.Color.from_rgb(0x2b5fd9, 1.0) } else { l.panel }), border: .Some(if on { ui.Color.from_rgb(0x2b5fd9, 1.0) } else { l.muted }), border_w: 1.0 }) }) { mut v =>
@@ -990,6 +1017,8 @@ priv fn side_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Right, ui.Mods {}, .Next)
     v.key(.Left, ui.Mods {}, .Previous)
     v.key(.Space, ui.Mods {}, .SideToggle)
+    v.key(.Up, ui.Mods { shift: true }, .SideRun { by: -1 })
+    v.key(.Down, ui.Mods { shift: true }, .SideRun { by: 1 })
     for i in 0..26u32 { v.key(.Char { ch: 97u32 + i }, ui.Mods {}, .SideLetter { text: std.text.from_scalar(97u32 + i) }) }
 }
 
@@ -1142,6 +1171,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.over is .Ask(a) { ask_view(a, s, mut v, l) }
         if s.over is .Move(p) { panel_view(p, mut v, l) }
         if leaving(s).is_some() { leave_view(s, mut v, l) }
+        if s.over is .Delete(p) { delete_view(p, mut v, l) }
         if s.over is .Setup(x) { setup_view(s, x, mut v, l) }
         frame_buttons(s, mut v, l)
     }
@@ -1207,6 +1237,7 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
     if (s.folder.is_some() || s.side_focus) && !over(s) {
         v.key(.Char { ch: 'x' }, ctrl, .CutOn)
         v.key(.Char { ch: 'v' }, ctrl, .PasteHere)
+        if s.quick.is_none() { v.key(.Delete, ui.Mods {}, .DeleteOn); v.key(.F { n: 2 }, ui.Mods {}, .RenameOn) }
     }
     if s.side_focus && s.quick.is_none() {
         side_keys(s, mut v)
@@ -1281,6 +1312,7 @@ priv fn window(s: State, mut v: ui.View<Msg>, l: Look) {
                 if in_cinema(s) { if s.playing is .Some(p) { player(s, p, mut v, l); return } }
                 if presenting(s) { viewer(s, mut v, Look { bg: ui.Color.from_rgb(0x101012, 1.0), ..l }); return }
                 if s.edit is .Some(d) { if d.conflict { conflict_bar(s, d, mut v, l) } }
+                if short_bar(s) > 0.0 { v.row("short", ui.Box { h: .Fixed { pt: short_bar(s) }, align: .Center, style: v.style(ui.Style { bg: .Some(l.sel_bg), pad: ui.Insets.xy(12.0, 0.0), clip_children: true }) }) { mut v => v.text("say", s.short, text_of_size(mut v, 13.0, l.sel_fg)) } }
                 content(s, mut v, l)
             }
         }

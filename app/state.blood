@@ -39,6 +39,7 @@ pub enum Todo {
     Move { paths: Vec<str>, dir: str, undo: bool }
     UndoMove
     Rename { path: str, name: str }
+    Delete { paths: Vec<str>, for_good: bool }
     NewFolder { dir: str, name: str }
     OpenUsual { path: str }
     RevealPath { path: str }
@@ -165,7 +166,7 @@ pub enum Msg {
     Quit
     Resized { w: f32, h: f32, scale: f32 }
     /// The mouse on the list and the cards, from the window's top left.
-    PressAt { x: f32, y: f32, ctrl: bool, shift: bool }
+    PressAt { x: f32, y: f32, ctrl: bool, shift: bool, clicks: u32 = 1 }
     PressMove { x: f32, y: f32 }
     PressUp
     RightAt { x: f32, y: f32 }
@@ -182,6 +183,8 @@ pub enum Msg {
     SideMove { by: i64 }
     SideGo
     SideToggle
+    /// Picks from the row a run started at to one further on.
+    SideRun { by: i64 }
     SideLetter { text: str }
     /// Opens the file the keyboard stopped on.
     SideShow
@@ -204,6 +207,11 @@ pub enum Msg {
     RevealPath { path: str }
     CopyPath { path: str }
     RenameAsk { path: str }
+    RenameOn
+    /// Deletes files and folders, asking first when that's for good.
+    Delete { paths: Vec<str> }
+    DeleteOn
+    DeleteDone
     NewFolderAsk
     GoPageAsk
     GoPageText { text: str }
@@ -441,6 +449,13 @@ pub struct State {
     /// What was dragged out of the window, in case it's dropped back in.
     pub dragged: Vec<str> = []
     pub cut: Vec<str> = []
+    /// Rows of the list picked together, and the one a run of them starts at.
+    pub side_picked: Vec<str> = []
+    pub pick_from: str = ""
+    /// Which folders were open in each folder that's been listed, the last one first.
+    pub folds: Vec<Folds> = []
+    /// Says what's missing when a file is too big to show whole.
+    pub short: str = ""
     /// Each move made, as where things were and are, for undoing.
     pub moves: Vec<Vec<(str, str)>> = []
     pub info: bool = false
@@ -553,7 +568,10 @@ pub fn shown_zoom(s: State) -> f32 {
 }
 
 /// The page goes on behind what floats over it. Only what waits for an answer takes room.
-pub fn viewer_h(s: State) -> f32 { if presenting(s) { s.win_h } else { s.win_h - bar_h(s) - web_bars(s) - edit_bars(s) } }
+pub fn viewer_h(s: State) -> f32 { if presenting(s) { s.win_h } else { s.win_h - bar_h(s) - web_bars(s) - edit_bars(s) - short_bar(s) } }
+
+/// The line over a file that isn't all there.
+pub fn short_bar(s: State) -> f32 { if s.short == "" || s.folder.is_some() || s.edit.is_some() || s.sheet != .None || presenting(s) { 0.0 } else { snap(s, 32.0) } }
 
 /// What's left of it over the toolbar, for a page that's seen whole.
 priv fn clear_h(s: State) -> f32 { if presenting(s) || s.passive { viewer_h(s) } else { viewer_h(s) - DOCK_ROOM } }
@@ -908,6 +926,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if (s.over is .Ask(_)) { on(mut s, .AskDone, mut cmds); return }
             if s.over is .Move(p) { let at = p.on; panel_go(mut s, at); return }
             if leaving(s).is_some() { on(mut s, .Save, mut cmds); return }
+            // Deleting for good takes a click.
+            if (s.over is .Delete(_)) { s.over = .None; return }
             if (s.over is .Setup(_)) { on(mut s, .SetupGo { forward: true }, mut cmds); return }
             if s.side_focus && s.quick.is_none() { on(mut s, .SideGo, mut cmds); return }
             if s.quick is .Some(q) { if q.inside is .Some(d) { let to = d.on; deep_go(mut s, to); return }; let at = q.on; on(mut s, .QuickPick { index: at }, mut cmds) }
@@ -929,6 +949,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             else if s.sheet != .None { s.sheet = .None }
             else if s.compare.is_some() { end_compare(mut s) }
             else if s.cut.len() > 0 { s.cut.clear() }
+            else if s.side_picked.len() > 0 { s.side_picked.clear() }
             else if s.folder is .Some(f) && f.picked.len() > 0 { if std.mem.take(mut s.folder) is .Some(g) { g.picked.clear(); s.folder = .Some(move g) } }
             else if s.folder.is_some() && s.path != "" { s.folder = .None }
             else if s.paging.is_some() { s.paging = .None }
@@ -1221,7 +1242,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Point { x, y, clicks } => { if clicks > 0 { s.side_focus = false }; if presenting(s) { if clicks > 0 { on(mut s, .PresentStep { forward: true }, mut cmds) }; return }; point(mut s, x, y, clicks) }
         .Quit => s.quitting = true
-        .PressAt { x, y, ctrl, shift } => press(mut s, x, y, ctrl, shift)
+        .PressAt { x, y, ctrl, shift, clicks } => press(mut s, x, y, ctrl, shift, clicks)
         .PressMove { x, y } => press_move(mut s, x, y)
         .PressUp => press_up(mut s, mut cmds)
         .RightAt { x, y } => {
@@ -1281,6 +1302,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if !s.tree.rows[i].open { s.todo.push(.Toggle { row: i }) }
             s.todo.push(.Browse { dir: path })
         }
+        .SideRun { by } => side_run(mut s, by)
         .SideToggle => { if side_row(s) is .Some(i) { if s.tree.rows[i].is_dir { s.todo.push(.Toggle { row: i }) } } }
         .SideLetter { text } => side_letter(mut s, text)
         .SideShow => {
@@ -1325,6 +1347,15 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .RenameAsk { path } => {
             s.over = .Ask(AskBox { kind: .Rename { path: path.clone() }, text: base_name(path) })
             cmds.focus(ask_field())
+        }
+        .RenameOn => { if thing_on(s) is .Some(t) { on(mut s, .RenameAsk { path: t.0.clone() }, mut cmds) } }
+        .Delete { paths } => ask_delete(mut s, paths)
+        .DeleteOn => { if thing_on(s) is .Some(t) { ask_delete(mut s, with_picked(s, t.0)) } }
+        .DeleteDone => {
+            let .Delete(paths) = s.over else { return }
+            let all = paths.clone()
+            s.over = .None
+            delete_soon(mut s, all, true)
         }
         .NewFolderAsk => {
             let dir = if s.folder is .Some(f) { f.dir.clone() } else if s.tree.root != "" { s.tree.root.clone() } else { return }
@@ -1520,7 +1551,8 @@ pub fn take_pad(mut s: State) -> Option<Pad> { if !(s.tool is .Sign(_)) { return
 pub enum Sheet { None, Settings { news: bool }, Keys { settings: bool } }
 
 /// What's open over everything and takes the keys and the mouse. One at a time.
-pub enum Over { None, Menu(Menu), Ask(AskBox), Move(Panel), Leave(Next), Setup(Setup) }
+/// `Delete` is for files that would be gone for good.
+pub enum Over { None, Menu(Menu), Ask(AskBox), Move(Panel), Leave(Next), Setup(Setup), Delete(Vec<str>) }
 
 pub fn is_modal(s: State) -> bool { !(s.over is .None) }
 
@@ -1542,7 +1574,7 @@ pub fn thing_on(s: State) -> Option<(str, bool)> {
 }
 
 /// The keyboard moves to the row after one that's going away, so several can be hidden in a row.
-priv fn next_after(mut s: State, path: str) {
+fn next_after(mut s: State, path: str) {
     let .Some(i) = row_of(s.tree, path) else { return }
     let k = i + 1
     while k < s.tree.rows.len() && s.tree.rows[k].depth > s.tree.rows[i].depth { k += 1 }
