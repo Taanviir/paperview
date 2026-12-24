@@ -42,7 +42,7 @@
     if (['md', 'markdown'].includes(extOf(name))) return 5 * MB;
     return kindOf(name) !== 'other' || ['code', 'text'].includes(iconOf(name)) ? 20 * MB : 2 * MB;
   }
-  // Larger files can't be edited, and aren't searched.
+  // Larger files can't be edited.
   const EDIT_LIMIT = 2 * MB;
 
   // Whether bytes are something other than text, going by the start as git does: text has no

@@ -5,7 +5,9 @@
 
 // searching: goes up with each search inside files, and with whatever ends one, so results that
 // come after that are dropped.
-const quick = { items: [], pick: 0, searching: 0 };
+// typed, files, among: what was typed last, the list it was looked for in, and which could still match.
+const quick = { items: [], pick: 0, searching: 0, typed: '', files: null, among: null };
+const QUICK_MAX = 60;
 
 function openQuick() {
   if (!state.files.length && !visitedFiles().length) return toast('Open a folder first.');
@@ -27,12 +29,27 @@ function fillQuick() {
   } else {
     const typed = $('quick-input').value.trim().toLowerCase();
     const rels = lowerPaths(state.files, root);
-    const found = state.files
-      .map((p, i) => ({ path: p, score: Math.max(nameScore(typed, rels[i]), rels[i].includes(q) ? IN_A_ROW : -1) }))
-      .filter((x) => x.score >= 0)
-      .sort((a, b) => b.score - a.score || a.path.length - b.path.length);
+    // As fzf does: a longer query can only match what the shorter one did, and only the best
+    // are put in order.
+    const narrower = quick.files === state.files && quick.among && typed.startsWith(quick.typed);
+    const among = [], best = [];
+    const better = (a, b) => b.score - a.score || a.path.length - b.path.length;
+    const look = (i) => {
+      const score = Math.max(nameScore(typed, rels[i]), rels[i].includes(q) ? IN_A_ROW : -1);
+      if (score < 0) return;
+      among.push(i);
+      const it = { path: state.files[i], score };
+      if (best.length === QUICK_MAX && better(best.at(-1), it) <= 0) return;
+      let at = best.length;
+      while (at && better(best[at - 1], it) > 0) at--;
+      best.splice(at, 0, it);
+      if (best.length > QUICK_MAX) best.pop();
+    };
+    if (narrower) quick.among.forEach(look);
+    else for (let i = 0; i < state.files.length; i++) look(i);
+    Object.assign(quick, { typed, files: state.files, among });
     // Scattered letters are worth showing only when nothing matches better.
-    quick.items = (found[0]?.score >= IN_A_ROW ? found.filter((x) => x.score >= IN_A_ROW) : found).slice(0, 60);
+    quick.items = best[0]?.score >= IN_A_ROW ? best.filter((x) => x.score >= IN_A_ROW) : best;
     const text = $('quick-input').value.trim();
     if (text.length >= 2 && state.files.length) quick.items.push({ search: text });
   }
@@ -159,7 +176,7 @@ $('quick-input').addEventListener('keydown', (e) => {
   e.preventDefault();
   markQuick();
 });
-$('quick-dialog').addEventListener('close', () => quick.searching++);
+$('quick-dialog').addEventListener('close', () => { quick.searching++; quick.files = quick.among = null; });
 $('quick-dialog').addEventListener('click', (e) => e.target === $('quick-dialog') && $('quick-dialog').close());
 
 // ---------- back and forward ----------

@@ -27,6 +27,7 @@ const { search, textOf, matches, kept, forgetAll } = require('../src/search.js')
   const m = matches('one\nPatch the FortiGate boxes', 'fortigate');
   assert.deepStrictEqual(m, [{ line: 2, before: 'Patch the ', match: 'FortiGate', after: ' boxes' }]);
 
+  assert.deepStrictEqual(matches('a.b aXb\r\nA.B a.b\r\n\r\na.b\r\na.b', 'a.b').map((l) => [l.line, l.match, l.after]), [[1, 'a.b', ' aXb'], [2, 'A.B', ' a.b'], [4, 'a.b', '']], 'one for each line, three at most');
   const files = fs.readdirSync(dir).sort().map((n) => path.join(dir, n));
   const hits = await search(files, 'forti');
   assert.deepStrictEqual(hits.map((h) => path.basename(h.path)), ['app.ts', 'notes.md', 'report.docx'], 'code too, but not a program');

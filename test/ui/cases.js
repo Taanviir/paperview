@@ -152,6 +152,17 @@ module.exports = ({ main, pageAt, wait, docs, repo, userData, answerQuestions, f
         assert(await main.js(shown('btn-edit')));
         assert.equal(fs.readFileSync(small, 'utf8'), data, 'the file is as it was');
         await show(big);
+        // Found at once, wherever it is, though most of the file has never been laid out.
+        await main.key('Ctrl+f');
+        await main.until("document.activeElement.id === 'find-input'");
+        for (const n of [29999, 3, 15000, 29990]) {
+          await main.js("document.getElementById('find-input').value = ''");
+          const took = await main.js(`(() => { const t = performance.now(); document.getElementById('find-input').value = 'number ${n} '; runFind(); return performance.now() - t; })()`);
+          assert(took < 1000, `finding took ${Math.round(took)} ms`);
+          await wait(200);
+          assert(await main.js("(() => { const b = finder.ranges[finder.index].getBoundingClientRect(), v = viewer.getBoundingClientRect(); return finder.ranges.length === 1 && b.height > 0 && b.top > v.top && b.bottom < v.bottom && document.elementFromPoint(b.left + 5, b.top + 5)?.closest('.text-block') !== null; })()"), `number ${n} is in view`);
+        }
+        await main.key('Escape');
         assert(await main.js("document.querySelector('.pv-text pre').textContent.endsWith('\\n  }\\n]')"), 'all of it shows');
         assert(!(await main.js(shown('btn-edit'))), 'too large to edit');
         assert(!(await main.js("document.querySelector('.text-cut')")));
@@ -803,6 +814,30 @@ module.exports = ({ main, pageAt, wait, docs, repo, userData, answerQuestions, f
       await main.click('#btn-changes');
       await main.until("!document.querySelector('.pv-changes') && document.querySelector('.pv-text pre')?.textContent.includes('3000')", 'the whole file again');
       assert(await main.js('!changesListed() && tree.rows.length > 4'), 'every file is listed again');
+    },
+
+    'searching inside files in WSL finds what is there, whatever the file is like': async () => {
+      const many = path.join(repo, 'many');
+      fs.mkdirSync(many);
+      const files = Object.entries({
+        ...Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`plain ${i}.txt`, 'nothing here\n'])),
+        'windows.log': 'one\r\ntwo\r\nthe NEEDLE is here\r\nneedle needle\r\n',
+        "it's $HOME `x`.json": '{"a":"needle"}',
+        'café.md': 'Crème needle BRÛLÉE\n',
+        'arabic.txt': 'هل توجد بيانات needle\n',
+        'wide.txt': Buffer.from('\ufeffa Needle in UTF-16\n', 'utf16le'),
+        'program.bin': Buffer.from('MZ\0\0needle'),
+        'big.log': 'a line of text\n'.repeat(200000) + 'needle at the end\n',
+      }).map(([name, data]) => { fs.writeFileSync(path.join(many, name), data); return path.join(many, name); });
+      const find = async (q) => (await main.js(`window.api.searchText(${JSON.stringify(files)}, ${JSON.stringify(q)})`)).map((f) => [path.basename(f.path), f.lines.map((l) => l.line).join()]);
+      try {
+        assert.deepEqual(await find('needle'), [['windows.log', '3,4'], ["it's $HOME `x`.json", '1'], ['café.md', '1'], ['arabic.txt', '1'], ['wide.txt', '1'], ['big.log', '200001']]);
+        assert.deepEqual(await find('brûlée'), [['café.md', '1']], 'accents in either case');
+        assert.deepEqual(await find('بيانات'), [['arabic.txt', '1']]);
+        for (const q of ['$HOME', '-e needle', '"needle"', 'a.b']) assert.deepEqual(await find(q), q === '"needle"' ? [["it's $HOME `x`.json", '1']] : [], q);
+      } finally {
+        fs.rmSync(many, { recursive: true });
+      }
     },
 
     'a folder of Git folders says how many changes each has': async () => {

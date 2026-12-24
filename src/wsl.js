@@ -40,4 +40,29 @@ async function timesInWsl(dir) {
   }));
 }
 
-module.exports = { inWsl, run, runInWsl, timesInWsl };
+// The path inside WSL of a file there. Letters Windows can't have in a name, such as ":", come
+// from the bridge as others.
+const pathInWsl = (p) => inWsl(p)?.path.replace(/[\uf001-\uf07f]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xf000));
+
+// Prints the files that hold $1. A small Linux may have a grep without these options, which the
+// first line finds out. UTF-16 files, which start with two bytes no other text has, always count.
+const GREP = `printf x | grep -laZiF -D skip -e x >/dev/null || exit 9
+export LC_ALL=C
+xargs -0 grep -laZiF -D skip -e "$1" -e "$(printf '\\377\\376')" --
+[ $? -le 123 ]  # 123: some file didn't hold it`;
+
+// Which of these files, all in one distribution, hold the text, ignoring case. Linux looks,
+// so nothing but the answer crosses the bridge. Throws where it can't say.
+async function holdingInWsl(files, text) {
+  // Bytes are compared, and only A to Z in either case.
+  if (/[^\0-\x7f]/.test(text.replace(/[^\0-\x7f]/gu, (c) => (c.toLowerCase() === c.toUpperCase() ? '' : c)))) throw new Error('letters with two cases');
+  const byPath = new Map(files.map((f) => [pathInWsl(f), f]));
+  const where = { distro: inWsl(files[0]).distro, path: '/' };
+  // In a few parts at once.
+  const all = [...byPath.keys()], each = Math.max(500, Math.ceil(all.length / 4));
+  const parts = Array.from({ length: Math.ceil(all.length / each) }, (_, i) => all.slice(i * each, (i + 1) * each));
+  const out = await Promise.all(parts.map((part) => runInWsl(where, 'sh', ['-c', GREP, 'sh', text], { input: part.join('\0') + '\0' })));
+  return new Set(out.flatMap((o) => o.toString().split('\0')).map((p) => byPath.get(p)).filter(Boolean));
+}
+
+module.exports = { inWsl, run, runInWsl, timesInWsl, holdingInWsl };

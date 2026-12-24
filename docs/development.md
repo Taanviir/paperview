@@ -54,7 +54,7 @@ Releases ship a zip, not a single-file portable exe. A single exe has to unpack 
 | Path | What's in it |
 | --- | --- |
 | `src/main.js` | The Electron main process: the window, reading and listing files, file actions, printing, PDF export and the theme. |
-| `src/search.js` | Searching inside files: the text of Word documents, slides, spreadsheets and text files. Also used by the test. |
+| `src/search.js` | Searching inside files: the text of Word documents, slides, spreadsheets and text files. In WSL, `grep` first says which text files hold the words, so only those are read through the slow bridge to Windows. Also used by the test. |
 | `src/walk.js` | Reading folder trees, nearest folders first. Also used by the test. |
 | `src/git.js` | What changed in a Git repository, and files as they were. Also used by the test. |
 | `src/wsl.js` | Running programs inside WSL, where reading many files is far faster than from Windows. |

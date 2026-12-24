@@ -4,7 +4,8 @@
 const fs = require('fs/promises');
 const path = require('path');
 const JSZip = require('jszip');
-const { kindOf, looksBinary, EDIT_LIMIT } = require('./renderer/file-types.js');
+const { kindOf, looksBinary, showLimit } = require('./renderer/file-types.js');
+const { inWsl, holdingInWsl } = require('./wsl.js');
 
 const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 const decode = (s) => s.replace(/&(#x[0-9a-f]+|#\d+|\w+);/gi, (m, e) =>
@@ -19,15 +20,17 @@ const byNumber = (a, b) => Number(/(\d+)\.xml$/.exec(a)?.[1]) - Number(/(\d+)\.x
 
 // The text of a file, a line per paragraph, slide line or cell; null for kinds that have none
 // to read here.
+const PLAIN = ['txt', 'md', 'markdown', 'html', 'htm', 'csv', 'tsv', 'svg'];
+const extOf = (file) => path.extname(file).slice(1).toLowerCase();
 async function textOf(file) {
-  const ext = path.extname(file).slice(1).toLowerCase();
-  if (['txt', 'md', 'markdown', 'html', 'htm', 'csv', 'tsv', 'svg'].includes(ext)) {
+  const ext = extOf(file);
+  if (PLAIN.includes(ext)) {
     const b = await fs.readFile(file);
     if (b[0] === 0xff && b[1] === 0xfe) return b.subarray(2).toString('utf16le');
     return b.toString('utf8');
   }
   if (kindOf(file) === 'other') {
-    if ((await fs.stat(file)).size > EDIT_LIMIT) return null;
+    if ((await fs.stat(file)).size > showLimit(file)) return null;
     const b = await fs.readFile(file);
     return looksBinary(b) ? null : b.toString('utf8');
   }
@@ -51,14 +54,18 @@ async function textOf(file) {
 
 // Lines of text that hold the query, ignoring case, with a little either side.
 function matches(text, query, max = 3) {
-  const q = query.toLowerCase();
   const out = [];
-  const lines = text.split(/\r?\n/);
-  for (let i = 0; i < lines.length && out.length < max; i++) {
-    const at = lines[i].toLowerCase().indexOf(q);
-    if (at < 0) continue;
-    const from = Math.max(0, at - 50);
-    out.push({ line: i + 1, before: (from ? '…' : '') + lines[i].slice(from, at).trimStart(), match: lines[i].substr(at, q.length), after: lines[i].slice(at + q.length, at + q.length + 70) });
+  // The whole text at once, as ripgrep does: lines matter only around a match, and most files have none.
+  const wanted = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+  let line = 1, counted = 0;
+  for (let m; out.length < max && (m = wanted.exec(text));) {
+    const at = m.index, start = text.lastIndexOf('\n', at) + 1, after = at + m[0].length;
+    let end = text.indexOf('\n', after);
+    if (end < 0) end = text.length;
+    for (let n; (n = text.indexOf('\n', counted)) >= 0 && n < at; counted = n + 1) line++;
+    const from = Math.max(start, at - 50);
+    out.push({ line, before: (from > start ? '…' : '') + text.slice(from, at).trimStart(), match: m[0], after: text.slice(after, Math.min(end, after + 70)).replace(/\r$/, '') });
+    wanted.lastIndex = end + 1;  // one for each line
   }
   return out;
 }
@@ -104,11 +111,29 @@ async function cachedText(file, search) {
   return entry.text;
 }
 
+// The files worth opening. Of those in WSL that are plain text, only the ones Linux finds it in:
+// through the bridge, opening each takes thousands of times longer than looking inside it.
+async function worthOpening(files, query) {
+  const there = new Map();  // distribution -> its files
+  for (const f of files) {
+    const where = (PLAIN.includes(extOf(f)) || kindOf(f) === 'other') && inWsl(f);
+    if (where) there.has(where.distro) ? there.get(where.distro).push(f) : there.set(where.distro, [f]);
+  }
+  const without = new Set();
+  await Promise.all([...there.values()].map(async (some) => {
+    if (some.length < 20) return;  // asking takes longer
+    const holding = await holdingInWsl(some, query).catch(() => null);
+    if (holding) for (const f of some) if (!holding.has(f)) without.add(f);
+  }));
+  return without.size ? files.filter((f) => !without.has(f)) : files;
+}
+
 // Each file with lines that hold the query, in the order given. Stops after maxFiles hits.
 async function search(files, query, { maxFiles = 200, allowed = async () => true } = {}) {
   const found = [];
   const id = ++kept.search;
   clearTimeout(kept.timer);
+  files = await worthOpening(files, query);
   let next = 0;
   const work = async () => {
     while (next < files.length && found.length < maxFiles) {
