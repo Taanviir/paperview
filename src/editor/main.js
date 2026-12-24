@@ -6,7 +6,7 @@ const { WebContentsView, app, ipcMain, dialog } = require('electron');
 const { createHash } = require('crypto');
 const fs = require('fs/promises');
 const path = require('path');
-const { OTHER_LIMIT, looksBinary } = require('../renderer/file-types.js');
+const { EDIT_LIMIT, looksBinary } = require('../renderer/file-types.js');
 const { decode, encode, describe } = require('./text-file.js');
 const { Backups } = require('./backups.js');
 
@@ -25,7 +25,7 @@ const plain = (e) => (['EACCES', 'EPERM', 'EROFS'].includes(e.code) ? 'Windows d
 
 async function read(p) {
   const st = await fs.stat(p);
-  if (st.size > OTHER_LIMIT) throw new Error('Files over 2 MB can\'t be edited here.');
+  if (st.size > EDIT_LIMIT) throw new Error('Files over 2 MB can\'t be edited here.');
   const bytes = await fs.readFile(p);
   const r = !looksBinary(bytes) && decode(bytes);
   // Told apart by trying: if the text doesn't turn back into the same bytes, saving it would

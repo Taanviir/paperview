@@ -30,7 +30,7 @@ function updateTools() {
   const file = Boolean(state.path) && !browsing();
   const can = (file && CAN[state.kind]) || {};
   const editable = file && canEdit();
-  $('btn-edit').hidden = !editable;
+  $('btn-edit').hidden = !editable || state.data.length > FileTypes.EDIT_LIMIT;
   $('btn-diff').hidden = !file || kindOfChange(state.path) !== 'edited' || state.kind === 'media' || editActive();
   $('btn-diff').textContent = wantsDiff(state.path) ? 'Show file' : 'Show changes';
   $('btn-save').hidden = !can.save || !state.stamps.length;

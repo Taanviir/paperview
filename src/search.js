@@ -4,7 +4,7 @@
 const fs = require('fs/promises');
 const path = require('path');
 const JSZip = require('jszip');
-const { kindOf, looksBinary, OTHER_LIMIT } = require('./renderer/file-types.js');
+const { kindOf, looksBinary, EDIT_LIMIT } = require('./renderer/file-types.js');
 
 const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 const decode = (s) => s.replace(/&(#x[0-9a-f]+|#\d+|\w+);/gi, (m, e) =>
@@ -27,7 +27,7 @@ async function textOf(file) {
     return b.toString('utf8');
   }
   if (kindOf(file) === 'other') {
-    if ((await fs.stat(file)).size > OTHER_LIMIT) return null;
+    if ((await fs.stat(file)).size > EDIT_LIMIT) return null;
     const b = await fs.readFile(file);
     return looksBinary(b) ? null : b.toString('utf8');
   }

@@ -75,6 +75,7 @@ Releases ship a zip, not a single-file portable exe. A single exe has to unpack 
 | `src/renderer/docx-edit.js` | Writes items into a .docx as floating pictures. Also used by the test. |
 | `src/renderer/pdf-place.js` | Where an item shown on a PDF page goes in the PDF. Also used by the test. |
 | `src/renderer/diff.js` | The word diff behind Compare. Also used by the test. |
+| `src/renderer/json-layout.js` | Lays out JSON written as one long line. Also used by the test. |
 | `src/renderer/file-types.js` | The file types Paperview draws, and telling text from data for the rest. Used by `src/main.js`, the page and the installer. |
 | `build/` | The icon, the build script and its helpers, and `windows/install.ps1`, which `pnpm install:win` runs. |
 | `patches/` | Fixes to two libraries, applied by pnpm. pptx-renderer left out chart labels written as multi-level lists (as pptxgenjs writes them), and now lets `renderPptx` decide when each slide is drawn. docx-preview laid out tab stops on a half-second timer; now `renderDocx` runs that step itself, so nothing waits. It also takes a zip that's already open, so a file is unzipped once. |
@@ -86,6 +87,7 @@ Releases ship a zip, not a single-file portable exe. A single exe has to unpack 
 | `test/names.test.js` | No two of the page's scripts use the same name. |
 | `test/picker-paths.test.js` | Typed Windows and Linux paths lead to the right folders. |
 | `test/diff.test.js` | The word diff finds what was removed and added. |
+| `test/json-layout.test.js` | Laying out JSON changes only the space in it, also when it's cut short. |
 | `test/file-types.test.js` | Text and data are told apart. |
 | `test/text-file.test.js` | Saving a text file keeps its encoding and line endings. |
 | `test/walk.test.js` | Folder trees are read nearest first, and a folder is found by letters of its name. |
@@ -105,7 +107,7 @@ Releases ship a zip, not a single-file portable exe. A single exe has to unpack 
 - Word documents: [docx-preview](https://github.com/VolodymyrBaydalka/docxjs).
 - Slides: [pptx-renderer](https://github.com/aiden0z/pptx-renderer), loaded on demand from its standalone browser build. `package.json` leaves its other builds and ECharts (60 MB) out of the package, since the standalone build bundles what it needs.
   Every slide has its place at once, but only the first two are read and drawn before the deck shows. The rest follow as they come into view or while the user pauses, and Find, Compare and Export PDF wait for all of them.
-- Text and code: blocks of about 8,000 characters, of which the browser lays out only the ones in view. A line longer than that, as in minified JSON, is cut where it wraps. Long code shows plain first, and `color-worker.js` works out its colours beside the page.
+- Text and code: blocks of about 8,000 characters, of which the browser lays out only the ones in view. A line longer than that, as in minified code, is cut between words. JSON on one line is laid out first (`json-layout.js`). Long code shows plain first, and `color-worker.js` works out its colours beside the page.
 - PDFs: [PDF.js](https://mozilla.github.io/pdf.js/). Every page is laid out from its size at once, but drawn only as it scrolls near, at exactly the size it's shown, and again after a zoom. `line()` in `draw-pdf.js` lines each drawing up with the screen's pixels, which keeps small text and thin lines sharp. A text layer over each page makes the text selectable. Save PDF writes the items onto the original file with [pdf-lib](https://pdf-lib.js.org).
 - Spreadsheets: [SheetJS](https://sheetjs.com), drawn as HTML tables, one for every 100 rows, so the browser can skip laying out the ones out of view. `sheet-worker.js` reads them in a worker, one sheet at a time, so a big workbook doesn't freeze the window. SheetJS gives the text but not how cells look, so `sheet-look.mjs` reads that from the file's own XML. The npm `xlsx` package is stuck at 0.18.5 with known security bugs, so `package.json` takes SheetJS from its own CDN.
 - Images: the browser's own decoder.

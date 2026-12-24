@@ -24,7 +24,7 @@
 
   // The icon for a file: its kind's, or for the rest, what its name says it is.
   const LOOKS = {
-    code: 'js mjs cjs jsx ts tsx py ipynb rb go rs c h cc cpp hpp cs java kt swift php lua r sql sh bash zsh ps1 bat cmd css scss less vue svelte astro json jsonc yaml yml toml xml ini conf cfg env html htm'.split(' '),
+    code: 'js mjs cjs jsx ts mts cts tsx py ipynb rb go rs c h cc cpp hpp cs java kt swift php lua r sql sh bash zsh ps1 bat cmd css scss less vue svelte astro json jsonc yaml yml toml xml ini conf cfg env html htm'.split(' '),
     text: 'log rtf doc odt srt vtt tex rst'.split(' '),
     archive: 'zip 7z rar tar gz tgz bz2 xz zst cab iso'.split(' '),
     program: 'exe msi msix appx dll apk dmg deb rpm'.split(' '),
@@ -35,8 +35,15 @@
     return Object.keys(LOOKS).find((k) => LOOKS[k].includes(extOf(name))) || 'other';
   }
 
-  // Of an 'other' file, only this much is read: it could be a disk image.
-  const OTHER_LIMIT = 2 * 1024 * 1024;
+  // How much of a text shows. One whose name doesn't say it's text could be a disk image, and
+  // Markdown is drawn all at once.
+  const MB = 1024 * 1024;
+  function showLimit(name) {
+    if (['md', 'markdown'].includes(extOf(name))) return 5 * MB;
+    return kindOf(name) !== 'other' || ['code', 'text'].includes(iconOf(name)) ? 20 * MB : 2 * MB;
+  }
+  // Larger files can't be edited, and aren't searched.
+  const EDIT_LIMIT = 2 * MB;
 
   // Whether bytes are something other than text, going by the start as git does: text has no
   // zero bytes (UTF-16 does, but says so with its first two) and few control characters.
@@ -50,5 +57,5 @@
     }
     return odd > n / 10;
   }
-  return { KINDS, ALL_EXTS, TEXT_EXTS, OTHER_LIMIT, extOf, kindOf, iconOf, looksBinary };
+  return { KINDS, ALL_EXTS, TEXT_EXTS, EDIT_LIMIT, showLimit, extOf, kindOf, iconOf, looksBinary };
 });

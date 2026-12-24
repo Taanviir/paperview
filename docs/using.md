@@ -17,7 +17,7 @@ Paperview opens:
 | Music and sound | .mp3, .m4a, .aac, .wav, .flac, .ogg, .opus | No, for listening |
 | Any other text | code, JSON, logs, settings files | No, for reading |
 
-Any other file opens as text, with code in its language's colours. Of a big one, the first 2 MB show. A file that holds data instead of text, such as a program or a zip, shows a page saying so, with a button to find it in Explorer. That includes old .doc and .ppt files. Old .xls files do open, since the spreadsheet reader handles them.
+Any other file opens as text, with code in its language's colours. JSON written as one long line is laid out so you can read it; the file itself stays as it is. Of a very big file only the start shows, and a note at the top says so: 20 MB of code, logs and other text, 5 MB of Markdown, and 2 MB when its name doesn't say what it is. A file that holds data instead of text, such as a program or a zip, shows a page saying so, with a button to find it in Explorer. That includes old .doc and .ppt files. Old .xls files do open, since the spreadsheet reader handles them.
 
 Press Ctrl+O, or click the folder's name in the sidebar and pick **Open**, and type a few letters of a folder's name to go there, wherever it is: `hack`, Enter. Several words can come from anywhere in its path, such as `hackathon studio`. It finds folders in your home folder, on Windows and in the WSL distributions you've used, and beside any folder you opened before. Folders you opened before come first.
 

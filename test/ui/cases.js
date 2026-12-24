@@ -119,19 +119,48 @@ module.exports = ({ main, pageAt, wait, docs, repo, userData, answerQuestions, f
       }
     },
 
-    'a file that is one huge line opens in pieces, and copies as it is': async () => {
-      const data = JSON.stringify({ note: 'a < b && c > "d"', list: Array.from({ length: 9000 }, (_, i) => [i, 'item ' + i]) });
-      fs.writeFileSync(path.join(docs, 'more', 'one line.json'), data);
+    'a file that is one huge line opens in pieces cut between words, and copies as it is': async () => {
+      const data = 'const all = ' + JSON.stringify({ note: 'a < b && c > "d"', list: Array.from({ length: 9000 }, (_, i) => [i, 'item ' + i + ' of them']) });
+      fs.writeFileSync(path.join(docs, 'more', 'one line.js'), data);
       try {
-        await main.js(`openPath(${JSON.stringify(path.join(docs, 'more', 'one line.json'))})`);
+        await main.js(`openPath(${JSON.stringify(path.join(docs, 'more', 'one line.js'))})`);
         await main.until("document.querySelectorAll('.text-block').length > 10");
         assert(await main.js("[...document.querySelectorAll('.text-block')].every((b) => b.textContent.length <= 8200)"), 'no piece is large');
+        const cut = "[...document.querySelectorAll('.text-block')].slice(0, -1).every((b) => b.textContent.endsWith(' '))";
+        assert(await main.js(cut), 'no word is split');
+        await main.until("document.querySelector('.text-block:last-child .hljs-string')", 'the colours');
+        assert(await main.js(cut), 'nor with the colours');
         const text = await main.js("(() => { const p = document.querySelector('.pv-text pre'); const r = new Range(); r.selectNodeContents(p); getSelection().removeAllRanges(); getSelection().addRange(r); const d = new DataTransfer(); p.dispatchEvent(new ClipboardEvent('copy', { clipboardData: d, bubbles: true, cancelable: true })); getSelection().removeAllRanges(); return d.getData('text/plain'); })()");
         assert(text === data, 'the copy is the file');
         assert.equal(await main.js("findRanges('item 8999').length"), 1);
       } finally {
         await open('notes.txt');
-        fs.rmSync(path.join(docs, 'more', 'one line.json'));
+        fs.rmSync(path.join(docs, 'more', 'one line.js'));
+      }
+    },
+
+    'JSON on one line is laid out, and only a file that can be edited offers it': async () => {
+      const small = path.join(docs, 'more', 'one line.json'), big = path.join(docs, 'more', 'big.json'), odd = path.join(docs, 'more', 'big.odd');
+      const data = JSON.stringify({ name: 'Ada', tags: ['a', 'b'], big: 1.5, list: [{ id: 1, note: 'x'.repeat(90) }] });
+      fs.writeFileSync(small, data);
+      fs.writeFileSync(big, JSON.stringify(Array.from({ length: 30000 }, (_, i) => ({ id: i, text: 'number ' + i + ' ' + 'y'.repeat(80) }))));
+      fs.writeFileSync(odd, 'a line of text\n'.repeat(150000));
+      const show = (p) => main.js(`openPath(${JSON.stringify(p)})`);
+      try {
+        await show(small);
+        assert.equal(await main.js("document.querySelector('.pv-text pre').textContent"), JSON.stringify(JSON.parse(data), null, 2).replace(/\[\s+"a",\s+"b"\s+\]/, '["a", "b"]'));
+        assert(await main.js(shown('btn-edit')));
+        assert.equal(fs.readFileSync(small, 'utf8'), data, 'the file is as it was');
+        await show(big);
+        assert(await main.js("document.querySelector('.pv-text pre').textContent.endsWith('\\n  }\\n]')"), 'all of it shows');
+        assert(!(await main.js(shown('btn-edit'))), 'too large to edit');
+        assert(!(await main.js("document.querySelector('.text-cut')")));
+        await show(odd);
+        assert.equal(await main.js("document.querySelector('.pv-text').firstElementChild.textContent"), 'Only the first 2 MB of this file is shown.');
+      } finally {
+        await open('notes.txt');
+        for (const p of [small, big, odd]) fs.rmSync(p);
+        await main.js('rereadFolder()');
       }
     },
 

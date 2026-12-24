@@ -311,8 +311,6 @@ async function renderImage(bytes, host, path, rotation) {
 
 // ---------- text and Markdown ----------
 
-const MAX_TEXT = 5 * 1024 * 1024;
-
 // UTF-8 unless the file starts with a UTF-16 byte-order mark, or isn't valid UTF-8: then
 // Western Windows text, which older programs still write.
 function decodeText(bytes) {
@@ -328,14 +326,17 @@ function decodeText(bytes) {
 let markdownIt;
 async function renderText(bytes, host, path) {
   if (FileTypes.looksBinary(bytes)) return renderCannotShow(host, path);
-  const max = kindOf(path) === 'other' ? FileTypes.OTHER_LIMIT : MAX_TEXT;
+  const max = FileTypes.showLimit(path);
   let text = decodeText(bytes.subarray(0, max));
-  if (bytes.length > max) text += `\n\n[Only the first ${max / 1024 / 1024} MB is shown.]`;
+  if (extOf(path) === 'json') text = JsonLayout.layout(text) ?? text;
   const page = document.createElement('div');
   page.className = 'pv-page pv-text';
   const stack = document.createElement('div');
   stack.className = 'pv-stack';
   stack.append(page);
+  if (bytes.length > max) {
+    page.append(Object.assign(document.createElement('p'), { className: 'text-cut', textContent: `Only the first ${max / 1024 / 1024} MB of this file is shown.` }));
+  }
   // Web pages show as source: drawing them would run their scripts. Open in browser runs them.
   if (!['md', 'markdown'].includes(extOf(path))) {
     const pre = document.createElement('pre');
@@ -389,14 +390,14 @@ function colorAside(text, ext) {
 // first, and the colours follow too.
 const BLOCK_CHARS = 8000;
 
-// Coloured code cut every `size` characters, counting what shows: a tag is nothing, an entity one.
-function cutHtml(html, size) {
+// Coloured code cut into pieces of these sizes, counting what shows: a tag is nothing, an entity one.
+function cutHtml(html, sizes) {
   const out = [];
-  let piece = '', room = size;
+  let piece = '', room = sizes[0];
   for (const [part] of html.matchAll(/<[^>]+>|&[^;]+;|[^<&]+/g)) {
     if (part[0] === '<') { piece += part; continue; }
     for (let at = 0; at < part.length;) {
-      if (!room) { out.push(piece); piece = ''; room = size; }
+      if (!room) { out.push(piece); piece = ''; room = sizes[out.length]; }
       const take = part[0] === '&' ? part.length : Math.min(room, part.length - at);
       piece += part.slice(at, at + take);
       room -= part[0] === '&' ? 1 : take;
@@ -410,9 +411,19 @@ function textInBlocks(pre, text, ext) {
   const font = document.createElement('canvas').getContext('2d');
   font.font = '13px Consolas, "Cascadia Mono", monospace';
   const perLine = Math.max(20, Math.floor(708 / font.measureText('0').width));  // the page's width inside its margins
-  // A line can be the whole file, as in minified JSON. Those go in pieces of whole rows, cut
-  // where they wrap anyway, each a block of its own.
+  // A line can be the whole file, as in minified code. Those go in pieces, each a block of its
+  // own, cut after a space if there's one in the last row.
   const longest = Math.ceil(BLOCK_CHARS / 2 / perLine) * perLine;
+  const piecesOf = (line) => {
+    const pieces = [];
+    for (let at = 0; at < line.length;) {
+      const whole = line.slice(at, at + longest);
+      const space = at + longest < line.length ? whole.lastIndexOf(' ') + 1 : 0;
+      pieces.push(space > longest - perLine ? whole.slice(0, space) : whole);
+      at += pieces.at(-1).length;
+    }
+    return pieces;
+  };
   const isLong = (line) => line.length > longest * 2;
   const end = (i) => (i < lines.length - 1 ? '\n' : '');
   const spans = [];  // for each block: the lines it holds, or the piece of one
@@ -428,10 +439,11 @@ function textInBlocks(pre, text, ext) {
   for (let from = 0; from < lines.length;) {
     const line = lines[from];
     if (isLong(line)) {
-      for (let n = 0; n * longest < line.length; n++) {
-        const part = line.slice(n * longest, (n + 1) * longest);
-        add(part + ((n + 1) * longest < line.length ? '' : end(from)), Math.ceil(part.length / perLine), { from, piece: n, last: (n + 1) * longest >= line.length });
-      }
+      const pieces = piecesOf(line), sizes = pieces.map((p) => p.length);
+      pieces.forEach((part, n) => {
+        const last = n === pieces.length - 1;
+        add(part + (last ? end(from) : ''), Math.ceil(part.length / perLine), { from, piece: n, last, sizes });
+      });
       from++;
       continue;
     }
@@ -450,8 +462,8 @@ function textInBlocks(pre, text, ext) {
     const shown = html.split('\n');
     let open = [], cut = [];  // the colour tags the next block starts inside of; the line being cut
     for (let i = 0; i < blocks.length; i++) {
-      const { from, to, piece, last } = spans[i];
-      if (piece === 0) cut = cutHtml(shown[from], longest);
+      const { from, to, piece, last, sizes } = spans[i];
+      if (piece === 0) cut = cutHtml(shown[from], sizes);
       const part = piece === undefined ? shown.slice(from, to).join('\n') + end(to - 1) : cut[piece] + (last ? end(from) : '');
       const before = open.join('');
       open = [...open];
@@ -464,7 +476,7 @@ function textInBlocks(pre, text, ext) {
     }
   });
 
-  // As the file has it: a copy across blocks would otherwise get a line break at each.
+  // As it shows: a copy across blocks would otherwise get a line break at each.
   pre.addEventListener('copy', (e) => {
     const picked = getSelection();
     if (!picked.rangeCount || !pre.contains(picked.getRangeAt(0).commonAncestorContainer)) return;
@@ -473,7 +485,7 @@ function textInBlocks(pre, text, ext) {
   });
   pre.replaceChildren(...blocks);
 
-  const left = new Set(blocks.filter((_b, i) => spans[i].piece === undefined));  // a piece's height is known
+  const left = new Set(blocks);
   const measure = (el) => {
     if (!left.delete(el)) return;
     el.style.contentVisibility = 'visible';

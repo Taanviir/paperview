@@ -127,7 +127,7 @@ ipcMain.handle('set-theme', (_e, theme) => {
 // The app's folder: src/ plus the node_modules the page loads from.
 const APP_URL = pathToFileURL(path.join(__dirname, '..')).href + '/';
 
-const { kindOf, OTHER_LIMIT } = require('./renderer/file-types.js');
+const { kindOf, showLimit } = require('./renderer/file-types.js');
 
 const exists = (p) => { try { return Boolean(statSync(p)); } catch { return false; } };
 const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return false; } };
@@ -332,7 +332,7 @@ ipcMain.handle('read-file', async (_e, p) => {
   await mustAllow(p);
   const kind = kindOf(p);
   // A video is streamed as it plays (src/media.js), so here it only has to be there.
-  const data = kind === 'media' ? await fs.access(p) : kind === 'other' ? await readStart(p, OTHER_LIMIT + 1) : await fs.readFile(p);
+  const data = kind === 'media' ? await fs.access(p) : kind === 'other' ? await readStart(p, showLimit(p) + 1) : await fs.readFile(p);
   lastRead = p;
   addRecent(p);
   return data;
@@ -344,7 +344,7 @@ ipcMain.handle('read-ahead', async (_e, p, max) => {
   if (kindOf(p) === 'media' || !(await reaches(p))) return null;
   const st = await fs.stat(p).catch(() => null);
   if (!st?.isFile() || st.size > max) return null;
-  return { stamp: stampOf(st), data: kindOf(p) === 'other' ? await readStart(p, OTHER_LIMIT + 1) : await fs.readFile(p) };
+  return { stamp: stampOf(st), data: kindOf(p) === 'other' ? await readStart(p, showLimit(p) + 1) : await fs.readFile(p) };
 });
 ipcMain.handle('open-ahead', async (_e, p, stamp) => {
   await mustAllow(p);
