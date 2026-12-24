@@ -1,6 +1,6 @@
 // Runs inside Electron: starts Paperview as usual, then uses its window with real clicks and
 // keys, and writes what happened to report.txt. See run.mjs.
-const { app, dialog, nativeImage, webContents } = require('electron');
+const { app, BrowserWindow, dialog, nativeImage, webContents } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
@@ -9,6 +9,9 @@ const report = (line) => fs.appendFileSync(path.join(config.out, 'report.txt'), 
 app.setPath('userData', config.userData);
 // The window sits off the screen, where Chromium would otherwise stop drawing it.
 for (const s of ['mute-audio', 'disable-renderer-backgrounding', 'disable-backgrounding-occluded-windows']) app.commandLine.appendSwitch(s);
+
+// It leaves the keyboard to the window in use: keys typed there would otherwise go to a test.
+BrowserWindow.prototype.show = BrowserWindow.prototype.showInactive;
 
 const errors = [];   // anything any page logged as an error during the test
 const asked = [];    // questions Windows would have shown

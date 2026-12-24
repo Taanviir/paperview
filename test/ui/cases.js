@@ -113,7 +113,7 @@ module.exports = ({ main, pageAt, wait, docs, repo, userData, answerQuestions, f
         await open('notes.txt');
       } finally {
         // Windows lets go of them only if the player has.
-        fs.rmSync(path.join(docs, 'clips'), { recursive: true });
+        fs.rmSync(path.join(docs, 'clips'), { recursive: true, maxRetries: 10, retryDelay: 100 });
         await main.key('F5');
         await main.until(`!${row('long.wav')}`, 'the list to be as it was');
       }
@@ -720,7 +720,7 @@ module.exports = ({ main, pageAt, wait, docs, repo, userData, answerQuestions, f
         await main.js('setSidebar(true)');
       } finally {
         await open('notes.txt');
-        fs.rmSync(path.join(docs, 'far'), { recursive: true });
+        fs.rmSync(path.join(docs, 'far'), { recursive: true, maxRetries: 10, retryDelay: 100 });
         await main.key('F5');
         await wait(300);
       }
@@ -952,7 +952,7 @@ module.exports = ({ main, pageAt, wait, docs, repo, userData, answerQuestions, f
         assert.deepEqual(await find('بيانات'), [['arabic.txt', '1']]);
         for (const q of ['$HOME', '-e needle', '"needle"', 'a.b']) assert.deepEqual(await find(q), q === '"needle"' ? [["it's $HOME `x`.json", '1']] : [], q);
       } finally {
-        fs.rmSync(many, { recursive: true });
+        fs.rmSync(many, { recursive: true, maxRetries: 10, retryDelay: 100 });
       }
     },
 
