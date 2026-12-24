@@ -15,7 +15,7 @@ function applyZoom(z = state.zoom, x = viewer.clientWidth / 2, y = 0) {
   const left = (viewer.scrollLeft + x) / old;
   const top = (viewer.scrollTop + y - centerPad()) / old;
   state.zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z));
-  if (state.kind !== 'sheet') docEl.style.zoom = '';
+  if (!sticks()) docEl.style.zoom = '';
   docEl.style.transform = `scale(${state.zoom / (Number(docEl.style.zoom) || 1)})`;
   showZoom();
   centre();
@@ -25,7 +25,7 @@ function applyZoom(z = state.zoom, x = viewer.clientWidth / 2, y = 0) {
   docEl.classList.toggle('zooming', state.kind === 'sheet' && viewer.scrollTop + viewer.scrollLeft > 0);
   clearTimeout(zoomedTimer);
   zoomedTimer = setTimeout(() => {
-    if (state.kind === 'sheet') settleSheet();
+    if (sticks()) settleZoom();
     state.view?.onZoom?.();
   }, 150);
 }
@@ -37,10 +37,11 @@ function showZoom() {
   $('btn-fit').textContent = says;
 }
 
-// A sheet's header cells stick to the edges, and scaled they stick in the wrong place. So
-// once a zoom ends, a sheet takes CSS zoom after all (its cells don't wrap). Not at each
+// What sticks to the edges, a sheet's headings and code's line numbers, sticks in the wrong
+// place scaled. So once a zoom ends, those take CSS zoom after all (their text doesn't wrap). Not at each
 // step: 5,000 rows take up to a second to lay out. Until then the headers are hidden.
-function settleSheet() {
+const sticks = () => state.kind === 'sheet' || (Boolean(state.view?.code) && !compare);
+function settleZoom() {
   const height = () => docEl.getBoundingClientRect().height;
   const middle = viewer.clientHeight / 2;
   const at = (viewer.scrollTop + middle) / height();
@@ -85,7 +86,7 @@ function fitZoom() {
   const all = pages();
   const both = docEl.querySelector('.pv-compare');
   if (both) return Math.max(MIN_ZOOM, Math.min(1.5, (viewer.clientWidth - 32) / both.scrollWidth));
-  if (!all.length || state.kind === 'sheet') return 1;
+  if (!all.length || sticks()) return 1;
   const widest = Math.max(...all.map((p) => p.offsetWidth));
   const z = (viewer.clientWidth - 48) / widest;
   if (['text', 'html', 'other'].includes(state.kind)) return Math.max(MIN_ZOOM, Math.min(1, z));

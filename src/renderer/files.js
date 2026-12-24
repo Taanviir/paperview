@@ -28,6 +28,7 @@ function closeMenu() {
 // likely opened for. Saving shows once there's something to save; the rest is under More.
 function updateTools() {
   const file = Boolean(state.path) && !browsing();
+  document.body.classList.toggle('code-file', file && Boolean(state.view?.code) && !compare);
   const can = (file && CAN[state.kind]) || {};
   const editable = file && canEdit();
   $('btn-edit').hidden = !editable || state.data.length > FileTypes.EDIT_LIMIT;

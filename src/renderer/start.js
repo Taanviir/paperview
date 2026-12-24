@@ -136,6 +136,7 @@ document.addEventListener('keydown', (e) => {
   else if (mod && e.shiftKey && k === 'g') { e.preventDefault(); askPage(); }
   else if (mod && k === 'g') { e.preventDefault(); toggleFolder(); }
   else if (mod && !e.shiftKey && k === 'p') { e.preventDefault(); openQuick(); }
+  else if (e.altKey && !mod && k === 'z' && state.view?.code) { e.preventDefault(); toggleCodeWrap(); }
   else if (e.altKey && e.key === 'ArrowUp') { e.preventDefault(); goUp(); }
   else if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); goHistory(e.key === 'ArrowLeft' ? -1 : 1); }
   else if (mod && e.altKey && k === 'h') { e.preventDefault(); showHiddenFolders(); }

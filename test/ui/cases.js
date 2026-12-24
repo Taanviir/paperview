@@ -175,6 +175,59 @@ module.exports = ({ main, pageAt, wait, docs, repo, userData, answerQuestions, f
       }
     },
 
+    'code shows as in an editor, and Edit starts where it was read': async () => {
+      const js = path.join(docs, 'more', 'code.js');
+      const lines = Array.from({ length: 900 }, (_, i) => (i % 5 ? `  const n${i + 1} = ${i + 1};` : `function f${i + 1}() {`));
+      lines[9] = '\tcall("' + 'long '.repeat(60) + '");';
+      fs.writeFileSync(js, lines.join('\n') + '\n');
+      const code = "document.querySelector('.pv-code')";
+      // Where a line's number and its text are, from the top of the page.
+      const at = (n) => main.js(`(() => {
+        const blocks = [...document.querySelectorAll('.text-block')], el = blocks.find((b) => b.dataset.n.split('\\n').includes('${n}'));
+        const row = el.dataset.n.split('\\n').indexOf('${n}') * 20;
+        const { text, range } = textUnder(el), i = text.indexOf('n${n} =');
+        return [row, Math.round((range(i, i + 1).getBoundingClientRect().top - el.getBoundingClientRect().top) / 20) * 20, blocks.length];
+      })()`);
+      try {
+        await main.js(`openPath(${JSON.stringify(js)})`);
+        assert(await main.js(`${code}.scrollWidth > viewer.clientWidth && ${code}.offsetWidth >= viewer.clientWidth`), 'as wide as the window, and its longest line');
+        assert.equal(await main.js("document.querySelector('.text-block').dataset.n.slice(0, 6)"), '1\n2\n3\n');
+        assert.equal(await main.js("[...document.querySelectorAll('.text-block')].map((b) => b.dataset.n).join('').trim().split('\\n').at(-1)"), '900', 'the end of the last line has no number');
+        assert.equal(await main.js("document.querySelector('.pv-code pre').textContent"), lines.join('\n') + '\n', 'the numbers are not in the text');
+        assert(await main.js("document.querySelectorAll('.guide').length") > 10);
+        for (const n of [12, 450, 898]) { const [number, text, blocks] = await at(n); assert.equal(number, text, `line ${n}`); assert(blocks > 1); }
+        await main.key('Alt+z');
+        await main.until(`${code}.classList.contains('wrapped') && viewer.scrollWidth <= viewer.clientWidth`, 'long lines wrapped');
+        await main.until("document.querySelector('.text-block').dataset.n.includes('10\\n\\n')", 'a wrapped line to keep one number');
+        const [number, text] = await at(12);
+        assert.equal(number, text, 'numbers stay beside their lines');
+        await main.key('Alt+z');
+        await main.until(`!${code}.classList.contains('wrapped')`);
+
+        // A click on a number marks its line.
+        await main.js("(() => { const b = document.querySelector('.text-block').getBoundingClientRect(); document.querySelector('.text-block').dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: viewer.getBoundingClientRect().left + 12, clientY: b.top + 45 })); })()");
+        assert.equal(await main.js("document.querySelector('.line-mark').style.top"), '40px');
+
+        // The text is in the same place in the editor, at the line that was at the top.
+        const place = (sel, top) => `(() => { const w = document.createTreeWalker(document.querySelector('${sel}'), NodeFilter.SHOW_TEXT); const r = new Range(); r.selectNodeContents(w.nextNode()); return Math.round(r.getBoundingClientRect().left - ${top}); })()`;
+        const left = await main.js(place('.pv-code pre', 'viewer.getBoundingClientRect().left'));
+        await main.js('void (viewer.scrollTop = 10 + 20 * 149)');
+        await main.key('Ctrl+e');
+        const editor = await pageAt(/editor\/index\.html/);
+        await editor.until("document.querySelector('.cm-content')?.innerText.includes('n152 =')", 'the lines that were in view');
+        assert.equal(await editor.js(place('.cm-line', 0)), left, 'the text stays where it was');
+        await editor.until("/^Line 1(49|50|51),/.test(document.querySelector('.status').innerText)", 'the line that was at the top');
+        await main.js('toggleEdit()');
+        await main.until('!editActive()');
+      } finally {
+        await main.js("localStorage.removeItem('wrapCode')");
+        await open('notes.txt');
+        assert.equal(await main.js("Boolean(document.querySelector('.pv-code')) || document.body.classList.contains('code-file')"), false, 'plain text stays a page');
+        fs.rmSync(js);
+        await main.js('rereadFolder()');
+      }
+    },
+
     'a workbook changes sheets': async () => {
       await open('book.xlsx');
       await main.click("[...document.querySelectorAll('.sheet-tabs button')].find((b) => b.textContent === 'Income')");

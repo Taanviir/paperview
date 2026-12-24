@@ -33,7 +33,7 @@ async function startEditing() {
   endPresent();
   endCompare();
   closeFind();
-  const problem = await busy(window.api.editOpen(path));
+  const problem = await busy(window.api.editOpen(path, state.view?.code?.line()));
   if (problem) return toast(problem, 6000);
   edit.files.set(path, { dirty: false });
   if (path !== state.path) return void endEditing(path);  // another file is open by now

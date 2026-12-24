@@ -228,9 +228,11 @@ $('take-disk').onclick = () => { const text = files.get(shown).conflict; endConf
 // ---------- asked by the main process ----------
 
 const answers = {
-  async open(path, text, format, raw) {
-    const state = await makeState(path, text, raw);
-    Object.assign(files.get(path), { state, saved: state.doc, format, conflict: undefined, isDirty: false });
+  async open(path, text, format, raw, line) {
+    let state = await makeState(path, text, raw);
+    const saved = state.doc, from = saved.line(Math.min(line, saved.lines)).from;
+    if (from) state = state.update({ selection: { anchor: from } }).state;
+    Object.assign(files.get(path), { state, saved, place: from ? CM.EditorView.scrollIntoView(from, { y: 'start', yMargin: 0 }) : undefined, format, conflict: undefined, isDirty: false });
   },
   // text: the edits. disk: what's saved now, if that isn't what they were made on.
   restore(path, text, disk) {

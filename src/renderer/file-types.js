@@ -35,6 +35,11 @@
     return Object.keys(LOOKS).find((k) => LOOKS[k].includes(extOf(name))) || 'other';
   }
 
+  // Files read as an editor shows them, with line numbers and long lines left whole. The others are
+  // for reading, and show as a page.
+  const isCode = (name) => ['html', 'other'].includes(kindOf(name))
+    && (iconOf(name) === 'code' || ['log', 'jsonl', 'diff', 'patch', 'lock'].includes(extOf(name)) || /(^|[\\/])(\.[^\\/.]+(rc|ignore|attributes|config)?|makefile|dockerfile|justfile|cmakelists\.txt)$/i.test(name));
+
   // How much of a text shows. One whose name doesn't say it's text could be a disk image, and
   // Markdown is drawn all at once.
   const MB = 1024 * 1024;
@@ -57,5 +62,5 @@
     }
     return odd > n / 10;
   }
-  return { KINDS, ALL_EXTS, TEXT_EXTS, EDIT_LIMIT, showLimit, extOf, kindOf, iconOf, looksBinary };
+  return { KINDS, ALL_EXTS, TEXT_EXTS, EDIT_LIMIT, showLimit, extOf, kindOf, iconOf, isCode, looksBinary };
 });

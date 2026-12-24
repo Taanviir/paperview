@@ -381,7 +381,8 @@ async function renderText(bytes, host, path) {
   if (FileTypes.looksBinary(bytes)) return renderCannotShow(host, path);
   const max = FileTypes.showLimit(path);
   let text = decodeText(bytes.subarray(0, max));
-  if (extOf(path) === 'json') text = JsonLayout.layout(text) ?? text;
+  const laid = extOf(path) === 'json' && JsonLayout.layout(text);
+  if (laid) text = laid;
   const page = document.createElement('div');
   page.className = 'pv-page pv-text';
   const stack = document.createElement('div');
@@ -393,6 +394,14 @@ async function renderText(bytes, host, path) {
   // Web pages show as source: drawing them would run their scripts. Open in browser runs them.
   if (!['md', 'markdown'].includes(extOf(path))) {
     const pre = document.createElement('pre');
+    if (text && FileTypes.isCode(path)) {
+      const now = text.length <= BLOCK_CHARS * 3 && await colorCode(text, extOf(path)).catch(() => null);
+      page.classList.add('pv-code');
+      stack.classList.add('code-stack');
+      page.append(pre);
+      host.append(stack);
+      return codeInBlocks(pre, text, extOf(path), now, !laid);
+    }
     const long = text.length > BLOCK_CHARS * 3;
     const colored = !long && extOf(path) !== 'txt' && await colorCode(text, extOf(path)).catch(() => null);
     page.append(pre);
@@ -463,7 +472,9 @@ function cutHtml(html, sizes) {
   }
   return [...out, piece];
 }
-function textInBlocks(pre, text, ext) {
+// ready: the text in colour, if it's known already. made(block, n): called with each block once its
+// text is in, and again once that's in colour.
+function textInBlocks(pre, text, ext, { ready = null, made = () => {}, rowHeight = 19.5 } = {}) {
   const lines = text.split('\n');
   const font = document.createElement('canvas').getContext('2d');
   font.font = '13px Consolas, "Cascadia Mono", monospace';
@@ -489,7 +500,7 @@ function textInBlocks(pre, text, ext) {
     const el = document.createElement('div');
     el.className = 'text-block';
     el.textContent = content;
-    el.style.containIntrinsicHeight = rows * 19.5 + 'px';
+    el.style.containIntrinsicHeight = rows * rowHeight + 'px';
     blocks.push(el);
     spans.push(span);
   };
@@ -514,7 +525,7 @@ function textInBlocks(pre, text, ext) {
   }
 
   let gone = false;
-  colorAside(text, ext).then(async (html) => {
+  const colour = async (html, wait) => {
     if (!html || gone) return;
     const shown = html.split('\n');
     let open = [], cut = [];  // the colour tags the next block starts inside of; the line being cut
@@ -526,12 +537,13 @@ function textInBlocks(pre, text, ext) {
       open = [...open];
       for (const [tag] of part.matchAll(/<span[^>]*>|<\/span>/g)) tag === '</span>' ? open.pop() : open.push(tag);
       // New nodes would drop what's found or selected in the old ones, so that goes first.
-      while (!gone && pre.isConnected && (findOpen() || !getSelection().isCollapsed)) await new Promise((r) => setTimeout(r, 300));
+      while (wait && !gone && pre.isConnected && (findOpen() || !getSelection().isCollapsed)) await new Promise((r) => setTimeout(r, 300));
       if (gone) return;
       blocks[i].innerHTML = before + part + '</span>'.repeat(open.length);
-      if (i % 2) await new Promise((r) => setTimeout(r));
+      made(blocks[i], i);
+      if (wait && i % 2) await new Promise((r) => setTimeout(r));
     }
-  });
+  };
 
   // As it shows: a copy across blocks would otherwise get a line break at each.
   pre.addEventListener('copy', (e) => {
@@ -541,6 +553,9 @@ function textInBlocks(pre, text, ext) {
     e.preventDefault();
   });
   pre.replaceChildren(...blocks);
+  blocks.forEach(made);
+  if (ready) colour(ready, false);
+  else colorAside(text, ext).then((html) => colour(html, true));
 
   const left = new Set(blocks);
   const measure = (el) => {
@@ -552,6 +567,7 @@ function textInBlocks(pre, text, ext) {
   };
   const rest = drawRest(left, measure, pre);
   return {
+    blocks, spans,
     cleanup: () => { gone = true; rest.stop(); },
     // Before going to a place: the real heights around it, not the ones worked out. Measuring
     // the rest in the background would move it again, so that ends.
@@ -575,6 +591,167 @@ function textInBlocks(pre, text, ext) {
       viewer.scrollTop += box.top + at * box.height - viewer.getBoundingClientRect().top;
     },
   };
+}
+
+// ---------- code ----------
+
+const CODE_ROW = 20;  // px, as in style.css and the editor
+// The columns a line takes: a tab goes on to the next fourth, and Chinese and the like take two.
+function columnsOf(line) {
+  let n = 0;
+  for (const c of line) n += c === '\t' ? 4 - (n % 4) : /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6]/.test(c) ? 2 : 1;
+  return n;
+}
+
+// How wide each step of indentation is, going by the steps most lines take.
+function indentStep(lines) {
+  const steps = new Map();
+  let last = 0;
+  for (const line of lines.slice(0, 3000)) {
+    if (!line.trim()) continue;
+    const n = columnsOf(/^\s*/.exec(line)[0]);
+    if (n > last && n - last <= 8) steps.set(n - last, (steps.get(n - last) || 0) + 1);
+    last = n;
+  }
+  return [...steps].sort((a, b) => b[1] - a[1])[0]?.[0] || 0;
+}
+
+const wrapsCode = () => localStorage.getItem('wrapCode') === 'yes';
+function toggleCodeWrap() {
+  localStorage.setItem('wrapCode', wrapsCode() ? 'no' : 'yes');
+  state.view?.code?.wrap();
+}
+
+// Code as an editor shows it. The line numbers are drawn from an attribute of each block, so
+// they're never copied, found or read as text, and cost one string for a hundred lines.
+// asFile: whether its lines are the file's own, which laid out JSON's aren't.
+function codeInBlocks(pre, text, ext, ready, asFile) {
+  const page = pre.parentElement;
+  const lines = text.split('\n');
+  if (lines.length > 1 && !lines.at(-1)) lines.pop();  // the end of the last line isn't a line
+  let cols = 0;
+  for (const line of lines) if (line.length * 4 > cols) cols = Math.max(cols, columnsOf(line));
+  // A line this long is cut into pieces that wrap, and a piece has no number.
+  const whole = lines.every((line) => line.length <= BLOCK_CHARS);
+  page.style.setProperty('--digits', String(lines.length).length);
+  page.style.setProperty('--cols', Math.min(cols, 20000));
+
+  // Faint lines down the levels of indentation, as [level, first line, line after the last] for
+  // each block. An empty line goes on with those both around it have.
+  const step = text.length <= MAX_COLORED ? indentStep(lines) : 0;
+  const levels = !step ? [] : lines.map((line) => (line.trim() ? Math.ceil(columnsOf(/^\s*/.exec(line)[0]) / step) : -1));
+  for (let i = 0; i < levels.length; i++) {
+    if (levels[i] >= 0) continue;
+    let end = i;
+    while (levels[end] === -1) end++;
+    levels.fill(Math.min(levels[i - 1] ?? 0, levels[end] ?? 0), i, end);
+    i = end;
+  }
+  const guides = (from, to) => {
+    const out = [], open = [];
+    for (let i = from; i <= to; i++) {
+      const level = i < to ? levels[i] : 0;
+      while (open.length > level) out.push([open.length - 1, open.pop(), i]);
+      while (open.length < level) open.push(i);
+    }
+    return out;
+  };
+
+  let marked = null, spans = [];
+  const topOf = (el, n) => el.rowTops?.[n] ?? n * CODE_ROW;
+  // Wrapped, a line can take several rows, which only the browser knows.
+  const number = (el, { from, to }) => {
+    const last = Math.min(to, lines.length);
+    let says = '';
+    el.rowTops = null;
+    if (page.classList.contains('wrapped')) {
+      const { range } = textUnder(el);
+      const top = el.getBoundingClientRect().top, scale = scaleOf(el);
+      let at = 0;
+      el.rowTops = [];
+      for (let i = from; i < last; i++) {
+        const r = lines[i] ? range(at, at + 1).getClientRects()[0] : null;
+        // An empty line has no letter to ask about: it comes a row after the one before it ended.
+        el.rowTops.push(r ? Math.round((r.top - top) / scale / CODE_ROW) * CODE_ROW : null);
+        at += lines[i].length + 1;
+      }
+      const all = Math.round(el.getBoundingClientRect().height / scale / CODE_ROW) * CODE_ROW;
+      for (let n = el.rowTops.length - 1; n >= 0; n--) el.rowTops[n] ??= (el.rowTops[n + 1] ?? all) - CODE_ROW;
+      el.rowTops.forEach((t, n) => (says += from + n + 1 + '\n'.repeat(Math.max(1, ((el.rowTops[n + 1] ?? all) - t) / CODE_ROW))));
+    } else for (let i = from; i < last; i++) says += i + 1 + '\n';
+    el.dataset.n = says;
+  };
+  const near = new IntersectionObserver((entries) => {
+    for (const { target, isIntersecting } of entries) {
+      if (!isIntersecting || target.rowTops || !page.classList.contains('wrapped')) continue;
+      const span = spans[made.blocks.indexOf(target)];
+      number(target, span);
+      finish(target, span);
+    }
+  }, { root: viewer, rootMargin: '800px 0px' });
+
+  const showMark = (el, { from, to }) => {
+    if (marked === null || marked < from || marked >= to) return;
+    const top = topOf(el, marked - from), next = marked + 1 < to ? topOf(el, marked + 1 - from) : null;
+    const height = next === null && el.rowTops ? `calc(100% - ${top}px)` : (next ?? top + CODE_ROW) - top + 'px';
+    el.append(Object.assign(document.createElement('i'), { className: 'line-mark', style: `top: ${top}px; height: ${height}` }));
+  };
+  const finish = (el, span) => {
+    el.querySelectorAll(':scope > i').forEach((i) => i.remove());
+    if (whole && !page.classList.contains('wrapped')) {
+      el.append(...guides(span.from, Math.min(span.to, lines.length)).map(([level, from, to]) => Object.assign(document.createElement('i'), {
+        className: 'guide', style: `left: calc(var(--gutter) + ${level * step}ch); top: ${(from - span.from) * CODE_ROW}px; height: ${(to - from) * CODE_ROW}px`,
+      })));
+    }
+    showMark(el, span);
+  };
+  const made = textInBlocks(pre, text, ext, { ready, rowHeight: CODE_ROW, made: (el, n) => { if (spans[n]) finish(el, spans[n]); } });
+  ({ spans } = made);
+
+  const wrap = () => {
+    page.classList.toggle('wrapped', !whole || wrapsCode());
+    page.classList.toggle('no-numbers', !whole);
+    near.disconnect();
+    if (whole) made.blocks.forEach((el, n) => {
+      if (page.classList.contains('wrapped')) { el.rowTops = null; near.observe(el); }
+      else number(el, spans[n]);
+      finish(el, spans[n]);
+    });
+  };
+  wrap();
+  // At another width the lines wrap elsewhere.
+  let width = 0;
+  const resized = new ResizeObserver(() => {
+    if (page.offsetWidth === width || !page.classList.contains('wrapped') || !whole) return void (width = page.offsetWidth);
+    width = page.offsetWidth;
+    requestAnimationFrame(wrap);
+  });
+  resized.observe(page);
+
+  // A click on a number marks its line, and another takes the mark away.
+  pre.addEventListener('click', (e) => {
+    const el = e.target.closest('.text-block');
+    if (!el || !whole || !getSelection().isCollapsed) return;
+    const box = el.getBoundingClientRect(), scale = scaleOf(el);
+    if (e.clientX > viewer.getBoundingClientRect().left + parseFloat(getComputedStyle(el).paddingLeft) * scale - 8) return;
+    const y = (e.clientY - box.top) / scale, span = spans[made.blocks.indexOf(el)];
+    let n = 0;
+    while (span.from + n + 1 < Math.min(span.to, lines.length) && topOf(el, n + 1) <= y) n++;
+    marked = marked === span.from + n ? null : span.from + n;
+    pre.querySelector('.line-mark')?.remove();
+    showMark(el, span);
+  });
+  // The first line in view, counted from 1, for the editor to start at.
+  const line = () => {
+    const top = viewer.getBoundingClientRect().top;
+    const i = made.blocks.findIndex((el) => el.getBoundingClientRect().bottom > top);
+    if (i < 0 || !asFile || !whole) return 1;
+    const el = made.blocks[i], y = (top - el.getBoundingClientRect().top) / scaleOf(el);
+    let n = 0;
+    while (spans[i].from + n + 1 < Math.min(spans[i].to, lines.length) && topOf(el, n) < y - 2) n++;
+    return spans[i].from + n + 1;
+  };
+  return { ...made, code: { wrap, line }, cleanup: () => { near.disconnect(); resized.disconnect(); made.cleanup(); } };
 }
 
 // In place of a file that isn't text or anything Paperview draws or plays. It still counts as open,

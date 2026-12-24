@@ -62,14 +62,15 @@ function setupEditor({ reaches, dropped }) {
   // ---------- from the page that shows files ----------
 
   // Returns what went wrong, if anything.
-  fromPage('edit-open', async (p) => {
+  // line: where it starts, for a file read from there.
+  fromPage('edit-open', async (p, line) => {
     if (files.has(p)) return null;
     if (!(await reaches(p))) return 'Paperview can only open files in folders you opened.';
     try {
       const { text, file } = await read(p);
       await createView();
       files.set(p, file);
-      await ask('open', p, text, describe(file.format), file.format.eol === 'mixed');
+      await ask('open', p, text, describe(file.format), file.format.eol === 'mixed', Number(line) || 1);
       // Edits a crash left behind go back in, unsaved. If the file changed since, both show.
       const left = await backups.read(p);
       if (left && left.text !== text) await ask('restore', p, left.text, left.base === file.hash ? null : text);
