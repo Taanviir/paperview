@@ -21,7 +21,8 @@ dialog.showMessageBox = async (_w, o) => { asked.push(o.message); return { respo
 dialog.showMessageBoxSync = (_w, o) => { asked.push(o.message); return o.cancelId ?? 0; };
 
 app.on('web-contents-created', (_e, contents) => {
-  contents.on('console-message', (e) => { if (e.level === 'error') errors.push(e.message); });
+  // As in main.js, not the one that only says the rest follows a frame later.
+  contents.on('console-message', (e) => { if (e.level === 'error' && !/^ResizeObserver loop/.test(e.message)) errors.push(e.message); });
   contents.on('render-process-gone', (_e2, d) => errors.push('a page crashed: ' + d.reason));
 });
 

@@ -57,6 +57,8 @@ if (!fs.existsSync(complete) || fs.readFileSync(complete, 'utf8') !== icon) {
   fs.cpSync(built, runtime, { recursive: true, filter: (p) => !['app.asar', 'app-update.yml'].includes(path.basename(p)) });
   fs.writeFileSync(complete, icon);
 }
+// One that can't be read would stop the app at its start, with an error window on the screen.
+for (const f of ['driver.js', shots ? 'shots/shots.js' : 'cases.js']) execFileSync(process.execPath, ['--check', path.join(here, f)], { stdio: 'inherit' });
 const app = path.join(runtime, 'resources', 'app');
 fs.rmSync(app, { recursive: true, force: true });
 fs.mkdirSync(app);
