@@ -9,6 +9,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { makeFixtures, makeRepo } from './fixtures.mjs';
@@ -48,10 +49,13 @@ fs.cpSync(voice, path.join(dir, 'settings', 'voice'), { recursive: true });
 
 const { version } = require('electron/package.json');
 const runtime = path.join(base, 'electron-' + version);
-if (!fs.existsSync(path.join(runtime, 'complete'))) {
+// Made again when Paperview's icon changes, which the copied exe has in it.
+const complete = path.join(runtime, 'complete');
+const icon = createHash('sha256').update(fs.readFileSync(path.join(root, 'build', 'icon.ico'))).digest('hex');
+if (!fs.existsSync(complete) || fs.readFileSync(complete, 'utf8') !== icon) {
   fs.rmSync(runtime, { recursive: true, force: true });
   fs.cpSync(built, runtime, { recursive: true, filter: (p) => !['app.asar', 'app-update.yml'].includes(path.basename(p)) });
-  fs.writeFileSync(path.join(runtime, 'complete'), '');
+  fs.writeFileSync(complete, icon);
 }
 const app = path.join(runtime, 'resources', 'app');
 fs.rmSync(app, { recursive: true, force: true });

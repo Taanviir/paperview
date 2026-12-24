@@ -1,6 +1,6 @@
 // Runs inside Electron: starts Paperview as usual, then uses its window with real clicks and
 // keys, and writes what happened to report.txt. See run.mjs.
-const { app, dialog, webContents } = require('electron');
+const { app, dialog, nativeImage, webContents } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
@@ -111,12 +111,31 @@ async function pageAt(pattern) {
 
 const inTime = (work, ms) => Promise.race([work, wait(ms).then(() => { throw new Error(`took over ${ms / 1000} seconds`); })]);
 
+// In the taskbar, so it isn't taken for the Paperview in use: an orange icon that says TEST.
+async function label(win) {
+  win.on('page-title-updated', (e, title) => { e.preventDefault(); win.setTitle('TEST: ' + title); });
+  win.setTitle('TEST: Paperview');
+  const svg = fs.readFileSync(path.join(config.app, 'build', 'icon.svg'), 'utf8').replaceAll('#2b5fd9', '#d9730d').replaceAll('#a9c0f5', '#f7c79b')
+    .replace('<svg ', '<svg width="256" height="256" ')
+    .replace('</svg>', '<rect y="38" width="64" height="26" rx="5" fill="#1c1c20"/><text x="32" y="58.5" text-anchor="middle" textLength="54" font-family="Segoe UI" font-weight="800" font-size="21" fill="#fff">TEST</text></svg>');
+  const png = await win.webContents.executeJavaScript(`(async () => {
+    const img = new Image();
+    img.src = 'data:image/svg+xml,' + encodeURIComponent(${JSON.stringify(svg)});
+    await img.decode();
+    const canvas = Object.assign(document.createElement('canvas'), { width: 256, height: 256 });
+    canvas.getContext('2d').drawImage(img, 0, 0);
+    return canvas.toDataURL();
+  })()`);
+  win.setIcon(nativeImage.createFromDataURL(png));
+}
+
 app.once('browser-window-created', (_e, win) => {
   win.setPosition(-20000, 0);
   win.setSize(1200, 850);
   win.webContents.once('did-finish-load', async () => {
     let failed = 0, passed = 0;
     try {
+      await label(win);
       const main = new Page(win.webContents);
       // The page's own questions would wait for someone to click. Yes, unless a test says no.
       const answerQuestions = () => main.js('window.questions = []; window.answer = true; void (window.confirm = (q) => { questions.push(q); return answer; })');
