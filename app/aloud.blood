@@ -2,6 +2,10 @@
 namespace paperview
 
 /// What the window shows of it.
+/// Without the voice on this computer the user's asked first, and then `part` of it has come, from 0 to 1.
+@derive(Copy, Eq, Show)
+pub enum Phase { Asking, Getting { part: f64 }, Reading, Paused }
+
 pub struct Aloud {
     pub page: u64
     /// The page's words as one text, where each span starts in it, and its sentences.
@@ -9,13 +13,9 @@ pub struct Aloud {
     pub starts: Vec<u64> = []
     pub pieces: Vec<voice.Range> = []
     pub at: u64 = 0
-    pub paused: bool = false
+    pub phase: Phase = .Reading
     pub speed: f64 = 1.0
     pub voice: voice.Voice = .AfHeart
-    /// The voice isn't on this computer, and the user hasn't said yes to getting it.
-    pub asking: bool = false
-    /// How much of it has come so far, from 0 to 1.
-    pub getting: Option<f64> = .None
     /// The word being said.
     pub word: Option<Range> = .None
     /// The sentence was changed by hand, so what's playing is out of date.
@@ -177,12 +177,12 @@ priv fn load_page(mut a: Aloud, doc: page.Doc, joined: bool, codes: Vec<(u32, f6
 
 /// Starts from the selected words, else from the page in view.
 pub fn start_aloud(mut s: State) {
-    if s.doc.pages.is_empty() || s.picture { return }
+    if s.doc.pages.is_empty() || (s.what == .Picture) { return }
     let (first, _) = in_view(s, 0.0)
     let from: Option<Spot> = match s.selected { .Some(r) => .Some(r.from), .None => .None }
     let page = match from { .Some(p) => p.page, .None => first }
     let a = Aloud { page: page, speed: s.aloud_speed, voice: voice_named(s.aloud_voice) }
-    load_page(mut a, s.doc, s.joined, s.codes)
+    load_page(mut a, s.doc, (s.what == .Text), s.codes)
     if from is .Some(p) && p.span < a.starts.len() {
         let at = a.starts[p.span] + p.at
         for i in 0..a.pieces.len() { if a.pieces[i].from <= at { a.at = i } }
@@ -194,8 +194,8 @@ pub fn start_aloud(mut s: State) {
 /// Goes on from the sentence at a place on a page.
 pub fn aloud_from(mut s: State, at: Spot) {
     let .Some(a) = std.mem.take(mut s.aloud) else { return }
-    if a.asking || a.getting.is_some() || at.page >= s.doc.pages.len() { s.aloud = .Some(move a); return }
-    if a.page != at.page { a.page = at.page; load_page(mut a, s.doc, s.joined, s.codes) }
+    if a.phase == .Asking || a.phase is .Getting { .. } || at.page >= s.doc.pages.len() { s.aloud = .Some(move a); return }
+    if a.page != at.page { a.page = at.page; load_page(mut a, s.doc, (s.what == .Text), s.codes) }
     if at.span < a.starts.len() {
         let b = a.starts[at.span] + at.at
         for i in 0..a.pieces.len() { if a.pieces[i].from <= b { a.at = i } }
@@ -221,7 +221,7 @@ pub fn Reader.stop(mut r: Reader) needs { media.Player } {
 /// Does the next bit of work: a download, a sentence, or following the one playing.
 pub fn Reader.step(mut r: Reader, mut s: State, mut d: Desk, lines: std.sync.Channel<Line>) needs { std.sys.Env, std.sys.Fs, media.Player, winshell.Host } {
     let .Some(a) = std.mem.take(mut s.aloud) else { if r.handle.is_some() { r.stop() }; return }
-    if a.asking { s.aloud = .Some(move a); return }
+    if a.phase == .Asking { s.aloud = .Some(move a); return }
     if r.trouble != "" { s.toast = std.mem.take(mut r.trouble); r.stop(); return }
     if !r.ready {
         let why = r.prepare(mut a)
@@ -237,8 +237,8 @@ pub fn Reader.step(mut r: Reader, mut s: State, mut d: Desk, lines: std.sync.Cha
         let got: Option<media.State> = try media.Player.state(h)
         let .Some(now) = got else { r.stop(); s.toast = "The sound stopped."; return }
         if now.failed is .Some(why) { r.stop(); s.toast = why.clone(); return }
-        if a.paused == now.playing && !now.ended {
-            let _: Option<()> = if a.paused { try media.Player.pause(h) } else { try media.Player.play(h) }
+        if (a.phase == .Paused) == now.playing && !now.ended {
+            let _: Option<()> = if a.phase == .Paused { try media.Player.pause(h) } else { try media.Player.play(h) }
         }
         if a.at < a.pieces.len() { a.word = r.word_at(a, now.position) }
         if !now.ended {
@@ -251,12 +251,12 @@ pub fn Reader.step(mut r: Reader, mut s: State, mut d: Desk, lines: std.sync.Cha
         r.handle = .None
         a.at += 1
     }
-    if a.paused { s.aloud = .Some(move a); return }
+    if a.phase == .Paused { s.aloud = .Some(move a); return }
     while a.at >= a.pieces.len() {
         if a.page + 1 >= s.doc.pages.len() { r.stop(); return }
         a.page += 1
         for i in a.page..std.num.min(a.page + 2, s.doc.pages.len()) { d.words(mut s, i) }
-        load_page(mut a, s.doc, s.joined, s.codes)
+        load_page(mut a, s.doc, (s.what == .Text), s.codes)
     }
     let ready = std.mem.take(mut r.next)
     if ready is .Some(n) { if n.page != a.page || n.at != a.at || n.speed != a.speed || n.voice != a.voice.name() { ready = .None } }
@@ -311,9 +311,9 @@ priv fn Reader.word_at(r: Reader, a: Aloud, seconds: f64) -> Option<Range> {
 /// opens it. Answers what went wrong, or nothing.
 priv fn Reader.prepare(mut r: Reader, mut a: Aloud) -> str needs { std.sys.Env, std.sys.Fs, winshell.Host } {
     let all = voice.files()
-    if a.getting.is_none() {
+    if !(a.phase is .Getting { .. }) {
         r.wanted = missing()
-        if r.wanted.len() > 0 { a.asking = true; return "" }
+        if r.wanted.len() > 0 { a.phase = .Asking; return "" }
         r.ready = true
         return ""
     }
@@ -321,7 +321,7 @@ priv fn Reader.prepare(mut r: Reader, mut a: Aloud) -> str needs { std.sys.Env, 
         r.wanted = missing()
         r.had = 0
         r.fetching = false
-        if r.wanted.is_empty() { a.getting = .None; r.ready = true; return "" }
+        if r.wanted.is_empty() { a.phase = .Reading; r.ready = true; return "" }
     }
     let f = all[r.wanted[r.wanted.len() - 1]]
     let part = join(voice_dir(), "${f.name}.part")
@@ -337,7 +337,7 @@ priv fn Reader.prepare(mut r: Reader, mut a: Aloud) -> str needs { std.sys.Env, 
     if how == .Some(.Busy) {
         let st: Option<std.sys.Stat> = try std.sys.Fs.stat(part)
         let so_far = if st is .Some(x) { x.len } else { 0 }
-        a.getting = .Some((r.had + so_far).to_f64() / voice_size().to_f64())
+        a.phase = .Getting { part: (r.had + so_far).to_f64() / voice_size().to_f64() }
         return ""
     }
     r.fetching = false
@@ -352,8 +352,8 @@ priv fn Reader.prepare(mut r: Reader, mut a: Aloud) -> str needs { std.sys.Env, 
     if kept is .None { return "The voice can't be saved in ${voice_dir()}." }
     r.had += f.bytes
     let _ = r.wanted.try_pop()
-    a.getting = .Some(r.had.to_f64() / voice_size().to_f64())
-    if r.wanted.is_empty() { a.getting = .None }
+    a.phase = .Getting { part: r.had.to_f64() / voice_size().to_f64() }
+    if r.wanted.is_empty() { a.phase = .Reading }
     ""
 }
 

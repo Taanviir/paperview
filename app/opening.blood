@@ -1,9 +1,21 @@
 /// Reading a file and drawing the first of it, away from the window so that never waits.
 namespace paperview
 
-/// Of a file of no known type, only one this small is tried as text: it could be a disk image.
+/// How much of a text shows. One whose name doesn't say it's text could be a disk image, and
+/// Markdown is laid out all at once.
 pub const OTHER_LIMIT: u64 = 2097152
+priv const MARKDOWN_LIMIT: u64 = 5242880
 priv const TEXT_LIMIT: u64 = 104857600
+
+fn show_limit(path: str) -> u64 {
+    let ext = ext_of(path)
+    if ext == "md" || ext == "markdown" { MARKDOWN_LIMIT } else if kind_of(path) != .Other || holds_text(path) { TEXT_LIMIT } else { OTHER_LIMIT }
+}
+
+/// A picture with more pixels is only held whole while it's looked at closely.
+pub const ROOMY: u64 = 32000000
+// Graphics cards take no picture larger.
+priv const MAX_ACROSS: f64 = 16384.0
 pub const MAX_FILE: u64 = 1073741824
 
 /// A page drawn before the window asked, at the size it's expected to ask for.
@@ -38,14 +50,14 @@ pub fn stand_in(s: State, path: str) -> State {
 pub fn fit_of(s: State) -> str { "${s.win_w} ${s.win_h} ${s.scale} ${s.dark} ${s.sidebar} ${s.side_wide} ${s.info} ${s.web_code}" }
 
 /// Everything that can be done to a file without the window. Trouble ends up in `note`.
-pub fn open_file(move s: State, move desk: Desk, path: str, password: str) -> Opened needs { std.sys.Fs } {
+pub fn open_file(move s: State, move desk: Desk, path: str, password: str) -> Opened needs { std.sys.Fs, std.tasks.Tasks, winshell.Pictures } {
     let o = Opened { path: path.clone(), s: move s, desk: move desk }
     match kind_of(path) {
         .Image => {
-            if !needs_windows(path) {
-                let got: Option<image.Image> = try load_image(path)
-                if got is .Some(i) { o.full_w = i.w; o.full_h = i.h }
-                o.picture = to_show(move got, o.s)
+            if read_fitting(path, o.s, 0) is .Some(f) {
+                o.full_w = f.w
+                o.full_h = f.h
+                o.picture = .Some(image.Image { w: f.img.w, h: f.img.h, pixels: std.mem.take(mut f.img.pixels) })
             }
             return o
         }
@@ -53,9 +65,9 @@ pub fn open_file(move s: State, move desk: Desk, path: str, password: str) -> Op
         .Web if !o.s.web_code => return o
         .Other if is_packed(path) => { o.s.note = "Paperview doesn't open ${ext_of(path)} files."; return o }
         .Text | .Web | .Other => {
-            let most = if kind_of(path) == .Other { OTHER_LIMIT } else { TEXT_LIMIT }
+            let most = show_limit(path)
             let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, most)
-            if bytes.is_none() { bytes = try read_start(path, OTHER_LIMIT); if bytes.is_some() { o.s.toast = "Only the first 2 MB of this big file is shown." } }
+            if bytes.is_none() { bytes = try read_start(path, most); if bytes.is_some() { o.s.toast = "Only the first ${most / 1048576} MB of this big file is shown." } }
             match bytes {
                 .Some(b) => {
                     if looks_binary(b.view_of()) { o.s.note = "${base_name(path)} holds data, not text, so there's nothing to read here." }
@@ -76,29 +88,41 @@ pub fn open_file(move s: State, move desk: Desk, path: str, password: str) -> Op
     let (first, end) = in_view(o.s, 0.0)
     if first < end && first < o.s.doc.pages.len() {
         let sharp = sharp_for(o.s, first)
-        if o.s.deck { o.desk.fine_as(mut o.s, (sharp * 4.0 / 3.0).to_f64()) }
+        if (o.s.what == .Slides) { o.desk.fine_as(mut o.s, (sharp * 4.0 / 3.0).to_f64()) }
         o.desk.ready(mut o.s, first)
-        let bits: Option<paint.Bitmap> = try paint.render(o.s.doc.pages[first], o.s.doc, mut o.desk.faces, (sharp * 4.0 / 3.0).to_f64(), 0, .None)
+        let bits: Option<paint.Bitmap> = try paint.render_page(o.s.doc.pages[first], o.s.doc, mut o.desk.faces, (sharp * 4.0 / 3.0).to_f64())
         if bits is .Some(b) { o.drawn.push(Drawn { page: first, sharp: sharp, bits: b.clone() }) }
     }
     o
 }
 
-/// A picture much larger than it shows, made the size it shows. The graphics card would shrink it
-/// roughly, and 24 megapixels take 96 MB.
-priv fn to_show(move got: Option<image.Image>, s: State) -> Option<image.Image> {
-    let .Some(i) = got else { return .None }
-    let o = State { win_w: s.win_w, win_h: s.win_h, scale: s.scale, sidebar: s.sidebar, side_wide: s.side_wide, info: s.info, path: s.path.clone(), picture: true }
+/// Reads a picture for the window. One much larger than it shows is made the size it shows: the
+/// graphics card would shrink it roughly, and 24 megapixels take 96 MB.
+pub fn read_fitting(path: str, s: State, turn: u64) -> Option<Fitting> needs { std.sys.Fs, winshell.Pictures } {
+    let side = turn % 2 == 1
+    let .Some(f) = picture_at(path, { w, h => if side { share_shown(s, h, w) } else { share_shown(s, w, h) } }) else { return .None }
+    if turn % 4 == 0 { return .Some(move f) }
+    .Some(Fitting { img: turn_picture(f.img, turn), w: if side { f.h } else { f.w }, h: if side { f.w } else { f.h } })
+}
+
+/// How much of its own size a picture is kept at.
+priv fn share_shown(s: State, w: u32, h: u32) -> f32 {
+    let o = State { win_w: s.win_w, win_h: s.win_h, scale: s.scale, sidebar: s.sidebar, side_wide: s.side_wide, info: s.info, path: s.path.clone(), what: .Picture }
     o.tree.root = s.tree.root.clone()
     o.spots = s.spots.clone()
-    o.leaves.push(Leaf { w: i.w.to_f32(), h: i.h.to_f32() })
+    o.leaves.push(Leaf { w: w.to_f32(), h: h.to_f32() })
     back_to_spot(mut o)
     let z = shown_zoom(o) * o.scale
-    if !(z < 0.7) { return .Some(i.clone()) }
-    let w = std.f32.max((i.w.to_f32() * z).round(), 1.0).to_u32()
-    let h = std.f32.max((i.h.to_f32() * z).round(), 1.0).to_u32()
-    let small: Option<image.Image> = try image.resample(i, w, h, .Lanczos)
-    if small.is_some() { small } else { .Some(i.clone()) }
+    let roomy = w.to_u64() * h.to_u64() <= ROOMY
+    if z < 0.7 || (!roomy && z < 1.0) { z } else { most_share(w, h) }
+}
+
+pub fn most_share(w: u32, h: u32) -> f32 { std.f64.min(MAX_ACROSS / std.num.max(w, h).to_f64(), 1.0).to_f32() }
+
+/// How much of its size a picture is wanted at when it's shown `across` pixels wide: all of it, or
+/// half of a very large one for as long as that will do.
+pub fn share_wanted(l: Leaf, across: f32) -> f32 {
+    if (l.w * l.h).to_u64() > ROOMY && across <= l.w * 0.52 { 0.5 } else { most_share(l.w.to_u32(), l.h.to_u32()) }
 }
 
 priv fn read_in(mut desk: Desk, mut s: State, move b: Vec<u8>, path: str, password: str) needs { std.sys.Fs } {
@@ -135,9 +159,7 @@ pub fn Opened.give(mut o: Opened, mut s: State, mut desk: Desk) {
     s.password = std.mem.take(mut o.s.password)
     s.note = o.s.note.clone()
     if o.s.toast != "" { s.toast = o.s.toast.clone() }
-    s.joined = o.s.joined
-    s.word = o.s.word
-    s.deck = o.s.deck
+    s.what = o.s.what
     s.signable = o.s.signable
     std.mem.swap(mut s.doc, mut o.s.doc)
     if o.desk.library.is_empty() { o.desk.library = desk.library.clone() }

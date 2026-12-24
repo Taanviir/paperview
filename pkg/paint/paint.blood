@@ -22,6 +22,9 @@ priv const MAX_PIXELS: u64 = 50_000_000
 priv const MAX_KEPT: u64 = 8_000_000
 priv const MAX_LAYER_BYTES: u64 = 400_000_000
 priv const MAX_CLIP_BYTES: u64 = 256_000_000
+// A page with this many operations is drawn in bands.
+priv const BUSY: u64 = 20_000
+priv const BANDS: u32 = 16
 // How far from the axes a picture's sides may stray, in pixels, and still count as upright.
 priv const UPRIGHT: f64 = 0.02
 
@@ -515,6 +518,29 @@ pub fn render(p: page.Page, doc: page.Doc, mut faces: Faces, scale: f64, turn: u
     let popped = try pt.layers.pop()
     let .Ok(out) = move popped else { fail .Empty }
     Bitmap { w: r.w, h: r.h, rgba: move out.px }
+}
+
+/// As `render` for a whole page, one with a great many shapes on every core.
+pub fn render_page(p: page.Page, doc: page.Doc, mut faces: Faces, scale: f64) -> Bitmap needs { std.tasks.Tasks } fails { Error } {
+    let (w, h) = size(p, scale, 0)
+    if p.ops.len() < BUSY || h < BANDS { return render(p, doc, mut faces, scale, 0, .None)? }
+    let bands: Vec<Region> = []
+    for i in 0..BANDS {
+        let y = h * i / BANDS
+        bands.push(Region { x: 0, y, w, h: h * (i + 1) / BANDS - y })
+    }
+    let shared: view Faces = faces
+    let parts = std.tasks.par_map_dynamic(bands, 1) { r =>
+        let own = with_fonts(shared)
+        let part: Option<Bitmap> = try render(p, doc, mut own, scale, 0, .Some(r))
+        part
+    }
+    let rgba: Vec<u8> = Vec.with_capacity<u8>(w.to_u64() * h.to_u64() * 4)
+    for part in parts {
+        let .Some(b) = part else { return render(p, doc, mut faces, scale, 0, .None)? }
+        rgba.append_copy(b.rgba)
+    }
+    Bitmap { w, h, rgba }
 }
 
 priv fn draw(mut pt: Painter, p: page.Page, doc: page.Doc, mut faces: Faces) {

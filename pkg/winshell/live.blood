@@ -39,8 +39,6 @@ pub extern service Shell {
     fn start(program: [u16], args: [u16]) -> u32 = "pv_shell_start"
     fn program() -> u32 = "pv_shell_program"
     fn note_recent(path: [u16]) -> u32 = "pv_shell_note_recent"
-    fn picture_open(path: [u16], mut w: u32, mut h: u32) -> u32 = "pv_shell_picture_open"
-    fn picture_take(mut out: [u8]) -> u32 = "pv_shell_picture_take"
     fn place_get(mut out: [i32]) -> u32 = "pv_shell_place_get"
     fn place_set(place: [i32]) -> u32 = "pv_shell_place_set"
     fn frame_set(bar: [i32]) -> u32 = "pv_shell_frame_set"
@@ -370,16 +368,6 @@ pub layer Host.Live: Host needs { Shell } {
 
     fn note_recent(path: str) fails { Error } { done(Shell.note_recent(wide(win_path(path)?)))? }
 
-    fn read_picture(path: str) -> Picture fails { Error } {
-        let w: u32 = 0
-        let h: u32 = 0
-        done(Shell.picture_open(wide(long_path(win_path(path)?)), mut w, mut h))?
-        let n = w.to_u64() * h.to_u64() * 4
-        let rgba = Vec.filled<u8>(n, 0)
-        done(Shell.picture_take(mut rgba.slice_mut(0, n)))?
-        Picture { w: w, h: h, rgba: rgba }
-    }
-
     fn window_place() -> Vec<i32> fails { Error } {
         let out = Vec.filled<i32>(5, 0)
         done(Shell.place_get(mut out.slice_mut(0, 5)))?
@@ -401,7 +389,7 @@ pub layer Host.Live: Host needs { Shell } {
         let n = Shell.take_presses(mut raw.slice_mut(0, 96)).to_u64()
         let out: Vec<Press> = []
         for i in 0..std.num.min(n, 32) {
-            let kind: PressKind = match raw[i * 3] { 1 => .Right, 2 => .Back, 3 => .Forward, 4 => .MenuKey, _ => .Drop }
+            let kind: PressKind = match raw[i * 3] { 1 => .Right, 2 => .Back, 3 => .Forward, 4 => .MenuKey, 5 => .Drop, _ => .FullKey }
             out.push(Press { kind: kind, x: raw[i * 3 + 1], y: raw[i * 3 + 2] })
         }
         out

@@ -1,0 +1,98 @@
+/// Phones save a photo as the sensor saw it, with a tag saying which way up it goes.
+namespace paperview
+
+// The tag is in one of the first parts of a JPEG, none of which is over 64 KB.
+priv const HEAD: u64 = 262144
+
+priv fn number(d: [u8], at: u64, bytes: u64, little: bool) -> u64 {
+    if at + bytes > d.len() { return 0 }
+    let v: u64 = 0
+    for i in 0..bytes { v = (v << 8) | d[if little { at + bytes - 1 - i } else { at + i }].to_u64() }
+    v
+}
+
+/// The Exif orientation of a JPEG, from 1 to 8. 1 is upright, and so is anything without one.
+pub fn tag_of(d: [u8]) -> u64 {
+    if number(d, 0, 2, false) != 0xffd8 { return 1 }
+    let at: u64 = 2
+    while at + 4 <= d.len() && d[at] == 0xff {
+        let kind = d[at + 1]
+        if kind == 0xff { at += 1; continue }
+        if kind == 0xda { return 1 }
+        let end = std.num.min(at + 2 + number(d, at + 2, 2, false), d.len())
+        if end < at + 4 { return 1 }
+        let part = d[at + 4..end]
+        if kind == 0xe1 && std.bytes.starts_with(part, b"Exif\x00\x00") { return exif_tag(part[6..]) }
+        at = end
+    }
+    1
+}
+
+priv fn exif_tag(t: [u8]) -> u64 {
+    if t.len() < 8 { return 1 }
+    let little = t[0] == 'I'
+    let first = number(t, 4, 4, little)
+    for i in 0..number(t, first, 2, little) {
+        let row = first + 2 + i * 12
+        if row + 12 > t.len() { return 1 }
+        if number(t, row, 2, little) == 0x112 {
+            let tag = number(t, row + 8, 2, little)
+            return if tag >= 1 && tag <= 8 { tag } else { 1 }
+        }
+    }
+    1
+}
+
+priv fn tag_in(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    let head = std.bytes.Bytes.new()
+    let got: Option<u64> = try std.sys.Fs.read_at(fd, 0, HEAD, mut head)
+    std.sys.Fs.close_quiet(move fd)
+    if got.is_none() { 1 } else { tag_of(head.view_of()) }
+}
+
+priv fn mirrored(img: image.Image) -> image.Image {
+    let w = img.w.to_u64()
+    let out: Vec<u8> = Vec.with_capacity<u8>(img.pixels.len())
+    for y in 0..img.h.to_u64() {
+        for x in 0..w { let i = (y * w + w - 1 - x) * 4; out.push_bytes(img.pixels.view_of()[i..i + 4]) }
+    }
+    image.Image { w: img.w, h: img.h, pixels: out }
+}
+
+pub fn upright(move img: image.Image, tag: u64) -> image.Image {
+    let i = if tag == 2 || tag == 4 || tag == 5 || tag == 7 { mirrored(img) } else { move img }
+    let quarters: u64 = match tag { 3 | 4 => 2, 6 | 7 => 1, 5 | 8 => 3, _ => 0 }
+    if quarters == 0 { i } else { turn_picture(i, quarters) }
+}
+
+/// A picture the right way up, and its own size.
+pub struct Fitting { pub img: image.Image, pub w: u32, pub h: u32 }
+
+/// Reads any picture, at the share of its size that `share` gives for its width and height. Windows
+/// helps with the formats Blood can't read and the ones too large for it.
+pub fn picture_at(path: str, share: |u32, u32| -> f32) -> Option<Fitting> needs { std.sys.Fs, winshell.Pictures } {
+    let own: Option<(image.Image, u64)> = if needs_windows(path) { .None } else { try load_raw(path) }
+    if std.mem.take(mut own) is .Some(got) {
+        let tag = got.1
+        let i = got.0.clone()
+        let (w, h) = if tag >= 5 { (i.h, i.w) } else { (i.w, i.h) }
+        let z = share(w, h)
+        if z < 1.0 {
+            let small: Option<image.Image> = try image.resample(i, part_of(i.w, z), part_of(i.h, z), .Lanczos)
+            if std.mem.take(mut small) is .Some(x) { i = x }
+        }
+        return .Some(Fitting { img: upright(move i, tag), w: w, h: h })
+    }
+    let size: Option<(u32, u32)> = try winshell.Pictures.size(path)
+    let .Some((rw, rh)) = size else { return .None }
+    let known: Option<u64> = try tag_in(path)
+    let tag = known ?? 1
+    let (w, h) = if tag >= 5 { (rh, rw) } else { (rw, rh) }
+    let z = share(w, h)
+    let got: Option<winshell.Picture> = try winshell.Pictures.read(path, if z < 1.0 { part_of(rw, z) } else { 0 })
+    let .Some(p) = std.mem.take(mut got) else { return .None }
+    .Some(Fitting { img: upright(image.Image { w: p.w, h: p.h, pixels: std.mem.take(mut p.rgba) }, tag), w: w, h: h })
+}
+
+priv fn part_of(n: u32, z: f32) -> u32 { std.f32.max((n.to_f32() * z).round(), 1.0).to_u32() }

@@ -19,7 +19,7 @@ priv fn open_tiny(mut s: State, mut d: Desk) needs { std.sys.Fs } fails { pdfpag
 }
 
 test "a signature is saved where it was dragged, and the original stays as it was" {
-    provide { std.sys.MemFs, winshell.Host.Memory } {
+    provide { std.sys.MemFs, winshell.Host.Memory, winshell.Pictures.Memory } {
         let s = State { win_w: 1000.0, win_h: 843.0, sidebar: false, fit: false }
         let d = Desk {}
         open_tiny(mut s, mut d)?
@@ -35,7 +35,7 @@ test "a signature is saved where it was dragged, and the original stays as it wa
         s.stamps[0].y = 20.0
         s.stamps[0].w = 40.0
         s.stamps[0].h = 20.0
-        let out = d.copy_of(mut s, 0, .None)?
+        let out = d.copy_of(mut s, 0)?
         assert std.sys.Fs.read("/tiny.pdf")? == std.bytes.of_str(TINY)
         let t = State {}
         let e = Desk {}
@@ -70,10 +70,10 @@ test "a stamp is dragged and resized with the mouse, and stays on the page" {
 test "closing or leaving with something unsaved asks first" {
     let s = State { signable: true, changed: true, path: "/a.pdf" }
     send(mut s, .Close)
-    assert s.leaving == .Some(.Quit)
+    assert leaving(s) == .Some(.Quit)
     send(mut s, .Stay)
-    assert s.leaving.is_none() && s.changed
-    s.leaving = .Some(.Open { path: "/b.pdf" })
+    assert leaving(s).is_none() && s.changed
+    s.over = .Leave(.Open { path: "/b.pdf" })
     send(mut s, .Leave)
     assert !s.changed && s.todo.len() == 1
     assert s.todo[0] == .OpenPath { path: "/b.pdf" }
@@ -122,7 +122,7 @@ test "a signed picture keeps its size, and what's under the signature's gaps" {
 }
 
 test "printed pages carry their stamps and highlights" {
-    provide { std.sys.MemFs, winshell.Host.Memory } {
+    provide { std.sys.MemFs, winshell.Host.Memory, winshell.Pictures.Memory } {
         let s = State {}
         let d = Desk {}
         open_tiny(mut s, mut d)?
@@ -143,7 +143,7 @@ test "printed pages carry their stamps and highlights" {
 test "closing with nothing unsaved ends the loop" {
     let s = State {}
     send(mut s, .Close)
-    assert s.quitting && s.leaving.is_none()
+    assert s.quitting && leaving(s).is_none()
 }
 
 /// The smallest Word document: two paragraphs.
@@ -156,16 +156,16 @@ priv fn tiny_word() -> Vec<u8> fails { zip.Error } {
 }
 
 test "a signed Word document keeps its text and shows the signature in the same place" {
-    provide { std.sys.MemFs, winshell.Host.Memory } {
+    provide { std.sys.MemFs, winshell.Host.Memory, winshell.Pictures.Memory } {
         let original = tiny_word()?
         std.sys.Fs.write("/a.docx", original.clone())?
         let s = State { path: "/a.docx" }
         let d = Desk {}
         d.open_word(mut s, original.clone())?
-        assert s.leaves.len() == 1 && s.signable && s.word
+        assert s.leaves.len() == 1 && s.signable && (s.what == .Word)
         s.stamps.push(Stamp { kind: .Signature, page: 0, x: 200.0, y: 300.0, w: 80.0, h: 40.0, picture: block(40, 20) })
         s.stamps.push(Stamp { kind: .Text { text: "1 May 2027", size: 12.0, rgb: INKS[0] }, page: 0, x: 200.0, y: 350.0, w: 80.0, h: 16.0 })
-        let out = d.copy_of(mut s, 0, .None)?
+        let out = d.copy_of(mut s, 0)?
         assert std.sys.Fs.read("/a.docx")? == original
         let t = State {}
         let e = Desk {}

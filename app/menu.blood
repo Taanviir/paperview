@@ -35,11 +35,11 @@ pub fn show_menu(mut s: State, move entries: Vec<Entry>, x: f32, y: f32) {
     if m.y + h > s.win_h - 6.0 { m.y = s.win_h - 6.0 - h }
     if m.x < 6.0 { m.x = 6.0 }
     if m.y < 6.0 { m.y = 6.0 }
-    s.menu = .Some(move m)
+    s.over = .Menu(move m)
 }
 
 pub fn menu_step(mut s: State, down: bool) {
-    if std.mem.take(mut s.menu) is .Some(m) {
+    if take_menu(mut s) is .Some(m) {
         let n = m.entries.len()
         let i = if m.on < n { m.on } else if down { n - 1 } else { 0u64 }
         for _ in 0..n {
@@ -47,7 +47,7 @@ pub fn menu_step(mut s: State, down: bool) {
             if m.entries[i].msg.is_some() { break }
         }
         m.on = i
-        s.menu = .Some(move m)
+        s.over = .Menu(move m)
     }
 }
 
@@ -68,13 +68,13 @@ pub fn more_menu(s: State) -> Vec<Entry> {
             m.push(entry("present", "Present", "Shift+F5", .Present))
         }
         if (read || s.table.is_some() || s.web.is_some()) && s.edit.is_none() {
-            m.push(entry("export", "Export PDF", if s.joined { "" } else { "Ctrl+E" }, .Export))
+            m.push(entry("export", "Export PDF", if (s.what == .Text) { "" } else { "Ctrl+E" }, .Export))
             m.push(entry("print", "Print", "Ctrl+Shift+P", .Print))
         }
-        if s.picture || kind_of(s.path) == .Pdf && read { m.push(entry("turn", "Turn", "Ctrl+R", .Turn { right: true })) }
+        if (s.what == .Picture) || kind_of(s.path) == .Pdf && read { m.push(entry("turn", "Turn", "Ctrl+R", .Turn { right: true })) }
         if s.turn != 0 { m.push(entry("save", "Save turned copy", "Ctrl+S", .Save)) }
         if s.path != "" { m.push(entry("info", "Details", "Ctrl+I", .Info)) }
-        if read && !s.picture { m.push(entry("compare", "Compare with", "Ctrl+D", .CompareWith)) }
+        if read && s.what != .Picture { m.push(entry("compare", "Compare with", "Ctrl+D", .CompareWith)) }
         line(mut m)
     }
     m.push(entry("settings", "Settings", "", .Settings))
@@ -136,12 +136,12 @@ pub fn page_menu(s: State) -> Vec<Entry> {
     }
     if s.selected.is_some() {
         m.push(entry("copy", "Copy", "Ctrl+C", .Copy))
-        if s.signable && !s.word && !s.picture && !s.deck { m.push(entry("highlight", "Highlight", "", .Highlight)) }
-        if !s.picture { m.push(entry("aloud", "Read aloud from here", "Ctrl+Shift+U", .ReadAloud)) }
+        if s.signable && s.what != .Word && s.what != .Picture && s.what != .Slides { m.push(entry("highlight", "Highlight", "", .Highlight)) }
+        if s.what != .Picture { m.push(entry("aloud", "Read aloud from here", "Ctrl+Shift+U", .ReadAloud)) }
         line(mut m)
     }
     if s.path == "" { return m }
-    if s.picture { m.push(entry("image", "Copy image", "Ctrl+C", .CopyImage { path: s.path.clone() })) }
+    if (s.what == .Picture) { m.push(entry("image", "Copy image", "Ctrl+C", .CopyImage { path: s.path.clone() })) }
     m.push(entry("external", "Open in its usual app", "", .OpenUsual { path: s.path.clone() }))
     m.push(entry("external", "Show in Explorer", "Ctrl+Shift+E", .Reveal))
     m.push(entry("copy", "Copy path", "", .CopyPath { path: s.path.clone() }))

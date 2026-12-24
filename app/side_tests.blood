@@ -57,7 +57,7 @@ test "arrows go through the list, and a letter jumps" {
     send(mut s, .SideMove { by: -1 })
     assert s.side_on == "/d/a.txt" && s.side_next == "/d/a.txt"
     send(mut s, .SideShow)
-    assert s.todo == [Todo.OpenPath { path: "/d/a.txt" }]
+    assert s.todo == [Todo.OpenPath { path: "/d/a.txt", how: How { step: true, quiet: true } }]
     s.todo.clear()
     send(mut s, .SideLetter { text: "s" })
     assert s.side_on == "/d/sub"
@@ -79,14 +79,14 @@ test "hidden folders are left out until they're shown, and the newest come first
 test "menus stay in the window, and picking one does it" {
     let s = listed()
     send(mut s, .RightAt { x: 100.0, y: row_y(s, 2) })
-    let .Some(m) = s.menu else { assert false; return }
+    let .Menu(m) = s.over else { assert false; return }
     assert m.y + menu_h(m) <= s.win_h
     let at: u64 = 99
     for i in 0..m.entries.len() { if m.entries[i].label == "Copy path" { at = i } }
     send(mut s, .MenuPick { index: at })
-    assert s.menu.is_none() && s.todo == [Todo.CopyText { text: "/d/b.txt" }]
+    assert !(s.over is .Menu(_)) && s.todo == [Todo.CopyText { text: "/d/b.txt" }]
     send(mut s, .MenuMore)
-    let .Some(w) = s.menu else { assert false; return }
+    let .Menu(w) = s.over else { assert false; return }
     assert w.x + MENU_W <= s.win_w && w.y + menu_h(w) <= s.win_h
 }
 
@@ -143,13 +143,13 @@ test "presenting goes page by page, then to the next file" {
     s.path = "/d/a.txt"
     for _ in 0..2u64 { s.leaves.push(Leaf { w: 800.0, h: 600.0 }) }
     send(mut s, .Present)
-    assert s.present && viewer_w(s) == s.win_w
+    assert presenting(s) && viewer_w(s) == s.win_w
     send(mut s, .PresentStep { forward: true })
-    assert s.present_at == 1 && s.todo.is_empty()
+    assert slide_at(s) == 1 && s.todo.is_empty()
     send(mut s, .PresentStep { forward: true })
-    assert s.todo == [Todo.OpenPath { path: "/d/b.txt" }]
+    assert s.todo == [Todo.OpenPath { path: "/d/b.txt", how: How { step: true } }]
     send(mut s, .Escape)
-    assert !s.present
+    assert !presenting(s)
 }
 
 test "several cards are selected with Ctrl and Shift, and dragged together" {

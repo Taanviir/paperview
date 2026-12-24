@@ -352,3 +352,21 @@ test "a part of the page matches the same part of the whole" (seed: u64) {
         assert stray <= 1
     }
 }
+
+priv fn assert_near(a: Bitmap, b: Bitmap) {
+    assert a.w == b.w && a.h == b.h && a.rgba.len() == b.rgba.len()
+    for i in 0..a.rgba.len() { assert std.num.max(a.rgba[i], b.rgba[i]) - std.num.min(a.rgba[i], b.rgba[i]) <= 1 }
+}
+
+test "a straight line is outlined as any other is" (seed: u64) {
+    let rng = seed * 104729 + 3
+    let at: Vec<f64> = []
+    for _ in 0..4 { at.push(next(mut rng, 6000).to_f64() / 100.0) }
+    let style = svg.StrokeStyle { width: 0.5 + next(mut rng, 500).to_f64() / 100.0, cap: .Butt, join: .Miter, miter_limit: 4.0 }
+    let a = svg.PathCmd.Move { x: at[0], y: at[1] }
+    let b = svg.PathCmd.Line { x: at[2], y: at[3] }
+    let mid = svg.PathCmd.Line { x: (at[0] + at[2]) / 2.0, y: (at[1] + at[3]) / 2.0 }
+    let one = drawn([.Stroke { cmds: [a, b], style, dash: [], dash_at: 0.0, paint: ink(0, 0, 0, 255) }], 60.0, 60.0)?
+    let two = drawn([.Stroke { cmds: [a, mid, b], style, dash: [], dash_at: 0.0, paint: ink(0, 0, 0, 255) }], 60.0, 60.0)?
+    assert_near(one, two)
+}

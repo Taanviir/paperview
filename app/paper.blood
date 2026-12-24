@@ -17,7 +17,7 @@ pub fn keep_paper(mut o: Opened) -> Option<Paper> {
     let light = State {}
     for p in o.s.doc.pages { light.doc.pages.push(page.Page { w: p.w, h: p.h, spans: p.spans.clone(), links: p.links.clone() }) }
     let away = o.desk.away()
-    let mine = State { path: o.path.clone(), deck: o.s.deck }
+    let mine = State { path: o.path.clone(), what: o.s.what }
     std.mem.swap(mut mine.doc, mut o.s.doc)
     std.mem.swap(mut light.doc, mut o.s.doc)
     std.mem.swap(mut away, mut o.desk)
@@ -26,7 +26,7 @@ pub fn keep_paper(mut o: Opened) -> Option<Paper> {
     .Some(Paper { path: o.path.clone(), s: move mine, desk: move away, sharp: move sharp })
 }
 
-pub fn Paper.paint(mut p: Paper, i: u64, sharp: f32, turn: u64) -> Painted needs { std.sys.Fs } {
+pub fn Paper.paint(mut p: Paper, i: u64, sharp: f32, turn: u64) -> Painted needs { std.sys.Fs, std.tasks.Tasks } {
     let out = Painted { path: p.path.clone(), turn: turn, i: i, sharp: sharp, page: page.Page { w: 0.0, h: 0.0 } }
     if i >= p.s.doc.pages.len() { return out }
     if turn != p.turn {
@@ -41,7 +41,7 @@ pub fn Paper.paint(mut p: Paper, i: u64, sharp: f32, turn: u64) -> Painted needs
     p.desk.fine_as(mut p.s, scale)
     p.s.notes.clear()
     p.desk.ready(mut p.s, i)
-    let bits: Option<paint.Bitmap> = try paint.render(p.s.doc.pages[i], p.s.doc, mut p.desk.faces, scale, 0, .None)
+    let bits: Option<paint.Bitmap> = try paint.render_page(p.s.doc.pages[i], p.s.doc, mut p.desk.faces, scale)
     out.bits = move bits
     out.notes = p.s.notes.clone()
     let from = p.s.doc.pages[i]

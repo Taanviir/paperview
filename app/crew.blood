@@ -19,8 +19,8 @@ pub enum Job {
     /// Reads a file that may be next, and `Keep` then makes it the open one.
     Ahead { s: State, path: str }
     Keep { file: Opened }
-    /// A picture at its own size, for zooming in.
-    Whole { path: str, turn: u64 }
+    /// A picture at a share of its own size, for zooming in.
+    Whole { path: str, turn: u64, share: f32 }
     /// Writes a copy of a file.
     Copy { what: Copying }
     /// Page `i` of the open PDF or slides.
@@ -55,7 +55,7 @@ pub fn draw_icons(which: Strip, scale: f32, dark: bool) -> IconRun {
 
 /// Takes jobs until there are no more to come.
 /// `walk` and `dig` say which listing and which search are still wanted.
-pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, places: Places, walk: std.sync.Atomic<u64>, dig: std.sync.Atomic<u64>) needs { std.sys.Fs } {
+pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, places: Places, walk: std.sync.Atomic<u64>, dig: std.sync.Atomic<u64>) needs { std.sys.Fs, std.tasks.Tasks, winshell.Pictures } {
     let desk = Desk { places: places.clone() }
     let paper: Option<Paper> = .None
     loop {
@@ -108,7 +108,7 @@ pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, places: P
             }
             .Copy { what } => .Copied { to: what.to.clone(), good: write_copy(what, places) }
             .Page { path, i, sharp, turn } => .Page { page: paint_page(mut paper, places, path, i, sharp, turn) }
-            .Whole { path, turn } => .Whole { path: path.clone(), turn: turn, picture: whole_picture(path, turn) }
+            .Whole { path, turn, share } => .Whole { path: path.clone(), turn: turn, picture: closer(path, turn, share) }
         }
         let _ = done.try_send(move out)
     }
@@ -136,12 +136,12 @@ pub fn read_library(places: Places) -> font.Library needs { std.sys.Fs } {
     l
 }
 
-priv fn whole_picture(path: str, turn: u64) -> Option<image.Image> needs { std.sys.Fs } {
-    let got: Option<image.Image> = try load_image(path)
-    match got { .Some(i) => .Some(turn_picture(i, turn)), .None => .None }
+priv fn closer(path: str, turn: u64, share: f32) -> Option<image.Image> needs { std.sys.Fs, winshell.Pictures } {
+    let .Some(f) = picture_at(path, { _w, _h => share }) else { return .None }
+    if turn % 4 == 0 { .Some(move f.img) } else { .Some(turn_picture(f.img, turn)) }
 }
 
-priv fn paint_page(mut paper: Option<Paper>, places: Places, path: str, i: u64, sharp: f32, turn: u64) -> Painted needs { std.sys.Fs } {
+priv fn paint_page(mut paper: Option<Paper>, places: Places, path: str, i: u64, sharp: f32, turn: u64) -> Painted needs { std.sys.Fs, std.tasks.Tasks, winshell.Pictures } {
     let had = match paper { .Some(p) => p.path == path, .None => false }
     if !had {
         // Another file was opened and left again since.

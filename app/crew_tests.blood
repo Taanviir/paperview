@@ -1,6 +1,6 @@
 namespace paperview
 
-priv fn asked(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, move j: Job) -> Option<Done> needs { std.sys.Fs } {
+priv fn asked(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, move j: Job) -> Option<Done> needs { std.sys.Fs, std.tasks.Tasks, winshell.Pictures } {
     let _ = jobs.try_send(move j)
     std.sync.Channel.close(jobs)
     let one = std.sync.Atomic.new(1u64)
@@ -9,7 +9,7 @@ priv fn asked(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, move j:
 }
 
 test "a file read by the crew shows as if the window had read it, with its first page drawn" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory } {
         std.sys.Fs.make_dir_all("/d")?
         std.sys.Fs.write_atomic("/d/plan.md", std.bytes.of_str("# Plan\n\nBuy milk.\n").view_of())?
         let s = State { win_w: 1000.0, win_h: 700.0, toast: "Copied." }
@@ -23,7 +23,7 @@ test "a file read by the crew shows as if the window had read it, with its first
         s.path = "/d/plan.md"
         s.tree.root = "/d"
         o.give(mut s, mut desk)
-        assert s.joined && s.leaves.len() == 1 && s.heads.len() == 1 && s.heads[0].title == "Plan"
+        assert (s.what == .Text) && s.leaves.len() == 1 && s.heads.len() == 1 && s.heads[0].title == "Plan"
         assert s.toast == "Copied." && s.note == ""
         assert o.drawn.len() == 1 && o.drawn[0].sharp == sharp_for(s, 0)
         std.sync.Channel.release(move jobs)
@@ -32,7 +32,7 @@ test "a file read by the crew shows as if the window had read it, with its first
 }
 
 test "a file that can't be read says why" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory } {
         std.sys.Fs.make_dir_all("/d")?
         std.sys.Fs.write_atomic("/d/bad.pdf", std.bytes.of_str("not one").view_of())?
         let o = open_file(stand_in(State {}, "/d/bad.pdf"), Desk {}, "/d/bad.pdf", "")
@@ -43,7 +43,7 @@ test "a file that can't be read says why" {
 }
 
 test "a large picture is shrunk to what shows, and a small one is left alone" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory } {
         std.sys.Fs.make_dir_all("/d")?
         for (name, side) in [("big", 1600u32), ("small", 200u32)] {
             let img = image.Image { w: side, h: side, pixels: Vec.filled<u8>(side.to_u64() * side.to_u64() * 4, 200) }
@@ -59,15 +59,44 @@ test "a large picture is shrunk to what shows, and a small one is left alone" {
     }
 }
 
+test "a very large picture is only read as large as it shows, until it's looked at closely" {
+    provide { std.sys.MemFs, winshell.Pictures.Memory } {
+        std.sys.write_text("/huge.jpg", "Windows reads this one")?
+        let s = stand_in(State { win_w: 1000.0, win_h: 700.0, sidebar: false }, "/huge.jpg")
+        let .Some(f) = read_fitting("/huge.jpg", s, 0) else { assert false; return }
+        assert f.w == 12000 && f.h == 9000 && f.img.w > 500 && f.img.w < 1000
+        let .Some(t) = read_fitting("/huge.jpg", s, 1) else { assert false; return }
+        assert t.w == 9000 && t.h == 12000 && t.img.w < t.img.h && t.img.h < 1000
+        let l = Leaf { w: 12000.0, h: 9000.0 }
+        assert share_wanted(l, 3000.0) == 0.5 && share_wanted(l, 9000.0) == 1.0
+        assert share_wanted(Leaf { w: 4000.0, h: 3000.0 }, 1000.0) == 1.0
+        assert share_wanted(Leaf { w: 32768.0, h: 1000.0 }, 30000.0) == 0.5
+    }
+}
+
+test "a long text shows whole, and the start of one that may be anything" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory } {
+        let line = std.bytes.of_str("a line of text that goes on for a while\n")
+        let long: Vec<u8> = Vec.with_capacity<u8>(3000000)
+        while long.len() < 2900000 { long.append_copy(line) }
+        for (name, whole) in [("a.log", true), ("a.json", true), ("a.qqq", false), ("a", false)] {
+            std.sys.Fs.write_atomic("/$name", long.view_of())?
+            let o = open_file(stand_in(State {}, "/$name"), Desk {}, "/$name", "")
+            assert o.s.note == "" && (o.s.toast == "") == whole
+            if !whole { assert o.s.toast == "Only the first 2 MB of this big file is shown." }
+        }
+    }
+}
+
 test "the font list is kept until the files change" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory } {
         let l = read_library(Places { files: ["/f/a.ttf"], index: "/app/fonts.txt" })
         assert l.is_empty() && std.sys.Fs.exists("/app/fonts.txt")?
     }
 }
 
 test "the crew lists files in folders, and searches inside them" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory } {
         std.sys.Fs.make_dir_all("/d/sub")?
         for i in 0..30u64 { std.sys.write_text("/d/sub/n$i.txt", if i % 10 == 3 { "a\nthe lease\n" } else { "nothing" })? }
         let jobs = std.sync.Channel.unbounded<Job>()
@@ -96,7 +125,7 @@ test "what's found goes in the order of the files, and the one picked stays pick
 }
 
 test "a scan is read about the size it's shown, and again for a closer look" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory } {
         std.sys.Fs.make_dir_all("/d")?
         let img = image.Image { w: 1600, h: 2000, pixels: Vec.filled<u8>(1600 * 2000 * 4, 190) }
         let doc = page.Doc { pages: [page.Page { w: 400.0, h: 500.0, ops: [.Image { image: 0, m: page.scale(400.0, 500.0), alpha: 1.0 }] }], images: [page.Picture { w: 1600, h: 2000, rgba: img.pixels.clone() }] }
@@ -117,10 +146,26 @@ test "a scan is read about the size it's shown, and again for a closer look" {
         assert o.s.doc.pages[0].ops.len() > 0
         // And save what was added, though the crew has the file.
         o.s.stamps.push(Stamp { kind: .Highlight { boxes: [Mark { x: 10.0, y: 10.0, w: 80.0, h: 12.0 }], text: "" }, page: 0, x: 0.0, y: 0.0, w: 0.0, h: 0.0 })
-        provide { winshell.Host.Memory } {
-            let saved = o.desk.copy_of(mut o.s, 0, .None)?
-            let again = pdfpage.File.open(saved.clone(), "")?
-            assert again.count() == 1 && saved.len() > 1000
-        }
+        let saved = o.desk.copy_of(mut o.s, 0)?
+        let again = pdfpage.File.open(saved.clone(), "")?
+        assert again.count() == 1 && saved.len() > 1000
+    }
+}
+
+test "a crowded page drawn on every core looks as it does drawn on one" {
+    let ops: Vec<page.Op> = []
+    let rng: u64 = 11
+    while ops.len() < 24000 {
+        let at: Vec<f64> = []
+        for _ in 0..4 { rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); at.push(((rng >> 33) % 90).to_f64()) }
+        ops.push(.Stroke { cmds: [.Move { x: at[0], y: at[1] }, .Line { x: at[2], y: at[3] }], style: svg.StrokeStyle { width: 0.4, cap: .Butt, join: .Miter, miter_limit: 4.0 }, dash: [], dash_at: 0.0, paint: .Solid { color: svg.rgba((rng >> 40).to_u8(), 90, 160, 255) } })
+    }
+    let p = page.Page { w: 90.0, h: 90.0, ops: move ops }
+    let faces = paint.Faces.new()
+    let one = paint.render(p, page.Doc {}, mut faces, 1.0, 0, .None)?
+    provide { std.tasks.PoolTasks } {
+        let all = paint.render_page(p, page.Doc {}, mut faces, 1.0)?
+        assert all.w == one.w && all.h == one.h && all.rgba.len() == one.rgba.len()
+        for i in 0..one.rgba.len() { assert std.num.max(one.rgba[i], all.rgba[i]) - std.num.min(one.rgba[i], all.rgba[i]) <= 1 }
     }
 }

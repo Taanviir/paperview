@@ -672,7 +672,7 @@ static void add_drops(HDROP drop) {
 
 // Presses ui doesn't pass on: kind, x, y. Only the window's own thread touches them.
 #define PRESSES 32u
-enum { PRESS_RIGHT = 1, PRESS_BACK = 2, PRESS_FORWARD = 3, PRESS_MENU_KEY = 4, PRESS_DROP = 5 };
+enum { PRESS_RIGHT = 1, PRESS_BACK = 2, PRESS_FORWARD = 3, PRESS_MENU_KEY = 4, PRESS_DROP = 5, PRESS_FULL_KEY = 6 };
 static int32_t g_press[PRESSES * 3u];
 static uint32_t g_press_n;
 
@@ -869,6 +869,11 @@ static LRESULT CALLBACK drop_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_P
         add_press(w, PRESS_MENU_KEY, 0, 0);
         return 0;
     }
+    // Blood's window would switch to the full screen by itself, and the app wouldn't know.
+    if (msg == WM_KEYDOWN && wp == VK_F11) {
+        if (!(HIWORD(lp) & KF_REPEAT)) add_press(w, PRESS_FULL_KEY, 0, 0);
+        return 0;
+    }
     if (msg == WM_NCDESTROY) (void)RemoveWindowSubclass(w, drop_proc, id);
     return DefSubclassProc(w, msg, wp, lp);
 }
@@ -916,10 +921,10 @@ uint32_t pv_shell_drag_out(uint64_t window, const uint16_t *paths, size_t paths_
 
 // ---- pictures Windows can read ----
 
-static uint8_t *g_picture;
-static size_t g_picture_n;
+static thread_local uint8_t *g_picture;
+static thread_local size_t g_picture_n;
 
-uint32_t pv_shell_picture_open(const uint16_t *path, size_t path_n, uint32_t *w, uint32_t *h) {
+static uint32_t picture_read(const uint16_t *path, size_t path_n, bool pixels, uint32_t wide, uint32_t *w, uint32_t *h) {
     NEED(text_ok(path, path_n) && w != NULL && h != NULL);
     free(g_picture);
     g_picture = NULL;
@@ -930,6 +935,7 @@ uint32_t pv_shell_picture_open(const uint16_t *path, size_t path_n, uint32_t *w,
     IWICBitmapDecoder *dec = NULL;
     IWICBitmapFrameDecode *best = NULL;
     IWICFormatConverter *conv = NULL;
+    IWICBitmapScaler *scaler = NULL;
     HRESULT hr = CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, &IID_IWICImagingFactory, (void **)&wic);
     if (SUCCEEDED(hr)) hr = IWICImagingFactory_CreateDecoderFromFilename(wic, W(path), NULL, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &dec);
     UINT frames = 0u, bw = 0u, bh = 0u;
@@ -946,14 +952,38 @@ uint32_t pv_shell_picture_open(const uint16_t *path, size_t path_n, uint32_t *w,
             bh = fh;
         } else IWICBitmapFrameDecode_Release(f);
     }
-    if (SUCCEEDED(hr) && (best == NULL || bw == 0u || bh == 0u || (uint64_t)bw * bh > 200000000u)) hr = E_FAIL;
-    if (SUCCEEDED(hr)) hr = IWICImagingFactory_CreateFormatConverter(wic, &conv);
-    if (SUCCEEDED(hr)) hr = IWICFormatConverter_Initialize(conv, (IWICBitmapSource *)best, &GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, NULL, 0.0, WICBitmapPaletteTypeCustom);
-    if (SUCCEEDED(hr)) {
-        g_picture_n = (size_t)bw * bh * 4u;
-        g_picture = malloc(g_picture_n);
-        hr = g_picture == NULL ? E_OUTOFMEMORY : IWICFormatConverter_CopyPixels(conv, NULL, bw * 4u, (UINT)g_picture_n, g_picture);
+    if (SUCCEEDED(hr) && (best == NULL || bw == 0u || bh == 0u)) hr = E_FAIL;
+    if (SUCCEEDED(hr) && pixels) {
+        IWICBitmapSource *from = (IWICBitmapSource *)best;
+        GUID format = {0};
+        bool shrink = wide != 0u && wide < bw;
+        // A JPEG can be decoded small, but only when it's scaled before anything else is done to it.
+        bool first = shrink && SUCCEEDED(IWICBitmapFrameDecode_GetPixelFormat(best, &format)) && IsEqualGUID(&format, &GUID_WICPixelFormat24bppBGR);
+        if (shrink) {
+            uint64_t tall = ((uint64_t)bh * wide + bw / 2u) / bw;
+            bw = wide;
+            bh = tall == 0u ? 1u : (UINT)tall;
+            hr = IWICImagingFactory_CreateBitmapScaler(wic, &scaler);
+        }
+        if ((uint64_t)bw * bh > 134217728u) hr = E_FAIL;
+        if (SUCCEEDED(hr)) hr = IWICImagingFactory_CreateFormatConverter(wic, &conv);
+        if (SUCCEEDED(hr) && first) {
+            hr = IWICBitmapScaler_Initialize(scaler, from, bw, bh, WICBitmapInterpolationModeFant);
+            from = (IWICBitmapSource *)scaler;
+        }
+        if (SUCCEEDED(hr)) hr = IWICFormatConverter_Initialize(conv, from, &GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, NULL, 0.0, WICBitmapPaletteTypeCustom);
+        from = (IWICBitmapSource *)conv;
+        if (SUCCEEDED(hr) && shrink && !first) {
+            hr = IWICBitmapScaler_Initialize(scaler, from, bw, bh, WICBitmapInterpolationModeFant);
+            from = (IWICBitmapSource *)scaler;
+        }
+        if (SUCCEEDED(hr)) {
+            g_picture_n = (size_t)bw * bh * 4u;
+            g_picture = malloc(g_picture_n);
+            hr = g_picture == NULL ? E_OUTOFMEMORY : IWICBitmapSource_CopyPixels(from, NULL, bw * 4u, (UINT)g_picture_n, g_picture);
+        }
     }
+    if (scaler != NULL) IWICBitmapScaler_Release(scaler);
     if (conv != NULL) IWICFormatConverter_Release(conv);
     if (best != NULL) IWICBitmapFrameDecode_Release(best);
     if (dec != NULL) IWICBitmapDecoder_Release(dec);
@@ -963,6 +993,10 @@ uint32_t pv_shell_picture_open(const uint16_t *path, size_t path_n, uint32_t *w,
     *h = bh;
     return from_hr(hr);
 }
+
+uint32_t pv_shell_picture_size(const uint16_t *path, size_t path_n, uint32_t *w, uint32_t *h) { return picture_read(path, path_n, false, 0u, w, h); }
+
+uint32_t pv_shell_picture_open(const uint16_t *path, size_t path_n, uint32_t wide, uint32_t *w, uint32_t *h) { return picture_read(path, path_n, true, wide, w, h); }
 
 uint32_t pv_shell_picture_take(uint8_t *out, size_t n) {
     NEED(g_picture != NULL && n == g_picture_n);

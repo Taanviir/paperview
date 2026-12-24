@@ -1,7 +1,7 @@
 namespace paperview
 
 test "a copy is written with what was added, and the original stays as it was" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory } {
         std.sys.Fs.make_dir_all("/d")?
         std.sys.Fs.write("/d/a.csv", std.bytes.of_str("Item,Price\nDesk,120\n"))?
         assert write_copy(Copying { path: "/d/a.csv", to: "/d/a.pdf", pdf: true }, Places {})
@@ -21,11 +21,11 @@ test "a copy is written with what was added, and the original stays as it was" {
 
 test "after a copy the window goes on to it, unless something else was opened or added since" {
     for (path, more, goes) in [("/a.pdf", false, true), ("/b.pdf", false, false), ("/a.pdf", true, false)] {
-        let s = State { path: path.clone(), changed: more, saving: "/c.pdf", saving_of: "/a.pdf", saving_then: .Some(.Open { path: "/c.pdf" }) }
+        let s = State { path: path.clone(), changed: more, saving: .Some(Saving { to: "/c.pdf", of: "/a.pdf", then: .Some(.Open { path: "/c.pdf" }) }) }
         copied(mut s, "/c.pdf", true)
-        assert s.saving == "" && s.todo.contains(Todo.OpenPath { path: "/c.pdf" }) == goes
+        assert s.saving.is_none() && s.todo.contains(Todo.OpenPath { path: "/c.pdf" }) == goes
     }
-    let s = State { path: "/a.pdf", saving: "/c.pdf", saving_of: "/a.pdf", saving_then: .Some(.Quit) }
+    let s = State { path: "/a.pdf", saving: .Some(Saving { to: "/c.pdf", of: "/a.pdf", then: .Some(.Quit) }) }
     s.stamps.push(Stamp { kind: .Note { text: "x" }, page: 0, x: 0.0, y: 0.0, w: 1.0, h: 1.0 })
     copied(mut s, "/c.pdf", false)
     assert s.changed && s.todo.is_empty() && s.toast.contains("couldn't be saved")

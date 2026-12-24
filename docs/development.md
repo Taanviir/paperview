@@ -1,114 +1,36 @@
 # Development
 
-Paperview is an Electron app. The code is plain JavaScript with no bundler.
+Paperview is written in [Blood](https://blood-lang.org). It's built in WSL, for Windows.
 
 ## Setup
 
-You need Node 22 or later and pnpm. The build and install scripts run from WSL on the Windows machine that will run the app. They call Windows programs (`powershell.exe`, `rcedit.exe`) through WSL interop.
+Install Blood, Clang 21 unpacked in `~/.local/llvm21`, and cargo-xwin. Then get the Windows SDK once:
 
 ```bash
-pnpm install
-pnpm test
-pnpm build:win
-pnpm test:ui
-pnpm install:win
+build/toolchain/windows-sdk.sh
 ```
+
+`workspace.blood` says which version of Blood the project uses.
+
+## Commands
 
 | Command | What it does |
 | --- | --- |
-| `pnpm test` | Runs the tests below. |
-| `pnpm build:win` | Runs `build/build-win.sh`, which makes everything a release needs in `dist/`: the installer `Paperview-Setup-<version>.exe`, its `.blockmap` and `latest.yml` (installed copies read these to update), and `Paperview-win-x64.zip`. |
-| `pnpm test:ui` | Opens the app that `build:win` made and uses it with real clicks and keys, off the screen and with its own settings and files. Takes a few seconds; run it before every push and release. `pnpm test:ui text` runs only the tests with "text" in their name. |
-| `pnpm install:win` | Runs the installer quietly, closing and reopening a running Paperview. See [installing.md](installing.md). |
-| `pnpm start` | Runs the app from source. On Linux this needs Electron's system libraries (`libnss3`, `libasound2`). |
-
-`build-win.sh` downloads rcedit from Electron's GitHub once and checks it against a pinned SHA-256. electron-builder can't set the icon itself from WSL without Wine, so `build/after-pack.js` runs rcedit through interop before the installer is made. electron-builder also runs the new installer under Wine to get its uninstaller out; `build/bin/wine` stands in and reads the uninstaller out of the installer instead.
-
-`build/installer-nsh.js` writes `build/installer.nsh`, the installer's registry entries, from `src/renderer/file-types.js`, so adding a file type there is enough.
-
-A release uploads all four files from `dist/`: the installer, its `.blockmap`, `latest.yml` and the zip. Installed copies find new versions through `latest.yml` on the latest release, and download only what changed using the `.blockmap` files of both versions.
-
-Releases ship a zip, not a single-file portable exe. A single exe has to unpack the whole 363 MB app to a temp folder on every launch, which took 25 seconds before the window showed. Run from an extracted folder, the app opens in about 0.3 seconds.
-
-The icon is drawn in `build/icon.svg`. After changing it, run `pnpm exec electron build/make-icon.js` to regenerate `icon.png` and `icon.ico`.
-
-pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`), because electron-builder and the page's `<script>` tags expect one.
+| `blood check` | Checks the code without building it. |
+| `blood test app` | Runs the app's tests. `blood test pkg/word` runs one package's. |
+| `build/build-win.sh` | Makes `dist/Paperview.exe`. |
+| `build/installer.sh` | Makes the installer and the zip in `dist/` from that. It needs NSIS 3.0.4.1, which it takes from electron-builder's cache in `~/.cache/electron-builder`. |
+| `python3 build/icon.py` | Puts a changed `build/icon.ico` into the app. |
 
 ## Layout
 
 | Path | What's in it |
 | --- | --- |
-| `src/main.js` | The Electron main process: the window, reading and listing files, file actions, printing, PDF export and the theme. |
-| `src/search.js` | Searching inside files: the text of Word documents, slides, spreadsheets and text files. Also used by the test. |
-| `src/walk.js` | Reading folder trees, nearest folders first. Also used by the test. |
-| `src/moves.js` | Moving a file or folder without replacing anything. Also used by the test. |
-| `src/updates.js` | Updates from GitHub releases, with electron-updater. |
-| `src/access.js` | Which paths the page may read: only inside places the user opened. Also the one-use rule for save paths. |
-| `src/preload.js` | The small API the page can call (`window.api`). |
-| `src/picker/` | The Open panel: its own page over the window, with its own small API. `main.js` is its main-process side, `paths.js` turns typed paths into Windows ones, `folders.js` keeps the folders it finds by name. |
-| `src/editor/` | The text editor: also a page of its own, over the file. `main.js` is its main-process side, `text-file.js` keeps encodings and line endings as they were, `backups.js` keeps copies of unsaved edits in the app's data folder. `codemirror.js` is [CodeMirror](https://codemirror.net), bundled from `build/codemirror.js` by `pnpm build:editor`. |
-| `src/web/` | HTML files shown as pages, in a view and process of their own. `main.js` is its main-process side, `serve.js` decides what a page may load. |
-| `src/media.js` | Hands videos and music to the player in pieces, under an address of their own (`paperview-media:`). Also used by the test. |
-| `src/voice/` | Read aloud's voice, [nano-edge-tts](https://huggingface.co/drmhse/nano-edge-tts-standalone), a small version of Kokoro (Apache 2.0). `files.js` pins its files and downloads them, `main.js` is its main-process side, `worker.js` makes the speech with ONNX Runtime, `words.mjs` turns text into sounds and `speaker.mjs` turns sounds into speech. |
-| `src/renderer/index.html`, `style.css` | The page. |
-| `src/renderer/*.js` | The page's code, loaded in the order `index.html` lists, one script per part: `icons`, `core` (state and helpers), `media` (the video and music player), `renderers` (drawing each file type), `open`, `sidebar`, `cards` (browsing folders), `ahead` (reading and drawing the next files early), `view` (zoom), `stamps` (items, highlights and notes), `signature`, `save`, `find`, `compare`, `read-text` (what is read aloud), `read` (reading aloud), `navigate` (quick open, search inside files, history, pages), `files` (file menu, sorting), `move` (moving files), `info`, `present` (present, turn, print, updates), `edit` (which file the editor shows, and the Markdown preview), `web` (HTML files as pages), then `start`, which wires up keys and starts the app once everything is defined. |
-| `src/renderer/docx-edit.js` | Writes items into a .docx as floating pictures. Also used by the test. |
-| `src/renderer/pdf-place.js` | Where an item shown on a PDF page goes in the PDF. Also used by the test. |
-| `src/renderer/diff.js` | The word diff behind Compare. Also used by the test. |
-| `src/renderer/file-types.js` | The file types Paperview draws, and telling text from data for the rest. Used by `src/main.js`, the page and the installer. |
-| `build/` | The icon, the build script and its helpers, and `windows/install.ps1`, which `pnpm install:win` runs. |
-| `patches/` | Fixes to two libraries, applied by pnpm. pptx-renderer left out chart labels written as multi-level lists (as pptxgenjs writes them), and now lets `renderPptx` decide when each slide is drawn. docx-preview laid out tab stops on a half-second timer; now `renderDocx` runs that step itself, so nothing waits. It also takes a zip that's already open, so a file is unzipped once. |
-| `build/wsl/paperview` | The `paperview` shell command. It ships in the app's `resources/wsl` folder and finds `Paperview.exe` from there. |
-| `test/stamp.test.js` | The DOCX writer: items land on the paragraph they were shown next to, and the saved file still opens. |
-| `test/access.test.js` | Reads stay inside opened places (case, `..`, look-alike folder names, WSL), and each save path works once. |
-| `test/ui/` | The interface tests. `cases.js` has the tests, `driver.js` clicks and types inside Electron, `fixtures.mjs` makes the files they open, and `run.mjs` starts it all. When one fails, a picture of the window is kept. |
-| `test/names.test.js` | No two of the page's scripts use the same name. |
-| `test/picker-paths.test.js` | Typed Windows and Linux paths lead to the right folders. |
-| `test/diff.test.js` | The word diff finds what was removed and added. |
-| `test/file-types.test.js` | Text and data are told apart. |
-| `test/text-file.test.js` | Saving a text file keeps its encoding and line endings. |
-| `test/walk.test.js` | Folder trees are read nearest first, and a folder is found by letters of its name. |
-| `test/moves.test.js` | A move never replaces or loses a file, also between drives. |
-| `test/web.test.js` | An HTML page loads only what's beside it, and only the types pages are made of. |
-| `test/media.test.js` | A video is read in the pieces the player asks for, and only media files are. |
-| `test/backups.test.js` | Unsaved edits are kept until they're saved or dropped. |
-| `test/search.test.js` | Text comes out of Word, slides, sheets and text files, and searches find the lines. |
-| `test/voice.test.mjs` | The voice says words as the original does, to the sample. It downloads the voice once, into `node_modules/.cache`. |
-| `test/pdf-place.test.mjs` | Signed PDF items land where they were shown, upright, on pages turned 0 to 270 degrees and on a cropped page. It reads the saved PDF back with PDF.js to check. |
-
-## How files are drawn
-
-- Word documents: [docx-preview](https://github.com/VolodymyrBaydalka/docxjs).
-- Slides: [pptx-renderer](https://github.com/aiden0z/pptx-renderer), loaded on demand from its standalone browser build. `package.json` leaves its other builds and ECharts (60 MB) out of the package, since the standalone build bundles what it needs.
-  Every slide has its place at once, but only the first two are read and drawn before the deck shows. The rest follow as they come into view or while the user pauses, and Find, Compare and Export PDF wait for all of them.
-- Text and code: blocks of about 8,000 characters, of which the browser lays out only the ones in view.
-- PDFs: [PDF.js](https://mozilla.github.io/pdf.js/). Every page is laid out from its size at once, but drawn only as it scrolls near, at exactly the size it's shown, and again after a zoom. `line()` in `renderers.js` lines each drawing up with the screen's pixels, which keeps small text and thin lines sharp. A text layer over each page makes the text selectable. Save PDF writes the items onto the original file with [pdf-lib](https://pdf-lib.js.org).
-- Spreadsheets: [SheetJS](https://sheetjs.com), drawn as HTML tables, one for every 100 rows, so the browser can skip laying out the ones out of view. `sheet-worker.js` reads them in a worker, one sheet at a time, so a big workbook doesn't freeze the window. SheetJS gives the text but not how cells look, so `sheet-look.mjs` reads that from the file's own XML. The npm `xlsx` package is stuck at 0.18.5 with known security bugs, so `package.json` takes SheetJS from its own CDN.
-- Images: the browser's own decoder.
-- Videos and music: the browser's own player, with Paperview's controls. The file never goes through the page: `src/media.js` answers the player's requests for parts of it.
-- Markdown: [markdown-it](https://github.com/markdown-it/markdown-it) with raw HTML turned off, [highlight.js](https://highlightjs.org) for code and [Mermaid](https://mermaid.js.org) for diagrams, in its strict mode.
-
-Every library loads on demand from its browser build, the first time a file of its type opens. `package.json` leaves the libraries' other builds out of the package, along with a 36 MB Linux canvas module that pdfjs-dist pulls in for Node.
-
-The files before and after the open one, and the one under the pointer, are read ahead, and drawn ahead into `#ahead` if they're small enough to draw in a moment. Opening one moves its drawing into the page. Its size and saved time are checked first, so a file that changed since is read again.
-
-Every renderer marks its pages with the `pv-page` class. Placing items, zooming and PDF export all work on those pages, so they don't depend on the file type. A renderer can also return hooks: `onZoom` (PDF redraws at the new size), `beforePrint` and `afterPrint` (PDF draws every page as a picture for Export PDF, then lets them go).
-
-## Saving a Word document
-
-Each item is anchored to a paragraph on its page, so it stays in place when Word lays the document out again. `tagParagraphs` in `docx-edit.js` tags every paragraph docx-preview draws with its index (`pv-para-N`). `applyStamps` walks the XML in the same order to find that paragraph, then adds a floating `<w:drawing>` at the same offset. `stamp.test.js` checks that the two orders match.
-
-## Untrusted files
-
-Paperview opens files from anywhere, so the page is treated as untrusted:
-
-- The page may load only the app's own files plus `blob:` and `data:` URLs. A document can't reach the disk or a network share, which on Windows would send the user's credentials.
-- Read aloud's voice is downloaded by the main process, from one fixed address, on a connection of its own. Each file is checked against a pinned SHA-256. The page can only ask for the download, not say what to fetch.
-- Links open in the browser only for http, https and mailto. The window never navigates away from the app.
-- The page can read files only inside places the user opened: a folder or file from the Open panel, a drop, the command line or a save dialog (`src/access.js`). Opening a file allows its folder, so the files beside it show. The list of places is kept between runs, so the last session can reopen. File actions (show in Explorer, open in another app, rename, drag out) follow the same rule. The Open panel can list any folder, so it's a separate page: the main process answers it and nothing else, and the page showing documents can only ask for it to appear.
-- The page can write only to a path the user just picked in a save dialog, once. Saving over a file is the editor's alone: it's a separate page that never draws a document, and the main process takes that request from nowhere else. The page showing documents can ask for a file to be edited or saved, but has no say in what is written.
-- Every link asks before it opens, showing its address, so a document can't quietly send data out in one.
-- PDF.js runs with `isEvalSupported: false` and without scripting or XFA forms. The page's CSP allows `wasm-unsafe-eval` only so PDF.js can decode JPEG 2000 and JBIG2 images.
-- An HTML file shown as a page runs its scripts, so it never shares a page with the rest. It has its own sandboxed process and in-memory session, no preload, and no permissions. `serve.js` gives it the file types pages are made of, from its folder only, and its policy forbids fetching or framing them: a page allowed the internet could otherwise send off what it read. Pictures are the exception, as a page can read those it shows. Until the user allows the internet, requests are cancelled and the session's proxy leads nowhere, which also stops name lookups and WebRTC.
-- The page can list only opened folders. Going above one needs a real key press or click, which the main process checks.
-- Spreadsheet cells go into the page as text, never as HTML. Markdown is rendered with raw HTML off, so a file can't add its own markup.
+| `app/` | The app. `main.blood` runs the window and does the file work, `state.blood` says what clicks and keys change, and `view.blood` draws it. |
+| `app/screens_tests.blood` | Tries every way through the menus, dialogs and full screen, and checks that unsaved work is never lost. |
+| `pkg/pdfpage`, `word`, `slides`, `sheet`, `textpage` | Read each type of file. |
+| `pkg/page`, `paint`, `font`, `layout`, `scancodec` | Pages, and how they turn into pixels. |
+| `pkg/pdfsave` | Writes PDFs, and adds to them. |
+| `pkg/voice` | Read aloud. |
+| `pkg/winshell`, `media`, `webview` | What needs Windows: dialogs, the clipboard and printing, video and music, and web pages. |
+| `build/` | The icon, the build and the installer. |

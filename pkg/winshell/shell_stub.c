@@ -33,7 +33,8 @@ uint32_t pv_shell_accept_drops(uint64_t window) { (void)window; return PV_UNSUPP
 uint32_t pv_shell_start(const uint16_t *program, size_t program_n, const uint16_t *args, size_t args_n) { (void)program; (void)program_n; (void)args; (void)args_n; return PV_UNSUPPORTED; }
 uint32_t pv_shell_program(void) { return PV_UNSUPPORTED; }
 uint32_t pv_shell_note_recent(const uint16_t *path, size_t path_n) { (void)path; (void)path_n; return PV_UNSUPPORTED; }
-uint32_t pv_shell_picture_open(const uint16_t *path, size_t path_n, uint32_t *w, uint32_t *h) { (void)path; (void)path_n; (void)w; (void)h; return PV_UNSUPPORTED; }
+uint32_t pv_shell_picture_size(const uint16_t *path, size_t path_n, uint32_t *w, uint32_t *h) { (void)path; (void)path_n; (void)w; (void)h; return PV_UNSUPPORTED; }
+uint32_t pv_shell_picture_open(const uint16_t *path, size_t path_n, uint32_t wide, uint32_t *w, uint32_t *h) { (void)path; (void)path_n; (void)wide; (void)w; (void)h; return PV_UNSUPPORTED; }
 uint32_t pv_shell_picture_take(uint8_t *out, size_t n) { (void)out; (void)n; return PV_UNSUPPORTED; }
 uint32_t pv_shell_place_get(int32_t *out, size_t n) { (void)out; (void)n; return PV_UNSUPPORTED; }
 uint32_t pv_shell_place_set(const int32_t *in, size_t n) { (void)in; (void)n; return PV_UNSUPPORTED; }

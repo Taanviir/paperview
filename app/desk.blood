@@ -90,24 +90,25 @@ pub layer Beside(dir: str): textpage.Pictures needs { std.sys.Fs } {
 /// Only Windows can read these.
 pub fn needs_windows(path: str) -> bool { ext_of(path) == "avif" || ext_of(path) == "ico" }
 
-/// Any picture, with Windows' help for the formats Blood can't read.
-pub fn any_picture(path: str) -> Option<image.Image> needs { std.sys.Fs, winshell.Host } {
-    if !needs_windows(path) {
-        let own: Option<image.Image> = try load_image(path)
-        if own.is_some() { return own }
-    }
-    let got: Option<winshell.Picture> = try winshell.Host.read_picture(path)
-    match got { .Some(p) => .Some(image.Image { w: p.w, h: p.h, pixels: p.rgba.clone() }), .None => .None }
+pub fn any_picture(path: str) -> Option<image.Image> needs { std.sys.Fs, winshell.Pictures } {
+    let .Some(f) = picture_at(path, { _w, _h => 1.0 }) else { return .None }
+    .Some(move f.img)
 }
 
 pub fn load_image(path: str) -> image.Image needs { std.sys.Fs } fails { std.sys.IoError, image.Error, svg.Error } {
+    let (img, tag) = load_raw(path)?
+    upright(img.clone(), tag)
+}
+
+/// A picture as the file has it, and the tag that says which way up it goes.
+pub fn load_raw(path: str) -> (image.Image, u64) needs { std.sys.Fs } fails { std.sys.IoError, image.Error, svg.Error } {
     let bytes = std.sys.Fs.read_regular_bounded(path, MAX_PICTURE_FILE)?
     if ext_of(path) == "svg" {
         let v = svg.probe_svg_viewport(bytes.view_of(), 0, 0)?
         let s = svg.render(bytes.view_of(), v.width, v.height)?
-        return image.Image { w: s.width.to_u32(), h: s.height.to_u32(), pixels: s.pixels.clone() }
+        return (image.Image { w: s.width.to_u32(), h: s.height.to_u32(), pixels: s.pixels.clone() }, 1)
     }
-    image.decode(bytes.view_of(), image.Caps.default())?
+    (image.decode(bytes.view_of(), image.Caps.default())?, tag_of(bytes.view_of()))
 }
 
 /// The width of a text page, in points: 820 window units.
@@ -118,6 +119,7 @@ pub fn Desk.open_text(mut d: Desk, mut s: State, bytes: [u8], path: str) needs {
     d.list_fonts()
     let book = layout.Book.new(d.library.clone())
     let text = textpage.decode(bytes)
+    if ext_of(path) == "json" { if textpage.lay_json(text) is .Some(laid) { text = laid.clone() } }
     let look = if s.dark { textpage.dark() } else { textpage.light() }
     let ext = ext_of(path)
     provide { DiskFonts, Beside(dir_name(path)) } {
@@ -138,7 +140,7 @@ pub fn Desk.open_text(mut d: Desk, mut s: State, bytes: [u8], path: str) needs {
             d.plain = .Some(move p)
         }
     }
-    s.joined = true
+    s.what = .Text
     d.book_in(move book)
 }
 
@@ -152,6 +154,7 @@ pub fn Desk.open_sheet(mut d: Desk, mut s: State, move bytes: Vec<u8>, ext: str)
     let names = b.names()
     let t = open_table(move b, 0)?
     s.table = .Some(TableInfo { names: names, w: t.xs[t.xs.len() - 1], h: t.ys[t.ys.len() - 1], xs: t.xs.clone(), ys: t.ys.clone(), first_xs: t.xs.clone(), frozen_rows: t.sheet.frozen_rows, frozen_cols: t.sheet.frozen_cols })
+    note_cut(mut s, t)
     d.table = .Some(move t)
     d.list_fonts()
     d.book_in(layout.Book.new(d.library.clone()))
@@ -164,7 +167,7 @@ pub fn Desk.open_word(mut d: Desk, mut s: State, move bytes: Vec<u8>) needs { st
     for p in w.pages.pages { d.lay(mut s, p.w, p.h); d.made[d.made.len() - 1] = true }
     s.doc = w.pages.clone()
     d.starts = w.starts.clone()
-    s.word = true
+    s.what = .Word
     s.signable = true
     d.book_in(move book)
 }
@@ -180,7 +183,7 @@ pub fn Desk.open_slides(mut d: Desk, mut s: State, move bytes: Vec<u8>) needs { 
     d.book_in(layout.Book.new(d.library.clone()))
     d.deck = .Some(move k)
     s.signable = true
-    s.deck = true
+    s.what = .Slides
 }
 
 pub fn Desk.show_tab(mut d: Desk, mut s: State, i: u64) fails { sheet.Error } {
@@ -202,7 +205,12 @@ pub fn Desk.show_tab(mut d: Desk, mut s: State, i: u64) fails { sheet.Error } {
     info.drawn = .None
     if s.find is .Some(f) { s.find = .Some(Find { query: f.query.clone() }) }
     s.table = .Some(move info)
+    note_cut(mut s, t)
     d.table = .Some(move t)
+}
+
+priv fn note_cut(mut s: State, t: Table) {
+    if t.sheet.cut { s.toast = "This sheet is too big or damaged to show whole. It stops at row ${t.sheet.rows}." }
 }
 
 /// The sheet as the window shows it now, if that has changed since it was last drawn.
@@ -258,20 +266,12 @@ pub fn Desk.edit_picture(mut d: Desk, mut s: State) -> Option<paint.Bitmap> need
     out
 }
 
-/// A picture made to fit a card.
-pub fn shrunk(i: image.Image) -> Option<image.Image> {
-    let (w, h) = thumb_size(i.w.to_f64(), i.h.to_f64())
-    if w == i.w && h == i.h { return .Some(i.clone()) }
-    try image.resample(i, w, h, .Bilinear)
-}
-
 /// A small picture of a file for its card: the picture itself, or its first page.
-pub fn Desk.preview(mut d: Desk, path: str) -> Option<image.Image> needs { std.sys.Fs } {
+pub fn Desk.preview(mut d: Desk, path: str) -> Option<image.Image> needs { std.sys.Fs, winshell.Pictures } {
     match kind_of(path) {
         .Image => {
-            let got: Option<image.Image> = try load_image(path)
-            let .Some(i) = got else { return .None }
-            shrunk(i)
+            let .Some(f) = picture_at(path, { w, h => thumb_size(w.to_f64(), h.to_f64()).0.to_f32() / w.to_f32() }) else { return .None }
+            .Some(move f.img)
         }
         .Pdf | .Word | .Slides | .Text => {
             let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, if kind_of(path) == .Pdf { MAX_PICTURE_FILE } else { MAX_CARD_FILE })
@@ -417,7 +417,7 @@ pub fn Desk.fetch(mut d: Desk, mut s: State) needs { std.sys.Fs } {
     if !d.is_away || d.pdf.is_some() || d.deck.is_some() { return }
     let bytes: Option<Vec<u8>> = try std.sys.Fs.read(s.path)
     let .Some(b) = bytes else { return }
-    if s.deck {
+    if (s.what == .Slides) {
         let again: Option<slides.Deck> = try slides.open(b.clone())
         if std.mem.take(mut again) is .Some(k) {
             d.list_fonts()
@@ -436,7 +436,7 @@ pub fn Desk.fetch(mut d: Desk, mut s: State) needs { std.sys.Fs } {
 /// Sees that page `i` has its words. For a PDF that skips the pictures, so it's quick.
 pub fn Desk.words(mut d: Desk, mut s: State, i: u64) needs { std.sys.Fs } {
     if !d.is_away { d.ready(mut s, i); return }
-    if s.deck { if i < d.worded.len() && !d.worded[i] { d.worded[i] = true; d.ready(mut s, i) }; return }
+    if (s.what == .Slides) { if i < d.worded.len() && !d.worded[i] { d.worded[i] = true; d.ready(mut s, i) }; return }
     if i >= d.worded.len() || d.worded[i] { return }
     d.fetch(mut s)
     d.worded[i] = true
@@ -593,13 +593,13 @@ priv fn Desk.word_items(d: Desk, stamps: Vec<Stamp>) -> Vec<word.Item> fails { w
 }
 
 /// Page `i` as it's printed, at 200 dots to the inch.
-pub fn Desk.printed(mut d: Desk, mut s: State, i: u64) -> winshell.PrintPage needs { std.sys.Fs, winshell.Host } {
+pub fn Desk.printed(mut d: Desk, mut s: State, i: u64) -> winshell.PrintPage needs { std.sys.Fs, winshell.Pictures } {
     let p = s.doc.pages[i]
     let w = p.w.to_f32()
     let h = p.h.to_f32()
     let img = image.Image { w: 1, h: 1, pixels: [255, 255, 255, 255] }
     let unit = 0.36f64
-    if s.picture {
+    if (s.what == .Picture) {
         let got: Option<image.Image> = any_picture(s.path)
         if std.mem.take(mut got) is .Some(g) { img = turn_picture(g, s.turn) }
         unit = 0.75
@@ -649,24 +649,25 @@ pub fn Desk.selected_cells(d: Desk, s: State) -> str {
     match d.table { .Some(t) => cells_text(t, sel), .None => "" }
 }
 
-/// Everything as a PDF, with what was added. `whole` is a picture only Windows could read. Text goes on
-/// white when `s` was read for the light look.
-pub fn Desk.as_pdf(mut d: Desk, mut s: State, now: i64, whole: Option<image.Image>) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError, pdfsave.Error, image.Error, svg.Error, word.Error, sheet.Error } {
+/// Everything as a PDF, with what was added. Text goes on white when `s` was read for
+/// the light look.
+pub fn Desk.as_pdf(mut d: Desk, mut s: State, now: i64) -> Vec<u8> needs { std.sys.Fs, winshell.Pictures } fails { std.sys.IoError, pdfsave.Error, image.Error, svg.Error, word.Error, sheet.Error } {
     let title = base_name(s.path)
     if s.table.is_some() {
         let doc = d.sheet_pages()
         let out = pdfsave.from_pages(doc, d.faces, pdfsave.Extras { title: title })
         return out
     }
-    if s.picture {
-        let img = turn_picture(match whole { .Some(i) => i.clone(), .None => load_image(s.path)? }, s.turn)
+    if (s.what == .Picture) {
+        let .Some(whole) = any_picture(s.path) else { fail image.Error.Unsupported }
+        let img = turn_picture(whole, s.turn)
         stamp_picture(mut img, s.stamps, 0, 0.75)?
         let w = img.w.to_f64() * 0.75
         let h = img.h.to_f64() * 0.75
         let doc = page.Doc { pages: [page.Page { w: w, h: h, ops: [.Image { image: 0, m: page.scale(w, h), alpha: 1.0 }] }], images: [page.Picture { w: img.w, h: img.h, rgba: img.pixels.clone() }] }
         return pdfsave.from_pages(doc, d.faces, pdfsave.Extras { title: title })
     }
-    if d.pdf.is_some() || (d.is_away && !s.deck) { return d.copy_of(mut s, now, whole)? }
+    if d.pdf.is_some() || (d.is_away && s.what != .Slides) { return d.copy_of(mut s, now)? }
     for i in 0..s.doc.pages.len() { d.ready(mut s, i) }
     let doc = s.doc.clone()
     if d.book is .Some(b) { doc.fonts = b.fonts() }
@@ -698,19 +699,20 @@ pub fn Desk.printed_of(mut d: Desk, doc: page.Doc, i: u64) -> winshell.PrintPage
 }
 
 /// The open file with what was added. The file itself isn't touched.
-pub fn Desk.copy_of(mut d: Desk, mut s: State, now: i64, whole: Option<image.Image>) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError, pdfsave.Error, image.Error, svg.Error, word.Error, sheet.Error } {
-    if s.word { return word.stamp(std.sys.Fs.read(s.path)?.view_of(), d.word_items(s.stamps)?)? }
-    if s.picture {
-        let img = turn_picture(match whole { .Some(i) => i.clone(), .None => load_image(s.path)? }, s.turn)
+pub fn Desk.copy_of(mut d: Desk, mut s: State, now: i64) -> Vec<u8> needs { std.sys.Fs, winshell.Pictures } fails { std.sys.IoError, pdfsave.Error, image.Error, svg.Error, word.Error, sheet.Error } {
+    if (s.what == .Word) { return word.stamp(std.sys.Fs.read(s.path)?.view_of(), d.word_items(s.stamps)?)? }
+    if (s.what == .Picture) {
+        let .Some(whole) = any_picture(s.path) else { fail image.Error.Unsupported }
+        let img = turn_picture(whole, s.turn)
         stamp_picture(mut img, s.stamps, 0, 0.75)?
         let e = ext_of(s.path)
         return if e == "jpg" || e == "jpeg" { image.jpeg_encode(img, 95)? } else if e == "webp" { image.webp_encode(img)? } else { image.png_encode(img)? }
     }
-    if d.pdf.is_some() || (d.is_away && !s.deck) {
+    if d.pdf.is_some() || (d.is_away && s.what != .Slides) {
         d.typed_fonts()
         let original = std.sys.Fs.read(s.path)?
         let none = paint.Faces.new()
         return pdfsave.add_turned(original.view_of(), d.password, s.turn, pdf_items(s.stamps).view_of(), match d.typed { .Some(f) => f, .None => none }, now)?
     }
-    d.as_pdf(mut s, now, whole)?
+    d.as_pdf(mut s, now)?
 }

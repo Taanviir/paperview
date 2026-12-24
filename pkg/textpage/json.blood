@@ -1,0 +1,73 @@
+/// Lays out JSON written as one long line, so it can be read. Only the space between its parts
+/// changes: numbers, names and their order stay as the file has them.
+namespace textpage
+
+// What fits in this much stays on one line.
+priv const SHORT: u64 = 80
+priv const MAX_INDENT: u64 = 32
+priv const MAX_LAID: u64 = 256 * 1024 * 1024
+
+priv fn is_space(c: u8) -> bool { c == ' ' || c == '\n' || c == '\r' || c == '\t' }
+
+priv fn is_mark(c: u8) -> bool { c == '[' || c == ']' || c == '{' || c == '}' || c == ',' || c == ':' }
+
+priv fn json_part(b: [u8], from: u64) -> u64 {
+    if is_mark(b[from]) { return from + 1 }
+    let i = from + 1
+    if b[from] == '"' {
+        while i < b.len() && b[i] != '"' { i += if b[i] == '\\' { 2 } else { 1 } }
+        return std.num.min(i + 1, b.len())
+    }
+    while i < b.len() && !is_mark(b[i]) && !is_space(b[i]) && b[i] != '"' { i += 1 }
+    i
+}
+
+priv fn json_line(mut out: std.bytes.Bytes, depth: u64) {
+    out.push_byte('\n')
+    for _ in 0..std.num.min(depth, MAX_INDENT) { out.push_str("  ") }
+}
+
+/// `.None` for a text that isn't one long line of JSON. It may be the start of a file, cut anywhere.
+pub fn lay_json(text: str) -> Option<str> {
+    let b = std.bytes.trim_ascii(text)
+    if b.len() <= SHORT || (b[0] != '[' && b[0] != '{') || std.bytes.find_byte(b, 0, b.len(), '\n') < b.len() { return .None }
+    let out = std.bytes.Bytes.with_capacity(b.len() * 2)
+    // Where each list or object it's inside starts in `out`.
+    let open: Vec<u64> = []
+    // The innermost one on a single line, while that's short.
+    let short = std.bytes.Bytes.new()
+    let is_short = false
+    let at: u64 = 0
+    while at < b.len() {
+        if is_space(b[at]) { at += 1; continue }
+        if out.len() > MAX_LAID { return .None }
+        let end = json_part(b, at)
+        let part = b[at..end]
+        at = end
+        let c = part[0]
+        if c == '[' || c == '{' {
+            open.push(out.len())
+            short.clear()
+            short.push_byte(c)
+            is_short = true
+            out.push_byte(c)
+            json_line(mut out, open.len())
+        } else if c == ']' || c == '}' {
+            let from = open.try_pop()
+            if is_short && from is .Some(start) {
+                out.truncate(start)
+                out.push_bytes(short.view_of())
+            } else { json_line(mut out, open.len()) }
+            is_short = false
+            out.push_byte(c)
+        } else {
+            out.push_bytes(part)
+            if c == ',' { json_line(mut out, open.len()) } else if c == ':' { out.push_byte(' ') }
+            if is_short {
+                if short.len() + part.len() < SHORT { short.push_bytes(part); if c == ',' || c == ':' { short.push_byte(' ') } } else { is_short = false }
+            }
+        }
+    }
+    let laid: Option<str> = try out.to_str()
+    laid
+}

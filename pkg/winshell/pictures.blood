@@ -1,0 +1,45 @@
+/// Reads pictures with what Windows has. Any thread may, which can't be said of the rest of `Host`.
+namespace winshell
+
+pub shareable service Pictures {
+    fn size(path: str) -> (u32, u32) fails { Error }
+    /// Shrunk to `across` pixels wide if that's less than it is. 0 leaves it whole.
+    fn read(path: str, across: u32) -> Picture fails { Error }
+}
+
+pub shareable extern service PictureShell {
+    fn size(path: [u16], mut w: u32, mut h: u32) -> u32 = "pv_shell_picture_size"
+    fn open(path: [u16], wide: u32, mut w: u32, mut h: u32) -> u32 = "pv_shell_picture_open"
+    fn take(mut out: [u8]) -> u32 = "pv_shell_picture_take"
+}
+
+pub layer Pictures.Live: Pictures needs { PictureShell } {
+    fn size(path: str) -> (u32, u32) fails { Error } {
+        let w: u32 = 0
+        let h: u32 = 0
+        done(PictureShell.size(wide(long_path(win_path(path)?)), mut w, mut h))?
+        (w, h)
+    }
+
+    fn read(path: str, across: u32) -> Picture fails { Error } {
+        let w: u32 = 0
+        let h: u32 = 0
+        done(PictureShell.open(wide(long_path(win_path(path)?)), across, mut w, mut h))?
+        let n = w.to_u64() * h.to_u64() * 4
+        let rgba = Vec.filled<u8>(n, 0)
+        done(PictureShell.take(mut rgba.slice_mut(0, n)))?
+        Picture { w: w, h: h, rgba: rgba }
+    }
+}
+
+/// Every picture is white, and 12,000 by 9,000.
+pub layer Pictures.Memory: Pictures {
+    fn size(path: str) -> (u32, u32) fails { Error } {
+        (12000, 9000)
+    }
+    fn read(path: str, across: u32) -> Picture fails { Error } {
+        let w = if across == 0 { 12000 } else { across }
+        let h = w * 3 / 4
+        Picture { w, h, rgba: Vec.filled<u8>(w.to_u64() * h.to_u64() * 4, 255) }
+    }
+}

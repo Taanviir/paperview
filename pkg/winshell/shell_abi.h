@@ -48,8 +48,10 @@ uint32_t pv_shell_start(const uint16_t *program, size_t program_n, const uint16_
 uint32_t pv_shell_program(void);
 uint32_t pv_shell_note_recent(const uint16_t *path, size_t path_n);
 uint32_t pv_shell_accept_drops(uint64_t window);
-// Decodes a picture with what Windows has. Take its RGBA rows next.
-uint32_t pv_shell_picture_open(const uint16_t *path, size_t path_n, uint32_t *w, uint32_t *h);
+// Any thread may read pictures: each has its own.
+uint32_t pv_shell_picture_size(const uint16_t *path, size_t path_n, uint32_t *w, uint32_t *h);
+// Decodes a picture with what Windows has, `wide` pixels wide, or as large as it is for 0. Take its RGBA rows next.
+uint32_t pv_shell_picture_open(const uint16_t *path, size_t path_n, uint32_t wide, uint32_t *w, uint32_t *h);
 uint32_t pv_shell_picture_take(uint8_t *out, size_t n);
 // x, y, width, height and whether it's maximized.
 uint32_t pv_shell_place_get(int32_t *out, size_t n);
@@ -60,7 +62,7 @@ uint32_t pv_shell_reader(void);
 uint32_t pv_shell_frame_set(const int32_t *bar, size_t n);
 uint32_t pv_shell_frame_get(int32_t *out, size_t n);
 uint32_t pv_shell_take_drops(void);
-// Three numbers each: 1 right, 2 back, 3 forward, 4 the menu key, 5 a drop, then x and y in pixels.
+// Three numbers each: 1 right, 2 back, 3 forward, 4 the menu key, 5 a drop, 6 F11, then x and y in pixels.
 uint32_t pv_shell_take_presses(int32_t *out, size_t n);
 uint32_t pv_shell_drag_out(uint64_t window, const uint16_t *paths, size_t paths_n, uint32_t *taken);
 uint32_t pv_shell_single(const uint16_t *name, size_t name_n, const uint16_t *args, size_t args_n, uint32_t *first);

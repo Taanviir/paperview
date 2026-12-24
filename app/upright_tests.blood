@@ -1,0 +1,60 @@
+namespace paperview
+
+/// A JPEG with nothing but a tag in it.
+priv fn tagged(tag: u8, little: bool) -> Vec<u8> {
+    let out: Vec<u8> = std.slice.to_vec(b"\xff\xd8\xff\xe0\x00\x04ab\xff\xe1\x00\x22Exif\x00\x00")
+    if little { out.push_bytes(b"II*\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00"); out.push(tag); out.push_bytes(b"\x00\x00\x00\x00\x00\x00\x00") }
+    else { out.push_bytes(b"MM\x00*\x00\x00\x00\x08\x00\x01\x01\x12\x00\x03\x00\x00\x00\x01\x00"); out.push(tag); out.push_bytes(b"\x00\x00\x00\x00\x00\x00") }
+    out
+}
+
+test "a photo's tag is read in either byte order, and nonsense counts as upright" {
+    for tag in 1..9u64 { assert tag_of(tagged(tag.to_u8(), true)) == tag && tag_of(tagged(tag.to_u8(), false)) == tag }
+    assert tag_of(tagged(0, true)) == 1 && tag_of(tagged(9, false)) == 1 && tag_of([]) == 1 && tag_of(b"\x89PNG") == 1
+    let whole = tagged(6, false)
+    for n in 0..whole.len() { let t = tag_of(whole.view_of()[..n]); assert t == 1 || t == 6 }
+}
+
+/// Two rows of three pixels, seen as letters.
+priv fn as_letters(img: image.Image) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..img.pixels.len() / 4 {
+        if i > 0 && i % img.w.to_u64() == 0 { out.push_byte('/') }
+        out.push_byte(img.pixels[i * 4])
+    }
+    out.to_str() ?? ""
+}
+
+test "each tag turns the picture as Exif says" {
+    let want = ["abc/def", "cba/fed", "fed/cba", "def/abc", "ad/be/cf", "da/eb/fc", "fc/eb/da", "cf/be/ad"]
+    for tag in 1..9u64 {
+        let px: Vec<u8> = []
+        for c in b"abcdef" { px.push(c); px.push(0); px.push(0); px.push(255) }
+        assert as_letters(upright(image.Image { w: 3, h: 2, pixels: px }, tag)) == want[tag - 1]
+    }
+}
+
+test "a sideways photo is shown, turned and saved upright" {
+    provide { std.sys.MemFs, winshell.Pictures.Memory } {
+        let px: Vec<u8> = []
+        for i in 0..64u64 * 32 { let v: u8 = if i % 64 < 32 { 250 } else { 5 }; px.push(v); px.push(v); px.push(v); px.push(255) }
+        let plain = image.jpeg_encode(image.Image { w: 64, h: 32, pixels: px }, 95)?
+        // Its left side, which is light, goes on top.
+        let file = tagged(6, true)
+        file.push_bytes(plain.view_of()[2..])
+        std.sys.Fs.write_atomic("/a.jpg", file.view_of())?
+        let s = stand_in(State { win_w: 1000.0, win_h: 700.0, sidebar: false }, "/a.jpg")
+        let .Some(f) = read_fitting("/a.jpg", s, 0) else { assert false; return }
+        assert f.w == 32 && f.h == 64 && f.img.w == 32 && f.img.pixels[0] > 200 && f.img.pixels[f.img.pixels.len() - 4] < 50
+        let .Some(t) = read_fitting("/a.jpg", s, 1) else { assert false; return }
+        assert t.w == 64 && t.h == 32 && t.img.pixels[0] < 50
+        let desk = Desk {}
+        let open = State { path: "/a.jpg", what: .Picture }
+        let copy = image.decode(desk.copy_of(mut open, 0)?.view_of(), image.Caps.default())?
+        assert copy.w == 32 && copy.h == 64 && copy.pixels[0] > 200
+        // One that Windows has to read is 12,000 by 9,000 before it's turned.
+        std.sys.Fs.write_atomic("/huge.jpg", tagged(8, false).view_of())?
+        let .Some(h) = picture_at("/huge.jpg", { w, h => if w == 9000 && h == 12000 { 0.01 } else { 0.5 } }) else { assert false; return }
+        assert h.w == 9000 && h.img.w == 90 && h.img.h == 120
+    }
+}

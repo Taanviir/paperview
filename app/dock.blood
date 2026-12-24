@@ -53,12 +53,12 @@ fn parts_w(all: Vec<Part>) -> f32 {
 
 /// The room the page has beside the list.
 priv fn room_beside(s: State) -> (f32, f32) {
-    if s.cinema { return (0.0, s.win_w) }
+    if in_cinema(s) { return (0.0, s.win_w) }
     (side_room(s), s.win_w - side_room(s))
 }
 
 priv fn zoom_parts(s: State, mut out: Vec<Part>) {
-    if s.leaves.len() > 1 && !s.joined && s.edit.is_none() && s.compare.is_none() {
+    if s.leaves.len() > 1 && s.what != .Text && s.edit.is_none() && s.compare.is_none() {
         let n = "${s.leaves.len()}"
         if s.paging is .Some(t) {
             out.push(.Field { key: "page", hint: "Page", text: t.clone(), w: 60.0, what: .Page })
@@ -99,10 +99,10 @@ priv fn stamp_parts(s: State, t: Stamp, room: f32) -> Vec<Part> {
 
 priv fn markup_parts(s: State, room: f32) -> Vec<Part> {
     let out: Vec<Part> = []
-    let all: Vec<(str, str, str, Msg, bool)> = [("sign", "signature", "Sign", Msg.Sign, s.pad.is_some()), ("text", "type", "Text", Msg.AddText { date: false }, false), ("date", "date", "Date", Msg.AddText { date: true }, false)]
-    if !s.picture && !s.word && !s.deck {
+    let all: Vec<(str, str, str, Msg, bool)> = [("sign", "signature", "Sign", Msg.Sign, (s.tool is .Sign(_))), ("text", "type", "Text", Msg.AddText { date: false }, false), ("date", "date", "Date", Msg.AddText { date: true }, false)]
+    if s.what != .Picture && s.what != .Word && s.what != .Slides {
         all.push(("note", "note", "Note", Msg.AddNote, false))
-        all.push(("pen", "highlight", "Highlight", Msg.Pen, s.pen))
+        all.push(("pen", "highlight", "Highlight", Msg.Pen, (s.tool is .Pen)))
     }
     for (key, art, text, msg, on) in all { out.push(if room < 560.0 { .Tool { key: key.clone(), art: art.clone(), msg: msg.clone(), on: on } } else { .Both { key: key.clone(), art: art.clone(), text: text.clone(), msg: msg.clone(), on: on } }) }
     out.push(.Split)
@@ -111,12 +111,12 @@ priv fn markup_parts(s: State, room: f32) -> Vec<Part> {
 }
 
 priv fn aloud_parts(s: State, a: Aloud, room: f32) -> Vec<Part> {
-    if a.asking {
+    if a.phase == .Asking {
         let ask = "Read aloud needs a ${voice_size() / 1000000} MB voice"
         return [said("ask", ask, wide_of_word(ask)), .Word { key: "get", text: "Download", msg: .AloudGet, main: true }, named("no", "Cancel", .AloudStop)]
     }
-    if a.getting is .Some(part) { return [said("got", "Downloading the voice, ${(part * 100.0).to_u64()}%", 210.0), named("no", "Cancel", .AloudStop)] }
-    let out: Vec<Part> = [button("back", "previous", .AloudStep { forward: false }), button("pause", if a.paused { "play" } else { "pause" }, .AloudPause), button("on", "next", .AloudStep { forward: true }), .Split,
+    if a.phase is .Getting { part } { return [said("got", "Downloading the voice, ${(part * 100.0).to_u64()}%", 210.0), named("no", "Cancel", .AloudStop)] }
+    let out: Vec<Part> = [button("back", "previous", .AloudStep { forward: false }), button("pause", if a.phase == .Paused { "play" } else { "pause" }, .AloudPause), button("on", "next", .AloudStep { forward: true }), .Split,
         button("slower", "less", .AloudSpeed { up: false }), said("speed", times(a.speed), 42.0), button("faster", "more", .AloudSpeed { up: true }), .Split, named("voice", voice_label(a.voice), .AloudVoice), button("close", "close", .AloudStop)]
     if room > 760.0 { out.push(.Split); zoom_parts(s, mut out) }
     out
@@ -142,19 +142,19 @@ priv fn player_parts(s: State, p: Playing, room: f32) -> Vec<Part> {
 
 /// What the toolbar holds now. Nothing when there's no use for one.
 pub fn dock_parts(s: State) -> Vec<Part> {
-    if s.present || s.settings || s.keys || s.folder.is_some() || s.setup.is_some() { return [] }
+    if presenting(s) || s.sheet != .None || s.folder.is_some() || (s.over is .Setup(_)) { return [] }
     let room = room_beside(s).1 - 28.0
     if s.link is .Some(url) {
         let shown = shorten(url, 48)
         return [said("url", shown, wide_of_word(shown)), .Word { key: "go", text: "Open in browser", msg: .LinkOpen, main: true }, named("no", "Cancel", .Escape)]
     }
     if s.playing is .Some(p) {
-        if p.now.failed.is_some() || (s.cinema && p.now.playing && !s.stirred) { return [] }
+        if p.now.failed.is_some() || (in_cinema(s) && p.now.playing && !stirred(s)) { return [] }
         return player_parts(s, p, room)
     }
     if s.picked is .Some(k) { if k < s.stamps.len() { return stamp_parts(s, s.stamps[k], room) } }
     if s.aloud is .Some(a) { return aloud_parts(s, a, room) }
-    if s.marking { return markup_parts(s, room) }
+    if marking(s) { return markup_parts(s, room) }
     let out: Vec<Part> = []
     if s.compare is .Some(c) {
         let n = c.hunks.len()
@@ -201,7 +201,7 @@ pub fn dock_view(s: State, mut v: ui.View<Msg>, l: Look) {
 
 /// Left, top, width and height of the find box.
 pub fn find_box(s: State) -> (f32, f32, f32, f32) {
-    if s.find.is_none() || s.present || s.folder.is_some() || s.settings || s.keys { return (0.0, 0.0, 0.0, 0.0) }
+    if s.find.is_none() || presenting(s) || s.folder.is_some() || s.sheet != .None { return (0.0, 0.0, 0.0, 0.0) }
     let (left, room) = room_beside(s)
     let w = std.f32.min(find_field_w(s) + 74.0 + 3.0 * 33.0 + 5.0 * PART_GAP + 2.0 * DOCK_PAD, room - 12.0)
     (snap(s, left + room - w - 18.0), snap(s, bar_h(s) + web_bars(s) + edit_bars(s) + 10.0), snap(s, w), if s.edit.is_some() { 2.0 * DOCK_H - 6.0 } else { DOCK_H })

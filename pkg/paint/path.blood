@@ -346,9 +346,25 @@ priv fn pen_new() -> Pen {
     Pen { scratch: svg.stroke_scratch_new(), line: svg.path_buf_new(64), outline: svg.path_buf_new(256) }
 }
 
+/// The outline of one straight line with flat ends. False for one with no length.
+priv fn add_line(a: Pt, b: Pt, width: f64, m: page.Matrix, mut out: Poly) -> bool {
+    let len = gap(a, b)
+    if !(len > 1.0e-6) { return false }
+    let x = (b.y - a.y) / len * width / 2.0
+    let y = (a.x - b.x) / len * width / 2.0
+    let start = out.pts.len()
+    out.pts.push(place(m, a.x + x, a.y + y))
+    out.pts.push(place(m, b.x + x, b.y + y))
+    out.pts.push(place(m, b.x - x, b.y - y))
+    out.pts.push(place(m, a.x - x, a.y - y))
+    end_sub(mut out, start, true)
+    true
+}
+
 /// Appends the outline of `src` drawn with `style`, through `m`.
 priv fn outline_into(mut pen: Pen, src: Poly, style: svg.StrokeStyle, tol: f64, m: page.Matrix, mut out: Poly) {
     for s in src.subs {
+        if s.end - s.start == 2 && !s.closed && style.cap == .Butt && add_line(src.pts[s.start], src.pts[s.start + 1], style.width, m, mut out) { continue }
         pen.line.clear()
         pen.line.move_to(src.pts[s.start].x, src.pts[s.start].y)
         for i in s.start + 1..s.end { pen.line.line_to(src.pts[i].x, src.pts[i].y) }

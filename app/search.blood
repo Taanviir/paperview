@@ -35,7 +35,7 @@ pub fn found_rows(s: State, q: Quick) -> Vec<Listed> {
 priv fn first_row(on: u64, most: u64) -> u64 { if on >= most { on + 1 - most } else { 0 } }
 
 priv fn says(s: State, q: Quick, rows: Vec<Listed>) -> str {
-    if s.deep is .Some(d) {
+    if q.inside is .Some(d) {
         if !d.hits.is_empty() { return "" }
         return if d.at >= d.files.len() && !d.listing && d.out == 0 { "Nothing inside the files" } else { "Searching" }
     }
@@ -48,8 +48,8 @@ priv fn says(s: State, q: Quick, rows: Vec<Listed>) -> str {
 pub fn search_box(s: State, q: Quick) -> (f32, f32, f32, f32) {
     let w = std.f32.min(SEARCH_WIDE, s.win_w - 24.0)
     let rows = found_rows(s, q)
-    let n = (match s.deep { .Some(d) => std.num.min(d.hits.len(), SEARCH_HITS), .None => std.num.min(rows.len(), SEARCH_HITS + 3) }) + (if says(s, q, rows) != "" { 1 } else { 0 })
-    let foot = if q.without == "" && s.deep.is_none() { 38.0f32 } else { 0.0f32 }
+    let n = (match q.inside { .Some(d) => std.num.min(d.hits.len(), SEARCH_HITS), .None => std.num.min(rows.len(), SEARCH_HITS + 3) }) + (if says(s, q, rows) != "" { 1 } else { 0 })
+    let foot = if q.without == "" && q.inside.is_none() { 38.0f32 } else { 0.0f32 }
     (snap(s, (s.win_w - w) / 2.0), snap(s, bar_h(s) + 6.0), snap(s, w), 2.0 * SEARCH_PAD + 38.0 + (if n > 0 { 6.0 } else { 0.0 }) + n.to_f32() * SEARCH_ROW + foot)
 }
 
@@ -63,9 +63,9 @@ pub fn search_view(s: State, q: Quick, mut v: ui.View<Msg>, l: Look) {
         v.col("box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: st }) { mut v =>
             v.field("q", if q.without != "" { "Compare with" } else { "Search files and folders, or type a path" }, q.query, ui.FieldSpec { h: .Fixed { pt: 38.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(l.text), font: font(15.0), pad: ui.Insets.xy(10.0, 8.0) }) }, { move t => .QuickText { text: move t } })
             let say = says(s, q, rows)
-            if !rows.is_empty() || say != "" || s.deep.is_some() { v.spacer("under", .Fill, .Fixed { pt: 6.0 }) }
+            if !rows.is_empty() || say != "" || q.inside.is_some() { v.spacer("under", .Fill, .Fixed { pt: 6.0 }) }
             if say != "" { v.row("say", ui.Box { h: .Fixed { pt: SEARCH_ROW }, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => v.text("t", say, text_of_size(mut v, 13.0, l.muted)) } }
-            if s.deep is .Some(d) {
+            if q.inside is .Some(d) {
                 let from = first_row(d.on, SEARCH_HITS)
                 for i in from..std.num.min(from + SEARCH_HITS, d.hits.len()) { hit_row(d, i, mut v, l) }
             } else {
@@ -82,7 +82,7 @@ pub fn search_view(s: State, q: Quick, mut v: ui.View<Msg>, l: Look) {
         }
         v.on_input { move e => if e.kind is .Down { .. } { .Take } else { .Pass } }
     }
-    v.on_input { move e => match e.kind { .Down { .. } => .Send(.QuickShut), .Wheel { dy, .. } => .Send(if s.deep.is_some() { Msg.DeepMove { down: dy > 0.0 } } else { .QuickMove { down: dy > 0.0 } }), _ => .Pass } }
+    v.on_input { move e => match e.kind { .Down { .. } => .Send(.QuickShut), .Wheel { dy, .. } => .Send(if q.inside.is_some() { Msg.DeepMove { down: dy > 0.0 } } else { .QuickMove { down: dy > 0.0 } }), _ => .Pass } }
 }
 
 /// A row in a list that's picked from.
