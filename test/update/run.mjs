@@ -200,7 +200,11 @@ try {
   const packed = path.join(home, 'resources', 'app.asar');
   const wanted = fs.readFileSync(path.join(fresh.app, 'resources', 'app.asar'));
   await until(`${next} to be installed`, 240, () => fs.existsSync(packed) && fs.statSync(packed).size === wanted.length && fs.readFileSync(packed).equals(wanted));
-  assert.match(await until('it to open again', 120, title), /^notes\.txt - /, 'the same file is open');
+  // The window is there a moment before its file is.
+  const seen = [];
+  await until('it to open again with the same file', 120, () => { const t = title(); if (t !== seen.at(-1)) seen.push(t); return t.startsWith('notes.txt - '); })
+    .catch((e) => { throw new Error(`${e.message}; its titles were ${JSON.stringify(seen)}`); });
+  step(`it opened again as ${JSON.stringify(seen)}`);
   const extra = list(home).filter((f) => !list(fresh.app).includes(f));
   assert.deepEqual(extra, [`Uninstall ${NAME}.exe`], 'only the new version\'s files are there');
   assert.deepEqual(list(fresh.app).filter((f) => !list(home).includes(f)), [], 'and all of them');
