@@ -16,7 +16,8 @@ async function present() {
   document.body.classList.add('presenting');
   closeFind();
   stopReading();
-  document.documentElement.requestFullscreen().catch(() => {});
+  // Left again before the window got there, it would stay full screen.
+  document.documentElement.requestFullscreen().then(() => state.presenting || document.exitFullscreen()).catch(() => {});
   setTimeout(() => state.presenting && showWhole(visiblePage()), 200);
 }
 

@@ -1023,10 +1023,12 @@ module.exports = ({ main, pageAt, wait, docs, repo, userData, answerQuestions, f
         await main.until(there);
         assert.equal(await main.js("state.presenting || document.body.classList.contains('presenting')"), false, key);
         if (key === 'Ctrl+e') await main.key('Ctrl+e');
-        await main.until('!document.fullscreenElement', 'the window to be back');  // that ends a presentation too
+        await main.until('!document.fullscreenElement', 'the window to be back');
       }
       await main.js('present()');
       await main.js('endPresent()');
+      await wait(600);
+      assert.equal(await main.js('Boolean(document.fullscreenElement)'), false, 'left at once, the window is not full screen either');
       const zoom = await main.js('state.zoom');
       await wait(400);
       assert.equal(await main.js('state.zoom'), zoom, 'a presentation left at once changes nothing afterwards');
