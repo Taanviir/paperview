@@ -4,7 +4,7 @@ const assert = require('assert');
 const { protocol } = require('../src/agents/protocol.js');
 const { toPaperview, toAgent } = require('../src/agents/paths.js');
 const { TOOLS } = require('../src/agents/tools.js');
-const { anchorOf, placeOf } = require('../src/renderer/comment-place.js');
+const { anchorOf, placeOf, findWords } = require('../src/renderer/comment-place.js');
 
 (async () => {
   const start = () => {
@@ -69,5 +69,16 @@ const { anchorOf, placeOf } = require('../src/renderer/comment-place.js');
   assert.strictEqual(placeOf(file.filter((l) => !l.includes('same')), at), null, 'gone');
   assert.deepStrictEqual(placeOf(['x', ...file], anchorOf(file, 2, 4)), { line: 3, endLine: 5 });
   assert.deepStrictEqual(anchorOf(file, 99, 100).line, 8, 'past the end, it is the last line');
+
+  const text = 'The rent is \u201c1,200\u201d a month. The deposit is one\nmonth\u2019s rent, paid in ad-\nvance. The rent is due on the 1st.';
+  const words = (w, near) => { const at = findWords(text, w, near); return at && text.slice(...at); };
+  assert.strictEqual(words({ words: 'rent is "1,200" a  month' }), 'rent is \u201c1,200\u201d a month', 'other quote marks and spaces');
+  assert.strictEqual(words({ words: "one month's rent, paid in advance" }), 'one\nmonth\u2019s rent, paid in ad-\nvance', 'over a line end, and a word split at one');
+  assert.strictEqual(words({ words: '**deposit** is `one`' }), 'deposit is one', 'marked up');
+  assert.deepStrictEqual(findWords(text, { words: 'The rent is' })[0], 0, 'the first of two');
+  assert(findWords(text, { words: 'The rent is', after: ' due on' })[0] > 60, 'the one with the same words after it');
+  assert(findWords(text, { words: 'The rent is' }, [50, 999])[0] > 60, 'the one on the page meant');
+  assert.strictEqual(words({ words: 'the landlord' }), null);
+  assert.strictEqual(words({ words: ' - ' }), null);
   console.log('ok: agents are understood, paths lead to the same file, and comments follow their lines');
 })();

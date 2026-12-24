@@ -15,14 +15,23 @@ const PT = 96 / 72;  // CSS pixels per PDF point at 100%
 // Corners are turned into PDF points through the page's viewport, which handles turned pages.
 function annotation({ PDFHexString, PDFString }, doc, s, viewport) {
   const pt = (x, y) => viewport.convertToPdfPoint(x, y);
-  const common = { Type: 'Annot', F: 4, M: PDFString.fromDate(new Date()), Contents: PDFHexString.fromText(s.note || '') };
+  const color = hexRgb(s.color || '#ffd633');
+  const common = { Type: 'Annot', F: 4, C: color, ...(s.by && { T: PDFHexString.fromText(s.by) }), M: PDFString.fromDate(new Date()), Contents: PDFHexString.fromText(s.note || '') };
   if (s.kind === 'note') {
     const [x, y] = pt(s.x, s.y);
-    return doc.context.obj({ ...common, Subtype: 'Text', Name: 'Comment', Open: false, C: [1, 0.84, 0.2], Rect: [x, y - 18, x + 18, y] });
+    return doc.context.obj({ ...common, Subtype: 'Text', Name: 'Comment', Open: false, Rect: [x, y - 18, x + 18, y] });
   }
   const quads = s.rects.flatMap((r) => [pt(r.x, r.y), pt(r.x + r.w, r.y), pt(r.x, r.y + r.h), pt(r.x + r.w, r.y + r.h)].flat());
   const xs = quads.filter((_v, i) => i % 2 === 0), ys = quads.filter((_v, i) => i % 2 === 1);
-  return doc.context.obj({ ...common, Subtype: 'Highlight', C: [1, 0.84, 0.2], QuadPoints: quads, Rect: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] });
+  const Rect = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+  if (s.kind === 'area') return doc.context.obj({ ...common, Subtype: 'Square', BS: { W: 2 }, Rect });
+  return doc.context.obj({ ...common, Subtype: 'Highlight', QuadPoints: quads, CA: s.by ? 0.4 : 1, Rect });
+}
+// Any CSS colour as three numbers from 0 to 1.
+function hexRgb(color) {
+  const ctx = document.createElement('canvas').getContext('2d');
+  ctx.fillStyle = color;
+  return [1, 3, 5].map((i) => parseInt(ctx.fillStyle.slice(i, i + 2), 16) / 255);
 }
 const MAX_CANVAS_PIXELS = 24e6;  // an A4 page at 400% on a 125% screen
 
@@ -297,18 +306,20 @@ async function drawPdf(pdfjs, task, host, rotation) {
 
 // Writes the items onto the original PDF, so its own text stays text. Each item goes in
 // as a picture at the spot it was shown, turned to match a rotated page.
-async function savePdf() {
+// comments: saves these instead, into a copy.
+async function savePdf(comments = null) {
+  const items = comments || state.stamps;
   if (state.selected) stopEditing(state.selected);
-  if (!state.stamps.length) return toast('Nothing to save yet. Add a signature or text first.');
-  const target = await window.api.saveDialog(withoutExt(state.path) + ' (signed).pdf', 'pdf');
+  if (!items.length) return toast('Nothing to save yet. Add a signature or text first.');
+  const target = await window.api.saveDialog(withoutExt(state.path) + (comments ? ' (comments).pdf' : ' (signed).pdf'), 'pdf');
   if (!target) return;
   try {
     const lib = await import(NODE_MODULES + 'pdf-lib/dist/pdf-lib.esm.min.js');
     const { PDFDocument, degrees } = lib;
     const doc = await PDFDocument.load(state.data, { updateMetadata: false });
-    for (const s of state.stamps) {
+    for (const s of items) {
       const { page, viewport } = s.page.pdfView;
-      if (s.kind === 'highlight' || s.kind === 'note') {
+      if (['highlight', 'note', 'area'].includes(s.kind)) {
         doc.getPage(page.pageNumber - 1).node.addAnnot(doc.context.register(annotation(lib, doc, s, viewport)));
         continue;
       }
@@ -330,7 +341,7 @@ async function savePdf() {
       ? 'This PDF is locked against changes. Use Export PDF to save a copy with your items.'
       : 'Saving failed: ' + e.message, 6000);
   }
-  state.stamps = [];
+  if (!comments) state.stamps = [];
   updateTools();
   await openPath(target, false, 0);  // the turn is saved in the file now
   toast('Saved ' + baseName(target));

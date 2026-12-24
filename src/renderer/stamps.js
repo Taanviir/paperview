@@ -234,18 +234,7 @@ function addHighlight() {
   const at = selectedOnPage();
   $('hl-pop').hidden = true;
   if (!at) return;
-  const scale = scaleOf(at.page);
-  const p = at.page.getBoundingClientRect();
-  // One box per line: the text layer gives a box per span, often several per line.
-  const lines = [];
-  for (const r of [...at.range.getClientRects()].filter((r) => r.width > 1 && r.height > 1)) {
-    const box = { x: (r.left - p.left) / scale, y: (r.top - p.top) / scale, w: r.width / scale, h: r.height / scale };
-    const same = lines.find((l) => Math.abs(l.y + l.h / 2 - (box.y + box.h / 2)) < Math.min(l.h, box.h) / 2);
-    if (!same) { lines.push(box); continue; }
-    const right = Math.max(same.x + same.w, box.x + box.w), bottom = Math.max(same.y + same.h, box.y + box.h);
-    same.x = Math.min(same.x, box.x); same.y = Math.min(same.y, box.y);
-    same.w = right - same.x; same.h = bottom - same.y;
-  }
+  const lines = linesIn(at.range, at.page);
   if (!lines.length) return;
   getSelection().removeAllRanges();
   addStamp({ kind: 'highlight', rects: lines, note: '', text: at.range.toString() }, at.page);
@@ -261,17 +250,20 @@ function addNote() {
 document.addEventListener('pointerup', (e) => {
   if (e.button !== 0 || e.target.closest?.('#hl-pop')) return;
   setTimeout(() => {
-    const at = selectedOnPage();
+    const at = selectedOnPage(), comments = commenting.on && takesMarks() && !document.querySelector('.remark.writing') && pickedAnchor();
     const pop = $('hl-pop');
-    pop.hidden = !at;
-    if (!at) return;
-    const r = [...at.range.getClientRects()].at(-1);
-    pop.style.left = Math.min(r.right + 6, innerWidth - 120) + 'px';
+    pop.hidden = !at && !comments;
+    if (pop.hidden) return;
+    $('hl-mark').hidden = !at;
+    $('hl-comment').hidden = !comments;
+    const r = [...getSelection().getRangeAt(0).getClientRects()].at(-1);
+    pop.style.left = Math.min(r.right + 6, innerWidth - 170) + 'px';
     pop.style.top = r.bottom + 6 + 'px';
   });
 });
 document.addEventListener('selectionchange', () => { if (getSelection().isCollapsed) $('hl-pop').hidden = true; });
-$('hl-pop').onclick = addHighlight;
+$('hl-mark').onclick = addHighlight;
+$('hl-comment').onclick = () => { $('hl-pop').hidden = true; commentHere(); };
 $('note-text').addEventListener('input', () => {
   const s = state.selected;
   if (!s) return;

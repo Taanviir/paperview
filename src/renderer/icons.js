@@ -36,6 +36,7 @@ const ICONS = {
   full: '<path d="M8 3H3v5"/><path d="M16 3h5v5"/><path d="M8 21H3v-5"/><path d="M16 21h5v-5"/>',
   pin: '<path d="M9 3h6l-1 7 4 4H6l4-4z" fill="currentColor"/><path d="M12 14v7"/>',
   caret: '<path d="M7.5 10h9L12 15z" fill="currentColor" stroke-width="2"/>',
+  comment: '<path d="M5 5.500h14v10h-7.500L7.500 19v-3.500H5z"/>',
   check: '<path d="m5 12.500 4.500 4.500L19 7"/>',
   person: '<circle cx="12" cy="8.500" r="3.500"/><path d="M5.500 19.500a6.500 6.500 0 0 1 13 0"/>',
   minus: '<path d="M6 12h12"/>',

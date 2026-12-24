@@ -1,5 +1,5 @@
-// Where a comment on some lines belongs after the file changed: it remembers the lines it was
-// made on, and the ones around them. test/agents.test.js checks it.
+// Where a comment belongs after the file changed. On lines, it remembers those and the ones
+// around them; on words in a document, the words and the text around them. test/agents.test.js checks it.
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
   else root.CommentPlace = factory();
@@ -30,5 +30,42 @@
     }
     return best && { line: best.line, endLine: Math.min(best.line + count, lines.length) };
   }
-  return { anchorOf, placeOf };
+  // The text without what differs between a file and a quote of it: spaces, line ends, hyphens
+  // and the kind of quote marks. at: where each letter left was. loose: letters and digits only.
+  const SKIP = /[\s\p{Pd}\u00ad\u200b-\u200d\ufeff]/u, OTHER = /[^\p{L}\p{N}]/u;
+  const QUOTES = { '\u2018': "'", '\u2019': "'", '\u201c': '"', '\u201d': '"', '\u2026': '...' };
+  function squeeze(text, loose = false) {
+    const out = [], at = [], skip = loose ? OTHER : SKIP;
+    let i = 0;
+    for (const c of text) {
+      if (!skip.test(c)) {
+        for (const l of (QUOTES[c] || (c < '\u0080' ? c : c.normalize('NFKC'))).toLowerCase()) { out.push(l); at.push(i); }
+      }
+      i += c.length;
+    }
+    return { text: out.join(''), at };
+  }
+
+  const MOST = 2000;  // places looked at, for a word that's everywhere
+  // Where some words are in a text: [from, to], or null. Of several places, the one with the same text
+  // around it wins, then one inside near, [from, to] as well, then the first.
+  // hays: squeezed copies of the text, kept there from one search to the next.
+  function findWords(text, { words, before = '', after = '' }, near = null, hays = {}) {
+    for (const loose of [false, true]) {
+      const hay = (hays[loose] ||= squeeze(text, loose)), needle = squeeze(words, loose).text;
+      if (!needle) continue;
+      const was = squeeze(before, loose).text, next = squeeze(after, loose).text;
+      let best = null, n = 0;
+      for (let i = hay.text.indexOf(needle); i >= 0 && n < MOST; i = hay.text.indexOf(needle, i + 1), n++) {
+        let around = 0;
+        while (around < was.length && hay.text[i - 1 - around] === was[was.length - 1 - around]) around++;
+        for (let k = 0; k < next.length && hay.text[i + needle.length + k] === next[k]; k++) around++;
+        const from = hay.at[i], score = around * 2 + (near && from >= near[0] && from < near[1] ? 1 : 0);
+        if (!best || score > best.score) best = { score, from, to: hay.at[i + needle.length - 1] + 1 };
+      }
+      if (best) return [best.from, best.to];
+    }
+    return null;
+  }
+  return { anchorOf, placeOf, findWords };
 });

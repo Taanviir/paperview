@@ -22,6 +22,7 @@ function applyZoom(z = state.zoom, x = viewer.clientWidth / 2, y = 0) {
   sizeToScale();
   viewer.scrollLeft = left * state.zoom - x;
   viewer.scrollTop = top * state.zoom + centerPad() - y;
+  layOutCards();
   docEl.classList.toggle('zooming', state.kind === 'sheet' && viewer.scrollTop + viewer.scrollLeft > 0);
   clearTimeout(zoomedTimer);
   zoomedTimer = setTimeout(() => {
@@ -51,10 +52,11 @@ function settleZoom() {
   sizeToScale();
   // Row heights round differently, which adds up over thousands of rows.
   if (viewer.scrollTop) viewer.scrollTop = at * height() - middle;
+  layOutCards();
 }
 
 // Scaled, #doc spans exactly the viewer's width, so pages centre in it as before.
-const fitWidth = () => (docEl.style.width = viewer.clientWidth / state.zoom + 'px');
+const fitWidth = () => (docEl.style.width = docWidth() / state.zoom + 'px');
 
 // The viewer would scroll over #doc's unscaled size, so the box around it takes the
 // scaled size and clips the rest. scrollWidth and scrollHeight are rounded to whole
@@ -88,7 +90,7 @@ function fitZoom() {
   if (both) return Math.max(MIN_ZOOM, Math.min(1.5, (viewer.clientWidth - 32) / both.scrollWidth));
   if (!all.length || sticks()) return 1;
   const widest = Math.max(...all.map((p) => p.offsetWidth));
-  const z = (viewer.clientWidth - 48) / widest;
+  const z = (viewer.clientWidth - cardsRoom() - 48) / widest;
   if (['text', 'html', 'other'].includes(state.kind)) return Math.max(MIN_ZOOM, Math.min(1, z));
   const limit = Number(all[0].dataset.maxZoom) || FIT_LIMIT[state.kind] || 1;
   if (all.length === 1) return fitOf(all[0].offsetWidth, all[0].offsetHeight, limit);
@@ -96,7 +98,7 @@ function fitZoom() {
 }
 // The same for a single page of this size, before it's there.
 function fitOf(width, height, limit) {
-  let z = (viewer.clientWidth - 48) / width;
+  let z = (viewer.clientWidth - cardsRoom() - 48) / width;
   if (height <= width * 1.6) z = Math.min(z, (viewer.clientHeight - 64) / height);
   return Math.max(MIN_ZOOM, Math.min(limit, z));
 }

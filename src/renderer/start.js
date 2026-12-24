@@ -75,6 +75,7 @@ $('btn-sign').onclick = openSignature;
 $('btn-text').onclick = addText;
 $('btn-date').onclick = addDate;
 $('btn-note').onclick = addNote;
+$('btn-comments-pdf').onclick = () => savePdf(cardsForPdf());
 $('btn-every').onclick = copyToEveryPage;
 $('btn-save').onclick = save;
 $('btn-pdf').onclick = exportPdf;

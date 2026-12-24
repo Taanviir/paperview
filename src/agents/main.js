@@ -47,11 +47,41 @@ function keep() {
   write('comments.json', comments);
   tell('agent-comments');
 }
+// The place an agent gives, checked. How it looks up there is up to the page.
+const CELLS = /^[a-z]{1,3}[1-9]\d{0,6}(:[a-z]{1,3}[1-9]\d{0,6})?$/i;
+function placeFrom({ line, end_line: endLine, words, page, cell, sheet, area }) {
+  const place = {};
+  if (Number.isInteger(line) && line > 0) Object.assign(place, { line, endLine: Math.max(line, endLine || line) });
+  if (typeof words === 'string' && words.trim()) place.words = words.trim().slice(0, MAX_TEXT);
+  if (Number.isInteger(page) && page > 0) place.page = page;
+  if (cell) {
+    const [, on, ref] = /^(?:'?(.+?)'?!)?([^!]*)$/.exec(String(cell).replaceAll('$', '')) || [];
+    if (!CELLS.test(ref)) throw new Error(`${cell} is not a cell. Write it like B4 or B4:D9.`);
+    place.cell = ref.toUpperCase();
+    if (on) place.sheet = on;
+  }
+  if (typeof sheet === 'string' && sheet) place.sheet = sheet;
+  if (area) {
+    const [x, y, w, h] = [area.x, area.y, area.width, area.height].map((n) => Math.max(0, Math.min(100, Number(n) || 0)));
+    place.area = { x, y, w: Math.min(w, 100 - x), h: Math.min(h, 100 - y) };
+  }
+  return Object.keys(place).length ? place : null;
+}
+// The page can tell when a comment's words aren't in the file it has open. Those are taken back,
+// and the agent is told, so it can quote them right.
+async function takeBackLost(made) {
+  const { lost = [] } = await askPage({ check: made.map((c) => c.id) }).catch(() => ({}));
+  if (!lost.length) return [];
+  comments = comments.filter((c) => !lost.includes(c.id));
+  keep();
+  return made.filter((c) => lost.includes(c.id)).map((c) => ({ path: c.path, words: c.anchor.words || c.anchor.cell || c.anchor.sheet }));
+}
+
 function add(by, list, review = null) {
-  const made = list.map(({ path: p, line, end_line: endLine, text }) => {
+  const made = list.map(({ path: p, text, ...where }) => {
     if (typeof text !== 'string' || !text.trim()) throw new Error('A comment has no text.');
     // Where it belongs is worked out by the page, which has the text.
-    return { id: fresh(), path: p, by, text: text.trim().slice(0, MAX_TEXT), anchor: line ? { line, endLine: Math.max(line, endLine || line) } : null, at: Date.now(), review };
+    return { id: fresh(), path: p, by, text: text.trim().slice(0, MAX_TEXT), anchor: placeFrom(where), at: Date.now(), review };
   });
   comments.push(...made);
   keep();
@@ -59,12 +89,12 @@ function add(by, list, review = null) {
 }
 
 // Asks the page, which knows what's in view.
-function askPage(what) {
+function askPage(what, patience = 5000) {
   return new Promise((resolve, reject) => {
     if (!win) return reject(new Error('Paperview has no window open.'));
     const id = ++asked;
     answers.set(id, resolve);
-    setTimeout(() => answers.delete(id) && reject(new Error('Paperview did not answer.')), 5000);
+    setTimeout(() => answers.delete(id) && reject(new Error('Paperview did not answer.')), patience);
     tell('agent-asks', id, what);
   });
 }
@@ -120,12 +150,12 @@ function waitFor(r, { patient, progress }) {
 }
 
 const TOOLS = {
-  async show_file({ path: p, line, end_line: endLine, comment }, agent) {
+  async show_file({ path: p, comment, ...where }, agent) {
     needFiles([p]);
-    if (comment) add(agent.by, [{ path: p, line, end_line: endLine, text: comment }]);
-    const opened = await askPage({ show: p, line: line || 0, endLine: Math.max(line || 0, endLine || 0), by: agent.by });
+    const place = placeFrom(where), made = comment ? add(agent.by, [{ path: p, text: comment, ...where }]) : [];
+    const opened = await askPage({ show: p, place, comment: made[0]?.id, by: agent.by }, 20000);
     calls(agent.by);
-    return { path: p, line, endLine, offered: !opened };
+    return { path: p, ...place, offered: !opened, lost: opened ? await takeBackLost(made) : [] };
   },
   async whats_open(_args, agent) {
     const seen = await askPage({ open: true, by: agent.by });
@@ -134,9 +164,9 @@ const TOOLS = {
   async comment({ comments: list }, agent) {
     if (!Array.isArray(list) || !list.length) throw new Error('There are no comments.');
     needFiles([...new Set(list.map((c) => c.path))]);
-    add(agent.by, list);
+    const lost = await takeBackLost(add(agent.by, list));
     calls(agent.by);
-    return { count: list.length };
+    return { count: list.length - lost.length, lost };
   },
   async request_review({ message, files, comments: list }, agent, how) {
     if (!Array.isArray(files) || !files.length) throw new Error('There are no files to review.');
@@ -159,7 +189,10 @@ const TOOLS = {
     return unread || { verdict: 'none' };
   },
 };
-const forAgent = ({ path: p, anchor, text }) => ({ path: p, line: anchor?.line, endLine: anchor?.endLine, quote: anchor?.quote, text });
+const forAgent = ({ path: p, anchor, text }) => {
+  const { line, endLine, quote, words, page, cell, sheet, area } = anchor || {};
+  return { path: p, line, endLine, quote: quote || (words ? [words] : []), page, cell, sheet, area, text };
+};
 
 // ---------- the pipe ----------
 

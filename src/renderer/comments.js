@@ -26,22 +26,35 @@ function agentMark(by) {
 
 // ---------- on the open file ----------
 
-const commenting = { on: false, at: null, turn: 0 };  // whether agents are switched on, and the lines being commented on
+const commenting = { on: false, at: null, turn: 0, hidden: false };  // on: agents are switched on; at: the lines being commented on
 const notesView = () => (['file', 'changes'].includes(showing()) ? state.view?.notes : null);
 
 // Draws the open file's comments again: it was opened, or they changed.
 async function drawComments() {
   const turn = ++commenting.turn, path = state.path, notes = notesView();
-  const list = path ? await window.api.commentsOf(path) : [];
-  if (!notes || (!list.length && !docEl.querySelector('.comments'))) return;
+  const all = path ? await window.api.commentsOf(path) : [];
+  if (turn !== commenting.turn) return null;
+  showCount(all.length);
+  const list = commenting.hidden ? [] : all;
+  if (takesMarks()) {
+    margin.count = list.length;
+    if (!list.length && !margin.items.length) return [];
+    return drawMargin(list, () => turn !== commenting.turn || path !== state.path);
+  }
+  if (!notes || (!list.length && !docEl.querySelector('.comments'))) return [];
   await notes.ready;  // the colours, which are put in block by block
-  if (turn !== commenting.turn || notes !== notesView()) return;
+  if (turn !== commenting.turn || notes !== notesView()) return null;
   const lines = notes.lines(), writing = docEl.querySelector('.comments.writing');
-  const typed = writing?.querySelector('textarea').value;
+  const typed = writing?.querySelector('textarea').value, lost = [];
   keepingView(() => {
     notes.clear();
     for (const c of list) {
       let { anchor } = c;
+      if (anchor && !anchor.line) {
+        const text = lines.join('\n'), found = anchor.words && CommentPlace.findWords(text, anchor);
+        if (anchor.words && !found) lost.push(c.id);
+        anchor = found ? { line: text.slice(0, found[0]).split('\n').length, endLine: text.slice(0, found[1]).split('\n').length } : null;
+      }
       // An agent gives a line. What stands there is kept from the first time it's shown.
       if (anchor && !anchor.quote) window.api.commentAnchor(c.id, (anchor = CommentPlace.anchorOf(lines, anchor.line, anchor.endLine)));
       const at = anchor && CommentPlace.placeOf(lines, anchor);
@@ -50,7 +63,18 @@ async function drawComments() {
     }
   });
   if (writing && commenting.at) commentOn(commenting.at, typed);
+  return lost;
 }
+
+// The button that hides the open file's comments, with how many it has.
+function showCount(n) {
+  const button = $('btn-notes');
+  button.hidden = !n;
+  button.lastElementChild.textContent = n;
+  button.setAttribute('aria-pressed', !commenting.hidden);
+  button.title = commenting.hidden ? 'Show comments' : 'Hide comments';
+}
+$('btn-notes').onclick = () => { commenting.hidden = !commenting.hidden; drawComments(); };
 
 // Keeps what's in view where it is while something above it comes or goes.
 function keepingView(work) {
@@ -61,29 +85,49 @@ function keepingView(work) {
   if (el?.isConnected) viewer.scrollTop += el.getBoundingClientRect().top - was;
 }
 
-function commentShell(by) {
+function commentShell(by, box) {
   const el = document.createElement('div');
   el.className = 'comments';
   el.style.setProperty('--agent', agentColor(by));
-  const box = document.createElement('div');
-  box.className = 'comment';
   el.append(box);
   return el;
 }
-// lost: what it was about, when that's no longer in the file.
-function commentBox({ id, by, text }, lost) {
-  const el = commentShell(by), box = el.firstChild;
-  el.dataset.id = id;
+// lost: the lines it was about, when they're no longer in the file.
+function commentBox(c, lost) {
+  const el = commentShell(c.by, commentCard(c, lost ? `Was on line ${lost.line}, which has changed since: ${lost.quote.join(' ').trim().slice(0, 120)}` : ''));
+  el.dataset.id = c.id;
+  return el;
+}
+function commentCard({ id, by, text }, small) {
+  const box = document.createElement('div');
+  box.className = 'comment';
   const body = document.createElement('div');
   body.className = 'comment-body';
   const name = Object.assign(document.createElement('b'), { textContent: by ? by.name : 'You' });
   body.append(name, Object.assign(document.createElement('p'), { textContent: text }));
-  if (lost) body.append(Object.assign(document.createElement('small'), { textContent: `Was on line ${lost.line}, which has changed since: ${lost.quote.join(' ').trim().slice(0, 120)}` }));
+  if (small) body.append(Object.assign(document.createElement('small'), { textContent: small }));
   const drop = Object.assign(document.createElement('button'), { type: 'button', className: 'icon', title: 'Remove', innerHTML: icon('close') });
   drop.setAttribute('aria-label', 'Remove this comment');
   drop.onclick = () => window.api.commentRemove(id);
   box.append(agentMark(by), body, drop);
-  return el;
+  return box;
+}
+// The same, to write in. Enter sends it, Escape gives up.
+function commentField(label, typed, send, cancel) {
+  const box = document.createElement('div');
+  box.className = 'comment';
+  const field = Object.assign(document.createElement('textarea'), { rows: 1, value: typed, placeholder: label });
+  field.setAttribute('aria-label', label);
+  field.oninput = () => { field.style.height = 'auto'; field.style.height = field.scrollHeight + 'px'; };
+  field.onkeydown = (e) => {
+    e.stopPropagation();
+    if (e.key === 'Escape') { e.preventDefault(); return cancel(); }
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+    e.preventDefault();
+    if (field.value.trim()) send(field.value);
+  };
+  box.append(agentMark(null), field);
+  return { box, field };
 }
 
 // Opens the box to write in under some lines, or closes it.
@@ -93,39 +137,54 @@ function commentOn(at, typed = '') {
   const notes = notesView();
   if (!at || !notes || !commenting.on) return;
   commenting.at = at;
-  const path = state.path, el = commentShell(null);
-  el.classList.add('writing');
-  const field = Object.assign(document.createElement('textarea'), { rows: 1, value: typed, placeholder: at.endLine > at.line ? `Comment on lines ${at.line} to ${at.endLine}` : `Comment on line ${at.line}` });
-  field.setAttribute('aria-label', field.placeholder);
-  const grow = () => { field.style.height = 'auto'; field.style.height = field.scrollHeight + 'px'; };
-  field.oninput = grow;
-  field.onkeydown = async (e) => {
-    e.stopPropagation();
-    if (e.key === 'Escape') { e.preventDefault(); commentOn(null); viewer.focus(); }
-    if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
-    e.preventDefault();
-    if (!field.value.trim()) return;
-    const anchor = CommentPlace.anchorOf(notes.lines(), at.line, at.endLine), { value } = field;
+  const path = state.path;
+  const { box, field } = commentField(at.endLine > at.line ? `Comment on lines ${at.line} to ${at.endLine}` : `Comment on line ${at.line}`, typed, async (text) => {
+    const anchor = CommentPlace.anchorOf(notes.lines(), at.line, at.endLine);
     commentOn(null);
-    await window.api.commentAdd(path, anchor, value);
+    await window.api.commentAdd(path, anchor, text);
     viewer.focus();
-  };
-  el.firstChild.append(agentMark(null), field);
+  }, () => { commentOn(null); viewer.focus(); });
+  const el = commentShell(null, box);
+  el.classList.add('writing');
   notes.put(at.line, at.endLine, el);
-  grow();
+  field.oninput();
   field.focus({ preventScroll: true });
   el.scrollIntoView({ block: 'nearest' });
 }
 
-// Ctrl+Shift+M: on the lines the selection is in.
+// Ctrl+Shift+M: on the lines or words selected, or on a part of the page to draw a box over.
 function commentHere() {
   if (!commenting.on) return showAgents();
+  if (takesMarks()) {
+    commenting.hidden = false;
+    const anchor = pickedAnchor();
+    if (!anchor && state.kind === 'sheet') return toast('Select something in a cell to comment on first.');
+    getSelection().removeAllRanges();
+    return anchor ? writeCard(anchor) : pickArea();
+  }
   const notes = notesView(), picked = getSelection();
-  if (!notes) return toast('For now, only code and text files take comments.');
+  if (!notes) return toast('This file doesn\'t take comments.');
   const at = picked.rangeCount && docEl.contains(picked.anchorNode) && notes.linesOf(picked.getRangeAt(0));
   if (!at) return toast('Select the lines to comment on first.');
   picked.removeAllRanges();
   commentOn(at);
+}
+
+// What an agent opened a file for: its comment, or a place in it.
+async function goToShown({ show, place, comment }) {
+  if (state.path !== show) return;
+  if (comment) commenting.hidden = false;
+  if (place?.sheet && state.view?.sheets) await state.view.sheets.showNamed(place.sheet);
+  await drawComments();
+  if (!takesMarks()) return goToLine(show, place?.line || state.view?.notes && lineOf(place));
+  if (comment) openCard(comment, true);
+  else if (place) await showPlace(place);
+}
+// The line some words are on, in a file that shows by lines.
+function lineOf(place) {
+  if (!place?.words) return 0;
+  const text = state.view.notes.lines().join('\n'), at = CommentPlace.findWords(text, place);
+  return at ? text.slice(0, at[0]).split('\n').length : 0;
 }
 
 function goToLine(path, line) {
@@ -138,8 +197,9 @@ window.api.onAgentComments(async () => { await drawComments(); countReview(); })
 
 // ---------- what agents ask ----------
 
-const inTheMiddle = () => editActive() || state.stamps.length > 0 || ['presentation', 'comparison'].includes(showing()) || Boolean(document.querySelector('dialog[open]')) || Boolean(docEl.querySelector('.comments.writing textarea')?.value);
+const inTheMiddle = () => editActive() || state.stamps.length > 0 || ['presentation', 'comparison'].includes(showing()) || Boolean(document.querySelector('dialog[open]')) || Boolean(document.querySelector('.writing textarea')?.value);
 const MAX_SELECTED = 20000;
+const whereOf = (anchor) => { const { page, cell, sheet } = anchor || {}; return { page, cell, sheet }; };
 
 window.api.onAgentAsks(async (id, what) => {
   const reply = (value) => window.api.agentAnswer(id, value);
@@ -149,8 +209,12 @@ window.api.onAgentAsks(async (id, what) => {
       return reply(false);
     }
     await openAny(what.show);
-    goToLine(state.path, what.line);
+    await goToShown(what);
     return reply(true);
+  }
+  if (what.check) {
+    const lost = (await drawComments()) || [];
+    return reply({ lost: lost.filter((id) => what.check.includes(id)) });
   }
   toast(`${what.by.name} looked at what you have open.`);
   if (!state.path || browsing()) return reply(browsing() ? { folder: { path: cards.dir } } : {});
@@ -159,8 +223,13 @@ window.api.onAgentAsks(async (id, what) => {
     seen.from = state.view.code.line();
     seen.to = Math.min(notes.lines().length, seen.from + Math.floor(viewer.clientHeight / 20 / state.zoom));
   }
+  if (takesMarks()) {
+    const all = pages(), sheets = state.view?.sheets;
+    if (all.length > 1) Object.assign(seen, { page: all.indexOf(visiblePage()) + 1, pages: all.length });
+    if (sheets) seen.sheet = sheets.names[sheets.shown()];
+  }
   const text = picked.rangeCount && docEl.contains(picked.anchorNode) ? picked.toString().trim() : '';
-  if (text) seen.selected = { ...notes?.linesOf(picked.getRangeAt(0)), text: text.slice(0, MAX_SELECTED), cut: text.length > MAX_SELECTED };
+  if (text) seen.selected = { ...(notes ? notes.linesOf(picked.getRangeAt(0)) : whereOf(takesMarks() && pickedAnchor())), text: text.slice(0, MAX_SELECTED), cut: text.length > MAX_SELECTED };
   reply(seen);
 });
 
@@ -181,8 +250,8 @@ function drawBar(by, text, ...buttons) {
   bar.replaceChildren(agentMark(by), says, ...buttons.map(([label, run, look = '']) => Object.assign(document.createElement('button'), { type: 'button', textContent: label, className: look, onclick: run })));
 }
 
-function offerFile({ show, line, by }) {
-  drawBar(by, `would like to show you ${baseName(show)}.`, ['Show', async () => { drawReview(); await openAny(show); goToLine(state.path, line); }, 'primary'], ['Not now', () => drawReview()]);
+function offerFile({ show, by, ...what }) {
+  drawBar(by, `would like to show you ${baseName(show)}.`, ['Show', async () => { drawReview(); await openAny(show); goToShown({ show, ...what }); }, 'primary'], ['Not now', () => drawReview()]);
 }
 
 function drawReview() {
@@ -193,7 +262,7 @@ function drawReview() {
     return drawBar(r.by, (r.message || 'would like a review.') + more, [r.files.length === 1 ? 'Review 1 file' : `Review ${r.files.length} files`, startReview, 'primary'], ['Not now', () => answerReview('closed')]);
   }
   const n = [...review.counts.values()].reduce((a, b) => a + b, 0);
-  drawBar(r.by, r.message + more, [n ? `Send back · ${n}` : 'Send back', () => (n ? answerReview('back') : toast('Click a line\'s number to write what should change.', 4000)), n ? 'primary' : ''], ['Looks good', () => answerReview('good'), n ? '' : 'primary'], ['Close', () => answerReview('closed')]);
+  drawBar(r.by, r.message + more, [n ? `Send back · ${n}` : 'Send back', () => (n ? answerReview('back') : toast(takesMarks() ? 'Select what should change, and press Comment.' : 'Click a line\'s number to write what should change.', 4000)), n ? 'primary' : ''], ['Looks good', () => answerReview('good'), n ? '' : 'primary'], ['Close', () => answerReview('closed')]);
 }
 
 window.api.onAgentReview(async (r) => {

@@ -24,6 +24,17 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, answerQuestio
     return fs.readFileSync(target);
   }
 
+  // As an agent starts it: Paperview's exe, as plain Node.
+  const agent = (name) => {
+    const child = require('child_process').spawn(process.execPath, [path.join(app, 'src', 'agents', 'mcp.js'), '--cwd', docs], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', PAPERVIEW_LINK: path.join(userData, 'agents', 'link.json') }, stdio: ['pipe', 'pipe', 'ignore'] });
+    const asked = new Map();
+    let id = 0;
+    require('readline').createInterface({ input: child.stdout }).on('line', (line) => { const m = JSON.parse(line); asked.get(m.id)?.(m.result || m.error); });
+    const _meta = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientInfo': { name }, 'io.modelcontextprotocol/clientCapabilities': {} };
+    const send = (method, params = {}) => new Promise((resolve) => { asked.set(++id, resolve); child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params: { ...params, _meta } }) + '\n'); });
+    return { call: async (tool, args = {}) => { const r = await send('tools/call', { name: tool, arguments: args }); return (r.isError ? 'ERROR ' : '') + r.content[0].text; }, end: () => child.kill() };
+  };
+
   return {
     'a folder given at the start is listed': async () => {
       await main.until(row('report.docx'));
@@ -228,20 +239,105 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, answerQuestio
       }
     },
 
+    'comments on documents stand beside what they are about': async () => {
+      const claude = agent('claude-code');
+      const file = (name) => path.join(docs, name);
+      const pick = (words) => main.js(`(() => { const t = textUnder(docEl), i = t.text.indexOf(${JSON.stringify(words)}); getSelection().removeAllRanges(); getSelection().addRange(t.range(i, i + ${words.length})); })()`);
+      const send = async (text) => {
+        await main.until("document.activeElement.matches('.remark.writing textarea')", 'the card to write in');
+        await main.type(text);
+        await main.key('Enter');
+        await main.until(`margin.items.some((i) => i.id !== 'writing' && i.text === ${JSON.stringify(text)} && i.marks?.length)`, 'the comment and its mark');
+      };
+      // Each card: whose it is, whether it's level with its mark and clear of the page, and what's marked.
+      const cards = (n) => main.until(`!margin.el.hidden && margin.items.length === ${n} && margin.items.every((i) => i.marks) && margin.items.map((i) => {
+        const card = i.el.getBoundingClientRect(), mark = i.marks[0]?.getBoundingClientRect(), page = i.at[0].page.getBoundingClientRect();
+        return { by: i.by?.name || 'You', level: Boolean(mark) && Math.abs(card.top - mark.top) < 14, clear: card.left > page.right && card.right <= innerWidth, wide: mark && Math.round(mark.width / state.zoom), lost: i.lost };
+      })`, `${n} cards`);
+      try {
+        await main.js('window.api.agentsSwitch(true).then(() => (commenting.on = true))');
+
+        // On words in a Word file, quoted with other spaces and another case. The page makes room.
+        await open('report.docx');
+        const before = await main.js("document.querySelector('.pv-page').getBoundingClientRect().right");
+        assert.equal(await claude.call('comment', { comments: [{ path: 'report.docx', words: 'went  UP in the\nspring', text: 'By how much?' }, { path: 'report.docx', words: 'went down', text: 'Never said.' }] }),
+          'The comment is in Paperview. Not added, because it isn\'t in the file: "went down". Quote the words exactly as they are in the file, and comment again.');
+        const [one] = await cards(1);
+        assert(one.by === 'Claude' && one.level && one.clear, JSON.stringify(one));
+        assert(await main.js("document.querySelector('.pv-page').getBoundingClientRect().right") < before, 'the page moved over');
+        assert.equal(await main.js("findRanges('By how much').length"), 0, 'it is not part of the file');
+
+        // The user's own, by selecting. The agent gets the words.
+        await pick('Quarterly report');
+        await main.js("document.dispatchEvent(new PointerEvent('pointerup', { button: 0, bubbles: true }))");
+        await main.click('#hl-comment');
+        await send('Which quarter?');
+        assert.deepEqual((await cards(2)).map((c) => [c.by, c.clear]), [['You', true], ['Claude', true]], 'in the order of the page');
+        assert((await claude.call('whats_open')).includes('> Quarterly report\nWhich quarter?'));
+        await main.click("(margin.items[1].el)");
+        await main.until("margin.items[1].el.matches('.open') && margin.items[1].marks[0].matches('.open')", 'the card and its mark to stand out');
+        await main.until("!margin.el.matches('.gliding')");
+        assert((await cards(2))[1].level, 'the open one is level with its place');
+
+        // Out of the way, with one button.
+        await main.click('#btn-notes');
+        await main.until(`margin.el.hidden && !docEl.querySelector('.mark') && Math.abs(document.querySelector('.pv-page').getBoundingClientRect().right - ${before}) < 1`, 'the page as it was');
+        await main.click('#btn-notes');
+        await cards(2);
+
+        // Narrow, they fold into the agent's mark.
+        await main.js("setSidebar(true)");
+        await main.js('zoomTo(2)');
+        await main.until("margin.folded && margin.items.every((i) => i.el.offsetWidth < 40)", 'the cards to fold');
+        await main.js('fit()');
+
+        // A page of a PDF, and the comments saved into it as notes any reader shows.
+        assert.equal(await claude.call('show_file', { path: 'paper.pdf', words: 'the paper', page: 2, comment: 'Ends here.' }), `Paperview shows ${file('paper.pdf')}, page 2.`);
+        await showing('paper.pdf');
+        assert.deepEqual((await cards(1)).map((c) => c.clear), [true], await main.js('JSON.stringify([state.path, state.zoom, margin.folded, margin.count, viewer.clientWidth, docEl.style.width, document.querySelector(".pv-page").getBoundingClientRect(), margin.items[0].el.getBoundingClientRect()])'));
+        assert.equal(await main.js('pages().indexOf(margin.items[0].at[0].page)'), 1, 'on the second page');
+        saveAs('paper noted.pdf');
+        await more('#btn-comments-pdf');
+        await showing('paper noted.pdf');
+        await main.until("docEl.querySelector('.pv-annot-tip')?.title === 'Ends here.'", 'the note in the PDF');
+        assert.deepEqual(await main.js('pages()[1].pdfView.page.getAnnotations().then((l) => l.map((a) => [a.subtype, a.titleObj.str, a.contentsObj.str]))'), [['Highlight', 'Claude', 'Ends here.']]);
+
+        // Cells, also on the sheet that doesn't show.
+        await claude.call('comment', { comments: [{ path: 'book.xlsx', cell: 'B2', text: 'Up from last year.' }, { path: 'book.xlsx', cell: 'Income!B2', text: 'Before tax?' }] });
+        await open('book.xlsx');
+        assert((await cards(1))[0].level);
+        assert.equal(await main.js("document.elementsFromPoint(...(({ left, top, width, height }) => [left + width / 2, top + height / 2])(margin.items[0].marks[0].getBoundingClientRect())).find((e) => e.matches('td')).textContent"), '1200');
+        await main.click(".sheet-tabs .noted");
+        await main.until("margin.items[0]?.text === 'Before tax?'", 'the other sheet\'s');
+        assert.match(await claude.call('comment', { comments: [{ path: 'book.xlsx', cell: 'much', text: 'x' }] }), /^ERROR much is not a cell/);
+
+        // A part of a picture, drawn with the mouse.
+        await open('picture.png');
+        await main.key('Ctrl+Shift+M');
+        const on = await main.js("(({ left, top, width, height }) => ({ left, top, width, height }))(document.querySelector('.pv-page').getBoundingClientRect())");
+        await main.drag({ x: on.left + on.width * 0.25, y: on.top + on.height * 0.25 }, { x: on.left + on.width * 0.75, y: on.top + on.height * 0.5 });
+        await send('Make this bigger');
+        assert.match(await claude.call('whats_open'), /area x 25% y 25% width 50% height 25%\n\nMake this bigger/);
+
+        // Slides and Markdown. A line of Markdown is the words it reads as.
+        await claude.call('comment', { comments: [{ path: 'deck.pptx', words: 'Closing slide', text: 'Say thanks.' }, { path: 'readme.md', line: 3, text: 'Which ones?' }] });
+        await open('deck.pptx');
+        assert.deepEqual((await cards(1)).map((c) => c.clear), [true], await main.js('JSON.stringify([state.path, state.zoom, margin.folded, margin.count, viewer.clientWidth, docEl.style.width, document.querySelector(".pv-page").getBoundingClientRect(), margin.items[0].el.getBoundingClientRect()])'));
+        await open('readme.md');
+        assert((await cards(1))[0].level);
+        assert.equal(await main.js("getComputedStyle(margin.items[0].marks[0]).getPropertyValue('--agent')"), '#d97757');
+      } finally {
+        claude.end();
+        for (const f of ['report.docx', 'paper.pdf', 'book.xlsx', 'picture.png', 'deck.pptx', 'readme.md']) await main.js(`(async () => { for (const c of await window.api.commentsOf(${JSON.stringify(file(f))})) await window.api.commentRemove(c.id); })()`);
+        await main.js('commenting.on = false; window.api.agentsSwitch(false)');
+        fs.rmSync(file('paper noted.pdf'), { force: true });
+        await open('notes.txt');
+      }
+    },
+
     'agents show files, see what is open, comment, and wait for a review': async () => {
-      const { spawn } = require('child_process');
       const code = path.join(repo, 'code', 'app.js'), plain = path.join(docs, 'more', 'plan.txt');
       fs.writeFileSync(plain, Array.from({ length: 12 }, (_, i) => `Step ${i + 1}`).join('\n') + '\n');
-      // As an agent starts it: Paperview's exe, as plain Node.
-      const agent = (name) => {
-        const child = spawn(process.execPath, [path.join(app, 'src', 'agents', 'mcp.js'), '--cwd', docs], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', PAPERVIEW_LINK: path.join(userData, 'agents', 'link.json') }, stdio: ['pipe', 'pipe', 'ignore'] });
-        const asked = new Map();
-        let id = 0;
-        require('readline').createInterface({ input: child.stdout }).on('line', (line) => { const m = JSON.parse(line); asked.get(m.id)?.(m.result || m.error); });
-        const _meta = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientInfo': { name }, 'io.modelcontextprotocol/clientCapabilities': {} };
-        const send = (method, params = {}) => new Promise((resolve) => { asked.set(++id, resolve); child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params: { ...params, _meta } }) + '\n'); });
-        return { call: async (tool, args = {}) => { const r = await send('tools/call', { name: tool, arguments: args }); return (r.isError ? 'ERROR ' : '') + r.content[0].text; }, end: () => child.kill() };
-      };
       const texts = "[...docEl.querySelectorAll('.comments p')].map((p) => p.textContent)";
       const writeOn = async (line, text) => {
         await main.js(`commentOn({ line: ${line}, endLine: ${line} })`);

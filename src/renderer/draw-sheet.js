@@ -106,10 +106,12 @@ async function renderSheet(bytes, host, path) {
   const near = new IntersectionObserver((entries) => {
     for (const e of entries) if (e.isIntersecting) fill(blocks.find((b) => b.el === e.target));
   }, { root: viewer, rootMargin: '1500px 0px' });
-  let turn = 0;
+  let turn = 0, shown = 0, boxOf = () => null, refOf = () => null;
   const resized = names.map(() => new Map());  // for each sheet, the columns the user resized
   async function show(i) {
     const mine = ++turn;
+    shown = i;
+    boxOf = refOf = () => null;
     [...tabs.children].forEach((t, n) => t.setAttribute('aria-selected', n === i));
     const ws = i ? await sheet(i) : first;
     if (mine !== turn) return;
@@ -260,6 +262,31 @@ async function renderSheet(bytes, host, path) {
       near.unobserve(el);
       if (state.view === made) findOnPage(blocks.indexOf(block));
     };
+    // Where a cell or range such as B4:D9 is, for comments: { page, rects }, in the block of rows it starts in.
+    const colOf = (name) => [...name].reduce((n, l) => n * 26 + l.charCodeAt(0) - 64, 0) - 1;
+    boxOf = (ref) => {
+      let [, c1, r1, c2 = c1, r2 = r1] = /^([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/.exec(ref) || [];
+      if (!c1) return null;
+      [c1, c2] = [colOf(c1), colOf(c2)].sort((a, b) => a - b);
+      [r1, r2] = [r1 - 1, r2 - 1].sort((a, b) => a - b);
+      const whole = merges.find((m) => c1 >= m.s.c && c1 <= m.e.c && r1 >= m.s.r && r1 <= m.e.r);
+      if (whole) [r1, c1, r2, c2] = [whole.s.r, whole.s.c, Math.max(r2, whole.e.r), Math.max(c2, whole.e.c)];
+      if (r1 > lastRow || r2 < firstRow || c1 > lastCol || c2 < firstCol) return null;
+      [r1, r2, c1, c2] = [Math.max(r1, firstRow), Math.min(r2, lastRow), Math.max(c1, firstCol), Math.min(c2, lastCol)];
+      const block = blocks.find((b) => r1 <= b.to);
+      fill(block);
+      const rows = block.el.querySelectorAll('tr'), first = rows[r1 - block.from], last = rows[Math.min(r2, block.to) - block.from];
+      const upTo = (n) => widths.slice(0, n).reduce((a, b) => a + b, 0);
+      const x = upTo(c1 - firstCol + 1);
+      return { page: block.el, rects: [{ x, y: first.offsetTop, w: upTo(c2 - firstCol + 2) - x, h: last.offsetTop + last.offsetHeight - first.offsetTop }] };
+    };
+    refOf = (node) => {
+      const td = (node.nodeType === 1 ? node : node.parentElement).closest('.sheet-rows td');
+      if (!td) return null;
+      let x = 0, n = 0;
+      while (n < widths.length - 1 && x + widths[n] <= td.offsetLeft + 3) x += widths[n++];
+      return n ? letters[n - 1] + td.parentElement.firstChild.textContent : null;
+    };
     page.style.width = total() + 'px';
     page.classList.toggle('no-grid', !ws.grid);
     rules.textContent = ws.styles.map((css, n) => `.pv-sheet.${name} .s${n + 1} { ${css} }`).join('\n');
@@ -299,6 +326,7 @@ async function renderSheet(bytes, host, path) {
     tab.onclick = () => {
       ready = show(i).catch(() => toast('This sheet could not be read.', 5000));
       if (findOpen()) ready.then(runFind);
+      ready.then(() => state.view === made && drawComments());
     };
     tabs.append(tab);
   });
@@ -326,6 +354,13 @@ async function renderSheet(bytes, host, path) {
       }
     },
     texts: () => ready.then(() => blocks.map(textOf)),
+    sheets: {
+      names, shown: () => shown, boxOf: (ref) => boxOf(ref), refOf: (node) => refOf(node),
+      show: (i) => (ready = show(i)),
+      showNamed: (title) => { const i = names.findIndex((n) => n.toLowerCase() === title.toLowerCase()); return i < 0 || i === shown ? ready : (ready = show(i)); },
+      // Marks the tabs of the other sheets that have comments.
+      flag: (which) => [...tabs.children].forEach((t, i) => t.classList.toggle('noted', which.has(i))),
+    },
     parts: () => blocks.map((b) => b.el),
     layerOf: (i) => blocks[i]?.filled && blocks[i].el,
     layOut: (i) => fill(blocks[i]),

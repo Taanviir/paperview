@@ -45,15 +45,21 @@ const eachPath = (value, change) => (Array.isArray(value) ? value.map((v) => eac
     k === 'path' && typeof v === 'string' ? change(v) : k === 'files' && Array.isArray(v) ? v.map((f) => (typeof f === 'string' ? change(f) : eachPath(f, change))) : eachPath(v, change)]))
     : value);
 
-const lines = (c) => (c.line ? `:${c.line}${c.endLine > c.line ? '-' + c.endLine : ''}` : '');
+const lines = (c) => (c.line ? `:${c.line}${c.endLine > c.line ? '-' + c.endLine : ''}` : '')
+  + (c.cell ? ` ${c.sheet ? c.sheet + '!' : ''}${c.cell}` : '')
+  + (c.page ? `, page ${c.page}` : '')
+  + (c.area ? `, area x ${Math.round(c.area.x)}% y ${Math.round(c.area.y)}% width ${Math.round(c.area.w)}% height ${Math.round(c.area.h)}%` : '');
+const lost = (r) => (r.lost?.length ? ` Not added, because it isn't in the file: ${r.lost.map((l) => `"${l.words}"`).join(', ')}. Quote the words exactly as they are in the file, and comment again.` : '');
 const said = (list) => list.map((c) => `${c.path}${lines(c)}\n${(c.quote || []).map((q) => '> ' + q).join('\n')}\n${c.text}`).join('\n\n');
 // What Paperview answered, as text for the agent.
 const SAYS = {
-  show_file: (r) => (r.offered ? 'The user is in the middle of something, so Paperview offers the file instead of opening it.' : `Paperview shows ${r.path}${lines(r)}.`),
-  comment: (r) => `${r.count === 1 ? 'The comment is' : `${r.count} comments are`} in Paperview.`,
+  show_file: (r) => (r.offered ? 'The user is in the middle of something, so Paperview offers the file instead of opening it.' : `Paperview shows ${r.path}${lines(r)}.`) + lost(r),
+  comment: (r) => (r.count ? `${r.count === 1 ? 'The comment is' : `${r.count} comments are`} in Paperview.` : '') + lost(r),
   whats_open: (r) => (!r.path ? (r.folder ? `The user is browsing the folder ${r.folder.path}. No file is open.` : 'No file is open.') : [
     `Open: ${r.path}`,
     r.from && `Lines in view: ${r.from}-${r.to}`,
+    r.page && `Page in view: ${r.page} of ${r.pages}`,
+    r.sheet && `Sheet in view: ${r.sheet}`,
     r.selected && `Selected${lines(r.selected)}${r.selected.cut ? ' (the start of it)' : ''}, from the file:\n"""\n${r.selected.text}\n"""`,
     r.comments?.length && `Comments the user wrote:\n\n${said(r.comments)}`,
   ].filter(Boolean).join('\n')),
