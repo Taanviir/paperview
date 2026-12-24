@@ -339,7 +339,7 @@ async function renderChanges(before, now, host, path) {
   const lit = marks.map((list) => new Highlight(...list.map(([el, x, y]) => textRange(el, x, y)).filter(Boolean)));
   CSS.highlights.set('diff-del', lit[0]);
   CSS.highlights.set('diff-ins', lit[1]);
-  // Comments go under a line of the version there is now.
+  // Comments are on lines of the version there is now.
   const rowOf = (line) => {
     for (;;) {
       const at = page.querySelector(`.line + .line[data-n="${line}"]`);
@@ -352,22 +352,8 @@ async function renderChanges(before, now, host, path) {
   const notes = {
     ready: Promise.resolve(),
     lines: () => b,
-    put(line, endLine, el) {
-      let last = null;
-      for (let n = line; n <= endLine; n++) {
-        const row = rowOf(n);
-        row?.lastElementChild.classList.add('commented');
-        row?.lastElementChild.style.setProperty('--agent', el.style.getPropertyValue('--agent'));
-        last = row || last;
-      }
-      while (last?.nextElementSibling?.matches('.comments')) last = last.nextElementSibling;
-      last ? last.after(el) : page.prepend(el);
-    },
-    top: (el) => page.prepend(el),
-    clear() {
-      page.querySelectorAll('.commented').forEach((el) => el.classList.remove('commented'));
-      page.querySelectorAll('.comments').forEach((el) => el.remove());
-    },
+    boxOf: (line, endLine) => Array.from({ length: endLine - line + 1 }, (_, i) => rowOf(line + i)?.lastElementChild).filter(Boolean)
+      .map((el) => ({ page: el, rects: [{ x: 0, y: 0, w: el.offsetWidth, h: el.offsetHeight }] })),
     linesOf(range) {
       const lineOf = (node) => Number((node.nodeType === 1 ? node : node.parentElement).closest('.line + .line')?.dataset.n) || null;
       const a = lineOf(range.startContainer), z = lineOf(range.endContainer);

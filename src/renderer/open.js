@@ -15,7 +15,6 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   const seq = ++openSeq;
   const discarded = new Set(state.stamps);
   const change = kindOfChange(path), diff = change === 'deleted' || wantsDiff(path);
-  const comments = commenting.hidden ? [] : window.api.commentsOf(path);
   let bytes, ready;
   try {
     ready = reload || rotation || diff ? null : await busy(takeAhead(path));
@@ -26,7 +25,6 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
     else toast('Could not read the file: ' + e.message, 4000);
     return false;
   }
-  const noted = await comments;
   if (seq !== openSeq) return ready && dropAhead(ready);
   let { stage, cleanup, view } = ready || {};
   if (!stage) {
@@ -70,7 +68,7 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   else docEl.replaceChildren(stage);
   window.api.clearCache();  // drop the previous file's decoded pictures
 
-  if (!reload) clearCards();
+  if (!reload) clearRemarks();
   state.path = path;
   state.kind = kind;
   state.rotation = rotation;
@@ -79,8 +77,6 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   state.selected = null;
   $('text-bar').hidden = true;
   setDocLoaded(true);
-  margin.count = noted.length;
-  Object.assign(margin, { laidFor: path, had: cardsRoom() > 0 });
   if (switched && reload) fit();
   else if (reload) {
     state.fit = keep.fit;
@@ -133,7 +129,7 @@ function closeFile() {
   closeFind();
   window.api.watchFile(null);
   docEl.replaceChildren();
-  clearCards();
+  clearRemarks();
   showCount(0);
   docEl.style.paddingTop = '';
   endAskPage(false);

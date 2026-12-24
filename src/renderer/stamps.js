@@ -250,7 +250,7 @@ function addNote() {
 document.addEventListener('pointerup', (e) => {
   if (e.button !== 0 || e.target.closest?.('#hl-pop')) return;
   setTimeout(() => {
-    const at = selectedOnPage(), comments = commenting.on && takesMarks() && !document.querySelector('.remark.writing') && pickedAnchor();
+    const at = selectedOnPage(), comments = commenting.on && takesMarks() && !remarks.writing && pickedAnchor();
     const pop = $('hl-pop');
     pop.hidden = !at && !comments;
     if (pop.hidden) return;

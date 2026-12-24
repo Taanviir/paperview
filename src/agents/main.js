@@ -110,7 +110,7 @@ function needFiles(list) {
 }
 
 // In the taskbar, without taking the keyboard: a dot in the agent's colour.
-const DOTS = { claude: [217, 119, 87], codex: [16, 163, 127], gemini: [142, 117, 178] };
+const DOTS = { claude: [217, 119, 87], codex: [90, 111, 255], gemini: [49, 134, 255], copilot: [133, 52, 243] };
 function calls(by) {
   if (!win || win.isFocused()) return;
   const [r, g, b] = DOTS[by.key] || [43, 95, 217], size = 32, pixels = Buffer.alloc(size * size * 4);

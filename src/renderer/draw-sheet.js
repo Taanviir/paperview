@@ -358,8 +358,6 @@ async function renderSheet(bytes, host, path) {
       names, shown: () => shown, boxOf: (ref) => boxOf(ref), refOf: (node) => refOf(node),
       show: (i) => (ready = show(i)),
       showNamed: (title) => { const i = names.findIndex((n) => n.toLowerCase() === title.toLowerCase()); return i < 0 || i === shown ? ready : (ready = show(i)); },
-      // Marks the tabs of the other sheets that have comments.
-      flag: (which) => [...tabs.children].forEach((t, i) => t.classList.toggle('noted', which.has(i))),
     },
     parts: () => blocks.map((b) => b.el),
     layerOf: (i) => blocks[i]?.filled && blocks[i].el,

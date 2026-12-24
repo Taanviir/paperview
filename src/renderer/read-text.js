@@ -127,7 +127,7 @@ function readLines(root, within) {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   let long = false;
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-    const part = !n.parentElement.closest('.comments') && chosenPart(n, within);
+    const part = chosenPart(n, within);
     if (!part) continue;
     let at = part[0];
     for (const line of n.data.slice(...part).split('\n')) {
@@ -211,8 +211,8 @@ function readPdf(all, within) {
 // Every sentence of the open file, or of the selection when there is one.
 function sentencesToRead(within) {
   const passages = state.kind === 'pdf' ? readPdf(pages(), within)
-    : state.kind === 'docx' ? readBlocks(docEl, within, 'style, script, header, footer, svg, .stamp, .comments')
-      : docEl.querySelector('.markdown') ? readBlocks(docEl, within, 'style, script, pre, svg, .front-matter, .diagram-error, .stamp, .comments')
+    : state.kind === 'docx' ? readBlocks(docEl, within, 'style, script, header, footer, svg, .stamp')
+      : docEl.querySelector('.markdown') ? readBlocks(docEl, within, 'style, script, pre, svg, .front-matter, .diagram-error, .stamp')
         : readLines(docEl, within);
   return passages.flatMap(sentencesIn);
 }

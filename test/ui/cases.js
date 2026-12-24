@@ -239,32 +239,31 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, answerQuestio
       }
     },
 
-    'comments on documents stand beside what they are about': async () => {
+    'comments on documents are in a panel over them, and move nothing': async () => {
       const claude = agent('claude-code');
       const file = (name) => path.join(docs, name);
       const pick = (words) => main.js(`(() => { const t = textUnder(docEl), i = t.text.indexOf(${JSON.stringify(words)}); getSelection().removeAllRanges(); getSelection().addRange(t.range(i, i + ${words.length})); })()`);
       const send = async (text) => {
-        await main.until("document.activeElement.matches('.remark.writing textarea')", 'the card to write in');
+        await main.until("document.activeElement.matches('#remarks-write textarea')", 'the box to write in');
         await main.type(text);
         await main.key('Enter');
-        await main.until(`margin.items.some((i) => i.id !== 'writing' && i.text === ${JSON.stringify(text)} && i.marks?.length)`, 'the comment and its mark');
+        await main.until(`remarks.items.some((i) => i.text === ${JSON.stringify(text)} && i.marks?.length)`, 'the comment and its mark');
       };
-      // Each card: whose it is, whether it's level with its mark and clear of the page, and what's marked.
-      const cards = (n) => main.until(`!margin.el.hidden && margin.items.length === ${n} && margin.items.every((i) => i.marks) && margin.items.map((i) => {
-        const card = i.el.getBoundingClientRect(), mark = i.marks[0]?.getBoundingClientRect(), page = i.at[0].page.getBoundingClientRect();
-        return { by: i.by?.name || 'You', level: Boolean(mark) && Math.abs(card.top - mark.top) < 14, clear: card.left > page.right && card.right <= innerWidth, wide: mark && Math.round(mark.width / state.zoom), lost: i.lost };
-      })`, `${n} cards`);
+      const listed = (n) => main.until(`!remarks.el.hidden && remarks.items.length === ${n} && remarks.items.every((i) => i.marks) && remarks.items.map((i) => ({ by: i.by?.name || 'You', text: i.text, marks: i.marks.length, place: i.el.querySelector('.remark-place').textContent }))`, `${n} comments`);
+      const page = () => main.js("(({ left, top, width }) => [left, top, width].map(Math.round))(document.querySelector('.pv-page').getBoundingClientRect())");
+      // Whether the open comment's mark is in view, and not under the panel.
+      const clear = "(() => { const m = remarks.items.find((i) => i.id === remarks.active)?.marks[0]?.getBoundingClientRect(), p = remarks.el.getBoundingClientRect(), v = viewer.getBoundingClientRect(); return m && m.top >= v.top && m.bottom <= v.bottom && (m.right <= p.left || m.left >= p.right || m.bottom <= p.top || m.top >= p.bottom); })()";
       try {
         await main.js('window.api.agentsSwitch(true).then(() => (commenting.on = true))');
 
-        // On words in a Word file, quoted with other spaces and another case. The page makes room.
+        // On words in a Word file, quoted with other spaces and another case. The page stays where it is.
         await open('report.docx');
-        const before = await main.js("document.querySelector('.pv-page').getBoundingClientRect().right");
+        const before = await page();
         assert.equal(await claude.call('comment', { comments: [{ path: 'report.docx', words: 'went  UP in the\nspring', text: 'By how much?' }, { path: 'report.docx', words: 'went down', text: 'Never said.' }] }),
           'The comment is in Paperview. Not added, because it isn\'t in the file: "went down". Quote the words exactly as they are in the file, and comment again.');
-        const [one] = await cards(1);
-        assert(one.by === 'Claude' && one.level && one.clear, JSON.stringify(one));
-        assert(await main.js("document.querySelector('.pv-page').getBoundingClientRect().right") < before, 'the page moved over');
+        assert.deepEqual(await listed(1), [{ by: 'Claude', text: 'By how much?', marks: 1, place: '' }]);
+        assert.deepEqual(await page(), before, 'nothing moved');
+        assert.equal(await main.js("document.getElementById('remarks-who').textContent"), 'Claude', 'the panel is its');
         assert.equal(await main.js("findRanges('By how much').length"), 0, 'it is not part of the file');
 
         // The user's own, by selecting. The agent gets the words.
@@ -272,30 +271,39 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, answerQuestio
         await main.js("document.dispatchEvent(new PointerEvent('pointerup', { button: 0, bubbles: true }))");
         await main.click('#hl-comment');
         await send('Which quarter?');
-        assert.deepEqual((await cards(2)).map((c) => [c.by, c.clear]), [['You', true], ['Claude', true]], 'in the order of the page');
+        assert.deepEqual((await listed(2)).map((c) => c.by), ['You', 'Claude'], 'in the order of the page');
+        assert.equal(await main.js("document.getElementById('remarks-who').textContent"), 'Comments');
         assert((await claude.call('whats_open')).includes('> Quarterly report\nWhich quarter?'));
-        await main.click("(margin.items[1].el)");
-        await main.until("margin.items[1].el.matches('.open') && margin.items[1].marks[0].matches('.open')", 'the card and its mark to stand out');
-        await main.until("!margin.el.matches('.gliding')");
-        assert((await cards(2))[1].level, 'the open one is level with its place');
+        await main.click('(remarks.items[1].el)');
+        await main.until("remarks.items[1].el.getAttribute('aria-current') === 'true' && remarks.items[1].marks[0].matches('.open')", 'the comment and its mark to stand out');
+        assert(await main.js(clear), 'its place is not under the panel');
+        // A click on a mark finds its comment.
+        const mark = await main.js("(({ left, top, width, height }) => ({ x: left + width / 2, y: top + height / 2 }))(remarks.items[0].marks[0].getBoundingClientRect())");
+        await main.drag(mark, mark);
+        await main.until('remarks.active === remarks.items[0].id', 'the comment of the mark');
+
+        // The panel moves where it's dragged, and stays in the window.
+        const panel = () => main.js("(({ left, top, right, bottom }) => ({ left, top, right, bottom }))(remarks.el.getBoundingClientRect())");
+        const was = await panel(), grip = { x: was.left + 60, y: was.top + 16 };
+        await main.drag(grip, { x: grip.x - 200, y: grip.y + 100 });
+        const now = await panel();
+        assert(Math.abs(was.left - now.left - 200) < 2 && Math.abs(now.top - was.top - 100) < 2, JSON.stringify([was, now]));
+        await main.drag({ x: now.left + 60, y: now.top + 16 }, { x: 1190, y: 60 });
+        assert((await panel()).right <= 1200);
 
         // Out of the way, with one button.
         await main.click('#btn-notes');
-        await main.until(`margin.el.hidden && !docEl.querySelector('.mark') && Math.abs(document.querySelector('.pv-page').getBoundingClientRect().right - ${before}) < 1`, 'the page as it was');
+        await main.until("remarks.el.hidden && !docEl.querySelector('.mark')", 'the panel and the marks to go');
         await main.click('#btn-notes');
-        await cards(2);
-
-        // Narrow, they fold into the agent's mark.
-        await main.js("setSidebar(true)");
-        await main.js('zoomTo(2)');
-        await main.until("margin.folded && margin.items.every((i) => i.el.offsetWidth < 40)", 'the cards to fold');
-        await main.js('fit()');
+        await listed(2);
+        await main.click('#remarks-close');
+        await main.until('remarks.el.hidden');
 
         // A page of a PDF, and the comments saved into it as notes any reader shows.
         assert.equal(await claude.call('show_file', { path: 'paper.pdf', words: 'the paper', page: 2, comment: 'Ends here.' }), `Paperview shows ${file('paper.pdf')}, page 2.`);
         await showing('paper.pdf');
-        assert.deepEqual((await cards(1)).map((c) => c.clear), [true], await main.js('JSON.stringify([state.path, state.zoom, margin.folded, margin.count, viewer.clientWidth, docEl.style.width, document.querySelector(".pv-page").getBoundingClientRect(), margin.items[0].el.getBoundingClientRect()])'));
-        assert.equal(await main.js('pages().indexOf(margin.items[0].at[0].page)'), 1, 'on the second page');
+        assert.equal((await listed(1))[0].place, 'Page 2');
+        assert(await main.js(clear), 'the page it is on came into view');
         saveAs('paper noted.pdf');
         await more('#btn-comments-pdf');
         await showing('paper noted.pdf');
@@ -305,10 +313,10 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, answerQuestio
         // Cells, also on the sheet that doesn't show.
         await claude.call('comment', { comments: [{ path: 'book.xlsx', cell: 'B2', text: 'Up from last year.' }, { path: 'book.xlsx', cell: 'Income!B2', text: 'Before tax?' }] });
         await open('book.xlsx');
-        assert((await cards(1))[0].level);
-        assert.equal(await main.js("document.elementsFromPoint(...(({ left, top, width, height }) => [left + width / 2, top + height / 2])(margin.items[0].marks[0].getBoundingClientRect())).find((e) => e.matches('td')).textContent"), '1200');
-        await main.click(".sheet-tabs .noted");
-        await main.until("margin.items[0]?.text === 'Before tax?'", 'the other sheet\'s');
+        assert.deepEqual((await listed(2)).map((c) => c.place), ['B2', 'Income B2'], 'those on the other sheet too');
+        assert.equal(await main.js("document.elementsFromPoint(...(({ left, top, width, height }) => [left + width / 2, top + height / 2])(remarks.items[0].marks[0].getBoundingClientRect())).find((e) => e.matches('td')).textContent"), '1200');
+        await main.click('(remarks.items[1].el)');
+        await main.until("document.querySelector('.sheet-tabs [aria-selected=\"true\"]').textContent === 'Income' && remarks.items.find((i) => i.id === remarks.active)?.marks.length", 'the other sheet, and the cell');
         assert.match(await claude.call('comment', { comments: [{ path: 'book.xlsx', cell: 'much', text: 'x' }] }), /^ERROR much is not a cell/);
 
         // A part of a picture, drawn with the mouse.
@@ -322,10 +330,10 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, answerQuestio
         // Slides and Markdown. A line of Markdown is the words it reads as.
         await claude.call('comment', { comments: [{ path: 'deck.pptx', words: 'Closing slide', text: 'Say thanks.' }, { path: 'readme.md', line: 3, text: 'Which ones?' }] });
         await open('deck.pptx');
-        assert.deepEqual((await cards(1)).map((c) => c.clear), [true], await main.js('JSON.stringify([state.path, state.zoom, margin.folded, margin.count, viewer.clientWidth, docEl.style.width, document.querySelector(".pv-page").getBoundingClientRect(), margin.items[0].el.getBoundingClientRect()])'));
+        assert.equal((await listed(1))[0].place, 'Slide 2');
         await open('readme.md');
-        assert((await cards(1))[0].level);
-        assert.equal(await main.js("getComputedStyle(margin.items[0].marks[0]).getPropertyValue('--agent')"), '#d97757');
+        assert.equal((await listed(1))[0].marks, 1);
+        assert.equal(await main.js("getComputedStyle(remarks.items[0].marks[0]).getPropertyValue('--agent')"), '#d97757');
       } finally {
         claude.end();
         for (const f of ['report.docx', 'paper.pdf', 'book.xlsx', 'picture.png', 'deck.pptx', 'readme.md']) await main.js(`(async () => { for (const c of await window.api.commentsOf(${JSON.stringify(file(f))})) await window.api.commentRemove(c.id); })()`);
@@ -338,10 +346,10 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, answerQuestio
     'agents show files, see what is open, comment, and wait for a review': async () => {
       const code = path.join(repo, 'code', 'app.js'), plain = path.join(docs, 'more', 'plan.txt');
       fs.writeFileSync(plain, Array.from({ length: 12 }, (_, i) => `Step ${i + 1}`).join('\n') + '\n');
-      const texts = "[...docEl.querySelectorAll('.comments p')].map((p) => p.textContent)";
+      const texts = "remarks.items.map((i) => i.text)";
       const writeOn = async (line, text) => {
         await main.js(`commentOn({ line: ${line}, endLine: ${line} })`);
-        await main.until("document.activeElement.matches('.comments.writing textarea')", 'the box to write in');
+        await main.until("document.activeElement.matches('#remarks-write textarea')", 'the box to write in');
         await main.type(text);
         await main.key('Enter');
         await main.until(`${texts}.includes(${JSON.stringify(text)})`, 'the comment');
@@ -362,17 +370,18 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, answerQuestio
         // Showing a file, with a comment.
         assert.equal(await claude.call('show_file', { path: 'more/plan.txt', line: 3, comment: 'Is this <b>needed</b>?' }), `Paperview shows ${plain}:3.`);
         await showing('plan.txt');
-        await main.until("docEl.querySelectorAll('.comments').length === 1", 'its comment');
-        assert.equal(await main.js("docEl.querySelector('.comment').innerText.replace(/\\s+/g, ' ').trim()"), 'Claude Is this <b>needed</b>?', 'as text, not as markup');
-        assert.equal(await main.js("docEl.querySelector('.comments').previousElementSibling.textContent"), 'Step 3\n', 'under its line');
-        assert.equal(await main.js("getComputedStyle(docEl.querySelector('.agent-mark')).backgroundColor"), 'rgb(217, 119, 87)');
+        await main.until("remarks.items.length === 1 && remarks.items[0].marks?.length", 'its comment');
+        assert.equal(await main.js("remarks.items[0].el.innerText.replace(/\\s+/g, ' ').trim()"), 'Is this <b>needed</b>? Line 3', 'as text, not as markup');
+        const under = "(() => { const m = remarks.items[0].marks[0].getBoundingClientRect(), t = textUnder(docEl), i = t.text.indexOf('Step 3'), r = t.range(i, i + 6).getBoundingClientRect(); return r.top >= m.top - 1 && r.bottom <= m.bottom + 1 && m.height < 30; })()";
+        assert(await main.js(under), 'its line is marked');
+        assert.equal(await main.js("getComputedStyle(document.querySelector('#remarks-who .agent-mark i')).backgroundColor"), 'rgb(217, 119, 87)');
         assert.equal(await main.js("findRanges('needed').length"), 0, 'it is not part of the file');
         assert.match(await claude.call('show_file', { path: 'nothing.txt' }), /^ERROR There is no file at/);
 
         // It moves with its line.
         fs.writeFileSync(plain, 'New first step\n' + fs.readFileSync(plain, 'utf8'));
         await main.until("docEl.querySelector('.text-block')?.textContent.startsWith('New first')", 'the file as it is now');
-        await main.until("docEl.querySelector('.comments')?.previousElementSibling.textContent.endsWith('Step 3\\n')", 'the comment under the same words');
+        await main.until(`remarks.items[0]?.line === 4 && remarks.items[0].marks?.length && ${under}`, 'the same words to be marked');
 
         // What is open: the selection, and the user's own comments.
         await writeOn(6, 'Too late in the day');
@@ -387,7 +396,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, answerQuestio
         await bar('(1 more waiting)');
         await main.click(button('Review'));
         await main.until("state.view?.changes && document.querySelectorAll('#doc-list li.file').length === 2", 'only the files to review, beside what they were');
-        await main.until("docEl.querySelector('.comments')?.previousElementSibling.querySelector('.line + .line').dataset.n === '30'", 'its comment under the changed line');
+        await main.until("docEl.querySelector('.mark')?.closest('.line').dataset.n === '30'", 'the changed line to be marked');
         await writeOn(30, 'Why 3000?');
         await main.until("document.querySelector('.review-sign')?.textContent === '1'", 'the count beside the file');
         await main.click(button('Send back'));

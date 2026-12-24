@@ -547,9 +547,7 @@ function textInBlocks(pre, text, ext, { ready = null, made = () => {}, rowHeight
   pre.addEventListener('copy', (e) => {
     const picked = getSelection();
     if (!picked.rangeCount || !pre.contains(picked.getRangeAt(0).commonAncestorContainer)) return;
-    const copied = picked.getRangeAt(0).cloneContents();
-    copied.querySelectorAll('.comments').forEach((el) => el.remove());
-    e.clipboardData.setData('text/plain', copied.textContent);
+    e.clipboardData.setData('text/plain', picked.getRangeAt(0).cloneContents().textContent);
     e.preventDefault();
   });
   pre.replaceChildren(...blocks);
@@ -566,49 +564,33 @@ function textInBlocks(pre, text, ext, { ready = null, made = () => {}, rowHeight
     el.style.contentVisibility = '';
   };
   const rest = drawRest(left, measure, pre);
-  // The block that starts with a line, cutting the one it's in. Comments go between blocks. A line
-  // in pieces stays as it is.
-  const blockAt = (line) => {
-    const i = spans.findIndex(({ from, to, last }) => (to === undefined ? from === line && last : from <= line && line < to));
-    if (i < 0 || spans[i].to === undefined || spans[i].from === line) return i;
-    const { from, to } = spans[i], el = blocks[i], next = el.cloneNode(false);
-    el.querySelectorAll(':scope > i').forEach((x) => x.remove());
-    const at = lines.slice(from, line).reduce((n, l) => n + l.length + 1, 0);
-    const rest = new Range(), { text: held, range } = textUnder(el);
-    if (at < held.length) {
-      const { startContainer, startOffset } = range(at, at + 1);
-      rest.setStart(startContainer, startOffset);
-      rest.setEnd(el, el.childNodes.length);
-      next.append(rest.extractContents());
-    }
-    el.after(next);
-    blocks.splice(i + 1, 0, next);
-    spans.splice(i, 1, { from, to: line }, { from: line, to });
-    for (const n of [i, i + 1]) {
-      blocks[n].style.containIntrinsicHeight = (spans[n].to - spans[n].from) * rowHeight + 'px';
-      left.add(blocks[n]);
-      made(blocks[n], n);
-    }
-    return i + 1;
+  // Where some lines are, counted from 1, as a band in each block they're in.
+  const boxOf = (line, endLine) => {
+    const out = [];
+    spans.forEach(({ from, to }, i) => {
+      const el = blocks[i];
+      if (to === undefined ? from < line - 1 || from >= endLine : to < line || from >= endLine) return;
+      if (to === undefined) return out.push({ page: el, rects: [{ x: 0, y: 0, w: el.offsetWidth, h: el.offsetHeight }] });
+      const { text: held, range } = textUnder(el), top = el.getBoundingClientRect().top, scale = scaleOf(el);
+      const first = Math.max(from, line - 1), end = Math.min(to, endLine);
+      let at = lines.slice(from, first).reduce((n, l) => n + l.length + 1, 0), y = null, bottom = 0, blank = 0;
+      for (let n = first; n < end; at += lines[n++].length + 1) {
+        const r = lines[n].trim() && at < held.length ? range(at, Math.min(held.length, at + lines[n].length)).getBoundingClientRect() : null;
+        // An empty line has no letter to ask about: it's a row.
+        if (!r) { y === null ? blank++ : (bottom += rowHeight); continue; }
+        const middle = (r.top + r.height / 2 - top) / scale, high = Math.max(1, Math.round(r.height / scale / rowHeight)) * rowHeight;
+        y ??= middle - high / 2 - blank * rowHeight;
+        bottom = middle + high / 2;
+      }
+      if (y === null) [y, bottom] = [(first - from) * rowHeight, (end - from) * rowHeight];
+      out.push({ page: el, rects: [{ x: 0, y, w: el.offsetWidth, h: bottom - y }] });
+    });
+    return out;
   };
   const notes = {
     ready: coloured,
     lines: () => lines.map((l) => l.replace(/\r$/, '')),
-    // Puts an element under some lines, counted from 1, and marks them in its colour.
-    put(line, endLine, el) {
-      const first = blockAt(line - 1);
-      blockAt(endLine);
-      let i = first;
-      for (; i < spans.length && spans[i].from < endLine; i++) blocks[i].classList.add('commented'), blocks[i].style.setProperty('--agent', el.style.getPropertyValue('--agent'));
-      let after = blocks[Math.max(first, i - 1)];
-      while (after.nextElementSibling?.matches('.comments')) after = after.nextElementSibling;
-      after.after(el);
-    },
-    top: (el) => pre.before(el),
-    clear() {
-      for (const el of blocks) el.classList.remove('commented');
-      pre.parentElement.querySelectorAll('.comments').forEach((el) => el.remove());
-    },
+    boxOf,
     // The lines a selection is in.
     linesOf(range) {
       const lineOf = (node, offset) => {
@@ -623,13 +605,12 @@ function textInBlocks(pre, text, ext, { ready = null, made = () => {}, rowHeight
       return a && b && { line: a, endLine: Math.max(a, b) };
     },
     go(line) {
-      const el = blocks[blockAt(line - 1)];
+      const el = boxOf(line, line)[0]?.page;
       if (!el) return;
-      notesHere(el);
-      viewer.scrollTop += el.getBoundingClientRect().top - viewer.getBoundingClientRect().top - viewer.clientHeight / 3;
+      [el.previousElementSibling, el, el.nextElementSibling].forEach((x) => x && measure(x));
+      viewer.scrollTop += el.getBoundingClientRect().top + boxOf(line, line)[0].rects[0].y * scaleOf(el) - viewer.getBoundingClientRect().top - viewer.clientHeight / 3;
     },
   };
-  const notesHere = (el) => [el.previousElementSibling, el, el.nextElementSibling].forEach((x) => x && measure(x));
   return {
     blocks, spans, notes,
     cleanup: () => { gone = true; rest.stop(); },
@@ -769,12 +750,7 @@ function codeInBlocks(pre, text, ext, ready, asFile) {
     }
     showMark(el, span);
   };
-  const made = textInBlocks(pre, text, ext, { ready, rowHeight: CODE_ROW, made: (el, n) => {
-    if (!spans[n]) return;
-    if (whole && page.classList.contains('wrapped')) { el.rowTops = null; near.observe(el); }
-    else if (whole) number(el, spans[n]);
-    finish(el, spans[n]);
-  } });
+  const made = textInBlocks(pre, text, ext, { ready, rowHeight: CODE_ROW, made: (el, n) => { if (spans[n]) finish(el, spans[n]); } });
   ({ spans } = made);
 
   const wrap = () => {
@@ -791,19 +767,16 @@ function codeInBlocks(pre, text, ext, ready, asFile) {
   // At another width the lines wrap elsewhere.
   let width = 0;
   const resized = new ResizeObserver(() => {
-    page.style.setProperty('--view', viewer.clientWidth / state.zoom + 'px');
     if (page.offsetWidth === width || !page.classList.contains('wrapped') || !whole) return void (width = page.offsetWidth);
     width = page.offsetWidth;
     requestAnimationFrame(wrap);
   });
   resized.observe(page);
-  resized.observe(viewer);
 
   const mark = (line) => {
     marked = line;
     pre.querySelector('.line-mark')?.remove();
     made.blocks.forEach((el, n) => showMark(el, spans[n]));
-    commentOn(line === null ? null : { line: line + 1, endLine: line + 1 });
   };
   // A click on a number marks its line, and another takes the mark away.
   pre.addEventListener('click', (e) => {
@@ -815,6 +788,7 @@ function codeInBlocks(pre, text, ext, ready, asFile) {
     let n = 0;
     while (span.from + n + 1 < Math.min(span.to, lines.length) && topOf(el, n + 1) <= y) n++;
     mark(marked === span.from + n ? null : span.from + n);
+    commentOn(marked === null ? null : { line: marked + 1, endLine: marked + 1 });
   });
   // The first line in view, counted from 1, for the editor to start at.
   const line = () => {
