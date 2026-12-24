@@ -258,41 +258,45 @@ function drawRest(left, work) {
 
 // Large photos are shown at most this wide; saving writes them back at full size.
 const MAX_IMAGE_WIDTH = 1000;
+// A picture with more pixels than this is shrunk to what the screen shows: a 24-megapixel photo
+// takes 100 MB and more on the graphics card, which is slow to let go of it.
+const LARGE_PICTURE = 4e6;
 async function renderImage(bytes, host, path, rotation) {
   // SVG needs its type to load; the other formats are recognised from their bytes.
   const svg = extOf(path) === 'svg';
-  const url = URL.createObjectURL(new Blob([bytes], svg ? { type: 'image/svg+xml' } : {}));
-  const img = new Image();
-  img.draggable = false;
-  img.src = url;
+  let blob = new Blob([bytes], svg ? { type: 'image/svg+xml' } : {});
+  let url = URL.createObjectURL(blob);
+  let img, w, h;
   try {
-    await img.decode();
+    img = await loadImage(url);
+    w = img.naturalWidth || 800;
+    h = img.naturalHeight || 600;
+    // An SVG with only a viewBox reports a stand-in size; its viewBox is the real one.
+    if (svg) {
+      const root = new DOMParser().parseFromString(decodeText(bytes), 'image/svg+xml').documentElement;
+      const box = root.viewBox?.baseVal;
+      if (!root.hasAttribute('width') && box?.width) [w, h] = [box.width, box.height];
+    }
+    // Turned with Ctrl+R: the picture is redrawn turned, so saving keeps the turn.
+    if (rotation) {
+      const c = document.createElement('canvas');
+      const side = rotation % 180 !== 0;
+      c.width = side ? h : w;
+      c.height = side ? w : h;
+      const ctx = c.getContext('2d');
+      ctx.translate(c.width / 2, c.height / 2);
+      ctx.rotate((rotation * Math.PI) / 180);
+      ctx.drawImage(img, -w / 2, -h / 2, w, h);
+      blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+      URL.revokeObjectURL(url);
+      url = URL.createObjectURL(blob);
+      img = await loadImage(url);
+      [w, h] = [c.width, c.height];
+      c.width = c.height = 0;
+    }
   } catch (e) {
     URL.revokeObjectURL(url);
     throw e;
-  }
-  let w = img.naturalWidth || 800, h = img.naturalHeight || 600;
-  // An SVG with only a viewBox reports a stand-in size; its viewBox is the real one.
-  if (svg) {
-    const root = new DOMParser().parseFromString(decodeText(bytes), 'image/svg+xml').documentElement;
-    const box = root.viewBox?.baseVal;
-    if (!root.hasAttribute('width') && box?.width) [w, h] = [box.width, box.height];
-  }
-  // Turned with Ctrl+R: the picture is redrawn turned, so saving keeps the turn.
-  let turned = null;
-  if (rotation) {
-    const c = document.createElement('canvas');
-    const side = rotation % 180 !== 0;
-    c.width = side ? h : w;
-    c.height = side ? w : h;
-    const ctx = c.getContext('2d');
-    ctx.translate(c.width / 2, c.height / 2);
-    ctx.rotate((rotation * Math.PI) / 180);
-    ctx.drawImage(img, -w / 2, -h / 2, w, h);
-    turned = URL.createObjectURL(await new Promise((r) => c.toBlob(r, 'image/png')));
-    img.src = turned;
-    await img.decode();
-    [w, h] = [c.width, c.height];
   }
   const k = Math.min(1, MAX_IMAGE_WIDTH / w);
   const page = document.createElement('div');
@@ -301,12 +305,60 @@ async function renderImage(bytes, host, path, rotation) {
   page.style.height = Math.round(h * k) + 'px';
   // Fitting never enlarges a picture past its own pixels. Drawings scale cleanly.
   page.dataset.maxZoom = svg ? 2 : 1 / k;
-  page.append(img);
+
+  let shown = null, wide = 0, turn = 0, closed = false;  // what's on the page, how many pixels across, and the latest change of it
+  const put = (el, across) => {
+    if (shown) shown.replaceWith(el);
+    else page.append(el);
+    if (shown?.width && shown.tagName === 'CANVAS') shown.width = shown.height = 0;
+    [shown, wide] = [el, across];
+  };
+  const whole = async () => {
+    const mine = ++turn, el = await loadImage(url);
+    el.draggable = false;
+    await el.decode();
+    if (mine === turn && !closed) put(el, w);
+  };
+  const shrunk = async (across) => {
+    const mine = ++turn;
+    const small = await createImageBitmap(blob, { resizeWidth: across, resizeHeight: Math.max(1, Math.round((across * h) / w)), resizeQuality: 'high' });
+    if (mine !== turn || closed) return small.close();
+    const canvas = Object.assign(document.createElement('canvas'), { width: small.width, height: small.height });
+    canvas.getContext('bitmaprenderer').transferFromImageBitmap(small);
+    put(canvas, across);
+  };
+  // Moving pictures stay as they are.
+  const moves = /ANIM|acTL|avis/.test(String.fromCharCode(...bytes.subarray(0, 1000)));
+  const large = !svg && !moves && extOf(path) !== 'gif' && w * h > LARGE_PICTURE;
+  const across = (zoom) => Math.ceil(w * k * zoom * devicePixelRatio);
+  const show = (pixels) => (!large || pixels > w * 0.7 ? whole() : shrunk(pixels));
+  try {
+    await show(across(fitOf(w * k, h * k, 1 / k)));
+  } catch (e) {
+    URL.revokeObjectURL(url);
+    throw e;
+  }
   const stack = document.createElement('div');
   stack.className = 'pv-stack';
   stack.append(page);
   host.append(stack);
-  return () => { URL.revokeObjectURL(url); if (turned) URL.revokeObjectURL(turned); };
+  return {
+    pixels: [w, h],
+    whole: () => loadImage(url),
+    // Zoomed in, it needs more pixels, and gets some to spare. Zoomed well out, it gives them back.
+    onZoom: large ? () => {
+      const need = across(state.zoom);
+      if (need > wide * 1.02 && wide < w) return show(Math.ceil(need * 1.4)).catch(console.error);
+      if (need < wide / 2.5) return show(need).catch(console.error);
+    } : undefined,
+    beforePrint: large ? whole : undefined,
+    afterPrint: large ? () => void show(across(state.zoom)).catch(console.error) : undefined,
+    cleanup: () => {
+      closed = true;
+      if (shown.tagName === 'CANVAS') shown.width = shown.height = 0;
+      URL.revokeObjectURL(url);
+    },
+  };
 }
 
 // ---------- text and Markdown ----------

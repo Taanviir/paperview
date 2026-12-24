@@ -43,6 +43,9 @@ app.commandLine.appendSwitch('enable-features', 'OverlayScrollbar');
 // A window that opens behind others counts as covered, and Chromium then doesn't draw it: once
 // uncovered it stayed blank until a click. So it draws whenever it isn't minimized.
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+// What the graphics process may keep of pictures and pages no longer shown. By itself it kept
+// hundreds of MB after a few photos or a long PDF. Scrolling is as smooth with this.
+app.commandLine.appendSwitch('force-gpu-mem-discardable-limit-mb', '64');
 
 const signatureDir = () => path.join(app.getPath('userData'), 'signatures');
 const pinsPath = () => path.join(app.getPath('userData'), 'pins.json');

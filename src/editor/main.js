@@ -160,7 +160,22 @@ function setupEditor({ reaches, dropped }) {
   fromEditor('editor-dropped', (p) => dropped(p));
 }
 
+// With nothing left to edit, the editor's page ends after a while: it's a process of its own.
+const IDLE = 60 * 1000;
+let idle = null;
+function endSoon() {
+  clearTimeout(idle);
+  if (view && !files.size) idle = setTimeout(() => {
+    if (!view || files.size || waiting.size) return;
+    const { webContents } = view;
+    win.contentView.removeChildView(view);
+    view = loaded = null;
+    webContents.close();
+  }, IDLE);
+}
+
 function createView() {
+  clearTimeout(idle);
   if (view) return loaded;
   view = new WebContentsView({ webPreferences: { preload: path.join(__dirname, 'preload.js') } });
   view.setBackgroundColor('#00000000');
@@ -209,6 +224,7 @@ async function settle(paths) {
     await backups.drop(p);
     ask('close', p);
   }
+  endSoon();
   return true;
 }
 

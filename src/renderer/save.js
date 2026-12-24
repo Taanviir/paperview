@@ -78,10 +78,10 @@ const loadImage = (src) => new Promise((resolve, reject) => {
   img.src = src;
 });
 
-// A picture's page at its full size, with the items on it. Drawn from the picture on screen,
-// which holds its full pixels. A drawing (SVG) has none of its own, so it's twice the size shown.
-async function drawPicture(page, path, stamps) {
-  const img = page.querySelector('img');
+// A picture's page at its full size, with the items on it. view: what renderImage returned, which
+// has all its pixels, though the screen may not show them. A drawing (SVG) has none of its own, so it's twice the size shown.
+async function drawPicture(page, view, path, stamps) {
+  const img = await view.whole();
   const svg = extOf(path) === 'svg';
   const [w, h] = [parseFloat(page.style.width), parseFloat(page.style.height)];
   const c = document.createElement('canvas');
@@ -101,22 +101,22 @@ async function drawPicture(page, path, stamps) {
 async function copyImage(path) {
   const host = document.createElement('div');
   const shown = path === state.path && state.kind === 'image';
-  let done;
+  let view = state.view;
   if (shown && state.selected) stopEditing(state.selected);
   try {
     await busy((async () => {
       if (!shown) {
         const bytes = await window.api.readPreview(path);
         if (!bytes) throw new Error('This picture is too large to copy, or can no longer be read.');
-        done = await renderImage(bytes, host, path, 0);
+        view = await renderImage(bytes, host, path, 0);
       }
-      const c = await drawPicture(shown ? pages()[0] : host.querySelector('.pv-page'), path, shown ? state.stamps : []);
+      const c = await drawPicture(shown ? pages()[0] : host.querySelector('.pv-page'), view, path, shown ? state.stamps : []);
       const blob = await new Promise((resolve) => c.toBlob(resolve, 'image/png'));
       if (!blob) throw new Error('This picture is too large to copy.');
       await window.api.copyImage(new Uint8Array(await blob.arrayBuffer()));
     })());
   } finally {
-    done?.();
+    if (!shown && view !== state.view) view?.cleanup();
   }
   toast('Image copied.', 1500);
 }
@@ -129,7 +129,7 @@ async function saveImage() {
   const target = await window.api.saveDialog(withoutExt(state.path) + ' (signed).' + ext, ext);
   if (!target) return;
   try {
-    const c = await drawPicture(page, state.path, state.stamps);
+    const c = await drawPicture(page, state.view, state.path, state.stamps);
     const type = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
     const blob = await new Promise((resolve) => c.toBlob(resolve, type, 0.95));
     await window.api.writeFile(target, new Uint8Array(await blob.arrayBuffer()));

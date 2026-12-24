@@ -311,6 +311,87 @@ module.exports = ({ main, pageAt, wait, docs, repo, userData, answerQuestions, f
       assert.equal(await main.js("(state.view.ensureText(), state.view.ensureText()).then(() => findRanges('of the paper').length)"), 2);
     },
 
+    'a large photo takes only the pixels the screen shows, until it is zoomed or saved': async () => {
+      const zlib = require('zlib');
+      const chunk = (type, data) => {
+        const b = Buffer.alloc(data.length + 12);
+        b.writeUInt32BE(data.length);
+        b.write(type, 4);
+        data.copy(b, 8);
+        b.writeUInt32BE(zlib.crc32(b.subarray(4, data.length + 8)), data.length + 8);
+        return b;
+      };
+      const [w, h] = [4800, 3200], head = Buffer.alloc(13);
+      head.writeUInt32BE(w);
+      head.writeUInt32BE(h, 4);
+      head[8] = 8;  // grey
+      const photo = path.join(docs, 'more', 'photo.png');
+      fs.writeFileSync(photo, Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', head), chunk('IDAT', zlib.deflateSync(Buffer.alloc((w + 1) * h), { level: 1 })), chunk('IEND', Buffer.alloc(0))]));
+      const shownPixels = "(() => { const el = document.querySelector('.pv-image').firstElementChild; return el.tagName === 'IMG' ? el.naturalWidth : el.width; })()";
+      const needed = "document.querySelector('.pv-image').getBoundingClientRect().width * devicePixelRatio";
+      try {
+        await main.js(`openPath(${JSON.stringify(photo)})`);
+        await wait(400);
+        const [has, need] = await main.js(`[${shownPixels}, ${needed}]`);
+        assert(has >= need - 2 && has < need * 1.5, `${has} pixels across, where the screen shows ${need}`);
+        assert.deepEqual(await main.js("(async () => { const c = await drawPicture(pages()[0], state.view, state.path, []); return [c.width, c.height]; })()"), [w, h], 'saved whole');
+        await main.js('zoomTo(4)');
+        await main.until(`${shownPixels} >= Math.min(${w}, ${needed} - 2)`, 'more pixels once zoomed in');
+        await main.js('fit()');
+        await main.until(`${shownPixels} < ${needed} * 1.5`, 'fewer again');
+        assert.equal(await main.js("document.querySelector('.pv-image').childElementCount"), 1);
+      } finally {
+        await open('notes.txt');
+        fs.rmSync(photo);
+        await main.js('rereadFolder()');
+      }
+    },
+
+    'a long PDF is searched at once, and keeps few pages drawn': async () => {
+      const long = path.join(docs, 'more', 'eighty.pdf');
+      fs.writeFileSync(long, Buffer.from(await main.js(`(async () => {
+        const { PDFDocument, StandardFonts } = await import(NODE_MODULES + 'pdf-lib/dist/pdf-lib.esm.min.js');
+        const doc = await PDFDocument.create(), font = await doc.embedFont(StandardFonts.Helvetica);
+        for (let n = 1; n <= 80; n++) {
+          const page = doc.addPage();
+          for (let i = 0; i < 40; i++) page.drawText('Page ' + n + ', line ' + i + ' of it', { x: 50, y: 780 - i * 18, size: 11, font });
+          if (n % 30 === 0) page.drawText('a Needle here', { x: 50, y: 40, size: 11, font });
+        }
+        return doc.saveAsBase64();
+      })()`), 'base64'));
+      const count = "document.getElementById('find-count').textContent";
+      const inView = "(() => { const r = finder.ranges[finder.index]; if (!r) return false; const b = r.getBoundingClientRect(), v = viewer.getBoundingClientRect(); return b.height > 0 && b.top >= v.top && b.bottom <= v.bottom && r.toString().toLowerCase(); })()";
+      try {
+        await main.js(`openPath(${JSON.stringify(long)})`);
+        await main.key('Ctrl+f');
+        await main.type('needle');
+        await main.until(`${count} === '1 of 2'`, 'two matches');
+        assert.equal(await main.until(inView, 'the first match'), 'needle');
+        assert.equal(await main.js("pages().findIndex((p) => p.contains(finder.ranges[0].startContainer))"), 29);
+        assert(await main.js("document.querySelectorAll('.textLayer').length") < 20, 'only some pages have their text in place');
+        await main.key('Enter');
+        await main.until(`${count} === '2 of 2'`);
+        assert.equal(await main.until(inView, 'the second'), 'needle');
+        await main.key('Enter');
+        await main.until(`${count} === '1 of 2'`, 'the first again');
+        await main.key('Escape');
+        // Scrolled through, only the pages in and around the view and the last ten stay drawn.
+        for (let i = 0; i <= 16; i++) { await main.js(`void (viewer.scrollTop = viewer.scrollHeight * ${i / 16})`); await wait(90); }
+        await wait(400);
+        const drawn = "[...document.querySelectorAll('.pv-pdf-page canvas')].filter((c) => c.width > 1 && c.style.width).length";
+        const kept = await main.js(drawn);
+        assert(kept > 2 && kept <= 16, `${kept} pages drawn`);
+        await main.js('state.view.away()');
+        assert(await main.js(drawn) < 7, 'and fewer when minimized');
+        // What Find reads is what's on the page, letter for letter.
+        assert(await main.js("(async () => { const t = await state.view.texts(); await state.view.ensureText(); return t.every((x, i) => x && x === pages()[i].querySelector('.textLayer').textContent); })()"), 'the same text');
+      } finally {
+        await open('notes.txt');
+        fs.rmSync(long);
+        await main.js('rereadFolder()');
+      }
+    },
+
     'a picture is copied from its menu, and with Ctrl+C as it shows': async () => {
       // Kept off the real clipboard, which belongs to whoever is using this PC.
       const { clipboard, nativeImage } = require('electron');

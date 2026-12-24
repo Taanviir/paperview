@@ -84,6 +84,17 @@ async function takeAhead(path) {
   return null;
 }
 
+// Minimized, Paperview gives back what it holds only to be quick. The next move fills it again.
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) return;
+  clearTimeout(ahead.timer);
+  ahead.turn = null;
+  for (const a of ahead.files.values()) dropAhead(a);
+  ahead.files.clear();
+  state.view?.away?.();
+  window.api.clearCache();
+});
+
 // The pointer or the keyboard rests on a file: it's likely next.
 function pointAt(path) {
   clearTimeout(ahead.pointTimer);

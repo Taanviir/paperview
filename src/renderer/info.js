@@ -60,8 +60,7 @@ async function updateInfo() {
   const all = pages();
   if (all.length && ['docx', 'pdf', 'pptx'].includes(state.kind)) rows.push([state.kind === 'pptx' ? 'Slides' : 'Pages', String(all.length)]);
   rows.push(...(state.view?.media?.facts() || []));
-  const img = state.kind === 'image' && docEl.querySelector('.pv-image img');
-  if (img) rows.push(['Size in pixels', `${img.naturalWidth} × ${img.naturalHeight}`]);
+  if (state.view?.pixels) rows.push(['Size in pixels', state.view.pixels.join(' × ')]);
   const [stat, extra, list] = await Promise.all([
     window.api.fileInfo(path).catch(() => null),
     state.view?.info?.() ?? (['docx', 'pptx', 'sheet'].includes(state.kind) ? officeProps(state.data) : []),

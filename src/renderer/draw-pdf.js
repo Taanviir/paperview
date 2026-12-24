@@ -29,9 +29,9 @@ const MAX_CANVAS_PIXELS = 24e6;  // an A4 page at 400% on a 125% screen
 // Pages are laid out at once from their sizes, and drawn as they scroll near, so a
 // 300-page file opens as fast as a 3-page one. Each is drawn at exactly the size it's shown,
 // and again after a zoom: scaled either way, small text goes soft and thin lines vanish.
-// Out of view, the last few stay drawn, up to about 300 MB.
+// Out of view, the last few stay drawn, as in PDF.js's own viewer.
 // The text layer on top makes the text selectable.
-const KEPT_PIXELS = 80e6;
+const KEPT_PAGES = 10, KEPT_PIXELS = 40e6;
 async function renderPdf(bytes, host, _path, rotation) {
   const pdfjs = await loadPdf();
   const task = pdfjs.getDocument({
@@ -103,9 +103,14 @@ async function drawPdf(pdfjs, task, host, rotation) {
   function addTextLayer(v) {
     const layer = document.createElement('div');
     layer.className = 'textLayer';
-    v.el.append(layer);
     v.words = new pdfjs.TextLayer({ textContentSource: v.page.streamTextContent(), container: layer, viewport: v.viewport });
-    return (v.text = v.words.render().catch(() => layer.remove()));
+    // Put on the page once it's whole: added to there, it would be laid out again and again.
+    return (v.text = v.words.render().then(() => {
+      if (closed) return;
+      v.el.append(layer);
+      v.layer = layer;
+      if (state.view === view) findOnPage(views.indexOf(v));
+    }, () => {}));
   }
 
   // A canvas of the page at res pixels per CSS pixel, or null if a newer drawing of it
@@ -147,7 +152,7 @@ async function drawPdf(pdfjs, task, host, rotation) {
     if (!v.tips) addNoteTips(v);
     drawn.delete(v);
     drawn.add(v);
-    if (!printing) blankFar(KEPT_PIXELS);
+    if (!printing) blankFar();
   }
 
   // Lines the drawing up with the screen's pixels, one for one. Between two of them, each
@@ -169,19 +174,20 @@ async function drawPdf(pdfjs, task, host, rotation) {
     style.transform = `translate(${off(at.left, doc.left, port.left)}px, ${off(at.top, doc.top, port.top)}px) scale(${dpr / v.res})`;
   }
 
-  // Frees the drawings that have been out of view longest, down to keep pixels in all.
-  function blankFar(keep) {
-    let all = 0;
-    for (const v of drawn) all += v.shown.width * v.shown.height;
-    for (const v of drawn) {
-      if (all <= keep) return;
-      if (near.has(v)) continue;
+  // Frees the drawings that have been out of view longest, down to so many.
+  function blankFar(keep = KEPT_PAGES) {
+    const far = [...drawn].filter((v) => !near.has(v));
+    let left = far.length, all = far.reduce((n, v) => n + v.shown.width * v.shown.height, 0);
+    for (const v of far) {
+      if (left <= keep && all <= KEPT_PIXELS) return;
+      left--;
       all -= v.shown.width * v.shown.height;
       v.task?.cancel();
       v.task = null;
       v.res = 0;
       show(v, document.createElement('canvas'));
       drawn.delete(v);
+      v.page.cleanup();  // and what PDF.js worked out to draw it
     }
   }
 
@@ -219,9 +225,19 @@ async function drawPdf(pdfjs, task, host, rotation) {
     blankFar(0);
   }
 
-  // Find needs the text of every page, not just the drawn ones, and to its end: a page being
-  // drawn may have its text still coming.
-  const ensureText = () => Promise.all(views.map((v) => v.text || addTextLayer(v)));
+  // Compare and reading aloud need the text of every page in place, not just the drawn ones, and
+  // to its end: a page being drawn may have its text still coming.
+  async function ensureText() {
+    for (const v of views) {
+      if (closed) return;
+      await (v.text || addTextLayer(v));
+    }
+  }
+
+  // Find reads the text of every page, but only puts in place that of pages it goes to. The
+  // letters are the ones the text layer has, in the same order.
+  let reading = null;
+  const texts = () => (reading ||= Promise.all(views.map((v) => v.page.getTextContent().then((t) => t.items.map((i) => i.str || '').join(''), () => ''))));
 
   const pdfDate = (s) => {
     const d = s && pdfjs.PDFDateString.toDateObject(s);
@@ -253,8 +269,11 @@ async function drawPdf(pdfjs, task, host, rotation) {
     }));
   }
 
-  return {
+  const view = {
     ensureText,
+    texts,
+    layerOf: (i) => views[i].layer,
+    layOut: (i) => views[i].text || addTextLayer(views[i]),
     info,
     outline,
     cleanup: () => {
@@ -267,10 +286,12 @@ async function drawPdf(pdfjs, task, host, rotation) {
       }
       task.destroy();
     },
+    away: () => blankFar(0),
     onZoom: () => near.forEach((v) => draw(v).catch(console.error)),
     beforePrint,
     afterPrint,
   };
+  return view;
 }
 
 // Writes the items onto the original PDF, so its own text stays text. Each item goes in

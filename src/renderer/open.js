@@ -108,7 +108,7 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   refreshList();
   updateInfo();
   if (state.presenting) showWhole(pages()[0]);
-  if (findOpen()) Promise.resolve(state.view?.ensureText?.()).then(runFind);
+  if (findOpen()) findAgain();
   if (changes.flip !== path) changes.flip = null;
   if (diff && change === 'edited' && !DIFFED.has(kind)) showBefore(path);
   return true;

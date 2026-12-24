@@ -87,13 +87,16 @@ function fitZoom() {
   if (both) return Math.max(MIN_ZOOM, Math.min(1.5, (viewer.clientWidth - 32) / both.scrollWidth));
   if (!all.length || state.kind === 'sheet') return 1;
   const widest = Math.max(...all.map((p) => p.offsetWidth));
-  let z = (viewer.clientWidth - 48) / widest;
+  const z = (viewer.clientWidth - 48) / widest;
   if (['text', 'html', 'other'].includes(state.kind)) return Math.max(MIN_ZOOM, Math.min(1, z));
-  const [only] = all;
-  if (all.length === 1 && only.offsetHeight <= only.offsetWidth * 1.6) {
-    z = Math.min(z, (viewer.clientHeight - 64) / only.offsetHeight);
-  }
   const limit = Number(all[0].dataset.maxZoom) || FIT_LIMIT[state.kind] || 1;
+  if (all.length === 1) return fitOf(all[0].offsetWidth, all[0].offsetHeight, limit);
+  return Math.max(MIN_ZOOM, Math.min(limit, z));
+}
+// The same for a single page of this size, before it's there.
+function fitOf(width, height, limit) {
+  let z = (viewer.clientWidth - 48) / width;
+  if (height <= width * 1.6) z = Math.min(z, (viewer.clientHeight - 64) / height);
   return Math.max(MIN_ZOOM, Math.min(limit, z));
 }
 
