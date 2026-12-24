@@ -8,17 +8,29 @@
 // and only the rows in view are drawn, each 28px high. Laying out every row made each
 // resize and each rebuild take hundreds of milliseconds.
 const ROW = 28;
-const tree = { rows: [], focus: -1, shown: null, dir: '' };  // shown: the open file last scrolled to; dir: the folder listed
+// shown: the open file last scrolled to. dir: the folder listed. top: where to scroll to at the
+// next drawing. kept: where it was before only the changes were listed. picked: the paths picked to move or delete together, and from where a run of
+// them starts. renaming: the path whose name is being typed.
+const tree = { rows: [], focus: -1, shown: null, dir: '', top: null, kept: 0, picked: new Set(), from: null, renaming: null };
+
+// What the tree is of: the opened folder's files, or only the changed ones of a repository. Each
+// has its own folded folders.
+function listed() {
+  const repo = changesListed();
+  return repo ? { files: repo.paths, root: trimSep(repo.root), folded: changes.folded } : { files: state.files, root: listRoot(), folded: state.collapsed };
+}
 
 function renderList() {
+  if (tree.renaming) return;  // it's drawn once the name is typed
   const dir = listDir();
   drawPath();
   tree.dir = dir;
-  $('btn-browse').hidden = $('btn-search').hidden = !dir;
+  $('btn-browse').hidden = $('btn-search').hidden = $('btn-collapse').hidden = !dir;
   if (!changesListed()) $('side-title').textContent = dir ? baseName(trimSep(dir)) || dir : 'Open';
   $('btn-side').title = state.root ? `${state.root}\n${state.listing === 'top' ? 'Reading…' : `${state.files.length.toLocaleString()} files`}` : '';
 
-  const top = folderTree(state.files, listRoot());
+  const { files, root, folded } = listed();
+  const top = folderTree(files, root);
 
   // Only open folders are walked, so folding a big folder makes this cheap.
   const rows = [];
@@ -27,7 +39,7 @@ function renderList() {
     let pos = 0;
     for (const [name, child] of node.dirs) {
       const key = prefix ? prefix + '/' + name : name;
-      const open = !state.collapsed.has(key);
+      const open = !folded.has(key);
       rows.push({ folder: true, depth, key, name, open, pos: ++pos, size });
       if (open) walk(child, depth + 1, key);
     }
@@ -47,8 +59,10 @@ function renderList() {
   const same = focused ? rows.findIndex((r) => r.key === focused.key) : -1;
   const keep = same >= 0 && (focused.folder || !opened || current < 0);
   tree.focus = keep ? same : current >= 0 ? current : rows.length ? 0 : -1;
-  list.dataset.empty = rows.length ? '' : state.root ? 'No files here.' : '';
+  list.dataset.empty = rows.length ? '' : changesListed() ? 'Nothing changed since the last commit.' : state.root ? 'No files here.' : '';
   list.style.height = (rows.length || (list.dataset.empty ? 1 : 0)) * ROW + 'px';
+  if (tree.top !== null) $('side-list').scrollTop = tree.top;
+  tree.top = null;
   // Only for a newly opened file: any other redraw leaves the list where the user put it.
   if (opened && current >= 0) scrollRowIntoView(current);
   if (current >= 0 || !here) tree.shown = here;
@@ -59,7 +73,7 @@ function renderList() {
 }
 
 // The row of what's in the window: the open file, or the folder being browsed.
-const isCurrentRow = (r) => (browsing() && !follow.path ? r.folder && r.key === cards.key : r.path === herePath());
+const isCurrentRow = (r) => (browsing() && !follow.path ? r.folder && folderPath(r.key) === trimSep(cards.dir) : r.path === herePath());
 
 // Each file's path below root in lower case, for searching, kept until the files change.
 const lowerCache = new WeakMap();
@@ -71,14 +85,15 @@ function lowerPaths(files, root) {
 
 // The files as a tree of folders, each sorted once. Rebuilt only when the files or the opened
 // folder change; folding and opening files reuse it.
-let treeCache = {};
-function folderTree(files, root) {
+const trees = new WeakMap();  // files -> { root, sort, times, top, order }
+const folderTree = (files, root) => treeOf(files, root).top;
+function treeOf(files, root) {
   const { sort, times } = state;
-  const t = treeCache;
-  if (t.files === files && t.root === root && t.sort === sort && t.times === times) return t.top;
+  const t = trees.get(files);
+  if (t?.root === root && t.sort === sort && t.times === times) return t;
   const byDate = sort === 'date';
   const top = { dirs: new Map(), files: [], count: 0 };
-  for (const name of state.stubs) top.dirs.set(name, { dirs: new Map(), files: [] });
+  if (files === state.files) for (const name of state.stubs) top.dirs.set(name, { dirs: new Map(), files: [] });
   let last, node;  // files of one folder mostly come together
   for (const f of files) {
     const cut = Math.max(f.lastIndexOf('\\'), f.lastIndexOf('/'));
@@ -120,8 +135,9 @@ function folderTree(files, root) {
     for (const child of node.dirs.values()) walk(child, depth + 1);
     for (const f of node.files) { f.depth = depth; order.push(f.path); }
   })(top, 0);
-  treeCache = { files, root, sort, times, top, order };
-  return top;
+  const made = { root, sort, times, top, order };
+  trees.set(files, made);
+  return made;
 }
 
 function rowElement(r, i) {
@@ -137,7 +153,7 @@ function rowElement(r, i) {
   li.tabIndex = i === tree.focus ? 0 : -1;
   li.title = r.folder ? r.key : r.path;
   if (!r.folder) {
-    li.draggable = true;
+    li.draggable = !isDeleted(r.path);
     li.dataset.drag = r.path;
   }
   if (r.folder) {
@@ -147,7 +163,7 @@ function rowElement(r, i) {
     li.dataset.folder = folderPath(r.key);
     li.draggable = true;
     li.dataset.drag = li.dataset.folder;
-    if (state.root) li.append(hideButton(r.name));
+    if (state.root && !changesListed()) li.append(hideButton(r.name));
   } else {
     li.innerHTML = `${icon(iconOf(r.path), 'kind')}<span class="label"><span class="name"></span><span class="ext"></span></span>`;
     li.querySelector('.name').textContent = r.name;
@@ -155,6 +171,7 @@ function rowElement(r, i) {
   }
   if (isCurrentRow(r)) li.classList.add('current');
   if (moving.cut.has(li.dataset.drag)) li.classList.add('cut');
+  if (tree.picked.has(li.dataset.drag)) li.classList.add('picked');
   if (!r.folder && unsaved(r.path)) li.classList.add('unsaved');
   markRow(li);
   return li;
@@ -184,11 +201,47 @@ function drawRows(rebuild = false) {
     list.append(li);
   }
   for (const [i, li] of drawn) li.tabIndex = i === tree.focus ? 0 : -1;
+  drawParents(rebuild);
+}
+
+// The folders the first row in view is in stay at the top of the list, as in VS Code, so it's
+// always clear where one is.
+const MAX_PARENTS = 5;
+let parentsDrawn = '';
+function drawParents(rebuild = false) {
+  const side = $('side-list');
+  const most = Math.min(MAX_PARENTS, Math.floor(side.clientHeight / ROW / 3));
+  const first = Math.floor(side.scrollTop / ROW);
+  const above = [];
+  while (side.scrollTop > 0 && above.length < most) {
+    const depth = above.length;
+    // Under those already there, the row in view, and the folder at this depth it's in.
+    let i = Math.min(first + depth, tree.rows.length - 1);
+    if (!(tree.rows[i]?.depth > depth) && !(tree.rows[i]?.depth === depth && tree.rows[i].open && i * ROW < side.scrollTop + depth * ROW)) break;
+    while (i > 0 && !(tree.rows[i].folder && tree.rows[i].depth === depth)) i--;
+    above.push(i);
+  }
+  if (!rebuild && parentsDrawn === (parentsDrawn = above.join())) return;
+  parentsDrawn = above.join();
+  $('side-parents').replaceChildren(...above.map((i, n) => {
+    const li = rowElement(tree.rows[i], i);
+    li.style.top = n * ROW + 'px';
+    li.tabIndex = -1;
+    li.removeAttribute('role');
+    markRow(li);
+    return li;
+  }));
+}
+
+// A click on one of those goes to where the folder is.
+function goToParent(i) {
+  $('side-list').scrollTop = (i - tree.rows[i].depth) * ROW;
+  focusRow(i);
 }
 
 // The folders files are in, as keys of the tree.
-function foldersOf(files) {
-  const from = listRoot().length + 1;
+function foldersOf(files, root = listRoot()) {
+  const from = root.length + 1;
   const keys = new Set();
   let last;
   for (const f of files) {
@@ -213,7 +266,8 @@ function keepingPlace(draw) {
 function scrollRowIntoView(i) {
   const side = $('side-list');
   const y = $('doc-list').offsetTop + i * ROW;
-  if (y < side.scrollTop + ROW) side.scrollTop = y - ROW;
+  const over = (1 + Math.min(tree.rows[i]?.depth || 0, MAX_PARENTS)) * ROW;  // the folders kept at the top
+  if (y < side.scrollTop + over) side.scrollTop = y - over;
   else if (y + ROW > side.scrollTop + side.clientHeight - ROW) side.scrollTop = y + 2 * ROW - side.clientHeight;
 }
 
@@ -225,16 +279,31 @@ function focusRow(i) {
   $('doc-list').querySelector(`[data-index="${i}"]`)?.focus({ preventScroll: true });
 }
 
-// A click or Enter on a row shows it: the file, or what's in the folder. On a folder
-// that's already shown, it folds or unfolds.
+// A click opens a file, and folds or unfolds a folder, which leaves what's in the window alone.
+function clickRow(i, e) {
+  const r = tree.rows[i];
+  const path = pathOf(r);
+  if (e.shiftKey || e.ctrlKey) {
+    tree.focus = i;
+    e.shiftKey ? pickRun(i) : pickRow(path);
+    return;
+  }
+  pickRows([]);
+  tree.from = path;
+  if (!r.folder) return activateRow(i);
+  if (e.detail > 1) return;  // the second half of a double-click
+  stopFollowing();
+  foldRow(i);
+}
+
+// Enter on a row shows it: the file, or what's in the folder, as a double-click does.
 function activateRow(i) {
   const r = tree.rows[i];
   if (!r) return;
   tree.focus = i;
   stopFollowing();
   if (r.folder) {
-    if (isCurrentRow(r)) return foldRow(i);
-    state.collapsed.delete(r.key);
+    listed().folded.delete(r.key);
     showFolder(folderPath(r.key), { focus: false });
   } else if (r.path !== state.path) {
     openPath(r.path);
@@ -247,9 +316,34 @@ function foldRow(i) {
   const r = tree.rows[i];
   if (!r?.folder) return;
   tree.focus = i;
-  if (state.collapsed.has(r.key)) state.collapsed.delete(r.key);
-  else state.collapsed.add(r.key);
+  const { folded } = listed();
+  if (!folded.delete(r.key)) folded.add(r.key);
   renderList();
+}
+
+// ---------- picking several ----------
+
+const pathOf = (r) => (r.folder ? folderPath(r.key) : r.path);
+const canPick = (r) => r && !isDeleted(r.path);
+
+function pickRows(paths) {
+  tree.picked = new Set(paths);
+  for (const li of drawn.values()) li.classList.toggle('picked', tree.picked.has(li.dataset.drag));
+}
+
+// Ctrl+click: one more or less. The file clicked before that counts as the first.
+function pickRow(path) {
+  const now = new Set(tree.picked.size || !tree.from || tree.from === path ? tree.picked : [tree.from]);
+  if (!now.delete(path) && !isDeleted(path)) now.add(path);
+  tree.from = path;
+  pickRows(now);
+}
+
+// Shift: every row from the last one clicked to this.
+function pickRun(i) {
+  const from = tree.rows.findIndex((r) => pathOf(r) === tree.from);
+  const a = from < 0 ? i : from;
+  pickRows(tree.rows.slice(Math.min(a, i), Math.max(a, i) + 1).filter(canPick).map(pathOf));
 }
 
 // Files show as the arrows reach them. With the key held down, the highlight moves at every
@@ -304,7 +398,7 @@ function stepTo(i, held) {
   focusRow(i);
   const r = tree.rows[i];
   // Opening another file would drop items not saved yet, or end a comparison.
-  if (r.folder || state.stamps.length || compare) return stopFollowing();
+  if (r.folder || state.stamps.length || (compare && !compare.before)) return stopFollowing();
   lookAt(r.path, held);
 }
 
@@ -318,7 +412,20 @@ function onTreeKey(e) {
   const i = Number(li.dataset.index);
   const r = rows[i];
   if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.shiftKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+    const to = i + (e.key === 'ArrowDown' ? 1 : -1);
+    if (rows[to]) {
+      if (!tree.picked.size) tree.from = pathOf(r);
+      focusRow(to);
+      pickRun(to);
+    }
+    e.preventDefault();
+    return e.stopPropagation();
+  }
   switch (e.key) {
+    case 'Escape': if (!tree.picked.size) return; pickRows([]); break;
+    case 'F2': startRename(pathOf(r)); break;
+    case 'Delete': deleteFiles(); break;
     case 'ArrowDown': stepTo(i + 1, e.repeat); break;
     case 'ArrowUp': stepTo(i - 1, e.repeat); break;
     case 'Home': stepTo(0); break;
@@ -326,10 +433,10 @@ function onTreeKey(e) {
     case 'PageDown': stepTo(Math.min(rows.length - 1, i + 10), e.repeat); break;
     case 'PageUp': stepTo(Math.max(0, i - 10), e.repeat); break;
     // Enter again on the folder shown goes into it.
-    case 'Enter': isCurrentRow(r) && r.folder ? focusCard() : activateRow(i); break;
+    case 'Enter': r.folder && isCurrentRow(r) ? focusCard() : activateRow(i); break;
     case ' ': r.folder ? foldRow(i) : activateRow(i); break;
-    case 'ContextMenu': r.folder ? showFolderMenu(r, li) : showFileMenu(r.path, li); break;
-    case 'F10': if (!e.shiftKey) return; r.folder ? showFolderMenu(r, li) : showFileMenu(r.path, li); break;
+    case 'ContextMenu': showRowMenu(i, li); break;
+    case 'F10': if (!e.shiftKey) return; showRowMenu(i, li); break;
     case 'ArrowRight':
       if (!r.folder) return;
       if (!r.open) foldRow(i);
@@ -369,8 +476,8 @@ function hiddenFolders() {
 
 const saveHidden = (h) => localStorage.setItem('hiddenFolders', JSON.stringify(h));
 
-// The path of a folder row, from the opened folder and the row's key ("a/b").
-const folderPath = (key) => (key ? [listRoot(), ...key.split('/')].join('\\') : listDir());
+// The path of a folder row, from what's listed and the row's key ("a/b").
+const folderPath = (key) => (key ? [listed().root, ...key.split('/')].join('\\') : listDir());
 
 // Folders the list always skips, as skipDir in main.js.
 const isSystemFolder = (name) => /^[.$]/.test(name) || name === 'node_modules';
@@ -398,7 +505,7 @@ function hideFolder(how, r, fromCards = false) {
   const at = tree.rows.findIndex((x) => x.folder && x.key === r.key);
   const wasHidden = state.path && state.root && isHiddenFile(state.path, h);
   if (how === 'name' && !h.names.some((n) => n.toLowerCase() === r.name.toLowerCase())) h.names.push(r.name);
-  if (how === 'path') h.paths.push(folderPath(r.key));
+  if (how === 'path') h.paths.push(r.path || folderPath(r.key));
   saveHidden(h);
   state.files = state.files.filter((f) => !isHiddenFile(f, h));
   if (state.path && state.root && !wasHidden && isHiddenFile(state.path, h) && !edit.files.has(state.path)) closeFile();
@@ -417,14 +524,23 @@ async function showHiddenAgain(kind, value) {
   if (state.root && (await loadFiles(state.root, true))) renderList();
 }
 
+// With several picked, the menu is for all of them.
+function showRowMenu(i, li, x, y) {
+  const r = tree.rows[i];
+  if (!canPick(r)) return;
+  if (!tree.picked.has(pathOf(r))) pickRows([]);
+  if (r.folder && tree.picked.size < 2) showFolderMenu(r, li, x, y);
+  else showFileMenu(pathOf(r), li, x, y);
+}
+
 // The menu for a folder ({ name, key }), from the file list or the card view. place: the
 // one the list or the cards are of, which stays where it is.
 function showFolderMenu(r, anchor, x, y) {
   if (!r?.folder) return;
   const menu = $('folder-menu');
   const path = r.path || folderPath(r.key);
-  for (const b of menu.querySelectorAll('[data-how]')) b.parentElement.hidden = !state.root || r.key === null || r.system || Boolean(r.by?.length);
-  for (const b of menu.querySelectorAll('[data-do="cut"], [data-do="move"]')) b.parentElement.hidden = Boolean(r.place);
+  for (const b of menu.querySelectorAll('[data-how]')) b.parentElement.hidden = !state.root || Boolean(changesListed() && !browsing()) || r.key === null || r.system || Boolean(r.by?.length);
+  for (const b of menu.querySelectorAll('[data-do="cut"], [data-do="move"], [data-do="rename"], [data-do="delete"]')) b.parentElement.hidden = Boolean(r.place);
   menu.querySelector('[data-do="pin"]').textContent = pinOf(path) < 0 ? 'Pin to sidebar' : 'Unpin from sidebar';
   menu.querySelector('[data-how="path"]').textContent = `Hide "${r.name}"`;
   menu.querySelector('[data-how="name"]').textContent = `Hide every folder named "${r.name}"`;
@@ -443,14 +559,11 @@ function showFolderMenu(r, anchor, x, y) {
 // The files before and after the open one, in the order the sidebar shows them.
 // Files in folded folders are skipped, even when the open file is one of them.
 function neighbours(path = state.path) {
-  if (changesListed()) {
-    const list = changesListed().files, at = list.findIndex((f) => f.path === path);
-    return { prev: list[at - 1]?.path || null, next: list[at + 1]?.path || null };
-  }
-  const near = state.beside.indexOf(path);
+  const near = changesListed() ? -1 : state.beside.indexOf(path);
   if (near >= 0) return { prev: state.beside[near - 1] || null, next: state.beside[near + 1] || null };
   const shown = new Set(tree.rows.filter((r) => !r.folder).map((r) => r.path));
-  const order = treeCache.order || [];
+  const { files, root } = listed();
+  const { order } = treeOf(files, root);
   const i = order.indexOf(path);
   if (i < 0) return { prev: null, next: null };
   let prev = null, next = null;
@@ -461,21 +574,41 @@ function neighbours(path = state.path) {
 
 // Folds every folder, nested ones too, as VS Code's Collapse Folders does.
 function collapseAll() {
-  (function walk(node, prefix) {
-    for (const [name, child] of node.dirs) {
-      const key = prefix ? prefix + '/' + name : name;
-      state.collapsed.add(key);
-      walk(child, key);
-    }
-  })(folderTree(state.files, listRoot()), '');
+  const { files, root, folded } = listed();
+  for (const key of [...foldersOf(files, root), ...state.stubs]) folded.add(key);
+  tree.top = 0;
   renderList();
 }
 
 // Unfolds the folders above a file, so opening it shows it in the list.
 function reveal(path) {
-  if (!state.root || !isInside(path, state.root)) return;
-  const parts = path.slice(trimSep(state.root).length + 1).split(/[\\/]/).slice(0, -1);
-  for (let n = 1; n <= parts.length; n++) state.collapsed.delete(parts.slice(0, n).join('/'));
+  const { root, folded } = listed();
+  if (!root || !isInside(path, root)) return;
+  const parts = path.slice(root.length + 1).split(/[\\/]/).slice(0, -1);
+  for (let n = 1; n <= parts.length; n++) folded.delete(parts.slice(0, n).join('/'));
+}
+
+// Which folders are open in each folder listed before, and how far down its list was, so going
+// back to one finds it as it was.
+const FOLDS = 'folds';
+function keptFolds() {
+  try { return JSON.parse(localStorage.getItem(FOLDS)) || {}; } catch { return {}; }
+}
+function keepFolds() {
+  if (!state.root || !listDone()) return;
+  const { [state.root]: _before, ...others } = keptFolds();
+  const open = [...foldersOf(state.files)].filter((key) => !state.collapsed.has(key));
+  const top = changesListed() ? 0 : $('side-list').scrollTop;
+  localStorage.setItem(FOLDS, JSON.stringify(Object.fromEntries([...Object.entries(others).slice(-19), [state.root, { open, top }]])));
+}
+
+// Folds the folders of the list just read: as they were left, else all of a big one, since
+// that's too many to show open.
+function foldAsKept(dir, big) {
+  const kept = keptFolds()[dir];
+  const open = new Set(kept?.open);
+  state.collapsed = new Set(kept || big ? [...foldersOf(state.files, trimSep(dir))].filter((key) => !open.has(key)) : []);
+  tree.top = kept?.top ?? 0;
 }
 
 function stepFile(delta, held = false) {
@@ -490,6 +623,7 @@ function stepFile(delta, held = false) {
 async function openFolder(dir, quiet = false) {
   if (!dir) return;
   const unreadable = () => quiet || toast('That folder could not be read.');
+  keepFolds();
   // What's right in it comes at once. The rest usually does too; if it takes longer than a
   // blink, the top level shows meanwhile.
   let whole;
@@ -506,7 +640,12 @@ async function openFolder(dir, quiet = false) {
     state.listing = 'top';
     state.stubs = top.dirs.filter((n) => !isSystemFolder(n) && !hiddenBy(n, trimSep(dir) + '\\' + n).length);
     reading.then(() => {
-      if (whole.listed) restRead(!quiet);
+      if (whole.listed) {
+        foldAsKept(dir, true);
+        if (state.path) reveal(state.path);
+        if (browsing() && cards.key) reveal(cards.dir);
+        renderList();
+      }
       else if (whole.listed === false) { renderList(); unreadable(); }
     });
   } else if (!whole) {
@@ -515,26 +654,11 @@ async function openFolder(dir, quiet = false) {
   }
   state.root = dir;
   if (!quiet) setSidebar(true);
-  state.collapsed = new Set(state.stubs);
-  tree.shown = null;
+  if (state.listing === 'top') state.collapsed = new Set(state.stubs);
+  else foldAsKept(dir, false);
+  Object.assign(tree, { shown: null, picked: new Set(), from: null });
   renderList();
   if (!quiet) showFolder(dir);
-}
-
-// A big folder has been read to the end. Its folders stay folded: there are too many to
-// show them all open.
-function restRead(fold) {
-  if (fold) {
-    (function walk(node, prefix) {
-      for (const [name, child] of node.dirs) {
-        if (prefix) state.collapsed.add(prefix + name);
-        walk(child, prefix + name + '/');
-      }
-    })(folderTree(state.files, listRoot()), '');
-    if (state.path) reveal(state.path);
-    if (browsing() && cards.key) reveal(cards.dir);
-  }
-  renderList();
 }
 
 const readRest = (dir) => loadFiles(dir, true).then((listed) => listed && renderList());

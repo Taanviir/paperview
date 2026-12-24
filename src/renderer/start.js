@@ -4,26 +4,28 @@
 
 for (const id of ['btn-open', 'btn-open-too', 'btn-open-empty']) $(id).onclick = openPicker;
 $('doc-list').addEventListener('keydown', onTreeKey);
-$('doc-list').addEventListener('click', (e) => {
-  const li = e.target.closest('[role=treeitem]');
-  if (!li) return;
-  const i = Number(li.dataset.index);
-  const r = tree.rows[i];
+// The list, and the folders kept at the top of it.
+const rowAt = (e) => { const li = e.target.closest('.side-list li'); return li ? Number(li.dataset.index) : -1; };
+$('side-list').addEventListener('click', (e) => {
+  const i = rowAt(e), r = tree.rows[i];
+  if (!r) return;
   if (e.target.closest('.hide')) hideFolder('path', r);
   else if (e.target.closest('.chev')) foldRow(i);
-  else if (r.folder && e.detail > 1) return;  // the second half of a double-click
-  else activateRow(i);
+  else if (e.target.closest('#side-parents')) goToParent(i);
+  else clickRow(i, e);
 });
-$('doc-list').addEventListener('contextmenu', (e) => {
-  const li = e.target.closest('[role=treeitem]');
-  if (!li) return;
+$('side-list').addEventListener('dblclick', (e) => {
+  const i = rowAt(e);
+  if (tree.rows[i]?.folder && !e.target.closest('.chev, .hide, #side-parents') && !e.ctrlKey && !e.shiftKey) activateRow(i);
+});
+$('side-list').addEventListener('contextmenu', (e) => {
+  const i = rowAt(e);
+  if (i < 0) return;
   e.preventDefault();
-  tree.focus = Number(li.dataset.index);
-  const r = tree.rows[tree.focus];
-  if (r.folder) showFolderMenu(r, li, e.clientX, e.clientY);
-  else showFileMenu(r.path, li, e.clientX, e.clientY);
+  if (!e.target.closest('#side-parents')) tree.focus = i;
+  showRowMenu(i, e.target.closest('li'), e.clientX, e.clientY);
 });
-$('doc-list').addEventListener('dragstart', dragOut);
+$('side-list').addEventListener('dragstart', dragOut);
 $('cards-grid').addEventListener('dragstart', dragOut);
 document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.menu, [aria-haspopup]')) closeMenu(); });
 $('btn-browse').onclick = () => showFolder(listDir());
@@ -199,12 +201,13 @@ window.addEventListener('beforeunload', (e) => {
   if (state.stamps.length) e.preventDefault();
 });
 
-// Paperview reopens where it was closed: the folder, its folded folders and the open file,
+// Paperview reopens where it was closed: the folder and the open file,
 // which goes back to its own place. Closing to update it costs a second, not your place.
 function saveSession() {
   if (!$('setup').hidden) return;  // closed partway through the first start: it asks again
   savePlace();
-  localStorage.setItem('session', JSON.stringify({ root: state.root, path: state.path, folder: browsing() ? cards.dir : null, collapsed: [...state.collapsed] }));
+  keepFolds();
+  localStorage.setItem('session', JSON.stringify({ root: state.root, path: state.path, folder: browsing() ? cards.dir : null }));
 }
 
 // Without its file if that may be what stopped the page; returns the name of the one left out.
@@ -215,10 +218,6 @@ async function restoreSession(withFile = true) {
   const left = !withFile && s.path ? baseName(s.path) : null;
   if (left) s.path = null;
   if (s.root) await openFolder(s.root, true);
-  if (s.root && state.root === s.root && Array.isArray(s.collapsed)) {
-    state.collapsed = new Set(s.collapsed);
-    renderList();
-  }
   // The file goes back to its own place, as any file does when opened.
   if (s.path && (!s.root || state.root === s.root)) {
     quietFile = s.path;

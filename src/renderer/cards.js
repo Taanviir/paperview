@@ -82,7 +82,6 @@ function drawPath() {
   $('cards-list').hidden = !browsing() || cards.key !== null;
   $('cards-up').hidden = !dir;
   followChanges();
-  markChange();
   $('cards-up').disabled = browsing() && isTop(trimSep(dir));
   const file = browsing() ? null : state.path;
   if (pathDrawn === (pathDrawn = [dir, file, unsaved(file), listRoot()].join('|'))) return;
@@ -374,6 +373,8 @@ function onCardsKey(e) {
   // An empty folder has no card to go up from.
   if (e.key === 'Backspace') { e.preventDefault(); return goUp(); }
   if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); return pickCards(cards.items); }
+  if (e.key === 'Delete' && movable().length) { e.preventDefault(); return void deleteFiles(); }
+  if (e.key === 'F2' && card) { e.preventDefault(); return startRename(card.dataset.drag); }
   if (!card) return;
   const i = Number(card.dataset.index);
   const all = [...grid.children];

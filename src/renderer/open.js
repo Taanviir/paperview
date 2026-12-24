@@ -183,8 +183,7 @@ async function loadFiles(dir, deep) {
 }
 
 async function refreshList() {
-  markChange();
-  if (isDeleted(state.path)) return;
+  if (isDeleted(state.path)) return renderList();
   // A file opened while browsing outside the listed folder leaves the list as it is. ← and →
   // then go through the files beside it.
   state.beside = [];

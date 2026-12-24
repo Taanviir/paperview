@@ -27,6 +27,7 @@ contextBridge.exposeInMainWorld('api', {
   copyPath: call('copy-path'),
   copyImage: call('copy-image'),
   renameFile: call('rename-file'),
+  deleteFiles: call('delete-files'),
   makeFolder: call('make-folder'),
   moveFiles: call('move-files'),
   getPins: call('get-pins'),

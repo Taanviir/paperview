@@ -12,10 +12,13 @@ function inWsl(dir) {
 }
 
 // Resolves with what the program prints, as bytes. options: as execFile's, and vars: variables to
-// give it.
-function run(file, args, { vars = {}, ...options } = {}) {
+// give it, input: what it reads.
+function run(file, args, { vars = {}, input, ...options } = {}) {
   const all = { env: { ...process.env, ...vars }, encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, timeout: 20000, windowsHide: true, ...options };
-  return new Promise((resolve, reject) => execFile(file, args, all, (e, out) => (e ? reject(e) : resolve(out))));
+  return new Promise((resolve, reject) => {
+    const child = execFile(file, args, all, (e, out) => (e ? reject(e) : resolve(out)));
+    if (input !== undefined) child.stdin.on('error', () => {}).end(input);
+  });
 }
 
 // The same for a program inside WSL, in the folder `where` from inWsl. No shell reads the arguments.

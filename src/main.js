@@ -29,6 +29,7 @@ const { walk, skipDir } = require('./walk.js');
 const { moveInto } = require('./moves.js');
 const { repoOf, changesIn, contentOf } = require('./git.js');
 const { inWsl, timesInWsl } = require('./wsl.js');
+const { hasBin, deleteForGood, outermost } = require('./trash.js');
 const { setupUpdates, installed } = require('./updates.js');
 const { setupPicker, createView, showPicker } = require('./picker/main.js');
 const { setupEditor, attachEditor, settleAll, setEditorAside } = require('./editor/main.js');
@@ -561,8 +562,9 @@ ipcMain.handle('make-folder', async (_e, dir, name) => {
 ipcMain.handle('rename-file', async (_e, p, name) => {
   await mustAllow(p);
   name = cleanName(name);
+  const isFolder = (await fs.lstat(p)).isDirectory();
   // Not into something Windows would run: the page can rename, and it shows untrusted files.
-  if (kindOf(name) === 'other' && path.extname(name).toLowerCase() !== path.extname(p).toLowerCase()) {
+  if (!isFolder && kindOf(name) === 'other' && path.extname(name).toLowerCase() !== path.extname(p).toLowerCase()) {
     throw new Error(path.extname(p) ? 'Keep the ' + path.extname(p) + ' at the end.' : 'Keep the name without an extension.');
   }
   const to = path.join(path.dirname(p), name);
@@ -571,9 +573,39 @@ ipcMain.handle('rename-file', async (_e, p, name) => {
   const taken = to.toLowerCase() === p.toLowerCase()
     ? to !== p && (await fs.readdir(path.dirname(p))).includes(name)
     : await fs.stat(to).catch(() => null);
-  if (taken) throw new Error('A file named "' + name + '" is already there.');
+  if (taken) throw new Error(`"${name}" is already there.`);
   await fs.rename(p, to);
   return to;
+});
+
+// Deletes files and folders, for the user's own key press or click only. Asks first where there's
+// no Recycle Bin to get them back from. Returns what became of each, or null if they said no.
+ipcMain.handle('delete-files', async (_e, files) => {
+  if (Date.now() - inputAt > 1500) throw new Error('Nothing was deleted.');
+  inputAt = 0;
+  const paths = outermost((Array.isArray(files) ? files : []).filter((p) => typeof p === 'string').map((p) => path.resolve(p)));
+  // The folder each is in decides, not where a link leads. An opened folder itself is never one.
+  for (const p of paths) await mustAllow(path.dirname(p));
+  const forGood = paths.filter((p) => !hasBin(p));
+  if (forGood.length) {
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'warning', buttons: ['Delete', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true,
+      message: forGood.length === 1 ? `Delete "${path.basename(forGood[0])}" for good?` : `Delete ${forGood.length} items for good?`,
+      detail: `${forGood.length > 1 ? forGood.slice(0, 8).map((p) => path.basename(p)).join('\n') + (forGood.length > 8 ? `\nand ${forGood.length - 8} more` : '') + '\n\n' : ''}Windows has no Recycle Bin for files in WSL or on a network, so this can't be undone.`,
+    });
+    if (response !== 0) return null;
+  }
+  const out = [];
+  for (const p of paths) {
+    try {
+      await (hasBin(p) ? shell.trashItem(p) : deleteForGood(p));
+      out.push({ path: p, bin: hasBin(p) });
+    } catch (e) {
+      log.add(`Paperview ${app.getVersion()}, deleting`, e);
+      out.push({ path: p, error: `"${path.basename(p)}" couldn't be deleted. It may be open in another program, or not yours to change.` });
+    }
+  }
+  return out;
 });
 
 // Drag a file from the list into an email or another app.

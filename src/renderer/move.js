@@ -6,14 +6,22 @@ const moving = { cut: new Set(), dragged: [], waiting: [], undo: [] };
 // Where a path is after a move: itself, the moved thing, or something inside it.
 const movedPath = (p, from, to) => (p === from ? to : p?.startsWith(from + '\\') ? to + p.slice(from.length) : p);
 
+// Whether a path is one of these or inside one.
+const isAmong = (p, paths) => Boolean(p) && paths.some((from) => movedPath(p, from, '') !== p);
+
+// Before files are moved, renamed or deleted: nothing unsaved in them, and the editor done with
+// them. False if there is something to save first.
+async function letGoOf(paths) {
+  if (isAmong(state.path, paths) && state.stamps.length) return void toast('Save or remove the items on the open file first.', 4000);
+  for (const [p, f] of edit.files) if (isAmong(p, paths) && f.dirty) return void toast(`Save your changes to "${baseName(p)}" first.`, 4000);
+  for (const p of [...edit.files.keys()]) if (isAmong(p, paths)) await endEditing(p);
+  return true;
+}
+
 async function moveFiles(paths, dir, undoing = false) {
   paths = [...paths].filter((p) => dirName(p) !== dir && trimSep(dirName(p)) !== trimSep(dir));
   if (!paths.length) return;
-  const touches = (p) => paths.some((from) => movedPath(p, from, '') !== p);
-  if (state.path && touches(state.path) && state.stamps.length) return toast('Save or remove the items on the open file first.', 4000);
-  for (const [p, f] of edit.files) if (touches(p) && f.dirty) return toast(`Save your changes to "${baseName(p)}" first.`, 4000);
-  for (const p of [...edit.files.keys()]) if (touches(p)) await endEditing(p);
-
+  if (!(await letGoOf(paths))) return;
   const results = await busy(window.api.moveFiles(paths, dir)).catch((e) => [{ error: plainError(e) }]);
   const done = results.filter((r) => r.to);
   const failed = results.filter((r) => r.error);
@@ -21,6 +29,7 @@ async function moveFiles(paths, dir, undoing = false) {
   for (const { from, to } of done) followMove(from, to);
   moving.cut.clear();
   cards.picked.clear();
+  tree.picked.clear();
   if (done.length) {
     if (!undoing) moving.undo.push(done);
     cards.listing = null;
@@ -64,6 +73,40 @@ function followMove(from, to) {
     readRest(state.root);
   }
   if (changed) state.files = files;
+  // Its folders stay open or folded.
+  if (state.root && isInside(from, state.root) && isInside(to, state.root)) {
+    const key = (p) => p.slice(listRoot().length + 1).replaceAll('\\', '/');
+    const [a, b] = [key(from), key(to)];
+    state.collapsed = new Set([...state.collapsed].map((k) => (k === a || k.startsWith(a + '/') ? b + k.slice(a.length) : k)));
+  }
+}
+
+// ---------- deleting ----------
+
+async function deleteFiles(paths = movable()) {
+  if (!paths.length || !(await letGoOf(paths))) return;
+  const at = tree.focus, inList = $('doc-list').contains(document.activeElement);
+  const results = await busy(window.api.deleteFiles(paths)).catch((e) => [{ error: plainError(e) }]);
+  if (!results) return;
+  const done = results.filter((r) => !r.error).map((r) => r.path);
+  const failed = results.filter((r) => r.error);
+  if (done.length) {
+    const open = isAmong(state.path, done);
+    state.files = state.files.filter((f) => !isAmong(f, done));
+    cards.listing = null;
+    cards.picked.clear();
+    pickRows([]);
+    if (pins.list.some((p) => isAmong(p, done))) setPins(pins.list.filter((p) => !isAmong(p, done)));
+    if (open) closeFile();
+    if (browsing() && isAmong(cards.dir, done)) showFolder(state.root || dirName(done[0]));
+    renderList();
+    if (inList && tree.rows.length) focusRow(Math.min(at, tree.rows.length - 1));
+    else if (browsing()) redrawCards();
+    followChanges(true);
+  }
+  const what = done.length === 1 ? `"${baseName(done[0])}"` : `${done.length} items`;
+  const said = !done.length ? '' : results.some((r) => r.bin) ? `Moved ${what} to the Recycle Bin.` : `Deleted ${what}.`;
+  toast([said, failed[0]?.error, failed.length > 1 && `${failed.length - 1} more stayed too.`].filter(Boolean).join(' '), failed.length ? 7000 : 3000);
 }
 
 async function undoMove() {
@@ -85,7 +128,8 @@ function movable() {
     return it ? [it.path] : [];
   }
   const r = $('doc-list').contains(document.activeElement) ? tree.rows[tree.focus] : null;
-  return r ? [r.folder ? folderPath(r.key) : r.path] : [];
+  if (r && tree.picked.size) return [...tree.picked];
+  return r && !isDeleted(r.path) ? [pathOf(r)] : [];
 }
 
 function cut(paths = movable()) {
@@ -120,7 +164,7 @@ function dragOut(e) {
   const p = e.target.closest('[draggable="true"]')?.dataset.drag;
   if (!p) return;
   e.preventDefault();
-  moving.dragged = cards.picked.has(p) ? [...cards.picked] : [p];
+  moving.dragged = pickedWith(p);
   window.api.startDrag(moving.dragged);
 }
 

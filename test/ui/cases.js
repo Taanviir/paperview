@@ -725,8 +725,8 @@ module.exports = ({ main, pageAt, wait, docs, repo, userData, answerQuestions, f
     },
 
     'a Git folder shows what changed since the last commit': async () => {
-      const list = () => main.js("[...document.querySelectorAll('#changes-list button')].map((b) => b.querySelector('.name').textContent + ' ' + b.querySelector('.letter').textContent)");
-      const changed = (name) => `[...document.querySelectorAll('#changes-list button')].find((b) => b.dataset.path.endsWith(${JSON.stringify(name)}))`;
+      const list = () => main.js("[...document.querySelectorAll('#doc-list li.file')].map((b) => baseName(b.dataset.drag) + ' ' + b.querySelector('.letter').textContent)");
+      const changed = (name) => `[...document.querySelectorAll('#doc-list li.file')].find((b) => b.dataset.drag.endsWith(${JSON.stringify(name)}))`;
       const lines = (which) => main.js(`[...document.querySelectorAll('.pv-changes .line.${which}')].map((l) => l.dataset.n + ' ' + l.textContent)`);
       await open('people.csv');
       assert(await main.js("document.getElementById('btn-changes').hidden"), 'nothing outside a repository');
@@ -771,7 +771,7 @@ module.exports = ({ main, pageAt, wait, docs, repo, userData, answerQuestions, f
       await showing('app.js');
       await main.click('#btn-changes');
       await main.until("!document.querySelector('.pv-changes') && document.querySelector('.pv-text pre')?.textContent.includes('3000')", 'the whole file again');
-      assert(await main.js("document.getElementById('changes-list').offsetParent === null && document.getElementById('doc-list').offsetParent !== null"), 'the file list is back');
+      assert(await main.js('!changesListed() && tree.rows.length > 4'), 'every file is listed again');
     },
 
     'a folder of Git folders says how many changes each has': async () => {
@@ -781,10 +781,10 @@ module.exports = ({ main, pageAt, wait, docs, repo, userData, answerQuestions, f
       assert(await main.js(`!${count('second')} && document.getElementById('btn-changes').hidden`), 'none on the other, or on the folder of both');
       await main.click(count('first'));
       await showing('app.js');
-      assert.equal(await main.js("document.querySelectorAll('#changes-list button').length"), 4);
+      assert.equal(await main.js("document.querySelectorAll('#doc-list li.file').length"), 4);
       assert.equal(await main.js("document.getElementById('side-title').textContent"), 'first', 'the repository is named');
       await main.click('#btn-changes');
-      await main.until("!document.querySelector('.pv-changes') && document.getElementById('doc-list').offsetParent !== null", 'the file list');
+      await main.until("!document.querySelector('.pv-changes') && !changesListed()", 'the file list');
     },
 
     'coming back to the window shows files that came and went': async () => {
@@ -808,8 +808,8 @@ module.exports = ({ main, pageAt, wait, docs, repo, userData, answerQuestions, f
 
     'news that comes while the mouse is down waits for the click': async () => {
       await main.click('.repo-changes');
-      await main.until("changesListed() && document.querySelectorAll('#changes-list button').length > 1");
-      const at = await main.js("(() => { const b = [...document.querySelectorAll('#changes-list button')].find((x) => x.dataset.path.endsWith('fresh.md')).getBoundingClientRect(); return { x: b.left + 60, y: b.top + 14 }; })()");
+      await main.until("changesListed() && document.querySelectorAll('#doc-list li.file').length > 1");
+      const at = await main.js("(() => { const b = [...document.querySelectorAll('#doc-list li.file')].find((x) => x.dataset.drag.endsWith('fresh.md')).getBoundingClientRect(); return { x: b.left + 60, y: b.top + 14 }; })()");
       const mouse = (type) => main.send('Input.dispatchMouseEvent', { type, ...at, button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: 1 });
       await mouse('mousePressed');
       fs.writeFileSync(path.join(repo, 'aaa.txt'), 'Another\n');
@@ -817,7 +817,7 @@ module.exports = ({ main, pageAt, wait, docs, repo, userData, answerQuestions, f
       await wait(1500);
       await mouse('mouseReleased');
       await showing('fresh.md');
-      await main.until("[...document.querySelectorAll('#changes-list button')].some((b) => b.dataset.path.endsWith('aaa.txt'))", 'the news, after the click');
+      await main.until("[...document.querySelectorAll('#doc-list li.file')].some((b) => b.dataset.drag.endsWith('aaa.txt'))", 'the news, after the click');
       await main.click('#btn-changes');
       await main.until('!changesListed()');
     },
@@ -827,7 +827,7 @@ module.exports = ({ main, pageAt, wait, docs, repo, userData, answerQuestions, f
       fs.utimesSync(path.join(repo, 'code', 'app.js'), late, late);
       await main.js("setSort('date')");
       assert.equal(await main.js('Object.keys(state.times).length === state.files.length'), true, 'every file has its time');
-      assert(await main.js("treeCache.order[0].endsWith('first\\\\code\\\\app.js')"), 'the newest file is first');
+      assert(await main.js("treeOf(state.files, listRoot()).order[0].endsWith('first\\\\code\\\\app.js')"), 'the newest file is first');
       await main.js("setSort('name')");
     },
 
@@ -929,9 +929,145 @@ module.exports = ({ main, pageAt, wait, docs, repo, userData, answerQuestions, f
       await main.until('player.currentTime > 0');
       // Off to a sentence not made yet, and at once back to one that is.
       await main.js("(() => { const hold = new Promise((r) => setTimeout(r, 1500, null)); reader.made.set(3, hold); void playAt(3, true); void playAt(0, true); })()");
-      await wait(600);
-      assert.equal(await main.js("document.getElementById('read-bar').classList.contains('waiting')"), false);
+      await main.until("readerState() === 'speaking'");
+      await wait(400);
+      assert.equal(await main.js("document.getElementById('read-bar').classList.contains('waiting') && readerState() !== 'making'"), false);
       await main.js('stopReading()');
+    },
+
+    'a click folds a folder and leaves the file open, a double-click shows what is in it': async () => {
+      await main.js(`openFolder(${JSON.stringify(docs)})`);
+      await main.until("state.root.endsWith('docs') && listDone()");
+      await open('notes.txt');
+      const more = "[...document.querySelectorAll('#doc-list li.folder')].find((l) => l.title === 'more')";
+      const isOpen = () => main.js(`${more}.getAttribute('aria-expanded') === 'true'`);
+      const was = await isOpen();
+      await main.click(`${more}.querySelector('.name')`);
+      assert.equal(await isOpen(), !was);
+      assert(await main.js("!browsing() && state.path.endsWith('notes.txt')"), 'the file stays');
+      await main.click(`${more}.querySelector('.name')`);
+      await wait(600);
+      const at = `${more}.querySelector('.name')`;
+      await main.click(at);
+      await main.click(at, 0, 2);
+      await main.until("browsing() && cards.dir.endsWith('more')", 'what is in it');
+      assert.equal(await isOpen(), true, 'and it is open in the list');
+      await main.click('#btn-collapse');
+      assert.equal(await main.js("document.querySelectorAll('#doc-list li.folder[aria-expanded=\"true\"]').length"), 0);
+    },
+
+    'each folder is found again with the same folders open': async () => {
+      await main.js("state.collapsed.delete('aloud'); renderList()");
+      const open = () => main.js("tree.rows.filter((r) => r.folder && r.open).map((r) => r.key)");
+      assert.deepEqual(await open(), ['aloud']);
+      await main.js(`openFolder(${JSON.stringify(path.dirname(repo))})`);
+      await main.until("state.root.includes('paperview-ui-repos') && listDone()");
+      await main.js(`openFolder(${JSON.stringify(docs)})`);
+      await main.until("state.root.endsWith('docs') && listDone()");
+      assert.deepEqual(await open(), ['aloud']);
+    },
+
+    'the folders a row is in stay at the top': async () => {
+      const deep = path.join(docs, 'tall', 'inner');
+      fs.mkdirSync(deep, { recursive: true });
+      for (let i = 10; i < 70; i++) fs.writeFileSync(path.join(deep, `row ${i}.txt`), String(i));
+      await main.key('F5');
+      await main.until("state.files.some((f) => f.endsWith('row 69.txt')) && listDone()");
+      await main.js("state.collapsed.clear(); renderList(); $('side-list').scrollTop = tree.rows.findIndex((r) => r.path?.endsWith('row 40.txt')) * ROW");
+      const top = () => main.js("[...document.querySelectorAll('#side-parents li')].map((l) => l.querySelector('.name').textContent)");
+      await main.until("document.querySelectorAll('#side-parents li').length === 2");
+      assert.deepEqual(await top(), ['tall', 'inner']);
+      await main.click("document.querySelector('#side-parents li:last-child .name')");
+      await main.until("tree.rows[tree.focus].key === 'tall/inner'", 'the folder itself');
+      const seen = await main.js("(() => { const li = drawn.get(tree.focus), b = li.getBoundingClientRect(); return document.elementFromPoint(b.left + 40, b.top + 14)?.closest('li') === li; })()");
+      assert(seen, 'it is not under the others');
+      await main.js("$('side-list').scrollTop = 0");
+      await main.until("document.querySelectorAll('#side-parents li').length === 0");
+    },
+
+    'several rows are picked, and deleted together': async () => {
+      const at = (n) => row(`row ${n}.txt`);
+      await main.js("state.collapsed.clear(); state.collapsed.add('aloud'); state.collapsed.add('more'); renderList(); $('side-list').scrollTop = 0");
+      await main.click(at(10));
+      await showing('row 10.txt');
+      await main.click(at(12), 2);
+      await main.click(at(14), 2);
+      const picked = () => main.js("[...tree.picked].map(baseName)");
+      assert.deepEqual(await picked(), ['row 10.txt', 'row 12.txt', 'row 14.txt'], 'Ctrl+click adds to the one clicked first');
+      await main.click(at(16), 8);
+      assert.deepEqual(await picked(), ['row 14.txt', 'row 15.txt', 'row 16.txt'], 'Shift+click takes the run');
+      assert(await main.js("state.path.endsWith('row 10.txt')"), 'nothing opens meanwhile');
+      const { shell } = require('electron');
+      const binned = [], real = shell.trashItem;
+      shell.trashItem = async (p) => { binned.push(path.basename(p)); fs.unlinkSync(p); };
+      try {
+        await main.key('Delete');
+        await main.until("!state.files.some((f) => /row 1[456]/.test(f))", 'them to go');
+        assert.deepEqual(binned, ['row 14.txt', 'row 15.txt', 'row 16.txt']);
+        await main.until("document.getElementById('toast').textContent === 'Moved 3 items to the Recycle Bin.'");
+        assert.equal(await main.js('tree.picked.size'), 0);
+        // Without a key press or click behind it, nothing is deleted.
+        await wait(1600);
+        assert.equal(await main.js(`window.api.deleteFiles([${JSON.stringify(path.join(docs, 'notes.txt'))}]).then(() => 'deleted', () => 'refused')`), 'refused');
+      } finally {
+        shell.trashItem = real;
+      }
+    },
+
+    'in WSL deleting asks first, as there is no way back': async () => {
+      const { dialog } = require('electron');
+      const real = dialog.showMessageBox;
+      const said = [];
+      // As the keyboard sends it: only a real press may delete.
+      const pressDelete = () => ['keyDown', 'keyUp'].forEach((type) => main.contents.sendInputEvent({ type, keyCode: 'Delete' }));
+      let answer = 1;
+      dialog.showMessageBox = async (_w, o) => { said.push(o); return { response: answer }; };
+      const file = path.join(repo, "odd 'name' $(x).txt");
+      fs.writeFileSync(file, 'x');
+      try {
+        await main.until('state.root && listDone()');
+        await main.drop(path.dirname(repo), '.pane');
+        await main.until("state.files.some((f) => f.includes('odd ')) && listDone()");
+        const focus = () => main.js("(() => { reveal(state.files.find((f) => f.includes('odd '))); renderList(); focusRow(tree.rows.findIndex((r) => r.path?.includes('odd '))); })()");
+        await focus();
+        pressDelete();
+        await wait(500);
+        assert.deepEqual([fs.existsSync(file), said.map((o) => o.message), said[0]?.defaultId], [true, [`Delete "${path.basename(file)}" for good?`], 1], 'Cancel is what Enter presses');
+        answer = 0;
+        await focus();
+        pressDelete();
+        await main.until("!state.files.some((f) => f.includes('odd '))", 'it to go');
+        assert(!fs.existsSync(file));
+        assert.equal(fs.readdirSync(repo).filter((n) => n.startsWith('odd')).length, 0);
+      } finally {
+        dialog.showMessageBox = real;
+      }
+    },
+
+    'files and folders are renamed in their row': async () => {
+      await main.js(`openFolder(${JSON.stringify(docs)})`);
+      await main.until("state.root.endsWith('docs') && listDone()");
+      await main.js("state.collapsed.delete('tall'); state.collapsed.delete('tall/inner'); renderList()");
+      await main.click(row('row 20.txt'));
+      await showing('row 20.txt');
+      const type = async (text) => { await main.until("document.activeElement.className === 'rename-row'"); await main.js("document.activeElement.value = ''"); await main.type(text); };
+      await main.key('F2');
+      await type('renamed.txt');
+      await main.js('renderList()');
+      await main.key('Enter');
+      await showing('renamed.txt');
+      assert(fs.existsSync(path.join(docs, 'tall', 'inner', 'renamed.txt')));
+      await main.key('F2');
+      await type('nothing');
+      await main.key('Escape');
+      assert(await main.js("!tree.renaming && state.path.endsWith('renamed.txt') && tree.rows[tree.focus].path === state.path"), 'Esc leaves the name');
+      await main.js("focusRow(tree.rows.findIndex((r) => r.key === 'tall/inner'))");
+      await main.key('F2');
+      await type('v1.2 notes');
+      await main.key('Enter');
+      await main.until("state.path.endsWith('v1.2 notes\\\\renamed.txt')", 'the open file to go with its folder');
+      assert(fs.existsSync(path.join(docs, 'tall', 'v1.2 notes', 'renamed.txt')));
+      assert(await main.js("tree.rows.some((r) => r.key === 'tall/v1.2 notes' && r.open)"), 'still open');
     },
 
     'the editor stops, and unsaved text is still there': async () => {

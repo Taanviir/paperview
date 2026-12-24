@@ -47,6 +47,7 @@ pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`)
 | `src/git.js` | What changed in a Git repository, and files as they were. Also used by the test. |
 | `src/wsl.js` | Running programs inside WSL, where reading many files is far faster than from Windows. |
 | `src/problems.js` | The log of what went wrong, and how often a page that stopped is started again. Also used by the test. |
+| `src/trash.js` | Deleting: to the Recycle Bin, or for good where there is none. Also used by the test. |
 | `src/moves.js` | Moving a file or folder without replacing anything. Also used by the test. |
 | `src/updates.js` | Updates from GitHub releases, with electron-updater. |
 | `src/whats-new.json` | What's new in each version, shown in About. A release needs an entry, which a test checks. |
@@ -78,6 +79,7 @@ pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`)
 | `test/walk.test.js` | Folder trees are read nearest first, and a folder is found by letters of its name. |
 | `test/git.test.js` | What changed is found in a repository it makes, and nothing the repository names is run. |
 | `test/problems.test.js` | The log stays small, and a page that keeps stopping isn't started for ever. |
+| `test/trash.test.js` | Deleting for good takes what was named, and nothing a link leads to. |
 | `test/moves.test.js` | A move never replaces or loses a file, also between drives. |
 | `test/web.test.js` | An HTML page loads only what's beside it, and only the types pages are made of. |
 | `test/media.test.js` | A video is read in the pieces the player asks for, and only media files are. |

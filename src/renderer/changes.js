@@ -1,6 +1,6 @@
 // What changed since the last commit in the Git repositories under the listed folder, and in
-// the one you're in: colours in the file list, a count on each repository, the changed files
-// in place of the list, and each file with what it was before. It only looks; src/git.js
+// the one you're in: colours in the file list, a count on each repository, a tree of only the
+// changed files, and each file with what it was before. It only looks; src/git.js
 // asks Git.
 
 const changes = {
@@ -9,7 +9,8 @@ const changes = {
   folders: new Set(), // the folders those are in
   asking: new Map(),  // root -> the answer being waited for
   root: null,         // the repository whose changed files show in place of the file list, or null
-  drawn: null,        // the files drawn there
+  drawn: null,        // the paths the tree was last drawn with
+  folded: new Set(),  // the folders folded there
   place: null,        // where the user is, and the repository that's in, or null
   here: null,
   flip: null,         // the open file, when it shows the other way than usual: see wantsDiff
@@ -47,7 +48,8 @@ function learnRepo(root, r) {
   const was = changes.repos.get(root);
   const before = kindOfChange(state.path);
   // The same as before stays the same list, which isn't drawn again.
-  if (r && was && JSON.stringify(was.files) === JSON.stringify(r.files)) r.files = was.files;
+  if (r) r.paths = r.files.map((f) => f.path);
+  if (r && was && JSON.stringify(was.files) === JSON.stringify(r.files)) Object.assign(r, { files: was.files, paths: was.paths });
   if (r) changes.repos.set(root, r);
   else changes.repos.delete(root);
   markAll();
@@ -103,7 +105,7 @@ function markAll() {
       changes.folders.add(dir);
     }
   }
-  for (const li of drawn.values()) markRow(li);
+  for (const li of [...drawn.values(), ...$('side-parents').children]) markRow(li);
   for (const card of $('cards-grid').children) markRow(card);
   drawChanges();
   updateTools();
@@ -128,7 +130,7 @@ function markRow(el) {
   const path = el.dataset.drag;
   const kind = kindOfChange(path) || (changes.folders.has(path) ? 'edited' : '');
   if (kind !== (el.dataset.change || '')) kind ? (el.dataset.change = kind) : delete el.dataset.change;
-  if (el.role !== 'treeitem') return;
+  if (el.classList.contains('card')) return;
   const file = changes.marks.get(path), n = changes.repos.get(path)?.files.length;
   const had = el.querySelector('.repo-changes, .letter');
   if ((had?.textContent || '') === (file?.letter || (n ? n.toLocaleString() : ''))) return;
@@ -156,86 +158,43 @@ function drawChanges() {
   const button = $('btn-changes');
   button.hidden = !n && !on;
   button.setAttribute('aria-pressed', on);
-  button.textContent = countText(n);
-  button.title = (on ? 'Back to all files' : 'What changed since the last commit') + (repo?.branch ? `\nBranch: ${repo.branch}` : '');
-  document.body.classList.toggle('changes', on);
+  const [number, word] = countText(n).split(' ');
+  button.replaceChildren(number, Object.assign(document.createElement('span'), { textContent: ' ' + word }));
+  button.setAttribute('aria-label', countText(n));
+  button.title = (on ? 'Back to all files' : `${countText(n)} since the last commit`) + (repo?.branch ? `\nBranch: ${repo.branch}` : '');
   if (!on) return;
   $('side-title').textContent = baseName(repo.root);
-  $('changes-none').hidden = n > 0;
-  const list = $('changes-list');
-  if (changes.drawn === repo.files) return markChange();
-  changes.drawn = repo.files;
-  const focused = list.contains(document.activeElement) && document.activeElement.dataset.path;
-  const top = $('changes-view').scrollTop;
-  list.replaceChildren(...repo.files.map((f) => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.dataset.path = f.path;
-    b.dataset.kind = f.kind;
-    b.title = f.path;
-    b.innerHTML = `${icon(iconOf(f.path))}<span class="name"></span><span class="where"></span>`;
-    b.querySelector('.name').textContent = baseName(f.path);
-    b.querySelector('.where').textContent = dirName(f.path).slice(trimSep(repo.root).length + 1).replaceAll('\\', '/');
-    b.append(letterOf(f));
-    return b;
-  }));
-  $('changes-view').scrollTop = top;
-  markChange();
-  if (focused) rowOf(focused)?.focus();
+  if (changes.drawn === repo.paths) return;
+  changes.drawn = repo.paths;
+  keepingPlace(renderList);
 }
 
-const rowOf = (path) => [...$('changes-list').children].find((b) => b.dataset.path === path);
-
-// The open file's row.
-function markChange() {
-  if (!changesListed()) return;
-  for (const b of $('changes-list').children) {
-    const here = !browsing() && b.dataset.path === state.path;
-    if (here && !b.classList.contains('current')) b.scrollIntoView({ block: 'nearest' });
-    b.classList.toggle('current', here);
-  }
-}
-
-// Swaps the file list for the changed files of a repository, or back. The open file shows what
+// Leaves only the changed files of a repository in the tree, or puts the rest back. The open file shows what
 // changed in it, or itself again; if it hasn't changed, the first one that did opens.
 async function showChanges(on, root = changes.here) {
   const repo = on ? changes.repos.get(root) : null;
   if (on ? !repo : !changes.root) return;
   const compared = state.view?.changes || compare?.before;
-  Object.assign(changes, { root: on ? root : null, flip: null });
+  if (!changes.root) tree.kept = $('side-list').scrollTop;
+  Object.assign(changes, { root: on ? root : null, flip: null, drawn: repo?.paths, folded: new Set() });
+  tree.top = on ? 0 : tree.kept;
+  pickRows([]);
+  renderList();
   drawChanges();
   if (!on) {
     if (isDeleted(state.path)) closeFile();
     else if (compared && !editActive()) await openPath(state.path, true);
-    return renderList();
+    return;
   }
   if (editActive() || state.stamps.length) return;
   if (repo.files.some((f) => f.path === state.path)) {
     if (browsing()) leaveFolder();
     if (!compared) await openPath(state.path, true);
-  } else if (repo.files.length) await openPath(repo.files[0].path);
+  } else if (repo.files.length) await openPath(treeOf(repo.paths, trimSep(root)).order[0]);
 }
 
 $('btn-diff').onclick = () => { flipDiff(state.path); openPath(state.path, true); };
 $('btn-changes').onclick = () => showChanges(!changesListed());
-$('changes-list').onclick = (e) => {
-  const path = e.target.closest('button')?.dataset.path;
-  if (path && path !== state.path) openPath(path);
-  else if (path && browsing()) leaveFolder();
-};
-$('changes-list').onkeydown = (e) => {
-  const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
-  if (!step || e.ctrlKey || e.altKey) return;
-  e.preventDefault();
-  e.stopPropagation();
-  const next = document.activeElement[step > 0 ? 'nextElementSibling' : 'previousElementSibling'];
-  next?.focus();
-  if (next && !e.repeat) next.click();
-};
-$('changes-list').onkeyup = (e) => {
-  if (e.key.startsWith('Arrow') && document.activeElement.dataset.path !== state.path) document.activeElement.click();
-};
-
 // ---------- one file, before and after ----------
 
 const linesOf = (text) => {

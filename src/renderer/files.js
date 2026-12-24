@@ -76,7 +76,7 @@ function hideButton(name, hidden = false) {
 }
 
 // Something picked stands for everything picked.
-const pickedWith = (p) => (browsing() && cards.picked.has(p) ? [...cards.picked] : [p]);
+const pickedWith = (p) => (tree.picked.has(p) ? [...tree.picked] : browsing() && cards.picked.has(p) ? [...cards.picked] : [p]);
 
 let fileMenuPath = null;
 function showFileMenu(filePath, anchor, x, y) {
@@ -84,6 +84,11 @@ function showFileMenu(filePath, anchor, x, y) {
   // For a script or program, its usual app would run it.
   $('file-menu').querySelector('[data-do="open"]').parentElement.hidden = kindOf(filePath) === 'other';
   $('file-menu').querySelector('[data-do="copy-image"]').parentElement.hidden = kindOf(filePath) !== 'image';
+  // Of several picked, only what can be done to them all.
+  const many = pickedWith(filePath).length;
+  if (many > 1) for (const b of $('file-menu').querySelectorAll('[data-do]')) b.parentElement.hidden = !['cut', 'move', 'delete'].includes(b.dataset.do);
+  else for (const what of ['show', 'copy', 'rename']) $('file-menu').querySelector(`[data-do="${what}"]`).parentElement.hidden = false;
+  $('file-menu').querySelector('[data-do="delete"]').textContent = many > 1 ? `Delete ${many} items` : 'Delete';
   showMenu($('file-menu'), anchor, x, y);
 }
 
@@ -93,7 +98,8 @@ async function fileAction(what, p) {
     else if (what === 'show') await window.api.showInFolder(p);
     else if (what === 'copy') { await window.api.copyPath(p); toast('Path copied.', 1500); }
     else if (what === 'copy-image') await copyImage(p);
-    else if (what === 'rename') askRename(p);
+    else if (what === 'rename') startRename(p);
+    else if (what === 'delete') await deleteFiles(pickedWith(p));
     else if (what === 'cut') cut(pickedWith(p));
     else if (what === 'move') moveTo(pickedWith(p));
     else if (what === 'pin') await togglePin(p);
@@ -150,21 +156,59 @@ $('name-form').addEventListener('submit', async (e) => {
 });
 $('name-cancel').onclick = () => $('name-dialog').close();
 
-function askRename(from) {
-  if (from === state.path && state.stamps.length) return toast('Save or remove the items on this file first.', 4000);
-  if (edit.files.get(from)?.dirty) return toast('Save your changes to this file first.', 4000);
-  askName('Rename', 'Rename', baseName(from), async (name) => {
-    await endEditing(from);
-    const to = await window.api.renameFile(from, name);
+// Gives a file or folder another name in its folder. Throws if it can't have that one.
+async function renamePath(from, name) {
+  if (name === baseName(from) || !(await letGoOf([from]))) return;
+  const to = await window.api.renameFile(from, name);
+  const open = state.path;
+  followMove(from, to);
+  cards.listing = null;
+  if (cards.dir && isAmong(cards.dir, [from])) cards.dir = movedPath(cards.dir, from, to);
+  if (isAmong(open, [from])) await openPath(movedPath(open, from, to), true);
+  renderList();
+  drawPath();
+  if (browsing()) redrawCards();
+  followChanges(true);
+  return to;
+}
+
+// In its row where there is one, else in a box.
+function startRename(path) {
+  const i = tree.rows.findIndex((r) => pathOf(r) === path);
+  if (i >= 0 && !document.activeElement.closest('.card') && sidebarShown()) return renameRow(i);
+  askName('Rename', 'Rename', baseName(path), async (name) => {
+    await renamePath(path, name);
     $('name-dialog').close();
-    const open = state.path;
-    followMove(from, to);
-    renderList();
-    drawPath();
-    if (from === open) await openPath(to, true);
-    cards.listing = null;
-    if (browsing()) redrawCards();
   });
+}
+
+function renameRow(i) {
+  focusRow(i);
+  const r = tree.rows[i], path = pathOf(r), li = drawn.get(i);
+  const input = Object.assign(document.createElement('input'), { className: 'rename-row', value: baseName(path), spellcheck: false });
+  input.setAttribute('aria-label', 'New name');
+  tree.renaming = path;
+  li.draggable = false;
+  li.querySelector(r.folder ? '.name' : '.label').replaceWith(input);
+  input.focus();
+  input.setSelectionRange(0, (!r.folder && Math.max(0, input.value.lastIndexOf('.'))) || input.value.length);
+  const end = async (name) => {
+    if (tree.renaming !== path) return;
+    tree.renaming = null;
+    const to = name && await renamePath(path, name).catch((e) => toast(plainError(e), 5000));
+    renderList();
+    const now = tree.rows.findIndex((x) => pathOf(x) === (to || path));
+    if (now >= 0) focusRow(now);
+  };
+  input.onblur = () => end(input.value.trim());
+  input.onkeydown = (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') end(input.value.trim());
+    else if (e.key === 'Escape') end('');
+    else return;
+    e.preventDefault();
+  };
+  for (const type of ['click', 'dblclick', 'contextmenu']) input.addEventListener(type, (e) => e.stopPropagation());
 }
 
 // In the folder shown, or the one the keyboard is on in the list.

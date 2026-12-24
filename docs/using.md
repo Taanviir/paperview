@@ -33,7 +33,7 @@ You can also drop a file or folder on the window, or use the right-click menu if
 
 A folder opens with every file in it and its subfolders, grouped by subfolder. To find one, press **Ctrl+P** or the search icon across from the folder's name. Hidden and system folders are skipped.
 
-With a single file open, the sidebar lists the other files in its folder. Click one to switch to it, or step through the list with the arrow keys: ← and → from anywhere, ↑ and ↓ in the list. On a page wider than the window, such as a wide spreadsheet or one you've zoomed into, ← and → scroll sideways instead, and stop at the edge. Stepping skips files in folded folders. Click a folder to [browse it](#browsing-folders), or the arrow beside it to only fold or unfold it. Opening a file unfolds the folders above it.
+With a single file open, the sidebar lists the other files in its folder. Click one to switch to it, or step through the list with the arrow keys: ← and → from anywhere, ↑ and ↓ in the list. On a page wider than the window, such as a wide spreadsheet or one you've zoomed into, ← and → scroll sideways instead, and stop at the edge. Stepping skips files in folded folders. Click a folder to fold or unfold it, which leaves the open file where it is, and double-click it to [browse it](#browsing-folders). Opening a file unfolds the folders above it.
 
 If you open a file from somewhere else, such as from Explorer, the list changes to that file's folder. Going back to a file from the first folder brings its list back.
 
@@ -63,11 +63,15 @@ The top bar shows the path of the open file, or of the folder you're [browsing](
 
 Ctrl+B or the button at the top left hides the list and gives the page the whole window. Drag the list's right edge to make it wider; double-click the edge to reset it. Paperview remembers both, and the window's size and place, for next time.
 
-Click the folder's name for the list's options. **Sort by newest** puts the most recently changed files, and the folders holding them, first. **Refresh** (F5) looks for new files, and **Collapse all folders** closes them all. Point at the name to see the full path and how many files there are.
+Click the folder's name for the list's options. **Sort by newest** puts the most recently changed files, and the folders holding them, first. **Refresh** (F5) looks for new files, and the button across from the name folds every folder. Point at the name to see the full path and how many files there are.
 
-Right-click a file, or select it and press Shift+F10, for **Open in its usual app** (Word for a .docx, for example; not offered for scripts and programs, which it would run), **Show in Explorer**, **Copy path** and **Rename**. A picture also has **Copy image**, to paste it into a chat or a document. For the open picture, Ctrl+C does the same, and copies it as it shows, turned and signed. Drag a file from the list or the card view into an email, a chat or Explorer to hand it over.
+Right-click a file, or select it and press Shift+F10, for **Open in its usual app** (Word for a .docx, for example; not offered for scripts and programs, which it would run), **Show in Explorer**, **Copy path**, **Rename** (F2, right in the list), **Cut**, **Move to** and **Delete**. Folders have them too. A picture also has **Copy image**, to paste it into a chat or a document. For the open picture, Ctrl+C does the same, and copies it as it shows, turned and signed. Drag a file from the list or the card view into an email, a chat or Explorer to hand it over.
 
 **Ctrl+I**, or **Details** under **⋯**, opens the details panel: the file's size and dates, what the document says about itself (title, author, when it was written), and its outline. Click an outline entry to go there. PDFs use their bookmarks; Word files and Markdown use their headings.
+
+The folders you're in stay at the top of the list as you scroll; click one to go to it. Each folder you open or pin remembers which of its folders were open.
+
+Ctrl+click picks several files and folders, and Shift+click a run of them, to move or delete together. **Delete** puts them in the Recycle Bin. Files in WSL or on a network have none, so there Paperview asks first and deletes them for good.
 
 Click the list, or press Tab until you're in it, to move through it with the keyboard:
 
@@ -80,7 +84,10 @@ Click the list, or press Tab until you're in it, to move through it with the key
 | ← on a folder | Fold it, or go up to its parent |
 | ← → on a file | Previous and next file, or scroll sideways, as anywhere else |
 | A letter | Jump to the next row starting with it |
-| Shift+F10 or the menu key on a folder | Hide it (as right-click does) |
+| Shift+↑ ↓ | Pick several |
+| F2 | Rename |
+| Delete | Delete what's picked |
+| Shift+F10 or the menu key | The menu, as right-click |
 
 ### Hiding folders
 
@@ -165,7 +172,7 @@ In a folder that Git keeps track of, names in the sidebar are coloured by what h
 
 Open an edited file and press **Show changes** at the top to see what changed in it, and **Show file** to go back.
 
-Click a repository's number to list its changed files in place of the sidebar's files, the deleted ones too. Inside a repository the number is also across from the folder's name; click that again to go back. From this list a file opens with its changes.
+Click a repository's number to leave only its changed files in the tree, the deleted ones too. Inside a repository the number is also across from the folder's name; click that again to go back. From this list a file opens with its changes.
 
 A changed file shows what it was on the left and what it is now on the right. Lines that went are red, lines that came are green, and long unchanged stretches are folded away until you click them. In a narrow window the two are one over the other. Pictures and documents show both versions side by side, as **Compare** does, and Esc leaves the new one alone.
 
