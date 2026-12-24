@@ -1,0 +1,88 @@
+namespace paperview
+
+/// Every way through what opens over the page, tried with the app's own `on`. The rules are in `check`.
+///
+/// What's open, and whether there's unsaved work. `leaving` is 1 for closing the window, 2 for opening
+/// another file and 3 for closing this one.
+@derive(Copy, Eq, Hash)
+struct Shown { menu: bool = false, ask: bool = false, leaving: u8 = 0, panel: bool = false, quick: bool = false, deep: bool = false, keys: bool = false, settings: bool = false, info: bool = false, find: bool = false, marking: bool = false, pad: bool = false, picked: bool = false, paging: bool = false, edit: bool = false, changed: bool = false, quit: bool = false, lost: bool = false, only_file: bool = false }
+
+@derive(Copy, Eq, Hash, Show)
+enum Step { Escape, Enter, More, Rename, Move, Search, Inside, Keys, Settings, Details, Find, MarkUp, Sign, Text, GoTo, CloseFile, CloseWindow, Discard, Stay }
+
+@derive(Copy)
+struct Screens {}
+
+priv fn state_of(a: Shown) -> State {
+    let s = State { win_w: 1100.0, win_h: 800.0, path: "/d/a.pdf", signable: true, changed: a.changed, keys: a.keys, settings: a.settings, info: a.info, marking: a.marking }
+    s.tree.root = "/d"
+    s.doc = sample()
+    s.leaves.push(Leaf { w: 400.0, h: 500.0 })
+    s.leaves.push(Leaf { w: 400.0, h: 500.0 })
+    if a.menu { let m = more_menu(s); show_menu(mut s, move m, 10.0, 10.0) }
+    if a.ask { s.ask = .Some(AskBox { kind: .Rename { path: "/d/a.pdf" }, text: "a.pdf" }) }
+    if a.leaving > 0 { s.leaving = .Some(if a.leaving == 1 { Next.Quit } else if a.leaving == 3 { .Close } else { .Open { path: "/d/b.pdf" } }) }
+    if a.panel { open_panel(mut s, ["/d/a.pdf"]) }
+    if a.quick { s.quick = .Some(Quick { query: "rent" }) }
+    if a.deep { s.deep = .Some(Deep { query: "rent" }) }
+    if a.find { s.find = .Some(Find {}) }
+    if a.pad { s.pad = .Some(Pad {}) }
+    if a.paging { s.paging = .Some("1") }
+    if a.picked { s.stamps.push(Stamp { kind: .Note { text: "" }, page: 0, x: 1.0, y: 1.0, w: 9.0, h: 9.0 }); s.picked = .Some(0) }
+    s
+}
+
+priv fn shown_in(s: State) -> Shown {
+    Shown { menu: s.menu.is_some(), ask: s.ask.is_some(), leaving: match s.leaving { .Some(n) => match n { .Quit => 1, .Open { .. } => 2, .Close => 3 }, .None => 0 }, panel: s.panel.is_some(), quick: s.quick.is_some(), deep: s.deep.is_some(), keys: s.keys, settings: s.settings, info: s.info, find: s.find.is_some(), marking: s.marking, pad: s.pad.is_some(), picked: s.picked.is_some(), paging: s.paging.is_some(), changed: s.changed, quit: s.quitting }
+}
+
+priv fn msg_of_step(a: Step) -> Msg {
+    match a {
+        .Escape => .Escape, .Enter => .Enter, .More => .MenuMore, .Rename => .RenameAsk { path: "/d/a.pdf" }, .Move => .MoveAsk { paths: ["/d/a.pdf"] }
+        .Search => .QuickOpen, .Inside => .DeepStart, .Keys => .Keys, .Settings => .Settings, .Details => .Info, .Find => .FindOpen, .MarkUp => .MarkUp, .Sign => .Sign
+        .Text => .AddText { date: false }, .GoTo => .GoPageAsk, .CloseFile => .CloseFile, .CloseWindow => .Close, .Discard => .Leave, .Stay => .Stay
+    }
+}
+
+priv fn taken(a: Shown, act: Step) -> Shown {
+    let s = state_of(a)
+    send(mut s, msg_of_step(act))
+    let b = shown_in(s)
+    // Gone without being saved, and without the user saying so.
+    b.lost = a.lost || a.changed && act != .Discard && (!b.changed || b.quit)
+    // The question came from closing the file, not the window.
+    b.only_file = act == .CloseFile && b.leaving > 0 || a.only_file && (b.leaving > 0 || b.quit) && act != .CloseWindow
+    for t in s.todo { if t is .CloseFile { if a.changed && act != .Discard { b.lost = true } } }
+    b
+}
+
+impl verify.Named<Step> for Screens { fn action_name(_m: Self, a: Step) -> str { std.text.show(a) } }
+
+impl verify.Model<Shown, Step> for Screens {
+    fn init(_m: Self, mut out: Vec<Shown>) { out.push(Shown {}) }
+    fn actions(_m: Self, s: Shown, mut out: Vec<Step>) {
+        if s.quit { return }
+        out.push(.Escape)
+        out.push(.Enter)
+        out.push(.CloseWindow)
+        if s.leaving > 0 { out.push(.Discard); out.push(.Stay) }
+        // A menu or a dialog takes the keys and the mouse.
+        if s.menu || s.ask || s.panel || s.leaving > 0 { return }
+        for a in [Step.More, .Rename, .Move, .Search, .Inside, .Keys, .Settings, .Details, .Find, .MarkUp, .Sign, .Text, .GoTo, .CloseFile] { out.push(a) }
+    }
+    fn step(_m: Self, s: Shown, a: Step) -> Option<Shown> { .Some(taken(s, a)) }
+    fn check(_m: Self, s: Shown, mut broken: Vec<verify.FailureId>) {
+        if s.lost { broken.push(verify.FailureId.invariant("app", verify.FailureKind.Custom("unsaved work lost"))) }
+        if s.quit && s.only_file { broken.push(verify.FailureId.invariant("app", verify.FailureKind.Custom("closing a file closed the app"))) }
+        if s.quit { return }
+        let over = (if s.ask { 1 } else { 0 }) + (if s.panel { 1 } else { 0 }) + (if s.leaving > 0 { 1 } else { 0 }) + (if s.menu { 1 } else { 0u64 })
+        if over > 1 { broken.push(verify.FailureId.invariant("app", verify.FailureKind.Custom("two dialogs at once"))) }
+        let e = s
+        for _ in 0..20u64 { e = taken(e, .Escape) }
+        if e != (Shown { changed: s.changed, lost: s.lost }) { broken.push(verify.FailureId.invariant("app", verify.FailureKind.Custom("Escape doesn't get out"))) }
+    }
+}
+
+test "Escape always gets out, unsaved work is never dropped unasked, and closing a file closes only that" {
+    let _ = verify.spec<Screens, Shown, Step>(Screens {}).explore(.{ name: "screens" })
+}

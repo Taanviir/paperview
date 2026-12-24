@@ -70,10 +70,10 @@ test "a stamp is dragged and resized with the mouse, and stays on the page" {
 test "closing or leaving with something unsaved asks first" {
     let s = State { signable: true, changed: true, path: "/a.pdf" }
     send(mut s, .Close)
-    assert s.leaving == .Some("")
+    assert s.leaving == .Some(.Quit)
     send(mut s, .Stay)
     assert s.leaving.is_none() && s.changed
-    s.leaving = .Some("/b.pdf")
+    s.leaving = .Some(.Open { path: "/b.pdf" })
     send(mut s, .Leave)
     assert !s.changed && s.todo.len() == 1
     assert s.todo[0] == .OpenPath { path: "/b.pdf" }
@@ -177,4 +177,12 @@ test "a signed Word document keeps its text and shows the signature in the same 
         assert b.rgba[(320 * b.w.to_u64() + 240) * 4] > 180 && b.rgba[(320 * b.w.to_u64() + 240) * 4 + 1] < 40
         assert b.rgba[(280 * b.w.to_u64() + 240) * 4 + 1] == 255
     }
+}
+
+test "closing a changed file drops only its own work" {
+    let s = State { path: "/a.pdf", changed: true }
+    s.drafts.push(Draft { path: "/b.txt", edit: Edit { e: open_editor("b", Format {}) } })
+    send(mut s, .CloseFile)
+    send(mut s, .Leave)
+    assert !s.quitting && !s.drop_drafts && s.drafts.len() == 1 && s.todo == [Todo.CloseFile]
 }

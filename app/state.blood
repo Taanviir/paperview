@@ -369,7 +369,7 @@ pub struct State {
     /// The copy being written: where to, what of, and where to go after. Empty is out of Paperview.
     pub saving: str = ""
     pub saving_of: str = ""
-    pub saving_then: Option<str> = .None
+    pub saving_then: Option<Next> = .None
     /// The stamp whose text or place is being changed.
     pub picked: Option<u64> = .None
     pub held: Option<Held> = .None
@@ -407,7 +407,7 @@ pub struct State {
     /// The loop ends after this turn.
     pub quitting: bool = false
     /// Where the user was going when asked about unsaved additions. Empty is out of Paperview.
-    pub leaving: Option<str> = .None
+    pub leaving: Option<Next> = .None
     /// The open spreadsheet.
     pub table: Option<TableInfo> = .None
     /// The pages are one long text, so they touch.
@@ -781,14 +781,14 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Back => { if s.past.try_pop() is .Some(p) { s.ahead.push(stop_of(s)); go_stop(mut s, p) } }
         .Forward => { if s.ahead.try_pop() is .Some(p) { s.past.push(stop_of(s)); go_stop(mut s, p) } }
         .LastFile => { if s.recent.len() > 1 { s.todo.push(.OpenPath { path: s.recent[1].clone() }) } }
-        .CloseFile => { if s.changed { s.leaving = .Some("") } else if s.path != "" { s.todo.push(.CloseFile) } }
+        .CloseFile => { if s.changed { s.leaving = .Some(.Close) } else if s.path != "" { s.todo.push(.CloseFile) } }
         .Reload => { if s.path != "" && !s.changed { s.todo.push(.Reload) } }
         .CheckDisk => { if s.path != "" && !s.changed && s.edit.is_none() && s.playing.is_none() { s.todo.push(.CheckDisk) } }
         .Keys => s.keys = !s.keys
         .FullScreen => cmds.fullscreen()
         .EditToggle => {
             if s.edit.is_some() {
-                if s.changed { s.leaving = .Some(s.path.clone()) } else { s.todo.push(.OpenPath { path: s.path.clone() }) }
+                if s.changed { s.leaving = .Some(.Open { path: s.path.clone() }) } else { s.todo.push(.OpenPath { path: s.path.clone() }) }
             } else if s.joined || s.web.is_some() {
                 s.todo.push(.Edit)
             }
@@ -1252,8 +1252,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let .Some(to) = std.mem.take(mut s.leaving) else { return }
             s.changed = false
             if s.edit.is_some() { s.drop_copy = s.path.clone() }
-            if to == "" { s.drop_drafts = true }
-            if to == "" { s.quitting = true } else { s.todo.push(.OpenPath { path: to.clone() }) }
+            // Only the open file's work is dropped, unless everything's being closed.
+            if to == .Quit { s.drop_drafts = true; s.quitting = true } else { s.todo.push(to.todo()) }
         }
         .Stay => s.leaving = .None
         .Close => {
@@ -1262,7 +1262,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.ask = .None
             s.panel = .None
             s.quick = .None
-            s.leaving = .Some("")
+            s.leaving = .Some(.Quit)
         }
         .Point { x, y, clicks } => { if clicks > 0 { s.side_focus = false }; if s.present { if clicks > 0 { on(mut s, .PresentStep { forward: true }, mut cmds) }; return }; point(mut s, x, y, clicks) }
         .Quit => s.quitting = true
@@ -1503,6 +1503,12 @@ pub fn show_presented(mut s: State) {
 }
 
 /// A menu or a dialog is open, and everything behind it waits.
+/// Where to go once unsaved work has been seen to.
+@derive(Eq, Show)
+pub enum Next { Quit, Close, Open { path: str } }
+
+pub fn Next.todo(n: Next) -> Todo { match n { .Quit => .Quit, .Close => .CloseFile, .Open { path } => .OpenPath { path: path.clone() } } }
+
 pub fn is_modal(s: State) -> bool { s.menu.is_some() || s.ask.is_some() || s.panel.is_some() || s.leaving.is_some() || s.setup.is_some() }
 
 /// What the keyboard is on: the list's row or the card. And whether it's a folder.

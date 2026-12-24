@@ -949,7 +949,7 @@ priv fn save(mut s: State, desk: Desk, jobs: std.sync.Channel<Job>) needs { std.
     try {
         let to = winshell.Host.save_dialog("Save a copy", .Some(dir_name(s.path)), copy_name(s.path, if s.stamps.is_empty() { "(turned)" } else { "(signed)" }, ext), [ext])?
         let .Some(path) = to else { return }
-        write_away(mut s, desk, jobs, path, false, .Some(std.mem.take(mut s.leaving) ?? path))
+        write_away(mut s, desk, jobs, path, false, .Some(std.mem.take(mut s.leaving) ?? .Open { path: path.clone() }))
     } catch { _ => s.toast = "It couldn't be saved. The original hasn't been changed." }
 }
 
@@ -964,7 +964,7 @@ priv fn export(mut s: State, desk: Desk, jobs: std.sync.Channel<Job>) needs { st
 
 /// Has the crew write a copy. What was added counts as saved from here, and comes back as unsaved if
 /// that fails.
-priv fn write_away(mut s: State, desk: Desk, jobs: std.sync.Channel<Job>, to: str, pdf: bool, then: Option<str>) needs { std.sys.Clock, std.sys.Fs, winshell.Host } {
+priv fn write_away(mut s: State, desk: Desk, jobs: std.sync.Channel<Job>, to: str, pdf: bool, then: Option<Next>) needs { std.sys.Clock, std.sys.Fs, winshell.Host } {
     if s.saving != "" { s.toast = "${base_name(s.saving)} is still being saved."; return }
     let c = Copying { path: s.path.clone(), to: to.clone(), pdf: pdf, password: desk.secret(), stamps: s.stamps.clone(), turn: s.turn, now: std.sys.Clock.wall().ns / 1000000000 }
     if s.table is .Some(t) { c.active = t.active; if t.rev > 0 { c.xs = t.xs.clone() } }
@@ -990,7 +990,7 @@ priv fn copied(mut s: State, to: str, good: bool) {
     s.toast = "Saved ${base_name(to)}."
     s.todo.push(.Reread)
     // Whoever has gone on to something else since stays there.
-    if then is .Some(next) { if s.path == of && !s.changed { s.todo.push(if next == "" { Todo.Quit } else { .OpenPath { path: next.clone() } }) } }
+    if then is .Some(next) { if s.path == of && !s.changed { s.todo.push(next.todo()) } }
 }
 
 /// Turns the pages. A picture is read again, since only the graphics card has it.
@@ -1349,7 +1349,7 @@ priv fn window_loop(args: Vec<str>, move kept: Settings, system: bool, places: P
             match move t {
                 .OpenPath { path } => {
                     if s.edit.is_some() && path != s.path { put_aside(mut s) }
-                    if s.changed { s.leaving = .Some(path.clone()) } else {
+                    if s.changed { s.leaving = .Some(.Open { path: path.clone() }) } else {
                         let had = std.mem.take(mut crew.opened)
                         let ready: Option<Opened> = .None
                         if move had is .Some(x) { if x.path == path { ready = .Some(move x) } }
@@ -1398,7 +1398,7 @@ priv fn window_loop(args: Vec<str>, move kept: Settings, system: bool, places: P
                 }
                 .Save => {
                     if s.edit.is_none() { save(mut s, desk, jobs); continue }
-                    if save_edit(mut s, false) { if s.leaving == .Some("") && !save_drafts(mut s) { s.leaving = .None; continue }; if std.mem.take(mut s.leaving) is .Some(next) { s.todo.push(if next == "" { Todo.Quit } else { .OpenPath { path: next.clone() } }) } }
+                    if save_edit(mut s, false) { if s.leaving == .Some(.Quit) && !save_drafts(mut s) { s.leaving = .None; continue }; if std.mem.take(mut s.leaving) is .Some(next) { s.todo.push(next.todo()) } }
                     // What went wrong is behind the question.
                     else { s.leaving = .None }
                 }
