@@ -13,6 +13,9 @@ for (const type of ['keydown', 'wheel', 'pointerdown']) {
   window.addEventListener(type, (e) => { if (e.repeat || !e.key?.startsWith('Arrow')) ahead.input = performance.now(); }, { capture: true, passive: true });
 }
 
+// The scrollbar is dragged without any of those.
+viewer.addEventListener('scroll', () => (ahead.input = performance.now()), { passive: true });
+
 // Whether the user has paused.
 const resting = () => performance.now() - ahead.input >= 250;
 

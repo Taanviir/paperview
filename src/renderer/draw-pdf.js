@@ -272,6 +272,7 @@ async function drawPdf(pdfjs, task, host, rotation) {
   const view = {
     ensureText,
     texts,
+    parts: () => views.map((v) => v.el),
     layerOf: (i) => views[i].layer,
     layOut: (i) => views[i].text || addTextLayer(views[i]),
     info,

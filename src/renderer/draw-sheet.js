@@ -8,7 +8,7 @@ function sheetReader() {
   const worker = readySheets();
   spareWorker = null;
   const asked = new Map();
-  let count = 0;
+  let count = 0, stopped = false;
   const fail = (e) => { asked.forEach(({ reject }) => reject(e)); asked.clear(); };
   worker.onmessage = ({ data: { id, value, error } }) => {
     if (!asked.has(id)) return;
@@ -23,8 +23,11 @@ function sheetReader() {
       asked.set(++count, { resolve, reject });
       worker.postMessage({ id: count, ...message });
     }),
-    stop: () => {
-      if (asked.size || spareWorker) worker.terminate();
+    // large: what it took to read stays with the worker, and one that read a lot isn't kept.
+    stop: (large = false) => {
+      if (stopped) return;
+      stopped = true;
+      if (asked.size || spareWorker || large) worker.terminate();
       else (spareWorker = worker).postMessage({ source: '' });  // lets go of the file
       fail(new Error('Closed'));
     },
@@ -63,8 +66,7 @@ function columnEdge(cell, width, set) {
 // View only: each sheet as a table, with the column letters and row numbers Excel shows,
 // merged cells, column widths, and numbers and cells looking as the file says. Long text
 // wraps, and the headings stay in view. The rows go in as
-// blocks, each a table of its own: the first at once, the rest while the page is already
-// usable, and the browser lays out only the blocks in view.
+// blocks, each a table of its own, filled as they scroll near: a cell takes over a kilobyte.
 const BLOCK_ROWS = 100;
 const WIDEST = 320;  // px a column grows to for its text; longer text wraps
 const WIDEST_WORD = 160;  // the same for a single word
@@ -98,7 +100,12 @@ async function renderSheet(bytes, host, path) {
   const note = document.createElement('p');
   note.className = 'sheet-note';
 
-  let filled = Promise.resolve();
+  const made = {};
+  let ready = Promise.resolve();
+  let blocks = [], fill = () => {}, textOf = () => '';  // of the sheet that shows
+  const near = new IntersectionObserver((entries) => {
+    for (const e of entries) if (e.isIntersecting) fill(blocks.find((b) => b.el === e.target));
+  }, { root: viewer, rootMargin: '1500px 0px' });
   let turn = 0;
   const resized = names.map(() => new Map());  // for each sheet, the columns the user resized
   async function show(i) {
@@ -107,6 +114,8 @@ async function renderSheet(bytes, host, path) {
     const ws = i ? await sheet(i) : first;
     if (mine !== turn) return;
     note.hidden = true;
+    near.disconnect();
+    blocks = [];
     if (!ws) {
       page.replaceChildren(Object.assign(document.createElement('p'), { className: 'sheet-empty', textContent: 'This sheet is empty.' }));
       return;
@@ -198,7 +207,7 @@ async function renderSheet(bytes, host, path) {
     };
 
     // A block never ends inside a merged cell. The headings are one of their own.
-    const blocks = [];
+    blocks = [];
     for (let from = firstRow; from <= lastRow;) {
       let to = Math.min(from + BLOCK_ROWS - 1, lastRow);
       if (from === pinned?.[0]) to = Math.min(pinned[1], lastRow);
@@ -209,7 +218,15 @@ async function renderSheet(bytes, host, path) {
       blocks.push({ el, from, to });
       from = to + 1;
     }
-    const fill = ({ el, from, to }) => {
+    textOf = ({ from, to }) => {
+      let text = '';
+      for (let r = from; r <= to; r++) for (let c = firstCol; c <= lastCol; c++) if (!covered.has(r + ',' + c)) text += textAt(r, c);
+      return text;
+    };
+    fill = (block) => {
+      if (!block || block.filled) return;
+      block.filled = true;
+      const { el, from, to } = block;
       const rows = [], mayRun = new Map();
       for (let r = from; r <= to; r++) {
         const tr = document.createElement('tr');
@@ -240,6 +257,8 @@ async function renderSheet(bytes, host, path) {
       mayRun.forEach((at, td) => running.set(td, at));
       el.replaceChildren(makeTable(rows));
       el.style.height = '';
+      near.unobserve(el);
+      if (state.view === made) findOnPage(blocks.indexOf(block));
     };
     page.style.width = total() + 'px';
     page.classList.toggle('no-grid', !ws.grid);
@@ -270,17 +289,7 @@ async function renderSheet(bytes, host, path) {
       el.style.height = height;
       el.style.containIntrinsicSize = `${total()}px auto ${height}`;
     }
-    await (async () => {
-      let since = performance.now();
-      for (const b of blocks.slice(drawn)) {
-        if (performance.now() - since > 12) {
-          await new Promise((r) => setTimeout(r));
-          since = performance.now();
-        }
-        if (mine !== turn) return;
-        fill(b);
-      }
-    })();
+    for (const { el } of blocks.slice(drawn)) near.observe(el);
   }
 
   names.forEach((title, i) => {
@@ -288,19 +297,39 @@ async function renderSheet(bytes, host, path) {
     tab.role = 'tab';
     tab.textContent = title;
     tab.onclick = () => {
-      filled = show(i).catch(() => toast('This sheet could not be read.', 5000));
-      if (findOpen()) filled.then(runFind);
+      ready = show(i).catch(() => toast('This sheet could not be read.', 5000));
+      if (findOpen()) ready.then(runFind);
     };
     tabs.append(tab);
   });
   tabs.hidden = names.length < 2;
   view.append(rules, tabs, note, page);
   host.append(view);
-  filled = show(0);
-  const later = setTimeout(() => names.forEach((_, i) => sheet(i).catch(() => {})), 400);
-  return {
-    cleanup: () => { turn++; clearTimeout(later); reader.stop(); },
-    ensureText: () => filled,
+  // Copied, the rows between that were never in view are there too.
+  view.addEventListener('copy', () => {
+    const picked = getSelection();
+    if (picked.rangeCount) for (const b of blocks) if (picked.getRangeAt(0).intersectsNode(b.el)) fill(b);
+  });
+  ready = show(0);
+  // Once every sheet is read, the reader lets go of the file.
+  const later = setTimeout(() => Promise.allSettled(names.map((_, i) => sheet(i))).then(() => reader.stop(bytes.length > 2e6)), 400);
+  Object.assign(made, {
+    cleanup: () => { turn++; near.disconnect(); clearTimeout(later); reader.stop(); },
+    ensureText: async () => {
+      await ready;
+      let since = performance.now();
+      for (const b of blocks) {
+        fill(b);
+        if (performance.now() - since < 12) continue;
+        await new Promise((r) => setTimeout(r));
+        since = performance.now();
+      }
+    },
+    texts: () => ready.then(() => blocks.map(textOf)),
+    parts: () => blocks.map((b) => b.el),
+    layerOf: (i) => blocks[i]?.filled && blocks[i].el,
+    layOut: (i) => fill(blocks[i]),
     info: async () => [['Sheets', String(names.length)], ...(await officeProps(bytes))],
-  };
+  });
+  return made;
 }

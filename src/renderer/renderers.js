@@ -227,7 +227,7 @@ async function renderPptx(bytes, host) {
   const seen = new IntersectionObserver((entries) => entries.forEach((e) => e.isIntersecting && draw(e.target)), { root: viewer, rootMargin: '600px 0px' });
   left.forEach((p) => seen.observe(p));
 
-  const rest = drawRest(left, draw);
+  const rest = drawRest(left, draw, host);
   return {
     cleanup: () => { rest.stop(); seen.disconnect(); deck.destroy(); },
     ensureText: rest.now,
@@ -238,12 +238,13 @@ async function renderPptx(bytes, host) {
 
 // Does work(item) for everything in the set, a little at a time while the user pauses.
 // now() goes on without waiting for a pause; both end when the set is empty.
-function drawRest(left, work) {
+function drawRest(left, work, host) {
   let stopped = false, hurry = false;
   const done = (async () => {
     let since = 0;
     while (left.size && !stopped) {
-      if (!hurry && !resting()) { await new Promise((r) => setTimeout(r, 60)); continue; }
+      // A file loaded ahead waits too, until it's the open one.
+      if (!hurry && (!resting() || !docEl.contains(host))) { await new Promise((r) => setTimeout(r, 60)); continue; }
       if (performance.now() - since > 10) {
         await new Promise((r) => setTimeout(r));
         since = performance.now();
@@ -404,7 +405,11 @@ async function renderText(bytes, host, path) {
   const urls = [];
   await renderMarkdown(text, page, dirName(path), urls);
   host.append(stack);
-  return () => urls.forEach((u) => URL.revokeObjectURL(u));
+  const rest = page.childElementCount > LONG_MARKDOWN && layOutInView(page);
+  return {
+    cleanup: () => { rest?.stop?.(); urls.forEach((u) => URL.revokeObjectURL(u)); },
+    settle: rest ? rest.settle : undefined,
+  };
 }
 
 // Code in its language's colours, going by the extension. Past this size it takes too long.
@@ -545,7 +550,7 @@ function textInBlocks(pre, text, ext) {
     el.style.containIntrinsicHeight = height + 'px';
     el.style.contentVisibility = '';
   };
-  const rest = drawRest(left, measure);
+  const rest = drawRest(left, measure, pre);
   return {
     cleanup: () => { gone = true; rest.stop(); },
     // Before going to a place: the real heights around it, not the ones worked out. Measuring
@@ -589,6 +594,42 @@ async function renderCannotShow(host, path, why = `${baseName(path)} holds data,
 }
 
 // ---------- Markdown ----------
+
+// In a long file the browser lays out only the parts in view. The heights of the others are
+// guesses, and the real ones follow while the user pauses. A part ends before a heading, whose
+// space above it is larger than that of what comes before it.
+const LONG_MARKDOWN = 400;
+function layOutInView(page) {
+  const parts = [];
+  let part = null;
+  for (const el of [...page.children]) {
+    if (!part || (part.childElementCount >= 30 && /^H[1-6]$/.test(el.tagName))) {
+      part = document.createElement('div');
+      part.className = 'markdown-part';
+      parts.push(part);
+    }
+    part.append(el);
+  }
+  for (const el of parts) el.style.containIntrinsicHeight = el.childElementCount * 16 + Math.ceil(el.textContent.length / 95) * 24 + 'px';
+  page.append(...parts);
+  const left = new Set(parts);
+  const measure = (el) => {
+    if (!left.delete(el)) return;
+    el.style.contentVisibility = 'visible';
+    const { height } = getComputedStyle(el);
+    el.style.contentVisibility = '';
+    el.style.containIntrinsicHeight = height;
+  };
+  const rest = drawRest(left, measure, page);
+  return {
+    stop: rest.stop,
+    settle(node) {
+      rest.stop();
+      const i = parts.indexOf(node.parentElement.closest('.markdown-part'));
+      if (i >= 0) parts.slice(Math.max(0, i - 1), i + 2).forEach(measure);
+    },
+  };
+}
 
 const loadMarkdown = () => (markdownIt ||= Promise.all([
   import(NODE_MODULES + 'markdown-it/dist/browser/markdown-it.esm.min.mjs'),

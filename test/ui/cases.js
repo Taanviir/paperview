@@ -218,6 +218,41 @@ module.exports = ({ main, pageAt, wait, docs, repo, userData, answerQuestions, f
       await main.until("(() => { const cell = document.querySelector('.sheet-rows td'), at = cell.getBoundingClientRect(); return viewer.scrollTop > 1000 && document.elementFromPoint(at.left + 5, at.top + 5) === cell; })()", 'the headings to stay in view');
     },
 
+    'a long sheet and a long Markdown file are only laid out where they show, and searched whole': async () => {
+      const csv = path.join(docs, 'more', 'long.csv'), md = path.join(docs, 'more', 'long.md');
+      fs.writeFileSync(csv, 'Name,Number,Note\n' + Array.from({ length: 4000 }, (_, i) => `person ${i},${i},note of ${i}`).join('\n'));
+      fs.writeFileSync(md, Array.from({ length: 700 }, (_, i) => `## Part ${i}\n\nThe text of part ${i}, ${'which goes on '.repeat(i % 12)}and ends.\n`).join('\n'));
+      const count = "document.getElementById('find-count').textContent";
+      const inView = "(() => { const r = finder.ranges[finder.index]; if (!r) return false; const b = r.getBoundingClientRect(), v = viewer.getBoundingClientRect(); return b.height > 0 && b.top >= v.top && b.bottom <= v.bottom && r.toString(); })()";
+      const look = async (text, says) => {
+        await main.js(`void (document.getElementById('find-input').value = ${JSON.stringify(text)}, runFind())`);
+        await main.until(`${count} === '${says}'`, `${says} for ${text}`);
+        assert.equal(await main.until(inView, `${text} in view`), text);
+      };
+      try {
+        await main.js(`openPath(${JSON.stringify(csv)})`);
+        assert(await main.js("docEl.querySelectorAll('.sheet-rows tr').length") < 1000, 'not every row is there');
+        await main.key('Ctrl+f');
+        await look('note of 3900', '1 of 1');
+        await look('person 12', '1 of 111');
+        assert(await main.js("docEl.querySelectorAll('.sheet-rows tr').length") < 1500, 'still not');
+        assert.equal(await main.js("(async () => { const t = await state.view.texts(); await state.view.ensureText(); return state.view.parts().findIndex((el, i) => textUnder(el).text !== t[i]); })()"), -1, 'what is searched is what shows');
+        const copied = await main.js("(() => { const r = new Range(); r.selectNodeContents(document.querySelector('.pv-sheet')); getSelection().removeAllRanges(); getSelection().addRange(r); const s = getSelection().toString(); getSelection().removeAllRanges(); return s; })()");
+        assert(copied.includes('note of 0') && copied.includes('note of 3999'));
+        await main.js(`openPath(${JSON.stringify(csv)}, true)`);
+        await main.js("(() => { const r = new Range(); r.selectNodeContents(document.querySelector('.pv-sheet')); getSelection().removeAllRanges(); getSelection().addRange(r); document.querySelector('.pv-sheet').dispatchEvent(new ClipboardEvent('copy', { bubbles: true })); getSelection().removeAllRanges(); })()");
+        assert.equal(await main.js("docEl.querySelectorAll('.sheet-rows tr').length"), 4001, 'all of it is there to copy');
+        await main.js(`openPath(${JSON.stringify(md)})`);
+        await look('part 650,', '1 of 1');
+        await look('part 3,', '1 of 1');
+        await main.key('Escape');
+      } finally {
+        await open('notes.txt');
+        for (const p of [csv, md]) fs.rmSync(p);
+        await main.js('rereadFolder()');
+      }
+    },
+
     'a sheet works out formulas saved without results, and colours cells by their conditions': async () => {
       await open('checks.xlsx');
       await main.until("document.querySelector('.sheet-rows td')?.textContent === 'Done 1/2'", 'the result of the formula');
@@ -988,6 +1023,7 @@ module.exports = ({ main, pageAt, wait, docs, repo, userData, answerQuestions, f
         await main.until(there);
         assert.equal(await main.js("state.presenting || document.body.classList.contains('presenting')"), false, key);
         if (key === 'Ctrl+e') await main.key('Ctrl+e');
+        await main.until('!document.fullscreenElement', 'the window to be back');  // that ends a presentation too
       }
       await main.js('present()');
       await main.js('endPresent()');

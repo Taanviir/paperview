@@ -2,7 +2,7 @@
 // API, so the document's own markup is never touched, and searching works the same over
 // Word pages, PDF text layers, slides, sheets and text.
 // run: goes up with each search, so one that waited for text can tell it's no longer wanted.
-const finder = { ranges: [], index: -1, pdf: null, run: 0 };
+const finder = { ranges: [], index: -1, parts: null, run: 0 };
 
 function openFind() {
   if (!state.path || state.kind === 'media') return;
@@ -21,7 +21,7 @@ function closeFind() {
   CSS.highlights.delete('find-current');
   finder.ranges = [];
   finder.index = -1;
-  finder.pdf = null;
+  finder.parts = null;
   finder.run++;
 }
 
@@ -57,7 +57,7 @@ function textUnder(...elements) {
   let text = '';
   for (const el of elements) {
     const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
-      acceptNode: (n) => (n.parentElement.closest('.stamp, style, script, .stage') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+      acceptNode: (n) => (n.parentElement.closest('.stamp, style, script, .stage, .sheet-rows th') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
     });
     for (let n = walker.nextNode(); n; n = walker.nextNode()) {
       if (!n.data) continue;
@@ -82,15 +82,15 @@ function findRanges(query) {
   return Array.from(findIn(text, query), ([from, to]) => range(from, to));
 }
 
-// In a PDF, matches are found in the text alone, and get their Range once their page has its
-// text in place. finder.pdf: { starts, places }: where each page's text starts in
+// In a PDF or a spreadsheet, matches are found in the text alone, and get their Range once
+// their page, or block of rows, has its text in place. finder.parts: { starts, places }: where each part's text starts in
 // the whole, and where each match is.
 const textOfLayer = new WeakMap();
-const inPdf = () => Boolean(state.view?.texts) && !compare;
+const inParts = () => Boolean(state.view?.texts) && !compare;
 
 function rangeOf(k) {
-  if (finder.ranges[k] || !finder.pdf) return finder.ranges[k];
-  const { starts, places } = finder.pdf, [from, to] = places[k];
+  if (finder.ranges[k] || !finder.parts) return finder.ranges[k];
+  const { starts, places } = finder.parts, [from, to] = places[k];
   const first = lastUpTo(starts, from), last = lastUpTo(starts, to - 1);
   const layers = [];
   for (let p = first; p <= last; p++) layers.push(state.view.layerOf(p));
@@ -101,16 +101,16 @@ function rangeOf(k) {
   if (to - starts[first] <= under.text.length) return (finder.ranges[k] = under.range(from - starts[first], to - starts[first]));
 }
 
-// The matches on a page, which are in order.
+// The matches on a page or in a block, which are in order.
 function* matchesOn(page) {
-  const { starts, places } = finder.pdf;
+  const { starts, places } = finder.parts;
   const end = starts[page + 1] ?? Infinity;
   for (let k = places.findIndex(([, to]) => to > starts[page]); k >= 0 && k < places.length && places[k][0] < end; k++) yield k;
 }
 
-// A page of the PDF got its text in place.
+// A page or a block got its text in place.
 function findOnPage(page) {
-  if (!findOpen() || !finder.pdf || !inPdf()) return;
+  if (!findOpen() || !finder.parts || !inParts()) return;
   const lit = CSS.highlights.get('find');
   for (const k of matchesOn(page)) {
     const r = rangeOf(k);
@@ -118,20 +118,21 @@ function findOnPage(page) {
   }
 }
 
-async function runPdfFind(query) {
+async function runPartsFind(query) {
   const { view } = state, run = finder.run;
   const texts = await busy(view.texts());
   if (run !== finder.run || view !== state.view || !findOpen()) return;
   let at = 0;
   const starts = texts.map((t) => (at += t.length) - t.length);
-  finder.pdf = { starts, places: query ? [...findIn(texts.join(''), query)] : [] };
-  const { places } = finder.pdf;
+  finder.parts = { starts, places: query ? [...findIn(texts.join(''), query)] : [] };
+  const { places } = finder.parts;
   finder.ranges = new Array(places.length);
   CSS.highlights.set('find', new Highlight());
-  pages().forEach((_p, i) => view.layerOf(i) && findOnPage(i));
+  const parts = view.parts();
+  parts.forEach((_p, i) => view.layerOf(i) && findOnPage(i));
   // Start at the first match on or below what's in view.
   const top = viewer.getBoundingClientRect().top;
-  const page = Math.max(0, pages().findIndex((p) => p.getBoundingClientRect().bottom >= top));
+  const page = Math.max(0, parts.findIndex((p) => p.getBoundingClientRect().bottom >= top));
   await view.layOut(page);
   if (run !== finder.run) return;
   let next = places.findIndex(([, to]) => to > starts[page]);
@@ -145,25 +146,25 @@ async function runPdfFind(query) {
 }
 
 // Looks again in the open file, once its text can be read.
-const findAgain = () => (inPdf() ? runFind() : Promise.resolve(state.view?.ensureText?.()).then(runFind));
+const findAgain = () => (inParts() ? runFind() : Promise.resolve(state.view?.ensureText?.()).then(runFind));
 
-// Returns a promise in a PDF, whose text is read first.
+// Returns a promise where the text is read first.
 function runFind() {
   if (!findOpen()) return;
   const query = $('find-input').value;
   finder.run++;
-  finder.pdf = null;
+  finder.parts = null;
   if (webShown()) {
     $('find-count').textContent = '';
     return window.api.webFind(query, true, false);
   }
-  if (inPdf()) return runPdfFind(query);
+  if (inParts()) return runPartsFind(query);
   finder.ranges = query ? findRanges(query) : [];
   CSS.highlights.set('find', new Highlight(...finder.ranges));
   // Start at the first match on or below what's in view.
   const top = viewer.getBoundingClientRect().top;
   // Asking where a match is lays out the block of text it's in, so blocks above the view are passed over whole.
-  const above = (r) => r.startContainer.parentElement.closest('.text-block')?.getBoundingClientRect().bottom < top;
+  const above = (r) => r.startContainer.parentElement.closest('.text-block, .markdown-part')?.getBoundingClientRect().bottom < top;
   const next = finder.ranges.findIndex((r) => !above(r) && r.getBoundingClientRect().bottom >= top);
   finder.index = finder.ranges.length ? Math.max(0, next) : -1;
   showMatch();
@@ -183,7 +184,7 @@ async function showMatch() {
   $('find-bar').classList.toggle('none', Boolean(query) && !n);
   if (index < 0) return CSS.highlights.delete('find-current');
   if (!rangeOf(index)) {
-    const { starts, places } = finder.pdf;
+    const { starts, places } = finder.parts;
     for (let p = lastUpTo(starts, places[index][0]); p <= lastUpTo(starts, places[index][1] - 1); p++) await state.view?.layOut?.(p);
     if (run !== finder.run || index !== finder.index) return;
   }
