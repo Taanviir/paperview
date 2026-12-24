@@ -38,6 +38,7 @@ function updateTools() {
   $('btn-save').title = `${can.save} (Ctrl+S)`;
   $('btn-edit-save').hidden = !(file && editActive() && edit.files.get(state.path).dirty);
   $('more-file').hidden = !file;
+  $('btn-comment').hidden = !commenting.on || !notesView();
   $('btn-read').hidden = !canRead();
   if (!canRead()) stopReading();
   $('btn-find').hidden = $('btn-compare').hidden = $('btn-present').hidden = state.kind === 'media';

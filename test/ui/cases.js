@@ -3,7 +3,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 
-module.exports = ({ main, pageAt, wait, docs, repo, userData, answerQuestions, forgive, saveAs }) => {
+module.exports = ({ main, pageAt, wait, app, docs, repo, userData, answerQuestions, forgive, saveAs }) => {
   const row = (name) => `document.querySelector('#doc-list li[title$=${JSON.stringify('\\\\' + name)}]')`;
   const showing = (name) => main.until(`document.title.startsWith(${JSON.stringify(name + ' ')}) && document.getElementById('folder-view').hidden`, `${name} to open`);
   const says = (text) => main.until(`document.getElementById('doc').innerText.includes(${JSON.stringify(text)})`, `"${text}" on the page`);
@@ -124,13 +124,13 @@ module.exports = ({ main, pageAt, wait, docs, repo, userData, answerQuestions, f
       fs.writeFileSync(path.join(docs, 'more', 'one line.js'), data);
       try {
         await main.js(`openPath(${JSON.stringify(path.join(docs, 'more', 'one line.js'))})`);
-        await main.until("document.querySelectorAll('.text-block').length > 10");
-        assert(await main.js("[...document.querySelectorAll('.text-block')].every((b) => b.textContent.length <= 8200)"), 'no piece is large');
-        const cut = "[...document.querySelectorAll('.text-block')].slice(0, -1).every((b) => b.textContent.endsWith(' '))";
+        await main.until("document.querySelectorAll('#doc .text-block').length > 10");
+        assert(await main.js("[...document.querySelectorAll('#doc .text-block')].every((b) => b.textContent.length <= 8200)"), 'no piece is large');
+        const cut = "[...document.querySelectorAll('#doc .text-block')].slice(0, -1).every((b) => b.textContent.endsWith(' '))";
         assert(await main.js(cut), 'no word is split');
-        await main.until("document.querySelector('.text-block:last-child .hljs-string')", 'the colours');
+        await main.until("document.querySelector('#doc .text-block:last-child .hljs-string')", 'the colours');
         assert(await main.js(cut), 'nor with the colours');
-        const text = await main.js("(() => { const p = document.querySelector('.pv-text pre'); const r = new Range(); r.selectNodeContents(p); getSelection().removeAllRanges(); getSelection().addRange(r); const d = new DataTransfer(); p.dispatchEvent(new ClipboardEvent('copy', { clipboardData: d, bubbles: true, cancelable: true })); getSelection().removeAllRanges(); return d.getData('text/plain'); })()");
+        const text = await main.js("(() => { const p = document.querySelector('#doc .pv-text pre'); const r = new Range(); r.selectNodeContents(p); getSelection().removeAllRanges(); getSelection().addRange(r); const d = new DataTransfer(); p.dispatchEvent(new ClipboardEvent('copy', { clipboardData: d, bubbles: true, cancelable: true })); getSelection().removeAllRanges(); return d.getData('text/plain'); })()");
         assert(text === data, 'the copy is the file');
         assert.equal(await main.js("findRanges('item 8999').length"), 1);
       } finally {
@@ -148,7 +148,7 @@ module.exports = ({ main, pageAt, wait, docs, repo, userData, answerQuestions, f
       const show = (p) => main.js(`openPath(${JSON.stringify(p)})`);
       try {
         await show(small);
-        assert.equal(await main.js("document.querySelector('.pv-text pre').textContent"), JSON.stringify(JSON.parse(data), null, 2).replace(/\[\s+"a",\s+"b"\s+\]/, '["a", "b"]'));
+        assert.equal(await main.js("document.querySelector('#doc .pv-text pre').textContent"), JSON.stringify(JSON.parse(data), null, 2).replace(/\[\s+"a",\s+"b"\s+\]/, '["a", "b"]'));
         assert(await main.js(shown('btn-edit')));
         assert.equal(fs.readFileSync(small, 'utf8'), data, 'the file is as it was');
         await show(big);
@@ -160,10 +160,10 @@ module.exports = ({ main, pageAt, wait, docs, repo, userData, answerQuestions, f
           const took = await main.js(`(() => { const t = performance.now(); document.getElementById('find-input').value = 'number ${n} '; runFind(); return performance.now() - t; })()`);
           assert(took < 1000, `finding took ${Math.round(took)} ms`);
           await wait(200);
-          assert(await main.js("(() => { const b = finder.ranges[finder.index].getBoundingClientRect(), v = viewer.getBoundingClientRect(); return finder.ranges.length === 1 && b.height > 0 && b.top > v.top && b.bottom < v.bottom && document.elementFromPoint(b.left + 5, b.top + 5)?.closest('.text-block') !== null; })()"), `number ${n} is in view`);
+          assert(await main.js("(() => { const b = finder.ranges[finder.index].getBoundingClientRect(), v = viewer.getBoundingClientRect(); return finder.ranges.length === 1 && b.height > 0 && b.top > v.top && b.bottom < v.bottom && document.elementFromPoint(b.left + 5, b.top + 5)?.closest('#doc .text-block') !== null; })()"), `number ${n} is in view`);
         }
         await main.key('Escape');
-        assert(await main.js("document.querySelector('.pv-text pre').textContent.endsWith('\\n  }\\n]')"), 'all of it shows');
+        assert(await main.js("document.querySelector('#doc .pv-text pre').textContent.endsWith('\\n  }\\n]')"), 'all of it shows');
         assert(!(await main.js(shown('btn-edit'))), 'too large to edit');
         assert(!(await main.js("document.querySelector('.text-cut')")));
         await show(odd);
@@ -180,10 +180,10 @@ module.exports = ({ main, pageAt, wait, docs, repo, userData, answerQuestions, f
       const lines = Array.from({ length: 900 }, (_, i) => (i % 5 ? `  const n${i + 1} = ${i + 1};` : `function f${i + 1}() {`));
       lines[9] = '\tcall("' + 'long '.repeat(60) + '");';
       fs.writeFileSync(js, lines.join('\n') + '\n');
-      const code = "document.querySelector('.pv-code')";
+      const code = "document.querySelector('#doc .pv-code')";
       // Where a line's number and its text are, from the top of the page.
       const at = (n) => main.js(`(() => {
-        const blocks = [...document.querySelectorAll('.text-block')], el = blocks.find((b) => b.dataset.n.split('\\n').includes('${n}'));
+        const blocks = [...document.querySelectorAll('#doc .text-block')], el = blocks.find((b) => b.dataset.n.split('\\n').includes('${n}'));
         const row = el.dataset.n.split('\\n').indexOf('${n}') * 20;
         const { text, range } = textUnder(el), i = text.indexOf('n${n} =');
         return [row, Math.round((range(i, i + 1).getBoundingClientRect().top - el.getBoundingClientRect().top) / 20) * 20, blocks.length];
@@ -191,21 +191,21 @@ module.exports = ({ main, pageAt, wait, docs, repo, userData, answerQuestions, f
       try {
         await main.js(`openPath(${JSON.stringify(js)})`);
         assert(await main.js(`${code}.scrollWidth > viewer.clientWidth && ${code}.offsetWidth >= viewer.clientWidth`), 'as wide as the window, and its longest line');
-        assert.equal(await main.js("document.querySelector('.text-block').dataset.n.slice(0, 6)"), '1\n2\n3\n');
-        assert.equal(await main.js("[...document.querySelectorAll('.text-block')].map((b) => b.dataset.n).join('').trim().split('\\n').at(-1)"), '900', 'the end of the last line has no number');
-        assert.equal(await main.js("document.querySelector('.pv-code pre').textContent"), lines.join('\n') + '\n', 'the numbers are not in the text');
-        assert(await main.js("document.querySelectorAll('.guide').length") > 10);
+        assert.equal(await main.js("document.querySelector('#doc .text-block').dataset.n.slice(0, 6)"), '1\n2\n3\n');
+        assert.equal(await main.js("[...document.querySelectorAll('#doc .text-block')].map((b) => b.dataset.n).join('').trim().split('\\n').at(-1)"), '900', 'the end of the last line has no number');
+        assert.equal(await main.js("document.querySelector('#doc .pv-code pre').textContent"), lines.join('\n') + '\n', 'the numbers are not in the text');
+        assert(await main.js("document.querySelectorAll('#doc .guide').length") > 10);
         for (const n of [12, 450, 898]) { const [number, text, blocks] = await at(n); assert.equal(number, text, `line ${n}`); assert(blocks > 1); }
         await main.key('Alt+z');
         await main.until(`${code}.classList.contains('wrapped') && viewer.scrollWidth <= viewer.clientWidth`, 'long lines wrapped');
-        await main.until("document.querySelector('.text-block').dataset.n.includes('10\\n\\n')", 'a wrapped line to keep one number');
+        await main.until("document.querySelector('#doc .text-block').dataset.n.includes('10\\n\\n')", 'a wrapped line to keep one number');
         const [number, text] = await at(12);
         assert.equal(number, text, 'numbers stay beside their lines');
         await main.key('Alt+z');
         await main.until(`!${code}.classList.contains('wrapped')`);
 
         // A click on a number marks its line.
-        await main.js("(() => { const b = document.querySelector('.text-block').getBoundingClientRect(); document.querySelector('.text-block').dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: viewer.getBoundingClientRect().left + 12, clientY: b.top + 45 })); })()");
+        await main.js("(() => { const b = document.querySelector('#doc .text-block').getBoundingClientRect(); document.querySelector('#doc .text-block').dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: viewer.getBoundingClientRect().left + 12, clientY: b.top + 45 })); })()");
         assert.equal(await main.js("document.querySelector('.line-mark').style.top"), '40px');
 
         // The text is in the same place in the editor, at the line that was at the top.
@@ -222,8 +222,106 @@ module.exports = ({ main, pageAt, wait, docs, repo, userData, answerQuestions, f
       } finally {
         await main.js("localStorage.removeItem('wrapCode')");
         await open('notes.txt');
-        assert.equal(await main.js("Boolean(document.querySelector('.pv-code')) || document.body.classList.contains('code-file')"), false, 'plain text stays a page');
+        assert.equal(await main.js("Boolean(document.querySelector('#doc .pv-code')) || document.body.classList.contains('code-file')"), false, 'plain text stays a page');
         fs.rmSync(js);
+        await main.js('rereadFolder()');
+      }
+    },
+
+    'agents show files, see what is open, comment, and wait for a review': async () => {
+      const { spawn } = require('child_process');
+      const code = path.join(repo, 'code', 'app.js'), plain = path.join(docs, 'more', 'plan.txt');
+      fs.writeFileSync(plain, Array.from({ length: 12 }, (_, i) => `Step ${i + 1}`).join('\n') + '\n');
+      // As an agent starts it: Paperview's exe, as plain Node.
+      const agent = (name) => {
+        const child = spawn(process.execPath, [path.join(app, 'src', 'agents', 'mcp.js'), '--cwd', docs], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', PAPERVIEW_LINK: path.join(userData, 'agents', 'link.json') }, stdio: ['pipe', 'pipe', 'ignore'] });
+        const asked = new Map();
+        let id = 0;
+        require('readline').createInterface({ input: child.stdout }).on('line', (line) => { const m = JSON.parse(line); asked.get(m.id)?.(m.result || m.error); });
+        const _meta = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientInfo': { name }, 'io.modelcontextprotocol/clientCapabilities': {} };
+        const send = (method, params = {}) => new Promise((resolve) => { asked.set(++id, resolve); child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params: { ...params, _meta } }) + '\n'); });
+        return { call: async (tool, args = {}) => { const r = await send('tools/call', { name: tool, arguments: args }); return (r.isError ? 'ERROR ' : '') + r.content[0].text; }, end: () => child.kill() };
+      };
+      const texts = "[...docEl.querySelectorAll('.comments p')].map((p) => p.textContent)";
+      const writeOn = async (line, text) => {
+        await main.js(`commentOn({ line: ${line}, endLine: ${line} })`);
+        await main.until("document.activeElement.matches('.comments.writing textarea')", 'the box to write in');
+        await main.type(text);
+        await main.key('Enter');
+        await main.until(`${texts}.includes(${JSON.stringify(text)})`, 'the comment');
+      };
+      const button = (says) => `[...document.querySelectorAll('#agent-bar button')].find((b) => b.textContent.startsWith('${says}'))`;
+      const bar = (says) => main.until(`!document.getElementById('agent-bar').hidden && document.getElementById('agent-bar').innerText.replace(/\\s+/g, ' ').includes(${JSON.stringify(says)})`, `"${says}" in the bar`);
+      const claude = agent('claude-code'), other = agent('Tiny Bot');
+      try {
+        assert.match(await claude.call('whats_open'), /^ERROR Paperview is not taking agents/, 'off to begin with');
+        await main.click('#btn-more');
+        await main.click('#btn-agents');
+        await main.click('#agents-on');
+        await main.until("document.getElementById('agents-on').getAttribute('aria-checked') === 'true' && commenting.on");
+        assert.match(await main.js("document.getElementById('agents-command').textContent"), /^claude mcp add --scope user paperview -- .*wsl\/paperview'? mcp$/);
+        await main.key('Escape');
+        await main.until("!document.querySelector('dialog[open]')");
+
+        // Showing a file, with a comment.
+        assert.equal(await claude.call('show_file', { path: 'more/plan.txt', line: 3, comment: 'Is this <b>needed</b>?' }), `Paperview shows ${plain}:3.`);
+        await showing('plan.txt');
+        await main.until("docEl.querySelectorAll('.comments').length === 1", 'its comment');
+        assert.equal(await main.js("docEl.querySelector('.comment').innerText.replace(/\\s+/g, ' ').trim()"), 'Claude Is this <b>needed</b>?', 'as text, not as markup');
+        assert.equal(await main.js("docEl.querySelector('.comments').previousElementSibling.textContent"), 'Step 3\n', 'under its line');
+        assert.equal(await main.js("getComputedStyle(docEl.querySelector('.agent-mark')).backgroundColor"), 'rgb(217, 119, 87)');
+        assert.equal(await main.js("findRanges('needed').length"), 0, 'it is not part of the file');
+        assert.match(await claude.call('show_file', { path: 'nothing.txt' }), /^ERROR There is no file at/);
+
+        // It moves with its line.
+        fs.writeFileSync(plain, 'New first step\n' + fs.readFileSync(plain, 'utf8'));
+        await main.until("docEl.querySelector('.text-block')?.textContent.startsWith('New first')", 'the file as it is now');
+        await main.until("docEl.querySelector('.comments')?.previousElementSibling.textContent.endsWith('Step 3\\n')", 'the comment under the same words');
+
+        // What is open: the selection, and the user's own comments.
+        await writeOn(6, 'Too late in the day');
+        await main.js("(() => { const w = document.createTreeWalker(docEl.querySelector('pre'), NodeFilter.SHOW_TEXT); let n; while ((n = w.nextNode()) && !n.data.includes('Step 7')); const r = new Range(); r.setStart(n, n.data.indexOf('Step 7')); r.setEnd(n, n.data.indexOf('Step 8') + 6); getSelection().removeAllRanges(); getSelection().addRange(r); })()");
+        const seen = await claude.call('whats_open');
+        for (const part of [`Open: ${plain}`, 'Selected:8-9, from the file:', 'Step 7\nStep 8', `${plain}:6\n> Step 5\nToo late in the day`]) assert(seen.includes(part), `${part} in ${seen}`);
+
+        // A review: it waits, shows what changed, and gets the comments back by line.
+        const answer = claude.call('request_review', { message: 'Changed one number.', files: [code, plain], comments: [{ path: code, line: 30, text: 'Was 30.' }] });
+        await bar('Claude Changed one number.');
+        const second = other.call('request_review', { message: 'Me too.', files: [plain] });
+        await bar('(1 more waiting)');
+        await main.click(button('Review'));
+        await main.until("state.view?.changes && document.querySelectorAll('#doc-list li.file').length === 2", 'only the files to review, beside what they were');
+        await main.until("docEl.querySelector('.comments')?.previousElementSibling.querySelector('.line + .line').dataset.n === '30'", 'its comment under the changed line');
+        await writeOn(30, 'Why 3000?');
+        await main.until("document.querySelector('.review-sign')?.textContent === '1'", 'the count beside the file');
+        await main.click(button('Send back'));
+        assert.equal(await answer, `The user sent it back.\n\nTheir comments:\n\n${code}:30\n> const n30 = 3000;\nWhy 3000?`);
+
+        // The next in line, by an agent Paperview doesn't know.
+        await bar('Tiny Bot Me too.');
+        assert.equal(await main.js("document.querySelector('#agent-bar .agent-mark').textContent"), 'T');
+        await main.click(button('Review'));
+        await main.click(button('Looks good'));
+        assert.equal(await second, 'The user says it looks good.');
+        await main.until("document.getElementById('agent-bar').hidden && !review.now", 'the bar to go');
+
+        // Gone, an agent leaves no question behind.
+        void other.call('request_review', { message: 'Bye.', files: [plain] });
+        await bar('Bye.');
+        other.end();
+        await main.until("document.getElementById('agent-bar').hidden", 'the bar to go with it');
+
+        await main.js('window.api.agentsSwitch(false)');
+        assert(!fs.existsSync(path.join(userData, 'agents', 'link.json')));
+        assert.match(await claude.call('whats_open'), /^ERROR Paperview (was closed|is not taking agents)/);
+      } finally {
+        claude.end();
+        other.end();
+        await main.js('commenting.on = false; (async () => { for (const c of await window.api.commentsOf(' + JSON.stringify(plain) + ')) await window.api.commentRemove(c.id); })()');
+        await main.js(`openFolder(${JSON.stringify(docs)})`);
+        await main.until("state.root?.endsWith('docs') && listDone()");
+        await open('notes.txt');
+        fs.rmSync(plain);
         await main.js('rereadFolder()');
       }
     },

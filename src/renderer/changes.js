@@ -26,7 +26,7 @@ const isDeleted = (path) => kindOfChange(path) === 'deleted';
 const DIFFED = new Set(['text', 'html', 'other']);
 // Whether a file opens beside what it was. From the list of changes it does, and from the file
 // list it doesn't, until the button in the toolbar says otherwise.
-const wantsDiff = (path) => Boolean(kindOfChange(path)) && Boolean(changesListed()) !== (changes.flip === path);
+const wantsDiff = (path) => Boolean(kindOfChange(path)) && Boolean(changesListed() || underReview(path)) !== (changes.flip === path);
 const flipDiff = (path) => (changes.flip = changes.flip === path ? null : path);
 
 // ---------- asking Git ----------
@@ -60,8 +60,9 @@ function learnRepo(root, r) {
   else if ((before !== now || was.head !== r?.head) && (state.view?.changes || compare?.before || wantsDiff(state.path))) openPath(state.path, true);
 }
 
-// The repositories that show: those under the listed folder, and the one the user is in.
-const shownRepos = () => [...new Set([changes.here, ...state.repos.slice(0, MAX_REPOS)])].filter(Boolean);
+// The repositories that show: those under the listed folder, the one the user is in, and those
+// of a review.
+const shownRepos = () => [...new Set([changes.here, ...review.repos, ...state.repos.slice(0, MAX_REPOS)])].filter(Boolean);
 
 // Asks about the ones not known yet, or about all of them again. A few at a time.
 async function askRepos(again = false) {
@@ -132,6 +133,13 @@ function markRow(el) {
   if (kind !== (el.dataset.change || '')) kind ? (el.dataset.change = kind) : delete el.dataset.change;
   if (el.classList.contains('card')) return;
   const file = changes.marks.get(path), n = changes.repos.get(path)?.files.length;
+  if (review.now) {
+    el.querySelectorAll('.review-sign, .repo-changes, .letter').forEach((x) => x.remove());
+    const sign = reviewSign(path);
+    if (sign) el.append(sign);
+    return;
+  }
+  el.querySelector('.review-sign')?.remove();
   const had = el.querySelector('.repo-changes, .letter');
   if ((had?.textContent || '') === (file?.letter || (n ? n.toLocaleString() : ''))) return;
   had?.remove();
@@ -312,6 +320,7 @@ async function renderChanges(before, now, host, path) {
     const more = document.createElement('button');
     more.type = 'button';
     more.className = 'change-more';
+    more.rows = hidden;
     more.textContent = `Show ${hidden.length.toLocaleString()} unchanged lines`;
     more.onclick = () => more.replaceWith(...draw(hidden, false));
     page.append(...draw(rows.slice(0, head), false), more, ...draw(rows.slice(rows.length - tail), false));
@@ -330,8 +339,48 @@ async function renderChanges(before, now, host, path) {
   const lit = marks.map((list) => new Highlight(...list.map(([el, x, y]) => textRange(el, x, y)).filter(Boolean)));
   CSS.highlights.set('diff-del', lit[0]);
   CSS.highlights.set('diff-ins', lit[1]);
+  // Comments go under a line of the version there is now.
+  const rowOf = (line) => {
+    for (;;) {
+      const at = page.querySelector(`.line + .line[data-n="${line}"]`);
+      if (at) return at.closest('.row');
+      const more = [...page.querySelectorAll('.change-more')].find((b) => b.rows.some(([, j]) => j === line - 1));
+      if (!more) return null;
+      more.click();
+    }
+  };
+  const notes = {
+    ready: Promise.resolve(),
+    lines: () => b,
+    put(line, endLine, el) {
+      let last = null;
+      for (let n = line; n <= endLine; n++) {
+        const row = rowOf(n);
+        row?.lastElementChild.classList.add('commented');
+        row?.lastElementChild.style.setProperty('--agent', el.style.getPropertyValue('--agent'));
+        last = row || last;
+      }
+      while (last?.nextElementSibling?.matches('.comments')) last = last.nextElementSibling;
+      last ? last.after(el) : page.prepend(el);
+    },
+    top: (el) => page.prepend(el),
+    clear() {
+      page.querySelectorAll('.commented').forEach((el) => el.classList.remove('commented'));
+      page.querySelectorAll('.comments').forEach((el) => el.remove());
+    },
+    linesOf(range) {
+      const lineOf = (node) => Number((node.nodeType === 1 ? node : node.parentElement).closest('.line + .line')?.dataset.n) || null;
+      const a = lineOf(range.startContainer), z = lineOf(range.endContainer);
+      return a && z && { line: a, endLine: Math.max(a, z) };
+    },
+    go: (line) => rowOf(line)?.scrollIntoView({ block: 'center' }),
+  };
+  page.addEventListener('click', (e) => {
+    const line = e.target.closest('.line + .line');
+    if (line?.dataset.n && getSelection().isCollapsed && e.clientX < line.querySelector('code').getBoundingClientRect().left) commentOn({ line: Number(line.dataset.n), endLine: Number(line.dataset.n) });
+  });
   return {
-    changes: true,
+    changes: true, notes,
     cleanup: () => ['diff-del', 'diff-ins'].forEach((name, i) => CSS.highlights.get(name) === lit[i] && CSS.highlights.delete(name)),
   };
 }

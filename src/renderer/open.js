@@ -109,6 +109,7 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   updateInfo();
   if (state.presenting) showWhole(pages()[0]);
   if (findOpen()) findAgain();
+  drawComments();
   if (changes.flip !== path) changes.flip = null;
   if (diff && change === 'edited' && !DIFFED.has(kind)) showBefore(path);
   return true;

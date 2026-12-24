@@ -16,6 +16,7 @@ const tree = { rows: [], focus: -1, shown: null, dir: '', top: null, kept: 0, pi
 // What the tree is of: the opened folder's files, or only the changed ones of a repository. Each
 // has its own folded folders.
 function listed() {
+  if (review.now) return { files: review.now.files, root: review.root, folded: review.folded };
   const repo = changesListed();
   return repo ? { files: repo.paths, root: trimSep(repo.root), folded: changes.folded } : { files: state.files, root: listRoot(), folded: state.collapsed };
 }
@@ -26,7 +27,8 @@ function renderList() {
   drawPath();
   tree.dir = dir;
   $('btn-browse').hidden = $('btn-search').hidden = $('btn-collapse').hidden = !dir;
-  if (!changesListed()) $('side-title').textContent = dir ? baseName(trimSep(dir)) || dir : 'Open';
+  if (review.now) $('side-title').textContent = 'Review';
+  else if (!changesListed()) $('side-title').textContent = dir ? baseName(trimSep(dir)) || dir : 'Open';
   $('btn-side').title = state.root ? `${state.root}\n${state.listing === 'top' ? 'Reading…' : `${state.files.length.toLocaleString()} files`}` : '';
 
   const { files, root, folded } = listed();
@@ -97,7 +99,8 @@ function treeOf(files, root) {
   let last, node;  // files of one folder mostly come together
   for (const f of files) {
     const cut = Math.max(f.lastIndexOf('\\'), f.lastIndexOf('/'));
-    const dir = f.slice(root.length + 1, Math.max(cut, root.length + 1));
+    // Files of a review with no folder in common have no root, and no folders either.
+    const dir = root ? f.slice(root.length + 1, Math.max(cut, root.length + 1)) : '';
     if (dir !== last) {
       node = top;
       for (const part of dir ? dir.split(/[\\/]/) : []) {

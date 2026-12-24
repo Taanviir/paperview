@@ -20,6 +20,7 @@ There's also a [portable version](https://github.com/Taanviir/paperview/releases
 - Opens any other file as text, with code coloured, and edits text, code and Markdown with a live preview.
 - Finds files and folders from one Open panel (Ctrl+O), on Windows and inside WSL. In a WSL shell, `paperview .` opens the current folder.
 - Finds text in the open document, opens any file by name with Ctrl+P, searches inside every file in a folder, and goes back to your place in each file.
+- Works with agents such as Claude Code: they show you files, see what you selected, and ask for your review, with comments on the lines.
 - Compares two versions of a file side by side, with the changed words marked.
 - Shows what changed in a Git folder since the last commit, each file beside what it was.
 - Highlights text and adds notes on PDFs, saved so other PDF readers show them too.

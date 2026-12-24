@@ -36,6 +36,7 @@ const { setupEditor, attachEditor, settleAll, setEditorAside } = require('./edit
 require('./voice/main.js');
 const { setupMedia } = require('./media.js');
 const { setupWeb, attachWeb, webPdf, closeWeb } = require('./web/main.js');
+const { setupAgents, attachAgents } = require('./agents/main.js');
 
 // HTML files shown as pages get scrollbars that float over them, so a page that starts to
 // scroll doesn't shift sideways. Paperview's own are in style.css.
@@ -137,6 +138,8 @@ const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return 
 
 // A file or a folder passed on the command line, from the right-click menu or the
 // paperview command in WSL. Relative paths are relative to the folder it was run in.
+// --line=20 goes with it, for paperview file.js:20.
+const lineFromArgs = (argv) => Number(argv.map((a) => /^--line=(\d+)$/.exec(a)?.[1]).find(Boolean)) || 0;
 function fileFromArgs(argv, cwd = process.cwd()) {
   const args = argv.slice(app.isPackaged ? 1 : 2).filter((a) => !a.startsWith('--'));
   return args.map((a) => path.resolve(cwd, a)).find(exists) || null;
@@ -218,6 +221,7 @@ function createWindow() {
   createView(win);
   attachEditor(win);
   attachWeb(win);
+  attachAgents(win);
 }
 
 // The page stopped, perhaps on a file it couldn't take. It starts again where it was. What's
@@ -278,13 +282,14 @@ if (!app.requestSingleInstanceLock()) {
     win.focus();
     const file = fileFromArgs(argv, cwd);
     grantAny(file);
-    if (file) win.webContents.send('open-path', file);
+    if (file) win.webContents.send('open-path', file, lineFromArgs(argv));
   });
   app.whenReady().then(() => {
     loadAccess();
     loadTheme();
     allowOnlyAppFiles();
     setupMedia(reaches);
+    setupAgents({ grantFile: grantAny });
     createWindow();
     setupUpdates((update) => win?.webContents.send('update', update), settleAll);
   });
@@ -311,6 +316,7 @@ setupEditor({
 setupWeb({ reaches, openLink });
 ipcMain.handle('show-picker', (_e, start, mode, count) => showPicker(start, mode, count));
 
+ipcMain.handle('initial-line', () => lineFromArgs(process.argv));
 ipcMain.handle('initial-file', () => {
   const file = fileFromArgs(process.argv);
   grantAny(file);
@@ -643,17 +649,23 @@ ipcMain.handle('search-text', (_e, files, query) => {
 });
 
 // The Git repository a folder is in, or null.
-ipcMain.handle('git-root', async (_e, dir) => ((await reaches(dir)) ? repoOf(dir) : null));
+// found: those of folders the page may read, though they may start further up.
+const found = new Set();
+ipcMain.handle('git-root', async (_e, dir) => {
+  const root = (await reaches(dir)) ? await repoOf(dir) : null;
+  if (root) found.add(root);
+  return root;
+});
 
 // What changed in it, or null if Git can't say. Only files the page may read are named.
 const repos = new Map();
 ipcMain.handle('git-changes', async (_e, dir) => {
-  const root = (await reaches(dir)) ? await repoOf(dir) : null;
-  const found = root && await changesIn(root).catch((e) => console.warn('Git:', e.message));
-  if (!found) { repos.delete(root); return null; }
-  const files = new Map(found.files.filter((f) => access.allows(f.path)).map((f) => [f.path, f]));
+  const root = found.has(dir) ? dir : (await reaches(dir)) ? await repoOf(dir) : null;
+  const now = root && await changesIn(root).catch((e) => console.warn('Git:', e.message));
+  if (!now) { repos.delete(root); return null; }
+  const files = new Map(now.files.filter((f) => access.allows(f.path)).map((f) => [f.path, f]));
   repos.set(root, files);
-  return { root, branch: found.branch, head: found.head, files: [...files.values()].map(({ path: p, kind, letter }) => ({ path: p, kind, letter })) };
+  return { root, branch: now.branch, head: now.head, files: [...files.values()].map(({ path: p, kind, letter }) => ({ path: p, kind, letter })) };
 });
 // A changed file as it was at the last commit.
 ipcMain.handle('git-before', (_e, p) => {

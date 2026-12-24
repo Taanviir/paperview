@@ -145,7 +145,7 @@ app.once('browser-window-created', (_e, win) => {
       const answerQuestions = () => main.js('window.questions = []; window.answer = true; void (window.confirm = (q) => { questions.push(q); return answer; })');
       await answerQuestions();
       const cases = require('./cases.js')({
-        main, pageAt, wait, docs: config.docs, repo: config.repo, userData: config.userData,
+        main, pageAt, wait, app: config.app, docs: config.docs, repo: config.repo, userData: config.userData,
         answerQuestions,
         forgive: () => errors.splice(0),  // what a test broke on purpose
         saveAs: (name) => (saveTo = path.join(config.docs, name)),

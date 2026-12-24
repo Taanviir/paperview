@@ -180,6 +180,21 @@ The colours and numbers are read again when you come back to the window, save, o
 
 It asks Git, so Git has to be installed: inside WSL for folders there, and on Windows for the rest.
 
+## Working with agents
+
+Paperview can be the screen of an agent such as Claude Code: it shows you files, sees what you have open when you say "this", and asks for your review. It's off until you switch it on.
+
+1. Pick **Agents…** under **⋯** and switch it on.
+2. Press **Copy command**, and run it once in a WSL terminal. It adds Paperview to Claude Code in all your projects. Other agents that run in WSL and speak the Model Context Protocol, version 2026-07-28 or newer, start it with `paperview mcp`.
+
+Then talk to the agent as usual: "show me the contract", "fix what I selected", "let me review it".
+
+- **Showing a file.** It opens at the line the agent means, with its comment beside it. If you're in the middle of something, such as editing, Paperview offers the file instead.
+- **A review.** The agent's question waits in a bar at the top, and Paperview's icon in the taskbar gets a dot. **Review** lists only the files it's about, each beside what it was at the last commit. Click a line's number to write what should change. **Send back** gives the agent your comments with their lines, **Looks good** says so, and **Close** answers nothing. None of them commits or changes a file.
+- **Comments** have the agent's name, mark and colour, and yours are grey. They're kept by Paperview, never in the file, and follow their lines when the file changes. To write one outside a review, click a line's number in code, or select lines and press Ctrl+Shift+M. The agent reads them when it looks at what you have open. For now they work in code and text files.
+
+What an agent can't do: change, save, move, delete or sign anything through Paperview. It reaches Paperview through a private channel on this PC, not over the network. It says so when an agent looks at what you have open. Keep in mind that what an agent reads goes to the service it runs on, and that a document can hold text meant to mislead it.
+
 ## Browsing folders
 
 Click a folder in the list and what's in it fills the window, like large icons in Explorer. **Ctrl+G** does the same for the open file's folder, and goes back to the file when pressed again. So does Esc. The folder's name at the top of the list shows the whole opened folder.
@@ -214,6 +229,7 @@ For the zip, link `Paperview/resources/wsl/paperview` from the folder you extrac
 paperview .              # the current folder
 paperview reports/       # a folder and its subfolders
 paperview contract.docx  # one file
+paperview app.js:120     # one file, at a line
 ```
 
 Run `paperview` on its own, or with `--help`, to see these examples.

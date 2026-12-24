@@ -7,6 +7,7 @@ case "$1" in
   ''|-h|--help)
     cat <<'HELP'
 Usage: paperview <file or folder>...
+       paperview mcp
 
 Opens documents, PDFs, slides, spreadsheets, images, text and HTML files
 in Paperview.
@@ -14,6 +15,10 @@ in Paperview.
   paperview .              the current folder and its subfolders
   paperview reports/       another folder
   paperview contract.docx  one file
+  paperview app.js:120     one file, at a line
+
+"paperview mcp" is for agents such as Claude Code, which start it themselves.
+In Paperview, More (⋯) and then Agents says how to set it up.
 
 Set PAPERVIEW_EXE if Paperview.exe isn't found on its own.
 HELP
@@ -25,8 +30,22 @@ if [ ! -f "$exe" ]; then
   echo "paperview: no Paperview.exe at $exe. Set PAPERVIEW_EXE to its path." >&2
   exit 1
 fi
+if [ "$1" = mcp ]; then
+  # Paperview's own exe, as plain Node: what it's asked goes on to the Paperview that's open.
+  export ELECTRON_RUN_AS_NODE=1 WSLENV="ELECTRON_RUN_AS_NODE/w${WSLENV:+:$WSLENV}"
+  exec "$exe" "$(wslpath -w "$here/..")\\app.asar\\src\\agents\\mcp.js" --distro "$WSL_DISTRO_NAME" --cwd "$PWD"
+fi
 for arg; do
-  set -- "$@" "$(wslpath -w "$arg" 2>/dev/null || printf '%s' "$arg")"
+  line=
+  if [ ! -e "$arg" ]; then
+    # file:line, or file:line:column as compilers write it
+    file=$(printf '%s' "$arg" | sed -E 's/(:[0-9]+){1,2}$//')
+    if [ "$file" != "$arg" ] && [ -f "$file" ]; then
+      line=$(printf '%s' "${arg#"$file":}" | cut -d: -f1)
+      arg=$file
+    fi
+  fi
+  set -- "$@" ${line:+"--line=$line"} "$(wslpath -w "$arg" 2>/dev/null || printf '%s' "$arg")"
   shift
 done
 # Detached, so the window stays open after the shell closes.

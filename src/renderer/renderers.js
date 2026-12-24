@@ -394,21 +394,19 @@ async function renderText(bytes, host, path) {
   // Web pages show as source: drawing them would run their scripts. Open in browser runs them.
   if (!['md', 'markdown'].includes(extOf(path))) {
     const pre = document.createElement('pre');
+    // A short text's colours are there from the start. null: they're worked out aside; '': there are none.
+    const colours = text.length > BLOCK_CHARS * 3 ? null : (extOf(path) !== 'txt' && await colorCode(text, extOf(path)).catch(() => null)) || '';
     if (text && FileTypes.isCode(path)) {
-      const now = text.length <= BLOCK_CHARS * 3 && await colorCode(text, extOf(path)).catch(() => null);
       page.classList.add('pv-code');
       stack.classList.add('code-stack');
       page.append(pre);
       host.append(stack);
-      return codeInBlocks(pre, text, extOf(path), now, !laid);
+      return codeInBlocks(pre, text, extOf(path), colours, !laid);
     }
-    const long = text.length > BLOCK_CHARS * 3;
-    const colored = !long && extOf(path) !== 'txt' && await colorCode(text, extOf(path)).catch(() => null);
     page.append(pre);
     host.append(stack);
-    if (long) return textInBlocks(pre, text, extOf(path));
-    if (colored) pre.innerHTML = colored;
-    else pre.textContent = text || 'This file is empty.';
+    if (text) return textInBlocks(pre, text, extOf(path), { ready: colours });
+    pre.textContent = 'This file is empty.';
     return;
   }
   const urls = [];
@@ -472,7 +470,7 @@ function cutHtml(html, sizes) {
   }
   return [...out, piece];
 }
-// ready: the text in colour, if it's known already. made(block, n): called with each block once its
+// ready: the text in colour if it's known already, '' if it has none, or null. made(block, n): called with each block once its
 // text is in, and again once that's in colour.
 function textInBlocks(pre, text, ext, { ready = null, made = () => {}, rowHeight = 19.5 } = {}) {
   const lines = text.split('\n');
@@ -549,13 +547,15 @@ function textInBlocks(pre, text, ext, { ready = null, made = () => {}, rowHeight
   pre.addEventListener('copy', (e) => {
     const picked = getSelection();
     if (!picked.rangeCount || !pre.contains(picked.getRangeAt(0).commonAncestorContainer)) return;
-    e.clipboardData.setData('text/plain', picked.getRangeAt(0).cloneContents().textContent);
+    const copied = picked.getRangeAt(0).cloneContents();
+    copied.querySelectorAll('.comments').forEach((el) => el.remove());
+    e.clipboardData.setData('text/plain', copied.textContent);
     e.preventDefault();
   });
   pre.replaceChildren(...blocks);
   blocks.forEach(made);
-  if (ready) colour(ready, false);
-  else colorAside(text, ext).then((html) => colour(html, true));
+  // Known to have none, ready is ''.
+  const coloured = ready === null ? colorAside(text, ext).then((html) => colour(html, true)) : colour(ready, false);
 
   const left = new Set(blocks);
   const measure = (el) => {
@@ -566,8 +566,72 @@ function textInBlocks(pre, text, ext, { ready = null, made = () => {}, rowHeight
     el.style.contentVisibility = '';
   };
   const rest = drawRest(left, measure, pre);
+  // The block that starts with a line, cutting the one it's in. Comments go between blocks. A line
+  // in pieces stays as it is.
+  const blockAt = (line) => {
+    const i = spans.findIndex(({ from, to, last }) => (to === undefined ? from === line && last : from <= line && line < to));
+    if (i < 0 || spans[i].to === undefined || spans[i].from === line) return i;
+    const { from, to } = spans[i], el = blocks[i], next = el.cloneNode(false);
+    el.querySelectorAll(':scope > i').forEach((x) => x.remove());
+    const at = lines.slice(from, line).reduce((n, l) => n + l.length + 1, 0);
+    const rest = new Range(), { text: held, range } = textUnder(el);
+    if (at < held.length) {
+      const { startContainer, startOffset } = range(at, at + 1);
+      rest.setStart(startContainer, startOffset);
+      rest.setEnd(el, el.childNodes.length);
+      next.append(rest.extractContents());
+    }
+    el.after(next);
+    blocks.splice(i + 1, 0, next);
+    spans.splice(i, 1, { from, to: line }, { from: line, to });
+    for (const n of [i, i + 1]) {
+      blocks[n].style.containIntrinsicHeight = (spans[n].to - spans[n].from) * rowHeight + 'px';
+      left.add(blocks[n]);
+      made(blocks[n], n);
+    }
+    return i + 1;
+  };
+  const notes = {
+    ready: coloured,
+    lines: () => lines.map((l) => l.replace(/\r$/, '')),
+    // Puts an element under some lines, counted from 1, and marks them in its colour.
+    put(line, endLine, el) {
+      const first = blockAt(line - 1);
+      blockAt(endLine);
+      let i = first;
+      for (; i < spans.length && spans[i].from < endLine; i++) blocks[i].classList.add('commented'), blocks[i].style.setProperty('--agent', el.style.getPropertyValue('--agent'));
+      let after = blocks[Math.max(first, i - 1)];
+      while (after.nextElementSibling?.matches('.comments')) after = after.nextElementSibling;
+      after.after(el);
+    },
+    top: (el) => pre.before(el),
+    clear() {
+      for (const el of blocks) el.classList.remove('commented');
+      pre.parentElement.querySelectorAll('.comments').forEach((el) => el.remove());
+    },
+    // The lines a selection is in.
+    linesOf(range) {
+      const lineOf = (node, offset) => {
+        const el = (node.nodeType === 1 ? node : node.parentElement).closest('.text-block'), i = blocks.indexOf(el);
+        if (i < 0) return null;
+        const to = new Range();
+        to.setStart(el, 0);
+        to.setEnd(node, offset);
+        return spans[i].from + (spans[i].to === undefined ? 0 : to.toString().split('\n').length - 1) + 1;
+      };
+      const a = lineOf(range.startContainer, range.startOffset), b = lineOf(range.endContainer, range.endOffset);
+      return a && b && { line: a, endLine: Math.max(a, b) };
+    },
+    go(line) {
+      const el = blocks[blockAt(line - 1)];
+      if (!el) return;
+      notesHere(el);
+      viewer.scrollTop += el.getBoundingClientRect().top - viewer.getBoundingClientRect().top - viewer.clientHeight / 3;
+    },
+  };
+  const notesHere = (el) => [el.previousElementSibling, el, el.nextElementSibling].forEach((x) => x && measure(x));
   return {
-    blocks, spans,
+    blocks, spans, notes,
     cleanup: () => { gone = true; rest.stop(); },
     // Before going to a place: the real heights around it, not the ones worked out. Measuring
     // the rest in the background would move it again, so that ends.
@@ -705,7 +769,12 @@ function codeInBlocks(pre, text, ext, ready, asFile) {
     }
     showMark(el, span);
   };
-  const made = textInBlocks(pre, text, ext, { ready, rowHeight: CODE_ROW, made: (el, n) => { if (spans[n]) finish(el, spans[n]); } });
+  const made = textInBlocks(pre, text, ext, { ready, rowHeight: CODE_ROW, made: (el, n) => {
+    if (!spans[n]) return;
+    if (whole && page.classList.contains('wrapped')) { el.rowTops = null; near.observe(el); }
+    else if (whole) number(el, spans[n]);
+    finish(el, spans[n]);
+  } });
   ({ spans } = made);
 
   const wrap = () => {
@@ -722,12 +791,20 @@ function codeInBlocks(pre, text, ext, ready, asFile) {
   // At another width the lines wrap elsewhere.
   let width = 0;
   const resized = new ResizeObserver(() => {
+    page.style.setProperty('--view', viewer.clientWidth / state.zoom + 'px');
     if (page.offsetWidth === width || !page.classList.contains('wrapped') || !whole) return void (width = page.offsetWidth);
     width = page.offsetWidth;
     requestAnimationFrame(wrap);
   });
   resized.observe(page);
+  resized.observe(viewer);
 
+  const mark = (line) => {
+    marked = line;
+    pre.querySelector('.line-mark')?.remove();
+    made.blocks.forEach((el, n) => showMark(el, spans[n]));
+    commentOn(line === null ? null : { line: line + 1, endLine: line + 1 });
+  };
   // A click on a number marks its line, and another takes the mark away.
   pre.addEventListener('click', (e) => {
     const el = e.target.closest('.text-block');
@@ -737,9 +814,7 @@ function codeInBlocks(pre, text, ext, ready, asFile) {
     const y = (e.clientY - box.top) / scale, span = spans[made.blocks.indexOf(el)];
     let n = 0;
     while (span.from + n + 1 < Math.min(span.to, lines.length) && topOf(el, n + 1) <= y) n++;
-    marked = marked === span.from + n ? null : span.from + n;
-    pre.querySelector('.line-mark')?.remove();
-    showMark(el, span);
+    mark(marked === span.from + n ? null : span.from + n);
   });
   // The first line in view, counted from 1, for the editor to start at.
   const line = () => {
@@ -751,7 +826,8 @@ function codeInBlocks(pre, text, ext, ready, asFile) {
     while (spans[i].from + n + 1 < Math.min(spans[i].to, lines.length) && topOf(el, n) < y - 2) n++;
     return spans[i].from + n + 1;
   };
-  return { ...made, code: { wrap, line }, cleanup: () => { near.disconnect(); resized.disconnect(); made.cleanup(); } };
+  const go = (n) => { made.notes.go(n); mark(Math.min(n, lines.length) - 1); };
+  return { ...made, code: { wrap, line, go }, cleanup: () => { near.disconnect(); resized.disconnect(); made.cleanup(); } };
 }
 
 // In place of a file that isn't text or anything Paperview draws or plays. It still counts as open,

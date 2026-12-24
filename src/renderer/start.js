@@ -136,6 +136,7 @@ document.addEventListener('keydown', (e) => {
   else if (mod && e.shiftKey && k === 'g') { e.preventDefault(); askPage(); }
   else if (mod && k === 'g') { e.preventDefault(); toggleFolder(); }
   else if (mod && !e.shiftKey && k === 'p') { e.preventDefault(); openQuick(); }
+  else if (mod && e.shiftKey && k === 'm') { e.preventDefault(); commentHere(); }
   else if (e.altKey && !mod && k === 'z' && state.view?.code) { e.preventDefault(); toggleCodeWrap(); }
   else if (e.altKey && e.key === 'ArrowUp') { e.preventDefault(); goUp(); }
   else if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); goHistory(e.key === 'ArrowLeft' ? -1 : 1); }
@@ -244,7 +245,7 @@ $('btn-theme').onclick = async (e) => {
 };
 window.api.getTheme().then(showTheme);
 
-window.api.onOpenPath(openAny);
+window.api.onOpenPath(async (p, line) => { await openAny(p); if (line) goToLine(p, line); });
 window.api.onFileChanged(onFileChanged);
 setDocLoaded(false);
 // A file or folder Paperview was started with wins over the last session.
@@ -257,7 +258,8 @@ async function start() {
     return left ? `Paperview stopped on "${left}", so that file is closed for now.` : 'Paperview had a problem and started again.';
   }
   const p = await window.api.initialFile();
-  await (p ? openAny(p) : firstStart().then(() => restoreSession()));
+  const line = p && await window.api.initialLine();
+  await (p ? openAny(p).then(() => line && goToLine(p, line)) : firstStart().then(() => restoreSession()));
   return '';
 }
 start().then(recoverEdits);

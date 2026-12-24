@@ -59,7 +59,7 @@ function textUnder(...elements) {
   let text = '';
   for (const el of elements) {
     const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
-      acceptNode: (n) => (n.parentElement.closest('.stamp, style, script, .stage, .sheet-rows th') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+      acceptNode: (n) => (n.parentElement.closest('.stamp, style, script, .stage, .comments, .sheet-rows th') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
     });
     for (let n = walker.nextNode(); n; n = walker.nextNode()) {
       if (!n.data) continue;
