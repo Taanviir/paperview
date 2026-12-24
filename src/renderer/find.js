@@ -75,7 +75,9 @@ function runFind() {
   CSS.highlights.set('find', new Highlight(...finder.ranges));
   // Start at the first match on or below what's in view.
   const top = viewer.getBoundingClientRect().top;
-  const next = finder.ranges.findIndex((r) => r.getBoundingClientRect().bottom >= top);
+  // Asking where a match is lays out the block of text it's in, so blocks above the view are passed over whole.
+  const above = (r) => r.startContainer.parentElement.closest('.text-block')?.getBoundingClientRect().bottom < top;
+  const next = finder.ranges.findIndex((r) => !above(r) && r.getBoundingClientRect().bottom >= top);
   finder.index = finder.ranges.length ? Math.max(0, next) : -1;
   showMatch();
 }
@@ -95,6 +97,7 @@ function showMatch() {
   const r = finder.ranges[finder.index];
   if (!r) return CSS.highlights.delete('find-current');
   CSS.highlights.set('find-current', new Highlight(r));
+  state.view?.settle?.(r.startContainer);
   const box = r.getBoundingClientRect();
   const view = viewer.getBoundingClientRect();
   if (box.top < view.top + 40 || box.bottom > view.bottom - 20) viewer.scrollTop += box.top - view.top - view.height / 3;

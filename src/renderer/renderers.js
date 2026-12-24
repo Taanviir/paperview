@@ -496,7 +496,13 @@ function textInBlocks(pre, text, ext) {
   const rest = drawRest(left, measure);
   return {
     cleanup: () => { gone = true; rest.stop(); },
-    ensureText: rest.now,
+    // Before going to a place: the real heights around it, not the ones worked out. Measuring
+    // the rest in the background would move it again, so that ends.
+    settle(node) {
+      rest.stop();
+      const i = blocks.indexOf(node.parentElement.closest('.text-block'));
+      if (i >= 0) blocks.slice(Math.max(0, i - 1), i + 2).forEach(measure);
+    },
     // The place in the text, as a block and how far down it: heights above may still change.
     mark() {
       const top = viewer.getBoundingClientRect().top;
