@@ -61,6 +61,12 @@ uint32_t pv_shell_place_get(int32_t *out, size_t n);
 uint32_t pv_shell_place_set(const int32_t *in, size_t n);
 void pv_shell_warm_up(void);
 void pv_shell_hide(void);
+// A crash from here on goes to the log and starts the program again.
+uint32_t pv_shell_guard(const uint16_t *log, size_t log_n, const uint16_t *name, size_t name_n, uint32_t before);
+void pv_shell_guard_open(const uint16_t *path, size_t path_n);
+void pv_shell_guard_on(const uint16_t *path, size_t path_n);
+void pv_shell_wait_end(uint32_t pid);
+uint32_t pv_shell_ask_again(const uint16_t *text, size_t text_n);
 uint32_t pv_shell_reader(void);
 uint32_t pv_shell_frame_set(const int32_t *bar, size_t n);
 uint32_t pv_shell_frame_get(int32_t *out, size_t n);

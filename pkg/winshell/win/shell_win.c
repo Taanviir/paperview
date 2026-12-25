@@ -12,7 +12,9 @@
 #include <shlwapi.h>
 #include <shobjidl.h>
 #include <urlmon.h>
+#include <signal.h>
 #include <stdbool.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
@@ -1195,8 +1197,155 @@ uint32_t pv_shell_reader(void) {
     return on;
 }
 
+// ---- after a crash ----
+
+#define CRASH_PATH 1024u
+#define CRASH_FRAMES 32u
+#define CRASH_LOG_MAX (200 * 1024)
+#define CRASH_SOON 60000u
+
+static wchar_t g_crash_log[CRASH_PATH], g_crash_exe[CRASH_PATH], g_crash_name[64], g_crash_open[CRASH_PATH];
+static thread_local wchar_t g_crash_on[CRASH_PATH];
+static const wchar_t *g_crash_blamed;
+static HANDLE g_crash_go, g_crash_done, g_crash_said;
+static void *g_crash_frames[CRASH_FRAMES];
+static uint32_t g_crash_frames_n, g_crash_before;
+static ULONGLONG g_crash_since;
+static volatile LONG g_crashed, g_closing;
+
+static void crash_path(wchar_t *into, const uint16_t *path, size_t n) {
+    // A path that doesn't fit is left out, since part of one is another file's.
+    if (n >= CRASH_PATH) n = 0u;
+    if (n > 0u) memcpy(into, path, n * sizeof(wchar_t));
+    into[n] = 0;
+}
+
+static void crash_write(void) {
+    static wchar_t text[CRASH_PATH * 2u + 2048u], older[CRASH_PATH + 8u];
+    static char out[sizeof text / sizeof(wchar_t) * 3u], said[8192];
+    wcscpy_s(older, ARRAYSIZE(older), g_crash_log);
+    PathRemoveFileSpecW(older);
+    (void)CreateDirectoryW(older, NULL);
+    WIN32_FILE_ATTRIBUTE_DATA had;
+    if (GetFileAttributesExW(g_crash_log, GetFileExInfoStandard, &had) && had.nFileSizeLow > CRASH_LOG_MAX) {
+        // Full, it starts again, and the one before stays beside it.
+        wcscpy_s(older, ARRAYSIZE(older), g_crash_log);
+        PathRemoveExtensionW(older);
+        wcscat_s(older, ARRAYSIZE(older), L" (older).log");
+        (void)MoveFileExW(g_crash_log, older, MOVEFILE_REPLACE_EXISTING);
+    }
+    HANDLE f = CreateFileW(g_crash_log, FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) return;
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    const wchar_t *on = g_crash_blamed[0] != 0 ? g_crash_blamed : L"no file";
+    int n = swprintf_s(text, ARRAYSIZE(text), L"%04u-%02u-%02u %02u:%02u:%02u %ls stopped on %ls\r\n", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, g_crash_name, on);
+    DWORD wrote, got = 0u, ready = 0u;
+    int bytes = n > 0 ? WideCharToMultiByte(CP_UTF8, 0u, text, n, out, sizeof out, NULL, NULL) : 0;
+    (void)WriteFile(f, out, (DWORD)bytes, &wrote, NULL);
+    while (PeekNamedPipe(g_crash_said, NULL, 0u, NULL, &ready, NULL) && ready > 0u && ReadFile(g_crash_said, said, sizeof said, &got, NULL)) (void)WriteFile(f, said, got, &wrote, NULL);
+    // Where in the program it was. The program is somewhere else in memory each time it runs.
+    uintptr_t base = (uintptr_t)GetModuleHandleW(NULL);
+    n = 0;
+    for (uint32_t i = 0u; i < g_crash_frames_n && n >= 0; i++) {
+        int more = sprintf_s(out + n, sizeof out - (size_t)n, "%s+0x%llx", i == 0u ? "at " : " ", (unsigned long long)((uintptr_t)g_crash_frames[i] - base));
+        if (more < 0) break;
+        n += more;
+    }
+    memcpy(out + n, "\r\n\r\n", 4u);
+    (void)WriteFile(f, out, (DWORD)n + 4u, &wrote, NULL);
+    CloseHandle(f);
+}
+
+static void crash_restart(void) {
+    static wchar_t line[CRASH_PATH * 3u + 64u];
+    uint32_t times = GetTickCount64() - g_crash_since < CRASH_SOON ? g_crash_before + 1u : 1u;
+    if (swprintf_s(line, ARRAYSIZE(line), L"\"%ls\" --after %lu %u \"%ls\" \"%ls\"", g_crash_exe, GetCurrentProcessId(), times, g_crash_open, g_crash_blamed) < 0) return;
+    STARTUPINFOW start = { .cb = sizeof start };
+    PROCESS_INFORMATION again = { 0 };
+    if (!CreateProcessW(g_crash_exe, line, NULL, NULL, FALSE, 0u, NULL, NULL, &start, &again)) return;
+    (void)AllowSetForegroundWindow(again.dwProcessId);
+}
+
+// Has a thread of its own, since the one that crashed may be out of stack, or hold a lock this needs.
+static DWORD WINAPI crash_thread(void *unused) {
+    (void)unused;
+    WaitForSingleObject(g_crash_go, INFINITE);
+    crash_write();
+    if (g_closing == 0) crash_restart();
+    SetEvent(g_crash_done);
+    return 0u;
+}
+
+static void crashed(void) {
+    if (g_crash_go == NULL) return;
+    if (InterlockedExchange(&g_crashed, 1) == 0) {
+        g_crash_frames_n = RtlCaptureStackBackTrace(1u, CRASH_FRAMES, g_crash_frames, NULL);
+        // Some threads only help with the open file.
+        g_crash_blamed = g_crash_on[0] != 0 ? g_crash_on : g_crash_open;
+        SetEvent(g_crash_go);
+    }
+    if (WaitForSingleObject(g_crash_done, 1500u) == WAIT_OBJECT_0) return;
+    // It stopped while asking for memory, and starting a program takes some. Only this thread can let go.
+    (void)HeapUnlock(GetProcessHeap());
+    WaitForSingleObject(g_crash_done, 4000u);
+}
+
+// Blood calls these last thing before it ends a program that stopped: at a check of its own that
+// failed, and at anything else.
+void blood_restore_abnormal_exit(void);
+void blood_restore_abnormal_exit_async(void);
+void blood_restore_abnormal_exit(void) { crashed(); }
+void blood_restore_abnormal_exit_async(void) { crashed(); }
+
+static void aborted(int unused) {
+    (void)unused;
+    crashed();
+    TerminateProcess(GetCurrentProcess(), 101u);
+}
+
+uint32_t pv_shell_guard(const uint16_t *log, size_t log_n, const uint16_t *name, size_t name_n, uint32_t before) {
+    NEED(text_ok(log, log_n) && log_n < CRASH_PATH && text_ok(name, name_n) && name_n < ARRAYSIZE(g_crash_name) && g_crash_go == NULL);
+    crash_path(g_crash_log, log, log_n);
+    memcpy(g_crash_name, name, name_n * sizeof(wchar_t));
+    DWORD n = GetModuleFileNameW(NULL, g_crash_exe, CRASH_PATH);
+    if (n == 0u || n >= CRASH_PATH) return last_error();
+    g_crash_before = before;
+    g_crash_since = GetTickCount64();
+    // Blood says what went wrong where a console would show it. Full, this takes no more, and nobody waits.
+    HANDLE say = NULL;
+    DWORD mode = PIPE_READMODE_BYTE | PIPE_NOWAIT;
+    if (!CreatePipe(&g_crash_said, &say, NULL, 65536u)) return last_error();
+    if (!SetNamedPipeHandleState(say, &mode, NULL, NULL) || !SetStdHandle(STD_ERROR_HANDLE, say)) return last_error();
+    g_crash_done = CreateEventW(NULL, TRUE, FALSE, NULL);
+    HANDLE go = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (g_crash_done == NULL || go == NULL) return last_error();
+    g_crash_go = go;
+    HANDLE t = CreateThread(NULL, 0u, crash_thread, NULL, 0u, NULL);
+    if (t == NULL) { g_crash_go = NULL; return last_error(); }
+    CloseHandle(t);
+    (void)signal(SIGABRT, aborted);
+    return 0u;
+}
+
+void pv_shell_guard_open(const uint16_t *path, size_t path_n) { crash_path(g_crash_open, path, path_n); }
+void pv_shell_guard_on(const uint16_t *path, size_t path_n) { crash_path(g_crash_on, path, path_n); }
+
+void pv_shell_wait_end(uint32_t pid) {
+    HANDLE p = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    if (p == NULL) return;
+    WaitForSingleObject(p, 5000u);
+    CloseHandle(p);
+}
+
+uint32_t pv_shell_ask_again(const uint16_t *text, size_t text_n) {
+    NEED(text_ok(text, text_n));
+    return MessageBoxW(NULL, W(text), L"Paperview", MB_RETRYCANCEL | MB_ICONWARNING | MB_SETFOREGROUND) == IDRETRY ? 1u : 0u;
+}
+
 // Takes the window away at once, whatever there still is to finish.
 void pv_shell_hide(void) {
+    g_closing = 1;
     HWND w = ui_window();
     if (w != NULL) (void)ShowWindow(w, SW_HIDE);
 }

@@ -40,6 +40,11 @@ uint32_t pv_shell_place_get(int32_t *out, size_t n) { (void)out; (void)n; return
 uint32_t pv_shell_place_set(const int32_t *in, size_t n) { (void)in; (void)n; return PV_UNSUPPORTED; }
 void pv_shell_warm_up(void) {}
 void pv_shell_hide(void) {}
+uint32_t pv_shell_guard(const uint16_t *log, size_t log_n, const uint16_t *name, size_t name_n, uint32_t before) { (void)log; (void)log_n; (void)name; (void)name_n; (void)before; return PV_UNSUPPORTED; }
+void pv_shell_guard_open(const uint16_t *path, size_t path_n) { (void)path; (void)path_n; }
+void pv_shell_guard_on(const uint16_t *path, size_t path_n) { (void)path; (void)path_n; }
+void pv_shell_wait_end(uint32_t pid) { (void)pid; }
+uint32_t pv_shell_ask_again(const uint16_t *text, size_t text_n) { (void)text; (void)text_n; return 0u; }
 uint32_t pv_shell_reader(void) { return 0u; }
 uint32_t pv_shell_frame_set(const int32_t *bar, size_t n) { (void)bar; (void)n; return PV_UNSUPPORTED; }
 uint32_t pv_shell_frame_get(int32_t *out, size_t n) { (void)out; (void)n; return PV_UNSUPPORTED; }

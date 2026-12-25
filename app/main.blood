@@ -92,7 +92,7 @@ priv fn release(mut r: ui.app.Runner<Win, Msg>, id: ui.ImageId) needs { ui.Windo
     let _ = r.with_window(.Main, { mut w => w.release_image(id) })
 }
 
-priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, path: str, password: str, how: How, move ready: Option<Opened>) needs { std.sys.Fs, std.tasks.Tasks, ui.WindowHost, media.Player, webview.Host, winshell.Host, winshell.Pictures, winshell.Programs } {
+priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, path: str, password: str, how: How, move ready: Option<Opened>) needs { std.sys.Fs, std.tasks.Tasks, ui.WindowHost, media.Player, webview.Host, winshell.Host, winshell.Pictures, winshell.Programs, winshell.Guard } {
     let gone = match changed_file(s, path) { .Some(f) => f.kind == .Deleted, .None => false }
     try {
         if gone {} else if std.sys.Fs.stat(path)?.kind == .Dir {
@@ -111,6 +111,7 @@ priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, 
     s.folder = .None
     s.sheet = .None
     // Which folds are open goes with the file that's closed.
+    winshell.Guard.on(path)
     let stand = stand_in(s, path)
     close_file(mut s, mut r, mut desk)
     s.path = path.clone()
@@ -734,7 +735,7 @@ priv fn fill_cards(mut s: State, mut r: ui.app.Runner<Win, Msg>, jobs: std.sync.
     for i in first * n..std.num.min(end * n, f.cards.len()) {
         if f.cards[i].tried { continue }
         f.cards[i].tried = true
-        if f.cards[i].is_dir || !has_face(f.cards[i].path) { continue }
+        if f.cards[i].is_dir || !has_face(f.cards[i].path) || f.cards[i].path == s.shunned { continue }
         let _ = jobs.try_send(.Preview { path: f.cards[i].path.clone() })
         s.waiting += 1
     }
@@ -1036,10 +1037,10 @@ priv fn turn(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, by: u
 }
 
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
-    provide { ui.WindowHost, media.MediaSys, media.Player.Live, winshell.ProgramShell, winshell.Programs.Live, winshell.Shell, winshell.Host.Live, winshell.PictureShell, winshell.Pictures.Live, webview.Web, webview.Host.Live, std.tasks.PoolTasks, std.os.Libc } { run() }
+    provide { ui.WindowHost, media.MediaSys, media.Player.Live, winshell.ProgramShell, winshell.Programs.Live, winshell.GuardShell, winshell.Guard.Live, winshell.Shell, winshell.Host.Live, winshell.PictureShell, winshell.Pictures.Live, webview.Web, webview.Host.Live, std.tasks.PoolTasks, std.os.Libc } { run() }
 }
 
-priv fn run() -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, ui.WindowHost, media.Player, webview.Host, winshell.Host, winshell.Pictures, winshell.Programs } {
+priv fn run() -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, ui.WindowHost, media.Player, webview.Host, winshell.Host, winshell.Pictures, winshell.Programs, winshell.Guard } {
     // The installer has the icons for Explorer made on the spot, so they're always the app's own.
     let asked = std.os.args()
     if asked.len() == 2 && asked[0] == "--write-icons" {
@@ -1048,12 +1049,17 @@ priv fn run() -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys
     }
     winshell.Host.warm_up()
     let args: Vec<str> = []
-    for a in asked {
+    let stopped = stopped_of(asked)
+    if stopped is .Some(x) {
+        winshell.Guard.wait_end(x.pid)
+        if x.times > 2 && !winshell.Guard.ask_again("Paperview keeps stopping.\n\nWhat went wrong is in:\n${log_file()}") { return 0 }
+    } else { for a in asked {
         let whole: Option<str> = try std.sys.Fs.resolve(a)
         args.push(whole ?? a.clone())
-    }
+    } }
     let first: Option<bool> = try winshell.Host.single_instance("Paperview Blood", args.view_of())
     if first == .Some(false) { return 0 }
+    winshell.Guard.begin(log_file(), "Paperview $VERSION", match stopped { .Some(x) => if x.times > 2 { 1 } else { x.times }, .None => 0 })
     let kept = read_settings()
     let system: Option<bool> = try winshell.Host.dark_mode()
     let fonts: Option<Vec<str>> = try winshell.Host.system_fonts()
@@ -1077,7 +1083,7 @@ priv fn run() -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys
         let d = fork { work(files, done, places, walk, dig) }
         let e = fork { speak(lines, done) }
         let f = fork { watch_folders(roots, done) }
-        code = window_loop(args, move kept, system ?? true, places, jobs, files, lines, roots, done, walk, dig)
+        code = window_loop(args, stopped, move kept, system ?? true, places, jobs, files, lines, roots, done, walk, dig)
         std.sync.Channel.close(roots)
         walk.store(0, .Relaxed)
         dig.store(0, .Relaxed)
@@ -1102,7 +1108,7 @@ priv fn run() -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys
     code
 }
 
-priv fn window_loop(args: Vec<str>, move kept: Settings, system: bool, places: Places, jobs: std.sync.Channel<Job>, files: std.sync.Channel<Job>, lines: std.sync.Channel<Line>, roots: std.sync.Channel<Vec<str>>, done: std.sync.Channel<Done>, walk: std.sync.Atomic<u64>, dig: std.sync.Atomic<u64>) -> u8 needs { std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, ui.WindowHost, media.Player, webview.Host, winshell.Host, winshell.Pictures, winshell.Programs } {
+priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Settings, system: bool, places: Places, jobs: std.sync.Channel<Job>, files: std.sync.Channel<Job>, lines: std.sync.Channel<Line>, roots: std.sync.Channel<Vec<str>>, done: std.sync.Channel<Done>, walk: std.sync.Atomic<u64>, dig: std.sync.Atomic<u64>) -> u8 needs { std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, ui.WindowHost, media.Player, webview.Host, winshell.Host, winshell.Pictures, winshell.Programs, winshell.Guard } {
     let frame: Vec<u8> = []
     let desk = Desk { places: places.clone() }
     let follows: Vec<str> = []
@@ -1123,6 +1129,7 @@ priv fn window_loop(args: Vec<str>, move kept: Settings, system: bool, places: P
     if own is .Some(p) { let u: Option<bool> = try std.sys.Fs.exists(join(dir_name(p), "Uninstall.exe")); s.installed = u == .Some(true) }
     let updater = Updater { installed: s.installed }
     s.tree.rules = kept.rules.clone()
+    let said_open = ""
     let ready = false
     let iconed = false
     let focus_in: u64 = 0
@@ -1139,11 +1146,14 @@ priv fn window_loop(args: Vec<str>, move kept: Settings, system: bool, places: P
         let tree: Option<Tree> = try open_tree(bare(kept.folder), kept.rules)
         if std.mem.take(mut tree) is .Some(t) { show_tree(mut s, move t) }
     }
+    if stopped is .Some(x) { s.shunned = x.shunned(); s.toast = if s.toast == "" { x.said() } else { "${x.said()} ${s.toast}" } }
+    let logged: Option<bool> = try std.sys.Fs.exists(log_file())
+    s.has_log = logged == .Some(true)
+    let last_file = match stopped { .Some(x) => x.open.clone(), .None => kept.file.clone() }
+    let there: Option<bool> = try std.sys.Fs.exists(last_file)
     if args.len() > 0 { s.todo.push(.OpenPath { path: args[0].clone() }) }
-    else if kept.file != "" {
-        let there: Option<bool> = try std.sys.Fs.exists(kept.file)
-        if there == .Some(true) { s.todo.push(.OpenPath { path: kept.file.clone(), how: How { quiet: true } }) }
-    } else if s.tree.root != "" { s.todo.push(.Browse { dir: s.tree.root.clone() }) }
+    else if last_file != "" && last_file != s.shunned && there == .Some(true) { s.todo.push(.OpenPath { path: last_file, how: How { quiet: true } }) }
+    else if s.tree.root != "" { s.todo.push(.Browse { dir: s.tree.root.clone() }) }
     s.scale = kept.scale.to_f32()
     if kept.inside.len() == 2 && kept.place.len() == 5 { s.win_w = kept.inside[0].to_f32(); s.win_h = kept.inside[1].to_f32() }
     // The file is read while Windows makes the window.
@@ -1183,6 +1193,7 @@ priv fn window_loop(args: Vec<str>, move kept: Settings, system: bool, places: P
         }, { _w, s, mut v => draw(s, mut v) }, { mut s, move m, mut c => on(mut s, move m, mut c) })
         if s.drop_copy != "" { drop_edits(s.drop_copy); s.drop_copy = "" }
         if s.drop_drafts { s.drop_drafts = false; for d in s.drafts { drop_edits(d.path) }; s.drafts.clear() }
+        if s.path != said_open { said_open = s.path.clone(); winshell.Guard.opened(s.path); winshell.Guard.on(s.path) }
         if !more || s.quitting { break }
         if !r.is_open(.Main) { continue }
         if (s.screen != .Window) != filled {
@@ -1441,7 +1452,7 @@ priv fn window_loop(args: Vec<str>, move kept: Settings, system: bool, places: P
                         for p in near {
                             let size: Option<std.sys.Stat> = try std.sys.Fs.stat(p)
                             if crew.has_ahead(p) || !read_ahead(p) { continue }
-                            if size is .Some(x) && x.len < AHEAD_LIMIT { let _ = jobs.try_send(.Ahead { s: stand_in(s, p), path: p.clone() }) }
+                            if size is .Some(x) && x.len < AHEAD_LIMIT && p != s.shunned { let _ = jobs.try_send(.Ahead { s: stand_in(s, p), path: p.clone() }) }
                         }
                         if presenting(s) {
                             s.fit = true
@@ -1583,6 +1594,7 @@ priv fn window_loop(args: Vec<str>, move kept: Settings, system: bool, places: P
                 .UpdateGo => {
                     try { winshell.Host.run_setup(setup_file())?; s.quitting = true } catch { e => s.toast = e.text("the update") }
                 }
+                .ShowLog => { try { winshell.Host.reveal(log_file())? } catch { e => s.toast = e.text("the problem log") } }
                 .DefaultApps => { try { winshell.Host.default_apps()? } catch { e => s.toast = e.text("Windows Settings") } }
                 .SetupDone { picked } => {
                     let first = ""

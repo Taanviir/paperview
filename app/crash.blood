@@ -1,0 +1,31 @@
+/// Starting again after Paperview stopped by a fault of its own.
+namespace paperview
+
+/// How it stopped, as `winshell.Guard` passes it on.
+pub struct Stopped {
+    pub pid: u32
+    /// How many times in a row, each within a minute of starting.
+    pub times: u64
+    /// The file that was open.
+    pub open: str
+    /// The file it stopped on.
+    pub on: str
+}
+
+pub fn stopped_of(args: Vec<str>) -> Option<Stopped> {
+    if args.len() != 5 || args[0] != "--after" { return .None }
+    let pid: Option<u64> = try std.num.parse_u64(args[1])
+    let times: Option<u64> = try std.num.parse_u64(args[2])
+    .Some(Stopped { pid: (pid ?? 0).to_u32(), times: times ?? 1, open: args[3].clone(), on: args[4].clone() })
+}
+
+/// The file to leave alone, once starting as it was didn't help.
+pub fn Stopped.shunned(x: Stopped) -> str { if x.times > 1 { x.on.clone() } else { "" } }
+
+pub fn Stopped.said(x: Stopped) -> str {
+    if x.on == "" { return "Paperview stopped and started again." }
+    let name = shorten(base_name(x.on), 40)
+    if x.times > 1 { "Paperview stopped on $name again, so it's left closed." } else { "Paperview stopped on $name and started again." }
+}
+
+pub fn log_file() -> str needs { std.sys.Env } { join(join(home(), "logs"), "problems.log") }

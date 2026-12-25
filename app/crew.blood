@@ -31,6 +31,14 @@ pub enum Job {
     Page { path: str, i: u64, sharp: f32, turn: u64 }
 }
 
+/// The one file a job is about.
+fn Job.path(j: Job) -> str {
+    match j {
+        .Preview { path } | .Open { path, .. } | .Ahead { path, .. } | .Whole { path, .. } | .Page { path, .. } => path.clone()
+        _ => ""
+    }
+}
+
 pub enum Done {
     Icons { run: IconRun }
     Preview { path: str, picture: Option<image.Image> }
@@ -61,11 +69,13 @@ pub fn draw_icons(which: Strip, scale: f32, dark: bool) -> IconRun {
 
 /// Takes jobs until there are no more to come.
 /// `walk` and `dig` say which listing and which search are still wanted.
-pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, places: Places, walk: std.sync.Atomic<u64>, dig: std.sync.Atomic<u64>) needs { std.sys.Fs, std.tasks.Tasks, winshell.Pictures, winshell.Programs } {
+pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, places: Places, walk: std.sync.Atomic<u64>, dig: std.sync.Atomic<u64>) needs { std.sys.Fs, std.tasks.Tasks, winshell.Pictures, winshell.Programs, winshell.Guard } {
     let desk = Desk { places: places.clone() }
     let paper: Option<Paper> = .None
     loop {
+        winshell.Guard.on("")
         let .Ok(job) = try jobs.recv() else { return }
+        winshell.Guard.on(job.path())
         let out: Done = match move job {
             .Icons { which, scale, dark } => .Icons { run: draw_icons(which, scale, dark) }
             .Preview { path } => .Preview { path: path.clone(), picture: desk.preview(path) }
@@ -98,6 +108,7 @@ pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, places: P
                 let hits: Vec<(u64, DeepHit)> = []
                 for f in files {
                     if dig.load(.Relaxed) != run { break }
+                    winshell.Guard.on(f.1)
                     let d = Deep { query: query.clone(), files: [f.1.clone()] }
                     let w = DeepWork {}
                     while dig.load(.Relaxed) == run && d.step(mut w) {}
