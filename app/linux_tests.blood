@@ -1,0 +1,38 @@
+namespace paperview
+
+priv const ROOT: str = "\\\\wsl.localhost\\Ubuntu\\d"
+
+/// Says that the files with "yes" in their name hold the text, as grep would.
+priv layer Programs.Grep: winshell.Programs {
+    fn run(exe: str, args: Vec<str>, input: [u8], wait_ms: u32) -> winshell.Ran fails { winshell.Error } {
+        let parts = std.text.from_utf8_lossy(input).split("\0")
+        let out = ""
+        for i in 0..parts.len() {
+            let line = if i == 0 { parts[i].split("\n")[1].clone() } else { parts[i].clone() }
+            if line.contains("yes") { out.push("$line\0") }
+        }
+        winshell.Ran { status: 0, out: std.bytes.of_str(out) }
+    }
+}
+
+test "files listed by Linux come nearest first, without the folders left out" {
+    let list = "dsrc\0fsrc/b.js\0dsrc/deep\0fsrc/deep/c.js\0dsrc2\0fsrc2/x.js\0fa.txt\0fnow 10:30.md\0"
+    assert read_files(ROOT, Rules {}, list) == [join(ROOT, "a.txt"), join(ROOT, "now 10\u{f03a}30.md"), join(ROOT, "src\\b.js"), join(ROOT, "src2\\x.js"), join(ROOT, "src\\deep\\c.js")]
+    let some = read_files(ROOT, Rules { names: ["src"] }, list)
+    assert some.len() == 3 && some[2] == join(ROOT, "src2\\x.js")
+}
+
+test "of plain files in WSL, only the ones that hold the text are read" {
+    let files: Vec<str> = ["C:\\notes.txt", join(ROOT, "a.docx"), join(ROOT, "photo.png")]
+    for i in 0..30u64 { files.push(join(ROOT, if i % 10 == 4 { "yes$i.txt" } else { "no$i.txt" })) }
+    provide { Programs.Grep } { assert worth_reading(files, "lease") == [0, 1, 7, 17, 27] }
+    // When Linux can't say, every one is read.
+    provide { winshell.Programs.None } { assert worth_reading(files, "lease").len() == 32 }
+}
+
+test "Linux is asked for the part of a text it can be sure of" {
+    assert sure_part("Rent due") == "Rent due"
+    assert sure_part("Müller") == "ller"
+    assert sure_part("عقد الإيجار") == "عقد الإيجار" && sure_part("租约") == "租约"
+    assert sure_part("Договор") == ""
+}

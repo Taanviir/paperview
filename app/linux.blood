@@ -1,0 +1,98 @@
+/// Folders inside WSL, where Linux is asked. Windows reaches the files there one at a time, over a
+/// slow bridge.
+namespace paperview
+
+/// Asking takes longer than reading so few.
+priv const FEW: u64 = 20
+
+/// Prints which of the files hold the text on the first line, and which are in UTF-16, going by their
+/// first two bytes. It ends at once where grep is without these options.
+priv const HOLDING: str = "printf x | grep -laZiF -D skip -e x >/dev/null || exit 9\nexport LC_ALL=C\nIFS= read -r text\nexport text\nxargs -0 sh -c 'grep -laZiF -D skip -e \"$$text\" -- \"$$@\"\nawk \"BEGIN { for (i = 1; i < ARGC; i++) { if ((getline line < ARGV[i]) > 0 && line ~ /^(\\\\377\\\\376|\\\\376\\\\377)/) printf \\\"%s%c\\\", ARGV[i], 0; close(ARGV[i]) } }\" \"$$@\"' sh\n[ $$? -le 123 ]"
+
+/// Every file under a folder, nearest folders first, as `Quick.walk_on` finds them. None when Linux
+/// can't say, or for a folder that isn't in WSL.
+pub fn files_below(root: str, rules: Rules) -> Option<Vec<str>> needs { winshell.Programs } {
+    let .Some((distro, inside)) = winshell.in_wsl(root) else { return .None }
+    let args: Vec<str> = ["-d", distro.clone(), "--cd", inside, "-e", "find", ".", "-mindepth", "1", "(", "-name", ".*", "-o", "-name", "~$$*"]
+    for name in SKIPPED { args.push("-o"); args.push("-type"); args.push("d"); args.push("-name"); args.push(name.clone()) }
+    for a in [")", "-prune", "-o", "-type", "d", "-printf", "d%P\\0", "-o", "-type", "f", "-printf", "f%P\\0"] { args.push(a.clone()) }
+    let got: Option<winshell.Ran> = try winshell.Programs.run("wsl.exe", args, [], 30000)
+    let .Some(ran) = got else { return .None }
+    // It also ends badly over one folder it may not read.
+    if ran.status != 0 && ran.out.is_empty() { return .None }
+    .Some(read_files(root, rules, std.text.from_utf8_lossy(ran.out)))
+}
+
+/// Each name in `list` follows a "d" or an "f", and a folder comes right before what's in it.
+pub fn read_files(root: str, rules: Rules, list: str) -> Vec<str> {
+    let ruled = !rules.paths.is_empty() || !rules.names.is_empty()
+    let left_out: Option<str> = .None
+    let found: Vec<(u64, str)> = []
+    for entry in list.split("\0") {
+        if entry.len() < 2 { continue }
+        if left_out is .Some(dir) { if entry[1..entry.len()].starts_with(dir) { continue } }
+        if entry.starts_with("d") {
+            if ruled && rules.has(join(root, winshell.from_wsl(entry[1..entry.len()]))) { left_out = .Some("${entry[1..entry.len()]}/") }
+            continue
+        }
+        let deep: u64 = 0
+        for i in 1..entry.len() { if entry.byte(i) == '/' { deep += 1 } }
+        found.push((deep, entry[1..entry.len()].clone()))
+    }
+    found.sort_by({ a, b => if a.0 != b.0 { if a.0 < b.0 { .Less } else { .Greater } } else { a.1.cmp(b.1) } })
+    let out: Vec<str> = []
+    for f in found { if out.len() >= MAX_FILES { break }; out.push(join(root, winshell.from_wsl(f.1))) }
+    out
+}
+
+/// The places in `files` worth searching for a text. Of plain text files in WSL, those are the ones
+/// Linux finds it in.
+pub fn worth_reading(files: Vec<str>, query: str) -> Vec<u64> needs { winshell.Programs } {
+    let distro = ""
+    let asked: Vec<(u64, str)> = []
+    let out: Vec<u64> = []
+    for i in 0..files.len() {
+        let kind = kind_of(files[i])
+        if kind == .Image || kind == .Media { continue }
+        let plain = kind == .Text || kind == .Web || kind == .Other || ext_of(files[i]) == "csv" || ext_of(files[i]) == "tsv"
+        if plain {
+            if winshell.in_wsl(files[i]) is .Some((d, inside)) {
+                if distro == "" { distro = d.clone() }
+                if d == distro { asked.push((i, inside.clone())); continue }
+            }
+        }
+        out.push(i)
+    }
+    let text = sure_part(query)
+    let held: Option<Vec<u8>> = if asked.len() < FEW || text.len() < 2 { .None } else { holding(distro, asked, text) }
+    if held is .Some(b) {
+        let places = std.Map.new<str, u64>()
+        for a in asked { places.insert(a.1.clone(), a.0) }
+        for path in std.text.from_utf8_lossy(b).split("\0") {
+            // A file in UTF-16 may come twice.
+            if places.remove(path) is .Some(i) { out.push(i) }
+        }
+    } else { for a in asked { out.push(a.0) } }
+    out.sort()
+    out
+}
+
+priv fn holding(distro: str, asked: Vec<(u64, str)>, text: str) -> Option<Vec<u8>> needs { winshell.Programs } {
+    let input = "$text\n"
+    for a in asked { input.push(a.1); input.push("\0") }
+    let got: Option<winshell.Ran> = try winshell.Programs.run("wsl.exe", ["-d", distro.clone(), "--cd", "/", "-e", "sh", "-c", HOLDING], std.bytes.of_str(input), 60000)
+    let .Some(ran) = got else { return .None }
+    if ran.status == 0 { .Some(ran.out.clone()) } else { .None }
+}
+
+/// The longest piece of a text that any file holding the text has as these same bytes, but for A to Z
+/// in either case. Other letters may have two cases too, or be other bytes in an old Windows file.
+pub fn sure_part(text: str) -> str {
+    let best = ""
+    let now = ""
+    for c in text.chars() {
+        if c < 0x80 || (c >= 0x590 && c < 0x10a0) || (c >= 0x2e80 && c < 0xa640) || (c >= 0xac00 && c < 0xd800) { now.push(std.text.from_scalar(c)) } else { now = "" }
+        if now.len() > best.len() { best = now.clone() }
+    }
+    best
+}

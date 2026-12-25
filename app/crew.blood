@@ -14,8 +14,10 @@ pub enum Job {
     Open { s: State, path: str }
     /// Lists every file under a folder.
     Walk { run: u64, root: str, rules: Rules }
-    /// Searches inside some files, the first of which is number `from`.
-    Dig { run: u64, query: str, from: u64, files: Vec<str> }
+    /// Says which files are worth searching inside, the first of which is number `from`.
+    Sort { run: u64, query: str, from: u64, files: Vec<str> }
+    /// Searches inside some files, each with its number.
+    Dig { run: u64, query: str, files: Vec<(u64, str)> }
     /// Reads a file that may be next, and `Keep` then makes it the open one.
     Ahead { s: State, path: str }
     Keep { file: Opened }
@@ -39,6 +41,7 @@ pub enum Done {
     Changed { news: News }
     Said { said: Said }
     Found { run: u64, files: Vec<str>, last: bool }
+    Sorted { run: u64, worth: Vec<u64> }
     Dug { run: u64, hits: Vec<(u64, DeepHit)> }
     Ahead { file: Opened }
     Git { run: u64, here: str, repos: Vec<Repo> }
@@ -72,6 +75,7 @@ pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, places: P
                 .Open { file: move o }
             }
             .Walk { run, root, rules } => {
+                if files_below(root, rules) is .Some(all) { let _ = done.try_send(.Found { run: run, files: all.clone(), last: true }); continue }
                 let q = start_quick(root, rules)
                 let more = true
                 let sent: u64 = 0
@@ -85,14 +89,19 @@ pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, places: P
                 }
                 .Found { run: run, files: if walk.load(.Relaxed) == run { q.files.clone() } else { [] }, last: true }
             }
-            .Dig { run, query, from, files } => {
+            .Sort { run, query, from, files } => {
+                let worth: Vec<u64> = []
+                if dig.load(.Relaxed) == run { for i in worth_reading(files, query) { worth.push(from + i) } }
+                .Sorted { run: run, worth: worth }
+            }
+            .Dig { run, query, files } => {
                 let hits: Vec<(u64, DeepHit)> = []
-                for i in 0..files.len() {
+                for f in files {
                     if dig.load(.Relaxed) != run { break }
-                    let d = Deep { query: query.clone(), files: [files[i].clone()] }
+                    let d = Deep { query: query.clone(), files: [f.1.clone()] }
                     let w = DeepWork {}
                     while dig.load(.Relaxed) == run && d.step(mut w) {}
-                    for h in d.hits { hits.push((from + i, h.clone())) }
+                    for h in d.hits { hits.push((f.0, h.clone())) }
                 }
                 .Dug { run: run, hits: hits }
             }
