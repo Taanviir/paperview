@@ -12,6 +12,10 @@ build/toolchain/windows-sdk.sh
 
 `workspace.blood` says which version of Blood the project uses.
 
+Run the script again after a change in `build/toolchain/`, since the build uses the copies it makes.
+
+`right-to-left.patch` is there because Blood draws Arabic and Hebrew back to front on Windows ([anomalyco/blood#2076](https://github.com/anomalyco/blood/issues/2076)). The build applies it to Blood's own text file, and stops when it no longer fits. Drop it once Blood has its own fix.
+
 ## Commands
 
 | Command | What it does |
@@ -32,5 +36,5 @@ build/toolchain/windows-sdk.sh
 | `pkg/page`, `paint`, `font`, `layout`, `scancodec` | Pages, and how they turn into pixels. |
 | `pkg/pdfsave` | Writes PDFs, and adds to them. |
 | `pkg/voice` | Read aloud. |
-| `pkg/winshell`, `media`, `webview` | What needs Windows: dialogs, the clipboard and printing, video and music, and web pages. |
+| `pkg/winshell`, `media`, `webview` | What needs Windows: dialogs, the clipboard, printing, running Git and WSL, starting again after a crash, video and music, and web pages. |
 | `build/` | The icon, the build and the installer. |

@@ -1,360 +1,175 @@
 # Using Paperview
 
-## Opening files
+F1 shows every shortcut in the app. This page covers what the shortcuts don't explain.
 
-Paperview opens:
+## What it opens
 
 | Type | Files | Sign and save |
 | --- | --- | --- |
 | Word documents | .docx | Yes |
 | PDFs | .pdf | Yes |
-| PowerPoint slides | .pptx | Export PDF only |
-| Images | PNG, JPG, GIF, WebP, BMP, AVIF, SVG, ICO | Yes |
-| Spreadsheets | .xlsx, .xlsm, .xls, .ods, .csv, .tsv | No, for reading |
-| Text and Markdown | .txt, .md | No, for reading |
-| Web pages | .html, .htm | Export PDF only |
-| Videos | .mp4, .m4v, .mov, .webm, .mkv, .ogv | No, for watching |
-| Music and sound | .mp3, .m4a, .aac, .wav, .flac, .ogg, .opus | No, for listening |
-| Any other text | code, JSON, logs, settings files | No, for reading |
+| Slides | .pptx | As a PDF |
+| Pictures | .png, .jpg, .gif, .webp, .bmp, .avif, .svg, .ico | Yes |
+| Spreadsheets | .xlsx, .xlsm, .xls, .ods, .csv, .tsv | No |
+| Text and Markdown | .txt, .md | No, but you can edit them |
+| Web pages | .html, .htm | No, but you can edit them |
+| Videos | .mp4, .m4v, .mov, .webm, .mkv, .ogv | No |
+| Music | .mp3, .m4a, .aac, .wav, .flac, .ogg, .opus | No |
+| Code, logs, settings | anything that holds text | No, but you can edit them |
 
-Any other file opens as text, with code in its language's colours. Of a big one, the first 2 MB show. A file that holds data instead of text, such as a program or a zip, shows a page saying so, with a button to find it in Explorer. That includes old .doc and .ppt files. Old .xls files do open, since the spreadsheet reader handles them.
+Old .doc and .ppt files don't open.
 
-Press Ctrl+O, or click the folder's name over the file list and pick **Open**, and type a few letters of a folder's name to go there, wherever it is: `hack`, Enter. Several words can come from anywhere in its path, such as `hackathon studio`. It finds folders in your home folder, on Windows and in the WSL distributions you've used, and beside any folder you opened before. Folders you opened before come first.
+Of a very large file, only the start shows: 100 MB of text or code, 5 MB of Markdown, and 2 MB of a type Paperview doesn't know. Files over 1 GB don't open, except videos and music.
 
-Or type a path, and the panel lists what's under it:
+## Finding files
 
-- ↑ and ↓ pick a row, Tab or a click goes into a folder, Enter opens the file or folder.
-- The panel starts on the path you're in, selected. Press Tab or End to carry on from there.
-- Paths can be Windows ones (`C:\Users\me`) or Linux ones (`/home/me`). `~` stands for your home folder. A path copied from Explorer works with its quotes.
-- Click **Windows** or the distribution's name beside the box to see your drives, WSL distributions, usual folders and the ones you opened before.
-- **Browse files…** and **Browse folders…** open the Windows file picker instead.
+Ctrl+P, Ctrl+O or the magnifier opens the search. Before you type, it lists the files and folders you opened last.
 
-You can also drop a file or folder on the window, or use the right-click menu if you [installed it](installing.md).
+- **By name.** Type a few letters of a file or folder. Files come from the open folder. Folders can be anywhere in your Windows home folder, or near a folder you've opened before, in WSL too.
+- **By path.** Type a Windows path such as `C:\Users\me`, or a Linux one such as `/home/me` or `~`. The list shows what's in there. Tab goes into the folder you're on.
+- **Inside files.** Type at least two letters and pick **Search inside files**. It looks in Word documents, slides, sheets, PDFs and text under the open folder. Pick a line to open the file at that place.
+- **With Windows' own window.** **Browse files** and **Browse folders** are at the bottom.
 
-A folder opens with every file in it and its subfolders, grouped by subfolder. Type in the search box over the list, or press Ctrl+Shift+F first, to narrow it. Esc clears the box, and Esc again goes into the list. Hidden and system folders are skipped.
+You can also drop a file or folder on the window.
 
-With a single file open, the sidebar lists the other files in its folder. Click one to switch to it, or step through the list with the arrow keys: ← and → from anywhere, ↑ and ↓ in the list. They skip files in folded folders. Click a folder to [browse it](#browsing-folders), or the arrow beside it to only fold or unfold it. Opening a file unfolds the folders above it.
+Ctrl+F searches the open file. Enter or F3 goes to the next match, and Shift+F3 to the one before.
 
-If you open a file from somewhere else, such as from Explorer, the list changes to that file's folder. Going back to a file from the first folder brings its list back.
+## Going between files
 
-If another program saves the open file, Paperview reloads it within a second or two and keeps your zoom and place. If you've placed a signature or text you haven't saved, it leaves the page alone and tells you, so nothing is lost; save, then press F5. F5 also reads the folder again after files are added or removed.
+One file is open at a time. Each of the last 300 opens again at the page and zoom you left it at.
 
-Paperview reopens where you left it: the same folder and file, or the folder you were browsing. Opening a file or folder from Explorer or the `paperview` command opens that instead.
+- ← and → go to the previous and next file in the folder. When the page is wider than the window, they move it sideways. In a video they skip five seconds.
+- Alt+← and Alt+→, or the mouse's side buttons, go back and forward.
+- Ctrl+Tab goes between your last two files.
 
-### Going between files
+If another program saves the open file, Paperview shows the new version within a couple of seconds.
 
-One file is open at a time, and each keeps its page, zoom and unsaved edits while you're in another. **Ctrl+Tab** flips between the last two. **Ctrl+P** lists the ones you had open lately, and Alt+← and Alt+→ go back and forward. Ctrl+W closes the file.
+## The sidebar
 
-### The top of the window
+Ctrl+B shows or hides it. Drag its edge to make it wider.
 
-The top bar shows the path of the open file, or of the folder you're [browsing](#browsing-folders). Click a part of it to go to that folder, or the arrow to go up. The bar also holds **Edit** for text and code, and **⋯** with everything else, each with its shortcut. **Save** appears once there's something to save. The page number and the zoom show in the page's bottom right corner while you scroll or zoom, then fade. Point at the corner to see them again. Click the page number to go to a page, and the zoom to fit the window or go back to actual size.
+Click a folder to open or close it in the list, and double-click it to see what's in it as large icons. A file's own headings are under **Outline**.
 
-## Getting around
+Click the folder's name at the top to sort by newest, collapse every folder or show hidden ones.
 
-- **Quick open** (Ctrl+P): type a few letters of a file name, in order but not necessarily together, and press Enter. With nothing typed, it lists the files you opened most recently.
-- **Back and forward** (Alt+← and Alt+→, or the mouse's side buttons) go through the files and folders you've been to, as in a browser. Files you only passed with the arrow keys count as one stop.
-- **Search inside files**: in Quick open, type at least two letters and pick **Search inside files** at the end of the list. It searches Word documents, slides, spreadsheets, PDFs, Markdown and text files under the opened folder, and lists each line with a match. Pick one to open the file with Find already on that text. PDFs take longest, so they join the list as they're read.
-- **Find** (Ctrl+F) searches the open document. Enter and Shift+Enter, or F3 and Shift+F3, go to the next and previous match. Esc closes it.
-- **The page number** in the page's corner shows where you are while you scroll. Click it, or press Ctrl+Shift+G, and type a page number to go there.
-- **Each file remembers its place.** Going back to a file opens it at the page and zoom you left it at. The last 300 files are remembered.
-- **Opened files** appear in the jump list of Paperview's taskbar button, if you [installed it](installing.md).
-
-## The file list
-
-Ctrl+B or the button at the top left hides the list and gives the page the whole window. Drag the list's right edge to make it wider; double-click the edge to reset it. Paperview remembers both, and the window's size and place, for next time.
-
-Click the folder's name for the list's options. **Sort by newest** puts the most recently changed files, and the folders holding them, first. **Read the folder again** does what F5 does, and **Fold all folders** closes them all. Point at the name to see the full path and how many files there are.
-
-Right-click a file, or select it and press Shift+F10, for **Open in its usual app** (Word for a .docx, for example; not offered for scripts and programs, which it would run), **Show in Explorer**, **Copy path** and **Rename**. Drag a file from the list or the card view into an email, a chat or Explorer to hand it over.
-
-**Ctrl+I**, or **Details and outline** under **⋯**, opens the details panel: the file's size and dates, what the document says about itself (title, author, when it was written), and its outline. Click an outline entry to go there. PDFs use their bookmarks; Word files and Markdown use their headings.
-
-Click the list, or press Ctrl+Shift+F then ↓, to move through it with the keyboard:
-
-| Keys | In the file list |
-| --- | --- |
-| ↑ ↓, Home, End | Move, showing each file as you reach it. Held down, text and pictures show in passing, and other files where you let go. ← and → do the same |
-| Enter | Browse the folder; again to move into it. On a file, open it |
-| Space | Fold or unfold the folder |
-| → on a folder | Unfold it, then step into it |
-| ← on a folder | Fold it, or go up to its parent |
-| ← → on a file | Previous and next file, as anywhere else |
-| A letter | Jump to the next row starting with it |
-| Shift+F10 or the menu key on a folder | Hide it (as right-click does) |
-
-### Hiding folders
-
-Point at a folder in the list and click the eye to hide it, or select it and press **Ctrl+H**. To hide every folder with that name, right-click it or press **Ctrl+Shift+H**. The name is then hidden anywhere, which suits folders like `dist`, `venv` or `build`. Hidden folders aren't read at all, so hiding a big one also makes its parent open faster.
-
-**Ctrl+Alt+H** shows what's hidden, among the other folders. The eye or Ctrl+H on one puts it back, or on one hidden by name, every folder with that name. After you hide a folder the next row is selected, so you can hide several in a row.
-
-## Pinned folders
-
-Right-click a folder and pick **Pin to sidebar** to keep it as a tile at the top of the sidebar, for places you go to often. It works on folders in the list, on cards, on the name above the list and on the parts of a path. The tile has the folder's first letter, or a sign for Downloads, Documents, Desktop, Pictures, Videos and Music. Point at it for the full name and path.
-
-- Click a pinned folder to go there: the file list and the page both show it. Alt+← goes back to the folder and file you were on.
-- Drop files on it to move them there.
-- Drag it to change its place, or press Ctrl and an arrow key on it.
-- Right-click it for **Unpin**.
-
-Pinned folders also come first in **Move to…** and in the Open panel's list of places.
-
-## Moving files
-
-Any of these moves a file or a folder:
-
-- **Drag** it onto a folder: a card, a row in the list, a [pinned folder](#pinned-folders), or a part of the path at the top.
-- **Cut and paste**: Ctrl+X on it, go to the other folder, then Ctrl+V. The other folder can be anywhere, so Ctrl+O works in between.
-- **Move to…** (Ctrl+M, or the right-click menu): type a few letters of the folder's name and press Enter.
-
-**New folder** (Ctrl+Shift+N, or under **⋯** while browsing) makes one in the folder you're looking at.
-
-To move several at once, select them while browsing: Ctrl+click or Ctrl+Space for one, Shift+click or Shift+arrows for a run, Ctrl+A for all.
-
-**Ctrl+Z** puts back what the last move took, one move at a time, until you close Paperview. A move never replaces anything: if the folder has something with that name, the file stays where it is and Paperview says so. Files with unsaved changes stay too. Between drives, or between Windows and WSL, only files can be moved, not folders.
-
-## Reading aloud
-
-**⋯** and **Read aloud**, or Ctrl+Shift+U, reads a Word, PDF, Markdown or text file to you, in English. It starts at the top of what's in view. Select some text first to hear only that. The sentence and the word being said are marked, and the page follows.
-
-The first time, Paperview asks to download the voice, about 54 MB. After that it works without the internet. The speech is made on your computer, so your files stay there.
-
-The bar at the bottom has the speed, from 0.5 to 3 times, and three voices: Heart, Michael and Emma. Both are remembered. Click any sentence to go on from there.
-
-| Keys | While reading aloud |
-| --- | --- |
-| Space | Pause, or go on |
-| Ctrl+← Ctrl+→ | A sentence back or on |
-| Ctrl+↑ Ctrl+↓ | Faster or slower |
-| Esc | Stop |
-
-It leaves out page numbers, headers and footers that repeat, the dots in a table of contents, and code. A scanned PDF can't be read, since its text is part of the picture.
-
-## Videos and music
-
-A video starts when you click it, and goes on where you stopped the last time. A long recording starts as fast as a short one, since Paperview reads it while it plays. Stepping onto one with the arrow keys, or reopening Paperview, only shows it: press Space to start.
-
-| Key | |
-| --- | --- |
-| Space, or a click on the picture | Play or pause |
-| ← and → | 5 seconds back or on |
-| Ctrl+↑ and Ctrl+↓ | Faster or slower, from 0.5× to 3× |
-| F, or a double-click | Full screen |
-| M | Mute |
-| C | Subtitles on or off |
-
-While one is open, ← and → don't go to the next file. ↑ and ↓ in the file list do.
-
-Subtitles show if a .srt or .vtt file beside the video has its name: `talk.srt` or `talk.en.srt` for `talk.mp4`.
-
-A video pauses when you browse a folder, and music goes on. After another program changes an open video, such as a recording still being made, press F5 to read it again.
-
-Paperview plays what Chromium can. Some videos in newer formats (HEVC) need a graphics card that decodes them, and some .mkv files play without sound. If one can't play, Paperview says so. It doesn't open .avi, .wmv or .flv.
-
-## Comparing two files
-
-**Compare** (Ctrl+D) puts another file beside the open one, to see what changed between two versions of a report or deck. Files with the same name in the folders next to this one's, such as `before\report.docx` beside `after\report.docx`, are offered first.
-
-The older file goes on the left, going by names such as before and after, old and new, or v1 and v2, then by when each was saved. Both scroll and zoom together. Words only in the older file are marked red, words only in the newer one green. The bar at the top counts the changes; F7 and Shift+F7, or its arrows, go to the next and previous one. Esc or × goes back to the one file.
-
-It compares the text, so a change only in a picture or a chart doesn't show.
+- **Pin** a folder from its right-click menu to keep it at the top of the sidebar. Drag pinned folders to change their order.
+- **Hide** a folder with the eye at the end of its row, or with Ctrl+H. Ctrl+Shift+H hides every folder with that name. Ctrl+Alt+H shows hidden folders, and the eye or Ctrl+H puts one back.
 
 ## Browsing folders
 
-Click a folder in the list and what's in it fills the window, like large icons in Explorer. **Ctrl+G** does the same for the open file's folder, and goes back to the file when pressed again. So does Esc. The folder's name at the top of the list shows the whole opened folder.
+Ctrl+G shows the open file's folder as large icons, with previews of pictures, PDFs, documents, slides and text. Press it again to go back to the file. Alt+↑ goes up a folder. **Open this folder** at the top puts the folder you're looking at in the sidebar.
 
-- Folders show how many files they hold. Click one, or press Enter, to go into it. **Alt+↑** or Backspace goes up, and so do the arrow and the path in the top bar. From a file, Alt+↑ goes to its folder. It also goes above the folder you opened. The path shows the nearest folders up there in grey, and a click goes to one. The list on the left stays on the folder you opened; **Open this folder** (Ctrl+Shift+O) puts the one you're looking at in it.
-- Pictures and PDFs show a preview: the picture, or a PDF's first page.
-- Click a file, or press Enter on it, to open it.
-- Type, or press Ctrl+F, to search every file under the opened folder. Outside it, the search covers the folder you're looking at.
-- Point at a folder card and click the eye to hide it, or press Ctrl+H on it.
-- **Show hidden folders** under **⋯**, or Ctrl+Alt+H, also shows the folders you hid and the ones Paperview always skips, such as `.git` and `node_modules`. They have a dashed outline, and you can go into them and open what's there. The eye or Ctrl+H on one you hid puts it back in the list. Paperview remembers the setting. The file list stays as it is, and search doesn't look inside hidden folders.
-- Arrow keys move between cards. Esc clears the search, then goes back to the file.
+## Moving, renaming and deleting
 
-## Zoom
+These work in the sidebar and among the large icons. Ctrl+click and Shift+click pick several files.
 
-A file opens fitted to the window. A single page, such as a picture or a one-page letter, fits whole and sits in the middle. Longer files fit the window's width. Fitting never enlarges a picture past its own pixels, or a document past 150%.
+- **Move** by dragging onto a folder, with Ctrl+X and Ctrl+V, or with Ctrl+M and the folder's name. Ctrl+Z moves them back. Nothing is ever replaced.
+- **Rename** with F2, and make a **new folder** with Ctrl+Shift+N.
+- **Delete** with the Delete key. Files go to the Recycle Bin. WSL and network folders have none, so there Paperview asks first, and then they're gone for good.
 
-Pinch on a touchpad, or hold Ctrl and scroll, to zoom around the pointer. Ctrl+= and Ctrl+- step by 10%. Ctrl+0 or a click on the percentage fits the file again; Ctrl+1 shows it at actual size.
+Drag files out of Paperview to drop them in an email or in Explorer.
 
-## Files in WSL
+## Git
 
-Type a Linux path such as `/home/me` in the [Open panel](#opening-files), or pick the distribution from its list of places.
+In a Git repository, the sidebar colours what changed since the last commit. Each file has a letter: **M** edited, **A** new and added, **U** new and not added, **D** deleted, **R** renamed or moved, **!** in conflict. The button beside the folder's name lists only those files.
 
-You can also open files from a WSL shell, the way `code .` opens VS Code. Link the `paperview` command onto your PATH once, from wherever Paperview lives:
+**Show changes** at the top puts a text file beside how it was, with the unchanged parts folded. Documents, PDFs and slides open in the [comparison](#comparing-two-files) instead.
 
-```bash
-ln -s "/mnt/c/Users/<you>/AppData/Local/Programs/Paperview/resources/wsl/paperview" ~/.local/bin/paperview
-```
+Paperview only looks. It never changes a repository. For repositories in WSL it uses the Git in there. For those on a Windows drive you need Git for Windows.
 
-For the zip, link `Paperview/resources/wsl/paperview` from the folder you extracted it to. Then:
+## Comparing two files
 
-```bash
-paperview .              # the current folder
-paperview reports/       # a folder and its subfolders
-paperview contract.docx  # one file
-```
+Ctrl+D asks for a second file and suggests ones with nearly the same name. It works for documents, PDFs, slides and text.
 
-Run `paperview` on its own, or with `--help`, to see these examples.
+The older file is on the left. Words only it has are red, and words only the newer one has are green. F7 and Shift+F7 go through the changes. Only text is compared, so a changed picture doesn't show.
 
-## Adding a signature
+## Signing and marking up
 
-Pick **Add signature** under **⋯**, then draw with the mouse or a pen, or press **Load image…** to use a scan of your signature. Press **Place** and it lands in the middle of the page you're looking at. Drag it into position and drag the blue corner to resize it.
+The pen at the top opens the tools.
 
-"Save for next time" keeps it on this computer. Saved signatures show at the top the next time you press Signature; click one to place it as it was saved. Up to eight are kept, so initials and a company stamp can sit next to your signature. Hover one and press × to forget it.
+- **Sign.** Draw your signature or load a picture of it. **Keep for next time** saves it on this PC, up to eight of them.
+- **Text** and **Date** add words. The bar at the bottom changes the text, its size and its colour.
+- **Note** and **Highlight** are for PDFs. Other PDF readers show them too. You can also select text and right-click it to highlight.
 
-**Add today's date** adds it as text, written out in full.
+Drag anything you added to move it, and drag a signature's corner to resize it. **On every page** copies a signature or text to the other pages. Delete removes it.
 
-**On every page**, in the bar that appears while an item is selected, puts a copy at the same spot on every other page. That's useful for initials on each page of a contract.
+## Saving, exporting and printing
 
-## Highlights and notes (PDF)
+**Save** (Ctrl+S) writes a copy named `name (signed)` where you choose. The original stays as it was.
 
-Select text in a PDF and press **Highlight** beside the selection. **Add note** under **⋯** adds a sticky note to the page you're looking at; drag it into place. With a highlight or note selected, type its note in the bar that appears. Delete removes it.
+**Export PDF** works on documents, slides, the sheet you're on, pictures, text and web pages. **Print** is Ctrl+Shift+P. Both are behind the three dots.
 
-Save PDF writes them into the PDF as standard highlights and notes, so Edge, Acrobat and other readers show them too. Notes already in a PDF show when you rest the pointer on them.
+Ctrl+R turns a picture or PDF, and saving then keeps the turn.
 
-## Adding text
+## Editing text
 
-Pick **Add text** under **⋯** and type. Drag the text into position. Double-click it to edit it again. While it's selected, a bar at the bottom sets the size and colour.
+**Edit** (Ctrl+E) opens text, code, Markdown and web pages up to 2 MB. **Save** writes the file, and **Done** goes back to reading.
 
-Click an item to select it, and press Delete or the × on it to remove it.
-
-## Saving
-
-| File type | Save | Export PDF |
-| --- | --- | --- |
-| Word document | **Save** writes `name (signed).docx`. The items go in as pictures that float over the page, so they stay put when the file is opened in Word. | Yes |
-| PDF | **Save** writes `name (signed).pdf`: the original PDF with the items drawn on, so its text stays selectable and searchable. | Yes |
-| Image | **Save** writes `name (signed).png` (or .jpg/.webp to match the original) at the picture's full size. SVG drawings are saved as PNG at twice the size shown. | Yes |
-| Slides | No save of their own. Use Export PDF to keep a signed copy. | Yes |
-
-Saving never changes the original file. Text you add is saved as a picture, so it can't be edited as text in Word afterwards.
-
-**Export PDF** (Ctrl+E, or under **⋯**) saves the pages exactly as you see them, items included. For a PDF, Save is better: Export PDF prints the pages as pictures. Use it only for a PDF that is locked against changes, which Save can't write to.
-
-## Editing text, code and Markdown
-
-**Edit** (Ctrl+E) turns a text file into an editor. **Save** (Ctrl+S) writes it, and **Done** (Ctrl+E again) goes back to reading. It works on code, JSON, logs, settings, .txt, .md and .html files up to 2 MB. Word documents, slides, sheets and PDFs can't be edited.
-
-- A dot beside a file's name, in the top bar and the file list, means it has changes you haven't saved. You can open other files meanwhile: each keeps its changes, its undo history and its place. Ctrl+P lists unsaved files first. Closing the file or Paperview asks first.
-- Unsaved changes are copied to Paperview's own folder as you type. After a crash or a power cut, the files open again with your changes in them.
-- Markdown shows a live preview beside the text, which scrolls along. In a narrow window there's only the text.
-- If another program changes a file you're editing, the editor takes the new text over when you had no changes of your own. When you had, it shows yours with the differences marked, and you choose: **Keep mine** or **Take the one on disk**, for the whole file or for each place.
-- Saving changes only what you typed. The file keeps its encoding, its line endings and its last line as they were.
+- Markdown and web pages show the result beside the text, when the window is wide enough.
+- You can open other files before saving. A dot marks the ones with changes, and Paperview asks before it closes them.
+- Unsaved changes are kept on disk while you type, so they come back after a crash.
+- If another program changed the file too, a bar at the top lets you choose **Keep mine** or **Use theirs** for each place, or for all of them.
 
 | Keys | In the editor |
 | --- | --- |
-| Ctrl+F | Find and replace |
-| Ctrl+D | Add a cursor at the next same word |
-| Alt+↑ ↓ | Move the line |
+| Ctrl+D | A cursor at the next same word |
+| Alt+↑ Alt+↓ | Move the line |
 | Ctrl+/ | Comment the line out, or back in |
-| Tab, Shift+Tab | Indent, as the file already does. Press Esc first to move on to the next button instead. |
+| Tab, Shift+Tab | Indent, and back |
 | Alt+Z | Wrap long lines |
-| Ctrl+=, Ctrl+-, Ctrl+0 | Text size |
 
-Paperview's other shortcuts work from the editor too, such as Ctrl+P and Ctrl+B.
+## Code
 
-## Spreadsheets and text
+Code fills the window, with line numbers. Click a number to select its line. Alt+Z wraps long lines while you read, too.
 
-Spreadsheets open with a tab for each sheet, column letters and row numbers, merged cells, column widths and the number formats from the file. In .xlsx and .xlsm files the cells also keep their colours, bold and italic text, borders and alignment, and pale colours go darker in the dark theme. Charts, pictures and colours that depend on a cell's value (conditional formatting) aren't shown. A very large sheet shows its first 5,000 rows.
+## Spreadsheets
 
-Long text wraps instead of making a column very wide. The heading row stays in view as you scroll: the rows frozen in Excel, or the first row that looks like headings.
+Each sheet has a tab at the bottom. Drag the edge of a column's letter to change its width, and double-click it to go back. That doesn't change the file. Select cells and press Ctrl+C to paste them into Excel.
 
-Drag the edge of a column's letter to make the column wider or narrower, and double-click it to go back. This changes only what you see, not the file, and lasts until you close it.
+Charts and pictures in a sheet don't show.
 
-### Web pages
+## Markdown
 
-An HTML file shows as the page it is, with its scripts running. **Show the code** (Ctrl+Shift+V, or under **⋯**) shows its source instead, and Paperview remembers which you prefer. While you edit one, the page shows beside the code and follows what you type. Zoom, Find, Print and Export PDF work on the page, and **Open in browser** opens it in your default browser.
+Paperview draws tables, task lists, footnotes, coloured code, pictures on your PC and Mermaid diagrams. Pictures from the web show as their description.
 
-A page runs apart from Paperview:
+## Web pages
 
-- From your PC it gets only the styles, scripts, pictures, fonts and media in its own folder and below. It can't read other files, not even ones beside it.
-- The internet is off. If the page asks for it, a bar names the sites, and **Allow** turns it on for that file until you close Paperview.
-- It can't use the camera, clipboard or location, download files, or open windows. Links to the web ask first, then open in your browser. A link to a file in the page's folder opens here.
+An HTML file shows as a page. Ctrl+Shift+V shows its code instead.
 
-A page that's part of an app, such as a React project's `index.html`, needs the app's own server and stays empty. Paperview says so.
+The page can use only the files in its own folder. The internet is off until you click **Allow internet**.
 
-Text files show as they are, wrapped at the page edge.
+## Reading aloud
 
-Markdown files show formatted:
+The speaker at the top, or Ctrl+Shift+U, reads the file from what's in view, in English. If you selected text, it starts there. The first time, it downloads a voice. After that it works without the internet, and nothing you read leaves your PC.
 
-- Links to other files open them in Paperview, and links to headings go there.
-- Pictures next to the file show. Pictures on the web show as their description, since a document can't reach the network.
-- Mermaid diagrams are drawn, code is coloured, and task lists show their boxes ticked or not.
-- The settings block some tools put at the top, between `---` lines, shows as a small table.
-- HTML inside a Markdown file shows as text.
+Ctrl+← and Ctrl+→ go a sentence back or on. The bar at the bottom has the speed, from 0.5× to 3×, and three voices. A scanned PDF can't be read aloud, since its words are part of the picture.
 
-You can select and copy text in spreadsheets, text files and PDFs.
+## Videos and music
 
-If you close Paperview or open another file with unsaved items, it asks first.
+They go on from where you stopped. Space or a click pauses, and a double-click or F fills the screen. Ctrl+↑ and Ctrl+↓ change the speed, M mutes and C turns subtitles on or off. Subtitles come from a .srt or .vtt file with the same name as the video.
 
-## Shortcuts
+Paperview plays what Windows can. If it can't play one, it says so.
 
-F1, or **⋯** and **Keyboard shortcuts**, shows these in the app.
+## Presenting
 
-| Keys | Action |
-| --- | --- |
-| Ctrl+O | Open a file or folder |
-| Ctrl+P | Quick open, and search inside files |
-| Ctrl+D | Compare with another file |
-| F7, Shift+F7 | Next and previous change |
-| Ctrl+W | Close the file |
-| Ctrl+Tab | Flip between the last two files |
-| ← → | Previous and next file in the list, or 5 seconds back or on in a [video](#videos-and-music) |
-| Alt+← Alt+→, mouse side buttons | Back and forward |
-| Ctrl+F | Find in the document |
-| F3, Shift+F3 | Next and previous match |
-| Ctrl+Shift+U | Read aloud |
-| Ctrl+Shift+G | Go to page |
-| Ctrl+B | Show or hide the file list |
-| Ctrl+Shift+F | Search the file list |
-| Ctrl+G | Browse the folder, or back to the file |
-| Alt+↑ | Up: the file's folder, then the one it's in |
-| Ctrl+Shift+O | Put the folder you're browsing in the file list |
-| Ctrl+Shift+V | HTML files: the page or its code |
-| Ctrl+Shift+N | New folder |
-| Ctrl+X, Ctrl+V | Move: cut, then paste in another folder |
-| Ctrl+M | Move to a folder picked by name |
-| Ctrl+Z | Undo the last move |
-| Ctrl+H | Hide the selected folder |
-| Ctrl+Shift+H | Hide every folder with the selected folder's name |
-| Ctrl+Alt+H | Show hidden folders, or leave them out again |
-| Ctrl+I | Details and outline |
-| F5 | Read the open file and the folder again |
-| Shift+F5 | Present |
-| Ctrl+=, Ctrl+-, pinch, Ctrl+wheel | Zoom |
-| Ctrl+0 | Fit to the window |
-| Ctrl+1 | Actual size |
-| Ctrl+R, Ctrl+Shift+R | Turn a picture or PDF |
-| F11 | Full screen |
-| Ctrl+S | Save |
-| Ctrl+E | Edit a text file, or export a document as PDF |
-| Ctrl+Shift+P | Print |
-| Delete | Remove the selected item |
-| Esc | Deselect |
+Shift+F5 shows one page at a time on the whole screen. Arrow keys or Space move, and Esc ends it.
+
+## From WSL
+
+Link the `paperview` command once:
+
+```bash
+ln -s "/mnt/c/Users/<you>/AppData/Local/Programs/Paperview Blood/wsl/paperview" ~/.local/bin/paperview
+```
+
+Then `paperview .` opens the current folder, and `paperview contract.docx` opens a file.
+
+## If it crashes
+
+Paperview starts again by itself with the same file open. If it stops again within a minute, it leaves that file closed. **Problem log** in Settings shows what happened. The log stays on your PC, but it can contain file names.
+
+A signature, text or highlight you hadn't saved is lost.
 
 ## What looks different from Office
 
-Pages are drawn by [docx-preview](https://github.com/VolodymyrBaydalka/docxjs), [pptx-renderer](https://github.com/aiden0z/pptx-renderer) and [SheetJS](https://sheetjs.com), not by Office. PDFs are drawn by [PDF.js](https://mozilla.github.io/pdf.js/), the reader built into Firefox, so they look as they should. For Office files, most look the same, but:
-
-- Page breaks in long Word documents can land in different places.
-- A landscape section in a portrait document is shown on a portrait page.
-- Complex slides can differ, such as a chart's legend or the placement of its labels.
-
-## Links in documents
-
-Clicking a web or email link in a document asks first, showing the address, then opens it in your browser or mail app. Any other kind of link does nothing. A document can't load files from your computer or the network. HTML files have [rules of their own](#web-pages).
-
-## Presenting, turning and printing
-
-- **Present** (Shift+F5) fills the screen with one page at a time, as PowerPoint's slide show does. Arrow keys, Space or a click move by page; past the last page they go on to the next file, so a folder of pictures plays as a slideshow. Esc ends it.
-- **Turn** a picture or PDF with Ctrl+R, or Ctrl+Shift+R the other way. Saving a turned picture keeps the turn. Signatures placed on a turned PDF are saved upright as you placed them.
-- **Print** (Ctrl+Shift+P) opens Windows' print dialog, with the pages laid out as Export PDF lays them out.
-
-## Light and dark
-
-Paperview follows Windows' light or dark setting. **Theme** under **⋯** switches between that, light and dark. Word documents, PDFs and slides keep their own white pages; the pages Paperview draws itself, for text, Markdown and spreadsheets, go dark with the rest.
-
-## New versions
-
-See [Updates](installing.md#updates).
+Paperview draws documents itself, so a long Word document can break its pages in other places than Word does, and a complex slide can look a little different.
