@@ -11,6 +11,7 @@ pub struct Desk {
     /// while it's out.
     priv book: Option<layout.Book> = .None
     priv plain: Option<textpage.Plain> = .None
+    priv changes: Option<textpage.Changes> = .None
     /// Its lines are the file's own, which those of JSON that was laid out aren't.
     priv whole_lines: bool = false
     priv table: Option<Table> = .None
@@ -41,6 +42,7 @@ pub fn Desk.clear(mut d: Desk) {
     d.made.clear()
     d.book = .None
     d.plain = .None
+    d.changes = .None
     d.table = .None
     d.deck = .None
     d.starts.clear()
@@ -149,6 +151,28 @@ pub fn Desk.open_text(mut d: Desk, mut s: State, bytes: [u8], path: str) needs {
     }
     s.what = .Text
     d.book_in(move book)
+}
+
+/// Shows a file beside what it was in the last commit. False when they aren't both text.
+pub fn Desk.open_changes(mut d: Desk, mut s: State, before: [u8], now: [u8], path: str, unfolded: Vec<u64>) -> bool needs { std.sys.Fs } {
+    if looks_binary(before) || looks_binary(now) { return false }
+    d.list_fonts()
+    let book = layout.Book.new(d.library.clone())
+    s.code = true
+    s.gutter = 0.0
+    s.code_w = viewer_w(s)
+    d.whole_lines = false
+    let look = if s.dark { textpage.dark() } else { textpage.light() }
+    let c = provide { DiskFonts } { textpage.Changes.open(textpage.decode(before), textpage.decode(now), base_name(path), look, (s.code_w * 0.75).to_f64(), unfolded, mut book) }
+    for i in 0..c.count() {
+        let (w, h) = c.size(i)
+        s.doc.pages.push(page.Page { w: w, h: h })
+        d.lay(mut s, w, h)
+    }
+    d.changes = .Some(move c)
+    s.what = .Text
+    d.book_in(move book)
+    true
 }
 
 priv fn Desk.lay(mut d: Desk, mut s: State, w: f64, h: f64) {
@@ -368,6 +392,7 @@ pub fn Desk.ready(mut d: Desk, mut s: State, i: u64) needs { std.sys.Fs } {
                 d.deck = .Some(move k)
             }
             if d.plain is .Some(p) { s.doc.pages[i] = provide { DiskFonts } { p.page(i, mut b) } }
+            if d.changes is .Some(p) { s.doc.pages[i] = provide { DiskFonts } { p.page(i, mut b) } }
             d.book_in(move b)
         }
     }

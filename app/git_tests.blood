@@ -1,0 +1,109 @@
+namespace paperview
+
+priv const ZERO: str = "0000000000000000000000000000000000000000"
+priv const ID: str = "1111111111111111111111111111111111111111"
+
+test "what Git says is read, letter by letter" {
+    let lines: Vec<str> = [
+        "# branch.oid abc", "# branch.head main"
+        "1 .M N... 100644 100644 100644 $ID $ID src/a b.txt"
+        "1 A. N... 000000 100644 100644 $ZERO $ID new.txt"
+        "1 .D N... 100644 100644 000000 $ID $ID gone.txt"
+        "2 R. N... 100644 100644 100644 $ID $ID R100 to.txt", "from.txt"
+        "u UU N... 100644 100644 100644 100644 $ID $ID $ID clash.txt"
+        "1 .M S.M. 160000 160000 160000 $ID $ID sub"
+        "1 AD N... 000000 100644 000000 $ZERO $ID never.txt"
+        "1 D. N... 100644 000000 000000 $ID $ZERO out.txt"
+        "? out.txt", "? notes/x.md", ""
+    ]
+    let r = read_status("/r", std.text.join(lines, "\0"))
+    let seen = ""
+    for f in r.files { seen.push("${f.letter} ${f.path[3..]}|") }
+    assert seen == "! clash.txt|D gone.txt|A new.txt|U notes/x.md|M out.txt|M src/a b.txt|R to.txt|"
+    assert r.branch == "main" && r.head == "abc" && r.files[1].before == ID && r.files[2].before == ""
+    assert read_status("\\\\wsl.localhost\\U\\r", "? a/b.txt\0").files[0].path == "\\\\wsl.localhost\\U\\r\\a\\b.txt"
+}
+
+test "a repository's own filters are turned off, and the user's are left on" {
+    let list = "global\0filter.lfs.clean\0local\0filter.evil.clean\0local\0core.bare\0worktree\0filter.a.b.process\0"
+    assert own_filters(list) == .Some(["filter.evil.clean=", "filter.evil.smudge=", "filter.evil.process=", "filter.evil.required=false", "filter.a.b.clean=", "filter.a.b.smudge=", "filter.a.b.process=", "filter.a.b.required=false"])
+    assert own_filters("local\0filter.x=y.clean\0").is_none() && own_filters("") == .Some([])
+}
+
+test "repositories are found around and below a folder" {
+    provide { std.sys.MemFs } {
+        for d in ["/w/a/.git", "/w/b/c/.git", "/w/a/src/deep", "/w/node_modules/x/.git"] { std.sys.Fs.make_dir_all(d)? }
+        assert repo_of("/w/a/src/deep") == .Some("/w/a") && repo_of("/w/b").is_none()
+        assert repos_below("/w", Rules {}) == ["/w/a", "/w/b/c"]
+    }
+}
+
+priv const OLD: str = "2222222222222222222222222222222222222222"
+
+priv fn in_repo() -> State {
+    let s = State { win_w: 1100.0, win_h: 760.0, path: "/r/src/a.txt" }
+    s.tree.root = "/r"
+    for (p, dir) in [("/r/src", true), ("/r/z.txt", false)] { s.tree.rows.push(Row { path: p.clone(), name: base_name(p), depth: 0, is_dir: dir }) }
+    let _ = learn(mut s, [Repo { root: "/r", files: [Changed { path: "/r/new.txt", kind: .New, letter: "U" }, Changed { path: "/r/src/a.txt", kind: .Edited, letter: "M", before: OLD }, Changed { path: "/r/src/deep/gone.txt", kind: .Deleted, letter: "D", before: OLD }] }], "/r")
+    s
+}
+
+test "changed files and their folders are marked, and the open one can be shown beside what it was" {
+    let s = in_repo()
+    let .Some(f) = changed_file(s, "/r/src/a.txt") else { assert false; return }
+    assert f.letter == "M" && changed_file(s, "/r/z.txt").is_none()
+    for d in ["/r", "/r/src", "/r/src/deep"] { assert s.git.folders.contains(d) }
+    assert !wants_diff(s, s.path) && has_before(s, s.path) && !has_before(s, "/r/new.txt")
+    send(mut s, .FlipDiff)
+    assert s.todo == [Todo.Reload] && wants_diff(s, s.path)
+    // Told the same again, nothing is drawn again. When it's committed, the open file shows by itself.
+    let rev = s.git.rev
+    assert !learn(mut s, s.git.repos.clone(), "/r") && s.git.rev == rev
+    s.diff = diff_for(s, s.path)
+    assert learn(mut s, [Repo { root: "/r" }], "/r")
+}
+
+test "only the changed files can be listed, the deleted ones too, and the list comes back as it was" {
+    provide { std.sys.MemFs } {
+        let s = in_repo()
+        show_only(mut s, "/r")
+        let names = ""
+        for r in s.tree.rows { names.push("${r.depth}${r.name} ") }
+        assert names == "0src 1deep 2gone.txt 1a.txt 0new.txt "
+        assert s.todo == [Todo.Reload] && wants_diff(s, s.path) && whole_list(s).rows.len() == 2
+        // What's folded stays so when Git is asked again.
+        toggle(mut s.tree, 1)?
+        renew_only(mut s)
+        assert s.tree.rows.len() == 4 && !s.tree.rows[1].open
+        s.todo.clear()
+        s.path = "/r/src/deep/gone.txt"
+        show_only(mut s, "")
+        assert s.git.only == "" && s.tree.rows.len() == 2 && s.todo == [Todo.CloseFile]
+    }
+}
+
+test "a file opens beside what it was, folds open, and one that's gone still shows" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory, winshell.Programs.None } {
+        let s = in_repo()
+        std.sys.Fs.make_dir_all("/r/src")?
+        let now = ""
+        let was = ""
+        for i in 0..60u64 { now.push(if i == 30 { "changed\n" } else { "line $i\n" }); was.push("line $i\n") }
+        std.sys.write_text(s.path, now)?
+        s.git.flip = s.path.clone()
+        let stand = stand_in(s, s.path)
+        // Git isn't there to be asked in a test.
+        if std.mem.take(mut stand.diff) is .Some(d) { d.before = .Some(std.slice.to_vec(std.bytes.of_str(was))); stand.diff = .Some(move d) }
+        let o = open_file(move stand, Desk {}, s.path, "")
+        assert o.s.diff.is_some() && o.s.code && o.s.doc.pages[0].links.len() == 2
+        let desk = Desk {}
+        o.give(mut s, mut desk)
+        send(mut s, .Point { x: 500.0, y: 20.0, clicks: 1 })
+        send(mut s, .PointUp)
+        let .Some(d) = s.diff else { assert false; return }
+        assert d.unfolded == [0] && s.todo.contains(Todo.Reload)
+        // Without the older version it opens as any file does.
+        let plain = open_file(State { path: s.path.clone(), diff: .Some(Diff { root: "/r", id: OLD, kind: .Edited, exe: "" }) }, Desk {}, s.path, "")
+        assert plain.s.diff.is_none() && plain.s.doc.pages.len() > 0
+    }
+}

@@ -1,0 +1,168 @@
+/// What changed in a Git repository since its last commit, and how files were before. It only ever
+/// looks: nothing here writes to a repository.
+///
+/// Git runs programs a repository's own settings name, some of them even to say what changed. A
+/// repository can come from anywhere, so those are turned off, and nothing is downloaded.
+namespace paperview
+
+@derive(Copy, Eq, Show)
+pub enum GitKind { New, Edited, Deleted }
+
+/// `letter` is Git's own for it, and `before` the object that holds the file as it was.
+@derive(Eq)
+pub struct Changed { pub path: str, pub kind: GitKind, pub letter: str, pub before: str = "" }
+
+@derive(Eq)
+pub struct Repo { pub root: str, pub branch: str = "", pub head: str = "", pub files: Vec<Changed> = [] }
+
+priv const MOST_CHANGED: u64 = 2000
+pub const MOST_REPOS: u64 = 30
+priv const WAIT: u32 = 20000
+
+/// The folder with .git that `dir` is in.
+pub fn repo_of(dir: str) -> Option<str> needs { std.sys.Fs } {
+    let at = bare(dir)
+    for _ in 0..64u64 {
+        let there: Option<bool> = try std.sys.Fs.exists(join(at, ".git"))
+        if there == .Some(true) { return .Some(at) }
+        let up = dir_name(at)
+        if up == at || up == "" { break }
+        at = up
+    }
+    .None
+}
+
+/// The repositories a little way below `dir`, itself first.
+pub fn repos_below(dir: str, rules: Rules) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let left: Vec<(str, u64)> = [(dir.clone(), 0)]
+    let i: u64 = 0
+    while i < left.len() && i < 300 && out.len() < MOST_REPOS {
+        let (at, depth) = (left[i].0.clone(), left[i].1)
+        i += 1
+        let got: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(at)
+        let .Some(entries) = got else { continue }
+        for e in entries {
+            if e.name == ".git" { out.push(at.clone()) }
+            else if e.kind == .Dir && depth < 2 && !e.hidden && !skip_name(e.name) && !rules.has(join(at, e.name)) { left.push((join(at, e.name), depth + 1)) }
+        }
+    }
+    out
+}
+
+/// Where Git is on Windows. It's always started by its full path: Windows looks for a program in the
+/// current folder first.
+pub fn find_git() -> str needs { std.sys.Env, std.sys.Fs } {
+    let dirs: Vec<str> = []
+    for d in (std.sys.Env.var("PATH") ?? "").split(";") { if d.contains(":\\") { dirs.push(d.clone()) } }
+    if std.sys.Env.var("ProgramFiles") is .Some(p) { dirs.push("$p\\Git\\cmd") }
+    if std.sys.Env.var("LOCALAPPDATA") is .Some(p) { dirs.push("$p\\Programs\\Git\\cmd") }
+    for d in dirs {
+        let there: Option<bool> = try std.sys.Fs.exists(join(d, "git.exe"))
+        if there == .Some(true) { return join(d, "git.exe") }
+    }
+    ""
+}
+
+/// Runs Git in a repository: the one inside WSL for a folder there, else the one on Windows.
+priv fn run_git(git: str, root: str, args: Vec<str>, off: Vec<str>) -> Vec<u8> needs { winshell.Programs } fails { winshell.Error } {
+    let all: Vec<str> = []
+    let place = winshell.in_wsl(root)
+    if place is .Some(p) { all.push("-d"); all.push(p.0.clone()); all.push("--cd"); all.push(p.1.clone()); all.push("-e"); all.push("git") }
+    else { if git == "" { fail .Missing }; all.push("-C"); all.push(root.clone()) }
+    all.push("--no-optional-locks")
+    for name in ["core.fsmonitor=false", "core.hooksPath=/dev/null", "protocol.allow=never", "protocol.ext.allow=never", "protocol.file.allow=never", "protocol.git.allow=never", "protocol.ssh.allow=never", "protocol.http.allow=never", "protocol.https.allow=never"] { all.push("-c"); all.push(name.clone()) }
+    for x in off { all.push("-c"); all.push(x.clone()) }
+    for a in args { all.push(a.clone()) }
+    let ran = winshell.Programs.run(if place.is_some() { "wsl.exe" } else { git }, all, [], WAIT)?
+    if ran.status != 0 { fail .Failed { code: ran.status } }
+    ran.out.clone()
+}
+
+/// Turns off the filters the repository itself sets up: with an empty command Git skips them. Those in
+/// the user's own settings, such as Git LFS, are theirs to trust. `list` is each setting's scope and
+/// name in turn. None when a filter's name could be taken for something else.
+pub fn own_filters(list: str) -> Option<Vec<str>> {
+    let parts = list.split("\0")
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i + 1 < parts.len() {
+        let scope = parts[i].clone()
+        let name = parts[i + 1].clone()
+        i += 2
+        if (scope != "local" && scope != "worktree") || !name.lower().starts_with("filter.") { continue }
+        let end = name.len()
+        while end > 7 && name.byte(end - 1) != '.' { end -= 1 }
+        if end <= 8 { continue }
+        let driver = name[7..end - 1].clone()
+        for k in 0..driver.len() {
+            let c = driver.byte(k)
+            if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == ' ') { return .None }
+        }
+        for rest in ["clean=", "smudge=", "process=", "required=false"] { let set = "filter.$driver.$rest"; if !out.contains(set) { out.push(set) } }
+    }
+    .Some(out)
+}
+
+/// Asks about one repository. None when Git can't say.
+pub fn ask_repo(git: str, root: str) -> Option<Repo> needs { winshell.Programs } {
+    let set: Option<Vec<u8>> = try run_git(git, root, ["config", "--list", "--show-scope", "--name-only", "-z"], [])
+    let .Some(s) = set else { return .None }
+    let .Some(off) = own_filters(std.text.from_utf8_lossy(s)) else { return .None }
+    let got: Option<Vec<u8>> = try run_git(git, root, ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--ignore-submodules=all"], off)
+    let .Some(b) = got else { return .None }
+    .Some(read_status(root, std.text.from_utf8_lossy(b)))
+}
+
+/// A file as it was in the last commit.
+pub fn before_of(git: str, root: str, id: str) -> Option<Vec<u8>> needs { winshell.Programs } {
+    if id.len() < 40 || id.len() > 64 { return .None }
+    for i in 0..id.len() { let c = id.byte(i); if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return .None } }
+    let got: Option<Vec<u8>> = try run_git(git, root, ["cat-file", "blob", id.clone()], [])
+    got
+}
+
+/// Reads what "git status --porcelain=v2 --branch -z" says.
+pub fn read_status(root: str, text: str) -> Repo {
+    let out = Repo { root: root.clone() }
+    let parts = text.split("\0")
+    let i: u64 = 0
+    while i < parts.len() {
+        let line = parts[i].clone()
+        i += 1
+        if line == "" { continue }
+        if line.starts_with("# branch.oid ") { out.head = line[13..].clone() }
+        if line.starts_with("# branch.head ") { let b = line[14..].clone(); if b != "(detached)" { out.branch = b } }
+        let sort = line.byte(0)
+        if sort == '2' { i += 1 }
+        if sort == '?' {
+            let path = under_root(root, line[2..].clone())
+            let known = false
+            // Taken out of Git, but still there.
+            for f in mut out.files { if f.path == path { f.kind = .Edited; f.letter = "M"; known = true } }
+            if !known { out.files.push(Changed { path: path, kind: .New, letter: "U" }) }
+            continue
+        }
+        let skip: u64 = if sort == '1' { 8 } else if sort == '2' { 9 } else if sort == 'u' { 10 } else { 0 }
+        if skip == 0 { continue }
+        let fields = line.split(" ")
+        // One inside this one is asked about by itself.
+        if fields.len() <= skip || fields[2].starts_with("S") || fields[1].len() < 2 { continue }
+        let path = under_root(root, std.text.join(fields.slice(skip, fields.len()), " "))
+        let before = fields[if sort == 'u' { 8u64 } else { 6u64 }].clone()
+        let is_new = before.replace("0", "") == ""
+        let gone = fields[1].byte(1) == 'D' || (fields[1].byte(0) == 'D' && fields[1].byte(1) == '.')
+        if is_new && gone { continue }
+        let letter = if sort == 'u' { "!" } else if gone { "D" } else if is_new { "A" } else if sort == '2' { "R" } else { "M" }
+        out.files.push(Changed { path: path, kind: if is_new { .New } else if gone { .Deleted } else { .Edited }, letter: letter, before: if is_new { "" } else { before } })
+    }
+    out.files.sort_by { a, b => a.path.cmp(b.path) }
+    out.files.truncate(MOST_CHANGED)
+    out
+}
+
+priv fn under_root(root: str, name: str) -> str {
+    let at = root.clone()
+    for part in name.split("/") { if part != "" { at = join(at, part) } }
+    at
+}

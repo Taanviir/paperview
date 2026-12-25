@@ -53,6 +53,7 @@ priv fn tip_of(key: str, name: str) -> str {
         "dots" => "More"
         "sidebar" => "Sidebar (Ctrl+B)"
         "back" => "Back (Alt+←)"
+        "changed" => "Only changed files"
         "forward" => "Forward (Alt+→)"
         "search" => "Find (Ctrl+F)"
         "sign" => "Mark up"
@@ -138,7 +139,10 @@ priv fn side_id() -> ui.Id { ui.key("win").child("root").child("body").child("si
 priv fn file_row(s: State, mut v: ui.View<Msg>, i: u64, r: Row, target: str, id: ui.Id, l: Look) {
     let current = r.path == s.path
     let on = s.side_focus && (if s.side_on == "" { current } else { s.side_on == r.path })
-    let ink = if current { l.sel_fg } else if r.hidden { l.muted } else { l.text }
+    let mark = changed_file(s, r.path)
+    let tint = match mark { .Some(f) => if f.letter == "!" || f.kind == .Deleted { l.gone } else if f.kind == .New { l.fresh } else { l.edited }, .None => if r.is_dir && s.git.folders.contains(r.path) { l.edited } else { l.text } }
+    let count = if r.is_dir { match repo_at(s, r.path) { .Some(g) => g.files.len(), .None => 0 } } else { 0 }
+    let ink = if mark.is_some() || r.is_dir && s.git.folders.contains(r.path) { tint } else if current { l.sel_fg } else if r.hidden { l.muted } else { l.text }
     let picked = s.side_picked.contains(r.path)
     let st = ui.Style {
         radius: 6.0
@@ -156,8 +160,13 @@ priv fn file_row(s: State, mut v: ui.View<Msg>, i: u64, r: Row, target: str, id:
         }
         file_icon(mut v, "i", if r.is_dir { folder_art(r.open) } else { file_art(r.path) }, l)
         v.text("n", if (s.changed && current) || has_draft(s, r.path) { "${r.name} •" } else { r.name }, text_of_size(mut v, 13.0, ink))
-        if r.is_dir && v.hover_within(id) {
+        if mark is .Some(f) {
             v.space()
+            v.text("letter", f.letter, text_of_size(mut v, 12.0, tint))
+        }
+        if count > 0 || r.is_dir && v.hover_within(id) { v.space() }
+        if count > 0 { v.text("count", "$count", text_of_size(mut v, 12.0, l.edited)) }
+        if r.is_dir && v.hover_within(id) {
             icon(mut v, "eye", 16.0, l.art, .Tools, tool_at(if r.hidden { "eye" } else { "hidden" }))
         }
     }
@@ -215,10 +224,11 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>, l: Look) {
                 v.text("n", name, strong_of(mut v, 13.0, l.text))
                 icon(mut v, "a", 11.0, l.art, .Tools, tool_at("below"))
             }
+            if repo_at(s, if s.git.only != "" { s.git.only } else { s.git.here }) is .Some(g) { if g.files.len() > 0 || s.git.only != "" { v.space(); tool_on(mut v, "changed", "git", s.git.only != "", l, .OnlyChanged) } }
         }
         let (first, end) = side_rows(s)
         if s.tree.rows.is_empty() {
-            v.text("none", "This folder is empty", v.style(ui.Style { font: font(12.5), color: .Some(l.muted), pad: ui.Insets.xy(8.0, 6.0) }))
+            v.text("none", if s.git.only != "" { "Nothing has changed" } else { "This folder is empty" }, v.style(ui.Style { font: font(12.5), color: .Some(l.muted), pad: ui.Insets.xy(8.0, 6.0) }))
             return
         }
         v.stack("tree", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>

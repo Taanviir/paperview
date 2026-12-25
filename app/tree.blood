@@ -4,7 +4,8 @@ namespace paperview
 
 pub struct Row { pub path: str, pub name: str, pub depth: u64, pub is_dir: bool, pub open: bool = false, pub hidden: bool = false, pub time: i64 = 0 }
 
-pub struct Tree { pub root: str = "", pub rows: Vec<Row> = [], pub rules: Rules = Rules {} }
+/// `given` has every file there is, when the list isn't read from the disk.
+pub struct Tree { pub root: str = "", pub rows: Vec<Row> = [], pub rules: Rules = Rules {}, pub given: Option<Vec<str>> = .None }
 
 /// Which folders are left out, and in what order the rest go.
 @derive(std.Json, Eq)
@@ -101,7 +102,7 @@ pub fn toggle(mut t: Tree, at: u64) needs { std.sys.Fs } fails { std.sys.IoError
     if was_open {
         while end < t.rows.len() && t.rows[end].depth > depth { end += 1 }
     }
-    let inside: Vec<Row> = if was_open { [] } else { read_dir(t.rows[at].path.clone(), depth + 1, t.rules, false)? }
+    let inside: Vec<Row> = if was_open { [] } else if t.given is .Some(files) { given_rows(files, t.rows[at].path, depth + 1) } else { read_dir(t.rows[at].path.clone(), depth + 1, t.rules, false)? }
     let after: Vec<Row> = []
     while t.rows.len() > end {
         if t.rows.try_pop() is .Some(row) { after.push(move row) }

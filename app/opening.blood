@@ -38,7 +38,7 @@ pub struct Opened {
 
 /// As much of the window's state as decides how a file is laid out and how large it shows.
 pub fn stand_in(s: State, path: str) -> State {
-    let o = State { path: path.clone(), dark: s.dark, scale: s.scale, win_w: s.win_w, win_h: s.win_h, sidebar: side_shown(s), side_wide: s.side_wide, info: s.info, web_code: s.web_code, as_code: true, wrap_code: s.wrap_code }
+    let o = State { path: path.clone(), dark: s.dark, scale: s.scale, win_w: s.win_w, win_h: s.win_h, sidebar: side_shown(s), side_wide: s.side_wide, info: s.info, web_code: s.web_code, as_code: true, wrap_code: s.wrap_code, diff: diff_for(s, path) }
     // The sidebar only counts when there's a folder in it, and opening a file brings one.
     o.tree.root = if s.tree.root == "" { dir_name(path) } else { s.tree.root.clone() }
     o.sidebar = s.sidebar
@@ -47,11 +47,15 @@ pub fn stand_in(s: State, path: str) -> State {
 }
 
 /// Everything about the window that a file is laid out by.
-pub fn fit_of(s: State) -> str { "${s.win_w} ${s.win_h} ${s.scale} ${s.dark} ${s.sidebar} ${s.side_wide} ${s.info} ${s.web_code} ${s.wrap_code}" }
+pub fn fit_of(s: State) -> str { "${s.win_w} ${s.win_h} ${s.scale} ${s.dark} ${s.sidebar} ${s.side_wide} ${s.info} ${s.web_code} ${s.wrap_code} ${s.git.only} ${s.git.flip} ${s.git.rev}" }
 
 /// Everything that can be done to a file without the window. Trouble ends up in `note`.
-pub fn open_file(move s: State, move desk: Desk, path: str, password: str) -> Opened needs { std.sys.Fs, std.tasks.Tasks, winshell.Pictures } {
+pub fn open_file(move s: State, move desk: Desk, path: str, password: str) -> Opened needs { std.sys.Fs, std.tasks.Tasks, winshell.Pictures, winshell.Programs } {
     let o = Opened { path: path.clone(), s: move s, desk: move desk }
+    if std.mem.take(mut o.s.diff) is .Some(d) {
+        if read_changes(mut o, d, path) { back_to_spot(mut o.s); first_page(mut o); return o }
+        if d.kind == .Deleted { o.s.note = "${base_name(path)} was deleted, and what it held can't be shown."; return o }
+    }
     match kind_of(path) {
         .Image => {
             if read_fitting(path, o.s, 0) is .Some(f) {
@@ -85,14 +89,7 @@ pub fn open_file(move s: State, move desk: Desk, path: str, password: str) -> Op
         }
     }
     back_to_spot(mut o.s)
-    let (first, end) = in_view(o.s, 0.0)
-    if first < end && first < o.s.doc.pages.len() {
-        let sharp = sharp_for(o.s, first)
-        if (o.s.what == .Slides) { o.desk.fine_as(mut o.s, (sharp * 4.0 / 3.0).to_f64()) }
-        o.desk.ready(mut o.s, first)
-        let bits: Option<paint.Bitmap> = try paint.render_page(o.s.doc.pages[first], o.s.doc, mut o.desk.faces, (sharp * 4.0 / 3.0).to_f64())
-        if bits is .Some(b) { o.drawn.push(Drawn { page: first, sharp: sharp, bits: b.clone() }) }
-    }
+    first_page(mut o)
     o
 }
 
@@ -123,6 +120,33 @@ pub fn most_share(w: u32, h: u32) -> f32 { std.f64.min(MAX_ACROSS / std.num.max(
 /// half of a very large one for as long as that will do.
 pub fn share_wanted(l: Leaf, across: f32) -> f32 {
     if (l.w * l.h).to_u64() > ROOMY && across <= l.w * 0.52 { 0.5 } else { most_share(l.w.to_u32(), l.h.to_u32()) }
+}
+
+/// Draws the page that shows first, before the window asks.
+priv fn first_page(mut o: Opened) needs { std.sys.Fs, std.tasks.Tasks } {
+    let (first, end) = in_view(o.s, 0.0)
+    if first < end && first < o.s.doc.pages.len() {
+        let sharp = sharp_for(o.s, first)
+        if (o.s.what == .Slides) { o.desk.fine_as(mut o.s, (sharp * 4.0 / 3.0).to_f64()) }
+        o.desk.ready(mut o.s, first)
+        let bits: Option<paint.Bitmap> = try paint.render_page(o.s.doc.pages[first], o.s.doc, mut o.desk.faces, (sharp * 4.0 / 3.0).to_f64())
+        if bits is .Some(b) { o.drawn.push(Drawn { page: first, sharp: sharp, bits: b.clone() }) }
+    }
+}
+
+/// The most a file may be to show line by line beside what it was.
+priv const MOST_DIFFED: u64 = 2097152
+
+/// The file beside what it was. False when that can't be shown.
+priv fn read_changes(mut o: Opened, given: Diff, path: str) -> bool needs { std.sys.Fs, winshell.Programs } {
+    let d = Diff { root: given.root.clone(), id: given.id.clone(), kind: given.kind, exe: given.exe.clone(), before: given.before.clone(), unfolded: given.unfolded.clone() }
+    if d.before.is_none() { d.before = before_of(d.exe, d.root, d.id) }
+    let now: Option<std.bytes.Bytes> = if d.kind == .Deleted { .Some(std.bytes.Bytes.new()) } else { try std.sys.Fs.read_regular_bounded(path, MOST_DIFFED) }
+    let .Some(a) = d.before else { return false }
+    let .Some(b) = now else { return false }
+    if a.len() > MOST_DIFFED || !o.desk.open_changes(mut o.s, a.view_of(), b.view_of(), path, d.unfolded) { return false }
+    o.s.diff = .Some(move d)
+    true
 }
 
 priv fn read_in(mut desk: Desk, mut s: State, move b: Vec<u8>, path: str, password: str) needs { std.sys.Fs } {
@@ -163,6 +187,7 @@ pub fn Opened.give(mut o: Opened, mut s: State, mut desk: Desk) {
     s.code = o.s.code
     s.gutter = o.s.gutter
     s.code_w = o.s.code_w
+    s.diff = std.mem.take(mut o.s.diff)
     s.what = o.s.what
     s.signable = o.s.signable
     std.mem.swap(mut s.doc, mut o.s.doc)

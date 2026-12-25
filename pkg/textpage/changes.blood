@@ -1,0 +1,304 @@
+/// Two versions of a text side by side, line by line, with long unchanged stretches folded away.
+namespace textpage
+
+/// Lines `from` on, `mine` of them, stand where the file has its own from `their_from` on.
+@derive(Copy, Eq, Show)
+pub struct Clash { pub from: u64, pub mine: u64, pub their_from: u64, pub theirs: u64 }
+
+/// Where two texts differ, by the line.
+pub fn clashes(mine: Vec<str>, theirs: Vec<str>) -> Vec<Clash> {
+    let top: u64 = 0
+    while top < mine.len() && top < theirs.len() && mine[top] == theirs[top] { top += 1 }
+    let end: u64 = 0
+    while end < mine.len() - top && end < theirs.len() - top && mine[mine.len() - 1 - end] == theirs[theirs.len() - 1 - end] { end += 1 }
+    let n = mine.len() - top - end
+    let m = theirs.len() - top - end
+    if n == 0 && m == 0 { return [] }
+    // Comparing every line with every other would take too long, so this is one place.
+    if n * m > 4_000_000 || n == 0 || m == 0 { return [Clash { from: top, mine: n, their_from: top, theirs: m }] }
+    let same = Vec.filled<u32>((n + 1) * (m + 1), 0)
+    for bi in 0..n {
+        let i = n - 1 - bi
+        for bj in 0..m {
+            let j = m - 1 - bj
+            same[i * (m + 1) + j] = if mine[top + i] == theirs[top + j] { same[(i + 1) * (m + 1) + j + 1] + 1 } else { std.num.max(same[(i + 1) * (m + 1) + j], same[i * (m + 1) + j + 1]) }
+        }
+    }
+    let out: Vec<Clash> = []
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < n || j < m {
+        if i < n && j < m && mine[top + i] == theirs[top + j] { i += 1; j += 1; continue }
+        let c = Clash { from: top + i, mine: 0, their_from: top + j, theirs: 0 }
+        while i < n || j < m {
+            if i < n && j < m && mine[top + i] == theirs[top + j] { break }
+            if j >= m || (i < n && same[(i + 1) * (m + 1) + j] >= same[i * (m + 1) + j + 1]) { i += 1; c.mine += 1 } else { j += 1; c.theirs += 1 }
+        }
+        out.push(c)
+    }
+    out
+}
+
+/// Unchanged lines kept around a change, and the fewest worth folding away.
+priv const NEAR: u64 = 3
+priv const FOLD: u64 = 8
+priv const MORE_H: f64 = 28.0
+/// Narrower than this, the two are one over the other.
+priv const NARROW: f64 = 560.0
+
+/// `a` is a line of the old version and `b` one of the new. `mate` is the one it took the place of.
+@derive(Copy)
+priv enum Pair { Lines { a: Option<u64>, b: Option<u64>, changed: bool, mate: Option<u64> }, More { n: u64, key: u64 }, Same }
+
+pub struct Changes {
+    priv a: Vec<str>
+    priv b: Vec<str>
+    priv rows: Vec<Pair>
+    /// The first row of each page, and how high it is.
+    priv starts: Vec<(u64, f64)>
+    priv lex_a: Vec<Option<syntax.Lexer>>
+    priv lex_b: Vec<Option<syntax.Lexer>>
+    priv look: Look
+    priv style: layout.Style
+    priv em: f64
+    priv width: f64
+    priv half: f64
+    priv gutter: f64
+    priv stacked: bool
+}
+
+priv fn lines_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in text.split("\n") { out.push(if l.ends_with("\r") { l[0..l.len() - 1].clone() } else { l.clone() }) }
+    if out.len() > 0 && out[out.len() - 1] == "" { let _ = out.try_pop() }
+    out
+}
+
+/// What the colouring knows at the start of each line.
+priv fn states_of(lines: Vec<str>, name: str) -> Vec<Option<syntax.Lexer>> {
+    let size: u64 = 0
+    for l in lines { size += l.len() + 1 }
+    let lexer: Option<syntax.Lexer> = if size <= MAX_COLORED { lexer_for(extension(name)) } else { .None }
+    let out: Vec<Option<syntax.Lexer>> = []
+    if lexer is .None { return out }
+    let spans: Vec<syntax.Span> = []
+    for l in lines { out.push(lexer); spans.clear(); lex(mut lexer, l, mut spans) }
+    out
+}
+
+/// `open` has the folded stretches to show, by the number in their link.
+pub fn Changes.open(before: str, now: str, name: str, look: Look, width: f64, open: Vec<u64>, mut book: layout.Book) -> Changes needs { layout.FontFiles } {
+    let a = lines_of(before)
+    let b = lines_of(now)
+    let style = layout.Style { family: CODE_FAMILY, size: CODE_SIZE, color: look.text }
+    let em = advance_of(style, mut book)
+    let stacked = width < NARROW
+    let hunks = clashes(a, b)
+    let rows: Vec<Pair> = []
+    if hunks.is_empty() { rows.push(.Same) }
+    let i: u64 = 0
+    let j: u64 = 0
+    for k in 0..=hunks.len() {
+        let last = k == hunks.len()
+        let n = (if last { a.len() } else { hunks[k].from }) - i
+        let head: u64 = if k > 0 { NEAR } else { 0 }
+        let tail: u64 = if last { 0 } else { NEAR }
+        let fold = n >= head + tail + FOLD && !open.contains(k)
+        for d in 0..n {
+            if fold && d == head { rows.push(.More { n: n - head - tail, key: k }) }
+            if fold && d >= head && d < n - tail { continue }
+            rows.push(.Lines { a: .Some(i + d), b: .Some(j + d), changed: false, mate: .None })
+        }
+        i += n
+        j += n
+        if last { break }
+        let h = hunks[k]
+        if stacked {
+            for d in 0..h.mine { rows.push(.Lines { a: .Some(i + d), b: .None, changed: true, mate: if d < h.theirs { .Some(j + d) } else { .None } }) }
+            for d in 0..h.theirs { rows.push(.Lines { a: .None, b: .Some(j + d), changed: true, mate: if d < h.mine { .Some(i + d) } else { .None } }) }
+        } else {
+            for d in 0..std.num.max(h.mine, h.theirs) { rows.push(.Lines { a: if d < h.mine { .Some(i + d) } else { .None }, b: if d < h.theirs { .Some(j + d) } else { .None }, changed: true, mate: .None }) }
+        }
+        i += h.mine
+        j += h.theirs
+    }
+    let c = Changes {
+        lex_a: states_of(a, name), lex_b: states_of(b, name), rows: rows, starts: []
+        look: look.clone(), style: move style, em: em, width: width, stacked: stacked
+        half: if stacked { width } else { width / 2.0 }
+        gutter: (std.num.max(digits_of(std.num.max(a.len(), b.len())), 2) + 3).to_f64() * em
+        a: a, b: b
+    }
+    let from: u64 = 0
+    let y = CODE_TOP
+    let high = std.f64.max(std.f64.min(CODE_AREA / width, PAGE_HEIGHT), 300.0)
+    let starts: Vec<(u64, f64)> = []
+    for k in 0..c.rows.len() {
+        y += c.height_of(k, mut book)
+        if y >= high && k + 1 < c.rows.len() { starts.push((from, y)); from = k + 1; y = 0.0 }
+    }
+    starts.push((from, y + CODE_TOP))
+    c.starts = move starts
+    c
+}
+
+pub fn Changes.count(c: Changes) -> u64 { c.starts.len() }
+pub fn Changes.size(c: Changes, i: u64) -> (f64, f64) { (c.width, if i < c.starts.len() { c.starts[i].1 } else { 0.0 }) }
+
+priv fn Changes.inner(c: Changes) -> f64 { std.f64.max(c.half - c.gutter - c.em, 8.0 * c.em) }
+
+/// A line as it's shown. The rest of one that's far too long is left out.
+priv fn shown_line(l: str) -> view str from { l } { l[0..l.floor_char_boundary(std.num.min(l.len(), LONG_LINE))] }
+
+priv fn Changes.rows_in(c: Changes, l: str, mut book: layout.Book) -> f64 needs { layout.FontFiles } {
+    let line = shown_line(l)
+    if layout.fixed_rows(book, line, std.f64.floor((c.inner() + 0.01) / c.em).to_u64()) is .Some(n) { return n.to_f64() }
+    let one = code_para(c.em * 4.0, CODE_LINE)
+    one.text(line, c.style)
+    layout.set(one, c.inner(), mut book).lines.len().to_f64()
+}
+
+priv fn Changes.height_of(c: Changes, k: u64, mut book: layout.Book) -> f64 needs { layout.FontFiles } {
+    match c.rows[k] {
+        .More { .. } => MORE_H
+        .Same => MORE_H + 8.0
+        .Lines { a, b, .. } => {
+            let most = 1.0f64
+            if a is .Some(i) { most = std.f64.max(most, c.rows_in(c.a[i], mut book)) }
+            if b is .Some(j) { most = std.f64.max(most, c.rows_in(c.b[j], mut book)) }
+            most * CODE_LINE
+        }
+    }
+}
+
+/// Words, spaces and single signs.
+priv fn pieces_of(l: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at < l.len() {
+        let kind = letter_kind(l.byte(at))
+        let end = at + 1
+        while kind != 0 && end < l.len() && letter_kind(l.byte(end)) == kind { end += 1 }
+        out.push(l[at..end].clone())
+        at = end
+    }
+    out
+}
+
+priv fn letter_kind(c: u8) -> u8 {
+    if c == ' ' { return 1 }
+    if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' { return 2 }
+    0
+}
+
+/// The columns that differ between a line and the one that took its place. None when hardly
+/// anything is shared, as then it's another line, or when the letters aren't all as wide.
+priv fn word_marks(was: str, now: str) -> Option<(Vec<(u64, u64)>, Vec<(u64, u64)>)> {
+    if was.len() > 1000 || now.len() > 1000 { return .None }
+    for l in [was.clone(), now.clone()] { for i in 0..l.len() { if l.byte(i) < ' ' || l.byte(i) > 126 { return .None } } }
+    let a = pieces_of(was)
+    let b = pieces_of(now)
+    let gone: Vec<(u64, u64)> = []
+    let fresh: Vec<(u64, u64)> = []
+    let lost: u64 = 0
+    for h in clashes(a, b) {
+        for (words, from, n, first) in [(a.clone(), h.from, h.mine, true), (b.clone(), h.their_from, h.theirs, false)] {
+            let x: u64 = 0
+            for i in 0..from { x += words[i].len() }
+            let end = x
+            for i in from..from + n { end += words[i].len() }
+            if end > x { if first { gone.push((x, end)); lost += end - x } else { fresh.push((x, end)) } }
+        }
+    }
+    if (was.len() - lost) * 10 < std.num.max(was.len(), now.len()) * 4 { return .None }
+    .Some((gone, fresh))
+}
+
+priv struct Tints { gone: svg.Rgba8, gone_word: svg.Rgba8, fresh: svg.Rgba8, fresh_word: svg.Rgba8 }
+
+priv fn tints(look: Look) -> Tints {
+    if look.paper.r < 128 { Tints { gone: hex(0x3a2326), gone_word: hex(0x702f35), fresh: hex(0x1f3426), fresh_word: hex(0x2c5f3b) } }
+    else { Tints { gone: hex(0xffebe9), gone_word: hex(0xffc4bf), fresh: hex(0xe6ffec), fresh_word: hex(0xabf2bc) } }
+}
+
+pub fn Changes.page(c: Changes, i: u64, mut book: layout.Book) -> page.Page needs { layout.FontFiles } {
+    let (w, h) = c.size(i)
+    let out = page.Page { w, h }
+    if i >= c.starts.len() { return out }
+    out.ops.push(fill_rect(0.0, 0.0, w, h, 0.0, c.look.paper))
+    let old = page.Page { w, h }
+    let new = page.Page { w, h }
+    let ink = tints(c.look)
+    let end = if i + 1 < c.starts.len() { c.starts[i + 1].0 } else { c.rows.len() }
+    let y = if i == 0 { CODE_TOP } else { 0.0 }
+    for k in c.starts[i].0..end {
+        let tall = c.height_of(k, mut book)
+        match c.rows[k] {
+            .Same => c.say("The text is the same. Only its line endings or permissions changed.", c.look.muted, y, tall, mut out, mut book)
+            .More { n, key } => {
+                out.ops.push(fill_rect(0.0, y + 2.0, w, tall - 4.0, 0.0, c.look.subtle))
+                c.say(if n == 1 { "Show 1 unchanged line" } else { "Show $n unchanged lines" }, c.look.accent, y, tall, mut out, mut book)
+                out.links.push(page.Link { x: 0.0, y: y, w: w, h: tall, url: "#unfold:$key" })
+            }
+            .Lines { a, b, changed, mate } => {
+                let words: Option<(Vec<(u64, u64)>, Vec<(u64, u64)>)> = if !changed { .None } else if a is .Some(x) && b is .Some(z) { word_marks(c.a[x], c.b[z]) } else if mate is .Some(m) { if a is .Some(x) { word_marks(c.a[x], c.b[m]) } else if b is .Some(z) { word_marks(c.a[m], c.b[z]) } else { .None } } else { .None }
+                if changed && !c.stacked {
+                    if a.is_none() { out.ops.push(fill_rect(0.0, y, c.half, tall, 0.0, c.look.subtle)) }
+                    if b.is_none() { out.ops.push(fill_rect(c.half, y, c.half, tall, 0.0, c.look.subtle)) }
+                }
+                if a is .Some(x) && (changed || !c.stacked) {
+                    if changed { out.ops.push(fill_rect(0.0, y, c.half, tall, 0.0, ink.gone)) }
+                    if words is .Some(m) { for r in m.0 { c.mark(r, 0.0, y, c.a[x].len(), ink.gone_word, mut out) } }
+                    c.line(c.a[x], if x < c.lex_a.len() { c.lex_a[x] } else { .None }, x, 0.0, y, (x * 2).to_u32(), mut old, mut out, mut book)
+                }
+                if !c.stacked { new.ops.push(fill_rect(c.half - 0.4, y, 0.75, tall, 0.0, c.look.line)) }
+                if b is .Some(z) {
+                    let left = if c.stacked { 0.0 } else { c.half }
+                    if changed { out.ops.push(fill_rect(left, y, c.half, tall, 0.0, ink.fresh)) }
+                    if words is .Some(m) { for r in m.1 { c.mark(r, left, y, c.b[z].len(), ink.fresh_word, mut out) } }
+                    c.line(c.b[z], if z < c.lex_b.len() { c.lex_b[z] } else { .None }, z, left, y, (z * 2 + 1).to_u32(), mut new, mut out, mut book)
+                }
+            }
+        }
+        y += tall
+    }
+    out.ops.append_move(std.mem.take(mut old.ops))
+    out.ops.append_move(std.mem.take(mut new.ops))
+    // One version after the other, so that selecting stays in the one it started in.
+    out.spans.append_move(std.mem.take(mut old.spans))
+    out.spans.append_move(std.mem.take(mut new.spans))
+    out
+}
+
+/// Behind the words of a line that changed, where the line takes one row.
+priv fn Changes.mark(c: Changes, r: (u64, u64), left: f64, y: f64, long: u64, color: svg.Rgba8, mut out: page.Page) {
+    if long.to_f64() * c.em > c.inner() { return }
+    out.ops.push(fill_rect(left + c.gutter + r.0.to_f64() * c.em, y, (r.1 - r.0).to_f64() * c.em, CODE_LINE, 0.0, color))
+}
+
+/// A line and its number. The number goes on `under`, which has no words to select.
+priv fn Changes.line(c: Changes, l: str, state: Option<syntax.Lexer>, n: u64, left: f64, y: f64, para: u32, mut out: page.Page, mut under: page.Page, mut book: layout.Book) needs { layout.FontFiles } {
+    let up = half_leading(book, book.pick(CODE_FAMILY, false, false), c.style.size, CODE_LINE)
+    let lexer = state
+    let spans: Vec<syntax.Span> = []
+    let one = code_para(c.em * 4.0, CODE_LINE)
+    add_code(mut lexer, shown_line(l), c.style, c.look, mut spans, mut one)
+    let set = layout.set(one, c.inner(), mut book)
+    let _ = layout.draw(set, 0, set.lines.len(), left + c.gutter, y - up, mut out, .Some(para))
+    let words = "${n + 1}"
+    let small = code_para(c.em, CODE_LINE)
+    small.text(words, layout.Style { size: c.style.size * 0.88, color: c.look.muted, ..c.style.clone() })
+    let number = layout.set(small, 1000.0, mut book)
+    let aside = page.Page { w: out.w, h: out.h }
+    let _ = layout.draw(number, 0, number.lines.len(), left + c.gutter - (words.len().to_f64() * 0.88 + 1.6) * c.em, y - up + 0.9, mut aside, .None)
+    under.ops.append_move(std.mem.take(mut aside.ops))
+}
+
+priv fn Changes.say(c: Changes, text: str, color: svg.Rgba8, y: f64, tall: f64, mut out: page.Page, mut book: layout.Book) needs { layout.FontFiles } {
+    let one = layout.Para { align: .Center }
+    one.text(text, layout.Style { family: "Segoe UI", size: 9.75, color: color })
+    let set = layout.set(one, c.width, mut book)
+    let aside = page.Page { w: out.w, h: out.h }
+    let _ = layout.draw(set, 0, set.lines.len(), 0.0, y + (tall - set.height()) / 2.0, mut aside, .None)
+    out.ops.append_move(std.mem.take(mut aside.ops))
+}

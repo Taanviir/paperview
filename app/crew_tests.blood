@@ -1,6 +1,6 @@
 namespace paperview
 
-priv fn asked(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, move j: Job) -> Option<Done> needs { std.sys.Fs, std.tasks.Tasks, winshell.Pictures } {
+priv fn asked(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, move j: Job) -> Option<Done> needs { std.sys.Fs, std.tasks.Tasks, winshell.Pictures, winshell.Programs } {
     let _ = jobs.try_send(move j)
     std.sync.Channel.close(jobs)
     let one = std.sync.Atomic.new(1u64)
@@ -9,7 +9,7 @@ priv fn asked(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, move j:
 }
 
 test "a file read by the crew shows as if the window had read it, with its first page drawn" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory, winshell.Programs.None } {
         std.sys.Fs.make_dir_all("/d")?
         std.sys.Fs.write_atomic("/d/plan.md", std.bytes.of_str("# Plan\n\nBuy milk.\n").view_of())?
         let s = State { win_w: 1000.0, win_h: 700.0, toast: "Copied." }
@@ -32,7 +32,7 @@ test "a file read by the crew shows as if the window had read it, with its first
 }
 
 test "a file that can't be read says why" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory, winshell.Programs.None } {
         std.sys.Fs.make_dir_all("/d")?
         std.sys.Fs.write_atomic("/d/bad.pdf", std.bytes.of_str("not one").view_of())?
         let o = open_file(stand_in(State {}, "/d/bad.pdf"), Desk {}, "/d/bad.pdf", "")
@@ -43,7 +43,7 @@ test "a file that can't be read says why" {
 }
 
 test "a large picture is shrunk to what shows, and a small one is left alone" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory, winshell.Programs.None } {
         std.sys.Fs.make_dir_all("/d")?
         for (name, side) in [("big", 1600u32), ("small", 200u32)] {
             let img = image.Image { w: side, h: side, pixels: Vec.filled<u8>(side.to_u64() * side.to_u64() * 4, 200) }
@@ -60,7 +60,7 @@ test "a large picture is shrunk to what shows, and a small one is left alone" {
 }
 
 test "a very large picture is only read as large as it shows, until it's looked at closely" {
-    provide { std.sys.MemFs, winshell.Pictures.Memory } {
+    provide { std.sys.MemFs, winshell.Pictures.Memory, winshell.Programs.None } {
         std.sys.write_text("/huge.jpg", "Windows reads this one")?
         let s = stand_in(State { win_w: 1000.0, win_h: 700.0, sidebar: false }, "/huge.jpg")
         let .Some(f) = read_fitting("/huge.jpg", s, 0) else { assert false; return }
@@ -75,7 +75,7 @@ test "a very large picture is only read as large as it shows, until it's looked 
 }
 
 test "a long text shows whole, and the start of one that may be anything" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory, winshell.Programs.None } {
         let line = std.bytes.of_str("a line of text that goes on for a while\n")
         let long: Vec<u8> = Vec.with_capacity<u8>(3000000)
         while long.len() < 2900000 { long.append_copy(line) }
@@ -89,14 +89,14 @@ test "a long text shows whole, and the start of one that may be anything" {
 }
 
 test "the font list is kept until the files change" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory, winshell.Programs.None } {
         let l = read_library(Places { files: ["/f/a.ttf"], index: "/app/fonts.txt" })
         assert l.is_empty() && std.sys.Fs.exists("/app/fonts.txt")?
     }
 }
 
 test "the crew lists files in folders, and searches inside them" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory, winshell.Programs.None } {
         std.sys.Fs.make_dir_all("/d/sub")?
         for i in 0..30u64 { std.sys.write_text("/d/sub/n$i.txt", if i % 10 == 3 { "a\nthe lease\n" } else { "nothing" })? }
         let jobs = std.sync.Channel.unbounded<Job>()
@@ -125,7 +125,7 @@ test "what's found goes in the order of the files, and the one picked stays pick
 }
 
 test "a scan is read about the size it's shown, and again for a closer look" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory, winshell.Programs.None } {
         std.sys.Fs.make_dir_all("/d")?
         let img = image.Image { w: 1600, h: 2000, pixels: Vec.filled<u8>(1600 * 2000 * 4, 190) }
         let doc = page.Doc { pages: [page.Page { w: 400.0, h: 500.0, ops: [.Image { image: 0, m: page.scale(400.0, 500.0), alpha: 1.0 }] }], images: [page.Picture { w: 1600, h: 2000, rgba: img.pixels.clone() }] }
@@ -171,7 +171,7 @@ test "a crowded page drawn on every core looks as it does drawn on one" {
 }
 
 test "code fills the window with its numbers, and a click on one takes the line" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory, winshell.Programs.None } {
         std.sys.write_text("/a.py", "def a():\n    return 1\n")?
         std.sys.write_text("/a.txt", "def a():\n    return 1\n")?
         let s = State { win_w: 1000.0, win_h: 700.0, sidebar: false }

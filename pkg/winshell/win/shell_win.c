@@ -496,50 +496,120 @@ uint32_t pv_shell_erase(const uint16_t *path, size_t path_n) {
     return file_op(OP_ERASE, W(path), path_n, NULL);
 }
 
-// Linux deletes it: seen from Windows, a link in WSL can look like the folder it leads to. The path
-// goes in as data, which nothing reads as an option or takes apart.
-uint32_t pv_shell_wsl_erase(const uint16_t *distro, size_t distro_n, const uint8_t *path, size_t path_n) {
-    NEED(text_ok(distro, distro_n) && path != NULL && path_n > 1u && path_n < 32768u && path[0] == '/' && memchr(path, 0, path_n) == NULL);
-    for (const wchar_t *c = W(distro); *c; c++) NEED(iswalnum(*c) || *c == L'-' || *c == L'_' || *c == L'.');
-    wchar_t dir[MAX_PATH], exe[MAX_PATH + 16], line[1024];
-    UINT dir_n = GetSystemDirectoryW(dir, MAX_PATH);
-    if (dir_n == 0u || dir_n >= MAX_PATH) return ERROR_FILE_NOT_FOUND;
-    if (swprintf_s(exe, MAX_PATH + 16, L"%ls\\wsl.exe", dir) < 0) return ERROR_FILE_NOT_FOUND;
-    if (wcslen(W(distro)) > 200u || swprintf_s(line, 1024, L"wsl.exe -d %ls --cd / -e xargs -0 -r rm -r --", W(distro)) < 0) return ERROR_INVALID_PARAMETER;
+// ---- other programs ----
+
+#define OUTPUT_MAX (64u * 1024u * 1024u)
+static thread_local uint8_t *g_output;
+static thread_local size_t g_output_n;
+
+typedef struct { HANDLE to; const uint8_t *data; size_t n; } Feed;
+
+static DWORD WINAPI feed(LPVOID p) {
+    Feed *f = p;
+    while (f->n > 0u) {
+        DWORD put = 0u;
+        if (!WriteFile(f->to, f->data, f->n > 65536u ? 65536u : (DWORD)f->n, &put, NULL) || put == 0u) break;
+        f->data += put;
+        f->n -= put;
+    }
+    CloseHandle(f->to);
+    return 0u;
+}
+
+// A name without a folder is one of Windows' own programs: looking it up any other way could find
+// one that lies about in the current folder.
+uint32_t pv_shell_run(const uint16_t *exe, size_t exe_n, const uint16_t *line, size_t line_n, const uint8_t *input, size_t input_n, uint32_t wait_ms, uint32_t *status, uint64_t *output_n) {
+    NEED(text_ok(exe, exe_n) && text_ok(line, line_n) && line_n < 32000u && (input != NULL || input_n == 0u) && status != NULL && output_n != NULL);
+    free(g_output);
+    g_output = NULL;
+    g_output_n = 0u;
+    wchar_t full[MAX_PATH * 2];
+    if (wcschr(W(exe), L'\\') != NULL) {
+        if (wcslen(W(exe)) >= MAX_PATH * 2) return ERROR_FILE_NOT_FOUND;
+        wcscpy_s(full, MAX_PATH * 2, W(exe));
+    } else {
+        UINT n = GetSystemDirectoryW(full, MAX_PATH);
+        if (n == 0u || n >= MAX_PATH || swprintf_s(full + n, MAX_PATH, L"\\%ls", W(exe)) < 0) return ERROR_FILE_NOT_FOUND;
+    }
+    wchar_t *own = _wcsdup(W(line));
+    if (own == NULL) return ERROR_NOT_ENOUGH_MEMORY;
     SECURITY_ATTRIBUTES shared = { .nLength = sizeof shared, .bInheritHandle = TRUE };
-    HANDLE in[2] = { NULL, NULL }, none = INVALID_HANDLE_VALUE;
+    HANDLE in[2] = { NULL, NULL }, out[2] = { NULL, NULL };
+    HANDLE none = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &shared, OPEN_EXISTING, 0u, NULL);
     STARTUPINFOEXW start = { .StartupInfo = { .cb = sizeof start, .dwFlags = STARTF_USESTDHANDLES } };
-    PROCESS_INFORMATION child = {0};
+    PROCESS_INFORMATION child = { 0 };
     SIZE_T list_n = 0u;
-    uint32_t code = 0u;
-    if (!CreatePipe(&in[0], &in[1], &shared, 65536u)) return last_error();
-    SetHandleInformation(in[1], HANDLE_FLAG_INHERIT, 0u);
-    none = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &shared, OPEN_EXISTING, 0u, NULL);
-    InitializeProcThreadAttributeList(NULL, 1u, 0u, &list_n);
-    start.lpAttributeList = malloc(list_n);
-    HANDLE given[2] = { in[0], none };
-    bool listed = start.lpAttributeList != NULL && InitializeProcThreadAttributeList(start.lpAttributeList, 1u, 0u, &list_n);
-    if (none == INVALID_HANDLE_VALUE || !listed || !UpdateProcThreadAttribute(start.lpAttributeList, 0u, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, given, sizeof given, NULL, NULL)) code = ERROR_NOT_ENOUGH_MEMORY;
-    start.StartupInfo.hStdInput = in[0];
-    start.StartupInfo.hStdOutput = none;
-    start.StartupInfo.hStdError = none;
-    if (code == 0u && !CreateProcessW(exe, line, NULL, NULL, TRUE, CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, NULL, NULL, &start.StartupInfo, &child)) code = last_error();
+    bool listed = false;
+    uint32_t code = none == INVALID_HANDLE_VALUE || !CreatePipe(&out[0], &out[1], &shared, 65536u) || (input_n > 0u && !CreatePipe(&in[0], &in[1], &shared, 65536u)) ? last_error() : 0u;
     if (code == 0u) {
-        DWORD put = 0u, status = 1u;
-        bool sent = WriteFile(in[1], path, (DWORD)path_n, &put, NULL) && put == path_n && WriteFile(in[1], "", 1u, &put, NULL);
-        CloseHandle(in[1]);
-        in[1] = NULL;
-        if (WaitForSingleObject(child.hProcess, 120000u) != WAIT_OBJECT_0) code = ERROR_TIMEOUT;
-        else if (!sent || !GetExitCodeProcess(child.hProcess, &status) || status != 0u) code = ERROR_ACCESS_DENIED;
+        SetHandleInformation(out[0], HANDLE_FLAG_INHERIT, 0u);
+        if (in[1] != NULL) SetHandleInformation(in[1], HANDLE_FLAG_INHERIT, 0u);
+        start.StartupInfo.hStdInput = input_n > 0u ? in[0] : none;
+        start.StartupInfo.hStdOutput = out[1];
+        start.StartupInfo.hStdError = none;
+        // Only these three: anything else Paperview has open stays its own.
+        HANDLE given[3] = { out[1], none, in[0] };
+        InitializeProcThreadAttributeList(NULL, 1u, 0u, &list_n);
+        start.lpAttributeList = malloc(list_n);
+        listed = start.lpAttributeList != NULL && InitializeProcThreadAttributeList(start.lpAttributeList, 1u, 0u, &list_n);
+        if (!listed || !UpdateProcThreadAttribute(start.lpAttributeList, 0u, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, given, (input_n > 0u ? 3u : 2u) * sizeof(HANDLE), NULL, NULL)) code = ERROR_NOT_ENOUGH_MEMORY;
+    }
+    if (code == 0u && !CreateProcessW(full, own, NULL, NULL, TRUE, CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, NULL, NULL, &start.StartupInfo, &child)) code = last_error();
+    if (in[0] != NULL) CloseHandle(in[0]);
+    if (out[1] != NULL) CloseHandle(out[1]);
+    if (none != INVALID_HANDLE_VALUE) CloseHandle(none);
+    if (code == 0u) {
+        Feed work = { in[1], input, input_n };
+        HANDLE feeder = NULL;
+        if (input_n > 0u) {
+            feeder = CreateThread(NULL, 0u, feed, &work, 0u, NULL);
+            if (feeder == NULL) { CloseHandle(in[1]); code = ERROR_NOT_ENOUGH_MEMORY; }
+            in[1] = NULL;
+        }
+        size_t cap = 0u;
+        ULONGLONG until = GetTickCount64() + wait_ms;
+        while (code == 0u) {
+            DWORD ready = 0u, got = 0u;
+            if (!PeekNamedPipe(out[0], NULL, 0u, NULL, &ready, NULL)) break;
+            if (ready == 0u) {
+                if (GetTickCount64() > until) code = ERROR_TIMEOUT;
+                else Sleep(1u);
+                continue;
+            }
+            if (g_output_n + ready > cap) {
+                cap = (g_output_n + ready) * 2u;
+                uint8_t *more = cap > OUTPUT_MAX * 2u ? NULL : realloc(g_output, cap);
+                if (more == NULL) { code = ERROR_NOT_ENOUGH_MEMORY; break; }
+                g_output = more;
+            }
+            if (!ReadFile(out[0], g_output + g_output_n, ready, &got, NULL)) break;
+            g_output_n += got;
+        }
+        if (code == 0u && WaitForSingleObject(child.hProcess, 5000u) != WAIT_OBJECT_0) code = ERROR_TIMEOUT;
+        if (code != 0u) { TerminateProcess(child.hProcess, 1u); WaitForSingleObject(child.hProcess, 2000u); }
+        DWORD ended = 1u;
+        GetExitCodeProcess(child.hProcess, &ended);
+        *status = ended;
+        if (feeder != NULL) { WaitForSingleObject(feeder, INFINITE); CloseHandle(feeder); }
         CloseHandle(child.hThread);
         CloseHandle(child.hProcess);
     }
+    if (in[1] != NULL) CloseHandle(in[1]);
+    if (out[0] != NULL) CloseHandle(out[0]);
     if (listed) DeleteProcThreadAttributeList(start.lpAttributeList);
     free(start.lpAttributeList);
-    CloseHandle(in[0]);
-    if (in[1] != NULL) CloseHandle(in[1]);
-    if (none != INVALID_HANDLE_VALUE) CloseHandle(none);
+    free(own);
+    *output_n = g_output_n;
     return code;
+}
+
+uint32_t pv_shell_output(uint8_t *out, size_t n) {
+    NEED(n == g_output_n);
+    if (n > 0u) memcpy(out, g_output, n);
+    free(g_output);
+    g_output = NULL;
+    g_output_n = 0u;
+    return 0u;
 }
 
 uint32_t pv_shell_copy_into(const uint16_t *from, size_t from_n, const uint16_t *folder, size_t folder_n) {
@@ -879,13 +949,14 @@ uint32_t pv_shell_frame_set(const int32_t *bar, size_t n) {
 
 // 1 when maximized, 1 when full screen, the button under the mouse, and the one held down.
 uint32_t pv_shell_frame_get(int32_t *out, size_t n) {
-    NEED(n == 4u);
+    NEED(n == 5u);
     HWND w = ui_window();
     if (w == NULL) return ERROR_INVALID_WINDOW_HANDLE;
     out[0] = IsZoomed(w) ? 1 : 0;
     out[1] = own_bar(w) ? 0 : 1;
     out[2] = g_frame_hot;
     out[3] = g_frame_held;
+    out[4] = GetForegroundWindow() == w ? 1 : 0;
     return 0u;
 }
 

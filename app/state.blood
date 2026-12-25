@@ -54,6 +54,10 @@ pub enum Todo {
     DefaultApps
     SetupDone { picked: Vec<u64> }
     CopyImage { path: str }
+    /// Lists only what changed in a repository, or everything again.
+    Only { root: str }
+    /// Compares the open document with the one in the last commit.
+    CompareBefore
 }
 
 /// What the playing file is asked to do.
@@ -143,6 +147,9 @@ pub enum Msg {
     /// The editor is there now, and takes the keyboard.
     EditFocus
     WrapCode
+    /// The open file beside what it was, or by itself again.
+    FlipDiff
+    OnlyChanged
     EditType { text: str }
     EditWatch
     EditTheirs
@@ -468,6 +475,11 @@ pub struct State {
     pub folds: Vec<Folds> = []
     /// Says what's missing when a file is too big to show whole.
     pub short: str = ""
+    pub git: Git = Git {}
+    /// What the open file is shown beside.
+    pub diff: Option<Diff> = .None
+    /// Where to be after the file has been read again.
+    pub keep_scroll: Option<f32> = .None
     /// Each move made, as where things were and are, for undoing.
     pub moves: Vec<Vec<(str, str)>> = []
     pub info: bool = false
@@ -799,6 +811,12 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if act is .Point { .. } { s.held_text = true }
             edit_act(mut s, act)
         }
+        .FlipDiff => {
+            if by_pages(s.path) { if s.compare.is_some() { end_compare(mut s) } else { s.todo.push(.CompareBefore) }; return }
+            s.git.flip = if s.git.flip == s.path { "" } else { s.path.clone() }
+            s.todo.push(.Reload)
+        }
+        .OnlyChanged => s.todo.push(.Only { root: if s.git.only == "" { s.git.here.clone() } else { "" } })
         .WrapCode => {
             if s.edit.is_some() { on(mut s, .Edit { act: .Wrap }, mut cmds); return }
             s.wrap_code = !s.wrap_code
@@ -1847,6 +1865,15 @@ priv fn follow_link(mut s: State, url: str) {
             if n is .Some(k) && k >= 1 && k <= s.leaves.len() { s.scroll = top_of(s, k - 1) - rim(s); settle(mut s) }
             return
         }
+    }
+    if url.starts_with("#unfold:") {
+        let n: Option<u64> = try std.num.parse_u64(url[8..url.len()].clone())
+        if n is .Some(k) && s.diff.is_some() {
+            if std.mem.take(mut s.diff) is .Some(d) { d.unfolded.push(k); s.diff = .Some(move d) }
+            s.keep_scroll = .Some(s.scroll)
+            s.todo.push(.Reload)
+        }
+        return
     }
     if url.starts_with("#") {
         let id = url[1..url.len()].clone()

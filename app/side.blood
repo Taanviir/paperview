@@ -14,8 +14,8 @@ pub fn name_h(s: State) -> f32 { snap(s, 34.0) }
 /// Pinned folders are rows like the rest, with some room after them.
 pub fn pins_h(s: State) -> f32 { if s.pins.is_empty() { 0.0 } else { s.pins.len().to_f32() * row_h(s) + snap(s, 10.0) } }
 
-/// Whether the open file is of a kind that can have headings.
-pub fn has_outline(s: State) -> bool { s.folder.is_none() && s.edit.is_none() && s.doc.pages.len() > 0 && s.what != .Picture && (s.leaves.len() > 1 || (s.what == .Text) && kind_of(s.path) == .Text) }
+/// Whether the open file is of a kind that can have headings. Code has none.
+pub fn has_outline(s: State) -> bool { s.folder.is_none() && s.edit.is_none() && s.doc.pages.len() > 0 && s.what != .Picture && (s.leaves.len() > 1 && !s.code || (s.what == .Text) && kind_of(s.path) == .Text) }
 
 /// The two words over the list: its files, or the headings.
 pub fn seg_h(s: State) -> f32 { if has_outline(s) { snap(s, 38.0) } else { 0.0 } }
@@ -192,17 +192,19 @@ priv const MOST_OPEN: u64 = 60
 
 /// What's open in each folder, with the one that's listed now.
 pub fn folds_now(s: State) -> Vec<Folds> {
-    if s.tree.root == "" { return s.folds.clone() }
-    let now = Folds { dir: s.tree.root.clone() }
-    for r in s.tree.rows { if r.is_dir && r.open && now.open.len() < MOST_OPEN { now.open.push(r.path.clone()) } }
+    let list: view Tree = whole_list(s)
+    if list.root == "" { return s.folds.clone() }
+    let now = Folds { dir: list.root.clone() }
+    for r in list.rows { if r.is_dir && r.open && now.open.len() < MOST_OPEN { now.open.push(r.path.clone()) } }
     let out: Vec<Folds> = [now]
-    for f in s.folds { if f.dir != s.tree.root && out.len() < MOST_FOLDS { out.push(f.clone()) } }
+    for f in s.folds { if f.dir != list.root && out.len() < MOST_FOLDS { out.push(f.clone()) } }
     out
 }
 
 /// Lists another folder, with the folders in it as they were left.
 pub fn show_tree(mut s: State, move t: Tree) needs { std.sys.Fs } {
     s.folds = folds_now(s)
+    leave_only(mut s)
     s.tree = move t
     s.side_picked.clear()
     s.pick_from = ""
@@ -273,6 +275,7 @@ pub fn press_up(mut s: State, mut cmds: ui.Cmds<Msg>) {
             if p.is_dir && p.x > side_w(s) - EYE - 6.0 { on(mut s, .HideFolder { path: p.path.clone() }, mut cmds); return }
             if !p.is_dir { s.todo.push(.OpenPath { path: p.path.clone() }); return }
             if stuck_at(s, p.y - list_top(s)) == .Some(i) { show_row(mut s, i); return }
+            if repo_at(s, p.path) is .Some(g) { if g.files.len() > 0 && p.x > side_w(s) - EYE - 44.0 { s.todo.push(.Only { root: p.path.clone() }); return } }
             // A second click opens again what the first one folded.
             if p.clicks < 2 || !s.tree.rows[i].open { s.todo.push(.Toggle { row: i }) }
             if p.clicks >= 2 { s.todo.push(.Browse { dir: p.path.clone() }) }

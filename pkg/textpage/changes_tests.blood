@@ -1,0 +1,44 @@
+namespace textpage
+
+priv fn numbered(n: u64, odd: u64) -> str {
+    let out = ""
+    for i in 0..n { out.push(if i == odd { "line $i was changed\n" } else { "line $i\n" }) }
+    out
+}
+
+test "what changed shows beside what it was, with the rest folded until it's asked for" {
+    provide { layout.FontFiles.None } {
+        let book = layout.Book.new(font.Library.new())
+        let c = Changes.open(numbered(60, 99), numbered(60, 30), "a.txt", light(), 900.0, [], mut book)
+        // Three lines either side of the change, and two folds.
+        assert c.rows.len() == 9 && c.count() == 1
+        let p = c.page(0, mut book)
+        assert p.links.len() == 2 && p.links[0].url == "#unfold:0"
+        let old = ""
+        let new = ""
+        for s in p.spans { if (s.para ?? 0) % 2 == 0 { old.push(s.text); old.push("|") } else { new.push(s.text); new.push("|") } }
+        assert old.contains("line 30|") && new.contains("line 30 was changed|") && !new.contains("line 26|")
+        let all = Changes.open(numbered(60, 99), numbered(60, 30), "a.txt", light(), 900.0, [0, 1], mut book)
+        assert all.rows.len() == 60
+        // In a narrow window the line that went comes over the one that came.
+        let narrow = Changes.open(numbered(60, 99), numbered(60, 30), "a.txt", light(), 300.0, [], mut book)
+        assert narrow.stacked && narrow.rows.len() == 10
+    }
+}
+
+test "a new file, one that's gone, and the same text twice" {
+    provide { layout.FontFiles.None } {
+        let book = layout.Book.new(font.Library.new())
+        for (a, b) in [("", "x\ny\n"), ("x\ny\n", ""), ("x\r\ny", "x\ny\n"), ("", "")] {
+            let c = Changes.open(a, b, "a.rs", dark(), 900.0, [], mut book)
+            for i in 0..c.count() { let p = c.page(i, mut book); assert p.h > 0.0 }
+            assert (c.rows[0] is .Same) == (lines_of(a) == lines_of(b))
+        }
+    }
+}
+
+test "the words that differ are found, unless it's another line" {
+    let .Some((gone, fresh)) = word_marks("let a = 1", "let bc = 1") else { assert false; return }
+    assert gone == [(4, 5)] && fresh == [(4, 6)]
+    assert word_marks("let a = 1", "return").is_none() && word_marks("é a", "é b").is_none()
+}

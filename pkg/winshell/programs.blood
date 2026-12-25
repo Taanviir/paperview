@@ -1,0 +1,52 @@
+/// Runs other programs out of sight. Any thread may.
+namespace winshell
+
+/// How a program ended, 0 when all went well, and what it printed.
+pub struct Ran { pub status: u32, pub out: Vec<u8> }
+
+pub shareable service Programs {
+    /// `exe` is a full path, or the name of a program of Windows' own. It's stopped after `wait_ms`.
+    fn run(exe: str, args: Vec<str>, input: [u8], wait_ms: u32) -> Ran fails { Error }
+}
+
+pub shareable extern service ProgramShell {
+    fn run(exe: [u16], line: [u16], input: [u8], wait_ms: u32, mut status: u32, mut output: u64) -> u32 = "pv_shell_run"
+    fn output(mut out: [u8]) -> u32 = "pv_shell_output"
+}
+
+pub layer Programs.Live: Programs needs { ProgramShell } {
+    fn run(exe: str, args: Vec<str>, input: [u8], wait_ms: u32) -> Ran fails { Error } {
+        let line = quoted(exe)
+        for a in args { check_text("argument", a, MAX_PATH_UNITS)?; line.push(" "); line.push(quoted(a)) }
+        let status: u32 = 1
+        let n: u64 = 0
+        done(ProgramShell.run(wide(exe), wide(line), input, wait_ms, mut status, mut n))?
+        let out = Vec.filled<u8>(n, 0)
+        done(ProgramShell.output(mut out.slice_mut(0, n)))?
+        Ran { status, out }
+    }
+}
+
+/// No program is there to run.
+pub layer Programs.None: Programs {
+    fn run(exe: str, args: Vec<str>, input: [u8], wait_ms: u32) -> Ran fails { Error } { fail .Missing }
+}
+
+/// An argument the way programs on Windows take a command line apart.
+fn quoted(a: str) -> str {
+    let plain = a != ""
+    for i in 0..a.len() { let c = a.byte(i); if c == ' ' || c == '\t' || c == '"' || c == '\n' { plain = false } }
+    if plain { return a.clone() }
+    let out = "\""
+    let slashes: u64 = 0
+    for c in a.chars() {
+        if c == '\\' { slashes += 1; continue }
+        // Backslashes only mean something else before a quote.
+        for _ in 0..(if c == '"' { slashes * 2 + 1 } else { slashes }) { out.push("\\") }
+        slashes = 0
+        out.push(std.text.from_scalar(c))
+    }
+    for _ in 0..slashes * 2 { out.push("\\") }
+    out.push("\"")
+    out
+}

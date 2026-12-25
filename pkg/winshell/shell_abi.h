@@ -31,8 +31,9 @@ uint32_t pv_shell_drop_folder(const uint16_t *path, size_t path_n);
 uint32_t pv_shell_move(const uint16_t *from, size_t from_n, const uint16_t *to, size_t to_n, uint32_t copy_files);
 uint32_t pv_shell_copy_into(const uint16_t *from, size_t from_n, const uint16_t *folder, size_t folder_n);
 uint32_t pv_shell_erase(const uint16_t *path, size_t path_n);
-// Deletes one file or folder inside WSL for good. `path` is Linux's own, in UTF-8.
-uint32_t pv_shell_wsl_erase(const uint16_t *distro, size_t distro_n, const uint8_t *path, size_t path_n);
+// Runs a program out of sight and waits for it, on any thread. Take what it printed next.
+uint32_t pv_shell_run(const uint16_t *exe, size_t exe_n, const uint16_t *line, size_t line_n, const uint8_t *input, size_t input_n, uint32_t wait_ms, uint32_t *status, uint64_t *output_n);
+uint32_t pv_shell_output(uint8_t *out, size_t n);
 uint32_t pv_shell_recycle(const uint16_t *paths, size_t paths_n);
 uint32_t pv_shell_volume(const uint16_t *path, size_t path_n, uint32_t *kind);
 uint32_t pv_shell_measure(const uint16_t *path, size_t path_n, uint64_t *bytes, uint64_t *items);

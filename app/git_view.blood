@@ -1,0 +1,158 @@
+/// What the window knows of the repositories around the user, and showing only what changed in one.
+namespace paperview
+
+pub struct Git {
+    pub repos: Vec<Repo> = []
+    /// Each changed file's repository and place in it, and the folders those files are in.
+    pub marks: Map<str, (u64, u64)> = Map.new<str, (u64, u64)>()
+    pub folders: Set<str> = Set.new<str>()
+    /// The repository the user is in.
+    pub here: str = ""
+    /// The folder that's listed and the one the user is in, as Git was last asked about them.
+    pub root: str = ""
+    pub place: str = ""
+    pub run: u64 = 0
+    pub busy: bool = false
+    /// Something may have changed since.
+    pub again: bool = true
+    pub at: i64 = 0
+    /// Goes up when what's known changes.
+    pub rev: u64 = 0
+    /// The repository whose changed files are the only ones listed, and the list that's away meanwhile.
+    pub only: str = ""
+    pub full: Option<Tree> = .None
+    /// The file that shows the other way than usual.
+    pub flip: str = ""
+    /// Git on Windows.
+    pub exe: str = ""
+}
+
+/// What a file is shown beside.
+pub struct Diff { pub root: str, pub id: str, pub kind: GitKind, pub exe: str, pub before: Option<Vec<u8>> = .None, pub unfolded: Vec<u64> = [] }
+
+pub fn changed_file(s: State, path: str) -> Option<view Changed> {
+    let .Some(at) = s.git.marks.get_view(path) else { return .None }
+    if at.0 >= s.git.repos.len() || at.1 >= s.git.repos[at.0].files.len() { return .None }
+    s.git.repos[at.0].files.get_view(at.1)
+}
+
+pub fn repo_at(s: State, root: str) -> Option<view Repo> {
+    for i in 0..s.git.repos.len() { if s.git.repos[i].root == root { return s.git.repos.get_view(i) } }
+    .None
+}
+
+/// Whether there's an older version to show it beside.
+pub fn has_before(s: State, path: str) -> bool { match changed_file(s, path) { .Some(f) => f.before != "", .None => false } }
+
+fn by_line(path: str) -> bool { let k = kind_of(path); k == .Text || k == .Web || k == .Other }
+/// The kinds that are compared page by page.
+fn by_pages(path: str) -> bool { let k = kind_of(path); k == .Word || k == .Pdf || k == .Slides }
+
+/// From the list of changes a file opens beside what it was. From the whole list it doesn't, until it's asked for.
+pub fn wants_diff(s: State, path: str) -> bool { by_line(path) && has_before(s, path) && (s.git.only != "") != (s.git.flip == path) }
+
+pub fn diff_for(s: State, path: str) -> Option<Diff> {
+    if !wants_diff(s, path) { return .None }
+    let .Some(at) = s.git.marks.get_view(path) else { return .None }
+    let .Some(f) = changed_file(s, path) else { return .None }
+    let d = Diff { root: s.git.repos[at.0].root.clone(), id: f.before.clone(), kind: f.kind, exe: s.git.exe.clone() }
+    // Read once, while the file stays open.
+    if path == s.path { if s.diff is .Some(now) { if now.id == d.id { d.before = now.before.clone(); d.unfolded = now.unfolded.clone() } } }
+    .Some(d)
+}
+
+/// Takes in what Git said. True when that changes how the open file shows.
+pub fn learn(mut s: State, repos: Vec<Repo>, here: str) -> bool {
+    let same = s.git.here == here && s.git.repos.len() == repos.len()
+    if same { for i in 0..repos.len() { if repos[i] != s.git.repos[i] { same = false; break } } }
+    if same { return false }
+    s.git.repos = repos.clone()
+    s.git.here = here.clone()
+    s.git.rev += 1
+    s.git.marks = Map.new<str, (u64, u64)>()
+    s.git.folders = Set.new<str>()
+    for i in 0..repos.len() {
+        for k in 0..repos[i].files.len() {
+            let path = repos[i].files[k].path.clone()
+            let dir = dir_name(path)
+            while (dir == repos[i].root || is_inside(dir, repos[i].root)) && s.git.folders.insert(dir.clone()) { dir = dir_name(dir) }
+            s.git.marks.insert(move path, (i, k))
+        }
+    }
+    if s.path == "" || s.edit.is_some() || s.changed || s.what == .Picture { return false }
+    let want = match diff_for(s, s.path) { .Some(d) => d.id.clone(), .None => "" }
+    let now = match s.diff { .Some(d) => d.id.clone(), .None => "" }
+    want != now
+}
+
+/// The rows right in `dir`, from the paths of all the files there are.
+pub fn given_rows(files: Vec<str>, dir: str, depth: u64) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let from = if dir.ends_with("/") || dir.ends_with("\\") { dir.len() } else { dir.len() + 1 }
+    for f in files {
+        if !is_inside(f, dir) { continue }
+        let end = from
+        while end < f.len() && f.byte(end) != '/' && f.byte(end) != '\\' { end += 1 }
+        let path = f[0..end].clone()
+        let is_dir = end < f.len()
+        // Files come in order, so those of one folder are together.
+        if is_dir && rows.len() > 0 && rows[rows.len() - 1].path == path { continue }
+        rows.push(Row { path: path.clone(), name: f[from..end].clone(), depth: depth, is_dir: is_dir })
+    }
+    rows.sort_by({ a, b => if a.is_dir != b.is_dir { if a.is_dir { std.Ordering.Less } else { std.Ordering.Greater } } else { name_order(a.name, b.name) } })
+    rows
+}
+
+/// The changed files of a repository in their folders, all open but those in `folded`.
+priv fn changed_tree(r: Repo, rules: Rules, folded: Vec<str>) -> Tree needs { std.sys.Fs } {
+    let files: Vec<str> = []
+    for f in r.files { files.push(f.path.clone()) }
+    let t = Tree { root: r.root.clone(), rows: given_rows(files, r.root, 0), rules: rules.clone(), given: .Some(files) }
+    let i: u64 = 0
+    while i < t.rows.len() { if t.rows[i].is_dir && !t.rows[i].open && !folded.contains(t.rows[i].path) { let _: Option<()> = try toggle(mut t, i) }; i += 1 }
+    t
+}
+
+/// Lists only what changed in a repository, or all files again for "".
+pub fn show_only(mut s: State, root: str) needs { std.sys.Fs } {
+    if root == "" {
+        if s.git.only == "" { return }
+        leave_only(mut s)
+        s.git.flip = ""
+        // One that was deleted only shows from there.
+        if s.path != "" { s.todo.push(if (match changed_file(s, s.path) { .Some(f) => f.kind == .Deleted, .None => false }) { Todo.CloseFile } else if s.diff.is_some() { .Reload } else { return }) }
+        return
+    }
+    let .Some(r) = repo_at(s, root) else { return }
+    let t = changed_tree(r, s.tree.rules, [])
+    if s.git.only == "" { s.git.full = .Some(std.mem.replace(mut s.tree, Tree {})) }
+    s.tree = move t
+    s.git.only = root.clone()
+    s.git.flip = ""
+    s.side_scroll = 0.0
+    s.side_picked.clear()
+    if s.edit.is_some() || s.changed { return }
+    if s.path != "" && changed_file(s, s.path).is_some() { s.folder = .None; if s.diff.is_none() { s.todo.push(.Reload) }; return }
+    for row in s.tree.rows { if !row.is_dir { s.todo.push(.OpenPath { path: row.path.clone() }); return } }
+}
+
+pub fn leave_only(mut s: State) {
+    s.git.only = ""
+    if std.mem.take(mut s.git.full) is .Some(t) { s.tree = move t; s.side_scroll = 0.0; s.side_picked.clear() }
+}
+
+/// The list of changes made again from what's known now.
+pub fn renew_only(mut s: State) needs { std.sys.Fs } {
+    let folded: Vec<str> = []
+    for r in s.tree.rows { if r.is_dir && !r.open { folded.push(r.path.clone()) } }
+    let made: Option<Tree> = match repo_at(s, s.git.only) { .Some(r) => .Some(changed_tree(r, s.tree.rules, folded)), .None => .None }
+    if made is .Some(t) { s.tree = t.clone(); settle_side(mut s) } else { leave_only(mut s) }
+}
+
+/// The list as it is when all files are in it.
+pub fn whole_list(s: State) -> view Tree from { s } { match s.git.full { .Some(t) => t, .None => s.tree } }
+
+/// Says what a file's letter means.
+pub fn change_in_words(f: Changed) -> str {
+    match f.letter { "U" => "New, not added to Git yet", "A" => "New, added to Git", "M" => "Edited", "R" => "Renamed or moved", "D" => "Deleted", _ => "In conflict" }
+}

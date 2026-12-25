@@ -21,6 +21,11 @@ pub fn findable(s: State) -> bool { s.folder.is_none() && (s.doc.pages.len() > 0
 /// Whether there are words that can be read out.
 priv fn readable(s: State) -> bool { s.folder.is_none() && s.doc.pages.len() > 0 && s.what != .Picture && s.edit.is_none() && s.web.is_none() }
 
+priv fn gone_file(s: State) -> bool { match changed_file(s, s.path) { .Some(f) => f.kind == .Deleted, .None => false } }
+
+/// Whether the open file can be shown beside what it was.
+priv fn shows_changes(s: State) -> bool { s.folder.is_none() && s.edit.is_none() && has_before(s, s.path) && !gone_file(s) && (by_line(s.path) || by_pages(s.path)) }
+
 /// What the bar says about a new version, when there's room.
 priv fn news_word(s: State) -> str {
     if s.win_w < 860.0 { return "" }
@@ -39,6 +44,7 @@ priv fn right_start(s: State) -> f32 {
         if s.signable { w += TOOL_W + TOOL_GAP }
         if s.changed { words.push("Save") }
         if (s.what == .Text) || s.web.is_some() { words.push("Done") }
+        if shows_changes(s) { words.push("Show changes") }
     }
     if news_word(s) != "" { words.push(news_word(s)) }
     for t in words { w += letters_in(t).to_f32() * 7.5 + 32.0 }
@@ -101,7 +107,8 @@ priv fn right_tools(s: State, mut v: ui.View<Msg>, l: Look) {
         if f.dir != s.tree.root { word(mut v, "here", "Open this folder", l, .OpenHere { dir: f.dir.clone() }) }
     } else {
         if s.changed { primary(mut v, "save", "Save", l, .Save) }
-        if (s.what == .Text) || s.web.is_some() { word(mut v, "edit", if s.edit.is_some() { "Done" } else { "Edit" }, l, .EditToggle) }
+        if shows_changes(s) { word(mut v, "diff", if s.diff.is_some() || s.compare.is_some() { "Show file" } else { "Show changes" }, l, .FlipDiff) }
+        if (s.what == .Text && !gone_file(s)) || s.web.is_some() { word(mut v, "edit", if s.edit.is_some() { "Done" } else { "Edit" }, l, .EditToggle) }
     }
     let news = news_word(s)
     if news != "" { word(mut v, "news", news, l, .Settings) }

@@ -52,4 +52,5 @@ uint32_t pv_shell_icon_px(uint64_t window, uint32_t big) { (void)window; (void)b
 uint32_t pv_shell_set_icon(uint64_t window, uint32_t big, uint32_t px, const uint8_t *image, size_t n) { (void)window; (void)big; (void)px; (void)image; (void)n; return PV_UNSUPPORTED; }
 uint32_t pv_shell_fetch(const uint16_t *url, size_t url_n, const uint16_t *path, size_t path_n) { (void)url; (void)url_n; (void)path; (void)path_n; return PV_UNSUPPORTED; }
 uint32_t pv_shell_fetched(void) { return PV_UNSUPPORTED; }
-uint32_t pv_shell_wsl_erase(const uint16_t *distro, size_t distro_n, const uint8_t *path, size_t path_n) { (void)distro; (void)distro_n; (void)path; (void)path_n; return PV_UNSUPPORTED; }
+uint32_t pv_shell_run(const uint16_t *exe, size_t exe_n, const uint16_t *line, size_t line_n, const uint8_t *input, size_t input_n, uint32_t wait_ms, uint32_t *status, uint64_t *output_n) { (void)exe; (void)exe_n; (void)line; (void)line_n; (void)input; (void)input_n; (void)wait_ms; (void)status; (void)output_n; return PV_UNSUPPORTED; }
+uint32_t pv_shell_output(uint8_t *out, size_t n) { (void)out; (void)n; return PV_UNSUPPORTED; }

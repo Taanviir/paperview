@@ -53,6 +53,7 @@ priv fn close_file(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk)
     s.whole = false
     s.short = ""
     s.code = false
+    s.diff = .None
     s.signable = false
     s.turn = 0
     s.notes.clear()
@@ -91,15 +92,16 @@ priv fn release(mut r: ui.app.Runner<Win, Msg>, id: ui.ImageId) needs { ui.Windo
     let _ = r.with_window(.Main, { mut w => w.release_image(id) })
 }
 
-priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, path: str, password: str, how: How, move ready: Option<Opened>) needs { std.sys.Fs, std.tasks.Tasks, ui.WindowHost, media.Player, webview.Host, winshell.Host, winshell.Pictures } {
+priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, path: str, password: str, how: How, move ready: Option<Opened>) needs { std.sys.Fs, std.tasks.Tasks, ui.WindowHost, media.Player, webview.Host, winshell.Host, winshell.Pictures, winshell.Programs } {
+    let gone = match changed_file(s, path) { .Some(f) => f.kind == .Deleted, .None => false }
     try {
-        if std.sys.Fs.stat(path)?.kind == .Dir {
+        if gone {} else if std.sys.Fs.stat(path)?.kind == .Dir {
             show_tree(mut s, open_tree(bare(path), s.tree.rules)?)
             note_folder(mut s, bare(path))
             s.todo.push(.Browse { dir: s.tree.root.clone() })
             return
         }
-        if row_of(s.tree, path) is .None {
+        if row_of(s.tree, path) is .None && !gone {
             uncover(mut s.tree, path)?
             if row_of(s.tree, path) is .None && !is_inside(path, s.tree.root) { show_tree(mut s, open_tree(dir_name(path), s.tree.rules)?); note_folder(mut s, s.tree.root.clone()) }
         }
@@ -108,10 +110,12 @@ priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, 
     free_cards(mut s)
     s.folder = .None
     s.sheet = .None
+    // Which folds are open goes with the file that's closed.
+    let stand = stand_in(s, path)
     close_file(mut s, mut r, mut desk)
     s.path = path.clone()
     let pages = webview.Host.available()
-    let o = match move ready { .Some(x) => x, .None => open_file(stand_in(s, path), Desk { places: desk.places.clone(), library: desk.library.clone() }, path, password) }
+    let o = match move ready { .Some(x) => x, .None => open_file(move stand, Desk { places: desk.places.clone(), library: desk.library.clone() }, path, password) }
     o.give(mut s, mut desk)
     s.paging = .None
     s.side_over = false
@@ -390,6 +394,8 @@ pub fn stamp_of(path: str) -> str needs { std.sys.Fs } {
 
 /// Lists the open folder again, with the same folders open in it.
 priv fn reread_tree(mut s: State) needs { std.sys.Fs } {
+    s.git.again = true
+    if s.git.only != "" { renew_only(mut s); return }
     if s.tree.root == "" { return }
     let open: Vec<str> = []
     for r in s.tree.rows { if r.is_dir && r.open { open.push(r.path.clone()) } }
@@ -400,6 +406,30 @@ priv fn reread_tree(mut s: State) needs { std.sys.Fs } {
     }
     s.tree = move t
     settle_side(mut s)
+}
+
+priv fn keep_before(to: str, b: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir_name(to))?
+    std.sys.Fs.write_atomic(to, b.view_of())?
+}
+
+/// Asks Git again when the user has gone elsewhere, come back, or changed something.
+priv fn follow_git(mut s: State, jobs: std.sync.Channel<Job>) needs { std.sys.Clock } {
+    let root = whole_list(s).root.clone()
+    let place = if s.folder is .Some(f) { f.dir.clone() } else if s.path != "" { dir_name(s.path) } else { root.clone() }
+    if s.git.busy || root == "" && place == "" { return }
+    let moved = root != s.git.root || place != s.git.place
+    let now = std.sys.Clock.wall().ns
+    if !moved && !(s.git.again && now - s.git.at > 1000000000) { return }
+    // In the same repository and the same list, only where the user is differs.
+    if moved && !s.git.again && root == s.git.root && s.git.here != "" && (place == s.git.here || is_inside(place, s.git.here)) { s.git.place = place; return }
+    s.git.root = root.clone()
+    s.git.place = place.clone()
+    s.git.again = false
+    s.git.busy = true
+    s.git.at = now
+    s.git.run += 1
+    let _ = jobs.try_send(.Git { run: s.git.run, exe: s.git.exe.clone(), root: root, place: place, rules: s.tree.rules.clone() })
 }
 
 priv fn note_folder(mut s: State, dir: str) {
@@ -419,7 +449,7 @@ priv fn go_to(mut s: State, given: str) needs { std.sys.Fs } {
 }
 
 /// Lays another file out beside the open one and marks the words that differ.
-priv fn start_compare(mut s: State, mut desk: Desk, mut second: Desk, path: str) needs { std.sys.Fs, winshell.Host } {
+priv fn start_compare(mut s: State, mut desk: Desk, mut second: Desk, path: str) needs { std.sys.Env, std.sys.Fs, winshell.Host } {
     second.clear()
     let o = State { path: path.clone(), sidebar: false, dark: s.dark, scale: s.scale, passive: true, as_code: s.code, wrap_code: s.wrap_code, win_w: s.win_w, win_h: s.win_h }
     let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, MAX_FILE)
@@ -439,7 +469,7 @@ priv fn start_compare(mut s: State, mut desk: Desk, mut second: Desk, path: str)
         let st: Option<std.sys.Stat> = try std.sys.Fs.stat(p)
         saved.push(match st { .Some(x) => x.modified.ns, .None => 0 })
     }
-    let mine_old = is_older(s.path, path, saved[0], saved[1])
+    let mine_old = dir_name(path) != join(home(), "before") && is_older(s.path, path, saved[0], saved[1])
     let mine = words_in(s.doc)
     let theirs = words_in(o.doc)
     let hunks = if mine_old { hunks_of(mine, theirs) } else { hunks_of(theirs, mine) }
@@ -465,6 +495,7 @@ priv struct Crew {
     asked: str = ""
     copied: Option<(str, bool)> = .None
     news: Vec<News> = []
+    git: Option<(u64, str, Vec<Repo>)> = .None
     said: Vec<Said> = []
     /// The listing under way and what it's found, then the last one that ended and what it was of.
     walk: u64 = 0
@@ -595,6 +626,7 @@ priv fn Crew.wait_open(mut c: Crew, done: std.sync.Channel<Done>, path: str, mil
 priv fn Crew.take(mut c: Crew, move d: Done) {
     match move d {
         .Icons { run } => c.runs.push(move run)
+        .Git { run, here, repos } => c.git = .Some((run, here, move repos))
         .Preview { path, picture } => c.previews.push((path, move picture))
         .Page { page } => c.pages.push(move page)
         .Copied { to, good } => c.copied = .Some((to, good))
@@ -676,11 +708,10 @@ priv fn free_cards(mut s: State) {
     if s.folder is .Some(f) { for c in f.cards { if !c.image.is_none() { s.loose.push(c.image) } } }
 }
 
-/// Makes one preview a turn, for the cards in view.
-/// Asks for a preview of every card in view that hasn't one.
 /// The kinds whose first page tells one file from another.
 priv fn has_face(path: str) -> bool { match kind_of(path) { .Image | .Pdf | .Word | .Slides | .Text => true, _ => false } }
 
+/// Asks for a preview of every card in view that hasn't one.
 priv fn fill_cards(mut s: State, mut r: ui.app.Runner<Win, Msg>, jobs: std.sync.Channel<Job>) needs { ui.WindowHost, winshell.Host } {
     let .Some(f) = std.mem.take(mut s.folder) else { return }
     let n = across(s)
@@ -990,10 +1021,10 @@ priv fn turn(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, by: u
 }
 
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
-    provide { ui.WindowHost, media.MediaSys, media.Player.Live, winshell.Shell, winshell.Host.Live, winshell.PictureShell, winshell.Pictures.Live, webview.Web, webview.Host.Live, std.tasks.PoolTasks, std.os.Libc } { run() }
+    provide { ui.WindowHost, media.MediaSys, media.Player.Live, winshell.ProgramShell, winshell.Programs.Live, winshell.Shell, winshell.Host.Live, winshell.PictureShell, winshell.Pictures.Live, webview.Web, webview.Host.Live, std.tasks.PoolTasks, std.os.Libc } { run() }
 }
 
-priv fn run() -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, ui.WindowHost, media.Player, webview.Host, winshell.Host, winshell.Pictures } {
+priv fn run() -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, ui.WindowHost, media.Player, webview.Host, winshell.Host, winshell.Pictures, winshell.Programs } {
     // The installer has the icons for Explorer made on the spot, so they're always the app's own.
     let asked = std.os.args()
     if asked.len() == 2 && asked[0] == "--write-icons" {
@@ -1056,7 +1087,7 @@ priv fn run() -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys
     code
 }
 
-priv fn window_loop(args: Vec<str>, move kept: Settings, system: bool, places: Places, jobs: std.sync.Channel<Job>, files: std.sync.Channel<Job>, lines: std.sync.Channel<Line>, roots: std.sync.Channel<Vec<str>>, done: std.sync.Channel<Done>, walk: std.sync.Atomic<u64>, dig: std.sync.Atomic<u64>) -> u8 needs { std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, ui.WindowHost, media.Player, webview.Host, winshell.Host, winshell.Pictures } {
+priv fn window_loop(args: Vec<str>, move kept: Settings, system: bool, places: Places, jobs: std.sync.Channel<Job>, files: std.sync.Channel<Job>, lines: std.sync.Channel<Line>, roots: std.sync.Channel<Vec<str>>, done: std.sync.Channel<Done>, walk: std.sync.Atomic<u64>, dig: std.sync.Atomic<u64>) -> u8 needs { std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, ui.WindowHost, media.Player, webview.Host, winshell.Host, winshell.Pictures, winshell.Programs } {
     let frame: Vec<u8> = []
     let desk = Desk { places: places.clone() }
     let follows: Vec<str> = []
@@ -1081,6 +1112,7 @@ priv fn window_loop(args: Vec<str>, move kept: Settings, system: bool, places: P
     let iconed = false
     let focus_in: u64 = 0
     s.kept = read_kept()
+    s.git.exe = find_git()
     s.drafts = read_drafts()
     if s.drafts.len() > 0 { s.toast = if s.drafts.len() == 1 { "Unsaved edits to ${base_name(s.drafts[0].path)} are back from last time." } else { "Unsaved edits to ${s.drafts.len()} files are back from last time." } }
     let here: Option<std.time.DateTime> = try std.time.local(std.sys.Clock.wall())
@@ -1159,6 +1191,12 @@ priv fn window_loop(args: Vec<str>, move kept: Settings, system: bool, places: P
         if spans != told { let _: Option<()> = try winshell.Host.set_bar(spans.view_of()); told = move spans }
         if winshell.Host.has_reader() != s.reader { s.reader = !s.reader; r.invalidate(.Main) }
         let framed: Option<winshell.Frame> = try winshell.Host.frame()
+        if framed is .Some(now) { if now.active && !s.frame.active {
+            // Files change while the user is elsewhere. Windows says nothing of those in WSL.
+            s.git.again = true
+            if winshell.in_wsl(s.tree.root).is_some() && s.press.is_none() { reread_tree(mut s) }
+        } }
+        follow_git(mut s, jobs)
         if framed is .Some(now) { if now != s.frame { s.frame = now; r.invalidate(.Main) } }
         let dropped: Option<Vec<str>> = try winshell.Host.take_drops()
         let sent: Option<Vec<str>> = try winshell.Host.take_messages()
@@ -1207,6 +1245,14 @@ priv fn window_loop(args: Vec<str>, move kept: Settings, system: bool, places: P
             let .Ok(d) = done.try_recv() else { break }
             crew.take(move d)
         }
+        if std.mem.take(mut crew.git) is .Some(g) {
+            s.git.busy = false
+            if g.0 == s.git.run {
+                let rev = s.git.rev
+                let other = learn(mut s, g.2, g.1)
+                if s.git.rev != rev { if s.git.only != "" { renew_only(mut s) }; if other { s.keep_scroll = .Some(s.scroll); s.todo.push(.Reload) }; r.invalidate(.Main) }
+            }
+        }
         if crew.search(mut s, jobs, walk, dig) { r.invalidate(.Main) }
         show_previews(mut s, mut r, mut crew)
         if std.mem.take(mut crew.copied) is .Some(c) { copied(mut s, c.0, c.1); r.invalidate(.Main); r.wake_now() }
@@ -1228,6 +1274,7 @@ priv fn window_loop(args: Vec<str>, move kept: Settings, system: bool, places: P
             }
         }
         let now_followed = followed(s)
+        if crew.news.len() > 0 { s.git.again = true }
         if now_followed != follows { follows = now_followed.clone(); let _ = roots.try_send(move now_followed) }
         // Not while a file is being dragged over them.
         if crew.news.len() > 0 && s.press.is_none() { take_news(mut s, std.mem.take(mut crew.news)); r.invalidate(.Main); r.wake_now() }
@@ -1241,7 +1288,7 @@ priv fn window_loop(args: Vec<str>, move kept: Settings, system: bool, places: P
             if s.beside.try_pop() is .Some(o) { draw_pages(mut o, mut r, mut second); s.beside.push(move o) }
         }
         // Wrapped code is laid out again once the window has stopped changing.
-        if s.code && s.wrap_code && s.edit.is_none() && s.folder.is_none() && s.compare.is_none() && !presenting(s) && (viewer_w(s) - s.code_w).abs() > 1.0 {
+        if s.code && (s.wrap_code || s.diff.is_some()) && s.edit.is_none() && s.folder.is_none() && s.compare.is_none() && !presenting(s) && (viewer_w(s) - s.code_w).abs() > 1.0 {
             if wide_was != viewer_w(s) { wide_was = viewer_w(s); wide_at = std.sys.Clock.wall().ns }
             if std.sys.Clock.wall().ns - wide_at > 250000000 { s.todo.push(.Reload) }
             r.wake_now()
@@ -1424,6 +1471,7 @@ priv fn window_loop(args: Vec<str>, move kept: Settings, system: bool, places: P
                     let path = s.path.clone()
                     open_path(mut s, mut r, mut desk, path, "", How {}, .None)
                     back_to_spot(mut s)
+                    if std.mem.take(mut s.keep_scroll) is .Some(y) { s.scroll = y; settle(mut s) }
                     s.seen = stamp_of(s.path)
                 }
                 .CheckDisk => {
@@ -1485,6 +1533,15 @@ priv fn window_loop(args: Vec<str>, move kept: Settings, system: bool, places: P
                     if s.folder is .Some(f) { s.todo.push(.Browse { dir: f.dir.clone() }) }
                 }
                 .Move { paths, dir, undo } => move_files(mut s, paths, dir, undo)
+                .Only { root } => show_only(mut s, root)
+                .CompareBefore => {
+                    let .Some(at) = s.git.marks.get_view(s.path) else { continue }
+                    let .Some(f) = changed_file(s, s.path) else { continue }
+                    let to = join(join(home(), "before"), base_name(s.path))
+                    let old = before_of(s.git.exe, s.git.repos[at.0].root, f.before)
+                    let kept: Option<()> = match old { .Some(b) => try keep_before(to, b), .None => .None }
+                    if kept.is_some() { s.todo.push(.Compare { path: to }) } else { s.toast = "What it was before couldn't be read." }
+                }
                 .UndoMove => undo_move(mut s)
                 .Delete { paths, for_good } => delete_files(mut s, paths, for_good)
                 .Rename { path, name } => {
@@ -1552,7 +1609,7 @@ priv fn window_loop(args: Vec<str>, move kept: Settings, system: bool, places: P
                     }
                     let .Some(sel) = s.selected else { continue }
                     for i in sel.from.page..=sel.to.page { if i < s.doc.pages.len() { desk.words(mut s, i) } }
-                    try { winshell.Host.set_clipboard_text(text_of(s.doc, sel))? } catch { e => s.toast = e.text("the clipboard") }
+                    try { winshell.Host.set_clipboard_text(text_of(s.doc, sel, s.diff.is_some()))? } catch { e => s.toast = e.text("the clipboard") }
                 }
                 .Player { ask } => ask_player(mut s, ask)
             }

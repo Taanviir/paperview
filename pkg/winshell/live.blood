@@ -22,7 +22,6 @@ pub extern service Shell {
     fn copy_into(from: [u16], folder: [u16]) -> u32 = "pv_shell_copy_into"
     fn erase(path: [u16]) -> u32 = "pv_shell_erase"
     fn recycle(paths: [u16]) -> u32 = "pv_shell_recycle"
-    fn wsl_erase(distro: [u16], path: [u8]) -> u32 = "pv_shell_wsl_erase"
     fn volume(path: [u16], mut kind: u32) -> u32 = "pv_shell_volume"
     fn measure(path: [u16], mut bytes: u64, mut items: u64) -> u32 = "pv_shell_measure"
     fn is_folder(path: [u16], mut folder: u32) -> u32 = "pv_shell_is_folder"
@@ -181,7 +180,7 @@ fn move_folder_across(from: str, folder: str, to: str) needs { Shell } fails { E
     if Shell.erase(wide(from)) != 0 || there(from) { fail .Leftover { path: to.clone() } }
 }
 
-pub layer Host.Live: Host needs { Shell } {
+pub layer Host.Live: Host needs { Shell, Programs } {
     fn open_dialog(title: str, folder: Option<str>, pick_folders: bool, many: bool) -> Vec<str> fails { Error } {
         check_text("title", title, 1024)?
         let at = if folder is .Some(f) { win_path(f)? } else { "" }
@@ -252,7 +251,10 @@ pub layer Host.Live: Host needs { Shell } {
         if is_root(full) { fail .Denied }
         if in_wsl(full) is .Some((distro, inside)) {
             check_wsl(distro, inside)?
-            done(Shell.wsl_erase(wide(distro), std.bytes.of_str(inside)))?
+            // Linux deletes it: seen from Windows, a link in WSL can look like the folder it leads to. The
+            // path goes in as data, which nothing reads as an option or takes apart.
+            let ran = Programs.run("wsl.exe", ["-d", distro, "--cd", "/", "-e", "xargs", "-0", "-r", "rm", "-r", "--"], std.bytes.of_str("$inside\0"), 120000)?
+            if ran.status != 0 { fail .Denied }
             return
         }
         done(Shell.erase(wide_list([full])))?
@@ -391,9 +393,9 @@ pub layer Host.Live: Host needs { Shell } {
     fn set_bar(bar: [i32]) fails { Error } { done(Shell.frame_set(bar))? }
 
     fn frame() -> Frame fails { Error } {
-        let out = Vec.filled<i32>(4, 0)
-        done(Shell.frame_get(mut out.slice_mut(0, 4)))?
-        Frame { maximized: out[0] != 0, bare: out[1] != 0, hot: out[2], held: out[3] }
+        let out = Vec.filled<i32>(5, 0)
+        done(Shell.frame_get(mut out.slice_mut(0, 5)))?
+        Frame { maximized: out[0] != 0, bare: out[1] != 0, hot: out[2], held: out[3], active: out[4] != 0 }
     }
 
     fn take_presses() -> Vec<Press> {

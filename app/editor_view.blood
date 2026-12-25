@@ -29,7 +29,7 @@ pub struct Edit {
     pub tall: f64 = 400.0
     /// The file as another program left it, by the line, and where it differs from the text here.
     pub theirs: Vec<str> = []
-    pub clash: Vec<Clash> = []
+    pub clash: Vec<textpage.Clash> = []
     pub on_clash: u64 = 0
     pub clash_rev: u64 = 0
     /// The line it opens at, from 0, and how far into it, in points.
@@ -37,10 +37,6 @@ pub struct Edit {
     /// The `rev` that a copy was last kept of.
     pub kept: u64 = 0
 }
-
-/// Lines `from` on, `mine` of them, stand where the file has its own from `their_from` on.
-@derive(Copy, Eq, Show)
-pub struct Clash { pub from: u64, pub mine: u64, pub their_from: u64, pub theirs: u64 }
 
 @derive(Copy, Eq)
 pub struct EditShot { looked: u64, side: f64, wrap: bool, on_clash: u64, clashes: u64, rev: u64, caret: Pos, anchor: Pos, scroll: f64, w: f32, h: f32, sharp: f32, dark: bool }
@@ -344,40 +340,6 @@ pub fn draw_editor(mut d: Edit, name: str, w: f64, h: f64, dark: bool, mut book:
     p
 }
 
-/// Where two texts differ, by the line.
-pub fn clashes(mine: Vec<str>, theirs: Vec<str>) -> Vec<Clash> {
-    let top: u64 = 0
-    while top < mine.len() && top < theirs.len() && mine[top] == theirs[top] { top += 1 }
-    let end: u64 = 0
-    while end < mine.len() - top && end < theirs.len() - top && mine[mine.len() - 1 - end] == theirs[theirs.len() - 1 - end] { end += 1 }
-    let n = mine.len() - top - end
-    let m = theirs.len() - top - end
-    if n == 0 && m == 0 { return [] }
-    // Comparing every line with every other would take too long, so this is one place.
-    if n * m > 4_000_000 || n == 0 || m == 0 { return [Clash { from: top, mine: n, their_from: top, theirs: m }] }
-    let same = Vec.filled<u32>((n + 1) * (m + 1), 0)
-    for bi in 0..n {
-        let i = n - 1 - bi
-        for bj in 0..m {
-            let j = m - 1 - bj
-            same[i * (m + 1) + j] = if mine[top + i] == theirs[top + j] { same[(i + 1) * (m + 1) + j + 1] + 1 } else { std.num.max(same[(i + 1) * (m + 1) + j], same[i * (m + 1) + j + 1]) }
-        }
-    }
-    let out: Vec<Clash> = []
-    let i: u64 = 0
-    let j: u64 = 0
-    while i < n || j < m {
-        if i < n && j < m && mine[top + i] == theirs[top + j] { i += 1; j += 1; continue }
-        let c = Clash { from: top + i, mine: 0, their_from: top + j, theirs: 0 }
-        while i < n || j < m {
-            if i < n && j < m && mine[top + i] == theirs[top + j] { break }
-            if j >= m || (i < n && same[(i + 1) * (m + 1) + j] >= same[i * (m + 1) + j + 1]) { i += 1; c.mine += 1 } else { j += 1; c.theirs += 1 }
-        }
-        out.push(c)
-    }
-    out
-}
-
 /// Settles one place: the text here becomes the file's, or counts as what the file has.
 pub fn Edit.settle_clash(mut d: Edit, k: u64, mine: bool) {
     if k >= d.clash.len() { return }
@@ -411,7 +373,7 @@ pub fn Edit.settle_clash(mut d: Edit, k: u64, mine: bool) {
 }
 
 pub fn Edit.find_clashes(mut d: Edit) {
-    d.clash = clashes(d.e.lines, d.theirs)
+    d.clash = textpage.clashes(d.e.lines, d.theirs)
     d.clash_rev = d.e.rev
     if d.on_clash >= d.clash.len() { d.on_clash = 0 }
 }
