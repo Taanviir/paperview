@@ -260,7 +260,7 @@ priv fn viewer(s: State, mut v: ui.View<Msg>, l: Look) {
             if s.password is .Some(typed) {
                 v.col("locked", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 14.0 }) { mut v =>
                     v.text("say", "${from_left(base_name(s.path))} needs a password.", v.style(ui.Style { font: font(14.0), color: .Some(l.text) }))
-                    v.field("password", "Password", typed, ui.FieldSpec { w: .Fixed { pt: 260.0 }, style: field_style(mut v, l) }, { move t => .Password { text: move t } })
+                    type_box(s, .Password, "password", "Password", typed, .Fixed { pt: 260.0 }, 34.0, field_style(mut v, l), mut v)
                     v.button("unlock", "Open", .Enter)
                     if s.note != "" { v.text("wrong", s.note, v.style(ui.Style { font: font(13.0), color: .Some(l.muted) })) }
                 }
@@ -465,7 +465,7 @@ priv fn web_page(s: State, w: Web, mut v: ui.View<Msg>, l: Look) {
     }
     if w.now.dialog is .Some(d) {
         v.row("webask", ui.Box { style: v.style(bar), h: .Fixed { pt: find_h(s) }, gap: 8.0, align: .Center }) { mut v =>
-            if d.kind == .Prompt { v.field("reply", "Answer", w.reply, ui.FieldSpec { w: .Fixed { pt: 220.0 }, h: .Fixed { pt: 30.0 }, style: field_style(mut v, l) }, { move t => .WebReply { text: move t } }) }
+            if d.kind == .Prompt { type_box(s, .Reply, "reply", "Answer", w.reply, .Fixed { pt: 220.0 }, 30.0, field_style(mut v, l), mut v) }
             word(mut v, "yes", "OK", l, .Web { ask: .Answer { yes: true } })
             if d.kind != .Alert { word(mut v, "no", "Cancel", l, .Web { ask: .Answer { yes: false } }) }
             v.text("say", "The page says: ${d.message}", v.style(say))
@@ -1088,7 +1088,7 @@ priv fn ask_view(a: AskBox, s: State, mut v: ui.View<Msg>, l: Look) {
                 .NewFolder { dir } => ("New folder in ${shorten(base_name(dir), 30)}", "Name", "Create")
             }
             v.text("t", title, strong_of(mut v, 15.0, l.text))
-            v.field("q", hint, a.text, ui.FieldSpec { style: field_style(mut v, l) }, { move t => .AskText { text: move t } })
+            type_box(s, .Ask, "q", hint, a.text, .Fill, 34.0, field_style(mut v, l), mut v)
             if a.wrong != "" { v.text("w", a.wrong, text_of_size(mut v, 12.5, ui.Color.from_rgb(0xd64545, 1.0))) }
             v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
                 v.space()
@@ -1102,12 +1102,12 @@ priv fn ask_view(a: AskBox, s: State, mut v: ui.View<Msg>, l: Look) {
 }
 
 /// Going anywhere by name or by path.
-priv fn panel_view(p: Panel, mut v: ui.View<Msg>, l: Look) {
+priv fn panel_view(s: State, p: Panel, mut v: ui.View<Msg>, l: Look) {
     v.col("panel", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: 60.0, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.28)) }) }) { mut v =>
         let st = v.style(ui.Style { bg: .Some(l.pop), radius: 14.0, pad: ui.Insets.xy(14.0, 14.0), shadow_blur: 30.0, shadow_dy: 8.0, shadow_alpha: 0.3, clip_children: true })
         v.col("box", ui.Box { w: .Fixed { pt: 620.0 }, gap: 6.0, style: st }) { mut v =>
             v.text("what", if p.moving.len() == 1 { "Move ${shorten(base_name(p.moving[0]), 50)} to" } else { "Move ${p.moving.len()} items to" }, strong_of(mut v, 14.0, l.text))
-            v.field("q", "A folder's name, or a path", p.text, ui.FieldSpec { h: .Fixed { pt: 38.0 }, style: field_style(mut v, l) }, { move t => .PanelText { text: move t } })
+            type_box(s, .Panel, "q", "A folder's name, or a path", p.text, .Fill, 38.0, field_style(mut v, l), mut v)
             let from = if p.on >= PANEL_ROWS { p.on + 1 - PANEL_ROWS } else { 0u64 }
             for i in from..std.num.min(from + PANEL_ROWS, p.rows.len()) {
                 let r = p.rows[i]
@@ -1192,7 +1192,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.quick is .Some(q) { search_view(s, q, mut v, l) }
         if s.over is .Menu(m) { menu_view(m, mut v, l) }
         if s.over is .Ask(a) { ask_view(a, s, mut v, l) }
-        if s.over is .Move(p) { panel_view(p, mut v, l) }
+        if s.over is .Move(p) { panel_view(s, p, mut v, l) }
         if leaving(s).is_some() { leave_view(s, mut v, l) }
         if s.over is .Delete(p) { delete_view(p, mut v, l) }
         if s.over is .Setup(x) { setup_view(s, x, mut v, l) }

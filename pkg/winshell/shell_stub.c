@@ -40,6 +40,7 @@ uint32_t pv_shell_place_get(int32_t *out, size_t n) { (void)out; (void)n; return
 uint32_t pv_shell_place_set(const int32_t *in, size_t n) { (void)in; (void)n; return PV_UNSUPPORTED; }
 void pv_shell_warm_up(void) {}
 void pv_shell_hide(void) {}
+void pv_shell_turn_arrows(uint32_t on) { (void)on; }
 uint32_t pv_shell_guard(const uint16_t *log, size_t log_n, const uint16_t *name, size_t name_n, uint32_t before) { (void)log; (void)log_n; (void)name; (void)name_n; (void)before; return PV_UNSUPPORTED; }
 void pv_shell_guard_open(const uint16_t *path, size_t path_n) { (void)path; (void)path_n; }
 void pv_shell_guard_on(const uint16_t *path, size_t path_n) { (void)path; (void)path_n; }

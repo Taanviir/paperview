@@ -1,0 +1,117 @@
+/// The boxes the user types in. Each is kept between draws and measured, so the caret and a click
+/// land on the letters.
+namespace paperview
+
+@derive(Copy, Eq, Show)
+pub enum Typed { Quick, Find, Replace, Page, Stamp, Password, Reply, Ask, Panel }
+
+priv const BOXES: [Typed; 9] = [.Quick, .Find, .Replace, .Page, .Stamp, .Password, .Reply, .Ask, .Panel]
+
+pub struct TypeBox { pub what: Typed, pub field: ui.TextField }
+
+/// What was done in a box. `Msg` can be compared, so this can too: no two of them are the same.
+pub struct TypeChange { pub change: ui.FieldChange }
+
+impl std.Eq for TypeChange { fn eq(a: TypeChange, b: TypeChange) -> bool { false } }
+
+/// What a box holds, or none while it isn't shown.
+priv fn held(s: State, what: Typed) -> Option<str> {
+    match what {
+        .Quick => match s.quick { .Some(q) => .Some(q.query.clone()), .None => .None }
+        .Find => match s.find { .Some(f) => .Some(f.query.clone()), .None => .None }
+        .Replace => if s.find.is_some() && s.edit.is_some() { .Some(s.replace_with.clone()) } else { .None }
+        .Page => s.paging.clone()
+        .Stamp => match s.picked { .Some(k) => if k < s.stamps.len() { stamp_words(s.stamps[k]) } else { .None }, .None => .None }
+        .Password => s.password.clone()
+        .Reply => match s.web { .Some(w) => .Some(w.reply.clone()), .None => .None }
+        .Ask => match s.over { .Ask(a) => .Some(a.text.clone()), _ => .None }
+        .Panel => match s.over { .Move(p) => .Some(p.text.clone()), _ => .None }
+    }
+}
+
+priv fn stamp_words(t: Stamp) -> Option<str> {
+    match t.kind { .Text { text, .. } | .Note { text } | .Highlight { text, .. } => .Some(text.clone()), .Signature => .None }
+}
+
+priv fn says_so(what: Typed, move text: str) -> Msg {
+    match what {
+        .Quick => .QuickText { text: text }
+        .Find => .FindText { text: text }
+        .Replace => .ReplaceText { text: text }
+        .Page => .GoPageText { text: text }
+        .Stamp => .StampText { text: text }
+        .Password => .Password { text: text }
+        .Reply => .WebReply { text: text }
+        .Ask => .AskText { text: text }
+        .Panel => .PanelText { text: text }
+    }
+}
+
+priv fn font_in(what: Typed) -> ui.Font { font(if what == .Quick { 15.0 } else { 13.0 }) }
+
+priv fn new_field(text: str) -> ui.TextField {
+    let f = ui.TextField {}
+    f.set(text)
+    f
+}
+
+pub fn type_box(s: State, what: Typed, key: str, hint: str, text: str, w: ui.Sizing, h: f32, style: ui.StyleId, mut v: ui.View<Msg>) {
+    let spec = ui.FieldSpec { w: w, h: .Fixed { pt: h }, font: .Some(font_in(what)), style: style }
+    let line = ui.field_single_line(text)
+    for b in s.boxes { if b.what == what && b.field.value == line { v.text_field(key, hint, b.field, spec, { move c => .Typed { what: what, did: TypeChange { change: move c } } }); return } }
+    v.text_field(key, hint, new_field(text), spec, { move c => .Typed { what: what, did: TypeChange { change: move c } } })
+}
+
+/// Takes in a key, a paste or a click in a box. The text it leads to, when that's different.
+pub fn type_in(mut s: State, what: Typed, did: TypeChange) -> Option<Msg> {
+    let .Some(text) = held(s, what) else { return .None }
+    let k = keep_box(mut s, what, text)
+    if s.boxes[k].field.apply_change(did.change) is .Changed { .Some(says_so(what, s.boxes[k].field.value.clone())) } else { .None }
+}
+
+priv fn keep_box(mut s: State, what: Typed, text: str) -> u64 {
+    let line = ui.field_single_line(text)
+    for k in 0..s.boxes.len() {
+        if s.boxes[k].what == what { if s.boxes[k].field.value != line { s.boxes[k].field.set(text) }; return k }
+    }
+    s.boxes.push(TypeBox { what: what, field: new_field(text) })
+    s.boxes.len() - 1
+}
+
+/// Blood's own name for a box, for the ones that hold more than an answer to a file or a page.
+priv fn id_of(what: Typed) -> Option<ui.Id> {
+    match what {
+        .Quick => .Some(quick_field())
+        .Find => .Some(find_field())
+        .Replace => .Some(ui.key("win").child("find").child("box").child("second").child("w"))
+        .Stamp => .Some(dock_field("t"))
+        .Ask => .Some(ask_field())
+        .Panel => .Some(panel_field())
+        .Page | .Password | .Reply => .None
+    }
+}
+
+/// Whether the next letter of the text is to the left of the caret. Blood's arrows follow the text,
+/// and the ones on the keyboard should follow the eye.
+pub fn arrows_turned(boxes: Vec<TypeBox>, field: ui.Id, at: u64) -> bool {
+    for b in boxes {
+        if id_of(b.what) != .Some(field) { continue }
+        let here = b.field.byte_x(at) ?? 0.0
+        let text = b.field.value.clone()
+        if at < text.len() { return (b.field.byte_x(text.next_grapheme(at)) ?? here) < here }
+        return at > 0 && (b.field.byte_x(text.floor_char_boundary(at - 1)) ?? here) > here
+    }
+    false
+}
+
+/// Measures the boxes on show, and forgets the others.
+pub fn measure_boxes(mut s: State, window: u64) needs { ui.WindowHost } {
+    for what in BOXES {
+        if held(s, what) is .Some(text) {
+            let k = keep_box(mut s, what, text)
+            let f = font_in(what)
+            // Blood scrolls a long line itself, so it's measured as if all of it fits.
+            s.boxes[k].field.layout(window, ui.FieldFont { size: f.effective_pt(), face: f.face }, 1000000.0)
+        } else { s.boxes.retain({ b => b.what != what }) }
+    }
+}

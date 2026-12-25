@@ -1165,6 +1165,7 @@ priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Setting
         let begun: Option<webview.Handle> = try webview.Host.open(0, path)
         if begun is .Some(h) { webview.Host.begin(h); s.early = .Some((path.clone(), h)) }
     } } }
+    let arrows = false
     let told = bar_spans(s)
     let _: Option<()> = try winshell.Host.set_bar(told.view_of())
     let r = ui.app.Runner.open<Win, Msg>()
@@ -1172,6 +1173,17 @@ priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Setting
     loop {
         // Looks in on the page and the crew this often. A timer would redraw the window each time.
         r.set_idle_wait_ms(if s.drawing > 0 { 3 } else if s.saving.is_some() { 30 } else if searching(s) { 8 } else if s.waiting > 0 || s.coming.is_some() || (s.whole && (s.what == .Picture) && s.leaves.len() > 0 && s.leaves[0].px_w.to_f32() < s.leaves[0].w) { 8 } else if s.web.is_some() { 50 } else { 250 })
+        let window = r.window_handle(.Main)
+        measure_boxes(mut s, window)
+        let caret: Option<(ui.Id, u64)> = .None
+        if r.find_slot(.Main) is .Some(k) {
+            if r.take_slot(k) is .Some(w) {
+                if w.session.scene.eph.caret is .Some(c) { caret = .Some((c.field, c.at.to_u64())) }
+                r.restore_slot(k, move w)
+            }
+        }
+        let turned = if caret is .Some(c) { arrows_turned(s.boxes, c.0, c.1) } else { false }
+        if turned != arrows { arrows = turned; winshell.Host.turn_arrows(turned) }
         let more = r.next(mut s, { s, mut sh =>
             sh.window_with(.Main, if s.path == "" { "Paperview" } else { "${base_name(s.path)} - Paperview" }, ui.app.WindowSpec {
                 kind: .Standard { initial_size: ui.app.Size.new(1100.0, 760.0), min: .Some(ui.app.Size.new(480.0, 320.0)), close: .Ask }
@@ -1190,7 +1202,7 @@ priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Setting
             if s.side_next != "" { sh.every("step", std.time.millis(140), .SideShow) }
             if s.tip is .Some(t) { if !t.shown { sh.every("tip", std.time.millis(450), .TipOn) } }
             if s.toast != "" { sh.every("toast", std.time.millis(4000), .ToastDone) }
-        }, { _w, s, mut v => draw(s, mut v) }, { mut s, move m, mut c => on(mut s, move m, mut c) })
+        }, { _w, s, mut v => draw(s, mut v) }, { mut s, move m, mut c => on(mut s, move m, mut c); measure_boxes(mut s, window) })
         if s.drop_copy != "" { drop_edits(s.drop_copy); s.drop_copy = "" }
         if s.drop_drafts { s.drop_drafts = false; for d in s.drafts { drop_edits(d.path) }; s.drafts.clear() }
         if s.path != said_open { said_open = s.path.clone(); winshell.Guard.opened(s.path); winshell.Guard.on(s.path) }

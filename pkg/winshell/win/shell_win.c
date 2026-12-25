@@ -922,6 +922,9 @@ static bool frame_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp, LRESULT *out) {
 static LRESULT CALLBACK drop_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR ref);
 
 static HHOOK g_making;
+static bool g_arrows_turned;
+
+void pv_shell_turn_arrows(uint32_t on) { g_arrows_turned = on != 0u; }
 
 static LRESULT CALLBACK making_proc(int code, WPARAM wp, LPARAM lp) {
     if (code == HCBT_CREATEWND) {
@@ -999,6 +1002,7 @@ static LRESULT CALLBACK drop_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_P
         return 0;
     }
     if (msg == WM_SYSCHAR && (wp == L'z' || wp == L'Z')) return 0;
+    if (msg == WM_KEYDOWN && g_arrows_turned && (wp == VK_LEFT || wp == VK_RIGHT)) wp = wp == VK_LEFT ? VK_RIGHT : VK_LEFT;
     if (msg == WM_NCDESTROY) (void)RemoveWindowSubclass(w, drop_proc, id);
     return DefSubclassProc(w, msg, wp, lp);
 }

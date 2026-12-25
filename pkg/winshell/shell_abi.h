@@ -61,6 +61,8 @@ uint32_t pv_shell_place_get(int32_t *out, size_t n);
 uint32_t pv_shell_place_set(const int32_t *in, size_t n);
 void pv_shell_warm_up(void);
 void pv_shell_hide(void);
+// Swaps the left and right arrow keys, for text that reads from the right.
+void pv_shell_turn_arrows(uint32_t on);
 // A crash from here on goes to the log and starts the program again.
 uint32_t pv_shell_guard(const uint16_t *log, size_t log_n, const uint16_t *name, size_t name_n, uint32_t before);
 void pv_shell_guard_open(const uint16_t *path, size_t path_n);
