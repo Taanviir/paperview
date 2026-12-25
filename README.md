@@ -8,7 +8,7 @@ Website: https://taanviir.github.io/paperview/
 
 ## Download
 
-**[Download Paperview for Windows](https://github.com/Taanviir/paperview/releases/latest/download/Paperview-Setup.exe)**, then open the file. It takes about a minute, needs no admin rights, and keeps itself up to date.
+**[Download Paperview for Windows](https://github.com/Taanviir/paperview/releases/latest/download/Paperview-Setup.exe)**, then open the file. It takes about a minute and needs no admin rights.
 
 If Windows says it "protected your PC", click **More info**, then **Run anyway**. It says so because Paperview has no paid certificate.
 
@@ -16,11 +16,14 @@ There's also a [portable version](https://github.com/Taanviir/paperview/releases
 
 ## What it does
 
-- Opens .docx, .pdf, .pptx, .xlsx/.xls/.ods/.csv, images (PNG, JPG, GIF, WebP, BMP, AVIF, SVG, ICO), .txt and .md files, and .html as a page or its code, one at a time or a whole folder with its subfolders.
+- Opens .docx, .pdf, .pptx, .xlsx/.xls/.ods/.csv, images (PNG, JPG, GIF, WebP, BMP, AVIF, SVG, ICO, HEIC from iPhones), emails (.eml, .msg), what's in a .zip, .txt and .md files, and .html as a page or its code, one at a time or a whole folder with its subfolders.
 - Opens any other file as text, with code coloured, and edits text, code and Markdown with a live preview.
+- Keeps earlier versions of your documents, if you switch that on, to compare with and go back to.
+- Shows a file from File Explorer when you press Space, and puts it away when you press it again.
 - Finds files and folders from one Open panel (Ctrl+O), on Windows and inside WSL. In a WSL shell, `paperview .` opens the current folder.
 - Finds text in the open document, opens any file by name with Ctrl+P, searches inside every file in a folder, and goes back to your place in each file.
 - Works with agents such as Claude Code: they show you files, see what you selected, and ask for your review, with comments right on the lines, words or cells they're about.
+- Makes spreadsheets easy to read: click a value for only the rows with it, a row's number to read it like a page, or a total to see where it comes from.
 - Compares two versions of a file side by side, with the changed words marked.
 - Shows what changed in a Git folder since the last commit, each file beside what it was.
 - Highlights text and adds notes on PDFs, saved so other PDF readers show them too.
@@ -41,6 +44,7 @@ There's also a [portable version](https://github.com/Taanviir/paperview/releases
 
 - [Using Paperview](docs/using.md): opening files, signing, saving, shortcuts
 - [Installing](docs/installing.md): the installer and updates, or running it from the zip
+- [Privacy](https://taanviir.github.io/paperview/privacy.html): what Paperview sends and what it keeps
 - [Development](docs/development.md): building from source, how it's put together
 
 ## License
