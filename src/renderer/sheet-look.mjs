@@ -52,7 +52,7 @@ function lineCss(line, hex) {
 
 const readable = (fill) => (lightness(fill) > 0.55 ? '1F1F23' : 'FFFFFF');
 
-function textCss({ fill, colour, bold, italic, underline, strike, mono, size, across, down, indent }) {
+function textCss({ fill, colour, bold, italic, underline, strike, family, size, across, down, indent }) {
   const css = [];
   const light = `oklch(from #${colour || 'FFFFFF'} 0.86 min(c, 0.1) h)`;
   if (fill && lightness(fill) > 0.7) css.push(`background: light-dark(#${fill}, oklch(from #${fill} 0.36 min(c * 1.2, 0.09) h))`, `color: light-dark(#${colour || readable(fill)}, ${light})`);
@@ -61,7 +61,7 @@ function textCss({ fill, colour, bold, italic, underline, strike, mono, size, ac
   if (bold) css.push('font-weight: 600');
   if (italic) css.push('font-style: italic');
   if (underline || strike) css.push(`text-decoration: ${[underline && 'underline', strike && 'line-through'].filter(Boolean).join(' ')}`);
-  if (mono) css.push('font-family: Consolas, monospace');
+  if (family) css.push(`font-family: "${family}"`);
   if (size) css.push(`font-size: ${size}px`);
   if (across) css.push(`text-align: ${across}`);
   if (down) css.push(`vertical-align: ${down}`);
@@ -82,7 +82,7 @@ function readStyles(xml, themeXml) {
   const inside = (name) => one(xml, name)?.xml || '';
   const fontOf = ({ xml: f }) => ({
     colour: colourOf(one(f, 'color')), bold: isOn(one(f, 'b')), italic: isOn(one(f, 'i')), underline: isOn(one(f, 'u')), strike: isOn(one(f, 'strike')),
-    points: Number(one(f, 'sz')?.val) || 11, mono: /^(consolas|courier|cascadia|lucida console|menlo|monaco)|\bmono\b/i.test(one(f, 'name')?.val || ''),
+    points: Number(one(f, 'sz')?.val) || 11, name: unescaped(one(f, 'name')?.val || '').replace(/["'\\;{}<>\n]/g, '').trim(),
   });
   const fonts = all(inside('fonts'), 'font').map(fontOf);
   const fills = all(inside('fills'), 'fill').map(({ xml: f }) => {
@@ -166,9 +166,14 @@ export function readLook(parts, i) {
     (cells[r - 1] ||= [])[c - 1] = n;
     if (!tag.endsWith('/')) used[n] = (used[n] || 0) + 1;
   }
-  const sizes = new Map();  // points -> how many cells
-  used.forEach((count, n) => { if (looks[n]) sizes.set(looks[n].points, (sizes.get(looks[n].points) || 0) + count); });
-  const usual = [...sizes].sort((a, b) => b[1] - a[1])[0]?.[0] || 11;
+  // What most cells have.
+  const mostly = (key) => {
+    const counts = new Map();
+    used.forEach((count, n) => { if (looks[n]?.[key]) counts.set(looks[n][key], (counts.get(looks[n][key]) || 0) + count); });
+    return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0];
+  };
+  const usual = mostly('points') || 11, font = mostly('name') || looks[0]?.name || 'Calibri';
+  for (const look of looks) if (look.name && look.name !== font) look.family = look.name;
   for (const look of looks) look.size = !look.points || look.points === usual ? 0 : Math.round(Math.min(30, Math.max(9, (BASE * look.points) / usual)) * 10) / 10;
   const start = plain(xml.slice(0, xml.search(/<(?:\w+:)?sheetData/)));
   const view = one(start, 'sheetView');
@@ -210,7 +215,8 @@ export function readLook(parts, i) {
   };
   const known = new Map();  // the same few looks side by side, again and again
   return {
-    lookAt, rules, unsolved,
+    lookAt, rules, unsolved, font,
+    fonts: [...new Set([font, ...used.flatMap((count, n) => (count && looks[n]?.name) || [])])],
     change: (r, c, what) => changed.set(r + ',' + c, what),
     // A line between two cells can belong to either, and the browser would give it to the
     // left or upper one, line or not. So that one gets it. to: where a merged cell ends.

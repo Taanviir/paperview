@@ -2,7 +2,7 @@ const { contextBridge, ipcRenderer, webUtils, webFrame } = require('electron');
 
 const call = (ch) => (...args) => ipcRenderer.invoke(ch, ...args);
 
-contextBridge.exposeInMainWorld('api', {
+const api = {
   initialFile: call('initial-file'),
   initialLine: call('initial-line'),
   showPicker: call('show-picker'),
@@ -105,16 +105,44 @@ contextBridge.exposeInMainWorld('api', {
   watchFile: call('watch-file'),
   agentsState: call('agents-state'),
   agentsSwitch: call('agents-switch'),
-  agentsCopy: call('agents-copy'),
+  reviewSeen: call('review-seen'),
+  reviewBefore: call('review-before'),
   agentAnswer: call('agent-answer'),
   onAgentAsks: (fn) => ipcRenderer.on('agent-asks', (_e, id, what) => fn(id, what)),
   onAgentReview: (fn) => ipcRenderer.on('agent-review', (_e, r) => fn(r)),
   onAgentComments: (fn) => ipcRenderer.on('agent-comments', () => fn()),
   commentsOf: call('comments-of'),
-  commentAdd: call('comment-add'),
   commentAnchor: call('comment-anchor'),
   commentRemove: call('comment-remove'),
-  reviewCounts: call('review-counts'),
   reviewAnswer: call('review-answer'),
   onFileChanged: (fn) => ipcRenderer.on('file-changed', (_e, p, gone) => fn(p, gone)),
-});
+  reviewUndo: call('review-undo'),
+  historyState: call('history-state'),
+  historySwitch: call('history-switch'),
+  historyList: call('history-list'),
+  historyRead: call('history-read'),
+  historyRestore: call('history-restore'),
+  historyForget: call('history-forget'),
+  updatesByItself: call('updates-by-itself'),
+  updatesSwitch: call('updates-switch'),
+  zipList: call('zip-list'),
+  zipOpen: call('zip-open'),
+  mailOpen: call('mail-open'),
+  lookState: call('look-state'),
+  lookSwitch: call('look-switch'),
+};
+
+// The quick look window shows one file. Its page can ask for that, and nothing else does anything.
+const looking = process.argv.includes('--look');
+if (looking) {
+  for (const name of Object.keys(api)) if (typeof api[name] === 'function' && !['clearCache', 'mediaUrl'].includes(name)) {
+    // What the start of the page asks for and has to be told, it waits for.
+    api[name] = name.startsWith('on') ? () => {} : () => (['about', 'getPins', 'updateState'].includes(name) ? new Promise(() => {}) : Promise.resolve(null));
+  }
+  Object.assign(api, {
+    readFile: call('look-read'), zipList: call('look-zip'), lookReady: call('look-ready'), lookDrawn: call('look-drawn'), lookHide: call('look-hide'), lookOpen: call('look-open'),
+    onLook: (fn) => ipcRenderer.on('look', (_e, p) => fn(p)),
+  });
+}
+contextBridge.exposeInMainWorld('api', { ...api, looking });
+

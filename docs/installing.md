@@ -6,7 +6,7 @@
 2. If Windows says it "protected your PC", click **More info**, then **Run anyway**. Paperview has no paid certificate, so Windows doesn't know it yet.
 3. Wait for it to open by itself. That takes about a minute, most of it Windows checking the new files.
 
-The first time, Paperview asks which folders to keep in the sidebar, whether to open your files with it, and light or dark.
+The first time, Paperview asks which folders to keep in the sidebar, whether to open your files with it, light or dark, and whether to update by itself.
 
 It installs only for you, without admin rights. You get shortcuts in the Start menu and on the desktop, and **Open with Paperview** when you right-click a document or a folder.
 
@@ -18,13 +18,17 @@ Windows lets only you decide this. Open **⋯ → About and updates → Open fil
 
 ## Update
 
-Paperview looks for a new version when it starts and every few hours, and downloads it in the background. You don't have to do anything: it updates the next time you close it.
+Paperview looks for a new version when you ask: **⋯ → About and updates → Check for updates**. Look now and then, as new versions also fix problems.
+
+Or say yes to automatic updates when Paperview first asks, or later in Settings (Ctrl+,). It then looks when it starts and every few hours, downloads a new version in the background, and updates the next time you close it.
 
 To update right away, click **Update ready** in the top bar, then **Restart to update**. Paperview closes, updates, and opens again where you were.
 
-**⋯ → About and updates** shows your version, what's new in it, and a button to check for updates. Paperview asks GitHub for the newest version and sends nothing else.
+**About and updates** also shows your version and what's new in it. Paperview asks GitHub for the newest version, and sends nothing about you or your files. [What Paperview sends and keeps](https://taanviir.github.io/paperview/privacy.html) has the rest.
 
 ## Remove
+
+If you switched on **Agents**, switch it off first. That takes away what Paperview added to Claude Code, Codex and Pi.
 
 1. Open Windows **Settings → Apps → Installed apps**, find Paperview, and choose **Uninstall**.
 2. Paperview asks once. Your documents always stay where they are.

@@ -1,21 +1,44 @@
-// Updates from GitHub releases. An installed copy downloads a new version in the background,
+// Updates from GitHub releases, when the user asks, or by itself if they switched that on. An
+// installed copy downloads a new version in the background,
 // only the parts that changed, and installs it when Paperview closes or the user restarts
 // it, with a small progress window then. A copy run from the zip can't update itself, so it only says a new version is out.
 const { app, ipcMain } = require('electron');
-const { existsSync } = require('fs');
+const { existsSync, rmSync, writeFileSync } = require('fs');
 const path = require('path');
 
 const installed = () => existsSync(path.join(path.dirname(process.execPath), `Uninstall ${app.getName()}.exe`));
 
+// electron-updater gives each copy a number of its own, for releases that go to some people first.
+// Paperview has none of those, so nothing is sent, and none is made.
+function withoutId(updater) {
+  const finish = updater.computeFinalHeaders.bind(updater);
+  updater.stagingUserIdPromise = { value: Promise.resolve('') };
+  updater.computeFinalHeaders = (headers) => { const { 'x-user-staging-id': _id, ...rest } = finish(headers); return rest; };
+}
+
 // send: tells the page how it stands: { state, version, percent }, where state is unknown, checking,
 // current, downloading, ready, out (a new one the user has to fetch) or failed.
 // ready: whether it's fine to restart, once the user has said what to do with unsaved changes.
-function setupUpdates(send, ready) {
+// pressed(): whether the user just clicked or pressed a key.
+function setupUpdates(send, ready, pressed) {
   let now = { state: 'unknown' };
   const tell = (state, more = {}) => send((now = { state, ...more }));
   ipcMain.handle('update-state', () => now);
+  // It looks by itself once the user switches that on, which this file says. The button in About always looks.
+  const onPath = path.join(app.getPath('userData'), 'updates-on'), byItself = () => existsSync(onPath);
+  let look = () => {};
+  ipcMain.handle('updates-by-itself', byItself);
+  ipcMain.handle('updates-switch', (_e, on) => {
+    if (!pressed()) return byItself();
+    if (on === true) writeFileSync(onPath, '');
+    else rmSync(onPath, { force: true });
+    look();
+    return byItself();
+  });
   if (!app.isPackaged) return void ipcMain.handle('check-update', () => tell('failed'));
   const { autoUpdater } = require('electron-updater');
+  withoutId(autoUpdater);
+  rmSync(path.join(app.getPath('userData'), '.updaterId'), { force: true });
   const canInstall = installed();
   autoUpdater.autoDownload = canInstall;
   autoUpdater.autoInstallOnAppQuit = canInstall;
@@ -30,8 +53,9 @@ function setupUpdates(send, ready) {
     tell('checking');
     return autoUpdater.checkForUpdates().catch(() => tell('failed'));
   };
-  setTimeout(check, 8000);
-  setInterval(check, 6 * 3600e3);
+  look = () => { if (byItself()) check(); };
+  setTimeout(look, 8000);
+  setInterval(look, 6 * 3600e3);
   ipcMain.handle('check-update', () => void check());
   ipcMain.handle('install-update', async () => {
     if (!canInstall || !(await ready())) return false;
@@ -40,4 +64,4 @@ function setupUpdates(send, ready) {
   });
 }
 
-module.exports = { setupUpdates, installed };
+module.exports = { setupUpdates, installed, withoutId };

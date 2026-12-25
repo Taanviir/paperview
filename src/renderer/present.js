@@ -16,16 +16,27 @@ async function present() {
   document.body.classList.add('presenting');
   closeFind();
   stopReading();
-  // Left again before the window got there, it would stay full screen.
-  document.documentElement.requestFullscreen().then(() => state.presenting || document.exitFullscreen()).catch(() => {});
+  fillScreen();
   setTimeout(() => state.presenting && showWhole(visiblePage()), 200);
+}
+
+// Makes the window full screen, or not, as the presentation asks. It takes a moment, in which the
+// presentation can end or another begin, so one turn waits for the other and then looks again.
+const filling = { leaving: false, last: Promise.resolve() };
+function fillScreen() {
+  filling.last = filling.last.then(async () => {
+    if (state.presenting === Boolean(document.fullscreenElement)) return;
+    // Word of having left comes a moment after it's done, perhaps when the next one has begun.
+    if (!state.presenting) filling.leaving = true;
+    await (state.presenting ? document.documentElement.requestFullscreen() : document.exitFullscreen()).catch(() => (filling.leaving = false));
+  });
 }
 
 function endPresent() {
   if (!state.presenting) return;
   state.presenting = false;
   document.body.classList.remove('presenting');
-  if (document.fullscreenElement) document.exitFullscreen();
+  fillScreen();
   const page = visiblePage();
   fit();
   if (page) goToPage(pages().indexOf(page) + 1);
@@ -64,7 +75,11 @@ function onPresentKey(e) {
   return true;
 }
 
-document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement) endPresent(); });
+document.addEventListener('fullscreenchange', () => {
+  if (document.fullscreenElement) return;
+  if (!filling.leaving) endPresent();  // the user left it
+  filling.leaving = false;
+});
 viewer.addEventListener('click', (e) => { if (state.presenting && !e.target.closest('a')) presentStep(e.shiftKey ? -1 : 1); });
 new ResizeObserver(() => state.presenting && showWhole(visiblePage())).observe(viewer);
 

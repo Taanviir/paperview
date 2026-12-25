@@ -1,34 +1,24 @@
 // What an agent starts ("paperview mcp"): it speaks the agent's protocol, and passes what's
 // asked on to the Paperview that's open, through a pipe only this user's programs can use. It runs in Paperview's
 // own exe, as plain Node.
-const fs = require('fs');
-const net = require('net');
-const path = require('path');
 const readline = require('readline');
 const { protocol } = require('./protocol.js');
 const { TOOLS, INSTRUCTIONS } = require('./tools.js');
 const { toPaperview, toAgent } = require('./paths.js');
+const { option, connect: open } = require('./link.js');
 
-const option = (name) => { const i = process.argv.indexOf('--' + name); return i > 0 ? process.argv[i + 1] : ''; };
 const place = { distro: option('distro'), cwd: option('cwd') || process.cwd() };
-const LINK = process.env.PAPERVIEW_LINK || path.join(process.env.APPDATA || '', 'Paperview', 'agents', 'link.json');
-const OFF = 'Paperview is not taking agents. Ask the user to open Paperview and switch it on: More (⋯), then Agents.';
+const OFF = 'Paperview is not taking agents. Ask the user to open Paperview and switch on Agents in its Settings (Ctrl+,).';
 
 let link = null, asked = 0;
 const waiting = new Map();
 function connect() {
-  return (link ||= new Promise((resolve, reject) => {
-    let to;
-    try { to = JSON.parse(fs.readFileSync(LINK, 'utf8')); } catch { return reject(new Error(OFF)); }
-    const socket = net.connect(to.pipe);
-    const end = () => {
+  return (link ||= open().then((socket) => {
+    socket.on('close', () => {
       link = null;
-      for (const { reject: fail } of waiting.values()) fail(new Error('Paperview was closed.'));
+      for (const { reject } of waiting.values()) reject(new Error('Paperview was closed.'));
       waiting.clear();
-    };
-    socket.on('connect', () => { socket.write(JSON.stringify({ key: to.key }) + '\n'); resolve(socket); });
-    socket.on('error', () => { reject(new Error(OFF)); end(); });
-    socket.on('close', end);
+    });
     readline.createInterface({ input: socket }).on('line', (line) => {
       const { id, value, error, still } = JSON.parse(line);
       const w = waiting.get(id);
@@ -36,7 +26,8 @@ function connect() {
       waiting.delete(id);
       error ? w?.reject(new Error(error)) : w?.resolve(value);
     });
-  }).catch((e) => { link = null; throw e; }));
+    return socket;
+  }, () => { link = null; throw new Error(OFF); }));
 }
 
 // Every path in what's asked and answered, in the way of whoever reads it.
@@ -50,7 +41,6 @@ const lines = (c) => (c.line ? `:${c.line}${c.endLine > c.line ? '-' + c.endLine
   + (c.page ? `, page ${c.page}` : '')
   + (c.area ? `, area x ${Math.round(c.area.x)}% y ${Math.round(c.area.y)}% width ${Math.round(c.area.w)}% height ${Math.round(c.area.h)}%` : '');
 const lost = (r) => (r.lost?.length ? ` Not added, because it isn't in the file: ${r.lost.map((l) => `"${l.words}"`).join(', ')}. Quote the words exactly as they are in the file, and comment again.` : '');
-const said = (list) => list.map((c) => `${c.path}${lines(c)}\n${(c.quote || []).map((q) => '> ' + q).join('\n')}\n${c.text}`).join('\n\n');
 // What Paperview answered, as text for the agent.
 const SAYS = {
   show_file: (r) => (r.offered ? 'The user is in the middle of something, so Paperview offers the file instead of opening it.' : `Paperview shows ${r.path}${lines(r)}.`) + lost(r),
@@ -61,12 +51,11 @@ const SAYS = {
     r.page && `Page in view: ${r.page} of ${r.pages}`,
     r.sheet && `Sheet in view: ${r.sheet}`,
     r.selected && `Selected${lines(r.selected)}${r.selected.cut ? ' (the start of it)' : ''}, from the file:\n"""\n${r.selected.text}\n"""`,
-    r.comments?.length && `Comments the user wrote:\n\n${said(r.comments)}`,
   ].filter(Boolean).join('\n')),
   request_review: (r) => ({
-    good: 'The user says it looks good.', back: 'The user sent it back.', closed: 'The user closed the review without an answer. Ask them before going on.', none: 'There is no review to wait for.',
+    good: 'The user says it looks good.', back: 'The user wants changes. Ask them which.', closed: 'The user closed the review without an answer. Ask them before going on.', none: 'There is no review to wait for.',
     waiting: 'The user has not answered yet. Call wait_for_review to go on waiting.',
-  }[r.verdict] + (r.comments?.length ? `\n\nTheir comments:\n\n${said(r.comments)}` : '')),
+  }[r.verdict]),
 };
 SAYS.wait_for_review = SAYS.request_review;
 

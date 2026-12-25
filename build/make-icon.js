@@ -49,6 +49,7 @@ function ico(entries) {
   return Buffer.concat([header, dir, ...entries.map((e) => e.png)]);
 }
 
+app.on('window-all-closed', () => {});  // each picture has one of its own
 app.whenReady().then(async () => {
   try {
     const svg = fs.readFileSync(path.join(__dirname, 'icon.svg'), 'utf8');
@@ -59,7 +60,7 @@ app.whenReady().then(async () => {
     const ICONS = new Function(fs.readFileSync(path.join(__dirname, '../src/renderer/icons.js'), 'utf8') + '\nreturn ICONS;')();
     const out = path.join(__dirname, 'file-icons');
     fs.mkdirSync(out, { recursive: true });
-    for (const name of ['pdf', 'docx', 'pptx', 'sheet', 'image', 'media', 'text', 'code']) {
+    for (const name of ['pdf', 'docx', 'pptx', 'sheet', 'image', 'media', 'mail', 'archive', 'text', 'code']) {
       const file = `<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0.5 0.5 23 23" fill="none" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]}</svg>`;
       const drawn = await renderAll(file, ICO_SIZES);
       fs.writeFileSync(path.join(out, name + '.ico'), ico(ICO_SIZES.map((size, i) => ({ size, png: drawn[i] }))));

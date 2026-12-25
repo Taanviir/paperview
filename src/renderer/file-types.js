@@ -9,9 +9,11 @@
     pdf: { label: 'PDF documents', exts: ['pdf'] },
     pptx: { label: 'PowerPoint presentations', exts: ['pptx'] },
     sheet: { label: 'Spreadsheets', exts: ['xlsx', 'xlsm', 'xls', 'ods', 'csv', 'tsv'] },
-    image: { label: 'Images', exts: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif', 'svg', 'ico'] },
+    image: { label: 'Images', exts: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif', 'svg', 'ico', 'heic', 'heif'] },
     text: { label: 'Text and Markdown', exts: ['txt', 'md', 'markdown'] },
     html: { label: 'Web pages', exts: ['html', 'htm'] },
+    mail: { label: 'Emails', exts: ['eml', 'msg'] },
+    archive: { label: 'Zip files', exts: ['zip'] },
     media: { label: 'Videos and music', exts: ['mp4', 'm4v', 'mov', 'webm', 'mkv', 'ogv', 'mp3', 'm4a', 'aac', 'wav', 'flac', 'ogg', 'opus'] },
   };
   // Shown as text or code like any other file, but common enough for Windows to offer
@@ -26,7 +28,7 @@
   const LOOKS = {
     code: 'js mjs cjs jsx ts mts cts tsx py ipynb rb go rs c h cc cpp hpp cs java kt swift php lua r sql sh bash zsh ps1 bat cmd css scss less vue svelte astro json jsonc yaml yml toml xml ini conf cfg env html htm'.split(' '),
     text: 'log rtf doc odt srt vtt tex rst'.split(' '),
-    archive: 'zip 7z rar tar gz tgz bz2 xz zst cab iso'.split(' '),
+    archive: '7z rar tar gz tgz bz2 xz zst cab iso'.split(' '),
     program: 'exe msi msix appx dll apk dmg deb rpm'.split(' '),
   };
   function iconOf(name) {

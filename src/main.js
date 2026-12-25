@@ -23,6 +23,15 @@ process.on('uncaughtException', (e) => {
 process.on('unhandledRejection', (e) => log.add(`Paperview ${app.getVersion()}`, e));
 app.on('child-process-gone', (_e, d) => d.reason !== 'clean-exit' && d.reason !== 'killed' && log.add(`Paperview ${app.getVersion()}`, `The ${d.type} process stopped: ${d.reason}`));
 
+// The quick look page may ask only for what quick look is. Said here, before the rest says what else there
+// is, so that it holds for all of it.
+const LOOK_MAY = ['look-read', 'look-zip', 'look-drawn', 'look-hide', 'look-open'];
+const handle = ipcMain.handle.bind(ipcMain);
+ipcMain.handle = (channel, answer) => handle(channel, (e, ...args) => {
+  if (isLook(e.sender) && !LOOK_MAY.includes(channel)) throw new Error('Quick look can\'t do this.');
+  return answer(e, ...args);
+});
+
 const { Access, Chosen } = require('./access.js');
 const { search } = require('./search.js');
 const { walk, skipDir } = require('./walk.js');
@@ -34,9 +43,12 @@ const { setupUpdates, installed } = require('./updates.js');
 const { setupPicker, createView, showPicker } = require('./picker/main.js');
 const { setupEditor, attachEditor, settleAll, setEditorAside } = require('./editor/main.js');
 require('./voice/main.js');
+const { setupInside, isInside, leadsInside, holdsCopies } = require('./inside/main.js');
 const { setupMedia } = require('./media.js');
 const { setupWeb, attachWeb, webPdf, closeWeb } = require('./web/main.js');
 const { setupAgents, attachAgents } = require('./agents/main.js');
+const history = require('./history/main.js');
+const { setupLook, lookAllows, lookStays, hideLook, isLook } = require('./look/main.js');
 
 // HTML files shown as pages get scrollbars that float over them, so a page that starts to
 // scroll doesn't shift sideways. Paperview's own are in style.css.
@@ -68,10 +80,30 @@ function grant(p, isFolder) {
   try { writeFileSync(accessPath(), JSON.stringify(access.list())); } catch {}
 }
 const grantAny = (p) => p && grant(p, isDir(p));
-const reaches = (p) => access.reaches(p, fs.realpath, fs.lstat);
-async function mustAllow(p) {
-  if (!(await reaches(p))) throw new Error('Paperview can only open files in folders you opened.');
+
+// Files an agent showed or changed: those alone, not what's beside them. Kept too, so that the last one can reopen.
+const shownPath = () => path.join(app.getPath('userData'), 'shown.json');
+const shown = new Access([], { limit: 2000 });
+function loadShown() { try { JSON.parse(readFileSync(shownPath(), 'utf8')).forEach((p) => shown.grantFolder(p)); } catch {} }
+// The first of them is the last to be forgotten.
+function grantShown(files) {
+  for (const p of [...files].reverse()) {
+    try { shown.grantFolder(realpathSync.native(p)); } catch {}
+    shown.grantFolder(p);
+  }
+  try { writeFileSync(shownPath(), JSON.stringify(shown.list())); } catch {}
 }
+
+// What the page may touch, in three steps. inOpened: in a folder the user opened, where files may also be moved,
+// renamed and deleted. isTheirs: those, and the files an agent showed. reaches: those, and the copies of what's in zips
+// and emails, which are only for reading: moved from there, a file the page had made would land among the user's.
+const inOpened = async (p) => (await access.reaches(p, fs.realpath, fs.lstat)) && !(await leadsInside(p));  // also where the user opened all of C:\
+const isTheirs = async (p) => (await inOpened(p)) || ((await shown.reaches(p, fs.realpath, fs.lstat)) && !(await leadsInside(p)));
+const reaches = async (p) => isInside(p) || isTheirs(p);
+const NOT_OPENED = 'Paperview can only open files in folders you opened.';
+const must = (allowed) => async (p) => { if (!(await allowed(p))) throw new Error(NOT_OPENED); };
+const mustAllow = must(reaches), mustBeOpened = must(inOpened);
+const mustLeaveCopies = async (...paths) => { for (const p of paths) if (await holdsCopies(p)) throw new Error('Paperview needs that folder where it is.'); };
 
 // Pinned folders. The page can pin only what it may already read.
 const pinned = () => [...access.pins.values()];
@@ -80,7 +112,7 @@ ipcMain.handle('set-pins', async (_e, dirs) => {
   const had = new Set(pinned());
   const list = [];
   for (const d of (Array.isArray(dirs) ? dirs : []).slice(0, 100)) {
-    if (!had.has(d)) await mustAllow(d);
+    if (!had.has(d)) await mustBeOpened(d);
     list.push(d);
   }
   access.setPins(list);
@@ -139,6 +171,7 @@ const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return 
 // A file or a folder passed on the command line, from the right-click menu or the
 // paperview command in WSL. Relative paths are relative to the folder it was run in.
 // --line=20 goes with it, for paperview file.js:20.
+let startArgs = { argv: process.argv, cwd: process.cwd() };  // of the window's start
 const lineFromArgs = (argv) => Number(argv.map((a) => /^--line=(\d+)$/.exec(a)?.[1]).find(Boolean)) || 0;
 function fileFromArgs(argv, cwd = process.cwd()) {
   const args = argv.slice(app.isPackaged ? 1 : 2).filter((a) => !a.startsWith('--'));
@@ -189,10 +222,12 @@ function createWindow() {
     const state = { ...(maximized ? win.getNormalBounds() : win.getBounds()), maximized };
     try { writeFileSync(windowStatePath(), JSON.stringify(state)); } catch {}
   });
-  win.on('closed', () => (win = null));
+  // Quick look, waiting for the next file, doesn't keep Paperview from closing.
+  win.on('closed', () => { win = null; if (!lookStays()) app.quit(); });
   started = true;
-  win.on('focus', () => win.webContents.send('window-focus'));
-  win.webContents.on('console-message', (e) => e.level === 'error' && !/^ResizeObserver loop/.test(e.message) && log.add(`Paperview ${app.getVersion()}, in the page`, e.message));
+  win.on('focus', () => { hideLook(); history.look(pinned()); win.webContents.send('window-focus'); });
+  // An email with scripts in it isn't a problem of Paperview's: they were stopped.
+  win.webContents.on('console-message', (e) => e.level === 'error' && !/^(ResizeObserver loop|Executing inline event handler)/.test(e.message) && log.add(`Paperview ${app.getVersion()}, in the page`, e.message));
   win.webContents.on('render-process-gone', (_e, { reason }) => reason !== 'clean-exit' && startAgain(reason));
   win.webContents.on('will-prevent-unload', (e) => {
     const choice = dialog.showMessageBoxSync(win, {
@@ -266,18 +301,29 @@ async function openLink(url) {
 // Documents can point at other files, including network shares (file://server/...), which
 // would make Windows send the user's credentials. The page may load only the app's own
 // files, plus the blob: and data: URLs the renderers make.
-function allowOnlyAppFiles() {
-  session.defaultSession.webRequest.onBeforeRequest(
+function allowOnlyAppFiles(own) {
+  own.webRequest.onBeforeRequest(
     { urls: ['file://*/*', 'http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] },
     (details, done) => done({ cancel: !details.url.startsWith(APP_URL) }),
   );
+}
+
+// Paperview's own window, showing what these arguments name.
+let updating = false;
+function openWindow(argv, cwd = process.cwd()) {
+  startArgs = { argv, cwd };
+  createWindow();
+  if (updating) return;
+  updating = true;
+  setupUpdates((update) => win?.webContents.send('update', update), settleAll, () => Date.now() - inputAt < 1500);
 }
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', (_e, argv, cwd) => {
-    if (!win) return;
+    if (argv.includes('--quick-look')) return;
+    if (!win) return openWindow(argv, cwd);
     if (win.isMinimized()) win.restore();
     win.focus();
     const file = fileFromArgs(argv, cwd);
@@ -287,11 +333,26 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(() => {
     loadAccess();
     loadTheme();
-    allowOnlyAppFiles();
-    setupMedia(reaches);
-    setupAgents({ grantFile: grantAny });
-    createWindow();
-    setupUpdates((update) => win?.webContents.send('update', update), settleAll);
+    // No spellchecker: Chromium gets its word lists from Google.
+    const prepare = (own, allowed) => { own.setSpellCheckerEnabled(false); allowOnlyAppFiles(own); setupMedia(own, allowed); };
+    loadShown();
+    prepare(session.defaultSession, reaches);
+    const pressed = () => Date.now() - inputAt < 1500;
+    const ask = async (options) => (await dialog.showMessageBox(win, { type: 'question', defaultId: 1, cancelId: 1, noLink: true, ...options })).response === 0;
+    history.setupHistory({ mustAllow: must(isTheirs), pressed, pinned, ask });
+    setupAgents({ grantFile: grantShown, pressed, ask, remove: async (p) => Boolean((await deleteFiles([p], true))?.every((r) => !r.error)), noteAs: history.noteAs });
+    const { contents } = setupInside({ mustAllow, pressed });
+    setupLook({
+      prepare, contents, pressed, openLink, read: readShown, isOpen: () => Boolean(win), background: () => (nativeTheme().shouldUseDarkColors ? '#1c1c20' : '#e8e8ea'),
+      open: (p) => {
+        if (!win) return openWindow([process.execPath, p]);
+        if (win.isMinimized()) win.restore();
+        win.focus();
+        grantAny(p);
+        win.webContents.send('open-path', p, 0);
+      },
+    });
+    if (!process.argv.includes('--quick-look')) openWindow(process.argv);
   });
   app.on('window-all-closed', () => app.quit());
 }
@@ -307,29 +368,38 @@ setupPicker({
   },
 });
 setupEditor({
-  reaches,
+  reaches: isTheirs,
   dropped: (p) => {
     grantAny(p);
     win.webContents.send('open-path', p);
   },
 });
-setupWeb({ reaches, openLink });
+setupWeb({
+  reaches, openLink,
+  // A page can hold what another file said. So it's Windows that asks, and never for one out of an email or a zip.
+  mayGoOnline: async (p, sites) => !isInside(p) && (await dialog.showMessageBox(win, {
+    type: 'question', buttons: ['Allow', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true,
+    message: `Let "${path.basename(p)}" use the internet?`, detail: `It can then send what's in it to ${sites.length ? sites.slice(0, 5).join(', ') + ' and ' : ''}any site it likes, until you close Paperview.`,
+  })).response === 0,
+});
 ipcMain.handle('show-picker', (_e, start, mode, count) => showPicker(start, mode, count));
 
-ipcMain.handle('initial-line', () => lineFromArgs(process.argv));
+ipcMain.handle('initial-line', () => lineFromArgs(startArgs.argv));
 ipcMain.handle('initial-file', () => {
-  const file = fileFromArgs(process.argv);
+  const file = fileFromArgs(startArgs.argv, startArgs.cwd);
   grantAny(file);
   return file;
 });
 
 // A file dropped on the window. Only the preload calls this, with the path Electron gives
 // for a real dropped file.
-ipcMain.on('grant-dropped', (_e, p) => grantAny(p));
+ipcMain.on('grant-dropped', (e, p) => { if (!isLook(e.sender)) grantAny(p); });
 
 // The taskbar's jump list gets the files that stay open a moment, not each one passed.
 let recentTimer;
-function addRecent(p) {
+function opened(p) {
+  if (isInside(p)) return;
+  history.note(p);
   clearTimeout(recentTimer);
   recentTimer = setTimeout(() => app.addRecentDocument(p), 1500);
 }
@@ -337,20 +407,23 @@ function addRecent(p) {
 // The file the page last opened. Open in browser works only for it, so a page can't
 // get any other file on the disk opened.
 let lastRead = null;
+async function readShown(p) {
+  const kind = kindOf(p);
+  // A video is streamed as it plays (src/media.js), and a zip is read in parts (src/inside), so here they only have to be there.
+  return kind === 'media' || kind === 'archive' ? fs.access(p) : kind === 'other' ? readStart(p, showLimit(p) + 1) : fs.readFile(p);
+}
 ipcMain.handle('read-file', async (_e, p) => {
   await mustAllow(p);
-  const kind = kindOf(p);
-  // A video is streamed as it plays (src/media.js), so here it only has to be there.
-  const data = kind === 'media' ? await fs.access(p) : kind === 'other' ? await readStart(p, showLimit(p) + 1) : await fs.readFile(p);
+  const data = await readShown(p);
   lastRead = p;
-  addRecent(p);
+  opened(p);
   return data;
 });
 
 // Reading a file before it's opened, and then opening it: true if it's still as it was read.
 const stampOf = (st) => `${st.mtimeMs} ${st.size}`;
 ipcMain.handle('read-ahead', async (_e, p, max) => {
-  if (kindOf(p) === 'media' || !(await reaches(p))) return null;
+  if (['media', 'archive'].includes(kindOf(p)) || !(await reaches(p))) return null;
   const st = await fs.stat(p).catch(() => null);
   if (!st?.isFile() || st.size > max) return null;
   return { stamp: stampOf(st), data: kindOf(p) === 'other' ? await readStart(p, showLimit(p) + 1) : await fs.readFile(p) };
@@ -359,7 +432,7 @@ ipcMain.handle('open-ahead', async (_e, p, stamp) => {
   await mustAllow(p);
   if (stampOf(await fs.stat(p)) !== stamp) return false;
   lastRead = p;
-  addRecent(p);
+  opened(p);
   return true;
 });
 
@@ -386,7 +459,9 @@ ipcMain.handle('watch-file', (_e, p) => {
   if (!p || p !== lastRead) return;
   watched = p;
   watchFile(p, { interval: 1000 }, (now, before) => {
-    if (now.mtimeMs !== before.mtimeMs || now.size !== before.size) win?.webContents.send('file-changed', p, now.mtimeMs === 0);
+    if (now.mtimeMs === before.mtimeMs && now.size === before.size) return;
+    history.note(p);
+    win?.webContents.send('file-changed', p, now.mtimeMs === 0);
   });
 });
 
@@ -400,8 +475,13 @@ ipcMain.handle('read-preview', async (_e, p) => {
 });
 
 // Paperview shows a web page's source; the browser is where it runs.
+// What came out of an email or a zip isn't handed to the browser, where its scripts could reach the internet.
+function notToBrowser(p) {
+  if (isInside(p) && /\.(html?|svg)$/i.test(p)) throw new Error('Pages from an email or a zip only open in Paperview.');
+}
 ipcMain.handle('open-in-browser', async (_e, p) => {
   if (p !== lastRead || kindOf(p) !== 'html') throw new Error('Only the open web page can be opened in the browser.');
+  notToBrowser(p);
   const err = await shell.openPath(p);
   if (err) throw new Error(err);
 });
@@ -448,7 +528,7 @@ ipcMain.handle('list-folder', async (_e, dir) => {
 let inputAt = 0;
 function noteInput(contents) {
   contents.on('before-input-event', (_e, input) => { if (input.type === 'keyDown') inputAt = Date.now(); });
-  contents.on('input-event', (_e, input) => { if (input.type === 'mouseUp') inputAt = Date.now(); });
+  contents.on('input-event', (_e, input) => { if (['mouseUp', 'gestureTap'].includes(input.type)) inputAt = Date.now(); });
 }
 ipcMain.handle('open-above', (_e, dir, above) => {
   if (typeof above !== 'string') return false;
@@ -470,7 +550,8 @@ const chosen = new Chosen();
 
 ipcMain.handle('save-dialog', async (_e, defaultPath, ext) => {
   const r = await dialog.showSaveDialog(win, {
-    defaultPath,
+    // Beside the file, but not in the folder for those from inside others, which goes.
+    defaultPath: isInside(defaultPath) ? path.join(app.getPath('downloads'), path.basename(defaultPath)) : defaultPath,
     filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
   });
   if (r.canceled) return null;
@@ -537,6 +618,7 @@ ipcMain.handle('show-in-folder', async (_e, p) => {
 ipcMain.handle('open-default', async (_e, p) => {
   await mustAllow(p);
   if (kindOf(p) === 'other') throw new Error('Only documents, pictures, videos and text open in their usual app from here.');
+  notToBrowser(p);
   const err = await shell.openPath(p);
   if (err) throw new Error(err);
 });
@@ -559,8 +641,9 @@ function cleanName(name) {
 }
 
 ipcMain.handle('make-folder', async (_e, dir, name) => {
-  await mustAllow(dir);
+  await mustBeOpened(dir);
   const made = path.join(dir, cleanName(name));
+  await mustLeaveCopies(made);
   await fs.mkdir(made).catch((e) => {
     throw new Error(e.code === 'EEXIST' ? `"${path.basename(made)}" is already there.` : `The folder couldn't be made: ${e.message}`);
   });
@@ -569,7 +652,8 @@ ipcMain.handle('make-folder', async (_e, dir, name) => {
 
 // A new name in the same folder.
 ipcMain.handle('rename-file', async (_e, p, name) => {
-  await mustAllow(p);
+  p = path.resolve(p);
+  await mustBeOpened(p);
   name = cleanName(name);
   const isFolder = (await fs.lstat(p)).isDirectory();
   // Not into something Windows would run: the page can rename, and it shows untrusted files.
@@ -577,6 +661,7 @@ ipcMain.handle('rename-file', async (_e, p, name) => {
     throw new Error(path.extname(p) ? 'Keep the ' + path.extname(p) + ' at the end.' : 'Keep the name without an extension.');
   }
   const to = path.join(path.dirname(p), name);
+  await mustLeaveCopies(p, to);
   // Changing only the case finds the file itself on a Windows drive, but can name another
   // file in WSL, so there the folder's own list decides.
   const taken = to.toLowerCase() === p.toLowerCase()
@@ -584,17 +669,22 @@ ipcMain.handle('rename-file', async (_e, p, name) => {
     : await fs.stat(to).catch(() => null);
   if (taken) throw new Error(`"${name}" is already there.`);
   await fs.rename(p, to);
+  history.moved(p, to);
   return to;
 });
 
 // Deletes files and folders, for the user's own key press or click only. Asks first where there's
 // no Recycle Bin to get them back from. Returns what became of each, or null if they said no.
-ipcMain.handle('delete-files', async (_e, files) => {
+ipcMain.handle('delete-files', (_e, files) => {
   if (Date.now() - inputAt > 1500) throw new Error('Nothing was deleted.');
   inputAt = 0;
+  return deleteFiles(files);
+});
+// ours: Paperview's own doing, for a file the user didn't pick in the list.
+async function deleteFiles(files, ours = false) {
   const paths = outermost((Array.isArray(files) ? files : []).filter((p) => typeof p === 'string').map((p) => path.resolve(p)));
   // The folder each is in decides, not where a link leads. An opened folder itself is never one.
-  for (const p of paths) await mustAllow(path.dirname(p));
+  if (!ours) for (const p of paths) { await mustBeOpened(path.dirname(p)); await mustLeaveCopies(p); }
   const forGood = paths.filter((p) => !hasBin(p));
   if (forGood.length) {
     const { response } = await dialog.showMessageBox(win, {
@@ -615,7 +705,7 @@ ipcMain.handle('delete-files', async (_e, files) => {
     }
   }
   return out;
-});
+}
 
 // Drag a file from the list into an email or another app.
 ipcMain.on('start-drag', async (e, files) => {
@@ -627,14 +717,19 @@ ipcMain.on('start-drag', async (e, files) => {
 
 // Both ends must be in opened folders. Each item is tried; the ones that can't go say why.
 ipcMain.handle('move-files', async (_e, files, dir) => {
-  await mustAllow(dir);
+  await mustBeOpened(dir);
   if (!(await fs.stat(dir).then((st) => st.isDirectory(), () => false))) throw new Error('That folder is no longer there.');
   const out = [];
-  for (const from of Array.isArray(files) ? files : []) {
+  for (const file of Array.isArray(files) ? files : []) {
+    let from = file;
     try {
+      from = path.resolve(file);  // the folder a path ending in .. is in isn't the one it names
       // The folder it's in decides, not where a link leads: moving a link moves the link.
-      await mustAllow(path.dirname(from));
-      out.push({ from, to: await moveInto(from, dir) });
+      await mustBeOpened(path.dirname(from));
+      await mustLeaveCopies(from, path.join(dir, path.basename(from)));
+      const to = await moveInto(from, dir);
+      history.moved(from, to);
+      out.push({ from, to });
     } catch (e) {
       out.push({ from, error: e.message });
     }
@@ -652,24 +747,28 @@ ipcMain.handle('search-text', (_e, files, query) => {
 // found: those of folders the page may read, though they may start further up.
 const found = new Set();
 ipcMain.handle('git-root', async (_e, dir) => {
-  const root = (await reaches(dir)) ? await repoOf(dir) : null;
+  // Beside a file an agent showed, only what changed in that file is told.
+  const root = (await inOpened(dir)) || shown.list().some((p) => path.dirname(p) === dir) ? await repoOf(dir) : null;
   if (root) found.add(root);
   return root;
 });
 
-// What changed in it, or null if Git can't say. Only files the page may read are named.
+// What changed in it, or null if it's no repository. Throws if Git couldn't say this time. Only files the page may read are named.
 const repos = new Map();
 ipcMain.handle('git-changes', async (_e, dir) => {
-  const root = found.has(dir) ? dir : (await reaches(dir)) ? await repoOf(dir) : null;
-  const now = root && await changesIn(root).catch((e) => console.warn('Git:', e.message));
-  if (!now) { repos.delete(root); return null; }
-  const files = new Map(now.files.filter((f) => access.allows(f.path)).map((f) => [f.path, f]));
+  const root = found.has(dir) ? dir : (await inOpened(dir)) ? await repoOf(dir) : null;
+  if (!root) return null;
+  const now = await changesIn(root).catch((e) => {
+    if (repos.has(root)) log.add(`Paperview ${app.getVersion()}, asking Git`, e);  // it could before
+    throw e;
+  });
+  const files = new Map(now.files.filter((f) => access.allows(f.path) || shown.allows(f.path)).map((f) => [f.path, f]));
   repos.set(root, files);
   return { root, branch: now.branch, head: now.head, files: [...files.values()].map(({ path: p, kind, letter }) => ({ path: p, kind, letter })) };
 });
 // A changed file as it was at the last commit.
 ipcMain.handle('git-before', (_e, p) => {
-  for (const [root, files] of repos) if (files.get(p)?.before && access.allows(p)) return contentOf(root, files.get(p).before);
+  for (const [root, files] of repos) if (files.get(p)?.before && (access.allows(p) || shown.allows(p))) return contentOf(root, files.get(p).before);
   return null;
 });
 

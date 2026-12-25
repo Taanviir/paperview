@@ -125,7 +125,7 @@ async function saveImage() {
   if (state.selected) stopEditing(state.selected);
   if (!state.stamps.length) return toast('Nothing to save yet. Add a signature or text first.');
   const page = pages()[0];
-  const ext = ['jpg', 'jpeg', 'webp'].includes(extOf(state.path)) ? extOf(state.path) : 'png';
+  const ext = isHeic(state.path) ? 'jpg' : ['jpg', 'jpeg', 'webp'].includes(extOf(state.path)) ? extOf(state.path) : 'png';
   const target = await window.api.saveDialog(withoutExt(state.path) + ' (signed).' + ext, ext);
   if (!target) return;
   try {
@@ -174,6 +174,8 @@ async function withPagesForPrint(work) {
   }
 }
 
+// An email has no pages of its own, so it gets those of A4.
+const pageHeight = (first) => (state.kind === 'mail' ? first.offsetWidth * Math.SQRT2 : parseFloat(getComputedStyle(first).minHeight) || first.offsetHeight);
 async function exportPdf() {
   if (!state.path || !CAN[state.kind].print) return;
   if (state.kind === 'html' && !webShown()) return toast('Show the page first (Ctrl+Shift+V).');
@@ -184,7 +186,7 @@ async function exportPdf() {
     if (state.kind === 'html') await window.api.webPdf(target);
     else await withPagesForPrint(async () => {
       const first = pages()[0];
-      const height = parseFloat(getComputedStyle(first).minHeight) || first.offsetHeight;
+      const height = pageHeight(first);
       await window.api.printPdf(target, { width: first.offsetWidth / 96, height: height / 96 });
     });
     toast('Exported ' + baseName(target));

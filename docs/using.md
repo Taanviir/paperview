@@ -41,6 +41,17 @@ If another program saves the open file, Paperview reloads it within a second or 
 
 Paperview reopens where you left it: the same folder and file, or the folder you were browsing. Opening a file or folder from Explorer or the `paperview` command opens that instead.
 
+### Quick look from File Explorer
+
+Switch on **Quick look** in Settings (Ctrl+,). Then select a file in File Explorer or on the desktop and press **Space**: it shows in a small window, also when Paperview is closed.
+
+- The arrow keys still move in File Explorer, and the window follows.
+- **Space** or **Esc** closes it, and so does going to another program. After a click in the window, **Enter** or **Open** opens the file in Paperview.
+- With a folder or several files selected, or while you type a name, Space does what it always does. The one exception: if you type to jump to a file and its name has a space, that Space opens quick look.
+- A web page shows as its code. Paperview shows it as a page.
+
+A small program, Paperview Quick Look, starts with Windows for this. It can't see what you type: Windows tells it only about Space and Esc, and only while a list of files has the keyboard. Paperview itself closes ten minutes after the last look. Switching it off removes the program.
+
 ### Going between files
 
 One file is open at a time, and each keeps its page, zoom and unsaved edits while you're in another. **Ctrl+Tab** flips between the last two. **Ctrl+P** lists the ones you had open lately, and Alt+← and Alt+→ go back and forward. Ctrl+W closes the file.
@@ -166,6 +177,19 @@ The older file goes on the left, going by names such as before and after, old an
 
 It compares the text, so a change only in a picture or a chart doesn't show.
 
+## Earlier versions of a file
+
+Switch on **File history** in Settings (Ctrl+,) and Paperview keeps earlier versions of your documents. It's off until you do. Then **Earlier versions…** under **⋯** shows the open file beside the version before, with what differs marked. Pick another from the list in the bar at the top right.
+
+- **Restore** makes the file that version again. The one it replaces is kept first, so you can go back.
+- The bin deletes the earlier versions of this file, and leaves the file.
+- A version is kept when Paperview finds a file changed: when you open it, while it's open, when an agent changes it, and in your pinned folders, which it checks at most every ten minutes when you come to its window. It can't bring back a version it never saw.
+- It keeps Word files, PDFs, slides, spreadsheets, pictures you opened, web pages, text and Markdown, up to 50 MB each. Not code, which Git keeps better, and nothing you only saw in quick look.
+- Versions stay for a day after they're replaced, then the last of each day for 30 days, in 2 GB at most. The latest version of each file stays longer.
+- They're on this PC, in Paperview's data folder. Deleting a file leaves its earlier versions there. Switching history off deletes all of them.
+
+Windows won't change a file that's open in Word. Close it there first.
+
 ## What changed in a Git folder
 
 In a folder that Git keeps track of, names in the sidebar are coloured by what happened since the last commit: amber for edited files and the folders they're in, green for new files. A changed file also has Git's letter for it: **M** edited, **U** new and not added to Git yet, **A** new and added, **R** renamed or moved, **D** deleted, **!** in conflict. With several repositories under one folder, each shows its number of changes beside its name.
@@ -182,18 +206,30 @@ It asks Git, so Git has to be installed: inside WSL for folders there, and on Wi
 
 ## Working with agents
 
-Paperview can be the screen of an agent such as Claude Code: it shows you files, sees what you have open when you say "this", and asks for your review. It's off until you switch it on.
+Paperview can be the screen of Claude Code, Codex and Pi: they show you files, see what you have open when you say "this", ask for your review, and show what they changed.
 
-1. Pick **Agents…** under **⋯** and switch it on.
-2. Press **Copy command**, and run it once in a WSL terminal. It adds Paperview to Claude Code in all your projects. Other agents that run in WSL and speak the Model Context Protocol, version 2026-07-28 or newer, start it with `paperview mcp`.
+It's off until you switch on **Agents** in Settings (Ctrl+,). That connects the ones you have, in all your projects, on Windows and in WSL. Restart the sessions you have open. Codex then asks you once to trust Paperview's hooks, which tell it when Codex starts and finishes; without them it can't show what changed.
+
+Paperview adds a plugin to Claude Code (`skills/paperview` in its folder), an extension to Pi (`extensions/paperview.js`), and a marked part at the end of Codex's `config.toml`. Switching it off takes them away again, so do that before you uninstall Paperview.
+
+Other agents that run in WSL and speak the Model Context Protocol, version 2026-07-28 or newer, can start `paperview mcp`. They don't get **What changed**.
 
 Then talk to the agent as usual: "show me the contract", "fix what I selected", "let me review it".
 
-- **Showing a file.** It opens at the line the agent means, with its comment beside it. If you're in the middle of something, such as editing, Paperview offers the file instead.
-- **A review.** The agent's question waits in a bar at the top, and Paperview's icon in the taskbar gets a dot. **Review** lists only the files it's about, each beside what it was at the last commit. Click a line's number to write what should change. **Send back** gives the agent your comments with their lines, **Looks good** says so, and **Close** answers nothing. None of them commits or changes a file.
-- **Comments** are in a panel over the file, in the order of the file. The words, lines, cells or area they're about are marked in the agent's colour. Click a comment to go to its place, or a mark to find its comment. Drag the panel by its top to move it. They're kept by Paperview, never in the file, and follow what they're about when the file changes.
-- **Your own comments.** Select words and press **Comment**, or press Ctrl+Shift+M. On a picture, or with nothing selected on a page, that lets you drag a box over the part you mean. In code, click a line's number. You write it in the panel, and the agent reads it when it looks at what you have open.
-- **Out of the way.** The button with the number of comments, at the top right, hides and shows the panel and the marks. **Save comments into a PDF…** under **⋯** makes a copy with them as notes that other PDF readers show too.
+- **Showing a file.** It opens at the line the agent means, with its comment beside it. If you're in the middle of something, such as editing, Paperview offers the file instead. From a folder you haven't opened, only the file itself is shown: pictures and styles kept beside it stay out until you open that folder.
+- **A review.** The agent's question waits in a bar at the top, and Paperview's icon in the taskbar gets a dot. **Review** lists only the files it's about, each beside what it was at the last commit. **Looks good** says so, **Send back** has the agent ask you what to change, and **Close** answers nothing. None of them commits or changes a file.
+- **What changed.** When an agent is done, a bar says which documents it made, changed or deleted. **Show changes** lists them, each beside what it was before your message, with the words and cells that differ marked. Changes you haven't looked at add up until you do. **Undo** puts the open file back as it was, **Undo all** every one, and **Redo** takes that back, until you press **Close**. A file the agent made goes to the Recycle Bin. The agent isn't told.
+- **Comments** are listed in a panel on the right. What they're about is highlighted on the file, or has a box around it. Click a comment to go to its place, or a mark to find its comment. Esc closes the panel. Comments are kept by Paperview, never in the file, and follow what they're about when the file changes.
+- **Boxes.** Ask an agent to point something out, such as "box the clause about the deposit", and it draws a box around that part. Without a comment, the box goes with your next click on the file.
+- **Out of the way.** The button with the number of comments, at the top right, hides and shows the panel. **Save comments into a PDF…** under **⋯** makes a copy with them as notes that other PDF readers show too.
+
+To show what changed, Paperview copies the documents in the agent's folder when you send it a message: Word, PDF, slides, spreadsheets, pictures, web pages, text and Markdown. The copies stay on this PC, and go once they're no longer needed, or when Paperview closes.
+
+- Every change made while the agent worked counts, also your own.
+- Code isn't listed, nor is what Git ignores. The button for Git changes shows code.
+- Only text is marked. A new font or margin shows, but nothing points at it.
+- A file over 50 MB is listed, without the version before.
+- Nothing is tracked in a very large folder, such as your whole home folder on Windows.
 
 What an agent can't do: change, save, move, delete or sign anything through Paperview. It reaches Paperview through a private channel on this PC, not over the network. It says so when an agent looks at what you have open. Keep in mind that what an agent reads goes to the service it runs on, and that a document can hold text meant to mislead it.
 
@@ -295,13 +331,36 @@ Paperview's other shortcuts work from the editor too, such as Ctrl+P and Ctrl+B.
 
 ## Spreadsheets and text
 
-Spreadsheets open with a tab for each sheet, column letters and row numbers, merged cells, column widths and the number formats from the file. In .xlsx and .xlsm files the cells also keep their colours, bold and italic text, borders and alignment, and pale colours go darker in the dark theme. So do colours that depend on a cell's value, when a rule compares cells or uses a formula. Colour scales, data bars, charts and pictures aren't shown.
+Spreadsheets have their sheets in a bar at the bottom, which stays while you scroll. **Ctrl+Page Up** and **Ctrl+Page Down** go through them, each keeps its place, and the file opens again on the one you left. Two workbooks compared share one bar, with a dot on each sheet that differs.
+
+### Finding your way in a spreadsheet
+
+Click a cell, and the bar at the bottom says what you can do with it. Double-click does it at once, and a right-click lists everything. The file itself never changes.
+
+- **Only this value.** Leaves the rows that have the same in that column. Do it again in another column to narrow it further. Each one is a tag at the top right: click it, or press Esc, to bring the other rows back.
+- **Where from?** Says in words how a total is worked out, such as "Adds up Price in Bookings where Status is Open", and lights up the cells it reads. **Show them** goes to those on another sheet. A formula that's hard to put in words shows as it is.
+- **Several cells.** Drag over them, or click one and Shift+click another. The bar gives their sum, average and count. Ctrl+C copies them so that they paste into Excel as cells. Ctrl+A picks them all.
+- **A row like a page.** Click its number and it opens at the side, each value under its column's heading. ↑ and ↓ go to the next row, Esc closes it. Text in it can be selected and copied in part.
+
+Leaving only some rows needs column headings. In a sheet where Paperview finds none, it isn't offered. A value that's in merged cells counts for the first row of them.
+
+### How they look
+
+They show with column letters and row numbers, merged cells, column widths and the number formats from the file. In .xlsx and .xlsm files the cells also keep their colours, bold and italic text, borders and alignment, and pale colours go darker in the dark theme. So do colours that depend on a cell's value, when a rule compares cells or uses a formula. Colour scales, data bars, charts and pictures aren't shown.
 
 A file made by a script can hold formulas with no results saved. Paperview works out the common ones, such as SUM, COUNTIFS and IF, and shows the formula itself for the others. A very large sheet shows its first 5,000 rows.
 
 Long text wraps instead of making a column very wide. The heading row stays in view as you scroll: the rows frozen in Excel, or the first row that looks like headings.
 
 Drag the edge of a column's letter to make the column wider or narrower, and double-click it to go back. This changes only what you see, not the file, and lasts until you close it.
+
+### Zips and emails
+
+A zip shows what's in it. Click a file to open it; nothing else is unpacked. The arrow at the top left, or Alt+↑, goes back to the zip. Files locked with a password can't be opened.
+
+An email (.eml, or .msg from Outlook) shows who wrote it, when, the message and what's attached. Pictures that would load from the internet are left out, since they tell the sender you read it. Outlook emails that hold only Outlook's own kind of text show without their fonts and colours.
+
+A file opened from a zip or an email is a copy that goes when Paperview closes, so it can't be edited here. **Save** and **Export PDF** suggest your Downloads folder.
 
 ### Web pages
 
@@ -310,7 +369,7 @@ An HTML file shows as the page it is, with its scripts running. **Show the code*
 A page runs apart from Paperview:
 
 - From your PC it gets only the styles, scripts, pictures, fonts and media in its own folder and below. It can't read other files, not even ones beside it.
-- The internet is off. If the page asks for it, a bar names the sites, and **Allow** turns it on for that file until you close Paperview.
+- The internet is off. If the page asks for it, a bar names the sites, and **Allow** turns it on for that file until you close Paperview. Windows asks you to confirm. A page from an email or a zip never gets it.
 - It can't use the camera, clipboard or location, download files, or open windows. Links to the web ask first, then open in your browser. A link to a file in the page's folder opens here.
 
 A page that's part of an app, such as a React project's `index.html`, needs the app's own server and stays empty. Paperview says so.
@@ -341,6 +400,8 @@ Pages are drawn by [docx-preview](https://github.com/VolodymyrBaydalka/docxjs), 
 - A landscape section in a portrait document is shown on a portrait page.
 - Complex slides can differ, such as a chart's legend or the placement of its labels.
 
+Files show in their own fonts. One that isn't on your PC, such as Aptos without Office, is drawn in the nearest that is, so lines can break elsewhere than they did. **Details** (Ctrl+I) says which.
+
 ## Links in documents
 
 Clicking a web or email link in a document asks first, showing the address, then opens it in your browser or mail app. Any other kind of link does nothing. A document can't load files from your computer or the network. HTML files have [rules of their own](#web-pages).
@@ -353,7 +414,7 @@ Clicking a web or email link in a document asks first, showing the address, then
 
 ## Light and dark
 
-Paperview follows Windows' light or dark setting. **Theme** under **⋯** switches between that, light and dark. Word documents, PDFs and slides keep their own white pages; the pages Paperview draws itself, for text, Markdown and spreadsheets, go dark with the rest.
+Paperview follows Windows' light or dark setting. **Theme** in Settings (Ctrl+,) switches between that, light and dark. Word documents, PDFs and slides keep their own white pages; the pages Paperview draws itself, for text, Markdown and spreadsheets, go dark with the rest.
 
 ## If something goes wrong
 

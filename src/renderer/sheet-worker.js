@@ -14,7 +14,7 @@ let source, ext, book;
 
 async function read(sheets) {
   // cellStyles is what makes SheetJS read column widths.
-  const opts = { sheetRows: MAX_ROWS + 1, cellDates: true, cellStyles: true, cellHTML: false, cellFormula: false, dense: true, bookFiles: true, sheets };
+  const opts = { sheetRows: MAX_ROWS + 1, cellDates: true, cellStyles: true, cellHTML: false, cellFormula: true, dense: true, bookFiles: true, sheets };
   if (typeof source === 'string') return XLSX.read(source, { ...opts, type: 'string', FS: ext === 'tsv' ? '\t' : undefined });
   // Only the old formats need the code pages, which are large.
   if (source[0] !== 0x50) XLSX.set_cptable(await import('../../node_modules/xlsx/dist/cpexcel.full.mjs'));
@@ -131,16 +131,21 @@ async function sheet(i) {
   let look = null;
   try { look = readLook(part, i); } catch (e) { console.warn('Drawn plain:', e); }
   if (look && (look.unsolved.length || look.rules.length)) await solve(name, look);
-  const rows = [], kinds = [];
+  // nums: the number under each cell's text, or null. formulas: "row,column" -> how it's worked out.
+  const rows = [], kinds = [], nums = [], formulas = {};
+  let worked = 0;
   for (let r = s.r; r <= lastRow; r++) {
-    const text = [], kind = [];
+    const text = [], kind = [], num = [];
     for (let c = s.c; c <= e.c; c++) {
       const cell = ws['!data'][r]?.[c];
       text.push(cell ? XLSX.utils.format_cell(cell) : '');
       kind.push(cell?.t === 'n' || cell?.t === 'd' ? 'num' : cell?.t === 'e' ? 'err' : '');
+      num.push(cell?.t === 'n' && !XLSX.SSF.is_date(cell.z || 'General') ? cell.v : null);
+      if (cell?.f && worked < 50000) { formulas[r + ',' + c] = cell.f; worked++; }
     }
     rows.push(text);
     kinds.push(kind);
+    nums.push(num);
   }
   for (const { r, c, formula, result } of look?.unsolved || []) {
     if (r < s.r || r > lastRow || c < s.c || c > e.c) continue;
@@ -149,6 +154,8 @@ async function sheet(i) {
       : typeof result === 'number' ? XLSX.SSF.format(look.lookAt(r, c).format || 0, result)
       : typeof result === 'boolean' ? String(result).toUpperCase() : result ?? '0';
     kinds[r - s.r][c - s.c] = failed && isFault(result) ? 'err' : typeof result === 'number' ? 'num' : '';
+    if (typeof result === 'number') nums[r - s.r][c - s.c] = result;
+    formulas[r + ',' + c] ||= formula;
   }
   const merges = (ws['!merges'] || []).filter((m) => m.s.r <= lastRow);
   // looks[row][column]: which of styles, counted from 1, or 0 for a plain cell.
@@ -166,7 +173,8 @@ async function sheet(i) {
     }
   }
   return {
-    firstRow: s.r, firstCol: s.c, lastRow, rows, kinds, looks, styles, wraps,
+    firstRow: s.r, firstCol: s.c, lastRow, rows, kinds, nums, formulas, looks, styles, wraps,
+    font: look?.font || 'Calibri', fonts: look?.fonts || [],
     grid: look?.grid ?? true,
     pinned: headingRows({ firstRow: s.r, firstCol: s.c, rows, kinds }, look),
     letters: Array.from({ length: cols }, (_, c) => XLSX.utils.encode_col(s.c + c)),

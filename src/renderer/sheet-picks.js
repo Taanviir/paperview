@@ -1,0 +1,340 @@
+// Picking cells in a spreadsheet. What can be done with them is said in the bar under it, never
+// over the sheet: only the rows with this value, where a number comes from, or what several add
+// up to. A click on a row's number reads that row at the side.
+
+const picks = { from: null, to: null, drag: false, row: null, turn: 0 };
+const gridNow = () => (!compare && !browsing() && state.view?.sheets?.grid()) || null;
+const headsOf = (g) => (g.ws.pinned ? g.ws.pinned[1] : null);  // the last row of its headings, or null
+const headingOf = (g, c) => (headsOf(g) === null ? '' : g.whole.rows[headsOf(g) - g.firstRow][c - g.firstCol].trim().replace(/\s+/g, ' ')) || `Column ${g.letterOf(c)}`;
+const isBelow = (g, r) => headsOf(g) !== null && r > headsOf(g);
+
+function pickBox() {
+  const { from: a, to: b } = picks;
+  return a && b && { r0: Math.min(a.r, b.r), r1: Math.max(a.r, b.r), c0: Math.min(a.c, b.c), c1: Math.max(a.c, b.c) };
+}
+const several = (b) => b.r1 > b.r0 || b.c1 > b.c0;
+
+// ---------- what shows ----------
+
+function drawPicks(more = []) {
+  const { sheets } = state.view || {}, g = gridNow();
+  if (!g) return;
+  const box = pickBox(), row = picks.row;
+  sheets.light([...more, ...(box ? [{ ...box, look: several(box) ? 'many' : 'one' }] : []), ...(row === null ? [] : [{ r0: row, r1: row, c0: g.firstCol, c1: g.lastCol, look: 'row' }])]);
+  sayPicked();
+}
+
+// The bar: parts are text, { b: text } or { label, run }.
+function sayInBar(...parts) {
+  $('sheet-says').replaceChildren(...parts.map((p) => (typeof p === 'string' ? document.createTextNode(p)
+    : p.b !== undefined ? Object.assign(document.createElement('b'), { textContent: p.b })
+      : Object.assign(document.createElement('button'), { type: 'button', textContent: p.label, title: p.title || '', onclick: p.run }))));
+  $('sheet-says').title = parts.map((p) => (typeof p === 'string' ? p : p.b ?? '')).join('');
+}
+
+const inShort = (text) => (text.length > 28 ? text.slice(0, 27) + '…' : text);
+function sayPicked() {
+  const g = gridNow(), box = pickBox();
+  if (!g) return sayInBar();
+  if (box && several(box)) return sayInBar(...totals(g, box));
+  const acts = box ? actionsFor(g, box.r0, box.c0).slice(0, 1) : [];
+  if (acts.length) return sayInBar({ ...acts[0], title: 'Or double-click the cell' });
+  if (g.ws.numbers) return sayInBar({ b: (g.lastRow - headsOf(g)).toLocaleString() }, ` of ${(g.whole.lastRow - headsOf(g)).toLocaleString()} rows`);
+  sayInBar();
+}
+
+function totals(g, { r0, r1, c0, c1 }) {
+  let sum = 0, count = 0, filled = 0, percent = true, decimals = 0;
+  for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+    const n = g.numAt(r, c), text = g.textAt(r, c);
+    if (text) filled++;
+    if (n === null || n === undefined) continue;
+    sum += n;
+    count++;
+    percent &&= text.trim().endsWith('%');
+    decimals = Math.max(decimals, Math.min(2, /\.(\d+)\D*$/.exec(text)?.[1].length || 0));
+  }
+  const say = (n) => (percent ? (n * 100).toLocaleString('en-US', { maximumFractionDigits: 2 }) + '%' : Number(n.toPrecision(14)).toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: 2 }));
+  return [...(count > 1 ? ['Sum ', { b: say(sum) }, '   Average ', { b: say(sum / count) }, '   '] : []), 'Count ', { b: filled.toLocaleString() }];
+}
+
+// ---------- what can be done with a cell ----------
+
+// Whether a column's values repeat enough for one to stand for a group of rows.
+function repeats(g, c, text) {
+  const ws = g.whole, known = (ws.counts ||= new Map());
+  if (!known.has(c)) {
+    const counts = new Map();
+    for (const row of ws.rows.slice(headsOf(g) - ws.firstRow + 1)) { const t = row[c - ws.firstCol]; if (t) counts.set(t, (counts.get(t) || 0) + 1); }
+    known.set(c, counts);
+  }
+  const counts = known.get(c), all = [...counts.values()].reduce((a, b) => a + b, 0);
+  return counts.get(text) > 1 && counts.get(text) < all && counts.size <= all * 0.6;
+}
+
+function actionsFor(g, r, c) {
+  const text = g.textAt(r, c), { sheets } = state.view, acts = [];
+  if (g.formulaAt(r, c)) acts.push({ label: 'Where from?', run: () => whereFrom(r, c) });
+  if (text && isBelow(g, r) && !sheets.only().some((o) => o.c === c) && repeats(g, c, text)) {
+    acts.push({ label: `Only ${inShort(text)}`, run: () => narrowTo(sheets.shown(), [...sheets.only(), { c, text, head: headingOf(g, c) }]) });
+  }
+  if (isBelow(g, r)) acts.push({ label: 'Read this row', run: () => readRow(r) });
+  return acts;
+}
+
+// Leaves only the rows with these values. The file isn't changed.
+async function narrowTo(i, wanted) {
+  const { view } = state, { sheets } = view;
+  forgetPicks();
+  sheets.narrow(i, wanted);
+  await sheets.show(i);
+  await sheetDrawn();
+  if (view !== state.view) return false;
+  viewer.scrollTop = 0;
+  drawTags();
+  sayPicked();
+  if (findOpen()) runFind();
+  drawComments();
+  return true;
+}
+function drawTags() {
+  const sheets = gridNow() && state.view.sheets, all = sheets ? sheets.only() : [];
+  $('sheet-tags').hidden = !all.length;
+  $('sheet-tags').replaceChildren(...all.map((o) => {
+    const b = Object.assign(document.createElement('button'), { type: 'button', title: 'Show the other rows again' });
+    b.append(Object.assign(document.createElement('small'), { textContent: o.head }), Object.assign(document.createElement('span'), { textContent: o.text }));
+    b.insertAdjacentHTML('beforeend', icon('close'));
+    b.onclick = () => narrowTo(sheets.shown(), sheets.only().filter((x) => x !== o));
+    return b;
+  }));
+  fitPath();
+}
+
+function forgetPicks() {
+  picks.turn++;
+  Object.assign(picks, { from: null, to: null, drag: false });
+  if (picks.row !== null) readRow(null);
+}
+// Another file, sheet or way of showing it: what was picked is gone with it.
+function freshPicks() {
+  forgetPicks();
+  drawTags();
+  sayPicked();
+}
+
+// ---------- a row at the side ----------
+
+function readRow(r) {
+  const g = gridNow(), was = picks.row !== null;
+  picks.row = g ? r : null;
+  const on = picks.row !== null;
+  if (on) {
+    if (panel.shown) showPanel(false, true);
+    setInfo(false);
+    Object.assign(picks, { from: null, to: null });
+    const list = $('row-values');
+    let title = '';
+    list.replaceChildren();
+    for (let c = g.firstCol; c <= g.lastCol; c++) {
+      const text = g.textAt(r, c);
+      if (!title && text && g.numAt(r, c) === null && !g.ws.kinds[r - g.firstRow][c - g.firstCol]) title = text;
+      const head = headingOf(g, c);
+      if (!text && head === `Column ${g.letterOf(c)}`) continue;
+      list.append(Object.assign(document.createElement('dt'), { textContent: head }), Object.assign(document.createElement('dd'), { textContent: text || 'Empty', className: text ? '' : 'none' }));
+    }
+    $('row-title').textContent = title || `Row ${g.inFile(r) + 1}`;
+    $('row-panel').querySelector('.row-body').scrollTop = 0;
+  }
+  if (on !== was) {
+    $('row-panel').inert = !on;
+    sizePanel();
+    $('below').classList.toggle('row-on', on);
+    fitRoom();
+  }
+  drawPicks();
+  if (on) keepRowInView(r);
+}
+function keepRowInView(r) {
+  const box = state.view.sheets.boxOf(gridNow().refAt(r, gridNow().firstCol)), mark = box?.page.querySelector('.lit.row')?.getBoundingClientRect(), port = viewer.getBoundingClientRect();
+  if (!mark) return;
+  const top = port.top + 70;  // under the headings
+  if (mark.top < top) viewer.scrollTop -= top - mark.top;
+  else if (mark.bottom > port.bottom - 10) viewer.scrollTop += mark.bottom - port.bottom + 10;
+}
+$('row-close').onclick = () => readRow(null);
+
+// ---------- the pointer, keys and copying ----------
+
+const cellUnder = (e) => { const g = gridNow(); return g && state.view.sheets.page.contains(e.target) ? g.cellOf(e.target) : null; };
+docEl.addEventListener('pointerdown', (e) => {
+  const at = e.button === 0 && cellUnder(e);
+  if (!at) return;
+  if (at.c === null) return readRow(isBelow(gridNow(), at.r) || headsOf(gridNow()) === null ? at.r : null);
+  picks.turn++;
+  picks.to = at;
+  if (!e.shiftKey || !picks.from) picks.from = at;
+  picks.drag = true;
+  getSelection().removeAllRanges();
+  drawPicks();
+});
+// Dragging picks cells, not the text in them.
+docEl.addEventListener('mousedown', (e) => { if (cellUnder(e)) e.preventDefault(); });
+docEl.addEventListener('pointerover', (e) => {
+  const g = gridNow(), at = g && cellUnder(e);
+  if (!g) return;
+  const { page } = state.view.sheets;
+  page.querySelector('.sheet-head .here')?.classList.remove('here');
+  if (at && at.c !== null) page.querySelectorAll('.sheet-head th')[at.c - g.firstCol + 1]?.classList.add('here');
+  if (at && at.c === null) e.target.title = 'Read this row';
+  if (picks.drag && at && at.c !== null) { picks.to = at; drawPicks(); }
+});
+window.addEventListener('pointerup', () => (picks.drag = false));
+docEl.addEventListener('dblclick', (e) => {
+  const at = cellUnder(e);
+  if (at && at.c !== null) actionsFor(gridNow(), at.r, at.c)[0]?.run();
+});
+docEl.addEventListener('contextmenu', (e) => {
+  const at = cellUnder(e), g = gridNow();
+  if (!at || at.c === null) return;
+  e.preventDefault();
+  const box = pickBox(), inIt = box && at.r >= box.r0 && at.r <= box.r1 && at.c >= box.c0 && at.c <= box.c1;
+  if (!inIt) { picks.from = picks.to = at; drawPicks(); }
+  const acts = inIt && several(box) ? [] : actionsFor(g, at.r, at.c);
+  $('cell-menu').replaceChildren(...[...acts, { label: 'Copy', key: 'Ctrl+C', run: () => document.execCommand('copy') }].map(({ label, key, run }) => {
+    const b = Object.assign(document.createElement('button'), { type: 'button', role: 'menuitem', textContent: label, onclick: () => { closeMenu(); run(); } });
+    if (key) b.dataset.key = key;
+    return b;
+  }));
+  showMenu($('cell-menu'), docEl, e.clientX, e.clientY);
+});
+
+// As Excel copies cells: a table where that can be pasted, else with tabs between them.
+document.addEventListener('copy', (e) => {
+  const g = gridNow(), box = pickBox();
+  if (!g || !box || !getSelection().isCollapsed || document.activeElement?.matches('input, textarea')) return;
+  const rows = [];
+  for (let r = box.r0; r <= box.r1; r++) rows.push(Array.from({ length: box.c1 - box.c0 + 1 }, (_, n) => g.textAt(r, box.c0 + n)));
+  const plain = (t) => (several(box) && /[\t\n"]/.test(t) ? `"${t.replaceAll('"', '""')}"` : t), safe = (t) => t.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
+  e.clipboardData.setData('text/plain', rows.map((row) => row.map(plain).join('\t')).join('\r\n'));
+  if (several(box)) e.clipboardData.setData('text/html', `<table>${rows.map((row) => `<tr>${row.map((t) => `<td>${safe(t)}</td>`).join('')}</tr>`).join('')}</table>`);
+  e.preventDefault();
+});
+
+// What an agent is told is picked: { cell, sheet, text }.
+function pickedCells() {
+  const g = gridNow(), box = pickBox(), { sheets } = state.view || {};
+  if (!g || !box) return null;
+  const a = g.refAt(box.r0, box.c0), b = g.refAt(box.r1, box.c1), rows = [];
+  for (let r = box.r0; r <= box.r1; r++) rows.push(Array.from({ length: box.c1 - box.c0 + 1 }, (_, n) => g.textAt(r, box.c0 + n)).join('\t'));
+  return { cell: a === b ? a : `${a}:${b}`, sheet: sheets.names[sheets.shown()], text: rows.join('\n') };
+}
+
+// Returns true for a key it used.
+function onSheetKey(e) {
+  const g = gridNow();
+  if (!g || document.activeElement?.matches('input, textarea, select')) return false;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+    Object.assign(picks, { from: { r: g.firstRow, c: g.firstCol }, to: { r: g.lastRow, c: g.lastCol } });
+    drawPicks();
+  } else if (picks.row !== null && ['ArrowUp', 'ArrowDown'].includes(e.key) && !e.altKey && !e.ctrlKey) {
+    const next = picks.row + (e.key === 'ArrowDown' ? 1 : -1);
+    if (next > (headsOf(g) ?? g.firstRow - 1) && next <= g.lastRow) readRow(next);
+  } else if (e.key === 'Escape' && !findOpen() && picks.row !== null) readRow(null);
+  else if (e.key === 'Escape' && !findOpen() && picks.from) { forgetPicks(); drawPicks(); }
+  else if (e.key === 'Escape' && !findOpen() && !panel.shown && state.view.sheets.only().length) narrowTo(state.view.sheets.shown(), state.view.sheets.only().slice(0, -1));
+  else return false;
+  e.preventDefault();
+  return true;
+}
+
+// ---------- where a number comes from ----------
+
+const VERBS = { SUM: 'Adds up ', AVERAGE: 'The average of ', COUNT: 'Counts ', COUNTA: 'Counts ', MIN: 'The smallest of ', MAX: 'The largest of ', MEDIAN: 'The middle of ' };
+const SIGNS = [[/^>=/, 'is at least '], [/^<=/, 'is at most '], [/^<>/, 'isn\'t '], [/^>/, 'is over '], [/^</, 'is under '], [/^=?/, 'is ']];
+const refsIn = (node) => [...(node.from ? [node] : []), ...(node.args || []).flatMap(refsIn)];
+
+// What a formula reads, and how to say it: { parts, refs, main, where: [{ ref, sign, text }] }. Null where only
+// the formula itself says it.
+async function explain(tree, here) {
+  const sheetFor = async (ref) => (ref.sheet ? await state.view.sheets.sheetOf(ref.sheet) : here);
+  const letters = (c) => { let s = ''; for (let n = c + 1; n; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s; return s; };
+  const name = ({ c, r }) => letters(c) + (r === null ? '' : r + 1);
+  // A column goes by its heading, anything else by its address.
+  const say = async (ref, withSheet = true) => {
+    const ws = await sheetFor(ref), to = ref.to || ref.from, one = ref.from.c === to.c;
+    const head = ws?.pinned && one && (ref.from.r === null || to.r - ref.from.r > 1) && ref.sheet ? ws.rows[ws.pinned[1] - ws.firstRow]?.[ref.from.c - ws.firstCol]?.trim() : '';
+    return [{ b: head || (ref.to ? `${name(ref.from)} to ${name(to)}` : name(ref.from)) }, ...(ref.sheet && withSheet ? [' in ', { b: ref.sheet }] : [])];
+  };
+  const wanted = async (node) => {
+    if (node.value !== undefined) return String(node.value);
+    if (!node.from || node.to) return null;
+    const ws = await sheetFor(node);
+    return ws?.rows[node.from.r - ws.firstRow]?.[node.from.c - ws.firstCol] ?? null;
+  };
+  if (tree.from && !tree.to) return { parts: ['Same as ', ...await say(tree)], refs: [tree], main: tree, where: [] };
+  const { call, args = [] } = tree;
+  if (VERBS[call] && args.length && args.every((a) => a.from)) {
+    const said = await Promise.all(args.map((a) => say(a)));
+    return { parts: [VERBS[call], ...said.flatMap((s, i) => (i ? [i === said.length - 1 ? ' and ' : ', ', ...s] : s))], refs: args, main: args[0], where: [] };
+  }
+  const [, verb, many] = /^(SUM|COUNT|AVERAGE)IF(S?)$/.exec(call || '') || [];
+  if (!verb) return null;
+  const main = verb === 'COUNT' ? null : many ? args[0] : args[2] || args[0], tests = verb !== 'COUNT' && many ? args.slice(1) : many ? args : args.slice(0, 2);
+  const where = [];
+  for (let i = 0; i + 1 < tests.length; i += 2) {
+    const text = await wanted(tests[i + 1]);
+    if (!tests[i].from || text === null) return null;
+    const [sign, says] = SIGNS.find(([re]) => re.test(text));
+    where.push({ ref: tests[i], says, text: text.replace(sign, '') });
+  }
+  if (!where.length || (main && !main.from)) return null;
+  const on = main || where[0].ref, parts = main ? [VERBS[verb], ...await say(on)] : ['Counts the rows', ...(on.sheet ? [' in ', { b: on.sheet }] : [])];
+  for (const [i, w] of where.entries()) parts.push(i ? ' and ' : ' where ', ...await say(w.ref, false), ' ' + w.says, { b: w.text || 'empty' });
+  return { parts, refs: [on, ...where.map((w) => w.ref)], main: on, where };
+}
+
+// The cells of a reference as rows and columns of a sheet as it shows, or null if none do.
+function litFor(g, ref, look) {
+  const to = ref.to || ref.from, a = ref.from.r ?? 0, b = to.r ?? Infinity;
+  const c0 = Math.max(g.firstCol, ref.from.c), c1 = Math.min(g.lastCol, to.c);
+  let r0 = -1, r1 = -1;
+  for (let r = g.firstRow; r <= g.lastRow; r++) if (g.inFile(r) >= a && g.inFile(r) <= b && (ref.from.r !== null || isBelow(g, r))) { if (r0 < 0) r0 = r; r1 = r; }
+  return r0 < 0 || c0 > c1 ? null : { r0, r1, c0, c1, look };
+}
+
+async function whereFrom(r, c) {
+  const g = gridNow(), { view } = state, { sheets } = view, formula = g.formulaAt(r, c);
+  picks.from = picks.to = { r, c };
+  const mine = ++picks.turn, still = () => mine === picks.turn && view === state.view;
+  let tree = null;
+  try { tree = (await import('./sheet-formulas.mjs')).parse(formula); } catch { /* it has something this can't read */ }
+  const told = tree && await explain(tree, g.whole).catch(() => null);
+  if (!still()) return;
+  const refs = told?.refs || (tree ? refsIn(tree) : []), here = sheets.names[sheets.shown()].toLowerCase();
+  const isHere = (ref) => !ref.sheet || ref.sheet.toLowerCase() === here;
+  const shownHere = told?.where.length ? [told.main].filter(isHere) : refs.filter(isHere);
+  drawPicks(shownHere.map((ref) => litFor(g, ref, 'source')).filter(Boolean));
+  const away = (told?.main && (told.where.length || !isHere(told.main)) && told.main) || refs.find((ref) => !isHere(ref));
+  sayInBar(...(told ? told.parts : ['= ' + (formula.length > 160 ? formula.slice(0, 160) + '…' : formula)]), ...(away ? ['  ', { label: 'Show them', run: () => showSource(away, told?.where || []) }] : []));
+}
+
+// Goes to the cells a formula reads, with only the rows it counts where that can be done.
+async function showSource(ref, where) {
+  const { view } = state, { sheets } = view, i = ref.sheet ? sheets.names.findIndex((n) => n.toLowerCase() === ref.sheet.toLowerCase()) : sheets.shown();
+  const ws = i < 0 ? null : await sheets.sheetOf(sheets.names[i]);
+  if (!ws) return toast('That sheet isn\'t in this file.');
+  const col = (w) => ws.rows.slice((ws.pinned?.[1] ?? 0) - ws.firstRow + 1).map((row) => row[w.ref.from.c - ws.firstCol]);
+  const wanted = where.flatMap((w) => {
+    if (!ws.pinned || w.says !== 'is ' || /[*?]/.test(w.text)) return [];
+    const text = col(w).find((t) => t?.toLowerCase() === w.text.toLowerCase());  // as it's written there
+    return text ? [{ c: w.ref.from.c, text, head: ws.rows[ws.pinned[1] - ws.firstRow][w.ref.from.c - ws.firstCol].trim() }] : [];
+  });
+  if (!(await narrowTo(i, wanted))) return;
+  const g = gridNow(), box = g && litFor(g, ref, 'source');
+  if (!box) return;
+  drawPicks([box]);
+  const { r0, r1, c0, c1 } = box;
+  sayInBar(...(several(box) ? totals(g, { r0: Math.max(r0, (headsOf(g) ?? -1) + 1), r1, c0, c1 }) : [{ b: g.textAt(r0, c0) }]));
+  const mark = sheets.page.querySelector('.lit.source')?.getBoundingClientRect(), port = viewer.getBoundingClientRect();
+  if (mark && (mark.top > port.bottom - 60 || mark.top < port.top)) viewer.scrollTop += mark.top - port.top - port.height / 3;
+}

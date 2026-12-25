@@ -2,7 +2,7 @@
 const assert = require('assert');
 
 const styles = `<styleSheet>
-  <fonts><font><sz val="11"/></font><font><b/><sz val="22"/><color theme="4"/></font><font><b val="0"/><sz val="11"/></font></fonts>
+  <fonts><font><sz val="11"/><name val="Arial"/></font><font><b/><sz val="22"/><color theme="4"/><name val="Courier New"/></font><font><b val="0"/><sz val="11"/></font></fonts>
   <fills><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF5B3FA0"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="red;} body{display:none"/></patternFill></fill></fills>
   <borders><border/><border><left/><right/><top/><bottom style="thin"><color rgb="FF112233"/></bottom></border></borders>
@@ -22,7 +22,7 @@ const parts = {
   assert.strictEqual(look.frozenRows, 2);
   assert.strictEqual(look.grid, false);
   const css = look.cssAt(0, 0);
-  for (const want of ['background: #5B3FA0', 'color: #4472C4', 'font-weight: 600', 'text-align: center', 'border-bottom: 1px solid light-dark(#112233']) assert(css.includes(want), `${want} in: ${css}`);
+  for (const want of ['font-family: "Courier New"', 'background: #5B3FA0', 'color: #4472C4', 'font-weight: 600', 'text-align: center', 'border-bottom: 1px solid light-dark(#112233']) assert(css.includes(want), `${want} in: ${css}`);
   assert.strictEqual(look.lookAt(0, 0).wrap, true);
   assert.strictEqual(look.cssAt(1, 1), '', 'a plain cell has no style');
   // Whatever a file says, only colours reach the page's style sheet.

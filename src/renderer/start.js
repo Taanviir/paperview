@@ -115,7 +115,7 @@ document.addEventListener('keydown', (e) => {
   const editing = el && (el.isContentEditable || el.matches('input, textarea, select'));
   const mod = e.ctrlKey || e.metaKey;
   if (document.querySelector('dialog[open]')) return;
-  if (onPresentKey(e)) return;
+  if (onPresentKey(e) || onSheetKey(e)) return;
   const k = e.key.toLowerCase();
   // Moving files, from the list or the cards.
   if (mod && !e.shiftKey && !e.altKey && !editing) {
@@ -131,13 +131,13 @@ document.addEventListener('keydown', (e) => {
   else if (mod && k === 'd') { e.preventDefault(); pickCompare(); }
   else if (e.key === 'F7' && compare) { e.preventDefault(); stepChange(e.shiftKey ? -1 : 1); }
   else if (e.key === 'Escape' && compare && !state.selected && !findOpen()) closeCompare();
+  else if (mod && (e.key === 'PageDown' || e.key === 'PageUp') && !$('sheet-bar').hidden) { e.preventDefault(); stepSheet(e.key === 'PageDown' ? 1 : -1); }
   else if (mod && k === 'w') { e.preventDefault(); closeOpenFile(); }
   else if (mod && e.key === 'Tab') { e.preventDefault(); flipFile(); }
   else if (mod && k === 'b') { e.preventDefault(); setSidebar(!sidebarShown()); }
   else if (mod && e.shiftKey && k === 'g') { e.preventDefault(); askPage(); }
   else if (mod && k === 'g') { e.preventDefault(); toggleFolder(); }
   else if (mod && !e.shiftKey && k === 'p') { e.preventDefault(); openQuick(); }
-  else if (mod && e.shiftKey && k === 'm') { e.preventDefault(); commentHere(); }
   else if (e.altKey && !mod && k === 'z' && state.view?.code) { e.preventDefault(); toggleCodeWrap(); }
   else if (e.altKey && e.key === 'ArrowUp') { e.preventDefault(); goUp(); }
   else if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); goHistory(e.key === 'ArrowLeft' ? -1 : 1); }
@@ -166,11 +166,13 @@ document.addEventListener('keydown', (e) => {
   else if (mod && e.key === '1') { e.preventDefault(); webShown() ? zoomWeb(1) : zoomTo(1); }
   else if (mod && e.shiftKey && k === 'v') { e.preventDefault(); toggleCode(); }
   else if (mod && k === 's') { e.preventDefault(); save(); }
+  else if (mod && e.key === ',') { e.preventDefault(); showSettings(); }
   else if (mod && k === 'e') { e.preventDefault(); editActive() || canEdit() ? toggleEdit() : exportPdf(); }
   else if (mod && (e.key === '=' || e.key === '+')) { e.preventDefault(); zoomBy(0.1); }
   else if (mod && e.key === '-') { e.preventDefault(); zoomBy(-0.1); }
   else if (mod && e.key === '0') { e.preventDefault(); editActive() ? window.api.editDo('zoom', 0) : webShown() ? zoomWeb(1) : fit(); }
   else if (e.key === 'Escape' && state.selected) { stopEditing(state.selected); select(null); }
+  else if (e.key === 'Escape' && panel.shown) { e.preventDefault(); showPanel(false, true); }
   else if ((e.key === 'Delete' || e.key === 'Backspace') && state.selected && !editing) removeStamp(state.selected);
   else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !mod && !e.altKey && !editing && !state.selected && !$('sign-dialog').open) {
     e.preventDefault();
@@ -210,7 +212,7 @@ function saveSession() {
   if (!$('setup').hidden) return;  // closed partway through the first start: it asks again
   savePlace();
   keepFolds();
-  localStorage.setItem('session', JSON.stringify({ root: state.root, path: state.path, folder: browsing() ? cards.dir : null }));
+  localStorage.setItem('session', JSON.stringify({ root: state.root, path: cameFrom.get(state.path) || state.path, folder: browsing() ? cards.dir : null }));
 }
 
 // Without its file if that may be what stopped the page; returns the name of the one left out.
@@ -230,22 +232,6 @@ async function restoreSession(withFile = true) {
   return left;
 }
 
-// The theme item steps through as Windows is set, light and dark, and the menu stays for more.
-const THEMES = { system: 'as Windows is set', light: 'light', dark: 'dark' };
-let theme = 'system';
-function showTheme(now) {
-  theme = now in THEMES ? now : 'system';
-  $('btn-theme').textContent = 'Theme: ' + THEMES[theme];
-}
-$('btn-theme').onclick = async (e) => {
-  e.stopPropagation();
-  const order = Object.keys(THEMES);
-  const next = order[(order.indexOf(theme) + 1) % order.length];
-  await window.api.setTheme(next);
-  showTheme(next);
-};
-window.api.getTheme().then(showTheme);
-
 window.api.onOpenPath(async (p, line) => { await openAny(p); if (line) goToLine(p, line); });
 window.api.onFileChanged(onFileChanged);
 setDocLoaded(false);
@@ -263,5 +249,5 @@ async function start() {
   await (p ? openAny(p).then(() => line && goToLine(p, line)) : firstStart().then(() => restoreSession()));
   return '';
 }
-start().then(recoverEdits);
+if (!window.api.looking) start().then(recoverEdits);
 window.api.onProblem(() => toast('Something went wrong. If Paperview acts up, close it and open it again.', 7000));

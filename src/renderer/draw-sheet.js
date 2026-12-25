@@ -36,11 +36,9 @@ function sheetReader() {
 
 // The room a cell needs for the widest of these, as style.css draws it.
 let measure;
-function textWidth(texts) {
-  if (!measure) {
-    measure = document.createElement('canvas').getContext('2d');
-    measure.font = '13px Calibri, "Segoe UI", sans-serif';
-  }
+function textWidth(texts, font) {
+  measure ||= document.createElement('canvas').getContext('2d');
+  measure.font = `13px "${font}"`;
   return Math.ceil(Math.max(...texts.map((t) => measure.measureText(t).width))) + 14;
 }
 
@@ -71,6 +69,18 @@ const BLOCK_ROWS = 100;
 const WIDEST = 320;  // px a column grows to for its text; longer text wraps
 const WIDEST_WORD = 160;  // the same for a single word
 let sheetCount = 0;
+// A sheet with only the rows below its headings that have all of these values: [{ c, text }].
+// numbers: which rows of the file those are.
+function narrowed(ws, wanted) {
+  const top = ws.pinned[1] - ws.firstRow;
+  const keep = ws.rows.flatMap((row, i) => (i <= top || wanted.every(({ c, text }) => row[c - ws.firstCol] === text) ? i : []));
+  const of = (list) => (list.length ? keep.map((i) => list[i]) : list);
+  return {
+    ...ws, rows: of(ws.rows), kinds: of(ws.kinds), nums: of(ws.nums), looks: of(ws.looks), wraps: of(ws.wraps),
+    numbers: keep.map((i) => ws.firstRow + i), lastRow: ws.firstRow + keep.length - 1, merges: ws.merges.filter((m) => m.e.r <= ws.pinned[1]),
+  };
+}
+
 async function renderSheet(bytes, host, path) {
   const ext = extOf(path);
   const reader = sheetReader();
@@ -90,9 +100,6 @@ async function renderSheet(bytes, host, path) {
 
   const view = document.createElement('div');
   view.className = 'pv-sheets';
-  const tabs = document.createElement('div');
-  tabs.className = 'sheet-tabs';
-  tabs.role = 'tablist';
   const page = document.createElement('div');
   const name = 'sheet-' + ++sheetCount;  // its styles are its own
   page.className = 'pv-page pv-sheet ' + name;
@@ -100,30 +107,38 @@ async function renderSheet(bytes, host, path) {
   const note = document.createElement('p');
   note.className = 'sheet-note';
 
-  const made = {};
+  const made = { missing: [] };
   let ready = Promise.resolve();
-  let blocks = [], fill = () => {}, textOf = () => '';  // of the sheet that shows
+  let blocks = [], fill = () => {}, drawLit = () => {}, textOf = () => '';  // of the sheet that shows
   const near = new IntersectionObserver((entries) => {
     for (const e of entries) if (e.isIntersecting) fill(blocks.find((b) => b.el === e.target));
   }, { root: viewer, rootMargin: '1500px 0px' });
-  let turn = 0, shown = 0, boxOf = () => null, refOf = () => null;
+  let turn = 0, shown = 0, boxOf = () => null, refOf = () => null, grid = null, lit = [];
+  const only = names.map(() => []);  // for each sheet, the values its rows are narrowed to
   const resized = names.map(() => new Map());  // for each sheet, the columns the user resized
   async function show(i) {
     const mine = ++turn;
     shown = i;
     boxOf = refOf = () => null;
-    [...tabs.children].forEach((t, n) => t.setAttribute('aria-selected', n === i));
-    const ws = i ? await sheet(i) : first;
+    grid = null;
+    lit = [];
+    if (sheetBooks().includes(made.sheets)) drawSheetBar();
+    const whole = i > 0 ? await sheet(i) : i < 0 ? null : first;  // -1: a sheet only the workbook beside this one has
     if (mine !== turn) return;
+    const ws = whole && only[i].length && !compare ? narrowed(whole, only[i]) : whole;
     note.hidden = true;
     near.disconnect();
     blocks = [];
     if (!ws) {
-      page.replaceChildren(Object.assign(document.createElement('p'), { className: 'sheet-empty', textContent: 'This sheet is empty.' }));
+      page.replaceChildren(Object.assign(document.createElement('p'), { className: 'sheet-empty', textContent: i < 0 ? 'This version doesn\'t have this sheet.' : 'This sheet is empty.' }));
       return;
     }
+    for (const m of await useFonts(ws.fonts)) if (!made.missing.some(([name]) => name === m[0])) made.missing.push(m);
+    if (mine !== turn) return;
+    page.style.setProperty('--sheet-font', `"${ws.font}"`);
     const { firstRow, firstCol, lastRow, letters, merges, pinned } = ws;
     const lastCol = firstCol + letters.length - 1;
+    const inFile = (r) => (ws.numbers ? ws.numbers[r - firstRow] : r);  // which row of the file it is
     if (ws.cut) {
       note.hidden = false;
       note.textContent = `Showing the first ${(lastRow - firstRow + 1).toLocaleString()} rows.`;
@@ -141,7 +156,7 @@ async function renderSheet(bytes, host, path) {
     const runsOn = (r, c) => c < lastCol && !ws.kinds[r - firstRow][c - firstCol] && !ws.wraps[r - firstRow]?.[c - firstCol]
       && !textAt(r, c + 1) && alone(r, c) && !textAt(r, c).includes('\n') && !covered.has(r + ',' + (c + 1));
 
-    const widths = [Math.max(40, textWidth([String(lastRow + 1)]))];
+    const widths = [Math.max(40, textWidth([String(inFile(lastRow) + 1)], ws.font))];
     for (let c = firstCol; c <= lastCol; c++) {
       // Wider if its text needs it, up to a point; a number is never cut or wrapped. The
       // longest few by letters include the widest.
@@ -158,7 +173,7 @@ async function renderSheet(bytes, host, path) {
         longest[2] = text;
         longest.sort((x, y) => y.length - x.length);
       }
-      widths.push(Math.max(40, Math.min(500, ws.widths[c - firstCol]), Math.min(WIDEST, textWidth(words)), Math.min(WIDEST_WORD, textWidth([word]) * 1.1), textWidth(numbers)));
+      widths.push(Math.max(40, Math.min(500, ws.widths[c - firstCol]), Math.min(WIDEST, textWidth(words, ws.font)), Math.min(WIDEST_WORD, textWidth([word], ws.font) * 1.1), textWidth(numbers, ws.font)));
     }
     const auto = [...widths];
     for (const [n, w] of resized[i]) widths[n] = w;
@@ -185,6 +200,7 @@ async function renderSheet(bytes, host, path) {
         table.querySelector('colgroup').children[n].style.width = w + 'px';
       }
       runOn();
+      drawLit();
       sizeToScale();
     };
     [...headRow.children].slice(1).forEach((cell, k) => cell.append(columnEdge(cell, () => widths[k + 1], (w) => setWidth(k + 1, w ?? auto[k + 1]))));
@@ -193,9 +209,15 @@ async function renderSheet(bytes, host, path) {
     head.append(makeTable([headRow]));
 
     // Bold, larger and fixed-width text is wider than it measures here.
+    const other = new Map();  // another font in the sheet -> how much wider it is than the usual one
+    const widerIn = (css) => {
+      const name = /font-family: "([^"]+)"/.exec(css)?.[1], SAMPLE = ['Total amount 1,234.56 paid'];
+      if (name && !other.has(name)) other.set(name, (textWidth(SAMPLE, name) - 14) / (textWidth(SAMPLE, ws.font) - 14));
+      return other.get(name) || 1;
+    };
     const scaleOf = (look) => {
       const css = ws.styles[look - 1] || '';
-      return ((parseFloat(/font-size: ([\d.]+)/.exec(css)?.[1]) || 13) / 13) * (css.includes('font-family') ? 1.4 : 1.15);
+      return ((parseFloat(/font-size: ([\d.]+)/.exec(css)?.[1]) || 13) / 13) * widerIn(css) * 1.15;
     };
     const fillOf = (r, c) => /background: [^;]*/.exec(ws.styles[ws.looks[r - firstRow]?.[c - firstCol] - 1])?.[0];
     // The text that runs on does so only while it fits: over a cell with text it would cover it.
@@ -232,7 +254,7 @@ async function renderSheet(bytes, host, path) {
       const rows = [], mayRun = new Map();
       for (let r = from; r <= to; r++) {
         const tr = document.createElement('tr');
-        tr.append(th(r + 1));
+        tr.append(th(inFile(r) + 1));
         for (let c = firstCol; c <= lastCol; c++) {
           if (covered.has(r + ',' + c)) continue;
           const td = document.createElement('td');
@@ -241,7 +263,7 @@ async function renderSheet(bytes, host, path) {
           const look = ws.looks[r - firstRow]?.[c - firstCol];
           if (kind || look) td.className = kind + (look ? ' s' + look : '');
           if (text.length * 7 * scaleOf(look) > widths[c - firstCol + 1] && runsOn(r, c)) {
-            const wide = textWidth([text]) * scaleOf(look);
+            const wide = textWidth([text], ws.font) * scaleOf(look);
             let room = widths[c - firstCol + 1], to = c;
             while (to < lastCol && !textAt(r, to + 1) && alone(r, to + 1) && fillOf(r, to + 1) === fillOf(r, c)) room += widths[++to - firstCol + 1];
             // Too long even for the empty cells beside it: it takes them all, and wraps there.
@@ -260,6 +282,7 @@ async function renderSheet(bytes, host, path) {
       el.replaceChildren(makeTable(rows));
       el.style.height = '';
       near.unobserve(el);
+      drawLit(block);
       if (state.view === made) findOnPage(blocks.indexOf(block));
     };
     // Where a cell or range such as B4:D9 is, for comments: { page, rects }, in the block of rows it starts in.
@@ -269,6 +292,11 @@ async function renderSheet(bytes, host, path) {
       if (!c1) return null;
       [c1, c2] = [colOf(c1), colOf(c2)].sort((a, b) => a - b);
       [r1, r2] = [r1 - 1, r2 - 1].sort((a, b) => a - b);
+      if (ws.numbers) {
+        const [a, b] = [ws.numbers.findIndex((n) => n >= r1), ws.numbers.findLastIndex((n) => n <= r2)];
+        if (a > b || a < 0 || b < 0) return { page, rects: [] };  // left out for now, not gone
+        [r1, r2] = [a + firstRow, b + firstRow];
+      }
       const whole = merges.find((m) => c1 >= m.s.c && c1 <= m.e.c && r1 >= m.s.r && r1 <= m.e.r);
       if (whole) [r1, c1, r2, c2] = [whole.s.r, whole.s.c, Math.max(r2, whole.e.r), Math.max(c2, whole.e.c)];
       if (r1 > lastRow || r2 < firstRow || c1 > lastCol || c2 < firstCol) return null;
@@ -287,9 +315,40 @@ async function renderSheet(bytes, host, path) {
       while (n < widths.length - 1 && x + widths[n] <= td.offsetLeft + 3) x += widths[n++];
       return n ? letters[n - 1] + td.parentElement.firstChild.textContent : null;
     };
+    // For picking cells, in sheet-picks.js. Rows count as they show here, which differs from the file while narrowed.
+    const across = (c) => widths.slice(0, c - firstCol + 1).reduce((a, b) => a + b, 0);
+    grid = {
+      ws, whole, firstRow, lastRow, firstCol, lastCol, inFile, textAt, letterOf: (c) => letters[c - firstCol], numAt: (r, c) => ws.nums[r - firstRow][c - firstCol],
+      formulaAt: (r, c) => ws.formulas[inFile(r) + ',' + c], refAt: (r, c) => letters[c - firstCol] + (inFile(r) + 1),
+      cellOf(node) {
+        const td = (node.nodeType === 1 ? node : node.parentElement)?.closest('.sheet-rows td, .sheet-rows th'), block = td && blocks.find((b) => b.el.contains(td));
+        if (!block) return null;
+        const r = block.from + [...td.closest('table').querySelectorAll('tr')].indexOf(td.parentElement);
+        if (td.tagName === 'TH') return { r, c: null };
+        let c = firstCol;
+        while (c < lastCol && across(c + 1) <= td.offsetLeft + 3) c++;
+        return { r, c };
+      },
+    };
     page.style.width = total() + 'px';
     page.classList.toggle('no-grid', !ws.grid);
     rules.textContent = ws.styles.map((css, n) => `.pv-sheet.${name} .s${n + 1} { ${css} }`).join('\n');
+    // The cells picked, and those a formula reads: boxes over the rows, again each time those are drawn.
+    drawLit = (only) => {
+      for (const block of only ? [only] : blocks) {
+        block.el.querySelectorAll('.lit').forEach((el) => el.remove());
+        for (const { r0, r1, c0, c1, look } of lit) {
+          if (r1 < block.from || r0 > block.to) continue;
+          const box = Object.assign(document.createElement('div'), { className: 'lit ' + look }), left = across(c0);
+          Object.assign(box.style, { left: left + 'px', width: across(c1 + 1) - left + 'px', top: 0, bottom: 0 });
+          if (block.filled) {
+            const trs = block.el.querySelectorAll('tr'), a = trs[Math.max(r0, block.from) - block.from], b = trs[Math.min(r1, block.to) - block.from];
+            Object.assign(box.style, { top: a.offsetTop + 'px', bottom: '', height: b.offsetTop + b.offsetHeight - a.offsetTop + 'px' });
+          }
+          block.el.append(box);
+        }
+      }
+    };
     page.replaceChildren(head, ...blocks.map((b) => b.el));
     let drawn = 0;
     for (let rows = 0; drawn < blocks.length && rows < BLOCK_ROWS / 2; drawn++) {
@@ -319,19 +378,7 @@ async function renderSheet(bytes, host, path) {
     for (const { el } of blocks.slice(drawn)) near.observe(el);
   }
 
-  names.forEach((title, i) => {
-    const tab = document.createElement('button');
-    tab.role = 'tab';
-    tab.textContent = title;
-    tab.onclick = () => {
-      ready = show(i).catch(() => toast('This sheet could not be read.', 5000));
-      if (findOpen()) ready.then(runFind);
-      ready.then(() => state.view === made && drawComments());
-    };
-    tabs.append(tab);
-  });
-  tabs.hidden = names.length < 2;
-  view.append(rules, tabs, note, page);
+  view.append(rules, note, page);
   host.append(view);
   // Copied, the rows between that were never in view are there too.
   view.addEventListener('copy', () => {
@@ -355,9 +402,20 @@ async function renderSheet(bytes, host, path) {
     },
     texts: () => ready.then(() => blocks.map(textOf)),
     sheets: {
-      names, shown: () => shown, boxOf: (ref) => boxOf(ref), refOf: (node) => refOf(node),
+      names, shown: () => shown, grid: () => grid, page,
+      light: (list) => { lit = list; drawLit(); },
+      only: (i = shown) => only[i] || [],
+      narrow: (i, wanted) => { only[i] = wanted; },
+      sheetOf: (title) => { const i = names.findIndex((n) => n.toLowerCase() === title.toLowerCase()); return i < 0 ? null : sheet(i); },
+      texts: () => Promise.all(names.map((_, i) => sheet(i).then((ws) => JSON.stringify(ws?.rows)))),
+      boxOf: (ref) => boxOf(ref), refOf: (node) => refOf(node),
       show: (i) => (ready = show(i)),
       showNamed: (title) => { const i = names.findIndex((n) => n.toLowerCase() === title.toLowerCase()); return i < 0 || i === shown ? ready : (ready = show(i)); },
+    },
+    mark: () => ({ sheet: names[shown], top: viewer.scrollTop }),
+    toMark: ({ sheet: title, top }) => {
+      const go = () => { if (state.view === made && names[shown] === title) viewer.scrollTop = top; };
+      title === names[shown] ? go() : made.sheets.showNamed(title).then(sheetDrawn).then(go);
     },
     parts: () => blocks.map((b) => b.el),
     layerOf: (i) => blocks[i]?.filled && blocks[i].el,

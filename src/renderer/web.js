@@ -1,7 +1,7 @@
 // HTML files as pages. The page is a view of its own (src/web) that the main process lays
 // over #web-slot; the file's code is drawn underneath, for Code, Compare and find.
 
-const web = { path: null, code: localStorage.getItem('htmlAs') === 'code', zoom: 1, visible: false, note: null, sites: [] };
+const web = { path: null, code: window.api.looking || localStorage.getItem('htmlAs') === 'code', zoom: 1, visible: false, note: null, sites: [] };
 
 // Follows what's open; called along with syncEditor.
 function syncWeb(covered) {
@@ -98,4 +98,9 @@ window.api.onWebKey(async (key) => {
 
 $('btn-web').onclick = toggleCode;
 $('web-code').onclick = toggleCode;
-$('web-allow').onclick = () => { web.sites = []; showWebBar(); window.api.webAllow(web.path); };
+$('web-allow').onclick = async () => {
+  const { path } = web;
+  if (!(await window.api.webAllow(path)) || web.path !== path) return;
+  web.sites = [];
+  showWebBar();
+};

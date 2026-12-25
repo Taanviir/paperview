@@ -250,12 +250,10 @@ function addNote() {
 document.addEventListener('pointerup', (e) => {
   if (e.button !== 0 || e.target.closest?.('#hl-pop')) return;
   setTimeout(() => {
-    const at = selectedOnPage(), comments = commenting.on && takesMarks() && !remarks.writing && pickedAnchor();
+    const at = selectedOnPage();
     const pop = $('hl-pop');
-    pop.hidden = !at && !comments;
-    if (pop.hidden) return;
-    $('hl-mark').hidden = !at;
-    $('hl-comment').hidden = !comments;
+    pop.hidden = !at;
+    if (!at) return;
     const r = [...getSelection().getRangeAt(0).getClientRects()].at(-1);
     pop.style.left = Math.min(r.right + 6, innerWidth - 170) + 'px';
     pop.style.top = r.bottom + 6 + 'px';
@@ -263,7 +261,6 @@ document.addEventListener('pointerup', (e) => {
 });
 document.addEventListener('selectionchange', () => { if (getSelection().isCollapsed) $('hl-pop').hidden = true; });
 $('hl-mark').onclick = addHighlight;
-$('hl-comment').onclick = () => { $('hl-pop').hidden = true; commentHere(); };
 $('note-text').addEventListener('input', () => {
   const s = state.selected;
   if (!s) return;

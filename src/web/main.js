@@ -31,8 +31,8 @@ const alive = () => Boolean(view && !view.webContents.isDestroyed());
 const justUsed = () => Date.now() - inputAt < 2000;
 
 // reaches: whether a path is inside the places the user opened. openLink: asks, then opens a
-// link in the browser.
-function setupWeb({ reaches, openLink }) {
+// link in the browser. mayGoOnline: asks whether a file may use the internet.
+function setupWeb({ reaches, openLink, mayGoOnline }) {
   const fromPage = (channel, fn) => ipcMain.handle(channel, (e, ...args) => {
     if (e.sender !== win?.webContents) throw new Error('Only the main page can do this.');
     return fn(...args);
@@ -81,11 +81,13 @@ function setupWeb({ reaches, openLink }) {
   fromPage('web-print', () => alive() && new Promise((resolve, reject) => view.webContents.print({ printBackground: true }, (ok, why) => (ok || /cancel/i.test(why) ? resolve(ok) : reject(new Error(why))))));
   fromPage('web-blur', () => win.webContents.focus());
   fromPage('web-allow', async (p) => {
-    if (p !== page.path || !alive()) return;
+    const mine = page;
+    if (p !== mine.path || !alive() || !(await mayGoOnline(p, [...mine.blocked])) || page !== mine || !alive()) return false;
     allowed.add(p);
     page.blocked.clear();
     await sealOrOpen();
-    view.webContents.reload();
+    if (page === mine && alive()) view.webContents.reload();
+    return true;
   });
 }
 

@@ -60,7 +60,7 @@ if (!fs.existsSync(complete) || fs.readFileSync(complete, 'utf8') !== icon) {
 // One that can't be read would stop the app at its start, with an error window on the screen.
 for (const f of ['driver.js', shots ? 'shots/shots.js' : 'cases.js']) execFileSync(process.execPath, ['--check', path.join(here, f)], { stdio: 'inherit' });
 const app = path.join(runtime, 'resources', 'app');
-fs.rmSync(app, { recursive: true, force: true });
+fs.rmSync(app, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });  // Windows can hold on to the last run's for a moment
 fs.mkdirSync(app);
 fs.copyFileSync(path.join(here, 'driver.js'), path.join(app, 'driver.js'));
 fs.copyFileSync(path.join(here, shots ? 'shots/shots.js' : 'cases.js'), path.join(app, 'cases.js'));

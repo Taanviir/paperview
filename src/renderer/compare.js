@@ -10,7 +10,7 @@ let comparing = null;
 function pickCompare() {
   if (!state.path) return toast('Open a file first, then compare it with another.');
   if (state.view?.changes) return;
-  if (state.kind === 'media') return toast('Videos and music can\'t be compared.');
+  if (['media', 'archive'].includes(state.kind)) return toast('This kind of file can\'t be compared.');
   if (edit.files.get(state.path)?.dirty) return toast('Save your changes first, then compare.', 4000);
   window.api.showPicker(state.path, 'compare');
 }
@@ -19,7 +19,7 @@ async function compareWith(other) {
   if (!state.path || other === state.path) return;
   if (state.stamps.length) return toast('Save or remove the items on this file first.', 4000);
   const kind = kindOf(other);
-  if (kind === 'media') return toast('Videos and music can\'t be compared.');
+  if (['media', 'archive'].includes(kind)) return toast('This kind of file can\'t be compared.');
   endPresent();
   endCompare();
   if (editActive()) await openPath(state.path, true);  // as last saved
@@ -35,10 +35,10 @@ async function compareWith(other) {
   if (seq === openSeq && mine === comparing && !(await putBeside(other, bytes, heads, first, mine))) toast(OPEN_FAILED[kind], 5000);
 }
 
-// A picture or document with what it was at the last commit.
+// A picture or document with what it was before it changed.
 async function showBefore(path) {
   const seq = openSeq, mine = (comparing = {});
-  const bytes = await busy(window.api.gitBefore(path)).catch(() => null);
+  const bytes = await busy(beforeOf(path)).catch(() => null);
   if (!bytes || seq !== openSeq || mine !== comparing || editActive()) return;
   if (await putBeside(path, bytes, ['Now', 'Before'], false, mine) && mine === comparing && compare) compare.before = true;
 }
@@ -77,19 +77,37 @@ async function putBeside(other, bytes, heads, openFirst, job) {
   const cols = [column(docEl.firstElementChild, state.path, heads[0]), column(host, other, heads[1], true)];
   wrap.append(...(openFirst ? cols : cols.reverse()));
   docEl.replaceChildren(wrap);
+  // A PDF has text to compare only where its text layer is made; make all of it.
+  const markAllText = (mine) => Promise.all([state.view?.ensureText?.(), r?.ensureText?.()]).then(() => {
+    if (compare !== mine) return;
+    markChanges(wrap);
+    updatePageIndicator();
+  });
   const mine = (compare = { path: other, cleanup, hunks: [], index: -1 });
+  mine.mark = () => markAllText(mine);
+  const books = [state.view?.sheets, r?.sheets];
+  if (books.every(Boolean)) {
+    mine.books = books;
+    await sameSheets(mine);
+  }
+  if (compare !== mine) return true;
   document.body.classList.add('comparing');
   updateTools();
   syncEditor();
   fit();
 
-  // A PDF has text to compare only where its text layer is made; make all of it.
-  Promise.all([state.view?.ensureText?.(), r?.ensureText?.()]).then(() => {
-    if (compare !== mine) return;
-    markChanges(wrap);
-    updatePageIndicator();
-  });
+  mine.mark();
   return true;
+}
+
+// Two workbooks show the same sheet, starting with the first that differs.
+async function sameSheets(mine) {
+  const [a, b] = mine.books, [x, y] = await Promise.all(mine.books.map((book) => book.texts().catch(() => [])));
+  if (compare !== mine) return;
+  mine.changed = new Set([...a.names, ...b.names].filter((name) => x[a.names.indexOf(name)] !== y[b.names.indexOf(name)]));
+  const first = [...a.names, ...b.names].find((name) => mine.changed.has(name)) || a.names[a.shown()];
+  await Promise.all(mine.books.map((book) => book.show(book.names.indexOf(first))));
+  await sheetDrawn();
 }
 
 // Whether a is the older of the two. Folder and file names say it best (before and after,
@@ -110,7 +128,7 @@ async function olderFirst(a, b) {
 function wordsOf(col) {
   const out = [];
   const walker = document.createTreeWalker(col, NodeFilter.SHOW_TEXT, {
-    acceptNode: (n) => (n.parentElement.closest('.pv-column-head, .stamp, style, script') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+    acceptNode: (n) => (n.parentElement.closest('.pv-column-head, .stamp, .sheet-empty, .pv-sheet th, style, script') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
   });
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
     for (const m of n.data.matchAll(/\S+/g)) out.push({ word: m[0], node: n, start: m.index, end: m.index + m[0].length });
@@ -173,7 +191,7 @@ function endCompare() {
   // The next file may have marked its own by now.
   for (const name in lit) if (CSS.highlights.get(name) === lit[name]) CSS.highlights.delete(name);
   CSS.highlights.delete('diff-current');
-  $('compare-bar').hidden = true;
+  $('compare-bar').hidden = $('history-tools').hidden = true;
   document.body.classList.remove('comparing');
   updateTools();
 }

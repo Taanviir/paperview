@@ -1,6 +1,5 @@
 // Videos and music, handed to the page in pieces as it plays them: a recording can be
 // larger than memory. Only media files inside the places the user opened.
-const { session } = require('electron');
 const fs = require('fs/promises');
 const path = require('path');
 const { kindOf } = require('./renderer/file-types.js');
@@ -50,8 +49,8 @@ async function piecesOf(file, start, end) {
   });
 }
 
-function setupMedia(reaches) {
-  session.defaultSession.protocol.handle(MEDIA_SCHEME, async (request) => {
+function setupMedia(own, reaches) {
+  own.protocol.handle(MEDIA_SCHEME, async (request) => {
     const file = mediaFile(request.url);
     const st = file && (await reaches(file)) && (await fs.stat(file).catch(() => null));
     if (!st?.isFile()) return new Response('', { status: 404 });

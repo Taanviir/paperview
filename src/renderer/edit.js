@@ -10,7 +10,7 @@ const edit = {
   preview: 0,
 };
 
-const canEdit = () => ['text', 'html', 'other'].includes(state.kind) && !docEl.querySelector('.pv-cannot') && !isDeleted(state.path);
+const canEdit = () => ['text', 'html', 'other'].includes(state.kind) && !docEl.querySelector('.pv-cannot') && !isDeleted(state.path) && !cameFrom.has(state.path);
 const previewable = () => ['md', 'markdown', 'html', 'htm'].includes(extOf(state.path || ''));
 
 const unsaved = (path) => Boolean(edit.files.get(path)?.dirty);

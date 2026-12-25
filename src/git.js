@@ -33,7 +33,7 @@ const OFF = {
 };
 
 // Runs Git in a repository: the one inside WSL for a folder there, else the one on Windows.
-function git(root, args, settings = {}) {
+function git(root, args, settings = {}, input) {
   const set = Object.entries({ ...OFF, ...settings });
   // As variables, since a setting's name can hold anything.
   const vars = {
@@ -41,9 +41,9 @@ function git(root, args, settings = {}) {
     ...Object.fromEntries(set.flatMap(([k, v], i) => [['GIT_CONFIG_KEY_' + i, k], ['GIT_CONFIG_VALUE_' + i, v]])),
   };
   const where = inWsl(root);
-  if (where) return runInWsl(where, 'git', args, { vars });
+  if (where) return runInWsl(where, 'git', args, { vars, input });
   const file = process.platform === 'win32' ? findGit() : 'git';
-  return file ? run(file, args, { vars, cwd: root }) : Promise.reject(new Error('Git isn\'t installed on Windows.'));
+  return file ? run(file, args, { vars, cwd: root, input }) : Promise.reject(new Error('Git isn\'t installed on Windows.'));
 }
 
 // The filters the repository itself sets up. With an empty command Git skips them. Those in
@@ -103,4 +103,11 @@ async function changesIn(root) {
 
 const contentOf = (root, id) => (/^[0-9a-f]{40,64}$/.test(id) ? git(root, ['cat-file', 'blob', id]) : Promise.reject(new Error('Not an object.')));
 
-module.exports = { repoOf, changesIn, contentOf, readStatus };
+// Which of these files the repository ignores.
+async function ignoredIn(root, files) {
+  const names = new Map(files.map((f) => [path.relative(root, f).split(path.sep).join('/'), f]));
+  const out = await git(root, ['check-ignore', '-z', '--stdin'], {}, [...names.keys()].join('\0') + '\0').catch((e) => { if (e.code === 1) return ''; throw e; });
+  return out.toString().split('\0').map((n) => names.get(n)).filter(Boolean);
+}
+
+module.exports = { repoOf, changesIn, contentOf, ignoredIn, readStatus };

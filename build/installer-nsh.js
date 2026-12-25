@@ -14,7 +14,7 @@ const NAMES = {
   xlsx: 'Excel Workbook', xlsm: 'Excel Macro-Enabled Workbook', xls: 'Excel 97-2003 Workbook',
   ods: 'OpenDocument Spreadsheet', csv: 'CSV File', tsv: 'TSV File',
   png: 'PNG Image', jpg: 'JPEG Image', jpeg: 'JPEG Image', gif: 'GIF Image', webp: 'WebP Image',
-  bmp: 'Bitmap Image', avif: 'AVIF Image', svg: 'SVG Drawing', ico: 'Icon',
+  bmp: 'Bitmap Image', avif: 'AVIF Image', heic: 'HEIC Image', heif: 'HEIF Image', eml: 'Email', msg: 'Outlook Email', zip: 'ZIP File', svg: 'SVG Drawing', ico: 'Icon',
   txt: 'Text Document', md: 'Markdown File', markdown: 'Markdown File', html: 'HTML Document', htm: 'HTML Document',
   xml: 'XML File', json: 'JSON File', yaml: 'YAML File', yml: 'YAML File', log: 'Log File', ini: 'Settings File',
   mp4: 'MP4 Video', m4v: 'MP4 Video', mov: 'QuickTime Video', webm: 'WebM Video', mkv: 'Matroska Video', ogv: 'Ogg Video',
@@ -51,8 +51,8 @@ const install = [
     set(`${C}\\${APP}.${ext}\\DefaultIcon`, '', `'${iconFor(ext)}'`),
     set(`${C}\\${APP}.${ext}\\shell\\open\\command`, '', OPEN),
     // Where no app is chosen yet, Windows takes this as the choice. Text and code types likely
-    // belong to an editor, so for those Paperview is only offered.
-    ...(TEXT_EXTS.includes(ext) ? [] : [set(`${C}\\.${ext}\\OpenWithProgids`, `${APP}.${ext}`, '""')]),
+    // belong to an editor, and zips to File Explorer, so for those Paperview is only offered.
+    ...([...TEXT_EXTS, 'zip'].includes(ext) ? [] : [set(`${C}\\.${ext}\\OpenWithProgids`, `${APP}.${ext}`, '""')]),
     set(`${C}\\Applications\\${APP}.exe\\SupportedTypes`, `.${ext}`, '""'),
     set(`Software\\${APP}\\Capabilities\\FileAssociations`, `.${ext}`, `"${APP}.${ext}"`),
   ]),
@@ -89,6 +89,11 @@ const uninstall = [
   ...ALL_EXTS.map((e) => `    DeleteRegValue HKCU "${C}\\.${e}\\OpenWithProgids" "${APP}.${e}"`),
   `    DeleteRegValue HKCU "Software\\RegisteredApplications" "${APP}"`,
   "    System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'",
+  // Quick look runs from a copy in Paperview's data.
+  `    nsExec::Exec 'taskkill /f /im "${APP} Quick Look.exe"'`,
+  '    Pop $0',
+  `    DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "${APP} Quick Look"`,
+  `    RMDir /r "$APPDATA\\${APP}\\quick-look"`,
   // Downloaded updates, which would otherwise stay behind.
   `    RMDir /r "$LOCALAPPDATA\\${PACKAGE}-updater"`,
   '    ${if} $DeleteData == 1',

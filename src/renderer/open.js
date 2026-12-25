@@ -18,7 +18,7 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   let bytes, ready;
   try {
     ready = reload || rotation || diff ? null : await busy(takeAhead(path));
-    bytes = ready?.bytes || await busy(change === 'deleted' ? window.api.gitBefore(path) : window.api.readFile(path));
+    bytes = ready?.bytes || await busy(change === 'deleted' ? beforeOf(path) : window.api.readFile(path));
   } catch (e) {
     if (seq !== openSeq) return;
     if (/ENOENT|no such file/i.test(e.message)) toast(`"${baseName(path)}" was moved or deleted.`, 5000);
@@ -34,7 +34,7 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
     docEl.append(stage);
     try {
       // A renderer returns nothing, a cleanup function, or { cleanup, onZoom, beforePrint }.
-      const before = diff && change !== 'new' && DIFFED.has(kind) && await busy(change === 'deleted' ? bytes : window.api.gitBefore(path)).catch(() => null);
+      const before = diff && change !== 'new' && DIFFED.has(kind) && await busy(change === 'deleted' ? bytes : beforeOf(path)).catch(() => null);
       const r = (before && await busy(renderChanges(before, change === 'deleted' ? new Uint8Array() : bytes, stage, path)))
         || await busy(RENDERERS[kind](bytes, stage, path, rotation));
       cleanup = typeof r === 'function' ? r : r?.cleanup;
@@ -70,6 +70,8 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
 
   if (!reload) clearRemarks();
   state.path = path;
+  review.seen.add(path);
+  if (review.now?.changes) drawReview();
   state.kind = kind;
   state.rotation = rotation;
   state.data = bytes;

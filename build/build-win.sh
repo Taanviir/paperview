@@ -14,6 +14,11 @@ echo "$RCEDIT_SHA256  $RCEDIT" | sha256sum -c --quiet || { rm -f "$RCEDIT"; echo
 
 NAME=$(node -p 'require("./package.json").build.productName')
 
+# The program behind quick look, with the C# compiler every Windows has. It wants to be in a Windows folder.
+LOOK=build/look/out; mkdir -p "$LOOK"
+(cd /mnt/c/Windows && Microsoft.NET/Framework64/v4.0.30319/csc.exe /nologo /optimize /warnaserror /target:winexe /r:Microsoft.CSharp.dll /r:System.Core.dll \
+  "/win32icon:$(wslpath -w "$OLDPWD/build/icon.ico")" "/out:$(wslpath -w "$OLDPWD/$LOOK")\\$NAME Quick Look.exe" "$(wslpath -w "$OLDPWD/build/look/look.cs")")
+
 rm -rf dist
 node build/installer-nsh.js
 pnpm build:editor

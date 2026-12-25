@@ -4,9 +4,20 @@ const { app, BrowserWindow, dialog, nativeImage, webContents } = require('electr
 const fs = require('fs');
 const path = require('path');
 
-const config = JSON.parse(fs.readFileSync(app.commandLine.getSwitchValue('ui-config'), 'utf8'));
-const report = (line) => fs.appendFileSync(path.join(config.out, 'report.txt'), line + '\n');
+// What goes wrong is for the report. Electron would show it in a box on the screen in use.
+let config = null;
+const report = (line) => config && fs.appendFileSync(path.join(config.out, 'report.txt'), line + '\n');
+const giveUp = (why) => { report('not ok - ' + why); process.exit(1); };
+const fail = (e) => giveUp(e.stack);
+process.on('uncaughtException', fail);
+dialog.showErrorBox = (title, text) => giveUp(`${title}: ${text}`);
+if (!app.commandLine.hasSwitch('ui-config')) process.exit(1);
+config = JSON.parse(fs.readFileSync(app.commandLine.getSwitchValue('ui-config'), 'utf8'));
 app.setPath('userData', config.userData);
+// Quick look without its program, which would start with this PC's Windows and take its Space key.
+process.env.PAPERVIEW_LOOK = 'alone';
+// Never the agents that are on this PC.
+process.env.PAPERVIEW_AGENTS = JSON.stringify(['claude', 'codex', 'pi'].map((agent) => ({ agent, dir: path.join(config.out, agent) })));
 // The window sits off the screen, where Chromium would otherwise stop drawing it.
 for (const s of ['mute-audio', 'disable-renderer-backgrounding', 'disable-backgrounding-occluded-windows']) app.commandLine.appendSwitch(s);
 
@@ -15,9 +26,10 @@ BrowserWindow.prototype.show = BrowserWindow.prototype.showInactive;
 
 const errors = [];   // anything any page logged as an error during the test
 const asked = [];    // questions Windows would have shown
+let agree = false;   // whether the next one is agreed to, once
 let saveTo = null;   // where the next Save dialog saves
 dialog.showSaveDialog = async () => ({ canceled: !saveTo, filePath: saveTo });
-dialog.showMessageBox = async (_w, o) => { asked.push(o.message); return { response: o.cancelId ?? 0 }; };
+dialog.showMessageBox = async (_w, o) => { if (agree) { agree = false; return { response: 0 }; } asked.push(o.message); return { response: o.cancelId ?? 0 }; };
 dialog.showMessageBoxSync = (_w, o) => { asked.push(o.message); return o.cancelId ?? 0; };
 
 app.on('web-contents-created', (_e, contents) => {
@@ -43,6 +55,12 @@ class Page {
   }
 
   js(code) { return this.contents.executeJavaScript(code, true); }
+
+  // Right after a click, as some things take one: beside the name at the top left, which does nothing.
+  async pressed(code) {
+    for (const type of ['mousePressed', 'mouseReleased']) await this.send('Input.dispatchMouseEvent', { type, x: 235, y: 6, button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: 1 });
+    return this.js(code);
+  }
 
   // Waits until the expression is true, and returns it.
   async until(code, what = code) {
@@ -94,7 +112,7 @@ class Page {
     const parts = name.split(/\+(?=.)/);
     const key = parts.pop();
     const modifiers = parts.reduce((n, m) => n | { Alt: 1, Ctrl: 2, Shift: 8 }[m], 0);
-    const codes = { Enter: 13, Escape: 27, Tab: 9, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, '=': 187, '-': 189 };
+    const codes = { Enter: 13, Escape: 27, Tab: 9, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, PageUp: 33, PageDown: 34, '=': 187, '-': 189 };
     const code = codes[key] ?? (/^F\d+$/.test(key) ? 111 + Number(key.slice(1)) : key.toUpperCase().charCodeAt(0));
     const event = { modifiers, key: key.length === 1 && modifiers & 8 ? key.toUpperCase() : key, windowsVirtualKeyCode: code };
     await this.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...event });
@@ -133,7 +151,14 @@ async function label(win) {
   win.setIcon(nativeImage.createFromDataURL(png));
 }
 
+app.on('browser-window-created', (_e, win) => {
+  win.setOpacity(0);
+  win.setIgnoreMouseEvents(true);
+});
 app.once('browser-window-created', (_e, win) => {
+  // Full screen puts it on the display in use, wherever it was. So there's nothing to see of it,
+  // clicks go through it, and it never comes to the front.
+  win.setFocusable(false);
   win.setPosition(-20000, 0);
   win.setSize(1200, 850);
   win.webContents.once('did-finish-load', async () => {
@@ -146,7 +171,7 @@ app.once('browser-window-created', (_e, win) => {
       await answerQuestions();
       const cases = require('./cases.js')({
         main, pageAt, wait, app: config.app, docs: config.docs, repo: config.repo, userData: config.userData,
-        answerQuestions,
+        asked, answerQuestions, agreeOnce: () => (agree = true),
         forgive: () => errors.splice(0),  // what a test broke on purpose
         saveAs: (name) => (saveTo = path.join(config.docs, name)),
       });
@@ -178,3 +203,4 @@ app.once('browser-window-created', (_e, win) => {
 setTimeout(() => { report('not ok - gave up after 4 minutes'); app.exit(1); }, 240000);
 
 require(path.join(config.app, 'src', 'main.js'));
+process.off('uncaughtException', fail);  // Paperview has its own from here

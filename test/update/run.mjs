@@ -198,7 +198,7 @@ try {
   const notes = JSON.stringify(win(path.join(base, 'docs', 'notes.txt')));
   const [version] = await ask([
     ['about.then((a) => a.version)', 30],
-    ["state.root && state.files.length === 2 && (localStorage.setItem('setUp', 'yes'), true)", 30],
+    ["state.root && state.files.length === 2 && (localStorage.setItem('setUp', 'yes'), localStorage.setItem('askedUpdates', 'yes'), true)", 30],
     [`openPath(${notes}).then(() => state.path === ${notes})`, 10],
     ["window.api.setTheme('dark').then(() => setPins([state.root])).then(() => true)", 10],
     ['window.api.checkUpdate().then(() => true)', 10],  // rather than wait for it to look by itself
@@ -226,7 +226,7 @@ try {
   const [now, kept, state] = await ask([
     ['about.then((a) => a.version)', 30],
     ["state.path && window.api.getTheme().then((theme) => JSON.stringify({ theme, pins: pins.list.length, file: baseName(state.path), files: state.files.length }))", 30],
-    ["['current', 'failed'].includes(update.state) && update.state", 60],
+    ["['current', 'failed'].includes(update.state) ? update.state : void window.api.checkUpdate()", 60],
   ]);
   assert.equal(now, next);
   assert.deepEqual(JSON.parse(kept), { theme: 'dark', pins: 1, file: 'notes.txt', files: 2 });

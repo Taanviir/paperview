@@ -87,7 +87,7 @@ function setDocLoaded(loaded) {
   $('empty').hidden = loaded;
   const playing = Boolean(state.view?.media);
   viewer.classList.toggle('playing', playing);
-  $('spot-zoom').hidden = !loaded || playing;
+  $('spot-zoom').hidden = !loaded || playing || window.api.looking;
   updateTools();
 }
 

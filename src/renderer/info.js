@@ -6,6 +6,8 @@ const infoShown = () => !$('info-panel').hidden;
 function setInfo(shown) {
   $('info-panel').hidden = !shown;
   localStorage.setItem('infoShown', shown ? '1' : '');
+  if (shown && panel.shown) showPanel(false, true);
+  if (shown && picks.row !== null) readRow(null);
   if (shown) updateInfo();
 }
 
@@ -68,6 +70,7 @@ async function updateInfo() {
   ]);
   if (seq !== infoSeq || path !== state.path) return;
   if (stat) rows.push(['File size', fmtSize(stat.size)], ['Modified', fmtDate(stat.modified)], ['Created', fmtDate(stat.created)]);
+  if (state.view?.missing?.length) rows.push(['Fonts not on this PC', sayMissing(state.view.missing)]);
   // The file on disk, then what the document says about itself: both have their own dates.
   const section = (title, pairs) => {
     const filled = pairs.filter(([, v]) => v);

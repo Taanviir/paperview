@@ -9,7 +9,9 @@ async function renderDocx(bytes, host) {
   // to run once the fixes below have settled the text.
   let layTabs;
   const options = { inWrapper: true, ignoreLastRenderedPageBreak: false, experimental: true, whenLaidOut: (fn) => (layTabs = fn) };
-  const parsed = await docx.parseAsync(await prepareWordXml(bytes), options);
+  const zip = await prepareWordXml(bytes), kinds = {};
+  for (const [, name, about] of (await zip.file('word/fontTable.xml')?.async('string') || '').matchAll(/<w:font w:name="([^"]+)"[^>]*>([^]*?)<\/w:font>/g)) kinds[name] = /<w:family w:val="(\w+)"/.exec(about)?.[1];
+  const parsed = await docx.parseAsync(zip, options);
   DocxEdit.tagParagraphs(parsed);
   const drawn = await docx.renderDocument(parsed, options);
   keepStylesInside(drawn, host);
@@ -20,6 +22,8 @@ async function renderDocx(bytes, host) {
   fillPageNumbers(host);
   keepBlankLines(host);
   sizeNumbersLikeText(host);
+  const came = drawn.map((n) => (n.tagName === 'STYLE' && n.textContent.includes('@font-face') ? n.textContent : '')).join('');
+  const missing = await useFonts([...fontsUnder(host)].filter((name) => !came.includes(name)), kinds);
   anchorFromParagraphTop(host);
   if (host.querySelector('[class$="-tab-stop"]')) {
     // A font that came with the file changes how wide the text is.
@@ -32,7 +36,7 @@ async function renderDocx(bytes, host) {
     host.style.transform = '';
   }
   // docx-preview makes a blob URL for each picture and font and never frees them.
-  return () => new Set(host.innerHTML.match(/blob:[^"')&\s]+/g)).forEach((url) => URL.revokeObjectURL(url));
+  return { missing, cleanup: () => new Set(host.innerHTML.match(/blob:[^"')&\s]+/g)).forEach((url) => URL.revokeObjectURL(url)) };
 }
 
 // docx-preview's styles use the same class names for every file, so a second one drawn
@@ -216,6 +220,8 @@ async function renderPptx(bytes, host) {
     throw new Error('No slides found');
   }
   slides.forEach((p) => p.classList.add('pv-page'));
+  const made = { missing: [] };
+  const withFonts = async (p) => { for (const m of await useFonts(fontsUnder(p))) if (!made.missing.some(([name]) => name === m[0])) made.missing.push(m); };
   const left = new Set(slides.slice(2));
   const draw = (p) => {
     if (!left.delete(p)) return;
@@ -223,17 +229,19 @@ async function renderPptx(bytes, host) {
     const placed = [...p.querySelectorAll('.stamp')];  // drawing a slide empties its box
     mount(slides.indexOf(p));
     p.append(...placed);
+    withFonts(p);
   };
   const seen = new IntersectionObserver((entries) => entries.forEach((e) => e.isIntersecting && draw(e.target)), { root: viewer, rootMargin: '600px 0px' });
   left.forEach((p) => seen.observe(p));
 
+  await Promise.all(slides.filter((p) => !left.has(p)).map(withFonts));
   const rest = drawRest(left, draw, host);
-  return {
+  return Object.assign(made, {
     cleanup: () => { rest.stop(); seen.disconnect(); deck.destroy(); },
     ensureText: rest.now,
     beforePrint: rest.now,
     outline: () => rest.now().then(headingOutline),
-  };
+  });
 }
 
 // Does work(item) for everything in the set, a little at a time while the user pauses.
@@ -265,7 +273,7 @@ const LARGE_PICTURE = 4e6;
 async function renderImage(bytes, host, path, rotation) {
   // SVG needs its type to load; the other formats are recognised from their bytes.
   const svg = extOf(path) === 'svg';
-  let blob = new Blob([bytes], svg ? { type: 'image/svg+xml' } : {});
+  let blob = isHeic(path) ? await jpegOf(bytes) : new Blob([bytes], svg ? { type: 'image/svg+xml' } : {});
   let url = URL.createObjectURL(blob);
   let img, w, h;
   try {
@@ -788,7 +796,6 @@ function codeInBlocks(pre, text, ext, ready, asFile) {
     let n = 0;
     while (span.from + n + 1 < Math.min(span.to, lines.length) && topOf(el, n + 1) <= y) n++;
     mark(marked === span.from + n ? null : span.from + n);
-    commentOn(marked === null ? null : { line: marked + 1, endLine: marked + 1 });
   });
   // The first line in view, counted from 1, for the editor to start at.
   const line = () => {
@@ -972,7 +979,7 @@ function joinPath(dir, rel) {
   return parts.join('\\');
 }
 
-const RENDERERS = { docx: renderDocx, pdf: renderPdf, pptx: renderPptx, sheet: renderSheet, image: renderImage, text: renderText, html: renderText, media: renderMedia, other: renderText };
+const RENDERERS = { docx: renderDocx, pdf: renderPdf, pptx: renderPptx, sheet: renderSheet, image: renderImage, text: renderText, html: renderText, mail: renderMail, archive: renderZip, media: renderMedia, other: renderText };
 const OPEN_FAILED = {
   docx: 'This file could not be opened. Only .docx files are supported (not old .doc).',
   pdf: 'This PDF could not be opened. It may be damaged or need a password.',
@@ -981,6 +988,8 @@ const OPEN_FAILED = {
   image: 'This image could not be opened.',
   text: 'This file could not be opened.',
   html: 'This file could not be opened.',
+  mail: 'This email could not be opened. It may be damaged.',
+  archive: 'This zip file could not be opened. It may be damaged.',
   media: 'This file could not be opened.',
   other: 'This file could not be opened.',
 };
@@ -994,6 +1003,8 @@ const CAN = {
   sheet: { sign: false, save: null, print: false },
   text: { sign: false, save: null, print: false },
   html: { sign: false, save: null, print: true },
+  mail: { sign: false, save: null, print: true },
+  archive: { sign: false, save: null, print: false },
   media: { sign: false, save: null, print: false },
   other: { sign: false, save: null, print: false },
 };

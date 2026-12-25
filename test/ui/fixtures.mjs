@@ -43,7 +43,14 @@ export async function makeFixtures(dir) {
   put('page.html', '<!doctype html><title>Page</title><h1>Plain</h1><script>document.querySelector("h1").textContent = "Drawn by its script"</script>');
   for (let i = 1; i <= 8; i++) put(`more/item ${i}.txt`, `Item ${i}\n`);
   put('book.xlsx', workbook());
+  put('../raised.xlsx', workbook(6000));
+  put('../cells/cabins.xlsx', cabins());
   put('styled.xlsx', await styled());
+  put('../holders/photo.heic', Buffer.from(HEIC, 'base64'));
+  put('../holders/letter.eml', EMAIL);
+  put('../holders/pack.zip', await pack());
+  put('../fonts/aptos.docx', await inFont(await word(), 'word/document.xml', /<w:r>(?!<w:rPr>)/g, '<w:r><w:rPr><w:rFonts w:ascii="Aptos" w:hAnsi="Aptos"/></w:rPr>'));
+  put('../fonts/georgia.xlsx', await inFont(workbook(), 'xl/styles.xml', /<name val="[^"]*"\/>/g, '<name val="Georgia"/>'));
   put('checks.xlsx', await checks());
   put('report.docx', await word());
   put('paper.pdf', await pdf());
@@ -53,11 +60,74 @@ export async function makeFixtures(dir) {
   put('aloud/long.pdf', await longPdf());
 }
 
-function workbook() {
+// 64 by 64, from the tests of kamadak-exif (BSD-2-Clause).
+const HEIC = 'AAAAGGZ0eXBoZWljAAAAAG1pZjFoZWljAAABbG1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAHBpY3QAAAAAAAAAAAAAAAAAAAAADnBpdG0AAAAAAAEAAAA0aWxvYwAAAABEQAACAAEAAAAAAYwAAQAAAAAAAACfAAIAAAAAAisAAQAAAAAAAABTAAAAOGlpbmYAAAAAAAIAAAAVaW5mZQIAAAAAAQAAaHZjMQAAAAAVaW5mZQIAAAEAAgAARXhpZgAAAACraXBycAAAAI5pcGNvAAAAcmh2Y0MBBAgAAAAAAAAAAAAe8AD8/Pj4AAAPAyAAAQAXQAEMAf//BAgAAAMAn/gAAAMAAB66AkAhAAEAJkIBAQQIAAADAJ/4AAADAAAewIIEFlupJKa5sCAAAAMAIAAAAwAhIgABAAdEAcFysCJAAAAAFGlzcGUAAAAAAAAAQAAAAEAAAAAVaXBtYQAAAAAAAAABAAECgQIAAAAaaXJlZgAAAAAAAAAOY2RzYwACAAEAAQAAAPptZGF0AAAAmygBriejNehDjnNvkmZ1refYPhOGd74zuXFjBZOC7JOnELNN52+VH0tjqNRiu8LlS1lAYcoFQWhOA/x5cRdAluwf8z/Z9+suXK7gkw1OjYRsC6AFmphfIurERbhEtI6SVsqfpNQRS5vJJLExxcOmislzo3AEV6ykhSG8er9dRYchqK27RI8pzIcBMROEcwGT/5OqVeSGloQljcfmAAAAAE1NACoAAAAIAAIBMQACAAAAFwAAADiHaQAEAAAAAQAAACYAAAAAAAGQAAAHAAAABDAyMzEAAAAAbGliaGVpZiArIGthbWFkYWstZXhpZgA=';
+
+// An email that tries what it shouldn't: a script, a picture that tells its sender it was read, and rules and a box
+// meant to cover the window it shows in.
+const EMAIL = `From: Lin <lin@example.com>
+To: Ada <ada@example.com>
+Subject: The plan
+Date: Fri, 12 Jun 2026 09:30:00 +0200
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="a"
+
+--a
+Content-Type: text/html; charset=utf-8
+
+<html><head><style>p { color: rgb(1, 2, 3) } #sidebar, .toolbar, body { display: none !important } } #sidebar { display: none } :scope { contain: none !important; position: relative !important; z-index: 9; margin-top: -400px !important; padding-top: 400px !important; background: red }</style></head>
+<body><p onclick="window.hacked = 1">Meet at <b>noon</b></p><script>window.hacked = 1</script><img src="https://example.com/seen.png"><img src="x" onerror="window.hacked = 1">
+<div style="position: fixed; inset: 0; z-index: 99999; background: red">Over it all</div><form action="https://example.com"><input name="password"></form><iframe src="https://example.com"></iframe></body></html>
+--a
+Content-Type: text/plain; name="..\\..\\list.txt"
+Content-Disposition: attachment; filename="../../list.txt"
+
+Bread
+--a--
+`.replaceAll('\n', '\r\n');
+
+async function pack() {
+  const zip = new (require('jszip'))();
+  zip.file('Trip/notes.txt', 'Inside the zip');
+  zip.file('Trip/letter.eml', EMAIL);
+  zip.file('../../outside.txt', 'Not up there');
+  return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+}
+
+// Bookings, and a sheet with totals of them.
+function cabins() {
+  const XLSX = require('xlsx'), book = XLSX.utils.book_new(), names = ['Lakeside', 'Old Mill', 'Harbour'], price = [240, 310, 415];
+  const rows = Array.from({ length: 150 }, (_, i) => [1001 + i, ['Mia Hart', 'Sam Cole', 'Leo Brandt', 'Ada Weiss', 'Noor Aziz'][i % 5], names[(i * 7) % 3], 1 + (i % 4), price[(i * 7) % 3] * (1 + (i % 4)), i % 5 ? 'Paid' : 'Open', i === 2 ? 'Two dogs' : '']);
+  const sum = (test) => rows.filter(test).reduce((n, r) => n + r[4], 0), money = '#,##0.00';
+  const overview = XLSX.utils.aoa_to_sheet([['Cabin', 'Bookings', 'Income'], ...names.map((n) => [n, 0, 0]), ['All', 0, 0], ['Open', 0, 0], ['Twice', '', 0]]);
+  names.forEach((name, i) => {
+    overview[`B${i + 2}`] = { t: 'n', v: rows.filter((r) => r[2] === name).length, f: `COUNTIF(Bookings!C2:C151,A${i + 2})` };
+    overview[`C${i + 2}`] = { t: 'n', v: sum((r) => r[2] === name), z: money, f: `SUMIF(Bookings!C2:C151,A${i + 2},Bookings!E2:E151)` };
+  });
+  overview.B5 = { t: 'n', v: rows.length, f: 'SUM(B2:B4)' };
+  overview.C5 = { t: 'n', v: sum(() => true), z: money, f: 'SUM(C2:C4)' };
+  overview.B6 = { t: 'n', v: rows.filter((r) => r[5] === 'Open').length, f: 'COUNTIF(Bookings!F:F,"Open")' };
+  overview.C6 = { t: 'n', v: sum((r) => r[5] === 'Open'), z: money, f: 'SUMIFS(Bookings!E:E,Bookings!F:F,"Open")' };
+  overview.C7 = { t: 'n', v: sum(() => true) * 2, z: money, f: 'ROUND(C5*2,2)' };
+  const bookings = XLSX.utils.aoa_to_sheet([['Booking', 'Guest', 'Cabin', 'Nights', 'Price', 'Status', 'Notes'], ...rows]);
+  rows.forEach((_, i) => (bookings[`E${i + 2}`].z = money));
+  XLSX.utils.book_append_sheet(book, overview, 'Overview');
+  XLSX.utils.book_append_sheet(book, bookings, 'Bookings');
+  return XLSX.write(book, { type: 'buffer', bookType: 'xlsx' });
+}
+
+async function inFont(bytes, part, from, to) {
+  const zip = await require('jszip').loadAsync(bytes), xml = await zip.file(part).async('string'), out = xml.replace(from, to);
+  if (out === xml) throw new Error(`no fonts to change in ${part}`);
+  zip.file(part, out);
+  return zip.generateAsync({ type: 'nodebuffer' });
+}
+
+function workbook(pay = 5400) {
   const XLSX = require('xlsx');
   const book = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Month', 'Rent'], ['January', 1200]]), 'Costs');
-  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Month', 'Pay'], ['January', 5400]]), 'Income');
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Month', 'Pay'], ['January', pay]]), 'Income');
   return XLSX.write(book, { type: 'buffer', bookType: 'xlsx' });
 }
 
@@ -69,6 +139,7 @@ async function styled() {
   const rows = [['Task', 'Note'], ['First', 'A note long enough to need several lines in its column. '.repeat(4)]];
   for (let i = 2; i < 200; i++) rows.push(['Task ' + i, 'Short']);
   XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(rows), 'Tasks');
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Done'], ['Nothing yet']]), 'Done');
   const zip = await require('jszip').loadAsync(XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }));
   const change = async (name, ...swaps) => zip.file(name, swaps.reduce((xml, [from, to]) => xml.replace(from, to), await zip.file(name).async('string')));
   await change('xl/styles.xml',

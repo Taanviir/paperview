@@ -76,8 +76,9 @@ const { anchorOf, placeOf, findWords } = require('../src/renderer/comment-place.
   assert.strictEqual(words({ words: "one month's rent, paid in advance" }), 'one\nmonth\u2019s rent, paid in ad-\nvance', 'over a line end, and a word split at one');
   assert.strictEqual(words({ words: '**deposit** is `one`' }), 'deposit is one', 'marked up');
   assert.deepStrictEqual(findWords(text, { words: 'The rent is' })[0], 0, 'the first of two');
-  assert(findWords(text, { words: 'The rent is', after: ' due on' })[0] > 60, 'the one with the same words after it');
   assert(findWords(text, { words: 'The rent is' }, [50, 999])[0] > 60, 'the one on the page meant');
+  assert.strictEqual(words({ words: 'The deposit', until: 'in advance.' }), 'The deposit is one\nmonth\u2019s rent, paid in ad-\nvance.', 'from some words to later ones');
+  assert.strictEqual(words({ words: 'The deposit', until: '1,200' }), null, 'not to earlier ones');
   assert.strictEqual(words({ words: 'the landlord' }), null);
   assert.strictEqual(words({ words: ' - ' }), null);
   console.log('ok: agents are understood, paths lead to the same file, and comments follow their lines');

@@ -10,7 +10,6 @@ function openFind() {
   const bar = $('find-bar');
   bar.hidden = false;
   document.body.classList.add('finding');
-  showRemarks();
   $('find-input').focus();
   $('find-input').select();
   findAgain();
@@ -20,7 +19,6 @@ function closeFind() {
   if (web.path) window.api.webFind('');
   $('find-bar').hidden = true;
   document.body.classList.remove('finding');
-  showRemarks();
   CSS.highlights.delete('find');
   CSS.highlights.delete('find-current');
   finder.ranges = [];

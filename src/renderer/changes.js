@@ -1,7 +1,8 @@
 // What changed since the last commit in the Git repositories under the listed folder, and in
 // the one you're in: colours in the file list, a count on each repository, a tree of only the
 // changed files, and each file with what it was before. It only looks; src/git.js
-// asks Git.
+// asks Git. What an agent changed while it worked shows the same way, beside the copies
+// src/agents/turns.js keeps.
 
 const changes = {
   repos: new Map(),   // root -> { root, branch, head, files: [{ path, kind, letter }] }, kind: new, edited or deleted
@@ -27,6 +28,8 @@ const DIFFED = new Set(['text', 'html', 'other']);
 // Whether a file opens beside what it was. From the list of changes it does, and from the file
 // list it doesn't, until the button in the toolbar says otherwise.
 const wantsDiff = (path) => Boolean(kindOfChange(path)) && Boolean(changesListed() || underReview(path)) !== (changes.flip === path);
+// A changed file as it was: when the agent whose changes are being looked at started, or at the last commit.
+const beforeOf = (path) => (review.now?.changes?.some((f) => f.path === path) ? window.api.reviewBefore(review.now.id, path) : window.api.gitBefore(path));
 const flipDiff = (path) => (changes.flip = changes.flip === path ? null : path);
 
 // ---------- asking Git ----------
@@ -39,7 +42,8 @@ async function askRepo(root, again = false) {
     await running;
     if (!again || changes.asking.has(root)) return changes.asking.get(root);
   }
-  const answer = window.api.gitChanges(root).catch(() => null).then(async (r) => { await afterPress(); learnRepo(root, r); });
+  // Couldn't Git say this time, what's known stays until it's asked again.
+  const answer = window.api.gitChanges(root).then(async (r) => { await afterPress(); learnRepo(root, r); }, () => {});
   changes.asking.set(root, answer);
   await answer.finally(() => changes.asking.delete(root));
 }
@@ -99,6 +103,7 @@ window.api.onWindowFocus(async () => {
 
 function markAll() {
   changes.marks = new Map([...changes.repos.values()].flatMap((r) => r.files.map((f) => [f.path, f])));
+  for (const f of review.now?.changes || []) f.undone ? changes.marks.delete(f.path) : changes.marks.set(f.path, f);
   changes.folders = new Set();
   for (const { root, files } of changes.repos.values()) for (const f of files) {
     for (let dir = dirName(f.path); isInside(dir, root) || dir === root; dir = dirName(dir)) {
@@ -361,10 +366,6 @@ async function renderChanges(before, now, host, path) {
     },
     go: (line) => rowOf(line)?.scrollIntoView({ block: 'center' }),
   };
-  page.addEventListener('click', (e) => {
-    const line = e.target.closest('.line + .line');
-    if (line?.dataset.n && getSelection().isCollapsed && e.clientX < line.querySelector('code').getBoundingClientRect().left) commentOn({ line: Number(line.dataset.n), endLine: Number(line.dataset.n) });
-  });
   return {
     changes: true, notes,
     cleanup: () => ['diff-del', 'diff-ins'].forEach((name, i) => CSS.highlights.get(name) === lit[i] && CSS.highlights.delete(name)),

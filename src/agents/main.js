@@ -1,12 +1,14 @@
 // Agents that work with Paperview, main-process side: a pipe that takes them while the user has
 // it switched on, the comments, and the reviews they ask for. An agent can show and ask. Nothing
 // here changes a file. mcp.js is the other end of the pipe.
-const { app, ipcMain, clipboard, nativeImage } = require('electron');
+const { app, ipcMain, nativeImage } = require('electron');
 const crypto = require('crypto');
 const fs = require('fs');
 const net = require('net');
 const path = require('path');
 const readline = require('readline');
+const { connectAgents, disconnectAgents } = require('./connect.js');
+const { keepTurns } = require('./turns.js');
 
 const dir = () => path.join(app.getPath('userData'), 'agents');
 const linkPath = () => path.join(dir(), 'link.json');
@@ -18,7 +20,7 @@ function write(name, value) {
   fs.renameSync(file + '.part', file);
 }
 
-const KNOWN = [[/claude/i, 'claude', 'Claude'], [/codex|openai/i, 'codex', 'Codex'], [/gemini/i, 'gemini', 'Gemini'], [/cursor/i, 'cursor', 'Cursor'], [/copilot/i, 'copilot', 'Copilot'], [/opencode/i, 'opencode', 'OpenCode']];
+const KNOWN = [[/claude/i, 'claude', 'Claude'], [/codex|openai/i, 'codex', 'Codex'], [/gemini/i, 'gemini', 'Gemini'], [/cursor/i, 'cursor', 'Cursor'], [/copilot/i, 'copilot', 'Copilot'], [/opencode/i, 'opencode', 'OpenCode'], [/^pi$/i, 'pi', 'Pi']];
 // Who an agent is, going by the name it gives. Only for showing: a program can say any name.
 function whoIs(client) {
   const name = String(client?.title || client?.name || '').replace(/[^\p{L}\p{N} ._-]/gu, '').trim().slice(0, 30) || 'Agent';
@@ -31,9 +33,11 @@ const MAX_COMMENTS = 2000, MAX_TEXT = 4000;
 // progress wait as long as the user does.
 const PATIENCE = 50 * 1000;
 
-let win = null, server = null, grant = null;
-let comments = [];  // { id, path, by: { key, name } or null for the user, text, anchor, at, review }
-const reviews = [];  // the first is the one that shows: { id, by, message, files, socket, answer, waiting }
+let win = null, server = null, grant = null, turns = null, given = {};
+let comments = [];  // { id, path, by: { key, name }, text, anchor, at, review }
+// The first is the one that shows: { id, by, message, files, agent, waiting }, or what an agent
+// changed while it worked: { id, by, message, files, changes, seen }.
+const reviews = [];
 let asked = 0;
 const answers = new Map();
 
@@ -49,10 +53,13 @@ function keep() {
 }
 // The place an agent gives, checked. How it looks up there is up to the page.
 const CELLS = /^[a-z]{1,3}[1-9]\d{0,6}(:[a-z]{1,3}[1-9]\d{0,6})?$/i;
-function placeFrom({ line, end_line: endLine, words, page, cell, sheet, area }) {
+function placeFrom({ line, end_line: endLine, words, until, box, page, cell, sheet, area }) {
   const place = {};
   if (Number.isInteger(line) && line > 0) Object.assign(place, { line, endLine: Math.max(line, endLine || line) });
-  if (typeof words === 'string' && words.trim()) place.words = words.trim().slice(0, MAX_TEXT);
+  if (typeof words === 'string' && words.trim()) {
+    place.words = words.trim().slice(0, MAX_TEXT);
+    if (typeof until === 'string' && until.trim()) place.until = until.trim().slice(0, MAX_TEXT);
+  }
   if (Number.isInteger(page) && page > 0) place.page = page;
   if (cell) {
     const [, on, ref] = /^(?:'?(.+?)'?!)?([^!]*)$/.exec(String(cell).replaceAll('$', '')) || [];
@@ -65,7 +72,8 @@ function placeFrom({ line, end_line: endLine, words, page, cell, sheet, area }) 
     const [x, y, w, h] = [area.x, area.y, area.width, area.height].map((n) => Math.max(0, Math.min(100, Number(n) || 0)));
     place.area = { x, y, w: Math.min(w, 100 - x), h: Math.min(h, 100 - y) };
   }
-  return Object.keys(place).length ? place : null;
+  if (!Object.keys(place).length) return null;
+  return box === true ? { ...place, box } : place;
 }
 // The page can tell when a comment's words aren't in the file it has open. Those are taken back,
 // and the agent is told, so it can quote them right.
@@ -74,7 +82,7 @@ async function takeBackLost(made) {
   if (!lost.length) return [];
   comments = comments.filter((c) => !lost.includes(c.id));
   keep();
-  return made.filter((c) => lost.includes(c.id)).map((c) => ({ path: c.path, words: c.anchor.words || c.anchor.cell || c.anchor.sheet }));
+  return made.filter((c) => lost.includes(c.id)).map((c) => ({ path: c.path, words: [c.anchor.words, c.anchor.until].filter(Boolean).join(' … ') || c.anchor.cell || c.anchor.sheet }));
 }
 
 function add(by, list, review = null) {
@@ -106,12 +114,12 @@ function needFiles(list) {
     if (!st.isFile()) throw new Error(`${p} is a folder.`);
   }
   // As if opened from the command line, which an agent has too.
-  list.forEach(grant);
+  grant(list);
 }
 
 // In the taskbar, without taking the keyboard: a dot in the agent's colour.
 const DOTS = { claude: [217, 119, 87], codex: [90, 111, 255], gemini: [49, 134, 255], copilot: [133, 52, 243] };
-function calls(by) {
+function calls(by, flash = true) {
   if (!win || win.isFocused()) return;
   const [r, g, b] = DOTS[by.key] || [43, 95, 217], size = 32, pixels = Buffer.alloc(size * size * 4);
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
@@ -119,22 +127,24 @@ function calls(by) {
     pixels.set([b * a, g * a, r * a, 255 * a].map(Math.round), (y * size + x) * 4);
   }
   win.setOverlayIcon(nativeImage.createFromBitmap(pixels, { width: size, height: size }), `${by.name} is asking`);
-  win.flashFrame(true);
+  if (flash) win.flashFrame(true);
 }
 
 // ---------- reviews ----------
 
 const showReview = () => {
   const [r] = reviews;
-  tell('agent-review', r ? { id: r.id, by: r.by, message: r.message, files: r.files, more: reviews.length - 1 } : null);
+  tell('agent-review', r ? { id: r.id, by: r.by, message: r.message, files: r.files, changes: r.changes?.files, more: reviews.length - 1 } : null);
 };
-function endReview(r, verdict, list = []) {
+function endReview(r, verdict) {
   const i = reviews.indexOf(r);
   if (i < 0) return;
   reviews.splice(i, 1);
-  r.answer = { verdict, comments: list };
-  if (r.waiting) r.waiting(r.answer);
-  else r.agent.unread = r.answer;  // told when it asks again
+  if (r.changes) {
+    r.changes.turn.seen = true;
+    turns.letGo(r.changes);
+  } else if (r.waiting) r.waiting({ verdict });
+  else r.agent.unread = { verdict };  // told when it asks again
   showReview();
 }
 // Resolves with the answer, or that there's none yet.
@@ -158,8 +168,7 @@ const TOOLS = {
     return { path: p, ...place, offered: !opened, lost: opened ? await takeBackLost(made) : [] };
   },
   async whats_open(_args, agent) {
-    const seen = await askPage({ open: true, by: agent.by });
-    return { ...seen, comments: comments.filter((c) => !c.by && seen.path && samePath(c.path, seen.path)).map(forAgent) };
+    return askPage({ open: true, by: agent.by });
   },
   async comment({ comments: list }, agent) {
     if (!Array.isArray(list) || !list.length) throw new Error('There are no comments.');
@@ -176,7 +185,9 @@ const TOOLS = {
     const r = { id: fresh(), by: agent.by, message: String(message || '').slice(0, 500), files: [...new Set(files)], agent };
     if (list?.length) add(agent.by, list, r.id);
     agent.unread = null;
-    reviews.push(r);
+    // Changes nobody has looked at yet can wait, and the agent can't.
+    const at = reviews.findIndex((x) => x.changes && !x.seen);
+    reviews.splice(at < 0 ? reviews.length : at, 0, r);
     showReview();
     calls(agent.by);
     return waitFor(r, how);
@@ -189,10 +200,26 @@ const TOOLS = {
     return unread || { verdict: 'none' };
   },
 };
-const forAgent = ({ path: p, anchor, text }) => {
-  const { line, endLine, quote, words, page, cell, sheet, area } = anchor || {};
-  return { path: p, line, endLine, quote: quote || (words ? [words] : []), page, cell, sheet, area, text };
-};
+
+// ---------- what changed while an agent worked ----------
+
+const DID = { edited: 'changed', new: 'made', deleted: 'deleted' };
+async function onTurn({ turn: when, session, dir: folder }, by) {
+  if (typeof session !== 'string' || typeof folder !== 'string') return;
+  if (when === 'start') return turns.start(session, folder);
+  const changes = await turns.stop(session);
+  if (!changes || !server) return;
+  const { files, turn } = changes;
+  // It has the ones from before in it, if they're still waiting to be looked at.
+  const i = reviews.findIndex((r) => r.changes?.turn === turn && !r.seen);
+  if (i >= 0) turns.letGo(reviews.splice(i, 1)[0].changes);
+  grant(files.map((f) => f.path));
+  for (const f of files) turns.contentBefore(changes, f.path)?.then((bytes) => given.noteAs(f.path, bytes, changes.before.get(f.path).time)).catch(() => {});
+  const did = DID[files.every((f) => f.kind === files[0].kind) ? files[0].kind : 'edited'];
+  reviews.push({ id: fresh(), by, message: `${did} ${files.length === 1 ? path.basename(files[0].path) : `${files.length} files`}.`, files: files.map((f) => f.path), changes });
+  showReview();
+  calls(by, false);
+}
 
 // ---------- the pipe ----------
 
@@ -213,6 +240,10 @@ function take(socket, key) {
     }
     if (m.cancel) return reviews.find((r) => r.agent === agent && r.call === m.cancel)?.stop?.();
     if (m.client) agent.by = whoIs(m.client);
+    if (m.turn) {
+      say({});
+      return onTurn(m, agent.by).catch((e) => console.warn('What changed:', e.message));
+    }
     const patient = agent.by.key === 'claude';
     try {
       if (!Object.hasOwn(TOOLS, m.tool)) throw new Error('Paperview does not know that. It may need an update.');
@@ -237,7 +268,7 @@ function listen() {
   const key = crypto.randomBytes(32).toString('hex'), pipe = `\\\\.\\pipe\\paperview-${crypto.randomBytes(12).toString('hex')}`;
   server = net.createServer((socket) => { sockets.add(socket); socket.on('close', () => sockets.delete(socket)); take(socket, key); });
   server.on('error', () => stop());
-  server.listen(pipe, () => write('link.json', { pipe, key }));
+  server.listen(pipe, () => write('link.json', { pipe, key, pid: process.pid }));
 }
 function stop() {
   server?.close();
@@ -246,30 +277,49 @@ function stop() {
   fs.rmSync(linkPath(), { force: true });
 }
 
-const isOn = () => read('settings.json', {}).on === true;
+const settings = () => read('settings.json', {});
+// Connected again by each new version, whose plugin may differ.
+async function connect() {
+  const places = await connectAgents({ exe: process.execPath, resources: process.resourcesPath, version: app.getVersion() });
+  write('settings.json', { on: true, places, version: app.getVersion() });
+}
+async function switchAgents(on) {
+  if (on) {
+    listen();
+    await connect();
+  } else {
+    stop();
+    for (const r of reviews.filter((x) => x.changes)) endReview(r, 'closed');
+    const { places = [] } = settings();
+    write('settings.json', { on: false });
+    await Promise.all([turns.clear(), disconnectAgents(places)]);
+  }
+  return state();
+}
+const state = () => ({ on: Boolean(server), places: (settings().places || []).map(({ agent, distro }) => ({ agent, where: distro ? `in ${distro}` : 'on Windows' })) });
 
-// getWin: the window. grantFile: lets the page read a file's folder. log: takes what went wrong.
-function setupAgents({ grantFile }) {
-  grant = grantFile;
+// grantFile: lets the page read a file. pressed(): whether the user just clicked or pressed a key. ask(options): asks in
+// a window of Windows. remove(path): deletes a file, as the user would. noteAs(path, bytes, time): for history.
+function setupAgents(options) {
+  given = options;
+  grant = given.grantFile;
   comments = read('comments.json', []);
   if (!Array.isArray(comments)) comments = [];
-  if (isOn()) listen();
-  app.on('will-quit', stop);
+  turns = keepTurns(path.join(dir(), 'before'));
+  if (settings().on) {
+    listen();
+    if (settings().version !== app.getVersion()) connect().catch((e) => console.warn('Agents:', e.message));
+  }
+  app.on('will-quit', () => { stop(); fs.rmSync(path.join(dir(), 'before'), { recursive: true, force: true }); });
   const fromPage = (channel, fn) => ipcMain.handle(channel, (e, ...args) => {
     if (e.sender !== win?.webContents) throw new Error('Only the main page can do this.');
     return fn(...args);
   });
-  fromPage('agents-state', () => ({ on: Boolean(server), command: command() }));
-  fromPage('agents-switch', (on) => { write('settings.json', { on: on === true }); on === true ? listen() : stop(); });
-  fromPage('agents-copy', () => clipboard.writeText(command()));
+  fromPage('agents-state', state);
+  fromPage('agents-switch', (on) => (given.pressed() ? switchAgents(on === true) : state()));
   fromPage('agent-answer', (id, value) => { answers.get(id)?.(value); answers.delete(id); });
   fromPage('comments-of', (p) => comments.filter((c) => samePath(c.path, p)));
-  // The user's own, with where it belongs. From here on an agent's has it too, once it's been shown.
-  fromPage('comment-add', (p, anchor, text) => {
-    const [reviewed] = reviews;
-    comments.push({ id: fresh(), path: String(p), by: null, text: String(text).trim().slice(0, MAX_TEXT), anchor, at: Date.now(), review: reviewed?.files.some((f) => samePath(f, p)) ? reviewed.id : null });
-    keep();
-  });
+  // Where a comment on lines belongs, once it's been shown.
   fromPage('comment-anchor', (id, anchor) => {
     const c = comments.find((x) => x.id === id);
     if (!c) return;
@@ -277,27 +327,31 @@ function setupAgents({ grantFile }) {
     write('comments.json', comments);
   });
   fromPage('comment-remove', (id) => { comments = comments.filter((c) => c.id !== id); keep(); });
-  fromPage('review-counts', () => {
-    const [r] = reviews;
-    const mine = r ? comments.filter((c) => !c.by && c.review === r.id) : [];
-    return mine.map((c) => c.path);
+  fromPage('review-seen', (id) => {
+    const r = reviews.find((x) => x.id === id);
+    if (r?.changes) r.seen = r.changes.turn.seen = true;
+  });
+  // A file as it was before the agent changed it.
+  fromPage('review-before', (id, p) => { const { changes } = reviews.find((x) => x.id === id) || {}; return changes ? turns.contentBefore(changes, p) : null; });
+  // Undoes what the agent did to these files, or does it again: [{ path, undone, error }].
+  fromPage('review-undo', async (id, paths) => {
+    const { changes } = reviews.find((x) => x.id === id) || {};
+    if (!changes || !given.pressed()) throw new Error('Nothing was changed.');
+    const out = [];
+    for (const p of paths) {
+      const error = await turns.swap(changes, p, given).then(() => '', (e) => e.message);
+      out.push({ path: p, undone: Boolean(changes.files.find((f) => f.path === p)?.undone), error });
+    }
+    return out;
   });
   fromPage('review-answer', (id, verdict) => {
     const r = reviews.find((x) => x.id === id);
     if (!r || !['good', 'back', 'closed'].includes(verdict)) return;
-    const mine = comments.filter((c) => !c.by && c.review === id);
-    endReview(r, verdict, verdict === 'closed' ? [] : mine.map(forAgent));
+    if (verdict === 'good') turns.accept(r.files);
+    endReview(r, verdict);
     // Answered, the review's comments are done with.
     if (verdict !== 'closed') { comments = comments.filter((c) => c.review !== id); keep(); }
   });
-}
-
-// What to run in a WSL terminal, for every project.
-function command() {
-  const here = path.join(process.resourcesPath, 'wsl', 'paperview');
-  const drive = /^([a-z]):(.*)$/i.exec(here);
-  const script = drive ? `/mnt/${drive[1].toLowerCase()}${drive[2].replaceAll('\\', '/')}` : here;
-  return `claude mcp add --scope user paperview -- ${/[^\w./-]/.test(script) ? `'${script}'` : script} mcp`;
 }
 
 function attachAgents(parent) {

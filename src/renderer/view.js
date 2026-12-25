@@ -22,7 +22,8 @@ function applyZoom(z = state.zoom, x = viewer.clientWidth / 2, y = 0) {
   sizeToScale();
   viewer.scrollLeft = left * state.zoom - x;
   viewer.scrollTop = top * state.zoom + centerPad() - y;
-  docEl.classList.toggle('zooming', state.kind === 'sheet' && viewer.scrollTop + viewer.scrollLeft > 0);
+  docEl.classList.toggle('zooming', state.kind === 'sheet');
+  if (state.kind === 'sheet') holdHeads();
   clearTimeout(zoomedTimer);
   zoomedTimer = setTimeout(() => {
     if (sticks()) settleZoom();
@@ -39,8 +40,24 @@ function showZoom() {
 
 // What sticks to the edges, a sheet's headings and code's line numbers, sticks in the wrong
 // place scaled. So once a zoom ends, those take CSS zoom after all (their text doesn't wrap). Not at each
-// step: 5,000 rows take up to a second to lay out. Until then the headers are hidden.
+// step: 5,000 rows take up to a second to lay out. Until then holdHeads puts them where they belong.
 const sticks = () => state.kind === 'sheet' || (Boolean(state.view?.code) && !compare);
+// A sheet's headings and row numbers, moved to the edges they stick to otherwise. Only the rows in view, as this
+// runs at each step.
+const held = [];
+function holdHeads() {
+  const port = viewer.getBoundingClientRect(), z = state.zoom, put = (el, side, px) => { held.push(el); el.style[side] = Math.max(0, px) / z + 'px'; };
+  for (const el of held.splice(0)) el.style.top = el.style.left = '';
+  for (const head of docEl.querySelectorAll('.pv-sheet > .sheet-head')) {
+    const page = head.parentElement, pinned = page.querySelector('.sheet-rows.pinned');
+    const h = head.getBoundingClientRect(), p = pinned?.getBoundingClientRect();
+    const numbers = h.left < port.left ? [...page.querySelectorAll('.sheet-rows')].filter((b) => { const r = b.getBoundingClientRect(); return b === pinned || (r.bottom > port.top && r.top < port.bottom); }) : [];
+    put(head, 'top', port.top - h.top);
+    if (pinned) put(pinned, 'top', port.top + h.height - z - p.top);
+    if (h.left < port.left) for (const th of [head, ...numbers].flatMap((b) => [...b.querySelectorAll('th:first-child')])) put(th, 'left', port.left - h.left);
+  }
+}
+viewer.addEventListener('scroll', () => { if (docEl.classList.contains('zooming')) holdHeads(); }, { passive: true });
 function settleZoom() {
   const height = () => docEl.getBoundingClientRect().height;
   const middle = viewer.clientHeight / 2;
@@ -48,6 +65,7 @@ function settleZoom() {
   docEl.style.zoom = state.zoom;
   docEl.style.transform = '';
   docEl.classList.remove('zooming');
+  for (const el of held.splice(0)) el.style.top = el.style.left = '';
   sizeToScale();
   // Row heights round differently, which adds up over thousands of rows.
   if (viewer.scrollTop) viewer.scrollTop = at * height() - middle;
@@ -137,12 +155,13 @@ function onZoomWheel(e) {
 // Hiding the file list or resizing the window refits a file that is still fitted right away:
 // it's only scaled then, and drawn sharp again once the size settles.
 let refitTimer;
+function fitRoom() {
+  if (state.path && state.fit && !browsing()) return applyZoom(fitZoom());
+  fitWidth();
+  sizeToScale();
+}
 new ResizeObserver(() => {
-  if (state.path && state.fit && !browsing()) applyZoom(fitZoom());
-  else {
-    fitWidth();
-    sizeToScale();
-  }
+  fitRoom();
   clearTimeout(refitTimer);
   refitTimer = setTimeout(() => {
     if (!state.path) return;

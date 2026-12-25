@@ -3,7 +3,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 
-module.exports = ({ main, pageAt, wait, app, docs, repo, userData, answerQuestions, forgive, saveAs }) => {
+module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answerQuestions, agreeOnce, forgive, saveAs }) => {
   const row = (name) => `document.querySelector('#doc-list li[title$=${JSON.stringify('\\\\' + name)}]')`;
   const showing = (name) => main.until(`document.title.startsWith(${JSON.stringify(name + ' ')}) && document.getElementById('folder-view').hidden`, `${name} to open`);
   const says = (text) => main.until(`document.getElementById('doc').innerText.includes(${JSON.stringify(text)})`, `"${text}" on the page`);
@@ -239,71 +239,75 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, answerQuestio
       }
     },
 
-    'comments on documents are in a panel over them, and move nothing': async () => {
+    'comments are in a panel, with marks and boxes on the file': async () => {
       const claude = agent('claude-code');
       const file = (name) => path.join(docs, name);
-      const pick = (words) => main.js(`(() => { const t = textUnder(docEl), i = t.text.indexOf(${JSON.stringify(words)}); getSelection().removeAllRanges(); getSelection().addRange(t.range(i, i + ${words.length})); })()`);
-      const send = async (text) => {
-        await main.until("document.activeElement.matches('#remarks-write textarea')", 'the box to write in');
-        await main.type(text);
-        await main.key('Enter');
-        await main.until(`remarks.items.some((i) => i.text === ${JSON.stringify(text)} && i.marks?.length)`, 'the comment and its mark');
-      };
-      const listed = (n) => main.until(`!remarks.el.hidden && remarks.items.length === ${n} && remarks.items.every((i) => i.marks) && remarks.items.map((i) => ({ by: i.by?.name || 'You', text: i.text, marks: i.marks.length, place: i.el.querySelector('.remark-place').textContent }))`, `${n} comments`);
-      const page = () => main.js("(({ left, top, width }) => [left, top, width].map(Math.round))(document.querySelector('.pv-page').getBoundingClientRect())");
-      // Whether the open comment's mark is in view, and not under the panel.
-      const clear = "(() => { const m = remarks.items.find((i) => i.id === remarks.active)?.marks[0]?.getBoundingClientRect(), p = remarks.el.getBoundingClientRect(), v = viewer.getBoundingClientRect(); return m && m.top >= v.top && m.bottom <= v.bottom && (m.right <= p.left || m.left >= p.right || m.bottom <= p.top || m.top >= p.bottom); })()";
+      const listed = (n) => main.until(`remarks.items.length === ${n} && remarks.items.every((i) => i.marks) && remarks.items.map((i) => ({ by: i.by.name, text: i.text, marks: i.marks.length }))`, `${n} comments`);
+      const list = (...texts) => main.until(`panel.shown && [...document.querySelectorAll('.comment span span')].map((m) => m.textContent).join('|') === ${JSON.stringify(texts.join('|'))}`, `the list ${texts.join(' | ')}`);
+      const settled = () => main.until("document.getAnimations().every((a) => a.playState !== 'running')", 'everything to stop moving');
+      const row = (n) => `document.querySelectorAll('.comment > button:first-child')[${n}]`;
+      const open_ = (text) => main.until(`remarks.items.find((i) => i.id === remarks.active)?.text === ${JSON.stringify(text)} && document.querySelector('.comment [aria-current="true"] span span')?.textContent === ${JSON.stringify(text)}`, `"${text}" to stand out`);
+      const middle = (n) => main.js(`(({ left, top, width, height }) => ({ x: left + width / 2, y: top + height / 2 }))(remarks.items[${n}].marks[0].getBoundingClientRect())`);
+      // Whether the open comment's mark is in view, and the panel is beside the file, not over it.
+      const clear = "(() => { const m = remarks.items.find((i) => i.id === remarks.active)?.marks[0]?.getBoundingClientRect(), v = viewer.getBoundingClientRect(), p = panel.el.getBoundingClientRect(); return m && m.top >= v.top && m.bottom <= v.bottom && m.left >= v.left && m.right <= v.right && Math.abs(v.right - p.left) < 2; })()";
       try {
-        await main.js('window.api.agentsSwitch(true).then(() => (commenting.on = true))');
+        await main.pressed('window.api.agentsSwitch(true)');
 
-        // On words in a Word file, quoted with other spaces and another case. The page stays where it is.
+        // On words in a Word file, quoted with other spaces and another case. The panel comes up.
         await open('report.docx');
-        const before = await page();
         assert.equal(await claude.call('comment', { comments: [{ path: 'report.docx', words: 'went  UP in the\nspring', text: 'By how much?' }, { path: 'report.docx', words: 'went down', text: 'Never said.' }] }),
           'The comment is in Paperview. Not added, because it isn\'t in the file: "went down". Quote the words exactly as they are in the file, and comment again.');
-        assert.deepEqual(await listed(1), [{ by: 'Claude', text: 'By how much?', marks: 1, place: '' }]);
-        assert.deepEqual(await page(), before, 'nothing moved');
-        assert.equal(await main.js("document.getElementById('remarks-who').textContent"), 'Claude', 'the panel is its');
+        assert.deepEqual(await listed(1), [{ by: 'Claude', text: 'By how much?', marks: 1 }]);
+        await list('By how much?');
+        await settled();
         assert.equal(await main.js("findRanges('By how much').length"), 0, 'it is not part of the file');
+        const page = await main.js("(() => { const p = pages()[0].getBoundingClientRect(), v = viewer.getBoundingClientRect(); return [p.left - v.left, v.left + viewer.clientWidth - p.right]; })()");
+        assert(page.every((n) => n >= 0) && Math.abs(page[0] - page[1]) < 2, `the page has the middle of its room: ${page}`);
 
-        // The user's own, by selecting. The agent gets the words.
-        await pick('Quarterly report');
-        await main.js("document.dispatchEvent(new PointerEvent('pointerup', { button: 0, bubbles: true }))");
-        await main.click('#hl-comment');
-        await send('Which quarter?');
-        assert.deepEqual((await listed(2)).map((c) => c.by), ['You', 'Claude'], 'in the order of the page');
-        assert.equal(await main.js("document.getElementById('remarks-who').textContent"), 'Comments');
-        assert((await claude.call('whats_open')).includes('> Quarterly report\nWhich quarter?'));
-        await main.click('(remarks.items[1].el)');
-        await main.until("remarks.items[1].el.getAttribute('aria-current') === 'true' && remarks.items[1].marks[0].matches('.open')", 'the comment and its mark to stand out');
-        assert(await main.js(clear), 'its place is not under the panel');
+        // A click on it goes to its place.
+        await main.click(row(0));
+        await open_('By how much?');
+        await settled();
+        await main.until(clear, 'its place in view, beside the panel');
+
         // A click on a mark finds its comment.
-        const mark = await main.js("(({ left, top, width, height }) => ({ x: left + width / 2, y: top + height / 2 }))(remarks.items[0].marks[0].getBoundingClientRect())");
+        await claude.call('comment', { comments: [{ path: 'report.docx', words: 'Quarterly report', text: 'Which quarter?' }] });
+        await list('Which quarter?', 'By how much?');
+        await settled();
+        const mark = await middle(0);
         await main.drag(mark, mark);
-        await main.until('remarks.active === remarks.items[0].id', 'the comment of the mark');
+        await open_('Which quarter?');
+        assert(await main.js("remarks.items[0].marks[0].matches('.open')"));
 
-        // The panel moves where it's dragged, and stays in the window.
-        const panel = () => main.js("(({ left, top, right, bottom }) => ({ left, top, right, bottom }))(remarks.el.getBoundingClientRect())");
-        const was = await panel(), grip = { x: was.left + 60, y: was.top + 16 };
-        await main.drag(grip, { x: grip.x - 200, y: grip.y + 100 });
-        const now = await panel();
-        assert(Math.abs(was.left - now.left - 200) < 2 && Math.abs(now.top - was.top - 100) < 2, JSON.stringify([was, now]));
-        await main.drag({ x: now.left + 60, y: now.top + 16 }, { x: 1190, y: 60 });
-        assert((await panel()).right <= 1200);
+        // Out of the way, and back. The marks stay.
+        await main.key('Escape');
+        await main.until("!panel.shown && panel.el.inert && docEl.querySelectorAll('.mark').length === 2", 'the panel to close');
+        await main.click('#btn-notes');
+        await list('Which quarter?', 'By how much?');
+        await settled();
+        await main.click("document.querySelector('.comment .icon')");
+        await list('By how much?');
 
-        // Out of the way, with one button.
-        await main.click('#btn-notes');
-        await main.until("remarks.el.hidden && !docEl.querySelector('.mark')", 'the panel and the marks to go');
-        await main.click('#btn-notes');
+        // A box, from some words to later ones, around all of it.
+        await claude.call('comment', { comments: [{ path: 'report.docx', words: 'Quarterly report', until: 'in the spring', box: true, text: 'All of this.' }] });
         await listed(2);
-        await main.click('#remarks-close');
-        await main.until('remarks.el.hidden');
+        const around = await main.js("(() => { const i = remarks.items.find((x) => x.text === 'All of this.'), b = i.marks[0].getBoundingClientRect(), t = textUnder(docEl), at = [...t.text.matchAll(/Quarterly report|in the spring/g)].map((m) => t.range(m.index, m.index + m[0].length).getBoundingClientRect()); return [i.marks.length, i.marks[0].matches('.area'), at.length >= 2 && at.slice(0, 2).every((r) => r.left >= b.left && r.right <= b.right && r.top >= b.top && r.bottom <= b.bottom)]; })()");
+        assert.deepEqual(around, [1, true, true]);
+        assert.match(await claude.call('comment', { comments: [{ path: 'report.docx', words: 'Quarterly report', until: 'the very end', box: true, text: 'x' }] }), /isn't in the file: "Quarterly report … the very end"/);
+        // Without a comment, until the next click.
+        await claude.call('show_file', { path: 'report.docx', words: 'Quarterly report', box: true });
+        await main.until("docEl.querySelector('.marks.passing .mark.area')", 'a box alone');
+        const spot = await main.js("(() => { const r = pages()[0].getBoundingClientRect(); return { x: r.left + 20, y: Math.min(r.bottom, innerHeight) - 60 }; })()");
+        await main.drag(spot, spot);
+        await main.until("!docEl.querySelector('.marks.passing')", 'it to go');
 
         // A page of a PDF, and the comments saved into it as notes any reader shows.
         assert.equal(await claude.call('show_file', { path: 'paper.pdf', words: 'the paper', page: 2, comment: 'Ends here.' }), `Paperview shows ${file('paper.pdf')}, page 2.`);
         await showing('paper.pdf');
-        assert.equal((await listed(1))[0].place, 'Page 2');
-        assert(await main.js(clear), 'the page it is on came into view');
+        await listed(1);
+        await open_('Ends here.');
+        assert.equal(await main.js('pages().indexOf(remarks.items[0].boxes()[0].page)'), 1);
+        await main.until(clear, 'the page it is on to come into view');
         saveAs('paper noted.pdf');
         await more('#btn-comments-pdf');
         await showing('paper noted.pdf');
@@ -313,31 +317,38 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, answerQuestio
         // Cells, also on the sheet that doesn't show.
         await claude.call('comment', { comments: [{ path: 'book.xlsx', cell: 'B2', text: 'Up from last year.' }, { path: 'book.xlsx', cell: 'Income!B2', text: 'Before tax?' }] });
         await open('book.xlsx');
-        assert.deepEqual((await listed(2)).map((c) => c.place), ['B2', 'Income B2'], 'those on the other sheet too');
-        assert.equal(await main.js("document.elementsFromPoint(...(({ left, top, width, height }) => [left + width / 2, top + height / 2])(remarks.items[0].marks[0].getBoundingClientRect())).find((e) => e.matches('td')).textContent"), '1200');
-        await main.click('(remarks.items[1].el)');
+        assert.deepEqual((await listed(2)).map((c) => c.text), ['Up from last year.', 'Before tax?'], 'those on the other sheet too');
+        await main.until("document.elementsFromPoint(...(({ left, top, width, height }) => [left + width / 2, top + height / 2])(remarks.items[0].marks[0].getBoundingClientRect())).find((e) => e.matches('td'))?.textContent === '1200'", 'the mark to be on its cell');
+        await list('Up from last year.', 'Before tax?');
+        await settled();
+        await main.click(row(1));
+        await open_('Before tax?');
         await main.until("document.querySelector('.sheet-tabs [aria-selected=\"true\"]').textContent === 'Income' && remarks.items.find((i) => i.id === remarks.active)?.marks.length", 'the other sheet, and the cell');
         assert.match(await claude.call('comment', { comments: [{ path: 'book.xlsx', cell: 'much', text: 'x' }] }), /^ERROR much is not a cell/);
 
-        // A part of a picture, drawn with the mouse.
+        // A part of a picture.
+        await claude.call('comment', { comments: [{ path: 'picture.png', area: { x: 25, y: 25, width: 50, height: 25 }, text: 'Make this bigger' }] });
         await open('picture.png');
-        await main.key('Ctrl+Shift+M');
-        const on = await main.js("(({ left, top, width, height }) => ({ left, top, width, height }))(document.querySelector('.pv-page').getBoundingClientRect())");
-        await main.drag({ x: on.left + on.width * 0.25, y: on.top + on.height * 0.25 }, { x: on.left + on.width * 0.75, y: on.top + on.height * 0.5 });
-        await send('Make this bigger');
-        assert.match(await claude.call('whats_open'), /area x 25% y 25% width 50% height 25%\n\nMake this bigger/);
+        await listed(1);
+        assert.deepEqual(await main.js("(() => { const b = remarks.items[0].marks[0].getBoundingClientRect(), p = pages()[0].getBoundingClientRect(); return [(b.left - p.left) / p.width, (b.top - p.top) / p.height, b.width / p.width, b.height / p.height].map((n) => Math.round(n * 100)); })()"), [25, 25, 50, 25]);
 
         // Slides and Markdown. A line of Markdown is the words it reads as.
         await claude.call('comment', { comments: [{ path: 'deck.pptx', words: 'Closing slide', text: 'Say thanks.' }, { path: 'readme.md', line: 3, text: 'Which ones?' }] });
         await open('deck.pptx');
-        assert.equal((await listed(1))[0].place, 'Slide 2');
+        await listed(1);
+        assert.equal(await main.js('pages().indexOf(remarks.items[0].boxes()[0].page)'), 1, 'on its slide');
         await open('readme.md');
         assert.equal((await listed(1))[0].marks, 1);
-        assert.equal(await main.js("getComputedStyle(remarks.items[0].marks[0]).getPropertyValue('--agent')"), '#d97757');
+
+        // Lines of code in a box, in the changes too.
+        await claude.call('comment', { comments: [{ path: 'notes.txt', line: 1, end_line: 2, box: true, text: 'Both.' }] });
+        await open('notes.txt');
+        await listed(1);
+        assert(await main.js("(() => { const m = remarks.items[0].marks[0], b = m.getBoundingClientRect(); return m.matches('.area') && Math.abs(b.height / state.zoom - 39) < 3 && b.left < textUnder(docEl).range(0, 1).getBoundingClientRect().left; })()"), 'around both lines');
       } finally {
         claude.end();
-        for (const f of ['report.docx', 'paper.pdf', 'book.xlsx', 'picture.png', 'deck.pptx', 'readme.md']) await main.js(`(async () => { for (const c of await window.api.commentsOf(${JSON.stringify(file(f))})) await window.api.commentRemove(c.id); })()`);
-        await main.js('commenting.on = false; window.api.agentsSwitch(false)');
+        for (const f of ['report.docx', 'paper.pdf', 'book.xlsx', 'picture.png', 'deck.pptx', 'readme.md', 'notes.txt']) await main.js(`(async () => { for (const c of await window.api.commentsOf(${JSON.stringify(file(f))})) await window.api.commentRemove(c.id); })()`);
+        await main.pressed('window.api.agentsSwitch(false)');
         fs.rmSync(file('paper noted.pdf'), { force: true });
         await open('notes.txt');
       }
@@ -346,24 +357,18 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, answerQuestio
     'agents show files, see what is open, comment, and wait for a review': async () => {
       const code = path.join(repo, 'code', 'app.js'), plain = path.join(docs, 'more', 'plan.txt');
       fs.writeFileSync(plain, Array.from({ length: 12 }, (_, i) => `Step ${i + 1}`).join('\n') + '\n');
-      const texts = "remarks.items.map((i) => i.text)";
-      const writeOn = async (line, text) => {
-        await main.js(`commentOn({ line: ${line}, endLine: ${line} })`);
-        await main.until("document.activeElement.matches('#remarks-write textarea')", 'the box to write in');
-        await main.type(text);
-        await main.key('Enter');
-        await main.until(`${texts}.includes(${JSON.stringify(text)})`, 'the comment');
-      };
       const button = (says) => `[...document.querySelectorAll('#agent-bar button')].find((b) => b.textContent.startsWith('${says}'))`;
       const bar = (says) => main.until(`!document.getElementById('agent-bar').hidden && document.getElementById('agent-bar').innerText.replace(/\\s+/g, ' ').includes(${JSON.stringify(says)})`, `"${says}" in the bar`);
       const claude = agent('claude-code'), other = agent('Tiny Bot');
       try {
         assert.match(await claude.call('whats_open'), /^ERROR Paperview is not taking agents/, 'off to begin with');
         await main.click('#btn-more');
-        await main.click('#btn-agents');
-        await main.click('#agents-on');
-        await main.until("document.getElementById('agents-on').getAttribute('aria-checked') === 'true' && commenting.on");
-        assert.match(await main.js("document.getElementById('agents-command').textContent"), /^claude mcp add --scope user paperview -- .*wsl\/paperview'? mcp$/);
+        await main.click('#btn-settings');
+        await main.click('#set-agents');
+        await main.until("document.getElementById('set-agents').getAttribute('aria-checked') === 'true'");
+        await main.until("[...document.querySelectorAll('#agents-where p')].map((p) => p.textContent).join() === 'Claude Code on Windows,Codex on Windows,Pi on Windows' && document.getElementById('settings-note').textContent.startsWith('Restart')", 'the agents to be connected');
+        const [{ dir: claudeDir }] = JSON.parse(process.env.PAPERVIEW_AGENTS), plugin = path.join(claudeDir, 'skills', 'paperview');
+        assert.equal(JSON.parse(fs.readFileSync(path.join(plugin, '.mcp.json'), 'utf8')).mcpServers.paperview.env.ELECTRON_RUN_AS_NODE, '1');
         await main.key('Escape');
         await main.until("!document.querySelector('dialog[open]')");
 
@@ -371,10 +376,10 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, answerQuestio
         assert.equal(await claude.call('show_file', { path: 'more/plan.txt', line: 3, comment: 'Is this <b>needed</b>?' }), `Paperview shows ${plain}:3.`);
         await showing('plan.txt');
         await main.until("remarks.items.length === 1 && remarks.items[0].marks?.length", 'its comment');
-        assert.equal(await main.js("remarks.items[0].el.innerText.replace(/\\s+/g, ' ').trim()"), 'Is this <b>needed</b>? Line 3', 'as text, not as markup');
+        assert.equal(await main.until("panel.shown && document.querySelector('.comment span span')?.textContent", 'it to open'), 'Is this <b>needed</b>?', 'as text, not as markup');
         const under = "(() => { const m = remarks.items[0].marks[0].getBoundingClientRect(), t = textUnder(docEl), i = t.text.indexOf('Step 3'), r = t.range(i, i + 6).getBoundingClientRect(); return r.top >= m.top - 1 && r.bottom <= m.bottom + 1 && m.height < 30; })()";
         assert(await main.js(under), 'its line is marked');
-        assert.equal(await main.js("getComputedStyle(document.querySelector('#remarks-who .agent-mark i')).backgroundColor"), 'rgb(217, 119, 87)');
+        assert.equal(await main.js("getComputedStyle(document.querySelector('.comment .agent-mark i')).backgroundColor"), 'rgb(217, 119, 87)');
         assert.equal(await main.js("findRanges('needed').length"), 0, 'it is not part of the file');
         assert.match(await claude.call('show_file', { path: 'nothing.txt' }), /^ERROR There is no file at/);
 
@@ -383,13 +388,27 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, answerQuestio
         await main.until("docEl.querySelector('.text-block')?.textContent.startsWith('New first')", 'the file as it is now');
         await main.until(`remarks.items[0]?.line === 4 && remarks.items[0].marks?.length && ${under}`, 'the same words to be marked');
 
-        // What is open: the selection, and the user's own comments.
-        await writeOn(6, 'Too late in the day');
+        // A file shown from elsewhere is all of that place the page may read, and it can't switch agents on or off by itself.
+        const away = path.join(userData, '..', 'shown from here');
+        fs.mkdirSync(away, { recursive: true });
+        fs.writeFileSync(path.join(away, 'shown.txt'), 'This one');
+        fs.writeFileSync(path.join(away, 'secret.txt'), 'Not this one');
+        const reads = (name) => main.js(`window.api.readFile(${JSON.stringify(path.join(away, name))}).then(() => true, () => false)`);
+        assert.equal(await reads('shown.txt'), false);
+        await claude.call('show_file', { path: path.join(away, 'shown.txt') });
+        await showing('shown.txt');
+        assert.deepEqual([await reads('shown.txt'), await reads('secret.txt'), await main.js(`window.api.listFolder(${JSON.stringify(away)})`)], [true, false, null]);
+        await wait(1600);
+        assert.equal((await main.js('window.api.agentsSwitch(false)')).on, true, 'not without a click');
+        await claude.call('show_file', { path: 'more/plan.txt' });
+        await showing('plan.txt');
+
+        // What is open, and what's selected.
         await main.js("(() => { const w = document.createTreeWalker(docEl.querySelector('pre'), NodeFilter.SHOW_TEXT); let n; while ((n = w.nextNode()) && !n.data.includes('Step 7')); const r = new Range(); r.setStart(n, n.data.indexOf('Step 7')); r.setEnd(n, n.data.indexOf('Step 8') + 6); getSelection().removeAllRanges(); getSelection().addRange(r); })()");
         const seen = await claude.call('whats_open');
-        for (const part of [`Open: ${plain}`, 'Selected:8-9, from the file:', 'Step 7\nStep 8', `${plain}:6\n> Step 5\nToo late in the day`]) assert(seen.includes(part), `${part} in ${seen}`);
+        for (const part of [`Open: ${plain}`, 'Selected:8-9, from the file:', 'Step 7\nStep 8']) assert(seen.includes(part), `${part} in ${seen}`);
 
-        // A review: it waits, shows what changed, and gets the comments back by line.
+        // A review: it waits, and shows what changed.
         const answer = claude.call('request_review', { message: 'Changed one number.', files: [code, plain], comments: [{ path: code, line: 30, text: 'Was 30.' }] });
         await bar('Claude Changed one number.');
         const second = other.call('request_review', { message: 'Me too.', files: [plain] });
@@ -397,10 +416,9 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, answerQuestio
         await main.click(button('Review'));
         await main.until("state.view?.changes && document.querySelectorAll('#doc-list li.file').length === 2", 'only the files to review, beside what they were');
         await main.until("docEl.querySelector('.mark')?.closest('.line').dataset.n === '30'", 'the changed line to be marked');
-        await writeOn(30, 'Why 3000?');
-        await main.until("document.querySelector('.review-sign')?.textContent === '1'", 'the count beside the file');
+        await main.until("document.querySelectorAll('.review-sign').length === 1", 'a tick beside the file that was looked at');
         await main.click(button('Send back'));
-        assert.equal(await answer, `The user sent it back.\n\nTheir comments:\n\n${code}:30\n> const n30 = 3000;\nWhy 3000?`);
+        assert.equal(await answer, 'The user wants changes. Ask them which.');
 
         // The next in line, by an agent Paperview doesn't know.
         await bar('Tiny Bot Me too.');
@@ -416,17 +434,428 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, answerQuestio
         other.end();
         await main.until("document.getElementById('agent-bar').hidden", 'the bar to go with it');
 
-        await main.js('window.api.agentsSwitch(false)');
+        await main.pressed('window.api.agentsSwitch(false)');
         assert(!fs.existsSync(path.join(userData, 'agents', 'link.json')));
+        assert(!fs.existsSync(plugin), 'nothing of it stays in Claude Code');
         assert.match(await claude.call('whats_open'), /^ERROR Paperview (was closed|is not taking agents)/);
       } finally {
         claude.end();
         other.end();
-        await main.js('commenting.on = false; (async () => { for (const c of await window.api.commentsOf(' + JSON.stringify(plain) + ')) await window.api.commentRemove(c.id); })()');
+        await main.js('(async () => { for (const c of await window.api.commentsOf(' + JSON.stringify(plain) + ')) await window.api.commentRemove(c.id); })()');
         await main.js(`openFolder(${JSON.stringify(docs)})`);
         await main.until("state.root?.endsWith('docs') && listDone()");
         await open('notes.txt');
         fs.rmSync(plain);
+        await main.js('rereadFolder()');
+      }
+    },
+
+    'zips, emails and iPhone photos open, and what is in them': async () => {
+      const dir = path.join(docs, 'holders');
+      fs.cpSync(path.join(docs, '..', 'holders'), dir, { recursive: true });
+      const item = (name) => `[...document.querySelectorAll(':is(.pv-zip, .pv-mail) li button')].find((b) => b.children[1].textContent === '${name}')`;
+      const crumbs = () => main.js("[...document.getElementById('cards-path').children].map((el) => el.textContent).join(' ')");
+      try {
+        await main.js('rereadFolder()');
+        await open('photo.heic');
+        await main.until("docEl.querySelector('.pv-image') && pages()[0].offsetWidth === 64", 'the photo');
+        assert(await main.js("(() => { const c = document.createElement('canvas'); c.width = c.height = 1; const g = c.getContext('2d'); g.drawImage(docEl.querySelector('img, canvas'), 0, 0, 1, 1); return g.getImageData(0, 0, 1, 1).data[3] === 255; })()"), 'drawn');
+
+        await open('pack.zip');
+        await main.until("document.querySelectorAll('.pv-zip li').length === 3", 'what is in it');
+        await main.click(item('notes.txt'));
+        await showing('notes.txt');
+        await says('Inside the zip');
+        assert.equal(await crumbs(), 'pack.zip › notes.txt');
+        assert(await main.js("document.getElementById('btn-edit').hidden"), 'a copy that goes is not for editing');
+        const copy = await main.js('state.path');
+        await main.click("document.querySelector('#cards-path button')");
+        await showing('pack.zip');
+        await main.click(item('outside.txt'));
+        await showing('outside.txt');
+        assert.equal(path.dirname(path.dirname(await main.js('state.path'))), path.dirname(path.dirname(copy)), 'a name cannot lead out of there');
+        await main.key('Alt+ArrowUp');
+        await showing('pack.zip');
+
+        // An email in the zip, and a file in the email.
+        await main.click(item('letter.eml'));
+        await showing('letter.eml');
+        await says('Meet at noon');
+        const mail = await main.js(`(() => { const body = document.querySelector('.mail-body'), page = document.querySelector('.mail-frame').getBoundingClientRect(), over = [...body.querySelectorAll('div')].find((d) => d.textContent === 'Over it all').getBoundingClientRect(); return {
+          hacked: window.hacked, colour: getComputedStyle(body.querySelector('p')).color, sidebar: document.getElementById('sidebar').offsetWidth > 0 && document.querySelector('.toolbar').offsetHeight > 0,
+          left: body.querySelectorAll('script, iframe, form, input, img').length, inside: over.top >= page.top - 1 && over.bottom <= page.bottom + 1 && over.left >= page.left - 1,
+          head: [...document.querySelectorAll('.pv-mail header > *')].map((el) => el.textContent) }; })()`);
+        assert.deepEqual([mail.hacked, mail.colour, mail.sidebar, mail.left, mail.inside], [undefined, 'rgb(1, 2, 3)', true, 0, true]);
+        assert(await main.js("(() => { const h = document.querySelector('.pv-mail h1').getBoundingClientRect(); return document.elementFromPoint(h.left + 5, h.top + 5) === document.querySelector('.pv-mail h1'); })()"), 'nor who it is from');
+        assert.deepEqual(mail.head.slice(0, 3), ['The plan', 'Lin <lin@example.com>', 'To Ada <ada@example.com>']);
+        saveAs('letter.pdf');
+        await main.js('exportPdf()');
+        await main.js(`openPath(${JSON.stringify(path.join(docs, 'letter.pdf'))})`);
+        await showing('letter.pdf');
+        assert.equal(await main.js('pages().length'), 1, 'on one sheet of paper');
+        await main.key('Alt+ArrowLeft');
+        await showing('letter.eml');
+        await main.click(item('list.txt'));
+        await showing('list.txt');
+        await says('Bread');
+        assert.equal(await crumbs(), 'letter.eml › list.txt');
+        await wait(1600);
+        assert.equal(await main.js("window.api.mailOpen('page.html', new Uint8Array([1])).then(() => 'made', () => 'refused')"), 'refused', 'not without a click');
+        // Taken over, the page still can't put a copy among the user's files, or theirs among the copies, which go.
+        const mine = path.join(docs, 'notes.txt'), refused = (code) => main.pressed(`window.api.${code}.then((r) => (Array.isArray(r) && r[0]?.error ? 'refused' : 'allowed'), () => 'refused')`);
+        assert.equal(await refused(`moveFiles([state.path], ${JSON.stringify(docs)})`), 'refused');
+        assert.equal(await refused(`moveFiles([${JSON.stringify(mine)}], dirName(state.path))`), 'refused');
+        const { leadsInside, holdsCopies } = require(path.join(app, 'src/inside/main.js'));
+        const all = path.dirname(path.dirname(copy)), temp = path.dirname(all);
+        assert.deepEqual(await Promise.all([copy, copy.toLowerCase(), all, mine, temp].map(leadsInside)), [true, true, true, false, false], 'however it is written');
+        assert.deepEqual(await Promise.all([all, temp, path.join(all, 'new'), mine, docs].map(holdsCopies)), [true, true, true, false, false], 'nor move the folder of the copies');
+        assert.equal(await refused(`moveFiles([${JSON.stringify(docs + '\\holders\\..')}], ${JSON.stringify(docs)})`), 'refused');
+        assert.equal(await refused("renameFile(state.path, 'other.txt')"), 'refused');
+        assert(fs.existsSync(mine));
+        const web = await main.pressed("window.api.mailOpen('page.html', new TextEncoder().encode('<script></script>'))");
+        assert.equal(await refused(`readFile(${JSON.stringify(web)}).then(() => window.api.openInBrowser(${JSON.stringify(web)}))`), 'refused', 'its scripts would reach the internet there');
+        assert.equal(await main.js(`window.api.webOpen(${JSON.stringify(web)}).then(() => window.api.webAllow(${JSON.stringify(web)})).finally(() => window.api.webClose())`), false, 'nor here');
+        assert.match(fs.readFileSync(await main.js('state.path') + ':Zone.Identifier', 'utf8'), /ZoneId=3/, 'marked as from the internet');
+        fs.writeFileSync(path.join(dir, 'bad.zip'), 'not a zip');
+        await main.js(`openPath(${JSON.stringify(path.join(dir, 'bad.zip'))})`);
+        await main.until("$('toast').textContent.startsWith('This zip file could not be opened')", 'what is wrong with it');
+        forgive();
+      } finally {
+        await main.js(`openPath(${JSON.stringify(path.join(docs, 'notes.txt'))})`);
+        await showing('notes.txt');
+        fs.rmSync(dir, { recursive: true, force: true });
+        fs.rmSync(path.join(docs, 'letter.pdf'), { force: true });
+        await main.js('rereadFolder()');
+      }
+    },
+
+    'cells can be picked, added up, narrowed to, read as a row and followed to where they come from': async () => {
+      const dir = path.join(docs, 'cells');
+      fs.cpSync(path.join(docs, '..', 'cells'), dir, { recursive: true });
+      const says = () => main.js("document.getElementById('sheet-says').textContent");
+      const said = (text) => main.until(`document.getElementById('sheet-says').textContent.replaceAll('\\u00a0', ' ').includes(${JSON.stringify(text)})`, `"${text}" in the bar`);
+      // The cell with this address, as the file has it.
+      const cell = (ref) => `(() => { const [, l, n] = /([A-Z]+)(\\d+)/.exec('${ref}'); const tr = [...document.querySelectorAll('.sheet-rows tr')].find((t) => t.firstChild.textContent === n); return tr?.children[l.charCodeAt(0) - 64]; })()`;
+      const at = (ref) => main.js(`(() => { const r = ${cell(ref)}.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+      const button = (text) => `[...document.querySelectorAll('#sheet-says button')].find((b) => b.textContent === '${text}')`;
+      const rows = () => main.js("state.view.sheets.grid().lastRow");
+      try {
+        await main.js('rereadFolder()');
+        await open('cabins.xlsx');
+        await main.js("pickSheet('Bookings')");
+        await main.until("state.view.sheets.grid()?.lastRow === 150", 'the bookings');
+
+        // One cell, and a double-click on it.
+        await main.click(cell('C4'));
+        await said('Only Harbour');
+        assert.equal(await main.js("document.querySelectorAll('.lit.one').length"), 1);
+        await main.click(button('Only Harbour'));
+        await main.until("document.getElementById('sheet-tags').textContent.trim() === 'CabinHarbour' && state.view.sheets.grid()?.lastRow === 50", 'only those rows');
+        await said('50 of 150 rows');
+        assert.equal(await main.js("[...document.querySelectorAll('.sheet-rows tr')][2].firstChild.textContent"), '7', 'with their own numbers');
+        const open_ = await main.js("[...document.querySelectorAll('.sheet-rows tr')].find((t) => t.children[6].textContent === 'Open').firstChild.textContent");
+        await main.click(cell('F' + open_), 0, 2);
+        await main.until("document.querySelectorAll('#sheet-tags button').length === 2", 'the second value too');
+        assert(await rows() < 50);
+        await main.key('Escape');
+        await main.until("document.querySelectorAll('#sheet-tags button').length === 1 && state.view.sheets.grid()?.lastRow === 50", 'Esc to take the last back');
+        await main.click('#sheet-tags button');
+        await main.until("document.getElementById('sheet-tags').hidden && state.view.sheets.grid()?.lastRow === 150", 'every row again');
+
+        // Several, added up and copied.
+        await main.drag(await at('E2'), await at('E4'));
+        const E = await main.js("[2, 3, 4].map((n) => [...document.querySelectorAll('.sheet-rows tr')].find((t) => t.firstChild.textContent === String(n)).children[5].textContent)");
+        await said('Sum ' + E.reduce((n, t) => n + Number(t.replace(',', '')), 0).toLocaleString('en-US'));
+        await said('Count 3');
+        const copied = await main.js("(() => { const d = new DataTransfer(), e = new ClipboardEvent('copy', { clipboardData: d, bubbles: true, cancelable: true }); document.dispatchEvent(e); return [d.getData('text/plain'), d.getData('text/html'), e.defaultPrevented]; })()");
+        assert.deepEqual([copied[0], copied[2]], [E.join('\r\n'), true]);
+        assert(copied[1].startsWith('<table><tr><td>'));
+        assert.equal(await main.js('getSelection().toString()'), '', 'not the text in them');
+
+        // A row at the side, and the next one.
+        await main.click("[...document.querySelectorAll('.sheet-rows th')].find((t) => t.textContent === '4')");
+        await main.until("document.getElementById('row-title').textContent === 'Leo Brandt'", 'the row');
+        assert(await main.js("[...document.querySelectorAll('#row-values > *')].map((el) => el.textContent).join('|').includes('Notes|Two dogs')"));
+        await main.key('ArrowDown');
+        await main.until("document.getElementById('row-title').textContent === 'Ada Weiss'", 'the next row');
+        await main.key('Escape');
+        await main.until("!document.getElementById('below').classList.contains('row-on')");
+
+        // Where a number comes from: cells above it, a sheet, some rows of one, and one only the formula says.
+        await main.js("pickSheet('Overview')");
+        await main.until("state.view.sheets.grid()?.lastRow === 6", 'the totals');
+        await main.click(cell('C5'), 0, 2);
+        await said('Adds up C2 to C4');
+        assert.equal(await main.js("document.querySelectorAll('.lit.source').length"), 1);
+        await main.click(cell('C7'), 0, 2);
+        await said('= ROUND(C5*2,2)');
+        const total = await main.js(`${cell('C6')}.textContent`);
+        await main.click(cell('C6'));
+        await main.click(button('Where from?'));
+        await said('Adds up Price in Bookings where Status is Open');
+        await main.click(button('Show them'));
+        await main.until("document.getElementById('sheet-tags').textContent.trim() === 'StatusOpen' && state.view.sheets.shown() === 1", 'those rows');
+        await said('Sum ' + total);
+        assert.equal(await rows(), 30);
+
+        // An agent sees what's picked, and the menu has the same.
+        await main.click(cell('C2'), 0, 1, 'right');
+        await main.until("!document.getElementById('cell-menu').hidden && [...document.querySelectorAll('#cell-menu button')].map((b) => b.textContent).join() === 'Only Lakeside,Read this row,Copy'", 'the menu');
+        await main.key('Escape');
+        assert.deepEqual(await main.js('pickedCells()'), { cell: 'C2', sheet: 'Bookings', text: 'Lakeside' });
+      } finally {
+        await main.js(`openPath(${JSON.stringify(path.join(docs, 'notes.txt'))})`);
+        await showing('notes.txt');
+        fs.rmSync(dir, { recursive: true, force: true });
+        await main.js('rereadFolder()');
+      }
+    },
+
+    'files keep their own fonts, and one that is not here gets the nearest': async () => {
+      const dir = path.join(docs, 'fonts');
+      fs.cpSync(path.join(docs, '..', 'fonts'), dir, { recursive: true });
+      const wide = (font) => main.js(`(() => { const c = document.createElement('canvas').getContext('2d'); c.font = '40px ' + ${JSON.stringify(font)}; return c.measureText('Quarterly report').width; })()`);
+      try {
+        await main.js('rereadFolder()');
+        await open('georgia.xlsx');
+        await main.until("getComputedStyle(document.querySelector('.sheet-rows td')).fontFamily.startsWith('Georgia')", 'the font of the sheet');
+        await open('aptos.docx');
+        await says('Quarterly report');
+        assert(await main.js("fontsUnder(docEl).has('Aptos')"), 'it is still the one the file asks for');
+        const here = await main.js("fontsKnown.get('Aptos') === null");
+        if (!here) {
+          assert.equal(await wide('Aptos'), await wide('"Segoe UI"'), 'drawn in the nearest one');
+          await main.key('Ctrl+i');
+          await main.until("document.querySelector('.info-panel').innerText.includes('Aptos (shown in Segoe UI)')", 'which Details says');
+          await main.key('Ctrl+i');
+        }
+      } finally {
+        await open('notes.txt');
+        fs.rmSync(dir, { recursive: true, force: true });
+        await main.js('rereadFolder()');
+      }
+    },
+
+    'earlier versions of a file are kept once history is on, and one can be restored': async () => {
+      const file = path.join(docs, 'letter.md'), put = async (text) => { fs.writeFileSync(file, text); await main.until(`docEl.innerText.includes(${JSON.stringify(text.trim())})`, text); };
+      const item = "document.getElementById('btn-history')", dir = path.join(userData, 'history');
+      fs.writeFileSync(file, 'First draft\n');
+      try {
+        await main.js('rereadFolder()');
+        await open('letter.md');
+        assert(await main.js(`${item}.hidden`), 'off to begin with');
+        await main.key('Ctrl+,');
+        await main.until("document.getElementById('settings-dialog').open && document.getElementById('set-history').getAttribute('aria-checked') === 'false'");
+        assert(!fs.existsSync(dir));
+        const updates = (on) => main.until(`document.getElementById('set-updates').getAttribute('aria-checked') === '${on}' && !document.getElementById('set-updates').ariaBusy`, `automatic updates to be ${on}`);
+        await updates(false);
+        await main.click('#set-updates');
+        await updates(true);
+        assert(await main.js('window.api.updatesByItself()'));
+        await main.click('#set-updates');
+        await updates(false);
+        const high = await main.js("document.getElementById('settings-dialog').offsetHeight");
+        await main.click('#set-history');
+        await main.until("document.getElementById('settings-note').textContent.startsWith('Paperview keeps')");
+        assert.equal(await main.js("document.getElementById('settings-dialog').offsetHeight"), high, 'nothing moves for the note');
+        await main.click("document.querySelector('#set-theme [data-theme=dark]')");
+        await main.until("matchMedia('(prefers-color-scheme: dark)').matches", 'dark');
+        await main.click("document.querySelector('#set-theme [data-theme=system]')");
+        await main.key('Escape');
+        await open('notes.txt');
+        await open('letter.md');
+        await wait(300);
+        await put('Second draft\n');
+        await wait(300);
+        await put('Third draft\n');
+        await more('#btn-history');
+        await main.until("compare?.version && compare.hunks.length === 1", 'the version before');
+        assert.deepEqual(await main.js("[document.getElementById('history-pick').options.length, compare.hunks[0].del[0].word, compare.hunks[0].ins[0].word]"), [2, 'Second', 'Third']);
+        assert.match(await main.js("document.getElementById('history-pick').selectedOptions[0].textContent"), /^Today \d\d?:\d\d/);
+        await main.js("(() => { const pick = document.getElementById('history-pick'); pick.selectedIndex = 1; pick.dispatchEvent(new Event('change')); })()");
+        await main.until("compare?.version && compare.hunks[0]?.del[0].word === 'First'", 'the one picked');
+        await main.click('#history-restore');
+        await main.until("!compare && docEl.innerText.includes('First draft')", 'the file as it was');
+        assert.equal(fs.readFileSync(file, 'utf8'), 'First draft\n');
+        await more('#btn-history');
+        await main.until("compare?.hunks[0]?.del[0].word === 'Third'", 'the one it replaced');
+
+        // Without a click, a page can't put anything back.
+        await wait(1600);
+        assert.equal(await main.js("window.api.historyRestore(state.path, compare.version).then(() => 'allowed', () => 'refused')"), 'refused');
+        agreeOnce();
+        await main.click('#history-forget');
+        await main.until('!compare', 'the comparison to end');
+        assert.equal((await main.js(`window.api.historyList(${JSON.stringify(file)})`)).length, 0);
+        await more('#btn-settings');
+        agreeOnce();
+        await main.click('#set-history');
+        await main.until("document.getElementById('set-history').getAttribute('aria-checked') === 'false' && !document.getElementById('set-history').ariaBusy");
+        await main.key('Escape');
+        assert(!fs.existsSync(dir), 'nothing of it stays');
+      } finally {
+        await open('notes.txt');
+        fs.rmSync(file, { force: true });
+        await main.js('rereadFolder()');
+      }
+    },
+
+    'quick look shows the file picked in File Explorer, and reads nothing else': async () => {
+      const { BrowserWindow } = require('electron');
+      const window = () => BrowserWindow.getAllWindows().find((w) => w.isAlwaysOnTop());
+      const heard = [];
+      let program;
+      try {
+        await main.until("document.querySelector('#doc-list li') && listDone()", 'the start to be over');
+        await more('#btn-settings');
+        await main.until("document.getElementById('set-look').getAttribute('aria-checked') === 'false'");
+        await main.click('#set-look');
+        await main.until("document.getElementById('settings-note').textContent.startsWith('Press Space')");
+        await main.key('Escape');
+        // As build/look/look.cs does.
+        const link = path.join(userData, 'quick-look', 'look.json');
+        for (let i = 0; i < 100 && !fs.existsSync(link); i++) await wait(20);
+        program = require('net').connect('\\\\.\\pipe\\' + fs.readFileSync(link, 'utf8'));
+        require('readline').createInterface({ input: program }).on('line', (line) => heard.push(line));
+        const show = (name) => program.write(`show\t${path.join(docs, name)}\n`);
+        show('report.docx');
+        for (let i = 0; i < 200 && !window()?.isVisible(); i++) await wait(20);
+        assert.equal(heard[0], String(process.pid));
+        assert(!window().isFocused(), 'the keyboard stays where it was');
+        const look = new main.constructor(window().webContents);
+        const shows = (name, text) => look.until(`$('look-name').textContent === '${name}' && docEl.innerText.includes(${JSON.stringify(text)})`, `${name} in quick look`);
+        await shows('report.docx', 'Quarterly report');
+        const upright = window().getBounds();
+        assert(upright.height > upright.width, 'as tall as its page');
+        assert.equal(await look.js("[...document.querySelectorAll('button, input, a')].filter((b) => b.offsetParent && b.closest('#sidebar, .toolbar')).length"), 0, 'only the file');
+        for (const [name, text] of [['paper.pdf', 'Page one'], ['deck.pptx', 'Opening slide'], ['book.xlsx', 'January'], ['readme.md', 'Reading list'], ['notes.txt', 'Second line'], ['page.html', '<h1>']]) {
+          show(name);
+          await shows(name, text);
+        }
+        show('picture.png');
+        await look.until("docEl.querySelector('img')?.naturalWidth > 0", 'the picture');
+        // One key after another: the last one is what shows.
+        for (const name of ['paper.pdf', 'book.xlsx', 'report.docx', 'notes.txt']) show(name);
+        await shows('notes.txt', 'Second line');
+
+        // Its page can't get at anything else, nor write.
+        const refused = (code) => look.js(`(${code}).then(() => 'allowed', () => 'refused')`);
+        assert.equal(await refused(`window.api.readFile(${JSON.stringify(path.join(docs, 'report.docx'))})`), 'refused');
+        assert.equal(await refused(`window.api.readFile(${JSON.stringify(path.join(docs, 'picture.png'))})`), 'allowed', 'but a picture beside it, for Markdown');
+        assert.equal(await look.js(`window.api.writeFile(${JSON.stringify(path.join(docs, 'notes.txt'))}, 'x')`), null);
+        assert.equal(await look.js(`window.api.listDocs(${JSON.stringify(docs)}, true)`), null);
+        assert.equal(fs.readFileSync(path.join(docs, 'notes.txt'), 'utf8'), 'First line\r\nSecond line\r\n');
+
+        await look.key(' ');
+        for (let i = 0; i < 100 && (window().isVisible() || heard.at(-1) !== 'closed'); i++) await wait(20);
+        assert(!window().isVisible() && heard.at(-1) === 'closed', 'Space closes it');
+        assert.equal(await look.js('state.path'), null, 'and the file is let go');
+
+        show('people.csv');
+        await shows('people.csv', 'Taipei');
+        await look.key('Enter');
+        await showing('people.csv');
+        assert(!window().isVisible(), 'Enter opens it in Paperview');
+        assert.equal(forgive().join(' | '), '');  // nothing went wrong in its page
+        fs.writeFileSync(path.join(docs, 'broken.docx'), 'not a zip');
+        show('broken.docx');
+        await look.until("$('look-name').textContent === 'broken.docx' && !$('toast').hidden && !state.path", 'why a file cannot be shown');
+        forgive();
+      } finally {
+        fs.rmSync(path.join(docs, 'broken.docx'), { force: true });
+        await main.pressed('window.api.lookSwitch(false)');
+        program?.destroy();
+        assert(!window(), 'switched off, the window goes');
+        assert(!fs.existsSync(path.join(userData, 'quick-look')));
+      }
+    },
+
+    'what an agent changed shows beside what it was': async () => {
+      const dir = path.join(docs, 'turn'), at = (name) => path.join(dir, name);
+      const button = (says) => `[...document.querySelectorAll('#agent-bar button')].find((b) => b.textContent === '${says}')`;
+      // As Claude Code's hooks do.
+      const turn = (when) => new Promise((done) => {
+        const child = require('child_process').spawn(process.execPath, [path.join(app, 'src', 'agents', 'turn.js'), when, 'claude-code'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', PAPERVIEW_LINK: path.join(userData, 'agents', 'link.json') }, stdio: ['pipe', 'ignore', 'ignore'] });
+        child.on('exit', done);
+        child.stdin.end(JSON.stringify({ session_id: 'one', cwd: dir, prompt: 'Raise the pay' }));
+      });
+      const says = (text) => main.until(`!document.getElementById('agent-bar').hidden && document.getElementById('agent-bar').innerText.replace(/\\s+/g, ' ').includes(${JSON.stringify(text)})`, `"${text}" in the bar`);
+      const before = path.join(userData, 'agents', 'before');
+      fs.mkdirSync(dir);
+      fs.copyFileSync(path.join(docs, 'report.docx'), at('report.docx'));
+      fs.writeFileSync(at('plan.md'), '# Plan\n\nLeave on Monday\n');
+      fs.writeFileSync(at('old.txt'), 'No longer needed\n');
+      fs.copyFileSync(path.join(docs, 'book.xlsx'), at('money.xlsx'));
+      try {
+        await main.pressed('window.api.agentsSwitch(true)');
+        await turn('start');
+        for (let i = 0; i < 100 && (fs.existsSync(before) ? fs.readdirSync(before) : []).filter((n) => !n.includes('.')).length < 4; i++) await wait(50);
+        fs.writeFileSync(at('plan.md'), '# Plan\n\nLeave on Tuesday\n');
+        fs.writeFileSync(at('fresh.md'), '# Fresh\n');
+        fs.rmSync(at('old.txt'));
+        fs.writeFileSync(at('money.xlsx'), fs.readFileSync(path.join(docs, '..', 'raised.xlsx')));
+        await turn('stop');
+        await says('Claude changed 4 files.');
+        await main.click(button('Show changes'));
+        await showing('money.xlsx');
+        assert.equal(await main.js("$('side-title').textContent"), 'Changes');
+        await main.until("compare?.before && compare.hunks.length === 1 && document.querySelectorAll('.pv-compare').length", 'the workbook beside what it was');
+        assert.deepEqual(await main.js("[compare.hunks[0].del.map((w) => w.word), compare.hunks[0].ins.map((w) => w.word)]"), [['5400'], ['6000']], 'on the sheet that changed');
+        assert.deepEqual(await main.js("[...document.querySelectorAll('.sheet-tabs button')].map((b) => b.classList.contains('changed'))"), [false, true], 'one bar for both');
+        await main.click("document.querySelector('.sheet-tabs button')");
+        await main.until("compare.hunks.length === 0 && state.view.sheets.shown() === 0", 'the other to follow to the sheet that is the same');
+        assert.equal(await main.js("document.querySelectorAll('#doc-list li.file').length"), 4, 'only what changed is listed');
+        await main.click(row('plan.md'));
+        await showing('plan.md');
+        await main.until("[...document.querySelectorAll('.pv-changes .line.gone')].some((l) => l.textContent === 'Leave on Monday')", 'the line as it was');
+        await main.click(row('fresh.md'));
+        await showing('fresh.md');
+        await main.click(row('old.txt'));
+        await showing('old.txt');
+        // Undone, one and then all of them, and back again.
+        const read = (name) => (fs.existsSync(at(name)) ? fs.readFileSync(at(name), 'utf8') : null);
+        await main.click(row('plan.md'));
+        await showing('plan.md');
+        await main.click(button('Undo'));
+        await main.until("!document.querySelector('.pv-changes') && docEl.innerText.includes('Leave on Monday')", 'the file as it was');
+        assert.equal(read('plan.md'), '# Plan\n\nLeave on Monday\n');
+        await main.click(button('Redo'));
+        await main.until("document.querySelector('.pv-changes')", 'the change again');
+        assert.equal(read('plan.md'), '# Plan\n\nLeave on Tuesday\n');
+        await main.click(button('Undo all'));
+        await main.until(`Boolean(${button('Redo all')})`);
+        assert.deepEqual([read('plan.md'), read('fresh.md'), read('old.txt')], ['# Plan\n\nLeave on Monday\n', null, 'No longer needed\n']);
+        assert(fs.readFileSync(at('money.xlsx')).equals(fs.readFileSync(path.join(docs, 'book.xlsx'))));
+        await main.click(button('Redo all'));
+        await main.until(`Boolean(${button('Undo all')})`);
+        assert.deepEqual([read('plan.md'), read('fresh.md'), read('old.txt')], ['# Plan\n\nLeave on Tuesday\n', '# Fresh\n', null]);
+        await main.click(button('Close'));
+        await main.until("document.getElementById('agent-bar').hidden && !review.now && !kindOfChange(" + JSON.stringify(at('plan.md')) + ")", 'the bar to go');
+
+        // Nothing changed, nothing to say. Then two turns nobody looked at in between.
+        await turn('start');
+        await wait(500);
+        await turn('stop');
+        await wait(300);
+        assert(await main.js("document.getElementById('agent-bar').hidden"));
+        await turn('start');
+        await wait(500);
+        fs.writeFileSync(at('plan.md'), '# Plan\n\nLeave on Friday\n');
+        await turn('stop');
+        await says('Claude changed plan.md.');
+        await turn('start');
+        fs.writeFileSync(at('fresh.md'), '# Fresher\n');
+        await turn('stop');
+        await says('Claude changed 2 files.');
+        await main.pressed('window.api.agentsSwitch(false)');
+        await main.until("document.getElementById('agent-bar').hidden", 'the bar to go when agents are switched off');
+        assert.deepEqual(fs.readdirSync(before), [], 'and the copies');
+      } finally {
+        await main.pressed('window.api.agentsSwitch(false)');
+        await main.js(`openFolder(${JSON.stringify(docs)})`);
+        await main.until("state.root?.endsWith('docs') && listDone()");
+        await open('notes.txt');
+        fs.rmSync(dir, { recursive: true });
         await main.js('rereadFolder()');
       }
     },
@@ -436,6 +865,48 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, answerQuestio
       await main.click("[...document.querySelectorAll('.sheet-tabs button')].find((b) => b.textContent === 'Income')");
       await says('5400');
       assert(!(await main.js("document.getElementById('doc').innerText.includes('1200')")));
+      // It's opened again where it was left, and the keys step through them.
+      await open('people.csv');
+      assert.equal(await main.js("document.getElementById('sheet-tabs').children.length"), 0, 'one sheet needs no tabs');
+      await open('book.xlsx');
+      await says('5400');
+      await main.key('Ctrl+PageUp');
+      await says('1200');
+      await main.key('Ctrl+PageUp');
+      await main.key('Ctrl+PageDown');
+      await says('5400');
+      await main.js("showFolder(state.root)");
+      await main.until("document.getElementById('sheet-bar').hidden", 'the bar to go while browsing');
+      await open('book.xlsx');
+      await main.click('.sheet-tabs button');
+      await says('1200');
+    },
+
+    'the bar with the sheets stays while they scroll, and each keeps its place': async () => {
+      await open('styled.xlsx');
+      await main.js('viewer.scrollTop = 700');
+      const bar = "document.getElementById('sheet-bar').getBoundingClientRect()";
+      assert(await main.js(`${bar}.bottom <= innerHeight + 1 && ${bar}.top >= viewer.getBoundingClientRect().bottom - 1`), 'under the sheet, not over it');
+      assert(await main.js(`document.getElementById('btn-larger').getBoundingClientRect().top >= ${bar}.top`), 'with the zoom in it');
+      await main.key('Ctrl+PageDown');
+      await main.until('state.view.sheets.shown() === 1 && viewer.scrollTop === 0', 'the next one, from its top');
+      await main.key('Ctrl+PageUp');
+      await main.until('state.view.sheets.shown() === 0 && Math.abs(viewer.scrollTop - 700) < 3', 'the first one where it was');
+      // At every step of a zoom the headings are there and at the top, then too.
+      const headsAre = "(() => { const top = viewer.getBoundingClientRect().top; return JSON.stringify([top, document.querySelector('.sheet-head').getBoundingClientRect().top, viewer.scrollTop, state.zoom, docEl.className, docEl.style.zoom]); })()";
+      const heads = "(() => { const top = viewer.getBoundingClientRect().top, h = document.querySelector('.sheet-head').getBoundingClientRect(), p = document.querySelector('.sheet-rows.pinned').getBoundingClientRect(), th = document.querySelector('.sheet-head th:nth-child(2)'); return [Math.abs(h.top - top) < 1.5, Math.abs(p.top - h.bottom) < 2.5, getComputedStyle(th).visibility === 'visible' && th.textContent.startsWith('A')].join(); })()";
+      await main.until("!docEl.classList.contains('zooming')", 'the zoom it opened with to end');
+      assert.equal(await main.js(heads), 'true,true,true', await main.js(headsAre));
+      for (const by of [0.1, 0.1, 0.3, -0.2, -0.3]) assert.equal(await main.js(`zoomBy(${by}), ${heads}`), 'true,true,true', `zoomed by ${by}`);
+      await wait(400);
+      assert.equal(await main.js(heads), 'true,true,true', 'and once it is done');
+      await main.js('fit(); viewer.scrollTop = 700');
+      await wait(300);
+      const whole = "document.getElementById('doc-size').offsetHeight >= Math.floor(pages()[0].offsetHeight) - 1";
+      assert(await main.js(whole), 'all of it');
+      for (const key of ['Ctrl+PageDown', 'Ctrl+PageUp', 'Ctrl+PageDown']) { await main.key(key); await wait(300); assert(await main.js(whole), 'none is cut off'); }
+      await main.key('Ctrl+PageUp');  // it opens there again
+      await main.until('state.view.sheets.shown() === 0');
     },
 
     'a column is resized by dragging its edge, and reset by double-clicking it': async () => {
@@ -542,6 +1013,32 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, answerQuestio
       await more('#btn-web');
       await says('Drawn by its script');
       await more('#btn-web');
+    },
+
+    'a page gets the internet only once Windows has asked': async () => {
+      let reached = 0;
+      const server = require('net').createServer((socket) => { reached++; socket.on('error', () => {}).destroy(); });
+      await new Promise((r) => server.listen(0, '127.0.0.1', r));
+      const site = `127.0.0.1:${server.address().port}`, file = path.join(docs, 'online.html');
+      fs.writeFileSync(file, `<h1>Online</h1><img src="https://${site}/seen">`);
+      try {
+        await main.js(`openPath(${JSON.stringify(file)})`);
+        await main.until("!document.getElementById('web-bar').hidden && !document.getElementById('web-allow').hidden", 'the bar');
+        assert.equal(await main.js('window.api.webAllow(web.path)'), false);
+        assert.deepEqual(asked.splice(0), ['Let "online.html" use the internet?']);
+        assert(await main.js("!document.getElementById('web-bar').hidden"), 'still offered');
+        assert.equal(reached, 0);
+        agreeOnce();
+        await main.click('#web-allow');
+        await main.until("document.getElementById('web-bar').hidden", 'the bar to go');
+        for (let n = 0; !reached && n < 50; n++) await wait(100);
+        assert(reached, 'it is let through');
+        forgive();
+      } finally {
+        await open('notes.txt');
+        fs.rmSync(file, { force: true });
+        server.close();
+      }
     },
 
     'text added to a Word file is saved in a copy': async () => {
@@ -781,9 +1278,31 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, answerQuestio
       assert(await main.js("!document.querySelector('[data-step=folders]').hidden"), 'back to the folders');
       await main.click('#setup-next');
       await main.click('#setup-next');
-      await main.until("document.getElementById('setup').hidden && !document.querySelector('.main').inert", 'the window to be there');
+      const asks = () => main.until("!document.querySelector('[data-step=updates]').hidden && document.getElementById('setup-next').disabled", 'an answer about updates, with none picked');
+      const byItself = () => main.js('window.api.updatesByItself()');
+      await asks();
+      await main.click('#setup-updates [data-updates="yes"]');
+      await main.until("!document.getElementById('setup-next').disabled");
+      assert.equal(await byItself(), true);
+      await main.click('#setup-updates [data-updates="no"]');
+      await main.until("document.querySelector('[data-updates=no]').getAttribute('aria-checked') === 'true'");
+      assert.equal(await byItself(), false);
+      const done = () => main.until("document.getElementById('setup').hidden && !document.querySelector('.main').inert", 'the window to be there');
+      await main.click('#setup-next');
+      await done();
       await main.js('firstStart()');
       assert(await main.js("document.getElementById('setup').hidden"), 'it does not come back');
+
+      // Someone who was here before that question gets it alone, and keeps the rest.
+      const pins = await main.js('JSON.stringify(pins.list)');
+      await main.js("localStorage.removeItem('askedUpdates'); document.querySelectorAll('#setup-updates button').forEach((b) => b.setAttribute('aria-checked', false)); void firstStart()");
+      await main.until(shown('setup'));
+      await asks();
+      assert.equal(await main.js("[...document.querySelectorAll('.setup-step')].filter((s) => s.offsetParent).length"), 1);
+      await main.click('#setup-updates [data-updates="no"]');
+      await main.click('#setup-next');
+      await done();
+      assert.equal(await main.js('JSON.stringify(pins.list)'), pins);
     },
 
     'About says which version this is, and leads through an update': async () => {
@@ -1147,6 +1666,12 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, answerQuestio
       const amber = () => main.js("(() => { const probe = document.createElement('i'); probe.style.color = 'var(--edited)'; document.body.append(probe); const c = getComputedStyle(probe).color; probe.remove(); return getComputedStyle(document.getElementById('btn-changes')).color === c; })()");
       assert.equal(await amber(), true, 'the icon says something changed');
       // In the file list: colours, and a button for the open file.
+      // Git failing once takes nothing away.
+      const head = path.join(repo, '.git', 'HEAD'), was = fs.readFileSync(head);
+      fs.writeFileSync(head, 'nothing Git knows');
+      await main.js('askRepo(changes.here, true)');
+      fs.writeFileSync(head, was);
+      assert.equal(await main.js('changes.repos.get(changes.here)?.files.length'), 4);
       const marks = () => main.js("Object.fromEntries([...document.querySelectorAll('#doc-list li')].map((li) => [li.querySelector('.name').textContent, (li.dataset.change || '') + ' ' + (li.querySelector('.letter')?.textContent || '')]))");
       assert.deepEqual(await marks(), { code: 'edited ', app: 'edited M', fresh: 'new U', logo: 'edited M', same: ' ' });
       await open('app.js');
@@ -1278,9 +1803,25 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, answerQuestio
         await main.key(key);
         await main.until(there);
         assert.equal(await main.js("state.presenting || document.body.classList.contains('presenting')"), false, key);
-        if (key === 'Ctrl+e') await main.key('Ctrl+e');
+        if (key === 'Ctrl+e') { await main.key('Ctrl+e'); await main.until('!editActive()'); }
         await main.until('!document.fullscreenElement', 'the window to be back');
       }
+      // Ended and begun again at once, the end of the first doesn't end the second.
+      await main.js('present()');
+      await main.until('document.fullscreenElement');
+      for (const between of [0, 5, 15, 30, 60]) {
+        await main.js('endPresent()');
+        await wait(between);
+        await main.js('present()');
+        await wait(400);
+        assert(await main.js('state.presenting && Boolean(document.fullscreenElement)'), `the second goes on, begun ${between} ms later`);
+      }
+      await main.js('document.exitFullscreen()');
+      await main.until('!state.presenting', 'leaving the full screen to end it');
+      await main.js('present()');
+      await main.until('document.fullscreenElement');
+      await main.js('endPresent()');
+      await main.until('!document.fullscreenElement');
       await main.js('present()');
       await main.js('endPresent()');
       await wait(600);

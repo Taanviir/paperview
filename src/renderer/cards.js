@@ -87,7 +87,9 @@ function drawPath() {
   if (pathDrawn === (pathDrawn = [dir, file, unsaved(file), listRoot()].join('|'))) return;
   const arrow = () => Object.assign(document.createElement('span'), { textContent: '›', className: 'sep' });
   const crumbs = [];
-  for (let d = trimSep(dir); d; d = trimSep(dirName(d))) {
+  // A file from inside another is in that one, not in the folder it was copied to.
+  const holder = file && cameFrom.get(file);
+  for (let d = trimSep(dir); d && !holder; d = trimSep(dirName(d))) {
     crumbs.unshift(d);
     if (isTop(d)) break;
   }
@@ -101,6 +103,7 @@ function drawPath() {
     b.onclick = () => goTo(b.dataset.folder);
     return i ? [arrow(), b] : [b];
   }));
+  if (holder) $('cards-path').append(Object.assign(document.createElement('button'), { type: 'button', textContent: baseName(holder), title: holder, onclick: () => openPath(holder) }));
   if (file) {
     const name = Object.assign(document.createElement('span'), { className: 'file' + (unsaved(file) ? ' unsaved' : ''), title: file + (unsaved(file) ? '\nNot saved' : '') });
     // A long name gives way before its ending: "Report for the….pdf".
@@ -150,7 +153,7 @@ function toggleFolder() {
 
 // From a file to its folder, and from a folder to the one it's in.
 function goUp() {
-  if (!browsing()) return showFolder(fileFolder());
+  if (!browsing()) return cameFrom.has(state.path) ? openPath(cameFrom.get(state.path)) : showFolder(fileFolder());
   if (isTop(trimSep(cards.dir))) toast('This is the top. Ctrl+O goes anywhere else.');
   else goTo(dirName(trimSep(cards.dir)));
 }
@@ -472,7 +475,7 @@ async function thumbFor(path) {
       task.destroy();
     }
   } else {
-    const url = URL.createObjectURL(new Blob([bytes], extOf(path) === 'svg' ? { type: 'image/svg+xml' } : {}));
+    const url = URL.createObjectURL(isHeic(path) ? await jpegOf(bytes) : new Blob([bytes], extOf(path) === 'svg' ? { type: 'image/svg+xml' } : {}));
     try {
       const img = new Image();
       img.src = url;

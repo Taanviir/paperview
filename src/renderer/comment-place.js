@@ -1,5 +1,5 @@
 // Where a comment belongs after the file changed. On lines, it remembers those and the ones
-// around them; on words in a document, the words and the text around them. test/agents.test.js checks it.
+// around them; on words in a document, the words. test/agents.test.js checks it.
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
   else root.CommentPlace = factory();
@@ -47,23 +47,22 @@
   }
 
   const MOST = 2000;  // places looked at, for a word that's everywhere
-  // Where some words are in a text: [from, to], or null. Of several places, the one with the same text
-  // around it wins, then one inside near, [from, to] as well, then the first.
-  // hays: squeezed copies of the text, kept there from one search to the next.
-  function findWords(text, { words, before = '', after = '' }, near = null, hays = {}) {
+  // Where some words are in a text: [from, to], or null. Of several places, the first
+  // inside near, [from, to] as well, wins, then the first.
+  // until: the words it goes on to, after those. hays: squeezed copies of the text, kept there from one search to the next.
+  function findWords(text, { words, until }, near = null, hays = {}) {
     for (const loose of [false, true]) {
       const hay = (hays[loose] ||= squeeze(text, loose)), needle = squeeze(words, loose).text;
       if (!needle) continue;
-      const was = squeeze(before, loose).text, next = squeeze(after, loose).text;
       let best = null, n = 0;
       for (let i = hay.text.indexOf(needle); i >= 0 && n < MOST; i = hay.text.indexOf(needle, i + 1), n++) {
-        let around = 0;
-        while (around < was.length && hay.text[i - 1 - around] === was[was.length - 1 - around]) around++;
-        for (let k = 0; k < next.length && hay.text[i + needle.length + k] === next[k]; k++) around++;
-        const from = hay.at[i], score = around * 2 + (near && from >= near[0] && from < near[1] ? 1 : 0);
+        const from = hay.at[i], score = (near && from >= near[0] && from < near[1] ? 1 : 0);
         if (!best || score > best.score) best = { score, from, to: hay.at[i + needle.length - 1] + 1 };
       }
-      if (best) return [best.from, best.to];
+      if (!best) continue;
+      if (!until) return [best.from, best.to];
+      const end = findWords(text.slice(best.to), { words: until });
+      return end && [best.from, best.to + end[1]];
     }
     return null;
   }

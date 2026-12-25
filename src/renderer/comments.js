@@ -1,4 +1,4 @@
-// Comments on a file, by agents and by the user, and the reviews agents ask for. How they show is up
+// Agents' comments on a file, and the reviews they ask for. How they show is up
 // to remarks.js. They live in Paperview (src/agents/main.js), never in the file. What agents write shows as text only.
 
 // The agents' marks, from Simple Icons (CC0) and Lobe Icons (MIT), whose owners they belong to. An
@@ -10,16 +10,17 @@ const AGENT_MARKS = {
   cursor: 'M11.503.131 1.891 5.678a.84.84 0 0 0-.42.726v11.188c0 .3.162.575.42.724l9.609 5.55a1 1 0 0 0 .998 0l9.61-5.55a.84.84 0 0 0 .42-.724V6.404a.84.84 0 0 0-.42-.726L12.497.131a1.01 1.01 0 0 0-.996 0M2.657 6.338h18.55c.263 0 .43.287.297.515L12.23 22.918c-.062.107-.229.064-.229-.06V12.335a.59.59 0 0 0-.295-.51l-9.11-5.257c-.109-.063-.064-.23.061-.23',
   copilot: 'M23.922 16.997C23.061 18.492 18.063 22.02 12 22.02 5.937 22.02.939 18.492.078 16.997A.641.641 0 0 1 0 16.741v-2.869a.883.883 0 0 1 .053-.22c.372-.935 1.347-2.292 2.605-2.656.167-.429.414-1.055.644-1.517a10.098 10.098 0 0 1-.052-1.086c0-1.331.282-2.499 1.132-3.368.397-.406.89-.717 1.474-.952C7.255 2.937 9.248 1.98 11.978 1.98c2.731 0 4.767.957 6.166 2.093.584.235 1.077.546 1.474.952.85.869 1.132 2.037 1.132 3.368 0 .368-.014.733-.052 1.086.23.462.477 1.088.644 1.517 1.258.364 2.233 1.721 2.605 2.656a.841.841 0 0 1 .053.22v2.869a.641.641 0 0 1-.078.256Zm-11.75-5.992h-.344a4.359 4.359 0 0 1-.355.508c-.77.947-1.918 1.492-3.508 1.492-1.725 0-2.989-.359-3.782-1.259a2.137 2.137 0 0 1-.085-.104L4 11.746v6.585c1.435.779 4.514 2.179 8 2.179 3.486 0 6.565-1.4 8-2.179v-6.585l-.098-.104s-.033.045-.085.104c-.793.9-2.057 1.259-3.782 1.259-1.59 0-2.738-.545-3.508-1.492a4.359 4.359 0 0 1-.355-.508Zm2.328 3.25c.549 0 1 .451 1 1v2c0 .549-.451 1-1 1-.549 0-1-.451-1-1v-2c0-.549.451-1 1-1Zm-5 0c.549 0 1 .451 1 1v2c0 .549-.451 1-1 1-.549 0-1-.451-1-1v-2c0-.549.451-1 1-1Zm3.313-6.185c.136 1.057.403 1.913.878 2.497.442.544 1.134.938 2.344.938 1.573 0 2.292-.337 2.657-.751.384-.435.558-1.15.558-2.361 0-1.14-.243-1.847-.705-2.319-.477-.488-1.319-.862-2.824-1.025-1.487-.161-2.192.138-2.533.529-.269.307-.437.808-.438 1.578v.021c0 .265.021.562.063.893Zm-1.626 0c.042-.331.063-.628.063-.894v-.02c-.001-.77-.169-1.271-.438-1.578-.341-.391-1.046-.69-2.533-.529-1.505.163-2.347.537-2.824 1.025-.462.472-.705 1.179-.705 2.319 0 1.211.175 1.926.558 2.361.365.414 1.084.751 2.657.751 1.21 0 1.902-.394 2.344-.938.475-.584.742-1.44.878-2.497Z',
   opencode: 'M22 24H2V0h20zM17 4.8H7v14.4h10z',
+  pi: 'M1 1h16.5v11H12v5.5H6.5V23H1V1zm5.5 5.5V12H12V6.5H6.5zM17.5 12H23v11h-5.5V12z',
 };
-const AGENT_COLORS = { claude: '#d97757', codex: '#5a6fff', gemini: '#3186ff', cursor: '#77777f', copilot: '#8534f3', opencode: '#77777f' };
+const AGENT_COLORS = { claude: '#d97757', codex: '#5a6fff', gemini: '#3186ff', cursor: '#77777f', copilot: '#8534f3', opencode: '#77777f', pi: '#77777f' };
 // What a mark is filled with, where that isn't its agent's colour.
-const MARK_FILLS = { codex: 'linear-gradient(#b1a7ff 12%, #7a9dff 50%, #3941ff 92%)', cursor: 'var(--text)', opencode: 'var(--text)' };
+const MARK_FILLS = { codex: 'linear-gradient(#b1a7ff 12%, #7a9dff 50%, #3941ff 92%)', cursor: 'var(--text)', opencode: 'var(--text)', pi: 'var(--text)' };
 // Any other agent has a colour of its own, which stays the same.
-const agentColor = (by) => (!by ? '#8a8a94' : AGENT_COLORS[by.key] || `hsl(${[...by.name].reduce((n, c) => (n * 31 + c.codePointAt(0)) % 360, 7)} 55% 48%)`);
+const agentColor = (by) => (AGENT_COLORS[by.key] || `hsl(${[...by.name].reduce((n, c) => (n * 31 + c.codePointAt(0)) % 360, 7)} 55% 48%)`);
 
 function agentMark(by) {
-  const el = document.createElement('span'), mark = by && AGENT_MARKS[by.key];
-  el.className = 'agent-mark' + (mark ? '' : by ? ' letter' : ' you');
+  const el = document.createElement('span'), mark = AGENT_MARKS[by.key];
+  el.className = 'agent-mark' + (mark ? '' : ' letter');
   el.style.setProperty('--agent', agentColor(by));
   if (mark) {
     const shape = document.createElement('i');
@@ -27,8 +28,7 @@ function agentMark(by) {
     shape.style.mask = `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill-rule="evenodd" d="${mark}"/></svg>`)}") center / contain no-repeat`;
     if (by.key === 'codex') el.style.background = 'radial-gradient(#fff 55%, transparent 56%)';  // its prompt is white, in the dark too
     el.append(shape);
-  } else if (by) el.textContent = [...by.name][0].toUpperCase();
-  else el.innerHTML = icon('person');
+  } else el.textContent = [...by.name][0].toUpperCase();
   return el;
 }
 // Text with its `code` set as code. Nothing else in it means anything.
@@ -39,67 +39,32 @@ function withCode(el, text) {
 
 // ---------- on the open file ----------
 
-const commenting = { on: false, turn: 0, hidden: false };  // on: agents are switched on
+const commenting = { turn: 0 };
 const notesView = () => (['file', 'changes'].includes(showing()) ? state.view?.notes : null);
 
 // Draws the open file's comments again: it was opened, or they changed. Returns the ids of those
 // whose place isn't in the file, or null if a newer drawing took over.
 async function drawComments() {
   const turn = ++commenting.turn, path = state.path;
-  const all = path ? await window.api.commentsOf(path) : [];
+  const all = (path && await window.api.commentsOf(path)) || [];
   if (turn !== commenting.turn) return null;
   showCount(all.length);
-  return drawRemarks(commenting.hidden ? [] : all, () => turn !== commenting.turn || path !== state.path);
+  return drawRemarks(all, () => turn !== commenting.turn || path !== state.path);
 }
 
-// The button that hides the open file's comments, with how many it has.
+// The button that shows and hides the panel, with how many comments the open file has.
 function showCount(n) {
-  const button = $('btn-notes');
-  button.hidden = !n;
-  button.lastElementChild.textContent = n;
-  button.setAttribute('aria-pressed', !commenting.hidden);
-  button.title = commenting.hidden ? 'Show comments' : 'Hide comments';
-}
-function hideComments(hidden) {
-  commenting.hidden = hidden;
-  stopWriting();
-  return drawComments();
-}
-$('btn-notes').onclick = () => hideComments(!commenting.hidden);
-$('remarks-close').onclick = () => hideComments(true);
-
-// Asks for a comment on some lines, or stops asking.
-function commentOn(at) {
-  const notes = notesView();
-  if (!at || !notes || !commenting.on) return stopWriting();
-  writeRemark(CommentPlace.anchorOf(notes.lines(), at.line, at.endLine));
-}
-
-// Ctrl+Shift+M: on the lines or words selected, or on a part of the page to draw a box over.
-function commentHere() {
-  if (!commenting.on) return showAgents();
-  if (takesMarks()) {
-    const anchor = pickedAnchor();
-    if (!anchor && state.kind === 'sheet') return toast('Select something in a cell to comment on first.');
-    getSelection().removeAllRanges();
-    return anchor ? writeRemark(anchor) : pickArea();
-  }
-  const notes = notesView(), picked = getSelection();
-  if (!notes) return toast('This file doesn\'t take comments.');
-  const at = picked.rangeCount && docEl.contains(picked.anchorNode) && notes.linesOf(picked.getRangeAt(0));
-  if (!at) return toast('Select the lines to comment on first.');
-  picked.removeAllRanges();
-  commentOn(at);
+  $('btn-notes').hidden = !n;
+  $('btn-notes').lastElementChild.textContent = n;
 }
 
 // What an agent opened a file for: its comment, or a place in it.
 async function goToShown({ show, place, comment }) {
   if (state.path !== show) return;
-  if (comment) commenting.hidden = false;
   if (place?.sheet && state.view?.sheets) await state.view.sheets.showNamed(place.sheet);
   await drawComments();
   if (comment) return openRemark(comment, true);
-  if (!takesMarks()) return goToLine(show, place?.line || state.view?.notes && lineOf(place));
+  if (!takesMarks() && !(place?.box && notesView())) return goToLine(show, place?.line || state.view?.notes && lineOf(place));
   if (place) await showPlace(place);
 }
 // The line some words are on, in a file that shows by lines.
@@ -115,13 +80,12 @@ function goToLine(path, line) {
   else state.view?.notes?.go(line);
 }
 
-window.api.onAgentComments(async () => { await drawComments(); countReview(); });
+window.api.onAgentComments(drawComments);
 
 // ---------- what agents ask ----------
 
-const inTheMiddle = () => editActive() || state.stamps.length > 0 || ['presentation', 'comparison'].includes(showing()) || Boolean(document.querySelector('dialog[open]')) || Boolean($('remarks-write').querySelector('textarea')?.value);
+const inTheMiddle = () => editActive() || state.stamps.length > 0 || ['presentation', 'comparison'].includes(showing()) || Boolean(document.querySelector('dialog[open]'));
 const MAX_SELECTED = 20000;
-const whereOf = (anchor) => { const { page, cell, sheet } = anchor || {}; return { page, cell, sheet }; };
 
 window.api.onAgentAsks(async (id, what) => {
   const reply = (value) => window.api.agentAnswer(id, value);
@@ -151,15 +115,21 @@ window.api.onAgentAsks(async (id, what) => {
     if (sheets) seen.sheet = sheets.names[sheets.shown()];
   }
   const text = picked.rangeCount && docEl.contains(picked.anchorNode) ? picked.toString().trim() : '';
-  if (text) seen.selected = { ...(notes ? notes.linesOf(picked.getRangeAt(0)) : whereOf(takesMarks() && pickedAnchor())), text: text.slice(0, MAX_SELECTED), cut: text.length > MAX_SELECTED };
+  if (text) seen.selected = { ...(notes ? notes.linesOf(picked.getRangeAt(0)) : takesMarks() ? pickedPlace() : {}), text: text.slice(0, MAX_SELECTED), cut: text.length > MAX_SELECTED };
+  const cells = pickedCells();
+  if (cells) seen.selected = { ...cells, text: cells.text.slice(0, MAX_SELECTED), cut: cells.text.length > MAX_SELECTED };
   reply(seen);
 });
 
 // ---------- the bar: a review, or a file an agent would like to show ----------
 
 // now: { id, by, message, files, more } once the user looks at it. asked: the same, before that.
-const review = { now: null, asked: null, repos: [], root: '', folded: new Set(), seen: new Set(), counts: new Map() };
+// With changes, [{ path, kind }], it's what an agent changed while it worked, and asks nothing.
+const review = { now: null, asked: null, repos: [], root: '', folded: new Set(), seen: new Set() };
 const underReview = (path) => Boolean(review.now?.files.includes(path));
+
+// What floats at the top of the file goes under the bar.
+new ResizeObserver(() => document.body.style.setProperty('--agent-bar', $('agent-bar').offsetHeight + 'px')).observe($('agent-bar'));
 
 function drawBar(by, text, ...buttons) {
   const bar = $('agent-bar');
@@ -181,18 +151,41 @@ function drawReview() {
   const r = review.now || review.asked;
   if (!r) return drawBar(null);
   const more = r.more ? ` (${r.more} more waiting)` : '';
+  if (r.changes) {
+    const close = ['Close', () => answerReview('closed')];
+    return drawBar(r.by, r.message + more, ...(review.now ? [...undoButtons(r), close] : [['Show changes', startReview, 'primary'], close]));
+  }
   if (!review.now) {
     return drawBar(r.by, (r.message || 'would like a review.') + more, [r.files.length === 1 ? 'Review 1 file' : `Review ${r.files.length} files`, startReview, 'primary'], ['Not now', () => answerReview('closed')]);
   }
-  const n = [...review.counts.values()].reduce((a, b) => a + b, 0);
-  drawBar(r.by, r.message + more, [n ? `Send back · ${n}` : 'Send back', () => (n ? answerReview('back') : toast(takesMarks() ? 'Select what should change, and press Comment.' : 'Click a line\'s number to write what should change.', 4000)), n ? 'primary' : ''], ['Looks good', () => answerReview('good'), n ? '' : 'primary'], ['Close', () => answerReview('closed')]);
+  drawBar(r.by, r.message + more, ['Send back', () => answerReview('back')], ['Looks good', () => answerReview('good'), 'primary'], ['Close', () => answerReview('closed')]);
+}
+
+// For the open file, and for all of them.
+function undoButtons({ changes: made }) {
+  const all = made.filter((f) => !f.stuck), open = all.find((f) => f.path === state.path), done = all.every((f) => f.undone);
+  const says = (undone) => (undone ? 'Redo' : 'Undo');
+  if (all.length < 2) return all.map((f) => [says(f.undone), () => undoFiles([f])]);
+  return [...(open ? [[says(open.undone), () => undoFiles([open])]] : []), [`${says(done)} all`, () => undoFiles(all.filter((f) => Boolean(f.undone) === done))]];
+}
+async function undoFiles(files) {
+  if (editActive() || state.stamps.length) return toast('Finish what you\'re doing with this file first.', 4000);
+  const r = review.now, results = await busy(window.api.reviewUndo(r.id, files.map((f) => f.path)));
+  if (r !== review.now) return;
+  for (const { path, undone } of results) r.changes.find((f) => f.path === path).undone = undone;
+  markAll();
+  renderList();
+  drawReview();
+  const wrong = results.find((x) => x.error), here = r.changes.find((f) => f.path === state.path);
+  if (here && files.includes(here)) here.kind === (here.undone ? 'new' : 'deleted') ? closeFile() : await openPath(state.path, true);
+  if (wrong) toast(wrong.error, 6000);
 }
 
 window.api.onAgentReview(async (r) => {
   if (r && r.id === (review.now || review.asked)?.id) Object.assign(review.now || review.asked, { more: r.more });
   else {
     const was = review.now;
-    Object.assign(review, { now: null, asked: r, repos: [], seen: new Set(), counts: new Map() });
+    Object.assign(review, { now: null, asked: r, repos: [], seen: new Set() });
     if (was) endReviewing(was);
   }
   drawReview();
@@ -201,12 +194,15 @@ window.api.onAgentReview(async (r) => {
 async function startReview() {
   if (inTheMiddle() && !['comparison'].includes(showing())) return toast('Finish what you\'re doing first, then start the review.');
   if (changes.root) await showChanges(false);
-  const { files } = review.asked;
+  const { files, changes: made } = review.asked;
   let root = trimSep(dirName(files[0]));
   // The folder they have in common, or '' for a drive and WSL, which have none.
   while (root && !files.every((f) => isInside(f, root))) root = root.includes('\\', 2) ? root.slice(0, root.lastIndexOf('\\')) : '';
-  Object.assign(review, { now: review.asked, asked: null, root, folded: new Set() });
-  await followReview(files);
+  Object.assign(review, { now: review.asked, asked: null, root, folded: new Set(), seen: new Set() });
+  if (made) {
+    window.api.reviewSeen(review.now.id);
+    markAll();
+  } else await followReview(files);
   if (!sidebarShown() && files.length > 1) setSidebar(true);
   renderList();
   drawReview();
@@ -220,50 +216,22 @@ async function followReview(files) {
 }
 
 async function endReviewing(was) {
+  const gone = isDeleted(state.path);
+  markAll();
   renderList();
-  if (was.files.includes(state.path) && state.view?.changes && !changesListed()) await openPath(state.path, true);
+  if (!was.files.includes(state.path)) return;
+  if (gone && !isDeleted(state.path)) closeFile();
+  else if ((state.view?.changes || compare?.before) && !changesListed()) await openPath(state.path, true);
 }
 function answerReview(verdict) {
   const r = review.now || review.asked;
-  commentOn(null);
   window.api.reviewAnswer(r.id, verdict);
   if (verdict !== 'closed') toast(verdict === 'good' ? `${r.by.name} knows it looks good.` : `Sent back to ${r.by.name}.`);
 }
 
-async function countReview() {
-  if (!review.now) return;
-  review.counts = new Map();
-  for (const p of await window.api.reviewCounts()) review.counts.set(p, (review.counts.get(p) || 0) + 1);
-  drawReview();
-  drawRows(true);
-}
-
-// A file's row in a review: how many comments it has, or a tick once it's been looked at.
+// A file's row in a review: a tick once it's been looked at.
 function reviewSign(path) {
   if (!underReview(path)) return null;
-  if (path === state.path) review.seen.add(path);
-  const n = review.counts.get(path);
-  if (!n && !review.seen.has(path)) return null;
-  const el = document.createElement('span');
-  el.className = 'review-sign';
-  if (n) el.textContent = n;
-  else el.innerHTML = icon('check');
-  el.title = n ? (n === 1 ? '1 comment' : `${n} comments`) : 'Looked at';
-  return el;
+  if (!review.seen.has(path)) return null;
+  return Object.assign(document.createElement('span'), { className: 'review-sign', title: 'Looked at', innerHTML: icon('check') });
 }
-
-// ---------- the switch ----------
-
-async function showAgents() {
-  const { on, command } = await window.api.agentsState();
-  commenting.on = on;
-  $('agents-on').setAttribute('aria-checked', on);
-  $('agents-how').hidden = !on;
-  $('agents-command').textContent = command;
-  if (!$('agents-dialog').open) $('agents-dialog').showModal();
-}
-$('btn-agents').onclick = showAgents;
-$('agents-on').onclick = async () => { await window.api.agentsSwitch($('agents-on').getAttribute('aria-checked') !== 'true'); showAgents(); };
-$('agents-copy').onclick = async () => { await window.api.agentsCopy(); toast('Copied. Paste it in a WSL terminal.'); };
-$('btn-comment').onclick = commentHere;
-window.api.agentsState().then(({ on }) => (commenting.on = on));

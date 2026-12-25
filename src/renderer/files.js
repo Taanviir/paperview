@@ -38,13 +38,14 @@ function updateTools() {
   $('btn-save').title = `${can.save} (Ctrl+S)`;
   $('btn-edit-save').hidden = !(file && editActive() && edit.files.get(state.path).dirty);
   $('more-file').hidden = !file;
-  $('btn-comment').hidden = !commenting.on || !(notesView() || takesMarks());
   $('btn-comments-pdf').hidden = state.kind !== 'pdf' || !remarks.items.length;
-  showRemarks();
+  drawPanel();
+  drawSheetBar();
   $('btn-read').hidden = !canRead();
   if (!canRead()) stopReading();
   $('btn-find').hidden = $('btn-compare').hidden = $('btn-present').hidden = state.kind === 'media';
-  if (state.view?.changes) $('btn-compare').hidden = true;
+  if (state.view?.changes || state.kind === 'archive') $('btn-compare').hidden = true;
+  $('btn-history').hidden = !file || !hasHistory();
   $('btn-web').hidden = state.kind !== 'html' || ['editor', 'changes'].includes(showing());
   $('btn-copy').hidden = state.kind !== 'image';
   $('btn-browser').hidden = state.kind !== 'html';
