@@ -159,7 +159,7 @@ priv fn file_row(s: State, mut v: ui.View<Msg>, i: u64, r: Row, target: str, id:
             if r.is_dir { icon(mut v, "a", 12.0, l.art, .Tools, tool_at(if r.open { "below" } else { "right" })) }
         }
         file_icon(mut v, "i", if r.is_dir { folder_art(r.open) } else { file_art(r.path) }, l)
-        v.text("n", if (s.changed && current) || has_draft(s, r.path) { "${r.name} •" } else { r.name }, text_of_size(mut v, 13.0, ink))
+        v.text("n", if (s.changed && current) || has_draft(s, r.path) { from_left("${r.name} •") } else { from_left(r.name) }, text_of_size(mut v, 13.0, ink))
         if mark is .Some(f) {
             v.space()
             v.text("letter", f.letter, text_of_size(mut v, 12.0, tint))
@@ -181,7 +181,7 @@ priv fn pin_row(s: State, mut v: ui.View<Msg>, i: u64, target: str, l: Look) {
     let st = ui.Style { radius: 6.0, pad: ui.Insets.xy(8.0, 0.0), bg: if target == dir { .Some(l.active) } else if on { .Some(l.hover) } else { .None }, hover_bg: .Some(l.hover), clip_children: true }
     act_on(mut v, "pin", .Some(i), base_name(dir), .One { on: on }, false, ui.Box { h: .Fixed { pt: row_h(s) }, gap: 8.0, align: .Center }, st, .BrowseTo { dir: dir.clone() }, true, { move e => pressed(s, e) }) { mut v =>
         icon(mut v, "i", 16.0, l.art, .Tools, tool_at("pin"))
-        v.text("n", if base_name(dir) == "" { dir } else { base_name(dir) }, text_of_size(mut v, 13.0, l.text))
+        v.text("n", if base_name(dir) == "" { dir } else { from_left(base_name(dir)) }, text_of_size(mut v, 13.0, l.text))
     }
 }
 
@@ -221,7 +221,7 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>, l: Look) {
         v.row("name", ui.Box { h: .Fixed { pt: name_h(s) }, align: .Center }) { mut v =>
             act(mut v, "b", .None, base_name(s.tree.root), .Plain, false, ui.Box { h: .Fixed { pt: 26.0 }, gap: 5.0, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(8.0, 0.0), bg: if target != "" && target == s.tree.root { .Some(l.active) } else { .None }, hover_bg: .Some(l.hover), clip_children: true }, .MenuSide) { mut v =>
                 let name = if base_name(s.tree.root) == "" { s.tree.root.clone() } else { base_name(s.tree.root) }
-                v.text("n", name, strong_of(mut v, 13.0, l.text))
+                v.text("n", from_left(name), strong_of(mut v, 13.0, l.text))
                 icon(mut v, "a", 11.0, l.art, .Tools, tool_at("below"))
             }
             if repo_at(s, if s.git.only != "" { s.git.only } else { s.git.here }) is .Some(g) { if g.files.len() > 0 || s.git.only != "" { v.space(); tool_on(mut v, "changed", "git", s.git.only != "", l, .OnlyChanged) } }
@@ -259,7 +259,7 @@ priv fn viewer(s: State, mut v: ui.View<Msg>, l: Look) {
             let note = if s.note == "" { "Drop a file or folder here" } else { s.note.clone() }
             if s.password is .Some(typed) {
                 v.col("locked", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 14.0 }) { mut v =>
-                    v.text("say", "${base_name(s.path)} needs a password.", v.style(ui.Style { font: font(14.0), color: .Some(l.text) }))
+                    v.text("say", "${from_left(base_name(s.path))} needs a password.", v.style(ui.Style { font: font(14.0), color: .Some(l.text) }))
                     v.field("password", "Password", typed, ui.FieldSpec { w: .Fixed { pt: 260.0 }, style: field_style(mut v, l) }, { move t => .Password { text: move t } })
                     v.button("unlock", "Open", .Enter)
                     if s.note != "" { v.text("wrong", s.note, v.style(ui.Style { font: font(13.0), color: .Some(l.muted) })) }
@@ -339,7 +339,7 @@ priv fn note_bubble(s: State, text: str, x: f32, y: f32, mut v: ui.View<Msg>, l:
     let left = if x + 330.0 > viewer_w(s) { std.f32.max(viewer_w(s) - 330.0, 0.0) } else { x + 14.0 }
     v.row("noted", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: left, top: y + 18.0 } }) { mut v =>
         v.row("b", ui.Box { w: .Fixed { pt: 310.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xfff6cf, 1.0)), radius: 8.0, pad: ui.Insets.xy(12.0, 9.0), shadow_blur: 14.0, shadow_dy: 3.0, shadow_alpha: 0.2 }) }) { mut v =>
-            v.text_box("t", shorten(text, 600), .Fill, .Hug, text_of_size(mut v, 12.5, ui.Color.from_rgb(0x33301f, 1.0)))
+            v.text_box("t", cut(text, 600), .Fill, .Hug, text_of_size(mut v, 12.5, ui.Color.from_rgb(0x33301f, 1.0)))
         }
     }
 }
@@ -367,7 +367,7 @@ priv fn outline_view(s: State, mut v: ui.View<Msg>, l: Look) {
             let o = s.facts.outline[i]
             let on = o.page == here && s.leaves.len() > 1
             act(mut v, "o", .Some(i), o.title, .One { on: on }, false, ui.Box { h: .Fixed { pt: 28.0 }, align: .Center }, ui.Style { radius: 6.0, bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(l.hover), clip_children: true, pad: ui.Insets { left: 8.0 + 14.0 * o.depth.to_f32(), top: 0.0, right: 6.0, bottom: 0.0 } }, .InfoGo { index: i }) { mut v =>
-                v.text("t", shorten(o.title, 60), text_of_size(mut v, 13.0, if o.depth == 0 { l.text } else { l.muted }))
+                v.text("t", cut(o.title, 60), text_of_size(mut v, 13.0, if o.depth == 0 { l.text } else { l.muted }))
             }
         }
     }
@@ -535,12 +535,18 @@ priv fn card(s: State, f: Folder, i: u64, mut v: ui.View<Msg>, l: Look) {
     }
 }
 
-/// Cuts a long name in the middle, so its start and its type both show.
-pub fn shorten(name: str, most: u64) -> str {
-    if letters_in(name) <= most { return name.clone() }
+/// Cuts long text in the middle, so its start and its end both show.
+pub fn cut(text: str, most: u64) -> str {
+    if letters_in(text) <= most { return text.clone() }
     let tail = most / 3
-    "${name[0..byte_of(name, most - tail - 1)]}…${name[byte_of(name, letters_in(name) - tail)..name.len()]}"
+    "${text[0..byte_of(text, most - tail - 1)]}…${text[byte_of(text, letters_in(text) - tail)..text.len()]}"
 }
+
+/// A name to show. Text that starts in Arabic or Hebrew is set from the right, but a file's type
+/// belongs at the right of its name, so a mark at the start keeps the name set from the left.
+pub fn from_left(name: str) -> str { if (layout.reads_from_right(name) ?? false) { "\u{200E}$name" } else { name.clone() } }
+
+pub fn shorten(name: str, most: u64) -> str { from_left(cut(name, most)) }
 
 priv fn two_viewers(s: State, c: Compare, mut v: ui.View<Msg>, l: Look) {
     v.row("two", ui.Box { h: .Fill }) { mut v =>
@@ -643,7 +649,7 @@ priv fn conflict_bar(s: State, d: Edit, mut v: ui.View<Msg>, l: Look) {
     if c.theirs == 0 { return }
     let show = std.num.min(c.theirs, 5)
     v.col("their", ui.Box { h: .Fixed { pt: 20.0 * show.to_f32() + 12.0 }, style: v.style(ui.Style { bg: .Some(l.panel), pad: ui.Insets.xy(14.0, 6.0), clip_children: true }) }) { mut v =>
-        for i in 0..show { v.row_ix(i, ui.Box { h: .Fixed { pt: 20.0 }, align: .Center }) { mut v => v.text("t", if i + 1 == show && c.theirs > show { "and ${c.theirs - show + 1} more lines" } else { shorten(d.theirs[c.their_from + i].replace("\t", "    "), 160) }, text_of_size(mut v, 12.0, l.muted)) } }
+        for i in 0..show { v.row_ix(i, ui.Box { h: .Fixed { pt: 20.0 }, align: .Center }) { mut v => v.text("t", if i + 1 == show && c.theirs > show { "and ${c.theirs - show + 1} more lines" } else { cut(d.theirs[c.their_from + i].replace("\t", "    "), 160) }, text_of_size(mut v, 12.0, l.muted)) } }
     }
 }
 
@@ -953,7 +959,7 @@ priv fn player(s: State, p: Playing, mut v: ui.View<Msg>, l: Look) {
                 v.image("frame", ui.Size { w: w * z, h: h * z }, ui.ImageId.external(FRAME_SLOT))
             } else if !p.now.has_video {
                 icon(mut v, "note", LARGE, l.art, .Large, file_art(s.path))
-                v.text("song", base_name(s.path), text_of_size(mut v, 16.0, l.text))
+                v.text("song", from_left(base_name(s.path)), text_of_size(mut v, 16.0, l.text))
             }
         }
         v.on_input { move e =>
@@ -1180,7 +1186,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if toast_of(s) != "" {
             let t = toast_box(s)
             v.row("toast", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: t.0, top: t.1 } }) { mut v =>
-                v.row("t", ui.Box { w: .Fixed { pt: t.2 }, h: .Fixed { pt: t.3 }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(l.text), radius: 9.0, clip_children: true }) }) { mut v => v.text_box("say", toast_of(s), .Hug, .Hug, text_of_size(mut v, 13.0, l.panel)) }
+                v.row("t", ui.Box { w: .Fixed { pt: t.2 }, h: .Fixed { pt: t.3 }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(l.text), radius: 9.0, clip_children: true }) }) { mut v => v.text_box("say", from_left(toast_of(s)), .Hug, .Hug, text_of_size(mut v, 13.0, l.panel)) }
             }
         }
         if s.quick is .Some(q) { search_view(s, q, mut v, l) }

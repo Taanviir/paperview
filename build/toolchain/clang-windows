@@ -1,9 +1,23 @@
 #!/bin/sh
 # Clang for Windows targets. windows-sdk.sh fills the folders it reads.
+set -eu
 l="$HOME/.local/llvm21/bin"
 export PATH="$l:$PATH"
+w="$HOME/.local/blood-win"
 x="$HOME/.cache/cargo-xwin/xwin"
-i="$HOME/.local/blood-win/include"
+i="$w/include"
 export INCLUDE="$i/crt;$i/ucrt;$i/um;$i/shared;$i/winrt"
-export LIB="$HOME/.local/blood-win/lib/static-crt;$x/crt/lib/x86_64;$x/sdk/lib/um/x86_64;$x/sdk/lib/ucrt/x86_64"
-exec "$l/clang" -resource-dir "$HOME/.local/blood-win/lib/clang/21" "$@"
+export LIB="$w/lib/static-crt;$x/crt/lib/x86_64;$x/sdk/lib/um/x86_64;$x/sdk/lib/ucrt/x86_64"
+# Blood's toolkit draws Arabic and Hebrew from left to right on Windows (anomalyco/blood#2076).
+# Its text file is patched on the way through, and the build stops once the patch no longer fits.
+# Blood only takes files from inside the package, so the patched one stands in at the same path.
+for a in "$@"; do
+    case "$a" in
+        */win/text_win.c)
+            t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT
+            patch -s -F0 -o "$t/text_win.c" "$a" "$w/right-to-left.patch"
+            printf '{"version":0,"use-external-names":false,"roots":[{"type":"file","name":"%s","external-contents":"%s"}]}' "$a" "$t/text_win.c" > "$t/swap.yaml"
+            set -- -ivfsoverlay "$t/swap.yaml" "$@"; break ;;
+    esac
+done
+"$l/clang" -resource-dir "$w/lib/clang/21" "$@"
