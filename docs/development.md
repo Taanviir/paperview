@@ -18,6 +18,7 @@ pnpm install:win
 | --- | --- |
 | `pnpm test` | Runs the tests below. |
 | `pnpm build:win` | Runs `build/build-win.sh`, which makes everything a release needs in `dist/`: the installer `Paperview-Setup.exe`, its `.blockmap` and `latest.yml` (installed copies read these to update), and `Paperview-portable.zip`. |
+| `pnpm build:linux` | Makes an AppImage, a .deb and an .rpm for 64-bit Intel and AMD PCs in `dist-linux/`. The .rpm needs `rpmbuild` (`sudo apt install rpm`). They aren't part of a release, and leave out updates, quick look and agents. |
 | `pnpm test:ui` | Opens the app that `build:win` made and uses it with real clicks and keys, off the screen and with its own settings and files. Takes about a minute; run it before every push. `pnpm test:ui text` runs only the tests with "text" in their name. |
 | `pnpm test:update` | Updates the last release to the build in `dist/`, as a copy of its own. |
 | `pnpm release <notes.md>` | Tests and publishes the version in `package.json`. See [Releasing](#releasing). |
