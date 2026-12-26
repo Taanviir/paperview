@@ -117,6 +117,7 @@ document.addEventListener('keydown', (e) => {
   if (document.querySelector('dialog[open]')) return;
   if (onPresentKey(e) || onSheetKey(e)) return;
   const k = e.key.toLowerCase();
+  if (mod && !e.shiftKey && !e.altKey && k === 'z' && undoField(el)) return e.preventDefault();
   // Moving files, from the list or the cards.
   if (mod && !e.shiftKey && !e.altKey && !editing) {
     const listed = $('doc-list').contains(el);

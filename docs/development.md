@@ -87,6 +87,8 @@ Releases ship a zip, not a single-file portable exe. A single exe has to unpack 
 | `src/renderer/*.js` | The page's code, loaded in the order `index.html` lists, one script per part: `icons`, `core` (state and helpers), `showing` (what the window shows, as one list), `media` (the video and music player), `draw-pdf`, `draw-sheet` and `renderers` (drawing each file type), `open`, `sidebar`, `cards` (browsing folders), `ahead` (reading and drawing the next files early), `view` (zoom), `stamps` (items, highlights and notes), `signature`, `save`, `page-tools` (moving, turning and deleting pages of a PDF), `find`, `compare`, `changes` (what changed in a Git folder), `comments` (comments by agents and the user, and reviews), `read-text` (what is read aloud), `read` (reading aloud), `navigate` (quick open, search inside files, history, pages), `files` (file menu, sorting), `move` (moving files), `info`, `present` (present, turn, print), `about` (About and updates), `setup` (the first start), `edit` (which file the editor shows, and the Markdown preview), `web` (HTML files as pages), then `start`, which wires up keys and starts the app once everything is defined. |
 | `src/renderer/docx-edit.js` | Writes items into a .docx as floating pictures. Also used by the test. |
 | `src/renderer/pdf-place.js` | Where an item shown on a PDF page goes in the PDF. Also used by the test. |
+| `src/renderer/form.js` | A PDF's form fields as inputs on the page: PDF.js makes them and writes what's in them back; undo and what's unsaved are here. |
+| `src/renderer/pdf-fields.js` | Gives fields whose text the PDF's fonts can't show a picture of it, as other programs would show them empty. |
 | `src/renderer/page-tools.js` | The Pages view: a PDF's pages as small pictures, to move, turn and delete, with those of other PDFs added. |
 | `src/renderer/pdf-pages.js` | Puts a PDF's pages in another order, turns them, takes some out and adds those of other PDFs. pdf-lib only unlinks a page, so this also removes what belongs to it (bookmarks, form fields, tags) and everything nothing uses any more. Also used by the test. |
 | `src/renderer/diff.js` | The word diff behind Compare. Also used by the test. |
@@ -124,6 +126,7 @@ Releases ship a zip, not a single-file portable exe. A single exe has to unpack 
 | `test/search.test.js` | Text comes out of Word, slides, sheets and text files, and searches find the lines. |
 | `test/voice.test.mjs` | The voice says words as the original does, to the sample. It downloads the voice once, into `node_modules/.cache`. |
 | `test/pdf-place.test.mjs` | Signed PDF items land where they were shown, upright, on pages turned 0 to 270 degrees and on a cropped page. It reads the saved PDF back with PDF.js to check. |
+| `test/pdf-fields.test.mjs` | Fields that a PDF's fonts can't show get a picture, the right way up, and keep their text. |
 | `test/pdf-pages.test.mjs` | Pages deleted from a PDF leave nothing behind in the file, and moved ones keep all they had, with links still leading to them. Pages of two PDFs go into one, with their form fields kept apart. |
 
 ## How files are drawn

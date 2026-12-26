@@ -1095,6 +1095,80 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await says('Page one of the paper');
     },
 
+    'the fields of a PDF are filled in on the page, and saved in a copy': async () => {
+      const { PDFDocument } = require(path.join(app, 'node_modules/pdf-lib'));
+      const doc = await PDFDocument.create(), form = doc.getForm(), sheets = [doc.addPage([400, 500]), doc.addPage([400, 500])];
+      const name = form.createTextField('name');
+      for (const page of sheets) name.addToPage(page, { x: 40, y: 440, width: 200, height: 24 });
+      form.createTextField('city').addToPage(sheets[0], { x: 40, y: 400, width: 200, height: 24 });
+      form.createCheckBox('agree').addToPage(sheets[0], { x: 40, y: 360, width: 20, height: 20 });
+      const size = form.createRadioGroup('size');
+      ['S', 'L'].forEach((o, i) => size.addOptionToPage(o, sheets[0], { x: 40 + i * 40, y: 320, width: 20, height: 20 }));
+      const file = path.join(docs, 'form.pdf');
+      fs.writeFileSync(file, await doc.save());
+      const before = fs.readFileSync(file);
+      const box = (name, i = 0) => `document.querySelectorAll('#doc .pv-form input')[${['name', 'city', 'agree', 'size'].indexOf(name) + i}]`;
+      const holds = () => main.js("[...document.querySelectorAll('#doc .pv-form input')].map((i) => (/radio|checkbox/.test(i.type) ? i.checked : i.value))");
+      const unsaved = () => main.js("!document.getElementById('btn-save').hidden");
+      try {
+        await main.js(`openPath(${JSON.stringify(file)})`);
+        await showing('form.pdf');
+        await main.until("document.querySelectorAll('#doc .pv-form input').length === 6", 'the fields of both pages');
+        assert(!(await unsaved()));
+
+        await main.click(box('name'));
+        await main.type('Jane Example');
+        assert(await unsaved(), 'before the field is left');
+        await main.click(box('city'));
+        await main.type('مدينة');
+        await main.click(box('agree'));
+        await main.click(box('size', 1));
+        assert.deepEqual(await holds(), ['Jane Example', 'مدينة', true, false, true, 'Jane Example'], 'the same field on the other page too');
+
+        // One at a time, to nothing left to save.
+        await main.key('Ctrl+z');
+        assert.deepEqual(await holds(), ['Jane Example', 'مدينة', true, false, false, 'Jane Example']);
+        for (let i = 0; i < 3; i++) await main.key('Ctrl+z');
+        assert.deepEqual(await holds(), ['', '', false, false, false, '']);
+        assert(!(await unsaved()));
+
+        await main.click(box('name'));
+        await main.type('Ada');
+        await main.click(box('city'));
+        await main.type('مدينة');
+        await main.click(box('agree'));
+        // Another file asks about them first.
+        await main.js('answer = false, questions = []');
+        await main.js(`openPath(${JSON.stringify(path.join(docs, 'paper.pdf'))})`);
+        assert.deepEqual(await main.js('questions'), ['You have filled in fields without saving. Discard them?']);
+        await showing('form.pdf');
+        await main.js('answer = true, questions = []');
+
+        saveAs('form filled.pdf');
+        await main.click('#btn-save');
+        await showing('form filled.pdf');
+        assert(!(await unsaved()));
+        await main.until("document.querySelectorAll('#doc .pv-form input').length === 6");
+        assert.deepEqual(await holds(), ['Ada', 'مدينة', true, false, false, 'Ada']);
+        assert(fs.readFileSync(file).equals(before), 'the original is as it was');
+
+        // Other programs find the values, and something to show in each field.
+        const saved = await PDFDocument.load(fs.readFileSync(path.join(docs, 'form filled.pdf')));
+        assert.equal(saved.getForm().getTextField('city').getText(), 'مدينة');
+        assert(saved.getForm().getCheckBox('agree').isChecked());
+        for (const f of saved.getForm().getFields()) for (const w of f.acroField.getWidgets()) assert(w.getAppearances()?.normal, `${f.getName()} has something to show`);
+
+        // Signed and filled in at once, in the filled copy.
+        await main.click(box('name'));
+        await main.type(' Lovelace');
+        const both = await addTextAndSave('form signed.pdf');
+        assert((await PDFDocument.load(both)).getForm().getTextField('name').getText().includes('Lovelace'));
+      } finally {
+        await open('paper.pdf');
+        for (const name of ['form.pdf', 'form filled.pdf', 'form signed.pdf']) fs.rmSync(path.join(docs, name), { force: true });
+      }
+    },
+
     'pages of a PDF are deleted, put back, and saved in a copy': async () => {
       const six = await sixPages();
       const before = fs.readFileSync(six);

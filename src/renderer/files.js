@@ -34,6 +34,7 @@ function updateTools() {
   $('btn-edit').hidden = !editable || state.data.length > FileTypes.EDIT_LIMIT;
   $('btn-diff').hidden = !file || kindOfChange(state.path) !== 'edited' || state.kind === 'media' || editActive();
   $('btn-diff').textContent = wantsDiff(state.path) ? 'Show file' : 'Show changes';
+  state.view?.form?.allow(showing() === 'file');
   $('btn-save').hidden = !can.save || !notSaved();
   $('btn-save').title = `${can.save} (Ctrl+S)`;
   $('btn-edit-save').hidden = !(file && editActive() && edit.files.get(state.path).dirty);

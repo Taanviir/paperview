@@ -107,6 +107,7 @@ async function readPages(bytes) {
 
 async function drawPdf(pdfjs, task, host, rotation) {
   const doc = await task.promise;
+  const form = pdfForm(pdfjs, doc);
   const stack = document.createElement('div');
   stack.className = 'pv-stack pv-pdf';
   const views = [];
@@ -169,17 +170,25 @@ async function drawPdf(pdfjs, task, host, rotation) {
 
   // A canvas of the page at res pixels per CSS pixel, or null if a newer drawing of it
   // took over.
-  async function paint(v, res) {
+  // apart: takes the drawings of the fields, which then aren't on the page's.
+  async function paint(v, res, apart) {
     v.task?.cancel();
     const vp = v.page.getViewport({ scale: PT * res, rotation: v.viewport.rotation });
     const canvas = document.createElement('canvas');
     canvas.width = Math.round(vp.width);
     canvas.height = Math.round(vp.height);
     v.res = res;
-    const task = (v.task = v.page.render({ canvas, viewport: vp }));
+    // The fields on the page are inputs over the drawing. On paper they're drawn, filled in.
+    const { ENABLE, ENABLE_FORMS, ENABLE_STORAGE } = pdfjs.AnnotationMode;
+    const annotationMode = !(await form.ready) ? ENABLE : apart ? ENABLE_FORMS : ENABLE_STORAGE;
+    if (v.res !== res || closed) return null;
+    const task = (v.task = v.page.render({ canvas, viewport: vp, annotationMode, annotationCanvasMap: annotationMode === ENABLE_FORMS ? apart : null }));
     try {
       await task.promise;
-      return v.task === task ? canvas : null;
+      if (apart) await v.fields;
+      if (v.task !== task) return null;
+      if (apart) form.dress(canvas, vp, apart);
+      return canvas;
     } catch (e) {
       if (e instanceof pdfjs.RenderingCancelledException) return null;
       if (v.task === task) v.res = 0;  // so it's tried again
@@ -203,7 +212,8 @@ async function drawPdf(pdfjs, task, host, rotation) {
   async function draw(v) {
     const res = atMost(v, devicePixelRatio * state.zoom);
     if (Math.abs(v.res - res) < 0.001) return line(v);
-    const canvas = await paint(v, res);
+    v.fields ||= form.addTo(v).catch(console.error);
+    const canvas = await paint(v, res, new Map());
     if (closed) return;
     if (canvas) {
       show(v, canvas);
@@ -284,6 +294,8 @@ async function drawPdf(pdfjs, task, host, rotation) {
   function afterPrint() {
     printing = false;
     blankFar(0);
+    // Those still there have the fields drawn on them.
+    form.ready.then((any) => any && !closed && near.forEach((v) => { v.res = 0; draw(v).catch(console.error); }));
   }
 
   // Compare and reading aloud need the text of every page in place, not just the drawn ones, and
@@ -340,6 +352,7 @@ async function drawPdf(pdfjs, task, host, rotation) {
     layOut: (i) => views[i].text || addTextLayer(views[i]),
     info,
     outline,
+    form,
     cleanup: () => {
       closed = true;
       seen.disconnect();
@@ -360,44 +373,52 @@ async function drawPdf(pdfjs, task, host, rotation) {
 
 const isLocked = (e) => e.name === 'EncryptedPDFError' || /encrypt/i.test(e.message);
 
-// Writes the items onto the original PDF, so its own text stays text. Each item goes in
-// as a picture at the spot it was shown, turned to match a rotated page.
+// Writes the items onto the original PDF, so its own text stays text, with its fields filled in.
 // comments: saves these instead, into a copy.
 async function savePdf(comments = null) {
-  const items = comments || state.stamps;
+  const items = comments || state.stamps, { form } = state.view, filled = !comments && form?.changed();
   if (state.selected) stopEditing(state.selected);
-  if (!items.length) return toast('Nothing to save yet. Add a signature or text first.');
-  const target = await window.api.saveDialog(withoutExt(state.path) + (comments ? ' (comments).pdf' : ' (signed).pdf'), 'pdf');
+  if (!items.length && !filled) return toast('Nothing to save yet. Add a signature or text, or fill in a field first.');
+  const target = await window.api.saveDialog(withoutExt(state.path) + (comments ? ' (comments).pdf' : items.length ? ' (signed).pdf' : ' (filled).pdf'), 'pdf');
   if (!target) return;
   try {
-    const lib = await import(NODE_MODULES + 'pdf-lib/dist/pdf-lib.esm.min.js');
-    const { PDFDocument, degrees } = lib;
-    const doc = await PDFDocument.load(state.data, { updateMetadata: false });
-    for (const s of items) {
-      const { page, viewport } = s.page.pdfView;
-      if (['highlight', 'note', 'area'].includes(s.kind)) {
-        doc.getPage(page.pageNumber - 1).node.addAnnot(doc.context.register(annotation(lib, doc, s, viewport)));
-        continue;
-      }
-      const { png, w, h } = s.kind === 'text' ? textToPng(s) : s;
-      const image = await doc.embedPng(DocxEdit.dataUrlBytes(png));
-      const at = PdfPlace.pdfPlacement({ x: s.x, y: s.y, w, h }, viewport, PT);
-      doc.getPage(page.pageNumber - 1).drawImage(image, {
-        x: at.x, y: at.y, width: at.width, height: at.height, rotate: degrees(at.rotation),
-      });
-    }
-    for (const p of state.rotation ? doc.getPages() : []) {
-      p.setRotation(degrees((p.getRotation().angle + state.rotation + 360) % 360));
-    }
-    await window.api.writeFile(target, await doc.save());
+    const bytes = filled ? await busy(form.save(state.data)) : state.data;
+    await window.api.writeFile(target, items.length || state.rotation ? await withItems(bytes, items) : bytes);
   } catch (e) {
     console.error(e);
     return toast(isLocked(e)
       ? 'This PDF is locked against changes. Use Export PDF to save a copy with your items.'
       : 'Saving failed: ' + e.message, 6000);
   }
-  if (!comments) state.stamps = [];
+  if (!comments) {
+    state.stamps = [];
+    form?.saved();
+  }
   updateTools();
   await openPath(target, false, 0);  // the turn is saved in the file now
   toast('Saved ' + baseName(target));
+}
+
+// Each item goes in as a picture at the spot it was shown, turned to match a rotated page.
+async function withItems(bytes, items) {
+  const lib = await import(NODE_MODULES + 'pdf-lib/dist/pdf-lib.esm.min.js');
+  const { PDFDocument, degrees } = lib;
+  const doc = await PDFDocument.load(bytes, { updateMetadata: false });
+  for (const s of items) {
+    const { page, viewport } = s.page.pdfView;
+    if (['highlight', 'note', 'area'].includes(s.kind)) {
+      doc.getPage(page.pageNumber - 1).node.addAnnot(doc.context.register(annotation(lib, doc, s, viewport)));
+      continue;
+    }
+    const { png, w, h } = s.kind === 'text' ? textToPng(s) : s;
+    const image = await doc.embedPng(DocxEdit.dataUrlBytes(png));
+    const at = PdfPlace.pdfPlacement({ x: s.x, y: s.y, w, h }, viewport, PT);
+    doc.getPage(page.pageNumber - 1).drawImage(image, {
+      x: at.x, y: at.y, width: at.width, height: at.height, rotate: degrees(at.rotation),
+    });
+  }
+  for (const p of state.rotation ? doc.getPages() : []) {
+    p.setRotation(degrees((p.getRotation().angle + state.rotation + 360) % 360));
+  }
+  return doc.save();
 }

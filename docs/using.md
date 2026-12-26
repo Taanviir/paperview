@@ -288,6 +288,16 @@ Select text in a PDF and press **Highlight** beside the selection. **Add note** 
 
 Save PDF writes them into the PDF as standard highlights and notes, so Edge, Acrobat and other readers show them too. Notes already in a PDF show when you rest the pointer on them.
 
+## Filling in forms (PDF)
+
+Fields that a PDF has for filling in are tinted blue. Click one and type, tick or pick; Tab goes to the next. Ctrl+Z takes back the last change, one field at a time once you've left it. A field that is on several pages is filled in on all of them.
+
+**Save** writes `name (filled).pdf`, and the original stays as it is. The fields stay fields, so you or others can change them later, in other programs too. You can also sign and fill in a form at once; the copy is then `name (signed).pdf`. Export PDF and Print put what you filled in on the page.
+
+Letters that the form's own font doesn't have, such as Arabic or Chinese in many forms, are saved with a picture of them, so that every program shows them. In a PDF that is locked but may be filled in, that picture can't be added, and some programs show those fields empty.
+
+Paperview doesn't run a form's scripts, so totals aren't added up and dates aren't checked. Buttons do nothing, and new fields can't be made. If a PDF is locked against filling in, its fields only show what they hold.
+
 ## Moving, turning, adding and deleting pages (PDF)
 
 Pick **Edit pages…** under **⋯** to see a PDF's pages as small pictures. Click a page to select it, Ctrl+click for more, or Shift+click for all up to there. Ctrl+A selects all pages and Esc none.
@@ -314,7 +324,7 @@ Click an item to select it, and press Delete or the × on it to remove it.
 | File type | Save | Export PDF |
 | --- | --- | --- |
 | Word document | **Save** writes `name (signed).docx`. The items go in as pictures that float over the page, so they stay put when the file is opened in Word. | Yes |
-| PDF | **Save** writes `name (signed).pdf`: the original PDF with the items drawn on, so its text stays selectable and searchable. With its pages edited, it writes `name (edited).pdf`. | Yes |
+| PDF | **Save** writes `name (signed).pdf`: the original PDF with the items drawn on, so its text stays selectable and searchable. With its fields filled in, it writes `name (filled).pdf`, and with its pages edited, `name (edited).pdf`. | Yes |
 | Image | **Save** writes `name (signed).png` (or .jpg/.webp to match the original) at the picture's full size. SVG drawings are saved as PNG at twice the size shown. | Yes |
 | Slides | No save of their own. Use Export PDF to keep a signed copy. | Yes |
 

@@ -14,6 +14,7 @@ async function present() {
   if (compare) await closeCompare();
   state.presenting = true;
   document.body.classList.add('presenting');
+  updateTools();
   closeFind();
   stopReading();
   fillScreen();
@@ -36,6 +37,7 @@ function endPresent() {
   if (!state.presenting) return;
   state.presenting = false;
   document.body.classList.remove('presenting');
+  updateTools();
   fillScreen();
   const page = visiblePage();
   fit();
