@@ -1,0 +1,229 @@
+/// The boxes of a HEIF file (ISO 14496-12 and 23008-12).
+namespace heic
+
+/// A property of an item. What does not change how it looks is `Other`.
+@derive(Copy)
+enum Prop {
+    Size { w: u64, h: u64 }
+    /// Where the decoder's settings are in the file.
+    Hevc { from: u64, to: u64 }
+    /// Quarter turns against the clock.
+    Turn { n: u8 }
+    /// Mirrored left to right when `across`, else top to bottom.
+    Mirror { across: bool }
+    Crop { c: Clap }
+    Tint { c: Colour }
+    Other
+}
+
+/// Width, height and the offset of the middle, each over its divisor.
+@derive(Copy)
+struct Clap { w: i64, h: i64, x: i64, x_by: i64, y: i64, y_by: i64 }
+
+struct Item {
+    id: u32
+    kind: u32
+    /// In the file, or in `idat` when `inside`.
+    parts: Vec<(u64, u64)> = []
+    inside: bool = false
+    props: Vec<u32> = []
+}
+
+struct Boxes {
+    items: Vec<Item> = []
+    props: Vec<Prop> = []
+    /// Tiles by the item made of them.
+    made_of: Vec<(u32, Vec<u32>)> = []
+    primary: u32 = 0
+    idat: (u64, u64)
+}
+
+const HVC1: u32 = 0x68766331
+const HEV1: u32 = 0x68657631
+/// Another item as it is, with its own turns on top.
+const SAME: u32 = 0x6964656e
+const GRID: u32 = 0x67726964
+
+/// More parts than this is not a photo.
+priv const MAX_PARTS: u64 = 200_000
+
+/// Reads big endian numbers up to `end`.
+@derive(Copy)
+struct Cursor { at: u64, end: u64 }
+
+fn Cursor.take(mut c: Cursor, d: [u8], n: u64) -> u64 fails { Error } {
+    if n > c.end - c.at { fail .Malformed }
+    let v: u64 = 0
+    for i in 0..n { v = (v << 8) | d[c.at + i].to_u64() }
+    c.at += n
+    v
+}
+
+fn Cursor.short(mut c: Cursor, d: [u8]) -> u32 fails { Error } { c.take(d, 4)?.to_u32() }
+
+/// The next box: its kind and what is inside. `.None` at the end. One that runs past the end is cut.
+fn Cursor.next(mut c: Cursor, d: [u8]) -> Option<(u32, Cursor)> fails { Error } {
+    if c.end - c.at < 8 { return .None }
+    let start = c.at
+    let len = c.take(d, 4)?
+    let kind = c.short(d)?
+    if len == 1 { len = c.take(d, 8)? }
+    if len == 0 || len > c.end - start { len = c.end - start }
+    if start + len < c.at { fail .Malformed }
+    let inside = Cursor { at: c.at, end: start + len }
+    c.at = start + len
+    .Some((kind, inside))
+}
+
+fn Boxes.read(d: [u8]) -> Boxes fails { Error } {
+    let c = Cursor { at: 0, end: d.len() }
+    while c.next(d)? is .Some(b) {
+        if b.0 == 0x6d657461 { return read_meta(d, b.1)? }
+    }
+    fail .Malformed
+}
+
+priv fn read_meta(d: [u8], body: Cursor) -> Boxes fails { Error } {
+    let f = Boxes { idat: (0, 0) }
+    let known = false
+    // Places are told by item, so items must be read first.
+    for round in 0..2 {
+        let c = body
+        let _ = c.take(d, 4)?
+        while c.next(d)? is .Some(b) {
+            let (kind, inside) = b
+            if round == 0 {
+                if kind == 0x69696e66 { f.read_items(d, inside)? }
+                if kind == 0x69646174 { f.idat = (inside.at, inside.end) }
+                if kind == 0x7069746d {
+                    let wide = inside.take(d, 4)? >> 24 != 0
+                    f.primary = inside.take(d, if wide { 4 } else { 2 })?.to_u32()
+                    known = true
+                }
+            } else {
+                if kind == 0x696c6f63 { f.read_places(d, inside)? }
+                if kind == 0x69726566 { f.read_links(d, inside)? }
+                if kind == 0x69707270 { f.read_props(d, inside)? }
+            }
+        }
+        if round == 0 { f.items.sort_by { a, b => a.id.cmp(b.id) } }
+    }
+    if !known { fail .Malformed }
+    f
+}
+
+fn Boxes.find(f: Boxes, id: u32) -> Option<u64> { (try f.items.view_of().binary_search_by { i => i.id.cmp(id) }).ok() }
+
+priv fn Boxes.read_items(mut f: Boxes, d: [u8], body: Cursor) fails { Error } {
+    let c = body
+    let version = c.take(d, 4)? >> 24
+    let _ = c.take(d, if version == 0 { 2 } else { 4 })?
+    while c.next(d)? is .Some(b) {
+        let (kind, e) = b
+        if kind != 0x696e6665 { continue }
+        let v = e.take(d, 4)? >> 24
+        if v < 2 { continue }
+        let id = e.take(d, if v == 2 { 2 } else { 4 })?.to_u32()
+        let _ = e.take(d, 2)?
+        f.items.push(Item { id, kind: e.short(d)? })
+    }
+}
+
+priv fn Boxes.read_places(mut f: Boxes, d: [u8], body: Cursor) fails { Error } {
+    let c = body
+    let version = c.take(d, 4)? >> 24
+    if version > 2 { fail .Unsupported }
+    let sizes = c.take(d, 2)?
+    let offset = sizes >> 12
+    let length = (sizes >> 8) & 15
+    let base = (sizes >> 4) & 15
+    let index = if version == 0 { 0 } else { sizes & 15 }
+    let count = c.take(d, if version < 2 { 2 } else { 4 })?
+    let total: u64 = 0
+    for _ in 0..count {
+        let id = c.take(d, if version < 2 { 2 } else { 4 })?.to_u32()
+        let method = if version > 0 { c.take(d, 2)? & 15 } else { 0 }
+        let source = c.take(d, 2)?
+        let start = c.take(d, base)?
+        let parts: Vec<(u64, u64)> = []
+        let n = c.take(d, 2)?
+        total += n
+        if total > MAX_PARTS { fail .TooLarge }
+        for _ in 0..n {
+            let _ = c.take(d, index)?
+            let from = c.take(d, offset)?
+            let len = c.take(d, length)?
+            let at = start.wrapping_add(from)
+            parts.push((at, if length == 0 || len == 0 { std.u64.MAX } else { len }))
+        }
+        if source != 0 || method > 1 { continue }
+        if f.find(id) is .Some(i) {
+            f.items[i].parts = parts
+            f.items[i].inside = method == 1
+        }
+    }
+}
+
+priv fn Boxes.read_links(mut f: Boxes, d: [u8], body: Cursor) fails { Error } {
+    let c = body
+    let wide: u64 = if c.take(d, 4)? >> 24 == 0 { 2 } else { 4 }
+    while c.next(d)? is .Some(b) {
+        let (kind, e) = b
+        if kind != 0x64696d67 { continue }
+        let from = e.take(d, wide)?.to_u32()
+        let to: Vec<u32> = []
+        for _ in 0..e.take(d, 2)? { to.push(e.take(d, wide)?.to_u32()) }
+        f.made_of.push((from, to))
+    }
+}
+
+priv fn Boxes.read_props(mut f: Boxes, d: [u8], body: Cursor) fails { Error } {
+    let c = body
+    while c.next(d)? is .Some(b) {
+        let (kind, e) = b
+        if kind == 0x6970636f {
+            while e.next(d)? is .Some(p) { f.props.push(read_prop(d, p.0, p.1)?) }
+        }
+        if kind == 0x69706d61 { f.read_uses(d, e)? }
+    }
+}
+
+priv fn Boxes.read_uses(mut f: Boxes, d: [u8], body: Cursor) fails { Error } {
+    let c = body
+    let head = c.take(d, 4)?
+    for _ in 0..c.take(d, 4)? {
+        let id = c.take(d, if head >> 24 == 0 { 2 } else { 4 })?.to_u32()
+        let found = f.find(id)
+        for _ in 0..c.take(d, 1)? {
+            let i = if head & 1 == 1 { c.take(d, 2)? & 0x7fff } else { c.take(d, 1)? & 0x7f }
+            if i == 0 { continue }
+            if found is .Some(k) { if f.items[k].props.len() < 256 { f.items[k].props.push(i.to_u32() - 1) } }
+        }
+    }
+}
+
+priv fn read_prop(d: [u8], kind: u32, body: Cursor) -> Prop fails { Error } {
+    let c = body
+    match kind {
+        0x69737065 => {
+            let _ = c.take(d, 4)?
+            Prop.Size { w: c.take(d, 4)?, h: c.take(d, 4)? }
+        }
+        0x68766343 => Prop.Hevc { from: c.at, to: c.end }
+        0x69726f74 => Prop.Turn { n: (c.take(d, 1)? & 3).to_u8() }
+        0x696d6972 => Prop.Mirror { across: c.take(d, 1)? & 1 == 1 }
+        0x636c6170 => {
+            let v: [i64; 8] = [0; 8]
+            for i in 0..8u64 { v[i] = if i == 4 || i == 6 { c.short(d)?.to_i32().to_i64() } else { c.short(d)?.to_i64() } }
+            if v[1] == 0 || v[3] == 0 || v[5] == 0 || v[7] == 0 { fail .Malformed }
+            Prop.Crop { c: Clap { w: v[0] / v[1], h: v[2] / v[3], x: v[4], x_by: v[5], y: v[6], y_by: v[7] } }
+        }
+        0x636f6c72 => {
+            if c.short(d)? != 0x6e636c78 { return .Other }
+            let _ = c.take(d, 4)?
+            let matrix = c.take(d, 2)?.to_u32()
+            Prop.Tint { c: Colour { matrix, full: c.take(d, 1)? >> 7 == 1 } }
+        }
+        _ => .Other
+    }
+}

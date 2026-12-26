@@ -1,0 +1,99 @@
+/// Slice headers (H.265 7.3.6).
+namespace heic
+
+@derive(Copy)
+struct Slice {
+    /// The number of the coding tree block it starts with, and of the one its segment starts with.
+    first: u64 = 0
+    segment: u64 = 0
+    dependent: bool = false
+    sao_y: bool = false
+    sao_c: bool = false
+    qp: i32 = 26
+    cb: i32 = 0
+    cr: i32 = 0
+    chroma_qp: bool = false
+    unfiltered: bool = false
+    beta: i32 = 0
+    tc: i32 = 0
+    across: bool = false
+}
+
+const IDR_LEADING: u32 = 19
+const IDR: u32 = 20
+
+/// Which picture parameter set a slice wants, and whether it starts a picture.
+fn slice_wants(d: [u8]) -> (u64, bool) fails { Error } {
+    let b = Bits { at: 16 }
+    let first = b.flag(d)
+    b.skip(d, 1)
+    let id = b.ue(d, 63)?.to_u64()
+    (id, first)
+}
+
+/// Reads a header and says where its data starts. `last` is the slice before, which a dependent segment goes on with.
+fn Slice.read(d: [u8], kind: u32, s: Sps, p: Pps, last: Slice) -> (Slice, u64) fails { Error } {
+    let b = Bits { at: 16 }
+    let first = b.flag(d)
+    b.skip(d, 1)
+    let _ = b.ue(d, 63)?
+    let dependent = false
+    let at: u64 = 0
+    if !first {
+        if p.dependent { dependent = b.flag(d) }
+        let round = (1u64 << s.ctb) - 1
+        let blocks = ((s.w + round) >> s.ctb) * ((s.h + round) >> s.ctb)
+        at = b.take(d, 64 - (blocks - 1).leading_zeros()).to_u64()
+        if at >= blocks { fail .Malformed }
+    }
+    let h = if dependent { last } else { Slice { first: at, qp: p.qp, unfiltered: p.unfiltered, beta: p.beta, tc: p.tc, across: p.across_slices } }
+    h.segment = at
+    h.dependent = dependent
+    if !dependent {
+        b.skip(d, p.extra_bits)
+        if b.ue(d, 2)? != 2 { fail .Unsupported }
+        if p.output_flag { b.skip(d, 1) }
+        if kind != IDR && kind != IDR_LEADING { skip_references(d, mut b, s)? }
+        if s.sao {
+            h.sao_y = b.flag(d)
+            if s.chroma != 0 { h.sao_c = b.flag(d) }
+        }
+        h.qp += b.se(d, 100)?
+        if h.qp > 51 || h.qp < -6 * (s.depth_y.to_i32() - 8) { fail .Malformed }
+        if p.slice_chroma_qp {
+            h.cb = b.se(d, 12)?
+            h.cr = b.se(d, 12)?
+        }
+        if p.chroma_qp_delta is .Some(_) { h.chroma_qp = b.flag(d) }
+        if p.may_override && b.flag(d) {
+            h.unfiltered = b.flag(d)
+            if !h.unfiltered {
+                h.beta = b.se(d, 6)? * 2
+                h.tc = b.se(d, 6)? * 2
+            }
+        }
+        if p.across_slices && (h.sao_y || h.sao_c || !h.unfiltered) { h.across = b.flag(d) }
+    }
+    if p.tiles is .Some(_) || p.wavefront {
+        let n = b.ue(d, 0x7fff_ffff)?.to_u64()
+        if n > 0 { b.skip(d, n * (b.ue(d, 31)?.to_u64() + 1)) }
+    }
+    if p.header_extension { b.skip(d, b.ue(d, 256)?.to_u64() * 8) }
+    if b.short { fail .Malformed }
+    (h, b.at / 8 + 1)
+}
+
+priv fn skip_references(d: [u8], mut b: Bits, s: Sps) fails { Error } {
+    b.skip(d, s.poc_bits)
+    let sets = s.ref_sets.len()
+    if !b.flag(d) { let _ = ref_set(d, mut b, s.ref_sets, sets, sets)? } else if sets > 1 { b.skip(d, 64 - (sets - 1).leading_zeros()) }
+    if s.long_refs is .Some(known) {
+        let from_sps = if known > 0 { b.ue(d, 32)? } else { 0 }
+        let own = b.ue(d, 32)?
+        for i in 0..from_sps + own {
+            if i >= from_sps { b.skip(d, s.poc_bits + 1) } else if known > 1 { b.skip(d, (32 - (known - 1).leading_zeros()).to_u64()) }
+            if b.flag(d) { let _ = b.ue(d, 0xffff_fffe)? }
+        }
+    }
+    if s.temporal_mvp { b.skip(d, 1) }
+}

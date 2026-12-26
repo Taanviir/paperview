@@ -107,6 +107,11 @@ pub fn load_image(path: str) -> image.Image needs { std.sys.Fs } fails { std.sys
 /// A picture as the file has it, and the tag that says which way up it goes.
 pub fn load_raw(path: str) -> (image.Image, u64) needs { std.sys.Fs } fails { std.sys.IoError, image.Error, svg.Error } {
     let bytes = std.sys.Fs.read_regular_bounded(path, MAX_PICTURE_FILE)?
+    if ext_of(path) == "heic" || ext_of(path) == "heif" {
+        let got: Option<heic.Photo> = try heic.decode(bytes.view_of())
+        let .Some(p) = std.mem.take(mut got) else { fail image.Error.Unsupported }
+        return (image.Image { w: p.w, h: p.h, pixels: std.mem.take(mut p.rgba) }, 1)
+    }
     if ext_of(path) == "svg" {
         let v = svg.probe_svg_viewport(bytes.view_of(), 0, 0)?
         let s = svg.render(bytes.view_of(), v.width, v.height)?

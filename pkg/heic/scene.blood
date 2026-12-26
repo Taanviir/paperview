@@ -1,0 +1,264 @@
+/// What a file shows: tiles on a canvas and how the canvas is turned.
+namespace heic
+
+/// An upright look at a canvas. Pixel `x`, `y` is pixel `at + x * right + y * down` of the canvas.
+@derive(Copy)
+struct View { w: i64, h: i64, at: i64 = 0, right: i64 = 1, down: i64 }
+
+struct Scene {
+    boxes: Boxes
+    w: u64
+    h: u64
+    view: View
+    /// Items, by rows, and the size each is meant to have.
+    tiles: Vec<u64>
+    columns: u64 = 1
+    tile_w: u64
+    tile_h: u64
+    colour: Option<Colour>
+}
+
+fn Scene.read(d: [u8]) -> Scene fails { Error } {
+    let f = Boxes.read(d)?
+    let .Some(i) = f.find(f.primary) else { fail .Malformed }
+    let outer: Vec<u64> = []
+    while f.items[i].kind == SAME {
+        if outer.len() == 8 { fail .Malformed }
+        outer.push(i)
+        i = f.source_of(i)?
+    }
+    let kind = f.items[i].kind
+    let s = Scene { w: 0, h: 0, view: View { w: 0, h: 0, down: 0 }, tiles: [], tile_w: 0, tile_h: 0, colour: f.colour_of(i), boxes: move f }
+    if kind == GRID {
+        s.lay_grid(d, i)?
+    } else if kind == HVC1 || kind == HEV1 {
+        let (w, h) = s.boxes.size_of(d, i)?
+        s.w = w
+        s.h = h
+        s.tile_w = w
+        s.tile_h = h
+        s.tiles.push(i)
+    } else {
+        fail .Unsupported
+    }
+    if s.w == 0 || s.h == 0 { fail .Malformed }
+    if s.w > MAX_PIXELS || s.h > MAX_PIXELS || s.w * s.h > MAX_PIXELS { fail .TooLarge }
+    s.view = s.boxes.turned(i, View { w: s.w.to_i64(), h: s.h.to_i64(), down: s.w.to_i64() })
+    outer.reverse()
+    for k in outer { s.view = s.boxes.turned(k, s.view) }
+    s
+}
+
+/// The size an item says it has, or else the one of its sequence.
+priv fn Boxes.size_of(f: Boxes, d: [u8], i: u64) -> (u64, u64) fails { Error } {
+    for k in f.items[i].props {
+        if f.props.get_view(k.to_u64()) is .Some(p) { if p is .Size { w, h } { return (w, h) } }
+    }
+    let h = Hevc.new()
+    let _ = f.configure(d, i, mut h)?
+    for s in h.sets {
+        if s is .Some(v) { return (v.w - v.left - v.right, v.h - v.top - v.bottom) }
+    }
+    fail .Malformed
+}
+
+priv fn Boxes.source_of(f: Boxes, i: u64) -> u64 fails { Error } {
+    for m in f.made_of {
+        if m.0 == f.items[i].id && m.1.len() > 0 { return f.find(m.1[0]) ?? fail .Malformed }
+    }
+    fail .Malformed
+}
+
+priv fn Boxes.colour_of(f: Boxes, i: u64) -> Option<Colour> {
+    for k in f.items[i].props {
+        if f.props.get_view(k.to_u64()) is .Some(p) { if p is .Tint { c } { return .Some(c) } }
+    }
+    .None
+}
+
+/// Crops, turns and mirrors in the order the file has them.
+fn Boxes.turned(f: Boxes, i: u64, from: View) -> View {
+    let v = from
+    for k in f.items[i].props {
+        let .Some(p) = f.props.get_view(k.to_u64()) else { continue }
+        match p {
+            .Turn { n } => for _ in 0..n { v = View { w: v.h, h: v.w, at: v.at + (v.w - 1) * v.right, right: v.down, down: 0 - v.right } }
+            .Mirror { across } => {
+                if across {
+                    v.at += (v.w - 1) * v.right
+                    v.right = 0 - v.right
+                } else {
+                    v.at += (v.h - 1) * v.down
+                    v.down = 0 - v.down
+                }
+            }
+            .Crop { c } => {
+                let (x, cw) = crop(v.w, c.w, c.x, c.x_by)
+                let (y, ch) = crop(v.h, c.h, c.y, c.y_by)
+                v = View { w: cw, h: ch, at: v.at + x * v.right + y * v.down, right: v.right, down: v.down }
+            }
+            _ => {}
+        }
+    }
+    v
+}
+
+/// The first sample and the count a crop of `keep` out of `n` leaves, with its middle moved by `off / by`.
+priv fn crop(n: i64, keep: i64, off: i64, by: i64) -> (i64, i64) {
+    if keep < 1 || keep >= n { return (0, n) }
+    let at = ((n - keep) * by + 2 * off) / (2 * by)
+    (std.num.clamp(at, 0, n - keep), keep)
+}
+
+priv fn Scene.lay_grid(mut s: Scene, d: [u8], i: u64) fails { Error } {
+    let g = s.boxes.bytes_of(d, i)
+    let c = Cursor { at: 1, end: g.len() }
+    if g.len() < 8 { fail .Malformed }
+    let wide: u64 = if c.take(g, 1)? & 1 == 1 { 4 } else { 2 }
+    let rows = c.take(g, 1)? + 1
+    s.columns = c.take(g, 1)? + 1
+    s.w = c.take(g, wide)?
+    s.h = c.take(g, wide)?
+    let work: u64 = 0
+    for m in s.boxes.made_of {
+        if m.0 != s.boxes.items[i].id { continue }
+        for id in m.1 {
+            if s.tiles.len() == rows * s.columns { break }
+            let .Some(k) = s.boxes.find(id) else { fail .Malformed }
+            if s.boxes.items[k].kind != HVC1 && s.boxes.items[k].kind != HEV1 { fail .Unsupported }
+            s.tiles.push(k)
+            work += s.boxes.weight(k, d.len())
+            if work > d.len() * 4 + 4_000_000 { fail .Malformed }
+        }
+        break
+    }
+    if s.tiles.len() == 0 { fail .Malformed }
+    let (w, h) = s.boxes.size_of(d, s.tiles[0])?
+    s.tile_w = w
+    s.tile_h = h
+    if w == 0 || h == 0 || w > MAX_PIXELS || h > MAX_PIXELS || w * s.columns < s.w || h * rows < s.h { fail .Malformed }
+    // Tiles wholly outside are not worth the time.
+    if w * (s.columns - 1) >= s.w || h * (rows - 1) >= s.h { fail .Malformed }
+}
+
+/// About how many bytes there are to go through for an item. Many tiles may share a big one.
+priv fn Boxes.weight(f: Boxes, i: u64, most: u64) -> u64 {
+    let sum = f.items[i].parts.len()
+    for p in f.items[i].parts { sum += std.num.min(p.1, most) }
+    for k in f.items[i].props {
+        if f.props.get_view(k.to_u64()) is .Some(p) { if p is .Hevc { from, to } { sum += to - from } }
+    }
+    sum
+}
+
+/// An item's bytes, as far as the file has them.
+priv fn Boxes.bytes_of(f: Boxes, d: [u8], i: u64) -> Vec<u8> {
+    let (from, to) = if f.items[i].inside { f.idat } else { (0u64, d.len()) }
+    let out: Vec<u8> = []
+    for p in f.items[i].parts {
+        if p.0 >= to - from { continue }
+        let at = from + p.0
+        let n = std.num.min(p.1, to - at)
+        if out.len() + n > d.len() { break }
+        out.push_bytes(d[at..at + n])
+    }
+    out
+}
+
+/// Feeds an item's parameter sets to a decoder. Answers how many bytes tell the length of a NAL unit.
+priv fn Boxes.configure(f: Boxes, d: [u8], i: u64, mut h: Hevc) -> u64 fails { Error } {
+    for k in f.items[i].props {
+        let .Some(p) = f.props.get_view(k.to_u64()) else { continue }
+        let .Hevc { from, to } = p else { continue }
+        let c = Cursor { at: from, end: to }
+        let _ = c.take(d, 21)?
+        let width = (c.take(d, 1)? & 3) + 1
+        for _ in 0..c.take(d, 1)? {
+            let _ = c.take(d, 1)?
+            for _ in 0..c.take(d, 2)? {
+                let n = c.take(d, 2)?
+                if n > c.end - c.at { fail .Malformed }
+                h.take(d[c.at..c.at + n])
+                c.at += n
+            }
+        }
+        return width
+    }
+    fail .Malformed
+}
+
+/// Decodes one tile.
+fn Scene.tile(s: Scene, d: [u8], i: u64) -> Tile fails { Error } {
+    let h = Hevc.new()
+    let width = s.boxes.configure(d, s.tiles[i], mut h)?
+    h.most = (s.tile_w + 64) * (s.tile_h + 64)
+    let data = s.boxes.bytes_of(d, s.tiles[i])
+    let c = Cursor { at: 0, end: data.len() }
+    while c.end - c.at > width {
+        let n = std.num.min(c.take(data, width)?, c.end - c.at)
+        h.take(data[c.at..c.at + n])
+        c.at += n
+    }
+    let f = (move h).finish()?
+    let colour = if s.colour is .None { s.boxes.colour_of(s.tiles[i]) } else { s.colour }
+    f.to_tile(colour, std.num.min(s.tile_w, s.w - i % s.columns * s.tile_w), std.num.min(s.tile_h, s.h - i / s.columns * s.tile_h))?
+}
+
+/// An empty canvas, black and opaque.
+priv fn Scene.blank(s: Scene) -> Vec<u8> {
+    let out = Vec.zeroed_u8(s.w * s.h * 4)
+    let i: u64 = 3
+    while i < out.len() {
+        out[i] = 255
+        i += 4
+    }
+    out
+}
+
+/// Puts a tile on the canvas, which is empty before the first.
+fn Scene.draw(s: Scene, mut canvas: Vec<u8>, i: u64, move t: Tile) {
+    if canvas.len() == 0 {
+        if t.w == s.w && t.h == s.h {
+            canvas = move t.rgba
+            return
+        }
+        canvas = s.blank()
+    }
+    let at = i / s.columns * s.tile_h * s.w + i % s.columns * s.tile_w
+    for v in 0..t.h { canvas.copy_from_slice((at + v * s.w) * 4, t.rgba, v * t.w * 4, t.w * 4) }
+}
+
+fn Scene.finish(s: Scene, move canvas: Vec<u8>) -> Photo {
+    let v = s.view
+    let (w, h) = (v.w.to_u64(), v.h.to_u64())
+    if v.at == 0 && v.right == 1 && v.down == s.w.to_i64() && v.w == v.down && h == s.h { return Photo { w: w.to_u32(), h: h.to_u32(), rgba: canvas } }
+    let out = Vec.zeroed_u8(w * h * 4)
+    // Small squares keep both sides of a quarter turn in the cache.
+    let y0: u64 = 0
+    while y0 < h {
+        let x0: u64 = 0
+        while x0 < w {
+            for y in y0..std.num.min(y0 + 16, h) { gather(mut out.items.slice_mut((y * w + x0) * 4, (y * w + std.num.min(x0 + 16, w)) * 4), canvas, v.at + y.to_i64() * v.down + x0.to_i64() * v.right, v.right) }
+            x0 += 16
+        }
+        y0 += 16
+    }
+    Photo { w: w.to_u32(), h: h.to_u32(), rgba: out }
+}
+
+@overflow(wrap)
+priv fn gather(mut to: [u8], from: [u8], at: i64, step: i64) {
+    let i: u64 = 0
+    let a = at
+    while i < to.len() {
+        let k = a.to_u64() * 4
+        let px: [u8] = from[k..k + 4]
+        let o = cut(mut to, i, i + 4)
+        o[0] = px[0]
+        o[1] = px[1]
+        o[2] = px[2]
+        o[3] = px[3]
+        a += step
+        i += 4
+    }
+}

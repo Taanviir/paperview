@@ -1,0 +1,204 @@
+/// Residuals: scaled levels back to samples (H.265 8.6.4).
+namespace heic
+
+/// 64 cos(j pi / 64) sqrt 2, as the standard rounds it.
+priv const WAVE: [i16; 33] = [
+    64, 90, 90, 90, 89, 88, 87, 85, 83, 82, 80, 78, 75, 73, 70, 67, 64,
+    61, 57, 54, 50, 46, 43, 38, 36, 31, 25, 22, 18, 13, 9, 4, 0,
+]
+priv const SINE: [i16; 16] = [29, 55, 74, 84, 74, 74, 0, -74, 84, -29, -74, 55, 55, -84, 74, -29]
+
+/// The matrices for 4, 8, 16 and 32 points and the sine one, with each two rows woven together so one
+/// multiply-add takes both. A matrix of `n` points starts at `waves_at`.
+fn waves() -> Vec<i16> {
+    let out: Vec<i16> = []
+    for log2 in 2..6u64 {
+        let n = 1u64 << log2
+        let k: u64 = 0
+        while k < n {
+            for x in 0..n {
+                out.push(wave((2 * x + 1) * k * (32 >> log2)))
+                out.push(wave((2 * x + 1) * (k + 1) * (32 >> log2)))
+            }
+            k += 2
+        }
+    }
+    for k in [0u64, 2] {
+        for x in 0..4u64 {
+            out.push(SINE[k * 4 + x])
+            out.push(SINE[k * 4 + 4 + x])
+        }
+    }
+    out
+}
+
+priv fn wave(j: u64) -> i16 {
+    let a = j % 128
+    if a > 64 { a = 128 - a }
+    if a > 32 { 0 - WAVE[64 - a] } else { WAVE[a] }
+}
+
+priv const SINE_AT: u64 = 1360
+
+@inline
+@overflow(wrap)
+priv fn waves_at(log2: u64) -> u64 { ((1u64 << (2 * log2)) - 16) / 3 }
+
+/// Turns the levels in `coef` into residuals in `res`, both `1 << log2` wide. Rows of `coef` are woven in
+/// pairs like the matrices. Nothing past column `right` or row `low` is set. Leaves `coef` clear.
+@overflow(wrap)
+fn inverse(mut coef: [i16], mut mid: [i32], mut res: [i16], waves: [i16], log2: u64, right: u64, low: u64, sine: bool, depth: i32) {
+    let n = 1u64 << log2
+    let shift = 20 - depth
+    let m = waves[if sine { SINE_AT } else { waves_at(log2) }..]
+    if log2 == 2 { inverse_4(coef, mut mid, mut res, m, shift) } else { inverse_n(coef, mut mid, mut res, m, n, right, low, shift) }
+    clear(mut coef, n, low)
+}
+
+@inline
+@overflow(wrap)
+fn clear(mut coef: [i16], n: u64, low: u64) {
+    let end = ((low | 1) + 1) * n
+    let i: u64 = 0
+    let zero = std.simd.i16x8.splat(0)
+    while i < end {
+        std.simd.i16x8.store_slice(zero, mut coef, i)
+        i += 8
+    }
+}
+
+/// Residuals that are all the same, which is what a lone first level gives.
+@overflow(wrap)
+fn inverse_flat(mut coef: [i16], mut res: [i16], n: u64, depth: i32) {
+    let shift = 20 - depth
+    let v = (((coef[0].to_i32() * 64 + 64) >> 7) * 64 + (1i32 << (shift - 1))) >> shift
+    coef[0] = 0
+    let all = std.simd.i16x8.splat(v.to_i16())
+    let i: u64 = 0
+    while i < n * n {
+        std.simd.i16x8.store_slice(all, mut res, i)
+        i += 8
+    }
+}
+
+/// Two values over and over.
+@inline(always)
+@overflow(wrap)
+priv fn pair_16(a: i16, b: i16) -> simd<i16, 16> { std.simd.i16x16.from_array([a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b]) }
+
+@overflow(wrap)
+priv fn inverse_4(coef: [i16], mut mid: [i32], mut res: [i16], m: [i16], shift: i32) {
+    let c0 = std.simd.i16x8.load_slice(coef, 0)
+    let c1 = std.simd.i16x8.load_slice(coef, 8)
+    let round = std.simd.i32x4.splat(64)
+    for y in 0..4u64 {
+        let a = m[y * 2]
+        let b = m[y * 2 + 1]
+        let e = m[y * 2 + 8]
+        let f = m[y * 2 + 9]
+        let v = std.simd.i16x8.madd(c0, std.simd.i16x8.from_array([a, b, a, b, a, b, a, b])) + std.simd.i16x8.madd(c1, std.simd.i16x8.from_array([e, f, e, f, e, f, e, f]))
+        std.simd.i32x4.store_slice(std.simd.i32x4.clamp((v + round) >> std.simd.i32x4.splat(7), -32768, 32767), mut mid, y * 4)
+    }
+    let m0 = std.simd.i16x8.load_slice(m, 0)
+    let m1 = std.simd.i16x8.load_slice(m, 8)
+    let add = std.simd.i32x4.splat(1i32 << (shift - 1))
+    let by = std.simd.i32x4.splat(shift)
+    for y in 0..4u64 {
+        let a = mid[y * 4].to_i16()
+        let b = mid[y * 4 + 1].to_i16()
+        let e = mid[y * 4 + 2].to_i16()
+        let f = mid[y * 4 + 3].to_i16()
+        let v = std.simd.i16x8.madd(m0, std.simd.i16x8.from_array([a, b, a, b, a, b, a, b])) + std.simd.i16x8.madd(m1, std.simd.i16x8.from_array([e, f, e, f, e, f, e, f]))
+        let r = std.simd.i32x4.to_array((v + add) >> by)
+        let to = cut(mut res, y * 4, y * 4 + 4)
+        for i in 0..4u64 { to[i] = r[i].to_i16() }
+    }
+}
+
+@overflow(wrap)
+priv fn inverse_n(coef: [i16], mut mid: [i32], mut res: [i16], m: [i16], n: u64, right: u64, low: u64, shift: i32) {
+    let round = std.simd.i32x8.splat(64)
+    let seven = std.simd.i32x8.splat(7)
+    for y in 0..n {
+        let x: u64 = 0
+        while x <= right {
+            let sum = round
+            let k: u64 = 0
+            while k <= low {
+                let w = k * n + y * 2
+                sum = sum + std.simd.i16x16.madd(std.simd.i16x16.load_slice(coef, k * n + x * 2), pair_16(m[w], m[w + 1]))
+                k += 2
+            }
+            std.simd.i32x8.store_slice(std.simd.i32x8.clamp(sum >> seven, -32768, 32767), mut mid, y * n + x)
+            x += 8
+        }
+    }
+    let add = std.simd.i32x8.splat(1i32 << (shift - 1))
+    let by = std.simd.i32x8.splat(shift)
+    for y in 0..n {
+        let x: u64 = 0
+        while x < n {
+            let sum = add
+            let k: u64 = 0
+            while k <= right {
+                let p = pair_16(mid[y * n + k].to_i16(), mid[y * n + k + 1].to_i16())
+                sum = sum + std.simd.i16x16.madd(std.simd.i16x16.load_slice(m, k * n + x * 2), p)
+                k += 2
+            }
+            let r = std.simd.i32x8.to_array(sum >> by)
+            let to = cut(mut res, y * n + x, y * n + x + 8)
+            for i in 0..8u64 { to[i] = r[i].to_i16() }
+            x += 8
+        }
+    }
+}
+
+/// Levels that skip the transform, or are the residuals themselves when `b` is a bypass. `turn` rotates the
+/// block by half a turn; `sum` adds them up along a direction, 1 to the right and 2 downwards.
+@overflow(wrap)
+fn untransformed(mut coef: [i16], mut res: [i16], b: Block, turn: bool, sum: u64, depth: i32) {
+    let n = 1u64 << b.log2
+    let up = 5 + b.log2.to_i32()
+    let shift = 20 - depth
+    for y in 0..n {
+        for x in 0..n {
+            let at = (y & ~1u64) * n + x * 2 + (y & 1)
+            let v = coef[at].to_i32()
+            if !b.bypass { v = ((v << up) + (1i32 << (shift - 1))) >> shift }
+            res[if turn { n * n - 1 - (y * n + x) } else { y * n + x }] = v.to_i16()
+        }
+    }
+    if sum == 1 {
+        for i in 0..n * n {
+            if i % n != 0 { res[i] += res[i - 1] }
+        }
+    }
+    if sum == 2 {
+        for i in n..n * n { res[i] += res[i - n] }
+    }
+    clear(mut coef, n, n - 1)
+}
+
+/// Adds residuals to a block of samples.
+@overflow(wrap)
+fn add_block(mut plane: [i16], at: u64, stride: u64, res: [i16], n: u64, top: i16) {
+    if n == 4 {
+        for y in 0..4u64 {
+            let row = cut(mut plane, at + y * stride, at + y * stride + 4)
+            let r: [i16] = res[y * 4..y * 4 + 4]
+            for x in 0..4u64 { row[x] = std.num.clamp(row[x].to_i32() + r[x].to_i32(), 0, top.to_i32()).to_i16() }
+        }
+        return
+    }
+    let zero = std.simd.i16x8.splat(0)
+    let most = std.simd.i16x8.splat(top)
+    for y in 0..n {
+        let x: u64 = 0
+        let to = at + y * stride
+        while x < n {
+            let v = std.simd.i16x8.sat_add(std.simd.i16x8.load_slice(plane, to + x), std.simd.i16x8.load_slice(res, y * n + x))
+            std.simd.i16x8.store_slice(std.simd.i16x8.min(std.simd.i16x8.max(v, zero), most), mut plane, to + x)
+            x += 8
+        }
+    }
+}

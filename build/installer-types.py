@@ -5,7 +5,7 @@ APP, C = "Paperview Blood", "Software\\Classes"
 TYPES = {
     "word": {"docx": "Word Document"}, "pdf": {"pdf": "PDF Document"}, "slides": {"pptx": "PowerPoint Presentation"},
     "sheet": {"xlsx": "Excel Workbook", "xlsm": "Excel Macro-Enabled Workbook", "xls": "Excel 97-2003 Workbook", "ods": "OpenDocument Spreadsheet", "csv": "CSV File", "tsv": "TSV File"},
-    "image": {"png": "PNG Image", "jpg": "JPEG Image", "jpeg": "JPEG Image", "gif": "GIF Image", "webp": "WebP Image", "bmp": "Bitmap Image", "avif": "AVIF Image", "svg": "SVG Drawing", "ico": "Icon"},
+    "image": {"png": "PNG Image", "jpg": "JPEG Image", "jpeg": "JPEG Image", "gif": "GIF Image", "webp": "WebP Image", "bmp": "Bitmap Image", "avif": "AVIF Image", "heic": "HEIC Image", "heif": "HEIF Image", "svg": "SVG Drawing", "ico": "Icon"},
     "mail": {"eml": "Email", "msg": "Outlook Email"}, "archive": {"zip": "ZIP File"},
     "text": {"txt": "Text Document", "md": "Markdown File", "markdown": "Markdown File", "log": "Log File"},
     "code": {"html": "HTML Document", "htm": "HTML Document", "xml": "XML File", "json": "JSON File", "yaml": "YAML File", "yml": "YAML File", "ini": "Settings File"},

@@ -1,0 +1,118 @@
+namespace heic
+
+@overflow(wrap)
+priv fn hash_of(d: [u8]) -> u64 {
+    let h: u64 = 0xcbf2_9ce4_8422_2325
+    for b in d { h = (h ^ b.to_u64()) * 0x100_0000_01b3 }
+    h
+}
+
+test "photos of each kind decode to the pixels libheif gives" {
+    assert hash_of(decode(TURNED)?.rgba) == TURNED_HASH
+    assert hash_of(decode(FULL)?.rgba) == FULL_HASH
+    assert hash_of(decode(DEEP)?.rgba) == DEEP_HASH
+    assert hash_of(decode(GREY)?.rgba) == GREY_HASH
+    assert hash_of(decode(TILED)?.rgba) == TILED_HASH
+}
+
+test "tasks give the same pixels" {
+    provide { std.tasks.PoolTasks } {
+        assert hash_of(decode_with_tasks(TILED)?.rgba) == TILED_HASH
+    }
+}
+
+test "the size is the one of the upright photo" {
+    let (w, h) = size(TURNED)?
+    assert w == 34 && h == 48
+    let p = decode(TURNED)?
+    assert p.w == 34 && p.h == 48 && p.rgba.len() == 34 * 48 * 4
+    let (gw, gh) = size(TILED)?
+    assert gw == 100 && gh == 60
+}
+
+test "a cut grid keeps the tile it has" {
+    let whole = decode(TILED)?
+    let cut = decode(TILED[0..TILED.len() - 200])?
+    assert cut.rgba.len() == whole.rgba.len()
+    // Mirrored, so the first tile is on the right.
+    let row: u64 = 100 * 4
+    assert std.bytes.eq(cut.rgba.view_of()[row - 64 * 4..row], whole.rgba.view_of()[row - 64 * 4..row])
+}
+
+test "what is not a photo is refused" {
+    assert (try decode([])) is .Err(.Malformed)
+    assert (try size(TILED[0..100])) is .Err(.Malformed)
+    let other = std.slice.to_vec(GREY)
+    let at = std.bytes.find(other, 0, other.len(), "hvc1Image")
+    if at == other.len() { at = std.bytes.find(other, 0, other.len(), "hvc1\0") }
+    other[at] = 'a'
+    assert (try decode(other)) is .Err(.Unsupported)
+}
+
+test "a photo that says it is huge is refused before anything is allocated" {
+    let d = std.slice.to_vec(GREY)
+    let at = std.bytes.find(d, 0, d.len(), "ispe") + 8
+    for i in 0..8u64 { d[at + i] = 0x7f }
+    assert (try size(d)) is .Err(.TooLarge)
+    assert (try decode(d)) is .Err(.TooLarge)
+}
+
+test "damage anywhere never traps" {
+    let seed: u64 = 7
+    let shown: u64 = 0
+    for round in 0..300u64 {
+        let from: [u8] = if round % 3 == 0 { TILED } else if round % 3 == 1 { DEEP } else { FULL }
+        let d = std.slice.to_vec(from)
+        for _ in 0..4 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            let i = (seed >> 33) % d.len()
+            d[i] ^= 1u8 << ((seed >> 20) & 7).to_u8()
+        }
+        if round % 5 == 0 { d.truncate((seed >> 33) % d.len()) }
+        if (try decode(d)) is .Ok(p) {
+            if p.rgba.len() == p.w.to_u64() * p.h.to_u64() * 4 { shown += 1 }
+        }
+    }
+    assert shown > 100
+}
+
+test "crops keep the middle and follow the turns" {
+    assert crop(120, 60, 0, 1) == (30, 60)
+    assert crop(120, 51, -11, 1) == (23, 51)
+    assert crop(10, 20, 0, 1) == (0, 10)
+    assert crop(10, 4, 1000, 1) == (6, 4)
+    let c = Clap { w: 2, h: 1, x: 0, x_by: 1, y: 0, y_by: 1 }
+    let f = Boxes { idat: (0, 0), items: [Item { id: 1, kind: HVC1, props: [0, 1] }], props: [.Turn { n: 1 }, .Crop { c }] }
+    // Three by four turned left: its first row is the last column, downwards.
+    let v = f.turned(0, View { w: 3, h: 4, down: 3 })
+    assert v.w == 2 && v.h == 1 && v.at == 4 && v.right == 3 && v.down == -1
+}
+
+test "bytes that keep start codes away are dropped" {
+    let d = unescape([1, 0, 0, 3, 1, 0, 0, 3, 0, 0, 3, 2, 0, 0, 4])
+    assert std.bytes.eq(d, [1u8, 0, 0, 1, 0, 0, 0, 0, 2, 0, 0, 4])
+}
+
+test "a reference set told from another keeps its order" {
+    // Minus one and minus two, then each one further back and a new one at minus one.
+    let first: Vec<Vec<i32>> = [[-1, -2]]
+    let b = Bits { at: 0 }
+    assert ref_set([0b1_1_1_1_1_1_00], mut b, first, 1, 2)? == [-1, -2, -3]
+}
+
+test "the flat residual is what the whole transform gives" {
+    let w = waves()
+    for log2 in 3..6u64 {
+        let n = 1u64 << log2
+        let coef: Vec<i16> = Vec.filled(1024, 0)
+        let mid: Vec<i32> = Vec.filled(1024, 0)
+        let a: Vec<i16> = Vec.filled(1024, 0)
+        let b: Vec<i16> = Vec.filled(1024, 0)
+        coef[0] = -777
+        inverse(mut coef, mut mid, mut a, w, log2, 3, 3, false, 8)
+        assert coef[0] == 0
+        coef[0] = -777
+        inverse_flat(mut coef, mut b, n, 8)
+        for i in 0..n * n { assert a[i] == b[i] }
+    }
+}

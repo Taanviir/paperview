@@ -1,0 +1,76 @@
+/// Bits of a parameter set or slice header.
+namespace heic
+
+/// Drops the third byte of every 00 00 03.
+fn unescape(d: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(d.len())
+    let from: u64 = 0
+    let at: u64 = 0
+    while at + 2 < d.len() {
+        if d[at + 2] > 3 {
+            at += 3
+        } else if d[at] == 0 && d[at + 1] == 0 && d[at + 2] == 3 {
+            out.push_bytes(d[from..at + 2])
+            at += 3
+            from = at
+        } else {
+            at += 1
+        }
+    }
+    out.push_bytes(d[from..])
+    out
+}
+
+/// A stretch of `a` to write to.
+@inline
+fn cut<T>(mut a: [T], from: u64, to: u64) -> [T] { a[from..to] }
+
+/// Past the end it reads zeros and `short` becomes true.
+@derive(Copy)
+struct Bits { at: u64, short: bool = false }
+
+fn Bits.bit(mut b: Bits, d: [u8]) -> u32 {
+    let i = b.at / 8
+    if i >= d.len() {
+        b.short = true
+        return 0
+    }
+    let shift = (7 - b.at % 8).to_u8()
+    b.at += 1
+    (d[i] >> shift).to_u32() & 1
+}
+
+fn Bits.flag(mut b: Bits, d: [u8]) -> bool { b.bit(d) == 1 }
+
+fn Bits.take(mut b: Bits, d: [u8], n: u64) -> u32 {
+    let v: u32 = 0
+    for _ in 0..n { v = (v << 1) | b.bit(d) }
+    v
+}
+
+fn Bits.skip(mut b: Bits, d: [u8], n: u64) {
+    if n > d.len() * 8 - b.at {
+        b.at = d.len() * 8
+        b.short = true
+    } else {
+        b.at += n
+    }
+}
+
+/// An unsigned Exp-Golomb number of at most `most`.
+fn Bits.ue(mut b: Bits, d: [u8], most: u32) -> u32 fails { Error } {
+    let zeros: u64 = 0
+    while b.bit(d) == 0 {
+        zeros += 1
+        if zeros > 31 || b.short { fail .Malformed }
+    }
+    let v = (1u32 << zeros.to_u32()) - 1 + b.take(d, zeros)
+    if v > most { fail .Malformed }
+    v
+}
+
+fn Bits.se(mut b: Bits, d: [u8], most: i32) -> i32 fails { Error } {
+    let v = b.ue(d, most.to_u32() * 2)?
+    let half = ((v + 1) / 2).to_i32()
+    if v & 1 == 1 { half } else { 0 - half }
+}

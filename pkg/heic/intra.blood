@@ -1,0 +1,244 @@
+/// Intra prediction (H.265 8.4.4.2).
+namespace heic
+
+const PLANAR: u64 = 0
+const DC: u64 = 1
+const ACROSS: u64 = 10
+const DOWN: u64 = 26
+/// The corner's place in a line of neighbours. Those to the left run down from it, those above run up.
+priv const CORNER: u64 = 64
+
+/// By mode from 2.
+priv const ANGLES: [i64; 33] = [
+    32, 26, 21, 17, 13, 9, 5, 2, 0, -2, -5, -9, -13, -17, -21, -26, -32,
+    -26, -21, -17, -13, -9, -5, -2, 0, 2, 5, 9, 13, 17, 21, 26, 32,
+]
+/// 8192 by the angle, for modes 11 to 25.
+priv const BACK: [i64; 15] = [-4096, -1638, -910, -630, -482, -390, -315, -256, -315, -390, -482, -630, -910, -1638, -4096]
+
+/// Predicts the block of `1 << log2` samples at `x`, `y` of plane `c`.
+@overflow(wrap)
+fn Pic.predict(mut p: Pic, c: u64, x: u64, y: u64, log2: u64, mode: u64, bypass: bool) {
+    let n = 1u64 << log2
+    p.neighbours(c, x, y, n)
+    let smooth = c == 0 || p.sps.chroma == 3
+    let depth = p.depth(c)
+    if smooth && mode != DC && n > 4 && !p.sps.no_smoothing {
+        let off = std.num.min(if mode > DOWN { mode - DOWN } else { DOWN - mode }, if mode > ACROSS { mode - ACROSS } else { ACROSS - mode })
+        let least: u64 = if n == 8 { 7 } else if n == 16 { 1 } else { 0 }
+        if off > least { smooth_line(mut p.line, mut p.spare, n, p.sps.strong && c == 0 && n == 32, depth) }
+    }
+    let stride = p.strides[c]
+    let at = y * stride + x
+    let edges = c == 0 && n < 32
+    let plane = p.planes[c].view_of_mut()
+    if mode == PLANAR {
+        planar(mut plane, at, stride, p.line, log2)
+    } else if mode == DC {
+        level(mut plane, at, stride, p.line, log2, edges)
+    } else {
+        angular(mut plane, at, stride, p.line, mut p.spare, n, mode, edges && !(p.sps.rdpcm && bypass), depth)
+    }
+}
+
+/// Collects the neighbours in `p.line` and fills in those that are not there.
+@overflow(wrap)
+priv fn Pic.neighbours(mut p: Pic, c: u64, x: u64, y: u64, n: u64) {
+    let sx = if c == 0 { 0 } else { p.shift_x }
+    let sy = if c == 0 { 0 } else { p.shift_y }
+    let tall = 4u64 >> sy
+    let wide = 4u64 >> sx
+    let ux = (x << sx) >> 2
+    let uy = (y << sy) >> 2
+    let stride = p.strides[c]
+    let plane: [i16] = p.planes[c]
+    let line = std.mem.take(mut p.line)
+    let start = y * stride + x
+    let known: Option<i16> = .None
+    let missing: u64 = 0
+    let k = n * 2 / tall
+    while k > 0 {
+        k -= 1
+        let to = CORNER - (k + 1) * tall
+        if ux > 0 && p.is_done(ux - 1, uy + k) {
+            let from = start - 1 + k * tall * stride
+            for i in 0..tall { line[to + tall - 1 - i] = plane[from + i * stride] }
+            if known is .None { missing = to }
+            known = .Some(line[to + tall - 1])
+        } else if known is .Some(v) {
+            for i in 0..tall { line[to + i] = v }
+        }
+    }
+    if ux > 0 && uy > 0 && p.is_done(ux - 1, uy - 1) {
+        line[CORNER] = plane[start - stride - 1]
+        if known is .None { missing = CORNER }
+        known = .Some(line[CORNER])
+    } else if known is .Some(v) {
+        line[CORNER] = v
+    }
+    for i in 0..n * 2 / wide {
+        let to = CORNER + 1 + i * wide
+        if uy > 0 && p.is_done(ux + i, uy - 1) {
+            let from = start - stride + i * wide
+            for j in 0..wide { line[to + j] = plane[from + j] }
+            if known is .None { missing = to }
+            known = .Some(line[to + wide - 1])
+        } else if known is .Some(v) {
+            for j in 0..wide { line[to + j] = v }
+        }
+    }
+    let first = CORNER - n * 2
+    if known is .None {
+        let grey = (1i32 << (p.depth(c) - 1)).to_i16()
+        for i in first..=CORNER + n * 2 { line[i] = grey }
+    } else if missing > first {
+        for i in first..missing { line[i] = line[missing] }
+    }
+    p.line = line
+}
+
+@overflow(wrap)
+priv fn smooth_line(mut line: [i16], mut spare: [i16], n: u64, strong: bool, depth: i32) {
+    let a = CORNER - n * 2
+    let b = CORNER + n * 2
+    let low = line[a].to_i32()
+    let mid = line[CORNER].to_i32()
+    let high = line[b].to_i32()
+    let flat = 1i32 << (depth - 5)
+    if strong && (low + mid - 2 * line[CORNER - n].to_i32()).abs() < flat && (high + mid - 2 * line[CORNER + n].to_i32()).abs() < flat {
+        for i in 1..64u64 {
+            let k = i.to_i32()
+            line[CORNER - i] = (((64 - k) * mid + k * low + 32) >> 6).to_i16()
+            line[CORNER + i] = (((64 - k) * mid + k * high + 32) >> 6).to_i16()
+        }
+        return
+    }
+    let _ = std.slice.copy_from(mut spare[a..b + 1], line[a..b + 1])
+    let from: [i16] = spare[a..b + 1]
+    let to = cut(mut line, a, b + 1)
+    for i in 1..n * 4 { to[i] = (from[i - 1] + from[i] * 2 + from[i + 1] + 2) >> 2 }
+}
+
+@overflow(wrap)
+priv fn planar(mut plane: [i16], at: u64, stride: u64, line: [i16], log2: u64) {
+    let n = 1u64 << log2
+    let above = line[CORNER + 1..CORNER + 1 + n]
+    let right = line[CORNER + 1 + n].to_i32()
+    let below = line[CORNER - 1 - n].to_i32()
+    let shift = log2.to_i32() + 1
+    let size = n.to_i32()
+    for y in 0..n {
+        let row = cut(mut plane, at + y * stride, at + y * stride + n)
+        let left = line[CORNER - 1 - y].to_i32()
+        let down = y.to_i32() + 1
+        let base = down * below + size
+        for x in 0..n {
+            let k = x.to_i32() + 1
+            row[x] = (((size - k) * left + k * right + (size - down) * above[x].to_i32() + base) >> shift).to_i16()
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn level(mut plane: [i16], at: u64, stride: u64, line: [i16], log2: u64, edges: bool) {
+    let n = 1u64 << log2
+    let sum = n.to_i32()
+    for i in 1..=n { sum += line[CORNER + i].to_i32() + line[CORNER - i].to_i32() }
+    let v = (sum >> (log2.to_i32() + 1)).to_i16()
+    for y in 0..n {
+        let row = cut(mut plane, at + y * stride, at + y * stride + n)
+        for x in mut row { x = v }
+    }
+    if !edges { return }
+    plane[at] = (line[CORNER - 1] + 2 * v + line[CORNER + 1] + 2) >> 2
+    for i in 1..n {
+        plane[at + i] = (line[CORNER + 1 + i] + 3 * v + 2) >> 2
+        plane[at + i * stride] = (line[CORNER - 1 - i] + 3 * v + 2) >> 2
+    }
+}
+
+@overflow(wrap)
+priv fn angular(mut plane: [i16], at: u64, stride: u64, line: [i16], mut spare: [i16], n: u64, mode: u64, edges: bool, depth: i32) {
+    let angle = ANGLES[mode - 2]
+    let across = mode < 18
+    // The line the angle runs along, from the corner on, starts at 32.
+    let main = cut(mut spare, 0, 100)
+    let side: [i16; 33] = [0; 33]
+    if across {
+        for i in 0..=n * 2 { main[32 + i] = line[CORNER - i] }
+        for i in 0..=n { side[i] = line[CORNER + i] }
+    } else {
+        for i in 0..=n * 2 { main[32 + i] = line[CORNER + i] }
+        for i in 0..=n { side[i] = line[CORNER - i] }
+    }
+    if angle < 0 {
+        let back = BACK[mode - 11]
+        let k: i64 = -1
+        while k >= (n.to_i64() * angle) >> 5 {
+            main[(32 + k).to_u64()] = side[((k * back + 128) >> 8).to_u64()]
+            k -= 1
+        }
+    }
+    if !across {
+        let to = at
+        for y in 0..n {
+            let along = (y.to_i64() + 1) * angle
+            blend(mut plane[to..to + n], main[(33 + (along >> 5)).to_u64()..], (along & 31).to_i32(), depth)
+            to += stride
+        }
+        if mode == DOWN && edges {
+            for i in 0..n { plane[at + i * stride] = beside(line[CORNER + 1], line[CORNER - 1 - i], line[CORNER], depth) }
+        }
+        return
+    }
+    let turned: [i16; 1024] = [0; 1024]
+    for x in 0..n {
+        let along = (x.to_i64() + 1) * angle
+        blend(mut turned[x * n..x * n + n], main[(33 + (along >> 5)).to_u64()..], (along & 31).to_i32(), depth)
+    }
+    for y in 0..n {
+        let row = cut(mut plane, at + y * stride, at + y * stride + n)
+        for x in 0..n { row[x] = turned[((x * n) + y) & 1023] }
+    }
+    if mode == ACROSS && edges {
+        for i in 0..n { plane[at + i] = beside(line[CORNER - 1], line[CORNER + 1 + i], line[CORNER], depth) }
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn beside(v: i16, near: i16, corner: i16, depth: i32) -> i16 {
+    std.num.clamp(v.to_i32() + ((near.to_i32() - corner.to_i32()) >> 1), 0, (1i32 << depth) - 1).to_i16()
+}
+
+/// Mixes each sample of `from` with the next, `part` of 32 of it. Ten bits fit the short sums, twelve do not.
+@inline
+@overflow(wrap)
+priv fn blend(mut to: [i16], from: [i16], part: i32, depth: i32) {
+    let n = to.len()
+    if part == 0 {
+        let _ = std.slice.copy_from(mut to, from[..n])
+        return
+    }
+    let a: [i16] = from[..n]
+    let b: [i16] = from[1..n + 1]
+    if depth > 10 {
+        for x in 0..n { to[x] = (((32 - part) * a[x].to_i32() + part * b[x].to_i32() + 16) >> 5).to_i16() }
+        return
+    }
+    let f = part.to_i16()
+    if n == 4 {
+        for x in 0..4u64 { to[x] = a[x] + (((b[x] - a[x]) * f + 16) >> 5) }
+        return
+    }
+    let k = std.simd.i16x8.splat(f)
+    let round = std.simd.i16x8.splat(16)
+    let five = std.simd.i16x8.splat(5)
+    let x: u64 = 0
+    while x < n {
+        let v = std.simd.i16x8.load_slice(a, x)
+        let more = (std.simd.i16x8.load_slice(b, x) - v) * k + round
+        std.simd.i16x8.store_slice(v + (more >> five), mut to, x)
+        x += 8
+    }
+}

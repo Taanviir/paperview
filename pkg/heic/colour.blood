@@ -1,0 +1,146 @@
+/// Samples to RGB.
+namespace heic
+
+/// By the numbers of H.273.
+@derive(Copy)
+struct Colour { matrix: u32, full: bool }
+
+/// Weights in 16.16 for one picture.
+@derive(Copy)
+priv struct Weights { black: i32, grey: i32, y: i32, r_cr: i32, g_cb: i32, g_cr: i32, b_cb: i32 }
+
+priv const ONE: f64 = 65536.0
+
+priv fn Weights.of(c: Colour, depth_y: i32, depth_c: i32) -> Weights {
+    let share: (f64, f64) = match c.matrix {
+        1 => (0.2126, 0.0722)
+        4 => (0.30, 0.11)
+        7 => (0.212, 0.087)
+        9 | 10 => (0.2627, 0.0593)
+        _ => (0.299, 0.114)
+    }
+    let (kr, kb) = share
+    let kg = 1.0 - kr - kb
+    let top = (1i32 << depth_y) - 1
+    let unit = (1i32 << (depth_y - 8)).to_f64()
+    let y = if c.full { ONE * 255.0 / top.to_f64() } else { ONE * 255.0 / (219.0 * unit) }
+    let unit_c = (1i32 << (depth_c - 8)).to_f64()
+    let chroma = if c.full { ONE * 255.0 / ((1i32 << depth_c) - 1).to_f64() } else { ONE * 255.0 / (224.0 * unit_c) }
+    Weights {
+        black: if c.full { 0 } else { 16i32 << (depth_y - 8) }
+        grey: 1i32 << (depth_c - 1)
+        y: y.round().to_i32()
+        r_cr: (chroma * 2.0 * (1.0 - kr)).round().to_i32()
+        g_cb: (0.0 - chroma * 2.0 * kb * (1.0 - kb) / kg).round().to_i32()
+        g_cr: (0.0 - chroma * 2.0 * kr * (1.0 - kr) / kg).round().to_i32()
+        b_cb: (chroma * 2.0 * (1.0 - kb)).round().to_i32()
+    }
+}
+
+/// The RGBA of a tile, without the samples its sequence crops.
+struct Tile { w: u64, h: u64, rgba: Vec<u8> }
+
+/// Without `told` the sequence decides, and one that says nothing has the short range of video. Chroma samples are repeated, not smoothed, as libheif does. `wide` and `high` bound what is needed.
+fn Frame.to_tile(f: Frame, told: Option<Colour>, wide: u64, high: u64) -> Tile fails { Error } {
+    let c = told ?? f.sps.colour
+    if c.matrix == 8 || c.matrix == 11 || c.matrix == 14 { fail .Unsupported }
+    let depth = f.sps.depth_y.to_i32()
+    let k = Weights.of(c, depth, f.sps.depth_c.to_i32())
+    let w = std.num.min(f.sps.w - f.sps.left - f.sps.right, wide)
+    let h = std.num.min(f.sps.h - f.sps.top - f.sps.bottom, high)
+    let out = Vec.filled<u8>(w * h * 4, 255)
+    let shades: Vec<i32> = Vec.filled(w, 0)
+    let cb: Vec<i32> = Vec.filled(w, 0)
+    let cr: Vec<i32> = Vec.filled(w, 0)
+    for y in 0..h {
+        let at = (f.sps.top + y) * f.strides[0] + f.sps.left
+        widen(mut shades, f.planes[0][at..at + w], k.black)
+        let row: [u8] = out.items.slice_mut(y * w * 4, (y + 1) * w * 4)
+        if f.sps.chroma == 0 {
+            grey_row(mut row, shades, k.y)
+            continue
+        }
+        let from = ((f.sps.top + y) >> f.shift_y) * f.strides[1] + (f.sps.left >> f.shift_x)
+        let n = (w + f.shift_x) >> f.shift_x
+        if f.shift_x == 1 {
+            widen_twice(mut cb, f.planes[1][from..from + n], k.grey)
+            widen_twice(mut cr, f.planes[2][from..from + n], k.grey)
+        } else {
+            widen(mut cb, f.planes[1][from..from + n], k.grey)
+            widen(mut cr, f.planes[2][from..from + n], k.grey)
+        }
+        if c.matrix == 0 { plain_row(mut row, shades, cb, cr, k) } else { colour_row(mut row, shades, cb, cr, k) }
+    }
+    Tile { w, h, rgba: out }
+}
+
+@overflow(wrap)
+priv fn widen(mut to: [i32], from: [i16], less: i32) {
+    let n = to.len()
+    let a: [i16] = from[..n]
+    for i in 0..n { to[i] = a[i].to_i32() - less }
+}
+
+@overflow(wrap)
+priv fn widen_twice(mut to: [i32], from: [i16], less: i32) {
+    let n = to.len() / 2
+    let a: [i16] = from[..n]
+    let b = cut(mut to, 0, n * 2)
+    for i in 0..n {
+        let v = a[i].to_i32() - less
+        b[i * 2] = v
+        b[i * 2 + 1] = v
+    }
+    if to.len() % 2 == 1 { to[n * 2] = from[n].to_i32() - less }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn shade(v: i32) -> u32 { std.num.min(std.num.max((v + 32768) >> 16, 0), 255).to_u32() }
+
+@overflow(wrap)
+priv fn grey_row(mut to: [u8], y: [i32], k: i32) {
+    for i in 0..y.len() {
+        let v = shade(y[i] * k).to_u8()
+        to[i * 4] = v
+        to[i * 4 + 1] = v
+        to[i * 4 + 2] = v
+    }
+}
+
+/// Green, blue and red as they are.
+@overflow(wrap)
+priv fn plain_row(mut to: [u8], y: [i32], cb: [i32], cr: [i32], k: Weights) {
+    let up = k.grey - k.black
+    for i in 0..y.len() {
+        to[i * 4] = shade((cr[i] + up) * k.y).to_u8()
+        to[i * 4 + 1] = shade(y[i] * k.y).to_u8()
+        to[i * 4 + 2] = shade((cb[i] + up) * k.y).to_u8()
+    }
+}
+
+@overflow(wrap)
+priv fn colour_row(mut to: [u8], y: [i32], cb: [i32], cr: [i32], k: Weights) {
+    let n = y.len()
+    let half = std.simd.i32x8.splat(32768)
+    let down = std.simd.i32x8.splat(16)
+    let i: u64 = 0
+    while i + 8 <= n {
+        let l = std.simd.i32x8.load_slice(y, i) * std.simd.i32x8.splat(k.y) + half
+        let b = std.simd.i32x8.load_slice(cb, i)
+        let r = std.simd.i32x8.load_slice(cr, i)
+        let red = std.simd.i32x8.clamp((l + r * std.simd.i32x8.splat(k.r_cr)) >> down, 0, 255)
+        let green = std.simd.i32x8.clamp((l + b * std.simd.i32x8.splat(k.g_cb) + r * std.simd.i32x8.splat(k.g_cr)) >> down, 0, 255)
+        let blue = std.simd.i32x8.clamp((l + b * std.simd.i32x8.splat(k.b_cb)) >> down, 0, 255)
+        let all = red | (green << std.simd.i32x8.splat(8)) | (blue << down) | std.simd.i32x8.splat(-16777216)
+        std.simd.i32x8.store(all, mut to, i * 4)
+        i += 8
+    }
+    while i < n {
+        let l = y[i] * k.y
+        to[i * 4] = shade(l + cr[i] * k.r_cr).to_u8()
+        to[i * 4 + 1] = shade(l + cb[i] * k.g_cb + cr[i] * k.g_cr).to_u8()
+        to[i * 4 + 2] = shade(l + cb[i] * k.b_cb).to_u8()
+        i += 1
+    }
+}

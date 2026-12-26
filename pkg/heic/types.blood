@@ -1,0 +1,77 @@
+namespace heic
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// Nothing in the data could be decoded.
+    Malformed
+    Unsupported
+    /// The photo is past what this package will allocate.
+    TooLarge
+}
+
+/// An upright photo.
+pub struct Photo {
+    pub w: u32
+    pub h: u32
+    pub rgba: Vec<u8>
+}
+
+/// The most pixels a photo may have.
+pub const MAX_PIXELS: u64 = 210_000_000
+
+/// The size of the upright photo, without decoding it.
+pub fn size(data: [u8]) -> (u32, u32) fails { Error } {
+    let s = Scene.read(data)?
+    (s.view.w.to_u32(), s.view.h.to_u32())
+}
+
+/// Decodes the main photo of a file. Alpha pictures are ignored.
+pub fn decode(data: [u8]) -> Photo fails { Error } {
+    let s = Scene.read(data)?
+    let canvas: Vec<u8> = []
+    let drawn = Drawn {}
+    for i in 0..s.tiles.len() { drawn.add(mut canvas, s, i, try s.tile(data, i)) }
+    drawn.check()?
+    s.finish(move canvas)
+}
+
+/// As `decode`, with the tiles spread over the cores.
+pub fn decode_with_tasks(data: [u8]) -> Photo needs { std.tasks.Tasks } fails { Error } {
+    let s = Scene.read(data)?
+    let canvas: Vec<u8> = []
+    let drawn = Drawn {}
+    let at: u64 = 0
+    while at < s.tiles.len() {
+        let some: Vec<u64> = []
+        for i in at..std.num.min(at + BATCH, s.tiles.len()) { some.push(i) }
+        let parts = std.tasks.par_map_dynamic(some, 1) { i => try s.tile(data, i) }
+        for part in move parts {
+            drawn.add(mut canvas, s, at, move part)
+            at += 1
+        }
+    }
+    drawn.check()?
+    s.finish(move canvas)
+}
+
+/// How many decoded tiles may wait to be drawn.
+priv const BATCH: u64 = 64
+
+/// What became of the tiles. A photo with one good tile is worth showing.
+@derive(Copy)
+priv struct Drawn { any: bool = false, wrong: Option<Error> = .None }
+
+priv fn Drawn.add(mut g: Drawn, mut canvas: Vec<u8>, s: Scene, i: u64, move part: Result<Tile, Error>) {
+    match move part {
+        .Ok(t) => {
+            s.draw(mut canvas, i, move t)
+            g.any = true
+        }
+        .Err(e) => if g.wrong is .None || e == Error.Unsupported { g.wrong = .Some(e) }
+    }
+}
+
+priv fn Drawn.check(g: Drawn) fails { Error } {
+    let .Some(e) = g.wrong else { return }
+    if !g.any || e == Error.Unsupported { fail e }
+}

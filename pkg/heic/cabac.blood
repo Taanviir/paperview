@@ -1,0 +1,175 @@
+/// The arithmetic decoder of H.265 (9.3) and the statistics it starts an intra slice with.
+namespace heic
+
+const SAO_MERGE: u64 = 0
+const SAO_KIND: u64 = 1
+const SPLIT_CU: u64 = 2
+const BYPASS: u64 = 5
+const PART: u64 = 6
+const LUMA_KNOWN: u64 = 7
+const CHROMA_MODE: u64 = 8
+const SPLIT_TU: u64 = 9
+const CODED_Y: u64 = 12
+const CODED_C: u64 = 14
+const SKIP: u64 = 19
+const QP_DELTA: u64 = 21
+const LAST_X: u64 = 23
+const LAST_Y: u64 = 41
+const GROUP: u64 = 59
+const LEVEL: u64 = 63
+const OVER_1: u64 = 107
+const OVER_2: u64 = 131
+const CROSS: u64 = 137
+const CROSS_SIGN: u64 = 145
+const CHROMA_QP: u64 = 147
+const CHROMA_QP_INDEX: u64 = 148
+/// Four counters that follow how large levels are. They are kept and restored with the statistics.
+const RICE: u64 = 149
+const STATISTICS: u64 = 153
+
+priv const FIRST: [u8; 149] = [
+    153, 200, 139, 141, 157, 154, 184, 184, 63, 153, 138, 138, 111, 141, 94, 138, 182, 154, 154, 139, 139, 154, 154,
+    110, 110, 124, 125, 140, 153, 125, 127, 140, 109, 111, 143, 127, 111, 79, 108, 123, 63,
+    110, 110, 124, 125, 140, 153, 125, 127, 140, 109, 111, 143, 127, 111, 79, 108, 123, 63,
+    91, 171, 134, 141,
+    111, 111, 125, 110, 110, 94, 124, 108, 124, 107, 125, 141, 179, 153, 125, 107, 125, 141, 179, 153, 125,
+    107, 125, 141, 179, 153, 125, 140, 139, 182, 182, 152, 136, 152, 136, 153, 136, 139, 111, 136, 139, 111, 141, 111,
+    140, 92, 137, 138, 140, 152, 138, 139, 153, 74, 149, 92, 139, 107, 122, 152, 140, 179, 166, 182, 140, 227, 122, 197,
+    138, 153, 136, 167, 152, 152,
+    154, 154, 154, 154, 154, 154, 154, 154, 154, 154, 154, 154,
+]
+
+/// By state: the width of the unlikely part for each quarter of the range, the lowest first.
+priv const UNLIKELY: [u32; 64] = [
+    0xf0d0b080, 0xe3c5a780, 0xd8bb9e80, 0xcdb2967b, 0xc3a98e74, 0xb9a0876f, 0xaf988069, 0xa6907a64,
+    0x9e89745f, 0x96826e5a, 0x8e7b6855, 0x87756351, 0x806f5e4d, 0x7a695949, 0x74645545, 0x6e5f5042,
+    0x685a4c3e, 0x6356483b, 0x5e514538, 0x594d4135, 0x55493e33, 0x50453b30, 0x4c42382e, 0x483f352b,
+    0x453b3229, 0x41383027, 0x3e362d25, 0x3b332b23, 0x38302921, 0x352e2720, 0x322b251e, 0x3029231d,
+    0x2d27211b, 0x2b251f1a, 0x29231e18, 0x27211c17, 0x25201b16, 0x231e1a15, 0x211d1814, 0x1f1b1713,
+    0x1e1a1612, 0x1c191511, 0x1b171410, 0x1916130f, 0x1815120e, 0x1714110e, 0x1613100d, 0x15120f0c,
+    0x14110e0c, 0x13100e0b, 0x120f0d0b, 0x110f0c0a, 0x100e0c0a, 0x0f0d0b09, 0x0e0c0b09, 0x0e0c0a08,
+    0x0d0b0908, 0x0c0b0907, 0x0c0a0907, 0x0b0a0807, 0x0b090806, 0x0a090706, 0x09080706, 0x02020202,
+]
+priv const AFTER_UNLIKELY: [u8; 64] = [
+    0, 0, 1, 2, 2, 4, 4, 5, 6, 7, 8, 9, 9, 11, 11, 12, 13, 13, 15, 15, 16, 16, 18, 18, 19, 19, 21, 21, 22, 22, 23, 24,
+    24, 25, 26, 26, 27, 27, 28, 29, 29, 30, 30, 30, 31, 32, 32, 33, 33, 33, 34, 34, 35, 35, 35, 36, 36, 36, 37, 37, 37, 38, 38, 63,
+]
+
+fn first_statistics(mut cx: [u8], qp: i32) {
+    let q = std.num.clamp(qp, 0, 51)
+    for i in 0..FIRST.len() {
+        let v = FIRST[i].to_i32()
+        let state = std.num.clamp((((v >> 4) * 5 - 45) * q >> 4) + ((v & 15) << 3) - 16, 1, 126)
+        cx[i] = if state > 63 { (state - 64) * 2 + 1 } else { (63 - state) * 2 }.to_u8()
+    }
+    for i in RICE..STATISTICS { cx[i] = 0 }
+}
+
+/// `value` holds the nine bits the range is compared with and `spare` bits after them.
+@derive(Copy)
+struct Cabac { value: u64 = 0, range: u64 = 510, spare: u64 = 0, at: u64 = 0 }
+
+/// Reads from byte `at`. Past the end there are zeros.
+@overflow(wrap)
+fn Cabac.new(d: [u8], at: u64) -> Cabac {
+    let c = Cabac { at: at + 2 }
+    c.value = (byte_at(d, at) << 8) | byte_at(d, at + 1)
+    c.spare = 7
+    c
+}
+
+@inline
+priv fn byte_at(d: [u8], i: u64) -> u64 { if i < d.len() { d[i].to_u64() } else { 0 } }
+
+@inline(never)
+@overflow(wrap)
+fn Cabac.fill(mut c: Cabac, d: [u8]) {
+    let i = c.at
+    if i + 4 <= d.len() {
+        c.value = (c.value << 32) | (d[i].to_u64() << 24) | (d[i + 1].to_u64() << 16) | (d[i + 2].to_u64() << 8) | d[i + 3].to_u64()
+    } else {
+        for k in 0..4u64 { c.value = (c.value << 8) | byte_at(d, i + k) }
+    }
+    c.at = i + 4
+    c.spare += 32
+}
+
+/// Decodes one bit with the statistics in `cx[i]`.
+@inline(always)
+@overflow(wrap)
+fn Cabac.bit(mut c: Cabac, d: [u8], mut cx: [u8], i: u64) -> u64 {
+    if c.spare < 8 { c.fill(d) }
+    let s = cx[i].to_u64()
+    let state = (s >> 1) & 63
+    let part = (UNLIKELY[state] >> ((c.range >> 3) & 24).to_u32()).to_u64() & 255
+    let likely = c.range - part
+    let edge = likely << c.spare
+    if c.value < edge {
+        if state < 62 { cx[i] = (s + 2).to_u8() }
+        let n = (likely >> 8) ^ 1
+        c.range = likely << n
+        c.spare -= n
+        s & 1
+    } else {
+        c.value -= edge
+        let n = part.leading_zeros() - 55
+        c.range = part << n
+        c.spare -= n
+        let swap = if state == 0 { 1u64 } else { 0 }
+        cx[i] = (AFTER_UNLIKELY[state] << 1) | ((s & 1) ^ swap).to_u8()
+        (s & 1) ^ 1
+    }
+}
+
+/// Reads up to sixteen even bits.
+@inline
+@overflow(wrap)
+fn Cabac.even(mut c: Cabac, d: [u8], n: u64) -> u64 {
+    if c.spare < 24 { c.fill(d) }
+    let v: u64 = 0
+    for _ in 0..n {
+        c.spare -= 1
+        let edge = c.range << c.spare
+        let on = c.value >= edge
+        v = (v << 1) | if on { 1 } else { 0 }
+        if on { c.value -= edge }
+    }
+    v
+}
+
+/// The bit that ends a slice, a tile or a row, or starts raw samples.
+@overflow(wrap)
+fn Cabac.ends(mut c: Cabac, d: [u8]) -> bool {
+    if c.spare < 8 { c.fill(d) }
+    c.range -= 2
+    let edge = c.range << c.spare
+    if c.value >= edge { return true }
+    if c.range < 256 {
+        c.range <<= 1
+        c.spare -= 1
+    }
+    false
+}
+
+/// The byte after the ones read so far.
+fn Cabac.next_byte(c: Cabac) -> u64 { c.at - c.spare / 8 }
+
+/// A level past what the flags could tell (9.3.3.11). Nothing valid needs more than 32 bits.
+@inline
+@overflow(wrap)
+fn Cabac.rest(mut c: Cabac, d: [u8], rice: u64) -> u64 {
+    let ones: u64 = 0
+    while c.even(d, 1) == 1 {
+        ones += 1
+        if ones == 20 { break }
+    }
+    if ones <= 3 { return (ones << rice) + c.even(d, rice) }
+    let more = ones - 3
+    let v = ((1u64 << more) + 2) << rice
+    let n = more + rice
+    if n > 16 {
+        v += c.even(d, n - 16) << 16
+        n = 16
+    }
+    v + c.even(d, n)
+}
