@@ -726,7 +726,7 @@ function setSidebarWidth(w, keep = true) {
 })();
 
 function confirmDiscard() {
-  return !notSaved() || confirm(pageTools.gone.size ? 'You have deleted pages without saving. Put them back?' : 'You have added items that are not saved. Discard them?');
+  return !notSaved() || confirm(pagesChanged() ? 'You have changed pages without saving. Discard the changes?' : 'You have added items that are not saved. Discard them?');
 }
 
 const openPicker = () => window.api.showPicker(listDir());

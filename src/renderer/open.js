@@ -13,7 +13,7 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   if (!path || !confirmDiscard()) return;
   const kind = kindOf(path);
   const seq = ++openSeq;
-  const discarded = new Set(state.stamps), deleted = pageTools.gone.size;
+  const discarded = new Set(state.stamps), edits = pageTools.undo.length;
   const change = kindOfChange(path), diff = change === 'deleted' || wantsDiff(path);
   let bytes, ready;
   try {
@@ -47,7 +47,7 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
       return false;
     }
   }
-  const placedMeanwhile = state.stamps.some((s) => !discarded.has(s)) || pageTools.gone.size > deleted;
+  const placedMeanwhile = state.stamps.some((s) => !discarded.has(s)) || pageTools.undo.length > edits;
   if (seq !== openSeq || (placedMeanwhile && !confirmDiscard())) {
     stage.remove();
     cleanup?.();

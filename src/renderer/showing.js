@@ -7,7 +7,7 @@ const SHOWS = [
   ['comparison', () => Boolean(compare)],
   ['editor', () => edit.files.has(state.path)],
   ['changes', () => Boolean(state.view?.changes)],  // a file beside what it was
-  ['pages', () => pageTools.on],  // a PDF's pages, to delete some
+  ['pages', () => pageTools.on],  // a PDF's pages, to move, turn and delete
   ['page', () => state.kind === 'html' && !web.code],
   ['file', () => true],
 ];

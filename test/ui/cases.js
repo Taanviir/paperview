@@ -24,6 +24,24 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
     return fs.readFileSync(target);
   }
 
+  // A PDF of six pages, each with its number as its text and in its width.
+  async function sixPages() {
+    const six = path.join(docs, 'six.pdf');
+    const bytes = await main.js(`(async () => {
+      const { PDFDocument, StandardFonts } = await import(NODE_MODULES + 'pdf-lib/dist/pdf-lib.esm.min.js');
+      const doc = await PDFDocument.create(), font = await doc.embedFont(StandardFonts.Helvetica);
+      for (let i = 1; i <= 6; i++) doc.addPage([400 + i, 500]).drawText('Sheet ' + i, { x: 50, y: 400, font });
+      return Array.from(await doc.save());
+    })()`);
+    fs.writeFileSync(six, Buffer.from(bytes));
+    return six;
+  }
+  // In the Pages view: the picture of a page, by its number in the file, and the pages left and picked, in their order.
+  const thumb = (n) => `document.querySelector('.page-thumb[data-index="${n - 1}"]')`;
+  const left = () => main.js("[...document.querySelectorAll('.page-thumb')].map((el) => Number(el.dataset.index) + 1)");
+  const picked = () => main.js("[...document.querySelectorAll('.page-thumb[aria-selected=true]')].map((el) => Number(el.dataset.index) + 1)");
+  const wordsOnPages = () => main.js('Promise.all(pages().map((p) => p.pdfView.page.getTextContent().then((t) => t.items.map((i) => i.str).join(""))))');
+
   // As an agent starts it: Paperview's exe, as plain Node.
   const agent = (name) => {
     const child = require('child_process').spawn(process.execPath, [path.join(app, 'src', 'agents', 'mcp.js'), '--cwd', docs], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', PAPERVIEW_LINK: path.join(userData, 'agents', 'link.json') }, stdio: ['pipe', 'pipe', 'ignore'] });
@@ -1078,18 +1096,8 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
     },
 
     'pages of a PDF are deleted, put back, and saved in a copy': async () => {
-      // Six pages, each with its number as its text and as its width.
-      const six = path.join(docs, 'six.pdf');
-      await main.js(`(async () => {
-        const { PDFDocument, StandardFonts } = await import(NODE_MODULES + 'pdf-lib/dist/pdf-lib.esm.min.js');
-        const doc = await PDFDocument.create(), font = await doc.embedFont(StandardFonts.Helvetica);
-        for (let i = 1; i <= 6; i++) doc.addPage([400 + i, 500]).drawText('Sheet ' + i, { x: 50, y: 400, font });
-        return Array.from(await doc.save());
-      })()`).then((bytes) => fs.writeFileSync(six, Buffer.from(bytes)));
+      const six = await sixPages();
       const before = fs.readFileSync(six);
-      const thumb = (n) => `document.querySelectorAll('.page-thumb')[${n - 1}]`;
-      const left = () => main.js("[...document.querySelectorAll('.page-thumb')].filter((el) => !el.hidden).map((el) => Number(el.dataset.index) + 1)");
-      const picked = () => main.js("[...document.querySelectorAll('.page-thumb[aria-selected=true]')].map((el) => Number(el.dataset.index) + 1)");
       const bar = () => main.js("document.getElementById('pages-says').textContent");
       try {
         await main.js(`openPath(${JSON.stringify(six)})`);
@@ -1110,7 +1118,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         await main.click(thumb(6), 8);
         await main.key('Delete');
         assert.deepEqual(await left(), [1, 3]);
-        assert.deepEqual(await main.js("[...document.querySelectorAll('.page-thumb:not([hidden]) span')].map((el) => el.textContent)"), ['1', '2'], 'numbered as they will be');
+        assert.deepEqual(await main.js("[...document.querySelectorAll('.page-thumb span')].map((el) => el.textContent)"), ['1', '2'], 'numbered as they will be');
 
         // Put back one Delete at a time.
         await main.key('Ctrl+z');
@@ -1133,14 +1141,14 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         // Leaving asks first, and no leaves it all as it is.
         await main.js('answer = false');
         await main.key('Escape');
-        assert.deepEqual(await main.js('questions.splice(0)'), ['You have deleted pages without saving. Put them back?']);
+        assert.deepEqual(await main.js('questions.splice(0)'), ['You have changed pages without saving. Discard the changes?']);
         assert.deepEqual(await left(), [1, 3, 5, 6]);
         await main.js('answer = true');
 
         const target = saveAs('six edited.pdf');
         await main.click('#btn-save');
         await showing('six edited.pdf');
-        assert.deepEqual(await main.js('Promise.all(pages().map((p) => p.pdfView.page.getTextContent().then((t) => t.items.map((i) => i.str).join(""))))'), ['Sheet 1', 'Sheet 3', 'Sheet 5', 'Sheet 6']);
+        assert.deepEqual(await wordsOnPages(), ['Sheet 1', 'Sheet 3', 'Sheet 5', 'Sheet 6']);
         assert(await main.js("document.getElementById('pages-view').hidden && document.getElementById('btn-save').hidden && !viewer.inert"));
         assert(fs.readFileSync(target).length < before.length, 'the copy is smaller');
         assert(fs.readFileSync(six).equals(before), 'the original is as it was');
@@ -1162,6 +1170,85 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         await main.js('answer = true');
         await open('paper.pdf');
         for (const name of ['six.pdf', 'six edited.pdf', 'six turned.pdf']) fs.rmSync(path.join(docs, name), { force: true });
+      }
+    },
+
+    'pages of a PDF are moved and turned, and saved in a copy': async () => {
+      const six = await sixPages();
+      const before = fs.readFileSync(six);
+      // From the middle of one page to just left of the middle of another, in steps, as a hand does.
+      const drag = async (from, to, side = -20) => {
+        const at = await main.js(`[${thumb(from)}, ${thumb(to)}].map((el) => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })`);
+        const mouse = (type, x, y) => main.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1 });
+        await mouse('mousePressed', at[0].x, at[0].y);
+        for (const k of [0.1, 0.5, 1]) await mouse('mouseMoved', at[0].x + (at[1].x + side - at[0].x) * k, at[0].y + (at[1].y - at[0].y) * k);
+        return () => mouse('mouseReleased', at[1].x + side, at[1].y);
+      };
+      const marked = () => main.js("document.querySelectorAll('.drop-before, .drop-after').length");
+      try {
+        await main.js(`openPath(${JSON.stringify(six)})`);
+        await showing('six.pdf');
+        await more('#btn-pages');
+        await main.until("[...document.querySelectorAll('.page-thumb img')].length === 6 && [...document.querySelectorAll('.page-thumb img')].every((i) => i.naturalWidth > 0)", 'a picture of each page');
+
+        // The last page to the front, with a line where it will go, and it stays picked.
+        let drop = await drag(6, 1);
+        assert.equal(await marked(), 1);
+        await drop();
+        assert.deepEqual(await left(), [6, 1, 2, 3, 4, 5]);
+        assert.deepEqual(await picked(), [6]);
+        assert.equal(await marked(), 0);
+
+        // Esc lets go of a drag, with nothing moved.
+        drop = await drag(1, 5);
+        await main.key('Escape');
+        await drop();
+        assert.deepEqual(await left(), [6, 1, 2, 3, 4, 5]);
+
+        // Two together, to past the last.
+        await main.click(thumb(1));
+        await main.click(thumb(3), 2);
+        await (await drag(3, 5, 20))();
+        assert.deepEqual(await left(), [6, 2, 4, 5, 1, 3]);
+        assert.deepEqual(await picked(), [1, 3]);
+
+        // By key, one place at a time, and no further than the end.
+        await main.key('Alt+ArrowRight');
+        assert.deepEqual(await left(), [6, 2, 4, 5, 1, 3]);
+        await main.key('Alt+ArrowLeft');
+        assert.deepEqual(await left(), [6, 2, 4, 1, 3, 5]);
+
+        // Turned: these two only. Then each change is undone, the last first.
+        await main.click('#pages-right');
+        await main.key('Ctrl+Shift+r');
+        await main.key('Ctrl+Shift+r');
+        assert.deepEqual(await main.js('pageTools.turns'), [270, 0, 270, 0, 0, 0]);
+        await main.key('Ctrl+z');
+        await main.key('Ctrl+z');
+        assert.deepEqual(await main.js('pageTools.turns'), [90, 0, 90, 0, 0, 0]);
+        await main.key('Ctrl+z');
+        await main.key('Ctrl+z');
+        assert.deepEqual(await left(), [6, 2, 4, 5, 1, 3]);
+        await main.key('Ctrl+z');
+        await main.key('Ctrl+z');
+        assert.deepEqual(await left(), [1, 2, 3, 4, 5, 6]);
+        assert(await main.js("document.getElementById('btn-save').hidden && document.getElementById('pages-undo').disabled"), 'as it was, with nothing to save');
+
+        // All three in one copy.
+        await main.key('Escape');
+        await (await drag(6, 1))();
+        await main.key('Ctrl+r');
+        await main.click(thumb(3));
+        await main.key('Delete');
+        const target = saveAs('six edited.pdf');
+        await main.click('#btn-save');
+        await showing('six edited.pdf');
+        assert.deepEqual(await wordsOnPages(), ['Sheet 6', 'Sheet 1', 'Sheet 2', 'Sheet 4', 'Sheet 5']);
+        assert.deepEqual(await main.js('pages().map((p) => [p.pdfView.page.view[2], p.pdfView.page.rotate])'), [[406, 90], [401, 0], [402, 0], [404, 0], [405, 0]]);
+        assert(fs.existsSync(target) && fs.readFileSync(six).equals(before), 'the original is as it was');
+      } finally {
+        await open('paper.pdf');
+        for (const name of ['six.pdf', 'six edited.pdf']) fs.rmSync(path.join(docs, name), { force: true });
       }
     },
 

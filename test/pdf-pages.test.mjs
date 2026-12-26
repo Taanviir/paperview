@@ -1,12 +1,12 @@
-// Deleting pages from a PDF: the others stay as they were, and nothing of a deleted page is
-// left in the file: its text, notes, form fields, bookmarks or tags. Reads the saved PDF back
+// Deleting, moving and turning pages of a PDF: the others stay as they were, and nothing of a
+// deleted page is left in the file: its text, notes, form fields, bookmarks or tags. Reads the saved PDF back
 // with pdf.js to check, and looks through every object in it.
 import assert from 'assert';
 import { createRequire } from 'module';
 const require = createRequire(import.meta.url);
 const lib = require('pdf-lib');
 const { PDFDocument, PDFHexString, PDFName, PDFRawStream, PDFString, StandardFonts, decodePDFRawStream, degrees } = lib;
-const { removePages } = require('../src/renderer/pdf-pages.js');
+const { arrangePages } = require('../src/renderer/pdf-pages.js');
 const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
 pdfjs.GlobalWorkerOptions.workerSrc = new URL('../node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs', import.meta.url).href;
 
@@ -69,10 +69,14 @@ async function insides(bytes) {
 }
 
 const read = (data) => pdfjs.getDocument({ data: new Uint8Array(data), isEvalSupported: false, disableFontFace: true, verbosity: 0 }).promise;
-async function without(bytes, indexes) {
+async function arranged(bytes, order, turns) {
   const doc = await PDFDocument.load(bytes, { updateMetadata: false });
-  removePages(lib, doc, indexes);
+  arrangePages(lib, doc, order, turns);
   return doc.save();
+}
+async function without(bytes, indexes) {
+  const count = (await PDFDocument.load(bytes)).getPageCount();
+  return arranged(bytes, Array.from({ length: count }, (_v, i) => i).filter((i) => !indexes.includes(i)));
 }
 async function wordsOf(pdf) {
   const words = [];
@@ -126,7 +130,60 @@ for (const word of WORDS) for (const what of ['text-' + word, 'typed-' + word, '
 
 {
   const doc = await PDFDocument.load(src);
-  assert.throws(() => removePages(lib, doc, [0, 1, 2, 3, 4]), /at least one page/);
+  assert.throws(() => arrangePages(lib, doc, []), /at least one page/);
   assert.equal(doc.getPageCount(), 5, 'and nothing was changed');
   console.log('ok - the last page can\'t be deleted');
+}
+
+{
+  const saved = await arranged(src, [4, 0, 3, 1, 2], [90, 0, 0, 180, 0]);
+  const pdf = await read(saved);
+  assert.deepEqual(await wordsOf(pdf), ['echo', 'alpha', 'delta', 'bravo', 'charlie'].map((w) => 'text-' + w));
+  const shown = [];
+  for (let i = 1; i <= 5; i++) { const p = await pdf.getPage(i); shown.push([p.view[3], p.rotate]); }
+  assert.deepEqual(shown, [[504, 0], [500, 90], [503, 270], [501, 0], [502, 0]], 'each keeps its size, and a turn adds to the one it had');
+  const inside = await insides(saved);
+  for (const word of WORDS) for (const what of ['text-' + word, 'typed-' + word, 'note-' + word, 'mark-' + word, 'tag-' + word]) assert(inside.includes(what), `${what} is still there`);
+  // Bookmarks, by page, by name and by an action, and a link lead to the pages they did.
+  const at = async (dest) => (await pdf.getPageIndex((typeof dest === 'string' ? await pdf.getDestination(dest) : dest)[0]));
+  const marks = {};
+  for (const m of (await pdf.getOutline()).flatMap((o) => [o, ...o.items])) marks[m.title] = await at(m.dest);
+  assert.deepEqual(marks, { 'mark-alpha': 1, 'mark-bravo': 3, 'mark-charlie': 4, 'mark-delta': 2, 'mark-echo': 0 });
+  const link = (await (await pdf.getPage(2)).getAnnotations()).find((a) => a.subtype === 'Link');
+  assert.equal(await at(link.dest), 3);
+  assert.deepEqual(await pdf.getPageLabels(), ['3', 'i', '2', 'ii', '1'], 'pages take their numbers along');
+  const fields = await pdf.getFieldObjects();
+  assert.deepEqual(fields.get('field-echo').map((f) => f.page).filter((n) => n >= 0), [0]);
+  console.log('ok - moved and turned pages keep all they had, and links still reach them');
+}
+
+{
+  // Two branches of the page tree, each with the size and turn of its pages, as many programs write them.
+  const doc = await PDFDocument.create();
+  const { context, catalog } = doc;
+  const root = catalog.get(N('Pages'));
+  const branch = (MediaBox, Rotate) => {
+    const ref = context.nextRef();
+    const Kids = [0, 1].map(() => context.register(context.obj({ Type: 'Page', Parent: ref })));
+    return context.assign(ref, context.obj({ Type: 'Pages', Parent: root, Count: 2, Kids, MediaBox, Rotate, Resources: {} })) || ref;
+  };
+  context.lookup(root).set(N('Kids'), context.obj([branch([0, 0, 100, 200], 0), branch([0, 0, 300, 400], 90)]));
+  context.lookup(root).set(N('Count'), context.obj(4));
+  const bytes = await doc.save({ addDefaultPage: false });
+  const pdf = await read(await arranged(bytes, [3, 0, 2], [0, 0, 90]));
+  const shown = [];
+  for (let i = 1; i <= pdf.numPages; i++) { const p = await pdf.getPage(i); shown.push([p.view[2], p.view[3], p.rotate]); }
+  assert.deepEqual(shown, [[300, 400, 90], [100, 200, 0], [300, 400, 180]]);
+  console.log('ok - a page that takes its size and turn from the page tree keeps them when it moves');
+}
+
+{
+  // A PDF that opens at its first page opens at the one that's first now.
+  const doc = await PDFDocument.create();
+  const pages = [doc.addPage(), doc.addPage()];
+  doc.catalog.set(N('OpenAction'), doc.context.obj([pages[0].ref, 'Fit']));
+  const bytes = await doc.save();
+  assert.equal(await (await read(await arranged(bytes, [1, 0]))).getOpenAction(), null);
+  assert(await (await read(await arranged(bytes, [0, 1], [90]))).getOpenAction());
+  console.log('ok - it still opens at its first page');
 }
