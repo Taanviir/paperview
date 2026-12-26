@@ -297,7 +297,7 @@ Pick **Edit pages…** under **⋯** to see a PDF's pages as small pictures. Cli
 - **Delete** takes the selected pages out. At least one page always stays.
 - **Add PDF…** puts all pages of another PDF after the selected ones, or at the end. Or drop PDFs on the pages: a line shows where theirs will go.
 - **Extract…** saves the selected pages as a PDF of their own, in the order they're shown, without the files attached to the whole PDF. The pages here stay as they are.
-- **Undo** (Ctrl+Z) takes back the last change, one at a time.
+- **Undo** (Ctrl+Z) takes back the last change, one at a time, and **Redo** (Ctrl+Y or Ctrl+Shift+Z) makes it again.
 
 **Save** writes `name (edited).pdf`; the original stays as it is, and so do the PDFs you added pages of. Links and bookmarks still lead to the pages they did, and bookmarks keep their own order. What was on a deleted page goes from the copy too, along with its notes, form fields, bookmark and the names that links reach it by. Two things can stay: a bookmark with others under it, as their heading, and a picture the file lists for all its pages together. A digital signature in the PDF no longer counts in the copy. Pages can't be changed in a PDF that is locked against changes.
 

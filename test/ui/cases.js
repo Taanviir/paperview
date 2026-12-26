@@ -1294,6 +1294,23 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         assert.deepEqual(await left(), [1, 2, 3, 4, 5, 6]);
         assert(await main.js("document.getElementById('btn-save').hidden"));
 
+        // Redo puts them back in, picked, until something else is changed.
+        for (const key of ['Ctrl+y', 'Ctrl+Shift+z']) {
+          await main.key(key);
+          assert.deepEqual(await left(), order, key);
+          assert.deepEqual(await picked(), added);
+          await main.key('Ctrl+z');
+          assert.deepEqual(await left(), [1, 2, 3, 4, 5, 6]);
+        }
+        await main.click('#pages-redo');
+        assert.deepEqual(await left(), order);
+        assert(await main.js("document.getElementById('pages-redo').disabled"), 'nothing more to redo');
+        await main.click('#pages-undo');
+        await main.click(thumb(1));
+        await main.key('Ctrl+r');
+        assert(await main.js("document.getElementById('pages-redo').disabled"), 'a new change ends it');
+        await main.key('Ctrl+z');
+
         // With pages changed, the file can't be moved, and it says what to do about it.
         await main.click(thumb(1));
         await main.key('Ctrl+r');
