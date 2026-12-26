@@ -7,6 +7,9 @@ pub enum Todo {
     OpenPath { path: str, how: How = How {} }
     Toggle { row: u64 }
     Pick { folder: bool }
+    /// A file was chosen in a dialog.
+    Chosen { what: Asking, path: str }
+    PrintMade { path: str }
     Reveal
     Player { ask: Ask }
     Unlock
@@ -442,9 +445,13 @@ pub struct State {
     pub loose: Vec<ui.ImageId> = []
     /// Today, as it's put on a page.
     pub today: str = ""
-    /// "dark" or "light" once the user has chosen, otherwise empty for what Windows says.
+    /// "dark" or "light" once the user has chosen, otherwise empty for what the system says.
     pub theme: str = ""
     pub system_dark: bool = false
+    /// This is Linux, where some things have other names and some aren't there.
+    pub linux: bool = false
+    /// The dialog open beside the window is for this.
+    pub asking: Option<Asking> = .None
     /// The loop ends after this turn.
     pub quitting: bool = false
     pub over: Over = .None
@@ -1674,7 +1681,11 @@ pub fn leave_screen(mut s: State) {
 pub fn inside(s: State) -> bool { if s.quick is .Some(q) { q.inside.is_some() } else { false } }
 
 /// The copy being written: where to, what of, and where to go after.
-pub struct Saving { pub to: str, pub of: str, pub then: Option<Next> = .None }
+pub struct Saving { pub to: str, pub of: str, pub then: Option<Next> = .None, pub print: bool = false }
+
+/// What a file is chosen for. `of` is the file that was open then.
+@derive(Eq, Show)
+pub enum Asking { Open { folder: bool }, Signature, Copy { of: str }, Pdf { of: str }, Print { path: str } }
 
 /// How a file is to be opened. It goes along with the asking, so it can't be left over for another file.
 /// `step` is for going back, forward or to a neighbour, which isn't a new stop. `quiet` leaves a video
@@ -1688,7 +1699,7 @@ pub struct Coming { pub path: str, pub how: How = How {} }
 /// The line shown over the page for a moment, or for as long as something takes.
 pub fn toast_of(s: State) -> str {
     if s.toast != "" { return s.toast.clone() }
-    if s.saving is .Some(c) { return "Saving ${base_name(c.to)}" }
+    if s.saving is .Some(c) { return if c.print { "Getting ready to print" } else { "Saving ${base_name(c.to)}" } }
     if s.unpacking != "" { return "Opening ${base_name(s.unpacking)}" }
     if s.coming is .Some(c) { return "Opening ${base_name(c.path)}" }
     ""
@@ -2057,7 +2068,7 @@ pub fn web_place(s: State) -> Place {
         y: (top * s.scale).round().to_i32()
         w: (viewer_w(s) * s.scale).round().to_u32()
         h: (viewer_h(s) * s.scale).round().to_u32()
-        visible: (s.edit.is_none() || web_beside(s)) && leaving(s).is_none() && s.folder.is_none() && !(s.over is .Ask(_)) && !(s.over is .Move(_)) && s.sheet == .None && !(s.over is .Setup(_))
+        visible: !(s.web is .Some(w) && w.now.failed.is_some()) && (s.edit.is_none() || web_beside(s)) && leaving(s).is_none() && s.folder.is_none() && !(s.over is .Ask(_)) && !(s.over is .Move(_)) && s.sheet == .None && !(s.over is .Setup(_))
     }
 }
 

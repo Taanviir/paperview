@@ -30,9 +30,11 @@ priv const DEPTH: u64 = 7
 priv const MOST_FOLDERS: u64 = 30000
 pub const PANEL_ROWS: u64 = 12
 
-/// What's typed as a path for Windows, or nothing when it isn't one. /mnt/c is the C: drive.
+/// What's typed as a full path, or nothing when it isn't one. On Windows, /mnt/c is the C: drive. The home
+/// folder tells which system this is.
 pub fn typed_path(text: str, distro: str, home: str) -> Option<str> {
     let t = text.trim().replace("\"", "")
+    if home.starts_with("/") { return if t == "~" || t.starts_with("~/") { .Some("$home${t[1..t.len()]}") } else if t.starts_with("/") { .Some(t.clone()) } else { .None } }
     if t == "~" || t.starts_with("~/") || t.starts_with("~\\") { return .Some("$home${t[1..t.len()].clone().replace("/", "\\").clone()}") }
     if t.starts_with("/mnt/") && t.len() >= 6 && is_letter(t.byte(5)) && (t.len() == 6 || t.byte(6) == '/') {
         let rest = if t.len() > 7 { t[7..t.len()].clone().replace("/", "\\").clone() } else { "" }
@@ -140,7 +142,7 @@ pub fn fill_panel(mut p: Panel, s: State, known: Known) needs { std.sys.Fs, wins
             if got is .Some(d) { if !s.pins.contains(d) { p.rows.push(PanelRow { path: d.clone(), name: name.clone() }) } }
         }
         let drives: Option<Vec<str>> = try winshell.Host.drives()
-        if drives is .Some(all) { for d in all { p.rows.push(PanelRow { path: d.clone(), name: d.clone(), note: "Drive" }) } }
+        if drives is .Some(all) { for d in all { p.rows.push(PanelRow { path: d.clone(), name: d.clone(), note: if d == "/" { "" } else { "Drive" } }) } }
         let distros: Option<Vec<str>> = try winshell.Host.wsl_distros()
         if distros is .Some(all) { for d in all { p.rows.push(PanelRow { path: d.clone(), name: base_name(d), note: "Linux" }) } }
         for d in s.opened { p.rows.push(PanelRow { path: d.clone(), name: base_name(d), note: shown_path(dir_name(d)).0 }) }

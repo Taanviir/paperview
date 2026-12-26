@@ -118,7 +118,9 @@ priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, 
     let stand = stand_in(s, path)
     close_file(mut s, mut r, mut desk)
     s.path = path.clone()
-    let pages = webview.Host.available()
+    let pages = (kind_of(path) == .Web || kind_of(path) == .Mail) && webview.Host.available()
+    // Without a browser engine its code is what there is to see.
+    if kind_of(path) == .Web && !pages { stand.web_code = true }
     let o = match move ready { .Some(x) => x, .None => open_file(move stand, Desk { places: desk.places.clone(), library: desk.library.clone() }, path, password) }
     o.give(mut s, mut desk)
     s.paging = .None
@@ -156,7 +158,7 @@ priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, 
             } catch { _ => s.note = "${base_name(path)} can't be shown as a page. Ctrl+Shift+V shows its code." }
         }
         .Mail if s.letter.is_some() => {
-            if !pages { s.note = "Emails need WebView2, Windows' browser engine, and this PC doesn't have it."; return }
+            if !pages { s.note = "Emails need ${if s.linux { "WebKitGTK, a" } else { "WebView2, Windows'" }} browser engine, and this PC doesn't have it."; return }
             try {
                 let .Some(at) = lay_letter(mut s) else { s.note = "${base_name(path)} couldn't be shown."; return }
                 let h = webview.Host.open(0, at)?
@@ -174,7 +176,7 @@ priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, 
                 for p in s.spots { if p.path == path { from = p.at } }
                 if from > 0.0 { let _: Option<()> = try media.Player.seek(h, from) }
                 s.playing = .Some(Playing { handle: h, now: media.Player.state(h)?, muted: s.muted, cues: read_cues(path) })
-            } catch { _ => s.note = "Windows can't play ${base_name(path)}. Another player may." }
+            } catch { _ => s.note = if s.linux { "${base_name(path)} can't be played. It may need more of GStreamer's plugins." } else { "Windows can't play ${base_name(path)}. Another player may." } }
         }
     }
 }
@@ -296,7 +298,8 @@ priv fn follow_web(mut s: State) -> bool needs { webview.Host } {
     let had = w.zoom
     s.web = .Some(move w)
     let place = web_place(s)
-    let zoom = shown_zoom(s)
+    // Windows makes a page as big as the screen asks for by itself.
+    let zoom = shown_zoom(s) * (if s.linux { s.scale } else { 1.0 })
     // What floats over the page, which is a window of its own and would cover it.
     let holes: Vec<Place> = []
     let floats: Vec<(f32, f32, f32, f32)> = [dock_box(s), find_box(s)]
@@ -321,6 +324,7 @@ priv fn follow_web(mut s: State) -> bool needs { webview.Host } {
     if links.len() > 0 { s.link = .Some(links[0].clone()) }
     if files.len() > 0 { let to = files[0].clone(); if s.letter.is_some() { s.todo.push(.TakePart { path: to }) } else { s.todo.push(.OpenPath { path: to }) } }
     for k in keys {
+        if s.linux && k.ctrl && k.name == "q" { let sink = ui.Cmds<Msg>.new(); on(mut s, .Close, mut sink) }
         if web_key(k) is .Some(m) {
             // Typing goes to Paperview's own box from here.
             if m == .FindOpen || m == .QuickOpen { let _: Option<()> = try webview.Host.blur(h) }
@@ -959,25 +963,73 @@ priv fn read_kept() -> Vec<KeptInk> needs { std.sys.Env, std.sys.Fs } {
     out
 }
 
-/// Uses a scan or a photo of a signature.
-priv fn load_signature(mut s: State) needs { std.sys.Fs, winshell.Host } {
+/// Asks for a file. `.Chosen` follows, on Linux once the dialog beside the window is answered.
+priv fn ask_file(mut s: State, what: Asking) needs { winshell.Host } {
+    if s.asking.is_some() { return }
     try {
-        let got = winshell.Host.open_dialog("Choose a picture of your signature", .None, false, false)?
-        if got.is_empty() { return }
-        let img: Option<image.Image> = try load_image(got[0])
-        let .Some(i) = img else { s.toast = "${base_name(got[0])} isn't a picture Paperview can read."; return }
-        // More detail than this is lost on a page.
-        let z = 1200.0f64 / std.num.max(i.w, i.h).to_f64()
-        let small: Option<image.Image> = if z < 1.0 { try image.resample(i, std.f64.max(i.w.to_f64() * z, 1.0).to_u32(), std.f64.max(i.h.to_f64() * z, 1.0).to_u32(), .Lanczos) } else { .Some(i.clone()) }
-        if small is .Some(k) {
-            if take_pad(mut s) is .Some(p) {
-                p.strokes.clear()
-                p.loaded = .Some(off_paper(page.Picture { w: k.w, h: k.h, rgba: k.pixels.clone() }))
-                p.stale = true
-                s.tool = .Sign(move p)
+        let got: Vec<str> = match what {
+            .Open { folder } => winshell.Host.open_dialog("Open", .None, folder, false)?
+            .Signature => winshell.Host.open_dialog("Choose a picture of your signature", .None, false, false)?
+            .Copy { .. } => {
+                let e = ext_of(s.path)
+                let ext = if (s.what == .Word) { "docx" } else if s.what != .Picture { "pdf" } else if e == "jpg" || e == "jpeg" || e == "webp" { e } else { "png" }
+                match winshell.Host.save_dialog("Save a copy", .Some(save_dir(s)), copy_name(s.path, if s.stamps.is_empty() { "(turned)" } else { "(signed)" }, ext), [ext])? { .Some(p) => [p.clone()], .None => [] }
             }
+            .Pdf { .. } => match winshell.Host.save_dialog("Export PDF", .Some(save_dir(s)), copy_name(s.path, if s.stamps.len() > 0 { "(signed)" } else if ext_of(s.path) == "pdf" { "(copy)" } else { "" }, "pdf"), ["pdf"])? { .Some(p) => [p.clone()], .None => [] }
+            .Print { path } => { winshell.Host.print_file(path, base_name(s.path))?; [] }
         }
-    } catch { e => s.toast = e.text("the window for choosing files") }
+        if got.len() > 0 { s.todo.push(.Chosen { what: what.clone(), path: got[0].clone() }) }
+    } catch { e => if e == .Later { s.asking = .Some(what.clone()) } else { s.toast = match what {
+        .Copy { .. } => "It couldn't be saved. The original hasn't been changed."
+        .Pdf { .. } => "It couldn't be exported."
+        .Print { .. } => e.text("the printer")
+        _ => e.text("the window for choosing files")
+    } } }
+}
+
+/// Takes the answer of a dialog beside the window.
+priv fn follow_dialog(mut s: State) needs { std.sys.Fs, winshell.Host } {
+    let .Some(what) = s.asking else { return }
+    let now = winshell.Host.dialog()
+    if now is .Open { return }
+    if what is .Print { path } { let _: Option<()> = try std.sys.Fs.remove(path) }
+    if now is .Done { paths } { if paths.len() > 0 { s.todo.push(.Chosen { what: what.clone(), path: paths[0].clone() }) } }
+    if now is .Failed { s.toast = if what is .Print { .. } { "No printer answered." } else { "This desktop has no window for choosing files. Type a path in the search instead." } }
+    s.asking = .None
+}
+
+priv fn chosen(mut s: State, desk: Desk, jobs: std.sync.Channel<Job>, what: Asking, path: str) needs { std.sys.Clock, std.sys.Fs, webview.Host, winshell.Host } {
+    match what {
+        .Open { .. } => s.todo.push(.OpenPath { path: path.clone() })
+        .Signature => load_signature(mut s, path)
+        .Copy { of } => {
+            if of != s.path { s.toast = "Another file is open now, so nothing was saved."; return }
+            write_away(mut s, desk, jobs, path, false, .Some(take_leave(mut s) ?? .Open { path: path.clone() }))
+        }
+        .Pdf { of } => {
+            if of != s.path { s.toast = "Another file is open now, so nothing was saved."; return }
+            if s.web.is_some() { web_pdf(mut s, path, false); return }
+            write_away(mut s, desk, jobs, path, true, if (s.what == .Slides) { take_leave(mut s) } else { .None })
+        }
+        .Print { .. } => {}
+    }
+}
+
+/// Uses a scan or a photo of a signature.
+priv fn load_signature(mut s: State, path: str) needs { std.sys.Fs } {
+    let img: Option<image.Image> = try load_image(path)
+    let .Some(i) = img else { s.toast = "${base_name(path)} isn't a picture Paperview can read."; return }
+    // More detail than this is lost on a page.
+    let z = 1200.0f64 / std.num.max(i.w, i.h).to_f64()
+    let small: Option<image.Image> = if z < 1.0 { try image.resample(i, std.f64.max(i.w.to_f64() * z, 1.0).to_u32(), std.f64.max(i.h.to_f64() * z, 1.0).to_u32(), .Lanczos) } else { .Some(i.clone()) }
+    if small is .Some(k) {
+        if take_pad(mut s) is .Some(p) {
+            p.strokes.clear()
+            p.loaded = .Some(off_paper(page.Picture { w: k.w, h: k.h, rgba: k.pixels.clone() }))
+            p.stale = true
+            s.tool = .Sign(move p)
+        }
+    }
 }
 
 /// Prints the document with what was added to it, a page at a time so a long one isn't all in
@@ -1043,37 +1095,22 @@ priv fn save_dir(s: State) -> str needs { winshell.Host } {
 
 /// Saves a copy with what was added where the user says, and opens it. The open file is only
 /// replaced if they pick it themselves.
-priv fn save(mut s: State, desk: Desk, jobs: std.sync.Channel<Job>) needs { std.sys.Clock, std.sys.Fs, webview.Host, winshell.Host } {
-    if (s.what == .Slides) { export(mut s, desk, jobs); return }
+priv fn save(mut s: State) needs { winshell.Host } {
+    if (s.what == .Slides) { ask_file(mut s, .Pdf { of: s.path.clone() }); return }
     if !s.signable { s.toast = "This kind of file is for reading. Export PDF makes a copy."; return }
     if !s.changed && s.turn == 0 { s.toast = "Nothing to save yet. Add a signature or text first."; return }
-    let e = ext_of(s.path)
-    let ext = if (s.what == .Word) { "docx" } else if s.what != .Picture { "pdf" } else if e == "jpg" || e == "jpeg" || e == "webp" { e } else { "png" }
-    try {
-        let to = winshell.Host.save_dialog("Save a copy", .Some(save_dir(s)), copy_name(s.path, if s.stamps.is_empty() { "(turned)" } else { "(signed)" }, ext), [ext])?
-        let .Some(path) = to else { return }
-        write_away(mut s, desk, jobs, path, false, .Some(take_leave(mut s) ?? .Open { path: path.clone() }))
-    } catch { _ => s.toast = "It couldn't be saved. The original hasn't been changed." }
-}
-
-priv fn export(mut s: State, desk: Desk, jobs: std.sync.Channel<Job>) needs { std.sys.Clock, std.sys.Fs, webview.Host, winshell.Host } {
-    try {
-        let to = winshell.Host.save_dialog("Export PDF", .Some(save_dir(s)), copy_name(s.path, if s.stamps.len() > 0 { "(signed)" } else if ext_of(s.path) == "pdf" { "(copy)" } else { "" }, "pdf"), ["pdf"])?
-        let .Some(path) = to else { return }
-        if s.web.is_some() { web_pdf(mut s, path, false); return }
-        write_away(mut s, desk, jobs, path, true, if (s.what == .Slides) { take_leave(mut s) } else { .None })
-    } catch { _ => s.toast = "It couldn't be exported." }
+    ask_file(mut s, .Copy { of: s.path.clone() })
 }
 
 /// Has the crew write a copy. What was added counts as saved from here, and comes back as unsaved if
 /// that fails.
-priv fn write_away(mut s: State, desk: Desk, jobs: std.sync.Channel<Job>, to: str, pdf: bool, then: Option<Next>) needs { std.sys.Clock, std.sys.Fs, winshell.Host } {
+priv fn write_away(mut s: State, desk: Desk, jobs: std.sync.Channel<Job>, to: str, pdf: bool, then: Option<Next>, print: bool = false) needs { std.sys.Clock, std.sys.Fs, winshell.Host } {
     if s.saving is .Some(c) { s.toast = "${base_name(c.to)} is still being saved."; return }
     let c = Copying { path: s.path.clone(), to: to.clone(), pdf: pdf, password: desk.secret(), stamps: s.stamps.clone(), turn: s.turn, now: std.sys.Clock.wall().ns / 1000000000 }
     if s.table is .Some(t) { c.active = t.active; if t.rev > 0 { c.xs = t.xs.clone() } }
-    s.saving = .Some(Saving { to: to.clone(), of: s.path.clone(), then: then.clone() })
+    s.saving = .Some(Saving { to: to.clone(), of: s.path.clone(), then: then.clone(), print: print })
     s.toast = ""
-    if !pdf || (s.what == .Slides) { s.changed = false }
+    if !pdf || (s.what == .Slides) && !print { s.changed = false }
     let _ = jobs.try_send(.Copy { what: move c })
 }
 
@@ -1084,9 +1121,10 @@ priv fn copied(mut s: State, to: str, good: bool) {
     let then = c.then.clone()
     if !good {
         if s.path == of && s.stamps.len() > 0 { s.changed = true }
-        s.toast = "${base_name(to)} couldn't be saved. The original hasn't been changed."
+        s.toast = if c.print { "${base_name(of)} couldn't be printed." } else { "${base_name(to)} couldn't be saved. The original hasn't been changed." }
         return
     }
+    if c.print { s.todo.push(.PrintMade { path: to.clone() }); return }
     s.toast = "Saved ${base_name(to)}."
     s.todo.push(.Reread)
     // Whoever has gone on to something else since stays there.
@@ -1113,6 +1151,14 @@ priv fn turn(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, by: u
     settle(mut s)
 }
 
+/// Linux's file managers may pass an address: file:///home/me/a.pdf.
+pub fn local_path(given: str) -> str {
+    if !given.starts_with("file:///") { return given.clone() }
+    let out = ""
+    try { std.enc.push_percent_decode(mut out, given[7..given.len()].clone())? } catch { std.Malformed { .. } => return given.clone() }
+    out
+}
+
 /// What to open for a path given from outside, which may end with a line: `app.js:120`.
 pub fn asked_for(path: str) -> Todo needs { std.sys.Fs } {
     let there: Option<bool> = try std.sys.Fs.exists(path)
@@ -1128,7 +1174,17 @@ pub fn asked_for(path: str) -> Todo needs { std.sys.Fs } {
 }
 
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    if std.os.linux() {
+        own_folder()
+        return provide { ui.WindowHost, media.MediaSys, media.Player.Live, winshell.DeskWork, winshell.Programs.Desktop, winshell.Guard.Desktop, winshell.Look.None, winshell.DeskSys, winshell.Host.Desktop, winshell.Pictures.Desktop, webview.Web, webview.Host.Live, std.tasks.PoolTasks, std.os.Libc } { run() }
+    }
     provide { ui.WindowHost, media.MediaSys, media.Player.Live, winshell.ProgramShell, winshell.Programs.Live, winshell.GuardShell, winshell.Guard.Live, winshell.LookShell, winshell.Look.Live, winshell.Shell, winshell.Host.Live, winshell.PictureShell, winshell.Pictures.Live, webview.Web, webview.Host.Live, std.tasks.PoolTasks, std.os.Libc } { run() }
+}
+
+/// Settings, earlier versions and copies out of emails are for this user only.
+priv fn own_folder() needs { std.sys.Env, std.sys.Fs } {
+    let _: Option<()> = try std.sys.Fs.make_dir_all(dir_name(home()))
+    let _: Option<()> = try std.sys.Fs.create_dir_mode(home(), 0o700)
 }
 
 priv fn run() -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, ui.WindowHost, media.Player, webview.Host, winshell.Host, winshell.Pictures, winshell.Programs, winshell.Guard, winshell.Look } {
@@ -1152,7 +1208,8 @@ priv fn run() -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys
     if stopped is .Some(x) {
         winshell.Guard.wait_end(x.pid)
         if x.times > 2 && !winshell.Guard.ask_again("Paperview keeps stopping.\n\nWhat went wrong is in:\n${log_file()}") { return 0 }
-    } else { for a in asked {
+    } else { for given in asked {
+        let a = local_path(given)
         let whole: Option<str> = try std.sys.Fs.resolve(a)
         if whole is .None { if asked_for(a) is .OpenPath { path, how } { if how.line > 0 { let real: Option<str> = try std.sys.Fs.resolve(path); if real is .Some(r) { whole = .Some("$r:${how.line}") } } } }
         args.push(whole ?? a.clone())
@@ -1232,6 +1289,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
     let last_rev: u64 = 0
     let s = State { theme: kept.theme.clone(), sidebar: kept.sidebar, dark: if kept.theme == "" { system } else { kept.theme == "dark" }, recent: kept.recent.clone(), spots: kept.spots.clone(), pins: kept.pins.clone(), opened: kept.opened.clone(), folds: kept.folds.clone(), side_wide: kept.wide.to_f32(), info: kept.info, system_dark: system, web_code: kept.web_code, wrap_code: kept.wrap_code, volume: kept.volume, muted: kept.muted, no_cues: kept.no_cues, aloud_speed: kept.aloud_speed, aloud_voice: kept.aloud_voice.clone(), auto_update: kept.auto_update, fresh: kept.version != "" && kept.version != VERSION }
     s.looking = looking
+    s.linux = std.os.linux()
     s.quick_look = kept.quick_look
     if looking { s.web_code = true; s.sidebar = false; s.info = false; s.pins.clear(); s.fresh = false; s.frame.bare = true }
     let hidden_at = std.sys.Clock.wall().ns
@@ -1248,7 +1306,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
     let iconed = false
     let focus_in: u64 = 0
     s.kept = read_kept()
-    s.copies = join(std.sys.Env.var("TEMP") ?? home(), if looking { "Paperview Blood look" } else { "Paperview Blood files" })
+    s.copies = join(if s.linux { home() } else { std.sys.Env.var("TEMP") ?? home() }, if looking { "Paperview Blood look" } else { "Paperview Blood files" })
     // What a crash left.
     let _: Option<()> = try winshell.Host.erase(s.copies)
     s.git.exe = find_git()
@@ -1342,7 +1400,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         }
         if !ready {
             ready = true
-            let _: Option<()> = try winshell.Host.accept_drops(0)
+            let _: Option<()> = try winshell.Host.accept_drops(window)
             if kept.place.len() == 5 && !looking { let _: Option<()> = try winshell.Host.place_window(kept.place.view_of()) }
         }
         let spans = bar_spans(s)
@@ -1563,6 +1621,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     let (path, print) = made.clone()
                     s.web_pdf = .None
                     if failed { s.toast = "The page couldn't be made into a PDF." }
+                    else if print && s.linux { s.todo.push(.PrintMade { path: path }) }
                     else if print { print_file(mut s, desk, path); let _: Option<()> = try std.sys.Fs.remove(path) }
                     else { s.toast = "Exported ${base_name(path)}."; s.todo.push(.Reread) }
                 }
@@ -1570,6 +1629,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         }
         if s.auto_update || !(s.update is .Unknown) { updater.step(mut s, std.sys.Clock.wall().ns / 1000000000) }
         if s.playing.is_some() { follow(mut s, mut r, mut frame) }
+        follow_dialog(mut s)
         if s.todo.is_empty() {
             // The first page comes before the taskbar's icon.
             if !iconed && crew.opening == "" {
@@ -1641,7 +1701,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     }
                 }
                 .Save => {
-                    if s.edit.is_none() { save(mut s, desk, jobs); continue }
+                    if s.edit.is_none() { save(mut s); continue }
                     if save_edit(mut s, false) { if leaving(s) == .Some(.Quit) && !save_drafts(mut s) { let _ = take_leave(mut s); continue }; if take_leave(mut s) is .Some(next) { s.todo.push(next.todo()) } }
                     // What went wrong is behind the question.
                     else { let _ = take_leave(mut s) }
@@ -1716,7 +1776,12 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                 .EditClip { act } => clip_edit(mut s, act)
                 .Sign => { let sink = ui.Cmds<Msg>.new(); on(mut s, .Sign, mut sink) }
                 .Quit => s.quitting = true
-                .Print => { if s.web.is_some() { web_pdf(mut s, join(home(), "print.pdf"), true) } else { print(mut s, mut desk) } }
+                .Print => {
+                    let to = join(home(), "print.pdf")
+                    if s.web.is_some() { web_pdf(mut s, to, true) }
+                    else if s.linux { write_away(mut s, desk, jobs, to, true, .None, true) }
+                    else { print(mut s, mut desk) }
+                }
                 .Web { ask } => {
                     if ask == .Code {
                         if kind_of(s.path) == .Web {
@@ -1812,8 +1877,10 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                 .RevealPath { path } => { try { winshell.Host.reveal(path)? } catch { e => s.toast = e.text(base_name(path)) } }
                 .CopyText { text } => { try { winshell.Host.set_clipboard_text(text)?; s.toast = "Copied." } catch { e => s.toast = e.text("the clipboard") } }
                 .Turn { by } => turn(mut s, mut r, mut desk, by)
-                .Export => export(mut s, desk, jobs)
-                .PadLoad => load_signature(mut s)
+                .Export => ask_file(mut s, .Pdf { of: s.path.clone() })
+                .PadLoad => ask_file(mut s, .Signature)
+                .Chosen { what, path } => chosen(mut s, desk, jobs, what, path)
+                .PrintMade { path } => ask_file(mut s, .Print { path: path })
                 .KeptForget { index } => forget_kept(mut s, index)
                 .UpdateAsk => { updater.ask(); if s.update is .Unknown { s.update = .Newest } }
                 .UpdateGo => {
@@ -1840,12 +1907,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                 }
                 .DragOut { paths } => { let _: Option<bool> = try winshell.Host.drag_out(paths) }
                 .Toggle { row } => { try { toggle(mut s.tree, row)? } catch { std.sys.IoError { .. } => {} } }
-                .Pick { folder } => {
-                    try {
-                        let got = winshell.Host.open_dialog("Open", .None, folder, false)?
-                        if got.len() > 0 { s.todo.push(.OpenPath { path: got[0].clone() }) }
-                    } catch { e => s.toast = e.text("the window for choosing files") }
-                }
+                .Pick { folder } => ask_file(mut s, .Open { folder: folder })
                 .Reveal => { try { winshell.Host.reveal(s.path)? } catch { e => s.toast = e.text(base_name(s.path)) } }
                 .Unlock => {
                     let typed = match s.password { .Some(t) => t.clone(), .None => "" }

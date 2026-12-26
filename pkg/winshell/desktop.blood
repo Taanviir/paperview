@@ -1,0 +1,304 @@
+/// `Host.Desktop` and the rest for Linux, on the C calls in `desk_abi.h`.
+namespace winshell
+
+pub extern service DeskSys {
+    fn answer(mut out: [u8]) -> u64 = "pv_lx_answer"
+    fn ask(what: u32, title: [u8], folder: [u8], name: [u8], exts: [u8], many: u32) -> i32 = "pv_lx_ask"
+    fn asked() -> i32 = "pv_lx_asked"
+    fn open(uri: [u8], is_path: u32) -> i32 = "pv_lx_open"
+    fn reveal(path: [u8]) -> i32 = "pv_lx_reveal"
+    fn trash(path: [u8]) -> i32 = "pv_lx_trash"
+    fn erase(path: [u8]) -> i32 = "pv_lx_erase"
+    fn make_folder(path: [u8]) -> i32 = "pv_lx_make_folder"
+    fn move_item(from: [u8], to: [u8]) -> i32 = "pv_lx_move"
+    fn folder(which: u32) -> i32 = "pv_lx_folder"
+    fn fonts() -> i32 = "pv_lx_fonts"
+    fn dark() -> i32 = "pv_lx_dark"
+    fn program() -> i32 = "pv_lx_program"
+    fn recent(path: [u8]) -> i32 = "pv_lx_recent"
+    fn clip_read() -> i32 = "pv_lx_clip_read"
+    fn clip_text(text: [u8]) -> i32 = "pv_lx_clip_text"
+    fn clip_data(kind: [u8], data: [u8]) -> i32 = "pv_lx_clip_data"
+    fn drops(host: u64) -> i32 = "pv_lx_drops"
+    fn take_drops() -> i32 = "pv_lx_take_drops"
+    fn presses(mut out: [i32]) -> u32 = "pv_lx_presses"
+    fn drag(paths: [u8]) -> i32 = "pv_lx_drag"
+    fn place_get(mut out: [i32]) -> i32 = "pv_lx_place_get"
+    fn place_set(place: [i32]) -> i32 = "pv_lx_place_set"
+    fn bar(bar: [i32]) -> i32 = "pv_lx_bar"
+    fn frame(mut out: [i32]) -> i32 = "pv_lx_frame"
+    fn arrows(on: u32) = "pv_lx_arrows"
+    fn hide() = "pv_lx_hide"
+    fn icon(rgba: [u8], side: u32) -> i32 = "pv_lx_icon"
+    fn single(name: [u8], args: [u8], mut first: u32) -> i32 = "pv_lx_single"
+    fn messages() -> i32 = "pv_lx_messages"
+    fn fetch(url: [u8], path: [u8]) -> i32 = "pv_lx_fetch"
+    fn fetched() -> i32 = "pv_lx_fetched"
+}
+
+/// The calls any thread may make.
+pub shareable extern service DeskWork {
+    fn work_answer(mut out: [u8]) -> u64 = "pv_lx_answer"
+    fn run(args: [u8], input: [u8], wait_ms: u32, mut status: u32) -> i32 = "pv_lx_run"
+    fn letters(bytes: [u8], page: u32, mut out: [u8]) -> u64 = "pv_lx_letters"
+    fn picture_size(path: [u8], mut w: u32, mut h: u32) -> i32 = "pv_lx_picture_size"
+    fn picture(path: [u8], across: u32, mut w: u32, mut h: u32) -> i32 = "pv_lx_picture"
+    fn guard(log: [u8], name: [u8], before: u32) -> i32 = "pv_lx_guard"
+    fn guard_open(path: [u8]) = "pv_lx_guard_open"
+    fn guard_on(path: [u8]) = "pv_lx_guard_on"
+    fn wait_end(pid: u32) = "pv_lx_wait_end"
+}
+
+priv fn raw(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+
+/// errno's numbers, as Linux has them.
+fn desk_error(code: i32) -> Error {
+    match code {
+        -1 => .Unsupported
+        2 | 20 => .Missing
+        1 | 13 | 16 | 26 | 30 => .Denied
+        17 => .Exists
+        28 | 122 => .Full
+        18 => .InvalidInput { message: "A folder can't be moved to another disk." }
+        95 => .NoBin
+        _ => .Failed { code: code.to_u32() }
+    }
+}
+
+priv fn did(code: i32) fails { Error } { if code != 0 { fail desk_error(code) } }
+
+priv fn bytes_back() -> Vec<u8> needs { DeskSys } {
+    let none: Vec<u8> = []
+    let n = DeskSys.answer(mut none.slice_mut(0, 0))
+    let out = Vec.filled<u8>(n, 0)
+    if n > 0 { let _ = DeskSys.answer(mut out.slice_mut(0, n)) }
+    out
+}
+
+fn texts_in(b: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..b.len() { if b[i] == 0 { if i > from { out.push(std.text.from_utf8_lossy(b[from..i])) }; from = i + 1 } }
+    out
+}
+
+fn list_out(all: [str]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for s in all { out.push_str(s); out.push_byte(0) }
+    out.into_vec()
+}
+
+/// A full path, without `.` or `..`.
+pub fn desk_path(path: str) -> str fails { Error } {
+    check_text("path", path, 4095)?
+    if !path.starts_with("/") { fail .InvalidInput { message: "That isn't a full path." } }
+    let kept: Vec<str> = []
+    for part in path.split("/") {
+        if part == "" { continue }
+        if part == "." || part == ".." { fail .InvalidInput { message: "That isn't a full path." } }
+        kept.push(part.clone())
+    }
+    "/${std.text.join(kept, "/")}"
+}
+
+/// Linux allows any name but these.
+pub fn desk_name(name: str) -> str fails { Error } {
+    let n = name.trim().clone()
+    if n == "" || n == "." || n == ".." || n.len() > 255 || n.contains("/") || n.contains("\0") { fail .InvalidInput { message: "A name can't be empty, too long, or contain /" } }
+    n
+}
+
+pub layer Host.Desktop: Host needs { DeskSys } {
+    fn open_dialog(title: str, folder: Option<str>, pick_folders: bool, many: bool) -> Vec<str> fails { Error } {
+        did(DeskSys.ask(if pick_folders { 1 } else { 0 }, raw(title), raw(folder ?? ""), [], [], if many { 1 } else { 0 }))?
+        fail .Later
+    }
+    fn save_dialog(title: str, folder: Option<str>, name: str, exts: [str]) -> Option<str> fails { Error } {
+        check_exts(exts)?
+        did(DeskSys.ask(2, raw(title), raw(folder ?? ""), raw(name), raw(std.text.join([e.clone() for e in exts], " ")), 0))?
+        fail .Later
+    }
+    fn dialog() -> Dialog {
+        match DeskSys.asked() { 1 => .Open, 2 => .Done { paths: texts_in(bytes_back()) }, 3 => .Cancelled, 4 => .Failed, _ => .None }
+    }
+    fn print_file(path: str, title: str) fails { Error } { did(DeskSys.ask(3, raw(title), [], raw(desk_path(path)?), [], 0))?; fail .Later }
+    fn dark_mode() -> bool fails { Error } { let d = DeskSys.dark(); if d < 0 { fail .Unsupported }; d == 1 }
+    fn reveal(path: str) fails { Error } { did(DeskSys.reveal(raw(desk_path(path)?)))? }
+    fn open_with_default(path: str) fails { Error } {
+        let code = DeskSys.open(raw(desk_path(path)?), 1)
+        if code == 1 { fail .InvalidInput { message: "Paperview doesn't start programs." } }
+        did(code)?
+    }
+    fn open_with_dialog(path: str) fails { Error } { fail .Unsupported }
+    fn open_url(url: str) fails { Error } { check_url(url)?; did(DeskSys.open(raw(url), 0))? }
+    fn recycle(paths: [str]) fails { Error } {
+        check_count(paths.len())?
+        for p in paths { did(DeskSys.trash(raw(desk_path(p)?)))? }
+    }
+    fn erase(path: str) fails { Error } { did(DeskSys.erase(raw(desk_path(path)?)))? }
+    fn new_folder(folder: str, name: str) -> str fails { Error } {
+        let to = join(desk_path(folder)?, desk_name(name)?)
+        did(DeskSys.make_folder(raw(to)))?
+        to
+    }
+    fn rename(path: str, name: str) -> str fails { Error } {
+        let from = desk_path(path)?
+        let to = join(folder_of(from), desk_name(name)?)
+        if to != from { did(DeskSys.move_item(raw(from), raw(to)))? }
+        to
+    }
+    fn move_to(path: str, folder: str) -> str fails { Error } {
+        let from = desk_path(path)?
+        let into = desk_path(folder)?
+        let to = join(into, base_name(from))
+        if to == from { fail .InvalidInput { message: "\"${base_name(from)}\" is already in that folder." } }
+        if to.starts_with("$from/") { fail .InvalidInput { message: "\"${base_name(from)}\" can't go inside itself." } }
+        let code = DeskSys.move_item(raw(from), raw(to))
+        if code == 39 { fail .Leftover { path: to } }
+        did(code)?
+        to
+    }
+    fn clipboard_text() -> str fails { Error } { did(DeskSys.clip_read())?; std.text.from_utf8_lossy(bytes_back()) }
+    fn set_clipboard_text(text: str) fails { Error } { check_text("text", text, 4_194_304)?; did(DeskSys.clip_text(raw(text)))? }
+    fn set_clipboard_files(paths: [str]) fails { Error } { fail .Unsupported }
+    fn set_clipboard_picture(p: Picture) fails { Error } {
+        check_picture(p)?
+        let png: Option<Vec<u8>> = try image.png_encode(image.Image { w: p.w, h: p.h, pixels: p.rgba.clone() })
+        let .Some(b) = png else { fail .Failed { code: 5 } }
+        did(DeskSys.clip_data(raw("image/png"), b))?
+    }
+    fn drives() -> Vec<str> fails { Error } { ["/"] }
+    fn known_folder(which: Folder) -> str fails { Error } {
+        did(DeskSys.folder(match which { .Documents => 0, .Downloads => 1, .Desktop => 2, .Pictures => 3, .Videos => 4, .Home => 5 }))?
+        let all = texts_in(bytes_back())
+        if all.is_empty() { fail .Missing }
+        all[0].clone()
+    }
+    fn wsl_distros() -> Vec<str> fails { Error } { [] }
+    fn print_start(title: str, pages: u64) -> Option<Vec<u64>> fails { Error } { fail .Unsupported }
+    fn print_page(page: PrintPage) fails { Error } { fail .Unsupported }
+    fn print_end(keep: bool) fails { Error } { fail .Unsupported }
+    fn accept_drops(window: u64) fails { Error } { did(DeskSys.drops(window))? }
+    fn warm_up() {}
+    fn hide_window() { DeskSys.hide() }
+    fn has_reader() -> bool { false }
+    fn take_drops() -> Vec<str> fails { Error } { did(DeskSys.take_drops())?; texts_in(bytes_back()) }
+    fn run_setup(path: str) fails { Error } { fail .Unsupported }
+    fn default_apps() fails { Error } { fail .Unsupported }
+    fn program() -> str fails { Error } {
+        did(DeskSys.program())?
+        let all = texts_in(bytes_back())
+        if all.is_empty() { fail .Missing }
+        all[0].clone()
+    }
+    fn note_recent(path: str) fails { Error } { did(DeskSys.recent(raw(desk_path(path)?)))? }
+    fn window_place() -> Vec<i32> fails { Error } {
+        let out = Vec.filled<i32>(5, 0)
+        did(DeskSys.place_get(mut out.slice_mut(0, 5)))?
+        out
+    }
+    fn place_window(place: [i32]) fails { Error } { did(DeskSys.place_set(place))? }
+    fn set_bar(bar: [i32]) fails { Error } { did(DeskSys.bar(bar))? }
+    fn turn_arrows(on: bool) { DeskSys.arrows(if on { 1 } else { 0 }) }
+    fn frame() -> Frame fails { Error } {
+        let out = Vec.filled<i32>(5, 0)
+        did(DeskSys.frame(mut out.slice_mut(0, 5)))?
+        Frame { maximized: out[0] != 0, bare: out[1] != 0, hot: out[2], held: out[3], active: out[4] != 0 }
+    }
+    fn take_presses() -> Vec<Press> {
+        let got = Vec.filled<i32>(96, 0)
+        let n = DeskSys.presses(mut got.slice_mut(0, 96)).to_u64()
+        let out: Vec<Press> = []
+        for i in 0..std.num.min(n, 32) {
+            let kind: PressKind = match got[i * 3] { 1 => .Right, 2 => .Back, 3 => .Forward, 4 => .MenuKey, 5 => .Drop, _ => continue }
+            out.push(Press { kind: kind, x: got[i * 3 + 1], y: got[i * 3 + 2] })
+        }
+        out
+    }
+    fn drag_out(paths: [str]) -> bool fails { Error } {
+        check_count(paths.len())?
+        let full: Vec<str> = []
+        for p in paths { full.push(desk_path(p)?) }
+        let taken = DeskSys.drag(list_out(full))
+        if taken < 0 { fail .NoWindow }
+        taken == 1
+    }
+    fn system_fonts() -> Vec<str> fails { Error } {
+        did(DeskSys.fonts())?
+        [p.clone() for p in texts_in(bytes_back()) if is_font(p)]
+    }
+    fn single_instance(name: str, args: [str]) -> bool fails { Error } {
+        check_instance(name, args)?
+        let first: u32 = 0
+        did(DeskSys.single(raw(name), list_out(args), mut first))?
+        first != 0
+    }
+    fn take_messages() -> Vec<str> fails { Error } { did(DeskSys.messages())?; texts_in(bytes_back()) }
+    fn fetch(url: str, path: str) fails { Error } { check_fetch(url)?; did(DeskSys.fetch(raw(url), raw(desk_path(path)?)))? }
+    fn fetched() -> Fetch fails { Error } { match DeskSys.fetched() { 1 => .Busy, 2 => .Done, 3 => .Failed, _ => .None } }
+    fn set_icon(window: u64, ico: [u8]) fails { Error } {
+        let img: Option<image.Image> = try image.decode(icon_image(ico, 256)?.view_of(), image.Caps.default())
+        let .Some(i) = img else { fail .InvalidInput { message: "That isn't an icon." } }
+        did(DeskSys.icon(i.pixels, i.w))?
+    }
+}
+
+priv fn work_back() -> Vec<u8> needs { DeskWork } {
+    let none: Vec<u8> = []
+    let n = DeskWork.work_answer(mut none.slice_mut(0, 0))
+    let out = Vec.filled<u8>(n, 0)
+    if n > 0 { let _ = DeskWork.work_answer(mut out.slice_mut(0, n)) }
+    out
+}
+
+pub layer Programs.Desktop: Programs needs { DeskWork } {
+    fn run(exe: str, args: Vec<str>, input: [u8], wait_ms: u32) -> Ran fails { Error } {
+        let all: Vec<str> = [exe.clone()]
+        for a in args { check_text("argument", a, MAX_PATH_UNITS)?; all.push(a.clone()) }
+        let status: u32 = 1
+        did(DeskWork.run(list_out(all), input, wait_ms, mut status))?
+        Ran { status: status, out: work_back() }
+    }
+    fn letters(bytes: [u8], page: u32) -> str fails { Error } {
+        let none: Vec<u8> = []
+        let n = DeskWork.letters(bytes, page, mut none.slice_mut(0, 0))
+        if n == 0 { fail .Failed { code: 22 } }
+        let out = Vec.filled<u8>(n, 0)
+        let _ = DeskWork.letters(bytes, page, mut out.slice_mut(0, n))
+        std.text.from_utf8_lossy(out)
+    }
+}
+
+pub layer Pictures.Desktop: Pictures needs { DeskWork } {
+    fn size(path: str) -> (u32, u32) fails { Error } {
+        let w: u32 = 0
+        let h: u32 = 0
+        did(DeskWork.picture_size(raw(path), mut w, mut h))?
+        (w, h)
+    }
+    fn read(path: str, across: u32) -> Picture fails { Error } {
+        let w: u32 = 0
+        let h: u32 = 0
+        did(DeskWork.picture(raw(path), across, mut w, mut h))?
+        Picture { w: w, h: h, rgba: work_back() }
+    }
+}
+
+pub layer Guard.Desktop: Guard needs { DeskWork } {
+    fn begin(log: str, name: str, before: u64) { let _ = DeskWork.guard(raw(log), raw(name), before.to_u32()) }
+    fn opened(path: str) { DeskWork.guard_open(raw(path)) }
+    fn on(path: str) { DeskWork.guard_on(raw(path)) }
+    fn wait_end(pid: u32) { DeskWork.wait_end(pid) }
+    // Three times in a row is enough. The log says why.
+    fn ask_again(text: str) -> bool { false }
+}
+
+/// Only File Explorer has this.
+pub layer Look.None: Look {
+    fn watch(exe: str) fails { Error } { fail .Unsupported }
+    fn switch(exe: str, on: bool) fails { Error } { fail .Unsupported }
+    fn end() {}
+    fn closed() {}
+    fn place(w: f32, h: f32, more_w: f32, more_h: f32) fails { Error } { fail .Unsupported }
+    fn open(exe: str, path: str) fails { Error } { fail .Unsupported }
+}

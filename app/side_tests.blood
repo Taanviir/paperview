@@ -116,6 +116,20 @@ test "typed paths can be Windows or Linux ones, and show the way they were typed
     assert split_path("C:\\Users\\m") == ("C:\\Users\\", "m")
 }
 
+test "on Linux a typed path is taken as it is" {
+    assert typed_path("~/Docs", "", "/home/me") == .Some("/home/me/Docs")
+    assert typed_path("/mnt/c/x", "", "/home/me") == .Some("/mnt/c/x")
+    assert typed_path("notes", "", "/home/me") == .None
+    assert local_path("file:///home/me/a%20b.pdf") == "/home/me/a b.pdf"
+    assert local_path("/home/me/50%.pdf") == "/home/me/50%.pdf"
+}
+
+test "settings are where each system keeps them" {
+    for (vars, at) in [([("APPDATA", "/app"), ("HOME", "/home/me")], "/app"), ([("HOME", "/home/me"), ("TERM", "x")], "/home/me/.config"), ([("HOME", "/home/me"), ("XDG_CONFIG_HOME", "/conf")], "/conf")] {
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from(vars)?) } { assert home() == "$at/Paperview Blood" }
+    }
+}
+
 test "a folder is found by its name first, and by words from its path" {
     assert folder_score("C:\\me\\hackathon", ["hack"]) > folder_score("C:\\me\\old hack", ["hack"])
     assert folder_score("C:\\hackathon\\studio", ["hackathon", "studio"]) > 0

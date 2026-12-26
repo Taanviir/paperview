@@ -27,21 +27,27 @@ pub enum Error {
     /// No window of this program to work on, or it belongs to another thread.
     NoWindow
     Failed { code: u32 }
+    /// The dialog is open beside the window. `Host.dialog` says how it went.
+    Later
 }
+
+/// A dialog that runs beside the window, as on Linux.
+pub enum Dialog { None, Open, Done { paths: Vec<str> }, Cancelled, Failed }
 
 /// The error in words, about the thing called `name`.
 pub fn Error.text(e: Error, name: str) -> str {
     match e {
-        .Unsupported => "This works only on Windows."
+        .Unsupported => "This can't be done here."
         .InvalidInput { message } => message.clone()
         .Exists => "Something named \"$name\" is already there."
         .Missing => "\"$name\" is no longer there."
-        .Denied => "Windows wouldn't allow it. \"$name\" may be open in another program, or not yours to change."
+        .Denied => "That wasn't allowed. \"$name\" may be open in another program, or not yours to change."
         .Full => "There isn't room for \"$name\" there."
-        .NoBin => "\"$name\" can't go to the Recycle Bin, so it wasn't deleted."
+        .NoBin => "\"$name\" couldn't be brought back later, so it wasn't deleted."
         .Leftover { path } => "\"$name\" is now at $path, but the original couldn't be removed."
         .NoWindow => "Paperview's window isn't ready."
-        .Failed { code } => "Windows couldn't do that with \"$name\" (error $code)."
+        .Failed { code } => "That didn't work with \"$name\" (error $code)."
+        .Later => ""
     }
 }
 
@@ -78,6 +84,10 @@ pub service Host {
     fn open_dialog(title: str, folder: Option<str>, pick_folders: bool, many: bool) -> Vec<str> fails { Error }
     /// Windows asks before a chosen file would be replaced. `exts` are without dots.
     fn save_dialog(title: str, folder: Option<str>, name: str, exts: [str]) -> Option<str> fails { Error }
+    /// How the dialog that was asked for last stands. An answer comes once.
+    fn dialog() -> Dialog
+    /// Shows the print dialog for a PDF, where that's how printing works.
+    fn print_file(path: str, title: str) fails { Error }
     /// Whether the user has apps set to dark.
     fn dark_mode() -> bool fails { Error }
     fn reveal(path: str) fails { Error }

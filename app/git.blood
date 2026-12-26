@@ -50,11 +50,20 @@ pub fn repos_below(dir: str, rules: Rules) -> Vec<str> needs { std.sys.Fs } {
     out
 }
 
-/// Where Git is on Windows. It's always started by its full path: Windows looks for a program in the
-/// current folder first.
+/// Where Git is. It's always started by its full path: Windows looks for a program in the current
+/// folder first.
 pub fn find_git() -> str needs { std.sys.Env, std.sys.Fs } {
     let dirs: Vec<str> = []
-    for d in (std.sys.Env.var("PATH") ?? "").split(";") { if d.contains(":\\") { dirs.push(d.clone()) } }
+    let path = std.sys.Env.var("PATH") ?? ""
+    if path.starts_with("/") {
+        for d in path.split(":") {
+            if !d.starts_with("/") { continue }
+            let there: Option<bool> = try std.sys.Fs.exists(join(d, "git"))
+            if there == .Some(true) { return join(d, "git") }
+        }
+        return ""
+    }
+    for d in path.split(";") { if d.contains(":\\") { dirs.push(d.clone()) } }
     if std.sys.Env.var("ProgramFiles") is .Some(p) { dirs.push("$p\\Git\\cmd") }
     if std.sys.Env.var("LOCALAPPDATA") is .Some(p) { dirs.push("$p\\Programs\\Git\\cmd") }
     for d in dirs {

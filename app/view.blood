@@ -272,7 +272,7 @@ priv fn viewer(s: State, mut v: ui.View<Msg>, l: Look) {
                 if s.path == "" { primary(mut v, "pick", "Open a file or folder", l, .QuickOpen) }
                 else {
                     v.row("do", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
-                        word(mut v, "show", "Show in Explorer", l, .Reveal)
+                        word(mut v, "show", in_folder(s), l, .Reveal)
                         word(mut v, "usual", "Open in its usual app", l, .OpenUsual { path: s.path.clone() })
                     }
                 }
@@ -633,7 +633,7 @@ priv fn keys_view(s: State, mut v: ui.View<Msg>, l: Look) {
         for i in 0..KEYS.len() {
             if KEYS[i].0 == "" { v.text("g$i", KEYS[i].1, v.style(ui.Style { font: ui.Font.sized(14.0, STRONG), color: .Some(l.text), pad: ui.Insets { left: 0.0, top: if i == 0 { 8.0 } else { 24.0 }, right: 0.0, bottom: 6.0 } })); continue }
             v.row_ix(i, ui.Box { h: .Fixed { pt: 28.0 }, align: .Center }) { mut v =>
-                v.text("d", KEYS[i].1, text_of_size(mut v, 13.0, l.text))
+                v.text("d", if s.linux && KEYS[i].0 == "Ctrl+W" { "Close the file. Ctrl+Q closes Paperview" } else { KEYS[i].1 }, text_of_size(mut v, 13.0, l.text))
                 v.space()
                 v.text("k", KEYS[i].0, text_of_size(mut v, 13.0, l.muted))
             }
@@ -855,7 +855,7 @@ priv fn delete_view(paths: Vec<str>, mut v: ui.View<Msg>, l: Look) {
         let st = v.style(ui.Style { bg: .Some(l.pop), radius: 14.0, pad: ui.Insets.xy(20.0, 18.0), shadow_blur: 30.0, shadow_dy: 8.0, shadow_alpha: 0.3 })
         v.col("box", ui.Box { w: .Fixed { pt: 400.0 }, gap: 12.0, style: st }) { mut v =>
             v.text("say", if paths.len() == 1 { "Delete ${shorten(base_name(paths[0]), 30)} for good?" } else { "Delete ${paths.len()} items for good?" }, strong_of(mut v, 15.0, l.text))
-            v.text("why", "There's no Recycle Bin to bring it back from.", text_of_size(mut v, 13.0, l.muted))
+            v.text("why", "It can't be brought back.", text_of_size(mut v, 13.0, l.muted))
             v.row("buttons", ui.Box { gap: 8.0, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
                 v.space()
                 word(mut v, "go", "Delete", l, .DeleteDone)
@@ -1290,6 +1290,11 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
     // These come before the editor's own keys, so what it uses is left out while it's open.
     if s.edit.is_none() { v.key(.Char { ch: 'd' }, ctrl, .CompareWith); v.key(.Up, ui.Mods { opt: true }, .BrowseUp) }
     v.key(.Char { ch: 'w' }, ctrl, .CloseFile)
+    if s.linux {
+        v.key(.Char { ch: 'q' }, ctrl, .Close)
+        v.key(.F { n: 11 }, ui.Mods {}, .FullScreen)
+        v.key(.Char { ch: 'z' }, ui.Mods { opt: true }, .WrapCode)
+    }
     v.key(.Tab, ctrl, .LastFile)
     v.key(.Left, ui.Mods { opt: true }, .Back)
     v.key(.Right, ui.Mods { opt: true }, .Forward)
