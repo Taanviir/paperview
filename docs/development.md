@@ -20,6 +20,7 @@ pnpm install:win
 | `pnpm build:win` | Runs `build/build-win.sh`, which makes everything a release needs in `dist/`: the installer `Paperview-Setup.exe`, its `.blockmap` and `latest.yml` (installed copies read these to update), and `Paperview-portable.zip`. |
 | `pnpm build:linux` | Makes an AppImage, a .deb and an .rpm for 64-bit Intel and AMD PCs in `dist-linux/`. The .rpm needs `rpmbuild` (`sudo apt install rpm`). They aren't part of a release, and leave out updates, quick look and agents. |
 | `pnpm test:ui` | Opens the app that `build:win` made and uses it with real clicks and keys, off the screen and with its own settings and files. Takes about a minute; run it before every push. `pnpm test:ui text` runs only the tests with "text" in their name. |
+| `pnpm test:linux` | Checks what differs on Linux, in the app and the AppImage that `build:linux` made, without a screen. Takes about ten seconds; run it before giving anyone a Linux build. It needs Paperview's own libraries, which WSL may lack (`sudo apt install libasound2t64`). |
 | `pnpm test:update` | Updates the last release to the build in `dist/`, as a copy of its own. |
 | `pnpm release <notes.md>` | Tests and publishes the version in `package.json`. See [Releasing](#releasing). |
 | `pnpm shots` | Takes the pictures the site and the README show, from a sample folder it makes, into `site/shots`. Run it after `build:win` when the window's look changes. |
@@ -96,6 +97,7 @@ Releases ship a zip, not a single-file portable exe. A single exe has to unpack 
 | `test/access.test.js` | Reads stay inside opened places (case, `..`, look-alike folder names, WSL), and each save path works once. |
 | `site/` | The website: one page, its script and its pictures. GitHub publishes it when `main` is pushed. |
 | `test/ui/` | The interface tests, and in `shots/` what `pnpm shots` opens. `cases.js` has the tests, `driver.js` clicks and types inside Electron, `fixtures.mjs` makes the files they open, and `run.mjs` starts it all. When one fails, a picture of the window is kept. |
+| `test/linux/` | The Linux checks, all in `run.mjs`. They open the files of `test/ui/fixtures.mjs`. |
 | `test/names.test.js` | No two of the page's scripts use the same name. |
 | `test/picker-paths.test.js` | Typed Windows and Linux paths lead to the right folders. |
 | `test/diff.test.js` | The word diff finds what was removed and added. |
