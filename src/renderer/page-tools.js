@@ -7,7 +7,7 @@ const pageTools = {
   pages: [],          // { file, at }, both from 0, for each page there is or was; below, one goes by its place in this list
   order: [],          // the pages left, as they'll come
   turns: [],          // how far each is turned here, in degrees
-  undo: [],           // the order, turns and picks before each change
+  undo: [],           // the order, turns, picks and focus before each change
   picked: new Set(),
   focus: 0,
   from: 0,            // where picking a range starts
@@ -15,6 +15,7 @@ const pageTools = {
   watch: null,        // draws a picture once it's in view
   stop: null,         // ends the drawing of the pictures and frees them
 };
+const PAGES_LOCKED = 'This PDF is locked against changes, so its pages can\'t be changed.';
 const THUMB = { width: 150, height: 200 };
 
 // Something was done to the open file that a Save would keep.
@@ -22,9 +23,12 @@ const notSaved = () => state.stamps.length > 0 || pagesChanged();
 const ownPages = () => pageTools.files[0]?.count || 0;
 const pagesChanged = () => pageTools.order.length !== ownPages() || pageTools.order.some((page, i) => page !== i || pageTools.turns[page]);
 
-function openPages() {
+async function openPages() {
   if (state.kind !== 'pdf' || showing() !== 'file') return;
   if (state.stamps.length) return toast('Save or remove the items on this file first.', 4000);
+  const { view } = state;
+  if (await view.locked()) return toast(PAGES_LOCKED, 6000);
+  if (state.view !== view || showing() !== 'file' || state.stamps.length) return;
   const at = Math.max(0, pages().indexOf(visiblePage()));
   select(null);
   closeFind();
@@ -206,8 +210,8 @@ function pickAllPages(all) {
 
 // Makes a change to the pages, which Undo takes back whole.
 function changePages(change, focus) {
-  const { order, turns, picked } = pageTools;
-  pageTools.undo.push({ order, turns, picked: [...picked] });
+  const { order, turns, picked, focus: at, from } = pageTools;
+  pageTools.undo.push({ order, turns, picked: [...picked], focus: at, from });
   Object.assign(pageTools, change);
   if (focus !== undefined) pageTools.from = focus;
   drawPages();
@@ -246,9 +250,8 @@ function undoPages() {
   const was = pageTools.undo.pop();
   if (!was) return;
   Object.assign(pageTools, was, { picked: new Set(was.picked) });
-  if (was.picked.length) pageTools.from = pageTools.order.find((p) => pageTools.picked.has(p));
   drawPages();
-  focusPage(was.picked.length ? pageTools.from : pageTools.focus);
+  focusPage(was.focus);
 }
 
 // ---------- dragging ----------
@@ -348,7 +351,7 @@ function dropOnPages(e, paths) {
 // ---------- saving, and keys ----------
 
 // Asks for a name and writes these pages there. Returns the path, or nothing if that didn't happen.
-async function writePages(order, what) {
+async function writePages(order, what, more) {
   const { files, pages, turns } = pageTools, { path, rotation } = state;
   // The open file can be turned as a whole too.
   const list = order.map((p) => ({ ...pages[p], turn: (turns[p] || 0) + (pages[p].file ? 0 : rotation) }));
@@ -357,13 +360,13 @@ async function writePages(order, what) {
   try {
     await busy((async () => {
       const lib = await import(NODE_MODULES + 'pdf-lib/dist/pdf-lib.esm.min.js');
-      const doc = await PdfPages.buildPdf(lib, files.map((file) => file.bytes), list);
+      const doc = await PdfPages.buildPdf(lib, files.map((file) => file.bytes), list, more);
       await window.api.writeFile(target, await doc.save());
     })());
     return target;
   } catch (e) {
     console.error(e);
-    toast(isLocked(e) ? 'This PDF is locked against changes, so its pages can\'t be changed.' : 'Saving failed: ' + e.message, 6000);
+    toast(isLocked(e) ? PAGES_LOCKED : 'Saving failed: ' + e.message, 6000);
   }
 }
 
@@ -379,13 +382,13 @@ async function savePages() {
   toast('Saved ' + baseName(target));
 }
 
-// The picked pages as a PDF of their own. Nothing changes here.
+// The picked pages as a PDF of their own, without the files attached to the whole. Nothing changes here.
 async function extractPages() {
   const { order, picked } = pageTools;
   if (!picked.size) return;
   const at = order.map((_p, i) => i).filter((i) => picked.has(order[i]));
   const [a, b] = [at[0] + 1, at.at(-1) + 1];
-  const target = await writePages(at.map((i) => order[i]), a === b ? `page ${a}` : b - a === at.length - 1 ? `pages ${a}-${b}` : 'pages');
+  const target = await writePages(at.map((i) => order[i]), a === b ? `page ${a}` : b - a === at.length - 1 ? `pages ${a}-${b}` : 'pages', { attachments: false });
   if (target) toast('Saved ' + baseName(target));
 }
 
