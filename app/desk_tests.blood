@@ -68,3 +68,23 @@ test "a spreadsheet draws once until it's scrolled" {
         assert t.y > 0.0 && t.y < t.h
     }
 }
+
+test "a file opens at a line" {
+    provide { std.sys.MemFs, winshell.Host.Memory } {
+        let text = ""
+        for i in 1..=900u64 { text.push("line $i\n") }
+        std.sys.Fs.write_atomic("/a.py", std.bytes.of_str(text).view_of())?
+        assert asked_for("/a.py:120") == .OpenPath { path: "/a.py", how: How { line: 120 } }
+        assert asked_for("/a.py") == .OpenPath { path: "/a.py" } && asked_for("/b.py:3") == .OpenPath { path: "/b.py:3" }
+        let s = State { win_w: 900.0, win_h: 600.0, sidebar: false, as_code: true, path: "/a.py" }
+        let d = Desk {}
+        d.open_text(mut s, std.bytes.of_str(text).view_of(), "/a.py")
+        for n in [1u64, 120, 899] {
+            d.go_to_line(mut s, n)
+            let .Some(r) = s.selected else { assert false; return }
+            assert text_of(s.doc, r, false).trim() == "line $n"
+            let y = top_of(s, r.from.page) + s.doc.pages[r.from.page].spans[r.from.span].y.to_f32() * 4.0 / 3.0 - s.scroll
+            assert y >= 0.0 && y < viewer_h(s)
+        }
+    }
+}

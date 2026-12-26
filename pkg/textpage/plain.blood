@@ -190,6 +190,18 @@ pub fn Plain.line_at(p: Plain, i: u64, y: f64, mut book: layout.Book) -> (u64, f
     (number, std.f64.max(y - from, 0.0))
 }
 
+/// The page a line of the file is on, from 0, and how far down the middle of it is. Past the end it's the last.
+pub fn Plain.place_of(p: Plain, line: u64, mut book: layout.Book) -> (u64, f64) needs { layout.FontFiles } {
+    let i: u64 = 0
+    while i + 1 < p.starts.len() && p.starts[i + 1].line.to_u64() <= line { i += 1 }
+    // A long line can start on the page before.
+    while i > 0 && p.starts[i].line.to_u64() == line && p.line_at(i - 1, p.starts[i - 1].height, mut book).0 == line { i -= 1 }
+    if p.starts.is_empty() { return (0, 0.0) }
+    let y = (if i == 0 { p.top } else { 0.0 }) + p.row / 2.0
+    while y + p.row < p.starts[i].height && p.line_at(i, y, mut book).0 < line { y += p.row }
+    (i, y)
+}
+
 /// Makes one page. Its fonts are the book's, as `Book.fonts` lists them.
 pub fn Plain.page(p: Plain, i: u64, mut book: layout.Book) -> page.Page needs { layout.FontFiles } {
     let (w, h) = p.size(i)

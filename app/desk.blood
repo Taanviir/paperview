@@ -298,6 +298,20 @@ pub fn Desk.table_picture(mut d: Desk, mut s: State) -> Option<paint.Bitmap> nee
     out
 }
 
+/// Shows a line of the open text, from 1, and selects it.
+pub fn Desk.go_to_line(mut d: Desk, mut s: State, line: u64) needs { std.sys.Fs } {
+    if !d.whole_lines || line == 0 || s.edit.is_some() { return }
+    let .Some(p) = d.plain else { return }
+    let .Some(book) = d.book_out() else { return }
+    let (i, y) = provide { DiskFonts } { p.place_of(line - 1, mut book) }
+    d.book_in(move book)
+    if i >= s.leaves.len() { return }
+    d.ready(mut s, i)
+    s.scroll = top_of(s, i) + y.to_f32() * shown_zoom(s) * 4.0 / 3.0 - viewer_h(s) / 3.0
+    settle(mut s)
+    if line_beside(s.doc.pages[i], y) is .Some((a, b)) { s.selected = .Some(Range { from: Spot { page: i, span: a, at: 0 }, to: Spot { page: i, span: b, at: s.doc.pages[i].spans[b].text.len() } }) }
+}
+
 /// The editor as the window shows it now, if that has changed since it was last drawn.
 /// The line of the file at the top of the view, from 0, and how far into it that is, in points.
 pub fn Desk.line_in_view(mut d: Desk, s: State) -> Option<(u64, f64)> needs { std.sys.Fs } {
