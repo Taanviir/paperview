@@ -1,0 +1,86 @@
+namespace inside
+
+priv fn eml(s: str) -> Mail fails { Error } { provide { Letters.None } { read_eml(std.bytes.of_str(s.replace("\n", "\r\n")).view_of())? } }
+
+test "a plain email" {
+    let m = eml("From: =?utf-8?Q?J=C3=B6rg_Smith?= <j@a.example>\nTo: b@b.example,\n  c@c.example\nSubject: =?utf-8?B?SMOp?=\n =?utf-8?B?bGxv?= there\nDate: Thu, 25 Dec 2025 17:12:00 +0400\n\nHi\n\nthere\n")?
+    assert m.from == "Jörg Smith <j@a.example>" && m.to == "b@b.example, c@c.example" && m.subject == "Héllo there"
+    assert m.date == .Some(1766668320) && m.text == "Hi\r\n\r\nthere\r\n" && m.html == ""
+}
+
+test "an email with a page, a picture in it and a file" {
+    let m = eml("Subject: x\nContent-Type: multipart/mixed; boundary=\"out er\"\n\npreamble\n--out er\nContent-Type: multipart/related; boundary=in\n\n--in\nContent-Type: multipart/alternative; boundary=alt\n\n--alt\nContent-Type: text/plain\n\nplain\n--alt\nContent-Type: text/html; charset=iso-8859-1\nContent-Transfer-Encoding: quoted-printable\n\n<p>caf=E9 =\nau lait</p><img src=3D\"cid:pic@x\">\n--alt--\n--in\nContent-Type: image/png; name=dot.png\nContent-ID: <pic@x>\nContent-Transfer-Encoding: base64\n\niVBO\nRw0=\n--in--\n--out er\nContent-Type: application/pdf\nContent-Disposition: attachment; filename*0*=utf-8''r%C3%A9; filename*1=sum.pdf\n\nPDF\n--out er--\nafter\n")?
+    assert m.html == "<p>café au lait</p><img src=\"cid:pic@x\">" && m.text == "plain"
+    assert m.parts.len() == 2 && m.parts[0].id == "pic@x" && m.parts[0].name == "dot.png" && m.parts[0].data == [0x89u8, 'P', 'N', 'G', '\r']
+    assert m.parts[1].name == "résum.pdf" && m.parts[1].data == [80u8, 68, 70]
+}
+
+test "words after a page are kept, and folded lines joined" {
+    let m = eml("Subject: x\nContent-Type: multipart/mixed; boundary=b\n\n--b\nContent-Type: text/html\n\n<b>Hi</b>\n--b\nContent-Type: text/plain\n\n1 < 2\n--b--")?
+    assert m.html.starts_with("<b>Hi</b>") && m.html.contains("1 &lt; 2")
+    assert eml("Subject: x\nContent-Type: text/plain; format=flowed\n\none \ntwo\nthree")?.text == "one two\nthree\n"
+}
+
+test "what isn't an email is refused, and a broken one still opens" {
+    assert (try eml("just some words\nand more")) is .Err(.Malformed)
+    assert (try eml("")) is .Err(.Malformed)
+    let m = eml("Subject: =?utf-8?Q?=3\nContent-Type: multipart/mixed; boundary=b\n\n--b\nContent-Type: multipart/mixed; boundary=b\n\n--b\n--b")?
+    assert m.subject.starts_with("=?utf-8") && m.parts.is_empty()
+}
+
+test "dates" {
+    assert seconds_of("1 Jan 1970 00:00:00 GMT") == .Some(0) && seconds_of("Sun, 29 Feb 2004 12:00 -0500") == .Some(1078074000) && seconds_of("31 Dec 99 23:59:59 +0000") == .Some(946684799)
+    for no in ["", "tomorrow", "Jan", "5 Jan", "99 Jan 2020 1:00"] { assert seconds_of(no) is .None }
+}
+
+priv fn u16b(mut b: std.bytes.Bytes, v: u64) { b.push_byte((v & 255).to_u8()); b.push_byte((v >> 8 & 255).to_u8()) }
+priv fn u32b(mut b: std.bytes.Bytes, v: u64) { u16b(mut b, v & 65535); u16b(mut b, v >> 16) }
+
+/// A zip of these files, each packed. `flags` are the first one's.
+priv fn zip_of(files: [(str, str)], flags: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let list = std.bytes.Bytes.new()
+    for i in 0..files.len() {
+        let f = files[i]
+        let plain = std.bytes.of_str(f.1)
+        let packed = std.compress.deflate.deflate(plain.view_of())
+        let at = out.len()
+        u32b(mut out, 0x04034b50)
+        let both = std.bytes.Bytes.new()
+        u16b(mut both, 20); u16b(mut both, if i == 0 { flags } else { 0 }); u16b(mut both, 8); u32b(mut both, 0)
+        u32b(mut both, std.hash.crc32(plain.view_of()).to_u64()); u32b(mut both, packed.len()); u32b(mut both, plain.len()); u16b(mut both, f.0.len()); u16b(mut both, 0)
+        out.push_bytes(both.view_of()); out.push_str(f.0); out.push_bytes(packed)
+        u32b(mut list, 0x02014b50); u16b(mut list, 20); list.push_bytes(both.view_of())
+        u16b(mut list, 0); u16b(mut list, 0); u16b(mut list, 0); u32b(mut list, 0); u32b(mut list, at); list.push_str(f.0)
+    }
+    let start = out.len()
+    out.push_bytes(list.view_of())
+    u32b(mut out, 0x06054b50); u32b(mut out, 0); u16b(mut out, files.len()); u16b(mut out, files.len()); u32b(mut out, list.len()); u32b(mut out, start); u16b(mut out, 0)
+    out.into_vec()
+}
+
+priv fn refused(path: str, f: Packed) -> bool needs { std.sys.Fs } { let got: Option<Vec<u8>> = try take_out(path, f); got is .None }
+
+test "a zip lists its files and gives one" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write_atomic("/a.zip", zip_of([("one.txt", "hello hello hello"), ("in\\two.txt", "2"), ("empty/", "")], 0).view_of())?
+        let l = list_zip("/a.zip")?
+        assert l.whole && [f.name.clone() for f in l.files] == ["one.txt", "in/two.txt"] && l.files[0].size == 17
+        assert std.text.from_utf8_lossy(take_out("/a.zip", l.files[0])?) == "hello hello hello"
+        let wrong = Packed { crc: 1, ..l.files[0].clone() }
+        assert refused("/a.zip", wrong)
+        let big = Packed { size: 5, ..l.files[0].clone() }
+        assert refused("/a.zip", big)
+    }
+}
+
+test "a locked file says so, and a damaged zip is refused" {
+    provide { std.sys.MemFs } {
+        let z = zip_of([("secret.txt", "x")], 1)
+        std.sys.Fs.write_atomic("/l.zip", z.view_of())?
+        let l = list_zip("/l.zip")?
+        assert l.files[0].locked && refused("/l.zip", l.files[0])
+        for n in 0..z.len() { std.sys.Fs.write_atomic("/cut.zip", z.view_of()[0..n])?; let r: Option<Listing> = try list_zip("/cut.zip"); assert r is .None }
+        for i in 0..z.len() { let y = z.clone(); y[i] ^= 0xff; std.sys.Fs.write_atomic("/odd.zip", y.view_of())?; let r: Option<Listing> = try list_zip("/odd.zip"); if r is .Some(q) { for f in q.files { let _ = refused("/odd.zip", f) } } }
+    }
+}

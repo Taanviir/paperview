@@ -34,6 +34,8 @@ uint32_t pv_shell_erase(const uint16_t *path, size_t path_n);
 // Runs a program out of sight and waits for it, on any thread. Take what it printed next.
 uint32_t pv_shell_run(const uint16_t *exe, size_t exe_n, const uint16_t *line, size_t line_n, const uint8_t *input, size_t input_n, uint32_t wait_ms, uint32_t *status, uint64_t *output_n);
 uint32_t pv_shell_output(uint8_t *out, size_t n);
+// How many units text in a code page takes, and the text itself when there's room for it. 0 when Windows doesn't know it.
+uint64_t pv_shell_letters(const uint8_t *in, size_t in_n, uint32_t page, uint16_t *out, size_t out_n);
 uint32_t pv_shell_recycle(const uint16_t *paths, size_t paths_n);
 uint32_t pv_shell_volume(const uint16_t *path, size_t path_n, uint32_t *kind);
 uint32_t pv_shell_measure(const uint16_t *path, size_t path_n, uint64_t *bytes, uint64_t *items);

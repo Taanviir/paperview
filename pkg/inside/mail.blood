@@ -1,0 +1,386 @@
+/// Emails: .eml, which is how they travel, and .msg, which is how Outlook keeps them. Everything in
+/// one is somebody else's.
+namespace inside
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// Damaged, or something else altogether.
+    Malformed
+    Locked
+    TooLarge
+    /// Packed in a way this doesn't read.
+    Unsupported
+}
+
+/// A file in an email. `id` is what a picture in the text goes by.
+pub struct Part { pub name: str = "", pub kind: str = "", pub id: str = "", pub data: Vec<u8> = [] }
+
+pub struct Mail {
+    pub subject: str = ""
+    pub from: str = ""
+    pub to: str = ""
+    pub cc: str = ""
+    /// When it was sent, in seconds since 1970.
+    pub date: Option<i64> = .None
+    pub html: str = ""
+    pub text: str = ""
+    pub parts: Vec<Part> = []
+}
+
+priv const MOST_PARTS: u64 = 2000
+priv const DEEPEST: u64 = 20
+
+priv struct Head { name: str, raw: Vec<u8> }
+
+/// The headers, each on one line, and where what follows starts.
+priv fn heads_of(b: [u8]) -> (Vec<Head>, u64) {
+    let out: Vec<Head> = []
+    let at: u64 = 0
+    while at < b.len() {
+        let end = at
+        while end < b.len() && b[end] != '\n' { end += 1 }
+        let stop = if end > at && b[end - 1] == '\r' { end - 1 } else { end }
+        let line = b[at..stop]
+        at = std.num.min(end + 1, b.len())
+        if line.len() == 0 { break }
+        if line[0] == ' ' || line[0] == '\t' {
+            if out.len() > 0 { let n = out.len() - 1; if out[n].raw.len() < 1000000 { out[n].raw.push_byte(' '); out[n].raw.push_bytes(std.bytes.trim_ascii(line)) } }
+            continue
+        }
+        let colon: Option<u64> = .None
+        for i in 0..line.len() { if line[i] == ':' { colon = .Some(i); break } }
+        let .Some(c) = colon else { continue }
+        if out.len() < 5000 { out.push(Head { name: std.text.from_utf8_lossy(std.bytes.trim_ascii(line[0..c])).lower(), raw: std.slice.to_vec(std.bytes.trim_ascii(line[c + 1..])) }) }
+    }
+    (out, at)
+}
+
+priv fn head(all: Vec<Head>, name: str) -> Vec<u8> { for h in all { if h.name == name { return h.raw.clone() } }; [] }
+
+priv fn hex_digit(b: u8) -> Option<u8> { if b >= '0' && b <= '9' { .Some(b - '0') } else if b >= 'A' && b <= 'F' { .Some(b - 55) } else if b >= 'a' && b <= 'f' { .Some(b - 87) } else { .None } }
+
+/// Quoted-printable. In a header an underscore is a space.
+priv fn from_quoted(b: [u8], header: bool) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '_' && header { out.push(' '); i += 1; continue }
+        if b[i] != '=' { out.push(b[i]); i += 1; continue }
+        if i + 2 < b.len() { if hex_digit(b[i + 1]) is .Some(h) { if hex_digit(b[i + 2]) is .Some(l) { out.push(h << 4 | l); i += 3; continue } } }
+        // At the end of a line it only says that the line goes on.
+        let k = i + 1
+        while k < b.len() && (b[k] == ' ' || b[k] == '\t' || b[k] == '\r') { k += 1 }
+        if k < b.len() && b[k] == '\n' { i = k + 1 } else if k >= b.len() { i = k } else { out.push('='); i += 1 }
+    }
+    out
+}
+
+priv fn from_base64(b: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(b.len() / 4 * 3)
+    let held: u32 = 0
+    let bits: u32 = 0
+    for c in b {
+        let v: u32 = if c >= 'A' && c <= 'Z' { (c - 'A').to_u32() } else if c >= 'a' && c <= 'z' { (c - 'a').to_u32() + 26 } else if c >= '0' && c <= '9' { (c - '0').to_u32() + 52 } else if c == '+' || c == '-' { 62 } else if c == '/' || c == '_' { 63 } else if c == '=' { bits = 0; continue } else { continue }
+        held = (held << 6 | v) & 0xffffff
+        bits += 6
+        if bits >= 8 { bits -= 8; out.push((held >> bits & 255).to_u8()) }
+    }
+    out
+}
+
+/// A header with its =?set?B?words?= turned into text.
+priv fn words(raw: [u8]) -> str needs { Letters } {
+    let out = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    let after = false
+    while i + 1 < raw.len() {
+        if raw[i] != '=' || raw[i + 1] != '?' { i += 1; continue }
+        let marks: Vec<u64> = []
+        let k = i + 2
+        while k < raw.len() && marks.len() < 3 { if raw[k] == '?' { marks.push(k) }; k += 1 }
+        if marks.len() < 3 || marks[2] + 1 >= raw.len() || raw[marks[2] + 1] != '=' || marks[1] != marks[0] + 2 { i += 1; continue }
+        let between = raw[from..i]
+        // The space between two of them isn't meant.
+        if !(after && std.bytes.trim_ascii(between).len() == 0) { out.push(text_of(between, 65001)) }
+        let set = std.text.from_utf8_lossy(raw[i + 2..marks[0]])
+        let star: Option<u64> = try set.find("*")
+        if star is .Some(s) { set = set[0..s].clone() }
+        let body = raw[marks[1] + 1..marks[2]]
+        let how = raw[marks[0] + 1]
+        let plain = if how == 'B' || how == 'b' { from_base64(body) } else { from_quoted(body, true) }
+        // One letter can be split over two of them, so those in the same set are joined first.
+        let next = marks[2] + 2
+        loop {
+            let j = next
+            while j < raw.len() && (raw[j] == ' ' || raw[j] == '\t') { j += 1 }
+            let lead = raw[i..marks[1] + 1]
+            if j + lead.len() >= raw.len() || !std.bytes.eq(raw[j..j + lead.len()], lead) { break }
+            let end = j + lead.len()
+            while end < raw.len() && raw[end] != '?' { end += 1 }
+            if end + 1 >= raw.len() || raw[end + 1] != '=' { break }
+            let more = raw[j + lead.len()..end]
+            plain.push_bytes(if how == 'B' || how == 'b' { from_base64(more) } else { from_quoted(more, true) })
+            next = end + 2
+        }
+        out.push(text_of(plain, page_of(set)))
+        i = next
+        from = next
+        after = true
+    }
+    out.push(text_of(raw[from..], 65001))
+    out.replace("\r", "").replace("\n", " ").trim().clone()
+}
+
+/// A header such as `text/html; charset=utf-8`: what comes first, and one of the rest by name.
+priv fn first_of(raw: [u8]) -> str {
+    let n: u64 = 0
+    while n < raw.len() && raw[n] != ';' { n += 1 }
+    std.text.from_utf8_lossy(std.bytes.trim_ascii(raw[0..n])).lower()
+}
+
+priv fn params(raw: [u8]) -> Vec<(str, Vec<u8>)> {
+    let out: Vec<(str, Vec<u8>)> = []
+    let i: u64 = 0
+    while i < raw.len() && raw[i] != ';' { i += 1 }
+    while i < raw.len() && out.len() < 200 {
+        i += 1
+        let from = i
+        while i < raw.len() && raw[i] != '=' && raw[i] != ';' { i += 1 }
+        let name = std.text.from_utf8_lossy(std.bytes.trim_ascii(raw[from..i])).lower()
+        if i >= raw.len() || raw[i] == ';' { continue }
+        i += 1
+        while i < raw.len() && raw[i] == ' ' { i += 1 }
+        let value: Vec<u8> = []
+        if i < raw.len() && raw[i] == '"' {
+            i += 1
+            while i < raw.len() && raw[i] != '"' { if raw[i] == '\\' && i + 1 < raw.len() { i += 1 }; value.push(raw[i]); i += 1 }
+            while i < raw.len() && raw[i] != ';' { i += 1 }
+        } else {
+            let start = i
+            while i < raw.len() && raw[i] != ';' { i += 1 }
+            value.push_bytes(std.bytes.trim_ascii(raw[start..i]))
+        }
+        out.push((name, move value))
+    }
+    out
+}
+
+/// One of the rest as text. A long one may come in pieces, `name*0*=utf-8''...`.
+priv fn param(raw: [u8], name: str) -> str needs { Letters } {
+    let all = params(raw)
+    let set = ""
+    let joined: Vec<u8> = []
+    let found = false
+    for k in 0..200u64 {
+        let more = false
+        for p in all {
+            let coded = p.0.ends_with("*")
+            let key = if coded { p.0[0..p.0.len() - 1].clone() } else { p.0.clone() }
+            if key != "$name*$k" && !(k == 0 && coded && key == name) { continue }
+            let part = p.1.clone()
+            if coded {
+                if k == 0 {
+                    let quotes: Vec<u64> = []
+                    for i in 0..part.len() { if part[i] == '\'' && quotes.len() < 2 { quotes.push(i) } }
+                    if quotes.len() == 2 { set = std.text.from_utf8_lossy(part.view_of()[0..quotes[0]]); part = std.slice.to_vec(part.view_of()[quotes[1] + 1..]) }
+                }
+                let plain: Option<Vec<u8>> = try std.enc.percent_decode_bytes(part.view_of())
+                if plain is .Some(x) { part = x.clone() }
+            }
+            joined.push_bytes(part)
+            more = true
+            found = true
+            break
+        }
+        if !more { break }
+    }
+    if found { return text_of(joined, page_of(set)) }
+    for p in all { if p.0 == name { return words(p.1) } }
+    ""
+}
+
+priv struct Said { html: str = "", text: str = "" }
+
+fn escaped(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
+
+/// Lines a program broke to fit, joined again.
+priv fn unfolded(s: str) -> str {
+    let out = ""
+    for line in s.split("\n") {
+        let l = if line.ends_with("\r") { line[0..line.len() - 1].clone() } else { line.clone() }
+        out.push(l)
+        if !l.ends_with(" ") || l == "-- " { out.push("\n") }
+    }
+    out
+}
+
+/// Where the parts between the boundaries of a multipart body are.
+priv fn split_parts(b: [u8], mark: [u8]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    if mark.len() == 0 { return out }
+    let open: Option<u64> = .None
+    let at: u64 = 0
+    while at < b.len() && out.len() < MOST_PARTS {
+        let end = at
+        while end < b.len() && b[end] != '\n' { end += 1 }
+        if at + 2 + mark.len() <= b.len() && b[at] == '-' && b[at + 1] == '-' && std.bytes.eq(b[at + 2..at + 2 + mark.len()], mark) {
+            // The line end before a boundary is the boundary's.
+            if open is .Some(from) { let to = if at > from && at >= 1 && b[at - 1] == '\n' { if at >= from + 2 && b[at - 2] == '\r' { at - 2 } else { at - 1 } } else { at }; out.push((from, std.num.max(to, from))) }
+            let last = at + 2 + mark.len()
+            if last + 1 < b.len() && b[last] == '-' && b[last + 1] == '-' { return out }
+            open = .Some(std.num.min(end + 1, b.len()))
+        }
+        at = end + 1
+    }
+    if open is .Some(from) { out.push((from, b.len())) }
+    out
+}
+
+priv fn read_part(b: [u8], deep: u64, mut m: Mail) -> Said needs { Letters } {
+    let (all, from) = heads_of(b)
+    let body = b[from..]
+    let how = head(all, "content-type")
+    let kind = first_of(how)
+    if kind == "" { kind = "text/plain" }
+    if kind.starts_with("multipart/") && deep < DEEPEST {
+        let mark: Vec<u8> = []
+        for p in params(how) { if p.0 == "boundary" { mark = p.1.clone() } }
+        let said: Vec<Said> = []
+        for (x, y) in split_parts(body, mark) { if m.parts.len() < MOST_PARTS { said.push(read_part(body[x..y], deep + 1, mut m)) } }
+        let out = Said {}
+        if kind == "multipart/alternative" {
+            // The same words more than once, the best last.
+            for s in said { if s.html != "" { out.html = s.html.clone() }; if s.text != "" && out.text == "" { out.text = s.text.clone() } }
+            return out
+        }
+        let rich = false
+        for s in said { if s.html != "" { rich = true } }
+        for s in said {
+            if rich { out.html.push(if s.html != "" { s.html.clone() } else if s.text != "" { "<div style=\"white-space:pre-wrap\">${escaped(s.text)}</div>" } else { "" }) }
+            if s.text != "" { if out.text != "" { out.text.push("\n") }; out.text.push(s.text) }
+        }
+        return out
+    }
+    let coding = first_of(head(all, "content-transfer-encoding"))
+    let plain = if coding == "base64" { from_base64(body) } else if coding == "quoted-printable" { from_quoted(body, false) } else { std.slice.to_vec(body) }
+    let place = head(all, "content-disposition")
+    let name = param(place, "filename")
+    if name == "" { name = param(how, "name") }
+    let attached = first_of(place) == "attachment" || name != ""
+    if !attached && (kind == "text/html" || kind == "text/plain") {
+        let text = text_of(plain, page_of(param(how, "charset")))
+        if kind == "text/html" { return Said { html: text } }
+        return Said { text: if param(how, "format").lower() == "flowed" { unfolded(text) } else { text } }
+    }
+    if name == "" { name = match kind { "message/rfc822" => "Email.eml", "text/calendar" => "Invitation.ics", _ => if kind.starts_with("image/") { "Picture.${kind[6..kind.len()]}" } else { "Attachment" } } }
+    let id = std.text.from_utf8_lossy(head(all, "content-id")).trim().clone()
+    if id.starts_with("<") && id.ends_with(">") { id = id[1..id.len() - 1].clone() }
+    m.parts.push(Part { name: name, kind: kind, id: id, data: move plain })
+    Said {}
+}
+
+priv const MONTHS: [str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+
+/// Seconds since 1970 of a date such as "Thu, 25 Dec 2025 17:12:00 +0400".
+fn seconds_of(s: str) -> Option<i64> {
+    let parts: Vec<str> = []
+    for p in s.replace(",", " ").replace("\t", " ").split(" ") { if p != "" { parts.push(p.clone()) } }
+    let at: Option<u64> = .None
+    let month: i64 = 0
+    for i in 1..parts.len() { for k in 0..12u64 { if at.is_none() && parts[i].lower().starts_with(MONTHS[k]) { at = .Some(i); month = k.to_i64() + 1 } } }
+    let .Some(i) = at else { return .None }
+    if i + 2 >= parts.len() { return .None }
+    let day: Option<i64> = try std.num.parse_i64(parts[i - 1])
+    let year: Option<i64> = try std.num.parse_i64(parts[i + 1])
+    let .Some(d) = day else { return .None }
+    let .Some(y) = year else { return .None }
+    if y < 50 { y += 2000 } else if y < 1000 { y += 1900 }
+    if d < 1 || d > 31 || y < 1900 || y > 9999 { return .None }
+    let time: Vec<i64> = []
+    for t in parts[i + 2].split(":") { let n: Option<i64> = try std.num.parse_i64(t); time.push(std.num.clamp(n ?? 0, 0, 60)) }
+    let zone: i64 = 0
+    if i + 3 < parts.len() {
+        let z = parts[i + 3].clone()
+        let n: Option<i64> = if z.len() == 5 && (z.starts_with("+") || z.starts_with("-")) { try std.num.parse_i64(z[1..5]) } else { .None }
+        if n is .Some(v) { zone = (v / 100 * 60 + v % 100) * 60 * (if z.starts_with("-") { -1 } else { 1 }) }
+        else { zone = match z.upper() { "EST" => -18000, "EDT" => -14400, "CST" => -21600, "CDT" => -18000, "MST" => -25200, "MDT" => -21600, "PST" => -28800, "PDT" => -25200, _ => 0 } }
+    }
+    // Days since 1970, counting years from March so that the leap day comes last.
+    let yy = if month <= 2 { y - 1 } else { y }
+    let era = yy / 400
+    let yoe = yy - era * 400
+    let doy = (153 * ((month + 9) % 12) + 2) / 5 + d - 1
+    let days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+    let hours = if time.len() > 0 { time[0] } else { 0 }
+    let minutes = if time.len() > 1 { time[1] } else { 0 }
+    let secs = if time.len() > 2 { time[2] } else { 0 }
+    .Some(days * 86400 + hours * 3600 + minutes * 60 + secs - zone)
+}
+
+pub fn read_eml(b: [u8]) -> Mail needs { Letters } fails { Error } {
+    let (all, _) = heads_of(b)
+    let known = false
+    for h in all { if " from to subject date received mime-version content-type message-id return-path ".contains(" ${h.name} ") { known = true } }
+    if !known { fail .Malformed }
+    let m = Mail { subject: words(head(all, "subject")), from: words(head(all, "from")), to: words(head(all, "to")), cc: words(head(all, "cc")), date: seconds_of(std.text.from_utf8_lossy(head(all, "date"))) }
+    let said = read_part(b, 0, mut m)
+    m.html = said.html.clone()
+    m.text = said.text.clone()
+    m
+}
+
+/// An Outlook email. Each property is a stream, named by its number and its type.
+pub fn read_msg(move b: Vec<u8>) -> Mail needs { Letters } fails { Error } {
+    let got: Option<ole.Files> = try ole.open(move b)
+    let .Some(f) = got else { fail .Malformed }
+    let .Some(p) = f.find("__properties_version1.0") else { fail .Malformed }
+    // Numbers and dates are all in one stream.
+    let props = f.read(p)
+    let page: u32 = 0
+    let date: Option<i64> = .None
+    let at: u64 = 32
+    while at + 16 <= props.len() {
+        let tag = std.bytes.load_u32_le(props, at)
+        if tag == 0x3fde0003 || tag == 0x3ffd0003 && page == 0 { page = std.bytes.load_u32_le(props, at + 8) }
+        if tag == 0x00390040 || tag == 0x0e060040 && date.is_none() { date = .Some((std.bytes.load_u64_le(props, at + 8) / 10000000).to_i64() - 11644473600) }
+        at += 16
+    }
+    let m = Mail { date: date }
+    m.subject = prop(f, "", "0037", page)
+    m.to = prop(f, "", "0E04", page).replace(";", ",")
+    m.cc = prop(f, "", "0E03", page).replace(";", ",")
+    m.text = prop(f, "", "1000", page)
+    let name = prop(f, "", "0C1A", page)
+    let address = prop(f, "", "5D01", page)
+    if address == "" { address = prop(f, "", "0C1F", page); if !address.contains("@") { address = "" } }
+    m.from = if name != "" && address != "" && name != address { "$name <$address>" } else if name != "" { name } else { address }
+    m.html = match f.find("__substg1.0_10130102") { .Some(i) => text_of(f.read(i), if page == 0 { 65001 } else { page }), .None => prop(f, "", "1013", page) }
+    let folders: Vec<str> = []
+    for x in f.items {
+        if !x.path.lower().starts_with("__attach_version1.0_#") { continue }
+        let end: Option<u64> = try x.path.find("/")
+        if end is .Some(e) { let d = x.path[0..e + 1].clone(); if !folders.contains(d) && folders.len() < MOST_PARTS { folders.push(d) } }
+    }
+    folders.sort_by({ a, b => a.cmp(b) })
+    for d in folders {
+        // An email attached as such has no bytes of its own.
+        let .Some(i) = f.find("${d}__substg1.0_37010102") else { continue }
+        let called = prop(f, d, "3707", page)
+        for other in ["3704", "3001"] { if called == "" { called = prop(f, d, other, page) } }
+        let id = prop(f, d, "3712", page)
+        if id.starts_with("<") && id.ends_with(">") { id = id[1..id.len() - 1].clone() }
+        m.parts.push(Part { name: if called == "" { "Attachment" } else { called }, kind: prop(f, d, "370E", page).lower(), id: id, data: f.read(i) })
+    }
+    m
+}
+
+/// A property as text: 001F is UTF-16, and 001E is in the letters of the PC it was written on.
+priv fn prop(f: ole.Files, folder: str, id: str, page: u32) -> str needs { Letters } {
+    let s = match f.find("${folder}__substg1.0_${id}001F") {
+        .Some(i) => wide(f.read(i), false)
+        .None => match f.find("${folder}__substg1.0_${id}001E") { .Some(i) => text_of(f.read(i), if page == 0 { 1252 } else { page }), .None => "" }
+    }
+    while s.ends_with("\0") { s = s[0..s.len() - 1].clone() }
+    s
+}

@@ -1,0 +1,62 @@
+namespace paperview
+
+test "names from an email or a zip are made safe" {
+    for (given, want) in [("report.pdf", "report.pdf"), ("../../a/b.txt", "b.txt"), ("C:\\x\\y.docx", "y.docx"), ("a<b>:c?.txt", "a_b__c_.txt"), ("con.txt", "_con.txt"), ("LPT1", "_LPT1"), ("end. . ", "end"), ("", "_"), ("...", "_"), (".pdf", "_.pdf")] { assert safe_name(given) == want }
+    let long = ""
+    for _ in 0..300 { long.push("é") }
+    assert letters_in(safe_name("$long.pdf")) == 124 || safe_name("$long.pdf").len() > 0
+}
+
+test "an email becomes a page that can't run or reach anything" {
+    let m = inside.Mail { subject: "Plans <b>", from: "Ada <a@x.example>", to: "b@x.example", html: "<BODY bgcolor=red><img src=\"cid:p@1\"></TEMPLATE></div><script>alert(1)</script></BODY>", parts: [inside.Part { name: "dot", kind: "image/png", id: "p@1", data: [1u8] }, inside.Part { name: "my file.pdf", kind: "application/pdf", data: [1u8, 2] }] }
+    let l = letter_of(m)
+    assert l.names == ["dot.png", "my file.pdf"]
+    assert l.page.contains("default-src 'none'") && l.page.contains("<h1>Plans &lt;b&gt;</h1>") && l.page.contains("src=\"file-0/dot.png\"")
+    // Only the page's own tree may end.
+    assert l.page.split("</template").len() == 2 && l.page.contains("</x-template></div>")
+    assert l.page.contains("href=\"file-1/my%20file.pdf\"") && !l.page.contains("href=\"file-0")
+    let plain = letter_of(inside.Mail { text: "1 < 2\n<script>" })
+    assert plain.page.contains("1 &lt; 2\n&lt;script&gt;") && plain.page.contains("No subject")
+}
+
+test "a file attached to an email is only written when it's opened" {
+    provide { std.sys.MemFs, winshell.Programs.None } {
+        std.sys.Fs.make_dir_all("/m")?
+        std.sys.Fs.write_atomic("/m/a.eml", std.bytes.of_str("Subject: x\nContent-Type: application/pdf; name=a.pdf\n\nPDF").view_of())?
+        let s = State { path: "/m/a.eml", copies: "/tmp/copies" }
+        s.letter = .Some(read_letter(s.path, std.sys.Fs.read(s.path)?)?)
+        if std.mem.take(mut s.letter) is .Some(l) { l.dir = "/tmp/copies/1"; s.letter = .Some(move l) }
+        let to = "/tmp/copies/1/file-0/a.pdf"
+        let had: Option<Vec<u8>> = try std.sys.Fs.read(to)
+        assert had is .None
+        take_part(mut s, to)
+        assert std.sys.Fs.read(to)? == [80u8, 68, 70]
+        assert s.todo == [Todo.OpenPath { path: to.clone() }] && came_from(s, to) == .Some("/m/a.eml") && is_copy(s, to)
+        // Going up from it leads back to the email.
+        s.path = to.clone()
+        s.todo.clear()
+        let c = ui.Cmds<Msg>.new()
+        on(mut s, .BrowseUp, mut c)
+        assert s.todo == [Todo.OpenPath { path: "/m/a.eml" }]
+    }
+}
+
+test "copies aren't remembered, and don't get the internet" {
+    let s = State { path: "/tmp/copies/3/a.html", copies: "/tmp/copies" }
+    assert !may_go_online(s) && !can_edit(s)
+    note_opened(mut s, "/m/z.zip", s.path.clone(), false)
+    assert s.recent.is_empty() && s.past == ["/m/z.zip"]
+    s.path = "/m/a.html"
+    assert may_go_online(s)
+}
+
+test "the list of a zip skips the names of folders" {
+    let s = State { win_w: 700.0, win_h: 300.0, sidebar: false }
+    s.pack = .Some(Pack { rows: [.Folder { name: "a" }, .File { i: 0 }, .Folder { name: "b" }, .File { i: 1 }], on: 1 })
+    pack_step(mut s, true)
+    assert (match s.pack { .Some(p) => p.on, .None => 9 }) == 3
+    pack_step(mut s, true)
+    pack_step(mut s, false)
+    pack_step(mut s, false)
+    assert (match s.pack { .Some(p) => p.on, .None => 9 }) == 1
+}

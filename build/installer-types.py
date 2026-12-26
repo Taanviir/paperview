@@ -6,6 +6,7 @@ TYPES = {
     "word": {"docx": "Word Document"}, "pdf": {"pdf": "PDF Document"}, "slides": {"pptx": "PowerPoint Presentation"},
     "sheet": {"xlsx": "Excel Workbook", "xlsm": "Excel Macro-Enabled Workbook", "xls": "Excel 97-2003 Workbook", "ods": "OpenDocument Spreadsheet", "csv": "CSV File", "tsv": "TSV File"},
     "image": {"png": "PNG Image", "jpg": "JPEG Image", "jpeg": "JPEG Image", "gif": "GIF Image", "webp": "WebP Image", "bmp": "Bitmap Image", "avif": "AVIF Image", "svg": "SVG Drawing", "ico": "Icon"},
+    "mail": {"eml": "Email", "msg": "Outlook Email"}, "archive": {"zip": "ZIP File"},
     "text": {"txt": "Text Document", "md": "Markdown File", "markdown": "Markdown File", "log": "Log File"},
     "code": {"html": "HTML Document", "htm": "HTML Document", "xml": "XML File", "json": "JSON File", "yaml": "YAML File", "yml": "YAML File", "ini": "Settings File"},
     "video": {"mp4": "MP4 Video", "m4v": "MP4 Video", "mov": "QuickTime Video", "webm": "WebM Video", "mkv": "Matroska Video", "ogv": "Ogg Video", "mp3": "MP3 Audio", "m4a": "MPEG-4 Audio", "aac": "AAC Audio", "wav": "WAV Audio", "flac": "FLAC Audio", "ogg": "Ogg Audio", "opus": "Opus Audio"},

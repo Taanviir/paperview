@@ -29,6 +29,8 @@ pub enum Job {
     Git { run: u64, exe: str, root: str, place: str, rules: Rules }
     /// Page `i` of the open PDF or slides.
     Page { path: str, i: u64, sharp: f32, turn: u64 }
+    /// Takes a file out of a zip.
+    Unpack { zip: str, file: inside.Packed, to: str }
 }
 
 /// The one file a job is about.
@@ -53,6 +55,7 @@ pub enum Done {
     Dug { run: u64, hits: Vec<(u64, DeepHit)> }
     Ahead { file: Opened }
     Git { run: u64, here: str, repos: Vec<Repo> }
+    Unpacked { zip: str, to: str, wrong: str }
 }
 
 /// What icons are drawn for. Others are needed when this changes.
@@ -138,11 +141,25 @@ pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, places: P
                 for r in said { if r is .Some(x) { repos.push(x.clone()) } }
                 .Git { run: run, here: here, repos: repos }
             }
+            .Unpack { zip, file, to } => .Unpacked { zip: zip.clone(), to: to.clone(), wrong: unpack(zip, file, to) }
             .Copy { what } => .Copied { to: what.to.clone(), good: write_copy(what, places) }
             .Page { path, i, sharp, turn } => .Page { page: paint_page(mut paper, places, path, i, sharp, turn) }
             .Whole { path, turn, share } => .Whole { path: path.clone(), turn: turn, picture: closer(path, turn, share) }
         }
         let _ = done.try_send(move out)
+    }
+}
+
+/// What went wrong, or nothing.
+priv fn unpack(zip: str, file: inside.Packed, to: str) -> str needs { std.sys.Fs } {
+    let name = base_name(file.name)
+    try {
+        let b = inside.take_out(zip, file)?
+        write_copy_at(to, b.view_of(), mark_of(zip))?
+        ""
+    } catch {
+        std.sys.IoError { .. } => "$name couldn't be taken out."
+        e => unpack_trouble(e, name)
     }
 }
 

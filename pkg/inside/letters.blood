@@ -1,0 +1,52 @@
+/// Text in the letters of whichever program wrote it.
+namespace inside
+
+/// The letters of Windows' code pages, for text that isn't Unicode or Western.
+pub shareable service Letters {
+    fn text(bytes: [u8], page: u32) -> Option<str>
+}
+
+/// Nothing but what this package reads by itself.
+pub layer Letters.None: Letters { fn text(bytes: [u8], page: u32) -> Option<str> { .None } }
+
+/// Windows' number for a character set, as emails and web pages name them.
+priv fn page_of(name: str) -> u32 {
+    let n = name.trim().lower()
+    if n.starts_with("windows-") || n.starts_with("cp") {
+        let at: u64 = if n.starts_with("cp") { 2 } else { 8 }
+        let k: Option<u64> = try std.num.parse_u64(n[at..n.len()].trim())
+        return (k ?? 1252).to_u32()
+    }
+    if n.starts_with("iso-8859-") || n.starts_with("iso8859-") {
+        let k: Option<u64> = try std.num.parse_u64(n[(if n.starts_with("iso-") { 9u64 } else { 8 })..n.len()].trim())
+        return match k ?? 1 { 1 => 1252, 9 => 1254, 11 => 874, x => 28590 + x.to_u32() }
+    }
+    match n {
+        "utf-8" | "utf8" | "us-ascii" | "ascii" | "" => 65001
+        "utf-16" | "utf-16le" | "unicode" => 1200
+        "utf-16be" => 1201
+        "koi8-r" => 20866, "koi8-u" => 21866
+        "gb2312" | "gbk" | "x-gbk" => 936, "gb18030" => 54936, "big5" | "big5-hkscs" => 950
+        "shift_jis" | "shift-jis" | "sjis" => 932, "iso-2022-jp" => 50220, "euc-jp" => 20932
+        "euc-kr" | "ks_c_5601-1987" => 949, "tis-620" => 874, "macintosh" => 10000
+        _ => 1252
+    }
+}
+
+priv fn wide(b: [u8], big: bool) -> str {
+    let units: Vec<u16> = []
+    let i: u64 = 0
+    while i + 1 < b.len() { units.push(if big { b[i].to_u16() << 8 | b[i + 1].to_u16() } else { b[i + 1].to_u16() << 8 | b[i].to_u16() }); i += 2 }
+    std.utf16.utf16_to_utf8_lossy(units)
+}
+
+fn text_of(b: [u8], page: u32) -> str needs { Letters } {
+    if page == 1200 { return wide(if std.bytes.starts_with(b, b"\xFF\xFE") { b[2..] } else { b }, false) }
+    if page == 1201 { return wide(b, true) }
+    // Many programs name another set and write Unicode all the same.
+    let from: u64 = if std.bytes.starts_with(b, b"\xEF\xBB\xBF") { 3 } else { 0 }
+    let shifts = page == 50220
+    if !shifts && std.bytes.is_valid_utf8(b[from..]) { return std.text.from_utf8_lossy(b[from..]) }
+    if page != 65001 && page != 1252 { if Letters.text(b, page) is .Some(s) { return s.clone() } }
+    std.text.from_windows_1252(b)
+}

@@ -17,6 +17,7 @@ pub const ROOMY: u64 = 32000000
 // Graphics cards take no picture larger.
 priv const MAX_ACROSS: f64 = 16384.0
 pub const MAX_FILE: u64 = 1073741824
+priv const MOST_MAIL: u64 = 268435456
 
 /// A page drawn before the window asked, at the size it's expected to ask for.
 pub struct Drawn { pub page: u64, pub sharp: f32, pub bits: paint.Bitmap }
@@ -31,6 +32,8 @@ pub struct Opened {
     pub full_w: u32 = 0
     pub full_h: u32 = 0
     pub drawn: Vec<Drawn> = []
+    pub pack: Option<Pack> = .None
+    pub letter: Option<Letter> = .None
     /// What it was laid out for, and the file as it was then. Only of one read ahead.
     pub fits: str = ""
     pub seen: str = ""
@@ -66,6 +69,17 @@ pub fn open_file(move s: State, move desk: Desk, path: str, password: str) -> Op
             return o
         }
         .Media => return o
+        .Archive => {
+            o.pack = try read_pack(path)
+            if o.pack.is_none() { o.s.note = "${base_name(path)} is damaged, or isn't a zip." }
+            return o
+        }
+        .Mail => {
+            let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, MOST_MAIL)
+            if move bytes is .Some(b) { o.letter = try read_letter(path, b.into_vec()) }
+            if o.letter.is_none() { o.s.note = "${base_name(path)} isn't an email Paperview can read." }
+            return o
+        }
         .Web if !o.s.web_code => return o
         .Other if is_packed(path) => { o.s.note = "Paperview doesn't open ${ext_of(path)} files."; return o }
         .Text | .Web | .Other => {
@@ -190,6 +204,8 @@ pub fn Opened.give(mut o: Opened, mut s: State, mut desk: Desk) {
     s.diff = std.mem.take(mut o.s.diff)
     s.what = o.s.what
     s.signable = o.s.signable
+    s.pack = std.mem.take(mut o.pack)
+    s.letter = std.mem.take(mut o.letter)
     std.mem.swap(mut s.doc, mut o.s.doc)
     if o.desk.library.is_empty() { o.desk.library = desk.library.clone() }
     std.mem.swap(mut desk, mut o.desk)

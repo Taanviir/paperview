@@ -44,6 +44,8 @@ priv fn close_file(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk)
     s.web = .None
     s.web_pdf = .None
     s.web_rev = 0
+    s.pack = .None
+    s.letter = .None
     for l in s.leaves {
         if !l.image.is_none() { release(mut r, l.image) }
     }
@@ -92,7 +94,7 @@ priv fn release(mut r: ui.app.Runner<Win, Msg>, id: ui.ImageId) needs { ui.Windo
     let _ = r.with_window(.Main, { mut w => w.release_image(id) })
 }
 
-priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, path: str, password: str, how: How, move ready: Option<Opened>) needs { std.sys.Fs, std.tasks.Tasks, ui.WindowHost, media.Player, webview.Host, winshell.Host, winshell.Pictures, winshell.Programs, winshell.Guard } {
+priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, path: str, password: str, how: How, move ready: Option<Opened>) needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks, ui.WindowHost, media.Player, webview.Host, winshell.Host, winshell.Pictures, winshell.Programs, winshell.Guard } {
     let gone = match changed_file(s, path) { .Some(f) => f.kind == .Deleted, .None => false }
     try {
         if gone {} else if std.sys.Fs.stat(path)?.kind == .Dir {
@@ -101,7 +103,7 @@ priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, 
             s.todo.push(.Browse { dir: s.tree.root.clone() })
             return
         }
-        if row_of(s.tree, path) is .None && !gone {
+        if row_of(s.tree, path) is .None && !gone && !is_copy(s, path) {
             uncover(mut s.tree, path)?
             if row_of(s.tree, path) is .None && !is_inside(path, s.tree.root) { show_tree(mut s, open_tree(dir_name(path), s.tree.rules)?); note_folder(mut s, s.tree.root.clone()) }
         }
@@ -152,7 +154,15 @@ priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, 
                 s.web = .Some(Web { handle: h, now: webview.Host.state(h)? })
             } catch { _ => s.note = "${base_name(path)} can't be shown as a page. Ctrl+Shift+V shows its code." }
         }
-        .Text | .Web | .Other | .Word | .Slides | .Sheet | .Pdf => {}
+        .Mail if s.letter.is_some() => {
+            if !pages { s.note = "Emails need WebView2, Windows' browser engine, and this PC doesn't have it."; return }
+            try {
+                let .Some(at) = lay_letter(mut s) else { s.note = "${base_name(path)} couldn't be shown."; return }
+                let h = webview.Host.open(0, at)?
+                s.web = .Some(Web { handle: h, now: webview.Host.state(h)? })
+            } catch { _ => s.note = "${base_name(path)} couldn't be shown." }
+        }
+        .Text | .Web | .Other | .Word | .Slides | .Sheet | .Pdf | .Mail | .Archive => {}
         .Media => {
             try {
                 let h = media.Player.open(path)?
@@ -307,7 +317,7 @@ priv fn follow_web(mut s: State) -> bool needs { webview.Host } {
         s.web = .Some(move now)
     }
     if links.len() > 0 { s.link = .Some(links[0].clone()) }
-    if files.len() > 0 { s.todo.push(.OpenPath { path: files[0].clone() }) }
+    if files.len() > 0 { let to = files[0].clone(); if s.letter.is_some() { s.todo.push(.TakePart { path: to }) } else { s.todo.push(.OpenPath { path: to }) } }
     for k in keys {
         if web_key(k) is .Some(m) {
             // Typing goes to Paperview's own box from here.
@@ -342,7 +352,7 @@ priv fn ask_web(mut s: State, ask: WebAsk) needs { webview.Host } {
     let text = match s.find { .Some(f) => f.query.clone(), .None => "" }
     try {
         match ask {
-            .Allow => webview.Host.allow_internet(w.handle, true)?
+            .Allow => { if may_go_online(s) { webview.Host.allow_internet(w.handle, true)? } }
             .Reload => webview.Host.reload(w.handle)?
             .Answer { yes } => webview.Host.answer(w.handle, yes, w.reply)?
             .Find { forward } => { if text != "" { webview.Host.find(w.handle, text, forward)? } }
@@ -536,6 +546,7 @@ priv struct Crew {
     previews: Vec<(str, Option<image.Image>)> = []
     asked: str = ""
     copied: Option<(str, bool)> = .None
+    unpacked: Option<(str, str, str)> = .None
     news: Vec<News> = []
     git: Option<(u64, str, Vec<Repo>)> = .None
     said: Vec<Said> = []
@@ -686,6 +697,7 @@ priv fn Crew.take(mut c: Crew, move d: Done) {
         .Preview { path, picture } => c.previews.push((path, move picture))
         .Page { page } => c.pages.push(move page)
         .Copied { to, good } => c.copied = .Some((to, good))
+        .Unpacked { zip, to, wrong } => c.unpacked = .Some((zip, to, wrong))
         .Said { said } => c.said.push(move said)
         .Changed { news } => c.news.push(move news)
         .Found { run, files, last } => { if run == c.walk { for f in files { c.found.push(f.clone()) }; c.found_last = last; c.found_new = true } }
@@ -1019,6 +1031,12 @@ priv fn print_file(mut s: State, desk: Desk, path: str) needs { std.sys.Fs, wins
     if t.toast != "" { s.toast = t.toast.clone() }
 }
 
+/// A copy out of a zip or an email is somewhere the user never goes.
+priv fn save_dir(s: State) -> str needs { winshell.Host } {
+    let d: Option<str> = if is_copy(s, s.path) { try winshell.Host.known_folder(.Downloads) } else { .None }
+    d ?? dir_name(s.path)
+}
+
 /// Saves a copy with what was added where the user says, and opens it. The open file is only
 /// replaced if they pick it themselves.
 priv fn save(mut s: State, desk: Desk, jobs: std.sync.Channel<Job>) needs { std.sys.Clock, std.sys.Fs, webview.Host, winshell.Host } {
@@ -1028,7 +1046,7 @@ priv fn save(mut s: State, desk: Desk, jobs: std.sync.Channel<Job>) needs { std.
     let e = ext_of(s.path)
     let ext = if (s.what == .Word) { "docx" } else if s.what != .Picture { "pdf" } else if e == "jpg" || e == "jpeg" || e == "webp" { e } else { "png" }
     try {
-        let to = winshell.Host.save_dialog("Save a copy", .Some(dir_name(s.path)), copy_name(s.path, if s.stamps.is_empty() { "(turned)" } else { "(signed)" }, ext), [ext])?
+        let to = winshell.Host.save_dialog("Save a copy", .Some(save_dir(s)), copy_name(s.path, if s.stamps.is_empty() { "(turned)" } else { "(signed)" }, ext), [ext])?
         let .Some(path) = to else { return }
         write_away(mut s, desk, jobs, path, false, .Some(take_leave(mut s) ?? .Open { path: path.clone() }))
     } catch { _ => s.toast = "It couldn't be saved. The original hasn't been changed." }
@@ -1036,7 +1054,7 @@ priv fn save(mut s: State, desk: Desk, jobs: std.sync.Channel<Job>) needs { std.
 
 priv fn export(mut s: State, desk: Desk, jobs: std.sync.Channel<Job>) needs { std.sys.Clock, std.sys.Fs, webview.Host, winshell.Host } {
     try {
-        let to = winshell.Host.save_dialog("Export PDF", .Some(dir_name(s.path)), copy_name(s.path, if s.stamps.len() > 0 { "(signed)" } else if ext_of(s.path) == "pdf" { "(copy)" } else { "" }, "pdf"), ["pdf"])?
+        let to = winshell.Host.save_dialog("Export PDF", .Some(save_dir(s)), copy_name(s.path, if s.stamps.len() > 0 { "(signed)" } else if ext_of(s.path) == "pdf" { "(copy)" } else { "" }, "pdf"), ["pdf"])?
         let .Some(path) = to else { return }
         if s.web.is_some() { web_pdf(mut s, path, false); return }
         write_away(mut s, desk, jobs, path, true, if (s.what == .Slides) { take_leave(mut s) } else { .None })
@@ -1189,6 +1207,9 @@ priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Setting
     let iconed = false
     let focus_in: u64 = 0
     s.kept = read_kept()
+    s.copies = join(std.sys.Env.var("TEMP") ?? home(), "Paperview Blood files")
+    // What a crash left.
+    let _: Option<()> = try winshell.Host.erase(s.copies)
     s.git.exe = find_git()
     s.drafts = read_drafts()
     if s.drafts.len() > 0 { s.toast = if s.drafts.len() == 1 { "Unsaved edits to ${base_name(s.drafts[0].path)} are back from last time." } else { "Unsaved edits to ${s.drafts.len()} files are back from last time." } }
@@ -1227,7 +1248,7 @@ priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Setting
     defer r.close()
     loop {
         // Looks in on the page and the crew this often. A timer would redraw the window each time.
-        r.set_idle_wait_ms(if s.drawing > 0 { 3 } else if s.saving.is_some() { 30 } else if searching(s) { 8 } else if s.waiting > 0 || s.coming.is_some() || (s.whole && (s.what == .Picture) && s.leaves.len() > 0 && s.leaves[0].px_w.to_f32() < s.leaves[0].w) { 8 } else if s.web.is_some() { 50 } else { 250 })
+        r.set_idle_wait_ms(if s.drawing > 0 { 3 } else if s.saving.is_some() { 30 } else if searching(s) { 8 } else if s.waiting > 0 || s.coming.is_some() || s.unpacking != "" || (s.whole && (s.what == .Picture) && s.leaves.len() > 0 && s.leaves[0].px_w.to_f32() < s.leaves[0].w) { 8 } else if s.web.is_some() { 50 } else { 250 })
         let window = r.window_handle(.Main)
         measure_boxes(mut s, window)
         let caret: Option<(ui.Id, u64)> = .None
@@ -1349,6 +1370,15 @@ priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Setting
         if crew.search(mut s, jobs, walk, dig) { r.invalidate(.Main) }
         show_previews(mut s, mut r, mut crew)
         if std.mem.take(mut crew.copied) is .Some(c) { copied(mut s, c.0, c.1); r.invalidate(.Main); r.wake_now() }
+        if std.mem.take(mut crew.unpacked) is .Some(u) {
+            // Whoever has gone on to something else since stays there.
+            let here = s.unpacking == u.1 && s.path == u.0
+            if s.unpacking == u.1 { s.unpacking = "" }
+            if u.2 != "" { if here { s.toast = u.2.clone() } }
+            else if here { s.came.push((u.1.clone(), u.0.clone())); s.todo.push(.OpenPath { path: u.1.clone() }) }
+            r.invalidate(.Main)
+            r.wake_now()
+        }
         for x in move std.mem.take(mut crew.said) { reader.hear(x) }
         // Zoomed in past what a shrunk picture has to show, it's got whole.
         if (s.what == .Picture) && !s.whole && s.leaves.len() > 0 && s.leaves[0].px_w.to_f32() < s.leaves[0].w && shown_zoom(s) * s.scale * s.leaves[0].w > s.leaves[0].px_w.to_f32() * 1.04 {
@@ -1521,7 +1551,7 @@ priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Setting
                             show_presented(mut s)
                             if s.leaves.is_empty() { leave_screen(mut s) }
                         }
-                        if s.installed && s.path != from { let _: Option<()> = try winshell.Host.note_recent(s.path) }
+                        if s.installed && s.path != from && !is_copy(s, s.path) { let _: Option<()> = try winshell.Host.note_recent(s.path) }
                         s.seen = stamp_of(s.path)
                         if how.find != "" && (s.doc.pages.len() > 0 && s.what != .Picture || s.table.is_some()) { s.find = .Some(Find { query: how.find.clone() }) }
                     }
@@ -1631,6 +1661,18 @@ priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Setting
                 }
                 .UndoMove => undo_move(mut s)
                 .Unmark => { if s.compare.is_none() { desk.unmark(); redraw_cells(mut s) } }
+                .PackOpen { row } => {
+                    let .Some(p) = s.pack else { continue }
+                    if row >= p.rows.len() || s.unpacking != "" { continue }
+                    let .File { i } = p.rows[row] else { continue }
+                    let f = p.files[i].clone()
+                    if f.locked { s.toast = unpack_trouble(.Locked, base_name(f.name)); continue }
+                    let to = copy_place(mut s, safe_name(f.name))
+                    s.unpacking = to.clone()
+                    s.toast = ""
+                    let _ = jobs.try_send(.Unpack { zip: s.path.clone(), file: f, to: to })
+                }
+                .TakePart { path } => take_part(mut s, path)
                 .Cells { ask } => { try { desk.cells(mut s, ask)? } catch { _ => s.toast = "That sheet can't be read." } }
                 .Delete { paths, for_good } => delete_files(mut s, paths, for_good)
                 .Rename { path, name } => {
@@ -1731,5 +1773,6 @@ priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Setting
     let _: Option<()> = try write_settings(last)
     // The page keeps files in a folder of its own until it's closed.
     if s.web is .Some(w) { let _: Option<()> = try webview.Host.close(w.handle) }
+    let _: Option<()> = try winshell.Host.erase(s.copies)
     0
 }

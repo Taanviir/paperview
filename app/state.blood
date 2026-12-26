@@ -60,6 +60,8 @@ pub enum Todo {
     /// Compares the open document with the one in the last commit.
     CompareBefore
     Cells { ask: CellAsk }
+    PackOpen { row: u64 }
+    TakePart { path: str }
     /// Takes the marks of a comparison off the sheet.
     Unmark
 }
@@ -284,6 +286,9 @@ pub enum Msg {
     TablePoint { x: f32, y: f32, clicks: u32, more: bool }
     TableUp
     Cells { ask: CellAsk }
+    /// Opens a file of the open zip.
+    PackOpen { row: u64 }
+    PackStep { down: bool }
     ReplaceText { text: str }
     ReplaceOne
     ReplaceAll
@@ -432,6 +437,14 @@ pub struct State {
     /// The open spreadsheet.
     pub table: Option<TableInfo> = .None
     pub web: Option<Web> = .None
+    pub pack: Option<Pack> = .None
+    pub letter: Option<Letter> = .None
+    /// Where copies out of zips and emails are kept, how many there have been, and what each came out of.
+    pub copies: str = ""
+    pub copied_n: u64 = 0
+    pub came: Vec<(str, str)> = []
+    /// The copy being taken out of a zip.
+    pub unpacking: str = ""
     /// The edit the page beside the text was last shown at.
     pub web_rev: u64 = 0
     /// A page started before the window was, until that file's opened.
@@ -753,6 +766,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if dir != "" { s.todo.push(.Browse { dir: dir }) }
         }
         .BrowseUp => {
+            if s.folder.is_none() { if came_from(s, s.path) is .Some(from) { s.todo.push(.OpenPath { path: from.clone() }); return } }
             let from = match s.folder { .Some(f) => f.dir.clone(), .None => s.path.clone() }
             if from != "" { if parent_of(from) is .Some(up) { s.todo.push(.Browse { dir: up.clone() }) } }
         }
@@ -816,7 +830,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .EditToggle => {
             if s.edit.is_some() {
                 if s.changed { s.over = .Leave(.Open { path: s.path.clone() }) } else { s.todo.push(.OpenPath { path: s.path.clone() }) }
-            } else if (s.what == .Text) || s.web.is_some() {
+            } else if can_edit(s) {
                 s.todo.push(.Edit)
             }
         }
@@ -946,14 +960,19 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Fit => zoom_to(mut s, 1.0, true)
         .Actual => zoom_to(mut s, 1.0, false)
         .Scroll { dy } if s.edit.is_some() => edit_act(mut s, .Scroll { dy: dy })
+        .Scroll { dy } if s.pack.is_some() => pack_scroll(mut s, dy)
+        .PackStep { down } => pack_step(mut s, down)
+        .PackOpen { row } => { if std.mem.take(mut s.pack) is .Some(p) { p.on = row; s.pack = .Some(move p); s.todo.push(.PackOpen { row: row }) } }
         .Scroll { dy } => { if s.table.is_some() { slide(mut s, 0.0, dy) } else { s.scroll += dy; settle(mut s) } }
         .PageTurn { down } => {
             let by = viewer_h(s) - 40.0
+            if s.pack.is_some() { pack_scroll(mut s, if down { by } else { -by }); return }
             if s.table.is_some() { slide(mut s, 0.0, if down { by } else { -by }); return }
             s.scroll += if down { by } else { -by }
             settle(mut s)
         }
         .Edge { end } => {
+            if s.pack.is_some() { pack_scroll(mut s, if end { 1.0e9 } else { -1.0e9 }); return }
             if s.table.is_some() { slide(mut s, -1.0e9, if end { 1.0e9 } else { -1.0e9 }); return }
             s.scroll = if end { content_h(s) } else { 0.0 }
             settle(mut s)
@@ -986,6 +1005,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.quick is .Some(q) { if q.inside is .Some(d) { let to = d.on; deep_go(mut s, to); return }; let at = q.on; on(mut s, .QuickPick { index: at }, mut cmds) }
             else if s.folder is .Some(f) { let at = f.on; card_go(mut s, at) }
             else if s.password.is_some() { s.todo.push(.Unlock) }
+            else if s.pack is .Some(p) { let at = p.on; on(mut s, .PackOpen { row: at }, mut cmds) }
             else if s.web is .Some(w) && s.edit.is_none() { s.todo.push(.Web { ask: if w.now.dialog.is_some() { .Answer { yes: true } } else { .Find { forward: true } } }) }
             else if s.edit.is_some() { find_in_edit(mut s, true) }
             else { step_find(mut s, true) }
@@ -1157,11 +1177,13 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .TipOn => { if std.mem.take(mut s.tip) is .Some(t) { t.shown = true; s.tip = .Some(move t) } }
         .TipOff => s.tip = .None
-        .ThumbGrab { what } => s.thumb_from = match what { .Side => s.side_scroll, .Cards => match s.folder { .Some(f) => f.scroll, .None => 0.0 } }
+        .ThumbGrab { what } => s.thumb_from = match what { .Side => s.side_scroll, .Cards => match s.folder { .Some(f) => f.scroll, .None => 0.0 }, .Pack => match s.pack { .Some(p) => p.scroll, .None => 0.0 } }
         .ThumbMove { what, dy } => {
             if what == .Side {
                 s.side_scroll = s.thumb_from + thumb_scroll(list_h(s), s.tree.rows.len().to_f32() * row_h(s), dy)
                 settle_side(mut s)
+            } else if what == .Pack {
+                if s.pack is .Some(p) { let to = s.thumb_from + thumb_scroll(viewer_h(s), pack_h(s, p), dy) - p.scroll; pack_scroll(mut s, to) }
             } else if std.mem.take(mut s.folder) is .Some(f) {
                 f.scroll = s.thumb_from + thumb_scroll(viewer_h(s), folder_h(s, f), dy)
                 settle_folder(s, mut f)
@@ -1618,6 +1640,7 @@ pub struct Coming { pub path: str, pub how: How = How {} }
 pub fn toast_of(s: State) -> str {
     if s.toast != "" { return s.toast.clone() }
     if s.saving is .Some(c) { return "Saving ${base_name(c.to)}" }
+    if s.unpacking != "" { return "Opening ${base_name(s.unpacking)}" }
     if s.coming is .Some(c) { return "Opening ${base_name(c.path)}" }
     ""
 }
@@ -1963,7 +1986,7 @@ priv fn quick_go(mut s: State, index: u64) {
 pub fn web_bars(s: State) -> f32 {
     if s.edit.is_some() { return 0.0 }
     let .Some(w) = s.web else { return 0.0 }
-    (if w.now.wants_internet { find_h(s) } else { 0.0 }) + (if w.now.dialog.is_some() { find_h(s) } else { 0.0 })
+    (if w.now.wants_internet && may_go_online(s) { find_h(s) } else { 0.0 }) + (if w.now.dialog.is_some() { find_h(s) } else { 0.0 })
 }
 
 /// Where the page goes in the window's pixels. It's hidden under anything Paperview draws there,
@@ -2017,7 +2040,7 @@ priv fn card_go(mut s: State, index: u64) {
     let path = f.cards[index].path.clone()
     if f.cards[index].is_dir { s.todo.push(.Browse { dir: path }) }
     // The open file is already there behind the cards.
-    else if path == s.path && (s.leaves.len() > 0 || s.table.is_some() || s.playing.is_some() || s.web.is_some()) { let from = stop_of(s); s.folder = .None; note_opened(mut s, from, path, false) }
+    else if path == s.path && (s.leaves.len() > 0 || s.table.is_some() || s.playing.is_some() || s.web.is_some() || s.pack.is_some()) { let from = stop_of(s); s.folder = .None; note_opened(mut s, from, path, false) }
     else { s.todo.push(.OpenPath { path: path }) }
 }
 
@@ -2046,7 +2069,7 @@ pub struct Placed { pub path: str = "", pub down: f64 = 0.0, pub zoom: f64 = 0.0
 priv const MOST_SPOTS: u64 = 300
 
 pub fn keep_spot(mut s: State) {
-    if s.path == "" || (s.leaves.is_empty() && s.playing.is_none() && s.table.is_none()) { return }
+    if s.path == "" || is_copy(s, s.path) || (s.leaves.is_empty() && s.playing.is_none() && s.table.is_none()) { return }
     let room = if s.leaves.is_empty() { 0.0 } else { content_h(s) }
     // Where a video was left, unless that was its start or its end.
     let seconds = match s.playing { .Some(p) => if p.now.position > 3.0 && p.now.position < p.now.duration - 5.0 { p.now.position } else { 0.0 }, .None => 0.0 }
@@ -2075,7 +2098,7 @@ pub fn note_opened(mut s: State, from: str, to: str, step: bool) {
         if s.past.len() > 100 { let _ = s.past.try_remove(0) }
         s.ahead.clear()
     }
-    if to.ends_with("\\") { return }
+    if to.ends_with("\\") || is_copy(s, to) { return }
     let path = to.clone()
     s.recent.retain({ p => p != path })
     let _: Option<()> = try s.recent.insert(0, path)

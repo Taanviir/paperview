@@ -1,0 +1,112 @@
+/// Zip files: what's in one, and one file out of it. Only the parts that takes are read, so a large
+/// one opens at once.
+namespace inside
+
+pub struct Packed { pub name: str, pub size: u64, pub locked: bool, priv packed: u64, priv method: u16, priv crc: u32, priv at: u64 }
+
+/// `whole` is false when there are more files than are listed.
+pub struct Listing { pub files: Vec<Packed> = [], pub whole: bool = true }
+
+priv const MOST_FILES: u64 = 20_000
+priv const MOST_LIST: u64 = 67_108_864
+pub const MOST_OUT: u64 = 1_073_741_824
+
+/// The letters above ASCII of the first PCs, which names are in unless they say they're UTF-8.
+priv const OLD: str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{A0}"
+
+priv fn u16_in(s: [u8], at: u64) -> u64 { if at + 2 <= s.len() { std.bytes.load_u16_le(s, at).to_u64() } else { 0 } }
+priv fn u32_in(s: [u8], at: u64) -> u64 { if at + 4 <= s.len() { std.bytes.load_u32_le(s, at).to_u64() } else { 0 } }
+priv fn u64_in(s: [u8], at: u64) -> u64 { if at + 8 <= s.len() { std.bytes.load_u64_le(s, at) } else { 0 } }
+
+priv fn name_of(b: [u8]) -> str {
+    // Many programs write UTF-8 and don't say so.
+    if std.bytes.is_valid_utf8(b) { return std.text.from_utf8_lossy(b).replace("\\", "/") }
+    let old = [c for c in OLD.chars()]
+    let out = ""
+    for x in b { out.push(if x < 128 { std.text.from_scalar(x.to_u32()) } else { std.text.from_scalar(old[(x - 128).to_u64()]) }) }
+    out.replace("\\", "/")
+}
+
+pub fn list_zip(path: str) -> Listing needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let size = std.sys.Fs.stat(path)?.len
+    let fd = std.sys.Fs.open(path, .Read)?
+    let out: Option<Listing> = try listed(fd, size)
+    std.sys.Fs.close_quiet(move fd)
+    match move out { .Some(l) => move l, .None => fail Error.Malformed }
+}
+
+priv fn listed(fd: std.os.Fd, size: u64) -> Listing needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let n = std.num.min(size, 65_557)
+    let tail = std.sys.Fs.read_exact_at(fd, size - n, n)?
+    let end: Option<u64> = .None
+    let k = tail.len()
+    while k >= 22 { if u32_in(tail, k - 22) == 0x06054b50 { end = .Some(k - 22); break }; k -= 1 }
+    let .Some(e) = end else { fail Error.Malformed }
+    let count = u16_in(tail, e + 10)
+    let length = u32_in(tail, e + 12)
+    let start = u32_in(tail, e + 16)
+    if count == 0xffff || length == 0xffffffff || start == 0xffffffff {
+        // Larger than a zip could be at first: the numbers are elsewhere.
+        if e < 20 || u32_in(tail, e - 20) != 0x07064b50 { fail Error.Malformed }
+        let to = u64_in(tail, e - 12)
+        if to > size || size - to < 56 { fail Error.Malformed }
+        let more = std.sys.Fs.read_exact_at(fd, to, 56)?
+        if u32_in(more, 0) != 0x06064b50 { fail Error.Malformed }
+        count = u64_in(more, 32)
+        length = u64_in(more, 40)
+        start = u64_in(more, 48)
+    }
+    if length > MOST_LIST || start > size || length > size - start { fail Error.Malformed }
+    let list = std.sys.Fs.read_exact_at(fd, start, length)?
+    let out = Listing {}
+    let i: u64 = 0
+    let seen: u64 = 0
+    while seen < count && out.files.len() < MOST_FILES {
+        if i + 46 > list.len() || u32_in(list, i) != 0x02014b50 { fail Error.Malformed }
+        let names = u16_in(list, i + 28)
+        let extras = u16_in(list, i + 30)
+        let notes = u16_in(list, i + 32)
+        if i + 46 + names + extras > list.len() { fail Error.Malformed }
+        let f = Packed { name: name_of(list.view_of()[i + 46..i + 46 + names]), size: u32_in(list, i + 24), locked: u16_in(list, i + 8) & 1 != 0, packed: u32_in(list, i + 20), method: u16_in(list, i + 10).to_u16(), crc: u32_in(list, i + 16).to_u32(), at: u32_in(list, i + 42) }
+        let x = list.view_of()[i + 46 + names..i + 46 + names + extras]
+        let a: u64 = 0
+        while a + 4 <= x.len() {
+            if u16_in(x, a) == 1 {
+                let o = a + 4
+                if f.size == 0xffffffff { f.size = u64_in(x, o); o += 8 }
+                if f.packed == 0xffffffff { f.packed = u64_in(x, o); o += 8 }
+                if f.at == 0xffffffff { f.at = u64_in(x, o) }
+            }
+            a += 4 + u16_in(x, a + 2)
+        }
+        i += 46 + names + extras + notes
+        seen += 1
+        if !f.name.ends_with("/") { out.files.push(move f) }
+    }
+    out.whole = seen == count
+    out
+}
+
+/// One of its files. It's checked as it comes out, and never larger than it said.
+pub fn take_out(path: str, f: Packed) -> Vec<u8> needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    if f.locked { fail Error.Locked }
+    if f.size > MOST_OUT || f.packed > MOST_OUT { fail Error.TooLarge }
+    if f.method != 0 && f.method != 8 { fail Error.Unsupported }
+    let fd = std.sys.Fs.open(path, .Read)?
+    let got: Option<Vec<u8>> = try taken(fd, f)
+    std.sys.Fs.close_quiet(move fd)
+    match move got { .Some(b) => move b, .None => fail Error.Malformed }
+}
+
+priv fn taken(fd: std.os.Fd, f: Packed) -> Vec<u8> needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let head = std.sys.Fs.read_exact_at(fd, f.at, 30)?
+    if u32_in(head, 0) != 0x04034b50 { fail Error.Malformed }
+    let raw = std.sys.Fs.read_exact_at(fd, f.at + 30 + u16_in(head, 26) + u16_in(head, 28), f.packed)?
+    let out = if f.method == 0 { move raw } else {
+        let plain: Option<Vec<u8>> = try std.compress.deflate.inflate(raw, std.compress.deflate.Options { max_out: f.size, max_blocks: 100_000_000, size_hint: std.num.min(f.size, 100_000_000) })
+        let .Some(p) = std.mem.take(mut plain) else { fail Error.Malformed }
+        move p
+    }
+    if out.len() != f.size || std.hash.crc32(out) != f.crc { fail Error.Malformed }
+    out
+}

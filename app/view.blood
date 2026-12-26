@@ -186,7 +186,7 @@ priv fn pin_row(s: State, mut v: ui.View<Msg>, i: u64, target: str, l: Look) {
 }
 
 /// A scrollbar at the right of a view, when there's more than fits.
-priv fn thumb(mut v: ui.View<Msg>, what: Scroller, w: f32, top: f32, room: f32, long: f32, at: f32, l: Look) {
+fn thumb(mut v: ui.View<Msg>, what: Scroller, w: f32, top: f32, room: f32, long: f32, at: f32, l: Look) {
     let .Some((h, y)) = thumb_of(room, long, at) else { return }
     v.row("bar", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: w - 7.0, top: top + y } }) { mut v =>
         v.rect("thumb", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(ui.Color.with_alpha(l.muted, 0.35)), hover_bg: .Some(ui.Color.with_alpha(l.muted, 0.7)), pressed_bg: .Some(l.muted), radius: 3.0 }) })
@@ -465,7 +465,7 @@ priv fn scrollbar(s: State, mut v: ui.View<Msg>, l: Look) {
 priv fn web_page(s: State, w: Web, mut v: ui.View<Msg>, l: Look) {
     let bar = ui.Style { bg: .Some(l.sel_bg), pad: ui.Insets.xy(12.0, 5.0), clip_children: true }
     let say = ui.Style { font: font(13.0), color: .Some(l.sel_fg) }
-    if w.now.wants_internet {
+    if w.now.wants_internet && may_go_online(s) {
         v.row("webbar", ui.Box { style: v.style(bar), h: .Fixed { pt: find_h(s) }, gap: 8.0, align: .Center }) { mut v =>
             word(mut v, "allow", "Allow internet", l, .Web { ask: .Allow })
             let site = if w.now.sites.is_empty() { "" } else { " (${w.now.sites[0]})" }
@@ -1211,7 +1211,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 
 /// What fills the window beside the list and under the bars.
 priv fn content(s: State, mut v: ui.View<Msg>, l: Look) {
-    if s.sheet is .Keys { .. } { keys_view(s, mut v, l) } else if s.sheet is .Settings { .. } { settings_view(s, mut v, l) } else if s.folder is .Some(f) { folder_view(s, f, mut v, l) } else if s.edit is .Some(d) { v.row("two", ui.Box { h: .Fill }) { mut v => v.col("text", ui.Box { w: .Fixed { pt: viewer_w(s) }, h: .Fill }) { mut v => editor(s, d, mut v, l) }; if s.preview.len() > 0 { v.col("look", ui.Box { h: .Fill }) { mut v => viewer(s.preview[0], mut v, l) } } else if web_beside(s) { v.rect("line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.line) }) }); v.rect("hole", ui.Box { h: .Fill, style: v.style(ui.Style { vibrancy: true }) }) } } } else if s.web is .Some(w) { web_page(s, w, mut v, l) } else if s.playing is .Some(p) { player(s, p, mut v, l) } else if s.table is .Some(t) { table(s, t, mut v, l) } else if s.compare is .Some(c) { two_viewers(s, c, mut v, l) } else { viewer(s, mut v, l) }
+    if s.sheet is .Keys { .. } { keys_view(s, mut v, l) } else if s.sheet is .Settings { .. } { settings_view(s, mut v, l) } else if s.folder is .Some(f) { folder_view(s, f, mut v, l) } else if s.edit is .Some(d) { v.row("two", ui.Box { h: .Fill }) { mut v => v.col("text", ui.Box { w: .Fixed { pt: viewer_w(s) }, h: .Fill }) { mut v => editor(s, d, mut v, l) }; if s.preview.len() > 0 { v.col("look", ui.Box { h: .Fill }) { mut v => viewer(s.preview[0], mut v, l) } } else if web_beside(s) { v.rect("line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.line) }) }); v.rect("hole", ui.Box { h: .Fill, style: v.style(ui.Style { vibrancy: true }) }) } } } else if s.web is .Some(w) { web_page(s, w, mut v, l) } else if s.playing is .Some(p) { player(s, p, mut v, l) } else if s.table is .Some(t) { table(s, t, mut v, l) } else if s.pack is .Some(p) { pack_view(s, p, mut v, l) } else if s.compare is .Some(c) { two_viewers(s, c, mut v, l) } else { viewer(s, mut v, l) }
 }
 
 /// The keys while a menu or a dialog is open: its own, and none of what's behind it.
@@ -1327,8 +1327,8 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Home, ui.Mods {}, .Edge { end: false })
         v.key(.End, ui.Mods {}, .Edge { end: true })
         let reading = match s.table { .Some(t) => t.row.is_some(), .None => false }
-        v.key(.Down, ui.Mods {}, if reading { Msg.Cells { ask: .RowStep { down: true } } } else { .Scroll { dy: 60.0 } })
-        v.key(.Up, ui.Mods {}, if reading { Msg.Cells { ask: .RowStep { down: false } } } else { .Scroll { dy: -60.0 } })
+        v.key(.Down, ui.Mods {}, if s.pack.is_some() { Msg.PackStep { down: true } } else if reading { .Cells { ask: .RowStep { down: true } } } else { .Scroll { dy: 60.0 } })
+        v.key(.Up, ui.Mods {}, if s.pack.is_some() { Msg.PackStep { down: false } } else if reading { .Cells { ask: .RowStep { down: false } } } else { .Scroll { dy: -60.0 } })
         v.key(.Right, ui.Mods {}, .Next)
         v.key(.Left, ui.Mods {}, .Previous)
     }

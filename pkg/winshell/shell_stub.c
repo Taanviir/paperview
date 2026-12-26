@@ -59,4 +59,5 @@ uint32_t pv_shell_set_icon(uint64_t window, uint32_t big, uint32_t px, const uin
 uint32_t pv_shell_fetch(const uint16_t *url, size_t url_n, const uint16_t *path, size_t path_n) { (void)url; (void)url_n; (void)path; (void)path_n; return PV_UNSUPPORTED; }
 uint32_t pv_shell_fetched(void) { return PV_UNSUPPORTED; }
 uint32_t pv_shell_run(const uint16_t *exe, size_t exe_n, const uint16_t *line, size_t line_n, const uint8_t *input, size_t input_n, uint32_t wait_ms, uint32_t *status, uint64_t *output_n) { (void)exe; (void)exe_n; (void)line; (void)line_n; (void)input; (void)input_n; (void)wait_ms; (void)status; (void)output_n; return PV_UNSUPPORTED; }
+uint64_t pv_shell_letters(const uint8_t *in, size_t in_n, uint32_t page, uint16_t *out, size_t out_n) { (void)in; (void)in_n; (void)page; (void)out; (void)out_n; return 0u; }
 uint32_t pv_shell_output(uint8_t *out, size_t n) { (void)out; (void)n; return PV_UNSUPPORTED; }

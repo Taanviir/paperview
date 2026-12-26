@@ -139,7 +139,7 @@ pub fn Deep.step(mut d: Deep, mut w: DeepWork) -> bool needs { std.sys.Fs } {
     }
     d.at += 1
     let kind = kind_of(path)
-    if kind == .Image || kind == .Media { return true }
+    if kind == .Image || kind == .Media || kind == .Archive { return true }
     let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, if kind == .Other { EDIT_LIMIT } else { MOST_BYTES })
     let .Some(b) = bytes else { return true }
     match kind {
@@ -160,6 +160,13 @@ pub fn Deep.step(mut d: Deep, mut w: DeepWork) -> bool needs { std.sys.Fs } {
                 let .Some(x) = part else { continue }
                 for line in xml_lines(x.view_of()) { d.look(path, line, if kind == .Slides { "slide ${i + 1}" } else { "" }, mut found) }
             }
+        }
+        .Mail => {
+            let got: Option<inside.Mail> = provide { inside.Letters.None } { if ext_of(path) == "msg" { try inside.read_msg(b.clone().into_vec()) } else { try inside.read_eml(b.view_of()) } }
+            let .Some(m) = got else { return true }
+            d.look(path, m.subject, "", mut found)
+            if m.text != "" { for line in m.text.split("\n") { d.look(path, line.trim(), "", mut found) } }
+            else { for line in xml_lines(std.bytes.of_str(m.html).view_of()) { d.look(path, line, "", mut found) } }
         }
         .Sheet => {
             let got: Option<sheet.Book> = try sheet.open(b.clone().into_vec(), ext_of(path))

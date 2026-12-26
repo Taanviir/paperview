@@ -605,6 +605,12 @@ uint32_t pv_shell_run(const uint16_t *exe, size_t exe_n, const uint16_t *line, s
     return code;
 }
 
+uint64_t pv_shell_letters(const uint8_t *in, size_t in_n, uint32_t page, uint16_t *out, size_t out_n) {
+    if (in_n == 0u || in_n > INT32_MAX || out_n > INT32_MAX) return 0u;
+    int n = MultiByteToWideChar(page, 0u, (const char *)in, (int)in_n, out_n > 0u ? (wchar_t *)out : NULL, (int)out_n);
+    return n > 0 ? (uint64_t)n : 0u;
+}
+
 uint32_t pv_shell_output(uint8_t *out, size_t n) {
     NEED(n == g_output_n);
     if (n > 0u) memcpy(out, g_output, n);

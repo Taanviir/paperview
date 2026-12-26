@@ -1,4 +1,4 @@
-/// Runs other programs out of sight. Any thread may.
+/// Runs other programs out of sight, and reads text in older letters. Any thread may.
 namespace winshell
 
 /// How a program ended, 0 when all went well, and what it printed.
@@ -7,11 +7,14 @@ pub struct Ran { pub status: u32, pub out: Vec<u8> }
 pub shareable service Programs {
     /// `exe` is a full path, or the name of a program of Windows' own. It's stopped after `wait_ms`.
     fn run(exe: str, args: Vec<str>, input: [u8], wait_ms: u32) -> Ran fails { Error }
+    /// Text in the letters of one of Windows' code pages.
+    fn letters(bytes: [u8], page: u32) -> str fails { Error }
 }
 
 pub shareable extern service ProgramShell {
     fn run(exe: [u16], line: [u16], input: [u8], wait_ms: u32, mut status: u32, mut output: u64) -> u32 = "pv_shell_run"
     fn output(mut out: [u8]) -> u32 = "pv_shell_output"
+    fn letters(bytes: [u8], page: u32, mut out: [u16]) -> u64 = "pv_shell_letters"
 }
 
 pub layer Programs.Live: Programs needs { ProgramShell } {
@@ -25,11 +28,21 @@ pub layer Programs.Live: Programs needs { ProgramShell } {
         done(ProgramShell.output(mut out.slice_mut(0, n)))?
         Ran { status, out }
     }
+
+    fn letters(bytes: [u8], page: u32) -> str fails { Error } {
+        let none: Vec<u16> = []
+        let n = ProgramShell.letters(bytes, page, mut none.slice_mut(0, 0))
+        if n == 0 { fail .Failed { code: 87 } }
+        let out = Vec.filled<u16>(n, 0)
+        let _ = ProgramShell.letters(bytes, page, mut out.slice_mut(0, n))
+        std.utf16.utf16_to_utf8_lossy(out)
+    }
 }
 
 /// No program is there to run.
 pub layer Programs.None: Programs {
     fn run(exe: str, args: Vec<str>, input: [u8], wait_ms: u32) -> Ran fails { Error } { fail .Missing }
+    fn letters(bytes: [u8], page: u32) -> str fails { Error } { fail .Missing }
 }
 
 /// An argument the way programs on Windows take a command line apart.

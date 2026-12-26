@@ -1,0 +1,263 @@
+/// Files that hold others: zips, which are listed, and emails, shown as a page with what's attached.
+/// One that's opened is copied to a folder of Paperview's own, which goes when Paperview closes.
+namespace paperview
+
+/// A row of an open zip: a folder's name, or a file by its place in `files`.
+pub enum PackRow { Folder { name: str }, File { i: u64 } }
+
+pub struct Pack { pub files: Vec<inside.Packed> = [], pub rows: Vec<PackRow> = [], pub whole: bool = true, pub on: u64 = 0, pub scroll: f32 = 0.0 }
+
+/// An open email: the page made of it, and its files, each with the name it's kept by.
+pub struct Letter { pub page: str, pub sent: Option<i64> = .None, pub parts: Vec<inside.Part> = [], pub names: Vec<str> = [], pub dir: str = "" }
+
+/// The letters Windows knows, for emails in older ones.
+pub layer WindowsLetters: inside.Letters needs { winshell.Programs } {
+    fn text(bytes: [u8], page: u32) -> Option<str> { try winshell.Programs.letters(bytes, page) }
+}
+
+/// Whether a file is a copy out of a zip or an email.
+pub fn is_copy(s: State, path: str) -> bool { s.copies != "" && is_inside(path, s.copies) }
+
+/// The file a copy came out of.
+pub fn came_from(s: State, path: str) -> Option<str> {
+    for c in s.came { if c.0 == path { return .Some(c.1.clone()) } }
+    .None
+}
+
+/// Whether the open file is a web page of the user's own. One out of an email or a zip never gets the
+/// internet: it could send off what another file says.
+pub fn may_go_online(s: State) -> bool { kind_of(s.path) == .Web && !is_copy(s, s.path) }
+
+/// Text and pages can be edited, but not a copy that's about to go.
+pub fn can_edit(s: State) -> bool { ((s.what == .Text) || s.web.is_some() && kind_of(s.path) == .Web) && !is_copy(s, s.path) }
+
+/// A name as Windows takes it. What it came with may hold a path, or be a device's.
+pub fn safe_name(given: str) -> str {
+    let name = base_name(given)
+    let out = ""
+    let n: u64 = 0
+    for c in name.chars() {
+        let x = std.text.from_scalar(c)
+        out.push(if x.len() == 1 && (x.byte(0) < 32 || "<>:\"|?*".contains(x)) { "_" } else { x })
+        n += 1
+        if n >= 200 { break }
+    }
+    while out.ends_with(".") || out.ends_with(" ") { out = out[0..out.len() - 1].clone() }
+    let ext = ext_of(out)
+    // The end says what it is, so a long name is cut before it.
+    let stem = if ext == "" { out.clone() } else { out[0..out.len() - ext.len() - 1].clone() }
+    if letters_in(stem) > 120 { stem = stem[0..byte_of(stem, 120)].clone() }
+    let first: Option<u64> = try stem.find(".")
+    let low = stem[0..first ?? stem.len()].lower().trim().clone()
+    let device = " con prn aux nul ".contains(" $low ") || low.len() == 4 && (low.starts_with("com") || low.starts_with("lpt"))
+    if stem == "" || device { stem = "_$stem" }
+    if ext == "" { stem } else { "$stem.${out[out.len() - ext.len()..out.len()]}" }
+}
+
+/// Reads what's in a zip, by folder.
+pub fn read_pack(path: str) -> Pack needs { std.sys.Fs } fails { inside.Error, std.sys.IoError } {
+    let l = inside.list_zip(path)?
+    let p = Pack { whole: l.whole, files: std.mem.take(mut l.files) }
+    let order: Vec<(str, str, u64)> = []
+    for i in 0..p.files.len() { let name = p.files[i].name; let base = base_name(name); order.push((name[0..name.len() - base.len()].clone(), base, i)) }
+    order.sort_by({ a, b => let o = name_order(a.0, b.0); if o == .Equal { name_order(a.1, b.1) } else { o } })
+    let last = ""
+    for (folder, _, i) in order {
+        if folder != last { p.rows.push(.Folder { name: bare(folder).replace("/", " › ") }); last = folder.clone() }
+        p.rows.push(.File { i: i })
+    }
+    while p.on < p.rows.len() && (p.rows[p.on] is .Folder { .. }) { p.on += 1 }
+    p
+}
+
+priv fn no_html(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
+
+/// Text as part of a page's address.
+priv fn in_url(s: str) -> str {
+    let out = ""
+    for b in std.bytes.of_str(s).view_of() {
+        if b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '.' || b == '-' || b == '_' { out.push(std.text.from_scalar(b.to_u32())) }
+        else { out.push("%${"0123456789ABCDEF"[(b >> 4).to_u64()..(b >> 4).to_u64() + 1]}${"0123456789ABCDEF"[(b & 15).to_u64()..(b & 15).to_u64() + 1]}") }
+    }
+    out
+}
+
+/// `text` with every `from`, in any capitals, as `to`.
+priv fn swapped(text: str, from: str, to: str) -> str {
+    let low = text.lower()
+    // A few letters change their length in small ones, and places wouldn't match any more.
+    if low.len() != text.len() { low = text.clone() }
+    let out = ""
+    let at: u64 = 0
+    loop {
+        let k: Option<u64> = try low.find_from(from, at)
+        let .Some(i) = k else { break }
+        out.push(text[at..i]); out.push(to)
+        at = i + from.len()
+    }
+    out.push(text[at..text.len()])
+    out
+}
+
+/// The email's own page, with its pictures where they're kept. It goes in a tree of its own, so its
+/// styles stay in it, and nothing in it may end that tree. The policy stops scripts and the internet.
+priv fn body_of(m: inside.Mail, names: Vec<str>, mut shown: Vec<bool>) -> str {
+    if m.html == "" { return "<div style=\"white-space:pre-wrap;overflow-wrap:anywhere\">${no_html(m.text.trim())}</div>" }
+    let h = m.html.clone()
+    for (from, to) in [("<template", "<x-template"), ("</template", "</x-template"), ("<plaintext", "<x-plaintext"), ("<body", "<div"), ("</body", "</div")] { h = swapped(h, from, to) }
+    for i in 0..m.parts.len() {
+        let id = m.parts[i].id
+        if id == "" || !m.parts[i].kind.starts_with("image/") { continue }
+        for form in ["cid:$id", "cid:${in_url(id)}"] { if h.contains(form) { h = h.replace(form, "file-$i/${in_url(names[i])}"); shown[i] = true } }
+    }
+    h
+}
+
+priv const LETTER_STYLE: str = "body{margin:0;background:#fff;color:#1b1b1f;font:15px/1.5 'Segoe UI',sans-serif}header{padding:26px 34px 16px;border-bottom:1px solid #e3e3e8}h1{font-size:22px;line-height:1.3;margin:0 0 10px;overflow-wrap:anywhere}header p{margin:2px 0;color:#5c5c65;font-size:13px;overflow-wrap:anywhere}header p.from{color:#1b1b1f}ul{list-style:none;margin:14px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:8px}li a{display:block;padding:7px 12px;border-radius:7px;background:#f0f0f3;color:#1b1b1f;text-decoration:none;font-size:13px}li a:hover{background:#e3e3e8}li small{color:#5c5c65;margin-left:8px;font-size:12px}.frame{contain:layout paint;overflow:auto;padding:22px 34px}@media print{.frame{overflow:visible}}"
+
+/// The browser goes by a picture's name, which some programs leave out.
+priv fn part_name(p: inside.Part) -> str {
+    let name = safe_name(p.name)
+    if !p.kind.starts_with("image/") || kind_of(name) == .Image { return name }
+    let ext = match p.kind { "image/jpeg" | "image/jpg" => "jpg", "image/svg+xml" => "svg", "image/gif" => "gif", "image/webp" => "webp", "image/bmp" => "bmp", _ => "png" }
+    "$name.$ext"
+}
+
+/// Where the time goes once it's known in the user's own part of the world.
+priv const WHEN: str = "<p class=\"when\"></p>"
+
+/// Everything of an email on one page.
+pub fn letter_of(m: inside.Mail) -> Letter {
+    let names = [part_name(p) for p in m.parts]
+    let shown = Vec.filled<bool>(m.parts.len(), false)
+    let body = body_of(m, names, mut shown)
+    let head = "<h1>${no_html(if m.subject.trim() == "" { "No subject" } else { m.subject })}</h1><p class=\"from\">${no_html(m.from)}</p>"
+    if m.to != "" { head.push("<p>To ${no_html(m.to)}</p>") }
+    if m.cc != "" { head.push("<p>Cc ${no_html(m.cc)}</p>") }
+    if m.date.is_some() { head.push(WHEN) }
+    let list = ""
+    for i in 0..m.parts.len() { if !shown[i] { list.push("<li><a href=\"file-$i/${in_url(names[i])}\">${no_html(names[i])}<small>${size_text(m.parts[i].data.len())}</small></a></li>") } }
+    if list != "" { head.push("<ul>$list</ul>") }
+    let policy = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'"
+    let page = "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"$policy\"><title>${no_html(m.subject)}</title><style>$LETTER_STYLE</style></head><body><header>$head</header><div class=\"frame\"><div><template shadowrootmode=\"open\">$body</template></div></div></body></html>"
+    Letter { page: page, sent: m.date, parts: [p.clone() for p in m.parts], names: names }
+}
+
+/// Reads an email for the window to show.
+pub fn read_letter(path: str, move b: Vec<u8>) -> Letter needs { winshell.Programs } fails { inside.Error } {
+    provide { WindowsLetters } {
+        letter_of(if ext_of(path) == "msg" { inside.read_msg(move b)? } else { inside.read_eml(b)? })
+    }
+}
+
+/// Windows marks what came from the internet, and Word opens that with care. The mark goes along.
+priv const INTERNET: str = "[ZoneTransfer]\r\nZoneId=3\r\n"
+
+pub fn mark_of(path: str) -> str needs { std.sys.Fs } { let got: Option<str> = try std.sys.Fs.read_text("$path:Zone.Identifier"); got ?? "" }
+
+pub fn write_copy_at(to: str, b: [u8], mark: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir_name(to))?
+    std.sys.Fs.write_atomic(to, b)?
+    if mark != "" { let _: Option<()> = try std.sys.Fs.write("$to:Zone.Identifier", std.bytes.of_str(mark)) }
+}
+
+/// A folder of its own for the next copy.
+pub fn copy_place(mut s: State, name: str) -> str { s.copied_n += 1; join(join(s.copies, "${s.copied_n}"), name) }
+
+/// Puts an email's page and the pictures in it where the browser finds them.
+pub fn lay_letter(mut s: State) -> Option<str> needs { std.sys.Clock, std.sys.Fs } {
+    let .Some(l) = std.mem.take(mut s.letter) else { return .None }
+    let to = copy_place(mut s, "message.html")
+    l.dir = dir_name(to)
+    let when = match l.sent { .Some(d) => when_text(std.time.Timestamp { ns: std.num.clamp(d, -8000000000, 8000000000) * 1000000000 }), .None => "" }
+    let ok: Option<()> = try write_copy_at(to, std.bytes.of_str(l.page.replace(WHEN, if when == "" { "" } else { "<p>$when</p>" })).view_of(), "")
+    for i in 0..l.parts.len() { if l.page.contains("\"file-$i/") && l.parts[i].kind.starts_with("image/") && l.parts[i].id != "" { let _: Option<()> = try write_copy_at(part_path(l, i), l.parts[i].data.view_of(), INTERNET) } }
+    s.letter = .Some(move l)
+    if ok.is_some() { .Some(to) } else { .None }
+}
+
+priv fn part_path(l: Letter, i: u64) -> str { join(join(l.dir, "file-$i"), l.names[i]) }
+
+/// Takes a file out of the open email when its name is clicked.
+pub fn take_part(mut s: State, path: str) needs { std.sys.Fs } {
+    let from = s.path.clone()
+    let .Some(l) = s.letter else { return }
+    for i in 0..l.parts.len() {
+        if part_path(l, i) != path { continue }
+        let ok: Option<()> = try write_copy_at(path, l.parts[i].data.view_of(), INTERNET)
+        if ok.is_none() { s.toast = "${l.names[i]} couldn't be taken out."; return }
+        s.came.retain({ c => c.0 != path })
+        s.came.push((path.clone(), from))
+        s.todo.push(.OpenPath { path: path.clone() })
+        return
+    }
+}
+
+pub fn unpack_trouble(e: inside.Error, name: str) -> str {
+    match e {
+        .Locked => "$name is locked with a password, which Paperview can't open."
+        .TooLarge => "$name is too big to open from inside a zip."
+        .Unsupported => "$name is packed in a way Paperview can't read."
+        .Malformed => "$name is damaged."
+    }
+}
+
+pub const PACK_ROW: f32 = 34.0
+
+pub fn pack_h(s: State, p: Pack) -> f32 { 2.0 * MARGIN + p.rows.len().to_f32() * PACK_ROW + DOCK_UP_ROOM }
+priv const DOCK_UP_ROOM: f32 = 10.0
+
+pub fn pack_scroll(mut s: State, dy: f32) {
+    let .Some(p) = std.mem.take(mut s.pack) else { return }
+    p.scroll = std.f32.max(std.f32.min(p.scroll + dy, pack_h(s, p) - viewer_h(s)), 0.0)
+    s.pack = .Some(move p)
+}
+
+/// Goes to the next file in the list, past the folders' names.
+pub fn pack_step(mut s: State, down: bool) {
+    let .Some(p) = std.mem.take(mut s.pack) else { return }
+    let k = p.on
+    loop {
+        if down { if k + 1 >= p.rows.len() { break }; k += 1 } else { if k == 0 { break }; k -= 1 }
+        if p.rows[k] is .File { .. } { p.on = k; break }
+    }
+    let y = MARGIN + p.on.to_f32() * PACK_ROW
+    if y < p.scroll + MARGIN { p.scroll = std.f32.max(y - MARGIN - PACK_ROW, 0.0) }
+    if y + PACK_ROW + 12.0 > p.scroll + viewer_h(s) { p.scroll = y + PACK_ROW + 12.0 - viewer_h(s) }
+    s.pack = .Some(move p)
+}
+
+pub fn pack_view(s: State, p: Pack, mut v: ui.View<Msg>, l: Look) {
+    let w = std.f32.min(660.0, viewer_w(s) - 40.0)
+    let left = snap(s, (viewer_w(s) - w) / 2.0)
+    v.stack("pack", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(l.panel), clip_children: true }) }) { mut v =>
+        if p.rows.is_empty() {
+            v.col("none", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.text("say", "This zip is empty.", text_of_size(mut v, 14.0, l.muted)) }
+            return
+        }
+        let first = std.num.min((std.f32.max(p.scroll - MARGIN, 0.0) / PACK_ROW).to_u64(), p.rows.len() - 1)
+        let end = std.num.min(first + (viewer_h(s) / PACK_ROW).to_u64() + 3, p.rows.len())
+        let at = ui.ListAt { first: first, end: end, anchor: first, top: snap(s, MARGIN + first.to_f32() * PACK_ROW - p.scroll), sticky: .None, count: p.rows.len() }
+        v.list("rows", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }, at) { mut v =>
+            for k in first..end {
+                v.row_ix(k, ui.Box { h: .Fixed { pt: PACK_ROW }, pad: ui.Insets { left: left } }) { mut v =>
+                    match p.rows[k] {
+                        .Folder { name } => v.col("f", ui.Box { w: .Fixed { pt: w }, h: .Fill, justify: .End, pad: ui.Insets.xy(10.0, 5.0) }) { mut v => v.text("n", shorten(name, 80), text_of_size(mut v, 12.5, l.muted)) }
+                        .File { i } => {
+                            let f = p.files[i]
+                            let on = k == p.on
+                            act(mut v, "b", .None, base_name(f.name), .One { on: on }, false, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: PACK_ROW - 2.0 }, gap: 9.0, align: .Center }, ui.Style { radius: 7.0, pad: ui.Insets.xy(10.0, 0.0), bg: if on { .Some(l.hover) } else { .None }, hover_bg: .Some(l.hover), opacity: if f.locked { 0.55 } else { 1.0 }, clip_children: true }, .PackOpen { row: k }) { mut v =>
+                                file_icon(mut v, "i", file_art(f.name), l)
+                                v.text("n", shorten(base_name(f.name), 62), text_of_size(mut v, 13.0, l.text))
+                                v.space()
+                                v.text("s", if f.locked { "Locked" } else { size_text(f.size) }, text_of_size(mut v, 12.0, l.muted))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        thumb(mut v, .Pack, viewer_w(s) - 4.0, 0.0, viewer_h(s), pack_h(s, p), p.scroll, l)
+    }
+    v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.Scroll { dy: dy * WHEEL }) } else { .Pass } }
+}
