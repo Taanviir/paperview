@@ -1,0 +1,33 @@
+namespace sheet
+
+test "a formula moves with the cell it's filled into" {
+    assert shifted("SUM(A1:A3)*$$B$$2+C$$4", 2, 1) == "SUM(B3:B5)*$$B$$2+D$$4"
+    assert shifted("Sheet1!A1&\"A1\"&'It is A1'!A1", 1, 0) == "Sheet1!A2&\"A1\"&'It is A1'!A2"
+    assert shifted("SUM(B:B)+LOG10(A1)", 5, 1) == "SUM(C:C)+LOG10(B6)"
+    assert shifted("A1", -1, 0) == "#REF!" && shifted("Z1", 0, 1) == "AA1"
+}
+
+test "cells keep their formulas, filled ones too" {
+    let s = made("<row r=\"1\"><c r=\"A1\"><v>2</v></c><c r=\"B1\"><f t=\"shared\" si=\"0\" ref=\"B1:B3\">A1*2</f><v>4</v></c></row><row r=\"2\"><c r=\"A2\"><v>3</v></c><c r=\"B2\"><f t=\"shared\" si=\"0\"/><v>6</v></c></row><row r=\"3\"><c r=\"A3\"><v>5</v></c><c r=\"B3\"><f t=\"shared\" si=\"0\"/></c></row>", "")?
+    assert s.formula(0, 1) == .Some("A1*2") && s.formula(1, 1) == .Some("A2*2") && s.formula(2, 1) == .Some("A3*2") && s.formula(0, 0) is .None
+    assert text_at(s, 2, 1) == "10"
+}
+
+test "formulas that can be said in words" {
+    let .Some(a) = tell("SUM(B2:B9,'My list'!C:C)") else { assert false; return }
+    assert a.verb == .Sum && a.of.len() == 2 && a.of[1].sheet == "My list" && a.of[1].row0 is .None && a.of[0].row1 == .Some(8)
+    let .Some(b) = tell("SUMIFS(Bookings!D2:D90,Bookings!C2:C90,\"Open\",Bookings!B2:B90,F1)") else { assert false; return }
+    assert b.verb == .Sum && b.of[0].col0 == 3 && b.tests.len() == 2 && b.tests[0].1 == .Text { s: "Open" } && b.tests[1].1 is .Cell { .. }
+    let .Some(c) = tell("COUNTIF(A1:A9,\">5\")") else { assert false; return }
+    assert c.verb == .CountRows && c.of == [c.tests[0].0.clone()]
+    let .Some(d) = tell("SUMIF(A1:A9,\"x\",B1:B9)") else { assert false; return }
+    assert d.of[0].col0 == 1 && d.tests[0].0.col0 == 0
+    assert (match tell("Sheet2!A1") { .Some(t) => t.verb == .Same, .None => false })
+    for no in ["A1+B1", "A1:A3", "SUM(A1*2)", "VLOOKUP(1,A1:B3,2)", "SUM(", "SUMIF(A1:A9)"] { assert tell(no) is .None }
+    assert refs_of("A1+B1*'x'!C3").len() == 3 && refs_of("{oops").is_empty()
+}
+
+test "numbers in plain text are worth something" {
+    for (s, want) in [("12", 12.0f64), ("1,234.5", 1234.5), ("1,5", 1.5), ("1,234", 1234.0), ("(20)", -20.0), ("$$3.25", 3.25), ("50%", 0.5), ("-1e3", -1000.0)] { assert worth_of(std.bytes.of_str(s).view_of()) == .Some(want) }
+    assert worth_of(b"007") is .None && worth_of(b"abc") is .None
+}

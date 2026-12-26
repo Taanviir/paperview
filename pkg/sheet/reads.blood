@@ -1,0 +1,143 @@
+/// What a formula reads, so the cells a number comes from can be shown.
+namespace sheet
+
+/// A cell's formula: a place in `codes`, and how far the cell is from the one it was written for.
+@derive(Copy)
+priv struct Written { key: u64, code: u64, down: i64, across: i64 }
+
+/// Cells a formula names. Whole columns have no rows. `sheet` is empty for the formula's own.
+@derive(Eq, Show)
+pub struct Ref { pub sheet: str = "", pub row0: Option<u64> = .None, pub row1: Option<u64> = .None, pub col0: u64 = 0, pub col1: u64 = 0, pub area: bool = false }
+
+/// What a cell has to be for its row to count: a text such as ">5", or what another cell says.
+@derive(Eq, Show)
+pub enum Is { Text { s: str }, Cell { at: Ref } }
+
+@derive(Copy, Eq, Show)
+pub enum Verb { Same, Sum, Average, Count, Least, Most, Middle, CountRows }
+
+/// A formula that can be said in words: what it does, to which cells, and which rows count.
+@derive(Eq, Show)
+pub struct Told { pub verb: Verb, pub of: Vec<Ref>, pub tests: Vec<(Ref, Is)> = [] }
+
+priv fn in_order(move all: Vec<Written>) -> Vec<Written> {
+    for i in 1..std.num.max(all.len(), 1) { if all[i].key < all[i - 1].key { all.sort_by({ a, b => a.key.cmp(b.key) }); break } }
+    all
+}
+
+/// The formula in a cell, without its equals sign.
+pub fn Sheet.formula(s: Sheet, row: u64, col: u64) -> Option<str> {
+    let key = spot_key(row, col)
+    let lo: u64 = 0
+    let hi = s.written.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if s.written[mid].key < key { lo = mid + 1 } else { hi = mid }
+    }
+    if lo >= s.written.len() || s.written[lo].key != key { return .None }
+    let w = s.written[lo]
+    if w.down == 0 && w.across == 0 { return .Some(s.codes[w.code].clone()) }
+    .Some(shifted(s.codes[w.code], w.down, w.across))
+}
+
+priv fn moved(at: u64, by: i64) -> Option<u64> { let n = at.to_i64() + by; if n < 0 { .None } else { .Some(n.to_u64()) } }
+
+priv fn letters_of(col: u64) -> str {
+    let out = ""
+    let n = col + 1
+    while n > 0 {
+        out = "${std.text.from_scalar(65 + ((n - 1) % 26).to_u32())}$out"
+        n = (n - 1) / 26
+    }
+    out
+}
+
+/// A formula as it reads in a cell `down` and `across` from the one it was written for.
+priv fn shifted(code: str, down: i64, across: i64) -> str {
+    let s = std.bytes.of_str(code).view_of()
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s[i]
+        if b == '"' || b == '\'' {
+            let k = i + 1
+            while k < s.len() && s[k] != b { k += 1 }
+            let end = std.num.min(k + 1, s.len())
+            out.push_bytes(s[i..end])
+            i = end
+            continue
+        }
+        if !(is_word(b) || b == '$') { out.push_byte(b); i += 1; continue }
+        let k = i
+        while k < s.len() && (is_word(s[k]) || s[k] == '$') { k += 1 }
+        let after: u8 = if k < s.len() { s[k] } else { 0 }
+        let known = false
+        if after != '(' && after != '!' { if corner_at(s, i) is .Some((c, end)) {
+            // Letters alone are a column only next to a colon.
+            let ranged = after == ':' || i > 0 && s[i - 1] == ':'
+            if end == k && (c.row.is_some() || ranged) {
+                let col: Option<u64> = if c.col_fixed { .Some(c.col.to_u64()) } else { moved(c.col.to_u64(), across) }
+                let row: Option<u64> = match c.row { .Some(r) => if c.row_fixed { .Some(r.to_u64()) } else { moved(r.to_u64(), down) }, .None => .Some(0) }
+                known = true
+                if col is .Some(x) && row is .Some(y) {
+                    out.push_str("${if c.col_fixed { "$$" } else { "" }}${letters_of(x)}")
+                    if c.row.is_some() { out.push_str("${if c.row_fixed { "$$" } else { "" }}${y + 1}") }
+                } else { out.push_str("#REF!") }
+            }
+        } }
+        if !known { out.push_bytes(s[i..k]) }
+        i = k
+    }
+    out.to_str() ?? code.clone()
+}
+
+priv fn ref_of(n: Node) -> Option<Ref> {
+    let .Ref { sheet, from, to, area } = n else { return .None }
+    let row0: Option<u64> = match from.row { .Some(r) => .Some(r.to_u64()), .None => .None }
+    let row1: Option<u64> = match to.row { .Some(r) => .Some(r.to_u64()), .None => .None }
+    // A range can be written from either corner.
+    if row0 is .Some(a) && row1 is .Some(b) { if a > b { row0 = .Some(b); row1 = .Some(a) } }
+    .Some(Ref { sheet: sheet.clone(), row0: row0, row1: row1, col0: std.num.min(from.col, to.col).to_u64(), col1: std.num.max(from.col, to.col).to_u64(), area: area })
+}
+
+/// Every place a formula names, in order. Empty when it has something this doesn't know.
+pub fn refs_of(code: str) -> Vec<Ref> {
+    let t: Option<Tree> = try parse_formula(code)
+    let out: Vec<Ref> = []
+    if t is .Some(x) { for n in x.nodes { if ref_of(n) is .Some(r) { out.push(r) } } }
+    out
+}
+
+/// A formula in a shape that words can be put to, or none where only the formula itself says it.
+pub fn tell(code: str) -> Option<Told> {
+    let got: Option<Tree> = try parse_formula(code)
+    let .Some(t) = got else { return .None }
+    if ref_of(t.nodes[t.root]) is .Some(r) { return if r.area { .None } else { .Some(Told { verb: .Same, of: [r] }) } }
+    let .Call { name } = t.nodes[t.root] else { return .None }
+    let kids = t.kids[t.root].clone()
+    let plain: Option<Verb> = match name { "SUM" => .Some(.Sum), "AVERAGE" => .Some(.Average), "COUNT" | "COUNTA" => .Some(.Count), "MIN" => .Some(.Least), "MAX" => .Some(.Most), "MEDIAN" => .Some(.Middle), _ => .None }
+    if plain is .Some(v) {
+        let of: Vec<Ref> = []
+        for k in kids { let .Some(r) = ref_of(t.nodes[k]) else { return .None }; of.push(r) }
+        return if of.is_empty() { .None } else { .Some(Told { verb: v, of: of }) }
+    }
+    let (verb, many) = match name { "SUMIF" => (Verb.Sum, false), "AVERAGEIF" => (Verb.Average, false), "COUNTIF" => (Verb.CountRows, false), "SUMIFS" => (Verb.Sum, true), "AVERAGEIFS" => (Verb.Average, true), "COUNTIFS" => (Verb.CountRows, true), _ => return .None }
+    let first: u64 = if many && verb != .CountRows { 1 } else { 0 }
+    let end = if many { kids.len() } else { std.num.min(kids.len(), 2) }
+    if end < first + 2 { return .None }
+    let tests: Vec<(Ref, Is)> = []
+    let i = first
+    while i + 1 < end {
+        let .Some(at) = ref_of(t.nodes[kids[i]]) else { return .None }
+        let want: Is = match t.nodes[kids[i + 1]] {
+            .Is { v } => .Text { s: text_of_val(v) }
+            .Ref { area, .. } if !area => { let .Some(r) = ref_of(t.nodes[kids[i + 1]]) else { return .None }; .Cell { at: r } }
+            _ => return .None
+        }
+        tests.push((at, move want))
+        i += 2
+    }
+    let main: Option<Ref> = if verb == .CountRows { .Some(tests[0].0.clone()) } else { ref_of(t.nodes[kids[if many || kids.len() < 3 { 0u64 } else { 2 }]]) }
+    let .Some(m) = main else { return .None }
+    .Some(Told { verb: verb, of: [m], tests: tests })
+}

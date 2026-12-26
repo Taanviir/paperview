@@ -82,6 +82,27 @@ priv fn guess_separator(s: [u8]) -> u8 {
     best
 }
 
+/// What a field that reads as a number is worth. A comma with other than three digits after it
+/// stands for the point, as in much of Europe.
+priv fn worth_of(s: [u8]) -> Option<f64> {
+    if !reads_as_number(s) { return .None }
+    let t = std.bytes.trim_ascii(s)
+    let point: Option<u64> = .None
+    let commas: u64 = 0
+    for i in 0..t.len() { if t[i] == ',' { commas += 1; point = .Some(i) } }
+    let after: u64 = 0
+    if point is .Some(p) { for i in p + 1..t.len() { if t[i] < '0' || t[i] > '9' { break }; after += 1 } }
+    let own = std.bytes.Bytes.new()
+    for i in 0..t.len() {
+        let c = t[i]
+        if c >= '0' && c <= '9' || c == '.' || c == '-' || c == '+' || low(c) == 'e' { own.push_byte(c) }
+        else if c == ',' && commas == 1 && after != 3 { own.push_byte('.') }
+    }
+    let n: Option<f64> = try std.num.parse_f64_bytes(own.view_of())
+    let .Some(v) = n else { return .None }
+    .Some((if t[0] == '(' { -v } else { v }) / (if t[t.len() - 1] == '%' { 100.0 } else { 1.0 }))
+}
+
 /// Whether a field reads as a number. Codes such as 007 and long ids do not.
 priv fn reads_as_number(s: [u8]) -> bool {
     let t = std.bytes.trim_ascii(s)
@@ -139,7 +160,7 @@ priv fn load_text(mut b: Book) -> Sheet {
             if field.len() > 0 {
                 let kind: Kind = if reads_as_number(field) { .Number } else { .Text }
                 let shown = if kind is .Number { std.bytes.trim_ascii(field) } else { field }
-                put_cell(mut g, Cell { row, col: i.to_u32(), text: std.text.from_utf8_lossy(shown), kind, style: 0 }, true)
+                put_cell(mut g, Cell { row, col: i.to_u32(), text: std.text.from_utf8_lossy(shown), kind, style: 0, value: worth_of(field) }, true)
             }
         }
         at = got.next
@@ -159,7 +180,7 @@ priv fn put_rest(b: Book, mut g: Grid, from_row: u32, from: u64) {
         if c != b.delimiter && c != '\n' { continue }
         let field = std.bytes.trim_ascii(s[start..at])
         if field.len() > 0 {
-            put_cell(mut g, Cell { row, col, text: std.text.from_utf8_lossy(field), kind: if reads_as_number(field) { .Number } else { .Text }, style: 0 }, true)
+            put_cell(mut g, Cell { row, col, text: std.text.from_utf8_lossy(field), kind: if reads_as_number(field) { .Number } else { .Text }, style: 0, value: worth_of(field) }, true)
         }
         start = at + 1
         col += 1

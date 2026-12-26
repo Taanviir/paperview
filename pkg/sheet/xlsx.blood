@@ -130,6 +130,9 @@ priv fn read_xlsx(mut b: Book, i: u64) -> Sheet fails { Error } {
     let views: u64 = 0
     let value = std.bytes.Bytes.new()
     let code = std.bytes.Bytes.new()
+    // Formulas filled down a column are written once. These are where each was, and which one the cell uses.
+    let shared: Map<u64, (u64, u32, u32)> = Map.new()
+    let group: Option<u64> = .None
     let r = reader(bytes)
     while next_token(mut r) is .Some(t) {
         let buf = r.sc.buffer()
@@ -147,12 +150,26 @@ priv fn read_xlsx(mut b: Book, i: u64) -> Sheet fails { Error } {
                 if name.len() == 1 {
                     if name[0] == 'c' && in_cell {
                         in_cell = false
+                        // Without a result it's worked out like any other.
+                        if code.len() == 0 && value.view_of().len() == 0 { if group is .Some(n) { if shared.get_cloned(n) is .Some(m) {
+                            code.push_str(shifted(g.codes[m.0], spot.row.to_i64() - m.1.to_i64(), spot.col.to_i64() - m.2.to_i64()))
+                            group = .None
+                        } } }
                         if value.view_of().len() == 0 && code.len() > 0 && spot.sort != .Text && g.open.len() < 100_000 {
                             // The formula stands in for its result until that's worked out.
                             let words = std.text.from_utf8_lossy(code.view_of())
                             put_plain_text(b, mut g, spot.row, spot.col, spot.style, "=$words", .Text)
                             g.open.push(Job { row: spot.row, col: spot.col, style: spot.style, code: words })
                         } else { put_value(mut b, mut g, spot, value) }
+                        if g.written.len() < MAX_FORMULAS {
+                            if code.len() > 0 {
+                                if group is .Some(n) { shared.insert(n, (g.codes.len(), spot.row, spot.col)) }
+                                g.written.push(Written { key: spot_key(spot.row.to_u64(), spot.col.to_u64()), code: g.codes.len(), down: 0, across: 0 })
+                                g.codes.push(std.text.from_utf8_lossy(code.view_of()))
+                            } else if group is .Some(n) { if shared.get_cloned(n) is .Some(m) {
+                                g.written.push(Written { key: spot_key(spot.row.to_u64(), spot.col.to_u64()), code: m.0, down: spot.row.to_i64() - m.1.to_i64(), across: spot.col.to_i64() - m.2.to_i64() })
+                            } }
+                        }
                         if code.len() > 0 && link_formula(code) is .Some(url) { put_link(mut g, spot.row, spot.col, spot.row, spot.col, url) }
                     } else if name[0] == 'v' || name[0] == 't' { reading = false } else if name[0] == 'f' { formula = false }
                 } else if std.bytes.eq(name, "rPh") { aid = false }
@@ -179,9 +196,13 @@ priv fn read_xlsx(mut b: Book, i: u64) -> Sheet fails { Error } {
                     in_cell = true
                     value.clear()
                     code.clear()
+                    group = .None
                 } else { put_blank(b, mut g, spot.row, spot.col, spot.style) }
+            } else if in_cell && name[0] == 'f' {
+                formula = open
+                if attr_is(r, t, "t", "shared") { group = attr_u64(r, t, "si") }
             } else if in_cell && open {
-                if name[0] == 'v' || name[0] == 't' && !aid { reading = true } else if name[0] == 'f' { formula = true }
+                if name[0] == 'v' || name[0] == 't' && !aid { reading = true }
             }
         } else if std.bytes.eq(name, "row") {
             row = match attr_u64(r, t, "r") { .Some(n) if n > 0 => (n - 1).to_u32(), _ => if col > 0 || g.marks.len() > 0 { row + 1 } else { 0 } }
