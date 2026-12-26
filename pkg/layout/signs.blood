@@ -1,0 +1,41 @@
+/// Symbol and Wingdings keep signs where other fonts have letters. Without those fonts, as on Linux,
+/// their signs are drawn as the ordinary ones they look like.
+namespace layout
+
+priv const SYMBOL: str = " !∀#∃%&∍()∗+,−./0123456789:;<=>?≅ΑΒΧΔΕΦΓΗΙϑΚΛΜΝΟΠΘΡΣΤΥςΩΞΨΖ[∴]⊥_‾αβχδεφγηιϕκλμνοπθρστυϖωξψζ{|}∼"
+/// From 0xa0.
+priv const SYMBOL_MORE: str = "€ϒ′≤⁄∞ƒ♣♦♥♠↔←↑→↓°±″≥×∝∂•÷≠≡≈…⏐⎯↵ℵℑℜ℘⊗⊕∅∩∪⊃⊇⊄⊂⊆∈∉∠∇®©™∏√⋅¬∧∨⇔⇐⇑⇒⇓◊〈®©™∑"
+
+/// ☎ ✉ ☺ ● ■ □ □ ❑ ❒ ◆, ◆ ◆ ❖ ◆ · • ○ ▪ □ ➢, ← → ↑ ↓ ➔ ⇨ ✗ ✓ ☒ ☑
+priv const DINGBATS: [(u32, u32); 30] = [
+    (0x28, 0x260e), (0x2a, 0x2709), (0x4a, 0x263a), (0x6c, 0x25cf), (0x6e, 0x25a0), (0x6f, 0x25a1), (0x70, 0x25a1), (0x71, 0x2751), (0x72, 0x2752), (0x73, 0x25c6),
+    (0x74, 0x25c6), (0x75, 0x25c6), (0x76, 0x2756), (0x77, 0x25c6), (0x9e, 0xb7), (0x9f, 0x2022), (0xa1, 0x25cb), (0xa7, 0x25aa), (0xa8, 0x25a1), (0xd8, 0x27a2),
+    (0xdf, 0x2190), (0xe0, 0x2192), (0xe1, 0x2191), (0xe2, 0x2193), (0xe8, 0x2794), (0xf0, 0x21e8), (0xfb, 0x2717), (0xfc, 0x2713), (0xfd, 0x2612), (0xfe, 0x2611),
+]
+
+pub enum Signs { None, Symbol, Dingbats }
+
+/// Which signs a family has that isn't on this computer.
+fn signs_of(b: Book, family: str) -> Signs {
+    let low = family.lower()
+    let kind: Signs = if low == "symbol" { .Symbol } else if low == "wingdings" { .Dingbats } else { return .None }
+    if b.library.has(family) { .None } else { kind }
+}
+
+fn sign_of(s: Signs, cp: u32) -> u32 {
+    let c = if cp >= 0xf000 && cp < 0xf100 { cp - 0xf000 } else { cp }
+    if c <= 0x20 || c > 0xff { return cp }
+    match s {
+        .None => cp
+        .Symbol => {
+            let (from, all) = if c >= 0xa0 { (0xa0u32, SYMBOL_MORE) } else { (0x20u32, SYMBOL) }
+            let at = from
+            for x in all.chars() { if at == c { return x }; at += 1 }
+            cp
+        }
+        .Dingbats => {
+            for d in DINGBATS { if d.0 == c { return d.1 } }
+            cp
+        }
+    }
+}
