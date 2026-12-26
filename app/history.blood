@@ -1,0 +1,268 @@
+/// Earlier versions of files, for as long as file history is on. A file is kept as it was each time
+/// it's found changed, and its latest version always. A thread of its own does all of it.
+namespace paperview
+
+/// A version by when it was found, which no two share, and when it was saved. In milliseconds.
+@derive(Copy, Eq, Show)
+pub struct KeptAt { pub id: i64, pub time: i64 }
+
+/// `blob` is the name its contents are kept by, which is their hash.
+@derive(std.Json, Eq)
+pub struct Version { pub time: i64 = 0, pub seen: i64 = 0, pub size: u64 = 0, pub blob: str = "" }
+
+/// A file's versions, the latest last.
+@derive(std.Json, Eq)
+pub struct Tracked { pub path: str = "", pub all: Vec<Version> = [] }
+
+@derive(std.Json, Eq)
+pub struct Index { pub files: Vec<Tracked> = [] }
+
+pub enum HistoryAsk {
+    Switch { on: bool }
+    Note { path: str }
+    Moved { from: str, to: str }
+    /// Keeps what changed in these folders.
+    Look { folders: Vec<str> }
+    List { path: str }
+    /// Puts a version where it can be compared with.
+    Bring { path: str, at: KeptAt, to: str }
+    Restore { path: str, id: i64 }
+    Forget { path: str }
+}
+
+pub enum HistorySaid { Versions { path: str, all: Vec<KeptAt> }, Brought { path: str, at: KeptAt, to: str, good: bool }, Restored { path: str, wrong: str } }
+
+pub struct Store { pub dir: str, pub on: bool = false, pub index: Index = Index {}, priv dirty: bool = false, priv last: i64 = 0, pub most: u64 = 2147483648 }
+
+priv const DAY: i64 = 86400000
+priv const DAYS: i64 = 30
+priv const MOST_KEPT_FILE: u64 = 50000000
+/// Files looked at in the pinned folders at once.
+priv const MOST_LOOKED: u64 = 5000
+
+/// Code isn't kept: Git does that better.
+pub fn keeps(path: str) -> bool { match kind_of(path) { .Word | .Pdf | .Slides | .Sheet | .Image | .Web | .Text => true, _ => false } }
+
+pub fn open_store(dir: str) -> Store needs { std.sys.Fs } {
+    let s = Store { dir: dir.clone() }
+    let text: Option<str> = try std.sys.Fs.read_text(join(dir, "index.json"))
+    let .Some(t) = text else { return s }
+    s.on = true
+    let got: Option<Index> = try std.json.decode<Index>(t)
+    if got is .Some(i) { s.index = i.clone() }
+    s
+}
+
+priv fn Store.blob_at(s: Store, blob: str) -> str { join(join(s.dir, "blobs"), blob) }
+
+fn Store.save(mut s: Store) needs { std.sys.Fs } {
+    if !s.on || !s.dirty { return }
+    let done: Option<()> = try std.sys.Fs.write_atomic(join(s.dir, "index.json"), std.bytes.of_str(std.json.encode(s.index)).view_of())
+    if done.is_some() { s.dirty = false }
+}
+
+pub fn Store.start(mut s: Store) -> bool needs { std.sys.Fs } {
+    if s.on { return true }
+    let made: Option<()> = try std.sys.Fs.make_dir_all(join(s.dir, "blobs"))
+    if made.is_none() { return false }
+    s.on = true
+    s.dirty = true
+    s.save()
+    !s.dirty
+}
+
+/// Switched off, everything kept is gone.
+pub fn Store.stop(mut s: Store) needs { std.sys.Fs } {
+    s.on = false
+    s.index = Index {}
+    // The list goes first: without it history is off, whatever else is left.
+    let _: Option<()> = try std.sys.Fs.remove(join(s.dir, "index.json"))
+    let _: Option<()> = try std.sys.Fs.remove_tree(s.dir)
+}
+
+priv fn Store.place(s: Store, path: str) -> Option<u64> { for i in 0..s.index.files.len() { if s.index.files[i].path == path { return .Some(i) } }; .None }
+
+pub fn Store.size(s: Store) -> u64 {
+    let seen: Set<str> = Set.new()
+    let n: u64 = 0
+    for f in s.index.files { for v in f.all { if seen.insert(v.blob.clone()) { n += v.size } } }
+    n
+}
+
+/// Keeps the file as it is now, if it isn't yet. A file not known yet only when there's `room` for it.
+/// True when this version is kept.
+pub fn Store.note(mut s: Store, path: str, now: i64, room: Option<u64>) -> bool needs { std.sys.Fs } {
+    if !s.on || !keeps(path) { return false }
+    let st: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+    let .Some(x) = st else { return false }
+    if x.kind == .Dir || x.len > MOST_KEPT_FILE { return false }
+    let time = x.modified.ns / 1000000
+    let at = s.place(path)
+    if at is .Some(i) { let n = s.index.files[i].all.len(); if n > 0 { let v = s.index.files[i].all[n - 1]; if v.time == time && v.size == x.len { return true } } }
+    else if room is .Some(most) { if s.size() + x.len > most { return false } }
+    let got: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    let .Some(b) = got else { return false }
+    let blob = hash_of(b.view_of())
+    if at is .Some(i) { let n = s.index.files[i].all.len(); if n > 0 { if s.index.files[i].all[n - 1].blob == blob { s.index.files[i].all[n - 1].time = time; s.dirty = true; return true } } }
+    let to = s.blob_at(blob)
+    let had: Option<bool> = try std.sys.Fs.exists(to)
+    if had != .Some(true) { let put: Option<()> = try std.sys.Fs.write_atomic(to, b.view_of()); if put.is_none() { return false } }
+    s.last = std.num.max(now, s.last + 1)
+    let v = Version { time: time, seen: s.last, size: b.len(), blob: blob }
+    match at { .Some(i) => s.index.files[i].all.push(move v), .None => s.index.files.push(Tracked { path: path.clone(), all: [v.clone()] }) }
+    s.dirty = true
+    true
+}
+
+/// The versions other than the one there is now, the latest first.
+pub fn Store.versions(s: Store, path: str) -> Vec<KeptAt> {
+    let out: Vec<KeptAt> = []
+    let .Some(i) = s.place(path) else { return out }
+    let n = s.index.files[i].all.len()
+    if n == 0 { return out }
+    let now = s.index.files[i].all[n - 1].blob.clone()
+    for k in 0..n { let v = s.index.files[i].all[n - 1 - k]; if v.blob != now { out.push(KeptAt { id: v.seen, time: v.time }) } }
+    out
+}
+
+pub fn Store.content(s: Store, path: str, id: i64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let .Some(i) = s.place(path) else { return .None }
+    for v in s.index.files[i].all { if v.seen == id { return try std.sys.Fs.read(s.blob_at(v.blob)) } }
+    .None
+}
+
+/// Makes the file an earlier version again. What's there now is kept first, or nothing happens. What
+/// went wrong, or nothing.
+pub fn Store.restore(mut s: Store, path: str, id: i64, now: i64) -> str needs { std.sys.Fs } {
+    let name = base_name(path)
+    let .Some(b) = s.content(path, id) else { return "That version is no longer there." }
+    let there: Option<bool> = try std.sys.Fs.exists(path)
+    if there == .Some(true) && !s.note(path, now, .None) { return "$name couldn't be kept as it is now, so nothing was changed." }
+    let put: Option<()> = try std.sys.Fs.write_atomic(path, b.view_of())
+    if put.is_none() { return "$name couldn't be changed. It may be open in another program." }
+    let _ = s.note(path, now, .None)
+    ""
+}
+
+/// A file, or everything in a folder, has another path now.
+pub fn Store.follow(mut s: Store, from: str, to: str) {
+    if !s.on { return }
+    let i: u64 = 0
+    while i < s.index.files.len() {
+        let next = moved(s.index.files[i].path, from, to)
+        if next == s.index.files[i].path { i += 1; continue }
+        s.dirty = true
+        let old = s.place(next)
+        s.index.files[i].path = next
+        let .Some(k) = old else { i += 1; continue }
+        // A file that was there before, and is gone, had versions of its own.
+        let more = s.index.files[k].all.clone()
+        for v in more { s.index.files[i].all.push(v.clone()) }
+        s.index.files[i].all.sort_by({ a, b => a.seen.cmp(b.seen) })
+        let _ = s.index.files.try_remove(k)
+        if k > i { i += 1 }
+    }
+}
+
+pub fn Store.forget(mut s: Store, path: str, now: i64) needs { std.sys.Fs } {
+    s.index.files.retain({ f => f.path != path })
+    s.dirty = true
+    s.tidy(now)
+}
+
+/// Everything for a day after it was replaced, then the last of each day, for a month. Past the limit,
+/// what was replaced longest ago goes first, and the latest versions last.
+pub fn Store.tidy(mut s: Store, now: i64) needs { std.sys.Fs } {
+    if !s.on { return }
+    for i in 0..s.index.files.len() {
+        let all = std.mem.take(mut s.index.files[i].all)
+        let kept: Vec<Version> = []
+        for k in 0..all.len() {
+            let last = k + 1 == all.len()
+            let age = if last { 0i64 } else { now - all[k + 1].seen }
+            if last || age < DAY || age < DAYS * DAY && all[k].time / DAY != all[k + 1].time / DAY { kept.push(all[k].clone()) }
+        }
+        if kept.len() != all.len() { s.dirty = true }
+        s.index.files[i].all = move kept
+    }
+    while s.size() > s.most {
+        let worst: Option<(u64, u64, bool, i64)> = .None
+        for i in 0..s.index.files.len() {
+            let n = s.index.files[i].all.len()
+            for k in 0..n {
+                let last = k + 1 == n
+                let at = if last { s.index.files[i].all[k].seen } else { s.index.files[i].all[k + 1].seen }
+                let sooner = match worst { .Some(w) => if w.2 != last { w.2 } else { at < w.3 }, .None => true }
+                if sooner { worst = .Some((i, k, last, at)) }
+            }
+        }
+        let .Some(w) = worst else { break }
+        let _ = s.index.files[w.0].all.try_remove(w.1)
+        s.dirty = true
+    }
+    s.index.files.retain({ f => f.all.len() > 0 })
+    s.save()
+    // Nothing is deleted while the list that needs it is still the one on the disk.
+    if s.dirty { return }
+    let used: Set<str> = Set.new()
+    for f in s.index.files { for v in f.all { let _ = used.insert(v.blob.clone()) } }
+    let names: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(join(s.dir, "blobs"))
+    if names is .Some(all) { for e in all { if !used.contains(e.name) { let _: Option<()> = try std.sys.Fs.remove(s.blob_at(e.name)) } } }
+}
+
+/// Takes in what the window asks for until there's no more to come.
+pub fn keep_versions(dir: str, asks: std.sync.Channel<HistoryAsk>, done: std.sync.Channel<Done>) needs { std.sys.Clock, std.sys.Fs } {
+    let s = open_store(dir)
+    loop {
+        let .Ok(ask) = try asks.recv() else { break }
+        let now = std.sys.Clock.wall().ns / 1000000
+        match move ask {
+            .Switch { on } => { if on { let _ = s.start() } else { s.stop() } }
+            .Note { path } => { let _ = s.note(path, now, .None) }
+            .Moved { from, to } => s.follow(from, to)
+            .Look { folders } => s.look(folders, asks)
+            .List { path } => { let _ = s.note(path, now, .None); let _ = done.try_send(.History { said: .Versions { path: path.clone(), all: s.versions(path) } }) }
+            .Bring { path, at, to } => {
+                let good = false
+                if s.content(path, at.id) is .Some(b) { let put: Option<()> = try write_copy_at(to, b.view_of(), ""); good = put.is_some() }
+                let _ = done.try_send(.History { said: .Brought { path: path, at: at, to: to, good: good } })
+            }
+            .Restore { path, id } => { let wrong = s.restore(path, id, now); let _ = done.try_send(.History { said: .Restored { path: path, wrong: wrong } }) }
+            .Forget { path } => s.forget(path, now)
+        }
+        s.save()
+    }
+}
+
+/// Keeps what changed in the pinned folders. Files new to history only get half the room, so that a
+/// folder full of them doesn't push out versions of others. Pictures wait until they're opened.
+priv fn Store.look(mut s: Store, folders: Vec<str>, asks: std.sync.Channel<HistoryAsk>) needs { std.sys.Clock, std.sys.Fs } {
+    if !s.on { return }
+    let n: u64 = 0
+    for dir in folders {
+        let q = start_quick(dir, Rules {})
+        while q.walk_on() && q.files.len() < MOST_LOOKED && !std.sync.Channel.is_closed(asks) {}
+        for path in q.files {
+            if n >= MOST_LOOKED || std.sync.Channel.is_closed(asks) { return }
+            if !keeps(path) || kind_of(path) == .Image { continue }
+            n += 1
+            let _ = s.note(path, std.sys.Clock.wall().ns / 1000000, .Some(s.most / 2))
+        }
+    }
+    s.tidy(std.sys.Clock.wall().ns / 1000000)
+}
+
+/// "Today 14:05", "Yesterday 09:30", "3 March 17:10".
+pub fn day_of(ms: i64, now: i64) -> str needs { std.sys.Clock } {
+    let a: Option<std.time.DateTime> = try std.time.local(std.time.Timestamp { ns: ms * 1000000 })
+    let .Some(d) = a else { return "" }
+    let clock = std.time.format_civil(d, "%H:%M")
+    for (back, name) in [(0i64, "Today"), (1i64, "Yesterday")] {
+        let b: Option<std.time.DateTime> = try std.time.local(std.time.Timestamp { ns: (now - back * DAY) * 1000000 })
+        if b is .Some(t) { if std.time.format_civil(t, "%Y-%m-%d") == std.time.format_civil(d, "%Y-%m-%d") { return "$name $clock" } }
+    }
+    let b: Option<std.time.DateTime> = try std.time.local(std.time.Timestamp { ns: now * 1000000 })
+    let same = match b { .Some(t) => std.time.format_civil(t, "%Y") == std.time.format_civil(d, "%Y"), .None => true }
+    let day = std.time.format_civil(d, if same { "%d %B" } else { "%d %B %Y" })
+    "${if day.starts_with("0") { day[1..day.len()].clone() } else { day }} $clock"
+}

@@ -3,7 +3,7 @@
 namespace paperview
 
 @derive(Copy, Eq, Hash)
-enum Front { None, Menu, Ask, Move, Quitting, Opening, Closing, Deleting }
+enum Front { None, Menu, Ask, Move, Quitting, Opening, Closing, Deleting, Sure }
 
 @derive(Copy, Eq, Hash)
 enum InHand { None, Ready, Pen, Sign }
@@ -20,7 +20,7 @@ enum Fills { Window, Full, Present, Cinema }
 struct Shown { front: Front = .None, instead: Instead = .File, tool: InHand = .None, fills: Fills = .Window, video: bool = false, quick: bool = false, pick: bool = false, inside: bool = false, info: bool = false, find: bool = false, picked: bool = false, paging: bool = false, changed: bool = false, quit: bool = false, lost: bool = false, only_file: bool = false }
 
 @derive(Copy, Eq, Hash, Show)
-enum Step { Escape, Enter, More, Rename, Move, Search, Inside, Compare, Keys, Settings, Details, Find, MarkUp, Pen, Sign, Text, GoTo, Present, FullScreen, Cinema, CloseFile, CloseWindow, Discard, Stay, Delete }
+enum Step { Escape, Enter, More, Rename, Move, Search, Inside, Compare, Keys, Settings, Details, Find, MarkUp, Pen, Sign, Text, GoTo, Present, FullScreen, Cinema, CloseFile, CloseWindow, Discard, Stay, Delete, SwitchOff, Yes }
 
 /// One with a PDF open, and one with a video.
 @derive(Copy)
@@ -29,7 +29,7 @@ struct Screens { video: bool, handle: media.Handle }
 priv fn asking(s: Shown) -> bool { s.front == .Quitting || s.front == .Opening || s.front == .Closing }
 
 priv fn state_of(a: Shown, video: media.Handle) -> State {
-    let s = State { win_w: 1100.0, win_h: 800.0, path: if a.video { "/d/a.mp4" } else { "/d/a.pdf" }, signable: !a.video, changed: a.changed, info: a.info }
+    let s = State { win_w: 1100.0, win_h: 800.0, path: if a.video { "/d/a.mp4" } else { "/d/a.pdf" }, signable: !a.video, history: true, changed: a.changed, info: a.info }
     s.tree.root = "/d"
     if a.video { s.playing = .Some(Playing { handle: video, now: media.State { has_video: true } }) } else {
         s.doc = sample()
@@ -50,6 +50,7 @@ priv fn state_of(a: Shown, video: media.Handle) -> State {
         .Quitting => s.over = .Leave(.Quit)
         .Opening => s.over = .Leave(.Open { path: "/d/b.pdf" })
         .Closing => s.over = .Leave(.Close)
+        .Sure => { let c = ui.Cmds<Msg>.new(); on(mut s, .History { ask: .Switch }, mut c) }
         .Deleting => s.over = .Delete(["\\\\wsl.localhost\\U\\d\\x"])
     }
     s
@@ -58,7 +59,7 @@ priv fn state_of(a: Shown, video: media.Handle) -> State {
 priv fn shown_in(s: State) -> Shown {
     let (quick, pick) = match s.quick { .Some(q) => (true, q.without != ""), .None => (false, false) }
     Shown {
-        front: match s.over { .None | .Setup(_) => .None, .Menu(_) => .Menu, .Ask(_) => .Ask, .Move(_) => .Move, .Delete(_) => .Deleting, .Leave(n) => match n { .Quit => .Quitting, .Open { .. } => .Opening, .Close => .Closing } }
+        front: match s.over { .None | .Setup(_) => .None, .Menu(_) => .Menu, .Ask(_) => .Ask, .Move(_) => .Move, .Delete(_) => .Deleting, .Sure(_) => .Sure, .Leave(n) => match n { .Quit => .Quitting, .Open { .. } => .Opening, .Close => .Closing } }
         instead: match s.sheet { .None => .File, .Settings { news } => if news { .News } else { .Settings }, .Keys { settings } => if settings { .KeysOverSettings } else { .Keys } }
         tool: match s.tool { .None => .None, .Ready => .Ready, .Pen => .Pen, .Sign(_) => .Sign }
         fills: match s.screen { .Window => .Window, .Full => .Full, .Present { .. } => .Present, .Cinema { .. } => .Cinema }
@@ -71,7 +72,7 @@ priv fn msg_of_step(a: Step) -> Msg {
         .Escape => .Escape, .Enter => .Enter, .More => .MenuMore, .Rename => .RenameAsk { path: "/d/a.pdf" }, .Move => .MoveAsk { paths: ["/d/a.pdf"] }
         .Search => .QuickOpen, .Inside => .DeepStart, .Compare => .CompareWith, .Keys => .Keys, .Settings => .Settings, .Details => .Info, .Find => .FindOpen
         .MarkUp => .MarkUp, .Pen => .Pen, .Sign => .Sign, .Text => .AddText { date: false }, .GoTo => .GoPageAsk, .Present => .Present, .FullScreen => .FullScreen, .Cinema => .Cinema
-        .CloseFile => .CloseFile, .CloseWindow => .Close, .Discard => .Leave, .Stay => .Stay, .Delete => .Delete { paths: ["\\\\wsl.localhost\\U\\d\\x"] }
+        .CloseFile => .CloseFile, .CloseWindow => .Close, .Discard => .Leave, .Stay => .Stay, .SwitchOff => .History { ask: .Switch }, .Yes => .Sure, .Delete => .Delete { paths: ["\\\\wsl.localhost\\U\\d\\x"] }
     }
 }
 
@@ -98,6 +99,7 @@ impl verify.Model<Shown, Step> for Screens {
         out.push(.Enter)
         out.push(.CloseWindow)
         if asking(s) { out.push(.Discard); out.push(.Stay) }
+        if s.front == .Sure { out.push(.Yes) }
         // A menu or a dialog takes the keys and the mouse.
         if s.front != .None { return }
         // These have keys, so they're there whatever's on the screen.
@@ -105,7 +107,7 @@ impl verify.Model<Shown, Step> for Screens {
         if m.video { out.push(.Cinema) }
         if s.fills == .Present || s.fills == .Cinema { return }
         // And these are on the bar, in the toolbar or in a menu.
-        for a in [Step.More, .Rename, .Delete, .Move, .Settings, .MarkUp, .Sign, .Text] { out.push(a) }
+        for a in [Step.More, .Rename, .Delete, .Move, .Settings, .SwitchOff, .MarkUp, .Sign, .Text] { out.push(a) }
         if s.tool != .None { out.push(.Pen) }
     }
     fn step(m: Self, s: Shown, a: Step) -> Option<Shown> { .Some(taken(m, s, a)) }

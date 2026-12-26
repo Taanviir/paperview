@@ -62,6 +62,9 @@ pub enum Todo {
     Cells { ask: CellAsk }
     PackOpen { row: u64 }
     TakePart { path: str }
+    History { ask: Past }
+    /// Tells file history where something went.
+    PastMoved { from: str, to: str }
     /// Takes the marks of a comparison off the sheet.
     Unmark
 }
@@ -289,6 +292,9 @@ pub enum Msg {
     /// Opens a file of the open zip.
     PackOpen { row: u64 }
     PackStep { down: bool }
+    History { ask: Past }
+    /// Yes to what `Over.Sure` asks.
+    Sure
     ReplaceText { text: str }
     ReplaceOne
     ReplaceAll
@@ -445,6 +451,9 @@ pub struct State {
     pub came: Vec<(str, str)> = []
     /// The copy being taken out of a zip.
     pub unpacking: str = ""
+    /// Earlier versions are kept, and those of the file they were last asked for, with when each was saved.
+    pub history: bool = false
+    pub versions: Vec<(KeptAt, str)> = []
     /// The edit the page beside the text was last shown at.
     pub web_rev: u64 = 0
     /// A page started before the window was, until that file's opened.
@@ -665,6 +674,25 @@ pub fn in_view(s: State, beyond: f32) -> (u64, u64) {
     }
     if end == 0 { (0, 0) } else { (first, end) }
 }
+
+/// Asks first where something would be gone.
+priv fn past(mut s: State, ask: Past) {
+    match ask {
+        .Pick => {
+            let m: Vec<Entry> = []
+            for i in 0..std.num.min(s.versions.len(), 40) { m.push(entry("date", s.versions[i].1, "", .History { ask: .Version { index: i } })) }
+            let (x, y, _, _) = dock_box(s)
+            show_menu(mut s, move m, x, y)
+            if take_menu(mut s) is .Some(k) { k.y = std.f32.max(y - menu_h(k) - 6.0, 6.0); s.over = .Menu(move k) }
+        }
+        .Forget => s.over = .Sure(Question { ask: "Delete the earlier versions of ${shorten(base_name(s.path), 30)}?", why: "The file stays as it is.", yes: "Delete", then: .Forget })
+        .Switch if s.history => s.over = .Sure(Question { ask: "Switch off file history?", why: "This deletes the earlier versions Paperview kept. Your files stay as they are.", yes: "Switch off", then: .Switch })
+        _ => s.todo.push(.History { ask: ask })
+    }
+}
+
+/// Whether the open file can have earlier versions.
+pub fn has_past(s: State) -> bool { s.history && s.path != "" && keeps(s.path) && !is_copy(s, s.path) && s.edit.is_none() && s.folder.is_none() && (s.doc.pages.len() > 0 || s.table.is_some() || s.web.is_some()) }
 
 /// Keeps the scroll inside the pages.
 pub fn settle(mut s: State) {
@@ -962,6 +990,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Scroll { dy } if s.edit.is_some() => edit_act(mut s, .Scroll { dy: dy })
         .Scroll { dy } if s.pack.is_some() => pack_scroll(mut s, dy)
         .PackStep { down } => pack_step(mut s, down)
+        .History { ask } => past(mut s, ask)
+        .Sure => { if s.over is .Sure(q) { let what = q.then; s.over = .None; s.todo.push(.History { ask: what }) } }
         .PackOpen { row } => { if std.mem.take(mut s.pack) is .Some(p) { p.on = row; s.pack = .Some(move p); s.todo.push(.PackOpen { row: row }) } }
         .Scroll { dy } => { if s.table.is_some() { slide(mut s, 0.0, dy) } else { s.scroll += dy; settle(mut s) } }
         .PageTurn { down } => {
@@ -999,7 +1029,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.over is .Move(p) { let at = p.on; panel_go(mut s, at); return }
             if leaving(s).is_some() { on(mut s, .Save, mut cmds); return }
             // Deleting for good takes a click.
-            if (s.over is .Delete(_)) { s.over = .None; return }
+            if (s.over is .Delete(_)) || (s.over is .Sure(_)) { s.over = .None; return }
             if (s.over is .Setup(_)) { on(mut s, .SetupGo { forward: true }, mut cmds); return }
             if s.side_focus && s.quick.is_none() { on(mut s, .SideGo, mut cmds); return }
             if s.quick is .Some(q) { if q.inside is .Some(d) { let to = d.on; deep_go(mut s, to); return }; let at = q.on; on(mut s, .QuickPick { index: at }, mut cmds) }
@@ -1662,7 +1692,15 @@ pub enum Sheet { None, Settings { news: bool }, Keys { settings: bool } }
 
 /// What's open over everything and takes the keys and the mouse. One at a time.
 /// `Delete` is for files that would be gone for good.
-pub enum Over { None, Menu(Menu), Ask(AskBox), Move(Panel), Leave(Next), Setup(Setup), Delete(Vec<str>) }
+/// `Sure` asks before something of Paperview's own goes for good.
+pub enum Over { None, Menu(Menu), Ask(AskBox), Move(Panel), Leave(Next), Setup(Setup), Delete(Vec<str>), Sure(Question) }
+
+pub struct Question { pub ask: str, pub why: str, pub yes: str, pub then: Past }
+
+/// What's done with earlier versions of the open file, or with keeping them at all. `Version` is by
+/// its place in the list.
+@derive(Copy, Eq)
+pub enum Past { Show, Pick, Version { index: u64 }, Restore, Forget, Switch }
 
 pub fn is_modal(s: State) -> bool { !(s.over is .None) }
 

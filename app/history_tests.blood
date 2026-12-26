@@ -1,0 +1,84 @@
+namespace paperview
+
+priv const T: i64 = 1700000000000
+
+priv fn has(s: Store, path: str) -> u64 { s.versions(path).len() }
+
+test "a file is kept each time it changes, and can go back" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        std.sys.Fs.write_atomic("/d/a.md", b"one")?
+        let s = open_store("/h")
+        assert !s.on && !s.note("/d/a.md", T, .None)
+        assert s.start() && s.note("/d/a.md", T, .None) && has(s, "/d/a.md") == 0
+        std.sys.Fs.write_atomic("/d/a.md", b"two!")?
+        assert s.note("/d/a.md", T, .None) && s.note("/d/a.md", T + 5, .None)
+        let v = s.versions("/d/a.md")
+        assert v.len() == 1 && v[0].id == T
+        assert s.content("/d/a.md", v[0].id) == .Some(std.bytes.of_str("one"))
+        assert s.restore("/d/a.md", v[0].id, T + 10) == ""
+        assert std.sys.Fs.read_text("/d/a.md")? == "one"
+        // What was replaced is kept, and what's back isn't an earlier version.
+        assert has(s, "/d/a.md") == 1
+        s.save()
+        let again = open_store("/h")
+        assert again.on && again.index == s.index
+        again.stop()
+        assert !open_store("/h").on
+        let left: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list("/h/blobs")
+        assert left is .None || (match left { .Some(x) => x.is_empty(), .None => true })
+    }
+}
+
+test "code and files that are too big aren't kept" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write_atomic("/a.rs", b"x")?
+        std.sys.Fs.write_atomic("/a.txt", b"12345")?
+        let s = open_store("/h")
+        let _ = s.start()
+        assert !s.note("/a.rs", T, .None) && !s.note("/a.txt", T, .Some(4)) && s.note("/a.txt", T, .Some(5))
+    }
+}
+
+test "versions go with a file that's moved, and join what was there" {
+    provide { std.sys.MemFs } {
+        for p in ["/d/a.txt", "/e/a.txt"] { std.sys.Fs.make_dir_all(dir_name(p))?; std.sys.Fs.write_atomic(p, std.bytes.of_str(p).view_of())? }
+        let s = open_store("/h")
+        let _ = s.start()
+        assert s.note("/e/a.txt", T, .None) && s.note("/d/a.txt", T, .None)
+        s.follow("/d", "/e")
+        assert s.index.files.len() == 1 && s.index.files[0].path == "/e/a.txt" && s.index.files[0].all.len() == 2
+        assert s.index.files[0].all[0].seen < s.index.files[0].all[1].seen
+    }
+}
+
+priv fn version(day: i64, size: u64) -> Version { Version { time: T + day * 86400000, seen: T + day * 86400000 + 1, size: size, blob: "b$day-$size" } }
+
+test "old versions thin out, and the limit takes the oldest" {
+    provide { std.sys.MemFs } {
+        let s = open_store("/h")
+        let _ = s.start()
+        s.index.files.push(Tracked { path: "/a.txt", all: [version(-40, 1), version(-20, 1), version(-20, 2), version(-19, 1), version(0, 1), version(0, 2)] })
+        s.tidy(T + 1000)
+        let days = [v.blob.clone() for v in s.index.files[0].all]
+        // Replaced 20 days ago the first counts for its month; of day -20 only the last stays.
+        assert days == ["b-40-1", "b-20-2", "b-19-1", "b0-1", "b0-2"]
+        s.tidy(T + 86400000 * 15)
+        assert s.index.files[0].all[0].blob == "b-20-2" || s.index.files[0].all[0].blob == "b-19-1"
+        s.most = 3
+        s.tidy(T + 1000)
+        assert s.size() <= 3 && s.index.files[0].all[s.index.files[0].all.len() - 1].blob == "b0-2"
+    }
+}
+
+test "the switch asks before anything goes" {
+    let s = State { path: "/a.txt", history: true }
+    let c = ui.Cmds<Msg>.new()
+    on(mut s, .History { ask: .Switch }, mut c)
+    assert s.over is .Sure(_) && s.todo.is_empty()
+    on(mut s, .Enter, mut c)
+    assert s.over is .None && s.todo.is_empty()
+    on(mut s, .History { ask: .Switch }, mut c)
+    on(mut s, .Sure, mut c)
+    assert s.todo == [Todo.History { ask: .Switch }]
+}

@@ -137,6 +137,14 @@ priv fn player_parts(s: State, p: Playing, room: f32) -> Vec<Part> {
     out
 }
 
+/// The changes in turn. Only words and cells are compared, so pictures have none to count.
+priv fn change_parts(c: Compare, mut out: Vec<Part>) {
+    let n = c.hunks.len()
+    out.push(button("up", "above", .CompareStep { forward: false }))
+    out.push(said("n", if n == 0 { "No changes" } else { "${c.on + 1} of $n changes" }, 118.0))
+    out.push(button("down", "below", .CompareStep { forward: true }))
+}
+
 /// What the toolbar holds now. Nothing when there's no use for one.
 pub fn dock_parts(s: State) -> Vec<Part> {
     if presenting(s) || s.sheet != .None || s.folder.is_some() || (s.over is .Setup(_)) { return [] }
@@ -154,13 +162,21 @@ pub fn dock_parts(s: State) -> Vec<Part> {
     if marking(s) { return markup_parts(s, room) }
     let out: Vec<Part> = []
     if s.compare is .Some(c) {
-        let n = c.hunks.len()
         let old = shorten(base_name(if c.open_is_old { s.path } else { c.path }), 22)
         let new = shorten(base_name(if c.open_is_old { c.path } else { s.path }), 22)
+        if c.version is .Some(v) {
+            let when = ""
+            for x in s.versions { if x.0 == v { when = x.1.clone() } }
+            out.push(if s.versions.len() > 1 { Part.Both { key: "when", art: "date", text: when, msg: .History { ask: .Pick }, on: false } } else { said("when", when, wide_of_word(when)) })
+            out.push(.Split)
+            if s.what != .Picture { change_parts(c, mut out); out.push(.Split) }
+            out.push(named("restore", "Restore", .History { ask: .Restore }))
+            out.push(button("forget", "bin", .History { ask: .Forget }))
+            out.push(button("close", "close", .CompareEnd))
+            return out
+        }
         out.push(said("old", old, wide_of_word(old)))
-        out.push(button("up", "above", .CompareStep { forward: false }))
-        out.push(said("n", if n == 0 { "No changes" } else { "${c.on + 1} of $n changes" }, 118.0))
-        out.push(button("down", "below", .CompareStep { forward: true }))
+        if s.what == .Picture { out.push(.Split) } else { change_parts(c, mut out) }
         out.push(said("new", new, wide_of_word(new)))
         out.push(button("close", "close", .CompareEnd))
         return out

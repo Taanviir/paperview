@@ -569,7 +569,7 @@ priv fn two_viewers(s: State, c: Compare, mut v: ui.View<Msg>, l: Look) {
 }
 
 /// By what they're for. A name with no keys starts a group.
-priv const KEYS: [(str, str); 46] = [
+priv const KEYS: [(str, str); 49] = [
     ("", "Finding"),
     ("Ctrl+P", "Search files and folders, and inside files"),
     ("Ctrl+F", "Find in the file, and replace while editing"),
@@ -593,6 +593,8 @@ priv const KEYS: [(str, str); 46] = [
     ("Ctrl+Shift+G", "Go to page"),
     ("Ctrl+R, Ctrl+Shift+R", "Turn a picture or PDF"),
     ("Shift+F5, F11", "Present, and full screen"),
+    ("Ctrl+Page Up, Ctrl+Page Down", "The sheet before and after"),
+    ("Ctrl+A", "Select everything"),
     ("Ctrl+D, F7", "Compare with another file, and the next change"),
     ("Ctrl+I", "Details"),
     ("F, M, C", "Videos: full screen, mute, subtitles"),
@@ -615,6 +617,7 @@ priv const KEYS: [(str, str); 46] = [
     ("Ctrl+H, Ctrl+Shift+H", "Hide a folder, or every folder with its name"),
     ("Ctrl+Alt+H", "Show hidden folders"),
     ("Ctrl+click", "Select more than one"),
+    ("Ctrl+,", "Settings"),
     ("Esc", "Close what's open on top")
 ]
 
@@ -864,7 +867,32 @@ priv fn delete_view(paths: Vec<str>, mut v: ui.View<Msg>, l: Look) {
     v.on_input { move e => match e.kind { .Down { .. } | .Wheel { .. } => .Take, _ => .Pass } }
 }
 
-priv fn check_box(mut v: ui.View<Msg>, key: str, text: str, on: bool, l: Look, move msg: Msg) {
+/// Asked before something Paperview keeps goes for good.
+priv fn sure_view(q: Question, mut v: ui.View<Msg>, l: Look) {
+    v.col("sure", ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.28)) }) }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(l.pop), radius: 14.0, pad: ui.Insets.xy(20.0, 18.0), shadow_blur: 30.0, shadow_dy: 8.0, shadow_alpha: 0.3 })
+        v.col("box", ui.Box { w: .Fixed { pt: 420.0 }, gap: 12.0, style: st }) { mut v =>
+            v.text("say", q.ask, strong_of(mut v, 15.0, l.text))
+            v.text_box("why", q.why, .Fill, .Hug, text_of_size(mut v, 13.0, l.muted))
+            v.row("buttons", ui.Box { gap: 8.0, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.space()
+                word(mut v, "go", q.yes, l, .Sure)
+                primary(mut v, "stay", "Cancel", l, .Escape)
+            }
+        }
+        v.on_input { move e => if e.kind is .Down { .. } { .Take } else { .Pass } }
+    }
+    v.on_input { move e => match e.kind { .Down { .. } | .Wheel { .. } => .Take, _ => .Pass } }
+}
+
+/// Something that's on or off.
+fn switch_box(mut v: ui.View<Msg>, key: str, name: str, on: bool, l: Look, move msg: Msg) {
+    act(mut v, key, .None, name, .Check { on: on }, false, ui.Box { w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: if on { .End } else { .Start } }, ui.Style { radius: 11.0, pad: ui.Insets.xy(3.0, 0.0), bg: .Some(if on { ui.Color.from_rgb(0x2b5fd9, 1.0) } else { ui.Color.with_alpha(l.muted, 0.45) }) }, move msg) { mut v =>
+        v.rect("k", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), radius: 8.0 }) })
+    }
+}
+
+fn check_box(mut v: ui.View<Msg>, key: str, text: str, on: bool, l: Look, move msg: Msg) {
     act(mut v, key, .None, text, .Check { on: on }, false, ui.Box { w: .Hug, gap: 7.0, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(8.0, 6.0), hover_bg: .Some(l.hover) }, move msg) { mut v =>
         v.row("box", ui.Box { w: .Fixed { pt: 17.0 }, h: .Fixed { pt: 17.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 4.0, bg: .Some(if on { ui.Color.from_rgb(0x2b5fd9, 1.0) } else { l.panel }), border: .Some(if on { ui.Color.from_rgb(0x2b5fd9, 1.0) } else { l.muted }), border_w: 1.0 }) }) { mut v =>
             if on { v.text("tick", "✓", text_of_size(mut v, 11.5, ui.Color.from_rgb(0xffffff, 1.0))) }
@@ -1204,6 +1232,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.over is .Move(p) { panel_view(s, p, mut v, l) }
         if leaving(s).is_some() { leave_view(s, mut v, l) }
         if s.over is .Delete(p) { delete_view(p, mut v, l) }
+        if s.over is .Sure(q) { sure_view(q, mut v, l) }
         if s.over is .Setup(x) { setup_view(s, x, mut v, l) }
         frame_buttons(s, mut v, l)
     }
@@ -1241,6 +1270,7 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'h' }, both, .HideOn { name: true })
     v.key(.Char { ch: 'h' }, ui.Mods { cmd: true, opt: true }, .HideShown)
     v.key(.Char { ch: 'i' }, ctrl, .Info)
+    v.key(.Char { ch: ',' }, ctrl, .Settings)
     v.key(.F { n: 10 }, ui.Mods { shift: true }, .MenuKey)
     if s.edit.is_none() { v.key(.Char { ch: 'm' }, ctrl, .MoveOn) }
     v.key(.Char { ch: 'e' }, both, .Reveal)

@@ -460,7 +460,7 @@ priv fn go_to(mut s: State, given: str) needs { std.sys.Fs } {
 }
 
 /// Lays another file out beside the open one and marks the words that differ.
-priv fn start_compare(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, mut second: Desk, path: str) needs { std.sys.Env, std.sys.Fs, ui.WindowHost, winshell.Host, winshell.Pictures } {
+priv fn start_compare(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, mut second: Desk, path: str, at: Option<KeptAt>) needs { std.sys.Env, std.sys.Fs, ui.WindowHost, winshell.Host, winshell.Pictures } {
     end_compare(mut s)
     second.clear()
     let o = State { path: path.clone(), sidebar: false, dark: s.dark, scale: s.scale, passive: true, as_code: s.code, wrap_code: s.wrap_code, win_w: s.win_w, win_h: s.win_h }
@@ -497,7 +497,7 @@ priv fn start_compare(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: De
     let mine_old = dir_name(path) != join(home(), "before") && is_older(s.path, path, saved[0], saved[1])
     if s.table.is_some() {
         let sheets = sheets_changed(mut desk, mut second)
-        s.compare = .Some(Compare { path: path.clone(), open_is_old: mine_old, sheets: sheets.clone() })
+        s.compare = .Some(Compare { path: path.clone(), open_is_old: mine_old, sheets: sheets.clone(), version: at })
         s.beside.push(move o)
         s.find = .None
         let first = match s.table { .Some(t) => if sheets.is_empty() || sheets.contains(t.names[t.active]) { t.active } else { index_of(t.names, sheets[0]) ?? t.active }, .None => 0 }
@@ -515,7 +515,7 @@ priv fn start_compare(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: De
     s.mark_rgb = if mine_old { 0xe03131 } else { 0x2f9e44 }
     o.mark_rgb = if mine_old { 0x2f9e44 } else { 0xe03131 }
     s.find = .None
-    s.compare = .Some(Compare { path: path.clone(), open_is_old: mine_old, hunks: hunks })
+    s.compare = .Some(Compare { path: path.clone(), open_is_old: mine_old, hunks: hunks, version: at })
     s.beside.push(move o)
     follow_beside(mut s)
     go_hunk(mut s, 0)
@@ -547,6 +547,7 @@ priv struct Crew {
     asked: str = ""
     copied: Option<(str, bool)> = .None
     unpacked: Option<(str, str, str)> = .None
+    history: Vec<HistorySaid> = []
     news: Vec<News> = []
     git: Option<(u64, str, Vec<Repo>)> = .None
     said: Vec<Said> = []
@@ -697,6 +698,7 @@ priv fn Crew.take(mut c: Crew, move d: Done) {
         .Preview { path, picture } => c.previews.push((path, move picture))
         .Page { page } => c.pages.push(move page)
         .Copied { to, good } => c.copied = .Some((to, good))
+        .History { said } => c.history.push(move said)
         .Unpacked { zip, to, wrong } => c.unpacked = .Some((zip, to, wrong))
         .Said { said } => c.said.push(move said)
         .Changed { news } => c.news.push(move news)
@@ -1143,6 +1145,8 @@ priv fn run() -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys
     let files = std.sync.Channel.unbounded<Job>()
     let lines = std.sync.Channel.unbounded<Line>()
     let roots = std.sync.Channel.unbounded<Vec<str>>()
+    let versions = std.sync.Channel.unbounded<HistoryAsk>()
+    let kept_in = join(home(), "history")
     // The icons are got ready while Windows makes the window.
     let dark = if kept.theme == "" { system ?? true } else { kept.theme == "dark" }
     for which in STRIPS { let _ = jobs.try_send(.Icons { which: which, scale: kept.scale.to_f32(), dark: dark }) }
@@ -1156,8 +1160,11 @@ priv fn run() -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys
         let d = fork { work(files, done, places, walk, dig) }
         let e = fork { speak(lines, done) }
         let f = fork { watch_folders(roots, done) }
-        code = window_loop(args, stopped, move kept, system ?? true, places, jobs, files, lines, roots, done, walk, dig)
+        let g = fork { keep_versions(kept_in, versions, done) }
+        code = window_loop(args, stopped, move kept, system ?? true, places, jobs, files, lines, roots, versions, done, walk, dig)
         std.sync.Channel.close(roots)
+        // What was noted last is still kept.
+        std.sync.Channel.close(versions)
         walk.store(0, .Relaxed)
         dig.store(0, .Relaxed)
         loop { let .Ok(_) = jobs.try_recv() else { break } }
@@ -1172,16 +1179,18 @@ priv fn run() -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys
         std.tasks.Task.join_ok(move d)
         std.tasks.Task.join_ok(move e)
         std.tasks.Task.join_ok(move f)
+        std.tasks.Task.join_ok(move g)
     }
     std.sync.Channel.release(move jobs)
     std.sync.Channel.release(move files)
     std.sync.Channel.release(move lines)
     std.sync.Channel.release(move roots)
+    std.sync.Channel.release(move versions)
     std.sync.Channel.release(move done)
     code
 }
 
-priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Settings, system: bool, places: Places, jobs: std.sync.Channel<Job>, files: std.sync.Channel<Job>, lines: std.sync.Channel<Line>, roots: std.sync.Channel<Vec<str>>, done: std.sync.Channel<Done>, walk: std.sync.Atomic<u64>, dig: std.sync.Atomic<u64>) -> u8 needs { std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, ui.WindowHost, media.Player, webview.Host, winshell.Host, winshell.Pictures, winshell.Programs, winshell.Guard } {
+priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Settings, system: bool, places: Places, jobs: std.sync.Channel<Job>, files: std.sync.Channel<Job>, lines: std.sync.Channel<Line>, roots: std.sync.Channel<Vec<str>>, versions: std.sync.Channel<HistoryAsk>, done: std.sync.Channel<Done>, walk: std.sync.Atomic<u64>, dig: std.sync.Atomic<u64>) -> u8 needs { std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, ui.WindowHost, media.Player, webview.Host, winshell.Host, winshell.Pictures, winshell.Programs, winshell.Guard } {
     let frame: Vec<u8> = []
     let desk = Desk { places: places.clone() }
     let follows: Vec<str> = []
@@ -1203,6 +1212,9 @@ priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Setting
     let updater = Updater { installed: s.installed }
     s.tree.rules = kept.rules.clone()
     let said_open = ""
+    let past: Option<bool> = try std.sys.Fs.exists(join(join(home(), "history"), "index.json"))
+    s.history = past == .Some(true)
+    let looked_at: i64 = 0
     let ready = false
     let iconed = false
     let focus_in: u64 = 0
@@ -1309,6 +1321,7 @@ priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Setting
             // Files change while the user is elsewhere. Windows says nothing of those in WSL.
             s.git.again = true
             if winshell.in_wsl(s.tree.root).is_some() && s.press.is_none() { reread_tree(mut s) }
+            if s.history && std.sys.Clock.wall().ns - looked_at > 600000000000 { looked_at = std.sys.Clock.wall().ns; let _ = versions.try_send(.Look { folders: s.pins.clone() }) }
         } }
         follow_git(mut s, jobs)
         if framed is .Some(now) { if now != s.frame { s.frame = now; r.invalidate(.Main) } }
@@ -1370,6 +1383,30 @@ priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Setting
         if crew.search(mut s, jobs, walk, dig) { r.invalidate(.Main) }
         show_previews(mut s, mut r, mut crew)
         if std.mem.take(mut crew.copied) is .Some(c) { copied(mut s, c.0, c.1); r.invalidate(.Main); r.wake_now() }
+        for said in move std.mem.take(mut crew.history) {
+            r.invalidate(.Main)
+            r.wake_now()
+            match move said {
+                .Versions { path, all } => {
+                    if path != s.path { continue }
+                    let now = std.sys.Clock.wall().ns / 1000000
+                    s.versions.clear()
+                    for a in all { s.versions.push((a, day_of(a.time, now))) }
+                    if all.is_empty() { s.toast = "No earlier versions yet. One is kept each time this file changes." }
+                    else { s.todo.push(.History { ask: .Version { index: 0 } }) }
+                }
+                .Brought { path, at, to, good } => {
+                    if path != s.path { continue }
+                    if !good { s.toast = "That version is no longer there."; continue }
+                    second.share_fonts(desk)
+                    start_compare(mut s, mut r, mut desk, mut second, to, .Some(at))
+                }
+                .Restored { path, wrong } => {
+                    s.toast = if wrong == "" { "Restored. The version it replaced is kept too." } else { wrong.clone() }
+                    if wrong == "" && path == s.path { end_compare(mut s); s.todo.push(.Reload) }
+                }
+            }
+        }
         if std.mem.take(mut crew.unpacked) is .Some(u) {
             // Whoever has gone on to something else since stays there.
             let here = s.unpacking == u.1 && s.path == u.0
@@ -1553,6 +1590,7 @@ priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Setting
                         }
                         if s.installed && s.path != from && !is_copy(s, s.path) { let _: Option<()> = try winshell.Host.note_recent(s.path) }
                         s.seen = stamp_of(s.path)
+                        if s.history && !is_copy(s, s.path) { let _ = versions.try_send(.Note { path: s.path.clone() }) }
                         if how.find != "" && (s.doc.pages.len() > 0 && s.what != .Picture || s.table.is_some()) { s.find = .Some(Find { query: how.find.clone() }) }
                     }
                 }
@@ -1581,7 +1619,7 @@ priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Setting
                         if s.playing is .Some(p) { if p.now.has_video { ask_player(mut s, .Pause) } }
                     } else { s.toast = "${base_name(dir)} can't be opened." }
                 }
-                .Compare { path } => { leave_screen(mut s); second.share_fonts(desk); start_compare(mut s, mut r, mut desk, mut second, path) }
+                .Compare { path } => { leave_screen(mut s); second.share_fonts(desk); start_compare(mut s, mut r, mut desk, mut second, path, .None) }
                 .Reload => {
                     keep_spot(mut s)
                     reread_tree(mut s)
@@ -1590,6 +1628,7 @@ priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Setting
                     back_to_spot(mut s)
                     if std.mem.take(mut s.keep_scroll) is .Some(y) { s.scroll = y; settle(mut s) }
                     s.seen = stamp_of(s.path)
+                    if s.history && !is_copy(s, s.path) { let _ = versions.try_send(.Note { path: s.path.clone() }) }
                 }
                 .CheckDisk => {
                     let now = stamp_of(s.path)
@@ -1672,6 +1711,27 @@ priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Setting
                     s.toast = ""
                     let _ = jobs.try_send(.Unpack { zip: s.path.clone(), file: f, to: to })
                 }
+                .History { ask } => match ask {
+                    .Show => { let _ = versions.try_send(.List { path: s.path.clone() }) }
+                    .Version { index } => {
+                        if index >= s.versions.len() { continue }
+                        let _ = versions.try_send(.Bring { path: s.path.clone(), at: s.versions[index].0, to: join(join(home(), "before"), base_name(s.path)) })
+                    }
+                    .Restore => {
+                        if s.changed || s.stamps.len() > 0 { s.toast = "Save or remove what you added first."; continue }
+                        let at: Option<KeptAt> = match s.compare { .Some(c) => c.version, .None => .None }
+                        if at is .Some(v) { let _ = versions.try_send(.Restore { path: s.path.clone(), id: v.id }) }
+                    }
+                    .Forget => { let _ = versions.try_send(.Forget { path: s.path.clone() }); end_compare(mut s) }
+                    .Switch => {
+                        s.history = !s.history
+                        if !s.history && (match s.compare { .Some(c) => c.version.is_some(), .None => false }) { end_compare(mut s) }
+                        let _ = versions.try_send(.Switch { on: s.history })
+                        if s.history { let _ = versions.try_send(.Look { folders: s.pins.clone() }); if s.path != "" && !is_copy(s, s.path) { let _ = versions.try_send(.Note { path: s.path.clone() }) } }
+                    }
+                    .Pick => {}
+                }
+                .PastMoved { from, to } => { if s.history { let _ = versions.try_send(.Moved { from: from, to: to }) } }
                 .TakePart { path } => take_part(mut s, path)
                 .Cells { ask } => { try { desk.cells(mut s, ask)? } catch { _ => s.toast = "That sheet can't be read." } }
                 .Delete { paths, for_good } => delete_files(mut s, paths, for_good)
