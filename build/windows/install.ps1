@@ -7,7 +7,11 @@ $Name = 'Paperview'
 $Exe = Join-Path $env:LOCALAPPDATA "Programs\$Name\$Name.exe"
 
 # Closing it the normal way lets it save its session and ask about unsaved signatures.
-function Get-Running { @(Get-Process $Name -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe }) }
+# What agents start is the same exe with no window, and stays as long as they do. The installer ends that.
+function Get-Running {
+  $Ids = @(Get-CimInstance Win32_Process -Filter "Name='$Name.exe'" | Where-Object { $_.CommandLine -notmatch '\\agents\\\w+\.js' } | ForEach-Object ProcessId)
+  @(Get-Process $Name -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe -and $Ids -contains $_.Id })
+}
 $Running = Get-Running
 if ($Running) {
   $Running | ForEach-Object { $_.CloseMainWindow() | Out-Null }
