@@ -9,7 +9,7 @@ async function firstStart() {
   const known = localStorage.getItem('setUp');
   if (known && localStorage.getItem('askedUpdates')) return;
   const { installed } = await about;
-  setup.steps = [...document.querySelectorAll('.setup-step')].filter((s) => (known ? s.dataset.step === 'updates' : installed || s.dataset.step !== 'files'));
+  setup.steps = [...document.querySelectorAll('.setup-step')].filter((s) => !(onLinux && 'windows' in s.dataset) && (known ? s.dataset.step === 'updates' : installed || s.dataset.step !== 'files'));
   $('setup-updates-how').textContent = `It would ask GitHub for a new version every few hours, and ${installed ? 'install it when you close Paperview' : 'tell you when there is one'}. You can change this in Settings.`;
   $('setup-dots').hidden = Boolean(known);
   $('setup-dots').replaceChildren(...setup.steps.map(() => document.createElement('i')));

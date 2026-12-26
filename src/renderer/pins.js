@@ -3,7 +3,7 @@
 
 const pins = { list: [], focus: 0 };
 
-const samePath = (a, b) => trimSep(a).toLowerCase() === trimSep(b).toLowerCase();
+const samePath = (a, b) => (onLinux ? trimSep(a) === trimSep(b) : trimSep(a).toLowerCase() === trimSep(b).toLowerCase());
 const pinOf = (dir) => pins.list.findIndex((p) => samePath(p, dir));
 
 function drawPins() {

@@ -5,8 +5,10 @@
   else root.PickerPaths = factory();
 })(typeof self !== 'undefined' ? self : this, function () {
   // What's typed as a path for Windows, or null if it isn't a path. distro is used for
-  // Linux paths; /mnt/c is the C: drive whichever way it's reached.
-  function toWindows(text, distro) {
+  // Linux paths; /mnt/c is the C: drive whichever way it's reached. Paperview on Linux takes
+  // paths as they are.
+  function toWindows(text, distro, linux = false) {
+    if (linux) return text.startsWith('/') ? text : null;
     const drive = /^\/mnt\/([a-z])(?:\/(.*))?$/i.exec(text);
     if (drive) return drive[1].toUpperCase() + ':\\' + (drive[2] || '').replace(/\//g, '\\');
     if (text.startsWith('/')) return distro ? `\\\\wsl.localhost\\${distro}` + text.replace(/\//g, '\\') : null;

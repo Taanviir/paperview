@@ -21,7 +21,7 @@ const dirty = new Set();
 let backups = null;
 
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
-const plain = (e) => (['EACCES', 'EPERM', 'EROFS'].includes(e.code) ? 'Windows doesn\'t allow changing this file. It may be read-only or in use.' : e.message);
+const plain = (e) => (['EACCES', 'EPERM', 'EROFS'].includes(e.code) ? `${process.platform === 'win32' ? 'Windows' : 'Linux'} doesn't allow changing this file. It may be read-only or in use.` : e.message);
 
 async function read(p) {
   const st = await fs.stat(p);

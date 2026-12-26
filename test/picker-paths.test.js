@@ -14,6 +14,9 @@ w('C:/Users/me', 'C:\\Users\\me');
 w('\\\\server\\share\\', '\\\\server\\share\\');
 w('downloads', null);
 
+assert.strictEqual(toWindows('/mnt/c/Users/', null, true), '/mnt/c/Users/', 'on Linux itself, paths stay as they are');
+assert.strictEqual(toWindows('downloads', null, true), null);
+
 assert.deepStrictEqual(fromWindows('\\\\wsl.localhost\\Ubuntu\\home\\me'), { distro: 'Ubuntu', text: '/home/me' });
 assert.deepStrictEqual(fromWindows('\\\\wsl$\\Debian'), { distro: 'Debian', text: '/' });
 assert.deepStrictEqual(fromWindows('C:\\Docs'), { distro: null, text: 'C:\\Docs' });

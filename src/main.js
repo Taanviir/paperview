@@ -5,7 +5,7 @@ if (process.argv.includes('--warm-up')) process.exit(0);
 const { Log, Restarts } = require('./problems.js');
 const { app, BrowserWindow, ipcMain, dialog, Menu, shell, session, screen, clipboard, ClipboardItem } = require('electron');
 const path = require('path');
-const { pathToFileURL } = require('url');
+const { pathToFileURL, fileURLToPath } = require('url');
 const fs = require('fs/promises');
 const { statSync, readFileSync, writeFileSync, watchFile, unwatchFile, realpathSync } = require('fs');
 
@@ -175,7 +175,9 @@ let startArgs = { argv: process.argv, cwd: process.cwd() };  // of the window's 
 const lineFromArgs = (argv) => Number(argv.map((a) => /^--line=(\d+)$/.exec(a)?.[1]).find(Boolean)) || 0;
 function fileFromArgs(argv, cwd = process.cwd()) {
   const args = argv.slice(app.isPackaged ? 1 : 2).filter((a) => !a.startsWith('--'));
-  return args.map((a) => path.resolve(cwd, a)).find(exists) || null;
+  // Linux file managers pass addresses: file:///home/me/a.pdf.
+  const pathOf = (a) => { try { return a.startsWith('file://') ? fileURLToPath(a) : path.resolve(cwd, a); } catch { return null; } };
+  return args.map(pathOf).filter(Boolean).find(exists) || null;
 }
 
 // Last session's size and place, if it still lands on a screen.
@@ -357,6 +359,13 @@ if (!app.requestSingleInstanceLock()) {
   app.on('window-all-closed', () => app.quit());
 }
 
+// Linux apps close with Ctrl+Q, whichever part of the window has the keyboard.
+if (process.platform === 'linux') app.on('web-contents-created', (_e, contents) => contents.on('before-input-event', (e, i) => {
+  if (i.type !== 'keyDown' || !i.control || i.shift || i.alt || i.key.toLowerCase() !== 'q') return;
+  e.preventDefault();
+  win?.close();
+}));
+
 // The Open panel. What's picked there opens the way a dropped or passed file does.
 setupPicker({
   isDoc,
@@ -400,6 +409,7 @@ let recentTimer;
 function opened(p) {
   if (isInside(p)) return;
   history.note(p);
+  if (process.platform !== 'win32') return;
   clearTimeout(recentTimer);
   recentTimer = setTimeout(() => app.addRecentDocument(p), 1500);
 }
@@ -634,6 +644,10 @@ ipcMain.handle('copy-image', (_e, png) => clipboard.write([new ClipboardItem({ '
 // A name can't hold a path, or what Windows doesn't allow in one.
 function cleanName(name) {
   name = typeof name === 'string' ? name.trim() : '';
+  if (process.platform !== 'win32') {
+    if (!name || /[/\0]/.test(name) || /^\.\.?$/.test(name) || Buffer.byteLength(name) > 255) throw new Error('A name can\'t be empty, too long, or contain /');
+    return name;
+  }
   if (!name || /[\\/:*?"<>|]/.test(name) || /^\.+$/.test(name) || /[. ]$/.test(name) || name.length > 255) {
     throw new Error('A name can\'t be empty, end with a dot, or contain \\ / : * ? " < > |');
   }

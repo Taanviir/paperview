@@ -4,7 +4,7 @@
 const moving = { cut: new Set(), dragged: [], waiting: [], undo: [] };
 
 // Where a path is after a move: itself, the moved thing, or something inside it.
-const movedPath = (p, from, to) => (p === from ? to : p?.startsWith(from + '\\') ? to + p.slice(from.length) : p);
+const movedPath = (p, from, to) => (p === from ? to : p?.startsWith(from + SEP) ? to + p.slice(from.length) : p);
 
 // Whether a path is one of these or inside one.
 const isAmong = (p, paths) => Boolean(p) && paths.some((from) => movedPath(p, from, '') !== p);
@@ -105,7 +105,7 @@ async function deleteFiles(paths = movable()) {
     followChanges(true);
   }
   const what = done.length === 1 ? `"${baseName(done[0])}"` : `${done.length} items`;
-  const said = !done.length ? '' : results.some((r) => r.bin) ? `Moved ${what} to the Recycle Bin.` : `Deleted ${what}.`;
+  const said = !done.length ? '' : results.some((r) => r.bin) ? `Moved ${what} to the ${onLinux ? 'Trash' : 'Recycle Bin'}.` : `Deleted ${what}.`;
   toast([said, failed[0]?.error, failed.length > 1 && `${failed.length - 1} more stayed too.`].filter(Boolean).join(' '), failed.length ? 7000 : 3000);
 }
 

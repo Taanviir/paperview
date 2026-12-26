@@ -35,7 +35,8 @@ function setupUpdates(send, ready, pressed) {
     look();
     return byItself();
   });
-  if (!app.isPackaged) return void ipcMain.handle('check-update', () => tell('failed'));
+  // The Linux build isn't among the releases, so there's nothing for it to find there.
+  if (!app.isPackaged || process.platform !== 'win32') return void ipcMain.handle('check-update', () => tell('failed'));
   const { autoUpdater } = require('electron-updater');
   withoutId(autoUpdater);
   rmSync(path.join(app.getPath('userData'), '.updaterId'), { force: true });

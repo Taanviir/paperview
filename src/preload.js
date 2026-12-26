@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer, webUtils, webFrame } = require('electron');
 const call = (ch) => (...args) => ipcRenderer.invoke(ch, ...args);
 
 const api = {
+  linux: process.platform === 'linux',
   initialFile: call('initial-file'),
   initialLine: call('initial-line'),
   showPicker: call('show-picker'),

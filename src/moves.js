@@ -5,6 +5,7 @@ const fs = require('fs/promises');
 const { constants } = require('fs');
 const path = require('path');
 
+const onWindows = process.platform === 'win32';
 const there = (p) => fs.lstat(p).catch(() => null);
 
 // Returns the new path. rename: replaceable, so the test can act out a move between drives.
@@ -21,7 +22,7 @@ async function moveInto(from, dir, { rename = fs.rename } = {}) {
     await rename(from, to);
   } catch (e) {
     if (e.code !== 'EXDEV') throw new Error(why(e, name));
-    if (!st.isFile()) throw new Error(`"${name}" is a folder on another drive. Paperview moves only files between drives, or between Windows and WSL.`);
+    if (!st.isFile()) throw new Error(`"${name}" is a folder on another drive. Paperview moves only files between drives${onWindows ? ', or between Windows and WSL' : ''}.`);
     await copyAcross(from, to, st, name);
   }
   return to;
@@ -43,7 +44,7 @@ async function copyAcross(from, to, st, name) {
 }
 
 function why(e, name) {
-  if (['EPERM', 'EACCES', 'EBUSY'].includes(e.code)) return `Windows wouldn't move "${name}". It may be open in another program, or not yours to change.`;
+  if (['EPERM', 'EACCES', 'EBUSY'].includes(e.code)) return onWindows ? `Windows wouldn't move "${name}". It may be open in another program, or not yours to change.` : `You don't have permission to move "${name}".`;
   if (e.code === 'ENOSPC') return `There isn't room for "${name}" there.`;
   return `"${name}" couldn't be moved: ${e.message}`;
 }

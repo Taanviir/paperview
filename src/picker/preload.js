@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 const call = (ch) => (...args) => ipcRenderer.invoke(ch, ...args);
 
 contextBridge.exposeInMainWorld('api', {
+  linux: process.platform === 'linux',
   places: call('picker-places'),
   wslHome: call('picker-wsl-home'),
   folders: call('picker-folders'),

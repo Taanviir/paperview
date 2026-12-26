@@ -818,7 +818,7 @@ async function renderCannotShow(host, path, why = `${baseName(path)} holds data,
   const ext = extOf(path);
   const page = document.createElement('div');
   page.className = 'pv-page pv-text pv-cannot';
-  page.innerHTML = `${icon('other')}<h2>This file can't be shown</h2><p></p><button type="button">Show in Explorer</button>`;
+  page.innerHTML = `${icon('other')}<h2>This file can't be shown</h2><p></p><button type="button">${onLinux ? 'Show in folder' : 'Show in Explorer'}</button>`;
   page.querySelector('p').textContent = why + (ext || size ? ` (${[ext && ext.toUpperCase(), size].filter(Boolean).join(', ')})` : '');
   page.querySelector('button').onclick = () => fileAction('show', path);
   const stack = document.createElement('div');
@@ -969,14 +969,14 @@ async function diagrams(page) {
 // A link or picture path from a Markdown file, as a path on disk. Links are written with /
 // and %20; the file's folder may be a Windows one.
 function joinPath(dir, rel) {
-  let p = decodeURIComponent(rel).replace(/[\\/]/g, '\\');
-  if (/^[a-z]:|^\\\\/i.test(p)) return p;
-  const parts = trimSep(dir).split('\\');
-  for (const part of p.split('\\')) {
+  const p = decodeURIComponent(rel).replaceAll('/', SEP);
+  if (onLinux ? p.startsWith('/') : /^[a-z]:|^\\\\/i.test(p)) return p;
+  const parts = trimSep(dir).split(SEP);
+  for (const part of p.split(SEP)) {
     if (part === '..') parts.length > 1 && parts.pop();
     else if (part && part !== '.') parts.push(part);
   }
-  return parts.join('\\');
+  return parts.join(SEP);
 }
 
 const RENDERERS = { docx: renderDocx, pdf: renderPdf, pptx: renderPptx, sheet: renderSheet, image: renderImage, text: renderText, html: renderText, mail: renderMail, archive: renderZip, media: renderMedia, other: renderText };

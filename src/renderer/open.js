@@ -197,7 +197,7 @@ async function refreshList() {
     const dir = dirName(state.path), open = state.path;
     const r = await window.api.listFolder(dir).catch(() => null);
     if (open !== state.path) return;
-    state.beside = (r?.files || []).sort(byName).map((n) => trimSep(dir) + '\\' + n);
+    state.beside = (r?.files || []).sort(byName).map((n) => trimSep(dir) + SEP + n);
   } else if (!state.root) {
     if (!state.path || (await loadFiles(dirName(state.path), false)) === null) return;
   } else if (state.path && !state.files.includes(state.path) && !isLeftOut(state.path)) {
