@@ -1,7 +1,7 @@
 // Updates from GitHub releases, when the user asks, or by itself if they switched that on. An
 // installed copy downloads a new version in the background,
 // only the parts that changed, and installs it when Paperview closes or the user restarts
-// it, with a small progress window then. A copy run from the zip can't update itself, so it only says a new version is out.
+// it, with a small progress window then. A copy run from the zip, or on Linux, only says a new version is out.
 const { app, ipcMain } = require('electron');
 const { existsSync, rmSync, writeFileSync } = require('fs');
 const path = require('path');
@@ -35,8 +35,7 @@ function setupUpdates(send, ready, pressed) {
     look();
     return byItself();
   });
-  // The Linux build isn't among the releases, so there's nothing for it to find there.
-  if (!app.isPackaged || process.platform !== 'win32') return void ipcMain.handle('check-update', () => tell('failed'));
+  if (!app.isPackaged) return void ipcMain.handle('check-update', () => tell('failed'));
   const { autoUpdater } = require('electron-updater');
   withoutId(autoUpdater);
   rmSync(path.join(app.getPath('userData'), '.updaterId'), { force: true });

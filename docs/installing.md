@@ -40,6 +40,20 @@ If you switched on **Agents**, switch it off first. That takes away what Papervi
 
 It can't update itself. When a new version is out, a button in the top bar says so and opens the download page. To remove it, delete the folder. Its settings are in `%APPDATA%\Paperview`.
 
+## Linux
+
+It's for 64-bit Intel and AMD PCs. Download the file for yours, and install it from the folder it's in:
+
+| System | File | Install |
+| --- | --- | --- |
+| Debian, Ubuntu | [Paperview-amd64.deb](https://github.com/Taanviir/paperview/releases/latest/download/Paperview-amd64.deb) | `sudo apt install ./Paperview-amd64.deb` |
+| Red Hat, Fedora | [Paperview-x86_64.rpm](https://github.com/Taanviir/paperview/releases/latest/download/Paperview-x86_64.rpm) | `sudo dnf install ./Paperview-x86_64.rpm` |
+| Others | [Paperview-x86_64.AppImage](https://github.com/Taanviir/paperview/releases/latest/download/Paperview-x86_64.AppImage) | `chmod +x Paperview-x86_64.AppImage`, then open it |
+
+Quick look and agents only work on Windows. Paperview can tell you when a new version is out, but doesn't install it: download the new file and install it the same way.
+
+To remove it, run `sudo apt remove paperview` or `sudo dnf remove paperview`, or delete the AppImage. Your settings stay in `~/.config/Paperview` until you delete that folder.
+
 ## Building it yourself
 
 See [development.md](development.md). `pnpm build:win` makes the installer and `pnpm install:win` runs it.

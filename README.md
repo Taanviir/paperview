@@ -1,6 +1,6 @@
 # Paperview
 
-A small Windows app for reading Word documents, PDFs, slides, spreadsheets, images and text files, signing them, and playing videos. No ads, no account, no cloud.
+A small app for Windows and Linux that reads Word documents, PDFs, slides, spreadsheets, images and text files, signs them, and plays videos. No ads, no account, no cloud.
 
 Website: https://taanviir.github.io/paperview/
 
@@ -13,6 +13,16 @@ Website: https://taanviir.github.io/paperview/
 If Windows says it "protected your PC", click **More info**, then **Run anyway**. It says so because Paperview has no paid certificate.
 
 There's also a [portable version](https://github.com/Taanviir/paperview/releases/latest/download/Paperview-portable.zip) that runs from a folder. More in [Installing](docs/installing.md).
+
+### Linux
+
+For 64-bit Intel and AMD PCs:
+
+- Debian and Ubuntu: [Paperview-amd64.deb](https://github.com/Taanviir/paperview/releases/latest/download/Paperview-amd64.deb)
+- Red Hat and Fedora: [Paperview-x86_64.rpm](https://github.com/Taanviir/paperview/releases/latest/download/Paperview-x86_64.rpm)
+- Others: [Paperview-x86_64.AppImage](https://github.com/Taanviir/paperview/releases/latest/download/Paperview-x86_64.AppImage)
+
+Linux is new in 0.7.0. It has no Quick look or agents. [How to install it](docs/installing.md#linux).
 
 ## What it does
 
