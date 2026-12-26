@@ -13,6 +13,8 @@
 #define LIST_MAX (256u * 1024u)
 #define OUT_MAX 65536u
 #define DIALOGS_MAX 10u
+#define SERVED_MAX 2000u
+#define TEXT_MAX (256 * 1024 * 1024)
 #define SCHEME L"paperview-page"
 #define FOLDER_PREFIX L"paperview-page-"
 
@@ -22,8 +24,12 @@
 
 typedef struct { wchar_t *s; size_t n, cap; } Text;
 
+// What the page, or a script or style of it, was when it was last handed over.
+typedef struct { wchar_t *path; BYTE hash[32]; } Served;
+
 typedef struct {
     bool used, allowed, starting, ready, loading, visible, focused;
+    bool changed;       // since it was allowed the internet, which it then lost
     uint32_t gen;
     uint32_t run; // counts the browsers started for it: a hook of an earlier one does nothing
     HWND parent;
@@ -50,6 +56,8 @@ typedef struct {
     double zoom;
     uint32_t fail, fail_code, pdf, pdf_code;
     Text sites, links, files, keys;
+    Served *served;
+    size_t served_n;
 } Page;
 
 static Page g_pages[PAGES];
@@ -463,17 +471,73 @@ static HANDLE open_file(const Page *p, wchar_t *path, bool page, wchar_t *header
     return INVALID_HANDLE_VALUE;
 }
 
-// The draft as a stream, with the mark that says it's UTF-8 whatever the page claims to be.
-static IStream *stream_of_draft(const Page *p) {
-    HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, p->draft_n + 3u);
+static IStream *stream_of_bytes(const char *lead, size_t lead_n, const char *text, size_t n) {
+    HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, lead_n + n + 1u);
     char *to = g != NULL ? GlobalLock(g) : NULL;
     IStream *s = NULL;
     if (to == NULL) { if (g != NULL) GlobalFree(g); return NULL; }
-    memcpy(to, "\xEF\xBB\xBF", 3u);
-    memcpy(to + 3, p->draft, p->draft_n);
+    memcpy(to, lead, lead_n);
+    if (n > 0u) memcpy(to + lead_n, text, n);
     GlobalUnlock(g);
     if (FAILED(CreateStreamOnHGlobal(g, TRUE, &s))) { GlobalFree(g); return NULL; }
+    ULARGE_INTEGER whole = { .QuadPart = lead_n + n };
+    (void)s->lpVtbl->SetSize(s, whole);
     return s;
+}
+
+// ---- what the user agreed to ----
+
+static void forget_served(Page *p) {
+    for (size_t i = 0u; i < p->served_n; i++) free(p->served[i].path);
+    free(p->served);
+    p->served = NULL;
+    p->served_n = 0u;
+}
+
+// Line endings and the mark at the start don't count, as the editor's differ from the file's.
+static bool hash_of(const char *text, size_t n, BYTE hash[32]) {
+    char *own = malloc(n + 1u);
+    if (own == NULL) return false;
+    size_t k = 0u;
+    for (size_t i = n >= 3u && memcmp(text, "\xEF\xBB\xBF", 3u) == 0 ? 3u : 0u; i < n; i++) if (text[i] != '\r') own[k++] = text[i];
+    DWORD size = 32u;
+    bool ok = k <= MAXDWORD && CryptHashCertificate2(L"SHA256", 0u, NULL, (const BYTE *)own, (DWORD)k, hash, &size) && size == 32u;
+    free(own);
+    return ok;
+}
+
+// Whether the page may have this while it's allowed the internet. With another text in it, or in its
+// scripts or styles, than when the user agreed, it could send off what another file says.
+static bool still_agreed(Page *p, const wchar_t *path, const char *text, size_t n) {
+    BYTE hash[32];
+    if (!hash_of(text, n, hash)) return !p->allowed;
+    Served *old = NULL;
+    for (size_t i = 0u; i < p->served_n && old == NULL; i++) if (_wcsicmp(p->served[i].path, path) == 0) old = &p->served[i];
+    if (old != NULL) {
+        bool same = memcmp(old->hash, hash, 32u) == 0;
+        if (p->allowed) return same;
+        memcpy(old->hash, hash, 32u);
+        return true;
+    }
+    Served *more = p->served_n < SERVED_MAX ? realloc(p->served, (p->served_n + 1u) * sizeof(Served)) : NULL;
+    if (more == NULL) return !p->allowed;
+    p->served = more;
+    Served *s = &more[p->served_n];
+    s->path = _wcsdup(path);
+    if (s->path == NULL) return !p->allowed;
+    memcpy(s->hash, hash, 32u);
+    p->served_n++;
+    return true;
+}
+
+static char *read_whole(HANDLE f, size_t *n) {
+    LARGE_INTEGER size;
+    if (!GetFileSizeEx(f, &size) || size.QuadPart > TEXT_MAX) return NULL;
+    char *text = malloc((size_t)size.QuadPart + 1u);
+    DWORD got = 0u;
+    *n = 0u;
+    while (text != NULL && *n < (size_t)size.QuadPart && ReadFile(f, text + *n, (DWORD)((size_t)size.QuadPart - *n), &got, NULL) && got > 0u) *n += got;
+    return text;
 }
 
 // ---- what the page does ----
@@ -502,7 +566,15 @@ static HRESULT on_request(Page *p, void *sender, void *b) {
     if (answer == PV_PAGE || answer == PV_FILE) {
         HANDLE f = open_file(p, answer == PV_PAGE ? p->file : out, answer == PV_PAGE, headers);
         if (f == INVALID_HANDLE_VALUE) { if (answer == PV_PAGE) fail_page(p, PV_FAIL_FILE, GetLastError()); }
-        else if (answer == PV_PAGE && p->draft != NULL) { CloseHandle(f); body = stream_of_draft(p); }
+        else if (answer == PV_PAGE || wcsstr(headers, L"text/javascript") != NULL || wcsstr(headers, L"text/css") != NULL) {
+            bool draft = answer == PV_PAGE && p->draft != NULL;
+            size_t n = draft ? p->draft_n : 0u;
+            char *text = draft ? p->draft : read_whole(f, &n);
+            CloseHandle(f);
+            if (text != NULL && still_agreed(p, answer == PV_PAGE ? p->file : out, text, n)) body = stream_of_bytes("\xEF\xBB\xBF", draft ? 3u : 0u, text, n);
+            else if (text != NULL) { p->allowed = false; p->changed = true; }
+            if (!draft) free(text);
+        }
         else if ((body = stream_of(f)) == NULL) CloseHandle(f);
     }
     HRESULT hr = S_OK;
@@ -511,7 +583,7 @@ static HRESULT on_request(Page *p, void *sender, void *b) {
                           : ICoreWebView2Environment_CreateWebResourceResponse(p->env, NULL, answer == PV_WANTS_WEB ? 403 : 404, L"Blocked", L"Cache-Control: no-store", &res);
         if (SUCCEEDED(hr)) hr = ICoreWebView2WebResourceRequestedEventArgs_put_Response(args, res);
         // Without an answer of ours the request would go out.
-        if (FAILED(hr)) (void)ICoreWebView2_28_Stop(p->web);
+        if (FAILED(hr) || p->changed) (void)ICoreWebView2_28_Stop(p->web);
     }
     RELEASE(res);
     RELEASE(body);
@@ -950,7 +1022,9 @@ uint32_t pv_web_start(uint64_t handle, uint32_t allowed, const uint16_t *args, s
     set_text(&p->args, W(args));
     set_text(&p->script, W(script));
     if (p->args == NULL || p->script == NULL) return ERROR_NOT_ENOUGH_MEMORY;
+    if (allowed == 0u) forget_served(p);
     p->allowed = allowed != 0u;
+    p->changed = false;
     return start(p);
 }
 
@@ -962,6 +1036,7 @@ uint32_t pv_web_close(uint64_t handle) {
     text_free(&p->links);
     text_free(&p->files);
     text_free(&p->keys);
+    forget_served(p);
     free(p->draft);
     p->draft = NULL;
     p->used = false;
@@ -1169,6 +1244,7 @@ uint32_t pv_web_state(uint64_t handle, double *out, size_t out_n) {
     out[PV_FAIL_CODE] = p->fail_code;
     out[PV_ZOOM_NOW] = p->zoom;
     out[PV_FOCUSED] = p->focused;
+    out[PV_CHANGED] = p->changed;
     out[PV_PDF] = p->pdf;
     out[PV_PDF_CODE] = p->pdf_code;
     if (p->web == NULL) return 0u;
