@@ -54,6 +54,13 @@ if ($Running) {
   # Through Explorer, as if clicked. Started from here it would belong to whatever runs this
   # script, and a Store app such as Claude's gives its programs a private copy of AppData:
   # Paperview then kept its settings where the Start menu's Paperview never looks.
-  Start-Process -FilePath explorer.exe -ArgumentList "`"$Exe`""
+  # Now and then it doesn't come up the first time. Asked again, an open one only comes to the front.
+  function Test-Open { [bool](Get-Running | Where-Object MainWindowHandle) }
+  for ($Try = 0; $Try -lt 3 -and -not (Test-Open); $Try++) {
+    Start-Process -FilePath explorer.exe -ArgumentList "`"$Exe`""
+    $Deadline = (Get-Date).AddSeconds(10)
+    while (-not (Test-Open) -and (Get-Date) -lt $Deadline) { Start-Sleep -Milliseconds 200 }
+  }
+  if (-not (Test-Open)) { throw "$Name is installed, but didn't open again. Start it from the Start menu." }
   Write-Output "Started $Name again."
 }
