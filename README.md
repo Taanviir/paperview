@@ -8,15 +8,17 @@ A small Windows app for reading Word documents, PDFs, slides, spreadsheets, pict
 
 This branch is Paperview rewritten in [Blood](https://blood-lang.org), and it isn't released. The [latest release](https://github.com/Taanviir/paperview/releases/latest) is still the older app, built on Electron. Until this one replaces it, it calls itself Paperview Blood and keeps its own folder and settings, so both can be installed.
 
-It's one 12 MB program without a browser inside. Web pages are the exception: they use the WebView2 that comes with Windows.
+It's one 12 MB program without a browser inside. Web pages and emails are the exception: they use the WebView2 that comes with Windows.
 
 ## What it does
 
-- Opens .docx, .pdf, .pptx, .xlsx, .xls, .ods, .csv, pictures, videos, music, Markdown and web pages. Any other text file opens too, with its code coloured.
+- Opens .docx, .pdf, .pptx, .xlsx, .xls, .ods, .csv, pictures (iPhone photos too), videos, music, emails, zip files, Markdown and web pages. Any other text file opens too, with its code coloured.
 - Finds files and folders by name, and words inside files, from one search (Ctrl+P). It searches folders in WSL too.
+- Shows a file when you press Space on it in File Explorer, if you switch that on.
+- Works with spreadsheets as you read them: only the rows with a value, the sum of a selection, and where a total comes from.
 - Adds a signature, text or a date to a document, and saves a signed copy. PDFs also take highlights and notes that other PDF readers show.
 - Edits text, code and Markdown, with the result beside the text.
-- Compares two versions of a file side by side, and shows what changed since the last Git commit.
+- Compares two versions of a file side by side, and shows what changed since the last Git commit. It can also keep earlier versions of your documents.
 - Reads documents aloud in English, on your PC.
 - Exports documents, slides, sheets, pictures and web pages as PDF.
 - Moves, renames, hides and deletes files, and pins the folders you use most.

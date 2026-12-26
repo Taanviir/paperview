@@ -9,10 +9,12 @@ F1 shows every shortcut in the app. This page covers what the shortcuts don't ex
 | Word documents | .docx | Yes |
 | PDFs | .pdf | Yes |
 | Slides | .pptx | As a PDF |
-| Pictures | .png, .jpg, .gif, .webp, .bmp, .avif, .svg, .ico | Yes |
+| Pictures | .png, .jpg, .gif, .webp, .bmp, .avif, .heic, .heif, .svg, .ico | Yes |
 | Spreadsheets | .xlsx, .xlsm, .xls, .ods, .csv, .tsv | No |
 | Text and Markdown | .txt, .md | No, but you can edit them |
 | Web pages | .html, .htm | No, but you can edit them |
+| Emails | .eml, .msg | No |
+| Zip files | .zip | No |
 | Videos | .mp4, .m4v, .mov, .webm, .mkv, .ogv | No |
 | Music | .mp3, .m4a, .aac, .wav, .flac, .ogg, .opus | No |
 | Code, logs, settings | anything that holds text | No, but you can edit them |
@@ -33,6 +35,17 @@ Ctrl+P, Ctrl+O or the magnifier opens the search. Before you type, it lists the 
 You can also drop a file or folder on the window.
 
 Ctrl+F searches the open file. Enter or F3 goes to the next match, and Shift+F3 to the one before.
+
+## Quick look from File Explorer
+
+Switch on **Quick look** in Settings (Ctrl+,). Then select a file in File Explorer or on the desktop and press Space. It shows in a small window, even while Paperview is closed.
+
+- The arrow keys still move in File Explorer, and the window follows.
+- Space or Esc closes it, and so does going to another program. After a click in the window, Enter or **Open** opens the file in Paperview.
+- With a folder or several files selected, or while you type a name, Space does what it always does.
+- A web page shows as its code.
+
+For this, a part of Paperview starts with Windows and stays running. It can't see what you type: Windows tells it only about Space and Esc, and only while a list of files has the keyboard. Switching Quick look off ends it.
 
 ## Going between files
 
@@ -79,9 +92,22 @@ Paperview only looks. It never changes a repository. For repositories in WSL it 
 
 ## Comparing two files
 
-Ctrl+D asks for a second file and suggests ones with nearly the same name. It works for documents, PDFs, slides and text.
+Ctrl+D asks for a second file and suggests ones with nearly the same name. It works for documents, PDFs, slides, spreadsheets, pictures and text.
 
-The older file is on the left. Words only it has are red, and words only the newer one has are green. F7 and Shift+F7 go through the changes. Only text is compared, so a changed picture doesn't show.
+The older file is on the left. Words only it has are red, and words only the newer one has are green. F7 and Shift+F7 go through the changes. Only text is compared, so a changed picture isn't marked.
+
+Two workbooks show the same sheet side by side, starting with the first one that differs. A dot marks each sheet that isn't the same in both.
+
+## Earlier versions of a file
+
+Switch on **File history** in Settings (Ctrl+,) and Paperview keeps earlier versions of your documents. It's off until you do. Then **Earlier versions** behind the three dots shows the open file beside the version before, with what changed marked. The date in the bar at the bottom lists the others.
+
+- **Restore** makes the file that version again. The one it replaces is kept first, so you can go back.
+- The bin deletes the earlier versions of this file and leaves the file.
+- A version is kept when Paperview finds a file changed: when you open it, while it's open, and in your pinned folders, which it checks every ten minutes at most when you come back to its window. It can't bring back a version it never saw.
+- It keeps documents, PDFs, slides, spreadsheets, web pages, text, Markdown and pictures you opened, up to 50 MB each. It doesn't keep code, which Git does better.
+- Every version stays for a day after it's replaced, then the last one of each day for 30 days, in 2 GB at most.
+- They're on this PC, in `%APPDATA%\Paperview Blood\history`. Switching history off deletes all of them.
 
 ## Signing and marking up
 
@@ -124,9 +150,26 @@ Code fills the window, with line numbers. Click a number to select its line. Alt
 
 ## Spreadsheets
 
-Each sheet has a tab at the bottom. Drag the edge of a column's letter to change its width, and double-click it to go back. That doesn't change the file. Select cells and press Ctrl+C to paste them into Excel.
+Each sheet has a tab at the bottom. Ctrl+Page Up and Ctrl+Page Down go through them, each keeps its place, and the file opens again on the one you left. Drag the edge of a column's letter to change its width, and double-click it to go back. That doesn't change the file. Select cells and press Ctrl+C to paste them into Excel.
+
+Click a cell, and the bar at the bottom says what you can do with it. A double-click does it at once, and a right-click lists everything. The file itself never changes.
+
+- **Only this value** leaves the rows with the same value in that column. Do it again in another column to narrow it further. Click the tag in the bar, or press Esc, to bring the other rows back.
+- **Where from?** says in words how a total is worked out, such as "Adds up Price in Bookings where Status is Open", and lights up the cells it reads. **Show them** goes to those on another sheet. A formula that's hard to put in words shows as it is.
+- **Several cells** picked together show their sum, average and count.
+- **A row by itself.** Click its number and it opens at the side, each value under its column's heading. ↑ and ↓ go to the next row, and Esc closes it.
+
+Leaving only some rows needs column headings. Where Paperview finds none, it isn't offered.
 
 Charts and pictures in a sheet don't show.
+
+## Emails and zip files
+
+An email shows who wrote it, when, the message and what's attached. Click an attachment to open it. Pictures that would load from the internet are left out, since they tell the sender you read it.
+
+A zip shows what's in it. Click a file to open it. Nothing else is unpacked, and files locked with a password can't be opened.
+
+A file opened from either is a copy that goes when Paperview closes, so it can't be edited. Alt+↑ goes back to the email or zip. **Save** and **Export PDF** suggest your Downloads folder.
 
 ## Markdown
 
@@ -136,7 +179,7 @@ Paperview draws tables, task lists, footnotes, coloured code, pictures on your P
 
 An HTML file shows as a page. Ctrl+Shift+V shows its code instead.
 
-The page can use only the files in its own folder. The internet is off until you click **Allow internet**.
+The page can use only the files in its own folder. The internet is off until you click **Allow internet**. It's off again once the page, or a script or style of it, changes. A page from an email or a zip never gets it.
 
 ## Reading aloud
 
@@ -162,7 +205,7 @@ Link the `paperview` command once:
 ln -s "/mnt/c/Users/<you>/AppData/Local/Programs/Paperview Blood/wsl/paperview" ~/.local/bin/paperview
 ```
 
-Then `paperview .` opens the current folder, and `paperview contract.docx` opens a file.
+Then `paperview .` opens the current folder, and `paperview contract.docx` opens a file. `paperview app.js:120` opens one at a line.
 
 ## If it crashes
 
@@ -172,4 +215,4 @@ A signature, text or highlight you hadn't saved is lost.
 
 ## What looks different from Office
 
-Paperview draws documents itself, so a long Word document can break its pages in other places than Word does, and a complex slide can look a little different.
+Paperview draws documents itself, so a long Word document can break its pages in other places than Word does, and a complex slide can look a little different. When a file asks for a font that isn't on your PC, another stands in for it. **Details** (Ctrl+I) says which are missing.

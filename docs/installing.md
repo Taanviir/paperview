@@ -22,14 +22,16 @@ Windows doesn't let an app make itself the default. **Settings** in Paperview ha
 
 ## Updates
 
-Paperview asks GitHub for a new release when it starts and every six hours. It only takes a release that has this version's installer, and there is none yet.
+Paperview looks for a new release when you click **Check for updates** in Settings. It only takes a release that has this version's installer, and there is none yet.
+
+In an installed copy you can switch on **Update automatically**. It then asks GitHub when it starts and every six hours.
 
 An installed copy downloads the update, checks that it arrived whole, and shows **Update** at the top. A copy from the zip shows **New version**, and you download that one yourself.
 
 ## Your settings
 
-Settings, signatures and unsaved edits are in `%APPDATA%\Paperview Blood`.
+Settings, signatures, earlier versions and unsaved edits are in `%APPDATA%\Paperview Blood`.
 
 ## Removing it
 
-Uninstall it in Windows Settings, under Apps. Tick "My signatures, pinned folders and settings" to delete those too. If you used the zip, delete its folder and `%APPDATA%\Paperview Blood`.
+Uninstall it in Windows Settings, under Apps. Tick "My signatures, earlier versions and settings" to delete those too. If you used the zip, switch off **Quick look** first, then delete its folder and `%APPDATA%\Paperview Blood`.
