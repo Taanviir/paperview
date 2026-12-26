@@ -77,7 +77,7 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   state.kind = kind;
   state.rotation = rotation;
   state.data = bytes;
-  state.stamps = [];
+  clearItems();
   state.selected = null;
   $('text-bar').hidden = true;
   setDocLoaded(true);
@@ -131,7 +131,8 @@ function closeFile() {
   stopReading();
   openSeq++;
   state.cleanup?.();
-  Object.assign(state, { path: null, kind: null, cleanup: null, view: null, data: null, rotation: 0, stamps: [], selected: null });
+  clearItems();
+  Object.assign(state, { path: null, kind: null, cleanup: null, view: null, data: null, rotation: 0, selected: null });
   closeFind();
   window.api.watchFile(null);
   docEl.replaceChildren();

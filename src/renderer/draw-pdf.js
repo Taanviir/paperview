@@ -10,12 +10,13 @@ const loadPdf = () =>
     .catch((e) => { pdfModule = null; throw e; }));
 
 const PT = 96 / 72;  // CSS pixels per PDF point at 100%
+const MARK_COLOR = '#e5242a';  // of lines under and through text
 
 // A highlight or note as a real PDF annotation, so other PDF readers show it and its note.
 // Corners are turned into PDF points through the page's viewport, which handles turned pages.
 function annotation({ PDFHexString, PDFString }, doc, s, viewport) {
   const pt = (x, y) => viewport.convertToPdfPoint(x, y);
-  const color = hexRgb(s.color || '#ffd633');
+  const color = hexRgb(s.color || (s.kind === 'highlight' || s.kind === 'note' || s.kind === 'area' ? '#ffd633' : MARK_COLOR));
   const common = { Type: 'Annot', F: 4, C: color, ...(s.by && { T: PDFHexString.fromText(s.by) }), M: PDFString.fromDate(new Date()), Contents: PDFHexString.fromText(s.note || '') };
   if (s.kind === 'note') {
     const [x, y] = pt(s.x, s.y);
@@ -25,7 +26,7 @@ function annotation({ PDFHexString, PDFString }, doc, s, viewport) {
   const xs = quads.filter((_v, i) => i % 2 === 0), ys = quads.filter((_v, i) => i % 2 === 1);
   const Rect = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
   if (s.kind === 'area') return doc.context.obj({ ...common, Subtype: 'Square', BS: { W: 2 }, Rect });
-  return doc.context.obj({ ...common, Subtype: 'Highlight', QuadPoints: quads, CA: s.by ? 0.4 : 1, Rect });
+  return doc.context.obj({ ...common, Subtype: { underline: 'Underline', strike: 'StrikeOut' }[s.kind] || 'Highlight', QuadPoints: quads, CA: s.by ? 0.4 : 1, Rect });
 }
 // Any CSS colour as three numbers from 0 to 1.
 function hexRgb(color) {
@@ -41,7 +42,7 @@ const MAX_CANVAS_PIXELS = 24e6;  // an A4 page at 400% on a 125% screen
 // Out of view, the last few stay drawn, as in PDF.js's own viewer.
 // The text layer on top makes the text selectable.
 const KEPT_PAGES = 10, KEPT_PIXELS = 40e6;
-const startPdf = (pdfjs, bytes) =>
+const startPdf = (pdfjs, bytes, more = {}) =>
   pdfjs.getDocument({
     data: bytes.slice(),  // the worker takes ownership of what it's given; state.data is saved later
     cMapUrl: NODE_MODULES + 'pdfjs-dist/cmaps/',
@@ -50,13 +51,14 @@ const startPdf = (pdfjs, bytes) =>
     iccUrl: NODE_MODULES + 'pdfjs-dist/iccs/',
     isEvalSupported: false,
     enableXfa: false,
+    ...more,
   });
 
 async function renderPdf(bytes, host, _path, rotation) {
   const pdfjs = await loadPdf();
   const task = startPdf(pdfjs, bytes);
   try {
-    return await drawPdf(pdfjs, task, host, rotation);
+    return await drawPdf(pdfjs, task, host, rotation, bytes);
   } catch (e) {
     task.destroy();
     throw e;
@@ -105,7 +107,7 @@ async function readPages(bytes) {
   }
 }
 
-async function drawPdf(pdfjs, task, host, rotation) {
+async function drawPdf(pdfjs, task, host, rotation, bytes) {
   const doc = await task.promise;
   const form = pdfForm(pdfjs, doc);
   const stack = document.createElement('div');
@@ -164,6 +166,7 @@ async function drawPdf(pdfjs, task, host, rotation) {
       if (closed) return;
       v.el.append(layer);
       v.layer = layer;
+      hideWords(v);
       if (state.view === view) findOnPage(views.indexOf(v));
     }, () => {}));
   }
@@ -178,6 +181,7 @@ async function drawPdf(pdfjs, task, host, rotation) {
     canvas.width = Math.round(vp.width);
     canvas.height = Math.round(vp.height);
     v.res = res;
+    const { hidden } = v, watch = hidden?.length && watchText(canvas, canvas.width / v.viewport.width, hidden);
     // The fields on the page are inputs over the drawing. On paper they're drawn, filled in.
     const { ENABLE, ENABLE_FORMS, ENABLE_STORAGE } = pdfjs.AnnotationMode;
     const annotationMode = !(await form.ready) ? ENABLE : apart ? ENABLE_FORMS : ENABLE_STORAGE;
@@ -188,6 +192,7 @@ async function drawPdf(pdfjs, task, host, rotation) {
       if (apart) await v.fields;
       if (v.task !== task) return null;
       if (apart) form.dress(canvas, vp, apart);
+      if (watch) watch.finish();
       return canvas;
     } catch (e) {
       if (e instanceof pdfjs.RenderingCancelledException) return null;
@@ -342,8 +347,64 @@ async function drawPdf(pdfjs, task, host, rotation) {
     }));
   }
 
+  // Text that was changed or taken out doesn't show, nor can it be selected.
+  function hideText() {
+    for (const v of views) {
+      const hidden = state.view === view ? state.stamps.filter((s) => s.replaces?.page === v.el).flatMap((s) => s.replaces.rects) : [];
+      const key = JSON.stringify(hidden);
+      if (key === (v.hiddenKey || '[]')) continue;
+      Object.assign(v, { hidden, hiddenKey: key, res: 0 });
+      hideWords(v);
+      if (near.has(v)) draw(v).catch(console.error);
+    }
+  }
+  function hideWords(v) {
+    if (!v.layer || !(v.hidden?.length || v.wordsHidden)) return;
+    v.wordsHidden = true;
+    const page = v.el.getBoundingClientRect(), k = page.width / v.el.offsetWidth;
+    for (const span of v.layer.querySelectorAll('span:not(.markedContent)')) {
+      const r = span.getBoundingClientRect(), y = (r.top + r.height / 2 - page.top) / k, x = (r.left - page.left) / k;
+      span.style.visibility = v.hidden.some((h) => y > h.y && y < h.y + h.h && x + 1 >= h.x && x < h.x + h.w) ? 'hidden' : '';
+    }
+  }
+
+  // The fonts of a page as they are in the PDF, by the name PDF.js has for each: { name, data, bold, italic }.
+  // PDF.js only keeps their bytes when it's asked to from the start.
+  let fontTask = null;
+  const fontsOn = (v) => (v.fonts ||= (async () => {
+    fontTask ||= startPdf(pdfjs, bytes, { fontExtraProperties: true });
+    const page = await (await fontTask.promise).getPage(v.page.pageNumber);
+    await page.getOperatorList();
+    const [ours, theirs] = await Promise.all([v.page.getTextContent(), page.getTextContent()]);
+    const fonts = new Map();
+    ours.items.forEach((item, i) => {
+      const id = theirs.items[i]?.fontName;
+      if (!id || fonts.has(item.fontName) || !page.commonObjs.has(id)) return;
+      const { name, data, bold, black, italic, missingFile, isType3Font } = page.commonObjs.get(id);
+      fonts.set(item.fontName, { name, data: missingFile || isType3Font ? null : data, bold: bold || black, italic });
+    });
+    return fonts;
+  })());
+
+  // Each letter's place and colour, from drawing the page once more, small and out of sight.
+  const lettersOn = (v) => (v.letters ||= (async () => {
+    const canvas = document.createElement('canvas'), k = Math.min(1, Math.sqrt(1e6 / (v.viewport.width * v.viewport.height)));
+    const viewport = v.page.getViewport({ scale: PT * k, rotation: v.viewport.rotation });
+    canvas.width = Math.ceil(viewport.width);
+    canvas.height = Math.ceil(viewport.height);
+    const watch = watchText(canvas, k, []);
+    // As for printing, which doesn't wait for the screen between steps.
+    await v.page.render({ canvas, viewport, intent: 'print', annotationMode: pdfjs.AnnotationMode.DISABLE }).promise;
+    free(canvas);
+    return watch.seen;
+  })());
+
   const view = {
     ensureText,
+    hideText,
+    fontsOn,
+    lettersOn,
+    pdfjs,
     thumb,
     locked: () => lockedPdf(doc),
     texts,
@@ -362,6 +423,7 @@ async function drawPdf(pdfjs, task, host, rotation) {
         if (v.url) URL.revokeObjectURL(v.url);
       }
       task.destroy();
+      fontTask?.destroy();
     },
     away: () => blankFar(0),
     onZoom: () => near.forEach((v) => draw(v).catch(console.error)),
@@ -371,15 +433,65 @@ async function drawPdf(pdfjs, task, host, rotation) {
   return view;
 }
 
+// Watches the text that's drawn on a canvas. rects: areas of the page, in its pixels, in which none is drawn;
+// k: canvas pixels for each of those. seen: the letters drawn: { x, y, color }.
+function watchText(canvas, k, rects) {
+  const ctx = canvas.getContext('2d', { alpha: false }), seen = [], hit = new Set();
+  for (const how of ['fillText', 'strokeText']) {
+    ctx[how] = function (ch, x, y, ...more) {
+      const m = this.getTransform(), size = parseFloat(/([\d.]+)px/.exec(this.font)?.[1]) || 1;
+      const px = x + size * 0.05, py = y - size * 0.25;
+      const at = { x: (m.a * px + m.c * py + m.e) / k, y: (m.b * px + m.d * py + m.f) / k, color: how === 'fillText' ? this.fillStyle : this.strokeStyle };
+      const i = rects.findIndex((r) => at.x >= r.x && at.x < r.x + r.w && at.y >= r.y && at.y < r.y + r.h);
+      if (i >= 0) return void hit.add(i);
+      if (!rects.length) seen.push(at);
+      CanvasRenderingContext2D.prototype[how].call(this, ch, x, y, ...more);
+    };
+  }
+  // Letters that are drawings can't be told from others, so a patch in the colour around them covers those.
+  function finish() {
+    rects.forEach((r, i) => {
+      if (hit.has(i)) return;
+      const [x, y, w, h] = [r.x * k, r.y * k - r.h * k * 0.35, r.w * k, r.h * k * 1.8].map(Math.round);
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.fillStyle = colorsIn(ctx, x, y, w, h)[0];
+      ctx.fillRect(x, y, w, h);
+      ctx.restore();
+    });
+  }
+  return { seen, finish };
+}
+// The most usual colour of an area of a canvas, and the one that's least like it: paper and ink.
+function colorsIn(ctx, x, y, w, h) {
+  const { data } = ctx.getImageData(x, y, Math.max(1, w), Math.max(1, h)), counts = new Map();
+  for (let i = 0; i < data.length; i += 4) {
+    const c = (data[i] << 16) | (data[i + 1] << 8) | data[i + 2];
+    counts.set(c, (counts.get(c) || 0) + 1);
+  }
+  const paper = [...counts].reduce((a, b) => (b[1] > a[1] ? b : a))[0], parts = (c) => [c >> 16, (c >> 8) & 255, c & 255];
+  const far = (c) => parts(c).reduce((n, v, i) => n + Math.abs(v - parts(paper)[i]), 0);
+  const ink = [...counts.keys()].reduce((a, b) => (far(b) > far(a) ? b : a));
+  return [paper, ink].map((c) => '#' + c.toString(16).padStart(6, '0'));
+}
+
 const isLocked = (e) => e.name === 'EncryptedPDFError' || /encrypt/i.test(e.message);
 
 // Writes the items onto the original PDF, so its own text stays text, with its fields filled in.
 // comments: saves these instead, into a copy.
 async function savePdf(comments = null) {
-  const items = comments || state.stamps, { form } = state.view, filled = !comments && form?.changed();
   if (state.selected) stopEditing(state.selected);
+  const items = comments || state.stamps, { form } = state.view, filled = !comments && form?.changed();
+  const loose = items.find((s) => s.kind === 'link' && !s.url && !s.toPage);
+  if (loose) {
+    await startPdfEdit('text');
+    select(loose);
+    loose.el.scrollIntoView({ block: 'nearest' });
+    $('link-to').focus();
+    return toast('Say where this link goes first, or delete it.', 5000);
+  }
   if (!items.length && !filled) return toast('Nothing to save yet. Add a signature or text, or fill in a field first.');
-  const target = await window.api.saveDialog(withoutExt(state.path) + (comments ? ' (comments).pdf' : items.length ? ' (signed).pdf' : ' (filled).pdf'), 'pdf');
+  const target = await window.api.saveDialog(withoutExt(state.path) + (comments ? ' (comments).pdf' : items.some((s) => s.kind === 'image') && items.every((s) => ['text', 'image'].includes(s.kind) && !s.replaces) ? ' (signed).pdf' : items.length ? ' (edited).pdf' : ' (filled).pdf'), 'pdf');
   if (!target) return;
   try {
     const bytes = filled ? await busy(form.save(state.data)) : state.data;
@@ -391,7 +503,7 @@ async function savePdf(comments = null) {
       : 'Saving failed: ' + e.message, 6000);
   }
   if (!comments) {
-    state.stamps = [];
+    clearItems();
     form?.saved();
   }
   updateTools();
@@ -399,26 +511,60 @@ async function savePdf(comments = null) {
   toast('Saved ' + baseName(target));
 }
 
-// Each item goes in as a picture at the spot it was shown, turned to match a rotated page.
+// Each item goes in at the spot it was shown, turned to match a rotated page. Text that was replaced or covered
+// goes out first.
 async function withItems(bytes, items) {
   const lib = await import(NODE_MODULES + 'pdf-lib/dist/pdf-lib.esm.min.js');
   const { PDFDocument, degrees } = lib;
   const doc = await PDFDocument.load(bytes, { updateMetadata: false });
+  const spots = new Map();  // by page
   for (const s of items) {
-    const { page, viewport } = s.page.pdfView;
-    if (['highlight', 'note', 'area'].includes(s.kind)) {
-      doc.getPage(page.pageNumber - 1).node.addAnnot(doc.context.register(annotation(lib, doc, s, viewport)));
-      continue;
+    const { page, rects } = s.replaces || { page: s.page, rects: s.kind === 'box' && s.shape === 'cover' ? [s] : [] };
+    if (!rects.length) continue;
+    const { viewport, page: { pageNumber } } = page.pdfView;
+    spots.set(pageNumber, [...(spots.get(pageNumber) || []), ...rects.map((r) => PdfWrite.corners(r, viewport))]);
+  }
+  for (const [number, quads] of spots) PdfText.eraseText(lib, doc, number - 1, quads);
+
+  const texts = items.filter((s) => s.kind === 'text' && s.text.trim());
+  const sheets = new Map();
+  for (const plain of [true, false]) {
+    const kind = texts.filter((s) => PdfWrite.isPlain(s.text) === plain);
+    // In parts, as a word replaced in a long book can be thousands of lines.
+    for (let i = 0; i < kind.length; i += 1000) {
+      const part = kind.slice(i, i + 1000), set = await PDFDocument.load(await typesetItems(part));
+      (await doc.embedPages(set.getPages())).forEach((sheet, at) => sheets.set(part[at], sheet));
     }
-    const { png, w, h } = s.kind === 'text' ? textToPng(s) : s;
-    const image = await doc.embedPng(DocxEdit.dataUrlBytes(png));
-    const at = PdfPlace.pdfPlacement({ x: s.x, y: s.y, w, h }, viewport, PT);
-    doc.getPage(page.pageNumber - 1).drawImage(image, {
-      x: at.x, y: at.y, width: at.width, height: at.height, rotate: degrees(at.rotation),
-    });
+  }
+  const write = PdfWrite.writer(lib, doc);
+  for (const s of items) {
+    if (s.kind === 'gone' || (s.kind === 'text' && !s.text.trim())) continue;
+    const { page, viewport } = s.page.pdfView, to = doc.getPage(page.pageNumber - 1);
+    if (['note', 'area', ...MARKS].includes(s.kind)) to.node.addAnnot(doc.context.register(annotation(lib, doc, s, viewport)));
+    else if (s.kind === 'text') await write.text(to, viewport, { ...s, ...layoutOf(s), size: sizeOf(s), margin: marginOf(s) }, sheets.get(s));
+    else if (s.kind === 'image') await write.picture(to, viewport, { ...s, bytes: DocxEdit.dataUrlBytes(s.png) });
+    else if (s.kind === 'link') write.link(to, viewport, s);
+    else if (s.kind === 'field') write.field(to, viewport, s);
+    else write.shape(to, viewport, s);
   }
   for (const p of state.rotation ? doc.getPages() : []) {
     p.setRotation(degrees((p.getRotation().angle + state.rotation + 360) % 360));
   }
-  return doc.save();
+  return doc.save({ updateFieldAppearances: false });
+}
+
+// Letters can reach out of their box: slanted ones, and some of other scripts.
+const marginOf = (s) => Math.ceil(sizeOf(s));
+// The text of items as a PDF with a page for each, as it looks here.
+async function typesetItems(texts) {
+  const fonts = {};
+  const pieces = texts.map((s) => {
+    const { w, h, lines } = layoutOf(s), out = marginOf(s);
+    if (usesOwn(s)) fonts[s.own.family] = s.own.data;
+    return {
+      w: w + 2 * out, h: h + 2 * out, size: sizeOf(s), line: leadOf(s), fonts: fontsOf(s), bold: isBold(s), italic: isItalic(s), color: s.color, space: (usesOwn(s) && s.space) || 0,
+      lines: lines.map((l) => ({ text: l.text, x: l.x + out, y: l.y + out, w: l.w, rtl: l.rtl })),
+    };
+  });
+  return window.api.typeset(pieces, fonts);
 }

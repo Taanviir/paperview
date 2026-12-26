@@ -117,7 +117,7 @@ document.addEventListener('keydown', (e) => {
   if (document.querySelector('dialog[open]')) return;
   if (onPresentKey(e) || onSheetKey(e)) return;
   const k = e.key.toLowerCase();
-  if (mod && !e.shiftKey && !e.altKey && k === 'z' && undoField(el)) return e.preventDefault();
+  if (mod && !e.shiftKey && !e.altKey && k === 'z' && (undoItems(el) || undoField(el))) return e.preventDefault();
   // Moving files, from the list or the cards.
   if (mod && !e.shiftKey && !e.altKey && !editing) {
     const listed = $('doc-list').contains(el);
@@ -127,6 +127,7 @@ document.addEventListener('keydown', (e) => {
   }
   if (browsing() && !(editing && mod && 'xvcza'.includes(k)) && onBrowseKey(e, mod, k)) return;
   if (!editing && onPagesKey(e, mod, k)) return;
+  if (onPdfEditKey(e, mod, k)) return;
   if (mod && e.shiftKey && k === 'n') { e.preventDefault(); askNewFolder(); }
   else if (mod && e.shiftKey && k === 'o') { e.preventDefault(); listThisFolder(); }
   else if (mod && k === 'o') { e.preventDefault(); openPicker(); }
@@ -169,7 +170,7 @@ document.addEventListener('keydown', (e) => {
   else if (mod && e.shiftKey && k === 'v') { e.preventDefault(); toggleCode(); }
   else if (mod && k === 's') { e.preventDefault(); save(); }
   else if (mod && e.key === ',') { e.preventDefault(); showSettings(); }
-  else if (mod && k === 'e') { e.preventDefault(); editActive() || canEdit() ? toggleEdit() : exportPdf(); }
+  else if (mod && k === 'e') { e.preventDefault(); editActive() || canEdit() ? toggleEdit() : state.kind === 'pdf' ? togglePdfEdit() : exportPdf(); }
   else if (mod && (e.key === '=' || e.key === '+')) { e.preventDefault(); zoomBy(0.1); }
   else if (mod && e.key === '-') { e.preventDefault(); zoomBy(-0.1); }
   else if (mod && e.key === '0') { e.preventDefault(); editActive() ? window.api.editDo('zoom', 0) : webShown() ? zoomWeb(1) : fit(); }

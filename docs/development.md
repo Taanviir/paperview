@@ -90,6 +90,11 @@ Releases ship a zip, not a single-file portable exe. A single exe has to unpack 
 | `src/renderer/form.js` | A PDF's form fields as inputs on the page: PDF.js makes them and writes what's in them back; undo and what's unsaved are here. |
 | `src/renderer/pdf-fields.js` | Gives fields whose text the PDF's fonts can't show a picture of it, as other programs would show them empty. |
 | `src/renderer/page-tools.js` | The Pages view: a PDF's pages as small pictures, to move, turn and delete, with those of other PDFs added. |
+| `src/renderer/pdf-edit.js` | Editing a PDF: the bar of tools, what a click or a drag does with each, and find and replace. |
+| `src/renderer/pdf-blocks.js` | Finds the lines and paragraphs in a PDF's text, and makes one into an item that can be changed, in the PDF's own font where that has the letters. |
+| `src/renderer/pdf-text.js` | Takes letters out of a PDF's pages by where they are, without moving the others. Also used by the test. |
+| `src/renderer/pdf-write.js` | Writes text, shapes, pictures, links and fields onto a PDF's pages. Also used by the test. |
+| `src/typeset.js` | Has Chromium set text as a small PDF, in a window nobody sees with scripts and the network off, so that any language comes out as it looked. |
 | `src/renderer/pdf-pages.js` | Puts a PDF's pages in another order, turns them, takes some out and adds those of other PDFs. pdf-lib only unlinks a page, so this also removes what belongs to it (bookmarks, form fields, tags) and everything nothing uses any more. Also used by the test. |
 | `src/renderer/diff.js` | The word diff behind Compare. Also used by the test. |
 | `src/renderer/json-layout.js` | Lays out JSON written as one long line. Also used by the test. |
@@ -127,6 +132,8 @@ Releases ship a zip, not a single-file portable exe. A single exe has to unpack 
 | `test/voice.test.mjs` | The voice says words as the original does, to the sample. It downloads the voice once, into `node_modules/.cache`. |
 | `test/pdf-place.test.mjs` | Signed PDF items land where they were shown, upright, on pages turned 0 to 270 degrees and on a cropped page. It reads the saved PDF back with PDF.js to check. |
 | `test/pdf-fields.test.mjs` | Fields that a PDF's fonts can't show get a picture, the right way up, and keep their text. |
+| `test/pdf-text.test.mjs` | Text taken out of a PDF is really gone, and what's around it stays where it was. |
+| `test/pdf-write.test.mjs` | Text, shapes, pictures, links and fields put on a page land where they were on the screen, also on a turned page, and text in any script can be read back. |
 | `test/pdf-pages.test.mjs` | Pages deleted from a PDF leave nothing behind in the file, and moved ones keep all they had, with links still leading to them. Pages of two PDFs go into one, with their form fields kept apart. |
 
 ## How files are drawn

@@ -82,7 +82,7 @@ function pdfForm(pdfjs, doc) {
   function changed(e) {
     const tick = /^(checkbox|radio)$/.test(e.target.type);
     if (tick && e.type === 'input') return;  // PDF.js keeps it at the change event, which comes next
-    if (!typing) undo.push(was);
+    if (!typing) undo.push(Object.assign(was, { left: performance.now() }));
     typing = true;
     show();
     if (e.type === 'change') stop();
@@ -190,6 +190,7 @@ function pdfForm(pdfjs, doc) {
     save,
     takeBack,
     changed: () => undo.length > 0,
+    lastChange: () => undo.at(-1)?.left ?? -1,
     typing: () => typing,
     saved: () => { undo.length = 0; },
     // Fields only take input while the file is what the window shows, by itself.

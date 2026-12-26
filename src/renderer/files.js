@@ -31,7 +31,12 @@ function updateTools() {
   document.body.classList.toggle('code-file', file && Boolean(state.view?.code) && !compare);
   const can = (file && CAN[state.kind]) || {};
   const editable = file && canEdit();
-  $('btn-edit').hidden = !editable || state.data.length > FileTypes.EDIT_LIMIT;
+  const isPdf = file && state.kind === 'pdf' && showing() === 'file' && !compare && !docEl.querySelector('.pv-cannot');
+  $('btn-edit').hidden = !isPdf && (!editable || state.data.length > FileTypes.EDIT_LIMIT);
+  if (isPdf) {
+    $('btn-edit').textContent = pdfEdit.on ? 'Done' : 'Edit';
+    $('btn-edit').title = pdfEdit.on ? 'Back to reading (Ctrl+E)' : 'Edit this PDF (Ctrl+E)';
+  } else if (pdfEdit.on) endPdfEdit();
   $('btn-diff').hidden = !file || kindOfChange(state.path) !== 'edited' || state.kind === 'media' || editActive();
   $('btn-diff').textContent = wantsDiff(state.path) ? 'Show file' : 'Show changes';
   state.view?.form?.allow(showing() === 'file');

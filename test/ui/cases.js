@@ -14,6 +14,8 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
   // Adds text to the open file from the menu, saves a copy, and returns the copy.
   async function addTextAndSave(name) {
     await more('#btn-text');
+    // On a PDF, a click says where.
+    if (await main.js("state.kind === 'pdf'")) await clickAt(await emptySpot());
     await main.until('document.activeElement.isContentEditable', 'the new text to take typing');
     await main.type('Signed by Ada');
     assert.equal(await main.js("document.querySelector('.stamp .text').innerText"), 'Signed by Ada');
@@ -23,6 +25,22 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
     assert.equal(await main.js("document.querySelectorAll('.stamp').length"), 0);
     return fs.readFileSync(target);
   }
+
+  const clickAt = async (at, clickCount = 1) => {
+    await main.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });
+    for (const type of ['mousePressed', 'mouseReleased']) await main.send('Input.dispatchMouseEvent', { type, ...at, button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount });
+  };
+  // A place on the first page, by how far across and down it is.
+  const emptySpot = (x = 0.3, y = 0.4) => main.until(`(() => { const r = pdfEdit.on && pages()[0].getBoundingClientRect(); return r && { x: r.left + r.width * ${x}, y: r.top + r.height * ${y} }; })()`, 'the PDF to be ready to edit');
+  // The line of the PDF that has these words.
+  const lineOn = (words) => main.until(`(async () => {
+    if (!pdfEdit.on) return null;
+    for (const page of pages()) {
+      const line = (await blocksOn(page.pdfView)).flatMap((b) => b.lines).find((l) => l.text.includes(${JSON.stringify(words)}));
+      if (line) { const r = page.getBoundingClientRect(), k = scaleOf(page); return { x: r.left + (line.x + line.w / 2) * k, y: r.top + (line.base - line.size * 0.3) * k, w: line.w * k, h: line.size * k }; }
+    }
+    return null;
+  })()`, `${words} on the page`);
 
   // A PDF of six pages, each with its number as its text and in its width.
   async function sixPages() {
@@ -1095,6 +1113,110 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await says('Page one of the paper');
     },
 
+    'the text of a PDF is changed and added to, in a copy that has it as text': async () => {
+      const { PDFDocument, StandardFonts } = require(path.join(app, 'node_modules/pdf-lib'));
+      const doc = await PDFDocument.create(), font = await doc.embedFont(StandardFonts.Helvetica);
+      for (const words of [['Meeting on Monday', 'Bring the red folder'], ['Second page, also on Monday']]) {
+        const page = doc.addPage([500, 400]);
+        words.forEach((w, i) => page.drawText(w, { x: 40, y: 340 - i * 60, size: 16, font }));
+      }
+      const file = path.join(docs, 'plan.pdf');
+      fs.writeFileSync(file, await doc.save());
+      const before = fs.readFileSync(file);
+      const items = () => main.js('state.stamps.map((s) => s.text ?? s.kind)');
+      const typing = () => main.until('document.activeElement.isContentEditable', 'the text to take typing');
+      const said = () => main.js(`Promise.all(pages().map(async (p) => (await p.pdfView.page.getTextContent()).items.map((i) => i.str).join(' ')))`);
+      try {
+        await main.js(`openPath(${JSON.stringify(file)})`);
+        await showing('plan.pdf');
+        await main.click('#btn-edit');
+
+        // Text that's only looked at stays the PDF's own.
+        await clickAt(await lineOn('Bring the red'));
+        await typing();
+        assert.equal(await main.js('state.selected.text'), 'Bring the red folder');
+        await main.key('Escape');
+        assert.deepEqual(await items(), []);
+
+        await clickAt(await lineOn('Bring the red'));
+        await typing();
+        await main.key('Ctrl+a');
+        await main.type('Bring the blue folder');
+        await main.key('Escape');
+        await clickAt(await emptySpot());
+        await typing();
+        await main.type('مرحبا بالعالم');
+        await main.key('Escape');
+        assert.deepEqual(await items(), ['Bring the blue folder', 'مرحبا بالعالم']);
+        await main.key('Ctrl+z');
+        assert.deepEqual(await items(), ['Bring the blue folder']);
+        await clickAt(await emptySpot());
+        await typing();
+        await main.type('مرحبا بالعالم');
+        await main.key('Escape');
+
+        // Everywhere, as one change.
+        await main.key('Ctrl+h');
+        await main.js("document.getElementById('replace-find').value = 'monday', document.getElementById('replace-by').value = 'friday'");
+        await main.click('#replace-row button');
+        await main.until('state.stamps.length === 4', 'both lines to be replaced');
+        assert.deepEqual((await items()).slice(2), ['Meeting on Friday', 'Second page, also on Friday']);
+        await main.key('Escape');
+
+        saveAs('plan edited.pdf');
+        await main.click('#btn-save');
+        await showing('plan edited.pdf');
+        assert(await main.js("document.getElementById('pdf-bar').hidden"), 'back to reading');
+        const [first, second] = await said();
+        for (const w of ['Meeting on Friday', 'Bring the blue folder', 'مرحبا بالعالم']) assert(first.includes(w), `${w} in ${first}`);
+        for (const w of ['Monday', 'red']) assert(!(first + second).includes(w), `no ${w} in ${first} ${second}`);
+        assert(second.includes('Second page, also on Friday'));
+        assert(fs.readFileSync(file).equals(before), 'the original is as it was');
+      } finally {
+        await open('paper.pdf');
+        for (const name of ['plan.pdf', 'plan edited.pdf']) fs.rmSync(path.join(docs, name), { force: true });
+      }
+    },
+
+    'shapes, links, fields and white parts are put on a PDF, and saved in a copy': async () => {
+      const { PDFDocument } = require(path.join(app, 'node_modules/pdf-lib'));
+      const tool = (name) => main.click(`[data-tool="${name}"]`);
+      const kinds = () => main.js('state.stamps.map((s) => s.kind)');
+      const draw = async (x1, y1, x2, y2) => main.drag(await emptySpot(x1, y1), await emptySpot(x2, y2));
+      try {
+        await open('paper.pdf');
+        await main.click('#btn-edit');
+        for (const [name, y] of [['rect', 0.3], ['arrow', 0.35], ['pen', 0.4]]) { await tool(name); await draw(0.2, y, 0.4, y + 0.03); }
+        await tool('field');
+        await draw(0.5, 0.3, 0.8, 0.33);
+        await main.key('Ctrl+a');
+        await main.type('Your name');
+        await tool('link');
+        await draw(0.5, 0.4, 0.8, 0.43);
+        assert.deepEqual(await kinds(), ['box', 'line', 'pen', 'field', 'link']);
+
+        // A link that goes nowhere yet isn't saved.
+        await main.click('#btn-save');
+        await main.until("document.getElementById('toast').textContent.startsWith('Say where this link goes')", 'to be asked where the link goes');
+        await main.type('example.com');
+        await main.key('Enter');
+
+        await tool('cover');
+        const at = await lineOn('Page one of the paper');
+        await main.drag({ x: at.x - at.w / 2 - 6, y: at.y - at.h }, { x: at.x + at.w / 2 + 6, y: at.y + at.h });
+        assert.deepEqual((await kinds()).at(-1), 'box');
+        const target = saveAs('paper edited.pdf');
+        await main.click('#btn-save');
+        await showing('paper edited.pdf');
+        assert(!(await main.js('pages()[0].pdfView.page.getTextContent().then((t) => t.items.map((i) => i.str).join(" "))')).includes('Page one'));
+        assert.deepEqual(await main.js('pages()[0].pdfView.page.getAnnotations().then((l) => l.map((a) => a.url || a.fieldName).sort())'), ['Your name', 'https://example.com/']);
+        assert.equal((await PDFDocument.load(fs.readFileSync(target))).getForm().getTextField('Your name').getText(), undefined);
+      } finally {
+        await open('paper.pdf');
+        fs.rmSync(path.join(docs, 'paper edited.pdf'), { force: true });
+      }
+    },
+
     'the fields of a PDF are filled in on the page, and saved in a copy': async () => {
       const { PDFDocument } = require(path.join(app, 'node_modules/pdf-lib'));
       const doc = await PDFDocument.create(), form = doc.getForm(), sheets = [doc.addPage([400, 500]), doc.addPage([400, 500])];
@@ -1504,6 +1626,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
     'added text can be moved with the mouse and removed': async () => {
       await open('paper.pdf');
       await more('#btn-text');
+      await clickAt(await emptySpot());
       await main.until('document.activeElement.isContentEditable');
       await main.type('Moved');
       await main.key('Escape');
