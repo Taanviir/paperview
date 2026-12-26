@@ -379,7 +379,7 @@ setupWeb({
   // A page can hold what another file said. So it's Windows that asks, and never for one out of an email or a zip.
   mayGoOnline: async (p, sites) => !isInside(p) && (await dialog.showMessageBox(win, {
     type: 'question', buttons: ['Allow', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true,
-    message: `Let "${path.basename(p)}" use the internet?`, detail: `It can then send what's in it to ${sites.length ? sites.slice(0, 5).join(', ') + ' and ' : ''}any site it likes, until you close Paperview.`,
+    message: `Let "${path.basename(p)}" use the internet?`, detail: `It can then send what's in it to ${sites.length ? sites.slice(0, 5).join(', ') + ' and ' : ''}any site it likes, until the page changes or you close Paperview.`,
   })).response === 0,
 });
 ipcMain.handle('show-picker', (_e, start, mode, count) => showPicker(start, mode, count));

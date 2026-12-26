@@ -369,7 +369,7 @@ An HTML file shows as the page it is, with its scripts running. **Show the code*
 A page runs apart from Paperview:
 
 - From your PC it gets only the styles, scripts, pictures, fonts and media in its own folder and below. It can't read other files, not even ones beside it.
-- The internet is off. If the page asks for it, a bar names the sites, and **Allow** turns it on for that file until you close Paperview. Windows asks you to confirm. A page from an email or a zip never gets it.
+- The internet is off. If the page asks for it, a bar names the sites, and **Allow** turns it on for that file until it changes or you close Paperview. Windows asks you to confirm. A page from an email or a zip never gets it.
 - It can't use the camera, clipboard or location, download files, or open windows. Links to the web ask first, then open in your browser. A link to a file in the page's folder opens here.
 
 A page that's part of an app, such as a React project's `index.html`, needs the app's own server and stays empty. Paperview says so.

@@ -1020,7 +1020,9 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       const server = require('net').createServer((socket) => { reached++; socket.on('error', () => {}).destroy(); });
       await new Promise((r) => server.listen(0, '127.0.0.1', r));
       const site = `127.0.0.1:${server.address().port}`, file = path.join(docs, 'online.html');
-      fs.writeFileSync(file, `<h1>Online</h1><img src="https://${site}/seen">`);
+      const script = path.join(docs, 'online.js'), html = `<h1>Online</h1>\r\n<script src="online.js"></script><img src="https://${site}/seen">`;
+      fs.writeFileSync(file, html);
+      fs.writeFileSync(script, 'let a;');
       try {
         await main.js(`openPath(${JSON.stringify(file)})`);
         await main.until("!document.getElementById('web-bar').hidden && !document.getElementById('web-allow').hidden", 'the bar');
@@ -1033,10 +1035,28 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         await main.until("document.getElementById('web-bar').hidden", 'the bar to go');
         for (let n = 0; !reached && n < 50; n++) await wait(100);
         assert(reached, 'it is let through');
+
+        // Only what was agreed to: not another text in its place, nor in a script's.
+        const offered = "!document.getElementById('web-bar').hidden && !document.getElementById('web-allow').hidden";
+        const again = async (change) => { await wait(500); reached = 0; await change(); };
+        const online = async () => { for (let n = 0; !reached && n < 50; n++) await wait(100); assert(reached && !(await main.js(offered)), 'still online'); };
+        const offline = async () => { await main.until(offered, 'the bar to be back'); await wait(500); reached = 0; await main.js('window.api.webReload()'); await wait(500); assert.equal(reached, 0); };
+        const text = (t) => main.js(`window.api.webText(web.path, ${JSON.stringify(t)})`);
+        await again(() => text(html.replace('\r', '')));
+        await online();
+        await again(() => text(html + 'a secret'));
+        await offline();
+        await again(() => text(null));
+        await offline();
+        agreeOnce();
+        await main.click('#web-allow');
+        await online();
+        await again(() => { fs.writeFileSync(script, 'let secret;'); return main.js('window.api.webReload()'); });
+        await offline();
         forgive();
       } finally {
         await open('notes.txt');
-        fs.rmSync(file, { force: true });
+        for (const f of [file, script]) fs.rmSync(f, { force: true });
         server.close();
       }
     },

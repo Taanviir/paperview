@@ -2,6 +2,7 @@
 // and a process of its own, with nothing of Paperview's in it: no preload, no files but
 // those serve.js allows, no permissions, and no internet until the user allows it.
 const { WebContentsView, ipcMain, protocol, session } = require('electron');
+const { createHash } = require('crypto');
 const fs = require('fs/promises');
 const { createReadStream } = require('fs');
 const path = require('path');
@@ -21,9 +22,11 @@ let view = null;
 let ses = null;
 let bounds = { x: 0, y: 0, width: 0, height: 0 };
 // path: the file shown. text: what the editor holds for it, if it's being edited.
-// blocked: the sites it asked for in vain.
-let page = { path: null, text: null, blocked: new Set() };
-const allowed = new Set();  // files allowed the internet, until Paperview closes
+// blocked: the sites it asked for in vain. served: its text, scripts and styles -> what they were, as a hash.
+let page = { path: null, text: null, blocked: new Set(), served: new Map() };
+// Files allowed the internet, until Paperview closes -> what was served when the user agreed. With anything else in
+// its place, the page could send off another file's text.
+const allowed = new Map();
 let inputAt = 0;
 
 const tell = (...args) => win?.webContents.send(...args);
@@ -42,7 +45,7 @@ function setupWeb({ reaches, openLink, mayGoOnline }) {
     if (kindOf(p) !== 'html' || !(await reaches(p))) throw new Error('Paperview can only open files in folders you opened.');
     close();
     setupSession(reaches);
-    const mine = (page = { path: p, text: null, blocked: new Set() });
+    const mine = (page = { path: p, text: null, blocked: new Set(), served: new Map() });
     await sealOrOpen();
     if (page !== mine) return;  // closed since, or opened once more
     createView(openLink);
@@ -81,9 +84,9 @@ function setupWeb({ reaches, openLink, mayGoOnline }) {
   fromPage('web-print', () => alive() && new Promise((resolve, reject) => view.webContents.print({ printBackground: true }, (ok, why) => (ok || /cancel/i.test(why) ? resolve(ok) : reject(new Error(why))))));
   fromPage('web-blur', () => win.webContents.focus());
   fromPage('web-allow', async (p) => {
-    const mine = page;
+    const mine = page, agreed = new Map(mine.served);
     if (p !== mine.path || !alive() || !(await mayGoOnline(p, [...mine.blocked])) || page !== mine || !alive()) return false;
-    allowed.add(p);
+    allowed.set(p, agreed);
     page.blocked.clear();
     await sealOrOpen();
     if (page === mine && alive()) view.webContents.reload();
@@ -109,19 +112,43 @@ function setupSession(reaches) {
   });
   ses.protocol.handle(SCHEME, async (request) => {
     const no = new Response('', { status: 404 });
+    const mine = page;
     const file = page.path && fileFor(request.url, page.path);
     if (!file) return no;
     const headers = { 'content-security-policy': POLICY, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' };
     if (file === page.path) {
-      if (page.text !== null) return new Response(page.text, { headers: { ...headers, 'content-type': 'text/html; charset=utf-8' } });
-      return new Response(await fs.readFile(file), { headers: { ...headers, 'content-type': 'text/html' } });
+      const { text } = mine, body = text ?? await fs.readFile(file);
+      if (!(await stillAgreed(mine, file, body))) return no;
+      return new Response(body, { headers: { ...headers, 'content-type': text === null ? 'text/html' : 'text/html; charset=utf-8' } });
     }
     if (!mayLoad(file, page.path) || !(await reaches(file))) return no;
     // A link beside the page may lead out of its folder.
     const [real, home] = await Promise.all([fs.realpath(file), fs.realpath(path.dirname(page.path))]).catch(() => []);
     if (!real || !real.startsWith(home.endsWith(path.sep) ? home : home + path.sep) || !(await fs.stat(real)).isFile()) return no;
+    if (/^text\/(javascript|css)$/.test(typeOf(file))) {
+      const body = await fs.readFile(real);
+      return (await stillAgreed(mine, file, body)) ? new Response(body, { headers: { ...headers, 'content-type': typeOf(file) } }) : no;
+    }
     return new Response(Readable.toWeb(createReadStream(real)), { headers: { ...headers, 'content-type': typeOf(file) } });
   });
+}
+
+// Takes the internet away before a page gets something other than what the user agreed to. Line endings don't count, as
+// the editor's differ from the file's. False if it's not to be served: another page is shown by now, or this one loads again.
+async function stillAgreed(mine, file, body) {
+  const hash = createHash('sha256').update(body.toString().replace(/^\ufeff|\r/g, '')).digest('hex');
+  if (page !== mine) return false;
+  mine.served.set(file, hash);
+  const agreed = allowed.get(mine.path);
+  if (!agreed) return true;
+  if (!agreed.has(file) && file !== mine.path) agreed.set(file, hash);  // loaded only now that it's online
+  if (agreed.get(file) === hash) return true;
+  allowed.delete(mine.path);
+  await sealOrOpen();
+  if (page !== mine) return false;
+  if (file === mine.path) return true;
+  if (alive()) view.webContents.reload();  // the rest of the page is already loading, and would hide that it's offline
+  return false;
 }
 
 // Without permission for the internet, everything goes to a proxy that isn't there. That also
@@ -189,7 +216,7 @@ function createView(openLink) {
 const load = () => view.webContents.loadURL(urlFor(page.path)).catch(() => {});
 
 function close() {
-  page = { path: null, text: null, blocked: new Set() };
+  page = { path: null, text: null, blocked: new Set(), served: new Map() };
   if (!alive()) return (view = null);
   if (view.webContents.isFocused()) win?.webContents.focus();
   win?.contentView.removeChildView(view);
