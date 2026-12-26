@@ -76,6 +76,9 @@ async function smallPage(page, viewport, width, height) {
   return blob;
 }
 
+// Whether a PDF is locked, which pdf-lib can't write to. doc: PDF.js's.
+const lockedPdf = (doc) => doc.getMetadata().then(({ info }) => Boolean(info.EncryptFilterName));
+
 // The pages of a PDF that isn't open, for the Pages view.
 async function readPages(bytes) {
   const task = startPdf(await loadPdf(), bytes);
@@ -86,9 +89,8 @@ async function readPages(bytes) {
       const page = await doc.getPage(i);
       pages.push({ page, viewport: page.getViewport({ scale: PT }) });
     }
-    const { info } = await doc.getMetadata();
     return {
-      locked: Boolean(info.EncryptFilterName),
+      locked: await lockedPdf(doc),
       sizes: pages.map(({ viewport }) => [viewport.width, viewport.height]),
       thumb: async (i, width, height) => {
         const blob = await smallPage(pages[i].page, pages[i].viewport, width, height);
@@ -331,6 +333,7 @@ async function drawPdf(pdfjs, task, host, rotation) {
   const view = {
     ensureText,
     thumb,
+    locked: () => lockedPdf(doc),
     texts,
     parts: () => views.map((v) => v.el),
     layerOf: (i) => views[i].layer,

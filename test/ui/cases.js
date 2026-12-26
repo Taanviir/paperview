@@ -1252,13 +1252,29 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       }
     },
 
+    'pages of a PDF that is locked are not there to edit': async () => {
+      // Two empty pages, with an owner's password and nothing allowed that changes them.
+      const locked = path.join(docs, 'locked.pdf');
+      fs.writeFileSync(locked, Buffer.from('JVBERi0xLjYKJb/3ov4KMSAwIG9iago8PCAvUGFnZXMgMiAwIFIgL1R5cGUgL0NhdGFsb2cgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL0NvdW50IDIgL0tpZHMgWyAzIDAgUiA0IDAgUiBdIC9UeXBlIC9QYWdlcyA+PgplbmRvYmoKMyAwIG9iago8PCAvQ29udGVudHMgNSAwIFIgL01lZGlhQm94IFsgMCAwIDIwMCAyMDAgXSAvUGFyZW50IDIgMCBSIC9SZXNvdXJjZXMgPDwgPj4gL1R5cGUgL1BhZ2UgPj4KZW5kb2JqCjQgMCBvYmoKPDwgL0NvbnRlbnRzIDYgMCBSIC9NZWRpYUJveCBbIDAgMCAyMDAgMjAwIF0gL1BhcmVudCAyIDAgUiAvUmVzb3VyY2VzIDw8ID4+IC9UeXBlIC9QYWdlID4+CmVuZG9iago1IDAgb2JqCjw8IC9MZW5ndGggMzIgL0ZpbHRlciAvRmxhdGVEZWNvZGUgPj4Kc3RyZWFtCvgzDfits8HMh20WE4Qu8Cehe2TdbscEAtd4SsI02JG4CmVuZHN0cmVhbQplbmRvYmoKNiAwIG9iago8PCAvTGVuZ3RoIDMyIC9GaWx0ZXIgL0ZsYXRlRGVjb2RlID4+CnN0cmVhbQoQjnhIM1YjR1mpvdOWccBAneKesBgwjeR1P8zobGBK2gplbmRzdHJlYW0KZW5kb2JqCjcgMCBvYmoKPDwgL0NGIDw8IC9TdGRDRiA8PCAvQXV0aEV2ZW50IC9Eb2NPcGVuIC9DRk0gL0FFU1YyIC9MZW5ndGggMTYgPj4gPj4gL0ZpbHRlciAvU3RhbmRhcmQgL0xlbmd0aCAxMjggL08gPDU2NmZhODczZWUzM2M3OTdjZDNiOTA0ZmRhZGY4MTRhZmEzNGRmOWEzOGY2ZWQ0MWI5ODRlMmM2ZGEyYWE2ZjU+IC9PRSA8PiAvUCAtMTAzNiAvUiA0IC9TdG1GIC9TdGRDRiAvU3RyRiAvU3RkQ0YgL1UgPDUwODE3NGMwZDkxODc3NWRkN2JjNDgwMzYxNGQxZmY5MDAyMTQ0Njk5MGI5ZTQxMTQwNzFhNGQ5MTA0OTg0YzE+IC9VRSA8PiAvViA0ID4+CmVuZG9iagp4cmVmCjAgOAowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMTUgMDAwMDAgbiAKMDAwMDAwMDA2NCAwMDAwMCBuIAowMDAwMDAwMTI5IDAwMDAwIG4gCjAwMDAwMDAyMzUgMDAwMDAgbiAKMDAwMDAwMDM0MSAwMDAwMCBuIAowMDAwMDAwNDQ0IDAwMDAwIG4gCjAwMDAwMDA1NDcgMDAwMDAgbiAKdHJhaWxlciA8PCAvUm9vdCAxIDAgUiAvU2l6ZSA4IC9JRCBbPDZkZWNkNmUyMzVjOGMxNjE5Y2EwOWU3MTc5ZGQyZjg0Pjw2ZGVjZDZlMjM1YzhjMTYxOWNhMDllNzE3OWRkMmY4ND5dIC9FbmNyeXB0IDcgMCBSID4+CnN0YXJ0eHJlZgo4NjMKJSVFT0YK', 'base64'));
+      try {
+        await main.js(`openPath(${JSON.stringify(locked)})`);
+        await showing('locked.pdf');
+        await more('#btn-pages');
+        await main.until("document.getElementById('toast').textContent === \"This PDF is locked against changes, so its pages can't be changed.\"");
+        assert.equal(await main.js('showing()'), 'file');
+      } finally {
+        await open('paper.pdf');
+        fs.rmSync(locked, { force: true });
+      }
+    },
+
     'pages of another PDF are added, and picked ones saved as a PDF of their own': async () => {
       const six = await sixPages();
       const before = fs.readFileSync(six), paper = fs.readFileSync(path.join(docs, 'paper.pdf'));
       const count = Number(await main.js(`readPages(new Uint8Array(${JSON.stringify([...paper])})).then((p) => { p.close(); return p.sizes.length; })`));
       const added = Array.from({ length: count }, (_v, i) => 7 + i);
       const bar = () => main.js("document.getElementById('pages-says').textContent");
-      const drawn = () => main.until("[...document.querySelectorAll('.page-thumb img')].every((i) => i.naturalWidth > 0)", 'a picture of each page');
+      const drawn = () => main.until("document.querySelector('.page-thumb') && [...document.querySelectorAll('.page-thumb img')].every((i) => i.naturalWidth > 0)", 'a picture of each page');
       try {
         await main.js(`openPath(${JSON.stringify(six)})`);
         await showing('six.pdf');
@@ -1278,6 +1294,21 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         assert.deepEqual(await left(), [1, 2, 3, 4, 5, 6]);
         assert(await main.js("document.getElementById('btn-save').hidden"));
 
+        // Added with nothing picked, they're gone after Ctrl+Z, and the keyboard is where it was.
+        await main.js("pickPage(1, 'only'); pickAllPages(false)");
+        await main.js(`addPdfs([${JSON.stringify(path.join(docs, 'paper.pdf'))}])`);
+        assert.deepEqual(await picked(), added.map((n) => n + count));
+        await main.key('Ctrl+z');
+        assert.deepEqual(await left(), [1, 2, 3, 4, 5, 6]);
+        assert.deepEqual(await main.js("[...document.querySelectorAll('.page-thumb[tabindex=\"0\"]')].map((el) => Number(el.dataset.index) + 1)"), [2], 'Tab reaches a page');
+        assert.equal(await main.js("document.activeElement.dataset.index"), '1');
+        await main.key('ArrowRight');
+        assert.deepEqual(await picked(), [3]);
+        await main.key('Escape');
+        await main.click(thumb(5), 8);
+        assert.deepEqual(await picked(), [3, 4, 5], 'Shift+click goes on from the last pick');
+        await main.key('Escape');
+
         // Something else than a PDF isn't added, nor opened.
         await main.drop(path.join(docs, 'notes.txt'), '#pages-grid');
         await main.until("document.getElementById('toast').textContent === 'Only PDFs can be added here.'");
@@ -1286,8 +1317,8 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         // As the Open panel hands it over: after the picked page. Then a page of each goes, and one is turned.
         await main.click(thumb(2));
         await main.js(`addPdfs([${JSON.stringify(path.join(docs, 'paper.pdf'))}])`);
-        const next = 6 + count + 1;
-        assert.deepEqual(await left(), [1, 2, ...added.map((n) => n + count), 3, 4, 5, 6]);
+        const next = 6 + 2 * count + 1;
+        assert.deepEqual(await left(), [1, 2, ...added.map((n) => n + 2 * count), 3, 4, 5, 6]);
         await main.key('Escape');
         assert.equal(await bar(), `${6 + count} pages, ${count} added`);
         await main.click(thumb(1));
