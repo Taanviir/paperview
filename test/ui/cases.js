@@ -1268,6 +1268,59 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       }
     },
 
+    'Add PDF asks for a PDF in the Open panel': async () => {
+      const six = await sixPages(), picker = await pageAt(/picker\/index\.html/);
+      const { BrowserWindow, dialog } = require('electron'), browse = dialog.showOpenDialog;
+      const view = BrowserWindow.getAllWindows().flatMap((w) => w.contentView.children).find((v) => v.webContents === picker.contents);
+      const total = () => main.js('pageTools.order.length');
+      const closed = async () => { for (let i = 0; view.getVisible(); i++) { assert(i < 300, 'the panel closes'); await wait(30); } };
+      const choice = (name) => `[...document.querySelectorAll('#list li')].find((li) => li.querySelector('.label')?.textContent === ${JSON.stringify(name)})`;
+      const ask = async () => {
+        await picker.js("$('path').value = ''; $('list').replaceChildren()");  // of the last time
+        await main.click('#pages-add');
+        await picker.until(choice('paper.pdf'), "the open file's folder");
+        assert(view.getVisible());
+      };
+      const added = async () => { await main.until('pageTools.order.length > 6', 'the added pages'); await closed(); };
+      try {
+        await main.js(`openPath(${JSON.stringify(six)})`);
+        await showing('six.pdf');
+        await more('#btn-pages');
+        await main.until('pageTools.on');
+
+        // Only PDFs, and folders on the way to them. The pages go after the picked one.
+        await main.click(thumb(2));
+        await ask();
+        assert(!await picker.js(choice('notes.txt')));
+        await picker.click(choice('paper.pdf'));
+        await added();
+        assert.deepEqual((await left()).slice(0, 3), [1, 2, 7]);
+        assert.equal(await main.js('baseName(state.path)'), 'six.pdf');
+        await main.key('Ctrl+z');
+
+        // Nothing else is taken, typed in full either, and Escape leaves the pages as they were.
+        await ask();
+        assert.equal(await picker.js(`window.api.pick(${JSON.stringify(path.join(docs, 'notes.txt'))})`), 'Pick a PDF.');
+        await picker.key('Escape');
+        await closed();
+        assert.equal(await total(), 6);
+        assert.equal(await main.js('showing()'), 'pages');
+
+        // Windows' own dialog, from the panel.
+        let filters;
+        dialog.showOpenDialog = async (_w, o) => { filters = o.filters; return { canceled: false, filePaths: [path.join(docs, 'paper.pdf')] }; };
+        await ask();
+        await picker.click('#browse-files');
+        await added();
+        assert.deepEqual(filters.map((f) => f.extensions), [['pdf']]);
+        await main.key('Ctrl+z');
+      } finally {
+        dialog.showOpenDialog = browse;
+        await open('paper.pdf');
+        fs.rmSync(six, { force: true });
+      }
+    },
+
     'pages of another PDF are added, and picked ones saved as a PDF of their own': async () => {
       const six = await sixPages();
       const before = fs.readFileSync(six), paper = fs.readFileSync(path.join(docs, 'paper.pdf'));
