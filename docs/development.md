@@ -74,7 +74,7 @@ Releases ship a zip, not a single-file portable exe. A single exe has to unpack 
 | `src/renderer/panel.js` | The panel with the comments. |
 | `src/renderer/comment-place.js` | Where a comment belongs after its file changed. Also used by the test. |
 | `src/history/` | Earlier versions of files. `store.js` keeps each content once, by its hash, and decides what goes; `main.js` decides when a version is kept and answers the page. |
-| `src/inside/` | Files inside others. `zip.js` reads zips, `main.js` copies what's opened from one, or from an email, to a folder in Windows' temporary files that goes when Paperview closes. |
+| `src/inside/` | Files inside others. `zip.js` reads zips, `main.js` copies what's opened from one, or from an email, to a folder of its own that goes when Paperview closes: in Windows' temporary files, or on Linux beside the settings, as other users can read `/tmp`. |
 | `src/renderer/sheet-bar.js`, `sheet-picks.js` | The bar with the sheets, and picking cells: totals, only some rows, a row at the side, and where a number comes from. |
 | `src/renderer/fonts.js` | The fonts files ask for, and what stands in for those that aren't on the PC. |
 | `src/renderer/holders.js`, `mail.mjs`, `heic-worker.js` | Drawing zips and emails, reading .eml and .msg, and turning iPhone photos into JPEG. |
