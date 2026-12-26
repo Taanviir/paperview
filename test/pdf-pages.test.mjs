@@ -1,4 +1,4 @@
-// Deleting, moving and turning pages of a PDF: the others stay as they were, and nothing of a
+// Deleting, moving, turning and adding pages of a PDF: the others stay as they were, and nothing of a
 // deleted page is left in the file: its text, notes, form fields, bookmarks or tags. Reads the saved PDF back
 // with pdf.js to check, and looks through every object in it.
 import assert from 'assert';
@@ -6,7 +6,7 @@ import { createRequire } from 'module';
 const require = createRequire(import.meta.url);
 const lib = require('pdf-lib');
 const { PDFDocument, PDFHexString, PDFName, PDFRawStream, PDFString, StandardFonts, decodePDFRawStream, degrees } = lib;
-const { arrangePages } = require('../src/renderer/pdf-pages.js');
+const { arrangePages, buildPdf } = require('../src/renderer/pdf-pages.js');
 const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
 pdfjs.GlobalWorkerOptions.workerSrc = new URL('../node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs', import.meta.url).href;
 
@@ -186,4 +186,71 @@ for (const word of WORDS) for (const what of ['text-' + word, 'typed-' + word, '
   assert.equal(await (await read(await arranged(bytes, [1, 0]))).getOpenAction(), null);
   assert(await (await read(await arranged(bytes, [0, 1], [90]))).getOpenAction());
   console.log('ok - it still opens at its first page');
+}
+
+// Three pages, with fields that go by the same names in each PDF, one of them on two pages; links from
+// the first page to the second, by a name, and to the third; and a hidden layer.
+async function part(who) {
+  const doc = await PDFDocument.create();
+  const { context, catalog } = doc;
+  const form = doc.getForm(), both = form.createTextField('both'), name = form.createTextField('name');
+  both.setText('both-' + who);
+  name.setText('name-' + who);
+  const pages = [1, 2, 3].map((n) => {
+    const page = doc.addPage([300, 400 + n]);
+    page.drawText(`${who}-${n}`, { x: 40, y: 300 });
+    page.node.set(N('StructParents'), context.obj(n));
+    if (n === 1) name.addToPage(page, { x: 40, y: 200, width: 100, height: 20 });
+    if (n !== 2) both.addToPage(page, { x: 40, y: 100, width: 100, height: 20 });
+    return page;
+  });
+  const link = (more) => pages[0].node.addAnnot(context.register(context.obj({ Type: 'Annot', Subtype: 'Link', Rect: [0, 0, 9, 9], ...more })));
+  link({ Dest: PDFString.of('second') });
+  link({ A: { S: 'GoTo', D: [pages[2].ref, 'Fit'] } });
+  catalog.set(N('Names'), context.obj({ Dests: { Names: [PDFString.of('second'), [pages[1].ref, 'Fit']] } }));
+  const layer = context.register(context.obj({ Type: 'OCG', Name: PDFString.of('layer-' + who) }));
+  catalog.set(N('OCProperties'), context.obj({ OCGs: [layer], D: { OFF: [layer], Order: [layer] } }));
+  return doc.save();
+}
+const build = async (files, pages) => (await buildPdf(lib, files, pages.map(([file, at, turn = 0]) => ({ file, at, turn })))).save();
+const boxesOf = async (pdf) => {
+  const out = [];
+  for (let i = 1; i <= pdf.numPages; i++) out.push((await (await pdf.getPage(i)).getAnnotations()).filter((a) => a.subtype === 'Widget').map((a) => `${a.fieldName}=${a.fieldValue}`).sort());
+  return out;
+};
+
+{
+  const [one, two] = [await part('one'), await part('two')];
+  const saved = await build([one, two], [[1, 0], [0, 0], [1, 1, 90], [0, 1], [0, 2], [1, 2]]);
+  const pdf = await read(saved);
+  assert.deepEqual(await wordsOf(pdf), ['two-1', 'one-1', 'two-2', 'one-2', 'one-3', 'two-3']);
+  assert.equal((await pdf.getPage(3)).rotate, 90);
+  assert.deepEqual(await boxesOf(pdf), [['both (2)=both-two', 'name (2)=name-two'], ['both=both-one', 'name=name-one'], [], [], ['both=both-one'], ['both (2)=both-two']], 'fields with one name stay apart');
+  // As another program finds them: in the form, where filling one in leaves the other.
+  const again = await PDFDocument.load(saved), form = again.getForm();
+  assert.deepEqual(form.getFields().map((f) => f.getName()).sort(), ['both', 'both (2)', 'name', 'name (2)']);
+  form.getTextField('both (2)').setText('changed');
+  assert.deepEqual((await boxesOf(await read(await again.save()))).flat(), ['both (2)=changed', 'name (2)=name-two', 'both=both-one', 'name=name-one', 'both=both-one', 'both (2)=changed']);
+  const linksOn = async (n) => Promise.all((await (await pdf.getPage(n)).getAnnotations()).filter((a) => a.subtype === 'Link').map(async (a) => pdf.getPageIndex((typeof a.dest === 'string' ? await pdf.getDestination(a.dest) : a.dest)[0])));
+  assert.deepEqual(await linksOn(1), [2, 5], 'links lead to the pages that came with them');
+  assert.deepEqual(await linksOn(2), [3, 4]);
+  const layers = await pdf.getOptionalContentConfig();
+  assert.deepEqual([...layers].map(([, g]) => [g.name, g.visible]), [['layer-one', false], ['layer-two', false]], 'hidden layers stay hidden');
+  const tagged = async (bytes) => (await insides(bytes)).match(/StructParents/g).length;
+  assert.equal(await tagged(saved), await tagged(one), 'only the first PDF\'s pages have their tags');
+  console.log('ok - pages of two PDFs go into one, with their fields, links and layers');
+}
+
+{
+  const [one, two] = [await part('one'), await part('two')];
+  const saved = await build([one, two], [[0, 0], [1, 2]]);
+  const inside = await insides(saved);
+  for (const what of ['one-2', 'one-3', 'two-1', 'two-2', 'name-two']) assert(!inside.includes(what), `${what} isn't in the file`);
+  for (const what of ['one-1', 'two-3', 'both-two']) assert(inside.includes(what), `${what} is`);
+  assert.deepEqual(await wordsOf(await read(await build([one, two], [[1, 1]]))), ['two-2'], 'none need be of the first');
+  // Into one without a form, and the same PDF twice.
+  const plain = await PDFDocument.create();
+  plain.addPage();
+  assert.deepEqual(await boxesOf(await read(await build([await plain.save(), one, one], [[0, 0], [1, 0], [2, 0]]))), [[], ['both=both-one', 'name=name-one'], ['both (2)=both-one', 'name (2)=name-one']]);
+  console.log('ok - of pages that weren\'t added, nothing comes along');
 }
