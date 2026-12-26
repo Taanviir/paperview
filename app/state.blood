@@ -295,6 +295,7 @@ pub enum Msg {
     History { ask: Past }
     /// Yes to what `Over.Sure` asks.
     Sure
+    SwitchUpdates
     ReplaceText { text: str }
     ReplaceOne
     ReplaceAll
@@ -454,6 +455,8 @@ pub struct State {
     /// Earlier versions are kept, and those of the file they were last asked for, with when each was saved.
     pub history: bool = false
     pub versions: Vec<(KeptAt, str)> = []
+    /// New versions of Paperview are looked for and fetched without being asked.
+    pub auto_update: bool = false
     /// The edit the page beside the text was last shown at.
     pub web_rev: u64 = 0
     /// A page started before the window was, until that file's opened.
@@ -992,6 +995,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PackStep { down } => pack_step(mut s, down)
         .History { ask } => past(mut s, ask)
         .Sure => { if s.over is .Sure(q) { let what = q.then; s.over = .None; s.todo.push(.History { ask: what }) } }
+        .SwitchUpdates => { s.auto_update = !s.auto_update; if s.auto_update { s.todo.push(.UpdateAsk) } }
         .PackOpen { row } => { if std.mem.take(mut s.pack) is .Some(p) { p.on = row; s.pack = .Some(move p); s.todo.push(.PackOpen { row: row }) } }
         .Scroll { dy } => { if s.table.is_some() { slide(mut s, 0.0, dy) } else { s.scroll += dy; settle(mut s) } }
         .PageTurn { down } => {

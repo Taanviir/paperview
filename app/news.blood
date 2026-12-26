@@ -67,6 +67,7 @@ pub fn newest(list: str) -> Option<Option<Found>> {
 pub struct Updater {
     pub installed: bool = false
     priv next: i64 = 0
+    priv asked: bool = false
     priv busy: bool = false
     priv found: Option<Found> = .None
 }
@@ -74,8 +75,8 @@ pub struct Updater {
 pub fn list_file() -> str needs { std.sys.Env } { join(home(), "releases.json") }
 pub fn setup_file() -> str needs { std.sys.Env } { join(join(home(), "update"), SETUP_FILE) }
 
-/// Asks again now, unless it's at it.
-pub fn Updater.ask(mut u: Updater) { u.next = 0 }
+/// Asks again now, unless it's at it. By itself it only does so once the user has agreed to that.
+pub fn Updater.ask(mut u: Updater) { u.next = 0; u.asked = true }
 
 pub fn Updater.step(mut u: Updater, mut s: State, now: i64) needs { std.sys.Env, std.sys.Fs, winshell.Host } {
     if u.busy {
@@ -105,7 +106,8 @@ pub fn Updater.step(mut u: Updater, mut s: State, now: i64) needs { std.sys.Env,
         return
     }
     // The voice comes the same way, one download at a time.
-    if s.update is .Ready { .. } || now < u.next || s.aloud.is_some() { return }
+    if s.update is .Ready { .. } || now < u.next || s.aloud.is_some() || !u.asked && !(s.auto_update && u.installed) { return }
+    u.asked = false
     u.next = now + EVERY
     u.found = .None
     let here: Option<()> = try std.sys.Fs.make_dir_all(home())
