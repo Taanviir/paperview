@@ -89,7 +89,7 @@ priv fn put(s: str, mut out: [u16]) -> bool {
 
 /// The spelling with which Windows takes a path as it is, at any length.
 priv fn exact_path(path: str) -> str {
-    if path.starts_with("\\\\?\\") { return path.clone() }
+    if path.starts_with("\\\\?\\") || path.starts_with("/") { return path.clone() }
     if path.starts_with("\\\\") { "\\\\?\\UNC\\${path[2..path.len()]}" } else { "\\\\?\\$path" }
 }
 
@@ -104,7 +104,7 @@ priv fn decide(about: u32, flags: u32, url: str, page: str, mut out: str) -> u32
         0 => on_request(url, page, flags & 1 != 0, mut out)
         1 => on_leave(url, page, flags & 1 != 0, flags & 2 != 0, mut out)
         2 => on_link(url, page, flags & 2 != 0, mut out)
-        3 => on_file(plain_path(url), if page.ends_with("\\") { page } else { "$page\\" }, flags & 1 != 0, mut out)
+        3 => on_file(plain_path(url), if page.ends_with("\\") || page.starts_with("/") { page } else { "$page\\" }, flags & 1 != 0, mut out)
         4 => on_key(flags & 0xffff, flags >> 16)
         _ => STOP
     }
@@ -134,13 +134,13 @@ priv fn hex(code: u32) -> str {
 priv fn reason(code: u32) -> str {
     match code {
         2 | 3 => "The file is no longer there."
-        5 => "Windows didn't allow the file to be read."
+        5 => "The file isn't allowed to be read."
         32 | 33 => "Another program is using the file."
         4 => "Too many pages are open."
         8 | 14 => "There isn't enough memory."
         267 => "That's a folder."
         0x80004002 => "Windows' browser engine, WebView2, is too old. Update Microsoft Edge."
-        _ => "Windows couldn't show the page (error ${hex(code)})."
+        _ => "The page couldn't be shown (error ${hex(code)})."
     }
 }
 
@@ -150,7 +150,7 @@ priv fn error_of(code: u32) -> Error {
         6 => .Closed
         21 => .NotReady
         1400 => .NoWindow
-        87 => .InvalidInput { message: "Windows doesn't take that." }
+        87 => .InvalidInput { message: "That can't be used here." }
         170 => .Failed { message: "A PDF is already being written." }
         _ => .Failed { message: reason(code) }
     }
@@ -161,7 +161,7 @@ priv fn done(code: u32) fails { Error } { if code != 0 { fail error_of(code) } }
 priv fn pdf_trouble(code: u32) -> str {
     match code {
         2 | 3 => "The folder for the PDF isn't there."
-        5 | 19 => "Windows didn't allow the PDF to be written there."
+        5 | 19 => "The PDF isn't allowed to be written there."
         32 | 33 => "Another program is using that PDF."
         39 | 112 => "There isn't room for the PDF there."
         _ => "The PDF couldn't be made (error ${hex(code)})."
