@@ -1,22 +1,26 @@
-// The Pages view: a PDF's pages as small pictures, to move, turn and delete. The open file stays as
-// it is until Save writes a copy, which pdf-pages.js puts together.
+// The Pages view: a PDF's pages as small pictures, to move, turn and delete, and to add those of other
+// PDFs to. The open file stays as it is until Save writes a copy, which pdf-pages.js puts together.
 
 const pageTools = {
   on: false,
-  order: [],          // the pages left, as they'll come; here and below, a page goes by its place in the file, from 0
+  files: [],          // the PDFs the pages are of, the open one first: { name, bytes, count, thumb, close }
+  pages: [],          // { file, at }, both from 0, for each page there is or was; below, one goes by its place in this list
+  order: [],          // the pages left, as they'll come
   turns: [],          // how far each is turned here, in degrees
   undo: [],           // the order, turns and picks before each change
   picked: new Set(),
   focus: 0,
   from: 0,            // where picking a range starts
-  els: [],
+  els: [],            // their pictures
+  watch: null,        // draws a picture once it's in view
   stop: null,         // ends the drawing of the pictures and frees them
 };
 const THUMB = { width: 150, height: 200 };
 
 // Something was done to the open file that a Save would keep.
 const notSaved = () => state.stamps.length > 0 || pagesChanged();
-const pagesChanged = () => pageTools.order.length < pageTools.els.length || pageTools.order.some((page, i) => page !== i) || pageTools.turns.some((turn) => turn);
+const ownPages = () => pageTools.files[0]?.count || 0;
+const pagesChanged = () => pageTools.order.length !== ownPages() || pageTools.order.some((page, i) => page !== i || pageTools.turns[page]);
 
 function openPages() {
   if (state.kind !== 'pdf' || showing() !== 'file') return;
@@ -24,11 +28,14 @@ function openPages() {
   const at = Math.max(0, pages().indexOf(visiblePage()));
   select(null);
   closeFind();
-  Object.assign(pageTools, { on: true, focus: at, from: at, order: pages().map((_p, i) => i), turns: pages().map(() => 0) });
+  Object.assign(pageTools, { on: true, focus: at, from: at });
   document.body.classList.add('paging');
   $('pages-view').hidden = false;
   viewer.inert = true;
-  drawThumbs();
+  startThumbs();
+  const sizes = pages().map((page) => [page.offsetWidth, page.offsetHeight]);
+  pageTools.order = addThumbs({ name: baseName(state.path), bytes: state.data, thumb: state.view.thumb, close: () => {} }, sizes);
+  pageTools.turns = sizes.map(() => 0);
   drawPages();
   drawComments();
   focusPage(at);
@@ -38,7 +45,8 @@ function endPages() {
   if (!pageTools.on) return;
   pageTools.stop();
   endDrag();
-  Object.assign(pageTools, { on: false, order: [], turns: [], undo: [], els: [], stop: null });
+  for (const file of pageTools.files) file.close();
+  Object.assign(pageTools, { on: false, files: [], pages: [], order: [], turns: [], undo: [], els: [], watch: null, stop: null });
   pageTools.picked.clear();
   document.body.classList.remove('paging');
   $('pages-view').hidden = true;
@@ -56,8 +64,7 @@ function closePages() {
 const thumbScale = (w, h) => Math.min(THUMB.width / w, THUMB.height / h);
 
 // Each picture is drawn once its page is in view, two at a time, and kept as a small PNG.
-function drawThumbs() {
-  const { view } = state;
+function startThumbs() {
   const waiting = new Set(), urls = [];
   let stopped = false, drawing = 0;
   async function next() {
@@ -67,7 +74,8 @@ function drawThumbs() {
     seen.unobserve(el);
     drawing++;
     try {
-      const blob = await view.thumb(pageTools.els.indexOf(el), THUMB.width * devicePixelRatio, THUMB.height * devicePixelRatio);
+      const { file, at } = pageTools.pages[el.dataset.index];
+      const blob = await pageTools.files[file].thumb(at, THUMB.width * devicePixelRatio, THUMB.height * devicePixelRatio);
       if (stopped) return;
       urls.push(URL.createObjectURL(blob));
       el.querySelector('img').src = urls.at(-1);
@@ -84,22 +92,7 @@ function drawThumbs() {
     next();
   }, { root: $('pages-grid'), rootMargin: '300px 0px' });
 
-  pageTools.els = pages().map((page, i) => {
-    const el = document.createElement('div');
-    el.className = 'page-thumb';
-    el.dataset.index = i;
-    el.setAttribute('role', 'option');
-    // The picture has its size before it's drawn, so nothing moves as they come in.
-    const k = thumbScale(page.offsetWidth, page.offsetHeight);
-    const img = Object.assign(document.createElement('img'), { alt: '', width: Math.round(page.offsetWidth * k), height: Math.round(page.offsetHeight * k), draggable: false });
-    const frame = document.createElement('div');
-    frame.className = 'frame';
-    frame.append(img);
-    el.append(frame, document.createElement('span'));
-    return el;
-  });
-  $('pages-grid').replaceChildren(...pageTools.els);
-  pageTools.els.forEach((el) => seen.observe(el));
+  pageTools.watch = (el) => seen.observe(el);
   pageTools.stop = () => {
     stopped = true;
     seen.disconnect();
@@ -107,9 +100,68 @@ function drawThumbs() {
   };
 }
 
+// Makes the pictures for the pages of a PDF, and returns the numbers these go by. sizes: [width, height] of each.
+function addThumbs(file, sizes) {
+  const { files, pages, els } = pageTools, first = pages.length;
+  files.push({ ...file, count: sizes.length });
+  sizes.forEach(([w, h], at) => {
+    const el = document.createElement('div');
+    el.className = 'page-thumb';
+    el.dataset.index = pages.length;
+    if (files.length > 1) el.title = file.name;
+    el.setAttribute('role', 'option');
+    // The picture has its size before it's drawn, so nothing moves as they come in.
+    const k = thumbScale(w, h);
+    const img = Object.assign(document.createElement('img'), { alt: '', width: Math.round(w * k), height: Math.round(h * k), draggable: false });
+    const frame = document.createElement('div');
+    frame.className = 'frame';
+    frame.append(img);
+    el.append(frame, document.createElement('span'));
+    pages.push({ file: files.length - 1, at });
+    els.push(el);
+    pageTools.watch(el);
+  });
+  return sizes.map((_size, at) => first + at);
+}
+
+// Puts all pages of other PDFs in, at a place in the order, else after the picked ones or at the end.
+async function addPdfs(paths, place = null) {
+  const { stop } = pageTools, added = [];
+  if (!stop) return;
+  const pdfs = paths.filter((p) => kindOf(p) === 'pdf');
+  if (pdfs.length < paths.length) toast('Only PDFs can be added here.', 4000);
+  for (const path of pdfs) {
+    const name = baseName(path);
+    let pdf = null, bytes;
+    try {
+      // Not readFile, after which this would be the open file.
+      bytes = (await busy(window.api.readAhead(path, Infinity)))?.data;
+      if (!bytes) throw new Error('It is no longer there.');
+      pdf = await busy(readPages(bytes));
+    } catch (e) {
+      console.warn(e);
+      toast(e.name === 'PasswordException' ? `"${name}" needs a password, so its pages can't be added.` : `Could not read "${name}".`, 5000);
+      continue;
+    }
+    // The view was closed meanwhile, or opened anew.
+    if (pageTools.stop !== stop) return pdf.close();
+    if (pdf.locked) {
+      pdf.close();
+      toast(`"${name}" is locked against changes, so its pages can't be added.`, 5000);
+      continue;
+    }
+    added.push(...addThumbs({ name, bytes, thumb: pdf.thumb, close: pdf.close }, pdf.sizes));
+  }
+  if (!added.length) return;
+  const { order, picked } = pageTools;
+  const last = order.findLastIndex((p) => picked.has(p));
+  const at = Math.min(place ?? (last < 0 ? order.length : last + 1), order.length);
+  changePages({ order: [...order.slice(0, at), ...added, ...order.slice(at)], picked: new Set(added) }, added[0]);
+}
+
 // The pages in their order, turned, with the numbers they'd have once saved, and what the bar offers.
 function drawPages() {
-  const { order, turns, picked, els } = pageTools, grid = $('pages-grid');
+  const { order, turns, picked, els } = pageTools, grid = $('pages-grid'), own = ownPages();
   // Put in again only if they moved, as that takes the keyboard from the page that has it.
   if (grid.childElementCount !== order.length || order.some((page, i) => grid.children[i] !== els[page])) grid.replaceChildren(...order.map((page) => els[page]));
   order.forEach((page, i) => {
@@ -120,9 +172,9 @@ function drawPages() {
     el.setAttribute('aria-label', `Page ${i + 1}` + (turn ? `, turned ${turn} degrees` : ''));
     img.style.transform = turn ? `rotate(${turn}deg) scale(${turn % 180 ? thumbScale(img.height, img.width) : 1})` : '';
   });
-  const count = (n) => (n === 1 ? '1 page' : `${n} pages`), gone = els.length - order.length;
-  $('pages-says').textContent = picked.size ? `${count(picked.size)} selected` : count(order.length) + (gone ? `, ${gone} deleted` : '');
-  for (const id of ['pages-left', 'pages-right', 'pages-delete']) $(id).disabled = !picked.size;
+  const count = (n) => (n === 1 ? '1 page' : `${n} pages`), extra = order.filter((p) => p >= own).length, gone = own - order.length + extra;
+  $('pages-says').textContent = picked.size ? `${count(picked.size)} selected` : count(order.length) + (extra ? `, ${extra} added` : '') + (gone ? `, ${gone} deleted` : '');
+  for (const id of ['pages-left', 'pages-right', 'pages-delete', 'pages-extract']) $(id).disabled = !picked.size;
   $('pages-undo').disabled = !pageTools.undo.length;
   updateTools();
 }
@@ -174,7 +226,9 @@ function deletePages() {
 function turnPicked(by) {
   const { picked, turns } = pageTools;
   if (!picked.size) return toast('Select the pages to turn first.');
-  changePages({ turns: turns.map((turn, p) => (picked.has(p) ? (turn + by + 360) % 360 : turn)) });
+  const now = [...turns];
+  for (const p of picked) now[p] = ((now[p] || 0) + by + 360) % 360;
+  changePages({ turns: now });
 }
 
 // Moves the picked pages, together, to after so many of the others.
@@ -207,7 +261,8 @@ function endDrag() {
   cancelAnimationFrame(pageDrag.frame);
   pageDrag = null;
   $('pages-grid').classList.remove('dragging');
-  for (const el of pageTools.els) el.classList.remove('dragged', 'drop-before', 'drop-after');
+  for (const el of pageTools.els) el.classList.remove('dragged');
+  markPlace(null);
 }
 
 // The place in the order nearest to the mouse: in the row it's on, by the middle of each page.
@@ -220,14 +275,20 @@ function placeAt(x, y) {
   return next ?? row.at(-1) + 1;
 }
 
-function showDrop() {
-  const { order, els } = pageTools, drag = pageDrag;
-  drag.place = placeAt(drag.x, drag.y);
+// The line at a place in the order, with the mouse at height y.
+function markPlace(place, y) {
+  const { order, els } = pageTools;
   for (const el of els) el.classList.remove('drop-before', 'drop-after');
+  if (place === null) return;
   // At the end of a row the line is beside its last page, not in the next row.
-  const before = els[order[drag.place]], after = els[order[drag.place - 1]];
-  const beside = !before || (after && before.offsetTop !== after.offsetTop && drag.y < before.getBoundingClientRect().top);
+  const before = els[order[place]], after = els[order[place - 1]];
+  const beside = !before || (after && before.offsetTop !== after.offsetTop && y < before.getBoundingClientRect().top);
   beside ? after.classList.add('drop-after') : before.classList.add('drop-before');
+}
+
+function showDrop() {
+  pageDrag.place = placeAt(pageDrag.x, pageDrag.y);
+  markPlace(pageDrag.place, pageDrag.y);
 }
 
 function scrollDrag() {
@@ -273,29 +334,59 @@ $('pages-grid').addEventListener('pointerup', () => {
 });
 $('pages-grid').addEventListener('pointercancel', endDrag);
 
+// PDFs dragged over from File Explorer or the sidebar go where the line is.
+$('pages-view').addEventListener('dragover', (e) => { if (dragsFiles(e)) markPlace(placeAt(e.clientX, e.clientY), e.clientY); });
+$('pages-view').addEventListener('dragleave', (e) => { if (!$('pages-view').contains(e.relatedTarget)) markPlace(null); });
+// Returns true if the files were dropped on this view.
+function dropOnPages(e, paths) {
+  markPlace(null);
+  if (!$('pages-view').contains(e.target)) return false;
+  addPdfs(paths, placeAt(e.clientX, e.clientY));
+  return true;
+}
+
 // ---------- saving, and keys ----------
 
-async function savePages() {
-  const { path, data, rotation } = state, { order } = pageTools;
-  if (!pagesChanged()) return toast('Nothing to save yet. Move, turn or delete a page first.');
-  const turns = pageTools.turns.map((turn) => turn + rotation);  // on top of the turn of the whole file
-  const target = await window.api.saveDialog(withoutExt(path) + ' (edited).pdf', 'pdf');
+// Asks for a name and writes these pages there. Returns the path, or nothing if that didn't happen.
+async function writePages(order, what) {
+  const { files, pages, turns } = pageTools, { path, rotation } = state;
+  // The open file can be turned as a whole too.
+  const list = order.map((p) => ({ ...pages[p], turn: (turns[p] || 0) + (pages[p].file ? 0 : rotation) }));
+  const target = await window.api.saveDialog(`${withoutExt(path)} (${what}).pdf`, 'pdf');
   if (!target) return;
   try {
     await busy((async () => {
       const lib = await import(NODE_MODULES + 'pdf-lib/dist/pdf-lib.esm.min.js');
-      const doc = await lib.PDFDocument.load(data, { updateMetadata: false });
-      PdfPages.arrangePages(lib, doc, order, turns);
+      const doc = await PdfPages.buildPdf(lib, files.map((file) => file.bytes), list);
       await window.api.writeFile(target, await doc.save());
     })());
+    return target;
   } catch (e) {
     console.error(e);
-    return toast(isLocked(e) ? 'This PDF is locked against changes, so its pages can\'t be changed.' : 'Saving failed: ' + e.message, 6000);
+    toast(isLocked(e) ? 'This PDF is locked against changes, so its pages can\'t be changed.' : 'Saving failed: ' + e.message, 6000);
   }
-  if (state.path !== path) return toast('Saved ' + baseName(target));
-  endPages();
-  await openPath(target, false, 0);  // the turn is saved in the file now
+}
+
+async function savePages() {
+  if (!pagesChanged()) return toast('Nothing to save yet. Move, turn, add or delete a page first.');
+  const { path } = state;
+  const target = await writePages(pageTools.order, 'edited');
+  if (!target) return;
+  if (state.path === path) {
+    endPages();
+    await openPath(target, false, 0);  // the turn is saved in the file now
+  }
   toast('Saved ' + baseName(target));
+}
+
+// The picked pages as a PDF of their own. Nothing changes here.
+async function extractPages() {
+  const { order, picked } = pageTools;
+  if (!picked.size) return;
+  const at = order.map((_p, i) => i).filter((i) => picked.has(order[i]));
+  const [a, b] = [at[0] + 1, at.at(-1) + 1];
+  const target = await writePages(at.map((i) => order[i]), a === b ? `page ${a}` : b - a === at.length - 1 ? `pages ${a}-${b}` : 'pages');
+  if (target) toast('Saved ' + baseName(target));
 }
 
 // Keys in the Pages view. Returns true when it used the key, or when the key acts on the
@@ -347,3 +438,6 @@ $('pages-right').onclick = () => turnPicked(90);
 $('pages-delete').onclick = deletePages;
 $('pages-undo').onclick = undoPages;
 $('pages-close').onclick = closePages;
+$('pages-add').onclick = () => window.api.showPicker(state.path, 'pages');
+$('pages-extract').onclick = extractPages;
+window.api.onAddPdf((path) => addPdfs([path]));

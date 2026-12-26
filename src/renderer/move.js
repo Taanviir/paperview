@@ -195,7 +195,7 @@ document.addEventListener('drop', (e) => {
   document.querySelector('.drop-on')?.classList.remove('drop-on');
   const ours = new Set(moving.dragged.splice(0));
   const paths = [...e.dataTransfer.files].map((f) => window.api.pathForFile(f)).filter(Boolean);
-  if (!paths.length) return;
+  if (!paths.length || dropOnPages(e, paths)) return;
   if (!paths.every((p) => ours.has(p))) return openAny(paths[0]);
   const dir = folderUnder(e.target);
   if (dir && !ours.has(dir)) moveFiles(paths, dir);

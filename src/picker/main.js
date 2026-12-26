@@ -6,12 +6,13 @@ const path = require('path');
 const fs = require('fs/promises');
 const { execFile } = require('child_process');
 const { knownFolders, readFolders } = require('./folders.js');
-const { KINDS, ALL_EXTS } = require('../renderer/file-types.js');
+const { KINDS, ALL_EXTS, kindOf } = require('../renderer/file-types.js');
 
 let view = null;
 let win = null;
 let loaded = null;
-let mode = 'open';  // or 'compare': a file to compare the open one with; 'move': a folder to move files to
+let browse = null;  // asks with the system's own dialog; false if nothing was picked
+let mode = 'open';  // or 'compare': a file to compare the open one with; 'move': a folder to move files to; 'pages': a PDF to add the pages of
 
 // isDoc: whether a file is worth listing. recent: the folders opened before,
 // newest first. pinned: the pinned ones. pick: called with the file or folder picked.
@@ -54,23 +55,27 @@ function setupPicker({ isDoc, recent, pinned, pick }) {
     const st = await fs.stat(p).catch(() => null);
     if (!st) return 'That is no longer there.';
     if (mode === 'compare' && !st.isFile()) return 'Pick a file to compare with.';
+    if (mode === 'pages' && !(st.isFile() && kindOf(p) === 'pdf')) return 'Pick a PDF.';
     if (mode === 'move' && !st.isDirectory()) return 'Pick a folder to move to.';
     hidePicker();
     pick(path.resolve(p), mode);  // without the slash that ends a typed folder
   });
-  handle('picker-browse', async (folder) => {
+  handle('picker-browse', async (folder) => { if (!(await browse(folder))) view.webContents.focus(); });
+  browse = async (folder, defaultPath) => {
     const r = await dialog.showOpenDialog(win, folder ? { properties: ['openDirectory'] } : {
+      defaultPath,
       properties: ['openFile'],
-      filters: [
+      filters: mode === 'pages' ? [{ name: KINDS.pdf.label, extensions: KINDS.pdf.exts }] : [
         { name: 'All files', extensions: ['*'] },
         { name: 'Documents and pictures', extensions: ALL_EXTS },
         ...Object.values(KINDS).map((k) => ({ name: k.label, extensions: k.exts })),
       ],
     });
-    if (r.canceled) return view.webContents.focus();
+    if (r.canceled) return false;
     hidePicker();
     pick(r.filePaths[0], mode);
-  });
+    return true;
+  };
   handle('picker-close', hidePicker);
 }
 
@@ -94,16 +99,18 @@ function createView(parent) {
   load();
 }
 
-// start: the folder to show first; in Compare, the open file.
+// start: the folder to show first; in Compare and for adding pages, the open file.
 async function showPicker(start, how, count) {
-  mode = ['compare', 'move'].includes(how) ? how : 'open';
+  mode = ['compare', 'move', 'pages'].includes(how) ? how : 'open';
   start = typeof start === 'string' ? start : '';
+  // The panel only knows Windows' paths, and those of WSL.
+  if (mode === 'pages' && process.platform !== 'win32') return void (await browse(false, path.dirname(start)));
   const twins = mode === 'compare' ? await sameNameNearby(start) : [];
   await loaded;
   win.contentView.addChildView(view);  // over the editor, if that came later
   view.setVisible(true);
   view.webContents.focus();
-  view.webContents.send('picker-show', mode === 'compare' ? path.dirname(start) : start, mode, twins, Number(count) || 1);
+  view.webContents.send('picker-show', ['compare', 'pages'].includes(mode) ? path.dirname(start) : start, mode, twins, Number(count) || 1);
 }
 
 // Files with the same name in the folders beside this one's, such as before\report.docx

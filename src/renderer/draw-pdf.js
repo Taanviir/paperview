@@ -41,9 +41,8 @@ const MAX_CANVAS_PIXELS = 24e6;  // an A4 page at 400% on a 125% screen
 // Out of view, the last few stay drawn, as in PDF.js's own viewer.
 // The text layer on top makes the text selectable.
 const KEPT_PAGES = 10, KEPT_PIXELS = 40e6;
-async function renderPdf(bytes, host, _path, rotation) {
-  const pdfjs = await loadPdf();
-  const task = pdfjs.getDocument({
+const startPdf = (pdfjs, bytes) =>
+  pdfjs.getDocument({
     data: bytes.slice(),  // the worker takes ownership of what it's given; state.data is saved later
     cMapUrl: NODE_MODULES + 'pdfjs-dist/cmaps/',
     standardFontDataUrl: NODE_MODULES + 'pdfjs-dist/standard_fonts/',
@@ -52,8 +51,52 @@ async function renderPdf(bytes, host, _path, rotation) {
     isEvalSupported: false,
     enableXfa: false,
   });
+
+async function renderPdf(bytes, host, _path, rotation) {
+  const pdfjs = await loadPdf();
+  const task = startPdf(pdfjs, bytes);
   try {
     return await drawPdf(pdfjs, task, host, rotation);
+  } catch (e) {
+    task.destroy();
+    throw e;
+  }
+}
+
+// A page as a small PNG that fits in width by height, for the Pages view.
+async function smallPage(page, viewport, width, height) {
+  const k = Math.min(width / viewport.width, height / viewport.height);
+  const vp = page.getViewport({ scale: PT * k, rotation: viewport.rotation });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(vp.width);
+  canvas.height = Math.round(vp.height);
+  await page.render({ canvas, viewport: vp }).promise;
+  const blob = await new Promise((r) => canvas.toBlob(r));
+  canvas.width = canvas.height = 0;  // frees its memory now
+  return blob;
+}
+
+// The pages of a PDF that isn't open, for the Pages view.
+async function readPages(bytes) {
+  const task = startPdf(await loadPdf(), bytes);
+  try {
+    const doc = await task.promise;
+    const pages = [];
+    for (let i = 1; i <= doc.numPages; i++) {
+      const page = await doc.getPage(i);
+      pages.push({ page, viewport: page.getViewport({ scale: PT }) });
+    }
+    const { info } = await doc.getMetadata();
+    return {
+      locked: Boolean(info.EncryptFilterName),
+      sizes: pages.map(({ viewport }) => [viewport.width, viewport.height]),
+      thumb: async (i, width, height) => {
+        const blob = await smallPage(pages[i].page, pages[i].viewport, width, height);
+        pages[i].page.cleanup();
+        return blob;
+      },
+      close: () => task.destroy(),
+    };
   } catch (e) {
     task.destroy();
     throw e;
@@ -143,17 +186,9 @@ async function drawPdf(pdfjs, task, host, rotation) {
   }
   const atMost = (v, res) => Math.min(res, Math.sqrt(MAX_CANVAS_PIXELS / (v.viewport.width * v.viewport.height)));
 
-  // A page as a small PNG that fits in width by height, for the Pages view.
   async function thumb(i, width, height) {
     const v = views[i];
-    const k = Math.min(width / v.viewport.width, height / v.viewport.height);
-    const vp = v.page.getViewport({ scale: PT * k, rotation: v.viewport.rotation });
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.round(vp.width);
-    canvas.height = Math.round(vp.height);
-    await v.page.render({ canvas, viewport: vp }).promise;
-    const blob = await new Promise((r) => canvas.toBlob(r));
-    free(canvas);
+    const blob = await smallPage(v.page, v.viewport, width, height);
     if (!closed && !near.has(v) && !drawn.has(v)) v.page.cleanup();
     return blob;
   }
