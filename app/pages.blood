@@ -1,0 +1,524 @@
+/// A PDF's pages as small pictures, to move, turn and delete, and to add those of other PDFs to. The open file
+/// stays as it is until Save writes a copy.
+namespace paperview
+
+/// A PDF the pages are of, the open one first, with its size and time when it was read.
+pub struct PageFile { pub path: str, pub count: u64, pub seen: str }
+
+/// A page there is or was. Everything else names it by its place in `Pages.all`.
+pub struct Thumb {
+    pub file: u64
+    /// Its place in that file.
+    pub at: u64
+    /// Its size as it is in the file, in points.
+    pub w: f32
+    pub h: f32
+    pub image: ui.ImageId = ui.ImageId.none()
+    /// The quarters `image` is turned by, and those it was last asked for with.
+    pub drawn: u64 = 9
+    pub asked: u64 = 9
+}
+
+/// What Undo goes back to.
+@derive(Eq, Show)
+pub struct Laid {
+    /// The pages left, as they'll come.
+    pub order: Vec<u64> = []
+    /// How far each of `Pages.all` is turned here, in quarters.
+    pub turns: Vec<u64> = []
+    pub picked: Vec<u64> = []
+    pub focus: u64 = 0
+    /// Where a run of them starts.
+    pub from: u64 = 0
+}
+
+pub struct Pages {
+    pub files: Vec<PageFile> = []
+    pub all: Vec<Thumb> = []
+    pub now: Laid = Laid {}
+    pub undo: Vec<Laid> = []
+    pub redo: Vec<Laid> = []
+    pub scroll: f32 = 0.0
+    pub drag: Option<PageDrag> = .None
+    /// The press has done its work, so the click that comes with letting go does nothing.
+    pub pressed: bool = false
+}
+
+/// A press on a page, from the view's top left. It moves the page once the mouse has.
+@derive(Copy)
+pub struct PageDrag { pub page: u64, pub from_x: f32, pub from_y: f32, pub x: f32, pub y: f32, pub moving: bool = false }
+
+@derive(Copy, Eq)
+pub enum PageAct {
+    Turn { by: u64 }
+    Delete
+    Undo
+    Redo
+    /// Of all of them, or none.
+    All { on: bool }
+    Step { by: i64, run: bool }
+    Row { down: bool, run: bool }
+    End { last: bool, run: bool }
+    /// Takes the page the keyboard is on in or out.
+    Mark
+    Shift { on: bool }
+    Pick { page: u64 }
+    /// The mouse, from the view's top left.
+    Down { x: f32, y: f32, ctrl: bool, shift: bool }
+    Move { x: f32, y: f32 }
+    Up
+    Wheel { dy: f32 }
+    /// While a page is held near the top or bottom.
+    Creep
+    Add
+    Browse
+    Extract
+    Shut
+}
+
+pub const SHEET_W: f32 = 170.0
+pub const SHEET_H: f32 = 238.0
+priv const SHEET_GAP: f32 = 10.0
+priv const PIC_W: f32 = 150.0
+priv const PIC_H: f32 = 200.0
+
+/// Whether there's something for Save to keep.
+pub fn pages_changed(p: Pages) -> bool {
+    if p.files.is_empty() || p.now.order.len() != p.files[0].count { return true }
+    for i in 0..p.now.order.len() { if p.now.order[i] != i || p.now.turns[i] != 0 { return true } }
+    false
+}
+
+pub fn new_pages(s: State) -> Pages {
+    let p = Pages { files: [PageFile { path: s.path.clone(), count: s.leaves.len(), seen: s.seen.clone() }] }
+    // The open file can be turned as a whole, and shows here as it does there.
+    for i in 0..s.leaves.len() {
+        let l = s.leaves[i]
+        p.all.push(Thumb { file: 0, at: i, w: if s.turn % 2 == 0 { l.w } else { l.h }, h: if s.turn % 2 == 0 { l.h } else { l.w } })
+        p.now.order.push(i)
+        p.now.turns.push(0)
+    }
+    let on = if s.leaves.is_empty() { 0 } else { middle_page(s) }
+    p.now.focus = on
+    p.now.from = on
+    p
+}
+
+/// The quarters a page is shown turned by.
+pub fn turn_of(s: State, p: Pages, page: u64) -> u64 { (p.now.turns[page] + (if p.all[page].file == 0 { s.turn } else { 0 })) % 4 }
+
+/// The size of a page's picture in its place.
+pub fn sheet_size(s: State, p: Pages, page: u64) -> (f32, f32) {
+    let t = p.all[page]
+    let flat = turn_of(s, p, page) % 2 == 1
+    let (w, h) = if flat { (t.h, t.w) } else { (t.w, t.h) }
+    let k = std.f32.min(PIC_W / std.f32.max(w, 1.0), PIC_H / std.f32.max(h, 1.0))
+    // An even number of pixels, so in the middle of its place it still starts on a whole one.
+    (std.f32.max(snap(s, w * k / 2.0) * 2.0, 2.0), std.f32.max(snap(s, h * k / 2.0) * 2.0, 2.0))
+}
+
+pub fn sheets_across(s: State) -> u64 {
+    let n = (viewer_w(s) - 2.0 * MARGIN + SHEET_GAP) / (SHEET_W + SHEET_GAP)
+    if n < 1.0 { 1 } else { n.to_u64() }
+}
+
+pub fn sheets_left(s: State) -> f32 { snap(s, (viewer_w(s) - sheets_across(s).to_f32() * (SHEET_W + SHEET_GAP) + SHEET_GAP) / 2.0) }
+
+pub fn sheets_h(s: State, p: Pages) -> f32 {
+    let n = sheets_across(s)
+    2.0 * MARGIN + ((p.now.order.len() + n - 1) / n).to_f32() * (SHEET_H + SHEET_GAP) + DOCK_ROOM
+}
+
+/// The rows in view, first and one past the last.
+pub fn sheet_rows(s: State, p: Pages) -> (u64, u64) {
+    let n = sheets_across(s)
+    let all = (p.now.order.len() + n - 1) / n
+    let first = std.f32.max((p.scroll - MARGIN) / (SHEET_H + SHEET_GAP), 0.0).to_u64()
+    let end = ((p.scroll + viewer_h(s) - MARGIN) / (SHEET_H + SHEET_GAP)).to_u64() + 1
+    (std.num.min(first, all), std.num.min(end, all))
+}
+
+pub fn settle_pages(s: State, mut p: Pages) {
+    let most = sheets_h(s, p) - viewer_h(s)
+    if p.scroll > most { p.scroll = most }
+    if !(p.scroll > 0.0) { p.scroll = 0.0 }
+}
+
+fn spot(all: Vec<u64>, x: u64) -> Option<u64> { all.find_index({ y => y == x }) }
+
+/// Brings a page into view.
+pub fn show_sheet(s: State, mut p: Pages, page: u64) {
+    let .Some(i) = spot(p.now.order, page) else { return }
+    let y = MARGIN + (i / sheets_across(s)).to_f32() * (SHEET_H + SHEET_GAP)
+    if y < p.scroll + 8.0 { p.scroll = y - 8.0 }
+    if y + SHEET_H + 8.0 > p.scroll + viewer_h(s) - DOCK_ROOM { p.scroll = y + SHEET_H + 8.0 - viewer_h(s) + DOCK_ROOM }
+    settle_pages(s, mut p)
+}
+
+/// The page at a point of the view.
+pub fn sheet_at(s: State, p: Pages, x: f32, y: f32) -> Option<u64> {
+    let across = x - sheets_left(s)
+    let down = y + p.scroll - MARGIN
+    if across < 0.0 || down < 0.0 { return .None }
+    let c = (across / (SHEET_W + SHEET_GAP)).to_u64()
+    let r = (down / (SHEET_H + SHEET_GAP)).to_u64()
+    if c >= sheets_across(s) || across - c.to_f32() * (SHEET_W + SHEET_GAP) > SHEET_W || down - r.to_f32() * (SHEET_H + SHEET_GAP) > SHEET_H { return .None }
+    let i = r * sheets_across(s) + c
+    if i < p.now.order.len() { .Some(p.now.order[i]) } else { .None }
+}
+
+/// The place in the order nearest to a point: in the row it's on, by the middle of each page. And the row and
+/// column its line goes before, as at the end of a row that's beside the last page there.
+pub fn place_near(s: State, p: Pages, x: f32, y: f32) -> (u64, u64, u64) {
+    let n = sheets_across(s)
+    let rows = (p.now.order.len() + n - 1) / n
+    if rows == 0 { return (0, 0, 0) }
+    let r = std.num.min(std.f32.max((y + p.scroll - MARGIN + SHEET_GAP / 2.0) / (SHEET_H + SHEET_GAP), 0.0).to_u64(), rows - 1)
+    let here = std.num.min(n, p.now.order.len() - r * n)
+    let c: u64 = 0
+    while c < here && x > sheets_left(s) + c.to_f32() * (SHEET_W + SHEET_GAP) + SHEET_W / 2.0 { c += 1 }
+    (r * n + c, r, c)
+}
+
+/// Where the line for what's being dragged goes, from the view's top left.
+pub fn drop_line(s: State, p: Pages) -> Option<(f32, f32)> {
+    let at: Option<(f32, f32)> = if p.drag is .Some(d) && d.moving { .Some((d.x, d.y)) } else { over_pages(s) }
+    let .Some((x, y)) = at else { return .None }
+    let (_, r, c) = place_near(s, p, x, y)
+    .Some((sheets_left(s) + c.to_f32() * (SHEET_W + SHEET_GAP) - SHEET_GAP / 2.0 - 1.5, MARGIN + r.to_f32() * (SHEET_H + SHEET_GAP) - p.scroll))
+}
+
+/// Where a file dragged from the list is over the pages.
+pub fn over_pages(s: State) -> Option<(f32, f32)> {
+    if s.arrange.is_none() || s.folder.is_some() || s.sheet != .None { return .None }
+    let .Some(d) = s.press else { return .None }
+    if !d.dragging || d.is_dir { return .None }
+    let x = d.to_x - side_room(s)
+    let y = d.to_y - (s.win_h - viewer_h(s))
+    if x < 0.0 || y < 0.0 || x > viewer_w(s) { .None } else { .Some((x, y)) }
+}
+
+/// Makes a change, which Undo takes back whole.
+fn Pages.change(mut p: Pages, move to: Laid) {
+    p.undo.push(p.now.clone())
+    p.redo.clear()
+    p.now = move to
+}
+
+/// 0: only this one. 1: this one too, or no longer. 2: all up to it from where the last pick was.
+fn Pages.pick(mut p: Pages, page: u64, how: u64) {
+    if how == 1 {
+        if spot(p.now.picked, page) is .Some(i) { let _ = p.now.picked.try_remove(i) } else { p.now.picked.push(page) }
+    } else {
+        let to = spot(p.now.order, page) ?? 0
+        let from = if how == 2 { spot(p.now.order, p.now.from) ?? to } else { to }
+        p.now.picked.clear()
+        for i in std.num.min(from, to)..=std.num.max(from, to) { p.now.picked.push(p.now.order[i]) }
+    }
+    if how != 2 { p.now.from = page }
+    p.now.focus = page
+}
+
+/// Moves the picked pages, together, to after so many of the others.
+fn Pages.shift(mut p: Pages, after: i64) {
+    let rest: Vec<u64> = []
+    let moved: Vec<u64> = []
+    for x in p.now.order { if p.now.picked.contains(x) { moved.push(x) } else { rest.push(x) } }
+    if moved.is_empty() { return }
+    let at = std.num.clamp(after, 0i64, rest.len().to_i64()).to_u64()
+    let order: Vec<u64> = []
+    for i in 0..rest.len() { if i == at { for m in moved { order.push(m) } }; order.push(rest[i]) }
+    if at == rest.len() { for m in moved { order.push(m) } }
+    if order == p.now.order { return }
+    p.change(Laid { order: move order, focus: moved[0], from: moved[0], ..p.now.clone() })
+}
+
+/// How many pages that aren't picked come before a place in the order.
+fn Pages.others_before(p: Pages, place: u64) -> i64 {
+    let n: i64 = 0
+    for i in 0..std.num.min(place, p.now.order.len()) { if !p.now.picked.contains(p.now.order[i]) { n += 1 } }
+    n
+}
+
+/// Puts the pages of another PDF in: at a place in the order, else after the picked ones or at the end.
+pub fn Pages.add(mut p: Pages, move file: PageFile, sizes: Vec<(f32, f32)>, place: Option<u64>) {
+    let first = p.all.len()
+    let to = p.now.clone()
+    for i in 0..sizes.len() { p.all.push(Thumb { file: p.files.len(), at: i, w: sizes[i].0, h: sizes[i].1 }); to.turns.push(0) }
+    p.files.push(move file)
+    let at = p.now.order.len()
+    if p.now.picked.len() > 0 { for i in 0..p.now.order.len() { if p.now.picked.contains(p.now.order[i]) { at = i + 1 } } }
+    at = std.num.min(place ?? at, p.now.order.len())
+    to.picked.clear()
+    let order: Vec<u64> = [p.now.order[i] for i in 0..at]
+    for i in 0..sizes.len() { order.push(first + i); to.picked.push(first + i) }
+    for i in at..p.now.order.len() { order.push(p.now.order[i]) }
+    to.order = move order
+    to.focus = first
+    to.from = first
+    // Earlier steps know nothing of these pages, and don't have to.
+    for u in mut p.undo { while u.turns.len() < p.all.len() { u.turns.push(0) } }
+    while p.now.turns.len() < p.all.len() { p.now.turns.push(0) }
+    p.change(move to)
+}
+
+/// What Save writes: all the pages left, or the picked ones.
+pub fn Pages.takes(p: Pages, turn: u64, some: bool) -> Vec<pdfsave.Take> {
+    let out: Vec<pdfsave.Take> = []
+    for x in p.now.order {
+        if some && !p.now.picked.contains(x) { continue }
+        let t = p.all[x]
+        out.push(pdfsave.Take { file: t.file, at: t.at, turn: (p.now.turns[x] + (if t.file == 0 { turn } else { 0 })) % 4 })
+    }
+    out
+}
+
+/// What a copy is called after: "edited", or the pages that are in it.
+pub fn Pages.word(p: Pages, some: bool) -> str {
+    if !some { return "(edited)" }
+    let at: Vec<u64> = []
+    for i in 0..p.now.order.len() { if p.now.picked.contains(p.now.order[i]) { at.push(i + 1) } }
+    if at.is_empty() { return "(pages)" }
+    let (a, b) = (at[0], at[at.len() - 1])
+    if a == b { "(page $a)" } else if b - a == at.len() - 1 { "(pages $a-$b)" } else { "(pages)" }
+}
+
+priv fn few(n: u64) -> str { if n == 1 { "1 page" } else { "$n pages" } }
+
+/// What's here, for the toolbar.
+pub fn Pages.says(p: Pages) -> str {
+    if p.now.picked.len() > 0 { return "${few(p.now.picked.len())} selected" }
+    let more: u64 = 0
+    for x in p.now.order { if p.all[x].file > 0 { more += 1 } }
+    let gone = p.files[0].count + more - p.now.order.len()
+    let out = few(p.now.order.len())
+    if more > 0 { out.push(", $more added") }
+    if gone > 0 { out.push(", $gone deleted") }
+    out
+}
+
+pub fn pages_act(mut s: State, act: PageAct) {
+    // The toolbar changes under the mouse, and a tip would stay for a button that's gone.
+    if !(act is .Move { .. }) && act != .Creep { s.tip = .None }
+    let .Some(p) = std.mem.take(mut s.arrange) else { return }
+    match act {
+        .Turn { by } => {
+            if p.now.picked.is_empty() { s.toast = "Select the pages to turn first." }
+            else {
+                let to = p.now.clone()
+                for x in p.now.picked { to.turns[x] = (to.turns[x] + by) % 4 }
+                p.change(move to)
+            }
+        }
+        .Delete => {
+            if p.now.picked.len() == p.now.order.len() { s.toast = "A PDF needs at least one page." }
+            else if p.now.picked.len() > 0 {
+                let left: Vec<u64> = []
+                let next: Option<u64> = .None
+                for x in p.now.order {
+                    if p.now.picked.contains(x) { next = .None } else { left.push(x); if next.is_none() { next = .Some(x) } }
+                }
+                let on = next ?? left[left.len() - 1]
+                p.change(Laid { order: move left, picked: [], focus: on, from: on, ..p.now.clone() })
+                show_sheet(s, mut p, on)
+            }
+        }
+        .Undo => { if p.undo.try_pop() is .Some(was) { p.redo.push(p.now.clone()); p.now = was; let on = p.now.focus; show_sheet(s, mut p, on) } }
+        .Redo => { if p.redo.try_pop() is .Some(was) { p.undo.push(p.now.clone()); p.now = was; let on = p.now.focus; show_sheet(s, mut p, on) } }
+        .All { on } => p.now.picked = if on { p.now.order.clone() } else { [] }
+        .Step { by, run } => {
+            let at = (spot(p.now.order, p.now.focus) ?? 0).to_i64() + by
+            let to = p.now.order[std.num.clamp(at, 0i64, p.now.order.len().to_i64() - 1).to_u64()]
+            p.pick(to, if run { 2 } else { 0 })
+            show_sheet(s, mut p, to)
+        }
+        .Row { down, run } => { let n = sheets_across(s).to_i64(); s.arrange = .Some(move p); pages_act(mut s, .Step { by: if down { n } else { -n }, run: run }); return }
+        .End { last, run } => { let n = p.now.order.len().to_i64(); s.arrange = .Some(move p); pages_act(mut s, .Step { by: if last { n } else { -n }, run: run }); return }
+        .Mark => { let on = p.now.focus; p.pick(on, 1) }
+        .Pick { page } => { if !p.pressed { p.pick(page, 0) }; p.pressed = false }
+        .Shift { on } => {
+            if p.now.picked.is_empty() { let x = p.now.focus; p.pick(x, 0) }
+            let first: u64 = 0
+            while first < p.now.order.len() && !p.now.picked.contains(p.now.order[first]) { first += 1 }
+            let to = p.others_before(first) + (if on { 1 } else { -1 })
+            p.shift(to)
+            let x = p.now.focus
+            show_sheet(s, mut p, x)
+        }
+        .Down { x, y, ctrl, shift } => {
+            s.side_focus = false
+            p.drag = .None
+            p.pressed = ctrl || shift
+            match sheet_at(s, p, x, y) {
+                .Some(page) => if ctrl || shift { p.pick(page, if shift { 2 } else { 1 }) } else { p.drag = .Some(PageDrag { page: page, from_x: x, from_y: y, x: x, y: y }) }
+                .None => p.now.picked.clear()
+            }
+        }
+        .Move { x, y } => {
+            if p.drag is .Some(d) {
+                let now = PageDrag { x: x, y: y, ..d }
+                if !d.moving && ((x - d.from_x).abs() > 6.0 || (y - d.from_y).abs() > 6.0) {
+                    now.moving = true
+                    if !p.now.picked.contains(d.page) { p.pick(d.page, 0) }
+                }
+                p.drag = .Some(now)
+            }
+        }
+        .Up => {
+            if std.mem.take(mut p.drag) is .Some(d) {
+                p.pressed = d.moving
+                if d.moving { let to = p.others_before(place_near(s, p, d.x, d.y).0); p.shift(to) } else { p.pick(d.page, 0) }
+            }
+        }
+        .Creep => {
+            if p.drag is .Some(d) && d.moving {
+                let low = viewer_h(s) - DOCK_ROOM
+                let by = std.f32.min(d.y - 50.0, 0.0) + std.f32.max(d.y - low + 50.0, 0.0)
+                p.scroll += std.f32.clamp(by / 3.0, -18.0, 18.0)
+                settle_pages(s, mut p)
+            }
+        }
+        .Wheel { dy } => { p.scroll += dy; settle_pages(s, mut p) }
+        .Add => {
+            let q = start_quick(s.tree.root, s.tree.rules)
+            q.pdfs = true
+            q.without = s.path.clone()
+            for f in s.recent { if kind_of(f) == .Pdf && f != s.path { q.files.push(f.clone()) } }
+            q.lately = q.files.len()
+            q.pick()
+            s.quick = .Some(move q)
+        }
+        .Browse => { s.quick = .None; s.todo.push(.PagesBrowse) }
+        .Extract => { if p.now.picked.len() > 0 { s.todo.push(.PagesTake) } }
+        .Shut => s.todo.push(.PagesShut)
+    }
+    s.changed = pages_changed(p)
+    s.arrange = .Some(move p)
+}
+
+/// Lets go of a drag, then of what's picked, then leaves.
+pub fn escape_pages(mut s: State) {
+    if std.mem.take(mut s.arrange) is .Some(p) {
+        if p.drag.is_some() { p.drag = .None } else if p.now.picked.len() > 0 { p.now.picked.clear() } else { s.todo.push(.PagesShut) }
+        s.arrange = .Some(move p)
+    }
+}
+
+/// The next page whose picture is wanted: its place in `Pages.all`, and how it's turned.
+pub fn next_sheet(s: State, p: Pages) -> Option<(u64, u64)> {
+    let n = sheets_across(s)
+    let (first, end) = sheet_rows(s, p)
+    for i in first * n..std.num.min((end + 1) * n, p.now.order.len()) {
+        let x = p.now.order[i]
+        let turn = turn_of(s, p, x)
+        if p.all[x].asked != turn { return .Some((x, turn)) }
+    }
+    .None
+}
+
+pub fn pages_view(s: State, p: Pages, mut v: ui.View<Msg>, l: Look) {
+    let n = sheets_across(s)
+    let (first, end) = sheet_rows(s, p)
+    v.stack("pages", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(l.panel), clip_children: true }) }) { mut v =>
+        let at = ui.ListAt { first: first, end: end, anchor: first, top: snap(s, MARGIN + first.to_f32() * (SHEET_H + SHEET_GAP) - p.scroll), sticky: .None, count: (p.now.order.len() + n - 1) / n }
+        v.list("rows", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }, at) { mut v =>
+            for r in first..end {
+                v.row_ix(r, ui.Box { w: .Fill, h: .Fixed { pt: SHEET_H + SHEET_GAP }, gap: SHEET_GAP, pad: ui.Insets { left: sheets_left(s) } }) { mut v =>
+                    for i in r * n..std.num.min((r + 1) * n, p.now.order.len()) { sheet(s, p, i, mut v, l) }
+                }
+            }
+        }
+        if drop_line(s, p) is .Some((x, y)) {
+            v.row("drop", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: std.f32.max(y, 0.0) } }) { mut v =>
+                v.rect("line", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: SHEET_H + std.f32.min(y, 0.0) }, style: v.style(ui.Style { bg: .Some(l.accent), radius: 1.5 }) })
+            }
+        }
+        thumb(mut v, .Pages, viewer_w(s) - 4.0, 0.0, viewer_h(s), sheets_h(s, p), p.scroll, l)
+    }
+    v.on_input { move e => paged(s, e) }
+}
+
+/// The mouse on the pages.
+priv fn paged(s: State, e: ui.InputEvent) -> ui.Reply<Msg> {
+    let x = e.rect.x + e.x - side_room(s)
+    let y = e.rect.y + e.y - (s.win_h - viewer_h(s))
+    let held = match s.arrange { .Some(p) => p.drag.is_some(), .None => false }
+    match e.kind {
+        .Down { button: .Left, .. } => .Send(.Pages { act: .Down { x: x, y: y, ctrl: e.mods.cmd, shift: e.mods.shift } })
+        .Move => if held { .Send(.Pages { act: .Move { x: x, y: y } }) } else { .Pass }
+        .Up { .. } => if held { .Send(.Pages { act: .Up }) } else { .Pass }
+        .Wheel { dy, .. } => .Send(.Pages { act: .Wheel { dy: dy * WHEEL } })
+        _ => .Pass
+    }
+}
+
+priv fn sheet(s: State, p: Pages, i: u64, mut v: ui.View<Msg>, l: Look) {
+    let x = p.now.order[i]
+    let t = p.all[x]
+    let on = p.now.picked.contains(x)
+    let moving = match p.drag { .Some(d) => d.moving, .None => false }
+    let st = ui.Style {
+        bg: if on { .Some(l.sel_bg) } else { .None }
+        hover_bg: .Some(if on { l.sel_bg } else { l.hover })
+        border: if p.now.focus == x && !s.side_focus { .Some(l.accent) } else { .None }
+        border_w: if p.now.focus == x && !s.side_focus { 1.0 } else { 0.0 }
+        radius: 10.0
+        opacity: if on && moving { 0.45 } else { 1.0 }
+        clip_children: true
+    }
+    let turn = turn_of(s, p, x)
+    let (w, h) = sheet_size(s, p, x)
+    act_on(mut v, "", .Some(i), "Page ${i + 1}", .One { on: on }, true, ui.Box { w: .Fixed { pt: SHEET_W }, h: .Fixed { pt: SHEET_H }, align: .Center, gap: 5.0, pad: ui.Insets.xy(10.0, 9.0) }, st, .Pages { act: .Pick { page: x } }, true, { move e => paged(s, e) }) { mut v =>
+        v.row("top", ui.Box { h: .Fixed { pt: PIC_H }, align: .Center, justify: .Center }) { mut v =>
+            v.stack("sheet", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), shadow_blur: 7.0, shadow_dy: 1.0, shadow_alpha: 0.16 }) }) { mut v =>
+                if !t.image.is_none() && t.drawn == turn { v.image("t", ui.Size { w: w, h: h }, t.image) }
+            }
+        }
+        v.text("n", "${i + 1}", text_of_size(mut v, 12.0, if on { l.sel_fg } else { l.muted }))
+    }
+}
+
+priv fn say_page(act: PageAct) -> Msg { .Pages { act: act } }
+
+/// Whether the pages are what the window shows.
+pub fn pages_shown(s: State) -> bool { s.arrange.is_some() && s.folder.is_none() && s.sheet == .None && !presenting(s) }
+
+/// The keys of this view. What acts on the document under it, which is out of sight, does nothing here.
+pub fn pages_keys(s: State, mut v: ui.View<Msg>) {
+    let ctrl = ui.Mods { cmd: true }
+    let both = ui.Mods { cmd: true, shift: true }
+    v.key(.Escape, ui.Mods {}, .Escape)
+    v.key(.Char { ch: 's' }, ctrl, .Save)
+    v.key(.Char { ch: 'a' }, ctrl, say_page(.All { on: true }))
+    v.key(.Char { ch: 'z' }, ctrl, say_page(.Undo))
+    v.key(.Char { ch: 'z' }, both, say_page(.Redo))
+    v.key(.Char { ch: 'y' }, ctrl, say_page(.Redo))
+    v.key(.Char { ch: 'r' }, ctrl, say_page(.Turn { by: 1 }))
+    v.key(.Char { ch: 'r' }, both, say_page(.Turn { by: 3 }))
+    v.key(.Char { ch: 'b' }, ctrl, .Sidebar)
+    v.key(.Char { ch: 'p' }, ctrl, .QuickOpen)
+    v.key(.Char { ch: 'o' }, ctrl, .PanelOpen)
+    v.key(.Char { ch: 'w' }, ctrl, .CloseFile)
+    v.key(.Char { ch: ',' }, ctrl, .Settings)
+    v.key(.Tab, ctrl, .LastFile)
+    v.key(.F { n: 1 }, ui.Mods {}, .Keys)
+    if s.linux {
+        v.key(.Char { ch: 'q' }, ctrl, .Close)
+        v.key(.F { n: 11 }, ui.Mods {}, .FullScreen)
+    }
+    if s.side_focus { v.key(.Enter, ui.Mods {}, .Enter); side_keys(s, mut v); return }
+    for run in [false, true] {
+        let m = ui.Mods { shift: run }
+        v.key(.Left, m, say_page(.Step { by: -1, run: run }))
+        v.key(.Right, m, say_page(.Step { by: 1, run: run }))
+        v.key(.Up, m, say_page(.Row { down: false, run: run }))
+        v.key(.Down, m, say_page(.Row { down: true, run: run }))
+        v.key(.Home, m, say_page(.End { last: false, run: run }))
+        v.key(.End, m, say_page(.End { last: true, run: run }))
+    }
+    v.key(.Left, ui.Mods { opt: true }, say_page(.Shift { on: false }))
+    v.key(.Right, ui.Mods { opt: true }, say_page(.Shift { on: true }))
+    v.key(.Space, ui.Mods {}, say_page(.Mark))
+    v.key(.Delete, ui.Mods {}, say_page(.Delete))
+    v.key(.Backspace, ui.Mods {}, say_page(.Delete))
+}

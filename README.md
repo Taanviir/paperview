@@ -20,6 +20,7 @@ It's one 12 MB program without a browser inside. Web pages and emails are the ex
 - Edits text, code and Markdown, with the result beside the text.
 - Compares two versions of a file side by side, and shows what changed since the last Git commit. It can also keep earlier versions of your documents.
 - Reads documents aloud in English, on your PC.
+- Moves, turns, deletes and adds the pages of a PDF, and puts PDFs together. The original stays as it is.
 - Exports documents, slides, sheets, pictures and web pages as PDF.
 - Moves, renames, hides and deletes files, and pins the folders you use most.
 

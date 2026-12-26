@@ -1,0 +1,492 @@
+/// Putting a PDF's pages in another order, turning them, adding those of other PDFs, and taking some out
+/// with everything that belongs to them: their text, notes, form fields, bookmarks and tags.
+namespace pdfsave
+
+/// A page for the new file: which file it's in and its place there, both from 0, and how far to turn it, in
+/// quarters clockwise.
+@derive(Copy, Eq, Show)
+pub struct Take { pub file: u64, pub at: u64, pub turn: u64 = 0 }
+
+/// One PDF out of pages of several. The first file is the one the others are added to: its title, bookmarks and
+/// page numbers stay. `attachments` says whether the files attached to it as a whole come along.
+pub fn arrange(files: [Vec<u8>], pages: [Take], attachments: bool) -> Vec<u8> fails { Error } {
+    if pages.is_empty() { fail .NoPages }
+    if files.is_empty() { fail .NotPdf }
+    let g = read_open(files[0], 0)?
+    if !attachments {
+        let names = g.own(g.root, "Names")
+        g.put(names, "EmbeddedFiles", .Null)
+        g.put(g.root, "AF", .Null)
+        g.put(g.root, "Collection", .Null)
+    }
+    // Where each file's pages start among those of `g`.
+    let places: Vec<Vec<(u64, u64)>> = [[]]
+    for i in 1..files.len() {
+        let which: Vec<u64> = []
+        for p in pages { if p.file == i && !which.contains(p.at) { which.push(p.at) } }
+        which.sort()
+        let at: Vec<(u64, u64)> = []
+        if which.len() > 0 {
+            for k in 0..which.len() { at.push((which[k], g.pages.len() + k)) }
+            let other = read_open(files[i], g.base + g.things.len().to_u32())?
+            for k in which { if k >= other.pages.len() { fail .NoSuchPage { index: k } } }
+            append(mut g, move other, which)
+        }
+        places.push(move at)
+    }
+    let order: Vec<u64> = []
+    let turns = Vec.filled<u64>(g.pages.len(), 0)
+    for p in pages {
+        let at = p.at
+        if p.file > 0 {
+            if p.file >= places.len() { fail .NoSuchPage { index: p.at } }
+            for x in places[p.file] { if x.0 == p.at { at = x.1 } }
+        }
+        if at >= g.pages.len() || order.contains(at) { fail .NoSuchPage { index: p.at } }
+        order.push(at)
+        turns[at] = p.turn
+    }
+    let used = g.arrange(order, turns)
+    g.write(used)
+}
+
+/// Whether a PDF is locked against changes, even if it opens without a password.
+pub fn is_locked(f: pdfpage.File) -> bool { !(f.encrypt is .Null) }
+
+priv fn read_open(bytes: Vec<u8>, base: u32) -> Graph fails { Error } {
+    let got = try pdfpage.File.open(bytes.clone(), "")
+    match move got {
+        .Ok(f) => {
+            if is_locked(f) { fail .Locked }
+            Graph.read(mut f, base)
+        }
+        .Err(e) => fail match e {
+            .NotPdf => Error.NotPdf
+            .NeedsPassword | .WrongPassword => Error.Locked
+            .Unsupported { what } => Error.Unsupported { what: what.clone() }
+            .Damaged { what } => Error.Damaged { what: what.clone() }
+            .NoSuchPage { index } => Error.NoSuchPage { index }
+        }
+    }
+}
+
+/// The places links can lead to by name.
+struct Names { by_text: Map<str, Val> = Map.new() }
+
+fn Graph.names(g: Graph) -> Names {
+    let n = Names {}
+    let tree = g.look(g.key(g.root, "Names").find("Dests"))
+    for p in g.pairs(tree, "Names", 0) { if g.text(p.0) is .Some(t) { n.by_text.insert(t, p.1.clone()) } }
+    n
+}
+
+/// The pairs of a name tree or number tree, whose leaves hold them in one list: key, value, key, value.
+fn Graph.pairs(g: Graph, tree: Val, key: str, depth: u64) -> Vec<(Val, Val)> {
+    let out: Vec<(Val, Val)> = []
+    let node = g.look(tree)
+    if !(node is .Dict(_)) || depth > 40 { return out }
+    let list = g.items(node.find(key))
+    let i: u64 = 0
+    while i + 1 < list.len() { out.push((g.look(list[i]), list[i + 1].clone())); i += 2 }
+    for kid in g.items(node.find("Kids")) { for p in g.pairs(kid, key, depth + 1) { out.push((p.0.clone(), p.1.clone())) } }
+    out
+}
+
+/// Where a destination leads, which can go by a name: the page, then how to show it.
+fn Graph.place(g: Graph, names: Names, dest: Val) -> Vec<Val> {
+    let to = g.look(dest)
+    if to is .Name(b) { to = g.look(g.key(g.root, "Dests").find(std.text.from_utf8_lossy(b))) }
+    else if to is .Str(b) { to = match names.by_text.get_view(text_of(b)) { .Some(v) => g.look(v), .None => .Null } }
+    if to is .Dict(_) { to = g.look(to.find("D")) }
+    match to { .List(all) => all.clone(), _ => [] }
+}
+
+/// The page a destination leads to, by its number, or 0.
+fn Graph.page_at(g: Graph, names: Names, dest: Val) -> u32 {
+    let to = g.place(names, dest)
+    if to.len() > 0 && to[0] is .Ref(n) { n } else { 0 }
+}
+
+fn Graph.count(g: Graph, num: u32) -> i64 { g.key(num, "Count").int() ?? 0 }
+
+/// What goes with the pages that go.
+struct Going { base: u32, gone: Vec<bool>, names: Names }
+
+fn Going.add(mut x: Going, n: u32) {
+    if n < x.base { return }
+    let i = (n - x.base).to_u64()
+    while x.gone.len() <= i { x.gone.push(false) }
+    x.gone[i] = true
+}
+
+fn Going.is(x: Going, n: u32) -> bool { n >= x.base && (n - x.base).to_u64() < x.gone.len() && x.gone[(n - x.base).to_u64()] }
+fn Going.has(x: Going, v: Val) -> bool { if v is .Ref(n) { x.is(n) } else { false } }
+fn Going.leads(x: Going, g: Graph, dest: Val) -> bool { x.is(g.page_at(x.names, dest)) }
+
+/// Keeps the pages `order` names, in that order, each turned by `turns`, which goes by the place it had. Says
+/// which objects are still used.
+fn Graph.arrange(mut g: Graph, order: Vec<u64>, turns: Vec<u64>) -> Vec<bool> {
+    let x = Going { base: g.base, gone: [], names: g.names() }
+    let stays = Vec.filled<bool>(g.pages.len(), false)
+    for i in order { stays[i] = true }
+    let some_go = false
+    for i in 0..g.pages.len() { if !stays[i] { some_go = true; x.add(g.pages[i]) } }
+    if some_go {
+        // A note goes with its page, unless a page that stays lists it too.
+        let shared = Going { base: g.base, gone: [], names: Names {} }
+        for i in order { for a in g.items(g.get(g.pages[i], "Annots")) { if a is .Ref(n) { shared.add(n) } } }
+        for i in 0..g.pages.len() {
+            if stays[i] { continue }
+            for a in g.items(g.get(g.pages[i], "Annots")) { if a is .Ref(n) && !shared.is(n) { x.add(n) } }
+        }
+        g.prune_bookmarks(x)
+    }
+    let opens = g.key(g.root, "OpenAction")
+    let opens_at = g.page_at(x.names, if opens is .Dict(_) { opens.find("D") } else { opens })
+    // One that opened at its first page still does, whichever that is now.
+    if x.is(opens_at) || (opens_at != 0 && opens_at == g.pages[0] && order[0] != 0) { g.put(g.root, "OpenAction", .Null) }
+    if some_go {
+        g.prune_links(x, order)
+        let form = g.own(g.root, "AcroForm")
+        if form != 0 {
+            let _ = g.prune_fields(form, "Fields", mut x, 0)
+            let calc = g.items(g.get(form, "CO"))
+            if calc.len() > 0 { g.put(form, "CO", .List([f.clone() for f in calc if !x.has(f)])) }
+            // A second copy of the whole form, filled in, which only a few readers use.
+            g.put(form, "XFA", .Null)
+        }
+        let tags = g.own(g.root, "StructTreeRoot")
+        if tags != 0 { let _ = g.prune_tags(tags, mut x, 0) }
+    }
+    g.number_pages(order)
+
+    let tree = g.add(.Dict([Pair { key: std.bytes.of_str("Type"), val: of_name("Pages") }]))
+    let kids: Vec<Val> = []
+    for i in order {
+        let num = g.pages[i]
+        if turns[i] % 4 != 0 { g.put(num, "Rotate", .Int(((g.key(num, "Rotate").int() ?? 0) + turns[i].to_i64() * 90) % 360)) }
+        g.put(num, "Parent", .Ref(tree))
+        kids.push(.Ref(num))
+    }
+    g.put(tree, "Count", .Int(kids.len().to_i64()))
+    g.put(tree, "Kids", .List(move kids))
+    g.put(g.root, "Pages", .Ref(tree))
+    g.pages = [g.pages[i] for i in order]
+    g.sweep(x)
+}
+
+/// From what the file starts with to all that's used, dropping what still points at something that went.
+priv fn Graph.sweep(mut g: Graph, x: Going) -> Vec<bool> {
+    let used = Vec.filled<bool>(g.things.len(), false)
+    let todo: Vec<u32> = [g.root]
+    if g.info is .Ref(n) { todo.push(n) }
+    loop {
+        let .Some(n) = todo.try_pop() else { break }
+        if !g.has(n) { continue }
+        let i = (n - g.base).to_u64()
+        if used[i] { continue }
+        used[i] = true
+        let v = std.mem.replace(mut g.things[i].val, .Null)
+        g.things[i].val = swept(move v, x, mut todo)
+    }
+    used
+}
+
+priv fn swept(move v: Val, x: Going, mut todo: Vec<u32>) -> Val {
+    match move v {
+        .Ref(n) => { if x.is(n) { .Null } else { todo.push(n); .Ref(n) } }
+        .List(all) => {
+            let out: Vec<Val> = []
+            for o in move all { out.push(swept(move o, x, mut todo)) }
+            .List(move out)
+        }
+        .Dict(all) => {
+            let out: Vec<Pair> = []
+            for p in move all {
+                if x.has(p.val) { continue }
+                let key = p.key.clone()
+                out.push(Pair { key: move key, val: swept(p.val.clone(), x, mut todo) })
+            }
+            .Dict(move out)
+        }
+        o => o
+    }
+}
+
+// ---- bookmarks ----
+
+priv fn Graph.prune_bookmarks(mut g: Graph, x: Going) {
+    let top = g.own(g.root, "Outlines")
+    if top == 0 { return }
+    let seen: Vec<u32> = []
+    let _ = g.prune_under(top, x, mut seen, 0)
+    if g.get(top, "First") is .Null { g.put(g.root, "Outlines", .Null) }
+}
+
+priv fn Graph.mark_page(g: Graph, x: Going, item: u32) -> u32 {
+    let dest = g.get(item, "Dest")
+    g.page_at(x.names, if dest is .Null { g.key(item, "A").find("D") } else { dest })
+}
+
+/// Takes out the bookmarks to pages that go, and links up the rest. One with others under it stays as their
+/// heading. Says how many show under it when it's open.
+priv fn Graph.prune_under(mut g: Graph, parent: u32, x: Going, mut seen: Vec<u32>, depth: u64) -> i64 {
+    let kept: Vec<u32> = []
+    let shows: i64 = 0
+    let next = g.get(parent, "First")
+    while depth < 100 {
+        let .Ref(item) = next else { break }
+        if seen.contains(item) || !g.is_dict(item) { break }
+        seen.push(item)
+        next = g.get(item, "Next")
+        let had = !(g.get(item, "First") is .Null)
+        let under: i64 = if had { g.prune_under(item, x, mut seen, depth + 1) } else { 0 }
+        let to = g.mark_page(x, item)
+        let dead = x.is(to)
+        if dead { g.put(item, "Dest", .Null); g.put(item, "A", .Null) }
+        if !(g.get(item, "First") is .Null) || !(dead || (had && to == 0)) {
+            kept.push(item)
+            shows += 1 + (if g.count(item) > 0 { under } else { 0 })
+        }
+    }
+    for i in 0..kept.len() {
+        g.put(kept[i], "Prev", if i > 0 { .Ref(kept[i - 1]) } else { .Null })
+        g.put(kept[i], "Next", if i + 1 < kept.len() { .Ref(kept[i + 1]) } else { .Null })
+    }
+    let closed = g.count(parent) < 0
+    g.put(parent, "First", if kept.len() > 0 { .Ref(kept[0]) } else { .Null })
+    g.put(parent, "Last", if kept.len() > 0 { .Ref(kept[kept.len() - 1]) } else { .Null })
+    g.put(parent, "Count", if shows == 0 { .Null } else { .Int(if closed { -shows } else { shows }) })
+    shows
+}
+
+// ---- links, and the names of places ----
+
+/// The annotations of a page, each as an object of its own.
+fn Graph.annots(mut g: Graph, page: u32) -> Vec<u32> {
+    let list = g.items(g.get(page, "Annots"))
+    let out: Vec<u32> = []
+    let loose = false
+    for i in 0..list.len() {
+        if list[i] is .Dict(_) { list[i] = .Ref(g.add(list[i].clone())); loose = true }
+        if list[i] is .Ref(n) && g.is_dict(n) { out.push(n) }
+    }
+    if loose { g.put(page, "Annots", .List(move list)) }
+    out
+}
+
+/// Links and bookmarks can lead to a place by its name, which is often its heading.
+priv fn Graph.prune_links(mut g: Graph, x: Going, order: Vec<u64>) {
+    for i in order {
+        for a in g.annots(g.pages[i]) {
+            let dest = g.get(a, "Dest")
+            if !(dest is .Null) && x.leads(g, dest) { g.put(a, "Dest", .Null) }
+            let act = g.key(a, "A")
+            if g.look(act.find("S")).is_name("GoTo") && x.leads(g, act.find("D")) { g.put(a, "A", .Null) }
+        }
+    }
+    let names = g.own(g.root, "Names")
+    let all = g.pairs(g.get(names, "Dests"), "Names", 0)
+    let left: Vec<Val> = []
+    for p in all { if !x.leads(g, p.1) { left.push(p.0.clone()); left.push(p.1.clone()) } }
+    if left.len() < all.len() * 2 { g.put(names, "Dests", .Dict([Pair { key: std.bytes.of_str("Names"), val: .List(move left) }])) }
+    let older = g.own(g.root, "Dests")
+    if older != 0 {
+        if g.look(.Ref(older)) is .Dict(list) {
+            g.things[(older - g.base).to_u64()].val = .Dict([Pair { key: p.key.clone(), val: p.val.clone() } for p in list if !x.leads(g, p.val)])
+        }
+    }
+}
+
+// ---- form fields ----
+
+/// A field goes with the last of its boxes, and with it what was filled in. Says whether any are left.
+priv fn Graph.prune_fields(mut g: Graph, holder: u32, key: str, mut x: Going, depth: u64) -> bool {
+    let list = g.items(g.get(holder, key))
+    let left: Vec<Val> = []
+    for f in list {
+        let .Ref(n) = f else { left.push(f.clone()); continue }
+        if x.is(n) { continue }
+        if depth < 60 && g.get(n, "Kids") is .List(_) | .Ref(_) && !g.prune_fields(n, "Kids", mut x, depth + 1) { x.add(n); continue }
+        left.push(f.clone())
+    }
+    let some = left.len() > 0 || list.is_empty()
+    if left.len() < list.len() { g.put(holder, key, .List(move left)) }
+    some
+}
+
+// ---- tags ----
+
+/// Tags, for screen readers, can hold a page's words once more. One goes when all it's about does.
+priv fn Graph.prune_tags(mut g: Graph, tag: u32, mut x: Going, depth: u64) -> bool {
+    let page = g.get(tag, "Pg")
+    let k = g.get(tag, "K")
+    let list = g.items(k)
+    if !(g.look(k) is .List(_)) && !(k is .Null) { list.push(k.clone()) }
+    let left: Vec<Val> = []
+    let changed = false
+    for kid in list {
+        let o = g.look(kid)
+        let stays = true
+        let now = kid.clone()
+        if o is .Int(_) { stays = !x.has(page) }
+        else if o is .Dict(_) {
+            if o.find("S") is .Null {
+                let own = o.find("Pg")
+                stays = !x.has(if own is .Null { page } else { own }) && !x.has(o.find("Obj"))
+            } else {
+                let n = match kid { .Ref(n) => n, _ => { changed = true; g.add(move o) } }
+                now = .Ref(n)
+                // Deeper than any real one: taken out, so nothing of a page that goes stays behind.
+                stays = depth < 400 && g.prune_tags(n, mut x, depth + 1)
+                if !stays { x.add(n) }
+            }
+        }
+        if stays { left.push(move now) } else { changed = true }
+    }
+    let some = if list.is_empty() { !x.has(page) } else { left.len() > 0 }
+    if changed { g.put(tag, "K", .List(move left)) }
+    some
+}
+
+// ---- page numbers ----
+
+/// Page numbers of the PDF's own, such as i, ii, 1, 2: each page keeps the one it had.
+priv fn Graph.number_pages(mut g: Graph, order: Vec<u64>) {
+    let runs: Vec<(u64, Val)> = []
+    for p in g.pairs(g.get(g.root, "PageLabels"), "Nums", 0) { if p.0.int() is .Some(at) && at >= 0 { runs.push((at.to_u64(), g.look(p.1))) } }
+    if g.get(g.root, "PageLabels") is .Null { return }
+    runs.sort_by({ a, b => a.0.cmp(b.0) })
+    let nums: Vec<Val> = []
+    let last_run = runs.len() + 1
+    let last_i: u64 = 0
+    for k in 0..order.len() {
+        let i = order[k]
+        let of = runs.len()
+        for r in 0..runs.len() { if runs[r].0 <= i { of = r } }
+        if k > 0 && last_run == of && last_i + 1 == i { last_i = i; continue }
+        last_run = of
+        last_i = i
+        let label: Val = if of < runs.len() { runs[of].1.clone() } else { .Dict([Pair { key: std.bytes.of_str("S"), val: of_name("D") }]) }
+        let from: u64 = if of < runs.len() { runs[of].0 } else { 0 }
+        put_key(mut label, "St", .Int((g.look(label.find("St")).int() ?? 1) + (i - from).to_i64()))
+        nums.push(.Int(k.to_i64()))
+        nums.push(move label)
+    }
+    g.put(g.root, "PageLabels", .Dict([Pair { key: std.bytes.of_str("Nums"), val: .List(move nums) }]))
+}
+
+// ---- another PDF's pages ----
+
+/// Adds pages of another PDF, with the links between them, their form fields and their layers.
+priv fn append(mut g: Graph, move other: Graph, which: Vec<u64>) {
+    let o = move other
+    // Links by name find nothing here, where nobody knows the name, so they get the place itself.
+    let names = o.names()
+    for i in which {
+        for a in o.annots(o.pages[i]) {
+            let place = o.place(names, o.get(a, "Dest"))
+            if place.len() > 0 { o.put(a, "Dest", .List(move place)) }
+            let act = o.key(a, "A")
+            if o.look(act.find("S")).is_name("GoTo") {
+                let to = o.place(names, act.find("D"))
+                if to.len() > 0 { put_key(mut act, "D", .List(move to)); o.put(a, "A", move act) }
+            }
+        }
+    }
+    // Only these pages stay in it. A form field has boxes on other pages, which would come along.
+    let _ = o.arrange(which, Vec.filled<u64>(o.pages.len(), 0))
+    let form = o.key(o.root, "AcroForm")
+    let layers = o.key(o.root, "OCProperties")
+    let boxes: Vec<u32> = []
+    for page in o.pages {
+        // Numbers for their tags, which stay behind. Here they'd be those of other pages.
+        o.put(page, "StructParents", .Null)
+        for a in o.annots(page) {
+            o.put(a, "StructParent", .Null)
+            if o.key(a, "Subtype").is_name("Widget") { boxes.push(a) }
+        }
+    }
+    let nums = o.pages.clone()
+    for t in move o.things { g.things.push(move t) }
+    for n in nums { g.pages.push(n) }
+    if form is .Dict(_) && boxes.len() > 0 { join_forms(mut g, form, boxes) }
+    if layers is .Dict(_) { join_layers(mut g, layers) }
+}
+
+priv fn field_name(g: Graph, n: u32) -> str { g.text(g.get(n, "T")) ?? "" }
+
+priv fn join_forms(mut g: Graph, form: Val, boxes: Vec<u32>) {
+    let fields: Vec<u32> = []
+    for b in boxes {
+        let top = b
+        for _ in 0..60 { if g.get(top, "Parent") is .Ref(up) && g.is_dict(up) { top = up } else { break } }
+        if !fields.contains(top) { fields.push(top) }
+    }
+    let ours = g.own(g.root, "AcroForm")
+    if ours == 0 { ours = g.add(.Dict([])); g.put(g.root, "AcroForm", .Ref(ours)) }
+    let list = g.items(g.get(ours, "Fields"))
+    let taken: Vec<str> = []
+    for f in list { if f is .Ref(n) { taken.push(field_name(g, n)) } }
+    for f in fields {
+        // Two fields with one name are one field: filling in either would change both.
+        let name = field_name(g, f)
+        let own = name.clone()
+        let n: u64 = 2
+        while taken.contains(own) { own = "$name ($n)"; n += 1 }
+        if own != name { g.put(f, "T", .Str(text_bytes(own))) }
+        taken.push(own)
+        for key in ["DA", "Q"] { if g.get(f, key) is .Null { g.put(f, key, form.find(key)) } }
+        list.push(.Ref(f))
+    }
+    g.put(ours, "Fields", .List(move list))
+    // The fonts that fields are filled in with.
+    let fonts = g.look(form.find("DR"))
+    if fonts is .Dict(kinds) {
+        let dr = g.own(ours, "DR")
+        if dr == 0 { g.put(ours, "DR", fonts.clone()) }
+        else { for k in kinds {
+            let kind = std.text.from_utf8_lossy(k.key)
+            let had = g.own(dr, kind)
+            if had == 0 { g.put(dr, kind, k.val.clone()); continue }
+            if g.look(k.val) is .Dict(all) { for p in all { let key = std.text.from_utf8_lossy(p.key); if g.get(had, key) is .Null { g.put(had, key, p.val.clone()) } } }
+        } }
+    }
+    if g.look(form.find("NeedAppearances")) is .Bool(true) { g.put(ours, "NeedAppearances", .Bool(true)) }
+    // It says nothing of the new fields.
+    g.put(ours, "XFA", .Null)
+}
+
+/// Layers, or ones that are hidden there would show here.
+priv fn join_layers(mut g: Graph, layers: Val) {
+    let had = g.own(g.root, "OCProperties")
+    if had == 0 { g.put(g.root, "OCProperties", layers.clone()); return }
+    let theirs = g.items(layers.find("OCGs"))
+    let b = g.look(layers.find("D"))
+    let a = g.own(had, "D")
+    if a == 0 { a = g.add(.Dict([])); g.put(had, "D", .Ref(a)) }
+    add_to(mut g, had, "OCGs", theirs)
+    for key in ["Order", "AS", "RBGroups", "Locked"] { add_to(mut g, a, key, g.items(b.find(key))) }
+    // Each is listed as shown or hidden, as what holds for the rest can differ between the two.
+    let on = g.items(b.find("ON"))
+    let off = g.items(b.find("OFF"))
+    let rest = !g.look(b.find("BaseState")).is_name("OFF")
+    let shown: Vec<Val> = []
+    let hidden: Vec<Val> = []
+    for l in theirs { if !lists(off, l) && (rest || lists(on, l)) { shown.push(l.clone()) } else { hidden.push(l.clone()) } }
+    add_to(mut g, a, "ON", shown)
+    add_to(mut g, a, "OFF", hidden)
+}
+
+priv fn lists(all: Vec<Val>, v: Val) -> bool {
+    let .Ref(n) = v else { return false }
+    for x in all { if x is .Ref(m) && m == n { return true } }
+    false
+}
+
+priv fn add_to(mut g: Graph, num: u32, key: str, more: Vec<Val>) {
+    if more.is_empty() { return }
+    let list = g.items(g.get(num, key))
+    for m in more { list.push(m.clone()) }
+    g.put(num, key, .List(move list))
+}

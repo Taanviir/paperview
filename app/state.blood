@@ -10,6 +10,13 @@ pub enum Todo {
     /// A file was chosen in a dialog.
     Chosen { what: Asking, path: str }
     PrintMade { path: str }
+    /// Shows the open PDF's pages, to change them.
+    Pages
+    PagesAdd { paths: Vec<str>, at: Option<u64> }
+    PagesBrowse
+    /// Saves the picked ones as a PDF of their own.
+    PagesTake
+    PagesShut
     Reveal
     Player { ask: Ask }
     Unlock
@@ -324,6 +331,8 @@ pub enum Msg {
     SetupTheme { name: str }
     SetupGo { forward: bool }
     CopyImage { path: str }
+    PagesOpen
+    Pages { act: PageAct }
 }
 
 /// One page of the open file, sized in window units at 100%.
@@ -459,6 +468,8 @@ pub struct State {
     pub table: Option<TableInfo> = .None
     pub web: Option<Web> = .None
     pub pack: Option<Pack> = .None
+    /// The open PDF's pages are being changed.
+    pub arrange: Option<Pages> = .None
     pub letter: Option<Letter> = .None
     /// Where copies out of zips and emails are kept, how many there have been, and what each came out of.
     pub copies: str = ""
@@ -872,7 +883,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Forward => { if s.ahead.try_pop() is .Some(p) { s.past.push(stop_of(s)); go_stop(mut s, p) } }
         .LastFile => { if s.recent.len() > 1 { s.todo.push(.OpenPath { path: s.recent[1].clone() }) } }
         .CloseFile => { if s.changed { s.over = .Leave(.Close) } else if s.path != "" { s.todo.push(.CloseFile) } }
-        .Reload => { if s.path != "" && !s.changed { s.todo.push(.Reload) } }
+        .Reload => { if s.path != "" && !s.changed { let paging = pages_shown(s); s.todo.push(.Reload); if paging { s.todo.push(.Pages) } } }
         .CheckDisk => { if s.path != "" && !s.changed && s.edit.is_none() && s.playing.is_none() { s.todo.push(.CheckDisk) } }
         .Keys => { leave_screen(mut s); s.sheet = match s.sheet { .Keys { settings } => if settings { Sheet.Settings { news: false } } else { .None }, .Settings { .. } => .Keys { settings: true }, .None => .Keys { settings: false } } }
         .FullScreen => { if s.screen == .Window { s.screen = .Full } else if s.screen == .Full { s.screen = .Window } else { leave_screen(mut s) } }
@@ -1076,6 +1087,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             else if s.side_over { s.side_over = false }
             else if s.sheet != .None { s.sheet = .None }
             else if s.compare.is_some() { end_compare(mut s) }
+            else if pages_shown(s) { escape_pages(mut s) }
             else if s.cut.len() > 0 { s.cut.clear() }
             else if s.side_picked.len() > 0 { s.side_picked.clear() }
             else if s.folder is .Some(f) && f.picked.len() > 0 { if std.mem.take(mut s.folder) is .Some(g) { g.picked.clear(); s.folder = .Some(move g) } }
@@ -1232,13 +1244,19 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .TipOn => { if std.mem.take(mut s.tip) is .Some(t) { t.shown = true; s.tip = .Some(move t) } }
         .TipOff => s.tip = .None
-        .ThumbGrab { what } => s.thumb_from = match what { .Side => s.side_scroll, .Cards => match s.folder { .Some(f) => f.scroll, .None => 0.0 }, .Pack => match s.pack { .Some(p) => p.scroll, .None => 0.0 } }
+        .ThumbGrab { what } => s.thumb_from = match what { .Side => s.side_scroll, .Cards => match s.folder { .Some(f) => f.scroll, .None => 0.0 }, .Pack => match s.pack { .Some(p) => p.scroll, .None => 0.0 }, .Pages => match s.arrange { .Some(p) => p.scroll, .None => 0.0 } }
         .ThumbMove { what, dy } => {
             if what == .Side {
                 s.side_scroll = s.thumb_from + thumb_scroll(list_h(s), s.tree.rows.len().to_f32() * row_h(s), dy)
                 settle_side(mut s)
             } else if what == .Pack {
                 if s.pack is .Some(p) { let to = s.thumb_from + thumb_scroll(viewer_h(s), pack_h(s, p), dy) - p.scroll; pack_scroll(mut s, to) }
+            } else if what == .Pages {
+                if std.mem.take(mut s.arrange) is .Some(p) {
+                    p.scroll = s.thumb_from + thumb_scroll(viewer_h(s), sheets_h(s, p), dy)
+                    settle_pages(s, mut p)
+                    s.arrange = .Some(move p)
+                }
             } else if std.mem.take(mut s.folder) is .Some(f) {
                 f.scroll = s.thumb_from + thumb_scroll(viewer_h(s), folder_h(s, f), dy)
                 settle_folder(s, mut f)
@@ -1376,6 +1394,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Undo if s.edit.is_some() => edit_act(mut s, .Undo)
         .Undo if s.stamps.is_empty() => s.todo.push(.UndoMove)
+        .PagesOpen => s.todo.push(.Pages)
+        .Pages { act } => { pages_act(mut s, act); if act == .Add { cmds.focus(quick_field()) } }
         .Undo => { if s.stamps.len() > 0 { let last = s.stamps.len() - 1; drop_stamp(mut s, last) } }
         .Save => s.todo.push(.Save)
         .Leave => {
@@ -1399,7 +1419,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .RightAt { x, y } => {
             s.press = .None
             let _ = take_menu(mut s)
-            if is_modal(s) || s.quick.is_some() { return }
+            if is_modal(s) || s.quick.is_some() || pages_shown(s) && x > side_room(s) { return }
             let at = under(s, x, y)
             if thing_at(s, at) is .Some(t) {
                 if at is .Row { .. } { s.side_focus = true; s.side_on = t.0.clone() }
@@ -1429,7 +1449,11 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.dragged.clear()
             // Files from elsewhere are only moved when they're dropped on a pinned folder.
             let pin = under(s, x, y) is .Pin { .. }
-            if ours || pin { if drop_dir(s, x, y) is .Some(dir) { s.todo.push(.Move { paths: paths.clone(), dir: dir, undo: false }) } }
+            if pages_shown(s) && x > side_room(s) && y > s.win_h - viewer_h(s) {
+                let at = match s.arrange { .Some(p) => place_near(s, p, x - side_room(s), y - (s.win_h - viewer_h(s))).0, .None => 0 }
+                s.todo.push(.PagesAdd { paths: paths.clone(), at: .Some(at) })
+            }
+            else if ours || pin { if drop_dir(s, x, y) is .Some(dir) { s.todo.push(.Move { paths: paths.clone(), dir: dir, undo: false }) } }
             else if paths.len() > 0 { s.todo.push(.OpenPath { path: paths[0].clone() }) }
         }
         .MenuKey => {
@@ -1652,9 +1676,9 @@ pub fn show_presented(mut s: State) {
 /// A menu or a dialog is open, and everything behind it waits.
 /// Where to go once unsaved work has been seen to.
 @derive(Eq, Show)
-pub enum Next { Quit, Close, Open { path: str, how: How = How {} } }
+pub enum Next { Quit, Close, Pages, Open { path: str, how: How = How {} } }
 
-pub fn Next.todo(n: Next) -> Todo { match n { .Quit => .Quit, .Close => .CloseFile, .Open { path, how } => .OpenPath { path: path.clone(), how: how.clone() } } }
+pub fn Next.todo(n: Next) -> Todo { match n { .Quit => .Quit, .Close => .CloseFile, .Pages => .PagesShut, .Open { path, how } => .OpenPath { path: path.clone(), how: how.clone() } } }
 
 /// What fills the screen. A page or slide is presented one at a time, and a video shows its controls
 /// while the mouse has moved lately. The window follows this, and nothing else changes it.
@@ -1685,7 +1709,7 @@ pub struct Saving { pub to: str, pub of: str, pub then: Option<Next> = .None, pu
 
 /// What a file is chosen for. `of` is the file that was open then.
 @derive(Eq, Show)
-pub enum Asking { Open { folder: bool }, Signature, Copy { of: str }, Pdf { of: str }, Print { path: str } }
+pub enum Asking { Open { folder: bool }, Signature, Copy { of: str }, Pdf { of: str }, Print { path: str }, Pages { of: str, some: bool }, AddPdf }
 
 /// How a file is to be opened. It goes along with the asking, so it can't be left over for another file.
 /// `step` is for going back, forward or to a neighbour, which isn't a new stop. `quiet` leaves a video
@@ -2048,6 +2072,7 @@ priv fn quick_go(mut s: State, index: u64) {
     let .Some(q) = std.mem.take(mut s.quick) else { return }
     if index >= q.shown.len() { return }
     let path = q.files[q.shown[index]].clone()
+    if q.pdfs { s.todo.push(.PagesAdd { paths: [path], at: .None }); return }
     s.todo.push(if q.without != "" { Todo.Compare { path: path } } else { .OpenPath { path: path } })
 }
 

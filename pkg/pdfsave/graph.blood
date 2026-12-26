@@ -1,0 +1,285 @@
+/// A PDF as a set of numbered objects that can be changed freely, and written as a new file.
+namespace pdfsave
+
+pub enum Val {
+    Null
+    Bool(bool)
+    Int(i64)
+    Real(f64)
+    Name(Vec<u8>)
+    Str(Vec<u8>)
+    List(Vec<Val>)
+    Dict(Vec<Pair>)
+    Ref(u32)
+}
+
+pub struct Pair { pub key: Vec<u8>, pub val: Val }
+
+struct Thing {
+    /// A stream's dictionary, for a stream.
+    val: Val = .Null
+    /// A stream's bytes, still packed.
+    data: Option<Vec<u8>> = .None
+}
+
+/// The objects of one file. Those of several can go into one graph, as each gets numbers of its own.
+struct Graph {
+    /// The number the first of `things` has.
+    base: u32 = 0
+    things: Vec<Thing> = []
+    root: u32 = 0
+    info: Val = .Null
+    id: Val = .Null
+    pages: Vec<u32> = []
+}
+
+fn of_name(s: str) -> Val { .Name(std.bytes.of_str(s)) }
+
+fn Val.find(v: Val, key: str) -> Val {
+    if v is .Dict(list) { for p in list { if std.bytes.eq(p.key, std.bytes.of_str(key)) { return p.val.clone() } } }
+    .Null
+}
+
+fn Val.is_name(v: Val, name: str) -> bool { match v { .Name(b) => std.bytes.eq(b, std.bytes.of_str(name)), _ => false } }
+
+fn Val.int(v: Val) -> Option<i64> { match v { .Int(n) => .Some(n), .Real(x) => if x < 1.0e15 && x > -1.0e15 { .Some(x.to_i64()) } else { .None }, _ => .None } }
+
+/// Null takes the key out.
+fn put_key(mut v: Val, key: str, move val: Val) {
+    if v is .Dict(_) {} else { v = .Dict([]) }
+    if std.mem.replace(mut v, .Null) is .Dict(list) {
+        let own = move list
+        let k = std.bytes.of_str(key)
+        let at: Option<u64> = .None
+        for i in 0..own.len() { if std.bytes.eq(own[i].key, k) { at = .Some(i) } }
+        if val is .Null { if at is .Some(i) { let _ = own.try_remove(i) } }
+        else if at is .Some(i) { own[i].val = move val } else { own.push(Pair { key: move k, val: move val }) }
+        v = .Dict(move own)
+    }
+}
+
+/// Reads every object of a file. `base` is added to their numbers.
+fn Graph.read(mut f: pdfpage.File, base: u32) -> Graph {
+    loop (_tries: u64 = 0) {
+        let sound = f.rebuilt
+        let g = Graph { base: base }
+        for n in 0..f.slots.len() {
+            let t = Thing {}
+            if !(f.slots[n] is .Free) {
+                match f.obj(n.to_u32()) {
+                    .Stream(k) => {
+                        let dict = f.a.streams[k].dict
+                        let kind = f.a.find(dict, b"Type")
+                        // What holds the file together is made anew.
+                        if !f.a.is_name(kind, b"XRef") && !f.a.is_name(kind, b"ObjStm") {
+                            t.val = val_of(f, dict, base)
+                            put_key(mut t.val, "Length", .Null)
+                            t.data = .Some(f.stream_raw(.Stream(k)))
+                        }
+                    }
+                    o => t.val = val_of(f, o, base)
+                }
+            }
+            g.things.push(move t)
+        }
+        if g.things.is_empty() { g.things.push(Thing {}) }
+        let top = val_of(f, f.root, base)
+        g.root = match top { .Ref(n) => n, v => g.add(v.clone()) }
+        // The index only takes this as an object of its own.
+        let info = val_of(f, f.info, base)
+        g.info = if info is .Dict(_) { .Ref(g.add(move info)) } else { info.clone() }
+        g.id = val_of(f, f.id, base)
+        let nums = Vec.filled<u32>(f.pages.len(), 0)
+        for num in f.page_of.keys_view() { if f.page_of.lookup(num) is .Some(i) && i < nums.len() { nums[i] = num + base } }
+        for i in 0..f.pages.len() {
+            let p = f.pages[i]
+            if nums[i] == 0 { nums[i] = g.add(val_of(f, p.dict, base)) }
+            // A page can take these from the branch of the page tree it's on.
+            let own = f.key(p.dict, b"MediaBox")
+            g.put(nums[i], "MediaBox", if f.a.count(own) >= 4 { val_of(f, own, base) } else { area_of(p.box) })
+            g.put(nums[i], "CropBox", if same_area(f.nums(own, 4), p.box) { .Null } else { area_of(p.box) })
+            g.put(nums[i], "Rotate", .Int(p.turn.to_i64() * 90))
+            g.put(nums[i], "Resources", if p.res is .Null { .Dict([]) } else { val_of(f, p.res, base) })
+        }
+        g.pages = move nums
+        // A broken index can come to light halfway, and what was read before then may be wrong.
+        if f.rebuilt == sound { return g }
+        continue(1)
+    }
+}
+
+priv fn area_of(a: pdfpage.Area) -> Val { .List([.Real(a.x0), .Real(a.y0), .Real(a.x1), .Real(a.y1)]) }
+
+priv fn same_area(box: Vec<f64>, a: pdfpage.Area) -> bool {
+    if box.len() < 4 { return true }
+    let far = 0.0f64
+    for (x, y) in [(std.f64.min(box[0], box[2]), a.x0), (std.f64.min(box[1], box[3]), a.y0), (std.f64.max(box[0], box[2]), a.x1), (std.f64.max(box[1], box[3]), a.y1)] { far = std.f64.max(far, (x - y).abs()) }
+    far < 0.001
+}
+
+priv fn val_of(f: pdfpage.File, o: pdfpage.Obj, base: u32) -> Val {
+    match o {
+        .Null | .Stream(_) => .Null
+        .Bool(b) => .Bool(b)
+        .Int(n) => .Int(n)
+        .Real(x) => .Real(x)
+        .Name { .. } => .Name(std.slice.to_vec(f.a.text(o)))
+        .Str { .. } => .Str(std.slice.to_vec(f.a.text(o)))
+        .Ref(n) => .Ref(n + base)
+        .Array { at, n } => {
+            let out: Vec<Val> = []
+            for i in 0..n.to_u64() { out.push(val_of(f, f.a.items[at.to_u64() + i], base)) }
+            .List(move out)
+        }
+        .Dict { at, n } => {
+            let out: Vec<Pair> = []
+            for i in 0..n.to_u64() {
+                let e = f.a.entries[at.to_u64() + i]
+                out.push(Pair { key: std.slice.to_vec(f.a.text(.Name { at: e.key_at, n: e.key_n })), val: val_of(f, e.val, base) })
+            }
+            .Dict(move out)
+        }
+    }
+}
+
+fn Graph.has(g: Graph, num: u32) -> bool { num >= g.base && (num - g.base).to_u64() < g.things.len() }
+
+fn Graph.add(mut g: Graph, move v: Val) -> u32 {
+    g.things.push(Thing { val: move v })
+    g.base + (g.things.len() - 1).to_u32()
+}
+
+/// Follows references to a value.
+fn Graph.look(g: Graph, v: Val) -> Val {
+    let now = v.clone()
+    for _ in 0..32 {
+        let .Ref(n) = now else { return now }
+        if !g.has(n) { return .Null }
+        now = g.things[(n - g.base).to_u64()].val.clone()
+    }
+    .Null
+}
+
+/// What object `num` has under `key`, as it's there.
+fn Graph.get(g: Graph, num: u32, key: str) -> Val { if g.has(num) { g.things[(num - g.base).to_u64()].val.find(key) } else { .Null } }
+fn Graph.key(g: Graph, num: u32, key: str) -> Val { g.look(g.get(num, key)) }
+fn Graph.put(mut g: Graph, num: u32, key: str, move v: Val) { if g.has(num) { put_key(mut g.things[(num - g.base).to_u64()].val, key, move v) } }
+fn Graph.is_dict(g: Graph, num: u32) -> bool { g.has(num) && g.things[(num - g.base).to_u64()].val is .Dict(_) }
+
+fn Graph.items(g: Graph, v: Val) -> Vec<Val> { match g.look(v) { .List(all) => all.clone(), _ => [] } }
+
+/// The number of the dictionary under `key`, or 0. One that's inside the other gets a number of its own.
+fn Graph.own(mut g: Graph, num: u32, key: str) -> u32 {
+    let v = g.get(num, key)
+    if v is .Ref(n) { return if g.is_dict(n) { n } else { 0 } }
+    if v is .Dict(_) {
+        let n = g.add(move v)
+        g.put(num, key, .Ref(n))
+        return n
+    }
+    0
+}
+
+/// A name or string in one shape, to find the same one by.
+fn Graph.text(g: Graph, v: Val) -> Option<str> { match g.look(v) { .Str(b) => .Some(text_of(b)), _ => .None } }
+
+// ---- writing ----
+
+priv const PACK: u64 = 100
+
+priv fn put_val(mut out: Vec<u8>, v: Val) {
+    match v {
+        .Null => out.push_str("null")
+        .Bool(b) => out.push_str(if b { "true" } else { "false" })
+        .Int(n) => out.push_i64(n)
+        .Real(x) => put_num(mut out, x, 9)
+        .Name(b) => put_name(mut out, b)
+        .Str(b) => put_hex(mut out, b)
+        .Ref(n) => out.push_str("$n 0 R")
+        .List(all) => {
+            out.push('[')
+            for i in 0..all.len() { if i > 0 { out.push(' ') }; put_val(mut out, all[i]) }
+            out.push(']')
+        }
+        .Dict(all) => {
+            out.push_str("<<")
+            for p in all { put_name(mut out, p.key); out.push(' '); put_val(mut out, p.val) }
+            out.push_str(">>")
+        }
+    }
+}
+
+/// The file, with only the objects `used` says. Small ones are packed together, as in the files most programs write.
+fn Graph.write(g: Graph, used: Vec<bool>) -> Vec<u8> {
+    let b = Book.new()
+    b.out.push_bytes(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
+    // Numbers without the gaps, from 1.
+    let number = Vec.filled<u32>(g.things.len(), 0)
+    let next: u32 = 1
+    for i in 0..g.things.len() { if used[i] { number[i] = next; next += 1 } }
+    let rows = Vec.filled<(u8, u32, u16)>(next.to_u64(), (0, 0, 0))
+    let small: Vec<(u32, Val)> = []
+    for i in 0..g.things.len() {
+        if !used[i] { continue }
+        let v = renumber(g.things[i].val, g.base, number)
+        if g.things[i].data is .Some(data) {
+            let dict: Vec<u8> = []
+            if v is .Dict(all) { for p in all { put_name(mut dict, p.key); dict.push(' '); put_val(mut dict, p.val) } }
+            rows[number[i].to_u64()] = (1, b.out.len().to_u32(), 0)
+            b.stream_as_is(number[i], 0, dict, data, false)
+        } else { small.push((number[i], move v)) }
+    }
+    let at: u64 = 0
+    while at < small.len() {
+        let end = std.num.min(at + PACK, small.len())
+        let heads: Vec<u8> = []
+        let body: Vec<u8> = []
+        let num = rows.len().to_u32()
+        for k in at..end {
+            heads.push_str("${small[k].0} ${body.len()} ")
+            put_val(mut body, small[k].1)
+            body.push('\n')
+            rows[small[k].0.to_u64()] = (2, num, (k - at).to_u16())
+        }
+        let first = heads.len()
+        heads.push_bytes(body)
+        rows.push((1, b.out.len().to_u32(), 0))
+        b.stream(num, std.bytes.of_str("/Type/ObjStm/N ${end - at}/First $first"), heads)
+        at = end
+    }
+    let start = b.out.len()
+    let num = rows.len()
+    rows.push((1, start.to_u32(), 0))
+    let table: Vec<u8> = []
+    for i in 0..rows.len() {
+        table.push(rows[i].0)
+        table.push_u32_be(rows[i].1)
+        table.push_u16_be(if i == 0 { 65535 } else { rows[i].2 })
+    }
+    let dict: Vec<u8> = std.bytes.of_str("/Type/XRef/W[1 4 2]/Size ${rows.len()}/Root ")
+    put_val(mut dict, renumber(.Ref(g.root), g.base, number))
+    if !(g.info is .Null) { dict.push_str("/Info "); put_val(mut dict, renumber(g.info, g.base, number)) }
+    // The first half names the document; the second is this version of it.
+    let hash = std.crypto.md5(b.out)
+    dict.push_str("/ID[")
+    let had = g.items(g.id)
+    let first = if had.len() > 0 { g.look(had[0]) } else { Val.Null }
+    if first is .Str(own) { put_hex(mut dict, own) } else { put_hex(mut dict, hash) }
+    put_hex(mut dict, hash)
+    dict.push(']')
+    b.stream(num.to_u32(), dict, table)
+    b.out.push_str("startxref\n$start\n%%EOF\n")
+    std.mem.take(mut b.out)
+}
+
+priv fn renumber(v: Val, base: u32, number: Vec<u32>) -> Val {
+    match v {
+        .Ref(n) => {
+            let at = if n >= base { (n - base).to_u64() } else { number.len() }
+            if at < number.len() && number[at] > 0 { .Ref(number[at]) } else { .Null }
+        }
+        .List(all) => .List([renumber(x, base, number) for x in all])
+        .Dict(all) => .Dict([Pair { key: p.key.clone(), val: renumber(p.val, base, number) } for p in all])
+        _ => v.clone()
+    }
+}

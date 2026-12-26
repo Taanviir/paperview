@@ -1,0 +1,118 @@
+namespace pdfsave
+
+priv fn file_of(objects: [str]) -> Vec<u8> {
+    let out = "%PDF-1.7\n"
+    let at: Vec<u64> = []
+    for i in 0..objects.len() {
+        at.push(out.len())
+        out.push("${i + 1} 0 obj\n${objects[i]}\nendobj\n")
+    }
+    let start = out.len()
+    let index: Vec<u8> = std.bytes.of_str("${out}xref\n0 ${objects.len() + 1}\n0000000000 65535 f \n")
+    for x in at {
+        put_padded(mut index, x, 10)
+        index.push_str(" 00000 n \n")
+    }
+    index.push_str("trailer\n<</Size ${objects.len() + 1}/Root 1 0 R>>\nstartxref\n$start\n%%EOF")
+    index
+}
+
+/// Three pages, 100, 200 and 300 wide. Each has a note, a field and a bookmark, and the words of a tag. The first
+/// links to the last by a name.
+priv fn three(who: str) -> Vec<u8> {
+    let objects: Vec<str> = [
+        "<</Type/Catalog/Pages 2 0 R/Outlines 15 0 R/AcroForm<</Fields[9 0 R 10 0 R 11 0 R]/DA(/F 9 Tf)>>/Names<</Dests<</Names[(end)[5 0 R/Fit]]>>>>/StructTreeRoot 19 0 R/PageLabels<</Nums[0<</S/r>>2<</S/D>>]>>/OpenAction[4 0 R/Fit]>>"
+        "<</Type/Pages/Kids[3 0 R 4 0 R 5 0 R]/Count 3/MediaBox[0 0 100 50]/Rotate 90>>"
+        "<</Type/Page/Parent 2 0 R/Annots[6 0 R 9 0 R 12 0 R]/StructParents 0>>"
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 50]/Annots[7 0 R 10 0 R]>>"
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 50]/Annots[8 0 R 11 0 R]>>"
+    ]
+    for k in ["a", "b", "c"] { objects.push("<</Type/Annot/Subtype/Text/Rect[0 0 9 9]/Contents(note-$who-$k)>>") }
+    for k in ["a", "b", "c"] { objects.push("<</Type/Annot/Subtype/Widget/FT/Tx/Rect[0 0 9 9]/T(field-$k)/V(typed-$who-$k)>>") }
+    objects.push("<</Type/Annot/Subtype/Link/Rect[0 0 9 9]/Dest(end)>>")
+    objects.push("<<>>")
+    objects.push("<<>>")
+    objects.push("<</Type/Outlines/First 16 0 R/Last 18 0 R/Count 3>>")
+    objects.push("<</Title(mark-a)/Parent 15 0 R/Next 17 0 R/Dest[3 0 R/Fit]>>")
+    objects.push("<</Title(mark-b)/Parent 15 0 R/Prev 16 0 R/Next 18 0 R/Dest[4 0 R/Fit]>>")
+    objects.push("<</Title(mark-c)/Parent 15 0 R/Prev 17 0 R/A<</S/GoTo/D(end)>>>>")
+    objects.push("<</Type/StructTreeRoot/K[20 0 R 21 0 R 22 0 R]>>")
+    for k in [("a", "3"), ("b", "4"), ("c", "5")] { objects.push("<</Type/StructElem/S/P/P 19 0 R/Pg ${k.1} 0 R/K 0/ActualText(tag-$who-${k.0})>>") }
+    file_of(objects)
+}
+
+/// Every string in a file.
+priv fn said(file: Vec<u8>) -> str fails { pdfpage.Error } {
+    let f = pdfpage.File.open(file.clone(), "")?
+    let g = Graph.read(mut f, 0)
+    let out = ""
+    for t in g.things { say(t.val, mut out) }
+    out
+}
+
+priv fn say(v: Val, mut out: str) {
+    match v {
+        .Str(b) => out.push("${text_of(b)} ")
+        .List(all) => for x in all { say(x, mut out) }
+        .Dict(all) => for p in all { say(p.val, mut out) }
+        _ => {}
+    }
+}
+
+priv fn widths(file: Vec<u8>) -> Vec<i64> fails { pdfpage.Error } {
+    let f = pdfpage.File.open(file.clone(), "")?
+    [(f.size(i).0 + 0.5).to_i64() for i in 0..f.count()]
+}
+
+test "nothing of a deleted page stays in the file, and the others keep all they had" {
+    let out = arrange([three("x")], [Take { file: 0, at: 0 }, Take { file: 0, at: 2 }], true)?
+    let words = said(out)?
+    for w in ["note-x-b", "field-b", "typed-x-b", "mark-b", "tag-x-b"] { assert !words.contains(w) }
+    for k in ["a", "c"] { for w in ["note-x-$k", "field-$k", "typed-x-$k", "mark-$k", "tag-x-$k"] { assert words.contains(w) } }
+    let f = pdfpage.File.open(out.clone(), "")?
+    let marks = f.outline()
+    assert marks.len() == 2 && marks[0].page == .Some(0) && marks[1].page == .Some(1)
+    // It opened at the page that went.
+    let top = f.root
+    assert f.key(top, b"OpenAction") is .Null
+    // The page numbers of its own: i and 1.
+    let labels = f.key(top, b"PageLabels")
+    let nums = f.key(labels, b"Nums")
+    assert f.a.count(nums) == 4
+}
+
+test "a name that led to a deleted page goes, and so does the link" {
+    let words = said(arrange([three("x")], [Take { file: 0, at: 0 }], true)?)?
+    assert !words.contains("end") && !words.contains("mark-c") && words.contains("mark-a")
+}
+
+test "pages move and turn, on top of the turn they got from the page tree" {
+    let out = arrange([three("x")], [Take { file: 0, at: 2, turn: 3 }, Take { file: 0, at: 0 }, Take { file: 0, at: 1, turn: 1 }], true)?
+    assert widths(out)? == [300, 50, 200]
+    let f = pdfpage.File.open(out.clone(), "")?
+    assert [m.page ?? 9 for m in f.outline()] == [1, 2, 0]
+    assert said(out)?.contains("tag-x-b")
+}
+
+test "pages of another PDF come with their fields, which get names of their own" {
+    let out = arrange([three("x"), three("y")], [Take { file: 1, at: 2 }, Take { file: 0, at: 0 }, Take { file: 0, at: 1 }, Take { file: 0, at: 2 }], true)?
+    assert widths(out)? == [50, 50, 50, 50]
+    let words = said(out)?
+    for w in ["note-y-c", "typed-y-c", "field-c (2)", "tag-x-c", "mark-c"] { assert words.contains(w) }
+    for w in ["note-y-a", "typed-y-a", "note-y-b", "field-a (2)", "tag-y"] { assert !words.contains(w) }
+}
+
+test "a link by name still leads to the page that came with it" {
+    let out = arrange([three("x"), three("y")], [Take { file: 0, at: 0 }, Take { file: 1, at: 0 }, Take { file: 1, at: 2 }], true)?
+    let f = pdfpage.File.open(out.clone(), "")?
+    let g = Graph.read(mut f, 0)
+    let found: Vec<u32> = []
+    for a in g.annots(g.pages[1]) { if g.items(g.get(a, "Dest")).len() > 0 { found.push(g.page_at(Names {}, g.get(a, "Dest"))) } }
+    assert found == [g.pages[2]]
+}
+
+test "a locked PDF and one without pages left are refused" {
+    assert (try arrange([three("x")], [], true)) is .Err(.NoPages)
+    assert (try arrange([three("x")], [Take { file: 0, at: 7 }], true)) is .Err(.NoSuchPage { .. })
+    assert (try arrange([std.bytes.of_str("hello")], [Take { file: 0, at: 0 }], true)) is .Err(.NotPdf)
+}

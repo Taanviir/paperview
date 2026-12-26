@@ -29,6 +29,10 @@ pub enum Job {
     Git { run: u64, exe: str, root: str, place: str, rules: Rules }
     /// Page `i` of the open PDF or slides.
     Page { path: str, i: u64, sharp: f32, turn: u64 }
+    /// A page as a small picture. `which` is its place in `Pages.all`.
+    Sheet { path: str, i: u64, which: u64, sharp: f32, turn: u64 }
+    /// Puts pages of some PDFs together, each with its size and time from when its pages were shown.
+    Arrange { files: Vec<(str, str)>, takes: Vec<pdfsave.Take>, whole: bool, to: str }
     /// Takes a file out of a zip.
     Unpack { zip: str, file: inside.Packed, to: str }
 }
@@ -36,7 +40,7 @@ pub enum Job {
 /// The one file a job is about.
 fn Job.path(j: Job) -> str {
     match j {
-        .Preview { path } | .Open { path, .. } | .Ahead { path, .. } | .Whole { path, .. } | .Page { path, .. } => path.clone()
+        .Preview { path } | .Open { path, .. } | .Ahead { path, .. } | .Whole { path, .. } | .Page { path, .. } | .Sheet { path, .. } => path.clone()
         _ => ""
     }
 }
@@ -47,6 +51,7 @@ pub enum Done {
     Open { file: Opened }
     Whole { path: str, turn: u64, picture: Option<image.Image> }
     Page { page: Painted }
+    Sheet { path: str, which: u64, turn: u64, bits: Option<paint.Bitmap> }
     Copied { to: str, good: bool }
     Changed { news: News }
     Said { said: Said }
@@ -76,6 +81,8 @@ pub fn draw_icons(which: Strip, scale: f32, dark: bool) -> IconRun {
 pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, places: Places, walk: std.sync.Atomic<u64>, dig: std.sync.Atomic<u64>) needs { std.sys.Fs, std.tasks.Tasks, winshell.Pictures, winshell.Programs, winshell.Guard } {
     let desk = Desk { places: places.clone() }
     let paper: Option<Paper> = .None
+    // Another PDF, whose pages are being added.
+    let other: Option<Paper> = .None
     loop {
         winshell.Guard.on("")
         let .Ok(job) = try jobs.recv() else { return }
@@ -145,10 +152,27 @@ pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, places: P
             .Unpack { zip, file, to } => .Unpacked { zip: zip.clone(), to: to.clone(), wrong: unpack(zip, file, to) }
             .Copy { what } => .Copied { to: what.to.clone(), good: write_copy(what, places) }
             .Page { path, i, sharp, turn } => .Page { page: paint_page(mut paper, places, path, i, sharp, turn) }
+            .Sheet { path, i, which, sharp, turn } => { let same = match paper { .Some(q) => q.path == path, .None => false }; let p = if same { paint_page(mut paper, places, path, i, sharp, turn) } else { paint_page(mut other, places, path, i, sharp, turn) }; .Sheet { path: path.clone(), which: which, turn: turn, bits: std.mem.take(mut p.bits) } }
+            .Arrange { files, takes, whole, to } => .Copied { to: to.clone(), good: put_together(files, takes, whole, to) }
             .Whole { path, turn, share } => .Whole { path: path.clone(), turn: turn, picture: closer(path, turn, share) }
         }
         let _ = done.try_send(move out)
     }
+}
+
+/// A file that was changed since its pages were shown isn't what the user arranged.
+priv fn put_together(files: Vec<(str, str)>, takes: Vec<pdfsave.Take>, whole: bool, to: str) -> bool needs { std.sys.Fs } {
+    let all: Vec<Vec<u8>> = []
+    for f in files {
+        if f.1 != "" && stamp_of(f.0) != f.1 { return false }
+        let b: Option<Vec<u8>> = try std.sys.Fs.read(f.0)
+        let .Some(x) = b else { return false }
+        all.push(x.clone())
+    }
+    let made: Option<Vec<u8>> = try pdfsave.arrange(all, takes, whole)
+    let .Some(m) = made else { return false }
+    let done: Option<()> = try std.sys.Fs.write_atomic(to, m.view_of())
+    done.is_some()
 }
 
 /// What went wrong, or nothing.

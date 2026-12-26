@@ -22,7 +22,7 @@ Run the script again after a change in `build/toolchain/`, since the build uses 
 
 `right-to-left.patch` is there because Blood draws Arabic and Hebrew back to front on Windows ([anomalyco/blood#2076](https://github.com/anomalyco/blood/issues/2076)). The build applies it to Blood's own text file, and stops when it no longer fits. Drop it once Blood has its own fix.
 
-`linux-window.patch` does what Blood's window doesn't on Linux yet: Arabic, Hebrew and Chinese in the app's own words, video frames, dragging files in and out, the bar in place of the title bar, and letters as big as the desktop is set to. The build applies it to a copy of Blood's files and stops when it no longer fits. A change in it makes Blood build everything again, which takes a few minutes.
+`linux-window.patch` does what Blood's window doesn't on Linux yet: Arabic, Hebrew and Chinese in the app's own words, video frames, dragging files in and out, the bar in place of the title bar, letters as big as the desktop is set to, and Ctrl and Shift with the mouse. The build applies it to a copy of Blood's files and stops when it no longer fits. A change in it makes Blood build everything again, which takes a few minutes.
 
 ## Commands
 
@@ -44,7 +44,7 @@ Run the script again after a change in `build/toolchain/`, since the build uses 
 | `app/screens_tests.blood` | Tries every way through the menus, dialogs and full screen, and checks that unsaved work is never lost. |
 | `pkg/pdfpage`, `word`, `slides`, `sheet`, `textpage` | Read each type of file. |
 | `pkg/page`, `paint`, `font`, `layout`, `scancodec` | Pages, and how they turn into pixels. |
-| `pkg/pdfsave` | Writes PDFs, and adds to them. |
+| `pkg/pdfsave` | Writes PDFs, adds to them, and puts their pages in another order. |
 | `pkg/voice` | Read aloud. |
 | `pkg/winshell`, `media`, `webview` | What needs the system: dialogs, the clipboard, printing, running Git and WSL, starting again after a crash, video and music, and web pages. |
 | `build/` | The icon, the build and the installer. |

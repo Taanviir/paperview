@@ -45,6 +45,7 @@ priv fn close_file(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk)
     s.web_pdf = .None
     s.web_rev = 0
     s.pack = .None
+    drop_pages(mut s)
     s.letter = .None
     for l in s.leaves {
         if !l.image.is_none() { release(mut r, l.image) }
@@ -548,6 +549,9 @@ priv fn beside_tab(mut s: State, mut desk: Desk, mut second: Desk, i: u64) {
 /// Draws the icons for the screen's scale and the look, when either changes.
 /// What the crew has sent back and isn't used yet.
 priv struct Crew {
+    sheets: Vec<(str, u64, u64, Option<paint.Bitmap>)> = []
+    /// Small pictures of pages asked for that haven't come back.
+    sheeting: u64 = 0
     runs: Vec<IconRun> = []
     previews: Vec<(str, Option<image.Image>)> = []
     asked: str = ""
@@ -703,6 +707,7 @@ priv fn Crew.take(mut c: Crew, move d: Done) {
         .Git { run, here, repos } => c.git = .Some((run, here, move repos))
         .Preview { path, picture } => c.previews.push((path, move picture))
         .Page { page } => c.pages.push(move page)
+        .Sheet { path, which, turn, bits } => c.sheets.push((path, which, turn, move bits))
         .Copied { to, good } => c.copied = .Some((to, good))
         .History { said } => c.history.push(move said)
         .Unpacked { zip, to, wrong } => c.unpacked = .Some((zip, to, wrong))
@@ -802,6 +807,91 @@ priv fn fill_cards(mut s: State, mut r: ui.app.Runner<Win, Msg>, jobs: std.sync.
     }
     s.folder = .Some(move f)
 }
+
+priv fn drop_pages(mut s: State) {
+    if std.mem.take(mut s.arrange) is .Some(p) { for t in p.all { if !t.image.is_none() { s.loose.push(t.image) } } }
+}
+
+priv fn open_pages(mut s: State, mut desk: Desk) needs { std.sys.Fs } {
+    if kind_of(s.path) != .Pdf || s.leaves.is_empty() || s.arrange.is_some() || s.compare.is_some() { return }
+    if s.changed || s.stamps.len() > 0 { s.toast = "Save or remove what you added first."; return }
+    leave_screen(mut s)
+    desk.fetch(mut s)
+    let locked = desk.secret() != "" || (match desk.pdf { .Some(f) => pdfsave.is_locked(f), .None => true })
+    if locked { s.toast = "This PDF is locked against changes, so its pages can't be changed."; return }
+    s.sheet = .None
+    s.folder = .None
+    s.info = false
+    s.find = .None
+    s.aloud = .None
+    s.tool = .None
+    s.selected = .None
+    s.side_focus = false
+    let p = new_pages(s)
+    let on = p.now.focus
+    show_sheet(s, mut p, on)
+    s.arrange = .Some(move p)
+}
+
+/// Puts all pages of other PDFs in.
+priv fn add_pdfs(mut s: State, paths: Vec<str>, at: Option<u64>) needs { std.sys.Fs } {
+    let .Some(p) = std.mem.take(mut s.arrange) else { return }
+    let place = at
+    for path in paths {
+        let name = base_name(path)
+        if kind_of(path) != .Pdf { s.toast = "Only PDFs can be added here."; continue }
+        let seen = stamp_of(path)
+        let bytes: Option<Vec<u8>> = try std.sys.Fs.read(path)
+        let .Some(b) = bytes else { s.toast = "$name couldn't be read."; continue }
+        let got = try pdfpage.File.open(b.clone(), "")
+        match got {
+            .Err(e) => s.toast = if e is .NeedsPassword { "$name needs a password, so its pages can't be added." } else { "$name couldn't be read." }
+            .Ok(f) => {
+                if pdfsave.is_locked(f) { s.toast = "$name is locked against changes, so its pages can't be added."; continue }
+                // In the window's units, as the open file's pages are.
+                let sizes: Vec<(f32, f32)> = [((f.size(i).0 / 0.75).to_f32(), (f.size(i).1 / 0.75).to_f32()) for i in 0..f.count()]
+                let n = sizes.len()
+                p.add(PageFile { path: path.clone(), count: n, seen: seen }, sizes, place)
+                if place is .Some(k) { place = .Some(k + n) }
+                let on = p.now.focus
+                show_sheet(s, mut p, on)
+            }
+        }
+    }
+    s.changed = pages_changed(p)
+    s.arrange = .Some(move p)
+}
+
+/// Asks for the small pictures that show, a few at a time, and puts up those that came.
+priv fn fill_sheets(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut crew: Crew, files: std.sync.Channel<Job>) needs { ui.WindowHost } {
+    let came = std.mem.take(mut crew.sheets)
+    crew.sheeting -= std.num.min(crew.sheeting, came.len())
+    let .Some(p) = std.mem.take(mut s.arrange) else { return }
+    for c in came {
+        if c.1 >= p.all.len() || p.files[p.all[c.1].file].path != c.0 { continue }
+        let .Some(b) = c.3 else { continue }
+        let id = ui.ImageId.none()
+        let _ = r.with_window(.Main, { mut w => id = w.upload_image(b.rgba.view_of(), b.w.to_u64(), b.h.to_u64()) })
+        if !p.all[c.1].image.is_none() { s.loose.push(p.all[c.1].image) }
+        p.all[c.1].image = id
+        p.all[c.1].drawn = c.2
+        r.invalidate(.Main)
+    }
+    while crew.sheeting < 2 && pages_shown_in(s) {
+        let .Some((x, turn)) = next_sheet(s, p) else { break }
+        let (w, _) = sheet_size(s, p, x)
+        let t = p.all[x]
+        // A hair less, or rounding adds a white line at the edge.
+        let sharp = (w * s.scale - 0.02) / std.f32.max(if turn % 2 == 1 { t.h } else { t.w }, 1.0)
+        p.all[x].asked = turn
+        crew.sheeting += 1
+        let _ = files.try_send(.Sheet { path: p.files[t.file].path.clone(), i: t.at, which: x, sharp: sharp, turn: turn })
+    }
+    if crew.sheeting > 0 { r.wake_now() }
+    s.arrange = .Some(move p)
+}
+
+priv fn pages_shown_in(s: State) -> bool { s.folder.is_none() && s.sheet == .None }
 
 priv fn set_preview(mut c: Card, mut r: ui.app.Runner<Win, Msg>, p: image.Image) needs { ui.WindowHost } {
     let id = ui.ImageId.none()
@@ -969,6 +1059,11 @@ priv fn ask_file(mut s: State, what: Asking) needs { winshell.Host } {
     try {
         let got: Vec<str> = match what {
             .Open { folder } => winshell.Host.open_dialog("Open", .None, folder, false)?
+            .AddPdf => winshell.Host.open_dialog("Add a PDF", .Some(save_dir(s)), false, false)?
+            .Pages { some, .. } => {
+                let word = match s.arrange { .Some(p) => p.word(some), .None => "" }
+                match winshell.Host.save_dialog(if some { "Extract pages" } else { "Save a copy" }, .Some(save_dir(s)), copy_name(s.path, word, "pdf"), ["pdf"])? { .Some(p) => [p.clone()], .None => [] }
+            }
             .Signature => winshell.Host.open_dialog("Choose a picture of your signature", .None, false, false)?
             .Copy { .. } => {
                 let e = ext_of(s.path)
@@ -980,7 +1075,7 @@ priv fn ask_file(mut s: State, what: Asking) needs { winshell.Host } {
         }
         if got.len() > 0 { s.todo.push(.Chosen { what: what.clone(), path: got[0].clone() }) }
     } catch { e => if e == .Later { s.asking = .Some(what.clone()) } else { s.toast = match what {
-        .Copy { .. } => "It couldn't be saved. The original hasn't been changed."
+        .Copy { .. } | .Pages { .. } => "It couldn't be saved. The original hasn't been changed."
         .Pdf { .. } => "It couldn't be exported."
         .Print { .. } => e.text("the printer")
         _ => e.text("the window for choosing files")
@@ -1012,7 +1107,29 @@ priv fn chosen(mut s: State, desk: Desk, jobs: std.sync.Channel<Job>, what: Aski
             write_away(mut s, desk, jobs, path, true, if (s.what == .Slides) { take_leave(mut s) } else { .None })
         }
         .Print { .. } => {}
+        .AddPdf => s.todo.push(.PagesAdd { paths: [path.clone()], at: .None })
+        .Pages { of, some } => {
+            if of != s.path { s.toast = "Another file is open now, so nothing was saved."; return }
+            write_pages(mut s, jobs, path, some)
+        }
     }
+}
+
+/// Has the crew write the pages as they're laid out here, or the picked ones.
+priv fn write_pages(mut s: State, jobs: std.sync.Channel<Job>, to: str, some: bool) {
+    if s.saving is .Some(c) { s.toast = "${base_name(c.to)} is still being saved."; return }
+    let .Some(p) = std.mem.take(mut s.arrange) else { return }
+    let files: Vec<(str, str)> = []
+    let taken = false
+    for f in p.files { files.push((f.path.clone(), f.seen.clone())); if f.path == to { taken = true } }
+    let takes = p.takes(s.turn, some)
+    s.arrange = .Some(move p)
+    if taken { s.toast = "Save it under another name, so the original stays."; return }
+    let then: Option<Next> = if some { .None } else { match take_leave(mut s) { .None | .Some(.Pages) => .Some(.Open { path: to.clone() }), x => x.clone() } }
+    s.saving = .Some(Saving { to: to.clone(), of: s.path.clone(), then: then })
+    s.toast = ""
+    if !some { s.changed = false }
+    let _ = jobs.try_send(.Arrange { files: files, takes: takes, whole: !some, to: to.clone() })
 }
 
 /// Uses a scan or a photo of a signature.
@@ -1096,6 +1213,10 @@ priv fn save_dir(s: State) -> str needs { winshell.Host } {
 /// Saves a copy with what was added where the user says, and opens it. The open file is only
 /// replaced if they pick it themselves.
 priv fn save(mut s: State) needs { winshell.Host } {
+    if s.arrange.is_some() {
+        if s.changed { ask_file(mut s, .Pages { of: s.path.clone(), some: false }) } else { s.toast = "Nothing to save yet. Move, turn, add or delete a page first." }
+        return
+    }
     if (s.what == .Slides) { ask_file(mut s, .Pdf { of: s.path.clone() }); return }
     if !s.signable { s.toast = "This kind of file is for reading. Export PDF makes a copy."; return }
     if !s.changed && s.turn == 0 { s.toast = "Nothing to save yet. Add a signature or text first."; return }
@@ -1120,7 +1241,7 @@ priv fn copied(mut s: State, to: str, good: bool) {
     let of = c.of.clone()
     let then = c.then.clone()
     if !good {
-        if s.path == of && s.stamps.len() > 0 { s.changed = true }
+        if s.path == of && (s.stamps.len() > 0 || (match s.arrange { .Some(p) => pages_changed(p), .None => false })) { s.changed = true }
         s.toast = if c.print { "${base_name(of)} couldn't be printed." } else { "${base_name(to)} couldn't be saved. The original hasn't been changed." }
         return
     }
@@ -1379,6 +1500,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             sh.every("news", std.time.millis(if s.update is .Asking || s.update is .Getting { .. } { 400 } else { 60000 }), .Tick)
             if s.side_next != "" { sh.every("step", std.time.millis(140), .SideShow) }
             if s.tip is .Some(t) { if !t.shown { sh.every("tip", std.time.millis(450), .TipOn) } }
+            if s.arrange is .Some(p) { if p.drag is .Some(d) && d.moving { sh.every("pages", std.time.millis(16), .Pages { act: .Creep }) } }
             if s.toast != "" { sh.every("toast", std.time.millis(4000), .ToastDone) }
         }, { _w, s, mut v => draw(s, mut v) }, { mut s, move m, mut c => on(mut s, move m, mut c); measure_boxes(mut s, window) })
         if s.drop_copy != "" { drop_edits(s.drop_copy); s.drop_copy = "" }
@@ -1597,6 +1719,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         }
         draw_art(mut s, mut r, mut crew, jobs, done)
         fill_cards(mut s, mut r, jobs)
+        fill_sheets(mut s, mut r, mut crew, files)
         if desk.edit_picture(mut s) is .Some(b) {
             if std.mem.take(mut s.edit) is .Some(t) {
                 t.px_w = b.w
@@ -1880,6 +2003,11 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                 .Export => ask_file(mut s, .Pdf { of: s.path.clone() })
                 .PadLoad => ask_file(mut s, .Signature)
                 .Chosen { what, path } => chosen(mut s, desk, jobs, what, path)
+                .Pages => open_pages(mut s, mut desk)
+                .PagesAdd { paths, at } => add_pdfs(mut s, paths, at)
+                .PagesBrowse => ask_file(mut s, .AddPdf)
+                .PagesTake => ask_file(mut s, .Pages { of: s.path.clone(), some: true })
+                .PagesShut => { if s.changed { s.over = .Leave(.Pages) } else { drop_pages(mut s) } }
                 .PrintMade { path } => ask_file(mut s, .Print { path: path })
                 .KeptForget { index } => forget_kept(mut s, index)
                 .UpdateAsk => { updater.ask(); if s.update is .Unknown { s.update = .Newest } }

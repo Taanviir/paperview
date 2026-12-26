@@ -48,6 +48,7 @@ priv fn tip_of(key: str, name: str) -> str {
     match key { "slower" => return "Slower", "faster" => return "Faster", "less" => return "Smaller", _ => {} }
     if key == "more" && name == "more" { return "Larger" }
     if key == "read" { return "Read aloud (Ctrl+Shift+U)" }
+    match key { "pleft" => return "Turn left (Ctrl+Shift+R)", "pright" => return "Turn right (Ctrl+R)", "pbin" => return "Delete pages (Delete)", "pundo" => return "Undo (Ctrl+Z)", "predo" => return "Redo (Ctrl+Y)", _ => {} }
     if key == "search" { return "Search (Ctrl+P)" }
     match name {
         "dots" => "More"
@@ -569,7 +570,7 @@ priv fn two_viewers(s: State, c: Compare, mut v: ui.View<Msg>, l: Look) {
 }
 
 /// By what they're for. A name with no keys starts a group.
-priv const KEYS: [(str, str); 49] = [
+priv const KEYS: [(str, str); 50] = [
     ("", "Finding"),
     ("Ctrl+P", "Search files and folders, and inside files"),
     ("Ctrl+F", "Find in the file, and replace while editing"),
@@ -591,7 +592,7 @@ priv const KEYS: [(str, str); 49] = [
     ("Ctrl+= Ctrl+-", "Zoom"),
     ("Ctrl+0, Ctrl+1", "Fit to the window, and actual size"),
     ("Ctrl+Shift+G", "Go to page"),
-    ("Ctrl+R, Ctrl+Shift+R", "Turn a picture or PDF"),
+    ("Ctrl+R, Ctrl+Shift+R", "Turn a picture or PDF, or the selected pages"),
     ("Shift+F5, F11", "Present, and full screen"),
     ("Ctrl+Page Up, Ctrl+Page Down", "The sheet before and after"),
     ("Ctrl+A", "Select everything"),
@@ -608,7 +609,8 @@ priv const KEYS: [(str, str); 49] = [
     ("Alt+↑ Alt+↓", "Editing: move the line"),
     ("Ctrl+/", "Editing: comment the line out, or back in"),
     ("Alt+Z", "Wrap long lines of code"),
-    ("Delete", "Remove what was added, or delete a file"),
+    ("Delete", "Remove what was added, or delete a file or pages"),
+    ("Alt+← Alt+→", "Move the selected pages of a PDF"),
     ("", "Folders"),
     ("Ctrl+Shift+N", "New folder"),
     ("Ctrl+X, Ctrl+V", "Cut, then paste in another folder"),
@@ -1068,7 +1070,7 @@ priv fn seek_bar(p: Playing, mut v: ui.View<Msg>, l: Look) {
 /// Something that takes the keys is on top.
 priv fn over(s: State) -> bool { s.quick.is_some() }
 
-priv fn side_keys(s: State, mut v: ui.View<Msg>) {
+fn side_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Down, ui.Mods {}, .SideMove { by: 1 })
     v.key(.Up, ui.Mods {}, .SideMove { by: -1 })
     v.key(.Home, ui.Mods {}, .SideMove { by: -100000 })
@@ -1241,7 +1243,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 
 /// What fills the window beside the list and under the bars.
 priv fn content(s: State, mut v: ui.View<Msg>, l: Look) {
-    if s.sheet is .Keys { .. } { keys_view(s, mut v, l) } else if s.sheet is .Settings { .. } { settings_view(s, mut v, l) } else if s.folder is .Some(f) { folder_view(s, f, mut v, l) } else if s.edit is .Some(d) { v.row("two", ui.Box { h: .Fill }) { mut v => v.col("text", ui.Box { w: .Fixed { pt: viewer_w(s) }, h: .Fill }) { mut v => editor(s, d, mut v, l) }; if s.preview.len() > 0 { v.col("look", ui.Box { h: .Fill }) { mut v => viewer(s.preview[0], mut v, l) } } else if web_beside(s) { v.rect("line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.line) }) }); v.rect("hole", ui.Box { h: .Fill, style: v.style(ui.Style { vibrancy: true }) }) } } } else if s.web is .Some(w) { web_page(s, w, mut v, l) } else if s.playing is .Some(p) { player(s, p, mut v, l) } else if s.table is .Some(t) { table(s, t, mut v, l) } else if s.pack is .Some(p) { pack_view(s, p, mut v, l) } else if s.compare is .Some(c) { two_viewers(s, c, mut v, l) } else { viewer(s, mut v, l) }
+    if s.sheet is .Keys { .. } { keys_view(s, mut v, l) } else if s.sheet is .Settings { .. } { settings_view(s, mut v, l) } else if s.folder is .Some(f) { folder_view(s, f, mut v, l) } else if s.arrange is .Some(p) && !presenting(s) { pages_view(s, p, mut v, l) } else if s.edit is .Some(d) { v.row("two", ui.Box { h: .Fill }) { mut v => v.col("text", ui.Box { w: .Fixed { pt: viewer_w(s) }, h: .Fill }) { mut v => editor(s, d, mut v, l) }; if s.preview.len() > 0 { v.col("look", ui.Box { h: .Fill }) { mut v => viewer(s.preview[0], mut v, l) } } else if web_beside(s) { v.rect("line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.line) }) }); v.rect("hole", ui.Box { h: .Fill, style: v.style(ui.Style { vibrancy: true }) }) } } } else if s.web is .Some(w) { web_page(s, w, mut v, l) } else if s.playing is .Some(p) { player(s, p, mut v, l) } else if s.table is .Some(t) { table(s, t, mut v, l) } else if s.pack is .Some(p) { pack_view(s, p, mut v, l) } else if s.compare is .Some(c) { two_viewers(s, c, mut v, l) } else { viewer(s, mut v, l) }
 }
 
 /// The keys while a menu or a dialog is open: its own, and none of what's behind it.
@@ -1259,6 +1261,7 @@ priv fn top_keys(s: State, mut v: ui.View<Msg>) {
 }
 
 priv fn app_keys(s: State, mut v: ui.View<Msg>) {
+    if pages_shown(s) && s.quick.is_none() { pages_keys(s, mut v); return }
     let ctrl = ui.Mods { cmd: true }
     let both = ui.Mods { cmd: true, shift: true }
     v.key(.Char { ch: 'b' }, ctrl, .Sidebar)

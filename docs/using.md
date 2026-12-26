@@ -121,6 +121,21 @@ The pen at the top opens the tools.
 
 Drag anything you added to move it, and drag a signature's corner to resize it. **On every page** copies a signature or text to the other pages. Delete removes it.
 
+## Changing the pages of a PDF
+
+Pick **Edit pages** in the ... menu to see the pages as small pictures. Click one to select it, Ctrl+click for more, or Shift+click for all up to there. Ctrl+A selects them all.
+
+- **Move** them by dragging. A line shows where they'll go. Alt+← and Alt+→ move them one place at a time.
+- **Turn** them with the two arrows, or Ctrl+R and Ctrl+Shift+R.
+- **Delete** them with the bin or the Delete key. One page always stays.
+- **Add PDF** puts all pages of another PDF after the selected ones, or at the end. You can also drop a PDF on the pages, from the sidebar or from another program.
+- **Extract** saves the selected pages as a PDF of their own. The pages here stay as they are.
+- **Undo** with Ctrl+Z, and **redo** with Ctrl+Y.
+
+**Save** makes a copy named `name (edited).pdf`. The original stays as it is. Links and bookmarks still lead to the pages they did. What was on a deleted page is gone from the copy too: its text, notes, form fields and bookmark. A digital signature in the PDF no longer counts in the copy.
+
+Added pages bring their links and form fields, but not their PDF's bookmarks. A PDF that is locked or needs a password can't be changed or added.
+
 ## Saving, exporting and printing
 
 **Save** (Ctrl+S) writes a copy named `name (signed)` where you choose. The original stays as it was.
