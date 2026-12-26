@@ -288,11 +288,16 @@ Select text in a PDF and press **Highlight** beside the selection. **Add note** 
 
 Save PDF writes them into the PDF as standard highlights and notes, so Edge, Acrobat and other readers show them too. Notes already in a PDF show when you rest the pointer on them.
 
-## Deleting pages (PDF)
+## Moving, turning and deleting pages (PDF)
 
-Pick **Delete pages…** under **⋯** to see a PDF's pages as small pictures. Click a page to select it, Ctrl+click for more, or Shift+click for all up to there. **Delete** takes the selected pages out, and **Undo** (Ctrl+Z) puts back the last ones. Ctrl+A selects all pages and Esc none. At least one page always stays.
+Pick **Edit pages…** under **⋯** to see a PDF's pages as small pictures. Click a page to select it, Ctrl+click for more, or Shift+click for all up to there. Ctrl+A selects all pages and Esc none.
 
-**Save** writes `name (edited).pdf`; the original stays as it is. What was on a deleted page goes from the copy too, along with its notes, form fields and bookmark. Two things can stay: a bookmark with others under it, as their heading, and a picture the file lists for all its pages together. A digital signature in the PDF no longer counts in the copy. Pages can't be deleted from a PDF that is locked against changes.
+- **Move**: drag a page to its new place; a line shows where it will go. Selected pages move together. Alt+← and Alt+→ move them one place at a time.
+- **Turn**: the two arrows turn the selected pages left or right, as do Ctrl+Shift+R and Ctrl+R.
+- **Delete** takes the selected pages out. At least one page always stays.
+- **Undo** (Ctrl+Z) takes back the last change, one at a time.
+
+**Save** writes `name (edited).pdf`; the original stays as it is. Links and bookmarks still lead to the pages they did, and bookmarks keep their own order. What was on a deleted page goes from the copy too, along with its notes, form fields and bookmark. Two things can stay: a bookmark with others under it, as their heading, and a picture the file lists for all its pages together. A digital signature in the PDF no longer counts in the copy. Pages can't be changed in a PDF that is locked against changes.
 
 ## Adding text
 
@@ -305,7 +310,7 @@ Click an item to select it, and press Delete or the × on it to remove it.
 | File type | Save | Export PDF |
 | --- | --- | --- |
 | Word document | **Save** writes `name (signed).docx`. The items go in as pictures that float over the page, so they stay put when the file is opened in Word. | Yes |
-| PDF | **Save** writes `name (signed).pdf`: the original PDF with the items drawn on, so its text stays selectable and searchable. With pages deleted, it writes `name (edited).pdf`. | Yes |
+| PDF | **Save** writes `name (signed).pdf`: the original PDF with the items drawn on, so its text stays selectable and searchable. With its pages edited, it writes `name (edited).pdf`. | Yes |
 | Image | **Save** writes `name (signed).png` (or .jpg/.webp to match the original) at the picture's full size. SVG drawings are saved as PNG at twice the size shown. | Yes |
 | Slides | No save of their own. Use Export PDF to keep a signed copy. | Yes |
 

@@ -320,10 +320,6 @@ async function drawPdf(pdfjs, task, host, rotation) {
   return view;
 }
 
-// Keeps the turn the user gave the open PDF, in the copy being saved.
-function turnPages({ degrees }, doc, rotation) {
-  for (const p of rotation ? doc.getPages() : []) p.setRotation(degrees((p.getRotation().angle + rotation + 360) % 360));
-}
 const isLocked = (e) => e.name === 'EncryptedPDFError' || /encrypt/i.test(e.message);
 
 // Writes the items onto the original PDF, so its own text stays text. Each item goes in
@@ -352,7 +348,9 @@ async function savePdf(comments = null) {
         x: at.x, y: at.y, width: at.width, height: at.height, rotate: degrees(at.rotation),
       });
     }
-    turnPages(lib, doc, state.rotation);
+    for (const p of state.rotation ? doc.getPages() : []) {
+      p.setRotation(degrees((p.getRotation().angle + state.rotation + 360) % 360));
+    }
     await window.api.writeFile(target, await doc.save());
   } catch (e) {
     console.error(e);

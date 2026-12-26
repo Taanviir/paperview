@@ -44,6 +44,8 @@ const ICONS = {
   plus: '<path d="M6 12h12"/><path d="M12 6v12"/>',
   git: '<circle cx="6" cy="5.5" r="2.5"/><circle cx="6" cy="18.5" r="2.5"/><circle cx="18" cy="7.5" r="2.5"/><path d="M6 8v8"/><path d="M18 10c0 4-4 4-7 4.500-3 .5-5 1-5 1.500"/>',
   collapse: '<path d="M8.5 4H18a2 2 0 0 1 2 2v9.5"/><rect x="4" y="8" width="12" height="12" rx="2"/><path d="M7.5 14h5"/>',
+  turnLeft: '<path d="M4 4v5h5"/><path d="M4.500 9A8.500 8.500 0 1 1 3.500 13.500"/>',
+  turnRight: '<path d="M20 4v5h-5"/><path d="M19.500 9A8.500 8.500 0 1 0 20.500 13.500"/>',
   chevron: '<path d="m6 9 6 6 6-6"/>',
 };
 // A pinned folder: a sign for the ones Windows makes, else the first letter of its name.

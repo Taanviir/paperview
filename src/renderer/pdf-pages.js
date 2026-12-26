@@ -1,5 +1,5 @@
-// Taking pages out of a PDF, with everything that belongs to them. The page loads this with a
-// <script> tag; test/pdf-pages.test.mjs checks it.
+// Putting a PDF's pages in another order, turning them, and taking some out with everything that
+// belongs to them. The page loads this with a <script> tag; test/pdf-pages.test.mjs checks it.
 //
 // pdf-lib only unlinks a page: its text and pictures stay in the file, where anyone can get at
 // them. So what hangs on the page goes too, and then whatever nothing in the file uses any more.
@@ -7,8 +7,9 @@
   if (typeof module === 'object' && module.exports) module.exports = factory();
   else root.PdfPages = factory();
 })(typeof self !== 'undefined' ? self : this, function () {
-  // lib: pdf-lib. doc: a PDFDocument, which is changed. indexes: the pages to take out, from 0.
-  function removePages(lib, doc, indexes) {
+  // lib: pdf-lib. doc: a PDFDocument, which is changed, and then only good for saving. order: the
+  // pages to keep, counted from 0, as they should come. turns: how far to turn each page, in degrees.
+  function arrangePages(lib, doc, order, turns = []) {
     const { PDFArray, PDFDict, PDFHexString, PDFName, PDFNull, PDFNumber, PDFRef, PDFStream, PDFString } = lib;
     const { context, catalog } = doc;
     const N = (name) => PDFName.of(name);
@@ -16,16 +17,15 @@
     const dictOf = (o) => ((o = look(o)) instanceof PDFDict ? o : null);
     const listOf = (o) => ((o = look(o)) instanceof PDFArray ? o.asArray() : []);
 
-    const all = doc.getPages().map((p) => p.ref);
-    const out = new Set(indexes);
-    const kept = all.map((_ref, i) => i).filter((i) => !out.has(i));
-    if (!kept.length) throw new Error('a PDF needs at least one page.');
-    if (kept.length === all.length) return;
+    if (!order.length) throw new Error('a PDF needs at least one page.');
+    const pages = doc.getPages();
+    const stays = new Set(order.map((i) => pages[i].ref));
+    const out = pages.filter((p) => !stays.has(p.ref));
 
-    const gone = new Set([...out].map((i) => all[i]));  // the refs of what goes
-    const annotsOf = (i) => listOf(doc.getPage(i).node.get(N('Annots'))).filter((a) => a instanceof PDFRef);
-    const shared = new Set(kept.flatMap(annotsOf));
-    for (const i of out) for (const a of annotsOf(i)) if (!shared.has(a)) gone.add(a);
+    const gone = new Set(out.map((p) => p.ref));  // the refs of what goes
+    const annotsOf = (p) => listOf(p.node.get(N('Annots'))).filter((a) => a instanceof PDFRef);
+    const shared = new Set(order.flatMap((i) => annotsOf(pages[i])));
+    for (const p of out) for (const a of annotsOf(p)) if (!shared.has(a)) gone.add(a);
 
     // The pairs of a name tree or number tree, whose leaves hold them in one list: key, value, key, value.
     function pairs(tree, key, seen = new Set()) {
@@ -82,12 +82,14 @@
       return shows;
     }
     const outline = dictOf(catalog.get(N('Outlines')));
-    if (outline) {
+    if (outline && out.length) {
       pruneOutline(outline, new Set());
       if (!outline.has(N('First'))) catalog.delete(N('Outlines'));
     }
     const opens = look(catalog.get(N('OpenAction')));
-    if (opens && gone.has(pageAt(opens instanceof PDFDict ? opens.get(N('D')) : opens))) catalog.delete(N('OpenAction'));
+    const opensAt = opens && pageAt(opens instanceof PDFDict ? opens.get(N('D')) : opens);
+    // One that opened at its first page still does, whichever that is now.
+    if (gone.has(opensAt) || (opensAt === pages[0].ref && order[0] !== 0)) catalog.delete(N('OpenAction'));
 
     // ---------- form fields ----------
 
@@ -107,7 +109,7 @@
       return left.length || !list.length;
     }
     const form = dictOf(catalog.get(N('AcroForm')));
-    if (form) {
+    if (form && out.length) {
       pruneFields(form, 'Fields', new Set());
       if (form.has(N('CO'))) form.set(N('CO'), context.obj(listOf(form.get(N('CO'))).filter((f) => !gone.has(f))));
       form.delete(N('XFA'));  // a second copy of the whole form, filled in, which only a few readers use
@@ -132,12 +134,12 @@
         return false;
       });
       if (left.length < list.length) tag.set(N('K'), context.obj(left));
-      const stays = list.length ? left.length > 0 : !gone.has(page);
-      tagged.set(tag, stays);
-      return stays;
+      const some = list.length ? left.length > 0 : !gone.has(page);
+      tagged.set(tag, some);
+      return some;
     }
     const tags = dictOf(catalog.get(N('StructTreeRoot')));
-    if (tags) pruneTags(tags);
+    if (tags && out.length) pruneTags(tags);
 
     // ---------- page numbers ----------
 
@@ -146,7 +148,7 @@
       const runs = pairs(catalog.get(N('PageLabels')), 'Nums').filter(([at]) => at instanceof PDFNumber).map(([at, run]) => ({ at: at.asNumber(), run: dictOf(run) })).sort((a, b) => a.at - b.at);
       const nums = [];
       let last = null;
-      kept.forEach((i, at) => {
+      order.forEach((i, at) => {
         const of = runs.findLast((r) => r.at <= i);
         if (last && last.of === of && last.i === i - 1) return void (last.i = i);
         last = { of, i };
@@ -159,7 +161,21 @@
 
     // ---------- the pages, and what's left over ----------
 
-    for (const i of [...out].sort((a, b) => b - a)) doc.removePage(i);
+    // Pages can take their size, turn and fonts from the branch of the page tree they're on. Each
+    // gets its own first, and then they all go on the root, in their order.
+    const root = catalog.get(N('Pages'));
+    for (const i of new Set(order)) {
+      const { node } = pages[i];
+      for (const key of ['Resources', 'MediaBox', 'CropBox', 'Rotate']) {
+        const value = node.getInheritableAttribute(N(key));
+        if (value) node.set(N(key), value);
+      }
+      const turned = pages[i].getRotation().angle + (turns[i] || 0);
+      if (turns[i]) pages[i].setRotation(lib.degrees(((turned % 360) + 360) % 360));
+      node.set(N('Parent'), root);
+    }
+    look(root).set(N('Kids'), context.obj(order.map((i) => pages[i].ref)));
+    look(root).set(N('Count'), PDFNumber.of(order.length));
 
     // From what the file starts with to all that's used, dropping what still points at a page that went.
     const { Root, Info, Encrypt, ID } = context.trailerInfo;
@@ -180,5 +196,5 @@
     }
     for (const [ref] of context.enumerateIndirectObjects()) if (!used.has(ref)) context.delete(ref);
   }
-  return { removePages };
+  return { arrangePages };
 });
