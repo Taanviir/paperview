@@ -1,0 +1,25 @@
+#!/bin/bash
+# Clang for the Linux build. linux-libs.sh fills the folder it reads.
+# The toolkit names its libraries with a line of assembly, which Blood turns off for packages, and
+# leaves the app out of some of its window's events, which the patch gives it.
+set -eu
+w="$HOME/.local/paperview-linux"
+a=() link=(-Wl,-rpath,'$ORIGIN:$ORIGIN/lib') t=
+for x in "$@"; do
+    case "$x" in
+        -fno-gnu-inline-asm) continue ;;
+        -c) link=() ;;
+        */linux/shell_linux.c | */linux/text_linux.c | */linux/wgpu_linux.c)
+            d="$(dirname "$x")"; t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT
+            mkdir "$t/linux"
+            for f in x11 wayland shell text wgpu; do
+                cp "$d/${f}_linux.c" "$t/linux"; chmod u+w "$t/linux/${f}_linux.c"
+                files="${files:-}{\"type\":\"file\",\"name\":\"$d/${f}_linux.c\",\"external-contents\":\"$t/linux/${f}_linux.c\"},"
+            done
+            patch -s -F0 -p1 -d "$t" < "$w/linux-window.patch"
+            printf '{"version":0,"use-external-names":false,"roots":[%s]}' "${files%,}" > "$t/swap.yaml" ;;
+    esac
+    a+=("$x")
+done
+[ -z "$t" ] || a=(-ivfsoverlay "$t/swap.yaml" "${a[@]}")
+"$HOME/.local/llvm21/bin/clang" -resource-dir /usr/include/clang21 -DUI_LINUX_HAS_WGPU=1 "${link[@]}" "${a[@]}"

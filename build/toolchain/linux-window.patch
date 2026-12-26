@@ -1,0 +1,254 @@
+--- a/linux/shell_linux.c
++++ b/linux/shell_linux.c
+@@ -497,12 +497,6 @@
+     uint64_t ts = mono_ns();
+     int32_t named = named_key_code(sym);
+-    // The chords the shell owns, as the Mac's menu bar owns Quit and Enter Full Screen, run here
+-    // and nowhere else.
+-    bool primary = (mods & MOD_PRIMARY) != 0;
+-    if (primary && (mods & MOD_SUPER) == 0 && (sym == XKB_KEY_q || sym == XKB_KEY_Q)) {
+-        push(s, (HostEvent){ .kind = EV_QUIT, .t_ns = ts });
+-    } else if ((sym == XKB_KEY_F11 && mods == 0u) || ((mods & (MOD_PRIMARY | MOD_SUPER)) == (MOD_PRIMARY | MOD_SUPER) && (sym == XKB_KEY_f || sym == XKB_KEY_F))) {
+-        (void)toggle_fullscreen(s);
+-    } else if (named != 0) {
++    // F11 and Ctrl+Q are the app's.
++    if (named != 0) {
+         push(s, (HostEvent){ .kind = EV_KEY, .mods = ev_mods, .a = named, .t_ns = ts });
+     } else if ((mods & (MOD_PRIMARY | MOD_SUPER)) != 0) {
+@@ -1636,5 +1630,5 @@
+ #endif
+ #if UI_LINUX_HAS_WGPU
+-    uint64_t caps = UI_CAP_UI_SCALE;
++    uint64_t caps = UI_CAP_UI_SCALE | UI_CAP_EXTERNAL_TEX;
+     // UI_CAP_A11Y stays gated off until a real org.a11y.Bus AT-SPI2 adapter with object
+     // registration and siiva{sv} signals is wired (UI_LINUX_A11Y_ENABLED == 0).
+@@ -1997,8 +1991,19 @@
+     uint64_t w, uint64_t h, uint64_t row_bytes, uint64_t order
+ ) {
+-    (void)host; (void)slot; (void)pixels; (void)pixels_len; (void)w; (void)h; (void)row_bytes; (void)order;
+-    return 0u;
++    // A slot is drawn like any picture, which has red first.
++    if (slot == 0u || slot > UI_MAX_EXTERNAL || w == 0u || h == 0u || w > 16384u || h > 16384u || row_bytes < w * 4u || pixels_len < row_bytes * h) return 0u;
++    uint8_t *rgba = malloc((size_t)(w * h * 4u));
++    if (rgba == NULL) return 0u;
++    for (uint64_t y = 0; y < h; y++) {
++        const uint8_t *from = pixels + y * row_bytes;
++        uint8_t *to = rgba + y * w * 4u;
++        if (order == 0u) { memcpy(to, from, (size_t)w * 4u); continue; }
++        for (uint64_t x = 0; x < w; x++) { to[x * 4u] = from[x * 4u + 2u]; to[x * 4u + 1u] = from[x * 4u + 1u]; to[x * 4u + 2u] = from[x * 4u]; to[x * 4u + 3u] = from[x * 4u + 3u]; }
++    }
++    uint64_t did = blood_linux_image(host, UI_IMAGE_EXTERNAL | (uint32_t)slot, rgba, w * h * 4u, w, h);
++    free(rgba);
++    return did != 0u ? 1u : 0u;
+ }
+-uint64_t blood_ui_clear_external_texture(uint64_t host, uint64_t slot) { (void)host; (void)slot; return 0u; }
++uint64_t blood_ui_clear_external_texture(uint64_t host, uint64_t slot) { return slot != 0u && slot <= UI_MAX_EXTERNAL ? blood_linux_image_release(host, UI_IMAGE_EXTERNAL | (uint32_t)slot) : 0u; }
+ // This backend has no external texture leases.
+ uint64_t blood_ui_gpu_fence(uint64_t host, uint64_t token) { (void)host; (void)token; return 0u; }
+--- a/linux/text_linux.c
++++ b/linux/text_linux.c
+@@ -24,4 +24,16 @@
+ #include <hb-ft.h>
+ 
++// The app splits lines by direction and font (runs_linux.c).
++typedef struct { uint32_t from, len; uint16_t font; bool rtl; } PvRun;
++extern __attribute__((weak)) uint32_t pv_lx_runs(const uint8_t *s, uint32_t n, bool (*has)(void *, uint32_t), void *face, PvRun *out, uint32_t cap);
++extern __attribute__((weak)) bool pv_lx_font(uint16_t k, const char **path, int *index);
++static bool pv_has(void *face, uint32_t cp) { return FT_Get_Char_Index((FT_Face)face, cp) != 0; }
++static void pv_direct(hb_buffer_t *b, const uint8_t *s, uint32_t n, const PvRun *r) {
++    hb_buffer_clear_contents(b);
++    hb_buffer_add_utf8(b, (const char *)s, (int)n, r->from, (int)r->len);
++    hb_buffer_set_direction(b, r->rtl ? HB_DIRECTION_RTL : HB_DIRECTION_LTR);
++    hb_buffer_guess_segment_properties(b);
++}
++
+ #define FONT_CACHE   96u
+ // The glyph map is open-addressed; GLYPH_BITS sizes it, a power of two.
+@@ -68,4 +80,5 @@
+     float    adv, dx, dy;
+     bool     fb;
++    uint16_t font; // one of pv_lx_font's, or 0
+ } Shaped;
+ 
+@@ -235,5 +248,11 @@
+     if (!t || size_milli == 0u) return NULL;
+     const FaceFile *ff;
+-    if (slot == FALLBACK_SLOT) {
++    FaceFile other = { .set = true };
++    const char *path = NULL;
++    if (slot > FALLBACK_SLOT) {
++        if (!pv_lx_font || !pv_lx_font((uint16_t)(slot - FALLBACK_SLOT), &path, &other.index)) return NULL;
++        snprintf(other.path, sizeof(other.path), "%s", path);
++        ff = &other;
++    } else if (slot == FALLBACK_SLOT) {
+         ff = &t->fallback;
+     } else {
+@@ -361,5 +380,26 @@
+ // Shapes 'len' bytes into t->shaped; a glyph 'f' lacks comes from the fallback face. Answers the
+ // glyph count and, through width_px, their whole advance.
+-static uint32_t shape(UiText *t, SizedFont *f, SizedFont *fb, const uint8_t *s, uint32_t len, float *width_px) {
++static uint32_t shape(UiText *t, SizedFont *f, SizedFont *fb, uint16_t size_milli, const uint8_t *s, uint32_t len, float *width_px) {
++    PvRun runs[64];
++    uint32_t many = pv_lx_runs ? pv_lx_runs(s, len, pv_has, f->ft, runs, 64u) : 0u;
++    if (many > 0u) {
++        uint32_t n = 0;
++        float w = 0.0f;
++        for (uint32_t r = 0; r < many; r++) {
++            SizedFont *own = runs[r].font != 0u ? get_font(t, FALLBACK_SLOT + runs[r].font, size_milli) : f;
++            uint16_t font = own != NULL ? runs[r].font : 0u;
++            pv_direct(t->buf, s, len, &runs[r]);
++            hb_shape(own != NULL ? own->hb : f->hb, t->buf, NULL, 0);
++            unsigned int count = 0;
++            const hb_glyph_info_t *info = hb_buffer_get_glyph_infos(t->buf, &count);
++            const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(t->buf, &count);
++            for (unsigned int i = 0; i < count && n < SHAPE_CAP; i++) {
++                t->shaped[n] = (Shaped){ .gid = info[i].codepoint, .cluster = info[i].cluster, .adv = (float)pos[i].x_advance / 64.0f, .dx = (float)pos[i].x_offset / 64.0f, .dy = (float)pos[i].y_offset / 64.0f, .font = font };
++                w += t->shaped[n++].adv;
++            }
++        }
++        *width_px = w;
++        return n;
++    }
+     hb_buffer_clear_contents(t->buf);
+     // HarfBuzz's UTF-8 entry points take int lengths; a run longer than int can hold is cut there.
+@@ -430,9 +470,12 @@
+ 
+ // Shaped glyphs [i0, i1) from pen x_px on the baseline base_px.
+-static void emit_range(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, uint32_t i0, uint32_t i1, float x_px, float base_px) {
++static void emit_range(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, uint16_t size_milli, uint32_t i0, uint32_t i1, float x_px, float base_px) {
+     float pen = x_px;
++    SizedFont *own = f;
++    uint16_t font = 0;
+     for (uint32_t i = i0; i < i1; i++) {
+         const Shaped *g = &t->shaped[i];
+-        emit_glyph(t, em, g->fb ? fb : f, g->gid, pen + g->dx, base_px, g->dy);
++        if (g->font != font) { font = g->font; own = font != 0u ? get_font(t, FALLBACK_SLOT + font, size_milli) : f; }
++        if (own) emit_glyph(t, em, g->fb ? fb : own, g->gid, pen + g->dx, base_px, g->dy);
+         pen += g->adv;
+     }
+@@ -443,5 +486,5 @@
+     float box_x = tr->rect[0] * sc, box_w = tr->rect[2] * sc;
+     float tw = 0.0f;
+-    uint32_t n = shape(t, f, fb, s, len, &tw);
++    uint32_t n = shape(t, f, fb, tr->size_milli, s, len, &tw);
+     uint32_t keep = n;
+     uint32_t ell = 0;
+@@ -463,5 +506,5 @@
+         ? (tr->rect[1] * sc + (tr->rect[3] * sc + f->cap_px) * 0.5f)
+         : (tr->rect[1] * sc + (tr->rect[3] * sc + f->ascent_px - f->descent_px) * 0.5f);
+-    emit_range(t, em, f, fb, 0, keep, ox, base);
++    emit_range(t, em, f, fb, tr->size_milli, 0, keep, ox, base);
+     if (keep < n && ell) {
+         float pen = ox;
+@@ -484,5 +527,5 @@
+         while (p1 < len && s[p1] != '\n') p1++;
+         float pw = 0.0f;
+-        uint32_t n = p1 > p0 ? shape(t, f, fb, s + p0, p1 - p0, &pw) : 0;
++        uint32_t n = p1 > p0 ? shape(t, f, fb, tr->size_milli, s + p0, p1 - p0, &pw) : 0;
+         uint32_t start = 0;
+         do {
+@@ -499,5 +542,5 @@
+             uint32_t end = i, next = i;
+             if (i < n && brk != UINT32_MAX && brk > start) { end = brk; next = brk + 1; }
+-            emit_range(t, em, f, fb, start, end, box_x, base);
++            emit_range(t, em, f, fb, tr->size_milli, start, end, box_x, base);
+             lines++;
+             base += pitch;
+--- a/linux/wayland_linux.c
++++ b/linux/wayland_linux.c
+@@ -461,4 +461,5 @@
+     push_point(s, EV_MOVE, s->ptr_x, s->ptr_y);
+ }
++extern __attribute__((weak)) void pv_lx_button(uint32_t button, double x, double y);
+ // A press and a release carry the point they happened at, so the host can tell a click from a drag.
+ static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t, uint32_t button, uint32_t state) {
+@@ -467,4 +468,5 @@
+     if (state == WL_POINTER_BUTTON_STATE_PRESSED) wl_clip_set_serial(s, ser);
+     if (button == 0x110u) push_point(s, state == WL_POINTER_BUTTON_STATE_PRESSED ? EV_DOWN : EV_UP, s->ptr_x, s->ptr_y);
++    else if (pv_lx_button && state == WL_POINTER_BUTTON_STATE_PRESSED) pv_lx_button(button, s->ptr_x * effective_scale(s), s->ptr_y * effective_scale(s));
+ }
+ // Wayland scrolls down by positive points; the Mac's deltas run the other way, a wheel notch at 24.
+--- a/linux/wgpu_linux.c
++++ b/linux/wgpu_linux.c
+@@ -1654,4 +1654,16 @@
+ #include <hb-ft.h>
+ 
++// The app splits lines by direction and font (runs_linux.c).
++typedef struct { uint32_t from, len; uint16_t font; bool rtl; } PvRun;
++extern __attribute__((weak)) uint32_t pv_lx_runs(const uint8_t *s, uint32_t n, bool (*has)(void *, uint32_t), void *face, PvRun *out, uint32_t cap);
++extern __attribute__((weak)) bool pv_lx_font(uint16_t k, const char **path, int *index);
++static bool pv_has(void *face, uint32_t cp) { return FT_Get_Char_Index((FT_Face)face, cp) != 0; }
++static void pv_direct(hb_buffer_t *b, const uint8_t *s, uint32_t n, const PvRun *r) {
++    hb_buffer_clear_contents(b);
++    hb_buffer_add_utf8(b, (const char *)s, (int)n, r->from, (int)r->len);
++    hb_buffer_set_direction(b, r->rtl ? HB_DIRECTION_RTL : HB_DIRECTION_LTR);
++    hb_buffer_guess_segment_properties(b);
++}
++
+ #define MEASURE_PATH_CAP  1024u
+ #define MEASURE_FONT_CAP  64u
+@@ -1996,12 +2008,31 @@
+     if (fb == f) fb = NULL;
+ 
++    double w_px = 0.0;
++    PvRun runs[64];
++    uint32_t many = pv_lx_runs ? pv_lx_runs(text, (uint32_t)text_len, pv_has, f->ft, runs, 64u) : 0u;
++    for (uint32_t r = 0; r < many; r++) {
++        MeasureFaceFile other = { .set = true };
++        const char *path = NULL;
++        MeasureSizedFont *own = NULL;
++        if (runs[r].font != 0u && pv_lx_font(runs[r].font, &path, &other.face_ix)) {
++            snprintf(other.path, sizeof(other.path), "%s", path);
++            other.path_hash = ui_measure_fnv1a((const uint8_t *)other.path, strlen(other.path));
++            own = ui_measure_get_sized_locked(&other, px_q4);
++        }
++        pv_direct(g_measure.buf, text, (uint32_t)text_len, &runs[r]);
++        hb_shape(own != NULL ? own->hb : f->hb, g_measure.buf, NULL, 0);
++        unsigned int got = 0;
++        const hb_glyph_position_t *at = hb_buffer_get_glyph_positions(g_measure.buf, &got);
++        for (unsigned int i = 0; i < got; i++) w_px += (double)at[i].x_advance / 64.0;
++    }
+     hb_buffer_clear_contents(g_measure.buf);
+-    hb_buffer_add_utf8(g_measure.buf, (const char *)text, (int)text_len, 0, (int)text_len);
+-    hb_buffer_guess_segment_properties(g_measure.buf);
+-    hb_shape(f->hb, g_measure.buf, NULL, 0);
++    if (many == 0u) {
++        hb_buffer_add_utf8(g_measure.buf, (const char *)text, (int)text_len, 0, (int)text_len);
++        hb_buffer_guess_segment_properties(g_measure.buf);
++        hb_shape(f->hb, g_measure.buf, NULL, 0);
++    }
+     unsigned int count = 0;
+     const hb_glyph_info_t *info = hb_buffer_get_glyph_infos(g_measure.buf, &count);
+     const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(g_measure.buf, &count);
+-    double w_px = 0.0;
+     for (unsigned int i = 0; i < count; i++) {
+         if (info[i].codepoint == 0u && fb && fb->used) {
+--- a/linux/x11_linux.c
++++ b/linux/x11_linux.c
+@@ -1071,4 +1071,6 @@
+ 
+ // X11's core modifier mask: Shift 1, Control 4, Mod1 (Alt) 8, Mod4 (Super) 64.
++// The app hears of each event first, and says whether it dealt with it.
++extern __attribute__((weak)) bool pv_lx_event(xcb_connection_t *c, xcb_window_t w, xcb_window_t root, xcb_generic_event_t *ev);
+ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+     X11ClipState *cs = x11_clip_find(s);
+@@ -1076,4 +1078,5 @@
+     bool exposed = false;
+     while ((ev = xcb_poll_for_event(s->xcb)) != NULL) {
++        if (pv_lx_event && s->xwin && pv_lx_event(s->xcb, s->xwin, s->xroot, ev)) { free(ev); continue; }
+         uint8_t type = ev->response_type & 0x7Fu;
+         bool synthetic = (ev->response_type & 0x80u) != 0u;
+@@ -1415,4 +1418,6 @@
+ }
+ 
++// A page inside the window has events of its own to deal with while this waits.
++extern __attribute__((weak)) int pv_lx_wait(struct pollfd *fds, unsigned long n, int timeout);
+ UI_LINUX_INTERNAL void x11_wait(LinuxShell *s, int timeout) {
+     struct pollfd pfds[2] = {
+@@ -1422,5 +1427,5 @@
+     nfds_t nfds = s->wake_fds[0] >= 0 ? 2u : 1u;
+     // A closed X server hangs its connection up and never sends another event.
+-    if (poll(pfds, nfds, timeout) > 0) {
++    if ((pv_lx_wait ? pv_lx_wait(pfds, nfds, timeout) : poll(pfds, nfds, timeout)) > 0) {
+         if (nfds == 2u && (pfds[1].revents & POLLIN)) drain_wake(s);
+         if (pfds[0].revents & (POLLHUP | POLLERR | POLLNVAL)) shell_die(s);
