@@ -59,6 +59,9 @@ pub enum Todo {
     Only { root: str }
     /// Compares the open document with the one in the last commit.
     CompareBefore
+    Cells { ask: CellAsk }
+    /// Takes the marks of a comparison off the sheet.
+    Unmark
 }
 
 /// What the playing file is asked to do.
@@ -280,6 +283,7 @@ pub enum Msg {
     /// The mouse on the sheet, from its top left. `clicks` is 0 while it moves.
     TablePoint { x: f32, y: f32, clicks: u32, more: bool }
     TableUp
+    Cells { ask: CellAsk }
     ReplaceText { text: str }
     ReplaceOne
     ReplaceAll
@@ -571,7 +575,7 @@ pub fn rim(s: State) -> f32 { if s.code && !presenting(s) { 0.0 } else { MARGIN 
 priv const MAX_PIXELS: f32 = 24000000.0
 
 pub fn viewer_w(s: State) -> f32 {
-    let all = s.win_w - side_room(s)
+    let all = s.win_w - side_room(s) - row_w(s)
     if presenting(s) || in_cinema(s) { return s.win_w }
     let rest = all
     if s.compare.is_some() || s.preview.len() > 0 || web_beside(s) { snap(s, rest / 2.0) } else { rest }
@@ -788,7 +792,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .DeepPick { index } => deep_go(mut s, index)
         .CompareWith => {
             if s.compare.is_some() { end_compare(mut s); return }
-            if s.doc.pages.is_empty() || (s.what == .Picture) || s.tree.root == "" { return }
+            if s.doc.pages.is_empty() && s.table.is_none() || s.tree.root == "" { return }
             // Another version often has nearly the same name.
             s.quick = .Some(Quick { query: plain_stem(s.path), without: s.path.clone(), ..start_quick(s.tree.root, s.tree.rules) })
             cmds.focus(quick_field())
@@ -1009,6 +1013,11 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             else if s.aloud.is_some() { s.aloud = .None }
             else if s.edit is .Some(d) && d.e.others.len() > 0 { if std.mem.take(mut s.edit) is .Some(x) { x.e.one_caret(); s.edit = .Some(move x) } }
             else if s.find.is_some() { on(mut s, .FindClose, mut cmds) }
+            else if s.table is .Some(t) && s.compare.is_none() {
+                if t.row.is_some() { s.todo.push(.Cells { ask: .RowShut }) }
+                else if t.sel.is_some() { if std.mem.take(mut s.table) is .Some(x) { x.sel = .None; x.said_for = .None; s.table = .Some(move x) } }
+                else if t.only.len() > 0 { s.todo.push(.Cells { ask: .Drop { index: t.only.len() - 1 } }) }
+            }
             else { s.selected = .None }
         }
         .Copy if s.what == .Picture => s.todo.push(.CopyImage { path: s.path.clone() })
@@ -1186,11 +1195,25 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.todo.push(.SetupDone { picked: picked })
         }
         .CopyImage { path } => s.todo.push(.CopyImage { path: path.clone() })
-        .TableUp => { if std.mem.take(mut s.table) is .Some(t) { t.grip = .None; s.table = .Some(move t) } }
+        .Cells { ask } => { if s.table.is_some() && s.compare.is_none() { s.todo.push(.Cells { ask: ask.clone() }) } }
+        .TableUp => {
+            if std.mem.take(mut s.table) is .Some(t) {
+                // A click on a row's number reads that row. Dragging over several picks them.
+                if t.grip is .Rows { row } && t.sel is .Some(b) { if b.0 == b.2 { s.todo.push(.Cells { ask: .Row { row: row } }) } }
+                t.grip = .None
+                s.table = .Some(move t)
+            }
+        }
         .TablePoint { x, y, clicks, more } => {
             s.side_focus = false
             let unit = (shown_zoom(s) * 4.0 / 3.0).to_f64()
-            if std.mem.take(mut s.table) is .Some(t) { table_point(mut t, x.to_f64() / unit, y.to_f64() / unit, clicks, more); s.table = .Some(move t) }
+            if std.mem.take(mut s.table) is .Some(t) { {
+                let (px, py) = (x.to_f64() / unit, y.to_f64() / unit)
+                if clicks == 2 && px > HEAD_W && py > HEAD_H { s.todo.push(.Cells { ask: .First }) }
+                if clicks > 0 { t.row = .None; t.said_for = .None }
+                table_point(mut t, px, py, clicks, more)
+                s.table = .Some(move t)
+            } }
         }
         .Rest => { if in_cinema(s) { s.screen = .Cinema { stirred: false } } }
         .EditOrExport => on(mut s, if (s.what == .Text) { Msg.EditToggle } else { .Export }, mut cmds)
@@ -1305,6 +1328,19 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 if at is .Row { .. } { s.side_focus = true; s.side_on = t.0.clone() }
                 let m = file_menu(s, at, t.0, t.1)
                 show_menu(mut s, move m, x, y)
+            } else if s.table is .Some(_) && x >= side_room(s) && x < side_room(s) + viewer_w(s) && y > s.win_h - viewer_h(s) && y < s.win_h - tabs_h(s) && s.folder.is_none() && s.sheet == .None && s.compare.is_none() {
+                let unit = (shown_zoom(s) * 4.0 / 3.0).to_f64()
+                let px = (x - side_room(s)).to_f64() / unit
+                let py = (y - (s.win_h - viewer_h(s))).to_f64() / unit
+                if px < HEAD_W || py < HEAD_H { return }
+                if std.mem.take(mut s.table) is .Some(t) {
+                    let (row, col) = cell_under(t, px, py)
+                    let inside = match t.sel { .Some(b) => row >= b.0 && row <= b.2 && col >= b.1 && col <= b.3, .None => false }
+                    if !inside { t.sel = .Some((row, col, row, col)); t.row = .None }
+                    t.said_for = .None
+                    s.table = .Some(move t)
+                }
+                s.todo.push(.Cells { ask: .Menu { x: x, y: y } })
             } else if x >= side_room(s) && y > bar_h(s) && s.folder.is_none() {
                 let m = page_menu(s)
                 show_menu(mut s, move m, x, y)
@@ -1758,6 +1794,7 @@ pub fn show(mut s: State, r: Range) {
         let row = std.num.min(r.from.span, t.ys.len() - 2)
         let col = std.num.min(r.from.at, t.xs.len() - 2)
         t.sel = .Some((row, col, row, col))
+        t.row = .None
         let unit = (shown_zoom(s) * 4.0 / 3.0).to_f64()
         let w = viewer_w(s).to_f64() / unit - HEAD_W
         let h = table_h(s).to_f64() / unit - HEAD_H
@@ -1816,7 +1853,7 @@ pub fn table_point(mut t: TableInfo, x: f64, y: f64, clicks: u32, more: bool) {
 pub fn table_h(s: State) -> f32 { viewer_h(s) - tabs_h(s) }
 
 /// Scrolls the sheet by window units, kept to where it has cells.
-priv fn slide(mut s: State, dx: f32, dy: f32) {
+pub fn slide(mut s: State, dx: f32, dy: f32) {
     let unit = (shown_zoom(s) * 4.0 / 3.0).to_f64()
     let w = viewer_w(s).to_f64() / unit - HEAD_W
     let h = table_h(s).to_f64() / unit - HEAD_H
@@ -1991,24 +2028,30 @@ priv fn deep_go(mut s: State, index: u64) {
 }
 
 pub fn end_compare(mut s: State) {
-    if s.beside.try_pop() is .Some(o) { for l in o.leaves { if !l.image.is_none() { s.loose.push(l.image) } } }
+    if s.beside.try_pop() is .Some(o) {
+        for l in o.leaves { if !l.image.is_none() { s.loose.push(l.image) } }
+        if o.table is .Some(t) { if !t.image.is_none() { s.loose.push(t.image) } }
+        if s.table.is_some() && s.compare.is_some() { s.todo.push(.Unmark) }
+    }
     s.compare = .None
     s.differs.clear()
     settle(mut s)
 }
 
-/// Where a file was left: how far down, as a share of its height, and its zoom, 0 for fitted.
+/// Where a file was left: how far down, as a share of its height, and its zoom, 0 for fitted. `at` is
+/// the second of a video. Of a workbook it's how far down sheet `tab` was, and `across` how far along.
 @derive(std.Json, Eq)
-pub struct Placed { pub path: str = "", pub down: f64 = 0.0, pub zoom: f64 = 0.0, pub at: f64 = 0.0 }
+pub struct Placed { pub path: str = "", pub down: f64 = 0.0, pub zoom: f64 = 0.0, pub at: f64 = 0.0, pub tab: u64 = 0, pub across: f64 = 0.0 }
 
 priv const MOST_SPOTS: u64 = 300
 
 pub fn keep_spot(mut s: State) {
-    if s.path == "" || (s.leaves.is_empty() && s.playing.is_none()) { return }
+    if s.path == "" || (s.leaves.is_empty() && s.playing.is_none() && s.table.is_none()) { return }
     let room = if s.leaves.is_empty() { 0.0 } else { content_h(s) }
     // Where a video was left, unless that was its start or its end.
     let seconds = match s.playing { .Some(p) => if p.now.position > 3.0 && p.now.position < p.now.duration - 5.0 { p.now.position } else { 0.0 }, .None => 0.0 }
     let here = Placed { path: s.path.clone(), down: if room > 1.0 { (s.scroll / room).to_f64() } else { 0.0 }, zoom: if s.fit { 0.0 } else { s.zoom.to_f64() }, at: seconds }
+    if s.table is .Some(t) { here.tab = t.active; here.at = t.y; here.across = t.x; here.zoom = s.zoom.to_f64() }
     let path = s.path.clone()
     s.spots.retain({ p => p.path != path })
     s.spots.push(move here)

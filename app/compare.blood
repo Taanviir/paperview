@@ -10,6 +10,8 @@ pub struct Compare {
     pub open_is_old: bool = true
     pub hunks: Vec<Hunk> = []
     pub on: u64 = 0
+    /// The sheets that differ, of two workbooks.
+    pub sheets: Vec<str> = []
 }
 
 pub struct Words { pub text: Vec<str> = [], pub at: Vec<Range> = [] }
@@ -160,6 +162,12 @@ pub fn follow_beside(mut s: State) {
     o.dark = s.dark
     o.fit = s.fit
     o.zoom = s.zoom
+    if s.table is .Some(t) {
+        if std.mem.take(mut o.table) is .Some(u) { u.x = t.x; u.y = t.y; o.table = .Some(move u) }
+        slide(mut o, 0.0, 0.0)
+        s.beside.push(move o)
+        return
+    }
     let mine = content_h(s) - viewer_h(s)
     let theirs = content_h(o) - viewer_h(o)
     o.scroll = if mine > 0.5 { s.scroll / mine * theirs } else { 0.0 }
@@ -175,10 +183,14 @@ pub fn go_hunk(mut s: State, on: u64) {
         let h = c.hunks[c.on]
         let mine = if c.open_is_old { h.old } else { h.new }
         let theirs = if c.open_is_old { h.new } else { h.old }
-        if mine is .Some(r) { show(mut s, r) }
+        if mine is .Some(r) {
+            show(mut s, r)
+            if theirs is .Some(q) && s.table.is_some() { if s.beside.try_pop() is .Some(o) { show(mut o, q); s.beside.push(move o) } }
+        }
         else if theirs is .Some(r) {
             if s.beside.try_pop() is .Some(o) {
                 show(mut o, r)
+                if std.mem.take(mut s.table) is .Some(t) { if o.table is .Some(u) { t.x = u.x; t.y = u.y; t.sel = .None }; s.table = .Some(move t); s.beside.push(move o); s.compare = .Some(move c); follow_beside(mut s); return }
                 let room = content_h(o) - viewer_h(o)
                 if room > 0.5 { s.scroll = o.scroll / room * (content_h(s) - viewer_h(s)) }
                 settle(mut s)

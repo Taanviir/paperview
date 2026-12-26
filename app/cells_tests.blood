@@ -1,0 +1,136 @@
+namespace paperview
+
+priv const PEOPLE: str = "Name,City,Paid\nAda,Paris,10.50\nBob,Rome,20\nCleo,Paris,30\nDan,Paris,40\nEve,Rome,1000\n"
+
+priv fn sheet_open(csv: str) -> (State, Desk) needs { std.sys.Fs } fails { sheet.Error } {
+    let s = State { win_w: 900.0, win_h: 500.0, sidebar: false }
+    let d = Desk {}
+    d.open_sheet(mut s, std.bytes.of_str(csv), "csv")?
+    (s, d)
+}
+
+priv fn pick(mut s: State, b: (u64, u64, u64, u64)) { if std.mem.take(mut s.table) is .Some(t) { t.sel = .Some(b); s.table = .Some(move t) } }
+
+priv fn bar_says(s: State) -> str { let out = ""; if s.table is .Some(t) { for p in t.says { out.push(p.0) } }; out }
+
+test "several cells are added up" {
+    provide { std.sys.MemFs } {
+        let (s, d) = sheet_open(PEOPLE)?
+        pick(mut s, (1, 2, 5, 2))
+        assert d.say_cells(mut s) && !d.say_cells(mut s)
+        assert bar_says(s) == "Sum 1,100.50   Average 220.10   Count 5"
+        pick(mut s, (1, 0, 2, 1))
+        let _ = d.say_cells(mut s)
+        assert bar_says(s) == "Count 4"
+    }
+}
+
+test "only the rows with a value are left, and come back" {
+    provide { std.sys.MemFs } {
+        let (s, d) = sheet_open(PEOPLE)?
+        pick(mut s, (1, 1, 1, 1))
+        let _ = d.say_cells(mut s)
+        let .Some(t) = s.table else { assert false; return }
+        assert t.offers == [Offer.Only { text: "Paris" }, .Row]
+        let tall = t.h
+        d.cells(mut s, .First)?
+        let _ = d.say_cells(mut s)
+        assert bar_says(s) == "3 of 5 rows"
+        let .Some(u) = s.table else { assert false; return }
+        assert u.h < tall && u.only[0].head == "City" && u.ys[3] == u.ys[2]
+        // Totals and copying leave out the rows that don't show.
+        pick(mut s, (1, 2, 5, 2))
+        let _ = d.say_cells(mut s)
+        assert bar_says(s).starts_with("Sum 80.50") && d.selected_cells(s) == "10.50\r\n30\r\n40"
+        d.cells(mut s, .Drop { index: 0 })?
+        let .Some(w) = s.table else { assert false; return }
+        assert w.h == tall && w.only.is_empty()
+        // A name that's there once stands for no group.
+        pick(mut s, (1, 0, 1, 0))
+        let _ = d.say_cells(mut s)
+        let .Some(x) = s.table else { assert false; return }
+        assert x.offers == [Offer.Row]
+    }
+}
+
+test "a row is read under its headings, and the next follows" {
+    provide { std.sys.MemFs } {
+        let (s, d) = sheet_open(PEOPLE)?
+        d.cells(mut s, .Row { row: 2 })?
+        let .Some(t) = s.table else { assert false; return }
+        assert t.title == "Bob" && t.values == [("Name", "Bob"), ("City", "Rome"), ("Paid", "20")] && row_w(s) > 0.0
+        d.cells(mut s, .RowStep { down: true })?
+        let .Some(u) = s.table else { assert false; return }
+        assert u.title == "Cleo"
+        d.cells(mut s, .RowStep { down: false })?
+        d.cells(mut s, .RowStep { down: false })?
+        d.cells(mut s, .RowStep { down: false })?
+        let .Some(w) = s.table else { assert false; return }
+        assert w.row == .Some(1)
+        d.cells(mut s, .RowShut)?
+        assert row_w(s) == 0.0
+    }
+}
+
+priv fn add_part(mut z: zip.Archive, name: str, xml: str) fails { zip.Error } { z.put(name, std.bytes.of_str(xml), .Deflated)? }
+
+priv fn book_with(first: str, second: str) -> Vec<u8> fails { zip.Error } {
+    let z = zip.Archive.new()
+    let ns = "xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\""
+    add_part(mut z, "_rels/.rels", "<Relationships $ns><Relationship Id=\"r1\" Type=\"x/officeDocument\" Target=\"/xl/workbook.xml\"/></Relationships>")?
+    add_part(mut z, "xl/workbook.xml", "<workbook><sheets><sheet name=\"Totals\" r:id=\"r1\"/><sheet name=\"Bookings\" r:id=\"r2\"/></sheets></workbook>")?
+    add_part(mut z, "xl/_rels/workbook.xml.rels", "<Relationships $ns><Relationship Id=\"r1\" Type=\"x/worksheet\" Target=\"worksheets/a.xml\"/><Relationship Id=\"r2\" Type=\"x/worksheet\" Target=\"worksheets/b.xml\"/></Relationships>")?
+    add_part(mut z, "xl/worksheets/a.xml", "<worksheet><sheetData>$first</sheetData></worksheet>")?
+    add_part(mut z, "xl/worksheets/b.xml", "<worksheet><sheetData>$second</sheetData></worksheet>")?
+    zip.Archive.to_bytes(z)
+}
+
+priv fn txt(at: str, s: str) -> str { "<c r=\"$at\" t=\"str\"><v>$s</v></c>" }
+priv fn num(at: str, v: u64) -> str { "<c r=\"$at\"><v>$v</v></c>" }
+
+test "a total says in words where it's from, and leads there" {
+    let bookings = "<row r=\"1\">${txt("A1", "Status")}${txt("B1", "Price")}</row><row r=\"2\">${txt("A2", "Open")}${num("B2", 5)}</row><row r=\"3\">${txt("A3", "Paid")}${num("B3", 7)}</row><row r=\"4\">${txt("A4", "Open")}${num("B4", 9)}</row>"
+    let first = "<row r=\"1\"><c r=\"A1\"><f>SUMIFS(Bookings!B2:B4,Bookings!A2:A4,\"open\")</f><v>14</v></c><c r=\"B1\"><f>A1*2+Bookings!B2</f><v>33</v></c></row>"
+    provide { std.sys.MemFs } {
+        let s = State { win_w: 900.0, win_h: 500.0, sidebar: false }
+        let d = Desk {}
+        d.open_sheet(mut s, book_with(first, bookings)?, "xlsx")?
+        pick(mut s, (0, 0, 0, 0))
+        d.cells(mut s, .First)?
+        assert !d.say_cells(mut s)
+        assert bar_says(s) == "Adds up Price in Bookings where Status is open"
+        d.cells(mut s, .Source)?
+        let .Some(x) = s.table else { assert false; return }
+        assert x.active == 1 && x.only[0].text == "Open" && x.lit == [(1u64, 1u64, 3u64, 1u64)]
+        assert bar_says(s).starts_with("Sum 14")
+        d.show_tab(mut s, 0)?
+        pick(mut s, (0, 1, 0, 1))
+        d.cells(mut s, .First)?
+        assert bar_says(s) == "= A1*2+Bookings!B2"
+        // The filter is still there on coming back.
+        d.show_tab(mut s, 1)?
+        let .Some(y) = s.table else { assert false; return }
+        assert y.only.len() == 1
+    }
+}
+
+test "two workbooks show which sheets and cells differ" {
+    let row = "<row r=\"1\">${txt("A1", "Name")}${txt("B1", "Age")}</row>"
+    provide { std.sys.MemFs } {
+        let (a, d) = (State {}, Desk {})
+        let (b, e) = (State {}, Desk {})
+        d.open_sheet(mut a, book_with(row, "$row<row r=\"2\">${txt("A2", "Ada")}${num("B2", 36)}</row><row r=\"3\">${txt("A3", "Bob")}</row>")?, "xlsx")?
+        e.open_sheet(mut b, book_with(row, "$row<row r=\"2\">${txt("A2", "Zoe")}</row><row r=\"3\">${txt("A3", "Ada")}${num("B3", 37)}</row><row r=\"4\">${txt("A4", "Bob")}</row>")?, "xlsx")?
+        assert sheets_changed(mut d, mut e) == ["Bookings"]
+        d.show_tab(mut a, 1)?
+        e.show_tab(mut b, 1)?
+        let h = mark_cells(mut d, mut e)
+        // A row put in between doesn't count against the ones after it.
+        assert h.len() == 2 && h[0].old is .None && h[0].new is .Some(_) && h[1].old is .Some(_)
+    }
+}
+
+test "numbers are written as a sheet has them" {
+    assert grouped(1234567.5, 2, 2) == "1,234,567.50" && grouped(0.1 + 0.2, 0, 2) == "0.3" && grouped(-1000.0, 0, 2) == "-1,000" && grouped(999.999, 0, 2) == "1,000" && grouped(5.0, 0, 0) == "5"
+    assert say_test(">=5") == ("is at least ", "5") && say_test("Open") == ("is ", "Open") && say_test("<>") == ("isn't ", "")
+}

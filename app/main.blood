@@ -450,7 +450,8 @@ priv fn go_to(mut s: State, given: str) needs { std.sys.Fs } {
 }
 
 /// Lays another file out beside the open one and marks the words that differ.
-priv fn start_compare(mut s: State, mut desk: Desk, mut second: Desk, path: str) needs { std.sys.Env, std.sys.Fs, winshell.Host } {
+priv fn start_compare(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, mut second: Desk, path: str) needs { std.sys.Env, std.sys.Fs, ui.WindowHost, winshell.Host, winshell.Pictures } {
+    end_compare(mut s)
     second.clear()
     let o = State { path: path.clone(), sidebar: false, dark: s.dark, scale: s.scale, passive: true, as_code: s.code, wrap_code: s.wrap_code, win_w: s.win_w, win_h: s.win_h }
     let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, MAX_FILE)
@@ -459,18 +460,40 @@ priv fn start_compare(mut s: State, mut desk: Desk, mut second: Desk, path: str)
         .Word => try second.open_word(mut o, b.clone().into_vec())
         .Pdf => try second.open_pdf(mut o, b.clone().into_vec(), "")
         .Slides => try second.open_slides(mut o, b.clone().into_vec())
+        .Sheet => try second.open_sheet(mut o, b.clone().into_vec(), ext_of(path))
+        .Image => {
+            let got = read_fitting(path, stand_in(s, path), 0)
+            if got is .Some(f) {
+                let id = ui.ImageId.none()
+                let _ = r.with_window(.Main, { mut w => id = w.upload_image(f.img.pixels.view_of(), f.img.w.to_u64(), f.img.h.to_u64()) })
+                o.leaves.push(Leaf { w: f.w.to_f32(), h: f.h.to_f32(), image: id, px_w: f.img.w, px_h: f.img.h })
+                o.doc.pages.push(page.Page { w: f.w.to_f64() * 0.75, h: f.h.to_f64() * 0.75 })
+                o.what = .Picture
+                .Some(())
+            } else { .None }
+        }
         .Text | .Web | .Other => if looks_binary(b.view_of()) { .None } else { second.open_text(mut o, b.view_of(), path); .Some(()) }
         _ => .None
     }
-    if ok.is_none() || o.doc.pages.is_empty() { s.toast = "${base_name(path)} can't be compared."; return }
-    for i in 0..s.doc.pages.len() { desk.words(mut s, i) }
-    for i in 0..o.doc.pages.len() { second.ready(mut o, i) }
+    if ok.is_none() || o.doc.pages.is_empty() && o.table.is_none() || o.table.is_some() != s.table.is_some() { s.toast = "${base_name(path)} can't be compared."; return }
+    if s.what != .Picture { for i in 0..s.doc.pages.len() { desk.words(mut s, i) } }
+    if o.what != .Picture { for i in 0..o.doc.pages.len() { second.ready(mut o, i) } }
     let saved: Vec<i64> = []
     for p in [s.path.clone(), path.clone()] {
         let st: Option<std.sys.Stat> = try std.sys.Fs.stat(p)
         saved.push(match st { .Some(x) => x.modified.ns, .None => 0 })
     }
+    // One that was kept is always the older.
     let mine_old = dir_name(path) != join(home(), "before") && is_older(s.path, path, saved[0], saved[1])
+    if s.table.is_some() {
+        let sheets = sheets_changed(mut desk, mut second)
+        s.compare = .Some(Compare { path: path.clone(), open_is_old: mine_old, sheets: sheets.clone() })
+        s.beside.push(move o)
+        s.find = .None
+        let first = match s.table { .Some(t) => if sheets.is_empty() || sheets.contains(t.names[t.active]) { t.active } else { index_of(t.names, sheets[0]) ?? t.active }, .None => 0 }
+        beside_tab(mut s, mut desk, mut second, first)
+        return
+    }
     let mine = words_in(s.doc)
     let theirs = words_in(o.doc)
     let hunks = if mine_old { hunks_of(mine, theirs) } else { hunks_of(theirs, mine) }
@@ -485,6 +508,24 @@ priv fn start_compare(mut s: State, mut desk: Desk, mut second: Desk, path: str)
     s.compare = .Some(Compare { path: path.clone(), open_is_old: mine_old, hunks: hunks })
     s.beside.push(move o)
     follow_beside(mut s)
+    go_hunk(mut s, 0)
+}
+
+priv fn index_of(names: Vec<str>, name: str) -> Option<u64> { for i in 0..names.len() { if names[i] == name { return .Some(i) } }; .None }
+
+/// Shows the same sheet of both workbooks, with what differs in it.
+priv fn beside_tab(mut s: State, mut desk: Desk, mut second: Desk, i: u64) {
+    let .Some(o) = s.beside.try_pop() else { return }
+    let name = match s.table { .Some(t) => t.names[std.num.min(i, t.names.len() - 1)].clone(), .None => "" }
+    let _: Option<()> = try desk.show_tab(mut s, i)
+    let there: Option<u64> = match o.table { .Some(t) => index_of(t.names, name), .None => .None }
+    if there is .Some(k) { let _: Option<()> = try second.show_tab(mut o, k) }
+    let mine_old = match s.compare { .Some(c) => c.open_is_old, .None => true }
+    let hunks = if there.is_none() { [] } else if mine_old { mark_cells(mut desk, mut second) } else { mark_cells(mut second, mut desk) }
+    redraw_cells(mut s)
+    redraw_cells(mut o)
+    s.beside.push(move o)
+    if std.mem.take(mut s.compare) is .Some(c) { c.hunks = move hunks; c.on = 0; s.compare = .Some(move c) }
     go_hunk(mut s, 0)
 }
 
@@ -768,6 +809,20 @@ priv fn show_previews(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut crew: Cr
         s.folder = .Some(move f)
     }
     crew.previews.clear()
+    r.invalidate(.Main)
+}
+
+/// Hands a sheet's new picture to the graphics card.
+priv fn show_table(mut s: State, mut r: ui.app.Runner<Win, Msg>, drawn: Option<paint.Bitmap>) needs { ui.WindowHost } {
+    let .Some(b) = drawn else { return }
+    if std.mem.take(mut s.table) is .Some(t) {
+        t.px_w = b.w
+        t.px_h = b.h
+        let _ = r.with_window(.Main, { mut w =>
+            t.image = if t.image.is_none() { w.upload_image(b.rgba.view_of(), b.w.to_u64(), b.h.to_u64()) } else { w.replace_image(t.image, b.rgba.view_of(), b.w.to_u64(), b.h.to_u64()) }
+        })
+        s.table = .Some(move t)
+    }
     r.invalidate(.Main)
 }
 
@@ -1323,7 +1378,10 @@ priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Setting
         if desk.is_away { show_pages(mut s, mut r, mut desk, mut crew, files) } else { draw_pages(mut s, mut r, mut desk) }
         if s.compare.is_some() {
             follow_beside(mut s)
-            if s.beside.try_pop() is .Some(o) { draw_pages(mut o, mut r, mut second); s.beside.push(move o) }
+            if s.beside.try_pop() is .Some(o) {
+                if o.table.is_some() { show_table(mut o, mut r, second.table_picture(mut o)) } else { draw_pages(mut o, mut r, mut second) }
+                s.beside.push(move o)
+            }
         }
         // Wrapped code is laid out again once the window has stopped changing.
         if s.code && (s.wrap_code || s.diff.is_some()) && s.edit.is_none() && s.folder.is_none() && s.compare.is_none() && !presenting(s) && (viewer_w(s) - s.code_w).abs() > 1.0 {
@@ -1367,17 +1425,8 @@ priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Setting
         }
         desk.draw_stamps(mut s)
         show_stamps(mut s, mut r)
-        if desk.table_picture(mut s) is .Some(b) {
-            if std.mem.take(mut s.table) is .Some(t) {
-                t.px_w = b.w
-                t.px_h = b.h
-                let _ = r.with_window(.Main, { mut w =>
-                    t.image = if t.image.is_none() { w.upload_image(b.rgba.view_of(), b.w.to_u64(), b.h.to_u64()) } else { w.replace_image(t.image, b.rgba.view_of(), b.w.to_u64(), b.h.to_u64()) }
-                })
-                s.table = .Some(move t)
-            }
-            r.invalidate(.Main)
-        }
+        if desk.say_cells(mut s) { r.invalidate(.Main) }
+        show_table(mut s, mut r, desk.table_picture(mut s))
         if s.info || s.outlined && has_outline(s) && side_shown(s) {
             let about = "${s.path} ${s.seen} ${s.leaves.len()} ${match s.playing { .Some(p) => p.now.duration.to_u64(), .None => 0 }}"
             if about != s.facts_for { s.facts = desk.describe_file(mut s); s.facts_for = about; r.invalidate(.Main) }
@@ -1502,7 +1551,7 @@ priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Setting
                         if s.playing is .Some(p) { if p.now.has_video { ask_player(mut s, .Pause) } }
                     } else { s.toast = "${base_name(dir)} can't be opened." }
                 }
-                .Compare { path } => { leave_screen(mut s); second.share_fonts(desk); start_compare(mut s, mut desk, mut second, path) }
+                .Compare { path } => { leave_screen(mut s); second.share_fonts(desk); start_compare(mut s, mut r, mut desk, mut second, path) }
                 .Reload => {
                     keep_spot(mut s)
                     reread_tree(mut s)
@@ -1581,6 +1630,8 @@ priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Setting
                     if kept.is_some() { s.todo.push(.Compare { path: to }) } else { s.toast = "What it was before couldn't be read." }
                 }
                 .UndoMove => undo_move(mut s)
+                .Unmark => { if s.compare.is_none() { desk.unmark(); redraw_cells(mut s) } }
+                .Cells { ask } => { try { desk.cells(mut s, ask)? } catch { _ => s.toast = "That sheet can't be read." } }
                 .Delete { paths, for_good } => delete_files(mut s, paths, for_good)
                 .Rename { path, name } => {
                     try {
@@ -1639,6 +1690,7 @@ priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Setting
                     let path = s.path.clone()
                     open_path(mut s, mut r, mut desk, path, typed, How {}, .None)
                 }
+                .Tab { index } if s.compare.is_some() => beside_tab(mut s, mut desk, mut second, index)
                 .Tab { index } => { try { desk.show_tab(mut s, index)? } catch { _ => s.toast = "That sheet can't be read." } }
                 .Copy => {
                     if s.table.is_some() {

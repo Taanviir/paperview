@@ -221,9 +221,19 @@ pub fn Desk.show_tab(mut d: Desk, mut s: State, i: u64) fails { sheet.Error } {
     let .Some(old) = std.mem.take(mut d.table) else { return }
     let .Some(info) = std.mem.take(mut s.table) else { return }
     let t = open_table(old.book.clone(), i)?
+    let was = info.active
+    let back = KeptSheet { tab: i }
+    for k in info.kept { if k.tab == i { back = k.clone() } }
+    info.kept.retain({ k => k.tab != was && k.tab != i })
+    info.kept.push(KeptSheet { tab: was, x: info.x, y: info.y, only: info.only.clone() })
+    t.leave_only(back.only)
+    info.only = back.only.clone()
     info.active = i
-    info.x = 0.0
-    info.y = 0.0
+    info.x = back.x
+    info.y = back.y
+    info.row = .None
+    info.lit.clear()
+    info.said_for = .None
     info.w = t.xs[t.xs.len() - 1]
     info.h = t.ys[t.ys.len() - 1]
     info.xs = t.xs.clone()
@@ -240,6 +250,18 @@ pub fn Desk.show_tab(mut d: Desk, mut s: State, i: u64) fails { sheet.Error } {
     d.table = .Some(move t)
 }
 
+/// Opens on the sheet that was shown last, where it was left.
+pub fn Desk.back_to_sheet(mut d: Desk, mut s: State) {
+    for p in s.spots.clone() {
+        if p.path != s.path { continue }
+        let n = match s.table { .Some(t) => t.names.len(), .None => 0 }
+        if p.tab > 0 && p.tab < n { let _: Option<()> = try d.show_tab(mut s, p.tab) }
+        if p.zoom > 0.0 { s.zoom = p.zoom.to_f32() }
+        if std.mem.take(mut s.table) is .Some(t) { if t.active == p.tab { t.x = p.across; t.y = p.at }; s.table = .Some(move t) }
+        slide(mut s, 0.0, 0.0)
+    }
+}
+
 priv fn note_cut(mut s: State, t: Table) {
     s.short = if t.sheet.cut { "This sheet is too big or damaged to show whole. It stops at row ${t.sheet.rows}." } else { "" }
 }
@@ -248,12 +270,13 @@ priv fn note_cut(mut s: State, t: Table) {
 pub fn Desk.table_picture(mut d: Desk, mut s: State) -> Option<paint.Bitmap> needs { std.sys.Fs } {
     let .Some(info) = s.table else { return .None }
     let unit = (shown_zoom(s) * 4.0 / 3.0).to_f64()
-    let shot = TableShot { x: info.x, y: info.y, w: viewer_w(s), h: table_h(s), sharp: shown_zoom(s) * s.scale, dark: s.dark, active: info.active, sel: info.sel, rev: info.rev }
+    let shot = TableShot { x: info.x, y: info.y, w: viewer_w(s), h: table_h(s), sharp: shown_zoom(s) * s.scale, dark: s.dark, active: info.active, sel: info.sel, rev: info.rev, lit: info.lit.len() }
     if info.drawn == .Some(shot) || shot.w < 1.0 || shot.h < 1.0 { return .None }
     let .Some(book) = d.book_out() else { return .None }
     let out: Option<paint.Bitmap> = .None
     if std.mem.take(mut d.table) is .Some(k) {
         k.sel = info.sel
+        k.lit = info.lit.clone()
         if info.rev > 0 { k.xs = info.xs.clone() }
         d.table = .Some(move k)
     }
@@ -564,7 +587,7 @@ pub fn Desk.search(mut d: Desk, mut s: State) -> bool needs { std.sys.Fs } {
         f.read = 1
         let want = f.query.lower()
         if d.table is .Some(t) {
-            for r in 0..t.sheet.rows { for c in t.sheet.row(r) { if c.text != "" && f.hits.len() < 5000 && c.text.lower().contains(want) { let at = Spot { page: 0, span: r, at: c.col.to_u64() }; f.hits.push(Range { from: at, to: at }) } } }
+            for r in 0..t.sheet.rows { if t.is_out(r) { continue }; for c in t.sheet.row(r) { if c.text != "" && f.hits.len() < 5000 && c.text.lower().contains(want) { let at = Spot { page: 0, span: r, at: c.col.to_u64() }; f.hits.push(Range { from: at, to: at }) } } }
         }
         let first: Option<Range> = if f.hits.len() > 0 { .Some(f.hits[0]) } else { .None }
         s.find = .Some(move f)

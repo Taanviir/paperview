@@ -404,7 +404,24 @@ priv fn highlight_pop(s: State, mut v: ui.View<Msg>, l: Look) {
     v.row("pop", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: if x > viewer_w(s) - 120.0 { viewer_w(s) - 120.0 } else if x < 0.0 { 0.0 } else { x }, top: y } }) { mut v => v.row("p", ui.Box { w: .Hug, style: pop_style(mut v, l, ui.Insets.xy(4.0, 4.0)) }) { mut v => part(s, .Both { key: "hl", art: "highlight", text: "Highlight", msg: .Highlight, on: false }, mut v, l) } }
 }
 
+/// The sheet, the row being read, and the bar under them.
 priv fn table(s: State, t: TableInfo, mut v: ui.View<Msg>, l: Look) {
+    v.row("sheets", ui.Box { h: .Fixed { pt: table_h(s) } }) { mut v =>
+        if s.compare is .Some(c) {
+            for side in 0..2u64 {
+                v.col_ix(side, ui.Box { w: .Fixed { pt: viewer_w(s) }, h: .Fill }) { mut v =>
+                    if (side == 0) == c.open_is_old { cells_view(s, t, mut v, l) } else if s.beside.len() > 0 { if s.beside[0].table is .Some(o) { cells_view(s.beside[0], o, mut v, l) } }
+                }
+            }
+            return
+        }
+        v.col("sheet", ui.Box { w: .Fixed { pt: viewer_w(s) }, h: .Fill }) { mut v => cells_view(s, t, mut v, l) }
+        if row_w(s) > 0.0 { row_view(s, t, mut v, l) }
+    }
+    sheet_bar(s, t, mut v, l)
+}
+
+priv fn cells_view(s: State, t: TableInfo, mut v: ui.View<Msg>, l: Look) {
     let w = viewer_w(s)
     let h = table_h(s)
     v.stack("table", ui.Box { h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(l.bg), clip_children: true }) }) { mut v =>
@@ -417,19 +434,11 @@ priv fn table(s: State, t: TableInfo, mut v: ui.View<Msg>, l: Look) {
                 else if e.mods.shift { .Send(.Slide { dx: dy * WHEEL, dy: 0.0 }) }
                 else { .Send(.Slide { dx: dx * WHEEL, dy: dy * WHEEL }) }
             }
+            .Down { .. } | .Up { .. } | .Move if s.passive => .Pass
             .Down { button: .Left, clicks } => .Send(.TablePoint { x: e.x, y: e.y, clicks: clicks, more: e.mods.shift })
             .Move => if t.grip != .None { .Send(.TablePoint { x: e.x, y: e.y, clicks: 0, more: false }) } else { .Pass }
             .Up { .. } => if t.grip != .None { .Send(.TableUp) } else { .Pass }
             _ => .Pass
-        }
-    }
-    v.row("tabs", ui.Box { h: .Fixed { pt: tabs_h(s) }, gap: 2.0, align: .Center, style: v.style(ui.Style { bg: .Some(l.panel), pad: ui.Insets.xy(8.0, 0.0), clip_children: true }) }) { mut v =>
-        for i in 0..t.names.len() {
-            let on = i == t.active
-            let st = ui.Style { radius: 6.0, pad: ui.Insets.xy(10.0, 4.0), bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.hover }) }
-            act(mut v, "", .Some(i), t.names[i], .One { on: on }, false, ui.Box { w: .Hug }, st, .Tab { index: i }) { mut v =>
-                v.text("n", t.names[i], v.style(ui.Style { font: font(12.0), color: .Some(if on { l.sel_fg } else { l.text }) }))
-            }
         }
     }
 }
@@ -1317,8 +1326,9 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.PageUp, ui.Mods {}, .PageTurn { down: false })
         v.key(.Home, ui.Mods {}, .Edge { end: false })
         v.key(.End, ui.Mods {}, .Edge { end: true })
-        v.key(.Down, ui.Mods {}, .Scroll { dy: 60.0 })
-        v.key(.Up, ui.Mods {}, .Scroll { dy: -60.0 })
+        let reading = match s.table { .Some(t) => t.row.is_some(), .None => false }
+        v.key(.Down, ui.Mods {}, if reading { Msg.Cells { ask: .RowStep { down: true } } } else { .Scroll { dy: 60.0 } })
+        v.key(.Up, ui.Mods {}, if reading { Msg.Cells { ask: .RowStep { down: false } } } else { .Scroll { dy: -60.0 } })
         v.key(.Right, ui.Mods {}, .Next)
         v.key(.Left, ui.Mods {}, .Previous)
     }

@@ -9,6 +9,15 @@ pub struct Table {
     pub ys: Vec<f64>
     /// The cells selected: first row and column, last row and column.
     pub sel: Option<(u64, u64, u64, u64)> = .None
+    /// What a formula reads.
+    pub lit: Vec<(u64, u64, u64, u64)> = []
+    /// Cells that differ from the other workbook's, by row and column, in `differ_rgb`.
+    pub differs: Set<(u64, u64)> = Set.new()
+    pub differ_rgb: u32 = 0
+    /// Where the rows start when none are left out, what those left have, and which are out.
+    pub all_ys: Vec<f64> = []
+    pub only: Vec<Only> = []
+    pub out: Vec<bool> = []
 }
 
 /// What the window knows of it. `x` and `y` are how far it's scrolled, in points.
@@ -32,6 +41,18 @@ pub struct TableInfo {
     /// Goes up when a column's width changes.
     pub rev: u64 = 0
     pub grip: TableGrip = .None
+    pub only: Vec<Only> = []
+    /// The row being read by itself, what it's called, and its values under their headings.
+    pub row: Option<u64> = .None
+    pub title: str = ""
+    pub values: Vec<(str, str)> = []
+    /// What the bar says of the cells picked, what they offer, and what it was worked out for.
+    pub says: Vec<(str, bool)> = []
+    pub offers: Vec<Offer> = []
+    pub said_for: Option<(u64, Option<(u64, u64, u64, u64)>, u64)> = .None
+    pub lit: Vec<(u64, u64, u64, u64)> = []
+    pub away: Option<Away> = .None
+    pub kept: Vec<KeptSheet> = []
     /// What `image` was drawn for.
     pub drawn: Option<TableShot> = .None
 }
@@ -41,7 +62,7 @@ pub struct TableInfo {
 pub enum TableGrip { None, Cells { row: u64, col: u64 }, Cols { col: u64 }, Rows { row: u64 }, Edge { col: u64 } }
 
 @derive(Copy, Eq)
-pub struct TableShot { pub sel: Option<(u64, u64, u64, u64)>, pub rev: u64, pub x: f64, pub y: f64, pub w: f32, pub h: f32, pub sharp: f32, pub dark: bool, pub active: u64 }
+pub struct TableShot { pub sel: Option<(u64, u64, u64, u64)>, pub rev: u64, pub x: f64, pub y: f64, pub w: f32, pub h: f32, pub sharp: f32, pub dark: bool, pub active: u64, pub lit: u64 }
 
 pub const HEAD_W: f64 = 38.0
 pub const HEAD_H: f64 = 16.0
@@ -66,7 +87,7 @@ pub fn open_table(move book: sheet.Book, active: u64) -> Table fails { sheet.Err
     if s.frozen_rows == 0 { s.frozen_rows = heading_rows(book, s) }
     // Frozen rows taller than a window would leave nothing to scroll.
     while s.frozen_rows > 0 && ys[std.num.min(s.frozen_rows, ys.len() - 1)] > 220.0 { s.frozen_rows -= 1 }
-    Table { book: move book, sheet: move s, xs: move xs, ys: move ys }
+    Table { book: move book, sheet: move s, xs: move xs, all_ys: ys.clone(), ys: move ys }
 }
 
 /// How many rows to keep in view when the file doesn't say: up to the first row, when it looks
@@ -123,9 +144,11 @@ pub fn widen(mut t: TableInfo, col: u64, w: f64) {
 /// The selected cells as text, tabs between the columns, the way Excel takes them.
 pub fn cells_text(t: Table, sel: (u64, u64, u64, u64)) -> str {
     let out = ""
+    let some = false
     for r in sel.0..=std.num.min(sel.2, std.num.max(t.sheet.rows, 1) - 1) {
-        if t.sheet.row_hidden(r) { continue }
-        if r > sel.0 { out.push("\r\n") }
+        if t.is_out(r) { continue }
+        if some { out.push("\r\n") }
+        some = true
         for c in sel.1..=std.num.min(sel.3, std.num.max(t.sheet.cols, 1) - 1) {
             if t.sheet.col_hidden(c) { continue }
             if c > sel.1 { out.push("\t") }
@@ -329,9 +352,10 @@ priv fn pane(mut p: page.Page, t: Table, k: Inks, n: Pane, mut book: layout.Book
     }
     if t.sheet.grid {
         for c in n.c0..n.c1 { rule(mut p, t.xs[c + 1] + n.dx, n.y, t.xs[c + 1] + n.dx, n.y + n.h, k.line) }
-        for r in n.r0..n.r1 { rule(mut p, n.x, t.ys[r + 1] + n.dy, n.x + n.w, t.ys[r + 1] + n.dy, k.line) }
+        for r in n.r0..n.r1 { if t.ys[r + 1] > t.ys[r] { rule(mut p, n.x, t.ys[r + 1] + n.dy, n.x + n.w, t.ys[r + 1] + n.dy, k.line) } }
     }
     for r in n.r0..n.r1 {
+        if t.ys[r + 1] <= t.ys[r] { continue }
         for c in n.c0..n.c1 {
             if in_merge(merged, r, c) { continue }
             backing(mut p, t, k, n, r, c, 1, 1)
@@ -344,6 +368,7 @@ priv fn pane(mut p: page.Page, t: Table, k: Inks, n: Pane, mut book: layout.Book
         backing(mut p, t, k, n, m.row.to_u64(), m.col.to_u64(), m.rows.to_u64(), m.cols.to_u64())
     }
     for r in n.r0..n.r1 {
+        if t.ys[r + 1] <= t.ys[r] { continue }
         let cells = t.sheet.row(r)
         for i in 0..cells.len() {
             let c = cells[i].col.to_u64()
@@ -356,11 +381,12 @@ priv fn pane(mut p: page.Page, t: Table, k: Inks, n: Pane, mut book: layout.Book
             words(mut p, t, k, cells[i], t.xs[c] + n.dx, t.ys[r] + n.dy, t.xs[c + 1] - t.xs[c], t.ys[r + 1] - t.ys[r], left + n.dx, right + n.dx, mut book)
         }
     }
-    if t.sel is .Some(x) {
-        let x0 = t.xs[std.num.min(x.1, t.xs.len() - 1)] + n.dx
-        let y0 = t.ys[std.num.min(x.0, t.ys.len() - 1)] + n.dy
-        fill(mut p, x0, y0, t.xs[std.num.min(x.3 + 1, t.xs.len() - 1)] + n.dx - x0, t.ys[std.num.min(x.2 + 1, t.ys.len() - 1)] + n.dy - y0, svg.rgba(0x2b, 0x5f, 0xd9, 46))
+    if t.differs.len() > 0 {
+        let ink = svg.rgba((t.differ_rgb >> 16 & 255).to_u8(), (t.differ_rgb >> 8 & 255).to_u8(), (t.differ_rgb & 255).to_u8(), 70)
+        for r in n.r0..n.r1 { for c in n.c0..n.c1 { if t.differs.contains((r, c)) { tint_cells(mut p, t, n, (r, c, r, c), ink) } } }
     }
+    for b in t.lit { tint_cells(mut p, t, n, b, svg.rgba(0x2f, 0x9e, 0x44, 60)) }
+    if t.sel is .Some(x) { tint_cells(mut p, t, n, x, svg.rgba(0x2b, 0x5f, 0xd9, 46)) }
     for m in merged {
         if t.sheet.cell(m.row.to_u64(), m.col.to_u64()) is .Some(cell) {
             let x = t.xs[m.col.to_u64()] + n.dx
@@ -369,6 +395,13 @@ priv fn pane(mut p: page.Page, t: Table, k: Inks, n: Pane, mut book: layout.Book
         }
     }
     p.ops.push(.Restore)
+}
+
+/// Colours a run of cells, over what's in them.
+priv fn tint_cells(mut p: page.Page, t: Table, n: Pane, b: (u64, u64, u64, u64), ink: svg.Rgba8) {
+    let x0 = t.xs[std.num.min(b.1, t.xs.len() - 1)] + n.dx
+    let y0 = t.ys[std.num.min(b.0, t.ys.len() - 1)] + n.dy
+    fill(mut p, x0, y0, t.xs[std.num.min(b.3 + 1, t.xs.len() - 1)] + n.dx - x0, t.ys[std.num.min(b.2 + 1, t.ys.len() - 1)] + n.dy - y0, ink)
 }
 
 priv fn span(edges: Vec<f64>, at: u64, n: u64) -> f64 {

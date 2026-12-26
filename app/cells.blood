@@ -1,0 +1,531 @@
+/// What can be done with the cells of a spreadsheet: leaving only the rows with a value, seeing
+/// where a number comes from, adding up several, and reading one row by itself. The file never changes.
+namespace paperview
+
+/// Only the rows with this text in a column are left.
+@derive(Eq)
+pub struct Only { pub col: u64, pub text: str, pub head: str }
+
+/// What a cell offers, the first by a double-click.
+@derive(Eq)
+pub enum Offer { Where, Only { text: str }, Row }
+
+@derive(Eq)
+pub enum CellAsk { First, Do { what: Offer }, Drop { index: u64 }, Source, Row { row: u64 }, RowStep { down: bool }, RowShut, Menu { x: f32, y: f32 } }
+
+/// Another place of the workbook a formula reads, and the rows it counts there.
+pub struct Away { pub of: sheet.Ref, pub tests: Vec<(sheet.Ref, str)> = [] }
+
+/// A sheet as it was left for another one.
+pub struct KeptSheet { pub tab: u64, pub x: f64 = 0.0, pub y: f64 = 0.0, pub only: Vec<Only> = [] }
+
+pub fn one_cell(b: (u64, u64, u64, u64)) -> bool { b.0 == b.2 && b.1 == b.3 }
+
+/// The last row of the headings: what the file keeps in view, or what looks like them.
+priv fn heads_at(t: Table) -> Option<u64> { if t.sheet.frozen_rows > 0 { .Some(t.sheet.frozen_rows - 1) } else { .None } }
+
+priv fn is_below(t: Table, row: u64) -> bool { match heads_at(t) { .Some(h) => row > h && row < t.sheet.rows, .None => false } }
+
+priv fn text_in(s: sheet.Sheet, row: u64, col: u64) -> str { match s.cell(row, col) { .Some(c) => c.text.clone(), .None => "" } }
+
+priv fn tidy(s: str) -> str { std.text.join([w.clone() for w in s.replace("\n", " ").split(" ") if w != ""], " ") }
+
+priv fn head_of(t: Table, col: u64) -> str {
+    let said = match heads_at(t) { .Some(h) => tidy(text_in(t.sheet, h, col)), .None => "" }
+    if said == "" { "Column ${column_name(col)}" } else { said }
+}
+
+/// Whether a value stands for a group of rows, as the values of its column repeat.
+priv fn repeats(t: Table, col: u64, text: str) -> bool {
+    let .Some(h) = heads_at(t) else { return false }
+    let counts: Map<str, u64> = Map.new()
+    let all: u64 = 0
+    for r in h + 1..t.sheet.rows {
+        let x = text_in(t.sheet, r, col)
+        if x != "" { all += 1; counts.insert(x.clone(), (counts.get_cloned(x) ?? 0) + 1) }
+    }
+    let mine = counts.get_cloned(text) ?? 0
+    mine > 1 && mine < all && counts.len() * 10 <= all * 6
+}
+
+priv fn offers_of(t: Table, row: u64, col: u64) -> Vec<Offer> {
+    let out: Vec<Offer> = []
+    if t.sheet.formula(row, col).is_some() { out.push(.Where) }
+    let text = text_in(t.sheet, row, col)
+    let had = false
+    for o in t.only { if o.col == col { had = true } }
+    if text != "" && is_below(t, row) && !had && repeats(t, col, text) { out.push(.Only { text: text }) }
+    if is_below(t, row) { out.push(.Row) }
+    out
+}
+
+pub fn offer_text(o: Offer) -> str { match o { .Where => "Where from?", .Only { text } => "Only ${cut(tidy(text), 28)}", .Row => "Read this row" } }
+
+/// 1234567.5 is "1,234,567.50" with two places. At most `most` are shown, and at least `least`.
+pub fn grouped(n: f64, least: u64, most: u64) -> str {
+    let unit = 1.0f64
+    for _ in 0..most { unit *= 10.0 }
+    let whole = std.f64.abs(n)
+    if whole > 1.0e15 { return "$n" }
+    // A sum such as 0.1 + 0.2 is a hair off what it should be.
+    let all = (whole * unit + 0.5 + whole * unit * 1.0e-12).to_u64()
+    let front = "${all / unit.to_u64()}"
+    let back = "${all % unit.to_u64()}"
+    while back.len() < most { back = "0$back" }
+    let keep = back.len()
+    while keep > least && back.byte(keep - 1) == '0' { keep -= 1 }
+    let out = ""
+    for i in 0..front.len() { if i > 0 && (front.len() - i) % 3 == 0 { out.push(",") }; out.push(front[i..i + 1]) }
+    let sign = if n < 0.0 && all > 0 { "-" } else { "" }
+    if most == 0 || keep == 0 { "$sign$out" } else { "$sign$out.${back[0..keep]}" }
+}
+
+priv fn places_in(s: str) -> u64 {
+    let n: u64 = 0
+    let dot = false
+    for i in 0..s.len() { let b = s.byte(i); if b == '.' { dot = true; n = 0 } else if dot && b >= '0' && b <= '9' { n += 1 } else if dot { break } }
+    n
+}
+
+priv fn amount(n: f64, percent: bool, places: u64) -> str { if percent { "${grouped(n * 100.0, 0, 2)}%" } else { grouped(n, places, 2) } }
+
+/// The sum, average and count of the cells picked. Dates only count.
+pub fn totals(t: Table, b: (u64, u64, u64, u64)) -> Vec<(str, bool)> {
+    let sum = 0.0f64
+    let count: u64 = 0
+    let filled: u64 = 0
+    let percent = true
+    let places: u64 = 0
+    for r in b.0..std.num.min(b.2 + 1, t.sheet.rows) {
+        if t.is_out(r) { continue }
+        for c in t.sheet.row(r) {
+            let col = c.col.to_u64()
+            if col < b.1 || col > b.3 || c.text == "" || t.sheet.col_hidden(col) { continue }
+            filled += 1
+            if c.kind != .Number || t.book.is_date(c.style) { continue }
+            let .Some(v) = c.value else { continue }
+            sum += v
+            count += 1
+            percent = percent && c.text.trim().ends_with("%")
+            places = std.num.max(places, std.num.min(places_in(c.text), 2))
+        }
+    }
+    let out: Vec<(str, bool)> = []
+    if count > 1 {
+        out.push(("Sum ", false)); out.push((amount(sum, percent, places), true))
+        out.push(("   Average ", false)); out.push((amount(sum / count.to_f64(), percent, places), true)); out.push(("   ", false))
+    }
+    out.push(("Count ", false))
+    out.push((grouped(filled.to_f64(), 0, 0), true))
+    out
+}
+
+/// Works out which rows are left, and where the others then start.
+pub fn Table.leave_only(mut t: Table, only: Vec<Only>) {
+    t.only = only.clone()
+    t.out.clear()
+    if only.is_empty() { t.ys = t.all_ys.clone(); return }
+    let from = match heads_at(t) { .Some(h) => h + 1, .None => 0 }
+    let at = 0.0f64
+    let ys: Vec<f64> = [0.0]
+    for r in 0..t.all_ys.len() - 1 {
+        let gone = false
+        if r >= from { for o in only { if r >= t.sheet.rows || text_in(t.sheet, r, o.col) != o.text { gone = true } } }
+        t.out.push(gone && r < t.sheet.rows)
+        if !gone || r >= t.sheet.rows { at += t.all_ys[r + 1] - t.all_ys[r] }
+        ys.push(at)
+    }
+    t.ys = move ys
+}
+
+pub fn Table.is_out(t: Table, row: u64) -> bool { t.sheet.row_hidden(row) || row < t.out.len() && t.out[row] }
+
+priv fn rows_left(t: Table) -> (u64, u64) {
+    let from = match heads_at(t) { .Some(h) => h + 1, .None => 0 }
+    let left: u64 = 0
+    for r in from..t.sheet.rows { if !(r < t.out.len() && t.out[r]) { left += 1 } }
+    (left, t.sheet.rows - std.num.min(from, t.sheet.rows))
+}
+
+priv fn cell_name(col: u64, row: Option<u64>) -> str { match row { .Some(n) => "${column_name(col)}${n + 1}", .None => column_name(col) } }
+
+priv fn named_ref(r: sheet.Ref) -> str {
+    if r.row0.is_none() { return if r.col0 == r.col1 { "column ${column_name(r.col0)}" } else { "columns ${column_name(r.col0)} to ${column_name(r.col1)}" } }
+    if r.area { "${cell_name(r.col0, r.row0)} to ${cell_name(r.col1, r.row1)}" } else { cell_name(r.col0, r.row0) }
+}
+
+/// The heading of a column on another sheet, or nothing when a reference isn't to one.
+priv fn head_there(r: sheet.Ref, t: Table) -> str {
+    let long = r.row0.is_none() || (r.row1 ?? 0) > (r.row0 ?? 0) + 1
+    if r.sheet == "" || r.col0 != r.col1 || !long { return "" }
+    match heads_at(t) { .Some(h) => tidy(text_in(t.sheet, h, r.col0)), .None => "" }
+}
+
+/// A column goes by its heading, anything else by its address.
+priv fn say_ref(r: sheet.Ref, head: str, with_sheet: bool) -> Vec<(str, bool)> {
+    let out: Vec<(str, bool)> = [(if head != "" { head } else { named_ref(r) }, true)]
+    if r.sheet != "" && with_sheet { out.push((" in ", false)); out.push((r.sheet.clone(), true)) }
+    out
+}
+
+/// ">=5" is "is at least " and "5".
+fn say_test(want: str) -> (str, str) {
+    for (sign, says) in [(">=", "is at least "), ("<=", "is at most "), ("<>", "isn't "), (">", "is over "), ("<", "is under "), ("=", "is ")] {
+        if want.starts_with(sign) { return (says.clone(), want[sign.len()..want.len()].clone()) }
+    }
+    ("is ", want.clone())
+}
+
+/// The cells of a reference as the sheet has them, or none. A whole column starts under its heading.
+priv fn lit_for(t: Table, r: sheet.Ref) -> Option<(u64, u64, u64, u64)> {
+    let from = match r.row0 { .Some(n) => n, .None => match heads_at(t) { .Some(h) => h + 1, .None => 0 } }
+    let to = std.num.min(r.row1 ?? t.sheet.rows, std.num.max(t.sheet.rows, 1) - 1)
+    let c1 = std.num.min(r.col1, std.num.max(t.sheet.cols, 1) - 1)
+    if from > to || r.col0 > c1 { return .None }
+    .Some((from, r.col0, to, c1))
+}
+
+/// A sheet of the open workbook by its name, read again if it isn't the one being shown.
+priv fn other_sheet(mut t: Table, name: str) -> Option<Table> {
+    let names = t.book.names()
+    for i in 0..names.len() {
+        if names[i].lower() != name.lower() { continue }
+        return try open_table(t.book.clone(), i)
+    }
+    .None
+}
+
+priv fn is_on(r: sheet.Ref, here: str) -> bool { r.sheet == "" || r.sheet.lower() == here }
+
+/// Says in words what a cell's formula does, lights up what it reads here, and keeps the way to the rest.
+priv fn where_from(mut t: Table, mut info: TableInfo, row: u64, col: u64) {
+    let .Some(code) = t.sheet.formula(row, col) else { return }
+    let here = info.names[info.active].lower()
+    info.lit.clear()
+    info.away = .None
+    let told = sheet.tell(code)
+    let refs = match told { .Some(x) => x.of.clone(), .None => sheet.refs_of(code) }
+    for r in refs { if is_on(r, here) { if lit_for(t, r) is .Some(b) { info.lit.push(b) } } }
+    info.says.clear()
+    let first_away: Option<sheet.Ref> = .None
+    for r in refs { if first_away.is_none() && !is_on(r, here) { first_away = .Some(r.clone()) } }
+    let .Some(x) = told else {
+        info.says.push(("= ${cut(tidy(code), 120)}", false))
+        if first_away is .Some(r) { info.away = .Some(Away { of: r.clone() }) }
+        return
+    }
+    let look = x.of[0].clone()
+    let there = if is_on(look, here) { Option<Table>.None } else { other_sheet(mut t, look.sheet) }
+    let lead = match x.verb { .Same => "Same as ", .Sum => "Adds up ", .Average => "The average of ", .Count => "Counts ", .Least => "The smallest of ", .Most => "The largest of ", .Middle => "The middle of ", .CountRows => "Counts the rows" }
+    info.says.push((lead, false))
+    if x.verb == .CountRows { if look.sheet != "" { info.says.push((" in ", false)); info.says.push((look.sheet.clone(), true)) } }
+    else {
+        for i in 0..x.of.len() {
+            if i > 0 { info.says.push((if i + 1 == x.of.len() { " and " } else { ", " }, false)) }
+            for p in say_ref(x.of[i], match there { .Some(o) => head_there(x.of[i], o), .None => head_there(x.of[i], t) }, true) { info.says.push(p.clone()) }
+        }
+    }
+    let tests: Vec<(sheet.Ref, str)> = []
+    for i in 0..x.tests.len() {
+        let (at, want) = x.tests[i]
+        let text = match want {
+            .Text { s } => s.clone()
+            .Cell { at: c } => if c.sheet == "" || c.sheet.lower() == here { text_in(t.sheet, c.row0 ?? 0, c.col0) } else { match other_sheet(mut t, c.sheet) { .Some(o) => text_in(o.sheet, c.row0 ?? 0, c.col0), .None => "" } }
+        }
+        let (says, rest) = say_test(text)
+        info.says.push((if i == 0 { " where " } else { " and " }, false))
+        for p in say_ref(at, match there { .Some(o) => head_there(at, o), .None => head_there(at, t) }, false) { info.says.push(p.clone()) }
+        info.says.push((" $says", false))
+        info.says.push((if rest == "" { "empty" } else { rest.clone() }, true))
+        tests.push((at.clone(), text))
+    }
+    if tests.len() > 0 || !is_on(look, here) { info.away = .Some(Away { of: look, tests: tests }) }
+    else if first_away is .Some(r) { info.away = .Some(Away { of: r.clone() }) }
+}
+
+/// Fills the bar under the sheet when what's picked has changed.
+pub fn Desk.say_cells(mut d: Desk, mut s: State) -> bool {
+    let .Some(t) = d.table else { return false }
+    let .Some(info) = std.mem.take(mut s.table) else { return false }
+    let now = (info.active, info.sel, t.only.len())
+    if info.said_for == .Some(now) || info.grip is .Edge { .. } { s.table = .Some(move info); return false }
+    info.said_for = .Some(now)
+    info.says.clear()
+    info.offers.clear()
+    info.lit.clear()
+    info.away = .None
+    if info.sel is .Some(b) {
+        if info.row.is_some() {} else if one_cell(b) { info.offers = offers_of(t, b.0, b.1) } else { info.says = totals(t, b) }
+    } else if t.only.len() > 0 {
+        let (left, all) = rows_left(t)
+        info.says = [(grouped(left.to_f64(), 0, 0), true), (" of ${grouped(all.to_f64(), 0, 0)} rows", false)]
+    }
+    s.table = .Some(move info)
+    true
+}
+
+/// Shows the rows a filter leaves.
+priv fn Desk.narrow(mut d: Desk, mut s: State, move only: Vec<Only>) {
+    let .Some(t) = std.mem.take(mut d.table) else { return }
+    if std.mem.take(mut s.table) is .Some(info) {
+        t.leave_only(only)
+        info.only = move only
+        info.ys = t.ys.clone()
+        info.h = t.ys[t.ys.len() - 1]
+        info.y = 0.0
+        info.sel = .None
+        info.row = .None
+        info.said_for = .None
+        info.rev += 1
+        s.table = .Some(move info)
+    }
+    d.table = .Some(move t)
+    if s.find is .Some(f) { s.find = .Some(Find { query: f.query.clone() }) }
+}
+
+priv fn Desk.read_row(mut d: Desk, mut s: State, row: u64) {
+    let .Some(t) = d.table else { return }
+    if row >= t.sheet.rows || heads_at(t).is_some() && !is_below(t, row) || t.is_out(row) { return }
+    let .Some(info) = std.mem.take(mut s.table) else { return }
+    info.values.clear()
+    info.title = ""
+    for c in 0..t.sheet.cols {
+        if t.sheet.col_hidden(c) { continue }
+        let text = text_in(t.sheet, row, c)
+        let worded = match t.sheet.cell(row, c) { .Some(x) => x.kind == .Text, .None => false }
+        if info.title == "" && text != "" && worded { info.title = tidy(text) }
+        let head = head_of(t, c)
+        if text == "" && head.starts_with("Column ") { continue }
+        info.values.push((head, text))
+    }
+    if info.title == "" { info.title = "Row ${row + 1}" }
+    info.row = .Some(row)
+    info.sel = .Some((row, 0, row, std.num.max(t.xs.len(), 2) - 2))
+    info.said_for = .None
+    s.info = false
+    s.table = .Some(move info)
+    let at = Spot { page: 0, span: row, at: 0 }
+    let x = match s.table { .Some(i) => i.x, .None => 0.0 }
+    let sel: Option<(u64, u64, u64, u64)> = match s.table { .Some(i) => i.sel, .None => .None }
+    show(mut s, Range { from: at, to: at })
+    // Looking for the row's first cell would lose the place across, and the row's own mark.
+    if std.mem.take(mut s.table) is .Some(i) { i.x = x; i.sel = sel; i.row = .Some(row); s.table = .Some(move i) }
+}
+
+/// Goes to the cells a formula reads, with only the rows it counts where that can be done.
+priv fn Desk.show_source(mut d: Desk, mut s: State, a: Away) fails { sheet.Error } {
+    let .Some(info) = s.table else { return }
+    let to = info.active
+    for i in 0..info.names.len() { if a.of.sheet != "" && info.names[i].lower() == a.of.sheet.lower() { to = i } }
+    if to != info.active { d.show_tab(mut s, to)? }
+    let only: Vec<Only> = []
+    if d.table is .Some(t) {
+        for (at, want) in a.tests {
+            let (says, text) = say_test(want)
+            if says != "is " || text.contains("*") || text.contains("?") || heads_at(t).is_none() { continue }
+            // As it's written there.
+            for r in (heads_at(t) ?? 0) + 1..t.sheet.rows {
+                let x = text_in(t.sheet, r, at.col0)
+                if x != "" && x.lower() == text.lower() { only.push(Only { col: at.col0, text: x, head: head_of(t, at.col0) }); break }
+            }
+        }
+    }
+    d.narrow(mut s, move only)
+    let .Some(t) = d.table else { return }
+    let .Some(b) = lit_for(t, a.of) else { return }
+    let first = b.0
+    while first < b.2 && t.is_out(first) { first += 1 }
+    let at = Spot { page: 0, span: first, at: b.1 }
+    show(mut s, Range { from: at, to: at })
+    if std.mem.take(mut s.table) is .Some(i) { i.sel = if one_cell(b) { .Some(b) } else { .None }; i.lit = [b]; i.away = .None; i.says = totals(t, b); i.said_for = .Some((i.active, i.sel, t.only.len())); i.rev += 1; s.table = .Some(move i) }
+}
+
+pub fn Desk.cells(mut d: Desk, mut s: State, ask: CellAsk) fails { sheet.Error } {
+    let _ = d.say_cells(mut s)
+    let .Some(info) = s.table else { return }
+    let at = match info.sel { .Some(b) => b, .None => (0u64, 0u64, 0u64, 0u64) }
+    match ask {
+        .First => { if info.offers.len() > 0 { let what = info.offers[0].clone(); d.cells(mut s, .Do { what: what })? } }
+        .Do { what } => match what {
+            .Where => {
+                if std.mem.take(mut d.table) is .Some(t) {
+                    if std.mem.take(mut s.table) is .Some(i) { where_from(mut t, mut i, at.0, at.1); i.offers.clear(); i.rev += 1; s.table = .Some(move i) }
+                    d.table = .Some(move t)
+                }
+            }
+            .Only { text } => {
+                let only = info.only.clone()
+                if d.table is .Some(t) { only.push(Only { col: at.1, text: text.clone(), head: head_of(t, at.1) }) }
+                d.narrow(mut s, move only)
+            }
+            .Row => d.read_row(mut s, at.0)
+        }
+        .Drop { index } => { let only = info.only.clone(); let _ = only.try_remove(index); d.narrow(mut s, move only) }
+        .Source => { if info.away is .Some(a) { let to = Away { of: a.of.clone(), tests: a.tests.clone() }; d.show_source(mut s, to)? } }
+        .Row { row } => d.read_row(mut s, row)
+        .RowStep { down } => {
+            let .Some(r) = info.row else { return }
+            let .Some(t) = d.table else { return }
+            let k = r
+            loop {
+                if down { k += 1; if k >= t.sheet.rows { return } } else { if k == 0 { return }; k -= 1 }
+                if !t.is_out(k) { break }
+            }
+            d.read_row(mut s, k)
+        }
+        .RowShut => { if std.mem.take(mut s.table) is .Some(i) { i.row = .None; i.sel = .None; i.said_for = .None; s.table = .Some(move i) } }
+        .Menu { x, y } => {
+            let m: Vec<Entry> = []
+            for o in info.offers { m.push(entry(match o { .Where => "search", .Only { .. } => "sort", .Row => "info" }, offer_text(o), "", .Cells { ask: .Do { what: o.clone() } })) }
+            m.push(entry("copy", "Copy", "Ctrl+C", .Copy))
+            show_menu(mut s, move m, x, y)
+        }
+    }
+}
+
+/// How wide the row being read is, at the right of the sheet.
+pub fn row_w(s: State) -> f32 { match s.table { .Some(t) => if t.row.is_some() && s.compare.is_none() && s.win_w - side_room(s) > 560.0 { snap(s, 290.0) } else { 0.0 }, .None => 0.0 } }
+
+priv fn saying_w(all: Vec<(str, bool)>) -> f32 { let w: f32 = 0.0; for p in all { w += wide_as(p.0) }; w }
+
+/// The sheets, and what's to be said about the cells picked.
+pub fn sheet_bar(s: State, t: TableInfo, mut v: ui.View<Msg>, l: Look) {
+    let acts: Vec<(str, Msg)> = []
+    if s.compare.is_none() {
+        if t.offers.len() > 0 { acts.push((offer_text(t.offers[0]), .Cells { ask: .First })) }
+        if t.away.is_some() { acts.push(("Show them", .Cells { ask: .Source })) }
+    }
+    let tags: f32 = 0.0
+    for o in t.only { tags += wide_as(shorten("${o.head} ${o.text}", 34)) + 34.0 }
+    let right = saying_w(t.says) + tags + 16.0
+    for a in acts { right += wide_as(a.0) + 26.0 }
+    let whole = s.win_w - side_room(s)
+    let room = std.f32.max(whole - 16.0 - std.f32.min(right, whole * 0.75), 60.0)
+    // The sheet being shown stays in the row, however many come before it.
+    let from: u64 = 0
+    loop {
+        let w: f32 = 0.0
+        for i in from..=t.active { w += wide_as(t.names[i]) + 24.0 }
+        if w <= room || from >= t.active { break }
+        from += 1
+    }
+    v.row("tabs", ui.Box { h: .Fixed { pt: tabs_h(s) }, align: .Center, style: v.style(ui.Style { bg: .Some(l.panel), pad: ui.Insets.xy(8.0, 0.0), clip_children: true }) }) { mut v =>
+        v.row("names", ui.Box { w: .Fixed { pt: room }, h: .Fill, gap: 2.0, align: .Center, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            for i in from..t.names.len() {
+                let on = i == t.active
+                let changed = match s.compare { .Some(c) => c.sheets.contains(t.names[i]), .None => false }
+                let st = ui.Style { radius: 6.0, pad: ui.Insets.xy(10.0, 4.0), bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.hover }) }
+                act(mut v, "", .Some(i), t.names[i], .One { on: on }, false, ui.Box { w: .Hug }, st, .Tab { index: i }) { mut v =>
+                    v.text("n", if changed { "${t.names[i]} •" } else { t.names[i] }, v.style(ui.Style { font: font(12.0), color: .Some(if on { l.sel_fg } else { l.text }) }))
+                }
+            }
+        }
+        v.space()
+        for i in 0..t.only.len() {
+            let said = shorten("${t.only[i].head} ${tidy(t.only[i].text)}", 34)
+            act(mut v, "only", .Some(i), "Show the other rows again: $said", .Plain, false, ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, gap: 6.0, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(8.0, 0.0), bg: .Some(l.sel_bg), hover_bg: .Some(l.active) }, .Cells { ask: .Drop { index: i } }) { mut v =>
+                v.text("n", said, text_of_size(mut v, 12.0, l.sel_fg))
+                icon(mut v, "x", 11.0, l.art, .Tools, tool_at("close"))
+            }
+            v.spacer("g$i", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
+        }
+        for i in 0..t.says.len() { let (text, strong) = t.says[i]; v.row_at("say", i, ui.Box { w: .Hug, h: .Hug }) { mut v => v.text("t", text, if strong { strong_of(mut v, 12.5, l.text) } else { text_of_size(mut v, 12.5, l.muted) }) } }
+        for i in 0..acts.len() {
+            act(mut v, "do", .Some(i), acts[i].0, .Plain, false, ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(9.0, 0.0), hover_bg: .Some(l.hover) }, acts[i].1.clone()) { mut v => v.text("n", acts[i].0, text_of_size(mut v, 12.5, l.accent)) }
+        }
+    }
+}
+
+/// One row, each value under its column's heading.
+pub fn row_view(s: State, t: TableInfo, mut v: ui.View<Msg>, l: Look) {
+    v.col("row", ui.Box { w: .Fixed { pt: row_w(s) }, h: .Fixed { pt: table_h(s) }, style: v.style(ui.Style { bg: .Some(l.panel), clip_children: true }) }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed { pt: 46.0 }, align: .Center, pad: ui.Insets { left: 16.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+            v.text("t", shorten(t.title, 30), strong_of(mut v, 14.0, l.text))
+            v.space()
+            tool(mut v, "close", "close", l, .Cells { ask: .RowShut })
+        }
+        v.scroll("values", ui.Box { h: .Fill, pad: ui.Insets { left: 16.0, top: 0.0, right: 12.0, bottom: 14.0 } }) { mut v =>
+            for i in 0..std.num.min(t.values.len(), 400) {
+                v.col_ix(i, ui.Box { gap: 1.0, pad: ui.Insets.xy(0.0, 5.0) }) { mut v =>
+                    v.text_box("n", from_left(t.values[i].0), .Fill, .Hug, text_of_size(mut v, 11.5, l.muted))
+                    v.text_box("v", if t.values[i].1 == "" { "Empty" } else { cut(t.values[i].1, 3000) }, .Fill, .Hug, text_of_size(mut v, 13.0, if t.values[i].1 == "" { l.muted } else { l.text }))
+                }
+            }
+        }
+    }
+}
+
+/// Every filled cell in reading order, for finding what differs. Its place is its row and column.
+priv fn cells_in(t: Table) -> Words {
+    let w = Words {}
+    for r in 0..t.sheet.rows {
+        for c in t.sheet.row(r) {
+            if c.text == "" || w.text.len() >= 400000 { continue }
+            let at = Spot { page: 0, span: r, at: c.col.to_u64() }
+            w.text.push(c.text.clone())
+            w.at.push(Range { from: at, to: at })
+        }
+    }
+    w
+}
+
+priv fn same_cells(a: sheet.Sheet, b: sheet.Sheet) -> bool {
+    if a.rows != b.rows { return false }
+    for r in 0..a.rows {
+        let x = [(c.col, c.text.clone()) for c in a.row(r) if c.text != ""]
+        let y = [(c.col, c.text.clone()) for c in b.row(r) if c.text != ""]
+        if x != y { return false }
+    }
+    true
+}
+
+/// The sheets of two workbooks that aren't the same, or that only one of them has.
+pub fn sheets_changed(mut a: Desk, mut b: Desk) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(x) = std.mem.take(mut a.table) else { return out }
+    if std.mem.take(mut b.table) is .Some(y) {
+        let mine = x.book.names()
+        let theirs = y.book.names()
+        for i in 0..mine.len() {
+            let k: Option<u64> = .None
+            for n in 0..theirs.len() { if theirs[n] == mine[i] { k = .Some(n) } }
+            let .Some(n) = k else { out.push(mine[i].clone()); continue }
+            // Reading all of a very large workbook twice would take too long.
+            if i >= 60 { break }
+            let p: Option<sheet.Sheet> = try x.book.load(i)
+            let q: Option<sheet.Sheet> = try y.book.load(n)
+            let same = if p is .Some(u) && q is .Some(v) { same_cells(u, v) } else { p.is_none() && q.is_none() }
+            if !same { out.push(mine[i].clone()) }
+        }
+        for n in theirs { if !mine.contains(n) { out.push(n.clone()) } }
+        b.table = .Some(move y)
+    }
+    a.table = .Some(move x)
+    out
+}
+
+/// Marks the cells that differ between two sheets, and returns the changes in order.
+pub fn mark_cells(mut old: Desk, mut new: Desk) -> Vec<Hunk> {
+    let .Some(a) = std.mem.take(mut old.table) else { return [] }
+    let out: Vec<Hunk> = []
+    if std.mem.take(mut new.table) is .Some(b) {
+        let x = cells_in(a)
+        let y = cells_in(b)
+        let (gone, fresh) = diff_words(x.text, y.text)
+        out = hunks_of(x, y)
+        a.differs.clear()
+        b.differs.clear()
+        for i in 0..gone.len() { if gone[i] { let _ = a.differs.insert((x.at[i].from.span, x.at[i].from.at)) } }
+        for i in 0..fresh.len() { if fresh[i] { let _ = b.differs.insert((y.at[i].from.span, y.at[i].from.at)) } }
+        a.differ_rgb = 0xe03131
+        b.differ_rgb = 0x2f9e44
+        new.table = .Some(move b)
+    }
+    old.table = .Some(move a)
+    out
+}
+
+pub fn Desk.unmark(mut d: Desk) { if std.mem.take(mut d.table) is .Some(t) { t.differs.clear(); d.table = .Some(move t) } }
+
+/// Drawn again at the next look.
+fn redraw_cells(mut s: State) { if std.mem.take(mut s.table) is .Some(t) { t.rev += 1; s.table = .Some(move t) } }
