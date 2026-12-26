@@ -1,6 +1,7 @@
 // The editor page. Each file keeps its own text, undo history and place while others show.
 
 const $ = (id) => document.getElementById(id);
+if (window.api.linux) document.documentElement.classList.add('linux');
 // saved: the text on disk. conflict: the text another program wrote meanwhile, until settled.
 const files = new Map();  // path -> { state, place, saved, name, format, language, conflict, isDirty }
 let shown = null;
