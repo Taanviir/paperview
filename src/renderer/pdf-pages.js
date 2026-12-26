@@ -108,6 +108,25 @@
     // One that opened at its first page still does, whichever that is now.
     if (gone.has(opensAt) || (opensAt === pages[0].ref && order[0] !== 0)) catalog.delete(N('OpenAction'));
 
+    // ---------- names of places ----------
+
+    // Links and bookmarks can lead to a place by its name, which is often its heading.
+    if (out.length) {
+      const dead = (dest) => gone.has(pageAt(dest));
+      for (const i of order) {
+        for (const a of listOf(pages[i].node.get(N('Annots'))).map(dictOf)) {
+          const action = dictOf(a?.get(N('A')));
+          if (a?.has(N('Dest')) && dead(a.get(N('Dest')))) a.delete(N('Dest'));
+          if (look(action?.get(N('S'))) === N('GoTo') && dead(action.get(N('D')))) a.delete(N('A'));
+        }
+      }
+      const names = dictOf(catalog.get(N('Names'))), all = pairs(names?.get(N('Dests')), 'Names');
+      const left = all.filter(([, dest]) => !dead(dest));
+      if (left.length < all.length) names.set(N('Dests'), context.obj({ Names: left.flat() }));
+      const older = dictOf(catalog.get(N('Dests')));
+      for (const [name, dest] of older?.entries() || []) if (dead(dest)) older.delete(name);
+    }
+
     // ---------- form fields ----------
 
     // A field goes with the last of its boxes, and with it what was filled in.
@@ -298,20 +317,33 @@
     const had = to.dictOf(catalog.get(N('OCProperties')));
     if (layers && !had) catalog.set(N('OCProperties'), layers);
     else if (layers) {
-      const join = (a, b, key) => { if (b?.has(N(key))) a.set(N(key), context.obj([...to.listOf(a.get(N(key))), ...to.listOf(b.get(N(key)))])); };
-      join(had, layers, 'OCGs');
-      const [a, b] = [had, layers].map((l) => to.dictOf(l.get(N('D'))));
-      if (a) for (const key of ['ON', 'OFF', 'Order', 'AS', 'RBGroups', 'Locked']) join(a, b, key);
-      else if (b) had.set(N('D'), b);
+      const add = (dict, key, more) => { if (more.length) dict.set(N(key), context.obj([...to.listOf(dict.get(N(key))), ...more])); };
+      const theirs = to.listOf(layers.get(N('OCGs'))), b = to.dictOf(layers.get(N('D')));
+      let a = to.dictOf(had.get(N('D')));
+      if (!a) had.set(N('D'), (a = context.obj({})));
+      add(had, 'OCGs', theirs);
+      for (const key of ['Order', 'AS', 'RBGroups', 'Locked']) add(a, key, to.listOf(b?.get(N(key))));
+      // Each is listed as shown or hidden, as what holds for the rest can differ between the two.
+      const [on, off] = ['ON', 'OFF'].map((key) => new Set(to.listOf(b?.get(N(key)))));
+      const rest = to.look(b?.get(N('BaseState'))) !== N('OFF');
+      const shows = (layer) => !off.has(layer) && (rest || on.has(layer));
+      add(a, 'ON', theirs.filter(shows));
+      add(a, 'OFF', theirs.filter((layer) => !shows(layer)));
     }
   }
 
   // One PDF out of pages of several. files: their bytes; the first is the one the others are added to.
-  // pages: { file, at, turn } for each page, as they should come, all counted from 0.
-  async function buildPdf(lib, files, pages) {
+  // pages: { file, at, turn } for each page, as they should come, all counted from 0. attachments: whether
+  // the files attached to the first PDF as a whole come along.
+  async function buildPdf(lib, files, pages, { attachments = true } = {}) {
     const load = (bytes) => lib.PDFDocument.load(bytes, { updateMetadata: false });
     const doc = await load(files[0]);
-    let end = around(lib, doc).pagesNow().length;
+    const { N, dictOf, pagesNow } = around(lib, doc);
+    if (!attachments) {
+      dictOf(doc.catalog.get(N('Names')))?.delete(N('EmbeddedFiles'));
+      for (const key of ['AF', 'Collection']) doc.catalog.delete(N(key));
+    }
+    let end = pagesNow().length;
     const place = new Map();  // of an added page: where it is in doc
     for (let file = 1; file < files.length; file++) {
       const which = pages.filter((p) => p.file === file).map((p) => p.at).sort((a, b) => a - b);
