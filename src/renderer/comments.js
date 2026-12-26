@@ -84,7 +84,7 @@ window.api.onAgentComments(drawComments);
 
 // ---------- what agents ask ----------
 
-const inTheMiddle = () => editActive() || state.stamps.length > 0 || ['presentation', 'comparison'].includes(showing()) || Boolean(document.querySelector('dialog[open]'));
+const inTheMiddle = () => editActive() || notSaved() || ['presentation', 'comparison'].includes(showing()) || Boolean(document.querySelector('dialog[open]'));
 const MAX_SELECTED = 20000;
 
 window.api.onAgentAsks(async (id, what) => {
@@ -169,7 +169,7 @@ function undoButtons({ changes: made }) {
   return [...(open ? [[says(open.undone), () => undoFiles([open])]] : []), [`${says(done)} all`, () => undoFiles(all.filter((f) => Boolean(f.undone) === done))]];
 }
 async function undoFiles(files) {
-  if (editActive() || state.stamps.length) return toast('Finish what you\'re doing with this file first.', 4000);
+  if (editActive() || notSaved()) return toast('Finish what you\'re doing with this file first.', 4000);
   const r = review.now, results = await busy(window.api.reviewUndo(r.id, files.map((f) => f.path)));
   if (r !== review.now) return;
   for (const { path, undone } of results) r.changes.find((f) => f.path === path).undone = undone;

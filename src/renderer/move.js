@@ -12,7 +12,7 @@ const isAmong = (p, paths) => Boolean(p) && paths.some((from) => movedPath(p, fr
 // Before files are moved, renamed or deleted: nothing unsaved in them, and the editor done with
 // them. False if there is something to save first.
 async function letGoOf(paths) {
-  if (isAmong(state.path, paths) && state.stamps.length) return void toast('Save or remove the items on the open file first.', 4000);
+  if (isAmong(state.path, paths) && notSaved()) return void toast('Save or remove the items on the open file first.', 4000);
   for (const [p, f] of edit.files) if (isAmong(p, paths) && f.dirty) return void toast(`Save your changes to "${baseName(p)}" first.`, 4000);
   for (const p of [...edit.files.keys()]) if (isAmong(p, paths)) await endEditing(p);
   return true;

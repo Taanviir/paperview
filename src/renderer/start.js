@@ -122,9 +122,10 @@ document.addEventListener('keydown', (e) => {
     const listed = $('doc-list').contains(el);
     if ((k === 'x' || k === 'm') && movable().length) { e.preventDefault(); return k === 'x' ? cut() : moveTo(); }
     if (k === 'v' && listed) { e.preventDefault(); return paste(); }
-    if (k === 'z' && !editActive() && moving.undo.length) { e.preventDefault(); return undoMove(); }
+    if (k === 'z' && !editActive() && showing() !== 'pages' && moving.undo.length) { e.preventDefault(); return undoMove(); }
   }
   if (browsing() && !(editing && mod && 'xvcza'.includes(k)) && onBrowseKey(e, mod, k)) return;
+  if (!editing && onPagesKey(e, mod, k)) return;
   if (mod && e.shiftKey && k === 'n') { e.preventDefault(); askNewFolder(); }
   else if (mod && e.shiftKey && k === 'o') { e.preventDefault(); listThisFolder(); }
   else if (mod && k === 'o') { e.preventDefault(); openPicker(); }
@@ -203,7 +204,7 @@ document.addEventListener('click', (e) => {
 
 window.addEventListener('beforeunload', (e) => {
   saveSession();
-  if (state.stamps.length) e.preventDefault();
+  if (notSaved()) e.preventDefault();
 });
 
 // Paperview reopens where it was closed: the folder and the open file,

@@ -1077,6 +1077,94 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await says('Page one of the paper');
     },
 
+    'pages of a PDF are deleted, put back, and saved in a copy': async () => {
+      // Six pages, each with its number as its text and as its width.
+      const six = path.join(docs, 'six.pdf');
+      await main.js(`(async () => {
+        const { PDFDocument, StandardFonts } = await import(NODE_MODULES + 'pdf-lib/dist/pdf-lib.esm.min.js');
+        const doc = await PDFDocument.create(), font = await doc.embedFont(StandardFonts.Helvetica);
+        for (let i = 1; i <= 6; i++) doc.addPage([400 + i, 500]).drawText('Sheet ' + i, { x: 50, y: 400, font });
+        return Array.from(await doc.save());
+      })()`).then((bytes) => fs.writeFileSync(six, Buffer.from(bytes)));
+      const before = fs.readFileSync(six);
+      const thumb = (n) => `document.querySelectorAll('.page-thumb')[${n - 1}]`;
+      const left = () => main.js("[...document.querySelectorAll('.page-thumb')].filter((el) => !el.hidden).map((el) => Number(el.dataset.index) + 1)");
+      const picked = () => main.js("[...document.querySelectorAll('.page-thumb[aria-selected=true]')].map((el) => Number(el.dataset.index) + 1)");
+      const bar = () => main.js("document.getElementById('pages-says').textContent");
+      try {
+        await main.js(`openPath(${JSON.stringify(six)})`);
+        await showing('six.pdf');
+        await more('#btn-pages');
+        await main.until("[...document.querySelectorAll('.page-thumb img')].length === 6 && [...document.querySelectorAll('.page-thumb img')].every((i) => i.naturalWidth > 0)", 'a picture of each page');
+        assert.equal(await bar(), '6 pages');
+        assert(await main.js("document.getElementById('pages-delete').disabled && document.getElementById('btn-save').hidden"));
+
+        // Picked with the mouse, with Ctrl and with Shift, and deleted.
+        await main.click(thumb(2));
+        await main.click(thumb(4), 2);
+        assert.deepEqual(await picked(), [2, 4]);
+        await main.click('#pages-delete');
+        assert.deepEqual(await left(), [1, 3, 5, 6]);
+        assert.equal(await bar(), '4 pages, 2 deleted');
+        await main.click(thumb(5));
+        await main.click(thumb(6), 8);
+        await main.key('Delete');
+        assert.deepEqual(await left(), [1, 3]);
+        assert.deepEqual(await main.js("[...document.querySelectorAll('.page-thumb:not([hidden]) span')].map((el) => el.textContent)"), ['1', '2'], 'numbered as they will be');
+
+        // Put back one Delete at a time.
+        await main.key('Ctrl+z');
+        assert.deepEqual(await left(), [1, 3, 5, 6]);
+        assert.deepEqual(await picked(), [5, 6]);
+
+        // Never all of them.
+        await main.key('Ctrl+a');
+        await main.key('Delete');
+        assert.deepEqual(await left(), [1, 3, 5, 6]);
+
+        // With the keyboard: 3 and 5, from 1.
+        await main.key('Escape');
+        await main.click(thumb(1));
+        await main.key('ArrowRight');
+        await main.key('Shift+ArrowRight');
+        assert.deepEqual(await picked(), [3, 5]);
+        await main.key('Escape');
+
+        // Leaving asks first, and no leaves it all as it is.
+        await main.js('answer = false');
+        await main.key('Escape');
+        assert.deepEqual(await main.js('questions.splice(0)'), ['You have deleted pages without saving. Put them back?']);
+        assert.deepEqual(await left(), [1, 3, 5, 6]);
+        await main.js('answer = true');
+
+        const target = saveAs('six edited.pdf');
+        await main.click('#btn-save');
+        await showing('six edited.pdf');
+        assert.deepEqual(await main.js('Promise.all(pages().map((p) => p.pdfView.page.getTextContent().then((t) => t.items.map((i) => i.str).join(""))))'), ['Sheet 1', 'Sheet 3', 'Sheet 5', 'Sheet 6']);
+        assert(await main.js("document.getElementById('pages-view').hidden && document.getElementById('btn-save').hidden && !viewer.inert"));
+        assert(fs.readFileSync(target).length < before.length, 'the copy is smaller');
+        assert(fs.readFileSync(six).equals(before), 'the original is as it was');
+
+        // A page that's turned is saved turned, and nothing is asked with nothing deleted.
+        await main.js('rotate(90)');
+        await main.until('state.rotation === 90');
+        await more('#btn-pages');
+        await main.click(thumb(1));
+        await main.click('#pages-delete');
+        saveAs('six turned.pdf');
+        await main.key('Ctrl+s');
+        await showing('six turned.pdf');
+        assert.deepEqual(await main.js('pages().map((p) => p.pdfView.page.rotate)'), [90, 90, 90]);
+        await more('#btn-pages');
+        await main.click('#pages-close');
+        assert(await main.js("document.getElementById('pages-view').hidden"));
+      } finally {
+        await main.js('answer = true');
+        await open('paper.pdf');
+        for (const name of ['six.pdf', 'six edited.pdf', 'six turned.pdf']) fs.rmSync(path.join(docs, name), { force: true });
+      }
+    },
+
     'added text can be moved with the mouse and removed': async () => {
       await open('paper.pdf');
       await more('#btn-text');

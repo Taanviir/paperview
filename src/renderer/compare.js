@@ -17,7 +17,7 @@ function pickCompare() {
 
 async function compareWith(other) {
   if (!state.path || other === state.path) return;
-  if (state.stamps.length) return toast('Save or remove the items on this file first.', 4000);
+  if (notSaved()) return toast('Save or remove the items on this file first.', 4000);
   const kind = kindOf(other);
   if (['media', 'archive'].includes(kind)) return toast('This kind of file can\'t be compared.');
   endPresent();

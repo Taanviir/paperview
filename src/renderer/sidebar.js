@@ -401,7 +401,7 @@ function stepTo(i, held) {
   focusRow(i);
   const r = tree.rows[i];
   // Opening another file would drop items not saved yet, or end a comparison.
-  if (r.folder || state.stamps.length || (compare && !compare.before)) return stopFollowing();
+  if (r.folder || notSaved() || (compare && !compare.before)) return stopFollowing();
   lookAt(r.path, held);
 }
 
@@ -615,7 +615,7 @@ function foldAsKept(dir, big) {
 }
 
 function stepFile(delta, held = false) {
-  if (held && state.stamps.length) return;  // opening another file asks about them
+  if (held && notSaved()) return;  // opening another file asks about them
   const target = neighbours(herePath())[delta < 0 ? 'prev' : 'next'];
   follow.forward = delta > 0;
   if (target) lookAt(target, held);
@@ -726,7 +726,7 @@ function setSidebarWidth(w, keep = true) {
 })();
 
 function confirmDiscard() {
-  return !state.stamps.length || confirm('You have added items that are not saved. Discard them?');
+  return !notSaved() || confirm(pageTools.gone.size ? 'You have deleted pages without saving. Put them back?' : 'You have added items that are not saved. Discard them?');
 }
 
 const openPicker = () => window.api.showPicker(listDir());

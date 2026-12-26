@@ -11,7 +11,7 @@ function whenSaved(time) {
 
 async function showHistory(id) {
   const { path } = state;
-  if (state.stamps.length) return toast('Save or remove the items on this file first.', 4000);
+  if (notSaved()) return toast('Save or remove the items on this file first.', 4000);
   const all = await busy(window.api.historyList(path));
   if (path !== state.path) return;
   if (!all.length) return toast('No earlier versions of this file yet. Paperview keeps one each time it changes.', 5000);
