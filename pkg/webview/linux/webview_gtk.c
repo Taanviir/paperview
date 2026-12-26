@@ -71,6 +71,7 @@ static Page pages[PAGES];
 static Window parent;
 static bool stirred;    // something happened that the app should look at
 static int gtk_there;   // 1 yes, 2 no
+static double round_by = 12.0;  // the corners of what floats over a page
 
 static uint64_t handle_of(const Page *p) { return ((uint64_t)p->gen << 32) | (uint64_t)(p - pages); }
 static Page *find_page(uint64_t handle) {
@@ -576,6 +577,11 @@ uint32_t pv_web_available(void) {
         gtk_disable_setlocale();
         g_setenv("GDK_SCALE", "1", TRUE);
         gtk_there = gtk_init_check(NULL, NULL) ? 1 : 2;
+        if (gtk_there == 1) {
+            int dpi = 0;
+            g_object_get(gtk_settings_get_default(), "gtk-xft-dpi", &dpi, NULL);
+            if (dpi > 96 * 1024) round_by = 12.0 * MIN(dpi / (96.0 * 1024.0), 4.0);
+        }
         // The app says how big a page's letters are.
         if (gtk_there == 1) g_object_set(gtk_settings_get_default(), "gtk-xft-dpi", 96 * 1024, NULL);
     }
@@ -651,7 +657,7 @@ uint32_t pv_web_place(uint64_t handle, int32_t x, int32_t y, uint32_t w, uint32_
 
 // A box with round corners, a row at a time where it's round.
 static void cut(cairo_region_t *from, int x, int y, int w, int h) {
-    const int r = 12;
+    const int r = (int)lround(round_by);
     for (int i = 0; i < r && i < h / 2; i++) {
         double up = r - i - 0.5;
         int in = r - (int)lround(sqrt((double)r * r - up * up));

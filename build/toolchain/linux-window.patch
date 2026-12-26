@@ -225,27 +225,67 @@
          if (info[i].codepoint == 0u && fb && fb->used) {
 --- a/linux/x11_linux.c
 +++ b/linux/x11_linux.c
-@@ -1071,4 +1071,6 @@
+@@ -970,4 +970,26 @@
+ }
+ 
++// How big the desktop wants letters, which it tells every program as Xft.dpi: 96 is the usual size.
++static float pv_desktop_scale(xcb_connection_t *c, xcb_window_t root) {
++    xcb_get_property_reply_t *r = xcb_get_property_reply(c, xcb_get_property(c, 0, root, XCB_ATOM_RESOURCE_MANAGER, XCB_ATOM_STRING, 0, 65536), NULL);
++    float scale = 1.0f;
++    if (r) {
++        const char *at = xcb_get_property_value(r), *end = at + xcb_get_property_value_length(r);
++        while (at < end) {
++            const char *stop = memchr(at, '\n', (size_t)(end - at));
++            size_t n = (size_t)((stop ? stop : end) - at);
++            if (n > 8u && n < 40u && memcmp(at, "Xft.dpi:", 8u) == 0) {
++                char line[40] = { 0 };
++                memcpy(line, at + 8, n - 8u);
++                int dpi = atoi(line);
++                if (dpi > 96) scale = fminf((float)dpi / 96.0f, 4.0f);
++            }
++            at += n + 1u;
++        }
++        free(r);
++    }
++    return scale;
++}
++
+ UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
+     int screen_num = 0;
+@@ -982,4 +1004,5 @@
+     if (!scr) return false;
+     s->xroot = scr->root;
++    s->scale = pv_desktop_scale(s->xcb, s->xroot);
+     s->xscr_w = scr->width_in_pixels;
+     s->xscr_h = scr->height_in_pixels;
+@@ -1016,5 +1039,5 @@
+     vals[vi++] = ev_mask;
+     s->xwin = xcb_generate_id(s->xcb);
+-    xcb_create_window(s->xcb, XCB_COPY_FROM_PARENT, s->xwin, scr->root, 0, 0, (uint16_t)s->w_pt, (uint16_t)s->h_pt, 0,
++    xcb_create_window(s->xcb, XCB_COPY_FROM_PARENT, s->xwin, scr->root, 0, 0, (uint16_t)gpu_px_for_pt(s->w_pt, s->scale), (uint16_t)gpu_px_for_pt(s->h_pt, s->scale), 0,
+                       XCB_WINDOW_CLASS_INPUT_OUTPUT, scr->root_visual, mask, vals);
+     uint32_t tlen = (uint32_t)strlen(s->title);
+@@ -1071,4 +1094,6 @@
  
  // X11's core modifier mask: Shift 1, Control 4, Mod1 (Alt) 8, Mod4 (Super) 64.
 +// The app hears of each event first, and says whether it dealt with it.
 +extern __attribute__((weak)) bool pv_lx_event(xcb_connection_t *c, xcb_window_t w, xcb_window_t root, xcb_generic_event_t *ev);
  UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
      X11ClipState *cs = x11_clip_find(s);
-@@ -1076,4 +1078,5 @@
+@@ -1076,4 +1101,5 @@
      bool exposed = false;
      while ((ev = xcb_poll_for_event(s->xcb)) != NULL) {
 +        if (pv_lx_event && s->xwin && pv_lx_event(s->xcb, s->xwin, s->xroot, ev)) { free(ev); continue; }
          uint8_t type = ev->response_type & 0x7Fu;
          bool synthetic = (ev->response_type & 0x80u) != 0u;
-@@ -1415,4 +1418,6 @@
+@@ -1415,4 +1441,6 @@
  }
  
 +// A page inside the window has events of its own to deal with while this waits.
 +extern __attribute__((weak)) int pv_lx_wait(struct pollfd *fds, unsigned long n, int timeout);
  UI_LINUX_INTERNAL void x11_wait(LinuxShell *s, int timeout) {
      struct pollfd pfds[2] = {
-@@ -1422,5 +1427,5 @@
+@@ -1422,5 +1450,5 @@
      nfds_t nfds = s->wake_fds[0] >= 0 ? 2u : 1u;
      // A closed X server hangs its connection up and never sends another event.
 -    if (poll(pfds, nfds, timeout) > 0) {
