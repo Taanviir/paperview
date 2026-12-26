@@ -85,6 +85,13 @@ uint32_t pv_shell_fetch(const uint16_t *url, size_t url_n, const uint16_t *path,
 uint32_t pv_shell_fetched(void);
 
 uint32_t pv_shell_icon_px(uint64_t window, uint32_t big);
+// Quick look, in win/look_win.c.
+uint32_t pv_shell_look_watch(const uint16_t *exe, size_t exe_n);
+uint32_t pv_shell_look_switch(const uint16_t *exe, size_t exe_n, uint32_t on);
+void pv_shell_look_end(void);
+void pv_shell_look_closed(void);
+uint32_t pv_shell_look_place(uint64_t window, int32_t w, int32_t h, int32_t more_w, int32_t more_h);
+
 uint32_t pv_shell_set_icon(uint64_t window, uint32_t big, uint32_t px, const uint8_t *image, size_t n);
 
 #endif

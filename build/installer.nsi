@@ -61,6 +61,16 @@ Var Updating
   ${Loop}
 !macroend
 
+; Quick look stays running and would hold the file too. The app itself knows how to end it.
+!macro EndLook
+  ReadRegStr $R0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APP} Quick Look"
+  ${If} $R0 != ""
+  ${AndIf} ${FileExists} "${EXE}"
+    nsExec::Exec '"${EXE}" --end-look'
+    Pop $0
+  ${EndIf}
+!macroend
+
 Function .onInit
   StrCpy $Updating 0
   ${GetParameters} $R8
@@ -72,6 +82,7 @@ Function .onInit
 FunctionEnd
 
 Section
+  !insertmacro EndLook
   !insertmacro WaitClosed Quit
   SetOutPath "$INSTDIR"
   File "/oname=${APP}.exe" "${DIST}\Paperview.exe"
@@ -129,6 +140,8 @@ FunctionEnd
 
 Section "un.Paperview"
   SectionIn RO
+  !insertmacro EndLook
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APP} Quick Look"
   !insertmacro WaitClosed Quit
   !include "${DIST}\types-remove.nsh"
   DeleteRegKey HKCU "${C}\Applications\${APP}.exe"
@@ -153,6 +166,6 @@ Section "un.Paperview"
 SectionEnd
 
 ; Not ticked, so signatures and settings stay unless they're to go.
-Section /o "un.My signatures, pinned folders and settings"
+Section /o "un.My signatures, earlier versions and settings"
   RMDir /r "$APPDATA\${APP}"
 SectionEnd

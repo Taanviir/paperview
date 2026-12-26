@@ -1,0 +1,299 @@
+// Quick look: Space on a file in File Explorer, or on the desktop, shows it in a small window. This part
+// stays running for that, in a process of its own without a window.
+//
+// It never sees what's typed. It asks Windows for the Space key only while a list of files has the
+// keyboard, and gives it back when anything else does: a name being changed, the search box, another program.
+#include <windows.h>
+#include <shlobj.h>
+#include <exdisp.h>
+#include <servprov.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+
+#include "../shell_abi.h"
+
+#define W(s) ((const wchar_t *)(s))
+#define NEED(ok) do { if (!(ok)) return ERROR_INVALID_PARAMETER; } while (0)
+#define RELEASE(p) do { if (p) { IUnknown_Release((IUnknown *)(p)); (p) = NULL; } } while (0)
+
+#define APP L"Paperview Blood"
+#define WATCHER APP L" Quick Look Watcher"
+#define VIEWER APP L" Look.messages" // as `single_instance` names it
+#define RUN_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+#define RUN_NAME APP L" Quick Look"
+#define KIND 0x50565348u              // MESSAGE_KIND of shell_win.c
+#define CLOSED (WM_APP + 1u)
+#define PATH_MOST 32768u
+
+enum { SPACE = 1, ESCAPE_KEY = 2, SETTLE = 1 };
+
+static HWND g_me, g_from;       // this part's own window, and the one the file was picked in
+static bool g_has;              // the Space key
+static wchar_t *g_shown;        // the file that shows, or NULL
+static const wchar_t *g_exe;
+
+static bool is_kind(HWND w, const wchar_t *name) {
+    wchar_t cls[64];
+    return w != NULL && GetClassNameW(w, cls, 64) > 0 && wcscmp(cls, name) == 0;
+}
+static bool is_desktop(HWND w) { return is_kind(w, L"Progman") || is_kind(w, L"WorkerW"); }
+
+// Whether a list of files in this window takes the keys: not a name being changed, nor a menu.
+static bool in_files(HWND w) {
+    if (!is_kind(w, L"CabinetWClass") && !is_desktop(w)) return false;
+    GUITHREADINFO i = { .cbSize = sizeof i };
+    if (!GetGUIThreadInfo(GetWindowThreadProcessId(w, NULL), &i) || (i.flags & (GUI_INMOVESIZE | GUI_INMENUMODE | GUI_SYSTEMMENUMODE | GUI_POPUPMENUMODE)) != 0u) return false;
+    return (is_kind(i.hwndFocus, L"DirectUIHWND") || is_kind(i.hwndFocus, L"SysListView32")) && is_kind(GetParent(i.hwndFocus), L"SHELLDLL_DefView");
+}
+
+// The one file selected in a view, or NULL for none, several or a folder. Free it with CoTaskMemFree.
+static wchar_t *picked_in(IDispatch *window) {
+    IServiceProvider *at = NULL;
+    IShellBrowser *browser = NULL;
+    IShellView *view = NULL;
+    IFolderView2 *files = NULL;
+    IShellItemArray *all = NULL;
+    IShellItem *one = NULL;
+    wchar_t *path = NULL;
+    DWORD n = 0u;
+    SFGAOF is = 0u;
+    if (SUCCEEDED(IDispatch_QueryInterface(window, &IID_IServiceProvider, (void **)&at)) && SUCCEEDED(IServiceProvider_QueryService(at, &SID_STopLevelBrowser, &IID_IShellBrowser, (void **)&browser))
+        && SUCCEEDED(IShellBrowser_QueryActiveShellView(browser, &view)) && SUCCEEDED(IShellView_QueryInterface(view, &IID_IFolderView2, (void **)&files))
+        && IFolderView2_GetSelection(files, FALSE, &all) == S_OK && SUCCEEDED(IShellItemArray_GetCount(all, &n)) && n == 1u && SUCCEEDED(IShellItemArray_GetItemAt(all, 0u, &one))) {
+        // A zip is a folder too, to Explorer, but one that's a stream.
+        HRESULT hr = IShellItem_GetAttributes(one, SFGAO_FOLDER | SFGAO_STREAM, &is);
+        if (SUCCEEDED(hr) && ((is & SFGAO_FOLDER) == 0u || (is & SFGAO_STREAM) != 0u)) (void)IShellItem_GetDisplayName(one, SIGDN_FILESYSPATH, &path);
+    }
+    RELEASE(one); RELEASE(all); RELEASE(files); RELEASE(view); RELEASE(browser); RELEASE(at);
+    return path;
+}
+
+// Each tab of Explorer is a window of its own to it, with the same frame. The one in front comes first.
+static bool in_front(IDispatch *window, HWND tab) {
+    IServiceProvider *at = NULL;
+    IShellBrowser *browser = NULL;
+    HWND own = NULL;
+    if (SUCCEEDED(IDispatch_QueryInterface(window, &IID_IServiceProvider, (void **)&at)) && SUCCEEDED(IServiceProvider_QueryService(at, &SID_STopLevelBrowser, &IID_IShellBrowser, (void **)&browser))) (void)IShellBrowser_GetWindow(browser, &own);
+    RELEASE(browser); RELEASE(at);
+    return own == tab;
+}
+
+static wchar_t *picked(HWND w) {
+    IShellWindows *all = NULL;
+    wchar_t *path = NULL;
+    if (FAILED(CoCreateInstance(&CLSID_ShellWindows, NULL, CLSCTX_ALL, &IID_IShellWindows, (void **)&all))) return NULL;
+    if (is_desktop(w)) {
+        VARIANT none = { .vt = VT_EMPTY };
+        long found = 0;
+        IDispatch *d = NULL;
+        if (IShellWindows_FindWindowSW(all, &none, &none, SWC_DESKTOP, &found, SWFO_NEEDDISPATCH, &d) == S_OK && d != NULL) path = picked_in(d);
+        RELEASE(d);
+    } else {
+        HWND tab = FindWindowExW(w, NULL, L"ShellTabWindowClass", NULL);
+        long n = 0;
+        (void)IShellWindows_get_Count(all, &n);
+        for (long i = 0; i < n; i++) {
+            VARIANT at = { .vt = VT_I4, .lVal = i };
+            IDispatch *d = NULL;
+            IWebBrowserApp *b = NULL;
+            SHANDLE_PTR own = 0;
+            if (IShellWindows_Item(all, at, &d) != S_OK || d == NULL) continue;
+            bool it = SUCCEEDED(IDispatch_QueryInterface(d, &IID_IWebBrowserApp, (void **)&b)) && SUCCEEDED(IWebBrowserApp_get_HWND(b, &own)) && (HWND)own == w && (tab == NULL || in_front(d, tab));
+            RELEASE(b);
+            if (it) path = picked_in(d);
+            RELEASE(d);
+            if (it) break;
+        }
+    }
+    RELEASE(all);
+    return path;
+}
+
+// ---- the window that shows it ----
+
+static HWND viewer(void) { return FindWindowExW(HWND_MESSAGE, NULL, VIEWER, NULL); }
+
+// Starts Paperview for the first file, and tells the one that's running of the next.
+static void say(const wchar_t *path) {
+    HWND v = viewer();
+    if (v != NULL) {
+        COPYDATASTRUCT d = { KIND, (DWORD)((wcslen(path) + 1u) * sizeof(wchar_t)), (void *)path };
+        DWORD_PTR took = 0u;
+        DWORD pid = 0u;
+        (void)GetWindowThreadProcessId(v, &pid);
+        (void)AllowSetForegroundWindow(pid);
+        if (SendMessageTimeoutW(v, WM_COPYDATA, 0u, (LPARAM)&d, SMTO_ABORTIFHUNG, 1000u, &took)) return;
+    }
+    // Quoted, a path needs nothing more: no name on Windows holds a quote, and a file's doesn't end with a backslash.
+    if (path[0] == L'?') return;
+    size_t n = wcslen(g_exe) + wcslen(path) + 32u;
+    wchar_t *line = malloc(n * sizeof(wchar_t));
+    STARTUPINFOW s = { .cb = sizeof s };
+    PROCESS_INFORMATION p;
+    if (line == NULL) return;
+    (void)swprintf_s(line, n, L"\"%ls\" --look \"%ls\"", g_exe, path);
+    if (CreateProcessW(g_exe, line, NULL, NULL, FALSE, 0u, NULL, NULL, &s, &p)) { CloseHandle(p.hThread); CloseHandle(p.hProcess); }
+    free(line);
+}
+
+static void show(wchar_t *path) {
+    free(g_shown);
+    g_shown = path != NULL ? _wcsdup(path) : NULL;
+    if (g_shown != NULL) say(g_shown);
+}
+
+static void hide(bool tell) {
+    if (g_shown == NULL) return;
+    free(g_shown);
+    g_shown = NULL;
+    (void)UnregisterHotKey(g_me, ESCAPE_KEY);
+    if (tell) say(L"?hide");
+}
+
+// Takes or gives back the keys, and shows the file selected now.
+static void follow(void) {
+    HWND front = GetForegroundWindow();
+    bool files = in_files(front);
+    if (files != g_has) g_has = files ? RegisterHotKey(g_me, SPACE, MOD_NOREPEAT, VK_SPACE) : !UnregisterHotKey(g_me, SPACE);
+    if (g_shown == NULL) return;
+    DWORD mine = 0u, theirs = 0u;
+    HWND v = viewer();
+    if (v != NULL) (void)GetWindowThreadProcessId(v, &mine);
+    (void)GetWindowThreadProcessId(front, &theirs);
+    // Clicked, that window has keys of its own.
+    if (v != NULL && mine == theirs) { (void)UnregisterHotKey(g_me, ESCAPE_KEY); return; }
+    if (front != g_from) { hide(true); return; }
+    if (files) (void)RegisterHotKey(g_me, ESCAPE_KEY, MOD_NOREPEAT, VK_ESCAPE);
+    else (void)UnregisterHotKey(g_me, ESCAPE_KEY);
+    wchar_t *path = files ? picked(front) : NULL;
+    if (path != NULL && wcscmp(path, g_shown) != 0) show(path);
+    CoTaskMemFree(path);
+}
+
+static void CALLBACK on_event(HWINEVENTHOOK hook, DWORD what, HWND w, LONG object, LONG child, DWORD thread, DWORD time) {
+    (void)hook; (void)w; (void)object; (void)child; (void)thread; (void)time;
+    if (what < EVENT_OBJECT_SELECTION) follow();
+    // Many come for one press of a key.
+    else if (g_shown != NULL) (void)SetTimer(g_me, SETTLE, 60u, NULL);
+}
+
+static LRESULT CALLBACK watch_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_TIMER && wp == SETTLE) { (void)KillTimer(w, SETTLE); follow(); return 0; }
+    if (msg == CLOSED) { hide(false); return 0; }
+    if (msg == WM_CLOSE) { say(L"?quit"); DestroyWindow(w); return 0; }
+    if (msg == WM_DESTROY) { PostQuitMessage(0); return 0; }
+    if (msg != WM_HOTKEY) return DefWindowProcW(w, msg, wp, lp);
+    if (g_shown != NULL) { hide(true); return 0; }
+    if (wp != SPACE) return 0;
+    g_from = GetForegroundWindow();
+    wchar_t *path = picked(g_from);
+    if (path != NULL) {
+        (void)RegisterHotKey(w, ESCAPE_KEY, MOD_NOREPEAT, VK_ESCAPE);
+        show(path);
+        CoTaskMemFree(path);
+        return 0;
+    }
+    // Nothing to show: Explorer gets its key.
+    (void)UnregisterHotKey(w, SPACE);
+    g_has = false;
+    INPUT keys[2] = { { .type = INPUT_KEYBOARD, .ki.wVk = VK_SPACE }, { .type = INPUT_KEYBOARD, .ki = { .wVk = VK_SPACE, .dwFlags = KEYEVENTF_KEYUP } } };
+    (void)SendInput(2u, keys, sizeof(INPUT));
+    (void)SetTimer(w, SETTLE, 120u, NULL);
+    return 0;
+}
+
+uint32_t pv_shell_look_watch(const uint16_t *exe, size_t exe_n) {
+    NEED(exe && exe_n > 1u && exe[exe_n - 1u] == 0u);
+    HANDLE lock = CreateMutexW(NULL, FALSE, L"Local\\" WATCHER);
+    if (lock == NULL || GetLastError() == ERROR_ALREADY_EXISTS) return 0u;
+    if (FAILED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED))) return ERROR_GEN_FAILURE;
+    g_exe = W(exe);
+    WNDCLASSEXW cls = { .cbSize = sizeof cls, .lpfnWndProc = watch_proc, .hInstance = GetModuleHandleW(NULL), .lpszClassName = WATCHER };
+    if (RegisterClassExW(&cls) == 0) return GetLastError();
+    g_me = CreateWindowExW(0u, WATCHER, L"", 0u, 0, 0, 0, 0, HWND_MESSAGE, NULL, cls.hInstance, NULL);
+    if (g_me == NULL) return GetLastError();
+    HWINEVENTHOOK a = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MENUPOPUPEND, NULL, on_event, 0u, 0u, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    HWINEVENTHOOK b = SetWinEventHook(EVENT_OBJECT_FOCUS, EVENT_OBJECT_SELECTIONWITHIN, NULL, on_event, 0u, 0u, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    follow();
+    MSG m;
+    while (GetMessageW(&m, NULL, 0u, 0u) > 0) DispatchMessageW(&m);
+    if (a) UnhookWinEvent(a);
+    if (b) UnhookWinEvent(b);
+    CoUninitialize();
+    CloseHandle(lock);
+    return 0u;
+}
+
+// Ends the watcher and the window, and waits a moment for them to be gone.
+static void end_all(void) {
+    HWND w = FindWindowExW(HWND_MESSAGE, NULL, WATCHER, NULL), v = viewer();
+    DWORD pids[2] = { 0u, 0u };
+    if (w != NULL) { (void)GetWindowThreadProcessId(w, &pids[0]); (void)PostMessageW(w, WM_CLOSE, 0u, 0); }
+    if (v != NULL) {
+        (void)GetWindowThreadProcessId(v, &pids[1]);
+        COPYDATASTRUCT d = { KIND, sizeof L"?quit", (void *)L"?quit" };
+        DWORD_PTR took = 0u;
+        (void)SendMessageTimeoutW(v, WM_COPYDATA, 0u, (LPARAM)&d, SMTO_ABORTIFHUNG, 1000u, &took);
+    }
+    for (int i = 0; i < 2; i++) {
+        HANDLE p = pids[i] != 0u ? OpenProcess(SYNCHRONIZE, FALSE, pids[i]) : NULL;
+        if (p != NULL) { (void)WaitForSingleObject(p, 3000u); CloseHandle(p); }
+    }
+}
+
+// Has the watcher start with Windows, and now. Or ends it, and doesn't any more.
+uint32_t pv_shell_look_switch(const uint16_t *exe, size_t exe_n, uint32_t on) {
+    NEED(exe && exe_n > 1u && exe_n < PATH_MOST && exe[exe_n - 1u] == 0u);
+    HKEY run = NULL;
+    LSTATUS rc = RegCreateKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0u, NULL, 0u, KEY_SET_VALUE, NULL, &run, NULL);
+    if (rc != ERROR_SUCCESS) return (uint32_t)rc;
+    if (on == 0u) {
+        rc = RegDeleteValueW(run, RUN_NAME);
+        RegCloseKey(run);
+        end_all();
+        return rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND ? 0u : (uint32_t)rc;
+    }
+    size_t n = exe_n + 32u;
+    wchar_t *line = malloc(n * sizeof(wchar_t));
+    if (line == NULL) { RegCloseKey(run); return ERROR_NOT_ENOUGH_MEMORY; }
+    (void)swprintf_s(line, n, L"\"%ls\" --watch", W(exe));
+    rc = RegSetValueExW(run, RUN_NAME, 0u, REG_SZ, (const BYTE *)line, (DWORD)((wcslen(line) + 1u) * sizeof(wchar_t)));
+    RegCloseKey(run);
+    STARTUPINFOW s = { .cb = sizeof s };
+    PROCESS_INFORMATION p;
+    if (rc == ERROR_SUCCESS) {
+        if (CreateProcessW(W(exe), line, NULL, NULL, FALSE, 0u, NULL, NULL, &s, &p)) { CloseHandle(p.hThread); CloseHandle(p.hProcess); }
+        else rc = (LSTATUS)GetLastError();
+    }
+    free(line);
+    return (uint32_t)rc;
+}
+
+void pv_shell_look_end(void) { end_all(); }
+
+void pv_shell_look_closed(void) {
+    HWND w = FindWindowExW(HWND_MESSAGE, NULL, WATCHER, NULL);
+    if (w != NULL) (void)PostMessageW(w, CLOSED, 0u, 0);
+}
+
+// As large as the file asks for and the screen has room for, around the middle of where it was.
+uint32_t pv_shell_look_place(uint64_t window, int32_t w, int32_t h, int32_t more_w, int32_t more_h) {
+    HWND me = (HWND)(uintptr_t)window;
+    NEED(IsWindow(me) && w > 0 && h > 0 && more_w >= 0 && more_h >= 0);
+    RECT now;
+    POINT mouse;
+    MONITORINFO m = { .cbSize = sizeof m };
+    bool there = IsWindowVisible(me) && GetWindowRect(me, &now);
+    if (!there && !GetCursorPos(&mouse)) mouse = (POINT){ 0, 0 };
+    if (!GetMonitorInfoW(there ? MonitorFromRect(&now, MONITOR_DEFAULTTONEAREST) : MonitorFromPoint(mouse, MONITOR_DEFAULTTONEAREST), &m)) return GetLastError();
+    double dpi = GetDpiForWindow(me) / 96.0, room_w = (m.rcWork.right - m.rcWork.left) * 0.8 / dpi - more_w, room_h = (m.rcWork.bottom - m.rcWork.top) * 0.86 / dpi - more_h;
+    double z = min(1.0, min(room_w / w, room_h / h));
+    int cx = (int)(max(420.0, w * z + more_w) * dpi), cy = (int)(max(260.0, h * z + more_h) * dpi);
+    if (!there) now = m.rcWork;
+    int x = (now.left + now.right - cx) / 2, y = (now.top + now.bottom - cy) / 2;
+    x = max(m.rcWork.left, min(x, m.rcWork.right - cx));
+    y = max(m.rcWork.top, min(y, m.rcWork.bottom - cy));
+    return SetWindowPos(me, HWND_TOPMOST, x, y, cx, cy, SWP_NOACTIVATE) ? 0u : GetLastError();
+}

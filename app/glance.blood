@@ -1,0 +1,56 @@
+/// Quick look: a small window with only the file picked in File Explorer. Explorer keeps the keyboard, so
+/// the keys here are for after a click in it.
+namespace paperview
+
+/// How long the window stays ready, hidden, for the next file. In seconds.
+pub const STAYS: i64 = 600
+
+/// Around the file: the margins, and the bar.
+pub const AROUND_W: f32 = 40.0
+pub const AROUND_H: f32 = 84.0
+
+/// The size a file asks for: a page or a picture whole, a sheet as wide as it is, anything else enough to read.
+pub fn wanted_size(s: State) -> (f32, f32) {
+    if s.table is .Some(t) {
+        let w = ((HEAD_W + t.w) * 4.0 / 3.0).to_f32()
+        let h = ((HEAD_H + t.h) * 4.0 / 3.0).to_f32()
+        return (std.f32.clamp(w, 640.0, 1100.0), std.f32.clamp(h, 320.0, 620.0))
+    }
+    if s.leaves.len() > 0 && s.what != .Text { return (s.leaves[0].w, s.leaves[0].h) }
+    if s.playing is .Some(p) { if p.now.has_video && p.now.width > 0 { return (p.now.width.to_f32(), p.now.height.to_f32()) } else { return (460.0, 220.0) } }
+    (900.0, 620.0)
+}
+
+pub fn glance_bar(s: State, mut v: ui.View<Msg>, l: Look) {
+    v.row("bar", ui.Box { h: .Fixed { pt: bar_h(s) }, gap: 8.0, align: .Center, style: v.style(ui.Style { bg: .Some(l.panel), clip_children: true, pad: ui.Insets { left: 14.0, top: 0.0, right: 8.0, bottom: 0.0 } }) }) { mut v =>
+        file_icon(mut v, "i", file_art(s.path), l)
+        v.text("n", shorten(base_name(s.path), std.num.max((s.win_w - 190.0).to_u64() / 8, 8)), strong_of(mut v, 13.0, l.text))
+        v.space()
+        word(mut v, "open", "Open", l, .Glance { open: true })
+        tool(mut v, "close", "close", l, .Glance { open: false })
+    }
+}
+
+pub fn glance_keys(s: State, mut v: ui.View<Msg>) {
+    let ctrl = ui.Mods { cmd: true }
+    v.key(.Space, ui.Mods {}, .Glance { open: false })
+    v.key(.Escape, ui.Mods {}, .Glance { open: false })
+    v.key(.Enter, ui.Mods {}, .Glance { open: true })
+    v.key(.Char { ch: 'c' }, ctrl, .Copy)
+    v.key(.Char { ch: 'a' }, ctrl, .SelectAll)
+    v.key(.Char { ch: '0' }, ctrl, .Fit)
+    v.key(.Char { ch: '1' }, ctrl, .Actual)
+    v.key(.Char { ch: '=' }, ctrl, .ZoomIn)
+    v.key(.Char { ch: '-' }, ctrl, .ZoomOut)
+    v.key(.PageDown, ui.Mods {}, .PageTurn { down: true })
+    v.key(.PageUp, ui.Mods {}, .PageTurn { down: false })
+    v.key(.Home, ui.Mods {}, .Edge { end: false })
+    v.key(.End, ui.Mods {}, .Edge { end: true })
+    v.key(.Down, ui.Mods {}, .Scroll { dy: 60.0 })
+    v.key(.Up, ui.Mods {}, .Scroll { dy: -60.0 })
+}
+
+/// What the program that watches File Explorer asks of this window. A question mark is in no path.
+pub enum Asked { Show { path: str }, Hide, Quit }
+
+pub fn asked_of(message: str) -> Asked { if message == "?hide" { .Hide } else if message == "?quit" { .Quit } else { .Show { path: message.clone() } } }

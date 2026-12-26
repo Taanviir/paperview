@@ -104,7 +104,7 @@ priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, 
             s.todo.push(.Browse { dir: s.tree.root.clone() })
             return
         }
-        if row_of(s.tree, path) is .None && !gone && !is_copy(s, path) {
+        if row_of(s.tree, path) is .None && !gone && !is_copy(s, path) && !s.looking {
             uncover(mut s.tree, path)?
             if row_of(s.tree, path) is .None && !is_inside(path, s.tree.root) { show_tree(mut s, open_tree(dir_name(path), s.tree.rules)?); note_folder(mut s, s.tree.root.clone()) }
         }
@@ -1128,16 +1128,24 @@ pub fn asked_for(path: str) -> Todo needs { std.sys.Fs } {
 }
 
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
-    provide { ui.WindowHost, media.MediaSys, media.Player.Live, winshell.ProgramShell, winshell.Programs.Live, winshell.GuardShell, winshell.Guard.Live, winshell.Shell, winshell.Host.Live, winshell.PictureShell, winshell.Pictures.Live, webview.Web, webview.Host.Live, std.tasks.PoolTasks, std.os.Libc } { run() }
+    provide { ui.WindowHost, media.MediaSys, media.Player.Live, winshell.ProgramShell, winshell.Programs.Live, winshell.GuardShell, winshell.Guard.Live, winshell.LookShell, winshell.Look.Live, winshell.Shell, winshell.Host.Live, winshell.PictureShell, winshell.Pictures.Live, webview.Web, webview.Host.Live, std.tasks.PoolTasks, std.os.Libc } { run() }
 }
 
-priv fn run() -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, ui.WindowHost, media.Player, webview.Host, winshell.Host, winshell.Pictures, winshell.Programs, winshell.Guard } {
+priv fn run() -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, ui.WindowHost, media.Player, webview.Host, winshell.Host, winshell.Pictures, winshell.Programs, winshell.Guard, winshell.Look } {
     // The installer has the icons for Explorer made on the spot, so they're always the app's own.
     let asked = std.os.args()
     if asked.len() == 2 && asked[0] == "--write-icons" {
         let done: Option<()> = try write_icons(asked[1])
         return if done.is_some() { 0 } else { 1 }
     }
+    if asked.len() == 1 && (asked[0] == "--watch" || asked[0] == "--end-look") {
+        if asked[0] == "--end-look" { winshell.Look.end(); return 0 }
+        let me: Option<str> = try winshell.Host.program()
+        if me is .Some(exe) { let _: Option<()> = try winshell.Look.watch(exe) }
+        return 0
+    }
+    let looking = asked.len() == 2 && asked[0] == "--look"
+    if looking { asked = [asked[1].clone()] }
     winshell.Host.warm_up()
     let args: Vec<str> = []
     let stopped = stopped_of(asked)
@@ -1149,9 +1157,9 @@ priv fn run() -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys
         if whole is .None { if asked_for(a) is .OpenPath { path, how } { if how.line > 0 { let real: Option<str> = try std.sys.Fs.resolve(path); if real is .Some(r) { whole = .Some("$r:${how.line}") } } } }
         args.push(whole ?? a.clone())
     } }
-    let first: Option<bool> = try winshell.Host.single_instance("Paperview Blood", args.view_of())
+    let first: Option<bool> = try winshell.Host.single_instance(if looking { "Paperview Blood Look" } else { "Paperview Blood" }, args.view_of())
     if first == .Some(false) { return 0 }
-    winshell.Guard.begin(log_file(), "Paperview $VERSION", match stopped { .Some(x) => if x.times > 2 { 1 } else { x.times }, .None => 0 })
+    if !looking { winshell.Guard.begin(log_file(), "Paperview $VERSION", match stopped { .Some(x) => if x.times > 2 { 1 } else { x.times }, .None => 0 }) }
     let kept = read_settings()
     let system: Option<bool> = try winshell.Host.dark_mode()
     let fonts: Option<Vec<str>> = try winshell.Host.system_fonts()
@@ -1163,7 +1171,6 @@ priv fn run() -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys
     let lines = std.sync.Channel.unbounded<Line>()
     let roots = std.sync.Channel.unbounded<Vec<str>>()
     let versions = std.sync.Channel.unbounded<HistoryAsk>()
-    let kept_in = join(home(), "history")
     let kept_in = join(home(), "history")
     // The icons are got ready while Windows makes the window.
     let dark = if kept.theme == "" { system ?? true } else { kept.theme == "dark" }
@@ -1179,7 +1186,7 @@ priv fn run() -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys
         let e = fork { speak(lines, done) }
         let f = fork { watch_folders(roots, done) }
         let g = fork { keep_versions(kept_in, versions, done) }
-        code = window_loop(args, stopped, move kept, system ?? true, places, jobs, files, lines, roots, versions, done, walk, dig)
+        code = window_loop(looking, args, stopped, move kept, system ?? true, places, jobs, files, lines, roots, versions, done, walk, dig)
         std.sync.Channel.close(roots)
         // What was noted last is still kept.
         std.sync.Channel.close(versions)
@@ -1208,7 +1215,7 @@ priv fn run() -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys
     code
 }
 
-priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Settings, system: bool, places: Places, jobs: std.sync.Channel<Job>, files: std.sync.Channel<Job>, lines: std.sync.Channel<Line>, roots: std.sync.Channel<Vec<str>>, versions: std.sync.Channel<HistoryAsk>, done: std.sync.Channel<Done>, walk: std.sync.Atomic<u64>, dig: std.sync.Atomic<u64>) -> u8 needs { std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, ui.WindowHost, media.Player, webview.Host, winshell.Host, winshell.Pictures, winshell.Programs, winshell.Guard } {
+priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, move kept: Settings, system: bool, places: Places, jobs: std.sync.Channel<Job>, files: std.sync.Channel<Job>, lines: std.sync.Channel<Line>, roots: std.sync.Channel<Vec<str>>, versions: std.sync.Channel<HistoryAsk>, done: std.sync.Channel<Done>, walk: std.sync.Atomic<u64>, dig: std.sync.Atomic<u64>) -> u8 needs { std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, ui.WindowHost, media.Player, webview.Host, winshell.Host, winshell.Pictures, winshell.Programs, winshell.Guard, winshell.Look } {
     let frame: Vec<u8> = []
     let desk = Desk { places: places.clone() }
     let follows: Vec<str> = []
@@ -1224,31 +1231,35 @@ priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Setting
     let wide_at: i64 = 0
     let last_rev: u64 = 0
     let s = State { theme: kept.theme.clone(), sidebar: kept.sidebar, dark: if kept.theme == "" { system } else { kept.theme == "dark" }, recent: kept.recent.clone(), spots: kept.spots.clone(), pins: kept.pins.clone(), opened: kept.opened.clone(), folds: kept.folds.clone(), side_wide: kept.wide.to_f32(), info: kept.info, system_dark: system, web_code: kept.web_code, wrap_code: kept.wrap_code, volume: kept.volume, muted: kept.muted, no_cues: kept.no_cues, aloud_speed: kept.aloud_speed, aloud_voice: kept.aloud_voice.clone(), auto_update: kept.auto_update, fresh: kept.version != "" && kept.version != VERSION }
-    if !kept.set_up && kept.folder == "" && kept.file == "" { s.over = .Setup(Setup {}) }
+    s.looking = looking
+    s.quick_look = kept.quick_look
+    if looking { s.web_code = true; s.sidebar = false; s.info = false; s.pins.clear(); s.fresh = false; s.frame.bare = true }
+    let hidden_at = std.sys.Clock.wall().ns
+    if !looking && !kept.set_up && kept.folder == "" && kept.file == "" { s.over = .Setup(Setup {}) }
     let own: Option<str> = try winshell.Host.program()
     if own is .Some(p) { let u: Option<bool> = try std.sys.Fs.exists(join(dir_name(p), "Uninstall.exe")); s.installed = u == .Some(true) }
     let updater = Updater { installed: s.installed }
     s.tree.rules = kept.rules.clone()
     let said_open = ""
     let past: Option<bool> = try std.sys.Fs.exists(join(join(home(), "history"), "index.json"))
-    s.history = past == .Some(true)
+    s.history = past == .Some(true) && !looking
     let looked_at: i64 = 0
     let ready = false
     let iconed = false
     let focus_in: u64 = 0
     s.kept = read_kept()
-    s.copies = join(std.sys.Env.var("TEMP") ?? home(), "Paperview Blood files")
+    s.copies = join(std.sys.Env.var("TEMP") ?? home(), if looking { "Paperview Blood look" } else { "Paperview Blood files" })
     // What a crash left.
     let _: Option<()> = try winshell.Host.erase(s.copies)
     s.git.exe = find_git()
-    s.drafts = read_drafts()
+    if !looking { s.drafts = read_drafts() }
     if s.drafts.len() > 0 { s.toast = if s.drafts.len() == 1 { "Unsaved edits to ${base_name(s.drafts[0].path)} are back from last time." } else { "Unsaved edits to ${s.drafts.len()} files are back from last time." } }
     let here: Option<std.time.DateTime> = try std.time.local(std.sys.Clock.wall())
     if here is .Some(t) {
         let date = std.time.format_civil(t, "%d %B %Y")
         s.today = if date.starts_with("0") { date[1..date.len()].clone() } else { date }
     }
-    if kept.folder != "" {
+    if kept.folder != "" && !looking {
         let tree: Option<Tree> = try open_tree(bare(kept.folder), kept.rules)
         if std.mem.take(mut tree) is .Some(t) { show_tree(mut s, move t) }
     }
@@ -1257,11 +1268,12 @@ priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Setting
     s.has_log = logged == .Some(true)
     let last_file = match stopped { .Some(x) => x.open.clone(), .None => kept.file.clone() }
     let there: Option<bool> = try std.sys.Fs.exists(last_file)
-    if args.len() > 0 { s.todo.push(asked_for(args[0])) }
+    if looking { if args.len() > 0 { s.todo.push(.OpenPath { path: args[0].clone(), how: How { quiet: true } }) } }
+    else if args.len() > 0 { s.todo.push(asked_for(args[0])) }
     else if last_file != "" && last_file != s.shunned && there == .Some(true) { s.todo.push(.OpenPath { path: last_file, how: How { quiet: true } }) }
     else if s.tree.root != "" { s.todo.push(.Browse { dir: s.tree.root.clone() }) }
     s.scale = kept.scale.to_f32()
-    if kept.inside.len() == 2 && kept.place.len() == 5 { s.win_w = kept.inside[0].to_f32(); s.win_h = kept.inside[1].to_f32() }
+    if looking { s.win_w = 940.0; s.win_h = 704.0 } else if kept.inside.len() == 2 && kept.place.len() == 5 { s.win_w = kept.inside[0].to_f32(); s.win_h = kept.inside[1].to_f32() }
     // The file is read while Windows makes the window.
     if s.todo.len() > 0 { if s.todo[0] is .OpenPath { path, .. } { if read_ahead(path) {
         crew.opening = path.clone()
@@ -1273,7 +1285,8 @@ priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Setting
     } } }
     let arrows = false
     let told = bar_spans(s)
-    let _: Option<()> = try winshell.Host.set_bar(told.view_of())
+    if !looking { let _: Option<()> = try winshell.Host.set_bar(told.view_of()) }
+    if s.quick_look && !looking { let me: Option<str> = try winshell.Host.program(); if me is .Some(exe) { let _: Option<()> = try winshell.Look.switch(exe, true) } }
     let r = ui.app.Runner.open<Win, Msg>()
     defer r.close()
     for (face, spec) in lettering() { r.font(face, spec) }
@@ -1293,7 +1306,7 @@ priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Setting
         if turned != arrows { arrows = turned; winshell.Host.turn_arrows(turned) }
         let more = r.next(mut s, { s, mut sh =>
             sh.window_with(.Main, if s.path == "" { "Paperview" } else { "${base_name(s.path)} - Paperview" }, ui.app.WindowSpec {
-                kind: .Standard { initial_size: ui.app.Size.new(1100.0, 760.0), min: .Some(ui.app.Size.new(480.0, 320.0)), close: .Ask }
+                kind: if looking { .FloatingPanel { size: ui.app.Size.new(940.0, 704.0), min: .Some(ui.app.Size.new(320.0, 200.0)), visible: s.looked } } else { .Standard { initial_size: ui.app.Size.new(1100.0, 760.0), min: .Some(ui.app.Size.new(480.0, 320.0)), close: .Ask } }
                 theme: if s.dark { .Dark } else { .Light }
                 capacity: 4096
             })
@@ -1330,23 +1343,30 @@ priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Setting
         if !ready {
             ready = true
             let _: Option<()> = try winshell.Host.accept_drops(0)
-            if kept.place.len() == 5 { let _: Option<()> = try winshell.Host.place_window(kept.place.view_of()) }
+            if kept.place.len() == 5 && !looking { let _: Option<()> = try winshell.Host.place_window(kept.place.view_of()) }
         }
         let spans = bar_spans(s)
-        if spans != told { let _: Option<()> = try winshell.Host.set_bar(spans.view_of()); told = move spans }
+        if spans != told && !looking { let _: Option<()> = try winshell.Host.set_bar(spans.view_of()); told = move spans }
         if winshell.Host.has_reader() != s.reader { s.reader = !s.reader; r.invalidate(.Main) }
         let framed: Option<winshell.Frame> = try winshell.Host.frame()
+        if looking { framed = .None }
         if framed is .Some(now) { if now.active && !s.frame.active {
             // Files change while the user is elsewhere. Windows says nothing of those in WSL.
             s.git.again = true
             if winshell.in_wsl(s.tree.root).is_some() && s.press.is_none() { reread_tree(mut s) }
             if s.history && std.sys.Clock.wall().ns - looked_at > 600000000000 { looked_at = std.sys.Clock.wall().ns; let _ = versions.try_send(.Look { folders: s.pins.clone() }) }
         } }
-        follow_git(mut s, jobs)
+        if !looking { follow_git(mut s, jobs) }
         if framed is .Some(now) { if now != s.frame { s.frame = now; r.invalidate(.Main) } }
         let dropped: Option<Vec<str>> = try winshell.Host.take_drops()
         let sent: Option<Vec<str>> = try winshell.Host.take_messages()
-        if sent is .Some(paths) { if paths.len() > 0 { s.todo.push(asked_for(paths[0])) } }
+        if sent is .Some(paths) { if looking { for p in paths { match asked_of(p) {
+            // Only the last file asked for counts.
+            .Show { path } => { s.todo.retain({ t => !(t is .OpenPath { .. }) && !(t is .Glance { .. }) }); if path == s.path { s.looked = true; r.invalidate(.Main); r.wake_now() } else { s.todo.push(.OpenPath { path: path.clone(), how: How { quiet: true } }) } }
+            .Hide => { s.todo.retain({ t => !(t is .OpenPath { .. }) }); s.looked = false; hidden_at = std.sys.Clock.wall().ns; s.coming = .None; r.invalidate(.Main); r.wake_now() }
+            .Quit => s.quitting = true
+        } } } else if paths.len() > 0 { s.todo.push(asked_for(paths[0])) } }
+        if looking && !s.looked && std.sys.Clock.wall().ns - hidden_at > STAYS * 1000000000 { break }
         for p in winshell.Host.take_presses() {
             let x = p.x.to_f32() / s.scale
             let y = p.y.to_f32() / s.scale
@@ -1590,9 +1610,15 @@ priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Setting
                         keep_spot(mut s)
                         open_path(mut s, mut r, mut desk, path, "", how, move ready)
                         if take_up(mut s) { focus_in = 3; desk.for_editing() }
-                        if s.path != left { note_opened(mut s, left, s.path.clone(), how.step) }
+                        if looking {
+                            let (w, h) = wanted_size(s)
+                            let _: Option<()> = try winshell.Look.place(w, h, AROUND_W, AROUND_H)
+                            s.looked = true
+                        }
+                        if s.path != left && !looking { note_opened(mut s, left, s.path.clone(), how.step) }
                         if s.path != from { back_to_spot(mut s) }
                         // The files either side are likely next, the way it's going first.
+                        if looking { continue }
                         let near: Vec<str> = []
                         for forward in [!s.backward, s.backward] { if beside(s.tree, s.path, forward) is .Some(p) { near.push(p) } }
                         crew.ahead.retain({ a => near.contains(a.path) })
@@ -1721,6 +1747,7 @@ priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Setting
                 .UndoMove => undo_move(mut s)
                 .Unmark => { if s.compare.is_none() { desk.unmark(); redraw_cells(mut s) } }
                 .PackOpen { row } => {
+                    if looking { continue }
                     let .Some(p) = s.pack else { continue }
                     if row >= p.rows.len() || s.unpacking != "" { continue }
                     let .File { i } = p.rows[row] else { continue }
@@ -1730,6 +1757,19 @@ priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Setting
                     s.unpacking = to.clone()
                     s.toast = ""
                     let _ = jobs.try_send(.Unpack { zip: s.path.clone(), file: f, to: to })
+                }
+                .Glance { open } => {
+                    let me: Option<str> = try winshell.Host.program()
+                    if open { if me is .Some(exe) { let _: Option<()> = try winshell.Look.open(exe, s.path) } }
+                    if s.playing.is_some() { ask_player(mut s, .Pause) }
+                    s.looked = false
+                    hidden_at = std.sys.Clock.wall().ns
+                    winshell.Look.closed()
+                }
+                .SwitchLook => {
+                    let me: Option<str> = try winshell.Host.program()
+                    let .Some(exe) = me else { continue }
+                    try { winshell.Look.switch(exe, !s.quick_look)?; s.quick_look = !s.quick_look } catch { e => s.toast = e.text("quick look") }
                 }
                 .History { ask } => match ask {
                     .Show => { let _ = versions.try_send(.List { path: s.path.clone() }) }
@@ -1827,6 +1867,7 @@ priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Setting
                 .Player { ask } => ask_player(mut s, ask)
             }
         }
+        if looking { if s.quitting { break }; if s.todo.len() > 0 { r.wake_now() }; r.invalidate(.Main); continue }
         let now = settings_of(s)
         // These change with every step of a resize, so they wait for the end.
         now.place = kept.place.clone()
@@ -1847,6 +1888,12 @@ priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Setting
     while s.saving.is_some() {
         let .Ok(d) = try done.recv() else { break }
         if d is .Copied { .. } { s.saving = .None }
+    }
+    if looking {
+        winshell.Look.closed()
+        if s.web is .Some(w) { let _: Option<()> = try webview.Host.close(w.handle) }
+        let _: Option<()> = try winshell.Host.erase(s.copies)
+        return 0
     }
     let last = settings_of(s)
     last.place = match place { .Some(p) => p.clone(), .None => kept.place.clone() }

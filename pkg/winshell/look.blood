@@ -1,0 +1,41 @@
+/// Quick look: showing the file picked in File Explorer when Space is pressed there.
+namespace winshell
+
+pub service Look {
+    /// Waits for Space in File Explorer and has `exe` show the file, with `--look`, until it's told to end.
+    fn watch(exe: str) fails { Error }
+    /// Whether that starts with Windows, and now.
+    fn switch(exe: str, on: bool) fails { Error }
+    /// Ends it, and the window that shows files. It starts again with Windows.
+    fn end()
+    /// The user closed the window that shows files.
+    fn closed()
+    /// Makes the window as large as something `w` by `h` needs, with `more_w` and `more_h` around it, if the
+    /// screen has room for that. In units.
+    fn place(w: f32, h: f32, more_w: f32, more_h: f32) fails { Error }
+    /// Opens a file in Paperview's own window.
+    fn open(exe: str, path: str) fails { Error }
+}
+
+pub extern service LookShell {
+    fn watch(exe: [u16]) -> u32 = "pv_shell_look_watch"
+    fn switch(exe: [u16], on: u32) -> u32 = "pv_shell_look_switch"
+    fn end() = "pv_shell_look_end"
+    fn closed() = "pv_shell_look_closed"
+    fn place(window: u64, w: i32, h: i32, more_w: i32, more_h: i32) -> u32 = "pv_shell_look_place"
+    fn window(wanted: u64, mut window: u64) -> u32 = "pv_shell_window"
+    fn start(program: [u16], args: [u16]) -> u32 = "pv_shell_start"
+}
+
+pub layer Look.Live: Look needs { LookShell } {
+    fn watch(exe: str) fails { Error } { done(LookShell.watch(wide(exe)))? }
+    fn switch(exe: str, on: bool) fails { Error } { done(LookShell.switch(wide(exe), if on { 1 } else { 0 }))? }
+    fn end() { LookShell.end() }
+    fn closed() { LookShell.closed() }
+    fn place(w: f32, h: f32, more_w: f32, more_h: f32) fails { Error } {
+        let window: u64 = 0
+        done(LookShell.window(0, mut window))?
+        done(LookShell.place(window, std.num.clamp(w.to_i32(), 1, 20000), std.num.clamp(h.to_i32(), 1, 20000), more_w.to_i32(), more_h.to_i32()))?
+    }
+    fn open(exe: str, path: str) fails { Error } { done(LookShell.start(wide(exe), wide(quoted(win_path(path)?))))? }
+}

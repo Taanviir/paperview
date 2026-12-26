@@ -61,3 +61,9 @@ uint32_t pv_shell_fetched(void) { return PV_UNSUPPORTED; }
 uint32_t pv_shell_run(const uint16_t *exe, size_t exe_n, const uint16_t *line, size_t line_n, const uint8_t *input, size_t input_n, uint32_t wait_ms, uint32_t *status, uint64_t *output_n) { (void)exe; (void)exe_n; (void)line; (void)line_n; (void)input; (void)input_n; (void)wait_ms; (void)status; (void)output_n; return PV_UNSUPPORTED; }
 uint64_t pv_shell_letters(const uint8_t *in, size_t in_n, uint32_t page, uint16_t *out, size_t out_n) { (void)in; (void)in_n; (void)page; (void)out; (void)out_n; return 0u; }
 uint32_t pv_shell_output(uint8_t *out, size_t n) { (void)out; (void)n; return PV_UNSUPPORTED; }
+
+uint32_t pv_shell_look_watch(const uint16_t *exe, size_t exe_n) { (void)exe; (void)exe_n; return PV_UNSUPPORTED; }
+uint32_t pv_shell_look_switch(const uint16_t *exe, size_t exe_n, uint32_t on) { (void)exe; (void)exe_n; (void)on; return PV_UNSUPPORTED; }
+void pv_shell_look_end(void) {}
+void pv_shell_look_closed(void) {}
+uint32_t pv_shell_look_place(uint64_t window, int32_t w, int32_t h, int32_t more_w, int32_t more_h) { (void)window; (void)w; (void)h; (void)more_w; (void)more_h; return PV_UNSUPPORTED; }

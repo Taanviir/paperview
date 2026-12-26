@@ -63,6 +63,8 @@ pub enum Todo {
     PackOpen { row: u64 }
     TakePart { path: str }
     History { ask: Past }
+    Glance { open: bool }
+    SwitchLook
     /// Tells file history where something went.
     PastMoved { from: str, to: str }
     /// Takes the marks of a comparison off the sheet.
@@ -293,6 +295,9 @@ pub enum Msg {
     PackOpen { row: u64 }
     PackStep { down: bool }
     History { ask: Past }
+    /// Opens what quick look shows in Paperview's own window, or puts it away.
+    Glance { open: bool }
+    SwitchLook
     /// Yes to what `Over.Sure` asks.
     Sure
     SwitchUpdates
@@ -454,6 +459,11 @@ pub struct State {
     pub came: Vec<(str, str)> = []
     /// The copy being taken out of a zip.
     pub unpacking: str = ""
+    /// This is the small window of quick look, and whether it shows now.
+    pub looking: bool = false
+    pub looked: bool = false
+    /// Space in File Explorer shows the file picked there.
+    pub quick_look: bool = false
     /// Earlier versions are kept, and those of the file they were last asked for, with when each was saved.
     pub history: bool = false
     pub versions: Vec<(KeptAt, str)> = []
@@ -642,7 +652,7 @@ pub fn viewer_h(s: State) -> f32 { if presenting(s) { s.win_h } else { s.win_h -
 pub fn short_bar(s: State) -> f32 { if s.short == "" || s.folder.is_some() || s.edit.is_some() || s.sheet != .None || presenting(s) { 0.0 } else { snap(s, 32.0) } }
 
 /// What's left of it over the toolbar, for a page that's seen whole.
-priv fn clear_h(s: State) -> f32 { if presenting(s) || s.passive { viewer_h(s) } else { viewer_h(s) - DOCK_ROOM } }
+priv fn clear_h(s: State) -> f32 { if presenting(s) || s.passive || s.looking { viewer_h(s) } else { viewer_h(s) - DOCK_ROOM } }
 
 pub fn gap(s: State) -> f32 { if (s.what == .Text) { 0.0 } else { GAP } }
 
@@ -997,6 +1007,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PackStep { down } => pack_step(mut s, down)
         .History { ask } => past(mut s, ask)
         .Sure => { if s.over is .Sure(q) { let what = q.then; s.over = .None; s.todo.push(.History { ask: what }) } }
+        .Glance { open } => s.todo.push(.Glance { open: open })
+        .SwitchLook => s.todo.push(.SwitchLook)
         .SwitchUpdates => { s.auto_update = !s.auto_update; if s.auto_update { s.todo.push(.UpdateAsk) } }
         .PackOpen { row } => { if std.mem.take(mut s.pack) is .Some(p) { p.on = row; s.pack = .Some(move p); s.todo.push(.PackOpen { row: row }) } }
         .Scroll { dy } => { if s.table.is_some() { slide(mut s, 0.0, dy) } else { s.scroll += dy; settle(mut s) } }
@@ -1975,6 +1987,7 @@ pub fn link_at(p: page.Page, x: f64, y: f64) -> Option<str> {
 /// A place in the document is gone to at once. A web address waits for the user's yes, so a
 /// document can't send anything out in one unseen. Of the rest, only a file beside a text opens.
 priv fn follow_link(mut s: State, url: str) {
+    if s.looking && !url.starts_with("#") { return }
     for lead in ["#page=", "#slide="] {
         if url.starts_with(lead) {
             let n: Option<u64> = try std.num.parse_u64(url[lead.len()..url.len()].clone())
@@ -2168,7 +2181,7 @@ pub fn is_narrow(s: State) -> bool { s.win_w < 760.0 }
 
 /// A folder's own files fill the window, so the list stays away until it's asked for.
 pub fn side_shown(s: State) -> bool {
-    if s.tree.root == "" && s.pins.is_empty() { return false }
+    if s.looking || s.tree.root == "" && s.pins.is_empty() { return false }
     if is_narrow(s) { s.side_over } else if s.folder.is_some() { s.side_browse } else { s.sidebar }
 }
 
