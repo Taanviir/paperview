@@ -8,6 +8,7 @@ const pageTools = {
   order: [],          // the pages left, as they'll come
   turns: [],          // how far each is turned here, in degrees
   undo: [],           // the order, turns, picks and focus before each change
+  redo: [],           // the same, before each Undo
   picked: new Set(),
   focus: 0,
   from: 0,            // where picking a range starts
@@ -51,7 +52,7 @@ function endPages() {
   pageTools.stop();
   endDrag();
   for (const file of pageTools.files) file.close();
-  Object.assign(pageTools, { on: false, files: [], pages: [], order: [], turns: [], undo: [], els: [], watch: null, stop: null });
+  Object.assign(pageTools, { on: false, files: [], pages: [], order: [], turns: [], undo: [], redo: [], els: [], watch: null, stop: null });
   pageTools.picked.clear();
   document.body.classList.remove('paging');
   $('pages-view').hidden = true;
@@ -181,6 +182,7 @@ function drawPages() {
   $('pages-says').textContent = picked.size ? `${count(picked.size)} selected` : count(order.length) + (extra ? `, ${extra} added` : '') + (gone ? `, ${gone} deleted` : '');
   for (const id of ['pages-left', 'pages-right', 'pages-delete', 'pages-extract']) $(id).disabled = !picked.size;
   $('pages-undo').disabled = !pageTools.undo.length;
+  $('pages-redo').disabled = !pageTools.redo.length;
   updateTools();
 }
 
@@ -209,11 +211,15 @@ function pickAllPages(all) {
   drawPages();
 }
 
+function keepPages(list) {
+  const { order, turns, picked, focus, from } = pageTools;
+  list.push({ order, turns, picked: [...picked], focus, from });
+}
+
 // Makes a change to the pages, which Undo takes back whole.
 function changePages(change, focus) {
-  const { order, turns, picked, focus: at, from } = pageTools;
-  pageTools.undo.push({ order, turns, picked: [...picked], focus: at, from });
-  Object.assign(pageTools, change);
+  keepPages(pageTools.undo);
+  Object.assign(pageTools, change, { redo: [] });
   if (focus !== undefined) pageTools.from = focus;
   drawPages();
   focusPage(focus ?? pageTools.focus);
@@ -247,13 +253,16 @@ function movePicked(after) {
 // How many pages that aren't picked come before a place in the order.
 const othersBefore = (place) => pageTools.order.slice(0, place).filter((p) => !pageTools.picked.has(p)).length;
 
-function undoPages() {
-  const was = pageTools.undo.pop();
+function stepPages(from, to) {
+  const was = from.pop();
   if (!was) return;
+  keepPages(to);
   Object.assign(pageTools, was, { picked: new Set(was.picked) });
   drawPages();
   focusPage(was.focus);
 }
+const undoPages = () => stepPages(pageTools.undo, pageTools.redo);
+const redoPages = () => stepPages(pageTools.redo, pageTools.undo);
 
 // ---------- dragging ----------
 
@@ -412,6 +421,7 @@ function onPagesKey(e, mod, k) {
   if (e.key === 'Escape') pageDrag?.moving ? (endDrag(), dragEnded = true) : pageTools.picked.size ? pickAllPages(false) : closePages();
   else if (mod && !e.shiftKey && k === 'a') pickAllPages(true);
   else if (mod && !e.shiftKey && k === 'z') undoPages();
+  else if (mod && k === (e.shiftKey ? 'z' : 'y')) redoPages();
   else if (mod && k === 'r') turnPicked(e.shiftKey ? -90 : 90);
   else if (mod && !e.shiftKey && k === 's') savePages();
   else if (mod) return !(/^(o|b|w|tab|,|\/)$/.test(k) || (e.shiftKey ? /^[fn]$/.test(k) : /^[gp]$/.test(k)));
@@ -441,6 +451,7 @@ $('pages-left').onclick = () => turnPicked(-90);
 $('pages-right').onclick = () => turnPicked(90);
 $('pages-delete').onclick = deletePages;
 $('pages-undo').onclick = undoPages;
+$('pages-redo').onclick = redoPages;
 $('pages-close').onclick = closePages;
 $('pages-add').onclick = () => window.api.showPicker(state.path, 'pages');
 $('pages-extract').onclick = extractPages;
