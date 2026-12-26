@@ -1,0 +1,22 @@
+/// The two weights the window's own words are in.
+namespace paperview
+
+pub const PLAIN: u8 = 16
+pub const STRONG: u8 = 17
+
+/// Windows takes a font from a file, so each is put in one the first time. Without that the words are in Segoe UI.
+pub fn lettering() -> [(u8, str); 2] needs { std.sys.Env, std.sys.Fs } {
+    [(PLAIN, kept_font("Figtree-Regular.ttf", FIGTREE) ?? "Segoe UI"), (STRONG, kept_font("Figtree-SemiBold.ttf", FIGTREE_STRONG) ?? "Segoe UI Semibold")]
+}
+
+priv fn kept_font(name: str, held: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let to = join(join(home(), "fonts"), name)
+    let size = held.len() / 4 * 3 - (if held.ends_with("==") { 2 } else if held.ends_with("=") { 1 } else { 0 })
+    let had: Option<std.sys.Stat> = try std.sys.Fs.stat(to)
+    if had is .Some(x) { if x.len == size { return .Some(to) } }
+    let got: Option<Vec<u8>> = try std.enc.base64_decode_vec(std.bytes.of_str(held).view_of(), .Standard)
+    let .Some(b) = got else { return .None }
+    let made: Option<()> = try std.sys.Fs.make_dir_all(dir_name(to))
+    let put: Option<()> = if made.is_some() { try std.sys.Fs.write_atomic(to, b.view_of()) } else { .None }
+    if put.is_some() { .Some(to) } else { .None }
+}
