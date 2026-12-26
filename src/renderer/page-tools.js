@@ -20,12 +20,13 @@ const THUMB = { width: 150, height: 200 };
 
 // Something was done to the open file that a Save would keep.
 const notSaved = () => state.stamps.length > 0 || pagesChanged();
+const saveFirst = () => toast(pagesChanged() ? 'Save or undo the changes to the pages first.' : 'Save or remove the items on the open file first.', 4000);
 const ownPages = () => pageTools.files[0]?.count || 0;
 const pagesChanged = () => pageTools.order.length !== ownPages() || pageTools.order.some((page, i) => page !== i || pageTools.turns[page]);
 
 async function openPages() {
   if (state.kind !== 'pdf' || showing() !== 'file') return;
-  if (state.stamps.length) return toast('Save or remove the items on this file first.', 4000);
+  if (state.stamps.length) return saveFirst();
   const { view } = state;
   if (await view.locked()) return toast(PAGES_LOCKED, 6000);
   if (state.view !== view || showing() !== 'file' || state.stamps.length) return;

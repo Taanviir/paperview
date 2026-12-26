@@ -1294,6 +1294,13 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         assert.deepEqual(await left(), [1, 2, 3, 4, 5, 6]);
         assert(await main.js("document.getElementById('btn-save').hidden"));
 
+        // With pages changed, the file can't be moved, and it says what to do about it.
+        await main.click(thumb(1));
+        await main.key('Ctrl+r');
+        assert(!await main.js('letGoOf([state.path])'));
+        assert.equal(await main.js("document.getElementById('toast').textContent"), 'Save or undo the changes to the pages first.');
+        await main.key('Ctrl+z');
+
         // Added with nothing picked, they're gone after Ctrl+Z, and the keyboard is where it was.
         await main.js("pickPage(1, 'only'); pickAllPages(false)");
         await main.js(`addPdfs([${JSON.stringify(path.join(docs, 'paper.pdf'))}])`);

@@ -88,7 +88,7 @@ new ResizeObserver(() => state.presenting && showWhole(visiblePage())).observe(v
 async function rotate(delta) {
   if (!state.path) return;
   if (!['image', 'pdf'].includes(state.kind)) return toast('Pictures and PDFs can be turned.');
-  if (notSaved()) return toast('Save or remove the items on this file first.', 4000);
+  if (notSaved()) return saveFirst();
   if (await openPath(state.path, true, (state.rotation + delta + 360) % 360)) fit();
 }
 
