@@ -1,5 +1,5 @@
-// Putting a PDF's pages in another order, turning them, and taking some out with everything that
-// belongs to them. The page loads this with a <script> tag; test/pdf-pages.test.mjs checks it.
+// Putting a PDF's pages in another order, turning them, adding those of other PDFs, and taking some
+// out with everything that belongs to them. The page loads this with a <script> tag; test/pdf-pages.test.mjs checks it.
 //
 // pdf-lib only unlinks a page: its text and pictures stay in the file, where anyone can get at
 // them. So what hangs on the page goes too, and then whatever nothing in the file uses any more.
@@ -7,25 +7,22 @@
   if (typeof module === 'object' && module.exports) module.exports = factory();
   else root.PdfPages = factory();
 })(typeof self !== 'undefined' ? self : this, function () {
-  // lib: pdf-lib. doc: a PDFDocument, which is changed, and then only good for saving. order: the
-  // pages to keep, counted from 0, as they should come. turns: how far to turn each page, in degrees.
-  function arrangePages(lib, doc, order, turns = []) {
-    const { PDFArray, PDFDict, PDFHexString, PDFName, PDFNull, PDFNumber, PDFRef, PDFStream, PDFString } = lib;
+  // Ways to look around in a PDF. lib: pdf-lib. doc: a PDFDocument.
+  function around(lib, doc) {
+    const { PDFArray, PDFDict, PDFHexString, PDFName, PDFPageLeaf, PDFRef, PDFString } = lib;
     const { context, catalog } = doc;
     const N = (name) => PDFName.of(name);
     const look = (o) => (o instanceof PDFRef ? context.lookup(o) : o);
     const dictOf = (o) => ((o = look(o)) instanceof PDFDict ? o : null);
     const listOf = (o) => ((o = look(o)) instanceof PDFArray ? o.asArray() : []);
+    const textOf = (o) => ((o = look(o)) instanceof PDFString || o instanceof PDFHexString ? o.decodeText() : null);
 
-    if (!order.length) throw new Error('a PDF needs at least one page.');
-    const pages = doc.getPages();
-    const stays = new Set(order.map((i) => pages[i].ref));
-    const out = pages.filter((p) => !stays.has(p.ref));
-
-    const gone = new Set(out.map((p) => p.ref));  // the refs of what goes
-    const annotsOf = (p) => listOf(p.node.get(N('Annots'))).filter((a) => a instanceof PDFRef);
-    const shared = new Set(order.flatMap((i) => annotsOf(pages[i])));
-    for (const p of out) for (const a of annotsOf(p)) if (!shared.has(a)) gone.add(a);
+    // The pages, in order, as { ref, node }. Read anew, as pdf-lib keeps the ones it saw first.
+    function pagesNow() {
+      const found = [];
+      catalog.Pages().traverse((node, ref) => { if (node instanceof PDFPageLeaf) found.push({ ref, node }); });
+      return found;
+    }
 
     // The pairs of a name tree or number tree, whose leaves hold them in one list: key, value, key, value.
     function pairs(tree, key, seen = new Set()) {
@@ -37,12 +34,9 @@
       return found.concat(...listOf(node.get(N('Kids'))).map((k) => pairs(k, key, seen)));
     }
 
-    // ---------- bookmarks ----------
-
-    const textOf = (o) => (o instanceof PDFString || o instanceof PDFHexString ? o.decodeText() : null);
+    // Where a destination leads, which can go by a name: [page, how to show it, …].
     let named = null;
-    // The page a destination leads to, which can go by a name.
-    function pageAt(dest) {
+    function placeOf(dest) {
       let to = look(dest);
       if (to instanceof PDFName) to = look(dictOf(catalog.get(N('Dests')))?.get(to));
       else if (textOf(to) !== null) {
@@ -50,8 +44,31 @@
         to = look(named.get(textOf(to)));
       }
       if (to instanceof PDFDict) to = look(to.get(N('D')));
-      return to instanceof PDFArray && to.size() ? to.get(0) : null;
+      return to instanceof PDFArray && to.size() ? to : null;
     }
+    return { N, look, dictOf, listOf, textOf, pagesNow, pairs, placeOf };
+  }
+
+  // doc: a PDFDocument, which is changed. order: the pages to keep, counted from 0, as they should
+  // come. turns: how far to turn each page, in degrees.
+  function arrangePages(lib, doc, order, turns = []) {
+    const { PDFArray, PDFDict, PDFNull, PDFNumber, PDFRef, PDFStream } = lib;
+    const { context, catalog } = doc;
+    const { N, look, dictOf, listOf, pagesNow, pairs, placeOf } = around(lib, doc);
+
+    if (!order.length) throw new Error('a PDF needs at least one page.');
+    const pages = pagesNow();
+    const stays = new Set(order.map((i) => pages[i].ref));
+    const out = pages.filter((p) => !stays.has(p.ref));
+
+    const gone = new Set(out.map((p) => p.ref));  // the refs of what goes
+    const annotsOf = (p) => listOf(p.node.get(N('Annots'))).filter((a) => a instanceof PDFRef);
+    const shared = new Set(order.flatMap((i) => annotsOf(pages[i])));
+    for (const p of out) for (const a of annotsOf(p)) if (!shared.has(a)) gone.add(a);
+
+    // ---------- bookmarks ----------
+
+    const pageAt = (dest) => placeOf(dest)?.get(0);
     const leadsTo = (item) => pageAt(item.get(N('Dest')) || dictOf(item.get(N('A')))?.get(N('D')));
 
     // Takes out the bookmarks to pages that go, and links up the rest. One with others under it
@@ -170,8 +187,10 @@
         const value = node.getInheritableAttribute(N(key));
         if (value) node.set(N(key), value);
       }
-      const turned = pages[i].getRotation().angle + (turns[i] || 0);
-      if (turns[i]) pages[i].setRotation(lib.degrees(((turned % 360) + 360) % 360));
+      if (turns[i]) {
+        const turned = (look(node.get(N('Rotate')))?.asNumber?.() || 0) + turns[i];
+        node.set(N('Rotate'), PDFNumber.of(((turned % 360) + 360) % 360));
+      }
       node.set(N('Parent'), root);
     }
     look(root).set(N('Kids'), context.obj(order.map((i) => pages[i].ref)));
@@ -196,5 +215,114 @@
     }
     for (const [ref] of context.enumerateIndirectObjects()) if (!used.has(ref)) context.delete(ref);
   }
-  return { arrangePages };
+
+  // Adds pages of another PDF after those of doc, with the links between them, their form fields and
+  // their layers. other: a PDFDocument, which is changed. which: its pages to add, counted from 0.
+  function appendPages(lib, doc, other, which) {
+    const { PDFHexString, PDFNumber, PDFRef } = lib;
+    const { context, catalog } = doc;
+    const from = around(lib, other), to = around(lib, doc), { N } = to;
+
+    // Links by name find nothing here, where nobody knows the name, so they get the place itself.
+    const theirs = from.pagesNow();
+    for (const i of which) {
+      for (const a of from.listOf(theirs[i].node.get(N('Annots'))).map(from.dictOf)) {
+        const action = a && from.dictOf(a.get(N('A')));
+        for (const [dict, key] of [[a, 'Dest'], [action?.get(N('S')) === N('GoTo') ? action : null, 'D']]) {
+          const place = dict?.has(N(key)) && from.placeOf(dict.get(N(key)));
+          if (place) dict.set(N(key), place);
+        }
+      }
+    }
+
+    // Only these pages stay in the other PDF. What's copied takes along all it leads to, which would
+    // else be more of it: a form field has its boxes on other pages, and those have their pages.
+    arrangePages(lib, other, which);
+    const copier = lib.PDFObjectCopier.for(other.context, context);
+    const refs = from.pagesNow().map((p) => copier.copy(p.ref));
+
+    const root = catalog.get(N('Pages')), tree = to.dictOf(root), kids = to.look(tree.get(N('Kids')));
+    tree.set(N('Count'), PDFNumber.of(to.pagesNow().length + refs.length));
+    const boxes = [];  // of form fields
+    for (const ref of refs) {
+      const page = to.dictOf(ref);
+      page.set(N('Parent'), root);
+      kids.push(ref);
+      // Numbers for their tags, which stay behind. Here they'd be those of other pages.
+      page.delete(N('StructParents'));
+      for (const a of to.listOf(page.get(N('Annots')))) {
+        const dict = to.dictOf(a);
+        dict?.delete(N('StructParent'));
+        if (dict?.get(N('Subtype')) === N('Widget') && a instanceof PDFRef) boxes.push(a);
+      }
+    }
+
+    const form = from.dictOf(other.catalog.get(N('AcroForm')));
+    if (form && boxes.length) joinForms();
+    function joinForms() {
+      const fields = new Set(boxes.map((ref) => {
+        const seen = new Set();
+        for (let up; (up = to.dictOf(ref).get(N('Parent'))) instanceof PDFRef && to.dictOf(up) && !seen.has(up); ref = up) seen.add(up);
+        return ref;
+      }));
+      let ours = to.dictOf(catalog.get(N('AcroForm')));
+      if (!ours) catalog.set(N('AcroForm'), context.register((ours = context.obj({}))));
+      const list = to.listOf(ours.get(N('Fields'))).slice();
+      const nameOf = (ref) => to.textOf(to.dictOf(ref)?.get(N('T'))) || '';
+      const names = new Set(list.map(nameOf));
+      for (const ref of fields) {
+        // Two fields with one name are one field: filling in either would change both.
+        const name = nameOf(ref), field = to.dictOf(ref);
+        let own = name;
+        for (let n = 2; names.has(own); n++) own = `${name} (${n})`;
+        names.add(own);
+        if (own !== name) field.set(N('T'), PDFHexString.fromText(own));
+        for (const key of ['DA', 'Q']) if (!field.has(N(key)) && form.has(N(key))) field.set(N(key), copier.copy(form.get(N(key))));
+        list.push(ref);
+      }
+      ours.set(N('Fields'), context.obj(list));
+      // The fonts that fields are filled in with.
+      const fonts = to.dictOf(form.has(N('DR')) && copier.copy(form.get(N('DR'))));
+      if (fonts && !ours.has(N('DR'))) ours.set(N('DR'), fonts);
+      else for (const [kind, set] of fonts?.entries() || []) {
+        const had = to.dictOf(to.dictOf(ours.get(N('DR'))).get(kind));
+        if (!had) to.dictOf(ours.get(N('DR'))).set(kind, set);
+        else for (const [key, value] of to.dictOf(set)?.entries() || []) if (!had.has(key)) had.set(key, value);
+      }
+      if (String(from.look(form.get(N('NeedAppearances')))) === 'true') ours.set(N('NeedAppearances'), context.obj(true));
+      ours.delete(N('XFA'));  // it says nothing of the new fields
+    }
+
+    // Layers, or ones that are hidden there would show here.
+    const layers = to.dictOf(other.catalog.has(N('OCProperties')) && copier.copy(other.catalog.get(N('OCProperties'))));
+    const had = to.dictOf(catalog.get(N('OCProperties')));
+    if (layers && !had) catalog.set(N('OCProperties'), layers);
+    else if (layers) {
+      const join = (a, b, key) => { if (b?.has(N(key))) a.set(N(key), context.obj([...to.listOf(a.get(N(key))), ...to.listOf(b.get(N(key)))])); };
+      join(had, layers, 'OCGs');
+      const [a, b] = [had, layers].map((l) => to.dictOf(l.get(N('D'))));
+      if (a) for (const key of ['ON', 'OFF', 'Order', 'AS', 'RBGroups', 'Locked']) join(a, b, key);
+      else if (b) had.set(N('D'), b);
+    }
+  }
+
+  // One PDF out of pages of several. files: their bytes; the first is the one the others are added to.
+  // pages: { file, at, turn } for each page, as they should come, all counted from 0.
+  async function buildPdf(lib, files, pages) {
+    const load = (bytes) => lib.PDFDocument.load(bytes, { updateMetadata: false });
+    const doc = await load(files[0]);
+    let end = around(lib, doc).pagesNow().length;
+    const place = new Map();  // of an added page: where it is in doc
+    for (let file = 1; file < files.length; file++) {
+      const which = pages.filter((p) => p.file === file).map((p) => p.at).sort((a, b) => a - b);
+      if (!which.length) continue;
+      appendPages(lib, doc, await load(files[file]), which);
+      for (const at of which) place.set(`${file} ${at}`, end++);
+    }
+    const order = pages.map((p) => (p.file ? place.get(`${p.file} ${p.at}`) : p.at)), turns = [];
+    order.forEach((i, n) => (turns[i] = pages[n].turn));
+    arrangePages(lib, doc, order, turns);
+    return doc;
+  }
+  return { arrangePages, buildPdf };
 });
