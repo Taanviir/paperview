@@ -18,7 +18,9 @@ pnpm install:win
 | --- | --- |
 | `pnpm test` | Runs the tests below. |
 | `pnpm build:win` | Runs `build/build-win.sh`, which makes everything a release needs in `dist/`: the installer `Paperview-Setup.exe`, its `.blockmap` and `latest.yml` (installed copies read these to update), and `Paperview-portable.zip`. |
+| `pnpm build:linux` | Makes an AppImage, a .deb and an .rpm for 64-bit Intel and AMD PCs in `dist-linux/`. The .rpm needs `rpmbuild` (`sudo apt install rpm`). They aren't part of a release, and leave out updates, quick look and agents. |
 | `pnpm test:ui` | Opens the app that `build:win` made and uses it with real clicks and keys, off the screen and with its own settings and files. Takes about a minute; run it before every push. `pnpm test:ui text` runs only the tests with "text" in their name. |
+| `pnpm test:linux` | Checks what differs on Linux, in the app and the AppImage that `build:linux` made, without a screen. Takes about ten seconds; run it before giving anyone a Linux build. It needs Paperview's own libraries, which WSL may lack (`sudo apt install libasound2t64`). |
 | `pnpm test:update` | Updates the last release to the build in `dist/`, as a copy of its own. |
 | `pnpm release <notes.md>` | Tests and publishes the version in `package.json`. See [Releasing](#releasing). |
 | `pnpm shots` | Takes the pictures the site and the README show, from a sample folder it makes, into `site/shots`. Run it after `build:win` when the window's look changes. |
@@ -73,7 +75,7 @@ Releases ship a zip, not a single-file portable exe. A single exe has to unpack 
 | `src/renderer/panel.js` | The panel with the comments. |
 | `src/renderer/comment-place.js` | Where a comment belongs after its file changed. Also used by the test. |
 | `src/history/` | Earlier versions of files. `store.js` keeps each content once, by its hash, and decides what goes; `main.js` decides when a version is kept and answers the page. |
-| `src/inside/` | Files inside others. `zip.js` reads zips, `main.js` copies what's opened from one, or from an email, to a folder in Windows' temporary files that goes when Paperview closes. |
+| `src/inside/` | Files inside others. `zip.js` reads zips, `main.js` copies what's opened from one, or from an email, to a folder of its own that goes when Paperview closes: in Windows' temporary files, or on Linux beside the settings, as other users can read `/tmp`. |
 | `src/renderer/sheet-bar.js`, `sheet-picks.js` | The bar with the sheets, and picking cells: totals, only some rows, a row at the side, and where a number comes from. |
 | `src/renderer/fonts.js` | The fonts files ask for, and what stands in for those that aren't on the PC. |
 | `src/renderer/holders.js`, `mail.mjs`, `heic-worker.js` | Drawing zips and emails, reading .eml and .msg, and turning iPhone photos into JPEG. |
@@ -97,6 +99,7 @@ Releases ship a zip, not a single-file portable exe. A single exe has to unpack 
 | `test/access.test.js` | Reads stay inside opened places (case, `..`, look-alike folder names, WSL), and each save path works once. |
 | `site/` | The website: one page, its script and its pictures. GitHub publishes it when `main` is pushed. |
 | `test/ui/` | The interface tests, and in `shots/` what `pnpm shots` opens. `cases.js` has the tests, `driver.js` clicks and types inside Electron, `fixtures.mjs` makes the files they open, and `run.mjs` starts it all. When one fails, a picture of the window is kept. |
+| `test/linux/` | The Linux checks, all in `run.mjs`. They open the files of `test/ui/fixtures.mjs`. |
 | `test/names.test.js` | No two of the page's scripts use the same name. |
 | `test/picker-paths.test.js` | Typed Windows and Linux paths lead to the right folders. |
 | `test/diff.test.js` | The word diff finds what was removed and added. |

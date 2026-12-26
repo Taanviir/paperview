@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 const call = (ch) => (...args) => ipcRenderer.invoke(ch, ...args);
 
 contextBridge.exposeInMainWorld('api', {
+  linux: process.platform === 'linux',
   save: call('editor-save'),
   dirty: call('editor-dirty'),
   backup: call('editor-backup'),

@@ -10,7 +10,18 @@ const STAND_INS = [
   [/serif(?! ?sans)|garamond|palatino|baskerville|caslon|minion|bodoni|didot|book antiqua|bookman|century(?! gothic)|merriweather|playfair|lora|crimson|spectral|goudy|sabon/i, 'Georgia'],
 ];
 const BY_KIND = { roman: 'Georgia', modern: 'Consolas' };  // as Word's own list of a file's fonts says
-const standInFor = (name, kind) => STAND_INS.find(([re]) => re.test(name))?.[1] || BY_KIND[kind] || 'Segoe UI';
+// What Linux has for each of those, best first. The first few keep the lines where they were.
+const ON_LINUX = {
+  Calibri: ['Carlito', 'Liberation Sans', 'Noto Sans', 'DejaVu Sans'], Cambria: ['Caladea', 'Liberation Serif', 'Noto Serif', 'DejaVu Serif'],
+  Arial: ['Liberation Sans', 'Arimo', 'Noto Sans', 'DejaVu Sans'], 'Times New Roman': ['Liberation Serif', 'Tinos', 'Noto Serif', 'DejaVu Serif'],
+  Consolas: ['Liberation Mono', 'Noto Sans Mono', 'DejaVu Sans Mono'], Georgia: ['Gelasio', 'Liberation Serif', 'Noto Serif', 'DejaVu Serif'],
+  'Segoe UI': ['Noto Sans', 'Liberation Sans', 'DejaVu Sans'],
+};
+function standInFor(name, kind) {
+  const windows = (onLinux && Object.keys(ON_LINUX).find((k) => k.toLowerCase() === name.toLowerCase()))
+    || STAND_INS.find(([re]) => re.test(name))?.[1] || BY_KIND[kind] || 'Segoe UI';
+  return onLinux ? ON_LINUX[windows].find(isHere) || 'sans-serif' : windows;
+}
 
 const fontsKnown = new Map();  // name -> null for one that's here, else what stands in for it
 let fontRuler;
@@ -33,7 +44,9 @@ async function useFonts(names, kinds = {}) {
     fontsKnown.set(name, other);
     if (!other) continue;
     for (const [weight, style, face] of [['400', 'normal', ''], ['700', 'normal', ' Bold'], ['400', 'italic', ' Italic'], ['700', 'italic', ' Bold Italic']]) {
-      const font = new FontFace(name, `local("${other}${face}")`, { weight, style });
+      // Some call it Oblique, and the plain one Regular.
+      const names = onLinux ? [other + face, other + (face ? face.replace('Italic', 'Oblique') : ' Regular'), other] : [other + face];
+      const font = new FontFace(name, names.map((n) => `local("${n}")`).join(', '), { weight, style });
       document.fonts.add(font);
       loading.push(font.load().catch(() => {}));
     }

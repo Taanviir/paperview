@@ -4,6 +4,10 @@ const $ = (id) => document.getElementById(id);
 const { toWindows, fromWindows, split, asFolder, parent } = PickerPaths;
 const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare;
 const MAX_ROWS = 300;
+if (window.api.linux) {
+  document.documentElement.classList.add('linux');
+  $('where').title = 'Usual, pinned and recent folders';
+}
 
 const panel = { mode: 'open', twins: [], distro: null, places: null, folders: Promise.resolve([]), lists: new Map(), start: null, choices: [], pick: 0, updated: null };
 // Whether it's a file that's asked for, and folders are only the way to it.
@@ -63,14 +67,14 @@ async function list() {
   if (/^[a-z]:$/i.test(text)) text += '\\';
 
   const [dir, part] = split(text);
-  const path = dir && toWindows(dir, panel.distro);
+  const path = dir && toWindows(dir, panel.distro, window.api.linux);
   if (!path) return showPlaces(text, stale);
   $('where').hidden = false;
-  $('where').textContent = panel.distro || 'Windows';
+  $('where').textContent = window.api.linux ? 'Places' : panel.distro || 'Windows';
   if (!panel.lists.has(path)) panel.lists.set(path, window.api.list(path));
   const found = await panel.lists.get(path);
   // Moving something, the pinned folders come first until something is typed.
-  const pinned = panel.mode === 'move' && typed === panel.start ? pins(await panel.places).filter((c) => c.goTo + '\\' !== path && c.goTo !== path) : [];
+  const pinned = panel.mode === 'move' && typed === panel.start ? pins(await panel.places).filter((c) => asFolder(c.goTo) !== path) : [];
   if (stale()) return;
   if (!found) return show([], `There is no folder ${dir}`);
 
@@ -88,7 +92,7 @@ async function list() {
   ], part ? `Nothing in ${dir} starts with "${part}"` : `${dir} is empty`);
 }
 
-const nameOf = (dir) => dir.split('\\').filter(Boolean).pop();
+const nameOf = (dir) => dir.split(/[\\/]/).filter(Boolean).pop() || dir;
 const shown = (dir) => { const { distro, text } = fromWindows(dir); return distro ? `${text} in ${distro}` : text; };
 const pins = (places) => places.pinned.map((d) => ({ open: takesFile() ? null : d, goTo: d, label: nameOf(d), icon: 'pin', where: shown(d) }));
 
@@ -98,7 +102,7 @@ async function showPlaces(query, stale) {
   if (stale()) return;
   $('where').hidden = true;
   const all = [
-    ...panel.twins.map((f) => ({ open: f, label: nameOf(f), icon: FileTypes.iconOf(f), where: nameOf(f.split('\\').slice(0, -1).join('\\')) })),
+    ...panel.twins.map((f) => ({ open: f, label: nameOf(f), icon: FileTypes.iconOf(f), where: nameOf(split(f)[0]) })),
     ...pins(p),
     ...p.recent.filter((d) => !p.pinned.includes(d)).slice(0, 6).map((d) => ({ open: takesFile() ? null : d, goTo: d, label: nameOf(d), icon: 'recent', where: shown(d) })),
     ...[p.home, ...p.folders].map((d) => ({ goTo: d, label: d === p.home ? 'Home' : nameOf(d), icon: 'folder', where: d })),
@@ -110,7 +114,7 @@ async function showPlaces(query, stale) {
   const found = q ? await findFolders(q, [...p.pinned, ...p.recent]) : [];
   if (stale()) return;
   const has = new Set(found.map((c) => c.goTo));
-  show([...found, ...places.filter((c) => !has.has(c.goTo))], 'No folder found. Type more of its name, or a path such as C:\\ or /home.');
+  show([...found, ...places.filter((c) => !has.has(c.goTo))], 'No folder found. Type more of its name, or a path such as ' + (window.api.linux ? '/home.' : 'C:\\ or /home.'));
 }
 
 // Folders anywhere with these letters in their path, best first. One pinned or opened before beats
@@ -195,7 +199,7 @@ async function choose(i = panel.pick) {
   if (!c.open) return enter(i);
   const wrong = await window.api.pick(c.open);
   if (wrong) return show([], wrong);
-  localStorage.setItem('last', c.icon === 'folder' || c.icon === 'recent' ? c.open : c.open.slice(0, c.open.lastIndexOf('\\') + 1));
+  localStorage.setItem('last', c.icon === 'folder' || c.icon === 'recent' ? c.open : split(c.open)[0]);
 }
 
 $('path').addEventListener('input', update);

@@ -15,7 +15,7 @@ const MAX_CARDS = 1500;
 
 const browsing = () => cards.open;
 // A folder relative to the list's ("a/b"), '' for that one itself, null outside it.
-const keyOf = (dir) => (trimSep(dir) === listRoot() ? '' : isInside(dir, listRoot()) ? dir.slice(listRoot().length + 1).split('\\').join('/') : null);
+const keyOf = (dir) => (trimSep(dir) === listRoot() ? '' : isInside(dir, listRoot()) ? dir.slice(listRoot().length + 1).split(SEP).join('/') : null);
 
 // at: what to start on, else where we came from.
 function showFolder(dir, { focus = true, at } = {}) {
@@ -93,6 +93,7 @@ function drawPath() {
     crumbs.unshift(d);
     if (isTop(d)) break;
   }
+  if (onLinux && dir && !holder) crumbs.unshift('/');
   $('cards-path').replaceChildren(...crumbs.flatMap((d, i) => {
     const b = document.createElement('button');
     b.type = 'button';
@@ -158,8 +159,8 @@ function goUp() {
   else goTo(dirName(trimSep(cards.dir)));
 }
 
-// A drive, or a WSL distribution or network share: nothing above it to list.
-const isTop = (dir) => /^([a-z]:\\?|\\\\[^\\]+(\\[^\\]*)?)$/i.test(dir);
+// A drive, a WSL distribution, a network share, or / on Linux, which has no name without its slash: nothing above it to list.
+const isTop = (dir) => !dir || /^([a-z]:\\?|\\\\[^\\]+(\\[^\\]*)?)$/i.test(dir);
 
 // Shows a folder at or above this one. Outside the opened folders, the main process has to
 // allow it first.
@@ -167,8 +168,8 @@ async function goTo(dir) {
   const from = trimSep(placeShown());
   if (samePath(from, dir)) return browsing() ? undefined : showFolder(dir);
   if (!(await window.api.openAbove(from, dir))) return;
-  const next = from.slice(trimSep(dir).length + 1).split('\\')[0];
-  showFolder(dir, { at: next ? trimSep(dir) + '\\' + next : undefined });
+  const next = from.slice(trimSep(dir).length + 1).split(SEP)[0];
+  showFolder(dir, { at: next ? trimSep(dir) + SEP + next : undefined });
 }
 
 // Puts the folder shown in the list on the left.
@@ -238,11 +239,11 @@ function folderItems() {
   const read = !cards.listing.reading && !cards.listing.failed;
   const inside = trimSep(cards.dir);
   let folders = (read ? cards.listing.dirs : [...known.keys()]).map((name) => {
-    const path = inside + '\\' + name;
+    const path = inside + SEP + name;
     return { folder: true, name, path, key: keyOf(path), count: known.get(name)?.count, by: hiddenBy(name, path), system: isSystemFolder(name) };
   });
   if (!showingHidden()) folders = folders.filter((f) => !f.by.length && !f.system);
-  const files = read ? cards.listing.files.map((name) => ({ folder: false, path: inside + '\\' + name, name }))
+  const files = read ? cards.listing.files.map((name) => ({ folder: false, path: inside + SEP + name, name }))
     : (node?.files || []).map((f) => ({ folder: false, path: f.path, name: f.full }));
   // By date, the tree's order stands and what it doesn't know follows.
   const order = state.sort === 'date' ? new Map([...known.keys(), ...(node?.files || []).map((f) => f.full)].map((n, i) => [n, i])) : null;

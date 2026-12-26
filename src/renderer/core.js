@@ -29,6 +29,21 @@ const state = {
   selected: null,
 };
 
+// ---------- Windows or Linux ----------
+
+const onLinux = window.api.linux;
+const SEP = onLinux ? '/' : '\\';
+// The page is written for Windows. data-windows marks what only works there, and data-linux says what
+// Linux calls something.
+if (onLinux) {
+  document.documentElement.classList.add('linux');
+  for (const el of document.querySelectorAll('[data-windows]')) el.hidden = true;
+  for (const el of document.querySelectorAll('[data-linux]')) {
+    if (el.title) el.title = el.dataset.linux;
+    else el.lastChild.data = el.dataset.linux;
+  }
+}
+
 // ---------- small helpers ----------
 
 const dark = () => matchMedia('(prefers-color-scheme: dark)').matches;

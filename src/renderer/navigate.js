@@ -65,7 +65,7 @@ function showQuick(empty) {
     li.role = 'option';
     li.id = 'quick-option-' + i;
     li.innerHTML = `${icon(it.search ? 'search' : iconOf(it.path))}<span class="qname"></span><span class="qdir"></span><span class="qnote"></span>`;
-    const where = it.path && (it.path.startsWith(root + '\\') ? dirName(it.path).slice(root.length + 1) : dirName(it.path));
+    const where = it.path && (it.path.startsWith(root + SEP) ? dirName(it.path).slice(root.length + 1) : dirName(it.path));
     if (it.search) li.querySelector('.qname').textContent = `Search inside files for "${it.search}"`;
     else if (it.line) {
       li.classList.add('hit');

@@ -197,7 +197,10 @@ class Look : Form {
   }
   Stream Reach() {
     try {
-      var stream = new NamedPipeClientStream(".", File.ReadAllText(link).Trim(), PipeDirection.InOut, PipeOptions.Asynchronous);
+      string pipe;
+      // Shared, so that Paperview can write it meanwhile.
+      using (var file = new StreamReader(new FileStream(link, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))) pipe = file.ReadToEnd().Trim();
+      var stream = new NamedPipeClientStream(".", pipe, PipeDirection.InOut, PipeOptions.Asynchronous);
       stream.Connect(200);
       // Only Paperview is told which files are looked at.
       uint process;

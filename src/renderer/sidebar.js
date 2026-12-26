@@ -100,7 +100,7 @@ function treeOf(files, root) {
   for (const f of files) {
     const cut = Math.max(f.lastIndexOf('\\'), f.lastIndexOf('/'));
     // Files of a review with no folder in common have no root, and no folders either.
-    const dir = root ? f.slice(root.length + 1, Math.max(cut, root.length + 1)) : '';
+    const dir = root || onLinux ? f.slice(root.length + 1, Math.max(cut, root.length + 1)) : '';
     if (dir !== last) {
       node = top;
       for (const part of dir ? dir.split(/[\\/]/) : []) {
@@ -248,10 +248,10 @@ function foldersOf(files, root = listRoot()) {
   const keys = new Set();
   let last;
   for (const f of files) {
-    const dir = f.slice(from, Math.max(from, f.lastIndexOf('\\')));
+    const dir = f.slice(from, Math.max(from, f.lastIndexOf(SEP)));
     if (dir === last) continue;
     last = dir;
-    for (let key = dir.replaceAll('\\', '/'); key && !keys.has(key); key = key.slice(0, Math.max(0, key.lastIndexOf('/')))) keys.add(key);
+    for (let key = dir.replaceAll(SEP, '/'); key && !keys.has(key); key = key.slice(0, Math.max(0, key.lastIndexOf('/')))) keys.add(key);
   }
   return keys;
 }
@@ -480,7 +480,7 @@ function hiddenFolders() {
 const saveHidden = (h) => localStorage.setItem('hiddenFolders', JSON.stringify(h));
 
 // The path of a folder row, from what's listed and the row's key ("a/b").
-const folderPath = (key) => (key ? [listed().root, ...key.split('/')].join('\\') : listDir());
+const folderPath = (key) => (key ? [listed().root, ...key.split('/')].join(SEP) : listDir());
 
 // Folders the list always skips, as skipDir in main.js.
 const isSystemFolder = (name) => /^[.$]/.test(name) || name === 'node_modules';
@@ -498,7 +498,7 @@ const isLeftOut = (f) => isHiddenFile(f, hiddenFolders())
 
 function isHiddenFile(f, h) {
   const lower = f.toLowerCase();
-  if (h.paths.some((p) => lower.startsWith(p.toLowerCase() + '\\'))) return true;
+  if (h.paths.some((p) => lower.startsWith(p.toLowerCase() + SEP))) return true;
   const dirs = f.slice(trimSep(state.root || '').length + 1).split(/[\\/]/).slice(0, -1);
   return dirs.some((d) => h.names.some((n) => n.toLowerCase() === d.toLowerCase()));
 }
@@ -639,9 +639,9 @@ async function openFolder(dir, quiet = false) {
   if (whole && !whole.listed) return unreadable();
   if (state.listing === 'reading') {
     if (!top) return unreadable();
-    state.files = top.files.map((n) => trimSep(dir) + '\\' + n);
+    state.files = top.files.map((n) => trimSep(dir) + SEP + n);
     state.listing = 'top';
-    state.stubs = top.dirs.filter((n) => !isSystemFolder(n) && !hiddenBy(n, trimSep(dir) + '\\' + n).length);
+    state.stubs = top.dirs.filter((n) => !isSystemFolder(n) && !hiddenBy(n, trimSep(dir) + SEP + n).length);
     reading.then(() => {
       if (whole.listed) {
         foldAsKept(dir, true);

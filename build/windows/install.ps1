@@ -7,7 +7,11 @@ $Name = 'Paperview'
 $Exe = Join-Path $env:LOCALAPPDATA "Programs\$Name\$Name.exe"
 
 # Closing it the normal way lets it save its session and ask about unsaved signatures.
-function Get-Running { @(Get-Process $Name -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe }) }
+# What agents start is the same exe with no window, and stays as long as they do. The installer ends that.
+function Get-Running {
+  $Ids = @(Get-CimInstance Win32_Process -Filter "Name='$Name.exe'" | Where-Object { $_.CommandLine -notmatch '\\agents\\\w+\.js' } | ForEach-Object ProcessId)
+  @(Get-Process $Name -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe -and $Ids -contains $_.Id })
+}
 $Running = Get-Running
 if ($Running) {
   $Running | ForEach-Object { $_.CloseMainWindow() | Out-Null }
@@ -50,6 +54,13 @@ if ($Running) {
   # Through Explorer, as if clicked. Started from here it would belong to whatever runs this
   # script, and a Store app such as Claude's gives its programs a private copy of AppData:
   # Paperview then kept its settings where the Start menu's Paperview never looks.
-  Start-Process -FilePath explorer.exe -ArgumentList "`"$Exe`""
+  # Now and then it doesn't come up the first time. Asked again, an open one only comes to the front.
+  function Test-Open { [bool](Get-Running | Where-Object MainWindowHandle) }
+  for ($Try = 0; $Try -lt 3 -and -not (Test-Open); $Try++) {
+    Start-Process -FilePath explorer.exe -ArgumentList "`"$Exe`""
+    $Deadline = (Get-Date).AddSeconds(10)
+    while (-not (Test-Open) -and (Get-Date) -lt $Deadline) { Start-Sleep -Milliseconds 200 }
+  }
+  if (-not (Test-Open)) { throw "$Name is installed, but didn't open again. Start it from the Start menu." }
   Write-Output "Started $Name again."
 }

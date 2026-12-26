@@ -78,6 +78,14 @@ function lookStays() {
   return true;
 }
 
+// Windows holds on to a program for a moment after it ended, and to a file another program reads. wanted(): whether
+// it still is.
+async function write(to, what, wanted = () => true) {
+  for (let n = 0; wanted(); n++) {
+    try { return fs.writeFileSync(to, what); } catch (e) { if (n > 20) throw e; await new Promise((r) => setTimeout(r, 100)); }
+  }
+}
+
 function listen() {
   if (server) return;
   const pipe = `paperview-look-${crypto.randomBytes(12).toString('hex')}`;
@@ -91,7 +99,11 @@ function listen() {
       else if (what === 'hide') hide();
     });
   });
-  server.listen(`\\\\.\\pipe\\${pipe}`, () => { fs.mkdirSync(dir(), { recursive: true }); fs.writeFileSync(link(), pipe); });
+  const mine = server;
+  server.listen(`\\\\.\\pipe\\${pipe}`, () => {
+    fs.mkdirSync(dir(), { recursive: true });
+    write(link(), pipe, () => server === mine).catch((e) => console.warn('Quick look:', e.message));
+  });
 }
 
 // ---------- the program ----------
@@ -108,10 +120,7 @@ async function startProgram() {
   if (!fs.existsSync(program()) || !fs.readFileSync(program()).equals(own)) {
     await end();
     fs.mkdirSync(dir(), { recursive: true });
-    // Windows holds on to the file for a moment after it ended.
-    for (let n = 0; ; n++) {
-      try { fs.writeFileSync(program(), own); break; } catch (e) { if (n > 20) throw e; await new Promise((r) => setTimeout(r, 100)); }
-    }
+    await write(program(), own);
   }
   // Moved, as a portable copy can be, Paperview is no longer where the program looks for it.
   const place = path.join(dir(), 'on');

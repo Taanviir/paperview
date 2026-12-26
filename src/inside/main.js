@@ -1,5 +1,5 @@
 // Files inside others: in a zip, or attached to an email. One that's opened is copied to a folder
-// of Paperview's own in Windows' temporary files, which goes when Paperview closes.
+// of Paperview's own, which goes when Paperview closes.
 const { app, ipcMain } = require('electron');
 const crypto = require('crypto');
 const fs = require('fs');
@@ -7,10 +7,12 @@ const path = require('path');
 const { kindOf } = require('../renderer/file-types.js');
 const { listZip, takeOut } = require('./zip.js');
 
-const root = () => path.join(app.getPath('temp'), 'Paperview files');
+// Linux has one folder of temporary files for everyone on the PC, so there they're kept with the settings.
+const holder = () => app.getPath(process.platform === 'win32' ? 'temp' : 'userData');
+const root = () => path.join(holder(), 'Paperview files');
 // Windows doesn't tell capitals apart, and has short names for long ones, so the folder has two paths.
 let roots = null;
-const rootsOf = () => (roots ||= [root(), path.join(fs.realpathSync.native(app.getPath('temp')), path.basename(root()))].map((r) => r.toLowerCase()));
+const rootsOf = () => (roots ||= [root(), path.join(fs.realpathSync.native(holder()), path.basename(root()))].map((r) => r.toLowerCase()));
 const within = (p, dir) => p === dir || p.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
 const isInside = (p) => typeof p === 'string' && rootsOf().some((r) => within(path.resolve(p).toLowerCase(), r));
 
@@ -44,7 +46,8 @@ function safeName(name) {
 }
 function placeFor(name) {
   const dir = path.join(root(), crypto.randomUUID());
-  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(root(), { recursive: true, mode: 0o700 });
+  fs.mkdirSync(dir);
   return path.join(dir, safeName(name));
 }
 // Windows marks what came from the internet, and Word opens that carefully. The mark goes along.
