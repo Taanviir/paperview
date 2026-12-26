@@ -20,6 +20,7 @@ const api = {
   saveDialog: call('save-dialog'),
   writeFile: call('write-file'),
   printPdf: call('print-pdf'),
+  typeset: call('typeset'),
   openInBrowser: call('open-in-browser'),
   listSignatures: call('list-signatures'),
   addSignature: call('add-signature'),
