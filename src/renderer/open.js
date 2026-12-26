@@ -13,7 +13,7 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   if (!path || !confirmDiscard()) return;
   const kind = kindOf(path);
   const seq = ++openSeq;
-  const discarded = new Set(state.stamps);
+  const discarded = new Set(state.stamps), deleted = pageTools.gone.size;
   const change = kindOfChange(path), diff = change === 'deleted' || wantsDiff(path);
   let bytes, ready;
   try {
@@ -47,13 +47,15 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
       return false;
     }
   }
-  const placedMeanwhile = state.stamps.some((s) => !discarded.has(s));
+  const placedMeanwhile = state.stamps.some((s) => !discarded.has(s)) || pageTools.gone.size > deleted;
   if (seq !== openSeq || (placedMeanwhile && !confirmDiscard())) {
     stage.remove();
     cleanup?.();
     return;
   }
   if (!reload) savePlace();
+  const paging = reload && pageTools.on;
+  endPages();
   const keepMark = state.view?.mark?.();
   stopReading();
   endCompare();
@@ -113,6 +115,7 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   if (state.presenting) showWhole(pages()[0]);
   if (findOpen()) findAgain();
   drawComments();
+  if (paging) openPages();
   if (changes.flip !== path) changes.flip = null;
   if (diff && change === 'edited' && !DIFFED.has(kind)) showBefore(path);
   return true;
@@ -122,6 +125,7 @@ function closeFile() {
   if (!state.path || !confirmDiscard()) return;
   const folder = dirName(state.path);
   endPresent();
+  endPages();
   savePlace();
   endCompare();
   stopReading();
@@ -157,7 +161,7 @@ function onFileChanged(path, gone) {
     if (gone) return toast('This file was moved or deleted.', 5000);
     window.api.editChanged(path);
     if (document.body.classList.contains('previewing')) return;  // it shows the editor's text
-    if (state.stamps.length) return toast('This file changed on disk. Save your items, then press F5 to see the new version.', 7000);
+    if (notSaved()) return toast('This file changed on disk. Save your changes, then press F5 to see the new version.', 7000);
     openPath(path, true);
   }, 400);
 }

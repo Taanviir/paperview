@@ -235,7 +235,7 @@ function createWindow() {
       buttons: ['Discard and close', 'Cancel'],
       defaultId: 1,
       cancelId: 1,
-      message: 'You have added items that are not saved.',
+      message: 'You have changes that are not saved.',
     });
     if (choice === 0) e.preventDefault();
   });

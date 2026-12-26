@@ -143,6 +143,21 @@ async function drawPdf(pdfjs, task, host, rotation) {
   }
   const atMost = (v, res) => Math.min(res, Math.sqrt(MAX_CANVAS_PIXELS / (v.viewport.width * v.viewport.height)));
 
+  // A page as a small PNG that fits in width by height, for the Pages view.
+  async function thumb(i, width, height) {
+    const v = views[i];
+    const k = Math.min(width / v.viewport.width, height / v.viewport.height);
+    const vp = v.page.getViewport({ scale: PT * k, rotation: v.viewport.rotation });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(vp.width);
+    canvas.height = Math.round(vp.height);
+    await v.page.render({ canvas, viewport: vp }).promise;
+    const blob = await new Promise((r) => canvas.toBlob(r));
+    free(canvas);
+    if (!closed && !near.has(v) && !drawn.has(v)) v.page.cleanup();
+    return blob;
+  }
+
   const near = new Set();
   const drawn = new Set();  // oldest first
   let printing = false;
@@ -280,6 +295,7 @@ async function drawPdf(pdfjs, task, host, rotation) {
 
   const view = {
     ensureText,
+    thumb,
     texts,
     parts: () => views.map((v) => v.el),
     layerOf: (i) => views[i].layer,
@@ -303,6 +319,12 @@ async function drawPdf(pdfjs, task, host, rotation) {
   };
   return view;
 }
+
+// Keeps the turn the user gave the open PDF, in the copy being saved.
+function turnPages({ degrees }, doc, rotation) {
+  for (const p of rotation ? doc.getPages() : []) p.setRotation(degrees((p.getRotation().angle + rotation + 360) % 360));
+}
+const isLocked = (e) => e.name === 'EncryptedPDFError' || /encrypt/i.test(e.message);
 
 // Writes the items onto the original PDF, so its own text stays text. Each item goes in
 // as a picture at the spot it was shown, turned to match a rotated page.
@@ -330,14 +352,11 @@ async function savePdf(comments = null) {
         x: at.x, y: at.y, width: at.width, height: at.height, rotate: degrees(at.rotation),
       });
     }
-    for (const p of state.rotation ? doc.getPages() : []) {
-      p.setRotation(degrees((p.getRotation().angle + state.rotation + 360) % 360));
-    }
+    turnPages(lib, doc, state.rotation);
     await window.api.writeFile(target, await doc.save());
   } catch (e) {
     console.error(e);
-    const locked = e.name === 'EncryptedPDFError' || /encrypt/i.test(e.message);
-    return toast(locked
+    return toast(isLocked(e)
       ? 'This PDF is locked against changes. Use Export PDF to save a copy with your items.'
       : 'Saving failed: ' + e.message, 6000);
   }

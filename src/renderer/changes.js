@@ -58,7 +58,7 @@ function learnRepo(root, r) {
   else changes.repos.delete(root);
   markAll();
   // A commit, or a change taken back, makes the open file's comparison out of date.
-  if (!was || !state.path || !isInside(state.path, root) || editActive() || state.stamps.length) return;
+  if (!was || !state.path || !isInside(state.path, root) || editActive() || notSaved()) return;
   const now = kindOfChange(state.path);
   if (before === 'deleted' && !now) closeFile();
   else if ((before !== now || was.head !== r?.head) && (state.view?.changes || compare?.before || wantsDiff(state.path))) openPath(state.path, true);
@@ -197,7 +197,7 @@ async function showChanges(on, root = changes.here) {
     else if (compared && !editActive()) await openPath(state.path, true);
     return;
   }
-  if (editActive() || state.stamps.length) return;
+  if (editActive() || notSaved()) return;
   if (repo.files.some((f) => f.path === state.path)) {
     if (browsing()) leaveFolder();
     if (!compared) await openPath(state.path, true);

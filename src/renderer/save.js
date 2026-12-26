@@ -145,7 +145,8 @@ async function saveImage() {
 
 function save() {
   if (editActive()) return window.api.editDo('save');
-  if (state.kind === 'docx') saveDocx();
+  if (pageTools.on) savePages();
+  else if (state.kind === 'docx') saveDocx();
   else if (state.kind === 'pdf') savePdf();
   else if (state.kind === 'image') saveImage();
   else if (state.kind === 'pptx') toast('Presentations can be saved with Export PDF.');

@@ -51,7 +51,7 @@ function endBrowsing() {
   if (!browsing()) return;
   cards.open = false;
   $('folder-view').hidden = $('cards-picked').hidden = true;
-  viewer.inert = false;
+  viewer.inert = pageTools.on;
   document.body.classList.remove('browsing');
   markPin();
 }

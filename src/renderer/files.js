@@ -34,10 +34,12 @@ function updateTools() {
   $('btn-edit').hidden = !editable || state.data.length > FileTypes.EDIT_LIMIT;
   $('btn-diff').hidden = !file || kindOfChange(state.path) !== 'edited' || state.kind === 'media' || editActive();
   $('btn-diff').textContent = wantsDiff(state.path) ? 'Show file' : 'Show changes';
-  $('btn-save').hidden = !can.save || !state.stamps.length;
+  $('btn-save').hidden = !can.save || !notSaved();
   $('btn-save').title = `${can.save} (Ctrl+S)`;
   $('btn-edit-save').hidden = !(file && editActive() && edit.files.get(state.path).dirty);
-  $('more-file').hidden = !file;
+  const paging = showing() === 'pages';
+  $('more-file').hidden = !file || paging;
+  $('btn-pages').hidden = state.kind !== 'pdf' || showing() !== 'file';
   $('btn-comments-pdf').hidden = state.kind !== 'pdf' || !remarks.items.length;
   drawPanel();
   drawSheetBar();
@@ -51,7 +53,7 @@ function updateTools() {
   $('btn-browser').hidden = state.kind !== 'html';
   $('btn-pdf').hidden = $('btn-print').hidden = !can.print;
   $('btn-present').hidden = !can.sign;
-  $('tools-sign').hidden = !can.sign || Boolean(compare);
+  $('tools-sign').hidden = !can.sign || Boolean(compare) || paging;
   $('btn-note').hidden = state.kind !== 'pdf';
   $('more-folder').hidden = !browsing();
 }
