@@ -68,6 +68,9 @@ async function insides(bytes) {
   return all + all.replace(/<([0-9A-Fa-f\s]+)>/g, (_m, hex) => Buffer.from(hex.replace(/\s/g, ''), 'hex').toString('latin1').replaceAll('\0', ''));
 }
 
+// And what the file starts with, which can be outside of any object.
+const everything = async (bytes) => (await insides(bytes)) + (await PDFDocument.load(bytes, { updateMetadata: false })).catalog;
+
 const read = (data) => pdfjs.getDocument({ data: new Uint8Array(data), isEvalSupported: false, disableFontFace: true, verbosity: 0 }).promise;
 async function arranged(bytes, order, turns) {
   const doc = await PDFDocument.load(bytes, { updateMetadata: false });
@@ -253,4 +256,61 @@ const boxesOf = async (pdf) => {
   plain.addPage();
   assert.deepEqual(await boxesOf(await read(await build([await plain.save(), one, one], [[0, 0], [1, 0], [2, 0]]))), [[], ['both=both-one', 'name=name-one'], ['both (2)=both-one', 'name (2)=name-one']]);
   console.log('ok - of pages that weren\'t added, nothing comes along');
+}
+
+// The names links can lead to are often headings.
+{
+  const bytes = await (async () => {
+    const doc = await PDFDocument.create(), { context, catalog } = doc;
+    const pages = ['one', 'two'].map((word) => { const page = doc.addPage(); page.drawText(word); return page; });
+    const names = ['heading-one', 'heading-two'].map((name, i) => [PDFString.of(name), context.obj({ D: [pages[i].ref, 'Fit'] })]);
+    // As big PDFs have them: in branches, each with its first and last name.
+    const branch = context.register(context.obj({ Names: names.flat(), Limits: [names[0][0], names[1][0]] }));
+    catalog.set(N('Names'), context.obj({ Dests: { Kids: [branch] } }));
+    catalog.set(N('Dests'), context.obj({ 'older-one': [pages[0].ref, 'Fit'], 'older-two': [pages[1].ref, 'Fit'] }));
+    const link = (more) => pages[0].node.addAnnot(context.register(context.obj({ Type: 'Annot', Subtype: 'Link', Rect: [0, 0, 9, 9], ...more })));
+    link({ Dest: PDFString.of('heading-two') });
+    link({ A: { S: 'GoTo', D: PDFString.of('heading-two') } });
+    link({ Dest: PDFString.of('heading-one') });
+    link({ A: { S: 'GoToR', F: PDFString.of('other.pdf'), D: PDFString.of('older-two') } });
+    return doc.save();
+  })();
+  const inside = await everything(await without(bytes, [1]));
+  assert(!/heading-two/.test(inside), 'the names of places on a deleted page go');
+  assert(!inside.includes('/older-two') && inside.includes('(older-two)'), 'but not one in another file');
+  const pdf = await read(await without(bytes, [1]));
+  assert.deepEqual([...(await pdf.getDestinations()).keys()].sort(), ['heading-one', 'older-one']);
+  assert.equal(await pdf.getPageIndex((await pdf.getDestination('heading-one'))[0]), 0);
+  assert.match(await everything(await arranged(bytes, [1, 0])), /heading-two/, 'and stay when all pages do');
+  console.log('ok - names of places on a deleted page go with it');
+}
+
+{
+  const doc = await PDFDocument.create();
+  for (const word of ['one', 'two']) doc.addPage().drawText(word);
+  await doc.attach(Buffer.from('attached'), 'salaries.txt', {});
+  const bytes = await doc.save(), page = [{ file: 0, at: 0, turn: 0 }];
+  const names = async (more) => [...((await (await read(await (await buildPdf(lib, [bytes], page, more)).save())).getAttachments()) || new Map()).keys()];
+  assert.deepEqual(await names(), ['salaries.txt'], 'an edited copy keeps what is attached');
+  assert.deepEqual(await names({ attachments: false }), []);
+  assert(!(await everything(await (await buildPdf(lib, [bytes], page, { attachments: false })).save())).includes('salaries'));
+  console.log('ok - an extracted page doesn\'t take along what is attached to the PDF');
+}
+
+{
+  // A layer shown and one hidden, said in either way: all show but some, or none but some.
+  const layered = async (who, base) => {
+    const doc = await PDFDocument.create(), { context, catalog } = doc;
+    doc.addPage().drawText(who);
+    const [shown, hidden] = ['shown', 'hidden'].map((is) => context.register(context.obj({ Type: 'OCG', Name: PDFString.of(`${who} ${is}`) })));
+    const D = base === 'OFF' ? { BaseState: 'OFF', ON: [shown] } : base === 'ON' ? { OFF: [hidden] } : null;
+    catalog.set(N('OCProperties'), context.obj({ OCGs: [shown, hidden], ...(D && { D }) }));
+    return doc.save();
+  };
+  for (const [a, b] of [['ON', 'ON'], ['ON', 'OFF'], ['OFF', 'ON'], ['OFF', 'OFF']]) {
+    const pdf = await read(await build([await layered('one', a), await layered('two', b)], [[0, 0], [1, 0]]));
+    const seen = Object.fromEntries([...(await pdf.getOptionalContentConfig())].map(([, g]) => [g.name, g.visible]));
+    assert.deepEqual(seen, { 'one shown': true, 'one hidden': false, 'two shown': true, 'two hidden': false }, `${a} with ${b}`);
+  }
+  console.log('ok - layers show or hide as they did, however each PDF says it');
 }
