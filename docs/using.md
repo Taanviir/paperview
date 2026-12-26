@@ -27,16 +27,18 @@ Of a very large file, only the start shows: 100 MB of text or code, 5 MB of Mark
 
 Ctrl+P, Ctrl+O or the magnifier opens the search. Before you type, it lists the files and folders you opened last.
 
-- **By name.** Type a few letters of a file or folder. Files come from the open folder. Folders can be anywhere in your Windows home folder, or near a folder you've opened before, in WSL too.
+- **By name.** Type a few letters of a file or folder. Files come from the open folder. Folders can be anywhere in your home folder, or near a folder you've opened before, in WSL too.
 - **By path.** Type a Windows path such as `C:\Users\me`, or a Linux one such as `/home/me` or `~`. The list shows what's in there. Tab goes into the folder you're on.
 - **Inside files.** Type at least two letters and pick **Search inside files**. It looks in Word documents, slides, sheets, PDFs and text under the open folder. Pick a line to open the file at that place.
-- **With Windows' own window.** **Browse files** and **Browse folders** are at the bottom.
+- **With the system's own window.** **Browse files** and **Browse folders** are at the bottom.
 
 You can also drop a file or folder on the window.
 
 Ctrl+F searches the open file. Enter or F3 goes to the next match, and Shift+F3 to the one before.
 
 ## Quick look from File Explorer
+
+This is only on Windows.
 
 Switch on **Quick look** in Settings (Ctrl+,). Then select a file in File Explorer or on the desktop and press Space. It shows in a small window, even while Paperview is closed.
 
@@ -78,9 +80,9 @@ These work in the sidebar and among the large icons. Ctrl+click and Shift+click 
 
 - **Move** by dragging onto a folder, with Ctrl+X and Ctrl+V, or with Ctrl+M and the folder's name. Ctrl+Z moves them back. Nothing is ever replaced.
 - **Rename** with F2, and make a **new folder** with Ctrl+Shift+N.
-- **Delete** with the Delete key. Files go to the Recycle Bin. WSL and network folders have none, so there Paperview asks first, and then they're gone for good.
+- **Delete** with the Delete key. Files go to the Recycle Bin, or the Trash on Linux. WSL and network folders have none, so there Paperview asks first, and then they're gone for good.
 
-Drag files out of Paperview to drop them in an email or in Explorer.
+Drag files out of Paperview to drop them in an email or a folder.
 
 ## Git
 
@@ -191,7 +193,7 @@ Ctrl+← and Ctrl+→ go a sentence back or on. The bar at the bottom has the sp
 
 They go on from where you stopped. Space or a click pauses, and a double-click or F fills the screen. Ctrl+↑ and Ctrl+↓ change the speed, M mutes and C turns subtitles on or off. Subtitles come from a .srt or .vtt file with the same name as the video.
 
-Paperview plays what Windows can. If it can't play one, it says so.
+Paperview plays what Windows can, or GStreamer on Linux. If it can't play one, it says so.
 
 ## Presenting
 

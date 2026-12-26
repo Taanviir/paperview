@@ -1,8 +1,8 @@
 # Installing
 
-This version isn't released yet, so you [build it yourself](development.md). `build/installer.sh` makes both files below in `dist/`.
+This version isn't released yet, so you [build it yourself](development.md). `build/installer.sh` makes the files for Windows in `dist/`, and `build/build-linux.sh` those for Linux in `dist/linux/`.
 
-## The installer
+## Windows: the installer
 
 Run `Paperview-Blood-Setup.exe`. Windows warns the first time, because the app isn't signed. Click "More info", then "Run anyway".
 
@@ -16,9 +16,23 @@ It installs for your Windows user, without admin rights, into `%LOCALAPPDATA%\Pr
 
 Windows doesn't let an app make itself the default. **Settings** in Paperview has **Choose in Windows Settings**, where you can pick it for each file type.
 
-## The zip
+## Windows: the zip
 
 `Paperview-Blood-portable.zip` runs without installing. Extract it and open `Paperview Blood.exe`.
+
+## Linux
+
+There are three files, for Ubuntu 24.04, Debian 13, Fedora 39 or anything newer:
+
+- **.deb**, for Ubuntu, Debian and Mint: `sudo apt install ./Paperview-Blood-amd64.deb`
+- **.rpm**, for Fedora: `sudo dnf install ./Paperview-Blood-x86_64.rpm`
+- **AppImage**, for the rest. Make it executable and open it.
+
+The first two also install what plays videos (GStreamer) and shows web pages and emails (WebKitGTK). The AppImage uses the ones you have. Without them everything else still works.
+
+Word and Excel files look closest to the original with the Carlito font, `fonts-crosextra-carlito` on Ubuntu. Chinese, Japanese and Korean need a font too, such as `fonts-noto-cjk`.
+
+Some things work only on Windows: Quick look, updating by itself, and choosing file types in Settings.
 
 ## Updates
 
@@ -30,8 +44,8 @@ An installed copy downloads the update, checks that it arrived whole, and shows 
 
 ## Your settings
 
-Settings, signatures, earlier versions and unsaved edits are in `%APPDATA%\Paperview Blood`.
+Settings, signatures, earlier versions and unsaved edits are in `%APPDATA%\Paperview Blood`, or `~/.config/Paperview Blood` on Linux.
 
 ## Removing it
 
-Uninstall it in Windows Settings, under Apps. Tick "My signatures, earlier versions and settings" to delete those too. If you used the zip, switch off **Quick look** first, then delete its folder and `%APPDATA%\Paperview Blood`.
+On Windows, uninstall it in Windows Settings, under Apps. Tick "My signatures, earlier versions and settings" to delete those too. If you used the zip, switch off **Quick look** first, then delete its folder and `%APPDATA%\Paperview Blood`.
