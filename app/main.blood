@@ -62,6 +62,7 @@ priv fn close_file(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk)
     s.noted = .None
     s.places.clear()
     s.heads.clear()
+    s.gone_fonts.clear()
     s.codes.clear()
     s.aloud = .None
     end_compare(mut s)
@@ -197,6 +198,7 @@ priv fn show_pages(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk,
         let was = (p.i, p.sharp)
         crew.drawing.retain({ d => d != was })
         if p.path != s.path || p.turn != s.turn || p.i >= s.leaves.len() { continue }
+        for f in p.missing { if !s.gone_fonts.contains(f) { s.gone_fonts.push(f.clone()) } }
         s.leaves[p.i].sharp = p.sharp
         let .Some(b) = p.bits else { continue }
         s.doc.pages[p.i] = p.page.clone()
@@ -1147,6 +1149,7 @@ priv fn run() -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys
     let roots = std.sync.Channel.unbounded<Vec<str>>()
     let versions = std.sync.Channel.unbounded<HistoryAsk>()
     let kept_in = join(home(), "history")
+    let kept_in = join(home(), "history")
     // The icons are got ready while Windows makes the window.
     let dark = if kept.theme == "" { system ?? true } else { kept.theme == "dark" }
     for which in STRIPS { let _ = jobs.try_send(.Icons { which: which, scale: kept.scale.to_f32(), dark: dark }) }
@@ -1495,7 +1498,7 @@ priv fn window_loop(args: Vec<str>, stopped: Option<Stopped>, move kept: Setting
         if desk.say_cells(mut s) { r.invalidate(.Main) }
         show_table(mut s, mut r, desk.table_picture(mut s))
         if s.info || s.outlined && has_outline(s) && side_shown(s) {
-            let about = "${s.path} ${s.seen} ${s.leaves.len()} ${match s.playing { .Some(p) => p.now.duration.to_u64(), .None => 0 }}"
+            let about = "${s.path} ${s.seen} ${s.leaves.len()} ${s.gone_fonts.len()} ${match s.playing { .Some(p) => p.now.duration.to_u64(), .None => 0 }}"
             if about != s.facts_for { s.facts = desk.describe_file(mut s); s.facts_for = about; r.invalidate(.Main) }
         }
         draw_art(mut s, mut r, mut crew, jobs, done)

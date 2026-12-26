@@ -4,7 +4,7 @@ namespace paperview
 pub struct Paper { pub path: str, pub s: State, pub desk: Desk, turn: u64 = 0, sharp: Vec<f64> = [] }
 
 /// A page that's been drawn. `page` has its words and links, without what it's drawn from.
-pub struct Painted { pub path: str, pub turn: u64, pub i: u64, pub sharp: f32, pub page: page.Page, pub notes: Vec<(u64, Mark, str)> = [], pub bits: Option<paint.Bitmap> = .None }
+pub struct Painted { pub path: str, pub turn: u64, pub i: u64, pub sharp: f32, pub page: page.Page, pub notes: Vec<(u64, Mark, str)> = [], pub missing: Vec<str> = [], pub bits: Option<paint.Bitmap> = .None }
 
 /// The most decoded pictures the crew holds on to. The drawn pages are with the graphics card, so
 /// these are only wanted again after a zoom.
@@ -15,6 +15,7 @@ priv const HELD: u64 = 64000000
 pub fn keep_paper(mut o: Opened) -> Option<Paper> {
     if !o.desk.by_page() || o.s.doc.pages.is_empty() { return .None }
     let light = State {}
+    o.s.gone_fonts = o.desk.missing_fonts()
     for p in o.s.doc.pages { light.doc.pages.push(page.Page { w: p.w, h: p.h, spans: p.spans.clone(), links: p.links.clone() }) }
     let away = o.desk.away()
     let mine = State { path: o.path.clone(), what: o.s.what }
@@ -44,6 +45,7 @@ pub fn Paper.paint(mut p: Paper, i: u64, sharp: f32, turn: u64) -> Painted needs
     let bits: Option<paint.Bitmap> = try paint.render_page(p.s.doc.pages[i], p.s.doc, mut p.desk.faces, scale)
     out.bits = move bits
     out.notes = p.s.notes.clone()
+    out.missing = p.desk.missing_fonts()
     let from = p.s.doc.pages[i]
     out.page = page.Page { w: from.w, h: from.h, spans: from.spans.clone(), links: from.links.clone() }
     out
