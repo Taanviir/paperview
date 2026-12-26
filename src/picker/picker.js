@@ -10,15 +10,17 @@ if (window.api.linux) {
 }
 
 const panel = { mode: 'open', twins: [], distro: null, places: null, folders: Promise.resolve([]), lists: new Map(), start: null, choices: [], pick: 0, updated: null };
+// Whether it's a file that's asked for, and folders are only the way to it.
+const takesFile = () => ['compare', 'pages'].includes(panel.mode);
 
 window.api.onShow(async (start, mode, twins, count) => {
   Object.assign(panel, { mode, twins });
   panel.lists.clear();
   panel.places = window.api.places();
   panel.folders = window.api.folders();
-  document.body.classList.toggle('compare', mode === 'compare');
+  document.body.classList.toggle('compare', takesFile());
   document.body.classList.toggle('move', mode === 'move');
-  panel.hint = { compare: 'Pick a file to compare with', move: `Move ${count === 1 ? 'it' : count + ' items'} to: type a folder's name or a path` }[mode] || 'Type a folder\'s name or a path';
+  panel.hint = { compare: 'Pick a file to compare with', pages: 'Pick a PDF to add the pages of', move: `Move ${count === 1 ? 'it' : count + ' items'} to: type a folder's name or a path` }[mode] || 'Type a folder\'s name or a path';
   $('path').placeholder = panel.hint;
   if (!$('picker').open) $('picker').showModal();
   if (twins.length) return setPath('');
@@ -83,16 +85,16 @@ async function list() {
   const up = parent(dir);
   show([
     ...pinned,
-    ...(part || panel.mode === 'compare' ? [] : [{ open: path, label: `${panel.mode === 'move' ? 'Move here:' : 'Open'} ${dir}`, icon: 'folder', here: true }]),
+    ...(part || takesFile() ? [] : [{ open: path, label: `${panel.mode === 'move' ? 'Move here:' : 'Open'} ${dir}`, icon: 'folder', here: true }]),
     ...(part || !up ? [] : [{ into: up, label: '..', icon: 'folder' }]),
-    ...matches(found.dirs).map((n) => ({ into: asFolder(dir + n), open: panel.mode === 'compare' ? null : path + n, label: n, icon: 'folder' })),
-    ...(panel.mode === 'move' ? [] : matches(found.files)).map((n) => ({ open: path + n, label: n, icon: FileTypes.iconOf(n) })),
+    ...matches(found.dirs).map((n) => ({ into: asFolder(dir + n), open: takesFile() ? null : path + n, label: n, icon: 'folder' })),
+    ...(panel.mode === 'move' ? [] : matches(found.files).filter((n) => panel.mode !== 'pages' || FileTypes.kindOf(n) === 'pdf')).map((n) => ({ open: path + n, label: n, icon: FileTypes.iconOf(n) })),
   ], part ? `Nothing in ${dir} starts with "${part}"` : `${dir} is empty`);
 }
 
 const nameOf = (dir) => dir.split(/[\\/]/).filter(Boolean).pop() || dir;
 const shown = (dir) => { const { distro, text } = fromWindows(dir); return distro ? `${text} in ${distro}` : text; };
-const pins = (places) => places.pinned.map((d) => ({ open: panel.mode === 'compare' ? null : d, goTo: d, label: nameOf(d), icon: 'pin', where: shown(d) }));
+const pins = (places) => places.pinned.map((d) => ({ open: takesFile() ? null : d, goTo: d, label: nameOf(d), icon: 'pin', where: shown(d) }));
 
 // Nothing typed, or not a path: the places to start from, narrowed by what's typed.
 async function showPlaces(query, stale) {
@@ -102,7 +104,7 @@ async function showPlaces(query, stale) {
   const all = [
     ...panel.twins.map((f) => ({ open: f, label: nameOf(f), icon: FileTypes.iconOf(f), where: nameOf(split(f)[0]) })),
     ...pins(p),
-    ...p.recent.filter((d) => !p.pinned.includes(d)).slice(0, 6).map((d) => ({ open: panel.mode === 'compare' ? null : d, goTo: d, label: nameOf(d), icon: 'recent', where: shown(d) })),
+    ...p.recent.filter((d) => !p.pinned.includes(d)).slice(0, 6).map((d) => ({ open: takesFile() ? null : d, goTo: d, label: nameOf(d), icon: 'recent', where: shown(d) })),
     ...[p.home, ...p.folders].map((d) => ({ goTo: d, label: d === p.home ? 'Home' : nameOf(d), icon: 'folder', where: d })),
     ...p.drives.map((d) => ({ goTo: d, label: d, icon: 'drive', where: 'Drive' })),
     ...p.distros.map((d) => ({ distro: d, label: d, icon: 'drive', where: 'WSL' })),
@@ -131,7 +133,7 @@ async function findFolders(q, recent) {
   return good.slice(0, 40).map(([, dir]) => {
     const { distro, text } = fromWindows(dir);
     const [up, name] = split(text);
-    return { open: panel.mode === 'compare' ? null : dir, goTo: dir, label: name, icon: before.has(dir) ? 'recent' : 'folder', where: distro ? `${up} in ${distro}` : up };
+    return { open: takesFile() ? null : dir, goTo: dir, label: name, icon: before.has(dir) ? 'recent' : 'folder', where: distro ? `${up} in ${distro}` : up };
   });
 }
 

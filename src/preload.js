@@ -97,6 +97,7 @@ const api = {
   onPickerClosed: (fn) => ipcRenderer.on('picker-closed', () => fn()),
   onEditKey: (fn) => ipcRenderer.on('edit-key', (_e, key) => fn(key)),
   onOpenPath: (fn) => ipcRenderer.on('open-path', (_e, p, line) => fn(p, line)),
+  onAddPdf: (fn) => ipcRenderer.on('add-pdf', (_e, p) => fn(p)),
   onComparePath: (fn) => ipcRenderer.on('compare-path', (_e, p) => fn(p)),
   voiceSize: call('voice-size'),
   voicePart: call('voice-part'),

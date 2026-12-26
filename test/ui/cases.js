@@ -1252,6 +1252,73 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       }
     },
 
+    'pages of another PDF are added, and picked ones saved as a PDF of their own': async () => {
+      const six = await sixPages();
+      const before = fs.readFileSync(six), paper = fs.readFileSync(path.join(docs, 'paper.pdf'));
+      const count = Number(await main.js(`readPages(new Uint8Array(${JSON.stringify([...paper])})).then((p) => { p.close(); return p.sizes.length; })`));
+      const added = Array.from({ length: count }, (_v, i) => 7 + i);
+      const bar = () => main.js("document.getElementById('pages-says').textContent");
+      const drawn = () => main.until("[...document.querySelectorAll('.page-thumb img')].every((i) => i.naturalWidth > 0)", 'a picture of each page');
+      try {
+        await main.js(`openPath(${JSON.stringify(six)})`);
+        await showing('six.pdf');
+        await more('#btn-pages');
+        await drawn();
+
+        // Dropped just on the third page, so before or after it, and the new ones are picked. Undo takes them out again.
+        await main.drop(path.join(docs, 'paper.pdf'), '.page-thumb[data-index="2"]');
+        await main.until(`document.querySelectorAll('.page-thumb').length === ${6 + count}`, 'the added pages');
+        await drawn();
+        const order = await left();
+        assert([2, 3].includes(order.indexOf(7)), 'they are where they were dropped');
+        assert.deepEqual(order.filter((n) => n > 6), added);
+        assert.deepEqual(await picked(), added);
+        assert.equal(await main.js('baseName(state.path)'), 'six.pdf');
+        await main.key('Ctrl+z');
+        assert.deepEqual(await left(), [1, 2, 3, 4, 5, 6]);
+        assert(await main.js("document.getElementById('btn-save').hidden"));
+
+        // Something else than a PDF isn't added, nor opened.
+        await main.drop(path.join(docs, 'notes.txt'), '#pages-grid');
+        await main.until("document.getElementById('toast').textContent === 'Only PDFs can be added here.'");
+        assert.deepEqual(await left(), [1, 2, 3, 4, 5, 6]);
+
+        // As the Open panel hands it over: after the picked page. Then a page of each goes, and one is turned.
+        await main.click(thumb(2));
+        await main.js(`addPdfs([${JSON.stringify(path.join(docs, 'paper.pdf'))}])`);
+        const next = 6 + count + 1;
+        assert.deepEqual(await left(), [1, 2, ...added.map((n) => n + count), 3, 4, 5, 6]);
+        await main.key('Escape');
+        assert.equal(await bar(), `${6 + count} pages, ${count} added`);
+        await main.click(thumb(1));
+        await main.key('Delete');
+        await main.click(thumb(next));
+        await main.key('Ctrl+r');
+
+        // The added page and the one before it, on their own. The view stays as it is.
+        await main.click(thumb(2), 2);
+        const some = saveAs('six some.pdf');
+        await main.click('#pages-extract');
+        await main.until("document.getElementById('toast').textContent === 'Saved six some.pdf'");
+        assert.equal(await main.js(`readPages(new Uint8Array(${JSON.stringify([...fs.readFileSync(some)])})).then((p) => { p.close(); return p.sizes.length; })`), 2);
+        assert.equal(await main.js("showing()"), 'pages');
+
+        saveAs('six edited.pdf');
+        await main.click('#btn-save');
+        await showing('six edited.pdf');
+        const words = await wordsOnPages();
+        assert.equal(words.length, 5 + count);
+        assert.equal(words[0], 'Sheet 2');
+        assert(words[1].includes('Page one of the paper'), words[1]);
+        assert.deepEqual(words.slice(1 + count), ['Sheet 3', 'Sheet 4', 'Sheet 5', 'Sheet 6']);
+        assert.equal(await main.js('pages()[1].pdfView.page.rotate'), 90);
+        assert(fs.readFileSync(six).equals(before) && fs.readFileSync(path.join(docs, 'paper.pdf')).equals(paper), 'both originals are as they were');
+      } finally {
+        await open('paper.pdf');
+        for (const name of ['six.pdf', 'six some.pdf', 'six edited.pdf']) fs.rmSync(path.join(docs, name), { force: true });
+      }
+    },
+
     'added text can be moved with the mouse and removed': async () => {
       await open('paper.pdf');
       await more('#btn-text');

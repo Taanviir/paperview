@@ -373,7 +373,7 @@ setupPicker({
   pinned,
   pick: (p, mode) => {
     grantAny(p);
-    win.webContents.send({ compare: 'compare-path', move: 'move-to' }[mode] || 'open-path', p);
+    win.webContents.send({ compare: 'compare-path', move: 'move-to', pages: 'add-pdf' }[mode] || 'open-path', p);
   },
 });
 setupEditor({
