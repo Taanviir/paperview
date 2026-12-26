@@ -5,14 +5,14 @@
 import assert from 'node:assert';
 import fs from 'node:fs';
 import os from 'node:os';
+import http from 'node:http';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { makeFixtures, makeRepo } from '../ui/fixtures.mjs';
 
 const dist = path.join(import.meta.dirname, '..', '..', 'dist-linux');
-const built = fs.existsSync(dist) ? fs.readdirSync(dist).filter((n) => n.endsWith('.AppImage')) : [];
-const apps = [path.join(dist, 'linux-unpacked', 'paperview'), ...built.map((n) => path.join(dist, n))];
-if (!fs.existsSync(apps[0])) {
+const apps = [path.join(dist, 'linux-unpacked', 'paperview'), path.join(dist, 'Paperview-x86_64.AppImage')];
+if (!apps.every(fs.existsSync)) {
   console.error('Run pnpm build:linux first: these checks run the apps it makes.');
   process.exit(1);
 }
@@ -68,6 +68,7 @@ async function check(program) {
   makeRepo(path.join(home, 'repo'));
   fs.writeFileSync(path.join(docs, 'more', 'linked.md'), '![p](../picture.png)\n');
   const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(dir, 'config'), XDG_DATA_HOME: path.join(dir, 'data'), XDG_CACHE_HOME: path.join(dir, 'cache') };
+  env.APPIMAGE = program;  // as an AppImage has it, so the unpacked app looks for updates too
   // Nothing of the desktop in use.
   for (const k of ['DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS']) delete env[k];
 
@@ -100,8 +101,11 @@ async function check(program) {
     'the first start asks only what works on Linux': async () => {
       await start();
       await main.until("!$('setup').hidden");
-      assert.equal(await main.js('setup.steps.map((s) => s.dataset.step).join()'), 'folders,look');
+      assert.equal(await main.js('setup.steps.map((s) => s.dataset.step).join()'), 'folders,look,updates');
       for (let n = 0; n < 2; n++) await main.pressed("$('setup-next').click()");
+      await main.pressed("document.querySelector('#setup-updates [data-updates=no]').click()");
+      await main.until("!$('setup-next').disabled");
+      await main.pressed("$('setup-next').click()");
       await main.until("$('setup').hidden");
       assert(!(await main.js("$('cards-path').textContent.includes('/')")), 'no / with nothing open');
       assert(await main.js("getComputedStyle(document.body).fontFamily.startsWith('system-ui')"), 'in the font of the desktop');
@@ -153,8 +157,23 @@ async function check(program) {
       await main.js(`openFolder(${q(path.join(home, 'repo'))})`);
       await main.js('showSettings()');
       await main.until("$('set-history').offsetParent", 'the settings');
-      assert(await main.js("['set-updates', 'set-look', 'set-agents'].every((id) => !$(id).offsetParent)"));
+      assert(await main.js("['set-look', 'set-agents'].every((id) => !$(id).offsetParent)"));
       await main.js("$('settings-dialog').close()");
+    },
+    'a new version is found, and left to the user to get': async () => {
+      const asked = [];
+      const server = http.createServer((req, res) => {
+        asked.push(req.url.split('?')[0]);
+        res.end('version: 99.0.0\nfiles:\n  - url: Paperview.AppImage\n    sha512: none\npath: Paperview.AppImage\nsha512: none\n');
+      });
+      await new Promise((r) => server.listen(0, '127.0.0.1', r));
+      try {
+        await inside.js(`process.mainModule.require('electron-updater').autoUpdater.setFeedURL({ provider: 'generic', url: 'http://127.0.0.1:${server.address().port}' })`);
+        await main.js('window.api.checkUpdate()');
+        await main.until("update.state === 'out' && $('about-do').textContent === 'Download page'", 'the new version');
+        await wait(500);
+        assert.deepEqual(asked, ['/latest-linux.yml'], 'nothing is downloaded');
+      } finally { server.close(); }
     },
     'the Open panel takes Linux paths': async () => {
       await main.js("window.api.showPicker('', 'open', 1)");

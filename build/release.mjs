@@ -1,8 +1,9 @@
 // Releases the version in package.json: pnpm release <notes.md>
 //
-// It builds the committed code, then runs both window tests while the downloads upload to a
-// draft, which nobody else can see. Only if everything passes does it push main, publish the
-// draft and install the new version here. `pnpm release --check` does the building and testing only.
+// It builds the committed code for Windows and Linux and checks the Linux build. Then it runs both
+// window tests while the downloads upload to a draft, which nobody else can see. Only if everything
+// passes does it push main, publish the draft and install the new version here.
+// `pnpm release --check` does the building and testing only.
 import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -15,7 +16,8 @@ const about = JSON.parse(fs.readFileSync('package.json', 'utf8'));
 const { version } = about, tag = 'v' + version;
 const [arg] = process.argv.slice(2);
 const check = arg === '--check';
-const files = ['Paperview-Setup.exe', 'Paperview-Setup.exe.blockmap', 'latest.yml', 'Paperview-portable.zip'].map((f) => 'dist/' + f);
+const files = ['Paperview-Setup.exe', 'Paperview-Setup.exe.blockmap', 'latest.yml', 'Paperview-portable.zip'].map((f) => 'dist/' + f)
+  .concat(['Paperview-amd64.deb', 'Paperview-x86_64.rpm', 'Paperview-x86_64.AppImage', 'latest-linux.yml'].map((f) => 'dist-linux/' + f));
 const logs = 'node_modules/.cache/release', builtFrom = 'dist/.built-from';
 fs.mkdirSync(logs, { recursive: true });
 
@@ -61,11 +63,12 @@ if (!check) {
 
 const kept = fs.existsSync(builtFrom) && fs.readFileSync(builtFrom, 'utf8') === commit;
 say(kept ? `${version} was already built from this commit` : `building ${version}`);
-const first = await Promise.all([job('unit tests', ['pnpm', 'test']), kept || job('build', ['pnpm', 'build:win'])]);
+const first = await Promise.all([job('unit tests', ['pnpm', 'test']), kept || job('build', ['sh', '-c', 'pnpm build:win && pnpm build:linux'])]);
 if (!first.every(Boolean)) process.exit(1);
 if (!unchanged()) stop('something changed while it was building.');
-assert.match(fs.readFileSync('dist/latest.yml', 'utf8'), new RegExp(`^version: ${version.replaceAll('.', '\\.')}$`, 'm'));
+for (const feed of ['dist/latest.yml', 'dist-linux/latest-linux.yml']) assert.match(fs.readFileSync(feed, 'utf8'), new RegExp(`^version: ${version.replaceAll('.', '\\.')}$`, 'm'));
 fs.writeFileSync(builtFrom, commit);
+if (!await job('Linux checks', ['pnpm', 'test:linux'])) process.exit(1);  // by themselves, as they'd slow the next ones down
 
 // A failed test ends the upload, but the other test still finishes, to clean up after itself.
 const uploading = new AbortController();

@@ -18,7 +18,7 @@ pnpm install:win
 | --- | --- |
 | `pnpm test` | Runs the tests below. |
 | `pnpm build:win` | Runs `build/build-win.sh`, which makes everything a release needs in `dist/`: the installer `Paperview-Setup.exe`, its `.blockmap` and `latest.yml` (installed copies read these to update), and `Paperview-portable.zip`. |
-| `pnpm build:linux` | Makes an AppImage, a .deb and an .rpm for 64-bit Intel and AMD PCs in `dist-linux/`. The .rpm needs `rpmbuild` (`sudo apt install rpm`). They aren't part of a release, and leave out updates, quick look and agents. |
+| `pnpm build:linux` | Makes an AppImage, a .deb and an .rpm for 64-bit Intel and AMD PCs in `dist-linux/`. The .rpm needs `rpmbuild` (`sudo apt install rpm`). They leave out quick look and agents. |
 | `pnpm test:ui` | Opens the app that `build:win` made and uses it with real clicks and keys, off the screen and with its own settings and files. Takes about a minute; run it before every push. `pnpm test:ui text` runs only the tests with "text" in their name. |
 | `pnpm test:linux` | Checks what differs on Linux, in the app and the AppImage that `build:linux` made, without a screen. Takes about ten seconds; run it before giving anyone a Linux build. It needs Paperview's own libraries, which WSL may lack (`sudo apt install libasound2t64`). |
 | `pnpm test:update` | Updates the last release to the build in `dist/`, as a copy of its own. |
@@ -43,9 +43,9 @@ pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`)
 2. Write the release notes in a file outside the repository.
 3. Run `pnpm release <notes.md>` on `main`. `pnpm release --check` builds and tests the same way, but doesn't touch GitHub or your own Paperview.
 
-`build/release.mjs` builds the commit and runs the unit tests. Then it runs the interface tests and the update test while the files upload to a draft release, which only you can see. If everything passes, and GitHub has the same files as `dist/`, it pushes `main`, publishes the draft and installs the new version here. If anything fails, it deletes the draft and publishes nothing. A second run on the same commit uses the build it already has. The logs are in `node_modules/.cache/release`.
+`build/release.mjs` builds the commit for Windows and Linux, and runs the unit tests and the Linux checks. Then it runs the interface tests and the update test while the files upload to a draft release, which only you can see. If everything passes, and GitHub has the same files as `dist/` and `dist-linux/`, it pushes `main`, publishes the draft and installs the new version here. If anything fails, it deletes the draft and publishes nothing. A second run on the same commit uses the build it already has. The logs are in `node_modules/.cache/release`.
 
-A release has all four files from `dist/`: the installer, its `.blockmap`, `latest.yml` and the zip. Installed copies find new versions through `latest.yml` on the latest release, and download only what changed using the `.blockmap` files of both versions.
+A release has four files from `dist/`, the installer, its `.blockmap`, `latest.yml` and the zip, and four from `dist-linux/`, the .deb, the .rpm, the AppImage and `latest-linux.yml`, which tells Linux copies that there's a new version. The names have no version in them, so links to the latest release keep working. Installed copies find new versions through `latest.yml` on the latest release, and download only what changed using the `.blockmap` files of both versions.
 
 The update test, `pnpm test:update`, tries the update people will get before it's published: it installs the last release under another name, lets it find and install the build in `dist/`, and removes it again. Paperview Trial opens and closes on the screen meanwhile. It keeps the installers it can use again in `node_modules/.cache/update-test`.
 

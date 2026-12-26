@@ -11,7 +11,7 @@ const UPDATE_SAYS = {
   downloading: (u) => `Getting version ${u.version}…${u.percent ? ` ${u.percent}%` : ''}`,
   ready: (u) => `Version ${u.version} is ready. Paperview closes, updates and opens again at the same place.`,
   installing: () => 'Closing to update. This can take a minute…',
-  out: (u) => `Version ${u.version} is out. This copy runs from a folder, so get the new one from the download page.`,
+  out: (u) => `Version ${u.version} is out. Get it from the download page.`,
   failed: () => "Couldn't look for a new version. Check your internet connection.",
 };
 async function restart() {
