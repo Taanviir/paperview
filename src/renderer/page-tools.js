@@ -365,14 +365,14 @@ async function writePages(order, what, more) {
   const { files, pages, turns } = pageTools, { path, rotation } = state;
   // The open file can be turned as a whole too.
   const list = order.map((p) => ({ ...pages[p], turn: (turns[p] || 0) + (pages[p].file ? 0 : rotation) }));
-  const target = await window.api.saveDialog(`${withoutExt(path)} (${what}).pdf`, 'pdf');
+  const target = await askWhere(`${withoutExt(path)} (${what}).pdf`, 'pdf');
   if (!target) return;
   try {
-    await busy((async () => {
+    await writeCopy(async () => {
       const lib = await import(NODE_MODULES + 'pdf-lib/dist/pdf-lib.esm.min.js');
       const doc = await PdfPages.buildPdf(lib, files.map((file) => file.bytes), list, more);
       await window.api.writeFile(target, await doc.save());
-    })());
+    });
     return target;
   } catch (e) {
     console.error(e);

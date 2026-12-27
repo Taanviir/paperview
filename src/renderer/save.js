@@ -56,18 +56,20 @@ async function saveDocx() {
     return toast(e.message, 5000);
   }
   if (!stamps.length) return toast('Nothing to save yet. Add a signature or text first.');
-  const target = await window.api.saveDialog(withoutExt(state.path) + ' (signed).docx', 'docx');
+  const target = await askWhere(withoutExt(state.path) + ' (signed).docx', 'docx');
   if (!target) return;
+  let still;
   try {
-    const out = await DocxEdit.applyStamps(state.data, stamps, { JSZip, DOMParser, XMLSerializer });
-    await window.api.writeFile(target, out);
+    still = await writeCopy(async () => window.api.writeFile(target, await DocxEdit.applyStamps(state.data, stamps, { JSZip, DOMParser, XMLSerializer })));
   } catch (e) {
     console.error(e);
     return toast('Saving failed: ' + e.message, 5000);
   }
-  state.stamps = [];
-  updateTools();
-  await openPath(target);
+  if (still) {
+    state.stamps = [];
+    updateTools();
+    await openPath(target);
+  }
   toast('Saved ' + baseName(target));
 }
 
@@ -126,20 +128,25 @@ async function saveImage() {
   if (!state.stamps.length) return toast('Nothing to save yet. Add a signature or text first.');
   const page = pages()[0];
   const ext = isHeic(state.path) ? 'jpg' : ['jpg', 'jpeg', 'webp'].includes(extOf(state.path)) ? extOf(state.path) : 'png';
-  const target = await window.api.saveDialog(withoutExt(state.path) + ' (signed).' + ext, ext);
+  const target = await askWhere(withoutExt(state.path) + ' (signed).' + ext, ext);
   if (!target) return;
+  let still;
   try {
-    const c = await drawPicture(page, state.view, state.path, state.stamps);
-    const type = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
-    const blob = await new Promise((resolve) => c.toBlob(resolve, type, 0.95));
-    await window.api.writeFile(target, new Uint8Array(await blob.arrayBuffer()));
+    still = await writeCopy(async () => {
+      const c = await drawPicture(page, state.view, state.path, state.stamps);
+      const type = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
+      const blob = await new Promise((resolve) => c.toBlob(resolve, type, 0.95));
+      await window.api.writeFile(target, new Uint8Array(await blob.arrayBuffer()));
+    });
   } catch (e) {
     console.error(e);
     return toast('Saving failed: ' + e.message, 5000);
   }
-  state.stamps = [];
-  updateTools();
-  await openPath(target, false, 0);  // the turn is saved in the picture now
+  if (still) {
+    state.stamps = [];
+    updateTools();
+    await openPath(target, false, 0);  // the turn is saved in the picture now
+  }
   toast('Saved ' + baseName(target));
 }
 
@@ -181,7 +188,7 @@ async function exportPdf() {
   if (!state.path || !CAN[state.kind].print) return;
   if (state.kind === 'html' && !webShown()) return toast('Show the page first (Ctrl+Shift+V).');
   const name = withoutExt(state.path) + (state.kind === 'pdf' ? ' (copy).pdf' : '.pdf');
-  const target = await window.api.saveDialog(name, 'pdf');
+  const target = await askWhere(name, 'pdf');
   if (!target) return;
   try {
     if (state.kind === 'html') await window.api.webPdf(target);

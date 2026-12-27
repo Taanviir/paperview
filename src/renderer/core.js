@@ -98,6 +98,32 @@ async function busy(work) {
   }
 }
 
+// Asks where to save a copy of the open file. Nothing if the user cancels, or if another file took its
+// place while the question was up: what's written would be that one, under this one's name.
+async function askWhere(name, ext) {
+  const { data } = state;
+  const target = await window.api.saveDialog(name, ext);
+  if (!target || state.data === data) return target;
+  toast('Another file was opened meanwhile, so nothing was saved.', 5000);
+}
+
+// Writes a copy with work(). What the user changed meanwhile wouldn't be in it, so until it's done nothing
+// takes a key or a click. Resolves with whether the file it's a copy of is still the open one.
+async function writeCopy(work) {
+  const main = document.querySelector('.main'), was = document.activeElement, { data } = state;
+  const hold = (e) => { e.preventDefault(); e.stopImmediatePropagation(); };
+  main.inert = true;
+  window.addEventListener('keydown', hold, true);
+  try {
+    await busy(work());
+  } finally {
+    main.inert = false;
+    window.removeEventListener('keydown', hold, true);
+    was.focus({ preventScroll: true });
+  }
+  return state.data === data;
+}
+
 function setDocLoaded(loaded) {
   $('empty').hidden = loaded;
   const playing = Boolean(state.view?.media);

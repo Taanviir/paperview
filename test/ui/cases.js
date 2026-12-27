@@ -1497,6 +1497,31 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       fs.unlinkSync(file);
     },
 
+    'a copy is of the file it was asked for, as it was then': async () => {
+      const { dialog } = require('electron'), ask = dialog.showSaveDialog, target = path.join(docs, 'exported.pdf');
+      await open('report.docx');
+      dialog.showSaveDialog = async () => {
+        await main.js(`openPath(${JSON.stringify(path.join(docs, 'paper.pdf'))})`);
+        return { canceled: false, filePath: target };
+      };
+      try { await main.js('exportPdf()'); } finally { dialog.showSaveDialog = ask; }
+      await main.until("document.getElementById('toast').textContent.includes('Another file was opened')", 'word that nothing was saved');
+      assert(!fs.existsSync(target));
+
+      await more('#btn-text');
+      await main.until('document.activeElement.isContentEditable');
+      await main.type('Stays');
+      await main.key('Escape');
+      await main.click('.stamp');
+      await main.js('void (window.written = writeCopy(() => new Promise((r) => (window.write = r))))');
+      await main.key('Delete');
+      assert.equal(await main.js('state.stamps.length'), 1, 'nothing goes while a copy is written');
+      await main.js('write(), written');
+      await main.js('void select(state.stamps[0])');
+      await main.key('Delete');
+      assert.equal(await main.js('state.stamps.length'), 0);
+    },
+
     'find counts the matches': async () => {
       await open('paper.pdf');
       await main.key('Ctrl+f');
