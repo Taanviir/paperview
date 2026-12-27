@@ -89,7 +89,7 @@ function drawShape(s) {
     for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
     svg.append(el);
   };
-  const line = s.lineWidth || 0, stroke = line ? s.line : 'none';
+  const line = s.outline === false ? 0 : s.lineWidth || 0, stroke = line ? s.line : 'none';
   const drawn = { fill: 'none', stroke, 'stroke-width': line, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' };
   if (s.kind === 'box') {
     const w = Math.max(0, s.w - line), h = Math.max(0, s.h - line), look = { fill: s.fill || 'none', stroke, 'stroke-width': line };

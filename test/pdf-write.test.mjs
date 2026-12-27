@@ -9,6 +9,7 @@ const lib = require('pdf-lib');
 const { writer } = require('../src/renderer/pdf-write.js');
 const { PDFDocument, StandardFonts, degrees } = lib;
 const SCALE = 96 / 72;
+const stream = (page) => page.node.normalizedEntries().Contents.asArray().map((r) => page.doc.context.lookup(r)).map((c) => Buffer.from(lib.decodePDFRawStream(c).decode()).toString('latin1')).join('\n');
 const DOT = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 const open = (bytes) => getDocument({ data: new Uint8Array(bytes), verbosity: 0, disableFontFace: true }).promise;
 
@@ -70,4 +71,13 @@ console.log('ok - fields, links and text land where they were, on pages turned a
   assert(!form.getCheckBox('Yes').isChecked());
   assert.deepEqual(form.getDropdown('Pick').getOptions(), ['One', 'أحمر']);
   console.log('ok - every kind of field, each with a name of its own');
+}
+
+{
+  const { page, viewport, write } = await turned(0);
+  write.shape(page, viewport, { x: 20, y: 20, w: 100, h: 40, kind: 'box', shape: 'rect', line: '#ff0000', lineWidth: 4, outline: false, fill: '#ffffff' });
+  const drawn = stream(page);
+  assert.match(drawn, /1 1 1 rg\n0 0 100 40 re f/);
+  assert(!/RG|\bB\b/.test(drawn), 'no line around it');
+  console.log('ok - a box without an outline is only filled, to its edges');
 }

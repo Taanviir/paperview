@@ -1187,13 +1187,22 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         await open('paper.pdf');
         await main.click('#btn-edit');
         for (const [name, y] of [['rect', 0.3], ['arrow', 0.35], ['pen', 0.4]]) { await tool(name); await draw(0.2, y, 0.4, y + 0.03); }
+        // A box that's only filled, with text on top.
+        await tool('rect');
+        await draw(0.2, 0.45, 0.45, 0.52);
+        await main.click('#shape-outlined');
+        assert.deepEqual(await main.js("[state.selected.outline, state.selected.fill, state.selected.el.querySelector('rect').getAttribute('stroke')]"), [false, '#ffffff', 'none']);
+        await clickAt(await emptySpot(0.25, 0.48));
+        await main.until('document.activeElement.isContentEditable', 'text on the box to take typing');
+        await main.type('On top');
+        await main.key('Escape');
         await tool('field');
         await draw(0.5, 0.3, 0.8, 0.33);
         await main.key('Ctrl+a');
         await main.type('Your name');
         await tool('link');
         await draw(0.5, 0.4, 0.8, 0.43);
-        assert.deepEqual(await kinds(), ['box', 'line', 'pen', 'field', 'link']);
+        assert.deepEqual(await kinds(), ['box', 'line', 'pen', 'box', 'text', 'field', 'link']);
 
         // A link that goes nowhere yet isn't saved.
         await main.click('#btn-save');
@@ -1209,6 +1218,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         await main.click('#btn-save');
         await showing('paper edited.pdf');
         assert(!(await main.js('pages()[0].pdfView.page.getTextContent().then((t) => t.items.map((i) => i.str).join(" "))')).includes('Page one'));
+        assert((await main.js('pages()[0].pdfView.page.getTextContent().then((t) => t.items.map((i) => i.str).join(" "))')).includes('On top'));
         assert.deepEqual(await main.js('pages()[0].pdfView.page.getAnnotations().then((l) => l.map((a) => a.url || a.fieldName).sort())'), ['Your name', 'https://example.com/']);
         assert.equal((await PDFDocument.load(fs.readFileSync(target))).getForm().getTextField('Your name').getText(), undefined);
       } finally {

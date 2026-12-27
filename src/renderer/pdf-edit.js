@@ -14,7 +14,7 @@ const DRAGGED = ['pen', 'line', 'arrow', 'rect', 'ellipse', 'cover', 'link', 'fi
 
 const PLAIN_TEXT = { fontSize: 12, color: '#111111', font: '', bold: false, italic: false, align: '' };
 // The style of the last item is the style of the next.
-const pdfEdit = { on: false, tool: 'text', text: { ...PLAIN_TEXT, ...readJson('textStyle') }, style: { line: '#e5242a', lineWidth: 2, fill: '', cover: '#ffffff' }, mark: { highlight: '#ffd633', underline: '#e5242a', strike: '#e5242a' }, over: null };
+const pdfEdit = { on: false, tool: 'text', text: { ...PLAIN_TEXT, ...readJson('textStyle') }, style: { line: '#e5242a', lineWidth: 2, outline: true, fill: '', cover: '#ffffff' }, mark: { highlight: '#ffd633', underline: '#e5242a', strike: '#e5242a' }, over: null };
 
 function readJson(key) {
   try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
@@ -55,7 +55,6 @@ function pickTool(tool) {
   document.body.classList.toggle('dragging-out', pdfEdit.on && DRAGGED.includes(tool));
   document.body.classList.toggle('marking', pdfEdit.on && MARKS.includes(tool));
   for (const b of $('pdf-tools').querySelectorAll('[data-tool]')) b.setAttribute('aria-pressed', b.dataset.tool === tool);
-  $('pdf-hint').textContent = HINTS[tool];
   if (tool !== 'text') {
     select(null);
     pointOut(null);
@@ -73,11 +72,13 @@ function showItemBar() {
   const drawn = cover || DRAWN.includes(s?.kind) || ['pen', 'line', 'arrow', 'rect', 'ellipse'].includes(tool);
   const filled = s ? s.kind === 'box' : tool === 'rect' || tool === 'ellipse';
   $('text-bar').hidden = !s && !tool;
-  $('pdf-hint').hidden = Boolean(s);
+  $('pdf-hint').hidden = Boolean(s) && s.kind !== 'box';
+  $('pdf-hint').textContent = s ? 'Click inside to write on it.' : HINTS[pdfEdit.tool];
   $('text-only').hidden = !text;
   $('shape-only').hidden = !drawn && !(mark && pdfEdit.on);
   $('shape-lines').hidden = mark || cover;
-  $('shape-inside').hidden = !drawn || !filled || cover;
+  $('shape-inside').hidden = $('shape-outline').hidden = !drawn || !filled || cover;
+  $('shape-ink').firstElementChild.hidden = !$('shape-outline').hidden;
   $('link-only').hidden = s?.kind !== 'link';
   $('field-only').hidden = s?.kind !== 'field';
   $('note-only').hidden = !(s && (s.kind === 'note' || MARKS.includes(s.kind)));
@@ -96,6 +97,8 @@ function showItemBar() {
     const look = s || pdfEdit.style;
     $('shape-line').value = mark ? s?.color || markColor(s?.kind || tool) : cover ? (s ? s.fill : look.cover) : look.line || '#e5242a';
     $('shape-width').value = look.lineWidth ?? 2;
+    $('shape-outlined').checked = look.outline !== false;
+    $('shape-line').disabled = $('shape-width').disabled = !$('shape-outline').hidden && look.outline === false;
     $('shape-filled').checked = Boolean(look.fill);
     $('shape-fill').value = look.fill || '#ffffff';
     $('shape-fill').disabled = !look.fill;
@@ -192,7 +195,9 @@ $('shape-line').addEventListener('input', () => {
   restyle({ color }, 'line');
 });
 $('shape-width').addEventListener('input', () => shapeStyle({ lineWidth: Math.min(40, Math.max(0.5, Number($('shape-width').value) || 1)) }, 'width'));
-$('shape-filled').onchange = () => shapeStyle({ fill: $('shape-filled').checked ? $('shape-fill').value : '' });
+// One of the two always shows, or there would be nothing to see.
+$('shape-outlined').onchange = () => shapeStyle({ outline: $('shape-outlined').checked, ...(!$('shape-outlined').checked && { fill: $('shape-fill').value }) });
+$('shape-filled').onchange = () => shapeStyle({ fill: $('shape-filled').checked ? $('shape-fill').value : '', ...(!$('shape-filled').checked && { outline: true }) });
 $('shape-fill').addEventListener('input', () => shapeStyle({ fill: $('shape-fill').value }, 'fill'));
 
 // An address, an email address, or the number of a page.
@@ -262,13 +267,20 @@ docEl.addEventListener('pointermove', async (e) => {
   pointOut(block && !isHidden(page.pdfView, block) ? { v: page.pdfView, block } : null);
 });
 
-let hadItem = false;  // whether the press before a click let go of an item, which is then all it does
-viewer.addEventListener('pointerdown', () => { hadItem = Boolean(state.selected); }, true);
+let press = { x: 0, y: 0 };  // where the press before a click was, and the item selected then
+viewer.addEventListener('pointerdown', (e) => { press = { x: e.clientX, y: e.clientY, item: state.selected }; }, true);
+const writeAt = (page, [x, y]) => {
+  const style = newText(), px = sizeOf(style);
+  typeNew(addStamp(style, page, { x: Math.round(x) - TEXT_PAD.x, y: Math.round(y - px * 0.75) }));
+};
 docEl.addEventListener('click', async (e) => {
+  // On a selected box, to write on top of it. The first click selects it, and a drag moves it.
+  const box = textTool() && e.button === 0 && state.selected;
+  if (box?.kind === 'box' && press.item === box && box.el.contains(e.target) && !e.target.closest('button, .resize') && Math.hypot(e.clientX - press.x, e.clientY - press.y) < 4) return writeAt(box.page, onPage(box.page, e));
   const page = textTool() && e.button === 0 && pageUnder(e);
   if (!page) return;
   e.preventDefault();
-  const v = page.pdfView, at = onPage(page, e), { view } = state, had = hadItem;
+  const v = page.pdfView, at = onPage(page, e), { view } = state, had = Boolean(press.item);
   const block = blockAt(await blocksOn(v), at);
   if (state.view !== view || !textTool()) return;
   if (block && !isHidden(v, block)) {
@@ -279,8 +291,7 @@ docEl.addEventListener('click', async (e) => {
     s.first = looksOf(s);
     typeNew(s, [e.clientX, e.clientY]);
   } else if (!had) {
-    const style = newText(), px = sizeOf(style);
-    typeNew(addStamp(style, page, { x: Math.round(at[0]) - TEXT_PAD.x, y: Math.round(at[1] - px * 0.75) }));
+    writeAt(page, at);
   }
 });
 
@@ -302,7 +313,7 @@ viewer.addEventListener('pointerdown', (e) => {
     if (tool === 'cover') return { kind: 'box', shape: 'cover', fill: style.cover, lineWidth: 0, ...area };
     if (tool === 'link') return { kind: 'link', url: '', toPage: 0, ...area };
     if (tool === 'field') return { kind: 'field', field: 'text', name: nextField(), options: [], needed: false, ...area };
-    return { kind: 'box', shape: tool, line: style.line, lineWidth: style.lineWidth, fill: style.fill, ...area };
+    return { kind: 'box', shape: tool, line: style.line, lineWidth: style.lineWidth, outline: style.outline, fill: style.fill, ...area };
   };
   const show = (to) => {
     const data = make(to);

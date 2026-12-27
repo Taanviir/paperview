@@ -322,7 +322,8 @@ Press **Edit** (Ctrl+E) on an open PDF. A bar of tools comes up over the page, a
 - **White out**: drag over a part of the page to cover it. The PDF's own text under it is also taken out of the saved copy. A picture under it is only covered, and so stays in the file: don't rely on this to hide something in a scan.
 - **Picture** and **Sign** put one on the page. Drag the corner to change its size.
 - **Highlight, underline, strike out**: pick one, then select text.
-- **Draw, line, arrow, box, circle**: drag on the page. The bar has the colour, the thickness and the fill.
+- **Draw, line, arrow, box, circle**: drag on the page. The bar has the colour and the thickness, and for a box or circle also the fill. Switch **Outline** off for one without a border.
+- **Write on a box**: click inside a selected box, circle or white-out and type. That's how to change text in a scan: cover it, then write on top.
 - **Link**: drag over what should be a link, and type a web address, an email address or a page number.
 - **Form field**: drag where it should be, then pick the kind: a line of text, several lines, a tick box or a list to pick from.
 - **Find and replace** (Ctrl+H) changes a word everywhere in the PDF, in the font it was in.
@@ -334,7 +335,7 @@ Some limits come from how PDFs are made:
 - Text that gets longer doesn't push what's below it down, and never moves on to the next page.
 - A line with a word in bold or italics gets one look when you change it.
 - Many PDFs hold only the letters they use. When one you type is missing, the text is shown in the nearest font on your computer.
-- The text in a scan is part of the picture, so it can't be changed. White it out and write over it.
+- The text in a scan is part of the picture, so it can't be changed. Cover it and write on top.
 - A PDF that is locked against changes can't be edited. A digital signature in the PDF no longer counts in the copy.
 
 ## Adding text to other files

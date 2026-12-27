@@ -24,7 +24,7 @@
 
   // The commands that draw an item, in its own pixels.
   function drawing(s) {
-    const { h } = s, line = s.lineWidth || 0, out = [];
+    const { h } = s, line = s.outline === false ? 0 : s.lineWidth || 0, out = [];
     if (s.line && line) out.push(`${rgb(s.line)} RG ${n(line)} w`);
     if (s.fill) out.push(`${rgb(s.fill)} rg`);
     const paint = s.fill ? (s.line && line ? 'B' : 'f') : 'S';
