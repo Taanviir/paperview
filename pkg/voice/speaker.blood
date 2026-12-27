@@ -118,22 +118,22 @@ priv fn Speaker.wake(mut s: Speaker, british: bool) -> Speller fails { Error } {
 }
 
 /// The words of a sentence and the numbers the voice reads for them.
-fn Speaker.spell(mut s: Speaker, text: str, british: bool) -> (Vec<Word>, Option<Sounds>) needs { std.tasks.Tasks } fails { Error } {
+fn Speaker.spell(mut s: Speaker, text: str, british: bool) -> (Vec<Word>, Vec<Sounds>) needs { std.tasks.Tasks } fails { Error } {
     let at: u64 = if british { 1 } else { 0 }
     if s.spellers[at] is .None {
         let new = s.wake(british)?
         s.spellers[at] = .Some(move new)
     }
     let mine = std.mem.replace(mut s.spellers[at], .None)
-    let .Some(speller) = move mine else { return ([], .None) }
+    let .Some(speller) = move mine else { return ([], []) }
     let result = try s.spell_with(mut speller, text)
     s.spellers[at] = .Some(move speller)
     result?
 }
 
-priv fn Speaker.spell_with(mut s: Speaker, mut speller: Speller, text: str) -> (Vec<Word>, Option<Sounds>) needs { std.tasks.Tasks } fails { Error } {
+priv fn Speaker.spell_with(mut s: Speaker, mut speller: Speller, text: str) -> (Vec<Word>, Vec<Sounds>) needs { std.tasks.Tasks } fails { Error } {
     let tokens = speller.splitter.split(text)
-    if tokens.is_empty() { return ([], .None) }
+    if tokens.is_empty() { return ([], []) }
     let rows = speller.splitter.rows(speller.seeds, speller.rows, tokens)
     let out = s.tagger.run([Tensor.ints(move rows, [tokens.len(), 6, 4])])?
     need(out[0].kind == .Float, "the tagger gave something else than scores")?
@@ -142,8 +142,7 @@ priv fn Speaker.spell_with(mut s: Speaker, mut speller: Speller, text: str) -> (
     (words, sounds)
 }
 
-/// Says one sentence, of which only the first 510 sounds are said: `sentences` keeps well below
-/// that. A `speed` of 2 takes about half as long. Nothing comes of text with nothing to say.
+/// Says one sentence. A `speed` of 2 takes about half as long. Nothing comes of text with nothing to say.
 pub fn Speaker.say(mut s: Speaker, text: str, voice: Voice, speed: f64) -> Vec<f32> needs { std.tasks.Tasks } fails { Error } {
     let Speech { samples, .. } = s.speak(text, voice, speed)?
     move samples
@@ -154,7 +153,22 @@ pub fn Speaker.speak(mut s: Speaker, text: str, voice: Voice, speed: f64) -> Spe
     let (clean, places) = tidy(text)
     if clean.is_empty() { return Speech { samples: [], words: [] } }
     let (words, said) = s.spell(clean, voice.is_british())?
-    let .Some(sounds) = said else { return Speech { samples: [], words: [] } }
+    let samples: Vec<f32> = []
+    // When each word starts and ends.
+    let times: Vec<Option<(f64, f64)>> = [.None for _ in words]
+    for part in said { s.utter(part, voice, speed, mut samples, mut times)? }
+    let spans: Vec<Spoken> = []
+    let letter: u64 = 0
+    for i in 0..words.len() {
+        let long = words[i].text.len()
+        if times[i] is .Some(t) { if has_word(words[i].text) && letter + long < places.len() { spans.push(Spoken { from: places[letter], to: places[letter + long - 1] + 1, start: t.0, end: t.1 }) } }
+        letter += long + if words[i].space { 1 } else { 0 }
+    }
+    Speech { samples, words: spans }
+}
+
+/// Adds the sound of one part to `out`, and when its words are heard to `times`.
+priv fn Speaker.utter(mut s: Speaker, sounds: Sounds, voice: Voice, speed: f64, mut out: Vec<f32>, mut times: Vec<Option<(f64, f64)>>) needs { std.tasks.Tasks } fails { Error } {
     let n = sounds.ids.len()
     let style = Tensor { dims: [1, 256] }
     if s.styles.get_view(voice.name()) is .Some(pack) {
@@ -186,9 +200,7 @@ pub fn Speaker.speak(mut s: Speaker, text: str, voice: Voice, speed: f64) -> Spe
     map8(sound[0].f[0..size], mut samples, { x => max8(min8(x * all_of(gain), all_of(1.0)), all_of(-1.0)) })
     s.decoder.pool.retire(sound.pop() ?? Tensor {})
 
-    // When each word starts and ends.
-    let times: Vec<Option<(f64, f64)>> = [.None for _ in words]
-    let at: f64 = 0.0
+    let at = out.len().to_f64() / RATE.to_f64()
     for i in 0..n {
         let end = at + (lengths[i].to_u64() * PER_FRAME).to_f64() / RATE.to_f64()
         if sounds.word[i] is .Some(w) {
@@ -197,14 +209,7 @@ pub fn Speaker.speak(mut s: Speaker, text: str, voice: Voice, speed: f64) -> Spe
         }
         at = end
     }
-    let spans: Vec<Spoken> = []
-    let letter: u64 = 0
-    for i in 0..words.len() {
-        let long = words[i].text.len()
-        if times[i] is .Some(t) { if has_word(words[i].text) && letter + long < places.len() { spans.push(Spoken { from: places[letter], to: places[letter + long - 1] + 1, start: t.0, end: t.1 }) } }
-        letter += long + if words[i].space { 1 } else { 0 }
-    }
-    Speech { samples, words: spans }
+    out.append_move(move samples)
 }
 
 /// Random numbers around zero, the same every time, for the breath in the voice.

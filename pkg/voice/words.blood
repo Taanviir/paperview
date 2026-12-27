@@ -91,10 +91,12 @@ priv fn regroup(tokens: [Word], pieces: Pattern, mut trail: Trail) -> Vec<Group>
         while at < text.len() {
             let .Some(f) = pieces.find(text, at, mut trail) else { break }
             if f.to == f.from { break }
+            // A lone quote mark between digits is no piece, but still takes up room in the text.
+            if f.from > at { parts.push(Word { text: text_of(text[at..f.from]), tag: token.tag.clone() }) }
             parts.push(Word { text: text_of(text[f.from..f.to]), tag: token.tag.clone() })
             at = f.to
         }
-        if parts.is_empty() { parts.push(Word { text: token.text.clone(), tag: token.tag.clone() }) }
+        if at < text.len() || parts.is_empty() { parts.push(Word { text: text_of(text[at..]), tag: token.tag.clone() }) }
         let last = parts.len() - 1
         parts[last].space = token.space
         for j in 0..parts.len() {
@@ -295,8 +297,8 @@ fn Speller.words(mut s: Speller, tokens: [Token], scores: [f32]) -> Vec<Word> fa
     out
 }
 
-/// None when there is nothing to say.
-fn Speller.sounds(s: Speller, words: [Word]) -> Option<Sounds> {
+/// In parts of no more sounds than the voice takes. None at all when there is nothing to say.
+fn Speller.sounds(s: Speller, words: [Word]) -> Vec<Sounds> {
     let gap = s.vocab.lookup(" ") ?? 0
     let blank = s.tag_ids.lookup("<sp>") ?? 0
     let all = Sounds {}
@@ -316,20 +318,65 @@ fn Speller.sounds(s: Speller, words: [Word]) -> Option<Sounds> {
             all.word.push(.None)
         }
     }
+    in_parts(all, gap)
+}
+
+/// Cut between words, or inside one that is too long by itself.
+priv fn in_parts(all: Sounds, gap: i64) -> Vec<Sounds> {
+    let out: Vec<Sounds> = []
     let from: u64 = 0
-    let to = all.ids.len()
-    while from < to && all.ids[from] == gap { from += 1 }
-    while to > from && all.ids[to - 1] == gap { to -= 1 }
-    if from == to { return .None }
-    to = std.num.min(to, from + MOST_SOUNDS)
-    let out = Sounds { ids: [0], tags: [0], word: [.None] }
-    for i in from..to {
-        out.ids.push(all.ids[i])
-        out.tags.push(all.tags[i])
-        out.word.push(all.word[i])
+    let end = all.ids.len()
+    while end > 0 && all.ids[end - 1] == gap { end -= 1 }
+    loop {
+        while from < end && all.ids[from] == gap { from += 1 }
+        if from == end { return out }
+        let to = std.num.min(end, from + MOST_SOUNDS)
+        if to < end {
+            let k = to
+            while k > from && all.word[k].is_some() { k -= 1 }
+            if k > from { to = k }
+        }
+        let part = Sounds { ids: [0], tags: [0], word: [.None] }
+        for i in from..to {
+            part.ids.push(all.ids[i])
+            part.tags.push(all.tags[i])
+            part.word.push(all.word[i])
+        }
+        part.ids.push(0)
+        part.tags.push(0)
+        part.word.push(.None)
+        out.push(move part)
+        from = to
     }
-    out.ids.push(0)
-    out.tags.push(0)
-    out.word.push(.None)
-    .Some(out)
+}
+
+test "cutting words up loses nothing of them" {
+    let pieces = Pattern.parse(PIECES)?
+    let trail = Trail {}
+    for text in ["6’2", "6'2", "5’10”", "x'-y", "O’Brien’s", "MacBook-Pro", "'tis", "’", "1,234.5"] {
+        let all = ""
+        for g in regroup([Word { text: text.clone(), tag: "CD" }], pieces, mut trail) { for w in g.words { all.push(w.text) } }
+        assert all == text
+    }
+}
+
+test "more sounds than the voice takes are said in parts" {
+    let all = Sounds {}
+    for i in 0u64..300 {
+        for id in [7i64, 8, 9, 16] {
+            all.ids.push(id)
+            all.tags.push(1)
+            all.word.push(if id == 16 { .None } else { .Some(i) })
+        }
+    }
+    let parts = in_parts(all, 16)
+    let said: Vec<u64> = []
+    for p in parts {
+        assert p.ids.len() <= MOST_SOUNDS + 2 && p.ids[1] == 7 && p.ids[p.ids.len() - 2] == 9
+        for w in p.word { if w is .Some(i) { said.push(i) } }
+    }
+    assert parts.len() == 3 && said == [i / 3 for i in 0u64..900]
+    let solid = Sounds { ids: Vec.filled<i64>(1200, 7), tags: Vec.filled<i64>(1200, 1), word: Vec.filled<Option<u64>>(1200, .Some(0)) }
+    assert [p.ids.len() for p in in_parts(solid, 16)] == [512, 512, 182]
+    assert in_parts(Sounds { ids: [16, 16], tags: [1, 1], word: [.None, .None] }, 16).is_empty()
 }
