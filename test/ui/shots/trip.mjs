@@ -9,10 +9,7 @@ const require = createRequire(import.meta.url);
 const BLUE = '1F4E79';
 
 export async function makeTrip(dir) {
-  const put = (name, data) => {
-    fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
-    fs.writeFileSync(path.join(dir, name), data);
-  };
+  const put = (name, data) => fs.writeFileSync(path.join(dir, name), data);
   put('Plan.docx', await plan());
   put('Train tickets.pdf', await tickets());
   put('Budget.xlsx', await budget());

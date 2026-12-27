@@ -7,14 +7,16 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const root = path.join(import.meta.dirname, '..', '..');
 
+const putIn = (dir) => (name, data) => {
+  fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+  fs.writeFileSync(path.join(dir, name), data);
+};
+
 // A Git repository with one commit, and changes since if wanted. It's made inside WSL, where Git is.
 export function makeRepo(dir, change = true) {
   fs.mkdirSync(dir);
   const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: dir, stdio: 'ignore' });
-  const put = (name, data) => {
-    fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
-    fs.writeFileSync(path.join(dir, name), data);
-  };
+  const put = putIn(dir);
   const lines = Array.from({ length: 60 }, (_v, i) => `const n${i + 1} = ${i + 1};`);
   git('init', '-q', '-b', 'main');
   put('code/app.js', lines.join('\n') + '\n');
@@ -32,10 +34,7 @@ export function makeRepo(dir, change = true) {
 }
 
 export async function makeFixtures(dir) {
-  const put = (name, data) => {
-    fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
-    fs.writeFileSync(path.join(dir, name), data);
-  };
+  const put = putIn(dir);
   put('picture.png', fs.readFileSync(path.join(root, 'build/icon.png')));
   put('notes.txt', 'First line\r\nSecond line\r\n');
   put('readme.md', '# Reading list\n\nSome **bold** words.\n');
@@ -49,7 +48,7 @@ export async function makeFixtures(dir) {
   put('../holders/photo.heic', Buffer.from(HEIC, 'base64'));
   put('../holders/letter.eml', EMAIL);
   put('../holders/pack.zip', await pack());
-  put('../fonts/aptos.docx', await inFont(await word(), 'word/document.xml', /<w:r>(?!<w:rPr>)/g, '<w:r><w:rPr><w:rFonts w:ascii="Aptos" w:hAnsi="Aptos"/></w:rPr>'));
+  put('../fonts/nowhere.docx', await inFont(await word(), 'word/document.xml', /<w:r>(?!<w:rPr>)/g, '<w:r><w:rPr><w:rFonts w:ascii="Nowhere Sans" w:hAnsi="Nowhere Sans"/></w:rPr>'));
   put('../fonts/georgia.xlsx', await inFont(workbook(), 'xl/styles.xml', /<name val="[^"]*"\/>/g, '<name val="Georgia"/>'));
   put('checks.xlsx', await checks());
   put('report.docx', await word());

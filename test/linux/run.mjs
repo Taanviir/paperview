@@ -8,7 +8,7 @@ import os from 'node:os';
 import http from 'node:http';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { makeFixtures, makeRepo } from '../ui/fixtures.mjs';
+import { makeFixtures } from '../ui/fixtures.mjs';
 
 const dist = path.join(import.meta.dirname, '..', '..', 'dist-linux');
 const apps = [path.join(dist, 'linux-unpacked', 'paperview'), path.join(dist, 'Paperview-x86_64.AppImage')];
@@ -65,7 +65,6 @@ async function check(program) {
   const home = path.join(dir, 'home'), docs = path.join(home, 'Documents'), settings = path.join(dir, 'config', 'Paperview');
   fs.mkdirSync(docs, { recursive: true });
   await makeFixtures(docs);
-  makeRepo(path.join(home, 'repo'));
   fs.writeFileSync(path.join(docs, 'more', 'linked.md'), '![p](../picture.png)\n');
   const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(dir, 'config'), XDG_DATA_HOME: path.join(dir, 'data'), XDG_CACHE_HOME: path.join(dir, 'cache') };
   env.APPIMAGE = program;  // as an AppImage has it, so the unpacked app looks for updates too
@@ -92,7 +91,7 @@ async function check(program) {
     await inside.js("process.mainModule.require('electron').BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('renderer/index.html')).webContents.sendInputEvent({ type: 'keyDown', keyCode: 'q', modifiers: ['control'] })");
     inside.leave();  // Node waits for it before it ends
     for (let n = 0; n < 100 && running(); n++) await wait(100);
-    assert(!running(), 'it is still open');
+    assert.equal(app.exitCode, 0, `it is still open, or crashed: ${app.signalCode}`);
   }
   const opened = (p) => main.until(`state.path === ${q(p)} && (docEl.children.length > 0 || editActive())`, `${path.basename(p)} to open`);
   const open = async (p) => { await main.js(`openPath(${q(p)})`); await opened(p); };
@@ -112,7 +111,8 @@ async function check(program) {
     },
     'Ctrl+Q closes it': quit,
     'a file opens by its address, as file managers give it': async () => {
-      const file = path.join(docs, 'readme.md');
+      const file = path.join(docs, 'read mé.md');
+      fs.copyFileSync(path.join(docs, 'readme.md'), file);
       await start(new URL('file://' + file).href);
       await opened(file);
     },
@@ -134,7 +134,7 @@ async function check(program) {
       }
       await main.until("cards.items.some((i) => i.folder && i.path === '/home')", 'what is in /');
       assert.equal(await main.js("$('cards-path').textContent"), '/');
-      assert.equal(await main.pressed('goUp(), cards.dir'), '/');
+      assert.match(await main.pressed("goUp(), $('toast').textContent"), /^This is the top/);
     },
     'files are moved, renamed and put in the Trash': async () => {
       const to = path.join(docs, 'more'), file = path.join(to, 'draft: "new"?.txt');
@@ -154,7 +154,6 @@ async function check(program) {
       assert.equal(fs.statSync(copies).mode & 0o077, 0, 'nobody else can read it');
     },
     'what only works on Windows is left out': async () => {
-      await main.js(`openFolder(${q(path.join(home, 'repo'))})`);
       await main.js('showSettings()');
       await main.until("$('set-history').offsetParent", 'the settings');
       assert(await main.js("['set-look', 'set-agents'].every((id) => !$(id).offsetParent)"));
@@ -191,11 +190,12 @@ async function check(program) {
       await opened(path.join(docs, 'paper.pdf'));
     },
     'a missing font gets one that is here': async () => {
-      const missing = await main.js(`(async () => {
+      const { names, missing } = await main.js(`(async () => {
         const names = ['Calibri', 'Cambria', 'Consolas', 'Georgia', 'Arial', 'Zapfino'].filter((n) => !isHere(n) && standInFor(n) !== 'sans-serif');
         await useFonts(names);
-        return names.filter((n) => ![...document.fonts].some((f) => f.family === n && f.status === 'loaded'));
+        return { names, missing: names.filter((n) => ![...document.fonts].some((f) => f.family === n && f.status === 'loaded')) };
       })()`);
+      assert(names.includes('Zapfino'), 'nothing here to stand in for a font');
       assert.deepEqual(missing, []);
     },
     'nothing went wrong meanwhile, and nothing is left': async () => {
