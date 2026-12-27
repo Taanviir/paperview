@@ -54,7 +54,8 @@ assert.deepStrictEqual(heard(['p', 'Only the first 5 MB of this file is shown.']
 // Four times the text takes about four times as long, not sixteen. The processor's time, as others may need it too.
 const cost = (n) => { const before = process.cpuUsage(); heard(...Array(n).fill(`${long} short enough\n`)); return process.cpuUsage(before).user; };
 cost(1000);
-const [some, more] = [cost(1000), cost(4000)];
+// The best of three, as a busy PC slows one down.
+const [some, more] = [1000, 4000].map((n) => Math.min(cost(n), cost(n), cost(n)));
 assert(more < some * 9, `a long text without a break is read quickly, not ${Math.round(more / some)} times as slowly`);
 
 // ---------- playing ----------
