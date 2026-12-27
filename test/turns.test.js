@@ -17,7 +17,7 @@ const { keepTurns } = require('../src/agents/turns.js');
   try {
     for (const name of ['a.md', 'b.md', 'same.md', 'sub/c.csv', 'app.js', '.hidden/x.md', 'node_modules/y.md']) put(name, 'one');
     fs.mkdirSync(store);
-    fs.writeFileSync(path.join(store, 'left behind'), '');
+    fs.writeFileSync(path.join(store, 'left behind.kept'), '');
     turns = keepTurns(store);
     assert.strictEqual(await turns.stop('s'), null, 'no start, nothing to compare with');
     await turns.start('s', dir);
@@ -69,7 +69,9 @@ const { keepTurns } = require('../src/agents/turns.js');
     assert.strictEqual(await turns.stop('s'), null);
 
     // Approved in a review, a file isn't told about again.
+    turns.letGo(second);
     await turns.start('s', dir);
+    assert.strictEqual(fs.readdirSync(store).filter((n) => !n.includes('.')).length, 4, 'copies nothing shows any more are gone');
     await later();
     put('a.md', 'four');
     put('new.txt', 'four');
@@ -91,4 +93,4 @@ const { keepTurns } = require('../src/agents/turns.js');
     fs.rmSync(base, { recursive: true, force: true });
   }
   console.log('ok - what an agent changed is found, beside what it was');
-})().catch((e) => { console.error(e); process.exit(1); });
+})();

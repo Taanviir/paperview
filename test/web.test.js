@@ -16,5 +16,5 @@ assert.strictEqual(fileFor('file:///etc/passwd', page), null);
 const may = (rel) => mayLoad(path.join(dir, rel), page);
 for (const yes of ['a.css', 'js/app.js', 'img/x.PNG', 'f/a.woff2', 'v.mp4']) assert.ok(may(yes), yes);
 for (const no of ['.env', 'keys.json', 'notes.txt', 'report.docx', 'other.html', '.git/x.js', 'a', 'id_rsa']) assert.ok(!may(no), no);
-assert.ok(!/connect-src[^;]*'self'/.test(POLICY) && !/frame-src[^;]*'self'/.test(POLICY), 'files here can\'t be fetched or framed');
+for (const d of ['connect-src', 'frame-src']) assert.match(POLICY, new RegExp(`(^|; )${d} (?![^;]*('self'|paperview-page))`), 'files here can\'t be fetched or framed');
 console.log('ok: an HTML page loads only what is beside it, and only what pages are made of');

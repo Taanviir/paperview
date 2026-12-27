@@ -29,9 +29,13 @@ assert.strictEqual(rangeOf('bytes=100-', 100), false, 'past the end');
   const read = async (start, end) => Buffer.from(await new Response(await piecesOf(file, start, end)).arrayBuffer());
   assert.ok((await read(0, 699999)).equals(bytes));
   assert.ok((await read(5, 300004)).equals(bytes.subarray(5, 300005)));
+  const { open } = fs.promises;
+  let handle;
+  fs.promises.open = async (p) => (handle = await open(p));
   const reader = (await piecesOf(file, 0, 699999)).getReader();
   await reader.read();
   await reader.cancel();  // the player jumped elsewhere
+  assert.strictEqual(handle.fd, -1, 'the file is closed');
   fs.rmSync(dir, { recursive: true });
   console.log('ok: a video is read in the pieces the player asks for, and nothing else is');
 })();

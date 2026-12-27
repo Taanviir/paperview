@@ -30,5 +30,5 @@ add('__attach_version1.0_#00000000/__substg1.0_37010102', Buffer.from('a,b\n'));
 const two = readMsg(new Uint8Array(XLSX.CFB.write(box, { type: 'buffer' })), XLSX.CFB);
 assert.deepStrictEqual([two.subject, two.from, two.to, two.date, two.html, two.text], ['Café on Friday', 'Jürgen <jurgen@example.com>', 'Ada, Lin', Date.UTC(2026, 5, 12, 7, 30), '<p>Café</p>', 'See you there']);
 assert.deepStrictEqual(two.attachments.map((a) => [a.name, text(a.data)]), [['list.csv', 'a,b\n']]);
-assert.throws(() => readMsg(new Uint8Array([1, 2, 3]), XLSX.CFB));
+assert.throws(() => readMsg(new Uint8Array(XLSX.CFB.write(XLSX.CFB.utils.cfb_new(), { type: 'buffer' })), XLSX.CFB), /Not an Outlook/);
 console.log('ok - emails are read, as .eml and .msg');

@@ -38,8 +38,9 @@ const { moveInto } = require('../src/moves.js');
   await assert.rejects(moveInto(at('d'), at('b'), otherDrive), /only files between drives/);
   assert.strictEqual(read('d/c/x.txt'), 'X');
   put('a.txt', 'A2');
-  await assert.rejects(moveInto(at('a.txt'), at('b'), otherDrive), /already has/);
-  assert.deepStrictEqual([read('a.txt'), read('b/a.txt')], ['A2', 'other A']);
+  // Someone else's file turns up there just before the copy.
+  await assert.rejects(moveInto(at('a.txt'), at('new'), { rename: () => { put('new/a.txt', 'theirs'); return otherDrive.rename(); } }));
+  assert.deepStrictEqual([read('a.txt'), read('new/a.txt')], ['A2', 'theirs']);
   fs.rmSync(top, { recursive: true });
   console.log('ok: files move without replacing or losing anything');
 })();

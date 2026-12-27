@@ -46,11 +46,9 @@ const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJA
   global.Node = { ELEMENT_NODE: 1, TEXT_NODE: 3 };
   // xmldom lacks firstElementChild, which docx-preview uses.
   const nodeProto = Object.getPrototypeOf(Object.getPrototypeOf(new DOMParser().parseFromString('<a/>', 'application/xml')));
-  if (!('firstElementChild' in nodeProto)) {
-    Object.defineProperty(nodeProto, 'firstElementChild', {
-      get() { for (let c = this.firstChild; c; c = c.nextSibling) if (c.nodeType === 1) return c; return null; },
-    });
-  }
+  Object.defineProperty(nodeProto, 'firstElementChild', {
+    get() { for (let c = this.firstChild; c; c = c.nextSibling) if (c.nodeType === 1) return c; return null; },
+  });
   const docx = require('docx-preview');
   const parsed = await docx.parseAsync(input, {});
   tagParagraphs(parsed);
@@ -66,7 +64,7 @@ const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJA
   assert.deepStrictEqual(tagged, ['P0', 'P1', 'P2', 'P3', 'P4', 'P5']);
 
   const out = await applyStamps(input, [
-    { paraIndex: 5, x: 10, y: -4, w: 180, h: 60, png: PNG },
+    { paraIndex: 4, x: 10, y: -4, w: 180, h: 60, png: PNG },
     { paraIndex: 2, x: 0, y: 0, w: 50, h: 20, png: PNG },
   ], { JSZip, DOMParser, XMLSerializer });
 
@@ -76,9 +74,9 @@ const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJA
   const ps = Array.from(doc.getElementsByTagNameNS(W, 'p'));
   const withDrawing = ps.filter((p) => p.getElementsByTagNameNS(W, 'drawing').length);
   const textOf = (p) => Array.from(p.getElementsByTagNameNS(W, 't')).map((t) => t.textContent).join('');
-  assert.deepStrictEqual(withDrawing.map(textOf).sort(), ['P2 cell B', 'P5 Signature:']);
-  assert.match(xml, /<wp:posOffset>95250<\/wp:posOffset>/);        // 10px
-  assert.match(xml, /<wp:posOffset>-38100<\/wp:posOffset>/);       // -4px
+  assert.deepStrictEqual(withDrawing.map(textOf).sort(), ['P2 cell B', 'P4 before breakstill P4']);
+  assert.match(xml, /<wp:positionH[^>]*><wp:posOffset>95250</);    // 10px
+  assert.match(xml, /<wp:positionV[^>]*><wp:posOffset>-38100</);   // -4px
   assert.match(xml, /cx="1714500" cy="571500"/);                   // 180 x 60 px
 
   const rels = await zip.file('word/_rels/document.xml.rels').async('string');
@@ -100,4 +98,4 @@ const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJA
   assert.match(await renamed.file('word/_rels/document2.xml.rels').async('string'), /media\/stamp1\.png/);
   assert.ok(renamed.file('word/media/stamp1.png'));
   console.log('ok: stamps anchored to the right paragraphs; package valid; reopens with 2 images');
-})().catch((e) => { console.error(e); process.exit(1); });
+})();

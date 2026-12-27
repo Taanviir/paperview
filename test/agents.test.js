@@ -6,25 +6,23 @@ const { toPaperview, toAgent } = require('../src/agents/paths.js');
 const { TOOLS } = require('../src/agents/tools.js');
 const { anchorOf, placeOf, findWords } = require('../src/renderer/comment-place.js');
 
+// Node ends without an error when what it waits for never comes.
+process.exitCode = 1;
 (async () => {
-  const start = () => {
-    const sent = [], calls = [];
-    const take = protocol({
-      info: { name: 'paperview', version: '1' }, instructions: 'Hi', tools: TOOLS, send: (m) => sent.push(m),
-      call: async (name, args, { client, signal, progress }) => {
-        calls.push([name, args, client?.name]);
-        if (args.path === 'wait') { progress('Waiting'); await new Promise((_r, no) => signal.addEventListener('abort', () => no(new Error('stopped')))); }
-        if (args.path === 'bad') throw new Error('No such file');
-        return 'done';
-      },
-    });
-    let id = 0;
-    const ask = async (method, params) => { const mine = ++id; await take(JSON.stringify({ jsonrpc: '2.0', id: mine, method, params })); return sent.find((m) => m.id === mine); };
-    return { take, sent, calls, ask };
-  };
+  const sent = [], calls = [];
+  const take = protocol({
+    info: { name: 'paperview', version: '1' }, instructions: 'Hi', tools: TOOLS, send: (m) => sent.push(m),
+    call: async (name, args, { client, signal, progress }) => {
+      calls.push([name, args, client?.name]);
+      if (args.path === 'wait') { progress('Waiting'); await new Promise((_r, no) => signal.addEventListener('abort', () => no(new Error('stopped')))); }
+      if (args.path === 'bad') throw new Error('No such file');
+      return 'done';
+    },
+  });
+  let id = 0;
+  const ask = async (method, params) => { const mine = ++id; await take(JSON.stringify({ jsonrpc: '2.0', id: mine, method, params })); return sent.find((m) => m.id === mine); };
 
   const _meta = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientInfo': { name: 'claude-code' }, 'io.modelcontextprotocol/clientCapabilities': {} };
-  const { take, sent, calls, ask } = start();
   const found = (await ask('server/discover', { _meta })).result;
   assert.deepStrictEqual([found.resultType, found.supportedVersions, found.instructions, found._meta['io.modelcontextprotocol/serverInfo'].name], ['complete', ['2026-07-28'], 'Hi', 'paperview']);
   const listed = (await ask('tools/list', { _meta })).result;
@@ -81,5 +79,6 @@ const { anchorOf, placeOf, findWords } = require('../src/renderer/comment-place.
   assert.strictEqual(words({ words: 'The deposit', until: '1,200' }), null, 'not to earlier ones');
   assert.strictEqual(words({ words: 'the landlord' }), null);
   assert.strictEqual(words({ words: ' - ' }), null);
+  process.exitCode = 0;
   console.log('ok: agents are understood, paths lead to the same file, and comments follow their lines');
 })();

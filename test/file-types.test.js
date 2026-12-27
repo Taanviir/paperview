@@ -15,7 +15,7 @@ assert.ok(!text('مرحبا, 你好'), 'letters past ASCII');
 assert.ok(!text('caf\u00e9', 'latin1'), 'older Western text');
 assert.ok(!text('\u001b[31mred\u001b[0m log'), 'coloured terminal output');
 assert.ok(!text('\ufeffhello', 'utf16le'), 'UTF-16 that says so');
-assert.ok(text('MZ\u0000\u0003'), 'a program');
+assert.ok(text('MZ\u0000 and then only letters'), 'a program');
 assert.ok(looksBinary(Buffer.from([1, 2, 3, 4, 200, 201])), 'control characters');
 
 for (const [name, mb] of [['a.json', 20], ['a.log', 20], ['a.txt', 20], ['a.md', 5], ['disk.img', 2], ['Makefile', 2]]) assert.strictEqual(showLimit(name), mb * 1024 * 1024, name);

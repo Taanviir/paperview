@@ -25,7 +25,7 @@ for (let t = 0; t < 300; t++) {
 }
 
 // Past the limit, the whole middle is marked instead of searched.
-const big = diff(words('x a b c d e f y'), words('x 1 2 3 4 5 6 y'), 3);
-assert.deepStrictEqual([big.removed.length, big.added.length], [6, 6]);
+const big = diff(words('x a b c same d e f y'), words('x 1 2 3 same 4 5 6 y'), 3);
+assert.deepStrictEqual([big.removed.length, big.added.length], [7, 7]);
 
 console.log('ok: Compare finds the words removed and added');

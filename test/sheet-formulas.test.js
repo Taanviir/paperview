@@ -15,7 +15,7 @@ const assert = require('assert');
     ['COUNTIF(A2:A5,"infra")', 2], ['COUNTIF(A2:A5,"in*")', 2], ['COUNTIF(A2:A5,"a~*b")', 1], ['COUNTIF(B2:B5,">3")', 1], ['COUNTIF(C2:C5,"")', 1],
     ['SUM(B:B)', 7], ['SUM(B2:B3,1)', 8], ['AVERAGE(B2:B3)', 3.5], ['MAX(B1:B5)', 4], ['MIN(A1:A2)', 0], ['COUNTA(A:A)', 5], ['COUNTBLANK(B1:B5)', 1],
     ['SUMIF(A2:A5,"infra",B2:B5)', 3], ['SUMIFS(B2:B5,C2:C5,"<>DONE")', 4], ['SUM(\'My notes\'!A1:A2)', 30],
-    ['IF(B2>2,"yes","no")', 'yes'], ['IFERROR(1/0,"none")', 'none'], ['AND(A2="INFRA",LEN(B4)=0)', true], ['ROUND(2.345,2)', 2.35], ['A2&B2&TRUE', 'Infra3TRUE'],
+    ['IF(B2>2,"yes","no")', 'yes'], ['IFERROR(1/0,"none")', 'none'], ['AND(A2="INFRA",LEN(B4)=0)', true], ['ROUND(1.005,2)', 1.01], ['A2&B2&TRUE', 'Infra3TRUE'],
   ]) assert.strictEqual(result(text), want, text);
   // A condition is written for its first cell, and moves along with each one.
   assert.strictEqual(result('C2="DONE"', { down: 1 }), false);
@@ -39,4 +39,4 @@ const assert = require('assert');
   const sheet = await ask({ id: 2, sheet: 0 });
   assert.deepStrictEqual(sheet.value?.rows, [['5', '6', '11', '50.0%']], sheet.error);
   console.log('ok - formulas saved without results are worked out, or left alone');
-})().catch((e) => { console.error(e); process.exit(1); });
+})();

@@ -26,6 +26,7 @@ const text = 'It is the study of vector spaces.';
 const said = await speaker.say(text, 'bf_emma');
 assert.deepStrictEqual(said.words.map(([from, to]) => text.slice(from, to)), ['It', 'is', 'the', 'study', 'of', 'vector', 'spaces']);
 said.words.forEach(([, , start, end], i, all) => assert(start < end && (!i || start >= all[i - 1][3] - 1e-9), 'words follow one another'));
+assert(said.words.at(-1)[3] <= said.samples.length / 24000, 'and end before the sound does');
 assert(said.samples.every((x) => Math.abs(x) <= 1) && said.samples.some((x) => Math.abs(x) > 0.2), 'there is sound');
 assert.strictEqual(await speaker.say('—', 'af_heart').then((s) => s?.words.length || 0), 0);
 

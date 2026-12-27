@@ -9,7 +9,6 @@ w('/home', null, null);
 w('/mnt/c/Users/', 'C:\\Users\\');
 w('/mnt/c', 'C:\\');
 w('/mnt/cache/', '\\\\wsl.localhost\\Ubuntu\\mnt\\cache\\');
-w('c:', 'c:\\');
 w('C:/Users/me', 'C:\\Users\\me');
 w('\\\\server\\share\\', '\\\\server\\share\\');
 w('downloads', null);

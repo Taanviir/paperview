@@ -132,6 +132,8 @@ const { keepHistory } = require('../src/history/store.js');
     await h.tidy();
     assert(h.size() <= 250);
     assert.deepStrictEqual(await kept(h, 'big.md'), []);
+    put('c.md', 'changed');
+    assert.deepStrictEqual(await kept(h, 'c.md'), ['overwritten']);
     put('other.md', 'changed');
     assert.strictEqual((await kept(h, 'other.md')).length, 1);
 
@@ -142,4 +144,4 @@ const { keepHistory } = require('../src/history/store.js');
     fs.rmSync(base, { recursive: true, force: true });
   }
   console.log('ok - earlier versions of files are kept, given back and tidied away');
-})().catch((e) => { console.error(e); process.exit(1); });
+})();

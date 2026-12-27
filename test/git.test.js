@@ -69,16 +69,18 @@ const { leadsToShare, repoOf, changesIn, contentOf } = require('../src/git.js');
     assert.equal(await leadsToShare(linked), false);
     fs.rmSync(linked, { recursive: true });
 
-    // A repository from anywhere can name programs for Git to run. Plain Git runs these two.
+    // A repository from anywhere can name programs for Git to run. Plain Git runs each of these.
     const ran = path.join(dir, '.git', 'ran');
     git('config', 'core.fsmonitor', `touch '${ran}-monitor'; false`);
     git('config', 'filter.bad = name.clean', `touch '${ran}-filter'; cat`);
     git('config', 'filter.trap.clean', `touch '${ran}-filter'; cat`);
-    put('.gitattributes', '*.txt filter=trap\n');
+    git('config', 'filter.other.process', `touch '${ran}-process'; cat`);
+    put('.gitattributes', '*.txt filter=trap\nits* filter=other\n');
     put('same.txt', 'same.txt as it was\n'.repeat(5));  // a new time, so Git reads it again
+    put('its new name.txt', 'moved.txt as it was\n'.repeat(5));
     execFileSync('git', ['--no-optional-locks', 'status'], { cwd: dir, stdio: 'ignore' });
     const left = () => fs.readdirSync(path.join(dir, '.git')).filter((n) => n.startsWith('ran-'));
-    assert.deepEqual(left().sort(), ['ran-filter', 'ran-monitor'], 'the trap works on plain Git');
+    assert.deepEqual(left().sort(), ['ran-filter', 'ran-monitor', 'ran-process'], 'the trap works on plain Git');
     left().forEach((n) => fs.unlinkSync(path.join(dir, '.git', n)));
     assert((await changesIn(dir)).files.length > 5);
     assert.deepEqual(left(), [], 'nothing the repository names is run');
@@ -86,4 +88,4 @@ const { leadsToShare, repoOf, changesIn, contentOf } = require('../src/git.js');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-})().catch((e) => { console.error(e); process.exit(1); });
+})();
