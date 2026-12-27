@@ -34,7 +34,7 @@ class View {
 
 const electron = filled({
   app: filled(Object.assign(new EventEmitter(), { userData: '', isPackaged: false, getPath: () => electron.app.userData, getVersion: () => '1.0.0', getName: () => 'Paperview', whenReady: async () => {}, requestSingleInstanceLock: () => true })),
-  dialog: { answer: 0, asked: [], async showMessageBox(_w, o) { this.asked.push(o.message); return { response: this.answer }; } },
+  dialog: { answer: 0, asked: [], saveTo: null, async showSaveDialog() { return { canceled: !this.saveTo, filePath: this.saveTo }; }, async showMessageBox(_w, o) { this.asked.push(o.message); return { response: this.answer }; } },
   ipcMain: filled({ handle: (channel, fn) => handlers.set(channel, fn) }),
   session: filled({
     fromPartition(name) {

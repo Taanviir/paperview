@@ -23,6 +23,9 @@ let backups = null;
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const plain = (e) => (['EACCES', 'EPERM', 'EROFS'].includes(e.code) ? `${process.platform === 'win32' ? 'Windows' : 'Linux'} doesn't allow changing this file. It may be read-only or in use.` : e.message);
 
+const whyNot = (e) => (e.code === 'ENOENT' ? 'It\'s no longer there.' : plain(e));
+const OUTSIDE = 'Paperview can only open files in folders you opened.';
+
 async function read(p) {
   const st = await fs.stat(p);
   if (st.size > EDIT_LIMIT) throw new Error('Files over 2 MB can\'t be edited here.');
@@ -73,7 +76,7 @@ function setupEditor({ reaches, dropped }) {
   // line: where it starts, for a file read from there.
   fromPage('edit-open', async (p, line) => {
     if (files.has(p)) return { dirty: dirty.has(p) };
-    if (!(await reaches(p))) return { problem: 'Paperview can only open files in folders you opened.' };
+    if (!(await reaches(p))) return { problem: OUTSIDE };
     try {
       const { text, file } = await read(p);
       await createView();
@@ -85,11 +88,35 @@ function setupEditor({ reaches, dropped }) {
       else if (left) backups.drop(p);
       return { dirty: dirty.has(p) };
     } catch (e) {
-      return { problem: e.code === 'ENOENT' ? 'It\'s no longer there.' : plain(e) };
+      return { problem: whyNot(e) };
     }
   });
   // The files with edits a crash left behind.
   fromPage('edit-unsaved', () => backups.list());
+  // What becomes of those whose file can't be opened, which would otherwise come up at every start. Returns
+  // what went wrong, if anything.
+  fromPage('edit-left', async (p) => {
+    const left = await backups.read(p);
+    const why = left && (await reaches(p) ? await read(p).then(() => null, whyNot) : OUTSIDE);
+    if (!why) return null;
+    const name = path.basename(p);
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'question', buttons: ['Save a copy…', 'Delete', 'Not now'], defaultId: 0, cancelId: 2, noLink: true,
+      message: `"${name}" can't be opened, and has changes you didn't save.`, detail: `${why} Delete removes only your changes.`,
+    });
+    if (response === 2) return null;
+    if (response === 0) {
+      const { canceled, filePath } = await dialog.showSaveDialog(win, { defaultPath: p });
+      if (canceled) return null;
+      try {
+        await fs.writeFile(filePath, (left.format && encode(left.text, left.format)) || left.text);
+      } catch (e) {
+        return `Your changes to "${name}" couldn't be saved: ${plain(e)}`;
+      }
+    }
+    await backups.drop(p);
+    return null;
+  });
   // p: the file to show, or null for none, when the main page has something to show there.
   fromPage('edit-show', async (p, focus) => {
     if (!view) return;
@@ -163,7 +190,7 @@ function setupEditor({ reaches, dropped }) {
     tell('edit-dirty', p, on);
   });
   // unsettled: whether the user has yet to choose between these edits and another program's. It's asked again then.
-  fromEditor('editor-backup', (p, text, unsettled) => files.has(p) && dirty.has(p) && typeof text === 'string' ? backups.keep(p, text, unsettled ? null : files.get(p).hash) : null);
+  fromEditor('editor-backup', (p, text, unsettled) => files.has(p) && dirty.has(p) && typeof text === 'string' ? backups.keep(p, text, unsettled ? null : files.get(p).hash, files.get(p).format) : null);
   fromEditor('editor-text', (p, text) => tell('edit-text', p, text));
   fromEditor('editor-scroll', (p, at) => tell('edit-scroll', p, at));
   // A shortcut the editor has no use for, such as Ctrl+P, goes to the main page.

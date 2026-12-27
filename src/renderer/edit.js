@@ -58,15 +58,16 @@ async function recoverEdits(said = '') {
   const back = [], stuck = [];
   for (const path of await window.api.editUnsaved()) {
     const { problem, dirty } = await window.api.editOpen(path);
-    if (problem) { stuck.push(`"${baseName(path)}" has unsaved changes, but can't be opened: ${problem}`); continue; }
+    if (problem) { stuck.push(await window.api.editLeft(path)); continue; }
     if (!edit.files.has(path)) edit.files.set(path, { dirty });
     back.push(path);
   }
-  if (!back.length) return void (said || stuck.length ? toast([said, ...stuck].filter(Boolean).join(' '), stuck.length ? 9000 : 7000) : null);
+  const wrong = stuck.filter(Boolean).join(' ');
+  if (!back.length) return void (said || wrong ? toast(`${said} ${wrong}`.trim(), 7000) : null);
   if (state.path === back[0]) syncEditor();
   else await openAndList(back[0]);
   markUnsaved();
-  toast(`${said || 'Paperview closed without saving.'} Your changes to ${back.length === 1 ? `"${baseName(back[0])}"` : `${back.length} files`} are back. Press Ctrl+S to keep them.${back.length > 1 ? ' Ctrl+P lists the others.' : ''} ${stuck.join(' ')}`.trim(), 9000);
+  toast(`${said || 'Paperview closed without saving.'} Your changes to ${back.length === 1 ? `"${baseName(back[0])}"` : `${back.length} files`} are back. Press Ctrl+S to keep them.${back.length > 1 ? ' Ctrl+P lists the others.' : ''} ${wrong}`.trim(), 9000);
 }
 
 // Back to reading. Asks about unsaved changes; false if the user goes on editing.

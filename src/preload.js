@@ -83,6 +83,7 @@ const api = {
   onWebKey: (fn) => ipcRenderer.on('web-key', (_e, key) => fn(key)),
   editOpen: call('edit-open'),
   editUnsaved: call('edit-unsaved'),
+  editLeft: call('edit-left'),
   editShow: call('edit-show'),
   editStill: call('edit-still'),
   editBounds: call('edit-bounds'),

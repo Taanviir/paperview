@@ -77,6 +77,39 @@ async function edit(win, p) {
     assert.deepStrictEqual(await main(start().win, 'edit-open', p), { problem: 'It\'s no longer there.' });
   }
 
+  // Edits whose file is gone: kept until the user saves a copy or deletes them.
+  {
+    const { dialog } = electron, p = at('gone.txt'), copy = at('copy.txt');
+    // Paperview as it starts after such a crash.
+    const leave = async () => {
+      const { win } = start(), { page } = await edit(win, write('gone.txt', 'one\r\n'));
+      await page.ask('editor-dirty', p, true);
+      await page.ask('editor-backup', p, 'mine\nmore\n');
+      fs.rmSync(p);
+      return start().win;
+    };
+    let win = await leave();
+    const settle = (answer, saveTo = null) => { Object.assign(dialog, { answer, saveTo }); return main(win, 'edit-left', p); };
+    const left = () => main(win, 'edit-unsaved');
+    assert.strictEqual(await settle(2), null);
+    assert.strictEqual(await settle(0), null, 'no name was picked');
+    assert.match(await settle(0, at('no such folder/copy.txt')), /couldn't be saved/);
+    assert.deepStrictEqual(await left(), [p], 'still kept');
+    assert.strictEqual(await settle(0, copy), null);
+    assert.deepStrictEqual([fs.readFileSync(copy, 'utf8'), await left()], ['mine\r\nmore\r\n', []], 'with the line endings the file had');
+    win = await leave();
+    await settle(1);
+    assert.deepStrictEqual(await left(), []);
+    win = await leave();
+    write('gone.txt', 'back');
+    const asked = dialog.asked.length;
+    await settle(1);
+    assert.deepStrictEqual([dialog.asked.length, await left()], [asked, [p]], 'not asked about one that can be opened');
+    fs.rmSync(p);
+    await settle(1);
+    Object.assign(dialog, { answer: 0, saveTo: null, asked: [] });
+  }
+
   // UTF-8, once chosen, stays, also for a file another program touched meanwhile.
   {
     const { win } = start(), p = write('c.txt', Buffer.from('caf\xe9\n', 'latin1'));

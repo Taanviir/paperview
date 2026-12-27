@@ -2795,7 +2795,8 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await main.until("edit.files.size === 1 && unsaved(state.path) && editActive()", 'the editor again');
       const again = await pageAt(/editor\/index\.html/);
       await again.until("document.querySelector('.cm-content')?.textContent.includes('Typed before it stopped.')", 'the text');
-      await main.until("(({ textContent: t }) => t.includes('\"fresh.md\" are back') && t.includes('\"gone.md\" has unsaved changes'))(document.getElementById('toast'))", 'word of both files');
+      await main.until("document.getElementById('toast').textContent.includes('\"fresh.md\" are back')", 'word of the one that is back');
+      assert.deepEqual(asked.splice(0), ['"gone.md" can\'t be opened, and has changes you didn\'t save.']);
       await copies.drop(gone);
       forgive();
     },
