@@ -423,12 +423,34 @@ pub fn Files.find(f: Files, name: str) -> Option<u64> {
 pub fn Files.part(f: Files, name: str) -> Vec<u8> {
     if name.len() == 0 { return [] }
     let .Some(i) = f.find(name) else { return [] }
-    let raw = (try f.zip.bytes_at(i, zip_options())).ok() ?? []
-    if raw.len() >= 2 && (raw[0] == 0xFF && raw[1] == 0xFE || raw[0] == 0xFE && raw[1] == 0xFF) { return from_utf16(raw.view_of()[2..], raw[0] == 0xFE) }
+    (try f.zip.bytes_at(i, zip_options())).ok() ?? []
+}
+
+/// An XML part's bytes, in UTF-8 whatever the file has.
+pub fn Files.xml(f: Files, name: str) -> Vec<u8> {
+    let raw = f.part(name)
+    if raw.len() >= 2 && (raw[0] == 0xFF && raw[1] == 0xFE || raw[0] == 0xFE && raw[1] == 0xFF) { return says_utf8(from_utf16(raw.view_of()[2..], raw[0] == 0xFE)) }
     raw
 }
 
-pub fn Files.tree(f: Files, name: str) -> Tree { read_tree(f.part(name)) }
+pub fn Files.tree(f: Files, name: str) -> Tree { read_tree(f.xml(name)) }
+
+/// The same with the encoding its first line names made UTF-8.
+priv fn says_utf8(move s: Vec<u8>) -> Vec<u8> {
+    if !std.bytes.starts_with(s, b"<?xml") { return s }
+    let end = std.bytes.find(s, 0, s.len(), b"?>")
+    let at = std.bytes.find(s, 0, end, b"encoding")
+    let from = at
+    while from < end && s[from] != '"' && s[from] != '\'' { from += 1 }
+    let to = from + 1
+    while to < end && s[to] != s[from] { to += 1 }
+    if to >= end { return s }
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    out.push_bytes(s.view_of()[..from + 1])
+    out.push_str("UTF-8")
+    out.push_bytes(s.view_of()[to..])
+    std.bytes.Bytes.into_vec(move out)
+}
 
 priv fn from_utf16(s: [u8], big: bool) -> Vec<u8> {
     let out = Vec.with_capacity<u8>(s.len())

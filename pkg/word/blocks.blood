@@ -59,6 +59,8 @@ pub struct Paragraph {
     /// Nothing but a section's end.
     hollow: bool = false
     borders: Vec<RunBorder> = []
+    /// How its list stood before it was counted.
+    counted: Option<Tally> = .None
 }
 
 /// A box around some of the text.
@@ -208,8 +210,11 @@ priv fn read_blocks_into(src: Source, story: Story, id: u32, around: Around, mut
 priv fn read_block(src: Source, story: Story, c: u32, around: Around, mut shelf: Shelf, mut out: Vec<Block>, mut held: Option<Paragraph>) needs { layout.FontFiles } {
     let t: view Tree = story.tree
     if t.is(c, "p") {
+        let was = std.mem.take(mut held)
+        // Text that goes on in this paragraph is no item of its own.
+        if was is .Some(h) { if h.counted is .Some(n) { shelf.counters.back(n) } }
         let p = read_paragraph(src, story, c, around, mut shelf)
-        if std.mem.take(mut held) is .Some(h) { p = joined(h, move p) }
+        if was is .Some(h) { p = joined(h, move p) }
         let mark = t.path(c, "pPr/rPr")
         let gone = t.child(mark, "del") != 0 || t.child(mark, "moveFrom") != 0
         if gone && p.ends.is_none() { held = .Some(move p) }
@@ -218,6 +223,7 @@ priv fn read_block(src: Source, story: Story, c: u32, around: Around, mut shelf:
         return
     }
     if t.is(c, "tbl") {
+        let_out(mut held, mut shelf, mut out)
         let table = read_table(src, story, c, around, mut shelf)
         if table.rows.len() > 0 { out.push(.Table(move table)) }
         return
@@ -235,6 +241,7 @@ priv fn read_block(src: Source, story: Story, c: u32, around: Around, mut shelf:
         return
     }
     if t.is(c, "oMathPara") || t.is(c, "oMath") {
+        let_out(mut held, mut shelf, mut out)
         let b = Builder { base: around.run.clone() }
         read_math(src, t, c, 0, mut b)
         out.push(.Para(Paragraph { text: move b.para, marks: move b.marks }))
@@ -258,24 +265,74 @@ priv fn hides(story: Story, id: u32, p: Paragraph) -> bool {
 
 priv fn piece_len(p: layout.Piece) -> u64 { match p { .Text { text, .. } => text.len(), _ => 3 } }
 
-/// The first paragraph's content in front of the second's, with the second's formatting.
-priv fn joined(a: Paragraph, move b: Paragraph) -> Paragraph {
+/// What does not go on in a paragraph has nothing to join, so a held one that shows something gets
+/// its place here.
+priv fn let_out(mut held: Option<Paragraph>, mut shelf: Shelf, mut out: Vec<Block>) {
+    let .Some(h) = std.mem.take(mut held) else { return }
+    let bare = without_label(h)
+    let shows = text_len(bare.text) > 0 || (for m in bare.marks { if !(m.what is .Hint) { break true } } else { false })
+    if shows {
+        out.push(.Para(h.clone()))
+        return
+    }
+    if h.counted is .Some(n) { shelf.counters.back(n) }
+    held = .Some(move bare)
+}
+
+priv fn label_pieces(p: Paragraph) -> u64 {
+    let at: u64 = 0
+    let n: u64 = 0
+    while n < p.text.pieces.len() && at < p.label.to_u64() {
+        at += piece_len(p.text.pieces[n])
+        n += 1
+    }
+    n
+}
+
+priv fn without_label(p: Paragraph) -> Paragraph {
+    let out = p.clone()
+    let n = label_pieces(p)
+    let pieces: Vec<layout.Piece> = []
+    for i in n..p.text.pieces.len() { pieces.push(p.text.pieces[i].clone()) }
+    out.text.pieces = move pieces
+    for m in mut out.marks {
+        m.what = later(m.what, 0, n.to_u32())
+        m.at = if m.at > p.label { m.at - p.label } else { 0 }
+    }
+    for b in mut out.borders {
+        b.from -= p.label
+        b.to -= p.label
+    }
+    out.label = 0
+    out.counted = .None
+    out
+}
+
+/// A mark after some pieces went in front of its own and others away.
+priv fn later(w: What, more: u32, less: u32) -> What { match w { .Number { piece, kind, form } => What.Number { piece: piece + more - less, kind, form }, _ => w } }
+
+/// The first paragraph's content in front of the second's, with the second's formatting and label.
+priv fn joined(first: Paragraph, move b: Paragraph) -> Paragraph {
+    let a = without_label(first)
     let out = move b
     let b_number = out.number
-    let had: u64 = 0
-    for p in a.text.pieces { had += piece_len(p) }
+    let had = text_len(a.text)
     let count = a.text.pieces.len().to_u32()
-    let pieces = a.text.pieces.clone()
-    for p in out.text.pieces { pieces.push(p.clone()) }
+    let label = label_pieces(out)
+    let pieces: Vec<layout.Piece> = []
+    for i in 0..label { pieces.push(out.text.pieces[i].clone()) }
+    for p in a.text.pieces { pieces.push(p.clone()) }
+    for i in label..out.text.pieces.len() { pieces.push(out.text.pieces[i].clone()) }
     out.text.pieces = move pieces
-    let marks = a.marks.clone()
-    for m in out.marks {
-        let what = match m.what { .Number { piece, kind, form } => What.Number { piece: piece + count, kind, form }, _ => m.what }
-        marks.push(Mark { at: m.at + had.to_u32(), what })
-    }
+    let marks: Vec<Mark> = []
+    for m in a.marks { marks.push(Mark { at: m.at + out.label, what: later(m.what, label.to_u32(), 0) }) }
+    for m in out.marks { marks.push(Mark { at: m.at + had, what: later(m.what, count, 0) }) }
     out.marks = move marks
+    let borders: Vec<RunBorder> = []
+    for r in a.borders { borders.push(RunBorder { from: r.from + out.label, to: r.to + out.label, ..r }) }
+    for r in out.borders { borders.push(RunBorder { from: r.from + had, to: r.to + had, ..r }) }
+    out.borders = move borders
     out.number = either(a.number, b_number)
-    if count > 0 { out.label = a.label }
     out
 }
 
@@ -788,6 +845,7 @@ priv fn read_paragraph(src: Source, story: Story, id: u32, around: Around, mut s
         listed = add_label(src, t, ppr, num, level, mut shelf, mut b)
     }
     let label = b.len.to_u32()
+    let counted: Option<Tally> = if listed { shelf.counters.last } else { .None }
     read_inline(src, story, id, 0, mut shelf, mut b)
 
     let mark = look_of_run(run_props(src, t, t.child(ppr, "rPr"), b.base), behind, "")
@@ -819,6 +877,7 @@ priv fn read_paragraph(src: Source, story: Story, id: u32, around: Around, mut s
         no_numbers: p.no_numbers ?? false
         end_tabs: move b.end_tabs
         borders: move b.borders
+        counted
     }
     if out.before_auto { out.before = if listed { 0.0 } else { AUTO_SPACE } }
     if out.after_auto { out.after = if listed { 0.0 } else { AUTO_SPACE } }

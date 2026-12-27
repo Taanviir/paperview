@@ -113,3 +113,18 @@ test "on a page with only the end of a paragraph, the item hangs from that end" 
         assert seen
     }
 }
+
+test "a text in UTF-16 is written back as the UTF-8 it says it is" {
+    let xml = body_xml().replace("UTF-8", "UTF-16")
+    let wide: Vec<u8> = [0xFF, 0xFE]
+    for c in xml.chars() {
+        let v: u32 = c
+        wide.push(v.to_u8())
+        wide.push(0)
+    }
+    let z = zip.Archive.from_bytes(package("word/document.xml", "")?)?
+    let _ = z.remove("word/document.xml")
+    z.put("word/document.xml", wide, .Deflated)?
+    let out = text_in(stamp(z.to_bytes(), [picture(0, 0.0, 0.0, 10.0, 10.0)])?, "word/document.xml")
+    assert out.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>") && out.contains("wp:anchor")
+}

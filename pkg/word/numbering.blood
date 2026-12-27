@@ -124,7 +124,17 @@ pub fn Numbering.level_for_style(n: Numbering, num: i64, style: str) -> Option<u
 }
 
 /// How far each list has counted. Lists made from one definition count together.
-pub struct Counters { counts: Map<u64, [i64; 9]> = Map.new<u64, [i64; 9]>(), begun: Set<i64> = Set.new<i64>() }
+pub struct Counters { counts: Map<u64, [i64; 9]> = Map.new<u64, [i64; 9]>(), begun: Set<i64> = Set.new<i64>(), last: Option<Tally> = .None }
+
+/// How a list stood before an item, and what that item was the first to start over.
+@derive(Copy)
+pub struct Tally { base: u64, row: [i64; 9], began: Option<i64> }
+
+/// Takes an item back.
+pub fn Counters.back(mut c: Counters, t: Tally) {
+    c.counts.insert(t.base, t.row)
+    if t.began is .Some(key) { let _ = c.begun.remove(key) }
+}
 
 priv const UNUSED: i64 = std.i64.MIN
 
@@ -134,11 +144,16 @@ pub fn Counters.next(mut c: Counters, n: Numbering, num: i64, level: u32) -> str
     let base = n.nums[at].base
     let k = level.to_u64()
     let row: [i64; 9] = c.counts.lookup(base) ?? [UNUSED, UNUSED, UNUSED, UNUSED, UNUSED, UNUSED, UNUSED, UNUSED, UNUSED]
+    let was = Tally { base, row, began: .None }
     let first: i64 = match n.level(num, level) { .Some(l) => n.levels[l].start, .None => 1 }
     for o in n.nums[at].overrides {
         if o.level == level && o.start.is_some() {
             first = o.start ?? first
-            if c.begun.insert(num * 16 + level.to_i64()) { row[k] = UNUSED }
+            let key = num * 16 + level.to_i64()
+            if c.begun.insert(key) {
+                row[k] = UNUSED
+                was.began = .Some(key)
+            }
         }
     }
     row[k] = if row[k] == UNUSED { first } else { row[k] + 1 }
@@ -148,6 +163,7 @@ pub fn Counters.next(mut c: Counters, n: Numbering, num: i64, level: u32) -> str
         if over { row[d] = UNUSED }
     }
     c.counts.insert(base, row)
+    c.last = .Some(was)
     let .Some(at) = n.level(num, level) else { return "" }
     label_of(n, num, level, n.levels[at], row)
 }
@@ -244,6 +260,7 @@ priv fn capital(s: str) -> str { if s.len() == 0 { "" } else { "${std.text.upper
 
 priv const DIGITS: [str; 10] = ["〇", "一", "二", "三", "四", "五", "六", "七", "八", "九"]
 priv const FORMAL: [str; 10] = ["零", "壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖"]
+priv const HANGUL: [str; 10] = ["영", "일", "이", "삼", "사", "오", "육", "칠", "팔", "구"]
 
 /// 23 as 二十三. `zero` stands where places are skipped.
 priv fn chinese(n: i64, digits: [str; 10], units: [str; 4], ten_thousand: str, zero: str, drop_one: bool) -> str {
@@ -251,7 +268,7 @@ priv fn chinese(n: i64, digits: [str; 10], units: [str; 4], ten_thousand: str, z
     if n >= 10_000 {
         let rest = n % 10_000
         let gap = if rest > 0 && rest < 1000 { zero.clone() } else { "" }
-        return "${chinese(n / 10_000, digits, units, ten_thousand, zero, drop_one)}$ten_thousand$gap${if rest > 0 { chinese(rest, digits, units, ten_thousand, zero, false) } else { "" }}"
+        return "${chinese(n / 10_000, digits, units, ten_thousand, zero, drop_one)}$ten_thousand$gap${if rest > 0 { chinese(rest, digits, units, ten_thousand, zero, drop_one && zero.len() == 0) } else { "" }}"
     }
     let out = ""
     let skipped = false
@@ -263,7 +280,7 @@ priv fn chinese(n: i64, digits: [str; 10], units: [str; 4], ten_thousand: str, z
             if skipped { out.push(zero) }
             skipped = false
             let u = units[3 - i]
-            if !(drop_one && d == 1 && place == 10 && out.len() == 0) && !(place > 1 && d == 1 && zero.len() == 0) { out.push(digits[d.to_u64()]) }
+            if !(drop_one && d == 1 && place == 10 && out.len() == 0) && !(drop_one && place > 1 && d == 1 && zero.len() == 0) { out.push(digits[d.to_u64()]) }
             out.push(u)
         }
         place /= 10
@@ -329,7 +346,8 @@ priv fn written(n: i64, format: str) -> str {
     if format == "chineseLegalSimplified" { return chinese(n, FORMAL, ["", "拾", "佰", "仟"], "万", "零", false) }
     if format == "ideographLegalTraditional" { return chinese(n, ["零", "壹", "貳", "參", "肆", "伍", "陸", "柒", "捌", "玖"], ["", "拾", "佰", "仟"], "萬", "零", false) }
     if format == "japaneseLegal" { return chinese(n, ["零", "壱", "弐", "参", "四", "伍", "六", "七", "八", "九"], ["", "拾", "百", "阡"], "萬", "", false) }
-    if format == "koreanCounting" || format == "koreanDigital" { return each_digit(n, ["영", "일", "이", "삼", "사", "오", "육", "칠", "팔", "구"]) }
+    if format == "koreanCounting" { return chinese(n, HANGUL, ["", "십", "백", "천"], "만", "", true) }
+    if format == "koreanDigital" { return each_digit(n, HANGUL) }
     if format == "ideographTraditional" { return letters_of(n, "甲乙丙丁戊己庚辛壬癸") }
     if format == "ideographZodiac" { return letters_of(n, "子丑寅卯辰巳午未申酉戌亥") }
     if format == "ideographEnclosedCircle" { return if n >= 1 && n <= 10 { std.text.from_scalar(0x3280 + n.to_u32() - 1) } else { "$n" } }
@@ -372,4 +390,11 @@ test "levels start over under a new parent, and lists made from one definition c
     assert c.next(n, 2, 0) == "VI."
     assert c.next(n, 1, 0) == "VII."
     assert c.next(n, 9, 0) == ""
+}
+
+test "Japanese legal and Korean numbers are counted out" {
+    assert written(10, "japaneseLegal") == "壱拾" && written(100, "japaneseLegal") == "壱百"
+    assert written(111, "japaneseCounting") == "百十一" && written(11000, "japaneseCounting") == "一万千"
+    assert written(10, "koreanCounting") == "십" && written(21, "koreanCounting") == "이십일" && written(10, "koreanDigital") == "일영"
+    assert written(110, "chineseCounting") == "一百一十"
 }

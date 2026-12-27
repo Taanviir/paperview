@@ -22,7 +22,7 @@ priv fn needs_brackets(t: Tree, id: u32) -> bool {
     let end = t.at(id).end
     let i = id + 1
     while i.to_u64() < t.nodes.len() && t.at(i).from < end {
-        if t.is(i, "t") { n += t.text(i).len() }
+        if t.is(i, "t") { for _ in t.text(i).chars() { n += 1 } }
         if t.is(i, "f") || t.is(i, "rad") { return true }
         i += 1
     }
@@ -54,10 +54,14 @@ priv fn math_in(src: Source, t: Tree, id: u32, depth: u32, script: layout.Script
             math_part(src, t, num, depth, script, needs_brackets(t, num), mut b)
             math_say(mut b, "/", script, true)
             math_part(src, t, den, depth, script, needs_brackets(t, den), mut b)
-        } else if t.is(c, "sSup") || t.is(c, "sSub") || t.is(c, "sSubSup") || t.is(c, "sPre") {
+        } else if t.is(c, "sSup") || t.is(c, "sSub") || t.is(c, "sSubSup") {
             math_in(src, t, t.child(c, "e"), depth + 1, script, mut b)
             math_in(src, t, t.child(c, "sub"), depth + 1, .Sub, mut b)
             math_in(src, t, t.child(c, "sup"), depth + 1, .Super, mut b)
+        } else if t.is(c, "sPre") {
+            math_in(src, t, t.child(c, "sub"), depth + 1, .Sub, mut b)
+            math_in(src, t, t.child(c, "sup"), depth + 1, .Super, mut b)
+            math_in(src, t, t.child(c, "e"), depth + 1, script, mut b)
         } else if t.is(c, "rad") {
             let deg = t.child(c, "deg")
             if t.at(deg).child != 0 { math_in(src, t, deg, depth + 1, .Super, mut b) }

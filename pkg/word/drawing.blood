@@ -413,10 +413,10 @@ priv fn read_fill(t: Tree, id: u32, th: Theme, own: svg.Rgba8, w: f64, h: f64) -
         stops.sort_by { a, b => if a.at < b.at { Ordering.Less } else if a.at > b.at { Ordering.Greater } else { Ordering.Equal } }
         let path = t.child(id, "path")
         if path != 0 {
-            let r = std.f64.hypot(w, h) / 2.0
             let f = t.child(path, "fillToRect")
             let cx = w * (share(t, f, "l") + 1.0 - share(t, f, "r")) / 2.0
             let cy = h * (share(t, f, "t") + 1.0 - share(t, f, "b")) / 2.0
+            let r = std.f64.hypot(std.f64.max(cx, w - cx), std.f64.max(cy, h - cy))
             return .Some(.Radial { x0: cx, y0: cy, r0: 0.0, x1: cx, y1: cy, r1: r, stops: move stops, extend_start: true, extend_end: true, m: page.identity() })
         }
         let turn = (t.num(t.child(id, "lin"), "ang") ?? 0.0) / 60_000.0 * std.f64.PI / 180.0
@@ -453,13 +453,15 @@ priv fn read_pen(t: Tree, id: u32, th: Theme, own: svg.Rgba8, move base: Option<
 }
 
 priv fn dashes(name: [u8], w: f64) -> Vec<f64> {
-    let k: Vec<f64> = if std.bytes.eq(name, b"dot") || std.bytes.eq(name, b"sysDot") || std.bytes.eq(name, b"1 1") { [1.0, 1.0] }
+    let k: Vec<f64> = if std.bytes.eq(name, b"dot") { [1.0, 3.0] }
+        else if std.bytes.eq(name, b"sysDot") || std.bytes.eq(name, b"1 1") { [1.0, 1.0] }
         else if std.bytes.eq(name, b"lgDash") || std.bytes.eq(name, b"longdash") { [8.0, 3.0] }
         else if std.bytes.eq(name, b"dashDot") || std.bytes.eq(name, b"dashdot") { [4.0, 3.0, 1.0, 3.0] }
         else if std.bytes.eq(name, b"lgDashDot") || std.bytes.eq(name, b"longdashdot") { [8.0, 3.0, 1.0, 3.0] }
         else if std.bytes.eq(name, b"lgDashDotDot") || std.bytes.eq(name, b"longdashdotdot") { [8.0, 3.0, 1.0, 3.0, 1.0, 3.0] }
         else if std.bytes.eq(name, b"sysDash") || std.bytes.eq(name, b"3 1") { [3.0, 1.0] }
         else if std.bytes.eq(name, b"sysDashDot") { [3.0, 1.0, 1.0, 1.0] }
+        else if std.bytes.eq(name, b"sysDashDotDot") { [3.0, 1.0, 1.0, 1.0, 1.0, 1.0] }
         else { [4.0, 3.0] }
     for x in mut k { x *= std.f64.max(w, 0.5) }
     k
@@ -566,4 +568,18 @@ priv fn read_art_text(t: Tree, id: u32, th: Theme, around: Around, mut out: Vec<
         }
         c = t.at(c).next
     }
+}
+
+test "a round gradient reaches the farthest corner" {
+    for want in [("r=\"100000\" b=\"100000\"", 50.0f64), ("l=\"50000\" t=\"50000\" r=\"50000\" b=\"50000\"", 25.0)] {
+        let xml = "<a:gradFill><a:gsLst><a:gs pos=\"0\"><a:srgbClr val=\"FF0000\"/></a:gs><a:gs pos=\"100000\"><a:srgbClr val=\"0000FF\"/></a:gs></a:gsLst><a:path path=\"circle\"><a:fillToRect ${want.0}/></a:path></a:gradFill>"
+        let t = read_tree(std.bytes.of_str(xml))
+        let got: f64 = if read_fill(t, t.top(), Theme {}, BLACK, 40.0, 30.0) is .Some(.Radial { r1, .. }) { r1 } else { 0.0 }
+        assert (got - want.1).abs() < 0.001
+    }
+}
+
+test "dashes have the lengths their names stand for" {
+    assert dashes(b"dot", 2.0) == [2.0, 6.0] && dashes(b"sysDot", 2.0) == [2.0, 2.0]
+    assert dashes(b"sysDashDotDot", 1.0) == [3.0, 1.0, 1.0, 1.0, 1.0, 1.0]
 }

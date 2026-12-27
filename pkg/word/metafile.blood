@@ -15,7 +15,7 @@ priv struct Pose {
     view_size: (f64, f64)
     pen: Pencil = Pencil {}
     brush: Option<svg.Rgba8> = .Some(WHITE)
-    height: f64 = 12.0
+    height: f64 = -12.0
     bold: bool = false
     italic: bool = false
     turn: f64 = 0.0
@@ -33,6 +33,8 @@ priv struct Player {
     saved: Vec<Pose> = []
     saves: Vec<u64> = []
     tools: Vec<Tool> = []
+    /// Places in `tools` that are free again.
+    spare: std.BTreeSet<u64> = std.BTreeSet.new<u64>()
     /// Takes the device's space to the picture's box.
     fit: page.Matrix = page.Matrix {}
     path: Option<Vec<svg.PathCmd>> = .None
@@ -188,13 +190,14 @@ priv fn put_text(mut p: Player, text: str, x: f64, y: f64) {
     if text.trim().len() == 0 || p.texts.len() > 20_000 { return }
     let m = matrix_of(p)
     let at = page.apply(m, x, y)
-    let size = std.f64.clamp(p.pose.height.abs() * std.f64.hypot(m.c, m.d), 1.0, 400.0)
+    // A height below nought counts letters without the space above them, one above it counts both.
+    let tall = if p.pose.height > 0.0 { p.pose.height * 0.85 } else { 0.0 - p.pose.height }
+    let size = std.f64.clamp(tall * std.f64.hypot(m.c, m.d), 1.0, 400.0)
     let para = Paragraph { widow: false }
     let side = p.pose.align & 6
     para.text.align = if side == 6 { .Center } else if side == 2 { .End } else { .Start }
     para.text.text(text, layout.Style { family: p.pose.family.clone(), size, bold: p.pose.bold, italic: p.pose.italic, color: p.pose.ink })
     let wide: f64 = 1000.0
-    // A height below nought counts letters without the space above them.
     let up = if p.pose.align & 24 == 24 { size * 0.93 } else if p.pose.align & 8 != 0 { size * 1.15 } else { 0.0 }
     let left = if side == 6 { wide / 2.0 } else if side == 2 { wide } else { 0.0 }
     let (sin, cos) = std.f64.sin_cos((0.0 - p.pose.turn) * std.f64.PI / 180.0)
@@ -396,9 +399,10 @@ priv fn emf_record(mut p: Player, r: [u8], kind: u32, mut shelf: Shelf) {
             let q: Option<Vec<svg.PathCmd>> = std.mem.replace(mut p.path, .None)
             if move q is .Some(cmds) { paint_outline(mut p, cmds, kind != 64, kind != 62) }
         }
+        68 => { p.path = .None }
         67 => {
             let q: Option<Vec<svg.PathCmd>> = std.mem.replace(mut p.path, .None)
-            if move q is .Some(cmds) { if cmds.len() > 0 && u32_of(r, 8) == 1 { p.out.ops.push(.Clip { cmds, rule: .NonZero }) } }
+            if move q is .Some(cmds) { if cmds.len() > 0 && (u32_of(r, 8) == 1 || u32_of(r, 8) == 5) { p.out.ops.push(.Clip { cmds, rule: .NonZero }) } }
         }
         76 | 77 => {
             let head = u32_of(r, 84).to_u64()
@@ -408,6 +412,7 @@ priv fn emf_record(mut p: Player, r: [u8], kind: u32, mut shelf: Shelf) {
                 if u32_of(r, 40) == 0x00F0_0021 { put_outline(mut p, box_of(x, y, x + w, y + h), true, false) }
             } else { emf_bits(mut p, mut shelf, r, head, u32_of(r, 88).to_u64(), u32_of(r, 92).to_u64(), u32_of(r, 96).to_u64(), u32_of(r, 40), x, y, w, h) }
         }
+        114 => emf_blend(mut p, mut shelf, r)
         80 => emf_bits(mut p, mut shelf, r, u32_of(r, 48).to_u64(), u32_of(r, 52).to_u64(), u32_of(r, 56).to_u64(), u32_of(r, 60).to_u64(), 0, i32_of(r, 24), i32_of(r, 28), i32_of(r, 40), i32_of(r, 44))
         81 => emf_bits(mut p, mut shelf, r, u32_of(r, 48).to_u64(), u32_of(r, 52).to_u64(), u32_of(r, 56).to_u64(), u32_of(r, 60).to_u64(), u32_of(r, 68), i32_of(r, 24), i32_of(r, 28), i32_of(r, 72), i32_of(r, 76))
         83 | 84 => {
@@ -436,6 +441,33 @@ priv fn world_of(r: [u8], at: u64) -> page.Matrix { page.Matrix { a: f32_of(r, a
 priv fn emf_bits(mut p: Player, mut shelf: Shelf, r: [u8], head: u64, head_len: u64, bits: u64, bits_len: u64, rop: u32, x: f64, y: f64, w: f64, h: f64) {
     if head > r.len() || head_len > r.len() - head || bits > r.len() || bits_len > r.len() - bits { return }
     draw_dib(mut p, mut shelf, r[head..head + head_len], r[bits..bits + bits_len], rop, x, y, w, h)
+}
+
+/// A bitmap laid over what is there, as clear as the record and its own dots say.
+priv fn emf_blend(mut p: Player, mut shelf: Shelf, r: [u8]) {
+    let head = u32_of(r, 84).to_u64()
+    let bits = u32_of(r, 92).to_u64()
+    let had = p.out.ops.len()
+    emf_bits(mut p, mut shelf, r, head, u32_of(r, 88).to_u64(), bits, u32_of(r, 96).to_u64(), 0, i32_of(r, 24), i32_of(r, 28), i32_of(r, 32), i32_of(r, 36))
+    if p.out.ops.len() == had { return }
+    let (at, spot): (u32, page.Matrix) = if p.out.ops[had] is .Image { image, m, .. } { (image, m) } else { return }
+    let blend = u32_of(r, 40)
+    p.out.ops[had] = .Image { image: at, m: spot, alpha: ((blend >> 16) & 255).to_f64() / 255.0 }
+    if blend >> 24 != 1 || u16_of(r, head + 14) != 32 { return }
+    let w = shelf.images[at.to_u64()].w.to_u64()
+    let h = shelf.images[at.to_u64()].h.to_u64()
+    if bits + w * h * 4 > r.len() { return }
+    let upward = i32_of(r, head + 8) > 0.0
+    for y in 0..h {
+        for x in 0..w {
+            let from = bits + ((if upward { h - 1 - y } else { y }) * w + x) * 4
+            let to = (y * w + x) * 4
+            let a = r[from + 3].to_u32()
+            // The colours are stored darker by as much as the dot is clear.
+            for k in 0..3 { shelf.images[at.to_u64()].rgba[to + k] = if a == 0 { 0 } else { std.num.min<u32>(r[from + 2 - k].to_u32() * 255 / a, 255).to_u8() } }
+            shelf.images[at.to_u64()].rgba[to + 3] = a.to_u8()
+        }
+    }
 }
 
 priv fn keep_tool(mut p: Player, id: u32, move t: Tool) {
@@ -494,16 +526,12 @@ priv fn play_wmf(b: [u8], mut shelf: Shelf) -> Option<ShapeKind> {
 
 priv fn new_tool(mut p: Player, move t: Tool) {
     // Objects take the first free place.
-    for i in 0..p.tools.len() {
-        if p.tools[i] is .Font { family, .. } { if family == "\u{0}" {
-            p.tools[i] = move t
-            return
-        } }
+    if p.spare.pop_first() is .Some(i) {
+        p.tools[i] = move t
+        return
     }
     if p.tools.len() < 60_000 { p.tools.push(move t) }
 }
-
-priv fn free_place() -> Tool { .Font { height: 0.0, bold: false, italic: false, turn: 0.0, family: "\u{0}" } }
 
 priv fn wmf_record(mut p: Player, r: [u8], kind: u32, mut shelf: Shelf) {
     match kind {
@@ -559,7 +587,10 @@ priv fn wmf_record(mut p: Player, r: [u8], kind: u32, mut shelf: Shelf) {
         0x012D => use_tool(mut p, u16_of(r, 0).to_u64())
         0x01F0 => {
             let i = u16_of(r, 0).to_u64()
-            if i < p.tools.len() { p.tools[i] = free_place() }
+            if i < p.tools.len() {
+                p.tools[i] = .None
+                let _ = p.spare.insert(i)
+            }
         }
         0x0521 => {
             let n = u16_of(r, 0).to_u64()
@@ -654,4 +685,59 @@ test "a mask and the picture over it leave the ground around them clear" {
     assert shelf.images.len() == 2
     assert shelf.images[0].rgba[3] == 255 && shelf.images[0].rgba[7] == 0
     assert shelf.images[1].rgba[0] == 255 && shelf.images[1].rgba[3] == 255 && shelf.images[1].rgba[7] == 0
+}
+
+priv fn emf_words(words: [u32]) -> std.bytes.Bytes {
+    let r = std.bytes.Bytes.new()
+    for v in words { r.push_u32_le(v) }
+    r
+}
+
+test "a font's height with the space above it makes smaller letters" {
+    for want in [(20.0f64, 17.0f64), (-20.0, 20.0)] {
+        let p = Player { pose: fresh_pose() }
+        p.pose.height = want.0
+        put_text(mut p, "Hi", 0.0, 0.0)
+        assert (p.texts[0].h / 1.3 - want.1).abs() < 0.001
+    }
+}
+
+test "a path that is given up is gone, and one that clips does so" {
+    let shelf = Shelf {}
+    let rect = emf_words([43, 24, 0, 0, 10, 10])
+    let p = Player { pose: fresh_pose() }
+    for kind in [59u32, 43, 60, 68, 43] { emf_record(mut p, rect, kind, mut shelf) }
+    assert p.path.is_none() && p.out.ops.len() == 2
+    for want in [(1u32, 1u64), (5, 1), (4, 0)] {
+        let q = Player { pose: fresh_pose() }
+        for kind in [59u32, 43, 60] { emf_record(mut q, rect, kind, mut shelf) }
+        emf_record(mut q, emf_words([67, 12, want.0]), 67, mut shelf)
+        assert q.out.ops.len() == want.1
+    }
+}
+
+test "a bitmap laid over with its own clearness is drawn with it" {
+    let shelf = Shelf {}
+    let p = Player { pose: fresh_pose() }
+    // Two dots: half clear red, its colour made darker by that already, and none.
+    let r = emf_words([114, 156, 0, 0, 0, 0, 0, 0, 2, 1, 0x01FF_0000])
+    for _ in 11..21 { r.push_u32_le(0) }
+    for v in [108u32, 40, 148, 8, 2, 1, 40, 2, 1, 0x20_0001, 0, 8, 0, 0, 0, 0, 0x8080_0000, 0] { r.push_u32_le(v) }
+    emf_record(mut p, r, 114, mut shelf)
+    assert p.out.ops.len() == 1 && shelf.images.len() == 1
+    let d: view Vec<u8> = shelf.images[0].rgba
+    assert d[0] == 255 && d[1] == 0 && d[3] == 128 && d[7] == 0
+}
+
+test "WMF objects take the first free place, however many there are" {
+    let p = Player { pose: fresh_pose() }
+    let shelf = Shelf {}
+    for i in 0..4u32 { new_tool(mut p, .Pen { width: i.to_f64(), color: BLACK, style: 0 }) }
+    for i in [2u8, 1, 2] { wmf_record(mut p, [i, 0], 0x01F0, mut shelf) }
+    for w in [7.0f64, 8.0, 9.0] { new_tool(mut p, .Pen { width: w, color: BLACK, style: 0 }) }
+    let widths: Vec<f64> = []
+    for t in p.tools { if t is .Pen { width, .. } { widths.push(width) } }
+    assert widths == [0.0, 7.0, 8.0, 3.0, 9.0]
+    for _ in 0..1_000_000 { new_tool(mut p, .None) }
+    assert p.tools.len() == 60_000
 }

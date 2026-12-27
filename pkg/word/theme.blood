@@ -183,6 +183,16 @@ priv fn named_color(name: [u8]) -> Option<svg.Rgba8> {
     .None
 }
 
+/// DrawingML shortens the names CSS has for these colours: `dkBlue`, `ltBlue`, `medBlue`.
+priv fn preset_color(name: [u8]) -> Option<svg.Rgba8> {
+    if named_color(name) is .Some(c) { return .Some(c) }
+    let short: [(str, str); 3] = [("dk", "dark"), ("lt", "light"), ("med", "medium")]
+    let v = (try std.text.from_utf8_slice(name)).ok() ?? ""
+    for s in short { if v.starts_with(s.0) && !v.starts_with(s.1) { v = "${s.1}${v[s.0.len()..]}" } }
+    let raw: [u8] = std.text.lower(v)
+    svg.lookup_named_color(raw, svg.Span { start: 0, end: raw.len() })
+}
+
 /// A DrawingML colour element (`srgbClr`, `schemeClr` and the like) with its changes. `own` is what
 /// `phClr` stands for.
 priv fn art_color(t: Tree, id: u32, th: Theme, own: svg.Rgba8) -> Option<svg.Rgba8> {
@@ -192,7 +202,7 @@ priv fn art_color(t: Tree, id: u32, th: Theme, own: svg.Rgba8) -> Option<svg.Rgb
     if t.is(id, "srgbClr") { c = hex_color(val) ?? own }
     else if t.is(id, "schemeClr") { if !std.bytes.eq(val, b"phClr") { c = scheme_color(th, val) ?? own } }
     else if t.is(id, "sysClr") { c = hex_color(t.raw_or(id, "lastClr", b"")) ?? named_color(val) ?? own }
-    else if t.is(id, "prstClr") { c = named_color(val) ?? own }
+    else if t.is(id, "prstClr") { c = preset_color(val) ?? own }
     else if t.is(id, "scrgbClr") { c = svg.rgba(byte_of(linear(t, id, "r")), byte_of(linear(t, id, "g")), byte_of(linear(t, id, "b")), 255) }
     else if t.is(id, "hslClr") { c = from_hsl((t.num(id, "hue") ?? 0.0) / 21_600_000.0, share(t, id, "sat"), share(t, id, "lum"), 255) }
     else { return .None }
@@ -243,4 +253,11 @@ test "colours follow Office's arithmetic" {
     let a = read_tree(b"<a:schemeClr val=\"accent1\"><a:lumMod val=\"40000\"/><a:lumOff val=\"60000\"/></a:schemeClr>")
     let d = art_color(a, a.top(), th, BLACK) ?? BLACK
     assert d.r > 0xB0 && d.b > 0xDC && d.a == 255
+}
+
+test "preset colours go by DrawingML's short names too" {
+    for want in [("dkBlue", 0x00008Bu32), ("steelBlue", 0x4682B4), ("medPurple", 0x9370DB), ("ltGray", 0xD3D3D3)] {
+        let t = read_tree(std.bytes.of_str("<a:prstClr val=\"${want.0}\"/>"))
+        assert art_color(t, t.top(), Theme {}, BLACK) == .Some(rgb(want.1))
+    }
 }

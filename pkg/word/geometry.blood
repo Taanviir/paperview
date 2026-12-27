@@ -153,7 +153,7 @@ priv fn preset(t: Tree, g: u32, name: str, w: f64, h: f64) -> Vec<Outline> {
     }
     if name == "mathMinus" { return one(polygon([(0.13, 0.38), (0.87, 0.38), (0.87, 0.62), (0.13, 0.62)], w, h)) }
     if name == "star4" { return one(star(4, adjust(t, g, "adj", 0.125), w, h)) }
-    if name == "star5" { return one(star(5, 0.19, w, h)) }
+    if name == "star5" { return one(star(5, std.f64.clamp(adjust(t, g, "adj", 0.19), 0.0, 0.5), w, h)) }
     if name == "star6" { return one(star(6, adjust(t, g, "adj", 0.28868), w, h)) }
     if name == "star8" || name == "star10" || name == "star12" || name == "star16" || name == "star24" || name == "star32" {
         let n = number(name[4..]) ?? 8.0
@@ -238,7 +238,7 @@ priv fn preset(t: Tree, g: u32, name: str, w: f64, h: f64) -> Vec<Outline> {
         return one(out)
     }
     if name == "arc" || name == "chord" || name == "pie" {
-        let from = adjust(t, g, "adj1", if name == "arc" { 162.0 } else { 0.0 }) * 100_000.0 / 60_000.0 * std.f64.PI / 180.0
+        let from = adjust(t, g, "adj1", if name == "arc" { 162.0 } else if name == "chord" { 27.0 } else { 0.0 }) * 100_000.0 / 60_000.0 * std.f64.PI / 180.0
         let to = adjust(t, g, "adj2", if name == "arc" { 0.0 } else { 162.0 }) * 100_000.0 / 60_000.0 * std.f64.PI / 180.0
         let sweep = std.f64.rem_euclid(to - from, 2.0 * std.f64.PI)
         let out: Vec<svg.PathCmd> = []
@@ -378,6 +378,14 @@ priv fn work_out(g: Guides, formula: str) -> f64 {
     if v.is_finite() { v } else { 0.0 }
 }
 
+/// The ellipse's own angle for one seen from its centre.
+priv fn on_ellipse(a: f64, rx: f64, ry: f64) -> f64 {
+    if !(rx > 0.0) || !(ry > 0.0) || rx == ry { return a }
+    let whole = std.f64.round(a / (2.0 * std.f64.PI)) * 2.0 * std.f64.PI
+    let (s, c) = std.f64.sin_cos(a - whole)
+    whole + std.f64.atan2(rx * s, ry * c)
+}
+
 priv fn custom_geometry(t: Tree, id: u32, w: f64, h: f64) -> Vec<Outline> {
     let out: Vec<Outline> = []
     let p = t.at(t.child(id, "pathLst")).child
@@ -391,7 +399,13 @@ priv fn custom_geometry(t: Tree, id: u32, w: f64, h: f64) -> Vec<Outline> {
             let bh = if ph > 0.0 { ph } else { h * 12700.0 }
             let g = Guides {}
             let least = std.f64.min(bw, bh)
-            let known: [(str, f64); 22] = [("l", 0.0), ("t", 0.0), ("r", bw), ("b", bh), ("w", bw), ("h", bh), ("hc", bw / 2.0), ("vc", bh / 2.0), ("wd2", bw / 2.0), ("hd2", bh / 2.0), ("wd3", bw / 3.0), ("hd3", bh / 3.0), ("wd4", bw / 4.0), ("hd4", bh / 4.0), ("ss", least), ("ssd2", least / 2.0), ("ls", std.f64.max(bw, bh)), ("cd2", 10_800_000.0), ("cd4", 5_400_000.0), ("cd8", 2_700_000.0), ("3cd4", 16_200_000.0), ("wd6", bw / 6.0)]
+            let known: [(str, f64); 40] = [
+                ("l", 0.0), ("t", 0.0), ("r", bw), ("b", bh), ("w", bw), ("h", bh), ("hc", bw / 2.0), ("vc", bh / 2.0), ("ss", least), ("ls", std.f64.max(bw, bh)),
+                ("wd2", bw / 2.0), ("wd3", bw / 3.0), ("wd4", bw / 4.0), ("wd5", bw / 5.0), ("wd6", bw / 6.0), ("wd8", bw / 8.0), ("wd10", bw / 10.0), ("wd12", bw / 12.0), ("wd32", bw / 32.0),
+                ("hd2", bh / 2.0), ("hd3", bh / 3.0), ("hd4", bh / 4.0), ("hd5", bh / 5.0), ("hd6", bh / 6.0), ("hd8", bh / 8.0), ("hd10", bh / 10.0), ("hd12", bh / 12.0),
+                ("ssd2", least / 2.0), ("ssd4", least / 4.0), ("ssd6", least / 6.0), ("ssd8", least / 8.0), ("ssd16", least / 16.0), ("ssd32", least / 32.0),
+                ("cd2", 10_800_000.0), ("cd4", 5_400_000.0), ("cd8", 2_700_000.0), ("3cd4", 16_200_000.0), ("3cd8", 8_100_000.0), ("5cd8", 13_500_000.0), ("7cd8", 18_900_000.0),
+            ]
             for k in known { g.values.insert(k.0.clone(), k.1) }
             for list in ["avLst", "gdLst"] {
                 let c = t.at(t.child(id, list)).child
@@ -427,10 +441,13 @@ priv fn custom_geometry(t: Tree, id: u32, w: f64, h: f64) -> Vec<Outline> {
                     cmds.push(.Cubic { c1x: pts[0].0, c1y: pts[0].1, c2x: pts[1].0, c2y: pts[1].1, x: pts[2].0, y: pts[2].1 })
                     at = pts[2]
                 } else if t.is(c, "arcTo") {
-                    let rx = guide(g, t.attr(c, "wR")) * sx
-                    let ry = guide(g, t.attr(c, "hR")) * sy
-                    let from = guide(g, t.attr(c, "stAng")) / 10_800_000.0 * std.f64.PI
-                    let sweep = std.f64.clamp(guide(g, t.attr(c, "swAng")) / 10_800_000.0 * std.f64.PI, -6.2832, 6.2832)
+                    let wr = guide(g, t.attr(c, "wR"))
+                    let hr = guide(g, t.attr(c, "hR"))
+                    let (rx, ry) = (wr * sx, hr * sy)
+                    let seen = guide(g, t.attr(c, "stAng")) / 10_800_000.0 * std.f64.PI
+                    let turn = std.f64.clamp(guide(g, t.attr(c, "swAng")) / 10_800_000.0 * std.f64.PI, -6.2832, 6.2832)
+                    let from = on_ellipse(seen, wr, hr)
+                    let sweep = on_ellipse(seen + turn, wr, hr) - from
                     let (s, k) = std.f64.sin_cos(from)
                     let (cx, cy) = (at.0 - rx * k, at.1 - ry * s)
                     if cmds.len() > 0 { add_arc(mut cmds, cx, cy, rx, ry, from, sweep, false) }
@@ -457,4 +474,23 @@ test "every preset with a name draws something inside or near its box" {
         // Control points of curves count, and those lie outside.
         assert b.max_x <= 160.0 && b.min_x >= -60.0 && b.max_y <= 80.0
     }
+}
+
+test "handles, built-in names and arcs of ovals are taken as Office means them" {
+    let star5 = read_tree(b"<a:prstGeom prst=\"star5\"><a:avLst><a:gd name=\"adj\" fmla=\"val 40000\"/></a:avLst></a:prstGeom>")
+    let fat = preset(star5, star5.top(), "star5", 100.0, 100.0)
+    if fat[0].cmds[1] is .Line { x, y } { assert (std.f64.hypot(x - 50.0, y - 50.0) - 40.0).abs() < 0.01 } else { assert false }
+
+    let bare = read_tree(b"<a:prstGeom prst=\"chord\"><a:avLst/></a:prstGeom>")
+    let chord = preset(bare, bare.top(), "chord", 100.0, 100.0)
+    if chord[0].cmds[0] is .Move { x, y } { assert (x - 85.355).abs() < 0.01 && (y - 85.355).abs() < 0.01 } else { assert false }
+
+    let own = read_tree(b"<a:custGeom><a:gdLst><a:gd name=\"x1\" fmla=\"+- r 0 wd8\"/><a:gd name=\"y1\" fmla=\"+- b 0 hd6\"/></a:gdLst><a:pathLst><a:path w=\"800\" h=\"600\"><a:moveTo><a:pt x=\"x1\" y=\"y1\"/></a:moveTo><a:lnTo><a:pt x=\"0\" y=\"0\"/></a:lnTo></a:path></a:pathLst></a:custGeom>")
+    let line = custom_geometry(own, own.top(), 80.0, 60.0)
+    if line[0].cmds[0] is .Move { x, y } { assert (x - 70.0).abs() < 0.01 && (y - 50.0).abs() < 0.01 } else { assert false }
+
+    // From the right end to where the oval is seen at 45 degrees, where x and y are alike.
+    let oval = read_tree(b"<a:custGeom><a:pathLst><a:path w=\"400\" h=\"200\"><a:moveTo><a:pt x=\"400\" y=\"100\"/></a:moveTo><a:arcTo wR=\"200\" hR=\"100\" stAng=\"0\" swAng=\"2700000\"/></a:path></a:pathLst></a:custGeom>")
+    let arc = custom_geometry(oval, oval.top(), 400.0, 200.0)
+    if arc[0].cmds[arc[0].cmds.len() - 1] is .Cubic { x, y, .. } { assert (x - 289.443).abs() < 0.01 && (y - 189.443).abs() < 0.01 } else { assert false }
 }

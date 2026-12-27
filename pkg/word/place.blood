@@ -292,6 +292,9 @@ priv fn bar_at(b: Bar, off: f64, w: f64, color: svg.Rgba8, mut out: page.Page) {
     if b.flat { fill_rect(b.x0, b.y0 + off - w / 2.0, b.x1 - b.x0, w, color, mut out) } else { fill_rect(b.x0 + off - w / 2.0, b.y0, w, b.y1 - b.y0, color, mut out) }
 }
 
+/// What stands for a picture in a line's text.
+priv const PICTURE: str = "\u{fffc}"
+
 /// Boxes around text, over lines already drawn. `base` is where the lines' text starts in the
 /// paragraph's.
 priv fn draw_run_borders(p: Paragraph, l: layout.Lines, base: u32, from: u64, spans: u64, mut out: page.Page) {
@@ -299,6 +302,9 @@ priv fn draw_run_borders(p: Paragraph, l: layout.Lines, base: u32, from: u64, sp
     let at = base + (if from < l.lines.len() { l.lines[from].from } else { 0 })
     let hits: Vec<(Block4, Edge)> = []
     for i in spans..out.spans.len() {
+        // Pictures in the line have no span.
+        let own = out.spans[i].text.starts_with(PICTURE)
+        while !own && at.to_u64() + PICTURE.len() <= base.to_u64() + l.text.len() && at >= base && l.text[(at - base).to_u64()..].starts_with(PICTURE) { at += PICTURE.len().to_u32() }
         let end = at + out.spans[i].text.len().to_u32()
         for b in p.borders {
             if b.from < end && b.to > at {
