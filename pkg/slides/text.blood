@@ -417,7 +417,9 @@ priv fn plain_letters(s: str) -> str {
     for c in s.chars() {
         let at: u32 = c
         if at >= 0x1d400 && at < 0x1d6a4 { at = (at - 0x1d400) % 52 } else if at >= 0x1d6a8 && at < 0x1d7ca {
-            out.push_scalar(0x391 + (at - 0x1d6a8) % 58 + (if (at - 0x1d6a8) % 58 >= 26 { 6 } else { 0 }))
+            let n = (at - 0x1d6a8) % 58
+            // A few signs stand among the letters: theta, nabla, and seven after omega.
+            out.push_scalar(match n { 17 => 0x3f4, 25 => 0x2207, 51 => 0x2202, 52 => 0x3f5, 53 => 0x3d1, 54 => 0x3f0, 55 => 0x3d5, 56 => 0x3f1, 57 => 0x3d6, _ => if n < 25 { 0x391 + n } else { 0x3b1 + n - 26 } })
             continue
         } else {
             out.push_scalar(if at == 0x210e { 'h' } else { at })
@@ -496,7 +498,7 @@ priv fn flow_of(blocks: Vec<Block>, width: f64, wrap: bool, mut b: layout.Book) 
             own.first += lead
             f.bullets.push(.Some((mark, lead)))
         } else { f.bullets.push(.None) }
-        if !wrap { w = std.f64.max(layout.widths(x.para, mut b).1 + 0.5, if x.para.align is .Center | .Right { 0.0 } else { width }) }
+        if !wrap { w = std.f64.max((if x.bullet.is_some() { layout.widths(own, mut b) } else { layout.widths(x.para, mut b) }).1 + 0.5, if x.para.align is .Center | .Right { 0.0 } else { width }) }
         f.lines.push(if x.bullet.is_some() { layout.set(own, w, mut b) } else { layout.set(x.para, w, mut b) })
         f.wide.push(w)
     }

@@ -194,3 +194,82 @@ test "text bends between curves" {
         assert envelope(kind, usual_adjust(kind), 0.3).is_some()
     }
 }
+
+/// What a slide with only this chart says.
+priv fn chart_words(plot: str) -> str needs { layout.FontFiles } fails { Error } {
+    let frame = "<p:graphicFrame><p:nvGraphicFramePr/><p:xfrm><a:off x='0' y='0'/><a:ext cx='5080000' cy='3810000'/></p:xfrm><a:graphic><a:graphicData><c:chart r:id='c'/></a:graphicData></a:graphic></p:graphicFrame>"
+    let z = deck_of([(frame, rel("c", "chart", "../charts/c.xml", ""))])
+    put(mut z, "ppt/charts/c.xml", "<c:chartSpace $NAMES><c:chart><c:plotArea>$plot</c:plotArea></c:chart></c:chartSpace>")
+    let doc = page.Doc {}
+    let out = ""
+    for s in drawn(z, 0, mut doc)?.spans { out.push("${s.text}|") }
+    out
+}
+
+priv fn numbers_xml(code: str, values: Vec<str>) -> str {
+    let out = "<c:numLit><c:formatCode>$code</c:formatCode><c:ptCount val='${values.len()}'/>"
+    for i in 0..values.len() { out.push("<c:pt idx='$i'><c:v>${values[i]}</c:v></c:pt>") }
+    "$out</c:numLit>"
+}
+
+priv const IDS: str = "<c:axId val='1'/><c:axId val='2'/>"
+priv const VALUES_AXIS: str = "<c:valAx><c:axId val='2'/><c:axPos val='l'/><c:crossAx val='1'/></c:valAx>"
+
+test "a scatter chart writes each axis in its own format" {
+    provide { layout.FontFiles.None } {
+        let said = chart_words("<c:scatterChart><c:ser><c:xVal>${numbers_xml("d/m", ["44197", "44198", "44199"])}</c:xVal><c:yVal>${numbers_xml("0.00", ["1", "2", "3"])}</c:yVal></c:ser>$IDS</c:scatterChart><c:valAx><c:axId val='1'/><c:axPos val='b'/><c:numFmt formatCode='General' sourceLinked='1'/><c:crossAx val='2'/></c:valAx>$VALUES_AXIS")?
+        assert said.contains("2/1|") && said.contains("3.00|") && !said.contains("44197")
+    }
+}
+
+test "date labels show in either direction" {
+    provide { layout.FontFiles.None } {
+        for (first, last, way) in [("44197", "44199", "minMax"), ("44199", "44197", "minMax"), ("44197", "44199", "maxMin")] {
+            let said = chart_words("<c:lineChart><c:ser><c:cat>${numbers_xml("d/m", [first.clone(), "44198", last.clone()])}</c:cat><c:val>${numbers_xml("General", ["1", "2", "3"])}</c:val></c:ser>$IDS</c:lineChart><c:dateAx><c:axId val='1'/><c:scaling><c:orientation val='$way'/></c:scaling><c:axPos val='b'/><c:crossAx val='2'/></c:dateAx>$VALUES_AXIS")?
+            for w in ["1/1|", "2/1|", "3/1|"] { assert said.contains(w) }
+        }
+    }
+}
+
+/// Three categories, and values for two of them.
+priv fn short_series() -> str { "<c:ser><c:cat>${numbers_xml("General", ["71", "72", "73"])}</c:cat><c:val>${numbers_xml("General", ["1", "2"])}</c:val></c:ser>" }
+
+priv const PLAIN_AXES: str = "<c:catAx><c:axId val='1'/><c:axPos val='b'/><c:crossAx val='2'/></c:catAx><c:valAx><c:axId val='2'/><c:axPos val='l'/><c:crossAx val='1'/></c:valAx>"
+
+test "whole areas with fewer values than categories are drawn" {
+    provide { layout.FontFiles.None } {
+        assert chart_words("<c:areaChart><c:grouping val='percentStacked'/>${short_series()}$IDS</c:areaChart>$PLAIN_AXES")?.contains("73|")
+    }
+}
+
+test "a line group without series leaves the rest of the chart" {
+    provide { layout.FontFiles.None } {
+        for part in ["hiLowLines", "upDownBars"] {
+            assert chart_words("<c:barChart>${short_series()}$IDS</c:barChart><c:lineChart><c:$part/>$IDS</c:lineChart>$PLAIN_AXES")?.contains("73|")
+        }
+    }
+}
+
+test "formula letters keep their meaning" {
+    // Capital alpha, theta sign and nabla, then small alpha, omega, partial, epsilon, theta, kappa, phi, rho and pi.
+    let slanted: [u32; 12] = [0x1d6e2, 0x1d6f3, 0x1d6fb, 0x1d6fc, 0x1d714, 0x1d715, 0x1d716, 0x1d717, 0x1d718, 0x1d719, 0x1d71a, 0x1d71b]
+    let plain: [u32; 12] = [0x391, 0x3f4, 0x2207, 0x3b1, 0x3c9, 0x2202, 0x3f5, 0x3d1, 0x3f0, 0x3d5, 0x3f1, 0x3d6]
+    let given = ""
+    let want = ""
+    for i in 0..12 {
+        given.push_scalar(slanted[i])
+        want.push_scalar(plain[i])
+    }
+    assert plain_letters(given) == want
+}
+
+test "bulleted text that does not wrap stays on one line" {
+    provide { layout.FontFiles.None } {
+        let look = "<a:pPr marL='342900' indent='-342900' algn='ctr'><a:buChar char='-'/></a:pPr>"
+        let box = "<p:sp><p:nvSpPr/><p:spPr>${place_at(0, 0, 300, 60, "")}</p:spPr><p:txBody><a:bodyPr wrap='none'/><a:p>$look<a:r><a:t>one two three</a:t></a:r></a:p></p:txBody></p:sp>"
+        let doc = page.Doc {}
+        let p = drawn(deck_of([(box, "")]), 0, mut doc)?
+        assert p.spans.len() > 0
+        for s in p.spans { assert near(s.y, p.spans[0].y) }
+    }
+}

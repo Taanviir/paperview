@@ -578,10 +578,13 @@ priv fn range_axis(d: Deck, mut c: Chart, i: u64, want: f64) {
     let node = c.axes[i].node
     let linked = on(d, kid(d, node, "numFmt"), "sourceLinked", false) || c.axes[i].format.len() == 0
     if linked {
-        for s in c.series { if c.groups[s.group].val == i || c.groups[s.group].plot is .Scatter {
-            c.axes[i].format = if s.format.len() > 0 { s.format.clone() } else { "General" }
+        for s in c.series {
+            let sideways = c.groups[s.group].plot is .Scatter && c.groups[s.group].cat == i
+            if c.groups[s.group].val != i && !sideways { continue }
+            let own = if sideways { s.x_format.clone() } else { s.format.clone() }
+            c.axes[i].format = if own.len() > 0 { own } else { "General" }
             break
-        } }
+        }
     }
     if whole && (linked || c.axes[i].format == "General") { c.axes[i].format = "0%" }
     set_range(d, mut c.axes[i], lo, hi, want)
@@ -855,7 +858,10 @@ priv fn put_axis(mut d: Deck, mut s: Scene, mut b: layout.Book, c: Chart, i: u64
     let near = sh.size * 0.5
     let deep: f64 = 0.0
     let taken = 0.0 - std.f64.INFINITY
-    for k in 0..labels.len() {
+    let order: Vec<u64> = [k for k in 0..labels.len()]
+    // Dates can come in any order, and are written from left to right.
+    if c.axes[i].dates.len() > 0 { order.sort_by { x, y => if middle[x] < middle[y] { .Less } else if middle[x] > middle[y] { .Greater } else { .Equal } } }
+    for k in order {
         let f = if c.axes[i].values { if k < spots.len() { spots[k] } else { continue } } else { middle[k] }
         if labels[k].w < 0.2 { continue }
         let l = labels[k]
@@ -1043,7 +1049,7 @@ priv fn put_areas(mut d: Deck, mut s: Scene, mut b: layout.Book, c: Chart, g: u6
         for k in 0..n {
             let v = if k < c.series[si].ys.len() { c.series[si].ys[k] } else { 0.0 }
             if v.is_nan() { v = 0.0 }
-            if c.groups[g].stack is .Whole { v = if sums[k] > 0.0 { v / sums[k] } else { 0.0 } }
+            if c.groups[g].stack is .Whole { v = if k < sums.len() && sums[k] > 0.0 { v / sums[k] } else { 0.0 } }
             let from = if stacked { base[k] } else { std.f64.clamp(0.0, val.lo, val.hi) }
             let to = if stacked { base[k] + v } else { v }
             if stacked { base[k] += v }
@@ -1088,6 +1094,7 @@ priv fn put_lines(mut d: Deck, mut s: Scene, mut b: layout.Book, c: Chart, g: u6
     let closes: Vec<f64> = []
     let members: Vec<u64> = []
     for i in 0..c.series.len() { if c.series[i].group == g { members.push(i) } }
+    if members.len() == 0 { return }
     let hi_lo = kid(d, c.groups[g].node, "hiLowLines")
     let up_down = kid(d, c.groups[g].node, "upDownBars")
     if there(hi_lo) || there(up_down) {
