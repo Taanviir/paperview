@@ -132,7 +132,7 @@ priv struct XfLook {
 }
 
 @derive(Copy, Eq)
-priv enum Part { None, Fonts, Fills, Borders, Cells }
+priv enum Part { None, Formats, Fonts, Fills, Borders, Cells }
 
 /// Excel turns text up to 90 degrees left, then 91 to 180 to the right.
 priv fn turn_of(n: u64) -> i32 { if n == 255 { 255 } else if n <= 90 { n.to_i32() } else if n <= 180 { 90 - n.to_i32() } else { 0 } }
@@ -156,18 +156,14 @@ priv fn read_styles(mut b: Book, bytes: [u8]) {
     while next_token(mut r) is .Some(t) {
         let buf = r.sc.buffer()
         if t.kind is .EndTag {
-            if t.named(buf, "fonts") || t.named(buf, "fills") || t.named(buf, "borders") || t.named(buf, "cellXfs") { at = .None }
+            if t.named(buf, "numFmts") || t.named(buf, "fonts") || t.named(buf, "fills") || t.named(buf, "borders") || t.named(buf, "cellXfs") { at = .None }
             continue
         }
         if !opens(t) { continue }
         if t.kind is .StartTag {
-            if t.named(buf, "fonts") { at = .Fonts } else if t.named(buf, "fills") { at = .Fills }
+            if t.named(buf, "numFmts") { at = .Formats } else if t.named(buf, "fonts") { at = .Fonts } else if t.named(buf, "fills") { at = .Fills }
             else if t.named(buf, "borders") { at = .Borders } else if t.named(buf, "cellXfs") { at = .Cells }
             else if t.named(buf, "dxfs") || t.named(buf, "cellStyleXfs") { at = .None }
-        }
-        if t.named(buf, "numFmt") {
-            if attr_u64(r, t, "numFmtId") is .Some(id) && codes.len() < MAX_STYLES { codes.insert(id, attr_text(r, t, "formatCode") ?? "General") }
-            continue
         }
         if t.named(buf, "rgbColor") && palette.len() < 64 {
             let c: Option<Color> = match t.attr(buf, "rgb") { .Some(a) => hex_color(a.raw_value(buf)), .None => .None }
@@ -176,6 +172,9 @@ priv fn read_styles(mut b: Book, bytes: [u8]) {
         }
         match at {
             .None => ()
+            .Formats => if t.named(buf, "numFmt") {
+                if attr_u64(r, t, "numFmtId") is .Some(id) && codes.len() < MAX_STYLES { codes.insert(id, attr_text(r, t, "formatCode") ?? "General") }
+            }
             .Fonts => {
                 if t.named(buf, "font") {
                     if fonts.len() < MAX_STYLES { fonts.push(FontLook {}) }

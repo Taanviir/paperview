@@ -248,10 +248,17 @@ priv struct Solver {
     jobs: Vec<Job> = []
     trees: Vec<Option<Tree>> = []
     job_at: Map<u64, u64> = Map.new()
+    /// The cells of the other sheets whose results are missing, by sheet and place.
+    open_at: Map<(u64, u64), bool> = Map.new()
     /// How many more cells may be read.
     budget: u64 = 5_000_000
     depth: u64 = 0
+    /// How many parts of formulas are being worked out inside each other, over all cells.
+    nested: u64 = 0
 }
+
+/// Deeper than this the stack could run out.
+priv const MAX_NESTED: u64 = 320
 
 priv fn spot_key(row: u64, col: u64) -> u64 { row * MAX_COLS + col }
 
@@ -385,7 +392,7 @@ priv fn Solver.cell(mut z: Solver, sheet: u64, row: u64, col: u64) -> Val fails 
     if z.budget == 0 { fail .Unknown }
     z.budget -= 1
     if sheet == 0 { if z.job_at.get_cloned(spot_key(row, col)) is .Some(k) { return z.job(k)? } }
-    else { for j in z.sheets[sheet].open { if j.row.to_u64() == row && j.col.to_u64() == col { fail .Unknown } } }
+    else if z.open_at.contains((sheet, spot_key(row, col))) { fail .Unknown }
     let .Some(c) = z.sheets[sheet].cell(row, col) else { return .Empty }
     if c.value is .Some(n) { return .Num { n: n } }
     if c.text == "" { return .Empty }
@@ -536,7 +543,24 @@ priv fn rounded(n: f64, places: f64, how: u8) -> f64 {
 
 priv fn num(n: f64) -> Val { .Num { n: n } }
 
+priv fn joined_by(sign: str, a: Val, b: Val) -> Val fails { Stop } {
+    if sign == "&" { return .Str { s: "${text_of_val(a)}${text_of_val(b)}" } }
+    if sign == "=" || sign == "<>" || sign == "<" || sign == ">" || sign == "<=" || sign == ">=" { return .Yes { b: holds(sign, compare_vals(a, b)) } }
+    let x = number_of(a)?
+    let y = number_of(b)?
+    if sign == "+" { return num(x + y) }
+    if sign == "-" { return num(x - y) }
+    if sign == "*" { return num(x * y) }
+    if sign == "/" { if y == 0.0 { fail .Fault { s: "#DIV/0!" } }; return num(x / y) }
+    let r = std.f64.pow(x, y)
+    if !std.f64.is_finite(r) { fail .Fault { s: "#NUM!" } }
+    num(r)
+}
+
 priv fn Solver.value(mut z: Solver, t: Tree, node: u64, at: At) -> Val fails { Stop } {
+    if z.nested >= MAX_NESTED { fail .Unknown }
+    z.nested += 1
+    defer z.nested -= 1
     let kids = t.kids[node].clone()
     match t.nodes[node] {
         .Is { v } => { if v is .Fault { s } { fail .Fault { s: s.clone() } }; v.clone() }
@@ -546,20 +570,20 @@ priv fn Solver.value(mut z: Solver, t: Tree, node: u64, at: At) -> Val fails { S
             z.cell(a.sheet, a.row, a.col)?
         }
         .Minus => num(-number_of(z.value(t, kids[0], at)?)?)
-        .Op { sign } => {
-            let a = z.value(t, kids[0], at)?
-            let b = z.value(t, kids[1], at)?
-            if sign == "&" { return .Str { s: "${text_of_val(a)}${text_of_val(b)}" } }
-            if sign == "=" || sign == "<>" || sign == "<" || sign == ">" || sign == "<=" || sign == ">=" { return .Yes { b: holds(sign, compare_vals(a, b)) } }
-            let x = number_of(a)?
-            let y = number_of(b)?
-            if sign == "+" { return num(x + y) }
-            if sign == "-" { return num(x - y) }
-            if sign == "*" { return num(x * y) }
-            if sign == "/" { if y == 0.0 { fail .Fault { s: "#DIV/0!" } }; return num(x / y) }
-            let r = std.f64.pow(x, y)
-            if !std.f64.is_finite(r) { fail .Fault { s: "#NUM!" } }
-            num(r)
+        .Op { .. } => {
+            // A long sum leans to the left, one step inside the other for every term.
+            let steps: Vec<u64> = []
+            let first = node
+            while t.nodes[first] is .Op { .. } { steps.push(first); first = t.kids[first][0] }
+            let a = z.value(t, first, at)?
+            while steps.len() > 0 {
+                let n = steps[steps.len() - 1]
+                steps.truncate(steps.len() - 1)
+                let b = z.value(t, t.kids[n][1], at)?
+                let .Op { sign } = t.nodes[n] else { fail .Unknown }
+                a = joined_by(sign, a, b)?
+            }
+            a
         }
         .Call { name } => z.call(t, name.clone(), kids, at)?
     }
@@ -679,7 +703,11 @@ priv fn solve_sheet(mut b: Book, i: u64, move first: Sheet) -> Sheet {
         for n in 0..b.tabs.len() {
             if n == i || b.tabs[n].name.lower() != name.lower() { continue }
             let other: Option<Sheet> = try read_xlsx(mut b, n)
-            if std.mem.take(mut other) is .Some(s) { z.names.push(name.clone()); z.sheets.push(move s) }
+            if std.mem.take(mut other) is .Some(s) {
+                for j in s.open { z.open_at.insert((z.sheets.len(), spot_key(j.row.to_u64(), j.col.to_u64())), true) }
+                z.names.push(name.clone())
+                z.sheets.push(move s)
+            }
         }
     }
     let shown: Vec<(u64, Val)> = []
@@ -747,6 +775,7 @@ priv fn solve_sheet(mut b: Book, i: u64, move first: Sheet) -> Sheet {
         for r in 0..s.row_info.len() { s.row_info[r].count = 0; s.row_info[r].from = 0 }
         for k in 0..s.cells.len() {
             let r = s.cells[k].row.to_u64()
+            if r >= s.row_info.len() { break }
             if s.row_info[r].count == 0 { s.row_info[r].from = k.to_u32() }
             s.row_info[r].count += 1
         }

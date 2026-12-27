@@ -21,7 +21,8 @@ priv const LOOKS: str = """
     <fonts><font><sz val="11"/><name val="Aptos"/></font><font><b/><i val="0"/><u/><strike/><sz val="14"/><color theme="4" tint="-0.25"/></font></fonts>
     <fills><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF5B3FA0"/></patternFill></fill></fills>
     <borders><border/><border><left style="thick"><color rgb="FF112233"/></left><bottom style="double"/></border></borders>
-    <cellXfs><xf/><xf numFmtId="164" fontId="1" fillId="1" borderId="1"><alignment horizontal="center" vertical="top" wrapText="1" textRotation="135"/></xf><xf numFmtId="22"/></cellXfs></styleSheet>
+    <cellXfs><xf/><xf numFmtId="164" fontId="1" fillId="1" borderId="1"><alignment horizontal="center" vertical="top" wrapText="1" textRotation="135"/></xf><xf numFmtId="22"/></cellXfs>
+    <dxfs><dxf><numFmt numFmtId="22" formatCode="0%"/></dxf></dxfs></styleSheet>
     """
 
 priv fn people() -> Book fails { Error, zip.Error } {
@@ -257,4 +258,25 @@ test "references" {
     assert cell_ref(b"$AB$12") == .Some((11, 27))
     assert cell_ref(b"A0").is_none() && cell_ref(b"12").is_none() && cell_ref(b"A99999999").is_none()
     assert range_ref(b"B2:A1").is_none()
+}
+
+test "targets with backslashes lead to the same parts" {
+    assert resolve("xl", "worksheets\\a.xml") == "xl/worksheets/a.xml" && resolve("xl/a", "..\\b.xml") == "xl/b.xml"
+}
+
+test "a comma can be the point in numbers below 1" {
+    let fields: [(str, f64); 6] = [("0,75", 0.75), ("-0,5", -0.5), ("0,125", 0.125), ("1,75", 1.75), ("1,234", 1234.0), ("10,250", 10250.0)]
+    for (field, worth) in fields { assert worth_of(std.bytes.of_str(field)) == .Some(worth) }
+    for field in ["007", "00,5", "0,1,2", "0,75.5"] { assert !reads_as_number(std.bytes.of_str(field)) }
+}
+
+test "an xls cut off inside a chart keeps what came before" {
+    let out = std.bytes.Bytes.new()
+    record(mut out, 0x809, b"\x00\x06\x10\x00")
+    record(mut out, 0x27E, b"\x00\x00\x01\x00\x00\x00\x06\x00\x00\x00")
+    record(mut out, 0x809, b"\x00\x06\x20\x00")
+    let b = people()?
+    let g = Grid {}
+    read_xls_sheet(mut b, mut g, out, 0)
+    assert g.cells.len() == 1
 }

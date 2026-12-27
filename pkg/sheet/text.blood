@@ -82,8 +82,8 @@ priv fn guess_separator(s: [u8]) -> u8 {
     best
 }
 
-/// What a field that reads as a number is worth. A comma with other than three digits after it
-/// stands for the point, as in much of Europe.
+/// What a field that reads as a number is worth. A comma after a lone 0, or with other than
+/// three digits after it, stands for the point, as in much of Europe.
 priv fn worth_of(s: [u8]) -> Option<f64> {
     if !reads_as_number(s) { return .None }
     let t = std.bytes.trim_ascii(s)
@@ -92,11 +92,12 @@ priv fn worth_of(s: [u8]) -> Option<f64> {
     for i in 0..t.len() { if t[i] == ',' { commas += 1; point = .Some(i) } }
     let after: u64 = 0
     if point is .Some(p) { for i in p + 1..t.len() { if t[i] < '0' || t[i] > '9' { break }; after += 1 } }
+    let below_one = if point is .Some(p) { t[p - 1] == '0' && (p == 1 || t[p - 2] < '0' || t[p - 2] > '9') } else { false }
     let own = std.bytes.Bytes.new()
     for i in 0..t.len() {
         let c = t[i]
         if c >= '0' && c <= '9' || c == '.' || c == '-' || c == '+' || low(c) == 'e' { own.push_byte(c) }
-        else if c == ',' && commas == 1 && after != 3 { own.push_byte('.') }
+        else if c == ',' && commas == 1 && (after != 3 || below_one) { own.push_byte('.') }
     }
     let n: Option<f64> = try std.num.parse_f64_bytes(own.view_of())
     let .Some(v) = n else { return .None }
@@ -113,11 +114,13 @@ priv fn reads_as_number(s: [u8]) -> bool {
     if at < t.len() && t[at] == '$' { at += 1 }
     let from = at
     let digits: u64 = 0
+    let commas: u64 = 0
     while at < t.len() && (t[at] >= '0' && t[at] <= '9' || t[at] == ',' && digits > 0) {
-        if t[at] != ',' { digits += 1 }
+        if t[at] == ',' { commas += 1 } else { digits += 1 }
         at += 1
     }
-    if digits > 1 && t[from] == '0' { return false }
+    let below_one = commas == 1 && t[from + 1] == ',' && !(at < t.len() && t[at] == '.')
+    if digits > 1 && t[from] == '0' && !below_one { return false }
     if at < t.len() && t[at] == '.' {
         at += 1
         while at < t.len() && t[at] >= '0' && t[at] <= '9' {
