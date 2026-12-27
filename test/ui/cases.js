@@ -1150,6 +1150,12 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         assert.deepEqual(await items(), ['Bring the blue folder', 'مرحبا بالعالم']);
         await main.key('Ctrl+z');
         assert.deepEqual(await items(), ['Bring the blue folder']);
+        await main.key('Ctrl+y');
+        assert.deepEqual(await items(), ['Bring the blue folder', 'مرحبا بالعالم']);
+        await main.key('Ctrl+z');
+        await main.key('Ctrl+z');
+        await main.key('Ctrl+Shift+z');
+        assert.deepEqual(await items(), ['Bring the blue folder']);
         await clickAt(await emptySpot());
         await typing();
         await main.type('مرحبا بالعالم');
@@ -1262,6 +1268,10 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         assert.deepEqual(await holds(), ['Jane Example', 'مدينة', true, false, false, 'Jane Example']);
         for (let i = 0; i < 3; i++) await main.key('Ctrl+z');
         assert.deepEqual(await holds(), ['', '', false, false, false, '']);
+        assert(!(await unsaved()));
+        for (let i = 0; i < 3; i++) await main.key('Ctrl+y');
+        assert.deepEqual(await holds(), ['Jane Example', 'مدينة', true, false, false, 'Jane Example']);
+        for (let i = 0; i < 3; i++) await main.key('Ctrl+z');
         assert(!(await unsaved()));
 
         await main.click(box('name'));

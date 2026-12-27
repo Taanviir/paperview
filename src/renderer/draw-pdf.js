@@ -511,16 +511,16 @@ async function savePdf(comments = null) {
   toast('Saved ' + baseName(target));
 }
 
-// Each item goes in at the spot it was shown, turned to match a rotated page. Text that was replaced or covered
-// goes out first.
+// Each item goes in at the spot it was shown, turned to match a rotated page. Text that was replaced
+// goes out first, and covered text just before its cover.
 async function withItems(bytes, items) {
   const lib = await import(NODE_MODULES + 'pdf-lib/dist/pdf-lib.esm.min.js');
   const { PDFDocument, degrees } = lib;
   const doc = await PDFDocument.load(bytes, { updateMetadata: false });
   const spots = new Map();  // by page
   for (const s of items) {
-    const { page, rects } = s.replaces || { page: s.page, rects: s.kind === 'box' && s.shape === 'cover' ? [s] : [] };
-    if (!rects.length) continue;
+    if (!s.replaces) continue;
+    const { page, rects } = s.replaces;
     const { viewport, page: { pageNumber } } = page.pdfView;
     spots.set(pageNumber, [...(spots.get(pageNumber) || []), ...rects.map((r) => PdfWrite.corners(r, viewport))]);
   }
@@ -545,7 +545,11 @@ async function withItems(bytes, items) {
     else if (s.kind === 'image') await write.picture(to, viewport, { ...s, bytes: DocxEdit.dataUrlBytes(s.png) });
     else if (s.kind === 'link') write.link(to, viewport, s);
     else if (s.kind === 'field') write.field(to, viewport, s);
-    else write.shape(to, viewport, s);
+    else {
+      // Also what was put there before it: only what comes later is on top.
+      if (s.shape === 'cover') PdfText.eraseText(lib, doc, page.pageNumber - 1, [PdfWrite.corners(s, viewport)]);
+      write.shape(to, viewport, s);
+    }
   }
   for (const p of state.rotation ? doc.getPages() : []) {
     p.setRotation(degrees((p.getRotation().angle + state.rotation + 360) % 360));

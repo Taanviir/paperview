@@ -280,7 +280,8 @@
     for (const p of all) { joined.set(p, o); joined[(o += p.length)] = 10; o++; }
     const resources = dictOf(node.getInheritableAttribute(N('Resources'))), changed = new Map();
     const left = without(joined, resources, [1, 0, 0, 1, 0, 0], (name, ref) => changed.set(name, ref), 0);
-    if (left) node.set(N('Contents'), context.register(context.flateStream(left)));
+    // In a list, which pdf-lib adds to for what's written after.
+    if (left) node.set(N('Contents'), context.obj([context.register(context.flateStream(left))]));
     if (changed.size) node.set(N('Resources'), withDrawings(resources, changed));
     return gone;
   }

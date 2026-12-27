@@ -83,6 +83,7 @@ function pdfForm(pdfjs, doc) {
     const tick = /^(checkbox|radio)$/.test(e.target.type);
     if (tick && e.type === 'input') return;  // PDF.js keeps it at the change event, which comes next
     if (!typing) undo.push(Object.assign(was, { left: performance.now() }));
+    undone.length = 0;
     typing = true;
     show();
     if (e.type === 'change') stop();
@@ -99,6 +100,16 @@ function pdfForm(pdfjs, doc) {
     stop();
     const to = undo.pop();
     if (!to) return;
+    undone.push({ fields: was });
+    fill(to);
+  }
+  // Redo.
+  function putBack(to) {
+    stop();
+    undo.push(Object.assign(was, { left: performance.now() }));
+    fill(to);
+  }
+  function fill(to) {
     const [first] = different(was, to);
     for (const id of was.keys()) kept.remove(id);
     for (const [id, v] of to) kept.setValue(id, { ...v });
@@ -189,10 +200,11 @@ function pdfForm(pdfjs, doc) {
     dress,
     save,
     takeBack,
+    putBack,
     changed: () => undo.length > 0,
     lastChange: () => undo.at(-1)?.left ?? -1,
     typing: () => typing,
-    saved: () => { undo.length = 0; },
+    saved: () => { undo.length = undone.length = 0; },
     // Fields only take input while the file is what the window shows, by itself.
     allow(yes) {
       if (on === (yes && !locked)) return;

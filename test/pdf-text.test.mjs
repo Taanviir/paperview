@@ -74,3 +74,13 @@ const sample = async (draw) => {
   assert.deepEqual(names.filter((n) => ['BT', 'Tj', 'TJ', 'ET', 'Q'].includes(n)), ['BT', 'Tj', 'Tj', 'TJ', 'ET', 'Q']);
   console.log('ok - commands are read past brackets in text and pictures in the page');
 }
+
+{
+  const doc = await sample((page, font) => page.drawText('one', { x: 40, y: 200, size: 12, font })), page = doc.getPage(0);
+  page.drawText('two', { x: 40, y: 150, size: 12 });
+  assert.equal(eraseText(lib, doc, 0, [box(39, 149, 60, 60)]), 6);
+  const font = page.node.newFontDictionary('Later', (await doc.embedFont(StandardFonts.Helvetica)).ref);
+  page.node.addContentStream(doc.context.register(doc.context.flateStream(`BT ${font} 12 Tf 40 150 Td (three) Tj ET`)));
+  assert.deepEqual((await read(await doc.save())).map((i) => [i.text, i.x, i.y]), [['three', 40, 150]]);
+  console.log('ok - text added since goes too, and more can be written after');
+}

@@ -290,7 +290,7 @@ Select text in a PDF and press **Highlight**, **Underline** or **Strike out** be
 
 ## Filling in forms (PDF)
 
-Fields that a PDF has for filling in are tinted blue. Click one and type, tick or pick; Tab goes to the next. Ctrl+Z takes back the last change, one field at a time once you've left it. A field that is on several pages is filled in on all of them.
+Fields that a PDF has for filling in are tinted blue. Click one and type, tick or pick; Tab goes to the next. Ctrl+Z takes back the last change, one field at a time once you've left it, and Ctrl+Y makes it again. A field that is on several pages is filled in on all of them.
 
 **Save** writes `name (filled).pdf`, and the original stays as it is. The fields stay fields, so you or others can change them later, in other programs too. You can also sign and fill in a form at once; the copy is then `name (signed).pdf`. Export PDF and Print put what you filled in on the page.
 
@@ -319,7 +319,7 @@ Press **Edit** (Ctrl+E) on an open PDF. A bar of tools comes up over the page, a
 
 - **Change text**: with **Text** picked, point at the page and a frame shows what a click would change: a line or a paragraph. Click it and type. It keeps its font, size and colour, or gets those you pick in the bar.
 - **Add text**: click an empty spot and type, in any language. Arabic, Urdu and Hebrew run from right to left by themselves. The bar has the font, size, bold, italic, alignment and colour; the next text starts with the same. Drag the text to move it, and double-click it to change it again. Drag the handle on its side to make its lines shorter.
-- **White out**: drag over a part of the page to cover it. The PDF's own text under it is also taken out of the saved copy. A picture under it is only covered, and so stays in the file: don't rely on this to hide something in a scan.
+- **White out**: drag over a part of the page to cover it. The text under it is also taken out of the saved copy, both the PDF's own and any you added before. A picture under it is only covered, and so stays in the file: don't rely on this to hide something in a scan.
 - **Picture** and **Sign** put one on the page. Drag the corner to change its size.
 - **Highlight, underline, strike out**: pick one, then select text.
 - **Draw, line, arrow, box, circle**: drag on the page. The bar has the colour and the thickness, and for a box or circle also the fill. Switch **Outline** off for one without a border.
@@ -328,7 +328,7 @@ Press **Edit** (Ctrl+E) on an open PDF. A bar of tools comes up over the page, a
 - **Form field**: drag where it should be, then pick the kind: a line of text, several lines, a tick box or a list to pick from.
 - **Find and replace** (Ctrl+H) changes a word everywhere in the PDF, in the font it was in.
 
-**Undo** (Ctrl+Z) takes back one change at a time. Delete removes the selected item, and the arrow keys nudge it. **Save** writes `name (edited).pdf`; the original stays as it is. What you typed is real text in it, which can be searched and copied.
+**Undo** (Ctrl+Z) takes back one change at a time, and **Redo** (Ctrl+Y or Ctrl+Shift+Z) makes it again. Delete removes the selected item, and the arrow keys nudge it. **Save** writes `name (edited).pdf`; the original stays as it is. What you typed is real text in it, which can be searched and copied.
 
 Some limits come from how PDFs are made:
 

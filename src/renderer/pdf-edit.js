@@ -452,6 +452,7 @@ $('replace-row').addEventListener('submit', (e) => { e.preventDefault(); replace
 
 for (const b of $('pdf-tools').querySelectorAll('[data-tool]')) b.onclick = () => pickTool(b.dataset.tool);
 $('pdf-sign').onclick = () => { pickTool('text'); openSignature(); };
+$('pdf-redo').onclick = () => redoChange(null) || toast('Nothing to redo.');
 $('pdf-undo').onclick = () => undoItems(null) || undoField(null) || toast('Nothing to undo.');
 
 // Returns true when it used the key.

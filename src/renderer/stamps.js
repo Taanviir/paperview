@@ -22,12 +22,15 @@ function select(stamp) {
 
 // The items as they were before each change, which Ctrl+Z goes back to.
 const itemUndo = [];
+// What Undo took back, of the items or the form's fields, for Redo. The next change empties it.
+const undone = [];
 let inChange = false;
 const dataOf = ({ el, textEl, entry, ...data }) => data;
 
 // Runs what changes the items, as one step. key: small changes with the same one, close together, are one step too.
 function changeItems(work, key = null) {
   if (inChange) return work();
+  undone.length = 0;
   const last = itemUndo.at(-1), now = performance.now();
   if (key && last?.key === key && now - last.at < 1000) last.at = now;
   else itemUndo.push({ at: now, key, items: state.stamps.map(dataOf) });
@@ -43,12 +46,30 @@ function undoItems(el) {
   if (state.selected) select(null);
   const was = itemUndo.pop();
   if (!was) return true;
+  undone.push({ items: state.stamps.map(dataOf) });
+  putItems(was.items);
+  return true;
+}
+function putItems(items) {
   for (const s of state.stamps) s.el.remove();
   state.stamps = [];
   inChange = true;
-  try { for (const data of was.items) addStamp({ ...data }, data.page, { x: data.x, y: data.y }); } finally { inChange = false; }
+  try { for (const data of items) addStamp({ ...data }, data.page, { x: data.x, y: data.y }); } finally { inChange = false; }
   select(null);
   itemsChanged();
+}
+
+// Ctrl+Y: makes the change again that was undone last. Returns true if there was one.
+function redoChange(el) {
+  if (!undone.length || showing() !== 'file' || $('doc-list').contains(el)) return false;
+  if (el?.isContentEditable || (el?.matches('input, textarea') && !/^(color|checkbox|radio|file)$/.test(el.type) && !el.closest('.pv-form'))) return false;
+  if (state.selected) select(null);
+  const next = undone.pop();
+  if (next?.fields) state.view.form.putBack(next.fields);
+  else if (next) {
+    itemUndo.push({ at: performance.now(), key: null, items: state.stamps.map(dataOf) });
+    putItems(next.items);
+  }
   return true;
 }
 
@@ -56,7 +77,7 @@ function undoItems(el) {
 function clearItems() {
   endPdfEdit();
   state.stamps = [];
-  itemUndo.length = 0;
+  itemUndo.length = undone.length = 0;
 }
 
 function itemsChanged() {
