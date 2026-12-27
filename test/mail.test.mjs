@@ -30,5 +30,23 @@ add('__attach_version1.0_#00000000/__substg1.0_37010102', Buffer.from('a,b\n'));
 const two = readMsg(new Uint8Array(XLSX.CFB.write(box, { type: 'buffer' })), XLSX.CFB);
 assert.deepStrictEqual([two.subject, two.from, two.to, two.date, two.html, two.text], ['Café on Friday', 'Jürgen <jurgen@example.com>', 'Ada, Lin', Date.UTC(2026, 5, 12, 7, 30), '<p>Café</p>', 'See you there']);
 assert.deepStrictEqual(two.attachments.map((a) => [a.name, text(a.data)]), [['list.csv', 'a,b\n']]);
+
+// From before Unicode, in the letters of the PC it was written on, and with an email attached.
+const old = (page, inHtml, narrow, html) => {
+  const file = XLSX.CFB.utils.cfb_new(), put = (name, data) => XLSX.CFB.utils.cfb_add(file, '/' + name, data), numbers = Buffer.alloc(32 + 32);
+  [[0x3ffd0003, page], [0x3fde0003, inHtml]].forEach(([tag, value], i) => { numbers.writeUInt32LE(tag, 32 + i * 16); numbers.writeUInt32LE(value, 40 + i * 16); });
+  put('__properties_version1.0', numbers);
+  put('__substg1.0_0037001E', Buffer.from(narrow));
+  put('__substg1.0_10130102', Buffer.from(html));
+  put('__attach_version1.0_#00000000/__substg1.0_3001001E', Buffer.from(narrow));
+  put('__attach_version1.0_#00000000/__substg1.0_3701000D/__properties_version1.0', numbers);
+  return readMsg(new Uint8Array(XLSX.CFB.write(file, { type: 'buffer' })), XLSX.CFB);
+};
+const chinese = old(936, 54936, [0xc4, 0xe3, 0xba, 0xc3], [0xc4, 0xe3, 0xba, 0xc3]);
+assert.deepStrictEqual([chinese.subject, chinese.html, chinese.attachments.map((a) => [a.name, a.data])], ['你好', '你好', [['你好', null]]]);
+for (const [page, bytes, said] of [[50220, [0x1b, 0x24, 0x42, 0x46, 0x7c, 0x4b, 0x5c, 0x1b, 0x28, 0x42], '日本'], [20866, [0xf0, 0xd2, 0xc9], 'При'], [28592, [0xb1, 0xe6, 0xea], 'ąćę'], [874, [0xca, 0xc7], 'สว'], [28602, [0xc3, 0xa9], 'é']]) {
+  assert.strictEqual(old(1252, page, [0xe9], bytes).html, said, `code page ${page}`);
+}
+assert.strictEqual(old(0, 0, [0xe9], []).subject, 'é');
 assert.throws(() => readMsg(new Uint8Array(XLSX.CFB.write(XLSX.CFB.utils.cfb_new(), { type: 'buffer' })), XLSX.CFB), /Not an Outlook/);
 console.log('ok - emails are read, as .eml and .msg');

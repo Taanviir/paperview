@@ -7,6 +7,7 @@ const gridNow = () => (!compare && !browsing() && state.view?.sheets?.grid()) ||
 const headsOf = (g) => (g.ws.pinned ? g.ws.pinned[1] : null);  // the last row of its headings, or null
 const headingOf = (g, c) => (headsOf(g) === null ? '' : g.whole.rows[headsOf(g) - g.firstRow][c - g.firstCol].trim().replace(/\s+/g, ' ')) || `Column ${g.letterOf(c)}`;
 const isBelow = (g, r) => headsOf(g) !== null && r > headsOf(g);
+const rowOpens = (g, r) => headsOf(g) === null || isBelow(g, r);
 
 function pickBox() {
   const { from: a, to: b } = picks;
@@ -52,10 +53,11 @@ function totals(g, { r0, r1, c0, c1 }) {
     sum += n;
     count++;
     percent &&= text.trim().endsWith('%');
-    decimals = Math.max(decimals, Math.min(2, /\.(\d+)\D*$/.exec(text)?.[1].length || 0));
+    decimals = Math.max(decimals, Math.min(10, /\.(\d+)\D*$/.exec(text)?.[1].length || 0));
   }
-  const say = (n) => (percent ? (n * 100).toLocaleString('en-US', { maximumFractionDigits: 2 }) + '%' : Number(n.toPrecision(14)).toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: 2 }));
-  return [...(count > 1 ? ['Sum ', { b: say(sum) }, '   Average ', { b: say(sum / count) }, '   '] : []), 'Count ', { b: filled.toLocaleString() }];
+  // An average of small numbers can need a digit more than they have.
+  const say = (n, most = Math.max(2, decimals)) => (percent ? (n * 100).toLocaleString('en-US', { maximumFractionDigits: 2 }) + '%' : Number(n.toPrecision(14)).toLocaleString('en-US', { minimumFractionDigits: Math.min(2, decimals), maximumFractionDigits: most }));
+  return [...(count > 1 ? ['Sum ', { b: say(sum) }, '   Average ', { b: say(sum / count, decimals > 2 ? decimals + 1 : 2) }, '   '] : []), 'Count ', { b: filled.toLocaleString() }];
 }
 
 // ---------- what can be done with a cell ----------
@@ -169,7 +171,7 @@ const cellUnder = (e) => { const g = gridNow(); return g && state.view.sheets.pa
 docEl.addEventListener('pointerdown', (e) => {
   const at = e.button === 0 && cellUnder(e);
   if (!at) return;
-  if (at.c === null) return readRow(isBelow(gridNow(), at.r) || headsOf(gridNow()) === null ? at.r : null);
+  if (at.c === null) return readRow(rowOpens(gridNow(), at.r) ? at.r : null);
   picks.turn++;
   picks.to = at;
   if (!e.shiftKey || !picks.from) picks.from = at;
@@ -185,7 +187,7 @@ docEl.addEventListener('pointerover', (e) => {
   const { page } = state.view.sheets;
   page.querySelector('.sheet-head .here')?.classList.remove('here');
   if (at && at.c !== null) page.querySelectorAll('.sheet-head th')[at.c - g.firstCol + 1]?.classList.add('here');
-  if (at && at.c === null) e.target.title = 'Read this row';
+  if (at && at.c === null && rowOpens(g, at.r)) e.target.title = 'Read this row';
   if (picks.drag && at && at.c !== null) { picks.to = at; drawPicks(); }
 });
 window.addEventListener('pointerup', () => (picks.drag = false));
@@ -298,7 +300,7 @@ function litFor(g, ref) {
   const to = ref.to || ref.from, a = ref.from.r ?? 0, b = to.r ?? Infinity;
   const c0 = Math.max(g.firstCol, ref.from.c), c1 = Math.min(g.lastCol, to.c);
   let r0 = -1, r1 = -1;
-  for (let r = g.firstRow; r <= g.lastRow; r++) if (g.inFile(r) >= a && g.inFile(r) <= b && (ref.from.r !== null || isBelow(g, r))) { if (r0 < 0) r0 = r; r1 = r; }
+  for (let r = g.firstRow; r <= g.lastRow; r++) if (g.inFile(r) >= a && g.inFile(r) <= b && (ref.from.r !== null || rowOpens(g, r))) { if (r0 < 0) r0 = r; r1 = r; }
   return r0 < 0 || c0 > c1 ? null : { r0, r1, c0, c1, look: 'source' };
 }
 
@@ -326,7 +328,7 @@ async function showSource(ref, where) {
   const wanted = where.flatMap((w) => {
     if (!ws.pinned || w.says !== 'is ' || /[*?]/.test(w.text)) return [];
     const text = ws.rows.slice(ws.pinned[1] - ws.firstRow + 1).map((row) => row[w.ref.from.c - ws.firstCol]).find((t) => t?.toLowerCase() === w.text.toLowerCase());  // as it's written there
-    return text ? [{ c: w.ref.from.c, text, head: ws.rows[ws.pinned[1] - ws.firstRow][w.ref.from.c - ws.firstCol].trim() }] : [];
+    return text ? [{ c: w.ref.from.c, text, anyCase: true, head: ws.rows[ws.pinned[1] - ws.firstRow][w.ref.from.c - ws.firstCol].trim() }] : [];
   });
   if (!(await narrowTo(i, wanted))) return;
   const g = gridNow(), box = g && litFor(g, ref);

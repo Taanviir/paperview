@@ -12,13 +12,22 @@ const MAX_ROWS = 5000;
 
 let source, ext, book;
 
-async function read(sheets) {
+async function read(sheets, from = 0) {
   // cellStyles is what makes SheetJS read column widths.
-  const opts = { sheetRows: MAX_ROWS + 1, cellDates: true, cellStyles: true, cellHTML: false, cellFormula: true, dense: true, bookFiles: true, sheets };
+  const opts = { sheetRows: from + MAX_ROWS + 1, cellDates: true, cellStyles: true, cellHTML: false, cellFormula: true, dense: true, bookFiles: true, sheets };
   if (typeof source === 'string') return XLSX.read(source, { ...opts, type: 'string', FS: ext === 'tsv' ? '\t' : undefined });
   // Only the old formats need the code pages, which are large.
   if (source[0] !== 0x50) XLSX.set_cptable(await import('../../node_modules/xlsx/dist/cpexcel.full.mjs'));
   return XLSX.read(source, { ...opts, type: 'array' });
+}
+
+// Reads a sheet, once. The rows read count from the top, so one that starts far down needs more of them.
+async function load(i) {
+  const name = book.SheetNames[i];
+  book.Sheets[name] ||= (await read(i)).Sheets[name];
+  const all = book.Sheets[name]?.['!fullref'], from = all ? XLSX.utils.decode_range(all).s.r : 0;
+  if (from > MAX_ROWS / 2) book.Sheets[name] = (await read(i, from)).Sheets[name];
+  return book.Sheets[name];
 }
 
 // A part of an .xlsx as text.
@@ -55,10 +64,8 @@ async function solve(name, look) {
   const others = new Set([...trees.values()].flatMap((t) => (isDone(t) ? sheetsIn(t) : [])));
   for (const other of others) {
     const n = book.SheetNames.indexOf(other);
-    if (n >= 0) book.Sheets[other] ||= (await read(n)).Sheets[other];
+    if (n >= 0) await load(n);
   }
-  // Another sheet's formulas without results: reading those as empty would give a wrong answer.
-  const unknown = new Map([...others].map((other) => [other, new Set(readLook(part, book.SheetNames.indexOf(other))?.unsolved.map((u) => u.r + ',' + u.c))]));
   const open = new Map(look.unsolved.map((u) => [u.r + ',' + u.c, u]));
   const sizeOf = (of) => {
     const ws = book.Sheets[of];
@@ -72,8 +79,9 @@ async function solve(name, look) {
     cellAt(of, r, c) {
       const waiting = of === name && open.get(r + ',' + c);
       if (waiting) return resultOf(waiting);
-      if (of !== name && unknown.get(of)?.has(r + ',' + c)) return new Error('no result saved');
       const cell = book.Sheets[of]?.['!data']?.[r]?.[c];
+      // Read as empty, another sheet's formula or part of an array's would give a wrong answer.
+      if (cell?.t === 'z' && (cell.f || cell.F)) return new Error('no result saved');
       if (!cell || cell.t === 'z' || cell.v === undefined) return null;
       return ['n', 's', 'b'].includes(cell.t) ? cell.v : new Error('a date or an error');
     },
@@ -83,7 +91,7 @@ async function solve(name, look) {
       u.result = new Error('goes round in a circle');
       try {
         const tree = trees.get(u.formula);
-        u.result = isDone(tree) ? work(tree, { sheet: name }) : tree;
+        u.result = isDone(tree) ? work(tree, { sheet: name, down: u.down, across: u.across }) ?? 0 : tree;  // an empty cell comes to 0
       } catch (e) { u.result = e; }
     }
     return u.result;
@@ -121,9 +129,7 @@ async function solve(name, look) {
 }
 
 async function sheet(i) {
-  const name = book.SheetNames[i];
-  book.Sheets[name] ||= (await read(i)).Sheets[name];
-  const ws = book.Sheets[name];
+  const name = book.SheetNames[i], ws = await load(i);
   if (!ws?.['!ref']) return null;
   const { s, e } = XLSX.utils.decode_range(ws['!ref']);
   const cols = e.c - s.c + 1;
@@ -147,17 +153,18 @@ async function sheet(i) {
     kinds.push(kind);
     nums.push(num);
   }
-  for (const { r, c, formula, result } of look?.unsolved || []) {
+  for (const { r, c, formula: written, result } of look?.unsolved || []) {
     if (r < s.r || r > lastRow || c < s.c || c > e.c) continue;
-    const failed = result instanceof Error;
+    const failed = result instanceof Error, formula = ws['!data'][r]?.[c]?.f || written, format = look.lookAt(r, c).format || 0;
     rows[r - s.r][c - s.c] = failed ? (isFault(result) ? result.message : '=' + (formula.length > 40 ? formula.slice(0, 40) + '…' : formula))
-      : typeof result === 'number' ? XLSX.utils.format_cell({ t: 'n', v: result, z: look.lookAt(r, c).format || 0 })
-      : typeof result === 'boolean' ? String(result).toUpperCase() : result ?? '0';
+      : typeof result === 'number' ? XLSX.utils.format_cell({ t: 'n', v: result, z: format })
+      : typeof result === 'boolean' ? String(result).toUpperCase() : result;
     kinds[r - s.r][c - s.c] = failed && isFault(result) ? 'err' : typeof result === 'number' ? 'num' : '';
-    if (typeof result === 'number') nums[r - s.r][c - s.c] = result;
+    if (typeof result === 'number' && !XLSX.SSF.is_date(XLSX.SSF.get_table()[format] || String(format))) nums[r - s.r][c - s.c] = result;
     formulas[r + ',' + c] ||= formula;
   }
-  const merges = (ws['!merges'] || []).filter((m) => m.s.r <= lastRow);
+  // Whole columns merged go on far past what's there.
+  const merges = (ws['!merges'] || []).filter((m) => m.s.r <= lastRow).map((m) => ({ s: m.s, e: { r: Math.min(m.e.r, lastRow), c: Math.min(m.e.c, e.c) } }));
   // looks[row][column]: which of styles, counted from 1, or 0 for a plain cell.
   const looks = [], styles = [], wraps = [];
   if (look) {

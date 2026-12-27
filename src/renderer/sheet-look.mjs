@@ -190,13 +190,18 @@ export function readLook(parts, i) {
       formulas: all(rule.xml, 'formula').map((f) => unescaped(f.xml)), change: changes[rule.dxfId],
     }));
   }).filter((rule) => rule.change && rule.areas.length).sort((a, b) => a.priority - b.priority);
-  // Formulas saved without a result. One marked as text has an empty one.
-  const unsolved = [];
+  // Formulas saved without a result. One marked as text has an empty one. Cells can share one, written
+  // at the first of them: down and across say how far from that a cell is.
+  const unsolved = [], shared = new Map();
   if (/<(\w+:)?f[ >]/.test(xml)) {
-    for (const m of xml.matchAll(/<(?:\w+:)?c ([^>]*[^>/])>\s*<(?:\w+:)?f(?: [^>]*[^>/])?>([^<]+)<\/(?:\w+:)?f>\s*(?:<(?:\w+:)?v\s*\/>|<(?:\w+:)?v><\/(?:\w+:)?v>)?\s*<\/(?:\w+:)?c>/g)) {
+    for (const m of xml.matchAll(/<(?:\w+:)?c ([^>]*[^>/])>\s*<(?:\w+:)?f(?: ([^>]*?))?\s*(?:\/>|>([^<]*)<\/(?:\w+:)?f>)(\s*(?:<(?:\w+:)?v\s*\/>|<(?:\w+:)?v><\/(?:\w+:)?v>)?\s*<\/(?:\w+:)?c>)?/g)) {
+      if (!m[2] && !m[4]) continue;  // its own, and with a result
       const { r = '', t } = attrsOf(m[1]);
-      const at = t !== 'str' && cellAt(r);
-      if (at) unsolved.push({ ...at, formula: unescaped(m[2]) });
+      const at = cellAt(r), { t: kind, si } = attrsOf(m[2] || '');
+      if (!at) continue;
+      if (kind === 'shared' && m[3]) shared.set(si, { ...at, formula: unescaped(m[3]) });
+      const from = kind === 'shared' ? shared.get(si) : m[3] && { ...at, formula: unescaped(m[3]) };
+      if (from && m[4] && t !== 'str') unsolved.push({ ...at, formula: from.formula, down: at.r - from.r, across: at.c - from.c });
     }
   }
 

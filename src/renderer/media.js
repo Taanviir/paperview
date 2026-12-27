@@ -108,7 +108,12 @@ async function renderMedia(_bytes, host, path) {
       if (SPEEDS[i]) video.playbackRate = SPEEDS[i];
       stir();
     },
-    mute() { video.muted = !video.muted; if (!video.muted && !video.volume) video.volume = 0.5; stir(); },
+    mute() {
+      const quiet = video.muted || !video.volume;
+      video.muted = !quiet;
+      if (quiet && !video.volume) video.volume = 0.5;
+      stir();
+    },
     full() { if (picture) document.fullscreenElement ? document.exitFullscreen() : box.requestFullscreen().catch(() => {}); },
     subtitles() {
       const track = video.textTracks[0];

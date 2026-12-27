@@ -74,7 +74,7 @@ async function mailBody({ html, text, attachments }, urls) {
   }
   for (const img of clean.querySelectorAll('img')) {
     img.removeAttribute('srcset');
-    const src = img.getAttribute('src') || '', inIt = /^cid:/i.test(src) && attachments.find((a) => a.id && [src.slice(4), plainAddress(src.slice(4))].includes(a.id));
+    const src = img.getAttribute('src') || '', inIt = /^cid:/i.test(src) && attachments.find((a) => a.id && a.data && [src.slice(4), plainAddress(src.slice(4))].includes(a.id));
     if (inIt) {
       inIt.shown = true;
       urls.push(img.src = URL.createObjectURL(new Blob([inIt.data], { type: inIt.type.startsWith('image/') ? inIt.type : '' })));
@@ -102,7 +102,7 @@ async function renderMail(bytes, host, path) {
   const rest = mail.attachments.filter((a) => !a.shown);
   if (rest.length) {
     const list = document.createElement('ul');
-    list.append(...rest.map((a) => insideRow(a.name, fmtSize(a.data.length), false, () => window.api.mailOpen(a.name, a.data))));
+    list.append(...rest.map((a) => insideRow(a.name, a.data ? fmtSize(a.data.length) : 'Can\'t be opened here', !a.data, () => window.api.mailOpen(a.name, a.data))));
     page.append(list);
   }
   // The frame around it keeps it in: its own rules can't change what isn't under them.

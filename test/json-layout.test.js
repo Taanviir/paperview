@@ -32,6 +32,7 @@ for (let n = 81; n < whole.length; n++) assert.strictEqual(squeeze(layout(whole.
 assert.strictEqual(squeeze(layout(`[1]]}${long}{`)), `[1]]}${long}{`);
 
 // Left alone: laid out already, short, or not JSON.
-for (const text of ['', '{"a":1}', `{\n"a":"${long}"}`, `plain ${long}`]) assert.strictEqual(layout(text), null);
+const odder = [`[2024-01-01 12:00] a line of a log, ${long}`, `{name: 'hello, big, world', other: 'this is ${long}'}`, '['.repeat(20000), '['.repeat(30000)];
+for (const text of ['', '{"a":1}', `{\n"a":"${long}"}`, `plain ${long}`, ...odder]) assert.strictEqual(layout(text), null, text.slice(0, 40));
 
 console.log('ok: JSON on one line is laid out');

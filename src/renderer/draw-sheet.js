@@ -69,11 +69,13 @@ const BLOCK_ROWS = 100;
 const WIDEST = 320;  // px a column grows to for its text; longer text wraps
 const WIDEST_WORD = 160;  // the same for a single word
 let sheetCount = 0;
-// A sheet with only the rows below its headings that have all of these values: [{ c, text }].
+// How long a text is in letters. A Chinese one is as wide as two of ours.
+const lettersIn = (text) => text.length + (text.match(/[\u2e80-\uffff]/g)?.length || 0);
+// A sheet with only the rows below its headings that have all of these values: [{ c, text, anyCase }].
 // numbers: which rows of the file those are.
 function narrowed(ws, wanted) {
   const top = ws.pinned[1] - ws.firstRow;
-  const keep = ws.rows.flatMap((row, i) => (i <= top || wanted.every(({ c, text }) => row[c - ws.firstCol] === text) ? i : []));
+  const keep = ws.rows.flatMap((row, i) => (i <= top || wanted.every(({ c, text, anyCase }) => row[c - ws.firstCol] === text || (anyCase && row[c - ws.firstCol].toLowerCase() === text.toLowerCase())) ? i : []));
   const of = (list) => (list.length ? keep.map((i) => list[i]) : list);
   return {
     ...ws, rows: of(ws.rows), kinds: of(ws.kinds), nums: of(ws.nums), looks: of(ws.looks), wraps: of(ws.wraps),
@@ -123,14 +125,14 @@ async function renderSheet(bytes, host, path) {
     grid = null;
     lit = [];
     if (sheetBooks().includes(made.sheets)) drawSheetBar();
-    const whole = i > 0 ? await sheet(i) : i < 0 ? null : first;  // -1: a sheet only the workbook beside this one has
+    const whole = i > 0 ? await sheet(i).catch(() => undefined) : i < 0 ? null : first;  // -1: a sheet only the workbook beside this one has
     if (mine !== turn) return;
     const ws = whole && only[i].length && !compare ? narrowed(whole, only[i]) : whole;
     note.hidden = true;
     near.disconnect();
     blocks = [];
     if (!ws) {
-      page.replaceChildren(Object.assign(document.createElement('p'), { className: 'sheet-empty', textContent: i < 0 ? 'This version doesn\'t have this sheet.' : 'This sheet is empty.' }));
+      page.replaceChildren(Object.assign(document.createElement('p'), { className: 'sheet-empty', textContent: i < 0 ? 'This version doesn\'t have this sheet.' : ws === null ? 'This sheet is empty.' : 'This sheet could not be read.' }));
       return;
     }
     for (const m of await useFonts(ws.fonts)) if (!made.missing.some(([name]) => name === m[0])) made.missing.push(m);
@@ -141,12 +143,12 @@ async function renderSheet(bytes, host, path) {
     const inFile = (r) => (ws.numbers ? ws.numbers[r - firstRow] : r);  // which row of the file it is
     if (ws.cut) {
       note.hidden = false;
-      note.textContent = `Showing the first ${(lastRow - firstRow + 1).toLocaleString()} rows.`;
+      note.textContent = `Showing the first ${(whole.lastRow - firstRow + 1).toLocaleString()} rows.`;
     }
     const covered = new Set();
     const spans = new Map();
     for (const m of merges) {
-      spans.set(m.s.r + ',' + m.s.c, [Math.min(m.e.r, lastRow) - m.s.r + 1, m.e.c - m.s.c + 1]);
+      spans.set(m.s.r + ',' + m.s.c, [m.e.r - m.s.r + 1, m.e.c - m.s.c + 1]);
       for (let r = m.s.r; r <= m.e.r; r++) for (let c = m.s.c; c <= m.e.c; c++) if (r !== m.s.r || c !== m.s.c) covered.add(r + ',' + c);
     }
 
@@ -236,16 +238,16 @@ async function renderSheet(bytes, host, path) {
       let to = Math.min(from + BLOCK_ROWS - 1, lastRow);
       if (from === pinned?.[0]) to = Math.min(pinned[1], lastRow);
       else if (from < pinned?.[0]) to = Math.min(to, pinned[0] - 1);
-      for (let m; (m = merges.find((x) => x.s.r <= to && Math.min(x.e.r, lastRow) > to));) to = Math.min(m.e.r, lastRow);
+      for (let m; (m = merges.find((x) => x.s.r <= to && x.e.r > to));) to = m.e.r;
       const el = document.createElement('div');
       el.className = 'sheet-rows' + (from === pinned?.[0] ? ' pinned' : '');
       blocks.push({ el, from, to });
       from = to + 1;
     }
     textOf = ({ from, to }) => {
-      let text = '';
-      for (let r = from; r <= to; r++) for (let c = firstCol; c <= lastCol; c++) if (!covered.has(r + ',' + c)) text += textAt(r, c);
-      return text;
+      const texts = [];
+      for (let r = from; r <= to; r++) for (let c = firstCol; c <= lastCol; c++) if (!covered.has(r + ',' + c) && textAt(r, c)) texts.push(textAt(r, c));
+      return texts.join('\n');
     };
     fill = (block) => {
       if (!block || block.filled) return;
@@ -262,7 +264,7 @@ async function renderSheet(bytes, host, path) {
           const kind = ws.kinds[r - firstRow][c - firstCol];
           const look = ws.looks[r - firstRow]?.[c - firstCol];
           if (kind || look) td.className = kind + (look ? ' s' + look : '');
-          if (text.length * 7 * scaleOf(look) > widths[c - firstCol + 1] && runsOn(r, c)) {
+          if (lettersIn(text) * 7 * scaleOf(look) > widths[c - firstCol + 1] && runsOn(r, c)) {
             const wide = textWidth([text], ws.font) * scaleOf(look);
             let room = widths[c - firstCol + 1], to = c;
             while (to < lastCol && !textAt(r, to + 1) && alone(r, to + 1) && fillOf(r, to + 1) === fillOf(r, c)) room += widths[++to - firstCol + 1];
@@ -362,7 +364,7 @@ async function renderSheet(bytes, host, path) {
       for (let r = from; r <= to; r++) {
         let most = 1;
         for (let c = firstCol; c <= lastCol; c++) {
-          const { length } = textAt(r, c);
+          const length = lettersIn(textAt(r, c));
           if (length * 6.5 > widths[c - firstCol + 1] * most && !ws.kinds[r - firstRow][c - firstCol] && alone(r, c) && !runsOn(r, c)) most = Math.ceil((length * 6.5) / (widths[c - firstCol + 1] - 13));
         }
         lines += most;
