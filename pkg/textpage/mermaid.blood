@@ -15,7 +15,7 @@ priv struct Spot { name: str, label: str, shape: Shape = .Box, group: Option<u64
 @derive(Copy, Eq)
 priv enum Head { None, Arrow, Cross, Dot, Triangle, Solid, Hollow, One, MaybeOne, Many, MaybeMany }
 
-priv struct Edge { from: u64, to: u64, label: str, dashed: bool, thick: bool, head: Head, tail: Head, path: Vec<u64> = [], back: bool = false, near: (str, str) }
+priv struct Edge { from: u64, to: u64, label: str, dashed: bool, thick: bool, hidden: bool = false, head: Head, tail: Head, path: Vec<u64> = [], back: bool = false, near: (str, str) }
 
 priv struct Chart { spots: Vec<Spot> = [], edges: Vec<Edge> = [], groups: Vec<(str, Option<u64>)> = [], sideways: bool = false, reversed: bool = false }
 
@@ -190,6 +190,7 @@ priv fn read_link(s: [u8], mut i: u64) -> Option<Edge> {
     while i < s.len() && is_dash(s[i]) { i += 1 }
     if i - from < 2 { return .None }
     for k in from..i { if s[k] == '.' { e.dashed = true }; if s[k] == '=' { e.thick = true } }
+    e.hidden = s[from] == '~'
     let ends = i >= s.len() || s[i] == '>' || s[i] == '|' || i - from > 2 && !(e.dashed && i - from == 2)
     if !ends && (i - from == 2) {
         // `-- words -->`: the line goes on after them.
@@ -413,7 +414,7 @@ priv fn draw_chart(chart: Chart, look: Look, mut book: layout.Book) -> Option<pa
         if e.from == e.to {
             let q = c.spots[e.from]
             let x = q.x + q.w / 2.0
-            p.ops.push(stroke_of([.Move { x: x - 6.0, y: q.y - q.h / 2.0 }, .Cubic { c1x: x - 2.0, c1y: q.y - q.h / 2.0 - 22.0, c2x: x + 26.0, c2y: q.y - 8.0, x: x + 1.0, y: q.y }], 1.1, look.muted, e.dashed))
+            if !e.hidden { p.ops.push(stroke_of([.Move { x: x - 6.0, y: q.y - q.h / 2.0 }, .Cubic { c1x: x - 2.0, c1y: q.y - q.h / 2.0 - 22.0, c2x: x + 26.0, c2y: q.y - 8.0, x: x + 1.0, y: q.y }], 1.1, look.muted, e.dashed)) }
             head(mut p, look, x + 1.0, q.y, -1.0, 0.25, e.head)
             words.push((k, x + 10.0, q.y - q.h / 2.0 - 8.0))
             continue
@@ -438,7 +439,7 @@ priv fn draw_chart(chart: Chart, look: Look, mut book: layout.Book) -> Option<pa
             let (bx, by) = pts[n]
             cmds.push(if c.sideways { .Cubic { c1x: (ax + bx) / 2.0, c1y: ay, c2x: (ax + bx) / 2.0, c2y: by, x: bx, y: by } } else { .Cubic { c1x: ax, c1y: (ay + by) / 2.0, c2x: bx, c2y: (ay + by) / 2.0, x: bx, y: by } })
         }
-        p.ops.push(stroke_of(move cmds, if e.thick { 2.2 } else { 1.1 }, look.muted, e.dashed))
+        if !e.hidden { p.ops.push(stroke_of(move cmds, if e.thick { 2.2 } else { 1.1 }, look.muted, e.dashed)) }
         let (ux, uy) = if c.sideways { (sign, 0.0f64) } else { (0.0f64, sign) }
         head(mut p, look, pts[last].0 + ux * 5.0, pts[last].1 + uy * 5.0, ux, uy, if e.back { e.tail } else { e.head })
         head(mut p, look, pts[0].0 - ux * 5.0, pts[0].1 - uy * 5.0, -ux, -uy, if e.back { e.head } else { e.tail })

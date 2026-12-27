@@ -164,3 +164,64 @@ test "tables half written in Chinese stay as code" {
         assert spot(p, "客户").1 < spot(p, "订单").1
     }
 }
+
+test "an invisible link places its boxes and draws no line" {
+    provide { layout.FontFiles.None } {
+        let .Some(p) = drawn("graph LR\nA ~~~ B") else { assert false; return }
+        let .Some(q) = drawn("graph LR\nA --- B") else { assert false; return }
+        assert p.ops.len() + 1 == q.ops.len() && spot(p, "A").0 < spot(p, "B").0
+    }
+}
+
+test "a box may be named like a word for styling" {
+    let .Some(s) = read_states(["stateDiagram-v2", "[*] --> link", "link --> B", "title --> C", "B --> C", "style B fill:#fff", "accTitle: x --> y"]) else { assert false; return }
+    assert [(s.spots[e.from].label.clone(), s.spots[e.to].label.clone()) for e in s.edges] == [("", "link"), ("link", "B"), ("title", "C"), ("B", "C")]
+    let .Some(t) = read_tables(["erDiagram", "link ||--o{ user : has", "title }o..|| user : of", "title Who--what"]) else { assert false; return }
+    assert [x.name.clone() for x in t.spots] == ["link", "user", "title"] && t.edges.len() == 2
+}
+
+test "types in types, and a sign for who may see a member" {
+    for (given, shown) in [("~count int", "~count int"), ("+List~List~int~~ x", "+List<List<int>> x"), ("~get(a List~int~) Map~K, List~V~~", "~get(a List<int>) Map<K, List<V>>"), ("Map~List~int~, V~ m", "Map<List<int>, V> m"), ("Square~Shape~", "Square<Shape>"), ("a List~int~b", "a List<int>b"), ("List~[]~", "List<[]>"), ("plain", "plain")] {
+        assert generics(given) == shown
+    }
+    let many = ""
+    for _ in 0..20000u64 { many.push("~") }
+    assert generics(many).len() == many.len()
+}
+
+test "a class named again keeps its kind" {
+    let .Some(c) = read_classes(["classDiagram", "class A~T~ {", "<<interface>>", "}", "A~T~ <|-- B", "B <|-- C", "class C[\"Sea\"]"]) else { assert false; return }
+    assert [s.label.clone() for s in c.spots] == ["«interface»\nA<T>", "B", "Sea"]
+}
+
+test "an axis of small steps has numbers to match" {
+    provide { layout.FontFiles.None } {
+        let .Some(p) = drawn("xychart-beta\nbar [0.001, 0.002, 0.004]") else { assert false; return }
+        assert spot(p, "0.004").1 < spot(p, "0.003").1 && spot(p, "0.003").1 < spot(p, "0.001").1
+        let .Some(q) = drawn("xychart-beta\nx-axis 0 --> 0.004\nbar [1, 2, 3]") else { assert false; return }
+        assert spot(q, "0.002").0 > 0.0
+    }
+    for (x, places, shown) in [(0.0f64, 2u64, "0"), (3.0, 2, "3"), (-2.5, 2, "-2.5"), (0.05, 2, "0.05"), (12.345, 2, "12.35"), (-0.001, 2, "0"), (0.0125, 4, "0.0125"), (1.0e15, 2, "1000000000000000")] { assert short(x, places) == shown }
+}
+
+test "a time may have its colon right after it" {
+    provide { layout.FontFiles.None } {
+        let .Some(p) = drawn("timeline\n2002: LinkedIn : Friends\n12:30 : Lunch: soup") else { assert false; return }
+        assert spot(p, "2002").1 < spot(p, "LinkedIn").1 && spot(p, "LinkedIn").1 < spot(p, "Friends").1 && spot(p, "2002:").0 < 0.0
+        assert spot(p, "12:30").1 == spot(p, "2002").1 && spot(p, "Lunch: soup").0 > 0.0
+    }
+}
+
+test "names in quotes may hold commas" {
+    for (given, want) in [("[\"Jan, 24\", \"Feb, 24\"]", ["Jan, 24", "Feb, 24"]), ("[a, b]", ["a", "b"]), ("[5\" pipe, 6\" pipe]", ["5\" pipe", "6\" pipe"]), ("[\"a, b]", ["\"a", "b"])] {
+        assert list_of(given) == .Some([w.clone() for w in want])
+    }
+}
+
+test "bars and lines are read without a space too" {
+    provide { layout.FontFiles.None } {
+        let .Some(p) = drawn("xychart-beta\nbar[90, 100]\nline [2, 4]") else { assert false; return }
+        assert spot(p, "100").0 > 0.0
+        assert drawn("xychart-beta\nline[1, 2]").is_some() && drawn("xychart-beta\nbar [1, 2]\nbars [3, 4]").is_none()
+    }
+}

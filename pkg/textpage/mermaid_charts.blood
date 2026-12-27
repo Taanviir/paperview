@@ -12,12 +12,25 @@ priv fn amount(s: str) -> Option<f64> {
     if x.is_finite() && std.f64.abs(x) < 1.0e15 { .Some(x) } else { .None }
 }
 
-/// A number with no more decimals than it needs.
-priv fn short(x: f64) -> str {
-    let n = (std.f64.abs(x) * 100.0).round().to_u64()
+/// A number with no more decimals than it needs, and at most `places`.
+priv fn short(x: f64, places: u64) -> str {
+    let unit: u64 = 1
+    for _ in 0..places { unit *= 10 }
+    let n = (std.f64.abs(x) * unit.to_f64()).round().to_u64()
     let sign = if x < 0.0 && n > 0 { "-" } else { "" }
-    let rest = n % 100
-    if rest == 0 { "$sign${n / 100}" } else if rest % 10 == 0 { "$sign${n / 100}.${rest / 10}" } else { "$sign${n / 100}.${if rest < 10 { "0" } else { "" }}$rest" }
+    if n % unit == 0 { return "$sign${n / unit}" }
+    // The 1 in front keeps the zeros after the point.
+    let rest = "${unit + n % unit}"
+    while rest.ends_with("0") { rest = rest[0..rest.len() - 1].clone() }
+    "$sign${n / unit}.${rest[1..rest.len()]}"
+}
+
+/// The decimals that tell numbers `step` apart.
+priv fn places_for(step: f64) -> u64 {
+    let places: u64 = 2
+    let least = 0.0101f64
+    while places < 15 && step * 1.01 < least { places += 1; least /= 10.0 }
+    places
 }
 
 /// The words after `word`, when the line starts with it.
@@ -64,7 +77,7 @@ priv fn pie(lines: Vec<str>, look: Look, mut book: layout.Book) -> Option<page.P
     let wide = 0.0f64
     let tall = 0.0f64
     for x in parts {
-        let l = label_lines(if shown { "${x.0}  ${short(x.1)}" } else { x.0 }, look.text, false, 220.0, mut book)
+        let l = label_lines(if shown { "${x.0}  ${short(x.1, 2)}" } else { x.0 }, look.text, false, 220.0, mut book)
         wide = std.f64.max(wide, l.1)
         tall += l.2 + 6.0
         keys.push(move l)
@@ -208,7 +221,12 @@ priv fn timeline(lines: Vec<str>, look: Look, mut book: layout.Book) -> Option<p
         for part in s.split(" :") {
             let t = part.trim().clone()
             if t.starts_with(":") { t = t[1..t.len()].trim().clone(); first = false }
-            if first { times.push((clean_label(t), [])); first = false; continue }
+            if first {
+                let (time, event) = cut_at(t, ": ") ?? (t, "")
+                times.push((clean_label(time), if event == "" { [] } else { [clean_label(event)] }))
+                first = false
+                continue
+            }
             if times.is_empty() { return .None }
             if t != "" { times[times.len() - 1].1.push(clean_label(t)) }
         }
@@ -418,13 +436,23 @@ priv fn git_graph(lines: Vec<str>, look: Look, mut book: layout.Book) -> Option<
 
 // ---- charts with two axes ----
 
-/// `[a, b, c]`
+/// `[a, b, c]`. A name in quotes may hold commas.
 priv fn list_of(s: str) -> Option<Vec<str>> {
     let t = s.trim().clone()
     if !t.starts_with("[") || !t.ends_with("]") { return .None }
     let out: Vec<str> = []
-    let inner = t[1..t.len() - 1].clone()
-    for x in inner.split(",") { out.push(clean_label(x)) }
+    let b: [u8] = t
+    let end = b.len() - 1
+    let from: u64 = 1
+    let i: u64 = 1
+    while i < end {
+        if b[i] == '"' && std.bytes.trim_ascii(b[from..i]).len() == 0 {
+            let close = std.bytes.find_byte(b, i + 1, end, '"')
+            if close < end { i = close }
+        } else if b[i] == ',' { out.push(clean_label(t[from..i])); from = i + 1 }
+        i += 1
+    }
+    out.push(clean_label(t[from..end]))
     .Some(out)
 }
 
@@ -508,17 +536,20 @@ priv fn xy_chart(lines: Vec<str>, look: Look, mut book: layout.Book) -> Option<p
         let s = lines[i]
         if after(s, "title") is .Some(x) { title = clean_label(x); continue }
         if is_styling(s) { continue }
+        let read = false
         for (word, bars) in [("bar", true), ("line", false)] {
-            if after(s, word) is .Some(x) {
+            let found = after(if s.starts_with("$word[") { s.replace("$word[", "$word [") } else { s.clone() }, word)
+            if found is .Some(x) {
                 let k: Option<u64> = try x.find("[")
                 let .Some(at) = k else { return .None }
                 let .Some(all) = list_of(x[at..x.len()].clone()) else { return .None }
                 let own: Vec<f64> = []
                 for v in all { let .Some(n) = amount(v) else { return .None }; own.push(n) }
                 sets.push((bars, own))
+                read = true
             }
         }
-        if s.starts_with("bar") || s.starts_with("line") { continue }
+        if read { continue }
         let flat = after(s, "x-axis")
         let .Some(rest) = (if flat.is_some() { flat } else { after(s, "y-axis") }) else { return .None }
         let name = ""
@@ -545,7 +576,7 @@ priv fn xy_chart(lines: Vec<str>, look: Look, mut book: layout.Book) -> Option<p
     let most = 0.0f64
     for s in sets { n = std.num.max(n, s.1.len()); for v in s.1 { least = std.f64.min(least, v); most = std.f64.max(most, v) } }
     if sets.is_empty() || n == 0 || n > 200 || most == least { return .None }
-    if ticks.is_empty() { for k in 0..n { ticks.push(match along { .Some(a) => short(a.0 + (a.1 - a.0) * k.to_f64() / std.num.max(n - 1, 1).to_f64()), .None => "${k + 1}" }) } }
+    if ticks.is_empty() { for k in 0..n { ticks.push(match along { .Some(a) => short(a.0 + (a.1 - a.0) * k.to_f64() / std.num.max(n - 1, 1).to_f64(), places_for((a.1 - a.0) / std.num.max(n - 1, 1).to_f64())), .None => "${k + 1}" }) } }
     let step = step_for(match span { .Some(x) => x.1 - x.0, .None => most - least })
     let (from, to) = span ?? ((least / step).floor() * step, (most / step).ceil() * step)
     let left = 0.0f64
@@ -555,7 +586,7 @@ priv fn xy_chart(lines: Vec<str>, look: Look, mut book: layout.Book) -> Option<p
     // Not a number either, when the step is too small for one.
     if !(count < 100.0) { return .None }
     let k = 0.0f64
-    while k <= count { let v = first + k * step; let l = label_lines(short(v), look.muted, false, 90.0, mut book); left = std.f64.max(left, l.1); marks.push((v, move l)); k += 1.0 }
+    while k <= count { let v = first + k * step; let l = label_lines(short(v, places_for(step)), look.muted, false, 90.0, mut book); left = std.f64.max(left, l.1); marks.push((v, move l)); k += 1.0 }
     left += 20.0
     let each = std.f64.max(400.0 / n.to_f64(), 26.0)
     let names: Vec<(layout.Lines, f64, f64)> = []

@@ -24,8 +24,16 @@ priv fn turn_to(mut c: Chart, s: str) -> bool {
 }
 
 priv fn is_styling(s: str) -> bool {
-    for w in ["style ", "classDef ", "cssClass ", "linkStyle ", "click ", "link ", "callback ", "accTitle", "accDescr", "title ", "hide empty"] { if s.starts_with(w) { return true } }
+    for w in ["style ", "classDef ", "cssClass ", "linkStyle ", "click ", "link ", "callback ", "accTitle", "accDescr", "title ", "hide empty"] { if s.starts_with(w) { return !is_arrow(s[w.len()..]) } }
     false
+}
+
+/// Whether an arrow comes next, so that the word before it is the name of a box.
+priv fn is_arrow(s: str) -> bool {
+    let b: [u8] = std.bytes.trim_ascii(s)
+    let i: u64 = 0
+    while i < b.len() && i < 2 && (b[i] == '<' || b[i] == '|' || b[i] == '}' || b[i] == '*' || b[i] == 'o') { i += 1 }
+    std.bytes.starts_with(b[i..], b"--") || std.bytes.starts_with(b[i..], b"..")
 }
 
 /// The box with this name, made when it's new.
@@ -161,17 +169,40 @@ priv fn state_at(mut c: Chart, name: str, leaving: bool, group: Option<u64>) -> 
 
 // ---- classes ----
 
-/// `List~int~` is written for `List<int>`.
+/// `List~int~` is written for `List<int>`. A `~` in front is a sign for who may see a member.
 priv fn generics(s: str) -> str {
+    let sign: u64 = if s.starts_with("~") { 1 } else { 0 }
+    let rest = s[sign..s.len()].clone()
+    if nested(rest) is .Some(x) { return "${s[0..sign]}$x" }
     let out = ""
     let open = false
     let first = true
-    for part in s.split("~") {
-        if first { out = part.clone(); first = false; continue }
+    for part in rest.split("~") {
+        if first { out = "${s[0..sign]}$part"; first = false; continue }
         open = !open
         out = "$out${if open { "<" } else { ">" }}$part"
     }
     out
+}
+
+/// The same with one type in another, or none if the signs don't pair up: one opens when a name
+/// follows it.
+priv fn nested(s: str) -> Option<str> {
+    let b: [u8] = s
+    let out = ""
+    let deep: u64 = 0
+    let from: u64 = 0
+    for i in 0..b.len() {
+        if b[i] != '~' { continue }
+        let opens = i + 1 < b.len() && (is_id(b[i + 1]) || b[i + 1] == '_')
+        if !opens && deep == 0 { return .None }
+        deep = if opens { deep + 1 } else { deep - 1 }
+        out.push(s[from..i])
+        out.push(if opens { "<" } else { ">" })
+        from = i + 1
+    }
+    out.push(s[from..s.len()])
+    if deep == 0 { .Some(out) } else { .None }
 }
 
 priv fn add_member(mut c: Chart, k: u64, text: str) {
@@ -193,7 +224,11 @@ priv fn class_at(mut c: Chart, text: str, group: Option<u64>) -> Option<u64> {
     if id == "" || id.contains(" ") { return .None }
     let before = c.spots.len()
     let k = spot_named(mut c, id, label.replace("`", ""), .Box, group)
-    if k == before { c.spots[k].parts = [[], []] } else if label != id { c.spots[k].label = label }
+    if k == before { c.spots[k].parts = [[], []] } else if label != id {
+        let kinds = ""
+        for l in c.spots[k].label.split("\n") { if l.starts_with("«") && l.ends_with("»") { kinds.push("$l\n") } }
+        c.spots[k].label = "$kinds$label"
+    }
     .Some(k)
 }
 

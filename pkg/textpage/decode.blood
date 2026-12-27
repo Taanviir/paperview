@@ -15,7 +15,7 @@ pub fn decode(bytes: [u8]) -> str {
     let body = bytes[from..]
     let text = try std.text.from_utf8_slice(body)
     if text is .Ok(s) { return s.clone() }
-    // A file read only up to a limit may end inside a letter.
+    // A file read only up to a limit may end inside a letter. One such byte alone says too little.
     let cut = body.len()
     let back: u64 = 0
     while cut > 0 && back < 3 {
@@ -23,7 +23,7 @@ pub fn decode(bytes: [u8]) -> str {
         back += 1
         if body[cut] >= 0xc0 {
             let needs: u64 = if body[cut] >= 0xf0 { 4 } else if body[cut] >= 0xe0 { 3 } else { 2 }
-            if needs > back && std.bytes.is_valid_utf8(body[..cut]) { return std.text.from_utf8_lossy(body[..cut]) }
+            if needs > back && (back > 1 || !is_ascii(body[..cut])) && std.bytes.is_valid_utf8(body[..cut]) { return std.text.from_utf8_lossy(body[..cut]) }
             break
         }
         if body[cut] < 0x80 { break }
@@ -44,6 +44,11 @@ pub fn decode(bytes: [u8]) -> str {
         out.push_byte((0x80 | (cp & 63)).to_u8())
     }
     out.to_str() ?? ""
+}
+
+priv fn is_ascii(b: [u8]) -> bool {
+    for x in b { if x >= 0x80 { return false } }
+    true
 }
 
 priv fn utf16(b: [u8], big: bool) -> str {
@@ -80,4 +85,6 @@ test "decoding goes by the bytes" {
     assert decode(b"\xfe\xff\x00h\x06\x27") == "hا"
     assert decode(b"cut \xe4\xb8") == "cut "
     assert decode(b"") == ""
+    assert decode(b"caf\xe9") == "café" && decode(b"\xe9") == "é"
+    assert decode(b"caf\xc3\xa9 cut \xe4") == "café cut "
 }

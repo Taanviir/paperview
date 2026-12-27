@@ -337,15 +337,20 @@ pub fn read_msg(move b: Vec<u8>) -> Mail needs { Letters } fails { Error } {
     let .Some(p) = f.find("__properties_version1.0") else { fail .Malformed }
     // Numbers and dates are all in one stream.
     let props = f.read(p)
+    // The page made for the web can be in other letters than the rest.
     let page: u32 = 0
+    let web: u32 = 0
     let date: Option<i64> = .None
     let at: u64 = 32
     while at + 16 <= props.len() {
         let tag = std.bytes.load_u32_le(props, at)
-        if tag == 0x3fde0003 || tag == 0x3ffd0003 && page == 0 { page = std.bytes.load_u32_le(props, at + 8) }
+        if tag == 0x3ffd0003 { page = std.bytes.load_u32_le(props, at + 8) }
+        if tag == 0x3fde0003 { web = std.bytes.load_u32_le(props, at + 8) }
         if tag == 0x00390040 || tag == 0x0e060040 && date.is_none() { date = .Some((std.bytes.load_u64_le(props, at + 8) / 10000000).to_i64() - 11644473600) }
         at += 16
     }
+    if page == 0 { page = web }
+    if web == 0 { web = page }
     let m = Mail { date: date }
     m.subject = prop(f, "", "0037", page)
     m.to = prop(f, "", "0E04", page).replace(";", ",")
@@ -355,7 +360,7 @@ pub fn read_msg(move b: Vec<u8>) -> Mail needs { Letters } fails { Error } {
     let address = prop(f, "", "5D01", page)
     if address == "" { address = prop(f, "", "0C1F", page); if !address.contains("@") { address = "" } }
     m.from = if name != "" && address != "" && name != address { "$name <$address>" } else if name != "" { name } else { address }
-    m.html = match f.find("__substg1.0_10130102") { .Some(i) => text_of(f.read(i), if page == 0 { 65001 } else { page }), .None => prop(f, "", "1013", page) }
+    m.html = match f.find("__substg1.0_10130102") { .Some(i) => text_of(f.read(i), if web == 0 { 65001 } else { web }), .None => prop(f, "", "1013", page) }
     let folders: Vec<str> = []
     for x in f.items {
         if !x.path.lower().starts_with("__attach_version1.0_#") { continue }

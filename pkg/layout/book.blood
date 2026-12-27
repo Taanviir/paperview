@@ -94,18 +94,27 @@ priv fn name_of(family: str, bold: bool, italic: bool) -> str { "${if bold { "B"
 pub fn Book.pick(mut b: Book, family: str, bold: bool, italic: bool) -> u32 needs { FontFiles } {
     let name = name_of(family, bold, italic)
     if b.names.lookup_str(name) is .Some(at) { return at }
+    if family != "" && family != "sans-serif" && family != "serif" && family != "monospace" && b.missing.len() < 50 && !b.missing.contains(family) && !b.library.has(family) && !is_carried(b, family) { b.missing.push(family.clone()) }
+    let at = b.find(family, bold, italic)
+    b.names.insert(move name, at)
+    at
+}
+
+priv fn is_carried(b: Book, family: str) -> bool {
+    for (bold, italic) in [(false, false), (false, true), (true, false), (true, true)] { if b.carried.lookup_str(name_of(family, bold, italic)).is_some() { return true } }
+    false
+}
+
+priv fn Book.find(mut b: Book, family: str, bold: bool, italic: bool) -> u32 needs { FontFiles } {
     if !b.library.has(family) {
         for (own_bold, own_italic) in [(bold, !italic), (!bold, italic), (!bold, !italic)] {
             let .Some(own) = b.carried.lookup_str(name_of(family, own_bold, own_italic)) else { continue }
             let i = own.to_u64()
             let fake_bold = bold && !own_bold
             let fake_italic = italic && !own_italic
-            let at = if (fake_bold || fake_italic) && b.faces.len() < MAX_FACES { restyled(mut b, i, fake_bold, fake_italic) } else { own }
-            b.names.insert(move name, at)
-            return at
+            return if (fake_bold || fake_italic) && b.faces.len() < MAX_FACES { restyled(mut b, i, fake_bold, fake_italic) } else { own }
         }
     }
-    if family != "" && family != "sans-serif" && family != "serif" && family != "monospace" && b.missing.len() < 50 && !b.missing.contains(family) && !b.library.has(family) { b.missing.push(family.clone()) }
     let at: Option<u32> = .None
     for want in [family.clone(), "sans-serif", "monospace"] {
         if b.library.find(want, bold, italic) is .Some(f) {
@@ -113,9 +122,7 @@ pub fn Book.pick(mut b: Book, family: str, bold: bool, italic: bool) -> u32 need
             if at.is_some() { break }
         }
     }
-    let found = if at is .Some(x) { x } else { any_face(mut b) }
-    b.names.insert(move name, found)
-    found
+    if at is .Some(x) { x } else { any_face(mut b) }
 }
 
 /// The number of a face that draws like face `i`, made bold or slanted.
@@ -230,7 +237,10 @@ priv fn stand_in(mut b: Book, own: u32, cp: u32, bold: bool, italic: bool, langu
     if b.others.lookup(key) is .Some(at) { return if at == NO_MATCH { own } else { at } }
     let found: Option<u32> = .None
     if han.1.len() > 0 {
-        let at = b.pick(han.1, bold, italic)
+        // Kept apart from the families the file asks for, so that it isn't among the missing.
+        let name = "?${name_of(han.1, bold, italic)}"
+        let at = match b.names.lookup_str(name) { .Some(x) => x, .None => b.find(han.1, bold, italic) }
+        b.names.insert(move name, at)
         if cell(mut b, at, cp).gid != 0 { found = .Some(at) }
     }
     if found.is_none() {

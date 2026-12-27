@@ -229,3 +229,36 @@ test "a font a document has only in bold is not made bolder" {
         assert b.pick("Foo", false, false) == b.pick("Foo", true, false) && b.pick("Foo", true, false) == 1 && b.missing.is_empty()
     }
 }
+
+test "a font tried for Chinese characters is not one the file asked for" {
+    provide { FontFiles.None } {
+        let b = Book.new(font.Library.new())
+        let p = Para {}
+        p.text("中", Style { family: "Asked", language: "ja-JP" })
+        let _ = set(p, 100.0, mut b)
+        assert b.missing == ["Asked"]
+        let _ = b.pick("Yu Gothic", false, false)
+        assert b.missing == ["Asked", "Yu Gothic"]
+    }
+}
+
+test "Arabic letters join past the vowel marks between them" {
+    let b = Book.new(font.Library.new())
+    for (text, at, joined) in [("\u{628}\u{62a}", 1u64, true), ("\u{628}\u{64e}\u{62a}", 2, true), ("\u{628}\u{651}\u{64e}\u{62a}", 2, true), ("\u{628}\u{64e}\u{62a}", 1, true), ("\u{627}\u{64e}\u{62a}", 2, false), ("\u{628}\u{64e} \u{62a}", 3, false), ("\u{628}\u{200c}\u{62a}", 2, false), ("\u{64e}\u{62a}", 1, false), ("\u{628}\u{64e}", 1, false)] {
+        let l = Lines {}
+        let t = read_text(plain(text), b, mut l)
+        assert joined_at(t, 0, at, t.cps.len()) == joined
+    }
+}
+
+test "a highlighted word that is cut keeps the room at both ends" {
+    provide { FontFiles.None } {
+        let b = Book.new(font.Library.new())
+        let p = Para {}
+        p.text("abcdefghij", Style { size: 10.0, highlight_pad: 3.0 })
+        let l = set(p, 20.0, mut b)
+        assert l.lines.len() > 1 && l.lines[0].width == 18.0
+        assert l.atoms[0].w == 8.0 && l.atoms[1].w == 5.0 && l.atoms[l.atoms.len() - 1].w == 8.0
+        assert (l.marks[l.atoms[0].glyph.to_u64()].x - 0.3).abs() < 0.001 && l.marks[l.atoms[1].glyph.to_u64()].x == 0.0
+    }
+}

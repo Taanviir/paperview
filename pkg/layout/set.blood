@@ -253,22 +253,37 @@ priv fn pad(mut l: Lines, piece: u32, by: f64) {
     while from > 0 && l.atoms[from - 1].piece == piece { from -= 1 }
     if from == l.atoms.len() { return }
     let end = l.atoms.len() - 1
-    // The first letter moves over by the pad, and both ends count it as width.
-    let a = l.atoms[from]
-    if a.kind is .Text {
-        let em = l.looks[piece.to_u64()].size
-        for k in a.glyph.to_u64()..(a.glyph + a.glyphs).to_u64() { l.marks[k].x += (by / em).to_f32() }
-    }
-    l.atoms[from].w += by
+    pad_start(mut l, from, by)
     l.atoms[end].w += by
 }
+
+/// The first letter moves over by the pad, and counts it as width.
+priv fn pad_start(mut l: Lines, atom: u64, by: f64) {
+    let a = l.atoms[atom]
+    if a.kind is .Text {
+        let em = l.looks[a.piece.to_u64()].size
+        for k in a.glyph.to_u64()..(a.glyph + a.glyphs).to_u64() { l.marks[k].x += (by / em).to_f32() }
+    }
+    l.atoms[atom].w += by
+}
+
+/// Whether the letters on either side of `at` join, going by those from `from` to `to`. Marks on them
+/// don't come between.
+priv fn joined_at(t: Text, from: u64, at: u64, to: u64) -> bool {
+    let a = at
+    while a > from && is_mark(t, a - 1) { a -= 1 }
+    let z = at
+    while z < to && is_mark(t, z) { z += 1 }
+    a > from && z < to && joins_after(t.cps[a - 1]) && joins_before(t.cps[z])
+}
+priv fn is_mark(t: Text, i: u64) -> bool { t.props[i] >> 4 == BC_NSM.to_u16() }
 
 priv fn close(t: Text, from: u64, to: u64, shape: bool, mut a: Atom, style: Style, size: f64, stretch: f64, spacing: f64, mut l: Lines, mut b: Book) {
     a.to = t.at[to]
     if a.kind is .Text && shape {
         l.marks.truncate(a.glyph.to_u64())
-        let joined_before = from > 0 && level_at(t, from) % 2 == 1 && joins_after(t.cps[from - 1]) && joins_before(t.cps[from])
-        let joined_after = to < t.cps.len() && level_at(t, from) % 2 == 1 && joins_after(t.cps[to - 1]) && joins_before(t.cps[to])
+        let joined_before = level_at(t, from) % 2 == 1 && joined_at(t, 0, from, to)
+        let joined_after = level_at(t, from) % 2 == 1 && joined_at(t, from, to, t.cps.len())
         let s = Shaping { rtl: a.level % 2 == 1, kerning: style.kerning, ligatures: style.ligatures && spacing == 0.0, from_before: joined_before, to_after: joined_after }
         let em = size * stretch * (if a.small { SMALL_CAPS } else { 1.0 })
         let start = l.marks.len()
@@ -338,6 +353,7 @@ priv fn cut_long(t: Text, mut l: Lines, mut b: Book, limit: f64) {
         let simple = a.glyphs == end - i && a.level % 2 == 0
         let em = look.size * stretch * (if a.small { SMALL_CAPS } else { 1.0 })
         let first = true
+        let head = l.atoms.len()
         while i < end {
             let next = i + 1
             while next < end && ((t.props[next] & 15) == BK_CM || (t.props[next] & 15) == BK_ZWJ || (t.props[next - 1] & 15) == BK_ZWJ) { next += 1 }
@@ -359,6 +375,10 @@ priv fn cut_long(t: Text, mut l: Lines, mut b: Book, limit: f64) {
             first = false
             i = next
         }
+        let by = sane(style.highlight_pad, 0.0, 100.0)
+        if by <= 0.0 || l.atoms.len() == head { continue }
+        if n == 0 || old[n - 1].piece != a.piece { pad_start(mut l, head, by) }
+        if n + 1 == old.len() || old[n + 1].piece != a.piece { l.atoms[l.atoms.len() - 1].w += by }
     }
 }
 

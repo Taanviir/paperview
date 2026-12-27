@@ -91,3 +91,65 @@ test "a character set nobody has heard of is read as Western" {
     }
     assert page_of("iso-8859-4294967295") == 1252 && page_of("iso-8859-2") == 28592 && page_of("iso-8859-15") == 28605 && page_of("iso-8859-9") == 1254
 }
+
+test "Hebrew and Arabic sets that say which way they run are read as the sets they are" {
+    assert page_of("iso-8859-8-i") == 28598 && page_of("ISO-8859-8-E") == 28598 && page_of("iso-8859-6-e") == 28596 && page_of("iso-8859-6-i") == 28596
+}
+
+/// Names the code page instead of using it.
+layer PageNames: Letters { fn text(bytes: [u8], page: u32) -> Option<str> { .Some("page $page") } }
+
+/// A compound file with these streams, none in a folder.
+priv fn compound(files: [(str, Vec<u8>)]) -> Vec<u8> {
+    let entries = files.len() + 1
+    let lists = (entries + 3) / 4
+    let next: Vec<u64> = [0xFFFFFFFD]
+    for i in 0..lists { next.push(if i + 1 == lists { 0xFFFFFFFE } else { i + 2 }) }
+    let list = std.bytes.Bytes.new()
+    let body = std.bytes.Bytes.new()
+    for i in 0..entries {
+        let name = if i == 0 { "Root Entry" } else { files[i - 1].0.clone() }
+        for k in 0..32u64 { u16b(mut list, if k < name.len() { name.byte(k).to_u64() } else { 0 }) }
+        u16b(mut list, name.len() * 2 + 2)
+        list.push_byte(if i == 0 { 5 } else { 2 }); list.push_byte(1)
+        u32b(mut list, 0xFFFFFFFF)
+        u32b(mut list, if i == 0 || i + 1 == entries { 0xFFFFFFFF } else { i + 1 })
+        u32b(mut list, if i == 0 { 1 } else { 0xFFFFFFFF })
+        for _ in 0..36 { list.push_byte(0) }
+        let size: u64 = if i == 0 { 0 } else { files[i - 1].1.len() }
+        u32b(mut list, if size == 0 { 0xFFFFFFFE } else { next.len() }); u32b(mut list, size); u32b(mut list, 0)
+        if size == 0 { continue }
+        body.push_bytes(files[i - 1].1.view_of())
+        while body.len() % 512 != 0 { body.push_byte(0) }
+        while next.len() < 1 + lists + body.len() / 512 { next.push(next.len() + 1) }
+        next[next.len() - 1] = 0xFFFFFFFE
+    }
+    while list.len() % 512 != 0 { list.push_byte(0) }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1")
+    for _ in 0..16 { out.push_byte(0) }
+    u16b(mut out, 62); u16b(mut out, 3); u16b(mut out, 0xFFFE); u16b(mut out, 9); u16b(mut out, 6)
+    for _ in 0..10 { out.push_byte(0) }
+    // No stream is short enough for the small ones' own place.
+    for v in [1u64, 1, 0, 0, 0xFFFFFFFE, 0, 0xFFFFFFFE, 0, 0] { u32b(mut out, v) }
+    while out.len() < 512 { u32b(mut out, 0xFFFFFFFF) }
+    for i in 0..128u64 { u32b(mut out, if i < next.len() { next[i] } else { 0xFFFFFFFF }) }
+    out.push_bytes(list.view_of())
+    out.push_bytes(body.view_of())
+    out.into_vec()
+}
+
+priv fn msg(pages: [(u64, u64)]) -> Mail fails { Error } {
+    let props = std.bytes.Bytes.new()
+    for _ in 0..32 { props.push_byte(0) }
+    for (tag, page) in pages { u32b(mut props, tag); u32b(mut props, 6); u32b(mut props, page); u32b(mut props, 0) }
+    let word: Vec<u8> = [0x8a, 0xbf]
+    provide { PageNames } { read_msg(compound([("__properties_version1.0", props.into_vec()), ("__substg1.0_0037001E", word.clone()), ("__substg1.0_10130102", word.clone())]))? }
+}
+
+test "an Outlook email's words and its page are each in their own letters" {
+    for (pages, subject, html) in [([(0x3ffd0003u64, 932u64), (0x3fde0003, 50220)], "page 932", "page 50220"), ([(0x3fde0003, 50220), (0x3ffd0003, 932)], "page 932", "page 50220"), ([(0x3ffd0003, 932), (0, 0)], "page 932", "page 932"), ([(0x3fde0003, 1250), (0, 0)], "page 1250", "page 1250")] {
+        let m = msg(pages)?
+        assert m.subject == subject && m.html == html
+    }
+}
