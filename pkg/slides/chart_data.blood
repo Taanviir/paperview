@@ -316,13 +316,23 @@ priv fn ticks_of(a: Axis) -> Vec<f64> {
 priv fn general(x: f64) -> str {
     if x == 0.0 { return "0" }
     let size = x.abs()
-    if size >= 1.0e11 || size < 1.0e-9 {
-        let e = std.f64.floor(std.f64.log10(size))
-        let m = x / std.f64.pow(10.0, e)
-        return "${trimmed(fixed(m, 5))}E${if e < 0.0 { "-" } else { "+" }}${e.abs().to_u64()}"
+    if size >= 99_999_999_999.5 || size < 1.0e-9 {
+        let (m, e) = in_powers(x, 5)
+        return "${trimmed(m)}E${if e < 0.0 { "-" } else { "+" }}${e.abs().to_u64()}"
     }
     let whole = std.f64.max(std.f64.floor(std.f64.log10(size)) + 1.0, 1.0)
     trimmed(fixed(x, std.f64.clamp(10.0 - whole, 0.0, 9.0).to_u64()))
+}
+
+/// A number as `places` decimals times a power of ten, which rounding can raise.
+priv fn in_powers(x: f64, places: u64) -> (str, f64) {
+    let e = std.f64.floor(std.f64.log10(x.abs()))
+    let m = fixed(x / std.f64.pow(10.0, e), places)
+    if m.starts_with("10") || m.starts_with("-10") {
+        e += 1.0
+        m = fixed(x / std.f64.pow(10.0, e), places)
+    }
+    (m, e)
 }
 
 priv fn trimmed(s: str) -> str {
@@ -367,6 +377,9 @@ priv fn grouped(s: str) -> str {
     out.push(s[end..].clone())
     out
 }
+
+/// A number after what stands before it, with any minus in front of both.
+priv fn signed(before: str, number: str) -> str { if number.starts_with("-") { "-$before${number[1..]}" } else { "$before$number" } }
 
 /// A number the way its format code asks for: the codes charts use, not all of Excel's.
 priv fn written(x: f64, code: str) -> str {
@@ -448,15 +461,15 @@ priv fn written(x: f64, code: str) -> str {
     for j in 0..m.len() { if m[j] == ',' { if j > last { n /= 1000.0 } else { commas = true } } }
     if mask.contains("E") {
         if n == 0.0 { return "${before}0E+00$after" }
-        let e = std.f64.floor(std.f64.log10(n.abs()))
         let digits: u64 = 0
         let k = point + 1
         while k < m.len() && m[k] != 'E' {
             digits += 1
             k += 1
         }
+        let (m10, e) = in_powers(n, digits)
         let ee = "${e.abs().to_u64()}"
-        return "$before${fixed(n / std.f64.pow(10.0, e), digits)}E${if e < 0.0 { "-" } else { "+" }}${if ee.len() < 2 { "0" } else { "" }}$ee$after"
+        return "${signed(before, m10)}E${if e < 0.0 { "-" } else { "+" }}${if ee.len() < 2 { "0" } else { "" }}$ee$after"
     }
     let text = fixed(n, places)
     if places > must {
@@ -468,7 +481,7 @@ priv fn written(x: f64, code: str) -> str {
         if text.ends_with(".") { text = text[..text.len() - 1].clone() }
     }
     if commas { text = grouped(text) }
-    "$before$text$after${if mask.contains("%") { "%" } else { "" }}"
+    "${signed(before, text)}$after${if mask.contains("%") { "%" } else { "" }}"
 }
 
 priv const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
@@ -495,11 +508,14 @@ priv fn date_of(serial: f64) -> (i64, i64, i64) {
 priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
 
 priv fn date_text(x: f64, code: str) -> str {
-    let (y, m, day) = date_of(x)
+    let lower = std.text.lower(code)
     let secs = (std.f64.fract(x) * 86_400.0 + 0.5).to_i64()
+    // A time that rounds up to midnight is on the next day.
+    let date = if secs >= 86_400 && (lower.contains("h") || lower.contains("s")) { std.f64.floor(x) + 1.0 } else { x }
+    let (y, m, day) = date_of(date)
     let hour = secs / 3600 % 24
     let minute = secs / 60 % 60
-    let half = std.text.upper(code).contains("AM/PM") || std.text.upper(code).contains("A/P")
+    let half = lower.contains("am/pm") || lower.contains("a/p")
     let b: [u8] = code
     let out = ""
     let i: u64 = 0
@@ -515,7 +531,7 @@ priv fn date_text(x: f64, code: str) -> str {
             out.push(if n == 1 { "$m" } else if n == 2 { two(m) } else if n == 3 { name[..3].clone() } else if n == 5 { name[..1].clone() } else { name })
         }
         else if c == 'd' {
-            let name = DAYS[((day_count(x) + 6) % 7).to_u64()].clone()
+            let name = DAYS[((day_count(date) + 6) % 7).to_u64()].clone()
             out.push(if n == 1 { "$day" } else if n == 2 { two(day) } else if n == 3 { name[..3].clone() } else { name })
         }
         else if c == 'h' {
@@ -582,4 +598,19 @@ test "axes get round ranges" {
         set_range(d, mut a, w.0, w.1, 8.0)
         assert (a.lo - w.2).abs() < 1.0e-9 && (a.hi - w.3).abs() < 1.0e-9 && (a.step - w.4).abs() < 1.0e-9
     }
+}
+
+test "rounding can carry a number into the next power" {
+    assert written(9.999, "0.0E+00") == "1.0E+01" && written(-0.9999, "0.00E+00") == "-1.00E+00" && written(9.94, "0.0E+00") == "9.9E+00"
+    assert general(9.9999999e12) == "1E+13" && general(99999999999.9) == "1E+11" && general(1.5e12) == "1.5E+12"
+}
+
+test "a time that rounds up to midnight is on the next day" {
+    assert written(44196.999999, "m/d/yyyy h:mm") == "1/1/2021 0:00"
+    assert written(44196.999999, "m/d/yyyy") == "12/31/2020"
+}
+
+test "a minus comes before the currency" {
+    assert written(-5.0, "\"$$\"#,##0") == "-$$5" && written(-1234.5, "[$$€-407]#,##0.00") == "-€1,234.50"
+    assert written(-5.0, "0\" m\"") == "-5 m" && written(-0.001, "\"$$\"0.00") == "$$0.00" && written(-1500.0, "\"$$\"0.0E+00") == "-$$1.5E+03"
 }

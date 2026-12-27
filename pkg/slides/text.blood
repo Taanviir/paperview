@@ -38,9 +38,10 @@ priv fn attr_in(d: Deck, from: [At], name: str) -> str {
     ""
 }
 
-priv fn theme_font(t: Theme, name: str) -> str {
+priv fn theme_font(t: Theme, name: str, language: str) -> str {
     if !name.starts_with("+") { return name.clone() }
-    let which: u64 = if name.ends_with("-ea") { 1 } else if name.ends_with("-cs") { 2 } else { 0 }
+    let east: u64 = if language.starts_with("ja") { 3 } else if language.starts_with("ko") { 4 } else if language == "zh-TW" || language == "zh-HK" || language == "zh-MO" { 5 } else { 1 }
+    let which: u64 = if name.ends_with("-ea") { east } else if name.ends_with("-cs") { 2 } else { 0 }
     if name.starts_with("+mj") { t.major[which].clone() } else { t.minor[which].clone() }
 }
 
@@ -62,17 +63,16 @@ priv fn face_in(d: Deck, chain: Vec<At>, kind: str, near: u64) -> (str, bool) {
 /// How a run looks. `levels` are its level in each list style.
 priv fn style_of(mut d: Deck, mut s: Scene, own: At, levels: Vec<At>, src: Source) -> layout.Style {
     let chain = run_chain(d, own, levels)
-    let st = layout.Style {}
+    let st = layout.Style { language: attr_in(d, chain, "lang") }
     let (latin, close) = face_in(d, chain, "latin", src.near)
     if src.has_font && !close { latin = if src.major { "+mj-lt" } else { "+mn-lt" } }
-    st.family = theme_font(s.theme, latin)
+    st.family = theme_font(s.theme, latin, st.language)
     if st.family.len() == 0 { st.family = if s.theme.minor[0].len() > 0 { s.theme.minor[0].clone() } else { "Calibri" } }
     let (east, _) = face_in(d, chain, "ea", 0)
-    st.east_family = theme_font(s.theme, east)
+    st.east_family = theme_font(s.theme, east, st.language)
     let (complex, _) = face_in(d, chain, "cs", 0)
-    st.complex_family = theme_font(s.theme, complex)
+    st.complex_family = theme_font(s.theme, complex, st.language)
     st.size = sane(num_in(d, chain, "sz", 1800.0) / 100.0, 1.0, 4000.0)
-    st.language = attr_in(d, chain, "lang")
     for i in 0..chain.len() {
         if i == src.near + 1 && src.bold is .Some(v) {
             st.bold = v
@@ -259,7 +259,7 @@ priv fn paragraph(mut d: Deck, mut s: Scene, p: At, src: Source, mut counts: Cou
                 if is_symbol_font(st.family) { text = to_symbols(text) } else {
                     let sym = attr(d, kid2(d, r, "rPr", "sym"), "typeface")
                     let c: u32 = std.text.decode_char(text, 0).c
-                    if sym.len() > 0 && c >= 0xf000 && c < 0xf100 { st.family = theme_font(s.theme, sym) }
+                    if sym.len() > 0 && c >= 0xf000 && c < 0xf100 { st.family = theme_font(s.theme, sym, st.language) }
                 }
                 add_text(mut b, text, st, east_down)
                 b.empty = false
@@ -347,7 +347,7 @@ priv fn put_bullet(mut d: Deck, mut s: Scene, chain: Vec<At>, base: layout.Style
             if there(kid(d, a, "buFontTx")) { break }
             let k = kid(d, a, "buFont")
             if there(k) {
-                let face = theme_font(s.theme, attr(d, k, "typeface"))
+                let face = theme_font(s.theme, attr(d, k, "typeface"), "")
                 if face.len() > 0 {
                     st.family = face
                     if is_symbol_font(st.family) && !numbered {
@@ -631,13 +631,14 @@ priv fn put_text(mut d: Deck, mut s: Scene, mut b: layout.Book, body: At, src: S
                         y = y0
                     }
                     if j == 0 { draw_bullet(flow, i, blocks[i].para.rtl, x + dx + col * (column + gap), y, s.para, mut sheet) }
-                    let _ = layout.draw(flow.lines[i], j, j + 1, x + dx + col * (column + gap), y, mut sheet, .Some(s.para))
+                    let placed = layout.draw(flow.lines[i], j, j + 1, x + dx + col * (column + gap), y, mut sheet, .Some(s.para))
+                    put_uprights(blocks[i].upright, placed, s.para, mut b, mut sheet)
                     y += tall_line
                 }
             } else {
                 draw_bullet(flow, i, blocks[i].para.rtl, x + dx, y, s.para, mut sheet)
                 let placed = layout.draw(flow.lines[i], 0, flow.lines[i].lines.len(), x + dx, y, mut sheet, .Some(s.para))
-                for q in placed { if q.id < blocks[i].upright.len() { put_upright(blocks[i].upright[q.id.to_u64()].0, blocks[i].upright[q.id.to_u64()].1, q, s.para, mut b, mut sheet) } }
+                put_uprights(blocks[i].upright, placed, s.para, mut b, mut sheet)
                 y += flow.lines[i].height()
             }
             s.para += 1
@@ -682,19 +683,29 @@ priv fn draw_bullet(f: Flow, i: u64, rtl: bool, x: f64, y: f64, para: u32, mut s
 
 /// One letter a line, for text stacked from top to bottom.
 priv fn stack_letters(mut p: layout.Para) {
-    for piece in mut p.pieces {
-        if piece is .Text { text, style } {
-            let out = ""
-            for c in text.chars() {
-                if out.len() > 0 && c >= 0x300 && !(c >= 0x300 && c < 0x370) { out.push("\n") } else if out.len() > 0 && c < 0x300 && c != '\n' { out.push("\n") }
-                out.push_scalar(c)
+    let ended = true
+    // The piece of text before, which ends its own line.
+    let before: Option<u64> = .None
+    for i in 0..p.pieces.len() {
+        let .Text { text, style } = p.pieces[i].clone() else { continue }
+        let out = ""
+        for c in text.chars() {
+            if !ended && c != '\n' && !(c >= 0x300 && c < 0x370) {
+                if out.len() > 0 { out.push("\n") } else if before is .Some(k) { if p.pieces[k].clone() is .Text { text: own, style: look } { p.pieces[k] = .Text { text: "$own\n", style: look.clone() } } }
             }
-            piece = .Text { text: out, style: style.clone() }
+            out.push_scalar(c)
+            ended = c == '\n'
         }
+        if out.len() > 0 { before = .Some(i) }
+        p.pieces[i] = .Text { text: out, style: style.clone() }
     }
     p.align = .Center
     p.start = 0.0
     p.first = 0.0
+}
+
+priv fn put_uprights(all: Vec<(str, layout.Style)>, placed: Vec<layout.Placed>, para: u32, mut b: layout.Book, mut sheet: page.Page) needs { layout.FontFiles } {
+    for q in placed { if q.id < all.len() { put_upright(all[q.id.to_u64()].0, all[q.id.to_u64()].1, q, para, mut b, mut sheet) } }
 }
 
 /// Draws a character on its feet in text that runs down the page.

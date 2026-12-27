@@ -131,7 +131,13 @@ priv fn decode(data: [u8], most: u64) -> Option<(page.Picture, (f64, f64, f64, f
     if data.len() < 8 { return .None }
     if looks_like_svg(data) { return drawn_svg(data) }
     let caps = image.Caps { max_pixels: MAX_DECODE }
-    let .Some(head) = image.probe(data, caps) else { return tiff(data) }
+    let .Some(head) = image.probe(data, caps) else {
+        let .Some(t) = tiff(data) else { return .None }
+        let own = fitted(image.Image { w: t.w, h: t.h, pixels: t.rgba }, most)
+        let w = own.w.to_f64()
+        let h = own.h.to_f64()
+        return .Some((page.Picture { w: own.w, h: own.h, rgba: own.pixels }, (t.w.to_f64(), t.h.to_f64(), 72.0, 72.0), w, h))
+    }
     let px = head.w.to_u64() * head.h.to_u64()
     let dpi = resolution(data)
     let got: Option<image.Image> = .None
@@ -139,19 +145,21 @@ priv fn decode(data: [u8], most: u64) -> Option<(page.Picture, (f64, f64, f64, f
         let scale: u32 = if px > MAX_PICTURE * 16 { 1 } else if px > MAX_PICTURE * 4 { 2 } else if px > MAX_PICTURE { 4 } else { 8 }
         got = (try image.jpeg_decode(data, caps, scale)).ok()
     } else { got = (try image.decode(data, caps)).ok() }
-    if got is .Some(big) {
-        let have = big.w.to_u64() * big.h.to_u64()
-        if have > most {
-            let k = std.f64.sqrt(most.to_f64() / have.to_f64())
-            let small = (try image.resample(big, std.num.max<u32>((big.w.to_f64() * k).to_u32(), 1), std.num.max<u32>((big.h.to_f64() * k).to_u32(), 1), .Bilinear)).ok()
-            if small.is_some() { got = move small }
-        }
-    }
-    let .Some(i) = got else { return .None }
+    let .Some(whole) = got else { return .None }
+    let i = fitted(whole, most)
     if i.w == 0 || i.h == 0 || i.pixels.len() != i.w.to_u64() * i.h.to_u64() * 4 { return .None }
     let w = i.w.to_f64()
     let h = i.h.to_f64()
     .Some((page.Picture { w: i.w, h: i.h, rgba: i.pixels }, (head.w.to_f64(), head.h.to_f64(), dpi.0, dpi.1), w, h))
+}
+
+/// An image with no more than `most` pixels.
+priv fn fitted(move big: image.Image, most: u64) -> image.Image {
+    let have = big.w.to_u64() * big.h.to_u64()
+    if have <= most { return big }
+    let k = std.f64.sqrt(most.to_f64() / have.to_f64())
+    let small = (try image.resample(big, std.num.max<u32>((big.w.to_f64() * k).to_u32(), 1), std.num.max<u32>((big.h.to_f64() * k).to_u32(), 1), .Bilinear)).ok()
+    std.mem.take(mut small) ?? big
 }
 
 priv fn looks_like_svg(data: [u8]) -> bool {
@@ -196,7 +204,7 @@ priv fn resolution(b: [u8]) -> (f64, f64) {
 }
 
 /// Uncompressed and PackBits TIFF of 8 bits a channel, which Mac writers put in slides.
-priv fn tiff(b: [u8]) -> Option<(page.Picture, (f64, f64, f64, f64), f64, f64)> {
+priv fn tiff(b: [u8]) -> Option<page.Picture> {
     let big = b[0] == 'M' && b[1] == 'M'
     if !big && !(b[0] == 'I' && b[1] == 'I') { return .None }
     let dir = word32(b, 4, big)
@@ -267,7 +275,7 @@ priv fn tiff(b: [u8]) -> Option<(page.Picture, (f64, f64, f64, f64), f64, f64)> 
         }
         out.push(if rgb && per >= 4 { raw[i * per + 3] } else { 255 })
     }
-    .Some((page.Picture { w: w.to_u32(), h: h.to_u32(), rgba: out }, (w.to_f64(), h.to_f64(), 72.0, 72.0), w.to_f64(), h.to_f64()))
+    .Some(page.Picture { w: w.to_u32(), h: h.to_u32(), rgba: out })
 }
 
 priv fn word16(b: [u8], at: u64, big: bool) -> u64 {

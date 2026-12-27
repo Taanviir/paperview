@@ -184,14 +184,18 @@ test "text bends between curves" {
     }
 }
 
-/// What a slide with only this chart says.
-priv fn chart_words(plot: str) -> str needs { layout.FontFiles } fails { Error } {
+/// A slide with only this chart.
+priv fn chart_deck(plot: str) -> zip.Archive {
     let frame = "<p:graphicFrame><p:nvGraphicFramePr/><p:xfrm><a:off x='0' y='0'/><a:ext cx='5080000' cy='3810000'/></p:xfrm><a:graphic><a:graphicData><c:chart r:id='c'/></a:graphicData></a:graphic></p:graphicFrame>"
     let z = deck_of([(frame, rel("c", "chart", "../charts/c.xml", ""))])
     put(mut z, "ppt/charts/c.xml", "<c:chartSpace $NAMES><c:chart><c:plotArea>$plot</c:plotArea></c:chart></c:chartSpace>")
+    z
+}
+
+priv fn chart_words(plot: str) -> str needs { layout.FontFiles } fails { Error } {
     let doc = page.Doc {}
     let out = ""
-    for s in drawn(z, 0, mut doc)?.spans { out.push("${s.text}|") }
+    for s in drawn(chart_deck(plot), 0, mut doc)?.spans { out.push("${s.text}|") }
     out
 }
 
@@ -261,4 +265,116 @@ test "bulleted text that does not wrap stays on one line" {
         assert p.spans.len() > 0
         for s in p.spans { assert near(s.y, p.spans[0].y) }
     }
+}
+
+test "a label moved by hand in an area chart stays where it was put" {
+    provide { layout.FontFiles.None } {
+        let at: Vec<(f64, f64)> = []
+        for layout_xml in ["", "<c:layout><c:manualLayout><c:x val='0.1'/><c:y val='0.2'/></c:manualLayout></c:layout>"] {
+            let labels = "<c:dLbls><c:dLbl><c:idx val='1'/>$layout_xml<c:showVal val='1'/></c:dLbl></c:dLbls>"
+            let doc = page.Doc {}
+            let p = drawn(chart_deck("<c:areaChart><c:ser>$labels<c:cat>${numbers_xml("General", ["71", "72", "73"])}</c:cat><c:val>${numbers_xml("General", ["1", "2.25", "3"])}</c:val></c:ser>$IDS</c:areaChart>$PLAIN_AXES"), 0, mut doc)?
+            for s in p.spans { if s.text == "2.25" { at.push((s.x, s.y)) } }
+        }
+        assert at.len() == 2 && near(at[1].0 - at[0].0, 40.0) && near(at[1].1 - at[0].1, 60.0)
+    }
+}
+
+test "a theme's fonts for a script stand in for an empty one" {
+    let z = zip.Archive.new()
+    put(mut z, "t.xml", "<a:theme $NAMES><a:themeElements><a:fontScheme><a:majorFont><a:latin typeface='Aptos'/><a:ea typeface=''/><a:cs typeface=''/><a:font script='Jpan' typeface='Yu'/><a:font script='Hans' typeface='DengXian'/><a:font script='Hant' typeface='Ming'/><a:font script='Arab' typeface='Arial'/></a:majorFont><a:minorFont><a:latin typeface='Aptos'/><a:ea typeface='Own'/><a:cs typeface='Mine'/><a:font script='Hans' typeface='DengXian'/><a:font script='Arab' typeface='Arial'/></a:minorFont></a:fontScheme></a:themeElements></a:theme>")
+    let d = Deck { files: move z }
+    let .Some(part) = load(mut d, "t.xml") else { fail Error.Malformed }
+    let t = Theme {}
+    read_theme(d, part, mut t)
+    assert theme_font(t, "+mj-ea", "zh-CN") == "DengXian" && theme_font(t, "+mj-ea", "") == "DengXian" && theme_font(t, "+mj-cs", "ar-AE") == "Arial"
+    assert theme_font(t, "+mj-ea", "ja-JP") == "Yu" && theme_font(t, "+mj-ea", "zh-TW") == "Ming" && theme_font(t, "+mj-ea", "ko-KR") == ""
+    assert theme_font(t, "+mn-ea", "ja-JP") == "Own" && theme_font(t, "+mn-cs", "") == "Mine" && theme_font(t, "+mj-lt", "ja-JP") == "Aptos"
+}
+
+test "an oval line end is as long as it says, along its line" {
+    for (x, y) in [(100.0f64, 0.0f64), (0.0, 100.0)] {
+        let cmds: Vec<svg.PathCmd> = [.Move { x: 0.0, y: 0.0 }, .Line { x, y }]
+        let heads: Vec<(Vec<svg.PathCmd>, bool)> = []
+        arrow(mut cmds, false, End { head: .Oval, w: 2.0, l: 5.0 }, 4.0, mut heads)
+        let b = svg.path_bbox(svg.PathBuf { cmds: heads[0].0.clone() })
+        let (long, wide) = if x > 0.0 { (b.max_x - b.min_x, b.max_y - b.min_y) } else { (b.max_y - b.min_y, b.max_x - b.min_x) }
+        assert near(long, 20.0) && near(wide, 8.0) && near((b.min_x + b.max_x) / 2.0, x) && near((b.min_y + b.max_y) / 2.0, y)
+    }
+}
+
+test "a shadow turns with its shape unless told not to" {
+    let z = zip.Archive.new()
+    for (name, more) in [("a", ""), ("b", "rotWithShape='0'")] { put(mut z, name, "<a:effectLst $NAMES><a:outerShdw dist='127000' dir='0' $more><a:srgbClr val='000000'/></a:outerShdw></a:effectLst>") }
+    let d = Deck { files: move z }
+    for (name, dx, dy) in [("a", 10.0f64, 0.0f64), ("b", 0.0, -10.0)] {
+        let .Some(part) = load(mut d, name) else { fail Error.Malformed }
+        let .Some(s) = shadow_at(d, Theme {}, root(d, part), .None, PI / 2.0) else { fail Error.Malformed }
+        assert near(s.dx, dx) && near(s.dy, dy)
+    }
+}
+
+test "white is white in a bitmap of 16 bits" {
+    for (green, white) in [(0u32, 0x7fffu16), (0x7e0, 0xffff)] {
+        let head = std.bytes.Bytes.zeroed(52)
+        head.put_u32_le(0, 40)
+        head.put_u32_le(4, 2)
+        head.put_u32_le(8, 1)
+        head.put_u16_le(14, 16)
+        head.put_u32_le(16, if green > 0 { 3 } else { 0 })
+        head.put_u32_le(44, green)
+        let bits = std.bytes.Bytes.zeroed(4)
+        bits.put_u16_le(0, white)
+        let .Some(p) = dib(head, bits) else { fail Error.Malformed }
+        assert p.rgba == [255, 255, 255, 255, 0, 0, 0, 255]
+    }
+}
+
+test "large TIFF pictures are made smaller too" {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(b"II\x2A\x00\x08\x00\x00\x00")
+    b.push_u16_le(7)
+    for (tag, value) in [(256u16, 40u32), (257, 20), (258, 8), (262, 1), (273, 98), (277, 1), (279, 800)] {
+        b.push_u16_le(tag)
+        b.push_u16_le(4)
+        b.push_u32_le(1)
+        b.push_u32_le(value)
+    }
+    for _ in 0..804 { b.push_byte(200) }
+    let .Some(p) = decode(b, 200) else { fail Error.Malformed }
+    assert p.0.w == 20 && p.0.h == 10 && p.0.rgba.len() == 800 && p.0.rgba[0] == 200
+    assert p.1.0 == 40.0 && p.1.1 == 20.0 && p.2 == 20.0 && p.3 == 10.0
+}
+
+priv fn box_of(w: u64, h: u64, body: str, runs: str) -> str {
+    "<p:sp><p:nvSpPr/><p:spPr>${place_at(0, 0, w, h, "")}</p:spPr><p:txBody><a:bodyPr lIns='0' tIns='0' rIns='0' bIns='0' $body/><a:p>$runs</a:p></p:txBody></p:sp>"
+}
+
+test "vertical Chinese text goes on in the second column" {
+    provide { layout.FontFiles.None } {
+        let doc = page.Doc {}
+        let p = drawn(deck_of([(box_of(40, 100, "vert='eaVert' numCol='2'", "<a:r><a:t>一二三四五六七八九十</a:t></a:r>"), "")]), 0, mut doc)?
+        let said = words_of(p)
+        for c in ["一", "五", "十"] { assert said.contains(c) }
+    }
+}
+
+test "stacked letters go down over a change of formatting" {
+    provide { layout.FontFiles.None } {
+        let places: Vec<Vec<(f64, f64)>> = []
+        for runs in ["<a:r><a:t>ABC</a:t></a:r>", "<a:r><a:t>A</a:t></a:r><a:r><a:rPr b='1'/><a:t>BC</a:t></a:r>", "<a:r><a:t>A</a:t></a:r><a:br/><a:r><a:t>BC</a:t></a:r>"] {
+            let doc = page.Doc {}
+            let p = drawn(deck_of([(box_of(100, 200, "vert='wordArtVert'", runs), "")]), 0, mut doc)?
+            let own: Vec<(f64, f64)> = []
+            for s in p.spans { for c in ["A", "B", "C"] { if s.text.contains(c) { own.push((s.x, s.y)) } } }
+            places.push(own)
+        }
+        assert places[0].len() == 3 && places[0][1].1 > places[0][0].1 + 10.0
+        assert places[1] == places[0] && places[2] == places[0]
+    }
+}
+
+test "a deck tells what its slides are called" {
+    let z = deck_of([(holder("title", "First &amp; last", "", ""), ""), ("${holder("sldNum", "7", "", "")}${holder("", "Plain", place_at(0, 0, 100, 50, ""), "")}", ""), ("", "")])
+    assert opened(z)?.titles() == ["First & last", "Plain", ""]
 }
