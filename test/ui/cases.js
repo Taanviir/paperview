@@ -9,6 +9,9 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
   const says = (text) => main.until(`document.getElementById('doc').innerText.includes(${JSON.stringify(text)})`, `"${text}" on the page`);
   const open = async (name) => { await main.click(row(name)); await showing(name); };
   const openAt = async (p) => { await main.js(`openPath(${JSON.stringify(p)})`); await showing(path.basename(p)); };
+  // A folder at the top of the sidebar's list, by its name, and the one that's open.
+  const top = (name) => `[...document.querySelectorAll('#doc-list li.top')].find((l) => l.querySelector('.name').textContent === ${JSON.stringify(name)})`;
+  const opened = "document.querySelector('#doc-list li.top[aria-expanded=true] .name')?.textContent";
   const goTo = async (dir) => { await main.js(`openFolder(${JSON.stringify(dir)})`); await main.until(`state.root === ${JSON.stringify(dir)} && listDone()`, `${dir} to be listed`); };
   const cleanUp = async (...paths) => {
     await openAt(path.join(docs, 'notes.txt'));
@@ -87,8 +90,8 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
     'a folder given at the start is listed': async () => {
       await main.until(row('report.docx'));
       assert(await main.js(row('people.csv')));
-      const [title, mark] = await main.js(`['#side-title', '#doc-list li.file[aria-level="1"] .kind'].map((s) => document.querySelector(s).getBoundingClientRect().left)`);
-      assert(Math.abs(title - mark) < 1.5, `the folder's name starts at ${title}, its files' icons at ${mark}`);
+      assert.equal(await main.js(opened), 'docs', 'under its own name');
+      assert.equal(await main.js(`${row('people.csv')}.getAttribute('aria-level')`), '2');
     },
 
     'every kind of file shows what is in it': async () => {
@@ -1942,27 +1945,41 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await main.until('!state.path && browsing()', 'the file to close, and its folder to show');
     },
 
-    'the file list goes with a file opened from elsewhere, and back': async () => {
+    'a file from elsewhere has the window to itself, and leads back': async () => {
       const away = path.join(docs, '..', 'elsewhere');
       fs.mkdirSync(away);
       for (const name of ['far.txt', 'near far.txt']) fs.writeFileSync(path.join(away, name), 'From far away');
-      const lists = (folder, name) => main.until(`document.getElementById('side-title').textContent === '${folder}' && Boolean(${row(name)}) && document.querySelector('#doc-list .current')?.title.endsWith('${name}')`, `the list to show ${folder}`);
+      const lists = (name) => main.until(`${opened} === 'docs' && sidebarShown() && document.querySelector('#doc-list .current')?.title.endsWith('${name}')`, `the list to show ${name}`);
       await open('notes.txt');
       assert.equal(await main.js("document.body.dispatchEvent(Object.assign(new Event('dragover', { bubbles: true }), { dataTransfer: { types: ['text/plain'] } })); document.body.classList.contains('dragging')"), false, 'dragged text is no file to drop');
       await main.drop(path.join(away, 'far.txt'), '#viewer');
       await showing('far.txt');
-      await lists('elsewhere', 'far.txt');
-      assert(!(await main.js(row('notes.txt'))));
+      await main.until("alone.on && !sidebarShown() && $('btn-back').textContent.trim() === 'Back to notes.txt'", 'it to be alone');
+      assert.equal(await main.js("[baseName(state.root), localStorage.getItem('sidebarHidden')].join()"), 'docs,', 'the list stays what it was');
+      await main.key('Alt+ArrowDown');
+      await showing('near far.txt');
+      assert(await main.js("alone.on && $('btn-back').textContent.includes('notes.txt')"), 'also with the next one there');
+      await main.js('saveSession()');
+      assert.equal(await main.js("baseName(stored('session').path)"), 'notes.txt', 'which is what opens the next time');
+      await main.click('#btn-back');
+      await showing('notes.txt');
+      await lists('notes.txt');
+      assert(await main.js("!alone.on && $('btn-back').hidden"));
       await main.key('Ctrl+Tab');
-      await lists('docs', 'notes.txt');
-      await main.key('Ctrl+b');
+      await showing('near far.txt');
+      await main.until('alone.on');
       await main.key('Alt+ArrowLeft');
+      await showing('notes.txt');
+      await lists('notes.txt');
+      // Of a folder in the list, one opened here is in the list.
+      await main.js(`(async () => { await openFolder(${JSON.stringify(away)}, true); await setPins([${JSON.stringify(away)}]); await openFolder(${JSON.stringify(docs)}, true); })()`);
+      await main.js(`openAny(${JSON.stringify(path.join(away, 'far.txt'))})`);
       await showing('far.txt');
-      assert(!(await main.js('sidebarShown()')), 'a hidden list stays hidden');
-      await main.key('Ctrl+b');
-      await lists('elsewhere', 'far.txt');
+      await main.until(`${opened} === 'elsewhere' && !alone.on`, 'its folder to open in the list');
       await main.key('Ctrl+Tab');
-      await lists('docs', 'notes.txt');
+      await showing('notes.txt');
+      await main.until(`${opened} === 'docs'`);
+      await main.js('setPins([])');
       await main.js("$('keys-dialog').showModal(); $('keys-dialog').dispatchEvent(new MouseEvent('mouseup', { button: 3, bubbles: true, cancelable: true }))");
       await wait(300);
       assert(await main.js("state.path.endsWith('notes.txt')"), 'the mouse goes nowhere behind a dialog');
@@ -2011,8 +2028,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
     },
 
     'a folder shows as cards, which keep their size when the list closes': async () => {
-      await main.click('#btn-side');
-      await main.click('#btn-browse');
+      await main.key('Ctrl+g');
       await main.until(shown('folder-view'));
       await main.key('Ctrl+,');
       await main.until("$('settings-dialog').open", 'Settings');
@@ -2165,42 +2181,39 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
 
     'a folder is pinned, gone to, moved into, reordered and unpinned': async () => {
       await open('notes.txt');
-      const pin = async (target) => {
-        await main.click(target, 0, 1, 'right');
-        await main.click('#folder-menu [data-do="pin"]');
-      };
-      const names = () => main.js("[...document.querySelectorAll('#pins .name')].map((n) => n.textContent)");
-      assert(await main.js("document.getElementById('pins').hidden"), 'nothing shows before something is pinned');
-      await pin("[...document.querySelectorAll('#doc-list li.folder')].find((l) => l.title === 'more')");
-      await main.until("document.querySelectorAll('#pins button').length === 1", 'the first pin');
-      await pin('#btn-side');
-      await main.until("document.querySelectorAll('#pins button').length === 2", 'the second pin');
-      assert.deepEqual(await names(), ['more', 'docs']);
-      const room = await main.js("(() => { const b = [...document.querySelectorAll('#pins button')].map((x) => x.getBoundingClientRect()), side = $('sidebar').getBoundingClientRect(); return [b[0].top - side.top, b[0].left - side.left, document.querySelector('.side-head').getBoundingClientRect().top - b.at(-1).bottom].map(Math.round); })()");
-      assert.deepEqual(room, [6, 6, 6], 'as much room on every side of them');
+      const act = async (target, what) => { await main.click(target, 0, 1, 'right'); await main.click(`#folder-menu [data-do="${what}"]`); };
+      const names = () => main.js("[...document.querySelectorAll('#doc-list li.top .name')].map((n) => n.textContent).join()");
+      await main.js('pins.extra = state.root; renderList()');
+      assert.equal(await names(), 'docs', 'the open folder is there, pinned or not');
+      await act("[...document.querySelectorAll('#doc-list li.folder')].find((l) => l.title === 'more')", 'pin');
+      await main.until("pins.list.length === 1", 'the first pin');
+      assert.equal(await names(), 'more,docs');
+      await act(top('docs'), 'pin');
+      await main.until("pins.list.length === 2", 'the second pin');
+      assert.equal(await names(), 'more,docs');
+      const can = async (name) => { await main.click(top(name), 0, 1, 'right'); const all = await main.js("[...document.querySelectorAll('#folder-menu button')].filter((b) => b.offsetParent).map((b) => b.dataset.do).join()"); await main.key('Escape'); return all; };
+      assert.equal(await can('docs'), 'show,copy,fold,up,pin', 'nothing that would move or delete it');
+      assert.equal(await main.js(`${top('more')}.draggable`), false);
 
-      await main.click('#pins button:first-child');
-      await main.until("!document.getElementById('folder-view').hidden && [...document.querySelectorAll('.card')].some((c) => c.title.endsWith('item 3.txt'))", 'what is in the pinned folder');
-      await main.until("document.getElementById('side-title').textContent === 'more' && !tree.rows.some((r) => r.path?.endsWith('notes.txt'))", 'the file list to show the pinned folder');
-      assert.equal(await main.js("[...document.querySelectorAll('#sidebar .current')].filter((e) => getComputedStyle(e).backgroundColor !== 'rgba(0, 0, 0, 0)').length"), 1, 'the folder is marked once');
+      // A click opens it in place, and leaves the file in the window alone.
+      await main.click(top('more'));
+      await main.until(`${opened} === 'more' && ${row('item 3.txt')}`, 'what is in the pinned folder, under it');
+      assert.equal(await names(), 'more,docs');
+      assert(await main.js("state.path.endsWith('notes.txt') && !browsing()"), 'the file stays');
+      await main.click(top('more'));
+      await main.until(`!(${opened})`, 'a second click to fold it');
+      await main.click(top('docs'));
+      await main.until(`${opened} === 'docs' && document.querySelector('#doc-list .current')?.title.endsWith('notes.txt')`, 'the other one, with the open file');
+      await main.js(`focusRow(tree.rows.findIndex((r) => r.top && r.name === 'more'))`);
+      await main.key('Enter');
+      await main.until("browsing() && cards.dir.endsWith('more') && [...document.querySelectorAll('.card')].some((c) => c.title.endsWith('item 3.txt'))", 'Enter to show what is in it');
       await main.key('Alt+ArrowLeft');
       await showing('notes.txt');
-      await main.until("document.getElementById('side-title').textContent === 'docs' && tree.rows.some((r) => r.path?.endsWith('notes.txt'))", 'the file list to go back too');
-      await main.key('Alt+ArrowRight');
-      await main.until("document.getElementById('side-title').textContent === 'more' && browsing()", 'forward to the pinned folder');
-      await main.click("[...document.querySelectorAll('#pins button')].find((b) => b.querySelector('.name').textContent === 'docs')");
-      await main.until("document.getElementById('side-title').textContent === 'docs'", 'the other pin');
-      assert(await main.js("document.querySelector('.toolbar').contains(document.getElementById('cards-path')) && document.getElementById('cards-path').textContent.endsWith('docs')"), 'the path is in the top bar');
-      await main.js("void document.querySelector('#pins button').focus()");
-      await main.key('ArrowDown');
-      assert.equal(await main.js("document.activeElement.querySelector('.name').textContent"), 'docs', 'the arrows go along the pins');
-      await main.key('ArrowDown');
-      assert(await main.js("document.getElementById('doc-list').contains(document.activeElement)"), 'and down to the files');
-      await open('notes.txt');
+      await main.until(`${opened} === 'docs'`, 'the list to go back too');
 
       const from = path.join(docs, 'people.csv'), to = path.join(docs, 'more', 'people.csv');
       await main.js(`void (moving.dragged = [${JSON.stringify(from)}])`);
-      await main.drop(from, '#pins button:first-child');
+      await main.drop(from, '#doc-list li.top');
       for (let n = 0; n < 100 && !fs.existsSync(to); n++) await wait(30);
       assert(fs.existsSync(to) && !fs.existsSync(from), 'the file dropped on the pin is in its folder');
       await main.until("document.getElementById('toast').textContent.includes('Ctrl+Z')");
@@ -2213,19 +2226,9 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       for (let n = 0; n < 100 && !fs.existsSync(from); n++) await wait(30);
       assert(fs.existsSync(from) && !fs.existsSync(to), 'and back again');
 
-      const middle = (n) => main.js(`(() => { const r = document.querySelectorAll('#pins button')[${n}].getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
-      const [first, second] = [await middle(0), await middle(1)];
-      await main.drag(first, { x: second.x, y: second.y + 8 });
-      await main.until("document.querySelector('#pins .name').textContent === 'docs'", 'the pins to change places');
-      assert(await main.js("document.getElementById('folder-view').hidden"), 'dragging a pin does not open it');
-      assert(await main.js(`(() => {
-        const b = $('pins').firstChild, event = (type, buttons, at) => b.dispatchEvent(new PointerEvent(type, { bubbles: true, buttons, clientX: at, clientY: at }));
-        event('pointerdown', 1, 0);
-        event('pointermove', 0, 90);
-        const ended = !pinDrag;
-        event('pointerup', 0, 90);
-        return ended;
-      })()`), 'let go of outside, it does not follow the pointer');
+      await act(top('docs'), 'up');
+      await main.until("pins.list.map(baseName).join() === 'docs,more'", 'the pins to change places');
+      assert.equal(await names(), 'docs,more');
       await main.js(`togglePin(${JSON.stringify('C:\\Windows')})`);
       assert.equal(await main.js("$('toast').textContent"), 'Paperview can only open files in folders you opened.');
       assert.deepEqual(JSON.parse(fs.readFileSync(path.join(docs, '..', 'settings', 'pins.json'))).map((p) => path.basename(p)), ['docs', 'more']);
@@ -2237,12 +2240,15 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       assert.equal(await picker.js("document.querySelector('#list .label').textContent"), 'more', 'not the folder it is in already');
       await picker.key('Escape');
 
-      for (const left of [1, 0]) {
-        await main.click('#pins button', 0, 1, 'right');
-        await main.click('#pin-menu [data-do="pin"]');
-        await main.until(`document.querySelectorAll('#pins button').length === ${left}`, 'a pin to go');
-      }
-      assert(await main.js("document.getElementById('pins').hidden"));
+      await act(top('more'), 'pin');
+      await main.until("pins.list.length === 1 && document.querySelectorAll('#doc-list li.top').length === 1", 'a pin to go');
+      await act(top('docs'), 'pin');
+      await main.until("pins.list.length === 0", 'the other');
+      assert.equal(await names(), 'docs', 'the open one stays until another is opened');
+      await act(top('docs'), 'away');
+      await main.until("!state.root && !document.querySelector('#doc-list li')", 'the list to be empty');
+      await goTo(docs);
+      await open('notes.txt');
     },
 
     'every way to look for a file leads to Quick open': async () => {
@@ -2270,8 +2276,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
     },
 
     'the Open panel opens over the window and closes': async () => {
-      await main.click('#btn-side');
-      await main.click('#btn-open');
+      await main.js('openPicker()');
       const picker = await pageAt(/picker\/index\.html/);
       await panelShows(true);
       await picker.until('document.body.innerText.length > 20');
@@ -2340,11 +2345,9 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       const changed = (name) => `[...document.querySelectorAll('#doc-list li.file')].find((b) => b.dataset.drag.endsWith(${JSON.stringify(name)}))`;
       const lines = (which) => main.js(`[...document.querySelectorAll('.pv-changes .line.${which}')].map((l) => l.dataset.n + ' ' + l.textContent)`);
       await open('people.csv');
-      assert(await main.js("document.getElementById('btn-changes').hidden"), 'nothing outside a repository');
+      assert(await main.js("!document.querySelector('.repo-changes')"), 'nothing outside a repository');
       await main.drop(repo, '.pane');
-      await main.until("document.getElementById('btn-changes').title.startsWith('4 changes') && !document.getElementById('btn-changes').hidden", 'the number of changes');
-      const amber = () => main.js("(() => { const probe = document.createElement('i'); probe.style.color = 'var(--edited)'; document.body.append(probe); const c = getComputedStyle(probe).color; probe.remove(); return getComputedStyle(document.getElementById('btn-changes')).color === c; })()");
-      assert.equal(await amber(), true, 'the icon says something changed');
+      await main.until("document.querySelector('#doc-list li.top .repo-changes')?.textContent === '4'", 'the number of changes');
       // Git failing once takes nothing away.
       const head = path.join(repo, '.git', 'HEAD'), was = fs.readFileSync(head);
       fs.writeFileSync(head, 'nothing Git knows');
@@ -2352,7 +2355,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       fs.writeFileSync(head, was);
       assert.equal(await main.js('changes.repos.get(changes.here)?.files.length'), 4);
       // In the file list: colours, and a button for the open file.
-      const marks = () => main.js("Object.fromEntries([...document.querySelectorAll('#doc-list li')].map((li) => [li.querySelector('.name').textContent, (li.dataset.change || '') + ' ' + (li.querySelector('.letter')?.textContent || '')]))");
+      const marks = () => main.js("Object.fromEntries([...document.querySelectorAll('#doc-list li:not(.top)')].map((li) => [li.querySelector('.name').textContent, (li.dataset.change || '') + ' ' + (li.querySelector('.letter')?.textContent || '')]))");
       assert.deepEqual(await marks(), { code: 'edited ', app: 'edited M', fresh: 'new U', logo: 'edited M', same: ' ' });
       await open('app.js');
       assert(!(await main.js("Boolean(document.querySelector('.pv-changes'))")), 'the file itself shows first');
@@ -2364,7 +2367,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await main.click('#bar-close');
       await main.until("!document.querySelector('.pv-changes') && !$('btn-beside').hidden", 'the file again');
 
-      await main.click('#btn-changes');
+      await main.click('.repo-changes');
       await main.until("document.querySelector('.pv-changes')", 'what changed in the open file');
       assert.deepEqual(await list(), ['app.js M', 'fresh.md U', 'gone.txt D', 'logo.png M']);
       assert.deepEqual([await lines('gone'), await lines('fresh')], [['30 const n30 = 30;'], ['30 const n30 = 3000;']]);
@@ -2394,7 +2397,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       assert.deepEqual(await list(), ['app.js M', 'fresh.md U', 'logo.png M', 'same.txt M']);
       await main.click(changed('app.js'));
       await showing('app.js');
-      await main.click('#btn-changes');
+      await main.click('#doc-list li.top');
       await main.until("!document.querySelector('.pv-changes') && document.querySelector('.pv-text pre')?.textContent.includes('3000')", 'the whole file again');
       assert(await main.js('!changesListed() && tree.rows.length > 4'), 'every file is listed again');
     },
@@ -2428,12 +2431,12 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       const count = (name) => `[...document.querySelectorAll('#doc-list li')].find((li) => li.querySelector('.name').textContent === '${name}')?.querySelector('.repo-changes')`;
       await main.drop(path.dirname(repo), '.pane');
       await main.until(`${count('first')}?.textContent === '4' && changes.repos.size === 2`, 'the number on the one with changes');
-      assert(await main.js(`!${count('second')} && document.getElementById('btn-changes').hidden`), 'none on the other, or on the folder of both');
+      assert(await main.js(`!${count('second')} && !document.querySelector('.top .repo-changes')`), 'none on the other, or on the folder of both');
       await main.click(count('first'));
       await showing('app.js');
       assert.equal(await main.js("document.querySelectorAll('#doc-list li.file').length"), 4);
-      assert.equal(await main.js("document.getElementById('side-title').textContent"), 'first', 'the repository is named');
-      await main.click('#btn-changes');
+      assert.equal(await main.js("document.querySelector('#doc-list li.top .name').textContent"), 'Changes in first', 'the repository is named');
+      await main.click('#doc-list li.top');
       await main.until("!document.querySelector('.pv-changes') && !changesListed()", 'the file list');
     },
 
@@ -2449,11 +2452,11 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       back();
       await main.until(`${has('came.txt')} && !${has('first\\\\same.txt')}`, 'the list to follow');
       assert(await main.js("state.collapsed.has('first/later') && !state.collapsed.has('first')"), 'a new folder comes folded, the others stay as they were');
-      await main.js("void (document.querySelector('#doc-list li').kept = true)");
+      await main.js("void (document.querySelector('#doc-list li.file').kept = true)");
       await wait(2100);
       back();
       await wait(1200);
-      assert(await main.js("document.querySelector('#doc-list li').kept === true"), 'nothing changed, so nothing is drawn again');
+      assert(await main.js("document.querySelector('#doc-list li.file').kept === true"), 'nothing changed, so nothing is drawn again');
     },
 
     'news that comes while the mouse is down waits for the click': async () => {
@@ -2468,7 +2471,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await mouse('mouseReleased');
       await showing('fresh.md');
       await main.until("[...document.querySelectorAll('#doc-list li.file')].some((b) => b.dataset.drag.endsWith('aaa.txt'))", 'the news, after the click');
-      await main.click('#btn-changes');
+      await main.click('#doc-list li.top');
       await main.until('!changesListed()');
     },
 
@@ -2701,13 +2704,14 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await main.click(at, 0, 2);
       await main.until("browsing() && cards.dir.endsWith('more')", 'what is in it');
       assert.equal(await isOpen(), true, 'and it is open in the list');
-      await main.click('#btn-collapse');
-      assert.equal(await main.js("document.querySelectorAll('#doc-list li.folder[aria-expanded=\"true\"]').length"), 0);
+      await main.click(top('docs'), 0, 1, 'right');
+      await main.click('#folder-menu [data-do="fold"]');
+      assert.equal(await main.js("document.querySelectorAll('#doc-list li.folder[aria-expanded=\"true\"]:not(.top)').length"), 0);
     },
 
     'each folder is found again with the same folders open': async () => {
       await main.js("state.collapsed.delete('aloud'); renderList()");
-      const open = () => main.js("tree.rows.filter((r) => r.folder && r.open).map((r) => r.key)");
+      const open = () => main.js("tree.rows.filter((r) => r.folder && r.open && !r.top).map((r) => r.key)");
       assert.deepEqual(await open(), ['aloud']);
       await goTo(path.dirname(repo));
       await goTo(docs);
@@ -2722,8 +2726,8 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await main.until("state.files.some((f) => f.endsWith('row 69.txt')) && listDone()");
       await main.js("state.collapsed.clear(); renderList(); $('side-list').scrollTop = tree.rows.findIndex((r) => r.path?.endsWith('row 40.txt')) * ROW");
       const top = () => main.js("[...document.querySelectorAll('#side-parents li')].map((l) => l.querySelector('.name').textContent)");
-      await main.until("document.querySelectorAll('#side-parents li').length === 2");
-      assert.deepEqual(await top(), ['tall', 'inner']);
+      await main.until("document.querySelectorAll('#side-parents li').length === 3");
+      assert.deepEqual(await top(), ['docs', 'tall', 'inner']);
       await main.click("document.querySelector('#side-parents li:last-child .name')");
       await main.until("tree.rows[tree.focus].key === 'tall/inner'", 'the folder itself');
       const seen = await main.js("(() => { const li = drawn.get(tree.focus), b = li.getBoundingClientRect(); return document.elementFromPoint(b.left + 40, b.top + 14)?.closest('li') === li; })()");
@@ -2829,7 +2833,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         await goTo(at('project'));
         await show();
         await main.js(`renamePath(${q('project')}, 'done')`);
-        assert.deepEqual(await main.js("[baseName(state.root), state.files.map(baseName).join(), $('side-title').textContent]"), ['done', 'in.txt', 'done'], 'the opened folder');
+        assert.deepEqual(await main.js("[baseName(state.root), state.files.map(baseName).join(), document.querySelector('#doc-list li.top .name').textContent]"), ['done', 'in.txt', 'done'], 'the opened folder');
         await main.js(`setPins([${q('a')}, ${q('b')}])`);
         await show('a');
         await main.js(`moveFiles([${q('a')}, ${q('b')}], ${q('to')})`);

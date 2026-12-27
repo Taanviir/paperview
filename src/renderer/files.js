@@ -33,8 +33,8 @@ function updateTools() {
   const editable = file && canEdit();
   $('tools').hidden = showing() === 'nothing' && !shows.list.length;
   // Beside another file or version, it's the comparison that's worked on.
-  const alone = !ownCompare();
-  $('btn-edit').hidden = !editable || !alone || state.data.length > FileTypes.EDIT_LIMIT;
+  const single = !ownCompare();
+  $('btn-edit').hidden = !editable || !single || state.data.length > FileTypes.EDIT_LIMIT;
   $('btn-diff').hidden = !file || kindOfChange(state.path) !== 'edited' || state.kind === 'media';
   $('btn-save').hidden = !can.save || !(notSaved() || state.rotation);
   $('btn-save').title = `${can.save} (Ctrl+S)`;
@@ -65,8 +65,11 @@ function updateTools() {
   // Slides, and a PDF that looks like them. Shift+F5 works for the rest.
   $('btn-present').hidden = !can.sign || !(state.kind === 'pptx' || (state.kind === 'pdf' && pages().length > 1 && pages()[0].offsetWidth > pages()[0].offsetHeight));
   $('more-folder').hidden = !browsing();
+  $('btn-sort').hidden = !state.root;
+  $('btn-back').hidden = !alone.on || !alone.from || editActive();
+  $('btn-back').lastElementChild.textContent = `Back to ${aloneFrom()}`;
   // For what Paperview only shows, the app that does the rest.
-  $('btn-beside').hidden = !file || paging || editActive() || !alone || gitDiff() || ['btn-compare', 'btn-diff', 'btn-history'].every((id) => $(id).hidden);
+  $('btn-beside').hidden = !file || paging || editActive() || !single || gitDiff() || ['btn-compare', 'btn-diff', 'btn-history'].every((id) => $(id).hidden);
   const waiting = (file ? remarks.count : 0) + shows.list.length;
   $('btn-notes').hidden = !waiting;
   $('btn-notes').lastElementChild.textContent = waiting;
@@ -79,8 +82,7 @@ function toggleMenu(menu, button) {
   else closeMenu();
 }
 $('btn-more').onclick = () => toggleMenu($('more-menu'), $('btn-more'));
-$('btn-side').onclick = () => toggleMenu($('side-menu'), $('btn-side'));
-for (const id of ['more-menu', 'side-menu', 'beside-menu']) $(id).addEventListener('click', closeMenu);
+for (const id of ['more-menu', 'beside-menu']) $(id).addEventListener('click', closeMenu);
 // With one thing to compare with, it's that.
 $('btn-beside').onclick = () => {
   const there = [...$('beside-menu').children].filter((b) => !b.hidden);
@@ -128,7 +130,7 @@ async function fileAction(what, p) {
   }
 }
 
-$('file-menu').onclick = $('pin-menu').onclick = (e) => {
+$('file-menu').onclick = (e) => {
   const what = e.target.closest('button')?.dataset.do;
   if (!what) return;
   closeMenu();
@@ -268,7 +270,7 @@ function renameRow(i) {
 // In the folder shown, or the one the keyboard is on in the list.
 function askNewFolder() {
   const r = !browsing() && $('doc-list').contains(document.activeElement) ? tree.rows[tree.focus] : null;
-  const dir = browsing() ? cards.dir : r?.folder ? folderPath(r.key) : fileFolder();
+  const dir = browsing() ? cards.dir : r?.folder ? pathOf(r) : fileFolder();
   if (!dir) return toast('Open a folder first.');
   askName(`New folder in "${baseName(trimSep(dir)) || dir}"`, 'Create', 'New folder', async (name) => {
     const made = await window.api.makeFolder(dir, name);
@@ -302,6 +304,5 @@ async function setSort(sort) {
 
 $('btn-sort').onclick = () => setSort(state.sort === 'date' ? 'name' : 'date');
 $('btn-refresh').onclick = rereadFolder;
-$('btn-collapse').onclick = collapseAll;
 const showSort = () => ($('btn-sort').textContent = state.sort === 'date' ? 'Sort by name' : 'Sort by newest');
 showSort();

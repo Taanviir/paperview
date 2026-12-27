@@ -341,7 +341,7 @@ function openInWindow(argv, cwd) {
   // Still loading, its page wouldn't hear of it, and asks for what to start with later.
   if (!taken) return void (startArgs = { argv, cwd });
   grantAny(file);
-  win.webContents.send('open-path', file, lineFromArgs(argv));
+  win.webContents.send('open-path', file, lineFromArgs(argv), true);
 }
 
 if (!app.requestSingleInstanceLock()) {

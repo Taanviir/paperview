@@ -26,7 +26,7 @@ process.exitCode = 1;
     again();
     assert.deepStrictEqual([await ask('initial-file'), await ask('initial-line')], [at('b.txt'), 2]);
     again(at('a.txt'));
-    assert.deepStrictEqual(sent.filter(([name]) => name === 'open-path'), [['open-path', at('a.txt'), 0]]);
+    assert.deepStrictEqual(sent.filter(([name]) => name === 'open-path'), [['open-path', at('a.txt'), 0, true]]);
 
     // Of two listings, the older one says nothing instead of half.
     const lists = await Promise.all([1, 2].map(() => ask('list-docs', at(), true, {})));

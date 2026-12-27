@@ -12,6 +12,7 @@ const state = {
   cleanup: null,    // frees what the open file's renderer holds (blob URLs, slide viewer)
   view: null,       // what the open file's renderer returned: hooks and data for the other scripts, each optional
   root: null,       // folder opened with "Open folder"; the sidebar lists everything under it
+  rootOpen: true,   // whether what's in it shows, or only its name
   files: [],        // the paths the sidebar lists
   beside: [],       // the files beside an open file that isn't under root
   repos: [],        // the Git repositories under root

@@ -2,7 +2,7 @@
 
 // ---------- wiring ----------
 
-for (const id of ['btn-open', 'btn-open-empty']) $(id).onclick = openPicker;
+$('btn-open-empty').onclick = openPicker;
 $('doc-list').addEventListener('keydown', onTreeKey);
 // The list, and the folders kept at the top of it.
 const rowAt = (e) => { const li = e.target.closest('.side-list li'); return li ? Number(li.dataset.index) : -1; };
@@ -27,14 +27,12 @@ $('side-list').addEventListener('contextmenu', (e) => {
 $('side-list').addEventListener('dragstart', dragOut);
 $('cards-grid').addEventListener('dragstart', dragOut);
 document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.menu, [aria-haspopup]')) closeMenu(); });
-$('btn-browse').onclick = () => showFolder(listDir());
 // The folder the list is of, and those in the path over the cards, have a menu too.
 const placeMenu = (e, dir) => {
   if (!dir) return;
   e.preventDefault();
   showFolderMenu({ folder: true, place: true, key: null, path: dir, name: baseName(trimSep(dir)) || dir }, e.target, e.clientX, e.clientY);
 };
-$('btn-side').addEventListener('contextmenu', (e) => placeMenu(e, listDir()));
 $('bar-panel').addEventListener('contextmenu', (e) => {
   const dir = e.target.closest('[data-folder]')?.dataset.folder || (browsing() && cards.dir);
   if (dir || !state.path) return placeMenu(e, dir);
@@ -212,13 +210,14 @@ window.addEventListener('beforeunload', (e) => {
   if (notSaved() && !updating) e.preventDefault();
 });
 
-// Paperview reopens where it was closed: the folder and the open file,
+// Paperview reopens where it was closed, or where it was before a file that was open alone: the folder and the open file,
 // which goes back to its own place. Closing to update it costs a second, not your place.
 function saveSession() {
   if (!$('setup').hidden) return;  // closed partway through the first start: it asks again
+  if (alone.from?.session) return;  // it's still what to go back to
   savePlace();
   keepFolds();
-  localStorage.setItem('session', JSON.stringify({ root: state.root, path: cameFrom.get(state.path) || state.path, folder: browsing() ? cards.dir : null }));
+  localStorage.setItem('session', JSON.stringify({ root: state.root, ...(alone.on ? { path: null, folder: null, ...alone.from } : { path: cameFrom.get(state.path) || state.path, folder: browsing() ? cards.dir : null }) }));
 }
 
 // Without its file if that may be what stopped the page; returns the name of the one left out.
@@ -237,7 +236,7 @@ async function restoreSession(withFile = true) {
   return left;
 }
 
-window.api.onOpenPath(async (p, line) => { await openAny(p); if (line) goToLine(p, line); });
+window.api.onOpenPath(async (p, line, outside) => { await openAny(p, outside); if (line) goToLine(p, line); });
 window.api.onFileChanged(onFileChanged);
 setDocLoaded(false);
 // A file or folder Paperview was started with wins over the last session.
@@ -251,7 +250,8 @@ async function start() {
   }
   const p = await window.api.initialFile();
   const line = p && await window.api.initialLine();
-  await (p ? openAny(p).then(() => line && goToLine(p, line)) : firstStart().then(() => restoreSession()));
+  const session = stored('session');
+  await (p ? (await window.api.isFolder(p) ? openFolder(p) : openAndList(p, true, session?.root ? { path: session.path, folder: session.folder, session } : null)).then(() => line && goToLine(p, line)) : firstStart().then(() => restoreSession()));
   return '';
 }
 if (!window.api.looking) start().then(recoverEdits);

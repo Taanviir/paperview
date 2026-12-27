@@ -119,6 +119,7 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   showTitle();
   syncEditor();
   updatePageIndicator();
+  checkAlone();
   refreshList();
   updateInfo();
   if (state.presenting) showWhole(reload ? visiblePage() : pages()[0]);
@@ -156,6 +157,7 @@ function closeFile() {
   showTitle();
   syncEditor();
   renderList();
+  if (alone.on) return alone.from ? void leaveAlone() : endAlone();
   if (state.root && !browsing()) showFolder(folder);
 }
 
@@ -217,14 +219,12 @@ async function refreshList() {
   // A file opened while browsing outside the listed folder leaves the list as it is. ← and →
   // then go through the files beside it.
   state.beside = [];
-  if (state.root && state.path && !isInside(state.path, state.root)) {
+  if (state.path && (!state.root || !isInside(state.path, state.root))) {
     const dir = dirName(state.path), open = state.path;
     const r = await window.api.listFolder(dir).catch(() => null);
     if (open !== state.path) return;
     state.beside = (r?.files || []).sort(byName).map((n) => trimSep(dir) + SEP + n);
-  } else if (!state.root) {
-    if (!state.path || (await loadFiles(dirName(state.path), false)) === null) return;
-  } else if (state.path && !state.files.includes(state.path) && !isLeftOut(state.path)) {
+  } else if (state.root && state.path && !state.files.includes(state.path) && !isLeftOut(state.path)) {
     if (state.listing !== 'top') state.files = [...state.files, state.path];  // e.g. a copy just saved under the folder
   }
   renderList();
@@ -235,7 +235,7 @@ async function refreshList() {
 let freshAt = 0;
 async function freshenList() {
   const dir = listDir(), seq = listSeq;
-  if (!dir || !listDone() || Date.now() - freshAt < 2000) return;
+  if (!state.root || !listDone() || Date.now() - freshAt < 2000) return;
   const r = await listDocs(dir, Boolean(state.root)).catch(() => null);
   freshAt = Date.now();
   await afterPress();
@@ -262,7 +262,7 @@ async function rereadFolder() {
   cards.listing = null;
   if (editActive()) window.api.editChanged(state.path);
   else if (state.path) await openPath(state.path, true);
-  if (!listDir() || !(await loadFiles(listDir(), Boolean(state.root)))) return;
+  if (!state.root || !(await loadFiles(state.root, true))) return;
   renderList();
   followChanges(true);
   toast('Refreshed.', 1500);

@@ -135,7 +135,9 @@ function markRow(el) {
   const kind = kindOfChange(path) || (changes.folders.has(path) ? 'edited' : '');
   if (kind !== (el.dataset.change || '')) kind ? (el.dataset.change = kind) : delete el.dataset.change;
   if (el.classList.contains('card')) return;
-  const file = changes.marks.get(path), n = changes.repos.get(path)?.files.length;
+  // The folder at the top says it of the repository it's in, too.
+  const inIt = el.classList.contains('top') && isListed(path) && changes.here && isInside(path, changes.here) ? changes.here : path;
+  const file = changes.marks.get(path), n = changesListed() ? 0 : changes.repos.get(inIt)?.files.length;
   const had = el.querySelector('.repo-changes, .letter');
   if ((had?.textContent || '') === (file?.letter || (n ? n.toLocaleString() : ''))) return;
   had?.remove();
@@ -148,7 +150,7 @@ function markRow(el) {
   b.textContent = n.toLocaleString();
   b.title = `${countText(n)} since the last commit`;
   b.setAttribute('aria-label', b.title);
-  b.onclick = (e) => { e.stopPropagation(); showChanges(true, path); };
+  b.onclick = (e) => { e.stopPropagation(); showChanges(true, inIt); };
   el.append(b);
 }
 
@@ -156,16 +158,8 @@ function markRow(el) {
 
 function drawChanges() {
   if (changes.root && !changesListed()) return showChanges(false);  // it's gone
-  const on = Boolean(changesListed());
-  const repo = changesListed() || changes.repos.get(changes.here);
-  const n = repo?.files.length || 0;
-  const button = $('btn-changes');
-  button.hidden = !repo;
-  button.setAttribute('aria-pressed', on);
-  button.classList.toggle('some', n > 0);
-  button.title = (on ? 'Back to all files' : n ? `${countText(n)} since the last commit` : 'No changes since the last commit') + (repo?.branch ? `\nBranch: ${repo.branch}` : '');
-  if (!on) return;
-  $('side-title').textContent = baseName(repo.root);
+  const repo = changesListed();
+  if (!repo) return;
   if (changes.drawn === repo.paths) return;
   changes.drawn = repo.paths;
   keepingPlace(renderList);
@@ -196,7 +190,6 @@ async function showChanges(on, root = changes.here) {
 }
 
 $('btn-diff').onclick = () => { flipDiff(state.path); openPath(state.path, true); };
-$('btn-changes').onclick = () => showChanges(!changesListed());
 // ---------- one file, before and after ----------
 
 const linesOf = (text) => {

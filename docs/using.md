@@ -19,7 +19,7 @@ Paperview opens:
 
 Any other file opens as text. Code, JSON, settings files and logs show as an editor shows them: the full width of the window, in their language's colours, with line numbers and faint lines down the indentation. Click a line's number to mark the line. Long lines stay whole and scroll sideways; Alt+Z wraps them, in every file, until you press it again. **Edit** starts at the line you were reading. JSON written as one long line is laid out so you can read it; the file itself stays as it is. Of a very big file only the start shows, and a note at the top says so: 20 MB of code, logs and other text, 5 MB of Markdown, and 2 MB when its name doesn't say what it is. A file that holds data instead of text, such as a program or a zip, shows a page saying so, with a button to find it in Explorer. That includes old .doc and .ppt files. Old .xls files do open, since the spreadsheet reader handles them.
 
-Press Ctrl+O and pick **Look everywhere…**, or click the folder's name in the sidebar and pick **Open**. Type a few letters of a folder's name to go there, wherever it is: `hack`, Enter. Several words can come from anywhere in its path, such as `hackathon studio`. It finds folders in your home folder, on Windows and in the WSL distributions you've used, and beside any folder you opened before. Folders you opened before come first.
+Press Ctrl+O and pick **Look everywhere…**. Type a few letters of a folder's name to go there, wherever it is: `hack`, Enter. Several words can come from anywhere in its path, such as `hackathon studio`. It finds folders in your home folder, on Windows and in the WSL distributions you've used, and beside any folder you opened before. Folders you opened before come first.
 
 Or type a path, also straight after Ctrl+O, and it lists what's under it:
 
@@ -33,9 +33,9 @@ You can also drop a file or folder on the window, or use the right-click menu if
 
 A folder opens with every file in it and its subfolders, grouped by subfolder. To find one, press **Ctrl+O** or click the panel in the middle of the top bar. Hidden and system folders are skipped.
 
-With a single file open, the sidebar lists the other files in its folder. Click one to switch to it, or step through the list with **Alt+↑** and **Alt+↓** from anywhere, or ↑ and ↓ in the list. Stepping skips files in folded folders. Click a folder to fold or unfold it, which leaves the open file where it is, and double-click it to [browse it](#browsing-folders). Opening a file unfolds the folders above it.
+The sidebar lists the files of the folder you opened. Click one to switch to it, or step through the list with **Alt+↑** and **Alt+↓** from anywhere, or ↑ and ↓ in the list. Stepping skips files in folded folders. Click a folder to fold or unfold it, which leaves the open file where it is, and double-click it to [browse it](#browsing-folders). Opening a file unfolds the folders above it.
 
-If you open a file from somewhere else, such as from Explorer, the list changes to that file's folder. Going back to a file from the first folder brings its list back.
+A file you open from outside Paperview, such as from Explorer or a browser's downloads, or by dropping it on the window, opens by itself, with the sidebar hidden. The button at the left of the toolbar says **Back to** where you were, and takes you there.
 
 If another program saves the open file, Paperview reloads it within a second or two and keeps your zoom and place. If you've placed a signature or text you haven't saved, it leaves the page alone and tells you, so nothing is lost; save, then press F5. The list looks for files that came or went whenever you come back to the window, and F5 does it at once.
 
@@ -75,7 +75,7 @@ The panel in the middle of the top bar says what's open: a file, or the folder y
 
 Ctrl+B or the button at the top left hides the list and gives the page the whole window. Drag the list's right edge to make it wider; double-click the edge to reset it. Paperview remembers both, and the window's size and place, for next time.
 
-Click the folder's name for the list's options. **Sort by newest** puts the most recently changed files, and the folders holding them, first. **Refresh** (F5) looks for new files, and the button across from the name folds every folder. Point at the name to see the full path and how many files there are.
+Under **⋯**, **Sort by newest** puts the most recently changed files, and the folders holding them, first, and **Refresh** (F5) looks for new files. Point at a folder's name to see its full path.
 
 Right-click a file, or select it and press Shift+F10, for **Open in its usual app** (Word for a .docx, for example; not offered for scripts and programs, which it would run), **Show in Explorer**, **Copy path**, **Rename** (F2, right in the list), **Cut**, **Move to** and **Delete**. Folders have them too. A picture also has **Copy image**, to paste it into a chat or a document. For the open picture, Ctrl+C does the same, and copies it as it shows, turned and signed. Drag a file from the list or the card view into an email, a chat or Explorer to hand it over.
 
@@ -111,14 +111,12 @@ To see them again, browse the folder they're in and pick **Show hidden folders**
 
 ## Pinned folders
 
-Right-click a folder and pick **Pin to sidebar** to keep it at the top of the sidebar, for places you go to often. It works on folders in the list, on cards, on the name above the list and on the folder in the top bar. Downloads, Documents, Desktop, Pictures, Videos and Music have a sign of their own. Point at one for its full path.
+The sidebar is one list of your folders, and one of them is open at a time, with what's in it under it. Click another to open that instead; the file in the window stays. Double-click one, or press Enter on it, to see what's in it as cards.
 
-- Click a pinned folder to go there: the sidebar and the page both show it. Alt+← goes back to the folder and file you were on.
-- Drop files on it to move them there.
-- Drag it to change its place, or press Ctrl+↑ or Ctrl+↓ on it.
-- Right-click it for **Unpin**.
+Right-click a folder anywhere and pick **Pin to sidebar** to keep it there. A folder you open without pinning it comes last, until you open another. Right-click one at the top of the list to move it up or down, fold all that's in it, unpin it or take it away.
 
-Pinned folders also come first in **Move to…** and in the Open panel's list of places.
+- Drop files on one to move them there.
+- Pinned folders also come first in **Move to…** and in the search.
 
 ## Moving files
 
@@ -204,7 +202,7 @@ In a folder that Git keeps track of, names in the sidebar are coloured by what h
 
 Open an edited file and pick **With the last commit** under **Compare** to see what changed in it. × goes back.
 
-Click a repository's number to leave only its changed files in the tree, the deleted ones too. Inside a repository the Git icon across from the folder's name does the same, and is amber when something changed; click it again to go back. From this list a file opens with its changes.
+Click a repository's number to leave only its changed files in the tree, the deleted ones too. The first row of that list goes back to all the files. From this list a file opens with its changes.
 
 A changed file shows what it was on the left and what it is now on the right. Lines that went are red, lines that came are green, and long unchanged stretches are folded away until you click them. In a narrow window the two are one over the other. Pictures and documents show both versions side by side, as **Compare** does, and Esc leaves the new one alone.
 

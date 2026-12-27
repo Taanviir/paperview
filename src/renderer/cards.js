@@ -35,6 +35,7 @@ function showFolder(dir, { focus = true, at } = {}) {
   rememberVisit({ root: listDir(), folder: dir });
   if (cards.key) reveal(dir);
   showBrowsing();
+  checkAlone();
   if (focus) focusCard();
   return true;
 }
@@ -54,12 +55,10 @@ function endBrowsing() {
   $('folder-view').hidden = $('cards-picked').hidden = true;
   viewer.inert = pageTools.on;
   document.body.classList.remove('browsing');
-  markPin();
 }
 
 function showBrowsing() {
   document.body.classList.toggle('browsing', browsing());
-  markPin();
   showTitle();
   syncEditor();
   renderList();
