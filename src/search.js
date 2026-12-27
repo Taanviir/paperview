@@ -3,16 +3,17 @@
 // the page, which has PDF.js. Kept in plain Node so test/search.test.js can check it.
 const fs = require('fs/promises');
 const JSZip = require('jszip');
-const { extOf, kindOf, looksBinary, showLimit } = require('./renderer/file-types.js');
+const { extOf, kindOf, looksBinary, decodeText, showLimit } = require('./renderer/file-types.js');
 const { inWsl, holdingInWsl } = require('./wsl.js');
 
 const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 const decode = (s) => s.replace(/&(#x[0-9a-f]+|#\d+|\w+);/gi, (m, e) =>
   e[0] === '#' ? String.fromCodePoint(e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : Number(e.slice(1))) : entities[e] ?? m);
 
-// The text of the elements named tag, a line for each block that ends at blockEnd.
-const blocks = (xml, tag, blockEnd) => decode(xml.replace(new RegExp(`</${blockEnd}>`, 'g'), '\u0001')
-  .replace(new RegExp(`<${tag}(?:\\s[^>]*)?>([^<]*)</${tag}>|<[^>]+>`, 'g'), (_m, t) => t ?? ''))
+// The text of the elements named tag, a line for each block that ends at blockEnd. Names go without what's before the
+// colon, which can differ. A tab or a new line parts words. Other text isn't shown: what was deleted, field codes, places.
+const blocks = (xml, tag, blockEnd) => decode(xml.replace(new RegExp(`</(?:\\w+:)?${blockEnd}>`, 'g'), '$&\u0001')
+  .replace(new RegExp(`<((?:\\w+:)?${tag})(?:\\s[^>]*)?>([^<]*)</\\1>|<(?:\\w+:)?(tab|br|cr)\\b[^>]*>|<[^>]+>|[^<\\u0001]+`, 'g'), (_m, _name, t, gap) => t ?? (gap ? ' ' : '')))
   .split('\u0001').map((s) => s.trim()).filter(Boolean).join('\n');
 
 const byNumber = (a, b) => Number(/(\d+)\.xml$/.exec(a)?.[1]) - Number(/(\d+)\.xml$/.exec(b)?.[1]);
@@ -22,31 +23,32 @@ const byNumber = (a, b) => Number(/(\d+)\.xml$/.exec(a)?.[1]) - Number(/(\d+)\.x
 const PLAIN = ['txt', 'md', 'markdown', 'html', 'htm', 'csv', 'tsv', 'svg'];
 async function textOf(file) {
   const ext = extOf(file);
-  if (PLAIN.includes(ext)) {
-    const b = await fs.readFile(file);
-    if (b[0] === 0xff && b[1] === 0xfe) return b.subarray(2).toString('utf16le');
-    return b.toString('utf8');
-  }
+  if (PLAIN.includes(ext)) return decodeText(await fs.readFile(file));
   if (kindOf(file) === 'other') {
     if ((await fs.stat(file)).size > showLimit(file)) return null;
     const b = await fs.readFile(file);
-    return looksBinary(b) ? null : b.toString('utf8');
+    return looksBinary(b) ? null : decodeText(b);
   }
   if (!['docx', 'pptx', 'xlsx', 'xlsm', 'ods'].includes(ext)) return null;
   const zip = await JSZip.loadAsync(await fs.readFile(file));
   const read = (name) => zip.file(name)?.async('string') ?? '';
   if (ext === 'docx') {
-    const parts = Object.keys(zip.files).filter((n) => /^word\/(document|header\d*|footer\d*|footnotes)\.xml$/.test(n));
-    return (await Promise.all(parts.map(read))).map((x) => blocks(x, 'w:t', 'w:p')).join('\n');
+    const parts = Object.keys(zip.files).filter((n) => /^word\/(document|header\d*|footer\d*|footnotes|endnotes)\.xml$/.test(n));
+    return (await Promise.all(parts.map(read))).map((x) => blocks(x, 't', 'p')).join('\n');
   }
   if (ext === 'pptx') {
     const slides = Object.keys(zip.files).filter((n) => /^ppt\/(slides|notesSlides)\/\w+\d+\.xml$/.test(n)).sort(byNumber);
-    return (await Promise.all(slides.map(read))).map((x) => blocks(x, 'a:t', 'a:p')).join('\n');
+    return (await Promise.all(slides.map(read))).map((x) => blocks(x, 't', 'p')).join('\n');
   }
-  if (ext === 'ods') return blocks(await read('content.xml'), 'text:p', 'text:p');
+  if (ext === 'ods') {
+    // A paragraph's text can be in parts, each with a look of its own.
+    const plain = (await read('content.xml')).replace(/<text:(?:s|tab|line-break)\b[^>]*>/g, ' ').replace(/<(?!\/?text:p[\s>])[^>]+>/g, '');
+    return blocks(plain, 'p', 'p');
+  }
   const sheets = Object.keys(zip.files).filter((n) => /^xl\/worksheets\/sheet\d+\.xml$/.test(n)).sort(byNumber);
   const shared = blocks(await read('xl/sharedStrings.xml'), 't', 'si');
-  const inline = (await Promise.all(sheets.map(read))).map((x) => blocks(x, 't', 'c') + '\n' + blocks(x, 'v', 'c')).join('\n');
+  // A cell with shared text holds only its number in that list.
+  const inline = (await Promise.all(sheets.map(read))).map((x) => blocks(x.replace(/(<(?:\w+:)?c\s[^>]*?\bt="s"[^>]*>)\s*<((?:\w+:)?v)>[^<]*<\/\2>/g, '$1'), '[tv]', 'c')).join('\n');
   return shared + '\n' + inline;
 }
 

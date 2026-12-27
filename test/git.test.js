@@ -40,6 +40,16 @@ const { leadsToShare, repoOf, changesIn, contentOf } = require('../src/git.js');
     assert.equal(await before('its new name.txt'), 'moved.txt as it was\n'.repeat(5), 'a moved file is compared with what it was');
     await assert.rejects(contentOf(dir, '--help'), /Not an object/);
 
+    // Deleted in one branch and changed in the other, a file is still there until that's settled.
+    const torn = (...args) => git('-C', 'torn', ...args);
+    git('init', '-q', '-b', 'main', 'torn');
+    put('torn/a.txt', 'one\n'); torn('add', '.'); torn('commit', '-q', '-m', 'First');
+    torn('checkout', '-q', '-b', 'other'); torn('rm', '-q', 'a.txt'); torn('commit', '-q', '-m', 'Deleted');
+    torn('checkout', '-q', 'main'); put('torn/a.txt', 'two\n'); torn('commit', '-q', '-a', '-m', 'Changed');
+    assert.throws(() => torn('merge', 'other'));
+    assert.deepEqual((await changesIn(path.join(dir, 'torn'))).files.map((f) => [f.kind, f.letter]), [['edited', '!']]);
+    fs.rmSync(path.join(dir, 'torn'), { recursive: true });
+
     assert.equal(await repoOf(path.join(dir, 'deep', 'er')), dir);
     assert.equal(await repoOf(os.tmpdir()), null);
 

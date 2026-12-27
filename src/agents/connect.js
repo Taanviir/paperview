@@ -27,15 +27,17 @@ const HOMES = {
 };
 const LOOK = Object.entries(HOMES).map(([agent, { variable, usual, proof }]) => `d=\${${variable}:-$HOME/${usual}}; [ -d "$d/${proof}" ] && echo "found ${agent} $(readlink -f "$d")"`).join('\n') + '\ntrue';
 
-// [{ agent, distro, dir }], without a distro on Windows.
-async function agentsHere() {
+// [{ agent, distro, dir }], without a distro on Windows. before: where they were, which goes for a distribution that
+// doesn't answer.
+async function agentsHere(before) {
   if (process.env.PAPERVIEW_AGENTS) return JSON.parse(process.env.PAPERVIEW_AGENTS);
   const here = Object.entries(HOMES).map(async ([agent, { variable, usual, proof }]) => {
     const dir = process.env[variable] || path.join(os.homedir(), usual);
     return await isDir(path.join(dir, proof)) ? [{ agent, dir }] : [];
   });
   const inside = (await wslDistros()).map(async ({ name: distro }) => {
-    const out = await runInWsl({ distro, path: '/' }, 'sh', ['-lc', LOOK]).catch(() => '');
+    const out = await runInWsl({ distro, path: '/' }, 'sh', ['-lc', LOOK]).catch(() => null);
+    if (!out) return before.filter((place) => place.distro === distro);
     return [...out.toString().matchAll(/^found (\w+) (\/.*)$/gm)].map(([, agent, dir]) => ({ agent, distro, dir: `\\\\wsl.localhost\\${distro}${dir.replaceAll('/', '\\')}` }));
   });
   return (await Promise.all([...here, ...inside])).flat();
@@ -153,10 +155,13 @@ export default function (pi) {
   },
 };
 
-// Returns where they're connected now.
-async function connectAgents(app) {
-  const done = await Promise.all((await agentsHere()).map((place) => AGENTS[place.agent].connect(place, app).then((yes) => yes && place)
-    .catch((e) => console.warn(`Connecting ${place.agent}:`, e.message))));
+// Returns where they're connected now. before: where they were. One that fails there stays listed, so that it can be
+// disconnected.
+async function connectAgents(app, before = []) {
+  const done = await Promise.all((await agentsHere(before)).map((place) => AGENTS[place.agent].connect(place, app).then((yes) => yes && place).catch((e) => {
+    console.warn(`Connecting ${place.agent}:`, e.message);
+    return before.some((b) => b.agent === place.agent && b.dir === place.dir) && place;
+  })));
   return done.filter(Boolean);
 }
 const disconnectAgents = (places) => Promise.all(places.map((place) => AGENTS[place.agent].disconnect(place).catch((e) => console.warn(`Disconnecting ${place.agent}:`, e.message))));

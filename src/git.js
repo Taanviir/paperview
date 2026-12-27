@@ -7,7 +7,7 @@ const { existsSync } = require('fs');
 const fs = require('fs/promises');
 const os = require('os');
 const path = require('path');
-const { inWsl, run, runInWsl } = require('./wsl.js');
+const { inWsl, toLinux, fromLinux, run, runInWsl } = require('./wsl.js');
 
 const MAX_FILES = 2000;
 
@@ -134,7 +134,8 @@ function readStatus(text) {
     if (sub[0] === 'S') continue;  // a repository inside this one
     const before = fields[type === 'u' ? 8 : 6];
     const isNew = /^0+$/.test(before);
-    const gone = state[1] === 'D' || (state[0] === 'D' && state[1] === '.');
+    // Taken out by one side of a merge, it can still be there.
+    const gone = type === 'u' ? fields[6] === '000000' : state[1] === 'D' || (state[0] === 'D' && state[1] === '.');
     if (isNew && gone) continue;
     const letter = type === 'u' ? '!' : gone ? 'D' : isNew ? 'A' : type === '2' ? 'R' : 'M';
     out.files.set(name, isNew ? { kind: 'new', letter } : { kind: gone ? 'deleted' : 'edited', letter, before });
@@ -148,7 +149,7 @@ async function changesIn(root) {
   const { branch, head, files } = readStatus(status.toString());
   const list = [...files].filter(([name]) => path.sep === '/' || !name.includes('\\'))
     .sort(([a], [b]) => (a < b ? -1 : 1))
-    .map(([name, change]) => ({ path: path.join(root, ...name.split('/')), ...change }));
+    .map(([name, change]) => ({ path: path.join(root, inWsl(root) ? fromLinux(name) : name), ...change }));
   return { branch: branch === '(detached)' ? '' : branch, head, files: list.slice(0, MAX_FILES) };
 }
 
@@ -156,7 +157,7 @@ const contentOf = (root, id) => (/^[0-9a-f]{40,64}$/.test(id) ? git(root, ['cat-
 
 // Which of these files the repository ignores.
 async function ignoredIn(root, files) {
-  const names = new Map(files.map((f) => [path.relative(root, f).split(path.sep).join('/'), f]));
+  const names = new Map(files.map((f) => [inWsl(root) ? toLinux(path.relative(root, f)) : path.relative(root, f).split(path.sep).join('/'), f]));
   const out = await git(root, ['check-ignore', '-z', '--stdin'], {}, [...names.keys()].join('\0') + '\0').catch((e) => { if (e.code === 1) return ''; throw e; });
   return out.toString().split('\0').map((n) => names.get(n)).filter(Boolean);
 }

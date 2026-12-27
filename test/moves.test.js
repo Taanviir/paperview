@@ -37,6 +37,8 @@ const { moveInto } = require('../src/moves.js');
   assert.ok(!fs.existsSync(at('data')));
   await assert.rejects(moveInto(at('d'), at('b'), otherDrive), /only files between drives/);
   assert.strictEqual(read('d/c/x.txt'), 'X');
+  fs.symlinkSync(at('b/data'), at('link'));
+  await assert.rejects(moveInto(at('link'), at('b'), otherDrive), /"link" is a link on another drive/);
   put('a.txt', 'A2');
   // Someone else's file turns up there just before the copy.
   await assert.rejects(moveInto(at('a.txt'), at('new'), { rename: () => { put('new/a.txt', 'theirs'); return otherDrive.rename(); } }));

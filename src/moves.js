@@ -23,7 +23,7 @@ async function moveInto(from, dir, { rename = fs.rename } = {}) {
     await rename(from, to);
   } catch (e) {
     if (e.code !== 'EXDEV') throw new Error(why(e, name));
-    if (!st.isFile()) throw new Error(`"${name}" is a folder on another drive. Paperview moves only files between drives${onWindows ? ', or between Windows and WSL' : ''}.`);
+    if (!st.isFile()) throw new Error(`"${name}" is a ${st.isDirectory() ? 'folder' : 'link'} on another drive. Paperview moves only files between drives${onWindows ? ', or between Windows and WSL' : ''}.`);
     await copyAcross(from, to, st, name);
   }
   return to;

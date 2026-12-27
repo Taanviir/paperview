@@ -175,6 +175,7 @@ const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return 
 // paperview command in WSL. Relative paths are relative to the folder it was run in.
 // --line=20 goes with it, for paperview file.js:20.
 let startArgs;  // of the window's start: { argv, cwd }
+let taken = false;  // whether its page has them
 const lineFromArgs = (argv) => Number(argv.map((a) => /^--line=(\d+)$/.exec(a)?.[1]).find(Boolean)) || 0;
 function fileFromArgs(argv, cwd) {
   const args = argv.slice(app.isPackaged ? 1 : 2).filter((a) => !a.startsWith('--'));
@@ -317,17 +318,22 @@ function allowOnlyAppFiles(own) {
 let updating = false;
 function openWindow(argv, cwd = process.cwd()) {
   startArgs = { argv, cwd };
+  taken = false;
   createWindow();
   if (updating) return;
   updating = true;
   setupUpdates((update) => win?.webContents.send('update', update), settleAll, pressed);
 }
-// Brings it forward, with a file or folder if one is given.
-function openInWindow(file, line = 0) {
+// Brings it forward, with a file or folder if these arguments name one.
+function openInWindow(argv, cwd) {
   if (win.isMinimized()) win.restore();
   win.focus();
+  const file = fileFromArgs(argv, cwd);
+  if (!file) return;
+  // Still loading, its page wouldn't hear of it, and asks for what to start with later.
+  if (!taken) return void (startArgs = { argv, cwd });
   grantAny(file);
-  if (file) win.webContents.send('open-path', file, line);
+  win.webContents.send('open-path', file, lineFromArgs(argv));
 }
 
 if (!app.requestSingleInstanceLock()) {
@@ -335,8 +341,7 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on('second-instance', (_e, argv, cwd) => {
     if (argv.includes('--quick-look')) return;
-    if (!win) return openWindow(argv, cwd);
-    openInWindow(fileFromArgs(argv, cwd), lineFromArgs(argv));
+    (win ? openInWindow : openWindow)(argv, cwd);
   });
   app.whenReady().then(() => {
     loadAccess();
@@ -345,12 +350,12 @@ if (!app.requestSingleInstanceLock()) {
     const prepare = (own, allowed) => { own.setSpellCheckerEnabled(false); allowOnlyAppFiles(own); setupMedia(own, allowed); };
     loadShown();
     prepare(session.defaultSession, reaches);
-    history.setupHistory({ mustAllow: must(isTheirs), pressed, pinned, ask });
+    history.setupHistory({ mustAllow: must(isTheirs), pressed, pinned, ask, tell: (text) => win?.webContents.send('problem', text) });
     setupAgents({ grantFile: grantShown, pressed, ask, remove: async (p) => Boolean((await deleteFiles([p], true))?.every((r) => !r.error)), noteAs: history.noteAs });
     const { contents } = setupInside({ mustAllow, pressed });
     setupLook({
       prepare, contents, pressed, openLink, read: readShown, isOpen: () => Boolean(win), background,
-      open: (p) => (win ? openInWindow(p) : openWindow([process.execPath, p])),
+      open: (p) => (win ? openInWindow : openWindow)([process.execPath, p]),
     });
     if (!process.argv.includes('--quick-look')) openWindow(process.argv);
   });
@@ -392,6 +397,7 @@ ipcMain.handle('show-picker', (_e, start, mode, count) => showPicker(start, mode
 
 ipcMain.handle('initial-line', () => lineFromArgs(startArgs.argv));
 ipcMain.handle('initial-file', () => {
+  taken = true;
   const file = fileFromArgs(startArgs.argv, startArgs.cwd);
   grantAny(file);
   return file;
@@ -411,18 +417,24 @@ function opened(p) {
   recentTimer = setTimeout(() => app.addRecentDocument(p), 1500);
 }
 
-// The file the page last opened, which is the one to watch for changes.
-let lastRead = null;
+// The file the page last opened, which is the one to watch for changes. One that's slow to read isn't it if
+// another was asked for since.
+let lastRead = null, asks = 0;
+function isOpen(p, ask) {
+  if (ask !== asks) return;
+  lastRead = p;
+  opened(p);
+}
 async function readShown(p) {
   const kind = kindOf(p);
   // A video is streamed as it plays (src/media.js), and a zip is read in parts (src/inside), so here they only have to be there.
   return kind === 'media' || kind === 'archive' ? fs.access(p) : kind === 'other' ? readStart(p, showLimit(p) + 1) : fs.readFile(p);
 }
 ipcMain.handle('read-file', async (_e, p) => {
+  const ask = ++asks;
   await mustAllow(p);
   const data = await readShown(p);
-  lastRead = p;
-  opened(p);
+  isOpen(p, ask);
   return data;
 });
 
@@ -435,10 +447,10 @@ ipcMain.handle('read-ahead', async (_e, p, max) => {
   return { stamp: stampOf(st), data: await readShown(p) };
 });
 ipcMain.handle('open-ahead', async (_e, p, stamp) => {
+  const ask = ++asks;
   await mustAllow(p);
   if (stampOf(await fs.stat(p)) !== stamp) return false;
-  lastRead = p;
-  opened(p);
+  isOpen(p, ask);
   return true;
 });
 
@@ -466,7 +478,7 @@ ipcMain.handle('watch-file', (_e, p) => {
   watched = p;
   watchFile(p, { interval: 1000 }, (now, before) => {
     if (now.mtimeMs === before.mtimeMs && now.size === before.size) return;
-    history.note(p);
+    if (!isInside(p)) history.note(p);
     win?.webContents.send('file-changed', p, now.mtimeMs === 0);
   });
 });
@@ -478,16 +490,15 @@ function notToBrowser(p) {
 
 // Every supported file in dir, and in its subfolders when deep, and the Git repositories
 // among those. null if dir is not a folder.
-// hide: the folders the user chose to hide, by name anywhere ("dist") or by full path, both
-// compared in lower case since Windows paths ignore case. A newer listing ends an older one.
+// hide: the folders the user chose to hide, by name anywhere ("dist") in either case, or by full path. A newer listing ends an older one.
 let listing = 0;
 ipcMain.handle('list-docs', async (_e, dir, deep, hide) => {
   if (!(await reaches(dir))) return null;
   // Async: a WSL folder can take seconds to answer while WSL starts, and a sync check
   // would freeze the window meanwhile.
   if (!(await fs.stat(dir).then((st) => st.isDirectory(), () => false))) return null;
-  const strings = (a) => new Set((Array.isArray(a) ? a : []).filter((x) => typeof x === 'string').map((x) => x.toLowerCase()));
-  const hidden = { names: strings(hide?.names), paths: strings(hide?.paths) };
+  const strings = (a, key) => new Set((Array.isArray(a) ? a : []).filter((x) => typeof x === 'string').map((x) => key(x)));
+  const hidden = { names: strings(hide?.names, (n) => n.toLowerCase()), paths: strings(hide?.paths, access.key) };
   const files = [], repos = [];
   const mine = ++listing;
   const whole = await walk([dir], (at, entries) => {
@@ -496,10 +507,11 @@ ipcMain.handle('list-docs', async (_e, dir, deep, hide) => {
       if (e.name === '.git') repos.push(at);
       if (e.isFile() && isDoc(e.name)) files.push(path.join(at, e.name));
       else if (deep && e.isDirectory() && !skipDir(e.name) && !hidden.names.has(e.name.toLowerCase())
-        && !hidden.paths.has(path.join(at, e.name).toLowerCase())) into.push(e.name);
+        && !hidden.paths.has(access.key(path.join(at, e.name)))) into.push(e.name);
     }
     return into;
   }, { max: MAX_DIRS, stopped: () => mine !== listing });
+  if (mine !== listing) return null;
   return { files, repos, truncated: !whole };
 });
 
@@ -659,7 +671,7 @@ ipcMain.handle('rename-file', async (_e, p, name) => {
   // file in WSL, so there the folder's own list decides.
   const taken = to.toLowerCase() === p.toLowerCase()
     ? (await fs.readdir(path.dirname(p))).includes(name)
-    : await fs.stat(to).catch(() => null);
+    : await fs.lstat(to).catch(() => null);
   if (taken) throw new Error(`"${name}" is already there.`);
   await fs.rename(p, to);
   history.moved(p, to);

@@ -41,8 +41,12 @@ const holdsCopies = async (p) => (await waysTo(p)).some((x) => isInside(x) || ro
 // A name as Windows takes it. What it came with may hold a path, or be a device's.
 function safeName(name) {
   const last = String(name || '').split(/[\\/]/).pop().replace(/[\u0000-\u001f<>:"|?*]/g, '_').replace(/[. ]+$/, '');
-  const ext = path.extname(last).slice(0, 20), base = last.slice(0, last.length - path.extname(last).length).slice(0, 120);
-  return (/^(con|prn|aux|nul|com\d|lpt\d)$/i.test(base) || !base ? '_' + base : base) + ext;
+  const ext = path.extname(last).slice(0, 20);
+  let base = last.slice(0, last.length - path.extname(last).length).slice(0, 120);
+  if (/^(con|prn|aux|nul|com\d|lpt\d)$/i.test(base) || !base) base = '_' + base;
+  // Linux counts bytes, of which a letter can take four.
+  while (process.platform !== 'win32' && Buffer.byteLength(base + ext) > 255) base = [...base].slice(0, -1).join('');
+  return base + ext;
 }
 function placeFor(name) {
   const dir = path.join(root(), crypto.randomUUID());

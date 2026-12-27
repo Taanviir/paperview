@@ -53,6 +53,18 @@ const { keepHistory } = require('../src/history/store.js');
     await h.moved(at('new'), at('new'));
     assert.strictEqual((await kept(h, 'new/b.md')).length, 4);
 
+    // Deleted, the last version is an earlier one too.
+    const last = read('new/b.md');
+    fs.rmSync(at('new/b.md'));
+    assert.deepStrictEqual((await kept(h, 'new/b.md'))[0], last);
+    put('new/b.md', last);
+    await h.note(at('new/b.md'));
+
+    // One that can't be written to isn't Windows' doing on Linux.
+    fs.chmodSync(at('new/b.md'), 0o444);
+    await assert.rejects(h.restore(at('new/b.md'), (await h.versions(at('new/b.md')))[0].id), process.platform === 'win32' ? /Windows/ : /permission/);
+    fs.chmodSync(at('new/b.md'), 0o644);
+
     // An index that can't be read keeps history off, and loses nothing when it's switched on again.
     h.flush();
     const index = path.join(dir, 'index.json'), good = fs.readFileSync(index), all = blobs();

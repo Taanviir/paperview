@@ -11,17 +11,25 @@ const { search, textOf, matches, kept, forgetAll } = require('../src/search.js')
   const put = (name, data) => fs.writeFileSync(path.join(dir, name), data);
   const zip = async (files) => { const z = new JSZip(); for (const [n, x] of Object.entries(files)) z.file(n, x); return z.generateAsync({ type: 'nodebuffer' }); };
   put('notes.md', '# Plan\n\nPatch the FortiGate boxes first.\n');
-  put('report.docx', await zip({ 'word/document.xml': '<w:document><w:body><w:p><w:r><w:t>Fortinet</w:t></w:r><w:r><w:t xml:space="preserve"> &amp; Veeam</w:t></w:r></w:p><w:p><w:r><w:t>Second paragraph</w:t></w:r></w:p></w:body></w:document>' }));
+  put('report.docx', await zip({ 'word/document.xml': '<w:document><w:body><w:p><w:r><w:t>Fortinet</w:t></w:r><w:r><w:t xml:space="preserve"> &amp; Veeam</w:t></w:r></w:p><w:p><w:pPr><w:tabs><w:tab w:val="left"/></w:tabs></w:pPr><w:r><w:t>Second</w:t><w:tab/><w:t>paragraph</w:t><w:br/><w:t>here</w:t></w:r><w:del><w:r><w:delText>gone</w:delText></w:r></w:del><w:r><w:instrText>PAGEREF</w:instrText></w:r><wp:posOffset>914400</wp:posOffset></w:p></w:body></w:document>', 'word/endnotes.xml': '<w:endnotes><w:p><w:r><w:t>At the end</w:t></w:r></w:p></w:endnotes>' }));
   put('deck.pptx', await zip({ 'ppt/slides/slide2.xml': '<p:sld><a:p><a:r><a:t>Slide two</a:t></a:r></a:p></p:sld>', 'ppt/slides/slide1.xml': '<p:sld><a:p><a:r><a:t>Slide one</a:t></a:r></a:p></p:sld>' }));
-  put('book.xlsx', await zip({ 'xl/sharedStrings.xml': '<sst><si><t>CVE-2024-55591</t></si></sst>', 'xl/worksheets/sheet1.xml': '<worksheet><c t="inlineStr"><is><t>inline cell</t></is></c></worksheet>' }));
+  put('book.xlsx', await zip({ 'xl/sharedStrings.xml': '<sst><si><t>CVE-2024-55591</t></si></sst>', 'xl/worksheets/sheet1.xml': '<worksheet><c r="A1" s="1"/><c r="B1" t="s"><v>0</v></c><c><f>SUM(C1:C2)</f><v>555</v></c><c t="inlineStr"><is><t>inline cell</t></is></c></worksheet>' }));
+  put('book.ods', await zip({ 'content.xml': '<table:table-cell><dc:date>2024</dc:date><text:p>one <text:span>cell</text:span><text:s/>here</text:p><text:p/><text:p>another</text:p></table:table-cell>' }));
+  // Text from older Windows programs, some with letters of two bytes.
+  const utf16 = Buffer.from('\ufeffcaf\u00e9 forge', 'utf16le');
+  put('small.log', utf16);
+  put('big.txt', Buffer.from(utf16).swap16());
+  put('western.txt', Buffer.from('caf\u00e9 forge', 'latin1'));
   put('picture.png', 'not text');
   put('app.ts', 'const vendor = "fortinet";\n');
   put('.env', 'KEY=value\n');
   put('tool.bin', Buffer.from([0x4d, 0x5a, 0, 0, 102, 111, 114, 116, 105]));
 
-  assert.strictEqual(await textOf(path.join(dir, 'report.docx')), 'Fortinet & Veeam\nSecond paragraph');
+  assert.strictEqual(await textOf(path.join(dir, 'report.docx')), 'Fortinet & Veeam\nSecond paragraph here\nAt the end');
   assert.strictEqual(await textOf(path.join(dir, 'deck.pptx')), 'Slide one\nSlide two');
-  assert.match(await textOf(path.join(dir, 'book.xlsx')), /CVE-2024-55591[\s\S]*inline cell/);
+  assert.strictEqual(await textOf(path.join(dir, 'book.xlsx')), 'CVE-2024-55591\n555\ninline cell');
+  assert.strictEqual(await textOf(path.join(dir, 'book.ods')), 'one cell here\nanother');
+  for (const name of ['small.log', 'big.txt', 'western.txt']) assert.strictEqual(await textOf(path.join(dir, name)), 'caf\u00e9 forge', name);
   assert.strictEqual(await textOf(path.join(dir, 'picture.png')), null);
   put('.md', 'only an ending');
   assert.strictEqual(await textOf(path.join(dir, '.md')), 'only an ending');

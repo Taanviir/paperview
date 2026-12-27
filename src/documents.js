@@ -52,7 +52,8 @@ async function putBack(p, bytes) {
     await fs.writeFile(p, bytes);
   } catch (e) {
     const name = path.basename(p);
-    throw new Error(['EPERM', 'EACCES', 'EBUSY'].includes(e.code) ? `Windows wouldn't change "${name}". Close it in other programs, then try again.` : `"${name}" couldn't be put back: ${e.message}`);
+    if (['EPERM', 'EACCES', 'EBUSY'].includes(e.code)) throw new Error(process.platform === 'win32' ? `Windows wouldn't change "${name}". Close it in other programs, then try again.` : `You don't have permission to change "${name}".`);
+    throw new Error(`"${name}" couldn't be put back: ${e.message}`);
   }
 }
 
