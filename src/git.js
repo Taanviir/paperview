@@ -5,6 +5,7 @@
 // A repository can come from anywhere, so those are turned off, and nothing is downloaded.
 const { existsSync } = require('fs');
 const fs = require('fs/promises');
+const os = require('os');
 const path = require('path');
 const { inWsl, run, runInWsl } = require('./wsl.js');
 
@@ -27,13 +28,59 @@ function findGit() {
   return (windowsGit ||= dirs.filter((d) => path.isAbsolute(d)).map((d) => path.join(d, 'git.exe')).find((p) => existsSync(p)));
 }
 
+function plainGit(args, options) {
+  const file = process.platform === 'win32' ? findGit() : 'git';
+  return file ? run(file, args, options) : Promise.reject(new Error('Git isn\'t installed on Windows.'));
+}
+
 const OFF = {
   'core.fsmonitor': 'false', 'core.hooksPath': '/dev/null',
   ...Object.fromEntries(['allow', 'ext.allow', 'file.allow', 'git.allow', 'ssh.allow', 'http.allow', 'https.allow'].map((k) => ['protocol.' + k, 'never'])),
 };
 
+// On Windows, only looking at a file on a network share sends its server the user's sign-in. A repository's
+// settings can name files anywhere, so one that leads to a share is left alone, unless it's on that share itself.
+const SHARE = /^(?::\(optional\))?[\\/]{2}[^\\/]+[\\/]+[^\\/]+/;
+const shareOf = (p) => SHARE.exec(p)?.[0].replace(/^:\(optional\)/, '').replace(/[\\/]+/g, '/').toLowerCase();
+async function leadsToShare(root) {
+  const own = shareOf(root), seen = new Set();
+  const read = (p) => fs.readFile(p, 'utf8').catch(() => '');
+  const away = (p) => Boolean(shareOf(p)) && shareOf(p) !== own;
+  // Each of these follows a path only once it's known to stay here.
+  const once = (p) => !seen.has(p) && seen.add(p);
+  async function config(file) {
+    if (!once(file) || !await read(file)) return false;
+    // Not from inside the repository, whose settings Git would read.
+    const all = (await plainGit(['config', '--file', file, '--no-includes', '--list', '-z'], { cwd: path.parse(root).root })).toString().split('\0');
+    for (const line of all) {
+      const [, key, value] = /^([^\n]*)\n([^]*)$/.exec(line) || [];
+      if (!value || /^(remote|url|submodule|branch)\./.test(key)) continue;  // only for what goes online
+      if (away(value)) return true;
+      if (!/^include(if\..*)?\.path$/s.test(key)) continue;
+      const to = value.replace(/^:\(optional\)/, '').replace(/^~(?=[\\/])/, os.homedir());
+      if (await config(path.resolve(path.dirname(file), to))) return true;
+    }
+    return false;
+  }
+  async function objects(dir) {
+    if (!once(dir)) return false;
+    for (const line of (await read(path.join(dir, 'info', 'alternates'))).split(/\r?\n/).filter(Boolean)) {
+      if (line[0] === '"' || away(line) || await objects(path.resolve(dir, line))) return true;
+    }
+    return false;
+  }
+  const top = path.join(root, '.git');
+  const link = /^gitdir: (.*)/.exec(await read(top))?.[1].trim();  // a worktree's is a file
+  if (link && away(link)) return true;
+  const mine = link ? path.resolve(root, link) : top, common = (await read(path.join(mine, 'commondir'))).trim();
+  if (common && away(common)) return true;
+  const dir = path.resolve(mine, common);
+  return await config(path.join(mine, 'config.worktree')) || await config(path.join(dir, 'config')) || objects(path.join(dir, 'objects'));
+}
+
 // Runs Git in a repository: the one inside WSL for a folder there, else the one on Windows.
-function git(root, args, settings = {}, input) {
+const leads = new Map();  // folder -> whether it leads to a share, as last found
+async function git(root, args, settings = {}, input) {
   const set = Object.entries({ ...OFF, ...settings });
   // As variables, since a setting's name can hold anything.
   const vars = {
@@ -42,8 +89,11 @@ function git(root, args, settings = {}, input) {
   };
   const where = inWsl(root);
   if (where) return runInWsl(where, 'git', args, { vars, input });
-  const file = process.platform === 'win32' ? findGit() : 'git';
-  return file ? run(file, args, { vars, cwd: root, input }) : Promise.reject(new Error('Git isn\'t installed on Windows.'));
+  if (process.platform === 'win32') {
+    if (!leads.has(root)) leads.set(root, leadsToShare(root));
+    if (await leads.get(root)) throw new Error('This repository leads to another computer.');
+  }
+  return plainGit(args, { vars, cwd: root, input });
 }
 
 // The filters the repository itself sets up. With an empty command Git skips them. Those in
@@ -93,6 +143,7 @@ function readStatus(text) {
 }
 
 async function changesIn(root) {
+  leads.delete(root);
   const status = await git(root, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all', '--ignore-submodules=all'], await ownFilters(root));
   const { branch, head, files } = readStatus(status.toString());
   const list = [...files].filter(([name]) => path.sep === '/' || !name.includes('\\'))
@@ -110,4 +161,4 @@ async function ignoredIn(root, files) {
   return out.toString().split('\0').map((n) => names.get(n)).filter(Boolean);
 }
 
-module.exports = { repoOf, changesIn, contentOf, ignoredIn, readStatus };
+module.exports = { leadsToShare, repoOf, changesIn, contentOf, ignoredIn, readStatus };

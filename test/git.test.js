@@ -4,7 +4,7 @@ const { execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { repoOf, changesIn, contentOf } = require('../src/git.js');
+const { leadsToShare, repoOf, changesIn, contentOf } = require('../src/git.js');
 
 (async () => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'paperview-git-')));
@@ -42,6 +42,32 @@ const { repoOf, changesIn, contentOf } = require('../src/git.js');
 
     assert.equal(await repoOf(path.join(dir, 'deep', 'er')), dir);
     assert.equal(await repoOf(os.tmpdir()), null);
+
+    // On Windows a path to a share, wherever the repository has it, would send the user's sign-in there.
+    assert.equal(await leadsToShare(dir), false);
+    const inGit = (name) => path.join(dir, '.git', name), config = fs.readFileSync(inGit('config'));
+    const leads = async (what, name, text) => {
+      const was = fs.existsSync(inGit(name)) && fs.readFileSync(inGit(name));
+      fs.appendFileSync(inGit(name), text);
+      assert.equal(await leadsToShare(dir), true, what);
+      was ? fs.writeFileSync(inGit(name), was) : fs.unlinkSync(inGit(name));
+    };
+    for (const value of ['//bad/share/x', '\\\\\\\\bad\\\\share\\\\x', '"//bad/share/x"', ':(optional)//bad/share/x']) await leads(value, 'config', `[core]\n\texcludesFile = ${value}\n`);
+    await leads('folders of objects', 'objects/info/alternates', '//bad/share/objects\n');
+    await leads('folders another worktree shares', 'commondir', '//bad/share/.git\n');
+    fs.writeFileSync(inGit('more'), '[include]\n\tpath = evenmore\n');
+    fs.writeFileSync(inGit('evenmore'), '[core]\n\tattributesFile = //bad/share/x\n');
+    await leads('settings in other files', 'config', '[include]\n\tpath = more\n');
+    git('remote', 'add', 'office', '//files/share/repo.git');
+    assert.equal(await leadsToShare(dir), false, 'a remote is only for what goes online');
+    fs.writeFileSync(inGit('config'), config);
+    const linked = path.join(dir, 'linked');
+    fs.mkdirSync(linked);
+    fs.writeFileSync(path.join(linked, '.git'), 'gitdir: //bad/share/.git\n');
+    assert.equal(await leadsToShare(linked), true);
+    fs.writeFileSync(path.join(linked, '.git'), 'gitdir: ../.git\n');
+    assert.equal(await leadsToShare(linked), false);
+    fs.rmSync(linked, { recursive: true });
 
     // A repository from anywhere can name programs for Git to run. Plain Git runs these two.
     const ran = path.join(dir, '.git', 'ran');
