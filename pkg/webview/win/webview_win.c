@@ -27,6 +27,7 @@ typedef struct { wchar_t *s; size_t n, cap; } Text;
 // What the page, or a script or style of it, was when it was last handed over.
 typedef struct { wchar_t *path; BYTE hash[32]; } Served;
 
+#define MAX_HOLES 16u
 typedef struct {
     bool used, allowed, starting, ready, loading, visible, focused;
     bool changed;       // since it was allowed the internet, which it then lost
@@ -53,6 +54,8 @@ typedef struct {
     uint32_t dialogs;
     UINT64 navigation;
     RECT bounds, parent_at;
+    int32_t holes[MAX_HOLES * 4u];
+    size_t holes_n;
     double zoom;
     uint32_t fail, fail_code, pdf, pdf_code;
     Text sites, links, files, keys;
@@ -144,6 +147,42 @@ struct Hook {
 };
 
 static HRESULT on_environment(Page *p, void *a, void *b);
+typedef struct { RECT want; HRGN shape; } Hole;
+
+static BOOL CALLBACK cut_hole(HWND w, LPARAM arg) {
+    Hole *h = (Hole *)arg;
+    wchar_t name[32];
+    RECT r;
+    if (GetClassNameW(w, name, 32) == 0 || wcsncmp(name, L"Chrome_WidgetWin", 16) != 0 || !GetWindowRect(w, &r)) return TRUE;
+    (void)MapWindowPoints(NULL, GetParent(w), (POINT *)&r, 2u);
+    if (!EqualRect(&r, &h->want)) return TRUE;
+    HRGN own = NULL;
+    if (h->shape != NULL) {
+        own = CreateRectRgn(0, 0, 0, 0);
+        if (own != NULL) (void)CombineRgn(own, h->shape, NULL, RGN_COPY);
+    }
+    // Windows owns the region from here.
+    (void)SetWindowRgn(w, own, TRUE);
+    return FALSE;
+}
+
+// Leaves out what floats over the page. Before there's a browser to do it to, on_controller does.
+static void cut_holes(const Page *p) {
+    const int32_t *at = p->holes;
+    size_t n = p->holes_n;
+    Hole hole = { .want = p->bounds, .shape = NULL };
+    if (n >= 4u) hole.shape = CreateRectRgn(0, 0, p->bounds.right - p->bounds.left, p->bounds.bottom - p->bounds.top);
+    for (size_t i = 0u; i + 4u <= n && hole.shape != NULL; i += 4u) {
+        int left = at[i] - p->bounds.left, top = at[i + 1u] - p->bounds.top;
+        HRGN gone = CreateRoundRectRgn(left, top, left + at[i + 2u] + 1, top + at[i + 3u] + 1, 24, 24);
+        if (gone == NULL) continue;
+        (void)CombineRgn(hole.shape, hole.shape, gone, RGN_DIFF);
+        (void)DeleteObject(gone);
+    }
+    (void)EnumChildWindows(p->parent, cut_hole, (LPARAM)&hole);
+    if (hole.shape != NULL) (void)DeleteObject(hole.shape);
+}
+
 static HRESULT on_controller(Page *p, void *a, void *b);
 static void abandon(const Hook *h, void *made);
 
@@ -822,6 +861,7 @@ static HRESULT set_up(Page *p) {
     SET(IsPasswordAutosaveEnabled, FALSE);
     SET(IsGeneralAutofillEnabled, FALSE);
     SET(IsSwipeNavigationEnabled, FALSE);
+    if (SUCCEEDED(hr)) hr = st->lpVtbl->put_IsZoomControlEnabled(st, FALSE);
     SET(IsReputationCheckingRequired, FALSE);
     SET(IsNonClientRegionSupportEnabled, FALSE);
 #undef SET
@@ -891,6 +931,7 @@ static HRESULT on_controller(Page *p, void *a, void *b) {
     if (SUCCEEDED(hr)) hr = ICoreWebView2Controller_put_ZoomFactor(c, p->zoom);
     if (SUCCEEDED(hr)) hr = ICoreWebView2Controller_put_IsVisible(c, p->visible);
     if (SUCCEEDED(hr)) WITH_HOOK(hr, p, ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler, on_script, ICoreWebView2_28_AddScriptToExecuteOnDocumentCreated(p->web, p->script, h));
+    if (SUCCEEDED(hr)) cut_holes(p);
     if (FAILED(hr)) {
         stop(p);
         fail_page(p, PV_FAIL_START, from_hr(hr));
@@ -1087,38 +1128,11 @@ uint32_t pv_web_place(uint64_t handle, int32_t x, int32_t y, uint32_t w, uint32_
     return from_hr(hr);
 }
 
-typedef struct { RECT want; HRGN shape; } Hole;
-
-static BOOL CALLBACK cut_hole(HWND w, LPARAM arg) {
-    Hole *h = (Hole *)arg;
-    wchar_t name[32];
-    RECT r;
-    if (GetClassNameW(w, name, 32) == 0 || wcsncmp(name, L"Chrome_WidgetWin", 16) != 0 || !GetWindowRect(w, &r)) return TRUE;
-    (void)MapWindowPoints(NULL, GetParent(w), (POINT *)&r, 2u);
-    if (!EqualRect(&r, &h->want)) return TRUE;
-    HRGN own = NULL;
-    if (h->shape != NULL) {
-        own = CreateRectRgn(0, 0, 0, 0);
-        if (own != NULL) (void)CombineRgn(own, h->shape, NULL, RGN_COPY);
-    }
-    // Windows owns the region from here.
-    (void)SetWindowRgn(w, own, TRUE);
-    return FALSE;
-}
-
 uint32_t pv_web_holes(uint64_t handle, const int32_t *at, size_t n) {
     PAGE(p, handle);
-    Hole hole = { .want = p->bounds, .shape = NULL };
-    if (n >= 4u) hole.shape = CreateRectRgn(0, 0, p->bounds.right - p->bounds.left, p->bounds.bottom - p->bounds.top);
-    for (size_t i = 0u; i + 4u <= n && hole.shape != NULL; i += 4u) {
-        int left = at[i] - p->bounds.left, top = at[i + 1u] - p->bounds.top;
-        HRGN gone = CreateRoundRectRgn(left, top, left + at[i + 2u] + 1, top + at[i + 3u] + 1, 24, 24);
-        if (gone == NULL) continue;
-        (void)CombineRgn(hole.shape, hole.shape, gone, RGN_DIFF);
-        (void)DeleteObject(gone);
-    }
-    (void)EnumChildWindows(p->parent, cut_hole, (LPARAM)&hole);
-    if (hole.shape != NULL) (void)DeleteObject(hole.shape);
+    p->holes_n = n < MAX_HOLES * 4u ? n : MAX_HOLES * 4u;
+    if (p->holes_n > 0u) memcpy(p->holes, at, p->holes_n * sizeof *at);
+    cut_holes(p);
     return 0u;
 }
 

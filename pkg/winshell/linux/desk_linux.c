@@ -263,7 +263,12 @@ int32_t pv_lx_move(const uint8_t *from, size_t from_n, const uint8_t *to, size_t
     g_autofree char *a = g_strndup((const char *)from, from_n), *b = g_strndup((const char *)to, to_n);
     struct stat st;
     if (syscall(SYS_renameat2, AT_FDCWD, a, AT_FDCWD, b, RENAME_NOREPLACE) == 0) return 0;
-    if (errno != EXDEV && errno != EINVAL && errno != ENOSYS) return errno;
+    if (errno == EINVAL || errno == ENOSYS) {
+        // Some disks can't promise not to replace. Then it's looked at first.
+        if (lstat(b, &st) == 0) return EEXIST;
+        if (rename(a, b) == 0) return 0;
+    }
+    if (errno != EXDEV) return errno;
     if (lstat(a, &st) != 0) return errno;
     if (S_ISDIR(st.st_mode)) return EXDEV;
     g_autoptr(GFile) x = g_file_new_for_path(a);
@@ -511,7 +516,8 @@ static void on_crash(int sig) {
     digits(number, (uint64_t)sig); digits(when, (uint64_t)time(NULL)); digits(times, (uint64_t)g_guard.before + 1u); digits(pid, (uint64_t)getpid());
     int fd = open(g_guard.log, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
     if (fd >= 0) { line(fd, g_guard.name, " stopped"); line(fd, "  signal ", number); line(fd, "  seconds since 1970 ", when); line(fd, "  open: ", g_guard.open); line(fd, "  busy with: ", t_on); close(fd); }
-    if (!g_guard.hidden && fork() == 0) { (void)setsid(); execl(g_guard.exe, g_guard.exe, "--after", pid, times, g_guard.open, t_on, (char *)NULL); _exit(1); }
+    // The new copy would keep this signal blocked, and end without a word the next time.
+    if (!g_guard.hidden && fork() == 0) { sigset_t none; (void)sigemptyset(&none); (void)sigprocmask(SIG_SETMASK, &none, NULL); (void)setsid(); execl(g_guard.exe, g_guard.exe, "--after", pid, times, g_guard.open, t_on, (char *)NULL); _exit(1); }
     signal(sig, SIG_DFL);
     raise(sig);
 }
@@ -1020,6 +1026,9 @@ int32_t pv_lx_drag(const uint8_t *paths, size_t n) {
                 xcb_selection_notify_event_t say = { .response_type = XCB_SELECTION_NOTIFY, .time = q->time, .requestor = q->requestor, .selection = q->selection, .target = q->target, .property = q->target == A_uris ? q->property : XCB_ATOM_NONE };
                 if (q->target == A_uris) xcb_change_property(g.c, XCB_PROP_MODE_REPLACE, q->requestor, q->property, A_uris, 8u, (uint32_t)list.n, list.s);
                 xcb_send_event(g.c, 0u, q->requestor, 0u, (const char *)&say);
+            } else if (type == XCB_SELECTION_NOTIFY) {
+                // The files were let go of over this window.
+                (void)pv_lx_event(g.c, g.w, g.root, ev);
             } else if (type == XCB_CLIENT_MESSAGE) {
                 const xcb_client_message_event_t *m = (const xcb_client_message_event_t *)ev;
                 if (m->type == A_status && m->data.data32[0] == over) takes = (m->data.data32[1] & 1u) != 0u;

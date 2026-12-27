@@ -1034,8 +1034,8 @@ uint32_t pv_shell_drag_out(uint64_t window, const uint16_t *paths, size_t paths_
     UINT n = 0u;
     HRESULT hr = OleInitialize(NULL);
     if (FAILED(hr)) return from_hr(hr);
-    for (const wchar_t *p = W(paths); *p != 0 && n < 256u && SUCCEEDED(hr); p += wcslen(p) + 1u) {
-        hr = SHParseDisplayName(p, NULL, &ids[n], 0u, NULL);
+    for (size_t at = 0u; at < paths_n && n < 256u && SUCCEEDED(hr); at += wcslen(W(paths) + at) + 1u) {
+        hr = SHParseDisplayName(W(paths) + at, NULL, &ids[n], 0u, NULL);
         if (SUCCEEDED(hr)) n++;
     }
     IShellItemArray *items = NULL;

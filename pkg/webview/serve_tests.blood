@@ -27,9 +27,17 @@ test "a URL can't climb out" {
 }
 
 test "a name Windows reads another way is no name" {
-    for sly in ["secret.txt:x.css", "x.css::$$DATA", "secret.txt%3Ax.css", "C:/x.css", "a.css.", "a.css%20", "a.css...", "a%20/x.css", "a./x.css", "a*.css", "a%3f.css", "a%7c.css", "a%0a.css"] { assert raw(sly) is .None }
-    for device in ["con.css", "NUL.css", "aux", "PRN.a.css", "com1.css", "LPT9.js", "com%C2%B9.css", "con%20.css", "CONIN$", "nul/a.css"] { assert raw(device) is .None }
-    for fine in ["console.css", "com.css", "com10.css", "auxiliary.js", "nullable.js"] { assert raw(fine) == .Some("/docs/site/$fine") }
+    let page = "C:\\docs\\site\\a.html"
+    for sly in ["secret.txt:x.css", "x.css::$$DATA", "secret.txt%3Ax.css", "C:/x.css", "a.css.", "a.css%20", "a.css...", "a%20/x.css", "a./x.css", "a*.css", "a%3f.css", "a%7c.css", "a%0a.css"] { assert raw_at(sly, page) is .None }
+    for device in ["con.css", "NUL.css", "aux", "PRN.a.css", "com1.css", "LPT9.js", "com%C2%B9.css", "con%20.css", "CONIN$", "nul/a.css"] { assert raw_at(device, page) is .None }
+    for fine in ["console.css", "com.css", "com10.css", "auxiliary.js", "nullable.js"] { assert raw_at(fine, page) == .Some("C:\\docs\\site\\$fine") }
+    assert !may_load("C:\\docs\\site\\x.txt:a.css", page)
+}
+
+test "on Linux a file can have a name Windows wouldn't take" {
+    let page = "/home/u/What? a: b.html"
+    assert file_for(url_for(page), page) == .Some(page.clone())
+    assert raw_at("1%3A2.png", page) == .Some("/home/u/1:2.png") && raw_at("x%00.css", page) is .None
 }
 
 test "only the page's own site has files" {
@@ -55,7 +63,7 @@ priv fn raw_at(rel: str, page: str) -> Option<str> { file_for("paperview-page://
 
 test "a page loads only what pages are made of" {
     for yes in ["a.css", "js/app.js", "img/x.PNG", "f/a.woff2", "v.mp4"] { assert may_load("/docs/site/$yes", PAGE_FILE) }
-    for no in [".env", "keys.json", "notes.txt", "report.docx", "other.html", ".git/x.js", "a", "id_rsa", ".css", "a.css/", "x.txt:a.css"] { assert !may_load("/docs/site/$no", PAGE_FILE) }
+    for no in [".env", "keys.json", "notes.txt", "report.docx", "other.html", ".git/x.js", "a", "id_rsa", ".css", "a.css/"] { assert !may_load("/docs/site/$no", PAGE_FILE) }
     for outside in ["/docs/a.css", "/docs/site2/a.css", "/docs/sitea.css", "a.css", ""] { assert !may_load(outside, PAGE_FILE) }
 }
 
