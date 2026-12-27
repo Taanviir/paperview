@@ -167,7 +167,8 @@ static void follow(void) {
     if (files) (void)RegisterHotKey(g_me, ESCAPE_KEY, MOD_NOREPEAT, VK_ESCAPE);
     else (void)UnregisterHotKey(g_me, ESCAPE_KEY);
     wchar_t *path = files ? picked(front) : NULL;
-    if (path != NULL && wcscmp(path, g_shown) != 0) show(path);
+    // Asking Explorer lets other events in, and one of them may have hidden it.
+    if (path != NULL && g_shown != NULL && wcscmp(path, g_shown) != 0) show(path);
     CoTaskMemFree(path);
 }
 

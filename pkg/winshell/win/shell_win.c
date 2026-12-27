@@ -1017,11 +1017,14 @@ uint32_t pv_shell_drag_out(uint64_t window, const uint16_t *paths, size_t paths_
     NEED(text_ok(paths, paths_n));
     HWND w = owner_of(window);
     if (w == NULL) return ERROR_INVALID_WINDOW_HANDLE;
-    PIDLIST_ABSOLUTE ids[256];
     UINT n = 0u;
+    size_t count = 0u;
+    for (size_t at = 0u; at < paths_n; at += wcslen(W(paths) + at) + 1u) count++;
+    PIDLIST_ABSOLUTE *ids = calloc(count, sizeof *ids);
+    if (ids == NULL) return ERROR_NOT_ENOUGH_MEMORY;
     HRESULT hr = OleInitialize(NULL);
-    if (FAILED(hr)) return from_hr(hr);
-    for (size_t at = 0u; at < paths_n && n < 256u && SUCCEEDED(hr); at += wcslen(W(paths) + at) + 1u) {
+    if (FAILED(hr)) { free(ids); return from_hr(hr); }
+    for (size_t at = 0u; at < paths_n && SUCCEEDED(hr); at += wcslen(W(paths) + at) + 1u) {
         hr = SHParseDisplayName(W(paths) + at, NULL, &ids[n], 0u, NULL);
         if (SUCCEEDED(hr)) n++;
     }
@@ -1038,6 +1041,7 @@ uint32_t pv_shell_drag_out(uint64_t window, const uint16_t *paths, size_t paths_
     if (data != NULL) IDataObject_Release(data);
     if (items != NULL) IShellItemArray_Release(items);
     while (n > 0u) ILFree(ids[--n]);
+    free(ids);
     OleUninitialize();
     return from_hr(hr);
 }

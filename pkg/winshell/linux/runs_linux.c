@@ -18,6 +18,8 @@ typedef struct { uint32_t from, len; uint16_t font; bool rtl; } PvRun;
 enum { FONTS = 48, BLOCKS = 256, LETTERS = 1024 };
 static struct { char path[1024]; int index; FcCharSet *has; } g_font[FONTS];
 static struct { uint32_t block; uint16_t font; } g_block[BLOCKS];
+// Letters no font has.
+static uint32_t g_missing[BLOCKS];
 static uint16_t g_fonts = 1;
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 
@@ -67,8 +69,10 @@ static uint16_t font_for(uint32_t cp, uint16_t near) {
     if (near != 0 && FcCharSetHasChar(g_font[near].has, cp)) return near;
     uint32_t block = (cp >> 7) + 1u, at = block % BLOCKS;
     if (g_block[at].block == block && g_block[at].font != 0 && FcCharSetHasChar(g_font[g_block[at].font].has, cp)) return g_block[at].font;
+    if (g_missing[cp % BLOCKS] == cp) return 0;
     uint16_t k = find_font(cp);
-    if (k != 0) { g_block[at].block = block; g_block[at].font = k; }
+    if (k == 0) g_missing[cp % BLOCKS] = cp;
+    else { g_block[at].block = block; g_block[at].font = k; }
     return k;
 }
 

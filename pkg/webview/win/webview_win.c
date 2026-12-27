@@ -171,10 +171,12 @@ static void cut_holes(const Page *p) {
     const int32_t *at = p->holes;
     size_t n = p->holes_n;
     Hole hole = { .want = p->bounds, .shape = NULL };
+    // As round as what lies over the page: 12 points.
+    int round = MulDiv(24, (int)GetDpiForWindow(p->parent), 96);
     if (n >= 4u) hole.shape = CreateRectRgn(0, 0, p->bounds.right - p->bounds.left, p->bounds.bottom - p->bounds.top);
     for (size_t i = 0u; i + 4u <= n && hole.shape != NULL; i += 4u) {
         int left = at[i] - p->bounds.left, top = at[i + 1u] - p->bounds.top;
-        HRGN gone = CreateRoundRectRgn(left, top, left + at[i + 2u] + 1, top + at[i + 3u] + 1, 24, 24);
+        HRGN gone = CreateRoundRectRgn(left, top, left + at[i + 2u] + 1, top + at[i + 3u] + 1, round, round);
         if (gone == NULL) continue;
         (void)CombineRgn(hole.shape, hole.shape, gone, RGN_DIFF);
         (void)DeleteObject(gone);
@@ -965,9 +967,9 @@ static uint32_t start(Page *p) {
     stop(p);
     p->loading = true;
     uint32_t e = make_folder(&p->folder);
-    if (e != 0u) return e;
-    Face *o = options(p->args);
-    if (o == NULL) return ERROR_NOT_ENOUGH_MEMORY;
+    Face *o = e == 0u ? options(p->args) : NULL;
+    if (e == 0u && o == NULL) e = ERROR_NOT_ENOUGH_MEMORY;
+    if (e != 0u) { fail_page(p, PV_FAIL_START, e); return e; }
     HRESULT hr;
     p->starting = true;
     WITH_HOOK(hr, p, ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler, on_environment, CreateCoreWebView2EnvironmentWithOptions(NULL, p->folder, (ICoreWebView2EnvironmentOptions *)o, h));
@@ -975,6 +977,7 @@ static uint32_t start(Page *p) {
     if (FAILED(hr)) {
         p->starting = false;
         stop(p);
+        fail_page(p, PV_FAIL_START, from_hr(hr));
     }
     return from_hr(hr);
 }

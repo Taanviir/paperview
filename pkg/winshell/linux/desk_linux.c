@@ -498,7 +498,7 @@ int32_t pv_lx_fetched(void) { int s = __atomic_load_n(&g_fetch, __ATOMIC_ACQUIRE
 
 // ---- when it crashes ----
 
-static struct { char log[1024], name[128], open[4096], exe[4096]; uint32_t before; bool on, hidden; } g_guard;
+static struct { char log[1024], name[128], open[4096], exe[4096]; time_t since; uint32_t before; bool on, hidden; } g_guard;
 static _Thread_local char t_on[4096];
 static void keep(char *to, size_t cap, const uint8_t *s, size_t n) { if (n >= cap) n = 0u; if (n > 0u) memcpy(to, s, n); to[n] = 0; }
 
@@ -510,7 +510,9 @@ static void on_crash(int sig) {
     if (once) _exit(1);
     once = 1;
     char number[24], when[24], times[24], pid[24];
-    digits(number, (uint64_t)sig); digits(when, (uint64_t)time(NULL)); digits(times, (uint64_t)g_guard.before + 1u); digits(pid, (uint64_t)getpid());
+    // Only stops within a minute of starting count as one after the other.
+    time_t now = time(NULL);
+    digits(number, (uint64_t)sig); digits(when, (uint64_t)now); digits(times, now - g_guard.since < 60 ? (uint64_t)g_guard.before + 1u : 1u); digits(pid, (uint64_t)getpid());
     int fd = open(g_guard.log, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
     if (fd >= 0) { line(fd, g_guard.name, " stopped"); line(fd, "  signal ", number); line(fd, "  seconds since 1970 ", when); line(fd, "  open: ", g_guard.open); line(fd, "  busy with: ", t_on); close(fd); }
     // The new copy would keep this signal blocked, and end without a word the next time.
@@ -526,6 +528,7 @@ void pv_lx_guard(const uint8_t *log, size_t log_n, const uint8_t *name, size_t n
     if (pv_lx_program() == 0 && t_answer.n < sizeof g_guard.exe) memcpy(g_guard.exe, t_answer.s, t_answer.n);
     drop(&t_answer);
     g_guard.before = before;
+    g_guard.since = time(NULL);
     g_autofree char *dir = g_path_get_dirname(g_guard.log);
     (void)g_mkdir_with_parents(dir, 0700);
     stack_t st = { .ss_sp = stack, .ss_size = sizeof stack };

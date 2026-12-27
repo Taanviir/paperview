@@ -34,7 +34,7 @@
 #include <unistd.h>
 #include <webkit2/webkit2.h>
 
-enum { PAGES = 8, OUT_MAX = 65536, DIALOGS_MAX = 10, SERVED_MAX = 2000, LIVE_MAX = 4096, TEXT_MAX = 256 * 1024 * 1024, LIST_MAX = 256 * 1024 };
+enum { MAX_HOLES = 16, PAGES = 8, OUT_MAX = 65536, DIALOGS_MAX = 10, SERVED_MAX = 2000, LIVE_MAX = 4096, TEXT_MAX = 256 * 1024 * 1024, LIST_MAX = 256 * 1024 };
 // Windows' numbers for the same troubles, which live.blood has the words for.
 enum { NO_FILE = 2, MANY = 4, DENIED = 5, CLOSED = 6, NO_MEMORY = 8, NOT_READY = 21, IN_USE = 32, WRONG = 87, FULL = 112, BUSY = 170, FOLDER = 267, NO_WINDOW = 1400, OTHER = 31 };
 #define SCHEME "paperview-page"
@@ -58,6 +58,8 @@ typedef struct {
     WebKitScriptDialog *dialog;
     uint32_t dialogs;
     int x, y, w, h;
+    int32_t holes[MAX_HOLES * 4];
+    size_t holes_n;
     double zoom;
     uint32_t fail, fail_code, pdf, pdf_code;
     GArray *sites, *links, *files, *keys;   // UTF-16, as the calls hand them over
@@ -70,6 +72,10 @@ static Window parent;
 static bool stirred;    // something happened that the app should look at
 static int gtk_there;   // 1 yes, 2 no
 static double round_by = 12.0;  // the corners of what floats over a page
+
+// The key that's down, and when it was last let go of.
+static guint16 held;
+static guint32 let_go;
 
 static uint64_t handle_of(const Page *p) { return ((uint64_t)p->gen << 32) | (uint64_t)(p - pages); }
 static Page *find_page(uint64_t handle) {
@@ -370,6 +376,7 @@ static Display *display(void) { return gdk_x11_get_default_xdisplay(); }
 static void give_keys(Page *p, bool to_page) {
     if (!p->up || p->focused == to_page) return;
     p->focused = to_page;
+    held = 0u;
     gdk_x11_display_error_trap_push(gdk_display_get_default());
     XSetInputFocus(display(), to_page ? gdk_x11_window_get_xid(gtk_widget_get_window(p->window)) : parent, RevertToParent, CurrentTime);
     gdk_x11_display_error_trap_pop_ignored(gdk_display_get_default());
@@ -423,11 +430,10 @@ static gboolean on_key(GtkWidget *w, GdkEventKey *e, gpointer web) {
         XFlush(display());
         return TRUE;
     }
-    if (e->type != GDK_KEY_PRESS) return FALSE;
-    static guint last;
-    static guint32 last_at;
-    bool again = last == e->keyval && e->time - last_at < 100u;
-    last = e->keyval; last_at = e->time;
+    // Held, a key is let go and pressed again in the same moment.
+    if (e->type != GDK_KEY_PRESS) { if (held == e->hardware_keycode) let_go = e->time; return FALSE; }
+    bool again = held == e->hardware_keycode && (let_go == 0u || let_go == e->time);
+    held = e->hardware_keycode; let_go = 0u;
     uint32_t key = key_number(e->keyval), mods = (e->state & GDK_CONTROL_MASK ? 1u : 0u) | (e->state & GDK_SHIFT_MASK ? 2u : 0u) | (e->state & GDK_MOD1_MASK ? 4u : 0u) | (e->state & GDK_MOD4_MASK ? 8u : 0u);
     uint32_t answer = key != 0u ? ask(p, PV_ASK_KEY, key | mods << 16, NULL, p->file, NULL) : 0u;
     if ((answer & 1u) != 0u && p->keys->len < 256u) {
@@ -440,7 +446,7 @@ static gboolean on_key(GtkWidget *w, GdkEventKey *e, gpointer web) {
 
 static gboolean on_press(GtkWidget *w, GdkEventButton *e, gpointer unused) { (void)e; (void)unused; Page *p = page_of(w); if (p != NULL) give_keys(p, true); return FALSE; }
 
-static gboolean on_focus_out(GtkWidget *w, GdkEventFocus *e, gpointer web) { (void)w; (void)e; Page *p = page_of(web); if (p != NULL) { p->focused = false; stirred = true; } return FALSE; }
+static gboolean on_focus_out(GtkWidget *w, GdkEventFocus *e, gpointer web) { (void)w; (void)e; held = 0u; Page *p = page_of(web); if (p != NULL) { p->focused = false; stirred = true; } return FALSE; }
 
 static gboolean on_wheel(GtkWidget *w, GdkEventScroll *e, gpointer unused) {
     (void)unused;
@@ -479,12 +485,42 @@ static bool can_box(void) {
     return can == 1;
 }
 
+// A box with round corners, a row at a time where it's round.
+static void cut(cairo_region_t *from, int x, int y, int w, int h) {
+    const int r = (int)lround(round_by);
+    for (int i = 0; i < r && i < h / 2; i++) {
+        double up = r - i - 0.5;
+        int in = r - (int)lround(sqrt((double)r * r - up * up));
+        cairo_rectangle_int_t a = { x + in, y + i, w - 2 * in, 1 }, b = { x + in, y + h - 1 - i, w - 2 * in, 1 };
+        cairo_region_subtract_rectangle(from, &a);
+        cairo_region_subtract_rectangle(from, &b);
+    }
+    if (h > 2 * r) { cairo_rectangle_int_t mid = { x, y + r, w, h - 2 * r }; cairo_region_subtract_rectangle(from, &mid); }
+}
+
+// Leaves out what floats over the page.
+static void cut_holes(Page *p) {
+    if (!p->up) return;
+    cairo_region_t *shape = NULL;
+    if (p->holes_n > 0u) {
+        cairo_rectangle_int_t all = { 0, 0, p->w, p->h };
+        shape = cairo_region_create_rectangle(&all);
+        for (size_t i = 0u; i < p->holes_n; i += 4u) cut(shape, p->holes[i] - p->x, p->holes[i + 1u] - p->y, p->holes[i + 2u], p->holes[i + 3u]);
+    }
+    gdk_window_shape_combine_region(gtk_widget_get_window(p->window), shape, 0, 0);
+    if (shape != NULL) cairo_region_destroy(shape);
+    // What was under the page there is long gone, so Paperview draws it again.
+    XClearArea(display(), parent, 0, 0, 0, 0, True);
+    XFlush(display());
+}
+
 // Puts the page's window inside Paperview's, once there is one.
 static void settle(Page *p) {
     if (p->window == NULL || parent == 0 || !p->visible) return;
     GdkWindow *w;
+    bool fresh = !p->up;
     gdk_x11_display_error_trap_push(gdk_display_get_default());
-    if (!p->up) {
+    if (fresh) {
         gtk_widget_realize(p->window);
         w = gtk_widget_get_window(p->window);
         XReparentWindow(display(), gdk_x11_window_get_xid(w), parent, p->x, p->y);
@@ -494,6 +530,7 @@ static void settle(Page *p) {
     gtk_window_resize(GTK_WINDOW(p->window), MAX(p->w, 1), MAX(p->h, 1));
     gdk_window_move_resize(w, p->x, p->y, MAX(p->w, 1), MAX(p->h, 1));
     gtk_widget_show_all(p->window);
+    if (fresh && p->holes_n > 0u) cut_holes(p);
     XFlush(display());
     gdk_x11_display_error_trap_pop_ignored(gdk_display_get_default());
 }
@@ -641,33 +678,11 @@ uint32_t pv_web_place(uint64_t handle, int32_t x, int32_t y, uint32_t w, uint32_
     return 0u;
 }
 
-// A box with round corners, a row at a time where it's round.
-static void cut(cairo_region_t *from, int x, int y, int w, int h) {
-    const int r = (int)lround(round_by);
-    for (int i = 0; i < r && i < h / 2; i++) {
-        double up = r - i - 0.5;
-        int in = r - (int)lround(sqrt((double)r * r - up * up));
-        cairo_rectangle_int_t a = { x + in, y + i, w - 2 * in, 1 }, b = { x + in, y + h - 1 - i, w - 2 * in, 1 };
-        cairo_region_subtract_rectangle(from, &a);
-        cairo_region_subtract_rectangle(from, &b);
-    }
-    if (h > 2 * r) { cairo_rectangle_int_t mid = { x, y + r, w, h - 2 * r }; cairo_region_subtract_rectangle(from, &mid); }
-}
-
 uint32_t pv_web_holes(uint64_t handle, const int32_t *at, size_t n) {
     PAGE(p, handle);
-    if (!p->up) return 0u;
-    cairo_region_t *shape = NULL;
-    if (n >= 4u) {
-        cairo_rectangle_int_t all = { 0, 0, p->w, p->h };
-        shape = cairo_region_create_rectangle(&all);
-        for (size_t i = 0u; i + 4u <= n; i += 4u) cut(shape, at[i] - p->x, at[i + 1u] - p->y, at[i + 2u], at[i + 3u]);
-    }
-    gdk_window_shape_combine_region(gtk_widget_get_window(p->window), shape, 0, 0);
-    if (shape != NULL) cairo_region_destroy(shape);
-    // What was under the page there is long gone, so Paperview draws it again.
-    XClearArea(display(), parent, 0, 0, 0, 0, True);
-    XFlush(display());
+    p->holes_n = MIN(n / 4u, MAX_HOLES) * 4u;
+    if (p->holes_n > 0u) memcpy(p->holes, at, p->holes_n * sizeof *at);
+    cut_holes(p);
     return 0u;
 }
 
