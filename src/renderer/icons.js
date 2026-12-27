@@ -47,17 +47,18 @@ const ICONS = {
   turnRight: '<path d="M20 4v5h-5"/><path d="M19.500 9A8.500 8.500 0 1 0 20.500 13.500"/>',
   chevron: '<path d="m6 9 6 6 6-6"/>',
 };
-// A pinned folder: a sign for the ones Windows makes, else the first letter of its name.
+// A pinned folder: a sign for the ones Windows makes, else the first letter of its name. plain: without the letter,
+// too small to read in a row.
 const PIN_SIGNS = {
   downloads: '<path d="M12 11v6"/><path d="m9.5 14.7 2.5 2.5 2.5-2.5"/>', documents: '<path d="M8.5 12.5h7"/><path d="M8.5 16h5"/>',
   desktop: '<rect x="8" y="11.5" width="8" height="5" rx=".6"/>', pictures: '<path d="m7.5 17.5 3-4 2.200 2.600 1.300-1.300 2.5 2.700z"/>',
   videos: '<path d="M10.5 11.800v5.400l4.5-2.700z"/>', music: '<path d="M10.5 16.5v-5l4-.8v5"/><circle cx="9.5" cy="16.5" r="1"/><circle cx="13.5" cy="15.700" r="1"/>',
 };
-function pinIcon(name) {
+function pinIcon(name, plain) {
   const sign = PIN_SIGNS[name.toLowerCase()];
   const letter = [...name.replace(/[^\p{L}\p{N}]/gu, '')][0]?.toUpperCase() || '';
   return `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS.folder}${sign ? `<g stroke="#6b430b" stroke-width="1.7">${sign}</g>`
-    : `<text x="12" y="18.3" text-anchor="middle" font-size="9.5" font-weight="700" fill="#6b430b">${letter}</text>`}</svg>`;
+    : plain ? '' : `<text x="12" y="18.3" text-anchor="middle" font-size="9.5" font-weight="700" fill="#6b430b">${letter}</text>`}</svg>`;
 }
 const icon = (name, cls = 'ic') =>
   `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;

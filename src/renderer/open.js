@@ -7,11 +7,11 @@ let listSeq = 0;
 
 // reload: the open file changed on disk; draw it again where the user was looking.
 // rotation: a turn belongs to the file it was made on, so another file opens unturned.
-// Returns true once open, false if the file can't be opened, and nothing if the user kept
+// Returns true once it shows, or says why it can't be, false if there's nothing to show, and nothing if the user kept
 // the current file or a newer open took over.
 async function openPath(path, reload = false, rotation = path === state.path ? state.rotation : 0) {
   if (!path || !confirmDiscard()) return;
-  const kind = kindOf(path);
+  let kind = kindOf(path);
   const seq = ++openSeq;
   const discarded = new Set(state.stamps), edits = pageTools.undo.length;
   const change = kindOfChange(path), diff = change === 'deleted' || wantsDiff(path);
@@ -32,7 +32,8 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   }
   let { stage, cleanup, view } = ready || {};
   if (!stage) {
-    // Render off to the side so a file that fails to open leaves the current one in place.
+    // Rendered off to the side. A file that can't be opened says so in its place, unless it's the open one that
+    // was saved again: half written, it would take the good one away.
     stage = document.createElement('div');
     stage.className = 'stage';
     docEl.append(stage);
@@ -44,10 +45,16 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
       view = r || null;
     } catch (e) {
       console.error(e);
-      stage.remove();
-      if (seq !== openSeq) return;
-      toast(OPEN_FAILED[kind], 5000);
-      return false;
+      if (seq !== openSeq) return stage.remove();
+      if (reload) {
+        stage.remove();
+        toast(openFailed(kind).join('. '), 5000);
+        return false;
+      }
+      stage.replaceChildren();
+      await renderCannotShow(stage, path, ...openFailed(kind));
+      kind = 'other';
+      view = { broken: true };
     }
   }
   const placedMeanwhile = state.stamps.some((s) => !discarded.has(s)) || pageTools.undo.length > edits;
@@ -76,13 +83,13 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   if (!reload) clearRemarks();
   state.path = path;
   review.seen.add(path);
-  if (review.now?.changes) drawReview();
   state.kind = kind;
   state.rotation = rotation;
   state.data = bytes;
   state.stamps = [];
   state.selected = null;
   $('text-bar').hidden = true;
+  if (!reload) showMarkBar(false);
   setDocLoaded(true);
   if (switched && reload) fit();
   else if (reload) {
@@ -145,6 +152,7 @@ function closeFile() {
   updatePageIndicator();
   updateInfo();
   $('text-bar').hidden = true;
+  showMarkBar(false);
   setDocLoaded(false);
   showTitle();
   syncEditor();

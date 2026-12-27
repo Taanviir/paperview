@@ -1,4 +1,4 @@
-// Pinned folders, as tiles above the file list: a click puts one in the list and shows what's
+// Pinned folders, as rows above the file list: a click puts one in the list and shows what's
 // in it, and files dropped on one move there. The main process keeps them, since pinned folders stay readable.
 
 const pins = { list: [], focus: 0 };
@@ -15,13 +15,13 @@ function drawPins() {
   box.replaceChildren(...pins.list.map((p, i) => {
     const b = document.createElement('button');
     b.type = 'button';
-    b.innerHTML = `${pinIcon(names[i])}<span class="name"></span>${icon('pin', 'pin')}`;
+    b.innerHTML = `${pinIcon(names[i], true)}<span class="name"></span>`;
     b.querySelector('.name').textContent = names[i];
     // Two with the same name say where they are.
     if (names.filter((n) => n.toLowerCase() === names[i].toLowerCase()).length > 1) {
       b.append(Object.assign(document.createElement('span'), { className: 'where', textContent: baseName(trimSep(dirName(trimSep(p)))) || dirName(p) }));
     }
-    b.title = `${names[i]} (pinned)\n${p}`;
+    b.title = p;
     b.dataset.folder = p;
     b.dataset.index = i;
     b.tabIndex = i === pins.focus ? 0 : -1;
@@ -89,9 +89,7 @@ function onPinKey(e) {
     pins.focus = to;
     b.focus();
   };
-  const all = [...$('pins').children];
-  const cols = all.filter((b) => b.offsetTop === all[0].offsetTop).length;
-  const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -cols, ArrowDown: cols }[e.key];
+  const step = { ArrowUp: -1, ArrowDown: 1 }[e.key];
   if (step && !e.altKey) e.ctrlKey ? movePin(i, i + step) : go(i + step);
   else if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) showPinMenu(document.activeElement);
   else return;
@@ -116,7 +114,7 @@ $('pins').addEventListener('pointermove', (e) => {
     pinDrag.b.classList.add('dragged');
   }
   const others = [...box.children].filter((b) => b !== pinDrag.b);
-  const next = others.find((b) => { const r = b.getBoundingClientRect(); return e.clientY < r.top || (e.clientY < r.bottom && e.clientX < r.left + r.width / 2); }) || null;
+  const next = others.find((b) => { const r = b.getBoundingClientRect(); return e.clientY < r.top + r.height / 2; }) || null;
   if (pinDrag.b.nextElementSibling !== next) box.insertBefore(pinDrag.b, next);
 });
 $('pins').addEventListener('pointerup', () => {

@@ -109,11 +109,11 @@ Point at a folder in the list and click the eye to hide it, or select it and pre
 
 ## Pinned folders
 
-Right-click a folder and pick **Pin to sidebar** to keep it as a tile at the top of the sidebar, for places you go to often. It works on folders in the list, on cards, on the name above the list and on the folder in the top bar. The tile has the folder's first letter, or a sign for Downloads, Documents, Desktop, Pictures, Videos and Music. Point at it for the full name and path.
+Right-click a folder and pick **Pin to sidebar** to keep it at the top of the sidebar, for places you go to often. It works on folders in the list, on cards, on the name above the list and on the folder in the top bar. Downloads, Documents, Desktop, Pictures, Videos and Music have a sign of their own. Point at one for its full path.
 
 - Click a pinned folder to go there: the sidebar and the page both show it. Alt+← goes back to the folder and file you were on.
 - Drop files on it to move them there.
-- Drag it to change its place, or press Ctrl and an arrow key on it.
+- Drag it to change its place, or press Ctrl+↑ or Ctrl+↓ on it.
 - Right-click it for **Unpin**.
 
 Pinned folders also come first in **Move to…** and in the Open panel's list of places.
@@ -223,7 +223,7 @@ Then talk to the agent as usual: "show me the contract", "fix what I selected", 
 - **What changed.** A number at the top right says how many documents changed while agents worked, with a clock beside it. Nothing comes up by itself. Click it for the list, each file once however many sessions you have, beside what it was before, with the words and cells that differ marked. Changes add up until you look. **Undo** puts the open file back as it was, **Undo all** every one, and **Redo** takes that back, until you press **Close**. A file that was made goes to the Recycle Bin. The agents aren't told.
 - **Comments** are listed in a panel on the right. What they're about is highlighted on the file, or has a box around it. Click a comment to go to its place, or a mark to find its comment. Esc closes the panel. Comments are kept by Paperview, never in the file, and follow what they're about when the file changes.
 - **Boxes.** Ask an agent to point something out, such as "box the clause about the deposit", and it draws a box around that part. Without a comment, the box goes with your next click on the file.
-- **Out of the way.** The button with the number of comments, at the top right, hides and shows the panel. **Save comments into a PDF…** under **⋯** makes a copy with them as notes that other PDF readers show too.
+- **Out of the way.** The button with the number of comments, at the top right, hides and shows the panel. **Save comments into a PDF…** under **⋯ → Print or export** makes a copy with them as notes that other PDF readers show too.
 
 To show what changed, Paperview copies the documents in the agent's folder when you send it a message: Word, PDF, slides, spreadsheets, pictures, web pages, text and Markdown. The copies stay on this PC, and go once they're no longer needed, or when Paperview closes.
 
@@ -246,7 +246,7 @@ What an agent can't do: change, save, move, delete or sign anything through Pape
 Click a folder in the list and what's in it fills the window, like large icons in Explorer. **Ctrl+G** does the same for the open file's folder, and goes back to the file when pressed again. So does Esc. The folder's name at the top of the list shows the whole opened folder.
 
 - Folders show how many files they hold. Click one, or press Enter, to go into it. **Alt+↑** or Backspace goes up, and so does the folder before the name in the top bar. It also goes above the folder you opened. The list on the left stays on the folder you opened; **Open this folder** (Ctrl+Shift+O) puts the one you're looking at in it.
-- Pictures and PDFs show a preview: the picture, or a PDF's first page.
+- Pictures, PDFs, Word files, slides, spreadsheets and text show a preview: the picture, or the top of the first page.
 - Click a file, or press Enter on it, to open it.
 - Type, or press Ctrl+F, to find a file anywhere under the opened folder.
 - Point at a folder card and click the eye to hide it, or press Ctrl+H on it.
@@ -282,17 +282,17 @@ Run `paperview` on its own, or with `--help`, to see these examples.
 
 ## Adding a signature
 
-Pick **Add signature** under **⋯**, then draw with the mouse or a pen, or press **Load image…** to use a scan of your signature. Press **Add signature** and it lands in the middle of the page you're looking at. Drag it into position and drag the blue corner to resize it.
+Pick **Sign and mark up** under **⋯**, then **Signature** in the bar at the bottom. Draw with the mouse or a pen, or press **Use a picture…** to use a scan of your signature. Press **Add signature** and it lands in the middle of the page you're looking at. Drag it into position and drag the blue corner to resize it.
 
 "Save for next time" keeps it on this computer. Saved signatures show at the top the next time you press Signature; click one to place it as it was saved. Up to eight are kept, so initials and a company stamp can sit next to your signature. Hover one and press × to forget it.
 
-**Add today's date** adds it as text, written out in full.
+**Date**, in the same bar, adds today's as text, written out in full.
 
 **On every page**, in the bar that appears while an item is selected, puts a copy at the same spot on every other page. That's useful for initials on each page of a contract.
 
 ## Highlights and notes (PDF)
 
-Select text in a PDF and press **Highlight** beside the selection. **Add note** under **⋯** adds a sticky note to the page you're looking at; drag it into place. With a highlight or note selected, type its note in the bar that appears. Delete removes it.
+Select text in a PDF and press **Highlight** beside the selection. **Note**, in the bar that **Sign and mark up** under **⋯** opens, adds a sticky note to the page you're looking at; drag it into place. With a highlight or note selected, type its note in the bar that appears. Delete removes it.
 
 Save PDF writes them into the PDF as standard highlights and notes, so Edge, Acrobat and other readers show them too. Notes already in a PDF show when you rest the pointer on them.
 
@@ -313,7 +313,7 @@ Added pages bring their links and form fields, but not their PDF's bookmarks. If
 
 ## Adding text
 
-Pick **Add text** under **⋯** and type. Drag the text into position. Double-click it to edit it again. While it's selected, a bar at the bottom sets the size and colour.
+Pick **Sign and mark up** under **⋯**, then **Text**, and type. Drag the text into position. Double-click it to edit it again. While it's selected, a second bar at the bottom sets the size and colour.
 
 Click an item to select it, and press Delete or the × on it to remove it.
 
@@ -328,7 +328,7 @@ Click an item to select it, and press Delete or the × on it to remove it.
 
 Saving never changes the original file. Text you add is saved as a picture, so it can't be edited as text in Word afterwards.
 
-**Export PDF** (Ctrl+Shift+S, or under **⋯**) saves the pages exactly as you see them, items included. For a PDF, Save is better: Export PDF prints the pages as pictures. Use it only for a PDF that is locked against changes, which Save can't write to.
+**Export PDF** (Ctrl+Shift+S, or **⋯ → Print or export**) saves the pages exactly as you see them, items included. For a PDF, Save is better: Export PDF prints the pages as pictures. Use it only for a PDF that is locked against changes, which Save can't write to.
 
 ## Editing text, code and Markdown
 
@@ -413,7 +413,7 @@ If you close Paperview or open another file with unsaved items, it asks first.
 
 ## Shortcuts
 
-Press F1, or choose **Keyboard shortcuts** under **⋯**, for the list. The menus show them too.
+Press F1, or choose **Keyboard shortcuts** in Settings, for the ones that work with what's open. **Show all** adds the rest. The menus show them too.
 
 ## What looks different from Office
 
@@ -444,7 +444,7 @@ Paperview follows Windows' light or dark setting. **Theme** in Settings (Ctrl+,)
 
 If the window stops, Paperview starts it again with the same folder and file. If it stops again within a minute, the file it stopped on stays closed. Text you were editing comes back; a signature or text you had placed but not saved doesn't.
 
-What went wrong is written to a small log on your PC, which goes nowhere by itself. **Show problem log** in **About and updates** opens its folder, once there is one. It can hold names of files and folders.
+What went wrong is written to a small log on your PC, which goes nowhere by itself. **Problem log** in **Settings** opens its folder, once there is one. It can hold names of files and folders.
 
 ## New versions
 

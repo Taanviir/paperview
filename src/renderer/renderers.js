@@ -824,20 +824,15 @@ function codeInBlocks(pre, text, ext, ready, asFile) {
   return { ...made, code: { wrap, line, go }, cleanup: () => { near.disconnect(); resized.disconnect(); made.cleanup(); } };
 }
 
-// In place of a file that isn't text or anything Paperview draws or plays. It still counts as open,
-// so stepping through a folder goes on past it.
-async function renderCannotShow(host, path, why = `${baseName(path)} holds data, not text.`) {
-  const size = await window.api.fileInfo(path).then((i) => fmtSize(i.size), () => '');
-  const ext = extOf(path);
+// In place of a file that isn't text or anything Paperview draws or plays, or that's damaged. It still counts as
+// open, so stepping through a folder goes on past it.
+const OLD_OFFICE = { doc: 'Word can save it as .docx, which Paperview shows.', ppt: 'PowerPoint can save it as .pptx, which Paperview shows.' };
+async function renderCannotShow(host, path, title = 'This file can\'t be shown', why = '') {
+  const size = await window.api.fileInfo(path).then((i) => fmtSize(i.size)).catch(() => '');
+  const about = [extOf(path).toUpperCase(), size].filter(Boolean).join(', ');
   const page = document.createElement('div');
-  page.className = 'pv-page pv-text pv-cannot';
-  page.innerHTML = `${icon('other')}<h2>This file can't be shown</h2><p></p><button type="button">${onLinux ? 'Show in folder' : 'Show in Explorer'}</button>`;
-  page.querySelector('p').textContent = why + (ext || size ? ` (${[ext && ext.toUpperCase(), size].filter(Boolean).join(', ')})` : '');
-  page.querySelector('button').onclick = () => fileAction('show', path);
-  const stack = document.createElement('div');
-  stack.className = 'pv-stack';
-  stack.append(page);
-  host.append(stack);
+  page.className = 'pv-page pv-cannot';
+  host.append(quiet(page, iconOf(path), title, why || OLD_OFFICE[extOf(path)] || about, window.api.looking ? null : [onLinux ? 'Show in folder' : 'Show in Explorer', () => fileAction('show', path)]));
 }
 
 // ---------- Markdown ----------
@@ -978,18 +973,15 @@ function joinPath(dir, rel) {
 
 const RENDERERS = { docx: renderDocx, pdf: renderPdf, pptx: renderPptx, sheet: renderSheet, image: renderImage, text: renderText, html: renderText, mail: renderMail, archive: renderZip, media: renderMedia, other: renderText };
 const OPEN_FAILED = {
-  docx: 'This file could not be opened. Only .docx files are supported (not old .doc).',
-  pdf: 'This PDF could not be opened. It may be damaged or need a password.',
-  pptx: 'This presentation could not be opened. Only .pptx files are supported (not old .ppt).',
-  sheet: 'This spreadsheet could not be opened.',
-  image: 'This image could not be opened.',
-  text: 'This file could not be opened.',
-  html: 'This file could not be opened.',
-  mail: 'This email could not be opened. It may be damaged.',
-  archive: 'This zip file could not be opened. It may be damaged.',
-  media: 'This file could not be opened.',
-  other: 'This file could not be opened.',
+  docx: ['This document can\'t be opened', 'It may be damaged, or saved by an old version of Word.'],
+  pdf: ['This PDF can\'t be opened', 'It may be damaged or need a password.'],
+  pptx: ['This presentation can\'t be opened', 'It may be damaged, or saved by an old version of PowerPoint.'],
+  sheet: ['This spreadsheet can\'t be opened', 'It may be damaged or need a password.'],
+  image: ['This picture can\'t be opened', 'It may be damaged.'],
+  mail: ['This email can\'t be opened', 'It may be damaged.'],
+  archive: ['This zip file can\'t be opened', 'It may be damaged.'],
 };
+const openFailed = (kind) => OPEN_FAILED[kind] || ['This file can\'t be opened', 'It may be damaged.'];
 
 // Which kinds can be signed, saved with what was put on them, and printed. canEdit in edit.js says which can be edited.
 const CAN = {

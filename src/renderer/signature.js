@@ -6,7 +6,13 @@ let padDirty = false;
 
 function clearPad() {
   padCtx.clearRect(0, 0, pad.width, pad.height);
-  padDirty = false;
+  usedPad(false);
+}
+// Says what the pad is for until there's something on it, and can clear it from then.
+function usedPad(on) {
+  padDirty = on;
+  $('sign-hint').hidden = on;
+  $('sign-clear').hidden = !on;
 }
 
 async function drawImageOnPad(src) {
@@ -16,7 +22,7 @@ async function drawImageOnPad(src) {
   const s = Math.min((pad.width * 0.95) / img.width, (pad.height * 0.95) / img.height, 1);
   const w = Math.round(img.width * s), h = Math.round(img.height * s);
   padCtx.drawImage(img, Math.round((pad.width - w) / 2), Math.round((pad.height - h) / 2), w, h);
-  padDirty = true;
+  usedPad(true);
 }
 
 (function setupPad() {
@@ -36,7 +42,7 @@ async function drawImageOnPad(src) {
     padCtx.arc(last.x, last.y, 2.5, 0, Math.PI * 2);
     padCtx.fillStyle = '#1a2b6d';
     padCtx.fill();
-    padDirty = true;
+    usedPad(true);
   });
   pad.addEventListener('pointermove', (e) => {
     if (!last) return;

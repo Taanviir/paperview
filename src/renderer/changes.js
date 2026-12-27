@@ -286,7 +286,7 @@ async function renderChanges(before, now, host, path) {
     runs.push({ changed, rows });
   }
 
-  const marks = [[], []];
+  const marks = [[], []], steps = [];
   const side = (which, n, changed) => {
     const el = document.createElement('div');
     el.className = 'line' + (n < 0 ? ' none' : changed ? [' gone', ' fresh'][which] : '');
@@ -320,7 +320,11 @@ async function renderChanges(before, now, host, path) {
   page.style.width = Math.max(560, Math.min(1700, viewer.clientWidth - 48)) + 'px';
   runs.forEach(({ changed, rows }, r) => {
     const head = r ? NEAR : 0, tail = r < runs.length - 1 ? NEAR : 0;
-    if (changed || rows.length < head + tail + FOLD) return page.append(...draw(rows, changed));
+    if (changed || rows.length < head + tail + FOLD) {
+      const blocks = draw(rows, changed);
+      if (changed) steps.push(blocks.flatMap((b) => [...b.children]));
+      return page.append(...blocks);
+    }
     const hidden = rows.slice(head, rows.length - tail);
     const more = document.createElement('button');
     more.type = 'button';
@@ -367,7 +371,7 @@ async function renderChanges(before, now, host, path) {
     go: (line) => rowOf(line)?.scrollIntoView({ block: 'center' }),
   };
   return {
-    changes: true, notes,
+    changes: true, notes, steps,
     cleanup: () => ['diff-del', 'diff-ins'].forEach((name, i) => CSS.highlights.get(name) === lit[i] && CSS.highlights.delete(name)),
   };
 }

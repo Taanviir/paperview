@@ -23,7 +23,7 @@ async function showHistory(id) {
   if (mine !== comparing || !compare) return;
   compare.version = version.id;
   $('history-pick').replaceChildren(...all.map((v) => new Option(whenSaved(v.time), v.id, false, v === version)));
-  $('history-tools').hidden = false;
+  drawTheBar();
 }
 $('btn-history').onclick = () => showHistory();
 $('history-pick').onchange = () => showHistory(Number($('history-pick').value));

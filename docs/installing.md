@@ -14,17 +14,17 @@ Files that open in Paperview get an icon for their type in File Explorer: red fo
 
 ### Open PDFs and other files with Paperview
 
-Windows lets only you decide this. Open **⋯ → About and updates → Open files with Paperview…**, click a type such as .pdf in the list, and pick Paperview.
+Windows lets only you decide this. Open **⋯ → Settings → Choose files…**, click a type such as .pdf in the list, and pick Paperview.
 
 ## Update
 
-Paperview looks for a new version when you ask: **⋯ → About and updates → Check for updates**. Look now and then, as new versions also fix problems.
+Paperview looks for a new version when you ask: **⋯ → Settings → Check for updates**. Look now and then, as new versions also fix problems.
 
 Or say yes to automatic updates when Paperview first asks, or later in Settings (Ctrl+,). It then looks when it starts and every few hours, downloads a new version in the background, and updates the next time you close it.
 
 To update right away, click **Update ready** in the top bar, then **Restart to update**. Paperview closes, updates, and opens again where you were.
 
-**About and updates** also shows your version and what's new in it. Paperview asks GitHub for the newest version, and sends nothing about you or your files. [What Paperview sends and keeps](https://taanviir.github.io/paperview/privacy.html) has the rest.
+**Settings** also shows your version, and **What's new** at its foot. Paperview asks GitHub for the newest version, and sends nothing about you or your files. [What Paperview sends and keeps](https://taanviir.github.io/paperview/privacy.html) has the rest.
 
 ## Remove
 

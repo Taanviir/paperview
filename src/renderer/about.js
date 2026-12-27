@@ -1,18 +1,18 @@
-// About, with updates and what's new.
+// Which version this is, updates to it, and what's new, in Settings.
 
 const RELEASES = 'https://github.com/Taanviir/paperview/releases/latest';
 let update = { state: 'unknown' };
 const about = window.api.about();
 
 const UPDATE_SAYS = {
-  unknown: () => 'Not looked for a new version yet.',
+  unknown: () => '',
   checking: () => 'Looking for a new version…',
-  current: () => 'You have the newest version.',
+  current: () => 'Up to date',
   downloading: (u) => `Getting version ${u.version}…${u.percent ? ` ${u.percent}%` : ''}`,
-  ready: (u) => `Version ${u.version} is ready. Paperview closes, updates and opens again at the same place.`,
+  ready: (u) => `Version ${u.version} is ready. Opens again where you were.`,
   installing: () => 'Closing to update. This can take a minute…',
-  out: (u) => `Version ${u.version} is out. Get it from the download page.`,
-  failed: () => "Couldn't look for a new version. Check your internet connection.",
+  out: (u) => `Version ${u.version} is out`,
+  failed: () => "Couldn't look. Is there an internet connection?",
 };
 let updating = false;  // agreed to, with what isn't saved
 async function restart() {
@@ -37,29 +37,30 @@ function showUpdate(u) {
 $('about-do').onclick = () => (update.state === 'ready' ? restart() : update.state === 'out' ? window.open(RELEASES) : window.api.checkUpdate());
 
 // The button in the top bar: something about this version or the next one is worth a look.
-function offer(says, title) {
+function offer(says, title, show = showSettings) {
   const b = $('btn-release');
   b.hidden = false;
   b.textContent = says;
   b.title = title;
   b.onclick = () => {
     if (update.state !== 'ready') b.hidden = true;
-    showAbout();
+    show();
   };
 }
 
-async function showAbout() {
-  const { version, installed, news } = await about;
-  $('about-version').textContent = 'Version ' + version;
-  const now = news.find((n) => n.version === version);
-  $('about-news').hidden = !now;
-  $('about-news').querySelector('h3').textContent = `What's new in ${version}`;
-  $('about-news').querySelector('ul').replaceChildren(...(now?.items || []).map((t) => Object.assign(document.createElement('li'), { textContent: t })));
-  $('about-defaults').hidden = !installed;
-  $('about-log').hidden = !(await window.api.hasLog());
-  $('about-dialog').showModal();
+const newsNow = about.then(({ version, news }) => news.find((n) => n.version === version));
+about.then(({ version, installed }) => {
+  $('about-version').textContent = 'Paperview ' + version;
+  $('set-defaults').hidden = !installed;
+});
+async function showNews() {
+  const { version, items } = await newsNow;
+  $('news-name').textContent = `What's new in ${version}`;
+  $('news-list').replaceChildren(...items.map((t) => Object.assign(document.createElement('li'), { textContent: t })));
+  $('news-dialog').showModal();
 }
-$('btn-about').onclick = showAbout;
+newsNow.then((now) => ($('about-news').hidden = !now));
+$('about-news').onclick = () => { $('settings-dialog').close(); showNews(); };
 window.api.onUpdate(showUpdate);
 window.api.updateState().then(showUpdate);
 
@@ -67,7 +68,7 @@ window.api.updateState().then(showUpdate);
 about.then(({ version, news }) => {
   const before = localStorage.getItem('version');
   localStorage.setItem('version', version);
-  if (before && before !== version && news.some((n) => n.version === version)) offer("What's new", `Paperview was updated to ${version}`);
+  if (before && before !== version && news.some((n) => n.version === version)) offer("What's new", `Paperview was updated to ${version}`, showNews);
 });
 $('about-log').onclick = () => window.api.showLog();
 $('about-defaults').onclick = () => window.api.chooseDefaults();

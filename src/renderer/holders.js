@@ -17,6 +17,8 @@ async function openInside(taking) {
   }
 }
 
+const inStack = (page) => { const stack = Object.assign(document.createElement('div'), { className: 'pv-stack' }); stack.append(page); return stack; };
+
 // One of the files inside. take: gets it out, when it's clicked.
 function insideRow(name, note, locked, take) {
   const row = document.createElement('li'), button = document.createElement('button');
@@ -42,9 +44,9 @@ async function renderZip(_bytes, host, path) {
     list.append(...inIt.sort((a, b) => byName(a.name, b.name)).map(({ name, size, locked, n }) => insideRow(name, locked ? 'Locked with a password' : fmtSize(size), locked, () => window.api.zipOpen(path, n))));
     page.append(list);
   }
-  if (!files.length) page.append(Object.assign(document.createElement('p'), { className: 'sheet-empty', textContent: 'This zip file is empty.' }));
+  if (!files.length) return void host.append(quiet(Object.assign(document.createElement('div'), { className: 'pv-page pv-cannot' }), 'archive', 'This zip file is empty'));
   if (!whole) page.append(Object.assign(document.createElement('p'), { className: 'sheet-note', textContent: `Showing the first ${files.length.toLocaleString()} files.` }));
-  host.append(page);
+  host.append(inStack(page));
 }
 
 // ---------- emails ----------
@@ -109,7 +111,7 @@ async function renderMail(bytes, host, path) {
   const frame = Object.assign(document.createElement('div'), { className: 'mail-frame' });
   frame.append(body);
   page.append(frame);
-  host.append(page);
+  host.append(inStack(page));
   return { cleanup: () => urls.forEach((u) => URL.revokeObjectURL(u)) };
 }
 

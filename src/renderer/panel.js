@@ -52,19 +52,23 @@ const PANEL = 300, ROOM = 420;
 function slidePanel(shown, still) {
   const at = () => pages()[0]?.getBoundingClientRect().left, was = at(), { zoom } = state;
   panel.shown = shown;
-  panel.el.inert = !shown;
-  panel.el.classList.toggle('still', still);
-  if (shown) setInfo(false);
-  if (shown && picks.row !== null) readRow(null);
-  sizePanel();
-  $('below').classList.toggle('panel-on', shown);
-  fitRoom();
+  if (shown) { setInfo(false); if (picks.row !== null) readRow(null); }
+  putSide(panel.el, shown, still);
   const moved = was - at();
   if (!still && moved && state.zoom === zoom && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
     $('doc-size').animate([{ transform: `translateX(${moved}px)` }, { transform: 'none' }], { duration: shown ? 260 : 200, easing: 'cubic-bezier(0.32, 0.72, 0, 1)' });
   }
 }
-const sizePanel = () => $('below').classList.toggle('panel-over', $('below').clientWidth - PANEL < ROOM);
+// One panel at a time, all in the same place.
+function putSide(el, on, still) {
+  el.inert = !on;
+  el.classList.toggle('still', Boolean(still));
+  el.classList.toggle('on', on);
+  sizePanel();
+  $('below').classList.toggle('side-on', Boolean(document.querySelector('.side-panel.on')));
+  fitRoom();
+}
+const sizePanel = () => $('below').classList.toggle('side-over', $('below').clientWidth - PANEL < ROOM);
 new ResizeObserver(sizePanel).observe($('below'));
 
 function showPanel(open, still) {

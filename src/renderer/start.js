@@ -2,7 +2,7 @@
 
 // ---------- wiring ----------
 
-for (const id of ['btn-open', 'btn-open-too', 'btn-open-empty']) $(id).onclick = openPicker;
+for (const id of ['btn-open', 'btn-open-empty']) $(id).onclick = openPicker;
 $('doc-list').addEventListener('keydown', onTreeKey);
 // The list, and the folders kept at the top of it.
 const rowAt = (e) => { const li = e.target.closest('.side-list li'); return li ? Number(li.dataset.index) : -1; };
@@ -89,7 +89,7 @@ $('btn-smaller').onclick = () => zoomBy(-0.1);
 $('btn-larger').onclick = () => zoomBy(0.1);
 $('btn-fit').onclick = () => (webShown() ? zoomWeb(1) : state.fit ? zoomTo(1) : fit());
 $('btn-sidebar').onclick = () => setSidebar(!sidebarShown());
-$('btn-keys').onclick = () => $('keys-dialog').showModal();
+$('btn-keys').onclick = () => { $('settings-dialog').close(); showKeys(); };
 
 viewer.addEventListener('pointerdown', (e) => {
   if (!e.target.closest('.stamp')) select(null);
@@ -135,7 +135,7 @@ document.addEventListener('keydown', (e) => {
   else if (mod && e.shiftKey && k === 'o') { e.preventDefault(); listThisFolder(); }
   else if (mod && k === 'o') { e.preventDefault(); search(); }
   else if (mod && k === 'd') { e.preventDefault(); pickCompare(); }
-  else if (e.key === 'F7' && compare) { e.preventDefault(); stepChange(e.shiftKey ? -1 : 1); }
+  else if (e.key === 'F7' && (compare || state.view?.changes)) { e.preventDefault(); stepChange(e.shiftKey ? -1 : 1); }
   else if (e.key === 'Escape' && compare && !state.selected && !findOpen()) closeCompare();
   else if (mod && (e.key === 'PageDown' || e.key === 'PageUp') && !$('sheet-bar').hidden) { e.preventDefault(); stepSheet(e.key === 'PageDown' ? 1 : -1); }
   else if (mod && k === 'w') { e.preventDefault(); closeOpenFile(); }
@@ -164,10 +164,10 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'F5' && e.shiftKey) { e.preventDefault(); present(); }
   else if (e.key === 'F5') { e.preventDefault(); rereadFolder(); }
   else if (mod && !e.shiftKey && !e.altKey && k === 'c' && state.kind === 'image' && !editing && !state.selected && getSelection().isCollapsed) { e.preventDefault(); fileAction('copy-image', state.path); }
-  else if (mod && k === 'i') { e.preventDefault(); setInfo(!infoShown()); }
+  else if (mod && k === 'i') { e.preventDefault(); setInfo(!infoShown(), true); }
   else if (mod && k === 'r') { e.preventDefault(); rotate(e.shiftKey ? -90 : 90); }
   else if (mod && k === 'p') { e.preventDefault(); if (!e.shiftKey) printDoc(); }
-  else if (e.key === 'F1' || (mod && e.key === '/')) { e.preventDefault(); $('keys-dialog').showModal(); }
+  else if (e.key === 'F1' || (mod && e.key === '/')) { e.preventDefault(); showKeys(); }
   else if (e.key === 'F11') {
     e.preventDefault();
     if (document.fullscreenElement) document.exitFullscreen();
@@ -187,6 +187,7 @@ document.addEventListener('keydown', (e) => {
   else if (mod && e.key === '-') { e.preventDefault(); zoomBy(-0.1); }
   else if (mod && e.key === '0') { e.preventDefault(); editActive() ? window.api.editDo('zoom', 0) : webShown() ? zoomWeb(1) : fit(); }
   else if (e.key === 'Escape' && state.selected) select(null);
+  else if (e.key === 'Escape' && marking()) { e.preventDefault(); showMarkBar(false); }
   else if (e.key === 'Escape' && panel.shown) { e.preventDefault(); showPanel(false, true); }
   else if ((e.key === 'Delete' || e.key === 'Backspace') && state.selected && !editing) removeStamp(state.selected);
   else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !mod && !e.altKey && !editing && !state.selected) {

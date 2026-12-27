@@ -241,7 +241,7 @@ async function openRemark(id, go = false) {
 function bringIntoView(mark) {
   if (!mark) return;
   const port = viewer.getBoundingClientRect(), r = mark.getBoundingClientRect();
-  const right = panel.shown && $('below').matches('.panel-over') ? port.right - PANEL : port.right;
+  const right = panel.shown && $('below').matches('.side-over') ? port.right - PANEL : port.right;
   if (r.top < port.top + (findOpen() ? 58 : 40) || Math.min(r.bottom, r.top + 80) > port.bottom - 40) viewer.scrollTop += r.top - port.top - port.height / 3;
   if (r.left > right - 40 || r.right < port.left + 40) viewer.scrollLeft += r.left - port.left - 40;
 }

@@ -144,14 +144,9 @@ function readRow(r) {
       list.append(Object.assign(document.createElement('dt'), { textContent: head }), Object.assign(document.createElement('dd'), { textContent: text || 'Empty', className: text ? '' : 'none' }));
     }
     $('row-title').textContent = title || `Row ${g.inFile(r) + 1}`;
-    $('row-panel').querySelector('.row-body').scrollTop = 0;
+    $('row-panel').querySelector('.panel-body').scrollTop = 0;
   }
-  if (on !== was) {
-    $('row-panel').inert = !on;
-    sizePanel();
-    $('below').classList.toggle('row-on', on);
-    fitRoom();
-  }
+  if (on !== was) putSide($('row-panel'), on);
   drawPicks();
   if (on) keepRowInView(r);
 }

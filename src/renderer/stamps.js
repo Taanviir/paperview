@@ -23,8 +23,45 @@ function select(stamp) {
   if (stamp && stamp.kind === 'text') {
     $('text-size').value = stamp.fontSize;
     $('text-color').value = stamp.color;
+    showInk();
   }
 }
+
+// The tools to sign and mark up with, over the foot of the page until they're closed.
+const marking = () => !$('mark-bar').hidden;
+function showMarkBar(on) {
+  if (on === marking()) return;
+  if (on) stopReading();
+  else select(null);
+  $('mark-bar').hidden = !on;
+  document.body.classList.toggle('marking', on);
+}
+$('btn-mark').onclick = () => { showMarkBar(true); $('btn-sign').focus(); };
+$('mark-close').onclick = () => showMarkBar(false);
+
+const INKS = [['#111111', 'Black'], ['#1a2b6d', 'Ink blue'], ['#c62828', 'Red']];
+$('text-inks').append(...INKS.map(([color, name]) => {
+  const b = Object.assign(document.createElement('button'), { type: 'button', title: name, onclick: () => setInk(color) });
+  b.setAttribute('aria-label', name);
+  b.style.setProperty('--ink', color);
+  return b;
+}));
+function showInk() {
+  const now = $('text-color').value;
+  INKS.forEach(([color], i) => $('text-inks').children[i].setAttribute('aria-pressed', color === now));
+  $('text-color').classList.toggle('on', !INKS.some(([color]) => color === now));
+}
+function setInk(color) {
+  $('text-color').value = color;
+  showInk();
+  const s = state.selected;
+  if (s?.kind !== 'text') return;
+  s.color = color;
+  s.textEl.style.color = color;
+}
+const stepSize = (by) => { $('text-size').value = textSize() + by; $('text-size').value = textSize(); $('text-size').dispatchEvent(new Event('input')); };
+$('text-smaller').onclick = () => stepSize(-1);
+$('text-larger').onclick = () => stepSize(1);
 
 function place(stamp) {
   const el = stamp.el;
@@ -279,12 +316,7 @@ $('text-size').addEventListener('input', () => {
   s.textEl.style.fontSize = s.fontSize + 'pt';
 });
 $('text-size').addEventListener('change', () => ($('text-size').value = textSize()));
-$('text-color').addEventListener('input', () => {
-  const s = state.selected;
-  if (!s || s.kind !== 'text') return;
-  s.color = $('text-color').value;
-  s.textEl.style.color = s.color;
-});
+$('text-color').addEventListener('input', () => setInk($('text-color').value));
 
 // Draws a text stamp to a PNG at 4x so it stays sharp when printed.
 function textToPng(stamp) {

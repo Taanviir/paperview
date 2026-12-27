@@ -141,6 +141,7 @@ async function readAloud() {
   getSelection().empty();
   reader.items = items;
   reader.focus = document.activeElement;
+  showMarkBar(false);
   $('read-bar').hidden = false;
   document.body.classList.add('reading');
   $('read-play').focus();  // or Space would go to the file list

@@ -33,9 +33,10 @@ async function compareWith(other) {
   } catch (e) {
     return toast('Could not read the file: ' + plainError(e), 4000);
   }
-  const heads = [state.path, other].map((p) => baseName(dirName(p)) + ' / ' + baseName(p));
+  const near = samePath(dirName(state.path), dirName(other));  // then the folder says nothing
+  const heads = [state.path, other].map((p) => (near ? '' : baseName(dirName(p)) + ' › ') + baseName(p));
   const first = await olderFirst(state.path, other);
-  if (seq === openSeq && mine === comparing && !(await putBeside(other, bytes, heads, first, mine))) toast(OPEN_FAILED[kind], 5000);
+  if (seq === openSeq && mine === comparing && !(await putBeside(other, bytes, heads, first, mine))) toast(openFailed(kind)[0] + '.', 5000);
 }
 
 // A picture or document with what it was before it changed.
@@ -184,23 +185,36 @@ function markChanges(wrap) {
   for (const [name, lit] of Object.entries(compare.lit)) CSS.highlights.set(name, lit);
   compare.hunks = hunks;
   compare.index = -1;
-  $('compare-count').textContent = !hunks.length ? 'No changes in the text' : hunks.length === 1 ? '1 change' : `${hunks.length.toLocaleString()} changes`;
-  $('compare-bar').hidden = false;
+  compare.marked = true;
+  drawTheBar();
 }
 
 // The change gone to last stands out. Returns where it starts.
 function showChange() {
   const { hunks, index } = compare, ranges = [...hunks[index].delRanges, ...hunks[index].insRanges];
   CSS.highlights.set('diff-current', highlightOf(ranges));
-  $('compare-count').textContent = `${index + 1} of ${hunks.length}`;
+  sayChange();
   return ranges[0];
 }
 
+// The changes there are to step through: words of a comparison once they're marked, else rows of a text's changes.
+const changesHere = () => (showing() === 'comparison' ? (compare.marked ? compare.hunks : null) : showing() === 'changes' ? state.view.steps : null);
+function sayChange() {
+  const all = changesHere(), at = (compare || state.view)?.index ?? -1;
+  if (all) $('compare-count').textContent = !all.length ? 'No changes in the text' : at >= 0 ? `${at + 1} of ${all.length.toLocaleString()}` : all.length === 1 ? '1 change' : `${all.length.toLocaleString()} changes`;
+  $('compare-prev').disabled = $('compare-next').disabled = !all?.length;
+}
+
 function stepChange(delta) {
-  const { hunks, index } = compare;
-  if (!hunks.length) return;
-  compare.index = index < 0 && delta < 0 ? hunks.length - 1 : (index + delta + hunks.length) % hunks.length;
-  const box = showChange().getBoundingClientRect();
+  const all = changesHere(), on = compare || state.view, was = on?.index ?? -1;
+  if (!all?.length) return;
+  on.index = was < 0 && delta < 0 ? all.length - 1 : (was + delta + all.length) % all.length;
+  if (!compare) {
+    for (const row of all[was] || []) row.classList.remove('here');
+    for (const row of all[on.index]) row.classList.add('here');
+    sayChange();
+  }
+  const box = (compare ? showChange() : all[on.index][0]).getBoundingClientRect();
   const view = viewer.getBoundingClientRect();
   viewer.scrollTop += box.top - view.top - view.height / 3;
 }
@@ -215,7 +229,6 @@ function endCompare() {
   // The next file may have marked its own by now.
   for (const name in lit) if (CSS.highlights.get(name) === lit[name]) CSS.highlights.delete(name);
   CSS.highlights.delete('diff-current');
-  $('compare-bar').hidden = $('history-tools').hidden = true;
   document.body.classList.remove('comparing');
   updateTools();
 }
@@ -232,5 +245,4 @@ async function closeCompare() {
 window.api.onComparePath(compareWith);
 $('compare-prev').onclick = () => stepChange(-1);
 $('compare-next').onclick = () => stepChange(1);
-$('compare-close').onclick = closeCompare;
 $('btn-compare').onclick = pickCompare;

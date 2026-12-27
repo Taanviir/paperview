@@ -215,13 +215,17 @@ function drawCards() {
   $('cards-hidden').textContent = cards.showHidden ? 'Leave out hidden folders' : 'Show hidden folders';
 
   const items = folderItems();
-  $('cards-note').hidden = items.length <= MAX_CARDS && items.length > 0;
-  $('cards-note').textContent = !items.length ? (cards.listing.reading ? 'Reading…' : cards.listing.failed ? 'This folder could not be read.' : 'This folder is empty.')
-    : `Showing ${MAX_CARDS.toLocaleString()} of ${items.length.toLocaleString()}. Ctrl+O finds the rest.`;
+  $('cards-note').hidden = items.length <= MAX_CARDS;
+  $('cards-note').textContent = `Showing ${MAX_CARDS.toLocaleString()} of ${items.length.toLocaleString()}. Ctrl+O finds the rest.`;
+  // Nothing is said while it's being read: that's over before it could be, or the bar along the top shows.
+  $('cards-none').hidden = items.length > 0 || cards.listing.reading;
+  if (!items.length) quiet($('cards-none'), 'folder', cards.listing.failed ? 'This folder can\'t be read' : 'This folder is empty');
   cards.items = items.slice(0, MAX_CARDS);
   cards.focus = Math.max(0, cards.items.findIndex(isStart));
   thumbsSeen.disconnect();
+  forgetSmall();
   $('cards-grid').replaceChildren(...cards.items.map(cardElement));
+  $('cards-grid').querySelector('.card:not(.folder)')?.classList.add('first-file');
   $('cards-grid').scrollTop = 0;
   cards.from = null;
   showPicked();
@@ -252,7 +256,7 @@ function cardElement(it, i) {
     if (!it.system && state.root && it.key !== null) card.append(hideButton(it.name, hidden));
   } else {
     if (it.path === state.path) card.classList.add('current');
-    if (THUMB_KINDS.has(kindOf(it.path))) {
+    if (THUMB_KINDS.has(kindOf(it.path)) || drawsSmall(it.path)) {
       card.thumbPath = it.path;
       thumbsSeen.observe(card);
     }
@@ -339,7 +343,12 @@ function onCardsKey(e) {
   if (!card) return;
   const i = Number(card.dataset.index);
   const all = [...grid.children];
-  const cols = Math.max(1, all.filter((c) => c.offsetTop === all[0].offsetTop).length);
+  // Up and down go to the card in the next row that's nearest: the folders' last row isn't always full.
+  const beside = (way) => {
+    const rows = [...new Set(all.map((c) => c.offsetTop))], row = rows[rows.indexOf(card.offsetTop) + way];
+    const there = all.filter((c) => c.offsetTop === row).sort((a, b) => Math.abs(a.offsetLeft - card.offsetLeft) - Math.abs(b.offsetLeft - card.offsetLeft))[0];
+    return there ? Number(there.dataset.index) : -1;
+  };
   const go = (j) => {
     const next = grid.querySelector(`[data-index="${j}"]`);
     if (!next) return;
@@ -357,8 +366,8 @@ function onCardsKey(e) {
   switch (e.key) {
     case 'ArrowRight': go(i + 1); break;
     case 'ArrowLeft': go(i - 1); break;
-    case 'ArrowDown': go(Math.min(cards.items.length - 1, i + cols)); break;
-    case 'ArrowUp': go(i - cols); break;
+    case 'ArrowDown': go(beside(1)); break;
+    case 'ArrowUp': go(beside(-1)); break;
     case 'Home': go(0); break;
     case 'End': go(cards.items.length - 1); break;
     case ' ': if (mod) { togglePick(i); break; } // falls through
@@ -393,6 +402,7 @@ function pumpThumbs() {
   while (thumbsRunning < 3 && thumbQueue.length) {
     const card = thumbQueue.shift();
     if (!card.isConnected) continue;
+    if (!THUMB_KINDS.has(kindOf(card.thumbPath))) { drawSmall(card); continue; }
     thumbsRunning++;
     const kept = thumbCache.get(card.thumbPath)?.url;
     const put = (url) => {
@@ -402,6 +412,7 @@ function pumpThumbs() {
       img.alt = '';
       card.querySelector('.thumb').replaceChildren(img);
       card.classList.add('has-thumb');
+      card.classList.toggle('paper', kindOf(card.thumbPath) === 'pdf');
     };
     put(kept);
     thumbFor(card.thumbPath)

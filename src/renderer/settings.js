@@ -82,7 +82,49 @@ async function showSettings() {
   $('set-look').setAttribute('aria-checked', look);
   $('set-history').setAttribute('aria-checked', knowHistory(history));
   drawAgents(agents);
+  $('about-log').hidden = !(await window.api.hasLog());
   says('');
   $('settings-dialog').showModal();
 }
 $('btn-settings').onclick = showSettings;
+
+// ---------- keyboard shortcuts ----------
+
+// The ones that work with what's open, and all of them for who asks.
+function worksNow() {
+  const at = showing(), can = CAN[state.kind] || {}, now = new Set();
+  if (at === 'nothing') return now;
+  if (at === 'folder') return now.add('folder');
+  now.add('file');
+  now.add(state.kind);
+  const add = (name, on) => on && now.add(name);
+  add('find', state.kind !== 'media');
+  add('pages', pages().length > 1);
+  add('zoom', state.kind !== 'media');
+  add('code', state.view?.code);
+  add('sign', can.sign);
+  add('present', can.sign);
+  add('print', can.print);
+  add('aloud', canRead());
+  add('edit', canEdit());
+  add('compare', !['media', 'archive'].includes(state.kind));
+  add('changes', changesHere());
+  add('paging', at === 'pages');
+  return now;
+}
+let allKeys = false;
+function drawKeys() {
+  const now = worksNow();
+  for (const section of $('keys-groups').children) {
+    const rows = [...section.querySelectorAll('dl > div')];
+    for (const row of rows) row.hidden = !allKeys && Boolean(row.dataset.when) && !row.dataset.when.split(' ').some((w) => now.has(w));
+    section.hidden = rows.every((row) => row.hidden);
+  }
+  $('keys-all').textContent = allKeys ? 'Only for what\'s open' : 'Show all';
+}
+function showKeys() {
+  allKeys = false;
+  drawKeys();
+  $('keys-dialog').showModal();
+}
+$('keys-all').onclick = () => { allKeys = !allKeys; drawKeys(); };
