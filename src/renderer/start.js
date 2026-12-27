@@ -36,15 +36,20 @@ const placeMenu = (e, dir) => {
   showFolderMenu({ folder: true, place: true, key: null, path: dir, name: baseName(trimSep(dir)) || dir }, e.target, e.clientX, e.clientY);
 };
 $('btn-side').addEventListener('contextmenu', (e) => placeMenu(e, listDir()));
-$('cards-path').addEventListener('contextmenu', (e) => placeMenu(e, e.target.closest('[data-folder]')?.dataset.folder));
+$('bar-panel').addEventListener('contextmenu', (e) => {
+  const dir = e.target.closest('[data-folder]')?.dataset.folder || (browsing() && cards.dir);
+  if (dir || !state.path) return placeMenu(e, dir);
+  e.preventDefault();
+  showFileMenu(state.path, $('btn-search'), e.clientX, e.clientY);
+});
 $('cards-list').onclick = listThisFolder;
 $('cards-new').onclick = askNewFolder;
-$('cards-up').onclick = goUp;
-$('btn-search').onclick = $('cards-find').onclick = openQuick;
+$('cards-find').onclick = openQuick;
+$('btn-search').onclick = search;
 $('doc-list').addEventListener('pointerover', (e) => pointAt(tree.rows[e.target.closest('[role=treeitem]')?.dataset.index]?.path));
 for (const type of ['pointerover', 'focusin']) $('cards-grid').addEventListener(type, (e) => { const it = cards.items[e.target.closest('.card')?.dataset.index]; pointAt(it?.folder ? null : it?.path); });
 $('cards-hidden').onclick = toggleHiddenCards;
-for (const id of ['folder-view', 'cards-head']) $(id).addEventListener('keydown', onCardsKey);
+for (const id of ['folder-view', 'cards-path']) $(id).addEventListener('keydown', onCardsKey);
 $('cards-grid').addEventListener('click', (e) => {
   const card = e.target.closest('.card');
   // The second half of a double-click would land on a card in the folder just opened.
@@ -103,7 +108,7 @@ function onBrowseKey(e, mod, k) {
   else if (mod && e.altKey && k === 'h') toggleHiddenCards();
   else if (mod && !e.shiftKey && k === 'w') leaveFolder();
   else if (mod && !e.shiftKey && k === 'f') openQuick();
-  else if (mod) return !(/^(o|b|h|tab|\/|,)$/.test(k) || (e.shiftKey ? /^[fn]$/.test(k) : /^[gp]$/.test(k)));
+  else if (mod) return !(/^(o|b|h|tab|\/|,)$/.test(k) || (e.shiftKey ? /^[fn]$/ : /^g$/).test(k));
   else return !(e.altKey || (!e.shiftKey && ['F1', 'F5', 'F11'].includes(e.key)));
   e.preventDefault();
   return true;
@@ -128,7 +133,7 @@ document.addEventListener('keydown', (e) => {
   if (!editing && onPagesKey(e, mod, k)) return;
   if (mod && e.shiftKey && k === 'n') { e.preventDefault(); askNewFolder(); }
   else if (mod && e.shiftKey && k === 'o') { e.preventDefault(); listThisFolder(); }
-  else if (mod && k === 'o') { e.preventDefault(); openPicker(); }
+  else if (mod && k === 'o') { e.preventDefault(); search(); }
   else if (mod && k === 'd') { e.preventDefault(); pickCompare(); }
   else if (e.key === 'F7' && compare) { e.preventDefault(); stepChange(e.shiftKey ? -1 : 1); }
   else if (e.key === 'Escape' && compare && !state.selected && !findOpen()) closeCompare();
@@ -138,9 +143,13 @@ document.addEventListener('keydown', (e) => {
   else if (mod && k === 'b') { e.preventDefault(); setSidebar(!sidebarShown()); }
   else if (mod && e.shiftKey && k === 'g') { e.preventDefault(); askPage(); }
   else if (mod && k === 'g') { e.preventDefault(); toggleFolder(); }
-  else if (mod && !e.shiftKey && k === 'p') { e.preventDefault(); openQuick(); }
   else if (e.altKey && !mod && k === 'z' && state.view?.code) { e.preventDefault(); toggleCodeWrap(); }
-  else if (e.altKey && e.key === 'ArrowUp') { e.preventDefault(); goUp(); }
+  else if (e.altKey && !mod && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+    e.preventDefault();
+    // In a folder up is the one it's in, and from a file in a zip or an email it's that.
+    if (!browsing() && !cameFrom.has(state.path)) stepFile(e.key === 'ArrowUp' ? -1 : 1, e.repeat);
+    else if (e.key === 'ArrowUp') goUp();
+  }
   else if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); goHistory(e.key === 'ArrowLeft' ? -1 : 1); }
   else if (mod && e.altKey && k === 'h') { e.preventDefault(); showHiddenFolders(); }
   else if (mod && k === 'h') {
@@ -157,7 +166,7 @@ document.addEventListener('keydown', (e) => {
   else if (mod && !e.shiftKey && !e.altKey && k === 'c' && state.kind === 'image' && !editing && !state.selected && getSelection().isCollapsed) { e.preventDefault(); fileAction('copy-image', state.path); }
   else if (mod && k === 'i') { e.preventDefault(); setInfo(!infoShown()); }
   else if (mod && k === 'r') { e.preventDefault(); rotate(e.shiftKey ? -90 : 90); }
-  else if (mod && e.shiftKey && k === 'p') { e.preventDefault(); printDoc(); }
+  else if (mod && k === 'p') { e.preventDefault(); if (!e.shiftKey) printDoc(); }
   else if (e.key === 'F1' || (mod && e.key === '/')) { e.preventDefault(); $('keys-dialog').showModal(); }
   else if (e.key === 'F11') {
     e.preventDefault();
@@ -166,9 +175,14 @@ document.addEventListener('keydown', (e) => {
   }
   else if (mod && e.key === '1') { e.preventDefault(); webShown() ? zoomWeb(1) : zoomTo(1); }
   else if (mod && e.shiftKey && k === 'v') { e.preventDefault(); toggleCode(); }
-  else if (mod && k === 's') { e.preventDefault(); save(); }
+  else if (mod && k === 's') { e.preventDefault(); e.shiftKey ? exportPdf() : save(); }
   else if (mod && e.key === ',') { e.preventDefault(); showSettings(); }
-  else if (mod && k === 'e') { e.preventDefault(); editActive() || canEdit() ? toggleEdit() : exportPdf(); }
+  else if (mod && k === 'e') {
+    e.preventDefault();
+    if (e.shiftKey) state.path && fileAction('show', state.path);
+    else if (editActive() || canEdit()) toggleEdit();
+    else if (state.path) toast('Only text can be edited. Ctrl+Shift+S exports a PDF.');
+  }
   else if (mod && (e.key === '=' || e.key === '+')) { e.preventDefault(); zoomBy(0.1); }
   else if (mod && e.key === '-') { e.preventDefault(); zoomBy(-0.1); }
   else if (mod && e.key === '0') { e.preventDefault(); editActive() ? window.api.editDo('zoom', 0) : webShown() ? zoomWeb(1) : fit(); }
@@ -178,11 +192,11 @@ document.addEventListener('keydown', (e) => {
   else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !mod && !e.altKey && !editing && !state.selected) {
     e.preventDefault();
     const way = e.key === 'ArrowLeft' ? -1 : 1;
-    // A page wider than the window scrolls, and stops at its edge: going on to the next file
-    // from there would take the user away while they hold the key down. At once, since a press
-    // cuts short the smooth scrolling of the one before it.
+    // They act on what's in view, and stop at its edge or its last page: only among pictures do they go to
+    // another file. At once, since a press cuts short the smooth scrolling of the one before it.
     if (viewer.scrollWidth > viewer.clientWidth + 1) viewer.scrollLeft += way * 80;
-    else stepFile(way, e.repeat);
+    else if (state.kind === 'image') stepFile(way, e.repeat);
+    else stepPage(way);
   }
 });
 document.addEventListener('keyup', (e) => { if (e.key.startsWith('Arrow')) openFollowed(); });

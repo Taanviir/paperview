@@ -109,7 +109,6 @@ function drawTags() {
     b.onclick = () => narrowTo(sheets.shown(), sheets.only().filter((x) => x !== o));
     return b;
   }));
-  fitPath();
 }
 
 function forgetPicks() {

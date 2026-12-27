@@ -1,5 +1,5 @@
 // Present mode (Shift+F5), turning pictures and PDFs (Ctrl+R), and printing
-// (Ctrl+Shift+P).
+// (Ctrl+P).
 
 // ---------- present ----------
 

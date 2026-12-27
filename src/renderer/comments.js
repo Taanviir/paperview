@@ -89,7 +89,7 @@ const MAX_SELECTED = 20000;
 window.api.onAgentAsks(async (id, what) => {
   const reply = (value) => window.api.agentAnswer(id, value);
   if (what.show) {
-    if (inTheMiddle()) {
+    if (what.ask || inTheMiddle()) {
       offerFile(what);
       return reply(false);
     }
@@ -123,7 +123,7 @@ window.api.onAgentAsks(async (id, what) => {
 // ---------- the bar: a review, or a file an agent would like to show ----------
 
 // now: { id, by, message, files, more } once the user looks at it. asked: the same, before that.
-// With changes, [{ path, kind }], it's what an agent changed while it worked, and asks nothing.
+// With changes, [{ path, kind }], it's what agents changed while they worked, and asks nothing.
 const review = { now: null, asked: null, repos: [], root: '', folded: new Set(), seen: new Set() };
 const underReview = (path) => Boolean(review.now?.files.includes(path));
 
@@ -141,17 +141,30 @@ function drawBar(by, text, ...buttons) {
   bar.replaceChildren(agentMark(by), says, ...buttons.map(([label, run, look = '']) => Object.assign(document.createElement('button'), { type: 'button', textContent: label, className: look, onclick: run })));
 }
 
+// Files agents would like to show, one from each, in the order they asked. A review goes first.
+let offers = [];
 function offerFile({ show, by, ...what }) {
-  drawBar(by, `would like to show you ${baseName(show)}.`, ['Show', async () => { drawReview(); await openAny(show); goToShown({ show, ...what }); }, 'primary'], ['Not now', () => drawReview()]);
+  offers = [...offers.filter((o) => o.by.name !== by.name), { show, by, ...what }];
+  drawReview();
+}
+function drawOffer() {
+  const [offer] = offers;
+  if (!offer) return drawBar(null);
+  const { show, by, ...what } = offer, done = () => { offers = offers.filter((o) => o !== offer); drawReview(); };
+  drawBar(by, `would like to show you ${baseName(show)}.${offers.length > 1 ? ` (${offers.length - 1} more waiting)` : ''}`, ['Show', async () => {
+    if (inTheMiddle()) return toast('Finish what you\'re doing first.', 4000);
+    done();
+    await openAny(show);
+    goToShown({ show, ...what });
+  }, 'primary'], ['Not now', done]);
 }
 
 function drawReview() {
   const r = review.now || review.asked;
-  if (!r) return drawBar(null);
+  if (!r) return drawOffer();
   const more = r.more ? ` (${r.more} more waiting)` : '';
   if (r.changes) {
-    const close = ['Close', () => answerReview('closed')];
-    return drawBar(r.by, r.message + more, ...(review.now ? [...undoButtons(r), close] : [['Show changes', startReview, 'primary'], close]));
+    return drawBar(r.by, r.message + more, ...undoButtons(r), ['Close', () => answerReview('closed')]);
   }
   if (!review.now) {
     return drawBar(r.by, (r.message || 'would like a review.') + more, [r.files.length === 1 ? 'Review 1 file' : `Review ${r.files.length} files`, startReview, 'primary'], ['Not now', () => answerReview('closed')]);
@@ -185,22 +198,30 @@ window.api.onAgentReview((r) => {
     const was = review.now;
     Object.assign(review, { now: null, asked: r, repos: [], seen: new Set() });
     if (was) endReviewing(was);
+    if (r?.changes) return startReview();
   }
   drawReview();
 });
 
+// The number of files agents changed, which waits in the top bar until it's asked for.
+window.api.onAgentChanged((n) => {
+  const b = $('btn-changed');
+  b.hidden = !n;
+  b.lastElementChild.textContent = n;
+  b.title = n === 1 ? 'Agents changed a file' : `Agents changed ${n} files`;
+});
+$('btn-changed').onclick = () => (inTheMiddle() && showing() !== 'comparison' ? toast('Finish what you\'re doing first.', 4000) : window.api.changedShow());
+
 async function startReview() {
-  if (inTheMiddle() && showing() !== 'comparison') return toast('Finish what you\'re doing first, then start the review.');
+  if (!review.asked.changes && inTheMiddle() && showing() !== 'comparison') return toast('Finish what you\'re doing first, then start the review.');
   if (changes.root) await showChanges(false);
   const { files, changes: made } = review.asked;
   let root = trimSep(dirName(files[0]));
   // The folder they have in common, or '' for a drive and WSL, which have none.
   while (root && !files.every((f) => isInside(f, root))) root = root.includes('\\', 2) ? root.slice(0, root.lastIndexOf('\\')) : '';
   Object.assign(review, { now: review.asked, asked: null, root, folded: new Set(), seen: new Set() });
-  if (made) {
-    window.api.reviewSeen(review.now.id);
-    markAll();
-  } else await followReview(files);
+  if (made) markAll();
+  else await followReview(files);
   if (!sidebarShown() && files.length > 1) setSidebar(true);
   renderList();
   drawReview();

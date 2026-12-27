@@ -38,9 +38,9 @@ module.exports = ({ main, wait, docs }) => ({
     await main.js(`setPins(${JSON.stringify([docs, path.join(docs, 'Photos')])})`);
     await main.key('F5');
     await wait(600);
-    // name: the picture's file. The folders above the sample one are this PC's, so they go.
+    // name: the picture's file.
     const shot = async (name) => {
-      await main.js("document.querySelectorAll('#cards-path .above').forEach((b) => { b.nextSibling.remove(); b.remove(); }); fitPath(); document.getElementById('toast').hidden = true; void document.activeElement.blur()");
+      await main.js("document.getElementById('toast').hidden = true; void document.activeElement.blur()");
       await wait(350);
       await main.contents.capturePage();
       const png = (await main.contents.capturePage()).toPNG().toString('base64');

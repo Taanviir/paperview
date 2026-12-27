@@ -25,7 +25,7 @@ function renderList() {
   if (tree.renaming) return;  // it's drawn once the name is typed
   const dir = listDir();
   drawPath();
-  $('btn-browse').hidden = $('btn-search').hidden = $('btn-collapse').hidden = !dir;
+  $('btn-browse').hidden = $('btn-collapse').hidden = !dir;
   if (review.now) $('side-title').textContent = review.now.changes ? 'Changes' : 'Review';
   else if (!changesListed()) $('side-title').textContent = dir ? baseName(trimSep(dir)) || dir : 'Open';
   $('btn-side').title = state.root ? `${state.root}\n${state.listing === 'top' ? 'Reading…' : `${state.files.length.toLocaleString()} files`}` : '';

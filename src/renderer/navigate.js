@@ -1,4 +1,4 @@
-// Getting around: quick open (Ctrl+P), back and forward (Alt+← →, mouse side buttons),
+// Getting around: quick open (Ctrl+O), back and forward (Alt+← →, mouse side buttons),
 // the page indicator with go to page, and remembering the place in each file.
 
 // ---------- quick open ----------
@@ -17,6 +17,9 @@ function openQuick() {
   $('quick-input').focus();
   fillQuick();
 }
+
+// With nothing to look through yet, the Open panel.
+const search = () => (state.files.length || visitedFiles().length ? openQuick() : openPicker());
 
 function fillQuick() {
   quick.searching++;
@@ -53,6 +56,7 @@ function fillQuick() {
     const text = $('quick-input').value.trim();
     if (text.length >= 2 && state.files.length) quick.items.push({ search: text });
   }
+  quick.items.push({ elsewhere: true });
   showQuick(q ? 'No files match.' : '');
 }
 
@@ -64,9 +68,12 @@ function showQuick(empty) {
     const li = document.createElement('li');
     li.role = 'option';
     li.id = 'quick-option-' + i;
-    li.innerHTML = `${icon(it.search ? 'search' : iconOf(it.path))}<span class="qname"></span><span class="qdir"></span><span class="qnote"></span>`;
+    li.innerHTML = `${icon(it.search ? 'search' : it.elsewhere ? 'folder' : iconOf(it.path))}<span class="qname"></span><span class="qdir"></span><span class="qnote"></span>`;
     const where = it.path && (it.path.startsWith(root + SEP) ? dirName(it.path).slice(root.length + 1) : dirName(it.path));
-    if (it.search) li.querySelector('.qname').textContent = `Search inside files for "${it.search}"`;
+    if (it.elsewhere) {
+      li.classList.add('elsewhere');
+      li.querySelector('.qname').textContent = 'Open another folder or file…';
+    } else if (it.search) li.querySelector('.qname').textContent = `Search inside files for "${it.search}"`;
     else if (it.line) {
       li.classList.add('hit');
       const name = li.querySelector('.qname');
@@ -76,7 +83,7 @@ function showQuick(empty) {
       name.append(text);
     } else li.querySelector('.qname').textContent = baseName(it.path);
     li.querySelector('.qdir').textContent = it.line ? '' : where || '';
-    li.querySelector('.qnote').textContent = it.recent && unsaved(it.path) ? 'Not saved' : '';
+    li.querySelector('.qnote').textContent = it.elsewhere ? 'Ctrl+O' : it.recent && unsaved(it.path) ? 'Not saved' : '';
     li.title = it.path || '';
     li.onpointerdown = (e) => e.preventDefault();
     li.onclick = () => chooseQuick(i);
@@ -165,6 +172,7 @@ function chooseQuick(i = quick.pick) {
   if (!it) return;
   if (it.search) return searchInside(it.search);
   $('quick-dialog').close();
+  if (it.elsewhere) return openPicker();
   // A line found inside a file: open it at the first match.
   const find = () => {
     if (!it.query) return;
@@ -182,6 +190,10 @@ $('quick-input').addEventListener('keydown', (e) => {
   if (e.key === 'ArrowDown' && n) quick.pick = (quick.pick + 1) % n;
   else if (e.key === 'ArrowUp' && n) quick.pick = (quick.pick - 1 + n) % n;
   else if (e.key === 'Enter') return chooseQuick();
+  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') {
+    $('quick-dialog').close();
+    openPicker();
+  }
   else return;
   e.preventDefault();
   markQuick();
@@ -295,6 +307,14 @@ function goToPage(n) {
   const page = pages()[n - 1];
   if (!page) return;
   viewer.scrollTop += page.getBoundingClientRect().top - viewer.getBoundingClientRect().top - 12;
+}
+
+// From the page at the top of the window. Partway down one, back goes to its start first.
+function stepPage(way) {
+  const all = pages(), top = viewer.getBoundingClientRect().top, from = (page) => page.getBoundingClientRect().top - top;
+  if (all.length < 2) return;
+  const at = Math.max(0, all.findLastIndex((page) => from(page) < 40));
+  goToPage(at + 1 + (way < 0 && from(all[at]) < -40 ? 0 : way));
 }
 
 // The indicator turns into a box to type a page number in.

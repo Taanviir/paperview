@@ -1,4 +1,4 @@
-// The Open panel (Ctrl+O), main-process side. It's a page of its own laid over the window,
+// The Open panel (Ctrl+O twice), main-process side. It's a page of its own laid over the window,
 // not part of the page that shows documents: it can list any folder and whatever is picked
 // in it gets opened, and a document must not be able to do either.
 const { WebContentsView, ipcMain, dialog, app } = require('electron');

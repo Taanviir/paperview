@@ -1,5 +1,5 @@
 // The Settings window: the theme, and what's off until it's switched on. What just happened is
-// said beside its Close button, where nothing moves for it.
+// said at the bottom, where nothing moves for it.
 
 const says = (text) => ($('settings-note').textContent = text);
 const isChecked = (el) => el.getAttribute('aria-checked') === 'true';
@@ -18,8 +18,7 @@ $('set-theme').onkeydown = (e) => {
 };
 
 // A switch: turn(on) does it, and resolves with whether it's on now.
-function wire(id, turn) {
-  const el = $(id);
+function wire(el, turn) {
   el.onclick = async () => {
     if (el.getAttribute('aria-busy') === 'true') return;
     const was = isChecked(el);
@@ -33,10 +32,10 @@ function wire(id, turn) {
   };
 }
 
-wire('set-updates', (on) => window.api.updatesSwitch(on));
+wire($('set-updates'), (on) => window.api.updatesSwitch(on));
 $('settings-privacy').onclick = () => window.open('https://taanviir.github.io/paperview/privacy.html');
 
-wire('set-look', async (on) => {
+wire($('set-look'), async (on) => {
   const now = await window.api.lookSwitch(on);
   if (now) says('Press Space on a file in File Explorer.');
   return now;
@@ -48,7 +47,7 @@ function knowHistory(on) {
   updateTools();
   return historyOn;
 }
-wire('set-history', async (on) => {
+wire($('set-history'), async (on) => {
   if (knowHistory(await window.api.historySwitch(on)) && on) says('Paperview keeps earlier versions from now on.');
   return historyOn;
 });
@@ -56,21 +55,25 @@ window.api.historyState().then(knowHistory);
 
 const inWords = new Intl.ListFormat('en');
 const AGENT_NAMES = { claude: 'Claude Code', codex: 'Codex', pi: 'Pi' };
-function drawAgents({ on, places }) {
+function drawAgents({ on, places, may }) {
   $('set-agents').setAttribute('aria-checked', on);
+  $('agents-may').hidden = !on;
+  for (const el of $('agents-may').querySelectorAll('.switch')) el.setAttribute('aria-checked', may[el.dataset.may]);
   $('agents-where').replaceChildren(...!on ? [] : Object.keys(AGENT_NAMES).filter((agent) => places.some((p) => p.agent === agent)).map((agent) => {
-    const row = document.createElement('p'), where = places.filter((p) => p.agent === agent).map((p) => p.where);
-    row.append(agentMark({ key: agent, name: AGENT_NAMES[agent] }), `${AGENT_NAMES[agent]} ${inWords.format(where)}`);
-    return row;
+    const mark = agentMark({ key: agent, name: AGENT_NAMES[agent] });
+    mark.title = `${AGENT_NAMES[agent]} ${inWords.format(places.filter((p) => p.agent === agent).map((p) => p.where))}`;
+    return mark;
   }));
 }
-wire('set-agents', async (on) => {
+wire($('set-agents'), async (on) => {
   if (on) says('Connecting…');
   const state = await window.api.agentsSwitch(on), codex = state.places.some((p) => p.agent === 'codex');
   drawAgents(state);
   says(!on ? '' : !state.places.length ? 'Claude Code, Codex and Pi aren\'t on this PC yet.' : `Restart the sessions you have open.${codex ? ' Codex will ask you to trust Paperview\'s hooks.' : ''}`);
   return state.on;
 });
+
+for (const el of $('agents-may').querySelectorAll('.switch')) wire(el, async (on) => (await window.api.agentsAllow(el.dataset.may, on))[el.dataset.may]);
 
 async function showSettings() {
   const [now, updates, look, history, agents] = await Promise.all([window.api.getTheme(), window.api.updatesByItself(), window.api.lookState(), window.api.historyState(), window.api.agentsState()]);

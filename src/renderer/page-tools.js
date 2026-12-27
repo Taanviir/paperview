@@ -422,7 +422,7 @@ function onPagesKey(e, mod, k) {
   else if (mod && k === (e.shiftKey ? 'z' : 'y')) redoPages();
   else if (mod && k === 'r') turnPicked(e.shiftKey ? -90 : 90);
   else if (mod && !e.shiftKey && k === 's') savePages();
-  else if (mod) return !(/^(o|b|w|tab|,|\/)$/.test(k) || (e.shiftKey ? /^[fn]$/.test(k) : /^[gp]$/.test(k)));
+  else if (mod) return !(/^(o|b|w|tab|,|\/)$/.test(k) || (e.shiftKey ? /^[fn]$/ : /^g$/).test(k));
   else if (e.altKey && inGrid && ['ArrowLeft', 'ArrowRight'].includes(e.key)) {
     if (!pageTools.picked.size) pickPage(pageTools.focus, 'only');
     movePicked(othersBefore(left.findIndex((p) => pageTools.picked.has(p))) + (e.key === 'ArrowLeft' ? -1 : 1));

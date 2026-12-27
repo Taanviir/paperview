@@ -165,7 +165,7 @@ const latin = ({ key, code }) => (/^[^\x00-\x7f]+$/.test(key) && /^Key[A-Z]$/.te
 function isOurs({ key, control, meta, alt }) {
   const k = key.toLowerCase();
   if (control || meta) return alt ? k === 'h' : !PAGE_KEYS.has(k) && !['control', 'shift', 'meta'].includes(k);
-  if (alt) return ['arrowleft', 'arrowright', 'arrowup'].includes(k);
+  if (alt) return ['arrowleft', 'arrowright', 'arrowup', 'arrowdown'].includes(k);
   return /^f([1357]|11)$/.test(k);
 }
 

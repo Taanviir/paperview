@@ -278,7 +278,7 @@ const answers = {
 };
 window.api.onAsk((what, args) => answers[what](...args));
 
-// Shortcuts the editor doesn't use are Paperview's: Ctrl+P, Ctrl+B, F1 and so on.
+// Shortcuts the editor doesn't use are Paperview's: Ctrl+O, Ctrl+B, F1 and so on.
 window.addEventListener('keydown', (e) => {
   if (e.defaultPrevented || ['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
   const mod = e.ctrlKey || e.metaKey;

@@ -1,4 +1,4 @@
-// Searching inside files (Ctrl+P, then "Search inside files"): the text of Word documents,
+// Searching inside files (Ctrl+O, then "Search inside files"): the text of Word documents,
 // slides, spreadsheets and text files, read straight from the file. PDFs are searched by
 // the page, which has PDF.js. Kept in plain Node so test/search.test.js can check it.
 const fs = require('fs/promises');

@@ -19,7 +19,7 @@ Paperview opens:
 
 Any other file opens as text. Code, JSON, settings files and logs show as an editor shows them: the full width of the window, in their language's colours, with line numbers and faint lines down the indentation. Click a line's number to mark the line. Long lines stay whole and scroll sideways; Alt+Z wraps them, in every file, until you press it again. **Edit** starts at the line you were reading. JSON written as one long line is laid out so you can read it; the file itself stays as it is. Of a very big file only the start shows, and a note at the top says so: 20 MB of code, logs and other text, 5 MB of Markdown, and 2 MB when its name doesn't say what it is. A file that holds data instead of text, such as a program or a zip, shows a page saying so, with a button to find it in Explorer. That includes old .doc and .ppt files. Old .xls files do open, since the spreadsheet reader handles them.
 
-Press Ctrl+O, or click the folder's name in the sidebar and pick **Open**, and type a few letters of a folder's name to go there, wherever it is: `hack`, Enter. Several words can come from anywhere in its path, such as `hackathon studio`. It finds folders in your home folder, on Windows and in the WSL distributions you've used, and beside any folder you opened before. Folders you opened before come first.
+Press Ctrl+O twice, or click the folder's name in the sidebar and pick **Open**, and type a few letters of a folder's name to go there, wherever it is: `hack`, Enter. Several words can come from anywhere in its path, such as `hackathon studio`. It finds folders in your home folder, on Windows and in the WSL distributions you've used, and beside any folder you opened before. Folders you opened before come first.
 
 Or type a path, and the panel lists what's under it:
 
@@ -31,9 +31,9 @@ Or type a path, and the panel lists what's under it:
 
 You can also drop a file or folder on the window, or use the right-click menu if you [installed it](installing.md).
 
-A folder opens with every file in it and its subfolders, grouped by subfolder. To find one, press **Ctrl+P** or the search icon across from the folder's name. Hidden and system folders are skipped.
+A folder opens with every file in it and its subfolders, grouped by subfolder. To find one, press **Ctrl+O** or click the panel in the middle of the top bar. Hidden and system folders are skipped.
 
-With a single file open, the sidebar lists the other files in its folder. Click one to switch to it, or step through the list with the arrow keys: ← and → from anywhere, ↑ and ↓ in the list. On a page wider than the window, such as a wide spreadsheet or one you've zoomed into, ← and → scroll sideways instead, and stop at the edge. Stepping skips files in folded folders. Click a folder to fold or unfold it, which leaves the open file where it is, and double-click it to [browse it](#browsing-folders). Opening a file unfolds the folders above it.
+With a single file open, the sidebar lists the other files in its folder. Click one to switch to it, or step through the list with **Alt+↑** and **Alt+↓** from anywhere, or ↑ and ↓ in the list. Stepping skips files in folded folders. Click a folder to fold or unfold it, which leaves the open file where it is, and double-click it to [browse it](#browsing-folders). Opening a file unfolds the folders above it.
 
 If you open a file from somewhere else, such as from Explorer, the list changes to that file's folder. Going back to a file from the first folder brings its list back.
 
@@ -54,15 +54,16 @@ A small program, Paperview Quick Look, starts with Windows for this. It can't se
 
 ### Going between files
 
-One file is open at a time, and each keeps its page, zoom and unsaved edits while you're in another. **Ctrl+Tab** flips between the last two. **Ctrl+P** lists the ones you had open lately, and Alt+← and Alt+→ go back and forward. Ctrl+W closes the file.
+One file is open at a time, and each keeps its page, zoom and unsaved edits while you're in another. **Ctrl+Tab** flips between the last two. **Ctrl+O** lists the ones you had open lately, and Alt+← and Alt+→ go back and forward. Ctrl+W closes the file.
 
 ### The top of the window
 
-The top bar shows the path of the open file, or of the folder you're [browsing](#browsing-folders). Click a part of it to go to that folder, or the arrow to go up. The bar also holds **Edit** for text and code, and **⋯** with everything else, each with its shortcut. **Save** appears once there's something to save. In a long path, the folders further up are behind **⋯**. The page number and the zoom are in the page's bottom right corner. Click the page number to go to a page, **−** and **+** to zoom, and the percentage to fit the window or go back to actual size.
+The panel in the middle of the top bar says what's open: a file, or the folder you're [browsing](#browsing-folders). Click it to find another file, right-click it for the file's menu, and point at it for the whole path. Before the name is the folder it's in, unless the sidebar shows that. Click it to go there. The bar also holds **Edit** for text and code, and **⋯** with everything else, each with its shortcut. **Save** appears once there's something to save. The page number and the zoom are in the page's bottom right corner. Click the page number to go to a page, **−** and **+** to zoom, and the percentage to fit the window or go back to actual size.
 
 ## Getting around
 
-- **Quick open** (Ctrl+P): type a few letters of a file name, in order but not necessarily together, and press Enter. With nothing typed, it lists the files you opened most recently.
+- **← and →** turn the pages of a PDF, a Word file or slides, and stop at the last. Among pictures they go to the next one. On a page wider than the window, such as a wide spreadsheet or one you've zoomed into, they scroll sideways. They never leave a document for another file: that's Alt+↑ and Alt+↓.
+- **Quick open** (Ctrl+O): type a few letters of a file name, in order but not necessarily together, and press Enter. With nothing typed, it lists the files you opened most recently.
 - **Back and forward** (Alt+← and Alt+→, or the mouse's side buttons) go through the files and folders you've been to, as in a browser. Files you only passed with the arrow keys count as one stop.
 - **Search inside files**: in Quick open, type at least two letters and pick **Search inside files** at the end of the list. It searches Word documents, slides, spreadsheets, PDFs, Markdown and text files under the opened folder, and lists each line with a match. Pick one to open the file with Find already on that text. PDFs take longest, so they join the list as they're read.
 - **Find** (Ctrl+F) searches the open document. Enter and Shift+Enter, or F3 and Shift+F3, go to the next and previous match. Esc closes it.
@@ -88,12 +89,12 @@ Click the list, or press Tab until you're in it, to move through it with the key
 
 | Keys | In the sidebar |
 | --- | --- |
-| ↑ ↓, Home, End | Move, showing each file as you reach it. Held down, text and pictures show in passing, and other files where you let go. ← and → do the same |
+| ↑ ↓, Home, End | Move, showing each file as you reach it. Held down, text and pictures show in passing, and other files where you let go |
 | Enter | Browse the folder; again to move into it. On a file, open it |
 | Space | Fold or unfold the folder |
 | → on a folder | Unfold it, then step into it |
 | ← on a folder | Fold it, or go up to its parent |
-| ← → on a file | Previous and next file, or scroll sideways, as anywhere else |
+| ← → on a file | Turn its pages, as anywhere else |
 | A letter | Jump to the next row starting with it |
 | Shift+↑ ↓ | Pick several |
 | F2 | Rename |
@@ -108,7 +109,7 @@ Point at a folder in the list and click the eye to hide it, or select it and pre
 
 ## Pinned folders
 
-Right-click a folder and pick **Pin to sidebar** to keep it as a tile at the top of the sidebar, for places you go to often. It works on folders in the list, on cards, on the name above the list and on the parts of a path. The tile has the folder's first letter, or a sign for Downloads, Documents, Desktop, Pictures, Videos and Music. Point at it for the full name and path.
+Right-click a folder and pick **Pin to sidebar** to keep it as a tile at the top of the sidebar, for places you go to often. It works on folders in the list, on cards, on the name above the list and on the folder in the top bar. The tile has the folder's first letter, or a sign for Downloads, Documents, Desktop, Pictures, Videos and Music. Point at it for the full name and path.
 
 - Click a pinned folder to go there: the sidebar and the page both show it. Alt+← goes back to the folder and file you were on.
 - Drop files on it to move them there.
@@ -121,8 +122,8 @@ Pinned folders also come first in **Move to…** and in the Open panel's list of
 
 Any of these moves a file or a folder:
 
-- **Drag** it onto a folder: a card, a row in the list, a [pinned folder](#pinned-folders), or a part of the path at the top.
-- **Cut and paste**: Ctrl+X on it, go to the other folder, then Ctrl+V. The other folder can be anywhere, so Ctrl+O works in between.
+- **Drag** it onto a folder: a card, a row in the list, a [pinned folder](#pinned-folders), or the folder named in the top bar.
+- **Cut and paste**: Ctrl+X on it, go to the other folder, then Ctrl+V. The other folder can be anywhere, so Ctrl+O twice works in between.
 - **Move to…** (Ctrl+M, or the right-click menu): type a few letters of the folder's name and press Enter.
 
 **New folder** (Ctrl+Shift+N, or under **⋯** while browsing) makes one in the folder you're looking at.
@@ -161,7 +162,7 @@ A video starts when you click it, and goes on where you stopped the last time. A
 | M | Mute |
 | C | Subtitles on or off |
 
-While one is open, ← and → don't go to the next file. ↑ and ↓ in the sidebar do.
+For the next file, press Alt+↓, or ↓ in the sidebar.
 
 Subtitles show if a .srt or .vtt file beside the video has its name: `talk.srt` or `talk.en.srt` for `talk.mp4`.
 
@@ -217,20 +218,26 @@ Other agents that run in WSL and speak the Model Context Protocol, version 2026-
 
 Then talk to the agent as usual: "show me the contract", "fix what I selected", "let me review it".
 
-- **Showing a file.** It opens at the line the agent means, with its comment beside it. If you're in the middle of something, such as editing, Paperview offers the file instead. From a folder you haven't opened, only the file itself is shown: pictures and styles kept beside it stay out until you open that folder.
+- **Showing a file.** It opens at the line the agent means, with its comment beside it, if you're in another window, such as the agent's. While you're using Paperview a bar offers the file instead. From a folder you haven't opened, only the file itself is shown: pictures and styles kept beside it stay out until you open that folder.
 - **A review.** The agent's question waits in a bar at the top, and Paperview's icon in the taskbar gets a dot. **Review** lists only the files it's about, each beside what it was at the last commit. **Looks good** says so, **Send back** has the agent ask you what to change, and **Close** answers nothing. None of them commits or changes a file.
-- **What changed.** When an agent is done, a bar says which documents it made, changed or deleted. **Show changes** lists them, each beside what it was before your message, with the words and cells that differ marked. Changes you haven't looked at add up until you do. **Undo** puts the open file back as it was, **Undo all** every one, and **Redo** takes that back, until you press **Close**. A file the agent made goes to the Recycle Bin. The agent isn't told.
+- **What changed.** A number at the top right says how many documents changed while agents worked, with a clock beside it. Nothing comes up by itself. Click it for the list, each file once however many sessions you have, beside what it was before, with the words and cells that differ marked. Changes add up until you look. **Undo** puts the open file back as it was, **Undo all** every one, and **Redo** takes that back, until you press **Close**. A file that was made goes to the Recycle Bin. The agents aren't told.
 - **Comments** are listed in a panel on the right. What they're about is highlighted on the file, or has a box around it. Click a comment to go to its place, or a mark to find its comment. Esc closes the panel. Comments are kept by Paperview, never in the file, and follow what they're about when the file changes.
 - **Boxes.** Ask an agent to point something out, such as "box the clause about the deposit", and it draws a box around that part. Without a comment, the box goes with your next click on the file.
 - **Out of the way.** The button with the number of comments, at the top right, hides and shows the panel. **Save comments into a PDF…** under **⋯** makes a copy with them as notes that other PDF readers show too.
 
 To show what changed, Paperview copies the documents in the agent's folder when you send it a message: Word, PDF, slides, spreadsheets, pictures, web pages, text and Markdown. The copies stay on this PC, and go once they're no longer needed, or when Paperview closes.
 
-- Every change made while the agent worked counts, also your own.
+- Every change made in the folder while an agent worked counts, also your own. Paperview can't tell who made one.
 - Code isn't listed, nor is what Git ignores. The button for Git changes shows code.
 - Only text is marked. A new font or margin shows, but nothing points at it.
 - A file over 50 MB is listed, without the version before.
 - Nothing is tracked in a very large folder, such as your whole home folder on Windows.
+
+You decide what they may do, under **Agents** in Settings:
+
+- **Open files without asking.** Off, every file is offered in the bar first.
+- **See what you have open.** Off, an agent has to ask you which file you mean.
+- **List the files that changed.** Off, nothing is listed, and Paperview makes no copies of your documents.
 
 What an agent can't do: change, save, move, delete or sign anything through Paperview. It reaches Paperview through a private channel on this PC, not over the network. It says so when an agent looks at what you have open. Keep in mind that what an agent reads goes to the service it runs on, and that a document can hold text meant to mislead it.
 
@@ -238,7 +245,7 @@ What an agent can't do: change, save, move, delete or sign anything through Pape
 
 Click a folder in the list and what's in it fills the window, like large icons in Explorer. **Ctrl+G** does the same for the open file's folder, and goes back to the file when pressed again. So does Esc. The folder's name at the top of the list shows the whole opened folder.
 
-- Folders show how many files they hold. Click one, or press Enter, to go into it. **Alt+↑** or Backspace goes up, and so do the arrow and the path in the top bar. From a file, Alt+↑ goes to its folder. It also goes above the folder you opened. The path shows the nearest folders up there in grey, and a click goes to one. The list on the left stays on the folder you opened; **Open this folder** (Ctrl+Shift+O) puts the one you're looking at in it.
+- Folders show how many files they hold. Click one, or press Enter, to go into it. **Alt+↑** or Backspace goes up, and so does the folder before the name in the top bar. It also goes above the folder you opened. The list on the left stays on the folder you opened; **Open this folder** (Ctrl+Shift+O) puts the one you're looking at in it.
 - Pictures and PDFs show a preview: the picture, or a PDF's first page.
 - Click a file, or press Enter on it, to open it.
 - Type, or press Ctrl+F, to find a file anywhere under the opened folder.
@@ -321,13 +328,13 @@ Click an item to select it, and press Delete or the × on it to remove it.
 
 Saving never changes the original file. Text you add is saved as a picture, so it can't be edited as text in Word afterwards.
 
-**Export PDF** (Ctrl+E, or under **⋯**) saves the pages exactly as you see them, items included. For a PDF, Save is better: Export PDF prints the pages as pictures. Use it only for a PDF that is locked against changes, which Save can't write to.
+**Export PDF** (Ctrl+Shift+S, or under **⋯**) saves the pages exactly as you see them, items included. For a PDF, Save is better: Export PDF prints the pages as pictures. Use it only for a PDF that is locked against changes, which Save can't write to.
 
 ## Editing text, code and Markdown
 
 **Edit** (Ctrl+E) turns a text file into an editor. **Save** (Ctrl+S) writes it, and **Done** (Ctrl+E again) goes back to reading. It works on code, JSON, logs, settings, .txt, .md and .html files up to 2 MB. Word documents, slides, sheets and PDFs can't be edited.
 
-- A dot beside a file's name, in the top bar and the sidebar, means it has changes you haven't saved. You can open other files meanwhile: each keeps its changes, its undo history and its place. Ctrl+P lists unsaved files first. Closing the file or Paperview asks first.
+- A dot beside a file's name, in the top bar and the sidebar, means it has changes you haven't saved. You can open other files meanwhile: each keeps its changes, its undo history and its place. Ctrl+O lists unsaved files first. Closing the file or Paperview asks first.
 - Unsaved changes are copied to Paperview's own folder as you type. After a crash or a power cut, the files open again with your changes in them. If a file can't be opened any more, Paperview asks whether to save your changes as a copy or delete them.
 - Markdown shows a live preview beside the text, which scrolls along. In a narrow window there's only the text.
 - If another program changes a file you're editing, the editor takes the new text over when you had no changes of your own. When you had, it shows yours with the differences marked, and you choose: **Keep mine** or **Take the one on disk**, for the whole file or for each place.
@@ -343,7 +350,7 @@ Saving never changes the original file. Text you add is saved as a picture, so i
 | Alt+Z | Wrap long lines |
 | Ctrl+=, Ctrl+-, Ctrl+0 | Text size |
 
-Paperview's other shortcuts work from the editor too, such as Ctrl+P and Ctrl+B.
+Paperview's other shortcuts work from the editor too, such as Ctrl+O and Ctrl+B.
 
 ## Spreadsheets and text
 
@@ -372,7 +379,7 @@ Drag the edge of a column's letter to make the column wider or narrower, and dou
 
 ### Zips and emails
 
-A zip shows what's in it. Click a file to open it; nothing else is unpacked. The arrow at the top left, or Alt+↑, goes back to the zip. Files locked with a password can't be opened.
+A zip shows what's in it. Click a file to open it; nothing else is unpacked. Its name in the top bar, or Alt+↑, goes back to it. Files locked with a password can't be opened.
 
 An email (.eml, or .msg from Outlook) shows who wrote it, when, the message and what's attached. Pictures that would load from the internet are left out, since they tell the sender you read it. Outlook emails that hold only Outlook's own kind of text show without their fonts and colours, and an email attached to one is listed but can't be opened.
 
@@ -427,7 +434,7 @@ Clicking a web or email link in a document asks first, showing the address, then
 
 - **Present** (Shift+F5) fills the screen with one page at a time, as PowerPoint's slide show does. Arrow keys, Space or a click move by page; past the last page they go on to the next file, so a folder of pictures plays as a slideshow. Esc ends it.
 - **Turn** a picture or PDF with Ctrl+R, or Ctrl+Shift+R the other way. **Save** (Ctrl+S) writes a turned copy, `name (turned)`. Signatures placed on a turned PDF are saved upright as you placed them.
-- **Print** (Ctrl+Shift+P) opens Windows' print dialog, with the pages laid out as Export PDF lays them out.
+- **Print** (Ctrl+P) opens Windows' print dialog, with the pages laid out as Export PDF lays them out.
 
 ## Light and dark
 
