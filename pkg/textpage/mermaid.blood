@@ -68,8 +68,9 @@ priv fn read_chart(lines: Vec<str>) -> Option<Chart> {
     for w in all[0].split(" ") { if w != "" { head.push(w.clone()) } }
     if head.len() > 1 { c.sideways = head[1] == "LR" || head[1] == "RL"; c.reversed = head[1] == "RL" || head[1] == "BT" }
     let inside: Vec<u64> = []
+    let homes: Vec<str> = []
     for i in 1..all.len() {
-        for part in all[i].split(";") {
+        for part in statements(all[i]) {
             let s = part.trim()
             if s == "" { continue }
             if s == "end" { if inside.try_pop().is_none() { return .None }; continue }
@@ -78,6 +79,7 @@ priv fn read_chart(lines: Vec<str>) -> Option<Chart> {
                 let open: Option<u64> = try rest.find("[")
                 let title = if open is .Some(k) { if rest.ends_with("]") { rest[k + 1..rest.len() - 1].clone() } else { rest.clone() } } else { rest.clone() }
                 c.groups.push((clean_label(title), if inside.is_empty() { .None } else { .Some(inside[inside.len() - 1]) }))
+                homes.push(if open is .Some(k) { rest[0..k].trim().clone() } else { clean_label(rest) })
                 inside.push(c.groups.len() - 1)
                 continue
             }
@@ -87,8 +89,33 @@ priv fn read_chart(lines: Vec<str>) -> Option<Chart> {
             if !read_statement(mut c, s, if inside.is_empty() { .None } else { .Some(inside[inside.len() - 1]) }) { return .None }
         }
     }
-    if c.spots.is_empty() || c.spots.len() > 300 || c.edges.len() > 600 { return .None }
-    .Some(c)
+    if c.spots.len() > 300 || c.edges.len() > 600 || c.groups.len() > 300 { return .None }
+    enter_groups(mut c, homes)
+    fits(c)
+}
+
+/// The parts of a line between semicolons, but not those in quotes or at the end of an entity.
+priv fn statements(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let b = std.bytes.of_str(line)
+    let s = b.view_of()
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        if s[i] == '"' {
+            let end = std.bytes.find_byte(s, i + 1, s.len(), '"')
+            // A quote that is never closed is an ordinary sign, and so are any after it.
+            if end < s.len() { i = end }
+        } else if s[i] == ';' {
+            let before: view str = line[from..i]
+            let entity = false
+            for x in ["&amp", "&lt", "&gt", "#quot"] { if before.ends_with(x) { entity = true } }
+            if !entity { out.push(line[from..i].clone()); from = i + 1 }
+        }
+        i += 1
+    }
+    out.push(line[from..line.len()].clone())
+    out
 }
 
 priv fn space_over(s: [u8], mut i: u64) { while i < s.len() && (s[i] == ' ' || s[i] == '\t') { i += 1 } }
@@ -628,8 +655,9 @@ priv fn sequence(lines: Vec<str>, look: Look, mut book: layout.Book) -> Option<p
         let low = left.lower()
         if low.starts_with("note ") {
             let rest = left[5..left.len()].trim().clone()
-            let side: i64 = if low.contains(" right of ") || low.starts_with("note right of ") { 1 } else if low.starts_with("note left of ") { -1 } else { 0 }
-            let words = if side == 1 { rest[9..rest.len()].clone() } else if side == -1 { rest[8..rest.len()].clone() } else if rest.lower().starts_with("over ") { rest[5..rest.len()].clone() } else { return .None }
+            let where = rest.lower()
+            let side: i64 = if where.starts_with("right of ") { 1 } else if where.starts_with("left of ") { -1 } else { 0 }
+            let words = if side == 1 { rest[9..rest.len()].clone() } else if side == -1 { rest[8..rest.len()].clone() } else if where.starts_with("over ") { rest[5..rest.len()].clone() } else { return .None }
             let ends: Vec<u64> = []
             for w in words.split(",") { ends.push(who(mut names, w)) }
             steps.push(.Note { from: ends[0], to: ends[ends.len() - 1], side: side, text: text })

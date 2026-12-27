@@ -94,7 +94,7 @@ priv fn read_states(lines: Vec<str>) -> Option<Chart> {
             continue
         }
         if cut_at(s, "-->") is .Some((a, rest)) {
-            let (b, label) = match cut_at(rest, " :") { .Some(x) => x, .None => match cut_at(rest, ": ") { .Some(x) => x, .None => (rest.clone(), "") } }
+            let (b, label) = cut_words(rest)
             if a == "" || b == "" { return .None }
             let from = state_at(mut c, without_class(a), true, group)
             let to = state_at(mut c, without_class(b), false, group)
@@ -113,7 +113,13 @@ priv fn read_states(lines: Vec<str>) -> Option<Chart> {
         let _ = spot_named(mut c, name, name, .Round, group)
     }
     if inside.len() > 0 { return .None }
-    // An arrow to a state with others in it goes to where that one starts, and one from it leaves from its end.
+    enter_groups(mut c, homes)
+    fits(c)
+}
+
+/// An arrow to a group goes to where the group starts, and one from it leaves from its end. `homes`
+/// has the names of the groups.
+priv fn enter_groups(mut c: Chart, homes: [str]) {
     for g in 0..homes.len() {
         let own: Option<u64> = .None
         for k in 0..c.spots.len() { if c.spots[k].name == homes[g] { own = .Some(k) } }
@@ -132,7 +138,18 @@ priv fn read_states(lines: Vec<str>) -> Option<Chart> {
         let _: Option<Spot> = try c.spots.remove(o)
         for e in 0..c.edges.len() { if c.edges[e].to > o { c.edges[e].to -= 1 }; if c.edges[e].from > o { c.edges[e].from -= 1 } }
     }
-    fits(c)
+}
+
+/// `Name:::style : words` in two. The words may stand right against the colon.
+priv fn cut_words(s: str) -> (str, str) {
+    let b: [u8] = s
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] != ':' { i += 1; continue }
+        if !std.bytes.starts_with(b[i..], b":::") { return (s[0..i].trim().clone(), s[i + 1..s.len()].trim().clone()) }
+        i += 3
+    }
+    (s.clone(), "")
 }
 
 /// `[*]` is the start of its group when an arrow leaves it, and the end when one arrives.
@@ -265,7 +282,7 @@ priv fn read_relation(mut c: Chart, s: str, group: Option<u64>) -> bool {
 priv fn table_at(mut c: Chart, text: str) -> Option<u64> {
     let s = without_class(text)
     let (name, label) = match cut_at(s, "[") { .Some(x) => (x.0, clean_label(x.1.replace("]", ""))), .None => (clean_label(s), "") }
-    if name == "" || name.contains(" ") && !s.starts_with("\"") { return .None }
+    if name == "" || (name.contains(" ") || name.contains("--") || name.contains("..")) && !s.starts_with("\"") { return .None }
     let k = spot_named(mut c, name, name, .Box, .None)
     if label != "" { c.spots[k].label = label }
     .Some(k)
@@ -293,7 +310,7 @@ priv fn read_tables(lines: Vec<str>) -> Option<Chart> {
         let dashed = false
         for (mark, dots) in [("--", false), ("..", true)] {
             let k: Option<u64> = try s.find(mark)
-            if k is .Some(at) { if line.is_none() && at >= 2 && at + 4 <= s.len() { if end_of(s[at - 2..at].clone()) != .None && end_of(s[at + 2..at + 4].clone()) != .None { line = .Some(at); dashed = dots } } }
+            if k is .Some(at) { if line.is_none() && at >= 2 && at + 4 <= s.len() { if s.is_char_boundary(at - 2) && s.is_char_boundary(at + 4) && end_of(s[at - 2..at].clone()) != .None && end_of(s[at + 2..at + 4].clone()) != .None { line = .Some(at); dashed = dots } } }
         }
         if line is .Some(at) {
             let (to, label) = match cut_at(s[at + 4..s.len()].clone(), ":") { .Some(x) => x, .None => (s[at + 4..s.len()].trim().clone(), "") }

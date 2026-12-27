@@ -155,3 +155,26 @@ test "indentation is measured, with tabs, and an empty line has none of its own"
     assert step_of("a\n  b\n    c\n") == 2 && step_of("a\n\tb\n") == 4 && step_of("abc") == 4
     assert measure_code("ab\n\tcd\n中文") == (3, 6)
 }
+
+test "code after a footnote stays code, and later footnotes are found" {
+    provide { layout.FontFiles.None, Pictures.None } {
+        assert words(read("x[^a] y[^b]\n\n[^a]: first\n\n```\ncode\n```\n\nend\n\n[^b]: second").doc) == "x1 y2|code|end|1.first|2.second"
+        assert words(read("x[^a]\n\n[^a]: first\n\n```\n[^c]: code\n```\n\nend *b*\n").doc) == "x1|[^c]: code|end b|1.first"
+        assert words(read("x[^a] y[^b]\n\n[^a]: first\n```\ncode\n\nmore\n```\n\n[^b]: second").doc) == "x1 y2|code|more|1.first|2.second"
+        assert words(read("x[^a]\n\n[^a]: first\n\n    ```\n    code\n    ```\n\nend\n").doc) == "x1|end|1.first|code"
+    }
+}
+
+test "every line is found on the page and at the height it is at" {
+    provide { layout.FontFiles.None } {
+        let book = layout.Book.new(font.Library.new())
+        let text = ""
+        for i in 0..300u64 { text.push("line $i\n") }
+        let p = Plain.open_code(text, "a.rs", light(), Code {}, mut book)
+        assert p.count() > 1
+        for i in 0..300u64 {
+            let (at, y) = p.place_of(i, mut book)
+            assert p.line_at(at, y, mut book).0 == i && y < p.size(at).1
+        }
+    }
+}

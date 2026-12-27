@@ -217,17 +217,18 @@ priv fn split_notes(text: str) -> (str, Vec<Note>) {
         while from < end && b[from] == ' ' { from += 1 }
         let line = b[from..end]
         let bar = line.len() >= 3 && (line[0] == '`' || line[0] == '~') && line[1] == line[0] && line[2] == line[0]
-        if bar && !inside {
+        let empty = line.len() == 0 || (line.len() == 1 && line[0] == '\r')
+        let held = inside && (empty || from - at >= 2 || (from == at && b[at] == '\t') || (!blank && !bar))
+        if bar && !held {
             fence = if fence == 0 { line[0] } else if fence == line[0] { 0 } else { fence }
         }
-        let empty = line.len() == 0 || (line.len() == 1 && line[0] == '\r')
         let name = if fence == 0 && from - at < 4 { note_name(line) } else { 0 }
         if name > 0 {
             notes.push(Note { name: std.text.from_utf8_lossy(line[2..name]), text: std.text.from_utf8_lossy(b[from + name + 2..next]) })
             inside = true
             blank = false
             kept.push_byte('\n')
-        } else if inside && (empty || !blank || from - at >= 2 || (from == at && b[at] == '\t')) {
+        } else if held {
             let drop = if from - at > 4 { at + 4 } else { from }
             notes[notes.len() - 1].text.push(std.text.from_utf8_lossy(b[drop..next]))
             blank = empty

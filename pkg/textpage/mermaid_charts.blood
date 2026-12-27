@@ -551,8 +551,12 @@ priv fn xy_chart(lines: Vec<str>, look: Look, mut book: layout.Book) -> Option<p
     let (from, to) = span ?? ((least / step).floor() * step, (most / step).ceil() * step)
     let left = 0.0f64
     let marks: Vec<(f64, (layout.Lines, f64, f64))> = []
-    let v = (from / step).ceil() * step
-    while v <= to + step * 0.001 { let l = label_lines(short(v), look.muted, false, 90.0, mut book); left = std.f64.max(left, l.1); marks.push((v, move l)); v += step }
+    let first = (from / step).ceil() * step
+    let count = ((to - first) / step + 0.001).floor()
+    // Not a number either, when the step is too small for one.
+    if !(count < 100.0) { return .None }
+    let k = 0.0f64
+    while k <= count { let v = first + k * step; let l = label_lines(short(v), look.muted, false, 90.0, mut book); left = std.f64.max(left, l.1); marks.push((v, move l)); k += 1.0 }
     left += 20.0
     let each = std.f64.max(400.0 / n.to_f64(), 26.0)
     let names: Vec<(layout.Lines, f64, f64)> = []
@@ -639,7 +643,7 @@ priv fn date_of(text: str, form: str) -> Option<f64> {
         if c == 'Y' || c == 'M' || c == 'D' || c == 'H' || c == 'm' || c == 's' {
             let n: i64 = 0
             let from = i
-            while i < s.len() && s[i] >= '0' && s[i] <= '9' && i - from < std.num.max(run - k, 2) { n = n * 10 + (s[i] - '0').to_i64(); i += 1 }
+            while i < s.len() && s[i] >= '0' && s[i] <= '9' && i - from < std.num.clamp(run - k, 2, 4) { n = n * 10 + (s[i] - '0').to_i64(); i += 1 }
             if i == from { return .None }
             if c == 'Y' { y = if run - k == 2 { 2000 + n } else { n } } else if c == 'M' { m = n } else if c == 'D' { d = n } else if c == 'H' { part += n.to_f64() / 24.0 } else if c == 'm' { part += n.to_f64() / 1440.0 } else { part += n.to_f64() / 86400.0 }
         } else {
@@ -672,7 +676,7 @@ priv fn axis_text(at: f64, form: str) -> str {
     let minute = ((at - at.floor()) * 1440.0).round().to_i64()
     let days: Vec<str> = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"]
     let month = MONTHS[(m - 1).to_u64()]
-    form.replace("%Y", "$y").replace("%y", two(y % 100)).replace("%m", two(m)).replace("%d", two(d)).replace("%e", "$d").replace("%b", month).replace("%B", month).replace("%a", days[(day % 7).to_u64()]).replace("%H", two(minute / 60)).replace("%M", two(minute % 60))
+    form.replace("%Y", "$y").replace("%y", two(y % 100)).replace("%m", two(m)).replace("%d", two(d)).replace("%e", "$d").replace("%b", month).replace("%B", month).replace("%a", days[((day % 7 + 7) % 7).to_u64()]).replace("%H", two(minute / 60)).replace("%M", two(minute % 60))
 }
 
 priv struct Task { name: str, id: str, from: f64, to: f64, done: bool, active: bool, urgent: bool, point: bool }
@@ -742,7 +746,7 @@ priv fn gantt(lines: Vec<str>, look: Look, mut book: layout.Book) -> Option<page
                 }
             }
         }
-        if t.to < t.from { return .None }
+        if t.to < t.from || t.to >= day_number(10000, 1, 1).to_f64() { return .None }
         tasks.push(move t)
     }
     if tasks.is_empty() || tasks.len() > 200 { return .None }

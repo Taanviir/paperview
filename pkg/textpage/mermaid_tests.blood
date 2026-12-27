@@ -101,3 +101,66 @@ test "trees, times, days and histories keep their order" {
         assert spot(g, "a1").0 < spot(g, "b1").0 && spot(g, "a1").1 < spot(g, "b1").1 && spot(g, "v1").0 > spot(g, "b1").0
     }
 }
+
+test "a label may hold signs written as entities, and semicolons" {
+    provide { layout.FontFiles.None } {
+        let .Some(p) = drawn("graph LR\nA[\"a &lt; b\"] --> B[say #quot;hi#quot;]; B --> C[\"x; y\"]") else { assert false; return }
+        assert spot(p, "a < b").0 > 0.0 && spot(p, "say \"hi\"").0 > 0.0 && spot(p, "x; y").0 > 0.0
+        assert spot(p, "a < b").0 < spot(p, "say").0 && spot(p, "say").0 < spot(p, "x; y").0
+        let .Some(c) = read_chart(["graph LR", "A -->|5\" pipe| B; B --> C;"]) else { assert false; return }
+        assert c.spots.len() == 3
+    }
+}
+
+test "an arrow to a group joins what is in it" {
+    let .Some(c) = read_chart(["graph LR", "z --> one", "subgraph one", "a --> b", "end", "subgraph two [Second part]", "d", "end", "one --> two"]) else { assert false; return }
+    assert [s.name.clone() for s in c.spots] == ["z", "a", "b", "d"]
+    assert [(c.spots[e.from].name.clone(), c.spots[e.to].name.clone()) for e in c.edges] == [("z", "a"), ("a", "b"), ("b", "d")]
+    assert [g.0.clone() for g in c.groups] == ["one", "Second part"]
+}
+
+test "half-typed notes stay as code" {
+    provide { layout.FontFiles.None } {
+        for code in ["sequenceDiagram\nA->>B: hi\nNote right of : x", "sequenceDiagram\nA->>B: hi\nNote left of : x", "sequenceDiagram\nA->>B: hi\nNote 中文 right of B: x"] { assert drawn(code).is_none() }
+        let .Some(p) = drawn("sequenceDiagram\nA->>B: hi\nNote over 中文 right of B: x\nnote  Right of B: y") else { assert false; return }
+        assert spot(p, "y").0 > spot(p, "hi").0
+    }
+}
+
+test "an arrow between states has its words after a colon, spaced or not" {
+    for (line, name, label) in [("A --> B:go", "B", "go"), ("A --> B : go: on", "B", "go: on"), ("A --> B:::big:go", "B", "go"), ("A --> B:::big", "B", ""), ("A --> B: go", "B", "go")] {
+        let .Some(c) = read_states(["stateDiagram-v2", line.clone()]) else { assert false; return }
+        assert c.spots.len() == 2 && c.spots[1].name == name && c.edges[0].label == label
+    }
+}
+
+test "an axis with steps too small to count comes to an end" {
+    provide { layout.FontFiles.None } {
+        assert drawn("xychart-beta\ny-axis 999999999999999 --> 999999999999999.2\nbar [1]").is_some()
+        let _ = drawn("xychart-beta\nbar [1e-320]")
+    }
+}
+
+test "a plan that goes on past the year 9999 stays as code" {
+    provide { layout.FontFiles.None } {
+        assert drawn("gantt\nA: 2026-01-01, 3650000000d").is_none() && drawn("gantt\nA: 2026-01-01, 999999999999999d").is_none()
+        assert drawn("gantt\nA: 1000-01-01, 9999-12-31").is_some()
+    }
+}
+
+test "a year of too many digits is no date" { assert date_of("999999999999999999999999", "YYYYYYYYYYYYYYYYYYYYYYYY").is_none() }
+
+test "a plan from before 1970 has the right days" {
+    provide { layout.FontFiles.None } {
+        let .Some(p) = drawn("gantt\naxisFormat %a %e\nMoon: 1969-07-16, 8d") else { assert false; return }
+        assert spot(p, "Wed 16").0 > 0.0
+    }
+}
+
+test "tables half written in Chinese stay as code" {
+    provide { layout.FontFiles.None } {
+        for code in ["erDiagram\n客户--订单", "erDiagram\nA ||--订单"] { assert drawn(code).is_none() }
+        let .Some(p) = drawn("erDiagram\n客户 ||--o{ 订单 : 下") else { assert false; return }
+        assert spot(p, "客户").1 < spot(p, "订单").1
+    }
+}
