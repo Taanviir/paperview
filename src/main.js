@@ -491,8 +491,9 @@ function notToBrowser(p) {
 // Every supported file in dir, and in its subfolders when deep, and the Git repositories
 // among those. null if dir is not a folder.
 // hide: the folders the user chose to hide, by name anywhere ("dist") in either case, or by full path. A newer listing ends an older one.
-let listing = 0;
+let listing = 0, listingsAsked = 0;
 ipcMain.handle('list-docs', async (_e, dir, deep, hide) => {
+  const mine = ++listingsAsked;
   if (!(await reaches(dir))) return null;
   // Async: a WSL folder can take seconds to answer while WSL starts, and a sync check
   // would freeze the window meanwhile.
@@ -500,7 +501,8 @@ ipcMain.handle('list-docs', async (_e, dir, deep, hide) => {
   const strings = (a, key) => new Set((Array.isArray(a) ? a : []).filter((x) => typeof x === 'string').map((x) => key(x)));
   const hidden = { names: strings(hide?.names, (n) => n.toLowerCase()), paths: strings(hide?.paths, access.key) };
   const files = [], repos = [];
-  const mine = ++listing;
+  if (mine < listing) return null;  // a newer one got through the checks above first
+  listing = mine;
   const whole = await walk([dir], (at, entries) => {
     const into = [];
     for (const e of entries) {
