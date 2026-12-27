@@ -3,6 +3,7 @@
 # toolchain once with build/toolchain/linux-libs.sh.
 set -eu
 cd "$(dirname "$0")/.."
+[ -n "${PAPERVIEW_LOCKED:-}" ] || exec build/locked.sh build/build-linux.sh "$@"
 w="$HOME/.local/paperview-linux"; lib=/usr/lib/paperview-blood
 export PATH="$HOME/.local/llvm21/bin:$HOME/.blood/bin:$PATH" BLOOD_CC="$w/cc"
 version=$(sed -n 's/^pub const VERSION: str = "\(.*\)"$/\1/p' app/news.blood)

@@ -2,6 +2,7 @@
 # Builds dist/Paperview.exe. Set up the toolchain once with build/toolchain/windows-sdk.sh.
 set -eu
 cd "$(dirname "$0")/.."
+[ -n "${PAPERVIEW_LOCKED:-}" ] || exec build/locked.sh build/build-win.sh "$@"
 export PATH="$HOME/.local/llvm21/bin:$HOME/.blood/bin:$PATH"
 export BLOOD_CC="$HOME/.local/blood-win/bin/clang"
 mkdir -p dist
