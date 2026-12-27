@@ -25,7 +25,7 @@ Of a very large file, only the start shows: 100 MB of text or code, 5 MB of Mark
 
 ## Finding files
 
-Ctrl+P, Ctrl+O or the magnifier opens the search. Before you type, it lists the files and folders you opened last.
+Ctrl+O, or a click on the panel in the middle of the top bar, opens the search. Before you type, it lists the files and folders you opened last.
 
 - **By name.** Type a few letters of a file or folder. Files come from the open folder. Folders can be anywhere in your home folder, or near a folder you've opened before, in WSL too.
 - **By path.** Type a Windows path such as `C:\Users\me`, or a Linux one such as `/home/me` or `~`. The list shows what's in there. Tab goes into the folder you're on.
@@ -141,7 +141,7 @@ Added pages bring their links and form fields, but not their PDF's bookmarks. A 
 
 **Save** (Ctrl+S) writes a copy named `name (signed)` where you choose. The original stays as it was.
 
-**Export PDF** works on documents, slides, the sheet you're on, pictures, text and web pages. **Print** is Ctrl+Shift+P. Both are behind the three dots.
+**Export PDF** works on documents, slides, the sheet you're on, pictures, text and web pages. It's Ctrl+Shift+S, and **Print** is Ctrl+P. Both are behind the three dots.
 
 Ctrl+R turns a picture or PDF, and saving then keeps the turn.
 

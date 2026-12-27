@@ -88,8 +88,8 @@ pub enum Ask { PlayPause, By { seconds: f64 }, To { seconds: f64 }, Faster, Slow
 @derive(Eq)
 pub enum Msg {
     Click { row: u64 }
-    Next
-    Previous
+    Arrow { right: bool }
+    StepFile { forward: bool }
     Pick { folder: bool }
     Reveal
     Sidebar
@@ -282,7 +282,7 @@ pub enum Msg {
     Hover { x: f32, y: f32 }
     Turn { right: bool }
     /// Edits text, or exports anything else as a PDF.
-    EditOrExport
+    EditAsk
     Export
     PadLoad
     PadKeep
@@ -516,6 +516,8 @@ pub struct State {
     pub thumb_from: f32 = 0.0
     /// The keyboard is on the list, on this row.
     pub side_focus: bool = false
+    /// A text box has the keyboard, so letters and the keys that edit text are its own.
+    pub boxed: bool = false
     pub side_on: str = ""
     pub side_next: str = ""
     pub pins: Vec<str> = []
@@ -799,24 +801,24 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.side_on = s.tree.rows[row].path.clone()
             on(mut s, .SideGo, mut cmds)
         }
-        .Next => {
-            if s.side_focus && side_fold(mut s, true) { return }
-            if s.table.is_some() { slide(mut s, 80.0, 0.0); return }
-            if s.playing.is_none() && too_wide(s) { s.scroll_x += 80.0; settle(mut s); return }
-            if s.playing.is_some() { s.todo.push(.Player { ask: .By { seconds: 5.0 } }); return }
-            if beside(s.tree, s.path, true) is .Some(p) {
-                s.backward = false
-                s.side_on = p.clone()
-                s.todo.push(.OpenPath { path: p, how: How { step: true, quiet: true } })
+        .Arrow { right } => {
+            if s.side_focus { let _ = side_fold(mut s, right); return }
+            let by: f32 = if right { 80.0 } else { -80.0 }
+            if s.table.is_some() { slide(mut s, by, 0.0) }
+            else if s.playing.is_some() { s.todo.push(.Player { ask: .By { seconds: if right { 5.0 } else { -5.0 } } }) }
+            else if too_wide(s) { s.scroll_x += by; settle(mut s) }
+            // Going through photos is the point of the arrows. Anywhere else a slip would leave the file.
+            else if s.what == .Picture { on(mut s, .StepFile { forward: right }, mut cmds) }
+            else if s.leaves.len() > 1 {
+                let i = middle_page(s)
+                if right && i + 1 < s.leaves.len() { i += 1 } else if !right && i > 0 { i -= 1 }
+                s.scroll = top_of(s, i) - rim(s)
+                settle(mut s)
             }
         }
-        .Previous => {
-            if s.side_focus && side_fold(mut s, false) { return }
-            if s.table.is_some() { slide(mut s, -80.0, 0.0); return }
-            if s.playing.is_none() && too_wide(s) { s.scroll_x -= 80.0; settle(mut s); return }
-            if s.playing.is_some() { s.todo.push(.Player { ask: .By { seconds: -5.0 } }); return }
-            if beside(s.tree, s.path, false) is .Some(p) {
-                s.backward = true
+        .StepFile { forward } => {
+            if beside(s.tree, s.path, forward) is .Some(p) {
+                s.backward = !forward
                 s.side_on = p.clone()
                 s.todo.push(.OpenPath { path: p, how: How { step: true, quiet: true } })
             }
@@ -884,6 +886,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Back => { if s.past.try_pop() is .Some(p) { s.ahead.push(stop_of(s)); go_stop(mut s, p) } }
         .Forward => { if s.ahead.try_pop() is .Some(p) { s.past.push(stop_of(s)); go_stop(mut s, p) } }
         .LastFile => { if s.recent.len() > 1 { s.todo.push(.OpenPath { path: s.recent[1].clone() }) } }
+        // The file behind a folder isn't in sight, so this only leaves the folder.
+        .CloseFile if s.folder.is_some() => { if s.path != "" { s.folder = .None } }
         .CloseFile => { if s.changed { s.over = .Leave(.Close) } else if s.path != "" { s.todo.push(.CloseFile) } }
         .Reload => { if s.path != "" && !s.changed { let paging = pages_shown(s); s.todo.push(.Reload); if paging { s.todo.push(.Pages) } } }
         .CheckDisk => { if s.path != "" && !s.changed && s.edit.is_none() && s.playing.is_none() { s.todo.push(.CheckDisk) } }
@@ -1084,7 +1088,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             else if inside(s) { if std.mem.take(mut s.quick) is .Some(q) { q.inside = .None; s.quick = .Some(move q) } }
             else if s.quick.is_some() { s.quick = .None }
             else if s.sheet is .Keys { .. } { on(mut s, .Keys, mut cmds) }
-            else if s.info { s.info = false }
+            else if s.info && info_room(s) == 0.0 && s.find.is_none() { s.info = false }
             else if s.side_over { s.side_over = false }
             else if s.sheet != .None { s.sheet = .None }
             else if s.compare.is_some() { end_compare(mut s) }
@@ -1101,6 +1105,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             else if s.aloud.is_some() { s.aloud = .None }
             else if s.edit is .Some(d) && d.e.others.len() > 0 { if std.mem.take(mut s.edit) is .Some(x) { x.e.one_caret(); s.edit = .Some(move x) } }
             else if s.find.is_some() { on(mut s, .FindClose, mut cmds) }
+            else if s.info { s.info = false }
             else if s.table is .Some(t) && s.compare.is_none() {
                 if t.row.is_some() { s.todo.push(.Cells { ask: .RowShut }) }
                 else if t.sel.is_some() { if std.mem.take(mut s.table) is .Some(x) { x.sel = .None; x.said_for = .None; s.table = .Some(move x) } }
@@ -1119,6 +1124,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if presenting(s) { return }
             if (s.doc.pages.is_empty() || (s.what == .Picture)) && s.web.is_none() && s.table.is_none() { return }
             if s.find is .None { s.find = .Some(Find {}) }
+            into_box(mut s)
             cmds.focus(find_field())
         }
         .FindText { text } => {
@@ -1312,7 +1318,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             } }
         }
         .Rest => { if in_cinema(s) { s.screen = .Cinema { stirred: false } } }
-        .EditOrExport => on(mut s, if (s.what == .Text) { Msg.EditToggle } else { .Export }, mut cmds)
+        .EditAsk => { if s.edit.is_some() || can_edit(s) { on(mut s, .EditToggle, mut cmds) } else if s.path != "" && s.folder.is_none() { s.toast = "This kind of file can't be edited." } }
         .Export => { if s.doc.pages.len() > 0 || s.table.is_some() || s.web.is_some() { s.todo.push(.Export) } }
         .InfoGo { index } => {
             if index >= s.facts.outline.len() { return }
@@ -1347,12 +1353,14 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let text = if date { s.today.clone() } else { "Text" }
             add_stamp(mut s, .Text { text: text, size: TEXT_SIZE, rgb: INKS[0] }, 60.0, 16.0, page.Picture { w: 0, h: 0, rgba: [] })
             if s.tool is .Sign(_) { s.tool = .Ready }
+            into_box(mut s)
             cmds.focus(dock_field("t"))
         }
         .AddNote => {
             if !s.signable || (s.what == .Picture) || (s.what == .Word) || (s.what == .Slides) { return }
             add_stamp(mut s, .Note { text: "" }, pdfsave.NOTE_SIDE, pdfsave.NOTE_SIDE, page.Picture { w: 0, h: 0, rgba: [] })
             if s.tool is .Sign(_) { s.tool = .Ready }
+            into_box(mut s)
             cmds.focus(dock_field("t"))
         }
         .Highlight => {
@@ -1556,6 +1564,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .GoPageAsk => {
             if s.leaves.len() < 2 || s.what == .Text || presenting(s) { return }
             s.paging = .Some("")
+            into_box(mut s)
             cmds.focus(dock_field("page"))
         }
         .GoPageText { text } => s.paging = .Some(text.clone())
@@ -1772,6 +1781,9 @@ pub fn take_leave(mut s: State) -> Option<Next> { if !(s.over is .Leave(_)) { re
 pub fn leaving(s: State) -> Option<Next> { match s.over { .Leave(n) => .Some(n.clone()), _ => .None } }
 
 /// What the keyboard is on: the list's row or the card. And whether it's a folder.
+/// The keyboard goes to a box, and no longer to the list.
+fn into_box(mut s: State) { s.side_focus = false; s.boxed = true }
+
 pub fn thing_on(s: State) -> Option<(str, bool)> {
     if s.side_focus { return match side_row(s) { .Some(i) => .Some((s.tree.rows[i].path.clone(), s.tree.rows[i].is_dir)), .None => .None } }
     let .Some(f) = s.folder else { return .None }

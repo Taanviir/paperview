@@ -13,7 +13,7 @@ It's one 12 MB program without a browser inside. Web pages and emails are the ex
 ## What it does
 
 - Opens .docx, .pdf, .pptx, .xlsx, .xls, .ods, .csv, pictures (iPhone photos too), videos, music, emails, zip files, Markdown and web pages. Any other text file opens too, with its code coloured.
-- Finds files and folders by name, and words inside files, from one search (Ctrl+P). It searches folders in WSL too.
+- Finds files and folders by name, and words inside files, from one search (Ctrl+O). It searches folders in WSL too.
 - Shows a file when you press Space on it in File Explorer on Windows, if you switch that on.
 - Works with spreadsheets as you read them: only the rows with a value, the sum of a selection, and where a total comes from.
 - Adds a signature, text or a date to a document, and saves a signed copy. PDFs also take highlights and notes that other PDF readers show.

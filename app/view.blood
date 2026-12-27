@@ -578,16 +578,16 @@ priv fn two_viewers(s: State, c: Compare, mut v: ui.View<Msg>, l: Look) {
 }
 
 /// By what they're for. A name with no keys starts a group.
-priv const KEYS: [(str, str); 50] = [
+priv const KEYS: [(str, str); 52] = [
     ("", "Finding"),
-    ("Ctrl+P", "Search files and folders, and inside files"),
+    ("Ctrl+O", "Search files and folders, and inside files"),
     ("Ctrl+F", "Find in the file, and replace while editing"),
     ("F3, Shift+F3", "Next and previous match"),
     ("", "Getting around"),
-    ("← →", "Previous and next file"),
+    ("Alt+↑ Alt+↓", "Previous and next file"),
     ("Alt+← Alt+→", "Back and forward"),
     ("Ctrl+Tab", "The last two files, in turn"),
-    ("Alt+↑", "Up a folder"),
+    ("Alt+↑", "Up a folder, while browsing one"),
     ("Ctrl+G", "Browse the folder, or back to the file"),
     ("Ctrl+Shift+O", "Open the folder you're browsing in the sidebar"),
     ("Ctrl+B", "Sidebar"),
@@ -599,6 +599,7 @@ priv const KEYS: [(str, str); 50] = [
     ("Ctrl+↑ Ctrl+↓", "Faster and slower, videos too"),
     ("Ctrl+= Ctrl+-", "Zoom"),
     ("Ctrl+0, Ctrl+1", "Fit to the window, and actual size"),
+    ("← →", "Previous and next page, or picture"),
     ("Ctrl+Shift+G", "Go to page"),
     ("Ctrl+R, Ctrl+Shift+R", "Turn a picture or PDF, or the selected pages"),
     ("Shift+F5, F11", "Present, and full screen"),
@@ -608,10 +609,11 @@ priv const KEYS: [(str, str); 50] = [
     ("Ctrl+I", "Details"),
     ("F, M, C", "Videos: full screen, mute, subtitles"),
     ("", "Changing files"),
-    ("Ctrl+E", "Edit a text file, or export a document as PDF"),
+    ("Ctrl+E", "Edit a text file"),
     ("Ctrl+S", "Save"),
     ("Ctrl+Z", "Undo"),
-    ("Ctrl+Shift+P", "Print"),
+    ("Ctrl+P", "Print"),
+    ("Ctrl+Shift+S", "Export as PDF"),
     ("Ctrl+Shift+V", "A web page, or its code"),
     ("Ctrl+D", "Editing: a cursor at the next same word"),
     ("Alt+↑ Alt+↓", "Editing: move the line"),
@@ -1083,8 +1085,8 @@ fn side_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Up, ui.Mods {}, .SideMove { by: -1 })
     v.key(.Home, ui.Mods {}, .SideMove { by: -100000 })
     v.key(.End, ui.Mods {}, .SideMove { by: 100000 })
-    v.key(.Right, ui.Mods {}, .Next)
-    v.key(.Left, ui.Mods {}, .Previous)
+    v.key(.Right, ui.Mods {}, .Arrow { right: true })
+    v.key(.Left, ui.Mods {}, .Arrow { right: false })
     v.key(.Space, ui.Mods {}, .SideToggle)
     v.key(.Up, ui.Mods { shift: true }, .SideRun { by: -1 })
     v.key(.Down, ui.Mods { shift: true }, .SideRun { by: 1 })
@@ -1276,7 +1278,25 @@ priv fn top_keys(s: State, mut v: ui.View<Msg>) {
     }
 }
 
+/// Plus is on the same key as = with Shift, or on one of its own.
+fn zoom_keys(mut v: ui.View<Msg>) {
+    let plus: [u32; 2] = ['=', '+']
+    for shift in [false, true] { for ch in plus { v.key(.Char { ch: ch }, ui.Mods { cmd: true, shift: shift }, .ZoomIn) } }
+    v.key(.Char { ch: '-' }, ui.Mods { cmd: true }, .ZoomOut)
+}
+
+/// With the settings or the shortcuts open, nothing reaches the file behind them.
+priv fn sheet_keys(s: State, mut v: ui.View<Msg>) {
+    let ctrl = ui.Mods { cmd: true }
+    v.key(.Escape, ui.Mods {}, .Escape)
+    v.key(.Char { ch: ',' }, ctrl, .Settings)
+    v.key(.F { n: 1 }, ui.Mods {}, .Keys)
+    v.key(.Char { ch: 'o' }, ctrl, .PanelOpen)
+    if s.linux { v.key(.Char { ch: 'q' }, ctrl, .Close) }
+}
+
 priv fn app_keys(s: State, mut v: ui.View<Msg>) {
+    if s.sheet != .None && s.quick.is_none() { sheet_keys(s, mut v); return }
     if pages_shown(s) && s.quick.is_none() { pages_keys(s, mut v); return }
     let ctrl = ui.Mods { cmd: true }
     let both = ui.Mods { cmd: true, shift: true }
@@ -1284,6 +1304,7 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'o' }, ctrl, .PanelOpen)
     if s.folder is .Some(f) { v.key(.Char { ch: 'o' }, both, .OpenHere { dir: f.dir.clone() }) }
     v.key(.Char { ch: 'f' }, both, .QuickOpen)
+    v.key(.Char { ch: 's' }, both, .Export)
     v.key(.Char { ch: 'n' }, both, .NewFolderAsk)
     v.key(.Char { ch: 'g' }, both, .GoPageAsk)
     v.key(.Char { ch: 'h' }, ctrl, .HideOn { name: false })
@@ -1296,18 +1317,17 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'e' }, both, .Reveal)
     v.key(.Char { ch: '0' }, ctrl, .Fit)
     v.key(.Char { ch: '1' }, ctrl, .Actual)
-    v.key(.Char { ch: '=' }, ctrl, .ZoomIn)
-    v.key(.Char { ch: '-' }, ctrl, .ZoomOut)
+    zoom_keys(mut v)
     v.key(.Up, ctrl, .Player { ask: .Faster })
     v.key(.Down, ctrl, .Player { ask: .Slower })
     v.key(.PageDown, ctrl, .TabStep { forward: true })
     v.key(.PageUp, ctrl, .TabStep { forward: false })
     v.key(.Char { ch: 'f' }, ctrl, .FindOpen)
-    v.key(.Char { ch: 'e' }, ctrl, .EditOrExport)
+    v.key(.Char { ch: 'e' }, ctrl, .EditAsk)
     if s.edit.is_none() { v.key(.Char { ch: 'r' }, ctrl, .Turn { right: true }); v.key(.Char { ch: 'r' }, both, .Turn { right: false }) }
     v.key(.Char { ch: 'g' }, ctrl, .Browse)
     // These come before the editor's own keys, so what it uses is left out while it's open.
-    if s.edit.is_none() { v.key(.Char { ch: 'd' }, ctrl, .CompareWith); v.key(.Up, ui.Mods { opt: true }, .BrowseUp) }
+    if s.edit.is_none() { v.key(.Char { ch: 'd' }, ctrl, .CompareWith); if s.folder.is_some() { v.key(.Up, ui.Mods { opt: true }, .BrowseUp) } else { for (key, on) in [(ui.KeyIn.Up, false), (ui.KeyIn.Down, true)] { v.key(key, ui.Mods { opt: true }, .StepFile { forward: on }) } } }
     v.key(.Char { ch: 'w' }, ctrl, .CloseFile)
     if s.linux {
         v.key(.Char { ch: 'q' }, ctrl, .Close)
@@ -1321,12 +1341,12 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.F { n: n }, ui.Mods {}, plain.clone())
         v.key(.F { n: n }, ui.Mods { shift: true }, shifted.clone())
     }
-    if (s.folder.is_some() || s.side_focus) && !over(s) {
+    if (s.folder.is_some() || s.side_focus) && !over(s) && !s.boxed {
         v.key(.Char { ch: 'x' }, ctrl, .CutOn)
         v.key(.Char { ch: 'v' }, ctrl, .PasteHere)
         if s.quick.is_none() { v.key(.Delete, ui.Mods {}, .DeleteOn); v.key(.F { n: 2 }, ui.Mods {}, .RenameOn) }
     }
-    if s.side_focus && s.quick.is_none() {
+    if s.side_focus && s.quick.is_none() && !s.boxed {
         side_keys(s, mut v)
     } else if s.folder.is_some() && s.quick.is_none() {
         v.key(.Space, ctrl, .CardSelect)
@@ -1343,13 +1363,12 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
     }
     v.key(.Char { ch: 'v' }, both, .Web { ask: .Code })
     v.key(.Char { ch: 's' }, ctrl, .Save)
-    v.key(.Char { ch: 'p' }, both, .Print)
     v.key(.Char { ch: 'u' }, both, .ReadAloud)
-    if !typing(s) { v.key(.Char { ch: 'z' }, ctrl, .Undo) }
+    if !typing(s) && !s.boxed { v.key(.Char { ch: 'z' }, ctrl, .Undo) }
     v.key(.Escape, ui.Mods {}, .Escape)
     v.key(.Enter, ui.Mods {}, .Enter)
+    v.key(.Char { ch: 'p' }, ctrl, .Print)
     // These would take the key from a text box that's being typed in.
-    v.key(.Char { ch: 'p' }, ctrl, .QuickOpen)
     if inside(s) {
         v.key(.Down, ui.Mods {}, .DeepMove { down: true })
         v.key(.Up, ui.Mods {}, .DeepMove { down: false })
@@ -1362,7 +1381,7 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Left, ctrl, .AloudStep { forward: false })
         v.key(.Right, ctrl, .AloudStep { forward: true })
     }
-    if s.playing.is_some() && !over(s) && s.folder.is_none() && !s.side_focus {
+    if s.playing.is_some() && !over(s) && s.folder.is_none() && !s.side_focus && !s.boxed {
         v.key(.Char { ch: 'f' }, ui.Mods {}, .Cinema)
         v.key(.Char { ch: 'm' }, ui.Mods {}, .Player { ask: .Mute })
         v.key(.Char { ch: 'c' }, ui.Mods {}, .Cues)
@@ -1370,9 +1389,17 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
     if presenting(s) {
         for k in [ui.KeyIn.Right, ui.KeyIn.Down, ui.KeyIn.PageDown, ui.KeyIn.Space] { v.key(k, ui.Mods {}, .PresentStep { forward: true }) }
         for k in [ui.KeyIn.Left, ui.KeyIn.Up, ui.KeyIn.PageUp, ui.KeyIn.Backspace] { v.key(k, ui.Mods {}, .PresentStep { forward: false }) }
-    } else if s.side_focus {
+    } else if s.side_focus && !s.boxed {
         v.key(.Char { ch: 'c' }, ctrl, .Copy)
-    } else if !over(s) && s.folder.is_none() && s.edit.is_none() && s.find.is_none() && s.quick.is_none() && s.password.is_none() && !typing(s) {
+    } else if s.boxed {
+        // A box of one line has no use for these.
+        if s.find.is_some() && s.edit.is_none() && s.web.is_none() && s.quick.is_none() {
+            v.key(.PageDown, ui.Mods {}, .PageTurn { down: true })
+            v.key(.PageUp, ui.Mods {}, .PageTurn { down: false })
+            v.key(.Down, ui.Mods {}, .Scroll { dy: 60.0 })
+            v.key(.Up, ui.Mods {}, .Scroll { dy: -60.0 })
+        }
+    } else if !over(s) && s.folder.is_none() && s.edit.is_none() && s.quick.is_none() && s.password.is_none() && !typing(s) {
         v.key(.Char { ch: 'c' }, ctrl, .Copy)
         v.key(.Char { ch: 'a' }, ctrl, .SelectAll)
         v.key(.Delete, ui.Mods {}, .StampRemove)
@@ -1384,8 +1411,8 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
         let reading = match s.table { .Some(t) => t.row.is_some(), .None => false }
         v.key(.Down, ui.Mods {}, if s.pack.is_some() { Msg.PackStep { down: true } } else if reading { .Cells { ask: .RowStep { down: true } } } else { .Scroll { dy: 60.0 } })
         v.key(.Up, ui.Mods {}, if s.pack.is_some() { Msg.PackStep { down: false } } else if reading { .Cells { ask: .RowStep { down: false } } } else { .Scroll { dy: -60.0 } })
-        v.key(.Right, ui.Mods {}, .Next)
-        v.key(.Left, ui.Mods {}, .Previous)
+        v.key(.Right, ui.Mods {}, .Arrow { right: true })
+        v.key(.Left, ui.Mods {}, .Arrow { right: false })
     }
 }
 

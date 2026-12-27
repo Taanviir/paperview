@@ -1008,6 +1008,8 @@ static LRESULT CALLBACK drop_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_P
         return 0;
     }
     if (msg == WM_SYSCHAR && (wp == L'z' || wp == L'Z')) return 0;
+    // Blood's window doesn't tell of the plus and minus beside the digits.
+    if (msg == WM_KEYDOWN && GetKeyState(VK_CONTROL) < 0 && (wp == VK_ADD || wp == VK_SUBTRACT)) wp = wp == VK_ADD ? VK_OEM_PLUS : VK_OEM_MINUS;
     if (msg == WM_KEYDOWN && g_arrows_turned && (wp == VK_LEFT || wp == VK_RIGHT)) wp = wp == VK_LEFT ? VK_RIGHT : VK_LEFT;
     if (msg == WM_NCDESTROY) (void)RemoveWindowSubclass(w, drop_proc, id);
     return DefSubclassProc(w, msg, wp, lp);
