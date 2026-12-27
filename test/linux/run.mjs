@@ -73,7 +73,13 @@ async function check(program) {
 
   let app, main, port, inside, said;
   const running = () => app && app.exitCode === null && app.signalCode === null;
+  async function stop() {
+    if (!running()) return;
+    process.kill(-app.pid, 'SIGKILL');
+    await new Promise((r) => app.once('exit', r));
+  }
   async function start(...args) {
+    await stop();  // one that didn't quit would take this one's file
     said = '';
     port = null;
     app = spawn(program, ['--ozone-platform=headless', '--remote-debugging-port=0', '--inspect=0', ...args], { env, detached: true });
@@ -220,7 +226,7 @@ async function check(program) {
       if (!running()) break;
     }
   }
-  if (running()) process.kill(-app.pid, 'SIGKILL');
+  await stop();
   if (failed) console.log(`Pictures of the window when each failed: ${dir}`);
   else fs.rmSync(dir, { recursive: true, force: true });
   return failed;

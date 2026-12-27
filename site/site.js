@@ -19,7 +19,7 @@ function show(i, focus) {
 tabs.forEach((t, i) => (t.onclick = () => show(i)));
 document.addEventListener('keydown', (e) => {
   const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
-  if (!step || e.ctrlKey || e.altKey || e.metaKey || $('steps').open) return;
+  if (!step || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || $('steps').open) return;
   e.preventDefault();
   show(at + step, document.activeElement.role === 'tab');
 });
@@ -37,7 +37,7 @@ function fitPad() {
   pad.width = width * devicePixelRatio;
   pad.height = height * devicePixelRatio;
   ink.scale(devicePixelRatio, devicePixelRatio);
-  Object.assign(ink, { lineWidth: 2.6, lineCap: 'round', lineJoin: 'round', strokeStyle: '#24418f' });
+  Object.assign(ink, { lineWidth: 2.6, lineCap: 'round', lineJoin: 'round', strokeStyle: '#24418f', fillStyle: '#24418f' });
   signed(false);
 }
 function signed(yes) {
@@ -45,7 +45,16 @@ function signed(yes) {
   $('says').textContent = yes ? 'Signed, ' + new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : 'Sign here';
 }
 const where = (e) => { const r = pad.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
-pad.onpointerdown = (e) => { last = where(e); last.mid = last; pad.setPointerCapture(e.pointerId); };
+pad.onpointerdown = (e) => {
+  if (e.button) return;
+  last = where(e);
+  last.mid = last;
+  pad.setPointerCapture(e.pointerId);
+  ink.beginPath();
+  ink.arc(last.x, last.y, ink.lineWidth / 2, 0, Math.PI * 2);
+  ink.fill();
+  signed(true);
+};
 pad.onpointermove = (e) => {
   if (!last) return;
   for (const p of e.getCoalescedEvents?.() || [e]) {
@@ -56,7 +65,6 @@ pad.onpointermove = (e) => {
     ink.stroke();
     last = { ...now, mid };
   }
-  signed(true);
 };
 pad.onpointerup = pad.onpointercancel = () => (last = null);
 $('clear').onclick = fitPad;
