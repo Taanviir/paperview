@@ -4,7 +4,7 @@
 const { WebContentsView, ipcMain, dialog, app } = require('electron');
 const path = require('path');
 const fs = require('fs/promises');
-const { execFile } = require('child_process');
+const { wslDistros } = require('../wsl.js');
 const { knownFolders, readFolders } = require('./folders.js');
 const { KINDS, ALL_EXTS, kindOf } = require('../renderer/file-types.js');
 
@@ -145,23 +145,6 @@ async function drives() {
     new Promise((r) => setTimeout(() => r(false), 1000)),
   ])));
   return all.filter((_d, i) => there[i]);
-}
-
-// Installed WSL distributions from the registry, so none has to start just to be listed.
-// The default one comes first; Docker Desktop's own ones are left out.
-function wslDistros() {
-  if (process.platform !== 'win32') return Promise.resolve([]);
-  const key = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss';
-  return new Promise((resolve) => execFile('reg.exe', ['query', key, '/s'], { windowsHide: true }, (err, out) => {
-    if (err) return resolve([]);
-    const value = (block, name) => new RegExp(`^\\s+${name}\\s+REG_\\w+\\s+(.*)$`, 'm').exec(block)?.[1].trim();
-    const blocks = out.split(/\r?\n(?=HKEY_)/);
-    const fallback = blocks.map((b) => value(b, 'DefaultDistribution')).find(Boolean);
-    const distros = blocks
-      .map((b) => ({ name: value(b, 'DistributionName'), uid: parseInt(value(b, 'DefaultUid') ?? '0x3e8', 16), first: Boolean(fallback && b.includes(fallback)) }))
-      .filter((d) => d.name && !d.name.startsWith('docker-desktop'));
-    resolve(distros.sort((x, y) => y.first - x.first));
-  }));
 }
 
 // The home folder of a distribution's default user, as a Linux path. Reading /etc/passwd

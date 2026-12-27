@@ -3,6 +3,10 @@
 const { execFile } = require('child_process');
 const path = require('path');
 
+// Windows looks for a program in the current folder first, which can be a document's, so its own
+// are started by their full path.
+const system = (name) => path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', name);
+
 const WSL = /^\\\\wsl(?:\.localhost|\$)\\([^\\]+)(\\.*)?$/i;
 
 // The distribution a folder is in and its path there, or null for a folder anywhere else.
@@ -24,8 +28,21 @@ function run(file, args, { vars = {}, input, ...options } = {}) {
 // The same for a program inside WSL, in the folder `where` from inWsl. No shell reads the arguments.
 function runInWsl(where, program, args, { vars = {}, ...options } = {}) {
   const pass = [process.env.WSLENV, ...Object.keys(vars).map((k) => k + '/u')].filter(Boolean).join(':');
-  const wsl = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'wsl.exe');
-  return run(wsl, ['-d', where.distro, '--cd', where.path, '-e', program, ...args], { ...options, vars: { ...vars, WSLENV: pass } });
+  return run(system('wsl.exe'), ['-d', where.distro, '--cd', where.path, '-e', program, ...args], { ...options, vars: { ...vars, WSLENV: pass } });
+}
+
+// The distributions there are, from the registry, so none has to start just to be listed and wsl.exe doesn't
+// offer to install one. The default one comes first; Docker Desktop's own ones are left out.
+async function wslDistros() {
+  if (process.platform !== 'win32') return [];
+  const out = await run(system('reg.exe'), ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss', '/s']).catch(() => '');
+  const value = (block, name) => new RegExp(`^\\s+${name}\\s+REG_\\w+\\s+(.*)$`, 'm').exec(block)?.[1].trim();
+  const blocks = out.toString().split(/\r?\n(?=HKEY_)/);
+  const fallback = blocks.map((b) => value(b, 'DefaultDistribution')).find(Boolean);
+  return blocks
+    .map((b) => ({ name: value(b, 'DistributionName'), uid: parseInt(value(b, 'DefaultUid') ?? '0x3e8', 16), first: Boolean(fallback && b.includes(fallback)) }))
+    .filter((d) => d.name && !d.name.startsWith('docker-desktop'))
+    .sort((x, y) => y.first - x.first);
 }
 
 // When each file under a WSL folder was last changed: Windows path -> ms. Folders skipped here
@@ -65,4 +82,4 @@ async function holdingInWsl(files, text) {
   return new Set(out.flatMap((o) => o.toString().split('\0')).map((p) => byPath.get(p)).filter(Boolean));
 }
 
-module.exports = { inWsl, run, runInWsl, timesInWsl, holdingInWsl };
+module.exports = { system, inWsl, run, runInWsl, wslDistros, timesInWsl, holdingInWsl };

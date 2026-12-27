@@ -5,9 +5,8 @@
 const fs = require('fs/promises');
 const os = require('os');
 const path = require('path');
-const { run, runInWsl } = require('../wsl.js');
+const { system, runInWsl, wslDistros } = require('../wsl.js');
 
-const system = (name) => path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', name);
 const isDir = (p) => fs.stat(p).then((st) => st.isDirectory(), () => false);
 const textOf = (p) => fs.readFile(p, 'utf8').catch((e) => { if (e.code === 'ENOENT') return ''; throw e; });
 // Written in place, which keeps who may read a file, and the link it may be.
@@ -18,12 +17,6 @@ async function put(file, text) {
 const json = (value) => JSON.stringify(value, null, 2) + '\n';
 
 // ---------- where they are ----------
-
-// From the registry, as wsl.exe offers to install WSL where there is none.
-async function distros() {
-  const out = await run(system('reg.exe'), ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss', '/s', '/v', 'DistributionName']).catch(() => '');
-  return [...out.toString().matchAll(/DistributionName\s+REG_SZ\s+(.+?)\r?$/gm)].map((m) => m[1]).filter((name) => !name.startsWith('docker-desktop'));
-}
 
 // Where each keeps its things: a variable of its own can say so, and it's under the home folder otherwise.
 // proof: a folder in there that only the agent itself makes.
@@ -41,7 +34,7 @@ async function agentsHere() {
     const dir = process.env[variable] || path.join(os.homedir(), usual);
     return await isDir(path.join(dir, proof)) ? [{ agent, dir }] : [];
   });
-  const inside = (await distros()).map(async (distro) => {
+  const inside = (await wslDistros()).map(async ({ name: distro }) => {
     const out = await runInWsl({ distro, path: '/' }, 'sh', ['-lc', LOOK]).catch(() => '');
     return [...out.toString().matchAll(/^found (\w+) (\/.*)$/gm)].map(([, agent, dir]) => ({ agent, distro, dir: `\\\\wsl.localhost\\${distro}${dir.replaceAll('/', '\\')}` }));
   });
