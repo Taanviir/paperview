@@ -200,3 +200,33 @@ test "counting rows agrees with setting them" {
         }
     }
 }
+
+/// A small font made for the tests of `font`, as hex.
+priv const SMALL_FONT: str = "01000401000101011054696e79546573742d4974616c69630001010119f81c02f81d037f0c028b8bf856f95005e70f93f74112f0110003010106161f666c65787954696e792054657374204974616c696354696e7920546573740000000001002200ab0187000501010405132640ef160e0eb3959f12a9b313c0bd8b15200a0ec7bd8b15f824f950fc24068bfb5c15efbd050e8b8b15959fa9b3bdc7d10c2290909090909090909090940c250ef7c014f8881593130001010109f824f950fc24060b"
+
+test "a font a document has in one style stands in for its others" {
+    provide { FontFiles.None } {
+        let b = Book.new(font.Library.new())
+        for name in ["Other", "Foo"] { let _ = try b.add(name, false, false, std.text.from_hex(SMALL_FONT) ?? []) }
+        let own = b.pick("Foo", false, false)
+        let wide = [0.0f64; 4]
+        for (k, bold, italic) in [(0u64, false, false), (1, true, false), (2, false, true), (3, true, true)] {
+            let at = b.pick("Foo", bold, italic)
+            assert (at == own) == (k == 0) && b.pick("Foo", bold, italic) == at
+            assert b.fonts()[at.to_u64()] is .Data { .. }
+            let p = Para {}
+            p.text("AAAA", Style { family: "Foo", size: 100.0, bold, italic })
+            wide[k] = set(p, 1000.0, mut b).lines[0].width
+        }
+        assert b.missing.is_empty() && wide[1] > wide[0] && wide[2] == wide[0] && wide[3] == wide[1]
+        assert b.pick("Bar", true, false) == 0 && b.missing == ["Bar"]
+    }
+}
+
+test "a font a document has only in bold is not made bolder" {
+    provide { FontFiles.None } {
+        let b = Book.new(font.Library.new())
+        for name in ["Other", "Foo"] { let _ = try b.add(name, true, false, std.text.from_hex(SMALL_FONT) ?? []) }
+        assert b.pick("Foo", false, false) == b.pick("Foo", true, false) && b.pick("Foo", true, false) == 1 && b.missing.is_empty()
+    }
+}

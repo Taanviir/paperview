@@ -44,6 +44,8 @@ pub struct Book {
     priv library: font.Library
     priv faces: Vec<Loaded> = []
     priv names: Map<str, u32> = Map.new<str, u32>()
+    /// The faces added with `Book.add`, by the same names.
+    priv carried: Map<str, u32> = Map.new<str, u32>()
     /// Families asked for that aren't on this computer, so that others stand in for them.
     pub missing: Vec<str> = []
     /// The face for a character its own font lacks.
@@ -84,6 +86,7 @@ pub fn Book.add(mut b: Book, family: str, bold: bool, italic: bool, move data: V
     let face = font.Face.parse(move data, 0)?
     let at = push_face(mut b, .Some(move face), "", 0, false, false, move source)
     b.names.insert(name_of(family, bold, italic), at)
+    b.carried.insert(name_of(family, bold, italic), at)
 }
 
 priv fn name_of(family: str, bold: bool, italic: bool) -> str { "${if bold { "B" } else { "b" }}${if italic { "I" } else { "i" }}$family" }
@@ -93,6 +96,18 @@ priv fn name_of(family: str, bold: bool, italic: bool) -> str { "${if bold { "B"
 pub fn Book.pick(mut b: Book, family: str, bold: bool, italic: bool) -> u32 needs { FontFiles } {
     let name = name_of(family, bold, italic)
     if b.names.lookup_str(name) is .Some(at) { return at }
+    if !b.library.has(family) {
+        for (own_bold, own_italic) in [(bold, !italic), (!bold, italic), (!bold, !italic)] {
+            let .Some(own) = b.carried.lookup_str(name_of(family, own_bold, own_italic)) else { continue }
+            let i = own.to_u64()
+            let fake_bold = bold && !own_bold
+            let fake_italic = italic && !own_italic
+            let source = b.faces[i].source.clone()
+            let at = if (fake_bold || fake_italic) && b.faces.len() < MAX_FACES { restyled(mut b, i, fake_bold, fake_italic, move source) } else { own }
+            b.names.insert(move name, at)
+            return at
+        }
+    }
     if family != "" && family != "sans-serif" && family != "serif" && family != "monospace" && b.missing.len() < 50 && !b.missing.contains(family) && !b.library.has(family) { b.missing.push(family.clone()) }
     let at: Option<u32> = .None
     for want in [family.clone(), "sans-serif", "monospace"] {
@@ -104,6 +119,15 @@ pub fn Book.pick(mut b: Book, family: str, bold: bool, italic: bool) -> u32 need
     let found = if at is .Some(x) { x } else { any_face(mut b) }
     b.names.insert(move name, found)
     found
+}
+
+/// The number of a face that draws like face `i`, made bold or slanted.
+priv fn restyled(mut b: Book, i: u64, fake_bold: bool, fake_italic: bool, move source: page.FontSource) -> u32 {
+    let at = b.faces.len().to_u32()
+    b.painter.set_like(at, i.to_u32(), fake_bold, fake_italic)
+    let l = b.faces[i].clone()
+    b.faces.push(Loaded { good: true, path: l.path.clone(), index: l.index, fake_bold, fake_italic, source: move source, ascent: l.ascent, descent: l.descent, gap: l.gap, pages: Vec.filled<u32>(4352, 0), cells: [] })
+    at
 }
 
 /// With no font to be had, text still takes up room.
@@ -122,10 +146,7 @@ priv fn load(mut b: Book, family: str, bold: bool, italic: bool, path: str, inde
     // The same file in another faked style.
     for i in 0..b.faces.len() {
         if b.faces[i].path != path || b.faces[i].index != index || !b.faces[i].good { continue }
-        let at = b.faces.len().to_u32()
-        b.painter.set_like(at, i.to_u32(), fake_bold, fake_italic)
-        let l = b.faces[i].clone()
-        b.faces.push(Loaded { good: true, path: path.clone(), index, fake_bold, fake_italic, source: .Named { family: family.clone(), bold, italic }, ascent: l.ascent, descent: l.descent, gap: l.gap, pages: Vec.filled<u32>(4352, 0), cells: [] })
+        let at = restyled(mut b, i, fake_bold, fake_italic, .Named { family: family.clone(), bold, italic })
         return .Some(at)
     }
     let data = FontFiles.read(path) catch { Unreadable { .. } => [] }

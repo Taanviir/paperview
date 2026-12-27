@@ -28,6 +28,9 @@ priv fn offset16(d: [u8], base: u64, field: u64) -> u64 {
     if o == 0 { 0 } else { base + o.to_u64() }
 }
 
+/// More than any real font has.
+priv const MAX_LOOKUPS: u64 = 4096
+
 /// The lookup indices of one feature, for the first of `scripts` the table has, or the default.
 priv fn feature_lookups(d: [u8], t: Table, scripts: [u32], feature: u32) -> Vec<u32> {
     let out: Vec<u32> = []
@@ -45,7 +48,10 @@ priv fn feature_lookups(d: [u8], t: Table, scripts: [u32], feature: u32) -> Vec<
         let row = features + 2 + k.to_u64() * 6
         if u32_at(d, row) != feature { continue }
         let f = offset16(d, features, 2 + k.to_u64() * 6 + 4)
-        for j in 0..u16_at(d, f + 2).to_u64() { out.push(u16_at(d, f + 4 + j * 2)) }
+        for j in 0..u16_at(d, f + 2).to_u64() {
+            if out.len() >= MAX_LOOKUPS { return out }
+            out.push(u16_at(d, f + 4 + j * 2))
+        }
     }
     out
 }

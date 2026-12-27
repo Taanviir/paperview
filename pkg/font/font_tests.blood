@@ -179,3 +179,49 @@ test "a family counts as there by its own name only" {
     enter(mut l, Entry { path: "a", index: 0, bold: false, italic: false, weight: 400 }, ["Arial"])
     assert l.has("Arial") && l.has("Arial Bold") && l.has("ArialMT") && !l.has("Helvetica") && !l.has("Aptos")
 }
+
+/// The tiny font with another table for placing glyphs.
+priv fn placing(gpos: [u8]) -> Vec<u8> {
+    let d = std.text.from_hex(TINY_TTF) ?? []
+    let row = std.bytes.find(d, 0, d.len(), b"GPOS")
+    for (field, n) in [(8u64, d.len()), (12, gpos.len())] {
+        for i in 0..4u64 { d[row + field + i] = (n >> (24 - i * 8) & 255).to_u8() }
+    }
+    for b in gpos { d.push(b) }
+    d
+}
+
+priv fn hex16(n: u64) -> str {
+    let digits = "0123456789abcdef"
+    let s = ""
+    for shift in [12u64, 8, 4, 0] { let k = n >> shift & 15; s.push(digits[k..k + 1]) }
+    s
+}
+
+test "a feature that claims more lookups than a font can have is cut short" {
+    // The language and its feature end the table, so nearly all they claim is past it.
+    for features in ["0064", "ffff"] {
+        let gpos = std.text.from_hex("00010000000a0016000000016c61746e00080010000000016b65726e00080000ffff0000ffff$features") ?? []
+        assert gpos.len() == 40
+        let f = Face.parse(placing(gpos), 0)?
+        assert f.layout.kern_lookups.len() <= 4096
+    }
+}
+
+test "a glyph moved again and again by its font does not trap" {
+    // Three lookups that each run the next 64 times, and one that widens the A as much as it can.
+    let runs = ""
+    for next in 1u64..4 {
+        let actions = ""
+        for _ in 0u64..64 { actions.push("0000${hex16(next)}") }
+        runs.push("0007000000010008000300010040${hex16(8 + 256)}${actions}000100010002")
+    }
+    let size: u64 = 8 + 8 + 256 + 6
+    let list = "0004"
+    for i in 0u64..4 { list.push(hex16(10 + i * size)) }
+    let head = "00010000000a001e002e000144464c540008000400000000ffff0001000000016b65726e00080000000100000000"
+    let gpos = std.text.from_hex("$head$list${runs}00010000000100080001000800047fff000100010002") ?? []
+    let f = Face.parse(placing(gpos), 0)?
+    let run = shape_with(f, "A", false, Options { kerning: true })
+    assert run.len() == 1 && run[0].advance != f.advance(2)
+}
