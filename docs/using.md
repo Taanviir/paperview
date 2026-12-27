@@ -103,7 +103,7 @@ Two workbooks show the same sheet side by side, starting with the first one that
 
 ## Earlier versions of a file
 
-Switch on **File history** in Settings (Ctrl+,) and Paperview keeps earlier versions of your documents. It's off until you do. Then **Earlier versions** behind the three dots shows the open file beside the version before, with what changed marked. The date in the bar at the bottom lists the others.
+Switch on **File history** in Settings (Ctrl+,) and Paperview keeps earlier versions of your documents. It's off until you do. Then **Earlier versions** in the ... menu shows the open file beside the version before, with what changed marked. The date in the bar at the bottom lists the others.
 
 - **Restore** makes the file that version again. The one it replaces is kept first, so you can go back.
 - The bin deletes the earlier versions of this file and leaves the file.
@@ -114,10 +114,10 @@ Switch on **File history** in Settings (Ctrl+,) and Paperview keeps earlier vers
 
 ## Signing and marking up
 
-The pen at the top opens the tools.
+Pick **Add signature**, **Add text** or **Add today's date** in the ... menu. The other tools are then in a bar at the bottom. While something you added is selected, the bar shows what you can change about it.
 
 - **Sign.** Draw your signature or load a picture of it. **Keep for next time** saves it on this PC, up to eight of them.
-- **Text** and **Date** add words. The bar at the bottom changes the text, its size and its colour.
+- **Text** and **Date** add words. The bar changes the text, its size and its colour.
 - **Note** and **Highlight** are for PDFs. Other PDF readers show them too. You can also select text and right-click it to highlight.
 
 Drag anything you added to move it, and drag a signature's corner to resize it. **On every page** copies a signature or text to the other pages. Delete removes it.
@@ -141,7 +141,7 @@ Added pages bring their links and form fields, but not their PDF's bookmarks. A 
 
 **Save** (Ctrl+S) writes a copy named `name (signed)` where you choose. The original stays as it was.
 
-**Export PDF** works on documents, slides, the sheet you're on, pictures, text and web pages. It's Ctrl+Shift+S, and **Print** is Ctrl+P. Both are behind the three dots.
+**Export PDF** works on documents, slides, the sheet you're on, pictures, text and web pages. It's Ctrl+Shift+S, and **Print** is Ctrl+P. Both are in the ... menu.
 
 Ctrl+R turns a picture or PDF, and saving then keeps the turn.
 
@@ -172,7 +172,7 @@ Each sheet has a tab at the bottom. Ctrl+Page Up and Ctrl+Page Down go through t
 
 Click a cell, and the bar at the bottom says what you can do with it. A double-click does it at once, and a right-click lists everything. The file itself never changes.
 
-- **Only this value** leaves the rows with the same value in that column. Do it again in another column to narrow it further. Click the tag in the bar, or press Esc, to bring the other rows back.
+- **Only** and the cell's value, such as **Only Open**, leaves the rows with that value in the column. Do it again in another column to narrow it further. Click the tag in the bar, or press Esc, to bring the other rows back.
 - **Where from?** says in words how a total is worked out, such as "Adds up Price in Bookings where Status is Open", and lights up the cells it reads. **Show them** goes to those on another sheet. A formula that's hard to put in words shows as it is.
 - **Several cells** picked together show their sum, average and count.
 - **A row by itself.** Click its number and it opens at the side, each value under its column's heading. ↑ and ↓ go to the next row, and Esc closes it.
@@ -201,7 +201,7 @@ The page can use only the files in its own folder. The internet is off until you
 
 ## Reading aloud
 
-The speaker at the top, or Ctrl+Shift+U, reads the file from what's in view, in English. If you selected text, it starts there. The first time, it downloads a voice. After that it works without the internet, and nothing you read leaves your PC.
+**Read aloud** in the ... menu, or Ctrl+Shift+U, reads the file in English, from what's in view. If you selected text, it starts there. The first time, it downloads a voice. After that it works without the internet, and nothing you read leaves your PC.
 
 Ctrl+← and Ctrl+→ go a sentence back or on. The bar at the bottom has the speed, from 0.5× to 3×, and three voices. A scanned PDF can't be read aloud, since its words are part of the picture.
 

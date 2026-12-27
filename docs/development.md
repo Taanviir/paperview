@@ -4,25 +4,36 @@ Paperview is written in [Blood](https://blood-lang.org). It's built in WSL or on
 
 ## Setup
 
-Install Blood, Clang 21 unpacked in `~/.local/llvm21`, and cargo-xwin. Then get the Windows SDK once:
+You need [Blood](https://blood-lang.org), and Clang 21 unpacked in `~/.local/llvm21`. `workspace.blood` says which version of Blood the project uses, and `blood toolchain install VERSION` gets it.
+
+To build for Windows, install cargo-xwin and get the Windows SDK once:
 
 ```bash
 build/toolchain/windows-sdk.sh
 ```
 
-For Linux, get the libraries once. They go into `~/.local/paperview-linux`, and nothing is installed:
+To build for Linux, get the libraries once. They take about 1.5 GB in `~/.local/paperview-linux`, and nothing is installed:
 
 ```bash
 build/toolchain/linux-libs.sh
 ```
 
-`workspace.blood` says which version of Blood the project uses.
+## Our changes to Blood
 
-Run the script again after a change in `build/toolchain/`, since the build uses the copies it makes.
+Blood's window lacks a few things Paperview needs. Two patches in `build/toolchain/` add them. A build applies them to copies of Blood's files, and stops when one no longer fits.
 
-`right-to-left.patch` is there because Blood draws Arabic and Hebrew back to front on Windows ([anomalyco/blood#2076](https://github.com/anomalyco/blood/issues/2076)). The build applies it to Blood's own text file, and stops when it no longer fits. Drop it once Blood has its own fix.
+- `right-to-left.patch` is for Windows, where Blood draws Arabic and Hebrew back to front ([anomalyco/blood#2076](https://github.com/anomalyco/blood/issues/2076)). After changing it, run `windows-sdk.sh` again, since the build uses the copy that makes.
+- `linux-window.patch` is for Linux. It adds Arabic, Hebrew and Chinese in the app's own words, video frames, dragging files in and out, F11 and Ctrl+Q reaching the app, and the bar in place of the title bar. After a change in it, Blood builds everything again, which takes a few minutes.
 
-`linux-window.patch` does what Blood's window doesn't on Linux yet: Arabic, Hebrew and Chinese in the app's own words, video frames, dragging files in and out, F11 and Ctrl+Q reaching the app, and the bar in place of the title bar. The build applies it to a copy of Blood's files and stops when it no longer fits. A change in it makes Blood build everything again, which takes a few minutes.
+Drop a part once Blood does it.
+
+## Moving to a newer Blood
+
+1. Change the version in `workspace.blood`, get it with `blood toolchain install VERSION`, and run `blood pkg update`.
+2. Run `blood check` and fix what it refuses. Blood's release notes list what changed.
+3. Build for Windows and Linux. If a patch no longer fits, first see whether Blood does that part now. Then fit the rest to the new file.
+4. Run every package's tests: `for p in app pkg/*; do blood test $p; done`
+5. Open a folder with Arabic and Chinese file names, a video and an email, on Windows and on Linux. The tests don't cover what the patches do.
 
 ## Commands
 
@@ -35,6 +46,8 @@ Run the script again after a change in `build/toolchain/`, since the build uses 
 | `build/build-linux.sh` | Makes the AppImage, the .deb and the .rpm in `dist/linux/`. It needs rpmbuild, mksquashfs, and the AppImage runtime from electron-builder's cache. |
 | `~/.local/paperview-linux/with COMMAND` | Runs a command, such as the Linux build, where those libraries look installed. |
 | `python3 build/icon.py` | Puts a changed `build/icon.ico` into the app. |
+
+Blood keeps finished work in `~/.cache/blood`, so the next build is quicker. That folder can grow to many gigabytes. It's safe to delete when nothing is building. Run `blood pkg fetch` afterwards.
 
 ## Layout
 
