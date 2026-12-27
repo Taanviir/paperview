@@ -300,6 +300,10 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         // Out of the way, and back. The marks stay.
         await main.key('Escape');
         await main.until("!panel.shown && panel.el.inert && docEl.querySelectorAll('.mark').length === 2", 'the panel to close');
+        // A comment that's gone to while its panel is closed doesn't pull the file sideways, out of view.
+        const beside = "document.getElementById('sidebar').getBoundingClientRect().right - document.getElementById('below').firstElementChild.getBoundingClientRect().left";
+        await main.js("document.querySelector('.comment').scrollIntoView({ block: 'nearest' })");
+        assert(Math.abs(await main.js(beside)) < 2, `the file starts beside the sidebar, not ${await main.js(beside)}px under it`);
         await main.click('#btn-notes');
         await list('Which quarter?', 'By how much?');
         await settled();
