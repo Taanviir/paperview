@@ -6,8 +6,7 @@ const loadPdf = () =>
     .then((m) => {
       m.GlobalWorkerOptions.workerSrc = NODE_MODULES + 'pdfjs-dist/build/pdf.worker.min.mjs';
       return m;
-    })
-    .catch((e) => { pdfModule = null; throw e; }));
+    }));
 
 const PT = 96 / 72;  // CSS pixels per PDF point at 100%
 
@@ -48,7 +47,6 @@ const startPdf = (pdfjs, bytes) =>
     standardFontDataUrl: NODE_MODULES + 'pdfjs-dist/standard_fonts/',
     wasmUrl: NODE_MODULES + 'pdfjs-dist/wasm/',
     iccUrl: NODE_MODULES + 'pdfjs-dist/iccs/',
-    isEvalSupported: false,
     enableXfa: false,
   });
 
@@ -201,6 +199,7 @@ async function drawPdf(pdfjs, task, host, rotation) {
   let closed = false;
 
   async function draw(v) {
+    if (printing) return;
     const res = atMost(v, devicePixelRatio * state.zoom);
     if (Math.abs(v.res - res) < 0.001) return line(v);
     const canvas = await paint(v, res);
@@ -350,7 +349,7 @@ async function drawPdf(pdfjs, task, host, rotation) {
       }
       task.destroy();
     },
-    away: () => blankFar(0),
+    away: () => { if (!printing) blankFar(0); },
     onZoom: () => near.forEach((v) => draw(v).catch(console.error)),
     beforePrint,
     afterPrint,
@@ -358,46 +357,51 @@ async function drawPdf(pdfjs, task, host, rotation) {
   return view;
 }
 
-const isLocked = (e) => e.name === 'EncryptedPDFError' || /encrypt/i.test(e.message);
+const isLocked = (e) => /encrypt/i.test(e.message);
 
 // Writes the items onto the original PDF, so its own text stays text. Each item goes in
 // as a picture at the spot it was shown, turned to match a rotated page.
 // comments: saves these instead, into a copy.
 async function savePdf(comments = null) {
-  const items = comments || state.stamps;
   if (state.selected) stopEditing(state.selected);
-  if (!items.length) return toast('Nothing to save yet. Add a signature or text first.');
-  const target = await window.api.saveDialog(withoutExt(state.path) + (comments ? ' (comments).pdf' : ' (signed).pdf'), 'pdf');
+  const items = comments || state.stamps, { data, rotation } = state;
+  if (!items.length && (comments || !rotation)) return toast('Nothing to save yet. Add a signature or text first.');
+  const target = await askWhere(withoutExt(state.path) + (comments ? ' (comments).pdf' : items.length ? ' (signed).pdf' : ' (turned).pdf'), 'pdf');
   if (!target) return;
+  let still;
   try {
-    const lib = await import(NODE_MODULES + 'pdf-lib/dist/pdf-lib.esm.min.js');
-    const { PDFDocument, degrees } = lib;
-    const doc = await PDFDocument.load(state.data, { updateMetadata: false });
-    for (const s of items) {
-      const { page, viewport } = s.page.pdfView;
-      if (['highlight', 'note', 'area'].includes(s.kind)) {
-        doc.getPage(page.pageNumber - 1).node.addAnnot(doc.context.register(annotation(lib, doc, s, viewport)));
-        continue;
+    still = await writeCopy(async () => {
+      const lib = await import(NODE_MODULES + 'pdf-lib/dist/pdf-lib.esm.min.js');
+      const { PDFDocument, degrees } = lib;
+      const doc = await PDFDocument.load(data, { updateMetadata: false });
+      for (const s of items) {
+        const { page, viewport } = s.page.pdfView;
+        if (['highlight', 'note', 'area'].includes(s.kind)) {
+          doc.getPage(page.pageNumber - 1).node.addAnnot(doc.context.register(annotation(lib, doc, s, viewport)));
+          continue;
+        }
+        const { png, w, h } = s.kind === 'text' ? textToPng(s) : s;
+        const image = await doc.embedPng(DocxEdit.dataUrlBytes(png));
+        const at = PdfPlace.pdfPlacement({ x: s.x, y: s.y, w, h }, viewport, PT);
+        doc.getPage(page.pageNumber - 1).drawImage(image, {
+          x: at.x, y: at.y, width: at.width, height: at.height, rotate: degrees(at.rotation),
+        });
       }
-      const { png, w, h } = s.kind === 'text' ? textToPng(s) : s;
-      const image = await doc.embedPng(DocxEdit.dataUrlBytes(png));
-      const at = PdfPlace.pdfPlacement({ x: s.x, y: s.y, w, h }, viewport, PT);
-      doc.getPage(page.pageNumber - 1).drawImage(image, {
-        x: at.x, y: at.y, width: at.width, height: at.height, rotate: degrees(at.rotation),
-      });
-    }
-    for (const p of state.rotation ? doc.getPages() : []) {
-      p.setRotation(degrees((p.getRotation().angle + state.rotation + 360) % 360));
-    }
-    await window.api.writeFile(target, await doc.save());
+      for (const p of rotation ? doc.getPages() : []) {
+        p.setRotation(degrees((p.getRotation().angle + rotation + 360) % 360));
+      }
+      await window.api.writeFile(target, await doc.save());
+    });
   } catch (e) {
     console.error(e);
     return toast(isLocked(e)
       ? 'This PDF is locked against changes. Use Export PDF to save a copy with your items.'
-      : 'Saving failed: ' + e.message, 6000);
+      : 'Saving failed: ' + plainError(e), 6000);
   }
-  if (!comments) state.stamps = [];
-  updateTools();
-  await openPath(target, false, 0);  // the turn is saved in the file now
+  if (still) {
+    if (!comments) state.stamps = [];
+    updateTools();
+    await openPath(target, false, 0);  // the turn is saved in the file now
+  }
   toast('Saved ' + baseName(target));
 }

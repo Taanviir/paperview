@@ -13,7 +13,7 @@ async function walk(roots, each, { max = Infinity, atOnce = 8, stopped = () => f
   const left = roots.map((dir) => [dir, 0]);
   let next = 0;
   let running = 0;
-  await new Promise((resolve) => {
+  await new Promise((resolve, reject) => {
     const step = () => {
       while (running < atOnce && next < left.length && next < max && !stopped()) {
         const [dir, depth] = left[next];
@@ -21,7 +21,7 @@ async function walk(roots, each, { max = Infinity, atOnce = 8, stopped = () => f
         running++;
         fs.readdir(dir, { withFileTypes: true }).catch(() => []).then((entries) => {
           for (const name of each(dir, entries, depth)) left.push([path.join(dir, name), depth + 1]);
-        }).catch(() => {}).finally(() => { running--; step(); });
+        }).catch(reject).finally(() => { running--; step(); });
       }
       if (!running) resolve();
     };

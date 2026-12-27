@@ -4,7 +4,7 @@
 // The first that fits a missing font's name. Those of the same widths as another keep lines where they were.
 const STAND_INS = [
   [/^carlito\b|^aptos narrow/i, 'Calibri'], [/^caladea\b/i, 'Cambria'],
-  [/^(liberation|nimbus) sans|^(arimo|helvetica|helvetica neue|roboto|inter|sf pro.*|san francisco|albert sans|google sans.*)$/i, 'Arial'],
+  [/^(liberation|nimbus) sans|^(arimo|helvetica|helvetica neue|roboto|inter|sf pro.*|san francisco|albert sans|google sans.*)$|sans[ -]?serif/i, 'Arial'],
   [/^(liberation serif|tinos|times|nimbus roman.*|stix.*|cmu serif|latin modern roman)$/i, 'Times New Roman'],
   [/mono\b|^(courier|menlo|monaco|sf mono|fira code|jetbrains.*|source code pro|inconsolata)/i, 'Consolas'],
   [/serif(?! ?sans)|garamond|palatino|baskerville|caslon|minion|bodoni|didot|book antiqua|bookman|century(?! gothic)|merriweather|playfair|lora|crimson|spectral|goudy|sabon/i, 'Georgia'],

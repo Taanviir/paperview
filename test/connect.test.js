@@ -19,11 +19,14 @@ const { connectAgents, disconnectAgents } = require('../src/agents/connect.js');
     assert.deepStrictEqual(Object.keys(JSON.parse(read('win/claude/skills/paperview/hooks/hooks.json')).hooks), ['UserPromptSubmit', 'Stop', 'StopFailure']);
     for (const file of ['win/claude/skills/paperview/turn.cmd', 'win/codex/paperview-turn.cmd']) assert(read(file).includes('@"/It\'s 100%%/Paperview.exe"') && read(file).endsWith('turn.js" %*\r\n'));
     assert(!fs.existsSync(at('wsl/codex/paperview-turn.cmd')));
+    const files = ['win/claude/skills/paperview/.mcp.json', 'wsl/claude/skills/paperview/.mcp.json', 'win/codex/paperview-turn.cmd', 'win/pi/extensions/paperview.js', 'wsl/pi/extensions/paperview.js'];
+    for (const file of files) assert(fs.existsSync(at(file)), file);
+    for (const file of files.filter((f) => f.includes('/pi/'))) assert.strictEqual(typeof (await import('data:text/javascript,' + encodeURIComponent(read(file)))).default, 'function', file);
 
     // Twice is as good as once, and what Codex writes after it stays.
     const once = read('wsl/codex/config.toml');
     assert(once.startsWith(mine) && once.includes('[mcp_servers.paperview]'));
-    await connect(places);
+    assert.deepStrictEqual(await connect(places), places);
     assert.strictEqual(read('wsl/codex/config.toml'), once);
     fs.appendFileSync(at('wsl/codex/config.toml'), '\n[hooks.state]\n');
     // Also what it puts between Paperview's lines.
@@ -31,7 +34,7 @@ const { connectAgents, disconnectAgents } = require('../src/agents/connect.js');
     await disconnectAgents(places);
     assert.strictEqual(read('wsl/codex/config.toml').replace(/\n+/g, '\n'), (mine + '[projects."/x"]\ntrust_level = "trusted"\n[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = "command"\ncommand = "mine"\n[hooks.state]\n').replace(/\n+/g, '\n'));
     assert.strictEqual(read('win/codex/config.toml'), '');
-    for (const file of ['win/claude/skills/paperview', 'win/codex/paperview-turn.cmd', 'win/pi/extensions/paperview.js', 'wsl/pi/extensions/paperview.js']) assert(!fs.existsSync(at(file)), file);
+    for (const file of ['win/claude/skills/paperview', 'wsl/claude/skills/paperview', ...files]) assert(!fs.existsSync(at(file)), file);
 
     // Something of the user's own by that name stays theirs.
     const own = { claude: ['skills/paperview/SKILL.md', 'mine'], codex: ['config.toml', '[mcp_servers.paperview]\ncommand = "mine"\n'], pi: ['extensions/paperview.js', 'mine'] };
@@ -44,4 +47,4 @@ const { connectAgents, disconnectAgents } = require('../src/agents/connect.js');
     fs.rmSync(base, { recursive: true, force: true });
   }
   console.log('ok - agents are connected and disconnected, and what is the user\'s stays');
-})().catch((e) => { console.error(e); process.exit(1); });
+})();

@@ -6,7 +6,7 @@ It's off until you switch on **Agents** in Settings (Ctrl+,). That connects the 
 
 Paperview adds a plugin to Claude Code (`skills/paperview` in its folder), an extension to Pi (`extensions/paperview.js`), and a marked part at the end of Codex's `config.toml`. Switching it off takes them away again, so do that before you uninstall Paperview.
 
-Other agents that run in WSL and speak the Model Context Protocol, version 2026-07-28 or newer, can start `paperview mcp`. They don't get **What changed**.
+Other agents that run in WSL and speak the Model Context Protocol, version 2026-07-28, can start `paperview mcp`. They don't get **What changed**.
 
 Then talk to the agent as usual: "show me the contract", "show me what you changed", "fix what I selected".
 

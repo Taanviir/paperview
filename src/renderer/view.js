@@ -1,7 +1,5 @@
 // Zoom, fit and centring.
 
-// ---------- zoom ----------
-
 const MIN_ZOOM = 0.3;
 const MAX_ZOOM = 4;
 // Fitting stops here, so a short document doesn't turn into poster-size text.
@@ -10,7 +8,7 @@ const FIT_LIMIT = { docx: 1.5, pdf: 1.5, pptx: 2 };
 // Zooms to z, keeping the content under (x, y) in the viewer where it was. The file is
 // scaled, not zoomed with CSS zoom: CSS zoom lays the file out again at every step,
 // which rewraps lines and nudges page heights, so the document jiggled while zooming.
-function applyZoom(z = state.zoom, x = viewer.clientWidth / 2, y = 0) {
+function applyZoom(z, x = viewer.clientWidth / 2, y = 0) {
   const old = state.zoom;
   const left = (viewer.scrollLeft + x) / old;
   const top = (viewer.scrollTop + y - centerPad()) / old;

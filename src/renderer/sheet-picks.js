@@ -7,6 +7,7 @@ const gridNow = () => (!compare && !browsing() && state.view?.sheets?.grid()) ||
 const headsOf = (g) => (g.ws.pinned ? g.ws.pinned[1] : null);  // the last row of its headings, or null
 const headingOf = (g, c) => (headsOf(g) === null ? '' : g.whole.rows[headsOf(g) - g.firstRow][c - g.firstCol].trim().replace(/\s+/g, ' ')) || `Column ${g.letterOf(c)}`;
 const isBelow = (g, r) => headsOf(g) !== null && r > headsOf(g);
+const rowOpens = (g, r) => headsOf(g) === null || isBelow(g, r);
 
 function pickBox() {
   const { from: a, to: b } = picks;
@@ -52,10 +53,11 @@ function totals(g, { r0, r1, c0, c1 }) {
     sum += n;
     count++;
     percent &&= text.trim().endsWith('%');
-    decimals = Math.max(decimals, Math.min(2, /\.(\d+)\D*$/.exec(text)?.[1].length || 0));
+    decimals = Math.max(decimals, Math.min(10, /\.(\d+)\D*$/.exec(text)?.[1].length || 0));
   }
-  const say = (n) => (percent ? (n * 100).toLocaleString('en-US', { maximumFractionDigits: 2 }) + '%' : Number(n.toPrecision(14)).toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: 2 }));
-  return [...(count > 1 ? ['Sum ', { b: say(sum) }, '   Average ', { b: say(sum / count) }, '   '] : []), 'Count ', { b: filled.toLocaleString() }];
+  // An average of small numbers can need a digit more than they have.
+  const say = (n, most = Math.max(2, decimals)) => (percent ? (n * 100).toLocaleString('en-US', { maximumFractionDigits: 2 }) + '%' : Number(n.toPrecision(14)).toLocaleString('en-US', { minimumFractionDigits: Math.min(2, decimals), maximumFractionDigits: most }));
+  return [...(count > 1 ? ['Sum ', { b: say(sum) }, '   Average ', { b: say(sum / count, decimals > 2 ? decimals + 1 : 2) }, '   '] : []), 'Count ', { b: filled.toLocaleString() }];
 }
 
 // ---------- what can be done with a cell ----------
@@ -169,7 +171,7 @@ const cellUnder = (e) => { const g = gridNow(); return g && state.view.sheets.pa
 docEl.addEventListener('pointerdown', (e) => {
   const at = e.button === 0 && cellUnder(e);
   if (!at) return;
-  if (at.c === null) return readRow(isBelow(gridNow(), at.r) || headsOf(gridNow()) === null ? at.r : null);
+  if (at.c === null) return readRow(rowOpens(gridNow(), at.r) ? at.r : null);
   picks.turn++;
   picks.to = at;
   if (!e.shiftKey || !picks.from) picks.from = at;
@@ -185,7 +187,7 @@ docEl.addEventListener('pointerover', (e) => {
   const { page } = state.view.sheets;
   page.querySelector('.sheet-head .here')?.classList.remove('here');
   if (at && at.c !== null) page.querySelectorAll('.sheet-head th')[at.c - g.firstCol + 1]?.classList.add('here');
-  if (at && at.c === null) e.target.title = 'Read this row';
+  if (at && at.c === null && rowOpens(g, at.r)) e.target.title = 'Read this row';
   if (picks.drag && at && at.c !== null) { picks.to = at; drawPicks(); }
 });
 window.addEventListener('pointerup', () => (picks.drag = false));
@@ -211,7 +213,7 @@ docEl.addEventListener('contextmenu', (e) => {
 // As Excel copies cells: a table where that can be pasted, else with tabs between them.
 document.addEventListener('copy', (e) => {
   const g = gridNow(), box = pickBox();
-  if (!g || !box || !getSelection().isCollapsed || document.activeElement?.matches('input, textarea')) return;
+  if (!g || !box || !getSelection().isCollapsed || document.activeElement.matches('input, textarea')) return;
   const rows = [];
   for (let r = box.r0; r <= box.r1; r++) rows.push(Array.from({ length: box.c1 - box.c0 + 1 }, (_, n) => g.textAt(r, box.c0 + n)));
   const plain = (t) => (several(box) && /[\t\n"]/.test(t) ? `"${t.replaceAll('"', '""')}"` : t), safe = (t) => t.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
@@ -232,7 +234,7 @@ function pickedCells() {
 // Returns true for a key it used.
 function onSheetKey(e) {
   const g = gridNow();
-  if (!g || document.activeElement?.matches('input, textarea, select')) return false;
+  if (!g || document.activeElement.matches('input, textarea, select')) return false;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
     Object.assign(picks, { from: { r: g.firstRow, c: g.firstCol }, to: { r: g.lastRow, c: g.lastCol } });
     drawPicks();
@@ -294,12 +296,12 @@ async function explain(tree, here) {
 }
 
 // The cells of a reference as rows and columns of a sheet as it shows, or null if none do.
-function litFor(g, ref, look) {
+function litFor(g, ref) {
   const to = ref.to || ref.from, a = ref.from.r ?? 0, b = to.r ?? Infinity;
   const c0 = Math.max(g.firstCol, ref.from.c), c1 = Math.min(g.lastCol, to.c);
   let r0 = -1, r1 = -1;
-  for (let r = g.firstRow; r <= g.lastRow; r++) if (g.inFile(r) >= a && g.inFile(r) <= b && (ref.from.r !== null || isBelow(g, r))) { if (r0 < 0) r0 = r; r1 = r; }
-  return r0 < 0 || c0 > c1 ? null : { r0, r1, c0, c1, look };
+  for (let r = g.firstRow; r <= g.lastRow; r++) if (g.inFile(r) >= a && g.inFile(r) <= b && (ref.from.r !== null || rowOpens(g, r))) { if (r0 < 0) r0 = r; r1 = r; }
+  return r0 < 0 || c0 > c1 ? null : { r0, r1, c0, c1, look: 'source' };
 }
 
 async function whereFrom(r, c) {
@@ -313,7 +315,7 @@ async function whereFrom(r, c) {
   const refs = told?.refs || (tree ? refsIn(tree) : []), here = sheets.names[sheets.shown()].toLowerCase();
   const isHere = (ref) => !ref.sheet || ref.sheet.toLowerCase() === here;
   const shownHere = told?.where.length ? [told.main].filter(isHere) : refs.filter(isHere);
-  drawPicks(shownHere.map((ref) => litFor(g, ref, 'source')).filter(Boolean));
+  drawPicks(shownHere.map((ref) => litFor(g, ref)).filter(Boolean));
   const away = (told?.main && (told.where.length || !isHere(told.main)) && told.main) || refs.find((ref) => !isHere(ref));
   sayInBar(...(told ? told.parts : ['= ' + (formula.length > 160 ? formula.slice(0, 160) + '…' : formula)]), ...(away ? ['  ', { label: 'Show them', run: () => showSource(away, told?.where || []) }] : []));
 }
@@ -323,14 +325,13 @@ async function showSource(ref, where) {
   const { view } = state, { sheets } = view, i = ref.sheet ? sheets.names.findIndex((n) => n.toLowerCase() === ref.sheet.toLowerCase()) : sheets.shown();
   const ws = i < 0 ? null : await sheets.sheetOf(sheets.names[i]);
   if (!ws) return toast('That sheet isn\'t in this file.');
-  const col = (w) => ws.rows.slice((ws.pinned?.[1] ?? 0) - ws.firstRow + 1).map((row) => row[w.ref.from.c - ws.firstCol]);
   const wanted = where.flatMap((w) => {
     if (!ws.pinned || w.says !== 'is ' || /[*?]/.test(w.text)) return [];
-    const text = col(w).find((t) => t?.toLowerCase() === w.text.toLowerCase());  // as it's written there
-    return text ? [{ c: w.ref.from.c, text, head: ws.rows[ws.pinned[1] - ws.firstRow][w.ref.from.c - ws.firstCol].trim() }] : [];
+    const text = ws.rows.slice(ws.pinned[1] - ws.firstRow + 1).map((row) => row[w.ref.from.c - ws.firstCol]).find((t) => t?.toLowerCase() === w.text.toLowerCase());  // as it's written there
+    return text ? [{ c: w.ref.from.c, text, anyCase: true, head: ws.rows[ws.pinned[1] - ws.firstRow][w.ref.from.c - ws.firstCol].trim() }] : [];
   });
   if (!(await narrowTo(i, wanted))) return;
-  const g = gridNow(), box = g && litFor(g, ref, 'source');
+  const g = gridNow(), box = g && litFor(g, ref);
   if (!box) return;
   drawPicks([box]);
   const { r0, r1, c0, c1 } = box;

@@ -49,19 +49,23 @@ async function piecesOf(file, start, end) {
   });
 }
 
+// The answer to a request for a file: all of it, or the part the player asks for.
+async function answerWith(request, file, size, headers) {
+  const range = rangeOf(request.headers.get('range'), size);
+  if (range === false) return new Response('', { status: 416, headers: { ...headers, 'content-range': `bytes */${size}` } });
+  const { start, end } = range || { start: 0, end: size - 1 };
+  headers = { ...headers, 'accept-ranges': 'bytes', 'content-length': String(end - start + 1), 'cache-control': 'no-store' };
+  if (range) headers['content-range'] = `bytes ${start}-${end}/${size}`;
+  return new Response(size ? await piecesOf(file, start, end) : '', { status: range ? 206 : 200, headers });
+}
+
 function setupMedia(own, reaches) {
   own.protocol.handle(MEDIA_SCHEME, async (request) => {
     const file = mediaFile(request.url);
     const st = file && (await reaches(file)) && (await fs.stat(file).catch(() => null));
     if (!st?.isFile()) return new Response('', { status: 404 });
-    const range = rangeOf(request.headers.get('range'), st.size);
-    if (range === false) return new Response('', { status: 416, headers: { 'content-range': `bytes */${st.size}` } });
-    const { start, end } = range || { start: 0, end: st.size - 1 };
-    const headers = { 'content-type': TYPES[path.extname(file).slice(1).toLowerCase()], 'accept-ranges': 'bytes', 'content-length': String(end - start + 1), 'cache-control': 'no-store' };
-    if (range) headers['content-range'] = `bytes ${start}-${end}/${st.size}`;
-    const body = st.size ? await piecesOf(file, start, end) : '';
-    return new Response(body, { status: range ? 206 : 200, headers });
+    return answerWith(request, file, st.size, { 'content-type': TYPES[path.extname(file).slice(1).toLowerCase()] });
   });
 }
 
-module.exports = { MEDIA_SCHEME, TYPES, mediaFile, rangeOf, piecesOf, setupMedia };
+module.exports = { MEDIA_SCHEME, TYPES, mediaFile, rangeOf, piecesOf, answerWith, setupMedia };

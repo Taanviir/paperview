@@ -16,9 +16,7 @@ async function subtitlesFor(path) {
   for (const end of ['.srt', '.vtt', '.en.srt', '.en.vtt']) {
     const r = await window.api.readAhead(withoutExt(path) + end, 2 * MB).catch(() => null);
     if (!r) continue;
-    let text = new TextDecoder().decode(r.data);
-    if (text.includes('\ufffd')) text = new TextDecoder('windows-1252').decode(r.data);
-    return URL.createObjectURL(new Blob([asVtt(text)], { type: 'text/vtt' }));
+    return URL.createObjectURL(new Blob([asVtt(decodeText(r.data))], { type: 'text/vtt' }));
   }
   return null;
 }
@@ -110,7 +108,12 @@ async function renderMedia(_bytes, host, path) {
       if (SPEEDS[i]) video.playbackRate = SPEEDS[i];
       stir();
     },
-    mute() { video.muted = !video.muted; if (!video.muted && !video.volume) video.volume = 0.5; stir(); },
+    mute() {
+      const quiet = video.muted || !video.volume;
+      video.muted = !quiet;
+      if (quiet && !video.volume) video.volume = 0.5;
+      stir();
+    },
     full() { if (picture) document.fullscreenElement ? document.exitFullscreen() : box.requestFullscreen().catch(() => {}); },
     subtitles() {
       const track = video.textTracks[0];

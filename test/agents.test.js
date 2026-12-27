@@ -4,27 +4,25 @@ const assert = require('assert');
 const { protocol } = require('../src/agents/protocol.js');
 const { toPaperview, toAgent } = require('../src/agents/paths.js');
 const { TOOLS } = require('../src/agents/tools.js');
-const { anchorOf, placeOf, findWords } = require('../src/renderer/comment-place.js');
+const { anchorOf, placeOf, findWords, turned } = require('../src/renderer/comment-place.js');
 
+// Node ends without an error when what it waits for never comes.
+process.exitCode = 1;
 (async () => {
-  const start = () => {
-    const sent = [], calls = [];
-    const take = protocol({
-      info: { name: 'paperview', version: '1' }, instructions: 'Hi', tools: TOOLS, send: (m) => sent.push(m),
-      call: async (name, args, { client, signal, progress }) => {
-        calls.push([name, args, client?.name]);
-        if (args.path === 'wait') { progress('Waiting'); await new Promise((_r, no) => signal.addEventListener('abort', () => no(new Error('stopped')))); }
-        if (args.path === 'bad') throw new Error('No such file');
-        return 'done';
-      },
-    });
-    let id = 0;
-    const ask = async (method, params) => { const mine = ++id; await take(JSON.stringify({ jsonrpc: '2.0', id: mine, method, params })); return sent.find((m) => m.id === mine); };
-    return { take, sent, calls, ask };
-  };
+  const sent = [], calls = [];
+  const take = protocol({
+    info: { name: 'paperview', version: '1' }, instructions: 'Hi', tools: TOOLS, send: (m) => sent.push(m),
+    call: async (name, args, { client, signal, progress }) => {
+      calls.push([name, args, client?.name]);
+      if (args.path === 'wait') { progress('Waiting'); await new Promise((_r, no) => signal.addEventListener('abort', () => no(new Error('stopped')))); }
+      if (args.path === 'bad') throw new Error('No such file');
+      return 'done';
+    },
+  });
+  let id = 0;
+  const ask = async (method, params) => { const mine = ++id; await take(JSON.stringify({ jsonrpc: '2.0', id: mine, method, params })); return sent.find((m) => m.id === mine); };
 
   const _meta = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientInfo': { name: 'claude-code' }, 'io.modelcontextprotocol/clientCapabilities': {} };
-  const { take, sent, calls, ask } = start();
   const found = (await ask('server/discover', { _meta })).result;
   assert.deepStrictEqual([found.resultType, found.supportedVersions, found.instructions, found._meta['io.modelcontextprotocol/serverInfo'].name], ['complete', ['2026-07-28'], 'Hi', 'paperview']);
   const listed = (await ask('tools/list', { _meta })).result;
@@ -47,7 +45,7 @@ const { anchorOf, placeOf, findWords } = require('../src/renderer/comment-place.
   for (const [method, params] of [['tools/list', { _meta: { ..._meta, 'io.modelcontextprotocol/protocolVersion': '2030-01-01' } }], ['initialize', { protocolVersion: '2025-11-25', clientInfo: { name: 'old' } }], ['tools/list', {}]]) {
     const { error } = await ask(method, params);
     assert.deepStrictEqual([error.code, error.data.supported], [-32022, ['2026-07-28']], method);
-    assert.match(error.message, /2026-07-28/);
+    assert.match(error.message, /speaks MCP 2026-07-28, and got/);
   }
 
   const wsl = { distro: 'Ubuntu', cwd: '/home/ada/app' };
@@ -59,6 +57,10 @@ const { anchorOf, placeOf, findWords } = require('../src/renderer/comment-place.
   assert.strictEqual(toPaperview('C:/x/y.txt', wsl), 'C:\\x\\y.txt');
   assert.strictEqual(toPaperview('b.txt', { cwd: 'D:\\work' }), 'D:\\work\\b.txt');
   assert.strictEqual(toAgent('\\\\wsl$\\Ubuntu\\etc\\hosts', wsl), '/etc/hosts');
+  assert.strictEqual(toPaperview('c:\\work\\a.md', { cwd: 'D:\\' }), 'C:\\work\\a.md', 'a drive is written one way');
+  // Windows has other letters for those it can't have in a name.
+  assert.strictEqual(toPaperview('at 10:30.md', wsl), '\\\\wsl.localhost\\Ubuntu\\home\\ada\\app\\at 10\uf03a30.md');
+  assert.strictEqual(toAgent('\\\\wsl.localhost\\Ubuntu\\at 10\uf03a30.md', wsl), '/at 10:30.md');
   assert.throws(() => toPaperview('', wsl));
 
   const file = ['a', 'b {', '  same', '}', 'c {', '  same', '}', 'd'];
@@ -81,5 +83,8 @@ const { anchorOf, placeOf, findWords } = require('../src/renderer/comment-place.
   assert.strictEqual(words({ words: 'The deposit', until: '1,200' }), null, 'not to earlier ones');
   assert.strictEqual(words({ words: 'the landlord' }), null);
   assert.strictEqual(words({ words: ' - ' }), null);
+  for (const [whole, part] of [['\u2705 ok \u{1f680} start \u{1f4e6} Total due 42.', 'Total due'], ['\u{20bb7}\u91ce\u5bb6 at noon', 'noon'], ['to the \u{1f680}', 'the \u{1f680}']]) assert.strictEqual(whole.slice(...findWords(whole, { words: part })), part, 'an emoji moves nothing');
+  assert.deepStrictEqual([0, 90, 180, 270].map((d) => Object.values(turned({ x: 5, y: 10, w: 20, h: 30 }, d))), [[5, 10, 20, 30], [60, 5, 30, 20], [75, 60, 20, 30], [10, 75, 30, 20]], 'a box turns with its page');
+  process.exitCode = 0;
   console.log('ok: agents are understood, paths lead to the same file, and comments follow their lines');
 })();

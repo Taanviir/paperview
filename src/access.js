@@ -3,22 +3,26 @@
 // something the page can't fake: a file or folder dialog, a drop, the command line, the
 // Open panel or a save dialog. Opening a file grants its folder, so the files next to it
 // show in the list. Kept in plain Node so the test can check it.
+const path = require('path');
+
 const WSL = /^\\\\wsl(\.localhost|\$)\\[^\\]+/i;
-const isWslPath = (p) => typeof p === 'string' && WSL.test(p);
 // WSL mounts the Windows drives under /mnt, so opening a distribution's root would open
 // all of C: with it. Windows drops dots and spaces ending a name, so "mnt." is mnt too.
 const WSL_DRIVE = /^\\\\wsl(\.localhost|\$)\\[^\\]+\\mnt[. ]*\\[a-z][. ]*(\\|$)/i;
-const isWslDrive = (p) => typeof p === 'string' && WSL_DRIVE.test(require('path').win32.resolve(p));
+const isWslDrive = (p) => WSL_DRIVE.test(path.win32.resolve(p));
+
+// By the paths alone. A drive's root ends in a separator already.
+const within = (p, dir) => p === dir || p.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
 
 class Access {
   // paths: Node's path module for the rules to follow (win32 on Windows), so the test can
   // check Windows paths on any system.
-  constructor(places = [], { limit = 50, paths = require('path') } = {}) {
+  constructor(places = [], { limit = 50, paths = path } = {}) {
     this.limit = limit;
     this.path = paths;
     // Windows paths ignore case; lower case keeps "C:\Docs" and "c:\docs" the same. Inside
     // WSL, Docs and docs are two folders, so there only the distribution's name folds.
-    const fold = (s) => (paths.sep !== '\\' ? s : isWslPath(s) ? s.replace(WSL, (m) => m.toLowerCase()) : s.toLowerCase());
+    const fold = (s) => (paths.sep !== '\\' ? s : WSL.test(s) ? s.replace(WSL, (m) => m.toLowerCase()) : s.toLowerCase());
     this.key = (p) => fold(paths.resolve(p)).replace(/[\\/]+$/, '') || paths.sep;
     this.inside = new Map();  // folders found to be inside -> when
     this.places = new Map();  // key -> path as given, newest last
@@ -99,4 +103,4 @@ class Chosen {
   }
 }
 
-module.exports = { Access, Chosen, isWslPath, isWslDrive };
+module.exports = { Access, Chosen, within };

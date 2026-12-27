@@ -39,4 +39,4 @@ const { withoutId } = require('../src/updates.js');
     fs.rmSync(dir, { recursive: true, force: true });
   }
   console.log('ok - looking for a new version says nothing about who looks');
-})().catch((e) => { console.error(e); process.exit(1); });
+})();

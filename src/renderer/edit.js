@@ -11,7 +11,7 @@ const edit = {
 };
 
 const canEdit = () => ['text', 'html', 'other'].includes(state.kind) && !docEl.querySelector('.pv-cannot') && !isDeleted(state.path) && !cameFrom.has(state.path);
-const previewable = () => ['md', 'markdown', 'html', 'htm'].includes(extOf(state.path || ''));
+const previewable = () => ['md', 'markdown', 'html', 'htm'].includes(extOf(state.path));
 
 const unsaved = (path) => Boolean(edit.files.get(path)?.dirty);
 
@@ -33,41 +33,45 @@ async function startEditing() {
   endPresent();
   endCompare();
   closeFind();
-  const problem = await busy(window.api.editOpen(path, state.view?.code?.line()));
+  const { problem, dirty } = await busy(window.api.editOpen(path, state.view?.code?.line()));
   if (problem) return toast(problem, 6000);
-  edit.files.set(path, { dirty: false });
+  edit.files.set(path, { dirty });
+  if (dirty) markUnsaved();  // edits a crash left behind
   if (path !== state.path) return void endEditing(path);  // another file is open by now
   edit.focus = true;
   syncEditor();
 }
 
 // The editor stopped, and what it held with it, except for the copies of unsaved edits.
-window.api.onEditLost(() => {
+window.api.onEditLost(async () => {
+  const path = editActive() && state.path;
   edit.files.clear();
-  edit.shown = null;
   syncEditor();
-  recoverEdits();
+  markUnsaved();
+  await recoverEdits();
+  if (path && path === state.path && !edit.files.has(path)) openPath(path, true);
 });
 
 // After a crash: the files with unsaved edits open again, with the edits. said: what there is
 // to say already, which one message has to hold as well.
 async function recoverEdits(said = '') {
-  const back = [];
+  const back = [], stuck = [];
   for (const path of await window.api.editUnsaved()) {
-    const problem = await window.api.editOpen(path);
-    if (problem) { toast(`"${baseName(path)}" has unsaved changes, but can't be opened: ${problem}`, 9000); continue; }
-    if (!edit.files.has(path)) edit.files.set(path, { dirty: true });
+    const { problem, dirty } = await window.api.editOpen(path);
+    if (problem) { stuck.push(await window.api.editLeft(path)); continue; }
+    if (!edit.files.has(path)) edit.files.set(path, { dirty });
     back.push(path);
   }
-  if (!back.length) return void (said && toast(said, 7000));
+  const wrong = stuck.filter(Boolean).join(' ');
+  if (!back.length) return void (said || wrong ? toast(`${said} ${wrong}`.trim(), 7000) : null);
   if (state.path === back[0]) syncEditor();
   else await openAndList(back[0]);
   markUnsaved();
-  toast(`${said || 'Paperview closed without saving.'} Your changes to ${back.length === 1 ? `"${baseName(back[0])}"` : `${back.length} files`} are back. Press Ctrl+S to keep them.${back.length > 1 ? ' Ctrl+P lists the others.' : ''}`, 9000);
+  toast(`${said || 'Paperview closed without saving.'} Your changes to ${back.length === 1 ? `"${baseName(back[0])}"` : `${back.length} files`} are back. Press Ctrl+S to keep them.${back.length > 1 ? ' Ctrl+P lists the others.' : ''} ${wrong}`.trim(), 9000);
 }
 
 // Back to reading. Asks about unsaved changes; false if the user goes on editing.
-async function endEditing(path = state.path) {
+async function endEditing(path) {
   if (!edit.files.has(path)) return true;
   if (!(await window.api.editClose(path))) {
     syncEditor();
@@ -92,7 +96,6 @@ async function toggleEdit() {
 function syncEditor() {
   const on = editActive();
   const covered = document.querySelector('dialog[open], .menu:not([hidden])');
-  document.body.classList.toggle('editing', on);
   document.body.classList.toggle('previewing', on && previewable() && $('work').clientWidth >= 720);
   $('editor-slot').hidden = !on;
   $('btn-edit').textContent = on ? 'Done' : 'Edit';

@@ -242,7 +242,7 @@ function textRange(el, from, to) {
 // anything is shared: then it's another line.
 function wordChanges(was, is) {
   if (was.length > 1000 || is.length > 1000) return null;
-  const [a, b] = [was, is].map((s) => s.match(/\w+|\s+|[^\w\s]/g) || []);
+  const [a, b] = [was, is].map((s) => Diff.words(s));
   const { removed, added } = Diff.diff(a, b, 300);
   const kept = a.filter((_w, i) => !removed.includes(i)).join('').trim().length;
   if (kept < Math.max(was.trim().length, is.trim().length) * 0.4) return null;
@@ -270,7 +270,7 @@ async function renderChanges(before, now, host, path) {
   const texts = [before, now].map(decodeText);
   const [a, b] = texts.map(linesOf);
   const { removed, added } = Diff.diff(a, b, 1500);
-  const colours = await Promise.all(texts.map((t) => colorAside(t.replace(/\r\n?/g, '\n'), extOf(path)).then((html) => html && colouredLines(html)).catch(() => null)));
+  const colours = await Promise.all(texts.map((t) => colorAside(t.replace(/\r\n?/g, '\n'), extOf(path)).then((html) => html && colouredLines(html))));
 
   // Rows of [line before, line now], each a number from 0 or -1, in runs that are changed or not.
   const gone = new Set(removed), fresh = new Set(added);
@@ -330,7 +330,7 @@ async function renderChanges(before, now, host, path) {
     more.onclick = () => more.replaceWith(...draw(hidden, false));
     page.append(...draw(rows.slice(0, head), false), more, ...draw(rows.slice(rows.length - tail), false));
   });
-  if (!runs.some((r) => r.changed)) page.prepend(Object.assign(document.createElement('p'), { className: 'change-same', textContent: 'The text is the same. Only its line endings or permissions changed.' }));
+  if (!runs.some((r) => r.changed)) page.prepend(Object.assign(document.createElement('p'), { className: 'change-same', textContent: `The text is the same. ${changes.marks.get(path)?.letter === 'R' ? 'The file was renamed or moved.' : 'Only its line endings or permissions changed.'}` }));
   // Selecting stays in the version it started in, so a copy holds one of them.
   page.addEventListener('pointerdown', (e) => {
     const line = e.target.closest('.line');
@@ -341,7 +341,7 @@ async function renderChanges(before, now, host, path) {
   stack.append(page);
   host.append(stack);
 
-  const lit = marks.map((list) => new Highlight(...list.map(([el, x, y]) => textRange(el, x, y)).filter(Boolean)));
+  const lit = marks.map((list) => highlightOf(list.map(([el, x, y]) => textRange(el, x, y)).filter(Boolean)));
   CSS.highlights.set('diff-del', lit[0]);
   CSS.highlights.set('diff-ins', lit[1]);
   // Comments are on lines of the version there is now.

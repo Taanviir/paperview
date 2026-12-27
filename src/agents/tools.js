@@ -23,33 +23,28 @@ const TOOLS = [
     name: 'show_file', title: 'Show a file',
     description: 'Open a file in Paperview, the document viewer on the user\'s screen, optionally at a place in it, marked or with a box around it, and with a comment there. Use it when the user asks to see or open a file, or when seeing it helps them: PDFs, Word files, spreadsheets, slides, pictures, videos, code. It does not change the file.',
     inputSchema: object({ path, ...where, comment: { type: 'string', description: 'A short comment to show at that place.' } }, ['path']),
-    annotations: { readOnlyHint: true, openWorldHint: false },
   },
   {
     name: 'whats_open', title: 'See what the user has open',
     description: 'What the user is looking at in Paperview: the open file, the lines, page or sheet in view, and the text they selected. Use it when they say "this", "here" or "what I selected".',
     inputSchema: object({}),
-    annotations: { readOnlyHint: true, openWorldHint: false },
   },
   {
     name: 'comment', title: 'Highlight, box and comment on files',
     description: 'Highlight parts of files or draw a box around them, each with a comment. Leaves the comments for the user to read in Paperview: on lines of code, on words in a PDF, Word file, slide deck or Markdown file, on spreadsheet cells, or on an area of a picture. The place is marked, or has a box around it, and the comment shows in a panel beside the file. They are kept beside the files, not in them. Good for explaining a document, or pointing out what matters or needs a change.',
     inputSchema: object({ comments }, ['comments']),
-    annotations: { readOnlyHint: true, openWorldHint: false },
   },
   {
     name: 'request_review', title: 'Ask the user to review',
     description: 'Show the user what changed, in Paperview, and wait for their answer: whether it looks good or needs changes, which you then ask them about. Files with uncommitted Git changes show as a comparison with the last commit. Use it when the user asks to see your changes, and when work is ready to be checked, not after every edit.',
     inputSchema: object({ message: { type: 'string', description: 'One sentence: what was done, or what to look at.' }, files: { type: 'array', items: path, minItems: 1, maxItems: 200 }, comments }, ['message', 'files']),
-    annotations: { readOnlyHint: true, openWorldHint: false },
   },
   {
     name: 'wait_for_review', title: 'Go on waiting for the review',
     description: 'Wait again for the answer to a review the user has not finished.',
     inputSchema: object({}),
-    annotations: { readOnlyHint: true, openWorldHint: false },
   },
-];
+].map((tool) => ({ ...tool, annotations: { readOnlyHint: true, openWorldHint: false } }));
 
 // What counts here is what agents do with it: they answer in the chat unless told when not to.
 const INSTRUCTIONS = [

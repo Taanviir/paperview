@@ -61,7 +61,7 @@ if (!check) {
 
 // ---------- building and testing ----------
 
-const kept = fs.existsSync(builtFrom) && fs.readFileSync(builtFrom, 'utf8') === commit;
+const kept = [builtFrom, ...files].every((f) => fs.existsSync(f)) && fs.readFileSync(builtFrom, 'utf8') === commit;
 say(kept ? `${version} was already built from this commit` : `building ${version}`);
 const first = await Promise.all([job('unit tests', ['pnpm', 'test']), kept || job('build', ['sh', '-c', 'pnpm build:win --zip && pnpm build:linux'])]);
 if (!first.every(Boolean)) process.exit(1);

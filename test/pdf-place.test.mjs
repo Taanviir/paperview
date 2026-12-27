@@ -27,7 +27,7 @@ for (const p of pages) {
 }
 const srcBytes = await src.save();
 
-const load = (data) => pdfjs.getDocument({ data: new Uint8Array(data), isEvalSupported: false, disableFontFace: true }).promise;
+const load = (data) => pdfjs.getDocument({ data: new Uint8Array(data), disableFontFace: true }).promise;
 const shown = await load(srcBytes);
 const out = await PDFDocument.load(srcBytes);
 const image = await out.embedPng(PNG);
@@ -38,7 +38,6 @@ for (let i = 0; i < pages.length; i++) {
 }
 const saved = await load(await out.save());
 
-const mul = (m, n) => [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3], m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]];
 const apply = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
 const near = (a, b, what) => assert.ok(Math.abs(a[0] - b[0]) < 0.5 && Math.abs(a[1] - b[1]) < 0.5, `${what}: got ${a.map((v) => v.toFixed(1))}, want ${b}`);
 
@@ -52,7 +51,7 @@ for (let i = 0; i < pages.length; i++) {
   ops.fnArray.forEach((fn, j) => {
     if (fn === pdfjs.OPS.save) stack.push(ctm);
     else if (fn === pdfjs.OPS.restore) ctm = stack.pop();
-    else if (fn === pdfjs.OPS.transform) ctm = mul(ctm, ops.argsArray[j]);
+    else if (fn === pdfjs.OPS.transform) ctm = pdfjs.Util.transform(ctm, ops.argsArray[j]);
     else if (fn === pdfjs.OPS.paintImageXObject) found = ctm;
   });
   assert.ok(found, `page ${i + 1}: the picture was drawn`);

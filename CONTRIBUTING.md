@@ -18,7 +18,7 @@ For more than a small fix, open an issue first. Paperview stays small on purpose
 4. Run `pnpm test`. If you use Windows with WSL, run `pnpm build:quick` and `pnpm test:ui` too.
 5. Open a pull request. Say what changes for the user, how you saw it work and on which system. If it changes how something looks, add a picture from before and after.
 
-One thing per pull request, please. There are no automatic checks: the maintainer runs all the tests on Windows and Linux before merging, so don't worry if you can't.
+One thing per pull request, please. GitHub builds and tests it on Linux and Windows. The maintainer runs the rest, such as the interface tests, before merging, so don't worry if you can't.
 
 You don't need to change the version or make a release. The maintainer does that.
 

@@ -8,13 +8,13 @@ You need Node 22 or later and pnpm.
 
 ### Which system you're on
 
-Paperview is developed on Windows with the code in WSL, and that's the only place where everything runs. The scripts there call Windows programs (`powershell.exe`, `rcedit.exe`) from WSL.
+Paperview is developed on Windows with the code in WSL, and that's the only place where everything runs. The scripts there call Windows programs (`powershell.exe`, `csc.exe`) from WSL.
 
 | You're on | What you can run |
 | --- | --- |
 | Windows, with the code in WSL | Everything |
 | Linux | `pnpm test`, `pnpm start`, `pnpm build:linux`, `pnpm test:linux` |
-| Windows without WSL | Nobody has tried. The build and test scripts need a Linux shell, so use WSL |
+| Windows without WSL | `build/build-win.sh` and `node test/windows/run.mjs`, in the bash that comes with Git. The rest needs WSL |
 | macOS | Nothing has been tried, and there is no build for it. The main process takes any system but Windows for Linux, and the page takes any but Linux for Windows, so paths come out wrong until that's sorted out |
 
 What you can't run, someone else can: say so in the pull request.
@@ -46,7 +46,7 @@ pnpm install:win
 
 Builds and window tests run one at a time, also across sessions and with the Blood version: `build/locked.sh` makes the next one wait.
 
-`build-win.sh` downloads rcedit from Electron's GitHub once and checks it against a pinned SHA-256. electron-builder can't set the icon itself from WSL without Wine, so `build/after-pack.js` runs rcedit through interop before the installer is made. electron-builder also runs the new installer under Wine to get its uninstaller out; `build/bin/wine` stands in and reads the uninstaller out of the installer instead.
+electron-builder runs the new installer under Wine to get its uninstaller out; `build/bin/wine` stands in and reads the uninstaller out of the installer instead.
 
 `build/installer-nsh.js` writes `build/installer.nsh`, the installer's registry entries, from `src/renderer/file-types.js`, so adding a file type there is enough.
 
@@ -56,9 +56,15 @@ The icon is drawn in `build/icon.svg`. After changing it, run `pnpm exec electro
 
 pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`), because electron-builder and the page's `<script>` tags expect one.
 
+## Automatic checks
+
+GitHub runs `.github/workflows/build-and-test.yml` for every pull request and every push to `main`. On Linux it runs `pnpm test`, `pnpm build:linux` and `pnpm test:linux`, and on Windows `build/build-win.sh --zip` and `test/windows/run.mjs`, which opens a file of each main kind in the app that made. The downloads it built are at the bottom of the run's page for 14 days, to try a change without building it. An installed one replaces your own Paperview; the portable zip and the AppImage don't.
+
+It publishes nothing, and doesn't run `pnpm test:ui` or `pnpm test:update`, which need WSL.
+
 ## Releasing
 
-1. Set the new version in `package.json`, say what's new in `src/whats-new.json`, and commit.
+1. Set the new version in `package.json`, say what's new in it in `src/whats-new.json`, in place of the last version's news, and commit.
 2. Write the release notes in a file outside the repository.
 3. Run `pnpm release <notes.md>` on `main`. `pnpm release --check` builds and tests the same way, but doesn't touch GitHub or your own Paperview.
 
@@ -126,14 +132,14 @@ Paperview opens files from anywhere, so the page is treated as untrusted:
 - An email's HTML goes in without scripts, forms, frames or pictures from elsewhere, and its style rules are kept to its own box. The page's policy forbids loading from the internet as well.
 - What comes out of a zip or an email gets a safe name in a folder of its own, never the path it asks for. It's checked against the size and checksum the zip gives, and keeps Windows' mark for files from the internet.
 - A Git repository's own settings can name programs that Git runs, even to say what changed. `src/git.js` turns those off, along with anything that would download, and only ever reads.
-- The page may load only the app's own files plus `blob:` and `data:` URLs. A document can't reach the disk or a network share, which on Windows would send the user's credentials.
+- The page may load only the app's own files plus `blob:` and `data:` URLs, and videos and music through `paperview-media:`, which `src/media.js` serves only if `reaches` allows the file. A document can't reach the disk or a network share, which on Windows would send the user's credentials.
 - Paperview's own requests are the update check, without the number electron-updater would give each copy, and the voice. Anything new that goes online or keeps files belongs on `site/privacy.html`.
 - Read aloud's voice is downloaded by the main process, from one fixed address, on a connection of its own. Each file is checked against a pinned SHA-256. The page can only ask for the download, not say what to fetch.
 - Links open in the browser only for http, https and mailto. The window never navigates away from the app.
 - The page can read files only inside places the user opened: a folder or file from the Open panel, a drop, the command line or a save dialog (`src/access.js`). Opening a file allows its folder, so the files beside it show. The list of places is kept between runs, so the last session can reopen. File actions (show in Explorer, open in another app, rename, drag out) follow the same rule. The Open panel can list any folder, so it's a separate page: the main process answers it and nothing else, and the page showing documents can only ask for it to appear.
 - The page can write only to a path the user just picked in a save dialog, once. Apart from going back to a kept version, saving over a file is the editor's alone: it's a separate page that never draws a document, and the main process takes that request from nowhere else. The page showing documents can ask for a file to be edited or saved, but has no say in what is written.
 - Every link asks before it opens, showing its address, so a document can't quietly send data out in one.
-- PDF.js runs with `isEvalSupported: false` and without scripting or XFA forms. The page's CSP allows `wasm-unsafe-eval` only so PDF.js can decode JPEG 2000 and JBIG2 images.
+- PDF.js runs without scripting or XFA forms. The page's CSP allows `wasm-unsafe-eval` only so PDF.js can decode JPEG 2000 and JBIG2 images.
 - An HTML file shown as a page runs its scripts, so it never shares a page with the rest. It has its own sandboxed process and in-memory session, no preload, and no permissions. `serve.js` gives it the file types pages are made of, from its folder only, and its policy forbids fetching or framing them: a page allowed the internet could otherwise send off what it read. Pictures are the exception, as a page can read those it shows. Until the user allows the internet, requests are cancelled and the session's proxy leads nowhere, which also stops name lookups and WebRTC. The permission is for the page, scripts and styles as they were then: with another text in one, it's gone.
 - The page can list only opened folders. Going above one needs a real key press or click, which the main process checks.
 - Spreadsheet cells go into the page as text, never as HTML. Markdown is rendered with raw HTML off, so a file can't add its own markup.

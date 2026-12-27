@@ -1,9 +1,6 @@
 // The file types Paperview opens. src/main.js requires this file, the page loads it with a
 // <script> tag, and build/installer-nsh.js registers each type with Windows.
-(function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory();
-  else root.FileTypes = factory();
-})(typeof self !== 'undefined' ? self : this, function () {
+const FileTypes = (() => {
   const KINDS = {
     docx: { label: 'Word documents', exts: ['docx'] },
     pdf: { label: 'PDF documents', exts: ['pdf'] },
@@ -40,7 +37,7 @@
   // Files read as an editor shows them, with line numbers and long lines left whole. The others are
   // for reading, and show as a page.
   const isCode = (name) => ['html', 'other'].includes(kindOf(name))
-    && (iconOf(name) === 'code' || ['log', 'jsonl', 'diff', 'patch', 'lock'].includes(extOf(name)) || /(^|[\\/])(\.[^\\/.]+(rc|ignore|attributes|config)?|makefile|dockerfile|justfile|cmakelists\.txt)$/i.test(name));
+    && (iconOf(name) === 'code' || ['log', 'jsonl', 'diff', 'patch', 'lock'].includes(extOf(name)) || /(^|[\\/])(\.[^\\/.]+|makefile|dockerfile|justfile|cmakelists\.txt)$/i.test(name));
 
   // How much of a text shows. One whose name doesn't say it's text could be a disk image, and
   // Markdown is drawn all at once.
@@ -64,5 +61,20 @@
     }
     return odd > n / 10;
   }
-  return { KINDS, ALL_EXTS, TEXT_EXTS, EDIT_LIMIT, showLimit, extOf, kindOf, iconOf, isCode, looksBinary };
-});
+  // UTF-8 unless the file starts with a UTF-16 byte-order mark, or isn't valid UTF-8: then
+  // Western Windows text, which older programs still write.
+  function decodeText(bytes) {
+    const enc = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : 'utf-8';
+    try {
+      const decoder = new TextDecoder(enc, { fatal: true });
+      // stream: a file cut at the limit may end in the middle of a letter.
+      const text = decoder.decode(bytes, { stream: true });
+      // If that's the only letter outside ASCII, it's a whole one of Western Windows text.
+      return /[^\0-\x7f]/.test(text) ? text : text + decoder.decode();
+    } catch {
+      return new TextDecoder(enc === 'utf-8' ? 'windows-1252' : enc).decode(bytes);
+    }
+  }
+  return { KINDS, ALL_EXTS, TEXT_EXTS, EDIT_LIMIT, showLimit, extOf, kindOf, iconOf, isCode, looksBinary, decodeText };
+})();
+if (typeof module === 'object') module.exports = FileTypes;

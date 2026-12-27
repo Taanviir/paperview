@@ -19,13 +19,13 @@ class Backups {
     return next;
   }
 
-  // base: the hash of the saved file the edits were made on.
-  keep(p, text, base) {
+  // base: the hash of the saved file the edits were made on. format: how it's written, as text-file.js has it.
+  keep(p, text, base, format) {
     return this.inTurn(p, async () => {
       await fs.mkdir(this.dir, { recursive: true });
       const file = this.file(p);
       // Written beside it first: a crash halfway leaves the last whole one.
-      await fs.writeFile(file + '.new', JSON.stringify({ path: p, text, base }));
+      await fs.writeFile(file + '.new', JSON.stringify({ path: p, text, base, format }));
       await fs.rename(file + '.new', file);
     });
   }

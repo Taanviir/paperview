@@ -4,11 +4,9 @@
 const { WebContentsView, ipcMain, protocol, session } = require('electron');
 const { createHash } = require('crypto');
 const fs = require('fs/promises');
-const { createReadStream } = require('fs');
 const path = require('path');
-const { Readable } = require('stream');
 const { kindOf } = require('../renderer/file-types.js');
-const { MEDIA_SCHEME } = require('../media.js');
+const { MEDIA_SCHEME, answerWith } = require('../media.js');
 const { SCHEME, POLICY, typeOf, urlFor, fileFor, mayLoad } = require('./serve.js');
 
 // Electron takes the list once, so it holds src/media.js's as well.
@@ -30,7 +28,7 @@ const allowed = new Map();
 let inputAt = 0;
 
 const tell = (...args) => win?.webContents.send(...args);
-const alive = () => Boolean(view && !view.webContents.isDestroyed());
+const alive = () => Boolean(view?.webContents && !view.webContents.isDestroyed());
 const justUsed = () => Date.now() - inputAt < 2000;
 
 // reaches: whether a path is inside the places the user opened. openLink: asks, then opens a
@@ -49,7 +47,7 @@ function setupWeb({ reaches, openLink, mayGoOnline }) {
     await sealOrOpen();
     if (page !== mine) return;  // closed since, or opened once more
     createView(openLink);
-    load();
+    view.webContents.loadURL(urlFor(page.path)).catch(() => {});
   });
   fromPage('web-close', close);
   // Hidden while a dialog or menu of the main page is up: it would cover them.
@@ -124,12 +122,14 @@ function setupSession(reaches) {
     if (!mayLoad(file, page.path) || !(await reaches(file))) return no;
     // A link beside the page may lead out of its folder.
     const [real, home] = await Promise.all([fs.realpath(file), fs.realpath(path.dirname(page.path))]).catch(() => []);
-    if (!real || !real.startsWith(home.endsWith(path.sep) ? home : home + path.sep) || !(await fs.stat(real)).isFile()) return no;
+    if (!real || !real.startsWith(home.endsWith(path.sep) ? home : home + path.sep)) return no;
+    const st = await fs.stat(real);
+    if (!st.isFile()) return no;
     if (/^text\/(javascript|css)$/.test(typeOf(file))) {
       const body = await fs.readFile(real);
       return (await stillAgreed(mine, file, body)) ? new Response(body, { headers: { ...headers, 'content-type': typeOf(file) } }) : no;
     }
-    return new Response(Readable.toWeb(createReadStream(real)), { headers: { ...headers, 'content-type': typeOf(file) } });
+    return answerWith(request, real, st.size, { ...headers, 'content-type': typeOf(file) });
   });
 }
 
@@ -159,7 +159,9 @@ async function sealOrOpen() {
 }
 
 // What the page itself uses; any other shortcut goes to the main page.
-const PAGE_KEYS = new Set(['a', 'c', 'v', 'x', 'y', 'z']);
+const PAGE_KEYS = new Set(['a', 'c', 'v', 'x', 'y', 'z', 'backspace', 'delete', 'insert', 'enter', 'home', 'end', 'arrowleft', 'arrowright', 'arrowup', 'arrowdown']);
+// Without Latin letters on the keyboard, a key goes by its place.
+const latin = ({ key, code }) => (/^[^\x00-\x7f]+$/.test(key) && /^Key[A-Z]$/.test(code) ? code[3].toLowerCase() : key);
 function isOurs({ key, control, meta, alt }) {
   const k = key.toLowerCase();
   if (control || meta) return alt ? k === 'h' : !PAGE_KEYS.has(k) && !['control', 'shift', 'meta'].includes(k);
@@ -168,7 +170,7 @@ function isOurs({ key, control, meta, alt }) {
 }
 
 function createView(openLink) {
-  view = new WebContentsView({ webPreferences: { session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false, safeDialogs: true, spellcheck: false, focusOnNavigation: false } });
+  view = new WebContentsView({ webPreferences: { session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false, safeDialogs: true, spellcheck: false, zoomMode: 'isolated', focusOnNavigation: false } });
   view.setBackgroundColor('#ffffff');
   view.setBounds(bounds);
   view.setVisible(false);
@@ -198,9 +200,10 @@ function createView(openLink) {
   c.on('before-input-event', (e, input) => {
     if (input.type !== 'keyDown') return;
     inputAt = Date.now();
-    if (!isOurs(input)) return;
+    const key = latin(input);
+    if (!isOurs({ ...input, key })) return;
     e.preventDefault();
-    tell('web-key', { key: input.key, code: input.code, ctrlKey: input.control, shiftKey: input.shift, altKey: input.alt, metaKey: input.meta, repeat: input.isAutoRepeat });
+    tell('web-key', { key, ctrlKey: input.control, shiftKey: input.shift, altKey: input.alt, metaKey: input.meta, repeat: input.isAutoRepeat });
   });
   c.on('zoom-changed', (_e, way) => tell('web-zoomed', way === 'in' ? 0.1 : -0.1));
   c.on('found-in-page', (_e, r) => r.finalUpdate && tell('web-found', r.activeMatchOrdinal, r.matches));
@@ -213,8 +216,6 @@ function createView(openLink) {
   }, 800));
 }
 
-const load = () => view.webContents.loadURL(urlFor(page.path)).catch(() => {});
-
 function close() {
   page = { path: null, text: null, blocked: new Set(), served: new Map() };
   if (!alive()) return (view = null);
@@ -226,7 +227,7 @@ function close() {
 
 function attachWeb(parent) {
   win = parent;
-  win.on('closed', () => (view = win = null));
+  win.on('closed', () => { win = null; close(); });  // it would run on without the window
 }
 
 // The page as a PDF, laid out the way it asks to be printed.

@@ -41,28 +41,32 @@ function* findIn(text, query) {
   }
 }
 
-// The last of these places, in order, that isn't past pos.
-function lastUpTo(starts, pos) {
-  let lo = 0, hi = starts.length - 1;
+// The last of these places, in order, that isn't past pos. at: gives an item's place.
+function lastUpTo(list, pos, at = (x) => x) {
+  let lo = 0, hi = list.length - 1;
   while (lo < hi) {
     const mid = (lo + hi + 1) >> 1;
-    if (starts[mid] <= pos) lo = mid;
+    if (at(list[mid]) <= pos) lo = mid;
     else hi = mid - 1;
   }
   return lo;
 }
 
 // The text under some elements as one string, so a word split across PDF text spans or Word
-// runs still matches, and ranges for places in it.
+// runs still matches, and ranges for places in it. A cell or paragraph and the next stay apart, as in
+// a sheet's own text (textOf in draw-sheet.js).
 function textUnder(...elements) {
   const nodes = [], starts = [];
-  let text = '';
+  let text = '', block = null;
   for (const el of elements) {
     const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
-      acceptNode: (n) => (n.parentElement.closest('.stamp, style, script, .stage, .sheet-rows th') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+      acceptNode: (n) => (n.parentElement.closest('.stamp, style, script, .stage, .pv-column-head, .sheet-empty, .pv-sheet th') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
     });
     for (let n = walker.nextNode(); n; n = walker.nextNode()) {
       if (!n.data) continue;
+      const its = n.parentElement.closest('td, th, p');
+      if (text && its !== block) text += '\n';
+      block = its;
       nodes.push(n);
       starts.push(text.length);
       text += n.data;
@@ -112,11 +116,11 @@ function* matchesOn(page) {
 
 // A page or a block got its text in place.
 function findOnPage(page) {
-  if (!findOpen() || !finder.parts || !inParts()) return;
+  if (!finder.parts || !inParts()) return;
   const lit = CSS.highlights.get('find');
   for (const k of matchesOn(page)) {
     const r = rangeOf(k);
-    if (r) lit?.add(r);
+    if (r) lit.add(r);
   }
 }
 
@@ -194,10 +198,20 @@ async function showMatch() {
   if (!r) return CSS.highlights.delete('find-current');
   CSS.highlights.set('find-current', new Highlight(r));
   state.view?.settle?.(r.startContainer);
+  if (scrollToMatch(r)) return;
+  // Until it next draws, the browser can hold the height of before the parts were measured, and stop short of the place.
+  await new Promise((go) => requestAnimationFrame(() => setTimeout(go)));
+  if (run === finder.run && index === finder.index) scrollToMatch(r);
+}
+
+// Whether it was in view already.
+function scrollToMatch(r) {
   const box = r.getBoundingClientRect();
   const view = viewer.getBoundingClientRect();
-  if (box.top < view.top + 40 || box.bottom > view.bottom - 20) viewer.scrollTop += box.top - view.top - view.height / 3;
-  if (box.left < view.left || box.right > view.right) viewer.scrollLeft += box.left - view.left - view.width / 3;
+  const high = box.top < view.top + 40 || box.bottom > view.bottom - 20, wide = box.left < view.left || box.right > view.right;
+  if (high) viewer.scrollTop += box.top - view.top - view.height / 3;
+  if (wide) viewer.scrollLeft += box.left - view.left - view.width / 3;
+  return !high && !wide;
 }
 
 $('find-input').addEventListener('input', runFind);

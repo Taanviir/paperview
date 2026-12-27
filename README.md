@@ -22,7 +22,7 @@ For 64-bit Intel and AMD PCs:
 - Red Hat and Fedora: [Paperview-x86_64.rpm](https://github.com/Taanviir/paperview/releases/latest/download/Paperview-x86_64.rpm)
 - Others: [Paperview-x86_64.AppImage](https://github.com/Taanviir/paperview/releases/latest/download/Paperview-x86_64.AppImage)
 
-Linux is new in 0.7.0. It has no Quick look or agents. [How to install it](docs/installing.md#linux).
+There's no Quick look or agents on Linux. [How to install it](docs/installing.md#linux).
 
 ## What it does
 
@@ -43,7 +43,7 @@ Linux is new in 0.7.0. It has no Quick look or agents. [How to install it](docs/
 - Reads Word documents, PDFs, Markdown and text files aloud in English, at the speed you like, without sending them anywhere.
 - Flips between your last two files with Ctrl+Tab, and follows Windows' light or dark theme.
 - Lets you draw or load a signature, or type a line of text, and drag it onto a page.
-- Saves a signed copy of a Word document, a PDF or an image, and exports documents, slides and images to PDF. Spreadsheets and text files are for reading.
+- Saves a signed copy of a Word document, a PDF or an image, and exports documents, slides and images to PDF. Spreadsheets and text files can't be signed or exported.
 
 | Slides | Pictures |
 | --- | --- |

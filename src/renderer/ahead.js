@@ -36,7 +36,7 @@ async function fillAhead() {
       ahead.files.set(p, a);
       a.work = readAhead(a).catch(() => {});
     }
-    await ahead.files.get(p)?.work;
+    await ahead.files.get(p).work;
   }
 }
 
@@ -55,8 +55,8 @@ async function readAhead(a) {
   $('ahead').append(stage);
   try {
     const r = await RENDERERS[kind](a.bytes, stage, a.path, 0);
-    a.cleanup = typeof r === 'function' ? r : r?.cleanup;
-    a.view = typeof r === 'object' ? r : null;
+    a.cleanup = r?.cleanup;
+    a.view = r || null;
     a.stage = stage;
   } catch {
     stage.remove();  // opening it says what's wrong

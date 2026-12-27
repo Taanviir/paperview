@@ -9,7 +9,7 @@ Pinch on a touchpad, or hold Ctrl and scroll, to zoom around the pointer. Ctrl+=
 ## Presenting, turning and printing
 
 - **Present** (Shift+F5) fills the screen with one page at a time, as PowerPoint's slide show does. Arrow keys, Space or a click move by page; past the last page they go on to the next file, so a folder of pictures plays as a slideshow. Esc ends it.
-- **Turn** a picture or PDF with Ctrl+R, or Ctrl+Shift+R the other way. Saving a turned picture keeps the turn. Signatures placed on a turned PDF are saved upright as you placed them.
+- **Turn** a picture or PDF with Ctrl+R, or Ctrl+Shift+R the other way. **Save** (Ctrl+S) writes a turned copy, `name (turned)`. Signatures placed on a turned PDF are saved upright as you placed them.
 - **Print** (Ctrl+Shift+P) opens Windows' print dialog, with the pages laid out as Export PDF lays them out.
 
 ## Reading aloud
@@ -64,6 +64,7 @@ Pages are drawn by [docx-preview](https://github.com/VolodymyrBaydalka/docxjs), 
 
 - Page breaks in long Word documents can land in different places.
 - A landscape section in a portrait document is shown on a portrait page.
+- Page numbers count from the first page, also where a Word document starts them again or writes them as i, ii, iii.
 - Complex slides can differ, such as a chart's legend or the placement of its labels.
 
 Files show in their own fonts. One that isn't on your PC, such as Aptos without Office, is drawn in the nearest that is, so lines can break elsewhere than they did. **Details** (Ctrl+I) says which.

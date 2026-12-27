@@ -71,7 +71,7 @@ async function insides(bytes) {
 // And what the file starts with, which can be outside of any object.
 const everything = async (bytes) => (await insides(bytes)) + (await PDFDocument.load(bytes, { updateMetadata: false })).catalog;
 
-const read = (data) => pdfjs.getDocument({ data: new Uint8Array(data), isEvalSupported: false, disableFontFace: true, verbosity: 0 }).promise;
+const read = (data) => pdfjs.getDocument({ data: new Uint8Array(data), disableFontFace: true, verbosity: 0 }).promise;
 async function arranged(bytes, order, turns) {
   const doc = await PDFDocument.load(bytes, { updateMetadata: false });
   arrangePages(lib, doc, order, turns);
@@ -81,11 +81,8 @@ async function without(bytes, indexes) {
   const count = (await PDFDocument.load(bytes)).getPageCount();
   return arranged(bytes, Array.from({ length: count }, (_v, i) => i).filter((i) => !indexes.includes(i)));
 }
-async function wordsOf(pdf) {
-  const words = [];
-  for (let i = 1; i <= pdf.numPages; i++) words.push((await (await pdf.getPage(i)).getTextContent()).items.map((t) => t.str).join(''));
-  return words;
-}
+const eachPage = (pdf, read) => Promise.all(Array.from({ length: pdf.numPages }, async (_v, i) => read(await pdf.getPage(i + 1))));
+const wordsOf = (pdf) => eachPage(pdf, async (p) => (await p.getTextContent()).items.map((t) => t.str).join(''));
 const marksOf = (items) => (items || []).map((m) => (m.items.length ? [m.title, marksOf(m.items)] : m.title));
 
 const src = await sample();
@@ -104,10 +101,11 @@ for (const word of WORDS) for (const what of ['text-' + word, 'typed-' + word, '
   for (const word of ['alpha', 'charlie', 'echo']) {
     for (const what of ['text-' + word, 'typed-' + word, 'note-' + word, 'mark-' + word, 'tag-' + word]) assert(inside.includes(what), `${what} is still there`);
   }
+  assert(!inside.includes('mark-delta'), 'the bookmark of a deleted page is out of the file');
   // Bravo's bookmark stays as the heading of charlie's; delta's, which went by a name, is gone.
   assert.deepEqual(marksOf(await pdf.getOutline()), ['mark-alpha', ['mark-bravo', ['mark-charlie']], 'mark-echo']);
   assert.deepEqual(await pdf.getPageLabels(), ['i', '1', '3'], 'pages keep the numbers they had');
-  assert.equal(await pdf.getOpenAction(), null, 'it no longer opens at a page that went');
+  assert(!(await PDFDocument.load(saved)).catalog.has(N('OpenAction')), 'it no longer opens at a page that went');
   assert.deepEqual([...(await pdf.getFieldObjects()).keys()].sort(), ['both', 'field-alpha', 'field-charlie', 'field-echo']);
   console.log('ok - deleted pages leave nothing behind, and the others stay as they were');
 }
@@ -117,6 +115,7 @@ for (const word of WORDS) for (const what of ['text-' + word, 'typed-' + word, '
   assert.deepEqual(await wordsOf(pdf), ['text-echo']);
   assert.deepEqual(marksOf(await pdf.getOutline()), ['mark-echo']);
   assert.deepEqual([...(await pdf.getFieldObjects()).keys()], ['field-echo'], 'a field goes with the last of its boxes');
+  assert(!(await insides(await without(src, [4]))).includes('mark-echo'), 'so is the last bookmark, when its page goes');
   console.log('ok - all but one page can go');
 }
 
@@ -142,8 +141,7 @@ for (const word of WORDS) for (const what of ['text-' + word, 'typed-' + word, '
   const saved = await arranged(src, [4, 0, 3, 1, 2], [90, 0, 0, 180, 0]);
   const pdf = await read(saved);
   assert.deepEqual(await wordsOf(pdf), ['echo', 'alpha', 'delta', 'bravo', 'charlie'].map((w) => 'text-' + w));
-  const shown = [];
-  for (let i = 1; i <= 5; i++) { const p = await pdf.getPage(i); shown.push([p.view[3], p.rotate]); }
+  const shown = await eachPage(pdf, (p) => [p.view[3], p.rotate]);
   assert.deepEqual(shown, [[504, 0], [500, 90], [503, 270], [501, 0], [502, 0]], 'each keeps its size, and a turn adds to the one it had');
   const inside = await insides(saved);
   for (const word of WORDS) for (const what of ['text-' + word, 'typed-' + word, 'note-' + word, 'mark-' + word, 'tag-' + word]) assert(inside.includes(what), `${what} is still there`);
@@ -174,8 +172,7 @@ for (const word of WORDS) for (const what of ['text-' + word, 'typed-' + word, '
   context.lookup(root).set(N('Count'), context.obj(4));
   const bytes = await doc.save({ addDefaultPage: false });
   const pdf = await read(await arranged(bytes, [3, 0, 2], [0, 0, 90]));
-  const shown = [];
-  for (let i = 1; i <= pdf.numPages; i++) { const p = await pdf.getPage(i); shown.push([p.view[2], p.view[3], p.rotate]); }
+  const shown = await eachPage(pdf, (p) => [p.view[2], p.view[3], p.rotate]);
   assert.deepEqual(shown, [[300, 400, 90], [100, 200, 0], [300, 400, 180]]);
   console.log('ok - a page that takes its size and turn from the page tree keeps them when it moves');
 }
@@ -216,11 +213,7 @@ async function part(who) {
   return doc.save();
 }
 const build = async (files, pages) => (await buildPdf(lib, files, pages.map(([file, at, turn = 0]) => ({ file, at, turn })))).save();
-const boxesOf = async (pdf) => {
-  const out = [];
-  for (let i = 1; i <= pdf.numPages; i++) out.push((await (await pdf.getPage(i)).getAnnotations()).filter((a) => a.subtype === 'Widget').map((a) => `${a.fieldName}=${a.fieldValue}`).sort());
-  return out;
-};
+const boxesOf = (pdf) => eachPage(pdf, async (p) => (await p.getAnnotations()).filter((a) => a.subtype === 'Widget').map((a) => `${a.fieldName}=${a.fieldValue}`).sort());
 
 {
   const [one, two] = [await part('one'), await part('two')];
@@ -283,6 +276,23 @@ const boxesOf = async (pdf) => {
   assert.equal(await pdf.getPageIndex((await pdf.getDestination('heading-one'))[0]), 0);
   assert.match(await everything(await arranged(bytes, [1, 0])), /heading-two/, 'and stay when all pages do');
   console.log('ok - names of places on a deleted page go with it');
+}
+
+{
+  // Bookmarks into another PDF, one with a bookmark to a page that goes under it, by a name this one has too.
+  const doc = await PDFDocument.create(), { context, catalog } = doc;
+  const [, two] = [doc.addPage(), doc.addPage()];
+  catalog.set(N('Names'), context.obj({ Dests: { Names: [PDFString.of('chapter.2'), [two.ref, 'Fit']] } }));
+  const [root, a, b, under] = [0, 0, 0, 0].map(() => context.nextRef());
+  const other = { S: 'GoToR', F: PDFString.of('other.pdf'), D: PDFString.of('chapter.2') };
+  context.assign(root, context.obj({ First: a, Last: b }));
+  context.assign(a, context.obj({ Title: PDFString.of('mark-other'), Parent: root, Next: b, A: other }));
+  context.assign(b, context.obj({ Title: PDFString.of('mark-heading'), Parent: root, Prev: a, First: under, Last: under, Count: 1, A: other }));
+  context.assign(under, context.obj({ Title: PDFString.of('mark-under'), Parent: b, Dest: PDFString.of('chapter.2') }));
+  catalog.set(N('Outlines'), root);
+  const pdf = await read(await without(await doc.save(), [1]));
+  assert.deepEqual((await pdf.getOutline())?.map((o) => [o.title, o.items.length]), [['mark-other', 0], ['mark-heading', 0]]);
+  console.log('ok - bookmarks into another PDF stay, whatever its places are called');
 }
 
 {

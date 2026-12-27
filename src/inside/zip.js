@@ -86,7 +86,7 @@ async function takeOut(path, entry, to) {
     await pipeline(fs.createReadStream(path, { start, end: start + entry.packed - 1 }), ...(entry.method ? [zlib.createInflateRaw()] : []), check, fs.createWriteStream(to, { flags: 'wx' }));
   } catch (e) {
     await fs.promises.rm(to, { force: true });
-    throw e.code?.startsWith?.('Z_') ? new Error(DAMAGED) : e;
+    throw e.code?.startsWith('Z_') ? new Error(DAMAGED) : e;
   }
 }
 

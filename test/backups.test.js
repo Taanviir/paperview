@@ -10,10 +10,10 @@ const { Backups } = require('../src/editor/backups.js');
   const b = new Backups(dir);
   assert.deepStrictEqual(await b.list(), []);
   await b.keep('/docs/a.md', 'one', 'h1');
-  await b.keep('/docs/b.md', 'two ü\r\n', 'h2');
+  await b.keep('/docs/b.md', 'two ü\r\n', 'h2', { eol: 'CRLF' });
   const later = new Backups(dir);
   assert.deepStrictEqual((await later.list()).sort(), ['/docs/a.md', '/docs/b.md']);
-  assert.deepStrictEqual(await later.read('/docs/b.md'), { path: '/docs/b.md', text: 'two ü\r\n', base: 'h2' });
+  assert.deepStrictEqual(await later.read('/docs/b.md'), { path: '/docs/b.md', text: 'two ü\r\n', base: 'h2', format: { eol: 'CRLF' } });
   // Asked for all at once, the last one wins.
   b.keep('/docs/a.md', 'x', 'h1'); b.keep('/docs/a.md', 'y', 'h1');
   assert.strictEqual((await b.read('/docs/a.md')).text, 'y');

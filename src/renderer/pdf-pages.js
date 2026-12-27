@@ -3,10 +3,7 @@
 //
 // pdf-lib only unlinks a page: its text and pictures stay in the file, where anyone can get at
 // them. So what hangs on the page goes too, and then whatever nothing in the file uses any more.
-(function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory();
-  else root.PdfPages = factory();
-})(typeof self !== 'undefined' ? self : this, function () {
+const PdfPages = (() => {
   // Ways to look around in a PDF. lib: pdf-lib. doc: a PDFDocument.
   function around(lib, doc) {
     const { PDFArray, PDFDict, PDFHexString, PDFName, PDFPageLeaf, PDFRef, PDFString } = lib;
@@ -69,7 +66,10 @@
     // ---------- bookmarks ----------
 
     const pageAt = (dest) => placeOf(dest)?.get(0);
-    const leadsTo = (item) => pageAt(item.get(N('Dest')) || dictOf(item.get(N('A')))?.get(N('D')));
+    // An action's place, if it's in this file: one in another can go by the same name.
+    const goesTo = (action) => (look(action?.get(N('S'))) === N('GoTo') ? action.get(N('D')) : undefined);
+    const leadsTo = (item) => pageAt(item.get(N('Dest')) || goesTo(dictOf(item.get(N('A')))));
+    const leadsOut = (item) => item.has(N('A')) && !goesTo(dictOf(item.get(N('A'))));
 
     // Takes out the bookmarks to pages that go, and links up the rest. One with others under it
     // stays as their heading. Returns how many show under it when it's open.
@@ -84,7 +84,7 @@
         const under = had ? pruneOutline(item, seen) : 0;
         const dead = gone.has(leadsTo(item));
         if (dead) for (const k of ['Dest', 'A']) item.delete(N(k));
-        if (item.has(N('First')) || !(dead || (had && !leadsTo(item)))) {
+        if (item.has(N('First')) || !(dead || (had && !leadsTo(item) && !leadsOut(item)))) {
           items.push([ref, item]);
           shows += 1 + (look(item.get(N('Count')))?.asNumber?.() > 0 ? under : 0);
         }
@@ -104,7 +104,7 @@
       if (!outline.has(N('First'))) catalog.delete(N('Outlines'));
     }
     const opens = look(catalog.get(N('OpenAction')));
-    const opensAt = opens && pageAt(opens instanceof PDFDict ? opens.get(N('D')) : opens);
+    const opensAt = opens && pageAt(opens instanceof PDFDict ? goesTo(opens) : opens);
     // One that opened at its first page still does, whichever that is now.
     if (gone.has(opensAt) || (opensAt === pages[0].ref && order[0] !== 0)) catalog.delete(N('OpenAction'));
 
@@ -117,7 +117,7 @@
         for (const a of listOf(pages[i].node.get(N('Annots'))).map(dictOf)) {
           const action = dictOf(a?.get(N('A')));
           if (a?.has(N('Dest')) && dead(a.get(N('Dest')))) a.delete(N('Dest'));
-          if (look(action?.get(N('S'))) === N('GoTo') && dead(action.get(N('D')))) a.delete(N('A'));
+          if (dead(goesTo(action))) a.delete(N('A'));
         }
       }
       const names = dictOf(catalog.get(N('Names'))), all = pairs(names?.get(N('Dests')), 'Names');
@@ -286,7 +286,7 @@
       }));
       let ours = to.dictOf(catalog.get(N('AcroForm')));
       if (!ours) catalog.set(N('AcroForm'), context.register((ours = context.obj({}))));
-      const list = to.listOf(ours.get(N('Fields'))).slice();
+      const list = to.listOf(ours.get(N('Fields')));
       const nameOf = (ref) => to.textOf(to.dictOf(ref)?.get(N('T'))) || '';
       const names = new Set(list.map(nameOf));
       for (const ref of fields) {
@@ -357,4 +357,5 @@
     return doc;
   }
   return { arrangePages, buildPdf };
-});
+})();
+if (typeof module === 'object') module.exports = PdfPages;

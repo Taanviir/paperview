@@ -38,7 +38,6 @@ function setupUpdates(send, ready, pressed) {
   if (!app.isPackaged) return void ipcMain.handle('check-update', () => tell('failed'));
   const { autoUpdater } = require('electron-updater');
   withoutId(autoUpdater);
-  rmSync(path.join(app.getPath('userData'), '.updaterId'), { force: true });
   const canInstall = installed();
   autoUpdater.autoDownload = canInstall;
   autoUpdater.autoInstallOnAppQuit = canInstall;

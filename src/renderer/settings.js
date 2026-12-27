@@ -1,12 +1,11 @@
 // The Settings window: the theme, and what's off until it's switched on. What just happened is
 // said beside its Close button, where nothing moves for it.
 
-const THEMES = ['system', 'light', 'dark'];
 const says = (text) => ($('settings-note').textContent = text);
 const isChecked = (el) => el.getAttribute('aria-checked') === 'true';
 
 function showTheme(now) {
-  for (const b of $('set-theme').children) b.setAttribute('aria-checked', b.dataset.theme === (THEMES.includes(now) ? now : 'system'));
+  for (const b of $('set-theme').children) b.setAttribute('aria-checked', b.dataset.theme === now);
 }
 for (const b of $('set-theme').children) b.onclick = async () => { await window.api.setTheme(b.dataset.theme); showTheme(b.dataset.theme); };
 $('set-theme').onkeydown = (e) => {
@@ -29,7 +28,7 @@ function wire(id, turn) {
     el.setAttribute('aria-busy', true);
     try { el.setAttribute('aria-checked', await turn(!was)); } catch (e) {
       el.setAttribute('aria-checked', was);
-      says(e.message.replace(/^Error invoking remote method '[^']*': (Error: )?/, ''));
+      says(plainError(e));
     } finally { el.removeAttribute('aria-busy'); }
   };
 }
@@ -74,7 +73,6 @@ wire('set-agents', async (on) => {
 });
 
 async function showSettings() {
-  if ($('settings-dialog').open) return;
   const [now, updates, look, history, agents] = await Promise.all([window.api.getTheme(), window.api.updatesByItself(), window.api.lookState(), window.api.historyState(), window.api.agentsState()]);
   showTheme(now);
   $('set-updates').setAttribute('aria-checked', updates);

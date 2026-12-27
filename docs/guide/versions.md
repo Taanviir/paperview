@@ -18,6 +18,7 @@ Switch on **File history** in Settings (Ctrl+,) and Paperview keeps earlier vers
 - It keeps Word files, PDFs, slides, spreadsheets, pictures you opened, web pages, text and Markdown, up to 50 MB each. Not code, which Git keeps better, and nothing you only saw in quick look.
 - Versions stay for a day after they're replaced, then the last of each day for 30 days, in 2 GB at most. The latest version of each file stays longer.
 - They're on this PC, in Paperview's data folder. Deleting a file leaves its earlier versions there. Switching history off deletes all of them.
+- When a version can't be kept, as on a full disk, Paperview says so once.
 
 Windows won't change a file that's open in Word. Close it there first.
 

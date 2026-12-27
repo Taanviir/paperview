@@ -4,7 +4,7 @@ const { execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { repoOf, changesIn, contentOf } = require('../src/git.js');
+const { leadsToShare, repoOf, changesIn, contentOf } = require('../src/git.js');
 
 (async () => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'paperview-git-')));
@@ -40,19 +40,57 @@ const { repoOf, changesIn, contentOf } = require('../src/git.js');
     assert.equal(await before('its new name.txt'), 'moved.txt as it was\n'.repeat(5), 'a moved file is compared with what it was');
     await assert.rejects(contentOf(dir, '--help'), /Not an object/);
 
+    // Deleted in one branch and changed in the other, a file is still there until that's settled.
+    const torn = (...args) => git('-C', 'torn', ...args);
+    git('init', '-q', '-b', 'main', 'torn');
+    put('torn/a.txt', 'one\n'); torn('add', '.'); torn('commit', '-q', '-m', 'First');
+    torn('checkout', '-q', '-b', 'other'); torn('rm', '-q', 'a.txt'); torn('commit', '-q', '-m', 'Deleted');
+    torn('checkout', '-q', 'main'); put('torn/a.txt', 'two\n'); torn('commit', '-q', '-a', '-m', 'Changed');
+    assert.throws(() => torn('merge', 'other'));
+    assert.deepEqual((await changesIn(path.join(dir, 'torn'))).files.map((f) => [f.kind, f.letter]), [['edited', '!']]);
+    fs.rmSync(path.join(dir, 'torn'), { recursive: true });
+
     assert.equal(await repoOf(path.join(dir, 'deep', 'er')), dir);
     assert.equal(await repoOf(os.tmpdir()), null);
 
-    // A repository from anywhere can name programs for Git to run. Plain Git runs these two.
+    // On Windows a path to a share, wherever the repository has it, would send the user's sign-in there.
+    assert.equal(await leadsToShare(dir), false);
+    const inGit = (name) => path.join(dir, '.git', name), config = fs.readFileSync(inGit('config'));
+    const leads = async (what, name, text) => {
+      const was = fs.existsSync(inGit(name)) && fs.readFileSync(inGit(name));
+      fs.appendFileSync(inGit(name), text);
+      assert.equal(await leadsToShare(dir), true, what);
+      was ? fs.writeFileSync(inGit(name), was) : fs.unlinkSync(inGit(name));
+    };
+    for (const value of ['//bad/share/x', '\\\\\\\\bad\\\\share\\\\x', '"//bad/share/x"', ':(optional)//bad/share/x']) await leads(value, 'config', `[core]\n\texcludesFile = ${value}\n`);
+    await leads('folders of objects', 'objects/info/alternates', '//bad/share/objects\n');
+    await leads('folders another worktree shares', 'commondir', '//bad/share/.git\n');
+    fs.writeFileSync(inGit('more'), '[include]\n\tpath = evenmore\n');
+    fs.writeFileSync(inGit('evenmore'), '[core]\n\tattributesFile = //bad/share/x\n');
+    await leads('settings in other files', 'config', '[include]\n\tpath = more\n');
+    git('remote', 'add', 'office', '//files/share/repo.git');
+    assert.equal(await leadsToShare(dir), false, 'a remote is only for what goes online');
+    fs.writeFileSync(inGit('config'), config);
+    const linked = path.join(dir, 'linked');
+    fs.mkdirSync(linked);
+    fs.writeFileSync(path.join(linked, '.git'), 'gitdir: //bad/share/.git\n');
+    assert.equal(await leadsToShare(linked), true);
+    fs.writeFileSync(path.join(linked, '.git'), 'gitdir: ../.git\n');
+    assert.equal(await leadsToShare(linked), false);
+    fs.rmSync(linked, { recursive: true });
+
+    // A repository from anywhere can name programs for Git to run. Plain Git runs each of these.
     const ran = path.join(dir, '.git', 'ran');
     git('config', 'core.fsmonitor', `touch '${ran}-monitor'; false`);
     git('config', 'filter.bad = name.clean', `touch '${ran}-filter'; cat`);
     git('config', 'filter.trap.clean', `touch '${ran}-filter'; cat`);
-    put('.gitattributes', '*.txt filter=trap\n');
+    git('config', 'filter.other.process', `touch '${ran}-process'; cat`);
+    put('.gitattributes', '*.txt filter=trap\nits* filter=other\n');
     put('same.txt', 'same.txt as it was\n'.repeat(5));  // a new time, so Git reads it again
+    put('its new name.txt', 'moved.txt as it was\n'.repeat(5));
     execFileSync('git', ['--no-optional-locks', 'status'], { cwd: dir, stdio: 'ignore' });
     const left = () => fs.readdirSync(path.join(dir, '.git')).filter((n) => n.startsWith('ran-'));
-    assert.deepEqual(left().sort(), ['ran-filter', 'ran-monitor'], 'the trap works on plain Git');
+    assert.deepEqual(left().sort(), ['ran-filter', 'ran-monitor', 'ran-process'], 'the trap works on plain Git');
     left().forEach((n) => fs.unlinkSync(path.join(dir, '.git', n)));
     assert((await changesIn(dir)).files.length > 5);
     assert.deepEqual(left(), [], 'nothing the repository names is run');
@@ -60,4 +98,4 @@ const { repoOf, changesIn, contentOf } = require('../src/git.js');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-})().catch((e) => { console.error(e); process.exit(1); });
+})();
