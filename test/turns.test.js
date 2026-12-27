@@ -11,6 +11,7 @@ const { keepTurns } = require('../src/agents/turns.js');
   const put = (name, text) => { fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true }); fs.writeFileSync(path.join(dir, name), text); };
   const seen = (changes) => changes?.files.map((f) => `${f.kind} ${path.relative(dir, f.path)}`);
   let turns;
+  const look = (changes) => { turns.seen(changes); return seen(changes); };
   const was = async (changes, name) => String(await turns.contentBefore(changes, path.join(dir, name)));
   // Times a moment apart, however fast this runs.
   const later = () => new Promise((r) => setTimeout(r, 10));
@@ -78,7 +79,7 @@ const { keepTurns } = require('../src/agents/turns.js');
     put('a.md', 'four');
     put('new.txt', 'four');
     await turns.accept([path.join(dir, 'a.md')]);
-    assert.deepStrictEqual(seen(await turns.stop('s')), ['edited new.txt']);
+    assert.deepStrictEqual(look(await turns.stop('s')), ['edited new.txt']);
 
     // What Git ignores was built, not written.
     const git = (...args) => execFileSync('git', args, { cwd: dir, stdio: 'ignore' });
@@ -88,7 +89,7 @@ const { keepTurns } = require('../src/agents/turns.js');
     await later();
     put('out/page.html', 'built');
     put('kept.html', 'written');
-    assert.deepStrictEqual(seen(await turns.stop('t')), ['new kept.html']);
+    assert.deepStrictEqual(look(await turns.stop('t')), ['new kept.html']);
 
     // One too large to copy is told about too. One that can't be looked at isn't gone.
     put('large.pdf', '');
@@ -98,10 +99,12 @@ const { keepTurns } = require('../src/agents/turns.js');
     fs.chmodSync(at('sub'), 0);
     const large = await turns.stop('u');
     fs.chmodSync(at('sub'), 0o700);
-    assert.deepStrictEqual([seen(large), large.files[0].stuck], [['deleted large.pdf'], true]);
+    assert.deepStrictEqual([look(large), large.files[0].stuck], [['deleted large.pdf'], true]);
+    await turns.start('u', dir);
     fs.renameSync(dir, dir + ' away');
     assert.strictEqual(await turns.stop('u'), null);
 
+    await turns.clear();
     // A folder that couldn't be looked at once is looked at again the next time.
     await turns.start('v', dir);
     fs.renameSync(dir + ' away', dir);
@@ -111,7 +114,43 @@ const { keepTurns } = require('../src/agents/turns.js');
     fs.rmSync(at('many'), { recursive: true });
     await turns.start('w', dir);
     put('late.md', 'x');
-    assert.deepStrictEqual(seen(await turns.stop('w')), ['new late.md']);
+    assert.deepStrictEqual(look(await turns.stop('w')), ['new late.md']);
+
+    // Many sessions at once, in a folder and one in it: none waits for ever, and no copy is gone while it's listed.
+    const files = Array.from({ length: 20 }, (_, i) => (i % 2 ? `many ${i}.md` : `sub/many ${i}.md`));
+    for (const f of files) put(f, '0');
+    let missing = 0;
+    await Promise.race([Promise.all(Array.from({ length: 6 }, async (_, n) => {
+      for (let i = 0; i < 12; i++) {
+        await turns.start(`m${n}`, n % 3 ? dir : at('sub'));
+        put(files[(n * 7 + i * 3) % 20], `${n} ${i}`);
+        await later();
+        const list = await turns.stop(`m${n}`);
+        if (!list?.files.length) continue;
+        if (i % 2) turns.seen(list);
+        for (const f of list.files) if (f.kind === 'edited' && !f.stuck) missing += await turns.contentBefore(list, f.path).then(() => 0, () => 1);
+        await turns.accept([at(files[0])]);
+        turns.letGo(list);
+      }
+    })), new Promise((_, no) => setTimeout(() => no(new Error('they wait for each other')), 30000).unref())]);
+    assert.strictEqual(missing, 0);
+    await turns.clear();
+
+    // Two sessions in one folder: whoever is done first tells about it, once for both.
+    await turns.start('x', dir);
+    await turns.start('y', dir);
+    await later();
+    put('a.md', 'by x');
+    const both = await turns.stop('x');
+    assert.deepStrictEqual(seen(both), ['edited a.md']);
+    put('new.txt', 'by y');
+    // Looked at while the other is at work, what comes after is a list of its own.
+    turns.seen(both);
+    put('kept.html', 'by y');
+    assert.deepStrictEqual(seen(await turns.stop('y')), ['edited kept.html', 'edited new.txt']);
+    assert.strictEqual(await turns.stop('y'), null, 'done once');
+    await turns.start('x', dir);
+    assert.deepStrictEqual((await turns.stop('x')).files.length, 2, 'not looked at yet');
     await turns.clear();
     assert.deepStrictEqual(fs.readdirSync(store), []);
   } finally {

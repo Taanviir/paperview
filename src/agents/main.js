@@ -34,9 +34,10 @@ const PATIENCE = 50 * 1000;
 
 let win = null, server = null, turns = null, given = {};
 let comments = [];  // { id, path, by: { key, name }, text, anchor, review }
-// The first is the one that shows: { id, by, message, files, agent, waiting }, or what an agent
-// changed while it worked: { id, by, message, files, changes, seen }.
+// The first is the one that shows: { id, by, message, files, agent, waiting }, or what agents
+// changed, once the user asks for it: { id, by, message, files, changes }, with a list for each folder.
 const reviews = [];
+const changed = new Map();  // what they changed that the user hasn't asked for yet: folder -> { by, changes }
 let asked = 0;
 const answers = new Map();
 
@@ -138,16 +139,14 @@ function calls(by, flash = true) {
 
 const showReview = () => {
   const [r] = reviews;
-  tell('agent-review', r ? { id: r.id, by: r.by, message: r.message, files: r.files, changes: r.changes?.files, more: reviews.length - 1 } : null);
+  tell('agent-review', r ? { id: r.id, by: r.by, message: r.message, files: r.files, changes: r.changes?.flatMap((c) => c.files), more: reviews.length - 1 } : null);
 };
 function endReview(r, verdict) {
   const i = reviews.indexOf(r);
   if (i < 0) return;
   reviews.splice(i, 1);
-  if (r.changes) {
-    r.changes.turn.seen = true;
-    turns.letGo(r.changes);
-  } else if (r.waiting) r.waiting({ verdict });
+  if (r.changes) r.changes.forEach(turns.letGo);
+  else if (r.waiting) r.waiting({ verdict });
   else r.agent.unread = { verdict };  // told when it asks again
   showReview();
 }
@@ -168,22 +167,24 @@ const TOOLS = {
   async show_file({ path: p, comment, ...where }, agent) {
     needFiles([p]);
     const place = placeFrom(where), made = comment ? add(agent.by, [{ path: p, text: comment, ...where }]) : [];
-    const opened = await askPage({ show: p, place, comment: made[0]?.id, by: agent.by }, 20000).catch((e) => { takeBack(made); throw e; });
+    // Not over what the user is reading, only while they're in another window.
+    const opened = await askPage({ show: p, place, comment: made[0]?.id, by: agent.by, ask: !may().open || win?.isFocused() }, 20000).catch((e) => { takeBack(made); throw e; });
     if (opened === 'failed') {
       takeBack(made);
       throw new Error('Paperview could not open this file. It may be damaged or need a password.');
     }
-    calls(agent.by);
+    calls(agent.by, !opened);
     return { path: p, ...place, offered: !opened, lost: opened ? await takeBackLost(made) : [] };
   },
   async whats_open(_args, agent) {
+    if (!may().look) throw new Error('The user has not let agents see what is open. Ask them which file they mean.');
     return askPage({ open: true, by: agent.by });
   },
   async comment({ comments: list }, agent) {
     if (!Array.isArray(list) || !list.length) throw new Error('There are no comments.');
     needFiles([...new Set(list.map((c) => c.path))]);
     const lost = await takeBackLost(add(agent.by, list));
-    calls(agent.by);
+    calls(agent.by, false);
     return { count: list.length - lost.length, lost };
   },
   async request_review({ message, files, comments: list }, agent, how) {
@@ -194,9 +195,7 @@ const TOOLS = {
     const r = { id: crypto.randomUUID(), by: agent.by, message: String(message || '').slice(0, 500), files: [...new Set(files)], agent };
     if (list?.length) add(agent.by, list, r.id);
     agent.unread = null;
-    // Changes nobody has looked at yet can wait, and the agent can't.
-    const at = reviews.findIndex((x) => x.changes && !x.seen);
-    reviews.splice(at < 0 ? reviews.length : at, 0, r);
+    reviews.push(r);
     showReview();
     calls(agent.by);
     return waitFor(r, how);
@@ -210,25 +209,45 @@ const TOOLS = {
   },
 };
 
-// ---------- what changed while an agent worked ----------
+// ---------- what changed while agents worked ----------
 
-const DID = { edited: 'changed', new: 'made', deleted: 'deleted' };
+// Only a number in the top bar says so, until the user asks. A file in two of the folders counts once.
+const changedFiles = () => [...new Set([...changed.values()].flatMap(({ changes }) => changes.files.map((f) => f.path)))];
+const tellChanged = () => tell('agent-changed', changedFiles().length);
+function forget(folder) {
+  const was = changed.get(folder);
+  changed.delete(folder);
+  if (was) turns.letGo(was.changes);
+}
 async function onTurn({ turn: when, session, dir: folder }, by) {
-  if (typeof session !== 'string' || typeof folder !== 'string') return;
+  if (typeof session !== 'string' || typeof folder !== 'string' || !may().list) return;
   if (when === 'start') return turns.start(session, folder);
   const changes = await turns.stop(session);
   if (!changes || !server) return;
-  const { files, turn } = changes;
-  // It has the ones from before in it, if they're still waiting to be looked at.
-  const i = reviews.findIndex((r) => r.changes?.turn === turn && !r.seen);
-  if (i >= 0) turns.letGo(reviews.splice(i, 1)[0].changes);
-  if (!files.length) return i >= 0 && showReview();
-  given.grantFile(files.map((f) => f.path));
-  for (const f of files) turns.contentBefore(changes, f.path)?.then((bytes) => given.noteAs(f.path, bytes, changes.before.get(f.path).time));
+  const { files, turn } = changes, last = changed.get(turn.dir)?.by;
+  forget(turn.dir);
+  if (files.length) {
+    given.grantFile(files.map((f) => f.path));
+    for (const f of files) turns.contentBefore(changes, f.path)?.then((bytes) => given.noteAs(f.path, bytes, changes.before.get(f.path).time));
+    changed.set(turn.dir, { by: !last || last.name === by.name ? by : { key: '', name: 'Agents' }, changes });
+  }
+  tellChanged();
+}
+const DID = { edited: 'changed', new: 'made', deleted: 'deleted' };
+// All of it, as one list. The folder a file is in the most closely has it.
+function showChanged() {
+  if (!changed.size || reviews[0]?.changes) return;
+  const lists = [...changed.values()].sort((a, b) => b.changes.turn.dir.length - a.changes.turn.dir.length), names = new Set(lists.map((l) => l.by.name)), had = new Set();
+  changed.clear();
+  for (const { changes } of lists) {
+    turns.seen(changes);
+    changes.files = changes.files.filter((f) => !had.has(f.path) && had.add(f.path));
+  }
+  const files = lists.flatMap((l) => l.changes.files), by = names.size === 1 ? lists[0].by : { key: '', name: 'Agents' };
   const did = DID[files.every((f) => f.kind === files[0].kind) ? files[0].kind : 'edited'];
-  reviews.push({ id: crypto.randomUUID(), by, message: `${did} ${files.length === 1 ? path.basename(files[0].path) : `${files.length} files`}.`, files: files.map((f) => f.path), changes });
+  reviews.unshift({ id: crypto.randomUUID(), by, message: `${did} ${files.length === 1 ? path.basename(files[0].path) : `${files.length} files`}.`, files: files.map((f) => f.path), changes: lists.map((l) => l.changes) });
+  tellChanged();
   showReview();
-  calls(by, false);
 }
 
 // ---------- the pipe ----------
@@ -285,10 +304,25 @@ function stop() {
 }
 
 const settings = () => read('settings.json', {});
+// What the user lets them do. open: open a file without asking. look: see what's open. list: say what changed.
+const may = () => ({ open: true, look: true, list: true, ...settings().may });
+async function allow(what, on) {
+  if (!Object.hasOwn(may(), what)) return may();
+  write('settings.json', { ...settings(), may: { ...may(), [what]: on } });
+  if (what === 'list' && !on) await dropChanged();
+  return may();
+}
+// Along with the copies.
+function dropChanged() {
+  for (const r of reviews.filter((x) => x.changes)) endReview(r, 'closed');
+  changed.clear();
+  tellChanged();
+  return turns.clear();
+}
 const own = () => ({ exe: process.execPath, version: app.getVersion() });
 let connecting = null;
 function connect() {
-  return (connecting = connectAgents({ ...own(), resources: process.resourcesPath }, settings().places).then((places) => write('settings.json', { on: true, places, ...own() })));
+  return (connecting = connectAgents({ ...own(), resources: process.resourcesPath }, settings().places).then((places) => write('settings.json', { may: may(), on: true, places, ...own() })));
 }
 async function switchAgents(on) {
   if (on) {
@@ -296,17 +330,16 @@ async function switchAgents(on) {
     await connect();
   } else {
     stop();
-    for (const r of reviews.filter((x) => x.changes)) endReview(r, 'closed');
     write('settings.json', { ...settings(), on: false });
     // One still at it, which can take a while, would connect them again after this.
     await connecting?.catch(() => {});
     const { places = [] } = settings();
-    write('settings.json', { on: false });
-    await Promise.all([turns.clear(), disconnectAgents(places)]);
+    write('settings.json', { may: may(), on: false });
+    await Promise.all([dropChanged(), disconnectAgents(places)]);
   }
   return state();
 }
-const state = () => ({ on: Boolean(server), places: (settings().places || []).map(({ agent, distro }) => ({ agent, where: distro ? `in ${distro}` : 'on Windows' })) });
+const state = () => ({ on: Boolean(server), may: may(), places: (settings().places || []).map(({ agent, distro }) => ({ agent, where: distro ? `in ${distro}` : 'on Windows' })) });
 
 // grantFile: lets the page read a file. pressed(): whether the user just clicked or pressed a key. ask(options): asks in
 // a window of Windows. remove(path): deletes a file, as the user would. noteAs(path, bytes, time): for history.
@@ -327,6 +360,7 @@ function setupAgents(options) {
   });
   fromPage('agents-state', state);
   fromPage('agents-switch', (on) => (given.pressed() ? switchAgents(on === true) : state()));
+  fromPage('agents-allow', (what, on) => (given.pressed() ? allow(what, on === true) : may()));
   fromPage('agent-answer', (id, value) => { answers.get(id)?.(value); answers.delete(id); });
   fromPage('comments-of', (p) => comments.filter((c) => samePath(c.path, p)));
   // Where a comment on lines belongs, once it's been shown.
@@ -337,20 +371,19 @@ function setupAgents(options) {
     write('comments.json', comments);
   });
   fromPage('comment-remove', (id) => { comments = comments.filter((c) => c.id !== id); keep(); });
-  fromPage('review-seen', (id) => {
-    const r = reviews.find((x) => x.id === id);
-    if (r?.changes) r.seen = r.changes.turn.seen = true;
-  });
+  fromPage('changed-show', showChanged);
+  const listOf = (id, p) => reviews.find((x) => x.id === id)?.changes?.find((c) => c.files.some((f) => f.path === p));
   // A file as it was before the agent changed it.
-  fromPage('review-before', (id, p) => { const { changes } = reviews.find((x) => x.id === id) || {}; return changes ? turns.contentBefore(changes, p) : null; });
+  fromPage('review-before', (id, p) => { const list = listOf(id, p); return list ? turns.contentBefore(list, p) : null; });
   // Undoes what the agent did to these files, or does it again: [{ path, undone, error }].
   fromPage('review-undo', async (id, paths) => {
-    const { changes } = reviews.find((x) => x.id === id) || {};
-    if (!changes || !given.pressed()) throw new Error('Nothing was changed.');
+    if (!reviews.find((x) => x.id === id)?.changes || !given.pressed()) throw new Error('Nothing was changed.');
     const out = [];
     for (const p of paths) {
-      const error = await turns.swap(changes, p, given).then(() => '', (e) => e.message);
-      out.push({ path: p, undone: Boolean(changes.files.find((f) => f.path === p)?.undone), error });
+      const list = listOf(id, p);
+      if (!list) continue;
+      const error = await turns.swap(list, p, given).then(() => '', (e) => e.message);
+      out.push({ path: p, undone: Boolean(list.files.find((f) => f.path === p).undone), error });
     }
     return out;
   });
@@ -369,7 +402,7 @@ function attachAgents(parent) {
   win.on('focus', () => { win.setOverlayIcon(null, ''); win.flashFrame(false); });
   win.on('closed', () => (win = null));
   // A page that starts again asks for what it needs then.
-  win.webContents.on('did-finish-load', showReview);
+  win.webContents.on('did-finish-load', () => { showReview(); tellChanged(); });
 }
 
 module.exports = { setupAgents, attachAgents };

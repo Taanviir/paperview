@@ -73,19 +73,39 @@ process.exitCode = 1;
     assert.deepStrictEqual((await answer(call('wait_for_review'))).value, { verdict: 'good' });
     assert(!said.has(first));
 
-    // What it changed is told about until it's changed back.
+    // What it changed is counted until it's changed back, and listed only when asked for.
+    const waiting = () => sent.filter(([name]) => name === 'agent-changed').at(-1)?.[1];
     const turn = (when) => say({ turn: when, session: 's', dir: at('work') });
     turn('start');
     await until(() => fs.readdirSync(at('data/agents/before')).length);
     await wait(20);
     fs.writeFileSync(file, 'two');
     turn('stop');
-    await until(shown);
-    assert.strictEqual(shown().message, 'changed a.md.');
+    await until(() => waiting() === 1);
+    assert(!shown());
     turn('start');
     fs.writeFileSync(file, 'one');
     turn('stop');
-    await until(() => !shown());
+    await until(() => waiting() === 0);
+    turn('start');
+    await wait(100);
+    fs.writeFileSync(file, 'three');
+    turn('stop');
+    await until(() => waiting() === 1);
+    await ask('changed-show');
+    assert.deepStrictEqual([shown().message, shown().by.name, waiting()], ['changed a.md.', 'Agent', 0]);
+    assert.strictEqual(String(await ask('review-before', shown().id, file)), 'one');
+    await ask('review-answer', shown().id, 'closed');
+    assert(!shown());
+
+    // What the user doesn't let them do.
+    assert.deepStrictEqual(await ask('agents-allow', 'look', false), { open: true, look: false, list: true });
+    assert.match((await answer(call('whats_open'))).error, /has not let agents see/);
+    await ask('agents-allow', 'open', false);
+    const offered = call('show_file', { path: file }), what = await until(() => sent.at(-1)?.[0] === 'agent-asks').then(() => sent.pop());
+    assert.strictEqual(what[2].ask, true);
+    await ask('agent-answer', what[1], false);
+    assert.strictEqual((await answer(offered)).value.offered, true);
 
     // A file in WSL has two addresses.
     fs.writeFileSync(at('\\\\wsl.localhost\\Ubuntu\\x.md'), 'x');
@@ -96,9 +116,9 @@ process.exitCode = 1;
 
     // Switched off while they're still being connected, they stay off.
     const plugin = at('claude/skills/paperview'), going = ask('agents-switch', true);
-    assert.deepStrictEqual(await ask('agents-switch', false), { on: false, places: [] });
+    assert.deepStrictEqual(await ask('agents-switch', false), { on: false, may: { open: false, look: false, list: true }, places: [] });
     await going;
-    assert.deepStrictEqual([read('settings.json'), fs.existsSync(plugin)], [{ on: false }, false]);
+    assert.deepStrictEqual([read('settings.json'), fs.existsSync(plugin)], [{ may: { open: false, look: false, list: true }, on: false }, false], 'what they may do is remembered');
     app.emit('will-quit');
     process.exitCode = 0;
     console.log('ok - agents comment, ask for reviews and say what changed, and are off once switched off');

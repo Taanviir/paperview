@@ -43,7 +43,7 @@ const lines = (c) => (c.line ? `:${c.line}${c.endLine > c.line ? '-' + c.endLine
 const lost = (r) => (r.lost?.length ? ` Not added, because it isn't in the file: ${r.lost.map((l) => (l.words ? `"${l.words}"` : l.place)).join(', ')}.${r.lost.some((l) => l.words) ? ' Quote the words exactly as they are in the file, and comment again.' : ''}` : '');
 // What Paperview answered, as text for the agent.
 const SAYS = {
-  show_file: (r) => (r.offered ? 'The user is in the middle of something, so Paperview offers the file instead of opening it.' : `Paperview shows ${r.path}${lines(r)}.`) + lost(r),
+  show_file: (r) => (r.offered ? 'Paperview offers the file to the user instead of opening it over what they are doing. They open it when they like.' : `Paperview shows ${r.path}${lines(r)}.`) + lost(r),
   comment: (r) => (r.count ? `${r.count === 1 ? 'The comment is' : `${r.count} comments are`} in Paperview.` : '') + lost(r),
   whats_open: (r) => (!r.path ? (r.folder ? `The user is browsing the folder ${r.folder.path}. No file is open.` : 'No file is open.') : [
     `Open: ${r.path}`,
