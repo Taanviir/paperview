@@ -12,7 +12,7 @@ exports.default = async ({ appOutDir, packager, electronPlatformName }) => {
   fs.rmSync(path.join(appOutDir, 'dxcompiler.dll'));
 
   const { productName, version, copyright } = packager.appInfo;
-  const win = (p) => execFileSync('wslpath', ['-w', p]).toString().trim();
+  const win = (p) => process.platform === 'win32' ? p : execFileSync('wslpath', ['-w', p]).toString().trim();
   execFileSync(path.join(__dirname, '..', 'node_modules/.cache/rcedit/rcedit-x64.exe'), [
     win(path.join(appOutDir, productName + '.exe')),
     '--set-icon', win(path.join(__dirname, 'icon.ico')),
