@@ -470,7 +470,13 @@ fn File.pattern_paint(mut f: File, mut doc: page.Doc, mut d: Draw, scope: Scope,
     let to_page = page.concat(d.gs.ctm, m)
     if f.key(ink.pattern, b"PatternType").int_or(0) == 2 {
         let .Some(shade) = f.shade(mut doc, f.key(ink.pattern, b"Shading"), m, scope.res, alpha, scale_of(to_page)) else { return .None }
-        return match move shade { .Ramp(p) => .Some(p), .Shot { image, m: own } => .Some(.Tile { image, m: own }) }
+        return match move shade {
+            .Ramp(p) => .Some(p)
+            .Shot { image, m: own } => {
+                let .Some(faded) = f.faded(mut doc, image, alpha) else { return .None }
+                .Some(.Tile { image: faded, m: own })
+            }
+        }
     }
     let .Some(t) = f.tiling(ink.pattern) else { return .None }
     let across = std.f64.hypot(to_page.a, to_page.b) * t.xs
@@ -487,10 +493,31 @@ fn File.pattern_paint(mut f: File, mut doc: page.Doc, mut d: Draw, scope: Scope,
     ops.append_move(move cell)
     let whole = Area { x0: 0.0, y0: 0.0, x1: w, y1: h }
     let .Some(p) = f.clear_shot(doc, move ops, whole, w, h, 1.0) else { return .None }
-    if alpha < 1.0 { for i in 0..p.rgba.len() / 4 { p.rgba[i * 4 + 3] = (p.rgba[i * 4 + 3].to_f64() * alpha).to_u8() } }
+    if alpha < 1.0 { fade(mut p, alpha) }
     let image = add_picture(mut doc, move p)
     f.tiles.insert(key, (image, page.identity()))
     .Some(.Tile { image, m: place })
+}
+
+priv fn fade(mut p: page.Picture, alpha: f64) {
+    for i in 0..p.rgba.len() / 4 { p.rgba[i * 4 + 3] = (p.rgba[i * 4 + 3].to_f64() * alpha).to_u8() }
+}
+
+/// A picture of `doc` with `alpha` in it, for a paint, which has no alpha of its own.
+fn File.faded(mut f: File, mut doc: page.Doc, image: u32, alpha: f64) -> Option<u32> {
+    if alpha >= 1.0 { return .Some(image) }
+    let level = (clamp_to(alpha, 0.0, 1.0) * 255.0 + 0.5).to_u32()
+    // No object has the number 0, and no tile the height 0.
+    let key = (0u32, image, level, 0u32)
+    if f.tiles.lookup(key) is .Some((known, _)) { return .Some(known) }
+    let cost = doc.images[image].rgba.len() / 4
+    if cost > f.pixels { return .None }
+    f.pixels -= cost
+    let p = doc.images[image].clone()
+    fade(mut p, level.to_f64() / 255.0)
+    let made = add_picture(mut doc, move p)
+    f.tiles.insert(key, (made, page.identity()))
+    .Some(made)
 }
 
 fn File.set_mask(mut f: File, mut d: Draw, scope: Scope, v: Obj) {

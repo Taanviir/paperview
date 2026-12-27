@@ -370,3 +370,22 @@ test "a straight line is outlined as any other is" (seed: u64) {
     let two = drawn([.Stroke { cmds: [a, mid, b], style, dash: [], dash_at: 0.0, paint: ink(0, 0, 0, 255) }], 60.0, 60.0)?
     assert_near(one, two)
 }
+
+test "a closed path that starts in a gap keeps the gap" {
+    let style = svg.StrokeStyle { width: 2.0, cap: .Butt, join: .Miter, miter_limit: 10.0 }
+    let b = drawn([.Stroke { cmds: box_path(5.0, 5.0, 10.0, 10.0), style, dash: [50.0, 10.0], dash_at: 52.0, paint: ink(0, 0, 0, 255) }], 20.0, 20.0)?
+    assert red(b, 8, 5) == 255 && red(b, 14, 5) == 0 && red(b, 10, 15) == 0 && red(b, 5, 10) == 0
+}
+
+test "a round dot is as round at any scale" {
+    let dark: Vec<i32> = []
+    for scale in [1.0f64, 0.1, 0.01, 20.0] {
+        let at = 25.0 / scale
+        let style = svg.StrokeStyle { width: 40.0 / scale, cap: .Round, join: .Miter, miter_limit: 10.0 }
+        let b = drawn([.Concat { m: page.scale(scale, scale) }, .Stroke { cmds: [.Move { x: at, y: at }, .Line { x: at, y: at }], style, dash: [], dash_at: 0.0, paint: ink(0, 0, 0, 255) }], 50.0, 50.0)?
+        let sum: i32 = 0
+        for y in 0u64..50 { for x in 0u64..50 { sum += 255 - red(b, x, y) } }
+        dark.push(sum / 255)
+    }
+    for n in dark { assert (n - dark[0]).abs() <= 5 && n > 1200 }
+}

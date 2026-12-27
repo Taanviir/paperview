@@ -59,7 +59,7 @@ priv fn enter(mut l: Library, move e: Entry, names: [str]) {
 /// The list as text, for `read` to bring back while `stamp` still says it's right.
 pub fn Library.write(l: Library, stamp: str) -> str {
     let out = "fonts 1 $stamp\n"
-    for e in l.faces { out.push("F\t${e.path}\t${e.index}\t${e.bold}\t${e.italic}\t${e.weight}\n") }
+    for e in l.faces { out.push("F\t${packed_path(e.path)}\t${e.index}\t${e.bold}\t${e.italic}\t${e.weight}\n") }
     for (key, ids) in l.names.entries() {
         out.push("N\t$key")
         for id in ids { out.push("\t$id") }
@@ -67,6 +67,9 @@ pub fn Library.write(l: Library, stamp: str) -> str {
     }
     out
 }
+
+/// A path without the characters that part fields and lines.
+priv fn packed_path(path: str) -> str { path.replace("%", "%25").replace("\t", "%09").replace("\n", "%0A") }
 
 /// None when the text is damaged, or was written for another stamp.
 pub fn Library.read(text: str, stamp: str) -> Option<Library> {
@@ -81,7 +84,7 @@ pub fn Library.read(text: str, stamp: str) -> Option<Library> {
             let index: Option<u64> = try std.num.parse_u64(parts[2])
             let weight: Option<u64> = try std.num.parse_u64(parts[5])
             let (.Some(i), .Some(w)) = (index, weight) else { return .None }
-            l.faces.push(Entry { path: parts[1].clone(), index: i.to_u32(), bold: parts[3] == "true", italic: parts[4] == "true", weight: w.to_i32() })
+            l.faces.push(Entry { path: parts[1].replace("%09", "\t").replace("%0A", "\n").replace("%25", "%"), index: i.to_u32(), bold: parts[3] == "true", italic: parts[4] == "true", weight: w.to_i32() })
         } else if parts[0] == "N" && parts.len() > 2 {
             let ids: Vec<u32> = []
             for k in 2..parts.len() {
@@ -176,7 +179,7 @@ priv fn best_face(l: Library, key: str, bold: bool, italic: bool) -> Option<(str
     .Some((e.path.clone(), e.index, bold && !e.bold, italic && !e.italic))
 }
 
-/// A name without case, spaces, punctuation or the prefix PDF gives a subset.
+/// A name without case, spaces, control characters, punctuation or the prefix PDF gives a subset.
 priv fn name_key(name: str) -> str {
     let b: [u8] = name
     let from: u64 = 0
@@ -187,7 +190,7 @@ priv fn name_key(name: str) -> str {
     if from < b.len() && b[from] == '@' { from += 1 }
     let s = ""
     for c in std.text.lower(name[from..]).chars() {
-        if c == ' ' || c == '-' || c == '_' || c == ',' || c == '.' || c == 0x3000 { continue }
+        if c <= ' ' || c == '-' || c == '_' || c == ',' || c == '.' || c == 0x3000 { continue }
         // Full-width letters, as in the Japanese name of MS Mincho.
         let plain: u32 = if c >= 0xff01 && c <= 0xff5e { c - 0xfee0 } else { c }
         s.push_scalar(if plain >= 'A' && plain <= 'Z' { plain + 32 } else { plain })

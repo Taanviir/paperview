@@ -192,3 +192,23 @@ test "thousands of changes of progression that read nothing end" {
     for _ in 0..4096 { changes.push_bytes(b"\x00\x00\x00\x00\x21\x00\x02") }
     assert jpx(empty_j2k(512, [7, 1, 1], 0, changes), .Within(0xffff_ffff))?.w == 512
 }
+
+test "jpx sizes count the samples when every component is spread out" {
+    let d: Vec<u8> = std.slice.to_vec(JPX_WHOLE)
+    let at = std.bytes.find(d, 0, d.len(), b"\xff\x4f\xff\x51") + 8
+    // The same samples on a grid twice as fine.
+    for i in 0..8u64 {
+        let v = std.bytes.load_u32_be(d, at + i * 4) * 2
+        for k in 0..4u64 { d[at + i * 4 + k] = (v >> (24 - k.to_u32() * 8) & 255).to_u8() }
+    }
+    for i in 0..3u64 {
+        d[at + 34 + i * 3 + 1] = 2
+        d[at + 34 + i * 3 + 2] = 2
+    }
+    assert hash_of(jpx(d, .Within(0xffff_ffff))?.data) == JPX_WHOLE_HASH
+    for want in [Shrink.Cover { w: 21, h: 15 }, Shrink.Cover { w: 22, h: 15 }, Shrink.Within(41 * 30), Shrink.Within(400)] {
+        let whole = jpx(JPX_WHOLE, want)?
+        let spread = jpx(d, want)?
+        assert spread.w == whole.w && spread.h == whole.h
+    }
+}

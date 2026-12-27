@@ -56,16 +56,16 @@ struct Shown { code: u32, bytes: u64, gid: u32, w: f64, x: f64, y: f64, text: st
 priv const MAX_FONTS: u64 = 65_536
 
 fn File.font(mut f: File, o: Obj) -> Option<u32> {
+    // A font written out in the resources is found again by where it sits.
+    let key: u32 = match o { .Ref(n) => n, .Dict { at, n } if n > 0 => at | 0x8000_0000, _ => 0 }
+    if key != 0 && f.font_of.lookup(key) is .Some(i) { return .Some(i) }
     if f.fonts.len() >= MAX_FONTS { return .None }
-    if o is .Ref(n) {
-        if f.font_of.lookup(n) is .Some(i) { return .Some(i) }
-    }
     let d = f.get(o)
     let .Dict { .. } = d else { return .None }
     let made = f.read_font(d)
     f.fonts.push(move made)
     let i = (f.fonts.len() - 1).to_u32()
-    if o is .Ref(n) { f.font_of.insert(n, i) }
+    if key != 0 { f.font_of.insert(key, i) }
     f.map_glyphs(i)
     f.guess_texts(i)
     .Some(i)

@@ -398,3 +398,101 @@ test "a CMYK JPEG whose last frame header is cut short is refused" {
     d.resize_u8(100, 0)
     assert jpeg(d, (8, 8)).is_none()
 }
+
+priv fn page_of(body: str) -> (page.Page, page.Doc) fails { Error } {
+    let f = File.open(std.bytes.of_str(body), "")?
+    let doc = page.Doc {}
+    let p = f.page(0, mut doc)?
+    (move p, move doc)
+}
+
+/// The colour of the last thing filled.
+priv fn last_fill(p: page.Page) -> svg.Rgba8 {
+    let c = svg.rgba(1, 2, 3, 0)
+    for op in p.ops { if op is .Fill { paint: .Solid(own), .. } { c = own } }
+    c
+}
+
+test "the H and V encodings take two bytes a character" {
+    for name in ["H", "V"] {
+        let m = named_cmap(name)
+        assert m.code(b"\x30\x21", 0) == (0x3021u32, 2u64) && m.vertical == (name == "V")
+    }
+    assert named_cmap("EUC-H").code(b"\x30\x21", 0) == (0x30u32, 1u64)
+    let font = "/Font<</F<</Type/Font/Subtype/Type0/BaseFont/Ryumin-Light/Encoding/H/ToUnicode 5 0 R/DescendantFonts[<</Type/Font/Subtype/CIDFontType0/BaseFont/Ryumin-Light/CIDSystemInfo<</Registry(Adobe)/Ordering(Japan1)/Supplement 2>>>>]>>>>"
+    let s = words_of(font, "${stream(4, "", "BT /F 10 Tf 20 50 Td <3021> Tj ET")}${stream(5, "", "beginbfchar <3021> <4E9C> endbfchar")}")?
+    assert s.len() == 1 && s[0].text == "亜" && (s[0].w - 10.0).abs() < 0.01
+}
+
+test "half a surrogate pair does not take the next character with it" {
+    assert utf16(b"\xd8\x3d\x00A", 0) == "A" && utf16(b"\xd8\x3d\xde\x00", 0) == "😀"
+    assert text_string(b"\xfe\xff\xd8\x3d\x00A") == "A" && text_string(b"\xff\xfe\x3d\xd8A\x00") == "A"
+    assert text_string(b"\xfe\xff\xd8\x3d\xde\x00") == "😀"
+}
+
+test "choosing patterns again and again leaves room for other colours" {
+    let icc = stream(5, "/N 3", "")
+    let (p, _) = page_of(small("/ColorSpace<</C[/ICCBased 5 0 R]>>", "${stream(4, "", "${"/Pattern cs ".repeat(70_000)}/C cs 1 0 0 scn 0 0 9 9 re f")}$icc"))?
+    let c = last_fill(p)
+    assert c.r == 255 && c.g == 0 && c.b == 0
+}
+
+test "a page may call its own colour space G, RGB or CMYK" {
+    for name in ["G", "RGB", "CMYK"] {
+        let (p, _) = page_of(small("/ColorSpace<</$name[/Separation/X/DeviceRGB<</FunctionType 2/Domain[0 1]/N 1/C0[1 1 1]/C1[0 1 0]>>]>>", stream(4, "", "/$name cs 1 sc 0 0 9 9 re f")))?
+        let c = last_fill(p)
+        assert c.r == 0 && c.g == 255 && c.b == 0
+    }
+    let (p, _) = page_of(small("", stream(4, "", "/RGB cs 1 0 0 sc 0 0 9 9 re f")))?
+    assert last_fill(p).r == 255 && last_fill(p).g == 0
+}
+
+test "a font written out in the resources is read once" {
+    let f = File.open(std.bytes.of_str(small(HELV, stream(4, "", "BT ${"/F 9 Tf ".repeat(66_000)}20 50 Td (!) Tj ET"))), "")?
+    let doc = page.Doc {}
+    assert f.page(0, mut doc)?.spans.len() == 1
+    assert f.fonts.len() == 1
+}
+
+test "MediaBox and CropBox are inherited apart" {
+    let none = small("", stream(4, "", ""))
+    let sizes: [(str, str, f64, f64); 5] = [
+        ("/CropBox[0 0 50 50]", "/MediaBox[0 0 200 100]", 50.0, 50.0)
+        ("/MediaBox[0 0 200 100]/CropBox[0 0 50 50]", "/CropBox[0 0 90 80]", 90.0, 80.0)
+        ("/MediaBox[0 0 200 100]/CropBox[0 0 50 50]", "", 50.0, 50.0)
+        ("/MediaBox[0 0 200 100]/CropBox[500 500 600 600]", "", 200.0, 100.0)
+        ("/MediaBox[0 0 200 100]", "/CropBox[0 0 400 60]", 200.0, 60.0)
+    ]
+    for (above, own, w, h) in sizes {
+        let f = File.open(std.bytes.of_str(none.replace("/Type/Pages", "/Type/Pages$above").replace("/MediaBox[0 0 200 100]/Contents", "$own/Contents")), "")?
+        assert f.size(0) == (w, h)
+    }
+}
+
+test "fonts in a soft mask or a Type 3 glyph are asked for" {
+    let mask = small("/ExtGState<</M<</SMask<</S/Luminosity/G 5 0 R>>>>>>", "${stream(4, "", "/M gs 0 0 20 20 re f")}${stream(5, "/Type/XObject/Subtype/Form/BBox[0 0 50 50]/Resources<<$HELV/ExtGState<</M<</SMask<</S/Luminosity/G 5 0 R>>>>>>>>", "BT /F 9 Tf (!) Tj ET")}")
+    let inner = HELV.replace("/F<<", "/T 5 0 R/F<<")
+    let type3 = small("/Font<</T 5 0 R>>", "${stream(4, "", "BT /T 9 Tf (!) Tj ET")}5 0 obj\n<</Type/Font/Subtype/Type3/FontBBox[0 0 9 9]/FontMatrix[1 0 0 1 0 0]/FirstChar 33/LastChar 33/Widths[1]/Encoding<</Differences[33/a]>>/CharProcs<</a 6 0 R>>/Resources<<$inner>>>>\nendobj\n${stream(6, "", "1 0 d0 BT /F 1 Tf (!) Tj ET")}")
+    for body in [mask, type3] {
+        let f = File.open(std.bytes.of_str(body), "")?
+        let doc = page.Doc {}
+        assert f.want_fonts(0, mut doc).len() == 1
+    }
+}
+
+test "a stroke painted with a function of the place is as clear as it is told to be" {
+    let looks = "/ExtGState<</A<</CA 0.3/ca 0.3>>>>/Pattern<</P<</PatternType 2/Shading<</ShadingType 1/ColorSpace/DeviceRGB/Domain[0 200 0 100]/Function 5 0 R>>>>>>"
+    let func = stream(5, "/FunctionType 4/Domain[0 200 0 100]/Range[0 1 0 1 0 1]", "{pop pop 1 0 0}")
+    for (state, want) in [("", 255i32), ("/A gs", 77)] {
+        let (p, doc) = page_of(small(looks, "${stream(4, "", "$state /Pattern CS /P SCN 5 w 10 50 m 90 50 l S")}$func"))?
+        let seen = false
+        for op in p.ops {
+            if op is .Stroke { paint: .Tile { image, .. }, .. } {
+                seen = true
+                let a = doc.images[image].rgba[3].to_i32()
+                assert (a - want).abs() <= 1 && doc.images[image].rgba[0] == 255
+            }
+        }
+        assert seen
+    }
+}

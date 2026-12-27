@@ -50,11 +50,18 @@ fn put_key(mut v: Val, key: str, move val: Val) {
     if std.mem.replace(mut v, .Null) is .Dict(list) {
         let own = move list
         let k = std.bytes.of_str(key)
+        let rest: Vec<Pair> = Vec.with_capacity<Pair>(own.len() + 1)
         let at: Option<u64> = .None
-        for i in 0..own.len() { if std.bytes.eq(own[i].key, k) { at = .Some(i) } }
-        if val is .Null { if at is .Some(i) { let _ = own.try_remove(i) } }
-        else if at is .Some(i) { own[i].val = move val } else { own.push(Pair { key: move k, val: move val }) }
-        v = .Dict(move own)
+        // A broken file can have the key more than once.
+        for p in move own {
+            if !std.bytes.eq(p.key, k) { rest.push(move p); continue }
+            if at.is_none() && !(val is .Null) {
+                at = .Some(rest.len())
+                rest.push(move p)
+            }
+        }
+        if at is .Some(i) { rest[i].val = move val } else if !(val is .Null) { rest.push(Pair { key: move k, val: move val }) }
+        v = .Dict(move rest)
     }
 }
 

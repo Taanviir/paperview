@@ -3,7 +3,7 @@ namespace pdfpage
 
 /// A page as the tree leaves it. `box` is what shows, `turn` counts quarters clockwise, and `res` may be
 /// inherited.
-pub struct PageAt { pub dict: Obj, pub box: Area, pub turn: u64, unit: f64, pub res: Obj }
+pub struct PageAt { pub dict: Obj, pub box: Area, pub turn: u64, unit: f64, pub res: Obj, crop: Option<Area> }
 
 priv const MAX_PAGES: u64 = 200_000
 
@@ -20,7 +20,7 @@ fn File.read_pages(mut f: File) {
     f.page_of.clear()
     let tree = f.key(top, b"Pages")
     let visited: Map<u32, bool> = Map.new()
-    let none = PageAt { dict: .Null, box: Area { x0: 0.0, y0: 0.0, x1: 612.0, y1: 792.0 }, turn: 0, unit: 1.0, res: .Null }
+    let none = PageAt { dict: .Null, box: Area { x0: 0.0, y0: 0.0, x1: 612.0, y1: 792.0 }, turn: 0, unit: 1.0, res: .Null, crop: .None }
     f.walk(tree, none, 0, mut visited)
     if f.pages.len() == 0 && f.rebuilt {
         for num in 1..f.slots.len() {
@@ -39,22 +39,20 @@ fn File.walk(mut f: File, node: Obj, from: PageAt, depth: u64, mut visited: Map<
     }
     let d = f.get(node)
     let .Dict { .. } = d else { return }
-    let here = PageAt { dict: d, box: from.box, turn: from.turn, unit: from.unit, res: from.res }
+    let here = PageAt { dict: d, box: from.box, turn: from.turn, unit: from.unit, res: from.res, crop: from.crop }
     let media = f.nums(f.key(d, b"MediaBox"), 4)
     if box_of(media) is .Some(b) { here.box = b }
+    let crop = f.nums(f.key(d, b"CropBox"), 4)
+    if box_of(crop) is .Some(c) { here.crop = .Some(c) }
     let res = f.a.find(d, b"Resources")
     if !(res is .Null) { here.res = res }
     if f.key(d, b"Rotate").num() is .Some(r) { here.turn = (std.f64.rem_euclid(r, 360.0) / 90.0 + 0.5).to_u64() % 4 }
     let kids = f.key(d, b"Kids")
     if kids is .Array { .. } && !f.a.is_name(f.key(d, b"Type"), b"Page") {
-        // CropBox is inherited too; it is cut to the MediaBox at the page.
-        let crop = f.nums(f.key(d, b"CropBox"), 4)
-        if box_of(crop) is .Some(c) { if !meet(c, here.box).empty() { here.box = meet(c, here.box) } }
         for i in 0..f.a.count(kids) { f.walk(f.a.item(kids, i), here, depth + 1, mut visited) }
         return
     }
-    let crop = f.nums(f.key(d, b"CropBox"), 4)
-    if box_of(crop) is .Some(c) {
+    if here.crop is .Some(c) {
         let cut = meet(c, here.box)
         if cut.x1 - cut.x0 >= 1.0 && cut.y1 - cut.y0 >= 1.0 { here.box = cut }
     }
@@ -171,6 +169,7 @@ pub fn File.give_font(mut f: File, font: u32, move face: font.Face) {
         if f.files[i].embedded || !(f.files[i].out is .Some(n) && n == font) { continue }
         f.files[i].face = std.mem.take(mut given)
         let _ = f.painted.remove(font)
+        f.glyph_ops.clear()
         for k in 0..f.fonts.len() { if f.fonts[k].kind != .Type3 && f.fonts[k].file == i { f.map_glyphs(k.to_u32()) } }
         return
     }
@@ -185,7 +184,27 @@ fn File.fonts_in(mut f: File, res: Obj, depth: u64, mut visited: Map<u32, bool>,
     let list = f.key(res, b"Font")
     if list is .Dict { at, n } {
         for i in at..at + n {
-            if f.font(f.a.entries[i.to_u64()].val) is .Some(id) && f.fonts[id].kind != .Type3 { used.push(f.fonts[id].file) }
+            let v = f.a.entries[i.to_u64()].val
+            let .Some(id) = f.font(v) else { continue }
+            if f.fonts[id].kind != .Type3 {
+                used.push(f.fonts[id].file)
+                continue
+            }
+            if v is .Ref(num) {
+                if visited.contains(num) { continue }
+                visited.insert(num, true)
+            }
+            f.fonts_in(f.fonts[id].res, depth + 1, mut visited, mut used)
+        }
+    }
+    let looks = f.key(res, b"ExtGState")
+    if looks is .Dict { at, n } {
+        for i in at..at + n {
+            let form = f.a.find(f.key(f.a.entries[i.to_u64()].val, b"SMask"), b"G")
+            let .Ref(num) = form else { continue }
+            if visited.contains(num) { continue }
+            visited.insert(num, true)
+            f.fonts_in(f.a.find(f.get(form), b"Resources"), depth + 1, mut visited, mut used)
         }
     }
     for key in ["XObject", "Pattern"] {
@@ -380,8 +399,10 @@ priv fn decoded(s: [u8], breaks: bool) -> str {
             i += 2
             if u >= 0xd800 && u < 0xdc00 && i + 1 < s.len() {
                 let low = s[i + hi].to_u32() * 256 + s[i + 1 - hi].to_u32()
-                i += 2
-                if low >= 0xdc00 && low < 0xe000 { u = 0x1_0000 + ((u - 0xd800) << 10) + (low - 0xdc00) }
+                if low >= 0xdc00 && low < 0xe000 {
+                    u = 0x1_0000 + ((u - 0xd800) << 10) + (low - 0xdc00)
+                    i += 2
+                }
             }
             push_said(mut out, u, breaks)
         }

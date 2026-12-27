@@ -179,14 +179,14 @@ test "a family counts as there by its own name only" {
     assert l.has("Arial") && l.has("Arial Bold") && l.has("ArialMT") && !l.has("Helvetica") && !l.has("Aptos")
 }
 
-/// The tiny font with another table for placing glyphs.
-priv fn placing(gpos: [u8]) -> Vec<u8> {
+/// The tiny font with another table in place of its own.
+priv fn swapped(tag: [u8], table: [u8]) -> Vec<u8> {
     let d = std.text.from_hex(TINY_TTF) ?? []
-    let row = std.bytes.find(d, 0, d.len(), b"GPOS")
-    for (field, n) in [(8u64, d.len()), (12, gpos.len())] {
+    let row = std.bytes.find(d, 0, d.len(), tag)
+    for (field, n) in [(8u64, d.len()), (12, table.len())] {
         for i in 0..4u64 { d[row + field + i] = (n >> (24 - i * 8) & 255).to_u8() }
     }
-    for b in gpos { d.push(b) }
+    for b in table { d.push(b) }
     d
 }
 
@@ -202,7 +202,7 @@ test "a feature that claims more lookups than a font can have is cut short" {
     for features in ["0064", "ffff"] {
         let gpos = std.text.from_hex("00010000000a0016000000016c61746e00080010000000016b65726e00080000ffff0000ffff$features") ?? []
         assert gpos.len() == 40
-        let f = Face.parse(placing(gpos), 0)?
+        let f = Face.parse(swapped(b"GPOS", gpos), 0)?
         assert f.layout.kern_lookups.len() <= 4096
     }
 }
@@ -220,7 +220,42 @@ test "a glyph moved again and again by its font does not trap" {
     for i in 0u64..4 { list.push(hex16(10 + i * size)) }
     let head = "00010000000a001e002e000144464c540008000400000000ffff0001000000016b65726e00080000000100000000"
     let gpos = std.text.from_hex("$head$list${runs}00010000000100080001000800047fff000100010002") ?? []
-    let f = Face.parse(placing(gpos), 0)?
+    let f = Face.parse(swapped(b"GPOS", gpos), 0)?
     let run = shape_with(f, "A", false, Options { kerning: true })
     assert run.len() == 1 && run[0].advance != f.advance(2)
+}
+
+test "a glyph taken out does not hide the next from the same lookup" {
+    let head = "00010000000a001e002e000144464c540008000400000000ffff00010000000163636d7000080000000100000000"
+    let gsub = std.text.from_hex("${head}000100040002000000010008${"0001000a00020012001200010002000200030000"}") ?? []
+    let f = Face.parse(swapped(b"GSUB", gsub), 0)?
+    assert [g.gid for g in shape_with(f, "AVf", false, Options { kerning: true })] == [6]
+}
+
+test "a list of fonts keeps odd names and paths" {
+    let l = Library.new()
+    let paths = ["one\ttab.ttf", "two\nlines.ttf", "100%09.ttf"]
+    for p in paths { enter(mut l, Entry { path: p.clone(), index: 0, bold: false, italic: false, weight: 400 }, ["Bad\tFont\n$p"]) }
+    let .Some(back) = Library.read(l.write("7"), "7") else { assert false; return }
+    assert [e.path.clone() for e in back.faces] == paths
+    assert back.has("Bad Font one tab.ttf")
+}
+
+test "the encrypted part of a type 1 font may start with a zero" {
+    let d = std.text.from_hex(TINY_PFA) ?? []
+    let at = std.bytes.find(d, 0, d.len(), b"eexec") + 5
+    let plain = private_part(d, at)
+    for lead in [0u32, 11, 12, 217] {
+        let raw: Vec<u8> = std.slice.to_vec(d[0..at])
+        raw.push('\r')
+        let r: u32 = 55665
+        let all: Vec<u8> = [(lead ^ 217).to_u8(), 0, 0, 0]
+        all.push_bytes(plain)
+        for b in all {
+            let c = b.to_u32() ^ (r >> 8)
+            raw.push(c.to_u8())
+            r = (((c + r).to_u64() * 52845 + 22719) & 0xffff).to_u32()
+        }
+        assert Face.parse(raw, 0)?.glyph_named("A") != 0
+    }
 }

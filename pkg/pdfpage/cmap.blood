@@ -76,6 +76,7 @@ priv fn named_cmap(name: str) -> Cmap {
     if name.starts_with("Identity") { return Cmap { vertical } }
     if name.contains("UCS2") { return Cmap { vertical, meaning: .Ucs2 } }
     if name.contains("UTF16") { return Cmap { vertical, meaning: .Utf16 } }
+    if name == "H" || name == "V" { return Cmap { vertical, meaning: .Unknown, identity: false } }
     Cmap { vertical, meaning: .Unknown, identity: false, lead: 0x81, kana: name.contains("RKSJ") }
 }
 
@@ -178,8 +179,10 @@ priv fn utf16(s: [u8], add: u32) -> str {
         i += 2
         if u >= 0xd800 && u < 0xdc00 && i + 1 < s.len() {
             let low = s[i].to_u32() * 256 + s[i + 1].to_u32()
-            i += 2
-            if low >= 0xdc00 && low < 0xe000 { u = 0x1_0000 + ((u - 0xd800) << 10) + (low - 0xdc00) }
+            if low >= 0xdc00 && low < 0xe000 {
+                u = 0x1_0000 + ((u - 0xd800) << 10) + (low - 0xdc00)
+                i += 2
+            }
         }
         push_plain(mut out, if i + 1 >= s.len() { u + add } else { u })
     }
