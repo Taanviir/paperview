@@ -20,9 +20,8 @@ function connect() {
       waiting.clear();
     });
     readline.createInterface({ input: socket }).on('line', (line) => {
-      const { id, value, error, still } = JSON.parse(line);
+      const { id, value, error } = JSON.parse(line);
       const w = waiting.get(id);
-      if (still) return w?.progress(still);
       waiting.delete(id);
       error ? w?.reject(new Error(error)) : w?.resolve(value);
     });
@@ -52,19 +51,16 @@ const SAYS = {
     r.sheet && `Sheet in view: ${r.sheet}`,
     r.selected && `Selected${lines(r.selected)}${r.selected.cut ? ' (the start of it)' : ''}, from the file:\n"""\n${r.selected.text}\n"""`,
   ].filter(Boolean).join('\n')),
-  request_review: (r) => ({
-    good: 'The user says it looks good.', back: 'The user wants changes. Ask them which.', closed: 'The user closed the review without an answer. Ask them before going on.', none: 'There is no review to wait for.',
-    waiting: 'The user has not answered yet. Call wait_for_review to go on waiting.',
-  }[r.verdict]),
+  show_files: (r) => (r.offered ? 'Paperview offers the files to the user instead of opening them over what they are doing.' : `Paperview shows ${r.count === 1 ? 'the file' : `the ${r.count} files`}.`) + ' The user answers in the chat.' + lost(r),
+  mark_changed: (r) => (r.off ? 'The user has switched this off. Go on without it.' : r.when === 'before' ? 'Paperview has a copy of what they are now. They are marked once they change.' : 'They are marked in Paperview.'),
 };
-SAYS.wait_for_review = SAYS.request_review;
 
-async function call(tool, args, { client, signal, progress }) {
+async function call(tool, args, { client, signal }) {
   const socket = await connect();
   const id = ++asked;
   const value = await new Promise((resolve, reject) => {
-    waiting.set(id, { resolve, reject, progress });
-    signal.addEventListener('abort', () => { waiting.delete(id); socket.write(JSON.stringify({ cancel: id }) + '\n'); reject(new Error('Cancelled.')); });
+    waiting.set(id, { resolve, reject });
+    signal.addEventListener('abort', () => { waiting.delete(id); reject(new Error('Cancelled.')); });
     socket.write(JSON.stringify({ id, tool, client, args: eachPath(args, (p) => toPaperview(p, place)) }) + '\n');
   });
   return SAYS[tool](eachPath(value, (p) => toAgent(p, place)));

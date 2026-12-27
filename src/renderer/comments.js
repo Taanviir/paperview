@@ -1,4 +1,4 @@
-// Agents' comments on a file, and the reviews they ask for. How they show is up
+// Agents' comments on a file, the files they show, and what they changed. How they show is up
 // to remarks.js. They live in Paperview (src/agents/main.js), never in the file. What agents write shows as text only.
 
 // The agents' marks, from Simple Icons (CC0) and Lobe Icons (MIT), whose owners they belong to. An
@@ -94,14 +94,14 @@ window.api.onAgentAsks(async (id, what) => {
       return reply(false);
     }
     const was = state.path, folder = browsing() && cards.dir;
-    const opened = await openAny(what.show);
+    const opened = await (what.files ? showList(what) : openAny(what.show));
     const broken = state.view?.broken;
-    if (broken) {
+    if (broken && !what.files) {
       // Not worth what the user was looking at.
       was ? await openPath(was) : closeFile();
       if (folder) showFolder(folder, { focus: false });
     }
-    if (opened === false || broken) return reply('failed');
+    if (opened === false || (broken && !what.files)) return reply('failed');
     await goToShown(what);
     return reply(true);
   }
@@ -128,24 +128,66 @@ window.api.onAgentAsks(async (id, what) => {
   reply(seen);
 });
 
-// ---------- the bar: a review, or a file an agent would like to show ----------
+// ---------- what agents changed ----------
 
-// now: { id, by, message, files, more } once the user looks at it. asked: the same, before that.
-// With changes, [{ path, kind }], it's what agents changed while they worked, and asks nothing.
-const review = { now: null, asked: null, repos: [], root: '', folded: new Set(), seen: new Set() };
+// path -> { path, by, kind, stuck, undone, seen }, until the user is done with it. kind: 'edited' or 'new'. stuck:
+// there's no copy from before.
+let edits = new Map();
+const editOf = (path) => edits.get(path);
+const hasBefore = (path) => { const e = edits.get(path); return Boolean(e) && e.kind === 'edited' && !e.stuck && !e.undone; };
+window.api.onAgentEdits((list) => {
+  edits = new Map(list.map((e) => [e.path, e]));
+  seeEdit();
+  markAll();
+});
+// Its mark in the list goes once the file has been in front of the user.
+function seeEdit() {
+  const e = !browsing() && document.hasFocus() && editOf(state.path);
+  if (!e || e.seen) return;
+  e.seen = true;
+  window.api.editSeen(e.path);
+}
+window.addEventListener('focus', seeEdit);
+function editSign(path) {
+  const e = editOf(path);
+  if (!e || e.seen || e.undone) return null;
+  const el = agentMark(e.by);
+  el.classList.add('edit-sign');
+  el.title = `${e.by.name} ${e.kind === 'new' ? 'made' : 'changed'} this`;
+  return el;
+}
+
+async function swapEdit(e) {
+  if (editActive() || notSaved()) return toast('Finish what you\'re doing with this file first.', 4000);
+  try { await busy(window.api.editSwap(e.path)); } catch (err) { return toast(plainError(err), 6000); }
+  if (state.path !== e.path) return;
+  if (e.kind === 'new' && !e.undone) closeFile();
+  else await openPath(e.path, true);
+}
+function drawEdit(e) {
+  const says = e.undone ? 'changed this, and you undid it.' : e.kind === 'new' ? 'made this file.' : 'changed this.';
+  drawBar(e.by, says, async () => {
+    await window.api.editDone(e.path);
+    if (state.path === e.path && (state.view?.changes || compare?.before)) openPath(e.path, true);
+  }, ...(e.stuck ? [] : [[e.undone ? 'Redo' : 'Undo', () => swapEdit(e)]]));
+}
+
+// ---------- the bar over the file ----------
+
+// The files an agent shows as a list: { by, message, files }.
+const review = { now: null, repos: [], root: '', folded: new Set(), seen: new Set() };
 const underReview = (path) => Boolean(review.now?.files.includes(path));
 
-// The bar over the file is the one place that says what's being looked at: a comparison the user asked for, else
-// a review, else a file an agent would like to show. Its × ends whichever it is.
-new ResizeObserver(() => document.body.style.setProperty('--agent-bar', $('agent-bar').offsetHeight + 'px')).observe($('agent-bar'));
+// What floats at the top of the file goes under the bar.
+new ResizeObserver(() => document.body.style.setProperty('--file-bar', $('file-bar').offsetHeight + 'px')).observe($('file-bar'));
 
 let barDrawn = '';
 function drawBar(by, text, close, ...buttons) {
-  $('agent-bar').hidden = false;
   $('bar-close').hidden = !close;
   $('bar-close').onclick = close;
+  $('file-bar').classList.toggle('says', Boolean(text));
   // Only made again when it would say or do something else: a button replaced under the pointer loses its click.
-  const now = JSON.stringify([by, text, buttons.map(([label]) => label), state.path, (review.now || review.asked)?.id, offers[0]?.show]);
+  const now = JSON.stringify([by, text, buttons.map(([label]) => label), state.path, offers[0]?.show, editOf(state.path)]);
   if (now === barDrawn) return;
   barDrawn = now;
   $('bar-mark').replaceChildren(...(by ? [agentMark(by)] : []));
@@ -155,127 +197,68 @@ function drawBar(by, text, close, ...buttons) {
   $('bar-does').replaceChildren(...buttons.map(([label, run, look = '']) => Object.assign(document.createElement('button'), { type: 'button', textContent: label, className: look, onclick: run })));
 }
 
-const agentsWant = () => Boolean(review.now || review.asked || offers.length);
-// An open comparison the user asked for, and what Git says changed, seen without a review.
+// It says one thing: a comparison the user asked for, else a list an agent shows, a file one would like to show,
+// what one did to this file, or what Git says of it. Its × ends whichever it is.
 const ownCompare = () => showing() === 'comparison' && !compare.before;
-const gitDiff = () => !agentsWant() && (showing() === 'changes' || (showing() === 'comparison' && compare.before));
+const gitDiff = () => !review.now && !offers.length && !editOf(state.path) && (showing() === 'changes' || (showing() === 'comparison' && compare.before));
 function drawTheBar() {
-  const own = ownCompare(), version = own && compare.version !== undefined;
+  const own = ownCompare(), version = own && compare.version !== undefined, edit = !browsing() && editOf(state.path);
   $('compare-bar').hidden = !changesHere();
   $('history-tools').hidden = !version;
   sayChange();
   if (own) drawBar(null, version ? 'Compared with the version from' : `Compared with ${baseName(compare.path)}`, closeCompare);
-  else if (agentsWant()) drawReview();
+  else if (review.now) drawBar(review.now.by, review.now.message, endReview, ...(edit && !edit.stuck ? [[edit.undone ? 'Redo' : 'Undo', () => swapEdit(edit)]] : []));
+  else if (offers.length) drawOffer();
+  else if (edit) drawEdit(edit);
   else if (gitDiff()) isDeleted(state.path) ? drawBar(null, 'Deleted since the last commit') : drawBar(null, 'Changed since the last commit', $('btn-diff').onclick);
-  else $('agent-bar').hidden = true;
+  else drawBar(null, '');
 }
 
-// Files agents would like to show, one from each, in the order they asked. A review goes first.
+// Files agents would like to show, one offer from each, in the order they asked.
 let offers = [];
-function offerFile({ show, by, ...what }) {
-  offers = [...offers.filter((o) => o.by.name !== by.name), { show, by, ...what }];
+function offerFile(what) {
+  offers = [...offers.filter((o) => o.by.name !== what.by.name), what];
   drawTheBar();
 }
 function drawOffer() {
-  const [offer] = offers;
-  const { show, by, ...what } = offer, done = () => { offers = offers.filter((o) => o !== offer); drawTheBar(); };
-  drawBar(by, `would like to show you ${baseName(show)}.${offers.length > 1 ? ` (${offers.length - 1} more waiting)` : ''}`, done, ['Show', async () => {
+  const [offer] = offers, { show, files, by, message } = offer, done = () => { offers = offers.filter((o) => o !== offer); drawTheBar(); };
+  const says = files ? message || `would like to show you ${files.length === 1 ? baseName(show) : `${files.length} files`}.` : `would like to show you ${baseName(show)}.`;
+  drawBar(by, says + (offers.length > 1 ? ` (${offers.length - 1} more waiting)` : ''), done, [files?.length > 1 ? `Show ${files.length} files` : 'Show', async () => {
     if (inTheMiddle()) return toast('Finish what you\'re doing first.', 4000);
     done();
+    if (files) return showList(offer);
     await openAny(show);
-    goToShown({ show, ...what });
+    goToShown(offer);
   }, 'primary']);
 }
 
-function drawReview() {
-  const r = review.now || review.asked;
-  if (!r) return drawOffer();
-  const more = r.more ? ` (${r.more} more waiting)` : '';
-  const close = () => answerReview('closed');
-  if (r.changes) return drawBar(r.by, r.message + more, close, ...undoButtons(r));
-  if (!review.now) {
-    return drawBar(r.by, (r.message || 'would like a review.') + more, close, [r.files.length === 1 ? 'Review 1 file' : `Review ${r.files.length} files`, startReview, 'primary']);
-  }
-  drawBar(r.by, r.message + more, close, ['Send back', () => answerReview('back')], ['Looks good', () => answerReview('good'), 'primary']);
-}
-
-// For the open file, and for all of them.
-function undoButtons({ changes: made }) {
-  const all = made.filter((f) => !f.stuck), open = all.find((f) => f.path === state.path), done = all.every((f) => f.undone);
-  const says = (undone) => (undone ? 'Redo' : 'Undo');
-  if (all.length < 2) return all.map((f) => [says(f.undone), () => undoFiles([f])]);
-  return [...(open ? [[says(open.undone), () => undoFiles([open])]] : []), [`${says(done)} all`, () => undoFiles(all.filter((f) => Boolean(f.undone) === done))]];
-}
-async function undoFiles(files) {
-  if (editActive() || notSaved()) return toast('Finish what you\'re doing with this file first.', 4000);
-  const r = review.now, results = await busy(window.api.reviewUndo(r.id, files.map((f) => f.path)));
-  if (r !== review.now) return;
-  for (const { path, undone } of results) r.changes.find((f) => f.path === path).undone = undone;
-  markAll();
-  renderList();
-  drawTheBar();
-  const wrong = results.find((x) => x.error), here = r.changes.find((f) => f.path === state.path);
-  if (here && files.includes(here) && !results.find((x) => x.path === here.path).error) here.kind === (here.undone ? 'new' : 'deleted') ? closeFile() : await openPath(state.path, true);
-  if (wrong) toast(wrong.error, 6000);
-}
-
-window.api.onAgentReview((r) => {
-  if (r && r.id === (review.now || review.asked)?.id) Object.assign(review.now || review.asked, { more: r.more });
-  else {
-    const was = review.now;
-    Object.assign(review, { now: null, asked: r, repos: [], seen: new Set() });
-    if (was) endReviewing(was);
-    if (r?.changes) return startReview();
-  }
-  drawTheBar();
-});
-
-// The number of files agents changed, which waits in the top bar until it's asked for.
-window.api.onAgentChanged((n) => {
-  const b = $('btn-changed');
-  b.hidden = !n;
-  b.lastElementChild.textContent = n;
-  b.title = n === 1 ? 'Agents changed a file' : `Agents changed ${n} files`;
-});
-$('btn-changed').onclick = () => (inTheMiddle() && showing() !== 'comparison' ? toast('Finish what you\'re doing first.', 4000) : window.api.changedShow());
-
-async function startReview() {
-  if (!review.asked.changes && inTheMiddle() && showing() !== 'comparison') return toast('Finish what you\'re doing first, then start the review.');
+// Lists these files in the sidebar and opens the first, the one the agent named first. Resolves with whether it opened.
+async function showList({ by, message, files }) {
   if (changes.root) await showChanges(false);
-  const { files, changes: made } = review.asked;
   let root = trimSep(dirName(files[0]));
   // The folder they have in common, or '' for a drive and WSL, which have none.
   while (root && !files.every((f) => isInside(f, root))) root = root.includes('\\', 2) ? root.slice(0, root.lastIndexOf('\\')) : '';
-  Object.assign(review, { now: review.asked, asked: null, root, folded: new Set(), seen: new Set() });
-  if (made) markAll();
-  else await followReview(files);
+  Object.assign(review, { now: { by, message, files }, repos: [], root, folded: new Set(), seen: new Set() });
+  // Git is asked about their repositories, so what changed in them shows.
+  const roots = await Promise.all([...new Set(files.map(dirName))].slice(0, 50).map((dir) => window.api.gitRoot(dir).catch(() => null)));
+  review.repos = [...new Set(roots)].filter(Boolean);
+  await Promise.all(review.repos.map((r) => askRepo(r, true)));
   if (!sidebarShown() && files.length > 1) setSidebar(true);
   renderList();
   drawTheBar();
-  await openPath(files[0], state.path === files[0]);  // the one the agent named first
+  return openPath(files[0], state.path === files[0]);
 }
-// Git is asked about the files' repositories, so what changed in them shows.
-async function followReview(files) {
-  const roots = await Promise.all([...new Set(files.map(dirName))].slice(0, 50).map((dir) => window.api.gitRoot(dir).catch(() => null)));
-  review.repos = [...new Set(roots)].filter(Boolean);
-  await Promise.all(review.repos.map((root) => askRepo(root, true)));
-}
-
-async function endReviewing(was) {
-  const gone = isDeleted(state.path);
+async function endReview() {
+  const was = review.now, gone = isDeleted(state.path);
+  Object.assign(review, { now: null, repos: [], seen: new Set() });
   markAll();
   renderList();
   if (!was.files.includes(state.path)) return;
   if (gone && !isDeleted(state.path)) closeFile();
   else if ((state.view?.changes || compare?.before) && !changesListed()) await openPath(state.path, true);
 }
-function answerReview(verdict) {
-  const r = review.now || review.asked;
-  window.api.reviewAnswer(r.id, verdict);
-  if (verdict !== 'closed') toast(verdict === 'good' ? `${r.by.name} knows it looks good.` : `Sent back to ${r.by.name}.`);
-}
 
-// A file's row in a review: a tick once it's been looked at.
+// A file's row in the list: a tick once it's been looked at.
 function reviewSign(path) {
   if (!underReview(path) || !review.seen.has(path)) return null;
   return Object.assign(document.createElement('span'), { className: 'review-sign', title: 'Looked at', innerHTML: icon('check') });

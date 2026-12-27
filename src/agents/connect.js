@@ -1,6 +1,6 @@
 // Connects the agents on this PC to Paperview, on Windows and in each WSL distribution: Claude Code
 // by a plugin, Pi by an extension, and Codex by a part of its config.toml. Each starts mcp.js for
-// the tools, and turn.js when the agent takes a message and when it's done.
+// the tools, and turn.js right before and after the agent edits a file itself.
 // test/connect.test.js checks it.
 const fs = require('fs/promises');
 const os = require('os');
@@ -72,11 +72,11 @@ const AGENTS = {
     async connect(place, app) {
       const at = this.at(place.dir);
       if (await isDir(at) && !(await this.isOurs(at))) return false;
-      // It waits for the last one, a tenth of a second, as it may be about to quit.
-      const hook = (when) => [{ hooks: [{ type: 'command', ...(when === 'start' && { async: true }), ...(place.distro ? inWslShell(place, app, ['turn', when, 'claude-code']) : { command: system('cmd.exe'), args: ['/d', '/c', '${CLAUDE_PLUGIN_ROOT}\\turn.cmd', when, 'claude-code'] }) }] }];
+      // It waits a tenth of a second for the first one, which copies the file.
+      const hook = (when) => [{ matcher: 'Edit|MultiEdit|Write|NotebookEdit', hooks: [{ type: 'command', timeout: 10, ...(when === 'after' && { async: true }), ...(place.distro ? inWslShell(place, app, ['turn', when, 'claude-code']) : { command: system('cmd.exe'), args: ['/d', '/c', '${CLAUDE_PLUGIN_ROOT}\\turn.cmd', when, 'claude-code'] }) }] }];
       await put(path.join(at, '.claude-plugin', 'plugin.json'), json({ name: 'paperview', version: app.version, description: 'Shows files in Paperview, and what changed in them. Switch it off in the Settings of Paperview.', author: { name: 'Taanviir' }, repository: 'https://github.com/Taanviir/paperview' }));
       await put(path.join(at, '.mcp.json'), json({ mcpServers: { paperview: server(place, app) } }));
-      await put(path.join(at, 'hooks', 'hooks.json'), json({ hooks: { UserPromptSubmit: hook('start'), Stop: hook('stop'), StopFailure: hook('stop') } }));
+      await put(path.join(at, 'hooks', 'hooks.json'), json({ hooks: { PreToolUse: hook('before'), PostToolUse: hook('after') } }));
       if (!place.distro) await put(path.join(at, 'turn.cmd'), turnScript(app));
       return true;
     },
@@ -110,7 +110,7 @@ const AGENTS = {
       const { command, args, env } = server(place, app), says = JSON.stringify;  // strings are written the same in both
       const lines = ['# Paperview, switched on in its Settings', '[mcp_servers.paperview]', `command = ${says(command)}`, `args = [${args.map(says).join(', ')}]`,
         env ? 'env = { ELECTRON_RUN_AS_NODE = "1" }' : 'env_vars = ["WSL_DISTRO_NAME", "WSL_INTEROP"]', ''];
-      for (const [event, when] of [['UserPromptSubmit', 'start'], ['Stop', 'stop']]) lines.push(`[[hooks.${event}]]`, `[[hooks.${event}.hooks]]`, 'type = "command"', `command = ${says(hook(when))}`, ...(when === 'start' ? ['async = true'] : []), '');
+      for (const [event, when] of [['PreToolUse', 'before'], ['PostToolUse', 'after']]) lines.push(`[[hooks.${event}]]`, 'matcher = "^apply_patch$"', `[[hooks.${event}.hooks]]`, 'type = "command"', `command = ${says(hook(when))}`, 'timeout = 10', ...(when === 'after' ? ['async = true'] : []), '');
       await put(file, `${rest.trimEnd()}\n\n${lines.join('\n').trimEnd()}\n# End of Paperview\n`.trimStart());
       return true;
     },
@@ -138,13 +138,13 @@ const turn = ${JSON.stringify(turn, null, 2)};
 export default function (pi) {
   if (/[\\\\/]/.test(server.command) && !existsSync(server.command)) return;  // Paperview was uninstalled
   pi.registerMcpServer('paperview', server);
-  const tell = (when, ctx) => new Promise((done) => {
+  const tell = (when, { toolName, input }, ctx) => !['edit', 'write'].includes(toolName) ? undefined : new Promise((done) => {
     const child = spawn(turn.command, [...turn.args, when, 'pi'], { cwd: ctx.cwd, env: { ...process.env, ...turn.env }, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
     child.on('error', done).on('exit', done);
-    child.stdin.on('error', done).end(JSON.stringify({ session_id: ctx.sessionManager.getSessionId(), cwd: ctx.cwd }));
+    child.stdin.on('error', done).end(JSON.stringify({ tool_input: input, cwd: ctx.cwd }));
   });
-  pi.on('before_agent_start', (_event, ctx) => { tell('start', ctx); });
-  pi.on('agent_settled', (_event, ctx) => tell('stop', ctx));
+  pi.on('tool_call', async (event, ctx) => { await tell('before', event, ctx); });
+  pi.on('tool_result', (event, ctx) => { tell('after', event, ctx); });
 }
 `);
       return true;

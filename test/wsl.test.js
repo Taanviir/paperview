@@ -19,7 +19,7 @@ const path = require('path');
   };
   const at = (name) => `${dir}/${name}`, git = (...args) => childProcess.execFileSync('git', args, { cwd: at('a:b'), stdio: 'ignore' });
   const { wslDistros, timesInWsl, holdingInWsl } = require('../src/wsl.js');
-  const { changesIn, ignoredIn } = require('../src/git.js');
+  const { changesIn } = require('../src/git.js');
   const { join, relative, sep } = path;
   Object.assign(path, { join: path.win32.join, relative: path.win32.relative, sep: '\\' });
   try {
@@ -39,8 +39,6 @@ const path = require('path');
 
     git('init', '-q');
     assert.deepStrictEqual((await changesIn(folder)).files.map((f) => f.path), [folder + '\\12\uf03a00.txt']);
-    fs.writeFileSync(at('a:b/.gitignore'), '10*');
-    assert.deepStrictEqual(await ignoredIn(folder, [note]), [note]);
   } finally {
     Object.assign(path, { join, relative, sep });
     fs.rmSync(dir, { recursive: true, force: true });

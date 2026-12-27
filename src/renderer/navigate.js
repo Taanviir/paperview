@@ -26,8 +26,8 @@ function fillQuick() {
   const root = listRoot();
   const q = $('quick-input').value.trim().toLowerCase().replace(/\s+/g, '');
   if (!q) {
-    // Nothing typed yet: files with unsaved edits, then the ones opened most recently.
-    quick.items = [...new Set([...[...edit.files.keys()].filter(unsaved), ...visitedFiles().reverse()])].filter((p) => p !== state.path).slice(0, 12)
+    // Nothing typed yet: files with unsaved edits, those agents changed since they were looked at, then the ones opened last.
+    quick.items = [...new Set([...[...edit.files.keys()].filter(unsaved), ...[...edits.values()].filter((e) => !e.seen && !e.undone).map((e) => e.path).reverse(), ...visitedFiles().reverse()])].filter((p) => p !== state.path).slice(0, 12)
       .map((p) => ({ path: p, recent: true }));
   } else {
     const typed = $('quick-input').value.trim().toLowerCase();
@@ -83,7 +83,7 @@ function showQuick(empty) {
       name.append(text);
     } else li.querySelector('.qname').textContent = baseName(it.path);
     li.querySelector('.qdir').textContent = it.line ? '' : where || '';
-    li.querySelector('.qnote').textContent = it.elsewhere ? 'Ctrl+O' : it.recent && unsaved(it.path) ? 'Not saved' : '';
+    li.querySelector('.qnote').textContent = it.elsewhere ? 'Ctrl+O' : !it.recent ? '' : unsaved(it.path) ? 'Not saved' : editSign(it.path)?.title.replace(' this', ' it') || '';
     li.title = it.path || '';
     li.onpointerdown = (e) => e.preventDefault();
     li.onclick = () => chooseQuick(i);

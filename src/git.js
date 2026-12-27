@@ -155,11 +155,4 @@ async function changesIn(root) {
 
 const contentOf = (root, id) => (/^[0-9a-f]{40,64}$/.test(id) ? git(root, ['cat-file', 'blob', id]) : Promise.reject(new Error('Not an object.')));
 
-// Which of these files the repository ignores.
-async function ignoredIn(root, files) {
-  const names = new Map(files.map((f) => [inWsl(root) ? toLinux(path.relative(root, f)) : path.relative(root, f).split(path.sep).join('/'), f]));
-  const out = await git(root, ['check-ignore', '-z', '--stdin'], {}, [...names.keys()].join('\0') + '\0').catch((e) => { if (e.code === 1) return ''; throw e; });
-  return out.toString().split('\0').map((n) => names.get(n)).filter(Boolean);
-}
-
-module.exports = { leadsToShare, repoOf, changesIn, contentOf, ignoredIn };
+module.exports = { leadsToShare, repoOf, changesIn, contentOf };

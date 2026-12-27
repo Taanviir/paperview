@@ -33,7 +33,7 @@ function updateTools() {
   const can = (file && CAN[state.kind]) || {};
   const editable = file && canEdit();
   $('btn-edit').hidden = !editable || state.data.length > FileTypes.EDIT_LIMIT;
-  $('btn-diff').hidden = !file || kindOfChange(state.path) !== 'edited' || state.kind === 'media' || editActive() || gitDiff();
+  $('btn-diff').hidden = !file || !(kindOfChange(state.path) === 'edited' || hasBefore(state.path)) || state.kind === 'media' || editActive() || gitDiff();
   $('btn-diff').textContent = wantsDiff(state.path) ? 'Show file' : 'Show changes';
   $('btn-save').hidden = !can.save || !(notSaved() || state.rotation);
   $('btn-save').title = `${can.save} (Ctrl+S)`;

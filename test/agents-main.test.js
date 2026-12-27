@@ -1,4 +1,4 @@
-// Agents over the pipe, as Paperview's main process answers them: comments, reviews, what changed,
+// Agents over the pipe, as Paperview's main process answers them: comments, lists of files, what changed,
 // and switching them on and off.
 const assert = require('assert');
 const fs = require('fs');
@@ -56,47 +56,37 @@ process.exitCode = 1;
       await ask('agent-answer', question, { lost: made.map((c) => c.id) });
       return { made, ...(await answer(n)).value };
     };
-    const { made, count, lost } = await comment([{ page: 9 }, { words: 'gone' }, { cell: "'Cost $'!$B$4" }, { cell: "'It''s'!B4" }]);
+    const { made: tried, count, lost } = await comment([{ page: 9 }, { words: 'gone' }, { cell: "'Cost $'!$B$4" }, { cell: "'It''s'!B4" }]);
     assert.deepStrictEqual([count, kept(), lost], [0, [], [{ place: 'page 9' }, { words: 'gone' }, { place: 'B4' }, { place: 'B4' }]]);
-    assert.deepStrictEqual(made.slice(2).map((c) => c.anchor), [{ cell: 'B4', sheet: 'Cost $' }, { cell: 'B4', sheet: "It's" }]);
+    assert.deepStrictEqual(tried.slice(2).map((c) => c.anchor), [{ cell: 'B4', sheet: 'Cost $' }, { cell: 'B4', sheet: "It's" }]);
 
-    // Cancelled, a review's answer waits for the agent, also if it asked for something else meanwhile.
-    const shown = () => sent.filter(([name]) => name === 'agent-review').at(-1)?.[1];
-    const first = call('request_review', { files: [file] });
-    await until(shown);
-    await answer(call('nothing'));
-    call('whats_open');
-    await asked();
-    say({ cancel: first });
-    await wait(20);
-    await ask('review-answer', shown().id, 'good');
-    assert.deepStrictEqual((await answer(call('wait_for_review'))).value, { verdict: 'good' });
-    assert(!said.has(first));
+    // A list of files is shown, and the agent goes on at once.
+    const list = call('show_files', { files: [file, file], message: 'Done' }), listAsked = await until(() => sent.at(-1)?.[0] === 'agent-asks').then(() => sent.pop());
+    assert.deepStrictEqual([listAsked[2].files, listAsked[2].message], [[file], 'Done']);
+    await ask('agent-answer', listAsked[1], true);
+    assert.deepStrictEqual((await answer(list)).value, { count: 1, offered: false, lost: [] });
 
-    // What it changed is counted until it's changed back, and listed only when asked for.
-    const waiting = () => sent.filter(([name]) => name === 'agent-changed').at(-1)?.[1];
-    const turn = (when) => say({ turn: when, session: 's', dir: at('work') });
-    turn('start');
+    // What it changed: by its own hand, and by a script it told of.
+    const edits = () => sent.filter(([name]) => name === 'agent-edits').at(-1)?.[1].map((e) => [path.basename(e.path), e.by.name, e.kind]);
+    const edit = (when, ...files) => say({ edit: when, files, client: { name: 'claude-code' } });
+    edit('before', file);
     await until(() => fs.readdirSync(at('data/agents/before')).length);
-    await wait(20);
     fs.writeFileSync(file, 'two');
-    turn('stop');
-    await until(() => waiting() === 1);
-    assert(!shown());
-    turn('start');
-    fs.writeFileSync(file, 'one');
-    turn('stop');
-    await until(() => waiting() === 0);
-    turn('start');
-    await wait(100);
-    fs.writeFileSync(file, 'three');
-    turn('stop');
-    await until(() => waiting() === 1);
-    await ask('changed-show');
-    assert.deepStrictEqual([shown().message, shown().by.name, waiting()], ['changed a.md.', 'Agent', 0]);
-    assert.strictEqual(String(await ask('review-before', shown().id, file)), 'one');
-    await ask('review-answer', shown().id, 'closed');
-    assert(!shown());
+    edit('after', file);
+    await until(() => edits()?.length === 1);
+    assert.deepStrictEqual(edits(), [['a.md', 'Claude', 'edited']]);
+    assert.strictEqual(String(await ask('edit-before', file)), 'one');
+    await ask('edit-swap', file);
+    assert.strictEqual(fs.readFileSync(file, 'utf8'), 'one');
+    await ask('edit-done', file);
+    assert.deepStrictEqual(edits(), []);
+    const made = at('work', 'made.docx');
+    assert.deepStrictEqual((await answer(call('mark_changed', { files: [made], when: 'before' }))).value, { when: 'before', count: 1 });
+    fs.writeFileSync(made, 'x');
+    win.emit('focus');
+    await until(() => edits().length === 1);
+    assert.match((await answer(call('mark_changed', { files: [at('work', 'none')], when: 'after' }))).error, /no file/);
+    assert.match((await answer(call('request_review', { files: [file] }))).error, /does not know/);
 
     // What the user doesn't let them do.
     assert.deepStrictEqual(await ask('agents-allow', 'look', false), { open: true, look: false, list: true });
@@ -121,7 +111,7 @@ process.exitCode = 1;
     assert.deepStrictEqual([read('settings.json'), fs.existsSync(plugin)], [{ may: { open: false, look: false, list: true }, on: false }, false], 'what they may do is remembered');
     app.emit('will-quit');
     process.exitCode = 0;
-    console.log('ok - agents comment, ask for reviews and say what changed, and are off once switched off');
+    console.log('ok - agents comment, show files and mark what they change, and are off once switched off');
   } finally {
     process.chdir(here);
     fs.rmSync(base, { recursive: true, force: true });

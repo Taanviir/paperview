@@ -70,7 +70,7 @@ Releases ship a zip, not a single-file portable exe. A single exe has to unpack 
 | `src/picker/` | The Open panel: its own page over the window, with its own small API. `main.js` is its main-process side, `paths.js` turns typed paths into Windows ones, `folders.js` keeps the folders it finds by name. |
 | `src/editor/` | The text editor: also a page of its own, over the file. `main.js` is its main-process side, `text-file.js` keeps encodings and line endings as they were, `backups.js` keeps copies of unsaved edits in the app's data folder. `codemirror.js` is [CodeMirror](https://codemirror.net), bundled from `build/codemirror.js` by `pnpm build:editor`. |
 | `src/web/` | HTML files shown as pages, in a view and process of their own. `main.js` is its main-process side, `serve.js` decides what a page may load. |
-| `src/agents/` | Agents, over the Model Context Protocol (2026-07-28 only). `connect.js` puts what starts the rest in the folders of Claude Code, Codex and Pi. `turn.js` is what they start when they take a message and when they're done, and `turns.js` copies the documents and finds what changed. `mcp.js` is what an agent starts, in Paperview's own exe as plain Node: `protocol.js` speaks the protocol, `tools.js` says what can be asked, and `paths.js` turns WSL paths into Windows ones and back. It passes requests to `main.js` in the open Paperview, through a named pipe whose name and key are in `agents/link.json` in the app's data folder while agents are switched on. |
+| `src/agents/` | Agents, over the Model Context Protocol (2026-07-28 only). `connect.js` puts what starts the rest in the folders of Claude Code, Codex and Pi. `turn.js` is what they start before and after they edit a file, and `edits.js` keeps a copy of that file from before and finds what changed. `mcp.js` is what an agent starts, in Paperview's own exe as plain Node: `protocol.js` speaks the protocol, `tools.js` says what can be asked, and `paths.js` turns WSL paths into Windows ones and back. It passes requests to `main.js` in the open Paperview, through a named pipe whose name and key are in `agents/link.json` in the app's data folder while agents are switched on. |
 | `src/renderer/remarks.js` | The marks on the file: finding the words, lines, cells or area each comment is about, and drawing them. |
 | `src/renderer/panel.js` | The panel with the comments. |
 | `src/renderer/comment-place.js` | Where a comment belongs after its file changed. Also used by the test. |
@@ -79,7 +79,7 @@ Releases ship a zip, not a single-file portable exe. A single exe has to unpack 
 | `src/renderer/sheet-bar.js`, `sheet-picks.js` | The bar with the sheets, and picking cells: totals, only some rows, a row at the side, and where a number comes from. |
 | `src/renderer/fonts.js` | The fonts files ask for, and what stands in for those that aren't on the PC. |
 | `src/renderer/holders.js`, `mail.mjs`, `heic-worker.js` | Drawing zips and emails, reading .eml and .msg, and turning iPhone photos into JPEG. |
-| `src/documents.js` | Which files are documents, finding them in a folder, and writing one back. For history and for what an agent changed. |
+| `src/documents.js` | Which files are documents, finding them in a folder, and writing one back. For history, and for undoing what an agent changed. |
 | `src/look/` | Quick look: a second window with the same page, `index.html`, showing one file. `src/preload.js` leaves that page only what it takes to read it. `build/look/look.cs` is the program that gets Space from File Explorer; `build-win.sh` compiles it with Windows' own C# compiler, and it runs from a copy in the app's data folder, so that updates can replace Paperview's. |
 | `src/media.js` | Hands videos and music to the player in pieces, under an address of their own (`paperview-media:`). Also used by the test. |
 | `src/voice/` | Read aloud's voice, [nano-edge-tts](https://huggingface.co/drmhse/nano-edge-tts-standalone), a small version of Kokoro (Apache 2.0). `files.js` pins its files and downloads them, `main.js` is its main-process side, `worker.js` makes the speech with ONNX Runtime, `words.mjs` turns text into sounds and `speaker.mjs` turns sounds into speech. |
@@ -108,7 +108,7 @@ Releases ship a zip, not a single-file portable exe. A single exe has to unpack 
 | `test/text-file.test.js` | Saving a text file keeps its encoding and line endings. |
 | `test/walk.test.js` | Folder trees are read nearest first, and a folder is found by letters of its name. |
 | `test/agents.test.js` | The agents' protocol, paths between WSL and Windows, and comments that follow their lines. |
-| `test/turns.test.js` | What an agent changed is found, with files as they were, beside what they are. |
+| `test/edits.test.js` | The files agents change are found, each with what it was, and only those. |
 | `test/updates.test.js` | Looking for a new version sends nothing that tells one copy from another. |
 | `test/zip.test.js` | Zips are listed, a file comes out as it was, and a bad one does no harm. |
 | `test/mail.test.mjs` | Emails are read, as .eml and .msg. |

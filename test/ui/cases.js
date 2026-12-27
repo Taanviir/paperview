@@ -28,7 +28,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
   const shown = (id) => `!document.getElementById('${id}').hidden`;
   const count = "document.getElementById('find-count').textContent";
   const inView = "(() => { const r = finder.ranges[finder.index]; if (!r) return false; const b = r.getBoundingClientRect(), v = viewer.getBoundingClientRect(); return b.height > 0 && b.top >= v.top && b.bottom <= v.bottom && r.toString().toLowerCase(); })()";
-  const bar = (text) => main.until(`!document.getElementById('agent-bar').hidden && document.getElementById('agent-bar').innerText.replace(/\\s+/g, ' ').includes(${JSON.stringify(text)})`, `"${text}" in the bar`);
+  const bar = (text) => main.until(`document.getElementById('file-bar').innerText.replace(/\\s+/g, ' ').includes(${JSON.stringify(text)})`, `"${text}" in the bar`);
   // Whether the Open panel shows. Its page can't tell: to itself it's always visible.
   const panelShows = async (on) => {
     const { contents } = await pageAt(/picker\/index\.html/);
@@ -447,7 +447,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
     'agents show files, see what is open, comment, and wait for a review': async () => {
       const code = path.join(repo, 'code', 'app.js'), plain = path.join(docs, 'more', 'plan.txt');
       fs.writeFileSync(plain, Array.from({ length: 12 }, (_, i) => `Step ${i + 1}`).join('\n') + '\n');
-      const button = (says) => `[...document.querySelectorAll('#agent-bar button')].find((b) => b.textContent.startsWith('${says}'))`;
+      const button = (says) => `[...document.querySelectorAll('#file-bar button')].find((b) => b.textContent.startsWith('${says}'))`;
       const claude = agent('claude-code'), other = agent('Tiny Bot');
       try {
         assert.match(await claude.call('whats_open'), /^ERROR Paperview is not taking agents/, 'off to begin with');
@@ -505,26 +505,16 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         const seen = await claude.call('whats_open');
         for (const part of [`Open: ${plain}`, 'Selected:8-9, from the file:', 'Step 7\nStep 8']) assert(seen.includes(part), `${part} in ${seen}`);
 
-        // A review: it waits, and shows what changed.
-        const answer = claude.call('request_review', { message: 'Changed one number.', files: [code, plain], comments: [{ path: code, words: 'n30', text: 'Was 30.' }] });
+        // Several files, as a list: each beside what it was, and the agent goes on at once.
+        assert.match(await claude.call('show_files', { message: 'Changed one number.', files: [code, plain], comments: [{ path: code, words: 'n30', text: 'Was 30.' }] }), /^Paperview shows the 2 files/);
         await bar('Claude Changed one number.');
-        const second = other.call('request_review', { message: 'Me too.', files: [plain] });
-        await bar('(1 more waiting)');
-        await main.click(button('Review'));
-        await main.until("state.view?.changes && document.querySelectorAll('#doc-list li.file').length === 2", 'only the files to review, beside what they were');
+        await main.until("state.view?.changes && document.querySelectorAll('#doc-list li.file').length === 2", 'only those files, beside what they were');
         await main.until("docEl.querySelector('.mark')?.closest('.line').dataset.n === '30'", 'the changed line to be marked');
         assert.equal((await main.js(`window.api.commentsOf(${JSON.stringify(code)})`))[0].anchor.words, 'n30', 'it still knows its words');
         await main.until("document.querySelectorAll('.review-sign').length === 1", 'a tick beside the file that was looked at');
-        await main.click(button('Send back'));
-        assert.equal(await answer, 'The user wants changes. Ask them which.');
-
-        // The next in line, by an agent Paperview doesn't know.
-        await bar('Tiny Bot Me too.');
-        assert.equal(await main.js("document.querySelector('#agent-bar .agent-mark').textContent"), 'T');
-        await main.click(button('Review'));
-        await main.click(button('Looks good'));
-        assert.equal(await second, 'The user says it looks good.');
-        await main.until("document.getElementById('agent-bar').hidden && !review.now", 'the bar to go');
+        assert.equal(await main.js("$('side-title').textContent"), 'From Claude');
+        await main.click('#bar-close');
+        await main.until("!$('bar-says').textContent && !review.now", 'the list to go');
 
         // Not wanted, nothing opens by itself, and nobody sees what is open.
         await main.js("showSettings()");
@@ -541,7 +531,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         await bar('Tiny Bot would like to show you notes.txt.');
         await main.click(button('Show'));
         await showing('notes.txt');
-        await main.until("document.getElementById('agent-bar').hidden");
+        await main.until("!$('bar-says').textContent");
         await main.js("showSettings()");
         for (const what of ['open', 'look']) { await allow(what); await allowed(what, true); }
         await main.key('Escape');
@@ -551,12 +541,6 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         await main.js(`compareWith(${JSON.stringify(plain)})`);
         assert.equal(await claude.call('whats_open'), `Open: ${code}`);
         await main.js('closeCompare()');
-
-        // Gone, an agent leaves no question behind.
-        void other.call('request_review', { message: 'Bye.', files: [plain] });
-        await bar('Bye.');
-        other.end();
-        await main.until("document.getElementById('agent-bar').hidden", 'the bar to go with it');
 
         await main.pressed('window.api.agentsSwitch(false)');
         assert(!fs.existsSync(path.join(userData, 'agents', 'link.json')));
@@ -890,134 +874,90 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       }
     },
 
-    'what an agent changed shows beside what it was': async () => {
-      const dir = path.join(docs, 'turn'), at = (name) => path.join(dir, name);
-      const button = (says) => `[...document.querySelectorAll('#agent-bar button')].find((b) => b.textContent === '${says}')`;
+    'what an agent changed is marked, and shows beside what it was': async () => {
+      const dir = path.join(docs, 'turn'), at = (name) => path.join(dir, name), before = path.join(userData, 'agents', 'before');
+      const button = (says) => `[...document.querySelectorAll('#bar-does button')].find((b) => b.textContent === '${says}')`;
+      const signs = () => main.js("[...document.querySelectorAll('#doc-list .edit-sign')].map((e) => baseName(e.closest('li').dataset.drag)).join()");
+      const signed = (names) => main.until(`[...document.querySelectorAll('#doc-list .edit-sign')].map((e) => baseName(e.closest('li').dataset.drag)).join() === '${names}'`, `marks on ${names || 'nothing'}`);
       // As Claude Code's hooks do.
-      const waits = (n) => main.until(`!document.getElementById('btn-changed').hidden && document.getElementById('btn-changed').innerText.trim() === '${n}'`, `${n} files to wait in the top bar`);
-      const turn = (when, session = 'one', cwd = dir) => new Promise((done) => {
+      const hook = (when, name) => new Promise((done) => {
         const child = require('child_process').spawn(process.execPath, [path.join(app, 'src', 'agents', 'turn.js'), when, 'claude-code'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', PAPERVIEW_LINK: path.join(userData, 'agents', 'link.json') }, stdio: ['pipe', 'ignore', 'ignore'] });
         child.on('exit', done);
-        child.stdin.end(JSON.stringify({ session_id: session, cwd, prompt: 'Raise the pay' }));
+        child.stdin.end(JSON.stringify({ session_id: 'one', cwd: dir, tool_input: { file_path: at(name) } }));
       });
-      const before = path.join(userData, 'agents', 'before');
+      const edit = async (name, bytes) => { await hook('before', name); fs.writeFileSync(at(name), bytes); await hook('after', name); };
+      const read = (name) => (fs.existsSync(at(name)) ? fs.readFileSync(at(name), 'utf8') : null);
       fs.mkdirSync(dir);
-      fs.copyFileSync(path.join(docs, 'report.docx'), at('report.docx'));
       fs.writeFileSync(at('plan.md'), '# Plan\n\nLeave on Monday\n');
-      fs.writeFileSync(at('old.txt'), 'No longer needed\n');
+      fs.writeFileSync(at('mine.md'), 'Mine\n');
       fs.copyFileSync(path.join(docs, 'book.xlsx'), at('money.xlsx'));
       try {
+        await goTo(dir);
+        await openAt(at('mine.md'));
         await main.pressed('window.api.agentsSwitch(true)');
-        await turn('start');
-        for (let i = 0; i < 100 && (fs.existsSync(before) ? fs.readdirSync(before) : []).filter((n) => !n.includes('.')).length < 4; i++) await wait(50);
-        fs.writeFileSync(at('plan.md'), '# Plan\n\nLeave on Tuesday\n');
-        fs.writeFileSync(at('fresh.md'), '# Fresh\n');
-        fs.rmSync(at('old.txt'));
+        await edit('plan.md', '# Plan\n\nLeave on Tuesday\n');
+        await edit('fresh.md', '# Fresh\n');
+        fs.writeFileSync(at('mine.md'), 'Mine, by hand\n');
+        const claude = agent('claude-code');
+        assert.match(await claude.call('mark_changed', { files: [at('money.xlsx')], when: 'before' }), /has a copy/);
         fs.writeFileSync(at('money.xlsx'), fs.readFileSync(path.join(docs, '..', 'raised.xlsx')));
-        await turn('stop');
-        await waits(4);
-        assert(await main.js("document.getElementById('agent-bar').hidden && !baseName(state.path || '').startsWith('money')"), 'nothing comes up by itself');
-        await main.click('#btn-changed');
-        await bar('Claude changed 4 files.');
+        assert.match(await claude.call('mark_changed', { files: [at('money.xlsx')], when: 'after' }), /are marked/);
+        await main.js('rereadFolder()');
+        await signed('fresh.md,money.xlsx,plan.md');
+        assert.equal(fs.readdirSync(before).length, 2, 'only those two are copied');
+        assert(await main.js("!$('bar-says').textContent"), 'the open file is the user\'s own');
+
+        // The file itself comes first, and what changed in it at a click.
+        await main.click(row('plan.md'));
+        await showing('plan.md');
+        await bar('Claude changed this.');
+        await main.js('document.hasFocus = () => true; seeEdit()');
+        await signed('fresh.md,money.xlsx');
+        assert.equal(await main.js("$('btn-diff').textContent"), 'Show changes');
+        await main.click('#btn-diff');
+        await main.until("[...document.querySelectorAll('.pv-changes .line.gone')].some((l) => l.textContent === 'Leave on Monday')", 'the line as it was');
+        assert.equal(await main.js("$('compare-count').textContent"), '1 change');
+        await main.click(button('Undo'));
+        await main.until("!document.querySelector('.pv-changes') && docEl.innerText.includes('Leave on Monday')", 'the file as it was');
+        assert.equal(read('plan.md'), '# Plan\n\nLeave on Monday\n');
+        await main.click(button('Redo'));
+        await main.until(`Boolean(${button('Undo')})`);
+        assert.equal(read('plan.md'), '# Plan\n\nLeave on Tuesday\n');
+        // What someone else wrote since is asked about.
+        fs.writeFileSync(at('plan.md'), '# Plan\n\nLeave now\n');
+        await says('Leave now');
+        await main.js('answer = false');
+        await main.click('#bar-close');
+        await main.until("!$('bar-says').textContent && $('btn-diff').hidden", 'the bar to have nothing to say');
+
+        await main.click(row('money.xlsx'));
         await showing('money.xlsx');
-        assert.equal(await main.js("$('side-title').textContent"), 'Changes');
+        await bar('Claude changed this.');
+        await main.click('#btn-diff');
         await main.until("compare?.before && compare.hunks.length === 1 && document.querySelectorAll('.pv-compare').length", 'the workbook beside what it was');
         assert.deepEqual(await main.js("[compare.hunks[0].del.map((w) => w.word), compare.hunks[0].ins.map((w) => w.word)]"), [['5400'], ['6000']], 'on the sheet that changed');
         assert.deepEqual(await main.js("[...document.querySelectorAll('.sheet-tabs button')].map((b) => b.classList.contains('changed'))"), [false, true], 'one bar for both');
         await main.click("document.querySelector('.sheet-tabs button')");
         await main.until("compare.hunks.length === 0 && state.view.sheets.shown() === 0", 'the other to follow to the sheet that is the same');
-        assert.equal(await main.js("document.querySelectorAll('#doc-list li.file').length"), 4, 'only what changed is listed');
-        await main.click(row('plan.md'));
-        await showing('plan.md');
-        await main.until("[...document.querySelectorAll('.pv-changes .line.gone')].some((l) => l.textContent === 'Leave on Monday')", 'the line as it was');
         await main.click(row('fresh.md'));
         await showing('fresh.md');
-        await main.click(row('old.txt'));
-        await showing('old.txt');
-        // Made again by someone else, and left as it is, it stays open.
-        fs.writeFileSync(at('old.txt'), 'Mine\n');
-        await main.click(button('Undo'));
-        await main.until("document.getElementById('toast').textContent.includes('was left as it is')", 'word that nothing was undone');
-        assert.deepEqual([asked.splice(0).length, await main.js('baseName(state.path)')], [1, 'old.txt']);
-        fs.rmSync(at('old.txt'));
-        // Undone, one and then all of them, and back again.
-        const read = (name) => (fs.existsSync(at(name)) ? fs.readFileSync(at(name), 'utf8') : null);
-        await main.click(row('plan.md'));
-        await showing('plan.md');
-        await main.click(button('Undo'));
-        await main.until("!document.querySelector('.pv-changes') && docEl.innerText.includes('Leave on Monday')", 'the file as it was');
-        assert.equal(read('plan.md'), '# Plan\n\nLeave on Monday\n');
-        await main.click(button('Redo'));
-        await main.until("document.querySelector('.pv-changes')", 'the change again');
-        assert.equal(read('plan.md'), '# Plan\n\nLeave on Tuesday\n');
-        await main.click(button('Undo all'));
-        await main.until(`Boolean(${button('Redo all')})`);
-        assert.deepEqual([read('plan.md'), read('fresh.md'), read('old.txt')], ['# Plan\n\nLeave on Monday\n', null, 'No longer needed\n']);
-        assert(fs.readFileSync(at('money.xlsx')).equals(fs.readFileSync(path.join(docs, 'book.xlsx'))));
-        await main.click(button('Redo all'));
-        await main.until(`Boolean(${button('Undo all')})`);
-        assert.deepEqual([read('plan.md'), read('fresh.md'), read('old.txt')], ['# Plan\n\nLeave on Tuesday\n', '# Fresh\n', null]);
-        await main.click('#bar-close');
-        await main.until("document.getElementById('agent-bar').hidden && !review.now && !kindOfChange(" + JSON.stringify(at('plan.md')) + ")", 'the bar to go');
+        await bar('Claude made this file.');
 
-        // Nothing changed, nothing to say. Then two turns nobody looked at in between.
-        await turn('start');
-        await wait(500);
-        await turn('stop');
-        await wait(300);
-        assert(await main.js("document.getElementById('btn-changed').hidden"));
-        await turn('start');
-        await wait(500);
-        fs.writeFileSync(at('plan.md'), '# Plan\n\nLeave on Friday\n');
-        await turn('stop');
-        await waits(1);
-        // Another session in the same folder says nothing twice.
-        await turn('start', 'two');
-        await turn('start');
-        fs.writeFileSync(at('fresh.md'), '# Fresher\n');
-        await turn('stop');
-        await waits(2);
-        await turn('stop', 'two');
-        await wait(300);
-        await waits(2);
-        // Nor one in the folder around it.
-        await turn('start', 'three', docs);
-        await wait(500);
-        fs.writeFileSync(at('plan.md'), '# Plan\n\nLeave on Saturday\n');
-        await turn('stop', 'three', docs);
-        await wait(300);
-        await waits(2);
-        await main.click('#btn-changed');
-        await bar('Claude changed 2 files.');
-        await showing('fresh.md');
-        await main.click(row('plan.md'));
-        await main.until("[...document.querySelectorAll('.pv-changes .line.gone')].some((l) => l.textContent === 'Leave on Tuesday')", 'the first of what it was');
-        await main.click('#bar-close');
-        await main.until("document.getElementById('agent-bar').hidden && document.getElementById('btn-changed').hidden");
-        // Not wanted, nothing is kept or told.
-        await turn('start');
-        await wait(500);
-        fs.writeFileSync(at('plan.md'), '# Plan\n');
-        await turn('stop');
-        await waits(1);
-        assert.equal((await main.pressed("window.api.agentsAllow('list', false)")).list, false);
-        await main.until("document.getElementById('btn-changed').hidden", 'the number to go');
+        // Not wanted, nothing is kept or marked.
+        await main.pressed("window.api.agentsAllow('list', false)");
+        await main.until("!$('bar-says').textContent && !document.querySelector('.edit-sign')", 'the marks to go');
         assert.deepEqual(fs.readdirSync(before), []);
-        await turn('start');
-        fs.writeFileSync(at('plan.md'), '# Plan B\n');
-        await turn('stop');
-        await wait(300);
-        assert(await main.js("document.getElementById('btn-changed').hidden") && !fs.readdirSync(before).length);
+        await edit('plan.md', '# Plan B\n');
+        assert.match(await claude.call('mark_changed', { files: [at('plan.md')], when: 'after' }), /switched this off/);
+        assert.equal(await signs(), '');
         await main.pressed("window.api.agentsAllow('list', true)");
-        await turn('start');
-        await wait(500);
-        fs.writeFileSync(at('plan.md'), '# Plan C\n');
-        await turn('stop');
-        await waits(1);
+        await edit('plan.md', '# Plan C\n');
+        await signed('plan.md');
         await main.pressed('window.api.agentsSwitch(false)');
-        await main.until("document.getElementById('btn-changed').hidden", 'the number to go when agents are switched off');
+        await signed('');
         assert.deepEqual(fs.readdirSync(before), [], 'and the copies');
       } finally {
+        await main.js('delete document.hasFocus; answer = true');
         await main.pressed('window.api.agentsSwitch(false)');
         await goTo(docs);
         await cleanUp(dir);
@@ -1747,7 +1687,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         assert.notEqual(await drawn('light'), await drawn('dark'), 'a diagram in the colours of the theme');
         assert.equal(await style('#name-ok', 'backgroundColor'), 'rgb(60, 107, 224)');
         await look('dark', 'print');
-        for (const sel of ['#agent-bar', '#hl-pop']) assert.equal(await style(sel, 'display'), 'none', sel);
+        for (const sel of ['#file-bar', '#hl-pop']) assert.equal(await style(sel, 'display'), 'none', sel);
       } finally {
         await main.send('Emulation.setEmulatedMedia', { media: '', features: [] });
         await cleanUp(file);
