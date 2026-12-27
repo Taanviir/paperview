@@ -31,9 +31,12 @@ function updateTools() {
   document.body.classList.toggle('code-file', file && Boolean(state.view?.code) && !compare);
   const can = (file && CAN[state.kind]) || {};
   const editable = file && canEdit();
-  $('btn-edit').hidden = !editable || state.data.length > FileTypes.EDIT_LIMIT;
-  $('btn-diff').hidden = !file || !(kindOfChange(state.path) === 'edited' || hasBefore(state.path)) || state.kind === 'media' || editActive() || gitDiff();
-  $('btn-diff').textContent = wantsDiff(state.path) ? 'Show file' : 'Show changes';
+  $('tools').hidden = showing() === 'nothing';
+  // Beside another file or version, it's the comparison that's worked on.
+  const alone = !ownCompare();
+  $('btn-edit').hidden = !editable || !alone || state.data.length > FileTypes.EDIT_LIMIT;
+  $('btn-diff').hidden = !file || kindOfChange(state.path) !== 'edited' || state.kind === 'media' || editActive() || gitDiff() || !alone || hasBefore(state.path);
+  $('btn-diff').lastElementChild.textContent = wantsDiff(state.path) ? 'Show file' : 'Show changes';
   $('btn-save').hidden = !can.save || !(notSaved() || state.rotation);
   $('btn-save').title = `${can.save} (Ctrl+S)`;
   $('btn-edit-save').hidden = !(file && editActive() && edit.files.get(state.path).dirty);
@@ -50,7 +53,7 @@ function updateTools() {
   $('btn-read').hidden = !canRead();
   if (!canRead()) stopReading();
   $('btn-compare').hidden = state.kind === 'media';
-  $('btn-find').hidden = !file || paging || state.kind === 'media' || Boolean(state.view?.broken);
+  $('btn-find').hidden = !file || paging || ['media', 'image'].includes(state.kind) || Boolean(docEl.querySelector('.pv-cannot'));
   if (state.view?.changes || state.kind === 'archive') $('btn-compare').hidden = true;
   $('btn-history').hidden = !file || !hasHistory();
   $('btn-web').hidden = !file || state.kind !== 'html' || ['editor', 'changes'].includes(showing());
@@ -63,6 +66,8 @@ function updateTools() {
   // Slides, and a PDF that looks like them. Shift+F5 works for the rest.
   $('btn-present').hidden = !can.sign || !(state.kind === 'pptx' || (state.kind === 'pdf' && pages().length > 1 && pages()[0].offsetWidth > pages()[0].offsetHeight));
   $('more-folder').hidden = !browsing();
+  // For what Paperview only shows, the app that does the rest.
+  $('btn-usual').hidden = !file || showing() !== 'file' || kindOf(state.path) === 'other' || isDeleted(state.path) || ['btn-edit', 'btn-mark', 'btn-read', 'btn-web'].some((id) => !$(id).hidden);
 }
 
 function toggleMenu(menu, button) {
@@ -74,6 +79,7 @@ $('btn-side').onclick = () => toggleMenu($('side-menu'), $('btn-side'));
 for (const id of ['more-menu', 'side-menu']) $(id).addEventListener('click', closeMenu);
 
 $('btn-find').onclick = openFind;
+$('btn-usual').onclick = () => fileAction('open', state.path);
 $('btn-copy').onclick = () => fileAction('copy-image', state.path);
 $('btn-print').onclick = () => printDoc();
 $('btn-present').onclick = () => present();

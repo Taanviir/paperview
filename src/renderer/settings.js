@@ -86,7 +86,7 @@ async function showSettings() {
   says('');
   $('settings-dialog').showModal();
 }
-$('btn-settings').onclick = showSettings;
+$('btn-settings').onclick = $('btn-settings-empty').onclick = showSettings;
 
 // ---------- keyboard shortcuts ----------
 
@@ -98,7 +98,7 @@ function worksNow() {
   now.add('file');
   now.add(state.kind);
   const add = (name, on) => on && now.add(name);
-  add('find', state.kind !== 'media');
+  add('find', !['media', 'image'].includes(state.kind));
   add('pages', pages().length > 1);
   add('zoom', state.kind !== 'media');
   add('code', state.view?.code);

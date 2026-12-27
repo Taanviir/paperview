@@ -169,7 +169,13 @@ function drawEdit(e) {
   drawBar(e.by, says, async () => {
     await window.api.editDone(e.path);
     if (state.path === e.path && (state.view?.changes || compare?.before)) openPath(e.path, true);
-  }, ...(e.stuck ? [] : [[e.undone ? 'Redo' : 'Undo', () => swapEdit(e)]]));
+  }, ...editButtons(e));
+}
+function editButtons(e) {
+  return e.stuck ? [] : [
+    ...(hasBefore(e.path) && !editActive() ? [[wantsDiff(e.path) ? 'Show file' : 'Show changes', $('btn-diff').onclick]] : []),
+    [e.undone ? 'Redo' : 'Undo', () => swapEdit(e)],
+  ];
 }
 
 // ---------- the bar over the file ----------
@@ -207,7 +213,7 @@ function drawTheBar() {
   $('history-tools').hidden = !version;
   sayChange();
   if (own) drawBar(null, version ? 'Compared with the version from' : `Compared with ${baseName(compare.path)}`, closeCompare);
-  else if (review.now) drawBar(review.now.by, review.now.message, endReview, ...(edit && !edit.stuck ? [[edit.undone ? 'Redo' : 'Undo', () => swapEdit(edit)]] : []));
+  else if (review.now) drawBar(review.now.by, review.now.message, endReview, ...(edit ? editButtons(edit) : []));
   else if (offers.length) drawOffer();
   else if (edit) drawEdit(edit);
   else if (gitDiff()) isDeleted(state.path) ? drawBar(null, 'Deleted since the last commit') : drawBar(null, 'Changed since the last commit', $('btn-diff').onclick);

@@ -912,8 +912,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         await bar('Claude changed this.');
         await main.js('document.hasFocus = () => true; seeEdit()');
         await signed('fresh.md,money.xlsx');
-        assert.equal(await main.js("$('btn-diff').textContent"), 'Show changes');
-        await main.click('#btn-diff');
+        await main.click(button('Show changes'));
         await main.until("[...document.querySelectorAll('.pv-changes .line.gone')].some((l) => l.textContent === 'Leave on Monday')", 'the line as it was');
         assert.equal(await main.js("$('compare-count').textContent"), '1 change');
         await main.click(button('Undo'));
@@ -932,7 +931,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         await main.click(row('money.xlsx'));
         await showing('money.xlsx');
         await bar('Claude changed this.');
-        await main.click('#btn-diff');
+        await main.click(button('Show changes'));
         await main.until("compare?.before && compare.hunks.length === 1 && document.querySelectorAll('.pv-compare').length", 'the workbook beside what it was');
         assert.deepEqual(await main.js("[compare.hunks[0].del.map((w) => w.word), compare.hunks[0].ins.map((w) => w.word)]"), [['5400'], ['6000']], 'on the sheet that changed');
         assert.deepEqual(await main.js("[...document.querySelectorAll('.sheet-tabs button')].map((b) => b.classList.contains('changed'))"), [false, true], 'one bar for both');
@@ -2144,6 +2143,21 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
           assert(seen[0].endsWith(',0'), 'no scrollbar along the bottom');
         }
       }
+    },
+
+    'the tools fit the file, also in a narrow window': async () => {
+      const tools = () => main.js("[...document.querySelectorAll('#tools button')].filter((b) => b.offsetParent).map((b) => b.id.replace('btn-', '')).join()");
+      for (const [name, has] of [['report.docx', 'mark,read,smaller,fit,larger,find,print,more'], ['paper.pdf', 'mark,read,page,smaller,fit,larger,turn,find,print,more'], ['picture.png', 'mark,smaller,fit,larger,turn,print,more'], ['book.xlsx', 'usual,smaller,fit,larger,find,more'], ['notes.txt', 'edit,read,smaller,fit,larger,find,more'], ['clip.mp4', 'usual,more']]) {
+        if (!fs.existsSync(path.join(docs, name))) continue;
+        await open(name);
+        assert.equal(await tools(), has, name);
+      }
+      await open('paper.pdf');
+      await main.js("document.querySelector('.pane').style.maxWidth = '360px'");
+      await wait(300);
+      const over = await main.js("(() => { const b = [...document.querySelectorAll('#tools button')].filter((x) => x.offsetParent).map((x) => x.getBoundingClientRect()); return b.some((r, i) => i && r.left < b[i - 1].right - 1) || b.some((r) => r.height > 34); })()");
+      await main.js("document.querySelector('.pane').style.maxWidth = ''");
+      assert(!over, 'none lies over another');
     },
 
     'a right-click on a document has a menu of its own': async () => {

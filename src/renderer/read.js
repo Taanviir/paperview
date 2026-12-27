@@ -144,6 +144,7 @@ async function readAloud() {
   showMarkBar(false);
   $('read-bar').hidden = false;
   document.body.classList.add('reading');
+  $('btn-read').setAttribute('aria-pressed', true);
   $('read-play').focus();  // or Space would go to the file list
   const top = viewer.getBoundingClientRect().top;
   const first = within ? 0 : items.findIndex((it) => it.range.getBoundingClientRect().bottom > top + 4);
@@ -164,6 +165,7 @@ function stopReading() {
   if ($('read-bar').contains(document.activeElement)) reader.focus?.isConnected ? reader.focus.focus({ preventScroll: true }) : document.activeElement.blur();
   $('read-bar').hidden = true;
   document.body.classList.remove('reading');
+  $('btn-read').setAttribute('aria-pressed', false);
   reader.rest = setTimeout(dropVoice, VOICE_REST);
 }
 
@@ -259,7 +261,7 @@ $('read-voice').onchange = (e) => {
   forgetSpeech();
   playAt(reader.at);
 };
-$('btn-read').onclick = readAloud;
+$('btn-read').onclick = () => (readerOpen() ? stopReading() : readAloud());
 $('read-play').onclick = togglePlay;
 $('read-prev').onclick = () => playAt(reader.at - 1, true, -1);
 $('read-next').onclick = () => playAt(reader.at + 1, true);
