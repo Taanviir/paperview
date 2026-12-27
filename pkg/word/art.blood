@@ -137,7 +137,7 @@ priv fn draw_shape(src: Source, shelf: Shelf, s: Shape, m: page.Matrix, turn: f6
     match s.kind {
         .Empty => {}
         .Plain => {}
-        .Missing => {
+        .Missing | .Chart { .. } => {
             let gray = svg.rgba(160, 160, 160, 255)
             stroke(moved(box_path(s.w, s.h), own), 0.75, [], gray, mut out)
         }
@@ -150,7 +150,7 @@ priv fn draw_shape(src: Source, shelf: Shelf, s: Shape, m: page.Matrix, turn: f6
         .Drawn { page: p, w, h } => if w > 0.0 && h > 0.0 { add_page(p, page.concat(own, page.scale(s.w / w, s.h / h)), mut out) }
     }
     for o in s.outlines {
-        if o.filled && !(s.kind is .Picture { .. }) { if s.fill is .Some(paint) { out.ops.push(.Fill { cmds: moved(o.cmds, own), rule: .EvenOdd, paint: placed_paint(paint, own) }) } }
+        if o.filled && !(s.kind is .Picture { .. }) { if s.fill is .Some(paint) { out.ops.push(.Fill { cmds: moved(o.cmds, own), rule: .EvenOdd, paint: placed_paint(slides.shade_paint(paint, o.shade), own) }) } }
         if o.stroked {
             if s.stroke is .Some(pen) {
                 if zoom > 0.0 && pen.color.a > 0 {
@@ -168,7 +168,15 @@ priv fn draw_shape(src: Source, shelf: Shelf, s: Shape, m: page.Matrix, turn: f6
         let w = s.w * std.f64.hypot(own.a, own.b)
         let h = s.h * std.f64.hypot(own.c, own.d)
         let mid = page.apply(own, s.w / 2.0, s.h / 2.0)
-        draw_text_box(src, shelf, box, w, h, mid, whole, depth, mut book, mut out)
+        // What the outline leaves out turns over with the shape.
+        let gap = [box.gap[0] * w, box.gap[1] * h, box.gap[2] * w, box.gap[3] * h]
+        if s.flip_x { gap = [gap[2], gap[1], gap[0], gap[3]] }
+        if s.flip_y { gap = [gap[0], gap[3], gap[2], gap[1]] }
+        // Turned text has its own left at another side.
+        let from: [u64; 4] = match box.turn { .None => [0, 1, 2, 3], .Down => [1, 2, 3, 0], .Up => [3, 0, 1, 2] }
+        let insets = box.insets
+        for i in 0..4u64 { insets[i] += gap[from[i]] }
+        draw_text_box(src, shelf, box, insets, w, h, mid, whole, depth, mut book, mut out)
     }
 }
 
@@ -277,11 +285,10 @@ priv fn cover(m: page.Matrix, x: f64, y: f64, w: f64, h: f64) -> Rect {
 }
 
 /// The text of a shape `w` by `h` whose middle is at `mid`.
-priv fn draw_text_box(src: Source, shelf: Shelf, box: TextBox, w: f64, h: f64, mid: (f64, f64), turn: f64, depth: u32, mut book: layout.Book, mut out: page.Page) needs { layout.FontFiles } {
+priv fn draw_text_box(src: Source, shelf: Shelf, box: TextBox, i: [f64; 4], w: f64, h: f64, mid: (f64, f64), turn: f64, depth: u32, mut book: layout.Book, mut out: page.Page) needs { layout.FontFiles } {
     if box.blocks.len() == 0 { return }
     let whole = turn + (match box.turn { .Down => 90.0, .Up => -90.0, .None => 0.0 })
     let (bw, bh) = if box.turn is .None { (w, h) } else { (h, w) }
-    let i = box.insets
     let room = std.f64.max(bw - i[0] - i[2], 1.0)
     // Text that does not wrap runs out of its box, on the side it is not aligned to.
     let wide = if box.wrap { room } else { std.f64.max(room, blocks_widths(shelf, box.blocks, depth, mut book).1) }
@@ -301,10 +308,9 @@ priv fn draw_text_box(src: Source, shelf: Shelf, box: TextBox, w: f64, h: f64, m
 }
 
 test "a picture is cut to its shape unless that is its whole box" {
-    let t = Tree {}
     for want in [("rect", 1u64), ("diamond", 4), ("parallelogram", 4), ("trapezoid", 4), ("triangle", 4)] {
         let out = page.Page { w: 100.0, h: 100.0 }
-        let s = Shape { w: 40.0, h: 30.0, kind: .Plain, outlines: preset(t, 0, want.0, 40.0, 30.0) }
+        let s = Shape { w: 40.0, h: 30.0, kind: .Plain, outlines: preset(want.0, [], 40.0, 30.0).outlines }
         draw_picture(s, page.identity(), 0, [0.0, 0.0, 0.0, 0.0], 1.0, mut out)
         assert out.ops.len() == want.1
     }

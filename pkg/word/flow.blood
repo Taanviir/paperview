@@ -181,12 +181,13 @@ priv fn list_blocks(t: Tree, id: u32, depth: u32, mut out: Vec<u32>) {
 // ---------- items ----------
 
 /// Reads on until there is an item at `i`.
-priv fn have(mut j: Job, i: u64) -> bool needs { layout.FontFiles } {
+priv fn have(mut j: Job, i: u64, mut book: layout.Book) -> bool needs { layout.FontFiles } {
     while i >= j.items.len() {
         let got: Vec<Block> = []
         if j.next < j.nodes.len() {
             let raw: Vec<Block> = []
             read_block(j.src, j.src.main, j.nodes[j.next], Around {}, mut j.shelf, mut raw, mut j.held)
+            draw_charts(j.src, mut j.shelf, mut book)
             j.next += 1
             let room = j.src.sections[std.num.min<u64>(j.section, j.src.sections.len() - 1)].columns[0].w
             for b in move raw { absorb(move b, room, mut j.group, mut j.shelf, mut got) }
@@ -198,6 +199,7 @@ priv fn have(mut j: Job, i: u64) -> bool needs { layout.FontFiles } {
             got = move last
             for b in move got { put_item(mut j, move b) }
             add_endnotes(mut j)
+            draw_charts(j.src, mut j.shelf, mut book)
             continue
         } else { return false }
         for b in move got { put_item(mut j, move b) }
@@ -290,7 +292,7 @@ priv fn head_height(mut j: Job, part: str, s: u64, mut book: layout.Book) -> f64
     if part.len() == 0 { return 0.0 }
     let key = "$part|$s"
     if j.margins.lookup_str(key) is .Some(h) { return h }
-    load_head(mut j, part)
+    load_head(mut j, part, mut book)
     let w = j.src.sections[s].w - j.src.sections[s].left - j.src.sections[s].right
     let blocks: Vec<Block> = []
     if j.stories.get_view_str(part) is .Some(b) { blocks = b.to_owned() }
@@ -300,13 +302,14 @@ priv fn head_height(mut j: Job, part: str, s: u64, mut book: layout.Book) -> f64
     h
 }
 
-priv fn load_head(mut j: Job, part: str) needs { layout.FontFiles } {
+priv fn load_head(mut j: Job, part: str, mut book: layout.Book) needs { layout.FontFiles } {
     if j.stories.contains_str(part) { return }
     let story = open_story(j.src.files, part)
     let blocks: Vec<Block> = []
     // Lists in headers count apart from the text.
     let counters = std.mem.replace(mut j.shelf.counters, Counters {})
     read_blocks(j.src, story, story.tree.top(), Around { depth: 1 }, mut j.shelf, mut blocks)
+    draw_charts(j.src, mut j.shelf, mut book)
     j.shelf.counters = move counters
     j.stories.insert(part.clone(), move blocks)
 }
@@ -766,6 +769,7 @@ priv fn notes_in(mut j: Job, marks: [Mark], from: u32, to: u32, last: bool, mut 
         if m.what is .Note { end, id, .. } {
             if end || out.len() > 200 { continue }
             let blocks = note_blocks(j.src, false, id, mut j.shelf)
+            draw_charts(j.src, mut j.shelf, mut book)
             if blocks.len() > 0 { out.push(stack_blocks(j.src, j.shelf, move blocks, w, .None, 1, mut book)) }
         }
     }
@@ -778,7 +782,7 @@ priv const MAX_STEPS: u64 = 20_000_000
 
 priv fn step(mut j: Job, mut book: layout.Book) needs { layout.FontFiles } {
     j.steps += 1
-    if !have(mut j, j.at.item) || j.steps > MAX_STEPS {
+    if !have(mut j, j.at.item, mut book) || j.steps > MAX_STEPS {
         if j.trying { return }
         // Text a note still owes gets a page of its own.
         close_page(mut j, mut book)
@@ -789,7 +793,7 @@ priv fn step(mut j: Job, mut book: layout.Book) needs { layout.FontFiles } {
         finish(mut j, mut book)
         return
     }
-    let _ = have(mut j, j.at.item + 1)
+    let _ = have(mut j, j.at.item + 1, mut book)
     let i = j.at.item
     match j.items[i].sort {
         .Para => step_para(mut j, i, mut book)
@@ -857,8 +861,8 @@ priv fn chain_height(mut j: Job, i: u64, w: f64, room: f64, mut book: layout.Boo
         if next_break(j.items[k].p, 0).is_some() { return total }
         let before = before_of(j.items[k].p)
         total += room_below(j.items[k].p, joins_of(j, k))
-        if !have(mut j, k + 1) { break }
-        let _ = have(mut j, k + 2)
+        if !have(mut j, k + 1, mut book) { break }
+        let _ = have(mut j, k + 2, mut book)
         k += 1
         if j.items[k].sort is .Table {
             let _ = settle_table(mut j, k, mut book)
@@ -938,7 +942,7 @@ priv fn step_para(mut j: Job, i: u64, mut book: layout.Book) needs { layout.Font
             end_para(mut j, i, p, mut book)
         }
         if j.spilled || j.done { return }
-        if ends && (p.ends.is_some() && j.sheet.fresh || !have(mut j, i + 1)) { return }
+        if ends && (p.ends.is_some() && j.sheet.fresh || !have(mut j, i + 1, mut book)) { return }
         // Up to Word 2010, what follows a break begins like a paragraph of its own.
         j.at.anew = j.src.settings.mode < 15 && !empty_after(p, to)
         if c.1 { next_page(mut j, true, mut book) } else { next_column(mut j, true, mut book) }
@@ -1335,14 +1339,14 @@ priv fn with_hints(mut j: Job, i: u64, p: Paragraph, l: layout.Lines, base: u32,
     // The next paragraph starts Word's page: this one still fits on the page here if it nearly does.
     if ends && k < n {
         let low = y + l.lines[n - 1].y + l.lines[n - 1].height - y0
-        if low - limit < HINT_OVER && low < j.src.sections[j.sheet.section].h - 10.0 && starts_page(mut j, i + 1) { return n }
+        if low - limit < HINT_OVER && low < j.src.sections[j.sheet.section].h - 10.0 && starts_page(mut j, i + 1, mut book) { return n }
     }
     k
 }
 
 /// Whether Word started a page with this item.
-priv fn starts_page(mut j: Job, i: u64) -> bool needs { layout.FontFiles } {
-    if !have(mut j, i) { return false }
+priv fn starts_page(mut j: Job, i: u64, mut book: layout.Book) -> bool needs { layout.FontFiles } {
+    if !have(mut j, i, mut book) { return false }
     if is_para(j, i) { return match hint_after(j.items[i].p, 0, 0) { .Some(at) => at <= j.items[i].p.label, .None => false } }
     if j.items[i].table is .Some(t) { return t.rows.len() > 0 && row_hint(t.rows[0]) }
     if j.items[i].placed is .Some(t) { return t.rows.len() > 0 && t.rows[0].hint }

@@ -65,15 +65,18 @@ pub enum ShapeKind {
     Group { parts: Vec<Shape>, w: f64, h: f64 }
     /// Text stretched to fill the box.
     Banner { text: str, look: layout.Style, alpha: f64 }
+    /// Not drawn yet, for want of fonts.
+    Chart { part: str }
     /// Ops in the shape's own box.
     Drawn { page: page.Page, w: f64, h: f64 }
 }
 
-pub struct Outline { cmds: Vec<svg.PathCmd>, filled: bool = true, stroked: bool = true }
+pub struct Outline { cmds: Vec<svg.PathCmd>, filled: bool = true, stroked: bool = true, shade: slides.Shade = .Plain }
 
 pub struct Pen { width: f64, color: svg.Rgba8, dash: Vec<f64> = [], head: bool = false, tail: bool = false, round: bool = false }
 
-pub struct TextBox { blocks: Vec<Block>, insets: [f64; 4] = [7.2, 3.6, 7.2, 3.6], anchor: Anchor = .Top, turn: Turn = .None, wrap: bool = true }
+/// `gap` is what the shape's outline leaves out on each side, as shares of its width and height.
+pub struct TextBox { blocks: Vec<Block>, insets: [f64; 4] = [7.2, 3.6, 7.2, 3.6], gap: [f64; 4] = [0.0, 0.0, 0.0, 0.0], anchor: Anchor = .Top, turn: Turn = .None, wrap: bool = true }
 
 priv const MAX_ARTS: u64 = 50_000
 priv const MAX_PIXELS: u64 = 400_000_000
@@ -189,7 +192,7 @@ priv fn read_graphic(src: Source, story: Story, id: u32, w: f64, h: f64, depth: 
     while c != 0 {
         let s = Shape { kind: .Empty, w, h }
         if t.is(c, "chart") {
-            s.kind = read_chart(src, story, t.attr(c, "id"), w, h)
+            s.kind = .Chart { part: rel_by_id(story.rels, t.attr(c, "id")) }
             return s
         }
         if t.is(c, "relIds") { return read_diagram(src, story, t.attr(c, "dm"), w, h, depth, mut shelf) }
@@ -284,7 +287,7 @@ priv fn read_shape(src: Source, story: Story, id: u32, depth: u32, mut shelf: Sh
         read_frame_of(t, t.child(p, "xfrm"), mut s)
         s.kind = read_picture(src, story, t.child(id, "blipFill"), mut shelf)
         s.stroke = read_pen(t, t.child(p, "ln"), src.theme, BLACK, .None)
-        s.outlines = read_geometry(t, p, s.w, s.h)
+        s.outlines = read_geometry(t, p, s.w, s.h).outlines
         return .Some(s)
     }
     if t.is(id, "wsp") || t.is(id, "sp") || t.is(id, "cxnSp") {
@@ -292,7 +295,7 @@ priv fn read_shape(src: Source, story: Story, id: u32, depth: u32, mut shelf: Sh
         read_frame_of(t, t.child(p, "xfrm"), mut s)
         s.kind = .Plain
         let style = t.child(id, "style")
-        read_looks(src, story, p, style, mut s, mut shelf)
+        let gap = read_looks(src, story, p, style, mut s, mut shelf)
         let box = t.path(id, "txbx/txbxContent")
         let props = t.child(id, "bodyPr")
         if props == 0 { props = t.child(t.child(id, "txBody"), "bodyPr") }
@@ -303,7 +306,9 @@ priv fn read_shape(src: Source, story: Story, id: u32, depth: u32, mut shelf: Sh
             around.behind = match s.fill { .Some(.Solid { color }) => .Some(color), _ => .None }
             let blocks: Vec<Block> = []
             if box != 0 { read_blocks(src, story, box, around, mut shelf, mut blocks) } else { read_art_text(t, t.child(id, "txBody"), src.theme, around, mut blocks) }
-            s.text = .Some(read_text_box(t, props, move blocks))
+            let text = read_text_box(t, props, move blocks)
+            text.gap = gap
+            s.text = .Some(move text)
         }
         return .Some(s)
     }
@@ -346,10 +351,12 @@ priv fn read_text_box(t: Tree, props: u32, move blocks: Vec<Block>) -> TextBox {
     b
 }
 
-/// Outline, fill and line of a shape, from its own properties over those of its style.
-priv fn read_looks(src: Source, story: Story, p: u32, style: u32, mut s: Shape, mut shelf: Shelf) {
+/// Outline, fill and line of a shape, from its own properties over those of its style. Answers how far
+/// text stays from its sides.
+priv fn read_looks(src: Source, story: Story, p: u32, style: u32, mut s: Shape, mut shelf: Shelf) -> [f64; 4] {
     let t: view Tree = story.tree
-    s.outlines = read_geometry(t, p, s.w, s.h)
+    let form = read_geometry(t, p, s.w, s.h)
+    s.outlines = form.outlines.clone()
     let fill = fill_node(t, p)
     let own = BLACK
     if fill != 0 {
@@ -380,6 +387,7 @@ priv fn read_looks(src: Source, story: Story, p: u32, style: u32, mut s: Shape, 
         if base.is_none() { base = .Some(Pen { width: 0.75, color: c }) }
     }
     s.stroke = read_pen(t, t.child(p, "ln"), src.theme, c, move base)
+    form.text
 }
 
 /// The fill among a shape's properties, or 0.

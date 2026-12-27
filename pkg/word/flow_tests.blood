@@ -230,18 +230,14 @@ priv fn chart_words(area: str) -> str fails { Error, zip.Error } {
         ("word/chart1.xml", "<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"><c:chart><c:plotArea>$area</c:plotArea></c:chart></c:chartSpace>"),
     ])?
     let src = open_source(data)?
+    let shelf = Shelf {}
+    // In a group, as a chart may be.
+    shelf.arts.push(Art { w: 400.0, h: 200.0, shape: Shape { w: 400.0, h: 200.0, kind: .Group { parts: [Shape { w: 400.0, h: 200.0, kind: .Chart { part: "word/chart1.xml" } }], w: 400.0, h: 200.0 } } })
+    let b = layout.Book.new(font.Library.new())
+    provide { layout.FontFiles.None } { draw_charts(src, mut shelf, mut b) }
     let out: Vec<str> = []
-    if read_chart(src, src.main, "c", 400.0, 200.0) is .Group { parts, .. } {
-        for p in parts { if p.shape_words() is .Some(w) { out.push(w) } }
-    }
+    if shelf.arts[0].shape.kind is .Group { parts, .. } { if parts[0].kind is .Drawn { page: p, .. } { for x in p.spans { out.push(x.text.clone()) } } }
     std.text.join(out, ",")
-}
-
-priv fn Shape.shape_words(s: Shape) -> Option<str> {
-    let out = ""
-    let .Some(box) = s.text else { return .None }
-    for b in box.blocks { if b is .Para(p) { for x in p.text.pieces { if x is .Text { text, .. } { out.push(text) } } } }
-    .Some(out)
 }
 
 priv fn points(tag: str, format: str, values: [str]) -> str {
@@ -251,20 +247,24 @@ priv fn points(tag: str, format: str, values: [str]) -> str {
     s
 }
 
+priv const IDS: str = "<c:axId val=\"1\"/><c:axId val=\"2\"/>"
+priv const ACROSS: str = "<c:axId val=\"1\"/><c:axPos val=\"b\"/><c:crossAx val=\"2\"/>"
+priv const UP: str = "<c:valAx><c:axId val=\"2\"/><c:axPos val=\"l\"/><c:crossAx val=\"1\"/></c:valAx>"
+
 test "chart categories that are dates read as dates" {
     let values = points("val", "General", ["1", "2"])
-    let first = chart_words("<c:barChart><c:ser>${points("cat", "m/d/yyyy", ["44197", "44228"])}$values</c:ser></c:barChart>")?
+    let first = chart_words("<c:barChart><c:ser>${points("cat", "m/d/yyyy", ["44197", "44228"])}$values</c:ser>$IDS</c:barChart><c:catAx>$ACROSS</c:catAx>$UP")?
     assert first.contains("1/1/2021") && first.contains("2/1/2021") && !first.contains("44197")
-    let own = chart_words("<c:lineChart><c:ser>${points("cat", "m/d/yyyy", ["44197", "44228"])}$values</c:ser></c:lineChart><c:dateAx><c:numFmt formatCode=\"[$$-409]mmm\\-yy;@\" sourceLinked=\"0\"/></c:dateAx>")?
+    let own = chart_words("<c:lineChart><c:ser>${points("cat", "m/d/yyyy", ["44197", "44228"])}$values</c:ser>$IDS</c:lineChart><c:dateAx>$ACROSS<c:numFmt formatCode=\"[$$-409]mmm\\-yy;@\" sourceLinked=\"0\"/></c:dateAx>$UP")?
     assert own.contains("Jan-21") && own.contains("Feb-21")
-    let plain = chart_words("<c:barChart><c:ser>${points("cat", "General", ["2019", "2020"])}$values</c:ser></c:barChart>")?
+    let plain = chart_words("<c:barChart><c:ser>${points("cat", "General", ["2019", "2020"])}$values</c:ser>$IDS</c:barChart><c:catAx>$ACROSS</c:catAx>$UP")?
     assert plain.contains("2019") && plain.contains("2020")
 }
 
 test "a scatter chart's upright scale comes from its upright axis" {
     let axis = "<c:valAx><c:scaling><c:max val=\"10\"/><c:min val=\"0\"/></c:scaling><c:axPos val=\"b\"/><c:numFmt formatCode=\"0%\"/></c:valAx><c:valAx><c:scaling/><c:axPos val=\"l\"/><c:numFmt formatCode=\"General\"/></c:valAx>"
     let words = chart_words("<c:scatterChart><c:ser>${points("xVal", "General", ["1", "9"])}${points("yVal", "General", ["100", "500"])}</c:ser></c:scatterChart>$axis")?
-    assert words == "0,200,400,600"
+    assert words.contains("100,200,300,400,500,600") && !words.contains("0%,200,")
 }
 
 test "a compressed metafile is unpacked and drawn" {
