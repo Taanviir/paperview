@@ -279,6 +279,23 @@ const boxesOf = (pdf) => eachPage(pdf, async (p) => (await p.getAnnotations()).f
 }
 
 {
+  // Bookmarks into another PDF, one with a bookmark to a page that goes under it, by a name this one has too.
+  const doc = await PDFDocument.create(), { context, catalog } = doc;
+  const [, two] = [doc.addPage(), doc.addPage()];
+  catalog.set(N('Names'), context.obj({ Dests: { Names: [PDFString.of('chapter.2'), [two.ref, 'Fit']] } }));
+  const [root, a, b, under] = [0, 0, 0, 0].map(() => context.nextRef());
+  const other = { S: 'GoToR', F: PDFString.of('other.pdf'), D: PDFString.of('chapter.2') };
+  context.assign(root, context.obj({ First: a, Last: b }));
+  context.assign(a, context.obj({ Title: PDFString.of('mark-other'), Parent: root, Next: b, A: other }));
+  context.assign(b, context.obj({ Title: PDFString.of('mark-heading'), Parent: root, Prev: a, First: under, Last: under, Count: 1, A: other }));
+  context.assign(under, context.obj({ Title: PDFString.of('mark-under'), Parent: b, Dest: PDFString.of('chapter.2') }));
+  catalog.set(N('Outlines'), root);
+  const pdf = await read(await without(await doc.save(), [1]));
+  assert.deepEqual((await pdf.getOutline())?.map((o) => [o.title, o.items.length]), [['mark-other', 0], ['mark-heading', 0]]);
+  console.log('ok - bookmarks into another PDF stay, whatever its places are called');
+}
+
+{
   const doc = await PDFDocument.create();
   for (const word of ['one', 'two']) doc.addPage().drawText(word);
   await doc.attach(Buffer.from('attached'), 'salaries.txt', {});

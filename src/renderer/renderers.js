@@ -17,6 +17,11 @@ async function renderDocx(bytes, host) {
   keepStylesInside(drawn, host);
   host.append(...drawn);
   host.querySelectorAll('.docx-wrapper > section.docx').forEach((p) => p.classList.add('pv-page'));
+  // Links find bookmarks by name too, and as ids they could be ones the app itself uses.
+  for (const el of host.querySelectorAll('span[id]')) {
+    el.setAttribute('name', el.id);
+    el.removeAttribute('id');
+  }
   numberSplitParagraphsOnce(host);
   dropSplitOnlyPages(host);
   fillPageNumbers(host);
@@ -224,7 +229,7 @@ async function renderPptx(bytes, host) {
   const draw = (p) => {
     if (!left.delete(p)) return;
     seen.unobserve(p);
-    const placed = [...p.querySelectorAll('.stamp')];  // drawing a slide empties its box
+    const placed = [...p.querySelectorAll('.stamp, .marks')];  // drawing a slide empties its box
     mount(slides.indexOf(p));
     p.append(...placed);
     withFonts(p);
@@ -313,7 +318,7 @@ async function renderImage(bytes, host, path, rotation) {
   // Fitting never enlarges a picture past its own pixels. Drawings scale cleanly.
   page.dataset.maxZoom = svg ? 2 : 1 / k;
 
-  let shown = null, wide = 0, turn = 0, closed = false;  // what's on the page, how many pixels across, and the latest change of it
+  let shown = null, wide = 0, turn = 0, closed = false, printing = false;  // what's on the page, how many pixels across, and the latest change of it
   const put = (el, across) => {
     if (shown) shown.replaceWith(el);
     else page.append(el);
@@ -354,12 +359,19 @@ async function renderImage(bytes, host, path, rotation) {
     whole: () => loadImage(url),
     // Zoomed in, it needs more pixels, and gets some to spare. Zoomed well out, it gives them back.
     onZoom: large ? () => {
+      if (printing) return;
       const need = across(state.zoom);
       if (need > wide * 1.02 && wide < w) return show(Math.ceil(need * 1.4)).catch(console.error);
       if (need < wide / 2.5) return show(need).catch(console.error);
     } : undefined,
-    beforePrint: large ? whole : undefined,
-    afterPrint: large ? () => void show(across(state.zoom)).catch(console.error) : undefined,
+    beforePrint: large ? () => {
+      printing = true;
+      return whole();
+    } : undefined,
+    afterPrint: large ? () => {
+      printing = false;
+      show(across(state.zoom)).catch(console.error);
+    } : undefined,
     cleanup: () => {
       closed = true;
       if (shown.tagName === 'CANVAS') shown.width = shown.height = 0;
@@ -369,18 +381,6 @@ async function renderImage(bytes, host, path, rotation) {
 }
 
 // ---------- text and Markdown ----------
-
-// UTF-8 unless the file starts with a UTF-16 byte-order mark, or isn't valid UTF-8: then
-// Western Windows text, which older programs still write.
-function decodeText(bytes) {
-  const enc = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : 'utf-8';
-  try {
-    // stream: a file cut at the limit may end in the middle of a letter.
-    return new TextDecoder(enc, { fatal: true }).decode(bytes, { stream: true });
-  } catch {
-    return new TextDecoder(enc === 'utf-8' ? 'windows-1252' : enc).decode(bytes);
-  }
-}
 
 let markdownIt;
 async function renderText(bytes, host, path) {
@@ -487,7 +487,14 @@ function measureInTurn(parts, host) {
     el.style.contentVisibility = '';
     el.style.containIntrinsicHeight = height;
   };
-  const { stop } = drawRest(left, measure, host);
+  let rest = drawRest(left, measure, host);
+  const stop = () => rest.stop();
+  // Laid out another way, all have other heights.
+  const again = () => {
+    stop();
+    parts.forEach((el) => left.add(el));
+    rest = drawRest(left, measure, host);
+  };
   // Before going to a place: the real heights around it, not the ones worked out. Measuring
   // the rest in the background would move it again, so that ends.
   const settle = (node) => {
@@ -495,7 +502,7 @@ function measureInTurn(parts, host) {
     const i = parts.findIndex((el) => el.contains(node));
     if (i >= 0) parts.slice(Math.max(0, i - 1), i + 2).forEach(measure);
   };
-  return { measure, stop, settle };
+  return { measure, again, stop, settle };
 }
 // ready: the text in colour if it's known already, '' if it has none, or null. made(block, n): called with each block once its
 // text is in, and again once that's in colour.
@@ -582,7 +589,7 @@ function textInBlocks(pre, text, ext, { ready, made = () => {}, rowHeight = 19.5
   // Known to have none, ready is ''.
   const coloured = ready === null ? colorAside(text, ext).then((html) => colour(html, true)) : colour(ready, false);
 
-  const { measure, stop, settle } = measureInTurn(blocks, pre);
+  const { measure, again, stop, settle } = measureInTurn(blocks, pre);
   // Where some lines are, counted from 1, as a band in each block they're in.
   const boxOf = (line, endLine) => {
     const out = [];
@@ -631,7 +638,7 @@ function textInBlocks(pre, text, ext, { ready, made = () => {}, rowHeight = 19.5
     },
   };
   return {
-    blocks, spans, notes,
+    blocks, spans, notes, again,
     cleanup: () => { gone = true; stop(); },
     settle,
     // The place in the text, as a block and how far down it: heights above may still change.
@@ -677,7 +684,7 @@ function indentStep(lines) {
 const wrapsCode = () => localStorage.getItem('wrapCode') === 'yes';
 function toggleCodeWrap() {
   localStorage.setItem('wrapCode', wrapsCode() ? 'no' : 'yes');
-  state.view?.code?.wrap();
+  for (const { view } of [state, ...ahead.files.values()]) view?.code?.wrap();
 }
 
 // Code as an editor shows it. The line numbers are drawn from an attribute of each block, so
@@ -775,6 +782,7 @@ function codeInBlocks(pre, text, ext, ready, asFile) {
       else number(el, spans[n]);
       finish(el, spans[n]);
     });
+    made.again();
   };
   wrap();
   // At another width the lines wrap elsewhere.
@@ -865,10 +873,7 @@ const loadMarkdown = () => (markdownIt ||= Promise.all([
 })));
 
 let mermaidModule;
-const loadMermaid = () => (mermaidModule ||= import(NODE_MODULES + 'mermaid/dist/mermaid.esm.min.mjs').then(({ default: m }) => {
-  m.initialize({ startOnLoad: false, securityLevel: 'strict', theme: dark() ? 'dark' : 'default' });
-  return m;
-}));
+const loadMermaid = () => (mermaidModule ||= import(NODE_MODULES + 'mermaid/dist/mermaid.esm.min.mjs').then((m) => m.default));
 
 // dir: the file's folder, for its links and pictures. urls collects the pictures' blob URLs.
 async function renderMarkdown(text, page, dir, urls) {
@@ -878,7 +883,7 @@ async function renderMarkdown(text, page, dir, urls) {
   if (front) text = text.slice(front[0].length);
   page.innerHTML = (await loadMarkdown()).render(text);
   if (front) page.prepend(frontMatter(front[1]));
-  headingIds(page);
+  nameHeadings(page);
   for (const a of page.querySelectorAll('a[href]')) {
     const href = a.getAttribute('href');
     if (!/^([a-z]+:|#)/i.test(href)) a.dataset.local = joinPath(dir, href.split('#')[0]);
@@ -901,20 +906,22 @@ function frontMatter(yaml) {
   return box;
 }
 
-// Ids as GitHub makes them, so links like [see](#the-plan) go to their heading.
-function headingIds(page) {
+// Names as GitHub makes them, so links like [see](#the-plan) go to their heading. Not ids, which
+// could be ones the app itself uses, such as "toast".
+function nameHeadings(page) {
   const used = new Map();
   for (const h of page.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
     const base = h.textContent.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
     const n = used.get(base) || 0;
     used.set(base, n + 1);
-    h.id = n ? `${base}-${n}` : base;
+    h.setAttribute('name', n ? `${base}-${n}` : base);
   }
 }
 
 function taskLists(page) {
   for (const li of page.querySelectorAll('li')) {
-    const first = li.firstChild?.nodeType === 3 ? li.firstChild : li.firstElementChild?.tagName === 'P' ? li.firstElementChild.firstChild : null;
+    // With empty lines between the items, each is a paragraph, after a line break.
+    const first = (li.firstElementChild?.tagName === 'P' && !li.firstChild.data?.trim() ? li.firstElementChild : li).firstChild;
     const m = first?.nodeType === 3 && /^\[([ xX])\]\s/.exec(first.data);
     if (!m) continue;
     first.data = first.data.slice(m[0].length);
@@ -943,6 +950,7 @@ async function diagrams(page) {
   const blocks = page.querySelectorAll('code.language-mermaid');
   if (!blocks.length) return;
   const mermaid = await loadMermaid();
+  mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: dark() ? 'dark' : 'default' });
   for (const [i, code] of [...blocks].entries()) {
     try {
       const { svg } = await mermaid.render(`mermaid-${Date.now()}-${i}`, code.textContent);

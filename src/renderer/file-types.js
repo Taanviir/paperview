@@ -61,6 +61,20 @@ const FileTypes = (() => {
     }
     return odd > n / 10;
   }
-  return { KINDS, ALL_EXTS, TEXT_EXTS, EDIT_LIMIT, showLimit, extOf, kindOf, iconOf, isCode, looksBinary };
+  // UTF-8 unless the file starts with a UTF-16 byte-order mark, or isn't valid UTF-8: then
+  // Western Windows text, which older programs still write.
+  function decodeText(bytes) {
+    const enc = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : 'utf-8';
+    try {
+      const decoder = new TextDecoder(enc, { fatal: true });
+      // stream: a file cut at the limit may end in the middle of a letter.
+      const text = decoder.decode(bytes, { stream: true });
+      // If that's the only letter outside ASCII, it's a whole one of Western Windows text.
+      return /[^\0-\x7f]/.test(text) ? text : text + decoder.decode();
+    } catch {
+      return new TextDecoder(enc === 'utf-8' ? 'windows-1252' : enc).decode(bytes);
+    }
+  }
+  return { KINDS, ALL_EXTS, TEXT_EXTS, EDIT_LIMIT, showLimit, extOf, kindOf, iconOf, isCode, looksBinary, decodeText };
 })();
 if (typeof module === 'object') module.exports = FileTypes;

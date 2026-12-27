@@ -380,7 +380,7 @@ async function writePages(order, what, more) {
 }
 
 async function savePages() {
-  if (!pagesChanged()) return toast('Nothing to save yet. Move, turn, add or delete a page first.');
+  if (!pagesChanged() && !state.rotation) return toast('Nothing to save yet. Move, turn, add or delete a page first.');
   const { path } = state;
   const target = await writePages(pageTools.order, 'edited');
   if (!target) return;

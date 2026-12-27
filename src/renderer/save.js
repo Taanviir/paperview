@@ -122,10 +122,10 @@ async function copyImage(path) {
 
 async function saveImage() {
   if (state.selected) stopEditing(state.selected);
-  if (!state.stamps.length) return toast('Nothing to save yet. Add a signature or text first.');
+  if (!state.stamps.length && !state.rotation) return toast('Nothing to save yet. Add a signature or text first.');
   const page = pages()[0];
   const ext = isHeic(state.path) ? 'jpg' : ['jpg', 'jpeg', 'webp'].includes(extOf(state.path)) ? extOf(state.path) : 'png';
-  const target = await askWhere(withoutExt(state.path) + ' (signed).' + ext, ext);
+  const target = await askWhere(withoutExt(state.path) + (state.stamps.length ? ' (signed).' : ' (turned).') + ext, ext);
   if (!target) return;
   let still;
   try {
@@ -133,6 +133,7 @@ async function saveImage() {
       const c = await drawPicture(page, state.view, state.path, state.stamps);
       const type = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
       const blob = await new Promise((resolve) => c.toBlob(resolve, type, 0.95));
+      if (!blob) throw new Error('this picture is too large.');
       await window.api.writeFile(target, new Uint8Array(await blob.arrayBuffer()));
     });
   } catch (e) {

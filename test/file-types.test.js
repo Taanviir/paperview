@@ -1,6 +1,6 @@
 // Which files count as text.
 const assert = require('assert');
-const { kindOf, iconOf, isCode, showLimit, looksBinary } = require('../src/renderer/file-types.js');
+const { kindOf, iconOf, isCode, showLimit, looksBinary, decodeText } = require('../src/renderer/file-types.js');
 
 assert.strictEqual(kindOf('a.DOCX'), 'docx');
 for (const name of ['main.ts', '.env', 'Makefile', 'old.doc']) assert.strictEqual(kindOf(name), 'other', name);
@@ -19,6 +19,9 @@ assert.ok(text('MZ\u0000 and then only letters'), 'a program');
 assert.ok(looksBinary(Buffer.from([1, 2, 3, 4, 200, 201])), 'control characters');
 
 for (const [name, mb] of [['a.json', 20], ['a.log', 20], ['a.txt', 20], ['a.md', 5], ['disk.img', 2], ['Makefile', 2]]) assert.strictEqual(showLimit(name), mb * 1024 * 1024, name);
+
+assert.strictEqual(decodeText(Buffer.from('caf\u00e9', 'latin1')), 'caf\u00e9', 'Western Windows text to its last letter');
+assert.strictEqual(decodeText(Buffer.from('caf\u00e9 \u00e9').subarray(0, -1)), 'caf\u00e9 ', 'a file cut in the middle of a letter');
 
 // About shows what's new in the version it is.
 const { version } = require('../package.json');

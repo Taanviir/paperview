@@ -85,6 +85,7 @@ const DocxEdit = (() => {
     const types = await read('[Content_Types].xml');
 
     const body = doc.getElementsByTagNameNS(NS.w, 'body')[0];
+    if (!body) throw new Error('this file is in Word\'s Strict format. Save it as a normal Word document first.');
     const paragraphs = bodyParagraphs(body);
     if (!paragraphs.length) throw new Error('This document has no paragraphs to attach to.');
 

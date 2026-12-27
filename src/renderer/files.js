@@ -34,13 +34,13 @@ function updateTools() {
   $('btn-edit').hidden = !editable || state.data.length > FileTypes.EDIT_LIMIT;
   $('btn-diff').hidden = !file || kindOfChange(state.path) !== 'edited' || state.kind === 'media' || editActive();
   $('btn-diff').textContent = wantsDiff(state.path) ? 'Show file' : 'Show changes';
-  $('btn-save').hidden = !can.save || !notSaved();
+  $('btn-save').hidden = !can.save || !(notSaved() || state.rotation);
   $('btn-save').title = `${can.save} (Ctrl+S)`;
   $('btn-edit-save').hidden = !(file && editActive() && edit.files.get(state.path).dirty);
   const paging = showing() === 'pages';
   $('more-file').hidden = !file || paging;
   $('btn-pages').hidden = state.kind !== 'pdf' || showing() !== 'file';
-  $('btn-comments-pdf').hidden = state.kind !== 'pdf' || !remarks.items.length;
+  $('btn-comments-pdf').hidden = state.kind !== 'pdf' || remarks.items.every((i) => i.lost);
   drawPanel();
   drawSheetBar();
   $('btn-read').hidden = !canRead();
@@ -142,7 +142,7 @@ const plainError = (err) => err.message.replace(/^Error invoking remote method '
 
 // Asks for a name. act gets it, and what it throws shows under the box.
 let nameAct = null;
-function askName(title, button, name, act) {
+function askName(title, button, name, act, isFolder = false) {
   nameAct = act;
   $('name-title').textContent = title;
   $('name-ok').textContent = button;
@@ -150,8 +150,8 @@ function askName(title, button, name, act) {
   const input = $('name-input');
   input.value = name;
   $('name-dialog').showModal();
-  // Select the name without its extension, as Explorer does.
-  input.setSelectionRange(0, Math.max(0, name.lastIndexOf('.')) || name.length);
+  // Select a file's name without its extension, as Explorer does.
+  input.setSelectionRange(0, (!isFolder && Math.max(0, name.lastIndexOf('.'))) || name.length);
 }
 $('name-form').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -167,15 +167,7 @@ $('name-cancel').onclick = () => $('name-dialog').close();
 async function renamePath(from, name) {
   if (name === baseName(from) || !(await letGoOf([from]))) return;
   const to = await window.api.renameFile(from, name);
-  const open = state.path;
-  followMove(from, to);
-  cards.listing = null;
-  if (cards.dir && isAmong(cards.dir, [from])) cards.dir = movedPath(cards.dir, from, to);
-  if (isAmong(open, [from])) await openPath(movedPath(open, from, to), true);
-  renderList();
-  drawPath();
-  if (browsing()) redrawCards();
-  followChanges(true);
+  await followMoves([{ from, to }]);
   return to;
 }
 
@@ -186,7 +178,7 @@ function startRename(path) {
   askName('Rename', 'Rename', baseName(path), async (name) => {
     await renamePath(path, name);
     $('name-dialog').close();
-  });
+  }, (tree.rows[i] || cards.items.find((it) => it.path === path))?.folder);
 }
 
 function renameRow(i) {
@@ -233,11 +225,13 @@ function askNewFolder() {
 // ---------- sort and refresh ----------
 
 let timesTook = 0;  // ms, the last time
+let timesSeq = 0;
 async function loadTimes(quiet = false) {
   const from = performance.now();
-  const { files } = state;
+  const { files } = state, seq = ++timesSeq;
   const asked = window.api.fileTimes(files, state.root);
   const found = await (quiet ? asked : busy(asked)).catch(() => []);
+  if (seq !== timesSeq) return;  // another folder's are asked for since
   state.times = Object.fromEntries(files.flatMap((f, i) => (found[i] ? [[f, found[i]]] : [])));
   timesTook = performance.now() - from;
 }

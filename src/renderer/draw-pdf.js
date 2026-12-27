@@ -199,6 +199,7 @@ async function drawPdf(pdfjs, task, host, rotation) {
   let closed = false;
 
   async function draw(v) {
+    if (printing) return;
     const res = atMost(v, devicePixelRatio * state.zoom);
     if (Math.abs(v.res - res) < 0.001) return line(v);
     const canvas = await paint(v, res);
@@ -348,7 +349,7 @@ async function drawPdf(pdfjs, task, host, rotation) {
       }
       task.destroy();
     },
-    away: () => blankFar(0),
+    away: () => { if (!printing) blankFar(0); },
     onZoom: () => near.forEach((v) => draw(v).catch(console.error)),
     beforePrint,
     afterPrint,
@@ -362,10 +363,10 @@ const isLocked = (e) => /encrypt/i.test(e.message);
 // as a picture at the spot it was shown, turned to match a rotated page.
 // comments: saves these instead, into a copy.
 async function savePdf(comments = null) {
-  const items = comments || state.stamps, { data, rotation } = state;
   if (state.selected) stopEditing(state.selected);
-  if (!items.length) return toast('Nothing to save yet. Add a signature or text first.');
-  const target = await askWhere(withoutExt(state.path) + (comments ? ' (comments).pdf' : ' (signed).pdf'), 'pdf');
+  const items = comments || state.stamps, { data, rotation } = state;
+  if (!items.length && (comments || !rotation)) return toast('Nothing to save yet. Add a signature or text first.');
+  const target = await askWhere(withoutExt(state.path) + (comments ? ' (comments).pdf' : items.length ? ' (signed).pdf' : ' (turned).pdf'), 'pdf');
   if (!target) return;
   let still;
   try {

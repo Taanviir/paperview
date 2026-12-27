@@ -97,5 +97,10 @@ const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJA
   assert.match(await renamed.file('word/document2.xml').async('string'), /<w:drawing>/);
   assert.match(await renamed.file('word/_rels/document2.xml.rels').async('string'), /media\/stamp1\.png/);
   assert.ok(renamed.file('word/media/stamp1.png'));
+
+  // Word's Strict format goes by other names, and says so instead of failing on them.
+  const strict = await JSZip.loadAsync(input);
+  strict.file('word/document.xml', (await strict.file('word/document.xml').async('string')).replace(W, 'http://purl.oclc.org/ooxml/wordprocessingml/main'));
+  await assert.rejects(applyStamps(await strict.generateAsync({ type: 'uint8array' }), [{ paraIndex: 0, x: 0, y: 0, w: 10, h: 10, png: PNG }], { JSZip, DOMParser, XMLSerializer }), /Strict format/);
   console.log('ok: stamps anchored to the right paragraphs; package valid; reopens with 2 images');
 })();

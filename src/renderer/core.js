@@ -61,11 +61,14 @@ const trimSep = (dir) => dir.replace(/[\\/]+$/, '');
 const listDir = () => state.root || (state.path && dirName(state.path)) || '';
 const listRoot = () => trimSep(listDir());
 const isInside = (p, dir) => p.startsWith(trimSep(dir)) && /^[\\/]/.test(p.slice(trimSep(dir).length));
-const { extOf, kindOf, iconOf } = FileTypes;
+const { extOf, kindOf, iconOf, decodeText } = FileTypes;
 const withoutExt = (p) => p.replace(/\.[^.\\/]+$/, '');
 
 // A picture's or PDF's bytes, to show it small, in a document or in a search. Nothing for other files, or too large ones.
 const readPreview = async (p) => (['image', 'pdf'].includes(kindOf(p)) ? (await window.api.readAhead(p, 40 * 1024 * 1024))?.data : null);
+
+// When a file last changed, to tell whether what's kept of it still holds.
+const timeOf = (p) => window.api.fileTimes([p]).then(([time]) => time, () => 0);
 
 // Resolves once no mouse button is down. A list drawn again under a press loses the click, and
 // the click that brings the user back to the window is also what makes the lists look for news.
