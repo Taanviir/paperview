@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds the Windows app from WSL: the installer, the files it updates from, and a zip.
+# Builds the Windows app: the installer, the files it updates from, and a zip.
+# It runs from WSL, or in the bash that comes with Git on Windows itself, as GitHub's machines do.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -16,8 +17,10 @@ NAME=$(node -p 'require("./package.json").build.productName')
 
 # The program behind quick look, with the C# compiler every Windows has. It wants to be in a Windows folder.
 LOOK=build/look/out; mkdir -p "$LOOK"
-(cd /mnt/c/Windows && Microsoft.NET/Framework64/v4.0.30319/csc.exe /nologo /optimize /warnaserror /target:winexe /r:Microsoft.CSharp.dll /r:System.Core.dll \
-  "/win32icon:$(wslpath -w "$OLDPWD/build/icon.ico")" "/out:$(wslpath -w "$OLDPWD/$LOOK")\\$NAME Quick Look.exe" "$(wslpath -w "$OLDPWD/build/look/look.cs")")
+if command -v wslpath > /dev/null; then C=/mnt/c; win() { wslpath -w "$1"; }; else C=/c; win() { cygpath -w "$1"; }; fi
+# MSYS_NO_PATHCONV: Git's bash would take /nologo for a path.
+(cd $C/Windows && MSYS_NO_PATHCONV=1 Microsoft.NET/Framework64/v4.0.30319/csc.exe /nologo /optimize /warnaserror /target:winexe /r:Microsoft.CSharp.dll /r:System.Core.dll \
+  "/win32icon:$(win "$OLDPWD/build/icon.ico")" "/out:$(win "$OLDPWD/$LOOK")\\$NAME Quick Look.exe" "$(win "$OLDPWD/build/look/look.cs")")
 
 rm -rf dist
 node build/installer-nsh.js
