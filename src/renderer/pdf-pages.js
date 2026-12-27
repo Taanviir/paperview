@@ -46,10 +46,39 @@ const PdfPages = (() => {
     return { N, look, dictOf, listOf, textOf, pagesNow, pairs, placeOf };
   }
 
+  // Takes out what nothing in the file uses. gone: the refs of what goes even if something points at it.
+  function sweep(lib, doc, gone = new Set()) {
+    const { PDFArray, PDFDict, PDFNull, PDFRef, PDFStream } = lib, { context } = doc;
+    // From what the file starts with to all that's used, dropping what still points at what went.
+    const { Root, Info, Encrypt, ID } = context.trailerInfo;
+    const used = new Set(), todo = [Root, Info, Encrypt, ID];
+    while (todo.length) {
+      let o = todo.pop();
+      if (o instanceof PDFRef) {
+        if (used.has(o)) continue;
+        used.add(o);
+        o = context.lookup(o);
+      }
+      if (o instanceof PDFStream) o = o.dict;
+      if (o instanceof PDFDict) {
+        for (const [key, value] of o.entries()) gone.has(value) ? o.delete(key) : todo.push(value);
+      } else if (o instanceof PDFArray) {
+        o.asArray().forEach((value, i) => (gone.has(value) ? o.set(i, PDFNull) : todo.push(value)));
+      }
+    }
+    for (const [ref] of context.enumerateIndirectObjects()) if (!used.has(ref)) context.delete(ref);
+  }
+  // The same for a document about to be saved. pdf-lib writes fonts and pictures that were added only
+  // then, so they come first, or what they need would go too.
+  async function dropUnused(lib, doc) {
+    await doc.flush();
+    sweep(lib, doc);
+  }
+
   // doc: a PDFDocument, which is changed. order: the pages to keep, counted from 0, as they should
   // come. turns: how far to turn each page, in degrees.
   function arrangePages(lib, doc, order, turns = []) {
-    const { PDFArray, PDFDict, PDFNull, PDFNumber, PDFRef, PDFStream } = lib;
+    const { PDFArray, PDFDict, PDFNumber, PDFRef } = lib;
     const { context, catalog } = doc;
     const { N, look, dictOf, listOf, pagesNow, pairs, placeOf } = around(lib, doc);
 
@@ -215,24 +244,7 @@ const PdfPages = (() => {
     look(root).set(N('Kids'), context.obj(order.map((i) => pages[i].ref)));
     look(root).set(N('Count'), PDFNumber.of(order.length));
 
-    // From what the file starts with to all that's used, dropping what still points at a page that went.
-    const { Root, Info, Encrypt, ID } = context.trailerInfo;
-    const used = new Set(), todo = [Root, Info, Encrypt, ID];
-    while (todo.length) {
-      let o = todo.pop();
-      if (o instanceof PDFRef) {
-        if (used.has(o)) continue;
-        used.add(o);
-        o = context.lookup(o);
-      }
-      if (o instanceof PDFStream) o = o.dict;
-      if (o instanceof PDFDict) {
-        for (const [key, value] of o.entries()) gone.has(value) ? o.delete(key) : todo.push(value);
-      } else if (o instanceof PDFArray) {
-        o.asArray().forEach((value, i) => (gone.has(value) ? o.set(i, PDFNull) : todo.push(value)));
-      }
-    }
-    for (const [ref] of context.enumerateIndirectObjects()) if (!used.has(ref)) context.delete(ref);
+    sweep(lib, doc, gone);
   }
 
   // Adds pages of another PDF after those of doc, with the links between them, their form fields and
@@ -356,6 +368,6 @@ const PdfPages = (() => {
     arrangePages(lib, doc, order, turns);
     return doc;
   }
-  return { arrangePages, buildPdf };
+  return { arrangePages, buildPdf, dropUnused };
 })();
 if (typeof module === 'object') module.exports = PdfPages;

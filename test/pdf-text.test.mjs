@@ -7,7 +7,8 @@ import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 const require = createRequire(import.meta.url);
 const lib = require('pdf-lib');
 const { commands, eraseText } = require('../src/renderer/pdf-text.js');
-const { PDFDocument, PDFName, StandardFonts, degrees } = lib;
+const { dropUnused } = require('../src/renderer/pdf-pages.js');
+const { PDFDocument, PDFName, PDFRawStream, PDFString, StandardFonts, decodePDFRawStream, degrees } = lib;
 
 const read = async (bytes, page = 1) => {
   const pdf = await getDocument({ data: new Uint8Array(bytes), verbosity: 0, disableFontFace: true }).promise;
@@ -83,4 +84,46 @@ const sample = async (draw) => {
   page.node.addContentStream(doc.context.register(doc.context.flateStream(`BT ${font} 12 Tf 40 150 Td (three) Tj ET`)));
   assert.deepEqual((await read(await doc.save())).map((i) => [i.text, i.x, i.y]), [['three', 40, 150]]);
   console.log('ok - text added since goes too, and more can be written after');
+}
+
+// Everything in a saved PDF as text, with its streams unpacked and its strings read.
+async function insides(bytes) {
+  const { context } = await PDFDocument.load(bytes, { updateMetadata: false });
+  const all = context.enumerateIndirectObjects().map(([, o]) => (o instanceof PDFRawStream ? o.dict + '\n' + Buffer.from(decodePDFRawStream(o).decode()).toString('latin1') : String(o))).join('\n');
+  return all + all.replace(/<([0-9A-Fa-f]+)>/g, (_m, hex) => Buffer.from(hex, 'hex').toString('latin1').replaceAll('\0', ''));
+}
+
+{
+  const doc = await sample((page, font) => { page.drawText('SECRET-4711', { x: 40, y: 200, size: 12, font }); page.drawText('stays', { x: 40, y: 100, size: 12, font }); });
+  assert((await insides(await doc.save())).includes('SECRET-4711'), 'it can be found at all');
+  eraseText(lib, doc, 0, [box(38, 194, 110, 18)]);
+  // What's added after, in ways that pdf-lib writes only as it saves.
+  const other = await sample((page, font) => page.drawText('from another', { x: 10, y: 10, size: 12, font }));
+  const [sheet] = await doc.embedPages(other.getPages());
+  doc.getPage(0).drawPage(sheet, { x: 100, y: 50 });
+  doc.getPage(0).drawText('in Times', { x: 40, y: 80, size: 12, font: await doc.embedFont(StandardFonts.TimesRoman) });
+  await dropUnused(lib, doc);
+  const bytes = await doc.save(), all = await insides(bytes);
+  assert(!all.includes('SECRET'), 'nothing in the file has it');
+  assert(all.includes('stays') && all.includes('Times-Roman'));
+  assert.deepEqual((await read(bytes)).map((i) => i.text).sort(), ['from another', 'in Times', 'stays']);
+  console.log('ok - what was erased is nowhere in the saved file, and what was added is');
+}
+
+{
+  // The words once more for screen readers: in the tag of the line, in the one around it, and in a list on the page.
+  const doc = await sample((page, font, d) => {
+    const { context } = d, name = page.node.newFontDictionary('F', font.ref).asString().slice(1);
+    page.node.set(PDFName.of('Contents'), context.register(context.stream(`/P <</MCID 0>> BDC BT /${name} 12 Tf 40 200 Td (SECRET-1) Tj ET EMC /P <</MCID 1>> BDC BT /${name} 12 Tf 40 100 Td (stays) Tj ET EMC /Span /Words BDC BT /${name} 12 Tf 90 200 Td (SECRET-2) Tj ET EMC`)));
+    page.node.Resources().set(PDFName.of('Properties'), context.obj({ Words: { ActualText: PDFString.of('SECRET-2') } }));
+    const tag = (K, more) => context.register(context.obj({ Type: 'StructElem', S: 'P', Pg: page.ref, K, ...more }));
+    const lines = [tag(0, { ActualText: PDFString.of('SECRET-1') }), tag([1], { ActualText: PDFString.of('stays, as a tag') })];
+    d.catalog.set(PDFName.of('StructTreeRoot'), context.register(context.obj({ Type: 'StructTreeRoot', K: [tag([lines[0]], { Alt: PDFString.of('about SECRET-1') }), lines[1]] })));
+  });
+  assert.equal(eraseText(lib, doc, 0, [box(38, 194, 130, 18)]), 16);
+  await dropUnused(lib, doc);
+  const all = await insides(await doc.save());
+  assert(!all.includes('SECRET'), 'nothing in the file has it');
+  assert(all.includes('stays, as a tag'), 'what others say stays');
+  console.log('ok - it goes from what screen readers are told too');
 }

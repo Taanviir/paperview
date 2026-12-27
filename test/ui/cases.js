@@ -42,6 +42,14 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
     return fs.readFileSync(target);
   }
 
+  // All that a PDF's streams say, also those that no page shows.
+  async function wordsIn(file) {
+    const { PDFDocument, PDFRawStream, decodePDFRawStream } = require(path.join(app, 'node_modules/pdf-lib'));
+    const { context } = await PDFDocument.load(fs.readFileSync(file), { updateMetadata: false });
+    const all = context.enumerateIndirectObjects().flatMap(([, o]) => (o instanceof PDFRawStream && !/Image|FontFile|Length1/.test(o.dict) ? [Buffer.from(decodePDFRawStream(o).decode()).toString('latin1')] : [])).join('\n');
+    return all + all.replace(/<([0-9A-Fa-f]+)>/g, (_m, hex) => Buffer.from(hex, 'hex').toString('latin1'));
+  }
+
   const clickAt = async (at, clickCount = 1) => {
     await main.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });
     for (const type of ['mousePressed', 'mouseReleased']) await main.send('Input.dispatchMouseEvent', { type, ...at, button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount });
@@ -1306,6 +1314,8 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         assert((await main.js('pages()[0].pdfView.page.getTextContent().then((t) => t.items.map((i) => i.str).join(" "))')).includes('On top'));
         assert.deepEqual(await main.js('pages()[0].pdfView.page.getAnnotations().then((l) => l.map((a) => a.url || a.fieldName).sort())'), ['Your name', 'https://example.com/']);
         assert.equal((await PDFDocument.load(fs.readFileSync(target))).getForm().getTextField('Your name').getText(), undefined);
+        assert((await wordsIn(path.join(docs, 'paper.pdf'))).includes('Page one of the paper'));
+        assert(!(await wordsIn(target)).includes('Page one'), 'what was covered is nowhere in the file');
       } finally {
         await open('paper.pdf');
         fs.rmSync(path.join(docs, 'paper edited.pdf'), { force: true });

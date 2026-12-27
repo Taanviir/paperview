@@ -561,6 +561,7 @@ async function withItems(bytes, items, rotation) {
   for (const p of rotation ? doc.getPages() : []) {
     p.setRotation(degrees((p.getRotation().angle + rotation + 360) % 360));
   }
+  await PdfPages.dropUnused(lib, doc);  // or what was erased would still be in the file
   return doc.save({ updateFieldAppearances: false });
 }
 

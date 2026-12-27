@@ -103,6 +103,7 @@
     const num = (o) => { o = look(o); return o instanceof PDFNumber ? o.asNumber() : undefined; };
     const nums = (o) => { o = look(o); return o instanceof PDFArray ? o.asArray().map((v) => num(v) ?? 0) : null; };
     const bytesOf = (s) => (s = look(s), s instanceof PDFRawStream ? lib.decodePDFRawStream(s).decode() : s?.getUnencodedContents?.() || new Uint8Array());
+    const erased = new Set();  // the numbers of the marked parts that letters went from
     let gone = 0;
 
     const fonts = new Map();
@@ -237,7 +238,9 @@
       function untell(m) {
         const [tag, props] = m.args, own = props?.dict ? null : dictOf(part('Properties', props?.name));
         const id = props?.dict ? props.dict[props.dict.findIndex((v) => v?.name === 'MCID') + 1] : num(own?.get(N('MCID')));
+        if (typeof id === 'number') erased.add(id);
         const says = props?.dict ? props.dict.some((v) => v?.name === 'ActualText') : own?.has(N('ActualText'));
+        own?.delete(N('ActualText'));
         if (says) edits.push([m.from, m.to, `/${tag.name} ${typeof id === 'number' ? `<</MCID ${id}>> BDC` : 'BMC'}`]);
       }
 
@@ -273,7 +276,21 @@
       return copy;
     }
 
-    const { node } = doc.getPage(index), contents = look(node.get(N('Contents')));
+    // Tags, for screen readers, can say the same words again: the one for a part, and those it's in.
+    function untag(tag, page, seen) {
+      if (seen.has(tag)) return false;
+      seen.add(tag);
+      const on = tag.get(N('Pg')) || page, k = look(tag.get(N('K')));
+      let hit = false;
+      for (const kid of k instanceof PDFArray ? k.asArray() : [k]) {
+        const part = dictOf(kid), id = num(part ? part.get(N('MCID')) : kid);
+        if (id !== undefined ? erased.has(id) && (part?.get(N('Pg')) || on) === ref : part && untag(part, on, seen)) hit = true;
+      }
+      if (hit) for (const key of ['ActualText', 'Alt', 'E', 'T']) tag.delete(N(key));
+      return hit;
+    }
+
+    const { node, ref } = doc.getPage(index), contents = look(node.get(N('Contents')));
     const streams = contents instanceof PDFArray ? contents.asArray() : contents ? [contents] : [];
     const all = streams.map(bytesOf), joined = new Uint8Array(all.reduce((s, p) => s + p.length + 1, 0));
     let o = 0;
@@ -283,6 +300,9 @@
     // In a list, which pdf-lib adds to for what's written after.
     if (left) node.set(N('Contents'), context.obj([context.register(context.flateStream(left))]));
     if (changed.size) node.set(N('Resources'), withDrawings(resources, changed));
+    if (gone) for (const key of ['Thumb', 'PieceInfo']) node.delete(N(key));  // the page once more, small or for the program that made it
+    const tags = dictOf(doc.catalog.get(N('StructTreeRoot')));
+    if (tags && erased.size) untag(tags, null, new Set());
     return gone;
   }
 
