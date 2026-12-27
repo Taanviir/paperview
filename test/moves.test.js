@@ -27,7 +27,11 @@ const { moveInto } = require('../src/moves.js');
 
   const old = new Date('2020-01-02T03:04:05Z');
   fs.utimesSync(at('data'), old, old);
+  // Node reads no file over 2 GB whole.
+  const { readFile } = fs.promises;
+  fs.promises.readFile = async () => { throw new RangeError('File size is greater than 2 GiB'); };
   await moveInto(at('data'), at('b'), otherDrive);
+  fs.promises.readFile = readFile;
   assert.strictEqual(read('b/data'), 'D');
   assert.strictEqual(fs.statSync(at('b/data')).mtimeMs, old.getTime(), 'the date stays');
   assert.ok(!fs.existsSync(at('data')));

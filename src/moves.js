@@ -2,7 +2,8 @@
 // between drives only files: copied, checked, and only then removed from where they were.
 // test/moves.test.js checks it.
 const fs = require('fs/promises');
-const { constants } = require('fs');
+const { createHash } = require('crypto');
+const { constants, createReadStream } = require('fs');
 const path = require('path');
 
 const onWindows = process.platform === 'win32';
@@ -28,13 +29,19 @@ async function moveInto(from, dir, { rename = fs.rename } = {}) {
   return to;
 }
 
+// In pieces, as a file can be larger than what can be read at once.
+async function hashOf(p) {
+  const hash = createHash('sha256');
+  for await (const piece of createReadStream(p)) hash.update(piece);
+  return hash.digest('hex');
+}
+
 async function copyAcross(from, to, st, name) {
   let made = false;
   try {
     await fs.copyFile(from, to, constants.COPYFILE_EXCL);
     made = true;
-    const [now, copy] = [await fs.readFile(from), await fs.readFile(to)];
-    if (!now.equals(copy)) throw new Error('The copy came out different.');
+    if (await hashOf(from) !== await hashOf(to)) throw new Error('The copy came out different.');
     await fs.utimes(to, st.atime, st.mtime).catch(() => {});
     await fs.unlink(from);
   } catch (e) {
