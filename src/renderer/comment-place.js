@@ -36,7 +36,9 @@ const CommentPlace = (() => {
     let i = 0;
     for (const c of text) {
       if (!skip.test(c)) {
-        for (const l of (QUOTES[c] || (c < '\u0080' ? c : c.normalize('NFKC'))).toLowerCase()) { out.push(l); at.push(i); }
+        const letters = (QUOTES[c] || (c < '\u0080' ? c : c.normalize('NFKC'))).toLowerCase();
+        out.push(letters);
+        for (let n = 0; n < letters.length; n++) at.push(i);  // an emoji counts as two, as it does in the text
       }
       i += c.length;
     }
@@ -54,7 +56,9 @@ const CommentPlace = (() => {
       let best = null, n = 0;
       for (let i = hay.text.indexOf(needle); i >= 0 && n < MOST; i = hay.text.indexOf(needle, i + 1), n++) {
         const from = hay.at[i], score = (near && from >= near[0] && from < near[1] ? 1 : 0);
-        if (!best || score > best.score) best = { score, from, to: hay.at[i + needle.length - 1] + 1 };
+        if (best && score <= best.score) continue;
+        const last = hay.at[i + needle.length - 1];
+        best = { score, from, to: last + (text.codePointAt(last) > 0xffff ? 2 : 1) };
       }
       if (!best) continue;
       if (!until) return [best.from, best.to];
@@ -63,6 +67,11 @@ const CommentPlace = (() => {
     }
     return null;
   }
-  return { anchorOf, placeOf, findWords };
+  // Where a part of a page, in percent, is once the page is turned clockwise.
+  function turned({ x, y, w, h }, degrees) {
+    for (let left = degrees; left > 0; left -= 90) [x, y, w, h] = [100 - y - h, x, h, w];
+    return { x, y, w, h };
+  }
+  return { anchorOf, placeOf, findWords, turned };
 })();
 if (typeof module === 'object') module.exports = CommentPlace;

@@ -53,16 +53,20 @@ function lastUpTo(list, pos, at = (x) => x) {
 }
 
 // The text under some elements as one string, so a word split across PDF text spans or Word
-// runs still matches, and ranges for places in it.
+// runs still matches, and ranges for places in it. A cell or paragraph and the next stay apart, as in
+// a sheet's own text (textOf in draw-sheet.js).
 function textUnder(...elements) {
   const nodes = [], starts = [];
-  let text = '';
+  let text = '', block = null;
   for (const el of elements) {
     const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
-      acceptNode: (n) => (n.parentElement.closest('.stamp, style, script, .stage, .sheet-rows th') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+      acceptNode: (n) => (n.parentElement.closest('.stamp, style, script, .stage, .pv-column-head, .sheet-empty, .pv-sheet th') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
     });
     for (let n = walker.nextNode(); n; n = walker.nextNode()) {
       if (!n.data) continue;
+      const its = n.parentElement.closest('td, th, p');
+      if (text && its !== block) text += '\n';
+      block = its;
       nodes.push(n);
       starts.push(text.length);
       text += n.data;

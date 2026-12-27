@@ -47,6 +47,10 @@ const Diff = (() => {
     return { removed: removed.reverse(), added: added.reverse() };
   }
 
-  return { diff };
+  // A line's words, spaces and other characters. Languages written without spaces go letter by letter.
+  const WORDS = /[[\p{L}\p{M}\p{N}_]--[\p{scx=Han}\p{scx=Hira}\p{scx=Kana}\p{scx=Thai}\p{scx=Laoo}\p{scx=Khmr}\p{scx=Mymr}]]+|\s+|\S/gv;
+  const words = (line) => line.match(WORDS) || [];
+
+  return { diff, words };
 })();
 if (typeof module === 'object') module.exports = Diff;

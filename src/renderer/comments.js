@@ -45,11 +45,11 @@ const notesView = () => (['file', 'changes'].includes(showing()) ? state.view?.n
 // Draws the open file's comments again: it was opened, or they changed. Returns the ids of those
 // whose place isn't in the file, or null if a newer drawing took over.
 async function drawComments() {
-  const turn = ++commenting.turn, path = state.path;
+  const turn = ++commenting.turn, path = state.path, stale = () => turn !== commenting.turn || path !== state.path;
   const all = (path && await window.api.commentsOf(path)) || [];
-  if (turn !== commenting.turn) return null;
+  if (stale()) return null;
   showCount(all.length);
-  return drawRemarks(all, () => turn !== commenting.turn || path !== state.path);
+  return drawRemarks(all, stale);
 }
 
 // The button that shows and hides the panel, with how many comments the open file has.
@@ -61,7 +61,12 @@ function showCount(n) {
 // What an agent opened a file for: its comment, or a place in it.
 async function goToShown({ show, place, comment }) {
   if (state.path !== show) return;
-  if (place?.sheet && state.view?.sheets) await state.view.sheets.showNamed(place.sheet);
+  const sheets = place?.sheet && state.view?.sheets;
+  if (sheets) {
+    const name = sheets.names.find((n) => n.toLowerCase() === place.sheet.toLowerCase());
+    if (name) await pickSheet(name);
+    await sheets.showNamed(place.sheet);  // drawn, also when it's the one that shows
+  }
   await drawComments();
   if (comment) return openRemark(comment, true);
   if (!takesMarks() && !(place?.box && notesView())) return goToLine(show, place?.line || (place && state.view?.notes && findLines(place, state.view.notes)?.line));
@@ -88,7 +93,7 @@ window.api.onAgentAsks(async (id, what) => {
       offerFile(what);
       return reply(false);
     }
-    await openAny(what.show);
+    if (await openAny(what.show) === false) return reply('failed');
     await goToShown(what);
     return reply(true);
   }
@@ -99,7 +104,7 @@ window.api.onAgentAsks(async (id, what) => {
   toast(`${what.by.name} looked at what you have open.`);
   if (!state.path || browsing()) return reply(browsing() ? { folder: { path: cards.dir } } : {});
   const seen = { path: state.path }, notes = notesView(), picked = getSelection();
-  if (state.view?.code) {
+  if (notes && state.view.code) {
     seen.from = state.view.code.line();
     seen.to = Math.min(notes.lines().length, seen.from + Math.floor(viewer.clientHeight / 20 / state.zoom));
   }
@@ -170,7 +175,7 @@ async function undoFiles(files) {
   renderList();
   drawReview();
   const wrong = results.find((x) => x.error), here = r.changes.find((f) => f.path === state.path);
-  if (here && files.includes(here)) here.kind === (here.undone ? 'new' : 'deleted') ? closeFile() : await openPath(state.path, true);
+  if (here && files.includes(here) && !results.find((x) => x.path === here.path).error) here.kind === (here.undone ? 'new' : 'deleted') ? closeFile() : await openPath(state.path, true);
   if (wrong) toast(wrong.error, 6000);
 }
 

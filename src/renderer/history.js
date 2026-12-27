@@ -16,7 +16,7 @@ async function showHistory(id) {
   if (path !== state.path) return;
   if (!all.length) return toast('No earlier versions of this file yet. Paperview keeps one each time it changes.', 5000);
   const version = all.find((v) => v.id === id) || all[0];
-  if (compare) await openPath(path, true);
+  if (compare && !(await openPath(path, true))) return;
   const mine = (comparing = {}), bytes = await busy(window.api.historyRead(path, version.id));
   if (path !== state.path || mine !== comparing) return;
   if (!(await putBeside(path, bytes, ['Now', whenSaved(version.time)], false, mine))) return toast('This version could not be shown.', 5000);

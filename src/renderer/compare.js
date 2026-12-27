@@ -24,8 +24,8 @@ async function compareWith(other) {
   const kind = kindOf(other);
   if (['media', 'archive'].includes(kind)) return toast('This kind of file can\'t be compared.');
   endPresent();
-  endCompare();
-  if (editActive()) await openPath(state.path, true);  // as last saved
+  // Alone, and as last saved.
+  if ((compare || editActive()) && !(await openPath(state.path, true))) return;
   const seq = openSeq, mine = (comparing = {});
   let bytes;
   try {
@@ -87,6 +87,15 @@ async function putBeside(other, bytes, heads, openFirst, job) {
     markChanges(wrap);
     updatePageIndicator();
   });
+  // Text that gets its colours later is in new nodes then, which have no marks.
+  const markAgain = async () => {
+    const { hunks, index } = mine;
+    if (compare !== mine || !hunks.some((h) => [...h.del, ...h.ins].some((w) => !w.node.isConnected))) return;
+    await mine.mark();
+    if (compare !== mine || index < 0 || !mine.hunks[index]) return;
+    mine.index = index;
+    showChange();
+  };
   const books = [state.view?.sheets, r?.sheets];
   if (books.every(Boolean)) {
     mine.books = books;
@@ -99,6 +108,7 @@ async function putBeside(other, bytes, heads, openFirst, job) {
   fit();
 
   mine.mark();
+  Promise.all([state.view?.notes?.ready, r?.notes?.ready]).then(markAgain);
   return true;
 }
 
@@ -114,16 +124,24 @@ async function sameSheets(mine) {
 
 // Whether a is the older of the two. Folder and file names say it best (before and after,
 // old and new, v1 and v2); generated files are often written in any order, so the time
-// they were saved only breaks a tie.
+// they were saved only breaks a tie. What both paths have, such as a folder, says nothing.
 const AGE = [/\b(before|old|orig(inal)?|previous|prev|draft|base(line)?)\b/i, /\b(after|new|latest|final|current|updated?)\b/i];
 async function olderFirst(a, b) {
-  const age = (p) => AGE.findIndex((re) => re.test(p.replace(/[\\/_.-]/g, ' ')));
-  const [x, y] = [age(a), age(b)];
+  const [p, q] = [a, b].map((path) => path.split(/[\\/_. -]+/));
+  const own = [p.filter((w) => !q.includes(w)), q.filter((w) => !p.includes(w))].map((words) => words.join(' '));
+  const [x, y] = own.map((words) => AGE.findIndex((re) => re.test(words)));
   if (x >= 0 && y >= 0 && x !== y) return x < y;
-  const v = [a, b].map((p) => Number(/\bv(\d+)\b/i.exec(p.replace(/[\\/_.-]/g, ' '))?.[1]));
+  const v = own.map((words) => Number(/\bv(\d+)\b/i.exec(words)?.[1]));
   if (v.every(Number.isFinite) && v[0] !== v[1]) return v[0] < v[1];
   const [ta, tb] = await Promise.all([a, b].map((p) => window.api.fileInfo(p).then((i) => i.modified, () => 0)));
   return ta <= tb;
+}
+
+// Not all at once as arguments: a hundred thousand of them are more than a call takes.
+function highlightOf(ranges) {
+  const lit = new Highlight();
+  for (const r of ranges) lit.add(r);
+  return lit;
 }
 
 // The words of a column, each with where it is in the page.
@@ -162,7 +180,7 @@ function markChanges(wrap) {
     h.delRanges = h.del.map(range);
     h.insRanges = h.ins.map(range);
   }
-  compare.lit = { 'diff-del': new Highlight(...hunks.flatMap((h) => h.delRanges)), 'diff-ins': new Highlight(...hunks.flatMap((h) => h.insRanges)) };
+  compare.lit = { 'diff-del': highlightOf(hunks.flatMap((h) => h.delRanges)), 'diff-ins': highlightOf(hunks.flatMap((h) => h.insRanges)) };
   for (const [name, lit] of Object.entries(compare.lit)) CSS.highlights.set(name, lit);
   compare.hunks = hunks;
   compare.index = -1;
@@ -170,15 +188,19 @@ function markChanges(wrap) {
   $('compare-bar').hidden = false;
 }
 
+// The change gone to last stands out. Returns where it starts.
+function showChange() {
+  const { hunks, index } = compare, ranges = [...hunks[index].delRanges, ...hunks[index].insRanges];
+  CSS.highlights.set('diff-current', highlightOf(ranges));
+  $('compare-count').textContent = `${index + 1} of ${hunks.length}`;
+  return ranges[0];
+}
+
 function stepChange(delta) {
-  const { hunks } = compare;
+  const { hunks, index } = compare;
   if (!hunks.length) return;
-  compare.index = (compare.index + delta + hunks.length) % hunks.length;
-  const h = hunks[compare.index];
-  const ranges = [...h.delRanges, ...h.insRanges];
-  CSS.highlights.set('diff-current', new Highlight(...ranges));
-  $('compare-count').textContent = `${compare.index + 1} of ${hunks.length}`;
-  const box = ranges[0].getBoundingClientRect();
+  compare.index = index < 0 && delta < 0 ? hunks.length - 1 : (index + delta + hunks.length) % hunks.length;
+  const box = showChange().getBoundingClientRect();
   const view = viewer.getBoundingClientRect();
   viewer.scrollTop += box.top - view.top - view.height / 3;
 }
@@ -202,7 +224,8 @@ async function closeCompare() {
   if (!compare) return;
   if (compare.before) flipDiff(state.path);
   endCompare();
-  await openPath(state.path, true);
+  // Gone from the disk, it stays as it was drawn.
+  if (await openPath(state.path, true) === false) docEl.replaceChildren(docEl.querySelector('.pv-column:not(.pv-other)').lastElementChild);
   fit();
 }
 
