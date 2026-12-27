@@ -19,9 +19,9 @@ Paperview opens:
 
 Any other file opens as text. Code, JSON, settings files and logs show as an editor shows them: the full width of the window, in their language's colours, with line numbers and faint lines down the indentation. Click a line's number to mark the line. Long lines stay whole and scroll sideways; Alt+Z wraps them, in every file, until you press it again. **Edit** starts at the line you were reading. JSON written as one long line is laid out so you can read it; the file itself stays as it is. Of a very big file only the start shows, and a note at the top says so: 20 MB of code, logs and other text, 5 MB of Markdown, and 2 MB when its name doesn't say what it is. A file that holds data instead of text, such as a program or a zip, shows a page saying so, with a button to find it in Explorer. That includes old .doc and .ppt files. Old .xls files do open, since the spreadsheet reader handles them.
 
-Press Ctrl+O twice, or click the folder's name in the sidebar and pick **Open**, and type a few letters of a folder's name to go there, wherever it is: `hack`, Enter. Several words can come from anywhere in its path, such as `hackathon studio`. It finds folders in your home folder, on Windows and in the WSL distributions you've used, and beside any folder you opened before. Folders you opened before come first.
+Press Ctrl+O and pick **Look everywhere…**, or click the folder's name in the sidebar and pick **Open**. Type a few letters of a folder's name to go there, wherever it is: `hack`, Enter. Several words can come from anywhere in its path, such as `hackathon studio`. It finds folders in your home folder, on Windows and in the WSL distributions you've used, and beside any folder you opened before. Folders you opened before come first.
 
-Or type a path, and the panel lists what's under it:
+Or type a path, also straight after Ctrl+O, and it lists what's under it:
 
 - ↑ and ↓ pick a row, Tab or a click goes into a folder, Enter opens the file or folder.
 - The panel starts on the path you're in, selected. Press Tab or End to carry on from there.
@@ -54,7 +54,7 @@ A small program, Paperview Quick Look, starts with Windows for this. It can't se
 
 ### Going between files
 
-One file is open at a time, and each keeps its page, zoom and unsaved edits while you're in another. **Ctrl+Tab** flips between the last two. **Ctrl+O** lists the ones you had open lately, and Alt+← and Alt+→ go back and forward. Ctrl+W closes the file.
+One file is open at a time, or [two side by side](#two-files-side-by-side), and each keeps its page, zoom and unsaved edits while you're in another. **Ctrl+Tab** flips between the last two. **Ctrl+O** lists the ones you had open lately, and Alt+← and Alt+→ go back and forward. Ctrl+W closes the file.
 
 ### The top of the window
 
@@ -105,9 +105,9 @@ Click the list, or press Tab until you're in it, to move through it with the key
 
 ### Hiding folders
 
-Point at a folder in the list and click the eye to hide it, or select it and press **Ctrl+H**. To hide every folder with that name, right-click it or press **Ctrl+Shift+H**. The name is then hidden anywhere, which suits folders like `dist`, `venv` or `build`. Hidden folders aren't read at all, so hiding a big one also makes its parent open faster.
+Right-click a folder and pick **Hide** to leave it out of the list and the search. Hidden folders aren't read at all, so hiding a big one also makes its parent open faster. Paperview leaves out the usual ones, such as `.git` and `node_modules`, by itself.
 
-**Ctrl+Alt+H** shows what's hidden, among the other folders. The eye or Ctrl+H on one puts it back, or on one hidden by name, every folder with that name. After you hide a folder the next row is selected, so you can hide several in a row.
+To see them again, browse the folder they're in and pick **Show hidden folders** under **⋯**. Right-click one there and pick **Stop hiding** to put it back.
 
 ## Pinned folders
 
@@ -125,7 +125,7 @@ Pinned folders also come first in **Move to…** and in the Open panel's list of
 Any of these moves a file or a folder:
 
 - **Drag** it onto a folder: a card, a row in the list, a [pinned folder](#pinned-folders), or the folder named in the top bar.
-- **Cut and paste**: Ctrl+X on it, go to the other folder, then Ctrl+V. The other folder can be anywhere, so Ctrl+O twice works in between.
+- **Cut and paste**: Ctrl+X on it, go to the other folder, then Ctrl+V. The other folder can be anywhere, so Ctrl+O works in between.
 - **Move to…** (Ctrl+M, or the right-click menu): type a few letters of the folder's name and press Enter.
 
 **New folder** (Ctrl+Shift+N, or in the bar over the folder) makes one in the folder you're looking at.
@@ -174,15 +174,19 @@ Paperview plays what Chromium can. Some videos in newer formats (HEVC) need a gr
 
 ## Comparing two files
 
-**Compare** (Ctrl+D) puts another file beside the open one, to see what changed between two versions of a report or deck. Files with the same name in the folders next to this one's, such as `before\report.docx` beside `after\report.docx`, are offered first.
+**Compare** in the bar over the file asks what to compare it with: the last commit if Git has it and it changed, an earlier version if [file history](#earlier-versions-of-a-file) is on, or another file (Ctrl+D). Files with the same name in the folders next to this one's, such as `before\report.docx` beside `after\report.docx`, are offered first.
 
 The older file goes on the left, going by names such as before and after, old and new, or v1 and v2, then by when each was saved. Both scroll and zoom together. Words only in the older file are marked red, words only in the newer one green. The bar at the top counts the changes; F7 and Shift+F7, or its arrows, go to the next and previous one. Esc or × goes back to the one file.
 
 It compares the text, so a change only in a picture or a chart doesn't show.
 
+## Two files side by side
+
+The button with two halves, at the end of the bar over the file, shows another file beside the open one. Pick it in the search, or right-click a file and pick **Open beside**. Ctrl+Enter in the search does the same. Each scrolls and zooms by itself, and they can be of any two kinds. The arrows at its top right swap the two, and × closes it. The one on the right is only for reading: swap them to edit, sign or print it.
+
 ## Earlier versions of a file
 
-Switch on **File history** in Settings (Ctrl+,) and Paperview keeps earlier versions of your documents. It's off until you do. Then **Earlier versions…** under **⋯** shows the open file beside the version before, with what differs marked. Pick another from the list in the bar at the top right.
+Switch on **File history** in Settings (Ctrl+,) and Paperview keeps earlier versions of your documents. It's off until you do. Then **Compare**, **With an earlier version…** shows the open file beside the version before, with what differs marked. Pick another from the list in the line under the tools.
 
 - **Restore** makes the file that version again. The one it replaces is kept first, so you can go back.
 - The bin deletes the earlier versions of this file, and leaves the file.
@@ -198,7 +202,7 @@ Windows won't change a file that's open in Word. Close it there first.
 
 In a folder that Git keeps track of, names in the sidebar are coloured by what happened since the last commit: amber for edited files and the folders they're in, green for new files. A changed file also has Git's letter for it: **M** edited, **U** new and not added to Git yet, **A** new and added, **R** renamed or moved, **D** deleted, **!** in conflict. With several repositories under one folder, each shows its number of changes beside its name.
 
-Open an edited file and press **Show changes** at the top to see what changed in it, and **Show file** to go back.
+Open an edited file and pick **With the last commit** under **Compare** to see what changed in it. × goes back.
 
 Click a repository's number to leave only its changed files in the tree, the deleted ones too. Inside a repository the Git icon across from the folder's name does the same, and is amber when something changed; click it again to go back. From this list a file opens with its changes.
 
@@ -210,36 +214,21 @@ It asks Git, so Git has to be installed: inside WSL for folders there, and on Wi
 
 ## Working with agents
 
-Paperview can be the screen of Claude Code, Codex and Pi: they show you files, see what you have open when you say "this", and mark what they changed.
+Paperview can be the screen of Claude Code, Codex and Pi: they show you files, comment on them, and see what you have open when you say "this".
 
-It's off until you switch on **Agents** in Settings (Ctrl+,). That connects the ones you have, in all your projects, on Windows and in WSL. Restart the sessions you have open. Codex then asks you once to trust Paperview's hooks, which tell it which files Codex edits; without them it can't mark those.
+It's off until you switch on **Agents** in Settings (Ctrl+,). That connects the ones you have, in all your projects, on Windows and in WSL. Restart the sessions you have open.
 
 Paperview adds a plugin to Claude Code (`skills/paperview` in its folder), an extension to Pi (`extensions/paperview.js`), and a marked part at the end of Codex's `config.toml`. Switching it off takes them away again, so do that before you uninstall Paperview.
 
-Other agents that run in WSL and speak the Model Context Protocol, version 2026-07-28, can start `paperview mcp`. For those, only the files they mark show as changed.
+Other agents that run in WSL and speak the Model Context Protocol, version 2026-07-28, can start `paperview mcp`.
 
 Then talk to the agent as usual: "show me the contract", "fix what I selected", "show me what you changed".
 
-- **Showing a file.** It opens at the line the agent means, with its comment beside it, if you're in another window, such as the agent's. While you're using Paperview a bar offers the file instead. From a folder you haven't opened, only the file itself is shown: pictures and styles kept beside it stay out until you open that folder.
-- **Several files.** An agent can show a list of files, such as those it just worked on. The sidebar lists only those, each beside what it was at the last commit if Git knows it, until you press ×. The agent doesn't wait: tell it what you think in the chat.
-- **What it changed.** A file an agent edited gets the agent's mark in the sidebar until you look at it, and Ctrl+O lists those files first. A line under the tools says so, with **Undo** and, after that, **Redo**. **Show changes** shows it beside what it was. × keeps the change and stops saying so. Changes add up until then. Only files the agent edits itself are marked, and ones it says a script of its changes; what you or another program change isn't. Paperview keeps a copy of each of those files from before, up to 50 MB, until you press × or close Paperview.
+- **Showing a file.** It opens at the line the agent means, with its comment beside it, if you're in another window, such as the agent's. While you're using Paperview it waits in the panel on the right instead, and the button with the number turns blue. From a folder you haven't opened, only the file itself is shown: pictures and styles kept beside it stay out until you open that folder.
+- **Several files.** An agent can show a list of files, such as those it just worked on, with a word about them. It's in the panel on the right until you press ×. Click one to open it, beside what it was at the last commit if it changed since. The agent doesn't wait: tell it what you think in the chat.
 - **Comments** are listed in a panel on the right. What they're about is highlighted on the file, or has a box around it. Click a comment to go to its place, or a mark to find its comment. Esc closes the panel. Comments are kept by Paperview, never in the file, and follow what they're about when the file changes.
 - **Boxes.** Ask an agent to point something out, such as "box the clause about the deposit", and it draws a box around that part. Without a comment, the box goes with your next click on the file.
 - **Out of the way.** The button with the number of comments, in the bar over the file, hides and shows the panel. **Save comments into a PDF…** under **⋯** makes a copy with them as notes that other PDF readers show too.
-
-To show what changed, Paperview copies the documents in the agent's folder when you send it a message: Word, PDF, slides, spreadsheets, pictures, web pages, text and Markdown. The copies stay on this PC, and go once they're no longer needed, or when Paperview closes.
-
-- Every change made in the folder while an agent worked counts, also your own. Paperview can't tell who made one.
-- Code isn't listed, nor is what Git ignores. The button for Git changes shows code.
-- Only text is marked. A new font or margin shows, but nothing points at it.
-- A file over 50 MB is listed, without the version before.
-- Nothing is tracked in a very large folder, such as your whole home folder on Windows.
-
-You decide what they may do, under **Agents** in Settings:
-
-- **Open files without asking.** Off, every file is offered in the bar first.
-- **See what you have open.** Off, an agent has to ask you which file you mean.
-- **List the files that changed.** Off, nothing is listed, and Paperview makes no copies of your documents.
 
 What an agent can't do: change, save, move, delete or sign anything through Paperview. It reaches Paperview through a private channel on this PC, not over the network. It says so when an agent looks at what you have open. Keep in mind that what an agent reads goes to the service it runs on, and that a document can hold text meant to mislead it.
 
@@ -251,8 +240,7 @@ Click a folder in the list and what's in it fills the window, like large icons i
 - Pictures, PDFs, Word files, slides, spreadsheets and text show a preview: the picture, or the top of the first page.
 - Click a file, or press Enter on it, to open it.
 - Type, or press Ctrl+F, to find a file anywhere under the opened folder.
-- Point at a folder card and click the eye to hide it, or press Ctrl+H on it.
-- **Show hidden folders** under **⋯**, or Ctrl+Alt+H, also shows the folders you hid and the ones Paperview always skips, such as `.git` and `node_modules`. They have a dashed outline, and you can go into them and open what's there. The eye or Ctrl+H on one you hid puts it back in the list. Paperview remembers the setting. The sidebar stays as it is, and search doesn't look inside hidden folders.
+- **Show hidden folders** under **⋯** also shows the folders you hid and the ones Paperview always leaves out. They have a dashed outline, and you can go into them and open what's there. The sidebar stays as it is, and search doesn't look inside them.
 - Arrow keys move between cards. Esc goes back to the file.
 
 ## Zoom

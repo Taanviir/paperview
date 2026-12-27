@@ -1,4 +1,4 @@
-// The Open panel (Ctrl+O twice), main-process side. It's a page of its own laid over the window,
+// The Open panel (Ctrl+O, then a path or Look everywhere), main-process side. It's a page of its own laid over the window,
 // not part of the page that shows documents: it can list any folder and whatever is picked
 // in it gets opened, and a document must not be able to do either.
 const { WebContentsView, ipcMain, dialog, app } = require('electron');
@@ -11,7 +11,7 @@ const { KINDS, ALL_EXTS, kindOf } = require('../renderer/file-types.js');
 let view = null;
 let win = null;
 let loaded = null;
-let mode = 'open';  // or 'compare': a file to compare the open one with; 'move': a folder to move files to; 'pages': a PDF to add the pages of
+let mode = 'open';  // or 'compare': a file to compare the open one with; 'move': a folder to move files to; 'pages': a PDF to add the pages of; 'beside': a file to show beside the open one
 
 // isDoc: whether a file is worth listing. recent: the folders opened before,
 // newest first. pinned: the pinned ones. pick: called with the file or folder picked.
@@ -53,6 +53,7 @@ function setupPicker({ isDoc, recent, pinned, pick }) {
     const st = await fs.stat(p).catch(() => null);
     if (!st) return 'That is no longer there.';
     if (mode === 'compare' && !st.isFile()) return 'Pick a file to compare with.';
+    if (mode === 'beside' && !st.isFile()) return 'Pick a file to show beside the open one.';
     if (mode === 'pages' && !(st.isFile() && kindOf(p) === 'pdf')) return 'Pick a PDF.';
     if (mode === 'move' && !st.isDirectory()) return 'Pick a folder to move to.';
     hidePicker();
@@ -99,15 +100,16 @@ function createView(parent) {
 }
 
 // start: the folder to show first; in Compare and for adding pages, the open file.
-async function showPicker(start, how, count) {
-  mode = ['compare', 'move', 'pages'].includes(how) ? how : 'open';
+// typed: what to start with in the box instead.
+async function showPicker(start, how, count, typed) {
+  mode = ['compare', 'move', 'pages', 'beside'].includes(how) ? how : 'open';
   start = typeof start === 'string' ? start : '';
   const twins = mode === 'compare' ? await sameNameNearby(start) : [];
   await loaded;
   win.contentView.addChildView(view);  // over the editor, if that came later
   view.setVisible(true);
   view.webContents.focus();
-  view.webContents.send('picker-show', ['compare', 'pages'].includes(mode) ? path.dirname(start) : start, mode, twins, Number(count) || 1);
+  view.webContents.send('picker-show', ['compare', 'pages'].includes(mode) ? path.dirname(start) : start, mode, twins, Number(count) || 1, typeof typed === 'string' ? typed : '');
 }
 
 // Files with the same name in the folders beside this one's, such as before\report.docx

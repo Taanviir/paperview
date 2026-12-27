@@ -55,10 +55,8 @@ window.api.historyState().then(knowHistory);
 
 const inWords = new Intl.ListFormat('en');
 const AGENT_NAMES = { claude: 'Claude Code', codex: 'Codex', pi: 'Pi' };
-function drawAgents({ on, places, may }) {
+function drawAgents({ on, places }) {
   $('set-agents').setAttribute('aria-checked', on);
-  $('agents-may').hidden = !on;
-  for (const el of $('agents-may').querySelectorAll('.switch')) el.setAttribute('aria-checked', may[el.dataset.may]);
   $('agents-where').replaceChildren(...!on ? [] : Object.keys(AGENT_NAMES).filter((agent) => places.some((p) => p.agent === agent)).map((agent) => {
     const mark = agentMark({ key: agent, name: AGENT_NAMES[agent] });
     mark.title = `${AGENT_NAMES[agent]} ${inWords.format(places.filter((p) => p.agent === agent).map((p) => p.where))}`;
@@ -67,13 +65,11 @@ function drawAgents({ on, places, may }) {
 }
 wire($('set-agents'), async (on) => {
   if (on) says('Connecting…');
-  const state = await window.api.agentsSwitch(on), codex = state.places.some((p) => p.agent === 'codex');
+  const state = await window.api.agentsSwitch(on);
   drawAgents(state);
-  says(!on ? '' : !state.places.length ? 'Claude Code, Codex and Pi aren\'t on this PC yet.' : `Restart the sessions you have open.${codex ? ' Codex will ask you to trust Paperview\'s hooks.' : ''}`);
+  says(!on ? '' : !state.places.length ? 'Claude Code, Codex and Pi aren\'t on this PC yet.' : 'Restart the sessions you have open.');
   return state.on;
 });
-
-for (const el of $('agents-may').querySelectorAll('.switch')) wire(el, async (on) => (await window.api.agentsAllow(el.dataset.may, on))[el.dataset.may]);
 
 async function showSettings() {
   const [now, updates, look, history, agents] = await Promise.all([window.api.getTheme(), window.api.updatesByItself(), window.api.lookState(), window.api.historyState(), window.api.agentsState()]);
@@ -90,7 +86,7 @@ $('btn-settings').onclick = $('btn-settings-empty').onclick = showSettings;
 
 // ---------- keyboard shortcuts ----------
 
-// The ones that work with what's open, and all of them for who asks.
+// The ones used most that work with what's open, and all of them for who asks.
 function worksNow() {
   const at = showing(), can = CAN[state.kind] || {}, now = new Set();
   if (at === 'nothing') return now;
@@ -117,10 +113,10 @@ function drawKeys() {
   const now = worksNow();
   for (const section of $('keys-groups').children) {
     const rows = [...section.querySelectorAll('dl > div')];
-    for (const row of rows) row.hidden = !allKeys && Boolean(row.dataset.when) && !row.dataset.when.split(' ').some((w) => now.has(w));
+    for (const row of rows) row.hidden = !allKeys && (row.dataset.main === undefined || (Boolean(row.dataset.when) && !row.dataset.when.split(' ').some((w) => now.has(w))));
     section.hidden = rows.every((row) => row.hidden);
   }
-  $('keys-all').textContent = allKeys ? 'Only for what\'s open' : 'Show all';
+  $('keys-all').textContent = allKeys ? 'Show fewer' : 'Show all';
 }
 function showKeys() {
   allKeys = false;

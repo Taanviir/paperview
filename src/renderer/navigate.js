@@ -9,10 +9,12 @@
 const quick = { items: [], pick: 0, searching: 0, typed: '', files: null, among: null };
 const QUICK_MAX = 60;
 
-function openQuick() {
-  if (!state.files.length && !visitedFiles().length) return toast('Open a folder first.');
+// aside: to show the one picked beside the open file.
+function openQuick(aside = false) {
+  quick.aside = aside === true;
+  if (!state.files.length && !visitedFiles().length) return quick.aside ? window.api.showPicker(listDir(), 'beside') : toast('Open a folder first.');
   $('quick-input').value = '';
-  $('quick-input').placeholder = `Find a file in ${baseName(listRoot()) || listDir()}`;
+  $('quick-input').placeholder = quick.aside ? 'Show beside this one: find a file' : `Find a file in ${baseName(listRoot()) || listDir()}`;
   $('quick-dialog').showModal();
   $('quick-input').focus();
   fillQuick();
@@ -26,8 +28,8 @@ function fillQuick() {
   const root = listRoot();
   const q = $('quick-input').value.trim().toLowerCase().replace(/\s+/g, '');
   if (!q) {
-    // Nothing typed yet: files with unsaved edits, those agents changed since they were looked at, then the ones opened last.
-    quick.items = [...new Set([...[...edit.files.keys()].filter(unsaved), ...[...edits.values()].filter((e) => !e.seen && !e.undone).map((e) => e.path).reverse(), ...visitedFiles().reverse()])].filter((p) => p !== state.path).slice(0, 12)
+    // Nothing typed yet: files with unsaved edits, then the ones opened last.
+    quick.items = [...new Set([...[...edit.files.keys()].filter(unsaved), ...visitedFiles().reverse()])].filter((p) => p !== state.path).slice(0, 12)
       .map((p) => ({ path: p, recent: true }));
   } else {
     const typed = $('quick-input').value.trim().toLowerCase();
@@ -53,6 +55,8 @@ function fillQuick() {
     Object.assign(quick, { typed, files: state.files, among });
     // Scattered letters are worth showing only when nothing matches better.
     quick.items = best[0]?.score >= IN_A_ROW ? best.filter((x) => x.score >= IN_A_ROW) : best;
+    // Pinned folders by their name, before the files.
+    if (!quick.aside) quick.items = [...pins.list.filter((d) => baseName(trimSep(d)).toLowerCase().startsWith(typed)).map((folder) => ({ folder })), ...quick.items];
     const text = $('quick-input').value.trim();
     if (text.length >= 2 && state.files.length) quick.items.push({ search: text });
   }
@@ -68,11 +72,11 @@ function showQuick(empty) {
     const li = document.createElement('li');
     li.role = 'option';
     li.id = 'quick-option-' + i;
-    li.innerHTML = `${icon(it.search ? 'search' : it.elsewhere ? 'folder' : iconOf(it.path))}<span class="qname"></span><span class="qdir"></span><span class="qnote"></span>`;
-    const where = it.path && (it.path.startsWith(root + SEP) ? dirName(it.path).slice(root.length + 1) : dirName(it.path));
+    li.innerHTML = `${icon(it.search ? 'search' : it.elsewhere || it.folder ? 'folder' : iconOf(it.path))}<span class="qname"></span><span class="qdir"></span><span class="qnote"></span>`;
+    const at = it.path || it.folder, where = it.folder ? dirName(trimSep(it.folder)) : it.path && (it.path.startsWith(root + SEP) ? dirName(it.path).slice(root.length + 1) : dirName(it.path));
     if (it.elsewhere) {
       li.classList.add('elsewhere');
-      li.querySelector('.qname').textContent = 'Open another folder or file…';
+      li.querySelector('.qname').textContent = 'Look everywhere…';
     } else if (it.search) li.querySelector('.qname').textContent = `Search inside files for "${it.search}"`;
     else if (it.line) {
       li.classList.add('hit');
@@ -81,12 +85,12 @@ function showQuick(empty) {
       const text = Object.assign(document.createElement('span'), { className: 'qtext' });
       text.append(it.line.before, Object.assign(document.createElement('mark'), { textContent: it.line.match }), it.line.after);
       name.append(text);
-    } else li.querySelector('.qname').textContent = baseName(it.path);
+    } else li.querySelector('.qname').textContent = baseName(trimSep(at));
     li.querySelector('.qdir').textContent = it.line ? '' : where || '';
-    li.querySelector('.qnote').textContent = it.elsewhere ? 'Ctrl+O' : !it.recent ? '' : unsaved(it.path) ? 'Not saved' : editSign(it.path)?.title.replace(' this', ' it') || '';
+    li.querySelector('.qnote').textContent = it.elsewhere ? 'or type a path' : it.folder ? 'Folder' : it.recent && unsaved(it.path) ? 'Not saved' : '';
     li.title = it.path || '';
     li.onpointerdown = (e) => e.preventDefault();
-    li.onclick = () => chooseQuick(i);
+    li.onclick = (e) => chooseQuick(i, e.ctrlKey || e.metaKey);
     return li;
   }));
   if (!quick.items.length && empty) {
@@ -167,12 +171,15 @@ function markQuick() {
   $('quick-input').setAttribute('aria-activedescendant', quick.items.length ? 'quick-option-' + quick.pick : '');
 }
 
-function chooseQuick(i = quick.pick) {
+// aside: beside the open file.
+function chooseQuick(i = quick.pick, aside = false) {
   const it = quick.items[i];
   if (!it) return;
   if (it.search) return searchInside(it.search);
   $('quick-dialog').close();
-  if (it.elsewhere) return openPicker();
+  if (it.elsewhere) return window.api.showPicker(listDir(), quick.aside ? 'beside' : 'open');
+  if (it.folder) return openFolder(it.folder);
+  if ((aside || quick.aside) && state.path) return openBeside(it.path);
   // A line found inside a file: open it at the first match.
   const find = () => {
     if (!it.query) return;
@@ -184,15 +191,21 @@ function chooseQuick(i = quick.pick) {
   find();
 }
 
-$('quick-input').addEventListener('input', fillQuick);
+// A path goes on in the Open panel, which knows every folder. It lies in the same place, with what's typed.
+const IS_PATH = onLinux ? /^[/~]/ : /^([a-z]:|\\\\|\/|~)/i;
+$('quick-input').addEventListener('input', () => {
+  const typed = $('quick-input').value;
+  if (!IS_PATH.test(typed.trim().replace(/^"/, ''))) return fillQuick();
+  $('quick-dialog').close();
+  window.api.showPicker(listDir(), quick.aside ? 'beside' : 'open', 0, typed);
+});
 $('quick-input').addEventListener('keydown', (e) => {
   const n = quick.items.length;
   if (e.key === 'ArrowDown' && n) quick.pick = (quick.pick + 1) % n;
   else if (e.key === 'ArrowUp' && n) quick.pick = (quick.pick - 1 + n) % n;
-  else if (e.key === 'Enter') return chooseQuick();
-  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') {
-    $('quick-dialog').close();
-    openPicker();
+  else if (e.key === 'Enter') {
+    e.preventDefault();  // or it would press the button that gets the keyboard back
+    return chooseQuick(quick.pick, e.ctrlKey || e.metaKey);
   }
   else return;
   e.preventDefault();

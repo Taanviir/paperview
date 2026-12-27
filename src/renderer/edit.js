@@ -122,7 +122,9 @@ function placeEditor() {
 new ResizeObserver(() => { syncEditor(); }).observe($('work'));
 new ResizeObserver(placeEditor).observe($('editor-slot'));
 new MutationObserver((changes) => {
-  if (changes.some((c) => c.target.matches('dialog, .menu'))) syncEditor();
+  if (!changes.some((c) => c.target.matches('dialog, .menu'))) return;
+  syncEditor();
+  syncBeside();
 }).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open', 'hidden'] });
 
 // The keyboard goes back to the editor after a shortcut or a dialog, but not once the user

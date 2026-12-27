@@ -15,11 +15,13 @@ const { connectAgents, disconnectAgents } = require('../src/agents/connect.js');
     const places = ['claude', 'codex', 'pi'].flatMap((agent) => [{ agent, dir: at('win', agent) }, { agent, distro: 'Ubuntu', dir: at('wsl', agent) }]);
     const mine = '# Mine\nmodel = "x"\n\n[tui]\ntheme = "dark"\n';
     put(mine, 'wsl', 'codex', 'config.toml');
+    // An older version's hooks.
+    put('{"repository": "https://github.com/Taanviir/paperview"}', 'win', 'claude', 'skills', 'paperview', '.claude-plugin', 'plugin.json');
+    put('{}', 'win', 'claude', 'skills', 'paperview', 'hooks', 'hooks.json');
+    put('', 'win', 'codex', 'paperview-turn.cmd');
     assert.deepStrictEqual(await connect(places), places);
-    assert.deepStrictEqual(Object.keys(JSON.parse(read('win/claude/skills/paperview/hooks/hooks.json')).hooks), ['PreToolUse', 'PostToolUse']);
-    for (const file of ['win/claude/skills/paperview/turn.cmd', 'win/codex/paperview-turn.cmd']) assert(read(file).includes('@"/It\'s 100%%/Paperview.exe"') && read(file).endsWith('turn.js" %*\r\n'));
-    assert(!fs.existsSync(at('wsl/codex/paperview-turn.cmd')));
-    const files = ['win/claude/skills/paperview/.mcp.json', 'wsl/claude/skills/paperview/.mcp.json', 'win/codex/paperview-turn.cmd', 'win/pi/extensions/paperview.js', 'wsl/pi/extensions/paperview.js'];
+    for (const old of ['win/claude/skills/paperview/hooks/hooks.json', 'win/codex/paperview-turn.cmd']) assert(!fs.existsSync(at(old)), 'what an older version put there goes');
+    const files = ['win/claude/skills/paperview/.mcp.json', 'wsl/claude/skills/paperview/.mcp.json', 'win/pi/extensions/paperview.js', 'wsl/pi/extensions/paperview.js'];
     for (const file of files) assert(fs.existsSync(at(file)), file);
     for (const file of files.filter((f) => f.includes('/pi/'))) assert.strictEqual(typeof (await import('data:text/javascript,' + encodeURIComponent(read(file)))).default, 'function', file);
 

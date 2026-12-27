@@ -113,7 +113,7 @@ function toggleFolder() {
 // From a file to its folder, and from a folder to the one it's in.
 function goUp() {
   if (!browsing()) return cameFrom.has(state.path) ? openPath(cameFrom.get(state.path)) : showFolder(fileFolder());
-  if (isTop(trimSep(cards.dir))) toast('This is the top. Ctrl+O twice goes anywhere else.');
+  if (isTop(trimSep(cards.dir))) toast('This is the top. Ctrl+O goes anywhere else.');
   else goTo(dirName(trimSep(cards.dir)));
 }
 
@@ -136,15 +136,6 @@ const listThisFolder = () => (browsing() && cards.key !== '' ? openFolder(cards.
 const focusCard = () => ($('cards-grid').querySelector('.card[tabindex="0"]') || $('cards-grid')).focus();
 
 const showingHidden = () => cards.showHidden && Boolean(state.root);
-
-// From a file: its folder, with the hidden ones among the rest.
-function showHiddenFolders() {
-  if (!cards.showHidden) {
-    cards.showHidden = true;
-    localStorage.setItem('showHidden', 'yes');
-  }
-  showFolder(state.path && !isLeftOut(state.path) ? fileFolder() : listDir());
-}
 
 function toggleHiddenCards() {
   cards.showHidden = !cards.showHidden;
@@ -253,7 +244,6 @@ function cardElement(it, i) {
   markRow(card);
   if (it.folder) {
     card.dataset.folder = card.dataset.drag;
-    if (!it.system && state.root && it.key !== null) card.append(hideButton(it.name, hidden));
   } else {
     if (it.path === state.path) card.classList.add('current');
     if (THUMB_KINDS.has(kindOf(it.path)) || drawsSmall(it.path)) {
@@ -308,7 +298,7 @@ function activateCard(i) {
 }
 
 // On a hidden folder it does the opposite, and shows it again.
-async function hideCardFolder(i, how) {
+async function hideCardFolder(i) {
   const it = cards.items[i];
   if (!it?.folder) return;
   if (!state.root || it.key === null) return toast('Only folders in the sidebar can be hidden.');
@@ -317,7 +307,7 @@ async function hideCardFolder(i, how) {
     for (const [kind, value] of it.by) await showHiddenAgain(kind, value);
     toast(it.by.some(([kind]) => kind === 'names') ? `Folders named "${it.name}" are back in the sidebar.` : `"${it.name}" is back in the sidebar.`);
   } else {
-    hideFolder(how, it, true);
+    hideFolder(it, true);
   }
   drawCards();
   $('cards-grid').querySelector(`[data-index="${Math.min(i, cards.items.length - 1)}"]`)?.focus();
@@ -330,11 +320,6 @@ function onCardsKey(e) {
   const grid = $('cards-grid');
   const mod = e.ctrlKey || e.metaKey;
   if (e.altKey) return;
-  if (mod && e.key.toLowerCase() === 'h') {
-    e.preventDefault();
-    if (card) hideCardFolder(Number(card.dataset.index), e.shiftKey ? 'name' : 'path');
-    return;
-  }
   // An empty folder has no card to go up from.
   if (e.key === 'Backspace') { e.preventDefault(); return goUp(); }
   if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); return pickCards(cards.items); }

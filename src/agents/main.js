@@ -1,5 +1,5 @@
 // Agents that work with Paperview, main-process side: a pipe that takes them while the user has
-// it switched on, the comments, and the files they changed. An agent can show and tell. Nothing
+// it switched on, and the comments. An agent can show and point things out. Nothing
 // here changes a file. mcp.js is the other end of the pipe.
 const { app, ipcMain, nativeImage } = require('electron');
 const crypto = require('crypto');
@@ -8,7 +8,6 @@ const net = require('net');
 const path = require('path');
 const readline = require('readline');
 const { connectAgents, disconnectAgents } = require('./connect.js');
-const { keepEdits } = require('./edits.js');
 
 const dir = () => path.join(app.getPath('userData'), 'agents');
 const read = (name, fallback) => { try { return JSON.parse(fs.readFileSync(path.join(dir(), name), 'utf8')); } catch { return fallback; } };
@@ -29,7 +28,7 @@ function whoIs(client) {
 
 const MAX_COMMENTS = 2000, MAX_TEXT = 4000;
 
-let win = null, server = null, edits = null, given = {};
+let win = null, server = null, given = {};
 let comments = [];  // { id, path, by: { key, name }, text, anchor }
 let asked = 0;
 const answers = new Map();
@@ -134,7 +133,7 @@ const TOOLS = {
     needFiles([p]);
     const place = placeFrom(where), made = comment ? add(agent.by, [{ path: p, text: comment, ...where }]) : [];
     // Not over what the user is reading, only while they're in another window.
-    const opened = await askPage({ show: p, place, comment: made[0]?.id, by: agent.by, ask: !may().open || win?.isFocused() }, 20000).catch((e) => { takeBack(made); throw e; });
+    const opened = await askPage({ show: p, place, comment: made[0]?.id, by: agent.by, ask: Boolean(win?.isFocused()) }, 20000).catch((e) => { takeBack(made); throw e; });
     if (opened === 'failed') {
       takeBack(made);
       throw new Error('Paperview could not open this file. It may be damaged or need a password.');
@@ -143,7 +142,6 @@ const TOOLS = {
     return { path: p, ...place, offered: !opened, lost: opened ? await takeBackLost(made) : [] };
   },
   async whats_open(_args, agent) {
-    if (!may().look) throw new Error('The user has not let agents see what is open. Ask them which file they mean.');
     return askPage({ open: true, by: agent.by });
   },
   async comment({ comments: list }, agent) {
@@ -157,37 +155,12 @@ const TOOLS = {
     if (!Array.isArray(files) || !files.length) throw new Error('There are no files to show.');
     needFiles([...new Set([...files, ...(list || []).map((c) => c.path)])]);
     const made = list?.length ? add(agent.by, list) : [], all = [...new Set(files)];
-    const opened = await askPage({ show: all[0], files: all, message: String(message || '').slice(0, 500), by: agent.by, ask: !may().open || win?.isFocused() }, 20000).catch((e) => { takeBack(made); throw e; });
+    const opened = await askPage({ show: all[0], files: all, message: String(message || '').slice(0, 500), by: agent.by, ask: Boolean(win?.isFocused()) }, 20000).catch((e) => { takeBack(made); throw e; });
     if (opened === 'failed') throw new Error(`Paperview could not open ${all[0]}. It may be damaged or need a password.`);
     calls(agent.by, !opened);
     return { count: all.length, offered: !opened, lost: opened ? await takeBackLost(made) : [] };
   },
-  async mark_changed({ files, when }, agent) {
-    if (!Array.isArray(files) || !files.length || files.some((p) => typeof p !== 'string')) throw new Error('There are no files to mark.');
-    if (!may().list) return { off: true };
-    const folder = files.find((p) => fs.statSync(p, { throwIfNoEntry: false })?.isDirectory());
-    if (folder) throw new Error(`${folder} is a folder. Name the files in it.`);
-    if (when !== 'before') needFiles(files);
-    await onEdit(when === 'before' ? 'before' : 'after', files, agent.by, true);
-    return { when, count: files.length };
-  },
 };
-
-// ---------- what they changed ----------
-
-const tellEdits = () => tell('agent-edits', edits.list());
-async function onEdit(when, files, by, expected = false) {
-  if (!may().list) return;
-  for (const p of files) await (when === 'before' ? edits.before(p, by, expected) : edits.after(p, by));
-  if (when === 'before') return;
-  given.grantFile(edits.list().map((e) => e.path));
-  tellEdits();
-}
-async function checkEdits() {
-  await edits.check();
-  given.grantFile(edits.list().map((e) => e.path));
-  tellEdits();
-}
 
 // ---------- the pipe ----------
 
@@ -207,11 +180,6 @@ function take(socket, key) {
       return void (agent = { by: whoIs(null) });
     }
     if (m.client) agent.by = whoIs(m.client);
-    // It holds its edit until it's answered, so what was there is copied by then.
-    if (m.edit) {
-      if (['before', 'after'].includes(m.edit) && Array.isArray(m.files)) await onEdit(m.edit, m.files.filter((p) => typeof p === 'string'), agent.by).catch(console.error);
-      return say({});
-    }
     try {
       if (!Object.hasOwn(TOOLS, m.tool)) throw new Error('Paperview does not know that. It may need an update.');
       say({ id: m.id, value: await TOOLS[m.tool](m.args || {}, agent) });
@@ -238,24 +206,10 @@ function stop() {
 }
 
 const settings = () => read('settings.json', {});
-// What the user lets them do. open: open a file without asking. look: see what's open. list: mark what they changed.
-const may = () => ({ open: true, look: true, list: true, ...settings().may });
-async function allow(what, on) {
-  if (!Object.hasOwn(may(), what)) return may();
-  write('settings.json', { ...settings(), may: { ...may(), [what]: on } });
-  if (what === 'list' && !on) await dropEdits();
-  return may();
-}
-// Along with the copies.
-async function dropEdits() {
-  await edits.clear();
-  tellEdits();
-}
-// setup: changes along with what connect.js writes, which a build of the same version can.
 const own = () => ({ exe: process.execPath, version: app.getVersion(), setup: crypto.createHash('sha256').update(fs.readFileSync(path.join(__dirname, 'connect.js'))).digest('hex').slice(0, 12) });
 let connecting = null;
 function connect() {
-  return (connecting = connectAgents({ ...own(), resources: process.resourcesPath }, settings().places).then((places) => write('settings.json', { may: may(), on: true, places, ...own() })));
+  return (connecting = connectAgents({ ...own(), resources: process.resourcesPath }, settings().places).then((places) => write('settings.json', { on: true, places, ...own() })));
 }
 async function switchAgents(on) {
   if (on) {
@@ -267,33 +221,31 @@ async function switchAgents(on) {
     // One still at it, which can take a while, would connect them again after this.
     await connecting?.catch(() => {});
     const { places = [] } = settings();
-    write('settings.json', { may: may(), on: false });
-    await Promise.all([dropEdits(), disconnectAgents(places)]);
+    write('settings.json', { on: false });
+    await disconnectAgents(places);
   }
   return state();
 }
-const state = () => ({ on: Boolean(server), may: may(), places: (settings().places || []).map(({ agent, distro }) => ({ agent, where: distro ? `in ${distro}` : 'on Windows' })) });
+const state = () => ({ on: Boolean(server), places: (settings().places || []).map(({ agent, distro }) => ({ agent, where: distro ? `in ${distro}` : 'on Windows' })) });
 
-// grantFile: lets the page read a file. pressed(): whether the user just clicked or pressed a key. ask(options): asks in
-// a window of Windows. remove(path): deletes a file, as the user would. noteAs(path, bytes, time): for history.
+// grantFile: lets the page read a file. pressed(): whether the user just clicked or pressed a key.
 function setupAgents(options) {
   given = options;
   comments = read('comments.json', []);
-  edits = keepEdits(path.join(dir(), 'before'), { keyOf, noteAs: given.noteAs });
+  fs.rmSync(path.join(dir(), 'before'), { recursive: true, force: true });  // copies 0.8.0 may have left
   if (settings().on) {
     listen();
     // Again when the plugin may differ, and once it's moved, as a portable copy can be.
     const was = settings(), now = own();
     if (Object.keys(now).some((k) => was[k] !== now[k])) connect();
   }
-  app.on('will-quit', () => { stop(); fs.rmSync(path.join(dir(), 'before'), { recursive: true, force: true }); });
+  app.on('will-quit', stop);
   const fromPage = (channel, fn) => ipcMain.handle(channel, (e, ...args) => {
     if (e.sender !== win?.webContents) throw new Error('Only the main page can do this.');
     return fn(...args);
   });
   fromPage('agents-state', state);
   fromPage('agents-switch', (on) => (given.pressed() ? switchAgents(on === true) : state()));
-  fromPage('agents-allow', (what, on) => (given.pressed() ? allow(what, on === true) : may()));
   fromPage('agent-answer', (id, value) => { answers.get(id)?.(value); answers.delete(id); });
   fromPage('comments-of', (p) => comments.filter((c) => samePath(c.path, p)));
   // Where a comment on lines belongs, once it's been shown.
@@ -304,24 +256,12 @@ function setupAgents(options) {
     write('comments.json', comments);
   });
   fromPage('comment-remove', (id) => { comments = comments.filter((c) => c.id !== id); keep(); });
-  // A file as it was before the agent changed it.
-  fromPage('edit-before', (p) => edits.contentBefore(p));
-  fromPage('edit-seen', (p) => { edits.seen(p); tellEdits(); });
-  // The user is done with it, and keeps it as it is.
-  fromPage('edit-done', async (p) => { await edits.done(p); tellEdits(); });
-  // Undoes what the agent did to a file, or does it again.
-  fromPage('edit-swap', async (p) => {
-    if (!given.pressed()) throw new Error('Nothing was changed.');
-    try { await edits.swap(p, given); } finally { tellEdits(); }
-  });
 }
 
 function attachAgents(parent) {
   win = parent;
-  win.on('focus', () => { win.setOverlayIcon(null, ''); win.flashFrame(false); checkEdits(); });
+  win.on('focus', () => { win.setOverlayIcon(null, ''); win.flashFrame(false); });
   win.on('closed', () => (win = null));
-  // A page that starts again knows of none.
-  win.webContents.on('did-finish-load', tellEdits);
 }
 
 module.exports = { setupAgents, attachAgents };

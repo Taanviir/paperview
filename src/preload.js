@@ -106,13 +106,7 @@ const api = {
   watchFile: call('watch-file'),
   agentsState: call('agents-state'),
   agentsSwitch: call('agents-switch'),
-  agentsAllow: call('agents-allow'),
   copyLink: call('copy-link'),
-  onAgentEdits: (fn) => ipcRenderer.on('agent-edits', (_e, list) => fn(list)),
-  editBefore: call('edit-before'),
-  editSeen: call('edit-seen'),
-  editDone: call('edit-done'),
-  editSwap: call('edit-swap'),
   agentAnswer: call('agent-answer'),
   onAgentAsks: (fn) => ipcRenderer.on('agent-asks', (_e, id, what) => fn(id, what)),
   onAgentComments: (fn) => ipcRenderer.on('agent-comments', () => fn()),
@@ -131,12 +125,20 @@ const api = {
   zipList: call('zip-list'),
   zipOpen: call('zip-open'),
   mailOpen: call('mail-open'),
+  besideOpen: call('beside-open'),
+  besideClose: call('beside-close'),
+  besideVisible: call('beside-visible'),
+  besideStill: call('beside-still'),
+  besideBounds: call('beside-bounds'),
+  onBesideClosed: (fn) => ipcRenderer.on('beside-closed', () => fn()),
+  onBesideSwap: (fn) => ipcRenderer.on('beside-swap', (_e, p) => fn(p)),
+  onBesidePath: (fn) => ipcRenderer.on('beside-path', (_e, p) => fn(p)),
   lookState: call('look-state'),
   lookSwitch: call('look-switch'),
 };
 
-// The quick look window shows one file. Its page can ask for that, and nothing else does anything.
-const looking = process.argv.includes('--look');
+// The quick look window shows one file, as the page beside the open file does. Its page can ask for that, and nothing else does anything.
+const looking = process.argv.includes('--look'), isBeside = process.argv.includes('--beside');
 if (looking) {
   for (const name of Object.keys(api)) if (typeof api[name] === 'function' && name !== 'clearCache') {
     // What the start of the page asks for and has to be told, it waits for.
@@ -144,8 +146,10 @@ if (looking) {
   }
   Object.assign(api, {
     readFile: call('look-read'), readAhead: async (p) => ({ data: await ipcRenderer.invoke('look-read', p) }), zipList: call('look-zip'), lookReady: call('look-ready'), lookDrawn: call('look-drawn'), lookHide: call('look-hide'), lookOpen: call('look-open'),
+    lookKey: call('look-key'),
     onLook: (fn) => ipcRenderer.on('look', (_e, p) => fn(p)),
+    onLookAgain: (fn) => ipcRenderer.on('look-again', (_e, p) => fn(p)),
   });
 }
-contextBridge.exposeInMainWorld('api', { ...api, looking });
+contextBridge.exposeInMainWorld('api', { ...api, looking, isBeside });
 

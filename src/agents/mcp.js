@@ -52,7 +52,6 @@ const SAYS = {
     r.selected && `Selected${lines(r.selected)}${r.selected.cut ? ' (the start of it)' : ''}, from the file:\n"""\n${r.selected.text}\n"""`,
   ].filter(Boolean).join('\n')),
   show_files: (r) => (r.offered ? 'Paperview offers the files to the user instead of opening them over what they are doing.' : `Paperview shows ${r.count === 1 ? 'the file' : `the ${r.count} files`}.`) + ' The user answers in the chat.' + lost(r),
-  mark_changed: (r) => (r.off ? 'The user has switched this off. Go on without it.' : r.when === 'before' ? 'Paperview has a copy of what they are now. They are marked once they change.' : 'They are marked in Paperview.'),
 };
 
 async function call(tool, args, { client, signal }) {

@@ -38,7 +38,7 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
     stage.className = 'stage';
     docEl.append(stage);
     try {
-      const before = diff && (hasBefore(path) || change !== 'new') && DIFFED.has(kind) && await busy(change === 'deleted' ? bytes : beforeOf(path)).catch(console.error);
+      const before = diff && change !== 'new' && DIFFED.has(kind) && await busy(change === 'deleted' ? bytes : beforeOf(path)).catch(console.error);
       const r = (before && await busy(renderChanges(before, change === 'deleted' ? new Uint8Array() : bytes, stage, path)))
         || await busy(RENDERERS[kind](bytes, stage, path, rotation));
       cleanup = r?.cleanup;
@@ -82,8 +82,6 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
 
   if (!reload) clearRemarks();
   state.path = path;
-  review.seen.add(path);
-  seeEdit();
   state.kind = kind;
   state.rotation = rotation;
   state.data = bytes;
@@ -128,7 +126,7 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   drawComments();
   if (paging) openPages();
   if (changes.flip !== path) changes.flip = null;
-  if (diff && (change === 'edited' || hasBefore(path)) && !DIFFED.has(kind)) showBefore(path);
+  if (diff && change === 'edited' && !DIFFED.has(kind)) showBefore(path);
   return true;
 }
 

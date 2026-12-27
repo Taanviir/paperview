@@ -9,14 +9,13 @@ const rowAt = (e) => { const li = e.target.closest('.side-list li'); return li ?
 $('side-list').addEventListener('click', (e) => {
   const i = rowAt(e), r = tree.rows[i];
   if (!r) return;
-  if (e.target.closest('.hide')) hideFolder('path', r);
-  else if (e.target.closest('.chev')) foldRow(i);
+  if (e.target.closest('.chev')) foldRow(i);
   else if (e.target.closest('#side-parents')) goToParent(i);
   else clickRow(i, e);
 });
 $('side-list').addEventListener('dblclick', (e) => {
   const i = rowAt(e);
-  if (tree.rows[i]?.folder && !e.target.closest('.chev, .hide, #side-parents') && !e.ctrlKey && !e.shiftKey) activateRow(i);
+  if (tree.rows[i]?.folder && !e.target.closest('.chev, #side-parents') && !e.ctrlKey && !e.shiftKey) activateRow(i);
 });
 $('side-list').addEventListener('contextmenu', (e) => {
   const i = rowAt(e);
@@ -56,7 +55,6 @@ $('cards-grid').addEventListener('click', (e) => {
   if (!card) return pickCards([]);
   if (e.detail > 1) return;
   const i = Number(card.dataset.index);
-  if (e.target.closest('.hide')) return hideCardFolder(i, 'path');
   if (e.ctrlKey || e.metaKey) return togglePick(i);
   if (e.shiftKey) return pickTo(i);
   activateCard(i);
@@ -105,10 +103,9 @@ viewer.addEventListener('wheel', (e) => {
 function onBrowseKey(e, mod, k) {
   if (e.key === 'Escape') cards.picked.size ? pickCards([]) : leaveFolder();
   else if (mod && !e.shiftKey && k === 'v') paste();
-  else if (mod && e.altKey && k === 'h') toggleHiddenCards();
   else if (mod && !e.shiftKey && k === 'w') leaveFolder();
   else if (mod && !e.shiftKey && k === 'f') openQuick();
-  else if (mod) return !(/^(o|b|h|tab|\/|,)$/.test(k) || (e.shiftKey ? /^[fn]$/ : /^g$/).test(k));
+  else if (mod) return !(/^(o|b|tab|\/|,)$/.test(k) || (e.shiftKey ? /^[fn]$/ : /^g$/).test(k));
   else return !(e.altKey || (!e.shiftKey && ['F1', 'F5', 'F11'].includes(e.key)));
   e.preventDefault();
   return true;
@@ -151,13 +148,6 @@ document.addEventListener('keydown', (e) => {
     else if (e.key === 'ArrowUp') goUp();
   }
   else if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); goHistory(e.key === 'ArrowLeft' ? -1 : 1); }
-  else if (mod && e.altKey && k === 'h') { e.preventDefault(); showHiddenFolders(); }
-  else if (mod && k === 'h') {
-    e.preventDefault();
-    const r = $('doc-list').contains(document.activeElement) ? tree.rows[tree.focus] : null;
-    if (!r?.folder) toast('Select a folder, then press Ctrl+H.');
-    else if (canHideRows()) hideFolder(e.shiftKey ? 'name' : 'path', r);
-  }
   else if (mod && e.shiftKey && k === 'f') { e.preventDefault(); openQuick(); }
   else if (mod && k === 'f') { e.preventDefault(); openFind(); }
   else if (e.key === 'F3') { e.preventDefault(); findOpen() ? stepFind(e.shiftKey ? -1 : 1) : openFind(); }

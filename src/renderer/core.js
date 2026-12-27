@@ -156,7 +156,7 @@ function setDocLoaded(loaded) {
   $('empty').hidden = loaded;
   const playing = Boolean(state.view?.media);
   viewer.classList.toggle('playing', playing);
-  $('spot-zoom').hidden = !loaded || playing || window.api.looking || Boolean(docEl.querySelector('.pv-cannot'));
+  $('spot-zoom').hidden = !loaded || playing || (window.api.looking && !window.api.isBeside) || Boolean(docEl.querySelector('.pv-cannot'));
   updateTools();
 }
 

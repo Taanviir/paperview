@@ -16,7 +16,6 @@ const tree = { rows: [], focus: -1, shown: null, top: null, kept: 0, picked: new
 // What the tree is of: the opened folder's files, or only the changed ones of a repository. Each
 // has its own folded folders.
 function listed() {
-  if (review.now) return { files: review.now.files, root: review.root, folded: review.folded };
   const repo = changesListed();
   return repo ? { files: repo.paths, root: trimSep(repo.root), folded: changes.folded } : { files: state.files, root: listRoot(), folded: state.collapsed };
 }
@@ -26,8 +25,7 @@ function renderList() {
   const dir = listDir();
   drawPath();
   $('btn-browse').hidden = $('btn-collapse').hidden = !dir;
-  if (review.now) $('side-title').textContent = `From ${review.now.by.name}`;
-  else if (!changesListed()) $('side-title').textContent = dir ? baseName(trimSep(dir)) || dir : 'Open';
+  if (!changesListed()) $('side-title').textContent = dir ? baseName(trimSep(dir)) || dir : 'Open';
   $('btn-side').title = state.root ? `${state.root}\n${state.listing === 'top' ? 'Reading…' : `${state.files.length.toLocaleString()} files`}` : '';
 
   const { files, root, folded } = listed();
@@ -161,7 +159,6 @@ function rowElement(r, i) {
     li.innerHTML = `${icon('chevron', 'chev')}<span class="name"></span>`;
     li.querySelector('.name').textContent = r.name;
     li.dataset.folder = li.dataset.drag;
-    if (canHideRows()) li.append(hideButton(r.name));
   } else {
     li.innerHTML = `${icon(iconOf(r.path), 'kind')}<span class="label"><span class="name"></span><span class="ext"></span></span>`;
     li.querySelector('.name').textContent = r.name;
@@ -463,7 +460,7 @@ const hiddenFolders = () => stored('hiddenFolders') || { names: [], paths: [] };
 const saveHidden = (h) => localStorage.setItem('hiddenFolders', JSON.stringify(h));
 
 // A review and a list of changes show their folders whatever is hidden.
-const canHideRows = () => Boolean(state.root) && !review.now && !changesListed();
+const canHideRows = () => Boolean(state.root) && !changesListed();
 
 // Two folders whose names differ only in case are one on Windows, and two on Linux and in WSL.
 const pathKey = (p) => (onLinux || /^\\\\wsl(\.localhost|\$)\\/i.test(p) ? p : p.toLowerCase());
@@ -493,12 +490,11 @@ function isHiddenFile(f, h) {
   return dirs.some((d) => h.names.some((n) => n.toLowerCase() === d.toLowerCase()));
 }
 
-function hideFolder(how, r, fromCards = false) {
+function hideFolder(r, fromCards = false) {
   const h = hiddenFolders();
   const at = tree.rows.findIndex((x) => x.folder && x.key === r.key);
   const wasHidden = state.path && state.root && isHiddenFile(state.path, h);
-  if (how === 'name' && !h.names.some((n) => n.toLowerCase() === r.name.toLowerCase())) h.names.push(r.name);
-  if (how === 'path') h.paths.push(r.path || folderPath(r.key));
+  h.paths.push(r.path || folderPath(r.key));
   saveHidden(h);
   state.files = state.files.filter((f) => !isHiddenFile(f, h));
   state.stubs = state.stubs.filter((n) => !hiddenBy(n, listRoot() + SEP + n).length);
@@ -508,7 +504,7 @@ function hideFolder(how, r, fromCards = false) {
   if (!fromCards) {
     focusRow(Math.min(Math.max(0, at), tree.rows.length - 1));
   }
-  toast((how === 'name' ? `Folders named "${r.name}" are hidden.` : `"${r.name}" is hidden.`) + ' Ctrl+Alt+H shows hidden folders.', 3500);
+  toast(`"${r.name}" is hidden. Show hidden folders, under ⋯ in its folder, brings it back.`, 4500);
 }
 
 async function showHiddenAgain(kind, value) {
@@ -532,19 +528,19 @@ function showRowMenu(i, li, x, y) {
 function showFolderMenu(r, anchor, x, y) {
   const menu = $('folder-menu');
   const path = r.path || folderPath(r.key);
-  for (const b of menu.querySelectorAll('[data-how]')) b.parentElement.hidden = !(r.path ? state.root : canHideRows()) || r.key === null || r.system || Boolean(r.by?.length);
+  const hide = menu.querySelector('[data-do="hide"]');
+  hide.parentElement.hidden = !(r.path ? state.root : canHideRows()) || r.key === null || r.system;
+  hide.textContent = r.by?.length ? 'Stop hiding' : 'Hide';
   for (const b of menu.querySelectorAll('[data-do="cut"], [data-do="move"], [data-do="rename"], [data-do="delete"]')) b.parentElement.hidden = Boolean(r.place);
   menu.querySelector('[data-do="pin"]').textContent = pinOf(path) < 0 ? 'Pin to sidebar' : 'Unpin from sidebar';
-  menu.querySelector('[data-how="path"]').textContent = `Hide "${r.name}"`;
-  menu.querySelector('[data-how="name"]').textContent = `Hide every folder named "${r.name}"`;
   menu.onclick = (e) => {
-    const { how, do: what } = e.target.closest('button')?.dataset || {};
-    if (!how && !what) return;
+    const what = e.target.closest('button')?.dataset.do;
+    if (!what) return;
     closeMenu();
-    if (what) return fileAction(what, path);
+    if (what !== 'hide') return fileAction(what, path);
     const card = browsing() ? cards.items.indexOf(r) : -1;
-    if (card >= 0) hideCardFolder(card, how);
-    else hideFolder(how, r);
+    if (card >= 0) hideCardFolder(card);
+    else hideFolder(r);
   };
   showMenu(menu, anchor, x, y);
 }

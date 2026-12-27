@@ -31,12 +31,11 @@ function updateTools() {
   document.body.classList.toggle('code-file', file && Boolean(state.view?.code) && !compare);
   const can = (file && CAN[state.kind]) || {};
   const editable = file && canEdit();
-  $('tools').hidden = showing() === 'nothing';
+  $('tools').hidden = showing() === 'nothing' && !shows.list.length;
   // Beside another file or version, it's the comparison that's worked on.
   const alone = !ownCompare();
   $('btn-edit').hidden = !editable || !alone || state.data.length > FileTypes.EDIT_LIMIT;
-  $('btn-diff').hidden = !file || kindOfChange(state.path) !== 'edited' || state.kind === 'media' || editActive() || gitDiff() || !alone || hasBefore(state.path);
-  $('btn-diff').lastElementChild.textContent = wantsDiff(state.path) ? 'Show file' : 'Show changes';
+  $('btn-diff').hidden = !file || kindOfChange(state.path) !== 'edited' || state.kind === 'media';
   $('btn-save').hidden = !can.save || !(notSaved() || state.rotation);
   $('btn-save').title = `${can.save} (Ctrl+S)`;
   $('btn-edit-save').hidden = !(file && editActive() && edit.files.get(state.path).dirty);
@@ -67,6 +66,11 @@ function updateTools() {
   $('btn-present').hidden = !can.sign || !(state.kind === 'pptx' || (state.kind === 'pdf' && pages().length > 1 && pages()[0].offsetWidth > pages()[0].offsetHeight));
   $('more-folder').hidden = !browsing();
   // For what Paperview only shows, the app that does the rest.
+  $('btn-beside').hidden = !file || paging || editActive() || !alone || gitDiff() || ['btn-compare', 'btn-diff', 'btn-history'].every((id) => $(id).hidden);
+  const waiting = (file ? remarks.count : 0) + shows.list.length;
+  $('btn-notes').hidden = !waiting;
+  $('btn-notes').lastElementChild.textContent = waiting;
+  $('btn-split').hidden = !file || paging;
   $('btn-usual').hidden = !file || showing() !== 'file' || kindOf(state.path) === 'other' || isDeleted(state.path) || ['btn-edit', 'btn-mark', 'btn-read', 'btn-web'].some((id) => !$(id).hidden);
 }
 
@@ -76,25 +80,18 @@ function toggleMenu(menu, button) {
 }
 $('btn-more').onclick = () => toggleMenu($('more-menu'), $('btn-more'));
 $('btn-side').onclick = () => toggleMenu($('side-menu'), $('btn-side'));
-for (const id of ['more-menu', 'side-menu']) $(id).addEventListener('click', closeMenu);
+for (const id of ['more-menu', 'side-menu', 'beside-menu']) $(id).addEventListener('click', closeMenu);
+// With one thing to compare with, it's that.
+$('btn-beside').onclick = () => {
+  const there = [...$('beside-menu').children].filter((b) => !b.hidden);
+  there.length === 1 ? there[0].onclick() : toggleMenu($('beside-menu'), $('btn-beside'));
+};
 
 $('btn-find').onclick = openFind;
 $('btn-usual').onclick = () => fileAction('open', state.path);
 $('btn-copy').onclick = () => fileAction('copy-image', state.path);
 $('btn-print').onclick = () => printDoc();
 $('btn-present').onclick = () => present();
-
-// The eye on a folder that hides it with one click.
-function hideButton(name, hidden = false) {
-  const b = document.createElement('button');
-  b.type = 'button';
-  b.className = 'hide';
-  b.tabIndex = -1;
-  b.title = hidden ? 'Stop hiding this folder (Ctrl+H)' : 'Hide this folder (Ctrl+H)';
-  b.setAttribute('aria-label', (hidden ? 'Stop hiding ' : 'Hide ') + name);
-  b.innerHTML = icon(hidden ? 'eye' : 'eyeOff');
-  return b;
-}
 
 // Something picked stands for everything picked.
 const pickedWith = (p) => (tree.picked.has(p) ? [...tree.picked] : browsing() && cards.picked.has(p) ? [...cards.picked] : [p]);
@@ -104,6 +101,7 @@ function showFileMenu(filePath, anchor, x, y) {
   fileMenuPath = filePath;
   // For a script or program, its usual app would run it.
   $('file-menu').querySelector('[data-do="open"]').parentElement.hidden = kindOf(filePath) === 'other';
+  $('file-menu').querySelector('[data-do="beside"]').parentElement.hidden = !state.path;
   $('file-menu').querySelector('[data-do="copy-image"]').parentElement.hidden = kindOf(filePath) !== 'image';
   // Of several picked, only what can be done to them all.
   const many = pickedWith(filePath).length;
@@ -115,7 +113,8 @@ function showFileMenu(filePath, anchor, x, y) {
 
 async function fileAction(what, p) {
   try {
-    if (what === 'open') await window.api.openDefault(p);
+    if (what === 'beside') await openBeside(p);
+    else if (what === 'open') await window.api.openDefault(p);
     else if (what === 'show') await window.api.showInFolder(p);
     else if (what === 'copy') { await window.api.copyPath(p); toast('Path copied.', 1500); }
     else if (what === 'copy-image') await copyImage(p);

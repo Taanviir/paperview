@@ -16,6 +16,7 @@ async function present() {
   savePlace();  // the size it's shown at in the presentation isn't kept
   state.presenting = true;
   document.body.classList.add('presenting');
+  syncBeside();
   closeFind();
   stopReading();
   fillScreen();
@@ -38,6 +39,7 @@ function endPresent() {
   if (!state.presenting) return;
   state.presenting = false;
   document.body.classList.remove('presenting');
+  syncBeside();
   fillScreen();
   const page = visiblePage();
   fit();

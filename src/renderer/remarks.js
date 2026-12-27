@@ -4,7 +4,7 @@
 // items: { id, by, text, boxes: () => [{ page, rects }], area, sheet, lost }, in the order of the
 // file. page: the element the boxes are on. area: a box around the place, not a tint on it. pending: a
 // file is being opened.
-const remarks = { items: [], active: null, pending: false, path: null };
+const remarks = { items: [], active: null, pending: false, path: null, count: 0 };
 
 const takesMarks = () => showing() === 'file' && !state.view?.notes && !docEl.querySelector('.pv-cannot')
   && (['docx', 'pdf', 'pptx', 'image', 'sheet'].includes(state.kind) || Boolean(docEl.querySelector('.markdown')));

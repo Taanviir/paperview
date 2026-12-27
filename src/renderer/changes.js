@@ -27,9 +27,9 @@ const isDeleted = (path) => kindOfChange(path) === 'deleted';
 const DIFFED = new Set(['text', 'html', 'other']);
 // Whether a file opens beside what it was. From the list of changes it does, and from the file
 // list it doesn't, until the button in the toolbar says otherwise.
-const wantsDiff = (path) => Boolean(kindOfChange(path) || hasBefore(path)) && Boolean(changesListed() || underReview(path)) !== (changes.flip === path);
-// A changed file as it was: before an agent changed it, or at the last commit.
-const beforeOf = (path) => (hasBefore(path) ? window.api.editBefore(path) : window.api.gitBefore(path));
+const wantsDiff = (path) => Boolean(kindOfChange(path)) && Boolean(changesListed()) !== (changes.flip === path);
+// A changed file as it was at the last commit.
+const beforeOf = (path) => window.api.gitBefore(path);
 const flipDiff = (path) => (changes.flip = changes.flip === path ? null : path);
 
 // ---------- asking Git ----------
@@ -64,9 +64,8 @@ function learnRepo(root, r) {
   else if ((before !== now || was.head !== r?.head) && (state.view?.changes || compare?.before || wantsDiff(state.path))) openPath(state.path, true);
 }
 
-// The repositories that show: those under the listed folder, the one the user is in, and those
-// of a review.
-const shownRepos = () => [...new Set([changes.here, ...review.repos, ...state.repos.slice(0, MAX_REPOS)])].filter(Boolean);
+// The repositories that show: those under the listed folder, and the one the user is in.
+const shownRepos = () => [...new Set([changes.here, ...state.repos.slice(0, MAX_REPOS)])].filter(Boolean);
 
 // Asks about the ones not known yet, or about all of them again. A few at a time.
 async function askRepos(again = false) {
@@ -135,18 +134,8 @@ function markRow(el) {
   const path = el.dataset.drag;
   const kind = kindOfChange(path) || (changes.folders.has(path) ? 'edited' : '');
   if (kind !== (el.dataset.change || '')) kind ? (el.dataset.change = kind) : delete el.dataset.change;
-  el.querySelector('.edit-sign')?.remove();
-  const sign = editSign(path);
-  if (sign) el.append(sign);
   if (el.classList.contains('card')) return;
   const file = changes.marks.get(path), n = changes.repos.get(path)?.files.length;
-  if (review.now) {
-    el.querySelectorAll('.review-sign, .repo-changes, .letter').forEach((x) => x.remove());
-    const looked = !sign && reviewSign(path);
-    if (looked) el.append(looked);
-    return;
-  }
-  el.querySelector('.review-sign')?.remove();
   const had = el.querySelector('.repo-changes, .letter');
   if ((had?.textContent || '') === (file?.letter || (n ? n.toLocaleString() : ''))) return;
   had?.remove();
