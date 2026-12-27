@@ -677,10 +677,10 @@ function setSidebar(shown) {
 }
 const sidebarShown = () => !document.body.classList.contains('side-hidden');
 
-// Set on the sidebar itself: a variable on <body> would restyle the whole page each move.
+// Set on the sidebar and the top bar: a variable on <body> would restyle the whole page each move.
 function setSidebarWidth(w, keep = true) {
   w = Math.round(Math.min(Math.max(w, 180), Math.min(560, innerWidth - 320)));
-  $('sidebar').style.setProperty('--side-w', w + 'px');
+  for (const el of [$('sidebar'), document.querySelector('.toolbar')]) el.style.setProperty('--side-w', w + 'px');
   if (keep) localStorage.setItem('sidebarWidth', w);
 }
 

@@ -107,6 +107,7 @@ const api = {
   agentsState: call('agents-state'),
   agentsSwitch: call('agents-switch'),
   agentsAllow: call('agents-allow'),
+  copyLink: call('copy-link'),
   onAgentEdits: (fn) => ipcRenderer.on('agent-edits', (_e, list) => fn(list)),
   editBefore: call('edit-before'),
   editSeen: call('edit-seen'),

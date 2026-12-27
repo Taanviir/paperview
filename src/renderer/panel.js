@@ -65,7 +65,9 @@ function putSide(el, on, still) {
   el.classList.toggle('still', Boolean(still));
   el.classList.toggle('on', on);
   sizePanel();
-  $('below').classList.toggle('side-on', Boolean(document.querySelector('.side-panel.on')));
+  const any = Boolean(document.querySelector('.side-panel.on'));
+  $('below').classList.toggle('side-on', any);
+  $('file-bar').classList.toggle('beside', any);
   fitRoom();
 }
 const sizePanel = () => $('below').classList.toggle('side-over', $('below').clientWidth - PANEL < ROOM);

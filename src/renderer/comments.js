@@ -179,13 +179,16 @@ const review = { now: null, repos: [], root: '', folded: new Set(), seen: new Se
 const underReview = (path) => Boolean(review.now?.files.includes(path));
 
 // What floats at the top of the file goes under the bar.
-new ResizeObserver(() => document.body.style.setProperty('--file-bar', $('file-bar').offsetHeight + 'px')).observe($('file-bar'));
+new ResizeObserver(() => document.body.style.setProperty('--file-bar', $('file-bar').offsetTop + $('file-bar').offsetHeight + 'px')).observe($('file-bar'));
 
 let barDrawn = '';
 function drawBar(by, text, close, ...buttons) {
   $('bar-close').hidden = !close;
   $('bar-close').onclick = close;
-  $('file-bar').classList.toggle('says', Boolean(text));
+  const bar = $('file-bar').classList;
+  bar.toggle('says', Boolean(text));
+  // Not where what's under it can't be scrolled out from there: a sheet's headings, the editor and a web page.
+  bar.toggle('floats', !text && (['folder', 'nothing'].includes(showing()) || (showing() === 'file' && state.kind !== 'sheet')));
   // Only made again when it would say or do something else: a button replaced under the pointer loses its click.
   const now = JSON.stringify([by, text, buttons.map(([label]) => label), state.path, offers[0]?.show, editOf(state.path)]);
   if (now === barDrawn) return;

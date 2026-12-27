@@ -79,6 +79,8 @@ Click the folder's name for the list's options. **Sort by newest** puts the most
 
 Right-click a file, or select it and press Shift+F10, for **Open in its usual app** (Word for a .docx, for example; not offered for scripts and programs, which it would run), **Show in Explorer**, **Copy path**, **Rename** (F2, right in the list), **Cut**, **Move to** and **Delete**. Folders have them too. A picture also has **Copy image**, to paste it into a chat or a document. For the open picture, Ctrl+C does the same, and copies it as it shows, turned and signed. Drag a file from the list or the card view into an email, a chat or Explorer to hand it over.
 
+Right-click the document itself to copy, highlight or read aloud what you selected, copy a link, or do any of the usual things with the file.
+
 **Ctrl+I**, or **Details** under **⋯**, opens the details panel: the file's size and dates, what the document says about itself (title, author, when it was written), and its outline. Click an outline entry to go there. PDFs use their bookmarks; Word files and Markdown use their headings.
 
 The folders you're in stay at the top of the list as you scroll; click one to go to it. Each folder you open or pin remembers which of its folders were open.

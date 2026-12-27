@@ -700,7 +700,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
 
         // An agent sees what's picked, and the menu has the same.
         await main.click(cell('C2'), 0, 1, 'right');
-        await main.until("!document.getElementById('cell-menu').hidden && [...document.querySelectorAll('#cell-menu button')].map((b) => b.textContent).join() === 'Only Lakeside,Read this row,Copy'", 'the menu');
+        await main.until("!document.getElementById('page-menu').hidden && [...document.querySelectorAll('#page-menu button')].map((b) => b.textContent).join() === 'Only Lakeside,Read this row,Copy'", 'the menu');
         await main.key('Escape');
         assert.deepEqual(await main.js('pickedCells()'), { cell: 'C2', sheet: 'Bookings', text: 'Lakeside' });
       } finally {
@@ -2077,10 +2077,13 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await showing('item 3.txt');
       await open('notes.txt');
       assert.equal(await says_(), 'notes.txt', 'the list beside it says which folder');
-      const at = () => main.js("['#btn-sidebar', '#bar-panel', '#btn-more'].map((s) => Math.round(document.querySelector(s).getBoundingClientRect().left))"), was = await at();
+      const at = () => main.js("['#btn-sidebar', '#btn-more'].map((s) => Math.round(document.querySelector(s).getBoundingClientRect().left))"), was = await at();
+      const off = () => main.js("(() => { const mid = (el) => { const r = el.getBoundingClientRect(); return r.left + r.width / 2; }; return Math.abs(mid($('bar-panel')) - mid(document.querySelector('.pane'))); })()");
+      assert(await off() < 5, 'the search is over the middle of the file');
       await main.click('#btn-sidebar');
       assert.equal(await says_(), 'docs › notes.txt');
-      assert.deepEqual(await at(), was, 'nothing in the bar moves');
+      assert.deepEqual(await at(), was, 'no button moves');
+      assert(await off() < 5, 'also without the sidebar');
       await main.click('#btn-sidebar');
       await main.click('#btn-search', 0, 1, 'right');
       await main.until(`${shown('file-menu')} && fileMenuPath === state.path`, "the file's menu");
@@ -2145,8 +2148,29 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       }
     },
 
+    'a right-click on a document has a menu of its own': async () => {
+      const menu = () => main.js("[...document.querySelectorAll('#page-menu button')].map((b) => b.textContent).join()");
+      const word = (text) => main.js(`(() => { const w = document.createTreeWalker(docEl.querySelector('.pv-page'), NodeFilter.SHOW_TEXT); let n; while ((n = w.nextNode()) && !n.data.includes('${text}')); const r = new Range(); r.setStart(n, n.data.indexOf('${text}')); r.setEnd(n, n.data.indexOf('${text}') + ${text.length}); getSelection().removeAllRanges(); getSelection().addRange(r); })()`);
+      await open('report.docx');
+      await main.click('.pv-page', 0, 1, 'right');
+      await main.until(shown('page-menu'));
+      assert.equal(await menu(), 'Find,Print…,Details,Open in its usual app,Show in Explorer,Copy path');
+      await main.key('Escape');
+      await open('paper.pdf');
+      await main.js('viewer.scrollTop = 0');
+      await main.until("docEl.querySelector('.pv-page .textLayer span')", 'its text');
+      await word('paper');
+      await main.click('.pv-page', 0, 1, 'right');
+      await main.until(shown('page-menu'));
+      assert((await menu()).startsWith('Copy,Highlight,Read aloud,Find'), await menu());
+      await main.click("[...document.querySelectorAll('#page-menu button')].find((b) => b.textContent === 'Highlight')");
+      await main.until("state.stamps[0]?.text === 'paper'", 'the words picked to be highlighted');
+      await main.js('removeStamp(state.stamps[0])');
+    },
+
     'the page and zoom controls stay in the corner, and work': async () => {
       await open('paper.pdf');
+      assert(await main.js("viewer.getBoundingClientRect().top - document.querySelector('.toolbar').getBoundingClientRect().bottom < 1"), 'the page scrolls up to the top bar');
       const page = () => main.js("document.getElementById('btn-page').textContent");
       const zoom = () => main.js("parseInt(document.getElementById('btn-fit').textContent)");
       await main.js('viewer.scrollTop = viewer.scrollHeight');

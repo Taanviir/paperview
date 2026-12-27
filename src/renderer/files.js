@@ -164,6 +164,48 @@ function onMenuKey(e) {
 }
 for (const menu of document.querySelectorAll('.menu')) menu.addEventListener('keydown', onMenuKey);
 
+// The menu of what's on the page. groups: lists of { label, key, run }, with a line between them.
+function showActs(groups, x, y) {
+  $('page-menu').replaceChildren(...groups.filter((acts) => acts.length).map((acts) => {
+    const group = document.createElement('div');
+    group.role = 'group';
+    group.append(...acts.map(({ label, key, run }) => {
+      const b = Object.assign(document.createElement('button'), { type: 'button', role: 'menuitem', textContent: label, onclick: () => { closeMenu(); run(); } });
+      if (key) b.dataset.key = key;
+      return b;
+    }));
+    return group;
+  }));
+  showMenu($('page-menu'), docEl, x, y);
+}
+
+// A right-click on a document: what can be done with the selection or the link under the pointer, then with the file.
+viewer.addEventListener('contextmenu', (e) => {
+  const at = showing();
+  if (e.defaultPrevented || window.api.looking || !state.path || !['file', 'changes', 'comparison'].includes(at) || state.view?.media || e.target.closest('input, textarea, [contenteditable]')) return;
+  e.preventDefault();
+  const range = selectedText(), link = e.target.closest('a[href]')?.href, act = (what) => () => fileAction(what, state.path);
+  const again = () => { if (range) { getSelection().removeAllRanges(); getSelection().addRange(range); } };
+  showActs([
+    [
+      range && { label: 'Copy', key: 'Ctrl+C', run: () => { again(); document.execCommand('copy'); } },
+      range && at === 'file' && state.kind === 'pdf' && { label: 'Highlight', run: () => { again(); addHighlight(); } },
+      range && canRead() && { label: 'Read aloud', key: 'Ctrl+Shift+U', run: () => { again(); readAloud(); } },
+      /^(https?|mailto):/i.test(link || '') && { label: 'Copy link', run: () => window.api.copyLink(link) },
+    ].filter(Boolean),
+    [
+      { label: 'Find', key: 'Ctrl+F', run: openFind },
+      at === 'file' && CAN[state.kind].print && { label: 'Print…', key: 'Ctrl+P', run: printDoc },
+      at === 'file' && { label: 'Details', key: 'Ctrl+I', run: () => setInfo(true) },
+    ].filter(Boolean),
+    [
+      kindOf(state.path) !== 'other' && { label: 'Open in its usual app', run: act('open') },
+      { label: onLinux ? 'Show in folder' : 'Show in Explorer', key: 'Ctrl+Shift+E', run: act('show') },
+      { label: 'Copy path', run: act('copy') },
+    ].filter(Boolean),
+  ], e.clientX, e.clientY);
+});
+
 // ---------- renaming, and new folders ----------
 
 const plainError = (err) => err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');

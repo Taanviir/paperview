@@ -373,6 +373,13 @@ if (process.platform === 'linux') app.on('web-contents-created', (_e, contents) 
   win?.close();
 }));
 
+// Where text is typed, and on a web page, the usual menu. The rest have their own.
+app.on('web-contents-created', (_e, contents) => contents.on('context-menu', (_ev, { isEditable, selectionText, editFlags: can }) => {
+  if (!isEditable && !selectionText.trim()) return;
+  const items = [['Cut', 'cut', can.canCut], ['Copy', 'copy', can.canCopy], ['Paste', 'paste', can.canPaste], ['Select all', 'selectAll', can.canSelectAll]];
+  Menu.buildFromTemplate(items.filter(([, role]) => isEditable || role === 'copy').map(([label, role, enabled]) => ({ label, role, enabled, registerAccelerator: false }))).popup();
+}));
+
 // The Open panel. What's picked there opens the way a dropped or passed file does.
 setupPicker({
   isDoc,
@@ -634,6 +641,7 @@ ipcMain.handle('copy-path', async (_e, p) => {
 });
 
 // A PNG the page drew, whatever the picture's own format: every app can paste that.
+ipcMain.handle('copy-link', (_e, url) => (/^(https?|mailto):/i.test(url) ? clipboard.writeText(url) : null));
 ipcMain.handle('copy-image', (_e, png) => clipboard.write([new ClipboardItem({ 'image/png': new Blob([png], { type: 'image/png' }) })]));
 
 // A name can't hold a path, or what Windows doesn't allow in one.

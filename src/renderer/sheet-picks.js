@@ -196,12 +196,7 @@ docEl.addEventListener('contextmenu', (e) => {
   const box = pickBox(), inIt = box && at.r >= box.r0 && at.r <= box.r1 && at.c >= box.c0 && at.c <= box.c1;
   if (!inIt) { picks.from = picks.to = at; drawPicks(); }
   const acts = inIt && several(box) ? [] : actionsFor(g, at.r, at.c);
-  $('cell-menu').replaceChildren(...[...acts, { label: 'Copy', key: 'Ctrl+C', run: () => document.execCommand('copy') }].map(({ label, key, run }) => {
-    const b = Object.assign(document.createElement('button'), { type: 'button', role: 'menuitem', textContent: label, onclick: () => { closeMenu(); run(); } });
-    if (key) b.dataset.key = key;
-    return b;
-  }));
-  showMenu($('cell-menu'), docEl, e.clientX, e.clientY);
+  showActs([[...acts, { label: 'Copy', key: 'Ctrl+C', run: () => document.execCommand('copy') }]], e.clientX, e.clientY);
 });
 
 // As Excel copies cells: a table where that can be pasted, else with tabs between them.
