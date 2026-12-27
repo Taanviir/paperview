@@ -283,12 +283,10 @@ priv fn follow_web(mut s: State) -> bool needs { webview.Host } {
     let asked = w.now.dialog.is_some()
     let links: Vec<str> = []
     let files: Vec<str> = []
-    let keys: Vec<webview.Key> = []
     try {
         w.now = webview.Host.state(w.handle)?
         links = webview.Host.take_links(w.handle)?
         files = webview.Host.take_files(w.handle)?
-        keys = webview.Host.take_keys(w.handle)?
     } catch { _ => {} }
     // Beside its text a page has no room to ask anything, and waits for the answer.
     if w.now.dialog.is_some() && s.edit.is_some() { let _: Option<()> = try webview.Host.answer(w.handle, false, "") }
@@ -324,33 +322,40 @@ priv fn follow_web(mut s: State) -> bool needs { webview.Host } {
     }
     if links.len() > 0 { s.link = .Some(links[0].clone()) }
     if files.len() > 0 { let to = files[0].clone(); if s.letter.is_some() { s.todo.push(.TakePart { path: to }) } else { s.todo.push(.OpenPath { path: to }) } }
-    for k in keys {
-        if s.linux && k.ctrl && k.name == "q" { let sink = ui.Cmds<Msg>.new(); on(mut s, .Close, mut sink) }
-        if web_key(k) is .Some(m) {
-            // Typing goes to Paperview's own box from here.
-            if m == .FindOpen || m == .QuickOpen { let _: Option<()> = try webview.Host.blur(h) }
-            let sink = ui.Cmds<Msg>.new()
-            on(mut s, move m, mut sink)
-        }
-    }
-    news || was != .Some(place) || links.len() + files.len() + keys.len() > 0
+    news || was != .Some(place) || links.len() + files.len() > 0
 }
 
-/// What a shortcut pressed inside a page does in Paperview.
-pub fn web_key(k: webview.Key) -> Option<Msg> {
-    if k.alt || k.repeat { return .None }
-    if k.name == "escape" { return .Some(.Escape) }
-    if !k.ctrl { return if k.name == "f5" { .Some(.Web { ask: .Reload }) } else { .None } }
-    if k.shift {
-        return match k.name { "v" => .Some(.Web { ask: .Code }), "o" => .Some(.Pick { folder: true }), "e" => .Some(.Reveal), _ => .None }
-    }
-    match k.name {
-        "b" => .Some(.Sidebar)
-        "o" => .Some(.Pick { folder: false })
-        "p" => .Some(.QuickOpen)
-        "f" => .Some(.FindOpen)
-        "0" => .Some(.Actual)
-        _ => .None
+/// The shortcuts pressed inside a page, for the window to take as its own.
+pub fn web_keys(s: State) -> Vec<(ui.KeyIn, ui.Mods)> needs { webview.Host } {
+    let .Some(w) = s.web else { return [] }
+    let keys: Option<Vec<webview.Key>> = try webview.Host.take_keys(w.handle)
+    let out: Vec<(ui.KeyIn, ui.Mods)> = []
+    if keys is .Some(all) { for k in all { if !k.repeat { if web_key(k.name) is .Some(key) { out.push((key, ui.Mods { cmd: k.ctrl, shift: k.shift, opt: k.alt })) } } } }
+    out
+}
+
+priv fn web_key(name: str) -> Option<ui.KeyIn> {
+    match name {
+        "" => .None
+        "escape" => .Some(.Escape)
+        "tab" => .Some(.Tab)
+        "enter" => .Some(.Enter)
+        "backspace" => .Some(.Backspace)
+        "space" => .Some(.Space)
+        "delete" => .Some(.Delete)
+        "home" => .Some(.Home)
+        "end" => .Some(.End)
+        "pageup" => .Some(.PageUp)
+        "pagedown" => .Some(.PageDown)
+        "left" => .Some(.Left)
+        "right" => .Some(.Right)
+        "up" => .Some(.Up)
+        "down" => .Some(.Down)
+        "+" => .Some(.Char { ch: '=' })
+        _ => {
+            for n in 1u8..25u8 { if name == "f${n}" { return .Some(.F { n: n }) } }
+            if name.len() == 1 { .Some(.Char { ch: name.byte(0).to_u32() }) } else { .None }
+        }
     }
 }
 
@@ -1735,6 +1740,15 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         reader.step(mut s, mut desk, lines)
         if reading { r.invalidate(.Main) }
         if s.web.is_some() {
+            for (key, mods) in web_keys(s) {
+                if r.find_slot(.Main) is .Some(k) { if r.take_slot(k) is .Some(w) {
+                    w.session.scene.input_with(mut s, .Key { key: key, mods: mods }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+                    r.restore_slot(k, move w)
+                } }
+                // What's typed next goes to the box that opened.
+                if wants_typing(s) { if s.web is .Some(w) { let _: Option<()> = try webview.Host.blur(w.handle) } }
+                r.invalidate(.Main)
+            }
             if follow_web(mut s) { r.invalidate(.Main) }
             if s.web_pdf is .Some(made) {
                 let done = if s.web is .Some(w) { w.now.pdf is .Done } else { false }

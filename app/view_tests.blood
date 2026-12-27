@@ -162,7 +162,7 @@ test "a page is put beside the sidebar and below the bars, and stays there under
         webview.MemoryPages.load(h, "A")?
         webview.MemoryPages.click(h, "https://example.com/x", true)?
         webview.MemoryPages.press(h, webview.Key { code: 66, name: "b", ctrl: true })?
-        assert follow_web(mut s)
+        press_all(mut s)
         // The key hid the sidebar, so the page moves over. Then nothing's left to do.
         assert follow_web(mut s)
         assert !follow_web(mut s)
@@ -172,10 +172,37 @@ test "a page is put beside the sidebar and below the bars, and stays there under
     }
 }
 
-test "keys meant for the page stay there" {
-    assert web_key(webview.Key { code: 65, name: "a", ctrl: true }) is .None
-    assert web_key(webview.Key { code: 32, name: "space" }) is .None
-    assert web_key(webview.Key { code: 46, name: "delete" }) is .None
+priv fn press_all(mut s: State) needs { webview.Host } {
+    let w = ui.Scene.open<Msg>(2048, 1000.0, 843.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    for (key, mods) in web_keys(s) { w.input_with(mut s, .Key { key: key, mods: mods }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c }) }
+}
+
+test "every shortcut works from inside a web page or an email" {
+    provide { webview.Host.Memory } {
+        let h = webview.Host.open(0, "/d/a.html")?
+        let s = State { win_w: 1000.0, win_h: 843.0, path: "/d/a.html" }
+        s.web = .Some(Web { handle: h, now: webview.Host.state(h)? })
+        webview.MemoryPages.load(h, "A")?
+        webview.MemoryPages.press(h, webview.Key { code: 188, name: ",", ctrl: true })?
+        press_all(mut s)
+        assert s.sheet is .Settings { .. }
+        webview.MemoryPages.press(h, webview.Key { code: 27, name: "escape" })?
+        press_all(mut s)
+        assert s.sheet is .None
+        webview.MemoryPages.press(h, webview.Key { code: 187, name: "+", ctrl: true })?
+        press_all(mut s)
+        assert shown_zoom(s) == 1.1
+        assert !wants_typing(s)
+        webview.MemoryPages.press(h, webview.Key { code: 70, name: "f", ctrl: true })?
+        press_all(mut s)
+        assert s.find.is_some() && wants_typing(s)
+        s.find = .None
+        webview.MemoryPages.press(h, webview.Key { code: 87, name: "w", ctrl: true })?
+        press_all(mut s)
+        assert s.todo.contains(Todo.CloseFile)
+    }
 }
 
 test "pages fit by the widest, and the others are in its middle" {
