@@ -36,7 +36,7 @@ int32_t pv_lx_run(const uint8_t *a, size_t an, const uint8_t *b, size_t bn, uint
 uint64_t pv_lx_letters(const uint8_t *s, size_t n, uint32_t p, uint8_t *o, size_t c) { (void)s; (void)n; (void)p; (void)o; (void)c; return 0u; }
 int32_t pv_lx_picture_size(const uint8_t *s, size_t n, uint32_t *w, uint32_t *h) { (void)s; (void)n; (void)w; (void)h; return -1; }
 int32_t pv_lx_picture(const uint8_t *s, size_t n, uint32_t a, uint32_t *w, uint32_t *h) { (void)s; (void)n; (void)a; (void)w; (void)h; return -1; }
-int32_t pv_lx_guard(const uint8_t *a, size_t an, const uint8_t *b, size_t bn, uint32_t t) { (void)a; (void)an; (void)b; (void)bn; (void)t; return -1; }
+void pv_lx_guard(const uint8_t *a, size_t an, const uint8_t *b, size_t bn, uint32_t t) { (void)a; (void)an; (void)b; (void)bn; (void)t; }
 void pv_lx_guard_open(const uint8_t *s, size_t n) { (void)s; (void)n; }
 void pv_lx_guard_on(const uint8_t *s, size_t n) { (void)s; (void)n; }
 void pv_lx_wait_end(uint32_t p) { (void)p; }

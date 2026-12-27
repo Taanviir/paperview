@@ -9,7 +9,7 @@ pub struct Pos { pub line: u64 = 0, pub at: u64 = 0 }
 pub fn earlier(a: Pos, b: Pos) -> bool { a.line < b.line || (a.line == b.line && a.at < b.at) }
 
 /// `removed` was at `from`, and `added` is there now.
-priv struct Change { from: Pos, removed: str, added: str, caret: Pos, typing: bool, group: u64 = 0 }
+priv struct Change { from: Pos, removed: str, added: str, typing: bool, group: u64 = 0 }
 
 pub struct Editor {
     pub lines: Vec<str> = [""]
@@ -155,13 +155,11 @@ priv fn Editor.everywhere(mut e: Editor, what: |mut Editor| -> ()) {
         e.caret = all[k].1
         if e.caret == mine { main = k }
         let rows = e.lines.len()
-        let line = e.caret.line
         let (_, end) = e.span()
         what(mut e)
         // Carets further on, already done, move with what changed before them.
         let (_, now) = e.span()
         for d in 0..done.len() { done[d] = (carried(done[d].0, end, now, rows, e.lines.len()), carried(done[d].1, end, now, rows, e.lines.len())) }
-        let _ = line
         done.push((e.anchor, e.caret))
     }
     if own { e.group = 0 }
@@ -329,7 +327,6 @@ priv fn Editor.replace_one(mut e: Editor, text: str, typing: bool) {
     let (a, b) = e.span()
     if a == b && text == "" { return }
     let removed = e.between(a, b)
-    let caret = e.caret
     e.splice(a, b, text)
     e.caret = end_of(a, text)
     e.anchor = e.caret
@@ -349,7 +346,7 @@ priv fn Editor.replace_one(mut e: Editor, text: str, typing: bool) {
         let _ = e.undo.try_remove(0)
         e.saved = match e.saved { .Some(n) => if n > 0 { .Some(n - 1) } else { .None }, .None => .None }
     }
-    e.undo.push(Change { from: a, removed: removed, added: text.clone(), caret: caret, typing: typing, group: e.group })
+    e.undo.push(Change { from: a, removed: removed, added: text.clone(), typing: typing, group: e.group })
 }
 
 pub fn Editor.step_back(mut e: Editor) {

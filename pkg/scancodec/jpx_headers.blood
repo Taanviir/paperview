@@ -36,14 +36,13 @@ struct Rules {
     layers: u64 = 1
     mix: bool = false
     starts: bool = false
-    ends: bool = false
     parts: Vec<Coding>
     changes: Vec<Change>
     changes_from_tile: bool = false
 }
 
 @derive(Copy)
-struct Part { bits: u32, signed: bool, dx: u64, dy: u64 }
+struct Part { bits: u32, dx: u64, dy: u64 }
 
 /// The data of a tile part, and which one it is counted over all tiles.
 @derive(Copy)
@@ -97,7 +96,7 @@ fn stream(d: [u8], start: u64) -> Stream fails { Error } {
         if a + 3 > d.len() || d[a + 1] == 0 || d[a + 2] == 0 { fail .Malformed }
         let bits = (d[a] & 127).to_u32() + 1
         if bits > 26 { fail .Unsupported }
-        s.parts.push(Part { bits, signed: d[a] & 128 != 0, dx: d[a + 1].to_u64(), dy: d[a + 2].to_u64() })
+        s.parts.push(Part { bits, dx: d[a + 1].to_u64(), dy: d[a + 2].to_u64() })
         s.rules.parts.push(Coding {})
     }
     at += be16(d, at)
@@ -211,7 +210,6 @@ fn Rules.read(mut r: Rules, d: [u8], from: u64, to: u64, tile: bool, mut main_pa
 priv fn Rules.coding(mut r: Rules, d: [u8], a: u64, end: u64, tile: bool) fails { Error } {
     if a + 10 > end { fail .Malformed }
     r.starts = d[a] & 2 != 0
-    r.ends = d[a] & 4 != 0
     r.order = d[a + 1]
     r.layers = be16(d, a + 2)
     r.mix = d[a + 4] != 0
@@ -266,7 +264,6 @@ priv fn read_steps(mut c: Coding, d: [u8], a: u64, end: u64) fails { Error } {
 
 struct Palette {
     /// Entries for each channel, one after another, brought to 8 bits.
-    size: u64
     channels: Vec<Vec<u8>>
 }
 
@@ -382,5 +379,5 @@ priv fn palette_of(d: [u8], at: u64, end: u64) -> Option<Palette> {
             p += wide
         }
     }
-    .Some(Palette { size, channels })
+    .Some(Palette { channels })
 }

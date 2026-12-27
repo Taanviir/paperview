@@ -1,22 +1,19 @@
 // The C side of `winshell.Shell`. Text is UTF-16 and its last unit is NUL; a list is one text after
-// another, each with its NUL. Calls return 0, a Win32 error code, a failing HRESULT, or
-// PV_UNSUPPORTED. Text answers wait on the calling thread for pv_shell_answer.
+// another, each with its NUL. Calls return 0, a Win32 error code or a failing HRESULT.
+// Text answers wait on the calling thread for pv_shell_answer.
 #ifndef PV_SHELL_ABI_H
 #define PV_SHELL_ABI_H
 
 #include <stddef.h>
 #include <stdint.h>
 
-#define PV_UNSUPPORTED 0xFFFFFFFFu
-
 uint64_t pv_shell_answer_len(void);
 uint64_t pv_shell_answer(uint16_t *out, size_t cap);
 
-uint32_t pv_shell_window(uint64_t wanted, uint64_t *window);
+uint32_t pv_shell_window(uint64_t *window);
 uint32_t pv_shell_open_dialog(uint64_t owner, const uint16_t *title, size_t title_n, const uint16_t *folder, size_t folder_n, uint32_t pick_folders, uint32_t many);
 uint32_t pv_shell_save_dialog(uint64_t owner, const uint16_t *title, size_t title_n, const uint16_t *folder, size_t folder_n, const uint16_t *name, size_t name_n, const uint16_t *filter, size_t filter_n, const uint16_t *ext, size_t ext_n);
 uint32_t pv_shell_open(const uint16_t *target, size_t target_n);
-uint32_t pv_shell_open_with(uint64_t owner, const uint16_t *path, size_t path_n);
 uint32_t pv_shell_reveal(const uint16_t *path, size_t path_n);
 uint32_t pv_shell_runs(const uint16_t *path, size_t path_n);
 
@@ -77,7 +74,7 @@ uint32_t pv_shell_frame_get(int32_t *out, size_t n);
 uint32_t pv_shell_take_drops(void);
 // Three numbers each: 1 right, 2 back, 3 forward, 4 the menu key, 5 a drop, 6 F11, then x and y in pixels.
 uint32_t pv_shell_take_presses(int32_t *out, size_t n);
-uint32_t pv_shell_drag_out(uint64_t window, const uint16_t *paths, size_t paths_n, uint32_t *taken);
+uint32_t pv_shell_drag_out(uint64_t window, const uint16_t *paths, size_t paths_n);
 uint32_t pv_shell_single(const uint16_t *name, size_t name_n, const uint16_t *args, size_t args_n, uint32_t *first);
 uint32_t pv_shell_take_messages(void);
 // Downloads on a thread of its own. pv_shell_fetched: 0 nothing asked, 1 busy, 2 done, 3 failed.

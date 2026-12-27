@@ -2,7 +2,7 @@
 namespace sheet
 
 @derive(Copy)
-priv struct TableLook { hidden: bool = false, right_to_left: bool = false }
+priv struct TableLook { hidden: bool = false }
 
 @derive(Copy)
 priv struct OdsView { frozen_rows: u64 = 0, frozen_cols: u64 = 0, grid: bool = true }
@@ -86,7 +86,7 @@ priv fn read_ods_styles(mut b: Book, bytes: [u8]) {
         } else if t.named(buf, "table-row-properties") && kind == "table-row" {
             if attr_points(r, t, "row-height") is .Some(h) { b.ods.rows.insert(name.clone(), h) }
         } else if t.named(buf, "table-properties") && kind == "table" {
-            b.ods.tables.insert(name.clone(), TableLook { hidden: attr_is(r, t, "display", "false"), right_to_left: attr_is(r, t, "writing-mode", "rl-tb") })
+            b.ods.tables.insert(name.clone(), TableLook { hidden: attr_is(r, t, "display", "false") })
         } else if made is .Some(at) {
             if t.named(buf, "table-cell-properties") { read_cell_look(r, t, mut b.styles[at]) }
             else if t.named(buf, "paragraph-properties") {
@@ -130,10 +130,6 @@ priv fn read_cell_look(r: Reader, t: xml.Token, mut s: Style) {
         else if std.bytes.eq(n, "border-top") { s.top = web_border(v) } else if std.bytes.eq(n, "border-bottom") { s.bottom = web_border(v) }
         else if std.bytes.eq(n, "vertical-align") { s.down = if std.bytes.eq(v, "top") { .Top } else if std.bytes.eq(v, "middle") { .Middle } else { .Bottom } }
         else if std.bytes.eq(n, "wrap-option") { s.wrap = std.bytes.eq(v, "wrap") }
-        else if std.bytes.eq(n, "rotation-angle") {
-            let turn = digits_of(v) ?? 0
-            s.turn = if turn > 180 && turn <= 360 { turn.to_i32() - 360 } else if turn <= 180 { turn.to_i32() } else { 0 }
-        }
     }
 }
 
@@ -304,8 +300,6 @@ priv fn load_ods(mut b: Book, i: u64) -> Sheet {
                 for _ in from..to { col_styles.push(style) }
                 let shown = (attr_text(r, t, "visibility") ?? "visible") == "visible"
                 g.col_marks.push(ColMark { from: from.to_u32(), to: (to - 1).to_u32(), width: b.ods.cols.get_cloned(attr_text(r, t, "style-name") ?? ""), style: 0, hidden: !shown })
-            } else if std.bytes.eq(name, "table") {
-                g.right_to_left = (b.ods.tables.get_cloned(attr_text(r, t, "style-name") ?? "") ?? TableLook {}).right_to_left
             }
         }
         if t.kind is .StartTag { continue }
@@ -342,7 +336,7 @@ priv fn put_ods_cell(b: Book, mut g: Grid, row: u32, col: u32, c: OdsCell, mut t
     let visible = !text.is_empty() || style_shows(b.styles[c.style])
     // Programs fill the unused rest of a sheet with one long run of empty cells.
     if !visible || text.is_empty() && c.times > 256 { return }
-    if url.len() > 0 { put_link(mut g, row, col, row, col, url.clone()) }
+    if url.len() > 0 { put_link(mut g, row, col, row, col) }
     for k in 0..std.num.min(c.times, MAX_COLS - col.to_u64()) {
         if g.full { return }
         put_cell(mut g, Cell { row, col: col + k.to_u32(), text: std.text.from_utf8_lossy(text), kind: c.kind, style: c.style, value: if c.kind == .Number { c.value } else { .None } }, true)

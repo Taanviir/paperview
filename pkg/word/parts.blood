@@ -14,7 +14,6 @@ pub enum Error {
 priv const MAX_NODES: u64 = 12_000_000
 priv const MAX_DEPTH: u64 = 400
 priv const MAX_LINKS: u64 = 100_000
-priv const NO_NODE: u32 = 0
 
 /// An element, or a stretch of text (which has no name). Node 0 stands for "none".
 @derive(Copy)
@@ -35,19 +34,14 @@ pub struct Node {
 
 /// The namespaces whose local names clash.
 @derive(Copy, Eq)
-pub enum Space { Word, Math, Art, Chart, Vml, Shape, Compat, Rel, Other }
+pub enum Space { Word, Math, Vml, Compat, Other }
 
 pub struct Tree { src: Vec<u8> = [], nodes: Vec<Node> = [Node {}] }
 
 priv fn space_of(uri: [u8]) -> Space {
     if std.bytes.ends_with(uri, b"/wordprocessingml/main") || std.bytes.ends_with(uri, b"/wordprocessingml/2006/main") { return .Word }
     if std.bytes.ends_with(uri, b"/officeDocument/math") || std.bytes.ends_with(uri, b"/officeDocument/2006/math") { return .Math }
-    if std.bytes.ends_with(uri, b"/drawingml/main") || std.bytes.ends_with(uri, b"/drawingml/2006/main") { return .Art }
-    if std.bytes.ends_with(uri, b"/drawingml/chart") || std.bytes.ends_with(uri, b"/drawingml/2006/chart") { return .Chart }
     if std.bytes.ends_with(uri, b"-com:vml") { return .Vml }
-    if std.bytes.ends_with(uri, b"/wordprocessingShape") { return .Shape }
-    if std.bytes.ends_with(uri, b"/markup-compatibility/2006") { return .Compat }
-    if std.bytes.ends_with(uri, b"/officeDocument/relationships") || std.bytes.ends_with(uri, b"/officeDocument/2006/relationships") { return .Rel }
     .Other
 }
 
@@ -55,12 +49,7 @@ priv fn space_of(uri: [u8]) -> Space {
 priv fn usual_space(prefix: [u8]) -> Space {
     if std.bytes.eq(prefix, b"w") { return .Word }
     if std.bytes.eq(prefix, b"m") { return .Math }
-    if std.bytes.eq(prefix, b"a") { return .Art }
-    if std.bytes.eq(prefix, b"c") { return .Chart }
     if std.bytes.eq(prefix, b"v") { return .Vml }
-    if std.bytes.eq(prefix, b"wps") { return .Shape }
-    if std.bytes.eq(prefix, b"mc") { return .Compat }
-    if std.bytes.eq(prefix, b"r") { return .Rel }
     .Other
 }
 
@@ -255,13 +244,6 @@ pub fn Tree.raw_or(t: Tree, id: u32, name: str, absent: [u8]) -> [u8] from { t, 
 }
 
 priv fn either<T>(move a: Option<T>, move b: Option<T>) -> Option<T> { if a.is_some() { a } else { b } }
-
-/// An attribute by the name it is written with, prefix and all.
-pub fn Tree.raw_exact(t: Tree, id: u32, name: str) -> Option<str> {
-    if id == 0 { return .None }
-    let buf = t.src.view_of()
-    match attr_token(t, t.at(id)).attr_qualified(buf, name) { .Some(a) => .Some(a.value(buf)), .None => .None }
-}
 
 /// An attribute as text, or empty.
 pub fn Tree.attr(t: Tree, id: u32, name: str) -> str {

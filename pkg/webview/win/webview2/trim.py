@@ -37,7 +37,10 @@ code = (here.parent / 'webview_win.c').read_text()
 ids = {m[1]: m[0] for m in re.finditer(r'EXTERN_C __declspec\(selectany\) const IID IID_(\w+) = .*?;', text)}
 words = {w.removeprefix('IID_') for w in re.findall(r'\w+', code)}
 # webview_win.c makes some names from parts: ON(NavigationStarting, ..), SET(IsScriptEnabled, ..).
-used = lambda name: name in words or re.sub(r'^\w+?_(\d+_)?(get|put|add)_', '', name) in words
+start = {}
+for m in re.finditer(r'#define (ON|SET)\(.*\b(ICoreWebView2\w+_)##|\b(ON|SET)\((\w+), ', code):
+    if m[1]: start[m[1]] = m[2]
+    else: words.add(start[m[3]] + m[4])
 wanted = {n for n in ids if n in words or n + 'Vtbl' in words or any(re.match(n + r'_[A-Za-z]', w) for w in words)
           or re.sub('^ICoreWebView2|EventHandler$', '', n) in words and n.endswith('EventHandler')
           or n == 'ICoreWebView2FocusChangedEventHandler'}
@@ -48,15 +51,16 @@ for m in re.finditer(r'#ifndef __(\w+)_INTERFACE_DEFINED__\n(.*?)#endif \t/\* __
         c = m[2].split('#else \t/* C style interface */')[1]
         c = re.sub(r'DECLSPEC_XFGVIRT\([^)]*\)', '', c)
         c = re.sub(r'/\*.*?\*/', '', c, flags=re.S)
-        macros = [x[0] for x in re.finditer(r'#define (\w+)\(.*?\)\t\\\n.*?\n', c) if used(x[1])]
+        macros = [x[0] for x in re.finditer(r'#define (\w+)\(.*?\)\t\\\n.*?\n', c) if x[1] in words]
+        if not macros and m[1] + 'Vtbl' not in words: continue
         c = c.split('#ifdef COBJMACROS')[0]
         blocks[m[1]] = '\n'.join(line.rstrip() for line in (c + ''.join(macros)).splitlines() if line.strip())
 
 body = '\n\n'.join(ids[n] + ('\n' + blocks[n] if n in blocks else '') for n in ids if n in wanted)
-enums = [m[0] for m in re.finditer(r'typedef \s*(?:/\*.*?\*/\s*)*(?:enum|struct) (COREWEBVIEW2_\w+)\s*\{.*?\}\s*\1;', text, re.S)]
-enums += re.findall(r'(?m)^DEFINE_ENUM_FLAG_OPERATORS.*$', '')
-names = sorted(set(re.findall(r'\bICoreWebView2\w*?(?=\b)', body)) & (set(ids) | {n for n in re.findall(r'typedef interface (\w+)', text)}))
-exports = re.findall(r'(?:STDAPI|EXTERN_C HRESULT).*?;', text, re.S)
+enums = [m[0] for m in re.finditer(r'typedef \s*(?:/\*.*?\*/\s*)*(?:enum|struct) (COREWEBVIEW2_\w+)\s*\{.*?\}\s*\1;', text, re.S)
+         if words.union(re.findall(r'\w+', body)) & set(re.findall(r'COREWEBVIEW2_\w+', m[0]))]
+exports = [m[0] for m in re.finditer(r'(?:STDAPI|EXTERN_C HRESULT)\s+(?:\w+\s+)*?(\w+)\(.*?;', text, re.S) if m[1] in words]
+names = sorted(set(re.findall(r'\bICoreWebView2\w*?(?=\b)', '\n'.join([body, code, *exports]))) & (set(ids) | {n for n in re.findall(r'typedef interface (\w+)', text)}))
 notice = (sdk / 'LICENSE.txt').read_text('utf-8-sig').strip()
 out = ['/* Cut from WebView2.h of the Microsoft.Web.WebView2 package by trim.py.\n\n' + notice + '\n*/',
        '#pragma once', '#include <windows.h>', '#include <objidl.h>', '#include <oaidl.h>', '#include <EventToken.h>', '',

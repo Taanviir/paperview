@@ -5,11 +5,10 @@ pub extern service Shell {
     fn turn_arrows(on: u32) = "pv_shell_turn_arrows"
     fn answer_len() -> u64 = "pv_shell_answer_len"
     fn answer(mut out: [u16]) -> u64 = "pv_shell_answer"
-    fn window(wanted: u64, mut window: u64) -> u32 = "pv_shell_window"
+    fn window(mut window: u64) -> u32 = "pv_shell_window"
     fn open_dialog(owner: u64, title: [u16], folder: [u16], pick_folders: u32, many: u32) -> u32 = "pv_shell_open_dialog"
     fn save_dialog(owner: u64, title: [u16], folder: [u16], name: [u16], filter: [u16], ext: [u16]) -> u32 = "pv_shell_save_dialog"
     fn open(target: [u16]) -> u32 = "pv_shell_open"
-    fn open_with(owner: u64, path: [u16]) -> u32 = "pv_shell_open_with"
     fn reveal(path: [u16]) -> u32 = "pv_shell_reveal"
     fn runs(path: [u16]) -> u32 = "pv_shell_runs"
     fn reg_value(key: [u16], name: [u16], mut number: u32) -> u32 = "pv_shell_reg_value"
@@ -45,7 +44,7 @@ pub extern service Shell {
     fn frame_set(bar: [i32]) -> u32 = "pv_shell_frame_set"
     fn frame_get(mut out: [i32]) -> u32 = "pv_shell_frame_get"
     fn take_presses(mut out: [i32]) -> u32 = "pv_shell_take_presses"
-    fn drag_out(window: u64, paths: [u16], mut taken: u32) -> u32 = "pv_shell_drag_out"
+    fn drag_out(window: u64, paths: [u16]) -> u32 = "pv_shell_drag_out"
     fn single(name: [u16], args: [u16], mut first: u32) -> u32 = "pv_shell_single"
     fn take_messages() -> u32 = "pv_shell_take_messages"
     fn fetch(url: [u16], path: [u16]) -> u32 = "pv_shell_fetch"
@@ -54,14 +53,12 @@ pub extern service Shell {
     fn set_icon(window: u64, big: u32, px: u32, image: [u8]) -> u32 = "pv_shell_set_icon"
 }
 
-const UNSUPPORTED: u32 = 0xffffffff
 priv const FILE_NOT_FOUND: u32 = 2
 priv const NOT_SAME_DEVICE: u32 = 17
 priv const CANCELLED: u32 = 1223
 priv const ABORTED: u32 = 0x80004004
 priv const FIXED_DRIVE: u32 = 3
 priv const TEXT_FORMAT: u32 = 13
-priv const FILES_FORMAT: u32 = 15
 priv const PICTURE_FORMAT: u32 = 17
 
 priv const THEME: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"
@@ -70,7 +67,6 @@ priv const BIN: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\B
 priv const RULES: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer"
 
 pub fn error_of(code: u32) -> Error {
-    if code == UNSUPPORTED { return .Unsupported }
     if code == 80 || code == 183 { return .Exists }
     if code == 2 || code == 3 { return .Missing }
     if code == 5 || code == 19 || code == 32 || code == 33 { return .Denied }
@@ -100,13 +96,13 @@ priv fn first_answer() -> str needs { Shell } { last(answers()) ?? "" }
 /// The window dialogs belong to, or 0 before there is one.
 priv fn owner() -> u64 needs { Shell } {
     let w: u64 = 0
-    let _ = Shell.window(0, mut w)
+    let _ = Shell.window(mut w)
     w
 }
 
-priv fn window_of(wanted: u64) -> u64 needs { Shell } fails { Error } {
+priv fn window_of() -> u64 needs { Shell } fails { Error } {
     let w: u64 = 0
-    done(Shell.window(wanted, mut w))?
+    done(Shell.window(mut w))?
     w
 }
 
@@ -220,14 +216,8 @@ pub layer Host.Live: Host needs { Shell, Programs } {
     fn open_with_default(path: str) fails { Error } {
         let p = wide(win_path(path)?)
         let runs = Shell.runs(p)
-        if runs == UNSUPPORTED { fail .Unsupported }
         if runs != 0 || is_program(path) { fail .InvalidInput { message: "Paperview doesn't start programs." } }
         done(Shell.open(p))?
-    }
-
-    fn open_with_dialog(path: str) fails { Error } {
-        let code = Shell.open_with(owner(), wide(win_path(path)?))
-        if code != CANCELLED { done(code)? }
     }
 
     fn open_url(url: str) fails { Error } {
@@ -305,18 +295,10 @@ pub layer Host.Live: Host needs { Shell, Programs } {
         done(Shell.clip_set(TEXT_FORMAT, data))?
     }
 
-    fn set_clipboard_files(paths: [str]) fails { Error } {
-        check_count(paths.len())?
-        let full: Vec<str> = []
-        for p in paths { full.push(win_path(p)?) }
-        done(Shell.clip_set(FILES_FORMAT, drop_files(full)))?
-    }
-
     fn set_clipboard_picture(p: Picture) fails { Error } { done(Shell.clip_set(PICTURE_FORMAT, dib_v5(p)?))? }
 
     fn drives() -> Vec<str> fails { Error } {
         let mask = Shell.drives()
-        if mask == UNSUPPORTED { fail .Unsupported }
         drives_of(mask)
     }
 
@@ -346,7 +328,7 @@ pub layer Host.Live: Host needs { Shell, Programs } {
         check_count(pages)?
         let ranges = Vec.filled<u32>(64, 0)
         let used: u32 = 0
-        let code = Shell.print_start(window_of(0)?, wide(title), pages.to_u32(), mut ranges.slice_mut(0, 64), mut used)
+        let code = Shell.print_start(window_of()?, wide(title), pages.to_u32(), mut ranges.slice_mut(0, 64), mut used)
         if code == CANCELLED { return .None }
         done(code)?
         .Some(picked_pages(ranges.view_of()[0..std.num.min(used.to_u64(), 64)], pages))
@@ -365,7 +347,7 @@ pub layer Host.Live: Host needs { Shell, Programs } {
     fn warm_up() { Shell.warm_up() }
     fn hide_window() { Shell.hide() }
     fn has_reader() -> bool { Shell.reader() != 0 }
-    fn accept_drops(window: u64) fails { Error } { done(Shell.accept_drops(window_of(window)?))? }
+    fn accept_drops(window: u64) fails { Error } { done(Shell.accept_drops(window_of()?))? }
 
     fn take_drops() -> Vec<str> fails { Error } {
         done(Shell.take_drops())?
@@ -414,13 +396,11 @@ pub layer Host.Live: Host needs { Shell, Programs } {
         out
     }
 
-    fn drag_out(paths: [str]) -> bool fails { Error } {
+    fn drag_out(paths: [str]) fails { Error } {
         check_count(paths.len())?
         let full: Vec<str> = []
         for p in paths { full.push(win_path(p)?) }
-        let taken: u32 = 0
-        done(Shell.drag_out(window_of(0)?, wide_list(full), mut taken))?
-        taken != 0
+        done(Shell.drag_out(window_of()?, wide_list(full)))?
     }
 
     fn system_fonts() -> Vec<str> fails { Error } {
@@ -457,9 +437,9 @@ pub layer Host.Live: Host needs { Shell, Programs } {
         match Shell.fetched() { 0 => .None, 1 => .Busy, 2 => .Done, 3 => .Failed, code => fail error_of(code) }
     }
 
-    fn set_icon(window: u64, ico: [u8]) fails { Error } {
+    fn set_icon(ico: [u8]) fails { Error } {
         let _ = icon_image(ico, 16)?
-        let w = window_of(window)?
+        let w = window_of()?
         for big in [0u32, 1u32] {
             let px = Shell.icon_px(w, big)
             done(Shell.set_icon(w, big, px, icon_image(ico, px)?))?

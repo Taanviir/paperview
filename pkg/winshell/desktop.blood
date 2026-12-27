@@ -43,7 +43,7 @@ pub shareable extern service DeskWork {
     fn letters(bytes: [u8], page: u32, mut out: [u8]) -> u64 = "pv_lx_letters"
     fn picture_size(path: [u8], mut w: u32, mut h: u32) -> i32 = "pv_lx_picture_size"
     fn picture(path: [u8], across: u32, mut w: u32, mut h: u32) -> i32 = "pv_lx_picture"
-    fn guard(log: [u8], name: [u8], before: u32) -> i32 = "pv_lx_guard"
+    fn guard(log: [u8], name: [u8], before: u32) = "pv_lx_guard"
     fn guard_open(path: [u8]) = "pv_lx_guard_open"
     fn guard_on(path: [u8]) = "pv_lx_guard_on"
     fn wait_end(pid: u32) = "pv_lx_wait_end"
@@ -129,7 +129,6 @@ pub layer Host.Desktop: Host needs { DeskSys } {
         if code == 1 { fail .InvalidInput { message: "Paperview doesn't start programs." } }
         did(code)?
     }
-    fn open_with_dialog(path: str) fails { Error } { fail .Unsupported }
     fn open_url(url: str) fails { Error } { check_url(url)?; did(DeskSys.open(raw(url), 0))? }
     fn recycle(paths: [str]) fails { Error } {
         check_count(paths.len())?
@@ -160,7 +159,6 @@ pub layer Host.Desktop: Host needs { DeskSys } {
     }
     fn clipboard_text() -> str fails { Error } { did(DeskSys.clip_read())?; std.text.from_utf8_lossy(bytes_back()) }
     fn set_clipboard_text(text: str) fails { Error } { check_text("text", text, 4_194_304)?; did(DeskSys.clip_text(raw(text)))? }
-    fn set_clipboard_files(paths: [str]) fails { Error } { fail .Unsupported }
     fn set_clipboard_picture(p: Picture) fails { Error } {
         check_picture(p)?
         let png: Option<Vec<u8>> = try image.png_encode(image.Image { w: p.w, h: p.h, pixels: p.rgba.clone() })
@@ -215,13 +213,11 @@ pub layer Host.Desktop: Host needs { DeskSys } {
         }
         out
     }
-    fn drag_out(paths: [str]) -> bool fails { Error } {
+    fn drag_out(paths: [str]) fails { Error } {
         check_count(paths.len())?
         let full: Vec<str> = []
         for p in paths { full.push(desk_path(p)?) }
-        let taken = DeskSys.drag(list_out(full))
-        if taken < 0 { fail .NoWindow }
-        taken == 1
+        if DeskSys.drag(list_out(full)) < 0 { fail .NoWindow }
     }
     fn system_fonts() -> Vec<str> fails { Error } {
         did(DeskSys.fonts())?
@@ -236,7 +232,7 @@ pub layer Host.Desktop: Host needs { DeskSys } {
     fn take_messages() -> Vec<str> fails { Error } { did(DeskSys.messages())?; texts_in(bytes_back()) }
     fn fetch(url: str, path: str) fails { Error } { check_fetch(url)?; did(DeskSys.fetch(raw(url), raw(desk_path(path)?)))? }
     fn fetched() -> Fetch fails { Error } { match DeskSys.fetched() { 1 => .Busy, 2 => .Done, 3 => .Failed, _ => .None } }
-    fn set_icon(window: u64, ico: [u8]) fails { Error } {
+    fn set_icon(ico: [u8]) fails { Error } {
         let img: Option<image.Image> = try image.decode(icon_image(ico, 256)?.view_of(), image.Caps.default())
         let .Some(i) = img else { fail .InvalidInput { message: "That isn't an icon." } }
         did(DeskSys.icon(i.pixels, i.w))?
@@ -285,7 +281,7 @@ pub layer Pictures.Desktop: Pictures needs { DeskWork } {
 }
 
 pub layer Guard.Desktop: Guard needs { DeskWork } {
-    fn begin(log: str, name: str, before: u64) { let _ = DeskWork.guard(raw(log), raw(name), before.to_u32()) }
+    fn begin(log: str, name: str, before: u64) { DeskWork.guard(raw(log), raw(name), before.to_u32()) }
     fn opened(path: str) { DeskWork.guard_open(raw(path)) }
     fn on(path: str) { DeskWork.guard_on(raw(path)) }
     fn wait_end(pid: u32) { DeskWork.wait_end(pid) }

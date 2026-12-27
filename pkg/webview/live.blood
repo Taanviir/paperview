@@ -25,37 +25,26 @@ pub extern service Web {
 priv const UNSUPPORTED: u32 = 0xffffffff
 
 priv const RELOAD: u32 = 0
-priv const BACK: u32 = 1
-priv const FORWARD: u32 = 2
-priv const ZOOM: u32 = 3
-priv const STOP_FIND: u32 = 4
-priv const FOCUS: u32 = 5
-priv const BLUR: u32 = 6
+priv const ZOOM: u32 = 1
+priv const STOP_FIND: u32 = 2
+priv const BLUR: u32 = 3
 
-priv const S_READY: u64 = 0
-priv const S_LOADING: u64 = 1
-priv const S_FAIL: u64 = 2
-priv const S_FAIL_CODE: u64 = 3
-priv const S_ZOOM: u64 = 4
-priv const S_MATCHES: u64 = 5
-priv const S_MATCH_AT: u64 = 6
-priv const S_FOCUSED: u64 = 7
-priv const S_BACK: u64 = 8
-priv const S_FORWARD: u64 = 9
-priv const S_PDF: u64 = 10
-priv const S_PDF_CODE: u64 = 11
-priv const S_DIALOG: u64 = 12
-priv const S_CHANGED: u64 = 13
-priv const S_COUNT: u64 = 14
+priv const S_FAIL: u64 = 0
+priv const S_FAIL_CODE: u64 = 1
+priv const S_MATCHES: u64 = 2
+priv const S_MATCH_AT: u64 = 3
+priv const S_PDF: u64 = 4
+priv const S_PDF_CODE: u64 = 5
+priv const S_DIALOG: u64 = 6
+priv const S_CHANGED: u64 = 7
+priv const S_COUNT: u64 = 8
 
-priv const T_TITLE: u32 = 0
-priv const T_ADDRESS: u32 = 1
-priv const T_SITES: u32 = 2
-priv const T_LINKS: u32 = 3
-priv const T_FILES: u32 = 4
-priv const T_KEYS: u32 = 5
-priv const T_MESSAGE: u32 = 6
-priv const T_PROMPT: u32 = 7
+priv const T_SITES: u32 = 0
+priv const T_LINKS: u32 = 1
+priv const T_FILES: u32 = 2
+priv const T_KEYS: u32 = 3
+priv const T_MESSAGE: u32 = 4
+priv const T_PROMPT: u32 = 5
 
 /// What every browser is started with. WebRTC may use only a proxy, so it can't tell a site this
 /// PC's addresses, and the browser asks for nothing on its own account.
@@ -150,9 +139,8 @@ priv fn error_of(code: u32) -> Error {
         6 => .Closed
         21 => .NotReady
         1400 => .NoWindow
-        87 => .InvalidInput { message: "That can't be used here." }
-        170 => .Failed { message: "A PDF is already being written." }
-        _ => .Failed { message: reason(code) }
+        87 => .InvalidInput
+        _ => .Failed
     }
 }
 
@@ -242,8 +230,6 @@ pub layer Host.Live: Host needs { Web } {
 
     fn show_draft(handle: Handle, text: str) fails { Error } { done(Web.draft(handle.raw, std.bytes.of_str(text).view_of()))? }
     fn reload(handle: Handle) fails { Error } { done(Web.act(handle.raw, RELOAD, 0.0))? }
-    fn back(handle: Handle) fails { Error } { done(Web.act(handle.raw, BACK, 0.0))? }
-    fn forward(handle: Handle) fails { Error } { done(Web.act(handle.raw, FORWARD, 0.0))? }
     fn zoom(handle: Handle, factor: f64) fails { Error } { done(Web.act(handle.raw, ZOOM, fit_zoom(factor)))? }
 
     fn find(handle: Handle, text: str, forward: bool) fails { Error } {
@@ -252,7 +238,6 @@ pub layer Host.Live: Host needs { Web } {
     }
 
     fn stop_find(handle: Handle) fails { Error } { done(Web.act(handle.raw, STOP_FIND, 0.0))? }
-    fn focus(handle: Handle) fails { Error } { done(Web.act(handle.raw, FOCUS, 0.0))? }
     fn blur(handle: Handle) fails { Error } { done(Web.act(handle.raw, BLUR, 0.0))? }
 
     fn state(handle: Handle) -> State fails { Error } {
@@ -268,19 +253,10 @@ pub layer Host.Live: Host needs { Web } {
             })
         }
         State {
-            ready: raw[S_READY] != 0.0
-            title: text_of(handle.raw, T_TITLE)
-            address: text_of(handle.raw, T_ADDRESS)
-            loading: raw[S_LOADING] != 0.0
             failed: trouble(raw[S_FAIL].to_u32(), raw[S_FAIL_CODE].to_u32())
-            wants_internet: !sites.is_empty()
-            sites
-            zoom: raw[S_ZOOM]
+            wants: (try sites.remove(0)).ok()
             matches: std.f64.max(raw[S_MATCHES], 0.0).to_u32()
             match_at: std.f64.max(raw[S_MATCH_AT], 0.0).to_u32()
-            focused: raw[S_FOCUSED] != 0.0
-            can_go_back: raw[S_BACK] != 0.0
-            can_go_forward: raw[S_FORWARD] != 0.0
             pdf: if raw[S_PDF] == 0.0 { .None } else if raw[S_PDF] == 1.0 { .Writing } else if raw[S_PDF] == 2.0 { .Done } else { .Failed { message: pdf_trouble(raw[S_PDF_CODE].to_u32()) } }
             dialog
         }

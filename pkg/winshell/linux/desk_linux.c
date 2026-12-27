@@ -4,7 +4,6 @@
 #include "../desk_abi.h"
 
 #include <errno.h>
-#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -19,12 +18,10 @@
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
-#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/un.h>
-#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include <xcb/xcb.h>
@@ -522,7 +519,7 @@ static void on_crash(int sig) {
     raise(sig);
 }
 
-int32_t pv_lx_guard(const uint8_t *log, size_t log_n, const uint8_t *name, size_t name_n, uint32_t before) {
+void pv_lx_guard(const uint8_t *log, size_t log_n, const uint8_t *name, size_t name_n, uint32_t before) {
     static uint8_t stack[65536];
     keep(g_guard.log, sizeof g_guard.log, log, log_n);
     keep(g_guard.name, sizeof g_guard.name, name, name_n);
@@ -535,7 +532,6 @@ int32_t pv_lx_guard(const uint8_t *log, size_t log_n, const uint8_t *name, size_
     (void)sigaltstack(&st, NULL);
     struct sigaction a = { .sa_handler = on_crash, .sa_flags = SA_ONSTACK };
     for (int i = 0; i < 5; i++) (void)sigaction((int[]){ SIGSEGV, SIGABRT, SIGILL, SIGBUS, SIGFPE }[i], &a, NULL);
-    return 0;
 }
 void pv_lx_guard_open(const uint8_t *s, size_t n) { keep(g_guard.open, sizeof g_guard.open, s, n); }
 void pv_lx_guard_on(const uint8_t *s, size_t n) { keep(t_on, sizeof t_on, s, n); }
@@ -874,7 +870,7 @@ int32_t pv_lx_clip_read(void) {
 }
 int32_t pv_lx_clip_text(const uint8_t *s, size_t n) { return g.host == 0u ? -1 : blood_ui_clipboard_write(g.host, s, n) != 0u ? 0 : EIO; }
 
-// Pictures and files are held by a connection of their own, which hands them out for as long as they're the
+// Pictures are held by a connection of their own, which hands them out for as long as they're the
 // clipboard's. Anything larger than one message goes in parts.
 static struct { char kind[64]; uint8_t *data; size_t n; xcb_connection_t *c; xcb_window_t w; int wake[2]; bool up, fresh; } g_clip = { .wake = { -1, -1 } };
 typedef struct { xcb_window_t to; xcb_atom_t prop, kind; size_t at; uint8_t *data; size_t n; } Sending;
@@ -986,7 +982,7 @@ static xcb_window_t aware_under(xcb_window_t at, int16_t x, int16_t y) {
     return found;
 }
 
-// Follows the pointer until the button is let go of. 1 when another window took the files.
+// Follows the pointer until the button is let go of.
 int32_t pv_lx_drag(const uint8_t *paths, size_t n) {
     if (g.w == 0u || n == 0u) return -1;
     Buf list = { 0 };
@@ -996,7 +992,6 @@ int32_t pv_lx_drag(const uint8_t *paths, size_t n) {
     bool held = gr != NULL && gr->status == XCB_GRAB_STATUS_SUCCESS, dropped = false, takes = false;
     free(gr);
     xcb_window_t over = XCB_NONE;
-    int32_t taken = 0;
     time_t end = 0;
     while (held || dropped) {
         struct pollfd p = { .fd = xcb_get_file_descriptor(g.c), .events = POLLIN };
@@ -1032,18 +1027,14 @@ int32_t pv_lx_drag(const uint8_t *paths, size_t n) {
             } else if (type == XCB_CLIENT_MESSAGE) {
                 const xcb_client_message_event_t *m = (const xcb_client_message_event_t *)ev;
                 if (m->type == A_status && m->data.data32[0] == over) takes = (m->data.data32[1] & 1u) != 0u;
-                else if (m->type == A_finished) { taken = 1; dropped = false; }
+                else if (m->type == A_finished) dropped = false;
                 else (void)pv_lx_event(g.c, g.w, g.root, ev);
             }
             free(ev);
         }
     }
     drop(&list);
-    // The toolkit still thinks the button is down.
-    press(8, 0, 0);
-    return taken;
+    return 0;
 }
 
-#else
-#include "../desk_stub.inc"
 #endif

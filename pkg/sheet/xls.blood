@@ -199,7 +199,6 @@ priv fn xls_style(s: [u8], at: u64, looks: XlsLooks, format: u32, biff5: bool) -
     if biff5 {
         let a = u32_at(s, at + 8)
         let c = u32_at(s, at + 12)
-        out.turn = match u8_at(s, at + 7) & 3 { 1 => 255, 2 => 90, 3 => 0 - 90, _ => 0 }
         front = a & 127
         back = (a >> 7) & 127
         pattern = (a >> 16) & 63
@@ -209,7 +208,6 @@ priv fn xls_style(s: [u8], at: u64, looks: XlsLooks, format: u32, biff5: bool) -
         let a = u32_at(s, at + 10)
         let c = u32_at(s, at + 14)
         let d = u16_at(s, at + 18)
-        out.turn = turn_of(u8_at(s, at + 7))
         out.indent = (u8_at(s, at + 8) & 15).to_u32()
         lines = [a & 15, (a >> 4) & 15, (a >> 8) & 15, (a >> 12) & 15]
         inks = [(a >> 16) & 127, (a >> 23) & 127, c & 127, (c >> 7) & 127]
@@ -347,7 +345,6 @@ priv fn read_xls_sheet(mut b: Book, mut g: Grid, s: [u8], start: u64) {
             }
             0x23E => {
                 g.grid = row & 2 != 0
-                g.right_to_left = row & 0x40 != 0
                 if row & 8 == 0 {
                     g.frozen_rows = 0
                     g.frozen_cols = 0
@@ -358,7 +355,7 @@ priv fn read_xls_sheet(mut b: Book, mut g: Grid, s: [u8], start: u64) {
                 g.frozen_cols = row.to_u64()
                 g.frozen_rows = col.to_u64()
             }
-            0x1B8 => put_link(mut g, row, u16_at(s, from + 4).to_u32(), col, u16_at(s, from + 6).to_u32(), xls_link(s[from..rec.to]))
+            0x1B8 => if u32_at(s[from..rec.to], 28) & 9 != 0 { put_link(mut g, row, u16_at(s, from + 4).to_u32(), col, u16_at(s, from + 6).to_u32()) }
             _ => ()
         }
         rec = record_at(s, rec.to)
@@ -368,50 +365,3 @@ priv fn read_xls_sheet(mut b: Book, mut g: Grid, s: [u8], start: u64) {
 
 /// 15 is the look of cells nobody touched.
 priv fn xls_line_style(n: u64, count: u64) -> u32 { if n == 15 || n >= count { 0 } else { n.to_u32() } }
-
-/// Text of a link record: a length in characters, then UTF-16 ending in a zero.
-priv fn link_text(s: [u8], mut at: u64) -> str {
-    let len = u32_at(s, at) * 2
-    let from = std.num.min(at + 4, s.len())
-    let to = std.num.min(from + len, s.len())
-    at = to
-    until_zero(s[from..to])
-}
-
-priv fn until_zero(s: [u8]) -> str {
-    let end: u64 = 0
-    while end + 1 < s.len() && (s[end] != 0 || s[end + 1] != 0) { end += 2 }
-    let raw = from_utf16(s[..end], false)
-    std.text.from_utf8_lossy(raw)
-}
-
-priv fn xls_link(s: [u8]) -> str {
-    let flags = u32_at(s, 28)
-    let at: u64 = 32
-    if flags & 0x10 != 0 { let _ = link_text(s, mut at) }
-    if flags & 0x80 != 0 { let _ = link_text(s, mut at) }
-    let out = ""
-    if flags & 1 != 0 {
-        if flags & 0x100 != 0 { out = link_text(s, mut at) }
-        else if u32_at(s, at) == 0x79EA_C9E0 {
-            let len = u32_at(s, at + 16)
-            let from = std.num.min(at + 20, s.len())
-            let to = std.num.min(from + len, s.len())
-            out = until_zero(s[from..to])
-            at = to
-        } else if u32_at(s, at) == 0x303 {
-            // A file beside this one, as its short name and then its real one.
-            let len = u32_at(s, at + 18)
-            let from = std.num.min(at + 22, s.len())
-            let to = std.num.min(from + len, s.len())
-            out = std.text.from_windows_1252(s[from..if to > from { to - 1 } else { from }])
-            let extra = u32_at(s, to + 24)
-            at = std.num.min(to + 28 + extra, s.len())
-        } else { return "" }
-    }
-    if flags & 8 != 0 {
-        let place = link_text(s, mut at)
-        out = "$out#$place"
-    }
-    out
-}

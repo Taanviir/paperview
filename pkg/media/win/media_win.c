@@ -4,8 +4,6 @@
 #include <mfapi.h>
 #include <mferror.h>
 #include <mfmediaengine.h>
-#include <limits.h>
-#include <math.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
@@ -189,17 +187,6 @@ int32_t pv_media_command(uint64_t handle, uint32_t what, double value) {
     return hr;
 }
 
-static double buffered_end(IMFMediaEngine *engine) {
-    IMFMediaTimeRange *ranges = NULL;
-    double end = 0.0;
-    if (SUCCEEDED(IMFMediaEngine_GetBuffered(engine, &ranges)) && ranges) {
-        DWORD n = IMFMediaTimeRange_GetLength(ranges);
-        if (n > 0) IMFMediaTimeRange_GetEnd(ranges, n - 1, &end);
-    }
-    RELEASE(ranges);
-    return end;
-}
-
 static void read_state(player_t *p, double *out) {
     IMFMediaEngine *e = p->engine;
     DWORD w = 0, h = 0, ax = 0, ay = 0;
@@ -218,7 +205,6 @@ static void read_state(player_t *p, double *out) {
     out[PV_NATIVE_HEIGHT] = h;
     out[PV_ASPECT_X] = ax;
     out[PV_ASPECT_Y] = ay;
-    out[PV_BUFFERED] = buffered_end(e);
     if (SUCCEEDED(IMFMediaEngine_GetError(e, &error)) && error) {
         out[PV_ERROR] = IMFMediaError_GetErrorCode(error);
         out[PV_ERROR_DETAIL] = (uint32_t)IMFMediaError_GetExtendedErrorCode(error);

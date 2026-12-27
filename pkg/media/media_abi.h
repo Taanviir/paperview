@@ -20,7 +20,6 @@ enum {
     PV_NATIVE_HEIGHT,
     PV_ASPECT_X,
     PV_ASPECT_Y,
-    PV_BUFFERED,
     PV_ERROR,
     PV_ERROR_DETAIL,
     PV_FRAME_WIDTH,

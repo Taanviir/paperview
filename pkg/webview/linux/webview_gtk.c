@@ -19,13 +19,11 @@
 #define _GNU_SOURCE
 #include "../webview_abi.h"
 
-#include <X11/Xutil.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <gdk/gdkkeysyms.h>
 #include <gdk/gdkx.h>
 #include <gio/gunixinputstream.h>
-#include <gio/gunixoutputstream.h>
 #include <gtk/gtk.h>
 #include <gtk/gtkunixprint.h>
 #include <math.h>
@@ -218,19 +216,7 @@ static Page *page_of(gconstpointer web) {
 
 static void add_site(Page *p, const char *site) {
     size_t n = strlen(site);
-    if (n == 0u || n > 255u) return;
-    int count = 0;
-    glong len = 0;
-    g_autofree gunichar2 *w = g_utf8_to_utf16(site, -1, NULL, &len, NULL);
-    if (w == NULL) return;
-    for (guint i = 0u; i < p->sites->len; count++) {
-        const gunichar2 *had = &g_array_index(p->sites, gunichar2, i);
-        guint k = 0u;
-        while (had[k] != 0u) k++;
-        if ((glong)k == len && memcmp(had, w, k * 2u) == 0) return;
-        i += k + 1u;
-    }
-    if (count < 20) { put(p->sites, site); stirred = true; }
+    if (n > 0u && n <= 255u && p->sites->len == 0u) { put(p->sites, site); stirred = true; }
 }
 
 static void refuse(WebKitURISchemeRequest *r) {
@@ -692,10 +678,7 @@ uint32_t pv_web_do(uint64_t handle, uint32_t what, double value) {
     if (p->web == NULL) return 0u;
     switch (what) {
         case PV_RELOAD: p->loading = true; webkit_web_view_load_uri(p->web, p->url); return 0u;
-        case PV_BACK: webkit_web_view_go_back(p->web); return 0u;
-        case PV_FORWARD: webkit_web_view_go_forward(p->web); return 0u;
         case PV_ZOOM: webkit_web_view_set_zoom_level(p->web, value); return 0u;
-        case PV_FOCUS: if (p->visible) give_keys(p, true); return 0u;
         case PV_BLUR: give_keys(p, false); return 0u;
         case PV_STOP_FIND:
             g_clear_pointer(&p->term, g_free);
@@ -804,20 +787,14 @@ uint32_t pv_web_state(uint64_t handle, double *out, size_t out_n) {
     NEED(out != NULL && out_n == PV_STATE_COUNT);
     PAGE(p, handle);
     memset(out, 0, out_n * sizeof(double));
-    out[PV_READY] = p->ready;
-    out[PV_LOADING] = p->loading;
     out[PV_FAIL] = p->fail;
     out[PV_FAIL_CODE] = p->fail_code;
-    out[PV_ZOOM_NOW] = p->zoom;
-    out[PV_FOCUSED] = p->focused;
     out[PV_CHANGED] = p->changed;
     out[PV_PDF] = p->pdf;
     out[PV_PDF_CODE] = p->pdf_code;
     out[PV_MATCHES] = p->matches;
     out[PV_MATCH_AT] = p->match_at;
     if (p->web == NULL) return 0u;
-    out[PV_CAN_BACK] = webkit_web_view_can_go_back(p->web);
-    out[PV_CAN_FORWARD] = webkit_web_view_can_go_forward(p->web);
     if (p->dialog != NULL) switch (webkit_script_dialog_get_dialog_type(p->dialog)) {
         case WEBKIT_SCRIPT_DIALOG_ALERT: out[PV_DIALOG] = 1.0; break;
         case WEBKIT_SCRIPT_DIALOG_CONFIRM: out[PV_DIALOG] = 2.0; break;
@@ -847,8 +824,6 @@ uint64_t pv_web_text(uint64_t handle, uint32_t which, uint16_t *out, size_t out_
         return n;
     }
     const char *s = NULL;
-    if (p->web != NULL && which == PV_TITLE) s = webkit_web_view_get_title(p->web);
-    if (p->web != NULL && which == PV_ADDRESS) s = webkit_web_view_get_uri(p->web);
     if (p->dialog != NULL && which == PV_MESSAGE) s = webkit_script_dialog_get_message(p->dialog);
     if (p->dialog != NULL && which == PV_PROMPT && webkit_script_dialog_get_dialog_type(p->dialog) == WEBKIT_SCRIPT_DIALOG_PROMPT) s = webkit_script_dialog_prompt_get_default_text(p->dialog);
     glong n = 0;

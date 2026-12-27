@@ -6,8 +6,6 @@ struct Change {
     /// Forms drawn over the page, in order.
     forms: Vec<u32> = []
     notes: Vec<u32> = []
-    /// Places in the page's own list of annotations to leave out.
-    gone: Vec<u64> = []
 }
 
 struct Source {
@@ -20,8 +18,6 @@ struct Source {
     changes: Map<u64, Change> = Map.new()
     /// Every page is to be written with the turn it has now.
     turned: bool = false
-    /// Objects nothing should find any more.
-    emptied: Vec<u32> = []
 }
 
 priv const MAX_CONTENT: u64 = 268_435_456
@@ -124,7 +120,7 @@ fn Source.write_page(mut s: Source, i: u64, num: u32, parent: u32, wrap: u32) {
         if parent == 0 { skip.push("Resources") }
     }
     let notes = s.f.key(p.dict, b"Annots")
-    let marked = change.notes.len() > 0 || change.gone.len() > 0
+    let marked = change.notes.len() > 0
     if marked { skip.push("Annots") }
 
     let turned = s.turned && parent == 0
@@ -152,7 +148,6 @@ fn Source.write_page(mut s: Source, i: u64, num: u32, parent: u32, wrap: u32) {
     if marked {
         s.b.out.push_str("/Annots[")
         for k in 0..s.f.a.count(notes) {
-            if change.gone.contains(k) { continue }
             s.put(s.f.a.item(notes, k), num, gen)
             s.b.out.push(' ')
         }
@@ -208,12 +203,6 @@ fn Source.finish(mut s: Source, original: [u8]) -> Vec<u8> {
     let root = s.f.root
     if !s.whole {
         for i in list { s.write_page(i, s.page_nums[i], 0, wrap) }
-        for n in s.emptied {
-            let gen = s.gen(n)
-            s.b.start(n, gen)
-            s.b.out.push_str("null")
-            s.b.end()
-        }
         let old = s.last_trailer()
         let mark = s.b.out.len()
         let id = s.f.id
@@ -245,7 +234,7 @@ fn Source.finish(mut s: Source, original: [u8]) -> Vec<u8> {
     let sealed: u32 = match s.f.encrypt { .Ref(n) => n, _ => 0 }
     for n in 1..s.f.slots.len() {
         let num = n.to_u32()
-        if num == top || is_page.contains(num) || s.f.slots[n] is .Free || s.emptied.contains(num) { continue }
+        if num == top || is_page.contains(num) || s.f.slots[n] is .Free { continue }
         s.copy_object(num, num == sealed)
     }
     let mark = s.b.out.len()

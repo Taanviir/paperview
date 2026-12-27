@@ -78,7 +78,7 @@ pub struct PrintPage {
     h_pt: f32
 }
 
-/// `window` is an HWND, or 0 or a `ui.Window.host_handle` for the window `ui` made.
+/// `window` is a `ui.Window.host_handle`.
 pub service Host {
     /// The files or folders chosen; none when cancelled.
     fn open_dialog(title: str, folder: Option<str>, pick_folders: bool, many: bool) -> Vec<str> fails { Error }
@@ -93,7 +93,6 @@ pub service Host {
     fn reveal(path: str) fails { Error }
     /// Refuses programs, scripts and the like.
     fn open_with_default(path: str) fails { Error }
-    fn open_with_dialog(path: str) fails { Error }
     /// http, https and mailto only.
     fn open_url(url: str) fails { Error }
     /// All of them or an error; `NoBin` when any would be deleted for good instead.
@@ -107,7 +106,6 @@ pub service Host {
     /// Empty when the clipboard holds no text.
     fn clipboard_text() -> str fails { Error }
     fn set_clipboard_text(text: str) fails { Error }
-    fn set_clipboard_files(paths: [str]) fails { Error }
     fn set_clipboard_picture(p: Picture) fails { Error }
     fn drives() -> Vec<str> fails { Error }
     fn known_folder(which: Folder) -> str fails { Error }
@@ -151,8 +149,8 @@ pub service Host {
     fn frame() -> Frame fails { Error }
     /// What `ui` leaves out, since the last call. `accept_drops` starts it.
     fn take_presses() -> Vec<Press>
-    /// Drags files to another program, until the button is let go. Whether one took them.
-    fn drag_out(paths: [str]) -> bool fails { Error }
+    /// Drags files to another program, until the button is let go.
+    fn drag_out(paths: [str]) fails { Error }
     fn system_fonts() -> Vec<str> fails { Error }
     /// True for the first running copy. Otherwise that copy got `args` and its window came
     /// forward, and this one should end. Make relative paths absolute before sending them.
@@ -164,7 +162,7 @@ pub service Host {
     fn fetch(url: str, path: str) fails { Error }
     fn fetched() -> Fetch fails { Error }
     /// Sets the window's small and large icon from a .ico file.
-    fn set_icon(window: u64, ico: [u8]) fails { Error }
+    fn set_icon(ico: [u8]) fails { Error }
 }
 
 /// The window as its buttons should show it.
@@ -186,23 +184,6 @@ pub enum Fetch { None, Busy, Done, Failed }
 pub fn check_fetch(url: str) fails { Error } {
     check_text("address", url, 2048)?
     if !url.starts_with("https://") { fail .InvalidInput { message: "Only https addresses are downloaded." } }
-}
-
-/// Prints pages already drawn. False when cancelled. To draw each page only as it's needed, use
-/// `Host.print_start` and the calls after it.
-pub fn print(pages: [PrintPage], title: str) -> bool needs { Host } fails { Error } {
-    for p in pages { check_page(p)? }
-    let .Some(picked) = Host.print_start(title, pages.len())? else { return false }
-    try {
-        for i in picked { Host.print_page(pages[i])? }
-    } catch {
-        e => {
-            Host.print_end(false)?
-            fail e
-        }
-    }
-    Host.print_end(true)?
-    true
 }
 
 pub fn check_text(what: str, s: str, max: u64) fails { Error } {

@@ -72,25 +72,27 @@ test "extra restores are blanked and the rest is kept" {
     assert u.fixed.is_none() && u.text == "\nET EMC Q "
 }
 
-test "highlights and notes are listed and taken out" {
-    let file = small("/Rotate 90", "")
+test "highlights and notes are written where they were put" {
     let items: Vec<Item> = [
         .Highlight { page: 0, boxes: [Area { x: 10.0, y: 20.0, w: 50.0, h: 12.0 }, Area { x: 10.0, y: 34.0, w: 20.0, h: 12.0 }], color: svg.rgba(255, 220, 0, 255), text: "سؤال" }
-        .Note { page: 0, x: 60.0, y: 70.0, text: "line one\nline two", author: "Me" }
+        .Note { page: 0, x: 60.0, y: 70.0, text: "line one\nline two" }
     ]
-    let out = add(file, "", items, paint.Faces.new(), 1_797_500_000)?
-    let found = notes(out, "")?
-    assert found.len() == 2
-    assert found[0].kind == .Highlight && found[0].ours && found[0].text == "سؤال"
-    assert found[0].boxes.len() == 2 && (found[0].boxes[1].y - 34.0).abs() < 0.01 && (found[0].boxes[1].w - 20.0).abs() < 0.01
-    assert found[1].kind == .Note && found[1].author == "Me" && found[1].text == "line one\nline two"
-    assert (found[1].area.x - 60.0).abs() < 0.01 && (found[1].area.y - 70.0).abs() < 0.01
-    let less = remove(out, "", found[0])?
-    let left = notes(less, "")?
-    assert left.len() == 1 && left[0].kind == .Note
-    assert std.bytes.eq(less.view_of()[..out.len()], out)
-    let again = try remove(less, "", found[0])
-    assert again is .Err(e) && e == .NoSuchNote
+    let s = open(add(small("/Rotate 90", ""), "", items, paint.Faces.new(), 1_797_500_000)?, "")?
+    let shown = shown_of(s.f.pages[0])
+    let list = s.f.key(s.f.pages[0].dict, b"Annots")
+    assert s.f.a.count(list) == 2
+    // The corners of the second line's box, then of the note's icon.
+    for want in [(0u64, "Highlight", "سؤال", "QuadPoints", 8u64, 14u64, (10.0f64, 34.0f64, 30.0f64, 46.0f64)), (1, "Text", "line one\nline two", "Rect", 0, 2, (60.0, 70.0, 78.0, 88.0))] {
+        let note = s.f.at(list, want.0)
+        let (kind, said, name) = (s.f.key(note, b"Subtype"), s.f.key(note, b"Contents"), s.f.key(note, b"NM"))
+        assert s.f.a.is_name(kind, std.bytes.of_str(want.1)) && text_of(s.f.a.text(said)) == want.2 && text_of(s.f.a.text(name)).starts_with(OURS)
+        let v = s.f.nums(s.f.key(note, std.bytes.of_str(want.3)), 80_000)
+        assert v.len() == if want.0 == 0 { 16 } else { 4 }
+        let (a, b) = (page.apply(shown, v[want.4], v[want.4 + 1]), page.apply(shown, v[want.5], v[want.5 + 1]))
+        let (x0, y0, x1, y1) = want.6
+        assert (std.f64.min(a.0, b.0) - x0).abs() < 0.01 && (std.f64.min(a.1, b.1) - y0).abs() < 0.01
+        assert (std.f64.max(a.0, b.0) - x1).abs() < 0.01 && (std.f64.max(a.1, b.1) - y1).abs() < 0.01
+    }
 }
 
 test "a file without a sound index is written whole" {
@@ -104,16 +106,17 @@ test "a file without a sound index is written whole" {
 
 test "pages past the end and odd places do not trap" {
     let file = small("", "")
-    let past = try add(file, "", [.Note { page: 1, x: 0.0, y: 0.0, text: "", author: "" }], paint.Faces.new(), 0)
+    let past = try add(file, "", [.Note { page: 1, x: 0.0, y: 0.0, text: "" }], paint.Faces.new(), 0)
     assert past is .Err(e) && e == .NoSuchPage { index: 1 }
     let bad = 0.0f64 / 0.0
     let items: Vec<Item> = [
         .Picture { page: 0, x: bad, y: 0.0, w: 1.0e300, h: 0.0, picture: page.Picture { w: 9, h: 9, rgba: [1] } }
         .Text { page: 0, x: 1.0, y: bad, size: bad, text: "no face for this", color: svg.rgba(0, 0, 0, 255) }
         .Highlight { page: 0, boxes: [Area { x: bad, y: 1.0, w: 1.0, h: 1.0 }], color: svg.rgba(0, 0, 0, 0) }
-        .Note { page: 0, x: bad, y: 1.0 / 0.0, text: "", author: "" }
+        .Note { page: 0, x: bad, y: 1.0 / 0.0, text: "" }
     ]
-    assert notes(add(file, "", items, paint.Faces.new(), -5)?, "")?.len() == 0
+    let s = open(add(file, "", items, paint.Faces.new(), -5)?, "")?
+    assert s.f.key(s.f.pages[0].dict, b"Annots") is .Null
 }
 
 priv fn same_shape(a: font.Face, ga: u32, b: font.Face, gb: u32) -> bool {
@@ -128,7 +131,7 @@ test "a cut font draws the glyphs it was given" {
     for hex in [TINY_TTF, TINY_CFF, TINY_PFA] {
         let face = font.Face.parse(std.text.from_hex(hex) ?? [], 0)?
         let gids: Vec<u32> = [0]
-        let i = face.count()
+        let i = face.count
         while i > 1 {
             i -= 1
             gids.push(i)

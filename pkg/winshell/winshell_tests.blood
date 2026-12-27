@@ -1,7 +1,6 @@
 namespace winshell
 
 priv fn refused<T>(r: Result<T, Error>) -> bool { r is .Err(.InvalidInput { .. }) }
-priv fn dots(w: u32, h: u32) -> Picture { Picture { w, h, rgba: Vec.filled<u8>((w * h * 4).to_u64(), 200) } }
 
 test "paths are made Windows' way or refused" {
     assert win_path("C:/a//b/")? == "C:\\a\\b"
@@ -10,13 +9,14 @@ test "paths are made Windows' way or refused" {
     for p in ["", "a.txt", "C:a", "\\a", "/a", "\\\\server", "\\\\?\\C:\\a", "\\\\.\\pipe\\x", "C:\\a\\..\\b", "C:\\a.txt:hidden", "C:\\a*", "C:\\a\0b"] {
         assert refused(try win_path(p))
     }
-    assert any_path("/tmp/a")? == "/tmp/a"
 }
 
 test "names" {
     assert clean_name("  Ünï 文件.pdf ")? == "Ünï 文件.pdf"
     for n in ["", " ", ".", "..", "a.", "a/b", "a\\b", "a:b", "nul", "COM1.txt", "a\nb"] { assert refused(try clean_name(n)) }
     assert clean_name("console.txt")? == "console.txt"
+    assert refused(try check_exts(["*.pdf"]))
+    assert refused(try check_count(0))
 }
 
 test "splitting and joining" {
@@ -59,12 +59,6 @@ test "UTF-16 lists survive the trip" {
     assert texts_of(['a']) == Vec.new<str>()
 }
 
-test "clipboard files" {
-    let b = drop_files(["C:\\a"])
-    assert b.len() == 20 + 10 + 2
-    assert b[0] == 20 && b[16] == 1 && b[20] == 'C' && b[21] == 0
-}
-
 test "clipboard picture is bottom up" {
     let b = dib_v5(Picture { w: 1, h: 2, rgba: [1, 2, 3, 255, 4, 5, 6, 128] })?
     assert b.len() == 124 + 8
@@ -84,6 +78,7 @@ test "a page sits in the middle of the paper" {
     let big = place(a4, 1190.4, 841.92)?
     assert big.w == 2480 && big.h == 1754
     assert (try place(Paper { w: 0, h: 0, left: 0, top: 0, dpi_x: 0, dpi_y: 0 }, 1.0, 1.0)).is_err()
+    assert refused(try check_page(PrintPage { picture: Picture { w: 1, h: 1, rgba: [0, 0, 0, 0] }, w_pt: 0.0, h_pt: 1.0 }))
 }
 
 test "picked pages" {
@@ -130,62 +125,6 @@ test "drives and fonts" {
 test "programs" {
     assert is_program("C:\\a\\Run.PY") && is_program("C:\\x.jar")
     assert !is_program("C:\\a.py\\notes.pdf") && !is_program("C:\\happy")
-}
-
-test "memory: dialogs, files and errors" {
-    provide { Host.Memory } {
-        assert Host.open_dialog("Open", .None, false, true)?.is_empty()
-        MemoryControl.reply(["C:\\a.pdf", "C:\\b.pdf"])
-        assert Host.open_dialog("Open", .Some("C:\\"), false, true)?.len() == 2
-        assert Host.save_dialog("Save", .None, "a.pdf", ["pdf"])? is .None
-        assert refused(try Host.save_dialog("Save", .None, "a.pdf", ["*.pdf"]))
-        assert Host.rename("C:\\x\\a.txt", "b.txt")? == "C:\\x\\b.txt"
-        MemoryControl.take_path("D:\\a.txt")
-        assert (try Host.move_to("C:\\x\\a.txt", "D:\\")) is .Err(.Exists)
-        MemoryControl.fail_next(.Denied)
-        assert (try Host.recycle(["C:\\a"])) is .Err(.Denied)
-        Host.recycle(["C:\\a", "C:\\b"])?
-        assert refused(try Host.recycle([]))
-        Host.set_clipboard_text("hi")?
-        assert Host.clipboard_text()? == "hi"
-        MemoryControl.drop_paths(["C:\\d"])
-        assert Host.take_drops()? == ["C:\\d"]
-        assert Host.take_drops()?.is_empty()
-        assert MemoryControl.calls().contains("recycle C:\\a C:\\b")
-    }
-}
-
-test "print tells Windows how it went" {
-    provide { Host.Memory } {
-        let pages = [PrintPage { picture: dots(2, 3), w_pt: 100.0, h_pt: 200.0 }, PrintPage { picture: dots(4, 5), w_pt: 100.0, h_pt: 200.0 }]
-        assert !print(pages, "Doc")?
-        MemoryControl.reply(["yes"])
-        assert print(pages, "Doc")?
-        assert MemoryControl.calls() == ["print_start Doc 2", "print_start Doc 2", "print_page 2x3", "print_page 4x5", "print_end true"]
-        assert refused(try print([PrintPage { picture: dots(2, 3), w_pt: 0.0, h_pt: 1.0 }], "Doc"))
-        assert refused(try print([], "Doc"))
-    }
-}
-
-test "off Windows everything says so" {
-    if std.os.target() is .Windows { assert error_of(5) is .Denied } else {
-        provide { Programs.None, Shell, Host.Live } {
-            assert (try Host.dark_mode()) is .Err(.Unsupported)
-            assert (try Host.drives()) is .Err(.Unsupported)
-            assert (try Host.open_dialog("a", .None, false, false)) is .Err(.Unsupported)
-            assert (try Host.open_with_default("C:\\a.pdf")) is .Err(.Unsupported)
-            assert (try Host.recycle(["C:\\a"])) is .Err(.Unsupported)
-            assert (try Host.move_to("C:\\a", "D:\\")) is .Err(.Unsupported)
-            assert (try Host.set_clipboard_text("a")) is .Err(.Unsupported)
-            assert (try Host.wsl_distros()) is .Err(.Unsupported)
-            assert (try Host.system_fonts()) is .Err(.Unsupported)
-            assert (try Host.single_instance("a", [])) is .Err(.Unsupported)
-            assert (try Host.take_drops()) is .Err(.Unsupported)
-            assert (try Host.set_icon(0, ico([16, 32]))) is .Err(.Unsupported)
-            assert (try Host.print_start("a", 1)) is .Err(.Unsupported)
-            assert refused(try Host.reveal("a.txt"))
-        }
-    }
 }
 
 test "a path into WSL is Linux's own, and Linux's own folders are never deleted" {

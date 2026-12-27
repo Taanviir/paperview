@@ -15,7 +15,6 @@ pub enum What {
     Float(u32)
     /// Text that depends on the page: which piece, which number, and its format.
     Number { piece: u32, kind: Counted, form: u32 }
-    Bookmark(u32)
 }
 
 @derive(Copy, Eq)
@@ -53,7 +52,6 @@ pub struct Paragraph {
     label: u32 = 0
     snap: bool = true
     no_numbers: bool = false
-    listed: bool = false
     /// Tabs to the middle or end of the line whatever its width.
     end_tabs: Vec<layout.TabStop> = []
     /// The section this paragraph is the last of.
@@ -69,7 +67,7 @@ pub struct RunBorder { from: u32, to: u32, edge: Edge }
 
 pub struct Cell { props: CellProps, blocks: Vec<Block> }
 
-pub struct Row { props: RowProps, cells: Vec<Cell>, borders: Borders = Borders {}, pads: Pads = Pads {}, gap: Option<f64> = .None }
+pub struct Row { props: RowProps, cells: Vec<Cell>, borders: Borders = Borders {}, pads: Pads = Pads {} }
 
 pub struct Table {
     props: TableProps
@@ -95,7 +93,6 @@ pub struct Shelf {
     by_part: Map<str, Option<u32>> = Map.new<str, Option<u32>>()
     pixels: u64 = 0
     counters: Counters = Counters {}
-    names: Vec<str> = []
     notes: Notes = Notes {}
 }
 
@@ -247,7 +244,7 @@ priv fn read_block(src: Source, story: Story, c: u32, around: Around, mut shelf:
 /// A paragraph whose mark is hidden and that shows nothing.
 priv fn hides(story: Story, id: u32, p: Paragraph) -> bool {
     if p.ends.is_some() { return false }
-    for m in p.marks { if !(m.what is .Hint | .Bookmark(_)) { return false } }
+    for m in p.marks { if !(m.what is .Hint) { return false } }
     let mark = story.tree.path(id, "pPr/rPr")
     if story.tree.flag(mark, "vanish") != .Some(true) { return false }
     for i in 0..p.text.pieces.len() {
@@ -295,7 +292,6 @@ pub struct Builder {
     /// The formatting last used, by the source it came from, to join runs that look the same.
     last_from: u32 = 0
     last_to: u32 = 0
-    last_style: str = ""
     last_props: RunProps = RunProps {}
     last_look: layout.Style = layout.Style {}
     ready: bool = false
@@ -452,10 +448,6 @@ priv fn read_inline(src: Source, story: Story, id: u32, depth: u32, mut shelf: S
         else if t.is(c, "sdt") { read_inline(src, story, t.child(c, "sdtContent"), depth + 1, mut shelf, mut b) }
         else if t.is(c, "AlternateContent") { read_inline(src, story, t.choice(c), depth + 1, mut shelf, mut b) }
         else if is_wrapper(t, c) { read_inline(src, story, c, depth + 1, mut shelf, mut b) }
-        else if t.is(c, "bookmarkStart") {
-            shelf.names.push(t.attr(c, "name"))
-            b.mark(.Bookmark((shelf.names.len() - 1).to_u32()))
-        }
         else if t.is(c, "oMath") || t.is(c, "oMathPara") { if !muted(b) { read_math(src, t, c, 0, mut b) } }
         c = t.at(c).next
     }
@@ -739,11 +731,10 @@ priv fn add_note(src: Source, t: Tree, c: u32, end: bool, mut shelf: Shelf, mut 
 }
 
 /// A list label takes the look of the paragraph's mark, then the list's own.
-priv fn add_label(src: Source, t: Tree, ppr: u32, num: i64, level: u32, mut shelf: Shelf, mut b: Builder, mut after: After) -> bool {
+priv fn add_label(src: Source, t: Tree, ppr: u32, num: i64, level: u32, mut shelf: Shelf, mut b: Builder) -> bool {
     let .Some(at) = src.nums.level(num, level) else { return false }
     let text = shelf.counters.next(src.nums, num, level)
     let l: view Level = src.nums.levels[at]
-    after = l.after
     let p = run_props(src, t, t.child(ppr, "rPr"), b.base)
     p.underline = .None
     p.vanish = .None
@@ -791,11 +782,10 @@ priv fn read_paragraph(src: Source, story: Story, id: u32, around: Around, mut s
     let shade: Option<svg.Rgba8> = match p.shade { .Some(.Is(c)) => .Some(c), _ => .None }
     let behind: Option<svg.Rgba8> = if shade.is_some() { shade } else { around.behind }
     let b = Builder { base: move base, behind }
-    let after = After.Tab
     let bidi = p.bidi ?? false
     let listed = false
     if num != 0 {
-        listed = add_label(src, t, ppr, num, level, mut shelf, mut b, mut after)
+        listed = add_label(src, t, ppr, num, level, mut shelf, mut b)
     }
     let label = b.len.to_u32()
     read_inline(src, story, id, 0, mut shelf, mut b)
@@ -827,7 +817,6 @@ priv fn read_paragraph(src: Source, story: Story, id: u32, around: Around, mut s
         label
         snap: p.snap ?? true
         no_numbers: p.no_numbers ?? false
-        listed
         end_tabs: move b.end_tabs
         borders: move b.borders
     }
@@ -904,7 +893,6 @@ priv fn read_table(src: Source, story: Story, id: u32, around: Around, mut shelf
             let e = read_table_props(t, ex, src.theme)
             row.borders = e.borders
             row.pads = e.pads
-            row.gap = e.gap
         }
         let cells: Vec<u32> = []
         list_cells(t, rows[r], 0, mut cells)

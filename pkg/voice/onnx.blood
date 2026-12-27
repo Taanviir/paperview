@@ -23,7 +23,6 @@ struct Step {
 }
 
 struct Net {
-    names: Vec<str> = []
     values: Vec<Tensor> = []
     /// Whether a value is there from the start.
     fixed: Vec<bool> = []
@@ -75,7 +74,6 @@ priv fn Net.value(mut net: Net, mut known: Map<str, u64>, name: str) -> u64 {
     if known.lookup(name) is .Some(at) { return at }
     let at = net.values.len()
     known.insert(name.clone(), at)
-    net.names.push(name.clone())
     net.values.push(Tensor {})
     net.fixed.push(false)
     at
@@ -156,8 +154,6 @@ priv fn read_tensor(move r: proto.Reader, d: [u8], weights: [u8]) -> (str, Tenso
     let name = ""
     let kind: i64 = 0
     let sizes: Vec<i64> = []
-    let floats: Vec<f32> = []
-    let ints: Vec<i64> = []
     let raw: Vec<u8> = []
     let outside = false
     let offset: u64 = 0
@@ -166,8 +162,6 @@ priv fn read_tensor(move r: proto.Reader, d: [u8], weights: [u8]) -> (str, Tenso
         match f.number() {
             1 => r.read_repeated_int64(d, f, mut sizes)?,
             2 => kind = r.int64(d, f)?,
-            4 => r.read_repeated_float(d, f, mut floats)?,
-            5 | 7 => r.read_repeated_int64(d, f, mut ints)?,
             8 => name = r.string(d, f)?,
             9 => raw = r.bytes(d, f)?,
             13 => {
@@ -195,18 +189,14 @@ priv fn read_tensor(move r: proto.Reader, d: [u8], weights: [u8]) -> (str, Tenso
     }
     let t = Tensor { dims: move dims }
     match kind {
-        1 => if floats.len() > 0 { t.f = move floats } else { t.f = floats_of(bytes) },
+        1 => t.f = floats_of(bytes),
         7 => {
             t.kind = .Int
-            if ints.len() > 0 { t.i = move ints } else {
-                for i in 0..bytes.len() / 8 { t.i.push(std.bytes.load_u64_le(bytes, i * 8).to_i64()) }
-            }
+            for i in 0..bytes.len() / 8 { t.i.push(std.bytes.load_u64_le(bytes, i * 8).to_i64()) }
         },
         9 => {
             t.kind = .Bool
-            if ints.len() > 0 { for x in ints { t.f.push(if x != 0 { 1.0 } else { 0.0 }) } } else {
-                for b in bytes { t.f.push(if b != 0 { 1.0 } else { 0.0 }) }
-            }
+            for b in bytes { t.f.push(if b != 0 { 1.0 } else { 0.0 }) }
         },
         11 => {
             t.kind = .Double

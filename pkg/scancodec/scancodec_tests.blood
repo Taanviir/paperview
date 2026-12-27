@@ -89,23 +89,23 @@ test "drawing a bitmap off the edges keeps to the overlap" {
 }
 
 test "jpx decodes a lossless JP2 exactly" {
-    let p = jpx(JPX_WHOLE, .Full)?
+    let p = jpx(JPX_WHOLE, .Within(0xffff_ffff))?
     assert p.w == 41 && p.h == 30 && p.channels == 3 && p.color == .Rgb && !p.has_alpha
     assert hash_of(p.data) == JPX_WHOLE_HASH
 }
 
 test "jpx decodes smaller sizes" {
-    let p = jpx(JPX_WHOLE, .Halve(1))?
+    let p = jpx(JPX_WHOLE, .Cover { w: 21, h: 15 })?
     assert p.w == 21 && p.h == 15
     assert hash_of(p.data) == JPX_HALF_HASH
-    assert jpx(JPX_WHOLE, .Halve(9))?.w == 11
+    assert jpx(JPX_WHOLE, .Within(1))?.w == 11
     assert jpx(JPX_WHOLE, .Cover { w: 20, h: 15 })?.w == 21
     assert jpx(JPX_WHOLE, .Cover { w: 22, h: 15 })?.w == 41
     assert jpx(JPX_WHOLE, .Within(200))?.w == 11
 }
 
 test "jpx decodes a tiled, layered lossy codestream" {
-    let p = jpx(JPX_REAL, .Full)?
+    let p = jpx(JPX_REAL, .Within(0xffff_ffff))?
     assert p.color == .Rgb
     assert hash_of(p.data) == JPX_REAL_HASH
 }
@@ -140,7 +140,7 @@ test "every cut and four changes to every byte end without a trap" {
     o.k = 1
     assert check_damaged(FAX_2D) { d => (try fax(d, o)).is_ok() } > 100
     assert check_damaged(ANNEX_H) { d => (try jbig2(d, [], 64, 56)).is_ok() } > 100
-    assert check_damaged(JPX_REAL) { d => (try jpx(d, .Full)).is_ok() } > 100
+    assert check_damaged(JPX_REAL) { d => (try jpx(d, .Within(0xffff_ffff))).is_ok() } > 100
 }
 
 test "a fax with a megabyte of zeros at its end is read without delay" {
@@ -179,10 +179,10 @@ priv fn empty_j2k(side: u32, parts: [u8], precinct: u8, more: [u8]) -> Vec<u8> {
 test "jpx counts the samples of components it does not show" {
     let gray: Vec<u8> = std.slice.to_vec(b"\x00\x00\x00\x0fcolr\x01\x00\x00\x00\x00\x00\x11\x00\x00\x00\x00jp2c")
     gray.push_bytes(empty_j2k(10_200, [7, 255, 255, 7, 1, 1], 0xff, []))
-    assert (try jpx(gray, .Full)) is .Err(e) && e == .TooLarge
+    assert (try jpx(gray, .Within(0xffff_ffff))) is .Err(e) && e == .TooLarge
     let small: Vec<u8> = std.slice.to_vec(b"\x00\x00\x00\x0fcolr\x01\x00\x00\x00\x00\x00\x11\x00\x00\x00\x00jp2c")
     small.push_bytes(empty_j2k(510, [7, 255, 255, 7, 1, 1], 0xff, []))
-    let p = jpx(small, .Full)?
+    let p = jpx(small, .Within(0xffff_ffff))?
     assert p.w == 2 && p.h == 2 && p.channels == 1
 }
 
@@ -190,5 +190,5 @@ test "thousands of changes of progression that read nothing end" {
     let changes: Vec<u8> = std.slice.to_vec(b"\xff\x5f")
     changes.push_u16_be(2 + 7 * 4096)
     for _ in 0..4096 { changes.push_bytes(b"\x00\x00\x00\x00\x21\x00\x02") }
-    assert jpx(empty_j2k(512, [7, 1, 1], 0, changes), .Full)?.w == 512
+    assert jpx(empty_j2k(512, [7, 1, 1], 0, changes), .Within(0xffff_ffff))?.w == 512
 }

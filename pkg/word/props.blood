@@ -42,7 +42,6 @@ pub struct RunProps {
     stretch: Option<f64> = .None
     kern: Option<f64> = .None
     ligatures: Option<bool> = .None
-    language: Option<str> = .None
     east_language: Option<str> = .None
 }
 
@@ -79,7 +78,6 @@ priv fn merge_run(mut a: RunProps, b: RunProps) {
     over(mut a.stretch, b.stretch)
     over(mut a.kern, b.kern)
     over(mut a.ligatures, b.ligatures)
-    over(mut a.language, b.language)
     over(mut a.east_language, b.east_language)
 }
 
@@ -171,7 +169,6 @@ pub struct ParaProps {
     outline: Option<u32> = .None
     snap: Option<bool> = .None
     no_numbers: Option<bool> = .None
-    mirror: Option<bool> = .None
     frame: Option<Frame> = .None
 }
 
@@ -221,7 +218,6 @@ priv fn merge_para(mut a: ParaProps, b: ParaProps) {
     over(mut a.outline, b.outline)
     over(mut a.snap, b.snap)
     over(mut a.no_numbers, b.no_numbers)
-    over(mut a.mirror, b.mirror)
     over(mut a.frame, b.frame)
 }
 
@@ -325,8 +321,6 @@ priv fn read_run(t: Tree, id: u32, th: Theme) -> RunProps {
                     if t.is(c, "szCs") { p.size_cs = half_points(t, c) } else if t.is(c, "caps") { p.caps = .Some(t.on(c)) }
                     else if t.is(c, "kern") { p.kern = half_points(t, c) }
                     else if t.is(c, "lang") {
-                        let v = t.attr(c, "val")
-                        if v.len() > 0 { p.language = .Some(v) }
                         let e = t.attr(c, "eastAsia")
                         if e.len() > 0 { p.east_language = .Some(e) }
                     }
@@ -505,7 +499,6 @@ priv fn read_para(t: Tree, id: u32, th: Theme) -> ParaProps {
         else if t.is(c, "outlineLvl") { if t.int(c, "val") is .Some(v) { p.outline = .Some(std.num.clamp<i64>(v, 0, 9).to_u32()) } }
         else if t.is(c, "snapToGrid") { p.snap = .Some(t.on(c)) }
         else if t.is(c, "suppressLineNumbers") { p.no_numbers = .Some(t.on(c)) }
-        else if t.is(c, "mirrorIndents") { p.mirror = .Some(t.on(c)) }
         else if t.is(c, "framePr") { p.frame = .Some(read_frame(t, c)) }
         c = n.next
     }
@@ -609,7 +602,6 @@ pub struct TableProps {
     col_band: Option<u32> = .None
     float: Option<Frame> = .None
     float_pads: Pads = Pads {}
-    overlap: bool = true
 }
 
 priv fn read_table_props(t: Tree, id: u32, th: Theme) -> TableProps {
@@ -686,8 +678,6 @@ pub struct RowProps {
     whole: Option<bool> = .None
     before: u32 = 0
     after: u32 = 0
-    before_width: Option<Width> = .None
-    after_width: Option<Width> = .None
     align: Option<layout.Align> = .None
     gone: bool = false
     hidden: bool = false
@@ -705,8 +695,6 @@ priv fn read_row_props(t: Tree, id: u32) -> RowProps {
     p.whole = t.flag(id, "cantSplit")
     p.before = std.num.clamp<i64>(t.int(t.child(id, "gridBefore"), "val") ?? 0, 0, 63).to_u32()
     p.after = std.num.clamp<i64>(t.int(t.child(id, "gridAfter"), "val") ?? 0, 0, 63).to_u32()
-    p.before_width = read_width(t, t.child(id, "wBefore"))
-    p.after_width = read_width(t, t.child(id, "wAfter"))
     if t.raw(t.child(id, "jc"), "val") is .Some(v) { p.align = .Some(read_align(v)) }
     p.gone = t.child(id, "del") != 0
     p.hidden = t.flag(id, "hidden") ?? false

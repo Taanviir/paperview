@@ -582,10 +582,8 @@ static char *read_whole(HANDLE f, size_t *n) {
 // ---- what the page does ----
 
 static void add_site(Page *p, const wchar_t *site) {
-    size_t n = wcslen(site), count = 0u;
-    if (n == 0u || n > 255u) return;
-    for (size_t i = 0u; i < p->sites.n; i += wcslen(p->sites.s + i) + 1u, count++) if (wcscmp(p->sites.s + i, site) == 0) return;
-    if (count < 20u) text_add(&p->sites, site, n + 1u);
+    size_t n = wcslen(site);
+    if (n > 0u && n <= 255u && p->sites.n == 0u) text_add(&p->sites, site, n + 1u);
 }
 
 static HRESULT on_request(Page *p, void *sender, void *b) {
@@ -1146,10 +1144,7 @@ uint32_t pv_web_do(uint64_t handle, uint32_t what, double value) {
         case PV_RELOAD:
             p->loading = true;
             return from_hr(ICoreWebView2_28_Navigate(p->web, p->url));
-        case PV_BACK: return from_hr(ICoreWebView2_28_GoBack(p->web));
-        case PV_FORWARD: return from_hr(ICoreWebView2_28_GoForward(p->web));
         case PV_ZOOM: return from_hr(ICoreWebView2Controller_put_ZoomFactor(p->controller, value));
-        case PV_FOCUS: return p->visible ? from_hr(ICoreWebView2Controller_MoveFocus(p->controller, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)) : 0u;
         case PV_STOP_FIND:
             set_text(&p->term, NULL);
             return p->find != NULL ? from_hr(ICoreWebView2Find_Stop(p->find)) : 0u;
@@ -1252,12 +1247,8 @@ uint32_t pv_web_state(uint64_t handle, double *out, size_t out_n) {
     NEED(out != NULL && out_n == PV_STATE_COUNT);
     PAGE(p, handle);
     memset(out, 0, out_n * sizeof(double));
-    out[PV_READY] = p->ready;
-    out[PV_LOADING] = p->loading;
     out[PV_FAIL] = p->fail;
     out[PV_FAIL_CODE] = p->fail_code;
-    out[PV_ZOOM_NOW] = p->zoom;
-    out[PV_FOCUSED] = p->focused;
     out[PV_CHANGED] = p->changed;
     out[PV_PDF] = p->pdf;
     out[PV_PDF_CODE] = p->pdf_code;
@@ -1269,9 +1260,6 @@ uint32_t pv_web_state(uint64_t handle, double *out, size_t out_n) {
         out[PV_MATCHES] = n;
         out[PV_MATCH_AT] = at;
     }
-    BOOL can = FALSE;
-    if (SUCCEEDED(ICoreWebView2_28_get_CanGoBack(p->web, &can))) out[PV_CAN_BACK] = can;
-    if (SUCCEEDED(ICoreWebView2_28_get_CanGoForward(p->web, &can))) out[PV_CAN_FORWARD] = can;
     COREWEBVIEW2_SCRIPT_DIALOG_KIND kind;
     if (p->dialog != NULL && SUCCEEDED(ICoreWebView2ScriptDialogOpeningEventArgs_get_Kind(p->dialog, &kind))) out[PV_DIALOG] = 1.0 + kind;
     RECT now;
@@ -1289,14 +1277,12 @@ static Text *list_of(Page *p, uint32_t which) {
 static LPWSTR live_text(Page *p, uint32_t which) {
     LPWSTR s = NULL;
     if (p->web == NULL) return NULL;
-    if (which == PV_TITLE) (void)ICoreWebView2_28_get_DocumentTitle(p->web, &s);
-    if (which == PV_ADDRESS) (void)ICoreWebView2_28_get_Source(p->web, &s);
     if (which == PV_MESSAGE && p->dialog != NULL) (void)ICoreWebView2ScriptDialogOpeningEventArgs_get_Message(p->dialog, &s);
     if (which == PV_PROMPT && p->dialog != NULL) (void)ICoreWebView2ScriptDialogOpeningEventArgs_get_DefaultText(p->dialog, &s);
     return s;
 }
 
-// A title or question can be as long as the page likes; this much of it is plenty.
+// A question can be as long as the page likes; this much of it is plenty.
 #define LIVE_MAX 4096u
 
 uint64_t pv_web_text_len(uint64_t handle, uint32_t which) {
@@ -1322,10 +1308,4 @@ uint64_t pv_web_text(uint64_t handle, uint32_t which, uint16_t *out, size_t out_
     if (n > 0u) memcpy(out, s, n * sizeof(wchar_t));
     CoTaskMemFree(s);
     return n;
-}
-
-// For tests, which look at the page and click in it.
-void *pv_web_raw(uint64_t handle) {
-    Page *p = find_page(handle);
-    return p != NULL ? p->web : NULL;
 }

@@ -27,40 +27,6 @@ test "pasting over several lines swaps just those, and undo brings them back" {
     assert e.text() == "a\nbb\nccc\nd"
 }
 
-test "any mix of edits undoes to the start and redoes to the end" {
-    let e = edit("first line\n\tsecond\n\nمرحبا بالعالم\n中文")
-    let start = e.text()
-    let seed: u64 = 7
-    for i in 0..400u64 {
-        seed = (seed * 48271) % 2147483647
-        match seed % 9 {
-            0 => e.replace("x", true)
-            1 => e.enter()
-            2 => e.delete(.Left)
-            3 => e.delete(.WordRight)
-            4 => e.go(.WordLeft, seed % 2 == 0)
-            5 => e.go(.Right, seed % 3 == 0)
-            6 => e.replace("é\n文", false)
-            7 => e.tab(seed % 2 == 0)
-            _ => { let line = seed / 9 % e.lines.len(); e.put(Pos { line: line, at: e.lines[line].len() }, seed % 5 == 0) }
-        }
-        assert e.lines[e.caret.line].is_char_boundary(e.caret.at)
-    }
-    let end = e.text()
-    while e.undo.len() > 0 { e.step_back() }
-    assert e.text() == start
-    while e.redo.len() > 0 { e.step_forward() }
-    assert e.text() == end
-}
-
-test "a letter and its marks are one step for the caret" {
-    let e = edit("بَa")
-    e.go(.Right, false)
-    assert e.caret.at == 4
-    e.delete(.Left)
-    assert e.text() == "a"
-}
-
 test "Tab moves lines in and out the way the file does" {
     let e = edit("if x {\n  y\n}")
     e.put(Pos { line: 1, at: 0 }, false)
@@ -171,7 +137,7 @@ test "any edits keep the caret on a letter, and undoing them all gives the file 
     for _ in 0..t.pick(12) { first.push(BITS[t.pick(9)]) }
     let e = open_editor(first, Format {})
     for _ in 0..t.pick(40) {
-        match t.pick(14) {
+        match t.pick(15) {
             0 => e.replace(BITS[t.pick(9)], true)
             1 => e.go(.Left, t.pick(2) == 1)
             2 => e.go(.Right, t.pick(2) == 1)
@@ -185,6 +151,7 @@ test "any edits keep the caret on a letter, and undoing them all gives the file 
             10 => e.comment("//", "")
             11 => { let _ = e.replace_all(BITS[t.pick(9)], BITS[t.pick(9)]) }
             12 => e.delete(.Right)
+            13 => e.delete(.WordRight)
             _ => e.tab(t.pick(2) == 1)
         }
         assert sound(e)

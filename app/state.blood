@@ -23,7 +23,6 @@ pub enum Todo {
     Copy
     Tab { index: u64 }
     Save
-    Sign
     Quit
     Print
     Browse { dir: str, step: bool = false }
@@ -34,8 +33,6 @@ pub enum Todo {
     Edit
     EditClip { act: EditAct }
     EditWatch
-    EditTheirs
-    EditMine
     Settle { mine: bool, all: bool }
     Web { ask: WebAsk }
     OpenLink { url: str }
@@ -176,8 +173,6 @@ pub enum Msg {
     OnlyChanged
     EditType { text: str }
     EditWatch
-    EditTheirs
-    EditMine
     ReadAloud
     AloudGet
     AloudPause
@@ -195,7 +190,6 @@ pub enum Msg {
     Scroll { dy: f32 }
     PageTurn { down: bool }
     Edge { end: bool }
-    Quit
     Resized { w: f32, h: f32, scale: f32 }
     /// The mouse on the list and the cards, from the window's top left.
     PressAt { x: f32, y: f32, ctrl: bool, shift: bool, clicks: u32 = 1 }
@@ -510,8 +504,6 @@ pub struct State {
     /// Pages being drawn by the crew.
     pub drawing: u64 = 0
     pub side_wide: f32 = SIDE_WIDE
-    /// The sidebar's width when its edge was taken hold of.
-    pub side_from: f32 = 0.0
     pub side_scroll: f32 = 0.0
     /// How far the list or the cards were scrolled when their scrollbar was taken hold of.
     pub thumb_from: f32 = 0.0
@@ -930,8 +922,6 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .EditWatch => s.todo.push(.EditWatch)
-        .EditTheirs => s.todo.push(.EditTheirs)
-        .EditMine => s.todo.push(.EditMine)
         .ReadAloud => { if s.aloud.is_some() { s.aloud = .None } else { start_aloud(mut s) } }
         .AloudGet => { if std.mem.take(mut s.aloud) is .Some(a) { a.phase = .Getting { part: 0.0 }; s.aloud = .Some(move a) } }
         .AloudPause => { if std.mem.take(mut s.aloud) is .Some(a) { a.phase = if a.phase == .Paused { .Reading } else if a.phase == .Reading { .Paused } else { a.phase }; s.aloud = .Some(move a) } }
@@ -1428,7 +1418,6 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.over = .Leave(.Quit)
         }
         .Point { x, y, clicks } => { if clicks > 0 { s.side_focus = false }; if presenting(s) { if clicks > 0 { on(mut s, .PresentStep { forward: true }, mut cmds) }; return }; point(mut s, x, y, clicks) }
-        .Quit => s.quitting = true
         .PressAt { x, y, ctrl, shift, clicks } => press(mut s, x, y, ctrl, shift, clicks)
         .PressMove { x, y } => press_move(mut s, x, y)
         .PressUp => press_up(mut s, mut cmds)
@@ -1583,7 +1572,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.picked = .None
         }
         .Pen => { s.tool = if s.tool is .Pen { .Ready } else { .Pen }; if s.tool is .Pen && s.selected.is_some() { on(mut s, .Highlight, mut cmds) } }
-        .AskText { text } => { if take_ask(mut s) is .Some(a) { a.text = text.clone(); a.wrong = ""; s.over = .Ask(move a) } }
+        .AskText { text } => { if take_ask(mut s) is .Some(a) { a.text = text.clone(); s.over = .Ask(move a) } }
         .AskDone => {
             let .Some(a) = take_ask(mut s) else { return }
             let text = a.text.trim().clone()
@@ -2102,7 +2091,7 @@ priv fn quick_go(mut s: State, index: u64) {
 pub fn web_bars(s: State) -> f32 {
     if s.edit.is_some() { return 0.0 }
     let .Some(w) = s.web else { return 0.0 }
-    (if w.now.wants_internet && may_go_online(s) { find_h(s) } else { 0.0 }) + (if w.now.dialog.is_some() { find_h(s) } else { 0.0 })
+    (if w.now.wants.is_some() && may_go_online(s) { find_h(s) } else { 0.0 }) + (if w.now.dialog.is_some() { find_h(s) } else { 0.0 })
 }
 
 /// Where the page goes in the window's pixels. It's hidden under anything Paperview draws there,

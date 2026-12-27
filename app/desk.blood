@@ -768,12 +768,11 @@ pub fn Desk.as_pdf(mut d: Desk, mut s: State, now: i64) -> Vec<u8> needs { std.s
         let doc = page.Doc { pages: [page.Page { w: w, h: h, ops: [.Image { image: 0, m: page.scale(w, h), alpha: 1.0 }] }], images: [page.Picture { w: img.w, h: img.h, rgba: img.pixels.clone() }] }
         return pdfsave.from_pages(doc, d.faces, pdfsave.Extras { title: title })
     }
-    if d.pdf.is_some() || (d.is_away && s.what != .Slides) { return d.copy_of(mut s, now)? }
+    if d.pdf.is_some() { return d.copy_of(mut s, now)? }
     d.whole = true
     for i in 0..s.doc.pages.len() { d.ready(mut s, i) }
     d.whole = false
     let doc = s.doc.clone()
-    if d.book is .Some(b) { doc.fonts = b.fonts() }
     let places = [pdfsave.Place { id: p.0.clone(), page: p.1.to_u32(), y: p.2 } for p in s.places]
     let plain = pdfsave.from_pages(doc, d.faces, pdfsave.Extras { title: title, places: places })
     if s.stamps.is_empty() { return plain }
@@ -789,7 +788,6 @@ pub fn Desk.sheet_pages(mut d: Desk) -> page.Doc needs { std.sys.Fs } {
     if d.table is .Some(t) {
         provide { DiskFonts } { for p in paper_pages(t, mut book) { doc.pages.push(p.clone()) } }
     }
-    doc.fonts = book.fonts()
     d.book_in(move book)
     doc
 }
@@ -812,7 +810,7 @@ pub fn Desk.copy_of(mut d: Desk, mut s: State, now: i64) -> Vec<u8> needs { std.
         let e = ext_of(s.path)
         return if e == "jpg" || e == "jpeg" { image.jpeg_encode(img, 95)? } else if e == "webp" { image.webp_encode(img)? } else { image.png_encode(img)? }
     }
-    if d.pdf.is_some() || (d.is_away && s.what != .Slides) {
+    if d.pdf.is_some() {
         d.typed_fonts()
         let original = std.sys.Fs.read(s.path)?
         let none = paint.Faces.new()

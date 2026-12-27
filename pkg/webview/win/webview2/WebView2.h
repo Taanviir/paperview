@@ -50,7 +50,6 @@ typedef interface ICoreWebView2ClientCertificateCollection ICoreWebView2ClientCe
 typedef interface ICoreWebView2ClientCertificateRequestedEventArgs ICoreWebView2ClientCertificateRequestedEventArgs;
 typedef interface ICoreWebView2ClientCertificateRequestedEventHandler ICoreWebView2ClientCertificateRequestedEventHandler;
 typedef interface ICoreWebView2ContainsFullScreenElementChangedEventHandler ICoreWebView2ContainsFullScreenElementChangedEventHandler;
-typedef interface ICoreWebView2ContentLoadingEventArgs ICoreWebView2ContentLoadingEventArgs;
 typedef interface ICoreWebView2ContentLoadingEventHandler ICoreWebView2ContentLoadingEventHandler;
 typedef interface ICoreWebView2ContextMenuItem ICoreWebView2ContextMenuItem;
 typedef interface ICoreWebView2ContextMenuRequestedEventHandler ICoreWebView2ContextMenuRequestedEventHandler;
@@ -74,11 +73,7 @@ typedef interface ICoreWebView2Environment10 ICoreWebView2Environment10;
 typedef interface ICoreWebView2Environment15 ICoreWebView2Environment15;
 typedef interface ICoreWebView2Environment8 ICoreWebView2Environment8;
 typedef interface ICoreWebView2EnvironmentOptions ICoreWebView2EnvironmentOptions;
-typedef interface ICoreWebView2EnvironmentOptions2 ICoreWebView2EnvironmentOptions2;
-typedef interface ICoreWebView2EnvironmentOptions3 ICoreWebView2EnvironmentOptions3;
 typedef interface ICoreWebView2EnvironmentOptions4 ICoreWebView2EnvironmentOptions4;
-typedef interface ICoreWebView2EnvironmentOptions5 ICoreWebView2EnvironmentOptions5;
-typedef interface ICoreWebView2EnvironmentOptions6 ICoreWebView2EnvironmentOptions6;
 typedef interface ICoreWebView2ExecuteScriptCompletedHandler ICoreWebView2ExecuteScriptCompletedHandler;
 typedef interface ICoreWebView2ExecuteScriptWithResultCompletedHandler ICoreWebView2ExecuteScriptWithResultCompletedHandler;
 typedef interface ICoreWebView2FaviconChangedEventHandler ICoreWebView2FaviconChangedEventHandler;
@@ -89,15 +84,12 @@ typedef interface ICoreWebView2FindMatchCountChangedEventHandler ICoreWebView2Fi
 typedef interface ICoreWebView2FindOptions ICoreWebView2FindOptions;
 typedef interface ICoreWebView2FindStartCompletedHandler ICoreWebView2FindStartCompletedHandler;
 typedef interface ICoreWebView2FocusChangedEventHandler ICoreWebView2FocusChangedEventHandler;
-typedef interface ICoreWebView2Frame ICoreWebView2Frame;
 typedef interface ICoreWebView2FrameCreatedEventHandler ICoreWebView2FrameCreatedEventHandler;
 typedef interface ICoreWebView2FrameInfo ICoreWebView2FrameInfo;
-typedef interface ICoreWebView2FrameNavigationStartingEventHandler ICoreWebView2FrameNavigationStartingEventHandler;
 typedef interface ICoreWebView2GetFaviconCompletedHandler ICoreWebView2GetFaviconCompletedHandler;
 typedef interface ICoreWebView2GetProcessExtendedInfosCompletedHandler ICoreWebView2GetProcessExtendedInfosCompletedHandler;
 typedef interface ICoreWebView2HistoryChangedEventHandler ICoreWebView2HistoryChangedEventHandler;
 typedef interface ICoreWebView2HttpRequestHeaders ICoreWebView2HttpRequestHeaders;
-typedef interface ICoreWebView2HttpResponseHeaders ICoreWebView2HttpResponseHeaders;
 typedef interface ICoreWebView2IsDefaultDownloadDialogOpenChangedEventHandler ICoreWebView2IsDefaultDownloadDialogOpenChangedEventHandler;
 typedef interface ICoreWebView2IsDocumentPlayingAudioChangedEventHandler ICoreWebView2IsDocumentPlayingAudioChangedEventHandler;
 typedef interface ICoreWebView2IsMutedChangedEventHandler ICoreWebView2IsMutedChangedEventHandler;
@@ -164,50 +156,11 @@ enum COREWEBVIEW2_BOUNDS_MODE
         COREWEBVIEW2_BOUNDS_MODE_USE_RASTERIZATION_SCALE	= ( COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS + 1 )
     } 	COREWEBVIEW2_BOUNDS_MODE;
 typedef /* [v1_enum] */
-enum COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND
-    {
-        COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND_NORMAL	= 0,
-        COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND_FAILED	= ( COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND_NORMAL + 1 )
-    } 	COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND;
-typedef /* [v1_enum] */
-enum COREWEBVIEW2_BROWSING_DATA_KINDS
-    {
-        COREWEBVIEW2_BROWSING_DATA_KINDS_FILE_SYSTEMS	= 0x1,
-        COREWEBVIEW2_BROWSING_DATA_KINDS_INDEXED_DB	= 0x2,
-        COREWEBVIEW2_BROWSING_DATA_KINDS_LOCAL_STORAGE	= 0x4,
-        COREWEBVIEW2_BROWSING_DATA_KINDS_WEB_SQL	= 0x8,
-        COREWEBVIEW2_BROWSING_DATA_KINDS_CACHE_STORAGE	= 0x10,
-        COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_DOM_STORAGE	= 0x20,
-        COREWEBVIEW2_BROWSING_DATA_KINDS_COOKIES	= 0x40,
-        COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_SITE	= 0x80,
-        COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE	= 0x100,
-        COREWEBVIEW2_BROWSING_DATA_KINDS_DOWNLOAD_HISTORY	= 0x200,
-        COREWEBVIEW2_BROWSING_DATA_KINDS_GENERAL_AUTOFILL	= 0x400,
-        COREWEBVIEW2_BROWSING_DATA_KINDS_PASSWORD_AUTOSAVE	= 0x800,
-        COREWEBVIEW2_BROWSING_DATA_KINDS_BROWSING_HISTORY	= 0x1000,
-        COREWEBVIEW2_BROWSING_DATA_KINDS_SETTINGS	= 0x2000,
-        COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_PROFILE	= 0x4000,
-        COREWEBVIEW2_BROWSING_DATA_KINDS_SERVICE_WORKERS	= 0x8000
-    } 	COREWEBVIEW2_BROWSING_DATA_KINDS;
-typedef /* [v1_enum] */
 enum COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT
     {
         COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG	= 0,
         COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG	= ( COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG + 1 )
     } 	COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT;
-typedef /* [v1_enum] */
-enum COREWEBVIEW2_CHANNEL_SEARCH_KIND
-    {
-        COREWEBVIEW2_CHANNEL_SEARCH_KIND_MOST_STABLE	= 0,
-        COREWEBVIEW2_CHANNEL_SEARCH_KIND_LEAST_STABLE	= ( COREWEBVIEW2_CHANNEL_SEARCH_KIND_MOST_STABLE + 1 )
-    } 	COREWEBVIEW2_CHANNEL_SEARCH_KIND;
-typedef /* [v1_enum] */
-enum COREWEBVIEW2_CLIENT_CERTIFICATE_KIND
-    {
-        COREWEBVIEW2_CLIENT_CERTIFICATE_KIND_SMART_CARD	= 0,
-        COREWEBVIEW2_CLIENT_CERTIFICATE_KIND_PIN	= ( COREWEBVIEW2_CLIENT_CERTIFICATE_KIND_SMART_CARD + 1 ) ,
-        COREWEBVIEW2_CLIENT_CERTIFICATE_KIND_OTHER	= ( COREWEBVIEW2_CLIENT_CERTIFICATE_KIND_PIN + 1 )
-    } 	COREWEBVIEW2_CLIENT_CERTIFICATE_KIND;
 typedef /* [v1_enum] */
 enum COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND
     {
@@ -218,22 +171,6 @@ enum COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND
         COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU	= ( COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR + 1 )
     } 	COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND;
 typedef /* [v1_enum] */
-enum COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND
-    {
-        COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_PAGE	= 0,
-        COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_IMAGE	= ( COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_PAGE + 1 ) ,
-        COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_SELECTED_TEXT	= ( COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_IMAGE + 1 ) ,
-        COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_AUDIO	= ( COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_SELECTED_TEXT + 1 ) ,
-        COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_VIDEO	= ( COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_AUDIO + 1 )
-    } 	COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND;
-typedef /* [v1_enum] */
-enum COREWEBVIEW2_COOKIE_SAME_SITE_KIND
-    {
-        COREWEBVIEW2_COOKIE_SAME_SITE_KIND_NONE	= 0,
-        COREWEBVIEW2_COOKIE_SAME_SITE_KIND_LAX	= ( COREWEBVIEW2_COOKIE_SAME_SITE_KIND_NONE + 1 ) ,
-        COREWEBVIEW2_COOKIE_SAME_SITE_KIND_STRICT	= ( COREWEBVIEW2_COOKIE_SAME_SITE_KIND_LAX + 1 )
-    } 	COREWEBVIEW2_COOKIE_SAME_SITE_KIND;
-typedef /* [v1_enum] */
 enum COREWEBVIEW2_DEFAULT_DOWNLOAD_DIALOG_CORNER_ALIGNMENT
     {
         COREWEBVIEW2_DEFAULT_DOWNLOAD_DIALOG_CORNER_ALIGNMENT_TOP_LEFT	= 0,
@@ -242,73 +179,17 @@ enum COREWEBVIEW2_DEFAULT_DOWNLOAD_DIALOG_CORNER_ALIGNMENT
         COREWEBVIEW2_DEFAULT_DOWNLOAD_DIALOG_CORNER_ALIGNMENT_BOTTOM_RIGHT	= ( COREWEBVIEW2_DEFAULT_DOWNLOAD_DIALOG_CORNER_ALIGNMENT_BOTTOM_LEFT + 1 )
     } 	COREWEBVIEW2_DEFAULT_DOWNLOAD_DIALOG_CORNER_ALIGNMENT;
 typedef /* [v1_enum] */
-enum COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON
-    {
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NONE	= 0,
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_FAILED	= ( COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NONE + 1 ) ,
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_ACCESS_DENIED	= ( COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_FAILED + 1 ) ,
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_NO_SPACE	= ( COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_ACCESS_DENIED + 1 ) ,
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_NAME_TOO_LONG	= ( COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_NO_SPACE + 1 ) ,
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_TOO_LARGE	= ( COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_NAME_TOO_LONG + 1 ) ,
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_MALICIOUS	= ( COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_TOO_LARGE + 1 ) ,
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_TRANSIENT_ERROR	= ( COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_MALICIOUS + 1 ) ,
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_BLOCKED_BY_POLICY	= ( COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_TRANSIENT_ERROR + 1 ) ,
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_SECURITY_CHECK_FAILED	= ( COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_BLOCKED_BY_POLICY + 1 ) ,
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_TOO_SHORT	= ( COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_SECURITY_CHECK_FAILED + 1 ) ,
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_HASH_MISMATCH	= ( COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_TOO_SHORT + 1 ) ,
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_FAILED	= ( COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_HASH_MISMATCH + 1 ) ,
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_TIMEOUT	= ( COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_FAILED + 1 ) ,
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_DISCONNECTED	= ( COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_TIMEOUT + 1 ) ,
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_SERVER_DOWN	= ( COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_DISCONNECTED + 1 ) ,
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_INVALID_REQUEST	= ( COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_SERVER_DOWN + 1 ) ,
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_FAILED	= ( COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_INVALID_REQUEST + 1 ) ,
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_NO_RANGE	= ( COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_FAILED + 1 ) ,
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_BAD_CONTENT	= ( COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_NO_RANGE + 1 ) ,
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_UNAUTHORIZED	= ( COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_BAD_CONTENT + 1 ) ,
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_CERTIFICATE_PROBLEM	= ( COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_UNAUTHORIZED + 1 ) ,
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_FORBIDDEN	= ( COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_CERTIFICATE_PROBLEM + 1 ) ,
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_UNEXPECTED_RESPONSE	= ( COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_FORBIDDEN + 1 ) ,
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_CONTENT_LENGTH_MISMATCH	= ( COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_UNEXPECTED_RESPONSE + 1 ) ,
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_CROSS_ORIGIN_REDIRECT	= ( COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_CONTENT_LENGTH_MISMATCH + 1 ) ,
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED	= ( COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_CROSS_ORIGIN_REDIRECT + 1 ) ,
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_SHUTDOWN	= ( COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED + 1 ) ,
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED	= ( COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_SHUTDOWN + 1 ) ,
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_DOWNLOAD_PROCESS_CRASHED	= ( COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED + 1 )
-    } 	COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON;
-typedef /* [v1_enum] */
-enum COREWEBVIEW2_DOWNLOAD_STATE
-    {
-        COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS	= 0,
-        COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED	= ( COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS + 1 ) ,
-        COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED	= ( COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED + 1 )
-    } 	COREWEBVIEW2_DOWNLOAD_STATE;
-typedef /* [v1_enum] */
 enum COREWEBVIEW2_FAVICON_IMAGE_FORMAT
     {
         COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG	= 0,
         COREWEBVIEW2_FAVICON_IMAGE_FORMAT_JPEG	= ( COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG + 1 )
     } 	COREWEBVIEW2_FAVICON_IMAGE_FORMAT;
 typedef /* [v1_enum] */
-enum COREWEBVIEW2_FILE_SYSTEM_HANDLE_KIND
-    {
-        COREWEBVIEW2_FILE_SYSTEM_HANDLE_KIND_FILE	= 0,
-        COREWEBVIEW2_FILE_SYSTEM_HANDLE_KIND_DIRECTORY	= ( COREWEBVIEW2_FILE_SYSTEM_HANDLE_KIND_FILE + 1 )
-    } 	COREWEBVIEW2_FILE_SYSTEM_HANDLE_KIND;
-typedef /* [v1_enum] */
 enum COREWEBVIEW2_FILE_SYSTEM_HANDLE_PERMISSION
     {
         COREWEBVIEW2_FILE_SYSTEM_HANDLE_PERMISSION_READ_ONLY	= 0,
         COREWEBVIEW2_FILE_SYSTEM_HANDLE_PERMISSION_READ_WRITE	= ( COREWEBVIEW2_FILE_SYSTEM_HANDLE_PERMISSION_READ_ONLY + 1 )
     } 	COREWEBVIEW2_FILE_SYSTEM_HANDLE_PERMISSION;
-typedef /* [v1_enum] */
-enum COREWEBVIEW2_FRAME_KIND
-    {
-        COREWEBVIEW2_FRAME_KIND_UNKNOWN	= 0,
-        COREWEBVIEW2_FRAME_KIND_MAIN_FRAME	= ( COREWEBVIEW2_FRAME_KIND_UNKNOWN + 1 ) ,
-        COREWEBVIEW2_FRAME_KIND_IFRAME	= ( COREWEBVIEW2_FRAME_KIND_MAIN_FRAME + 1 ) ,
-        COREWEBVIEW2_FRAME_KIND_EMBED	= ( COREWEBVIEW2_FRAME_KIND_IFRAME + 1 ) ,
-        COREWEBVIEW2_FRAME_KIND_OBJECT	= ( COREWEBVIEW2_FRAME_KIND_EMBED + 1 )
-    } 	COREWEBVIEW2_FRAME_KIND;
 typedef /* [v1_enum] */
 enum COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND
     {
@@ -331,63 +212,12 @@ enum COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL
         COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW	= ( COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL + 1 )
     } 	COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL;
 typedef /* [v1_enum] */
-enum COREWEBVIEW2_MOUSE_EVENT_KIND
-    {
-        COREWEBVIEW2_MOUSE_EVENT_KIND_HORIZONTAL_WHEEL	= 526,
-        COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_DOUBLE_CLICK	= 515,
-        COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_DOWN	= 513,
-        COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_UP	= 514,
-        COREWEBVIEW2_MOUSE_EVENT_KIND_LEAVE	= 675,
-        COREWEBVIEW2_MOUSE_EVENT_KIND_MIDDLE_BUTTON_DOUBLE_CLICK	= 521,
-        COREWEBVIEW2_MOUSE_EVENT_KIND_MIDDLE_BUTTON_DOWN	= 519,
-        COREWEBVIEW2_MOUSE_EVENT_KIND_MIDDLE_BUTTON_UP	= 520,
-        COREWEBVIEW2_MOUSE_EVENT_KIND_MOVE	= 512,
-        COREWEBVIEW2_MOUSE_EVENT_KIND_RIGHT_BUTTON_DOUBLE_CLICK	= 518,
-        COREWEBVIEW2_MOUSE_EVENT_KIND_RIGHT_BUTTON_DOWN	= 516,
-        COREWEBVIEW2_MOUSE_EVENT_KIND_RIGHT_BUTTON_UP	= 517,
-        COREWEBVIEW2_MOUSE_EVENT_KIND_WHEEL	= 522,
-        COREWEBVIEW2_MOUSE_EVENT_KIND_X_BUTTON_DOUBLE_CLICK	= 525,
-        COREWEBVIEW2_MOUSE_EVENT_KIND_X_BUTTON_DOWN	= 523,
-        COREWEBVIEW2_MOUSE_EVENT_KIND_X_BUTTON_UP	= 524,
-        COREWEBVIEW2_MOUSE_EVENT_KIND_NON_CLIENT_RIGHT_BUTTON_DOWN	= 164,
-        COREWEBVIEW2_MOUSE_EVENT_KIND_NON_CLIENT_RIGHT_BUTTON_UP	= 165
-    } 	COREWEBVIEW2_MOUSE_EVENT_KIND;
-typedef /* [v1_enum] */
-enum COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS
-    {
-        COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_NONE	= 0,
-        COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_LEFT_BUTTON	= 0x1,
-        COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_RIGHT_BUTTON	= 0x2,
-        COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_SHIFT	= 0x4,
-        COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_CONTROL	= 0x8,
-        COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_MIDDLE_BUTTON	= 0x10,
-        COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_X_BUTTON1	= 0x20,
-        COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_X_BUTTON2	= 0x40
-    } 	COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS;
-typedef /* [v1_enum] */
 enum COREWEBVIEW2_MOVE_FOCUS_REASON
     {
         COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC	= 0,
         COREWEBVIEW2_MOVE_FOCUS_REASON_NEXT	= ( COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC + 1 ) ,
         COREWEBVIEW2_MOVE_FOCUS_REASON_PREVIOUS	= ( COREWEBVIEW2_MOVE_FOCUS_REASON_NEXT + 1 )
     } 	COREWEBVIEW2_MOVE_FOCUS_REASON;
-typedef /* [v1_enum] */
-enum COREWEBVIEW2_NAVIGATION_KIND
-    {
-        COREWEBVIEW2_NAVIGATION_KIND_RELOAD	= 0,
-        COREWEBVIEW2_NAVIGATION_KIND_BACK_OR_FORWARD	= ( COREWEBVIEW2_NAVIGATION_KIND_RELOAD + 1 ) ,
-        COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT	= ( COREWEBVIEW2_NAVIGATION_KIND_BACK_OR_FORWARD + 1 )
-    } 	COREWEBVIEW2_NAVIGATION_KIND;
-typedef /* [v1_enum] */
-enum COREWEBVIEW2_NON_CLIENT_REGION_KIND
-    {
-        COREWEBVIEW2_NON_CLIENT_REGION_KIND_NOWHERE	= 0,
-        COREWEBVIEW2_NON_CLIENT_REGION_KIND_CLIENT	= 1,
-        COREWEBVIEW2_NON_CLIENT_REGION_KIND_CAPTION	= 2,
-        COREWEBVIEW2_NON_CLIENT_REGION_KIND_MINIMIZE	= 8,
-        COREWEBVIEW2_NON_CLIENT_REGION_KIND_MAXIMIZE	= 9,
-        COREWEBVIEW2_NON_CLIENT_REGION_KIND_CLOSE	= 20
-    } 	COREWEBVIEW2_NON_CLIENT_REGION_KIND;
 typedef /* [v1_enum] */
 enum COREWEBVIEW2_PDF_TOOLBAR_ITEMS
     {
@@ -434,69 +264,11 @@ enum COREWEBVIEW2_PERMISSION_STATE
         COREWEBVIEW2_PERMISSION_STATE_DENY	= ( COREWEBVIEW2_PERMISSION_STATE_ALLOW + 1 )
     } 	COREWEBVIEW2_PERMISSION_STATE;
 typedef /* [v1_enum] */
-enum COREWEBVIEW2_POINTER_EVENT_KIND
-    {
-        COREWEBVIEW2_POINTER_EVENT_KIND_ACTIVATE	= 587,
-        COREWEBVIEW2_POINTER_EVENT_KIND_DOWN	= 582,
-        COREWEBVIEW2_POINTER_EVENT_KIND_ENTER	= 585,
-        COREWEBVIEW2_POINTER_EVENT_KIND_LEAVE	= 586,
-        COREWEBVIEW2_POINTER_EVENT_KIND_UP	= 583,
-        COREWEBVIEW2_POINTER_EVENT_KIND_UPDATE	= 581
-    } 	COREWEBVIEW2_POINTER_EVENT_KIND;
-typedef /* [v1_enum] */
-enum COREWEBVIEW2_PREFERRED_COLOR_SCHEME
-    {
-        COREWEBVIEW2_PREFERRED_COLOR_SCHEME_AUTO	= 0,
-        COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT	= ( COREWEBVIEW2_PREFERRED_COLOR_SCHEME_AUTO + 1 ) ,
-        COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK	= ( COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT + 1 )
-    } 	COREWEBVIEW2_PREFERRED_COLOR_SCHEME;
-typedef /* [v1_enum] */
-enum COREWEBVIEW2_PRINT_COLLATION
-    {
-        COREWEBVIEW2_PRINT_COLLATION_DEFAULT	= 0,
-        COREWEBVIEW2_PRINT_COLLATION_COLLATED	= ( COREWEBVIEW2_PRINT_COLLATION_DEFAULT + 1 ) ,
-        COREWEBVIEW2_PRINT_COLLATION_UNCOLLATED	= ( COREWEBVIEW2_PRINT_COLLATION_COLLATED + 1 )
-    } 	COREWEBVIEW2_PRINT_COLLATION;
-typedef /* [v1_enum] */
-enum COREWEBVIEW2_PRINT_COLOR_MODE
-    {
-        COREWEBVIEW2_PRINT_COLOR_MODE_DEFAULT	= 0,
-        COREWEBVIEW2_PRINT_COLOR_MODE_COLOR	= ( COREWEBVIEW2_PRINT_COLOR_MODE_DEFAULT + 1 ) ,
-        COREWEBVIEW2_PRINT_COLOR_MODE_GRAYSCALE	= ( COREWEBVIEW2_PRINT_COLOR_MODE_COLOR + 1 )
-    } 	COREWEBVIEW2_PRINT_COLOR_MODE;
-typedef /* [v1_enum] */
 enum COREWEBVIEW2_PRINT_DIALOG_KIND
     {
         COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER	= 0,
         COREWEBVIEW2_PRINT_DIALOG_KIND_SYSTEM	= ( COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER + 1 )
     } 	COREWEBVIEW2_PRINT_DIALOG_KIND;
-typedef /* [v1_enum] */
-enum COREWEBVIEW2_PRINT_DUPLEX
-    {
-        COREWEBVIEW2_PRINT_DUPLEX_DEFAULT	= 0,
-        COREWEBVIEW2_PRINT_DUPLEX_ONE_SIDED	= ( COREWEBVIEW2_PRINT_DUPLEX_DEFAULT + 1 ) ,
-        COREWEBVIEW2_PRINT_DUPLEX_TWO_SIDED_LONG_EDGE	= ( COREWEBVIEW2_PRINT_DUPLEX_ONE_SIDED + 1 ) ,
-        COREWEBVIEW2_PRINT_DUPLEX_TWO_SIDED_SHORT_EDGE	= ( COREWEBVIEW2_PRINT_DUPLEX_TWO_SIDED_LONG_EDGE + 1 )
-    } 	COREWEBVIEW2_PRINT_DUPLEX;
-typedef /* [v1_enum] */
-enum COREWEBVIEW2_PRINT_MEDIA_SIZE
-    {
-        COREWEBVIEW2_PRINT_MEDIA_SIZE_DEFAULT	= 0,
-        COREWEBVIEW2_PRINT_MEDIA_SIZE_CUSTOM	= ( COREWEBVIEW2_PRINT_MEDIA_SIZE_DEFAULT + 1 )
-    } 	COREWEBVIEW2_PRINT_MEDIA_SIZE;
-typedef /* [v1_enum] */
-enum COREWEBVIEW2_PRINT_ORIENTATION
-    {
-        COREWEBVIEW2_PRINT_ORIENTATION_PORTRAIT	= 0,
-        COREWEBVIEW2_PRINT_ORIENTATION_LANDSCAPE	= ( COREWEBVIEW2_PRINT_ORIENTATION_PORTRAIT + 1 )
-    } 	COREWEBVIEW2_PRINT_ORIENTATION;
-typedef /* [v1_enum] */
-enum COREWEBVIEW2_PRINT_STATUS
-    {
-        COREWEBVIEW2_PRINT_STATUS_SUCCEEDED	= 0,
-        COREWEBVIEW2_PRINT_STATUS_PRINTER_UNAVAILABLE	= ( COREWEBVIEW2_PRINT_STATUS_SUCCEEDED + 1 ) ,
-        COREWEBVIEW2_PRINT_STATUS_OTHER_ERROR	= ( COREWEBVIEW2_PRINT_STATUS_PRINTER_UNAVAILABLE + 1 )
-    } 	COREWEBVIEW2_PRINT_STATUS;
 typedef /* [v1_enum] */
 enum COREWEBVIEW2_PROCESS_FAILED_KIND
     {
@@ -512,20 +284,6 @@ enum COREWEBVIEW2_PROCESS_FAILED_KIND
         COREWEBVIEW2_PROCESS_FAILED_KIND_UNKNOWN_PROCESS_EXITED	= ( COREWEBVIEW2_PROCESS_FAILED_KIND_PPAPI_BROKER_PROCESS_EXITED + 1 )
     } 	COREWEBVIEW2_PROCESS_FAILED_KIND;
 typedef /* [v1_enum] */
-enum COREWEBVIEW2_PROCESS_FAILED_REASON
-    {
-        COREWEBVIEW2_PROCESS_FAILED_REASON_UNEXPECTED	= 0,
-        COREWEBVIEW2_PROCESS_FAILED_REASON_UNRESPONSIVE	= ( COREWEBVIEW2_PROCESS_FAILED_REASON_UNEXPECTED + 1 ) ,
-        COREWEBVIEW2_PROCESS_FAILED_REASON_TERMINATED	= ( COREWEBVIEW2_PROCESS_FAILED_REASON_UNRESPONSIVE + 1 ) ,
-        COREWEBVIEW2_PROCESS_FAILED_REASON_CRASHED	= ( COREWEBVIEW2_PROCESS_FAILED_REASON_TERMINATED + 1 ) ,
-        COREWEBVIEW2_PROCESS_FAILED_REASON_LAUNCH_FAILED	= ( COREWEBVIEW2_PROCESS_FAILED_REASON_CRASHED + 1 ) ,
-        COREWEBVIEW2_PROCESS_FAILED_REASON_OUT_OF_MEMORY	= ( COREWEBVIEW2_PROCESS_FAILED_REASON_LAUNCH_FAILED + 1 ) ,
-        COREWEBVIEW2_PROCESS_FAILED_REASON_PROFILE_DELETED	= ( COREWEBVIEW2_PROCESS_FAILED_REASON_OUT_OF_MEMORY + 1 ) ,
-        COREWEBVIEW2_PROCESS_FAILED_REASON_NORMAL_EXIT	= ( COREWEBVIEW2_PROCESS_FAILED_REASON_PROFILE_DELETED + 1 ) ,
-        COREWEBVIEW2_PROCESS_FAILED_REASON_ABNORMAL_EXIT	= ( COREWEBVIEW2_PROCESS_FAILED_REASON_NORMAL_EXIT + 1 ) ,
-        COREWEBVIEW2_PROCESS_FAILED_REASON_INTEGRITY_FAILURE	= ( COREWEBVIEW2_PROCESS_FAILED_REASON_ABNORMAL_EXIT + 1 )
-    } 	COREWEBVIEW2_PROCESS_FAILED_REASON;
-typedef /* [v1_enum] */
 enum COREWEBVIEW2_PROCESS_KIND
     {
         COREWEBVIEW2_PROCESS_KIND_BROWSER	= 0,
@@ -537,15 +295,6 @@ enum COREWEBVIEW2_PROCESS_KIND
         COREWEBVIEW2_PROCESS_KIND_PPAPI_BROKER	= ( COREWEBVIEW2_PROCESS_KIND_PPAPI_PLUGIN + 1 )
     } 	COREWEBVIEW2_PROCESS_KIND;
 typedef /* [v1_enum] */
-enum COREWEBVIEW2_RELEASE_CHANNELS
-    {
-        COREWEBVIEW2_RELEASE_CHANNELS_NONE	= 0,
-        COREWEBVIEW2_RELEASE_CHANNELS_STABLE	= 0x1,
-        COREWEBVIEW2_RELEASE_CHANNELS_BETA	= 0x2,
-        COREWEBVIEW2_RELEASE_CHANNELS_DEV	= 0x4,
-        COREWEBVIEW2_RELEASE_CHANNELS_CANARY	= 0x8
-    } 	COREWEBVIEW2_RELEASE_CHANNELS;
-typedef /* [v1_enum] */
 enum COREWEBVIEW2_SAVE_AS_KIND
     {
         COREWEBVIEW2_SAVE_AS_KIND_DEFAULT	= 0,
@@ -553,15 +302,6 @@ enum COREWEBVIEW2_SAVE_AS_KIND
         COREWEBVIEW2_SAVE_AS_KIND_SINGLE_FILE	= ( COREWEBVIEW2_SAVE_AS_KIND_HTML_ONLY + 1 ) ,
         COREWEBVIEW2_SAVE_AS_KIND_COMPLETE	= ( COREWEBVIEW2_SAVE_AS_KIND_SINGLE_FILE + 1 )
     } 	COREWEBVIEW2_SAVE_AS_KIND;
-typedef /* [v1_enum] */
-enum COREWEBVIEW2_SAVE_AS_UI_RESULT
-    {
-        COREWEBVIEW2_SAVE_AS_UI_RESULT_SUCCESS	= 0,
-        COREWEBVIEW2_SAVE_AS_UI_RESULT_INVALID_PATH	= ( COREWEBVIEW2_SAVE_AS_UI_RESULT_SUCCESS + 1 ) ,
-        COREWEBVIEW2_SAVE_AS_UI_RESULT_FILE_ALREADY_EXISTS	= ( COREWEBVIEW2_SAVE_AS_UI_RESULT_INVALID_PATH + 1 ) ,
-        COREWEBVIEW2_SAVE_AS_UI_RESULT_KIND_NOT_SUPPORTED	= ( COREWEBVIEW2_SAVE_AS_UI_RESULT_FILE_ALREADY_EXISTS + 1 ) ,
-        COREWEBVIEW2_SAVE_AS_UI_RESULT_CANCELLED	= ( COREWEBVIEW2_SAVE_AS_UI_RESULT_KIND_NOT_SUPPORTED + 1 )
-    } 	COREWEBVIEW2_SAVE_AS_UI_RESULT;
 typedef /* [v1_enum] */
 enum COREWEBVIEW2_SCRIPT_DIALOG_KIND
     {
@@ -571,39 +311,11 @@ enum COREWEBVIEW2_SCRIPT_DIALOG_KIND
         COREWEBVIEW2_SCRIPT_DIALOG_KIND_BEFOREUNLOAD	= ( COREWEBVIEW2_SCRIPT_DIALOG_KIND_PROMPT + 1 )
     } 	COREWEBVIEW2_SCRIPT_DIALOG_KIND;
 typedef /* [v1_enum] */
-enum COREWEBVIEW2_SCROLLBAR_STYLE
-    {
-        COREWEBVIEW2_SCROLLBAR_STYLE_DEFAULT	= 0,
-        COREWEBVIEW2_SCROLLBAR_STYLE_FLUENT_OVERLAY	= ( COREWEBVIEW2_SCROLLBAR_STYLE_DEFAULT + 1 )
-    } 	COREWEBVIEW2_SCROLLBAR_STYLE;
-typedef /* [v1_enum] */
-enum COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION
-    {
-        COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW	= 0,
-        COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL	= ( COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW + 1 ) ,
-        COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_DEFAULT	= ( COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL + 1 )
-    } 	COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION;
-typedef /* [v1_enum] */
 enum COREWEBVIEW2_SHARED_BUFFER_ACCESS
     {
         COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_ONLY	= 0,
         COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_WRITE	= ( COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_ONLY + 1 )
     } 	COREWEBVIEW2_SHARED_BUFFER_ACCESS;
-typedef /* [v1_enum] */
-enum COREWEBVIEW2_TEXT_DIRECTION_KIND
-    {
-        COREWEBVIEW2_TEXT_DIRECTION_KIND_DEFAULT	= 0,
-        COREWEBVIEW2_TEXT_DIRECTION_KIND_LEFT_TO_RIGHT	= ( COREWEBVIEW2_TEXT_DIRECTION_KIND_DEFAULT + 1 ) ,
-        COREWEBVIEW2_TEXT_DIRECTION_KIND_RIGHT_TO_LEFT	= ( COREWEBVIEW2_TEXT_DIRECTION_KIND_LEFT_TO_RIGHT + 1 )
-    } 	COREWEBVIEW2_TEXT_DIRECTION_KIND;
-typedef /* [v1_enum] */
-enum COREWEBVIEW2_TRACKING_PREVENTION_LEVEL
-    {
-        COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE	= 0,
-        COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BASIC	= ( COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE + 1 ) ,
-        COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED	= ( COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BASIC + 1 ) ,
-        COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT	= ( COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED + 1 )
-    } 	COREWEBVIEW2_TRACKING_PREVENTION_LEVEL;
 typedef /* [v1_enum] */
 enum COREWEBVIEW2_WEB_ERROR_STATUS
     {
@@ -887,394 +599,40 @@ EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2 = {0x76eceacb,0x0462,
     {
         CONST_VTBL struct ICoreWebView2Vtbl *lpVtbl;
     };
-#define ICoreWebView2_add_NavigationStarting(This,eventHandler,token)	\
-    ( (This)->lpVtbl -> add_NavigationStarting(This,eventHandler,token) )
-#define ICoreWebView2_add_ContentLoading(This,eventHandler,token)	\
-    ( (This)->lpVtbl -> add_ContentLoading(This,eventHandler,token) )
-#define ICoreWebView2_add_NavigationCompleted(This,eventHandler,token)	\
-    ( (This)->lpVtbl -> add_NavigationCompleted(This,eventHandler,token) )
-#define ICoreWebView2_add_FrameNavigationStarting(This,eventHandler,token)	\
-    ( (This)->lpVtbl -> add_FrameNavigationStarting(This,eventHandler,token) )
-#define ICoreWebView2_add_ScriptDialogOpening(This,eventHandler,token)	\
-    ( (This)->lpVtbl -> add_ScriptDialogOpening(This,eventHandler,token) )
-#define ICoreWebView2_add_PermissionRequested(This,eventHandler,token)	\
-    ( (This)->lpVtbl -> add_PermissionRequested(This,eventHandler,token) )
-#define ICoreWebView2_add_ProcessFailed(This,eventHandler,token)	\
-    ( (This)->lpVtbl -> add_ProcessFailed(This,eventHandler,token) )
 #define ICoreWebView2_get_BrowserProcessId(This,value)	\
     ( (This)->lpVtbl -> get_BrowserProcessId(This,value) )
-#define ICoreWebView2_add_NewWindowRequested(This,eventHandler,token)	\
-    ( (This)->lpVtbl -> add_NewWindowRequested(This,eventHandler,token) )
-#define ICoreWebView2_add_WebResourceRequested(This,eventHandler,token)	\
-    ( (This)->lpVtbl -> add_WebResourceRequested(This,eventHandler,token) )
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2ContentLoadingEventHandler = {0x364471e7,0xf2be,0x4910,{0xbd,0xba,0xd7,0x20,0x77,0xd5,0x1c,0x4b}};
-    typedef struct ICoreWebView2ContentLoadingEventHandlerVtbl
-    {
-        BEGIN_INTERFACE
-        HRESULT ( STDMETHODCALLTYPE *QueryInterface )(
-            ICoreWebView2ContentLoadingEventHandler * This,
-             REFIID riid,
-            _COM_Outptr_  void **ppvObject);
-        ULONG ( STDMETHODCALLTYPE *AddRef )(
-            ICoreWebView2ContentLoadingEventHandler * This);
-        ULONG ( STDMETHODCALLTYPE *Release )(
-            ICoreWebView2ContentLoadingEventHandler * This);
-        HRESULT ( STDMETHODCALLTYPE *Invoke )(
-            ICoreWebView2ContentLoadingEventHandler * This,
-             ICoreWebView2 *sender,
-             ICoreWebView2ContentLoadingEventArgs *args);
-        END_INTERFACE
-    } ICoreWebView2ContentLoadingEventHandlerVtbl;
-    interface ICoreWebView2ContentLoadingEventHandler
-    {
-        CONST_VTBL struct ICoreWebView2ContentLoadingEventHandlerVtbl *lpVtbl;
-    };
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2NavigationCompletedEventHandler = {0xd33a35bf,0x1c49,0x4f98,{0x93,0xab,0x00,0x6e,0x05,0x33,0xfe,0x1c}};
-    typedef struct ICoreWebView2NavigationCompletedEventHandlerVtbl
-    {
-        BEGIN_INTERFACE
-        HRESULT ( STDMETHODCALLTYPE *QueryInterface )(
-            ICoreWebView2NavigationCompletedEventHandler * This,
-             REFIID riid,
-            _COM_Outptr_  void **ppvObject);
-        ULONG ( STDMETHODCALLTYPE *AddRef )(
-            ICoreWebView2NavigationCompletedEventHandler * This);
-        ULONG ( STDMETHODCALLTYPE *Release )(
-            ICoreWebView2NavigationCompletedEventHandler * This);
-        HRESULT ( STDMETHODCALLTYPE *Invoke )(
-            ICoreWebView2NavigationCompletedEventHandler * This,
-             ICoreWebView2 *sender,
-             ICoreWebView2NavigationCompletedEventArgs *args);
-        END_INTERFACE
-    } ICoreWebView2NavigationCompletedEventHandlerVtbl;
-    interface ICoreWebView2NavigationCompletedEventHandler
-    {
-        CONST_VTBL struct ICoreWebView2NavigationCompletedEventHandlerVtbl *lpVtbl;
-    };
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2NavigationStartingEventHandler = {0x9adbe429,0xf36d,0x432b,{0x9d,0xdc,0xf8,0x88,0x1f,0xbd,0x76,0xe3}};
-    typedef struct ICoreWebView2NavigationStartingEventHandlerVtbl
-    {
-        BEGIN_INTERFACE
-        HRESULT ( STDMETHODCALLTYPE *QueryInterface )(
-            ICoreWebView2NavigationStartingEventHandler * This,
-             REFIID riid,
-            _COM_Outptr_  void **ppvObject);
-        ULONG ( STDMETHODCALLTYPE *AddRef )(
-            ICoreWebView2NavigationStartingEventHandler * This);
-        ULONG ( STDMETHODCALLTYPE *Release )(
-            ICoreWebView2NavigationStartingEventHandler * This);
-        HRESULT ( STDMETHODCALLTYPE *Invoke )(
-            ICoreWebView2NavigationStartingEventHandler * This,
-             ICoreWebView2 *sender,
-             ICoreWebView2NavigationStartingEventArgs *args);
-        END_INTERFACE
-    } ICoreWebView2NavigationStartingEventHandlerVtbl;
-    interface ICoreWebView2NavigationStartingEventHandler
-    {
-        CONST_VTBL struct ICoreWebView2NavigationStartingEventHandlerVtbl *lpVtbl;
-    };
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2NewWindowRequestedEventHandler = {0xd4c185fe,0xc81c,0x4989,{0x97,0xaf,0x2d,0x3f,0xa7,0xab,0x56,0x51}};
-    typedef struct ICoreWebView2NewWindowRequestedEventHandlerVtbl
-    {
-        BEGIN_INTERFACE
-        HRESULT ( STDMETHODCALLTYPE *QueryInterface )(
-            ICoreWebView2NewWindowRequestedEventHandler * This,
-             REFIID riid,
-            _COM_Outptr_  void **ppvObject);
-        ULONG ( STDMETHODCALLTYPE *AddRef )(
-            ICoreWebView2NewWindowRequestedEventHandler * This);
-        ULONG ( STDMETHODCALLTYPE *Release )(
-            ICoreWebView2NewWindowRequestedEventHandler * This);
-        HRESULT ( STDMETHODCALLTYPE *Invoke )(
-            ICoreWebView2NewWindowRequestedEventHandler * This,
-             ICoreWebView2 *sender,
-             ICoreWebView2NewWindowRequestedEventArgs *args);
-        END_INTERFACE
-    } ICoreWebView2NewWindowRequestedEventHandlerVtbl;
-    interface ICoreWebView2NewWindowRequestedEventHandler
-    {
-        CONST_VTBL struct ICoreWebView2NewWindowRequestedEventHandlerVtbl *lpVtbl;
-    };
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2PermissionRequestedEventHandler = {0x15e1c6a3,0xc72a,0x4df3,{0x91,0xd7,0xd0,0x97,0xfb,0xec,0x6b,0xfd}};
-    typedef struct ICoreWebView2PermissionRequestedEventHandlerVtbl
-    {
-        BEGIN_INTERFACE
-        HRESULT ( STDMETHODCALLTYPE *QueryInterface )(
-            ICoreWebView2PermissionRequestedEventHandler * This,
-             REFIID riid,
-            _COM_Outptr_  void **ppvObject);
-        ULONG ( STDMETHODCALLTYPE *AddRef )(
-            ICoreWebView2PermissionRequestedEventHandler * This);
-        ULONG ( STDMETHODCALLTYPE *Release )(
-            ICoreWebView2PermissionRequestedEventHandler * This);
-        HRESULT ( STDMETHODCALLTYPE *Invoke )(
-            ICoreWebView2PermissionRequestedEventHandler * This,
-             ICoreWebView2 *sender,
-             ICoreWebView2PermissionRequestedEventArgs *args);
-        END_INTERFACE
-    } ICoreWebView2PermissionRequestedEventHandlerVtbl;
-    interface ICoreWebView2PermissionRequestedEventHandler
-    {
-        CONST_VTBL struct ICoreWebView2PermissionRequestedEventHandlerVtbl *lpVtbl;
-    };
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2ProcessFailedEventHandler = {0x79e0aea4,0x990b,0x42d9,{0xaa,0x1d,0x0f,0xcc,0x2e,0x5b,0xc7,0xf1}};
-    typedef struct ICoreWebView2ProcessFailedEventHandlerVtbl
-    {
-        BEGIN_INTERFACE
-        HRESULT ( STDMETHODCALLTYPE *QueryInterface )(
-            ICoreWebView2ProcessFailedEventHandler * This,
-             REFIID riid,
-            _COM_Outptr_  void **ppvObject);
-        ULONG ( STDMETHODCALLTYPE *AddRef )(
-            ICoreWebView2ProcessFailedEventHandler * This);
-        ULONG ( STDMETHODCALLTYPE *Release )(
-            ICoreWebView2ProcessFailedEventHandler * This);
-        HRESULT ( STDMETHODCALLTYPE *Invoke )(
-            ICoreWebView2ProcessFailedEventHandler * This,
-             ICoreWebView2 *sender,
-             ICoreWebView2ProcessFailedEventArgs *args);
-        END_INTERFACE
-    } ICoreWebView2ProcessFailedEventHandlerVtbl;
-    interface ICoreWebView2ProcessFailedEventHandler
-    {
-        CONST_VTBL struct ICoreWebView2ProcessFailedEventHandlerVtbl *lpVtbl;
-    };
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2ScriptDialogOpeningEventHandler = {0xef381bf9,0xafa8,0x4e37,{0x91,0xc4,0x8a,0xc4,0x85,0x24,0xbd,0xfb}};
-    typedef struct ICoreWebView2ScriptDialogOpeningEventHandlerVtbl
-    {
-        BEGIN_INTERFACE
-        HRESULT ( STDMETHODCALLTYPE *QueryInterface )(
-            ICoreWebView2ScriptDialogOpeningEventHandler * This,
-             REFIID riid,
-            _COM_Outptr_  void **ppvObject);
-        ULONG ( STDMETHODCALLTYPE *AddRef )(
-            ICoreWebView2ScriptDialogOpeningEventHandler * This);
-        ULONG ( STDMETHODCALLTYPE *Release )(
-            ICoreWebView2ScriptDialogOpeningEventHandler * This);
-        HRESULT ( STDMETHODCALLTYPE *Invoke )(
-            ICoreWebView2ScriptDialogOpeningEventHandler * This,
-             ICoreWebView2 *sender,
-             ICoreWebView2ScriptDialogOpeningEventArgs *args);
-        END_INTERFACE
-    } ICoreWebView2ScriptDialogOpeningEventHandlerVtbl;
-    interface ICoreWebView2ScriptDialogOpeningEventHandler
-    {
-        CONST_VTBL struct ICoreWebView2ScriptDialogOpeningEventHandlerVtbl *lpVtbl;
-    };
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2WebResourceRequestedEventHandler = {0xab00b74c,0x15f1,0x4646,{0x80,0xe8,0xe7,0x63,0x41,0xd2,0x5d,0x71}};
-    typedef struct ICoreWebView2WebResourceRequestedEventHandlerVtbl
-    {
-        BEGIN_INTERFACE
-        HRESULT ( STDMETHODCALLTYPE *QueryInterface )(
-            ICoreWebView2WebResourceRequestedEventHandler * This,
-             REFIID riid,
-            _COM_Outptr_  void **ppvObject);
-        ULONG ( STDMETHODCALLTYPE *AddRef )(
-            ICoreWebView2WebResourceRequestedEventHandler * This);
-        ULONG ( STDMETHODCALLTYPE *Release )(
-            ICoreWebView2WebResourceRequestedEventHandler * This);
-        HRESULT ( STDMETHODCALLTYPE *Invoke )(
-            ICoreWebView2WebResourceRequestedEventHandler * This,
-             ICoreWebView2 *sender,
-             ICoreWebView2WebResourceRequestedEventArgs *args);
-        END_INTERFACE
-    } ICoreWebView2WebResourceRequestedEventHandlerVtbl;
-    interface ICoreWebView2WebResourceRequestedEventHandler
-    {
-        CONST_VTBL struct ICoreWebView2WebResourceRequestedEventHandlerVtbl *lpVtbl;
-    };
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler = {0xb99369f3,0x9b11,0x47b5,{0xbc,0x6f,0x8e,0x78,0x95,0xfc,0xea,0x17}};
-    typedef struct ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandlerVtbl
-    {
-        BEGIN_INTERFACE
-        HRESULT ( STDMETHODCALLTYPE *QueryInterface )(
-            ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler * This,
-             REFIID riid,
-            _COM_Outptr_  void **ppvObject);
-        ULONG ( STDMETHODCALLTYPE *AddRef )(
-            ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler * This);
-        ULONG ( STDMETHODCALLTYPE *Release )(
-            ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler * This);
-        HRESULT ( STDMETHODCALLTYPE *Invoke )(
-            ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler * This,
-             HRESULT errorCode,
-             LPCWSTR result);
-        END_INTERFACE
-    } ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandlerVtbl;
-    interface ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler
-    {
-        CONST_VTBL struct ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandlerVtbl *lpVtbl;
-    };
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2CallDevToolsProtocolMethodCompletedHandler = {0x5c4889f0,0x5ef6,0x4c5a,{0x95,0x2c,0xd8,0xf1,0xb9,0x2d,0x05,0x74}};
-    typedef struct ICoreWebView2CallDevToolsProtocolMethodCompletedHandlerVtbl
-    {
-        BEGIN_INTERFACE
-        HRESULT ( STDMETHODCALLTYPE *QueryInterface )(
-            ICoreWebView2CallDevToolsProtocolMethodCompletedHandler * This,
-             REFIID riid,
-            _COM_Outptr_  void **ppvObject);
-        ULONG ( STDMETHODCALLTYPE *AddRef )(
-            ICoreWebView2CallDevToolsProtocolMethodCompletedHandler * This);
-        ULONG ( STDMETHODCALLTYPE *Release )(
-            ICoreWebView2CallDevToolsProtocolMethodCompletedHandler * This);
-        HRESULT ( STDMETHODCALLTYPE *Invoke )(
-            ICoreWebView2CallDevToolsProtocolMethodCompletedHandler * This,
-             HRESULT errorCode,
-             LPCWSTR result);
-        END_INTERFACE
-    } ICoreWebView2CallDevToolsProtocolMethodCompletedHandlerVtbl;
-    interface ICoreWebView2CallDevToolsProtocolMethodCompletedHandler
-    {
-        CONST_VTBL struct ICoreWebView2CallDevToolsProtocolMethodCompletedHandlerVtbl *lpVtbl;
-    };
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2DownloadStartingEventHandler = {0xefedc989,0xc396,0x41ca,{0x83,0xf7,0x07,0xf8,0x45,0xa5,0x57,0x24}};
-    typedef struct ICoreWebView2DownloadStartingEventHandlerVtbl
-    {
-        BEGIN_INTERFACE
-        HRESULT ( STDMETHODCALLTYPE *QueryInterface )(
-            ICoreWebView2DownloadStartingEventHandler * This,
-             REFIID riid,
-            _COM_Outptr_  void **ppvObject);
-        ULONG ( STDMETHODCALLTYPE *AddRef )(
-            ICoreWebView2DownloadStartingEventHandler * This);
-        ULONG ( STDMETHODCALLTYPE *Release )(
-            ICoreWebView2DownloadStartingEventHandler * This);
-        HRESULT ( STDMETHODCALLTYPE *Invoke )(
-            ICoreWebView2DownloadStartingEventHandler * This,
-             ICoreWebView2 *sender,
-             ICoreWebView2DownloadStartingEventArgs *args);
-        END_INTERFACE
-    } ICoreWebView2DownloadStartingEventHandlerVtbl;
-    interface ICoreWebView2DownloadStartingEventHandler
-    {
-        CONST_VTBL struct ICoreWebView2DownloadStartingEventHandlerVtbl *lpVtbl;
-    };
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2ClientCertificateRequestedEventHandler = {0xd7175ba2,0xbcc3,0x11eb,{0x85,0x29,0x02,0x42,0xac,0x13,0x00,0x03}};
-    typedef struct ICoreWebView2ClientCertificateRequestedEventHandlerVtbl
-    {
-        BEGIN_INTERFACE
-        HRESULT ( STDMETHODCALLTYPE *QueryInterface )(
-            ICoreWebView2ClientCertificateRequestedEventHandler * This,
-             REFIID riid,
-            _COM_Outptr_  void **ppvObject);
-        ULONG ( STDMETHODCALLTYPE *AddRef )(
-            ICoreWebView2ClientCertificateRequestedEventHandler * This);
-        ULONG ( STDMETHODCALLTYPE *Release )(
-            ICoreWebView2ClientCertificateRequestedEventHandler * This);
-        HRESULT ( STDMETHODCALLTYPE *Invoke )(
-            ICoreWebView2ClientCertificateRequestedEventHandler * This,
-             ICoreWebView2 *sender,
-             ICoreWebView2ClientCertificateRequestedEventArgs *args);
-        END_INTERFACE
-    } ICoreWebView2ClientCertificateRequestedEventHandlerVtbl;
-    interface ICoreWebView2ClientCertificateRequestedEventHandler
-    {
-        CONST_VTBL struct ICoreWebView2ClientCertificateRequestedEventHandlerVtbl *lpVtbl;
-    };
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2BasicAuthenticationRequestedEventHandler = {0x58b4d6c2,0x18d4,0x497e,{0xb3,0x9b,0x9a,0x96,0x53,0x3f,0xa2,0x78}};
-    typedef struct ICoreWebView2BasicAuthenticationRequestedEventHandlerVtbl
-    {
-        BEGIN_INTERFACE
-        HRESULT ( STDMETHODCALLTYPE *QueryInterface )(
-            ICoreWebView2BasicAuthenticationRequestedEventHandler * This,
-             REFIID riid,
-            _COM_Outptr_  void **ppvObject);
-        ULONG ( STDMETHODCALLTYPE *AddRef )(
-            ICoreWebView2BasicAuthenticationRequestedEventHandler * This);
-        ULONG ( STDMETHODCALLTYPE *Release )(
-            ICoreWebView2BasicAuthenticationRequestedEventHandler * This);
-        HRESULT ( STDMETHODCALLTYPE *Invoke )(
-            ICoreWebView2BasicAuthenticationRequestedEventHandler * This,
-             ICoreWebView2 *sender,
-             ICoreWebView2BasicAuthenticationRequestedEventArgs *args);
-        END_INTERFACE
-    } ICoreWebView2BasicAuthenticationRequestedEventHandlerVtbl;
-    interface ICoreWebView2BasicAuthenticationRequestedEventHandler
-    {
-        CONST_VTBL struct ICoreWebView2BasicAuthenticationRequestedEventHandlerVtbl *lpVtbl;
-    };
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2LaunchingExternalUriSchemeEventHandler = {0x74f712e0,0x8165,0x43a9,{0xa1,0x3f,0x0c,0xce,0x59,0x7e,0x75,0xdf}};
-    typedef struct ICoreWebView2LaunchingExternalUriSchemeEventHandlerVtbl
-    {
-        BEGIN_INTERFACE
-        HRESULT ( STDMETHODCALLTYPE *QueryInterface )(
-            ICoreWebView2LaunchingExternalUriSchemeEventHandler * This,
-             REFIID riid,
-            _COM_Outptr_  void **ppvObject);
-        ULONG ( STDMETHODCALLTYPE *AddRef )(
-            ICoreWebView2LaunchingExternalUriSchemeEventHandler * This);
-        ULONG ( STDMETHODCALLTYPE *Release )(
-            ICoreWebView2LaunchingExternalUriSchemeEventHandler * This);
-        HRESULT ( STDMETHODCALLTYPE *Invoke )(
-            ICoreWebView2LaunchingExternalUriSchemeEventHandler * This,
-             ICoreWebView2 *sender,
-             ICoreWebView2LaunchingExternalUriSchemeEventArgs *args);
-        END_INTERFACE
-    } ICoreWebView2LaunchingExternalUriSchemeEventHandlerVtbl;
-    interface ICoreWebView2LaunchingExternalUriSchemeEventHandler
-    {
-        CONST_VTBL struct ICoreWebView2LaunchingExternalUriSchemeEventHandlerVtbl *lpVtbl;
-    };
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2SaveAsUIShowingEventHandler = {0x6baa177e,0x3a2e,0x5ccf,{0x9a,0x13,0xfa,0xd6,0x76,0xcd,0x05,0x22}};
-    typedef struct ICoreWebView2SaveAsUIShowingEventHandlerVtbl
-    {
-        BEGIN_INTERFACE
-        HRESULT ( STDMETHODCALLTYPE *QueryInterface )(
-            ICoreWebView2SaveAsUIShowingEventHandler * This,
-             REFIID riid,
-            _COM_Outptr_  void **ppvObject);
-        ULONG ( STDMETHODCALLTYPE *AddRef )(
-            ICoreWebView2SaveAsUIShowingEventHandler * This);
-        ULONG ( STDMETHODCALLTYPE *Release )(
-            ICoreWebView2SaveAsUIShowingEventHandler * This);
-        HRESULT ( STDMETHODCALLTYPE *Invoke )(
-            ICoreWebView2SaveAsUIShowingEventHandler * This,
-             ICoreWebView2 *sender,
-             ICoreWebView2SaveAsUIShowingEventArgs *args);
-        END_INTERFACE
-    } ICoreWebView2SaveAsUIShowingEventHandlerVtbl;
-    interface ICoreWebView2SaveAsUIShowingEventHandler
-    {
-        CONST_VTBL struct ICoreWebView2SaveAsUIShowingEventHandlerVtbl *lpVtbl;
-    };
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2ScreenCaptureStartingEventHandler = {0xe24ff05a,0x1db5,0x59d9,{0x89,0xf3,0x3c,0x86,0x42,0x68,0xdb,0x4a}};
-    typedef struct ICoreWebView2ScreenCaptureStartingEventHandlerVtbl
-    {
-        BEGIN_INTERFACE
-        HRESULT ( STDMETHODCALLTYPE *QueryInterface )(
-            ICoreWebView2ScreenCaptureStartingEventHandler * This,
-             REFIID riid,
-            _COM_Outptr_  void **ppvObject);
-        ULONG ( STDMETHODCALLTYPE *AddRef )(
-            ICoreWebView2ScreenCaptureStartingEventHandler * This);
-        ULONG ( STDMETHODCALLTYPE *Release )(
-            ICoreWebView2ScreenCaptureStartingEventHandler * This);
-        HRESULT ( STDMETHODCALLTYPE *Invoke )(
-            ICoreWebView2ScreenCaptureStartingEventHandler * This,
-             ICoreWebView2 *sender,
-             ICoreWebView2ScreenCaptureStartingEventArgs *args);
-        END_INTERFACE
-    } ICoreWebView2ScreenCaptureStartingEventHandlerVtbl;
-    interface ICoreWebView2ScreenCaptureStartingEventHandler
-    {
-        CONST_VTBL struct ICoreWebView2ScreenCaptureStartingEventHandlerVtbl *lpVtbl;
-    };
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2_28 = {0x62e50381,0x5bf5,0x51a8,{0xaa,0xe0,0xf2,0x0a,0x3a,0x9c,0x8a,0x90}};
     typedef struct ICoreWebView2_28Vtbl
@@ -1748,8 +1106,6 @@ EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2_28 = {0x62e50381,0x5b
     };
 #define ICoreWebView2_28_get_Settings(This,settings)	\
     ( (This)->lpVtbl -> get_Settings(This,settings) )
-#define ICoreWebView2_28_get_Source(This,uri)	\
-    ( (This)->lpVtbl -> get_Source(This,uri) )
 #define ICoreWebView2_28_Navigate(This,uri)	\
     ( (This)->lpVtbl -> Navigate(This,uri) )
 #define ICoreWebView2_28_add_NavigationStarting(This,eventHandler,token)	\
@@ -1770,20 +1126,10 @@ EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2_28 = {0x62e50381,0x5b
     ( (This)->lpVtbl -> AddScriptToExecuteOnDocumentCreated(This,javaScript,handler) )
 #define ICoreWebView2_28_CallDevToolsProtocolMethod(This,methodName,parametersAsJson,handler)	\
     ( (This)->lpVtbl -> CallDevToolsProtocolMethod(This,methodName,parametersAsJson,handler) )
-#define ICoreWebView2_28_get_CanGoBack(This,canGoBack)	\
-    ( (This)->lpVtbl -> get_CanGoBack(This,canGoBack) )
-#define ICoreWebView2_28_get_CanGoForward(This,canGoForward)	\
-    ( (This)->lpVtbl -> get_CanGoForward(This,canGoForward) )
-#define ICoreWebView2_28_GoBack(This)	\
-    ( (This)->lpVtbl -> GoBack(This) )
-#define ICoreWebView2_28_GoForward(This)	\
-    ( (This)->lpVtbl -> GoForward(This) )
 #define ICoreWebView2_28_Stop(This)	\
     ( (This)->lpVtbl -> Stop(This) )
 #define ICoreWebView2_28_add_NewWindowRequested(This,eventHandler,token)	\
     ( (This)->lpVtbl -> add_NewWindowRequested(This,eventHandler,token) )
-#define ICoreWebView2_28_get_DocumentTitle(This,title)	\
-    ( (This)->lpVtbl -> get_DocumentTitle(This,title) )
 #define ICoreWebView2_28_add_WebResourceRequested(This,eventHandler,token)	\
     ( (This)->lpVtbl -> add_WebResourceRequested(This,eventHandler,token) )
 #define ICoreWebView2_28_add_DownloadStarting(This,eventHandler,token)	\
@@ -2047,8 +1393,6 @@ EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2Controller = {0x4d00c0
     ( (This)->lpVtbl -> put_ZoomFactor(This,zoomFactor) )
 #define ICoreWebView2Controller_add_ZoomFactorChanged(This,eventHandler,token)	\
     ( (This)->lpVtbl -> add_ZoomFactorChanged(This,eventHandler,token) )
-#define ICoreWebView2Controller_MoveFocus(This,reason)	\
-    ( (This)->lpVtbl -> MoveFocus(This,reason) )
 #define ICoreWebView2Controller_add_MoveFocusRequested(This,eventHandler,token)	\
     ( (This)->lpVtbl -> add_MoveFocusRequested(This,eventHandler,token) )
 #define ICoreWebView2Controller_add_GotFocus(This,eventHandler,token)	\
@@ -2065,96 +1409,12 @@ EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2Controller = {0x4d00c0
     ( (This)->lpVtbl -> get_CoreWebView2(This,coreWebView2) )
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2AcceleratorKeyPressedEventHandler = {0xb29c7e28,0xfa79,0x41a8,{0x8e,0x44,0x65,0x81,0x1c,0x76,0xdc,0xb2}};
-    typedef struct ICoreWebView2AcceleratorKeyPressedEventHandlerVtbl
-    {
-        BEGIN_INTERFACE
-        HRESULT ( STDMETHODCALLTYPE *QueryInterface )(
-            ICoreWebView2AcceleratorKeyPressedEventHandler * This,
-             REFIID riid,
-            _COM_Outptr_  void **ppvObject);
-        ULONG ( STDMETHODCALLTYPE *AddRef )(
-            ICoreWebView2AcceleratorKeyPressedEventHandler * This);
-        ULONG ( STDMETHODCALLTYPE *Release )(
-            ICoreWebView2AcceleratorKeyPressedEventHandler * This);
-        HRESULT ( STDMETHODCALLTYPE *Invoke )(
-            ICoreWebView2AcceleratorKeyPressedEventHandler * This,
-             ICoreWebView2Controller *sender,
-             ICoreWebView2AcceleratorKeyPressedEventArgs *args);
-        END_INTERFACE
-    } ICoreWebView2AcceleratorKeyPressedEventHandlerVtbl;
-    interface ICoreWebView2AcceleratorKeyPressedEventHandler
-    {
-        CONST_VTBL struct ICoreWebView2AcceleratorKeyPressedEventHandlerVtbl *lpVtbl;
-    };
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2FocusChangedEventHandler = {0x05ea24bd,0x6452,0x4926,{0x90,0x14,0x4b,0x82,0xb4,0x98,0x13,0x5d}};
-    typedef struct ICoreWebView2FocusChangedEventHandlerVtbl
-    {
-        BEGIN_INTERFACE
-        HRESULT ( STDMETHODCALLTYPE *QueryInterface )(
-            ICoreWebView2FocusChangedEventHandler * This,
-             REFIID riid,
-            _COM_Outptr_  void **ppvObject);
-        ULONG ( STDMETHODCALLTYPE *AddRef )(
-            ICoreWebView2FocusChangedEventHandler * This);
-        ULONG ( STDMETHODCALLTYPE *Release )(
-            ICoreWebView2FocusChangedEventHandler * This);
-        HRESULT ( STDMETHODCALLTYPE *Invoke )(
-            ICoreWebView2FocusChangedEventHandler * This,
-             ICoreWebView2Controller *sender,
-             IUnknown *args);
-        END_INTERFACE
-    } ICoreWebView2FocusChangedEventHandlerVtbl;
-    interface ICoreWebView2FocusChangedEventHandler
-    {
-        CONST_VTBL struct ICoreWebView2FocusChangedEventHandlerVtbl *lpVtbl;
-    };
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2MoveFocusRequestedEventHandler = {0x69035451,0x6dc7,0x4cb8,{0x9b,0xce,0xb2,0xbd,0x70,0xad,0x28,0x9f}};
-    typedef struct ICoreWebView2MoveFocusRequestedEventHandlerVtbl
-    {
-        BEGIN_INTERFACE
-        HRESULT ( STDMETHODCALLTYPE *QueryInterface )(
-            ICoreWebView2MoveFocusRequestedEventHandler * This,
-             REFIID riid,
-            _COM_Outptr_  void **ppvObject);
-        ULONG ( STDMETHODCALLTYPE *AddRef )(
-            ICoreWebView2MoveFocusRequestedEventHandler * This);
-        ULONG ( STDMETHODCALLTYPE *Release )(
-            ICoreWebView2MoveFocusRequestedEventHandler * This);
-        HRESULT ( STDMETHODCALLTYPE *Invoke )(
-            ICoreWebView2MoveFocusRequestedEventHandler * This,
-             ICoreWebView2Controller *sender,
-             ICoreWebView2MoveFocusRequestedEventArgs *args);
-        END_INTERFACE
-    } ICoreWebView2MoveFocusRequestedEventHandlerVtbl;
-    interface ICoreWebView2MoveFocusRequestedEventHandler
-    {
-        CONST_VTBL struct ICoreWebView2MoveFocusRequestedEventHandlerVtbl *lpVtbl;
-    };
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2ZoomFactorChangedEventHandler = {0xb52d71d6,0xc4df,0x4543,{0xa9,0x0c,0x64,0xa3,0xe6,0x0f,0x38,0xcb}};
-    typedef struct ICoreWebView2ZoomFactorChangedEventHandlerVtbl
-    {
-        BEGIN_INTERFACE
-        HRESULT ( STDMETHODCALLTYPE *QueryInterface )(
-            ICoreWebView2ZoomFactorChangedEventHandler * This,
-             REFIID riid,
-            _COM_Outptr_  void **ppvObject);
-        ULONG ( STDMETHODCALLTYPE *AddRef )(
-            ICoreWebView2ZoomFactorChangedEventHandler * This);
-        ULONG ( STDMETHODCALLTYPE *Release )(
-            ICoreWebView2ZoomFactorChangedEventHandler * This);
-        HRESULT ( STDMETHODCALLTYPE *Invoke )(
-            ICoreWebView2ZoomFactorChangedEventHandler * This,
-             ICoreWebView2Controller *sender,
-             IUnknown *args);
-        END_INTERFACE
-    } ICoreWebView2ZoomFactorChangedEventHandlerVtbl;
-    interface ICoreWebView2ZoomFactorChangedEventHandler
-    {
-        CONST_VTBL struct ICoreWebView2ZoomFactorChangedEventHandlerVtbl *lpVtbl;
-    };
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2Controller4 = {0x97d418d5,0xa426,0x4e49,{0xa1,0x51,0xe1,0xa1,0x0f,0x32,0x7d,0x9e}};
     typedef struct ICoreWebView2Controller4Vtbl
@@ -2284,16 +1544,6 @@ EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2Controller4 = {0x97d41
     {
         CONST_VTBL struct ICoreWebView2Controller4Vtbl *lpVtbl;
     };
-#define ICoreWebView2Controller4_add_ZoomFactorChanged(This,eventHandler,token)	\
-    ( (This)->lpVtbl -> add_ZoomFactorChanged(This,eventHandler,token) )
-#define ICoreWebView2Controller4_add_MoveFocusRequested(This,eventHandler,token)	\
-    ( (This)->lpVtbl -> add_MoveFocusRequested(This,eventHandler,token) )
-#define ICoreWebView2Controller4_add_GotFocus(This,eventHandler,token)	\
-    ( (This)->lpVtbl -> add_GotFocus(This,eventHandler,token) )
-#define ICoreWebView2Controller4_add_LostFocus(This,eventHandler,token)	\
-    ( (This)->lpVtbl -> add_LostFocus(This,eventHandler,token) )
-#define ICoreWebView2Controller4_add_AcceleratorKeyPressed(This,eventHandler,token)	\
-    ( (This)->lpVtbl -> add_AcceleratorKeyPressed(This,eventHandler,token) )
 #define ICoreWebView2Controller4_put_AllowExternalDrop(This,value)	\
     ( (This)->lpVtbl -> put_AllowExternalDrop(This,value) )
 
@@ -2443,27 +1693,6 @@ EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2DownloadStartingEventA
     ( (This)->lpVtbl -> put_Handled(This,handled) )
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler = {0x4e8a3389,0xc9d8,0x4bd2,{0xb6,0xb5,0x12,0x4f,0xee,0x6c,0xc1,0x4d}};
-    typedef struct ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandlerVtbl
-    {
-        BEGIN_INTERFACE
-        HRESULT ( STDMETHODCALLTYPE *QueryInterface )(
-            ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler * This,
-             REFIID riid,
-            _COM_Outptr_  void **ppvObject);
-        ULONG ( STDMETHODCALLTYPE *AddRef )(
-            ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler * This);
-        ULONG ( STDMETHODCALLTYPE *Release )(
-            ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler * This);
-        HRESULT ( STDMETHODCALLTYPE *Invoke )(
-            ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler * This,
-             HRESULT errorCode,
-             ICoreWebView2Environment *result);
-        END_INTERFACE
-    } ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandlerVtbl;
-    interface ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler
-    {
-        CONST_VTBL struct ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandlerVtbl *lpVtbl;
-    };
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2Environment = {0xb96d755e,0x0319,0x4e92,{0xa2,0x96,0x23,0x43,0x6f,0x46,0xa1,0xfc}};
     typedef struct ICoreWebView2EnvironmentVtbl
@@ -2510,27 +1739,6 @@ EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2Environment = {0xb96d7
     ( (This)->lpVtbl -> CreateWebResourceResponse(This,content,statusCode,reasonPhrase,headers,response) )
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2CreateCoreWebView2ControllerCompletedHandler = {0x6c4819f3,0xc9b7,0x4260,{0x81,0x27,0xc9,0xf5,0xbd,0xe7,0xf6,0x8c}};
-    typedef struct ICoreWebView2CreateCoreWebView2ControllerCompletedHandlerVtbl
-    {
-        BEGIN_INTERFACE
-        HRESULT ( STDMETHODCALLTYPE *QueryInterface )(
-            ICoreWebView2CreateCoreWebView2ControllerCompletedHandler * This,
-             REFIID riid,
-            _COM_Outptr_  void **ppvObject);
-        ULONG ( STDMETHODCALLTYPE *AddRef )(
-            ICoreWebView2CreateCoreWebView2ControllerCompletedHandler * This);
-        ULONG ( STDMETHODCALLTYPE *Release )(
-            ICoreWebView2CreateCoreWebView2ControllerCompletedHandler * This);
-        HRESULT ( STDMETHODCALLTYPE *Invoke )(
-            ICoreWebView2CreateCoreWebView2ControllerCompletedHandler * This,
-             HRESULT errorCode,
-             ICoreWebView2Controller *result);
-        END_INTERFACE
-    } ICoreWebView2CreateCoreWebView2ControllerCompletedHandlerVtbl;
-    interface ICoreWebView2CreateCoreWebView2ControllerCompletedHandler
-    {
-        CONST_VTBL struct ICoreWebView2CreateCoreWebView2ControllerCompletedHandlerVtbl *lpVtbl;
-    };
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2Environment8 = {0xd6eb91dd,0xc3d2,0x45e5,{0xbd,0x29,0x6d,0xc2,0xbc,0x4d,0xe9,0xcf}};
     typedef struct ICoreWebView2Environment8Vtbl
@@ -2921,54 +2129,8 @@ EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2EnvironmentOptions = {
     };
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2EnvironmentOptions2 = {0xff85c98a,0x1ba7,0x4a6b,{0x90,0xc8,0x2b,0x75,0x2c,0x89,0xe9,0xe2}};
-    typedef struct ICoreWebView2EnvironmentOptions2Vtbl
-    {
-        BEGIN_INTERFACE
-        HRESULT ( STDMETHODCALLTYPE *QueryInterface )(
-            ICoreWebView2EnvironmentOptions2 * This,
-             REFIID riid,
-            _COM_Outptr_  void **ppvObject);
-        ULONG ( STDMETHODCALLTYPE *AddRef )(
-            ICoreWebView2EnvironmentOptions2 * This);
-        ULONG ( STDMETHODCALLTYPE *Release )(
-            ICoreWebView2EnvironmentOptions2 * This);
-         HRESULT ( STDMETHODCALLTYPE *get_ExclusiveUserDataFolderAccess )(
-            ICoreWebView2EnvironmentOptions2 * This,
-             BOOL *value);
-         HRESULT ( STDMETHODCALLTYPE *put_ExclusiveUserDataFolderAccess )(
-            ICoreWebView2EnvironmentOptions2 * This,
-             BOOL value);
-        END_INTERFACE
-    } ICoreWebView2EnvironmentOptions2Vtbl;
-    interface ICoreWebView2EnvironmentOptions2
-    {
-        CONST_VTBL struct ICoreWebView2EnvironmentOptions2Vtbl *lpVtbl;
-    };
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2EnvironmentOptions3 = {0x4a5c436e,0xa9e3,0x4a2e,{0x89,0xc3,0x91,0x0d,0x35,0x13,0xf5,0xcc}};
-    typedef struct ICoreWebView2EnvironmentOptions3Vtbl
-    {
-        BEGIN_INTERFACE
-        HRESULT ( STDMETHODCALLTYPE *QueryInterface )(
-            ICoreWebView2EnvironmentOptions3 * This,
-             REFIID riid,
-            _COM_Outptr_  void **ppvObject);
-        ULONG ( STDMETHODCALLTYPE *AddRef )(
-            ICoreWebView2EnvironmentOptions3 * This);
-        ULONG ( STDMETHODCALLTYPE *Release )(
-            ICoreWebView2EnvironmentOptions3 * This);
-         HRESULT ( STDMETHODCALLTYPE *get_IsCustomCrashReportingEnabled )(
-            ICoreWebView2EnvironmentOptions3 * This,
-             BOOL *value);
-         HRESULT ( STDMETHODCALLTYPE *put_IsCustomCrashReportingEnabled )(
-            ICoreWebView2EnvironmentOptions3 * This,
-             BOOL value);
-        END_INTERFACE
-    } ICoreWebView2EnvironmentOptions3Vtbl;
-    interface ICoreWebView2EnvironmentOptions3
-    {
-        CONST_VTBL struct ICoreWebView2EnvironmentOptions3Vtbl *lpVtbl;
-    };
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2EnvironmentOptions4 = {0xac52d13f,0x0d38,0x475a,{0x9d,0xca,0x87,0x65,0x80,0xd6,0x79,0x3e}};
     typedef struct ICoreWebView2EnvironmentOptions4Vtbl
@@ -2998,54 +2160,8 @@ EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2EnvironmentOptions4 = 
     };
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2EnvironmentOptions5 = {0x0ae35d64,0xc47f,0x4464,{0x81,0x4e,0x25,0x9c,0x34,0x5d,0x15,0x01}};
-    typedef struct ICoreWebView2EnvironmentOptions5Vtbl
-    {
-        BEGIN_INTERFACE
-        HRESULT ( STDMETHODCALLTYPE *QueryInterface )(
-            ICoreWebView2EnvironmentOptions5 * This,
-             REFIID riid,
-            _COM_Outptr_  void **ppvObject);
-        ULONG ( STDMETHODCALLTYPE *AddRef )(
-            ICoreWebView2EnvironmentOptions5 * This);
-        ULONG ( STDMETHODCALLTYPE *Release )(
-            ICoreWebView2EnvironmentOptions5 * This);
-         HRESULT ( STDMETHODCALLTYPE *get_EnableTrackingPrevention )(
-            ICoreWebView2EnvironmentOptions5 * This,
-             BOOL *value);
-         HRESULT ( STDMETHODCALLTYPE *put_EnableTrackingPrevention )(
-            ICoreWebView2EnvironmentOptions5 * This,
-             BOOL value);
-        END_INTERFACE
-    } ICoreWebView2EnvironmentOptions5Vtbl;
-    interface ICoreWebView2EnvironmentOptions5
-    {
-        CONST_VTBL struct ICoreWebView2EnvironmentOptions5Vtbl *lpVtbl;
-    };
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2EnvironmentOptions6 = {0x57d29cc3,0xc84f,0x42a0,{0xb0,0xe2,0xef,0xfb,0xd5,0xe1,0x79,0xde}};
-    typedef struct ICoreWebView2EnvironmentOptions6Vtbl
-    {
-        BEGIN_INTERFACE
-        HRESULT ( STDMETHODCALLTYPE *QueryInterface )(
-            ICoreWebView2EnvironmentOptions6 * This,
-             REFIID riid,
-            _COM_Outptr_  void **ppvObject);
-        ULONG ( STDMETHODCALLTYPE *AddRef )(
-            ICoreWebView2EnvironmentOptions6 * This);
-        ULONG ( STDMETHODCALLTYPE *Release )(
-            ICoreWebView2EnvironmentOptions6 * This);
-         HRESULT ( STDMETHODCALLTYPE *get_AreBrowserExtensionsEnabled )(
-            ICoreWebView2EnvironmentOptions6 * This,
-             BOOL *value);
-         HRESULT ( STDMETHODCALLTYPE *put_AreBrowserExtensionsEnabled )(
-            ICoreWebView2EnvironmentOptions6 * This,
-             BOOL value);
-        END_INTERFACE
-    } ICoreWebView2EnvironmentOptions6Vtbl;
-    interface ICoreWebView2EnvironmentOptions6
-    {
-        CONST_VTBL struct ICoreWebView2EnvironmentOptions6Vtbl *lpVtbl;
-    };
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2Find = {0xa3ec0f5f,0xddbc,0x54ed,{0x85,0x46,0xaf,0x75,0xa7,0x85,0xb9,0xa6}};
     typedef struct ICoreWebView2FindVtbl
@@ -3109,26 +2225,6 @@ EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2Find = {0xa3ec0f5f,0xd
     ( (This)->lpVtbl -> Stop(This) )
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2FindStartCompletedHandler = {0x6a90ecaf,0x44b0,0x5bd9,{0x8f,0x07,0x19,0x67,0xe1,0x7b,0xe9,0xfb}};
-    typedef struct ICoreWebView2FindStartCompletedHandlerVtbl
-    {
-        BEGIN_INTERFACE
-        HRESULT ( STDMETHODCALLTYPE *QueryInterface )(
-            ICoreWebView2FindStartCompletedHandler * This,
-             REFIID riid,
-            _COM_Outptr_  void **ppvObject);
-        ULONG ( STDMETHODCALLTYPE *AddRef )(
-            ICoreWebView2FindStartCompletedHandler * This);
-        ULONG ( STDMETHODCALLTYPE *Release )(
-            ICoreWebView2FindStartCompletedHandler * This);
-        HRESULT ( STDMETHODCALLTYPE *Invoke )(
-            ICoreWebView2FindStartCompletedHandler * This,
-             HRESULT errorCode);
-        END_INTERFACE
-    } ICoreWebView2FindStartCompletedHandlerVtbl;
-    interface ICoreWebView2FindStartCompletedHandler
-    {
-        CONST_VTBL struct ICoreWebView2FindStartCompletedHandlerVtbl *lpVtbl;
-    };
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2FindOptions = {0xe82e3b2b,0xa4af,0x5bc6,{0x94,0xc6,0x18,0xb4,0x41,0x57,0xa1,0x6c}};
     typedef struct ICoreWebView2FindOptionsVtbl
@@ -3186,27 +2282,6 @@ EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2FindOptions = {0xe82e3
     ( (This)->lpVtbl -> put_SuppressDefaultFindDialog(This,value) )
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2FrameNavigationStartingEventHandler = {0xe79908bf,0x2d5d,0x4968,{0x83,0xdb,0x26,0x3f,0xea,0x2c,0x1d,0xa3}};
-    typedef struct ICoreWebView2FrameNavigationStartingEventHandlerVtbl
-    {
-        BEGIN_INTERFACE
-        HRESULT ( STDMETHODCALLTYPE *QueryInterface )(
-            ICoreWebView2FrameNavigationStartingEventHandler * This,
-             REFIID riid,
-            _COM_Outptr_  void **ppvObject);
-        ULONG ( STDMETHODCALLTYPE *AddRef )(
-            ICoreWebView2FrameNavigationStartingEventHandler * This);
-        ULONG ( STDMETHODCALLTYPE *Release )(
-            ICoreWebView2FrameNavigationStartingEventHandler * This);
-        HRESULT ( STDMETHODCALLTYPE *Invoke )(
-            ICoreWebView2FrameNavigationStartingEventHandler * This,
-             ICoreWebView2Frame *sender,
-             ICoreWebView2NavigationStartingEventArgs *args);
-        END_INTERFACE
-    } ICoreWebView2FrameNavigationStartingEventHandlerVtbl;
-    interface ICoreWebView2FrameNavigationStartingEventHandler
-    {
-        CONST_VTBL struct ICoreWebView2FrameNavigationStartingEventHandlerVtbl *lpVtbl;
-    };
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2LaunchingExternalUriSchemeEventArgs = {0x07D1A6C3,0x7175,0x4BA1,{0x93,0x06,0xE5,0x93,0xCA,0x07,0xE4,0x6C}};
     typedef struct ICoreWebView2LaunchingExternalUriSchemeEventArgsVtbl
@@ -3704,105 +2779,6 @@ EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2ScriptDialogOpeningEve
     ( (This)->lpVtbl -> GetDeferral(This,deferral) )
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2Settings = {0xe562e4f0,0xd7fa,0x43ac,{0x8d,0x71,0xc0,0x51,0x50,0x49,0x9f,0x00}};
-    typedef struct ICoreWebView2SettingsVtbl
-    {
-        BEGIN_INTERFACE
-        HRESULT ( STDMETHODCALLTYPE *QueryInterface )(
-            ICoreWebView2Settings * This,
-             REFIID riid,
-            _COM_Outptr_  void **ppvObject);
-        ULONG ( STDMETHODCALLTYPE *AddRef )(
-            ICoreWebView2Settings * This);
-        ULONG ( STDMETHODCALLTYPE *Release )(
-            ICoreWebView2Settings * This);
-         HRESULT ( STDMETHODCALLTYPE *get_IsScriptEnabled )(
-            ICoreWebView2Settings * This,
-             BOOL *isScriptEnabled);
-         HRESULT ( STDMETHODCALLTYPE *put_IsScriptEnabled )(
-            ICoreWebView2Settings * This,
-             BOOL isScriptEnabled);
-         HRESULT ( STDMETHODCALLTYPE *get_IsWebMessageEnabled )(
-            ICoreWebView2Settings * This,
-             BOOL *isWebMessageEnabled);
-         HRESULT ( STDMETHODCALLTYPE *put_IsWebMessageEnabled )(
-            ICoreWebView2Settings * This,
-             BOOL isWebMessageEnabled);
-         HRESULT ( STDMETHODCALLTYPE *get_AreDefaultScriptDialogsEnabled )(
-            ICoreWebView2Settings * This,
-             BOOL *areDefaultScriptDialogsEnabled);
-         HRESULT ( STDMETHODCALLTYPE *put_AreDefaultScriptDialogsEnabled )(
-            ICoreWebView2Settings * This,
-             BOOL areDefaultScriptDialogsEnabled);
-         HRESULT ( STDMETHODCALLTYPE *get_IsStatusBarEnabled )(
-            ICoreWebView2Settings * This,
-             BOOL *isStatusBarEnabled);
-         HRESULT ( STDMETHODCALLTYPE *put_IsStatusBarEnabled )(
-            ICoreWebView2Settings * This,
-             BOOL isStatusBarEnabled);
-         HRESULT ( STDMETHODCALLTYPE *get_AreDevToolsEnabled )(
-            ICoreWebView2Settings * This,
-             BOOL *areDevToolsEnabled);
-         HRESULT ( STDMETHODCALLTYPE *put_AreDevToolsEnabled )(
-            ICoreWebView2Settings * This,
-             BOOL areDevToolsEnabled);
-         HRESULT ( STDMETHODCALLTYPE *get_AreDefaultContextMenusEnabled )(
-            ICoreWebView2Settings * This,
-             BOOL *enabled);
-         HRESULT ( STDMETHODCALLTYPE *put_AreDefaultContextMenusEnabled )(
-            ICoreWebView2Settings * This,
-             BOOL enabled);
-         HRESULT ( STDMETHODCALLTYPE *get_AreHostObjectsAllowed )(
-            ICoreWebView2Settings * This,
-             BOOL *allowed);
-         HRESULT ( STDMETHODCALLTYPE *put_AreHostObjectsAllowed )(
-            ICoreWebView2Settings * This,
-             BOOL allowed);
-         HRESULT ( STDMETHODCALLTYPE *get_IsZoomControlEnabled )(
-            ICoreWebView2Settings * This,
-             BOOL *enabled);
-         HRESULT ( STDMETHODCALLTYPE *put_IsZoomControlEnabled )(
-            ICoreWebView2Settings * This,
-             BOOL enabled);
-         HRESULT ( STDMETHODCALLTYPE *get_IsBuiltInErrorPageEnabled )(
-            ICoreWebView2Settings * This,
-             BOOL *enabled);
-         HRESULT ( STDMETHODCALLTYPE *put_IsBuiltInErrorPageEnabled )(
-            ICoreWebView2Settings * This,
-             BOOL enabled);
-        END_INTERFACE
-    } ICoreWebView2SettingsVtbl;
-    interface ICoreWebView2Settings
-    {
-        CONST_VTBL struct ICoreWebView2SettingsVtbl *lpVtbl;
-    };
-#define ICoreWebView2Settings_get_IsWebMessageEnabled(This,isWebMessageEnabled)	\
-    ( (This)->lpVtbl -> get_IsWebMessageEnabled(This,isWebMessageEnabled) )
-#define ICoreWebView2Settings_put_IsWebMessageEnabled(This,isWebMessageEnabled)	\
-    ( (This)->lpVtbl -> put_IsWebMessageEnabled(This,isWebMessageEnabled) )
-#define ICoreWebView2Settings_get_AreDefaultScriptDialogsEnabled(This,areDefaultScriptDialogsEnabled)	\
-    ( (This)->lpVtbl -> get_AreDefaultScriptDialogsEnabled(This,areDefaultScriptDialogsEnabled) )
-#define ICoreWebView2Settings_put_AreDefaultScriptDialogsEnabled(This,areDefaultScriptDialogsEnabled)	\
-    ( (This)->lpVtbl -> put_AreDefaultScriptDialogsEnabled(This,areDefaultScriptDialogsEnabled) )
-#define ICoreWebView2Settings_get_IsStatusBarEnabled(This,isStatusBarEnabled)	\
-    ( (This)->lpVtbl -> get_IsStatusBarEnabled(This,isStatusBarEnabled) )
-#define ICoreWebView2Settings_put_IsStatusBarEnabled(This,isStatusBarEnabled)	\
-    ( (This)->lpVtbl -> put_IsStatusBarEnabled(This,isStatusBarEnabled) )
-#define ICoreWebView2Settings_get_AreDevToolsEnabled(This,areDevToolsEnabled)	\
-    ( (This)->lpVtbl -> get_AreDevToolsEnabled(This,areDevToolsEnabled) )
-#define ICoreWebView2Settings_put_AreDevToolsEnabled(This,areDevToolsEnabled)	\
-    ( (This)->lpVtbl -> put_AreDevToolsEnabled(This,areDevToolsEnabled) )
-#define ICoreWebView2Settings_get_AreDefaultContextMenusEnabled(This,enabled)	\
-    ( (This)->lpVtbl -> get_AreDefaultContextMenusEnabled(This,enabled) )
-#define ICoreWebView2Settings_put_AreDefaultContextMenusEnabled(This,enabled)	\
-    ( (This)->lpVtbl -> put_AreDefaultContextMenusEnabled(This,enabled) )
-#define ICoreWebView2Settings_get_AreHostObjectsAllowed(This,allowed)	\
-    ( (This)->lpVtbl -> get_AreHostObjectsAllowed(This,allowed) )
-#define ICoreWebView2Settings_put_AreHostObjectsAllowed(This,allowed)	\
-    ( (This)->lpVtbl -> put_AreHostObjectsAllowed(This,allowed) )
-#define ICoreWebView2Settings_get_IsBuiltInErrorPageEnabled(This,enabled)	\
-    ( (This)->lpVtbl -> get_IsBuiltInErrorPageEnabled(This,enabled) )
-#define ICoreWebView2Settings_put_IsBuiltInErrorPageEnabled(This,enabled)	\
-    ( (This)->lpVtbl -> put_IsBuiltInErrorPageEnabled(This,enabled) )
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2Settings9 = {0x0528a73b,0xe92d,0x49f4,{0x92,0x7a,0xe5,0x47,0xdd,0xda,0xa3,0x7d}};
     typedef struct ICoreWebView2Settings9Vtbl
@@ -3930,56 +2906,30 @@ EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2Settings9 = {0x0528a73
     {
         CONST_VTBL struct ICoreWebView2Settings9Vtbl *lpVtbl;
     };
-#define ICoreWebView2Settings9_get_IsWebMessageEnabled(This,isWebMessageEnabled)	\
-    ( (This)->lpVtbl -> get_IsWebMessageEnabled(This,isWebMessageEnabled) )
 #define ICoreWebView2Settings9_put_IsWebMessageEnabled(This,isWebMessageEnabled)	\
     ( (This)->lpVtbl -> put_IsWebMessageEnabled(This,isWebMessageEnabled) )
-#define ICoreWebView2Settings9_get_AreDefaultScriptDialogsEnabled(This,areDefaultScriptDialogsEnabled)	\
-    ( (This)->lpVtbl -> get_AreDefaultScriptDialogsEnabled(This,areDefaultScriptDialogsEnabled) )
 #define ICoreWebView2Settings9_put_AreDefaultScriptDialogsEnabled(This,areDefaultScriptDialogsEnabled)	\
     ( (This)->lpVtbl -> put_AreDefaultScriptDialogsEnabled(This,areDefaultScriptDialogsEnabled) )
-#define ICoreWebView2Settings9_get_IsStatusBarEnabled(This,isStatusBarEnabled)	\
-    ( (This)->lpVtbl -> get_IsStatusBarEnabled(This,isStatusBarEnabled) )
 #define ICoreWebView2Settings9_put_IsStatusBarEnabled(This,isStatusBarEnabled)	\
     ( (This)->lpVtbl -> put_IsStatusBarEnabled(This,isStatusBarEnabled) )
-#define ICoreWebView2Settings9_get_AreDevToolsEnabled(This,areDevToolsEnabled)	\
-    ( (This)->lpVtbl -> get_AreDevToolsEnabled(This,areDevToolsEnabled) )
 #define ICoreWebView2Settings9_put_AreDevToolsEnabled(This,areDevToolsEnabled)	\
     ( (This)->lpVtbl -> put_AreDevToolsEnabled(This,areDevToolsEnabled) )
-#define ICoreWebView2Settings9_get_AreDefaultContextMenusEnabled(This,enabled)	\
-    ( (This)->lpVtbl -> get_AreDefaultContextMenusEnabled(This,enabled) )
 #define ICoreWebView2Settings9_put_AreDefaultContextMenusEnabled(This,enabled)	\
     ( (This)->lpVtbl -> put_AreDefaultContextMenusEnabled(This,enabled) )
-#define ICoreWebView2Settings9_get_AreHostObjectsAllowed(This,allowed)	\
-    ( (This)->lpVtbl -> get_AreHostObjectsAllowed(This,allowed) )
 #define ICoreWebView2Settings9_put_AreHostObjectsAllowed(This,allowed)	\
     ( (This)->lpVtbl -> put_AreHostObjectsAllowed(This,allowed) )
-#define ICoreWebView2Settings9_get_IsBuiltInErrorPageEnabled(This,enabled)	\
-    ( (This)->lpVtbl -> get_IsBuiltInErrorPageEnabled(This,enabled) )
 #define ICoreWebView2Settings9_put_IsBuiltInErrorPageEnabled(This,enabled)	\
     ( (This)->lpVtbl -> put_IsBuiltInErrorPageEnabled(This,enabled) )
-#define ICoreWebView2Settings9_get_AreBrowserAcceleratorKeysEnabled(This,value)	\
-    ( (This)->lpVtbl -> get_AreBrowserAcceleratorKeysEnabled(This,value) )
 #define ICoreWebView2Settings9_put_AreBrowserAcceleratorKeysEnabled(This,value)	\
     ( (This)->lpVtbl -> put_AreBrowserAcceleratorKeysEnabled(This,value) )
-#define ICoreWebView2Settings9_get_IsPasswordAutosaveEnabled(This,value)	\
-    ( (This)->lpVtbl -> get_IsPasswordAutosaveEnabled(This,value) )
 #define ICoreWebView2Settings9_put_IsPasswordAutosaveEnabled(This,value)	\
     ( (This)->lpVtbl -> put_IsPasswordAutosaveEnabled(This,value) )
-#define ICoreWebView2Settings9_get_IsGeneralAutofillEnabled(This,value)	\
-    ( (This)->lpVtbl -> get_IsGeneralAutofillEnabled(This,value) )
 #define ICoreWebView2Settings9_put_IsGeneralAutofillEnabled(This,value)	\
     ( (This)->lpVtbl -> put_IsGeneralAutofillEnabled(This,value) )
-#define ICoreWebView2Settings9_get_IsSwipeNavigationEnabled(This,value)	\
-    ( (This)->lpVtbl -> get_IsSwipeNavigationEnabled(This,value) )
 #define ICoreWebView2Settings9_put_IsSwipeNavigationEnabled(This,value)	\
     ( (This)->lpVtbl -> put_IsSwipeNavigationEnabled(This,value) )
-#define ICoreWebView2Settings9_get_IsReputationCheckingRequired(This,value)	\
-    ( (This)->lpVtbl -> get_IsReputationCheckingRequired(This,value) )
 #define ICoreWebView2Settings9_put_IsReputationCheckingRequired(This,value)	\
     ( (This)->lpVtbl -> put_IsReputationCheckingRequired(This,value) )
-#define ICoreWebView2Settings9_get_IsNonClientRegionSupportEnabled(This,value)	\
-    ( (This)->lpVtbl -> get_IsNonClientRegionSupportEnabled(This,value) )
 #define ICoreWebView2Settings9_put_IsNonClientRegionSupportEnabled(This,value)	\
     ( (This)->lpVtbl -> put_IsNonClientRegionSupportEnabled(This,value) )
 
@@ -4064,47 +3014,6 @@ EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2WebResourceRequestedEv
     ( (This)->lpVtbl -> put_Response(This,response) )
 
 EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2WebResourceResponse = {0xaafcc94f,0xfa27,0x48fd,{0x97,0xdf,0x83,0x0e,0xf7,0x5a,0xae,0xc9}};
-    typedef struct ICoreWebView2WebResourceResponseVtbl
-    {
-        BEGIN_INTERFACE
-        HRESULT ( STDMETHODCALLTYPE *QueryInterface )(
-            ICoreWebView2WebResourceResponse * This,
-             REFIID riid,
-            _COM_Outptr_  void **ppvObject);
-        ULONG ( STDMETHODCALLTYPE *AddRef )(
-            ICoreWebView2WebResourceResponse * This);
-        ULONG ( STDMETHODCALLTYPE *Release )(
-            ICoreWebView2WebResourceResponse * This);
-         HRESULT ( STDMETHODCALLTYPE *get_Content )(
-            ICoreWebView2WebResourceResponse * This,
-             IStream **content);
-         HRESULT ( STDMETHODCALLTYPE *put_Content )(
-            ICoreWebView2WebResourceResponse * This,
-             IStream *content);
-         HRESULT ( STDMETHODCALLTYPE *get_Headers )(
-            ICoreWebView2WebResourceResponse * This,
-             ICoreWebView2HttpResponseHeaders **headers);
-         HRESULT ( STDMETHODCALLTYPE *get_StatusCode )(
-            ICoreWebView2WebResourceResponse * This,
-             int *statusCode);
-         HRESULT ( STDMETHODCALLTYPE *put_StatusCode )(
-            ICoreWebView2WebResourceResponse * This,
-             int statusCode);
-         HRESULT ( STDMETHODCALLTYPE *get_ReasonPhrase )(
-            ICoreWebView2WebResourceResponse * This,
-             LPWSTR *reasonPhrase);
-         HRESULT ( STDMETHODCALLTYPE *put_ReasonPhrase )(
-            ICoreWebView2WebResourceResponse * This,
-             LPCWSTR reasonPhrase);
-        END_INTERFACE
-    } ICoreWebView2WebResourceResponseVtbl;
-    interface ICoreWebView2WebResourceResponse
-    {
-        CONST_VTBL struct ICoreWebView2WebResourceResponseVtbl *lpVtbl;
-    };
 
-STDAPI CreateCoreWebView2Environment(ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler* environmentCreatedHandler);
 STDAPI CreateCoreWebView2EnvironmentWithOptions(PCWSTR browserExecutableFolder, PCWSTR userDataFolder, ICoreWebView2EnvironmentOptions* environmentOptions, ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler* environmentCreatedHandler);
 STDAPI GetAvailableCoreWebView2BrowserVersionString(PCWSTR browserExecutableFolder, LPWSTR* versionInfo);
-STDAPI CompareBrowserVersions(PCWSTR version1, PCWSTR version2, int* result);
-STDAPI GetAvailableCoreWebView2BrowserVersionStringWithOptions(PCWSTR browserExecutableFolder, ICoreWebView2EnvironmentOptions* environmentOptions, LPWSTR* versionInfo);

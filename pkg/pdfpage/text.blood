@@ -154,13 +154,10 @@ struct Word {
     area: Area
 }
 
-@derive(Copy)
-struct LineOf { line: u32, mid: f64 }
-
 struct Words {
     word: Option<Word> = .None
     spans: Vec<page.Span> = []
-    lines: Vec<LineOf> = []
+    lines: Vec<u32> = []
     line: u32 = 0
     /// Where the last word ended, to tell whether the next is on its line.
     last: Option<(f64, f64, f64, f64, f64)> = .None
@@ -286,7 +283,7 @@ fn Words.close(mut k: Words) {
     }
     k.last = .Some((w.x + w.dx * w.hi, w.y + w.dy * w.hi, w.dx, w.dy, w.em))
     k.spans.push(page.Span { text, x: a.x0, y: a.y0, w: a.x1 - a.x0, h: a.y1 - a.y0 })
-    k.lines.push(LineOf { line: k.line, mid: (a.x0 + a.x1) / 2.0 })
+    k.lines.push(k.line)
 }
 
 priv fn reads_left(s: str) -> bool {
@@ -302,7 +299,7 @@ fn Words.finish(mut k: Words) -> Vec<page.Span> {
     while from < n {
         let to = from
         let right: u64 = 0
-        while to < n && k.lines[to].line == k.lines[from].line {
+        while to < n && k.lines[to] == k.lines[from] {
             if is_rtl(k.spans[to].text) { right += 1 }
             to += 1
         }
@@ -315,7 +312,7 @@ fn Words.finish(mut k: Words) -> Vec<page.Span> {
 fn Words.turn(mut k: Words, from: u64, to: u64) {
     let order: Vec<u64> = []
     for i in from..to { order.push(i) }
-    order.sort_by { (a: u64, b: u64) -> Ordering => if k.lines[a].mid > k.lines[b].mid { .Less } else if k.lines[a].mid < k.lines[b].mid { .Greater } else { .Equal } }
+    order.sort_by { (a: u64, b: u64) -> Ordering => if k.spans[a].x + k.spans[a].w / 2.0 > k.spans[b].x + k.spans[b].w / 2.0 { .Less } else if k.spans[a].x + k.spans[a].w / 2.0 < k.spans[b].x + k.spans[b].w / 2.0 { .Greater } else { .Equal } }
     // A run of left-to-right words keeps its own order.
     let i: u64 = 0
     while i < order.len() {

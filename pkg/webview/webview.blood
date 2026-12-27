@@ -19,8 +19,8 @@ pub enum Error {
     NoWindow
     /// The page isn't showing yet.
     NotReady
-    InvalidInput { message: str }
-    Failed { message: str }
+    InvalidInput
+    Failed
 }
 
 @derive(Copy, Eq, Show)
@@ -51,25 +51,13 @@ pub struct Dialog {
 
 @derive(Eq, Show)
 pub struct State {
-    /// The page is up. What was asked of it before then is done once it is.
-    ready: bool = false
-    title: str = ""
-    /// The made-up address the page is served from.
-    address: str = ""
-    loading: bool = false
     /// Why it can't be shown, or what went wrong. `reload` tries again.
     failed: Option<str> = .None
-    /// It asked for something on the internet and didn't get it.
-    wants_internet: bool = false
-    /// The sites it asked for, up to 20.
-    sites: Vec<str> = []
-    zoom: f64 = 1.0
+    /// The site on the internet it asked for first and didn't get.
+    wants: Option<str> = .None
     /// How many times the text to find is there, and which one is shown, from 1.
     matches: u32 = 0
     match_at: u32 = 0
-    focused: bool = false
-    can_go_back: bool = false
-    can_go_forward: bool = false
     pdf: Pdf = .None
     dialog: Option<Dialog> = .None
 }
@@ -105,14 +93,11 @@ pub service Host {
     /// Shows this text in place of the file, which isn't touched, scrolled to where the page was.
     fn show_draft(handle: Handle, text: str) fails { Error }
     fn reload(handle: Handle) fails { Error }
-    fn back(handle: Handle) fails { Error }
-    fn forward(handle: Handle) fails { Error }
     /// Kept between `MIN_ZOOM` and `MAX_ZOOM`.
     fn zoom(handle: Handle, factor: f64) fails { Error }
     /// Shows the next place `text` is at, or the one before.
     fn find(handle: Handle, text: str, forward: bool) fails { Error }
     fn stop_find(handle: Handle) fails { Error }
-    fn focus(handle: Handle) fails { Error }
     /// Gives the keyboard back to the window.
     fn blur(handle: Handle) fails { Error }
     fn state(handle: Handle) -> State fails { Error }
@@ -134,38 +119,36 @@ pub service Host {
     fn print_pdf(handle: Handle, path: str) fails { Error }
 }
 
-priv fn bad(message: str) -> Error { .InvalidInput { message: message.clone() } }
-
 /// Turns `/` into `\`. Only full paths pass: `C:\...` or `\\server\share\...`, without `.` or `..`,
 /// and for tests off Windows also `/full/paths`.
 priv fn full_path(path: str) -> str fails { Error } {
-    if path.len() > 32000 { fail bad("The path is too long.") }
-    if std.bytes.find_byte_opt(path, 0) is .Some(_) { fail bad("The path holds a NUL.") }
+    if path.len() > 32000 { fail .InvalidInput }
+    if std.bytes.find_byte_opt(path, 0) is .Some(_) { fail .InvalidInput }
     if path.starts_with("/") && !path.starts_with("//") { return path.clone() }
     let p = path.replace("/", "\\")
     let share = p.starts_with("\\\\")
     let drive = p.len() > 3 && std.text.is_ascii_alpha(p.byte(0)) && p.byte(1) == ':' && p.byte(2) == '\\'
-    if !share && !drive || p.starts_with("\\\\?\\") || p.starts_with("\\\\.\\") { fail bad("That isn't a full path.") }
+    if !share && !drive || p.starts_with("\\\\?\\") || p.starts_with("\\\\.\\") { fail .InvalidInput }
     let parts = p[if share { 2 } else { 3 }..p.len()].clone().split("\\")
-    for part in parts { if part == "." || part == ".." || !is_plain(part) { fail bad("That isn't a full path.") } }
-    if share && parts.len() < 3 { fail bad("That isn't a full path.") }
+    for part in parts { if part == "." || part == ".." || !is_plain(part) { fail .InvalidInput } }
+    if share && parts.len() < 3 { fail .InvalidInput }
     p
 }
 
 priv fn page_path(path: str) -> str fails { Error } {
     let p = full_path(path)?
     let name = std.text.ascii_lower_str(p)
-    if !name.ends_with(".html") && !name.ends_with(".htm") { fail bad("Only .html and .htm files can be shown as pages.") }
+    if !name.ends_with(".html") && !name.ends_with(".htm") { fail .InvalidInput }
     p
 }
 
 priv fn check_find(text: str) fails { Error } {
-    if text.is_empty() || text.len() > 4096 { fail bad("There's nothing to find.") }
-    if std.bytes.find_byte_opt(text, 0) is .Some(_) { fail bad("The text to find holds a NUL.") }
+    if text.is_empty() || text.len() > 4096 { fail .InvalidInput }
+    if std.bytes.find_byte_opt(text, 0) is .Some(_) { fail .InvalidInput }
 }
 
 priv fn check_place(w: u32, h: u32) fails { Error } {
-    if w > 32767 || h > 32767 { fail bad("The page's place is too big.") }
+    if w > 32767 || h > 32767 { fail .InvalidInput }
 }
 
 priv fn fit_zoom(z: f64) -> f64 { if std.f64.is_finite(z) { std.f64.clamp(z, MIN_ZOOM, MAX_ZOOM) } else { 1.0 } }

@@ -128,14 +128,11 @@ priv struct BoxLook { lines: [u64; 4] = [0, 0, 0, 0], shades: [Shade; 4] = [Shad
 @derive(Copy)
 priv struct XfLook {
     font: u64 = 0, fill: u64 = 0, box: u64 = 0, format: u64 = 0
-    across: Across = .General, down: Down = .Bottom, wrap: bool = false, indent: u32 = 0, turn: i32 = 0
+    across: Across = .General, down: Down = .Bottom, wrap: bool = false, indent: u32 = 0
 }
 
 @derive(Copy, Eq)
 priv enum Part { None, Formats, Fonts, Fills, Borders, Cells }
-
-/// Excel turns text up to 90 degrees left, then 91 to 180 to the right.
-priv fn turn_of(n: u64) -> i32 { if n == 255 { 255 } else if n <= 90 { n.to_i32() } else if n <= 180 { 90 - n.to_i32() } else { 0 } }
 
 priv fn across_of(v: [u8]) -> Across {
     if std.bytes.eq(v, "left") { .Left } else if std.bytes.eq(v, "center") { .Center } else if std.bytes.eq(v, "right") { .Right }
@@ -252,7 +249,6 @@ priv fn read_styles(mut b: Book, bytes: [u8]) {
                     }
                     xfs[n].wrap = attr_on(r, t, "wrapText", false)
                     xfs[n].indent = std.num.min(attr_u64(r, t, "indent") ?? 0, 250).to_u32()
-                    xfs[n].turn = turn_of(attr_u64(r, t, "textRotation") ?? 0)
                 }
             }
         }
@@ -260,7 +256,7 @@ priv fn read_styles(mut b: Book, bytes: [u8]) {
     let known: Map<u64, u32> = Map.new()
     for xf in xfs {
         let format = use_format(mut b, mut known, codes, xf.format)
-        let s = Style { across: xf.across, down: xf.down, wrap: xf.wrap, indent: xf.indent, turn: xf.turn, format }
+        let s = Style { across: xf.across, down: xf.down, wrap: xf.wrap, indent: xf.indent, format }
         if xf.font < fonts.len() {
             let f: view FontLook = fonts[xf.font]
             s.bold = f.bold

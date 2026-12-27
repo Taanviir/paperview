@@ -208,7 +208,6 @@ int32_t pv_media_state(uint64_t handle, double *out, uint64_t count) {
     out[PV_HAS_VIDEO] = pictures > 0 && (p->w > 0u || !p->ready) ? 1.0 : 0.0;
     out[PV_NATIVE_WIDTH] = p->w; out[PV_NATIVE_HEIGHT] = p->h;
     out[PV_ASPECT_X] = p->w > 0u ? p->shape * 10000.0 : 0.0; out[PV_ASPECT_Y] = p->w > 0u ? 10000.0 : 0.0;
-    out[PV_BUFFERED] = out[PV_DURATION];
     out[PV_ERROR] = p->error != 0u ? 1.0 : 0.0; out[PV_ERROR_DETAIL] = p->error;
     out[PV_FRAME_WIDTH] = p->drawn_w; out[PV_FRAME_HEIGHT] = p->drawn_h;
     return 0;

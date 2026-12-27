@@ -129,20 +129,14 @@ pub struct Job {
     priv counts: Vec<u64> = []
     priv trying: bool = false
     priv spilled: bool = false
-    priv hints: bool = true
     priv steps: u64 = 0
 }
 
 priv const MAX_PAGES: u64 = 20_000
 priv const NOTE_LINE: f64 = 144.0
 
-pub struct Options {
-    /// Break pages where Word last did, when that is near where they would break here.
-    pub hints: bool = true
-}
-
-/// Opens a document. Its pages come with `more`.
-pub fn start(data: [u8], options: Options) -> Job fails { Error } {
+/// Lays out a whole document.
+pub fn open(move data: Vec<u8>, mut book: layout.Book) -> Doc needs { layout.FontFiles } fails { Error } {
     let src = open_source(data)?
     let body = src.main.tree.child(src.main.tree.top(), "body")
     let nodes: Vec<u32> = []
@@ -150,9 +144,12 @@ pub fn start(data: [u8], options: Options) -> Job fails { Error } {
     // What Word counted last time stands in until the pages are counted here.
     let app = src.files.tree("docProps/app.xml")
     let total = number_in(app, app.child(app.top(), "Pages")).to_u64()
-    let job = Job { src: move src, nodes: move nodes, total: std.num.clamp<u64>(total, 1, MAX_PAGES), hints: options.hints }
+    let job = Job { src: move src, nodes: move nodes, total: std.num.clamp<u64>(total, 1, MAX_PAGES) }
     job.counts = Vec.filled<u64>(job.src.sections.len(), 0)
-    job
+    add_fonts(job.src, mut book)
+    open_page(mut job, true, mut book)
+    while !job.done { step(mut job, mut book) }
+    move job.doc
 }
 
 /// Content controls and the like can hold the whole text, which is still read bit by bit.
@@ -164,24 +161,6 @@ priv fn list_blocks(t: Tree, id: u32, depth: u32, mut out: Vec<u32>) {
         else { out.push(c) }
         c = t.at(c).next
     }
-}
-
-/// Lays out pages until there are `count` or the document ends.
-pub fn Job.more(mut j: Job, count: u64, mut book: layout.Book) needs { layout.FontFiles } {
-    if j.done { return }
-    if j.doc.pages.pages.len() == 0 && !j.sheet.used && j.page_start.is_none() {
-        add_fonts(j.src, mut book)
-        open_page(mut j, true, mut book)
-    }
-    while !j.done && j.doc.pages.pages.len() < count { step(mut j, mut book) }
-    j.doc.pages.fonts = book.fonts()
-}
-
-/// Lays out a whole document.
-pub fn open(move data: Vec<u8>, mut book: layout.Book) -> Doc needs { layout.FontFiles } fails { Error } {
-    let j = start(data, Options {})?
-    j.more(std.u64.MAX, mut book)
-    move j.doc
 }
 
 // ---------- items ----------
@@ -811,7 +790,6 @@ priv fn joins_of(j: Job, i: u64) -> Joins {
     let p: view Paragraph = j.items[i].p
     if i > 0 && is_para(j, i - 1) {
         out.above = boxed_together(j.items[i - 1].p, p)
-        out.shade_above = shaded_together(j.items[i - 1].p, p)
     }
     if is_para(j, i + 1) {
         out.below = boxed_together(p, j.items[i + 1].p)
@@ -1311,7 +1289,7 @@ priv fn hint_after(p: Paragraph, from: u32, skip: u32) -> Option<u32> {
 /// Moves a page break to where Word last had it, if that is close by: fonts and rules differ a
 /// little, and over many pages that adds up.
 priv fn with_hints(mut j: Job, i: u64, p: Paragraph, l: layout.Lines, base: u32, skip: u64, k: u64, natural: u64, y: f64, y0: f64, limit: f64, starts: bool, ends: bool, mut book: layout.Book) -> u64 needs { layout.FontFiles } {
-    if !j.hints || j.trying || j.src.sections[j.section].columns.len() > 1 { return k }
+    if j.trying || j.src.sections[j.section].columns.len() > 1 { return k }
     let n = l.lines.len()
     if n <= skip { return k }
     let tall = j.sheet.bottom - j.sheet.top
@@ -1444,13 +1422,11 @@ priv fn strips_in(st: Stack, from: u64, room: f64) -> u64 {
     to
 }
 
-priv fn row_marks(row: PlacedRow, split: Option<RowSplit>) -> Vec<Mark> {
+priv fn row_marks(row: PlacedRow) -> Vec<Mark> {
     let out: Vec<Mark> = []
     for k in 0..row.cells.len() {
         let st: view Stack = row.cells[k].stack
-        let from: u64 = if split is .Some(s) { s.from[k] } else { 0 }
-        let to: u64 = if split is .Some(s) { s.to[k] } else { st.strips.len() }
-        for i in from..to {
+        for i in 0..st.strips.len() {
             let s = st.strips[i]
             if st.items[s.item.to_u64()] is .Para { p, lines, .. } {
                 let line = lines.lines[s.line.to_u64()]
@@ -1522,7 +1498,6 @@ priv fn fill_table(mut j: Job, i: u64, t: PlacedTable, mut book: layout.Book) ->
     let heads = parts.len()
     let row = j.at.row
     let split = j.split.clone()
-    let marks: Vec<Mark> = []
     let full = false
     while row < n {
         let limit = limit_of(j)
@@ -1530,18 +1505,18 @@ priv fn fill_table(mut j: Job, i: u64, t: PlacedTable, mut book: layout.Book) ->
         let h = rest_height(r, split, j.left)
         let empty = j.sheet.fresh && parts.len() == heads
         let extra: f64 = 0.0
-        let own_marks = row_marks(r, .None)
+        let own_marks = row_marks(r)
         if own_marks.len() > 0 && split.len() == 0 {
             for s in notes_in(mut j, own_marks, 0, 1, false, mut book) { extra += s.h }
             if j.sheet.notes.len() == 0 { extra += note_rule(mut j, mut book) }
         }
         // Word began a page with this row.
-        if j.hints && !empty && r.hint && split.len() == 0 && j.src.sections[j.section].columns.len() == 1 && y > limit - (j.sheet.bottom - j.sheet.top) * HINT_SHORT {
+        if !empty && r.hint && split.len() == 0 && j.src.sections[j.section].columns.len() == 1 && y > limit - (j.sheet.bottom - j.sheet.top) * HINT_SHORT {
             full = true
             break
         }
         let over = y + h + extra - limit
-        let squeezed = over > 0.05 && over < HINT_OVER && j.hints && j.src.sections[j.section].columns.len() == 1 && row + 1 < n && t.rows[row + 1].hint
+        let squeezed = over > 0.05 && over < HINT_OVER && j.src.sections[j.section].columns.len() == 1 && row + 1 < n && t.rows[row + 1].hint
         if over <= 0.05 || squeezed {
             if !empty && split.len() == 0 && r.keep && row + 1 < n {
                 // Rows that keep with the next move together.
@@ -1565,7 +1540,6 @@ priv fn fill_table(mut j: Job, i: u64, t: PlacedTable, mut book: layout.Book) ->
                 split.clear()
                 j.left = 0.0
             } else { parts.push(RowPart { row, h }) }
-            for m in own_marks { marks.push(m) }
             y += h
             if own_marks.len() > 0 { for s in notes_in(mut j, own_marks, 0, 1, false, mut book) { put_table_note(mut j, s.clone(), y, mut book) } }
             row += 1

@@ -13,7 +13,6 @@
 #include <shobjidl.h>
 #include <urlmon.h>
 #include <signal.h>
-#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -118,10 +117,9 @@ static HWND ui_window(void) {
     return found;
 }
 
-uint32_t pv_shell_window(uint64_t wanted, uint64_t *window) {
+uint32_t pv_shell_window(uint64_t *window) {
     NEED(window);
-    // An HWND fits in 32 bits. ui's own window handles don't, and stand for its window here.
-    HWND w = wanted != 0u && wanted <= UINT32_MAX ? (HWND)(uintptr_t)wanted : ui_window();
+    HWND w = ui_window();
     *window = 0u;
     if (w == NULL || !ours(w)) return ERROR_INVALID_WINDOW_HANDLE;
     *window = (uint64_t)(uintptr_t)w;
@@ -241,16 +239,6 @@ uint32_t pv_shell_note_recent(const uint16_t *path, size_t path_n) {
     NEED(text_ok(path, path_n));
     SHAddToRecentDocs(SHARD_PATHW, W(path));
     return 0u;
-}
-
-uint32_t pv_shell_open_with(uint64_t owner, const uint16_t *path, size_t path_n) {
-    NEED(text_ok(path, path_n));
-    bool leave;
-    if (!com_enter(&leave)) return ERROR_GEN_FAILURE;
-    OPENASINFO info = { .pcszFile = W(path), .oaifInFlags = OAIF_ALLOW_REGISTRATION | OAIF_EXEC };
-    HRESULT hr = SHOpenWithDialog(owner_of(owner), &info);
-    if (leave) CoUninitialize();
-    return from_hr(hr);
 }
 
 uint32_t pv_shell_reveal(const uint16_t *path, size_t path_n) {
@@ -1024,10 +1012,9 @@ uint32_t pv_shell_accept_drops(uint64_t window) {
     return 0u;
 }
 
-// Drags files out of the window, until the button is let go. 1 when something took them.
-uint32_t pv_shell_drag_out(uint64_t window, const uint16_t *paths, size_t paths_n, uint32_t *taken) {
-    NEED(text_ok(paths, paths_n) && taken != NULL);
-    *taken = 0u;
+// Drags files out of the window, until the button is let go.
+uint32_t pv_shell_drag_out(uint64_t window, const uint16_t *paths, size_t paths_n) {
+    NEED(text_ok(paths, paths_n));
     HWND w = owner_of(window);
     if (w == NULL) return ERROR_INVALID_WINDOW_HANDLE;
     PIDLIST_ABSOLUTE ids[256];
@@ -1046,8 +1033,7 @@ uint32_t pv_shell_drag_out(uint64_t window, const uint16_t *paths, size_t paths_
         DWORD effect = 0u;
         ReleaseCapture();
         // Copy and link only: a move by the other program would take files without an undo.
-        HRESULT did = SHDoDragDrop(w, data, NULL, DROPEFFECT_COPY | DROPEFFECT_LINK, &effect);
-        *taken = did == DRAGDROP_S_DROP && effect != DROPEFFECT_NONE ? 1u : 0u;
+        (void)SHDoDragDrop(w, data, NULL, DROPEFFECT_COPY | DROPEFFECT_LINK, &effect);
     }
     if (data != NULL) IDataObject_Release(data);
     if (items != NULL) IShellItemArray_Release(items);
@@ -1305,8 +1291,6 @@ static void crashed(void) {
 
 // Blood calls these last thing before it ends a program that stopped: at a check of its own that
 // failed, and at anything else.
-void blood_restore_abnormal_exit(void);
-void blood_restore_abnormal_exit_async(void);
 void blood_restore_abnormal_exit(void) { crashed(); }
 void blood_restore_abnormal_exit_async(void) { crashed(); }
 

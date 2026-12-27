@@ -69,7 +69,6 @@ pub fn newest(list: str) -> Option<Option<Found>> {
 /// Looks for updates between frames. An installed copy gets the new one and checks it. Another only
 /// says it's out.
 pub struct Updater {
-    pub installed: bool = false
     priv next: i64 = 0
     priv asked: bool = false
     priv busy: bool = false
@@ -100,7 +99,7 @@ pub fn Updater.step(mut u: Updater, mut s: State, now: i64) needs { std.sys.Env,
         let .Some(t) = text else { s.update = .Failed; return }
         let .Some(got) = newest(t) else { s.update = .Failed; return }
         let .Some(f) = got else { s.update = .Newest; return }
-        if !u.installed { s.update = .Out { version: f.version.clone() }; return }
+        if !s.installed { s.update = .Out { version: f.version.clone() }; return }
         let ready: Option<()> = try std.sys.Fs.make_dir_all(dir_name(setup_file()))
         let sent: Option<()> = if ready.is_some() { try winshell.Host.fetch(f.url, setup_file()) } else { .None }
         if sent.is_none() { s.update = .Failed; return }
@@ -110,7 +109,7 @@ pub fn Updater.step(mut u: Updater, mut s: State, now: i64) needs { std.sys.Env,
         return
     }
     // The voice comes the same way, one download at a time.
-    if s.update is .Ready { .. } || now < u.next || s.aloud.is_some() || !u.asked && !(s.auto_update && u.installed) { return }
+    if s.update is .Ready { .. } || now < u.next || s.aloud.is_some() || !u.asked && !(s.auto_update && s.installed) { return }
     u.asked = false
     u.next = now + EVERY
     u.found = .None

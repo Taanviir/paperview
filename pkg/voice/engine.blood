@@ -13,8 +13,6 @@ struct Engine {
     /// The values nobody asks for after a step.
     done: Vec<Vec<u64>>
     pool: Pool = Pool {}
-    /// Leaves every value where it is after a run, to be compared.
-    keep_all: bool = false
 }
 
 fn Engine.new(move net: Net) -> Engine fails { Error } {
@@ -104,7 +102,7 @@ fn Engine.run(mut e: Engine, move inputs: Vec<Tensor>) -> Vec<Tensor> needs { st
         let moved = false
         if s.op == "Reshape" || s.op == "Unsqueeze" || s.op == "Squeeze" {
             let x = s.inputs[0]
-            if !e.keep_all && e.done[n].contains(x) {
+            if e.done[n].contains(x) {
                 let dims = shape_after(s, e.net.values)?
                 let t = std.mem.replace(mut e.net.values[x], Tensor {})
                 t.dims = move dims
@@ -119,11 +117,9 @@ fn Engine.run(mut e: Engine, move inputs: Vec<Tensor>) -> Vec<Tensor> needs { st
                 e.net.values[s.outputs[k]] = move t
             }
         }
-        if e.keep_all { continue }
         for x in e.done[n] { e.pool.retire(std.mem.replace(mut e.net.values[x], Tensor {})) }
     }
     let out: Vec<Tensor> = []
-    if e.keep_all { return move out }
     for x in e.net.outputs { out.push(std.mem.replace(mut e.net.values[x], Tensor {})) }
     move out
 }

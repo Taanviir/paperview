@@ -23,19 +23,18 @@ enum {
 };
 enum { PV_STOP = 0, PV_PASS = 1, PV_WANTS_WEB = 2, PV_PAGE = 3, PV_FILE = 4, PV_LINK = 5 };
 
-enum { PV_RELOAD = 0, PV_BACK = 1, PV_FORWARD = 2, PV_ZOOM = 3, PV_STOP_FIND = 4, PV_FOCUS = 5, PV_BLUR = 6 };
+enum { PV_RELOAD = 0, PV_ZOOM = 1, PV_STOP_FIND = 2, PV_BLUR = 3 };
 
 // What pv_web_state fills in.
 enum {
-    PV_READY, PV_LOADING, PV_FAIL, PV_FAIL_CODE, PV_ZOOM_NOW, PV_MATCHES, PV_MATCH_AT, PV_FOCUSED,
-    PV_CAN_BACK, PV_CAN_FORWARD, PV_PDF, PV_PDF_CODE, PV_DIALOG, PV_CHANGED, PV_STATE_COUNT
+    PV_FAIL, PV_FAIL_CODE, PV_MATCHES, PV_MATCH_AT, PV_PDF, PV_PDF_CODE, PV_DIALOG, PV_CHANGED, PV_STATE_COUNT
 };
 enum { PV_FAIL_NONE, PV_FAIL_START, PV_FAIL_FILE, PV_FAIL_LOAD, PV_FAIL_GONE };
 enum { PV_PDF_NONE, PV_PDF_WRITING, PV_PDF_DONE, PV_PDF_FAILED };
 
 // Texts pv_web_text hands over. LINKS, FILES and KEYS are emptied by it. KEYS holds two units for
 // each key: its number, then the flags of PV_ASK_KEY with 16 for a repeat.
-enum { PV_TITLE, PV_ADDRESS, PV_SITES, PV_LINKS, PV_FILES, PV_KEYS, PV_MESSAGE, PV_PROMPT, PV_TEXT_COUNT };
+enum { PV_SITES, PV_LINKS, PV_FILES, PV_KEYS, PV_MESSAGE, PV_PROMPT, PV_TEXT_COUNT };
 
 uint32_t pv_web_available(void);
 uint32_t pv_web_open(uint64_t window, const uint16_t *file, size_t file_n, const uint16_t *url, size_t url_n, pv_web_rule rule, uint64_t *handle);

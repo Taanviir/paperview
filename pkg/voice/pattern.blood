@@ -17,7 +17,7 @@ priv enum Op {
     Done
 }
 
-priv struct Set { ranges: Vec<(u32, u32)>, kinds: u16 = 0, space: bool = false, not_space: bool = false, not: bool = false }
+priv struct Set { ranges: Vec<(u32, u32)>, kinds: u16 = 0, not_space: bool = false, not: bool = false }
 
 struct Pattern { ops: Vec<Op>, sets: Vec<Set>, anchored: bool }
 
@@ -64,21 +64,18 @@ priv fn Pattern.choices(mut p: Pattern, s: [u32], mut at: u64, depth: u64) -> Ve
         parts.push(p.sequence(s, mut at, depth)?)
     }
     let out: Vec<Op> = []
-    let tail: u64 = 0
     // From the back, so that how far there is to jump is known.
     for k in 0..parts.len() {
         let part = parts[parts.len() - 1 - k]
         if k == 0 {
             out = part.clone()
-            tail = out.len()
             continue
         }
         let joined: Vec<Op> = [.Split(1, part.len().to_i64() + 2)]
         for op in part { joined.push(op) }
-        joined.push(.Jump(tail.to_i64() + 1))
+        joined.push(.Jump(out.len().to_i64() + 1))
         for op in out { joined.push(op) }
         out = move joined
-        tail = out.len()
     }
     out
 }
@@ -153,10 +150,7 @@ priv fn Pattern.item(mut p: Pattern, s: [u32], mut at: u64, depth: u64) -> Vec<O
     at += 1
     if c == '^' { return [.Start] }
     if c == '$' { return [.End] }
-    if c == '.' {
-        p.sets.push(Set { ranges: [(10, 10), (13, 13), (0x2028, 0x2029)], not: true })
-        return [.Set(p.sets.len() - 1)]
-    }
+    if c == '.' { fail .Unsupported { what: "a dot in a word rule" } }
     if c == '[' {
         let set = read_set(s, mut at)?
         p.sets.push(move set)
@@ -227,11 +221,7 @@ priv fn read_escape(s: [u32], mut at: u64, mut set: Set) -> Option<u32> fails { 
             set.kinds |= match name { "L" => LETTER, "Lu" => CAPITAL, "Ll" => SMALL, _ => fail .Unsupported { what: "a kind of character in a word rule" } }
         },
         'd' => set.ranges.push(('0', '9')),
-        's' => set.space = true,
         'S' => set.not_space = true,
-        'n' => return .Some(10),
-        't' => return .Some(9),
-        'r' => return .Some(13),
         'u' | 'U' => {
             let n: u64 = if c == 'u' { 4 } else { 8 }
             let x: u32 = 0
@@ -297,7 +287,7 @@ priv fn Set.has(set: Set, c: u32) -> bool {
     }
     let inside = lo < set.ranges.len() && set.ranges[lo].0 <= c
     if !inside && set.kinds != 0 { inside = is_kind(c, set.kinds) }
-    if !inside && (set.space || set.not_space) { inside = if is_space(c) { set.space } else { set.not_space } }
+    if !inside && set.not_space { inside = !is_space(c) }
     inside != set.not
 }
 

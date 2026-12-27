@@ -25,7 +25,6 @@ priv struct Loaded {
     index: u32
     fake_bold: bool
     fake_italic: bool
-    source: page.FontSource
     ascent: f64
     descent: f64
     gap: f64
@@ -82,16 +81,15 @@ priv fn prop(b: Book, cp: u32) -> u32 { if cp < 65_536 { b.props[cp.to_u64()].to
 /// Adds a font a document carries. It then answers to `family` in that style.
 pub fn Book.add(mut b: Book, family: str, bold: bool, italic: bool, move data: Vec<u8>) fails { font.Error } {
     if b.faces.len() >= MAX_FACES { return }
-    let source = page.FontSource.Data { bytes: data.clone() }
     let face = font.Face.parse(move data, 0)?
-    let at = push_face(mut b, .Some(move face), "", 0, false, false, move source)
+    let at = push_face(mut b, .Some(move face), "", 0, false, false)
     b.names.insert(name_of(family, bold, italic), at)
     b.carried.insert(name_of(family, bold, italic), at)
 }
 
 priv fn name_of(family: str, bold: bool, italic: bool) -> str { "${if bold { "B" } else { "b" }}${if italic { "I" } else { "i" }}$family" }
 
-/// The face for a family and style, as an index into `Book.fonts`. A family that is missing gets a
+/// The face for a family and style, as its number in `painter`. A family that is missing gets a
 /// lookalike.
 pub fn Book.pick(mut b: Book, family: str, bold: bool, italic: bool) -> u32 needs { FontFiles } {
     let name = name_of(family, bold, italic)
@@ -102,8 +100,7 @@ pub fn Book.pick(mut b: Book, family: str, bold: bool, italic: bool) -> u32 need
             let i = own.to_u64()
             let fake_bold = bold && !own_bold
             let fake_italic = italic && !own_italic
-            let source = b.faces[i].source.clone()
-            let at = if (fake_bold || fake_italic) && b.faces.len() < MAX_FACES { restyled(mut b, i, fake_bold, fake_italic, move source) } else { own }
+            let at = if (fake_bold || fake_italic) && b.faces.len() < MAX_FACES { restyled(mut b, i, fake_bold, fake_italic) } else { own }
             b.names.insert(move name, at)
             return at
         }
@@ -112,7 +109,7 @@ pub fn Book.pick(mut b: Book, family: str, bold: bool, italic: bool) -> u32 need
     let at: Option<u32> = .None
     for want in [family.clone(), "sans-serif", "monospace"] {
         if b.library.find(want, bold, italic) is .Some(f) {
-            at = load(mut b, want, bold, italic, f.0, f.1, f.2, f.3)
+            at = load(mut b, f.0, f.1, f.2, f.3)
             if at.is_some() { break }
         }
     }
@@ -122,21 +119,21 @@ pub fn Book.pick(mut b: Book, family: str, bold: bool, italic: bool) -> u32 need
 }
 
 /// The number of a face that draws like face `i`, made bold or slanted.
-priv fn restyled(mut b: Book, i: u64, fake_bold: bool, fake_italic: bool, move source: page.FontSource) -> u32 {
+priv fn restyled(mut b: Book, i: u64, fake_bold: bool, fake_italic: bool) -> u32 {
     let at = b.faces.len().to_u32()
     b.painter.set_like(at, i.to_u32(), fake_bold, fake_italic)
     let l = b.faces[i].clone()
-    b.faces.push(Loaded { good: true, path: l.path.clone(), index: l.index, fake_bold, fake_italic, source: move source, ascent: l.ascent, descent: l.descent, gap: l.gap, pages: Vec.filled<u32>(4352, 0), cells: [] })
+    b.faces.push(Loaded { good: true, path: l.path.clone(), index: l.index, fake_bold, fake_italic, ascent: l.ascent, descent: l.descent, gap: l.gap, pages: Vec.filled<u32>(4352, 0), cells: [] })
     at
 }
 
 /// With no font to be had, text still takes up room.
 priv fn any_face(mut b: Book) -> u32 {
     if b.faces.len() > 0 { return 0 }
-    push_face(mut b, .None, "", 0, false, false, .Named { family: "", bold: false, italic: false })
+    push_face(mut b, .None, "", 0, false, false)
 }
 
-priv fn load(mut b: Book, family: str, bold: bool, italic: bool, path: str, index: u32, fake_bold: bool, fake_italic: bool) -> Option<u32> needs { FontFiles } {
+priv fn load(mut b: Book, path: str, index: u32, fake_bold: bool, fake_italic: bool) -> Option<u32> needs { FontFiles } {
     for i in 0..b.faces.len() {
         if b.faces[i].path == path && b.faces[i].index == index && b.faces[i].fake_bold == fake_bold && b.faces[i].fake_italic == fake_italic {
             return if b.faces[i].good { .Some(i.to_u32()) } else { .None }
@@ -146,18 +143,18 @@ priv fn load(mut b: Book, family: str, bold: bool, italic: bool, path: str, inde
     // The same file in another faked style.
     for i in 0..b.faces.len() {
         if b.faces[i].path != path || b.faces[i].index != index || !b.faces[i].good { continue }
-        let at = restyled(mut b, i, fake_bold, fake_italic, .Named { family: family.clone(), bold, italic })
+        let at = restyled(mut b, i, fake_bold, fake_italic)
         return .Some(at)
     }
     let data = FontFiles.read(path) catch { Unreadable { .. } => [] }
     if data.len() > MAX_FONT_BYTES { return .None }
     let face = (try font.Face.parse(move data, index)).ok()
     let good = face.is_some()
-    let at = push_face(mut b, move face, path, index, fake_bold, fake_italic, .Named { family: family.clone(), bold, italic })
+    let at = push_face(mut b, move face, path, index, fake_bold, fake_italic)
     if good { .Some(at) } else { .None }
 }
 
-priv fn push_face(mut b: Book, move face: Option<font.Face>, path: str, index: u32, fake_bold: bool, fake_italic: bool, move source: page.FontSource) -> u32 {
+priv fn push_face(mut b: Book, move face: Option<font.Face>, path: str, index: u32, fake_bold: bool, fake_italic: bool) -> u32 {
     let ascent: f64 = 0.9
     let descent: f64 = 0.25
     let gap: f64 = 0.0
@@ -174,7 +171,6 @@ priv fn push_face(mut b: Book, move face: Option<font.Face>, path: str, index: u
         index
         fake_bold
         fake_italic
-        source: move source
         ascent
         descent
         gap
@@ -182,13 +178,6 @@ priv fn push_face(mut b: Book, move face: Option<font.Face>, path: str, index: u
         cells: []
     })
     (b.faces.len() - 1).to_u32()
-}
-
-/// What `page.Doc.fonts` has to hold for the pages drawn with this book.
-pub fn Book.fonts(b: Book) -> Vec<page.FontSource> {
-    let out: Vec<page.FontSource> = []
-    for f in b.faces { out.push(f.source.clone()) }
-    out
 }
 
 /// Ascent, descent and line gap of a face in ems, for callers that place text themselves.
@@ -246,7 +235,7 @@ priv fn stand_in(mut b: Book, own: u32, cp: u32, bold: bool, italic: bool, langu
     }
     if found.is_none() {
         for f in b.library.fallbacks(cp, bold, italic) {
-            if load(mut b, "", bold, italic, f.0, f.1, f.2, f.3) is .Some(at) {
+            if load(mut b, f.0, f.1, f.2, f.3) is .Some(at) {
                 if cell(mut b, at, cp).gid != 0 {
                     found = .Some(at)
                     break

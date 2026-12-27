@@ -19,7 +19,7 @@ priv fn deck_of(trees: Vec<(str, str)>) -> zip.Archive {
     for i in 0..trees.len() {
         ids.push("<p:sldId id='${256 + i}' r:id='s$i'/>")
         rels.push(rel("s$i", "slide", "slides/s$i.xml", ""))
-        put(mut z, "ppt/slides/s$i.xml", "<p:sld $NAMES ${if i == 1 { "show='0'" } else { "" }}><p:cSld><p:spTree>${trees[i].0}</p:spTree></p:cSld></p:sld>")
+        put(mut z, "ppt/slides/s$i.xml", "<p:sld $NAMES><p:cSld><p:spTree>${trees[i].0}</p:spTree></p:cSld></p:sld>")
         put(mut z, "ppt/slides/_rels/s$i.xml.rels", "<Relationships>${rel("l", "slideLayout", "../slideLayouts/l.xml", "")}${trees[i].1}</Relationships>")
     }
     put(mut z, "ppt/presentation.xml", "<p:presentation $NAMES><p:sldIdLst>$ids</p:sldIdLst><p:sldSz cx='9144000' cy='6858000'/><p:defaultTextStyle><a:lvl1pPr><a:defRPr sz='1800'/></a:lvl1pPr></p:defaultTextStyle></p:presentation>")
@@ -54,16 +54,6 @@ priv fn words_of(p: page.Page) -> str {
 }
 
 priv fn near(a: f64, b: f64) -> bool { (a - b).abs() < 0.01 }
-
-test "a deck tells its slides, titles, hidden ones and notes" {
-    let z = deck_of([(holder("title", "First &amp; last", "", ""), rel("n", "notesSlide", "../notesSlides/n.xml", "")), (holder("", "Plain", place_at(0, 0, 100, 50, ""), ""), "")])
-    put(mut z, "ppt/notesSlides/n.xml", "<p:notes $NAMES><p:cSld><p:spTree>${holder("sldNum", "1", "", "")}${holder("body", "Say this", "", "")}</p:spTree></p:cSld></p:notes>")
-    let d = opened(z)?
-    assert d.count() == 2 && d.size() == (720.0, 540.0)
-    assert d.titles() == ["First & last", "Plain"]
-    assert d.hidden() == [false, true]
-    assert d.notes(0) == "Say this" && d.notes(1) == "" && d.notes(9) == ""
-}
 
 test "a title takes its place from the layout and its look from the master" {
     provide { layout.FontFiles.None } {
@@ -163,7 +153,6 @@ test "damaged files fail or lose a part, and never trap" {
             if i % 2 == 0 { bad.truncate(whole.len() * i / 240) } else { for k in 0..20u64 { bad[(i * 7919 + k * 104_729) % whole.len()] = (i * 31 + k * 17).to_u8() } }
             let .Ok(d) = try open(move bad) else { continue }
             good += 1
-            let _ = d.titles()
             let doc = page.Doc {}
             for n in 0..std.num.min<u64>(d.count() + 1, 5) { let _ = (try d.page(n, mut doc, mut b)).ok() }
         }

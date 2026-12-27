@@ -8,7 +8,7 @@ priv struct RowMark { row: u32, height: Option<f32>, style: u32, hidden: bool }
 priv struct ColMark { from: u32, to: u32, width: Option<f64>, style: u32, hidden: bool }
 
 @derive(Copy)
-priv struct LinkMark { row: u32, col: u32, to_row: u32, to_col: u32, link: u32 }
+priv struct LinkMark { row: u32, col: u32, to_row: u32, to_col: u32 }
 
 /// How a table made with "Format as table" looks beneath the cells' own styles.
 @derive(Copy)
@@ -28,13 +28,11 @@ priv struct Grid {
     marks: Vec<RowMark> = []
     col_marks: Vec<ColMark> = []
     merges: Vec<Merge> = []
-    links: Vec<str> = []
     link_marks: Vec<LinkMark> = []
     tables: Vec<Table> = []
     frozen_rows: u64 = 0
     frozen_cols: u64 = 0
     grid: bool = true
-    right_to_left: bool = false
     col_width: f64 = 48.0
     row_height: f64 = 15.0
     hide_rows: bool = false
@@ -132,11 +130,9 @@ priv fn with_under(mut b: Book, style: u32, under: u32) -> u32 {
     add_variant(mut b, key, move s)
 }
 
-priv fn put_link(mut g: Grid, row: u32, col: u32, to_row: u32, to_col: u32, move url: str) {
-    if g.link_marks.len() >= MAX_LINKS || url.len() == 0 || url.len() > 8192 { return }
-    let link = g.links.len().to_u32()
-    g.links.push(move url)
-    g.link_marks.push(LinkMark { row, col, to_row, to_col, link })
+priv fn put_link(mut g: Grid, row: u32, col: u32, to_row: u32, to_col: u32) {
+    if g.link_marks.len() >= MAX_LINKS { return }
+    g.link_marks.push(LinkMark { row, col, to_row, to_col })
 }
 
 priv fn put_merge(mut g: Grid, row: u32, col: u32, to_row: u32, to_col: u32) {
@@ -219,7 +215,7 @@ priv fn attach_links(mut g: Grid, info: Vec<RowInfo>) {
                 if g.cells[mid].col < m.col { lo = mid + 1 } else { hi = mid }
             }
             while lo < end && g.cells[lo].col <= m.to_col && budget > 0 {
-                g.cells[lo].link = .Some(m.link)
+                g.cells[lo].link = true
                 lo += 1
                 budget -= 1
             }
@@ -256,9 +252,9 @@ priv fn finish_grid(mut b: Book, move done: Grid) -> Sheet {
     }
     Sheet {
         rows: g.rows, cols: g.cols
-        merges: std.mem.take(mut g.merges), links: std.mem.take(mut g.links)
+        merges: std.mem.take(mut g.merges)
         frozen_rows: std.num.min(g.frozen_rows, g.rows), frozen_cols: std.num.min(g.frozen_cols, g.cols)
-        grid: g.grid, right_to_left: g.right_to_left
+        grid: g.grid
         col_width: g.col_width, row_height: g.row_height
         cut: g.full
         cells: std.mem.take(mut g.cells), row_info, col_info

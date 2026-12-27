@@ -32,8 +32,6 @@ pub struct Art {
     pads: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
     behind: bool = false
     order: i64 = 0
-    /// Kept inside the table cell it is anchored in.
-    in_cell: bool = true
     /// A rule across the whole width.
     full: bool = false
     /// A frame or a table set apart: as wide and tall as what it holds, unless this says.
@@ -75,7 +73,7 @@ pub struct Outline { cmds: Vec<svg.PathCmd>, filled: bool = true, stroked: bool 
 
 pub struct Pen { width: f64, color: svg.Rgba8, dash: Vec<f64> = [], head: bool = false, tail: bool = false, round: bool = false }
 
-pub struct TextBox { blocks: Vec<Block>, insets: [f64; 4] = [7.2, 3.6, 7.2, 3.6], anchor: Anchor = .Top, turn: Turn = .None, fits: bool = false, wrap: bool = true }
+pub struct TextBox { blocks: Vec<Block>, insets: [f64; 4] = [7.2, 3.6, 7.2, 3.6], anchor: Anchor = .Top, turn: Turn = .None, wrap: bool = true }
 
 priv const MAX_ARTS: u64 = 50_000
 priv const MAX_PIXELS: u64 = 400_000_000
@@ -124,7 +122,6 @@ priv fn read_placed(src: Source, story: Story, id: u32, depth: u32, mut shelf: S
         a.float = true
         a.behind = t.attr_on(id, "behindDoc", false)
         a.order = t.int(id, "relativeHeight") ?? 0
-        a.in_cell = t.attr_on(id, "layoutInCell", true)
         let names = ["distL", "distT", "distR", "distB"]
         for i in 0..4 { a.pads[i] = std.f64.clamp(t.emu(id, names[i]) ?? 0.0, 0.0, 400.0) }
         if t.attr_on(id, "simplePos", false) {
@@ -345,7 +342,6 @@ priv fn read_text_box(t: Tree, props: u32, move blocks: Vec<Block>) -> TextBox {
     for i in 0..4 { if t.emu(props, names[i]) is .Some(v) { b.insets[i] = std.f64.clamp(v, 0.0, 1000.0) } }
     b.anchor = if t.attr_is(props, "anchor", "ctr") { .Center } else if t.attr_is(props, "anchor", "b") { .Bottom } else { .Top }
     b.turn = if t.attr_is(props, "vert", "vert270") { .Up } else if t.attr_is(props, "vert", "vert") || t.attr_is(props, "vert", "eaVert") { .Down } else { .None }
-    b.fits = t.child(props, "spAutoFit") != 0
     b.wrap = !t.attr_is(props, "wrap", "none")
     b
 }

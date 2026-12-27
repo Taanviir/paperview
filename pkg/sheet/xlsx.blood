@@ -110,11 +110,9 @@ priv fn read_xlsx(mut b: Book, i: u64) -> Sheet fails { Error } {
     let bytes = part(b.files, name)?
     let base = b.styles.len()
     let g = Grid {}
-    let links: Map<str, str> = Map.new()
     let rels = rels_of(b.files, name)
     let tables: Vec<str> = []
     for rel in rels {
-        if rel.kind.ends_with("/hyperlink") { links.insert(rel.id.clone(), rel.target.clone()) }
         if rel.kind.ends_with("/table") && tables.len() < 256 { tables.push(rel.target.clone()) }
     }
     let row: u32 = 0
@@ -170,7 +168,7 @@ priv fn read_xlsx(mut b: Book, i: u64) -> Sheet fails { Error } {
                                 g.written.push(Written { key: spot_key(spot.row.to_u64(), spot.col.to_u64()), code: m.0, down: spot.row.to_i64() - m.1.to_i64(), across: spot.col.to_i64() - m.2.to_i64() })
                             } }
                         }
-                        if code.len() > 0 && link_formula(code) is .Some(url) { put_link(mut g, spot.row, spot.col, spot.row, spot.col, url) }
+                        if code.len() > 11 && word_at(code, 0, "hyperlink(\"") && code.view_of()[11] != '"' { put_link(mut g, spot.row, spot.col, spot.row, spot.col) }
                     } else if name[0] == 'v' || name[0] == 't' { reading = false } else if name[0] == 'f' { formula = false }
                 } else if std.bytes.eq(name, "rPh") { aid = false }
                 else if std.bytes.eq(name, "formula") && asking {
@@ -228,7 +226,6 @@ priv fn read_xlsx(mut b: Book, i: u64) -> Sheet fails { Error } {
         } else if std.bytes.eq(name, "sheetView") {
             if views > 0 { continue }
             g.grid = attr_on(r, t, "showGridLines", true)
-            g.right_to_left = attr_on(r, t, "rightToLeft", false)
             if !open { views += 1 }
         } else if std.bytes.eq(name, "pane") {
             if views > 0 || !(attr_is(r, t, "state", "frozen") || attr_is(r, t, "state", "frozenSplit")) { continue }
@@ -251,10 +248,8 @@ priv fn read_xlsx(mut b: Book, i: u64) -> Sheet fails { Error } {
         } else if std.bytes.eq(name, "hyperlink") {
             let .Some(a) = t.attr(buf, "ref") else { continue }
             let .Some(m) = range_ref(a.raw_value(buf)) else { continue }
-            let id = attr_text(r, t, "id") ?? ""
-            let url = links.get_cloned(id) ?? ""
-            if attr_text(r, t, "location") is .Some(place) { url = "$url#$place" }
-            put_link(mut g, m.0, m.1, m.2, m.3, move url)
+            if attr_text(r, t, "id").is_none() && attr_text(r, t, "location").is_none() { continue }
+            put_link(mut g, m.0, m.1, m.2, m.3)
         }
     }
     g.full = g.full || r.broken
@@ -264,14 +259,6 @@ priv fn read_xlsx(mut b: Book, i: u64) -> Sheet fails { Error } {
     }
     g.rules.sort_by { x, y => x.rank.cmp(y.rank) }
     finish_grid(mut b, move g)
-}
-
-/// The address in `HYPERLINK("address", ...)`, when it is written out there.
-priv fn link_formula(code: [u8]) -> Option<str> {
-    if !word_at(code, 0, "hyperlink(\"") { return .None }
-    let end: u64 = 11
-    while end < code.len() && code[end] != '"' { end += 1 }
-    (try std.bytes.to_str(code[11..end])).ok()
 }
 
 priv fn put_value(mut b: Book, mut g: Grid, at: Spot, value: std.bytes.Bytes) {

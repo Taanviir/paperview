@@ -15,19 +15,9 @@ test "photos of each kind decode to the pixels libheif gives" {
     assert hash_of(decode(TILED)?.rgba) == TILED_HASH
 }
 
-test "tasks give the same pixels" {
-    provide { std.tasks.PoolTasks } {
-        assert hash_of(decode_with_tasks(TILED)?.rgba) == TILED_HASH
-    }
-}
-
 test "the size is the one of the upright photo" {
-    let (w, h) = size(TURNED)?
-    assert w == 34 && h == 48
     let p = decode(TURNED)?
     assert p.w == 34 && p.h == 48 && p.rgba.len() == 34 * 48 * 4
-    let (gw, gh) = size(TILED)?
-    assert gw == 100 && gh == 60
 }
 
 test "a cut grid keeps the tile it has" {
@@ -41,7 +31,7 @@ test "a cut grid keeps the tile it has" {
 
 test "what is not a photo is refused" {
     assert (try decode([])) is .Err(.Malformed)
-    assert (try size(TILED[0..100])) is .Err(.Malformed)
+    assert (try decode(TILED[0..100])) is .Err(.Malformed)
     let other = std.slice.to_vec(GREY)
     let at = std.bytes.find(other, 0, other.len(), "hvc1Image")
     if at == other.len() { at = std.bytes.find(other, 0, other.len(), "hvc1\0") }
@@ -53,7 +43,6 @@ test "a photo that says it is huge is refused before anything is allocated" {
     let d = std.slice.to_vec(GREY)
     let at = std.bytes.find(d, 0, d.len(), "ispe") + 8
     for i in 0..8u64 { d[at + i] = 0x7f }
-    assert (try size(d)) is .Err(.TooLarge)
     assert (try decode(d)) is .Err(.TooLarge)
 }
 

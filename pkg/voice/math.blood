@@ -83,7 +83,7 @@ priv fn combine_floats(op: str, a: Tensor, b: Tensor, mut pool: Pool) -> Tensor 
     }
     let answer = match op {
         "Add" | "Sub" | "Mul" | "Div" | "Min" | "Max" => false,
-        "Or" | "And" | "Greater" | "GreaterOrEqual" | "Less" | "LessOrEqual" | "Equal" => true,
+        "Or" | "And" | "Greater" | "Less" | "LessOrEqual" => true,
         _ => fail .Unsupported { what: "$op of floats" },
     }
     let dims = shared_dims(a.dims, b.dims)?
@@ -110,10 +110,8 @@ priv fn combine_part(op: str, a: [f32], b: [f32], p: Plan, first: u64, mut out: 
         "Min" | "And" => both(a, b, p, first, mut out, { x, y => min8(x, y) }),
         "Max" | "Or" => both(a, b, p, first, mut out, { x, y => max8(x, y) }),
         "Greater" => both(a, b, p, first, mut out, { x, y => yes_no(x > y) }),
-        "GreaterOrEqual" => both(a, b, p, first, mut out, { x, y => yes_no(x >= y) }),
         "Less" => both(a, b, p, first, mut out, { x, y => yes_no(x < y) }),
-        "LessOrEqual" => both(a, b, p, first, mut out, { x, y => yes_no(x <= y) }),
-        _ => both(a, b, p, first, mut out, { x, y => yes_no(x == y) }),
+        _ => both(a, b, p, first, mut out, { x, y => yes_no(x <= y) }),
     }
 }
 
@@ -133,8 +131,6 @@ fn combine(op: str, a: Tensor, b: Tensor, mut pool: Pool) -> Tensor needs { std.
                 for y in b.i { need(y > 0, "a division by nothing")? }
                 both_ints(a, b, { x, y => (x % y + y) % y })?
             },
-            "Min" => both_ints(a, b, { x, y => if x < y { x } else { y } })?,
-            "Max" => both_ints(a, b, { x, y => if x > y { x } else { y } })?,
             "Greater" => bools(both_ints(a, b, { x, y => if x > y { 1 } else { 0 } })?, mut pool)?,
             "GreaterOrEqual" => bools(both_ints(a, b, { x, y => if x >= y { 1 } else { 0 } })?, mut pool)?,
             "Less" => bools(both_ints(a, b, { x, y => if x < y { 1 } else { 0 } })?, mut pool)?,

@@ -52,7 +52,7 @@ uint64_t pv_lx_letters(const uint8_t *in, size_t n, uint32_t page, uint8_t *out,
 int32_t pv_lx_picture_size(const uint8_t *path, size_t n, uint32_t *w, uint32_t *h);
 int32_t pv_lx_picture(const uint8_t *path, size_t n, uint32_t across, uint32_t *w, uint32_t *h);
 
-int32_t pv_lx_guard(const uint8_t *log, size_t log_n, const uint8_t *name, size_t name_n, uint32_t before);
+void pv_lx_guard(const uint8_t *log, size_t log_n, const uint8_t *name, size_t name_n, uint32_t before);
 void pv_lx_guard_open(const uint8_t *path, size_t n);
 void pv_lx_guard_on(const uint8_t *path, size_t n);
 void pv_lx_wait_end(uint32_t pid);
