@@ -145,3 +145,21 @@ test "a sheet that can't be read leaves the open one" {
         d.show_tab(mut s, 1)?
     }
 }
+
+priv fn city_row(n: u64, city: str, more: str) -> str { "<row r=\"$n\" $more><c r=\"A$n\" t=\"str\"><v>id</v></c><c r=\"B$n\" t=\"str\"><v>$city</v></c><c r=\"C$n\"><v>$n</v></c></row>" }
+
+test "what a workbook hides is neither counted nor copied" {
+    provide { std.sys.MemFs } {
+        let s = State { win_w: 900.0, win_h: 500.0 }
+        let d = Desk {}
+        let book = book_with("<row r=\"1\"><c r=\"A1\" t=\"str\"><v>Id</v></c><c r=\"B1\" t=\"str\"><v>City</v></c><c r=\"C1\" t=\"str\"><v>Paid</v></c></row>${city_row(2, "Paris", "")}${city_row(3, "Paris", "hidden=\"1\"")}${city_row(4, "Paris", "")}${city_row(5, "Rome", "")}</sheetData><cols><col min=\"1\" max=\"1\" hidden=\"1\"/></cols><sheetData>", "")?
+        d.open_sheet(mut s, move book, "xlsx")?
+        pick(mut s, (1, 0, 2, 2))
+        assert d.selected_cells(s) == "Paris\t2"
+        pick(mut s, (1, 1, 1, 1))
+        let _ = d.say_cells(mut s)
+        d.cells(mut s, .First)?
+        let _ = d.say_cells(mut s)
+        assert bar_says(s) == "2 of 3 rows"
+    }
+}

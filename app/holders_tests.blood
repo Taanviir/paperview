@@ -1,10 +1,12 @@
 namespace paperview
 
 test "names from an email or a zip are made safe" {
-    for (given, want) in [("report.pdf", "report.pdf"), ("../../a/b.txt", "b.txt"), ("C:\\x\\y.docx", "y.docx"), ("a<b>:c?.txt", "a_b__c_.txt"), ("con.txt", "_con.txt"), ("LPT1", "_LPT1"), ("end. . ", "end"), ("", "_"), ("...", "_"), (".pdf", "_.pdf")] { assert safe_name(given) == want }
+    for (given, want) in [("report.pdf", "report.pdf"), ("../../a/b.txt", "b.txt"), ("C:\\x\\y.docx", "y.docx"), ("a<b>:c?.txt", "a_b__c_.txt"), ("con.txt", "_con.txt"), ("LPT1", "_LPT1"), ("end. . ", "end"), ("Comp.xlsx", "Comp.xlsx"), ("com3.x", "_com3.x"), ("", "_"), ("...", "_"), (".pdf", "_.pdf")] { assert safe_name(given) == want }
     let long = ""
     for _ in 0..300 { long.push("é") }
-    assert letters_in(safe_name("$long.pdf")) == 124 || safe_name("$long.pdf").len() > 0
+    assert safe_name("$long.pdf") == "${long[0..200]}.pdf" && safe_name("${"a".repeat(300)}.pdf") == "${"a".repeat(120)}.pdf"
+    let wide = safe_name("${"中".repeat(90)}.pdf")
+    assert wide.ends_with("中.pdf") && wide.len() <= 204
 }
 
 test "an email becomes a page that can't run or reach anything" {
@@ -15,6 +17,10 @@ test "an email becomes a page that can't run or reach anything" {
     // Only the page's own tree may end.
     assert l.page.split("</template").len() == 2 && l.page.contains("</x-template></div>")
     assert l.page.contains("href=\"file-1/my%20file.pdf\"") && !l.page.contains("href=\"file-0")
+    // Also after a letter that has another size when it's small.
+    assert letter_of(inside.Mail { html: "İ</TEMPLATE><h1>x" }).page.split("</template").len() == 2
+    let two = letter_of(inside.Mail { html: "<img src=\"cid:img1\"><img src=\"cid:img10\">", parts: [inside.Part { name: "a.png", kind: "image/png", id: "img1", data: [1u8] }, inside.Part { name: "b.png", kind: "image/png", id: "img10", data: [1u8] }] })
+    assert two.page.contains("\"file-0/a.png\"") && two.page.contains("\"file-1/b.png\"") && !two.page.contains("<li>")
     let plain = letter_of(inside.Mail { text: "1 < 2\n<script>" })
     assert plain.page.contains("1 &lt; 2\n&lt;script&gt;") && plain.page.contains("No subject")
 }

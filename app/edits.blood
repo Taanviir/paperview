@@ -70,7 +70,11 @@ pub const EDIT_LIMIT: u64 = 2097152
 /// Opens the shown text file for editing, with edits left from last time if there are any.
 pub fn start_edit(mut s: State) needs { std.sys.Env, std.sys.Fs } {
     let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(s.path, EDIT_LIMIT)
-    let .Some(b) = bytes else { s.toast = "Files over 2 MB can't be edited."; return }
+    let .Some(b) = bytes else {
+        let there: Option<std.sys.Stat> = try std.sys.Fs.stat(s.path)
+        s.toast = if there is .Some(x) && x.len > EDIT_LIMIT { "Files over 2 MB can't be edited." } else { "${base_name(s.path)} can't be read. It may be gone, or open in another program." }
+        return
+    }
     let .Some((text, format)) = read_text(b.view_of()) else { s.toast = "This file can't be edited without damaging it."; return }
     let d = Edit { e: open_editor(text, format), base: hash_of(b.view_of()) }
     if read_edits(s.path) is .Some(k) {
@@ -169,8 +173,8 @@ pub fn put_aside(mut s: State) needs { std.sys.Env, std.sys.Fs } {
     if !d.image.is_none() { s.loose.push(d.image) }
     d.image = ui.ImageId.none()
     d.drawn = .None
-    let _: Option<()> = try keep_edits(s.path, d.e.text(), d.base)
-    d.kept = d.e.rev
+    let kept: Option<()> = try keep_edits(s.path, d.e.text(), d.base)
+    if kept.is_some() { d.kept = d.e.rev }
     s.drafts.push(Draft { path: s.path.clone(), edit: move d })
     s.changed = false
 }

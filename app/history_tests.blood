@@ -71,6 +71,21 @@ test "old versions thin out, and the limit takes the oldest" {
     }
 }
 
+test "history says so when it has nowhere to keep things" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        std.sys.write_text("/h", "a file, not a folder")?
+        let asks = std.sync.Channel.unbounded<HistoryAsk>()
+        let done = std.sync.Channel.unbounded<Done>()
+        let _ = asks.try_send(.Switch { on: true })
+        std.sync.Channel.close(asks)
+        keep_versions("/h", asks, done)
+        let .Ok(d) = try done.recv() else { assert false; return }
+        assert d is .History { said: .NoFolder }
+        std.sync.Channel.release(move asks)
+        std.sync.Channel.release(move done)
+    }
+}
+
 test "the switch asks before anything goes" {
     let s = State { path: "/a.txt", history: true }
     let c = ui.Cmds<Msg>.new()

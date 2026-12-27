@@ -44,9 +44,15 @@ fn act_on(mut v: ui.View<Msg>, key: str, i: Option<u64>, name: str, sort: Sort, 
 }
 
 /// What an icon does, shown while the mouse rests on it.
-priv fn tip_of(key: str, name: str) -> str {
+fn tip_of(key: str, name: str) -> str {
     match key { "slower" => return "Slower", "faster" => return "Faster", "less" => return "Smaller", _ => {} }
     if key == "more" && name == "more" { return "Larger" }
+    match (if name == "above" || name == "below" || name == "bin" { key } else { "" }) {
+        "up" => return "Previous change (Shift+F7)"
+        "down" => return "Next change (F7)"
+        "forget" => return "Delete the earlier versions"
+        _ => {}
+    }
     if key == "read" { return "Read aloud (Ctrl+Shift+U)" }
     match key { "pleft" => return "Turn left (Ctrl+Shift+R)", "pright" => return "Turn right (Ctrl+R)", "pbin" => return "Delete pages (Delete)", "pundo" => return "Undo (Ctrl+Z)", "predo" => return "Redo (Ctrl+Y)", _ => {} }
     match name {
@@ -944,7 +950,7 @@ priv fn signature_pad(s: State, p: Pad, mut v: ui.View<Msg>, l: Look) {
                 }
             } else { v.text("say", "Draw your signature", strong_of(mut v, 15.0, l.text)) }
             v.stack("pad", ui.Box { w: .Fixed { pt: PAD_W }, h: .Fixed { pt: PAD_H }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), radius: 10.0, border: .Some(l.line), border_w: 1.0, clip_children: true }) }) { mut v =>
-                if !p.image.is_none() { v.image("ink", ui.Size { w: PAD_W, h: PAD_H }, p.image) }
+                if !s.pad_image.is_none() && !(p.stale && p.strokes.is_empty()) { v.image("ink", ui.Size { w: PAD_W, h: PAD_H }, s.pad_image) }
             }
             v.on_input { move e =>
                 match e.kind {
@@ -978,10 +984,10 @@ priv fn mark(mut v: ui.View<Msg>, name: str, n: u64, m: Mark, unit: f32, ink: ui
 
 /// How many places in the edited text have what's looked for.
 fn edit_count(d: Edit, what: str) -> str {
-    let want = what.lower()
+    let want = small(what)
     if want == "" { return "" }
     let n: u64 = 0
-    for s in d.e.lines { let low = s.lower(); let from: u64 = 0; loop { let k: Option<u64> = try low.find_from(want, from); let .Some(i) = k else { break }; n += 1; from = i + want.len() } }
+    for s in d.e.lines { let low = small(s); let from: u64 = 0; loop { let k: Option<u64> = try low.find_from(want, from); let .Some(i) = k else { break }; n += 1; from = i + want.len() } }
     if n == 0 { "Not found" } else if n == 1 { "1 place" } else { "$n places" }
 }
 

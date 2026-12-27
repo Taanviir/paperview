@@ -4,7 +4,7 @@ test "dates and sizes read as people write them" {
     assert day_text("2024-03-05T10:20:30Z") == "5 March 2024"
     assert day_text("D:20240305102030+04'00'") == "5 March 2024"
     assert day_text("") == "" && day_text("soon") == ""
-    assert size_text(900) == "900 bytes" && size_text(1536) == "1.5 KB" && size_text(3355443) == "3.2 MB"
+    assert size_text(900) == "900 bytes" && size_text(1536) == "1.5 KB" && size_text(3355443) == "3.2 MB" && size_text(1048570) == "1.0 MB" && size_text(1073741800) == "1.0 GB"
 }
 
 test "a document says who wrote it" {
@@ -71,4 +71,15 @@ test "a stamp goes on every page" {
     send(mut s, .StampEvery)
     assert s.stamps.len() == 4
     for t in s.stamps { let .Text { rgb, .. } = t.kind else { assert false; return }; assert rgb == INKS[2] }
+}
+
+test "an outline that's too long stops where it is" {
+    let doc = page.Doc {}
+    for _ in 0..60u64 {
+        let p = page.Page { w: 600.0, h: 800.0 }
+        p.spans.push(page.Span { text: "body text ".repeat(20), x: 10.0, y: 5.0, w: 100.0, h: 10.0 })
+        for k in 0..13u64 { p.spans.push(page.Span { text: "Part $k", x: 10.0, y: 20.0 + k.to_f64() * 50.0, w: 100.0, h: 20.0 }) }
+        doc.pages.push(move p)
+    }
+    assert headings(doc).len() == 500
 }

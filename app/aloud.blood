@@ -89,6 +89,14 @@ pub fn voice_size() -> u64 {
 
 priv fn voice_dir() -> str needs { std.sys.Env } { join(home(), "voice") }
 
+/// Looks which files still have to come.
+priv fn Reader.look(mut r: Reader) needs { std.sys.Env, std.sys.Fs } {
+    let all = voice.files()
+    r.wanted = missing()
+    r.had = voice_size()
+    for i in r.wanted { r.had -= all[i].bytes }
+}
+
 /// The voice's files that aren't here whole.
 priv fn missing() -> Vec<u64> needs { std.sys.Env, std.sys.Fs } {
     let out: Vec<u64> = []
@@ -218,13 +226,21 @@ pub fn Reader.stop(mut r: Reader) needs { media.Player } {
     r.words.clear()
 }
 
+/// Whether a file of the voice is coming. Only one thing is downloaded at a time.
+pub fn Reader.is_fetching(r: Reader) -> bool { r.fetching }
+
 /// Does the next bit of work: a download, a sentence, or following the one playing.
 pub fn Reader.step(mut r: Reader, mut s: State, mut d: Desk, lines: std.sync.Channel<Line>) needs { std.sys.Env, std.sys.Fs, media.Player, winshell.Host } {
-    let .Some(a) = std.mem.take(mut s.aloud) else { if r.handle.is_some() { r.stop() }; return }
+    let .Some(a) = std.mem.take(mut s.aloud) else {
+        if r.handle.is_some() { r.stop() }
+        // One that was called off still comes to its end, and keeps the only place for a download until then.
+        if r.fetching { let how: Option<winshell.Fetch> = try winshell.Host.fetched(); if how != .Some(.Busy) { r.fetching = false; r.wanted.clear() } }
+        return
+    }
     if a.phase == .Asking { s.aloud = .Some(move a); return }
     if r.trouble != "" { s.toast = std.mem.take(mut r.trouble); r.stop(); return }
     if !r.ready {
-        let why = r.prepare(mut a)
+        let why = r.prepare(mut a, s.update is .Asking || s.update is .Getting { .. })
         if why != "" { s.toast = why; return }
         s.aloud = .Some(move a)
         return
@@ -309,23 +325,22 @@ priv fn Reader.word_at(r: Reader, a: Aloud, seconds: f64) -> Option<Range> {
 
 /// Gets the voice ready: finds its files, downloads those missing once the user has agreed, and
 /// opens it. Answers what went wrong, or nothing.
-priv fn Reader.prepare(mut r: Reader, mut a: Aloud) -> str needs { std.sys.Env, std.sys.Fs, winshell.Host } {
+priv fn Reader.prepare(mut r: Reader, mut a: Aloud, updating: bool) -> str needs { std.sys.Env, std.sys.Fs, winshell.Host } {
     let all = voice.files()
     if !(a.phase is .Getting { .. }) {
-        r.wanted = missing()
+        r.look()
         if r.wanted.len() > 0 { a.phase = .Asking; return "" }
         r.ready = true
         return ""
     }
     if r.wanted.is_empty() {
-        r.wanted = missing()
-        r.had = 0
-        r.fetching = false
+        r.look()
         if r.wanted.is_empty() { a.phase = .Reading; r.ready = true; return "" }
     }
     let f = all[r.wanted[r.wanted.len() - 1]]
     let part = join(voice_dir(), "${f.name}.part")
     if !r.fetching {
+        if updating { return "" }
         let ready: Option<()> = try std.sys.Fs.make_dir_all(dir_name(part))
         if ready is .None { return "The voice can't be saved in ${voice_dir()}." }
         let asked = try winshell.Host.fetch(f.url, part)

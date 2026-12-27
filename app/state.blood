@@ -590,6 +590,8 @@ pub struct State {
     pub drop_copy: str = ""
     pub drop_drafts: bool = false
     pub aloud: Option<Aloud> = .None
+    /// The signature pad's picture on the graphics card.
+    pub pad_image: ui.ImageId = ui.ImageId.none()
     pub quick: Option<Quick> = .None
     pub find: Option<Find> = .None
     pub selected: Option<Range> = .None
@@ -878,8 +880,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .CompareEnd => end_compare(mut s)
-        .Back => { if s.past.try_pop() is .Some(p) { s.ahead.push(stop_of(s)); go_stop(mut s, p) } }
-        .Forward => { if s.ahead.try_pop() is .Some(p) { s.past.push(stop_of(s)); go_stop(mut s, p) } }
+        .Back => { if s.past.try_pop() is .Some(p) { s.ahead.push(stop_of(s)); go_stop(mut s, p, .Back) } }
+        .Forward => { if s.ahead.try_pop() is .Some(p) { s.past.push(stop_of(s)); go_stop(mut s, p, .Forward) } }
         .LastFile => { if s.recent.len() > 1 { s.todo.push(.OpenPath { path: s.recent[1].clone() }) } }
         // The file behind a folder isn't in sight, so this only leaves the folder.
         .CloseFile if s.folder.is_some() => { if s.path != "" { s.folder = .None } }
@@ -1075,7 +1077,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             else { step_find(mut s, true) }
         }
         .Escape => {
-            if is_modal(s) { if !(s.over is .Setup(_)) { s.over = .None } }
+            if leaving(s).is_some() { stay(mut s) } else if is_modal(s) { if !(s.over is .Setup(_)) { s.over = .None } }
             else if s.press.is_some() { s.press = .None }
             else if presenting(s) || in_cinema(s) { leave_screen(mut s) }
             else if inside(s) { if std.mem.take(mut s.quick) is .Some(q) { q.inside = .None; s.quick = .Some(move q) } }
@@ -1160,7 +1162,6 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PadKeep => { if take_pad(mut s) is .Some(p) { p.keep = !p.keep; s.tool = .Sign(move p) } }
         .KeptUse { index } => {
             if index >= s.kept.len() { return }
-            if s.tool is .Sign(p) { if !p.image.is_none() { s.loose.push(p.image) } }
             if s.tool is .Sign(_) { s.tool = .Ready }
             let pic = s.kept[index].picture.clone()
             place_signature(mut s, pic)
@@ -1409,7 +1410,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             // Only the open file's work is dropped, unless everything's being closed.
             if to == .Quit { s.drop_drafts = true; s.quitting = true } else { s.todo.push(to.todo()) }
         }
-        .Stay => { let _ = take_leave(mut s) }
+        .Stay => stay(mut s)
         .Close => {
             // It isn't known yet whether that worked.
             if s.saving is .Some(c) && !c.print { s.quit_after = true; s.toast = "Closing once ${base_name(c.to)} is saved."; return }
@@ -1719,12 +1720,16 @@ pub struct Saving { pub to: str, pub of: str, pub then: Option<Next> = .None, pu
 @derive(Eq, Show)
 pub enum Asking { Open { folder: bool }, Signature, Copy { of: str }, Pdf { of: str }, Print { path: str }, Pages { of: str, some: bool }, AddPdf }
 
+/// Which way through where the user has been.
+@derive(Copy, Eq, Show)
+pub enum Way { None, Back, Forward }
+
 /// How a file is to be opened. It goes along with the asking, so it can't be left over for another file.
 /// `step` is for going back, forward or to a neighbour, which isn't a new stop. `quiet` leaves a video
 /// for the user to start, `end` starts on the last page, `find` is looked for once it's open, and
-/// `line` is gone to, from 1.
+/// `line` is gone to, from 1. `way` is for undoing the step when the user stays after all.
 @derive(Eq, Show)
-pub struct How { pub step: bool = false, pub quiet: bool = false, pub end: bool = false, pub find: str = "", pub line: u64 = 0 }
+pub struct How { pub step: bool = false, pub way: Way = .None, pub quiet: bool = false, pub end: bool = false, pub find: str = "", pub line: u64 = 0 }
 
 pub struct Coming { pub path: str, pub how: How = How {} }
 
@@ -1746,6 +1751,13 @@ pub enum What { Pages, Picture, Word, Slides, Text }
 pub enum Tool { None, Ready, Pen, Sign(Pad) }
 
 pub fn marking(s: State) -> bool { !(s.tool is .None) }
+/// Lets go of the pad's picture once the pad is gone, however it was closed.
+pub fn free_pad(mut s: State) {
+    if s.pad_image.is_none() || (s.tool is .Sign(_)) { return }
+    s.loose.push(s.pad_image)
+    s.pad_image = ui.ImageId.none()
+}
+
 pub fn take_pad(mut s: State) -> Option<Pad> { if !(s.tool is .Sign(_)) { return .None }; match move std.mem.replace(mut s.tool, Tool.Ready) { .Sign(p) => .Some(move p), _ => .None } }
 
 /// What's shown in place of the file. The shortcuts go back to the settings they were opened from.
@@ -1772,6 +1784,17 @@ pub fn take_ask(mut s: State) -> Option<AskBox> { if !(s.over is .Ask(_)) { retu
 pub fn take_panel(mut s: State) -> Option<Panel> { if !(s.over is .Move(_)) { return .None }; match move std.mem.replace(mut s.over, Over.None) { .Move(x) => .Some(move x), _ => .None } }
 pub fn take_setup(mut s: State) -> Option<Setup> { if !(s.over is .Setup(_)) { return .None }; match move std.mem.replace(mut s.over, Over.None) { .Setup(x) => .Some(move x), _ => .None } }
 pub fn take_leave(mut s: State) -> Option<Next> { if !(s.over is .Leave(_)) { return .None }; match move std.mem.replace(mut s.over, Over.None) { .Leave(x) => .Some(move x), _ => .None } }
+
+/// Stays with the open file after all, so where the user has been is as it was.
+priv fn stay(mut s: State) {
+    if take_leave(mut s) is .Some(.Open { path, how }) {
+        match how.way {
+            .Back => { let _ = s.ahead.try_pop(); s.past.push(path.clone()) }
+            .Forward => { let _ = s.past.try_pop(); s.ahead.push(path.clone()) }
+            .None => {}
+        }
+    }
+}
 
 /// Where the user is going, while being asked about unsaved work.
 pub fn leaving(s: State) -> Option<Next> { match s.over { .Leave(n) => .Some(n.clone()), _ => .None } }
@@ -2216,10 +2239,10 @@ pub fn stop_of(s: State) -> str {
     if f.dir.ends_with("\\") { f.dir.clone() } else { "${f.dir}\\" }
 }
 
-priv fn go_stop(mut s: State, stop: str) {
+priv fn go_stop(mut s: State, stop: str, way: Way) {
     // The open file is still there behind its folder.
     if stop == s.path && s.folder.is_some() { s.folder = .None; return }
-    s.todo.push(if stop.ends_with("\\") { Todo.Browse { dir: bare(stop), step: true } } else { .OpenPath { path: stop.clone(), how: How { step: true } } })
+    s.todo.push(if stop.ends_with("\\") { Todo.Browse { dir: bare(stop), step: true } } else { .OpenPath { path: stop.clone(), how: How { step: true, way: way } } })
 }
 
 /// The list has nothing to show until a folder's opened or pinned.

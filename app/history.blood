@@ -30,7 +30,7 @@ pub enum HistoryAsk {
     Forget { path: str }
 }
 
-pub enum HistorySaid { Versions { path: str, all: Vec<KeptAt> }, Brought { path: str, at: KeptAt, to: str, good: bool }, Restored { path: str, wrong: str } }
+pub enum HistorySaid { Versions { path: str, all: Vec<KeptAt> }, Brought { path: str, at: KeptAt, to: str, good: bool }, Restored { path: str, wrong: str }, NoFolder }
 
 pub struct Store { pub dir: str, pub on: bool = false, pub index: Index = Index {}, priv dirty: bool = false, priv last: i64 = 0, pub most: u64 = 2147483648 }
 
@@ -217,7 +217,7 @@ pub fn keep_versions(dir: str, asks: std.sync.Channel<HistoryAsk>, done: std.syn
         let .Ok(ask) = try asks.recv() else { break }
         let now = std.sys.Clock.wall().ns / 1000000
         match move ask {
-            .Switch { on } => { if on { let _ = s.start() } else { s.stop() } }
+            .Switch { on } => { if on { if !s.start() { let _ = done.try_send(.History { said: .NoFolder }) } } else { s.stop() } }
             .Note { path } => { let _ = s.note(path, now, .None) }
             .Moved { from, to } => s.follow(from, to)
             .Look { folders } => s.look(folders, asks)

@@ -75,7 +75,7 @@ test "back and forward go through the files opened, and stepping isn't a stop" {
     s.path = "/d"
     assert s.past == ["/a", "/b"]
     send(mut s, .Back)
-    assert s.todo[0] == .OpenPath { path: "/b", how: How { step: true } } && s.ahead == ["/d"]
+    assert s.todo[0] == .OpenPath { path: "/b", how: How { step: true, way: .Back } } && s.ahead == ["/d"]
     assert s.recent == ["/d", "/c"]
 }
 
@@ -90,4 +90,27 @@ test "a file opens again where it was left" {
     s.scroll = 0.0
     back_to_spot(mut s)
     assert !s.fit && s.zoom == 2.0 && (s.scroll - 5000.0).abs() < 2.0
+}
+
+test "staying with unsaved work leaves where the user has been as it was" {
+    let s = State { path: "/b.pdf", past: ["/a.pdf"], ahead: ["/c.pdf"] }
+    for (go, way, to) in [(Msg.Back, Way.Back, "/a.pdf"), (.Forward, .Forward, "/c.pdf")] {
+        for leave in [Msg.Stay, .Escape] {
+            send(mut s, go.clone())
+            assert s.todo == [Todo.OpenPath { path: to.clone(), how: How { step: true, way: way } }]
+            s.todo.clear()
+            s.over = .Leave(.Open { path: to.clone(), how: How { step: true, way: way } })
+            send(mut s, leave.clone())
+            assert s.past == ["/a.pdf"] && s.ahead == ["/c.pdf"] && s.over is .None
+        }
+    }
+}
+
+test "the signature pad's picture goes with the pad" {
+    let s = State { tool: .Sign(Pad {}), pad_image: ui.ImageId { raw: 7 } }
+    free_pad(mut s)
+    assert s.loose.is_empty()
+    s.tool = .None
+    free_pad(mut s)
+    assert s.loose.len() == 1 && s.pad_image.is_none()
 }

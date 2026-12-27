@@ -115,15 +115,10 @@ pub fn xml_lines(x: [u8]) -> Vec<str> {
             continue
         }
         if inside {
-            if x[i] == '&' {
-                let hit = false
-                for (code, letter) in [("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&apos;", "'")] {
-                    let n = code.len()
-                    if i + n <= x.len && std.bytes.eq(x[i..i + n], std.bytes.of_str(code).view_of()) { line.push_str(letter); i += n; hit = true; break }
-                }
-                if hit { continue }
-            }
-            line.push_byte(x[i])
+            let from = i
+            while i < x.len && x[i] != '<' { i += 1 }
+            xml.decode_into(x[from..i], mut line)
+            continue
         }
         i += 1
     }
@@ -141,9 +136,7 @@ pub fn around(line: str, at: u64, n: u64) -> str {
 
 priv fn Deep.look(mut d: Deep, path: str, line: str, place: str, mut found: u64) {
     if found >= MOST_FROM_ONE || d.hits.len() >= MOST_HITS { return }
-    let low = line.lower()
-    if low.len() != line.len() { low = line.clone() }
-    let hit: Option<u64> = try low.find(d.query.lower())
+    let hit: Option<u64> = try small(line).find(small(d.query))
     if hit is .Some(at) {
         d.hits.push(DeepHit { path: path.clone(), line: around(line, at, d.query.len()), place: place.clone() })
         found += 1

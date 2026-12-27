@@ -135,6 +135,7 @@ pub fn before_of(git: str, root: str, id: str) -> Option<Vec<u8>> needs { winshe
 pub fn read_status(root: str, text: str) -> Repo {
     let out = Repo { root: root.clone() }
     let parts = text.split("\0")
+    let gone_from: Map<str, u64> = Map.new()
     let i: u64 = 0
     while i < parts.len() {
         let line = parts[i].clone()
@@ -144,10 +145,9 @@ pub fn read_status(root: str, text: str) -> Repo {
         if sort == '2' { i += 1 }
         if sort == '?' {
             let path = under_root(root, line[2..].clone())
-            let known = false
             // Taken out of Git, but still there.
-            for f in mut out.files { if f.path == path { f.kind = .Edited; f.letter = "M"; known = true } }
-            if !known { out.files.push(Changed { path: path, kind: .New, letter: "U" }) }
+            if gone_from.lookup(path) is .Some(k) { out.files[k].kind = .Edited; out.files[k].letter = "M" }
+            else { out.files.push(Changed { path: path, kind: .New, letter: "U" }) }
             continue
         }
         let skip: u64 = if sort == '1' { 8 } else if sort == '2' { 9 } else if sort == 'u' { 10 } else { 0 }
@@ -161,6 +161,7 @@ pub fn read_status(root: str, text: str) -> Repo {
         let gone = fields[1].byte(1) == 'D' || (fields[1].byte(0) == 'D' && fields[1].byte(1) == '.')
         if is_new && gone { continue }
         let letter = if sort == 'u' { "!" } else if gone { "D" } else if is_new { "A" } else if sort == '2' { "R" } else { "M" }
+        if gone { gone_from.insert(path.clone(), out.files.len()) }
         out.files.push(Changed { path: path, kind: if is_new { .New } else if gone { .Deleted } else { .Edited }, letter: letter, before: if is_new { "" } else { before } })
     }
     out.files.sort_by { a, b => a.path.cmp(b.path) }

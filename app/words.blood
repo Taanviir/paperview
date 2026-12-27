@@ -160,18 +160,29 @@ priv fn new_line(a: page.Span, b: page.Span) -> bool {
     middle < a.y || middle > a.y + a.h
 }
 
+/// `s` in small letters, each as many bytes as it was, so places in one are places in the other. The
+/// few letters that would change their size stay as they are.
+pub fn small(s: str) -> str {
+    if std.text.is_ascii(s) { return s.lower() }
+    let out = ""
+    for c in s.chars() {
+        let own = std.text.from_scalar(c)
+        let low = std.text.from_scalar(std.text.lower_char(c))
+        out.push(if low.len() == own.len() { low } else { own })
+    }
+    out
+}
+
 /// Adds the places `f.query` is on page `i`, in any case, also where it runs over a line's end.
 pub fn search_page(mut f: Find, p: page.Page, i: u64) {
-    let want = f.query.lower()
+    let want = small(f.query)
     if want == "" { return }
     let text = ""
     let starts: Vec<u64> = []
     for k in 0..p.spans.len() {
         if k > 0 && new_line(p.spans[k - 1], p.spans[k]) && !text.ends_with(" ") { text.push(" ") }
         starts.push(text.len())
-        let low = p.spans[k].text.lower()
-        // A few letters change length in lower case, which would put the marks out of place.
-        text.push(if low.len() == p.spans[k].text.len() { low } else { p.spans[k].text })
+        text.push(small(p.spans[k].text))
     }
     let from: u64 = 0
     loop {

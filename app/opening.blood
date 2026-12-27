@@ -162,11 +162,28 @@ priv fn read_changes(mut o: Opened, given: Diff, path: str) -> bool needs { std.
     true
 }
 
+/// Whether an Office file has a password: then it's an old kind of file with this inside.
+pub fn is_locked(b: [u8]) -> bool {
+    if b.len < 4 || b[0] != 0xd0 || b[1] != 0xcf { return false }
+    let name: Vec<u8> = []
+    for c in std.bytes.of_str("EncryptedPackage").view_of() { name.push(c); name.push(0) }
+    std.bytes.rfind(b, name.view_of()).is_some()
+}
+
 priv fn read_in(mut desk: Desk, mut s: State, move b: Vec<u8>, path: str, password: str) needs { std.sys.Fs } {
     let name = base_name(path)
     match kind_of(path) {
-        .Word => { try { desk.open_word(mut s, move b)? } catch { _ => s.note = "$name isn't a Word document Paperview can read." } }
-        .Slides => { try { desk.open_slides(mut s, move b)? } catch { _ => s.note = "$name isn't a slide deck Paperview can read." } }
+        .Word => { try { desk.open_word(mut s, move b)? } catch { e => {
+                s.note = match e {
+                    .Encrypted => "$name needs a password. Paperview can't open locked Word documents."
+                    .TooLarge => "$name is too big to show."
+                    _ => "$name isn't a Word document Paperview can read."
+                }
+            } } }
+        .Slides => {
+            let locked = is_locked(b.view_of())
+            try { desk.open_slides(mut s, move b)? } catch { _ => s.note = if locked { "$name needs a password. Paperview can't open locked slides." } else { "$name isn't a slide deck Paperview can read." } }
+        }
         .Sheet => {
             try { desk.open_sheet(mut s, move b, ext_of(path))?; desk.back_to_sheet(mut s) } catch { e => {
                 s.note = match e {

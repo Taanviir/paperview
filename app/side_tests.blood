@@ -125,7 +125,7 @@ test "on Linux a typed path is taken as it is" {
 }
 
 test "settings are where each system keeps them" {
-    for (vars, at) in [([("APPDATA", "/app"), ("HOME", "/home/me")], "/app"), ([("HOME", "/home/me"), ("TERM", "x")], "/home/me/.config"), ([("HOME", "/home/me"), ("XDG_CONFIG_HOME", "/conf")], "/conf")] {
+    for (vars, at) in [([("APPDATA", "/app"), ("HOME", "/home/me")], "/app"), ([("HOME", "/home/me"), ("TERM", "x")], "/home/me/.config"), ([("HOME", "/home/me"), ("XDG_CONFIG_HOME", "/conf")], "/conf"), ([("HOME", "/home/me"), ("XDG_CONFIG_HOME", "")], "/home/me/.config")] {
         provide { std.sys.Env.Fixed(std.sys.EnvMap.from(vars)?) } { assert home() == "$at/Paperview Blood" }
     }
 }
@@ -281,4 +281,29 @@ test "each folder remembers what was open in it" {
         assert s.tree.rows.len() == 2 && s.tree.rows[0].open && s.tree.rows[1].open
         assert folds_now(s)[0].open == ["/d/a", "/d/a/b"]
     }
+}
+
+test "of several files that go back, those that couldn't can be tried again" {
+    provide { winshell.Host.Memory } {
+        let s = State { path: "C:\\b\\x.txt", changed: true, opened: ["C:\\old", "C:\\b"], moves: [[("C:\\a\\x.txt", "C:\\b\\x.txt"), ("C:\\a\\y.txt", "C:\\b\\y.txt")]] }
+        undo_move(mut s)
+        assert s.toast == "Moved 1 of 2 items back. Save your changes to x.txt first."
+        assert s.moves == [[("C:\\a\\x.txt", "C:\\b\\x.txt")]] && s.path == "C:\\b\\x.txt"
+        s.changed = false
+        undo_move(mut s)
+        assert s.path == "C:\\a\\x.txt" && s.moves.is_empty()
+        follow_move(mut s, "C:\\b", "C:\\c")
+        assert s.opened == ["C:\\old", "C:\\c"]
+    }
+}
+
+test "on Linux a backslash is part of a name" {
+    assert join("/zz/a\\b", "x.txt") == "/zz/a\\b/x.txt" && join("/zz/a\\", "x") == "/zz/a\\/x"
+    assert base_name("/zz/a\\b") == "a\\b" && dir_name("/zz/a\\b") == "/zz"
+    assert join("C:\\a", "b") == "C:\\a\\b" && base_name("C:\\a/b\\c") == "c"
+}
+
+test "buttons say what they do where they are" {
+    assert tip_of("up", "above") == "Previous change (Shift+F7)" && tip_of("forget", "bin") == "Delete the earlier versions"
+    assert tip_of("remove", "bin") == "Remove (Delete)"
 }

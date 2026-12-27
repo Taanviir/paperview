@@ -35,21 +35,21 @@ pub fn can_edit(s: State) -> bool { ((s.what == .Text) || s.web.is_some() && kin
 pub fn safe_name(given: str) -> str {
     let name = base_name(given)
     let out = ""
-    let n: u64 = 0
     for c in name.chars() {
         let x = std.text.from_scalar(c)
         out.push(if x.len() == 1 && (x.byte(0) < 32 || "<>:\"|?*".contains(x)) { "_" } else { x })
-        n += 1
-        if n >= 200 { break }
     }
     while out.ends_with(".") || out.ends_with(" ") { out = out[0..out.len() - 1].clone() }
     let ext = ext_of(out)
-    // The end says what it is, so a long name is cut before it.
+    if ext.len() > 20 { ext = "" }
+    // The end says what it is, so a long name is cut before it. Linux counts in bytes, up to 255.
     let stem = if ext == "" { out.clone() } else { out[0..out.len() - ext.len() - 1].clone() }
     if letters_in(stem) > 120 { stem = stem[0..byte_of(stem, 120)].clone() }
+    if stem.len() > 200 { stem = stem[0..stem.floor_char_boundary(200)].clone() }
+    while stem.ends_with(" ") || ext == "" && stem.ends_with(".") { stem = stem[0..stem.len() - 1].clone() }
     let first: Option<u64> = try stem.find(".")
     let low = stem[0..first ?? stem.len()].lower().trim().clone()
-    let device = " con prn aux nul ".contains(" $low ") || low.len() == 4 && (low.starts_with("com") || low.starts_with("lpt"))
+    let device = " con prn aux nul ".contains(" $low ") || low.len() == 4 && (low.starts_with("com") || low.starts_with("lpt")) && low.byte(3) >= '0' && low.byte(3) <= '9'
     if stem == "" || device { stem = "_$stem" }
     if ext == "" { stem } else { "$stem.${out[out.len() - ext.len()..out.len()]}" }
 }
@@ -84,9 +84,7 @@ priv fn in_url(s: str) -> str {
 
 /// `text` with every `from`, in any capitals, as `to`.
 priv fn swapped(text: str, from: str, to: str) -> str {
-    let low = text.lower()
-    // A few letters change their length in small ones, and places wouldn't match any more.
-    if low.len() != text.len() { low = text.clone() }
+    let low = small(text)
     let out = ""
     let at: u64 = 0
     loop {
@@ -105,7 +103,10 @@ priv fn body_of(m: inside.Mail, names: Vec<str>, mut shown: Vec<bool>) -> str {
     if m.html == "" { return "<div style=\"white-space:pre-wrap;overflow-wrap:anywhere\">${no_html(m.text.trim())}</div>" }
     let h = m.html.clone()
     for (from, to) in [("<template", "<x-template"), ("</template", "</x-template"), ("<plaintext", "<x-plaintext"), ("<body", "<div"), ("</body", "</div")] { h = swapped(h, from, to) }
-    for i in 0..m.parts.len() {
+    // The longest first, as one may begin with another.
+    let order: Vec<u64> = [i for i in 0..m.parts.len()]
+    order.sort_by({ a, b => m.parts[b].id.len().cmp(m.parts[a].id.len()) })
+    for i in order {
         let id = m.parts[i].id
         if id == "" || !m.parts[i].kind.starts_with("image/") { continue }
         for form in ["cid:$id", "cid:${in_url(id)}"] { if h.contains(form) { h = h.replace(form, "file-$i/${in_url(names[i])}"); shown[i] = true } }
