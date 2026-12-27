@@ -70,7 +70,7 @@ function setupEditor({ reaches, dropped }) {
       const { text, file } = await read(p);
       await createView();
       files.set(p, file);
-      await ask('open', p, text, describe(file.format), file.format.eol === 'mixed', Number(line) || 1);
+      await ask('open', p, text, describe(file.format), file.format.eol, Number(line) || 1);
       // Edits a crash left behind go back in, unsaved. If the file changed since, both show.
       const left = await backups.read(p);
       if (left && left.text !== text) await ask('restore', p, left.text, left.base === file.hash ? null : text);
@@ -111,7 +111,7 @@ function setupEditor({ reaches, dropped }) {
     const now = await read(p).catch(() => null);
     if (!now || now.file.hash === was.hash) return;
     files.set(p, now.file);
-    ask('changed', p, now.text);
+    ask('changed', p, now.text, describe(now.file.format), now.file.format.eol);
   });
 
   // ---------- from the editor ----------
@@ -125,7 +125,7 @@ function setupEditor({ reaches, dropped }) {
         const now = await read(p);
         // Seen by the user from here on, so saving again goes over it.
         files.set(p, now.file);
-        if (now.file.hash !== file.hash) return { changed: now.text };
+        if (now.file.hash !== file.hash) return { changed: now.text, format: describe(now.file.format), eol: now.file.format.eol };
       }
       let bytes = encode(text, file.format);
       if (!bytes) {

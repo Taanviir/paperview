@@ -1456,6 +1456,47 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await says('Changed line');
     },
 
+    'the editor keeps line endings that change on disk, and the keys of its find box': async () => {
+      const file = path.join(docs, 'endings.txt'), read = () => fs.readFileSync(file, 'utf8');
+      fs.writeFileSync(file, 'one\r\ntwo\r\nthree\r\n');
+      await main.js(`openPath(${JSON.stringify(file)})`);
+      await showing('endings.txt');
+      await main.click('#btn-edit');
+      const editor = await pageAt(/editor\/index\.html/), text = "document.querySelector('.cm-content').innerText";
+      const status = (words) => editor.until(`document.getElementById('format').textContent.includes(${JSON.stringify(words)})`, words);
+      const save = async () => { await main.click('#btn-edit-save'); await main.until("document.getElementById('btn-edit-save').hidden", 'the changes to be saved'); };
+      await status('CRLF');
+      // Nothing unsaved: the new text shows, and its lines are saved with the endings they have.
+      fs.appendFileSync(file, 'four\n');
+      await editor.until(`${text}.includes('four')`, 'the line another program added');
+      await status('Mixed');
+      await editor.click('.cm-line');
+      await editor.key('Ctrl+Home');
+      await editor.type('X');
+      await save();
+      assert.equal(read(), 'Xone\r\ntwo\r\nthree\r\nfour\n');
+      // Unsaved text kept over a file whose lines all end the same way by now.
+      await editor.type('Y');
+      fs.writeFileSync(file, 'one\r\ntwo\r\n');
+      await editor.click('#keep-mine');
+      await status('CRLF');
+      await save();
+      assert.equal(read(), 'XYone\r\ntwo\r\nthree\r\nfour\r\n');
+
+      await editor.key('Ctrl+f');
+      await editor.until("document.activeElement.matches('input')", 'the find box');
+      await editor.type('two');
+      await editor.key('Enter');
+      await editor.key('Ctrl+Backspace');
+      await editor.type('three');
+      assert.match(await editor.js('document.activeElement.value'), /three$/, 'typing goes on in the find box');
+      assert.equal(read(), 'XYone\r\ntwo\r\nthree\r\nfour\r\n');
+      await editor.key('Escape');
+      await main.click('#btn-edit');
+      await main.until('!editActive()');
+      fs.unlinkSync(file);
+    },
+
     'find counts the matches': async () => {
       await open('paper.pdf');
       await main.key('Ctrl+f');
