@@ -13,6 +13,7 @@ const reader = {
   worker: null,
   asked: new Map(),
   count: 0,
+  frame: 0,           // the next look at which word is being said
   rest: 0,
   focus: null,        // what had the keyboard before
 };
@@ -179,11 +180,15 @@ function togglePlay() {
   if (readerState() === 'speaking') startPlayer();
 }
 function startPlayer() {
-  player.play().then(followWords, () => {});
+  player.play().then(() => {
+    cancelAnimationFrame(reader.frame);
+    followWords();
+  }, () => {});
 }
 
 // jumped: the user picked the sentence, so the page goes to it wherever they were looking.
-async function playAt(i, jumped = false) {
+// step: which way to go on from a sentence the voice has nothing for.
+async function playAt(i, jumped = false, step = 1) {
   if (i < 0 || i >= reader.items.length) return i < 0 ? undefined : stopReading();
   const run = ++reader.run;
   const follow = jumped || inSight(reader.items[reader.at].range);
@@ -200,10 +205,11 @@ async function playAt(i, jumped = false) {
   } catch (e) {
     if (run !== reader.run) return;
     stopReading();
+    dropVoice();  // it would go on failing: the next try starts afresh
     return toast('Could not read this aloud: ' + e.message, 5000);
   }
   if (run !== reader.run) return;
-  if (!made) return playAt(i + 1);
+  if (!made) return i + step < 0 ? playAt(i + 1, jumped) : playAt(i + step, jumped, step);
   Object.assign(reader, { loaded: i, words: made.words });
   showReader();
   player.src = made.url;
@@ -222,7 +228,7 @@ function followWords() {
     const { passage, from } = reader.items[reader.at];
     if (w >= 0) CSS.highlights.set('reading-word', new Highlight(passage.range(from + reader.words[w][0], from + reader.words[w][1])));
   }
-  requestAnimationFrame(followWords);
+  reader.frame = requestAnimationFrame(followWords);
 }
 
 function inSight(range) {
@@ -254,7 +260,7 @@ $('read-voice').onchange = (e) => {
 };
 $('btn-read').onclick = readAloud;
 $('read-play').onclick = togglePlay;
-$('read-prev').onclick = () => playAt(reader.at - 1, true);
+$('read-prev').onclick = () => playAt(reader.at - 1, true, -1);
 $('read-next').onclick = () => playAt(reader.at + 1, true);
 $('read-close').onclick = stopReading;
 
@@ -274,7 +280,7 @@ document.addEventListener('keydown', (e) => {
   if (!readerOpen() || el.isContentEditable || el.matches('input:not(#read-speed), textarea')) return;
   if (e.key === ' ' && !mod && !el.matches('button, select, [role=treeitem]')) togglePlay();
   else if (e.key === 'Escape' && !findOpen() && !state.selected) stopReading();
-  else if (mod && !e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) playAt(reader.at + (e.key === 'ArrowLeft' ? -1 : 1), true);
+  else if (mod && !e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) $(e.key === 'ArrowLeft' ? 'read-prev' : 'read-next').onclick();
   else if (mod && !e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) setReadSpeed(Number($('read-speed').value) + (e.key === 'ArrowUp' ? 0.1 : -0.1));
   else return;
   e.preventDefault();

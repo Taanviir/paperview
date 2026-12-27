@@ -28,6 +28,12 @@ assert.deepStrictEqual(said.words.map(([from, to]) => text.slice(from, to)), ['I
 said.words.forEach(([, , start, end], i, all) => assert(start < end && (!i || start >= all[i - 1][3] - 1e-9), 'words follow one another'));
 assert(said.words.at(-1)[3] <= said.samples.length / 24000, 'and end before the sound does');
 assert(said.samples.every((x) => Math.abs(x) <= 1) && said.samples.some((x) => Math.abs(x) > 0.2), 'there is sound');
+// More than the voice can take at once.
+const sums = 'The totals were 1,234,567, 2,345,678, 3,456,789, 4,567,891, 5,678,912, 6,789,123 and 7,891,234 in the ten regions we looked at last year.';
+const all = await speaker.say(sums, 'af_heart');
+assert.deepStrictEqual(all.words.map(([from, to]) => sums.slice(from, to)), sums.replace(/,(?= )|\.$/g, '').split(' '), 'all of it is said');
+all.words.forEach(([, , start, end], i, words) => assert(start < end && (!i || start >= words[i - 1][3] - 1e-9)));
+assert(all.words.at(-1)[3] <= all.samples.length / 24000);
 assert.strictEqual(await speaker.say('—', 'af_heart').then((s) => s?.words.length || 0), 0);
 
 const speller = await speaker.speller('af_heart');
@@ -39,6 +45,14 @@ await same('It was 1998.', 'It was nineteen ninety eight.');
 await same('The 42nd one', 'The forty second one');
 await same('Dr. Smith', 'Doctor Smith');
 assert.match(await sounds('It cost $3.50.'), /dˈɑləɹz/);
+await same('It costs $3.5 today.', 'It costs $3.50 today.');
+await same('It cost $5, 6 years ago.', 'It cost five dollars, six years ago.');
+await same('It cost $5–10 then.', 'It cost $5–$10 then.');
+await same("He is 6'2 tall.", 'He is six two tall.');
+await same("All 1'000'000 of them", 'All one million of them');
+assert.doesNotMatch(await sounds("We saw constructor'abc here."), /native/);
+for (const s of ["He is 6'2 tall", 'It opens at 7’30 now', "All 1'000'000 of them"]) assert.strictEqual((await speller.words(s)).map((w) => w.text + w.space).join(''), s, 'no letter is lost');
+assert.deepStrictEqual(speller.splitter.split('milk and/or/maybe tea').map((t) => t.text), ['milk', 'and/or', '/', 'maybe', 'tea']);
 for (const odd of ['constructor', '__proto__', 'x² + y = z', '你好 there', '👍🏽 ok', 'a'.repeat(400), '99999999999999999999999999', 'O’Brien’s MacBook-Pro v2.0.1']) await speaker.say(odd, 'af_heart');
 
 console.log('ok - the voice says words, numbers and names as it should');

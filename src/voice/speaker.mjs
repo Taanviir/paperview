@@ -79,27 +79,22 @@ export class Speaker {
   async say(text, voice) {
     const speller = await this.speller(voice);
     const words = await speller.words(text);
-    const sounds = speller.sounds(words);
-    if (!sounds) return null;
-    const { Tensor } = this.ort;
-    const n = sounds.ids.length;
-    const pack = this.voices[voice].data, row = Math.min(n - 3, pack.length / 256 - 1);
-    const style = new Tensor('float32', pack.slice(row * 256, row * 256 + 256), [1, 256]);
-    const whole = (a) => new Tensor('int64', BigInt64Array.from(a, BigInt), [1, a.length]);
-    const { hidden, feat, dur } = await this.models.text_encoder.run({ ids: whole(sounds.ids), tags: whole(sounds.tags), style, speed: new Tensor('float32', [1], [1]) });
-    const frames = Array.from(dur.data, Number), total = frames.reduce((a, b) => a + b, 0);
-    const { asr, f0, energy } = await this.models.text_frames.run({ hidden, feat, dur, style, frames: new Tensor('float32', new Float32Array(total), [total]) });
-    const size = total * PER_FRAME;
-    const { audio } = await this.models.decoder.run({ asr, f0, energy, style, noise: new Tensor('float32', noise(size, 1), [1, size]), jitter: new Tensor('float32', drift(size, 2), [1, size]) });
-    const samples = audio.data.map((x) => Math.max(-1, Math.min(1, x * VOICES[voice])));
-
-    const times = new Map();
+    const parts = speller.sounds(words);
+    if (!parts.length) return null;
+    const made = [], times = new Map();
     let at = 0;
-    sounds.word.forEach((w, i) => {
-      const end = at + (frames[i] * PER_FRAME) / RATE;
-      if (w >= 0) times.set(w, [times.get(w)?.[0] ?? at, end]);
-      at = end;
-    });
+    for (const sounds of parts) {
+      const { samples, frames } = await this.sound(sounds, voice);
+      made.push(samples);
+      sounds.word.forEach((w, i) => {
+        const end = at + (frames[i] * PER_FRAME) / RATE;
+        if (w >= 0) times.set(w, [times.get(w)?.[0] ?? at, end]);
+        at = end;
+      });
+    }
+    const samples = new Float32Array(made.reduce((n, part) => n + part.length, 0));
+    made.reduce((n, part) => (samples.set(part, n), n + part.length), 0);
+
     let letter = 0;
     const spans = [];
     words.forEach((w, i) => {
@@ -107,5 +102,20 @@ export class Speaker {
       letter += w.text.length + w.space.length;
     });
     return { samples, words: spans };
+  }
+
+  // One part of it, and how many frames each of its sounds takes.
+  async sound({ ids, tags }, voice) {
+    const { Tensor } = this.ort;
+    const n = ids.length;
+    const pack = this.voices[voice].data, row = Math.min(n - 3, pack.length / 256 - 1);
+    const style = new Tensor('float32', pack.slice(row * 256, row * 256 + 256), [1, 256]);
+    const whole = (a) => new Tensor('int64', BigInt64Array.from(a, BigInt), [1, a.length]);
+    const { hidden, feat, dur } = await this.models.text_encoder.run({ ids: whole(ids), tags: whole(tags), style, speed: new Tensor('float32', [1], [1]) });
+    const frames = Array.from(dur.data, Number), total = frames.reduce((a, b) => a + b, 0);
+    const { asr, f0, energy } = await this.models.text_frames.run({ hidden, feat, dur, style, frames: new Tensor('float32', new Float32Array(total), [total]) });
+    const size = total * PER_FRAME;
+    const { audio } = await this.models.decoder.run({ asr, f0, energy, style, noise: new Tensor('float32', noise(size, 1), [1, size]), jitter: new Tensor('float32', drift(size, 2), [1, size]) });
+    return { samples: audio.data.map((x) => Math.max(-1, Math.min(1, x * VOICES[voice]))), frames };
   }
 }

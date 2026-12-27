@@ -124,6 +124,7 @@ Releases ship a zip, not a single-file portable exe. A single exe has to unpack 
 | `test/backups.test.js` | Unsaved edits are kept until they're saved or dropped. |
 | `test/search.test.js` | Text comes out of Word, slides, sheets and text files, and searches find the lines. |
 | `test/voice.test.mjs` | The voice says words as the original does, to the sample. It downloads the voice once, into `node_modules/.cache`. |
+| `test/read.test.js` | Read aloud finds whole sentences in text and code, and plays them one after another. |
 | `test/pdf-place.test.mjs` | Signed PDF items land where they were shown, upright, on pages turned 0 to 270 degrees and on a cropped page. It reads the saved PDF back with PDF.js to check. |
 | `test/pdf-pages.test.mjs` | Pages deleted from a PDF leave nothing behind in the file, and moved ones keep all they had, with links still leading to them. Pages of two PDFs go into one, with their form fields kept apart. |
 
