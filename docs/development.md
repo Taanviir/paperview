@@ -37,6 +37,12 @@ The icon is drawn in `build/icon.svg`. After changing it, run `pnpm exec electro
 
 pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`), because electron-builder and the page's `<script>` tags expect one.
 
+## Automatic checks
+
+GitHub runs `.github/workflows/build-and-test.yml` for every pull request and every push to `main`. On Linux it runs `pnpm test`, `pnpm build:linux` and `pnpm test:linux`, and on Windows `build/build-win.sh` and `test/windows/run.mjs`, which opens a file of each main kind in the app that made. The downloads it built are at the bottom of the run's page for 14 days, to try a change without building it. An installed one replaces your own Paperview; the portable zip and the AppImage don't.
+
+It publishes nothing, and doesn't run `pnpm test:ui` or `pnpm test:update`, which need WSL.
+
 ## Releasing
 
 1. Set the new version in `package.json`, say what's new in it in `src/whats-new.json`, in place of the last version's news, and commit.
