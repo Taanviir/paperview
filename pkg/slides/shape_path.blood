@@ -3,15 +3,15 @@ namespace slides
 
 /// How a part of a shape is shaded against the shape's own fill.
 @derive(Copy, Eq, Show)
-priv enum Shade { Plain, None, Lighten, LightenLess, Darken, DarkenLess }
+pub enum Shade { Plain, None, Lighten, LightenLess, Darken, DarkenLess }
 
-priv struct Outline { cmds: Vec<svg.PathCmd>, shade: Shade, stroke: bool }
+pub struct Outline { pub cmds: Vec<svg.PathCmd>, pub shade: Shade, pub stroke: bool }
 
 @derive(Copy, Eq, Show)
-priv struct Sides { l: f64 = 0.0, t: f64 = 0.0, r: f64 = 0.0, b: f64 = 0.0 }
+pub struct Sides { pub l: f64 = 0.0, pub t: f64 = 0.0, pub r: f64 = 0.0, pub b: f64 = 0.0 }
 
 /// Outlines in points from the shape's top left, and the box text goes in.
-priv struct Geometry { outlines: Vec<Outline> = [], text: Sides = Sides {} }
+pub struct Geometry { pub outlines: Vec<Outline> = [], pub text: Sides = Sides {} }
 
 priv const PI: f64 = 3.141592653589793
 priv const EMU: f64 = 12_700.0
@@ -189,10 +189,16 @@ priv fn preset(name: str) -> Option<str> {
     .None
 }
 
-/// `w` and `h` are in points. `adjust` holds the adjust values the file sets.
-priv fn preset_geometry(name: str, adjust: Vec<(str, str)>, w: f64, h: f64) -> Option<Geometry> {
+/// A preset shape, `w` by `h` points large. `adjust` holds the adjust values the file sets. None for
+/// a name that isn't one.
+pub fn preset_shape(name: str, adjust: Vec<(str, str)>, w: f64, h: f64) -> Option<Geometry> {
     if name == "rect" { return .Some(plain_rect(w, h)) }
     let .Some(all) = preset(name) else { return .None }
+    written_shape(all, adjust, w, h)
+}
+
+/// A shape that is written the way `PRESETS` has them.
+pub fn written_shape(all: str, adjust: Vec<(str, str)>, w: f64, h: f64) -> Option<Geometry> {
     let parts = all.split("|")
     if parts.len() < 4 { return .None }
     let v = vars_of(w * EMU, h * EMU)
@@ -210,7 +216,7 @@ priv fn preset_geometry(name: str, adjust: Vec<(str, str)>, w: f64, h: f64) -> O
         let x: [f64; 6] = [0.0; 6]
         for i in 1..std.num.min<u64>(t.len(), 7) { x[i - 1] = value_of(v, t[i]) }
         match t[0] {
-            "P" => {
+            "P" if t.len() > 4 => {
                 if open { out.outlines.push(Outline { cmds: std.mem.take(mut pen.cmds), shade, stroke }) }
                 pen = pen_for(x[0], x[1], w * EMU, h * EMU)
                 shade = shade_of(t[3])
@@ -298,7 +304,7 @@ priv fn geometry_of(d: Deck, custom: At, chosen: At, w: f64, h: f64) -> Geometry
     if there(chosen) {
         let adjust: Vec<(str, str)> = []
         for g in kids(d, kid(d, chosen, "avLst"), "gd") { adjust.push((attr(d, g, "name"), attr(d, g, "fmla"))) }
-        if preset_geometry(attr(d, chosen, "prst"), adjust, w, h) is .Some(g) { return g }
+        if preset_shape(attr(d, chosen, "prst"), adjust, w, h) is .Some(g) { return g }
     }
     plain_rect(w, h)
 }

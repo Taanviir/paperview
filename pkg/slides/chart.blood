@@ -33,8 +33,10 @@ priv fn text_look(mut d: Deck, mut s: Scene, sh: Sheet, from: At, extra: str) ->
     style_of(mut d, mut s, At {}, levels, Source {})
 }
 
-priv fn label_of(text: str, st: layout.Style, limit: f64, mut b: layout.Book) -> Label needs { layout.FontFiles } {
-    let p = layout.Para { align: .Center }
+priv fn label_of(text: str, st: layout.Style, limit: f64, mut b: layout.Book) -> Label needs { layout.FontFiles } { label_at(text, st, limit, .Center, mut b) }
+
+priv fn label_at(text: str, st: layout.Style, limit: f64, align: layout.Align, mut b: layout.Book) -> Label needs { layout.FontFiles } {
+    let p = layout.Para { align }
     p.text(text, st)
     let natural = layout.widths(p, mut b).1 + 0.1
     let l = layout.set(p, std.f64.min(natural, std.f64.max(limit, 1.0)), mut b)
@@ -155,6 +157,10 @@ priv fn put_chart(mut d: Deck, mut s: Scene, mut b: layout.Book, a: At, p: Place
     let (path, outside) = target_of(mut d, a.part, relation_id(d, a))
     if outside { return }
     let .Some(part) = load(mut d, path) else { return }
+    put_chart_part(mut d, mut s, mut b, part, p)
+}
+
+priv fn put_chart_part(mut d: Deck, mut s: Scene, mut b: layout.Book, part: u32, p: Placement) needs { layout.FontFiles } {
     let kept = s.theme.clone()
     if load(mut d, target_of_kind(mut d, part, "/themeOverride")) is .Some(o) { read_theme(d, o, mut s.theme) }
     let space = root(d, part)
@@ -182,7 +188,7 @@ priv fn draw_chart(mut d: Deck, mut s: Scene, mut b: layout.Book, space: At, mut
     let whole = Canvas { w: sh.w, h: sh.h }
     let look = kid(d, space, "spPr")
     let round = on_val(d, space, "roundedCorners", false)
-    let edge = if round { (if preset_geometry("roundRect", [("adj", "val 5000")], sh.w, sh.h) is .Some(g) { g.outlines[0].cmds.clone() } else { rect_cmds(0.0, 0.0, sh.w, sh.h) }) } else { rect_cmds(0.0, 0.0, sh.w, sh.h) }
+    let edge = if round { (if preset_shape("roundRect", [("adj", "val 5000")], sh.w, sh.h) is .Some(g) { g.outlines[0].cmds.clone() } else { rect_cmds(0.0, 0.0, sh.w, sh.h) }) } else { rect_cmds(0.0, 0.0, sh.w, sh.h) }
     let _ = put_fill(edge, .NonZero, own_fill(mut d, t, look, .None), whole, .Plain, mut sh.out)
     if own_line(mut d, t, look, .None, 0.75) is .Some(l) { put_line(edge.clone(), l, whole, mut sh.out) }
 
@@ -328,7 +334,12 @@ priv fn legend_entries(mut d: Deck, mut s: Scene, mut b: layout.Book, c: Chart, 
     let out: Vec<Entry> = []
     let st = text_look(mut d, mut s, sh, legend, "")
     let limit = sh.w * 0.45
-    if placed_by_hand(d, legend, sh) is .Some(q) { if q.0.r - q.0.l > st.size * 4.0 { limit = q.0.r - q.0.l - st.size * 2.0 } }
+    if placed_by_hand(d, legend, sh) is .Some(q) {
+        // The marks beside the names, as wide as put_legend makes them.
+        let lined = for g in c.groups { if g.plot is .Line | .Scatter | .Stock | .Radar { break true } } else { false }
+        let room = q.0.r - q.0.l - st.size * (if lined { 2.75 } else { 1.1 })
+        if room > st.size * 2.0 { limit = room }
+    }
     let gone: Vec<f64> = []
     for e in kids(d, legend, "legendEntry") { if on_val(d, e, "delete", false) { gone.push(num_val(d, e, "idx", -1.0)) } }
     let g0 = c.groups[c.series[0].group]
@@ -338,13 +349,13 @@ priv fn legend_entries(mut d: Deck, mut s: Scene, mut b: layout.Book, c: Chart, 
             if gone.contains(i.to_f64()) { continue }
             let text = if i < c.series[0].cats.len() { c.series[0].cats[i].clone() } else { "${i + 1}" }
             let (fill, line) = body_look(mut d, t, c, 0, .Some(i), n, sh.style)
-            out.push(Entry { label: label_of(text, st, limit, mut b), fill, line })
+            out.push(Entry { label: label_at(text, st, limit, .Start, mut b), fill, line })
         }
         return out
     }
     for i in 0..std.num.min<u64>(c.series.len(), 60) {
         if gone.contains(i.to_f64()) { continue }
-        let label = label_of(c.series[i].name, st, limit, mut b)
+        let label = label_at(c.series[i].name, st, limit, .Start, mut b)
         let plot = c.groups[c.series[i].group].plot
         if plot is .Line | .Scatter | .Stock || (plot is .Radar && !attr_is(d, kid(d, c.groups[c.series[i].group].node, "radarStyle"), "val", "filled")) {
             let m = mark_look(mut d, t, c, i, .None, sh.style)
@@ -390,6 +401,13 @@ priv fn put_legend(mut d: Deck, mut s: Scene, size: (f64, f64), legend: At, entr
         let rows = std.num.max<u64>(((box.b - box.t) / (high + 1.0)).to_u64(), 1)
         columns = std.num.min<u64>(columns, (entries.len() + rows - 1) / rows)
         columns = std.num.max<u64>(columns, 1)
+        // The plot keeps clear of it on the side it belongs to.
+        if !on_val(d, legend, "overlay", false) {
+            if side == "l" && box.r < size.0 / 2.0 { free.l = std.f64.max(free.l, box.r + 8.0) }
+            else if side == "t" && box.b < size.1 / 2.0 { free.t = std.f64.max(free.t, box.b + 6.0) }
+            else if side == "b" && box.t > size.1 / 2.0 { free.b = std.f64.min(free.b, box.t - 6.0) }
+            else if (side == "r" || side == "tr") && box.l > size.0 / 2.0 { free.r = std.f64.min(free.r, box.l - 8.0) }
+        }
     } else if flat {
         let total: f64 = 0.0
         for e in entries { total += key + gap + e.label.w + em }
@@ -426,12 +444,19 @@ priv fn put_legend(mut d: Deck, mut s: Scene, size: (f64, f64), legend: At, entr
     let _ = put_fill(rect_cmds(back.x, back.y, back.w, back.h), .NonZero, own_fill(mut d, t, look, .None), back, .Plain, mut sh.out)
     if own_line(mut d, t, look, .None, 0.75) is .Some(l) { put_line(rect_cmds(back.x, back.y, back.w, back.h), l, back, mut sh.out) }
     let rows = (entries.len() + columns - 1) / columns
-    let row_h = back.h / rows.to_f64()
+    // Names on several lines make their row higher.
+    let tall = Vec.filled<f64>(rows, 0.0)
+    let sum: f64 = 0.0
+    for i in 0..entries.len() { tall[i / columns] = std.f64.max(tall[i / columns], entries[i].label.h) }
+    for h in tall { sum += h }
+    let spare = std.f64.max(back.h - sum, 0.0) / rows.to_f64()
+    let top = box.t
     let col_w = back.w / columns.to_f64()
     for i in 0..entries.len() {
-        let row = i / columns
+        let row_h = tall[i / columns] + spare
         let x = if one_row { spread[i] } else { box.l + col_w * (i % columns).to_f64() }
-        let y = box.t + row_h * (row.to_f64() + 0.5)
+        let y = top + row_h / 2.0
+        if i % columns == columns - 1 { top += row_h }
         if entries[i].bar {
             let box_w = std.f64.min(key, em * 0.55)
             let q = Canvas { x: x + (key - box_w) / 2.0, y: y - box_w / 2.0, w: box_w, h: box_w }
@@ -486,7 +511,7 @@ priv fn tag_for(mut d: Deck, c: Chart, si: u64, i: u64, share: f64) -> Option<Ta
     let by_hand = kid2(d, nodes[0], "layout", "manualLayout")
     let parts: Vec<str> = []
     if flags[0] { parts.push(c.series[si].name.clone()) }
-    if flags[1] { parts.push(if i < c.series[si].cats.len() { c.series[si].cats[i].clone() } else if i < c.series[si].xs.len() { general(c.series[si].xs[i]) } else { "${i + 1}" }) }
+    if flags[1] { parts.push(if i < c.series[si].cats.len() { c.series[si].cats[i].clone() } else if i < c.series[si].xs.len() { written(c.series[si].xs[i], "") } else { "${i + 1}" }) }
     if flags[2] { parts.push(written(y, if code.len() > 0 && !(flags[3] && code.contains("%")) { code } else { c.series[si].format })) }
     if flags[3] { parts.push(written(share, if code.contains("%") { code } else { "0%" })) }
     if parts.len() == 0 { return .None }
@@ -504,7 +529,7 @@ priv fn tag_text(d: Deck, rich: At, c: Chart, si: u64, i: u64, share: f64) -> st
                 match attr(d, r, "type") {
                     "VALUE" | "YVALUE" => { text = if i < c.series[si].ys.len() { written(c.series[si].ys[i], c.series[si].format) } else { "" } }
                     "CATEGORYNAME" => { if i < c.series[si].cats.len() { text = c.series[si].cats[i].clone() } }
-                    "XVALUE" => { if i < c.series[si].xs.len() { text = general(c.series[si].xs[i]) } }
+                    "XVALUE" => { if i < c.series[si].xs.len() { text = written(c.series[si].xs[i], "") } }
                     "SERIESNAME" => { text = c.series[si].name.clone() }
                     "PERCENTAGE" => { text = written(share, "0%") }
                     _ => {}
@@ -898,6 +923,10 @@ priv fn put_axis(mut d: Deck, mut s: Scene, mut b: layout.Book, c: Chart, i: u64
         let half = if angle == 0.0 { l.w / 2.0 } else { l.h / 2.0 }
         let cx = if up { if far { box.r - half } else { box.l + half } } else { p.x + p.w / 2.0 }
         let cy = if up { p.y + p.h / 2.0 } else if far { box.t + l.h / 2.0 } else { box.b - l.h / 2.0 }
+        // A plot placed by hand leaves its axes' titles to find room outside it.
+        let clear = near + (if stand == (if far { 1.0 } else { 0.0 }) && outside == far { deep } else { 0.0 })
+        if up && !far && cx + half > p.x { cx = p.x - clear - half } else if up && far && cx - half < p.x + p.w { cx = p.x + p.w + clear + half }
+        if !up && !far && cy - l.h / 2.0 < p.y + p.h { cy = p.y + p.h + clear + l.h / 2.0 } else if !up && far && cy + l.h / 2.0 > p.y { cy = p.y - clear - l.h / 2.0 }
         if placed_by_hand(d, node, sh) is .Some(q) {
             cx = q.0.l + half
             cy = q.0.t + (if angle == 0.0 { l.h / 2.0 } else { l.w / 2.0 })
