@@ -16,8 +16,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
     await main.js('rereadFolder()');
   };
   const more = async (button) => {
-    await main.click('#btn-more');
-    if (await main.js(`document.getElementById('out-menu').contains(document.querySelector('${button}'))`)) await main.click('#btn-out');
+    if (await main.js(`document.getElementById('more-menu').contains(document.querySelector('${button}'))`)) await main.click('#btn-more');
     await main.click(button);
   };
   // One of the tools to mark up with, whose bar is opened first.
@@ -991,7 +990,6 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await main.js('viewer.scrollTop = 700');
       const bar = "document.getElementById('sheet-bar').getBoundingClientRect()";
       assert(await main.js(`${bar}.bottom <= innerHeight + 1 && ${bar}.top >= viewer.getBoundingClientRect().bottom - 1`), 'under the sheet, not over it');
-      assert(await main.js(`document.getElementById('btn-larger').getBoundingClientRect().top >= ${bar}.top`), 'with the zoom in it');
       await main.key('Ctrl+PageDown');
       await main.until('state.view.sheets.shown() === 1 && viewer.scrollTop === 0', 'the next one, from its top');
       await main.key('Ctrl+PageUp');
@@ -1903,7 +1901,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       fs.writeFileSync(broken, 'nope');
       await openAt(broken);
       assert.equal(await main.js("docEl.querySelector('.pv-cannot h2').textContent"), "This PDF can't be opened");
-      assert(await main.js("$('btn-mark').hidden && $('btn-out').hidden"));
+      assert(await main.js("$('btn-mark').hidden && $('btn-print').hidden"));
       forgive();
       await cleanUp(broken);
     },
@@ -2168,9 +2166,11 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await main.js('removeStamp(state.stamps[0])');
     },
 
-    'the page and zoom controls stay in the corner, and work': async () => {
+    'the page and zoom controls are in the middle of the tools, and work': async () => {
       await open('paper.pdf');
-      assert(await main.js("viewer.getBoundingClientRect().top - document.querySelector('.toolbar').getBoundingClientRect().bottom < 1"), 'the page scrolls up to the top bar');
+      const mid = "(() => { const [s, p] = [$('spot'), $('tools')].map((el) => el.getBoundingClientRect()); return Math.abs(s.left + s.right - p.left - p.right); })()";
+      assert(await main.js(mid) < 4, 'in the middle');
+      assert(await main.js("viewer.getBoundingClientRect().top - $('tools').getBoundingClientRect().bottom < 1"), 'the page scrolls up to the tools');
       const page = () => main.js("document.getElementById('btn-page').textContent");
       const zoom = () => main.js("parseInt(document.getElementById('btn-fit').textContent)");
       await main.js('viewer.scrollTop = viewer.scrollHeight');

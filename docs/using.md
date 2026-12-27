@@ -67,7 +67,7 @@ The panel in the middle of the top bar says what's open: a file, or the folder y
 - **Back and forward** (Alt+← and Alt+→, or the mouse's side buttons) go through the files and folders you've been to, as in a browser. Files you only passed with the arrow keys count as one stop.
 - **Search inside files**: in Quick open, type at least two letters and pick **Search inside files** at the end of the list. It searches Word documents, slides, spreadsheets, PDFs, Markdown and text files under the opened folder, and lists each line with a match. Pick one to open the file with Find already on that text. PDFs take longest, so they join the list as they're read.
 - **Find** (Ctrl+F) searches the open document. Enter and Shift+Enter, or F3 and Shift+F3, go to the next and previous match. Esc closes it.
-- **The page number** in the page's corner shows where you are while you scroll. Click it, or press Ctrl+Shift+G, and type a page number to go there.
+- **The page number** in the middle of the tools shows where you are while you scroll. Click it, or press Ctrl+Shift+G, and type a page number to go there.
 - **Each file remembers its place.** Going back to a file opens it at the page and zoom you left it at. The last 300 files are remembered.
 - **Opened files** appear in the jump list of Paperview's taskbar button, if you [installed it](installing.md).
 
@@ -128,7 +128,7 @@ Any of these moves a file or a folder:
 - **Cut and paste**: Ctrl+X on it, go to the other folder, then Ctrl+V. The other folder can be anywhere, so Ctrl+O twice works in between.
 - **Move to…** (Ctrl+M, or the right-click menu): type a few letters of the folder's name and press Enter.
 
-**New folder** (Ctrl+Shift+N, or under **⋯** while browsing) makes one in the folder you're looking at.
+**New folder** (Ctrl+Shift+N, or in the bar over the folder) makes one in the folder you're looking at.
 
 To move several at once, select them while browsing: Ctrl+click or Ctrl+Space for one, Shift+click or Shift+arrows for a run, Ctrl+A for all.
 
@@ -136,7 +136,7 @@ To move several at once, select them while browsing: Ctrl+click or Ctrl+Space fo
 
 ## Reading aloud
 
-**⋯** and **Read aloud**, or Ctrl+Shift+U, reads a Word, PDF, Markdown or text file to you, in English. It starts at the top of what's in view. Select some text first to hear only that. The sentence and the word being said are marked, and the page follows.
+**Read aloud** in the bar over the file, or Ctrl+Shift+U, reads a Word, PDF, Markdown or text file to you, in English. It starts at the top of what's in view. Select some text first to hear only that. The sentence and the word being said are marked, and the page follows.
 
 The first time, Paperview asks to download the voice, about 54 MB. After that it works without the internet. The speech is made on your computer, so your files stay there.
 
@@ -222,10 +222,10 @@ Then talk to the agent as usual: "show me the contract", "fix what I selected", 
 
 - **Showing a file.** It opens at the line the agent means, with its comment beside it, if you're in another window, such as the agent's. While you're using Paperview a bar offers the file instead. From a folder you haven't opened, only the file itself is shown: pictures and styles kept beside it stay out until you open that folder.
 - **Several files.** An agent can show a list of files, such as those it just worked on. The sidebar lists only those, each beside what it was at the last commit if Git knows it, until you press ×. The agent doesn't wait: tell it what you think in the chat.
-- **What it changed.** A file an agent edited gets the agent's mark in the sidebar until you look at it, and Ctrl+O lists those files first. The bar over the file says so, with **Show changes** to see it beside what it was, **Undo** and, after that, **Redo**. × keeps the change and stops saying so. Changes add up until then. Only files the agent edits itself are marked, and ones it says a script of its changes; what you or another program change isn't. Paperview keeps a copy of each of those files from before, up to 50 MB, until you press × or close Paperview.
+- **What it changed.** A file an agent edited gets the agent's mark in the sidebar until you look at it, and Ctrl+O lists those files first. A line under the tools says so, with **Undo** and, after that, **Redo**. **Show changes** shows it beside what it was. × keeps the change and stops saying so. Changes add up until then. Only files the agent edits itself are marked, and ones it says a script of its changes; what you or another program change isn't. Paperview keeps a copy of each of those files from before, up to 50 MB, until you press × or close Paperview.
 - **Comments** are listed in a panel on the right. What they're about is highlighted on the file, or has a box around it. Click a comment to go to its place, or a mark to find its comment. Esc closes the panel. Comments are kept by Paperview, never in the file, and follow what they're about when the file changes.
 - **Boxes.** Ask an agent to point something out, such as "box the clause about the deposit", and it draws a box around that part. Without a comment, the box goes with your next click on the file.
-- **Out of the way.** The button with the number of comments, at the top right, hides and shows the panel. **Save comments into a PDF…** under **⋯ → Print or export** makes a copy with them as notes that other PDF readers show too.
+- **Out of the way.** The button with the number of comments, in the bar over the file, hides and shows the panel. **Save comments into a PDF…** under **⋯** makes a copy with them as notes that other PDF readers show too.
 
 To show what changed, Paperview copies the documents in the agent's folder when you send it a message: Word, PDF, slides, spreadsheets, pictures, web pages, text and Markdown. The copies stay on this PC, and go once they're no longer needed, or when Paperview closes.
 
@@ -284,7 +284,7 @@ Run `paperview` on its own, or with `--help`, to see these examples.
 
 ## Adding a signature
 
-Pick **Sign and mark up** under **⋯**, then **Signature** in the bar at the bottom. Draw with the mouse or a pen, or press **Use a picture…** to use a scan of your signature. Press **Add signature** and it lands in the middle of the page you're looking at. Drag it into position and drag the blue corner to resize it.
+Press **Mark up** in the bar over the file, then **Signature** in the bar at the bottom. Draw with the mouse or a pen, or press **Use a picture…** to use a scan of your signature. Press **Add signature** and it lands in the middle of the page you're looking at. Drag it into position and drag the blue corner to resize it.
 
 "Save for next time" keeps it on this computer. Saved signatures show at the top the next time you press Signature; click one to place it as it was saved. Up to eight are kept, so initials and a company stamp can sit next to your signature. Hover one and press × to forget it.
 
@@ -294,7 +294,7 @@ Pick **Sign and mark up** under **⋯**, then **Signature** in the bar at the bo
 
 ## Highlights and notes (PDF)
 
-Select text in a PDF and press **Highlight** beside the selection. **Note**, in the bar that **Sign and mark up** under **⋯** opens, adds a sticky note to the page you're looking at; drag it into place. With a highlight or note selected, type its note in the bar that appears. Delete removes it.
+Select text in a PDF and press **Highlight** beside the selection. **Note**, under **Mark up**, adds a sticky note to the page you're looking at; drag it into place. With a highlight or note selected, type its note in the bar that appears. Delete removes it.
 
 Save PDF writes them into the PDF as standard highlights and notes, so Edge, Acrobat and other readers show them too. Notes already in a PDF show when you rest the pointer on them.
 
@@ -315,7 +315,7 @@ Added pages bring their links and form fields, but not their PDF's bookmarks. If
 
 ## Adding text
 
-Pick **Sign and mark up** under **⋯**, then **Text**, and type. Drag the text into position. Double-click it to edit it again. While it's selected, a second bar at the bottom sets the size and colour.
+Press **Mark up** in the bar over the file, then **Text**, and type. Drag the text into position. Double-click it to edit it again. While it's selected, a second bar at the bottom sets the size and colour.
 
 Click an item to select it, and press Delete or the × on it to remove it.
 
@@ -330,7 +330,7 @@ Click an item to select it, and press Delete or the × on it to remove it.
 
 Saving never changes the original file. Text you add is saved as a picture, so it can't be edited as text in Word afterwards.
 
-**Export PDF** (Ctrl+Shift+S, or **⋯ → Print or export**) saves the pages exactly as you see them, items included. For a PDF, Save is better: Export PDF prints the pages as pictures. Use it only for a PDF that is locked against changes, which Save can't write to.
+**Export PDF** (Ctrl+Shift+S, or **⋯**) saves the pages exactly as you see them, items included. For a PDF, Save is better: Export PDF prints the pages as pictures. Use it only for a PDF that is locked against changes, which Save can't write to.
 
 ## Editing text, code and Markdown
 
@@ -362,7 +362,7 @@ Spreadsheets have their sheets in a bar at the bottom, which stays while you scr
 
 Click a cell, and the bar at the bottom says what you can do with it. Double-click does it at once, and a right-click lists everything. The file itself never changes.
 
-- **Only this value.** Leaves the rows that have the same in that column. Do it again in another column to narrow it further. Each one is a tag at the top right: click it, or press Esc, to bring the other rows back.
+- **Only this value.** Leaves the rows that have the same in that column. Do it again in another column to narrow it further. Each one is a tag in the bar over the sheet: click it, or press Esc, to bring the other rows back.
 - **Where from?** Says in words how a total is worked out, such as "Adds up Price in Bookings where Status is Open", and lights up the cells it reads. **Show them** goes to those on another sheet. A formula that's hard to put in words shows as it is.
 - **Several cells.** Drag over them, or click one and Shift+click another. The bar gives their sum, average and count. Ctrl+C copies them so that they paste into Excel as cells. Ctrl+A picks them all.
 - **A row like a page.** Click its number and it opens at the side, each value under its column's heading. ↑ and ↓ go to the next row, Esc closes it. Text in it can be selected and copied in part.
@@ -389,7 +389,7 @@ A file opened from a zip or an email is a copy that goes when Paperview closes, 
 
 ### Web pages
 
-An HTML file shows as the page it is, with its scripts running. **Show the code** (Ctrl+Shift+V, or under **⋯**) shows its source instead, and Paperview remembers which you prefer. While you edit one, the page shows beside the code and follows what you type. Zoom, Find, Print and Export PDF work on the page, and **Open in browser** opens it in your default browser.
+An HTML file shows as the page it is, with its scripts running. **Show the code** (Ctrl+Shift+V) shows its source instead, and Paperview remembers which you prefer. While you edit one, the page shows beside the code and follows what you type. Zoom, Find, Print and Export PDF work on the page, and **Open in browser** opens it in your default browser.
 
 A page runs apart from Paperview:
 

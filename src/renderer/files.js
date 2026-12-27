@@ -20,13 +20,12 @@ const menuItems = (menu) => [...menu.querySelectorAll('button')].filter((b) => b
 function closeMenu() {
   if (document.activeElement.closest('.menu')) menuReturn?.isConnected ? menuReturn.focus() : document.activeElement.blur();
   for (const menu of document.querySelectorAll('.menu')) menu.hidden = true;
-  $('btn-out').setAttribute('aria-expanded', false);
 }
 
 // ---------- the toolbar and its menus ----------
 
-// The toolbar holds what reading takes, and one button for what a file of this kind is most
-// likely opened for. Saving shows once there's something to save; the rest is under More.
+// The bar over the file: at its start what can be done with a file of this kind, in the middle the page and the zoom,
+// and at its end what goes for all. Saving shows once there's something to save; the rest is under More.
 function updateTools() {
   const file = Boolean(state.path) && !browsing();
   document.body.classList.toggle('code-file', file && Boolean(state.view?.code) && !compare);
@@ -50,14 +49,17 @@ function updateTools() {
   drawSheetBar();
   $('btn-read').hidden = !canRead();
   if (!canRead()) stopReading();
-  $('btn-find').hidden = $('btn-compare').hidden = state.kind === 'media';
+  $('btn-compare').hidden = state.kind === 'media';
+  $('btn-find').hidden = !file || paging || state.kind === 'media' || Boolean(state.view?.broken);
   if (state.view?.changes || state.kind === 'archive') $('btn-compare').hidden = true;
   $('btn-history').hidden = !file || !hasHistory();
-  $('btn-web').hidden = state.kind !== 'html' || ['editor', 'changes'].includes(showing());
+  $('btn-web').hidden = !file || state.kind !== 'html' || ['editor', 'changes'].includes(showing());
   $('btn-copy').hidden = state.kind !== 'image';
   $('btn-browser').hidden = state.kind !== 'html';
-  $('btn-pdf').hidden = $('btn-print').hidden = !can.print;
-  $('btn-out').hidden = [...$('out-menu').children].every((b) => b.hidden);
+  $('btn-pdf').hidden = !can.print;
+  $('btn-print').hidden = !can.print || paging || editActive();
+  $('btn-turn').hidden = !file || showing() !== 'file' || !['image', 'pdf'].includes(state.kind);
+  $('cards-new').hidden = !browsing();
   // Slides, and a PDF that looks like them. Shift+F5 works for the rest.
   $('btn-present').hidden = !can.sign || !(state.kind === 'pptx' || (state.kind === 'pdf' && pages().length > 1 && pages()[0].offsetWidth > pages()[0].offsetHeight));
   $('more-folder').hidden = !browsing();
@@ -69,30 +71,8 @@ function toggleMenu(menu, button) {
 }
 $('btn-more').onclick = () => toggleMenu($('more-menu'), $('btn-more'));
 $('btn-side').onclick = () => toggleMenu($('side-menu'), $('btn-side'));
-for (const id of ['more-menu', 'side-menu', 'out-menu']) $(id).addEventListener('click', (e) => { if (!e.target.closest('#btn-out')) closeMenu(); });
+for (const id of ['more-menu', 'side-menu']) $(id).addEventListener('click', closeMenu);
 
-// Print or export opens beside the menu it's in, on the side with room.
-function showOut(on, focus = false) {
-  const out = $('out-menu'), b = $('btn-out');
-  if (on === !out.hidden) return on && focus ? menuItems(out)[0]?.focus() : undefined;
-  out.hidden = !on;
-  b.setAttribute('aria-expanded', on);
-  if (!on) return;
-  const box = b.getBoundingClientRect(), menu = $('more-menu').getBoundingClientRect(), right = menu.right + out.offsetWidth + 8 <= innerWidth;
-  out.style.left = Math.max(8, right ? menu.right - 2 : menu.left - out.offsetWidth + 2) + 'px';
-  out.style.top = Math.min(box.top - 5, innerHeight - out.offsetHeight - 8) + 'px';
-  if (focus) menuItems(out)[0].focus();
-}
-$('btn-out').onclick = (e) => showOut(true, !e.detail);
-$('more-menu').addEventListener('pointerover', (e) => { const b = e.target.closest('button'); if (b) showOut(b.id === 'btn-out'); });
-$('more-menu').addEventListener('keydown', (e) => { if (document.activeElement.id === 'btn-out' && ['ArrowRight', 'ArrowLeft'].includes(e.key)) { e.preventDefault(); showOut(true, true); } });
-$('out-menu').addEventListener('keydown', (e) => {
-  if (!['ArrowLeft', 'ArrowRight', 'Escape'].includes(e.key)) return;
-  e.preventDefault();
-  e.stopImmediatePropagation();
-  showOut(false);
-  $('btn-out').focus();
-});
 $('btn-find').onclick = openFind;
 $('btn-copy').onclick = () => fileAction('copy-image', state.path);
 $('btn-print').onclick = () => printDoc();

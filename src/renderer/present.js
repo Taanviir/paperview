@@ -97,6 +97,8 @@ async function rotate(delta) {
   if (at > 0) goToPage(at + 1);
 }
 
+$('btn-turn').onclick = () => rotate(90);
+
 // ---------- printing ----------
 
 // Prints through Windows' print dialog, laid out as Export PDF lays out pages.

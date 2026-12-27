@@ -34,9 +34,10 @@ function showMarkBar(on) {
   if (on) stopReading();
   else select(null);
   $('mark-bar').hidden = !on;
+  $('btn-mark').setAttribute('aria-pressed', on);
   document.body.classList.toggle('marking', on);
 }
-$('btn-mark').onclick = () => { showMarkBar(true); $('btn-sign').focus(); };
+$('btn-mark').onclick = () => showMarkBar(!marking());
 $('mark-close').onclick = () => showMarkBar(false);
 
 const INKS = [['#111111', 'Black'], ['#1a2b6d', 'Ink blue'], ['#c62828', 'Red']];

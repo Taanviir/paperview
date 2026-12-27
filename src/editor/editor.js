@@ -18,6 +18,14 @@ const isMarkdown = (name) => /\.(md|markdown)$/i.test(name);
 
 // ---------- one file's state ----------
 
+function foldArrow(open) {
+  const el = document.createElement('span');
+  el.className = 'fold' + (open ? '' : ' closed');
+  el.title = open ? 'Fold' : 'Unfold';
+  el.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+  return el;
+}
+
 // The width of an indent, as the file has it: tabs, or the spaces most indented lines step by.
 function indentOf(text) {
   const lines = text.slice(0, 200000).split('\n');
@@ -46,7 +54,7 @@ async function makeState(path, text, eol) {
     doc: text,
     extensions: [
       ends.of(endsOf(eol)),
-      CM.lineNumbers(), CM.foldGutter(), CM.highlightActiveLine(), CM.highlightActiveLineGutter(),
+      CM.lineNumbers(), CM.foldGutter({ markerDOM: foldArrow }), CM.highlightActiveLine(), CM.highlightActiveLineGutter(),
       CM.history(), CM.drawSelection(), CM.dropCursor(), CM.EditorState.allowMultipleSelections.of(true), CM.rectangularSelection(), CM.crosshairCursor(),
       CM.indentOnInput(), CM.indentUnit.of(indentOf(text)), CM.bracketMatching(), CM.closeBrackets(), CM.highlightSelectionMatches(),
       CM.search({ top: true }), CM.syntaxHighlighting(CM.classHighlighter),
