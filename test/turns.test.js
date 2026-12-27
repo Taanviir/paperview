@@ -17,7 +17,7 @@ const { keepTurns } = require('../src/agents/turns.js');
   try {
     for (const name of ['a.md', 'b.md', 'same.md', 'sub/c.csv', 'app.js', '.hidden/x.md', 'node_modules/y.md']) put(name, 'one');
     fs.mkdirSync(store);
-    fs.writeFileSync(path.join(store, 'left behind'), '');
+    fs.writeFileSync(path.join(store, 'left behind.kept'), '');
     turns = keepTurns(store);
     assert.strictEqual(await turns.stop('s'), null, 'no start, nothing to compare with');
     await turns.start('s', dir);
@@ -66,10 +66,14 @@ const { keepTurns } = require('../src/agents/turns.js');
     second.turn.seen = true;
     await turns.start('s', dir);
     assert.strictEqual(await was(second, 'a.md'), 'one', 'kept while it shows');
-    assert.strictEqual(await turns.stop('s'), null);
+    assert.deepStrictEqual(seen(await turns.stop('s')), []);
 
     // Approved in a review, a file isn't told about again.
+    await turns.letGo(first);
+    await turns.letGo(second);
+    assert.strictEqual(fs.readdirSync(store).length, 4, 'nor is what was kept to redo it');
     await turns.start('s', dir);
+    assert.strictEqual(fs.readdirSync(store).filter((n) => !n.includes('.')).length, 4, 'copies nothing shows any more are gone');
     await later();
     put('a.md', 'four');
     put('new.txt', 'four');
@@ -85,10 +89,33 @@ const { keepTurns } = require('../src/agents/turns.js');
     put('out/page.html', 'built');
     put('kept.html', 'written');
     assert.deepStrictEqual(seen(await turns.stop('t')), ['new kept.html']);
+
+    // One too large to copy is told about too. One that can't be looked at isn't gone.
+    put('large.pdf', '');
+    fs.truncateSync(at('large.pdf'), 51 * 1024 * 1024);
+    await turns.start('u', dir);
+    fs.rmSync(at('large.pdf'));
+    fs.chmodSync(at('sub'), 0);
+    const large = await turns.stop('u');
+    fs.chmodSync(at('sub'), 0o700);
+    assert.deepStrictEqual([seen(large), large.files[0].stuck], [['deleted large.pdf'], true]);
+    fs.renameSync(dir, dir + ' away');
+    assert.strictEqual(await turns.stop('u'), null);
+
+    // A folder that couldn't be looked at once is looked at again the next time.
+    await turns.start('v', dir);
+    fs.renameSync(dir + ' away', dir);
+    fs.mkdirSync(at('many'));
+    for (let i = 0; i < 20001; i++) fs.writeFileSync(at(`many/${i}.md`), '');
+    await turns.start('w', dir);
+    fs.rmSync(at('many'), { recursive: true });
+    await turns.start('w', dir);
+    put('late.md', 'x');
+    assert.deepStrictEqual(seen(await turns.stop('w')), ['new late.md']);
     await turns.clear();
     assert.deepStrictEqual(fs.readdirSync(store), []);
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }
   console.log('ok - what an agent changed is found, beside what it was');
-})().catch((e) => { console.error(e); process.exit(1); });
+})();

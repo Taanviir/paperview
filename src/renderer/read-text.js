@@ -5,6 +5,7 @@
 class Passage {
   constructor() {
     this.text = '';
+    this.spaced = true;  // nothing yet, or a space last: looking in a long text each time is slow
     this.runs = [];  // { at, node, from }: from here on in text, the letters are node's
   }
 
@@ -14,38 +15,35 @@ class Passage {
       let c = node.data[i];
       if (/[\u00ad\u200b-\u200f\u2060\ufeff]/.test(c)) { joined = false; continue; }
       if (/\s/.test(c)) {
-        if (!this.text || this.text.endsWith(' ')) { joined = false; continue; }
+        if (this.spaced) { joined = false; continue; }
         c = ' ';
       }
       if (!joined) this.runs.push({ at: this.text.length, node, from: i });
       joined = true;
+      this.spaced = c === ' ';
       this.text += c;
     }
   }
 
   space() {
-    if (!this.text || this.text.endsWith(' ')) return;
+    if (this.spaced) return;
     const { at, node, from } = this.runs.at(-1);
     const past = from + this.text.length - at;
     this.text += ' ';
+    this.spaced = true;
     if (past >= node.data.length) this.runs.push({ at: this.text.length - 1, node, from: past - 1 });
   }
 
   // A word split over two lines, put back together.
   dropHyphen() {
     this.text = this.text.replace(/- ?$/, '');
+    this.spaced = false;
     while (this.runs.at(-1)?.at >= this.text.length) this.runs.pop();
   }
 
   range(from, to) {
     const place = (at) => {
-      let lo = 0, hi = this.runs.length - 1;
-      while (lo < hi) {
-        const mid = (lo + hi + 1) >> 1;
-        if (this.runs[mid].at <= at) lo = mid;
-        else hi = mid - 1;
-      }
-      const run = this.runs[lo];
+      const run = this.runs[lastUpTo(this.runs, at, (r) => r.at)];
       return [run.node, run.from + at - run.at];
     };
     const r = new Range();
@@ -108,7 +106,7 @@ function readBlocks(root, within, skip) {
       continue;
     }
     const part = chosenPart(n, within);
-    if (!part || (!n.data.trim() && !out.length)) continue;
+    if (!part) continue;
     const mine = n.parentElement.closest('p, li, h1, h2, h3, h4, h5, h6, td, th, dt, dd, blockquote, section, article, div');
     if (mine !== block) {
       if (!n.data.trim()) continue;
@@ -123,20 +121,29 @@ function readBlocks(root, within, skip) {
 // Plain text: a blank line ends a paragraph, and so does a line end that wasn't just put in
 // to keep the lines short.
 function readLines(root, within) {
-  const out = [new Passage()];
+  const lines = [];
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  let long = false;
+  let block = null;
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
     const part = chosenPart(n, within);
     if (!part) continue;
+    const mine = n.parentElement.closest('p, pre');
     let at = part[0];
-    for (const line of n.data.slice(...part).split('\n')) {
-      if (!line.trim() || !long || /^\s*([-*•#>]|\d+[.)])\s/.test(line)) out.push(new Passage());
-      else out.at(-1).space();
-      out.at(-1).add(n, at, at + line.length);
-      long = line.trim().length >= 50;
-      at += line.length + 1;
-    }
+    n.data.slice(...part).split('\n').forEach((text, i) => {
+      if (i || !lines.length || mine !== block) lines.push({ text: '', pieces: [] });
+      block = mine;
+      lines.at(-1).text += text;
+      lines.at(-1).pieces.push([n, at, at + text.length]);
+      at += text.length + 1;
+    });
+  }
+  const out = [];
+  let long = false;
+  for (const { text, pieces } of lines) {
+    if (!text.trim() || !long || /^\s*([-*•#>]|\d+[.)])\s/.test(text)) out.push(new Passage());
+    else out.at(-1).space();
+    for (const piece of pieces) out.at(-1).add(...piece);
+    long = text.trim().length >= 50;
   }
   return out;
 }

@@ -16,7 +16,7 @@ const fmtDate = (t) => t ? new Date(t).toLocaleString(undefined, { dateStyle: 'm
 
 // Title, author and dates from an Office file's docProps/core.xml.
 async function officeProps(bytes) {
-  if (bytes[0] !== 0x50 || bytes[1] !== 0x4b) return [];  // not a zip: .xls, .ods are read elsewhere
+  if (bytes[0] !== 0x50 || bytes[1] !== 0x4b) return [];  // not a zip, such as .xls or .csv
   try {
     const zip = await JSZip.loadAsync(bytes);
     const core = await zip.file('docProps/core.xml')?.async('string');
@@ -52,7 +52,7 @@ async function updateInfo() {
   const props = $('info-props');
   const outline = $('info-outline');
   if (!state.path) {
-    props.replaceChildren(Object.assign(document.createElement('p'), { className: 'hint', textContent: 'No file is open.' }));
+    props.replaceChildren(Object.assign(document.createElement('p'), { textContent: 'No file is open.' }));
     outline.replaceChildren();
     $('info-outline-head').hidden = true;
     return;
@@ -85,9 +85,9 @@ async function updateInfo() {
     }
     return title ? [Object.assign(document.createElement('h3'), { textContent: title }), dl] : [dl];
   };
-  props.replaceChildren(...section(null, rows), ...section('Document', extra || []));
-  $('info-outline-head').hidden = !list?.length;
-  outline.replaceChildren(...(list || []).map((item) => {
+  props.replaceChildren(...section(null, rows), ...section('Document', extra));
+  $('info-outline-head').hidden = !list.length;
+  outline.replaceChildren(...list.map((item) => {
     const b = document.createElement('button');
     b.type = 'button';
     b.textContent = item.title;

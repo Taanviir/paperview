@@ -72,7 +72,8 @@ const install = [
   set('Software\\RegisteredApplications', APP, `"Software\\${APP}\\Capabilities"`),
   // Settings runs this: quietly, except for the uninstaller's own question.
   `  WriteRegStr HKCU "\${UNINSTALL_REGISTRY_KEY}" "UninstallString" '"$INSTDIR\\Uninstall ${APP}.exe" /currentuser /S --ask'`,
-  "  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'",  // Windows checks a new program the first time it starts, which can take many seconds. This
+  "  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'",
+  // Windows checks a new program the first time it starts, which can take many seconds. This
   // way that's while the progress window still shows.
   '  ${ifNot} ${Silent}',
   `    nsExec::Exec '"${EXE}" --warm-up'`,

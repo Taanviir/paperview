@@ -9,10 +9,7 @@ const require = createRequire(import.meta.url);
 const BLUE = '1F4E79';
 
 export async function makeTrip(dir) {
-  const put = (name, data) => {
-    fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
-    fs.writeFileSync(path.join(dir, name), data);
-  };
+  const put = (name, data) => fs.writeFileSync(path.join(dir, name), data);
   put('Plan.docx', await plan());
   put('Train tickets.pdf', await tickets());
   put('Budget.xlsx', await budget());
@@ -84,7 +81,7 @@ async function budget() {
   const sheet = XLSX.utils.aoa_to_sheet(rows);
   sheet['!cols'] = [{ wch: 26 }, { wch: 14 }, { wch: 12 }, { wch: 12 }];
   XLSX.utils.book_append_sheet(book, sheet, 'Trip');
-  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Who', 'Owes'], ['Mia', 3], ['Sam', -60], ['Leo', 90]]), 'Who owes what');
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Who', 'Owes'], ['Mia', -12], ['Sam', -69], ['Leo', 81]]), 'Who owes what');
   const zip = await require('jszip').loadAsync(XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }));
   const change = async (name, ...swaps) => zip.file(name, swaps.reduce((xml, [from, to]) => xml.replace(from, to), await zip.file(name).async('string')));
   await change('xl/styles.xml',

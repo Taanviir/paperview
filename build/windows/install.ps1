@@ -12,12 +12,14 @@ function Get-Running {
   $Ids = @(Get-CimInstance Win32_Process -Filter "Name='$Name.exe'" | Where-Object { $_.CommandLine -notmatch '\\agents\\\w+\.js' } | ForEach-Object ProcessId)
   @(Get-Process $Name -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe -and $Ids -contains $_.Id })
 }
+# After a quick look, Paperview stays a while with no window. The installer ends that too.
+function Test-Open { [bool](Get-Running | Where-Object MainWindowHandle -ne 0) }
 $Running = Get-Running
 if ($Running) {
   $Running | ForEach-Object { $_.CloseMainWindow() | Out-Null }
   $Deadline = (Get-Date).AddSeconds(30)
-  while ((Get-Running) -and (Get-Date) -lt $Deadline) { Start-Sleep -Milliseconds 200 }
-  if (Get-Running) { throw "$Name is still open, perhaps with unsaved items. Close it and run this again." }
+  while ((Test-Open) -and (Get-Date) -lt $Deadline) { Start-Sleep -Milliseconds 200 }
+  if (Test-Open) { throw "$Name is still open, perhaps with unsaved items. Close it and run this again." }
 }
 
 # From a copy on this PC: Windows counts \\wsl.localhost as a network, and asks before running
@@ -55,7 +57,6 @@ if ($Running) {
   # script, and a Store app such as Claude's gives its programs a private copy of AppData:
   # Paperview then kept its settings where the Start menu's Paperview never looks.
   # Now and then it doesn't come up the first time. Asked again, an open one only comes to the front.
-  function Test-Open { [bool](Get-Running | Where-Object MainWindowHandle) }
   for ($Try = 0; $Try -lt 3 -and -not (Test-Open); $Try++) {
     Start-Process -FilePath explorer.exe -ArgumentList "`"$Exe`""
     $Deadline = (Get-Date).AddSeconds(10)

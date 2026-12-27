@@ -4,7 +4,7 @@
 const { WebContentsView, ipcMain, dialog, app } = require('electron');
 const path = require('path');
 const fs = require('fs/promises');
-const { execFile } = require('child_process');
+const { wslDistros } = require('../wsl.js');
 const { knownFolders, readFolders } = require('./folders.js');
 const { KINDS, ALL_EXTS, kindOf } = require('../renderer/file-types.js');
 
@@ -33,18 +33,17 @@ function setupPicker({ isDoc, recent, pinned, pick }) {
   // Folders to find by name: those known now. The panel hears when a new reading differs.
   handle('picker-folders', async () => {
     const now = await knownFolders(path.join(app.getPath('userData'), 'folders.json'));
-    readFolders(() => folderRoots(recent())).then((changed) => changed && view?.webContents.send('picker-folders-changed')).catch(() => {});
+    readFolders(() => folderRoots(recent())).then((changed) => changed && view?.webContents.send('picker-folders-changed'));
     return now;
   });
-  // The folders and files in dir, or null if it can't be read.
+  // The folders and files in dir: null if it isn't there, neither if it can't be read.
   handle('picker-list', async (dir) => {
-    const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => null);
-    if (!entries) return null;
+    const entries = await fs.readdir(dir, { withFileTypes: true }).catch((e) => e.code);
+    if (!Array.isArray(entries)) return ['ENOENT', 'ENOTDIR'].includes(entries) ? null : {};
     const out = { dirs: [], files: [] };
     await Promise.all(entries.map(async (e) => {
-      if (/^\$|^System Volume Information$/.test(e.name)) return;
       const st = e.isSymbolicLink() ? await fs.stat(path.join(dir, e.name)).catch(() => null) : e;
-      if (st?.isDirectory()) out.dirs.push(e.name);
+      if (st?.isDirectory()) { if (!/^\$|^System Volume Information$/.test(e.name)) out.dirs.push(e.name); }
       else if (st?.isFile() && isDoc(e.name)) out.files.push(e.name);
     }));
     return out;
@@ -88,7 +87,11 @@ function createView(parent) {
   };
   cover();
   win.on('resize', cover);
-  win.on('closed', () => (view = win = null));
+  win.on('closed', () => {
+    const { webContents } = view;
+    view = win = null;
+    webContents?.close();  // it wouldn't go with the window
+  });
   win.contentView.addChildView(view);
   const load = () => (loaded = view.webContents.loadFile(path.join(__dirname, 'index.html')));
   view.webContents.on('render-process-gone', (_e, { reason }) => { if (reason !== 'clean-exit' && win) { hidePicker(); load(); } });
@@ -145,23 +148,6 @@ async function drives() {
     new Promise((r) => setTimeout(() => r(false), 1000)),
   ])));
   return all.filter((_d, i) => there[i]);
-}
-
-// Installed WSL distributions from the registry, so none has to start just to be listed.
-// The default one comes first; Docker Desktop's own ones are left out.
-function wslDistros() {
-  if (process.platform !== 'win32') return Promise.resolve([]);
-  const key = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss';
-  return new Promise((resolve) => execFile('reg.exe', ['query', key, '/s'], { windowsHide: true }, (err, out) => {
-    if (err) return resolve([]);
-    const value = (block, name) => new RegExp(`^\\s+${name}\\s+REG_\\w+\\s+(.*)$`, 'm').exec(block)?.[1].trim();
-    const blocks = out.split(/\r?\n(?=HKEY_)/);
-    const fallback = blocks.map((b) => value(b, 'DefaultDistribution')).find(Boolean);
-    const distros = blocks
-      .map((b) => ({ name: value(b, 'DistributionName'), uid: parseInt(value(b, 'DefaultUid') ?? '0x3e8', 16), first: Boolean(fallback && b.includes(fallback)) }))
-      .filter((d) => d.name && !d.name.startsWith('docker-desktop'));
-    resolve(distros.sort((x, y) => y.first - x.first));
-  }));
 }
 
 // The home folder of a distribution's default user, as a Linux path. Reading /etc/passwd

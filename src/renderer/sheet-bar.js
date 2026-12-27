@@ -32,18 +32,16 @@ async function pickSheet(name) {
   const before = books.map((b) => b.names[b.shown()]).find(Boolean);
   if (!books.length || name === before) return;
   const kept = (books[0].kept ||= new Map());
-  kept.set(before, [viewer.scrollTop, viewer.scrollLeft]);
+  if (!books[0].moving) kept.set(before, [viewer.scrollTop, viewer.scrollLeft]);
+  books[0].moving = true;  // until it's back where it was, how far down it is says nothing
   forgetPicks();
-  try {
-    await Promise.all(books.map((b) => b.show(b.names.indexOf(name))));
-  } catch {
-    return toast('This sheet could not be read.', 5000);
-  }
+  await Promise.all(books.map((b) => b.show(b.names.indexOf(name))));
   await sheetDrawn();
   if (view !== state.view || was !== compare || !books.some((b) => b.names[b.shown()] === name)) return;
   [viewer.scrollTop, viewer.scrollLeft] = kept.get(name) || [0, 0];
+  books[0].moving = false;
   freshPicks();
-  if (findOpen()) runFind();
+  if (findOpen()) await runFind();
   compare ? compare.mark() : drawComments();
 }
 // Rows out of view get their height only once they've been drawn, so the sheet is measured after that.

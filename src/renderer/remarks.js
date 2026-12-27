@@ -79,7 +79,7 @@ const plainMarkdown = (line) => line.replace(/^\s*(#+|>|[-*+]|\d+\.)\s+(\[[ x]\]
 // The same for a file that shows by lines. An agent gives a line or words; what stands there is
 // kept from the first time it's shown, so that the comment can follow it.
 function findLines({ id, box, ...anchor }, notes) {
-  const lines = notes.lines();
+  const lines = notes.lines(), { words, until } = anchor;
   if (!anchor.line) {
     const text = lines.join('\n'), found = anchor.words && CommentPlace.findWords(text, anchor);
     if (!found) return anchor.words ? null : { boxes: () => [] };
@@ -88,7 +88,7 @@ function findLines({ id, box, ...anchor }, notes) {
   }
   if (!anchor.quote) {
     anchor = CommentPlace.anchorOf(lines, anchor.line, anchor.endLine);
-    if (id) window.api.commentAnchor(id, box ? { ...anchor, box } : anchor);
+    if (id) window.api.commentAnchor(id, { ...anchor, ...(words && { words, until }), ...(box && { box }) });
   }
   const at = CommentPlace.placeOf(lines, anchor);
   return at && { line: at.line, boxes: () => notes.boxOf(at.line, at.endLine) };
@@ -112,21 +112,23 @@ async function findSpot(anchor, text) {
   const notes = notesView();
   if (notes) return findLines(anchor, notes);
   const all = pages(), sheets = state.view?.sheets;
+  let words = anchor.words && anchor;
   if (sheets && (anchor.cell || anchor.sheet || anchor.line)) {
     const on = anchor.sheet ? sheets.names.findIndex((n) => n.toLowerCase() === anchor.sheet.toLowerCase()) : 0;
     if (on < 0) return null;
     if (on !== sheets.shown()) return { sheet: on };
-    const ref = anchor.cell || (anchor.line ? `A${anchor.line}` : 'A1');
-    return sheets.boxOf(ref) && { boxes: () => [sheets.boxOf(ref)].filter(Boolean) };
+    const ref = anchor.cell || (anchor.line ? `A${anchor.line}` : !words && 'A1');
+    if (ref) return sheets.boxOf(ref) && { boxes: () => [sheets.boxOf(ref)].filter(Boolean) };
   }
-  let words = anchor.words && anchor;
   if (!words && anchor.line && state.kind === 'text') {
-    const line = plainMarkdown(decodeText(state.data).split('\n')[anchor.line - 1] || '');
+    const lines = decodeText(state.data).split('\n'), at = findLines(anchor, { lines: () => lines });
+    if (!at) return null;
+    const line = plainMarkdown(lines[at.line - 1]);
     if (line) words = { words: line };
   }
   const page = all[Math.min(anchor.page || 1, all.length) - 1];
   if (anchor.area && page) {
-    const { x, y, w, h } = anchor.area;
+    const { x, y, w, h } = CommentPlace.turned(anchor.area, state.rotation);
     return { area: true, boxes: () => [{ page, rects: [{ x: (x / 100) * page.offsetWidth, y: (y / 100) * page.offsetHeight, w: (w / 100) * page.offsetWidth, h: (h / 100) * page.offsetHeight }] }] };
   }
   if (words) {
@@ -153,7 +155,12 @@ function clearRemarks() {
 
 // Marks the places of these comments. stale(): whether a newer drawing took over.
 async function drawRemarks(list, stale) {
-  if (!takesMarks() && !notesView()) list = [];
+  // While something else covers the file, its marks wait for it to show again.
+  if (state.presenting) return [];
+  if (!takesMarks() && !notesView()) {
+    if (!remarks.pending && remarks.path === state.path) { drawPanel(); return []; }
+    list = [];
+  }
   if (!list.length && !remarks.items.length) {
     Object.assign(remarks, { pending: false, path: state.path, known: new Set() });
     drawPanel();
@@ -166,7 +173,7 @@ async function drawRemarks(list, stale) {
   const text = () => (reading ||= docText(view));
   const items = [];
   for (const c of list) {
-    const place = await findPlace({ ...c.anchor, id: c.id }, text).catch(() => null);
+    const place = await findPlace({ ...c.anchor, id: c.id }, text).catch((e) => { if (!stale()) console.error(e); });
     if (stale()) return null;
     if (!place) lost.push(c.id);
     items.push({ ...c, area: place?.area, sheet: place?.sheet, line: place?.line, lost: !place, boxes: place?.boxes || (() => []) });
@@ -181,18 +188,18 @@ async function drawRemarks(list, stale) {
   const { known } = remarks, seen = remarks.path === state.path;
   for (const item of items) {
     item.fresh = seen && !known.has(item.id);
-    if (seen && !item.lost && item.by && !known.has(item.id)) panel.open = true;
+    if (seen && !item.lost && !known.has(item.id)) panel.open = true;
   }
   Object.assign(remarks, { pending: false, path: state.path, known: new Set(items.map((i) => i.id)) });
   remarks.items = items;
   if (!items.some((i) => i.id === remarks.active)) remarks.active = null;
   drawMarks();
   for (const item of items) item.fresh = false;
-  drawPanel();
+  updateTools();
   return lost;
 }
 
-const light = (item, on) => item.marks?.forEach((m) => m.classList.toggle('lit', on));
+const light = (item, on) => item.marks.forEach((m) => m.classList.toggle('lit', on));
 
 function drawMarks() {
   docEl.querySelectorAll('.marks:not(.passing)').forEach((m) => m.remove());
@@ -219,7 +226,7 @@ async function openRemark(id, go = false) {
   panel.open = true;
   remarks.active = id;
   if (item.sheet !== undefined) {
-    await state.view.sheets.show(item.sheet);
+    await pickSheet(state.view.sheets.names[item.sheet]);
     await drawComments();
     return remarks.active === id && openRemark(id, go);
   }
@@ -227,7 +234,7 @@ async function openRemark(id, go = false) {
   drawPanel();
   if (!go) return void document.querySelector('.comment [aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
   if (item.line) state.view.notes.go(item.line);
-  bringIntoView(item.marks?.[0] || item.boxes()[0]?.page);
+  bringIntoView(item.marks[0] || item.boxes()[0]?.page);
 }
 
 // Scrolls a mark into view, and out from under the panel where that lies over the file.
@@ -243,7 +250,7 @@ function bringIntoView(mark) {
 async function showPlace(anchor) {
   const place = await findPlace(anchor, () => docText(state.view)).catch(() => null);
   if (place?.sheet !== undefined) {
-    await state.view.sheets.show(place.sheet);
+    await pickSheet(state.view.sheets.names[place.sheet]);
     return showPlace(anchor);
   }
   const on = place?.boxes() || [];
@@ -264,7 +271,7 @@ docEl.addEventListener('pointerdown', () => docEl.querySelectorAll('.marks.passi
 
 // ---------- pointing at marks ----------
 
-const markAt = (e) => remarks.items.find((item) => item.marks?.some((m) => {
+const markAt = (e) => remarks.items.find((item) => item.marks.some((m) => {
   const r = m.getBoundingClientRect();
   return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
 }));
@@ -293,7 +300,7 @@ new ResizeObserver(() => {
 // Where in the document the selection is, for an agent.
 function pickedPlace() {
   const picked = getSelection();
-  if (!picked.rangeCount || picked.isCollapsed || !docEl.contains(picked.anchorNode) || !docEl.contains(picked.focusNode)) return {};
+  if (!docEl.contains(picked.focusNode)) return {};
   const range = picked.getRangeAt(0), { sheets } = state.view || {};
   if (sheets) {
     const [a, b] = [sheets.refOf(range.startContainer), sheets.refOf(range.endContainer)];
@@ -305,8 +312,10 @@ function pickedPlace() {
 
 // The comments as items for savePdf, which puts them into a PDF as its own kind of notes.
 function remarksForPdf() {
+  const down = new Map();  // under each other, those on a page as a whole
+  const nextOn = (page) => { const y = down.get(page) ?? 16; down.set(page, Math.min(y + 28, page.offsetHeight - 40)); return y; };
   return remarks.items.filter((i) => !i.lost).flatMap((item) => item.boxes().map(({ page, rects }, n) => ({
-    kind: item.area ? 'area' : rects.length ? 'highlight' : 'note', page, rects, x: page.offsetWidth - 40, y: 16,
+    kind: !rects.length ? 'note' : item.area ? 'area' : 'highlight', page, rects, x: page.offsetWidth - 40, y: rects.length ? 0 : nextOn(page),
     note: n ? '' : item.text, by: item.by.name, color: agentColor(item.by),
   })));
 }

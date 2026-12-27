@@ -17,10 +17,16 @@ const { hasBin, deleteForGood, outermost } = require('../src/trash.js');
     fs.mkdirSync(at('go', 'deep'), { recursive: true }); fs.writeFileSync(at('go', 'deep', 'a.txt'), 'x');
     fs.symlinkSync(at('keep'), at('go', 'link'));
     fs.symlinkSync(at('keep'), at('link'));
-    // The command WSL gets, run here. Names that a shell or rm would take for something else.
+    // The command WSL gets, run here. Names that a shell or rm would take for something else, with the
+    // letters Windows sees for those it can't have in a name.
     const names = ['go', 'link', '-rf', 'a b\'"$(touch oops)*.txt', 'new\nline', '*'];
     for (const n of names.slice(2)) fs.writeFileSync(at(n), 'x');
-    for (const n of names) execFileSync('xargs', ['-0', '-r', 'rm', '-r', '--'], { cwd: '/', input: at(n) + '\0' });
+    const { platform } = process, fromWindows = (p) => '\\\\wsl.localhost\\Ubuntu' + p.replace(/["*\n]/g, (c) => String.fromCharCode(0xf000 + c.charCodeAt(0))).replaceAll('/', '\\');
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    for (const n of names) await deleteForGood(fromWindows(at(n)), async (_where, program, args, { input }) => execFileSync(program, args, { cwd: '/', input }));
+    // Never run here: it would delete the real one.
+    for (const p of ['/home', '/home/me/\uf02e\uf02e/you']) await assert.rejects(deleteForGood(fromWindows(p), async () => {}), /part of Linux itself/);
+    Object.defineProperty(process, 'platform', { value: platform });
     assert.deepEqual(fs.readdirSync(dir), ['keep']);
     assert.deepEqual(fs.readdirSync(at('keep')), ['precious.txt'], 'what a link led to is still there');
     fs.writeFileSync(at('plain.txt'), 'x');
@@ -31,4 +37,4 @@ const { hasBin, deleteForGood, outermost } = require('../src/trash.js');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-})().catch((e) => { console.error(e); process.exit(1); });
+})();

@@ -7,7 +7,8 @@ class Fault extends Error {}  // an error Excel would show in the cell, such as 
 
 // ---------- reading a formula ----------
 
-const TOKEN = /\s*(?:("(?:[^"]|"")*")|(#[A-Z/0]+[!?]?)|((?:(?:'(?:[^']|'')+'|[\w.]+)!)?\$?[A-Za-z]{1,3}\$?\d+(?::\$?[A-Za-z]{1,3}\$?\d+)?(?![\w(.]))|((?:(?:'(?:[^']|'')+'|[\w.]+)!)?\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}(?![\w(]))|(\d+\.?\d*(?:[eE][+-]?\d+)?|\.\d+)|([A-Za-z_][\w.]*)|(<>|<=|>=|[-+*/^&=<>%(),]))/y;
+const TOKEN = /\s*(?:("(?:[^"]|"")*")|(#[A-Z/0]+[!?]?)|((?:(?:'(?:[^']|'')+'|[\p{L}\p{M}\p{N}_.]+)!)?\$?[A-Za-z]{1,3}\$?\d+(?::\$?[A-Za-z]{1,3}\$?\d+)?(?![\w(.]))|((?:(?:'(?:[^']|'')+'|[\p{L}\p{M}\p{N}_.]+)!)?\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}(?![\w(]))|(\d+\.?\d*(?:[eE][+-]?\d+)?|\.\d+)|([A-Za-z_][\w.]*)|(<>|<=|>=|[-+*/^&=<>%(),]))/yu;
+const MOST_ROWS = 1048576;  // in a sheet of Excel's
 const LEVELS = [['=', '<>', '<', '>', '<=', '>='], ['&'], ['+', '-'], ['*', '/'], ['^']];
 
 const columnOf = (letters) => [...letters.toUpperCase()].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
@@ -81,13 +82,15 @@ const asText = (v) => (v === null ? '' : typeof v === 'number' ? String(Number(v
 const asTruth = (v) => (typeof v === 'string' ? (/^(true|false)$/i.test(v) ? v.toLowerCase() === 'true' : fail('#VALUE!')) : Boolean(v));
 function fail(text) { throw new Fault(text); }
 
-// Numbers come before text, and text before TRUE and FALSE. Capitals make no difference.
+// Numbers come before text, and text before TRUE and FALSE. Capitals make no difference, nor
+// what comes after a number's 15th digit.
 function compare(a, b) {
   if (a === null) a = typeof b === 'string' ? '' : typeof b === 'boolean' ? false : 0;
   if (b === null) b = typeof a === 'string' ? '' : typeof a === 'boolean' ? false : 0;
   const rank = (v) => ['number', 'string', 'boolean'].indexOf(typeof v);
   if (rank(a) !== rank(b)) return rank(a) - rank(b);
   if (typeof a === 'string') { a = a.toLowerCase(); b = b.toLowerCase(); }
+  if (typeof a === 'number') { a = Number(a.toPrecision(15)); b = Number(b.toPrecision(15)); }
   return a < b ? -1 : a > b ? 1 : 0;
 }
 const holds = (sign, n) => ({ '=': n === 0, '<>': n !== 0, '<': n < 0, '>': n > 0, '<=': n <= 0, '>=': n >= 0 })[sign];
@@ -95,12 +98,13 @@ const holds = (sign, n) => ({ '=': n === 0, '<>': n !== 0, '<': n < 0, '>': n > 
 // What COUNTIF and its kind look for: "x", ">5", "<>", "a*".
 function matcher(want) {
   if (want === null) want = 0;  // an empty cell asks for 0
-  const [, sign = '=', rest] = typeof want === 'string' ? /^(<>|<=|>=|=|<|>)?([^]*)$/.exec(want) : [null, '=', want];
+  let [, sign = '=', rest] = typeof want === 'string' ? /^(<>|<=|>=|=|<|>)?([^]*)$/.exec(want) : [null, '=', want];
   if (rest === '') {
     if (sign === '=') return (v) => v === null || (v === '' && want !== '=');
     if (sign === '<>') return (v) => v !== null;
     return () => false;
   }
+  if (/^(true|false)$/i.test(rest)) rest = asTruth(rest);
   const number = typeof rest !== 'boolean' && String(rest).trim() !== '' && !Number.isNaN(Number(rest)) ? Number(rest) : null;
   if (number !== null) return (v) => (typeof v === 'number' ? holds(sign, v - number) : sign === '<>' || (sign === '=' && typeof v === 'string' && v.trim() !== '' && Number(v) === number));
   if (typeof rest === 'string' && /[*?~]/.test(rest) && (sign === '=' || sign === '<>')) {
@@ -128,7 +132,7 @@ export function calculator({ cellAt, sizeOf, budget = 5e6 }) {
       const place = (p) => ({ r: p.r === null ? null : p.r + (p.rowFixed ? 0 : at.down || 0), c: p.c + (p.colFixed ? 0 : at.across || 0) });
       const from = place(node.from), to = place(node.to || node.from);
       const size = sizeOf(sheet);
-      return { sheet, r: from.r ?? 0, c: from.c, rows: (to.r ?? size.rows - 1) - (from.r ?? 0) + 1, cols: to.c - from.c + 1, size };
+      return { sheet, r: from.r ?? 0, c: from.c, rows: (to.r ?? MOST_ROWS - 1) - (from.r ?? 0) + 1, cols: to.c - from.c + 1, size };
     };
     // Every cell in it that the sheet has: the rest are empty.
     const each = (area, fn) => {
@@ -178,13 +182,20 @@ export function calculator({ cellAt, sizeOf, budget = 5e6 }) {
       const found = [];
       const take = from && areaOf(from);
       // Past the end of the sheet every cell is empty, and an empty one could be a match.
-      const rows = Math.min(first.rows, Math.max(...tests.map(({ area }) => area.size.rows - area.r)));
+      const rows = Math.min(first.rows, Math.max(...[...tests.map(({ area }) => area), ...(take ? [take] : [])].map((area) => area.size.rows - area.r)));
       if (rows < first.rows && tests.every(({ fits }) => fits(null)) && !take) throw new Unknown('counts empty cells past the end');
       for (let r = 0; r < rows; r++) for (let c = 0; c < first.cols; c++) {
         if (tests.every(({ area, fits }) => fits(cell(area.sheet, area.r + r, area.c + c)))) found.push(take ? cell(take.sheet, take.r + r, take.c + c) : 1);
       }
       return take ? found.filter((v) => typeof v === 'number') : found;
     };
+    // Text in a range is no answer, as in Excel.
+    const truths = (nodes) => {
+      const all = nodes.flatMap((n) => (n.from ? values([n]).filter((v) => typeof v !== 'string') : [value(n)])).map(asTruth);
+      return all.length ? all : fail('#VALUE!');
+    };
+    const is = (test) => (n) => { try { return test(value(n)); } catch (e) { if (e instanceof Fault) return false; throw e; } };
+    const whole = (n, least) => { const v = Math.trunc(asNumber(value(n))); return v < least ? fail('#VALUE!') : v; };
     const rounded = (how) => (n, places = { value: 0 }) => {
       const v = asNumber(value(n)), by = 10 ** Math.trunc(asNumber(value(places)));
       return (Math.sign(v) * how(Number((Math.abs(v) * by).toPrecision(15)))) / by;
@@ -194,7 +205,7 @@ export function calculator({ cellAt, sizeOf, budget = 5e6 }) {
       AVERAGE: (...n) => mean(numbers(n)),
       MIN: (...n) => numbers(n).reduce((a, b) => Math.min(a, b), Infinity) % Infinity || 0,
       MAX: (...n) => numbers(n).reduce((a, b) => Math.max(a, b), -Infinity) % Infinity || 0,
-      PRODUCT: (...n) => numbers(n).reduce((a, b) => a * b, 1),
+      PRODUCT: (...n) => { const list = numbers(n); return list.length ? list.reduce((a, b) => a * b, 1) : 0; },
       COUNT: (...n) => values(n).filter((v) => typeof v === 'number').length,
       COUNTA: (...n) => values(n).length,
       COUNTBLANK: (n) => { const a = areaOf(n); return a.rows * a.cols - values([n]).filter((v) => v !== '').length; },
@@ -206,19 +217,19 @@ export function calculator({ cellAt, sizeOf, budget = 5e6 }) {
       AVERAGEIFS: (from, ...pairs) => mean(where(from, pairs)),
       IF: (test, yes = { value: true }, no = { value: false }) => value(asTruth(value(test)) ? yes : no),
       IFERROR: (n, other) => { try { return value(n); } catch (e) { if (e instanceof Fault) return value(other); throw e; } },
-      AND: (...n) => values(n).every(asTruth),
-      OR: (...n) => values(n).some(asTruth),
+      AND: (...n) => truths(n).every(Boolean),
+      OR: (...n) => truths(n).some(Boolean),
       NOT: (n) => !asTruth(value(n)),
-      ISBLANK: (n) => value(n) === null,
-      ISNUMBER: (n) => typeof value(n) === 'number',
-      ISTEXT: (n) => typeof value(n) === 'string',
+      ISBLANK: is((v) => v === null),
+      ISNUMBER: is((v) => typeof v === 'number'),
+      ISTEXT: is((v) => typeof v === 'string'),
       LEN: (n) => asText(value(n)).length,
       TRIM: (n) => asText(value(n)).replace(/ +/g, ' ').replace(/^ | $/g, ''),
       UPPER: (n) => asText(value(n)).toUpperCase(),
       LOWER: (n) => asText(value(n)).toLowerCase(),
-      LEFT: (n, count = { value: 1 }) => asText(value(n)).slice(0, asNumber(value(count))),
-      RIGHT: (n, count = { value: 1 }) => { const t = asText(value(n)); return t.slice(Math.max(0, t.length - asNumber(value(count)))); },
-      MID: (n, from, count) => asText(value(n)).slice(asNumber(value(from)) - 1, asNumber(value(from)) - 1 + asNumber(value(count))),
+      LEFT: (n, count = { value: 1 }) => asText(value(n)).slice(0, whole(count, 0)),
+      RIGHT: (n, count = { value: 1 }) => { const t = asText(value(n)); return t.slice(Math.max(0, t.length - whole(count, 0))); },
+      MID: (n, from, count) => { const at = whole(from, 1) - 1; return asText(value(n)).slice(at, at + whole(count, 0)); },
       CONCAT: (...n) => values(n).map(asText).join(''),
       CONCATENATE: (...n) => n.map((x) => asText(value(x))).join(''),
       ABS: (n) => Math.abs(asNumber(value(n))),

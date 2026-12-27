@@ -16,6 +16,10 @@ try {
   log.add('Odd', undefined);
   for (let i = 0; i < 500; i++) log.add('Again', 'x'.repeat(9000));
   assert(fs.statSync(file).size < 300 * 1024, 'it stays small');
+  const said = fs.readFileSync(file, 'utf8');
+  assert.equal(said.match(/x+/)[0].length, 4000, 'one entry is cut');
+  log.add('Once more', 'y');
+  assert.equal(fs.readFileSync(file, 'utf8'), said, 'and one run stops adding');
   assert.deepEqual(fs.readdirSync(path.dirname(file)).sort(), ['problems (older).log', 'problems.log']);
   new Log(path.join(file, 'not a folder', 'a.log')).add('Nowhere to write', 'fine');
 

@@ -4,7 +4,7 @@ Paperview is an Electron app. The code is plain JavaScript with no bundler.
 
 ## Setup
 
-You need Node 22 or later and pnpm. The build and install scripts run from WSL on the Windows machine that will run the app. They call Windows programs (`powershell.exe`, `rcedit.exe`) through WSL interop.
+You need Node 22 or later and pnpm. The build and install scripts run from WSL on the Windows machine that will run the app. They call Windows programs (`powershell.exe`, `csc.exe`) through WSL interop.
 
 ```bash
 pnpm install
@@ -27,7 +27,7 @@ pnpm install:win
 | `pnpm install:win` | Runs the installer quietly, closing and reopening a running Paperview. See [installing.md](installing.md). |
 | `pnpm start` | Runs the app from source. On Linux this needs Electron's system libraries (`libnss3`, `libasound2`). |
 
-`build-win.sh` downloads rcedit from Electron's GitHub once and checks it against a pinned SHA-256. electron-builder can't set the icon itself from WSL without Wine, so `build/after-pack.js` runs rcedit through interop before the installer is made. electron-builder also runs the new installer under Wine to get its uninstaller out; `build/bin/wine` stands in and reads the uninstaller out of the installer instead.
+electron-builder runs the new installer under Wine to get its uninstaller out; `build/bin/wine` stands in and reads the uninstaller out of the installer instead.
 
 `build/installer-nsh.js` writes `build/installer.nsh`, the installer's registry entries, from `src/renderer/file-types.js`, so adding a file type there is enough.
 
@@ -45,7 +45,7 @@ It publishes nothing, and doesn't run `pnpm test:ui` or `pnpm test:update`, whic
 
 ## Releasing
 
-1. Set the new version in `package.json`, say what's new in `src/whats-new.json`, and commit.
+1. Set the new version in `package.json`, say what's new in it in `src/whats-new.json`, in place of the last version's news, and commit.
 2. Write the release notes in a file outside the repository.
 3. Run `pnpm release <notes.md>` on `main`. `pnpm release --check` builds and tests the same way, but doesn't touch GitHub or your own Paperview.
 
@@ -70,7 +70,7 @@ Releases ship a zip, not a single-file portable exe. A single exe has to unpack 
 | `src/trash.js` | Deleting: to the Recycle Bin, or for good where there is none. Also used by the test. |
 | `src/moves.js` | Moving a file or folder without replacing anything. Also used by the test. |
 | `src/updates.js` | Updates from GitHub releases, with electron-updater. |
-| `src/whats-new.json` | What's new in each version, shown in About. A release needs an entry, which a test checks. |
+| `src/whats-new.json` | What's new in this version, shown in About. A release needs an entry, which a test checks. |
 | `src/access.js` | Which paths the page may read: only inside places the user opened. Also the one-use rule for save paths. |
 | `src/preload.js` | The small API the page can call (`window.api`). |
 | `src/picker/` | The Open panel: its own page over the window, with its own small API. `main.js` is its main-process side, `paths.js` turns typed paths into Windows ones, `folders.js` keeps the folders it finds by name. |
@@ -121,6 +121,7 @@ Releases ship a zip, not a single-file portable exe. A single exe has to unpack 
 | `test/history.test.js` | Earlier versions are kept, given back and tidied away, and nothing is lost by going back. |
 | `test/connect.test.js` | Agents are connected and disconnected, and the user's own settings stay. |
 | `test/git.test.js` | What changed is found in a repository it makes, and nothing the repository names is run. |
+| `test/wsl.test.js` | WSL distributions are listed from the registry, by Windows' own program. |
 | `test/problems.test.js` | The log stays small, and a page that keeps stopping isn't started for ever. |
 | `test/trash.test.js` | Deleting for good takes what was named, and nothing a link leads to. |
 | `test/moves.test.js` | A move never replaces or loses a file, also between drives. |
@@ -129,6 +130,7 @@ Releases ship a zip, not a single-file portable exe. A single exe has to unpack 
 | `test/backups.test.js` | Unsaved edits are kept until they're saved or dropped. |
 | `test/search.test.js` | Text comes out of Word, slides, sheets and text files, and searches find the lines. |
 | `test/voice.test.mjs` | The voice says words as the original does, to the sample. It downloads the voice once, into `node_modules/.cache`. |
+| `test/read.test.js` | Read aloud finds whole sentences in text and code, and plays them one after another. |
 | `test/pdf-place.test.mjs` | Signed PDF items land where they were shown, upright, on pages turned 0 to 270 degrees and on a cropped page. It reads the saved PDF back with PDF.js to check. |
 | `test/pdf-pages.test.mjs` | Pages deleted from a PDF leave nothing behind in the file, and moved ones keep all they had, with links still leading to them. Pages of two PDFs go into one, with their form fields kept apart. |
 
@@ -168,14 +170,14 @@ Paperview opens files from anywhere, so the page is treated as untrusted:
 - An email's HTML goes in without scripts, forms, frames or pictures from elsewhere, and its style rules are kept to its own box. The page's policy forbids loading from the internet as well.
 - What comes out of a zip or an email gets a safe name in a folder of its own, never the path it asks for. It's checked against the size and checksum the zip gives, and keeps Windows' mark for files from the internet.
 - A Git repository's own settings can name programs that Git runs, even to say what changed. `src/git.js` turns those off, along with anything that would download, and only ever reads.
-- The page may load only the app's own files plus `blob:` and `data:` URLs. A document can't reach the disk or a network share, which on Windows would send the user's credentials.
+- The page may load only the app's own files plus `blob:` and `data:` URLs, and videos and music through `paperview-media:`, which `src/media.js` serves only if `reaches` allows the file. A document can't reach the disk or a network share, which on Windows would send the user's credentials.
 - Paperview's own requests are the update check, without the number electron-updater would give each copy, and the voice. Anything new that goes online or keeps files belongs on `site/privacy.html`.
 - Read aloud's voice is downloaded by the main process, from one fixed address, on a connection of its own. Each file is checked against a pinned SHA-256. The page can only ask for the download, not say what to fetch.
 - Links open in the browser only for http, https and mailto. The window never navigates away from the app.
 - The page can read files only inside places the user opened: a folder or file from the Open panel, a drop, the command line or a save dialog (`src/access.js`). Opening a file allows its folder, so the files beside it show. The list of places is kept between runs, so the last session can reopen. File actions (show in Explorer, open in another app, rename, drag out) follow the same rule. The Open panel can list any folder, so it's a separate page: the main process answers it and nothing else, and the page showing documents can only ask for it to appear.
 - The page can write only to a path the user just picked in a save dialog, once. Apart from going back to a kept version, saving over a file is the editor's alone: it's a separate page that never draws a document, and the main process takes that request from nowhere else. The page showing documents can ask for a file to be edited or saved, but has no say in what is written.
 - Every link asks before it opens, showing its address, so a document can't quietly send data out in one.
-- PDF.js runs with `isEvalSupported: false` and without scripting or XFA forms. The page's CSP allows `wasm-unsafe-eval` only so PDF.js can decode JPEG 2000 and JBIG2 images.
+- PDF.js runs without scripting or XFA forms. The page's CSP allows `wasm-unsafe-eval` only so PDF.js can decode JPEG 2000 and JBIG2 images.
 - An HTML file shown as a page runs its scripts, so it never shares a page with the rest. It has its own sandboxed process and in-memory session, no preload, and no permissions. `serve.js` gives it the file types pages are made of, from its folder only, and its policy forbids fetching or framing them: a page allowed the internet could otherwise send off what it read. Pictures are the exception, as a page can read those it shows. Until the user allows the internet, requests are cancelled and the session's proxy leads nowhere, which also stops name lookups and WebRTC. The permission is for the page, scripts and styles as they were then: with another text in one, it's gone.
 - The page can list only opened folders. Going above one needs a real key press or click, which the main process checks.
 - Spreadsheet cells go into the page as text, never as HTML. Markdown is rendered with raw HTML off, so a file can't add its own markup.

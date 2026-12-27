@@ -27,15 +27,22 @@ const { moveInto } = require('../src/moves.js');
 
   const old = new Date('2020-01-02T03:04:05Z');
   fs.utimesSync(at('data'), old, old);
+  // Node reads no file over 2 GB whole.
+  const { readFile } = fs.promises;
+  fs.promises.readFile = async () => { throw new RangeError('File size is greater than 2 GiB'); };
   await moveInto(at('data'), at('b'), otherDrive);
+  fs.promises.readFile = readFile;
   assert.strictEqual(read('b/data'), 'D');
   assert.strictEqual(fs.statSync(at('b/data')).mtimeMs, old.getTime(), 'the date stays');
   assert.ok(!fs.existsSync(at('data')));
   await assert.rejects(moveInto(at('d'), at('b'), otherDrive), /only files between drives/);
   assert.strictEqual(read('d/c/x.txt'), 'X');
+  fs.symlinkSync(at('b/data'), at('link'));
+  await assert.rejects(moveInto(at('link'), at('b'), otherDrive), /"link" is a link on another drive/);
   put('a.txt', 'A2');
-  await assert.rejects(moveInto(at('a.txt'), at('b'), otherDrive), /already has/);
-  assert.deepStrictEqual([read('a.txt'), read('b/a.txt')], ['A2', 'other A']);
+  // Someone else's file turns up there just before the copy.
+  await assert.rejects(moveInto(at('a.txt'), at('new'), { rename: () => { put('new/a.txt', 'theirs'); return otherDrive.rename(); } }));
+  assert.deepStrictEqual([read('a.txt'), read('new/a.txt')], ['A2', 'theirs']);
   fs.rmSync(top, { recursive: true });
   console.log('ok: files move without replacing or losing anything');
 })();

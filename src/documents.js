@@ -26,7 +26,7 @@ async function documentsIn(dir) {
   }
   const files = [], times = new Map();
   const whole = await walk([dir], (at, entries) => {
-    files.push(...entries.filter((e) => e.isFile() && isDocument(e.name)).map((e) => path.join(at, e.name)));
+    for (const e of entries) if (e.isFile() && isDocument(e.name)) files.push(path.join(at, e.name));
     return entries.filter((e) => e.isDirectory() && !skipDir(e.name)).map((e) => e.name);
   }, { max: MAX_FOLDERS, stopped: () => files.length > MAX_FILES });
   if (!whole || files.length > MAX_FILES) return null;
@@ -52,7 +52,8 @@ async function putBack(p, bytes) {
     await fs.writeFile(p, bytes);
   } catch (e) {
     const name = path.basename(p);
-    throw new Error(['EPERM', 'EACCES', 'EBUSY'].includes(e.code) ? `Windows wouldn't change "${name}". Close it in other programs, then try again.` : `"${name}" couldn't be put back: ${e.message}`);
+    if (['EPERM', 'EACCES', 'EBUSY'].includes(e.code)) throw new Error(process.platform === 'win32' ? `Windows wouldn't change "${name}". Close it in other programs, then try again.` : `You don't have permission to change "${name}".`);
+    throw new Error(`"${name}" couldn't be put back: ${e.message}`);
   }
 }
 

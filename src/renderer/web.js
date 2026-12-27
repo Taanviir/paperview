@@ -24,7 +24,7 @@ function syncWeb(covered) {
       if (path !== web.path) return;
       web.visible = false;
       syncEditor();
-    }, (e) => toast(e.message, 5000));
+    }, (e) => toast(plainError(e), 5000));
     showWebBar();
     return;
   }

@@ -7,31 +7,45 @@ const { kindOf } = require('../renderer/file-types.js');
 const { keepHistory } = require('./store.js');
 
 const EVERY = 10 * 60 * 1000;  // between looks at the pinned folders
-let store = null, looked = 0;
-const warn = (e) => console.warn('History:', e.message);
+let store = null, looked = 0, given = {}, told = false;
 
-const note = (p) => { if (store?.isOn()) store.note(p).catch(warn); };
-const moved = (from, to) => { if (store?.isOn()) store.moved(from, to).catch(warn); };
+// A full disk, say. The user hears of it once, and the log has the rest.
+const failed = (e) => {
+  if (!told) given.tell('File history couldn\'t keep a version just now. The disk may be full.');
+  told = true;
+  throw e;
+};
+const note = (p) => store.note(p).catch(failed);
+const moved = (from, to) => store.moved(from, to);
+const noteAs = (p, bytes, time) => store.noteAs(p, bytes, time).catch(failed);
 
 // Looks for what changed in the pinned folders. Files new to history only get half the room, so
 // that a folder full of them doesn't push out versions of others. Pictures wait until they're opened.
-async function lookAt(folders) {
+async function look(folders) {
   if (!store.isOn() || Date.now() - looked < EVERY) return;
   looked = Date.now();
   for (const dir of folders) {
     const files = await documentsIn(dir) || new Map();
+    let size = store.size();
+    const hasRoom = (more) => {
+      if (size + more >= store.most / 2) return false;
+      size += more;
+      return true;
+    };
     for (const [p] of [...files].sort((a, b) => b[1] - a[1])) {
       if (!store.isOn()) return;
-      if (kindOf(p) !== 'image') await store.note(p, (size) => store.size() + size < store.most / 2);
+      if (kindOf(p) !== 'image') await store.note(p, hasRoom).catch(failed);
     }
   }
   await store.tidy();
 }
-const look = (folders) => lookAt(folders).catch(warn);
 
 // mustAllow(path): throws for a file the page may not read. pressed(): whether the user just clicked or pressed a
 // key. pinned(): the pinned folders. ask(options): asks in a window of Windows, where a page can't answer.
-function setupHistory({ mustAllow, pressed, pinned, ask }) {
+// tell(text): says something in the page.
+function setupHistory(options) {
+  given = options;
+  const { mustAllow, pressed, pinned, ask } = options;
   store = keepHistory(path.join(app.getPath('userData'), 'history'));
   app.on('will-quit', () => store.flush());
   const forFile = (channel, fn, changes = false) => ipcMain.handle(channel, async (_e, p, ...args) => {
@@ -51,7 +65,7 @@ function setupHistory({ mustAllow, pressed, pinned, ask }) {
     }
     return store.isOn();
   });
-  forFile('history-list', (p) => store.versions(p));
+  forFile('history-list', (p) => store.versions(p).catch(failed));
   forFile('history-read', (p, id) => store.contentOf(p, id));
   forFile('history-restore', (p, id) => store.restore(p, id), true);
   forFile('history-forget', async (p) => {
@@ -61,4 +75,4 @@ function setupHistory({ mustAllow, pressed, pinned, ask }) {
   }, true);
 }
 
-module.exports = { setupHistory, note, moved, look, noteAs: (p, bytes, time) => { if (store?.isOn()) store.noteAs(p, bytes, time).catch(warn); } };
+module.exports = { setupHistory, note, moved, look, noteAs };

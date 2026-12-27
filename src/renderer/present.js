@@ -11,7 +11,9 @@ async function present() {
   if (['folder', 'nothing', 'presentation'].includes(showing())) return;
   if (state.kind === 'media') return state.view?.media?.full();
   if (editActive()) return toast('Go back to reading first (Ctrl+E).');
+  if (webShown()) return toast('Press F11 to see a page full screen.');
   if (compare) await closeCompare();
+  savePlace();  // the size it's shown at in the presentation isn't kept
   state.presenting = true;
   document.body.classList.add('presenting');
   closeFind();
@@ -40,6 +42,7 @@ function endPresent() {
   const page = visiblePage();
   fit();
   if (page) goToPage(pages().indexOf(page) + 1);
+  drawComments();
 }
 
 // The whole page, as large as the screen allows, in the middle.
@@ -57,9 +60,7 @@ async function presentStep(delta) {
   if (next) return showWhole(next);
   const target = neighbours()[delta < 0 ? 'prev' : 'next'];
   if (!target) return;
-  await openPath(target);
-  const fresh = pages();
-  showWhole(delta < 0 ? fresh.at(-1) : fresh[0]);
+  if (await openPath(target) && state.presenting && delta < 0) showWhole(pages().at(-1));
 }
 
 // Keys while presenting. Returns true when it used the key.
@@ -89,7 +90,11 @@ async function rotate(delta) {
   if (!state.path) return;
   if (!['image', 'pdf'].includes(state.kind)) return toast('Pictures and PDFs can be turned.');
   if (notSaved()) return saveFirst();
-  if (await openPath(state.path, true, (state.rotation + delta + 360) % 360)) fit();
+  const at = pages().indexOf(visiblePage());
+  if (!await openPath(state.path, true, (state.rotation + delta + 360) % 360)) return;
+  if (state.presenting) return showWhole(pages()[at]);
+  fit();
+  if (at > 0) goToPage(at + 1);
 }
 
 // ---------- printing ----------
@@ -101,6 +106,6 @@ async function printDoc() {
     if (state.kind === 'html' && webShown()) await window.api.webPrint();
     else await withPagesForPrint(() => window.api.print());
   } catch (e) {
-    toast('Printing failed: ' + e.message, 5000);
+    toast('Printing failed: ' + plainError(e), 5000);
   }
 }

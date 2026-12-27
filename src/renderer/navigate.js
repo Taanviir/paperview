@@ -29,9 +29,9 @@ function fillQuick() {
   } else {
     const typed = $('quick-input').value.trim().toLowerCase();
     const rels = lowerPaths(state.files, root);
-    // As fzf does: a longer query can only match what the shorter one did, and only the best
-    // are put in order.
-    const narrower = quick.files === state.files && quick.among && typed.startsWith(quick.typed);
+    // As fzf does: a longer word can only match what the shorter one did, and only the best
+    // are put in order. Another word can match more, as only the last has to be in the name.
+    const narrower = quick.files === state.files && typed.startsWith(quick.typed) && !/\s/.test(typed);
     const among = [], best = [];
     const better = (a, b) => b.score - a.score || a.path.length - b.path.length;
     const look = (i) => {
@@ -91,7 +91,7 @@ function showQuick(empty) {
   markQuick();
 }
 
-// Every line in the listed files that holds the text: Word, slides, sheets and text files
+// The first three lines in each listed file that hold the text: Word, slides, sheets and text files
 // read by the main process, PDFs here with PDF.js.
 async function searchInside(text) {
   const seq = ++quick.searching;
@@ -100,31 +100,41 @@ async function searchInside(text) {
   const pdfs = state.files.filter((f) => kindOf(f) === 'pdf');
   const order = new Map(state.files.map((f, i) => [f, i]));
   const found = [];
+  let reading;  // the row that says how many PDFs are left
   // PDFs take longest, so the rest show first and PDFs join as they're read.
   const show = (more, left) => {
     if (seq !== quick.searching) return;
+    const note = `Still reading ${left} PDF${left === 1 ? '' : 's'}…`;
+    if (reading && left && !more.length) return void (reading.textContent = note);
+    const picked = quick.pick && quick.items[quick.pick].line, top = $('quick-list').scrollTop;
     found.push(...more);
     quick.items = found.sort((a, b) => order.get(a.path) - order.get(b.path))
       .flatMap((f) => f.lines.map((line) => ({ path: f.path, line, query: text })));
-    showQuick(left ? `Searching ${left} PDF${left === 1 ? '' : 's'}…` : `No file holds "${text}".`);
-    if (left) $('quick-list').append(Object.assign(document.createElement('li'), { className: 'none', textContent: `Still reading ${left} PDF${left === 1 ? '' : 's'}…` }));
+    showQuick(left ? '' : `No file holds "${text}".`);
+    if (left) $('quick-list').append(reading = Object.assign(document.createElement('li'), { className: 'none', textContent: note }));
+    $('quick-list').scrollTop = top;
+    if (!picked) return;
+    quick.pick = quick.items.findIndex((it) => it.line === picked);
+    markQuick();
   };
   const rest = busy(window.api.searchText(state.files.filter((f) => kindOf(f) !== 'pdf'), text));
-  show(await rest, pdfs.length);
   let left = pdfs.length;
-  for (const f of pdfs.slice(0, 100)) show(await searchPdf(f, text), --left);
-  if (left) show([], 0);
+  show(await rest, left);
+  for (const f of pdfs) {
+    if (seq !== quick.searching) return;
+    show(await searchPdf(f, text), --left);
+  }
 }
 
-const pdfText = new Map();
+const pdfText = new Map();  // path -> { time, text }
 async function searchPdf(f, text) {
   const q = text.toLowerCase();
-  if (!pdfText.has(f)) {
-    pdfText.set(f, (async () => {
-      const bytes = await window.api.readPreview(f);
+  const time = await timeOf(f);
+  if (pdfText.get(f)?.time !== time) {
+    pdfText.set(f, { time, text: (async () => {
+      const bytes = await readPreview(f);
       if (!bytes) return '';
-      const pdfjs = await loadPdf();
-      const task = pdfjs.getDocument({ data: bytes, isEvalSupported: false, enableXfa: false });
+      const task = startPdf(await loadPdf(), bytes);
       try {
         const doc = await task.promise;
         const pages = [];
@@ -133,9 +143,9 @@ async function searchPdf(f, text) {
       } finally {
         task.destroy();
       }
-    })().catch(() => ''));
+    })().catch(() => '') });
   }
-  const lines = (await pdfText.get(f)).split('\n');
+  const lines = (await pdfText.get(f).text).split('\n');
   const hits = [];
   for (let i = 0; i < lines.length && hits.length < 3; i++) {
     const at = lines[i].toLowerCase().indexOf(q);
@@ -193,10 +203,10 @@ new MutationObserver(() => {
 const history_ = { stack: [], index: -1, moving: null, passing: false, roots: new Map() };
 const visitedFiles = () => history_.stack.filter((v) => typeof v === 'string');
 
-// Called after a file or folder is shown. Going back and forward moves along the list
-// instead. Files looked through one after another count as one stop.
 const sameVisit = (a, b) => a === b || Boolean(a?.root && a.root === b?.root && a.folder === b.folder);
 
+// Called after a file or folder is shown. Going back and forward moves along the list
+// instead. Files looked through one after another count as one stop.
 let sessionTimer;
 function rememberVisit(visit) {
   // Kept as it goes, for when there's no chance to at the end.
@@ -216,12 +226,18 @@ function rememberVisit(visit) {
 // true once shown, false if it's already in the window or gone.
 async function revisit(visit) {
   const root = typeof visit === 'string' && history_.roots.get(visit);
-  if (root && root !== state.root) await openFolder(root, true);
+  const before = state.root, open = state.path;
+  if (root && root !== before) await openFolder(root, true);
   if (typeof visit !== 'string') {
     if (listDir() !== visit.root) await openFolder(visit.root, true);
     return listDir() === visit.root && showFolder(visit.folder);
   }
-  if (visit !== state.path) return openPath(visit);
+  if (visit !== open) {
+    const opened = await openPath(visit);
+    // The user kept the file that's open, so its list comes back too.
+    if (opened === undefined && open === state.path && before && root && root !== before && root === state.root) await openFolder(before, true);
+    return opened;
+  }
   if (!browsing()) return false;
   leaveFolder();
   return true;
@@ -259,21 +275,20 @@ async function goHistory(delta) {
 window.addEventListener('mouseup', (e) => {
   if (e.button !== 3 && e.button !== 4) return;
   e.preventDefault();
+  if (document.querySelector('dialog[open]')) return;
   goHistory(e.button === 3 ? -1 : 1);
 });
 
 // ---------- page indicator and go to page ----------
 
-const pageLabel = () => (state.kind === 'pptx' ? 'Slide' : 'Page');
-
 function updatePageIndicator() {
   const all = pages();
   const btn = $('btn-page');
-  btn.hidden = all.length < 2;
+  btn.hidden = all.length < 2 || !$('page-input').hidden;
   if (btn.hidden) return;
   const i = Math.max(0, all.indexOf(visiblePage()));
   btn.textContent = `${i + 1} / ${all.length}`;
-  btn.setAttribute('aria-label', `${pageLabel()} ${i + 1} of ${all.length}`);
+  btn.setAttribute('aria-label', `${state.kind === 'pptx' ? 'Slide' : 'Page'} ${i + 1} of ${all.length}`);
 }
 
 function goToPage(n) {
@@ -320,13 +335,10 @@ viewer.addEventListener('scroll', () => { cancelAnimationFrame(pageFrame); pageF
 // Where each file was left: how far down (as a share of its height, so a different window
 // size still lands close) and its zoom. The 300 most recent files are kept.
 const PLACES = 'places';
-
-function places() {
-  try { return JSON.parse(localStorage.getItem(PLACES)) || {}; } catch { return {}; }
-}
+const places = () => stored(PLACES) || {};
 
 function savePlace() {
-  if (!state.path || !viewer.scrollHeight || state.view?.changes) return;
+  if (!state.path || !viewer.scrollHeight || state.view?.changes || state.presenting) return;
   const all = places();
   all[state.path] = { at: viewer.scrollTop / viewer.scrollHeight, zoom: state.zoom, fit: state.fit, mark: state.view?.mark?.() || undefined, t: Date.now() };
   const keys = Object.keys(all);
@@ -338,8 +350,8 @@ function savePlace() {
 function restorePlace(path) {
   const p = places()[path];
   if (!p) return false;
-  state.fit = p.fit !== false;
-  applyZoom(state.fit ? fitZoom() : p.zoom || 1);
+  state.fit = p.fit;
+  applyZoom(p.fit ? fitZoom() : p.zoom);
   if (p.mark && state.view?.toMark) state.view.toMark(p.mark);
   else viewer.scrollTop = p.at * viewer.scrollHeight;
   return true;

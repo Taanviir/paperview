@@ -1,5 +1,5 @@
 // The page's scripts share one set of names. Two functions with the same name don't fail:
-// the later one quietly takes the other's place, which broke adding text from 1.11 to 1.13.
+// the later one quietly takes the other's place, which once broke adding text.
 
 const assert = require('assert');
 const fs = require('fs');
@@ -19,6 +19,8 @@ for (const file of scripts) {
     seen.set(name, file);
   }
 }
+// All of them at once, as the page has them: any other name used twice can't be read.
+new vm.Script(scripts.map((f) => fs.readFileSync(path.join(dir, f), 'utf8')).join('\n'));
 console.log(`ok - ${seen.size} names in the page's scripts, none used twice`);
 
 // A script that can't be read stops the app at its start, with an error window.
