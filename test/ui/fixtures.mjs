@@ -53,7 +53,7 @@ export async function makeFixtures(dir) {
   put('checks.xlsx', await checks());
   put('report.docx', await word());
   put('paper.pdf', await pdf());
-  put('deck.pptx', await deck());
+  put('deck.pptx', await deck(['Opening slide', 'Closing slide', 'Third slide', 'Fourth slide', 'Fifth slide']));
   put('aloud/story.md', '# The plan\n\nDr. Lee went home. It rained.\n\n```js\nconst skipped = 1;\n```\n\n- Buy milk\n- Call **Ada** today\n');
   put('aloud/wrapped.txt', 'This line is long enough that it was only broken to keep it\r\nshort. A second sentence follows it on the same line here.\r\n\r\nTitle\r\nNext\r\n');
   put('aloud/long.pdf', await longPdf());
@@ -152,7 +152,7 @@ async function styled() {
 // a note too long for the empty cells beside it. Wider than the window.
 async function checks() {
   const XLSX = require('xlsx');
-  const sheet = XLSX.utils.aoa_to_sheet([['TOTAL'], ['A note that goes on past every column beside it. '.repeat(12)], ['Check', 'Status', 'Notes', 'More'], ['Disk', 'DONE', 'a', 'b'], ['Network', 'WAITING', 'c', 'd']]);
+  const sheet = XLSX.utils.aoa_to_sheet([['TOTAL', '春季销售总结报告'], ['A note that goes on past every column beside it. '.repeat(12)], ['Check', 'Status', 'Notes', 'More'], ['Disk', 'DONE', 'a', 'b'], ['Network', 'WAITING', 'c', 'd']]);
   sheet['!cols'] = [{ wch: 20 }, { wch: 15 }, { wch: 70 }, { wch: 70 }];
   const book = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(book, sheet, 'Checks');
@@ -214,10 +214,9 @@ function word() {
   return bytes();
 }
 
-// Two slides with a line of text each, and nothing else a deck can do without.
-export function deck() {
+// Slides with a line of text each, and nothing else a deck can do without.
+export function deck(slides = ['Opening slide', 'Closing slide']) {
   const NS = `xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="${REL}" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"`;
-  const slides = ['Opening slide', 'Closing slide'];
   const { xml, bytes } = office('ppt/presentation.xml', [['ppt/presentation.xml', 'presentationml.presentation.main'], ...slides.map((_, i) => [`ppt/slides/slide${i + 1}.xml`, 'presentationml.slide'])]);
   xml('ppt/presentation.xml', `<p:presentation ${NS}><p:sldIdLst>${slides.map((_, i) => `<p:sldId id="${256 + i}" r:id="rId${i + 1}"/>`).join('')}</p:sldIdLst><p:sldSz cx="9144000" cy="5143500"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>`);
   xml('ppt/_rels/presentation.xml.rels', rels(slides.map((_, i) => [`rId${i + 1}`, 'slide', `slides/slide${i + 1}.xml`])));

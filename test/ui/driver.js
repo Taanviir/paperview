@@ -160,11 +160,13 @@ app.once('browser-window-created', (_e, win) => {
         if (config.only && !name.includes(config.only)) continue;
         errors.length = asked.length = 0;
         agree = false;
+        saveTo = null;
+        let running;
         await main.js('questions.length = 0; answer = true');
         try {
-          await inTime(run(), 30000);
+          await inTime(running = run(), 30000);
           asked.push(...await main.js('questions'));
-          if (errors.length) throw new Error('logged: ' + errors.join(' | '));
+          if (errors.length) throw new Error('logged:');
           if (asked.length) throw new Error('asked: ' + asked.join(' | '));
           if (agree) throw new Error('a yes was not used');
           passed++;
@@ -174,6 +176,7 @@ app.once('browser-window-created', (_e, win) => {
           report(`not ok - ${name}\n    ${[e.message, ...errors].join('\n    ')}`);
           const shot = await inTime(win.webContents.capturePage(), 3000).catch(() => null);
           if (shot) fs.writeFileSync(path.join(config.out, `failed ${failed}.png`), shot.toPNG());
+          await running.catch(() => {});  // out of time, it still clicks, and would in the next test
         }
       }
       report(failed || !passed ? `${failed} failed, ${passed} passed` : `ok - all ${passed} interface tests passed`);

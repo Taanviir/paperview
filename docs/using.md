@@ -187,6 +187,7 @@ Switch on **File history** in Settings (Ctrl+,) and Paperview keeps earlier vers
 - It keeps Word files, PDFs, slides, spreadsheets, pictures you opened, web pages, text and Markdown, up to 50 MB each. Not code, which Git keeps better, and nothing you only saw in quick look.
 - Versions stay for a day after they're replaced, then the last of each day for 30 days, in 2 GB at most. The latest version of each file stays longer.
 - They're on this PC, in Paperview's data folder. Deleting a file leaves its earlier versions there. Switching history off deletes all of them.
+- When a version can't be kept, as on a full disk, Paperview says so once.
 
 Windows won't change a file that's open in Word. Close it there first.
 
@@ -212,7 +213,7 @@ It's off until you switch on **Agents** in Settings (Ctrl+,). That connects the 
 
 Paperview adds a plugin to Claude Code (`skills/paperview` in its folder), an extension to Pi (`extensions/paperview.js`), and a marked part at the end of Codex's `config.toml`. Switching it off takes them away again, so do that before you uninstall Paperview.
 
-Other agents that run in WSL and speak the Model Context Protocol, version 2026-07-28 or newer, can start `paperview mcp`. They don't get **What changed**.
+Other agents that run in WSL and speak the Model Context Protocol, version 2026-07-28, can start `paperview mcp`. They don't get **What changed**.
 
 Then talk to the agent as usual: "show me the contract", "fix what I selected", "let me review it".
 
@@ -373,7 +374,7 @@ Drag the edge of a column's letter to make the column wider or narrower, and dou
 
 A zip shows what's in it. Click a file to open it; nothing else is unpacked. The arrow at the top left, or Alt+↑, goes back to the zip. Files locked with a password can't be opened.
 
-An email (.eml, or .msg from Outlook) shows who wrote it, when, the message and what's attached. Pictures that would load from the internet are left out, since they tell the sender you read it. Outlook emails that hold only Outlook's own kind of text show without their fonts and colours.
+An email (.eml, or .msg from Outlook) shows who wrote it, when, the message and what's attached. Pictures that would load from the internet are left out, since they tell the sender you read it. Outlook emails that hold only Outlook's own kind of text show without their fonts and colours, and an email attached to one is listed but can't be opened.
 
 A file opened from a zip or an email is a copy that goes when Paperview closes, so it can't be edited here. **Save** and **Export PDF** suggest your Downloads folder.
 
@@ -383,7 +384,7 @@ An HTML file shows as the page it is, with its scripts running. **Show the code*
 
 A page runs apart from Paperview:
 
-- From your PC it gets only the styles, scripts, pictures, fonts and media in its own folder and below. It can't read other files, not even ones beside it.
+- From your PC it gets only the styles, scripts, pictures, fonts and media in its own folder and below. It can't read other files, not even ones beside it, so a video's separate subtitles don't show.
 - The internet is off. If the page asks for it, a bar names the sites, and **Allow** turns it on for that file until it changes or you close Paperview. Windows asks you to confirm. A page from an email or a zip never gets it.
 - It can't use the camera, clipboard or location, download files, or open windows. Links to the web ask first, then open in your browser. A link to a file in the page's folder opens here.
 
@@ -413,6 +414,7 @@ Pages are drawn by [docx-preview](https://github.com/VolodymyrBaydalka/docxjs), 
 
 - Page breaks in long Word documents can land in different places.
 - A landscape section in a portrait document is shown on a portrait page.
+- Page numbers count from the first page, also where a Word document starts them again or writes them as i, ii, iii.
 - Complex slides can differ, such as a chart's legend or the placement of its labels.
 
 Files show in their own fonts. One that isn't on your PC, such as Aptos without Office, is drawn in the nearest that is, so lines can break elsewhere than they did. **Details** (Ctrl+I) says which.
@@ -424,7 +426,7 @@ Clicking a web or email link in a document asks first, showing the address, then
 ## Presenting, turning and printing
 
 - **Present** (Shift+F5) fills the screen with one page at a time, as PowerPoint's slide show does. Arrow keys, Space or a click move by page; past the last page they go on to the next file, so a folder of pictures plays as a slideshow. Esc ends it.
-- **Turn** a picture or PDF with Ctrl+R, or Ctrl+Shift+R the other way. Saving a turned picture keeps the turn. Signatures placed on a turned PDF are saved upright as you placed them.
+- **Turn** a picture or PDF with Ctrl+R, or Ctrl+Shift+R the other way. **Save** (Ctrl+S) writes a turned copy, `name (turned)`. Signatures placed on a turned PDF are saved upright as you placed them.
 - **Print** (Ctrl+Shift+P) opens Windows' print dialog, with the pages laid out as Export PDF lays them out.
 
 ## Light and dark
