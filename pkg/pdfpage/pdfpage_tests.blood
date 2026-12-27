@@ -349,3 +349,52 @@ test "annotations are not moved by what the page's contents leave behind" {
     }
     assert at.x0 == 20.0 && at.y0 == 50.0 && at.x1 == 40.0 && at.y1 == 70.0
 }
+
+test "a note keeps its line breaks" {
+    let body = small("", stream(4, "", "")).replace("/Contents 4", "/Annots[5 0 R 6 0 R]/Contents 4")
+    body.push("5 0 obj\n<</Subtype/Text/Rect[0 0 9 9]/Contents(One\\nTwo\\rThree\\r\\nFour\\r)>>\nendobj\n")
+    body.push("6 0 obj\n<</Subtype/Text/Rect[0 0 9 9]/Contents<FEFF0041000D0042>>>\nendobj\n")
+    let f = File.open(std.bytes.of_str(body), "")?
+    let notes = f.notes_on(0)
+    assert notes.len() == 2
+    assert notes[0].1 == "One\nTwo\nThree\nFour"
+    assert notes[1].1 == "A\nB"
+}
+
+test "a sound file tells its title" {
+    let body = small("", stream(4, "", ""))
+    body.push("5 0 obj\n<</Title(Hello)>>\nendobj\n")
+    let start = body.len()
+    body.push("xref\n0 6\n0000000000 65535 f \n")
+    for n in 1..6 { body.push("${body.find("\n$n 0 obj")? + 1} 00000 n \n") }
+    body.push("trailer\n<</Size 6/Root 1 0 R/Info 5 0 R>>\nstartxref\n$start\n%%EOF")
+    let f = File.open(std.bytes.of_str(body), "")?
+    assert !f.rebuilt
+    assert f.about()[0].1 == "Hello"
+}
+
+test "JBIG2 globals that lead back to themselves end" {
+    let one = small("", stream(4, "/Filter/JBIG2Decode/DecodeParms<</JBIG2Globals 4 0 R>>", "abc"))
+    let two = small("", stream(4, "/Filter/JBIG2Decode/DecodeParms<</JBIG2Globals 5 0 R>>", "abc"))
+    two.push(stream(5, "/Filter/JBIG2Decode/DecodeParms<</JBIG2Globals 4 0 R>>", "abc"))
+    for body in [one, two] {
+        let f = File.open(std.bytes.of_str(body), "")?
+        let doc = page.Doc {}
+        let _ = f.page(0, mut doc)?
+    }
+}
+
+test "a tree of names that holds itself ends, and the names in it are found" {
+    let body = small("", stream(4, "", "")).replace("/Pages 2 0 R", "/Pages 2 0 R/Names<</Dests 5 0 R>>").replace("/Contents", "/Annots[<</Subtype/Link/Rect[0 0 5 5]/Dest(gone)>> <</Subtype/Link/Rect[0 0 5 5]/Dest(here)>>]/Contents")
+    body.push("5 0 obj\n<</Kids[5 0 R 5 0 R 6 0 R]>>\nendobj\n6 0 obj\n<</Names[(here)[3 0 R/Fit]]>>\nendobj\n")
+    let f = File.open(std.bytes.of_str(body), "")?
+    let doc = page.Doc {}
+    let p = f.page(0, mut doc)?
+    assert p.links.len() == 1 && p.links[0].url == "#page=1"
+}
+
+test "a CMYK JPEG whose last frame header is cut short is refused" {
+    let d: Vec<u8> = std.slice.to_vec(b"\xff\xd8\xff\xc0\x00\x14\x08\x00\x08\x00\x08\x04\x01\x11\x00\x02\x11\x00\x03\x11\x00\x04\x11\x00\xff\xc0\x00\x02\xff\xda\x00\x02")
+    d.resize_u8(100, 0)
+    assert jpeg(d, (8, 8)).is_none()
+}

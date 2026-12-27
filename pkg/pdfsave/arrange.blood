@@ -75,21 +75,30 @@ struct Names { by_text: Map<str, Val> = Map.new() }
 
 fn Graph.names(g: Graph) -> Names {
     let n = Names {}
-    let tree = g.look(g.key(g.root, "Names").find("Dests"))
-    for p in g.pairs(tree, "Names", 0) { if g.text(p.0) is .Some(t) { n.by_text.insert(t, p.1.clone()) } }
+    let tree = g.key(g.root, "Names").find("Dests")
+    for p in g.pairs(tree, "Names") { if g.text(p.0) is .Some(t) { n.by_text.insert(t, p.1.clone()) } }
     n
 }
 
 /// The pairs of a name tree or number tree, whose leaves hold them in one list: key, value, key, value.
-fn Graph.pairs(g: Graph, tree: Val, key: str, depth: u64) -> Vec<(Val, Val)> {
+fn Graph.pairs(g: Graph, tree: Val, key: str) -> Vec<(Val, Val)> {
     let out: Vec<(Val, Val)> = []
+    let seen: Map<u32, bool> = Map.new()
+    g.pairs_under(tree, key, mut seen, mut out, 0)
+    out
+}
+
+priv fn Graph.pairs_under(g: Graph, tree: Val, key: str, mut seen: Map<u32, bool>, mut out: Vec<(Val, Val)>, depth: u64) {
+    if tree is .Ref(n) {
+        if seen.contains(n) { return }
+        seen.insert(n, true)
+    }
     let node = g.look(tree)
-    if !(node is .Dict(_)) || depth > 40 { return out }
+    if !(node is .Dict(_)) || depth > 40 { return }
     let list = g.items(node.find(key))
     let i: u64 = 0
     while i + 1 < list.len() { out.push((g.look(list[i]), list[i + 1].clone())); i += 2 }
-    for kid in g.items(node.find("Kids")) { for p in g.pairs(kid, key, depth + 1) { out.push((p.0.clone(), p.1.clone())) } }
-    out
+    for kid in g.items(node.find("Kids")) { g.pairs_under(kid, key, mut seen, mut out, depth + 1) }
 }
 
 /// Where a destination leads, which can go by a name: the page, then how to show it.
@@ -149,14 +158,15 @@ fn Graph.arrange(mut g: Graph, order: Vec<u64>, turns: Vec<u64>) -> Vec<bool> {
         g.prune_links(x, order)
         let form = g.own(g.root, "AcroForm")
         if form != 0 {
-            let _ = g.prune_fields(form, "Fields", mut x, 0)
+            let seen: Map<u32, bool> = Map.new()
+            let _ = g.prune_fields(form, "Fields", mut x, mut seen, 0)
             let calc = g.items(g.get(form, "CO"))
             if calc.len() > 0 { g.put(form, "CO", .List([f.clone() for f in calc if !x.has(f)])) }
             // A second copy of the whole form, filled in, which only a few readers use.
             g.put(form, "XFA", .Null)
         }
         let tags = g.own(g.root, "StructTreeRoot")
-        if tags != 0 { let _ = g.prune_tags(tags, mut x, 0) }
+        if tags != 0 { let seen: Map<u32, bool> = Map.new(); let _ = g.prune_tags(tags, mut x, mut seen, 0) }
     }
     g.number_pages(order)
 
@@ -286,7 +296,7 @@ priv fn Graph.prune_links(mut g: Graph, x: Going, order: Vec<u64>) {
         }
     }
     let names = g.own(g.root, "Names")
-    let all = g.pairs(g.get(names, "Dests"), "Names", 0)
+    let all = g.pairs(g.get(names, "Dests"), "Names")
     let left: Vec<Val> = []
     for p in all { if !x.leads(g, p.1) { left.push(p.0.clone()); left.push(p.1.clone()) } }
     if left.len() < all.len() * 2 { g.put(names, "Dests", .Dict([Pair { key: std.bytes.of_str("Names"), val: .List(move left) }])) }
@@ -301,13 +311,22 @@ priv fn Graph.prune_links(mut g: Graph, x: Going, order: Vec<u64>) {
 // ---- form fields ----
 
 /// A field goes with the last of its boxes, and with it what was filled in. Says whether any are left.
-priv fn Graph.prune_fields(mut g: Graph, holder: u32, key: str, mut x: Going, depth: u64) -> bool {
+/// `seen` has the fields met so far, and whether each is done with. One inside itself is left out there.
+priv fn Graph.prune_fields(mut g: Graph, holder: u32, key: str, mut x: Going, mut seen: Map<u32, bool>, depth: u64) -> bool {
     let list = g.items(g.get(holder, key))
     let left: Vec<Val> = []
     for f in list {
         let .Ref(n) = f else { left.push(f.clone()); continue }
         if x.is(n) { continue }
-        if depth < 60 && g.get(n, "Kids") is .List(_) | .Ref(_) && !g.prune_fields(n, "Kids", mut x, depth + 1) { x.add(n); continue }
+        if seen.lookup(n) is .Some(done) {
+            if done { left.push(f.clone()) }
+            continue
+        }
+        if depth < 60 && g.get(n, "Kids") is .List(_) | .Ref(_) {
+            seen.insert(n, false)
+            if !g.prune_fields(n, "Kids", mut x, mut seen, depth + 1) { x.add(n); continue }
+            seen.insert(n, true)
+        }
         left.push(f.clone())
     }
     let some = left.len() > 0 || list.is_empty()
@@ -318,7 +337,10 @@ priv fn Graph.prune_fields(mut g: Graph, holder: u32, key: str, mut x: Going, de
 // ---- tags ----
 
 /// Tags, for screen readers, can hold a page's words once more. One goes when all it's about does.
-priv fn Graph.prune_tags(mut g: Graph, tag: u32, mut x: Going, depth: u64) -> bool {
+priv fn Graph.prune_tags(mut g: Graph, tag: u32, mut x: Going, mut seen: Map<u32, bool>, depth: u64) -> bool {
+    if seen.lookup(tag) is .Some(done) { return done }
+    // Inside itself it's no real tag.
+    seen.insert(tag, false)
     let page = g.get(tag, "Pg")
     let k = g.get(tag, "K")
     let list = g.items(k)
@@ -338,7 +360,7 @@ priv fn Graph.prune_tags(mut g: Graph, tag: u32, mut x: Going, depth: u64) -> bo
                 let n = match kid { .Ref(n) => n, _ => { changed = true; g.add(move o) } }
                 now = .Ref(n)
                 // Deeper than any real one: taken out, so nothing of a page that goes stays behind.
-                stays = depth < 400 && g.prune_tags(n, mut x, depth + 1)
+                stays = depth < 400 && g.prune_tags(n, mut x, mut seen, depth + 1)
                 if !stays { x.add(n) }
             }
         }
@@ -346,6 +368,7 @@ priv fn Graph.prune_tags(mut g: Graph, tag: u32, mut x: Going, depth: u64) -> bo
     }
     let some = if list.is_empty() { !x.has(page) } else { left.len() > 0 }
     if changed { g.put(tag, "K", .List(move left)) }
+    seen.insert(tag, some)
     some
 }
 
@@ -354,7 +377,7 @@ priv fn Graph.prune_tags(mut g: Graph, tag: u32, mut x: Going, depth: u64) -> bo
 /// Page numbers of the PDF's own, such as i, ii, 1, 2: each page keeps the one it had.
 priv fn Graph.number_pages(mut g: Graph, order: Vec<u64>) {
     let runs: Vec<(u64, Val)> = []
-    for p in g.pairs(g.get(g.root, "PageLabels"), "Nums", 0) { if p.0.int() is .Some(at) && at >= 0 { runs.push((at.to_u64(), g.look(p.1))) } }
+    for p in g.pairs(g.get(g.root, "PageLabels"), "Nums") { if p.0.int() is .Some(at) && at >= 0 { runs.push((at.to_u64(), g.look(p.1))) } }
     if g.get(g.root, "PageLabels") is .Null { return }
     runs.sort_by({ a, b => a.0.cmp(b.0) })
     let nums: Vec<Val> = []

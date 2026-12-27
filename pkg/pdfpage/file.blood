@@ -48,6 +48,8 @@ pub struct File {
     pub crypt: Option<Crypt>
     priv crypt_from: u64
     priv unpacked: u64
+    /// The globals of a JBIG2 picture are being read. They have none of their own.
+    priv in_globals: bool
     /// The file's own index was no use, and `slots` was made by searching.
     pub rebuilt: bool
     pub pages: Vec<PageAt>
@@ -86,7 +88,7 @@ pub struct File {
 fn File.blank(move data: Vec<u8>) -> File {
     File {
         data: move data, a: Arena {}, slots: [], seen: [], state: [], packs: Map.new(), root: .Null, info: .Null, encrypt: .Null, id: .Null
-        crypt: .None, crypt_from: 0, unpacked: 0, rebuilt: false, pages: [], page_of: Map.new(), spaces: [.Gray, .Rgb, .Cmyk]
+        crypt: .None, crypt_from: 0, unpacked: 0, in_globals: false, rebuilt: false, pages: [], page_of: Map.new(), spaces: [.Gray, .Rgb, .Cmyk]
         space_of: Map.new(), fns: [], fonts: [], font_of: Map.new(), files: [], faces: Map.new(), pictures: Map.new(), asked: Map.new(), density: 3.0, words_only: false, shrunk: false, glyph_ops: Map.new(), hidden: Map.new()
         painter: paint.Faces.new(), painted: Map.new(), tiles: Map.new(), nested: 0, pixels: 0
     }
@@ -169,6 +171,7 @@ fn File.read_index(mut f: File) {
         if dict is .Null { continue }
         if f.root is .Null { f.root = f.a.find(dict, b"Root") }
         if f.encrypt is .Null { f.encrypt = f.a.find(dict, b"Encrypt") }
+        if f.info is .Null { f.info = f.a.find(dict, b"Info") }
         if f.id is .Null { f.id = f.a.find(dict, b"ID") }
         let prev = f.a.find(dict, b"Prev").uint(0, MAX_FILE)
         if prev > 0 { next.push(prev) }
@@ -497,7 +500,13 @@ fn File.unfilter(mut f: File, dict: Obj, move data: Vec<u8>, most: u64, mut left
             }
             "JBIG2Decode" => {
                 let shared = f.key(p, b"JBIG2Globals")
-                left = .Jbig2 { globals: if shared is .Stream(_) { f.stream_data(shared, 64_000_000) } else { [] } }
+                let globals: Vec<u8> = []
+                if shared is .Stream(_) && !f.in_globals {
+                    f.in_globals = true
+                    globals = f.stream_data(shared, 64_000_000)
+                    f.in_globals = false
+                }
+                left = .Jbig2 { globals }
                 return data
             }
             _ => return []

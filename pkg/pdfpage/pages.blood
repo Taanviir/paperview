@@ -270,7 +270,8 @@ fn File.target(mut f: File, from: Obj) -> Option<u64> {
     if dest is .Name { .. } | .Str { .. } {
         let key: Vec<u8> = std.slice.to_vec(f.a.text(dest))
         let found = f.key(f.key(top, b"Dests"), key)
-        if found is .Null { found = f.find_name(f.key(f.key(top, b"Names"), b"Dests"), key, 0) }
+        let visited: Map<u32, bool> = Map.new()
+        if found is .Null { found = f.find_name(f.a.find(f.key(top, b"Names"), b"Dests"), key, mut visited, 0) }
         dest = found
         if dest is .Dict { .. } { dest = f.key(dest, b"D") }
     }
@@ -282,8 +283,12 @@ fn File.target(mut f: File, from: Obj) -> Option<u64> {
     }
 }
 
-fn File.find_name(mut f: File, node: Obj, key: [u8], depth: u64) -> Obj {
+fn File.find_name(mut f: File, node: Obj, key: [u8], mut visited: Map<u32, bool>, depth: u64) -> Obj {
     if depth > 32 { return .Null }
+    if node is .Ref(n) {
+        if visited.contains(n) { return .Null }
+        visited.insert(n, true)
+    }
     let limits = f.key(node, b"Limits")
     if f.a.count(limits) >= 2 {
         let lo = f.at(limits, 0)
@@ -297,7 +302,7 @@ fn File.find_name(mut f: File, node: Obj, key: [u8], depth: u64) -> Obj {
     }
     let kids = f.key(node, b"Kids")
     for i in 0..std.num.min(f.a.count(kids), 10_000) {
-        let v = f.find_name(f.a.item(kids, i), key, depth + 1)
+        let v = f.find_name(f.a.item(kids, i), key, mut visited, depth + 1)
         if !(v is .Null) { return v }
     }
     .Null
@@ -325,8 +330,8 @@ pub fn File.notes_on(mut f: File, i: u64) -> Vec<(Area, str)> {
         let kind = f.key(note, b"Subtype")
         if f.a.is_name(kind, b"Link") || f.a.is_name(kind, b"Popup") || f.a.is_name(kind, b"Widget") || f.a.is_name(kind, b"FreeText") { continue }
         let Some(rect) = box_loose(f.nums(f.key(note, b"Rect"), 4)) else { continue }
-        let words = text_string(f.a.text(f.key(note, b"Contents")))
-        if words.trim() != "" { out.push((area_through(base, rect), words)) }
+        let words = decoded(f.a.text(f.key(note, b"Contents")), true).replace("\r\n", "\n").replace("\r", "\n").trim().clone()
+        if words != "" { out.push((area_through(base, rect), words)) }
     }
     out
 }
@@ -357,8 +362,15 @@ pub fn File.outline(mut f: File) -> Vec<Bookmark> {
     out
 }
 
-/// A string meant for people: UTF-16, UTF-8 or PDFDocEncoding.
-priv fn text_string(s: [u8]) -> str {
+/// A string meant for people.
+priv fn text_string(s: [u8]) -> str { decoded(s, false) }
+
+priv fn push_said(mut out: str, cp: u32, breaks: bool) {
+    if breaks && (cp == 10 || cp == 13) { out.push_scalar(cp) } else { push_plain(mut out, if breaks && cp == 9 { 32 } else { cp }) }
+}
+
+/// Reads UTF-16, UTF-8 or PDFDocEncoding, with the line breaks if `breaks`.
+priv fn decoded(s: [u8], breaks: bool) -> str {
     let out = ""
     if s.len() >= 2 && ((s[0] == 0xfe && s[1] == 0xff) || (s[0] == 0xff && s[1] == 0xfe)) {
         let hi: u64 = if s[0] == 0xfe { 0 } else { 1 }
@@ -371,7 +383,7 @@ priv fn text_string(s: [u8]) -> str {
                 i += 2
                 if low >= 0xdc00 && low < 0xe000 { u = 0x1_0000 + ((u - 0xd800) << 10) + (low - 0xdc00) }
             }
-            push_plain(mut out, u)
+            push_said(mut out, u, breaks)
         }
         return out
     }
@@ -380,7 +392,7 @@ priv fn text_string(s: [u8]) -> str {
         0x2022, 0x2020, 0x2021, 0x2026, 0x2014, 0x2013, 0x192, 0x2044, 0x2039, 0x203a, 0x2212, 0x2030, 0x201e, 0x201c, 0x201d, 0x2018,
         0x2019, 0x201a, 0x2122, 0xfb01, 0xfb02, 0x141, 0x152, 0x160, 0x178, 0x17d, 0x131, 0x142, 0x153, 0x161, 0x17e, 0, 0x20ac
     ]
-    for c in s { push_plain(mut out, if c >= 0x80 && c <= 0xa0 { odd[(c - 0x80).to_u64()] } else { c.to_u32() }) }
+    for c in s { push_said(mut out, if c >= 0x80 && c <= 0xa0 { odd[(c - 0x80).to_u64()] } else { c.to_u32() }, breaks) }
     out
 }
 

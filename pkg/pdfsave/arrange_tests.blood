@@ -116,3 +116,40 @@ test "a locked PDF and one without pages left are refused" {
     assert (try arrange([three("x")], [Take { file: 0, at: 7 }], true)) is .Err(.NoSuchPage { .. })
     assert (try arrange([std.bytes.of_str("hello")], [Take { file: 0, at: 0 }], true)) is .Err(.NotPdf)
 }
+
+/// Two pages, with `top` in the catalog and `more` as the objects from 5 on.
+priv fn two(top: str, more: [str]) -> Vec<u8> {
+    let objects: Vec<str> = [
+        "<</Type/Catalog/Pages 2 0 R$top>>", "<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2/MediaBox[0 0 100 50]>>"
+        "<</Type/Page/Parent 2 0 R>>", "<</Type/Page/Parent 2 0 R/Annots[6 0 R]>>"
+    ]
+    for o in more { objects.push(o.clone()) }
+    file_of(objects)
+}
+
+test "trees of names and numbers that hold themselves end" {
+    let file = two("/Names<</Dests 5 0 R>>/PageLabels 5 0 R", ["<</Kids[5 0 R 5 0 R 6 0 R]>>", "<</Names[(kept)[3 0 R/Fit]]/Nums[0<</S/r>>]>>"])
+    let out = arrange([file], [Take { file: 0, at: 1 }, Take { file: 0, at: 0 }], true)?
+    assert widths(out)?.len() == 2
+    let f = pdfpage.File.open(out, "")?
+    assert Graph.read(mut f, 0).names().by_text.contains("kept")
+}
+
+test "form fields that hold themselves end, and go with their page" {
+    let file = two("/AcroForm<</Fields[5 0 R 7 0 R 7 0 R]>>", ["<</T(looped)/Kids[5 0 R 5 0 R 6 0 R]>>", "<</Subtype/Widget/Rect[0 0 9 9]/Parent 5 0 R>>", "<</T(other)/Kids[8 0 R]>>", "<</Subtype/Widget/Rect[0 0 9 9]/Parent 7 0 R>>"])
+    let words = said(arrange([file], [Take { file: 0, at: 0 }], true)?)?
+    assert !words.contains("looped") && words.contains("other")
+}
+
+test "tags that hold themselves end, and go with their page" {
+    let file = two("/StructTreeRoot 5 0 R", ["<</Type/StructTreeRoot/K[7 0 R 8 0 R]>>", "<</Subtype/Link/Rect[0 0 9 9]>>", "<</S/P/Pg 4 0 R/K[7 0 R 7 0 R 0]/ActualText(looped)>>", "<</S/P/Pg 3 0 R/K 0/ActualText(other)>>"])
+    let words = said(arrange([file], [Take { file: 0, at: 0 }], true)?)?
+    assert !words.contains("looped") && words.contains("other")
+}
+
+test "a file keeps its title when its pages move" {
+    let file = std.text.from_utf8_lossy(two("", [])).replace("/Root 1 0 R", "/Root 1 0 R/Info<</Title(Hello)>>")
+    let out = arrange([std.bytes.of_str(file)], [Take { file: 0, at: 1 }, Take { file: 0, at: 0 }], true)?
+    let f = pdfpage.File.open(out, "")?
+    assert f.about()[0].1 == "Hello"
+}

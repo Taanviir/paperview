@@ -237,6 +237,13 @@ priv fn Canvas.new(b: Boxes, s: Stream, drop: u64, bytes: u64) -> Canvas fails {
     if w == 0 || h == 0 { fail .Malformed }
     let most = std.num.min(MAX_SAMPLES, FREE_SAMPLES + bytes * SAMPLES_A_BYTE)
     if w * h > most / std.num.max(routes.len(), s.parts.len()) { fail .TooLarge }
+    // Components that aren't shown are decoded too, and can be finer than those that are.
+    for p in s.parts {
+        let across = up_shift(up_div(s.x1, p.dx), drop) - up_shift(up_div(s.x0, p.dx), drop)
+        let down = up_shift(up_div(s.y1, p.dy), drop) - up_shift(up_div(s.y0, p.dy), drop)
+        if across * down > most { fail .TooLarge }
+        most -= across * down
+    }
     let blank: u8 = if color is .Cmyk { 0 } else { 255 }
     let out: Vec<u8> = []
     out.resize_u8(w * h * routes.len(), blank)

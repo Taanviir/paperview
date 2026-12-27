@@ -283,15 +283,16 @@ priv fn Tile.all_packets(mut t: Tile, d: [u8], r: Rules, mut from: Reader) fails
     let steps = r.changes.clone()
     if steps.len() == 0 { steps.push(Change { r0: 0, c0: 0, layers: r.layers, r1: 33, c1: MAX_PARTS, order: r.order }) }
     for s in steps {
+        visits += t.precincts.len()
+        if visits > MAX_VISITS { fail .TooLarge }
         let layers = std.num.min(s.layers, r.layers)
         let order: Vec<u32> = []
         for i in 0..t.precincts.len() {
             let p = t.precincts.get_view(i)
             if p is .Some(v) {
-                if v.level >= s.r0 && v.level < s.r1 && v.part >= s.c0 && v.part < s.c1 { order.push(i.to_u32()) }
+                if v.level >= s.r0 && v.level < s.r1 && v.part >= s.c0 && v.part < s.c1 && v.next < layers { order.push(i.to_u32()) }
             }
         }
-        visits += order.len()
         order.sort_by { a, b => before(t.precincts[a], t.precincts[b], s.order).then(a.cmp(b)) }
         if s.order > 1 {
             for i in order {
