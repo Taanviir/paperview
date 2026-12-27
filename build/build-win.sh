@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Builds the Windows app from WSL: the installer, the files it updates from, and a zip.
+# Builds the Windows app from WSL: the installer and the files it updates from.
+# --quick makes only dist/win-unpacked, for the interface tests. --zip also makes the release's zip.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+[ -n "${PAPERVIEW_LOCKED:-}" ] || exec build/locked.sh build/build-win.sh "$@"
+case "${1:-}" in ''|--quick|--zip) ;; *) echo "build-win.sh takes --quick or --zip" >&2; exit 1;; esac
 
 RCEDIT=node_modules/.cache/rcedit/rcedit-x64.exe
 RCEDIT_SHA256=3e7801db1a5edbec91b49a24a094aad776cb4515488ea5a4ca2289c400eade2a
@@ -22,11 +25,14 @@ LOOK=build/look/out; mkdir -p "$LOOK"
 rm -rf dist
 node build/installer-nsh.js
 pnpm build:editor
+if [ "${1:-}" = --quick ]; then pnpm exec electron-builder --win dir --publish never; exit; fi
 # Makes dist/win-unpacked (with build/after-pack.js stamping the exe), the installer, and
 # latest.yml with the .blockmap that installed copies read to update themselves.
 # build/bin/wine stands in for Wine, which electron-builder runs to get the uninstaller out.
 PATH="$PWD/build/bin:$PATH" pnpm exec electron-builder --win nsis --publish never
 
+ls -l dist/*.exe dist/latest.yml
+[ "${1:-}" = --zip ] || exit 0
 # The release zip holds a single "$NAME" folder, so it extracts cleanly anywhere.
 python3 -I - "$NAME" <<'PY'
 import os, sys, zipfile
@@ -37,4 +43,4 @@ with zipfile.ZipFile(f'dist/{name}-portable.zip', 'w', zipfile.ZIP_DEFLATED, com
             full = os.path.join(root, f)
             z.write(full, os.path.join(name, os.path.relpath(full, 'dist/win-unpacked')))
 PY
-ls -l dist/*.zip dist/*.exe dist/latest.yml
+ls -l dist/*.zip

@@ -3,7 +3,7 @@
 // pnpm shots runs it with --shots instead: it opens a sample folder (shots/) and takes the
 // pictures the site and the README show, into site/shots.
 //
-// It runs from WSL, on the packed app that build:win just made, dist/win-unpacked, under a
+// It runs from WSL, on the packed app that build:quick or build:win just made, dist/win-unpacked, under a
 // copy of its own Electron kept in Windows' temp folder. It has settings and files of its
 // own, so an installed Paperview is left alone.
 import fs from 'node:fs';
@@ -26,7 +26,7 @@ if (!process.env.WSL_DISTRO_NAME) {
 }
 const built = path.join(root, 'dist', 'win-unpacked');
 if (!fs.existsSync(built)) {
-  console.error('Run pnpm build:win first: these tests run the app it makes.');
+  console.error('Run pnpm build:quick first: these tests run the app it makes.');
   process.exit(1);
 }
 
