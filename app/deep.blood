@@ -50,6 +50,45 @@ priv const MOST_FROM_ONE: u64 = 50
 priv const MOST_BYTES: u64 = 52428800
 
 /// The text of a Word or PowerPoint part: what's between the `t` tags, a line for each paragraph.
+/// The words of an email's page, a line for each of its blocks.
+pub fn html_lines(html: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let line = ""
+    let hidden = ""
+    let i: u64 = 0
+    while i < html.len() {
+        if html.byte(i) != '<' {
+            let end: Option<u64> = try html.find_from("<", i)
+            let to = end ?? html.len()
+            if hidden == "" { line.push(html[i..to]) }
+            i = to
+            continue
+        }
+        let close: Option<u64> = try html.find_from(">", i)
+        let .Some(to) = close else { break }
+        let tag = html[i + 1..to].lower()
+        i = to + 1
+        let closing = tag.starts_with("/")
+        let from: u64 = if closing { 1 } else { 0 }
+        let n = from
+        while n < tag.len() && (tag.byte(n) >= 'a' && tag.byte(n) <= 'z' || tag.byte(n) >= '0' && tag.byte(n) <= '9') { n += 1 }
+        let name = tag[from..n].clone()
+        if hidden != "" { if closing && name == hidden { hidden = "" }; continue }
+        if !closing && (name == "style" || name == "script" || name == "title") { hidden = name; continue }
+        // These are in the middle of a line. Any other ends it.
+        match name { "a" | "b" | "i" | "u" | "em" | "strong" | "span" | "font" | "small" | "big" | "sub" | "sup" | "code" | "img" => continue, _ => {} }
+        keep_line(mut out, mut line)
+    }
+    keep_line(mut out, mut line)
+    out
+}
+
+priv fn keep_line(mut out: Vec<str>, mut line: str) {
+    let text = line.replace("&nbsp;", " ").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&").replace("\r", " ").replace("\n", " ").trim().clone()
+    if text != "" { out.push(text) }
+    line = ""
+}
+
 pub fn xml_lines(x: [u8]) -> Vec<str> {
     let out: Vec<str> = []
     let line = std.bytes.Bytes.new()
@@ -166,7 +205,7 @@ pub fn Deep.step(mut d: Deep, mut w: DeepWork) -> bool needs { std.sys.Fs } {
             let .Some(m) = got else { return true }
             d.look(path, m.subject, "", mut found)
             if m.text != "" { for line in m.text.split("\n") { d.look(path, line.trim(), "", mut found) } }
-            else { for line in xml_lines(std.bytes.of_str(m.html).view_of()) { d.look(path, line, "", mut found) } }
+            else { for line in html_lines(m.html) { d.look(path, line, "", mut found) } }
         }
         .Sheet => {
             let got: Option<sheet.Book> = try sheet.open(b.clone().into_vec(), ext_of(path))

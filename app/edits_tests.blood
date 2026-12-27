@@ -192,3 +192,63 @@ test "saving through a link changes the file it leads to, and leaves the link" {
         for e in std.sys.Fs.list("/d")? { if e.name == "link.txt" { assert e.kind is .Symlink } }
     }
 }
+
+test "edits go along with a file that's moved or renamed" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?) } {
+        std.sys.Fs.make_dir_all("/d")?
+        std.sys.write_text("/d/a.txt", "old")?
+        let s = editing("/d/a.txt")
+        put_in(mut s, "my ")
+        put_aside(mut s)
+        std.sys.write_text("/d/b.txt", "old")?
+        std.sys.Fs.remove("/d/a.txt")?
+        s.path = "/d/c.txt"
+        follow_move(mut s, "/d/a.txt", "/d/b.txt")
+        assert s.drafts[0].path == "/d/b.txt" && s.todo == [Todo.EditsMoved { from: "/d/a.txt", to: "/d/b.txt" }]
+        move_edits(mut s, "/d/a.txt", "/d/b.txt")
+        assert read_edits("/d/a.txt") is .None && read_drafts().len() == 1
+        assert save_drafts(mut s) && std.sys.Fs.read_text("/d/b.txt")? == "my old"
+    }
+}
+
+test "a file that was deleted while it was edited is written again" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?) } {
+        std.sys.Fs.make_dir_all("/d")?
+        std.sys.write_text("/d/n.txt", "first")?
+        let s = editing("/d/n.txt")
+        put_in(mut s, "my ")
+        watch_edit(mut s)
+        std.sys.Fs.remove("/d/n.txt")?
+        let left = read_drafts()
+        assert left.len() == 1 && left[0].edit.e.text() == "my first" && left[0].edit.e.is_changed()
+        assert save_edit(mut s, false) && std.sys.Fs.read_text("/d/n.txt")? == "my first"
+    }
+}
+
+test "a second change by another program while the first is settled asks again" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?) } {
+        std.sys.write_text("/n.txt", "first")?
+        let s = editing("/n.txt")
+        put_in(mut s, "my ")
+        std.sys.write_text("/n.txt", "theirs")?
+        assert !save_edit(mut s, false)
+        std.sys.write_text("/n.txt", "theirs, and more")?
+        settle_edit(mut s, true, true)
+        assert !save_edit(mut s, false)
+        assert std.sys.Fs.read_text("/n.txt")? == "theirs, and more"
+    }
+}
+
+test "going to the page while its code is edited asks about the edits" {
+    let s = State { path: "/a.html", changed: true }
+    s.edit = .Some(Edit { e: open_editor("x", Format {}), base: "" })
+    send(mut s, .Web { ask: .Code })
+    assert leaving(s) is .Some(_) && s.todo.is_empty()
+}
+
+test "closing waits for a copy that's being saved" {
+    let s = State { path: "/a.pdf" }
+    s.saving = .Some(Saving { to: "/b.pdf", of: "/a.pdf" })
+    send(mut s, .Close)
+    assert !s.quitting && s.quit_after
+}

@@ -92,7 +92,7 @@ pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, places: P
             .Preview { path } => .Preview { path: path.clone(), picture: desk.preview(path) }
             .Open { s, path } => {
                 let o = open_file(move s, Desk { places: places.clone() }, path, "")
-                paper = keep_paper(mut o)
+                paper = kept_now(mut o)
                 .Open { file: move o }
             }
             .Walk { run, root, rules } => {
@@ -137,7 +137,7 @@ pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, places: P
             }
             .Keep { file } => {
                 let o = move file
-                paper = keep_paper(mut o)
+                paper = kept_now(mut o)
                 .Open { file: move o }
             }
             .Git { run, exe, root, place, rules } => {
@@ -215,14 +215,22 @@ priv fn closer(path: str, turn: u64, share: f32) -> Option<image.Image> needs { 
     if turn % 4 == 0 { .Some(move f.img) } else { .Some(turn_picture(f.img, turn)) }
 }
 
+priv fn kept_now(mut o: Opened) -> Option<Paper> needs { std.sys.Fs } {
+    let p = keep_paper(mut o)
+    if std.mem.take(mut p) is .Some(x) { x.seen = stamp_of(x.path); return .Some(move x) }
+    .None
+}
+
 priv fn paint_page(mut paper: Option<Paper>, places: Places, path: str, i: u64, sharp: f32, turn: u64) -> Painted needs { std.sys.Fs, std.tasks.Tasks, winshell.Pictures, winshell.Programs } {
-    let had = match paper { .Some(p) => p.path == path, .None => false }
+    let now = stamp_of(path)
+    let had = match paper { .Some(p) => p.path == path && p.seen == now, .None => false }
     if !had {
         // Another file was opened and left again since.
         let o = open_file(State { path: path.clone() }, Desk { places: places.clone() }, path, "")
         paper = keep_paper(mut o)
     }
     if std.mem.take(mut paper) is .Some(p) {
+        p.seen = now
         let out = p.paint(i, sharp, turn)
         paper = .Some(move p)
         return out

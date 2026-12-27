@@ -77,6 +77,7 @@ pub enum Todo {
     SwitchLook
     /// Tells file history where something went.
     PastMoved { from: str, to: str }
+    EditsMoved { from: str, to: str }
     /// Takes the marks of a comparison off the sheet.
     Unmark
 }
@@ -518,6 +519,8 @@ pub struct State {
     pub side_focus: bool = false
     /// A text box has the keyboard, so letters and the keys that edit text are its own.
     pub boxed: bool = false
+    /// The window is to close once the copy being written is saved.
+    pub quit_after: bool = false
     pub side_on: str = ""
     pub side_next: str = ""
     pub pins: Vec<str> = []
@@ -1135,6 +1138,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.edit.is_some() { find_in_edit(mut s, forward) }
             else if s.web.is_some() { s.todo.push(.Web { ask: .Find { forward: forward } }) } else { step_find(mut s, forward) }
         }
+        // Going to the page would drop what was typed.
+        .Web { ask: .Code } if s.edit.is_some() => on(mut s, .EditToggle, mut cmds)
         .Web { ask } => { if s.web.is_some() || ask == .Code { s.todo.push(.Web { ask: ask }) } }
         .WebReply { text } => { if std.mem.take(mut s.web) is .Some(w) { w.reply = text.clone(); s.web = .Some(move w) } }
         .Password { text } => { if s.password.is_some() { s.password = .Some(text.clone()) } }
@@ -1416,6 +1421,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Stay => { let _ = take_leave(mut s) }
         .Close => {
+            // It isn't known yet whether that worked.
+            if s.saving is .Some(c) && !c.print { s.quit_after = true; s.toast = "Closing once ${base_name(c.to)} is saved."; return }
             if !s.changed && s.drafts.is_empty() { s.quitting = true; return }
             s.quick = .None
             s.over = .Leave(.Quit)
@@ -2070,7 +2077,7 @@ priv fn follow_link(mut s: State, url: str) {
     if (s.what == .Text) && !url.contains(":") && !url.starts_with("/") && !url.starts_with("\\") {
         let mark: Option<u64> = try url.find("#")
         let cut = mark ?? url.len()
-        s.todo.push(.OpenPath { path: join(dir_name(s.path), url[0..cut].clone()) })
+        s.todo.push(.OpenPath { path: join(dir_name(s.path), from_url(url[0..cut].clone())) })
     }
 }
 
@@ -2108,7 +2115,7 @@ pub fn web_place(s: State) -> Place {
         y: (top * s.scale).round().to_i32()
         w: (viewer_w(s) * s.scale).round().to_u32()
         h: (viewer_h(s) * s.scale).round().to_u32()
-        visible: !(s.web is .Some(w) && w.now.failed.is_some()) && (s.edit.is_none() || web_beside(s)) && leaving(s).is_none() && s.folder.is_none() && !(s.over is .Ask(_)) && !(s.over is .Move(_)) && s.sheet == .None && !(s.over is .Setup(_))
+        visible: !(s.web is .Some(w) && w.now.failed.is_some()) && (s.edit.is_none() || web_beside(s)) && leaving(s).is_none() && s.folder.is_none() && !(s.over is .Delete(_)) && !(s.over is .Sure(_)) && !(s.over is .Ask(_)) && !(s.over is .Move(_)) && s.sheet == .None && !(s.over is .Setup(_))
     }
 }
 

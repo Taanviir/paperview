@@ -106,8 +106,42 @@ pub fn Editor.replace(mut e: Editor, text: str, typing: bool) {
     e.replace_one(text, typing)
 }
 
+/// Makes one of selections that lie over each other, so no text belongs to two carets.
+priv fn Editor.apart(mut e: Editor) {
+    if e.others.is_empty() { return }
+    let all = [(o.0, o.1, false) for o in e.others]
+    all.push((e.anchor, e.caret, true))
+    all.sort_by({ a, b =>
+        let (x, y) = (first_of(a.0, a.1), first_of(b.0, b.1))
+        if earlier(x, y) { std.Ordering.Less } else if earlier(y, x) { std.Ordering.Greater } else { std.Ordering.Equal }
+    })
+    let out: Vec<(Pos, Pos, bool)> = []
+    for x in all {
+        if out.len() > 0 {
+            let k = out.len() - 1
+            let was = out[k]
+            let (from, to) = (first_of(was.0, was.1), last_of(was.0, was.1))
+            let (a, b) = (first_of(x.0, x.1), last_of(x.0, x.1))
+            if earlier(a, to) || a == from && (b == a || to == from) {
+                let end = last_of(to, b)
+                let forward = if x.2 { !earlier(x.1, x.0) } else { !earlier(was.1, was.0) }
+                out[k] = (if forward { from } else { end }, if forward { end } else { from }, was.2 || x.2)
+                continue
+            }
+        }
+        out.push(x)
+    }
+    e.others.clear()
+    for x in out { if x.2 { e.anchor = x.0; e.caret = x.1 } else { e.others.push((x.0, x.1)) } }
+    e.looked += 1
+}
+
+priv fn first_of(a: Pos, b: Pos) -> Pos { if earlier(b, a) { b } else { a } }
+priv fn last_of(a: Pos, b: Pos) -> Pos { if earlier(b, a) { a } else { b } }
+
 /// Does something at every caret, from the last to the first so the places before stay true.
 priv fn Editor.everywhere(mut e: Editor, what: |mut Editor| -> ()) {
+    e.apart()
     let all = std.mem.take(mut e.others)
     all.push((e.anchor, e.caret))
     let mine = e.caret
@@ -405,10 +439,8 @@ priv fn Editor.each_caret(mut e: Editor, go: Go, select: bool) {
     all.push((e.anchor, e.caret))
     for k in 0..all.len() { e.anchor = all[k].0; e.caret = all[k].1; e.go_one(go, select); all[k] = (e.anchor, e.caret) }
     let _ = all.try_pop()
-    let keep: Vec<(Pos, Pos)> = []
-    for x in all { if x.1 != e.caret && !keep.contains(x) { keep.push(x) } }
-    e.others = move keep
-    e.looked += 1
+    e.others = move all
+    e.apart()
 }
 
 priv fn Editor.go_one(mut e: Editor, go: Go, select: bool) {
@@ -439,17 +471,22 @@ pub fn Editor.delete(mut e: Editor, go: Go) {
 
 /// A new line starts as far in as the one before it.
 pub fn Editor.enter(mut e: Editor) {
+    if e.others.len() > 0 { e.everywhere({ mut e => e.replace_one("\n${e.lead()}", false) }); return }
+    e.replace_one("\n${e.lead()}", true)
+}
+
+priv fn Editor.lead(e: Editor) -> str {
     let (a, _) = e.span()
     let s = e.lines[a.line]
     let i: u64 = 0
     while i < a.at && (s.byte(i) == ' ' || s.byte(i) == '\t') { i += 1 }
-    let lead = s[0..i].clone()
-    e.replace("\n$lead", true)
+    s[0..i].clone()
 }
 
 /// Moves the selected lines in or out, or puts in a tab. Files that use spaces get spaces.
 pub fn Editor.tab(mut e: Editor, out: bool) {
     let unit = e.unit.clone()
+    if e.others.len() > 0 { e.tab_each(out); return }
     let (a, b) = e.span()
     if a == b && !out { e.replace(unit, false); return }
     let last = if b.at == 0 && b.line > a.line { b.line - 1 } else { b.line }
@@ -458,15 +495,52 @@ pub fn Editor.tab(mut e: Editor, out: bool) {
         let s = e.lines[i]
         if i > a.line { text.push("\n") }
         if !out { if s != "" { text.push(unit) }; text.push(s); continue }
-        let cut: u64 = 0
-        if s.starts_with("\t") { cut = 1 } else { while cut < unit.len() && cut < 4 && cut < s.len() && s.byte(cut) == ' ' { cut += 1 } }
-        text.push(s[cut..s.len()])
+        text.push(s[unindent(s, unit)..s.len()])
     }
     e.anchor = Pos { line: a.line, at: 0 }
     e.caret = Pos { line: last, at: e.lines[last].len() }
     e.replace(text, false)
     e.anchor = Pos { line: a.line, at: 0 }
 }
+
+/// With several carets, each line that has one moves once, and its carets with it.
+priv fn Editor.tab_each(mut e: Editor, out: bool) {
+    let all = e.others.clone()
+    all.push((e.anchor, e.caret))
+    let picked = false
+    for x in all { if x.0 != x.1 { picked = true } }
+    let unit = e.unit.clone()
+    if !picked && !out { e.replace(unit, false); return }
+    let rows: Vec<u64> = []
+    for x in all { for i in first_of(x.0, x.1).line..=last_of(x.0, x.1).line { if !rows.contains(i) { rows.push(i) } } }
+    e.others.clear()
+    let own = e.group == 0
+    if own { e.groups += 1; e.group = e.groups }
+    for i in rows {
+        let s = e.lines[i].clone()
+        let cut = if out { unindent(s, unit) } else { 0 }
+        let more: u64 = if out || s == "" { 0 } else { unit.len() }
+        if cut == 0 && more == 0 { continue }
+        e.anchor = Pos { line: i, at: 0 }
+        e.caret = Pos { line: i, at: cut }
+        e.replace_one(if out { "" } else { unit }, false)
+        for k in 0..all.len() { all[k] = (slid(all[k].0, i, cut, more), slid(all[k].1, i, cut, more)) }
+    }
+    if own { e.group = 0 }
+    if all.try_pop() is .Some(mine) { e.anchor = mine.0; e.caret = mine.1 }
+    e.others = move all
+    e.apart()
+}
+
+/// How much of a line's start one step out takes.
+priv fn unindent(s: str, unit: str) -> u64 {
+    if s.starts_with("\t") { return 1 }
+    let cut: u64 = 0
+    while cut < unit.len() && cut < 4 && cut < s.len() && s.byte(cut) == ' ' { cut += 1 }
+    cut
+}
+
+priv fn slid(p: Pos, line: u64, cut: u64, more: u64) -> Pos { if p.line != line { p } else { Pos { line: line, at: (if p.at > cut { p.at - cut } else { 0 }) + more } } }
 
 /// What the file indents with, going by its first line that does.
 priv fn indent_unit(lines: Vec<str>) -> str {

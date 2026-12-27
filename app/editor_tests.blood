@@ -214,3 +214,45 @@ test "the caret goes over a flag, a family and marked Arabic as one letter" {
         assert e.text() == ""
     }
 }
+
+test "selections that come to lie over each other become one" {
+    let e = edit("cost cost cost")
+    e.put(Pos { line: 0, at: 0 }, false)
+    for _ in 0..2u64 { e.add_next() }
+    for _ in 0..2u64 { e.go(.WordRight, true) }
+    e.delete(.Left)
+    assert !e.text().contains("cost cost")
+    let f = edit("aaa")
+    f.put(Pos { line: 0, at: 1 }, false)
+    f.put(Pos { line: 0, at: 3 }, true)
+    f.add_next()
+    f.delete(.Right)
+    assert f.text() == "" && f.others.is_empty()
+    f.step_back()
+    assert f.text() == "aaa"
+}
+
+test "with several carets each line goes in and out by itself" {
+    let e = edit("    x cost y\nz cost w")
+    e.put(Pos { line: 0, at: 6 }, false)
+    for _ in 0..2u64 { e.add_next() }
+    e.tab(false)
+    assert e.text() == "        x cost y\n    z cost w"
+    e.tab(true)
+    e.tab(true)
+    assert e.text() == "x cost y\nz cost w" && e.others.len() == 1
+    e.replace("price", false)
+    assert e.text() == "x price y\nz price w"
+    for _ in 0..4u64 { e.step_back() }
+    assert e.text() == "    x cost y\nz cost w"
+}
+
+test "a new line at each caret starts where its own line does" {
+    let e = edit("  one,\ntwo,")
+    e.put(Pos { line: 0, at: 5 }, false)
+    e.put(Pos { line: 0, at: 6 }, true)
+    e.add_next()
+    e.go(.Right, false)
+    e.enter()
+    assert e.text() == "  one,\n  \ntwo,\n"
+}

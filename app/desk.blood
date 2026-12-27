@@ -6,6 +6,8 @@ pub struct Desk {
     pub pdf: Option<pdfpage.File> = .None
     /// The computer's font files, and what's in them once that's been needed.
     pub places: Places = Places {}
+    /// Every page is wanted at once, so none is let go of to make room.
+    priv whole: bool = false
     pub library: font.Library = font.Library.new()
     /// What sets the text of a document Paperview lays out itself. Its fonts are in `faces`, but for
     /// while it's out.
@@ -223,9 +225,10 @@ pub fn Desk.open_slides(mut d: Desk, mut s: State, move bytes: Vec<u8>) needs { 
 }
 
 pub fn Desk.show_tab(mut d: Desk, mut s: State, i: u64) fails { sheet.Error } {
-    let .Some(old) = std.mem.take(mut d.table) else { return }
+    if s.table.is_none() { return }
+    // One that can't be read leaves the sheet that's open where it is.
+    let t = match d.table { .Some(old) => open_table(old.book.clone(), i)?, .None => return }
     let .Some(info) = std.mem.take(mut s.table) else { return }
-    let t = open_table(old.book.clone(), i)?
     let was = info.active
     let back = KeptSheet { tab: i }
     for k in info.kept { if k.tab == i { back = k.clone() } }
@@ -411,7 +414,7 @@ pub fn Desk.open_pdf(mut d: Desk, mut s: State, move data: Vec<u8>, password: st
 /// Reads page `i` if it hasn't been, and sees that its fonts are ready to draw with.
 pub fn Desk.ready(mut d: Desk, mut s: State, i: u64) needs { std.sys.Fs } {
     if i < d.made.len() && !d.made[i] {
-        d.drop_past(mut s, MAX_PICTURES)
+        if !d.whole { d.drop_past(mut s, MAX_PICTURES) }
         d.fetch(mut s)
         d.made[i] = true
         if std.mem.take(mut d.pdf) is .Some(f) {
@@ -766,10 +769,13 @@ pub fn Desk.as_pdf(mut d: Desk, mut s: State, now: i64) -> Vec<u8> needs { std.s
         return pdfsave.from_pages(doc, d.faces, pdfsave.Extras { title: title })
     }
     if d.pdf.is_some() || (d.is_away && s.what != .Slides) { return d.copy_of(mut s, now)? }
+    d.whole = true
     for i in 0..s.doc.pages.len() { d.ready(mut s, i) }
+    d.whole = false
     let doc = s.doc.clone()
     if d.book is .Some(b) { doc.fonts = b.fonts() }
-    let plain = pdfsave.from_pages(doc, d.faces, pdfsave.Extras { title: title })
+    let places = [pdfsave.Place { id: p.0.clone(), page: p.1.to_u32(), y: p.2 } for p in s.places]
+    let plain = pdfsave.from_pages(doc, d.faces, pdfsave.Extras { title: title, places: places })
     if s.stamps.is_empty() { return plain }
     d.typed_fonts()
     let none = paint.Faces.new()

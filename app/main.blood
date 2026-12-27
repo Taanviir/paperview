@@ -39,6 +39,7 @@ priv fn follow_preview(mut s: State) {
 priv fn close_file(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk) needs { ui.WindowHost, media.Player, webview.Host } {
     if s.playing is .Some(p) { let _: Option<()> = try media.Player.close(p.handle) }
     s.playing = .None
+    s.paging = .None
     if in_cinema(s) { s.screen = .Window }
     if s.web is .Some(w) { let _: Option<()> = try webview.Host.close(w.handle) }
     s.web = .None
@@ -110,7 +111,7 @@ priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, 
             if row_of(s.tree, path) is .None && !is_inside(path, s.tree.root) { show_tree(mut s, open_tree(dir_name(path), s.tree.rules)?); note_folder(mut s, s.tree.root.clone()) }
         }
         if row_of(s.tree, path) is .Some(i) { show_row(mut s, i) }
-    } catch { std.sys.IoError { kind, .. } => { s.note = "Couldn't open ${base_name(path)}: ${kind}."; return } }
+    } catch { std.sys.IoError { kind, .. } => { let say = "Couldn't open ${base_name(path)}: ${kind}."; if s.path == "" && s.folder.is_none() { s.note = say } else { s.toast = say }; return } }
     free_cards(mut s)
     s.folder = .None
     s.sheet = .None
@@ -306,6 +307,8 @@ priv fn follow_web(mut s: State) -> bool needs { webview.Host } {
     if s.quick is .Some(q) { floats.push(search_box(s, q)) }
     if toast_of(s) != "" { floats.push(toast_box(s)) }
     if s.tip is .Some(tip) { if tip.shown { floats.push(tip_box(s, tip)) } }
+    if info_shown(s) && info_room(s) == 0.0 { floats.push((s.win_w - info_w(s), bar_h(s), info_w(s), s.win_h - bar_h(s))) }
+    if side_shown(s) && is_narrow(s) { floats.push((0.0, bar_h(s), side_w(s), s.win_h - bar_h(s))) }
     for f in floats { if f.2 > 0.0 { holes.push(Place { x: (f.0 * s.scale).to_i32(), y: (f.1 * s.scale).to_i32(), w: (f.2 * s.scale).to_u32(), h: (f.3 * s.scale).to_u32(), visible: true }) } }
     if was != .Some(place) { let _: Option<()> = try webview.Host.place(h, place.x, place.y, place.w, place.h, place.visible) }
     if had != zoom { let _: Option<()> = try webview.Host.zoom(h, zoom.to_f64()) }
@@ -773,8 +776,8 @@ priv fn take_news(mut s: State, news: Vec<News>) needs { std.sys.Fs } {
         if n.all { list = true; cards = true }
         for c in n.changes {
             if c.shown && lists(s, dir_name(c.path)) { list = true }
-            if dir != "" && dir_name(c.path) == dir { cards = true; if !c.shown { edited.push(c.path.clone()) } }
-            if c.path == s.path && !c.shown { let sink = ui.Cmds<Msg>.new(); on(mut s, .CheckDisk, mut sink) }
+            if dir != "" && dir_name(c.path) == dir { cards = true; edited.push(c.path.clone()) }
+            if c.path == s.path { let sink = ui.Cmds<Msg>.new(); on(mut s, .CheckDisk, mut sink) }
         }
     }
     if list { reread_tree(mut s) }
@@ -1247,11 +1250,13 @@ priv fn copied(mut s: State, to: str, good: bool) {
     let then = c.then.clone()
     if !good {
         if s.path == of && (s.stamps.len() > 0 || (match s.arrange { .Some(p) => pages_changed(p), .None => false })) { s.changed = true }
+        s.quit_after = false
         s.toast = if c.print { "${base_name(of)} couldn't be printed." } else { "${base_name(to)} couldn't be saved. The original hasn't been changed." }
         return
     }
     if c.print { s.todo.push(.PrintMade { path: to.clone() }); return }
     s.toast = "Saved ${base_name(to)}."
+    if s.quit_after { s.quit_after = false; let sink = ui.Cmds<Msg>.new(); on(mut s, .Close, mut sink); return }
     s.todo.push(.Reread)
     // Whoever has gone on to something else since stays there.
     if then is .Some(next) { if s.path == of && !s.changed { s.todo.push(next.todo()) } }
@@ -1839,7 +1844,10 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     }
                 }
                 .Save => {
-                    if s.edit.is_none() { save(mut s); continue }
+                    if s.edit.is_none() {
+                        if leaving(s) == .Some(.Quit) && !s.changed && s.drafts.len() > 0 { let done = save_drafts(mut s); if take_leave(mut s) is .Some(next) { if done { s.todo.push(next.todo()) } } } else { save(mut s) }
+                        continue
+                    }
                     if save_edit(mut s, false) { if leaving(s) == .Some(.Quit) && !save_drafts(mut s) { let _ = take_leave(mut s); continue }; if take_leave(mut s) is .Some(next) { s.todo.push(next.todo()) } }
                     // What went wrong is behind the question.
                     else { let _ = take_leave(mut s) }
@@ -1868,7 +1876,11 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     keep_spot(mut s)
                     reread_tree(mut s)
                     let path = s.path.clone()
+                    // What's in front of the file stays there.
+                    let (front, sheet) = (std.mem.take(mut s.folder), s.sheet)
                     open_path(mut s, mut r, mut desk, path, "", How {}, .None)
+                    s.folder = move front
+                    s.sheet = sheet
                     back_to_spot(mut s)
                     if std.mem.take(mut s.keep_scroll) is .Some(y) { s.scroll = y; settle(mut s) }
                     s.seen = stamp_of(s.path)
@@ -1995,6 +2007,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     .Pick => {}
                 }
                 .PastMoved { from, to } => { if s.history { let _ = versions.try_send(.Moved { from: from, to: to }) } }
+                .EditsMoved { from, to } => move_edits(mut s, from, to)
                 .TakePart { path } => take_part(mut s, path)
                 .Cells { ask } => { try { desk.cells(mut s, ask)? } catch { _ => s.toast = "That sheet can't be read." } }
                 .Delete { paths, for_good } => delete_files(mut s, paths, for_good)
@@ -2100,6 +2113,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         let _: Option<()> = try winshell.Host.erase(s.copies)
         return 0
     }
+    keep_spot(mut s)
     let last = settings_of(s)
     last.place = match place { .Some(p) => p.clone(), .None => kept.place.clone() }
     let _: Option<()> = try write_settings(last)
