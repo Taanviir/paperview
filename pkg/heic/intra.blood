@@ -115,8 +115,7 @@ priv fn smooth_line(mut line: [i16], mut spare: [i16], n: u64, strong: bool, dep
     }
     let _ = std.slice.copy_from(mut spare[a..b + 1], line[a..b + 1])
     let from: [i16] = spare[a..b + 1]
-    let to = cut(mut line, a, b + 1)
-    for i in 1..n * 4 { to[i] = (from[i - 1] + from[i] * 2 + from[i + 1] + 2) >> 2 }
+    for i in 1..n * 4 { line[a + i] = (from[i - 1] + from[i] * 2 + from[i + 1] + 2) >> 2 }
 }
 
 @overflow(wrap)
@@ -128,13 +127,13 @@ priv fn planar(mut plane: [i16], at: u64, stride: u64, line: [i16], log2: u64) {
     let shift = log2.to_i32() + 1
     let size = n.to_i32()
     for y in 0..n {
-        let row = cut(mut plane, at + y * stride, at + y * stride + n)
+        let to = at + y * stride
         let left = line[CORNER - 1 - y].to_i32()
         let down = y.to_i32() + 1
         let base = down * below + size
         for x in 0..n {
             let k = x.to_i32() + 1
-            row[x] = (((size - k) * left + k * right + (size - down) * above[x].to_i32() + base) >> shift).to_i16()
+            plane[to + x] = (((size - k) * left + k * right + (size - down) * above[x].to_i32() + base) >> shift).to_i16()
         }
     }
 }
@@ -146,8 +145,8 @@ priv fn level(mut plane: [i16], at: u64, stride: u64, line: [i16], log2: u64, ed
     for i in 1..=n { sum += line[CORNER + i].to_i32() + line[CORNER - i].to_i32() }
     let v = (sum >> (log2.to_i32() + 1)).to_i16()
     for y in 0..n {
-        let row = cut(mut plane, at + y * stride, at + y * stride + n)
-        for x in mut row { x = v }
+        let to = at + y * stride
+        for x in 0..n { plane[to + x] = v }
     }
     if !edges { return }
     plane[at] = (line[CORNER - 1] + 2 * v + line[CORNER + 1] + 2) >> 2
@@ -162,20 +161,19 @@ priv fn angular(mut plane: [i16], at: u64, stride: u64, line: [i16], mut spare: 
     let angle = ANGLES[mode - 2]
     let across = mode < 18
     // The line the angle runs along, from the corner on, starts at 32.
-    let main = cut(mut spare, 0, 100)
     let side: [i16; 33] = [0; 33]
     if across {
-        for i in 0..=n * 2 { main[32 + i] = line[CORNER - i] }
+        for i in 0..=n * 2 { spare[32 + i] = line[CORNER - i] }
         for i in 0..=n { side[i] = line[CORNER + i] }
     } else {
-        for i in 0..=n * 2 { main[32 + i] = line[CORNER + i] }
+        for i in 0..=n * 2 { spare[32 + i] = line[CORNER + i] }
         for i in 0..=n { side[i] = line[CORNER - i] }
     }
     if angle < 0 {
         let back = BACK[mode - 11]
         let k: i64 = -1
         while k >= (n.to_i64() * angle) >> 5 {
-            main[(32 + k).to_u64()] = side[((k * back + 128) >> 8).to_u64()]
+            spare[(32 + k).to_u64()] = side[((k * back + 128) >> 8).to_u64()]
             k -= 1
         }
     }
@@ -183,7 +181,7 @@ priv fn angular(mut plane: [i16], at: u64, stride: u64, line: [i16], mut spare: 
         let to = at
         for y in 0..n {
             let along = (y.to_i64() + 1) * angle
-            blend(mut plane[to..to + n], main[(33 + (along >> 5)).to_u64()..], (along & 31).to_i32(), depth)
+            blend(mut plane[to..to + n], spare[(33 + (along >> 5)).to_u64()..], (along & 31).to_i32(), depth)
             to += stride
         }
         if mode == DOWN && edges {
@@ -194,11 +192,11 @@ priv fn angular(mut plane: [i16], at: u64, stride: u64, line: [i16], mut spare: 
     let turned: [i16; 1024] = [0; 1024]
     for x in 0..n {
         let along = (x.to_i64() + 1) * angle
-        blend(mut turned[x * n..x * n + n], main[(33 + (along >> 5)).to_u64()..], (along & 31).to_i32(), depth)
+        blend(mut turned[x * n..x * n + n], spare[(33 + (along >> 5)).to_u64()..], (along & 31).to_i32(), depth)
     }
     for y in 0..n {
-        let row = cut(mut plane, at + y * stride, at + y * stride + n)
-        for x in 0..n { row[x] = turned[((x * n) + y) & 1023] }
+        let to = at + y * stride
+        for x in 0..n { plane[to + x] = turned[((x * n) + y) & 1023] }
     }
     if mode == ACROSS && edges {
         for i in 0..n { plane[at + i] = beside(line[CORNER - 1], line[CORNER + 1 + i], line[CORNER], depth) }
