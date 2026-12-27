@@ -26,6 +26,8 @@ priv struct Step {
     w: f64 = 0.0
     table: Option<Table> = .None
     placed: Option<PlacedTable> = .None
+    /// The table shows page numbers.
+    numbered: bool = false
     /// How far under the text before it a table that was set apart stands.
     down: f64 = 0.0
 }
@@ -86,7 +88,7 @@ priv struct Save {
     split: Vec<u64>
     left: f64
     carry: Vec<Carry>
-    ops: u64, spans: u64, links: u64, lifted: u64, notes: u64, floats: u64, headings: u64, starts: u64
+    ops: u64, spans: u64, links: u64, lifted: u64, notes: u64, notes_left: u64, floats: u64, headings: u64, starts: u64
     section: u64, y: f64, col: u64, top: f64, low: f64, fresh: bool, hard: bool, before: Before, notes_h: f64, hung: u64, line: i64, used: bool, columns_of: u64
 }
 
@@ -120,7 +122,8 @@ pub struct Job {
     priv heads: Vec<Head> = []
     priv margins: Map<str, f64> = Map.new<str, f64>()
     priv stories: Map<str, Vec<Block>> = Map.new<str, Vec<Block>>()
-    priv note_left: Option<NotePart> = .None
+    /// Notes, or the rest of them, that go on the next page.
+    priv note_left: Vec<NotePart> = []
     priv total: u64 = 0
     /// Pages in a section are counted for fields that ask.
     priv counts: Vec<u64> = []
@@ -254,19 +257,16 @@ priv fn has_numbers(p: Paragraph) -> bool {
     false
 }
 
-/// Puts page numbers in their pieces. The format of the field follows a NUL in the piece.
+/// Puts page numbers in their pieces, over those that were there.
 priv fn fill_numbers(p: Paragraph, number: i64, format: str, total: u64, section: u64) -> Paragraph {
     let q = p.clone()
     let moved: Vec<(u32, i64)> = []
     for m in p.marks {
-        let .Number { piece, kind } = m.what else { continue }
+        let .Number { piece, kind, form } = m.what else { continue }
         if piece.to_u64() >= q.text.pieces.len() { continue }
         if q.text.pieces[piece.to_u64()] is .Text { text, style } {
-            let own = ""
-            let at = text.find("\u{0}") ?? text.len()
-            if at < text.len() { own = text[at + 1..].clone() }
             let n = match kind { .Page => number, .Pages => total.to_i64(), .SectionPages => section.to_i64() }
-            let f = field_format(own)
+            let f = NUMBER_FORMS[form.to_u64()].1.clone()
             let shown = written(n, if f.len() > 0 { f } else if kind is .Page { format.clone() } else { "decimal" })
             moved.push((m.at + text.len().to_u32(), shown.len().to_i64() - text.len().to_i64()))
             let look = style.clone()
@@ -279,20 +279,6 @@ priv fn fill_numbers(p: Paragraph, number: i64, format: str, total: u64, section
         q.marks[i].at = std.num.max<i64>(at, 0).to_u32()
     }
     q
-}
-
-/// The number format a field's `\*` switch asks for.
-priv fn field_format(s: str) -> str {
-    if s == "roman" { return "lowerRoman" }
-    if s == "ROMAN" || s == "Roman" { return "upperRoman" }
-    if s == "alphabetic" { return "lowerLetter" }
-    if s == "ALPHABETIC" { return "upperLetter" }
-    if s == "Arabic" || s == "ARABIC" { return "decimal" }
-    if s == "Ordinal" { return "ordinal" }
-    if s == "CardText" { return "cardinalText" }
-    if s == "OrdText" { return "ordinalText" }
-    if s == "ArabicDash" { return "numberInDash" }
-    ""
 }
 
 // ---------- pages ----------
@@ -360,7 +346,8 @@ priv fn open_page(mut j: Job, hard: bool, mut book: layout.Book) needs { layout.
     top = std.f64.min(top, s.h * 0.75)
     let bottom = std.f64.max(s.h - foot, top + 24.0)
     j.sheet = Sheet { body: page.Page { w: s.w, h: s.h }, section: k, number, turn, y: top, top, bottom, low: top, hard, after: move after, filled: !new_section && !first && j.sheet.filled, floats: j.known.clone(), line: if s.lines is .Some(n) { if n.restart is .Page || n.restart is .Section && new_section { 0 } else { j.sheet.line } } else { 0 } }
-    if std.mem.take(mut j.note_left) is .Some(n) { put_note(mut j, n.stack.clone(), n.from, mut book) }
+    let owed = std.mem.take(mut j.note_left)
+    for n in move owed { put_note(mut j, move n.stack, n.from, mut book) }
     j.page_start = .Some(save(j))
     j.band_start = .Some(save(j))
 }
@@ -372,7 +359,7 @@ priv fn save(j: Job) -> Save {
         split: j.split.clone()
         left: j.left
         carry: j.carry.clone()
-        ops: s.body.ops.len(), spans: s.body.spans.len(), links: s.body.links.len(), lifted: s.lifted.len(), notes: s.notes.len(), floats: s.floats.len()
+        ops: s.body.ops.len(), spans: s.body.spans.len(), links: s.body.links.len(), lifted: s.lifted.len(), notes: s.notes.len(), notes_left: j.note_left.len(), floats: s.floats.len()
         headings: j.doc.headings.len(), starts: j.doc.starts.len()
         section: j.section, y: s.y, col: s.col, top: s.top, low: s.low, fresh: s.fresh, hard: s.hard, before: s.before.clone(), notes_h: s.notes_h, hung: s.hung, line: s.line, used: s.used, columns_of: s.section
     }
@@ -389,6 +376,7 @@ priv fn restore(mut j: Job, k: Save) {
     j.sheet.body.links.truncate(k.links)
     j.sheet.lifted.truncate(k.lifted)
     j.sheet.notes.truncate(k.notes)
+    j.note_left.truncate(k.notes_left)
     j.sheet.floats.truncate(k.floats)
     j.doc.headings.truncate(k.headings)
     j.doc.starts.truncate(k.starts)
@@ -473,13 +461,39 @@ priv fn draw_heads(mut j: Job, h: Head, mut book: layout.Book) -> page.Page need
     out
 }
 
+priv fn para_arts(p: Paragraph, mut out: Vec<u32>) {
+    for m in p.marks { if m.what is .Float(id) { out.push(id) } }
+    for x in p.text.pieces { if x is .Space { id, .. } { out.push(id) } }
+}
+
+/// Gives the text boxes among these the number of the page being filled.
+priv fn number_arts(mut j: Job, ids: [u32]) {
+    let (number, total) = (j.sheet.number, j.total)
+    for id in ids {
+        if id.to_u64() >= j.shelf.arts.len() || !shows_number(j.shelf.arts[id.to_u64()].shape, 0) { continue }
+        let format = j.src.sections[j.sheet.section].number_format.clone()
+        let _ = number_shape(mut j.shelf.arts[id.to_u64()].shape, number, format, total, 1, 0)
+    }
+}
+
+priv fn shows_number(s: Shape, depth: u32) -> bool {
+    if depth > 20 { return false }
+    if s.text is .Some(t) {
+        for b in t.blocks {
+            match b {
+                .Para(p) => if has_numbers(p) { return true }
+                .Table(x) => if table_numbers(x) { return true }
+            }
+        }
+    }
+    if s.kind is .Group { parts, .. } { for p in parts { if shows_number(p, depth + 1) { return true } } }
+    false
+}
+
 priv fn list_arts(blocks: [Block], mut out: Vec<u32>) {
     for b in blocks {
         match b {
-            .Para(p) => {
-                for m in p.marks { if m.what is .Float(id) { out.push(id) } }
-                for x in p.text.pieces { if x is .Space { id, .. } { out.push(id) } }
-            }
+            .Para(p) => para_arts(p, mut out)
             .Table(t) => for r in t.rows { for c in r.cells { list_arts(c.blocks, mut out) } }
         }
     }
@@ -578,7 +592,7 @@ priv fn counts_pages(blocks: [Block]) -> bool {
 priv fn close_page(mut j: Job, mut book: layout.Book) needs { layout.FontFiles } {
     let last = j.section
     if !j.sheet.ruled { draw_column_lines(mut j, last) }
-    draw_notes(mut j, mut book)
+    let notes = draw_notes(mut j, mut book)
     let k = j.sheet.section
     let index = j.doc.pages.pages.len()
     j.counts[k] += 1
@@ -613,6 +627,7 @@ priv fn close_page(mut j: Job, mut book: layout.Book) needs { layout.FontFiles }
     order.sort_by { a, b => sheet.lifted[a.to_u64()].order.cmp(sheet.lifted[b.to_u64()].order) }
     for i in order { if sheet.lifted[i.to_u64()].behind { join_page(sheet.lifted[i.to_u64()].page, 0.0, mut out) } }
     join_page(sheet.body, shift, mut out)
+    join_page(notes, 0.0, mut out)
     for i in order { if !sheet.lifted[i.to_u64()].behind { join_page(sheet.lifted[i.to_u64()].page, 0.0, mut out) } }
     if shift > 0.0 {
         for i in 0..j.doc.headings.len() { if j.doc.headings[i].page.to_u64() == index { j.doc.headings[i].y += shift } }
@@ -692,35 +707,47 @@ priv fn note_rule(mut j: Job, mut book: layout.Book) -> f64 needs { layout.FontF
     h
 }
 
-/// Gives a note its place at the foot of the page, as much of it as fits.
+/// Gives a note its place at the foot of the page, as much of it as fits after the notes before it.
 priv fn put_note(mut j: Job, move st: Stack, from: u64, mut book: layout.Book) needs { layout.FontFiles } {
     let rule = if j.sheet.notes.len() == 0 { note_rule(mut j, mut book) } else { 0.0 }
     let room = j.sheet.bottom - j.sheet.notes_h - rule - (if j.sheet.fresh { j.sheet.top + 24.0 } else { j.sheet.y })
     let n = st.strips.len()
     if n == 0 { return }
+    if j.note_left.len() > 0 {
+        j.note_left.push(NotePart { stack: move st, from, to: n })
+        return
+    }
     let y0 = if from == 0 { 0.0 } else { st.strips[from].y }
     let to = from
     while to < n && st.strips[to].y + st.strips[to].h - y0 <= room + 0.01 { to += 1 }
-    if to == from { to += 1 }
+    if to == from {
+        if j.sheet.notes.len() > 0 {
+            j.note_left.push(NotePart { stack: move st, from, to: n })
+            return
+        }
+        to += 1
+    }
     let tall = if to == n { st.h - y0 } else { st.strips[to - 1].y + st.strips[to - 1].h - y0 }
     j.sheet.notes_h += rule + tall
-    if to < n { j.note_left = .Some(NotePart { stack: st.clone(), from: to, to: n }) }
+    if to < n { j.note_left.push(NotePart { stack: st.clone(), from: to, to: n }) }
     j.sheet.notes.push(NotePart { stack: move st, from, to })
 }
 
-priv fn draw_notes(mut j: Job, mut book: layout.Book) needs { layout.FontFiles } {
-    if j.sheet.notes.len() == 0 { return }
+priv fn draw_notes(mut j: Job, mut book: layout.Book) -> page.Page needs { layout.FontFiles } {
+    let out = page.Page { w: j.sheet.body.w, h: j.sheet.body.h }
+    if j.sheet.notes.len() == 0 { return out }
     let c = j.src.sections[j.sheet.section].columns[0]
     let rule = note_rule(mut j, mut book)
     let y = j.sheet.bottom - j.sheet.notes_h
-    fill_rect(c.x, y + rule * 0.55, std.f64.min(NOTE_LINE, c.w), 0.5, BLACK, mut j.sheet.body)
+    fill_rect(c.x, y + rule * 0.55, std.f64.min(NOTE_LINE, c.w), 0.5, BLACK, mut out)
     y += rule
     let notes = std.mem.take(mut j.sheet.notes)
     for n in notes {
-        draw_stack(j.src, j.shelf, n.stack, n.from, n.to, c.x, y, 1, mut book, mut j.sheet.body)
+        draw_stack(j.src, j.shelf, n.stack, n.from, n.to, c.x, y, 1, mut book, mut out)
         let y0 = if n.from == 0 { 0.0 } else { n.stack.strips[n.from].y }
         y += (if n.to == n.stack.strips.len() { n.stack.h } else { n.stack.strips[n.to - 1].y + n.stack.strips[n.to - 1].h }) - y0
     }
+    out
 }
 
 /// The notes a stretch of text refers to, laid out.
@@ -748,7 +775,7 @@ priv fn step(mut j: Job, mut book: layout.Book) needs { layout.FontFiles } {
         if j.trying { return }
         // Text a note still owes gets a page of its own.
         close_page(mut j, mut book)
-        while j.note_left.is_some() && j.doc.pages.pages.len() < MAX_PAGES {
+        while j.note_left.len() > 0 && j.doc.pages.pages.len() < MAX_PAGES {
             open_page(mut j, false, mut book)
             close_page(mut j, mut book)
         }
@@ -889,6 +916,9 @@ priv fn step_para(mut j: Job, i: u64, mut book: layout.Book) needs { layout.Font
         }
     }
     let p = j.items[i].p.clone()
+    let arts: Vec<u32> = []
+    para_arts(p, mut arts)
+    number_arts(mut j, arts)
     let end = text_len(p.text)
     let cut = next_break(p, j.at.breaks)
     let to = if cut is .Some(c) { c.0 } else { end }
@@ -1325,9 +1355,69 @@ priv fn settle_table(mut j: Job, i: u64, mut book: layout.Book) -> bool needs { 
     if j.items[i].placed.is_some() { return true }
     let raw: Option<Table> = std.mem.replace(mut j.items[i].table, .None)
     let .Some(t) = move raw else { return false }
+    let k = j.sheet.section
+    let arts: Vec<u32> = []
+    for r in t.rows { for c in r.cells { list_arts(c.blocks, mut arts) } }
+    j.items[i].numbered = table_numbers(t) || (for a in arts { if shows_number(j.shelf.arts[a.to_u64()].shape, 0) { break true } } else { false })
+    if j.items[i].numbered { t = number_table(t, j.sheet.number, j.src.sections[k].number_format, j.total, 1) }
     let got = place_table(j.src, j.shelf, t, w, false, 1, mut book)
     j.items[i].placed = .Some(move got)
     true
+}
+
+priv fn table_numbers(t: Table) -> bool {
+    for r in t.rows {
+        for c in r.cells {
+            for b in c.blocks {
+                match b {
+                    .Para(p) => if has_numbers(p) { return true }
+                    .Table(x) => if table_numbers(x) { return true }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Gives the rows that can be on this page its number.
+priv fn number_rows(mut j: Job, mut t: PlacedTable, mut book: layout.Book) needs { layout.FontFiles } {
+    let from = j.at.row
+    for c in j.carry { from = std.num.min<u64>(from, c.row) }
+    let room = j.sheet.bottom - j.sheet.top + HINT_OVER
+    let format = j.src.sections[j.sheet.section].number_format.clone()
+    let arts: Vec<u32> = []
+    for r in 0..t.rows.len() {
+        if r >= t.heads && r < from { continue }
+        if room < 0.0 { break }
+        if r > j.at.row || r == j.at.row && j.split.len() == 0 { room -= t.rows[r].h }
+        for k in 0..t.rows[r].cells.len() { number_stack(mut t.rows[r].cells[k].stack, j.sheet.number, format, j.total, mut arts, mut book) }
+    }
+    number_arts(mut j, arts)
+}
+
+priv fn number_stack(mut st: Stack, number: i64, format: str, total: u64, mut arts: Vec<u32>, mut book: layout.Book) needs { layout.FontFiles } {
+    let old = std.mem.take(mut st.items)
+    for x in move old {
+        match move x {
+            .Para { p, lines, joins } => {
+                para_arts(p, mut arts)
+                if has_numbers(p) && st.floats.len() == 0 {
+                    let q = fill_numbers(p, number, format, total, 1)
+                    let l = set_part(q, 0, std.u32.MAX, st.w, [], .None, false, mut book)
+                    // The rows have their heights already.
+                    if l.lines.len() == lines.lines.len() {
+                        st.items.push(.Para { p: move q, lines: move l, joins })
+                        continue
+                    }
+                }
+                st.items.push(.Para { p, lines, joins })
+            }
+            .Table(t) => {
+                for r in 0..t.rows.len() { for k in 0..t.rows[r].cells.len() { number_stack(mut t.rows[r].cells[k].stack, number, format, total, mut arts, mut book) } }
+                st.items.push(.Table(t))
+            }
+        }
+    }
 }
 
 /// The height of a row of which some is on the page before.
@@ -1377,8 +1467,15 @@ priv fn step_table(mut j: Job, i: u64, mut book: layout.Book) needs { layout.Fon
         j.at = Cursor { item: i + 1 }
         return
     }
+    let begins = j.at.row == 0 && j.split.len() == 0
+    let new_page = if j.items[i].placed is .Some(t) { t.new_page } else { false }
+    if begins && new_page && j.sheet.used && !(j.sheet.fresh && j.sheet.col == 0) {
+        next_page(mut j, false, mut book)
+        return
+    }
     let whole: Option<PlacedTable> = std.mem.replace(mut j.items[i].placed, .None)
     let .Some(table) = move whole else { return }
+    if j.items[i].numbered { number_rows(mut j, mut table, mut book) }
     let done = fill_table(mut j, i, table, mut book)
     // The page may have moved on, and with it the place of the item.
     let at = j.at.item
@@ -1398,7 +1495,6 @@ priv fn step_table(mut j: Job, i: u64, mut book: layout.Book) needs { layout.Fon
 priv fn fill_table(mut j: Job, i: u64, t: PlacedTable, mut book: layout.Book) -> bool needs { layout.FontFiles } {
     let c = column(j)
     let n = t.rows.len()
-    if j.at.row == 0 && j.split.len() == 0 && t.new_page && j.sheet.used && !(j.sheet.fresh && j.sheet.col == 0) { return false }
     let y = j.sheet.y + (if j.sheet.fresh { 0.0 } else { j.sheet.before.after })
     if j.at.row == 0 && j.split.len() == 0 { y += std.f64.clamp(j.items[i].down, 0.0, std.f64.max(j.sheet.bottom - y, 0.0)) }
     // A table does not run around things, so it goes below them.
@@ -1515,6 +1611,7 @@ priv fn fill_table(mut j: Job, i: u64, t: PlacedTable, mut book: layout.Book) ->
                     j.left = 0.0
                     split.clear()
                     row += 1
+                    put_late_notes(mut j, own_marks, y, mut book)
                 } else { split = move to }
             } else if forced {
                 parts.push(RowPart { row, h })
@@ -1522,6 +1619,7 @@ priv fn fill_table(mut j: Job, i: u64, t: PlacedTable, mut book: layout.Book) ->
                 row += 1
                 split.clear()
                 j.left = 0.0
+                put_late_notes(mut j, own_marks, y, mut book)
             }
         } else if forced {
             parts.push(RowPart { row, h })
@@ -1529,6 +1627,7 @@ priv fn fill_table(mut j: Job, i: u64, t: PlacedTable, mut book: layout.Book) ->
             row += 1
             split.clear()
             j.left = 0.0
+            put_late_notes(mut j, own_marks, y, mut book)
         }
         full = true
         break
@@ -1563,6 +1662,17 @@ priv fn put_table_note(mut j: Job, move st: Stack, y: f64, mut book: layout.Book
     put_note(mut j, move st, 0, mut book)
     j.sheet.y = was.0
     j.sheet.fresh = was.1
+}
+
+/// The notes of a row that fills the page: they begin under it if there is room, or else on the next.
+priv fn put_late_notes(mut j: Job, marks: [Mark], y: f64, mut book: layout.Book) needs { layout.FontFiles } {
+    if marks.len() == 0 { return }
+    for s in notes_in(mut j, marks, 0, 1, false, mut book) {
+        let n = s.strips.len()
+        if n == 0 { continue }
+        let rule = if j.sheet.notes.len() == 0 { note_rule(mut j, mut book) } else { 0.0 }
+        if y + rule + s.strips[0].y + s.strips[0].h > limit_of(j) { j.note_left.push(NotePart { stack: s.clone(), from: 0, to: n }) } else { put_table_note(mut j, s.clone(), y, mut book) }
+    }
 }
 
 /// Tall cells that go on past the rows on this page show what fits here and leave the rest for the

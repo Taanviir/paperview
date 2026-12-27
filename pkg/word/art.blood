@@ -209,7 +209,7 @@ priv fn draw_picture(s: Shape, own: page.Matrix, image: u32, crop: [f64; 4], alp
     let w = s.w / (1.0 - crop[0] - crop[2])
     let h = s.h / (1.0 - crop[1] - crop[3])
     let m = page.concat(own, page.Matrix { a: w, d: h, e: 0.0 - crop[0] * w, f: 0.0 - crop[1] * h })
-    let shaped = s.outlines.len() > 0 && s.outlines[0].cmds.len() != 5
+    let shaped = s.outlines.len() > 0 && !is_box(s.outlines[0].cmds, s.w, s.h)
     let cut = shaped || crop[0] > 0.0 || crop[1] > 0.0 || crop[2] > 0.0 || crop[3] > 0.0
     if cut {
         out.ops.push(.Save)
@@ -217,6 +217,17 @@ priv fn draw_picture(s: Shape, own: page.Matrix, image: u32, crop: [f64; 4], alp
     }
     out.ops.push(.Image { image, m, alpha })
     if cut { out.ops.push(.Restore) }
+}
+
+priv fn is_box(cmds: [svg.PathCmd], w: f64, h: f64) -> bool {
+    let box = box_path(w, h)
+    if cmds.len() != box.len() { return false }
+    for i in 0..4 {
+        let (x, y) = match cmds[i] { .Move { x, y } | .Line { x, y } => (x, y), _ => return false }
+        let (bx, by) = match box[i] { .Move { x, y } | .Line { x, y } => (x, y), _ => return false }
+        if (x - bx).abs() > 0.01 || (y - by).abs() > 0.01 { return false }
+    }
+    true
 }
 
 /// Text stretched over a box, as in a watermark.
@@ -287,4 +298,14 @@ priv fn draw_text_box(src: Source, shelf: Shelf, box: TextBox, w: f64, h: f64, m
     let t = page.Page { w: bw, h: bh }
     draw_stack(src, shelf, st, 0, st.strips.len(), left, y, depth + 1, mut book, mut t)
     add_page(t, page.concat(page.concat(page.translate(mid.0, mid.1), spin(whole)), page.translate(0.0 - bw / 2.0, 0.0 - bh / 2.0)), mut out)
+}
+
+test "a picture is cut to its shape unless that is its whole box" {
+    let t = Tree {}
+    for want in [("rect", 1u64), ("diamond", 4), ("parallelogram", 4), ("trapezoid", 4), ("triangle", 4)] {
+        let out = page.Page { w: 100.0, h: 100.0 }
+        let s = Shape { w: 40.0, h: 30.0, kind: .Plain, outlines: preset(t, 0, want.0, 40.0, 30.0) }
+        draw_picture(s, page.identity(), 0, [0.0, 0.0, 0.0, 0.0], 1.0, mut out)
+        assert out.ops.len() == want.1
+    }
 }

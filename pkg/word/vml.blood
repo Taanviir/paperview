@@ -220,7 +220,7 @@ priv fn vml_shape(src: Source, story: Story, id: u32, s: Css, w: f64, h: f64, de
         if (t.attr_is(f, "type", "frame") || t.attr_is(f, "type", "tile")) && t.has(f, "id") { out.kind = picture_of(src, rel_by_id(story.rels, t.attr(f, "id")), [0.0, 0.0, 0.0, 0.0], 1.0, mut shelf) }
     }
     if t.attr_on(id, "stroked", true) && t.attr_on(t.child(id, "stroke"), "on", true) { out.stroke = .Some(vml_pen(t, id)) }
-    out.outlines = [Outline { cmds: vml_outline(t, id, kind, w, h), filled: !(t.is(id, "line") || kind == "32" || kind == "20") }]
+    out.outlines = vml_outlines(t, id, kind, w, h)
     let box = t.child(id, "textbox")
     let content = t.child(box, "txbxContent")
     if content != 0 {
@@ -271,10 +271,10 @@ priv const VML_TYPES: [(str, str); 36] = [
     ("87", "leftBrace"), ("88", "rightBrace"), ("109", "flowChartProcess"), ("110", "flowChartDecision"), ("114", "flowChartDocument"), ("116", "flowChartTerminator"), ("185", "bracketPair"), ("186", "bracePair"),
 ]
 
-priv fn vml_outline(t: Tree, id: u32, kind: str, w: f64, h: f64) -> Vec<svg.PathCmd> {
-    if t.is(id, "line") || kind == "32" || kind == "20" { return open_line([(0.0, 0.0), (1.0, 1.0)], w, h) }
-    if t.is(id, "oval") { return ellipse(w, h) }
-    if t.is(id, "roundrect") { return rounded(w, h, std.f64.min(w, h) * vml_share(t.attr(id, "arcsize"), 0.2)) }
+priv fn vml_outlines(t: Tree, id: u32, kind: str, w: f64, h: f64) -> Vec<Outline> {
+    if t.is(id, "line") || kind == "32" || kind == "20" { return [Outline { cmds: open_line([(0.0, 0.0), (1.0, 1.0)], w, h), filled: false }] }
+    if t.is(id, "oval") { return [Outline { cmds: ellipse(w, h) }] }
+    if t.is(id, "roundrect") { return [Outline { cmds: rounded(w, h, std.f64.min(w, h) * vml_share(t.attr(id, "arcsize"), 0.2)) }] }
     if t.is(id, "polyline") {
         let n = t.attr(id, "points").replace(" ", ",").split(",")
         let out: Vec<svg.PathCmd> = []
@@ -285,26 +285,30 @@ priv fn vml_outline(t: Tree, id: u32, kind: str, w: f64, h: f64) -> Vec<svg.Path
             out.push(if i == 0 { .Move { x, y } } else { .Line { x, y } })
             i += 2
         }
-        if out.len() > 1 { return out }
+        if out.len() > 1 { return [Outline { cmds: move out }] }
     }
     let path = t.attr(id, "path")
     if path.len() > 0 && !path.contains("@") {
         let size = vml_point(t.attr(id, "coordsize"))
         let from = vml_point(t.attr(id, "coordorigin"))
         let got = vml_path(path, from, w / (if size.0 > 0.0 { size.0 } else { 1000.0 }), h / (if size.1 > 0.0 { size.1 } else { 1000.0 }))
-        if got.len() > 1 { return got }
+        if got.len() > 0 { return got }
     }
     for row in VML_TYPES {
         if row.0 == kind {
             let got = preset(t, id, row.1, w, h)
-            if got.len() > 0 { return got[0].cmds.clone() }
+            if got.len() > 0 { return [Outline { cmds: got[0].cmds.clone() }] }
         }
     }
-    box_path(w, h)
+    [Outline { cmds: box_path(w, h) }]
 }
 
-/// The path language of VML: letters that take runs of whole numbers.
-priv fn vml_path(s: str, from: (f64, f64), sx: f64, sy: f64) -> Vec<svg.PathCmd> {
+/// The path language of VML: letters that take runs of whole numbers. Each `e` ends a part, and
+/// `nf` or `ns` before it leaves that part without its fill or its line.
+priv fn vml_path(s: str, from: (f64, f64), sx: f64, sy: f64) -> Vec<Outline> {
+    let done: Vec<Outline> = []
+    let (filled, stroked) = (true, true)
+    let second: u8 = ' '
     let out: Vec<svg.PathCmd> = []
     let b: [u8] = s
     let i: u64 = 0
@@ -322,7 +326,8 @@ priv fn vml_path(s: str, from: (f64, f64), sx: f64, sy: f64) -> Vec<svg.PathCmd>
             continue
         }
         if c == ',' {
-            // Two commas in a row leave a zero out.
+            // Zeros may be left out before a comma and after it.
+            if n.len() == 0 { n.push(0.0) }
             if i + 1 < b.len() && (b[i + 1] == ',' || b[i + 1] >= 'a' && b[i + 1] <= 'z') { n.push(0.0) }
             i += 1
             continue
@@ -346,15 +351,47 @@ priv fn vml_path(s: str, from: (f64, f64), sx: f64, sy: f64) -> Vec<svg.PathCmd>
                 k += step
             }
         }
+        // An arc of the ellipse in a box, between the directions of two points: `a` against the clock, `w` with it.
+        if op == 'a' && (second == 'r' || second == 't') || op == 'w' && (second == 'r' || second == 'a') {
+            while k + 8 <= n.len() {
+                let (cx, cy) = ((n[k] + n[k + 2]) / 2.0, (n[k + 1] + n[k + 3]) / 2.0)
+                let (rx, ry) = ((n[k + 2] - n[k]).abs() / 2.0, (n[k + 3] - n[k + 1]).abs() / 2.0)
+                if rx > 0.0 && ry > 0.0 {
+                    let a = std.f64.atan2((n[k + 5] - cy) / ry, (n[k + 4] - cx) / rx)
+                    let z = std.f64.atan2((n[k + 7] - cy) / ry, (n[k + 6] - cx) / rx)
+                    let round = 2.0 * std.f64.PI
+                    let sweep = if op == 'w' { std.f64.rem_euclid(z - a, round) } else { 0.0 - std.f64.rem_euclid(a - z, round) }
+                    let first = (((cx + rx * std.f64.cos(a)) - from.0) * sx, ((cy + ry * std.f64.sin(a)) - from.1) * sy)
+                    out.push(if second == 'r' && k == 0 || out.len() == 0 { .Move { x: first.0, y: first.1 } } else { .Line { x: first.0, y: first.1 } })
+                    add_arc(mut out, (cx - from.0) * sx, (cy - from.1) * sy, rx * sx, ry * sy, a, sweep, false)
+                    at = (cx + rx * std.f64.cos(z), cy + ry * std.f64.sin(z))
+                }
+                k += 8
+            }
+        }
         if op == 'x' && out.len() > 0 { out.push(.Close) }
         n.clear()
+        if op == 'n' {
+            if second == 'f' { filled = false }
+            if second == 's' { stroked = false }
+        }
+        if c == 'e' {
+            let cmds = std.mem.take(mut out)
+            if cmds.len() > 1 { done.push(Outline { cmds: move cmds, filled, stroked }) }
+            filled = true
+            stroked = true
+        }
         if i >= b.len() { break }
         op = c
-        // Two-letter commands are not drawn.
-        if (c == 'a' || c == 'w' || c == 'q' || c == 'h' || c == 'n') && i + 1 < b.len() && b[i + 1] >= 'a' && b[i + 1] <= 'z' { i += 1 }
+        second = ' '
+        if (c == 'a' || c == 'w' || c == 'q' || c == 'h' || c == 'n') && i + 1 < b.len() && b[i + 1] >= 'a' && b[i + 1] <= 'z' {
+            i += 1
+            second = b[i]
+        }
         i += 1
     }
-    out
+    if out.len() > 1 { done.push(Outline { cmds: move out, filled, stroked }) }
+    done
 }
 
 test "VML lengths, styles and paths" {
@@ -363,5 +400,19 @@ test "VML lengths, styles and paths" {
     assert css(c, "margin-left") == "36pt" && css(c, "z-index") == "-1" && css(c, "top") == ""
     assert vml_share("32768f", 1.0) == 0.5 && vml_color("#f00 [3]") == .Some(svg.rgba(255, 0, 0, 255))
     let p = vml_path("m0,0l100,0,100,100xe", (0.0, 0.0), 1.0, 1.0)
-    assert p.len() == 4 && p[3] is .Close
+    assert p.len() == 1 && p[0].cmds.len() == 4 && p[0].cmds[3] is .Close
+    let short = vml_path("m,l100,200e", (0.0, 0.0), 1.0, 1.0)
+    assert short[0].cmds.len() == 2 && short[0].cmds[0] == .Move { x: 0.0, y: 0.0 } && short[0].cmds[1] == .Line { x: 100.0, y: 200.0 }
+    let whole = vml_path("m,l,21600r21600,l21600,xe", (0.0, 0.0), 1.0, 1.0)
+    assert whole[0].cmds.len() == 5 && whole[0].cmds[1] == .Line { x: 0.0, y: 21600.0 } && whole[0].cmds[2] == .Line { x: 21600.0, y: 21600.0 } && whole[0].cmds[3] == .Line { x: 21600.0, y: 0.0 }
+    // A quarter of a circle: its line first, then its fill down to the middle.
+    let arc = vml_path("wr,,200,200,100,,200,100nfewr,,200,200,100,,200,100l100,100nsxe", (0.0, 0.0), 1.0, 1.0)
+    assert arc.len() == 2 && !arc[0].filled && arc[0].stroked && arc[1].filled && !arc[1].stroked
+    assert arc[0].cmds.len() == 2 && arc[1].cmds.len() == 4
+    assert match arc[0].cmds[1] { .Cubic { x, y, .. } => (x - 200.0).abs() < 0.001 && (y - 100.0).abs() < 0.001, _ => false }
+    assert vml_path("ar,,200,200,100,,200,100e", (0.0, 0.0), 1.0, 1.0)[0].cmds.len() == 4
+}
+
+test "a shape can say it has no line or fill with one letter" {
+    assert is_off(b"f") && is_off(b"false") && !is_off(b"t")
 }

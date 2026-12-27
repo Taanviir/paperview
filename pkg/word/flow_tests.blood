@@ -131,3 +131,160 @@ test "what is no Word file says so" {
         assert kinds[0] && kinds[1]
     }
 }
+
+/// The same file with some of its parts changed.
+priv fn with_parts(data: [u8], parts: [(str, str)]) -> Vec<u8> fails { zip.Error } {
+    let z = zip.Archive.from_bytes(data)?
+    for p in parts {
+        let _ = z.remove(p.0)
+        z.put(p.0, p.1, .Stored)?
+    }
+    z.to_bytes()
+}
+
+/// Footnotes whose lines are "alpha0", "alpha1" and so on, by name and number of lines.
+priv fn notes_xml(notes: [(str, u64)]) -> str {
+    let s = "<w:footnotes xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">"
+    for i in 0..notes.len() {
+        s.push("<w:footnote w:id=\"${i + 1}\">")
+        for k in 0..notes[i].1 { s.push(line_p("${notes[i].0}$k", "")) }
+        s.push("</w:footnote>")
+    }
+    s.push("</w:footnotes>")
+    s
+}
+
+priv fn noted_file(body: str, more: str, notes: [(str, u64)]) -> Doc needs { layout.FontFiles } fails { Error, zip.Error } {
+    let b = layout.Book.new(font.Library.new())
+    open(with_parts(file_of(body, more)?, [("word/footnotes.xml", notes_xml(notes))])?, mut b)?
+}
+
+/// Every text on every page, in the order it is drawn.
+priv fn all_text(d: Doc) -> str {
+    let pages: Vec<str> = []
+    for p in d.pages.pages {
+        let out: Vec<str> = []
+        for s in p.spans { out.push(s.text.trim().clone()) }
+        pages.push(std.text.join(out, ","))
+    }
+    std.text.join(pages, "|")
+}
+
+priv fn table_p(cells: str, props: str) -> str { "<w:tbl><w:tblPr>$props</w:tblPr><w:tblGrid><w:gridCol w:w=\"2000\"/></w:tblGrid>$cells</w:tbl>" }
+
+test "text that stands at the bottom of the page leaves the notes at its foot" {
+    provide { layout.FontFiles.None } {
+        let d = noted_file("<w:p><w:r><w:t>text</w:t><w:footnoteReference w:id=\"1\"/></w:r></w:p>", "<w:vAlign w:val=\"bottom\"/>", [("alpha", 1)])?
+        let note: f64 = 0.0
+        let text: f64 = 0.0
+        for s in d.pages.pages[0].spans { if s.text.contains("alpha") { note = s.y } else if s.text.contains("text") { text = s.y } }
+        assert note > 120.0 && note < 141.0 && text > 100.0 && text < note
+    }
+}
+
+test "two long notes of one line both go on on later pages" {
+    provide { layout.FontFiles.None } {
+        let d = noted_file("<w:p><w:r><w:t>text</w:t><w:footnoteReference w:id=\"1\"/><w:footnoteReference w:id=\"2\"/></w:r></w:p>", "", [("alpha", 12), ("beta", 3)])?
+        let all = all_text(d)
+        let last: u64 = 0
+        for w in ["alpha0", "alpha7", "alpha8", "alpha9", "alpha10", "alpha11", "beta0", "beta1", "beta2"] {
+            let at = all.find(w) ?? 0
+            assert at > last
+            last = at
+        }
+    }
+}
+
+test "a page number in a table or a text box of the text is the page's own" {
+    provide { layout.FontFiles.None } {
+        let field = "<w:p><w:fldSimple w:instr=\"PAGE \\* roman \\* MERGEFORMAT\"/></w:p>"
+        let rows = ""
+        for _ in 0..12 { rows.push("<w:tr><w:tc>$field</w:tc></w:tr>") }
+        assert all_text(laid(table_p(rows, ""), "")?) == "i,i,i,i,i,i,i,i,i,i|ii,ii"
+        let box = "<w:p><w:r><w:pict><v:shape xmlns:v=\"urn:schemas-microsoft-com:vml\" type=\"#_x0000_t202\" style=\"width:60pt;height:20pt\"><v:textbox><w:txbxContent>$field</w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>"
+        assert all_text(laid("${many(0, 10)}$box", "")?).ends_with("|ii")
+    }
+}
+
+test "a table asking for a new page gets it from any column" {
+    provide { layout.FontFiles.None } {
+        let row = "<w:tr><w:tc>${line_p("cell", "<w:pageBreakBefore/>")}</w:tc></w:tr>"
+        let d = laid("${many(0, 3)}${table_p(row, "")}${line_p("after", "")}", "<w:cols w:num=\"2\" w:space=\"200\"/>")?
+        assert all_text(d) == "line 0,line 1,line 2|cell,after"
+    }
+}
+
+test "a row whose notes do not fit under it still shows them" {
+    provide { layout.FontFiles.None } {
+        let row = "<w:tr><w:tc><w:p><w:r><w:t>see</w:t><w:footnoteReference w:id=\"1\"/></w:r></w:p></w:tc></w:tr>"
+        let all = all_text(noted_file(table_p(row, ""), "", [("alpha", 12)])?)
+        for i in 0..12 { assert all.contains("alpha$i") }
+        // The row fills the page to its end, so the note begins on the next.
+        let full = "<w:tr><w:tc>${many(0, 9)}<w:p><w:r><w:t>see</w:t><w:footnoteReference w:id=\"1\"/></w:r></w:p></w:tc></w:tr>"
+        assert all_text(noted_file(table_p(full, ""), "", [("alpha", 2)])?).ends_with(",see,1|alpha0,alpha1")
+    }
+}
+
+test "a field whose instruction comes in pieces keeps the blanks between them" {
+    provide { layout.FontFiles.None } {
+        let run = "<w:r><w:instrText>PAGE</w:instrText></w:r><w:r><w:instrText xml:space=\"preserve\"> </w:instrText></w:r><w:r><w:instrText>\\* MERGEFORMAT</w:instrText></w:r>"
+        let d = laid("<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>$run<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>77</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>", "")?
+        assert all_text(d) == "1"
+    }
+}
+
+/// The words a chart shows, from its plot area.
+priv fn chart_words(area: str) -> str fails { Error, zip.Error } {
+    let kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    let data = with_parts(file_of("", "")?, [
+        ("word/_rels/document.xml.rels", "<Relationships><Relationship Id=\"c\" Type=\"$kind/chart\" Target=\"chart1.xml\"/></Relationships>"),
+        ("word/chart1.xml", "<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"><c:chart><c:plotArea>$area</c:plotArea></c:chart></c:chartSpace>"),
+    ])?
+    let src = open_source(data)?
+    let out: Vec<str> = []
+    if read_chart(src, src.main, "c", 400.0, 200.0) is .Group { parts, .. } {
+        for p in parts { if p.shape_words() is .Some(w) { out.push(w) } }
+    }
+    std.text.join(out, ",")
+}
+
+priv fn Shape.shape_words(s: Shape) -> Option<str> {
+    let out = ""
+    let .Some(box) = s.text else { return .None }
+    for b in box.blocks { if b is .Para(p) { for x in p.text.pieces { if x is .Text { text, .. } { out.push(text) } } } }
+    .Some(out)
+}
+
+priv fn points(tag: str, format: str, values: [str]) -> str {
+    let s = "<c:$tag><c:numRef><c:numCache><c:formatCode>$format</c:formatCode>"
+    for i in 0..values.len() { s.push("<c:pt idx=\"$i\"><c:v>${values[i]}</c:v></c:pt>") }
+    s.push("</c:numCache></c:numRef></c:$tag>")
+    s
+}
+
+test "chart categories that are dates read as dates" {
+    let values = points("val", "General", ["1", "2"])
+    let first = chart_words("<c:barChart><c:ser>${points("cat", "m/d/yyyy", ["44197", "44228"])}$values</c:ser></c:barChart>")?
+    assert first.contains("1/1/2021") && first.contains("2/1/2021") && !first.contains("44197")
+    let own = chart_words("<c:lineChart><c:ser>${points("cat", "m/d/yyyy", ["44197", "44228"])}$values</c:ser></c:lineChart><c:dateAx><c:numFmt formatCode=\"[$$-409]mmm\\-yy;@\" sourceLinked=\"0\"/></c:dateAx>")?
+    assert own.contains("Jan-21") && own.contains("Feb-21")
+    let plain = chart_words("<c:barChart><c:ser>${points("cat", "General", ["2019", "2020"])}$values</c:ser></c:barChart>")?
+    assert plain.contains("2019") && plain.contains("2020")
+}
+
+test "a scatter chart's upright scale comes from its upright axis" {
+    let axis = "<c:valAx><c:scaling><c:max val=\"10\"/><c:min val=\"0\"/></c:scaling><c:axPos val=\"b\"/><c:numFmt formatCode=\"0%\"/></c:valAx><c:valAx><c:scaling/><c:axPos val=\"l\"/><c:numFmt formatCode=\"General\"/></c:valAx>"
+    let words = chart_words("<c:scatterChart><c:ser>${points("xVal", "General", ["1", "9"])}${points("yVal", "General", ["100", "500"])}</c:ser></c:scatterChart>$axis")?
+    assert words == "0,200,400,600"
+}
+
+test "a compressed metafile is unpacked and drawn" {
+    provide { layout.FontFiles.None } {
+        let data = with_parts(file_of("", "")?, [("word/x.txt", "")])?
+        let z = zip.Archive.from_bytes(data)?
+        z.put("word/media/a.wmz", std.compress.gzip.compress(tiny_wmf()), .Stored)?
+        let src = open_source(z.to_bytes())?
+        let shelf = Shelf {}
+        assert picture_of(src, "word/media/a.wmz", [0.0, 0.0, 0.0, 0.0], 1.0, mut shelf) is .Group { .. }
+    }
+}

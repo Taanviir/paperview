@@ -75,8 +75,8 @@ priv fn put_outline(mut p: Player, cmds: Vec<svg.PathCmd>, filled: bool, stroked
     if cmds.len() == 0 { return }
     let m = matrix_of(p)
     let q = moved(cmds, m)
-    if p.path is .Some(old) {
-        let all = old.clone()
+    let kept: Option<Vec<svg.PathCmd>> = std.mem.replace(mut p.path, .None)
+    if move kept is .Some(all) {
         if all.len() + q.len() < 2_000_000 { for c in q { all.push(c) } }
         p.path = .Some(move all)
         return
@@ -144,8 +144,9 @@ priv fn arc_in(l: f64, t: f64, r: f64, b: f64, x1: f64, y1: f64, x2: f64, y2: f6
     out
 }
 
-/// A device-independent bitmap: put behind the header a BMP file starts with, it is one.
-priv fn draw_dib(mut p: Player, mut shelf: Shelf, head: [u8], bits: [u8], x: f64, y: f64, w: f64, h: f64) {
+/// A device-independent bitmap: put behind the header a BMP file starts with, it is one. `rop` tells
+/// masks, which only darken, and pictures laid over them, whose black changes nothing.
+priv fn draw_dib(mut p: Player, mut shelf: Shelf, head: [u8], bits: [u8], rop: u32, x: f64, y: f64, w: f64, h: f64) {
     if head.len() < 12 || w == 0.0 || h == 0.0 { return }
     let file = std.bytes.Bytes.with_capacity(head.len() + bits.len() + 14)
     file.push_str("BM")
@@ -155,8 +156,23 @@ priv fn draw_dib(mut p: Player, mut shelf: Shelf, head: [u8], bits: [u8], x: f64
     file.push_bytes(head)
     file.push_bytes(bits)
     let .Some(image) = add_image(file, mut shelf) else { return }
+    let mask = rop == 0x0088_00C6
+    if mask || rop == 0x00EE_0086 || rop == 0x0066_0046 { clear_ground(mut shelf.images[image.to_u64()].rgba, mask) }
     let m = page.concat(matrix_of(p), page.Matrix { a: w, d: h, e: x, f: y })
     p.out.ops.push(.Image { image, m, alpha: 1.0 })
+}
+
+/// Makes a mask black where it darkens, or a picture clear where it is black.
+priv fn clear_ground(mut rgba: Vec<u8>, mask: bool) {
+    let i: u64 = 0
+    while i + 4 <= rgba.len() {
+        let light = (rgba[i].to_u32() * 54 + rgba[i + 1].to_u32() * 183 + rgba[i + 2].to_u32() * 19) >> 8
+        if mask {
+            for k in 0..3 { rgba[i + k] = 0 }
+            rgba[i + 3] = (255 - light).to_u8()
+        } else if light == 0 { rgba[i + 3] = 0 }
+        i += 4
+    }
 }
 
 /// How long the header, masks and colours of a DIB are.
@@ -239,12 +255,20 @@ priv fn finish_player(mut p: Player, w: f64, h: f64) -> Option<ShapeKind> {
 }
 
 priv fn read_metafile(raw: Vec<u8>, mut shelf: Shelf) -> Option<ShapeKind> {
-    let b = if raw.len() > 2 && raw[0] == 0x1F && raw[1] == 0x8B { return .None } else { raw.view_of() }
+    if raw.len() > 2 && raw[0] == 0x1F && raw[1] == 0x8B {
+        let plain = (try std.compress.gzip.decompress(raw, MAX_UNPACKED)).ok() ?? []
+        return play_metafile(plain, mut shelf)
+    }
+    play_metafile(raw, mut shelf)
+}
+
+priv fn play_metafile(b: [u8], mut shelf: Shelf) -> Option<ShapeKind> {
     if u32_of(b, 0) == 1 && u32_of(b, 40) == 0x464D4520 { return play_emf(b, mut shelf) }
     play_wmf(b, mut shelf)
 }
 
 priv const MAX_RECORDS: u64 = 1_000_000
+priv const MAX_UNPACKED: u64 = 67_108_864
 
 priv fn play_emf(b: [u8], mut shelf: Shelf) -> Option<ShapeKind> {
     let frame = Rect { x: i32_of(b, 24), y: i32_of(b, 28), w: i32_of(b, 32) - i32_of(b, 24), h: i32_of(b, 36) - i32_of(b, 28) }
@@ -347,12 +371,12 @@ priv fn emf_record(mut p: Player, r: [u8], kind: u32, mut shelf: Shelf) {
         40 => keep_tool(mut p, u32_of(r, 8), .None)
         42 => {
             let (x0, y0, x1, y1) = (i32_of(r, 8), i32_of(r, 12), i32_of(r, 16), i32_of(r, 20))
-            put_outline(mut p, moved(ellipse(x1 - x0, y1 - y0), page.translate(x0, y0)), true, true)
+            put_outline(mut p, moved(ellipse((x1 - x0).abs(), (y1 - y0).abs()), page.translate(std.f64.min(x0, x1), std.f64.min(y0, y1))), true, true)
         }
         43 => put_outline(mut p, box_of(i32_of(r, 8), i32_of(r, 12), i32_of(r, 16), i32_of(r, 20)), true, true)
         44 => {
             let (x0, y0, x1, y1) = (i32_of(r, 8), i32_of(r, 12), i32_of(r, 16), i32_of(r, 20))
-            put_outline(mut p, moved(rounded(x1 - x0, y1 - y0, i32_of(r, 24).abs() / 2.0), page.translate(x0, y0)), true, true)
+            put_outline(mut p, moved(rounded((x1 - x0).abs(), (y1 - y0).abs(), i32_of(r, 24).abs() / 2.0), page.translate(std.f64.min(x0, x1), std.f64.min(y0, y1))), true, true)
         }
         45 | 46 | 47 => put_outline(mut p, arc_in(i32_of(r, 8), i32_of(r, 12), i32_of(r, 16), i32_of(r, 20), i32_of(r, 24), i32_of(r, 28), i32_of(r, 32), i32_of(r, 36), kind - 45), kind > 45, true)
         54 => {
@@ -362,10 +386,12 @@ priv fn emf_record(mut p: Player, r: [u8], kind: u32, mut shelf: Shelf) {
             go_on(mut p, [.Move { x: from.0, y: from.1 }, .Line { x: to.0, y: to.1 }])
         }
         59 => { p.path = .Some([]) }
-        61 => if p.path is .Some(q) {
-            let all = q.clone()
-            if all.len() > 0 { all.push(.Close) }
-            p.path = .Some(move all)
+        61 => {
+            let q: Option<Vec<svg.PathCmd>> = std.mem.replace(mut p.path, .None)
+            if move q is .Some(cmds) {
+                if cmds.len() > 0 { cmds.push(.Close) }
+                p.path = .Some(move cmds)
+            }
         }
         62 | 63 | 64 => {
             let q: Option<Vec<svg.PathCmd>> = std.mem.replace(mut p.path, .None)
@@ -381,10 +407,10 @@ priv fn emf_record(mut p: Player, r: [u8], kind: u32, mut shelf: Shelf) {
             if head == 0 {
                 // Without a picture it is a rectangle in the brush's colour.
                 if u32_of(r, 40) == 0x00F0_0021 { put_outline(mut p, box_of(x, y, x + w, y + h), true, false) }
-            } else { emf_bits(mut p, mut shelf, r, head, u32_of(r, 88).to_u64(), u32_of(r, 92).to_u64(), u32_of(r, 96).to_u64(), x, y, w, h) }
+            } else { emf_bits(mut p, mut shelf, r, head, u32_of(r, 88).to_u64(), u32_of(r, 92).to_u64(), u32_of(r, 96).to_u64(), u32_of(r, 40), x, y, w, h) }
         }
-        80 => emf_bits(mut p, mut shelf, r, u32_of(r, 48).to_u64(), u32_of(r, 52).to_u64(), u32_of(r, 56).to_u64(), u32_of(r, 60).to_u64(), i32_of(r, 24), i32_of(r, 28), i32_of(r, 40), i32_of(r, 44))
-        81 => emf_bits(mut p, mut shelf, r, u32_of(r, 48).to_u64(), u32_of(r, 52).to_u64(), u32_of(r, 56).to_u64(), u32_of(r, 60).to_u64(), i32_of(r, 24), i32_of(r, 28), i32_of(r, 72), i32_of(r, 76))
+        80 => emf_bits(mut p, mut shelf, r, u32_of(r, 48).to_u64(), u32_of(r, 52).to_u64(), u32_of(r, 56).to_u64(), u32_of(r, 60).to_u64(), 0, i32_of(r, 24), i32_of(r, 28), i32_of(r, 40), i32_of(r, 44))
+        81 => emf_bits(mut p, mut shelf, r, u32_of(r, 48).to_u64(), u32_of(r, 52).to_u64(), u32_of(r, 56).to_u64(), u32_of(r, 60).to_u64(), u32_of(r, 68), i32_of(r, 24), i32_of(r, 28), i32_of(r, 72), i32_of(r, 76))
         83 | 84 => {
             let n = std.num.min<u64>(u32_of(r, 44).to_u64(), 10_000)
             let off = u32_of(r, 48).to_u64()
@@ -408,9 +434,9 @@ priv fn go_on(mut p: Player, cmds: Vec<svg.PathCmd>) {
 
 priv fn world_of(r: [u8], at: u64) -> page.Matrix { page.Matrix { a: f32_of(r, at), b: f32_of(r, at + 4), c: f32_of(r, at + 8), d: f32_of(r, at + 12), e: f32_of(r, at + 16), f: f32_of(r, at + 20) } }
 
-priv fn emf_bits(mut p: Player, mut shelf: Shelf, r: [u8], head: u64, head_len: u64, bits: u64, bits_len: u64, x: f64, y: f64, w: f64, h: f64) {
+priv fn emf_bits(mut p: Player, mut shelf: Shelf, r: [u8], head: u64, head_len: u64, bits: u64, bits_len: u64, rop: u32, x: f64, y: f64, w: f64, h: f64) {
     if head > r.len() || head_len > r.len() - head || bits > r.len() || bits_len > r.len() - bits { return }
-    draw_dib(mut p, mut shelf, r[head..head + head_len], r[bits..bits + bits_len], x, y, w, h)
+    draw_dib(mut p, mut shelf, r[head..head + head_len], r[bits..bits + bits_len], rop, x, y, w, h)
 }
 
 priv fn keep_tool(mut p: Player, id: u32, move t: Tool) {
@@ -516,11 +542,11 @@ priv fn wmf_record(mut p: Player, r: [u8], kind: u32, mut shelf: Shelf) {
         0x041B => put_outline(mut p, box_of(i16_of(r, 6), i16_of(r, 4), i16_of(r, 2), i16_of(r, 0)), true, true)
         0x0418 => {
             let (x0, y0, x1, y1) = (i16_of(r, 6), i16_of(r, 4), i16_of(r, 2), i16_of(r, 0))
-            put_outline(mut p, moved(ellipse(x1 - x0, y1 - y0), page.translate(x0, y0)), true, true)
+            put_outline(mut p, moved(ellipse((x1 - x0).abs(), (y1 - y0).abs()), page.translate(std.f64.min(x0, x1), std.f64.min(y0, y1))), true, true)
         }
         0x061C => {
             let (x0, y0, x1, y1) = (i16_of(r, 10), i16_of(r, 8), i16_of(r, 6), i16_of(r, 4))
-            put_outline(mut p, moved(rounded(x1 - x0, y1 - y0, i16_of(r, 2).abs() / 2.0), page.translate(x0, y0)), true, true)
+            put_outline(mut p, moved(rounded((x1 - x0).abs(), (y1 - y0).abs(), i16_of(r, 2).abs() / 2.0), page.translate(std.f64.min(x0, x1), std.f64.min(y0, y1))), true, true)
         }
         0x0817 | 0x0830 | 0x081A => put_outline(mut p, arc_in(i16_of(r, 14), i16_of(r, 12), i16_of(r, 10), i16_of(r, 8), i16_of(r, 6), i16_of(r, 4), i16_of(r, 2), i16_of(r, 0), if kind == 0x0817 { 0 } else if kind == 0x0830 { 1 } else { 2 }), kind != 0x0817, true)
         0x02FA => new_tool(mut p, .Pen { width: i16_of(r, 2).abs(), color: gdi_color(u32_of(r, 6)), style: u16_of(r, 0) })
@@ -555,13 +581,13 @@ priv fn wmf_record(mut p: Player, r: [u8], kind: u32, mut shelf: Shelf) {
             let head = dib_head(r, at)
             if head > r.len() - at { return }
             let (h, w, y, x) = if kind == 0x0940 { (i16_of(r, 8), i16_of(r, 10), i16_of(r, 12), i16_of(r, 14)) } else { (i16_of(r, at - 8), i16_of(r, at - 6), i16_of(r, at - 4), i16_of(r, at - 2)) }
-            draw_dib(mut p, mut shelf, r[at..at + head], r[at + head..], x, y, w, h)
+            draw_dib(mut p, mut shelf, r[at..at + head], r[at + head..], u32_of(r, 0), x, y, w, h)
         }
         _ => {}
     }
 }
 
-test "a small WMF draws its rectangle and its text" {
+priv fn tiny_wmf() -> Vec<u8> {
     let b = std.bytes.Bytes.new()
     b.push_u32_le(0x9AC6_CDD7)
     for v in [0u16, 0, 0, 1440, 720, 1440, 0, 0, 0] { b.push_u16_le(v) }
@@ -572,10 +598,61 @@ test "a small WMF draws its rectangle and its text" {
     for v in [7u16, 0, 0x041B, 720, 1440, 0, 0] { b.push_u16_le(v) }
     for v in [7u16, 0, 0x0521, 2, 0x6948, 100, 200] { b.push_u16_le(v) }
     for v in [3u16, 0, 0] { b.push_u16_le(v) }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "a small WMF draws its rectangle and its text" {
     let shelf = Shelf {}
-    let got = read_metafile(std.bytes.Bytes.into_vec(move b), mut shelf)
+    let got = read_metafile(tiny_wmf(), mut shelf)
     let sound = false
     if got is .Some(.Group { parts, w, h }) { sound = parts.len() == 2 && w == 72.0 && h == 36.0 }
     assert sound
     assert read_metafile([1, 2, 3], mut shelf).is_none()
+}
+
+test "rounded shapes are drawn whichever corner of their box comes first" {
+    let shelf = Shelf {}
+    for kind in [42u32, 44] {
+        let p = Player { pose: fresh_pose() }
+        let r = std.bytes.Bytes.new()
+        for v in [kind, 32, 0, 100, 200, 0, 20, 20] { r.push_u32_le(v) }
+        emf_record(mut p, r, kind, mut shelf)
+        assert p.out.ops.len() == 2
+    }
+    for kind in [0x0418u32, 0x061C] {
+        let p = Player { pose: fresh_pose() }
+        let r = std.bytes.Bytes.new()
+        if kind == 0x061C { for v in [20u16, 20] { r.push_u16_le(v) } }
+        for v in [0u16, 200, 100, 0] { r.push_u16_le(v) }
+        wmf_record(mut p, r, kind, mut shelf)
+        assert p.out.ops.len() == 2
+    }
+}
+
+test "a path of very many lines is kept without copying it each time" {
+    let shelf = Shelf {}
+    let p = Player { pose: fresh_pose(), path: .Some([]) }
+    let r = std.bytes.Bytes.new()
+    for v in [54u32, 16, 5, 5] { r.push_u32_le(v) }
+    let end = std.bytes.Bytes.new()
+    for v in [61u32, 8] { end.push_u32_le(v) }
+    for i in 0..200_000 { if i % 2 == 0 { emf_record(mut p, r, 54, mut shelf) } else { emf_record(mut p, end, 61, mut shelf) } }
+    let n = if p.path is .Some(q) { q.len() } else { 0 }
+    assert n == 300_000
+}
+
+test "a mask and the picture over it leave the ground around them clear" {
+    let shelf = Shelf {}
+    let p = Player { pose: fresh_pose() }
+    // Two dots, the mask black then white, the picture red then black.
+    for pass in [(0x0088_00C6u32, [0u8, 0, 0, 255, 255, 255, 0, 0]), (0x00EE_0086u32, [0u8, 0, 255, 0, 0, 0, 0, 0])] {
+        let r = std.bytes.Bytes.new()
+        for v in [81u32, 128, 0, 0, 0, 0, 0, 0, 0, 0, 2, 1, 80, 40, 120, 8, 0, pass.0, 2, 1] { r.push_u32_le(v) }
+        for v in [40u32, 2, 1, 0x18_0001, 0, 8, 0, 0, 0, 0] { r.push_u32_le(v) }
+        r.push_bytes(pass.1)
+        emf_record(mut p, r, 81, mut shelf)
+    }
+    assert shelf.images.len() == 2
+    assert shelf.images[0].rgba[3] == 255 && shelf.images[0].rgba[7] == 0
+    assert shelf.images[1].rgba[0] == 255 && shelf.images[1].rgba[3] == 255 && shelf.images[1].rgba[7] == 0
 }

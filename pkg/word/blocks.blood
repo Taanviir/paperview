@@ -14,7 +14,7 @@ pub enum What {
     /// A picture or shape that floats: an index into `Shelf.arts`.
     Float(u32)
     /// Text that depends on the page: which piece, which number, and its format.
-    Number { piece: u32, kind: Counted }
+    Number { piece: u32, kind: Counted, form: u32 }
     Bookmark(u32)
 }
 
@@ -273,7 +273,7 @@ priv fn joined(a: Paragraph, move b: Paragraph) -> Paragraph {
     out.text.pieces = move pieces
     let marks = a.marks.clone()
     for m in out.marks {
-        let what = match m.what { .Number { piece, kind } => What.Number { piece: piece + count, kind }, _ => m.what }
+        let what = match m.what { .Number { piece, kind, form } => What.Number { piece: piece + count, kind, form }, _ => m.what }
         marks.push(Mark { at: m.at + had.to_u32(), what })
     }
     out.marks = move marks
@@ -487,6 +487,9 @@ priv fn words_of(code: str) -> Vec<str> {
     out
 }
 
+/// What can follow a field's `\*` switch, and the number format it asks for. The first is none.
+priv const NUMBER_FORMS: [(str, str); 12] = [("", ""), ("roman", "lowerRoman"), ("ROMAN", "upperRoman"), ("Roman", "upperRoman"), ("alphabetic", "lowerLetter"), ("ALPHABETIC", "upperLetter"), ("Arabic", "decimal"), ("ARABIC", "decimal"), ("Ordinal", "ordinal"), ("CardText", "cardinalText"), ("OrdText", "ordinalText"), ("ArabicDash", "numberInDash")]
+
 /// What a field's instruction asks for, once it is complete.
 priv fn begin_result(src: Source, t: Tree, rpr: u32, mut f: Field, mut b: Builder) {
     f.in_result = true
@@ -499,11 +502,10 @@ priv fn begin_result(src: Source, t: Tree, rpr: u32, mut f: Field, mut b: Builde
         if muted(b) { return }
         use_look(src, t, rpr, mut b)
         let look = f.look.clone() ?? b.last_look.clone()
-        b.mark(.Number { piece: b.para.pieces.len().to_u32(), kind: k })
-        let text = "1"
-        for i in 1..w.len() { if w[i] == "\\*" && i + 1 < w.len() { text = "1\u{0}${w[i + 1]}" } }
-        // The format rides along until the number is known.
-        b.para.pieces.push(.Text { text: move text, style: move look })
+        let form: u32 = 0
+        for i in 1..w.len() { if w[i] == "\\*" && i + 1 < w.len() { for f in 0..NUMBER_FORMS.len() { if NUMBER_FORMS[f].0 == w[i + 1] { form = f.to_u32() } } } }
+        b.mark(.Number { piece: b.para.pieces.len().to_u32(), kind: k, form })
+        b.para.pieces.push(.Text { text: "1", style: move look })
         b.len += piece_len(b.para.pieces[b.para.pieces.len() - 1])
         b.joins = false
         return
@@ -692,7 +694,7 @@ priv fn read_run_content(src: Source, story: Story, id: u32, depth: u32, mut she
             }
         } else if t.is(c, "pgNum") {
             if !quiet {
-                b.mark(.Number { piece: b.para.pieces.len().to_u32(), kind: .Page })
+                b.mark(.Number { piece: b.para.pieces.len().to_u32(), kind: .Page, form: 0 })
                 b.add("1", b.last_look.clone())
                 fresh = true
             }
