@@ -72,7 +72,7 @@ async function mailBody({ html, text, attachments }, urls) {
   }
   for (const img of clean.querySelectorAll('img')) {
     img.removeAttribute('srcset');
-    const src = img.getAttribute('src') || '', inIt = /^cid:/i.test(src) && attachments.find((a) => a.id && [src.slice(4), decodeURIComponent(src.slice(4).replace(/%(?![\da-f]{2})/gi, '%25'))].includes(a.id));
+    const src = img.getAttribute('src') || '', inIt = /^cid:/i.test(src) && attachments.find((a) => a.id && [src.slice(4), plainAddress(src.slice(4))].includes(a.id));
     if (inIt) {
       inIt.shown = true;
       urls.push(img.src = URL.createObjectURL(new Blob([inIt.data], { type: inIt.type.startsWith('image/') ? inIt.type : '' })));

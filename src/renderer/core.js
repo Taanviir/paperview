@@ -124,6 +124,11 @@ async function writeCopy(work) {
   return state.data === data;
 }
 
+// Text as it was before it went into an address. Not all that files hold can be turned back.
+function plainAddress(s) {
+  try { return decodeURIComponent(s); } catch { return s; }
+}
+
 function setDocLoaded(loaded) {
   $('empty').hidden = loaded;
   const playing = Boolean(state.view?.media);

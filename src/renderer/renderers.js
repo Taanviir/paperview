@@ -388,7 +388,8 @@ let markdownIt;
 async function renderText(bytes, host, path) {
   if (FileTypes.looksBinary(bytes)) return renderCannotShow(host, path);
   const max = FileTypes.showLimit(path);
-  let text = decodeText(bytes.subarray(0, max));
+  // The page's own parser makes one letter of \r\n, which would put places after it off by one each.
+  let text = decodeText(bytes.subarray(0, max)).replace(/\r\n?/g, '\n');
   const laid = extOf(path) === 'json' && JsonLayout.layout(text);
   if (laid) text = laid;
   const page = document.createElement('div');
@@ -597,7 +598,7 @@ function textInBlocks(pre, text, ext, { ready = null, made = () => {}, rowHeight
   };
   const notes = {
     ready: coloured,
-    lines: () => lines.map((l) => l.replace(/\r$/, '')),
+    lines: () => lines,
     boxOf,
     // The lines a selection is in.
     linesOf(range) {
@@ -969,7 +970,7 @@ async function diagrams(page) {
 // A link or picture path from a Markdown file, as a path on disk. Links are written with /
 // and %20; the file's folder may be a Windows one.
 function joinPath(dir, rel) {
-  const p = decodeURIComponent(rel).replaceAll('/', SEP);
+  const p = plainAddress(rel).replaceAll('/', SEP);
   if (onLinux ? p.startsWith('/') : /^[a-z]:|^\\\\/i.test(p)) return p;
   const parts = trimSep(dir).split(SEP);
   for (const part of p.split(SEP)) {

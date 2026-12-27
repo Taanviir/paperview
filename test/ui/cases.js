@@ -1497,6 +1497,29 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       fs.unlinkSync(file);
     },
 
+    'code with Windows line endings has its numbers and marks on the right lines': async () => {
+      const file = path.join(docs, 'windows.js');
+      fs.writeFileSync(file, Array.from({ length: 100 }, (_, i) => `const n${i + 1} = ${i + 1};`).join('\r\n') + '\r\n');
+      await main.js(`localStorage.setItem('wrapCode', 'yes'), openPath(${JSON.stringify(file)})`);
+      await showing('windows.js');
+      const block = "document.querySelector('#doc .text-block')";
+      await main.until(`${block}.rowTops && ${block}.querySelector('span')`, 'numbers on coloured, wrapped code');
+      assert.deepEqual((await main.js(`${block}.dataset.n`)).trimEnd().split('\n'), Array.from({ length: 100 }, (_, i) => String(i + 1)));
+      await main.js("localStorage.setItem('wrapCode', 'no')");
+      await open('notes.txt');
+      fs.unlinkSync(file);
+    },
+
+    'a Markdown file opens whatever its links say': async () => {
+      const file = path.join(docs, 'old links.md');
+      fs.writeFileSync(file, '# Old links\n\n[menu](caf%E9.md) ![photo](na%EFve.png)\n');
+      await main.js(`openPath(${JSON.stringify(file)})`);
+      await showing('old links.md');
+      await says('menu');
+      await open('notes.txt');
+      fs.unlinkSync(file);
+    },
+
     'a copy is of the file it was asked for, as it was then': async () => {
       const { dialog } = require('electron'), ask = dialog.showSaveDialog, target = path.join(docs, 'exported.pdf');
       await open('report.docx');

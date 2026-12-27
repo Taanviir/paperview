@@ -195,7 +195,7 @@ document.addEventListener('click', (e) => {
   e.preventDefault();
   const href = a.getAttribute('href');
   if (href.startsWith('#')) {
-    const id = decodeURIComponent(href.slice(1));
+    const id = plainAddress(href.slice(1));
     const to = docEl.querySelector(`[id="${CSS.escape(id)}"], [name="${CSS.escape(id)}"]`);
     if (to) viewer.scrollTop += to.getBoundingClientRect().top - viewer.getBoundingClientRect().top - 16;
   } else if (a.dataset.local) openAny(a.dataset.local);
