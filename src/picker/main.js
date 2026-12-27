@@ -33,7 +33,7 @@ function setupPicker({ isDoc, recent, pinned, pick }) {
   // Folders to find by name: those known now. The panel hears when a new reading differs.
   handle('picker-folders', async () => {
     const now = await knownFolders(path.join(app.getPath('userData'), 'folders.json'));
-    readFolders(() => folderRoots(recent())).then((changed) => changed && view?.webContents.send('picker-folders-changed')).catch(() => {});
+    readFolders(() => folderRoots(recent())).then((changed) => changed && view?.webContents.send('picker-folders-changed'));
     return now;
   });
   // The folders and files in dir, or null if it can't be read.

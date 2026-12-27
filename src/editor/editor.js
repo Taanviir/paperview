@@ -98,7 +98,6 @@ function backUp() {
 }
 
 function edited() {
-  if (!shown) return;
   markDirty(shown);
   sendText(300);
   backupTimer ||= setTimeout(backUp, 1000);
@@ -212,8 +211,7 @@ function replaceText(path, text) {
   const insert = state.toText(text);
   const at = Math.min(state.selection.main.head, insert.length);
   files.get(path).saved = insert;
-  apply(path, { changes: { from: 0, to: state.doc.length, insert }, selection: { anchor: at }, annotations: CM.Transaction.addToHistory.of(true) });
-  files.get(path).saved = stateOf(path).doc;
+  apply(path, { changes: { from: 0, to: state.doc.length, insert }, selection: { anchor: at } });
   markDirty(path);
 }
 

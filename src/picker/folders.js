@@ -34,9 +34,9 @@ function readFolders(roots) {
       }, { max: Math.max(0, MAX_FOLDERS - found.size), atOnce: 3 });
     }
     known.at = Date.now();
-    const changed = JSON.stringify([...found].sort()) !== JSON.stringify(known.folders);
-    known.folders = [...found].sort();
-    if (changed && known.file) await fs.writeFile(known.file, JSON.stringify(known.folders)).catch(() => {});
+    const folders = [...found].sort(), changed = JSON.stringify(folders) !== JSON.stringify(known.folders);
+    known.folders = folders;
+    if (changed) await fs.writeFile(known.file, JSON.stringify(known.folders)).catch(() => {});
     return changed;
   })().finally(() => (known.reading = null));
   return known.reading;

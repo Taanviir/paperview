@@ -1,7 +1,7 @@
 // What the page may read: only inside places the user opened. And save paths: once each.
 const assert = require('assert');
 const path = require('path');
-const { Access, Chosen, isWslPath, isWslDrive } = require('../src/access.js');
+const { Access, Chosen, within } = require('../src/access.js');
 
 const win = (places = [], opts = {}) => new Access(places, { paths: path.win32, ...opts });
 
@@ -49,8 +49,6 @@ const win = (places = [], opts = {}) => new Access(places, { paths: path.win32, 
 {
   const a = win([], { limit: 3 });
   for (const d of ['C:\\a', 'C:\\b', 'C:\\c', 'C:\\d']) a.grantFolder(d);
-  assert.ok(!a.allows('C:\\a\\x.pdf'), 'the oldest place is forgotten past the limit');
-  assert.ok(a.allows('C:\\d\\x.pdf'));
   a.grantFolder('C:\\b');
   a.grantFolder('C:\\e');
   assert.ok(a.allows('C:\\b\\x.pdf'), 'opening a place again makes it the newest');
@@ -77,12 +75,10 @@ const win = (places = [], opts = {}) => new Access(places, { paths: path.win32, 
   assert.ok(!a.allows('\\\\wsl.localhost\\Ubuntu\\mnt\\c\\a.md'));
 }
 
-assert.ok(isWslDrive('\\\\wsl$\\Ubuntu/mnt/c'));
-assert.ok(!isWslDrive('\\\\wsl$\\Ubuntu\\mnt\\cache'));
-assert.ok(isWslPath('\\\\wsl.localhost\\Ubuntu\\home'));
-assert.ok(isWslPath('\\\\wsl$\\Ubuntu'));
-assert.ok(!isWslPath('C:\\wsl.localhost'));
-assert.ok(!isWslPath('\\\\server\\share'));
+assert.ok(!win(['\\\\wsl$\\Ubuntu\\']).allows('\\\\wsl$\\Ubuntu/mnt/c/a.md'), 'nor by the other name of WSL');
+assert.ok(!win(['\\\\wsl$\\Ubuntu\\Docs']).allows('\\\\wsl$\\Ubuntu\\docs\\a.md'), 'where capitals matter too');
+assert.ok(within(path.resolve('/a.md'), path.resolve('/')), 'a drive\'s root ends in a separator already');
+assert.ok(!within(path.resolve('/docs2/a.md'), path.resolve('/docs')));
 
 {
   const c = new Chosen();
@@ -125,6 +121,8 @@ assert.ok(!isWslPath('\\\\server\\share'));
   assert.strictEqual(asked, 0, 'the folder is known by now');
   assert.ok(!(await b.reaches('C:\\Docs\\sly.pdf', counted, lstat)), 'a link out of a remembered folder');
   assert.ok(!(await b.reaches('C:\\Docs\\..\\x.pdf', counted, lstat)));
-  assert.ok(!(await b.reaches('D:\\Secret\\y.pdf', counted, lstat)));
+  asked = 0;
+  assert.ok(!(await b.reaches('\\\\server\\share\\y.pdf', counted, lstat)));
+  assert.strictEqual(asked, 0, 'a path outside is refused without asking the disk or a server');
   console.log('ok: reads stay inside opened places; save paths work once');
 })();

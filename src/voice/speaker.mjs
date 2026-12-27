@@ -1,7 +1,7 @@
 // The voice itself: a sentence in, its sound out. Runs in worker.js, and in the test.
 import { Speller, readTensors } from './words.mjs';
 
-const RATE = 24000;
+export const RATE = 24000;
 const PER_FRAME = 600;  // samples
 
 // How much louder each voice is made, so they match.

@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const fs = require('fs/promises');
 const path = require('path');
 const { MAX_FILE, isDocument, sameTime, each, documentsIn, withoutIgnored, putBack } = require('../documents.js');
+const { within } = require('../access.js');
 
 const MAX_ALL = 500 * 1024 * 1024, MAX_TURNS = 10;
 
@@ -16,7 +17,7 @@ function keepTurns(store) {
   const shown = new Set();  // the changes given out, until they're let go
   let ready = fs.rm(store, { recursive: true, force: true }).then(() => fs.mkdir(store, { recursive: true }));
 
-  const nameOf = (p, time) => path.join(store, crypto.createHash('sha256').update(`${p}\0${Math.round(time)}`).digest('hex'));
+  const nameOf = (p, time) => path.join(store, hashOf(`${p}\0${Math.round(time)}`));
   // Copies a file as it was at that time. null if it changed since, or there's no room for it.
   async function copyOf(p, time, room) {
     const to = nameOf(p, time);
@@ -87,7 +88,7 @@ function keepTurns(store) {
   // Puts a file back as it was, or, the next time, as the agent left it. What's there now is
   // kept for that, and for history. If someone changed it since, the user is asked. remove(path): takes a file away, and says
   // false if the user would rather not. ask(options): whether the user agrees.
-  async function swap(changes, p, { remove, ask, noteAs = () => {} }) {
+  async function swap(changes, p, { remove, ask, noteAs }) {
     const file = changes.files.find((f) => f.path === p);
     if (!file || file.stuck) throw new Error(`There's no copy of "${path.basename(p)}" from before.`);
     const { copy } = changes.other.get(p), bytes = copy && await fs.readFile(copy);
@@ -120,7 +121,7 @@ function keepTurns(store) {
     for (const turn of turns.values()) {
       const before = await turn.before;
       if (!before) continue;
-      for (const p of paths.filter((f) => isDocument(f) && f.startsWith(turn.dir + path.sep))) {
+      for (const p of paths.filter((f) => isDocument(f) && within(f, turn.dir))) {
         const st = await fs.stat(p).catch(() => null);
         if (st) before.set(p, { time: st.mtimeMs, copy: await copyOf(p, st.mtimeMs, { left: MAX_FILE }) });
         else before.delete(p);

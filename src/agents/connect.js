@@ -161,4 +161,4 @@ async function connectAgents(app) {
 }
 const disconnectAgents = (places) => Promise.all(places.map((place) => AGENTS[place.agent].disconnect(place).catch((e) => console.warn(`Disconnecting ${place.agent}:`, e.message))));
 
-module.exports = { agentsHere, connectAgents, disconnectAgents };
+module.exports = { connectAgents, disconnectAgents };

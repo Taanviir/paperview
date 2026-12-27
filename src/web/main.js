@@ -49,7 +49,7 @@ function setupWeb({ reaches, openLink, mayGoOnline }) {
     await sealOrOpen();
     if (page !== mine) return;  // closed since, or opened once more
     createView(openLink);
-    load();
+    view.webContents.loadURL(urlFor(page.path)).catch(() => {});
   });
   fromPage('web-close', close);
   // Hidden while a dialog or menu of the main page is up: it would cover them.
@@ -200,7 +200,7 @@ function createView(openLink) {
     inputAt = Date.now();
     if (!isOurs(input)) return;
     e.preventDefault();
-    tell('web-key', { key: input.key, code: input.code, ctrlKey: input.control, shiftKey: input.shift, altKey: input.alt, metaKey: input.meta, repeat: input.isAutoRepeat });
+    tell('web-key', { key: input.key, ctrlKey: input.control, shiftKey: input.shift, altKey: input.alt, metaKey: input.meta, repeat: input.isAutoRepeat });
   });
   c.on('zoom-changed', (_e, way) => tell('web-zoomed', way === 'in' ? 0.1 : -0.1));
   c.on('found-in-page', (_e, r) => r.finalUpdate && tell('web-found', r.activeMatchOrdinal, r.matches));
@@ -212,8 +212,6 @@ function createView(openLink) {
     if (shown === page.path) tell('web-note', shown, empty ? 'empty' : null);
   }, 800));
 }
-
-const load = () => view.webContents.loadURL(urlFor(page.path)).catch(() => {});
 
 function close() {
   page = { path: null, text: null, blocked: new Set(), served: new Map() };

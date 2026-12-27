@@ -11,7 +11,7 @@ const DAY = 24 * 60 * 60 * 1000, GB = 1024 ** 3;
 // hash, and index.json says which files had it: path -> [{ time, seen, size, blob }], the latest last.
 // time: when it was saved. seen: when it was found, which is also what it goes by here.
 // An index that's damaged is set aside with what it was about, in a folder of its own beside this one.
-function keepHistory(dir, { now = Date.now, most = 2 * GB, days = 30 } = {}) {
+function keepHistory(dir, { now = Date.now, most = 2 * GB } = {}) {
   const damaged = dir + '-damaged', indexPath = path.join(dir, 'index.json'), blobPath = (blob) => path.join(dir, 'blobs', blob);
   let files = null, timer = null, last = 0;
   const load = () => (files = new Map(Object.entries(JSON.parse(fs.readFileSync(indexPath, 'utf8')))));
@@ -118,7 +118,7 @@ function keepHistory(dir, { now = Date.now, most = 2 * GB, days = 30 } = {}) {
       const kept = all.filter((v, i) => {
         if (i === all.length - 1) return true;
         const age = now() - all[i + 1].seen, day = (x) => new Date(x.time).toDateString();
-        return age < DAY || (age < days * DAY && day(v) !== day(all[i + 1]));
+        return age < DAY || (age < 30 * DAY && day(v) !== day(all[i + 1]));
       });
       if (kept.length !== all.length) files.set(p, kept);
     }

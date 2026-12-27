@@ -12,7 +12,6 @@ const api = {
   readFile: call('read-file'),
   readAhead: call('read-ahead'),
   openAhead: call('open-ahead'),
-  readPreview: call('read-preview'),
   listDocs: call('list-docs'),
   listFolder: call('list-folder'),
   openAbove: call('open-above'),
@@ -20,7 +19,6 @@ const api = {
   saveDialog: call('save-dialog'),
   writeFile: call('write-file'),
   printPdf: call('print-pdf'),
-  openInBrowser: call('open-in-browser'),
   listSignatures: call('list-signatures'),
   addSignature: call('add-signature'),
   removeSignature: call('remove-signature'),
@@ -137,7 +135,7 @@ const api = {
 // The quick look window shows one file. Its page can ask for that, and nothing else does anything.
 const looking = process.argv.includes('--look');
 if (looking) {
-  for (const name of Object.keys(api)) if (typeof api[name] === 'function' && !['clearCache', 'mediaUrl'].includes(name)) {
+  for (const name of Object.keys(api)) if (typeof api[name] === 'function' && name !== 'clearCache') {
     // What the start of the page asks for and has to be told, it waits for.
     api[name] = name.startsWith('on') ? () => {} : () => (['about', 'getPins', 'updateState'].includes(name) ? new Promise(() => {}) : Promise.resolve(null));
   }

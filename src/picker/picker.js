@@ -67,7 +67,7 @@ async function list() {
   if (/^[a-z]:$/i.test(text)) text += '\\';
 
   const [dir, part] = split(text);
-  const path = dir && toWindows(dir, panel.distro, window.api.linux);
+  const path = toWindows(dir, panel.distro, window.api.linux);
   if (!path) return showPlaces(text, stale);
   $('where').hidden = false;
   $('where').textContent = window.api.linux ? 'Places' : panel.distro || 'Windows';
@@ -161,7 +161,7 @@ function show(choices, empty) {
     li.querySelector('.label').textContent = c.label;
     li.querySelector('.where').textContent = c.where || '';
     li.onpointerdown = (e) => e.preventDefault();  // keep focus in the box
-    li.onclick = () => (c.into && !c.here ? enter(i) : choose(i));
+    li.onclick = () => (c.into ? enter(i) : choose(i));
     return li;
   });
   const note = (text) => Object.assign(document.createElement('li'), { className: 'none', textContent: text });

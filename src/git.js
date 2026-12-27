@@ -24,7 +24,7 @@ async function repoOf(dir) {
 let windowsGit;
 function findGit() {
   const env = process.env;
-  const dirs = [...(env.PATH || env.Path || '').split(';'), ...[env.ProgramFiles, env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Programs')].filter(Boolean).map((d) => path.join(d, 'Git', 'cmd'))];
+  const dirs = [...(env.PATH || '').split(';'), ...[env.ProgramFiles, env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Programs')].filter(Boolean).map((d) => path.join(d, 'Git', 'cmd'))];
   return (windowsGit ||= dirs.filter((d) => path.isAbsolute(d)).map((d) => path.join(d, 'git.exe')).find((p) => existsSync(p)));
 }
 
@@ -149,7 +149,7 @@ async function changesIn(root) {
   const list = [...files].filter(([name]) => path.sep === '/' || !name.includes('\\'))
     .sort(([a], [b]) => (a < b ? -1 : 1))
     .map(([name, change]) => ({ path: path.join(root, ...name.split('/')), ...change }));
-  return { root, branch: branch === '(detached)' ? '' : branch, head, files: list.slice(0, MAX_FILES) };
+  return { branch: branch === '(detached)' ? '' : branch, head, files: list.slice(0, MAX_FILES) };
 }
 
 const contentOf = (root, id) => (/^[0-9a-f]{40,64}$/.test(id) ? git(root, ['cat-file', 'blob', id]) : Promise.reject(new Error('Not an object.')));
@@ -161,4 +161,4 @@ async function ignoredIn(root, files) {
   return out.toString().split('\0').map((n) => names.get(n)).filter(Boolean);
 }
 
-module.exports = { leadsToShare, repoOf, changesIn, contentOf, ignoredIn, readStatus };
+module.exports = { leadsToShare, repoOf, changesIn, contentOf, ignoredIn };

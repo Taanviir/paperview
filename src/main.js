@@ -7,7 +7,7 @@ const { app, BrowserWindow, ipcMain, dialog, Menu, shell, session, screen, clipb
 const path = require('path');
 const { pathToFileURL, fileURLToPath } = require('url');
 const fs = require('fs/promises');
-const { statSync, readFileSync, writeFileSync, watchFile, unwatchFile, realpathSync } = require('fs');
+const { statSync, readFileSync, writeFileSync, watchFile, unwatchFile, realpathSync, existsSync } = require('fs');
 
 // Set up before the rest loads. Without it Electron shows an error window full of code.
 const log = new Log(path.join(app.getPath('userData'), 'logs', 'problems.log'));
@@ -48,7 +48,7 @@ const { setupMedia } = require('./media.js');
 const { setupWeb, attachWeb, webPdf, closeWeb } = require('./web/main.js');
 const { setupAgents, attachAgents } = require('./agents/main.js');
 const history = require('./history/main.js');
-const { setupLook, lookAllows, lookStays, hideLook, isLook } = require('./look/main.js');
+const { setupLook, lookStays, hideLook, isLook } = require('./look/main.js');
 
 // HTML files shown as pages get scrollbars that float over them, so a page that starts to
 // scroll doesn't shift sideways. Paperview's own are in style.css.
@@ -120,7 +120,7 @@ ipcMain.handle('set-pins', async (_e, dirs) => {
   return pinned();
 });
 
-// For the first start and About: what this copy is, and what's new in each version.
+// For the first start and About: what this copy is, and what's new in it.
 ipcMain.handle('about', () => ({
   version: require('../package.json').version,
   installed: installed(),
@@ -134,17 +134,21 @@ ipcMain.handle('choose-defaults', () => shell.openExternal('ms-settings:defaulta
 // page.
 const USUAL = ['downloads', 'documents', 'desktop'];
 ipcMain.handle('pin-usual', (_e, names) => {
-  if (!Array.isArray(names) || Date.now() - inputAt > 1500) return pinned();
+  if (!Array.isArray(names) || !pressed()) return pinned();
   access.setPins([...pinned(), ...USUAL.filter((n) => names.includes(n)).map((n) => app.getPath(n))]);
   writeFileSync(pinsPath(), JSON.stringify(pinned()));
   return pinned();
 });
+
+// A question in a window of Windows, where a page can't answer. The first button is yes.
+const ask = async (options) => (await dialog.showMessageBox(win, { type: 'question', defaultId: 1, cancelId: 1, noLink: true, ...options })).response === 0;
 
 const windowStatePath = () => path.join(app.getPath('userData'), 'window.json');
 
 // Asked for only when used: getting it any earlier fixes the kind of scrollbar before the
 // switch above has asked for floating ones.
 const nativeTheme = () => require('electron').nativeTheme;
+const background = () => (nativeTheme().shouldUseDarkColors ? '#1c1c20' : '#e8e8ea');
 
 // Light, dark or as Windows is set. What it's set to here is what the pages see as their
 // colour scheme, so the Open panel, scrollbars and dialogs follow along.
@@ -158,26 +162,25 @@ ipcMain.handle('set-theme', (_e, theme) => {
   if (!THEMES.includes(theme)) return;
   nativeTheme().themeSource = theme;
   try { writeFileSync(themePath(), JSON.stringify(theme)); } catch {}
-  win?.setBackgroundColor(nativeTheme().shouldUseDarkColors ? '#1c1c20' : '#e8e8ea');
+  win?.setBackgroundColor(background());
 });
 // The app's folder: src/ plus the node_modules the page loads from.
 const APP_URL = pathToFileURL(path.join(__dirname, '..')).href + '/';
 
 const { kindOf, showLimit } = require('./renderer/file-types.js');
 
-const exists = (p) => { try { return Boolean(statSync(p)); } catch { return false; } };
 const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return false; } };
 
 // A file or a folder passed on the command line, from the right-click menu or the
 // paperview command in WSL. Relative paths are relative to the folder it was run in.
 // --line=20 goes with it, for paperview file.js:20.
-let startArgs = { argv: process.argv, cwd: process.cwd() };  // of the window's start
+let startArgs;  // of the window's start: { argv, cwd }
 const lineFromArgs = (argv) => Number(argv.map((a) => /^--line=(\d+)$/.exec(a)?.[1]).find(Boolean)) || 0;
-function fileFromArgs(argv, cwd = process.cwd()) {
+function fileFromArgs(argv, cwd) {
   const args = argv.slice(app.isPackaged ? 1 : 2).filter((a) => !a.startsWith('--'));
   // Linux file managers pass addresses: file:///home/me/a.pdf.
   const pathOf = (a) => { try { return a.startsWith('file://') ? fileURLToPath(a) : path.resolve(cwd, a); } catch { return null; } };
-  return args.map(pathOf).filter(Boolean).find(exists) || null;
+  return args.map(pathOf).filter(Boolean).find((p) => existsSync(p)) || null;
 }
 
 // Last session's size and place, if it still lands on a screen.
@@ -204,7 +207,7 @@ function createWindow() {
     height: saved?.height ?? 850,
     minWidth: 560,
     minHeight: 400,
-    backgroundColor: nativeTheme().shouldUseDarkColors ? '#1c1c20' : '#e8e8ea',
+    backgroundColor: background(),
     title: 'Paperview',
     show: false,
     webPreferences: { preload: path.join(__dirname, 'preload.js') },
@@ -317,7 +320,14 @@ function openWindow(argv, cwd = process.cwd()) {
   createWindow();
   if (updating) return;
   updating = true;
-  setupUpdates((update) => win?.webContents.send('update', update), settleAll, () => Date.now() - inputAt < 1500);
+  setupUpdates((update) => win?.webContents.send('update', update), settleAll, pressed);
+}
+// Brings it forward, with a file or folder if one is given.
+function openInWindow(file, line = 0) {
+  if (win.isMinimized()) win.restore();
+  win.focus();
+  grantAny(file);
+  if (file) win.webContents.send('open-path', file, line);
 }
 
 if (!app.requestSingleInstanceLock()) {
@@ -326,11 +336,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('second-instance', (_e, argv, cwd) => {
     if (argv.includes('--quick-look')) return;
     if (!win) return openWindow(argv, cwd);
-    if (win.isMinimized()) win.restore();
-    win.focus();
-    const file = fileFromArgs(argv, cwd);
-    grantAny(file);
-    if (file) win.webContents.send('open-path', file, lineFromArgs(argv));
+    openInWindow(fileFromArgs(argv, cwd), lineFromArgs(argv));
   });
   app.whenReady().then(() => {
     loadAccess();
@@ -339,24 +345,15 @@ if (!app.requestSingleInstanceLock()) {
     const prepare = (own, allowed) => { own.setSpellCheckerEnabled(false); allowOnlyAppFiles(own); setupMedia(own, allowed); };
     loadShown();
     prepare(session.defaultSession, reaches);
-    const pressed = () => Date.now() - inputAt < 1500;
-    const ask = async (options) => (await dialog.showMessageBox(win, { type: 'question', defaultId: 1, cancelId: 1, noLink: true, ...options })).response === 0;
     history.setupHistory({ mustAllow: must(isTheirs), pressed, pinned, ask });
     setupAgents({ grantFile: grantShown, pressed, ask, remove: async (p) => Boolean((await deleteFiles([p], true))?.every((r) => !r.error)), noteAs: history.noteAs });
     const { contents } = setupInside({ mustAllow, pressed });
     setupLook({
-      prepare, contents, pressed, openLink, read: readShown, isOpen: () => Boolean(win), background: () => (nativeTheme().shouldUseDarkColors ? '#1c1c20' : '#e8e8ea'),
-      open: (p) => {
-        if (!win) return openWindow([process.execPath, p]);
-        if (win.isMinimized()) win.restore();
-        win.focus();
-        grantAny(p);
-        win.webContents.send('open-path', p, 0);
-      },
+      prepare, contents, pressed, openLink, read: readShown, isOpen: () => Boolean(win), background,
+      open: (p) => (win ? openInWindow(p) : openWindow([process.execPath, p])),
     });
     if (!process.argv.includes('--quick-look')) openWindow(process.argv);
   });
-  app.on('window-all-closed', () => app.quit());
 }
 
 // Linux apps close with Ctrl+Q, whichever part of the window has the keyboard.
@@ -386,10 +383,10 @@ setupEditor({
 setupWeb({
   reaches, openLink,
   // A page can hold what another file said. So it's Windows that asks, and never for one out of an email or a zip.
-  mayGoOnline: async (p, sites) => !isInside(p) && (await dialog.showMessageBox(win, {
-    type: 'question', buttons: ['Allow', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true,
+  mayGoOnline: async (p, sites) => !isInside(p) && ask({
+    buttons: ['Allow', 'Cancel'],
     message: `Let "${path.basename(p)}" use the internet?`, detail: `It can then send what's in it to ${sites.length ? sites.slice(0, 5).join(', ') + ' and ' : ''}any site it likes, until the page changes or you close Paperview.`,
-  })).response === 0,
+  }),
 });
 ipcMain.handle('show-picker', (_e, start, mode, count) => showPicker(start, mode, count));
 
@@ -414,8 +411,7 @@ function opened(p) {
   recentTimer = setTimeout(() => app.addRecentDocument(p), 1500);
 }
 
-// The file the page last opened. Open in browser works only for it, so a page can't
-// get any other file on the disk opened.
+// The file the page last opened, which is the one to watch for changes.
 let lastRead = null;
 async function readShown(p) {
   const kind = kindOf(p);
@@ -436,7 +432,7 @@ ipcMain.handle('read-ahead', async (_e, p, max) => {
   if (['media', 'archive'].includes(kindOf(p)) || !(await reaches(p))) return null;
   const st = await fs.stat(p).catch(() => null);
   if (!st?.isFile() || st.size > max) return null;
-  return { stamp: stampOf(st), data: kindOf(p) === 'other' ? await readStart(p, showLimit(p) + 1) : await fs.readFile(p) };
+  return { stamp: stampOf(st), data: await readShown(p) };
 });
 ipcMain.handle('open-ahead', async (_e, p, stamp) => {
   await mustAllow(p);
@@ -475,26 +471,10 @@ ipcMain.handle('watch-file', (_e, p) => {
   });
 });
 
-// Bytes for a card view preview. Separate from read-file, which marks the open file, and
-// limited to the kinds that get previews, at a size worth reading for one.
-ipcMain.handle('read-preview', async (_e, p) => {
-  if (!['image', 'pdf'].includes(kindOf(p)) || !(await reaches(p))) return null;
-  const st = await fs.stat(p).catch(() => null);
-  if (!st?.isFile() || st.size > 40 * 1024 * 1024) return null;
-  return fs.readFile(p);
-});
-
-// Paperview shows a web page's source; the browser is where it runs.
 // What came out of an email or a zip isn't handed to the browser, where its scripts could reach the internet.
 function notToBrowser(p) {
   if (isInside(p) && /\.(html?|svg)$/i.test(p)) throw new Error('Pages from an email or a zip only open in Paperview.');
 }
-ipcMain.handle('open-in-browser', async (_e, p) => {
-  if (p !== lastRead || kindOf(p) !== 'html') throw new Error('Only the open web page can be opened in the browser.');
-  notToBrowser(p);
-  const err = await shell.openPath(p);
-  if (err) throw new Error(err);
-});
 
 // Every supported file in dir, and in its subfolders when deep, and the Git repositories
 // among those. null if dir is not a folder.
@@ -536,6 +516,7 @@ ipcMain.handle('list-folder', async (_e, dir) => {
 // The folder above an opened one, which the page can't reach by itself. Only right after a
 // real key press or click, which a document can't make up, and once for each.
 let inputAt = 0;
+const pressed = () => Date.now() - inputAt < 1500;
 function noteInput(contents) {
   contents.on('before-input-event', (_e, input) => { if (input.type === 'keyDown') inputAt = Date.now(); });
   contents.on('input-event', (_e, input) => { if (['mouseUp', 'gestureTap'].includes(input.type)) inputAt = Date.now(); });
@@ -543,7 +524,7 @@ function noteInput(contents) {
 ipcMain.handle('open-above', (_e, dir, above) => {
   if (typeof above !== 'string') return false;
   if (access.allows(above)) return true;
-  if (Date.now() - inputAt > 1500 || !access.allows(dir)) return false;
+  if (!pressed() || !access.allows(dir)) return false;
   inputAt = 0;
   let up = path.resolve(dir);
   do {
@@ -609,15 +590,12 @@ ipcMain.handle('add-signature', async (_e, dataUrl) => {
   const id = Date.now() + '.png';
   await fs.writeFile(path.join(signatureDir(), id), Buffer.from(dataUrl.split(',')[1], 'base64'));
   for (const old of (await signatureFiles()).slice(MAX_SIGNATURES)) await fs.rm(path.join(signatureDir(), old), { force: true });
-  return id;
 });
 
 ipcMain.handle('remove-signature', async (_e, id) => {
   if (typeof id !== 'string' || !/^\d+\.png$/.test(id)) return;
   await fs.rm(path.join(signatureDir(), id), { force: true });
 });
-
-// ---------- file actions from the right-click menu ----------
 
 ipcMain.handle('show-in-folder', async (_e, p) => {
   await mustAllow(p);
@@ -691,7 +669,7 @@ ipcMain.handle('rename-file', async (_e, p, name) => {
 // Deletes files and folders, for the user's own key press or click only. Asks first where there's
 // no Recycle Bin to get them back from. Returns what became of each, or null if they said no.
 ipcMain.handle('delete-files', (_e, files) => {
-  if (Date.now() - inputAt > 1500) throw new Error('Nothing was deleted.');
+  if (!pressed()) throw new Error('Nothing was deleted.');
   inputAt = 0;
   return deleteFiles(files);
 });
@@ -813,7 +791,7 @@ ipcMain.handle('file-times', async (_e, files, root) => {
 // Prints the pages through Windows' print dialog, as Export PDF lays them out.
 ipcMain.handle('print', () => new Promise((resolve, reject) => {
   win.webContents.print({ printBackground: true, margins: { marginType: 'none' } }, (ok, why) => {
-    if (ok || why === 'Print job canceled' || why === 'cancelled') resolve(ok);
+    if (ok || why === 'Print job canceled') resolve(ok);
     else reject(new Error(why));
   });
 }));

@@ -2,9 +2,8 @@
 // slides, spreadsheets and text files, read straight from the file. PDFs are searched by
 // the page, which has PDF.js. Kept in plain Node so test/search.test.js can check it.
 const fs = require('fs/promises');
-const path = require('path');
 const JSZip = require('jszip');
-const { kindOf, looksBinary, showLimit } = require('./renderer/file-types.js');
+const { extOf, kindOf, looksBinary, showLimit } = require('./renderer/file-types.js');
 const { inWsl, holdingInWsl } = require('./wsl.js');
 
 const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
@@ -21,7 +20,6 @@ const byNumber = (a, b) => Number(/(\d+)\.xml$/.exec(a)?.[1]) - Number(/(\d+)\.x
 // The text of a file, a line per paragraph, slide line or cell; null for kinds that have none
 // to read here.
 const PLAIN = ['txt', 'md', 'markdown', 'html', 'htm', 'csv', 'tsv', 'svg'];
-const extOf = (file) => path.extname(file).slice(1).toLowerCase();
 async function textOf(file) {
   const ext = extOf(file);
   if (PLAIN.includes(ext)) {
@@ -72,9 +70,8 @@ function matches(text, query, max = 3) {
 
 // Text is kept per file and its time, so the next search over a folder is quick: up to a
 // limit, and until nobody has searched for a while.
-const KEPT_CHARS = 60e6;
 const KEPT_FOR = 3 * 60 * 1000;
-const kept = { texts: new Map(), chars: 0, limit: KEPT_CHARS, search: 0, timer: 0 };  // least recently used first
+const kept = { texts: new Map(), chars: 0, limit: 60e6, search: 0, timer: 0 };  // least recently used first
 
 function forget(file) {
   kept.chars -= kept.texts.get(file)?.size || 0;

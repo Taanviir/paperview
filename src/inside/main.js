@@ -4,6 +4,7 @@ const { app, ipcMain } = require('electron');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const { within } = require('../access.js');
 const { kindOf } = require('../renderer/file-types.js');
 const { listZip, takeOut } = require('./zip.js');
 
@@ -13,7 +14,6 @@ const root = () => path.join(holder(), 'Paperview files');
 // Windows doesn't tell capitals apart, and has short names for long ones, so the folder has two paths.
 let roots = null;
 const rootsOf = () => (roots ||= [root(), path.join(fs.realpathSync.native(holder()), path.basename(root()))].map((r) => r.toLowerCase()));
-const within = (p, dir) => p === dir || p.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
 const isInside = (p) => typeof p === 'string' && rootsOf().some((r) => within(path.resolve(p).toLowerCase(), r));
 
 // Every way to that place, which needn't be there yet.
@@ -92,4 +92,4 @@ function setupInside({ mustAllow, pressed }) {
   return { contents };
 }
 
-module.exports = { setupInside, isInside, leadsInside, holdsCopies, safeName };
+module.exports = { setupInside, isInside, leadsInside, holdsCopies };

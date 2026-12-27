@@ -8,14 +8,14 @@ const { keepHistory } = require('./store.js');
 
 const EVERY = 10 * 60 * 1000;  // between looks at the pinned folders
 let store = null, looked = 0;
-const warn = (e) => console.warn('History:', e.message);
 
-const note = (p) => { if (store?.isOn()) store.note(p).catch(warn); };
-const moved = (from, to) => { if (store?.isOn()) store.moved(from, to).catch(warn); };
+const note = (p) => store.note(p);
+const moved = (from, to) => store.moved(from, to);
+const noteAs = (p, bytes, time) => store.noteAs(p, bytes, time);
 
 // Looks for what changed in the pinned folders. Files new to history only get half the room, so
 // that a folder full of them doesn't push out versions of others. Pictures wait until they're opened.
-async function lookAt(folders) {
+async function look(folders) {
   if (!store.isOn() || Date.now() - looked < EVERY) return;
   looked = Date.now();
   for (const dir of folders) {
@@ -27,7 +27,6 @@ async function lookAt(folders) {
   }
   await store.tidy();
 }
-const look = (folders) => lookAt(folders).catch(warn);
 
 // mustAllow(path): throws for a file the page may not read. pressed(): whether the user just clicked or pressed a
 // key. pinned(): the pinned folders. ask(options): asks in a window of Windows, where a page can't answer.
@@ -61,4 +60,4 @@ function setupHistory({ mustAllow, pressed, pinned, ask }) {
   }, true);
 }
 
-module.exports = { setupHistory, note, moved, look, noteAs: (p, bytes, time) => { if (store?.isOn()) store.noteAs(p, bytes, time).catch(warn); } };
+module.exports = { setupHistory, note, moved, look, noteAs };

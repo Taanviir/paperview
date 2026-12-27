@@ -9,6 +9,7 @@ const fs = require('fs');
 const net = require('net');
 const path = require('path');
 const readline = require('readline');
+const { within } = require('../access.js');
 const { kindOf } = require('../renderer/file-types.js');
 
 const NAME = 'Paperview Quick Look';
@@ -25,7 +26,7 @@ let ready = null;     // resolves once the page can take a file
 let given = {};       // what setupLook got
 
 // The page may read what it shows and, for a Markdown file's sake, the pictures under its folder.
-const lookAllows = (p) => Boolean(file) && typeof p === 'string' && (p === file || (kindOf(p) === 'image' && path.resolve(p).startsWith(path.dirname(file) + path.sep)));
+const lookAllows = (p) => Boolean(file) && typeof p === 'string' && (p === file || (kindOf(p) === 'image' && within(path.resolve(p), path.dirname(file))));
 
 function makeWindow() {
   const own = session.fromPartition('quick-look');  // remembers nothing
@@ -102,7 +103,7 @@ function listen() {
   const mine = server;
   server.listen(`\\\\.\\pipe\\${pipe}`, () => {
     fs.mkdirSync(dir(), { recursive: true });
-    write(link(), pipe, () => server === mine).catch((e) => console.warn('Quick look:', e.message));
+    write(link(), pipe, () => server === mine);
   });
 }
 
@@ -173,7 +174,7 @@ function setupLook(options) {
   app.on('will-quit', () => fs.rmSync(link(), { force: true }));
   if (!isOn()) return;
   listen();
-  startProgram().catch((e) => console.warn('Quick look:', e.message));
+  startProgram();
 }
 
-module.exports = { isLook: (contents) => Boolean(look) && !look.isDestroyed() && contents === look.webContents, setupLook, lookAllows, lookStays, hideLook: () => file && hide() };
+module.exports = { isLook: (contents) => Boolean(look) && !look.isDestroyed() && contents === look.webContents, setupLook, lookStays, hideLook: () => file && hide() };
