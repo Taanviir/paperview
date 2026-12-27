@@ -304,16 +304,12 @@ async function renderSheet(bytes, host, path) {
       const block = blocks.find((b) => r1 <= b.to);
       fill(block);
       const rows = block.el.querySelectorAll('tr'), first = rows[r1 - block.from], last = rows[Math.min(r2, block.to) - block.from];
-      const upTo = (n) => widths.slice(0, n).reduce((a, b) => a + b, 0);
-      const x = upTo(c1 - firstCol + 1);
-      return { page: block.el, rects: [{ x, y: first.offsetTop, w: upTo(c2 - firstCol + 2) - x, h: last.offsetTop + last.offsetHeight - first.offsetTop }] };
+      const x = across(c1);
+      return { page: block.el, rects: [{ x, y: first.offsetTop, w: across(c2 + 1) - x, h: last.offsetTop + last.offsetHeight - first.offsetTop }] };
     };
     refOf = (node) => {
-      const td = (node.nodeType === 1 ? node : node.parentElement).closest('.sheet-rows td');
-      if (!td) return null;
-      let x = 0, n = 0;
-      while (n < widths.length - 1 && x + widths[n] <= td.offsetLeft + 3) x += widths[n++];
-      return n ? letters[n - 1] + td.parentElement.firstChild.textContent : null;
+      const at = grid.cellOf(node);
+      return at && at.c !== null ? grid.refAt(at.r, at.c) : null;
     };
     // For picking cells, in sheet-picks.js. Rows count as they show here, which differs from the file while narrowed.
     const across = (c) => widths.slice(0, c - firstCol + 1).reduce((a, b) => a + b, 0);
@@ -404,7 +400,7 @@ async function renderSheet(bytes, host, path) {
     sheets: {
       names, shown: () => shown, grid: () => grid, page,
       light: (list) => { lit = list; drawLit(); },
-      only: (i = shown) => only[i] || [],
+      only: () => only[shown] || [],
       narrow: (i, wanted) => { only[i] = wanted; },
       sheetOf: (title) => { const i = names.findIndex((n) => n.toLowerCase() === title.toLowerCase()); return i < 0 ? null : sheet(i); },
       texts: () => Promise.all(names.map((_, i) => sheet(i).then((ws) => JSON.stringify(ws?.rows)))),

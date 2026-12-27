@@ -41,12 +41,12 @@ function* findIn(text, query) {
   }
 }
 
-// The last of these places, in order, that isn't past pos.
-function lastUpTo(starts, pos) {
-  let lo = 0, hi = starts.length - 1;
+// The last of these places, in order, that isn't past pos. at: gives an item's place.
+function lastUpTo(list, pos, at = (x) => x) {
+  let lo = 0, hi = list.length - 1;
   while (lo < hi) {
     const mid = (lo + hi + 1) >> 1;
-    if (starts[mid] <= pos) lo = mid;
+    if (at(list[mid]) <= pos) lo = mid;
     else hi = mid - 1;
   }
   return lo;
@@ -112,11 +112,11 @@ function* matchesOn(page) {
 
 // A page or a block got its text in place.
 function findOnPage(page) {
-  if (!findOpen() || !finder.parts || !inParts()) return;
+  if (!finder.parts || !inParts()) return;
   const lit = CSS.highlights.get('find');
   for (const k of matchesOn(page)) {
     const r = rangeOf(k);
-    if (r) lit?.add(r);
+    if (r) lit.add(r);
   }
 }
 

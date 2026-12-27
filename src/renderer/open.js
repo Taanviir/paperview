@@ -22,7 +22,7 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   } catch (e) {
     if (seq !== openSeq) return;
     if (/ENOENT|no such file/i.test(e.message)) toast(`"${baseName(path)}" was moved or deleted.`, 5000);
-    else toast('Could not read the file: ' + e.message, 4000);
+    else toast('Could not read the file: ' + plainError(e), 4000);
     return false;
   }
   if (seq !== openSeq) return ready && dropAhead(ready);
@@ -33,12 +33,11 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
     stage.className = 'stage';
     docEl.append(stage);
     try {
-      // A renderer returns nothing, a cleanup function, or { cleanup, onZoom, beforePrint }.
-      const before = diff && change !== 'new' && DIFFED.has(kind) && await busy(change === 'deleted' ? bytes : beforeOf(path)).catch(() => null);
+      const before = diff && change !== 'new' && DIFFED.has(kind) && await busy(change === 'deleted' ? bytes : beforeOf(path)).catch(console.error);
       const r = (before && await busy(renderChanges(before, change === 'deleted' ? new Uint8Array() : bytes, stage, path)))
         || await busy(RENDERERS[kind](bytes, stage, path, rotation));
-      cleanup = typeof r === 'function' ? r : r?.cleanup;
-      view = typeof r === 'object' ? r : null;
+      cleanup = r?.cleanup;
+      view = r || null;
     } catch (e) {
       console.error(e);
       stage.remove();
@@ -170,8 +169,9 @@ function onFileChanged(path, gone) {
 // which made sorting 27,000 names take most of a second.
 const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare;
 
-// true when listed, false if dir is not a folder, null if a newer listing replaced this one.
 const listDone = () => state.listing === 'done';
+
+// true when listed, false if dir is not a folder, null if a newer listing replaced this one.
 async function loadFiles(dir, deep) {
   const seq = ++listSeq;
   state.listing = 'reading';

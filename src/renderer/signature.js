@@ -1,7 +1,5 @@
 // The signature pad.
 
-// ---------- signature pad ----------
-
 const pad = $('sign-pad');
 const padCtx = pad.getContext('2d');
 let padDirty = false;
@@ -11,21 +9,14 @@ function clearPad() {
   padDirty = false;
 }
 
-function drawImageOnPad(src) {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => {
-      clearPad();
-      // Only pictures bigger than the pad are scaled down.
-      const s = Math.min((pad.width * 0.95) / img.width, (pad.height * 0.95) / img.height, 1);
-      const w = Math.round(img.width * s), h = Math.round(img.height * s);
-      padCtx.drawImage(img, Math.round((pad.width - w) / 2), Math.round((pad.height - h) / 2), w, h);
-      padDirty = true;
-      resolve();
-    };
-    img.onerror = () => resolve();
-    img.src = src;
-  });
+async function drawImageOnPad(src) {
+  const img = await loadImage(src);
+  clearPad();
+  // Only pictures bigger than the pad are scaled down.
+  const s = Math.min((pad.width * 0.95) / img.width, (pad.height * 0.95) / img.height, 1);
+  const w = Math.round(img.width * s), h = Math.round(img.height * s);
+  padCtx.drawImage(img, Math.round((pad.width - w) / 2), Math.round((pad.height - h) / 2), w, h);
+  padDirty = true;
 }
 
 (function setupPad() {
@@ -140,7 +131,7 @@ $('sign-file').onchange = () => {
   const f = $('sign-file').files[0];
   if (!f) return;
   const reader = new FileReader();
-  reader.onload = () => drawImageOnPad(reader.result);
+  reader.onload = () => drawImageOnPad(reader.result).catch(() => toast('That picture can\'t be read.'));
   reader.readAsDataURL(f);
   $('sign-file').value = '';
 };
@@ -148,6 +139,6 @@ $('sign-dialog').addEventListener('close', async () => {
   if ($('sign-dialog').returnValue !== 'place') return;
   const sig = padDirty && trimmedPad();
   if (!sig) return toast('Draw or load a signature first, or pick a saved one.');
-  if ($('sign-remember').checked) window.api.addSignature(sig.png).catch(() => {});
+  if ($('sign-remember').checked) window.api.addSignature(sig.png).catch(() => toast('The signature could not be kept for next time.'));
   placeSignature(sig.png);
 });

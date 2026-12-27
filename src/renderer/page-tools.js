@@ -172,7 +172,6 @@ function drawPages() {
   if (grid.childElementCount !== order.length || order.some((page, i) => grid.children[i] !== els[page])) grid.replaceChildren(...order.map((page) => els[page]));
   order.forEach((page, i) => {
     const el = els[page], img = el.querySelector('img'), turn = turns[page];
-    el.tabIndex = page === pageTools.focus ? 0 : -1;
     el.setAttribute('aria-selected', picked.has(page));
     el.lastChild.textContent = i + 1;
     el.setAttribute('aria-label', `Page ${i + 1}` + (turn ? `, turned ${turn} degrees` : ''));
@@ -268,7 +267,7 @@ const redoPages = () => stepPages(pageTools.redo, pageTools.undo);
 
 // A press on a page becomes a drag once the mouse has moved a little. A line shows where the pages
 // would go, and near the top or bottom the view scrolls.
-let pageDrag = null;  // { page, x, y, moving, place }
+let pageDrag = null;
 function endDrag() {
   if (!pageDrag) return;
   cancelAnimationFrame(pageDrag.frame);
@@ -376,7 +375,7 @@ async function writePages(order, what, more) {
     return target;
   } catch (e) {
     console.error(e);
-    toast(isLocked(e) ? PAGES_LOCKED : 'Saving failed: ' + e.message, 6000);
+    toast(isLocked(e) ? PAGES_LOCKED : 'Saving failed: ' + plainError(e), 6000);
   }
 }
 
@@ -395,7 +394,6 @@ async function savePages() {
 // The picked pages as a PDF of their own, without the files attached to the whole. Nothing changes here.
 async function extractPages() {
   const { order, picked } = pageTools;
-  if (!picked.size) return;
   const at = order.map((_p, i) => i).filter((i) => picked.has(order[i]));
   const [a, b] = [at[0] + 1, at.at(-1) + 1];
   const target = await writePages(at.map((i) => order[i]), a === b ? `page ${a}` : b - a === at.length - 1 ? `pages ${a}-${b}` : 'pages', { attachments: false });

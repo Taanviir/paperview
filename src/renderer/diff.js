@@ -1,10 +1,7 @@
 // The changes between two lists of words: Myers' algorithm, after setting aside what the
 // two share at the start and end, which is most of a document compared with its next
 // version. The page loads this with a <script> tag; test/diff.test.js checks it.
-(function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory();
-  else root.Diff = factory();
-})(typeof self !== 'undefined' ? self : this, function () {
+const Diff = (() => {
   // Returns { removed, added }: the indexes in a that b doesn't have, and in b that a
   // doesn't. Past maxEdits changes it stops looking for the best match and marks the whole
   // differing middle, which keeps two unrelated files from taking seconds.
@@ -51,4 +48,5 @@
   }
 
   return { diff };
-});
+})();
+if (typeof module === 'object') module.exports = Diff;

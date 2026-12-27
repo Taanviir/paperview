@@ -16,9 +16,7 @@ async function subtitlesFor(path) {
   for (const end of ['.srt', '.vtt', '.en.srt', '.en.vtt']) {
     const r = await window.api.readAhead(withoutExt(path) + end, 2 * MB).catch(() => null);
     if (!r) continue;
-    let text = new TextDecoder().decode(r.data);
-    if (text.includes('\ufffd')) text = new TextDecoder('windows-1252').decode(r.data);
-    return URL.createObjectURL(new Blob([asVtt(text)], { type: 'text/vtt' }));
+    return URL.createObjectURL(new Blob([asVtt(decodeText(r.data))], { type: 'text/vtt' }));
   }
   return null;
 }

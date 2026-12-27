@@ -19,7 +19,7 @@ async function letGoOf(paths) {
 }
 
 async function moveFiles(paths, dir, undoing = false) {
-  paths = [...paths].filter((p) => dirName(p) !== dir && trimSep(dirName(p)) !== trimSep(dir));
+  paths = [...paths].filter((p) => trimSep(dirName(p)) !== trimSep(dir));
   if (!paths.length) return;
   if (!(await letGoOf(paths))) return;
   const results = await busy(window.api.moveFiles(paths, dir)).catch((e) => [{ error: plainError(e) }]);
@@ -121,7 +121,7 @@ async function undoMove() {
 
 // What the keyboard is on: the picked cards, else the card or row with the focus.
 function movable() {
-  const card = document.activeElement.closest?.('.card');
+  const card = document.activeElement.closest('.card');
   if (browsing() && document.activeElement.closest('#folder-view, #cards-head')) {
     if (cards.picked.size) return [...cards.picked];
     const it = card && cards.items[card.dataset.index];

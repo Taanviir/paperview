@@ -11,7 +11,7 @@ const edit = {
 };
 
 const canEdit = () => ['text', 'html', 'other'].includes(state.kind) && !docEl.querySelector('.pv-cannot') && !isDeleted(state.path) && !cameFrom.has(state.path);
-const previewable = () => ['md', 'markdown', 'html', 'htm'].includes(extOf(state.path || ''));
+const previewable = () => ['md', 'markdown', 'html', 'htm'].includes(extOf(state.path));
 
 const unsaved = (path) => Boolean(edit.files.get(path)?.dirty);
 
@@ -67,7 +67,7 @@ async function recoverEdits(said = '') {
 }
 
 // Back to reading. Asks about unsaved changes; false if the user goes on editing.
-async function endEditing(path = state.path) {
+async function endEditing(path) {
   if (!edit.files.has(path)) return true;
   if (!(await window.api.editClose(path))) {
     syncEditor();
@@ -92,7 +92,6 @@ async function toggleEdit() {
 function syncEditor() {
   const on = editActive();
   const covered = document.querySelector('dialog[open], .menu:not([hidden])');
-  document.body.classList.toggle('editing', on);
   document.body.classList.toggle('previewing', on && previewable() && $('work').clientWidth >= 720);
   $('editor-slot').hidden = !on;
   $('btn-edit').textContent = on ? 'Done' : 'Edit';

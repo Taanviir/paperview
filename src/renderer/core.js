@@ -10,7 +10,7 @@ const state = {
   path: null,
   kind: null,       // a key of FileTypes.KINDS
   cleanup: null,    // frees what the open file's renderer holds (blob URLs, slide viewer)
-  view: null,       // hooks a renderer may give: onZoom() after zooming, beforePrint(), afterPrint(); media, the player
+  view: null,       // what the open file's renderer returned: hooks and data for the other scripts, each optional
   root: null,       // folder opened with "Open folder"; the sidebar lists everything under it
   files: [],        // the paths the sidebar lists
   beside: [],       // the files beside an open file that isn't under root
@@ -63,6 +63,9 @@ const listRoot = () => trimSep(listDir());
 const isInside = (p, dir) => p.startsWith(trimSep(dir)) && /^[\\/]/.test(p.slice(trimSep(dir).length));
 const { extOf, kindOf, iconOf } = FileTypes;
 const withoutExt = (p) => p.replace(/\.[^.\\/]+$/, '');
+
+// A picture's or PDF's bytes, to show it small, in a document or in a search. Nothing for other files, or too large ones.
+const readPreview = async (p) => (['image', 'pdf'].includes(kindOf(p)) ? (await window.api.readAhead(p, 40 * 1024 * 1024))?.data : null);
 
 // Resolves once no mouse button is down. A list drawn again under a press loses the click, and
 // the click that brings the user back to the window is also what makes the lists look for news.
@@ -122,6 +125,10 @@ async function writeCopy(work) {
     was.focus({ preventScroll: true });
   }
   return state.data === data;
+}
+
+function stored(key) {
+  try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
 }
 
 // Text as it was before it went into an address. Not all that files hold can be turned back.

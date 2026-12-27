@@ -31,7 +31,7 @@ function fillQuick() {
     const rels = lowerPaths(state.files, root);
     // As fzf does: a longer query can only match what the shorter one did, and only the best
     // are put in order.
-    const narrower = quick.files === state.files && quick.among && typed.startsWith(quick.typed);
+    const narrower = quick.files === state.files && typed.startsWith(quick.typed);
     const among = [], best = [];
     const better = (a, b) => b.score - a.score || a.path.length - b.path.length;
     const look = (i) => {
@@ -91,7 +91,7 @@ function showQuick(empty) {
   markQuick();
 }
 
-// Every line in the listed files that holds the text: Word, slides, sheets and text files
+// The first three lines in each listed file that hold the text: Word, slides, sheets and text files
 // read by the main process, PDFs here with PDF.js.
 async function searchInside(text) {
   const seq = ++quick.searching;
@@ -121,10 +121,9 @@ async function searchPdf(f, text) {
   const q = text.toLowerCase();
   if (!pdfText.has(f)) {
     pdfText.set(f, (async () => {
-      const bytes = await window.api.readPreview(f);
+      const bytes = await readPreview(f);
       if (!bytes) return '';
-      const pdfjs = await loadPdf();
-      const task = pdfjs.getDocument({ data: bytes, isEvalSupported: false, enableXfa: false });
+      const task = startPdf(await loadPdf(), bytes);
       try {
         const doc = await task.promise;
         const pages = [];
@@ -193,10 +192,10 @@ new MutationObserver(() => {
 const history_ = { stack: [], index: -1, moving: null, passing: false, roots: new Map() };
 const visitedFiles = () => history_.stack.filter((v) => typeof v === 'string');
 
-// Called after a file or folder is shown. Going back and forward moves along the list
-// instead. Files looked through one after another count as one stop.
 const sameVisit = (a, b) => a === b || Boolean(a?.root && a.root === b?.root && a.folder === b.folder);
 
+// Called after a file or folder is shown. Going back and forward moves along the list
+// instead. Files looked through one after another count as one stop.
 let sessionTimer;
 function rememberVisit(visit) {
   // Kept as it goes, for when there's no chance to at the end.
@@ -264,8 +263,6 @@ window.addEventListener('mouseup', (e) => {
 
 // ---------- page indicator and go to page ----------
 
-const pageLabel = () => (state.kind === 'pptx' ? 'Slide' : 'Page');
-
 function updatePageIndicator() {
   const all = pages();
   const btn = $('btn-page');
@@ -273,7 +270,7 @@ function updatePageIndicator() {
   if (btn.hidden) return;
   const i = Math.max(0, all.indexOf(visiblePage()));
   btn.textContent = `${i + 1} / ${all.length}`;
-  btn.setAttribute('aria-label', `${pageLabel()} ${i + 1} of ${all.length}`);
+  btn.setAttribute('aria-label', `${state.kind === 'pptx' ? 'Slide' : 'Page'} ${i + 1} of ${all.length}`);
 }
 
 function goToPage(n) {
@@ -320,10 +317,7 @@ viewer.addEventListener('scroll', () => { cancelAnimationFrame(pageFrame); pageF
 // Where each file was left: how far down (as a share of its height, so a different window
 // size still lands close) and its zoom. The 300 most recent files are kept.
 const PLACES = 'places';
-
-function places() {
-  try { return JSON.parse(localStorage.getItem(PLACES)) || {}; } catch { return {}; }
-}
+const places = () => stored(PLACES) || {};
 
 function savePlace() {
   if (!state.path || !viewer.scrollHeight || state.view?.changes) return;
@@ -338,8 +332,8 @@ function savePlace() {
 function restorePlace(path) {
   const p = places()[path];
   if (!p) return false;
-  state.fit = p.fit !== false;
-  applyZoom(state.fit ? fitZoom() : p.zoom || 1);
+  state.fit = p.fit;
+  applyZoom(p.fit ? fitZoom() : p.zoom);
   if (p.mark && state.view?.toMark) state.view.toMark(p.mark);
   else viewer.scrollTop = p.at * viewer.scrollHeight;
   return true;

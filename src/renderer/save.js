@@ -1,7 +1,5 @@
 // Saving signed copies and Export PDF.
 
-// ---------- saving ----------
-
 const paraIndexOf = (p) => Number([...p.classList].map((c) => c.match(/^pv-para-(\d+)$/)).find(Boolean)[1]);
 
 // Finds the body paragraph a stamp should hang from: the last one that starts on the
@@ -48,7 +46,6 @@ function collectStamps() {
 }
 
 async function saveDocx() {
-  if (!state.path) return;
   let stamps;
   try {
     stamps = collectStamps();
@@ -63,7 +60,7 @@ async function saveDocx() {
     still = await writeCopy(async () => window.api.writeFile(target, await DocxEdit.applyStamps(state.data, stamps, { JSZip, DOMParser, XMLSerializer })));
   } catch (e) {
     console.error(e);
-    return toast('Saving failed: ' + e.message, 5000);
+    return toast('Saving failed: ' + plainError(e), 5000);
   }
   if (still) {
     state.stamps = [];
@@ -108,7 +105,7 @@ async function copyImage(path) {
   try {
     await busy((async () => {
       if (!shown) {
-        const bytes = await window.api.readPreview(path);
+        const bytes = await readPreview(path);
         if (!bytes) throw new Error('This picture is too large to copy, or can no longer be read.');
         view = await renderImage(bytes, host, path, 0);
       }
@@ -140,7 +137,7 @@ async function saveImage() {
     });
   } catch (e) {
     console.error(e);
-    return toast('Saving failed: ' + e.message, 5000);
+    return toast('Saving failed: ' + plainError(e), 5000);
   }
   if (still) {
     state.stamps = [];
@@ -157,20 +154,19 @@ function save() {
   else if (state.kind === 'pdf') savePdf();
   else if (state.kind === 'image') saveImage();
   else if (state.kind === 'pptx') toast('Presentations can be saved with Export PDF.');
-  else if (state.path) toast('Spreadsheets, text files and web pages are for reading only.');
+  else if (state.path) toast(canEdit() ? 'Nothing to save. Press Ctrl+E to edit this file.' : 'This kind of file is for reading only.');
 }
 
 // Runs work (printing or Export PDF) with the pages at full size and all drawn, then puts
 // the view back. Drawing a long PDF takes a while, and another file may be open by then.
 async function withPagesForPrint(work) {
-  if (state.selected) stopEditing(state.selected);
   select(null);
   const { zoom, view } = state;
   const scroll = viewer.scrollTop;
   const seq = openSeq;
   applyZoom(1);
   try {
-    await busy(Promise.resolve(view?.beforePrint?.()));
+    await busy(view?.beforePrint?.());
     if (seq !== openSeq) throw new Error('another file was opened meanwhile.');
     await work();
   } finally {
@@ -199,6 +195,6 @@ async function exportPdf() {
     });
     toast('Exported ' + baseName(target));
   } catch (e) {
-    toast('PDF export failed: ' + e.message, 5000);
+    toast('PDF export failed: ' + plainError(e), 5000);
   }
 }

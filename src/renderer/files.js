@@ -45,7 +45,7 @@ function updateTools() {
   drawSheetBar();
   $('btn-read').hidden = !canRead();
   if (!canRead()) stopReading();
-  $('btn-find').hidden = $('btn-compare').hidden = $('btn-present').hidden = state.kind === 'media';
+  $('btn-find').hidden = $('btn-compare').hidden = state.kind === 'media';
   if (state.view?.changes || state.kind === 'archive') $('btn-compare').hidden = true;
   $('btn-history').hidden = !file || !hasHistory();
   $('btn-web').hidden = state.kind !== 'html' || ['editor', 'changes'].includes(showing());
@@ -115,7 +115,7 @@ async function fileAction(what, p) {
   }
 }
 
-$('file-menu').onclick = (e) => {
+$('file-menu').onclick = $('pin-menu').onclick = (e) => {
   const what = e.target.closest('button')?.dataset.do;
   if (!what) return;
   closeMenu();
@@ -251,15 +251,8 @@ async function setSort(sort) {
   if (browsing()) redrawCards();
 }
 
-// The refresh button: read the folder again, as VS Code's Refresh Explorer does.
-async function refreshFolder() {
-  if (!listDir()) return;
-  if (await loadFiles(listDir(), Boolean(state.root))) renderList();
-  followChanges(true);
-}
-
 $('btn-sort').onclick = () => setSort(state.sort === 'date' ? 'name' : 'date');
-$('btn-refresh').onclick = refreshFolder;
+$('btn-refresh').onclick = rereadFolder;
 $('btn-collapse').onclick = collapseAll;
 const showSort = () => ($('btn-sort').textContent = state.sort === 'date' ? 'Sort by name' : 'Sort by newest');
 showSort();

@@ -72,13 +72,7 @@ function movePin(from, to) {
 }
 
 function showPinMenu(b, x, y) {
-  const dir = b.dataset.folder;
-  $('pin-menu').onclick = (e) => {
-    const what = e.target.closest('button')?.dataset.do;
-    if (!what) return;
-    closeMenu();
-    fileAction(what, dir);
-  };
+  fileMenuPath = b.dataset.folder;
   showMenu($('pin-menu'), b, x, y);
 }
 

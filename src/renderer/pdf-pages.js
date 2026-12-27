@@ -3,10 +3,7 @@
 //
 // pdf-lib only unlinks a page: its text and pictures stay in the file, where anyone can get at
 // them. So what hangs on the page goes too, and then whatever nothing in the file uses any more.
-(function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory();
-  else root.PdfPages = factory();
-})(typeof self !== 'undefined' ? self : this, function () {
+const PdfPages = (() => {
   // Ways to look around in a PDF. lib: pdf-lib. doc: a PDFDocument.
   function around(lib, doc) {
     const { PDFArray, PDFDict, PDFHexString, PDFName, PDFPageLeaf, PDFRef, PDFString } = lib;
@@ -286,7 +283,7 @@
       }));
       let ours = to.dictOf(catalog.get(N('AcroForm')));
       if (!ours) catalog.set(N('AcroForm'), context.register((ours = context.obj({}))));
-      const list = to.listOf(ours.get(N('Fields'))).slice();
+      const list = to.listOf(ours.get(N('Fields')));
       const nameOf = (ref) => to.textOf(to.dictOf(ref)?.get(N('T'))) || '';
       const names = new Set(list.map(nameOf));
       for (const ref of fields) {
@@ -357,4 +354,5 @@
     return doc;
   }
   return { arrangePages, buildPdf };
-});
+})();
+if (typeof module === 'object') module.exports = PdfPages;

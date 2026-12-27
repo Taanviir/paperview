@@ -1,9 +1,6 @@
 // Where a comment belongs after the file changed. On lines, it remembers those and the ones
 // around them; on words in a document, the words. test/agents.test.js checks it.
-(function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory();
-  else root.CommentPlace = factory();
-})(typeof self !== 'undefined' ? self : this, function () {
+const CommentPlace = (() => {
   const AROUND = 2, QUOTED = 20;
   const same = (a, b) => (a ?? '').trim() === (b ?? '').trim();
 
@@ -67,4 +64,5 @@
     return null;
   }
   return { anchorOf, placeOf, findWords };
-});
+})();
+if (typeof module === 'object') module.exports = CommentPlace;

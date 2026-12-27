@@ -4,7 +4,7 @@ import libheif from '../../node_modules/libheif-js/libheif-wasm/libheif-bundle.m
 
 onmessage = async ({ data: { id, bytes } }) => {
   try {
-    const lib = typeof libheif === 'function' ? await libheif() : libheif;
+    const lib = libheif();
     const all = new lib.HeifDecoder().decode(bytes);
     if (!all.length) throw new Error('No picture in it.');
     const image = all.find((i) => i.is_primary()) || all[0], width = image.get_width(), height = image.get_height();

@@ -211,7 +211,7 @@ docEl.addEventListener('contextmenu', (e) => {
 // As Excel copies cells: a table where that can be pasted, else with tabs between them.
 document.addEventListener('copy', (e) => {
   const g = gridNow(), box = pickBox();
-  if (!g || !box || !getSelection().isCollapsed || document.activeElement?.matches('input, textarea')) return;
+  if (!g || !box || !getSelection().isCollapsed || document.activeElement.matches('input, textarea')) return;
   const rows = [];
   for (let r = box.r0; r <= box.r1; r++) rows.push(Array.from({ length: box.c1 - box.c0 + 1 }, (_, n) => g.textAt(r, box.c0 + n)));
   const plain = (t) => (several(box) && /[\t\n"]/.test(t) ? `"${t.replaceAll('"', '""')}"` : t), safe = (t) => t.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
@@ -232,7 +232,7 @@ function pickedCells() {
 // Returns true for a key it used.
 function onSheetKey(e) {
   const g = gridNow();
-  if (!g || document.activeElement?.matches('input, textarea, select')) return false;
+  if (!g || document.activeElement.matches('input, textarea, select')) return false;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
     Object.assign(picks, { from: { r: g.firstRow, c: g.firstCol }, to: { r: g.lastRow, c: g.lastCol } });
     drawPicks();
@@ -294,12 +294,12 @@ async function explain(tree, here) {
 }
 
 // The cells of a reference as rows and columns of a sheet as it shows, or null if none do.
-function litFor(g, ref, look) {
+function litFor(g, ref) {
   const to = ref.to || ref.from, a = ref.from.r ?? 0, b = to.r ?? Infinity;
   const c0 = Math.max(g.firstCol, ref.from.c), c1 = Math.min(g.lastCol, to.c);
   let r0 = -1, r1 = -1;
   for (let r = g.firstRow; r <= g.lastRow; r++) if (g.inFile(r) >= a && g.inFile(r) <= b && (ref.from.r !== null || isBelow(g, r))) { if (r0 < 0) r0 = r; r1 = r; }
-  return r0 < 0 || c0 > c1 ? null : { r0, r1, c0, c1, look };
+  return r0 < 0 || c0 > c1 ? null : { r0, r1, c0, c1, look: 'source' };
 }
 
 async function whereFrom(r, c) {
@@ -313,7 +313,7 @@ async function whereFrom(r, c) {
   const refs = told?.refs || (tree ? refsIn(tree) : []), here = sheets.names[sheets.shown()].toLowerCase();
   const isHere = (ref) => !ref.sheet || ref.sheet.toLowerCase() === here;
   const shownHere = told?.where.length ? [told.main].filter(isHere) : refs.filter(isHere);
-  drawPicks(shownHere.map((ref) => litFor(g, ref, 'source')).filter(Boolean));
+  drawPicks(shownHere.map((ref) => litFor(g, ref)).filter(Boolean));
   const away = (told?.main && (told.where.length || !isHere(told.main)) && told.main) || refs.find((ref) => !isHere(ref));
   sayInBar(...(told ? told.parts : ['= ' + (formula.length > 160 ? formula.slice(0, 160) + '…' : formula)]), ...(away ? ['  ', { label: 'Show them', run: () => showSource(away, told?.where || []) }] : []));
 }
@@ -323,14 +323,13 @@ async function showSource(ref, where) {
   const { view } = state, { sheets } = view, i = ref.sheet ? sheets.names.findIndex((n) => n.toLowerCase() === ref.sheet.toLowerCase()) : sheets.shown();
   const ws = i < 0 ? null : await sheets.sheetOf(sheets.names[i]);
   if (!ws) return toast('That sheet isn\'t in this file.');
-  const col = (w) => ws.rows.slice((ws.pinned?.[1] ?? 0) - ws.firstRow + 1).map((row) => row[w.ref.from.c - ws.firstCol]);
   const wanted = where.flatMap((w) => {
     if (!ws.pinned || w.says !== 'is ' || /[*?]/.test(w.text)) return [];
-    const text = col(w).find((t) => t?.toLowerCase() === w.text.toLowerCase());  // as it's written there
+    const text = ws.rows.slice(ws.pinned[1] - ws.firstRow + 1).map((row) => row[w.ref.from.c - ws.firstCol]).find((t) => t?.toLowerCase() === w.text.toLowerCase());  // as it's written there
     return text ? [{ c: w.ref.from.c, text, head: ws.rows[ws.pinned[1] - ws.firstRow][w.ref.from.c - ws.firstCol].trim() }] : [];
   });
   if (!(await narrowTo(i, wanted))) return;
-  const g = gridNow(), box = g && litFor(g, ref, 'source');
+  const g = gridNow(), box = g && litFor(g, ref);
   if (!box) return;
   drawPicks([box]);
   const { r0, r1, c0, c1 } = box;

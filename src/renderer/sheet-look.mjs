@@ -182,7 +182,7 @@ export function readLook(parts, i) {
   const tables = Object.values(rels(sheetRels)).filter((t) => /tables\/[^/]+$/.test(t))
     .map((t) => one(plain(parts(full(t, 'xl/worksheets')) || ''), 'table')).filter(Boolean).map((t) => tableLook(t, theme)).filter(Boolean);
 
-  const end = xml.slice(xml.lastIndexOf('</', xml.search(/<(?:\w+:)?conditionalFormatting/)));
+  const end = xml.slice(xml.search(/<(?:\w+:)?conditionalFormatting/));
   const rules = all(plain(end), 'conditionalFormatting').flatMap(({ sqref = '', xml: group }) => {
     const areas = sqref.split(/\s+/).map((a) => a.split(':').map(cellAt)).filter(([from]) => from).map(([from, to = from]) => ({ from, to }));
     return all(group, 'cfRule').map((rule) => ({

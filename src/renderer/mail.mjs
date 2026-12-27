@@ -10,7 +10,7 @@ export async function readEml(bytes) {
   const m = await PostalMime.parse(bytes);
   return {
     subject: m.subject || '', from: person(m.from), to: people(m.to), cc: people(m.cc), date: Date.parse(m.date) || null, html: m.html || '', text: m.text || '',
-    attachments: m.attachments.map((a) => ({ name: a.filename || (a.mimeType === 'message/rfc822' ? 'Email.eml' : 'Attachment'), type: a.mimeType || '', id: (a.contentId || '').replace(/^<|>$/g, ''), data: typeof a.content === 'string' ? new TextEncoder().encode(a.content) : new Uint8Array(a.content) })),
+    attachments: m.attachments.map((a) => ({ name: a.filename || (a.mimeType === 'message/rfc822' ? 'Email.eml' : 'Attachment'), type: a.mimeType || '', id: (a.contentId || '').replace(/^<|>$/g, ''), data: new Uint8Array(a.content) })),
   };
 }
 

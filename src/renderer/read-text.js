@@ -39,13 +39,7 @@ class Passage {
 
   range(from, to) {
     const place = (at) => {
-      let lo = 0, hi = this.runs.length - 1;
-      while (lo < hi) {
-        const mid = (lo + hi + 1) >> 1;
-        if (this.runs[mid].at <= at) lo = mid;
-        else hi = mid - 1;
-      }
-      const run = this.runs[lo];
+      const run = this.runs[lastUpTo(this.runs, at, (r) => r.at)];
       return [run.node, run.from + at - run.at];
     };
     const r = new Range();
@@ -108,7 +102,7 @@ function readBlocks(root, within, skip) {
       continue;
     }
     const part = chosenPart(n, within);
-    if (!part || (!n.data.trim() && !out.length)) continue;
+    if (!part) continue;
     const mine = n.parentElement.closest('p, li, h1, h2, h3, h4, h5, h6, td, th, dt, dd, blockquote, section, article, div');
     if (mine !== block) {
       if (!n.data.trim()) continue;

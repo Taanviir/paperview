@@ -188,17 +188,15 @@ function showHiddenFolders() {
   showFolder(state.path && !isLeftOut(state.path) ? fileFolder() : listDir());
 }
 
-// The box shows once it's wanted: from the menu, Ctrl+F, or by typing on a card.
 function toggleHiddenCards() {
   cards.showHidden = !cards.showHidden;
   localStorage.setItem('showHidden', cards.showHidden ? 'yes' : 'no');
-  cards.listing = null;
   drawCards();
   focusCard();
 }
 
-// Reads the folder shown as it is now: new files, empty folders, and hidden ones if wanted.
-// Only this one, since hidden ones such as node_modules can be huge.
+// Reads the folder shown as it is now: new files, empty folders, and the hidden ones, which
+// folderItems leaves out. Only this one, since hidden ones such as node_modules can be huge.
 async function readCardFolder(dir) {
   const listing = (cards.listing = { dir, dirs: [], files: [], reading: true });
   const r = await window.api.listFolder(dir).catch(() => null);
@@ -212,7 +210,7 @@ async function readCardFolder(dir) {
 // After the files changed: the same card keeps the keyboard, and the grid its place.
 function redrawCards() {
   const at = document.activeElement;
-  const title = at.closest?.('.card')?.title;
+  const title = at.closest('.card')?.title;
   const inGrid = title !== undefined || at === document.body || $('cards-path').contains(at);
   const top = $('cards-grid').scrollTop;
   const missed = !cards.items.some(isStart);
@@ -341,7 +339,6 @@ function showPicked() {
 
 function activateCard(i) {
   const it = cards.items[i];
-  if (!it) return;
   if (it.folder) return showFolder(it.path);
   if (it.path !== state.path) openPath(it.path);
   else leaveFolder();
@@ -454,17 +451,12 @@ function pumpThumbs() {
 
 async function thumbFor(path) {
   if (thumbCache.has(path)) return thumbCache.get(path);
-  const bytes = await window.api.readPreview(path);
+  const bytes = await readPreview(path);
   if (!bytes) return null;
   const c = document.createElement('canvas');
   const W = 320;
   if (kindOf(path) === 'pdf') {
-    const pdfjs = await loadPdf();
-    const task = pdfjs.getDocument({
-      data: bytes, isEvalSupported: false, enableXfa: false,
-      cMapUrl: NODE_MODULES + 'pdfjs-dist/cmaps/', standardFontDataUrl: NODE_MODULES + 'pdfjs-dist/standard_fonts/',
-      wasmUrl: NODE_MODULES + 'pdfjs-dist/wasm/', iccUrl: NODE_MODULES + 'pdfjs-dist/iccs/',
-    });
+    const task = startPdf(await loadPdf(), bytes);
     try {
       const doc = await task.promise;
       const page = await doc.getPage(1);

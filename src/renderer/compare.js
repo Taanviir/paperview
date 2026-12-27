@@ -2,7 +2,10 @@
 // the words that differ marked. The older file goes on the left, so what's marked there
 // was removed and what's marked on the right was added.
 
-let compare = null;  // { path, cleanup, hunks, index }
+// { path, cleanup, hunks, index }. mark() marks the words that differ, and lit holds their highlights.
+// books: both workbooks, and changed, the names of their sheets that differ. before: true beside the file
+// as it was before a change. version: the id of the one shown from the history.
+let compare = null;
 // The comparison asked for last. Files take a while to read and draw, and one that's done after
 // another was asked for, or after it was ended, is dropped.
 let comparing = null;
@@ -28,7 +31,7 @@ async function compareWith(other) {
   try {
     bytes = await busy(window.api.readFile(other));
   } catch (e) {
-    return toast('Could not read the file: ' + e.message, 4000);
+    return toast('Could not read the file: ' + plainError(e), 4000);
   }
   const heads = [state.path, other].map((p) => baseName(dirName(p)) + ' / ' + baseName(p));
   const first = await olderFirst(state.path, other);
@@ -38,7 +41,7 @@ async function compareWith(other) {
 // A picture or document with what it was before it changed.
 async function showBefore(path) {
   const seq = openSeq, mine = (comparing = {});
-  const bytes = await busy(beforeOf(path)).catch(() => null);
+  const bytes = await busy(beforeOf(path)).catch(console.error);
   if (!bytes || seq !== openSeq || mine !== comparing || editActive()) return;
   if (await putBeside(path, bytes, ['Now', 'Before'], false, mine) && mine === comparing && compare) compare.before = true;
 }
@@ -58,7 +61,7 @@ async function putBeside(other, bytes, heads, openFirst, job) {
     host.remove();
     return false;
   }
-  const cleanup = typeof r === 'function' ? r : r?.cleanup;
+  const cleanup = r?.cleanup;
   if (seq !== openSeq || job !== comparing) { host.remove(); cleanup?.(); return true; }
   host.classList.remove('stage');
 
@@ -77,14 +80,13 @@ async function putBeside(other, bytes, heads, openFirst, job) {
   const cols = [column(docEl.firstElementChild, state.path, heads[0]), column(host, other, heads[1], true)];
   wrap.append(...(openFirst ? cols : cols.reverse()));
   docEl.replaceChildren(wrap);
+  const mine = (compare = { path: other, cleanup, hunks: [], index: -1 });
   // A PDF has text to compare only where its text layer is made; make all of it.
-  const markAllText = (mine) => Promise.all([state.view?.ensureText?.(), r?.ensureText?.()]).then(() => {
+  mine.mark = () => Promise.all([state.view?.ensureText?.(), r?.ensureText?.()]).then(() => {
     if (compare !== mine) return;
     markChanges(wrap);
     updatePageIndicator();
   });
-  const mine = (compare = { path: other, cleanup, hunks: [], index: -1 });
-  mine.mark = () => markAllText(mine);
   const books = [state.view?.sheets, r?.sheets];
   if (books.every(Boolean)) {
     mine.books = books;
@@ -169,8 +171,8 @@ function markChanges(wrap) {
 }
 
 function stepChange(delta) {
-  const hunks = compare?.hunks;
-  if (!hunks?.length) return;
+  const { hunks } = compare;
+  if (!hunks.length) return;
   compare.index = (compare.index + delta + hunks.length) % hunks.length;
   const h = hunks[compare.index];
   const ranges = [...h.delRanges, ...h.insRanges];
@@ -181,7 +183,7 @@ function stepChange(delta) {
   viewer.scrollTop += box.top - view.top - view.height / 3;
 }
 
-// Back to the open file alone, without drawing it again.
+// Lets go of the comparison. The caller draws the open file again.
 function endCompare() {
   comparing = null;
   if (!compare) return;

@@ -64,14 +64,8 @@ async function goToShown({ show, place, comment }) {
   if (place?.sheet && state.view?.sheets) await state.view.sheets.showNamed(place.sheet);
   await drawComments();
   if (comment) return openRemark(comment, true);
-  if (!takesMarks() && !(place?.box && notesView())) return goToLine(show, place?.line || state.view?.notes && lineOf(place));
+  if (!takesMarks() && !(place?.box && notesView())) return goToLine(show, place?.line || (place && state.view?.notes && findLines(place, state.view.notes)?.line));
   if (place) await showPlace(place);
-}
-// The line some words are on, in a file that shows by lines.
-function lineOf(place) {
-  if (!place?.words) return 0;
-  const text = state.view.notes.lines().join('\n'), at = CommentPlace.findWords(text, place);
-  return at ? text.slice(0, at[0]).split('\n').length : 0;
 }
 
 function goToLine(path, line) {
@@ -135,7 +129,6 @@ function drawBar(by, text, ...buttons) {
   const bar = $('agent-bar');
   bar.hidden = !by;
   if (!by) return;
-  bar.style.setProperty('--agent', agentColor(by));
   const says = document.createElement('p');
   says.append(Object.assign(document.createElement('b'), { textContent: by.name }), ' ');
   withCode(says, text);
@@ -181,7 +174,7 @@ async function undoFiles(files) {
   if (wrong) toast(wrong.error, 6000);
 }
 
-window.api.onAgentReview(async (r) => {
+window.api.onAgentReview((r) => {
   if (r && r.id === (review.now || review.asked)?.id) Object.assign(review.now || review.asked, { more: r.more });
   else {
     const was = review.now;
@@ -192,7 +185,7 @@ window.api.onAgentReview(async (r) => {
 });
 
 async function startReview() {
-  if (inTheMiddle() && !['comparison'].includes(showing())) return toast('Finish what you\'re doing first, then start the review.');
+  if (inTheMiddle() && showing() !== 'comparison') return toast('Finish what you\'re doing first, then start the review.');
   if (changes.root) await showChanges(false);
   const { files, changes: made } = review.asked;
   let root = trimSep(dirName(files[0]));
@@ -231,7 +224,6 @@ function answerReview(verdict) {
 
 // A file's row in a review: a tick once it's been looked at.
 function reviewSign(path) {
-  if (!underReview(path)) return null;
-  if (!review.seen.has(path)) return null;
+  if (!underReview(path) || !review.seen.has(path)) return null;
   return Object.assign(document.createElement('span'), { className: 'review-sign', title: 'Looked at', innerHTML: icon('check') });
 }

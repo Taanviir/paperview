@@ -8,10 +8,10 @@
 // and only the rows in view are drawn, each 28px high. Laying out every row made each
 // resize and each rebuild take hundreds of milliseconds.
 const ROW = 28;
-// shown: the open file last scrolled to. dir: the folder listed. top: where to scroll to at the
+// shown: the open file last scrolled to. top: where to scroll to at the
 // next drawing. kept: where it was before only the changes were listed. picked: the paths picked to move or delete together, and from where a run of
 // them starts. renaming: the path whose name is being typed.
-const tree = { rows: [], focus: -1, shown: null, dir: '', top: null, kept: 0, picked: new Set(), from: null, renaming: null };
+const tree = { rows: [], focus: -1, shown: null, top: null, kept: 0, picked: new Set(), from: null, renaming: null };
 
 // What the tree is of: the opened folder's files, or only the changed ones of a repository. Each
 // has its own folded folders.
@@ -25,7 +25,6 @@ function renderList() {
   if (tree.renaming) return;  // it's drawn once the name is typed
   const dir = listDir();
   drawPath();
-  tree.dir = dir;
   $('btn-browse').hidden = $('btn-search').hidden = $('btn-collapse').hidden = !dir;
   if (review.now) $('side-title').textContent = review.now.changes ? 'Changes' : 'Review';
   else if (!changesListed()) $('side-title').textContent = dir ? baseName(trimSep(dir)) || dir : 'Open';
@@ -155,17 +154,13 @@ function rowElement(r, i) {
   li.setAttribute('aria-setsize', r.size);
   li.tabIndex = i === tree.focus ? 0 : -1;
   li.title = r.folder ? r.key : r.path;
-  if (!r.folder) {
-    li.draggable = !isDeleted(r.path);
-    li.dataset.drag = r.path;
-  }
+  li.dataset.drag = pathOf(r);
+  li.draggable = !isDeleted(r.path);
   if (r.folder) {
     li.setAttribute('aria-expanded', r.open);
     li.innerHTML = `${icon('chevron', 'chev')}<span class="name"></span>`;
     li.querySelector('.name').textContent = r.name;
-    li.dataset.folder = folderPath(r.key);
-    li.draggable = true;
-    li.dataset.drag = li.dataset.folder;
+    li.dataset.folder = li.dataset.drag;
     if (state.root && !changesListed()) li.append(hideButton(r.name));
   } else {
     li.innerHTML = `${icon(iconOf(r.path), 'kind')}<span class="label"><span class="name"></span><span class="ext"></span></span>`;
@@ -224,14 +219,12 @@ function drawParents(rebuild = false) {
     while (i > 0 && !(tree.rows[i].folder && tree.rows[i].depth === depth)) i--;
     above.push(i);
   }
-  if (!rebuild && parentsDrawn === (parentsDrawn = above.join())) return;
-  parentsDrawn = above.join();
+  if (parentsDrawn === (parentsDrawn = above.join()) && !rebuild) return;
   $('side-parents').replaceChildren(...above.map((i, n) => {
     const li = rowElement(tree.rows[i], i);
     li.style.top = n * ROW + 'px';
     li.tabIndex = -1;
     li.removeAttribute('role');
-    markRow(li);
     return li;
   }));
 }
@@ -302,7 +295,6 @@ function clickRow(i, e) {
 // Enter on a row shows it: the file, or what's in the folder, as a double-click does.
 function activateRow(i) {
   const r = tree.rows[i];
-  if (!r) return;
   tree.focus = i;
   stopFollowing();
   if (r.folder) {
@@ -317,7 +309,6 @@ function activateRow(i) {
 
 function foldRow(i) {
   const r = tree.rows[i];
-  if (!r?.folder) return;
   tree.focus = i;
   const { folded } = listed();
   if (!folded.delete(r.key)) folded.add(r.key);
@@ -468,21 +459,13 @@ function onTreeKey(e) {
 // Folders the user hid from the file list: every folder with a name ("dist", "venv"), or
 // one folder by its full path. They're skipped when a folder is read, so hiding a big
 // one also makes opening its parent faster.
-function hiddenFolders() {
-  try {
-    const h = JSON.parse(localStorage.getItem('hiddenFolders'));
-    return { names: h?.names || [], paths: h?.paths || [] };
-  } catch {
-    return { names: [], paths: [] };
-  }
-}
-
+const hiddenFolders = () => stored('hiddenFolders') || { names: [], paths: [] };
 const saveHidden = (h) => localStorage.setItem('hiddenFolders', JSON.stringify(h));
 
 // The path of a folder row, from what's listed and the row's key ("a/b").
 const folderPath = (key) => (key ? [listed().root, ...key.split('/')].join(SEP) : listDir());
 
-// Folders the list always skips, as skipDir in main.js.
+// Folders the list always skips, as skipDir in src/walk.js.
 const isSystemFolder = (name) => /^[.$]/.test(name) || name === 'node_modules';
 
 // The entries that hide this very folder: [kind, value] as in hiddenFolders().
@@ -539,7 +522,6 @@ function showRowMenu(i, li, x, y) {
 // The menu for a folder ({ name, key }), from the file list or the card view. place: the
 // one the list or the cards are of, which stays where it is.
 function showFolderMenu(r, anchor, x, y) {
-  if (!r?.folder) return;
   const menu = $('folder-menu');
   const path = r.path || folderPath(r.key);
   for (const b of menu.querySelectorAll('[data-how]')) b.parentElement.hidden = !state.root || Boolean(changesListed() && !browsing()) || r.key === null || r.system || Boolean(r.by?.length);
@@ -594,9 +576,7 @@ function reveal(path) {
 // Which folders are open in each folder listed before, and how far down its list was, so going
 // back to one finds it as it was.
 const FOLDS = 'folds';
-function keptFolds() {
-  try { return JSON.parse(localStorage.getItem(FOLDS)) || {}; } catch { return {}; }
-}
+const keptFolds = () => stored(FOLDS) || {};
 function keepFolds() {
   if (!state.root || !listDone()) return;
   const { [state.root]: _before, ...others } = keptFolds();

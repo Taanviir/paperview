@@ -57,9 +57,7 @@ async function presentStep(delta) {
   if (next) return showWhole(next);
   const target = neighbours()[delta < 0 ? 'prev' : 'next'];
   if (!target) return;
-  await openPath(target);
-  const fresh = pages();
-  showWhole(delta < 0 ? fresh.at(-1) : fresh[0]);
+  if (await openPath(target) && state.presenting && delta < 0) showWhole(pages().at(-1));
 }
 
 // Keys while presenting. Returns true when it used the key.
@@ -101,6 +99,6 @@ async function printDoc() {
     if (state.kind === 'html' && webShown()) await window.api.webPrint();
     else await withPagesForPrint(() => window.api.print());
   } catch (e) {
-    toast('Printing failed: ' + e.message, 5000);
+    toast('Printing failed: ' + plainError(e), 5000);
   }
 }

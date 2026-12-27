@@ -166,7 +166,7 @@ async function drawRemarks(list, stale) {
   const text = () => (reading ||= docText(view));
   const items = [];
   for (const c of list) {
-    const place = await findPlace({ ...c.anchor, id: c.id }, text).catch(() => null);
+    const place = await findPlace({ ...c.anchor, id: c.id }, text).catch((e) => { if (!stale()) console.error(e); });
     if (stale()) return null;
     if (!place) lost.push(c.id);
     items.push({ ...c, area: place?.area, sheet: place?.sheet, line: place?.line, lost: !place, boxes: place?.boxes || (() => []) });
@@ -181,7 +181,7 @@ async function drawRemarks(list, stale) {
   const { known } = remarks, seen = remarks.path === state.path;
   for (const item of items) {
     item.fresh = seen && !known.has(item.id);
-    if (seen && !item.lost && item.by && !known.has(item.id)) panel.open = true;
+    if (seen && !item.lost && !known.has(item.id)) panel.open = true;
   }
   Object.assign(remarks, { pending: false, path: state.path, known: new Set(items.map((i) => i.id)) });
   remarks.items = items;
@@ -192,7 +192,7 @@ async function drawRemarks(list, stale) {
   return lost;
 }
 
-const light = (item, on) => item.marks?.forEach((m) => m.classList.toggle('lit', on));
+const light = (item, on) => item.marks.forEach((m) => m.classList.toggle('lit', on));
 
 function drawMarks() {
   docEl.querySelectorAll('.marks:not(.passing)').forEach((m) => m.remove());
@@ -227,7 +227,7 @@ async function openRemark(id, go = false) {
   drawPanel();
   if (!go) return void document.querySelector('.comment [aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
   if (item.line) state.view.notes.go(item.line);
-  bringIntoView(item.marks?.[0] || item.boxes()[0]?.page);
+  bringIntoView(item.marks[0] || item.boxes()[0]?.page);
 }
 
 // Scrolls a mark into view, and out from under the panel where that lies over the file.
@@ -264,7 +264,7 @@ docEl.addEventListener('pointerdown', () => docEl.querySelectorAll('.marks.passi
 
 // ---------- pointing at marks ----------
 
-const markAt = (e) => remarks.items.find((item) => item.marks?.some((m) => {
+const markAt = (e) => remarks.items.find((item) => item.marks.some((m) => {
   const r = m.getBoundingClientRect();
   return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
 }));
@@ -293,7 +293,7 @@ new ResizeObserver(() => {
 // Where in the document the selection is, for an agent.
 function pickedPlace() {
   const picked = getSelection();
-  if (!picked.rangeCount || picked.isCollapsed || !docEl.contains(picked.anchorNode) || !docEl.contains(picked.focusNode)) return {};
+  if (!docEl.contains(picked.focusNode)) return {};
   const range = picked.getRangeAt(0), { sheets } = state.view || {};
   if (sheets) {
     const [a, b] = [sheets.refOf(range.startContainer), sheets.refOf(range.endContainer)];

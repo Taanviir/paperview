@@ -132,7 +132,7 @@ async function readAloud() {
   if (readerOpen() && !within) return togglePlay();
   const path = state.path;
   if (!(await haveVoice()) || path !== state.path || !canRead()) return;
-  await busy(Promise.resolve(state.view?.ensureText?.()));
+  await busy(state.view?.ensureText?.());
   if (path !== state.path || !canRead()) return;
   const items = sentencesToRead(within);
   if (!items.length) return toast(state.kind === 'pdf' ? 'There is no text to read here. In a scan, the text is part of the picture.' : 'There is no text to read here.', 4000);
@@ -207,7 +207,6 @@ async function playAt(i, jumped = false) {
   Object.assign(reader, { loaded: i, words: made.words });
   showReader();
   player.src = made.url;
-  player.defaultPlaybackRate = player.playbackRate = Number($('read-speed').value);
   if (readerState() === 'speaking') startPlayer();
   for (let n = i + 1; n <= i + 3 && n < reader.items.length; n++) speechOf(n);
 }

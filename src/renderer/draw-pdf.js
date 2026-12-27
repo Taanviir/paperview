@@ -6,8 +6,7 @@ const loadPdf = () =>
     .then((m) => {
       m.GlobalWorkerOptions.workerSrc = NODE_MODULES + 'pdfjs-dist/build/pdf.worker.min.mjs';
       return m;
-    })
-    .catch((e) => { pdfModule = null; throw e; }));
+    }));
 
 const PT = 96 / 72;  // CSS pixels per PDF point at 100%
 
@@ -48,7 +47,6 @@ const startPdf = (pdfjs, bytes) =>
     standardFontDataUrl: NODE_MODULES + 'pdfjs-dist/standard_fonts/',
     wasmUrl: NODE_MODULES + 'pdfjs-dist/wasm/',
     iccUrl: NODE_MODULES + 'pdfjs-dist/iccs/',
-    isEvalSupported: false,
     enableXfa: false,
   });
 
@@ -358,7 +356,7 @@ async function drawPdf(pdfjs, task, host, rotation) {
   return view;
 }
 
-const isLocked = (e) => e.name === 'EncryptedPDFError' || /encrypt/i.test(e.message);
+const isLocked = (e) => /encrypt/i.test(e.message);
 
 // Writes the items onto the original PDF, so its own text stays text. Each item goes in
 // as a picture at the spot it was shown, turned to match a rotated page.
@@ -397,7 +395,7 @@ async function savePdf(comments = null) {
     console.error(e);
     return toast(isLocked(e)
       ? 'This PDF is locked against changes. Use Export PDF to save a copy with your items.'
-      : 'Saving failed: ' + e.message, 6000);
+      : 'Saving failed: ' + plainError(e), 6000);
   }
   if (still) {
     if (!comments) state.stamps = [];

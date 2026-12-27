@@ -79,7 +79,7 @@ $('btn-comments-pdf').onclick = () => savePdf(remarksForPdf());
 $('btn-every').onclick = copyToEveryPage;
 $('btn-save').onclick = save;
 $('btn-pdf').onclick = exportPdf;
-$('btn-browser').onclick = () => window.api.openInBrowser(state.path).catch((e) => toast(e.message, 5000));
+$('btn-browser').onclick = () => fileAction('open', state.path);
 $('btn-smaller').onclick = () => zoomBy(-0.1);
 $('btn-larger').onclick = () => zoomBy(0.1);
 $('btn-fit').onclick = () => (webShown() ? zoomWeb(1) : state.fit ? zoomTo(1) : fit());
@@ -172,10 +172,10 @@ document.addEventListener('keydown', (e) => {
   else if (mod && (e.key === '=' || e.key === '+')) { e.preventDefault(); zoomBy(0.1); }
   else if (mod && e.key === '-') { e.preventDefault(); zoomBy(-0.1); }
   else if (mod && e.key === '0') { e.preventDefault(); editActive() ? window.api.editDo('zoom', 0) : webShown() ? zoomWeb(1) : fit(); }
-  else if (e.key === 'Escape' && state.selected) { stopEditing(state.selected); select(null); }
+  else if (e.key === 'Escape' && state.selected) select(null);
   else if (e.key === 'Escape' && panel.shown) { e.preventDefault(); showPanel(false, true); }
   else if ((e.key === 'Delete' || e.key === 'Backspace') && state.selected && !editing) removeStamp(state.selected);
-  else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !mod && !e.altKey && !editing && !state.selected && !$('sign-dialog').open) {
+  else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !mod && !e.altKey && !editing && !state.selected) {
     e.preventDefault();
     const way = e.key === 'ArrowLeft' ? -1 : 1;
     // A page wider than the window scrolls, and stops at its edge: going on to the next file
@@ -218,8 +218,7 @@ function saveSession() {
 
 // Without its file if that may be what stopped the page; returns the name of the one left out.
 async function restoreSession(withFile = true) {
-  let s;
-  try { s = JSON.parse(localStorage.getItem('session')); } catch { return; }
+  const s = stored('session');
   if (!s) return;
   const left = !withFile && s.path ? baseName(s.path) : null;
   if (left) s.path = null;

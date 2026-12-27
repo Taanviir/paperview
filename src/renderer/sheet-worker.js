@@ -23,7 +23,7 @@ async function read(sheets) {
 
 // A part of an .xlsx as text.
 function part(name) {
-  const file = book.files?.[book.keys?.find((k) => k.replace(/^.*?(?=xl\/)/, '') === name)] || book.files?.[name];
+  const file = book.files?.[book.keys?.find((k) => k.replace(/^.*?(?=xl\/)/, '') === name)];
   return file?.content && new TextDecoder().decode(file.content);
 }
 

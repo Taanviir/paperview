@@ -185,7 +185,6 @@ function numberSplitParagraphsOnce(host) {
     if (n) parts.set(n, [...(parts.get(n) || []), p]);
   }
   for (const halves of parts.values()) {
-    if (halves.length < 2) continue;
     const keep = halves.find((p) => p.textContent.trim()) || halves[0];
     for (const p of halves) if (p !== keep) p.classList.add('pv-cont');
   }
@@ -193,8 +192,7 @@ function numberSplitParagraphsOnce(host) {
 
 let pptxModule;
 const loadPptx = () =>
-  (pptxModule ||= import('../../node_modules/@aiden0z/pptx-renderer/dist/aiden0z-pptx-renderer.browser.es.js')
-    .catch((e) => { pptxModule = null; throw e; }));
+  (pptxModule ||= import('../../node_modules/@aiden0z/pptx-renderer/dist/aiden0z-pptx-renderer.browser.es.js'));
 
 // Every slide has its place from the start. The first two are drawn before the deck shows,
 // the ones that come into view right away, and the rest between the user's actions.
@@ -400,7 +398,7 @@ async function renderText(bytes, host, path) {
   if (bytes.length > max) {
     page.append(Object.assign(document.createElement('p'), { className: 'text-cut', textContent: `Only the first ${max / 1024 / 1024} MB of this file is shown.` }));
   }
-  // Web pages show as source: drawing them would run their scripts. Open in browser runs them.
+  // A web page's code: drawn here, its scripts would run in Paperview's own page. As a page it runs in src/web.
   if (!['md', 'markdown'].includes(extOf(path))) {
     const pre = document.createElement('pre');
     // A short text's colours are there from the start. null: they're worked out aside; '': there are none.
@@ -479,9 +477,29 @@ function cutHtml(html, sizes) {
   }
   return [...out, piece];
 }
+// The real heights of parts the browser lays out only in view, worked out while the user pauses.
+function measureInTurn(parts, host) {
+  const left = new Set(parts);
+  const measure = (el) => {
+    if (!left.delete(el)) return;
+    el.style.contentVisibility = 'visible';
+    const { height } = getComputedStyle(el);
+    el.style.contentVisibility = '';
+    el.style.containIntrinsicHeight = height;
+  };
+  const { stop } = drawRest(left, measure, host);
+  // Before going to a place: the real heights around it, not the ones worked out. Measuring
+  // the rest in the background would move it again, so that ends.
+  const settle = (node) => {
+    stop();
+    const i = parts.findIndex((el) => el.contains(node));
+    if (i >= 0) parts.slice(Math.max(0, i - 1), i + 2).forEach(measure);
+  };
+  return { measure, stop, settle };
+}
 // ready: the text in colour if it's known already, '' if it has none, or null. made(block, n): called with each block once its
 // text is in, and again once that's in colour.
-function textInBlocks(pre, text, ext, { ready = null, made = () => {}, rowHeight = 19.5 } = {}) {
+function textInBlocks(pre, text, ext, { ready, made = () => {}, rowHeight = 19.5 } = {}) {
   const lines = text.split('\n');
   const font = document.createElement('canvas').getContext('2d');
   font.font = '13px Consolas, "Cascadia Mono", monospace';
@@ -564,15 +582,7 @@ function textInBlocks(pre, text, ext, { ready = null, made = () => {}, rowHeight
   // Known to have none, ready is ''.
   const coloured = ready === null ? colorAside(text, ext).then((html) => colour(html, true)) : colour(ready, false);
 
-  const left = new Set(blocks);
-  const measure = (el) => {
-    if (!left.delete(el)) return;
-    el.style.contentVisibility = 'visible';
-    const height = el.getBoundingClientRect().height / scaleOf(el);
-    el.style.containIntrinsicHeight = height + 'px';
-    el.style.contentVisibility = '';
-  };
-  const rest = drawRest(left, measure, pre);
+  const { measure, stop, settle } = measureInTurn(blocks, pre);
   // Where some lines are, counted from 1, as a band in each block they're in.
   const boxOf = (line, endLine) => {
     const out = [];
@@ -622,14 +632,8 @@ function textInBlocks(pre, text, ext, { ready = null, made = () => {}, rowHeight
   };
   return {
     blocks, spans, notes,
-    cleanup: () => { gone = true; rest.stop(); },
-    // Before going to a place: the real heights around it, not the ones worked out. Measuring
-    // the rest in the background would move it again, so that ends.
-    settle(node) {
-      rest.stop();
-      const i = blocks.indexOf(node.parentElement.closest('.text-block'));
-      if (i >= 0) blocks.slice(Math.max(0, i - 1), i + 2).forEach(measure);
-    },
+    cleanup: () => { gone = true; stop(); },
+    settle,
     // The place in the text, as a block and how far down it: heights above may still change.
     mark() {
       const top = viewer.getBoundingClientRect().top;
@@ -847,23 +851,7 @@ function layOutInView(page) {
   }
   for (const el of parts) el.style.containIntrinsicHeight = el.childElementCount * 16 + Math.ceil(el.textContent.length / 95) * 24 + 'px';
   page.append(...parts);
-  const left = new Set(parts);
-  const measure = (el) => {
-    if (!left.delete(el)) return;
-    el.style.contentVisibility = 'visible';
-    const { height } = getComputedStyle(el);
-    el.style.contentVisibility = '';
-    el.style.containIntrinsicHeight = height;
-  };
-  const rest = drawRest(left, measure, page);
-  return {
-    stop: rest.stop,
-    settle(node) {
-      rest.stop();
-      const i = parts.indexOf(node.parentElement.closest('.markdown-part'));
-      if (i >= 0) parts.slice(Math.max(0, i - 1), i + 2).forEach(measure);
-    },
-  };
+  return measureInTurn(parts, page);
 }
 
 const loadMarkdown = () => (markdownIt ||= Promise.all([
@@ -874,13 +862,13 @@ const loadMarkdown = () => (markdownIt ||= Promise.all([
   html: false,
   linkify: true,
   highlight: (code, lang) => (lang && hljs.getLanguage(lang) ? hljs.highlight(code, { language: lang, ignoreIllegals: true }).value : ''),
-})).catch((e) => { markdownIt = null; throw e; }));
+})));
 
 let mermaidModule;
 const loadMermaid = () => (mermaidModule ||= import(NODE_MODULES + 'mermaid/dist/mermaid.esm.min.mjs').then(({ default: m }) => {
   m.initialize({ startOnLoad: false, securityLevel: 'strict', theme: dark() ? 'dark' : 'default' });
   return m;
-}).catch((e) => { mermaidModule = null; throw e; }));
+}));
 
 // dir: the file's folder, for its links and pictures. urls collects the pictures' blob URLs.
 async function renderMarkdown(text, page, dir, urls) {
@@ -942,7 +930,7 @@ function taskLists(page) {
 async function localPictures(page, dir, urls) {
   await Promise.all([...page.querySelectorAll('img')].map(async (img) => {
     const src = img.getAttribute('src') || '';
-    const bytes = /^[a-z]+:/i.test(src) ? null : await window.api.readPreview(joinPath(dir, src)).catch(() => null);
+    const bytes = /^[a-z]+:/i.test(src) ? null : await readPreview(joinPath(dir, src)).catch(() => null);
     if (!bytes) return img.replaceWith(`[${img.alt || 'image'}]`);
     const url = URL.createObjectURL(new Blob([bytes], extOf(src) === 'svg' ? { type: 'image/svg+xml' } : {}));
     urls.push(url);
@@ -995,7 +983,7 @@ const OPEN_FAILED = {
   other: 'This file could not be opened.',
 };
 
-// What each kind of file can do. Spreadsheets and text are for reading only.
+// Which kinds can be signed, saved with what was put on them, and printed. canEdit in edit.js says which can be edited.
 const CAN = {
   docx: { sign: true, save: 'Save DOCX', print: true },
   pdf: { sign: true, save: 'Save PDF', print: true },

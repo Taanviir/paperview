@@ -192,16 +192,13 @@ function stopEditing(stamp) {
 // Today's date as a text item, written out so it reads the same everywhere ("17 December 2026").
 function addDate() {
   const text = new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
-  const stamp = addStamp({ kind: 'text', text, fontSize: Number($('text-size').value) || 12, color: $('text-color').value });
-  stopEditing(stamp);
-  select(stamp);
+  addStamp({ kind: 'text', text, fontSize: Number($('text-size').value) || 12, color: $('text-color').value });
 }
 
 // The selected item, copied to the same spot on every other page: initials on each page
 // of a contract. On a smaller page it's kept inside the edge.
 function copyToEveryPage() {
   const s = state.selected;
-  if (!s) return;
   if (s.kind === 'text') stopEditing(s);
   const w = s.kind === 'text' ? s.el.offsetWidth : s.w;
   const h = s.kind === 'text' ? s.el.offsetHeight : s.h;
@@ -223,7 +220,7 @@ function copyToEveryPage() {
 // Text selected on a PDF page: a button by it turns the selection into a highlight.
 function selectedOnPage() {
   const sel = getSelection();
-  if (state.kind !== 'pdf' || sel.isCollapsed || !sel.rangeCount) return null;
+  if (state.kind !== 'pdf' || sel.isCollapsed) return null;
   const range = sel.getRangeAt(0);
   const page = range.commonAncestorContainer.parentElement?.closest('.pv-pdf-page')
     || range.startContainer.parentElement?.closest('.pv-pdf-page');
@@ -242,9 +239,8 @@ function addHighlight() {
 
 function addNote() {
   if (state.kind !== 'pdf') return toast('Notes go on PDFs.');
-  const note = addStamp({ kind: 'note', note: '' });
+  addStamp({ kind: 'note', note: '' });
   $('note-text').focus();
-  return note;
 }
 
 document.addEventListener('pointerup', (e) => {

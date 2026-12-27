@@ -29,7 +29,7 @@ $('btn-history').onclick = () => showHistory();
 $('history-pick').onchange = () => showHistory(Number($('history-pick').value));
 $('history-restore').onclick = async () => {
   const { path } = state;
-  try { await window.api.historyRestore(path, compare.version); } catch (e) { return toast(e.message, 6000); }
+  try { await window.api.historyRestore(path, compare.version); } catch (e) { return toast(plainError(e), 6000); }
   if (path !== state.path) return;
   await openPath(path, true);
   toast('Restored. The version it replaced is in the history too.', 5000);

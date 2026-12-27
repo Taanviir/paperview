@@ -1,10 +1,7 @@
 // Embeds stamps (signature or text, both as PNG) into a .docx as floating images.
 // Each stamp is anchored to a body paragraph; paragraph indexes follow the same walk
 // docx-preview uses when it parses the body (p, tbl > tr > tc, sdt > sdtContent).
-(function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory();
-  else root.DocxEdit = factory();
-})(typeof self !== 'undefined' ? self : this, function () {
+const DocxEdit = (() => {
   const NS = {
     w: 'http://schemas.openxmlformats.org/wordprocessingml/2006/main',
     wp: 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing',
@@ -104,7 +101,7 @@
     const mediaName = () => { while (zip.file(`${docDir}media/stamp${mediaN}.png`)) mediaN++; return `stamp${mediaN}.png`; };
 
     for (const s of stamps) {
-      const p = paragraphs[Math.min(Math.max(s.paraIndex, 0), paragraphs.length - 1)];
+      const p = paragraphs[s.paraIndex];
       const file = mediaName();
       zip.file(docDir + 'media/' + file, dataUrlBytes(s.png));
 
@@ -151,4 +148,5 @@
   }
 
   return { applyStamps, dataUrlBytes, tagParagraphs };
-});
+})();
+if (typeof module === 'object') module.exports = DocxEdit;

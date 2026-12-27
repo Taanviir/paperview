@@ -270,7 +270,7 @@ async function renderChanges(before, now, host, path) {
   const texts = [before, now].map(decodeText);
   const [a, b] = texts.map(linesOf);
   const { removed, added } = Diff.diff(a, b, 1500);
-  const colours = await Promise.all(texts.map((t) => colorAside(t.replace(/\r\n?/g, '\n'), extOf(path)).then((html) => html && colouredLines(html)).catch(() => null)));
+  const colours = await Promise.all(texts.map((t) => colorAside(t.replace(/\r\n?/g, '\n'), extOf(path)).then((html) => html && colouredLines(html))));
 
   // Rows of [line before, line now], each a number from 0 or -1, in runs that are changed or not.
   const gone = new Set(removed), fresh = new Set(added);

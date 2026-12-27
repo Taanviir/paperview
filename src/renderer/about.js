@@ -54,7 +54,7 @@ async function showAbout() {
   $('about-news').querySelector('ul').replaceChildren(...(now?.items || []).map((t) => Object.assign(document.createElement('li'), { textContent: t })));
   $('about-defaults').hidden = !installed;
   $('about-log').hidden = !(await window.api.hasLog());
-  if (!$('about-dialog').open) $('about-dialog').showModal();
+  $('about-dialog').showModal();
 }
 $('btn-about').onclick = showAbout;
 window.api.onUpdate(showUpdate);
