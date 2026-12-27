@@ -254,5 +254,6 @@ async function start() {
   await (p ? (await window.api.isFolder(p) ? openFolder(p) : openAndList(p, true, session?.root ? { path: session.path, folder: session.folder, session } : null)).then(() => line && goToLine(p, line)) : firstStart().then(() => restoreSession()));
   return '';
 }
+window.api.getPins().then((list) => { pins.list = list; renderList(); });
 if (!window.api.looking) start().then(recoverEdits);
 window.api.onProblem((text) => toast(text || 'Something went wrong. If Paperview acts up, close it and open it again.', 7000));

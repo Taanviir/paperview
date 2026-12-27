@@ -56,8 +56,6 @@ function dropExtra() {
   refreshList();
 }
 
-window.api.getPins().then((list) => { pins.list = list; renderList(); });
-
 // ---------- a file by itself ----------
 
 // A file from outside the listed folders, such as a download opened from the browser, has the window to itself. The
