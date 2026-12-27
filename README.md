@@ -57,6 +57,7 @@ Linux is new in 0.7.0. It has no Quick look or agents. [How to install it](docs/
 - [Installing](docs/installing.md): the installer and updates, or running it from the zip
 - [Privacy](https://taanviir.github.io/paperview/privacy.html): what Paperview sends and what it keeps
 - [Development](docs/development.md): building from source, how it's put together
+- [Contributing](CONTRIBUTING.md): reporting a problem, or changing the code
 
 ## License
 

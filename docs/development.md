@@ -4,28 +4,47 @@ Paperview is an Electron app. The code is plain JavaScript with no bundler.
 
 ## Setup
 
-You need Node 22 or later and pnpm. The build and install scripts run from WSL on the Windows machine that will run the app. They call Windows programs (`powershell.exe`, `rcedit.exe`) through WSL interop.
+You need Node 22 or later and pnpm.
+
+### Which system you're on
+
+Paperview is developed on Windows with the code in WSL, and that's the only place where everything runs. The scripts there call Windows programs (`powershell.exe`, `rcedit.exe`) from WSL.
+
+| You're on | What you can run |
+| --- | --- |
+| Windows, with the code in WSL | Everything |
+| Linux | `pnpm test`, `pnpm start`, `pnpm build:linux`, `pnpm test:linux` |
+| Windows without WSL | Nobody has tried. The build and test scripts need a Linux shell, so use WSL |
+| macOS | Nothing has been tried, and there is no build for it. The main process takes any system but Windows for Linux, and the page takes any but Linux for Windows, so paths come out wrong until that's sorted out |
+
+What you can't run, someone else can: say so in the pull request.
+
+### Commands
 
 ```bash
 pnpm install
 pnpm test
-pnpm build:win
+pnpm build:quick
 pnpm test:ui
+pnpm build:win
 pnpm install:win
 ```
 
 | Command | What it does |
 | --- | --- |
-| `pnpm test` | Runs the tests below. |
-| `pnpm build:win` | Runs `build/build-win.sh`, which makes everything a release needs in `dist/`: the installer `Paperview-Setup.exe`, its `.blockmap` and `latest.yml` (installed copies read these to update), and `Paperview-portable.zip`. |
+| `pnpm test` | Runs the unit tests in `test/`. |
+| `pnpm build:quick` | Makes only the app itself, in `dist/win-unpacked`, which is all `test:ui` needs. |
+| `pnpm build:win` | Makes the app and its installer in `dist/`: `Paperview-Setup.exe`, its `.blockmap` and `latest.yml` (installed copies read these to update). With `--zip`, as releases use it, also `Paperview-portable.zip`. |
 | `pnpm build:linux` | Makes an AppImage, a .deb and an .rpm for 64-bit Intel and AMD PCs in `dist-linux/`. The .rpm needs `rpmbuild` (`sudo apt install rpm`). They leave out quick look and agents. |
-| `pnpm test:ui` | Opens the app that `build:win` made and uses it with real clicks and keys, off the screen and with its own settings and files. Takes about a minute; run it before every push. `pnpm test:ui text` runs only the tests with "text" in their name. |
+| `pnpm test:ui` | Opens the app that `build:quick` or `build:win` made and uses it with real clicks and keys, off the screen and with its own settings and files. Takes about a minute; run it before every push. `pnpm test:ui text` runs only the tests with "text" in their name. |
 | `pnpm test:linux` | Checks what differs on Linux, in the app and the AppImage that `build:linux` made, without a screen. Takes about ten seconds; run it before giving anyone a Linux build. It needs Paperview's own libraries, which WSL may lack (`sudo apt install libasound2t64`). |
 | `pnpm test:update` | Updates the last release to the build in `dist/`, as a copy of its own. |
 | `pnpm release <notes.md>` | Tests and publishes the version in `package.json`. See [Releasing](#releasing). |
 | `pnpm shots` | Takes the pictures the site and the README show, from a sample folder it makes, into `site/shots`. Run it after `build:win` when the window's look changes. |
 | `pnpm install:win` | Runs the installer quietly, closing and reopening a running Paperview. See [installing.md](installing.md). |
 | `pnpm start` | Runs the app from source. On Linux this needs Electron's system libraries (`libnss3`, `libasound2`). |
+
+Builds and window tests run one at a time, also across sessions and with the Blood version: `build/locked.sh` makes the next one wait.
 
 `build-win.sh` downloads rcedit from Electron's GitHub once and checks it against a pinned SHA-256. electron-builder can't set the icon itself from WSL without Wine, so `build/after-pack.js` runs rcedit through interop before the installer is made. electron-builder also runs the new installer under Wine to get its uninstaller out; `build/bin/wine` stands in and reads the uninstaller out of the installer instead.
 
@@ -53,78 +72,23 @@ Releases ship a zip, not a single-file portable exe. A single exe has to unpack 
 
 ## Layout
 
-| Path | What's in it |
-| --- | --- |
-| `src/main.js` | The Electron main process: the window, reading and listing files, file actions, printing, PDF export and the theme. |
-| `src/search.js` | Searching inside files: the text of Word documents, slides, spreadsheets and text files. In WSL, `grep` first says which text files hold the words, so only those are read through the slow bridge to Windows. Also used by the test. |
-| `src/walk.js` | Reading folder trees, nearest folders first. Also used by the test. |
-| `src/git.js` | What changed in a Git repository, and files as they were. Also used by the test. |
-| `src/wsl.js` | Running programs inside WSL, where reading many files is far faster than from Windows. |
-| `src/problems.js` | The log of what went wrong, and how often a page that stopped is started again. Also used by the test. |
-| `src/trash.js` | Deleting: to the Recycle Bin, or for good where there is none. Also used by the test. |
-| `src/moves.js` | Moving a file or folder without replacing anything. Also used by the test. |
-| `src/updates.js` | Updates from GitHub releases, with electron-updater. |
-| `src/whats-new.json` | What's new in each version, shown in About. A release needs an entry, which a test checks. |
-| `src/access.js` | Which paths the page may read: only inside places the user opened. Also the one-use rule for save paths. |
-| `src/preload.js` | The small API the page can call (`window.api`). |
-| `src/picker/` | The Open panel: its own page over the window, with its own small API. `main.js` is its main-process side, `paths.js` turns typed paths into Windows ones, `folders.js` keeps the folders it finds by name. |
-| `src/editor/` | The text editor: also a page of its own, over the file. `main.js` is its main-process side, `text-file.js` keeps encodings and line endings as they were, `backups.js` keeps copies of unsaved edits in the app's data folder. `codemirror.js` is [CodeMirror](https://codemirror.net), bundled from `build/codemirror.js` by `pnpm build:editor`. |
-| `src/web/` | HTML files shown as pages, in a view and process of their own. `main.js` is its main-process side, `serve.js` decides what a page may load. |
-| `src/agents/` | Agents, over the Model Context Protocol (2026-07-28 only). `connect.js` puts what starts the rest in the folders of Claude Code, Codex and Pi. `turn.js` is what they start when they take a message and when they're done, and `turns.js` copies the documents and finds what changed. `mcp.js` is what an agent starts, in Paperview's own exe as plain Node: `protocol.js` speaks the protocol, `tools.js` says what can be asked, and `paths.js` turns WSL paths into Windows ones and back. It passes requests to `main.js` in the open Paperview, through a named pipe whose name and key are in `agents/link.json` in the app's data folder while agents are switched on. |
-| `src/renderer/remarks.js` | The marks on the file: finding the words, lines, cells or area each comment is about, and drawing them. |
-| `src/renderer/panel.js` | The panel with the comments. |
-| `src/renderer/comment-place.js` | Where a comment belongs after its file changed. Also used by the test. |
-| `src/history/` | Earlier versions of files. `store.js` keeps each content once, by its hash, and decides what goes; `main.js` decides when a version is kept and answers the page. |
-| `src/inside/` | Files inside others. `zip.js` reads zips, `main.js` copies what's opened from one, or from an email, to a folder of its own that goes when Paperview closes: in Windows' temporary files, or on Linux beside the settings, as other users can read `/tmp`. |
-| `src/renderer/sheet-bar.js`, `sheet-picks.js` | The bar with the sheets, and picking cells: totals, only some rows, a row at the side, and where a number comes from. |
-| `src/renderer/fonts.js` | The fonts files ask for, and what stands in for those that aren't on the PC. |
-| `src/renderer/holders.js`, `mail.mjs`, `heic-worker.js` | Drawing zips and emails, reading .eml and .msg, and turning iPhone photos into JPEG. |
-| `src/documents.js` | Which files are documents, finding them in a folder, and writing one back. For history and for what an agent changed. |
-| `src/look/` | Quick look: a second window with the same page, `index.html`, showing one file. `src/preload.js` leaves that page only what it takes to read it. `build/look/look.cs` is the program that gets Space from File Explorer; `build-win.sh` compiles it with Windows' own C# compiler, and it runs from a copy in the app's data folder, so that updates can replace Paperview's. |
-| `src/media.js` | Hands videos and music to the player in pieces, under an address of their own (`paperview-media:`). Also used by the test. |
-| `src/voice/` | Read aloud's voice, [nano-edge-tts](https://huggingface.co/drmhse/nano-edge-tts-standalone), a small version of Kokoro (Apache 2.0). `files.js` pins its files and downloads them, `main.js` is its main-process side, `worker.js` makes the speech with ONNX Runtime, `words.mjs` turns text into sounds and `speaker.mjs` turns sounds into speech. |
-| `src/renderer/index.html`, `style.css` | The page. |
-| `src/renderer/*.js` | The page's code, loaded in the order `index.html` lists, one script per part: `icons`, `core` (state and helpers), `showing` (what the window shows, as one list), `media` (the video and music player), `draw-pdf`, `draw-sheet` and `renderers` (drawing each file type), `open`, `sidebar`, `cards` (browsing folders), `ahead` (reading and drawing the next files early), `view` (zoom), `stamps` (items, highlights and notes), `signature`, `save`, `page-tools` (moving, turning and deleting pages of a PDF), `find`, `compare`, `changes` (what changed in a Git folder), `comments` (comments by agents and the user, and reviews), `read-text` (what is read aloud), `read` (reading aloud), `navigate` (quick open, search inside files, history, pages), `files` (file menu, sorting), `move` (moving files), `info`, `present` (present, turn, print), `about` (About and updates), `setup` (the first start), `edit` (which file the editor shows, and the Markdown preview), `web` (HTML files as pages), then `start`, which wires up keys and starts the app once everything is defined. |
-| `src/renderer/docx-edit.js` | Writes items into a .docx as floating pictures. Also used by the test. |
-| `src/renderer/pdf-place.js` | Where an item shown on a PDF page goes in the PDF. Also used by the test. |
-| `src/renderer/page-tools.js` | The Pages view: a PDF's pages as small pictures, to move, turn and delete, with those of other PDFs added. |
-| `src/renderer/pdf-pages.js` | Puts a PDF's pages in another order, turns them, takes some out and adds those of other PDFs. pdf-lib only unlinks a page, so this also removes what belongs to it (bookmarks, form fields, tags) and everything nothing uses any more. Also used by the test. |
-| `src/renderer/diff.js` | The word diff behind Compare. Also used by the test. |
-| `src/renderer/json-layout.js` | Lays out JSON written as one long line. Also used by the test. |
-| `src/renderer/file-types.js` | The file types Paperview draws, and telling text from data for the rest. Used by `src/main.js`, the page and the installer. |
-| `build/` | The icon, the build script and its helpers, and `windows/install.ps1`, which `pnpm install:win` runs. |
-| `patches/` | Fixes to two libraries, applied by pnpm. pptx-renderer left out chart labels written as multi-level lists (as pptxgenjs writes them), and now lets `renderPptx` decide when each slide is drawn. docx-preview laid out tab stops on a half-second timer; now `renderDocx` runs that step itself, so nothing waits. It also takes a zip that's already open, so a file is unzipped once. |
-| `build/wsl/paperview` | The `paperview` shell command. It ships in the app's `resources/wsl` folder and finds `Paperview.exe` from there. |
-| `test/stamp.test.js` | The DOCX writer: items land on the paragraph they were shown next to, and the saved file still opens. |
-| `test/access.test.js` | Reads stay inside opened places (case, `..`, look-alike folder names, WSL), and each save path works once. |
-| `site/` | The website: one page, its script and its pictures. GitHub publishes it when `main` is pushed. |
-| `test/ui/` | The interface tests, and in `shots/` what `pnpm shots` opens. `cases.js` has the tests, `driver.js` clicks and types inside Electron, `fixtures.mjs` makes the files they open, and `run.mjs` starts it all. When one fails, a picture of the window is kept. |
-| `test/linux/` | The Linux checks, all in `run.mjs`. They open the files of `test/ui/fixtures.mjs`. |
-| `test/names.test.js` | No two of the page's scripts use the same name. |
-| `test/picker-paths.test.js` | Typed Windows and Linux paths lead to the right folders. |
-| `test/diff.test.js` | The word diff finds what was removed and added. |
-| `test/json-layout.test.js` | Laying out JSON changes only the space in it, also when it's cut short. |
-| `test/file-types.test.js` | Text and data are told apart. |
-| `test/text-file.test.js` | Saving a text file keeps its encoding and line endings. |
-| `test/walk.test.js` | Folder trees are read nearest first, and a folder is found by letters of its name. |
-| `test/agents.test.js` | The agents' protocol, paths between WSL and Windows, and comments that follow their lines. |
-| `test/turns.test.js` | What an agent changed is found, with files as they were, beside what they are. |
-| `test/updates.test.js` | Looking for a new version sends nothing that tells one copy from another. |
-| `test/zip.test.js` | Zips are listed, a file comes out as it was, and a bad one does no harm. |
-| `test/mail.test.mjs` | Emails are read, as .eml and .msg. |
-| `test/history.test.js` | Earlier versions are kept, given back and tidied away, and nothing is lost by going back. |
-| `test/connect.test.js` | Agents are connected and disconnected, and the user's own settings stay. |
-| `test/git.test.js` | What changed is found in a repository it makes, and nothing the repository names is run. |
-| `test/problems.test.js` | The log stays small, and a page that keeps stopping isn't started for ever. |
-| `test/trash.test.js` | Deleting for good takes what was named, and nothing a link leads to. |
-| `test/moves.test.js` | A move never replaces or loses a file, also between drives. |
-| `test/web.test.js` | An HTML page loads only what's beside it, and only the types pages are made of. |
-| `test/media.test.js` | A video is read in the pieces the player asks for, and only media files are. |
-| `test/backups.test.js` | Unsaved edits are kept until they're saved or dropped. |
-| `test/search.test.js` | Text comes out of Word, slides, sheets and text files, and searches find the lines. |
-| `test/voice.test.mjs` | The voice says words as the original does, to the sample. It downloads the voice once, into `node_modules/.cache`. |
-| `test/pdf-place.test.mjs` | Signed PDF items land where they were shown, upright, on pages turned 0 to 270 degrees and on a cropped page. It reads the saved PDF back with PDF.js to check. |
-| `test/pdf-pages.test.mjs` | Pages deleted from a PDF leave nothing behind in the file, and moved ones keep all they had, with links still leading to them. Pages of two PDFs go into one, with their form fields kept apart. |
+Each file says at its top what it's for. This is only where to look, and what the code can't tell you.
+
+- **`src/main.js`** and the files beside it are Electron's main process. It reads the disk and decides what the page may ask for.
+- **`src/renderer/`** is the page. Its scripts share one scope and load in the order `index.html` lists. `start.js` comes last, once everything is defined.
+- **`src/picker/`** (the Open panel), **`src/editor/`** (the text editor) and **`src/web/`** (HTML files as pages) are pages of their own, so that one showing a document can't use what they're allowed. Each has a `main.js` for its side of the main process.
+- **`src/look/`** is quick look: the same page in a second window, with less allowed. `build/look/look.cs` is the program that gets Space from File Explorer. It runs from a copy in the app's data folder, so that updates can replace Paperview's.
+- **`src/agents/`** speaks the Model Context Protocol, 2026-07-28 only. An agent starts `mcp.js`, in Paperview's own exe as plain Node. It passes requests to the open Paperview through a named pipe, whose name and key are in `agents/link.json` in the app's data folder while agents are switched on.
+- **`src/history/`** keeps earlier versions, **`src/inside/`** opens zips and emails, and **`src/voice/`** reads aloud with [nano-edge-tts](https://huggingface.co/drmhse/nano-edge-tts-standalone), a small version of Kokoro (Apache 2.0).
+- **`test/`** has a file for each part, which `pnpm test` runs, and the tests of the whole app in `ui/`, `linux/` and `update/`.
+- **`site/`** is the website. GitHub publishes it when `main` is pushed.
+- **`patches/`** has fixes to two libraries, applied by pnpm. pptx-renderer left out chart labels written as multi-level lists (as pptxgenjs writes them), and now lets `renderPptx` decide when each slide is drawn. docx-preview laid out tab stops on a half-second timer; now `renderDocx` runs that step itself, so nothing waits. It also takes a zip that's already open, so a file is unzipped once.
+
+Some things that look odd are so for a reason:
+
+- In WSL, `grep` first says which text files hold the words of a search, as reading them from Windows is slow. Git and long lists of files go through WSL for the same reason (`src/wsl.js`).
+- Files opened from a zip or an email go to Windows' temporary files, but on Linux beside the settings, as other users can read `/tmp`.
+- pdf-lib only unlinks a page it removes, so `pdf-pages.js` also takes out everything that belonged to it.
 
 ## How files are drawn
 
