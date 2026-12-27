@@ -45,6 +45,14 @@ function ask(what, ...args) {
   });
 }
 
+// For each file one after another: half a save would look like another program's change.
+const busy = new Map();
+const inTurn = (job) => (p, ...args) => {
+  const next = Promise.resolve(busy.get(p)).then(() => job(p, ...args));
+  busy.set(p, next.catch(() => {}));
+  return next;
+};
+
 // reaches: whether a path is inside the places the user opened. dropped: called with a file
 // dropped on the editor.
 function setupEditor({ reaches, dropped }) {
@@ -61,11 +69,11 @@ function setupEditor({ reaches, dropped }) {
 
   // ---------- from the page that shows files ----------
 
-  // Returns what went wrong, if anything.
+  // Returns { problem } if something went wrong, else whether it has unsaved edits: { dirty }.
   // line: where it starts, for a file read from there.
   fromPage('edit-open', async (p, line) => {
-    if (files.has(p)) return null;
-    if (!(await reaches(p))) return 'Paperview can only open files in folders you opened.';
+    if (files.has(p)) return { dirty: dirty.has(p) };
+    if (!(await reaches(p))) return { problem: 'Paperview can only open files in folders you opened.' };
     try {
       const { text, file } = await read(p);
       await createView();
@@ -75,9 +83,9 @@ function setupEditor({ reaches, dropped }) {
       const left = await backups.read(p);
       if (left && left.text !== text) await ask('restore', p, left.text, left.base === file.hash ? null : text);
       else if (left) backups.drop(p);
-      return null;
+      return { dirty: dirty.has(p) };
     } catch (e) {
-      return plain(e);
+      return { problem: e.code === 'ENOENT' ? 'It\'s no longer there.' : plain(e) };
     }
   });
   // The files with edits a crash left behind.
@@ -104,28 +112,30 @@ function setupEditor({ reaches, dropped }) {
   fromPage('edit-do', (what, arg) => (['save', 'find', 'zoom', 'say'].includes(what) ? ask(what, arg) : null));
   // Ends editing a file. False if the user chose to go on.
   fromPage('edit-close', (p) => settle([p]));
-  fromPage('edit-changed', async (p) => {
+  fromPage('edit-changed', inTurn(async (p) => {
     const was = files.get(p);
     const st = was && (await fs.stat(p).catch(() => null));
     if (!st || (st.mtimeMs === was.time && st.size === was.size)) return;
     const now = await read(p).catch(() => null);
     if (!now || now.file.hash === was.hash) return;
-    files.set(p, now.file);
-    ask('changed', p, now.text, describe(now.file.format), now.file.format.eol);
-  });
+    Object.assign(was, now.file);
+    ask('changed', p, now.text, describe(was.format), was.format.eol);
+  }));
 
   // ---------- from the editor ----------
 
-  fromEditor('editor-save', async (p, text) => {
+  fromEditor('editor-save', inTurn(async (p, text) => {
     const file = files.get(p);
     if (!file || typeof text !== 'string' || !(await reaches(p))) return { error: 'This file can\'t be saved.' };
     try {
       const st = await fs.stat(p).catch(() => null);
       if (st && (st.mtimeMs !== file.time || st.size !== file.size)) {
-        const now = await read(p);
+        const now = await read(p).catch((e) => { if (e.code) throw e; });
+        const was = file.hash;
         // Seen by the user from here on, so saving again goes over it.
-        files.set(p, now.file);
-        if (now.file.hash !== file.hash) return { changed: now.text, format: describe(now.file.format), eol: now.file.format.eol };
+        Object.assign(file, now ? now.file : { time: st.mtimeMs, size: st.size });
+        if (!now) return { error: 'Another program changed this file, and it can\'t be edited here any more. Save again to put yours over it.' };
+        if (file.hash !== was) return { changed: now.text, format: describe(file.format), eol: file.format.eol };
       }
       let bytes = encode(text, file.format);
       if (!bytes) {
@@ -141,18 +151,19 @@ function setupEditor({ reaches, dropped }) {
       // Written in place, which keeps the file's permissions and any link to it.
       await fs.writeFile(p, bytes);
       const after = await fs.stat(p);
-      files.set(p, { format: files.get(p).format, time: after.mtimeMs, size: after.size, hash: hash(bytes) });
-      return { format: describe(files.get(p).format) };
+      Object.assign(file, { time: after.mtimeMs, size: after.size, hash: hash(bytes) });
+      return { format: describe(file.format) };
     } catch (e) {
       return { error: plain(e) };
     }
-  });
+  }));
   fromEditor('editor-dirty', (p, on) => {
     if (!files.has(p)) return;
     if (on) dirty.add(p); else { dirty.delete(p); backups.drop(p); }
     tell('edit-dirty', p, on);
   });
-  fromEditor('editor-backup', (p, text) => files.has(p) && dirty.has(p) && typeof text === 'string' ? backups.keep(p, text, files.get(p).hash) : null);
+  // unsettled: whether the user has yet to choose between these edits and another program's. It's asked again then.
+  fromEditor('editor-backup', (p, text, unsettled) => files.has(p) && dirty.has(p) && typeof text === 'string' ? backups.keep(p, text, unsettled ? null : files.get(p).hash) : null);
   fromEditor('editor-text', (p, text) => tell('edit-text', p, text));
   fromEditor('editor-scroll', (p, at) => tell('edit-scroll', p, at));
   // A shortcut the editor has no use for, such as Ctrl+P, goes to the main page.
@@ -175,6 +186,16 @@ function endSoon() {
   }, IDLE);
 }
 
+// The editor's page is gone, and what it held with it.
+function forget() {
+  clearTimeout(idle);
+  view = loaded = null;
+  files.clear();
+  dirty.clear();
+  for (const answer of waiting.values()) answer(null);
+  waiting.clear();
+}
+
 function createView() {
   clearTimeout(idle);
   if (view) return loaded;
@@ -191,11 +212,7 @@ function createView() {
     const { webContents } = view;
     win.contentView.removeChildView(view);
     setImmediate(() => webContents.close());
-    view = loaded = null;
-    files.clear();
-    dirty.clear();
-    for (const answer of waiting.values()) answer(null);
-    waiting.clear();
+    forget();
     win.webContents.send('edit-lost');
   });
   return (loaded = view.webContents.loadFile(path.join(__dirname, 'index.html')));
@@ -243,7 +260,14 @@ function attachEditor(parent) {
     e.preventDefault();
     settle([...files.keys()]).then((ok) => ok && win?.close());
   });
-  win.on('closed', () => (view = win = null));
+  // The window stays after all, for a signature that isn't saved, but editing has ended.
+  win.webContents.on('will-prevent-unload', (e) => { if (!e.defaultPrevented && !files.size) win.webContents.send('edit-lost'); });
+  win.on('closed', () => {
+    const old = view;
+    win = null;
+    forget();
+    old?.webContents?.close();  // it wouldn't go with the window
+  });
 }
 
 module.exports = { setupEditor, attachEditor, setEditorAside, settleAll: () => settle([...files.keys()]) };

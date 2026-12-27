@@ -36,15 +36,14 @@ function setupPicker({ isDoc, recent, pinned, pick }) {
     readFolders(() => folderRoots(recent())).then((changed) => changed && view?.webContents.send('picker-folders-changed'));
     return now;
   });
-  // The folders and files in dir, or null if it can't be read.
+  // The folders and files in dir: null if it isn't there, neither if it can't be read.
   handle('picker-list', async (dir) => {
-    const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => null);
-    if (!entries) return null;
+    const entries = await fs.readdir(dir, { withFileTypes: true }).catch((e) => e.code);
+    if (!Array.isArray(entries)) return ['ENOENT', 'ENOTDIR'].includes(entries) ? null : {};
     const out = { dirs: [], files: [] };
     await Promise.all(entries.map(async (e) => {
-      if (/^\$|^System Volume Information$/.test(e.name)) return;
       const st = e.isSymbolicLink() ? await fs.stat(path.join(dir, e.name)).catch(() => null) : e;
-      if (st?.isDirectory()) out.dirs.push(e.name);
+      if (st?.isDirectory()) { if (!/^\$|^System Volume Information$/.test(e.name)) out.dirs.push(e.name); }
       else if (st?.isFile() && isDoc(e.name)) out.files.push(e.name);
     }));
     return out;
@@ -88,7 +87,11 @@ function createView(parent) {
   };
   cover();
   win.on('resize', cover);
-  win.on('closed', () => (view = win = null));
+  win.on('closed', () => {
+    const { webContents } = view;
+    view = win = null;
+    webContents?.close();  // it wouldn't go with the window
+  });
   win.contentView.addChildView(view);
   const load = () => (loaded = view.webContents.loadFile(path.join(__dirname, 'index.html')));
   view.webContents.on('render-process-gone', (_e, { reason }) => { if (reason !== 'clean-exit' && win) { hidePicker(); load(); } });

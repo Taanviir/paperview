@@ -33,37 +33,40 @@ async function startEditing() {
   endPresent();
   endCompare();
   closeFind();
-  const problem = await busy(window.api.editOpen(path, state.view?.code?.line()));
+  const { problem, dirty } = await busy(window.api.editOpen(path, state.view?.code?.line()));
   if (problem) return toast(problem, 6000);
-  edit.files.set(path, { dirty: false });
+  edit.files.set(path, { dirty });
+  if (dirty) markUnsaved();  // edits a crash left behind
   if (path !== state.path) return void endEditing(path);  // another file is open by now
   edit.focus = true;
   syncEditor();
 }
 
 // The editor stopped, and what it held with it, except for the copies of unsaved edits.
-window.api.onEditLost(() => {
+window.api.onEditLost(async () => {
+  const path = editActive() && state.path;
   edit.files.clear();
-  edit.shown = null;
   syncEditor();
-  recoverEdits();
+  markUnsaved();
+  await recoverEdits();
+  if (path && path === state.path && !edit.files.has(path)) openPath(path, true);
 });
 
 // After a crash: the files with unsaved edits open again, with the edits. said: what there is
 // to say already, which one message has to hold as well.
 async function recoverEdits(said = '') {
-  const back = [];
+  const back = [], stuck = [];
   for (const path of await window.api.editUnsaved()) {
-    const problem = await window.api.editOpen(path);
-    if (problem) { toast(`"${baseName(path)}" has unsaved changes, but can't be opened: ${problem}`, 9000); continue; }
-    if (!edit.files.has(path)) edit.files.set(path, { dirty: true });
+    const { problem, dirty } = await window.api.editOpen(path);
+    if (problem) { stuck.push(`"${baseName(path)}" has unsaved changes, but can't be opened: ${problem}`); continue; }
+    if (!edit.files.has(path)) edit.files.set(path, { dirty });
     back.push(path);
   }
-  if (!back.length) return void (said && toast(said, 7000));
+  if (!back.length) return void (said || stuck.length ? toast([said, ...stuck].filter(Boolean).join(' '), stuck.length ? 9000 : 7000) : null);
   if (state.path === back[0]) syncEditor();
   else await openAndList(back[0]);
   markUnsaved();
-  toast(`${said || 'Paperview closed without saving.'} Your changes to ${back.length === 1 ? `"${baseName(back[0])}"` : `${back.length} files`} are back. Press Ctrl+S to keep them.${back.length > 1 ? ' Ctrl+P lists the others.' : ''}`, 9000);
+  toast(`${said || 'Paperview closed without saving.'} Your changes to ${back.length === 1 ? `"${baseName(back[0])}"` : `${back.length} files`} are back. Press Ctrl+S to keep them.${back.length > 1 ? ' Ctrl+P lists the others.' : ''} ${stuck.join(' ')}`.trim(), 9000);
 }
 
 // Back to reading. Asks about unsaved changes; false if the user goes on editing.

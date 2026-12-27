@@ -76,7 +76,7 @@ async function list() {
   // Moving something, the pinned folders come first until something is typed.
   const pinned = panel.mode === 'move' && typed === panel.start ? pins(await panel.places).filter((c) => asFolder(c.goTo) !== path) : [];
   if (stale()) return;
-  if (!found) return show([], `There is no folder ${dir}`);
+  if (!found?.dirs) return show([], found ? `${dir} could not be read` : `There is no folder ${dir}`);
 
   const start = part.toLowerCase();
   const matches = (names) => names
@@ -182,11 +182,12 @@ function mark() {
 async function enter(i = panel.pick) {
   const c = panel.choices[i];
   if (c?.distro) {
+    const typed = $('path').value;
     panel.distro = c.distro;
     $('path').placeholder = `Starting ${c.distro}…`;
     const home = await window.api.wslHome(c.distro);
     $('path').placeholder = panel.hint;
-    if (panel.distro === c.distro) setPath(asFolder(home));
+    if (panel.distro === c.distro && $('path').value === typed) setPath(asFolder(home));
   } else if (c?.goTo) goTo(c.goTo);
   else if (c?.into) setPath(c.into);
   else if (c?.here) setPath($('path').value);
@@ -199,7 +200,7 @@ async function choose(i = panel.pick) {
   if (!c.open) return enter(i);
   const wrong = await window.api.pick(c.open);
   if (wrong) return show([], wrong);
-  localStorage.setItem('last', c.icon === 'folder' || c.icon === 'recent' ? c.open : split(c.open)[0]);
+  localStorage.setItem('last', ['folder', 'recent', 'pin'].includes(c.icon) ? c.open : split(c.open)[0]);
 }
 
 $('path').addEventListener('input', update);

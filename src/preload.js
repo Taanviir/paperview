@@ -40,7 +40,7 @@ const api = {
   restarted: call('restarted'),
   hasLog: call('has-log'),
   showLog: call('show-log'),
-  onProblem: (fn) => ipcRenderer.on('problem', () => fn()),
+  onProblem: (fn) => ipcRenderer.on('problem', (_e, text) => fn(text)),
   onEditLost: (fn) => ipcRenderer.on('edit-lost', () => fn()),
   onWindowFocus: (fn) => ipcRenderer.on('window-focus', () => fn()),
   fileInfo: call('file-info'),
@@ -140,7 +140,7 @@ if (looking) {
     api[name] = name.startsWith('on') ? () => {} : () => (['about', 'getPins', 'updateState'].includes(name) ? new Promise(() => {}) : Promise.resolve(null));
   }
   Object.assign(api, {
-    readFile: call('look-read'), zipList: call('look-zip'), lookReady: call('look-ready'), lookDrawn: call('look-drawn'), lookHide: call('look-hide'), lookOpen: call('look-open'),
+    readFile: call('look-read'), readAhead: async (p) => ({ data: await ipcRenderer.invoke('look-read', p) }), zipList: call('look-zip'), lookReady: call('look-ready'), lookDrawn: call('look-drawn'), lookHide: call('look-hide'), lookOpen: call('look-open'),
     onLook: (fn) => ipcRenderer.on('look', (_e, p) => fn(p)),
   });
 }

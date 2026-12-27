@@ -94,7 +94,7 @@ let backupTimer;
 function backUp() {
   clearTimeout(backupTimer);
   backupTimer = null;
-  if (files.get(shown)?.isDirty) window.api.backup(shown, view.state.doc.toString());
+  if (files.get(shown)?.isDirty) window.api.backup(shown, view.state.doc.toString(), files.get(shown).conflict !== undefined);
 }
 
 function edited() {
@@ -151,10 +151,13 @@ let size = Number(localStorage.getItem('editorSize')) || 13;
 function zoom(step) {
   size = step ? Math.min(32, Math.max(8, size + step)) : 13;
   localStorage.setItem('editorSize', size);
+  showSize();
+}
+function showSize() {
   document.body.style.setProperty('--size', size + 'px');
   view.requestMeasure();
 }
-zoom(size - 13 || 0);
+showSize();
 
 // ---------- saving, and files changed by other programs ----------
 
@@ -240,7 +243,7 @@ function endConflict(path) {
   if (path === shown) $('conflict').hidden = true;
 }
 
-$('keep-mine').onclick = () => { endConflict(shown); view.focus(); say('Press Ctrl+S to save yours over it.', 5000); };
+$('keep-mine').onclick = () => { endConflict(shown); backUp(); view.focus(); say('Press Ctrl+S to save yours over it.', 5000); };
 $('take-disk').onclick = () => { const text = files.get(shown).conflict; endConflict(shown); replaceText(shown, text); view.focus(); };
 
 // ---------- asked by the main process ----------
@@ -279,14 +282,16 @@ window.api.onAsk((what, args) => answers[what](...args));
 window.addEventListener('keydown', (e) => {
   if (e.defaultPrevented || ['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
   const mod = e.ctrlKey || e.metaKey;
+  // Without Latin letters on the keyboard, the key goes by its place.
+  const key = /^[^\x00-\x7f]+$/.test(e.key) && /^Key[A-Z]$/.test(e.code) ? e.code[3].toLowerCase() : e.key;
   // In the find and replace boxes, these change what's typed there.
-  if (mod && !e.altKey && e.target.matches('input') && ['Backspace', 'Delete', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'z', 'y'].includes(e.key.length === 1 ? e.key.toLowerCase() : e.key)) return;
+  if (mod && !e.altKey && e.target.matches('input') && ['Backspace', 'Delete', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'z', 'y'].includes(key.length === 1 ? key.toLowerCase() : key)) return;
   if (mod && ['=', '+', '-', '0'].includes(e.key)) { e.preventDefault(); return zoom(e.key === '0' ? 0 : e.key === '-' ? -1 : 1); }
   // Copy, paste and AltGr letters stay here.
-  if ((mod && e.altKey && e.key.length === 1 && e.key.toLowerCase() !== 'h') || (mod && 'cvxa'.includes(e.key.toLowerCase()))) return;
+  if ((mod && e.altKey && e.key.length === 1 && e.key.toLowerCase() !== 'h') || (mod && ['c', 'v', 'x', 'a', 'insert'].includes(key.toLowerCase()))) return;
   if (!mod && !e.altKey && !/^F\d+$/.test(e.key)) return;
   e.preventDefault();
-  window.api.key({ key: e.key, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, altKey: e.altKey, metaKey: e.metaKey });
+  window.api.key({ key, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, altKey: e.altKey, metaKey: e.metaKey });
 });
 window.addEventListener('wheel', (e) => { if (e.ctrlKey) { e.preventDefault(); zoom(e.deltaY < 0 ? 1 : -1); } }, { passive: false });
 

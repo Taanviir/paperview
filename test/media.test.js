@@ -7,6 +7,9 @@ const { TYPES, mediaFile, rangeOf, piecesOf } = require('../src/media.js');
 const { KINDS } = require('../src/renderer/file-types.js');
 
 for (const ext of KINDS.media.exts) assert.ok(TYPES[ext], 'a type for ' + ext);
+// Linux offers Paperview for what its package lists, where a .wav goes by another name.
+const { mimeTypes } = require('../package.json').build.linux;
+for (const type of Object.values(TYPES)) assert.ok(mimeTypes.includes(type.replace('audio/wav', 'audio/x-wav')), type);
 
 const url = (p) => 'paperview-media://file/' + encodeURIComponent(p);
 for (const p of ['C:\\Videos\\50% done #2?.mp4', '\\\\wsl.localhost\\Ubuntu\\home\\\u4f60\u597d.webm']) assert.strictEqual(mediaFile(url(p)), p);
