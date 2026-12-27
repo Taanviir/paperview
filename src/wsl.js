@@ -58,8 +58,8 @@ async function timesInWsl(dir) {
 }
 
 // The path inside WSL of a file there. Letters Windows can't have in a name, such as ":", come
-// from the bridge as others.
-const pathInWsl = (p) => inWsl(p)?.path.replace(/[\uf001-\uf07f]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xf000));
+// from the bridge as others. None is a "/", which no name has.
+const pathInWsl = (p) => inWsl(p).path.replace(/[\uf001-\uf02e\uf030-\uf07f]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xf000));
 
 // Prints the files that hold $1. A small Linux may have a grep without these options, which the
 // first line finds out. UTF-16 files, which start with two bytes no other text has, always count.
@@ -82,4 +82,4 @@ async function holdingInWsl(files, text) {
   return new Set(out.flatMap((o) => o.toString().split('\0')).map((p) => byPath.get(p)).filter(Boolean));
 }
 
-module.exports = { system, inWsl, run, runInWsl, wslDistros, timesInWsl, holdingInWsl };
+module.exports = { system, inWsl, pathInWsl, run, runInWsl, wslDistros, timesInWsl, holdingInWsl };
