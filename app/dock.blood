@@ -51,7 +51,7 @@ fn parts_w(all: Vec<Part>) -> f32 {
 /// The room the page has beside the list.
 priv fn room_beside(s: State) -> (f32, f32) {
     if in_cinema(s) { return (0.0, s.win_w) }
-    (side_room(s), s.win_w - side_room(s))
+    (side_room(s), s.win_w - side_room(s) - info_room(s))
 }
 
 priv fn zoom_parts(s: State, mut out: Vec<Part>) {
@@ -205,8 +205,15 @@ pub fn dock_parts(s: State) -> Vec<Part> {
     }
     if s.leaves.is_empty() && s.table.is_none() && s.edit.is_none() && s.web.is_none() { return out }
     if s.web is .Some(w) { if w.now.failed.is_some() { return out } }
+    // The details lie over its corner.
+    if info_shown(s) && info_room(s) == 0.0 && s.paging.is_none() { return out }
     zoom_parts(s, mut out)
     out
+}
+
+/// With nothing but the page and the zoom to say, it's small and in the corner.
+pub fn cornered(s: State) -> bool {
+    !(s.looking || presenting(s) || s.sheet != .None || s.folder.is_some() || s.over is .Setup(_) || s.link.is_some() || s.playing.is_some() || s.picked.is_some() || s.arrange.is_some() || s.aloud.is_some() || marking(s) || s.compare.is_some() || s.paging.is_some())
 }
 
 /// Left, top, width and height, or a width of nothing.
@@ -214,6 +221,11 @@ pub fn dock_box(s: State) -> (f32, f32, f32, f32) {
     let all = dock_parts(s)
     if all.is_empty() { return (0.0, 0.0, 0.0, 0.0) }
     let (left, room) = room_beside(s)
+    if cornered(s) {
+        let w = corner_w(all)
+        let inset = if s.table.is_some() { 6.0 } else { 23.0 }
+        return (snap(s, left + room - w - inset), snap(s, if s.table.is_some() { s.win_h - tabs_h(s) + 1.0 } else { s.win_h - CORNER_H - 17.0 }), snap(s, w), if s.table.is_some() { tabs_h(s) - 1.0 } else { CORNER_H })
+    }
     let w = std.f32.min(parts_w(all), room - 12.0)
     (snap(s, left + (room - w) / 2.0), snap(s, s.win_h - DOCK_H - DOCK_UP - (if s.table.is_some() { tabs_h(s) } else { 0.0 })), snap(s, w), DOCK_H)
 }
@@ -224,9 +236,35 @@ fn pop_style(mut v: ui.View<Msg>, l: Look, pad: ui.Insets) -> ui.StyleId {
     v.style(ui.Style { bg: .Some(l.pop), radius: 12.0, pad: pad, border: .Some(l.line), border_w: 1.0, shadow_blur: 18.0, shadow_dy: 4.0, shadow_alpha: 0.14, clip_children: true })
 }
 
+priv const CORNER_H: f32 = 32.0
+
+priv fn corner_part(p: Part) -> f32 { match p { .Tool { .. } => 28.0, .Word { key, .. } => if key == "fit" { 46.0 } else { part_w(p) - 6.0 }, .Split => 0.0, _ => part_w(p) } }
+
+priv fn corner_w(all: Vec<Part>) -> f32 { let w: f32 = 6.0; for p in all { w += corner_part(p) }; w }
+
+priv fn corner_view(s: State, all: Vec<Part>, mut v: ui.View<Msg>, l: Look) {
+    let (x, y, w, h) = dock_box(s)
+    // A web page leaves out a shape with corners of 12 for what floats over it.
+    let st = if s.table.is_some() { ui.Style { bg: .Some(l.panel), pad: ui.Insets.xy(3.0, 0.0), clip_children: true } } else { ui.Style { bg: .Some(l.pop), radius: if s.web.is_some() { 12.0 } else { 8.0 }, border: .Some(l.line), border_w: 1.0, pad: ui.Insets.xy(3.0, 0.0), clip_children: true } }
+    v.row("dock", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y } }) { mut v =>
+        v.row("box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, align: .Center, style: v.style(st) }) { mut v =>
+            for p in all {
+                let cell = ui.Box { w: .Fixed { pt: corner_part(p) }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center }
+                match p {
+                    .Tool { key, art, msg, .. } => act(mut v, key, .None, if key == "in" { "Zoom in" } else { "Zoom out" }, .Plain, false, cell, ui.Style { radius: 6.0, hover_bg: .Some(l.hover), pressed_bg: .Some(l.active) }, msg.clone()) { mut v => faint(mut v, "i", 13.0, art, l) }
+                    .Word { key, text, msg, .. } => act(mut v, key, .None, if key == "fit" { "Zoom $text" } else { "Page $text" }, .Plain, false, cell, ui.Style { radius: 6.0, hover_bg: .Some(l.hover), pressed_bg: .Some(l.active) }, msg.clone()) { mut v => v.text("w", text, text_of_size(mut v, 12.5, l.muted)) }
+                    _ => {}
+                }
+            }
+        }
+        v.on_input { move e => match e.kind { .Down { .. } | .Wheel { .. } => .Take, _ => .Pass } }
+    }
+}
+
 pub fn dock_view(s: State, mut v: ui.View<Msg>, l: Look) {
     let all = dock_parts(s)
     if all.is_empty() { return }
+    if cornered(s) { corner_view(s, all, mut v, l); return }
     let (x, y, w, h) = dock_box(s)
     v.row("dock", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y } }) { mut v =>
         v.row("box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, gap: PART_GAP, align: .Center, style: pop_style(mut v, l, ui.Insets.xy(DOCK_PAD, 0.0)) }) { mut v => for p in all { part(s, p, mut v, l) } }

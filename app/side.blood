@@ -9,18 +9,25 @@ pub const EYE: f32 = 30.0
 
 pub fn row_h(s: State) -> f32 { snap(s, 28.0) }
 /// The line with the opened folder's name, over its files.
-pub fn name_h(s: State) -> f32 { snap(s, 34.0) }
+pub fn name_h(s: State) -> f32 { snap(s, 41.0) }
 
-/// Pinned folders are rows like the rest, with some room after them.
-pub fn pins_h(s: State) -> f32 { if s.pins.is_empty() { 0.0 } else { s.pins.len().to_f32() * row_h(s) + snap(s, 10.0) } }
+pub const PIN_H: f32 = 56.0
+pub const PIN_GAP: f32 = 6.0
 
-/// Whether the open file is of a kind that can have headings. Code has none.
-pub fn has_outline(s: State) -> bool { s.folder.is_none() && s.edit.is_none() && s.doc.pages.len() > 0 && s.what != .Picture && (s.leaves.len() > 1 && !s.code || (s.what == .Text) && kind_of(s.path) == .Text) }
+/// How many pinned folders are beside each other, and how wide each is.
+pub fn pins_across(s: State) -> (u64, f32) {
+    let room = side_w(s) - 2.0 * SIDE_PAD
+    let n = std.num.max(((room + PIN_GAP) / (70.0 + PIN_GAP)).to_u64(), 1)
+    (n, (room - (n - 1).to_f32() * PIN_GAP) / n.to_f32())
+}
 
-/// The two words over the list: its files, or the headings.
-pub fn seg_h(s: State) -> f32 { if has_outline(s) { snap(s, 38.0) } else { 0.0 } }
+pub fn pins_h(s: State) -> f32 {
+    if s.pins.is_empty() { return 0.0 }
+    let n = pins_across(s).0
+    snap(s, ((s.pins.len() + n - 1) / n).to_f32() * (PIN_H + PIN_GAP) + 10.0)
+}
 
-pub fn pins_top(s: State) -> f32 { bar_h(s) + seg_h(s) }
+pub fn pins_top(s: State) -> f32 { bar_h(s) }
 pub fn list_top(s: State) -> f32 { pins_top(s) + pins_h(s) + name_h(s) }
 pub fn list_h(s: State) -> f32 { s.win_h - list_top(s) - 6.0 }
 
@@ -85,11 +92,12 @@ pub fn under(s: State, x: f32, y: f32) -> Under {
     let left = side_room(s)
     if x < (if side_shown(s) { side_w(s) } else { 0.0 }) {
         let top = pins_top(s)
-        if s.outlined && has_outline(s) { return .Nothing }
         if y < top { return .Nothing }
         if y < top + pins_h(s) {
-            let i = ((y - top) / row_h(s)).to_u64()
-            return if i < s.pins.len() { .Pin { i: i } } else { .Nothing }
+            let (n, w) = pins_across(s)
+            let col = ((x - SIDE_PAD) / (w + PIN_GAP)).to_u64()
+            let i = ((y - top - 8.0) / (PIN_H + PIN_GAP)).to_u64() * n + col
+            return if y < top + 8.0 || x < SIDE_PAD || col >= n { .Nothing } else if i < s.pins.len() { .Pin { i: i } } else { .Nothing }
         }
         if y < list_top(s) { return .Name }
         if stuck_at(s, y - list_top(s)) is .Some(k) { return .Row { i: k } }

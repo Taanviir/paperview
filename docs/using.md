@@ -53,8 +53,9 @@ For this, a part of Paperview starts with Windows and stays running. It can't se
 
 One file is open at a time. Each of the last 300 opens again at the page and zoom you left it at.
 
-- ← and → go to the previous and next file in the folder. When the page is wider than the window, they move it sideways. In a video they skip five seconds.
+- Alt+↑ and Alt+↓ go to the previous and next file in the folder.
 - Alt+← and Alt+→, or the mouse's side buttons, go back and forward.
+- ← and → go to the previous and next page, or picture. When the page is wider than the window, they move it sideways. In a video they skip five seconds.
 - Ctrl+Tab goes between your last two files.
 
 If another program saves the open file, Paperview shows the new version within a couple of seconds.
@@ -63,9 +64,9 @@ If another program saves the open file, Paperview shows the new version within a
 
 Ctrl+B shows or hides it. Drag its edge to make it wider.
 
-Click a folder to open or close it in the list, and double-click it to see what's in it as large icons. A file's own headings are under **Outline**.
+Click a folder to open or close it in the list, and double-click it to see what's in it as large icons. The panel in the middle of the top bar says what's open. Click it to search, or right-click it for the file's menu. A file's own headings are in its details (Ctrl+I).
 
-Click the folder's name at the top to sort by newest, collapse every folder or show hidden ones.
+Click the folder's name at the top to sort by newest or show hidden folders. The button beside it collapses every folder.
 
 - **Pin** a folder from its right-click menu to keep it at the top of the sidebar. Drag pinned folders to change their order.
 - **Hide** a folder with the eye at the end of its row, or with Ctrl+H. Ctrl+Shift+H hides every folder with that name. Ctrl+Alt+H shows hidden folders, and the eye or Ctrl+H puts one back.

@@ -249,7 +249,6 @@ pub enum Msg {
     QuickInto
     QuickShut
     NameMenu
-    SideTab { outline: bool }
     FindClose
     /// Shows or puts away what adds to the page.
     MarkUp
@@ -356,7 +355,10 @@ pub fn snap(s: State, v: f32) -> f32 { (v * s.scale).round() / s.scale }
 /// The parts of the window around the pages, each a whole number of pixels so that what's beside
 /// them starts on one.
 pub fn side_w(s: State) -> f32 { snap(s, s.side_wide) }
-pub fn info_w(s: State) -> f32 { snap(s, 270.0) }
+pub fn info_w(s: State) -> f32 { snap(s, 280.0) }
+
+/// What the details take from the page. In a small window they lie over it.
+pub fn info_room(s: State) -> f32 { if info_shown(s) && !in_cinema(s) && s.win_w - side_room(s) - info_w(s) >= 300.0 { info_w(s) } else { 0.0 } }
 pub fn bar_h(s: State) -> f32 { snap(s, 43.0) }
 pub fn find_h(s: State) -> f32 { snap(s, 40.0) }
 pub fn tabs_h(s: State) -> f32 { snap(s, 32.0) }
@@ -607,13 +609,11 @@ pub struct State {
     /// The page number being typed.
     pub paging: Option<str> = .None
     /// The list shows the headings instead of the files.
-    pub outlined: bool = false
     pub tool: Tool = .None
     pub zoom: f32 = 1.0
     pub fit: bool = true
     pub sidebar: bool = true
     pub side_over: bool = false
-    pub side_browse: bool = false
     pub dark: bool = true
     pub win_w: f32 = 1100.0
     pub win_h: f32 = 760.0
@@ -630,7 +630,7 @@ pub fn rim(s: State) -> f32 { if s.code && !presenting(s) { 0.0 } else { MARGIN 
 priv const MAX_PIXELS: f32 = 24000000.0
 
 pub fn viewer_w(s: State) -> f32 {
-    let all = s.win_w - side_room(s) - row_w(s)
+    let all = s.win_w - side_room(s) - row_w(s) - info_room(s)
     if presenting(s) || in_cinema(s) { return s.win_w }
     let rest = all
     if s.compare.is_some() || s.preview.len() > 0 || web_beside(s) { snap(s, rest / 2.0) } else { rest }
@@ -670,7 +670,7 @@ pub fn viewer_h(s: State) -> f32 { if presenting(s) { s.win_h } else { s.win_h -
 pub fn short_bar(s: State) -> f32 { if s.short == "" || s.folder.is_some() || s.edit.is_some() || s.sheet != .None || presenting(s) { 0.0 } else { snap(s, 32.0) } }
 
 /// What's left of it over the toolbar, for a page that's seen whole.
-priv fn clear_h(s: State) -> f32 { if presenting(s) || s.passive || s.looking { viewer_h(s) } else { viewer_h(s) - DOCK_ROOM } }
+priv fn clear_h(s: State) -> f32 { if presenting(s) || s.passive || s.looking || cornered(s) { viewer_h(s) } else { viewer_h(s) - DOCK_ROOM } }
 
 pub fn gap(s: State) -> f32 { if (s.what == .Text) { 0.0 } else { GAP } }
 
@@ -1003,11 +1003,10 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let y = bar_h(s) - 2.0
             show_menu(mut s, move m, x, y)
         }
-        .SideTab { outline } => s.outlined = outline
         .Print => { if s.doc.pages.len() > 0 || s.table.is_some() || s.web.is_some() { s.todo.push(.Print) } }
         .Sidebar => {
             s.tip = .None
-            if is_narrow(s) { s.side_over = !s.side_over } else if s.folder.is_some() { s.side_browse = !s.side_browse } else { s.sidebar = !s.sidebar }
+            if is_narrow(s) { s.side_over = !s.side_over } else { s.sidebar = !s.sidebar }
             settle(mut s)
         }
         .Slide { dx, dy } => slide(mut s, dx, dy)
@@ -1422,6 +1421,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.press = .None
             let _ = take_menu(mut s)
             if is_modal(s) || s.quick.is_some() || pages_shown(s) && x > side_room(s) { return }
+            let (px, pw) = name_box(s)
+            if y < bar_h(s) && x >= px && x < px + pw { on(mut s, .NameMenu, mut cmds); return }
             let at = under(s, x, y)
             if thing_at(s, at) is .Some(t) {
                 if at is .Row { .. } { s.side_focus = true; s.side_on = t.0.clone() }
@@ -2220,7 +2221,7 @@ pub fn is_narrow(s: State) -> bool { s.win_w < 760.0 }
 /// A folder's own files fill the window, so the list stays away until it's asked for.
 pub fn side_shown(s: State) -> bool {
     if s.looking || s.tree.root == "" && s.pins.is_empty() { return false }
-    if is_narrow(s) { s.side_over } else if s.folder.is_some() { s.side_browse } else { s.sidebar }
+    if is_narrow(s) { s.side_over } else { s.sidebar }
 }
 
 /// How much of the window's width the list takes from the page.

@@ -82,9 +82,14 @@ pub fn headings(doc: page.Doc) -> Vec<Lead> {
     let out: Vec<Lead> = []
     let tall: Vec<i64> = []
     let last: Option<(u64, f64, i64)> = .None
+    // A list's own line isn't a heading, however large.
+    let listed: Option<(u64, f64)> = .None
     for i in 0..doc.pages.len() {
         for x in doc.pages[i].spans {
             let k = (x.h * 2.0).round().to_i64()
+            let mark = x.text.trim()
+            if mark == "•" || mark == "◦" || mark == "▪" || mark == "○" || mark == "■" { listed = .Some((i, x.y)); last = .None; continue }
+            if listed is .Some(b) { if b.0 == i && (x.y - b.1).abs() < x.h * 0.4 { last = .None; continue } }
             if k.to_f64() < body.to_f64() * 1.12 || x.text.trim() == "" { last = .None; continue }
             // The rest of a heading on its line, or its next line.
             if last is .Some(l) {
@@ -111,6 +116,16 @@ pub fn headings(doc: page.Doc) -> Vec<Lead> {
         if title != "" && letters_in(title) < 140 { kept.push(Lead { title: title, depth: depth, page: l.page, down: l.down }) }
     }
     kept
+}
+
+/// The heading being read: the last one at or above the top of the view.
+pub fn lead_here(s: State) -> Option<u64> {
+    let here: Option<u64> = if s.facts.outline.is_empty() { .None } else { .Some(0) }
+    for i in 0..s.facts.outline.len() {
+        let o = s.facts.outline[i]
+        if o.page < s.leaves.len() && top_of(s, o.page) + o.down.to_f32() * shown_zoom(s) * 4.0 / 3.0 - rim(s) <= s.scroll + 60.0 { here = .Some(i) }
+    }
+    here
 }
 
 /// Works out the details of the open file.

@@ -1,21 +1,46 @@
-/// Settings, in place of the page.
+/// Settings, in a box over the page.
 namespace paperview
 
-priv const LINE: f32 = 46.0
+priv const LINE: f32 = 44.0
+priv const WIDE: f32 = 460.0
+
+/// Lines of text as wide as the box, at the least they take.
+priv fn lines_h(text: str) -> f32 { ((letters_in(text) / 62) + 1).to_f32() * 18.0 + 8.0 }
+
+priv fn settings_h(s: State) -> f32 {
+    let n: u64 = 5
+    if !s.linux { n += 1 }
+    if s.installed { n += 2 }
+    if s.has_log { n += 1 }
+    let h = n.to_f32() * LINE + 36.0
+    let say = update_text(s.update)
+    if say != "" { h += lines_h(say) }
+    if s.sheet is .Settings { news } && news { h += 50.0; for t in NEWS { h += lines_h(t) } }
+    h
+}
 
 pub fn settings_view(s: State, mut v: ui.View<Msg>, l: Look) {
-    let w = std.f32.min(560.0, viewer_w(s) - 48.0)
-    let side = std.f32.max((viewer_w(s) - w) / 2.0, 0.0)
-    v.scroll("settings", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(l.panel), pad: ui.Insets { left: side, top: 26.0, right: side, bottom: 30.0 } }) }) { mut v =>
+    v.col("prefs", ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.28)) }) }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(l.pop), radius: 14.0, shadow_blur: 30.0, shadow_dy: 8.0, shadow_alpha: 0.3, clip_children: true })
+        v.col("box", ui.Box { w: .Fixed { pt: std.f32.min(WIDE, s.win_w - 32.0) }, h: .Fixed { pt: std.f32.min(settings_h(s), s.win_h - 60.0) }, style: st }) { mut v =>
+            settings_list(s, mut v, l)
+            v.on_input { move e => match e.kind { .Down { .. } | .Wheel { .. } => .Take, _ => .Pass } }
+        }
+        v.on_input { move e => match e.kind { .Down { .. } => .Send(.Settings), .Wheel { .. } => .Take, _ => .Pass } }
+    }
+}
+
+priv fn settings_list(s: State, mut v: ui.View<Msg>, l: Look) {
+    v.scroll("settings", ui.Box { h: .Fill, style: v.style(ui.Style { pad: ui.Insets { left: 22.0, top: 14.0, right: 22.0, bottom: 18.0 } }) }) { mut v =>
         v.row("head", ui.Box { h: .Fixed { pt: LINE }, align: .Center }) { mut v =>
-            v.text("t", "Settings", strong_of(mut v, 22.0, l.text))
+            v.text("t", "Settings", strong_of(mut v, 17.0, l.text))
             v.space()
             tool(mut v, "close", "close", l, .Settings)
         }
         v.row("theme", ui.Box { h: .Fixed { pt: LINE }, gap: 4.0, align: .Center }) { mut v =>
             v.text("t", "Theme", text_of_size(mut v, 14.0, l.text))
             v.space()
-            for (i, name, text) in [(0u64, "", if s.linux { "Same as the system" } else { "Same as Windows" }), (1u64, "light", "Light"), (2u64, "dark", "Dark")] {
+            for (i, name, text) in [(0u64, "", "System"), (1u64, "light", "Light"), (2u64, "dark", "Dark")] {
                 let on = s.theme == name
                 act(mut v, "", .Some(i), text, .One { on: on }, false, ui.Box { w: .Hug }, ui.Style { radius: 7.0, pad: ui.Insets.xy(12.0, 6.0), bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.hover }) }, .SetupTheme { name: name.clone() }) { mut v =>
                     v.text("n", text, text_of_size(mut v, 13.0, if on { l.sel_fg } else { l.text }))
