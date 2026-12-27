@@ -1,6 +1,7 @@
 // Moving files and folders: dragged onto a folder, cut and pasted (Ctrl+X, Ctrl+V), or sent
 // with "Move to…". Ctrl+Z puts them back.
 
+// undo: the moves made, each a list of { at, home }: where a file is now, and the folder it was in.
 const moving = { cut: new Set(), dragged: [], waiting: [], undo: [] };
 
 // Where a path is after a move: itself, the moved thing, or something inside it.
@@ -18,44 +19,64 @@ async function letGoOf(paths) {
   return true;
 }
 
-async function moveFiles(paths, dir, undoing = false) {
+async function moveFiles(paths, dir) {
   paths = [...paths].filter((p) => trimSep(dirName(p)) !== trimSep(dir));
-  if (!paths.length) return;
-  if (!(await letGoOf(paths))) return;
-  const results = await busy(window.api.moveFiles(paths, dir)).catch((e) => [{ error: plainError(e) }]);
-  const done = results.filter((r) => r.to);
-  const failed = results.filter((r) => r.error);
-  const open = state.path;
-  for (const { from, to } of done) followMove(from, to);
+  if (!paths.length || !(await letGoOf(paths))) return;
+  const { done, failed } = await carry([[dir, paths]]);
+  if (done.length) moving.undo.push(done.map((r) => ({ at: r.to, home: dirName(r.from) })));
   moving.cut.clear();
+  await followMoves(done);
+  sayMoved(done, failed, ` to "${baseName(trimSep(dir)) || dir}". Ctrl+Z undoes it.`);
+}
+
+// loads: [folder, the paths to move there] each. done: { from, to } of what went, failed: { from, error } of the rest.
+async function carry(loads) {
+  const results = [];
+  for (const [dir, paths] of loads) {
+    results.push(...await busy(window.api.moveFiles(paths, dir)).catch((e) => paths.map((from) => ({ from, error: plainError(e) }))));
+  }
+  return { done: results.filter((r) => r.to), failed: results.filter((r) => r.error) };
+}
+
+function sayMoved(done, failed, where) {
+  const what = done.length === 1 ? `"${baseName(done[0].to)}"` : `${done.length} items`;
+  const wrong = failed.length ? failed[0].error + (failed.length > 1 ? ` ${failed.length - 1} more stayed too.` : '') : '';
+  toast([done.length && `Moved ${what}${where}`, wrong].filter(Boolean).join(' '), wrong ? 7000 : 4000);
+}
+
+// What shows goes with what was moved or renamed: { from, to } each.
+async function followMoves(moves) {
+  const open = state.path;
+  const now = (path) => moves.reduce((p, { from, to }) => movedPath(p, from, to), path);
+  for (const { from, to } of moves) followMove(from, to);
+  // All at once: a change sent before the last one is answered would start from the old list.
+  if (pins.list.some((p) => now(p) !== p)) setPins(pins.list.map(now));
+  cards.listing = null;
   cards.picked.clear();
   tree.picked.clear();
-  if (done.length) {
-    if (!undoing) moving.undo.push(done);
-    cards.listing = null;
-    if (state.listing === 'top') readRest(state.root);  // it may have read them where they were
-    if (open && done.some((r) => movedPath(open, r.from, r.to) !== open)) {
-      await openPath(done.reduce((p, r) => movedPath(p, r.from, r.to), open), true);
-    }
-  }
+  if (state.listing === 'top') readRest(state.root);  // it may have read them where they were
+  if (now(open) !== open) await openPath(now(open), true);
+  if (browsing()) cards.key = keyOf(cards.dir);
   renderList();
   drawPath();
   if (browsing()) redrawCards();
-  const what = done.length === 1 ? `"${baseName(done[0].to)}"` : `${done.length} items`;
-  const said = !done.length ? '' : undoing ? `Moved ${what} back.` : `Moved ${what} to "${baseName(trimSep(dir)) || dir}". Ctrl+Z undoes it.`;
-  const wrong = failed.length ? failed[0].error + (failed.length > 1 ? ` ${failed.length - 1} more stayed too.` : '') : '';
-  toast([said, wrong].filter(Boolean).join(' '), wrong ? 7000 : 4000);
+  followChanges(true);
 }
 
 // What Paperview remembers about a file goes with it.
 function followMove(from, to) {
   const map = (p) => movedPath(p, from, to);
-  history_.stack = history_.stack.map((v) => (typeof v === 'string' ? map(v) : v));
+  history_.stack = history_.stack.map((v) => (typeof v === 'string' ? map(v) : { root: map(v.root), folder: map(v.folder) }));
   history_.roots = new Map([...history_.roots].map(([p, root]) => [map(p), map(root)]));
-  const all = places();
-  for (const p of Object.keys(all)) if (map(p) !== p) { all[map(p)] = all[p]; delete all[p]; }
-  localStorage.setItem(PLACES, JSON.stringify(all));
-  if (pins.list.some((p) => map(p) !== p)) setPins(pins.list.map(map));
+  for (const [key, all] of [[PLACES, places()], [FOLDS, keptFolds()]]) {
+    for (const p of Object.keys(all)) if (map(p) !== p) { all[map(p)] = all[p]; delete all[p]; }
+    localStorage.setItem(key, JSON.stringify(all));
+  }
+  moving.cut = new Set([...moving.cut].map(map));
+  for (const r of moving.undo.flat()) Object.assign(r, { at: map(r.at), home: map(r.home) });
+  for (const key of ['dir', 'at']) cards[key] = map(cards[key]);
+  state.root = map(state.root);
+  state.repos = state.repos.map(map);
   const h = hiddenFolders();
   if (h.paths.some((p) => map(p) !== p)) saveHidden({ ...h, paths: h.paths.map(map) });
   const files = [];
@@ -97,7 +118,13 @@ async function deleteFiles(paths = movable()) {
     cards.picked.clear();
     pickRows([]);
     if (pins.list.some((p) => isAmong(p, done))) setPins(pins.list.filter((p) => !isAmong(p, done)));
+    const unlisted = isAmong(state.root, done);
+    if (unlisted) {
+      listSeq++;
+      Object.assign(state, { root: null, files: [], repos: [], stubs: [], listing: 'done' });
+    }
     if (open) closeFile();
+    if (unlisted) refreshList();
     if (browsing() && isAmong(cards.dir, done)) showFolder(state.root || dirName(done[0]));
     renderList();
     if (inList && tree.rows.length) focusRow(Math.min(at, tree.rows.length - 1));
@@ -110,11 +137,18 @@ async function deleteFiles(paths = movable()) {
 }
 
 async function undoMove() {
-  const last = moving.undo.pop();
+  const last = moving.undo.at(-1);
   if (!last) return toast('Nothing to undo.', 1500);
+  if (!(await letGoOf(last.map((r) => r.at))) || last !== moving.undo.at(-1)) return;
+  moving.undo.pop();
   const homes = new Map();
-  for (const { from, to } of last) homes.set(dirName(from), [...(homes.get(dirName(from)) || []), to]);
-  for (const [dir, paths] of homes) await moveFiles(paths, dir, true);
+  for (const { at, home } of last) homes.set(home, [...(homes.get(home) || []), at]);
+  const { done, failed } = await carry(homes);
+  // To try again, unless it's gone: that would keep the moves before it from being undone.
+  const left = last.filter((r) => failed.some((f) => f.from === r.at && !/no longer there|already in that folder/.test(f.error)));
+  if (left.length) moving.undo.push(left);
+  await followMoves(done);
+  sayMoved(done, failed, ' back.');
 }
 
 // ---------- cut, paste, Move to ----------
@@ -182,7 +216,7 @@ document.addEventListener('dragover', (e) => {
   const on = moving.dragged.length && dragsFiles(e) ? e.target.closest?.('[data-folder]') : null;
   const old = document.querySelector('.drop-on');
   if (old !== on) { old?.classList.remove('drop-on'); on?.classList.add('drop-on'); }
-  document.body.classList.toggle('dragging', !moving.dragged.length);
+  document.body.classList.toggle('dragging', dragsFiles(e) && !moving.dragged.length);
 });
 document.addEventListener('dragleave', (e) => {
   if (e.relatedTarget) return;

@@ -26,6 +26,10 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
     return false;
   }
   if (seq !== openSeq) return ready && dropAhead(ready);
+  if (!bytes && change === 'deleted') {
+    toast(`"${baseName(path)}" was deleted, and there's no copy of it to show.`, 5000);
+    return false;
+  }
   let { stage, cleanup, view } = ready || {};
   if (!stage) {
     // Render off to the side so a file that fails to open leaves the current one in place.
@@ -111,7 +115,7 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   updatePageIndicator();
   refreshList();
   updateInfo();
-  if (state.presenting) showWhole(pages()[0]);
+  if (state.presenting) showWhole(reload ? visiblePage() : pages()[0]);
   if (findOpen()) findAgain();
   drawComments();
   if (paging) openPages();
@@ -169,13 +173,21 @@ function onFileChanged(path, gone) {
 // which made sorting 27,000 names take most of a second.
 const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare;
 
+// The files in a folder, without those in a folder hidden while it was being read.
+async function listDocs(dir, deep) {
+  const hidden = localStorage.getItem('hiddenFolders');
+  const r = await window.api.listDocs(dir, deep, hiddenFolders());
+  if (r && hidden !== localStorage.getItem('hiddenFolders')) r.files = r.files.filter((f) => !isHiddenFile(f, hiddenFolders()));
+  return r;
+}
+
 const listDone = () => state.listing === 'done';
 
 // true when listed, false if dir is not a folder, null if a newer listing replaced this one.
 async function loadFiles(dir, deep) {
   const seq = ++listSeq;
   state.listing = 'reading';
-  const r = await busy(window.api.listDocs(dir, deep, hiddenFolders())).catch(() => null);
+  const r = await busy(listDocs(dir, deep)).catch(() => null);
   if (seq !== listSeq) return null;
   state.listing = 'done';
   if (!r) return false;
@@ -186,6 +198,7 @@ async function loadFiles(dir, deep) {
   pdfText.clear();
   if (r.truncated) toast('This folder is very large; only part of it is listed.', 5000);
   if (state.sort === 'date') await loadTimes();
+  if (seq !== listSeq) return null;
   // Get ready in the background for slides and sheets that are one click away.
   if (state.files.some((f) => extOf(f) === 'pptx')) requestIdleCallback(() => loadPptx().catch(() => {}));
   if (state.files.some((f) => kindOf(f) === 'sheet')) requestIdleCallback(readySheets);
@@ -216,7 +229,7 @@ let freshAt = 0;
 async function freshenList() {
   const dir = listDir(), seq = listSeq;
   if (!dir || !listDone() || Date.now() - freshAt < 2000) return;
-  const r = await window.api.listDocs(dir, Boolean(state.root), hiddenFolders()).catch(() => null);
+  const r = await listDocs(dir, Boolean(state.root)).catch(() => null);
   freshAt = Date.now();
   await afterPress();
   if (!r || seq !== listSeq || dir !== listDir()) return;

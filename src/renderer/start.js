@@ -103,7 +103,7 @@ function onBrowseKey(e, mod, k) {
   else if (mod && e.altKey && k === 'h') toggleHiddenCards();
   else if (mod && !e.shiftKey && k === 'w') leaveFolder();
   else if (mod && !e.shiftKey && k === 'f') openQuick();
-  else if (mod) return !(/^(o|b|h|tab|\/)$/.test(k) || (e.shiftKey ? /^[fn]$/.test(k) : /^[gp]$/.test(k)));
+  else if (mod) return !(/^(o|b|h|tab|\/|,)$/.test(k) || (e.shiftKey ? /^[fn]$/.test(k) : /^[gp]$/.test(k)));
   else return !(e.altKey || (!e.shiftKey && ['F1', 'F5', 'F11'].includes(e.key)));
   e.preventDefault();
   return true;
@@ -146,8 +146,8 @@ document.addEventListener('keydown', (e) => {
   else if (mod && k === 'h') {
     e.preventDefault();
     const r = $('doc-list').contains(document.activeElement) ? tree.rows[tree.focus] : null;
-    if (r?.folder) hideFolder(e.shiftKey ? 'name' : 'path', r);
-    else toast('Select a folder, then press Ctrl+H.');
+    if (!r?.folder) toast('Select a folder, then press Ctrl+H.');
+    else if (canHideRows()) hideFolder(e.shiftKey ? 'name' : 'path', r);
   }
   else if (mod && e.shiftKey && k === 'f') { e.preventDefault(); openQuick(); }
   else if (mod && k === 'f') { e.preventDefault(); openFind(); }
@@ -204,7 +204,7 @@ document.addEventListener('click', (e) => {
 
 window.addEventListener('beforeunload', (e) => {
   saveSession();
-  if (notSaved()) e.preventDefault();
+  if (notSaved() && !updating) e.preventDefault();
 });
 
 // Paperview reopens where it was closed: the folder and the open file,
@@ -250,4 +250,4 @@ async function start() {
   return '';
 }
 if (!window.api.looking) start().then(recoverEdits);
-window.api.onProblem(() => toast('Something went wrong. If Paperview acts up, close it and open it again.', 7000));
+window.api.onProblem((text) => toast(text || 'Something went wrong. If Paperview acts up, close it and open it again.', 7000));

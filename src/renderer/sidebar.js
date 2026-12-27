@@ -161,7 +161,7 @@ function rowElement(r, i) {
     li.innerHTML = `${icon('chevron', 'chev')}<span class="name"></span>`;
     li.querySelector('.name').textContent = r.name;
     li.dataset.folder = li.dataset.drag;
-    if (state.root && !changesListed()) li.append(hideButton(r.name));
+    if (canHideRows()) li.append(hideButton(r.name));
   } else {
     li.innerHTML = `${icon(iconOf(r.path), 'kind')}<span class="label"><span class="name"></span><span class="ext"></span></span>`;
     li.querySelector('.name').textContent = r.name;
@@ -462,6 +462,12 @@ function onTreeKey(e) {
 const hiddenFolders = () => stored('hiddenFolders') || { names: [], paths: [] };
 const saveHidden = (h) => localStorage.setItem('hiddenFolders', JSON.stringify(h));
 
+// A review and a list of changes show their folders whatever is hidden.
+const canHideRows = () => Boolean(state.root) && !review.now && !changesListed();
+
+// Two folders whose names differ only in case are one on Windows, and two on Linux and in WSL.
+const pathKey = (p) => (onLinux || /^\\\\wsl(\.localhost|\$)\\/i.test(p) ? p : p.toLowerCase());
+
 // The path of a folder row, from what's listed and the row's key ("a/b").
 const folderPath = (key) => (key ? [listed().root, ...key.split('/')].join(SEP) : listDir());
 
@@ -471,17 +477,18 @@ const isSystemFolder = (name) => /^[.$]/.test(name) || name === 'node_modules';
 // The entries that hide this very folder: [kind, value] as in hiddenFolders().
 function hiddenBy(name, path) {
   const h = hiddenFolders();
-  const same = (kind, x) => h[kind].filter((v) => v.toLowerCase() === x.toLowerCase()).map((v) => [kind, v]);
-  return [...same('names', name), ...same('paths', path)];
+  const same = (kind, x, key) => h[kind].filter((v) => key(v) === key(x)).map((v) => [kind, v]);
+  return [...same('names', name, (n) => n.toLowerCase()), ...same('paths', path, pathKey)];
 }
 
 // A file the card view can open that the list leaves out.
-const isLeftOut = (f) => isHiddenFile(f, hiddenFolders())
-  || f.slice(listRoot().length + 1).split(/[\\/]/).slice(0, -1).some(isSystemFolder);
+const isLeftOut = (f) => isInside(f, listRoot()) && (isHiddenFile(f, hiddenFolders())
+  || f.slice(listRoot().length + 1).split(/[\\/]/).slice(0, -1).some(isSystemFolder));
 
 function isHiddenFile(f, h) {
-  const lower = f.toLowerCase();
-  if (h.paths.some((p) => lower.startsWith(p.toLowerCase() + SEP))) return true;
+  if (state.root && !isInside(f, state.root)) return false;
+  const key = pathKey(f);
+  if (h.paths.some((p) => key.startsWith(pathKey(p) + SEP))) return true;
   const dirs = f.slice(trimSep(state.root || '').length + 1).split(/[\\/]/).slice(0, -1);
   return dirs.some((d) => h.names.some((n) => n.toLowerCase() === d.toLowerCase()));
 }
@@ -494,6 +501,7 @@ function hideFolder(how, r, fromCards = false) {
   if (how === 'path') h.paths.push(r.path || folderPath(r.key));
   saveHidden(h);
   state.files = state.files.filter((f) => !isHiddenFile(f, h));
+  state.stubs = state.stubs.filter((n) => !hiddenBy(n, listRoot() + SEP + n).length);
   if (state.path && state.root && !wasHidden && isHiddenFile(state.path, h) && !edit.files.has(state.path)) closeFile();
   renderList();
   // On to the row that took its place, so several can be hidden in a row by keyboard.
@@ -524,7 +532,7 @@ function showRowMenu(i, li, x, y) {
 function showFolderMenu(r, anchor, x, y) {
   const menu = $('folder-menu');
   const path = r.path || folderPath(r.key);
-  for (const b of menu.querySelectorAll('[data-how]')) b.parentElement.hidden = !state.root || Boolean(changesListed() && !browsing()) || r.key === null || r.system || Boolean(r.by?.length);
+  for (const b of menu.querySelectorAll('[data-how]')) b.parentElement.hidden = !(r.path ? state.root : canHideRows()) || r.key === null || r.system || Boolean(r.by?.length);
   for (const b of menu.querySelectorAll('[data-do="cut"], [data-do="move"], [data-do="rename"], [data-do="delete"]')) b.parentElement.hidden = Boolean(r.place);
   menu.querySelector('[data-do="pin"]').textContent = pinOf(path) < 0 ? 'Pin to sidebar' : 'Unpin from sidebar';
   menu.querySelector('[data-how="path"]').textContent = `Hide "${r.name}"`;

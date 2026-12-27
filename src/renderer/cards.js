@@ -45,6 +45,7 @@ function leaveFolder() {
   endBrowsing();
   rememberVisit(state.path);
   showBrowsing();
+  drawComments();
 }
 
 function endBrowsing() {
@@ -222,6 +223,7 @@ function redrawCards() {
     $('cards-grid').querySelector('[tabindex="0"]').tabIndex = -1;
     same.tabIndex = 0;
     same.focus();
+    cards.focus = Number(same.dataset.index);
   } else {
     focusCard();
   }
@@ -348,7 +350,7 @@ function activateCard(i) {
 async function hideCardFolder(i, how) {
   const it = cards.items[i];
   if (!it?.folder) return;
-  if (it.key === null) return toast('Only folders in the sidebar can be hidden.');
+  if (!state.root || it.key === null) return toast('Only folders in the sidebar can be hidden.');
   if (it.system) return toast('Paperview always hides this folder.');
   if (it.by?.length) {
     for (const [kind, value] of it.by) await showHiddenAgain(kind, value);
@@ -416,7 +418,7 @@ function onCardsKey(e) {
 }
 
 // Previews: a picture's own pixels, or the first page of a PDF, shrunk to 320px. Made
-// as cards scroll into view, three at a time, and kept for the session.
+// as cards scroll into view, three at a time, and kept until the file changes.
 const THUMB_KINDS = new Set(['image', 'pdf']);
 const thumbCache = new Map();
 const thumbQueue = [];
@@ -435,22 +437,27 @@ function pumpThumbs() {
     const card = thumbQueue.shift();
     if (!card.isConnected) continue;
     thumbsRunning++;
+    const kept = thumbCache.get(card.thumbPath)?.url;
+    const put = (url) => {
+      if (!url || !card.isConnected) return;
+      const img = new Image();
+      img.src = url;
+      img.alt = '';
+      card.querySelector('.thumb').replaceChildren(img);
+      card.classList.add('has-thumb');
+    };
+    put(kept);
     thumbFor(card.thumbPath)
-      .then((url) => {
-        if (!url || !card.isConnected) return;
-        const img = new Image();
-        img.src = url;
-        img.alt = '';
-        card.querySelector('.thumb').replaceChildren(img);
-        card.classList.add('has-thumb');
-      })
+      .then((url) => url !== kept && put(url))
       .catch(() => {})
       .finally(() => { thumbsRunning--; pumpThumbs(); });
   }
 }
 
 async function thumbFor(path) {
-  if (thumbCache.has(path)) return thumbCache.get(path);
+  const time = await timeOf(path);
+  const kept = thumbCache.get(path);
+  if (kept?.time === time) return kept.url;
   const bytes = await readPreview(path);
   if (!bytes) return null;
   const c = document.createElement('canvas');
@@ -484,10 +491,12 @@ async function thumbFor(path) {
   }
   const blob = await new Promise((r) => c.toBlob(r, 'image/webp', 0.85));
   const url = URL.createObjectURL(blob);
-  thumbCache.set(path, url);
+  if (kept) URL.revokeObjectURL(kept.url);
+  thumbCache.delete(path);
+  thumbCache.set(path, { time, url });
   // Keep the newest 600.
   if (thumbCache.size > 600) {
-    const [old, oldUrl] = thumbCache.entries().next().value;
+    const [old, { url: oldUrl }] = thumbCache.entries().next().value;
     URL.revokeObjectURL(oldUrl);
     thumbCache.delete(old);
   }

@@ -49,8 +49,11 @@ async function setPins(list) {
 async function togglePin(dir) {
   const at = pinOf(dir);
   const name = baseName(trimSep(dir)) || dir;
+  if (at < 0 && pins.list.length >= 100) return toast('There\'s room for 100 pins. Unpin a folder first.', 4000);
+  if (at < 0) await window.api.openAbove(trimSep(placeShown()), dir);
   await setPins(at < 0 ? [...pins.list, dir] : pins.list.filter((_p, i) => i !== at));
-  if (at < 0 && pinOf(dir) >= 0) setSidebar(true);
+  if ((pinOf(dir) < 0) === (at < 0)) return;  // it couldn't, and said why
+  if (at < 0) setSidebar(true);
   toast(at < 0 ? `"${name}" is pinned.` : `"${name}" is no longer pinned.`, 1800);
 }
 
@@ -104,6 +107,7 @@ $('pins').addEventListener('pointerdown', (e) => {
   if (b && e.button === 0) pinDrag = { b, from: Number(b.dataset.index), x: e.clientX, y: e.clientY, on: false };
 });
 $('pins').addEventListener('pointermove', (e) => {
+  if (!e.buttons) pinDrag = null;  // let go of outside the box before it was dragged
   if (!pinDrag || (!pinDrag.on && Math.hypot(e.clientX - pinDrag.x, e.clientY - pinDrag.y) < 5)) return;
   const box = $('pins');
   if (!pinDrag.on) {

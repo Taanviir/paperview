@@ -14,12 +14,15 @@ const UPDATE_SAYS = {
   out: (u) => `Version ${u.version} is out. Get it from the download page.`,
   failed: () => "Couldn't look for a new version. Check your internet connection.",
 };
+let updating = false;  // agreed to, with what isn't saved
 async function restart() {
   if (!confirmDiscard()) return;
   const was = update;
   showUpdate({ ...was, state: 'installing' });
   await new Promise((r) => setTimeout(r, 100));  // drawn before Windows' check of the installer holds everything up
-  if (!(await window.api.installUpdate())) showUpdate(was);  // unsaved edits to go back to
+  updating = true;
+  updating = await window.api.installUpdate().catch((e) => console.error(e)) === true;
+  if (!updating) showUpdate(was);  // unsaved edits to go back to
 }
 
 function showUpdate(u) {
