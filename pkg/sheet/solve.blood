@@ -39,13 +39,14 @@ priv fn corner_at(s: [u8], at: u64) -> Option<(Corner, u64)> {
     while i < s.len() && is_alpha(s[i]) && i - from < 4 { c.col = c.col * 26 + (s[i] & 0xdf).to_u32() - 64; i += 1 }
     if i == from || i - from > 3 { return .None }
     c.col -= 1
+    if c.col.to_u64() >= MAX_COLS { return .None }
     let k = i
     if k < s.len() && s[k] == '$' { c.row_fixed = true; k += 1 }
     let digits = k
     let row: u32 = 0
     while k < s.len() && is_digit(s[k]) && k - digits < 8 { row = row * 10 + (s[k] - '0').to_u32(); k += 1 }
     if k == digits { c.row_fixed = false; return .Some((c, i)) }
-    if row == 0 { return .None }
+    if row == 0 || row.to_u64() > MAX_ROWS { return .None }
     c.row = .Some(row - 1)
     .Some((c, k))
 }
@@ -248,8 +249,6 @@ priv struct Solver {
     jobs: Vec<Job> = []
     trees: Vec<Option<Tree>> = []
     job_at: Map<u64, u64> = Map.new()
-    /// The cells of the other sheets whose results are missing, by sheet and place.
-    open_at: Map<(u64, u64), bool> = Map.new()
     /// How many more cells may be read.
     budget: u64 = 5_000_000
     depth: u64 = 0
@@ -262,15 +261,59 @@ priv const MAX_NESTED: u64 = 320
 
 priv fn spot_key(row: u64, col: u64) -> u64 { row * MAX_COLS + col }
 
+/// What text such as 1,234.50, -$5, (20) or 50% is worth.
+priv fn typed_number(s: [u8]) -> Option<f64> {
+    let from: u64 = 0
+    let to = s.len()
+    let paren = to > 1 && s[0] == '(' && s[to - 1] == ')'
+    if paren { from = 1; to -= 1 }
+    let minus = !paren && from < to && s[from] == '-'
+    if !paren && from < to && (s[from] == '-' || s[from] == '+') { from += 1 }
+    if from < to && s[from] == '$' { from += 1 }
+    let percent = from < to && s[to - 1] == '%'
+    if percent { to -= 1 }
+    if from >= to || !(is_digit(s[from]) || s[from] == '.') { return .None }
+    let plain = std.bytes.Bytes.new()
+    let whole = true
+    let comma: Option<u64> = .None
+    for i in from..to + 1 {
+        let c: u8 = if i < to { s[i] } else { 0 }
+        if whole && !is_digit(c) {
+            // Three digits follow every comma, and up to three come before the first.
+            let since = i - (if comma is .Some(k) { k + 1 } else { from })
+            if comma.is_some() && since != 3 || c == ',' && (since == 0 || since > 3) { return .None }
+            if c == ',' { comma = .Some(i); continue }
+            whole = false
+        }
+        if i == to { break }
+        if !(is_digit(c) || c == '.' || c == 'e' || c == 'E' || c == '+' || c == '-') { return .None }
+        plain.push_byte(c)
+    }
+    let n: Option<f64> = try std.num.parse_f64_bytes(plain.view_of())
+    let .Some(x) = n else { return .None }
+    .Some((if minus || paren { -x } else { x }) / (if percent { 100.0 } else { 1.0 }))
+}
+
+priv const MONTH_STARTS: [str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+
+/// Whether Excel might read small letters as a date, a time, a fraction or money.
+priv fn may_be_number(s: [u8]) -> bool {
+    let digits = for c in s { if is_digit(c) { break true } } else { false }
+    if !digits || !is_alpha(s[0]) { return digits }
+    for m in MONTH_STARTS { if std.bytes.starts_with(s, std.bytes.of_str(m).view_of()) { return true } }
+    false
+}
+
 priv fn number_of(v: Val) -> f64 fails { Stop } {
     match v {
         .Num { n } => n
         .Empty => 0.0
         .Yes { b } => if b { 1.0 } else { 0.0 }
         .Str { s } => {
-            let n: Option<f64> = try std.num.parse_f64_bytes(std.bytes.of_str(s.trim()).view_of())
-            let .Some(x) = n else { fail .Fault { s: "#VALUE!" } }
-            x
+            let text = s.trim()
+            if typed_number(std.bytes.of_str(text).view_of()) is .Some(x) { return x }
+            if may_be_number(std.bytes.of_str(text.lower()).view_of()) { fail .Unknown }
+            fail .Fault { s: "#VALUE!" }
         }
         .Fault { s } => fail .Fault { s: s.clone() }
     }
@@ -278,10 +321,12 @@ priv fn number_of(v: Val) -> f64 fails { Stop } {
 
 /// A number as Excel writes it in text, to 15 digits.
 priv fn plain_number(n: f64) -> str {
-    if n == std.f64.floor(n) && std.f64.abs(n) < 1.0e15 { return "${n.to_i64()}" }
-    let f = parse_format("General")
+    if !n.is_finite() { return "#NUM!" }
+    let x = dec_of(n.abs())
     let out = std.bytes.Bytes.new()
-    let _ = show_number(f, n, false, mut out)
+    if n < 0.0 { out.push_byte('-') }
+    // Longer than 20 characters it's written with a power of ten.
+    if x.exp > 15 || dec_places(x) > 18 { push_power(mut out, x) } else { push_plain(mut out, x) }
     out.to_str() ?? "$n"
 }
 
@@ -353,6 +398,7 @@ priv fn Want.fits(w: Want, v: Val) -> bool {
                 if w.sign == "=" { return v is .Empty || (w.plain && v == Val.Str { s: "" }) }
                 return w.sign == "<>" && !(v is .Empty)
             }
+            if v is .Fault { s: e } { return (w.sign == "=" && e.lower() == s.lower()) || (w.sign == "<>" && e.lower() != s.lower()) }
             let .Str { s: t } = v else { return w.sign == "<>" }
             if (w.sign == "=" || w.sign == "<>") && (s.contains("*") || s.contains("?") || s.contains("~")) {
                 return is_like(std.bytes.of_str(s.lower()).view_of(), std.bytes.of_str(t.lower()).view_of()) == (w.sign == "=")
@@ -392,16 +438,27 @@ priv fn Solver.cell(mut z: Solver, sheet: u64, row: u64, col: u64) -> Val fails 
     if z.budget == 0 { fail .Unknown }
     z.budget -= 1
     if sheet == 0 { if z.job_at.get_cloned(spot_key(row, col)) is .Some(k) { return z.job(k)? } }
-    else if z.open_at.contains((sheet, spot_key(row, col))) { fail .Unknown }
     let .Some(c) = z.sheets[sheet].cell(row, col) else { return .Empty }
     if c.value is .Some(n) { return .Num { n: n } }
     if c.text == "" { return .Empty }
     match c.kind {
-        .Text => .Str { s: c.text.clone() }
+        .Text => { if z.sheets[sheet].stands_in(c) { fail .Unknown }; .Str { s: c.text.clone() } }
         .Bool => .Yes { b: c.text == "TRUE" }
         .Error => fail .Fault { s: c.text.clone() }
         .Number => fail .Unknown
     }
+}
+
+/// Whether a cell shows its formula because its result is missing.
+priv fn Sheet.stands_in(s: Sheet, c: Cell) -> bool {
+    if !c.text.starts_with("=") { return false }
+    if s.written.len() >= MAX_FORMULAS { return true }
+    match s.formula(c.row.to_u64(), c.col.to_u64()) { .Some(code) => c.text[1..c.text.len()] == code, .None => false }
+}
+
+/// An error as a value like any other, for what counts cells.
+priv fn or_error(got: Result<Val, Stop>) -> Val fails { Stop } {
+    match got { .Ok(v) => v.clone(), .Err(e) => if e is .Fault { s } { .Fault { s: s.clone() } } else { fail .Unknown } }
 }
 
 /// Works out a cell once. One that needs itself has no value.
@@ -458,8 +515,9 @@ priv fn Solver.area(mut z: Solver, t: Tree, node: u64, at: At) -> Area fails { S
     Area { sheet: n, row: std.num.min(r0, r1), col: std.num.min(c0, c1), rows: std.num.max(r0, r1) - std.num.min(r0, r1) + 1, cols: std.num.max(c0, c1) - std.num.min(c0, c1) + 1 }
 }
 
-/// The values in what's given. In a range, only cells with something in them.
-priv fn Solver.values(mut z: Solver, t: Tree, nodes: Vec<u64>, at: At) -> Vec<(Val, bool)> fails { Stop } {
+/// The values in what's given. In a range, only cells with something in them. An error ends it,
+/// unless `counting`.
+priv fn Solver.values(mut z: Solver, t: Tree, nodes: Vec<u64>, at: At, counting: bool) -> Vec<(Val, bool)> fails { Stop } {
     let out: Vec<(Val, bool)> = []
     for n in nodes {
         if t.nodes[n] is .Ref { .. } {
@@ -467,9 +525,9 @@ priv fn Solver.values(mut z: Solver, t: Tree, nodes: Vec<u64>, at: At) -> Vec<(V
             let rows = std.num.min(a.row + a.rows, z.sheets[a.sheet].rows)
             let cols = std.num.min(a.col + a.cols, z.sheets[a.sheet].cols)
             for r in std.num.min(a.row, rows)..rows {
-                for c in std.num.min(a.col, cols)..cols { let v = z.cell(a.sheet, r, c)?; if !(v is .Empty) { out.push((v, true)) } }
+                for c in std.num.min(a.col, cols)..cols { let v = if counting { or_error(try z.cell(a.sheet, r, c))? } else { z.cell(a.sheet, r, c)? }; if !(v is .Empty) { out.push((v, true)) } }
             }
-        } else { out.push((z.value(t, n, at)?, false)) }
+        } else { out.push((if counting { or_error(try z.value(t, n, at))? } else { z.value(t, n, at)? }, false)) }
     }
     out
 }
@@ -477,9 +535,17 @@ priv fn Solver.values(mut z: Solver, t: Tree, nodes: Vec<u64>, at: At) -> Vec<(V
 /// Text and TRUE in a range don't count as numbers, as in Excel.
 priv fn Solver.numbers(mut z: Solver, t: Tree, nodes: Vec<u64>, at: At) -> Vec<f64> fails { Stop } {
     let out: Vec<f64> = []
-    for (v, ranged) in z.values(t, nodes, at)? {
+    for (v, ranged) in z.values(t, nodes, at, false)? {
         if ranged { if v is .Num { n } { out.push(n) } } else { out.push(number_of(v)?) }
     }
+    out
+}
+
+/// What AND and OR are given. Text in a range is passed over, and there has to be something else.
+priv fn Solver.truths(mut z: Solver, t: Tree, nodes: Vec<u64>, at: At) -> Vec<bool> fails { Stop } {
+    let out: Vec<bool> = []
+    for (v, ranged) in z.values(t, nodes, at, false)? { if !(ranged && v is .Str { .. }) { out.push(truth_of(v)?) } }
+    if out.is_empty() { fail .Fault { s: "#VALUE!" } }
     out
 }
 
@@ -505,7 +571,7 @@ priv fn Solver.matching(mut z: Solver, t: Tree, from: Option<u64>, pairs: Vec<u6
     for r in 0..rows {
         for c in 0..areas[0].cols {
             let ok = true
-            for i in 0..areas.len() { if !wants[i].fits(z.cell(areas[i].sheet, areas[i].row + r, areas[i].col + c)?) { ok = false; break } }
+            for i in 0..areas.len() { if !wants[i].fits(or_error(try z.cell(areas[i].sheet, areas[i].row + r, areas[i].col + c))?) { ok = false; break } }
             if !ok { continue }
             count += 1
             if take is .Some(a) { if z.cell(a.sheet, a.row + r, a.col + c)? is .Num { n } { out.push(n) } }
@@ -594,18 +660,18 @@ priv fn Solver.call(mut z: Solver, t: Tree, name: str, k: Vec<u64>, at: At) -> V
     let rest: Vec<u64> = if k.len() > 1 { k.slice(1, k.len()) } else { [] }
     if name == "SUM" { return num(total(z.numbers(t, k, at)?)) }
     if name == "AVERAGE" { return num(mean(z.numbers(t, k, at)?)?) }
-    if name == "PRODUCT" { let p = 1.0f64; for n in z.numbers(t, k, at)? { p *= n }; return num(p) }
+    if name == "PRODUCT" { let all = z.numbers(t, k, at)?; let p = 1.0f64; for n in all { p *= n }; return num(if all.is_empty() { 0.0 } else { p }) }
     if name == "MIN" || name == "MAX" {
         let best: Option<f64> = .None
         for n in z.numbers(t, k, at)? { best = match best { .Some(b) => .Some(if (n < b) == (name == "MIN") { n } else { b }), .None => .Some(n) } }
         return num(best ?? 0.0)
     }
-    if name == "COUNT" { let n: u64 = 0; for (v, _) in z.values(t, k, at)? { if v is .Num { .. } { n += 1 } }; return num(n.to_f64()) }
-    if name == "COUNTA" { return num(z.values(t, k, at)?.len().to_f64()) }
+    if name == "COUNT" { let n: u64 = 0; for (v, _) in z.values(t, k, at, true)? { if v is .Num { .. } { n += 1 } }; return num(n.to_f64()) }
+    if name == "COUNTA" { return num(z.values(t, k, at, true)?.len().to_f64()) }
     if name == "COUNTBLANK" && one {
         let a = z.area(t, k[0], at)?
         let full: u64 = 0
-        for (v, _) in z.values(t, k, at)? { if v != (Val.Str { s: "" }) { full += 1 } }
+        for (v, _) in z.values(t, k, at, true)? { if v != (Val.Str { s: "" }) { full += 1 } }
         return num((a.rows * a.cols - full).to_f64())
     }
     if (name == "COUNTIF" && k.len() == 2) || name == "COUNTIFS" { return num(z.matching(t, .None, k, at)?.1.to_f64()) }
@@ -629,9 +695,9 @@ priv fn Solver.call(mut z: Solver, t: Tree, name: str, k: Vec<u64>, at: At) -> V
         let got = try z.value(t, k[0], at)
         match got { .Ok(_) => return .Yes { b: false }, .Err(e) => { if e is .Fault { .. } { return .Yes { b: true } }; fail .Unknown } }
     }
-    if name == "AND" { for (v, _) in z.values(t, k, at)? { if !truth_of(v)? { return .Yes { b: false } } }; return .Yes { b: true } }
-    if name == "OR" { for (v, _) in z.values(t, k, at)? { if truth_of(v)? { return .Yes { b: true } } }; return .Yes { b: false } }
-    if name == "CONCAT" { let s = ""; for (v, _) in z.values(t, k, at)? { s.push(text_of_val(v)) }; return .Str { s: s } }
+    if name == "AND" { return .Yes { b: !z.truths(t, k, at)?.contains(false) } }
+    if name == "OR" { return .Yes { b: z.truths(t, k, at)?.contains(true) } }
+    if name == "CONCAT" { let s = ""; for (v, _) in z.values(t, k, at, false)? { s.push(text_of_val(v)) }; return .Str { s: s } }
     if name == "CONCATENATE" { let s = ""; for n in k { s.push(text_of_val(z.value(t, n, at)?)) }; return .Str { s: s } }
     if k.is_empty() { fail .Unknown }
     if (name == "ROUND" || name == "ROUNDUP" || name == "ROUNDDOWN") && k.len() <= 2 {
@@ -704,7 +770,6 @@ priv fn solve_sheet(mut b: Book, i: u64, move first: Sheet) -> Sheet {
             if n == i || b.tabs[n].name.lower() != name.lower() { continue }
             let other: Option<Sheet> = try read_xlsx(mut b, n)
             if std.mem.take(mut other) is .Some(s) {
-                for j in s.open { z.open_at.insert((z.sheets.len(), spot_key(j.row.to_u64(), j.col.to_u64())), true) }
                 z.names.push(name.clone())
                 z.sheets.push(move s)
             }

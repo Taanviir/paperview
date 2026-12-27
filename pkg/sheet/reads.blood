@@ -52,6 +52,16 @@ priv fn letters_of(col: u64) -> str {
     out
 }
 
+/// The row in a word such as 12 or $12, and whether it stays when the formula moves.
+priv fn row_of(word: [u8]) -> Option<(u64, bool)> {
+    let fixed = word[0] == '$'
+    let digits = if fixed { word[1..word.len()] } else { word }
+    if digits.len() == 0 || digits.len() > 7 { return .None }
+    let n: u64 = 0
+    for c in digits { if !is_digit(c) { return .None }; n = n * 10 + (c - '0').to_u64() }
+    if n == 0 || n > MAX_ROWS { .None } else { .Some((n - 1, fixed)) }
+}
+
 /// A formula as it reads in a cell `down` and `across` from the one it was written for.
 priv fn shifted(code: str, down: i64, across: i64) -> str {
     let s = std.bytes.of_str(code).view_of()
@@ -72,9 +82,13 @@ priv fn shifted(code: str, down: i64, across: i64) -> str {
         while k < s.len() && (is_word(s[k]) || s[k] == '$') { k += 1 }
         let after: u8 = if k < s.len() { s[k] } else { 0 }
         let known = false
-        if after != '(' && after != '!' { if corner_at(s, i) is .Some((c, end)) {
-            // Letters alone are a column only next to a colon.
-            let ranged = after == ':' || i > 0 && s[i - 1] == ':'
+        // Letters alone are a column only next to a colon, and digits alone a row.
+        let ranged = after == ':' || i > 0 && s[i - 1] == ':'
+        if ranged { if row_of(s[i..k]) is .Some((row, fixed)) {
+            known = true
+            if fixed { out.push_bytes(s[i..k]) } else if moved(row, down) is .Some(y) { out.push_u64(y + 1) } else { out.push_str("#REF!") }
+        } }
+        if !known && after != '(' && after != '!' { if corner_at(s, i) is .Some((c, end)) {
             if end == k && (c.row.is_some() || ranged) {
                 let col: Option<u64> = if c.col_fixed { .Some(c.col.to_u64()) } else { moved(c.col.to_u64(), across) }
                 let row: Option<u64> = match c.row { .Some(r) => if c.row_fixed { .Some(r.to_u64()) } else { moved(r.to_u64(), down) }, .None => .Some(0) }

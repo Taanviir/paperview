@@ -114,18 +114,21 @@ priv fn push_general(mut out: std.bytes.Bytes, v: f64) {
     let x = dec_of(v.abs())
     if v < 0.0 { out.push_byte('-') }
     let e = x.exp - 1
+    // Eleven digits that round up to twelve.
+    if e == 10 && dec_round(x, 0).exp == 12 { e = 11 }
     if x.n == 0 { out.push_byte('0') }
     else if e >= 0 && e <= 10 { push_plain(mut out, dec_round(x, if e == 10 { 0 } else { 9 - e })) }
     else if e < 0 && e >= 0 - 4 { push_plain(mut out, dec_round(x, 9)) }
     else if e < 0 && e >= 0 - 9 && dec_places(dec_round(x, 12)) <= 9 { push_plain(mut out, dec_round(x, 12)) }
-    else {
-        let m = dec_round(x, 5 - e)
-        let power = m.exp - 1
-        m.exp = 1
-        push_plain(mut out, m)
-        out.push_str(if power < 0 { "E-" } else { "E+" })
-        let p = (if power < 0 { 0 - power } else { power }).to_u64()
-        if p < 10 { out.push_byte('0') }
-        out.push_u64(p)
-    }
+    else { push_power(mut out, dec_round(x, 5 - e)) }
+}
+
+/// Written as 1.5E+20.
+priv fn push_power(mut out: std.bytes.Bytes, x: Dec) {
+    let power = x.exp - 1
+    push_plain(mut out, Dec { exp: 1, ..x })
+    out.push_str(if power < 0 { "E-" } else { "E+" })
+    let p = (if power < 0 { 0 - power } else { power }).to_u64()
+    if p < 10 { out.push_byte('0') }
+    out.push_u64(p)
 }

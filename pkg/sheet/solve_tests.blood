@@ -81,3 +81,44 @@ test "cells deep inside each other do not use up the stack" {
     assert text_at(s, 0, 1) == "149"
     assert text_at(s, 148, 0) == "3" && text_at(s, 0, 0).starts_with("=SUM(")
 }
+
+test "a name shaped like a cell past the last one is not a cell" {
+    for formula in ["YTD2024*2", "A1048577+1", "SUM(XFE:XFE)"] { assert works_out(formula)? == "=$formula" }
+    assert works_out("XFD1048576+1")? == "1"
+}
+
+test "text that reads as a number counts as one" {
+    for (formula, want) in [("\"1,234\"*1", "1234"), ("\"50%\"*1", "0.5"), ("\"-$$1,234.5\"*1", "-1234.5"), ("\"(20)\"*1", "-20"), ("\" 1e3 \"*1", "1000"), ("\"pear\"*1", "#VALUE!"), ("\"Room 12\"*1", "#VALUE!"), ("\"\"*1", "#VALUE!"), ("\"inf\"*1", "#VALUE!")] { assert works_out(formula)? == want }
+    // Excel may read these as numbers or dates, so the formula shows instead of an error.
+    for formula in ["\"1/2/2024\"*1", "\"5 Mar\"*1", "\"March 5\"*1", "\"1,5\"*1", "\"€5\"*1"] { assert works_out(formula)? == "=$formula" }
+}
+
+test "numbers joined into text keep 15 digits" {
+    for (formula, want) in [
+        ("\"\"&1/3", "0.333333333333333"), ("\"\"&-1/3", "-0.333333333333333"), ("\"\"&1/30000", "3.33333333333333E-05"), ("\"\"&0.1+0.2", "0.3"), ("\"\"&(0.1+0.2)", "0.3")
+        ("\"\"&0.00001", "0.00001"), ("\"\"&123456789012", "123456789012"), ("\"\"&123456789012345678", "1.23456789012346E+17"), ("\"\"&0", "0"), ("LEN(2/3)", "17")
+    ] { assert works_out(formula)? == want }
+}
+
+test "cells are counted past errors" {
+    let rows = "<row r=\"1\"><c r=\"A1\"><v>1</v></c></row><row r=\"2\"><c r=\"A2\" t=\"e\"><v>#N/A</v></c></row><row r=\"3\"><c r=\"A3\"><f>1/0</f></c></row>"
+    for (formula, want) in [
+        ("COUNT(A1:A3)", "1"), ("COUNTA(A1:A3)", "3"), ("COUNTBLANK(A1:B3)", "3"), ("COUNTIF(A1:A3,1)", "1"), ("COUNTIF(A1:A3,\"<>1\")", "2"), ("COUNTIF(A1:A3,\"#N/A\")", "1")
+        ("SUMIF(A1:A3,\">0\")", "1"), ("COUNT(1/0,2)", "1"), ("SUM(A1:A3)", "#N/A"), ("SUMIF(A1:A3,\"<>1\")", "#N/A")
+    ] {
+        let s = made("$rows<row r=\"5\"><c r=\"D5\"><f>${formula.replace("<", "&lt;").replace(">", "&gt;")}</f></c></row>", "")?
+        assert text_at(s, 4, 3) == want
+    }
+}
+
+test "words in a range are nothing to AND and OR, and no numbers multiply to 0" {
+    for (formula, want) in [("AND(A1:B3)", "TRUE"), ("OR(A1:B3)", "TRUE"), ("AND(B1:B3)", "#VALUE!"), ("OR(B1,FALSE)", "FALSE"), ("AND(\"pear\")", "#VALUE!"), ("PRODUCT(F1:F2)", "0"), ("PRODUCT(A1:B2)", "2.5")] { assert works_out(formula)? == want }
+}
+
+test "formulas past the most that are worked out still show" {
+    let rows = "<row r=\"1\"><c r=\"A1\"><f>SUM(A99999:A100002)</f></c><c r=\"B1\"><f>SUM(A2:A9)</f></c></row>"
+    for r in 2..100_003 { rows.push("<row r=\"$r\"><c r=\"A$r\"><f>2</f></c></row>") }
+    let s = made(rows, "")?
+    assert text_at(s, 99_998, 0) == "2" && text_at(s, 100_001, 0) == "=2"
+    assert text_at(s, 0, 0) == "=SUM(A99999:A100002)" && text_at(s, 0, 1) == "16"
+}
