@@ -26,7 +26,15 @@ priv struct Dc {
     world: page.Matrix = page.Matrix {}
     x: f64 = 0.0
     y: f64 = 0.0
+    /// Its place in `Player.limits`, counted from 1. 0 is none.
+    limit: u32 = 0
 }
+
+/// Where drawing shows: in this outline, and in the limit before it.
+priv struct Limit { before: u32, cmds: Vec<svg.PathCmd>, rule: svg.FillRule, deep: u32 }
+
+priv const MAX_DEEP: u32 = 64
+priv const MAX_LIMITS: u64 = 100_000
 
 priv struct Face { name: str, size: f64, bold: bool, italic: bool, under: bool, strike: bool, turn: f64 }
 
@@ -41,10 +49,15 @@ priv struct Player {
     dc: Dc = Dc {}
     stack: Vec<Dc> = []
     tools: Vec<Tool> = []
+    /// Places in `tools` that are free again.
+    spare: std.BTreeSet<u64> = std.BTreeSet.new<u64>()
     /// Device units to the canvas.
     fit: page.Matrix = page.Matrix {}
     path: Vec<svg.PathCmd> = []
     building: bool = false
+    limits: Vec<Limit> = []
+    /// The limit that holds for what is drawn last.
+    held: u32 = 0
     out: page.Page
 }
 
@@ -71,31 +84,22 @@ priv fn put_meta_fill(mut d: Deck, f: Fill, cmds: Vec<svg.PathCmd>, c: Canvas, m
     }
 }
 
-priv fn play(mut d: Deck, path: str, c: Canvas, mut b: layout.Book) -> page.Page needs { layout.FontFiles } {
-    let data = bytes_of(d, path)
-    if data.len() > 2 && data[0] == 0x1f && data[1] == 0x8b { data = unzipped(data) }
+priv fn play(mut d: Deck, path: str, c: Canvas, mut b: layout.Book) -> page.Page needs { layout.FontFiles } { play_bytes(mut d, path, bytes_of(d, path), c, mut b) }
+
+/// `path` tells its bitmaps from those of others.
+priv fn play_bytes(mut d: Deck, path: str, raw: [u8], c: Canvas, mut b: layout.Book) -> page.Page needs { layout.FontFiles } {
+    let data = if raw.len() > 2 && raw[0] == 0x1f && raw[1] == 0x8b { unzipped(raw) } else { raw.to_vec() }
     let p = Player { out: page.Page { w: 1.0, h: 1.0 } }
     p.out.ops.push(.Save)
     if data.len() > 88 && word32(data, 0, false) == 1 && word32(data, 40, false) == 0x464d_4520 {
         play_emf(mut d, path, data, c, mut p, mut b)
     } else if data.len() > 18 { play_wmf(mut d, path, data, c, mut p, mut b) }
-    for _ in p.stack { p.out.ops.push(.Restore) }
     p.out.ops.push(.Restore)
-    if p.out.ops.len() <= 2 { return page.Page { w: 1.0, h: 1.0 } }
-    p.out
+    let draws = for o in p.out.ops { if o is .Fill { .. } | .Stroke { .. } | .Image { .. } | .Glyphs { .. } { break true } } else { false }
+    if draws { p.out } else { page.Page { w: 1.0, h: 1.0 } }
 }
 
-priv fn unzipped(data: [u8]) -> Vec<u8> {
-    let z = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: 134_217_728 })
-    let out: Vec<u8> = []
-    let at: u64 = 0
-    for _ in 0..1_000_000 {
-        let .Ok((took, made)) = try z.push_bounded(data[at..], 1_048_576, mut out) else { break }
-        at += took
-        if took == 0 && made == 0 { break }
-    }
-    out
-}
+priv fn unzipped(data: [u8]) -> Vec<u8> { (try std.compress.gzip.decompress(data, 134_217_728)).ok() ?? [] }
 
 priv fn int32(b: [u8], at: u64) -> f64 { if at + 4 > b.len() { 0.0 } else { std.bytes.load_u32_le(b, at).to_i32().to_f64() } }
 priv fn int16(b: [u8], at: u64) -> f64 { if at + 2 > b.len() { 0.0 } else { std.bytes.load_u16_le(b, at).to_i16().to_f64() } }
@@ -107,6 +111,29 @@ priv fn float32(b: [u8], at: u64) -> f64 {
 priv fn color_ref(b: [u8], at: u64) -> Color {
     if at + 3 > b.len() { return BLACK }
     Color { r: b[at].to_f64() / 255.0, g: b[at + 1].to_f64() / 255.0, b: b[at + 2].to_f64() / 255.0 }
+}
+
+/// Keeps drawing inside `cmds` as well, or from now on only there.
+priv fn set_limit(mut p: Player, move cmds: Vec<svg.PathCmd>, rule: svg.FillRule, only: bool) {
+    let before = if only { 0 } else { p.dc.limit }
+    let deep = if before == 0 { 1 } else { p.limits[(before - 1).to_u64()].deep + 1 }
+    if deep > MAX_DEEP || p.limits.len() >= MAX_LIMITS { return }
+    p.limits.push(Limit { before, cmds: move cmds, rule, deep })
+    p.dc.limit = p.limits.len().to_u32()
+}
+
+/// Sees that what is drawn next is held to the limit of now.
+priv fn hold(mut p: Player) {
+    if p.held == p.dc.limit { return }
+    p.held = p.dc.limit
+    p.out.ops.push(.Restore)
+    p.out.ops.push(.Save)
+    let k = p.held
+    while k != 0 {
+        let cmds = p.limits[(k - 1).to_u64()].cmds.clone()
+        p.out.ops.push(.Clip { cmds: move cmds, rule: p.limits[(k - 1).to_u64()].rule })
+        k = p.limits[(k - 1).to_u64()].before
+    }
 }
 
 /// From the numbers of a record to the canvas.
@@ -144,6 +171,7 @@ priv fn shape(mut p: Player, move cmds: Vec<svg.PathCmd>, fill: bool, line: bool
 
 priv fn ink(mut p: Player, cmds: Vec<svg.PathCmd>, fill: bool, line: bool) {
     if cmds.len() < 2 || p.out.ops.len() > MAX_META_OPS { return }
+    hold(mut p)
     if fill && !p.dc.no_brush { p.out.ops.push(.Fill { cmds: cmds.clone(), rule: if p.dc.winding { .NonZero } else { .EvenOdd }, paint: .Solid { color: rgba8(p.dc.brush) } }) }
     if line && !p.dc.no_pen {
         let w = std.f64.max(p.dc.pen_w * scale_of(mapping(p)), 0.5)
@@ -242,7 +270,6 @@ priv fn box_shape(p: Player, l: f64, t: f64, r: f64, b: f64, ew: f64, eh: f64) -
 priv fn save_dc(mut p: Player) {
     if p.stack.len() > 1000 { return }
     p.stack.push(p.dc)
-    p.out.ops.push(.Save)
 }
 
 priv fn restore_dc(mut p: Player, which: f64) {
@@ -250,7 +277,6 @@ priv fn restore_dc(mut p: Player, which: f64) {
     if to < 0.0 || to >= p.stack.len().to_f64() { return }
     let keep = to.to_u64()
     p.dc = p.stack[keep]
-    for _ in keep..p.stack.len() { p.out.ops.push(.Restore) }
     p.stack.truncate(keep)
 }
 
@@ -320,10 +346,10 @@ priv fn keep_tool(mut p: Player, id: u64, move t: Tool) {
 
 /// WMF objects take the first free number.
 priv fn add_tool(mut p: Player, move t: Tool) {
-    for i in 0..p.tools.len() { if p.tools[i] is .Nothing {
+    if p.spare.pop_first() is .Some(i) {
         p.tools[i] = move t
         return
-    } }
+    }
     if p.tools.len() < 65_536 { p.tools.push(move t) }
 }
 
@@ -377,14 +403,13 @@ priv fn write_text(mut p: Player, text_in: str, x_in: f64, y_in: f64, wide: f64,
     let dy = if p.dc.align & 24 == 24 { 0.0 - l.lines[0].ascent } else if p.dc.align & 8 == 8 { 0.0 - l.lines[0].height } else { 0.0 }
     let own = page.Page { w: 1.0, h: 1.0 }
     let _ = layout.draw(l, 0, 1, dx, dy, mut own, .None)
-    p.out.ops.push(.Save)
-    p.out.ops.push(.Concat { m: page.concat(page.translate(q.0, q.1), about(0.0, 0.0, 0.0 - turn + angle_of(m) * (if m.a >= 0.0 { 1.0 } else { 0.0 }), false, false)) })
-    p.out.ops.append_move(std.mem.take(mut own.ops))
-    p.out.ops.push(.Restore)
+    hold(mut p)
+    merge(move own, page.concat(page.translate(q.0, q.1), about(0.0, 0.0, 0.0 - turn + angle_of(m) * (if m.a >= 0.0 { 1.0 } else { 0.0 }), false, false)), mut p.out)
 }
 
-/// A bitmap of a record: `rop` tells masks, which only darken, from pictures.
-priv fn put_bits(mut d: Deck, mut p: Player, key: str, head: [u8], bits: [u8], rop: u64, x: f64, y: f64, w: f64, h: f64) {
+/// A bitmap of a record: `rop` tells masks, which only darken, from pictures. `blend` is how clear one
+/// is that's laid over what's there, the way AlphaBlend has it.
+priv fn put_bits(mut d: Deck, mut p: Player, key: str, head: [u8], bits: [u8], rop: u64, blend: Option<u64>, x: f64, y: f64, w: f64, h: f64) {
     if p.out.ops.len() > MAX_META_OPS { return }
     let mask = rop == 0x0088_00c6
     let over = rop == 0x00ee_0086 || rop == 0x0066_0046
@@ -398,12 +423,15 @@ priv fn put_bits(mut d: Deck, mut p: Player, key: str, head: [u8], bits: [u8], r
                     if mask { Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 - v } } else if v < 0.004 { Color { a: 0.0, ..c } } else { c }
                 }
             }
+            // Colours with a clearness of their own are stored darker by as much.
+            if (blend ?? 0) >> 24 == 1 { each(mut pic) { c => if c.a > 0.0 { Color { r: unit(c.r / c.a), g: unit(c.g / c.a), b: unit(c.b / c.a), a: c.a } } else { Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 } } } }
             known = .Some(add_picture(mut d, move pic, 1.0, 1.0))
         }
         d.pictures.insert(move name, known)
     }
     let .Some(k) = known else { return }
-    p.out.ops.push(.Image { image: k.image, m: page.concat(mapping(p), page.Matrix { a: w, d: h, e: x, f: y }), alpha: 1.0 })
+    hold(mut p)
+    p.out.ops.push(.Image { image: k.image, m: page.concat(mapping(p), page.Matrix { a: w, d: h, e: x, f: y }), alpha: match blend { .Some(v) => (v >> 16 & 255).to_f64() / 255.0, .None => 1.0 } })
 }
 
 /// A device-independent bitmap: its header with any colour table, and its pixels.
@@ -417,6 +445,15 @@ priv fn dib(head: [u8], bits: [u8]) -> Option<page.Picture> {
     let depth = word16(head, if core { 10 } else { 14 }, false)
     let packing = if core { 0 } else { word32(head, 16, false) }
     if packing == 4 || packing == 5 { return if decode(bits, MAX_PICTURE) is .Some(q) { .Some(q.0) } else { .None } }
+    if packing == 1 || packing == 2 {
+        // Behind the header a BMP file starts with, it is one.
+        let file = std.bytes.Bytes.with_capacity(head.len() + bits.len() + 14)
+        file.push_str("BM")
+        for v in [head.len() + bits.len() + 14, 0, head.len() + 14] { file.push_u32_le(v.to_u32()) }
+        file.push_bytes(head)
+        file.push_bytes(bits)
+        return if decode(file, MAX_PICTURE) is .Some(q) { .Some(q.0) } else { .None }
+    }
     if w == 0 || h == 0 || w * h > MAX_PICTURE * 2 || w > 65_535 || !(packing == 0 || packing == 3) { return .None }
     if depth != 1 && depth != 4 && depth != 8 && depth != 16 && depth != 24 && depth != 32 { return .None }
     let step: u64 = if core { 3 } else { 4 }
@@ -585,14 +622,27 @@ priv fn emf_record(mut d: Deck, path: str, at: u64, kind: u64, r: [u8], mut p: P
         }
         54 => {
             let cmds: Vec<svg.PathCmd> = []
-            if !p.building || p.path.len() == 0 { cmds.push(begin_at(p)) }
+            // A closed outline ends there, and a line after it starts afresh.
+            if !p.building || p.path.len() == 0 || p.path[p.path.len() - 1] is .Close { cmds.push(begin_at(p)) }
             p.dc.x = int32(r, 8)
             p.dc.y = int32(r, 12)
             let q = spot(p, p.dc.x, p.dc.y)
             cmds.push(.Line { x: q.0, y: q.1 })
             shape(mut p, move cmds, false, true)
         }
-        30 => p.out.ops.push(.Clip { cmds: box_shape(p, int32(r, 8), int32(r, 12), int32(r, 16), int32(r, 20), 0.0, 0.0), rule: .NonZero })
+        30 => { let q = box_shape(p, int32(r, 8), int32(r, 12), int32(r, 16), int32(r, 20), 0.0, 0.0); set_limit(mut p, move q, .NonZero, false) }
+        75 => {
+            let how = word32(r, 12, false)
+            if word32(r, 8, false) == 0 { if how == 5 { p.dc.limit = 0 }; return }
+            // Boxes in the units of the device.
+            let cmds: Vec<svg.PathCmd> = []
+            for i in 0..std.num.min<u64>(word32(r, 24, false), 2000) {
+                let at = 48 + i * 16
+                if at + 16 > r.len() { break }
+                cmds.append_move(moved(rect_cmds(int32(r, at), int32(r, at + 4), int32(r, at + 8) - int32(r, at), int32(r, at + 12) - int32(r, at + 4)), p.fit))
+            }
+            if how == 1 || how == 5 { set_limit(mut p, move cmds, .NonZero, how == 5) }
+        }
         33 => save_dc(mut p)
         34 => restore_dc(mut p, int32(r, 8))
         35 | 36 => {
@@ -628,7 +678,9 @@ priv fn emf_record(mut d: Deck, path: str, at: u64, kind: u64, r: [u8], mut p: P
         67 => {
             p.building = false
             let cmds = std.mem.take(mut p.path)
-            if cmds.len() > 0 { p.out.ops.push(.Clip { cmds, rule: if p.dc.winding { .NonZero } else { .EvenOdd } }) }
+            // The other ways leave out or add, which a clip can't.
+            let how = word32(r, 8, false)
+            if cmds.len() > 0 && (how == 1 || how == 5) { set_limit(mut p, cmds, if p.dc.winding { .NonZero } else { .EvenOdd }, how == 5) }
         }
         68 => {
             p.building = false
@@ -655,7 +707,7 @@ priv fn emf_record(mut d: Deck, path: str, at: u64, kind: u64, r: [u8], mut p: P
                 }
                 return
             }
-            put_bits(mut d, mut p, "$path#$at", r[head..head + head_n], r[bits..bits + bits_n], if kind == 114 { 0 } else { rop }, x, y, w, h)
+            put_bits(mut d, mut p, "$path#$at", r[head..head + head_n], r[bits..bits + bits_n], if kind == 114 { 0 } else { rop }, if kind == 114 { .Some(rop) } else { .None }, x, y, w, h)
         }
         81 | 80 => {
             let head = word32(r, 48, false)
@@ -665,7 +717,7 @@ priv fn emf_record(mut d: Deck, path: str, at: u64, kind: u64, r: [u8], mut p: P
             if head + head_n > r.len() || bits + bits_n > r.len() { return }
             let w = if kind == 81 { int32(r, 72) } else { int32(r, 40) }
             let h = if kind == 81 { int32(r, 76) } else { int32(r, 44) }
-            put_bits(mut d, mut p, "$path#$at", r[head..head + head_n], r[bits..bits + bits_n], if kind == 81 { word32(r, 68, false) } else { 0 }, int32(r, 24), int32(r, 28), w, h)
+            put_bits(mut d, mut p, "$path#$at", r[head..head + head_n], r[bits..bits + bits_n], if kind == 81 { word32(r, 68, false) } else { 0 }, .None, int32(r, 24), int32(r, 28), w, h)
         }
         83 | 84 => {
             let n = std.num.min<u64>(word32(r, 44, false), 100_000)
@@ -741,14 +793,15 @@ priv fn wmf_record(mut d: Deck, path: str, at: u64, kind: u64, r: [u8], mut p: P
             if id < p.tools.len() {
                 if p.dc.font == id { p.dc.font = NO_NODE }
                 p.tools[id] = .Nothing
+                let _ = p.spare.insert(id)
             }
         }
         0x02fa => add_tool(mut p, .Pen { color: color_ref(r, 6), w: int16(r, 2), dash: (word16(r, 0, false) & 15).to_u8(), none: word16(r, 0, false) & 15 == 5 })
         0x02fb => add_tool(mut p, face_at(r, 0, false))
         0x02fc => add_tool(mut p, .Brush { color: color_ref(r, 2), none: word16(r, 0, false) == 1 })
         0x0142 | 0x01f9 => add_tool(mut p, .Brush { color: of_rgb(0x808080), none: false })
-        // Palettes and regions take a number too. An empty pen in no use holds it.
-        0x00f7 | 0x06ff => add_tool(mut p, .Pen { color: BLACK, w: 0.0, dash: 0, none: true })
+        // Palettes and regions take a number too.
+        0x00f7 | 0x06ff => add_tool(mut p, .Nothing)
         0x0324 | 0x0325 => {
             let pts = points_in(p, r, 2, word16(r, 0, false), true)
             shape(mut p, poly(pts, kind == 0x0324), kind == 0x0324, true)
@@ -771,7 +824,8 @@ priv fn wmf_record(mut d: Deck, path: str, at: u64, kind: u64, r: [u8], mut p: P
             let how: u64 = if kind == 0x0817 { 1 } else if kind == 0x081a { 3 } else { 2 }
             shape(mut p, round_shape(p, int16(r, 14), int16(r, 12), int16(r, 10), int16(r, 8), (int16(r, 6), int16(r, 4)), (int16(r, 2), int16(r, 0)), how), how > 1, true)
         }
-        0x0416 => p.out.ops.push(.Clip { cmds: box_shape(p, int16(r, 6), int16(r, 4), int16(r, 2), int16(r, 0), 0.0, 0.0), rule: .NonZero })
+        0x0416 => { let q = box_shape(p, int16(r, 6), int16(r, 4), int16(r, 2), int16(r, 0), 0.0, 0.0); set_limit(mut p, move q, .NonZero, false) }
+        0x012c => { if word16(r, 0, false) == 0 { p.dc.limit = 0 } }
         0x061d => {
             let x = int16(r, 10)
             let y = int16(r, 8)
@@ -803,7 +857,7 @@ priv fn wmf_record(mut d: Deck, path: str, at: u64, kind: u64, r: [u8], mut p: P
             if table > head.len() { return }
             let y = int16(r, skip - 4)
             let x = int16(r, skip - 2)
-            put_bits(mut d, mut p, "$path#$at", head[..table], head[table..], rop, x, y, int16(r, skip - 6), int16(r, skip - 8))
+            put_bits(mut d, mut p, "$path#$at", head[..table], head[table..], rop, .None, x, y, int16(r, skip - 6), int16(r, skip - 8))
         }
         _ => {}
     }

@@ -234,7 +234,7 @@ priv fn chart_words(area: str) -> str fails { Error, zip.Error } {
     // In a group, as a chart may be.
     shelf.arts.push(Art { w: 400.0, h: 200.0, shape: Shape { w: 400.0, h: 200.0, kind: .Group { parts: [Shape { w: 400.0, h: 200.0, kind: .Chart { part: "word/chart1.xml" } }], w: 400.0, h: 200.0 } } })
     let b = layout.Book.new(font.Library.new())
-    provide { layout.FontFiles.None } { draw_charts(src, mut shelf, mut b) }
+    provide { layout.FontFiles.None } { draw_figures(src, mut shelf, mut b) }
     let out: Vec<str> = []
     if shelf.arts[0].shape.kind is .Group { parts, .. } { if parts[0].kind is .Drawn { page: p, .. } { for x in p.spans { out.push(x.text.clone()) } } }
     std.text.join(out, ",")
@@ -267,14 +267,38 @@ test "a scatter chart's upright scale comes from its upright axis" {
     assert words.contains("100,200,300,400,500,600") && !words.contains("0%,200,")
 }
 
-test "a compressed metafile is unpacked and drawn" {
+priv fn tiny_wmf() -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(0x9AC6_CDD7)
+    for v in [0u16, 0, 0, 1440, 720, 1440, 0, 0, 0] { b.push_u16_le(v) }
+    for v in [1u16, 9, 0x300, 0, 0, 0, 0, 0, 0] { b.push_u16_le(v) }
+    // A brush, taken up, a rectangle, and "Hi".
+    for v in [7u16, 0, 0x02FC, 0, 0x00FF, 0, 0] { b.push_u16_le(v) }
+    for v in [4u16, 0, 0x012D, 0] { b.push_u16_le(v) }
+    for v in [7u16, 0, 0x041B, 720, 1440, 0, 0] { b.push_u16_le(v) }
+    for v in [7u16, 0, 0x0521, 2, 0x6948, 100, 200] { b.push_u16_le(v) }
+    for v in [3u16, 0, 0] { b.push_u16_le(v) }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "a compressed metafile is unpacked, cut and drawn, and its words are found" {
     provide { layout.FontFiles.None } {
         let data = with_parts(file_of("", "")?, [("word/x.txt", "")])?
         let z = zip.Archive.from_bytes(data)?
         z.put("word/media/a.wmz", std.compress.gzip.compress(tiny_wmf()), .Stored)?
         let src = open_source(z.to_bytes())?
-        let shelf = Shelf {}
-        assert picture_of(src, "word/media/a.wmz", [0.0, 0.0, 0.0, 0.0], 1.0, mut shelf) is .Group { .. }
+        let b = layout.Book.new(font.Library.new())
+        // With its left half cut off, "Hi" is gone with it.
+        for want in [(0.0f64, "Hi", 1.0f64), (0.5, "", 0.5)] {
+            let shelf = Shelf {}
+            let s = Shape { w: 72.0, h: 36.0, kind: picture_of(src, "word/media/a.wmz", [want.0, 0.0, 0.0, 0.0], want.2, mut shelf) }
+            assert draw_figures_in(src, mut s, 0, mut shelf, mut b)
+            let .Drawn { page: p, .. } = s.kind else { assert false; return }
+            let words = ""
+            for x in p.spans { words.push(x.text) }
+            assert words == want.1
+            assert (p.ops[0] is .GroupStart { .. }) == (want.2 < 1.0)
+        }
     }
 }
 

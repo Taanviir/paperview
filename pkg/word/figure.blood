@@ -1,0 +1,90 @@
+/// Charts and metafiles, which are drawn as those on slides are.
+namespace word
+
+/// Draws those read since the last time, now that there are fonts for them.
+priv fn draw_figures(src: Source, mut shelf: Shelf, mut book: layout.Book) needs { layout.FontFiles } {
+    while shelf.figured < shelf.arts.len() {
+        let s = shelf.arts[shelf.figured].shape.clone()
+        if draw_figures_in(src, mut s, 0, mut shelf, mut book) { shelf.arts[shelf.figured].shape = move s }
+        shelf.figured += 1
+    }
+}
+
+/// Whether there was one in the shape.
+priv fn draw_figures_in(src: Source, mut s: Shape, depth: u32, mut shelf: Shelf, mut book: layout.Book) -> bool needs { layout.FontFiles } {
+    if depth > MAX_NESTING { return false }
+    let kind = std.mem.replace(mut s.kind, .Missing)
+    match move kind {
+        .Chart { part } => {
+            if !(s.w > 10.0) || !(s.h > 10.0) { return true }
+            let setting = slides.Setting { theme: src.theme.part.clone(), colors: src.theme.colors.clone(), map: src.theme.map }
+            if slides.draw_figure(parts_of(src, part), part, setting, s.w, s.h, shelf.images.len().to_u32(), mut book) is .Some((drawn, pictures)) {
+                s.kind = .Drawn { page: drawn.clone(), w: s.w, h: s.h }
+                for p in pictures { shelf.images.push(p.clone()) }
+            }
+            true
+        }
+        .Metafile { part, crop, alpha } => {
+            draw_picture_of(src, part, crop, alpha, mut s, mut shelf, mut book)
+            true
+        }
+        .Group { parts: all, w, h } => {
+            let parts = move all
+            let found = false
+            for k in mut parts { if draw_figures_in(src, mut k, depth + 1, mut shelf, mut book) { found = true } }
+            s.kind = .Group { parts: move parts, w, h }
+            found
+        }
+        other => {
+            s.kind = move other
+            false
+        }
+    }
+}
+
+/// The longest side a metafile is drawn at, in points. In a group a shape can count in the thousands.
+priv const MAX_SIDE: f64 = 1000.0
+
+priv fn draw_picture_of(src: Source, part: str, crop: [f64; 4], alpha: f64, mut s: Shape, mut shelf: Shelf, mut book: layout.Book) needs { layout.FontFiles } {
+    if !(s.w > 0.0) || !(s.h > 0.0) || shelf.pixels > MAX_PIXELS { return }
+    let k = std.f64.min(MAX_SIDE / std.f64.max(s.w, s.h), 1.0)
+    let (w, h) = (s.w * k, s.h * k)
+    // The whole of it is as much larger as is cut off.
+    let whole = (w / (1.0 - crop[0] - crop[2]), h / (1.0 - crop[1] - crop[3]))
+    let .Some((drawn, pictures)) = slides.draw_metafile(src.files.part(part), whole.0, whole.1, shelf.images.len().to_u32(), mut book) else { return }
+    for p in pictures {
+        shelf.pixels += p.w.to_u64() * p.h.to_u64()
+        shelf.images.push(p.clone())
+    }
+    let out = page.Page { w, h }
+    if alpha < 1.0 { out.ops.push(.GroupStart { alpha, blend: .Normal }) }
+    let cut = crop[0] > 0.0 || crop[1] > 0.0 || crop[2] > 0.0 || crop[3] > 0.0
+    if cut {
+        out.ops.push(.Save)
+        out.ops.push(.Clip { cmds: box_path(w, h), rule: .NonZero })
+    }
+    add_page(drawn, page.translate(0.0 - crop[0] * whole.0, 0.0 - crop[1] * whole.1), mut out)
+    if cut {
+        out.ops.push(.Restore)
+        // Words that are cut off are not there to be found.
+        out.spans.retain { x => x.x + x.w > 0.0 && x.y + x.h > 0.0 && x.x < w && x.y < h }
+    }
+    if alpha < 1.0 { out.ops.push(.GroupEnd) }
+    s.kind = .Drawn { page: move out, w, h }
+}
+
+/// A chart's part, the theme, and what the chart leads to, except for the workbook behind it.
+priv fn parts_of(src: Source, part: str) -> Vec<(str, Vec<u8>)> {
+    let out: Vec<(str, Vec<u8>)> = [(src.theme.part.clone(), src.files.part(src.theme.part))]
+    let names: Vec<str> = [part.clone()]
+    let i: u64 = 0
+    while i < names.len() && i < 100 {
+        let name = names[i].clone()
+        i += 1
+        out.push((name.clone(), src.files.part(name)))
+        out.push((rels_path(name), src.files.part(rels_path(name))))
+        for r in src.files.rels(name) { if !r.outside && !r.kind.ends_with("/package") && !r.kind.ends_with("/oleObject") && !names.contains(r.target) { names.push(r.target.clone()) } }
+    }
+    out.retain { p => p.0 != "" && p.1.len() > 0 }
+    out
+}
