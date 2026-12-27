@@ -2,9 +2,8 @@
 // sentence, it answers with a sound file and when each word is said. It asks the page for
 // the voice's files, since only the main process can read them.
 import * as ort from '../../node_modules/onnxruntime-web/dist/ort.wasm.bundle.min.mjs';
-import { Speaker } from './speaker.mjs';
+import { RATE, Speaker } from './speaker.mjs';
 
-const RATE = 24000;
 const waiting = new Map();
 const part = (name) => new Promise((resolve, reject) => {
   waiting.set(name, { resolve, reject });

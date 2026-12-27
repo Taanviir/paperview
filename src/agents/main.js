@@ -11,7 +11,6 @@ const { connectAgents, disconnectAgents } = require('./connect.js');
 const { keepTurns } = require('./turns.js');
 
 const dir = () => path.join(app.getPath('userData'), 'agents');
-const linkPath = () => path.join(dir(), 'link.json');
 const read = (name, fallback) => { try { return JSON.parse(fs.readFileSync(path.join(dir(), name), 'utf8')); } catch { return fallback; } };
 function write(name, value) {
   fs.mkdirSync(dir(), { recursive: true });
@@ -29,12 +28,12 @@ function whoIs(client) {
 }
 
 const MAX_COMMENTS = 2000, MAX_TEXT = 4000;
-// Shorter than the minute some agents give an answer. The ones that say they'll take word of
-// progress wait as long as the user does.
+// Shorter than the minute some agents give an answer. Claude Code takes word of
+// progress, so it waits as long as the user does.
 const PATIENCE = 50 * 1000;
 
-let win = null, server = null, grant = null, turns = null, given = {};
-let comments = [];  // { id, path, by: { key, name }, text, anchor, at, review }
+let win = null, server = null, turns = null, given = {};
+let comments = [];  // { id, path, by: { key, name }, text, anchor, review }
 // The first is the one that shows: { id, by, message, files, agent, waiting }, or what an agent
 // changed while it worked: { id, by, message, files, changes, seen }.
 const reviews = [];
@@ -42,8 +41,9 @@ let asked = 0;
 const answers = new Map();
 
 const tell = (channel, ...args) => win?.webContents.send(channel, ...args);
-const fresh = () => crypto.randomUUID();
-const keyOf = (p) => (/^\\\\wsl/i.test(p) ? p : p.toLowerCase());
+// Windows doesn't tell capitals apart, and Linux does. A distribution goes by two addresses.
+const WSL = /^\\\\wsl(?:\.localhost|\$)(\\[^\\]+)/i;
+const keyOf = (p) => (WSL.test(p) ? p.replace(WSL, (_m, distro) => '\\\\wsl.localhost' + distro.toLowerCase()) : p.toLowerCase());
 const samePath = (a, b) => keyOf(a) === keyOf(b);
 
 function keep() {
@@ -62,10 +62,10 @@ function placeFrom({ line, end_line: endLine, words, until, box, page, cell, she
   }
   if (Number.isInteger(page) && page > 0) place.page = page;
   if (cell) {
-    const [, on, ref] = /^(?:'?(.+?)'?!)?([^!]*)$/.exec(String(cell).replaceAll('$', '')) || [];
+    const [, on, at = ''] = /^(?:'?(.+?)'?!)?([^!]*)$/.exec(String(cell)) || [], ref = at.replaceAll('$', '');
     if (!CELLS.test(ref)) throw new Error(`${cell} is not a cell. Write it like B4 or B4:D9.`);
     place.cell = ref.toUpperCase();
-    if (on) place.sheet = on;
+    if (on) place.sheet = on.replaceAll("''", "'");
   }
   if (typeof sheet === 'string' && sheet) place.sheet = sheet;
   if (area) {
@@ -75,21 +75,25 @@ function placeFrom({ line, end_line: endLine, words, until, box, page, cell, she
   if (!Object.keys(place).length) return null;
   return box === true ? { ...place, box } : place;
 }
+function takeBack(list) {
+  if (!list.length) return;
+  comments = comments.filter((c) => !list.includes(c));
+  keep();
+}
 // The page can tell when a comment's words aren't in the file it has open. Those are taken back,
 // and the agent is told, so it can quote them right.
 async function takeBackLost(made) {
   const { lost = [] } = await askPage({ check: made.map((c) => c.id) }).catch(() => ({}));
-  if (!lost.length) return [];
-  comments = comments.filter((c) => !lost.includes(c.id));
-  keep();
-  return made.filter((c) => lost.includes(c.id)).map((c) => ({ path: c.path, words: [c.anchor.words, c.anchor.until].filter(Boolean).join(' … ') || c.anchor.cell || c.anchor.sheet }));
+  const gone = made.filter((c) => lost.includes(c.id));
+  takeBack(gone);
+  return gone.map(({ anchor: { words, until, cell, sheet, page, line } }) => (words ? { words: [words, until].filter(Boolean).join(' … ') } : { place: cell || sheet || (page ? `page ${page}` : `line ${line}`) }));
 }
 
 function add(by, list, review = null) {
   const made = list.map(({ path: p, text, ...where }) => {
     if (typeof text !== 'string' || !text.trim()) throw new Error('A comment has no text.');
     // Where it belongs is worked out by the page, which has the text.
-    return { id: fresh(), path: p, by, text: text.trim().slice(0, MAX_TEXT), anchor: placeFrom(where), at: Date.now(), review };
+    return { id: crypto.randomUUID(), path: p, by, text: text.trim().slice(0, MAX_TEXT), anchor: placeFrom(where), review };
   });
   comments.push(...made);
   keep();
@@ -114,7 +118,7 @@ function needFiles(list) {
     if (!st.isFile()) throw new Error(`${p} is a folder.`);
   }
   // As if opened from the command line, which an agent has too.
-  grant(list);
+  given.grantFile(list);
 }
 
 // In the taskbar, without taking the keyboard: a dot in the agent's colour.
@@ -148,8 +152,9 @@ function endReview(r, verdict) {
   showReview();
 }
 // Resolves with the answer, or that there's none yet.
-function waitFor(r, { patient, progress }) {
+function waitFor(r, { id, patient, progress }) {
   return new Promise((resolve) => {
+    r.call = id;
     let beat;
     const done = (value) => { clearInterval(beat); r.waiting = null; resolve(value); };
     r.waiting?.({ verdict: 'waiting' });
@@ -163,7 +168,11 @@ const TOOLS = {
   async show_file({ path: p, comment, ...where }, agent) {
     needFiles([p]);
     const place = placeFrom(where), made = comment ? add(agent.by, [{ path: p, text: comment, ...where }]) : [];
-    const opened = await askPage({ show: p, place, comment: made[0]?.id, by: agent.by }, 20000);
+    const opened = await askPage({ show: p, place, comment: made[0]?.id, by: agent.by }, 20000).catch((e) => { takeBack(made); throw e; });
+    if (opened === 'failed') {
+      takeBack(made);
+      throw new Error('Paperview could not open this file. It may be damaged or need a password.');
+    }
     calls(agent.by);
     return { path: p, ...place, offered: !opened, lost: opened ? await takeBackLost(made) : [] };
   },
@@ -182,7 +191,7 @@ const TOOLS = {
     const mine = reviews.find((r) => r.agent === agent);
     if (mine) throw new Error('The user has not answered your last review yet. Call wait_for_review.');
     needFiles([...new Set([...files, ...(list || []).map((c) => c.path)])]);
-    const r = { id: fresh(), by: agent.by, message: String(message || '').slice(0, 500), files: [...new Set(files)], agent };
+    const r = { id: crypto.randomUUID(), by: agent.by, message: String(message || '').slice(0, 500), files: [...new Set(files)], agent };
     if (list?.length) add(agent.by, list, r.id);
     agent.unread = null;
     // Changes nobody has looked at yet can wait, and the agent can't.
@@ -213,10 +222,11 @@ async function onTurn({ turn: when, session, dir: folder }, by) {
   // It has the ones from before in it, if they're still waiting to be looked at.
   const i = reviews.findIndex((r) => r.changes?.turn === turn && !r.seen);
   if (i >= 0) turns.letGo(reviews.splice(i, 1)[0].changes);
-  grant(files.map((f) => f.path));
-  for (const f of files) turns.contentBefore(changes, f.path)?.then((bytes) => given.noteAs(f.path, bytes, changes.before.get(f.path).time)).catch(() => {});
+  if (!files.length) return i >= 0 && showReview();
+  given.grantFile(files.map((f) => f.path));
+  for (const f of files) turns.contentBefore(changes, f.path)?.then((bytes) => given.noteAs(f.path, bytes, changes.before.get(f.path).time));
   const did = DID[files.every((f) => f.kind === files[0].kind) ? files[0].kind : 'edited'];
-  reviews.push({ id: fresh(), by, message: `${did} ${files.length === 1 ? path.basename(files[0].path) : `${files.length} files`}.`, files: files.map((f) => f.path), changes });
+  reviews.push({ id: crypto.randomUUID(), by, message: `${did} ${files.length === 1 ? path.basename(files[0].path) : `${files.length} files`}.`, files: files.map((f) => f.path), changes });
   showReview();
   calls(by, false);
 }
@@ -242,15 +252,12 @@ function take(socket, key) {
     if (m.client) agent.by = whoIs(m.client);
     if (m.turn) {
       say({});
-      return onTurn(m, agent.by).catch((e) => console.warn('What changed:', e.message));
+      return onTurn(m, agent.by);
     }
     const patient = agent.by.key === 'claude';
     try {
       if (!Object.hasOwn(TOOLS, m.tool)) throw new Error('Paperview does not know that. It may need an update.');
-      const work = TOOLS[m.tool](m.args || {}, agent, { patient, progress: (still) => say({ id: m.id, still }) });
-      const r = reviews.find((x) => x.agent === agent);
-      if (r) r.call = m.id;
-      say({ id: m.id, value: await work });
+      say({ id: m.id, value: await TOOLS[m.tool](m.args || {}, agent, { id: m.id, patient, progress: (still) => say({ id: m.id, still }) }) });
     } catch (e) {
       say({ id: m.id, error: String(e?.message || e) });
     }
@@ -274,14 +281,14 @@ function stop() {
   server?.close();
   server = null;
   for (const s of sockets) s.destroy();
-  fs.rmSync(linkPath(), { force: true });
+  fs.rmSync(path.join(dir(), 'link.json'), { force: true });
 }
 
 const settings = () => read('settings.json', {});
-// Connected again by each new version, whose plugin may differ.
-async function connect() {
-  const places = await connectAgents({ exe: process.execPath, resources: process.resourcesPath, version: app.getVersion() });
-  write('settings.json', { on: true, places, version: app.getVersion() });
+const own = () => ({ exe: process.execPath, version: app.getVersion() });
+let connecting = null;
+function connect() {
+  return (connecting = connectAgents({ ...own(), resources: process.resourcesPath }, settings().places).then((places) => write('settings.json', { on: true, places, ...own() })));
 }
 async function switchAgents(on) {
   if (on) {
@@ -290,6 +297,9 @@ async function switchAgents(on) {
   } else {
     stop();
     for (const r of reviews.filter((x) => x.changes)) endReview(r, 'closed');
+    write('settings.json', { ...settings(), on: false });
+    // One still at it, which can take a while, would connect them again after this.
+    await connecting?.catch(() => {});
     const { places = [] } = settings();
     write('settings.json', { on: false });
     await Promise.all([turns.clear(), disconnectAgents(places)]);
@@ -302,13 +312,13 @@ const state = () => ({ on: Boolean(server), places: (settings().places || []).ma
 // a window of Windows. remove(path): deletes a file, as the user would. noteAs(path, bytes, time): for history.
 function setupAgents(options) {
   given = options;
-  grant = given.grantFile;
   comments = read('comments.json', []);
-  if (!Array.isArray(comments)) comments = [];
   turns = keepTurns(path.join(dir(), 'before'));
   if (settings().on) {
     listen();
-    if (settings().version !== app.getVersion()) connect().catch((e) => console.warn('Agents:', e.message));
+    // Again for each new version, whose plugin may differ, and once it's moved, as a portable copy can be.
+    const was = settings(), now = own();
+    if (was.version !== now.version || was.exe !== now.exe) connect();
   }
   app.on('will-quit', () => { stop(); fs.rmSync(path.join(dir(), 'before'), { recursive: true, force: true }); });
   const fromPage = (channel, fn) => ipcMain.handle(channel, (e, ...args) => {
@@ -362,4 +372,4 @@ function attachAgents(parent) {
   win.webContents.on('did-finish-load', showReview);
 }
 
-module.exports = { setupAgents, attachAgents, whoIs };
+module.exports = { setupAgents, attachAgents };

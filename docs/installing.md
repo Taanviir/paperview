@@ -8,7 +8,7 @@
 
 The first time, Paperview asks which folders to keep in the sidebar, whether to open your files with it, light or dark, and whether to update by itself.
 
-It installs only for you, without admin rights. You get shortcuts in the Start menu and on the desktop, and **Open with Paperview** when you right-click a document or a folder.
+It installs only for you, without admin rights. You get shortcuts in the Start menu and on the desktop, **Open with Paperview** when you right-click a Word document, PDF or slide deck, and **Open folder in Paperview** on a folder.
 
 Files that open in Paperview get an icon for their type in File Explorer: red for PDFs, blue for Word, green for spreadsheets and so on. If yours shows Paperview's own icon, it was set with **Open with**. Choose Paperview for that type in Windows Settings, under **Apps > Default apps > Paperview**, and it gets its own.
 
@@ -38,7 +38,7 @@ If you switched on **Agents**, switch it off first. That takes away what Papervi
 
 [The portable version](https://github.com/Taanviir/paperview/releases/latest/download/Paperview-portable.zip) runs without installing, for example from a USB stick. Right-click the zip, choose **Extract All**, and open `Paperview.exe` in the Paperview folder. Keep the folder together.
 
-It can't update itself. When a new version is out, a button in the top bar says so and opens the download page. To remove it, delete the folder. Its settings are in `%APPDATA%\Paperview`.
+It can't update itself. It looks for a new version when you press **Check for updates**, or by itself if you allowed that. If there is one, a button in the top bar opens About, which has the download page. To remove it, delete the folder. Its settings are in `%APPDATA%\Paperview`.
 
 ## Linux
 

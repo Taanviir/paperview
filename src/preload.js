@@ -12,7 +12,6 @@ const api = {
   readFile: call('read-file'),
   readAhead: call('read-ahead'),
   openAhead: call('open-ahead'),
-  readPreview: call('read-preview'),
   listDocs: call('list-docs'),
   listFolder: call('list-folder'),
   openAbove: call('open-above'),
@@ -21,7 +20,6 @@ const api = {
   writeFile: call('write-file'),
   printPdf: call('print-pdf'),
   typeset: call('typeset'),
-  openInBrowser: call('open-in-browser'),
   listSignatures: call('list-signatures'),
   addSignature: call('add-signature'),
   removeSignature: call('remove-signature'),
@@ -43,7 +41,7 @@ const api = {
   restarted: call('restarted'),
   hasLog: call('has-log'),
   showLog: call('show-log'),
-  onProblem: (fn) => ipcRenderer.on('problem', () => fn()),
+  onProblem: (fn) => ipcRenderer.on('problem', (_e, text) => fn(text)),
   onEditLost: (fn) => ipcRenderer.on('edit-lost', () => fn()),
   onWindowFocus: (fn) => ipcRenderer.on('window-focus', () => fn()),
   fileInfo: call('file-info'),
@@ -86,6 +84,7 @@ const api = {
   onWebKey: (fn) => ipcRenderer.on('web-key', (_e, key) => fn(key)),
   editOpen: call('edit-open'),
   editUnsaved: call('edit-unsaved'),
+  editLeft: call('edit-left'),
   editShow: call('edit-show'),
   editStill: call('edit-still'),
   editBounds: call('edit-bounds'),
@@ -138,12 +137,12 @@ const api = {
 // The quick look window shows one file. Its page can ask for that, and nothing else does anything.
 const looking = process.argv.includes('--look');
 if (looking) {
-  for (const name of Object.keys(api)) if (typeof api[name] === 'function' && !['clearCache', 'mediaUrl'].includes(name)) {
+  for (const name of Object.keys(api)) if (typeof api[name] === 'function' && name !== 'clearCache') {
     // What the start of the page asks for and has to be told, it waits for.
     api[name] = name.startsWith('on') ? () => {} : () => (['about', 'getPins', 'updateState'].includes(name) ? new Promise(() => {}) : Promise.resolve(null));
   }
   Object.assign(api, {
-    readFile: call('look-read'), zipList: call('look-zip'), lookReady: call('look-ready'), lookDrawn: call('look-drawn'), lookHide: call('look-hide'), lookOpen: call('look-open'),
+    readFile: call('look-read'), readAhead: async (p) => ({ data: await ipcRenderer.invoke('look-read', p) }), zipList: call('look-zip'), lookReady: call('look-ready'), lookDrawn: call('look-drawn'), lookHide: call('look-hide'), lookOpen: call('look-open'),
     onLook: (fn) => ipcRenderer.on('look', (_e, p) => fn(p)),
   });
 }

@@ -15,7 +15,7 @@ function protocol({ info, instructions, tools, call, send }) {
     const version = meta[KEY + 'protocolVersion'];
     if (version !== VERSION) {
       const requested = version || params.protocolVersion || 'none';
-      throw { code: -32022, message: `Unsupported protocol version: Paperview needs MCP ${VERSION} or newer clients, and got ${requested}`, data: { supported: [VERSION], requested } };
+      throw { code: -32022, message: `Unsupported protocol version: Paperview speaks MCP ${VERSION}, and got ${requested}`, data: { supported: [VERSION], requested } };
     }
     const complete = (result) => ({ resultType: 'complete', ...result, _meta: { [KEY + 'serverInfo']: info } });
     switch (method) {

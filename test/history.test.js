@@ -49,6 +49,46 @@ const { keepHistory } = require('../src/history/store.js');
     assert.strictEqual((await kept(h, 'new/b.md')).length, 4);
     assert.deepStrictEqual(await h.versions(at('a.md')), []);
 
+    // A name that turns out the same changes nothing, and comes to an end.
+    await h.moved(at('new'), at('new'));
+    assert.strictEqual((await kept(h, 'new/b.md')).length, 4);
+
+    // Deleted, the last version is an earlier one too.
+    const last = read('new/b.md');
+    fs.rmSync(at('new/b.md'));
+    assert.deepStrictEqual((await kept(h, 'new/b.md'))[0], last);
+    put('new/b.md', last);
+    await h.note(at('new/b.md'));
+
+    // One that can't be written to isn't Windows' doing on Linux.
+    fs.chmodSync(at('new/b.md'), 0o444);
+    await assert.rejects(h.restore(at('new/b.md'), (await h.versions(at('new/b.md')))[0].id), process.platform === 'win32' ? /Windows/ : /permission/);
+    fs.chmodSync(at('new/b.md'), 0o644);
+
+    // An index that can't be read keeps history off, and loses nothing when it's switched on again.
+    h.flush();
+    const index = path.join(dir, 'index.json'), good = fs.readFileSync(index), all = blobs();
+    fs.rmSync(index);
+    fs.mkdirSync(index);  // reading it fails, as when another program has it
+    h = open();
+    assert.strictEqual(h.isOn(), false);
+    await assert.rejects(h.start(), /can't be read just now/);
+    fs.rmdirSync(index);
+    fs.writeFileSync(index, good);
+    await h.start();
+    await h.tidy();
+    assert.deepStrictEqual([blobs(), (await kept(h, 'new/b.md')).length], [all, 4]);
+    // A damaged one is set aside with its versions.
+    fs.writeFileSync(index, '{"cut sh');
+    h = open();
+    await h.start();
+    await h.tidy();
+    assert.deepStrictEqual([blobs(), fs.readdirSync(path.join(dir + '-damaged', 'blobs')).length], [0, all]);
+    fs.rmSync(dir, { recursive: true });
+    fs.renameSync(dir + '-damaged', dir);
+    fs.writeFileSync(index, good);
+    h = open();
+
     // One renamed to a name that had versions before keeps both.
     put('was.md', 'was one');
     await h.note(at('was.md'));
@@ -104,13 +144,16 @@ const { keepHistory } = require('../src/history/store.js');
     await h.tidy();
     assert(h.size() <= 250);
     assert.deepStrictEqual(await kept(h, 'big.md'), []);
+    put('c.md', 'changed');
+    assert.deepStrictEqual(await kept(h, 'c.md'), ['overwritten']);
     put('other.md', 'changed');
     assert.strictEqual((await kept(h, 'other.md')).length, 1);
 
+    fs.mkdirSync(dir + '-damaged');
     await h.stop();
-    assert.deepStrictEqual([h.isOn(), fs.existsSync(dir)], [false, false]);
+    assert.deepStrictEqual([h.isOn(), fs.existsSync(dir), fs.existsSync(dir + '-damaged')], [false, false, false]);
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }
   console.log('ok - earlier versions of files are kept, given back and tidied away');
-})().catch((e) => { console.error(e); process.exit(1); });
+})();

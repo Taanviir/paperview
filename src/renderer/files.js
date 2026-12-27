@@ -40,18 +40,18 @@ function updateTools() {
   $('btn-diff').hidden = !file || kindOfChange(state.path) !== 'edited' || state.kind === 'media' || editActive();
   $('btn-diff').textContent = wantsDiff(state.path) ? 'Show file' : 'Show changes';
   state.view?.form?.allow(showing() === 'file');
-  $('btn-save').hidden = !can.save || !notSaved();
+  $('btn-save').hidden = !can.save || !(notSaved() || state.rotation);
   $('btn-save').title = `${can.save} (Ctrl+S)`;
   $('btn-edit-save').hidden = !(file && editActive() && edit.files.get(state.path).dirty);
   const paging = showing() === 'pages';
   $('more-file').hidden = !file || paging;
   $('btn-pages').hidden = state.kind !== 'pdf' || showing() !== 'file';
-  $('btn-comments-pdf').hidden = state.kind !== 'pdf' || !remarks.items.length;
+  $('btn-comments-pdf').hidden = state.kind !== 'pdf' || remarks.items.every((i) => i.lost);
   drawPanel();
   drawSheetBar();
   $('btn-read').hidden = !canRead();
   if (!canRead()) stopReading();
-  $('btn-find').hidden = $('btn-compare').hidden = $('btn-present').hidden = state.kind === 'media';
+  $('btn-find').hidden = $('btn-compare').hidden = state.kind === 'media';
   if (state.view?.changes || state.kind === 'archive') $('btn-compare').hidden = true;
   $('btn-history').hidden = !file || !hasHistory();
   $('btn-web').hidden = state.kind !== 'html' || ['editor', 'changes'].includes(showing());
@@ -121,7 +121,7 @@ async function fileAction(what, p) {
   }
 }
 
-$('file-menu').onclick = (e) => {
+$('file-menu').onclick = $('pin-menu').onclick = (e) => {
   const what = e.target.closest('button')?.dataset.do;
   if (!what) return;
   closeMenu();
@@ -148,7 +148,7 @@ const plainError = (err) => err.message.replace(/^Error invoking remote method '
 
 // Asks for a name. act gets it, and what it throws shows under the box.
 let nameAct = null;
-function askName(title, button, name, act) {
+function askName(title, button, name, act, isFolder = false) {
   nameAct = act;
   $('name-title').textContent = title;
   $('name-ok').textContent = button;
@@ -156,8 +156,8 @@ function askName(title, button, name, act) {
   const input = $('name-input');
   input.value = name;
   $('name-dialog').showModal();
-  // Select the name without its extension, as Explorer does.
-  input.setSelectionRange(0, Math.max(0, name.lastIndexOf('.')) || name.length);
+  // Select a file's name without its extension, as Explorer does.
+  input.setSelectionRange(0, (!isFolder && Math.max(0, name.lastIndexOf('.'))) || name.length);
 }
 $('name-form').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -173,15 +173,7 @@ $('name-cancel').onclick = () => $('name-dialog').close();
 async function renamePath(from, name) {
   if (name === baseName(from) || !(await letGoOf([from]))) return;
   const to = await window.api.renameFile(from, name);
-  const open = state.path;
-  followMove(from, to);
-  cards.listing = null;
-  if (cards.dir && isAmong(cards.dir, [from])) cards.dir = movedPath(cards.dir, from, to);
-  if (isAmong(open, [from])) await openPath(movedPath(open, from, to), true);
-  renderList();
-  drawPath();
-  if (browsing()) redrawCards();
-  followChanges(true);
+  await followMoves([{ from, to }]);
   return to;
 }
 
@@ -192,7 +184,7 @@ function startRename(path) {
   askName('Rename', 'Rename', baseName(path), async (name) => {
     await renamePath(path, name);
     $('name-dialog').close();
-  });
+  }, (tree.rows[i] || cards.items.find((it) => it.path === path))?.folder);
 }
 
 function renameRow(i) {
@@ -239,11 +231,13 @@ function askNewFolder() {
 // ---------- sort and refresh ----------
 
 let timesTook = 0;  // ms, the last time
+let timesSeq = 0;
 async function loadTimes(quiet = false) {
   const from = performance.now();
-  const { files } = state;
+  const { files } = state, seq = ++timesSeq;
   const asked = window.api.fileTimes(files, state.root);
   const found = await (quiet ? asked : busy(asked)).catch(() => []);
+  if (seq !== timesSeq) return;  // another folder's are asked for since
   state.times = Object.fromEntries(files.flatMap((f, i) => (found[i] ? [[f, found[i]]] : [])));
   timesTook = performance.now() - from;
 }
@@ -257,15 +251,8 @@ async function setSort(sort) {
   if (browsing()) redrawCards();
 }
 
-// The refresh button: read the folder again, as VS Code's Refresh Explorer does.
-async function refreshFolder() {
-  if (!listDir()) return;
-  if (await loadFiles(listDir(), Boolean(state.root))) renderList();
-  followChanges(true);
-}
-
 $('btn-sort').onclick = () => setSort(state.sort === 'date' ? 'name' : 'date');
-$('btn-refresh').onclick = refreshFolder;
+$('btn-refresh').onclick = rereadFolder;
 $('btn-collapse').onclick = collapseAll;
 const showSort = () => ($('btn-sort').textContent = state.sort === 'date' ? 'Sort by name' : 'Sort by newest');
 showSort();

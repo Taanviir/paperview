@@ -67,7 +67,7 @@ async function list() {
   if (/^[a-z]:$/i.test(text)) text += '\\';
 
   const [dir, part] = split(text);
-  const path = dir && toWindows(dir, panel.distro, window.api.linux);
+  const path = toWindows(dir, panel.distro, window.api.linux);
   if (!path) return showPlaces(text, stale);
   $('where').hidden = false;
   $('where').textContent = window.api.linux ? 'Places' : panel.distro || 'Windows';
@@ -76,7 +76,7 @@ async function list() {
   // Moving something, the pinned folders come first until something is typed.
   const pinned = panel.mode === 'move' && typed === panel.start ? pins(await panel.places).filter((c) => asFolder(c.goTo) !== path) : [];
   if (stale()) return;
-  if (!found) return show([], `There is no folder ${dir}`);
+  if (!found?.dirs) return show([], found ? `${dir} could not be read` : `There is no folder ${dir}`);
 
   const start = part.toLowerCase();
   const matches = (names) => names
@@ -161,7 +161,7 @@ function show(choices, empty) {
     li.querySelector('.label').textContent = c.label;
     li.querySelector('.where').textContent = c.where || '';
     li.onpointerdown = (e) => e.preventDefault();  // keep focus in the box
-    li.onclick = () => (c.into && !c.here ? enter(i) : choose(i));
+    li.onclick = () => (c.into ? enter(i) : choose(i));
     return li;
   });
   const note = (text) => Object.assign(document.createElement('li'), { className: 'none', textContent: text });
@@ -182,11 +182,12 @@ function mark() {
 async function enter(i = panel.pick) {
   const c = panel.choices[i];
   if (c?.distro) {
+    const typed = $('path').value;
     panel.distro = c.distro;
     $('path').placeholder = `Starting ${c.distro}…`;
     const home = await window.api.wslHome(c.distro);
     $('path').placeholder = panel.hint;
-    if (panel.distro === c.distro) setPath(asFolder(home));
+    if (panel.distro === c.distro && $('path').value === typed) setPath(asFolder(home));
   } else if (c?.goTo) goTo(c.goTo);
   else if (c?.into) setPath(c.into);
   else if (c?.here) setPath($('path').value);
@@ -199,7 +200,7 @@ async function choose(i = panel.pick) {
   if (!c.open) return enter(i);
   const wrong = await window.api.pick(c.open);
   if (wrong) return show([], wrong);
-  localStorage.setItem('last', c.icon === 'folder' || c.icon === 'recent' ? c.open : split(c.open)[0]);
+  localStorage.setItem('last', ['folder', 'recent', 'pin'].includes(c.icon) ? c.open : split(c.open)[0]);
 }
 
 $('path').addEventListener('input', update);

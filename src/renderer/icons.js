@@ -21,7 +21,6 @@ const ICONS = {
   recent: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>',
   left: '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
-  right: '<path d="m12 5 7 7-7 7"/><path d="M5 12h14"/>',
   up: '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
   down: '<path d="m19 12-7 7-7-7"/><path d="M12 5v14"/>',
   trash: '<path d="M4 7h16"/><path d="M9 7V4.500h6V7"/><path d="M6.500 7l.8 12.500h9.400L17.500 7"/>',

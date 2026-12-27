@@ -9,12 +9,25 @@ async function openInside(taking) {
   const from = state.path;
   try {
     const path = await busy(taking);
-    if (!path || from !== state.path) return;
+    if (from !== state.path) return;
     cameFrom.set(path, from);
     await openPath(path);
   } catch (e) {
-    toast(e.message.replace(/^Error invoking remote method '[^']*': (Error: )?/, ''), 5000);
+    toast(plainError(e), 5000);
   }
+}
+
+// One of the files inside. take: gets it out, when it's clicked.
+function insideRow(name, note, locked, take) {
+  const row = document.createElement('li'), button = document.createElement('button');
+  button.type = 'button';
+  button.innerHTML = `${icon(iconOf(name), 'kind')}<span></span><small></small>`;
+  button.children[1].textContent = baseName(name);
+  button.children[2].textContent = note;
+  button.disabled = locked || Boolean(window.api.looking);
+  button.onclick = () => openInside(take());
+  row.append(button);
+  return row;
 }
 
 // ---------- zips ----------
@@ -26,17 +39,7 @@ async function renderZip(_bytes, host, path) {
   for (const [folder, inIt] of [...folders].sort(([a], [b]) => byName(a, b))) {
     const list = document.createElement('ul');
     if (folder) page.append(Object.assign(document.createElement('h3'), { textContent: folder.slice(0, -1).replaceAll('/', ' › ') }));
-    list.append(...inIt.sort((a, b) => byName(a.name, b.name)).map(({ name, size, locked, n }) => {
-      const row = document.createElement('li'), button = document.createElement('button');
-      button.type = 'button';
-      button.innerHTML = `${icon(iconOf(name), 'kind')}<span></span><small></small>`;
-      button.children[1].textContent = baseName(name);
-      button.children[2].textContent = locked ? 'Locked with a password' : fmtSize(size);
-      button.disabled = locked || Boolean(window.api.looking);
-      button.onclick = () => openInside(window.api.zipOpen(path, n));
-      row.append(button);
-      return row;
-    }));
+    list.append(...inIt.sort((a, b) => byName(a.name, b.name)).map(({ name, size, locked, n }) => insideRow(name, locked ? 'Locked with a password' : fmtSize(size), locked, () => window.api.zipOpen(path, n))));
     page.append(list);
   }
   if (!files.length) page.append(Object.assign(document.createElement('p'), { className: 'sheet-empty', textContent: 'This zip file is empty.' }));
@@ -55,7 +58,6 @@ function styleWithin(css) {
   return `@scope (.mail-body) { ${rules(sheet.cssRules)} }`;
 }
 
-let purify;
 async function mailBody({ html, text, attachments }, urls) {
   const body = document.createElement('div');
   body.className = 'mail-body';
@@ -64,7 +66,7 @@ async function mailBody({ html, text, attachments }, urls) {
     body.textContent = text.trim();
     return body;
   }
-  purify ||= (await import(NODE_MODULES + 'dompurify/dist/purify.es.mjs')).default;
+  const purify = (await import(NODE_MODULES + 'dompurify/dist/purify.es.mjs')).default;
   const clean = purify.sanitize(html, { WHOLE_DOCUMENT: true, RETURN_DOM: true, FORBID_TAGS: ['form', 'input', 'button', 'textarea', 'select', 'dialog', 'video', 'audio', 'svg', 'math', 'link', 'base'], FORBID_ATTR: ['id', 'name', 'popover'], ALLOW_DATA_ATTR: false, ADD_TAGS: ['style'], ALLOWED_URI_REGEXP: /^(https?|mailto|cid|data):/i });
   for (const style of clean.querySelectorAll('style')) {
     body.append(Object.assign(document.createElement('style'), { textContent: styleWithin(style.textContent) }));
@@ -72,14 +74,14 @@ async function mailBody({ html, text, attachments }, urls) {
   }
   for (const img of clean.querySelectorAll('img')) {
     img.removeAttribute('srcset');
-    const src = img.getAttribute('src') || '', inIt = /^cid:/i.test(src) && attachments.find((a) => a.id && [src.slice(4), decodeURIComponent(src.slice(4).replace(/%(?![\da-f]{2})/gi, '%25'))].includes(a.id));
+    const src = img.getAttribute('src') || '', inIt = /^cid:/i.test(src) && attachments.find((a) => a.id && a.data && [src.slice(4), plainAddress(src.slice(4))].includes(a.id));
     if (inIt) {
       inIt.shown = true;
       urls.push(img.src = URL.createObjectURL(new Blob([inIt.data], { type: inIt.type.startsWith('image/') ? inIt.type : '' })));
     } else if (!/^data:image\//i.test(src)) img.remove();
   }
-  const inner = document.createElement('div'), old = clean.querySelector('body') || clean;
-  for (const name of ['style', 'bgcolor', 'dir', 'class']) if (old.hasAttribute?.(name)) inner.setAttribute(name, old.getAttribute(name));
+  const inner = document.createElement('div'), old = clean.querySelector('body');
+  for (const name of ['style', 'bgcolor', 'dir', 'class']) if (old.hasAttribute(name)) inner.setAttribute(name, old.getAttribute(name));
   inner.append(...old.childNodes);
   body.append(inner);
   return body;
@@ -100,17 +102,7 @@ async function renderMail(bytes, host, path) {
   const rest = mail.attachments.filter((a) => !a.shown);
   if (rest.length) {
     const list = document.createElement('ul');
-    list.append(...rest.map((a) => {
-      const row = document.createElement('li'), button = document.createElement('button');
-      button.type = 'button';
-      button.innerHTML = `${icon(iconOf(a.name), 'kind')}<span></span><small></small>`;
-      button.children[1].textContent = baseName(a.name);
-      button.children[2].textContent = fmtSize(a.data.length);
-      button.disabled = Boolean(window.api.looking);
-      button.onclick = () => openInside(window.api.mailOpen(a.name, a.data));
-      row.append(button);
-      return row;
-    }));
+    list.append(...rest.map((a) => insideRow(a.name, a.data ? fmtSize(a.data.length) : 'Can\'t be opened here', !a.data, () => window.api.mailOpen(a.name, a.data))));
     page.append(list);
   }
   // The frame around it keeps it in: its own rules can't change what isn't under them.
@@ -118,7 +110,7 @@ async function renderMail(bytes, host, path) {
   frame.append(body);
   page.append(frame);
   host.append(page);
-  return () => urls.forEach((u) => URL.revokeObjectURL(u));
+  return { cleanup: () => urls.forEach((u) => URL.revokeObjectURL(u)) };
 }
 
 // ---------- iPhone photos ----------

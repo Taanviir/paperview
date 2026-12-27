@@ -198,7 +198,7 @@ try {
   const notes = JSON.stringify(win(path.join(base, 'docs', 'notes.txt')));
   const [version] = await ask([
     ['about.then((a) => a.version)', 30],
-    ["state.root && state.files.length === 2 && (localStorage.setItem('setUp', 'yes'), localStorage.setItem('askedUpdates', 'yes'), true)", 30],
+    ["state.root && state.files.length === 2 && (localStorage.setItem('askedUpdates', 'yes'), true)", 30],
     [`openPath(${notes}).then(() => state.path === ${notes})`, 10],
     ["window.api.setTheme('dark').then(() => setPins([state.root])).then(() => true)", 10],
     ['window.api.checkUpdate().then(() => true)', 10],  // rather than wait for it to look by itself
@@ -207,6 +207,7 @@ try {
   ]);
   assert.equal(version, last);
 
+  assert(sent.parts > 0 && sent.full === 0, 'only what changed is fetched');
   step(`updating (${Math.round(sent.parts / 1e6)} MB fetched in parts, ${Math.round(sent.full / 1e6)} MB whole)`);
   const packed = path.join(home, 'resources', 'app.asar');
   const wanted = fs.readFileSync(path.join(fresh.app, 'resources', 'app.asar'));
@@ -216,9 +217,8 @@ try {
   await until('it to open again with the same file', 120, () => { const t = title(); if (t !== seen.at(-1)) seen.push(t); return t.startsWith('notes.txt - '); })
     .catch((e) => { throw new Error(`${e.message}; its titles were ${JSON.stringify(seen)}`); });
   step(`it opened again as ${JSON.stringify(seen)}`);
-  const extra = list(home).filter((f) => !list(fresh.app).includes(f));
-  assert.deepEqual(extra, [`Uninstall ${NAME}.exe`], 'only the new version\'s files are there');
-  assert.deepEqual(list(fresh.app).filter((f) => !list(home).includes(f)), [], 'and all of them');
+  // Without a message, as only then the names that differ are printed.
+  assert.deepStrictEqual(list(home), [...list(fresh.app), `Uninstall ${NAME}.exe`].sort());
 
   step('looking at what came along');
   await close();
@@ -235,9 +235,12 @@ try {
   assert(!fs.existsSync(log), fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '');
 
   step('removing it');
+  // Where the installer writes. Windows keeps notes of its own on any program, which stay.
+  const traces = async () => (await outside(`reg query HKCU\\Software /s /f "${NAME}"`)).split(/^(?=HKEY_)/m)
+    .filter((key) => /^HKEY_CURRENT_USER\\Software\\(Classes\\(?!Local Settings)|RegisteredApplications|Paperview Trial|Microsoft\\Windows\\CurrentVersion\\Uninstall)/.test(key));
+  assert.notDeepEqual(await traces(), [], 'the registry has it');
   await remove();
-  const left = await outside(`reg query HKCU\\Software /s /f "${NAME}"`);
-  assert.doesNotMatch(left, /HKEY_CURRENT_USER\\Software\\(Classes|Paperview Trial|Microsoft\\Windows\\CurrentVersion\\Uninstall)[^\r\n]*Paperview Trial/, 'nothing is left in the registry');
+  assert.deepEqual(await traces(), [], 'nothing is left in the registry');
   // The next release's test starts from this one: build/release.mjs keeps it once it's published.
   const tested = path.join(cache, 'tested');
   fs.rmSync(tested, { recursive: true, force: true });

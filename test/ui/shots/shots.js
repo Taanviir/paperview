@@ -24,7 +24,7 @@ const lake = `(g, w, h, t) => {
 
 module.exports = ({ main, wait, docs }) => ({
   pictures: async () => {
-    const { BrowserWindow, nativeTheme, webContents } = require('electron');
+    const { BrowserWindow, nativeTheme } = require('electron');
     const out = path.join(docs, '..', 'shots');
     fs.mkdirSync(out);
     fs.mkdirSync(path.join(docs, 'Photos'));
@@ -38,13 +38,12 @@ module.exports = ({ main, wait, docs }) => ({
     await main.js(`setPins(${JSON.stringify([docs, path.join(docs, 'Photos')])})`);
     await main.key('F5');
     await wait(600);
-    const page = webContents.fromId(1);
     // name: the picture's file. The folders above the sample one are this PC's, so they go.
     const shot = async (name) => {
       await main.js("document.querySelectorAll('#cards-path .above').forEach((b) => { b.nextSibling.remove(); b.remove(); }); fitPath(); document.getElementById('toast').hidden = true; void document.activeElement.blur()");
       await wait(350);
-      await page.capturePage();
-      const png = (await page.capturePage()).toPNG().toString('base64');
+      await main.contents.capturePage();
+      const png = (await main.contents.capturePage()).toPNG().toString('base64');
       fs.writeFileSync(path.join(out, name + '.webp'), bytes(await main.js(`(async () => { const i = new Image(); i.src = 'data:image/png;base64,${png}'; await i.decode(); const c = Object.assign(document.createElement('canvas'), { width: i.naturalWidth, height: i.naturalHeight }); c.getContext('2d').drawImage(i, 0, 0); return ${base64}(await new Promise((r) => c.toBlob(r, 'image/webp', 0.92))); })()`)));
     };
     const open = async (file) => {

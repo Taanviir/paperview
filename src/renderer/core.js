@@ -10,7 +10,7 @@ const state = {
   path: null,
   kind: null,       // a key of FileTypes.KINDS
   cleanup: null,    // frees what the open file's renderer holds (blob URLs, slide viewer)
-  view: null,       // hooks a renderer may give: onZoom() after zooming, beforePrint(), afterPrint(); media, the player
+  view: null,       // what the open file's renderer returned: hooks and data for the other scripts, each optional
   root: null,       // folder opened with "Open folder"; the sidebar lists everything under it
   files: [],        // the paths the sidebar lists
   beside: [],       // the files beside an open file that isn't under root
@@ -61,8 +61,14 @@ const trimSep = (dir) => dir.replace(/[\\/]+$/, '');
 const listDir = () => state.root || (state.path && dirName(state.path)) || '';
 const listRoot = () => trimSep(listDir());
 const isInside = (p, dir) => p.startsWith(trimSep(dir)) && /^[\\/]/.test(p.slice(trimSep(dir).length));
-const { extOf, kindOf, iconOf } = FileTypes;
+const { extOf, kindOf, iconOf, decodeText } = FileTypes;
 const withoutExt = (p) => p.replace(/\.[^.\\/]+$/, '');
+
+// A picture's or PDF's bytes, to show it small, in a document or in a search. Nothing for other files, or too large ones.
+const readPreview = async (p) => (['image', 'pdf'].includes(kindOf(p)) ? (await window.api.readAhead(p, 40 * 1024 * 1024))?.data : null);
+
+// When a file last changed, to tell whether what's kept of it still holds.
+const timeOf = (p) => window.api.fileTimes([p]).then(([time]) => time, () => 0);
 
 // Resolves once no mouse button is down. A list drawn again under a press loses the click, and
 // the click that brings the user back to the window is also what makes the lists look for news.
@@ -96,6 +102,41 @@ async function busy(work) {
       $('busy').hidden = true;
     }
   }
+}
+
+// Asks where to save a copy of the open file. Nothing if the user cancels, or if another file took its
+// place while the question was up: what's written would be that one, under this one's name.
+async function askWhere(name, ext) {
+  const { data } = state;
+  const target = await window.api.saveDialog(name, ext);
+  if (!target || state.data === data) return target;
+  toast('Another file was opened meanwhile, so nothing was saved.', 5000);
+}
+
+// Writes a copy with work(). What the user changed meanwhile wouldn't be in it, so until it's done nothing
+// takes a key or a click. Resolves with whether the file it's a copy of is still the open one.
+async function writeCopy(work) {
+  const main = document.querySelector('.main'), was = document.activeElement, { data } = state;
+  const hold = (e) => { e.preventDefault(); e.stopImmediatePropagation(); };
+  main.inert = true;
+  window.addEventListener('keydown', hold, true);
+  try {
+    await busy(work());
+  } finally {
+    main.inert = false;
+    window.removeEventListener('keydown', hold, true);
+    was.focus({ preventScroll: true });
+  }
+  return state.data === data;
+}
+
+function stored(key) {
+  try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
+}
+
+// Text as it was before it went into an address. Not all that files hold can be turned back.
+function plainAddress(s) {
+  try { return decodeURIComponent(s); } catch { return s; }
 }
 
 function setDocLoaded(loaded) {

@@ -4,6 +4,7 @@ const { app, ipcMain } = require('electron');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const { within } = require('../access.js');
 const { kindOf } = require('../renderer/file-types.js');
 const { listZip, takeOut } = require('./zip.js');
 
@@ -13,7 +14,6 @@ const root = () => path.join(holder(), 'Paperview files');
 // Windows doesn't tell capitals apart, and has short names for long ones, so the folder has two paths.
 let roots = null;
 const rootsOf = () => (roots ||= [root(), path.join(fs.realpathSync.native(holder()), path.basename(root()))].map((r) => r.toLowerCase()));
-const within = (p, dir) => p === dir || p.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
 const isInside = (p) => typeof p === 'string' && rootsOf().some((r) => within(path.resolve(p).toLowerCase(), r));
 
 // Every way to that place, which needn't be there yet.
@@ -41,8 +41,12 @@ const holdsCopies = async (p) => (await waysTo(p)).some((x) => isInside(x) || ro
 // A name as Windows takes it. What it came with may hold a path, or be a device's.
 function safeName(name) {
   const last = String(name || '').split(/[\\/]/).pop().replace(/[\u0000-\u001f<>:"|?*]/g, '_').replace(/[. ]+$/, '');
-  const ext = path.extname(last).slice(0, 20), base = last.slice(0, last.length - path.extname(last).length).slice(0, 120);
-  return (/^(con|prn|aux|nul|com\d|lpt\d)$/i.test(base) || !base ? '_' + base : base) + ext;
+  const ext = path.extname(last).slice(0, 20);
+  let base = last.slice(0, last.length - path.extname(last).length).slice(0, 120);
+  if (/^(con|prn|aux|nul|com\d|lpt\d)$/i.test(base) || !base) base = '_' + base;
+  // Linux counts bytes, of which a letter can take four.
+  while (process.platform !== 'win32' && Buffer.byteLength(base + ext) > 255) base = [...base].slice(0, -1).join('');
+  return base + ext;
 }
 function placeFor(name) {
   const dir = path.join(root(), crypto.randomUUID());
@@ -92,4 +96,4 @@ function setupInside({ mustAllow, pressed }) {
   return { contents };
 }
 
-module.exports = { setupInside, isInside, leadsInside, holdsCopies, safeName };
+module.exports = { setupInside, isInside, leadsInside, holdsCopies };

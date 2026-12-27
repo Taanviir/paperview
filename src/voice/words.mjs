@@ -93,8 +93,6 @@ class Splitter {
     // Exceptions that splitting takes apart ("a.m." and the like), by their first piece.
     this.rejoins = new Map();
     for (const key of this.specials.keys()) {
-      this.infix.lastIndex = 0;
-      if (!(this.startOf(key) || this.endOf(key) || this.infix.test(key) || key.includes(' '))) continue;
       const pieces = this.span(key, false).map((t) => t.text);
       if (pieces.length < 2) continue;
       if (!this.rejoins.has(pieces[0])) this.rejoins.set(pieces[0], []);
@@ -169,10 +167,10 @@ class Splitter {
   split(text) {
     const out = [];
     for (const run of text.split(' ')) {
-      out.push(...(this.specials.has(run) ? this.special(run) : this.span(run)));
+      out.push(...this.span(run));
       out.at(-1).space = ' ';
     }
-    if (out.length) out.at(-1).space = '';
+    out.at(-1).space = '';
     return this.rejoin(out);
   }
 
@@ -215,7 +213,7 @@ const SCALES = ['', 'thousand', 'million', 'billion', 'trillion', 'quadrillion',
 const ORDINAL_WORDS = { one: 'first', two: 'second', three: 'third', five: 'fifth', eight: 'eighth', nine: 'ninth', twelve: 'twelfth' };
 
 const under100 = (n) => (n < 20 ? ONES[n] : TENS[Math.floor(n / 10)] + (n % 10 ? '-' + ONES[n % 10] : ''));
-const under1000 = (n) => (n < 100 ? under100(n) : `${ONES[Math.floor(n / 100)]} hundred` + (n % 100 ? ` and ${under100(n % 100)}` : ''));
+const under1000 = (n) => (n < 100 ? under100(n) : `${ONES[Math.floor(n / 100)]} hundred` + (n % 100 ? ` ${under100(n % 100)}` : ''));
 
 // digits: a string, as numbers in text can be longer than JavaScript counts.
 function cardinal(digits) {
@@ -410,9 +408,9 @@ class Lexicon {
     return this.stemS(word, tag, stress, ctx) ?? this.stemEd(word, tag, stress, ctx) ?? this.stemIng(word, tag, stress ?? 0.5, ctx);
   }
 
-  // Number words, said one by one. "and" is left out, as Americans do.
+  // Number words, said one by one.
   sayWords(text) {
-    return text.split(/[^a-z]+/).filter((w) => w && w !== 'and').map((w) => this.lookup(w, null, w === 'point' ? -2 : null, null));
+    return text.split(/[^a-z]+/).filter(Boolean).map((w) => this.lookup(w, null, w === 'point' ? -2 : null, null));
   }
 
   number(word, currency, isHead) {
@@ -445,7 +443,7 @@ class Lexicon {
       }
     } else if (currency && (!word.includes('.') || word.split('.')[1].length < 3)) {
       const units = CURRENCIES[currency];
-      let sums = plain.split('.').map((n, i) => [Number(n || 0), n || '0', units[i]]);
+      let sums = plain.split('.').map((n, i) => (i && n ? n.padEnd(2, '0') : n || '0')).map((n, i) => [Number(n), n, units[i]]);
       if (sums.length > 1) sums = sums[1][0] === 0 ? sums.slice(0, 1) : sums[0][0] === 0 ? sums.slice(1) : sums;
       sums.forEach(([n, digits, unit], i) => {
         if (i) out.push(this.lookup('and', null, null, null));
@@ -466,7 +464,8 @@ class Lexicon {
   }
 
   say(token, ctx) {
-    const word = (token.alias ?? token.text).replace(/[‘’]/g, "'").normalize('NFKC');
+    let word = (token.alias ?? token.text).replace(/[‘’]/g, "'").normalize('NFKC');
+    if (/^\d{1,3}('\d{3})+$/.test(word)) word = word.replaceAll("'", ',');  // 1'000'000, as the Swiss write it
     const ps = this.word(word, token.tag, word === lower(word) ? null : word === upper(word) ? 2 : 0.5, ctx);
     if (ps !== null) return token.currency ? `${ps} ${this.stemS(CURRENCIES[token.currency][0] + 's', null, null, null)}` : ps;
     return this.isNumber(word, token.head) ? this.number(word, token.currency, token.head) : null;
@@ -590,7 +589,7 @@ class Fallback {
     }
     if (cut >= 0) {
       const [first, ...rest] = w.split("'");
-      return (NAME_STARTS[lower(first)] ?? this.word(first) ?? '') + (this.word(rest.join("'")) ?? '');
+      return (has(NAME_STARTS, lower(first)) ? NAME_STARTS[lower(first)] : this.word(first) ?? '') + (this.word(rest.join("'")) ?? '');
     }
     return this.guesser.say(w.replace(/æ/g, 'ae').replace(/œ/g, 'oe').replace(/Æ/g, 'Ae').replace(/Œ/g, 'Oe'));
   }
@@ -598,7 +597,7 @@ class Fallback {
   say(text) {
     const whole = this.table.get(lower(text));
     if (whole !== undefined && !CAMEL.test(text)) return whole;
-    const runs = text.match(/[\p{L}\p{Nl}\p{No}]+(?:['’][\p{L}\p{Nl}\p{No}]+)*|\p{Nd}+|\s+|./gsu) || [];
+    const runs = text.match(/[\p{L}\p{Nl}\p{No}]+(?:['’][\p{L}\p{Nl}\p{No}]+)*|\p{Nd}+|\s+|./gsu);
     const kind = (r) => (!r ? '' : /^\p{L}/u.test(r) ? 'L' : /^\p{Nd}/u.test(r) ? 'D' : /^\s/.test(r) ? ' ' : r);
     let out = '';
     runs.forEach((r, i) => {
@@ -617,7 +616,7 @@ class Fallback {
 
 // ---------- a sentence ----------
 
-const PIECES = /^['‘’]+|\p{Lu}(?=\p{Lu}\p{Ll})|(?:^-)?(?:\d?[,.]?\d)+|[-_]+|['‘’]{2,}|\p{L}*?(?:['‘’]\p{L})*?\p{Ll}(?=\p{Lu})|\p{L}+(?:['‘’]\p{L})*|[^-_\p{L}'‘’\d]|['‘’]+$/gu;
+const PIECES = /^['‘’]+|\p{Lu}(?=\p{Lu}\p{Ll})|(?:^-)?(?:\d?[,.]?\d)+|[-_]+|['‘’]{2,}|\p{L}*?(?:['‘’]\p{L})*?\p{Ll}(?=\p{Lu})|\p{L}+(?:['‘’]\p{L})*|[^-_\p{L}'‘’\d]|['‘’]/gu;
 
 // Tokens as one, with what's said of them joined.
 function joined(tokens, saying) {
@@ -629,7 +628,6 @@ function joined(tokens, saying) {
     tag: tokens.reduce((best, t) => (weight(t) > weight(best) ? t : best)).tag,
     space: tokens.at(-1).space,
     head: tokens[0].head,
-    apart: tokens[0].apart,
     currency: tokens.map((t) => t.currency).filter(Boolean).sort().at(-1) || null,
     alias: null,
     sound,
@@ -642,15 +640,17 @@ function regroup(tokens) {
   const out = [];
   let currency = null;
   tokens.forEach((token, i) => {
-    const parts = (token.text.match(PIECES) || [token.text]).map((text) => ({ text, tag: token.tag, space: '', head: true, apart: false, currency: null, alias: null, sound: null }));
+    const parts = token.text.match(PIECES).map((text) => ({ text, tag: token.tag, space: '', head: true, apart: false, currency: null, alias: null, sound: null }));
     parts.at(-1).space = token.space;
     parts.forEach((t, j) => {
       if (t.tag === '$' && has(CURRENCIES, t.text)) {
         currency = t.text;
         t.sound = '';
       } else if (t.tag === ':' && (t.text === '-' || t.text === '–')) t.sound = '—';
-      else if (PUNCT_TAGS.has(t.tag) && !/^[a-z]+$/i.test(t.text)) t.sound = PUNCT_SOUNDS[t.tag] ?? chars(t.text).filter((c) => PUNCTS.has(c)).join('');
-      else if (currency) {
+      else if (PUNCT_TAGS.has(t.tag) && !/^[a-z]+$/i.test(t.text)) {
+        t.sound = PUNCT_SOUNDS[t.tag] ?? chars(t.text).filter((c) => PUNCTS.has(c)).join('');
+        currency = null;
+      } else if (currency) {
         if (t.tag !== 'CD') currency = null;
         else if (j === parts.length - 1 && tokens[i + 1]?.tag !== 'CD') t.currency = currency;
       } else if (j > 0 && j < parts.length - 1 && t.text === '2' && isAlpha(chars(parts[j - 1].text).at(-1) + chars(parts[j + 1].text)[0])) t.alias = 'to';
@@ -665,7 +665,7 @@ function regroup(tokens) {
   return out.map((w) => (Array.isArray(w) && w.length === 1 ? w[0] : w));
 }
 
-// Whether the next word starts with a vowel changes how "the", "to" and "a" are said.
+// Whether the next word starts with a vowel changes how "the" and "to" are said.
 function contextBefore(ctx, sound, token) {
   let vowel = ctx.vowel;
   for (const c of sound || '') {
@@ -680,13 +680,8 @@ function contextBefore(ctx, sound, token) {
 function settle(tokens) {
   const text = tokens.map((t, i) => t.text + (i < tokens.length - 1 ? t.space : '')).join('');
   const kinds = new Set(chars(text).filter((c) => !JUNK.has(c)).map((c) => (isAlpha(c) ? 0 : isDigits(c) ? 1 : 2)));
-  const apart = /[ /]/.test(text) || kinds.size > 1;
-  tokens.forEach((t, i) => {
-    if (t.sound === null) {
-      if (i === tokens.length - 1 && PAUSES.has(t.text)) t.sound = t.text;
-      else if (everyIn(t.text, JUNK)) t.sound = '';
-    } else if (i > 0) t.apart = apart;
-  });
+  const apart = /[ /]|\d['‘’]\d/.test(text) || kinds.size > 1;
+  for (const t of tokens.slice(1)) t.apart = apart;
   if (apart) return;
   const weight = (ps) => chars(ps).reduce((n, c) => n + (DIPHTHONGS.has(c) ? 2 : 1), 0);
   const said = tokens.map((t, i) => [t.sound?.includes(PRIMARY) ? 1 : 0, t.sound ? weight(t.sound) : 0, i]).filter(([, , i]) => tokens[i].sound);
@@ -709,7 +704,6 @@ export class Speller {
   // The words of a sentence, each with its text, the space after it, its tag and sound.
   async words(text) {
     const split = this.splitter.split(text);
-    if (!split.length) return [];
     const scores = await this.tag(tagRows(this.splitter, this.meta, split), split.length);
     const { labels } = this.meta;
     const tagged = split.map((t, i) => {
@@ -734,8 +728,8 @@ export class Speller {
     let left = 0, right = w.length;
     while (left < right) {
       const run = w.slice(left, right);
-      const whole = run.some((t) => t.alias !== null || t.sound !== null) ? null : joined(run, false);
-      const sound = whole && this.lexicon.say(whole, ctx);
+      const whole = joined(run, false);
+      const sound = this.lexicon.say(whole, ctx);
       if (sound) {
         run.forEach((t, i) => (t.sound = i ? '' : sound));
         ctx = contextBefore(ctx, sound, whole);
@@ -745,7 +739,6 @@ export class Speller {
       else {
         const t = w[--right];
         left = 0;
-        if (t.sound !== null) continue;
         if (everyIn(t.text, JUNK)) t.sound = '';
         else {
           const all = this.fallback.say(joined(w, false).text);
@@ -759,7 +752,7 @@ export class Speller {
   }
 
   // What the voice takes: a number for each sound and for the tag of its word. word[i] is
-  // which word sound i belongs to, or -1.
+  // which word sound i belongs to, or -1. In parts, as the voice was made for so many at once.
   sounds(words) {
     const { vocab, tags } = this.config;
     const ids = [], kinds = [], word = [];
@@ -774,8 +767,19 @@ export class Speller {
     });
     while (ids.length && ids[0] === vocab[' ']) [ids, kinds, word].forEach((a) => a.shift());
     while (ids.length && ids.at(-1) === vocab[' ']) [ids, kinds, word].forEach((a) => a.pop());
-    const most = 510;  // the longest the voice was made for
-    const ends = (a, end) => [end, ...a.slice(0, most), end];
-    return ids.length ? { ids: ends(ids, 0), tags: ends(kinds, 0), word: ends(word, -1) } : null;
+    const most = 510, parts = [];
+    const pauses = new Set([...PAUSES].map((c) => vocab[c]));
+    for (let from = 0, to; from < ids.length; from = to) {
+      while (ids[from] === vocab[' ']) from++;
+      to = Math.min(ids.length, from + most);
+      if (to < ids.length) {
+        const spaces = [];
+        for (let i = from + 1; i <= to; i++) if (ids[i] === vocab[' ']) spaces.push(i);
+        to = spaces.findLast((i) => pauses.has(ids[i - 1])) ?? spaces.at(-1) ?? to;
+      }
+      const ends = (a, end) => [end, ...a.slice(from, to), end];
+      parts.push({ ids: ends(ids, 0), tags: ends(kinds, 0), word: ends(word, -1) });
+    }
+    return parts;
   }
 }

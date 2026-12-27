@@ -32,7 +32,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
         await wait(300);
       } while (Date.now() < end);
       answers.push(got);
-      if (seconds && !got.value) throw new Error(`waited for ${expression}: ${JSON.stringify(got)}`);
+      if (!got.value) throw new Error(`waited for ${expression}: ${JSON.stringify(got)}`);
     }
     fs.writeFileSync(out, JSON.stringify({ answers }));
   } catch (e) {

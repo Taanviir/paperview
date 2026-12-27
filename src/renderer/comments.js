@@ -45,11 +45,11 @@ const notesView = () => (['file', 'changes'].includes(showing()) ? state.view?.n
 // Draws the open file's comments again: it was opened, or they changed. Returns the ids of those
 // whose place isn't in the file, or null if a newer drawing took over.
 async function drawComments() {
-  const turn = ++commenting.turn, path = state.path;
+  const turn = ++commenting.turn, path = state.path, stale = () => turn !== commenting.turn || path !== state.path;
   const all = (path && await window.api.commentsOf(path)) || [];
-  if (turn !== commenting.turn) return null;
+  if (stale()) return null;
   showCount(all.length);
-  return drawRemarks(all, () => turn !== commenting.turn || path !== state.path);
+  return drawRemarks(all, stale);
 }
 
 // The button that shows and hides the panel, with how many comments the open file has.
@@ -61,17 +61,16 @@ function showCount(n) {
 // What an agent opened a file for: its comment, or a place in it.
 async function goToShown({ show, place, comment }) {
   if (state.path !== show) return;
-  if (place?.sheet && state.view?.sheets) await state.view.sheets.showNamed(place.sheet);
+  const sheets = place?.sheet && state.view?.sheets;
+  if (sheets) {
+    const name = sheets.names.find((n) => n.toLowerCase() === place.sheet.toLowerCase());
+    if (name) await pickSheet(name);
+    await sheets.showNamed(place.sheet);  // drawn, also when it's the one that shows
+  }
   await drawComments();
   if (comment) return openRemark(comment, true);
-  if (!takesMarks() && !(place?.box && notesView())) return goToLine(show, place?.line || state.view?.notes && lineOf(place));
+  if (!takesMarks() && !(place?.box && notesView())) return goToLine(show, place?.line || (place && state.view?.notes && findLines(place, state.view.notes)?.line));
   if (place) await showPlace(place);
-}
-// The line some words are on, in a file that shows by lines.
-function lineOf(place) {
-  if (!place?.words) return 0;
-  const text = state.view.notes.lines().join('\n'), at = CommentPlace.findWords(text, place);
-  return at ? text.slice(0, at[0]).split('\n').length : 0;
 }
 
 function goToLine(path, line) {
@@ -94,7 +93,7 @@ window.api.onAgentAsks(async (id, what) => {
       offerFile(what);
       return reply(false);
     }
-    await openAny(what.show);
+    if (await openAny(what.show) === false) return reply('failed');
     await goToShown(what);
     return reply(true);
   }
@@ -105,7 +104,7 @@ window.api.onAgentAsks(async (id, what) => {
   toast(`${what.by.name} looked at what you have open.`);
   if (!state.path || browsing()) return reply(browsing() ? { folder: { path: cards.dir } } : {});
   const seen = { path: state.path }, notes = notesView(), picked = getSelection();
-  if (state.view?.code) {
+  if (notes && state.view.code) {
     seen.from = state.view.code.line();
     seen.to = Math.min(notes.lines().length, seen.from + Math.floor(viewer.clientHeight / 20 / state.zoom));
   }
@@ -135,7 +134,6 @@ function drawBar(by, text, ...buttons) {
   const bar = $('agent-bar');
   bar.hidden = !by;
   if (!by) return;
-  bar.style.setProperty('--agent', agentColor(by));
   const says = document.createElement('p');
   says.append(Object.assign(document.createElement('b'), { textContent: by.name }), ' ');
   withCode(says, text);
@@ -177,11 +175,11 @@ async function undoFiles(files) {
   renderList();
   drawReview();
   const wrong = results.find((x) => x.error), here = r.changes.find((f) => f.path === state.path);
-  if (here && files.includes(here)) here.kind === (here.undone ? 'new' : 'deleted') ? closeFile() : await openPath(state.path, true);
+  if (here && files.includes(here) && !results.find((x) => x.path === here.path).error) here.kind === (here.undone ? 'new' : 'deleted') ? closeFile() : await openPath(state.path, true);
   if (wrong) toast(wrong.error, 6000);
 }
 
-window.api.onAgentReview(async (r) => {
+window.api.onAgentReview((r) => {
   if (r && r.id === (review.now || review.asked)?.id) Object.assign(review.now || review.asked, { more: r.more });
   else {
     const was = review.now;
@@ -192,7 +190,7 @@ window.api.onAgentReview(async (r) => {
 });
 
 async function startReview() {
-  if (inTheMiddle() && !['comparison'].includes(showing())) return toast('Finish what you\'re doing first, then start the review.');
+  if (inTheMiddle() && showing() !== 'comparison') return toast('Finish what you\'re doing first, then start the review.');
   if (changes.root) await showChanges(false);
   const { files, changes: made } = review.asked;
   let root = trimSep(dirName(files[0]));
@@ -231,7 +229,6 @@ function answerReview(verdict) {
 
 // A file's row in a review: a tick once it's been looked at.
 function reviewSign(path) {
-  if (!underReview(path)) return null;
-  if (!review.seen.has(path)) return null;
+  if (!underReview(path) || !review.seen.has(path)) return null;
   return Object.assign(document.createElement('span'), { className: 'review-sign', title: 'Looked at', innerHTML: icon('check') });
 }

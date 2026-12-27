@@ -7,7 +7,6 @@
 // Started as: "Paperview Quick Look.exe" <Paperview.exe> <look.json>. The second is where the
 // open Paperview writes the name of the pipe it listens on.
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
@@ -165,10 +164,9 @@ class Look : Form {
         try { pipe.WriteLine(what); return; } catch (IOException) { pipe = null; }
       }
       waiting = what;
-      if (starting) return;
+      if (starting || what == "hide") return;
       starting = true;
     }
-    if (what == "hide") { starting = false; return; }
     ThreadPool.QueueUserWorkItem(delegate { Connect(); });
   }
   void Connect() {
@@ -179,7 +177,7 @@ class Look : Form {
         Process.Start(new ProcessStartInfo(paperview, "--quick-look") { UseShellExecute = false });
         for (int i = 0; i < 200 && stream == null; i++) { Thread.Sleep(50); stream = Reach(); }
       }
-      if (stream == null) { BeginInvoke((Action)delegate { Hide(false); }); return; }
+      if (stream == null) return;
       var reader = new StreamReader(stream, Encoding.UTF8);
       paperviewProcess = uint.Parse(reader.ReadLine());
       lock (writing) {

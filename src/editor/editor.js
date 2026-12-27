@@ -3,12 +3,17 @@
 const $ = (id) => document.getElementById(id);
 if (window.api.linux) document.documentElement.classList.add('linux');
 // saved: the text on disk. conflict: the text another program wrote meanwhile, until settled.
-const files = new Map();  // path -> { state, place, saved, name, format, language, conflict, isDirty }
+const files = new Map();  // path -> { state, place, saved, name, format, eol, language, conflict, isDirty }
 let shown = null;
 const view = new CM.EditorView({ parent: $('editor') });
 
 const merge = new CM.Compartment();
 const wrap = new CM.Compartment();
+const ends = new CM.Compartment();
+// With mixed line endings, \r stays in the text, so untouched lines keep theirs.
+const endsOf = (eol) => (eol === 'mixed'
+  ? [CM.EditorState.lineSeparator.of('\n'), CM.highlightSpecialChars({ specialChars: /[\u0000-\u0008\u000e-\u001f\u200b\u202a-\u202e\u2066-\u2069\ufeff]/g })]
+  : CM.highlightSpecialChars());
 const isMarkdown = (name) => /\.(md|markdown)$/i.test(name);
 
 // ---------- one file's state ----------
@@ -29,7 +34,7 @@ function indentOf(text) {
   return tabs > count ? '\t' : ' '.repeat(step);
 }
 
-async function makeState(path, text, raw) {
+async function makeState(path, text, eol) {
   const name = path.split(/[\\/]/).pop();
   const about = CM.LanguageDescription.matchFilename(CM.languages, name);
   const language = await about?.load().catch(() => null);
@@ -40,10 +45,8 @@ async function makeState(path, text, raw) {
   return CM.EditorState.create({
     doc: text,
     extensions: [
-      // With mixed line endings, \r stays in the text, so untouched lines keep theirs.
-      raw ? CM.EditorState.lineSeparator.of('\n') : [],
+      ends.of(endsOf(eol)),
       CM.lineNumbers(), CM.foldGutter(), CM.highlightActiveLine(), CM.highlightActiveLineGutter(),
-      CM.highlightSpecialChars(raw ? { specialChars: /[\u0000-\u0008\u000e-\u001f\u200b\u202a-\u202e\u2066-\u2069\ufeff]/g } : {}),
       CM.history(), CM.drawSelection(), CM.dropCursor(), CM.EditorState.allowMultipleSelections.of(true), CM.rectangularSelection(), CM.crosshairCursor(),
       CM.indentOnInput(), CM.indentUnit.of(indentOf(text)), CM.bracketMatching(), CM.closeBrackets(), CM.highlightSelectionMatches(),
       CM.search({ top: true }), CM.syntaxHighlighting(CM.classHighlighter),
@@ -91,11 +94,10 @@ let backupTimer;
 function backUp() {
   clearTimeout(backupTimer);
   backupTimer = null;
-  if (files.get(shown)?.isDirty) window.api.backup(shown, view.state.doc.toString());
+  if (files.get(shown)?.isDirty) window.api.backup(shown, view.state.doc.toString(), files.get(shown).conflict !== undefined);
 }
 
 function edited() {
-  if (!shown) return;
   markDirty(shown);
   sendText(300);
   backupTimer ||= setTimeout(backUp, 1000);
@@ -149,10 +151,13 @@ let size = Number(localStorage.getItem('editorSize')) || 13;
 function zoom(step) {
   size = step ? Math.min(32, Math.max(8, size + step)) : 13;
   localStorage.setItem('editorSize', size);
+  showSize();
+}
+function showSize() {
   document.body.style.setProperty('--size', size + 'px');
   view.requestMeasure();
 }
-zoom(size - 13 || 0);
+showSize();
 
 // ---------- saving, and files changed by other programs ----------
 
@@ -163,6 +168,7 @@ async function save(path = shown) {
   const doc = stateOf(path).doc;
   const r = await window.api.save(path, doc.toString());
   if (r.changed !== undefined) {
+    endLike(path, r.format, r.eol);
     showConflict(path, r.changed);
     return false;
   }
@@ -179,12 +185,27 @@ async function save(path = shown) {
   return true;
 }
 
+// Another program can change how the lines end too. The text here follows, each line with the ending it had.
+function endLike(path, format, eol) {
+  const f = files.get(path), was = f.eol;
+  Object.assign(f, { format, eol });
+  if (path === shown) $('format').textContent = format;
+  if ((was === 'mixed') === (eol === 'mixed')) return;
+  apply(path, { effects: ends.reconfigure(endsOf(eol)) });
+  const { doc } = stateOf(path), text = doc.toString(), changes = [];
+  if (eol !== 'mixed') for (let at = 0; (at = text.indexOf('\r', at)) >= 0; at++) changes.push({ from: at, to: at + 1 });
+  else if (was === 'CRLF') for (let n = 1; n < doc.lines; n++) changes.push({ from: doc.line(n).to, insert: '\r' });
+  apply(path, { changes, annotations: CM.Transaction.addToHistory.of(false) });
+}
+
 // The other program's text goes in as the one saved. With nothing unsaved it simply shows;
 // otherwise both stay in view until the user picks, or merges them piece by piece.
-function changed(path, text) {
+function changed(path, text, format, eol) {
   const f = files.get(path);
   if (!f) return;
-  if (stateOf(path).doc.eq(f.saved)) replaceText(path, text);
+  const untouched = stateOf(path).doc.eq(f.saved);
+  endLike(path, format, eol);
+  if (untouched) replaceText(path, text);
   else showConflict(path, text);
 }
 
@@ -193,8 +214,7 @@ function replaceText(path, text) {
   const insert = state.toText(text);
   const at = Math.min(state.selection.main.head, insert.length);
   files.get(path).saved = insert;
-  apply(path, { changes: { from: 0, to: state.doc.length, insert }, selection: { anchor: at }, annotations: CM.Transaction.addToHistory.of(true) });
-  files.get(path).saved = stateOf(path).doc;
+  apply(path, { changes: { from: 0, to: state.doc.length, insert }, selection: { anchor: at } });
   markDirty(path);
 }
 
@@ -223,17 +243,17 @@ function endConflict(path) {
   if (path === shown) $('conflict').hidden = true;
 }
 
-$('keep-mine').onclick = () => { endConflict(shown); view.focus(); say('Press Ctrl+S to save yours over it.', 5000); };
+$('keep-mine').onclick = () => { endConflict(shown); backUp(); view.focus(); say('Press Ctrl+S to save yours over it.', 5000); };
 $('take-disk').onclick = () => { const text = files.get(shown).conflict; endConflict(shown); replaceText(shown, text); view.focus(); };
 
 // ---------- asked by the main process ----------
 
 const answers = {
-  async open(path, text, format, raw, line) {
-    let state = await makeState(path, text, raw);
+  async open(path, text, format, eol, line) {
+    let state = await makeState(path, text, eol);
     const saved = state.doc, from = saved.line(Math.min(line, saved.lines)).from;
     if (from) state = state.update({ selection: { anchor: from } }).state;
-    Object.assign(files.get(path), { state, saved, place: from ? CM.EditorView.scrollIntoView(from, { y: 'start', yMargin: 0 }) : undefined, format, conflict: undefined, isDirty: false });
+    Object.assign(files.get(path), { state, saved, place: from ? CM.EditorView.scrollIntoView(from, { y: 'start', yMargin: 0 }) : undefined, format, eol, conflict: undefined, isDirty: false });
   },
   // text: the edits. disk: what's saved now, if that isn't what they were made on.
   restore(path, text, disk) {
@@ -262,12 +282,16 @@ window.api.onAsk((what, args) => answers[what](...args));
 window.addEventListener('keydown', (e) => {
   if (e.defaultPrevented || ['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
   const mod = e.ctrlKey || e.metaKey;
+  // Without Latin letters on the keyboard, the key goes by its place.
+  const key = /^[^\x00-\x7f]+$/.test(e.key) && /^Key[A-Z]$/.test(e.code) ? e.code[3].toLowerCase() : e.key;
+  // In the find and replace boxes, these change what's typed there.
+  if (mod && !e.altKey && e.target.matches('input') && ['Backspace', 'Delete', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'z', 'y'].includes(key.length === 1 ? key.toLowerCase() : key)) return;
   if (mod && ['=', '+', '-', '0'].includes(e.key)) { e.preventDefault(); return zoom(e.key === '0' ? 0 : e.key === '-' ? -1 : 1); }
   // Copy, paste and AltGr letters stay here.
-  if ((mod && e.altKey && e.key.length === 1 && e.key.toLowerCase() !== 'h') || (mod && 'cvxa'.includes(e.key.toLowerCase()))) return;
+  if ((mod && e.altKey && e.key.length === 1 && e.key.toLowerCase() !== 'h') || (mod && ['c', 'v', 'x', 'a', 'insert'].includes(key.toLowerCase()))) return;
   if (!mod && !e.altKey && !/^F\d+$/.test(e.key)) return;
   e.preventDefault();
-  window.api.key({ key: e.key, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, altKey: e.altKey, metaKey: e.metaKey });
+  window.api.key({ key, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, altKey: e.altKey, metaKey: e.metaKey });
 });
 window.addEventListener('wheel', (e) => { if (e.ctrlKey) { e.preventDefault(); zoom(e.deltaY < 0 ? 1 : -1); } }, { passive: false });
 

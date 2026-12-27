@@ -6,8 +6,7 @@ const loadPdf = () =>
     .then((m) => {
       m.GlobalWorkerOptions.workerSrc = NODE_MODULES + 'pdfjs-dist/build/pdf.worker.min.mjs';
       return m;
-    })
-    .catch((e) => { pdfModule = null; throw e; }));
+    }));
 
 const PT = 96 / 72;  // CSS pixels per PDF point at 100%
 const MARK_COLOR = '#e5242a';  // of lines under and through text
@@ -49,7 +48,6 @@ const startPdf = (pdfjs, bytes, more = {}) =>
     standardFontDataUrl: NODE_MODULES + 'pdfjs-dist/standard_fonts/',
     wasmUrl: NODE_MODULES + 'pdfjs-dist/wasm/',
     iccUrl: NODE_MODULES + 'pdfjs-dist/iccs/',
-    isEvalSupported: false,
     enableXfa: false,
     ...more,
   });
@@ -215,6 +213,7 @@ async function drawPdf(pdfjs, task, host, rotation, bytes) {
   let closed = false;
 
   async function draw(v) {
+    if (printing) return;
     const res = atMost(v, devicePixelRatio * state.zoom);
     if (Math.abs(v.res - res) < 0.001) return line(v);
     v.fields ||= form.addTo(v).catch(console.error);
@@ -425,7 +424,7 @@ async function drawPdf(pdfjs, task, host, rotation, bytes) {
       task.destroy();
       fontTask?.destroy();
     },
-    away: () => blankFar(0),
+    away: () => { if (!printing) blankFar(0); },
     onZoom: () => near.forEach((v) => draw(v).catch(console.error)),
     beforePrint,
     afterPrint,
@@ -475,13 +474,14 @@ function colorsIn(ctx, x, y, w, h) {
   return [paper, ink].map((c) => '#' + c.toString(16).padStart(6, '0'));
 }
 
-const isLocked = (e) => e.name === 'EncryptedPDFError' || /encrypt/i.test(e.message);
+const isLocked = (e) => /encrypt/i.test(e.message);
 
 // Writes the items onto the original PDF, so its own text stays text, with its fields filled in.
 // comments: saves these instead, into a copy.
 async function savePdf(comments = null) {
   if (state.selected) stopEditing(state.selected);
-  const items = comments || state.stamps, { form } = state.view, filled = !comments && form?.changed();
+  const { data, rotation, view: { form } } = state;
+  const items = comments || state.stamps, filled = !comments && form?.changed();
   const loose = items.find((s) => s.kind === 'link' && !s.url && !s.toPage);
   if (loose) {
     await startPdfEdit('text');
@@ -490,30 +490,37 @@ async function savePdf(comments = null) {
     $('link-to').focus();
     return toast('Say where this link goes first, or delete it.', 5000);
   }
-  if (!items.length && !filled) return toast('Nothing to save yet. Add a signature or text, or fill in a field first.');
-  const target = await window.api.saveDialog(withoutExt(state.path) + (comments ? ' (comments).pdf' : items.some((s) => s.kind === 'image') && items.every((s) => ['text', 'image'].includes(s.kind) && !s.replaces) ? ' (signed).pdf' : items.length ? ' (edited).pdf' : ' (filled).pdf'), 'pdf');
+  if (!items.length && !filled && (comments || !rotation)) return toast('Nothing to save yet. Add a signature or text, or fill in a field first.');
+  const signed = items.some((s) => s.kind === 'image') && items.every((s) => ['text', 'image'].includes(s.kind) && !s.replaces);
+  const what = comments ? 'comments' : signed ? 'signed' : items.length ? 'edited' : filled ? 'filled' : 'turned';
+  const target = await askWhere(`${withoutExt(state.path)} (${what}).pdf`, 'pdf');
   if (!target) return;
+  let still;
   try {
-    const bytes = filled ? await busy(form.save(state.data)) : state.data;
-    await window.api.writeFile(target, items.length || state.rotation ? await withItems(bytes, items) : bytes);
+    still = await writeCopy(async () => {
+      const bytes = filled ? await form.save(data) : data;
+      await window.api.writeFile(target, items.length || rotation ? await withItems(bytes, items, rotation) : bytes);
+    });
   } catch (e) {
     console.error(e);
     return toast(isLocked(e)
       ? 'This PDF is locked against changes. Use Export PDF to save a copy with your items.'
-      : 'Saving failed: ' + e.message, 6000);
+      : 'Saving failed: ' + plainError(e), 6000);
   }
-  if (!comments) {
-    clearItems();
-    form?.saved();
+  if (still) {
+    if (!comments) {
+      clearItems();
+      form?.saved();
+    }
+    updateTools();
+    await openPath(target, false, 0);  // the turn is saved in the file now
   }
-  updateTools();
-  await openPath(target, false, 0);  // the turn is saved in the file now
   toast('Saved ' + baseName(target));
 }
 
 // Each item goes in at the spot it was shown, turned to match a rotated page. Text that was replaced
 // goes out first, and covered text just before its cover.
-async function withItems(bytes, items) {
+async function withItems(bytes, items, rotation) {
   const lib = await import(NODE_MODULES + 'pdf-lib/dist/pdf-lib.esm.min.js');
   const { PDFDocument, degrees } = lib;
   const doc = await PDFDocument.load(bytes, { updateMetadata: false });
@@ -551,8 +558,8 @@ async function withItems(bytes, items) {
       write.shape(to, viewport, s);
     }
   }
-  for (const p of state.rotation ? doc.getPages() : []) {
-    p.setRotation(degrees((p.getRotation().angle + state.rotation + 360) % 360));
+  for (const p of rotation ? doc.getPages() : []) {
+    p.setRotation(degrees((p.getRotation().angle + rotation + 360) % 360));
   }
   return doc.save({ updateFieldAppearances: false });
 }

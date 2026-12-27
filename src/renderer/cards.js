@@ -45,6 +45,7 @@ function leaveFolder() {
   endBrowsing();
   rememberVisit(state.path);
   showBrowsing();
+  drawComments();
 }
 
 function endBrowsing() {
@@ -188,17 +189,15 @@ function showHiddenFolders() {
   showFolder(state.path && !isLeftOut(state.path) ? fileFolder() : listDir());
 }
 
-// The box shows once it's wanted: from the menu, Ctrl+F, or by typing on a card.
 function toggleHiddenCards() {
   cards.showHidden = !cards.showHidden;
   localStorage.setItem('showHidden', cards.showHidden ? 'yes' : 'no');
-  cards.listing = null;
   drawCards();
   focusCard();
 }
 
-// Reads the folder shown as it is now: new files, empty folders, and hidden ones if wanted.
-// Only this one, since hidden ones such as node_modules can be huge.
+// Reads the folder shown as it is now: new files, empty folders, and the hidden ones, which
+// folderItems leaves out. Only this one, since hidden ones such as node_modules can be huge.
 async function readCardFolder(dir) {
   const listing = (cards.listing = { dir, dirs: [], files: [], reading: true });
   const r = await window.api.listFolder(dir).catch(() => null);
@@ -212,7 +211,7 @@ async function readCardFolder(dir) {
 // After the files changed: the same card keeps the keyboard, and the grid its place.
 function redrawCards() {
   const at = document.activeElement;
-  const title = at.closest?.('.card')?.title;
+  const title = at.closest('.card')?.title;
   const inGrid = title !== undefined || at === document.body || $('cards-path').contains(at);
   const top = $('cards-grid').scrollTop;
   const missed = !cards.items.some(isStart);
@@ -224,6 +223,7 @@ function redrawCards() {
     $('cards-grid').querySelector('[tabindex="0"]').tabIndex = -1;
     same.tabIndex = 0;
     same.focus();
+    cards.focus = Number(same.dataset.index);
   } else {
     focusCard();
   }
@@ -341,7 +341,6 @@ function showPicked() {
 
 function activateCard(i) {
   const it = cards.items[i];
-  if (!it) return;
   if (it.folder) return showFolder(it.path);
   if (it.path !== state.path) openPath(it.path);
   else leaveFolder();
@@ -351,7 +350,7 @@ function activateCard(i) {
 async function hideCardFolder(i, how) {
   const it = cards.items[i];
   if (!it?.folder) return;
-  if (it.key === null) return toast('Only folders in the sidebar can be hidden.');
+  if (!state.root || it.key === null) return toast('Only folders in the sidebar can be hidden.');
   if (it.system) return toast('Paperview always hides this folder.');
   if (it.by?.length) {
     for (const [kind, value] of it.by) await showHiddenAgain(kind, value);
@@ -419,7 +418,7 @@ function onCardsKey(e) {
 }
 
 // Previews: a picture's own pixels, or the first page of a PDF, shrunk to 320px. Made
-// as cards scroll into view, three at a time, and kept for the session.
+// as cards scroll into view, three at a time, and kept until the file changes.
 const THUMB_KINDS = new Set(['image', 'pdf']);
 const thumbCache = new Map();
 const thumbQueue = [];
@@ -438,33 +437,33 @@ function pumpThumbs() {
     const card = thumbQueue.shift();
     if (!card.isConnected) continue;
     thumbsRunning++;
+    const kept = thumbCache.get(card.thumbPath)?.url;
+    const put = (url) => {
+      if (!url || !card.isConnected) return;
+      const img = new Image();
+      img.src = url;
+      img.alt = '';
+      card.querySelector('.thumb').replaceChildren(img);
+      card.classList.add('has-thumb');
+    };
+    put(kept);
     thumbFor(card.thumbPath)
-      .then((url) => {
-        if (!url || !card.isConnected) return;
-        const img = new Image();
-        img.src = url;
-        img.alt = '';
-        card.querySelector('.thumb').replaceChildren(img);
-        card.classList.add('has-thumb');
-      })
+      .then((url) => url !== kept && put(url))
       .catch(() => {})
       .finally(() => { thumbsRunning--; pumpThumbs(); });
   }
 }
 
 async function thumbFor(path) {
-  if (thumbCache.has(path)) return thumbCache.get(path);
-  const bytes = await window.api.readPreview(path);
+  const time = await timeOf(path);
+  const kept = thumbCache.get(path);
+  if (kept?.time === time) return kept.url;
+  const bytes = await readPreview(path);
   if (!bytes) return null;
   const c = document.createElement('canvas');
   const W = 320;
   if (kindOf(path) === 'pdf') {
-    const pdfjs = await loadPdf();
-    const task = pdfjs.getDocument({
-      data: bytes, isEvalSupported: false, enableXfa: false,
-      cMapUrl: NODE_MODULES + 'pdfjs-dist/cmaps/', standardFontDataUrl: NODE_MODULES + 'pdfjs-dist/standard_fonts/',
-      wasmUrl: NODE_MODULES + 'pdfjs-dist/wasm/', iccUrl: NODE_MODULES + 'pdfjs-dist/iccs/',
-    });
+    const task = startPdf(await loadPdf(), bytes);
     try {
       const doc = await task.promise;
       const page = await doc.getPage(1);
@@ -492,10 +491,12 @@ async function thumbFor(path) {
   }
   const blob = await new Promise((r) => c.toBlob(r, 'image/webp', 0.85));
   const url = URL.createObjectURL(blob);
-  thumbCache.set(path, url);
+  if (kept) URL.revokeObjectURL(kept.url);
+  thumbCache.delete(path);
+  thumbCache.set(path, { time, url });
   // Keep the newest 600.
   if (thumbCache.size > 600) {
-    const [old, oldUrl] = thumbCache.entries().next().value;
+    const [old, { url: oldUrl }] = thumbCache.entries().next().value;
     URL.revokeObjectURL(oldUrl);
     thumbCache.delete(old);
   }
