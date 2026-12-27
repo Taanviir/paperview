@@ -16,7 +16,7 @@ An Electron app for Windows and Linux that opens people's files. Plain JavaScrip
 - Replace, don't layer: no old ways kept beside new ones. Take out what your change makes unused.
 - Scripts in `src/renderer` share one scope and load in the order `index.html` lists. No two may use the same name at the top level.
 - Ask before adding a package. Use pnpm, and commit `pnpm-lock.yaml` with it.
-- A fix or a feature comes with a test that fails without it. What people see also goes in `docs/using.md`.
+- A fix or a feature comes with a test that fails without it. What people see also goes in the guide, `docs/guide/`.
 
 ## Which system you're on
 
