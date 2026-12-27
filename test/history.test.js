@@ -49,6 +49,34 @@ const { keepHistory } = require('../src/history/store.js');
     assert.strictEqual((await kept(h, 'new/b.md')).length, 4);
     assert.deepStrictEqual(await h.versions(at('a.md')), []);
 
+    // A name that turns out the same changes nothing, and comes to an end.
+    await h.moved(at('new'), at('new'));
+    assert.strictEqual((await kept(h, 'new/b.md')).length, 4);
+
+    // An index that can't be read keeps history off, and loses nothing when it's switched on again.
+    h.flush();
+    const index = path.join(dir, 'index.json'), good = fs.readFileSync(index), all = blobs();
+    fs.rmSync(index);
+    fs.mkdirSync(index);  // reading it fails, as when another program has it
+    h = open();
+    assert.strictEqual(h.isOn(), false);
+    await assert.rejects(h.start(), /can't be read just now/);
+    fs.rmdirSync(index);
+    fs.writeFileSync(index, good);
+    await h.start();
+    await h.tidy();
+    assert.deepStrictEqual([blobs(), (await kept(h, 'new/b.md')).length], [all, 4]);
+    // A damaged one is set aside with its versions.
+    fs.writeFileSync(index, '{"cut sh');
+    h = open();
+    await h.start();
+    await h.tidy();
+    assert.deepStrictEqual([blobs(), fs.readdirSync(path.join(dir + '-damaged', 'blobs')).length], [0, all]);
+    fs.rmSync(dir, { recursive: true });
+    fs.renameSync(dir + '-damaged', dir);
+    fs.writeFileSync(index, good);
+    h = open();
+
     // One renamed to a name that had versions before keeps both.
     put('was.md', 'was one');
     await h.note(at('was.md'));
@@ -107,8 +135,9 @@ const { keepHistory } = require('../src/history/store.js');
     put('other.md', 'changed');
     assert.strictEqual((await kept(h, 'other.md')).length, 1);
 
+    fs.mkdirSync(dir + '-damaged');
     await h.stop();
-    assert.deepStrictEqual([h.isOn(), fs.existsSync(dir)], [false, false]);
+    assert.deepStrictEqual([h.isOn(), fs.existsSync(dir), fs.existsSync(dir + '-damaged')], [false, false, false]);
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }

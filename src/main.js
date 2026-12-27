@@ -675,11 +675,12 @@ ipcMain.handle('rename-file', async (_e, p, name) => {
     throw new Error(path.extname(p) ? 'Keep the ' + path.extname(p) + ' at the end.' : 'Keep the name without an extension.');
   }
   const to = path.join(path.dirname(p), name);
+  if (to === p) return p;
   await mustLeaveCopies(p, to);
   // Changing only the case finds the file itself on a Windows drive, but can name another
   // file in WSL, so there the folder's own list decides.
   const taken = to.toLowerCase() === p.toLowerCase()
-    ? to !== p && (await fs.readdir(path.dirname(p))).includes(name)
+    ? (await fs.readdir(path.dirname(p))).includes(name)
     : await fs.stat(to).catch(() => null);
   if (taken) throw new Error(`"${name}" is already there.`);
   await fs.rename(p, to);

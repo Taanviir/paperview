@@ -10,10 +10,12 @@ const DAY = 24 * 60 * 60 * 1000, GB = 1024 ** 3;
 // dir: its folder, which is there while it's on. In it, blobs holds each content once, by its
 // hash, and index.json says which files had it: path -> [{ time, seen, size, blob }], the latest last.
 // time: when it was saved. seen: when it was found, which is also what it goes by here.
+// An index that's damaged is set aside with what it was about, in a folder of its own beside this one.
 function keepHistory(dir, { now = Date.now, most = 2 * GB, days = 30 } = {}) {
-  const indexPath = path.join(dir, 'index.json'), blobPath = (blob) => path.join(dir, 'blobs', blob);
+  const damaged = dir + '-damaged', indexPath = path.join(dir, 'index.json'), blobPath = (blob) => path.join(dir, 'blobs', blob);
   let files = null, timer = null, last = 0;
-  try { files = new Map(Object.entries(JSON.parse(fs.readFileSync(indexPath, 'utf8')))); } catch {}
+  const load = () => (files = new Map(Object.entries(JSON.parse(fs.readFileSync(indexPath, 'utf8')))));
+  try { load(); } catch {}  // start() finds out why
 
   function flush() {
     clearTimeout(timer);
@@ -30,6 +32,14 @@ function keepHistory(dir, { now = Date.now, most = 2 * GB, days = 30 } = {}) {
 
   const start = () => inLine(() => {
     if (files) return;
+    // Only without an index is there nothing to lose by starting a new one.
+    try { return void load(); } catch (e) {
+      if (e.code && e.code !== 'ENOENT') throw new Error('The earlier versions can\'t be read just now. Try again in a moment.');
+      if (!e.code) {
+        fs.rmSync(damaged, { recursive: true, force: true });
+        fs.renameSync(dir, damaged);
+      }
+    }
     fs.mkdirSync(path.join(dir, 'blobs'), { recursive: true });
     files = new Map();
     flush();
@@ -37,7 +47,7 @@ function keepHistory(dir, { now = Date.now, most = 2 * GB, days = 30 } = {}) {
   const stop = () => inLine(async () => {
     clearTimeout(timer);
     timer = files = null;
-    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    for (const d of [dir, damaged]) await fs.promises.rm(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   async function add(p, bytes, time) {
@@ -88,7 +98,7 @@ function keepHistory(dir, { now = Date.now, most = 2 * GB, days = 30 } = {}) {
 
   // A file, or everything in a folder, has another path now.
   const moved = (from, to) => inLine(() => {
-    for (const [p, all] of files || []) {
+    for (const [p, all] of [...files || []]) {
       if (p !== from && !p.startsWith(from + path.sep)) continue;
       files.delete(p);
       const now = to + p.slice(from.length);
