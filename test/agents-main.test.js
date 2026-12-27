@@ -23,11 +23,11 @@ process.exitCode = 1;
     const claude = { agent: 'claude', dir: at('claude') }, pi = { agent: 'pi', dir: at('pi') };
     process.env.PAPERVIEW_AGENTS = JSON.stringify([claude, pi]);
     fs.writeFileSync(at('pi/extensions'), 'in the way');
-    const old = { on: true, places: [claude, pi], version: '1.0.0', exe: at('before', 'Paperview.exe') };
+    const old = { on: true, places: [claude, pi], version: '1.0.0', exe: process.execPath, setup: 'before' };
     fs.writeFileSync(at('data/agents/settings.json'), JSON.stringify(old));
     const { setupAgents, attachAgents } = require('../src/agents/main.js');
     setupAgents({ grantFile() {}, pressed: () => true, ask: async () => true, noteAs() {} });
-    await until(() => read('settings.json').exe === process.execPath);
+    await until(() => read('settings.json').setup !== 'before');
     assert.deepStrictEqual(read('settings.json').places, [claude, pi]);
 
     // An agent's end of the pipe.

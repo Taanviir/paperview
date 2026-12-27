@@ -251,7 +251,8 @@ async function dropEdits() {
   await edits.clear();
   tellEdits();
 }
-const own = () => ({ exe: process.execPath, version: app.getVersion() });
+// setup: changes along with what connect.js writes, which a build of the same version can.
+const own = () => ({ exe: process.execPath, version: app.getVersion(), setup: crypto.createHash('sha256').update(fs.readFileSync(path.join(__dirname, 'connect.js'))).digest('hex').slice(0, 12) });
 let connecting = null;
 function connect() {
   return (connecting = connectAgents({ ...own(), resources: process.resourcesPath }, settings().places).then((places) => write('settings.json', { may: may(), on: true, places, ...own() })));
@@ -281,9 +282,9 @@ function setupAgents(options) {
   edits = keepEdits(path.join(dir(), 'before'), { keyOf, noteAs: given.noteAs });
   if (settings().on) {
     listen();
-    // Again for each new version, whose plugin may differ, and once it's moved, as a portable copy can be.
+    // Again when the plugin may differ, and once it's moved, as a portable copy can be.
     const was = settings(), now = own();
-    if (was.version !== now.version || was.exe !== now.exe) connect();
+    if (Object.keys(now).some((k) => was[k] !== now[k])) connect();
   }
   app.on('will-quit', () => { stop(); fs.rmSync(path.join(dir(), 'before'), { recursive: true, force: true }); });
   const fromPage = (channel, fn) => ipcMain.handle(channel, (e, ...args) => {
