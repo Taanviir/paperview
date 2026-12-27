@@ -151,7 +151,7 @@ async function sheet(i) {
     if (r < s.r || r > lastRow || c < s.c || c > e.c) continue;
     const failed = result instanceof Error;
     rows[r - s.r][c - s.c] = failed ? (isFault(result) ? result.message : '=' + (formula.length > 40 ? formula.slice(0, 40) + '…' : formula))
-      : typeof result === 'number' ? XLSX.SSF.format(look.lookAt(r, c).format || 0, result)
+      : typeof result === 'number' ? XLSX.utils.format_cell({ t: 'n', v: result, z: look.lookAt(r, c).format || 0 })
       : typeof result === 'boolean' ? String(result).toUpperCase() : result ?? '0';
     kinds[r - s.r][c - s.c] = failed && isFault(result) ? 'err' : typeof result === 'number' ? 'num' : '';
     if (typeof result === 'number') nums[r - s.r][c - s.c] = result;
