@@ -2630,10 +2630,25 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         await main.until("quick.items.some((it) => it.here)");
         assert.equal(await listedNow(), 'aloud,empty one,more', 'and those of the open folder where there are none');
         await main.key('Escape');
+        for (let i = 0; i < 20; i++) fs.mkdirSync(path.join(docs, 'more', `many ${i}`));
+        await main.js(`showFolder(${JSON.stringify(path.join(docs, 'more'))})`);
+        await main.until("browsing() && cards.dir.endsWith('more')");
+        await main.key('Ctrl+o');
+        await main.until("quick.items.filter((it) => it.here).length === 21", 'many folders');
+        const under = await main.js(`(() => {
+          const rows = [...$('quick-list').children], foot = rows.at(-1), hidden = [];
+          for (quick.pick = 0; quick.pick < rows.length - 1; quick.pick++) {
+            markQuick();
+            if (rows[quick.pick].getBoundingClientRect().bottom > foot.getBoundingClientRect().top) hidden.push(quick.pick);
+          }
+          return hidden.join();
+        })()`);
+        assert.equal(under, '', 'no picked row is hidden behind the last one, which stays in view');
+        await main.key('Escape');
       } finally {
         await goTo(docs);
         await open('notes.txt');
-        for (const dir of ['more/deeper', 'empty one']) fs.rmSync(path.join(docs, dir), { recursive: true, force: true });
+        for (const dir of ['more/deeper', 'empty one', ...Array.from({ length: 20 }, (_, i) => `more/many ${i}`)]) fs.rmSync(path.join(docs, dir), { recursive: true, force: true });
       }
     },
 
