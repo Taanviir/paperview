@@ -658,6 +658,15 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         await main.js(`openPath(${JSON.stringify(path.join(dir, 'bad.zip'))})`);
         await main.until("docEl.querySelector('.pv-cannot h2')?.textContent === 'This zip file can\\'t be opened'", 'what is wrong with it');
         forgive();
+        // The copies go, though they're only to read: those of a crash at the next start, the rest on closing.
+        const { clear, clearOld } = require(path.join(app, 'src/inside/main.js'));
+        assert.throws(() => fs.writeFileSync(copy, 'x'), 'only to read');
+        await clearOld();
+        assert.deepEqual(fs.readdirSync(all), []);
+        await main.pressed("window.api.mailOpen('last.txt', new Uint8Array([1]))");
+        const began = Date.now();
+        clear();
+        assert(!fs.existsSync(all) && Date.now() - began < 500, 'at once');
       } finally {
         await cleanUp(dir, path.join(docs, 'letter.pdf'));
       }
@@ -2302,6 +2311,16 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await main.js('goHistory(-1)');
       assert.deepEqual(await main.js("[questions.splice(0).length, baseName(state.path), baseName(state.root)]"), [1, 'notes.txt', 'docs'], 'kept, the file keeps its list too');
       await main.js('state.stamps = []; answer = true');
+      // Paperview is started with the file it had open last time: that one leads back to nothing.
+      const last = { root: docs, path: path.join(docs, 'notes.txt'), folder: null };
+      await main.js(`openFirst(${JSON.stringify(last.path)}, ${JSON.stringify(last)})`);
+      await lists('notes.txt');
+      assert(await main.js("!alone.on && $('btn-back').hidden"), 'no way back to itself');
+      await main.js(`openFirst(${JSON.stringify(path.join(away, 'far.txt'))}, ${JSON.stringify(last)})`);
+      await main.until("alone.on && $('btn-back').textContent.trim() === 'Back to notes.txt'", 'another one to lead back');
+      await main.js(`localStorage.setItem('session', ${JSON.stringify(JSON.stringify(last))})`);
+      await main.click('#btn-back');
+      await lists('notes.txt');
     },
 
     'the panel in the top bar says what is open, leads to its folder, and searches': async () => {

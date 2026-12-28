@@ -61,11 +61,26 @@ const mark = (p, text) => (text && process.platform === 'win32' ? fs.promises.wr
 const onlyToRead = (p) => fs.promises.chmod(p, 0o444);
 const INTERNET = '[ZoneTransfer]\r\nZoneId=3\r\n';
 
-const clear = () => fs.rmSync(root(), { recursive: true, force: true, maxRetries: 3 });
+// Windows doesn't delete a file that's only to read, and Node waits a second before it says so.
+function letGo(dir) {
+  for (const name of fs.readdirSync(dir, { recursive: true })) fs.chmodSync(path.join(dir, name), 0o700);
+}
+function clear() {
+  letGo(root());
+  fs.rmSync(root(), { recursive: true, force: true, maxRetries: 3 });
+}
+// What a crash left. The window doesn't wait for it, so copies made meanwhile stay.
+async function clearOld() {
+  for (const name of await fs.promises.readdir(root()).catch(() => [])) {
+    const old = path.join(root(), name);
+    try { letGo(old); } catch {}  // a file by itself
+    await fs.promises.rm(old, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+  }
+}
 
 // pressed(): whether the user just clicked or pressed a key. A page can't have files made without.
 function setupInside({ mustAllow, pressed }) {
-  try { clear(); } catch {}  // what a crash left
+  clearOld();
   app.on('will-quit', () => { try { clear(); } catch {} });
   const lists = new Map();  // the last few zips: path -> what's in them
   async function contents(p) {
@@ -100,4 +115,4 @@ function setupInside({ mustAllow, pressed }) {
   return { contents };
 }
 
-module.exports = { setupInside, isInside, leadsInside, holdsCopies };
+module.exports = { setupInside, clear, clearOld, isInside, leadsInside, holdsCopies };
