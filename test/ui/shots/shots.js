@@ -25,7 +25,7 @@ const lake = `(g, w, h, t) => {
 module.exports = ({ main, wait, docs }) => ({
   pictures: async () => {
     const { BrowserWindow, nativeTheme } = require('electron');
-    const out = path.join(docs, '..', 'shots');
+    const out = path.join(docs, '..', '..', 'shots');
     fs.mkdirSync(out);
     fs.mkdirSync(path.join(docs, 'Photos'));
     const bytes = (b64) => Buffer.from(b64, 'base64');

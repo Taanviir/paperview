@@ -17,7 +17,7 @@ import { makeTrip } from './shots/trip.mjs';
 
 const require = createRequire(import.meta.url);
 const shots = process.argv[2] === '--shots';
-const DOCS = shots ? 'Weekend trip' : 'docs';
+const DOCS = shots ? 'Documents/Weekend trip' : 'docs';
 const here = import.meta.dirname;
 const root = path.join(here, '..', '..');
 if (!process.env.WSL_DISTRO_NAME) {

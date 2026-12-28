@@ -35,6 +35,7 @@ There's no Quick look or agents on Linux. [How to install it](docs/installing.md
 - Works with agents such as Claude Code: they show you files, and see what you selected, with comments right on the lines, words or cells they're about.
 - Makes spreadsheets easy to read: click a value for only the rows with it, a row's number to read it like a page, or a total to see where it comes from.
 - Compares two versions of a file side by side, with the changed words marked.
+- Shows two files side by side, of any two kinds.
 - Shows what changed in a Git folder since the last commit, each file beside what it was.
 - Highlights text and adds notes on PDFs, saved so other PDF readers show them too.
 - Edits PDFs: change their text or add some in any language, find and replace, add pictures, shapes, drawings, links and form fields, and white parts out. Everything happens on your computer.
