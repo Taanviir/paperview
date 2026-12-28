@@ -98,8 +98,9 @@ function syncEditor() {
   const covered = document.querySelector('dialog[open], .menu:not([hidden])');
   document.body.classList.toggle('previewing', on && previewable() && $('work').clientWidth >= 720);
   $('editor-slot').hidden = !on;
-  $('btn-edit').textContent = on ? 'Done' : 'Edit';
-  $('btn-edit').title = on ? 'Back to reading (Ctrl+E)' : 'Edit this file (Ctrl+E)';
+  $('btn-edit').firstElementChild.innerHTML = icon(on ? 'check' : 'edit');
+  $('btn-edit').lastElementChild.textContent = on ? 'Done' : 'Edit';
+  $('btn-edit').title = on ? 'Back to reading (Ctrl+E)' : state.kind === 'pdf' ? 'Change its text, sign it, or add to it (Ctrl+E)' : 'Edit this file (Ctrl+E)';
   updateTools();
   placeEditor();
   syncWeb(Boolean(covered));
@@ -121,7 +122,9 @@ function placeEditor() {
 new ResizeObserver(() => { syncEditor(); }).observe($('work'));
 new ResizeObserver(placeEditor).observe($('editor-slot'));
 new MutationObserver((changes) => {
-  if (changes.some((c) => c.target.matches('dialog, .menu'))) syncEditor();
+  if (!changes.some((c) => c.target.matches('dialog, .menu'))) return;
+  syncEditor();
+  syncBeside();
 }).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open', 'hidden'] });
 
 // The keyboard goes back to the editor after a shortcut or a dialog, but not once the user

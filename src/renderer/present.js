@@ -1,5 +1,5 @@
 // Present mode (Shift+F5), turning pictures and PDFs (Ctrl+R), and printing
-// (Ctrl+Shift+P).
+// (Ctrl+P).
 
 // ---------- present ----------
 
@@ -17,6 +17,7 @@ async function present() {
   state.presenting = true;
   document.body.classList.add('presenting');
   updateTools();
+  syncBeside();
   closeFind();
   stopReading();
   fillScreen();
@@ -40,6 +41,7 @@ function endPresent() {
   state.presenting = false;
   document.body.classList.remove('presenting');
   updateTools();
+  syncBeside();
   fillScreen();
   const page = visiblePage();
   fit();
@@ -98,6 +100,8 @@ async function rotate(delta) {
   fit();
   if (at > 0) goToPage(at + 1);
 }
+
+$('btn-turn').onclick = () => rotate(90);
 
 // ---------- printing ----------
 

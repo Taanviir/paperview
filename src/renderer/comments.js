@@ -1,4 +1,4 @@
-// Agents' comments on a file, and the reviews they ask for. How they show is up
+// Agents' comments on a file, and the files they show. How they show is up
 // to remarks.js. They live in Paperview (src/agents/main.js), never in the file. What agents write shows as text only.
 
 // The agents' marks, from Simple Icons (CC0) and Lobe Icons (MIT), whose owners they belong to. An
@@ -52,10 +52,9 @@ async function drawComments() {
   return drawRemarks(all, stale);
 }
 
-// The button that shows and hides the panel, with how many comments the open file has.
 function showCount(n) {
-  $('btn-notes').hidden = !n;
-  $('btn-notes').lastElementChild.textContent = n;
+  remarks.count = n;
+  updateTools();
 }
 
 // What an agent opened a file for: its comment, or a place in it.
@@ -89,12 +88,21 @@ const MAX_SELECTED = 20000;
 window.api.onAgentAsks(async (id, what) => {
   const reply = (value) => window.api.agentAnswer(id, value);
   if (what.show) {
-    if (inTheMiddle()) {
-      offerFile(what);
+    const s = showOf(what);
+    if (what.ask || inTheMiddle()) {
+      addShow(s);
+      toast(`${what.by.name} has ${s.files.length === 1 ? 'a file' : `${s.files.length} files`} to show you.`, 4000);
       return reply(false);
     }
-    if (await openAny(what.show) === false) return reply('failed');
-    await goToShown(what);
+    const was = state.path, folder = browsing() && cards.dir;
+    if (await openShown(s, what.show) === false) return reply('failed');
+    if (!what.files && state.view?.broken) {
+      // Not worth what the user was looking at.
+      was ? await openPath(was) : closeFile();
+      if (folder) showFolder(folder, { focus: false });
+      return reply('failed');
+    }
+    if (what.files) { addShow(s, false); showPanel(true); }
     return reply(true);
   }
   if (what.check) {
@@ -120,115 +128,73 @@ window.api.onAgentAsks(async (id, what) => {
   reply(seen);
 });
 
-// ---------- the bar: a review, or a file an agent would like to show ----------
+// ---------- what agents show ----------
 
-// now: { id, by, message, files, more } once the user looks at it. asked: the same, before that.
-// With changes, [{ path, kind }], it's what an agent changed while it worked, and asks nothing.
-const review = { now: null, asked: null, repos: [], root: '', folded: new Set(), seen: new Set() };
-const underReview = (path) => Boolean(review.now?.files.includes(path));
-
-// What floats at the top of the file goes under the bar.
-new ResizeObserver(() => document.body.style.setProperty('--agent-bar', $('agent-bar').offsetHeight + 'px')).observe($('agent-bar'));
-
-function drawBar(by, text, ...buttons) {
-  const bar = $('agent-bar');
-  bar.hidden = !by;
-  if (!by) return;
-  const says = document.createElement('p');
-  says.append(Object.assign(document.createElement('b'), { textContent: by.name }), ' ');
-  withCode(says, text);
-  says.title = text;
-  bar.replaceChildren(agentMark(by), says, ...buttons.map(([label, run, look = '']) => Object.assign(document.createElement('button'), { type: 'button', textContent: label, className: look, onclick: run })));
+// In the panel, the last one first, each until it's closed there: { id, by, message, files, looked, place, comment }.
+// looked: the ones opened from it. fresh: whether something came that the user hasn't seen.
+const shows = { list: [], fresh: false, count: 0 };
+const MAX_SHOWS = 8;
+const showOf = ({ show, files, by, message, place, comment }) => ({ id: ++shows.count, by, message: files ? message : '', files: files || [show], looked: new Set(), place, comment });
+function addShow(s, fresh = !panel.shown) {
+  shows.list = [s, ...shows.list].slice(0, MAX_SHOWS);
+  shows.fresh ||= fresh;
+  drawPanel();
+  updateTools();
+}
+function endShow(s) {
+  shows.list = shows.list.filter((x) => x !== s);
+  drawPanel();
+  updateTools();
 }
 
-function offerFile({ show, by, ...what }) {
-  drawBar(by, `would like to show you ${baseName(show)}.`, ['Show', async () => { drawReview(); await openAny(show); goToShown({ show, ...what }); }, 'primary'], ['Not now', () => drawReview()]);
+// Opens one of its files, beside what it was at the last commit if it changed since. Resolves with false if it can't.
+async function openShown(s, path) {
+  const root = s.files.length > 1 || s.message ? await window.api.gitRoot(dirName(path)).catch(() => null) : null;
+  if (root) await askRepo(root, true);
+  if (kindOfChange(path) === 'edited' && !changesListed()) changes.flip = path;
+  if (await openAny(path) === false) return false;
+  s.looked.add(path);
+  if (s.place || s.comment) await goToShown({ show: path, place: s.place, comment: s.comment });
+  drawPanel();
+  return true;
 }
 
-function drawReview() {
-  const r = review.now || review.asked;
-  if (!r) return drawBar(null);
-  const more = r.more ? ` (${r.more} more waiting)` : '';
-  if (r.changes) {
-    const close = ['Close', () => answerReview('closed')];
-    return drawBar(r.by, r.message + more, ...(review.now ? [...undoButtons(r), close] : [['Show changes', startReview, 'primary'], close]));
-  }
-  if (!review.now) {
-    return drawBar(r.by, (r.message || 'would like a review.') + more, [r.files.length === 1 ? 'Review 1 file' : `Review ${r.files.length} files`, startReview, 'primary'], ['Not now', () => answerReview('closed')]);
-  }
-  drawBar(r.by, r.message + more, ['Send back', () => answerReview('back')], ['Looks good', () => answerReview('good'), 'primary'], ['Close', () => answerReview('closed')]);
+function showCard(s) {
+  const card = document.createElement('article'), head = document.createElement('header'), files = document.createElement('ul');
+  const close = Object.assign(document.createElement('button'), { type: 'button', className: 'icon', title: 'Close', innerHTML: icon('close'), onclick: () => endShow(s) });
+  close.setAttribute('aria-label', 'Close');
+  card.className = 'show';
+  head.append(agentMark(s.by), Object.assign(document.createElement('b'), { textContent: s.by.name }), close);
+  card.append(head);
+  if (s.message) card.append(withCode(document.createElement('p'), s.message));
+  files.append(...s.files.map((path) => {
+    const li = document.createElement('li'), b = Object.assign(document.createElement('button'), { type: 'button', title: path });
+    b.innerHTML = `${icon(iconOf(path), 'kind')}<span></span>${s.looked.has(path) ? icon('check', 'looked') : ''}`;
+    b.children[1].textContent = baseName(path);
+    if (path === state.path && !browsing()) b.setAttribute('aria-current', true);
+    b.onclick = () => (inTheMiddle() && showing() !== 'comparison' ? toast('Finish what you\'re doing first.', 4000) : openShown(s, path));
+    li.append(b);
+    return li;
+  }));
+  card.append(files);
+  return card;
 }
 
-// For the open file, and for all of them.
-function undoButtons({ changes: made }) {
-  const all = made.filter((f) => !f.stuck), open = all.find((f) => f.path === state.path), done = all.every((f) => f.undone);
-  const says = (undone) => (undone ? 'Redo' : 'Undo');
-  if (all.length < 2) return all.map((f) => [says(f.undone), () => undoFiles([f])]);
-  return [...(open ? [[says(open.undone), () => undoFiles([open])]] : []), [`${says(done)} all`, () => undoFiles(all.filter((f) => Boolean(f.undone) === done))]];
-}
-async function undoFiles(files) {
-  if (editActive() || notSaved()) return toast('Finish what you\'re doing with this file first.', 4000);
-  const r = review.now, results = await busy(window.api.reviewUndo(r.id, files.map((f) => f.path)));
-  if (r !== review.now) return;
-  for (const { path, undone } of results) r.changes.find((f) => f.path === path).undone = undone;
-  markAll();
-  renderList();
-  drawReview();
-  const wrong = results.find((x) => x.error), here = r.changes.find((f) => f.path === state.path);
-  if (here && files.includes(here) && !results.find((x) => x.path === here.path).error) here.kind === (here.undone ? 'new' : 'deleted') ? closeFile() : await openPath(state.path, true);
-  if (wrong) toast(wrong.error, 6000);
-}
+// ---------- the line under the tools ----------
 
-window.api.onAgentReview((r) => {
-  if (r && r.id === (review.now || review.asked)?.id) Object.assign(review.now || review.asked, { more: r.more });
-  else {
-    const was = review.now;
-    Object.assign(review, { now: null, asked: r, repos: [], seen: new Set() });
-    if (was) endReviewing(was);
-  }
-  drawReview();
-});
+// What floats at the top of the file goes under it.
+new ResizeObserver(() => document.body.style.setProperty('--file-bar', $('file-bar').offsetHeight + 'px')).observe($('file-bar'));
 
-async function startReview() {
-  if (inTheMiddle() && showing() !== 'comparison') return toast('Finish what you\'re doing first, then start the review.');
-  if (changes.root) await showChanges(false);
-  const { files, changes: made } = review.asked;
-  let root = trimSep(dirName(files[0]));
-  // The folder they have in common, or '' for a drive and WSL, which have none.
-  while (root && !files.every((f) => isInside(f, root))) root = root.includes('\\', 2) ? root.slice(0, root.lastIndexOf('\\')) : '';
-  Object.assign(review, { now: review.asked, asked: null, root, folded: new Set(), seen: new Set() });
-  if (made) {
-    window.api.reviewSeen(review.now.id);
-    markAll();
-  } else await followReview(files);
-  if (!sidebarShown() && files.length > 1) setSidebar(true);
-  renderList();
-  drawReview();
-  await openPath(files[0], state.path === files[0]);  // the one the agent named first
-}
-// Git is asked about the files' repositories, so what changed in them shows.
-async function followReview(files) {
-  const roots = await Promise.all([...new Set(files.map(dirName))].slice(0, 50).map((dir) => window.api.gitRoot(dir).catch(() => null)));
-  review.repos = [...new Set(roots)].filter(Boolean);
-  await Promise.all(review.repos.map((root) => askRepo(root, true)));
-}
-
-async function endReviewing(was) {
-  const gone = isDeleted(state.path);
-  markAll();
-  renderList();
-  if (!was.files.includes(state.path)) return;
-  if (gone && !isDeleted(state.path)) closeFile();
-  else if ((state.view?.changes || compare?.before) && !changesListed()) await openPath(state.path, true);
-}
-function answerReview(verdict) {
-  const r = review.now || review.asked;
-  window.api.reviewAnswer(r.id, verdict);
-  if (verdict !== 'closed') toast(verdict === 'good' ? `${r.by.name} knows it looks good.` : `Sent back to ${r.by.name}.`);
-}
-
-// A file's row in a review: a tick once it's been looked at.
-function reviewSign(path) {
-  if (!underReview(path) || !review.seen.has(path)) return null;
-  return Object.assign(document.createElement('span'), { className: 'review-sign', title: 'Looked at', innerHTML: icon('check') });
+// Says what the file is beside: another one, a version, or what Git has. Its × ends that.
+const ownCompare = () => showing() === 'comparison' && !compare.before;
+const gitDiff = () => showing() === 'changes' || (showing() === 'comparison' && compare.before);
+function drawTheBar() {
+  const own = ownCompare(), version = own && compare.version !== undefined, git = gitDiff();
+  $('compare-bar').hidden = !changesHere();
+  $('history-tools').hidden = !version;
+  sayChange();
+  $('file-bar').classList.toggle('says', own || git);
+  $('bar-says').textContent = version ? 'Compared with the version from' : own ? `Compared with ${baseName(compare.path)}` : git ? (isDeleted(state.path) ? 'Deleted since the last commit' : 'Changed since the last commit') : '';
+  $('bar-close').hidden = !own && (!git || isDeleted(state.path));
+  $('bar-close').onclick = own ? closeCompare : $('btn-diff').onclick;
 }

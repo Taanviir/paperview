@@ -2,21 +2,20 @@
 
 // ---------- wiring ----------
 
-for (const id of ['btn-open', 'btn-open-too', 'btn-open-empty']) $(id).onclick = openPicker;
+$('btn-open-empty').onclick = openPicker;
 $('doc-list').addEventListener('keydown', onTreeKey);
 // The list, and the folders kept at the top of it.
 const rowAt = (e) => { const li = e.target.closest('.side-list li'); return li ? Number(li.dataset.index) : -1; };
 $('side-list').addEventListener('click', (e) => {
   const i = rowAt(e), r = tree.rows[i];
   if (!r) return;
-  if (e.target.closest('.hide')) hideFolder('path', r);
-  else if (e.target.closest('.chev')) foldRow(i);
+  if (e.target.closest('.chev')) foldRow(i);
   else if (e.target.closest('#side-parents')) goToParent(i);
   else clickRow(i, e);
 });
 $('side-list').addEventListener('dblclick', (e) => {
   const i = rowAt(e);
-  if (tree.rows[i]?.folder && !e.target.closest('.chev, .hide, #side-parents') && !e.ctrlKey && !e.shiftKey) activateRow(i);
+  if (tree.rows[i]?.folder && !e.target.closest('.chev, #side-parents') && !e.ctrlKey && !e.shiftKey) activateRow(i);
 });
 $('side-list').addEventListener('contextmenu', (e) => {
   const i = rowAt(e);
@@ -28,30 +27,32 @@ $('side-list').addEventListener('contextmenu', (e) => {
 $('side-list').addEventListener('dragstart', dragOut);
 $('cards-grid').addEventListener('dragstart', dragOut);
 document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.menu, [aria-haspopup]')) closeMenu(); });
-$('btn-browse').onclick = () => showFolder(listDir());
 // The folder the list is of, and those in the path over the cards, have a menu too.
 const placeMenu = (e, dir) => {
   if (!dir) return;
   e.preventDefault();
   showFolderMenu({ folder: true, place: true, key: null, path: dir, name: baseName(trimSep(dir)) || dir }, e.target, e.clientX, e.clientY);
 };
-$('btn-side').addEventListener('contextmenu', (e) => placeMenu(e, listDir()));
-$('cards-path').addEventListener('contextmenu', (e) => placeMenu(e, e.target.closest('[data-folder]')?.dataset.folder));
+$('bar-panel').addEventListener('contextmenu', (e) => {
+  const dir = e.target.closest('[data-folder]')?.dataset.folder || (browsing() && cards.dir);
+  if (dir || !state.path) return placeMenu(e, dir);
+  e.preventDefault();
+  showFileMenu(state.path, $('btn-search'), e.clientX, e.clientY);
+});
 $('cards-list').onclick = listThisFolder;
 $('cards-new').onclick = askNewFolder;
-$('cards-up').onclick = goUp;
-$('btn-search').onclick = $('cards-find').onclick = openQuick;
+$('cards-find').onclick = openQuick;
+$('btn-search').onclick = search;
 $('doc-list').addEventListener('pointerover', (e) => pointAt(tree.rows[e.target.closest('[role=treeitem]')?.dataset.index]?.path));
 for (const type of ['pointerover', 'focusin']) $('cards-grid').addEventListener(type, (e) => { const it = cards.items[e.target.closest('.card')?.dataset.index]; pointAt(it?.folder ? null : it?.path); });
 $('cards-hidden').onclick = toggleHiddenCards;
-for (const id of ['folder-view', 'cards-head']) $(id).addEventListener('keydown', onCardsKey);
+for (const id of ['folder-view', 'cards-path']) $(id).addEventListener('keydown', onCardsKey);
 $('cards-grid').addEventListener('click', (e) => {
   const card = e.target.closest('.card');
   // The second half of a double-click would land on a card in the folder just opened.
   if (!card) return pickCards([]);
   if (e.detail > 1) return;
   const i = Number(card.dataset.index);
-  if (e.target.closest('.hide')) return hideCardFolder(i, 'path');
   if (e.ctrlKey || e.metaKey) return togglePick(i);
   if (e.shiftKey) return pickTo(i);
   activateCard(i);
@@ -84,7 +85,7 @@ $('btn-smaller').onclick = () => zoomBy(-0.1);
 $('btn-larger').onclick = () => zoomBy(0.1);
 $('btn-fit').onclick = () => (webShown() ? zoomWeb(1) : state.fit ? zoomTo(1) : fit());
 $('btn-sidebar').onclick = () => setSidebar(!sidebarShown());
-$('btn-keys').onclick = () => $('keys-dialog').showModal();
+$('btn-keys').onclick = () => { $('settings-dialog').close(); showKeys(); };
 
 viewer.addEventListener('pointerdown', (e) => {
   if (!e.target.closest('.stamp')) select(null);
@@ -100,10 +101,9 @@ viewer.addEventListener('wheel', (e) => {
 function onBrowseKey(e, mod, k) {
   if (e.key === 'Escape') cards.picked.size ? pickCards([]) : leaveFolder();
   else if (mod && !e.shiftKey && k === 'v') paste();
-  else if (mod && e.altKey && k === 'h') toggleHiddenCards();
   else if (mod && !e.shiftKey && k === 'w') leaveFolder();
   else if (mod && !e.shiftKey && k === 'f') openQuick();
-  else if (mod) return !(/^(o|b|h|tab|\/|,)$/.test(k) || (e.shiftKey ? /^[fn]$/.test(k) : /^[gp]$/.test(k)));
+  else if (mod) return !(/^(o|b|tab|\/|,)$/.test(k) || (e.shiftKey ? /^[fn]$/ : /^g$/).test(k));
   else return !(e.altKey || (!e.shiftKey && ['F1', 'F5', 'F11'].includes(e.key)));
   e.preventDefault();
   return true;
@@ -131,9 +131,9 @@ document.addEventListener('keydown', (e) => {
   if (onPdfEditKey(e, mod, k)) return;
   if (mod && e.shiftKey && k === 'n') { e.preventDefault(); askNewFolder(); }
   else if (mod && e.shiftKey && k === 'o') { e.preventDefault(); listThisFolder(); }
-  else if (mod && k === 'o') { e.preventDefault(); openPicker(); }
+  else if (mod && k === 'o') { e.preventDefault(); search(); }
   else if (mod && k === 'd') { e.preventDefault(); pickCompare(); }
-  else if (e.key === 'F7' && compare) { e.preventDefault(); stepChange(e.shiftKey ? -1 : 1); }
+  else if (e.key === 'F7' && (compare || state.view?.changes)) { e.preventDefault(); stepChange(e.shiftKey ? -1 : 1); }
   else if (e.key === 'Escape' && compare && !state.selected && !findOpen()) closeCompare();
   else if (mod && (e.key === 'PageDown' || e.key === 'PageUp') && !$('sheet-bar').hidden) { e.preventDefault(); stepSheet(e.key === 'PageDown' ? 1 : -1); }
   else if (mod && k === 'w') { e.preventDefault(); closeOpenFile(); }
@@ -141,27 +141,24 @@ document.addEventListener('keydown', (e) => {
   else if (mod && k === 'b') { e.preventDefault(); setSidebar(!sidebarShown()); }
   else if (mod && e.shiftKey && k === 'g') { e.preventDefault(); askPage(); }
   else if (mod && k === 'g') { e.preventDefault(); toggleFolder(); }
-  else if (mod && !e.shiftKey && k === 'p') { e.preventDefault(); openQuick(); }
   else if (e.altKey && !mod && k === 'z' && state.view?.code) { e.preventDefault(); toggleCodeWrap(); }
-  else if (e.altKey && e.key === 'ArrowUp') { e.preventDefault(); goUp(); }
-  else if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); goHistory(e.key === 'ArrowLeft' ? -1 : 1); }
-  else if (mod && e.altKey && k === 'h') { e.preventDefault(); showHiddenFolders(); }
-  else if (mod && k === 'h') {
+  else if (e.altKey && !mod && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
     e.preventDefault();
-    const r = $('doc-list').contains(document.activeElement) ? tree.rows[tree.focus] : null;
-    if (!r?.folder) toast('Select a folder, then press Ctrl+H.');
-    else if (canHideRows()) hideFolder(e.shiftKey ? 'name' : 'path', r);
+    // In a folder up is the one it's in, and from a file in a zip or an email it's that.
+    if (!browsing() && !cameFrom.has(state.path)) stepFile(e.key === 'ArrowUp' ? -1 : 1, e.repeat);
+    else if (e.key === 'ArrowUp') goUp();
   }
+  else if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); goHistory(e.key === 'ArrowLeft' ? -1 : 1); }
   else if (mod && e.shiftKey && k === 'f') { e.preventDefault(); openQuick(); }
   else if (mod && k === 'f') { e.preventDefault(); openFind(); }
   else if (e.key === 'F3') { e.preventDefault(); findOpen() ? stepFind(e.shiftKey ? -1 : 1) : openFind(); }
   else if (e.key === 'F5' && e.shiftKey) { e.preventDefault(); present(); }
   else if (e.key === 'F5') { e.preventDefault(); rereadFolder(); }
   else if (mod && !e.shiftKey && !e.altKey && k === 'c' && state.kind === 'image' && !editing && !state.selected && getSelection().isCollapsed) { e.preventDefault(); fileAction('copy-image', state.path); }
-  else if (mod && k === 'i') { e.preventDefault(); setInfo(!infoShown()); }
+  else if (mod && k === 'i') { e.preventDefault(); setInfo(!infoShown(), true); }
   else if (mod && k === 'r') { e.preventDefault(); rotate(e.shiftKey ? -90 : 90); }
-  else if (mod && e.shiftKey && k === 'p') { e.preventDefault(); printDoc(); }
-  else if (e.key === 'F1' || (mod && e.key === '/')) { e.preventDefault(); $('keys-dialog').showModal(); }
+  else if (mod && k === 'p') { e.preventDefault(); if (!e.shiftKey) printDoc(); }
+  else if (e.key === 'F1' || (mod && e.key === '/')) { e.preventDefault(); showKeys(); }
   else if (e.key === 'F11') {
     e.preventDefault();
     if (document.fullscreenElement) document.exitFullscreen();
@@ -169,23 +166,30 @@ document.addEventListener('keydown', (e) => {
   }
   else if (mod && e.key === '1') { e.preventDefault(); webShown() ? zoomWeb(1) : zoomTo(1); }
   else if (mod && e.shiftKey && k === 'v') { e.preventDefault(); toggleCode(); }
-  else if (mod && k === 's') { e.preventDefault(); save(); }
+  else if (mod && k === 's') { e.preventDefault(); e.shiftKey ? exportPdf() : save(); }
   else if (mod && e.key === ',') { e.preventDefault(); showSettings(); }
-  else if (mod && k === 'e') { e.preventDefault(); editActive() || canEdit() ? toggleEdit() : state.kind === 'pdf' ? togglePdfEdit() : exportPdf(); }
+  else if (mod && k === 'e') {
+    e.preventDefault();
+    if (e.shiftKey) state.path && fileAction('show', state.path);
+    else if (editActive() || canEdit()) toggleEdit();
+    else if (state.kind === 'pdf') togglePdfEdit();
+    else if (state.path) toast('Only PDFs and text can be edited. Ctrl+Shift+S exports a PDF.');
+  }
   else if (mod && (e.key === '=' || e.key === '+')) { e.preventDefault(); zoomBy(0.1); }
   else if (mod && e.key === '-') { e.preventDefault(); zoomBy(-0.1); }
   else if (mod && e.key === '0') { e.preventDefault(); editActive() ? window.api.editDo('zoom', 0) : webShown() ? zoomWeb(1) : fit(); }
   else if (e.key === 'Escape' && state.selected) select(null);
+  else if (e.key === 'Escape' && marking()) { e.preventDefault(); showMarkBar(false); }
   else if (e.key === 'Escape' && panel.shown) { e.preventDefault(); showPanel(false, true); }
   else if ((e.key === 'Delete' || e.key === 'Backspace') && state.selected && !editing) removeStamp(state.selected);
   else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !mod && !e.altKey && !editing && !state.selected) {
     e.preventDefault();
     const way = e.key === 'ArrowLeft' ? -1 : 1;
-    // A page wider than the window scrolls, and stops at its edge: going on to the next file
-    // from there would take the user away while they hold the key down. At once, since a press
-    // cuts short the smooth scrolling of the one before it.
+    // They act on what's in view, and stop at its edge or its last page: only among pictures do they go to
+    // another file. At once, since a press cuts short the smooth scrolling of the one before it.
     if (viewer.scrollWidth > viewer.clientWidth + 1) viewer.scrollLeft += way * 80;
-    else stepFile(way, e.repeat);
+    else if (state.kind === 'image') stepFile(way, e.repeat);
+    else stepPage(way);
   }
 });
 document.addEventListener('keyup', (e) => { if (e.key.startsWith('Arrow')) openFollowed(); });
@@ -210,13 +214,14 @@ window.addEventListener('beforeunload', (e) => {
   if (notSaved() && !updating) e.preventDefault();
 });
 
-// Paperview reopens where it was closed: the folder and the open file,
+// Paperview reopens where it was closed, or where it was before a file that was open alone: the folder and the open file,
 // which goes back to its own place. Closing to update it costs a second, not your place.
 function saveSession() {
   if (!$('setup').hidden) return;  // closed partway through the first start: it asks again
+  if (alone.from?.session) return;  // it's still what to go back to
   savePlace();
   keepFolds();
-  localStorage.setItem('session', JSON.stringify({ root: state.root, path: cameFrom.get(state.path) || state.path, folder: browsing() ? cards.dir : null }));
+  localStorage.setItem('session', JSON.stringify({ root: state.root, ...(alone.on ? { path: null, folder: null, ...alone.from } : { path: cameFrom.get(state.path) || state.path, folder: browsing() ? cards.dir : null }) }));
 }
 
 // Without its file if that may be what stopped the page; returns the name of the one left out.
@@ -235,7 +240,7 @@ async function restoreSession(withFile = true) {
   return left;
 }
 
-window.api.onOpenPath(async (p, line) => { await openAny(p); if (line) goToLine(p, line); });
+window.api.onOpenPath(async (p, line, outside) => { await openAny(p, outside); if (line) goToLine(p, line); });
 window.api.onFileChanged(onFileChanged);
 setDocLoaded(false);
 // A file or folder Paperview was started with wins over the last session.
@@ -249,8 +254,10 @@ async function start() {
   }
   const p = await window.api.initialFile();
   const line = p && await window.api.initialLine();
-  await (p ? openAny(p).then(() => line && goToLine(p, line)) : firstStart().then(() => restoreSession()));
+  const session = stored('session');
+  await (p ? (await window.api.isFolder(p) ? openFolder(p) : openAndList(p, true, session?.root ? { path: session.path, folder: session.folder, session } : null)).then(() => line && goToLine(p, line)) : firstStart().then(() => restoreSession()));
   return '';
 }
+window.api.getPins().then((list) => { pins.list = list; renderList(); });
 if (!window.api.looking) start().then(recoverEdits);
 window.api.onProblem((text) => toast(text || 'Something went wrong. If Paperview acts up, close it and open it again.', 7000));

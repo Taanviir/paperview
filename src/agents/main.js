@@ -1,5 +1,5 @@
 // Agents that work with Paperview, main-process side: a pipe that takes them while the user has
-// it switched on, the comments, and the reviews they ask for. An agent can show and ask. Nothing
+// it switched on, and the comments. An agent can show and point things out. Nothing
 // here changes a file. mcp.js is the other end of the pipe.
 const { app, ipcMain, nativeImage } = require('electron');
 const crypto = require('crypto');
@@ -8,7 +8,6 @@ const net = require('net');
 const path = require('path');
 const readline = require('readline');
 const { connectAgents, disconnectAgents } = require('./connect.js');
-const { keepTurns } = require('./turns.js');
 
 const dir = () => path.join(app.getPath('userData'), 'agents');
 const read = (name, fallback) => { try { return JSON.parse(fs.readFileSync(path.join(dir(), name), 'utf8')); } catch { return fallback; } };
@@ -28,15 +27,9 @@ function whoIs(client) {
 }
 
 const MAX_COMMENTS = 2000, MAX_TEXT = 4000;
-// Shorter than the minute some agents give an answer. Claude Code takes word of
-// progress, so it waits as long as the user does.
-const PATIENCE = 50 * 1000;
 
-let win = null, server = null, turns = null, given = {};
-let comments = [];  // { id, path, by: { key, name }, text, anchor, review }
-// The first is the one that shows: { id, by, message, files, agent, waiting }, or what an agent
-// changed while it worked: { id, by, message, files, changes, seen }.
-const reviews = [];
+let win = null, server = null, given = {};
+let comments = [];  // { id, path, by: { key, name }, text, anchor }
 let asked = 0;
 const answers = new Map();
 
@@ -83,17 +76,18 @@ function takeBack(list) {
 // The page can tell when a comment's words aren't in the file it has open. Those are taken back,
 // and the agent is told, so it can quote them right.
 async function takeBackLost(made) {
+  if (!made.length) return [];
   const { lost = [] } = await askPage({ check: made.map((c) => c.id) }).catch(() => ({}));
   const gone = made.filter((c) => lost.includes(c.id));
   takeBack(gone);
   return gone.map(({ anchor: { words, until, cell, sheet, page, line } }) => (words ? { words: [words, until].filter(Boolean).join(' … ') } : { place: cell || sheet || (page ? `page ${page}` : `line ${line}`) }));
 }
 
-function add(by, list, review = null) {
+function add(by, list) {
   const made = list.map(({ path: p, text, ...where }) => {
     if (typeof text !== 'string' || !text.trim()) throw new Error('A comment has no text.');
     // Where it belongs is worked out by the page, which has the text.
-    return { id: crypto.randomUUID(), path: p, by, text: text.trim().slice(0, MAX_TEXT), anchor: placeFrom(where), review };
+    return { id: crypto.randomUUID(), path: p, by, text: text.trim().slice(0, MAX_TEXT), anchor: placeFrom(where) };
   });
   comments.push(...made);
   keep();
@@ -134,46 +128,17 @@ function calls(by, flash = true) {
   if (flash) win.flashFrame(true);
 }
 
-// ---------- reviews ----------
-
-const showReview = () => {
-  const [r] = reviews;
-  tell('agent-review', r ? { id: r.id, by: r.by, message: r.message, files: r.files, changes: r.changes?.files, more: reviews.length - 1 } : null);
-};
-function endReview(r, verdict) {
-  const i = reviews.indexOf(r);
-  if (i < 0) return;
-  reviews.splice(i, 1);
-  if (r.changes) {
-    r.changes.turn.seen = true;
-    turns.letGo(r.changes);
-  } else if (r.waiting) r.waiting({ verdict });
-  else r.agent.unread = { verdict };  // told when it asks again
-  showReview();
-}
-// Resolves with the answer, or that there's none yet.
-function waitFor(r, { id, patient, progress }) {
-  return new Promise((resolve) => {
-    r.call = id;
-    let beat;
-    const done = (value) => { clearInterval(beat); r.waiting = null; resolve(value); };
-    r.waiting?.({ verdict: 'waiting' });
-    r.waiting = done;
-    beat = setInterval(() => (patient ? progress('Waiting for the user to review') : done({ verdict: 'waiting' })), patient ? 20000 : PATIENCE);
-    r.stop = () => { clearInterval(beat); r.waiting = null; };
-  });
-}
-
 const TOOLS = {
   async show_file({ path: p, comment, ...where }, agent) {
     needFiles([p]);
     const place = placeFrom(where), made = comment ? add(agent.by, [{ path: p, text: comment, ...where }]) : [];
-    const opened = await askPage({ show: p, place, comment: made[0]?.id, by: agent.by }, 20000).catch((e) => { takeBack(made); throw e; });
+    // Not over what the user is reading, only while they're in another window.
+    const opened = await askPage({ show: p, place, comment: made[0]?.id, by: agent.by, ask: Boolean(win?.isFocused()) }, 20000).catch((e) => { takeBack(made); throw e; });
     if (opened === 'failed') {
       takeBack(made);
       throw new Error('Paperview could not open this file. It may be damaged or need a password.');
     }
-    calls(agent.by);
+    calls(agent.by, !opened);
     return { path: p, ...place, offered: !opened, lost: opened ? await takeBackLost(made) : [] };
   },
   async whats_open(_args, agent) {
@@ -183,53 +148,19 @@ const TOOLS = {
     if (!Array.isArray(list) || !list.length) throw new Error('There are no comments.');
     needFiles([...new Set(list.map((c) => c.path))]);
     const lost = await takeBackLost(add(agent.by, list));
-    calls(agent.by);
+    calls(agent.by, false);
     return { count: list.length - lost.length, lost };
   },
-  async request_review({ message, files, comments: list }, agent, how) {
-    if (!Array.isArray(files) || !files.length) throw new Error('There are no files to review.');
-    const mine = reviews.find((r) => r.agent === agent);
-    if (mine) throw new Error('The user has not answered your last review yet. Call wait_for_review.');
+  async show_files({ message, files, comments: list }, agent) {
+    if (!Array.isArray(files) || !files.length) throw new Error('There are no files to show.');
     needFiles([...new Set([...files, ...(list || []).map((c) => c.path)])]);
-    const r = { id: crypto.randomUUID(), by: agent.by, message: String(message || '').slice(0, 500), files: [...new Set(files)], agent };
-    if (list?.length) add(agent.by, list, r.id);
-    agent.unread = null;
-    // Changes nobody has looked at yet can wait, and the agent can't.
-    const at = reviews.findIndex((x) => x.changes && !x.seen);
-    reviews.splice(at < 0 ? reviews.length : at, 0, r);
-    showReview();
-    calls(agent.by);
-    return waitFor(r, how);
-  },
-  async wait_for_review(_args, agent, how) {
-    const r = reviews.find((x) => x.agent === agent);
-    if (r) return waitFor(r, how);
-    const { unread } = agent;
-    agent.unread = null;
-    return unread || { verdict: 'none' };
+    const made = list?.length ? add(agent.by, list) : [], all = [...new Set(files)];
+    const opened = await askPage({ show: all[0], files: all, message: String(message || '').slice(0, 500), by: agent.by, ask: Boolean(win?.isFocused()) }, 20000).catch((e) => { takeBack(made); throw e; });
+    if (opened === 'failed') throw new Error(`Paperview could not open ${all[0]}. It may be damaged or need a password.`);
+    calls(agent.by, !opened);
+    return { count: all.length, offered: !opened, lost: opened ? await takeBackLost(made) : [] };
   },
 };
-
-// ---------- what changed while an agent worked ----------
-
-const DID = { edited: 'changed', new: 'made', deleted: 'deleted' };
-async function onTurn({ turn: when, session, dir: folder }, by) {
-  if (typeof session !== 'string' || typeof folder !== 'string') return;
-  if (when === 'start') return turns.start(session, folder);
-  const changes = await turns.stop(session);
-  if (!changes || !server) return;
-  const { files, turn } = changes;
-  // It has the ones from before in it, if they're still waiting to be looked at.
-  const i = reviews.findIndex((r) => r.changes?.turn === turn && !r.seen);
-  if (i >= 0) turns.letGo(reviews.splice(i, 1)[0].changes);
-  if (!files.length) return i >= 0 && showReview();
-  given.grantFile(files.map((f) => f.path));
-  for (const f of files) turns.contentBefore(changes, f.path)?.then((bytes) => given.noteAs(f.path, bytes, changes.before.get(f.path).time));
-  const did = DID[files.every((f) => f.kind === files[0].kind) ? files[0].kind : 'edited'];
-  reviews.push({ id: crypto.randomUUID(), by, message: `${did} ${files.length === 1 ? path.basename(files[0].path) : `${files.length} files`}.`, files: files.map((f) => f.path), changes });
-  showReview();
-  calls(by, false);
-}
 
 // ---------- the pipe ----------
 
@@ -246,27 +177,17 @@ function take(socket, key) {
       const given = Buffer.from(String(m.key)), wanted = Buffer.from(key);
       if (given.length !== wanted.length || !crypto.timingSafeEqual(given, wanted)) return socket.destroy();
       clearTimeout(slow);
-      return void (agent = { by: whoIs(null), unread: null });
+      return void (agent = { by: whoIs(null) });
     }
-    if (m.cancel) return reviews.find((r) => r.agent === agent && r.call === m.cancel)?.stop?.();
     if (m.client) agent.by = whoIs(m.client);
-    if (m.turn) {
-      say({});
-      return onTurn(m, agent.by);
-    }
-    const patient = agent.by.key === 'claude';
     try {
       if (!Object.hasOwn(TOOLS, m.tool)) throw new Error('Paperview does not know that. It may need an update.');
-      say({ id: m.id, value: await TOOLS[m.tool](m.args || {}, agent, { id: m.id, patient, progress: (still) => say({ id: m.id, still }) }) });
+      say({ id: m.id, value: await TOOLS[m.tool](m.args || {}, agent) });
     } catch (e) {
       say({ id: m.id, error: String(e?.message || e) });
     }
   });
-  // An agent that's gone has no use for an answer.
-  socket.on('close', () => {
-    clearTimeout(slow);
-    for (const r of reviews.filter((x) => x.agent === agent)) { r.stop?.(); endReview(r, 'closed'); }
-  });
+  socket.on('close', () => clearTimeout(slow));
 }
 
 const sockets = new Set();
@@ -285,7 +206,7 @@ function stop() {
 }
 
 const settings = () => read('settings.json', {});
-const own = () => ({ exe: process.execPath, version: app.getVersion() });
+const own = () => ({ exe: process.execPath, version: app.getVersion(), setup: crypto.createHash('sha256').update(fs.readFileSync(path.join(__dirname, 'connect.js'))).digest('hex').slice(0, 12) });
 let connecting = null;
 function connect() {
   return (connecting = connectAgents({ ...own(), resources: process.resourcesPath }, settings().places).then((places) => write('settings.json', { on: true, places, ...own() })));
@@ -296,31 +217,29 @@ async function switchAgents(on) {
     await connect();
   } else {
     stop();
-    for (const r of reviews.filter((x) => x.changes)) endReview(r, 'closed');
     write('settings.json', { ...settings(), on: false });
     // One still at it, which can take a while, would connect them again after this.
     await connecting?.catch(() => {});
     const { places = [] } = settings();
     write('settings.json', { on: false });
-    await Promise.all([turns.clear(), disconnectAgents(places)]);
+    await disconnectAgents(places);
   }
   return state();
 }
 const state = () => ({ on: Boolean(server), places: (settings().places || []).map(({ agent, distro }) => ({ agent, where: distro ? `in ${distro}` : 'on Windows' })) });
 
-// grantFile: lets the page read a file. pressed(): whether the user just clicked or pressed a key. ask(options): asks in
-// a window of Windows. remove(path): deletes a file, as the user would. noteAs(path, bytes, time): for history.
+// grantFile: lets the page read a file. pressed(): whether the user just clicked or pressed a key.
 function setupAgents(options) {
   given = options;
   comments = read('comments.json', []);
-  turns = keepTurns(path.join(dir(), 'before'));
+  fs.rmSync(path.join(dir(), 'before'), { recursive: true, force: true });  // copies 0.8.0 may have left
   if (settings().on) {
     listen();
-    // Again for each new version, whose plugin may differ, and once it's moved, as a portable copy can be.
+    // Again when the plugin may differ, and once it's moved, as a portable copy can be.
     const was = settings(), now = own();
-    if (was.version !== now.version || was.exe !== now.exe) connect();
+    if (Object.keys(now).some((k) => was[k] !== now[k])) connect();
   }
-  app.on('will-quit', () => { stop(); fs.rmSync(path.join(dir(), 'before'), { recursive: true, force: true }); });
+  app.on('will-quit', stop);
   const fromPage = (channel, fn) => ipcMain.handle(channel, (e, ...args) => {
     if (e.sender !== win?.webContents) throw new Error('Only the main page can do this.');
     return fn(...args);
@@ -337,39 +256,12 @@ function setupAgents(options) {
     write('comments.json', comments);
   });
   fromPage('comment-remove', (id) => { comments = comments.filter((c) => c.id !== id); keep(); });
-  fromPage('review-seen', (id) => {
-    const r = reviews.find((x) => x.id === id);
-    if (r?.changes) r.seen = r.changes.turn.seen = true;
-  });
-  // A file as it was before the agent changed it.
-  fromPage('review-before', (id, p) => { const { changes } = reviews.find((x) => x.id === id) || {}; return changes ? turns.contentBefore(changes, p) : null; });
-  // Undoes what the agent did to these files, or does it again: [{ path, undone, error }].
-  fromPage('review-undo', async (id, paths) => {
-    const { changes } = reviews.find((x) => x.id === id) || {};
-    if (!changes || !given.pressed()) throw new Error('Nothing was changed.');
-    const out = [];
-    for (const p of paths) {
-      const error = await turns.swap(changes, p, given).then(() => '', (e) => e.message);
-      out.push({ path: p, undone: Boolean(changes.files.find((f) => f.path === p)?.undone), error });
-    }
-    return out;
-  });
-  fromPage('review-answer', (id, verdict) => {
-    const r = reviews.find((x) => x.id === id);
-    if (!r || !['good', 'back', 'closed'].includes(verdict)) return;
-    if (verdict === 'good') turns.accept(r.files);
-    endReview(r, verdict);
-    // Answered, the review's comments are done with.
-    if (verdict !== 'closed') { comments = comments.filter((c) => c.review !== id); keep(); }
-  });
 }
 
 function attachAgents(parent) {
   win = parent;
   win.on('focus', () => { win.setOverlayIcon(null, ''); win.flashFrame(false); });
   win.on('closed', () => (win = null));
-  // A page that starts again asks for what it needs then.
-  win.webContents.on('did-finish-load', showReview);
 }
 
 module.exports = { setupAgents, attachAgents };

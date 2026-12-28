@@ -11,18 +11,19 @@ if (window.api.linux) {
 
 const panel = { mode: 'open', twins: [], distro: null, places: null, folders: Promise.resolve([]), lists: new Map(), start: null, choices: [], pick: 0, updated: null };
 // Whether it's a file that's asked for, and folders are only the way to it.
-const takesFile = () => ['compare', 'pages'].includes(panel.mode);
+const takesFile = () => ['compare', 'pages', 'beside'].includes(panel.mode);
 
-window.api.onShow(async (start, mode, twins, count) => {
+window.api.onShow(async (start, mode, twins, count, typed) => {
   Object.assign(panel, { mode, twins });
   panel.lists.clear();
   panel.places = window.api.places();
   panel.folders = window.api.folders();
   document.body.classList.toggle('compare', takesFile());
   document.body.classList.toggle('move', mode === 'move');
-  panel.hint = { compare: 'Pick a file to compare with', pages: 'Pick a PDF to add the pages of', move: `Move ${count === 1 ? 'it' : count + ' items'} to: type a folder's name or a path` }[mode] || 'Type a folder\'s name or a path';
+  panel.hint = { compare: 'Pick a file to compare with', beside: 'Pick a file to show beside this one', pages: 'Pick a PDF to add the pages of', move: `Move ${count === 1 ? 'it' : count + ' items'} to: type a folder's name or a path` }[mode] || 'Type a folder\'s name or a path';
   $('path').placeholder = panel.hint;
   if (!$('picker').open) $('picker').showModal();
+  if (typed) return setPath(typed);
   if (twins.length) return setPath('');
   goTo(start || localStorage.getItem('last') || (await panel.places).home);
   panel.start = $('path').value;

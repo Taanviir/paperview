@@ -35,21 +35,16 @@ const TOOLS = [
     inputSchema: object({ comments }, ['comments']),
   },
   {
-    name: 'request_review', title: 'Ask the user to review',
-    description: 'Show the user what changed, in Paperview, and wait for their answer: whether it looks good or needs changes, which you then ask them about. Files with uncommitted Git changes show as a comparison with the last commit. Use it when the user asks to see your changes, and when work is ready to be checked, not after every edit.',
-    inputSchema: object({ message: { type: 'string', description: 'One sentence: what was done, or what to look at.' }, files: { type: 'array', items: path, minItems: 1, maxItems: 200 }, comments }, ['message', 'files']),
-  },
-  {
-    name: 'wait_for_review', title: 'Go on waiting for the review',
-    description: 'Wait again for the answer to a review the user has not finished.',
-    inputSchema: object({}),
+    name: 'show_files', title: 'Show several files',
+    description: 'Show the user several files in Paperview, in a list beside the open file: work that is ready to be looked at, or what you changed. Files with uncommitted Git changes show beside the last commit. It returns at once. The user answers in the chat, so go on, or end your turn if you need their answer first.',
+    inputSchema: object({ message: { type: 'string', description: 'One short sentence: what was done, or what to look at.' }, files: { type: 'array', items: path, minItems: 1, maxItems: 200 }, comments }, ['message', 'files']),
   },
 ].map((tool) => ({ ...tool, annotations: { readOnlyHint: true, openWorldHint: false } }));
 
 // What counts here is what agents do with it: they answer in the chat unless told when not to.
 const INSTRUCTIONS = [
   'Paperview is the viewer on the user\'s screen for documents and code, and for what changed in them.',
-  'When the user asks to see something ("show me", "let me see", "open it", "what did you change", "show me the changes"), show it in Paperview, not as text in the chat: request_review for changes you made, show_file for one file. They connected Paperview for this, so don\'t ask first. Then say in a sentence or two what they\'re looking at, and don\'t repeat what\'s in it.',
+  'When the user asks to see something ("show me", "let me see", "open it", "what did you change", "show me the changes"), show it in Paperview, not as text in the chat: show_files for several files or changes you made, show_file for one. They connected Paperview for this, so don\'t ask first. Then say in a sentence or two what they\'re looking at, and don\'t repeat what\'s in it.',
   'Answer in the chat when a sentence or two is enough, when they ask for it there, or when Paperview isn\'t open; then say so.',
   'Highlight or draw a box around any part of a file, and comment right where something is. When the user asks for a highlight, a box or a comment, use these tools: they draw over the file. Never edit the file to do it.',
   'When the user asks you to explain, check or go through a document, put your remarks on it as comments, a few that matter, each on the exact words it is about, and keep your reply short.',

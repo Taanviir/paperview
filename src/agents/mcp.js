@@ -20,9 +20,8 @@ function connect() {
       waiting.clear();
     });
     readline.createInterface({ input: socket }).on('line', (line) => {
-      const { id, value, error, still } = JSON.parse(line);
+      const { id, value, error } = JSON.parse(line);
       const w = waiting.get(id);
-      if (still) return w?.progress(still);
       waiting.delete(id);
       error ? w?.reject(new Error(error)) : w?.resolve(value);
     });
@@ -43,7 +42,7 @@ const lines = (c) => (c.line ? `:${c.line}${c.endLine > c.line ? '-' + c.endLine
 const lost = (r) => (r.lost?.length ? ` Not added, because it isn't in the file: ${r.lost.map((l) => (l.words ? `"${l.words}"` : l.place)).join(', ')}.${r.lost.some((l) => l.words) ? ' Quote the words exactly as they are in the file, and comment again.' : ''}` : '');
 // What Paperview answered, as text for the agent.
 const SAYS = {
-  show_file: (r) => (r.offered ? 'The user is in the middle of something, so Paperview offers the file instead of opening it.' : `Paperview shows ${r.path}${lines(r)}.`) + lost(r),
+  show_file: (r) => (r.offered ? 'Paperview offers the file to the user instead of opening it over what they are doing. They open it when they like.' : `Paperview shows ${r.path}${lines(r)}.`) + lost(r),
   comment: (r) => (r.count ? `${r.count === 1 ? 'The comment is' : `${r.count} comments are`} in Paperview.` : '') + lost(r),
   whats_open: (r) => (!r.path ? (r.folder ? `The user is browsing the folder ${r.folder.path}. No file is open.` : 'No file is open.') : [
     `Open: ${r.path}`,
@@ -52,19 +51,15 @@ const SAYS = {
     r.sheet && `Sheet in view: ${r.sheet}`,
     r.selected && `Selected${lines(r.selected)}${r.selected.cut ? ' (the start of it)' : ''}, from the file:\n"""\n${r.selected.text}\n"""`,
   ].filter(Boolean).join('\n')),
-  request_review: (r) => ({
-    good: 'The user says it looks good.', back: 'The user wants changes. Ask them which.', closed: 'The user closed the review without an answer. Ask them before going on.', none: 'There is no review to wait for.',
-    waiting: 'The user has not answered yet. Call wait_for_review to go on waiting.',
-  }[r.verdict]),
+  show_files: (r) => (r.offered ? 'Paperview offers the files to the user instead of opening them over what they are doing.' : `Paperview shows ${r.count === 1 ? 'the file' : `the ${r.count} files`}.`) + ' The user answers in the chat.' + lost(r),
 };
-SAYS.wait_for_review = SAYS.request_review;
 
-async function call(tool, args, { client, signal, progress }) {
+async function call(tool, args, { client, signal }) {
   const socket = await connect();
   const id = ++asked;
   const value = await new Promise((resolve, reject) => {
-    waiting.set(id, { resolve, reject, progress });
-    signal.addEventListener('abort', () => { waiting.delete(id); socket.write(JSON.stringify({ cancel: id }) + '\n'); reject(new Error('Cancelled.')); });
+    waiting.set(id, { resolve, reject });
+    signal.addEventListener('abort', () => { waiting.delete(id); reject(new Error('Cancelled.')); });
     socket.write(JSON.stringify({ id, tool, client, args: eachPath(args, (p) => toPaperview(p, place)) }) + '\n');
   });
   return SAYS[tool](eachPath(value, (p) => toAgent(p, place)));

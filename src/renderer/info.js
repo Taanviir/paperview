@@ -1,13 +1,14 @@
 // The info panel on the right (Ctrl+I): the open file's details, its document properties
 // and an outline to jump through.
 
-const infoShown = () => !$('info-panel').hidden;
+const infoShown = () => !$('info-panel').inert;
 
-function setInfo(shown) {
-  $('info-panel').hidden = !shown;
+function setInfo(shown, still) {
+  if (shown === infoShown()) return;
   localStorage.setItem('infoShown', shown ? '1' : '');
   if (shown && panel.shown) showPanel(false, true);
   if (shown && picks.row !== null) readRow(null);
+  putSide($('info-panel'), shown, still);
   if (shown) updateInfo();
 }
 
@@ -52,13 +53,13 @@ async function updateInfo() {
   const props = $('info-props');
   const outline = $('info-outline');
   if (!state.path) {
-    props.replaceChildren(Object.assign(document.createElement('p'), { textContent: 'No file is open.' }));
+    props.replaceChildren(Object.assign(document.createElement('p'), { className: 'none', textContent: 'No file is open.' }));
     outline.replaceChildren();
     $('info-outline-head').hidden = true;
     return;
   }
   const path = state.path;
-  const rows = [['Name', baseName(path)], ['Type', state.view?.media?.type || FileTypes.KINDS[state.kind]?.label.replace(/s$/, '') || `${extOf(path).toUpperCase()} file`.trim()], ['Folder', dirName(path)]];
+  const rows = [['Type', state.view?.media?.type || FileTypes.KINDS[state.kind]?.label.replace(/s$/, '') || `${extOf(path).toUpperCase()} file`.trim()], ['Folder', dirName(path)]];
   const all = pages();
   if (all.length && ['docx', 'pdf', 'pptx'].includes(state.kind)) rows.push([state.kind === 'pptx' ? 'Slides' : 'Pages', String(all.length)]);
   rows.push(...(state.view?.media?.facts() || []));
@@ -75,12 +76,13 @@ async function updateInfo() {
   const section = (title, pairs) => {
     const filled = pairs.filter(([, v]) => v);
     if (!filled.length) return [];
-    const dl = document.createElement('dl');
+    const dl = Object.assign(document.createElement('dl'), { className: 'facts beside' });
     for (const [k, v] of filled) {
       const dt = document.createElement('dt');
       dt.textContent = k;
       const dd = document.createElement('dd');
-      dd.textContent = v;
+      // A path breaks after its slashes, not in the middle of a name.
+      dd.append(...(k === 'Folder' ? v.split(/(?<=[\\/])/).flatMap((part) => [part, document.createElement('wbr')]) : [v]));
       dl.append(dt, dd);
     }
     return title ? [Object.assign(document.createElement('h3'), { textContent: title }), dl] : [dl];
@@ -97,6 +99,6 @@ async function updateInfo() {
   }));
 }
 
-$('btn-info').onclick = () => setInfo(!infoShown());
-$('info-close').onclick = () => setInfo(false);
-if (localStorage.getItem('infoShown')) setInfo(true);
+$('btn-info').onclick = (e) => setInfo(!infoShown(), !e.detail);
+$('info-close').onclick = (e) => setInfo(false, !e.detail);
+if (localStorage.getItem('infoShown')) setInfo(true, true);

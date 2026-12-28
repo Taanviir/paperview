@@ -1,5 +1,5 @@
 // The Settings window: the theme, and what's off until it's switched on. What just happened is
-// said beside its Close button, where nothing moves for it.
+// said at the bottom, where nothing moves for it.
 
 const says = (text) => ($('settings-note').textContent = text);
 const isChecked = (el) => el.getAttribute('aria-checked') === 'true';
@@ -18,8 +18,7 @@ $('set-theme').onkeydown = (e) => {
 };
 
 // A switch: turn(on) does it, and resolves with whether it's on now.
-function wire(id, turn) {
-  const el = $(id);
+function wire(el, turn) {
   el.onclick = async () => {
     if (el.getAttribute('aria-busy') === 'true') return;
     const was = isChecked(el);
@@ -33,10 +32,10 @@ function wire(id, turn) {
   };
 }
 
-wire('set-updates', (on) => window.api.updatesSwitch(on));
+wire($('set-updates'), (on) => window.api.updatesSwitch(on));
 $('settings-privacy').onclick = () => window.open('https://taanviir.github.io/paperview/privacy.html');
 
-wire('set-look', async (on) => {
+wire($('set-look'), async (on) => {
   const now = await window.api.lookSwitch(on);
   if (now) says('Press Space on a file in File Explorer.');
   return now;
@@ -48,7 +47,7 @@ function knowHistory(on) {
   updateTools();
   return historyOn;
 }
-wire('set-history', async (on) => {
+wire($('set-history'), async (on) => {
   if (knowHistory(await window.api.historySwitch(on)) && on) says('Paperview keeps earlier versions from now on.');
   return historyOn;
 });
@@ -59,16 +58,16 @@ const AGENT_NAMES = { claude: 'Claude Code', codex: 'Codex', pi: 'Pi' };
 function drawAgents({ on, places }) {
   $('set-agents').setAttribute('aria-checked', on);
   $('agents-where').replaceChildren(...!on ? [] : Object.keys(AGENT_NAMES).filter((agent) => places.some((p) => p.agent === agent)).map((agent) => {
-    const row = document.createElement('p'), where = places.filter((p) => p.agent === agent).map((p) => p.where);
-    row.append(agentMark({ key: agent, name: AGENT_NAMES[agent] }), `${AGENT_NAMES[agent]} ${inWords.format(where)}`);
-    return row;
+    const mark = agentMark({ key: agent, name: AGENT_NAMES[agent] });
+    mark.title = `${AGENT_NAMES[agent]} ${inWords.format(places.filter((p) => p.agent === agent).map((p) => p.where))}`;
+    return mark;
   }));
 }
-wire('set-agents', async (on) => {
+wire($('set-agents'), async (on) => {
   if (on) says('Connecting…');
-  const state = await window.api.agentsSwitch(on), codex = state.places.some((p) => p.agent === 'codex');
+  const state = await window.api.agentsSwitch(on);
   drawAgents(state);
-  says(!on ? '' : !state.places.length ? 'Claude Code, Codex and Pi aren\'t on this PC yet.' : `Restart the sessions you have open.${codex ? ' Codex will ask you to trust Paperview\'s hooks.' : ''}`);
+  says(!on ? '' : !state.places.length ? 'Claude Code, Codex and Pi aren\'t on this PC yet.' : 'Restart the sessions you have open.');
   return state.on;
 });
 
@@ -79,7 +78,49 @@ async function showSettings() {
   $('set-look').setAttribute('aria-checked', look);
   $('set-history').setAttribute('aria-checked', knowHistory(history));
   drawAgents(agents);
+  $('about-log').hidden = !(await window.api.hasLog());
   says('');
   $('settings-dialog').showModal();
 }
-$('btn-settings').onclick = showSettings;
+$('btn-settings').onclick = $('btn-settings-empty').onclick = showSettings;
+
+// ---------- keyboard shortcuts ----------
+
+// The ones used most that work with what's open, and all of them for who asks.
+function worksNow() {
+  const at = showing(), can = CAN[state.kind] || {}, now = new Set();
+  if (at === 'nothing') return now;
+  if (at === 'folder') return now.add('folder');
+  now.add('file');
+  now.add(state.kind);
+  const add = (name, on) => on && now.add(name);
+  add('find', !['media', 'image'].includes(state.kind));
+  add('pages', pages().length > 1);
+  add('zoom', state.kind !== 'media');
+  add('code', state.view?.code);
+  add('sign', can.sign);
+  add('present', can.sign);
+  add('print', can.print);
+  add('aloud', canRead());
+  add('edit', canEdit() || state.kind === 'pdf');
+  add('compare', !['media', 'archive'].includes(state.kind));
+  add('changes', changesHere());
+  add('paging', at === 'pages');
+  return now;
+}
+let allKeys = false;
+function drawKeys() {
+  const now = worksNow();
+  for (const section of $('keys-groups').children) {
+    const rows = [...section.querySelectorAll('dl > div')];
+    for (const row of rows) row.hidden = !allKeys && (row.dataset.main === undefined || (Boolean(row.dataset.when) && !row.dataset.when.split(' ').some((w) => now.has(w))));
+    section.hidden = rows.every((row) => row.hidden);
+  }
+  $('keys-all').textContent = allKeys ? 'Show fewer' : 'Show all';
+}
+function showKeys() {
+  allKeys = false;
+  drawKeys();
+  $('keys-dialog').showModal();
+}
+$('keys-all').onclick = () => { allKeys = !allKeys; drawKeys(); };

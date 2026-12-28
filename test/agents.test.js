@@ -26,7 +26,7 @@ process.exitCode = 1;
   const found = (await ask('server/discover', { _meta })).result;
   assert.deepStrictEqual([found.resultType, found.supportedVersions, found.instructions, found._meta['io.modelcontextprotocol/serverInfo'].name], ['complete', ['2026-07-28'], 'Hi', 'paperview']);
   const listed = (await ask('tools/list', { _meta })).result;
-  assert.deepStrictEqual([listed.resultType, listed.cacheScope, ...listed.tools.map((t) => t.name)], ['complete', 'public', 'show_file', 'whats_open', 'comment', 'request_review', 'wait_for_review']);
+  assert.deepStrictEqual([listed.resultType, listed.cacheScope, ...listed.tools.map((t) => t.name)], ['complete', 'public', 'show_file', 'whats_open', 'comment', 'show_files']);
   const done = (await ask('tools/call', { name: 'show_file', arguments: { path: 'a' }, _meta })).result;
   assert.deepStrictEqual([done.content, done.isError], [[{ type: 'text', text: 'done' }], false]);
   assert.deepStrictEqual(calls, [['show_file', { path: 'a' }, 'claude-code']]);

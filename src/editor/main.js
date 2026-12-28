@@ -193,7 +193,7 @@ function setupEditor({ reaches, dropped }) {
   fromEditor('editor-backup', (p, text, unsettled) => files.has(p) && dirty.has(p) && typeof text === 'string' ? backups.keep(p, text, unsettled ? null : files.get(p).hash, files.get(p).format) : null);
   fromEditor('editor-text', (p, text) => tell('edit-text', p, text));
   fromEditor('editor-scroll', (p, at) => tell('edit-scroll', p, at));
-  // A shortcut the editor has no use for, such as Ctrl+P, goes to the main page.
+  // A shortcut the editor has no use for, such as Ctrl+O, goes to the main page.
   fromEditor('editor-key', (key) => { win.webContents.focus(); tell('edit-key', key); });
   fromEditor('editor-answer', (id, value) => { waiting.get(id)?.(value); waiting.delete(id); });
   fromEditor('editor-dropped', (p) => dropped(p));

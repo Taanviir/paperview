@@ -24,13 +24,17 @@ async function startPdfEdit(tool = 'text') {
   if (state.kind !== 'pdf' || showing() !== 'file') return;
   if (pdfEdit.on) return pickTool(tool);
   const { view } = state;
-  if (await view.locked()) return toast('This PDF is locked against changes, so it can\'t be edited.', 6000);
+  // What's added to a locked one can still be exported.
+  if (await view.locked()) {
+    if (state.view === view && showing() === 'file' && !compare) showMarkBar(true);
+    return toast('This PDF is locked, so its own text stays as it is. What you add goes along in Export PDF.', 6000);
+  }
   if (state.view !== view || showing() !== 'file' || compare) return;
   closeFind();
   pdfEdit.on = true;
   document.body.classList.add('pdf-editing');
-  $('pdf-bar').hidden = false;
-  $('pdf-row').append($('text-bar'));
+  showMarkBar(false);
+  stopReading();
   select(null);
   pickTool(tool);
   updateTools();
@@ -44,16 +48,14 @@ function endPdfEdit() {
   pointOut(null);
   showReplace(false);
   document.body.classList.remove('pdf-editing');
-  $('pdf-bar').hidden = true;
-  document.body.append($('text-bar'));
   updateTools();
 }
-const togglePdfEdit = () => (pdfEdit.on ? endPdfEdit() : startPdfEdit());
+const togglePdfEdit = () => (pdfEdit.on ? endPdfEdit() : marking() ? showMarkBar(false) : startPdfEdit());
 
 function pickTool(tool) {
   pdfEdit.tool = tool;
   document.body.classList.toggle('dragging-out', pdfEdit.on && DRAGGED.includes(tool));
-  document.body.classList.toggle('marking', pdfEdit.on && MARKS.includes(tool));
+  document.body.classList.toggle('mark-text', pdfEdit.on && MARKS.includes(tool));
   for (const b of $('pdf-tools').querySelectorAll('[data-tool]')) b.setAttribute('aria-pressed', b.dataset.tool === tool);
   if (tool !== 'text') {
     select(null);
@@ -71,14 +73,13 @@ function showItemBar() {
   const cover = s?.shape === 'cover' || tool === 'cover';
   const drawn = cover || DRAWN.includes(s?.kind) || ['pen', 'line', 'arrow', 'rect', 'ellipse'].includes(tool);
   const filled = s ? s.kind === 'box' : tool === 'rect' || tool === 'ellipse';
-  $('text-bar').hidden = !s && !tool;
-  $('pdf-hint').hidden = Boolean(s) && s.kind !== 'box';
+  $('text-bar').hidden = !s && (!tool || !$('replace-row').hidden);
+  $('pdf-hint').hidden = !pdfEdit.on || (Boolean(s) && s.kind !== 'box');
   $('pdf-hint').textContent = s ? 'Click inside to write on it.' : HINTS[pdfEdit.tool];
   $('text-only').hidden = !text;
   $('shape-only').hidden = !drawn && !(mark && pdfEdit.on);
   $('shape-lines').hidden = mark || cover;
   $('shape-inside').hidden = $('shape-outline').hidden = !drawn || !filled || cover;
-  $('shape-ink').firstElementChild.hidden = !$('shape-outline').hidden;
   $('link-only').hidden = s?.kind !== 'link';
   $('field-only').hidden = s?.kind !== 'field';
   $('note-only').hidden = !(s && (s.kind === 'note' || MARKS.includes(s.kind)));
@@ -88,6 +89,7 @@ function showItemBar() {
     const t = s || pdfEdit.text;
     $('text-size').value = Math.round(t.fontSize * 10) / 10;
     $('text-color').value = t.color;
+    showInk();
     showFont(t);
     $('text-bold').setAttribute('aria-pressed', Boolean(t.bold ?? t.own?.bold));
     $('text-italic').setAttribute('aria-pressed', Boolean(t.italic ?? t.own?.italic));
@@ -393,6 +395,7 @@ async function addPicture(file) {
 function showReplace(on) {
   $('replace-row').hidden = !on;
   $('pdf-replace').setAttribute('aria-pressed', on);
+  showItemBar();
   if (on) {
     select(null);
     $('replace-find').focus();
@@ -451,6 +454,9 @@ $('replace-row').addEventListener('submit', (e) => { e.preventDefault(); replace
 // ---------- buttons and keys ----------
 
 for (const b of $('pdf-tools').querySelectorAll('[data-tool]')) b.onclick = () => pickTool(b.dataset.tool);
+$('pdf-date').onclick = () => { pickTool('text'); addDate(); };
+$('pdf-note').onclick = () => { pickTool('text'); addNote(); };
+$('pdf-done').onclick = endPdfEdit;
 $('pdf-sign').onclick = () => { pickTool('text'); openSignature(); };
 $('pdf-redo').onclick = () => redoChange(null) || toast('Nothing to redo.');
 $('pdf-undo').onclick = () => undoItems(null) || undoField(null) || toast('Nothing to undo.');

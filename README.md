@@ -30,9 +30,9 @@ There's no Quick look or agents on Linux. [How to install it](docs/installing.md
 - Opens any other file as text, with code coloured, and edits text, code and Markdown with a live preview.
 - Keeps earlier versions of your documents, if you switch that on, to compare with and go back to.
 - Shows a file from File Explorer when you press Space, and puts it away when you press it again.
-- Finds files and folders from one Open panel (Ctrl+O), on Windows and inside WSL. In a WSL shell, `paperview .` opens the current folder.
-- Finds text in the open document, opens any file by name with Ctrl+P, searches inside every file in a folder, and goes back to your place in each file.
-- Works with agents such as Claude Code: they show you files, see what you selected, and ask for your review, with comments right on the lines, words or cells they're about.
+- Finds files and folders from one box (Ctrl+O), on Windows and inside WSL. In a WSL shell, `paperview .` opens the current folder.
+- Finds text in the open document, opens any file by name with Ctrl+O, searches inside every file in a folder, and goes back to your place in each file.
+- Works with agents such as Claude Code: they show you files, and see what you selected, with comments right on the lines, words or cells they're about.
 - Makes spreadsheets easy to read: click a value for only the rows with it, a row's number to read it like a page, or a total to see where it comes from.
 - Compares two versions of a file side by side, with the changed words marked.
 - Shows what changed in a Git folder since the last commit, each file beside what it was.

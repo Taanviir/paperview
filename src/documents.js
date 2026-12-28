@@ -1,8 +1,7 @@
 // The documents in a folder, for keeping earlier versions of them: history/store.js and
-// agents/turns.js do.
+// agents/edits.js do.
 const fs = require('fs/promises');
 const path = require('path');
-const { ignoredIn, repoOf } = require('./git.js');
 const { kindOf } = require('./renderer/file-types.js');
 const { walk, skipDir } = require('./walk.js');
 const { inWsl, timesInWsl } = require('./wsl.js');
@@ -34,17 +33,6 @@ async function documentsIn(dir) {
   return times;
 }
 
-// What a repository ignores was made from something else, such as a build.
-async function withoutIgnored(files) {
-  const roots = new Map();
-  for (const dir of new Set(files.map((f) => path.dirname(f.path)))) roots.set(dir, await repoOf(dir));
-  const ignored = new Set();
-  for (const root of new Set(roots.values())) {
-    if (root) for (const p of await ignoredIn(root, files.map((f) => f.path).filter((p) => roots.get(path.dirname(p)) === root)).catch(() => [])) ignored.add(p);
-  }
-  return files.filter((f) => !ignored.has(f.path));
-}
-
 // Writes a file's bytes back. A program that has it open can hold on to it.
 async function putBack(p, bytes) {
   try {
@@ -57,4 +45,4 @@ async function putBack(p, bytes) {
   }
 }
 
-module.exports = { MAX_FILE, isDocument, sameTime, each, documentsIn, withoutIgnored, putBack };
+module.exports = { MAX_FILE, isDocument, sameTime, each, documentsIn, putBack };

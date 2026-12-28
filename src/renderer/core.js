@@ -12,6 +12,7 @@ const state = {
   cleanup: null,    // frees what the open file's renderer holds (blob URLs, slide viewer)
   view: null,       // what the open file's renderer returned: hooks and data for the other scripts, each optional
   root: null,       // folder opened with "Open folder"; the sidebar lists everything under it
+  rootOpen: true,   // whether what's in it shows, or only its name
   files: [],        // the paths the sidebar lists
   beside: [],       // the files beside an open file that isn't under root
   repos: [],        // the Git repositories under root
@@ -83,9 +84,22 @@ function toast(msg, ms = 2600) {
   if (editActive()) window.api.editDo('say', msg);  // the editor would cover it
   const t = $('toast');
   t.textContent = msg;
+  t.classList.toggle('over-media', Boolean(state.view?.media));
   t.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (t.hidden = true), ms);
+}
+
+// What stands in for a file or a folder's files when there's nothing to show: a sign, what's the matter, and
+// what can be done about it.
+function quiet(el, sign, title, text = '', button = null) {
+  const parts = [Object.assign(document.createElement('h2'), { textContent: title })];
+  if (text) parts.push(Object.assign(document.createElement('p'), { textContent: text }));
+  if (button) parts.push(Object.assign(document.createElement('button'), { type: 'button', className: 'action', textContent: button[0], onclick: button[1] }));
+  el.classList.add('quiet');
+  el.innerHTML = icon(sign);
+  el.append(...parts);
+  return el;
 }
 
 // A thin bar along the top of the viewer while a file or folder takes a moment to read.
@@ -143,7 +157,7 @@ function setDocLoaded(loaded) {
   $('empty').hidden = loaded;
   const playing = Boolean(state.view?.media);
   viewer.classList.toggle('playing', playing);
-  $('spot-zoom').hidden = !loaded || playing || window.api.looking;
+  $('spot-zoom').hidden = !loaded || playing || (window.api.looking && !window.api.isBeside) || Boolean(docEl.querySelector('.pv-cannot'));
   updateTools();
 }
 

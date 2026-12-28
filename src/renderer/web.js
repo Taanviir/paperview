@@ -8,7 +8,7 @@ function syncWeb(covered) {
   const on = webShown();
   document.body.classList.toggle('web', on);
   $('web-view').hidden = !on;
-  $('btn-web').textContent = web.code ? 'Show the page' : 'Show the code';
+  $('btn-web').lastElementChild.textContent = web.code ? 'Show the page' : 'Show the code';
   showZoom();
   if (!on) {
     if (web.path) window.api.webClose();

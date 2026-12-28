@@ -35,6 +35,7 @@ function showFolder(dir, { focus = true, at } = {}) {
   rememberVisit({ root: listDir(), folder: dir });
   if (cards.key) reveal(dir);
   showBrowsing();
+  checkAlone();
   if (focus) focusCard();
   return true;
 }
@@ -54,12 +55,10 @@ function endBrowsing() {
   $('folder-view').hidden = $('cards-picked').hidden = true;
   viewer.inert = pageTools.on;
   document.body.classList.remove('browsing');
-  markPin();
 }
 
 function showBrowsing() {
   document.body.classList.toggle('browsing', browsing());
-  markPin();
   showTitle();
   syncEditor();
   renderList();
@@ -74,77 +73,34 @@ function showTitle() {
 // The folder in the window: the one being browsed, else the open file's.
 const placeShown = () => (browsing() ? cards.dir : state.path ? dirName(state.path) : '');
 
-// The path of that folder in the top bar, each part clickable: the folders below the list's
-// one, that one, and up to three above, or the last four when it's somewhere else. An open
-// file's name ends it. What's further up, or doesn't fit, is behind the ⋯ before it.
+// The panel in the top bar: what's open, after the folder it's in or the file it came out of. A file right in
+// the folder that the sidebar lists needs neither while that shows. The whole path shows when it's pointed at.
 let pathDrawn = '';
 function drawPath() {
-  const dir = placeShown();
+  const dir = placeShown(), file = browsing() ? null : state.path, folder = trimSep(dir), root = listRoot();
   $('cards-list').hidden = !browsing() || cards.key !== null;
-  $('cards-up').hidden = !dir;
   followChanges();
-  $('cards-up').disabled = browsing() && isTop(trimSep(dir));
-  const file = browsing() ? null : state.path;
-  if (pathDrawn === (pathDrawn = [dir, file, unsaved(file), listRoot()].join('|'))) return;
-  const arrow = () => Object.assign(document.createElement('span'), { textContent: '›', className: 'sep' });
-  const crumbs = [];
-  // A file from inside another is in that one, not in the folder it was copied to.
+  if (pathDrawn === (pathDrawn = [dir, file, unsaved(file), root].join('|'))) return;
   const holder = file && cameFrom.get(file);
-  for (let d = trimSep(dir); d && !holder; d = trimSep(dirName(d))) {
-    crumbs.unshift(d);
-    if (isTop(d)) break;
+  const within = holder || (!file ? !isTop(folder) && dirName(folder) : dir) || '';
+  const parts = [];
+  if (within) {
+    const to = /^[a-z]:$/i.test(trimSep(within)) ? trimSep(within) + '\\' : within, name = baseName(trimSep(within)) || trimSep(within) || SEP;
+    const b = Object.assign(document.createElement('button'), { type: 'button', textContent: name, title: to, onclick: () => (holder ? openPath(holder) : goTo(to)) });
+    if (!holder) b.dataset.folder = to;
+    parts.push(b, Object.assign(document.createElement('span'), { textContent: '›', className: 'sep' }));
+    if (file && !holder && samePath(folder, root)) for (const el of parts) el.classList.add('listed');
   }
-  if (onLinux && dir && !holder) crumbs.unshift('/');
-  $('cards-path').replaceChildren(...crumbs.flatMap((d, i) => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.textContent = baseName(d) || d;
-    b.dataset.folder = /^[a-z]:$/i.test(d) ? d + '\\' : d;
-    b.className = keyOf(d) === null ? 'above' : '';
-    b.title = d;
-    b.onclick = () => goTo(b.dataset.folder);
-    return i ? [arrow(), b] : [b];
-  }));
-  if (holder) $('cards-path').append(Object.assign(document.createElement('button'), { type: 'button', textContent: baseName(holder), title: holder, onclick: () => openPath(holder) }));
-  if (file) {
-    const name = Object.assign(document.createElement('span'), { className: 'file' + (unsaved(file) ? ' unsaved' : ''), title: file + (unsaved(file) ? '\nNot saved' : '') });
-    // A long name gives way before its ending: "Report for the….pdf".
-    const end = baseName(file).match(/\S{0,12}\.[^.\s]{1,8}$/)?.[0] || '';
-    const part = (text, className) => Object.assign(document.createElement('span'), { textContent: text, className });
-    name.append(part(baseName(file).slice(0, baseName(file).length - end.length), 'start'), part(end, 'end'));
-    $('cards-path').append(arrow(), name);
-  }
-  $('cards-path').classList.toggle('to-file', Boolean(file));
-  fitPath();
+  const full = file ? baseName(file) : dir && (baseName(folder) || folder || SEP);
+  const name = Object.assign(document.createElement('span'), { className: full ? 'file' + (unsaved(file) ? ' unsaved' : '') : 'none' });
+  // A long name gives way before its ending: "Report for the….pdf".
+  const end = file && full.match(/\S{0,12}\.[^.\s]{1,8}$/)?.[0] || '';
+  const part = (text, className) => Object.assign(document.createElement('span'), { textContent: text, className });
+  if (full) name.append(part(full.slice(0, full.length - end.length), 'start'), part(end, 'end'));
+  else name.textContent = 'Find a file';
+  $('cards-path').replaceChildren(...parts, name);
+  $('btn-search').title = [file || dir, unsaved(file) && 'Not saved', 'Find a file (Ctrl+O)'].filter(Boolean).join('\n');
 }
-
-// Takes folders off the front until the rest fits; the last one and the file always stay.
-function fitPath() {
-  const path = $('cards-path');
-  const folders = [...path.querySelectorAll('button')];
-  const show = (b, on) => { b.hidden = !on; if (b.nextSibling) b.nextSibling.hidden = !on; };
-  const inList = folders.filter((b) => !b.classList.contains('above')).length;
-  const from = Math.max(0, folders.length - (inList ? inList + 3 : 4));
-  folders.forEach((b, i) => show(b, i >= from));
-  path.classList.remove('tight');
-  $('path-more').hidden = !from;
-  for (let i = from; i < folders.length - 1 && path.scrollWidth > path.clientWidth; i++) {
-    show(folders[i], false);
-    $('path-more').hidden = false;
-  }
-  path.classList.toggle('tight', path.scrollWidth > path.clientWidth);
-}
-new ResizeObserver(fitPath).observe($('cards-head'));
-$('path-more').onclick = () => {
-  const folders = [...$('cards-path').querySelectorAll('button[hidden]')].reverse();
-  $('path-menu').replaceChildren(...folders.map((b) => {
-    const item = Object.assign(document.createElement('button'), { type: 'button', textContent: b.textContent, title: b.title });
-    item.role = 'menuitem';
-    item.onclick = () => { closeMenu(); goTo(b.dataset.folder); };
-    return item;
-  }));
-  toggleMenu($('path-menu'), $('path-more'));
-};
 
 const fileFolder = () => (state.path ? dirName(state.path) : listDir());
 
@@ -176,18 +132,9 @@ async function goTo(dir) {
 // Puts the folder shown in the list on the left.
 const listThisFolder = () => (browsing() && cards.key !== '' ? openFolder(cards.dir) : undefined);
 
-const focusCard = () => ($('cards-grid').querySelector('.card[tabindex="0"]') || $('cards-path').lastElementChild).focus();
+const focusCard = () => ($('cards-grid').querySelector('.card[tabindex="0"]') || $('cards-grid')).focus();
 
 const showingHidden = () => cards.showHidden && Boolean(state.root);
-
-// From a file: its folder, with the hidden ones among the rest.
-function showHiddenFolders() {
-  if (!cards.showHidden) {
-    cards.showHidden = true;
-    localStorage.setItem('showHidden', 'yes');
-  }
-  showFolder(state.path && !isLeftOut(state.path) ? fileFolder() : listDir());
-}
 
 function toggleHiddenCards() {
   cards.showHidden = !cards.showHidden;
@@ -212,7 +159,7 @@ async function readCardFolder(dir) {
 function redrawCards() {
   const at = document.activeElement;
   const title = at.closest('.card')?.title;
-  const inGrid = title !== undefined || at === document.body || $('cards-path').contains(at);
+  const inGrid = title !== undefined || at === document.body || at === $('cards-grid') || $('cards-path').contains(at);
   const top = $('cards-grid').scrollTop;
   const missed = !cards.items.some(isStart);
   drawCards();
@@ -258,13 +205,17 @@ function drawCards() {
   $('cards-hidden').textContent = cards.showHidden ? 'Leave out hidden folders' : 'Show hidden folders';
 
   const items = folderItems();
-  $('cards-note').hidden = items.length <= MAX_CARDS && items.length > 0;
-  $('cards-note').textContent = !items.length ? (cards.listing.reading ? 'Reading…' : cards.listing.failed ? 'This folder could not be read.' : 'This folder is empty.')
-    : `Showing ${MAX_CARDS.toLocaleString()} of ${items.length.toLocaleString()}. Ctrl+P finds the rest.`;
+  $('cards-note').hidden = items.length <= MAX_CARDS;
+  $('cards-note').textContent = `Showing ${MAX_CARDS.toLocaleString()} of ${items.length.toLocaleString()}. Ctrl+O finds the rest.`;
+  // Nothing is said while it's being read: that's over before it could be, or the bar along the top shows.
+  $('cards-none').hidden = items.length > 0 || cards.listing.reading;
+  if (!items.length) quiet($('cards-none'), 'folder', cards.listing.failed ? 'This folder can\'t be read' : 'This folder is empty');
   cards.items = items.slice(0, MAX_CARDS);
   cards.focus = Math.max(0, cards.items.findIndex(isStart));
   thumbsSeen.disconnect();
+  forgetSmall();
   $('cards-grid').replaceChildren(...cards.items.map(cardElement));
+  $('cards-grid').querySelector('.card:not(.folder)')?.classList.add('first-file');
   $('cards-grid').scrollTop = 0;
   cards.from = null;
   showPicked();
@@ -292,10 +243,9 @@ function cardElement(it, i) {
   markRow(card);
   if (it.folder) {
     card.dataset.folder = card.dataset.drag;
-    if (!it.system && state.root && it.key !== null) card.append(hideButton(it.name, hidden));
   } else {
     if (it.path === state.path) card.classList.add('current');
-    if (THUMB_KINDS.has(kindOf(it.path))) {
+    if (THUMB_KINDS.has(kindOf(it.path)) || drawsSmall(it.path)) {
       card.thumbPath = it.path;
       thumbsSeen.observe(card);
     }
@@ -347,7 +297,7 @@ function activateCard(i) {
 }
 
 // On a hidden folder it does the opposite, and shows it again.
-async function hideCardFolder(i, how) {
+async function hideCardFolder(i) {
   const it = cards.items[i];
   if (!it?.folder) return;
   if (!state.root || it.key === null) return toast('Only folders in the sidebar can be hidden.');
@@ -356,7 +306,7 @@ async function hideCardFolder(i, how) {
     for (const [kind, value] of it.by) await showHiddenAgain(kind, value);
     toast(it.by.some(([kind]) => kind === 'names') ? `Folders named "${it.name}" are back in the sidebar.` : `"${it.name}" is back in the sidebar.`);
   } else {
-    hideFolder(how, it, true);
+    hideFolder(it, true);
   }
   drawCards();
   $('cards-grid').querySelector(`[data-index="${Math.min(i, cards.items.length - 1)}"]`)?.focus();
@@ -369,11 +319,6 @@ function onCardsKey(e) {
   const grid = $('cards-grid');
   const mod = e.ctrlKey || e.metaKey;
   if (e.altKey) return;
-  if (mod && e.key.toLowerCase() === 'h') {
-    e.preventDefault();
-    if (card) hideCardFolder(Number(card.dataset.index), e.shiftKey ? 'name' : 'path');
-    return;
-  }
   // An empty folder has no card to go up from.
   if (e.key === 'Backspace') { e.preventDefault(); return goUp(); }
   if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); return pickCards(cards.items); }
@@ -382,7 +327,12 @@ function onCardsKey(e) {
   if (!card) return;
   const i = Number(card.dataset.index);
   const all = [...grid.children];
-  const cols = Math.max(1, all.filter((c) => c.offsetTop === all[0].offsetTop).length);
+  // Up and down go to the card in the next row that's nearest: the folders' last row isn't always full.
+  const beside = (way) => {
+    const rows = [...new Set(all.map((c) => c.offsetTop))], row = rows[rows.indexOf(card.offsetTop) + way];
+    const there = all.filter((c) => c.offsetTop === row).sort((a, b) => Math.abs(a.offsetLeft - card.offsetLeft) - Math.abs(b.offsetLeft - card.offsetLeft))[0];
+    return there ? Number(there.dataset.index) : -1;
+  };
   const go = (j) => {
     const next = grid.querySelector(`[data-index="${j}"]`);
     if (!next) return;
@@ -400,8 +350,8 @@ function onCardsKey(e) {
   switch (e.key) {
     case 'ArrowRight': go(i + 1); break;
     case 'ArrowLeft': go(i - 1); break;
-    case 'ArrowDown': go(Math.min(cards.items.length - 1, i + cols)); break;
-    case 'ArrowUp': go(i - cols); break;
+    case 'ArrowDown': go(beside(1)); break;
+    case 'ArrowUp': go(beside(-1)); break;
     case 'Home': go(0); break;
     case 'End': go(cards.items.length - 1); break;
     case ' ': if (mod) { togglePick(i); break; } // falls through
@@ -436,6 +386,7 @@ function pumpThumbs() {
   while (thumbsRunning < 3 && thumbQueue.length) {
     const card = thumbQueue.shift();
     if (!card.isConnected) continue;
+    if (!THUMB_KINDS.has(kindOf(card.thumbPath))) { drawSmall(card); continue; }
     thumbsRunning++;
     const kept = thumbCache.get(card.thumbPath)?.url;
     const put = (url) => {
@@ -445,6 +396,7 @@ function pumpThumbs() {
       img.alt = '';
       card.querySelector('.thumb').replaceChildren(img);
       card.classList.add('has-thumb');
+      card.classList.toggle('paper', kindOf(card.thumbPath) === 'pdf');
     };
     put(kept);
     thumbFor(card.thumbPath)

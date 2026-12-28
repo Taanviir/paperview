@@ -1,40 +1,20 @@
-// Pinned folders, as tiles above the file list: a click puts one in the list and shows what's
-// in it, and files dropped on one move there. The main process keeps them, since pinned folders stay readable.
+// The top of the sidebar's list: the pinned folders, and after them the last one opened that isn't pinned. One is
+// open at a time, with what's in it under it. The main process keeps the pins, since those folders stay readable.
 
-const pins = { list: [], focus: 0 };
+const pins = { list: [], extra: null };
 
 const samePath = (a, b) => (onLinux ? trimSep(a) === trimSep(b) : trimSep(a).toLowerCase() === trimSep(b).toLowerCase());
 const pinOf = (dir) => pins.list.findIndex((p) => samePath(p, dir));
+const topFolders = () => [...pins.list, ...(pins.extra && pinOf(pins.extra) < 0 ? [pins.extra] : [])];
+const isListed = (dir) => Boolean(state.root) && samePath(dir, state.root);
 
-function drawPins() {
-  const box = $('pins');
-  const hadFocus = box.contains(document.activeElement);
-  const names = pins.list.map((p) => baseName(trimSep(p)) || p);
-  pins.focus = Math.max(0, Math.min(pins.focus, pins.list.length - 1));
-  box.hidden = !pins.list.length;
-  box.replaceChildren(...pins.list.map((p, i) => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.innerHTML = `${pinIcon(names[i])}<span class="name"></span>${icon('pin', 'pin')}`;
-    b.querySelector('.name').textContent = names[i];
-    // Two with the same name say where they are.
-    if (names.filter((n) => n.toLowerCase() === names[i].toLowerCase()).length > 1) {
-      b.append(Object.assign(document.createElement('span'), { className: 'where', textContent: baseName(trimSep(dirName(trimSep(p)))) || dirName(p) }));
-    }
-    b.title = `${names[i]} (pinned)\n${p}`;
-    b.dataset.folder = p;
-    b.dataset.index = i;
-    b.tabIndex = i === pins.focus ? 0 : -1;
-    return b;
+// Their rows. Two with the same name say where they are.
+function topRows() {
+  const all = topFolders(), names = all.map((d) => baseName(trimSep(d)) || d);
+  return all.map((path, i) => ({
+    folder: true, top: true, depth: 0, key: 'top ' + path, path, name: names[i], open: isListed(path) && state.rootOpen, pos: i + 1, size: all.length,
+    where: names.filter((n) => n.toLowerCase() === names[i].toLowerCase()).length > 1 ? baseName(trimSep(dirName(trimSep(path)))) || dirName(path) : '',
   }));
-  markPin();
-  if (hadFocus) box.children[pins.focus]?.focus();
-}
-
-// The one being browsed. The file list doesn't mark it as well.
-function markPin() {
-  for (const b of $('pins').children) b.classList.toggle('current', browsing() && samePath(b.dataset.folder, cards.dir));
-  document.body.classList.toggle('on-pin', browsing() && pinOf(cards.dir) >= 0);
 }
 
 async function setPins(list) {
@@ -43,97 +23,68 @@ async function setPins(list) {
   } catch (e) {
     toast(plainError(e), 5000);
   }
-  drawPins();
+  renderList();
 }
 
 async function togglePin(dir) {
-  const at = pinOf(dir);
-  const name = baseName(trimSep(dir)) || dir;
+  const at = pinOf(dir), name = baseName(trimSep(dir)) || dir;
   if (at < 0 && pins.list.length >= 100) return toast('There\'s room for 100 pins. Unpin a folder first.', 4000);
   if (at < 0) await window.api.openAbove(trimSep(placeShown()), dir);
+  // The open one stays in the list until another is opened.
+  if (at >= 0 && isListed(dir)) pins.extra = dir;
   await setPins(at < 0 ? [...pins.list, dir] : pins.list.filter((_p, i) => i !== at));
   if ((pinOf(dir) < 0) === (at < 0)) return;  // it couldn't, and said why
   if (at < 0) setSidebar(true);
   toast(at < 0 ? `"${name}" is pinned.` : `"${name}" is no longer pinned.`, 1800);
 }
 
-function openPin(i) {
-  const dir = pins.list[i];
-  if (!dir) return;
-  pins.focus = i;
-  stopFollowing();
-  if (state.root && samePath(state.root, dir)) showFolder(state.root);
-  else openFolder(dir);
-}
-
-function movePin(from, to) {
-  if (to < 0 || to >= pins.list.length || to === from) return;
-  const list = [...pins.list];
+function movePin(dir, by) {
+  const from = pinOf(dir), to = from + by, list = [...pins.list];
+  if (from < 0 || to < 0 || to >= list.length) return;
   list.splice(to, 0, ...list.splice(from, 1));
-  pins.focus = to;
   return setPins(list);
 }
 
-function showPinMenu(b, x, y) {
-  fileMenuPath = b.dataset.folder;
-  showMenu($('pin-menu'), b, x, y);
-}
-
-function onPinKey(e) {
-  const i = Number(document.activeElement.dataset.index);
-  const go = (to) => {
-    const b = $('pins').children[to];
-    if (!b) return e.key === 'ArrowDown' && focusRow(Math.max(0, tree.focus));
-    $('pins').children[i].tabIndex = -1;
-    b.tabIndex = 0;
-    pins.focus = to;
-    b.focus();
-  };
-  const all = [...$('pins').children];
-  const cols = all.filter((b) => b.offsetTop === all[0].offsetTop).length;
-  const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -cols, ArrowDown: cols }[e.key];
-  if (step && !e.altKey) e.ctrlKey ? movePin(i, i + step) : go(i + step);
-  else if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) showPinMenu(document.activeElement);
-  else return;
-  e.preventDefault();
-  e.stopPropagation();
-}
-
-// Dragging a pin changes its place. The pointer is held by the box, so letting
-// go of a dragged pin doesn't click it.
-let pinDrag = null;
-$('pins').addEventListener('pointerdown', (e) => {
-  const b = e.target.closest('button');
-  if (b && e.button === 0) pinDrag = { b, from: Number(b.dataset.index), x: e.clientX, y: e.clientY, on: false };
-});
-$('pins').addEventListener('pointermove', (e) => {
-  if (!e.buttons) pinDrag = null;  // let go of outside the box before it was dragged
-  if (!pinDrag || (!pinDrag.on && Math.hypot(e.clientX - pinDrag.x, e.clientY - pinDrag.y) < 5)) return;
-  const box = $('pins');
-  if (!pinDrag.on) {
-    pinDrag.on = true;
-    box.setPointerCapture(e.pointerId);
-    pinDrag.b.classList.add('dragged');
+// Takes the one that isn't pinned out of the list. What's open stays open.
+function dropExtra() {
+  if (isListed(pins.extra)) {
+    keepFolds();
+    listSeq++;
+    Object.assign(state, { root: null, files: [], repos: [], stubs: [], listing: 'done' });
   }
-  const others = [...box.children].filter((b) => b !== pinDrag.b);
-  const next = others.find((b) => { const r = b.getBoundingClientRect(); return e.clientY < r.top || (e.clientY < r.bottom && e.clientX < r.left + r.width / 2); }) || null;
-  if (pinDrag.b.nextElementSibling !== next) box.insertBefore(pinDrag.b, next);
-});
-$('pins').addEventListener('pointerup', () => {
-  const d = pinDrag;
-  pinDrag = null;
-  if (!d?.on) return;
-  d.b.classList.remove('dragged');
-  movePin(d.from, [...$('pins').children].indexOf(d.b));
-});
-$('pins').addEventListener('pointercancel', () => { pinDrag = null; drawPins(); });
-$('pins').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) openPin(Number(b.dataset.index)); });
-$('pins').addEventListener('keydown', onPinKey);
-$('pins').addEventListener('contextmenu', (e) => {
-  const b = e.target.closest('button');
-  if (!b) return;
-  e.preventDefault();
-  showPinMenu(b, e.clientX, e.clientY);
-});
+  pins.extra = null;
+  refreshList();
+}
 
-window.api.getPins().then((list) => { pins.list = list; drawPins(); });
+// ---------- a file by itself ----------
+
+// A file from outside the listed folders, such as a download opened from the browser, has the window to itself. The
+// list stays what it was, out of the way, and a button leads back. from: { path, folder, session } to go back to.
+const alone = { on: false, from: null };
+
+const whereNow = () => (state.path || browsing() ? { path: state.path, folder: browsing() ? cards.dir : null } : null);
+function goAlone(from) {
+  if (alone.on) return;
+  Object.assign(alone, { on: true, from });
+  showSide(false);
+  updateTools();
+}
+// Once a file of the list or a folder shows, it's as before.
+function checkAlone() {
+  if (alone.on && (browsing() || !state.path || (state.root && isInside(state.path, state.root)))) endAlone();
+}
+function endAlone() {
+  Object.assign(alone, { on: false, from: null });
+  showSide(!localStorage.getItem('sidebarHidden'));
+  updateTools();
+}
+async function leaveAlone() {
+  const { from } = alone;
+  if (!from || !confirmDiscard()) return;
+  if (from.session) await restoreSession();
+  else if (from.folder) showFolder(from.folder);
+  else if (await openPath(from.path) === undefined) return;
+  if (alone.on) endAlone();
+}
+const aloneFrom = () => { const at = alone.from?.folder || alone.from?.path || alone.from?.session?.root; return at ? baseName(trimSep(at)) || at : ''; };
+$('btn-back').onclick = leaveAlone;

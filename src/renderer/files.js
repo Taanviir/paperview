@@ -24,21 +24,20 @@ function closeMenu() {
 
 // ---------- the toolbar and its menus ----------
 
-// The toolbar holds what reading takes, and one button for what a file of this kind is most
-// likely opened for. Saving shows once there's something to save; the rest is under More.
+// The bar over the file: at its start what can be done with a file of this kind, in the middle the page and the zoom,
+// and at its end what goes for all. Saving shows once there's something to save; the rest is under More.
 function updateTools() {
   const file = Boolean(state.path) && !browsing();
   document.body.classList.toggle('code-file', file && Boolean(state.view?.code) && !compare);
   const can = (file && CAN[state.kind]) || {};
   const editable = file && canEdit();
+  $('tools').hidden = showing() === 'nothing' && !shows.list.length;
+  // Beside another file or version, it's the comparison that's worked on.
+  const single = !ownCompare();
   const isPdf = file && state.kind === 'pdf' && showing() === 'file' && !compare && !docEl.querySelector('.pv-cannot');
-  $('btn-edit').hidden = !isPdf && (!editable || state.data.length > FileTypes.EDIT_LIMIT);
-  if (isPdf) {
-    $('btn-edit').textContent = pdfEdit.on ? 'Done' : 'Edit';
-    $('btn-edit').title = pdfEdit.on ? 'Back to reading (Ctrl+E)' : 'Edit this PDF (Ctrl+E)';
-  } else if (pdfEdit.on) endPdfEdit();
-  $('btn-diff').hidden = !file || kindOfChange(state.path) !== 'edited' || state.kind === 'media' || editActive();
-  $('btn-diff').textContent = wantsDiff(state.path) ? 'Show file' : 'Show changes';
+  if (!isPdf) endPdfEdit();
+  $('btn-edit').hidden = !isPdf && (!editable || !single || state.data.length > FileTypes.EDIT_LIMIT);
+  $('btn-diff').hidden = !file || kindOfChange(state.path) !== 'edited' || state.kind === 'media';
   state.view?.form?.allow(showing() === 'file');
   $('btn-save').hidden = !can.save || !(notSaved() || state.rotation);
   $('btn-save').title = `${can.save} (Ctrl+S)`;
@@ -46,22 +45,41 @@ function updateTools() {
   const paging = showing() === 'pages';
   $('more-file').hidden = !file || paging;
   $('btn-pages').hidden = state.kind !== 'pdf' || showing() !== 'file';
+  // A PDF's own tools hold these.
+  const signs = can.sign && !compare && !paging;
+  $('btn-mark').hidden = !signs || state.kind === 'pdf';
+  $('btn-note').hidden = state.kind !== 'pdf';
+  if (!signs) showMarkBar(false);
   $('btn-comments-pdf').hidden = state.kind !== 'pdf' || remarks.items.every((i) => i.lost);
   drawPanel();
+  drawTheBar();
   drawSheetBar();
   $('btn-read').hidden = !canRead();
   if (!canRead()) stopReading();
-  $('btn-find').hidden = $('btn-compare').hidden = state.kind === 'media';
+  $('btn-compare').hidden = state.kind === 'media';
+  $('btn-find').hidden = !file || paging || ['media', 'image'].includes(state.kind) || Boolean(docEl.querySelector('.pv-cannot'));
   if (state.view?.changes || state.kind === 'archive') $('btn-compare').hidden = true;
   $('btn-history').hidden = !file || !hasHistory();
-  $('btn-web').hidden = state.kind !== 'html' || ['editor', 'changes'].includes(showing());
+  $('btn-web').hidden = !file || state.kind !== 'html' || ['editor', 'changes'].includes(showing());
   $('btn-copy').hidden = state.kind !== 'image';
   $('btn-browser').hidden = state.kind !== 'html';
-  $('btn-pdf').hidden = $('btn-print').hidden = !can.print;
-  $('btn-present').hidden = !can.sign;
-  $('tools-sign').hidden = !can.sign || Boolean(compare) || paging;
-  $('btn-note').hidden = state.kind !== 'pdf';
+  $('btn-pdf').hidden = !can.print;
+  $('btn-print').hidden = !can.print || paging || editActive();
+  $('btn-turn').hidden = !file || showing() !== 'file' || !['image', 'pdf'].includes(state.kind);
+  $('cards-new').hidden = !browsing();
+  // Slides, and a PDF that looks like them. Shift+F5 works for the rest.
+  $('btn-present').hidden = !can.sign || !(state.kind === 'pptx' || (state.kind === 'pdf' && pages().length > 1 && pages()[0].offsetWidth > pages()[0].offsetHeight));
   $('more-folder').hidden = !browsing();
+  $('btn-sort').hidden = !state.root;
+  $('btn-back').hidden = !alone.on || !alone.from || editActive();
+  $('btn-back').lastElementChild.textContent = `Back to ${aloneFrom()}`;
+  // For what Paperview only shows, the app that does the rest.
+  $('btn-beside').hidden = !file || paging || editActive() || !single || gitDiff() || ['btn-compare', 'btn-diff', 'btn-history'].every((id) => $(id).hidden);
+  const waiting = (file ? remarks.count : 0) + shows.list.length;
+  $('btn-notes').hidden = !waiting;
+  $('btn-notes').lastElementChild.textContent = waiting;
+  $('btn-split').hidden = !file || paging;
+  $('btn-usual').hidden = !file || showing() !== 'file' || kindOf(state.path) === 'other' || isDeleted(state.path) || ['btn-edit', 'btn-mark', 'btn-read', 'btn-web'].some((id) => !$(id).hidden);
 }
 
 function toggleMenu(menu, button) {
@@ -69,24 +87,18 @@ function toggleMenu(menu, button) {
   else closeMenu();
 }
 $('btn-more').onclick = () => toggleMenu($('more-menu'), $('btn-more'));
-$('btn-side').onclick = () => toggleMenu($('side-menu'), $('btn-side'));
-for (const id of ['more-menu', 'side-menu']) $(id).addEventListener('click', closeMenu);
+for (const id of ['more-menu', 'beside-menu']) $(id).addEventListener('click', closeMenu);
+// With one thing to compare with, it's that.
+$('btn-beside').onclick = () => {
+  const there = [...$('beside-menu').children].filter((b) => !b.hidden);
+  there.length === 1 ? there[0].onclick() : toggleMenu($('beside-menu'), $('btn-beside'));
+};
+
 $('btn-find').onclick = openFind;
+$('btn-usual').onclick = () => fileAction('open', state.path);
 $('btn-copy').onclick = () => fileAction('copy-image', state.path);
 $('btn-print').onclick = () => printDoc();
 $('btn-present').onclick = () => present();
-
-// The eye on a folder that hides it with one click.
-function hideButton(name, hidden = false) {
-  const b = document.createElement('button');
-  b.type = 'button';
-  b.className = 'hide';
-  b.tabIndex = -1;
-  b.title = hidden ? 'Stop hiding this folder (Ctrl+H)' : 'Hide this folder (Ctrl+H)';
-  b.setAttribute('aria-label', (hidden ? 'Stop hiding ' : 'Hide ') + name);
-  b.innerHTML = icon(hidden ? 'eye' : 'eyeOff');
-  return b;
-}
 
 // Something picked stands for everything picked.
 const pickedWith = (p) => (tree.picked.has(p) ? [...tree.picked] : browsing() && cards.picked.has(p) ? [...cards.picked] : [p]);
@@ -96,6 +108,7 @@ function showFileMenu(filePath, anchor, x, y) {
   fileMenuPath = filePath;
   // For a script or program, its usual app would run it.
   $('file-menu').querySelector('[data-do="open"]').parentElement.hidden = kindOf(filePath) === 'other';
+  $('file-menu').querySelector('[data-do="beside"]').parentElement.hidden = !state.path;
   $('file-menu').querySelector('[data-do="copy-image"]').parentElement.hidden = kindOf(filePath) !== 'image';
   // Of several picked, only what can be done to them all.
   const many = pickedWith(filePath).length;
@@ -107,7 +120,8 @@ function showFileMenu(filePath, anchor, x, y) {
 
 async function fileAction(what, p) {
   try {
-    if (what === 'open') await window.api.openDefault(p);
+    if (what === 'beside') await openBeside(p);
+    else if (what === 'open') await window.api.openDefault(p);
     else if (what === 'show') await window.api.showInFolder(p);
     else if (what === 'copy') { await window.api.copyPath(p); toast('Path copied.', 1500); }
     else if (what === 'copy-image') await copyImage(p);
@@ -121,7 +135,7 @@ async function fileAction(what, p) {
   }
 }
 
-$('file-menu').onclick = $('pin-menu').onclick = (e) => {
+$('file-menu').onclick = (e) => {
   const what = e.target.closest('button')?.dataset.do;
   if (!what) return;
   closeMenu();
@@ -141,6 +155,48 @@ function onMenuKey(e) {
   e.preventDefault();
 }
 for (const menu of document.querySelectorAll('.menu')) menu.addEventListener('keydown', onMenuKey);
+
+// The menu of what's on the page. groups: lists of { label, key, run }, with a line between them.
+function showActs(groups, x, y) {
+  $('page-menu').replaceChildren(...groups.filter((acts) => acts.length).map((acts) => {
+    const group = document.createElement('div');
+    group.role = 'group';
+    group.append(...acts.map(({ label, key, run }) => {
+      const b = Object.assign(document.createElement('button'), { type: 'button', role: 'menuitem', textContent: label, onclick: () => { closeMenu(); run(); } });
+      if (key) b.dataset.key = key;
+      return b;
+    }));
+    return group;
+  }));
+  showMenu($('page-menu'), docEl, x, y);
+}
+
+// A right-click on a document: what can be done with the selection or the link under the pointer, then with the file.
+viewer.addEventListener('contextmenu', (e) => {
+  const at = showing();
+  if (e.defaultPrevented || window.api.looking || !state.path || !['file', 'changes', 'comparison'].includes(at) || state.view?.media || e.target.closest('input, textarea, [contenteditable]')) return;
+  e.preventDefault();
+  const range = selectedText(), link = e.target.closest('a[href]')?.href, act = (what) => () => fileAction(what, state.path);
+  const again = () => { if (range) { getSelection().removeAllRanges(); getSelection().addRange(range); } };
+  showActs([
+    [
+      range && { label: 'Copy', key: 'Ctrl+C', run: () => { again(); document.execCommand('copy'); } },
+      range && at === 'file' && state.kind === 'pdf' && { label: 'Highlight', run: () => { again(); addMark(); } },
+      range && canRead() && { label: 'Read aloud', key: 'Ctrl+Shift+U', run: () => { again(); readAloud(); } },
+      /^(https?|mailto):/i.test(link || '') && { label: 'Copy link', run: () => window.api.copyLink(link) },
+    ].filter(Boolean),
+    [
+      { label: 'Find', key: 'Ctrl+F', run: openFind },
+      at === 'file' && CAN[state.kind].print && { label: 'Print…', key: 'Ctrl+P', run: printDoc },
+      at === 'file' && { label: 'Details', key: 'Ctrl+I', run: () => setInfo(true) },
+    ].filter(Boolean),
+    [
+      kindOf(state.path) !== 'other' && { label: 'Open in its usual app', run: act('open') },
+      { label: onLinux ? 'Show in folder' : 'Show in Explorer', key: 'Ctrl+Shift+E', run: act('show') },
+      { label: 'Copy path', run: act('copy') },
+    ].filter(Boolean),
+  ], e.clientX, e.clientY);
+});
 
 // ---------- renaming, and new folders ----------
 
@@ -219,7 +275,7 @@ function renameRow(i) {
 // In the folder shown, or the one the keyboard is on in the list.
 function askNewFolder() {
   const r = !browsing() && $('doc-list').contains(document.activeElement) ? tree.rows[tree.focus] : null;
-  const dir = browsing() ? cards.dir : r?.folder ? folderPath(r.key) : fileFolder();
+  const dir = browsing() ? cards.dir : r?.folder ? pathOf(r) : fileFolder();
   if (!dir) return toast('Open a folder first.');
   askName(`New folder in "${baseName(trimSep(dir)) || dir}"`, 'Create', 'New folder', async (name) => {
     const made = await window.api.makeFolder(dir, name);
@@ -253,6 +309,5 @@ async function setSort(sort) {
 
 $('btn-sort').onclick = () => setSort(state.sort === 'date' ? 'name' : 'date');
 $('btn-refresh').onclick = rereadFolder;
-$('btn-collapse').onclick = collapseAll;
 const showSort = () => ($('btn-sort').textContent = state.sort === 'date' ? 'Sort by name' : 'Sort by newest');
 showSort();

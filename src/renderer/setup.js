@@ -32,7 +32,7 @@ const nextWaits = () => ($('setup-next').disabled = setup.steps[setup.at].datase
 async function finishSetup() {
   localStorage.setItem('askedUpdates', 'yes');
   pins.list = await window.api.pinUsual([...setup.folders]);
-  drawPins();
+  renderList();
   $('setup').hidden = true;
   document.querySelector('.main').inert = false;
   // Straight into the first folder picked, so there's something to look at.

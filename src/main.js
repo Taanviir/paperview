@@ -23,12 +23,13 @@ process.on('uncaughtException', (e) => {
 process.on('unhandledRejection', (e) => log.add(`Paperview ${app.getVersion()}`, e));
 app.on('child-process-gone', (_e, d) => d.reason !== 'clean-exit' && d.reason !== 'killed' && log.add(`Paperview ${app.getVersion()}`, `The ${d.type} process stopped: ${d.reason}`));
 
-// The quick look page may ask only for what quick look is. Said here, before the rest says what else there
+// The quick look page, and the one with the file beside the open one, may ask only for what they show. Said here, before the rest says what else there
 // is, so that it holds for all of it.
-const LOOK_MAY = ['look-read', 'look-zip', 'look-drawn', 'look-hide', 'look-open'];
+const LOOK_MAY = ['look-read', 'look-zip', 'look-drawn', 'look-hide', 'look-open', 'look-key'];
 const handle = ipcMain.handle.bind(ipcMain);
 ipcMain.handle = (channel, answer) => handle(channel, (e, ...args) => {
-  if (isLook(e.sender) && !LOOK_MAY.includes(channel)) throw new Error('Quick look can\'t do this.');
+  if ((isLook(e.sender) || isBeside(e.sender)) && !LOOK_MAY.includes(channel)) throw new Error('Quick look can\'t do this.');
+  if (isBeside(e.sender)) return askBeside(channel, ...args);
   return answer(e, ...args);
 });
 
@@ -50,6 +51,7 @@ const { setupWeb, attachWeb, webPdf, closeWeb } = require('./web/main.js');
 const { setupAgents, attachAgents } = require('./agents/main.js');
 const history = require('./history/main.js');
 const { setupLook, lookStays, hideLook, isLook } = require('./look/main.js');
+const { setupBeside, attachBeside, isBeside, askBeside } = require('./look/beside.js');
 
 // HTML files shown as pages get scrollbars that float over them, so a page that starts to
 // scroll doesn't shift sideways. Paperview's own are in style.css.
@@ -151,6 +153,8 @@ const windowStatePath = () => path.join(app.getPath('userData'), 'window.json');
 const nativeTheme = () => require('electron').nativeTheme;
 const background = () => (nativeTheme().shouldUseDarkColors ? '#1c1c20' : '#e8e8ea');
 
+const frameButtons = () => (nativeTheme().shouldUseDarkColors ? { color: '#25252a', symbolColor: '#e4e4e9', height: 42 } : { color: '#f7f7f8', symbolColor: '#1f1f23', height: 42 });  // --panel and --text
+
 // Light, dark or as Windows is set. What it's set to here is what the pages see as their
 // colour scheme, so the Open panel, scrollbars and dialogs follow along.
 const themePath = () => path.join(app.getPath('userData'), 'theme.json');
@@ -211,6 +215,8 @@ function createWindow() {
     minHeight: 400,
     backgroundColor: background(),
     title: 'Paperview',
+    // On Windows the page's own bar is the title bar, with Windows' buttons over its end.
+    ...(process.platform === 'win32' && { titleBarStyle: 'hidden', titleBarOverlay: frameButtons() }),
     show: false,
     webPreferences: { preload: path.join(__dirname, 'preload.js') },
   });
@@ -261,6 +267,7 @@ function createWindow() {
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   createView(win);
+  attachBeside(win);
   attachEditor(win);
   attachWeb(win);
   attachAgents(win);
@@ -321,6 +328,7 @@ function openWindow(argv, cwd = process.cwd()) {
   startArgs = { argv, cwd };
   taken = false;
   createWindow();
+  if (process.platform === 'win32') nativeTheme().on('updated', () => win?.setTitleBarOverlay(frameButtons()));
   if (updating) return;
   updating = true;
   setupUpdates((update) => win?.webContents.send('update', update), settleAll, pressed);
@@ -334,7 +342,7 @@ function openInWindow(argv, cwd) {
   // Still loading, its page wouldn't hear of it, and asks for what to start with later.
   if (!taken) return void (startArgs = { argv, cwd });
   grantAny(file);
-  win.webContents.send('open-path', file, lineFromArgs(argv));
+  win.webContents.send('open-path', file, lineFromArgs(argv), true);
 }
 
 if (!app.requestSingleInstanceLock()) {
@@ -352,12 +360,13 @@ if (!app.requestSingleInstanceLock()) {
     loadShown();
     prepare(session.defaultSession, reaches);
     history.setupHistory({ mustAllow: must(isTheirs), pressed, pinned, ask, tell: (text) => win?.webContents.send('problem', text) });
-    setupAgents({ grantFile: grantShown, pressed, ask, remove: async (p) => Boolean((await deleteFiles([p], true))?.every((r) => !r.error)), noteAs: history.noteAs });
+    setupAgents({ grantFile: grantShown, pressed });
     const { contents } = setupInside({ mustAllow, pressed });
     setupLook({
       prepare, contents, pressed, openLink, read: readShown, isOpen: () => Boolean(win), background,
       open: (p) => (win ? openInWindow : openWindow)([process.execPath, p]),
     });
+    setupBeside({ prepare, contents, openLink, read: readShown, background, mustAllow });
     if (!process.argv.includes('--quick-look')) openWindow(process.argv);
   });
 }
@@ -369,6 +378,13 @@ if (process.platform === 'linux') app.on('web-contents-created', (_e, contents) 
   win?.close();
 }));
 
+// Where text is typed, and on a web page, the usual menu. The rest have their own.
+app.on('web-contents-created', (_e, contents) => contents.on('context-menu', (_ev, { isEditable, selectionText, editFlags: can }) => {
+  if (!isEditable && !selectionText.trim()) return;
+  const items = [['Cut', 'cut', can.canCut], ['Copy', 'copy', can.canCopy], ['Paste', 'paste', can.canPaste], ['Select all', 'selectAll', can.canSelectAll]];
+  Menu.buildFromTemplate(items.filter(([, role]) => isEditable || role === 'copy').map(([label, role, enabled]) => ({ label, role, enabled, registerAccelerator: false }))).popup();
+}));
+
 // The Open panel. What's picked there opens the way a dropped or passed file does.
 setupPicker({
   isDoc,
@@ -376,7 +392,7 @@ setupPicker({
   pinned,
   pick: (p, mode) => {
     grantAny(p);
-    win.webContents.send({ compare: 'compare-path', move: 'move-to', pages: 'add-pdf' }[mode] || 'open-path', p);
+    win.webContents.send({ compare: 'compare-path', move: 'move-to', pages: 'add-pdf', beside: 'beside-path' }[mode] || 'open-path', p);
   },
 });
 setupEditor({
@@ -394,7 +410,7 @@ setupWeb({
     message: `Let "${path.basename(p)}" use the internet?`, detail: `It can then send what's in it to ${sites.length ? sites.slice(0, 5).join(', ') + ' and ' : ''}any site it likes, until the page changes or you close Paperview.`,
   }),
 });
-ipcMain.handle('show-picker', (_e, start, mode, count) => showPicker(start, mode, count));
+ipcMain.handle('show-picker', (_e, start, mode, count, typed) => showPicker(start, mode, count, typed));
 
 ipcMain.handle('initial-line', () => lineFromArgs(startArgs.argv));
 ipcMain.handle('initial-file', () => {
@@ -406,7 +422,7 @@ ipcMain.handle('initial-file', () => {
 
 // A file dropped on the window. Only the preload calls this, with the path Electron gives
 // for a real dropped file.
-ipcMain.on('grant-dropped', (e, p) => { if (!isLook(e.sender)) grantAny(p); });
+ipcMain.on('grant-dropped', (e, p) => { if (!isLook(e.sender) && !isBeside(e.sender)) grantAny(p); });
 
 // The taskbar's jump list gets the files that stay open a moment, not each one passed.
 let recentTimer;
@@ -632,6 +648,7 @@ ipcMain.handle('copy-path', async (_e, p) => {
 });
 
 // A PNG the page drew, whatever the picture's own format: every app can paste that.
+ipcMain.handle('copy-link', (_e, url) => (/^(https?|mailto):/i.test(url) ? clipboard.writeText(url) : null));
 ipcMain.handle('copy-image', (_e, png) => clipboard.write([new ClipboardItem({ 'image/png': new Blob([png], { type: 'image/png' }) })]));
 
 // A name can't hold a path, or what Windows doesn't allow in one.

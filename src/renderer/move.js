@@ -76,6 +76,7 @@ function followMove(from, to) {
   for (const r of moving.undo.flat()) Object.assign(r, { at: map(r.at), home: map(r.home) });
   for (const key of ['dir', 'at']) cards[key] = map(cards[key]);
   state.root = map(state.root);
+  pins.extra = map(pins.extra);
   state.repos = state.repos.map(map);
   const h = hiddenFolders();
   if (h.paths.some((p) => map(p) !== p)) saveHidden({ ...h, paths: h.paths.map(map) });
@@ -119,6 +120,7 @@ async function deleteFiles(paths = movable()) {
     pickRows([]);
     if (pins.list.some((p) => isAmong(p, done))) setPins(pins.list.filter((p) => !isAmong(p, done)));
     const unlisted = isAmong(state.root, done);
+    if (isAmong(pins.extra, done)) pins.extra = null;
     if (unlisted) {
       listSeq++;
       Object.assign(state, { root: null, files: [], repos: [], stubs: [], listing: 'done' });
@@ -156,14 +158,14 @@ async function undoMove() {
 // What the keyboard is on: the picked cards, else the card or row with the focus.
 function movable() {
   const card = document.activeElement.closest('.card');
-  if (browsing() && document.activeElement.closest('#folder-view, #cards-head')) {
+  if (browsing() && document.activeElement.closest('#folder-view, #cards-path')) {
     if (cards.picked.size) return [...cards.picked];
     const it = card && cards.items[card.dataset.index];
     return it ? [it.path] : [];
   }
   const r = $('doc-list').contains(document.activeElement) ? tree.rows[tree.focus] : null;
   if (r && tree.picked.size) return [...tree.picked];
-  return r && !isDeleted(r.path) ? [pathOf(r)] : [];
+  return canPick(r) ? [pathOf(r)] : [];
 }
 
 function cut(paths = movable()) {
@@ -180,7 +182,7 @@ function markCut() {
 function paste() {
   if (!moving.cut.size) return toast('Nothing is cut. Select a file and press Ctrl+X first.', 3000);
   const r = $('doc-list').contains(document.activeElement) ? tree.rows[tree.focus] : null;
-  moveFiles(moving.cut, r?.folder ? folderPath(r.key) : r ? dirName(r.path) : cards.dir);
+  moveFiles(moving.cut, r?.folder ? pathOf(r) : r ? dirName(r.path) : cards.dir);
 }
 
 // Picks the folder in the Open panel, which can reach any.
@@ -230,7 +232,7 @@ document.addEventListener('drop', (e) => {
   const ours = new Set(moving.dragged.splice(0));
   const paths = [...e.dataTransfer.files].map((f) => window.api.pathForFile(f)).filter(Boolean);
   if (!paths.length || dropOnPages(e, paths)) return;
-  if (!paths.every((p) => ours.has(p))) return openAny(paths[0]);
+  if (!paths.every((p) => ours.has(p))) return openAny(paths[0], true);
   const dir = folderUnder(e.target);
   if (dir && !ours.has(dir)) moveFiles(paths, dir);
 });

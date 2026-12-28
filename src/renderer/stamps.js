@@ -18,6 +18,39 @@ function select(stamp) {
   showItemBar();
 }
 
+// The tools to sign and mark up with, over the foot of the page until they're closed.
+const marking = () => !$('mark-bar').hidden;
+function showMarkBar(on) {
+  if (on === marking()) return;
+  if (on) stopReading();
+  else select(null);
+  $('mark-bar').hidden = !on;
+  $('btn-mark').setAttribute('aria-pressed', on);
+  document.body.classList.toggle('mark-bar-on', on);
+}
+$('btn-mark').onclick = () => showMarkBar(!marking());
+$('mark-close').onclick = () => showMarkBar(false);
+
+const INKS = [['#111111', 'Black'], ['#1a2b6d', 'Ink blue'], ['#c62828', 'Red']];
+$('text-inks').append(...INKS.map(([color, name]) => {
+  const b = Object.assign(document.createElement('button'), { type: 'button', title: name, onclick: () => setInk(color) });
+  b.setAttribute('aria-label', name);
+  b.style.setProperty('--ink', color);
+  return b;
+}));
+function showInk() {
+  const now = $('text-color').value;
+  INKS.forEach(([color], i) => $('text-inks').children[i].setAttribute('aria-pressed', color === now));
+  $('text-color').classList.toggle('on', !INKS.some(([color]) => color === now));
+}
+function setInk(color) {
+  $('text-color').value = color;
+  restyleText({ color }, 'color');
+}
+const stepSize = (by) => restyleText({ fontSize: Math.min(200, Math.max(4, (Number($('text-size').value) || 12) + by)), line: undefined }, 'size');
+$('text-smaller').onclick = () => stepSize(-1);
+$('text-larger').onclick = () => stepSize(1);
+
 // ---------- undo ----------
 
 // The items as they were before each change, which Ctrl+Z goes back to.
@@ -506,8 +539,8 @@ $('note-text').addEventListener('input', () => {
 
 const newText = () => ({ kind: 'text', text: '', ...pdfEdit.text });  // as the last one was
 
-function addText() {
-  if (state.kind === 'pdf') return startPdfEdit('text');
+async function addText() {
+  if (state.kind === 'pdf' && !(await state.view.locked())) return startPdfEdit('text');
   typeNew(addStamp({ ...newText(), text: 'Text' }));
 }
 // Typing starts at once in an item that's new, and one left empty was never there.

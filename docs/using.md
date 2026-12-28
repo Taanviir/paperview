@@ -13,7 +13,7 @@ On Linux, quick look and agents aren't there, and deleted files go to the Trash.
 
 ## Shortcuts
 
-Press F1, or choose **Keyboard shortcuts** under **⋯**, for the list. The menus show them too.
+Press F1, or choose **Keyboard shortcuts** in Settings, for the ones that work with what's open. **Show all** adds the rest. The menus show them too.
 
 ## Light and dark
 
@@ -23,7 +23,7 @@ Paperview follows Windows' light or dark setting. **Theme** in Settings (Ctrl+,)
 
 If the window stops, Paperview starts it again with the same folder and file. If it stops again within a minute, the file it stopped on stays closed. Text you were editing comes back; a signature or text you had placed but not saved doesn't.
 
-What went wrong is written to a small log on your PC, which goes nowhere by itself. **Show problem log** in **About and updates** opens its folder, once there is one. It can hold names of files and folders.
+What went wrong is written to a small log on your PC, which goes nowhere by itself. **Problem log** in **Settings** opens its folder, once there is one. It can hold names of files and folders.
 
 ## New versions
 

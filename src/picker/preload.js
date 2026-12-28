@@ -12,5 +12,5 @@ contextBridge.exposeInMainWorld('api', {
   pick: call('picker-pick'),
   browse: call('picker-browse'),
   close: call('picker-close'),
-  onShow: (fn) => ipcRenderer.on('picker-show', (_e, start, mode, twins, count) => fn(start, mode, twins, count)),
+  onShow: (fn) => ipcRenderer.on('picker-show', (_e, start, mode, twins, count, typed) => fn(start, mode, twins, count, typed)),
 });

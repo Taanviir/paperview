@@ -10,11 +10,11 @@ Pinch on a touchpad, or hold Ctrl and scroll, to zoom around the pointer. Ctrl+=
 
 - **Present** (Shift+F5) fills the screen with one page at a time, as PowerPoint's slide show does. Arrow keys, Space or a click move by page; past the last page they go on to the next file, so a folder of pictures plays as a slideshow. Esc ends it.
 - **Turn** a picture or PDF with Ctrl+R, or Ctrl+Shift+R the other way. **Save** (Ctrl+S) writes a turned copy, `name (turned)`. Signatures placed on a turned PDF are saved upright as you placed them.
-- **Print** (Ctrl+Shift+P) opens Windows' print dialog, with the pages laid out as Export PDF lays them out.
+- **Print** (Ctrl+P) opens Windows' print dialog, with the pages laid out as Export PDF lays them out.
 
 ## Reading aloud
 
-**⋯** and **Read aloud**, or Ctrl+Shift+U, reads a Word, PDF, Markdown or text file to you, in English. It starts at the top of what's in view. Select some text first to hear only that. The sentence and the word being said are marked, and the page follows.
+**Read aloud** in the bar over the file, or Ctrl+Shift+U, reads a Word, PDF, Markdown or text file to you, in English. It starts at the top of what's in view. Select some text first to hear only that. The sentence and the word being said are marked, and the page follows.
 
 The first time, Paperview asks to download the voice, about 54 MB. After that it works without the internet. The speech is made on your computer, so your files stay there.
 
@@ -42,7 +42,7 @@ A video starts when you click it, and goes on where you stopped the last time. A
 | M | Mute |
 | C | Subtitles on or off |
 
-While one is open, ← and → don't go to the next file. ↑ and ↓ in the sidebar do.
+For the next file, press Alt+↓, or ↓ in the sidebar.
 
 Subtitles show if a .srt or .vtt file beside the video has its name: `talk.srt` or `talk.en.srt` for `talk.mp4`.
 

@@ -49,7 +49,7 @@ async function renderMedia(_bytes, host, path) {
     video.onerror = () => resolve(false);
   });
   video.src = 'paperview-media://file/' + encodeURIComponent(path);
-  if (!(await loaded)) return renderCannotShow(host, path, `Paperview can't play ${baseName(path)}. Another player may.`);
+  if (!(await loaded)) return renderCannotShow(host, path, 'Paperview can\'t play this file', 'Another player may.');
   // A recording made in a browser doesn't say how long it is until it's been to its end.
   if (video.duration === Infinity) {
     await new Promise((resolve) => {

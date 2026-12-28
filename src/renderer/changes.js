@@ -27,9 +27,9 @@ const isDeleted = (path) => kindOfChange(path) === 'deleted';
 const DIFFED = new Set(['text', 'html', 'other']);
 // Whether a file opens beside what it was. From the list of changes it does, and from the file
 // list it doesn't, until the button in the toolbar says otherwise.
-const wantsDiff = (path) => Boolean(kindOfChange(path)) && Boolean(changesListed() || underReview(path)) !== (changes.flip === path);
-// A changed file as it was: when the agent whose changes are being looked at started, or at the last commit.
-const beforeOf = (path) => (review.now?.changes?.some((f) => f.path === path) ? window.api.reviewBefore(review.now.id, path) : window.api.gitBefore(path));
+const wantsDiff = (path) => Boolean(kindOfChange(path)) && Boolean(changesListed()) !== (changes.flip === path);
+// A changed file as it was at the last commit.
+const beforeOf = (path) => window.api.gitBefore(path);
 const flipDiff = (path) => (changes.flip = changes.flip === path ? null : path);
 
 // ---------- asking Git ----------
@@ -64,9 +64,8 @@ function learnRepo(root, r) {
   else if ((before !== now || was.head !== r?.head) && (state.view?.changes || compare?.before || wantsDiff(state.path))) openPath(state.path, true);
 }
 
-// The repositories that show: those under the listed folder, the one the user is in, and those
-// of a review.
-const shownRepos = () => [...new Set([changes.here, ...review.repos, ...state.repos.slice(0, MAX_REPOS)])].filter(Boolean);
+// The repositories that show: those under the listed folder, and the one the user is in.
+const shownRepos = () => [...new Set([changes.here, ...state.repos.slice(0, MAX_REPOS)])].filter(Boolean);
 
 // Asks about the ones not known yet, or about all of them again. A few at a time.
 async function askRepos(again = false) {
@@ -103,7 +102,6 @@ window.api.onWindowFocus(async () => {
 
 function markAll() {
   changes.marks = new Map([...changes.repos.values()].flatMap((r) => r.files.map((f) => [f.path, f])));
-  for (const f of review.now?.changes || []) f.undone ? changes.marks.delete(f.path) : changes.marks.set(f.path, f);
   changes.folders = new Set();
   for (const { root, files } of changes.repos.values()) for (const f of files) {
     for (let dir = dirName(f.path); isInside(dir, root) || dir === root; dir = dirName(dir)) {
@@ -137,14 +135,9 @@ function markRow(el) {
   const kind = kindOfChange(path) || (changes.folders.has(path) ? 'edited' : '');
   if (kind !== (el.dataset.change || '')) kind ? (el.dataset.change = kind) : delete el.dataset.change;
   if (el.classList.contains('card')) return;
-  const file = changes.marks.get(path), n = changes.repos.get(path)?.files.length;
-  if (review.now) {
-    el.querySelectorAll('.review-sign, .repo-changes, .letter').forEach((x) => x.remove());
-    const sign = reviewSign(path);
-    if (sign) el.append(sign);
-    return;
-  }
-  el.querySelector('.review-sign')?.remove();
+  // The folder at the top says it of the repository it's in, too.
+  const inIt = el.classList.contains('top') && isListed(path) && changes.here && isInside(path, changes.here) ? changes.here : path;
+  const file = changes.marks.get(path), n = changesListed() ? 0 : changes.repos.get(inIt)?.files.length;
   const had = el.querySelector('.repo-changes, .letter');
   if ((had?.textContent || '') === (file?.letter || (n ? n.toLocaleString() : ''))) return;
   had?.remove();
@@ -157,7 +150,7 @@ function markRow(el) {
   b.textContent = n.toLocaleString();
   b.title = `${countText(n)} since the last commit`;
   b.setAttribute('aria-label', b.title);
-  b.onclick = (e) => { e.stopPropagation(); showChanges(true, path); };
+  b.onclick = (e) => { e.stopPropagation(); showChanges(true, inIt); };
   el.append(b);
 }
 
@@ -165,16 +158,8 @@ function markRow(el) {
 
 function drawChanges() {
   if (changes.root && !changesListed()) return showChanges(false);  // it's gone
-  const on = Boolean(changesListed());
-  const repo = changesListed() || changes.repos.get(changes.here);
-  const n = repo?.files.length || 0;
-  const button = $('btn-changes');
-  button.hidden = !repo;
-  button.setAttribute('aria-pressed', on);
-  button.classList.toggle('some', n > 0);
-  button.title = (on ? 'Back to all files' : n ? `${countText(n)} since the last commit` : 'No changes since the last commit') + (repo?.branch ? `\nBranch: ${repo.branch}` : '');
-  if (!on) return;
-  $('side-title').textContent = baseName(repo.root);
+  const repo = changesListed();
+  if (!repo) return;
   if (changes.drawn === repo.paths) return;
   changes.drawn = repo.paths;
   keepingPlace(renderList);
@@ -205,7 +190,6 @@ async function showChanges(on, root = changes.here) {
 }
 
 $('btn-diff').onclick = () => { flipDiff(state.path); openPath(state.path, true); };
-$('btn-changes').onclick = () => showChanges(!changesListed());
 // ---------- one file, before and after ----------
 
 const linesOf = (text) => {
@@ -286,7 +270,7 @@ async function renderChanges(before, now, host, path) {
     runs.push({ changed, rows });
   }
 
-  const marks = [[], []];
+  const marks = [[], []], steps = [];
   const side = (which, n, changed) => {
     const el = document.createElement('div');
     el.className = 'line' + (n < 0 ? ' none' : changed ? [' gone', ' fresh'][which] : '');
@@ -320,7 +304,11 @@ async function renderChanges(before, now, host, path) {
   page.style.width = Math.max(560, Math.min(1700, viewer.clientWidth - 48)) + 'px';
   runs.forEach(({ changed, rows }, r) => {
     const head = r ? NEAR : 0, tail = r < runs.length - 1 ? NEAR : 0;
-    if (changed || rows.length < head + tail + FOLD) return page.append(...draw(rows, changed));
+    if (changed || rows.length < head + tail + FOLD) {
+      const blocks = draw(rows, changed);
+      if (changed) steps.push(blocks.flatMap((b) => [...b.children]));
+      return page.append(...blocks);
+    }
     const hidden = rows.slice(head, rows.length - tail);
     const more = document.createElement('button');
     more.type = 'button';
@@ -367,7 +355,7 @@ async function renderChanges(before, now, host, path) {
     go: (line) => rowOf(line)?.scrollIntoView({ block: 'center' }),
   };
   return {
-    changes: true, notes,
+    changes: true, notes, steps,
     cleanup: () => ['diff-del', 'diff-ins'].forEach((name, i) => CSS.highlights.get(name) === lit[i] && CSS.highlights.delete(name)),
   };
 }

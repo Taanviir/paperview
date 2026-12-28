@@ -2,22 +2,22 @@
 
 ## Adding a signature
 
-Pick **Add signature** under **⋯**, then draw with the mouse or a pen, or press **Load image…** to use a scan of your signature. Press **Add signature** and it lands in the middle of the page you're looking at. Drag it into position and drag the blue corner to resize it.
+In a PDF press **Edit** in the bar over the file, then **Sign**. In a Word file or a picture press **Mark up**, then **Signature** in the bar at the bottom. Draw with the mouse or a pen, or press **Use a picture…** to use a scan of your signature. Press **Add signature** and it lands in the middle of the page you're looking at. Drag it into position and drag the blue corner to resize it.
 
 "Save for next time" keeps it on this computer. Saved signatures show at the top the next time you press Signature; click one to place it as it was saved. Up to eight are kept, so initials and a company stamp can sit next to your signature. Hover one and press × to forget it.
 
-**Add today's date** adds it as text, written out in full.
+The date, in the same bar, adds today's as text, written out in full.
 
 **On every page**, in the bar that appears while an item is selected, puts a copy at the same spot on every other page. That's useful for initials on each page of a contract.
 
 ## Editing a PDF
 
-Press **Edit** (Ctrl+E) on an open PDF. A bar of tools comes up over the page, and **Done** or Esc goes back to reading.
+Press **Edit** (Ctrl+E) on an open PDF. Its tools take the place of the others, a bar at the bottom sets how things look, and **Done** or Esc goes back to reading.
 
 - **Change text**: with **Text** picked, point at the page and a frame shows what a click would change: a line or a paragraph. Click it and type. It keeps its font, size and colour, or gets those you pick in the bar.
 - **Add text**: click an empty spot and type, in any language. Arabic, Urdu and Hebrew run from right to left by themselves. The bar has the font, size, bold, italic, alignment and colour; the next text starts with the same. Drag the text to move it, and double-click it to change it again. Drag the handle on its side to make its lines shorter.
 - **White out**: drag over a part of the page to cover it. The text under it is also taken out of the saved copy, both the PDF's own and any you added before. A picture under it is only covered, and so stays in the file: don't rely on this to hide something in a scan. Form fields, notes and links under it stay too.
-- **Picture** and **Sign** put one on the page. Drag the corner to change its size.
+- **Sign**, **Picture**, the date and a note go in the middle of the page. Drag them into place.
 - **Highlight, underline, strike out**: pick one, then select text.
 - **Draw, line, arrow, box, circle**: drag on the page. The bar has the colour and the thickness, and for a box or circle also the fill. Switch **Outline** off for one without a border.
 - **Write on a box**: click inside a selected box, circle or white-out and type. That's how to change text in a scan: cover it, then write on top.
@@ -33,17 +33,17 @@ Some limits come from how PDFs are made:
 - A line with a word in bold or italics gets one look when you change it.
 - Many PDFs hold only the letters they use. When one you type is missing, the text is shown in the nearest font on your computer.
 - The text in a scan is part of the picture, so it can't be changed. Cover it and write on top.
-- A PDF that is locked against changes can't be edited. A digital signature in the PDF no longer counts in the copy.
+- A PDF that is locked against changes can't be edited, but **Edit** still lets you sign it and add text, for **Export PDF**. A digital signature in the PDF no longer counts in the copy.
 
 ## Adding text to other files
 
-Pick **Add text** under **⋯** and type. Drag the text into position. Double-click it to edit it again. While it's selected, a bar at the bottom sets how it looks.
+Press **Mark up** in the bar over the file, then **Text**, and type. Drag the text into position. Double-click it to edit it again. While it's selected, a bar at the bottom sets how it looks.
 
 Click an item to select it, and press Delete or the × on it to remove it.
 
 ## Highlights and notes (PDF)
 
-Select text in a PDF and press **Highlight**, **Underline** or **Strike out** beside the selection. **Add note** under **⋯** adds a sticky note to the page you're looking at; drag it into place. With a highlight or note selected, type its note in the bar that appears. Delete removes it.
+Select text in a PDF and press **Highlight**, **Underline** or **Strike out** beside the selection. The note under **Edit** adds a sticky note to the page you're looking at; drag it into place. With a highlight or note selected, type its note in the bar that appears. Delete removes it.
 
 **Save** writes them into the PDF as standard highlights and notes, so Edge, Acrobat and other readers show them too. Notes already in a PDF show when you rest the pointer on them.
 
@@ -83,6 +83,6 @@ Added pages bring their links and form fields, but not their PDF's bookmarks. If
 
 Saving never changes the original file. In a Word document or an image, text you add is saved as a picture, so it can't be edited as text afterwards. In a PDF it's real text.
 
-**Export PDF** (under **⋯**, or Ctrl+E for documents other than PDFs) saves the pages exactly as you see them, items included. For a PDF, Save is better: Export PDF prints the pages as pictures. Use it only for a PDF that is locked against changes, which Save can't write to.
+**Export PDF** (Ctrl+Shift+S, or **⋯**) saves the pages exactly as you see them, items included. For a PDF, Save is better: Export PDF prints the pages as pictures. Use it only for a PDF that is locked against changes, which Save can't write to.
 
 If you close Paperview or open another file with unsaved items, it asks first.

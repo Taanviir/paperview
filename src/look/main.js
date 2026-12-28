@@ -172,6 +172,7 @@ function setupLook(options) {
   });
   fromLook('look-hide', () => hide());
   fromLook('look-open', () => { const p = file; hide(); if (p) given.open(p); });
+  fromLook('look-key', () => {});
   ipcMain.handle('look-state', isOn);
   ipcMain.handle('look-switch', (_e, on) => (given.pressed() ? switchLook(on === true) : isOn()));
   // Its name would be free for another program to take.

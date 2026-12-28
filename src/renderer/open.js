@@ -7,11 +7,11 @@ let listSeq = 0;
 
 // reload: the open file changed on disk; draw it again where the user was looking.
 // rotation: a turn belongs to the file it was made on, so another file opens unturned.
-// Returns true once open, false if the file can't be opened, and nothing if the user kept
+// Returns true once it shows, or says why it can't be, false if there's nothing to show, and nothing if the user kept
 // the current file or a newer open took over.
 async function openPath(path, reload = false, rotation = path === state.path ? state.rotation : 0) {
   if (!path || !confirmDiscard()) return;
-  const kind = kindOf(path);
+  let kind = kindOf(path);
   const seq = ++openSeq;
   const discarded = new Set(state.stamps), edits = pageTools.undo.length, filled = fieldsChanged();
   const change = kindOfChange(path), diff = change === 'deleted' || wantsDiff(path);
@@ -32,7 +32,8 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   }
   let { stage, cleanup, view } = ready || {};
   if (!stage) {
-    // Render off to the side so a file that fails to open leaves the current one in place.
+    // Rendered off to the side. A file that can't be opened says so in its place, unless it's the open one that
+    // was saved again: half written, it would take the good one away.
     stage = document.createElement('div');
     stage.className = 'stage';
     docEl.append(stage);
@@ -44,10 +45,16 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
       view = r || null;
     } catch (e) {
       console.error(e);
-      stage.remove();
-      if (seq !== openSeq) return;
-      toast(OPEN_FAILED[kind], 5000);
-      return false;
+      if (seq !== openSeq) return stage.remove();
+      if (reload) {
+        stage.remove();
+        toast(openFailed(kind).join('. '), 5000);
+        return false;
+      }
+      stage.replaceChildren();
+      await renderCannotShow(stage, path, ...openFailed(kind));
+      kind = 'other';
+      view = { broken: true };
     }
   }
   const placedMeanwhile = state.stamps.some((s) => !discarded.has(s)) || pageTools.undo.length > edits || (!filled && fieldsChanged());
@@ -75,14 +82,13 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
 
   if (!reload) clearRemarks();
   state.path = path;
-  review.seen.add(path);
-  if (review.now?.changes) drawReview();
   state.kind = kind;
   state.rotation = rotation;
   state.data = bytes;
   clearItems();
   state.selected = null;
   $('text-bar').hidden = true;
+  if (!reload) showMarkBar(false);
   setDocLoaded(true);
   if (switched && reload) fit();
   else if (reload) {
@@ -113,6 +119,7 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   showTitle();
   syncEditor();
   updatePageIndicator();
+  checkAlone();
   refreshList();
   updateInfo();
   if (state.presenting) showWhole(reload ? visiblePage() : pages()[0]);
@@ -146,10 +153,12 @@ function closeFile() {
   updatePageIndicator();
   updateInfo();
   $('text-bar').hidden = true;
+  showMarkBar(false);
   setDocLoaded(false);
   showTitle();
   syncEditor();
   renderList();
+  if (alone.on) return alone.from ? void leaveAlone() : endAlone();
   if (state.root && !browsing()) showFolder(folder);
 }
 
@@ -211,14 +220,12 @@ async function refreshList() {
   // A file opened while browsing outside the listed folder leaves the list as it is. ← and →
   // then go through the files beside it.
   state.beside = [];
-  if (state.root && state.path && !isInside(state.path, state.root)) {
+  if (state.path && (!state.root || !isInside(state.path, state.root))) {
     const dir = dirName(state.path), open = state.path;
     const r = await window.api.listFolder(dir).catch(() => null);
     if (open !== state.path) return;
     state.beside = (r?.files || []).sort(byName).map((n) => trimSep(dir) + SEP + n);
-  } else if (!state.root) {
-    if (!state.path || (await loadFiles(dirName(state.path), false)) === null) return;
-  } else if (state.path && !state.files.includes(state.path) && !isLeftOut(state.path)) {
+  } else if (state.root && state.path && !state.files.includes(state.path) && !isLeftOut(state.path)) {
     if (state.listing !== 'top') state.files = [...state.files, state.path];  // e.g. a copy just saved under the folder
   }
   renderList();
@@ -229,7 +236,7 @@ async function refreshList() {
 let freshAt = 0;
 async function freshenList() {
   const dir = listDir(), seq = listSeq;
-  if (!dir || !listDone() || Date.now() - freshAt < 2000) return;
+  if (!state.root || !listDone() || Date.now() - freshAt < 2000) return;
   const r = await listDocs(dir, Boolean(state.root)).catch(() => null);
   freshAt = Date.now();
   await afterPress();
@@ -256,7 +263,7 @@ async function rereadFolder() {
   cards.listing = null;
   if (editActive()) window.api.editChanged(state.path);
   else if (state.path) await openPath(state.path, true);
-  if (!listDir() || !(await loadFiles(listDir(), Boolean(state.root)))) return;
+  if (!state.root || !(await loadFiles(state.root, true))) return;
   renderList();
   followChanges(true);
   toast('Refreshed.', 1500);

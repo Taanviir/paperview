@@ -1,4 +1,4 @@
-// Agents over the pipe, as Paperview's main process answers them: comments, reviews, what changed,
+// Agents over the pipe, as Paperview's main process answers them: comments, lists of files,
 // and switching them on and off.
 const assert = require('assert');
 const fs = require('fs');
@@ -23,11 +23,11 @@ process.exitCode = 1;
     const claude = { agent: 'claude', dir: at('claude') }, pi = { agent: 'pi', dir: at('pi') };
     process.env.PAPERVIEW_AGENTS = JSON.stringify([claude, pi]);
     fs.writeFileSync(at('pi/extensions'), 'in the way');
-    const old = { on: true, places: [claude, pi], version: '1.0.0', exe: at('before', 'Paperview.exe') };
+    const old = { on: true, places: [claude, pi], version: '1.0.0', exe: process.execPath, setup: 'before' };
     fs.writeFileSync(at('data/agents/settings.json'), JSON.stringify(old));
     const { setupAgents, attachAgents } = require('../src/agents/main.js');
     setupAgents({ grantFile() {}, pressed: () => true, ask: async () => true, noteAs() {} });
-    await until(() => read('settings.json').exe === process.execPath);
+    await until(() => read('settings.json').setup !== 'before');
     assert.deepStrictEqual(read('settings.json').places, [claude, pi]);
 
     // An agent's end of the pipe.
@@ -56,36 +56,24 @@ process.exitCode = 1;
       await ask('agent-answer', question, { lost: made.map((c) => c.id) });
       return { made, ...(await answer(n)).value };
     };
-    const { made, count, lost } = await comment([{ page: 9 }, { words: 'gone' }, { cell: "'Cost $'!$B$4" }, { cell: "'It''s'!B4" }]);
+    const { made: tried, count, lost } = await comment([{ page: 9 }, { words: 'gone' }, { cell: "'Cost $'!$B$4" }, { cell: "'It''s'!B4" }]);
     assert.deepStrictEqual([count, kept(), lost], [0, [], [{ place: 'page 9' }, { words: 'gone' }, { place: 'B4' }, { place: 'B4' }]]);
-    assert.deepStrictEqual(made.slice(2).map((c) => c.anchor), [{ cell: 'B4', sheet: 'Cost $' }, { cell: 'B4', sheet: "It's" }]);
+    assert.deepStrictEqual(tried.slice(2).map((c) => c.anchor), [{ cell: 'B4', sheet: 'Cost $' }, { cell: 'B4', sheet: "It's" }]);
 
-    // Cancelled, a review's answer waits for the agent, also if it asked for something else meanwhile.
-    const shown = () => sent.filter(([name]) => name === 'agent-review').at(-1)?.[1];
-    const first = call('request_review', { files: [file] });
-    await until(shown);
-    await answer(call('nothing'));
-    call('whats_open');
-    await asked();
-    say({ cancel: first });
-    await wait(20);
-    await ask('review-answer', shown().id, 'good');
-    assert.deepStrictEqual((await answer(call('wait_for_review'))).value, { verdict: 'good' });
-    assert(!said.has(first));
+    // A list of files is shown, and the agent goes on at once.
+    const list = call('show_files', { files: [file, file], message: 'Done' }), listAsked = await until(() => sent.at(-1)?.[0] === 'agent-asks').then(() => sent.pop());
+    assert.deepStrictEqual([listAsked[2].files, listAsked[2].message], [[file], 'Done']);
+    await ask('agent-answer', listAsked[1], true);
+    assert.deepStrictEqual((await answer(list)).value, { count: 1, offered: false, lost: [] });
 
-    // What it changed is told about until it's changed back.
-    const turn = (when) => say({ turn: when, session: 's', dir: at('work') });
-    turn('start');
-    await until(() => fs.readdirSync(at('data/agents/before')).length);
-    await wait(20);
-    fs.writeFileSync(file, 'two');
-    turn('stop');
-    await until(shown);
-    assert.strictEqual(shown().message, 'changed a.md.');
-    turn('start');
-    fs.writeFileSync(file, 'one');
-    turn('stop');
-    await until(() => !shown());
+    assert.match((await answer(call('request_review', { files: [file] }))).error, /does not know/);
+    // Over what the user is reading, it's only offered.
+    win.isFocused = () => true;
+    const offered = call('show_file', { path: file }), what = await until(() => sent.at(-1)?.[0] === 'agent-asks').then(() => sent.pop());
+    assert.strictEqual(what[2].ask, true);
+    await ask('agent-answer', what[1], false);
+    assert.strictEqual((await answer(offered)).value.offered, true);
+    win.isFocused = () => false;
 
     // A file in WSL has two addresses.
     fs.writeFileSync(at('\\\\wsl.localhost\\Ubuntu\\x.md'), 'x');
@@ -101,7 +89,7 @@ process.exitCode = 1;
     assert.deepStrictEqual([read('settings.json'), fs.existsSync(plugin)], [{ on: false }, false]);
     app.emit('will-quit');
     process.exitCode = 0;
-    console.log('ok - agents comment, ask for reviews and say what changed, and are off once switched off');
+    console.log('ok - agents comment, and show files, and are off once switched off');
   } finally {
     process.chdir(here);
     fs.rmSync(base, { recursive: true, force: true });

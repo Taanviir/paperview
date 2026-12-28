@@ -19,9 +19,9 @@ Paperview opens:
 
 Any other file opens as text. Code, JSON, settings files and logs show as an editor shows them: the full width of the window, in their language's colours, with line numbers and faint lines down the indentation. Click a line's number to mark the line. Long lines stay whole and scroll sideways; Alt+Z wraps them, in every file, until you press it again. **Edit** starts at the line you were reading. JSON written as one long line is laid out so you can read it; the file itself stays as it is. Of a very big file only the start shows, and a note at the top says so: 20 MB of code, logs and other text, 5 MB of Markdown, and 2 MB when its name doesn't say what it is. A file that holds data instead of text, such as a program, shows a page saying so, with a button to find it in Explorer. That includes old .doc and .ppt files. Old .xls files do open, since the spreadsheet reader handles them.
 
-Press Ctrl+O, or click the folder's name in the sidebar and pick **Open**, and type a few letters of a folder's name to go there, wherever it is: `hack`, Enter. Several words can come from anywhere in its path, such as `hackathon studio`. It finds folders in your home folder, on Windows and in the WSL distributions you've used, and beside any folder you opened before. Folders you opened before come first.
+Press Ctrl+O and pick **Look everywhere…**. Type a few letters of a folder's name to go there, wherever it is: `hack`, Enter. Several words can come from anywhere in its path, such as `hackathon studio`. It finds folders in your home folder, on Windows and in the WSL distributions you've used, and beside any folder you opened before. Folders you opened before come first.
 
-Or type a path, and the panel lists what's under it:
+Or type a path, also straight after Ctrl+O, and it lists what's under it:
 
 - ↑ and ↓ pick a row, Tab or a click goes into a folder, Enter opens the file or folder.
 - The panel starts on the path you're in, selected. Press Tab or End to carry on from there.
@@ -31,11 +31,11 @@ Or type a path, and the panel lists what's under it:
 
 You can also drop a file or folder on the window, or use the right-click menu if you [installed it](../installing.md).
 
-A folder opens with every file in it and its subfolders, grouped by subfolder. To find one, press **Ctrl+P** or the search icon across from the folder's name. Hidden and system folders are skipped.
+A folder opens with every file in it and its subfolders, grouped by subfolder. To find one, press **Ctrl+O** or click the panel in the middle of the top bar. Hidden and system folders are skipped.
 
-With a single file open, the sidebar lists the other files in its folder. Click one to switch to it, or step through the list with the arrow keys: ← and → from anywhere, ↑ and ↓ in the list. On a page wider than the window, such as a wide spreadsheet or one you've zoomed into, ← and → scroll sideways instead, and stop at the edge. Stepping skips files in folded folders. Click a folder to fold or unfold it, which leaves the open file where it is, and double-click it to [browse it](folders.md#browsing-folders). Opening a file unfolds the folders above it.
+The sidebar lists the files of the folder you opened. Click one to switch to it, or step through the list with **Alt+↑** and **Alt+↓** from anywhere, or ↑ and ↓ in the list. Stepping skips files in folded folders. Click a folder to fold or unfold it, which leaves the open file where it is, and double-click it to [browse it](folders.md#browsing-folders). Opening a file unfolds the folders above it.
 
-If you open a file from somewhere else, such as from Explorer, the list changes to that file's folder. Going back to a file from the first folder brings its list back.
+A file you open from outside Paperview, such as from Explorer or a browser's downloads, or by dropping it on the window, opens by itself, with the sidebar hidden. The button at the left of the toolbar says **Back to** where you were, and takes you there.
 
 If another program saves the open file, Paperview reloads it within a second or two and keeps your zoom and place. If you've placed a signature or text you haven't saved, it leaves the page alone and tells you, so nothing is lost; save, then press F5. The list looks for files that came or went whenever you come back to the window, and F5 does it at once.
 
@@ -43,7 +43,7 @@ Paperview reopens where you left it: the same folder and file, or the folder you
 
 ## Zips and emails
 
-A zip shows what's in it. Click a file to open it; nothing else is unpacked. The arrow at the top left, or Alt+↑, goes back to the zip. Files locked with a password can't be opened.
+A zip shows what's in it. Click a file to open it; nothing else is unpacked. Its name in the top bar, or Alt+↑, goes back to it. Files locked with a password can't be opened.
 
 An email (.eml, or .msg from Outlook) shows who wrote it, when, the message and what's attached. Pictures that would load from the internet are left out, since they tell the sender you read it. Outlook emails that hold only Outlook's own kind of text show without their fonts and colours, and an email attached to one is listed but can't be opened.
 
@@ -62,11 +62,13 @@ A small program, Paperview Quick Look, starts with Windows for this. It can't se
 
 ## Going between files
 
-One file is open at a time, and each keeps its page, zoom and unsaved edits while you're in another. **Ctrl+Tab** flips between the last two. **Ctrl+P** lists the ones you had open lately, and Alt+← and Alt+→ go back and forward. Ctrl+W closes the file.
+One file is open at a time, or [two side by side](versions.md#two-files-side-by-side), and each keeps its page, zoom and unsaved edits while you're in another. **Ctrl+Tab** flips between the last two. **Ctrl+O** lists the ones you had open lately, and Alt+← and Alt+→ go back and forward. Ctrl+W closes the file.
 
 ## The top of the window
 
-The top bar shows the path of the open file, or of the folder you're [browsing](folders.md#browsing-folders). Click a part of it to go to that folder, or the arrow to go up. The bar also holds **Edit** for PDFs, text and code, and **⋯** with everything else, each with its shortcut. **Save** appears once there's something to save. In a long path, the folders further up are behind **⋯**. The page number and the zoom are in the page's bottom right corner. Click the page number to go to a page, **−** and **+** to zoom, and the percentage to fit the window or go back to actual size.
+The panel in the middle of the top bar says what's open: a file, or the folder you're [browsing](folders.md#browsing-folders). Click it to find another file, right-click it for the file's menu, and point at it for the whole path. Before the name is the folder it's in, unless the sidebar shows that. Click it to go there.
+
+The bar under it has the tools for what's open. On the left is what you can do with it, such as **Edit** for PDFs, text and code. In the middle are the page number, which you click to go to a page, and the zoom: click the percentage to fit the window or go back to actual size. On the right, **Save** appears once there's something to save, and **⋯** has everything else. In a narrow window some of these move away to make room.
 
 ## Files in WSL
 

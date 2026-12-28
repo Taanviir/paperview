@@ -38,6 +38,16 @@ const ICONS = {
   pin: '<path d="M9 3h6l-1 7 4 4H6l4-4z" fill="currentColor"/><path d="M12 14v7"/>',
   caret: '<path d="M7.5 10h9L12 15z" fill="currentColor" stroke-width="2"/>',
   comment: '<path d="M5 5.500h14v10h-7.500L7.500 19v-3.500H5z"/>',
+  edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13 7 4 4"/>',
+  mark: '<path d="M3 17c3-7 5-9 6.5-8s-2 7 0 7.500S13 12 14.500 12s.5 4 2 4 2-1.500 4.500-1.500"/><path d="M3 21h18"/>',
+  find: '<path d="M13 21H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8l5 5v2"/><circle cx="16" cy="15.500" r="3.500"/><path d="m18.600 18.100 2.900 2.900"/>',
+  print: '<path d="M7 8V3h10v5"/><path d="M7 17H4v-7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v7h-3"/><path d="M7 14h10v7H7z"/>',
+  newFolder: '<path d="M3 6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 10.500v6"/><path d="M9 13.500h6"/>',
+  brackets: '<path d="m8 7-5 5 5 5"/><path d="m16 7 5 5-5 5"/>',
+  compare: '<path d="M8 6 4 10l4 4"/><path d="M4 10h11"/><path d="m16 10 4 4-4 4"/><path d="M20 14H9"/>',
+  beside: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/>',
+  swap: '<path d="m7 7-4 4 4 4"/><path d="M3 11h18"/><path d="m17 7 4 4-4 4"/>',
+  out: '<path d="M14 4h6v6"/><path d="m20 4-9 9"/><path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/>',
   check: '<path d="m5 12.500 4.500 4.500L19 7"/>',
   minus: '<path d="M6 12h12"/>',
   plus: '<path d="M6 12h12"/><path d="M12 6v12"/>',
@@ -46,6 +56,9 @@ const ICONS = {
   turnLeft: '<path d="M4 4v5h5"/><path d="M4.500 9A8.500 8.500 0 1 1 3.500 13.500"/>',
   turnRight: '<path d="M20 4v5h-5"/><path d="M19.500 9A8.500 8.500 0 1 0 20.500 13.500"/>',
   chevron: '<path d="m6 9 6 6 6-6"/>',
+  undo: '<path d="M8 5 4 9l4 4"/><path d="M4 9h10a5.500 5.500 0 0 1 0 11h-3"/>',
+  redo: '<path d="m16 5 4 4-4 4"/><path d="M20 9H10a5.500 5.500 0 0 0 0 11h3"/>',
+  date: '<rect x="4" y="5.500" width="16" height="14.500" rx="2"/><path d="M4 10h16"/><path d="M8.500 3v4"/><path d="M15.500 3v4"/>',
   letters: '<path d="M5 7V5h14v2"/><path d="M12 5v14"/><path d="M9 19h6"/>',
   picture: '<rect x="3" y="4.5" width="18" height="15" rx="2"/><circle cx="8.500" cy="10" r="1.500"/><path d="m5 18 5-5 3 3 3-3 4 4"/>',
   sign: '<path d="M3 17c3-1 5-9 7-9s-2 9 0 9 3-4 4.500-4-.5 3 1 3 3-1.500 5.500-1.500"/><path d="M3 21h18"/>',
@@ -65,17 +78,18 @@ const ICONS = {
   alignCenter: '<path d="M4 6h16"/><path d="M7 12h10"/><path d="M5.500 18h13"/>',
   alignRight: '<path d="M4 6h16"/><path d="M10 12h10"/><path d="M7 18h13"/>',
 };
-// A pinned folder: a sign for the ones Windows makes, else the first letter of its name.
+// A pinned folder: a sign for the ones Windows makes, else the first letter of its name. plain: without the letter,
+// too small to read in a row.
 const PIN_SIGNS = {
   downloads: '<path d="M12 11v6"/><path d="m9.5 14.7 2.5 2.5 2.5-2.5"/>', documents: '<path d="M8.5 12.5h7"/><path d="M8.5 16h5"/>',
   desktop: '<rect x="8" y="11.5" width="8" height="5" rx=".6"/>', pictures: '<path d="m7.5 17.5 3-4 2.200 2.600 1.300-1.300 2.5 2.700z"/>',
   videos: '<path d="M10.5 11.800v5.400l4.5-2.700z"/>', music: '<path d="M10.5 16.5v-5l4-.8v5"/><circle cx="9.5" cy="16.5" r="1"/><circle cx="13.5" cy="15.700" r="1"/>',
 };
-function pinIcon(name) {
+function pinIcon(name, plain) {
   const sign = PIN_SIGNS[name.toLowerCase()];
   const letter = [...name.replace(/[^\p{L}\p{N}]/gu, '')][0]?.toUpperCase() || '';
   return `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS.folder}${sign ? `<g stroke="#6b430b" stroke-width="1.7">${sign}</g>`
-    : `<text x="12" y="18.3" text-anchor="middle" font-size="9.5" font-weight="700" fill="#6b430b">${letter}</text>`}</svg>`;
+    : plain ? '' : `<text x="12" y="18.3" text-anchor="middle" font-size="9.5" font-weight="700" fill="#6b430b">${letter}</text>`}</svg>`;
 }
 const icon = (name, cls = 'ic') =>
   `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;

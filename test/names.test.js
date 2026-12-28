@@ -23,6 +23,11 @@ for (const file of scripts) {
 new vm.Script(scripts.map((f) => fs.readFileSync(path.join(dir, f), 'utf8')).join('\n'));
 console.log(`ok - ${seen.size} names in the page's scripts, none used twice`);
 
+// A button taken out of the page, but not out of a script, stops the rest of that script.
+const ids = new Set([...html.matchAll(/ id="([^"]+)"/g)].map((m) => m[1]));
+for (const file of scripts) for (const [, id] of fs.readFileSync(path.join(dir, file), 'utf8').matchAll(/\$\('([\w-]+)'\)/g)) assert(ids.has(id), `${file} asks for #${id}, which isn't in the page`);
+console.log('ok - what the scripts ask the page for is there');
+
 // A script that can't be read stops the app at its start, with an error window.
 const src = path.join(__dirname, '..', 'src');
 const all = fs.readdirSync(src, { recursive: true }).filter((f) => f.endsWith('.js') && !/codemirror|worker\.js$/.test(f));
