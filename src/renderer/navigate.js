@@ -263,13 +263,6 @@ async function revisit(visit) {
   return true;
 }
 
-// Ctrl+Tab: back to the file before this one, and again to return.
-function flipFile() {
-  if (browsing() && state.path) return leaveFolder();
-  const last = visitedFiles().findLast((p) => p !== state.path);
-  if (last) openAndList(last);
-}
-
 // A file that no longer opens is dropped from the list and the step goes on past it.
 async function goHistory(delta) {
   if (history_.moving) return;

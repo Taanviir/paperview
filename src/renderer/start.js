@@ -137,7 +137,6 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'Escape' && compare && !state.selected && !findOpen()) closeCompare();
   else if (mod && (e.key === 'PageDown' || e.key === 'PageUp') && !$('sheet-bar').hidden) { e.preventDefault(); stepSheet(e.key === 'PageDown' ? 1 : -1); }
   else if (mod && k === 'w') { e.preventDefault(); closeOpenFile(); }
-  else if (mod && e.key === 'Tab') { e.preventDefault(); flipFile(); }
   else if (mod && k === 'b') { e.preventDefault(); setSidebar(!sidebarShown()); }
   else if (mod && e.shiftKey && k === 'g') { e.preventDefault(); askPage(); }
   else if (mod && k === 'g') { e.preventDefault(); toggleFolder(); }

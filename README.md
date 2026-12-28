@@ -44,7 +44,7 @@ There's no Quick look or agents on Linux. [How to install it](docs/installing.md
 - Plays videos and music (MP4, WebM, MOV, MP3 and more) at up to 3× speed, with subtitles, and goes on where you stopped.
 - Shows Markdown with its pictures, diagrams, task lists, links between files and coloured code.
 - Reads Word documents, PDFs, Markdown and text files aloud in English, at the speed you like, without sending them anywhere.
-- Flips between your last two files with Ctrl+Tab, and follows Windows' light or dark theme.
+- Follows Windows' light or dark theme.
 - Lets you draw or load a signature, or type a line of text, and drag it onto a page.
 - Saves a signed copy of a Word document, a PDF or an image, and exports documents, slides and images to PDF. Spreadsheets and text files can't be signed or exported.
 

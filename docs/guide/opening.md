@@ -62,7 +62,7 @@ A small program, Paperview Quick Look, starts with Windows for this. It can't se
 
 ## Going between files
 
-One file is open at a time, or [two side by side](versions.md#two-files-side-by-side), and each keeps its page, zoom and unsaved edits while you're in another. **Ctrl+Tab** flips between the last two. **Ctrl+O** lists the ones you had open lately, and Alt+← and Alt+→ go back and forward. Ctrl+W closes the file.
+One file is open at a time, or [two side by side](versions.md#two-files-side-by-side), and each keeps its page, zoom and unsaved edits while you're in another. **Alt+←** and **Alt+→** go back and forward between them, and **Ctrl+O** lists the ones you had open lately. Ctrl+W closes the file.
 
 ## The top of the window
 

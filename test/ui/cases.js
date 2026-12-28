@@ -2160,14 +2160,14 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await picker.key('Escape');
     },
 
-    'Ctrl+Tab flips between two files, unsaved edits stay marked, and Ctrl+W closes': async () => {
+    'back and forward go between two files, unsaved edits stay marked, and Ctrl+W closes': async () => {
       await open('readme.md');
       await open('people.csv');
-      await main.key('Ctrl+Tab');
+      await main.key('Alt+ArrowLeft');
       await showing('readme.md');
-      await main.key('Ctrl+Tab');
+      await main.key('Alt+ArrowRight');
       await showing('people.csv');
-      await main.key('Ctrl+Tab');
+      await main.key('Alt+ArrowLeft');
       await showing('readme.md');
       await main.click('#btn-edit');
       const editor = await pageAt(/editor\/index\.html/);
@@ -2210,18 +2210,12 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await showing('notes.txt');
       await lists('notes.txt');
       assert(await main.js("!alone.on && $('btn-back').hidden"));
-      await main.key('Ctrl+Tab');
-      await showing('near far.txt');
-      await main.until('alone.on');
-      await main.key('Alt+ArrowLeft');
-      await showing('notes.txt');
-      await lists('notes.txt');
       // Of a folder in the list, one opened here is in the list.
       await main.js(`(async () => { await openFolder(${JSON.stringify(away)}, true); await setPins([${JSON.stringify(away)}]); await openFolder(${JSON.stringify(docs)}, true); })()`);
       await main.js(`openAny(${JSON.stringify(path.join(away, 'far.txt'))})`);
       await showing('far.txt');
       await main.until(`${opened} === 'elsewhere' && !alone.on`, 'its folder to open in the list');
-      await main.key('Ctrl+Tab');
+      await main.key('Alt+ArrowLeft');
       await showing('notes.txt');
       await main.until(`${opened} === 'docs'`);
       await main.js('setPins([])');
