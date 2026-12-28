@@ -18,8 +18,8 @@ Press **Edit** (Ctrl+E) on an open PDF. Its tools take the place of the others, 
 - **Add text**: click an empty spot and type, in any language. Arabic, Urdu and Hebrew run from right to left by themselves. The bar has the font, size, bold, italic, alignment and colour; the next text starts with the same. Drag the text to move it, and double-click it to change it again. Drag the handle on its side to make its lines shorter.
 - **White out**: drag over a part of the page to cover it. The text under it is also taken out of the saved copy, both the PDF's own and any you added before. A picture under it is only covered, and so stays in the file: don't rely on this to hide something in a scan. Form fields, notes and links under it stay too.
 - **Sign**, **Picture**, the date and a note go in the middle of the page. Drag them into place.
-- **Highlight, underline, strike out**: pick one, then select text.
-- **Draw, line, arrow, box, circle**: drag on the page. The bar has the colour and the thickness, and for a box or circle also the fill. Switch **Outline** off for one without a border.
+- **Highlight, underline, strike out**: pick one from their button, then select text.
+- **Draw, line, arrow, box, circle**: drag on the page. The last four share a button. The bar has the colour and the thickness, and for a box or circle also the fill. Switch **Outline** off for one without a border.
 - **Write on a box**: click inside a selected box, circle or white-out and type. That's how to change text in a scan: cover it, then write on top.
 - **Link**: drag over what should be a link, and type a web address, an email address or a page number.
 - **Form field**: drag where it should be, then pick the kind: a line of text, several lines, a tick box or a list to pick from.
@@ -59,7 +59,7 @@ Paperview doesn't run a form's scripts, so totals aren't added up and dates aren
 
 ## Moving, turning, adding and deleting pages (PDF)
 
-Pick **Edit pages…** under **⋯** to see a PDF's pages as small pictures. Click a page to select it, Ctrl+click for more, or Shift+click for all up to there. Ctrl+A selects all pages and Esc none.
+Press **Edit** on a PDF, then **Pages**, to see a PDF's pages as small pictures. Click a page to select it, Ctrl+click for more, or Shift+click for all up to there. Ctrl+A selects all pages and Esc none.
 
 - **Move**: drag a page to its new place; a line shows where it will go. Selected pages move together. Alt+← and Alt+→ move them one place at a time.
 - **Turn**: the two arrows turn the selected pages left or right, as do Ctrl+Shift+R and Ctrl+R.

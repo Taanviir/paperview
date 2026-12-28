@@ -172,7 +172,7 @@ ipcMain.handle('set-theme', (_e, theme) => {
 // The app's folder: src/ plus the node_modules the page loads from.
 const APP_URL = pathToFileURL(path.join(__dirname, '..')).href + '/';
 
-const { kindOf, showLimit } = require('./renderer/file-types.js');
+const { kindOf, hasApp, showLimit } = require('./renderer/file-types.js');
 
 const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return false; } };
 
@@ -636,7 +636,7 @@ ipcMain.handle('show-in-folder', async (_e, p) => {
 // Opens the file in the app Windows uses for its type, such as Word for .docx.
 ipcMain.handle('open-default', async (_e, p) => {
   await mustAllow(p);
-  if (kindOf(p) === 'other') throw new Error('Only documents, pictures, videos and text open in their usual app from here.');
+  if (!hasApp(p)) throw new Error('Only documents, pictures, videos and text open in their usual app from here.');
   notToBrowser(p);
   const err = await shell.openPath(p);
   if (err) throw new Error(err);

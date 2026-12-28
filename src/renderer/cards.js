@@ -187,7 +187,7 @@ function folderItems() {
   const inside = trimSep(cards.dir);
   let folders = (read ? cards.listing.dirs : [...known.keys()]).map((name) => {
     const path = inside + SEP + name;
-    return { folder: true, name, path, key: keyOf(path), count: known.get(name)?.count, by: hiddenBy(name, path), system: isSystemFolder(name) };
+    return { folder: true, name, path, key: keyOf(path), by: hiddenBy(name, path), system: isSystemFolder(name) };
   });
   if (!showingHidden()) folders = folders.filter((f) => !f.by.length && !f.system);
   const files = read ? cards.listing.files.map((name) => ({ folder: false, path: inside + SEP + name, name }))
@@ -234,7 +234,6 @@ function cardElement(it, i) {
   const name = document.createElement('div');
   name.className = 'name';
   name.textContent = it.name;
-  if (it.count) name.append(Object.assign(document.createElement('span'), { className: 'count', textContent: it.count.toLocaleString() }));
   card.append(thumb, name);
   card.title = it.path;
   card.draggable = true;

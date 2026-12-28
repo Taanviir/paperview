@@ -6,7 +6,7 @@
 2. If Windows says it "protected your PC", click **More info**, then **Run anyway**. Paperview has no paid certificate, so Windows doesn't know it yet.
 3. Wait for it to open by itself. That takes about a minute, most of it Windows checking the new files.
 
-The first time, Paperview asks which folders to keep in the sidebar, whether to open your files with it, light or dark, and whether to update by itself.
+The first time, Paperview asks which folders to keep in the sidebar, whether to open your files with it, and whether to update by itself.
 
 It installs only for you, without admin rights. You get shortcuts in the Start menu and on the desktop, **Open with Paperview** when you right-click a Word document, PDF or slide deck, and **Open folder in Paperview** on a folder.
 

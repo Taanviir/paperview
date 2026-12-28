@@ -1,9 +1,10 @@
 // Which files count as text.
 const assert = require('assert');
-const { kindOf, iconOf, isCode, showLimit, looksBinary, decodeText } = require('../src/renderer/file-types.js');
+const { kindOf, hasApp, iconOf, isCode, showLimit, looksBinary, decodeText } = require('../src/renderer/file-types.js');
 
 assert.strictEqual(kindOf('a.DOCX'), 'docx');
 for (const name of ['main.ts', '.env', 'Makefile', 'old.doc']) assert.strictEqual(kindOf(name), 'other', name);
+assert.deepStrictEqual(['a.pdf', 'old.doc', 'OLD.PPT', 'page.html', 'setup.exe', 'run.bat', 'a.js'].map(hasApp), [true, true, true, true, false, false, false], 'nothing that would run');
 for (const [name, look] of [['a.pdf', 'pdf'], ['setup.EXE', 'program'], ['a.tar.gz', 'archive'], ['page.html', 'code'], ['data.xml', 'code'], ['a.mts', 'code'], ['talk.srt', 'text'], ['Makefile', 'other']]) assert.strictEqual(iconOf(name), look, name);
 
 for (const [name, is] of [['a.js', true], ['a.html', true], ['server.log', true], ['Makefile', true], ['src/.gitignore', true], ['.env', true], ['a.txt', false], ['a.md', false], ['LICENSE', false], ['a.csv', false]]) assert.strictEqual(isCode(name), is, name);

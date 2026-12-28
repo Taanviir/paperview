@@ -15,11 +15,11 @@
 
 Ctrl+B or the button at the top left hides the list and gives the page the whole window. Drag the list's right edge to make it wider; double-click the edge to reset it. Paperview remembers both, and the window's size and place, for next time.
 
-Under **⋯**, **Sort by newest** puts the most recently changed files, and the folders holding them, first, and **Refresh** (F5) looks for new files. Point at a folder's name to see its full path.
+Right-click the open folder's name for **Sort by newest**, which puts the most recently changed files, and the folders holding them, first. Point at the name to see the full path. F5 looks for new files.
 
 Right-click a file, or select it and press Shift+F10, for **Open in its usual app** (Word for a .docx, for example; not offered for scripts and programs, which it would run), **Show in Explorer**, **Copy path**, **Rename** (F2, right in the list), **Cut**, **Move to** and **Delete**. Folders have them too. A picture also has **Copy image**, to paste it into a chat or a document. For the open picture, Ctrl+C does the same, and copies it as it shows, turned and signed. Drag a file from the list or the card view into an email, a chat or Explorer to hand it over.
 
-Right-click the document itself to copy, highlight or read aloud what you selected, copy a link, or do any of the usual things with the file.
+Right-click the document itself to copy, highlight or read aloud what you selected, copy a link, or open the file in its usual app or its folder.
 
 **Ctrl+I**, or **Details** under **⋯**, opens the details panel: the file's size and dates, what the document says about itself (title, author, when it was written), and its outline. Click an outline entry to go there. PDFs use their bookmarks; Word files and Markdown use their headings.
 

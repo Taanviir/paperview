@@ -1,5 +1,4 @@
-// The first start: which folders to pin, what opens with Paperview, the theme, and whether to look for
-// updates. It covers the window until it's done, and doesn't come back.
+// The first start: which folders to pin, what opens with Paperview, and whether to look for updates. It covers the window until it's done, and doesn't come back.
 
 const setup = { steps: [], at: 0, folders: new Set(), done: null };
 
@@ -51,14 +50,6 @@ for (const b of $('setup-folders').children) {
     const on = !setup.folders.delete(b.dataset.folder);
     if (on) setup.folders.add(b.dataset.folder);
     b.setAttribute('aria-pressed', on);
-  };
-}
-for (const b of $('setup-look').children) {
-  b.setAttribute('aria-checked', b.dataset.theme === 'system');
-  b.onclick = async () => {
-    for (const other of $('setup-look').children) other.setAttribute('aria-checked', other === b);
-    await window.api.setTheme(b.dataset.theme);
-    showTheme(b.dataset.theme);
   };
 }
 for (const b of $('setup-updates').children) {

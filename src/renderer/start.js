@@ -41,7 +41,6 @@ $('bar-panel').addEventListener('contextmenu', (e) => {
 });
 $('cards-list').onclick = listThisFolder;
 $('cards-new').onclick = askNewFolder;
-$('cards-find').onclick = openQuick;
 $('btn-search').onclick = search;
 $('doc-list').addEventListener('pointerover', (e) => pointAt(tree.rows[e.target.closest('[role=treeitem]')?.dataset.index]?.path));
 for (const type of ['pointerover', 'focusin']) $('cards-grid').addEventListener(type, (e) => { const it = cards.items[e.target.closest('.card')?.dataset.index]; pointAt(it?.folder ? null : it?.path); });
@@ -80,7 +79,6 @@ $('btn-comments-pdf').onclick = () => savePdf(remarksForPdf());
 $('btn-every').onclick = copyToEveryPage;
 $('btn-save').onclick = save;
 $('btn-pdf').onclick = exportPdf;
-$('btn-browser').onclick = () => fileAction('open', state.path);
 $('btn-smaller').onclick = () => zoomBy(-0.1);
 $('btn-larger').onclick = () => zoomBy(0.1);
 $('btn-fit').onclick = () => (webShown() ? zoomWeb(1) : state.fit ? zoomTo(1) : fit());
@@ -148,8 +146,7 @@ document.addEventListener('keydown', (e) => {
     else if (e.key === 'ArrowUp') goUp();
   }
   else if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); goHistory(e.key === 'ArrowLeft' ? -1 : 1); }
-  else if (mod && e.shiftKey && k === 'f') { e.preventDefault(); openQuick(); }
-  else if (mod && k === 'f') { e.preventDefault(); openFind(); }
+  else if (mod && !e.shiftKey && k === 'f') { e.preventDefault(); openFind(); }
   else if (e.key === 'F3') { e.preventDefault(); findOpen() ? stepFind(e.shiftKey ? -1 : 1) : openFind(); }
   else if (e.key === 'F5' && e.shiftKey) { e.preventDefault(); present(); }
   else if (e.key === 'F5') { e.preventDefault(); rereadFolder(); }
@@ -157,7 +154,7 @@ document.addEventListener('keydown', (e) => {
   else if (mod && k === 'i') { e.preventDefault(); setInfo(!infoShown(), true); }
   else if (mod && k === 'r') { e.preventDefault(); rotate(e.shiftKey ? -90 : 90); }
   else if (mod && k === 'p') { e.preventDefault(); if (!e.shiftKey) printDoc(); }
-  else if (e.key === 'F1' || (mod && e.key === '/')) { e.preventDefault(); showKeys(); }
+  else if (e.key === 'F1') { e.preventDefault(); showKeys(); }
   else if (e.key === 'F11') {
     e.preventDefault();
     if (document.fullscreenElement) document.exitFullscreen();

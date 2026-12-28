@@ -49,6 +49,9 @@ const FileTypes = (() => {
   // Larger files can't be edited.
   const EDIT_LIMIT = 2 * MB;
 
+  // Whether its usual app may be started from here. For a script or program, that would run it.
+  const hasApp = (name) => kindOf(name) !== 'other' || ['doc', 'ppt'].includes(extOf(name));
+
   // Whether bytes are something other than text, going by the start as git does: text has no
   // zero bytes (UTF-16 does, but says so with its first two) and few control characters.
   function looksBinary(bytes) {
@@ -75,6 +78,6 @@ const FileTypes = (() => {
       return new TextDecoder(enc === 'utf-8' ? 'windows-1252' : enc).decode(bytes);
     }
   }
-  return { KINDS, ALL_EXTS, TEXT_EXTS, EDIT_LIMIT, showLimit, extOf, kindOf, iconOf, isCode, looksBinary, decodeText };
+  return { KINDS, ALL_EXTS, TEXT_EXTS, EDIT_LIMIT, showLimit, extOf, kindOf, hasApp, iconOf, isCode, looksBinary, decodeText };
 })();
 if (typeof module === 'object') module.exports = FileTypes;

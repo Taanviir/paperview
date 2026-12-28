@@ -57,6 +57,13 @@ function pickTool(tool) {
   document.body.classList.toggle('dragging-out', pdfEdit.on && DRAGGED.includes(tool));
   document.body.classList.toggle('mark-text', pdfEdit.on && MARKS.includes(tool));
   for (const b of $('pdf-tools').querySelectorAll('[data-tool]')) b.setAttribute('aria-pressed', b.dataset.tool === tool);
+  // One that's in a menu shows on its button, which keeps the last one.
+  for (const b of $('pdf-tools').querySelectorAll('[data-menu]')) {
+    const picked = $(b.dataset.menu).querySelector(`[data-tool="${tool}"]`);
+    b.setAttribute('aria-pressed', Boolean(picked));
+    if (picked) b.innerHTML = picked.firstElementChild.innerHTML;
+    for (const o of $(b.dataset.menu).children) o.setAttribute('aria-checked', o === picked);
+  }
   if (tool !== 'text') {
     select(null);
     pointOut(null);
@@ -453,7 +460,8 @@ $('replace-row').addEventListener('submit', (e) => { e.preventDefault(); replace
 
 // ---------- buttons and keys ----------
 
-for (const b of $('pdf-tools').querySelectorAll('[data-tool]')) b.onclick = () => pickTool(b.dataset.tool);
+for (const b of document.querySelectorAll('[data-tool]')) b.onclick = () => { closeMenu(); pickTool(b.dataset.tool); };
+for (const b of $('pdf-tools').querySelectorAll('[data-menu]')) b.onclick = () => toggleMenu($(b.dataset.menu), b);
 $('pdf-date').onclick = () => { pickTool('text'); addDate(); };
 $('pdf-note').onclick = () => { pickTool('text'); addNote(); };
 $('pdf-done').onclick = endPdfEdit;

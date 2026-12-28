@@ -97,7 +97,8 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
   // In the Pages view: the picture of a page, by its number in the file, and the pages left and picked, in their order.
   const thumb = (n) => `document.querySelector('.page-thumb[data-index="${n - 1}"]')`;
   const drawn = () => main.until("document.querySelector('.page-thumb') && [...document.querySelectorAll('.page-thumb img')].every((i) => i.naturalWidth > 0)", 'a picture of each page');
-  const openPages = async (p) => { await openAt(p); await more('#btn-pages'); await drawn(); };
+  const openPages = async (p) => { await openAt(p); await toPages(); await drawn(); };
+  const toPages = async () => { await main.click('#btn-edit'); await main.until('pdfEdit.on', 'the tools of a PDF'); await main.click('#btn-pages'); };
   const left = () => main.js("[...document.querySelectorAll('.page-thumb')].map((el) => Number(el.dataset.index) + 1)");
   const picked = () => main.js("[...document.querySelectorAll('.page-thumb[aria-selected=true]')].map((el) => Number(el.dataset.index) + 1)");
   const wordsOnPages = () => main.js('Promise.all(pages().map((p) => p.pdfView.page.getTextContent().then((t) => t.items.map((i) => i.str).join(""))))');
@@ -1229,7 +1230,12 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
 
     'shapes, links, fields and white parts are put on a PDF, and saved in a copy': async () => {
       const { PDFDocument } = require('./pdf-lib.min.js');
-      const tool = (name) => main.click(`[data-tool="${name}"]`);
+      const tool = async (name) => {
+        const menu = await main.js(`document.querySelector('[data-tool="${name}"]').closest('.menu')?.id || ''`);
+        if (menu) await main.click(`[data-menu="${menu}"]`);
+        await main.click(`[data-tool="${name}"]`);
+        if (menu) assert(await main.js(`$('${menu}').hidden && pdfEdit.tool === '${name}' && document.querySelector('[data-menu="${menu}"]').getAttribute('aria-pressed') === 'true'`), `${name} is picked, on its button`);
+      };
       const kinds = () => main.js('state.stamps.map((s) => s.kind)');
       const draw = async (x1, y1, x2, y2) => main.drag(await emptySpot(x1, y1), await emptySpot(x2, y2));
       try {
@@ -1415,14 +1421,14 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         await main.js('goToPage(3)');
         await main.js('rotate(90)');
         assert.deepEqual(await main.js('[state.rotation, pages().indexOf(visiblePage())]'), [90, 2], 'turned, at the same page');
-        await more('#btn-pages');
+        await toPages();
         await main.click(thumb(1));
         await main.click('#pages-delete');
         saveAs('six turned.pdf');
         await main.key('Ctrl+s');
         await showing('six turned.pdf');
         assert.deepEqual(await main.js('pages().map((p) => p.pdfView.page.rotate)'), [90, 90, 90]);
-        await more('#btn-pages');
+        await toPages();
         await main.click('#pages-close');
         assert(await main.js("document.getElementById('pages-view').hidden"));
       } finally {
@@ -1514,7 +1520,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       fs.writeFileSync(locked, Buffer.from('JVBERi0xLjYKJb/3ov4KMSAwIG9iago8PCAvUGFnZXMgMiAwIFIgL1R5cGUgL0NhdGFsb2cgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL0NvdW50IDIgL0tpZHMgWyAzIDAgUiA0IDAgUiBdIC9UeXBlIC9QYWdlcyA+PgplbmRvYmoKMyAwIG9iago8PCAvQ29udGVudHMgNSAwIFIgL01lZGlhQm94IFsgMCAwIDIwMCAyMDAgXSAvUGFyZW50IDIgMCBSIC9SZXNvdXJjZXMgPDwgPj4gL1R5cGUgL1BhZ2UgPj4KZW5kb2JqCjQgMCBvYmoKPDwgL0NvbnRlbnRzIDYgMCBSIC9NZWRpYUJveCBbIDAgMCAyMDAgMjAwIF0gL1BhcmVudCAyIDAgUiAvUmVzb3VyY2VzIDw8ID4+IC9UeXBlIC9QYWdlID4+CmVuZG9iago1IDAgb2JqCjw8IC9MZW5ndGggMzIgL0ZpbHRlciAvRmxhdGVEZWNvZGUgPj4Kc3RyZWFtCvgzDfits8HMh20WE4Qu8Cehe2TdbscEAtd4SsI02JG4CmVuZHN0cmVhbQplbmRvYmoKNiAwIG9iago8PCAvTGVuZ3RoIDMyIC9GaWx0ZXIgL0ZsYXRlRGVjb2RlID4+CnN0cmVhbQoQjnhIM1YjR1mpvdOWccBAneKesBgwjeR1P8zobGBK2gplbmRzdHJlYW0KZW5kb2JqCjcgMCBvYmoKPDwgL0NGIDw8IC9TdGRDRiA8PCAvQXV0aEV2ZW50IC9Eb2NPcGVuIC9DRk0gL0FFU1YyIC9MZW5ndGggMTYgPj4gPj4gL0ZpbHRlciAvU3RhbmRhcmQgL0xlbmd0aCAxMjggL08gPDU2NmZhODczZWUzM2M3OTdjZDNiOTA0ZmRhZGY4MTRhZmEzNGRmOWEzOGY2ZWQ0MWI5ODRlMmM2ZGEyYWE2ZjU+IC9PRSA8PiAvUCAtMTAzNiAvUiA0IC9TdG1GIC9TdGRDRiAvU3RyRiAvU3RkQ0YgL1UgPDUwODE3NGMwZDkxODc3NWRkN2JjNDgwMzYxNGQxZmY5MDAyMTQ0Njk5MGI5ZTQxMTQwNzFhNGQ5MTA0OTg0YzE+IC9VRSA8PiAvViA0ID4+CmVuZG9iagp4cmVmCjAgOAowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMTUgMDAwMDAgbiAKMDAwMDAwMDA2NCAwMDAwMCBuIAowMDAwMDAwMTI5IDAwMDAwIG4gCjAwMDAwMDAyMzUgMDAwMDAgbiAKMDAwMDAwMDM0MSAwMDAwMCBuIAowMDAwMDAwNDQ0IDAwMDAwIG4gCjAwMDAwMDA1NDcgMDAwMDAgbiAKdHJhaWxlciA8PCAvUm9vdCAxIDAgUiAvU2l6ZSA4IC9JRCBbPDZkZWNkNmUyMzVjOGMxNjE5Y2EwOWU3MTc5ZGQyZjg0Pjw2ZGVjZDZlMjM1YzhjMTYxOWNhMDllNzE3OWRkMmY4ND5dIC9FbmNyeXB0IDcgMCBSID4+CnN0YXJ0eHJlZgo4NjMKJSVFT0YK', 'base64'));
       try {
         await openAt(locked);
-        await more('#btn-pages');
+        await main.js('openPages()');
         await main.until("document.getElementById('toast').textContent === \"This PDF is locked against changes, so its pages can't be changed.\"");
         assert.equal(await main.js('showing()'), 'file');
         // It can still be signed and written on, for Export PDF.
@@ -2095,12 +2101,8 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       assert.equal(await main.js("[...setup.folders].join()"), 'desktop');
       await main.click('#setup-folders [data-folder="desktop"]');
       await main.click('#setup-next');
-      await main.click('#setup-look [data-theme="dark"]');
-      await main.until("matchMedia('(prefers-color-scheme: dark)').matches && window.api.getTheme().then((t) => t === 'dark')", 'the dark theme');
-      await main.click('#setup-look [data-theme="system"]');
       await main.click('#setup-back');
       assert(await main.js("!document.querySelector('[data-step=folders]').hidden"), 'back to the folders');
-      await main.click('#setup-next');
       await main.click('#setup-next');
       await main.until("!document.querySelector('[data-step=updates]').hidden && document.getElementById('setup-next').disabled", 'an answer about updates, with none picked');
       const byItself = () => main.js('window.api.updatesByItself()');
@@ -2390,7 +2392,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await open('report.docx');
       await main.click('.pv-page', 0, 1, 'right');
       await main.until(shown('page-menu'));
-      assert.equal(await menu(), 'Find,Print…,Details,Open in its usual app,Show in Explorer,Copy path');
+      assert.equal(await menu(), 'Open in its usual app,Show in Explorer,Copy path');
       await main.key('Escape');
       await open('paper.pdf');
       await main.js('viewer.scrollTop = 0');
@@ -2398,7 +2400,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await word('paper');
       await main.click('.pv-page', 0, 1, 'right');
       await main.until(shown('page-menu'));
-      assert((await menu()).startsWith('Copy,Highlight,Read aloud,Find'), await menu());
+      assert((await menu()).startsWith('Copy,Highlight,Read aloud,Open in its usual app'), await menu());
       await main.click("[...document.querySelectorAll('#page-menu button')].find((b) => b.textContent === 'Highlight')");
       await main.until("state.stamps[0]?.text === 'paper'", 'the words picked to be highlighted');
       await main.js('removeStamp(state.stamps[0])');
@@ -2442,7 +2444,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       assert.equal(await names(), 'more,docs');
       const can = async (at) => { await main.click(at, 0, 1, 'right'); const all = await main.js("[...document.querySelectorAll('#folder-menu button')].filter((b) => b.offsetParent).map((b) => b.dataset.do).join()"); await main.key('Escape'); return all; };
       assert.equal(await can(pin('docs')), 'show,copy,pin', 'nothing that would move or delete it');
-      assert.equal(await can(top('docs')), 'show,copy,fold,pin');
+      assert.equal(await can(top('docs')), 'show,copy,fold,sort,pin');
 
       // A click lists what's in it, and leaves the file in the window alone. The pins stay where they are.
       const at = await main.js(`${pin('docs')}.getBoundingClientRect().top`);
@@ -2519,7 +2521,6 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await opened('the icon');
       await main.key('Escape');
       await main.key('Ctrl+Shift+f');
-      await opened('Ctrl+Shift+F');
       await main.key('Escape');
       await main.key('Ctrl+g');
       await main.until('browsing()');
@@ -2737,9 +2738,10 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
     'the newest files come first, also in WSL': async () => {
       const late = new Date(Date.now() + 3600e3);
       fs.utimesSync(path.join(path.dirname(repo), 'second', 'code', 'app.js'), late, late);
-      await main.js("setSort('date')");
-      assert.equal(await main.js('Object.keys(state.times).length === state.files.length'), true, 'every file has its time');
-      assert(await main.js("treeOf(state.files, listRoot()).order[0].endsWith('second\\\\code\\\\app.js')"), 'the newest file is first');
+      await main.click('#doc-list li.top', 0, 1, 'right');
+      await main.click('#folder-menu [data-do="sort"]');
+      await main.until('Object.keys(state.times).length === state.files.length', 'every file to have its time');
+      await main.until("treeOf(state.files, listRoot()).order[0].endsWith('second\\\\code\\\\app.js')", 'the newest file to be first');
       await main.js("setSort('name')");
     },
 

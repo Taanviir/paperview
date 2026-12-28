@@ -543,12 +543,16 @@ function showFolderMenu(r, anchor, x, y) {
   hide.textContent = r.by?.length ? 'Stop hiding' : 'Hide';
   for (const b of menu.querySelectorAll('[data-do="cut"], [data-do="move"], [data-do="rename"], [data-do="delete"]')) b.parentElement.hidden = Boolean(r.place);
   menu.querySelector('[data-do="fold"]').parentElement.hidden = !(r.top && r.open);
+  const sort = menu.querySelector('[data-do="sort"]');
+  sort.parentElement.hidden = !r.top;
+  sort.textContent = state.sort === 'date' ? 'Sort by name' : 'Sort by newest';
   menu.querySelector('[data-do="pin"]').textContent = pinOf(path) < 0 ? 'Pin to sidebar' : 'Unpin from sidebar';
   menu.onclick = (e) => {
     const what = e.target.closest('button')?.dataset.do;
     if (!what) return;
     closeMenu();
     if (what === 'fold') return collapseAll();
+    if (what === 'sort') return setSort(state.sort === 'date' ? 'name' : 'date');
     if (what !== 'hide') return fileAction(what, path);
     const card = browsing() ? cards.items.indexOf(r) : -1;
     if (card >= 0) hideCardFolder(card);
