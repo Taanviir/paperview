@@ -2607,6 +2607,36 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       assert.equal(await main.js("document.querySelector('#doc-list .current .name').textContent"), 'item 5', 'the list shows where it is');
     },
 
+    'the search lists the folders right here before anything is typed, and goes into them': async () => {
+      const listedNow = () => main.js("quick.items.filter((it) => it.here).map((it) => baseName(it.folder)).join()");
+      fs.mkdirSync(path.join(docs, 'more', 'deeper'), { recursive: true });
+      fs.mkdirSync(path.join(docs, 'empty one'));
+      try {
+        await open('people.csv');
+        await open('notes.txt');
+        await main.key('Ctrl+o');
+        await main.until("quick.items.some((it) => it.here)", 'the folders');
+        assert.equal(await listedNow(), 'aloud,empty one,more', 'also one with no files');
+        assert.equal(await main.js("baseName(quick.items[quick.pick].path)"), 'people.csv', 'after the last files, the first of which is picked');
+        await main.type('mor');
+        await main.until("quick.items[0]?.here && baseName(quick.items[0].folder) === 'more'", 'the folder by its name');
+        await main.key('Enter');
+        await main.until("browsing() && cards.dir.endsWith('more')", 'what is in it');
+        await main.key('Ctrl+o');
+        await main.until("quick.items.filter((it) => it.here).length === 1 && baseName(quick.items.find((it) => it.here).folder) === 'deeper'", 'the ones in there');
+        await main.click("[...document.querySelectorAll('#quick-list li')].find((li) => li.querySelector('.qname').textContent === 'deeper')");
+        await main.until("cards.dir.endsWith('deeper')");
+        await main.key('Ctrl+o');
+        await main.until("quick.items.some((it) => it.here)");
+        assert.equal(await listedNow(), 'aloud,empty one,more', 'and those of the open folder where there are none');
+        await main.key('Escape');
+      } finally {
+        await goTo(docs);
+        await open('notes.txt');
+        for (const dir of ['more/deeper', 'empty one']) fs.rmSync(path.join(docs, dir), { recursive: true, force: true });
+      }
+    },
+
     'the Open panel opens over the window and closes': async () => {
       await main.js('openPicker()');
       const picker = await pageAt(/picker\/index\.html/);

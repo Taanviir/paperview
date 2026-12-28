@@ -3,7 +3,7 @@
 ## Getting around
 
 - **← and →** turn the pages of a PDF, a Word file or slides, and stop at the last. Among pictures they go to the next one. On a page wider than the window, such as a wide spreadsheet or one you've zoomed into, they scroll sideways. They never leave a document for another file: that's Alt+↑ and Alt+↓.
-- **Quick open** (Ctrl+O): type a few letters of a file name, in order but not necessarily together, and press Enter. With nothing typed, it lists the files you opened most recently.
+- **Quick open** (Ctrl+O): type a few letters of a file name, in order but not necessarily together, and press Enter. With nothing typed, it lists the files you opened last, and then the folders in the one you're in. Pick one to see what's in it.
 - **Back and forward** (Alt+← and Alt+→, or the mouse's side buttons) go through the files and folders you've been to, as in a browser. Files you only passed with the arrow keys count as one stop.
 - **Search inside files**: in Quick open, type at least two letters and pick **Search inside files** at the end of the list. It searches Word documents, slides, spreadsheets, PDFs, Markdown and text files under the opened folder, and lists each line with a match. Pick one to open the file with Find already on that text. PDFs take longest, so they join the list as they're read.
 - **Find** (Ctrl+F) searches the open document. Enter and Shift+Enter, or F3 and Shift+F3, go to the next and previous match. Esc closes it.
