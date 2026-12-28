@@ -37,6 +37,8 @@ There's no Quick look or agents on Linux. [How to install it](docs/installing.md
 - Compares two versions of a file side by side, with the changed words marked.
 - Shows what changed in a Git folder since the last commit, each file beside what it was.
 - Highlights text and adds notes on PDFs, saved so other PDF readers show them too.
+- Edits PDFs: change their text or add some in any language, find and replace, add pictures, shapes, drawings, links and form fields, and white parts out. Everything happens on your computer.
+- Fills in the forms in PDFs, in any script, and saves a copy that others can still fill in.
 - Moves, turns and deletes the pages of a PDF, adds those of other PDFs, and saves the result as a copy, or some pages as a PDF of their own.
 - Plays videos and music (MP4, WebM, MOV, MP3 and more) at up to 3× speed, with subtitles, and goes on where you stopped.
 - Shows Markdown with its pictures, diagrams, task lists, links between files and coloured code.

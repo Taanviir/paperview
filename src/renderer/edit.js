@@ -167,5 +167,5 @@ window.api.onEditScroll((path, at) => {
   if (path === state.path && document.body.classList.contains('previewing')) viewer.scrollTop = at * (viewer.scrollHeight - viewer.clientHeight);
 });
 
-$('btn-edit').onclick = toggleEdit;
+$('btn-edit').onclick = () => (state.kind === 'pdf' ? togglePdfEdit() : toggleEdit());
 $('btn-edit-save').onclick = () => window.api.editDo('save');

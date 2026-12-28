@@ -63,7 +63,7 @@ async function saveDocx() {
     return toast('Saving failed: ' + plainError(e), 5000);
   }
   if (still) {
-    state.stamps = [];
+    clearItems();
     updateTools();
     await openPath(target);
   }
@@ -141,7 +141,7 @@ async function saveImage() {
     return toast('Saving failed: ' + plainError(e), 5000);
   }
   if (still) {
-    state.stamps = [];
+    clearItems();
     updateTools();
     await openPath(target, false, 0);  // the turn is saved in the picture now
   }

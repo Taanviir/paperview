@@ -19,6 +19,7 @@ const api = {
   saveDialog: call('save-dialog'),
   writeFile: call('write-file'),
   printPdf: call('print-pdf'),
+  typeset: call('typeset'),
   listSignatures: call('list-signatures'),
   addSignature: call('add-signature'),
   removeSignature: call('remove-signature'),
