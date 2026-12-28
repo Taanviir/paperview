@@ -2,6 +2,8 @@
 
 Text files show as they are, wrapped at the page edge.
 
+Older files in Arabic, Hebrew, Russian, Chinese, Japanese or Korean often don't say how their letters are stored. Paperview works it out from the text. If a very short file shows the wrong letters, that guess was wrong.
+
 Markdown files show formatted:
 
 - Links to other files open them in Paperview, and links to headings go there.
@@ -18,7 +20,7 @@ Markdown files show formatted:
 - Unsaved changes are copied to Paperview's own folder as you type. After a crash or a power cut, the files open again with your changes in them. If a file can't be opened any more, Paperview asks whether to save your changes as a copy or delete them.
 - Markdown shows a live preview beside the text, which scrolls along. In a narrow window there's only the text.
 - If another program changes a file you're editing, the editor takes the new text over when you had no changes of your own. When you had, it shows yours with the differences marked, and you choose: **Keep mine** or **Take the one on disk**, for the whole file or for each place.
-- Saving changes only what you typed. The file keeps its encoding, its line endings and its last line as they were.
+- Saving changes only what you typed. The file keeps its encoding, its line endings and its last line as they were. If an older encoding doesn't have a letter you typed, Paperview asks before it saves the file in another.
 
 | Keys | In the editor |
 | --- | --- |

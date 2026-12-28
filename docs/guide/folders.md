@@ -7,6 +7,7 @@
 - **Back and forward** (Alt+← and Alt+→, or the mouse's side buttons) go through the files and folders you've been to, as in a browser. Files you only passed with the arrow keys count as one stop.
 - **Search inside files**: in Quick open, type at least two letters and pick **Search inside files** at the end of the list. It searches Word documents, slides, spreadsheets, PDFs, Markdown and text files under the opened folder, and lists each line with a match. Pick one to open the file with Find already on that text. PDFs take longest, so they join the list as they're read.
 - **Find** (Ctrl+F) searches the open document. Enter and Shift+Enter, or F3 and Shift+F3, go to the next and previous match. Esc closes it.
+- **Arabic words** are found with or without their vowel signs, and however their alef, yeh or teh marbuta is written. That goes for Find, and for searching inside files.
 - **The page number** in the middle of the tools shows where you are while you scroll. Click it, or press Ctrl+Shift+G, and type a page number to go there.
 - **Each file remembers its place.** Going back to a file opens it at the page and zoom you left it at. The last 300 files are remembered.
 - **Opened files** appear in the jump list of Paperview's taskbar button, if you [installed it](../installing.md).
@@ -63,7 +64,7 @@ Right-click a folder anywhere and pick **Pin to sidebar** to keep it under **Pin
 
 Click a folder in the list and what's in it fills the window, like large icons in Explorer. **Ctrl+G** does the same for the open file's folder, and goes back to the file when pressed again. So does Esc. The folder's name at the top of the list shows the whole opened folder.
 
-- Folders show how many files they hold. Click one, or press Enter, to go into it. **Alt+↑** or Backspace goes up, and so does the folder before the name in the top bar. It also goes above the folder you opened. The list on the left stays on the folder you opened; **Open this folder** (Ctrl+Shift+O) puts the one you're looking at in it.
+- Folders show how many files they hold. Click one, or press Enter, to go into it. **Alt+↑** or Backspace goes up, and so does the folder before the name in the top bar. It also goes above the folder you opened. The list on the left stays on the folder you opened; **Open in the sidebar** (Ctrl+Shift+O) puts the one you're looking at in it.
 - Pictures, PDFs, Word files, slides, spreadsheets and text show a preview: the picture, or the top of the first page.
 - Click a file, or press Enter on it, to open it.
 - Type, or press Ctrl+F, to find a file anywhere under the opened folder.
