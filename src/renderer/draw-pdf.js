@@ -34,6 +34,9 @@ function hexRgb(color) {
   return [1, 3, 5].map((i) => parseInt(ctx.fillStyle.slice(i, i + 2), 16) / 255);
 }
 const MAX_CANVAS_PIXELS = 24e6;  // an A4 page at 400% on a 125% screen
+// On the screen a whole page takes at most so many. Zoomed in further, only the part in view is drawn sharp, over it:
+// handing 20 million of them to the graphics card held up the next scroll for a tenth of a second.
+const PAGE_PIXELS = 4e6;
 
 // Pages are laid out at once from their sizes, and drawn as they scroll near, so a
 // 300-page file opens as fast as a 3-page one. Each is drawn at exactly the size it's shown,
@@ -172,7 +175,8 @@ async function drawPdf(pdfjs, task, host, rotation, bytes) {
   // A canvas of the page at res pixels per CSS pixel, or null if a newer drawing of it
   // took over.
   // apart: takes the drawings of the fields, which then aren't on the page's.
-  async function paint(v, res, apart) {
+  // patient: it stops while the user scrolls or zooms, which would otherwise wait for it.
+  async function paint(v, res, apart, patient) {
     v.task?.cancel();
     const vp = v.page.getViewport({ scale: PT * res, rotation: v.viewport.rotation });
     const canvas = document.createElement('canvas');
@@ -186,6 +190,7 @@ async function drawPdf(pdfjs, task, host, rotation, bytes) {
     const annotationMode = !(await form.ready) ? ENABLE : apart ? ENABLE_FORMS : ENABLE_STORAGE;
     if (v.res !== res || closed) return null;
     const task = (v.task = v.page.render({ canvas, viewport: vp, annotationMode, annotationCanvasMap: annotationMode === ENABLE_FORMS ? apart : null }));
+    if (patient) task.onContinue = (go) => (resting() ? go() : void rest().then(go));
     try {
       await task.promise;
       if (apart) await v.fields;
@@ -199,7 +204,9 @@ async function drawPdf(pdfjs, task, host, rotation, bytes) {
       throw e;
     }
   }
-  const atMost = (v, res) => Math.min(res, Math.sqrt(MAX_CANVAS_PIXELS / (v.viewport.width * v.viewport.height)));
+  const atMost = (v, res, most = MAX_CANVAS_PIXELS) => Math.min(res, Math.sqrt(most / (v.viewport.width * v.viewport.height)));
+  const sharpRes = () => devicePixelRatio * state.zoom;
+  const inView = (v) => { const r = v.el.getBoundingClientRect(), port = viewer.getBoundingClientRect(); return r.bottom > port.top && r.top < port.bottom; };
 
   async function thumb(i, width, height) {
     const v = views[i];
@@ -213,16 +220,28 @@ async function drawPdf(pdfjs, task, host, rotation, bytes) {
   let printing = false;
   let closed = false;
 
-  async function draw(v) {
+  // again: at another size. The drawing that's there will do until the user pauses.
+  async function draw(v, again = false) {
     if (printing) return;
-    const res = atMost(v, devicePixelRatio * state.zoom);
-    if (Math.abs(v.res - res) < 0.001) return line(v);
+    const patient = again && drawn.has(v), turn = (v.turn = {});
+    // Out of view, or with its part in view sharp already, there's no hurry.
+    const pause = !patient || (inView(v) && atMost(v, sharpRes(), PAGE_PIXELS) === sharpRes()) ? 250 : 800;
+    if (patient && !resting(pause)) {
+      await rest(pause);
+      if (closed || printing || turn !== v.turn || !near.has(v)) return;
+    }
+    const res = atMost(v, sharpRes(), PAGE_PIXELS);
+    if (Math.abs(v.res - res) < 0.001) {
+      line(v);
+      return sharpenSoon();
+    }
     v.fields ||= form.addTo(v).catch(console.error);
-    const canvas = await paint(v, res, new Map()).finally(() => { if (v.res === res) v.painting = false; });
+    const canvas = await paint(v, res, new Map(), patient).finally(() => { if (v.res === res) v.painting = false; });
     if (closed) return;
     if (canvas) {
       show(v, canvas);
       line(v);
+      sharpenSoon();
     }
     if (!v.text) addTextLayer(v);
     if (!v.tips) addNoteTips(v);
@@ -234,17 +253,21 @@ async function drawPdf(pdfjs, task, host, rotation, bytes) {
   // After a zoom, the pages in view come first. Another step of the zoom stops the rest.
   let round = 0;
   async function drawNear() {
-    const run = ++round, port = viewer.getBoundingClientRect(), middle = port.top + port.height / 2;
+    const run = ++round;
+    await sharpen();
+    const port = viewer.getBoundingClientRect(), middle = port.top + port.height / 2;
     const away = new Map([...near].map((v) => { const r = v.el.getBoundingClientRect(); return [v, Math.max(r.top - middle, middle - r.bottom, 0)]; }));
     for (const [v] of [...away].sort((a, b) => a[1] - b[1])) {
       if (run !== round || closed) return;
-      if (near.has(v)) await draw(v).catch(console.error);
+      if (near.has(v)) await draw(v, true).catch(console.error);
     }
   }
   // A page that has a drawing makes do with it, scaled, until the zoom ends.
   function pauseDrawing() {
     round++;
+    clearTimeout(sharpening);
     for (const v of near) {
+      v.partTask?.cancel();
       if (!v.painting || !drawn.has(v)) continue;
       v.task?.cancel();
       v.res = 0;
@@ -258,17 +281,88 @@ async function drawPdf(pdfjs, task, host, rotation, bytes) {
   // and is moved by what the zoom leaves over.
   function line(v) {
     if (v.url || !v.res) return;
-    const dpr = devicePixelRatio, { zoom } = state, { style } = v.shown;
+    place(v, v.shown, v.res);
+    if (v.part?.res === sharpRes()) place(v, v.part.canvas, v.part.res, v.part.x, v.part.y);
+  }
+  // x, y: where on the whole page's drawing this one starts.
+  function place(v, canvas, res, x = 0, y = 0) {
+    const dpr = devicePixelRatio, { zoom } = state, { style } = canvas;
     const at = v.el.getBoundingClientRect(), doc = docEl.getBoundingClientRect(), port = viewer.getBoundingClientRect();
     const off = (page, from, corner) => {
       // Halves go up; the 0.01 is for ones measured a hair under.
-      const x = (from - corner) * dpr + Math.round(((page - from) * dpr) / zoom + 0.01) * zoom;
-      return (Math.round(x) - x) / (dpr * zoom);
+      const at = (from - corner) * dpr + Math.round(((page - from) * dpr) / zoom + 0.01) * zoom;
+      return (Math.round(at) - at) / (dpr * zoom);
     };
-    style.width = v.shown.width / dpr + 'px';
-    style.height = v.shown.height / dpr + 'px';
+    style.width = canvas.width / dpr + 'px';
+    style.height = canvas.height / dpr + 'px';
     style.transformOrigin = '0 0';
-    style.transform = `translate(${off(at.left, doc.left, port.left)}px, ${off(at.top, doc.top, port.top)}px) scale(${dpr / v.res})`;
+    style.transform = `translate(${off(at.left, doc.left, port.left) + x / res}px, ${off(at.top, doc.top, port.top) + y / res}px) scale(${dpr / res})`;
+  }
+
+  // ---------- the part in view, zoomed in ----------
+
+  let sharpening;
+  const PAUSE = 120;
+  function sharpenSoon() {
+    clearTimeout(sharpening);
+    sharpening = setTimeout(() => {
+      if (closed) return;
+      if (performance.now() - ahead.input < PAUSE) return sharpenSoon();
+      sharpen().catch(console.error);
+    }, PAUSE);
+  }
+  function onScroll() {
+    for (const v of near) v.partTask?.cancel();
+    sharpenSoon();
+  }
+  viewer.addEventListener('scroll', onScroll, { passive: true });
+
+  async function sharpen() {
+    for (const v of near) if (!closed && !printing && state.view === view) await drawPart(v);
+  }
+  function dropPart(v) {
+    v.partTask?.cancel();
+    if (!v.part) return;
+    v.part.canvas.remove();
+    free(v.part.canvas);
+    v.part = null;
+  }
+  async function drawPart(v) {
+    const res = sharpRes();
+    // Enough by itself. Until it is, after zooming out, the last part stays over it.
+    if (atMost(v, res, PAGE_PIXELS) === res) return v.res >= res - 0.001 ? dropPart(v) : undefined;
+    const page = v.el.getBoundingClientRect(), port = viewer.getBoundingClientRect(), dpr = devicePixelRatio;
+    const width = Math.round(v.viewport.width * res), height = Math.round(v.viewport.height * res);
+    // In the drawing's pixels, with more on each side for the next bit of scrolling.
+    const span = (from, to, start, size, more) => [Math.max(0, Math.floor((from - start) * dpr - more)), Math.min(size, Math.ceil((to - start) * dpr + more))];
+    const seen = [span(port.left, port.right, page.left, width, 0), span(port.top, port.bottom, page.top, height, 0)];
+    if (seen.some(([a, b]) => a >= b)) return;
+    if (v.part?.res === res && v.part.x <= seen[0][0] && v.part.y <= seen[1][0] && v.part.x + v.part.canvas.width >= seen[0][1] && v.part.y + v.part.canvas.height >= seen[1][1]) return;
+    const [[x, right], [y, bottom]] = [span(port.left, port.right, page.left, width, 60), span(port.top, port.bottom, page.top, height, port.height * dpr * 0.3)];
+    v.partTask?.cancel();
+    const viewport = v.page.getViewport({ scale: PT * res, rotation: v.viewport.rotation, offsetX: -x, offsetY: -y });
+    const canvas = document.createElement('canvas'), fields = new Map(), { hiddenKey } = v;
+    canvas.className = 'part';
+    canvas.width = right - x;
+    canvas.height = bottom - y;
+    const watch = v.hidden?.length && watchText(canvas, res, v.hidden, x, y);
+    const { ENABLE, ENABLE_FORMS } = pdfjs.AnnotationMode, forms = await form.ready;
+    if (closed || printing || res !== sharpRes()) return;
+    const task = (v.partTask = v.page.render({ canvas, viewport, annotationMode: forms ? ENABLE_FORMS : ENABLE, annotationCanvasMap: forms ? fields : null }));
+    try {
+      await task.promise;
+    } catch (e) {
+      free(canvas);
+      if (e instanceof pdfjs.RenderingCancelledException) return;
+      throw e;
+    }
+    if (closed || printing || v.partTask !== task || res !== sharpRes() || hiddenKey !== v.hiddenKey) return free(canvas);
+    form.dress(canvas, viewport, fields);
+    if (watch) watch.finish();
+    dropPart(v);
+    v.part = { canvas, res, x, y };
+    v.shown.after(canvas);
+    place(v, canvas, res, x, y);
   }
 
   // Frees the drawings that have been out of view longest, down to so many.
@@ -282,6 +376,7 @@ async function drawPdf(pdfjs, task, host, rotation, bytes) {
       v.task?.cancel();
       v.task = null;
       v.res = 0;
+      dropPart(v);
       show(v, document.createElement('canvas'));
       drawn.delete(v);
       v.page.cleanup();  // and what PDF.js worked out to draw it
@@ -291,7 +386,7 @@ async function drawPdf(pdfjs, task, host, rotation, bytes) {
   const seen = new IntersectionObserver((entries) => {
     for (const e of entries) {
       const v = e.target.pdfView;
-      if (e.isIntersecting) { near.add(v); draw(v).catch(console.error); }
+      if (e.isIntersecting) { near.add(v); draw(v, true).catch(console.error); }
       else near.delete(v);
     }
   }, { root: viewer, rootMargin: '1200px 0px' });
@@ -301,6 +396,7 @@ async function drawPdf(pdfjs, task, host, rotation, bytes) {
   // 4 GB, so each is drawn, packed as a PNG and shown as a picture instead.
   async function beforePrint() {
     printing = true;
+    views.forEach(dropPart);
     const left = [...views];
     const work = async () => {
       for (let v = left.shift(); v; v = left.shift()) {
@@ -320,6 +416,7 @@ async function drawPdf(pdfjs, task, host, rotation, bytes) {
   function afterPrint() {
     printing = false;
     blankFar(0);
+    sharpenSoon();
     // Those still there have the fields drawn on them.
     form.ready.then((any) => any && !closed && near.forEach((v) => { v.res = 0; draw(v).catch(console.error); }));
   }
@@ -375,6 +472,7 @@ async function drawPdf(pdfjs, task, host, rotation, bytes) {
       const key = JSON.stringify(hidden);
       if (key === (v.hiddenKey || '[]')) continue;
       Object.assign(v, { hidden, hiddenKey: key, res: 0 });
+      dropPart(v);
       hideWords(v);
       if (near.has(v)) draw(v).catch(console.error);
     }
@@ -438,8 +536,11 @@ async function drawPdf(pdfjs, task, host, rotation, bytes) {
     cleanup: () => {
       closed = true;
       seen.disconnect();
+      viewer.removeEventListener('scroll', onScroll);
+      clearTimeout(sharpening);
       for (const v of views) {
         v.task?.cancel();
+        v.partTask?.cancel();
         v.words?.cancel();  // PDF.js keeps a page for good while its text is loading
         if (v.url) URL.revokeObjectURL(v.url);
       }
@@ -456,14 +557,15 @@ async function drawPdf(pdfjs, task, host, rotation, bytes) {
 }
 
 // Watches the text that's drawn on a canvas. rects: areas of the page, in its pixels, in which none is drawn;
-// k: canvas pixels for each of those. seen: the letters drawn: { x, y, color }.
-function watchText(canvas, k, rects) {
+// k: canvas pixels for each of those. left, top: where on the page's drawing the canvas starts.
+// seen: the letters drawn: { x, y, color }.
+function watchText(canvas, k, rects, left = 0, top = 0) {
   const ctx = canvas.getContext('2d', { alpha: false }), seen = [], hit = new Set();
   for (const how of ['fillText', 'strokeText']) {
     ctx[how] = function (ch, x, y, ...more) {
       const m = this.getTransform(), size = parseFloat(/([\d.]+)px/.exec(this.font)?.[1]) || 1;
       const px = x + size * 0.05, py = y - size * 0.25;
-      const at = { x: (m.a * px + m.c * py + m.e) / k, y: (m.b * px + m.d * py + m.f) / k, color: how === 'fillText' ? this.fillStyle : this.strokeStyle };
+      const at = { x: (m.a * px + m.c * py + m.e + left) / k, y: (m.b * px + m.d * py + m.f + top) / k, color: how === 'fillText' ? this.fillStyle : this.strokeStyle };
       const i = rects.findIndex((r) => at.x >= r.x && at.x < r.x + r.w && at.y >= r.y && at.y < r.y + r.h);
       if (i >= 0) return void hit.add(i);
       if (!rects.length) seen.push(at);
@@ -474,7 +576,9 @@ function watchText(canvas, k, rects) {
   function finish() {
     rects.forEach((r, i) => {
       if (hit.has(i)) return;
-      const [x, y, w, h] = [r.x * k, r.y * k - r.h * k * 0.35, r.w * k, r.h * k * 1.8].map(Math.round);
+      const [x0, y0, x1, y1] = [r.x * k - left, r.y * k - top - r.h * k * 0.35, (r.x + r.w) * k - left, r.y * k - top + r.h * k * 1.45].map(Math.round);
+      const x = Math.max(0, x0), y = Math.max(0, y0), w = Math.min(canvas.width, x1) - x, h = Math.min(canvas.height, y1) - y;
+      if (w <= 0 || h <= 0) return;
       ctx.save();
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.fillStyle = colorsIn(ctx, x, y, w, h)[0];

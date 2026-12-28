@@ -2164,6 +2164,40 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       assert.equal(await lane(), 12, 'a long one');
     },
 
+    'zoomed in, a PDF is sharp where it is looked at': async () => {
+      await open('paper.pdf');
+      const covers = `(() => {
+        const port = viewer.getBoundingClientRect(), one = devicePixelRatio * state.zoom;
+        const seen = pages().filter((p) => { const r = p.getBoundingClientRect(); return r.bottom > port.top + 1 && r.top < port.bottom - 1; });
+        return seen.length > 0 && seen.every((p) => {
+          const part = p.querySelector('canvas.part'), r = part?.getBoundingClientRect(), page = p.getBoundingClientRect();
+          return r && Math.abs(part.width / r.width - devicePixelRatio) < 0.01 && p.pdfView.part.res === one
+            && r.top <= Math.max(port.top, page.top) + 1 && r.bottom >= Math.min(port.bottom, page.bottom) - 1 && r.left <= Math.max(port.left, page.left) + 1 && r.right >= Math.min(port.right, page.right) - 1;
+        });
+      })()`;
+      const dark = "(() => { const c = document.querySelector('canvas.part'); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] < 100) n++; return n; })()";
+      try {
+        await main.js('zoomTo(3); viewer.scrollTop = 0');
+        await main.until(covers, 'the part in view');
+        assert(await main.js(dark) > 100, 'with its words');
+        await main.js('viewer.scrollTop = 1500');
+        await main.until(covers, 'the part in view after scrolling');
+        // Text that was changed doesn't show under the new one there either.
+        await main.js("viewer.scrollTop = 0; { const { viewport: v, el } = pages()[0].pdfView, h = v.height / 100; state.stamps.push({ el: document.createElement('i'), replaces: { page: el, rects: Array.from({ length: 100 }, (_v, i) => ({ x: 0, y: i * h, w: v.width, h })) } }); } state.view.hideText()");
+        await main.until(covers, 'it to be drawn again');
+        assert.equal(await main.js(dark), 0, 'without them');
+        await main.js('state.stamps = []; state.view.hideText()');
+        await main.until(covers);
+        const printed = await main.js("(async () => { let n; await withPagesForPrint(async () => { n = document.querySelectorAll('canvas.part').length; }); return n; })()");
+        assert.equal(printed, 0, 'on paper the whole page is as sharp');
+        await main.until(covers, 'it to come back after printing');
+        await main.js('zoomTo(1)');
+        await main.until("!document.querySelector('canvas.part')", 'the whole page to be enough');
+      } finally {
+        await main.js('state.stamps = []; fit()');
+      }
+    },
+
     'zooming and fitting change the size': async () => {
       await open('report.docx');
       const zoom = () => main.js("parseInt(document.getElementById('btn-fit').textContent)");
