@@ -2164,6 +2164,37 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       assert.equal(await lane(), 12, 'a long one');
     },
 
+    'text selected in a PDF ends where the mouse is, also between two lines': async () => {
+      await openAt(path.join(docs, 'aloud', 'long.pdf'));
+      const mouse = (type, x, y) => main.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1 });
+      const picked = () => main.js('getSelection().toString().length');
+      try {
+        const lines = await main.until(`(() => {
+          const port = viewer.getBoundingClientRect();
+          const spans = [...pages()[0].querySelectorAll('.textLayer span')].filter((s) => s.textContent.trim() && s.childElementCount === 0);
+          const all = Map.groupBy(spans, (s) => Math.round(s.getBoundingClientRect().top / 6));
+          return all.size > 4 && [...all.values()].map((l) => ({ text: l.map((s) => s.textContent).join(''), left: Math.min(...l.map((s) => s.getBoundingClientRect().left)), top: Math.min(...l.map((s) => s.getBoundingClientRect().top)), bottom: Math.max(...l.map((s) => s.getBoundingClientRect().bottom)), right: Math.max(...l.map((s) => s.getBoundingClientRect().right)) }))
+            .filter((l) => l.top > port.top && l.bottom < port.bottom).sort((a, b) => a.top - b.top);
+        })()`, 'its text');
+        const [first] = lines;
+        await mouse('mousePressed', first.left + 1, (first.top + first.bottom) / 2);
+        for (let i = 0, letters = 0; i < lines.length - 1; i++) {
+          letters += lines[i].text.length + 2;
+          for (const x of [first.left - 40, first.left + 60, first.left + 260, lines[i].right + 60]) {
+            await mouse('mouseMoved', x, lines[i].bottom - 3);
+            await mouse('mouseMoved', x, (lines[i].bottom + lines[i + 1].top) / 2);
+            const n = await picked(), most = letters + lines[i + 1].text.length + 2;
+            assert(n <= most, `${n} letters by line ${i + 1}, where there are ${most}`);
+          }
+        }
+        await mouse('mouseReleased', first.left + 60, (lines[0].bottom + lines[1].top) / 2);
+        assert(await picked() > 0 && await main.js("!docEl.classList.contains('selecting')"), 'it stays selected');
+      } finally {
+        await main.js("getSelection().empty(); $('hl-pop').hidden = true");
+        await open('paper.pdf');
+      }
+    },
+
     'zoomed in, a PDF is sharp where it is looked at': async () => {
       await open('paper.pdf');
       const covers = `(() => {

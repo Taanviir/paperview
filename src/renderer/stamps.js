@@ -531,6 +531,8 @@ document.addEventListener('pointerup', (e) => {
   });
 });
 document.addEventListener('selectionchange', () => { if (getSelection().isCollapsed) $('hl-pop').hidden = true; });
+docEl.addEventListener('pointerdown', (e) => docEl.classList.toggle('selecting', e.button === 0 && Boolean(e.target.closest('.textLayer'))));
+for (const end of ['pointerup', 'pointercancel', 'blur']) window.addEventListener(end, () => docEl.classList.remove('selecting'));
 for (const b of $('hl-pop').querySelectorAll('button')) b.onclick = () => addMark(b.dataset.mark);
 $('note-text').addEventListener('input', () => {
   const s = state.selected;

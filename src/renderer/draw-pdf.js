@@ -167,6 +167,7 @@ async function drawPdf(pdfjs, task, host, rotation, bytes) {
     // Put on the page once it's whole: added to there, it would be laid out again and again.
     return (v.text = v.words.render().then(() => {
       if (closed) return;
+      layer.append(Object.assign(document.createElement('div'), { className: 'gaps' }));
       v.el.append(layer);
       v.layer = layer;
       hideWords(v);
