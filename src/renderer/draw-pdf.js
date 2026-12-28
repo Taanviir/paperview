@@ -5,6 +5,8 @@ const loadPdf = () =>
   (pdfModule ||= import(NODE_MODULES + 'pdfjs-dist/build/pdf.min.mjs')
     .then((m) => {
       m.GlobalWorkerOptions.workerSrc = NODE_MODULES + 'pdfjs-dist/build/pdf.worker.min.mjs';
+      // Draws the pages, so that scrolling doesn't wait for it.
+      m.GlobalWorkerOptions.rendererSrc = NODE_MODULES + 'pdfjs-dist/build/pdf.renderer.min.mjs';
       return m;
     }));
 
@@ -189,7 +191,7 @@ async function drawPdf(pdfjs, task, host, rotation, bytes) {
     const { ENABLE, ENABLE_FORMS, ENABLE_STORAGE } = pdfjs.AnnotationMode;
     const annotationMode = !(await form.ready) ? ENABLE : apart ? ENABLE_FORMS : ENABLE_STORAGE;
     if (v.res !== res || closed) return null;
-    const task = (v.task = v.page.render({ canvas, viewport: vp, annotationMode, annotationCanvasMap: annotationMode === ENABLE_FORMS ? apart : null }));
+    const task = (v.task = v.page.render({ ...where(canvas, watch), viewport: vp, annotationMode, annotationCanvasMap: annotationMode === ENABLE_FORMS ? apart : null }));
     if (patient) task.onContinue = (go) => (resting() ? go() : void rest().then(go));
     try {
       await task.promise;
@@ -348,7 +350,7 @@ async function drawPdf(pdfjs, task, host, rotation, bytes) {
     const watch = v.hidden?.length && watchText(canvas, res, v.hidden, x, y);
     const { ENABLE, ENABLE_FORMS } = pdfjs.AnnotationMode, forms = await form.ready;
     if (closed || printing || res !== sharpRes()) return;
-    const task = (v.partTask = v.page.render({ canvas, viewport, annotationMode: forms ? ENABLE_FORMS : ENABLE, annotationCanvasMap: forms ? fields : null }));
+    const task = (v.partTask = v.page.render({ ...where(canvas, watch), viewport, annotationMode: forms ? ENABLE_FORMS : ENABLE, annotationCanvasMap: forms ? fields : null }));
     try {
       await task.promise;
     } catch (e) {
@@ -491,7 +493,7 @@ async function drawPdf(pdfjs, task, host, rotation, bytes) {
   // PDF.js only keeps their bytes when it's asked to from the start.
   let fontTask = null;
   const fontsOn = (v) => (v.fonts ||= (async () => {
-    fontTask ||= startPdf(pdfjs, bytes, { fontExtraProperties: true });
+    fontTask ||= startPdf(pdfjs, bytes, { fontExtraProperties: true, disableWorkerRendering: true });
     const page = await (await fontTask.promise).getPage(v.page.pageNumber);
     await page.getOperatorList();
     const [ours, theirs] = await Promise.all([v.page.getTextContent(), page.getTextContent()]);
@@ -513,7 +515,7 @@ async function drawPdf(pdfjs, task, host, rotation, bytes) {
     canvas.height = Math.ceil(viewport.height);
     const watch = watchText(canvas, k, []);
     // As for printing, which doesn't wait for the screen between steps.
-    await v.page.render({ canvas, viewport, intent: 'print', annotationMode: pdfjs.AnnotationMode.DISABLE }).promise;
+    await v.page.render({ ...where(canvas, watch), viewport, intent: 'print', annotationMode: pdfjs.AnnotationMode.DISABLE }).promise;
     free(canvas);
     return watch.seen;
   })());
@@ -556,6 +558,8 @@ async function drawPdf(pdfjs, task, host, rotation, bytes) {
   return view;
 }
 
+// Where a page is drawn. A canvas that's watched has to be drawn on right here, which giving its context does.
+const where = (canvas, watch) => (watch ? { canvasContext: canvas.getContext('2d', { alpha: false }), canvas: null } : { canvas });
 // Watches the text that's drawn on a canvas. rects: areas of the page, in its pixels, in which none is drawn;
 // k: canvas pixels for each of those. left, top: where on the page's drawing the canvas starts.
 // seen: the letters drawn: { x, y, color }.
