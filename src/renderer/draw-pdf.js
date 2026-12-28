@@ -515,11 +515,12 @@ async function savePdf(comments = null) {
     updateTools();
     await openPath(target, false, 0);  // the turn is saved in the file now
   }
-  toast('Saved ' + baseName(target));
+  toast('Saved ' + baseName(target) + (madePictures ? '. White out covered part of a picture, so that page is all one picture now.' : ''), madePictures ? 7000 : undefined);
 }
 
 // Each item goes in at the spot it was shown, turned to match a rotated page. Text that was replaced
 // goes out first, and covered text just before its cover.
+let madePictures = 0;  // how many pages, the last time
 async function withItems(bytes, items, rotation) {
   const lib = await import(NODE_MODULES + 'pdf-lib/dist/pdf-lib.esm.min.js');
   const { PDFDocument, degrees } = lib;
@@ -543,7 +544,7 @@ async function withItems(bytes, items, rotation) {
       (await doc.embedPages(set.getPages())).forEach((sheet, at) => sheets.set(part[at], sheet));
     }
   }
-  const write = PdfWrite.writer(lib, doc);
+  const write = PdfWrite.writer(lib, doc), gone = new Set(), cover = {}, flat = new Set();
   for (const s of items) {
     if (s.kind === 'gone' || (s.kind === 'text' && !s.text.trim())) continue;
     const { page, viewport } = s.page.pdfView, to = doc.getPage(page.pageNumber - 1);
@@ -554,14 +555,48 @@ async function withItems(bytes, items, rotation) {
     else if (s.kind === 'field') write.field(to, viewport, s);
     else {
       // Also what was put there before it: only what comes later is on top.
-      if (s.shape === 'cover') PdfText.eraseText(lib, doc, page.pageNumber - 1, [PdfWrite.corners(s, viewport)]);
+      if (s.shape === 'cover') {
+        const spot = [PdfWrite.corners(s, viewport)];
+        cover.partly = false;
+        PdfText.eraseText(lib, doc, page.pageNumber - 1, spot, cover);
+        PdfPages.eraseNotes(lib, doc, page.pageNumber - 1, spot, gone);
+        if (cover.partly) flat.add(page.pageNumber);
+      }
       write.shape(to, viewport, s);
     }
   }
   for (const p of rotation ? doc.getPages() : []) {
     p.setRotation(degrees((p.getRotation().angle + rotation + 360) % 360));
   }
-  await PdfPages.dropUnused(lib, doc);  // or what was erased would still be in the file
+  await PdfPages.dropUnused(lib, doc, gone);  // or what was erased would still be in the file
+  const out = await doc.save({ updateFieldAppearances: false });
+  madePictures = flat.size;
+  return flat.size ? pagesAsPictures(out, flat) : out;
+}
+
+// What's under a cover on a part of a picture is still in that picture, so the page becomes one picture, cover and all.
+// Fields, links and notes stay as they are. numbers: the pages, from 1.
+async function pagesAsPictures(bytes, numbers) {
+  const { PDFDocument, PDFName } = await import(NODE_MODULES + 'pdf-lib/dist/pdf-lib.esm.min.js');
+  const doc = await PDFDocument.load(bytes, { updateMetadata: false }), pdfjs = await loadPdf(), task = startPdf(pdfjs, bytes);
+  try {
+    const pdf = await task.promise;
+    for (const n of numbers) {
+      const page = await pdf.getPage(n), whole = page.getViewport({ scale: 1, rotation: 0 }), [x1, y1, x2, y2] = page.view;
+      const viewport = page.getViewport({ scale: Math.min(300 / 72, Math.sqrt(MAX_CANVAS_PIXELS / (whole.width * whole.height))), rotation: 0 });
+      const canvas = Object.assign(document.createElement('canvas'), { width: Math.round(viewport.width), height: Math.round(viewport.height) });
+      await page.render({ canvas, viewport, annotationMode: pdfjs.AnnotationMode.DISABLE }).promise;
+      const picture = await doc.embedJpg(await (await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.92))).arrayBuffer());
+      canvas.width = canvas.height = 0;
+      const { node } = doc.getPage(n - 1), { context } = doc;
+      node.set(PDFName.of('Contents'), context.register(context.flateStream(`q ${x2 - x1} 0 0 ${y2 - y1} ${x1} ${y1} cm /Page Do Q`)));
+      node.set(PDFName.of('Resources'), context.obj({ XObject: { Page: picture.ref } }));
+      for (const key of ['Group', 'Thumb', 'PieceInfo']) node.delete(PDFName.of(key));
+    }
+  } finally {
+    task.destroy();
+  }
+  await PdfPages.dropUnused(await import(NODE_MODULES + 'pdf-lib/dist/pdf-lib.esm.min.js'), doc);
   return doc.save({ updateFieldAppearances: false });
 }
 

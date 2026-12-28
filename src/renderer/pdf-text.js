@@ -93,9 +93,17 @@
     return true;
   };
 
+  // Whether two areas with four corners have a place in common: no side of either has all of the other beyond it.
+  const meets = (a, b) => [[a, b], [b, a]].every(([q, other]) => q.every(([x, y], i) => {
+    const [x2, y2] = q[(i + 1) % 4], side = (p) => (x2 - x) * (p[1] - y) - (y2 - y) * (p[0] - x);
+    const own = q.map(side).reduce((m, v) => (Math.abs(v) > Math.abs(m) ? v : m), 0);
+    return other.some((p) => side(p) * own > 0);
+  }));
+
   // Takes the letters whose middle is in one of spots out of a page. doc: a pdf-lib PDFDocument. index: the page,
   // from 0. spots: each the four corners of an area, [[x, y], …], in the PDF's points. Returns how many went.
-  function eraseText(lib, doc, index, spots) {
+  // cover: where a white box comes, the pictures under it go too. cover.partly is set if one is only partly under it.
+  function eraseText(lib, doc, index, spots, cover = null) {
     const { PDFArray, PDFDict, PDFHexString, PDFName, PDFNumber, PDFRawStream, PDFRef, PDFStream, StandardFontEmbedder } = lib;
     const { context } = doc, N = PDFName.of;
     const look = (o) => (o instanceof PDFRef ? context.lookup(o) : o);
@@ -232,6 +240,7 @@
           case 'BMC': case 'BDC': marked.push(c.op === 'BDC' ? c : null); break;
           case 'EMC': { const m = marked.pop(); if (m?.told) untell(m); break; }
           case 'Do': drawing(a?.name); break;
+          case 'BI': if (under()) edits.push([c.from, c.to, '']); break;
         }
       }
 
@@ -244,9 +253,26 @@
         if (says) edits.push([m.from, m.to, `/${tag.name} ${typeof id === 'number' ? `<</MCID ${id}>> BDC` : 'BMC'}`]);
       }
 
+      // Whether the picture drawn now is all under the cover.
+      function under() {
+        const corners = [[0, 0], [1, 0], [1, 1], [0, 1]].map(([x, y]) => at(g.ctm, x, y));
+        if (!cover || !spots.some((s) => meets(corners, s))) return false;
+        if (spots.some((s) => corners.every((p) => inside(p, s)))) return true;
+        cover.partly = true;
+        return false;
+      }
+      function uses(name) { return [...commands(bytes)].filter((c) => c.op === 'Do' && c.args[0]?.name === name).length; }
+
       // A drawing used on a page, perhaps on others too, so it's changed in a copy.
       function drawing(name) {
         const ref = part('XObject', name), form = look(ref);
+        if (form instanceof PDFStream && look(form.dict.get(N('Subtype'))) === N('Image')) {
+          if (!under()) return;
+          // Shown elsewhere on the page too, it would be missing there.
+          if (uses(name) > 1) cover.partly = true;
+          else put(name, context.register(context.flateStream('', { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 0, 0] })));
+          return;
+        }
         if (deep > 12 || !(form instanceof PDFStream) || look(form.dict.get(N('Subtype'))) !== N('Form')) return;
         const own = dictOf(form.dict.get(N('Resources'))), changed = new Map();
         const matrix = nums(form.dict.get(N('Matrix'))) || [1, 0, 0, 1, 0, 0];
@@ -300,7 +326,7 @@
     // In a list, which pdf-lib adds to for what's written after.
     if (left) node.set(N('Contents'), context.obj([context.register(context.flateStream(left))]));
     if (changed.size) node.set(N('Resources'), withDrawings(resources, changed));
-    if (gone) for (const key of ['Thumb', 'PieceInfo']) node.delete(N(key));  // the page once more, small or for the program that made it
+    if (gone || cover) for (const key of ['Thumb', 'PieceInfo']) node.delete(N(key));  // the page once more, small or for the program that made it
     const tags = dictOf(doc.catalog.get(N('StructTreeRoot')));
     if (tags && erased.size) untag(tags, null, new Set());
     return gone;

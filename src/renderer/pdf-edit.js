@@ -6,7 +6,7 @@ const HINTS = {
   pen: 'Draw with the mouse. Pick Text when you\'re done.',
   line: 'Drag from one end to the other.', arrow: 'Drag to where the arrow should point.',
   rect: 'Drag to draw a box.', ellipse: 'Drag to draw a circle.',
-  cover: 'Drag over what should go. Text under it is taken out of the saved copy.',
+  cover: 'Drag over what should go. It\'s taken out of the saved copy, not only covered.',
   highlight: 'Select text to highlight it.', underline: 'Select text to underline it.', strike: 'Select text to strike it out.',
   link: 'Drag over what should be a link, then say where it goes.', field: 'Drag where the field should be.',
 };
