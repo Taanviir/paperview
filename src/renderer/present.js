@@ -101,7 +101,7 @@ async function rotate(delta) {
   if (at > 0) goToPage(at + 1);
 }
 
-$('btn-turn').onclick = () => rotate(90);
+$('btn-turn').onclick = $('btn-turn-pdf').onclick = () => rotate(90);
 
 // ---------- printing ----------
 

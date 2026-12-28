@@ -2435,7 +2435,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
 
     'the tools fit the file, also in a narrow window': async () => {
       const tools = () => main.js("[...document.querySelectorAll('#tools button')].filter((b) => b.offsetParent).map((b) => b.id.replace('btn-', '')).join()");
-      for (const [name, has] of [['report.docx', 'mark,read,beside,smaller,fit,larger,split,find,print,more'], ['paper.pdf', 'edit,sign-pdf,read,beside,page,smaller,fit,larger,turn,split,find,print,more'], ['picture.png', 'mark,beside,smaller,fit,larger,turn,split,print,more'], ['book.xlsx', 'beside,usual,smaller,fit,larger,split,find,more'], ['notes.txt', 'edit,read,beside,smaller,fit,larger,split,find,more'], ['clip.mp4', 'usual,split,more']]) {
+      for (const [name, has] of [['report.docx', 'mark,read,smaller,fit,larger,beside,find,more'], ['paper.pdf', 'edit,sign-pdf,read,page,smaller,fit,larger,beside,find,more'], ['picture.png', 'mark,smaller,fit,larger,turn,beside,more'], ['book.xlsx', 'usual,smaller,fit,larger,beside,find,more'], ['notes.txt', 'edit,read,smaller,fit,larger,beside,find,more'], ['clip.mp4', 'usual,beside,more']]) {
         if (!fs.existsSync(path.join(docs, name))) continue;
         await open(name);
         assert.equal(await tools(), has, name);
@@ -2780,12 +2780,12 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await open('app.js');
       assert(!(await main.js("Boolean(document.querySelector('.pv-changes'))")), 'the file itself shows first');
       await more('#btn-diff');
-      await main.until("document.querySelector('.pv-changes') && $('btn-beside').hidden && $('bar-says').textContent === 'Changed since the last commit'", 'what changed in it');
+      await main.until("document.querySelector('.pv-changes') && $('btn-diff').hidden && $('bar-says').textContent === 'Changed since the last commit'", 'what changed in it');
       const steps = Number((await main.js("$('compare-count').textContent")).split(' ')[0]);
       await main.click('#compare-next');
       assert.deepEqual(await main.js("[$('compare-count').textContent, document.querySelectorAll('.row.here').length > 0]"), [`1 of ${steps}`, true], 'the arrows go through them');
       await main.click('#bar-close');
-      await main.until("!document.querySelector('.pv-changes') && !$('btn-beside').hidden", 'the file again');
+      await main.until("!document.querySelector('.pv-changes') && !$('btn-diff').hidden", 'the file again');
 
       await main.click('.repo-changes');
       await main.until("document.querySelector('.pv-changes')", 'what changed in the open file');

@@ -9,8 +9,8 @@ Pinch on a touchpad, or hold Ctrl and scroll, to zoom around the pointer. Ctrl+=
 ## Presenting, turning and printing
 
 - **Present** (Shift+F5) fills the screen with one page at a time, as PowerPoint's slide show does. Arrow keys, Space or a click move by page; past the last page they go on to the next file, so a folder of pictures plays as a slideshow. Esc ends it.
-- **Turn** a picture or PDF with Ctrl+R, or Ctrl+Shift+R the other way. **Save** (Ctrl+S) writes a turned copy, `name (turned)`. Signatures placed on a turned PDF are saved upright as you placed them.
-- **Print** (Ctrl+P) opens Windows' print dialog, with the pages laid out as Export PDF lays them out.
+- **Turn** a picture or PDF with Ctrl+R (for a PDF also under **⋯**), or Ctrl+Shift+R the other way. **Save** (Ctrl+S) writes a turned copy, `name (turned)`. Signatures placed on a turned PDF are saved upright as you placed them.
+- **Print** (Ctrl+P, or under **⋯**) opens Windows' print dialog, with the pages laid out as Export PDF lays them out.
 
 ## Reading aloud
 
