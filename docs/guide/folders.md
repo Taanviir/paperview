@@ -51,11 +51,12 @@ To see them again, browse the folder they're in and pick **Show hidden folders**
 
 ## Pinned folders
 
-The sidebar is one list of your folders, and one of them is open at a time, with what's in it under it. Click another to open that instead; the file in the window stays. Double-click one, or press Enter on it, to see what's in it as cards.
+Right-click a folder anywhere and pick **Pin to sidebar** to keep it under **Pinned**, at the top of the sidebar. They stay in view while the files of the open folder scroll under them.
 
-Right-click a folder anywhere and pick **Pin to sidebar** to keep it there. A folder you open without pinning it comes last, until you open another. Right-click one at the top of the list to move it up or down, fold all that's in it, unpin it or take it away.
-
+- Click one to list what's in it. The file in the window stays. Click it again, or double-click it, to see what's in it as cards.
 - Drop files on one to move them there.
+- Drag one to change its place, or press Ctrl and an arrow key on it.
+- Right-click it for **Unpin from sidebar**.
 - Pinned folders also come first in **Move to…** and in the search.
 
 ## Browsing folders

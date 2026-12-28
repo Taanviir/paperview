@@ -136,7 +136,7 @@ function markRow(el) {
   if (kind !== (el.dataset.change || '')) kind ? (el.dataset.change = kind) : delete el.dataset.change;
   if (el.classList.contains('card')) return;
   // The folder at the top says it of the repository it's in, too.
-  const inIt = el.classList.contains('top') && isListed(path) && changes.here && isInside(path, changes.here) ? changes.here : path;
+  const inIt = el.classList.contains('top') && changes.here && isInside(path, changes.here) ? changes.here : path;
   const file = changes.marks.get(path), n = changesListed() ? 0 : changes.repos.get(inIt)?.files.length;
   const had = el.querySelector('.repo-changes, .letter');
   if ((had?.textContent || '') === (file?.letter || (n ? n.toLocaleString() : ''))) return;

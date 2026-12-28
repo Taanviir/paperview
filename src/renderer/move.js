@@ -76,7 +76,6 @@ function followMove(from, to) {
   for (const r of moving.undo.flat()) Object.assign(r, { at: map(r.at), home: map(r.home) });
   for (const key of ['dir', 'at']) cards[key] = map(cards[key]);
   state.root = map(state.root);
-  pins.extra = map(pins.extra);
   state.repos = state.repos.map(map);
   const h = hiddenFolders();
   if (h.paths.some((p) => map(p) !== p)) saveHidden({ ...h, paths: h.paths.map(map) });
@@ -120,7 +119,6 @@ async function deleteFiles(paths = movable()) {
     pickRows([]);
     if (pins.list.some((p) => isAmong(p, done))) setPins(pins.list.filter((p) => !isAmong(p, done)));
     const unlisted = isAmong(state.root, done);
-    if (isAmong(pins.extra, done)) pins.extra = null;
     if (unlisted) {
       listSeq++;
       Object.assign(state, { root: null, files: [], repos: [], stubs: [], listing: 'done' });

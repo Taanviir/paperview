@@ -23,6 +23,7 @@ function listed() {
 function renderList() {
   if (tree.renaming) return;  // it's drawn once the name is typed
   drawPath();
+  drawPins();
   const { files, root, folded } = listed(), repo = changesListed();
   const top = folderTree(files, root);
 
@@ -40,11 +41,11 @@ function renderList() {
     for (const f of node.files) rows.push(Object.assign(f, { pos: ++pos, size }));
   };
   if (repo) {
-    rows.push({ folder: true, top: true, back: true, depth: 0, key: 'back', path: repo.root, name: `Changes in ${baseName(trimSep(repo.root))}`, open: true, pos: 1, size: 1, where: '' });
+    rows.push({ folder: true, top: true, back: true, depth: 0, key: 'back', path: repo.root, name: `Changes in ${baseName(trimSep(repo.root))}`, open: true, pos: 1, size: 1 });
     walk(top, 1, '');
-  } else for (const r of topRows()) {
-    rows.push(r);
-    if (r.open) walk(top, 1, '');
+  } else if (state.root) {
+    rows.push(rootRow());
+    if (state.rootOpen) walk(top, 1, '');
   }
 
   const list = $('doc-list');
@@ -60,7 +61,7 @@ function renderList() {
   const same = focused ? rows.findIndex((r) => r.key === focused.key) : -1;
   const keep = same >= 0 && (focused.folder || !opened || current < 0);
   tree.focus = keep ? same : current >= 0 ? current : rows.length ? 0 : -1;
-  list.dataset.empty = rows.length ? '' : 'Folders you open or pin are listed here.';
+  list.dataset.empty = rows.length ? '' : 'What\'s in the folder you open is listed here.';
   list.style.height = (rows.length || (list.dataset.empty ? 1 : 0)) * ROW + 'px';
   if (tree.top !== null) $('side-list').scrollTop = tree.top;
   tree.top = null;
@@ -160,7 +161,6 @@ function rowElement(r, i) {
     li.setAttribute('aria-expanded', r.open);
     li.innerHTML = r.back ? `${icon('left', 'chev')}<span class="name"></span>` : `${icon('chevron', 'chev')}${r.top ? pinIcon(r.name, true) : ''}<span class="name"></span>`;
     li.querySelector('.name').textContent = r.name;
-    if (r.where) li.append(Object.assign(document.createElement('span'), { className: 'where', textContent: r.where }));
     li.dataset.folder = li.dataset.drag;
   } else {
     li.innerHTML = `${icon(iconOf(r.path), 'kind')}<span class="label"><span class="name"></span><span class="ext"></span></span>`;
@@ -298,7 +298,6 @@ function activateRow(i) {
   tree.focus = i;
   stopFollowing();
   if (r.back) return void showChanges(false);
-  if (r.top && !isListed(r.path)) return void openFolder(r.path);
   if (r.folder) {
     r.top ? (state.rootOpen = true) : listed().folded.delete(r.key);
     showFolder(pathOf(r), { focus: false });
@@ -313,7 +312,6 @@ function foldRow(i) {
   const r = tree.rows[i];
   tree.focus = i;
   if (r.back) return void showChanges(false);
-  if (r.top && !isListed(r.path)) return void openFolder(r.path, true);
   if (r.top) {
     state.rootOpen = !state.rootOpen;
     return renderList();
@@ -544,20 +542,13 @@ function showFolderMenu(r, anchor, x, y) {
   hide.parentElement.hidden = r.place || !(r.path ? state.root : canHideRows()) || r.key === null || r.system;
   hide.textContent = r.by?.length ? 'Stop hiding' : 'Hide';
   for (const b of menu.querySelectorAll('[data-do="cut"], [data-do="move"], [data-do="rename"], [data-do="delete"]')) b.parentElement.hidden = Boolean(r.place);
-  // For one at the top of the list.
-  const can = (what, on) => { menu.querySelector(`[data-do="${what}"]`).parentElement.hidden = !on; }, at = pinOf(path);
-  can('fold', r.top && r.open);
-  can('up', r.top && at > 0);
-  can('down', r.top && at >= 0 && at < pins.list.length - 1);
-  can('away', r.top && at < 0);
+  menu.querySelector('[data-do="fold"]').parentElement.hidden = !(r.top && r.open);
   menu.querySelector('[data-do="pin"]').textContent = pinOf(path) < 0 ? 'Pin to sidebar' : 'Unpin from sidebar';
   menu.onclick = (e) => {
     const what = e.target.closest('button')?.dataset.do;
     if (!what) return;
     closeMenu();
     if (what === 'fold') return collapseAll();
-    if (what === 'up' || what === 'down') return void movePin(path, what === 'up' ? -1 : 1);
-    if (what === 'away') return dropExtra();
     if (what !== 'hide') return fileAction(what, path);
     const card = browsing() ? cards.items.indexOf(r) : -1;
     if (card >= 0) hideCardFolder(card);
@@ -659,15 +650,13 @@ async function openFolder(dir, quiet = false) {
   }
   state.root = dir;
   state.rootOpen = true;
-  if (pinOf(dir) < 0) pins.extra = dir;
   if (!quiet) setSidebar(true);
   if (state.listing === 'top') state.collapsed = new Set(state.stubs);
   else foldAsKept(dir, false);
   Object.assign(tree, { shown: null, picked: new Set(), from: null });
   renderList();
-  // The folder and some of what's in it come into view.
-  const at = tree.rows.findIndex((r) => r.top && isListed(r.path)), side = $('side-list');
-  if (at * ROW < side.scrollTop || (at + 6) * ROW > side.scrollTop + side.clientHeight) { side.scrollTop = at * ROW; drawRows(); }
+  $('side-list').scrollTop = 0;
+  drawRows();
   if (!quiet) showFolder(dir);
 }
 
@@ -676,13 +665,13 @@ const readRest = (dir) => loadFiles(dir, true).then((listed) => listed && render
 // outside: from outside Paperview, such as Explorer, a browser or a drop.
 const openAny = async (p, outside = false) => ((await window.api.isFolder(p)) ? openFolder(p) : openAndList(p, outside));
 
-// Opens a file that may be from anywhere. If the open folder doesn't hold it, the one at the top of the list that
+// Opens a file that may be from anywhere. If the open folder doesn't hold it, a pinned one that
 // does is opened, and a file that none of them has gets the window to itself. So does one from outside: it's
 // what was asked for, not its folder. from: what to go back to then.
 async function openAndList(path, outside = false, from = whereNow()) {
   const ok = await openPath(path);
   if (!ok || path !== state.path || (state.root && isInside(path, state.root))) return ok;
-  const root = !outside && [history_.roots.get(path), ...topFolders()].find((d) => d && isInside(path, trimSep(d)));
+  const root = !outside && [history_.roots.get(path), ...pins.list].find((d) => d && isInside(path, trimSep(d)));
   if (!root) { goAlone(from); return ok; }
   await openFolder(root, true);
   if (path === state.path) { history_.roots.set(path, state.root); checkAlone(); }

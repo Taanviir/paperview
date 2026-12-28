@@ -231,7 +231,8 @@ function rememberVisit(visit) {
   // Kept as it goes, for when there's no chance to at the end.
   clearTimeout(sessionTimer);
   sessionTimer = setTimeout(saveSession, 1000);
-  if (typeof visit === 'string' && state.root) history_.roots.set(visit, state.root);
+  // Flipped back to, a file shows while the other one's folder is still listed.
+  if (typeof visit === 'string' && state.root && (isInside(visit, state.root) || !history_.roots.has(visit))) history_.roots.set(visit, state.root);
   // Opening something else meanwhile is a visit like any other.
   if (sameVisit(history_.moving, visit) || sameVisit(history_.stack[history_.index], visit)) return;
   const passing = Boolean(follow.opening) && follow.opening === visit;
