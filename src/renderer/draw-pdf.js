@@ -179,6 +179,7 @@ async function drawPdf(pdfjs, task, host, rotation, bytes) {
     canvas.width = Math.round(vp.width);
     canvas.height = Math.round(vp.height);
     v.res = res;
+    v.painting = true;
     const { hidden } = v, watch = hidden?.length && watchText(canvas, canvas.width / v.viewport.width, hidden);
     // The fields on the page are inputs over the drawing. On paper they're drawn, filled in.
     const { ENABLE, ENABLE_FORMS, ENABLE_STORAGE } = pdfjs.AnnotationMode;
@@ -217,7 +218,7 @@ async function drawPdf(pdfjs, task, host, rotation, bytes) {
     const res = atMost(v, devicePixelRatio * state.zoom);
     if (Math.abs(v.res - res) < 0.001) return line(v);
     v.fields ||= form.addTo(v).catch(console.error);
-    const canvas = await paint(v, res, new Map());
+    const canvas = await paint(v, res, new Map()).finally(() => { if (v.res === res) v.painting = false; });
     if (closed) return;
     if (canvas) {
       show(v, canvas);
@@ -228,6 +229,27 @@ async function drawPdf(pdfjs, task, host, rotation, bytes) {
     drawn.delete(v);
     drawn.add(v);
     if (!printing) blankFar();
+  }
+
+  // After a zoom, the pages in view come first. Another step of the zoom stops the rest.
+  let round = 0;
+  async function drawNear() {
+    const run = ++round, port = viewer.getBoundingClientRect(), middle = port.top + port.height / 2;
+    const away = new Map([...near].map((v) => { const r = v.el.getBoundingClientRect(); return [v, Math.max(r.top - middle, middle - r.bottom, 0)]; }));
+    for (const [v] of [...away].sort((a, b) => a[1] - b[1])) {
+      if (run !== round || closed) return;
+      if (near.has(v)) await draw(v).catch(console.error);
+    }
+  }
+  // A page that has a drawing makes do with it, scaled, until the zoom ends.
+  function pauseDrawing() {
+    round++;
+    for (const v of near) {
+      if (!v.painting || !drawn.has(v)) continue;
+      v.task?.cancel();
+      v.res = 0;
+      v.painting = false;
+    }
   }
 
   // Lines the drawing up with the screen's pixels, one for one. Between two of them, each
@@ -425,7 +447,8 @@ async function drawPdf(pdfjs, task, host, rotation, bytes) {
       fontTask?.destroy();
     },
     away: () => { if (!printing) blankFar(0); },
-    onZoom: () => near.forEach((v) => draw(v).catch(console.error)),
+    onZooming: pauseDrawing,
+    onZoom: drawNear,
     beforePrint,
     afterPrint,
   };
