@@ -40,6 +40,7 @@ const { moveInto } = require('./moves.js');
 const { repoOf, changesIn, contentOf } = require('./git.js');
 const { inWsl, timesInWsl } = require('./wsl.js');
 const { hasBin, deleteForGood, outermost } = require('./trash.js');
+const { writeWhole } = require('./safe-write.js');
 const { setupUpdates, installed } = require('./updates.js');
 const { setupPicker, createView, showPicker } = require('./picker/main.js');
 const { setupEditor, attachEditor, settleAll, setEditorAside } = require('./editor/main.js');
@@ -253,13 +254,14 @@ function createWindow() {
     if (choice === 0) e.preventDefault();
   });
   // Links inside documents open in the browser; the app window never navigates away.
+  // Only for a click or a key: a document can't ask by itself.
   win.webContents.setWindowOpenHandler(({ url }) => {
-    openLink(url);
+    if (pressed()) openLink(url);
     return { action: 'deny' };
   });
   win.webContents.on('will-frame-navigate', (e) => {
     e.preventDefault();
-    openLink(e.url);
+    if (pressed()) openLink(e.url);
   });
   // about: URLs skip will-frame-navigate. If the page ever leaves the app, put it back.
   win.webContents.on('did-navigate', (_e, url) => {
@@ -316,6 +318,8 @@ async function openLink(url) {
 // would make Windows send the user's credentials. The page may load only the app's own
 // files, plus the blob: and data: URLs the renderers make.
 function allowOnlyAppFiles(own) {
+  // No request handler sees a site's name looked up ahead of time, so there's no way out at all.
+  own.setProxy({ mode: 'fixed_servers', proxyRules: '127.0.0.1:9', proxyBypassRules: '<-loopback>' });
   own.webRequest.onBeforeRequest(
     { urls: ['file://*/*', 'http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] },
     (details, done) => done({ cancel: !details.url.startsWith(APP_URL) }),
@@ -360,7 +364,7 @@ if (!app.requestSingleInstanceLock()) {
     loadShown();
     prepare(session.defaultSession, reaches);
     history.setupHistory({ mustAllow: must(isTheirs), pressed, pinned, ask, tell: (text) => win?.webContents.send('problem', text) });
-    setupAgents({ grantFile: grantShown, pressed });
+    setupAgents({ grantFile: grantShown, pressed, isOpened: (p) => access.allows(p) });
     const { contents } = setupInside({ mustAllow, pressed });
     setupLook({
       prepare, contents, pressed, openLink, read: readShown, isOpen: () => Boolean(win), background,
@@ -584,7 +588,7 @@ ipcMain.handle('save-dialog', async (_e, defaultPath, ext) => {
 
 ipcMain.handle('write-file', async (_e, p, data) => {
   chosen.take(p);
-  await fs.writeFile(p, Buffer.from(data));
+  await writeWhole(p, Buffer.from(data));
 });
 
 ipcMain.handle('print-pdf', async (_e, p, size) => {
@@ -594,12 +598,12 @@ ipcMain.handle('print-pdf', async (_e, p, size) => {
     pageSize: size,
     margins: { marginType: 'none' },
   });
-  await fs.writeFile(p, pdf);
+  await writeWhole(p, pdf);
 });
 
 ipcMain.handle('web-pdf', async (_e, p) => {
   chosen.take(p);
-  await fs.writeFile(p, await webPdf());
+  await writeWhole(p, await webPdf());
 });
 
 // Saved signatures, initials and stamps: PNG files in the app's data folder, named by
@@ -634,12 +638,24 @@ ipcMain.handle('show-in-folder', async (_e, p) => {
 });
 
 // Opens the file in the app Windows uses for its type, such as Word for .docx.
+// Resolves with where it is now, if it had to go somewhere else first.
 ipcMain.handle('open-default', async (_e, p) => {
   await mustAllow(p);
   if (kindOf(p) === 'other') throw new Error('Only documents, pictures, videos and text open in their usual app from here.');
   notToBrowser(p);
-  const err = await shell.openPath(p);
+  let to = p;
+  if (await leadsInside(p)) {
+    // The copy goes when Paperview closes, and what was changed in the app would go with it.
+    const { canceled, filePath } = await dialog.showSaveDialog(win, { title: 'Save a copy to open', buttonLabel: 'Save and open', defaultPath: path.join(app.getPath('downloads'), path.basename(p)) });
+    if (canceled) return null;
+    await fs.copyFile(p, filePath);
+    await fs.chmod(filePath, 0o644);
+    grant(filePath, false);
+    to = filePath;
+  }
+  const err = await shell.openPath(to);
   if (err) throw new Error(err);
+  return to === p ? null : to;
 });
 
 ipcMain.handle('copy-path', async (_e, p) => {

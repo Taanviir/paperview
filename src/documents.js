@@ -2,6 +2,7 @@
 // agents/edits.js do.
 const fs = require('fs/promises');
 const path = require('path');
+const { writeWhole } = require('./safe-write.js');
 const { kindOf } = require('./renderer/file-types.js');
 const { walk, skipDir } = require('./walk.js');
 const { inWsl, timesInWsl } = require('./wsl.js');
@@ -37,7 +38,7 @@ async function documentsIn(dir) {
 async function putBack(p, bytes) {
   try {
     await fs.mkdir(path.dirname(p), { recursive: true });
-    await fs.writeFile(p, bytes);
+    await writeWhole(p, bytes);
   } catch (e) {
     const name = path.basename(p);
     if (['EPERM', 'EACCES', 'EBUSY'].includes(e.code)) throw new Error(process.platform === 'win32' ? `Windows wouldn't change "${name}". Close it in other programs, then try again.` : `You don't have permission to change "${name}".`);

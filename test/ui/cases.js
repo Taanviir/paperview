@@ -1278,6 +1278,78 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       }
     },
 
+    'white out takes out all that is under it, and a page with half a picture under it becomes one': async () => {
+      const { PDFDocument, StandardFonts, rgb } = require('./pdf-lib.min.js');
+      const doc = await PDFDocument.create(), font = await doc.embedFont(StandardFonts.Helvetica), form = doc.getForm();
+      const scan = await main.js("(() => { const c = Object.assign(document.createElement('canvas'), { width: 200, height: 100 }), g = c.getContext('2d'); g.fillStyle = '#c00'; g.fillRect(0, 0, 200, 100); return c.toDataURL('image/png'); })()");
+      for (let i = 0; i < 2; i++) {
+        const page = doc.addPage([400, 500]);
+        page.drawText('Kept line ' + i, { x: 40, y: 450, size: 16, font });
+        const field = form.createTextField('secret' + i);
+        field.addToPage(page, { x: 40, y: 380, width: 200, height: 24 });
+        field.setText('4929 1234');
+        if (i) page.drawImage(await doc.embedPng(scan), { x: 40, y: 100, width: 300, height: 200 });
+      }
+      const file = path.join(docs, 'secrets.pdf');
+      fs.writeFileSync(file, await doc.save());
+      const drawOn = async (n, x1, y1, x2, y2) => {
+        await main.click('[data-tool="cover"]');
+        const at = (x, y) => main.js(`(() => { const p = pages()[${n}]; p.scrollIntoView(); const r = p.getBoundingClientRect(); return { x: r.left + r.width * ${x}, y: r.top + r.height * ${y} }; })()`);
+        await main.drag(await at(x1, y1), await at(x2, y2));
+      };
+      try {
+        await main.js(`openPath(${JSON.stringify(file)})`);
+        await showing('secrets.pdf');
+        await main.click('#btn-edit');
+        await main.until('pdfEdit.on');
+        await drawOn(0, 0.08, 0.17, 0.65, 0.26);  // the first page's field
+        await drawOn(1, 0.3, 0.5, 0.5, 0.6);  // a part of the second's picture
+        const target = saveAs('secrets edited.pdf');
+        await main.click('#btn-save');
+        await showing('secrets edited.pdf');
+        await main.until("document.getElementById('toast').textContent.includes('all one picture')", 'word of what became of the page');
+        const saved = await PDFDocument.load(fs.readFileSync(target));
+        assert.deepEqual(saved.getForm().getFields().map((f) => f.getName()), ['secret1'], 'the covered field is gone, and the other one stays');
+        assert.deepEqual(await main.js('Promise.all(pages().map((p) => p.pdfView.page.getTextContent().then((t) => t.items.map((i) => i.str).join(""))))'), ['Kept line 0', '']);
+        // The picture as it's in the file now: red, and white where it was covered.
+        const seen = await main.js(`(async () => { const p = pages()[1].pdfView.page, v = p.getViewport({ scale: 1 }), c = Object.assign(document.createElement('canvas'), { width: v.width, height: v.height }); await p.render({ canvas: c, viewport: v }).promise; const g = c.getContext('2d'), at = (x, y) => { const [r, gr] = g.getImageData(x * v.width, y * v.height, 1, 1).data; return r > 150 && gr < 60 ? 'red' : r > 240 && gr > 240 ? 'white' : r + ',' + gr; }; return [at(0.2, 0.7), at(0.4, 0.55), at(0.05, 0.95)]; })()`);
+        assert.deepEqual(seen, ['red', 'white', 'white']);
+        const pictures = saved.context.enumerateIndirectObjects().filter(([, o]) => /\/Subtype \/Image/.test(String(o.dict || ''))).length;
+        assert.equal(pictures, 1, 'and the picture with what was covered is not in it');
+      } finally {
+        await open('paper.pdf');
+        for (const name of ['secrets.pdf', 'secrets edited.pdf']) fs.rmSync(path.join(docs, name), { force: true });
+      }
+    },
+
+    'a web page inside a Word file is left out, and no document asks to open a link by itself': async () => {
+      const zip = await require('./jszip.min.js').loadAsync(fs.readFileSync(path.join(docs, 'report.docx')));
+      const name = 'word/document.xml', xml = await zip.file(name).async('string'), rels = 'word/_rels/document.xml.rels';
+      zip.file(name, xml.replace(/<w:sectPr/, '<w:altChunk xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rIdPage"/><w:sectPr'));
+      zip.file('word/page.html', '<meta http-equiv="refresh" content="0;url=https://example.com/opened"><p>From the page</p>');
+      zip.file(rels, (await zip.file(rels)?.async('string') || '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>').replace('</Relationships>', '<Relationship Id="rIdPage" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/aFChunk" Target="page.html"/></Relationships>'));
+      const file = path.join(docs, 'chunk.docx'), { dialog } = require('electron'), ask = dialog.showMessageBox;
+      let questions = 0;
+      dialog.showMessageBox = async () => { questions++; return { response: 1 }; };
+      try {
+        fs.writeFileSync(file, await zip.generateAsync({ type: 'nodebuffer' }));
+        await openAt(file);
+        await says('Quarterly report');
+        await says("a web page inside it, which isn't shown");
+        assert.equal(await main.js("docEl.querySelectorAll('iframe').length"), 0);
+        await wait(1600);  // since the last click
+        await main.js("window.open('https://example.com/by-itself'), void document.body.append(Object.assign(document.createElement('iframe'), { id: 'try', srcdoc: '<meta http-equiv=\"refresh\" content=\"0;url=https://example.com/frame\">' }))");
+        await wait(500);
+        assert.equal(questions, 0);
+        forgive();  // what stopped the frame is in the log
+      } finally {
+        dialog.showMessageBox = ask;
+        await main.js("document.getElementById('try')?.remove()");
+        await open('paper.pdf');
+        fs.rmSync(file, { force: true });
+      }
+    },
+
     'the fields of a PDF are filled in on the page, and saved in a copy': async () => {
       const { PDFDocument } = require('./pdf-lib.min.js');
       const doc = await PDFDocument.create(), form = doc.getForm(), sheets = [doc.addPage([400, 500]), doc.addPage([400, 500])];
@@ -2291,6 +2363,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await main.key('Ctrl+b');
       await wait(400);
       await main.click("[...document.querySelectorAll('.card.folder')].find((c) => c.title.endsWith('more'))");
+      await main.until("cards.dir.endsWith('more') && cards.listing?.dir === cards.dir && !cards.listing.reading", 'all of its cards');
       await main.click("[...document.querySelectorAll('.card')].find((c) => c.title.endsWith('item 3.txt'))");
       await showing('item 3.txt');
       await says('Item 3');

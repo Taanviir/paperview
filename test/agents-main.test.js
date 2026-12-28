@@ -26,7 +26,7 @@ process.exitCode = 1;
     const old = { on: true, places: [claude, pi], version: '1.0.0', exe: process.execPath, setup: 'before' };
     fs.writeFileSync(at('data/agents/settings.json'), JSON.stringify(old));
     const { setupAgents, attachAgents } = require('../src/agents/main.js');
-    setupAgents({ grantFile() {}, pressed: () => true, ask: async () => true, noteAs() {} });
+    setupAgents({ grantFile() {}, isOpened: (p) => p.startsWith('\\\\office\\'), pressed: () => true, ask: async () => true, noteAs() {} });
     await until(() => read('settings.json').setup !== 'before');
     assert.deepStrictEqual(read('settings.json').places, [claude, pi]);
 
@@ -45,6 +45,9 @@ process.exitCode = 1;
     // With no window to show a file in, its comment goes too.
     assert.match((await answer(call('show_file', { path: file, comment: 'Look' }))).error, /no window/);
     assert.deepStrictEqual(kept(), []);
+    // Looking at one on a share would send its server the user's sign-in.
+    for (const p of ['\\\\bad\\share\\a.md', '//bad/share/a.md', '\\\\?\\UNC\\bad\\share\\a.md']) assert.match((await answer(call('show_file', { path: p }))).error, /on another computer/, p);
+    assert.match((await answer(call('show_file', { path: '\\\\office\\share\\a.md' }))).error, /no file at/, 'unless the user opened it');
     attachAgents(win);
 
     // What the page is asked, once it is.

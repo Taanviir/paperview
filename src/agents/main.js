@@ -107,6 +107,8 @@ function askPage(what, patience = 5000) {
 
 function needFiles(list) {
   for (const p of list) {
+    // On Windows, only looking at a file on a network share sends its server the user's sign-in.
+    if (typeof p === 'string' && /^[\\/]{2}/.test(p) && !WSL.test(p) && !given.isOpened(p)) throw new Error('That file is on another computer. Ask the user to open its folder in Paperview first.');
     const st = typeof p === 'string' && fs.statSync(p, { throwIfNoEntry: false });
     if (!st) throw new Error(`There is no file at ${p}`);
     if (!st.isFile()) throw new Error(`${p} is a folder.`);

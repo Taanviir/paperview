@@ -121,7 +121,7 @@ function showFileMenu(filePath, anchor, x, y) {
 async function fileAction(what, p) {
   try {
     if (what === 'beside') await openBeside(p);
-    else if (what === 'open') await window.api.openDefault(p);
+    else if (what === 'open') { const to = await window.api.openDefault(p); if (to) toast(`Saved ${baseName(to)} in ${baseName(dirName(to))}, and opened it there.`, 5000); }
     else if (what === 'show') await window.api.showInFolder(p);
     else if (what === 'copy') { await window.api.copyPath(p); toast('Path copied.', 1500); }
     else if (what === 'copy-image') await copyImage(p);

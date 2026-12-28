@@ -9,6 +9,7 @@ const path = require('path');
 const { EDIT_LIMIT, looksBinary } = require('../renderer/file-types.js');
 const { decode, encode, describe } = require('./text-file.js');
 const { Backups } = require('./backups.js');
+const { writeWhole } = require('../safe-write.js');
 
 let win = null;
 let view = null;
@@ -109,7 +110,7 @@ function setupEditor({ reaches, dropped }) {
       const { canceled, filePath } = await dialog.showSaveDialog(win, { defaultPath: p });
       if (canceled) return null;
       try {
-        await fs.writeFile(filePath, (left.format && encode(left.text, left.format)) || left.text);
+        await writeWhole(filePath, (left.format && encode(left.text, left.format)) || left.text);
       } catch (e) {
         return `Your changes to "${name}" couldn't be saved: ${plain(e)}`;
       }
@@ -175,8 +176,9 @@ function setupEditor({ reaches, dropped }) {
         file.format = { ...file.format, encoding: 'utf-8' };
         bytes = encode(text, file.format);
       }
-      // Written in place, which keeps the file's permissions and any link to it.
-      await fs.writeFile(p, bytes);
+      // The copy of the edits can be a second behind, and is what's left if the power goes now.
+      if (dirty.has(p)) await backups.keep(p, text, file.hash, file.format).catch(() => {});
+      await writeWhole(p, bytes);
       const after = await fs.stat(p);
       Object.assign(file, { time: after.mtimeMs, size: after.size, hash: hash(bytes) });
       return { format: describe(file.format) };
