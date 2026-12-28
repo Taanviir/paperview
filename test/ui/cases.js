@@ -1954,6 +1954,8 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await main.until("document.activeElement.id === 'find-input'");
       await main.type('of the paper');
       await main.until("/2/.test(document.getElementById('find-count').textContent)", 'two matches');
+      const bars = await main.js(`['', '1 of 2', 'No matches', '1234 of 5000+'].map((says) => { $('find-count').textContent = says; const b = $('find-bar').getBoundingClientRect(); return [b.x, b.width, $('find-prev').getBoundingClientRect().x, b.height].join(); })`);
+      assert.equal(new Set(bars).size, 1, 'the find bar and its buttons stay where they are, whatever it finds');
       await main.key('Escape');
       await main.until("document.getElementById('find-bar').hidden");
       // Asked twice at once, the second waits for the text too.
