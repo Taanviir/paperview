@@ -27,6 +27,7 @@ const state = {
   rotation: 0,      // extra turn of the open picture or PDF, in degrees
   presenting: false,
   stamps: [],       // { el, page, kind, x, y, w, h, png?, textEl? }
+  exported: false,  // whether slides were exported since the last change to those
   selected: null,
 };
 
@@ -92,10 +93,14 @@ function toast(msg, ms = 2600) {
 
 // What stands in for a file or a folder's files when there's nothing to show: a sign, what's the matter, and
 // what can be done about it.
-function quiet(el, sign, title, text = '', button = null) {
+function quiet(el, sign, title, text = '', buttons = []) {
   const parts = [Object.assign(document.createElement('h2'), { textContent: title })];
   if (text) parts.push(Object.assign(document.createElement('p'), { textContent: text }));
-  if (button) parts.push(Object.assign(document.createElement('button'), { type: 'button', className: 'action', textContent: button[0], onclick: button[1] }));
+  if (buttons.length) {
+    const row = Object.assign(document.createElement('div'), { className: 'quiet-row' });
+    row.append(...buttons.map(([textContent, onclick]) => Object.assign(document.createElement('button'), { type: 'button', className: 'action', textContent, onclick })));
+    parts.push(row);
+  }
   el.classList.add('quiet');
   el.innerHTML = icon(sign);
   el.append(...parts);

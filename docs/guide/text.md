@@ -34,7 +34,7 @@ Paperview's other shortcuts work from the editor too, such as Ctrl+O and Ctrl+B.
 
 ## Web pages
 
-An HTML file shows as the page it is, with its scripts running. **Show the code** (Ctrl+Shift+V) shows its source instead, and Paperview remembers which you prefer. While you edit one, the page shows beside the code and follows what you type. Zoom, Find, Print and Export PDF work on the page, and **Open in browser** opens it in your default browser.
+An HTML file shows as the page it is, with its scripts running. **Show the code** (Ctrl+Shift+V) shows its source instead, and Paperview remembers which you prefer. While you edit one, the page shows beside the code and follows what you type. Zoom, Find, Print and Export PDF work on the page. To open it in your browser, right-click it in the sidebar and pick **Open in its usual app**.
 
 A page runs apart from Paperview:
 

@@ -41,7 +41,6 @@ $('bar-panel').addEventListener('contextmenu', (e) => {
 });
 $('cards-list').onclick = listThisFolder;
 $('cards-new').onclick = askNewFolder;
-$('cards-find').onclick = openQuick;
 $('btn-search').onclick = search;
 $('doc-list').addEventListener('pointerover', (e) => pointAt(tree.rows[e.target.closest('[role=treeitem]')?.dataset.index]?.path));
 for (const type of ['pointerover', 'focusin']) $('cards-grid').addEventListener(type, (e) => { const it = cards.items[e.target.closest('.card')?.dataset.index]; pointAt(it?.folder ? null : it?.path); });
@@ -80,7 +79,6 @@ $('btn-comments-pdf').onclick = () => savePdf(remarksForPdf());
 $('btn-every').onclick = copyToEveryPage;
 $('btn-save').onclick = save;
 $('btn-pdf').onclick = exportPdf;
-$('btn-browser').onclick = () => fileAction('open', state.path);
 $('btn-smaller').onclick = () => zoomBy(-0.1);
 $('btn-larger').onclick = () => zoomBy(0.1);
 $('btn-fit').onclick = () => (webShown() ? zoomWeb(1) : state.fit ? zoomTo(1) : fit());
@@ -116,7 +114,7 @@ document.addEventListener('keydown', (e) => {
   const mod = e.ctrlKey || e.metaKey;
   if (document.querySelector('dialog[open]')) return;
   if (onPresentKey(e) || onSheetKey(e)) return;
-  const k = e.key.toLowerCase();
+  const k = Languages.shortcutKey(e);
   if (mod && !e.shiftKey && !e.altKey && k === 'z' && (undoItems(el) || undoField(el))) return e.preventDefault();
   if (mod && !e.altKey && k === (e.shiftKey ? 'z' : 'y') && redoChange(el)) return e.preventDefault();
   // Moving files, from the list or the cards.
@@ -137,7 +135,6 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'Escape' && compare && !state.selected && !findOpen()) closeCompare();
   else if (mod && (e.key === 'PageDown' || e.key === 'PageUp') && !$('sheet-bar').hidden) { e.preventDefault(); stepSheet(e.key === 'PageDown' ? 1 : -1); }
   else if (mod && k === 'w') { e.preventDefault(); closeOpenFile(); }
-  else if (mod && e.key === 'Tab') { e.preventDefault(); flipFile(); }
   else if (mod && k === 'b') { e.preventDefault(); setSidebar(!sidebarShown()); }
   else if (mod && e.shiftKey && k === 'g') { e.preventDefault(); askPage(); }
   else if (mod && k === 'g') { e.preventDefault(); toggleFolder(); }
@@ -149,8 +146,7 @@ document.addEventListener('keydown', (e) => {
     else if (e.key === 'ArrowUp') goUp();
   }
   else if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); goHistory(e.key === 'ArrowLeft' ? -1 : 1); }
-  else if (mod && e.shiftKey && k === 'f') { e.preventDefault(); openQuick(); }
-  else if (mod && k === 'f') { e.preventDefault(); openFind(); }
+  else if (mod && !e.shiftKey && k === 'f') { e.preventDefault(); openFind(); }
   else if (e.key === 'F3') { e.preventDefault(); findOpen() ? stepFind(e.shiftKey ? -1 : 1) : openFind(); }
   else if (e.key === 'F5' && e.shiftKey) { e.preventDefault(); present(); }
   else if (e.key === 'F5') { e.preventDefault(); rereadFolder(); }
@@ -158,7 +154,7 @@ document.addEventListener('keydown', (e) => {
   else if (mod && k === 'i') { e.preventDefault(); setInfo(!infoShown(), true); }
   else if (mod && k === 'r') { e.preventDefault(); rotate(e.shiftKey ? -90 : 90); }
   else if (mod && k === 'p') { e.preventDefault(); if (!e.shiftKey) printDoc(); }
-  else if (e.key === 'F1' || (mod && e.key === '/')) { e.preventDefault(); showKeys(); }
+  else if (e.key === 'F1') { e.preventDefault(); showKeys(); }
   else if (e.key === 'F11') {
     e.preventDefault();
     if (document.fullscreenElement) document.exitFullscreen();
@@ -167,7 +163,7 @@ document.addEventListener('keydown', (e) => {
   else if (mod && e.key === '1') { e.preventDefault(); webShown() ? zoomWeb(1) : zoomTo(1); }
   else if (mod && e.shiftKey && k === 'v') { e.preventDefault(); toggleCode(); }
   else if (mod && k === 's') { e.preventDefault(); e.shiftKey ? exportPdf() : save(); }
-  else if (mod && e.key === ',') { e.preventDefault(); showSettings(); }
+  else if (mod && k === ',') { e.preventDefault(); showSettings(); }
   else if (mod && k === 'e') {
     e.preventDefault();
     if (e.shiftKey) state.path && fileAction('show', state.path);
@@ -175,8 +171,8 @@ document.addEventListener('keydown', (e) => {
     else if (state.kind === 'pdf') togglePdfEdit();
     else if (state.path) toast('Only PDFs and text can be edited. Ctrl+Shift+S exports a PDF.');
   }
-  else if (mod && (e.key === '=' || e.key === '+')) { e.preventDefault(); zoomBy(0.1); }
-  else if (mod && e.key === '-') { e.preventDefault(); zoomBy(-0.1); }
+  else if (mod && (k === '=' || k === '+')) { e.preventDefault(); zoomBy(0.1); }
+  else if (mod && k === '-') { e.preventDefault(); zoomBy(-0.1); }
   else if (mod && e.key === '0') { e.preventDefault(); editActive() ? window.api.editDo('zoom', 0) : webShown() ? zoomWeb(1) : fit(); }
   else if (e.key === 'Escape' && state.selected) select(null);
   else if (e.key === 'Escape' && marking()) { e.preventDefault(); showMarkBar(false); }
@@ -209,6 +205,10 @@ document.addEventListener('click', (e) => {
   else if (/^(https?|mailto):/i.test(a.href)) window.open(a.href);
 });
 
+window.api.onSaveAndClose?.(async () => {
+  await save({ leaving: true });
+  if (!notSaved()) window.close();
+});
 window.addEventListener('beforeunload', (e) => {
   saveSession();
   if (notSaved() && !updating) e.preventDefault();
@@ -259,5 +259,5 @@ async function start() {
   return '';
 }
 window.api.getPins().then((list) => { pins.list = list; renderList(); });
-if (!window.api.looking) start().then(recoverEdits);
+const starting = window.api.looking ? null : start().then(recoverEdits);
 window.api.onProblem((text) => toast(text || 'Something went wrong. If Paperview acts up, close it and open it again.', 7000));

@@ -28,7 +28,7 @@ function whoIs(client) {
 
 const MAX_COMMENTS = 2000, MAX_TEXT = 4000;
 
-let win = null, server = null, given = {};
+let win = null, loaded = null, server = null, given = {};
 let comments = [];  // { id, path, by: { key, name }, text, anchor }
 let asked = 0;
 const answers = new Map();
@@ -101,7 +101,7 @@ function askPage(what, patience = 5000) {
     const id = ++asked;
     answers.set(id, resolve);
     setTimeout(() => answers.delete(id) && reject(new Error('Paperview did not answer.')), patience);
-    tell('agent-asks', id, what);
+    loaded.then(() => tell('agent-asks', id, what));
   });
 }
 
@@ -130,12 +130,18 @@ function calls(by, flash = true) {
   if (flash) win.flashFrame(true);
 }
 
+// Not over what the user is reading, only while they're in another window, or if there was none.
+function mustAsk({ started }) {
+  if (win) return win.isFocused() && !started;
+  given.openWindow();
+  return false;
+}
+
 const TOOLS = {
   async show_file({ path: p, comment, ...where }, agent) {
     needFiles([p]);
     const place = placeFrom(where), made = comment ? add(agent.by, [{ path: p, text: comment, ...where }]) : [];
-    // Not over what the user is reading, only while they're in another window.
-    const opened = await askPage({ show: p, place, comment: made[0]?.id, by: agent.by, ask: Boolean(win?.isFocused()) }, 20000).catch((e) => { takeBack(made); throw e; });
+    const opened = await askPage({ show: p, place, comment: made[0]?.id, by: agent.by, ask: mustAsk(agent) }, 20000).catch((e) => { takeBack(made); throw e; });
     if (opened === 'failed') {
       takeBack(made);
       throw new Error('Paperview could not open this file. It may be damaged or need a password.');
@@ -157,7 +163,7 @@ const TOOLS = {
     if (!Array.isArray(files) || !files.length) throw new Error('There are no files to show.');
     needFiles([...new Set([...files, ...(list || []).map((c) => c.path)])]);
     const made = list?.length ? add(agent.by, list) : [], all = [...new Set(files)];
-    const opened = await askPage({ show: all[0], files: all, message: String(message || '').slice(0, 500), by: agent.by, ask: Boolean(win?.isFocused()) }, 20000).catch((e) => { takeBack(made); throw e; });
+    const opened = await askPage({ show: all[0], files: all, message: String(message || '').slice(0, 500), by: agent.by, ask: mustAsk(agent) }, 20000).catch((e) => { takeBack(made); throw e; });
     if (opened === 'failed') throw new Error(`Paperview could not open ${all[0]}. It may be damaged or need a password.`);
     calls(agent.by, !opened);
     return { count: all.length, offered: !opened, lost: opened ? await takeBackLost(made) : [] };
@@ -184,7 +190,7 @@ function take(socket, key) {
     if (m.client) agent.by = whoIs(m.client);
     try {
       if (!Object.hasOwn(TOOLS, m.tool)) throw new Error('Paperview does not know that. It may need an update.');
-      say({ id: m.id, value: await TOOLS[m.tool](m.args || {}, agent) });
+      say({ id: m.id, value: await TOOLS[m.tool](m.args || {}, { by: agent.by, started: m.started === true }) });
     } catch (e) {
       say({ id: m.id, error: String(e?.message || e) });
     }
@@ -230,7 +236,8 @@ async function switchAgents(on) {
 }
 const state = () => ({ on: Boolean(server), places: (settings().places || []).map(({ agent, distro }) => ({ agent, where: distro ? `in ${distro}` : 'on Windows' })) });
 
-// grantFile: lets the page read a file. pressed(): whether the user just clicked or pressed a key.
+// grantFile: lets the page read a file. pressed(): whether the user just clicked or pressed a key. openWindow(): where
+// there's none, as only quick look runs.
 function setupAgents(options) {
   given = options;
   comments = read('comments.json', []);
@@ -262,6 +269,7 @@ function setupAgents(options) {
 
 function attachAgents(parent) {
   win = parent;
+  loaded = new Promise((resolve) => win.webContents.once('did-finish-load', resolve));
   win.on('focus', () => { win.setOverlayIcon(null, ''); win.flashFrame(false); });
   win.on('closed', () => (win = null));
 }

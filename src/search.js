@@ -5,6 +5,7 @@ const fs = require('fs/promises');
 const { promisify } = require('util');
 const zlib = require('zlib');
 const JSZip = require('jszip');
+const { wordsPattern } = require('./renderer/languages.js');
 const { extOf, kindOf, looksBinary, decodeText, showLimit } = require('./renderer/file-types.js');
 const { inWsl, holdingInWsl } = require('./wsl.js');
 
@@ -67,7 +68,7 @@ async function textOf(file) {
 function matches(text, query, max = 3) {
   const out = [];
   // The whole text at once, as ripgrep does: lines matter only around a match, and most files have none.
-  const wanted = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+  const wanted = new RegExp(wordsPattern(query), 'gi');
   let line = 1, counted = 0;
   for (let m; out.length < max && (m = wanted.exec(text));) {
     const at = m.index, start = text.lastIndexOf('\n', at) + 1, after = at + m[0].length;
@@ -124,6 +125,8 @@ async function cachedText(file, search) {
 // The files worth opening. Of those in WSL that are plain text, only the ones Linux finds it in:
 // through the bridge, opening each takes thousands of times longer than looking inside it.
 async function worthOpening(files, query) {
+  // Linux looks for the letters as they are, in Unicode.
+  if (/[^\x00-\x7f]/.test(query)) return files;
   const there = new Map();  // distribution -> its files
   for (const f of files) {
     const where = (PLAIN.includes(extOf(f)) || kindOf(f) === 'other') && inWsl(f);

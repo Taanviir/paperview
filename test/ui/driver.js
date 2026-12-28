@@ -147,8 +147,8 @@ app.once('browser-window-created', (_e, win) => {
     let failed = 0, passed = 0;
     try {
       const main = new Page(win.webContents);
-      // The page's own questions would wait for someone to click. Yes, unless a test says no.
-      const answerQuestions = () => main.js('window.questions = []; window.answer = true; void (window.confirm = (q) => { questions.push(q); return answer; })');
+      // The question about what isn't saved would wait for someone to click. It's let go, unless a test says no, or 'save'.
+      const answerQuestions = () => main.js("window.questions = []; window.answer = true; void (window.askSave = async (q) => { questions.push(q); return answer === true ? 'drop' : answer || null; })");
       await answerQuestions();
       const cases = require('./cases.js')({
         main, pageAt, wait, app: config.app, docs: config.docs, repo: config.repo, userData: config.userData,

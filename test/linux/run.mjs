@@ -106,7 +106,7 @@ async function check(program) {
     'the first start asks only what works on Linux': async () => {
       await start();
       await main.until("!$('setup').hidden");
-      assert.equal(await main.js('setup.steps.map((s) => s.dataset.step).join()'), 'folders,look,updates');
+      assert.equal(await main.js('setup.steps.map((s) => s.dataset.step).join()'), 'folders,updates');
       for (let n = 0; n < 2; n++) await main.pressed("$('setup-next').click()");
       await main.pressed("document.querySelector('#setup-updates [data-updates=no]').click()");
       await main.until("!$('setup-next').disabled");

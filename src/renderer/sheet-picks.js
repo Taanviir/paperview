@@ -224,7 +224,7 @@ function pickedCells() {
 function onSheetKey(e) {
   const g = gridNow();
   if (!g || document.activeElement.matches('input, textarea, select')) return false;
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+  if ((e.ctrlKey || e.metaKey) && Languages.shortcutKey(e) === 'a') {
     Object.assign(picks, { from: { r: g.firstRow, c: g.firstCol }, to: { r: g.lastRow, c: g.lastCol } });
     drawPicks();
   } else if (picks.row !== null && ['ArrowUp', 'ArrowDown'].includes(e.key) && !e.altKey && !e.ctrlKey) {

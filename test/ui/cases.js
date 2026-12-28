@@ -97,7 +97,8 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
   // In the Pages view: the picture of a page, by its number in the file, and the pages left and picked, in their order.
   const thumb = (n) => `document.querySelector('.page-thumb[data-index="${n - 1}"]')`;
   const drawn = () => main.until("document.querySelector('.page-thumb') && [...document.querySelectorAll('.page-thumb img')].every((i) => i.naturalWidth > 0)", 'a picture of each page');
-  const openPages = async (p) => { await openAt(p); await more('#btn-pages'); await drawn(); };
+  const openPages = async (p) => { await openAt(p); await toPages(); await drawn(); };
+  const toPages = async () => { await main.click('#btn-edit'); await main.until('pdfEdit.on', 'the tools of a PDF'); await main.click('#btn-pages'); };
   const left = () => main.js("[...document.querySelectorAll('.page-thumb')].map((el) => Number(el.dataset.index) + 1)");
   const picked = () => main.js("[...document.querySelectorAll('.page-thumb[aria-selected=true]')].map((el) => Number(el.dataset.index) + 1)");
   const wordsOnPages = () => main.js('Promise.all(pages().map((p) => p.pdfView.page.getTextContent().then((t) => t.items.map((i) => i.str).join(""))))');
@@ -483,7 +484,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       const button = (says) => `[...document.querySelectorAll('#file-bar button')].find((b) => b.textContent.startsWith('${says}'))`;
       const claude = agent('claude-code'), other = agent('Tiny Bot');
       try {
-        assert.match(await claude.call('whats_open'), /^ERROR Paperview is not taking agents/, 'off to begin with');
+        assert.match(await claude.call('whats_open'), /^ERROR Agents are switched off/, 'off to begin with');
         await main.click('#btn-more');
         await main.click('#btn-settings');
         await main.click('#set-agents');
@@ -577,7 +578,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         await main.pressed('window.api.agentsSwitch(false)');
         assert(!fs.existsSync(path.join(userData, 'agents', 'link.json')));
         assert(!fs.existsSync(plugin), 'nothing of it stays in Claude Code');
-        assert.match(await claude.call('whats_open'), /^ERROR Paperview (was closed|is not taking agents)/);
+        assert.match(await claude.call('whats_open'), /^ERROR (Paperview was closed|Agents are switched off)/);
       } finally {
         claude.end();
         other.end();
@@ -1229,7 +1230,12 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
 
     'shapes, links, fields and white parts are put on a PDF, and saved in a copy': async () => {
       const { PDFDocument } = require('./pdf-lib.min.js');
-      const tool = (name) => main.click(`[data-tool="${name}"]`);
+      const tool = async (name) => {
+        const menu = await main.js(`document.querySelector('[data-tool="${name}"]').closest('.menu')?.id || ''`);
+        if (menu) await main.click(`[data-menu="${menu}"]`);
+        await main.click(`[data-tool="${name}"]`);
+        if (menu) assert(await main.js(`$('${menu}').hidden && pdfEdit.tool === '${name}' && document.querySelector('[data-menu="${menu}"]').getAttribute('aria-pressed') === 'true'`), `${name} is picked, on its button`);
+      };
       const kinds = () => main.js('state.stamps.map((s) => s.kind)');
       const draw = async (x1, y1, x2, y2) => main.drag(await emptySpot(x1, y1), await emptySpot(x2, y2));
       try {
@@ -1399,7 +1405,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         // Another file asks about them first.
         await main.js('answer = false, questions = []');
         await main.js(`openPath(${JSON.stringify(path.join(docs, 'paper.pdf'))})`);
-        assert.deepEqual(await main.js('questions'), ['You have filled in fields without saving. Discard them?']);
+        assert.deepEqual(await main.js('questions'), ['form.pdf']);
         await showing('form.pdf');
         await main.js('answer = true, questions = []');
 
@@ -1471,7 +1477,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         // Leaving asks first, and no leaves it all as it is.
         await main.js('answer = false');
         await main.key('Escape');
-        assert.deepEqual(await main.js('questions.splice(0)'), ['You have changed pages without saving. Discard the changes?']);
+        assert.deepEqual(await main.js('questions.splice(0)'), ['six.pdf']);
         assert.deepEqual(await left(), [1, 3, 5, 6]);
         await main.js('answer = true');
 
@@ -1487,14 +1493,14 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         await main.js('goToPage(3)');
         await main.js('rotate(90)');
         assert.deepEqual(await main.js('[state.rotation, pages().indexOf(visiblePage())]'), [90, 2], 'turned, at the same page');
-        await more('#btn-pages');
+        await toPages();
         await main.click(thumb(1));
         await main.click('#pages-delete');
         saveAs('six turned.pdf');
         await main.key('Ctrl+s');
         await showing('six turned.pdf');
         assert.deepEqual(await main.js('pages().map((p) => p.pdfView.page.rotate)'), [90, 90, 90]);
-        await more('#btn-pages');
+        await toPages();
         await main.click('#pages-close');
         assert(await main.js("document.getElementById('pages-view').hidden"));
       } finally {
@@ -1586,7 +1592,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       fs.writeFileSync(locked, Buffer.from('JVBERi0xLjYKJb/3ov4KMSAwIG9iago8PCAvUGFnZXMgMiAwIFIgL1R5cGUgL0NhdGFsb2cgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL0NvdW50IDIgL0tpZHMgWyAzIDAgUiA0IDAgUiBdIC9UeXBlIC9QYWdlcyA+PgplbmRvYmoKMyAwIG9iago8PCAvQ29udGVudHMgNSAwIFIgL01lZGlhQm94IFsgMCAwIDIwMCAyMDAgXSAvUGFyZW50IDIgMCBSIC9SZXNvdXJjZXMgPDwgPj4gL1R5cGUgL1BhZ2UgPj4KZW5kb2JqCjQgMCBvYmoKPDwgL0NvbnRlbnRzIDYgMCBSIC9NZWRpYUJveCBbIDAgMCAyMDAgMjAwIF0gL1BhcmVudCAyIDAgUiAvUmVzb3VyY2VzIDw8ID4+IC9UeXBlIC9QYWdlID4+CmVuZG9iago1IDAgb2JqCjw8IC9MZW5ndGggMzIgL0ZpbHRlciAvRmxhdGVEZWNvZGUgPj4Kc3RyZWFtCvgzDfits8HMh20WE4Qu8Cehe2TdbscEAtd4SsI02JG4CmVuZHN0cmVhbQplbmRvYmoKNiAwIG9iago8PCAvTGVuZ3RoIDMyIC9GaWx0ZXIgL0ZsYXRlRGVjb2RlID4+CnN0cmVhbQoQjnhIM1YjR1mpvdOWccBAneKesBgwjeR1P8zobGBK2gplbmRzdHJlYW0KZW5kb2JqCjcgMCBvYmoKPDwgL0NGIDw8IC9TdGRDRiA8PCAvQXV0aEV2ZW50IC9Eb2NPcGVuIC9DRk0gL0FFU1YyIC9MZW5ndGggMTYgPj4gPj4gL0ZpbHRlciAvU3RhbmRhcmQgL0xlbmd0aCAxMjggL08gPDU2NmZhODczZWUzM2M3OTdjZDNiOTA0ZmRhZGY4MTRhZmEzNGRmOWEzOGY2ZWQ0MWI5ODRlMmM2ZGEyYWE2ZjU+IC9PRSA8PiAvUCAtMTAzNiAvUiA0IC9TdG1GIC9TdGRDRiAvU3RyRiAvU3RkQ0YgL1UgPDUwODE3NGMwZDkxODc3NWRkN2JjNDgwMzYxNGQxZmY5MDAyMTQ0Njk5MGI5ZTQxMTQwNzFhNGQ5MTA0OTg0YzE+IC9VRSA8PiAvViA0ID4+CmVuZG9iagp4cmVmCjAgOAowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMTUgMDAwMDAgbiAKMDAwMDAwMDA2NCAwMDAwMCBuIAowMDAwMDAwMTI5IDAwMDAwIG4gCjAwMDAwMDAyMzUgMDAwMDAgbiAKMDAwMDAwMDM0MSAwMDAwMCBuIAowMDAwMDAwNDQ0IDAwMDAwIG4gCjAwMDAwMDA1NDcgMDAwMDAgbiAKdHJhaWxlciA8PCAvUm9vdCAxIDAgUiAvU2l6ZSA4IC9JRCBbPDZkZWNkNmUyMzVjOGMxNjE5Y2EwOWU3MTc5ZGQyZjg0Pjw2ZGVjZDZlMjM1YzhjMTYxOWNhMDllNzE3OWRkMmY4ND5dIC9FbmNyeXB0IDcgMCBSID4+CnN0YXJ0eHJlZgo4NjMKJSVFT0YK', 'base64'));
       try {
         await openAt(locked);
-        await more('#btn-pages');
+        await main.js('openPages()');
         await main.until("document.getElementById('toast').textContent === \"This PDF is locked against changes, so its pages can't be changed.\"");
         assert.equal(await main.js('showing()'), 'file');
         // It can still be signed and written on, for Export PDF.
@@ -1735,7 +1741,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         await main.click(thumb(2), 2);
         const some = saveAs('six some.pdf');
         await main.click('#pages-extract');
-        await main.until("document.getElementById('toast').textContent === 'Saved six some.pdf'");
+        await main.until("document.getElementById('toast').textContent.startsWith('Saved six some.pdf in ')");
         assert.equal(await main.js(`readPages(new Uint8Array(${JSON.stringify([...fs.readFileSync(some)])})).then((p) => { p.close(); return p.sizes.length; })`), 2);
         assert.equal(await main.js("showing()"), 'pages');
 
@@ -1822,7 +1828,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       agreeOnce();  // to save the text file; the question about the PDF gets a no
       require('electron').BrowserWindow.fromWebContents(main.contents).close();
       await main.until('!edit.files.size', 'editing to end');
-      assert.deepEqual(asked.splice(0), ['You have changes that are not saved.']);
+      assert.deepEqual(asked.splice(0), ['Save your changes to paper.pdf?']);
       await main.click('.stamp');
       await main.click('.stamp .del');
       await openAt(file);
@@ -1948,6 +1954,8 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await main.until("document.activeElement.id === 'find-input'");
       await main.type('of the paper');
       await main.until("/2/.test(document.getElementById('find-count').textContent)", 'two matches');
+      const bars = await main.js(`['', '1 of 2', 'No matches', '1234 of 5000+'].map((says) => { $('find-count').textContent = says; const b = $('find-bar').getBoundingClientRect(); return [b.x, b.width, $('find-prev').getBoundingClientRect().x, b.height].join(); })`);
+      assert.equal(new Set(bars).size, 1, 'the find bar and its buttons stay where they are, whatever it finds');
       await main.key('Escape');
       await main.until("document.getElementById('find-bar').hidden");
       // Asked twice at once, the second waits for the text too.
@@ -2167,12 +2175,8 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       assert.equal(await main.js("[...setup.folders].join()"), 'desktop');
       await main.click('#setup-folders [data-folder="desktop"]');
       await main.click('#setup-next');
-      await main.click('#setup-look [data-theme="dark"]');
-      await main.until("matchMedia('(prefers-color-scheme: dark)').matches && window.api.getTheme().then((t) => t === 'dark')", 'the dark theme');
-      await main.click('#setup-look [data-theme="system"]');
       await main.click('#setup-back');
       assert(await main.js("!document.querySelector('[data-step=folders]').hidden"), 'back to the folders');
-      await main.click('#setup-next');
       await main.click('#setup-next');
       await main.until("!document.querySelector('[data-step=updates]').hidden && document.getElementById('setup-next').disabled", 'an answer about updates, with none picked');
       const byItself = () => main.js('window.api.updatesByItself()');
@@ -2232,14 +2236,14 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await picker.key('Escape');
     },
 
-    'Ctrl+Tab flips between two files, unsaved edits stay marked, and Ctrl+W closes': async () => {
+    'back and forward go between two files, unsaved edits stay marked, and Ctrl+W closes': async () => {
       await open('readme.md');
       await open('people.csv');
-      await main.key('Ctrl+Tab');
+      await main.key('Alt+ArrowLeft');
       await showing('readme.md');
-      await main.key('Ctrl+Tab');
+      await main.key('Alt+ArrowRight');
       await showing('people.csv');
-      await main.key('Ctrl+Tab');
+      await main.key('Alt+ArrowLeft');
       await showing('readme.md');
       await main.click('#btn-edit');
       const editor = await pageAt(/editor\/index\.html/);
@@ -2282,18 +2286,12 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await showing('notes.txt');
       await lists('notes.txt');
       assert(await main.js("!alone.on && $('btn-back').hidden"));
-      await main.key('Ctrl+Tab');
-      await showing('near far.txt');
-      await main.until('alone.on');
-      await main.key('Alt+ArrowLeft');
-      await showing('notes.txt');
-      await lists('notes.txt');
       // Of a folder in the list, one opened here is in the list.
       await main.js(`(async () => { await openFolder(${JSON.stringify(away)}, true); await setPins([${JSON.stringify(away)}]); await openFolder(${JSON.stringify(docs)}, true); })()`);
       await main.js(`openAny(${JSON.stringify(path.join(away, 'far.txt'))})`);
       await showing('far.txt');
       await main.until(`${opened} === 'elsewhere' && !alone.on`, 'its folder to open in the list');
-      await main.key('Ctrl+Tab');
+      await main.key('Alt+ArrowLeft');
       await showing('notes.txt');
       await main.until(`${opened} === 'docs'`);
       await main.js('setPins([])');
@@ -2439,7 +2437,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
 
     'the tools fit the file, also in a narrow window': async () => {
       const tools = () => main.js("[...document.querySelectorAll('#tools button')].filter((b) => b.offsetParent).map((b) => b.id.replace('btn-', '')).join()");
-      for (const [name, has] of [['report.docx', 'mark,read,beside,smaller,fit,larger,split,find,print,more'], ['paper.pdf', 'edit,read,beside,page,smaller,fit,larger,turn,split,find,print,more'], ['picture.png', 'mark,beside,smaller,fit,larger,turn,split,print,more'], ['book.xlsx', 'beside,usual,smaller,fit,larger,split,find,more'], ['notes.txt', 'edit,read,beside,smaller,fit,larger,split,find,more'], ['clip.mp4', 'usual,split,more']]) {
+      for (const [name, has] of [['report.docx', 'mark,read,smaller,fit,larger,beside,find,more'], ['paper.pdf', 'edit,sign-pdf,read,page,smaller,fit,larger,beside,find,more'], ['picture.png', 'mark,smaller,fit,larger,turn,beside,more'], ['book.xlsx', 'usual,smaller,fit,larger,beside,find,more'], ['notes.txt', 'edit,read,smaller,fit,larger,beside,find,more'], ['clip.mp4', 'usual,beside,more']]) {
         if (!fs.existsSync(path.join(docs, name))) continue;
         await open(name);
         assert.equal(await tools(), has, name);
@@ -2468,7 +2466,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await open('report.docx');
       await main.click('.pv-page', 0, 1, 'right');
       await main.until(shown('page-menu'));
-      assert.equal(await menu(), 'Find,Print…,Details,Open in its usual app,Show in Explorer,Copy path');
+      assert.equal(await menu(), 'Open in its usual app,Show in Explorer,Copy path');
       await main.key('Escape');
       await open('paper.pdf');
       await main.js('viewer.scrollTop = 0');
@@ -2476,7 +2474,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await word('paper');
       await main.click('.pv-page', 0, 1, 'right');
       await main.until(shown('page-menu'));
-      assert((await menu()).startsWith('Copy,Highlight,Read aloud,Find'), await menu());
+      assert((await menu()).startsWith('Copy,Highlight,Read aloud,Open in its usual app'), await menu());
       await main.click("[...document.querySelectorAll('#page-menu button')].find((b) => b.textContent === 'Highlight')");
       await main.until("state.stamps[0]?.text === 'paper'", 'the words picked to be highlighted');
       await main.js('removeStamp(state.stamps[0])');
@@ -2510,38 +2508,42 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
     'a folder is pinned, gone to, moved into, reordered and unpinned': async () => {
       await open('notes.txt');
       const act = async (target, what) => { await main.click(target, 0, 1, 'right'); await main.click(`#folder-menu [data-do="${what}"]`); };
-      const names = () => main.js("[...document.querySelectorAll('#doc-list li.top .name')].map((n) => n.textContent).join()");
-      await main.js('pins.extra = state.root; renderList()');
-      assert.equal(await names(), 'docs', 'the open folder is there, pinned or not');
+      const pin = (name) => `[...document.querySelectorAll('#pin-list button')].find((b) => b.querySelector('.name').textContent === '${name}')`;
+      const names = () => main.js("[...document.querySelectorAll('#pin-list .name')].map((n) => n.textContent).join()");
+      assert(await main.js("$('pins').hidden"), 'nothing is pinned yet');
       await act("[...document.querySelectorAll('#doc-list li.folder')].find((l) => l.title === 'more')", 'pin');
-      await main.until("pins.list.length === 1", 'the first pin');
-      assert.equal(await names(), 'more,docs');
+      await main.until("pins.list.length === 1 && !$('pins').hidden", 'the first pin');
       await act(top('docs'), 'pin');
       await main.until("pins.list.length === 2", 'the second pin');
       assert.equal(await names(), 'more,docs');
-      const can = async (name) => { await main.click(top(name), 0, 1, 'right'); const all = await main.js("[...document.querySelectorAll('#folder-menu button')].filter((b) => b.offsetParent).map((b) => b.dataset.do).join()"); await main.key('Escape'); return all; };
-      assert.equal(await can('docs'), 'show,copy,fold,up,pin', 'nothing that would move or delete it');
-      assert.equal(await main.js(`${top('more')}.draggable`), false);
+      const can = async (at) => { await main.click(at, 0, 1, 'right'); const all = await main.js("[...document.querySelectorAll('#folder-menu button')].filter((b) => b.offsetParent).map((b) => b.dataset.do).join()"); await main.key('Escape'); return all; };
+      assert.equal(await can(pin('docs')), 'show,copy,pin', 'nothing that would move or delete it');
+      assert.equal(await can(top('docs')), 'show,copy,fold,sort,pin');
 
-      // A click opens it in place, and leaves the file in the window alone.
+      // A click lists what's in it, and leaves the file in the window alone. The pins stay where they are.
+      const at = await main.js(`${pin('docs')}.getBoundingClientRect().top`);
+      await main.click(pin('more'));
+      await main.until(`${opened} === 'more' && ${row('item 3.txt')} && ${pin('more')}.getAttribute('aria-current') === 'true'`, 'what is in the pinned folder, under the pins');
+      assert.deepEqual([await names(), await main.js(`${pin('docs')}.getBoundingClientRect().top`)], ['more,docs', at]);
+      assert(await main.js("state.path.endsWith('notes.txt') && !browsing() && document.querySelectorAll('#doc-list li.top').length === 1"), 'the file stays');
       await main.click(top('more'));
-      await main.until(`${opened} === 'more' && ${row('item 3.txt')}`, 'what is in the pinned folder, under it');
-      assert.equal(await names(), 'more,docs');
-      assert(await main.js("state.path.endsWith('notes.txt') && !browsing()"), 'the file stays');
-      await main.click(top('more'));
-      await main.until(`!(${opened})`, 'a second click to fold it');
-      await main.click(top('docs'));
+      await main.until(`!(${opened})`, 'its own row to fold it');
+      await main.click(pin('docs'));
       await main.until(`${opened} === 'docs' && document.querySelector('#doc-list .current')?.title.endsWith('notes.txt')`, 'the other one, with the open file');
-      await main.js(`focusRow(tree.rows.findIndex((r) => r.top && r.name === 'more'))`);
-      await main.key('Enter');
-      await main.until("browsing() && cards.dir.endsWith('more') && [...document.querySelectorAll('.card')].some((c) => c.title.endsWith('item 3.txt'))", 'Enter to show what is in it');
+      await main.js(`${pin('docs')}.focus()`);
+      await main.key('ArrowLeft');
+      assert(await main.js(`document.activeElement === ${pin('more')}`), 'the arrows go through them');
+      await main.js(`document.activeElement.click()`);
+      await main.until(`${opened} === 'more'`);
+      await main.click(pin('more'));
+      await main.until("browsing() && cards.dir.endsWith('more') && [...document.querySelectorAll('.card')].some((c) => c.title.endsWith('item 3.txt'))", 'a click on the one that is listed to show it as cards');
       await main.key('Alt+ArrowLeft');
       await showing('notes.txt');
       await main.until(`${opened} === 'docs'`, 'the list to go back too');
 
       const from = path.join(docs, 'people.csv'), to = path.join(docs, 'more', 'people.csv');
       await main.js(`void (moving.dragged = [${JSON.stringify(from)}])`);
-      await main.drop(from, '#doc-list li.top');
+      await main.drop(from, '#pin-list button');
       for (let n = 0; n < 100 && !fs.existsSync(to); n++) await wait(30);
       assert(fs.existsSync(to) && !fs.existsSync(from), 'the file dropped on the pin is in its folder');
       await main.until("document.getElementById('toast').textContent.includes('Ctrl+Z')");
@@ -2554,8 +2556,17 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       for (let n = 0; n < 100 && !fs.existsSync(from); n++) await wait(30);
       assert(fs.existsSync(from) && !fs.existsSync(to), 'and back again');
 
-      await act(top('docs'), 'up');
-      await main.until("pins.list.map(baseName).join() === 'docs,more'", 'the pins to change places');
+      const middle = (name, by = 0) => main.js(`(() => { const r = ${pin(name)}.getBoundingClientRect(); return { x: r.left + r.width * (0.5 + ${by}), y: r.top + r.height / 2 }; })()`);
+      const listedNow = await main.js(opened);
+      await main.drag(await middle('docs'), await middle('more', -0.3));
+      await main.until("pins.list.map(baseName).join() === 'docs,more'", 'a drag to put it first');
+      assert.equal(await main.js(opened), listedNow, 'and letting go is no click');
+      await main.js(`${pin('docs')}.focus()`);
+      await main.key('Ctrl+ArrowRight');
+      await main.until("pins.list.map(baseName).join() === 'more,docs'", 'the keys to move it too');
+      assert(await main.js(`document.activeElement === ${pin('docs')}`), 'and to stay on it');
+      await main.key('Ctrl+ArrowLeft');
+      await main.until("pins.list.map(baseName).join() === 'docs,more'", 'and back');
       assert.equal(await names(), 'docs,more');
       await main.js(`togglePin(${JSON.stringify('C:\\Windows')})`);
       assert.equal(await main.js("$('toast').textContent"), 'Paperview can only open files in folders you opened.');
@@ -2568,15 +2579,11 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       assert.equal(await picker.js("document.querySelector('#list .label').textContent"), 'more', 'not the folder it is in already');
       await picker.key('Escape');
 
-      await act(top('more'), 'pin');
-      await main.until("pins.list.length === 1 && document.querySelectorAll('#doc-list li.top').length === 1", 'a pin to go');
-      await act(top('docs'), 'pin');
-      await main.until("pins.list.length === 0", 'the other');
-      assert.equal(await names(), 'docs', 'the open one stays until another is opened');
-      await act(top('docs'), 'away');
-      await main.until("!state.root && !document.querySelector('#doc-list li')", 'the list to be empty');
-      await goTo(docs);
-      await open('notes.txt');
+      await act(pin('more'), 'pin');
+      await main.until("pins.list.length === 1 && document.querySelectorAll('#pin-list li').length === 1", 'a pin to go');
+      await act(pin('docs'), 'pin');
+      await main.until("pins.list.length === 0 && $('pins').hidden", 'the other');
+      assert.equal(await main.js(opened), 'docs', 'the open folder stays listed');
     },
 
     'every way to look for a file leads to Quick open': async () => {
@@ -2588,7 +2595,6 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await opened('the icon');
       await main.key('Escape');
       await main.key('Ctrl+Shift+f');
-      await opened('Ctrl+Shift+F');
       await main.key('Escape');
       await main.key('Ctrl+g');
       await main.until('browsing()');
@@ -2601,6 +2607,51 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await main.key('Enter');
       await showing('item 5.txt');
       assert.equal(await main.js("document.querySelector('#doc-list .current .name').textContent"), 'item 5', 'the list shows where it is');
+    },
+
+    'the search lists the folders right here before anything is typed, and goes into them': async () => {
+      const listedNow = () => main.js("quick.items.filter((it) => it.here).map((it) => baseName(it.folder)).join()");
+      fs.mkdirSync(path.join(docs, 'more', 'deeper'), { recursive: true });
+      fs.mkdirSync(path.join(docs, 'empty one'));
+      try {
+        await open('people.csv');
+        await open('notes.txt');
+        await main.key('Ctrl+o');
+        await main.until("quick.items.some((it) => it.here)", 'the folders');
+        assert.equal(await listedNow(), 'aloud,empty one,more', 'also one with no files');
+        assert.equal(await main.js("baseName(quick.items[quick.pick].path)"), 'people.csv', 'after the last files, the first of which is picked');
+        await main.type('mor');
+        await main.until("quick.items[0]?.here && baseName(quick.items[0].folder) === 'more'", 'the folder by its name');
+        await main.key('Enter');
+        await main.until("browsing() && cards.dir.endsWith('more')", 'what is in it');
+        await main.key('Ctrl+o');
+        await main.until("quick.items.filter((it) => it.here).length === 1 && baseName(quick.items.find((it) => it.here).folder) === 'deeper'", 'the ones in there');
+        await main.click("[...document.querySelectorAll('#quick-list li')].find((li) => li.querySelector('.qname').textContent === 'deeper')");
+        await main.until("cards.dir.endsWith('deeper')");
+        await main.key('Ctrl+o');
+        await main.until("quick.items.some((it) => it.here)");
+        assert.equal(await listedNow(), 'aloud,empty one,more', 'and those of the open folder where there are none');
+        await main.key('Escape');
+        for (let i = 0; i < 20; i++) fs.mkdirSync(path.join(docs, 'more', `many ${i}`));
+        await main.js(`showFolder(${JSON.stringify(path.join(docs, 'more'))})`);
+        await main.until("browsing() && cards.dir.endsWith('more')");
+        await main.key('Ctrl+o');
+        await main.until("quick.items.filter((it) => it.here).length === 21", 'many folders');
+        const under = await main.js(`(() => {
+          const rows = [...$('quick-list').children], foot = rows.at(-1), hidden = [];
+          for (quick.pick = 0; quick.pick < rows.length - 1; quick.pick++) {
+            markQuick();
+            if (rows[quick.pick].getBoundingClientRect().bottom > foot.getBoundingClientRect().top) hidden.push(quick.pick);
+          }
+          return hidden.join();
+        })()`);
+        assert.equal(under, '', 'no picked row is hidden behind the last one, which stays in view');
+        await main.key('Escape');
+      } finally {
+        await goTo(docs);
+        await open('notes.txt');
+        for (const dir of ['more/deeper', 'empty one', ...Array.from({ length: 20 }, (_, i) => `more/many ${i}`)]) fs.rmSync(path.join(docs, dir), { recursive: true, force: true });
+      }
     },
 
     'the Open panel opens over the window and closes': async () => {
@@ -2652,6 +2703,94 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       assert(!(await main.js(shown('read-bar'))) && await main.js('player.paused'), 'opening another file stops it');
     },
 
+    'a PDF has a button to sign it, and what is not saved is said, asked about, and saved on the way out': async () => {
+      const saying = () => main.js("document.getElementById('toast').textContent");
+      const deck = path.join(docs, 'deck.pdf'), copy = path.join(docs, 'paper signed too.pdf');
+      try {
+        await open('paper.pdf');
+        await main.click('#btn-sign-pdf');
+        await main.until("pdfEdit.on && $('sign-dialog').open", 'the signature window, over the tools');
+        await main.key('Escape');
+        await clickAt(await emptySpot());
+        await main.until('document.activeElement.isContentEditable');
+        await main.type('Ada');
+        await main.key('Escape');
+        await main.click('#pdf-done');
+        assert((await saying()).startsWith('Not saved yet'), await saying());
+        assert(await main.js(shown('btn-save')), 'Save stays');
+
+        await main.js('answer = false');
+        await main.click(row('people.csv'));
+        await main.until('questions.length === 1', 'the question');
+        assert(await main.js("state.path.endsWith('paper.pdf') && state.stamps.length === 1"), 'Cancel stays');
+        await main.js("answer = 'save'");
+        await main.click(row('people.csv'));
+        await main.until('questions.length === 2 && questions[1]');
+        assert(await main.js("state.path.endsWith('paper.pdf') && state.stamps.length === 1"), 'as does not saying where');
+        assert.equal(asked.splice(0).length, 1);
+        saveAs('paper signed too.pdf');
+        await main.click(row('people.csv'));
+        await showing('people.csv');
+        await main.until("document.getElementById('toast').textContent.startsWith('Saved paper signed too.pdf in docs')", 'where the copy is');
+        assert(fs.existsSync(copy) && await main.js('state.stamps.length') === 0);
+        await main.js('answer = true, questions = []');
+
+        // Slides are saved as a PDF.
+        await open('deck.pptx');
+        await mark('#btn-text');
+        await main.until('document.activeElement.isContentEditable');
+        await main.type('Seen');
+        await main.key('Escape');
+        assert.equal(await main.js("$('btn-save').textContent"), 'Save as PDF…');
+        saveAs('deck.pdf');
+        await main.click('#btn-save');
+        await main.until("document.getElementById('toast').textContent.startsWith('Saved deck.pdf in ')");
+        assert(await main.js("$('btn-save').hidden && state.stamps.length === 1"), 'what was added still shows');
+        await open('people.csv');
+        assert.equal(await main.js('questions.length'), 0, 'and is saved');
+      } finally {
+        await main.js('answer = true, questions = []');
+        await open('people.csv');
+        for (const f of [deck, copy]) fs.rmSync(f, { force: true });
+      }
+    },
+
+    'files in Arabic and Chinese read as they should': async () => {
+      const cp = { ا: 0xc7, ل: 0xe1, س: 0xd3, م: 0xe3, د: 0xcf, ي: 0xed, ن: 0xe4, ة: 0xc9, ح: 0xcd, ر: 0xd1, ض: 0xd6, '\n': 10, ',': 44 };
+      const csv = path.join(docs, 'arabic.csv'), md = path.join(docs, 'arabic.md'), zh = path.join(docs, '报告.txt'), xlsx = path.join(docs, 'arabic.xlsx');
+      try {
+        fs.writeFileSync(csv, Buffer.from([...'الاسم,المدينة\nمحمد,الرياض'].map((c) => cp[c])));
+        await openAt(csv);
+        await says('المدينة');
+        fs.writeFileSync(md, '# تقرير\n\nقال محمَّد: مرحبا.\n\n- أول\n- ثان\n\nOK then.\n');
+        await openAt(md);
+        await says('OK then.');
+        const sides = await main.js("[...docEl.querySelectorAll('p')].map((p) => { const r = new Range(); r.selectNodeContents(p); const a = r.getBoundingClientRect(), b = p.getBoundingClientRect(); return b.right - a.right < a.left - b.left ? 'right' : 'left'; })");
+        assert.deepEqual([sides, await main.js("getComputedStyle(docEl.querySelector('ul')).direction")], [['right', 'left'], 'rtl']);
+        await main.key('Ctrl+f');
+        await main.type('محمد');
+        await main.until(`${count} === '1 of 1'`, 'the name, written without its signs');
+        await main.key('Escape');
+        await main.key('Ctrl+Shift+U');
+        await main.until("document.getElementById('toast').textContent.startsWith('Read aloud only speaks English')");
+        // An Arabic keyboard gives another letter for F.
+        await main.js("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'ب', code: 'KeyF', ctrlKey: true, bubbles: true, cancelable: true }))");
+        await main.until("!$('find-bar').hidden", 'Find on an Arabic keyboard');
+        await main.key('Escape');
+        fs.writeFileSync(zh, Buffer.from('d5e2cac7d2bbb7ddb1a8b8e6a1a3cffacadbc7e9bff6babca1a3', 'hex'));
+        await openAt(zh);
+        await says('这是一份报告');
+        const made = await main.js("(async () => { const X = await import(NODE_MODULES + 'xlsx/xlsx.mjs'); const ws = X.utils.aoa_to_sheet([[46384, 46384, 46384]]); ws.A1.z = '[$-2000401]0'; ws.B1.z = '[$-ar-SA]#,##0'; ws.C1.z = '[$-1170000]dd/mm/yyyy'; const wb = X.utils.book_new(ws, 'A'); return [...new Uint8Array(X.write(wb, { type: 'array', bookType: 'xlsx' }))]; })()");
+        fs.writeFileSync(xlsx, Buffer.from(made));
+        await openAt(xlsx);
+        await main.until("docEl.querySelectorAll('.sheet-rows td').length >= 3");
+        assert.deepEqual(await main.js("[...docEl.querySelectorAll('.sheet-rows td')].slice(0, 3).map((c) => c.textContent)"), ['46384', '46,384', '19/07/1448']);
+      } finally {
+        await open('people.csv');
+        for (const f of [csv, md, zh, xlsx]) fs.rmSync(f, { force: true });
+      }
+    },
+
     'closing a file with unsaved text asks first': async () => {
       await open('report.docx');
       await mark('#btn-text');
@@ -2688,12 +2827,12 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await open('app.js');
       assert(!(await main.js("Boolean(document.querySelector('.pv-changes'))")), 'the file itself shows first');
       await more('#btn-diff');
-      await main.until("document.querySelector('.pv-changes') && $('btn-beside').hidden && $('bar-says').textContent === 'Changed since the last commit'", 'what changed in it');
+      await main.until("document.querySelector('.pv-changes') && $('btn-diff').hidden && $('bar-says').textContent === 'Changed since the last commit'", 'what changed in it');
       const steps = Number((await main.js("$('compare-count').textContent")).split(' ')[0]);
       await main.click('#compare-next');
       assert.deepEqual(await main.js("[$('compare-count').textContent, document.querySelectorAll('.row.here').length > 0]"), [`1 of ${steps}`, true], 'the arrows go through them');
       await main.click('#bar-close');
-      await main.until("!document.querySelector('.pv-changes') && !$('btn-beside').hidden", 'the file again');
+      await main.until("!document.querySelector('.pv-changes') && !$('btn-diff').hidden", 'the file again');
 
       await main.click('.repo-changes');
       await main.until("document.querySelector('.pv-changes')", 'what changed in the open file');
@@ -2806,9 +2945,10 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
     'the newest files come first, also in WSL': async () => {
       const late = new Date(Date.now() + 3600e3);
       fs.utimesSync(path.join(path.dirname(repo), 'second', 'code', 'app.js'), late, late);
-      await main.js("setSort('date')");
-      assert.equal(await main.js('Object.keys(state.times).length === state.files.length'), true, 'every file has its time');
-      assert(await main.js("treeOf(state.files, listRoot()).order[0].endsWith('second\\\\code\\\\app.js')"), 'the newest file is first');
+      await main.click('#doc-list li.top', 0, 1, 'right');
+      await main.click('#folder-menu [data-do="sort"]');
+      await main.until('Object.keys(state.times).length === state.files.length', 'every file to have its time');
+      await main.until("treeOf(state.files, listRoot()).order[0].endsWith('second\\\\code\\\\app.js')", 'the newest file to be first');
       await main.js("setSort('name')");
     },
 

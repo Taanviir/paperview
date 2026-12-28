@@ -2,7 +2,7 @@
 
 ## Adding a signature
 
-In a PDF press **Edit** in the bar over the file, then **Sign**. In a Word file or a picture press **Mark up**, then **Signature** in the bar at the bottom. Draw with the mouse or a pen, or press **Use a picture…** to use a scan of your signature. Press **Add signature** and it lands in the middle of the page you're looking at. Drag it into position and drag the blue corner to resize it.
+In a PDF press **Sign** in the bar over the file. In a Word file or a picture press **Mark up**, then **Signature** in the bar at the bottom. Draw with the mouse or a pen, or press **Use a picture…** to use a scan of your signature. Press **Add signature** and it lands in the middle of the page you're looking at. Drag it into position and drag the blue corner to resize it.
 
 "Save for next time" keeps it on this computer. Saved signatures show at the top the next time you press Signature; click one to place it as it was saved. Up to eight are kept, so initials and a company stamp can sit next to your signature. Hover one and press × to forget it.
 
@@ -18,8 +18,8 @@ Press **Edit** (Ctrl+E) on an open PDF. Its tools take the place of the others, 
 - **Add text**: click an empty spot and type, in any language. Arabic, Urdu and Hebrew run from right to left by themselves. The bar has the font, size, bold, italic, alignment and colour; the next text starts with the same. Drag the text to move it, and double-click it to change it again. Drag the handle on its side to make its lines shorter.
 - **White out**: drag over a part of the page to cover it. What's under it is also taken out of the saved copy: text, pictures, form fields, notes and links, both the PDF's own and any you added before. A field or note goes as a whole, even if only a part is covered. If only a part of a picture is covered, as in a scan, the whole page is saved as a picture, so its text can't be selected any more. Lines and shapes that are drawn in the PDF, such as those of a chart, are only covered.
 - **Sign**, **Picture**, the date and a note go in the middle of the page. Drag them into place.
-- **Highlight, underline, strike out**: pick one, then select text.
-- **Draw, line, arrow, box, circle**: drag on the page. The bar has the colour and the thickness, and for a box or circle also the fill. Switch **Outline** off for one without a border.
+- **Highlight, underline, strike out**: pick one from their button, then select text.
+- **Draw, line, arrow, box, circle**: drag on the page. The last four share a button. The bar has the colour and the thickness, and for a box or circle also the fill. Switch **Outline** off for one without a border.
 - **Write on a box**: click inside a selected box, circle or white-out and type. That's how to change text in a scan: cover it, then write on top.
 - **Link**: drag over what should be a link, and type a web address, an email address or a page number.
 - **Form field**: drag where it should be, then pick the kind: a line of text, several lines, a tick box or a list to pick from.
@@ -59,7 +59,7 @@ Paperview doesn't run a form's scripts, so totals aren't added up and dates aren
 
 ## Moving, turning, adding and deleting pages (PDF)
 
-Pick **Edit pages…** under **⋯** to see a PDF's pages as small pictures. Click a page to select it, Ctrl+click for more, or Shift+click for all up to there. Ctrl+A selects all pages and Esc none.
+Press **Edit** on a PDF, then **Pages**, to see a PDF's pages as small pictures. Click a page to select it, Ctrl+click for more, or Shift+click for all up to there. Ctrl+A selects all pages and Esc none.
 
 - **Move**: drag a page to its new place; a line shows where it will go. Selected pages move together. Alt+← and Alt+→ move them one place at a time.
 - **Turn**: the two arrows turn the selected pages left or right, as do Ctrl+Shift+R and Ctrl+R.
@@ -79,10 +79,10 @@ Added pages bring their links and form fields, but not their PDF's bookmarks. If
 | Word document | **Save** writes `name (signed).docx`. The items go in as pictures that float over the page, so they stay put when the file is opened in Word. | Yes |
 | PDF | **Save** writes `name (edited).pdf`: the original PDF with your changes in it, so its text stays selectable and searchable. With only a signature added it's `name (signed).pdf`, and with only its fields filled in, `name (filled).pdf`. | Yes |
 | Image | **Save** writes `name (signed).png` (or .jpg/.webp to match the original) at the picture's full size. SVG drawings are saved as PNG at twice the size shown. | Yes |
-| Slides | No save of their own. Use Export PDF to keep a signed copy. | Yes |
+| Slides | **Save as PDF…** keeps what you added. They have no save of their own. | Yes |
 
 Saving never changes the original file. In a Word document or an image, text you add is saved as a picture, so it can't be edited as text afterwards. In a PDF it's real text.
 
 **Export PDF** (Ctrl+Shift+S, or **⋯**) saves the pages exactly as you see them, items included. For a PDF, Save is better: Export PDF prints the pages as pictures. Use it only for a PDF that is locked against changes, which Save can't write to.
 
-If you close Paperview or open another file with unsaved items, it asks first.
+If you close Paperview or open another file with unsaved items, it asks whether to save them first.

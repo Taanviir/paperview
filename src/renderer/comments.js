@@ -87,6 +87,7 @@ const MAX_SELECTED = 20000;
 
 window.api.onAgentAsks(async (id, what) => {
   const reply = (value) => window.api.agentAnswer(id, value);
+  await starting;  // or the last session would come back over it
   if (what.show) {
     const s = showOf(what);
     if (what.ask || inTheMiddle()) {

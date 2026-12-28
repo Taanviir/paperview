@@ -33,7 +33,7 @@ const MAX_MATCHES = 5000;
 // Not toLowerCase on both: some letters get longer in lower case (İ), shifting every match
 // after them.
 function* findIn(text, query) {
-  const needle = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+  const needle = new RegExp(Languages.wordsPattern(query), 'gi');
   let n = 0;
   for (const m of text.matchAll(needle)) {
     if (n++ >= MAX_MATCHES) return;

@@ -478,7 +478,7 @@ const isLocked = (e) => /encrypt/i.test(e.message);
 
 // Writes the items onto the original PDF, so its own text stays text, with its fields filled in.
 // comments: saves these instead, into a copy.
-async function savePdf(comments = null) {
+async function savePdf(comments = null, { leaving } = {}) {
   if (state.selected) stopEditing(state.selected);
   const { data, rotation, view: { form } } = state;
   const items = comments || state.stamps, filled = !comments && form?.changed();
@@ -513,9 +513,9 @@ async function savePdf(comments = null) {
       form?.saved();
     }
     updateTools();
-    await openPath(target, false, 0);  // the turn is saved in the file now
+    if (!leaving) await openPath(target, false, 0);  // the turn is saved in the file now
   }
-  toast('Saved ' + baseName(target) + (madePictures ? '. White out covered part of a picture, so that page is all one picture now.' : ''), madePictures ? 7000 : undefined);
+  saySaved(target, madePictures ? ' White out covered part of a picture, so that page is all one picture now.' : '');
 }
 
 // Each item goes in at the spot it was shown, turned to match a rotated page. Text that was replaced

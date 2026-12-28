@@ -45,7 +45,10 @@ function collectStamps() {
   });
 }
 
-async function saveDocx() {
+const saySaved = (target, more = '') => toast(`Saved ${baseName(target)} in ${baseName(dirName(target)) || dirName(target)}.${more}`, more ? 7000 : 4000);
+
+// leaving: another file comes next, so the copy isn't opened.
+async function saveDocx({ leaving } = {}) {
   let stamps;
   try {
     stamps = collectStamps();
@@ -65,9 +68,9 @@ async function saveDocx() {
   if (still) {
     clearItems();
     updateTools();
-    await openPath(target);
+    if (!leaving) await openPath(target);
   }
-  toast('Saved ' + baseName(target));
+  saySaved(target);
 }
 
 const loadImage = (src) => new Promise((resolve, reject) => {
@@ -120,7 +123,7 @@ async function copyImage(path) {
   toast('Image copied.', 1500);
 }
 
-async function saveImage() {
+async function saveImage({ leaving } = {}) {
   if (state.selected) stopEditing(state.selected);
   if (!state.stamps.length && !state.rotation) return toast('Nothing to save yet. Add a signature or text first.');
   const page = pages()[0];
@@ -143,19 +146,19 @@ async function saveImage() {
   if (still) {
     clearItems();
     updateTools();
-    await openPath(target, false, 0);  // the turn is saved in the picture now
+    if (!leaving) await openPath(target, false, 0);  // the turn is saved in the picture now
   }
-  toast('Saved ' + baseName(target));
+  saySaved(target);
 }
 
-function save() {
+function save(how) {
   if (editActive()) return window.api.editDo('save');
-  if (pageTools.on) savePages();
-  else if (state.kind === 'docx') saveDocx();
-  else if (state.kind === 'pdf') savePdf();
-  else if (state.kind === 'image') saveImage();
-  else if (state.kind === 'pptx') toast('Presentations can be saved with Export PDF.');
-  else if (state.path) toast(canEdit() ? 'Nothing to save. Press Ctrl+E to edit this file.' : 'This kind of file is for reading only.');
+  if (pageTools.on) return savePages(how);
+  if (state.kind === 'docx') return saveDocx(how);
+  if (state.kind === 'pdf') return savePdf(null, how);
+  if (state.kind === 'image') return saveImage(how);
+  if (state.kind === 'pptx' && state.stamps.length) return exportPdf();
+  if (state.path) toast(state.kind === 'pptx' ? 'Nothing to save yet. Add a signature or text first.' : canEdit() ? 'Nothing to save. Press Ctrl+E to edit this file.' : 'This kind of file is for reading only.');
 }
 
 // Runs work (printing or Export PDF) with the pages at full size and all drawn, then puts
@@ -194,7 +197,9 @@ async function exportPdf() {
       const height = pageHeight(first);
       await window.api.printPdf(target, { width: first.offsetWidth / 96, height: height / 96 });
     });
-    toast('Exported ' + baseName(target));
+    // Slides have no other way to be saved, so what was added is kept now.
+    if (state.kind === 'pptx') { state.exported = true; updateTools(); }
+    saySaved(target);
   } catch (e) {
     toast('PDF export failed: ' + plainError(e), 5000);
   }

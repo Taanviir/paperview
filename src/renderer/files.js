@@ -36,15 +36,18 @@ function updateTools() {
   const single = !ownCompare();
   const isPdf = file && state.kind === 'pdf' && showing() === 'file' && !compare && !docEl.querySelector('.pv-cannot');
   if (!isPdf) endPdfEdit();
+  $('btn-sign-pdf').hidden = !isPdf;
   $('btn-edit').hidden = !isPdf && (!editable || !single || state.data.length > FileTypes.EDIT_LIMIT);
-  $('btn-diff').hidden = !file || kindOfChange(state.path) !== 'edited' || state.kind === 'media';
+  // Beside another version already, or edited, there's nothing to compare it with.
+  const compares = file && single && showing() !== 'pages' && !editActive() && !gitDiff();
+  $('btn-diff').hidden = !compares || kindOfChange(state.path) !== 'edited' || state.kind === 'media';
   state.view?.form?.allow(showing() === 'file');
-  $('btn-save').hidden = !can.save || !(notSaved() || state.rotation);
+  $('btn-save').hidden = !(can.save || state.kind === 'pptx') || !(notSaved() || (can.save && state.rotation));
+  $('btn-save').textContent = state.kind === 'pptx' ? 'Save as PDF…' : 'Save';
   $('btn-save').title = `${can.save} (Ctrl+S)`;
   $('btn-edit-save').hidden = !(file && editActive() && edit.files.get(state.path).dirty);
   const paging = showing() === 'pages';
   $('more-file').hidden = !file || paging;
-  $('btn-pages').hidden = state.kind !== 'pdf' || showing() !== 'file';
   // A PDF's own tools hold these.
   const signs = can.sign && !compare && !paging;
   $('btn-mark').hidden = !signs || state.kind === 'pdf';
@@ -56,30 +59,28 @@ function updateTools() {
   drawSheetBar();
   $('btn-read').hidden = !canRead();
   if (!canRead()) stopReading();
-  $('btn-compare').hidden = state.kind === 'media';
+  $('btn-compare').hidden = !compares || state.kind === 'media' || Boolean(docEl.querySelector('.pv-cannot'));
   $('btn-find').hidden = !file || paging || ['media', 'image'].includes(state.kind) || Boolean(docEl.querySelector('.pv-cannot'));
   if (state.view?.changes || state.kind === 'archive') $('btn-compare').hidden = true;
-  $('btn-history').hidden = !file || !hasHistory();
+  $('btn-history').hidden = !compares || !hasHistory();
   $('btn-web').hidden = !file || state.kind !== 'html' || ['editor', 'changes'].includes(showing());
   $('btn-copy').hidden = state.kind !== 'image';
-  $('btn-browser').hidden = state.kind !== 'html';
   $('btn-pdf').hidden = !can.print;
   $('btn-print').hidden = !can.print || paging || editActive();
-  $('btn-turn').hidden = !file || showing() !== 'file' || !['image', 'pdf'].includes(state.kind);
+  $('btn-turn').hidden = !file || showing() !== 'file' || state.kind !== 'image';
+  $('btn-turn-pdf').hidden = !file || showing() !== 'file' || state.kind !== 'pdf';
   $('cards-new').hidden = !browsing();
   // Slides, and a PDF that looks like them. Shift+F5 works for the rest.
   $('btn-present').hidden = !can.sign || !(state.kind === 'pptx' || (state.kind === 'pdf' && pages().length > 1 && pages()[0].offsetWidth > pages()[0].offsetHeight));
   $('more-folder').hidden = !browsing();
-  $('btn-sort').hidden = !state.root;
   $('btn-back').hidden = !alone.on || !alone.from || editActive();
   $('btn-back').lastElementChild.textContent = `Back to ${aloneFrom()}`;
   // For what Paperview only shows, the app that does the rest.
-  $('btn-beside').hidden = !file || paging || editActive() || !single || gitDiff() || ['btn-compare', 'btn-diff', 'btn-history'].every((id) => $(id).hidden);
+  $('btn-beside').hidden = !file || paging;
   const waiting = (file ? remarks.count : 0) + shows.list.length;
   $('btn-notes').hidden = !waiting;
   $('btn-notes').lastElementChild.textContent = waiting;
-  $('btn-split').hidden = !file || paging;
-  $('btn-usual').hidden = !file || showing() !== 'file' || kindOf(state.path) === 'other' || isDeleted(state.path) || ['btn-edit', 'btn-mark', 'btn-read', 'btn-web'].some((id) => !$(id).hidden);
+  $('btn-usual').hidden = !file || showing() !== 'file' || kindOf(state.path) === 'other' || isDeleted(state.path) || Boolean(docEl.querySelector('.pv-cannot')) || ['btn-edit', 'btn-mark', 'btn-read', 'btn-web'].some((id) => !$(id).hidden);
 }
 
 function toggleMenu(menu, button) {
@@ -88,7 +89,7 @@ function toggleMenu(menu, button) {
 }
 $('btn-more').onclick = () => toggleMenu($('more-menu'), $('btn-more'));
 for (const id of ['more-menu', 'beside-menu']) $(id).addEventListener('click', closeMenu);
-// With one thing to compare with, it's that.
+// With one thing to do, it's that.
 $('btn-beside').onclick = () => {
   const there = [...$('beside-menu').children].filter((b) => !b.hidden);
   there.length === 1 ? there[0].onclick() : toggleMenu($('beside-menu'), $('btn-beside'));
@@ -106,8 +107,7 @@ const pickedWith = (p) => (tree.picked.has(p) ? [...tree.picked] : browsing() &&
 let fileMenuPath = null;
 function showFileMenu(filePath, anchor, x, y) {
   fileMenuPath = filePath;
-  // For a script or program, its usual app would run it.
-  $('file-menu').querySelector('[data-do="open"]').parentElement.hidden = kindOf(filePath) === 'other';
+  $('file-menu').querySelector('[data-do="open"]').parentElement.hidden = !FileTypes.hasApp(filePath);
   $('file-menu').querySelector('[data-do="beside"]').parentElement.hidden = !state.path;
   $('file-menu').querySelector('[data-do="copy-image"]').parentElement.hidden = kindOf(filePath) !== 'image';
   // Of several picked, only what can be done to them all.
@@ -186,12 +186,7 @@ viewer.addEventListener('contextmenu', (e) => {
       /^(https?|mailto):/i.test(link || '') && { label: 'Copy link', run: () => window.api.copyLink(link) },
     ].filter(Boolean),
     [
-      { label: 'Find', key: 'Ctrl+F', run: openFind },
-      at === 'file' && CAN[state.kind].print && { label: 'Print…', key: 'Ctrl+P', run: printDoc },
-      at === 'file' && { label: 'Details', key: 'Ctrl+I', run: () => setInfo(true) },
-    ].filter(Boolean),
-    [
-      kindOf(state.path) !== 'other' && { label: 'Open in its usual app', run: act('open') },
+      FileTypes.hasApp(state.path) && { label: 'Open in its usual app', run: act('open') },
       { label: onLinux ? 'Show in folder' : 'Show in Explorer', key: 'Ctrl+Shift+E', run: act('show') },
       { label: 'Copy path', run: act('copy') },
     ].filter(Boolean),
@@ -284,7 +279,7 @@ function askNewFolder() {
   });
 }
 
-// ---------- sort and refresh ----------
+// ---------- sorting ----------
 
 let timesTook = 0;  // ms, the last time
 let timesSeq = 0;
@@ -301,13 +296,7 @@ async function loadTimes(quiet = false) {
 async function setSort(sort) {
   state.sort = sort;
   localStorage.setItem('sort', sort);
-  showSort();
   if (sort === 'date' && listDir()) await loadTimes();
   renderList();
   if (browsing()) redrawCards();
 }
-
-$('btn-sort').onclick = () => setSort(state.sort === 'date' ? 'name' : 'date');
-$('btn-refresh').onclick = rereadFolder;
-const showSort = () => ($('btn-sort').textContent = state.sort === 'date' ? 'Sort by name' : 'Sort by newest');
-showSort();

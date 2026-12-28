@@ -422,6 +422,8 @@ async function renderText(bytes, host, path) {
   const urls = [];
   await renderMarkdown(text, page, dirName(path), urls);
   host.append(stack);
+  // Bullets, numbers and columns go on the side their text starts from.
+  for (const el of page.querySelectorAll('ul, ol, table')) el.dir = 'auto';
   const rest = page.childElementCount > LONG_MARKDOWN && layOutInView(page);
   return {
     cleanup: () => { rest?.stop?.(); urls.forEach((u) => URL.revokeObjectURL(u)); },
@@ -835,7 +837,8 @@ async function renderCannotShow(host, path, title = 'This file can\'t be shown',
   const about = [extOf(path).toUpperCase(), size].filter(Boolean).join(', ');
   const page = document.createElement('div');
   page.className = 'pv-page pv-cannot';
-  host.append(quiet(page, iconOf(path), title, why || OLD_OFFICE[extOf(path)] || about, window.api.looking ? null : [onLinux ? 'Show in folder' : 'Show in Explorer', () => fileAction('show', path)]));
+  const acts = window.api.looking ? [] : [...(FileTypes.hasApp(path) ? [['Open in its usual app', () => fileAction('open', path)]] : []), [onLinux ? 'Show in folder' : 'Show in Explorer', () => fileAction('show', path)]];
+  host.append(quiet(page, iconOf(path), title, why || OLD_OFFICE[extOf(path)] || about, acts));
 }
 
 // ---------- Markdown ----------

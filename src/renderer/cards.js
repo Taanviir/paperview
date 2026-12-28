@@ -92,9 +92,9 @@ function drawPath() {
     if (file && !holder && samePath(folder, root)) for (const el of parts) el.classList.add('listed');
   }
   const full = file ? baseName(file) : dir && (baseName(folder) || folder || SEP);
-  const name = Object.assign(document.createElement('span'), { className: full ? 'file' + (unsaved(file) ? ' unsaved' : '') : 'none' });
+  const name = Object.assign(document.createElement('span'), { dir: 'auto', className: full ? 'file' + (unsaved(file) ? ' unsaved' : '') : 'none' });
   // A long name gives way before its ending: "Report for the….pdf".
-  const end = file && full.match(/\S{0,12}\.[^.\s]{1,8}$/)?.[0] || '';
+  const end = file && !RTL.test(full) && full.match(/\S{0,12}\.[^.\s]{1,8}$/)?.[0] || '';
   const part = (text, className) => Object.assign(document.createElement('span'), { textContent: text, className });
   if (full) name.append(part(full.slice(0, full.length - end.length), 'start'), part(end, 'end'));
   else name.textContent = 'Find a file';
@@ -187,7 +187,7 @@ function folderItems() {
   const inside = trimSep(cards.dir);
   let folders = (read ? cards.listing.dirs : [...known.keys()]).map((name) => {
     const path = inside + SEP + name;
-    return { folder: true, name, path, key: keyOf(path), count: known.get(name)?.count, by: hiddenBy(name, path), system: isSystemFolder(name) };
+    return { folder: true, name, path, key: keyOf(path), by: hiddenBy(name, path), system: isSystemFolder(name) };
   });
   if (!showingHidden()) folders = folders.filter((f) => !f.by.length && !f.system);
   const files = read ? cards.listing.files.map((name) => ({ folder: false, path: inside + SEP + name, name }))
@@ -234,7 +234,6 @@ function cardElement(it, i) {
   const name = document.createElement('div');
   name.className = 'name';
   name.textContent = it.name;
-  if (it.count) name.append(Object.assign(document.createElement('span'), { className: 'count', textContent: it.count.toLocaleString() }));
   card.append(thumb, name);
   card.title = it.path;
   card.draggable = true;
@@ -321,7 +320,7 @@ function onCardsKey(e) {
   if (e.altKey) return;
   // An empty folder has no card to go up from.
   if (e.key === 'Backspace') { e.preventDefault(); return goUp(); }
-  if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); return pickCards(cards.items); }
+  if (mod && Languages.shortcutKey(e) === 'a') { e.preventDefault(); return pickCards(cards.items); }
   if (e.key === 'Delete' && movable().length) { e.preventDefault(); return void deleteFiles(); }
   if (e.key === 'F2' && card) { e.preventDefault(); return startRename(card.dataset.drag); }
   if (!card) return;

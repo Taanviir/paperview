@@ -6,7 +6,7 @@ Paperview opens:
 | --- | --- | --- |
 | Word documents | .docx | Yes |
 | PDFs | .pdf | Yes |
-| PowerPoint slides | .pptx | Export PDF only |
+| PowerPoint slides | .pptx | As a PDF |
 | Images | PNG, JPG, GIF, WebP, BMP, AVIF, SVG, ICO, HEIC | Yes |
 | Spreadsheets | .xlsx, .xlsm, .xls, .ods, .csv, .tsv | No, for reading |
 | Text and Markdown | .txt, .md | No, for reading |
@@ -17,7 +17,7 @@ Paperview opens:
 | Music and sound | .mp3, .m4a, .aac, .wav, .flac, .ogg, .opus | No, for listening |
 | Any other text | code, JSON, logs, settings files | No, for reading |
 
-Any other file opens as text. Code, JSON, settings files and logs show as an editor shows them: the full width of the window, in their language's colours, with line numbers and faint lines down the indentation. Click a line's number to mark the line. Long lines stay whole and scroll sideways; Alt+Z wraps them, in every file, until you press it again. **Edit** starts at the line you were reading. JSON written as one long line is laid out so you can read it; the file itself stays as it is. Of a very big file only the start shows, and a note at the top says so: 20 MB of code, logs and other text, 5 MB of Markdown, and 2 MB when its name doesn't say what it is. A file that holds data instead of text, such as a program, shows a page saying so, with a button to find it in Explorer. That includes old .doc and .ppt files. Old .xls files do open, since the spreadsheet reader handles them.
+Any other file opens as text. Code, JSON, settings files and logs show as an editor shows them: the full width of the window, in their language's colours, with line numbers and faint lines down the indentation. Click a line's number to mark the line. Long lines stay whole and scroll sideways; Alt+Z wraps them, in every file, until you press it again. **Edit** starts at the line you were reading. JSON written as one long line is laid out so you can read it; the file itself stays as it is. Of a very big file only the start shows, and a note at the top says so: 20 MB of code, logs and other text, 5 MB of Markdown, and 2 MB when its name doesn't say what it is. A file that holds data instead of text, such as a program, shows a page saying so, with a button to find it in Explorer. That includes old .doc and .ppt files, which can also be opened in their usual app from there. Old .xls files do open, since the spreadsheet reader handles them.
 
 Press Ctrl+O and pick **Look everywhere…**. Type a few letters of a folder's name to go there, wherever it is: `hack`, Enter. Several words can come from anywhere in its path, such as `hackathon studio`. It finds folders in your home folder, on Windows and in the WSL distributions you've used, and beside any folder you opened before. Folders you opened before come first.
 
@@ -62,7 +62,7 @@ A small program, Paperview Quick Look, starts with Windows for this. It can't se
 
 ## Going between files
 
-One file is open at a time, or [two side by side](versions.md#two-files-side-by-side), and each keeps its page, zoom and unsaved edits while you're in another. **Ctrl+Tab** flips between the last two. **Ctrl+O** lists the ones you had open lately, and Alt+← and Alt+→ go back and forward. Ctrl+W closes the file.
+One file is open at a time, or [two side by side](versions.md#two-files-side-by-side), and each keeps its page, zoom and unsaved edits while you're in another. **Alt+←** and **Alt+→** go back and forward between them, and **Ctrl+O** lists the ones you had open lately. Ctrl+W closes the file.
 
 ## The top of the window
 

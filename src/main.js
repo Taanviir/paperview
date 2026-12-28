@@ -173,7 +173,7 @@ ipcMain.handle('set-theme', (_e, theme) => {
 // The app's folder: src/ plus the node_modules the page loads from.
 const APP_URL = pathToFileURL(path.join(__dirname, '..')).href + '/';
 
-const { kindOf, showLimit } = require('./renderer/file-types.js');
+const { kindOf, hasApp, showLimit } = require('./renderer/file-types.js');
 
 const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return false; } };
 
@@ -246,12 +246,10 @@ function createWindow() {
   win.webContents.on('will-prevent-unload', (e) => {
     const choice = dialog.showMessageBoxSync(win, {
       type: 'question',
-      buttons: ['Discard and close', 'Cancel'],
-      defaultId: 1,
-      cancelId: 1,
-      message: 'You have changes that are not saved.',
+      ...toSettle(win.getTitle().replace(/ [-–—] Paperview$/, '')),
     });
-    if (choice === 0) e.preventDefault();
+    if (choice === 1) e.preventDefault();
+    else if (choice === 0) win.webContents.send('save-and-close');
   });
   // Links inside documents open in the browser; the app window never navigates away.
   // Only for a click or a key: a document can't ask by itself.
@@ -326,6 +324,13 @@ function allowOnlyAppFiles(own) {
   );
 }
 
+// The question before what was added to a file goes. What's saved is a copy, so it says so.
+const toSettle = (name) => ({ buttons: ['Save…', 'Don\'t save', 'Cancel'], defaultId: 0, cancelId: 2, noLink: true, message: `Save your changes to ${name}?`, detail: 'Saving makes a copy. The file itself stays as it is.' });
+ipcMain.handle('ask-save', async (_e, name) => {
+  const { response } = await dialog.showMessageBox(win, { type: 'question', ...toSettle(String(name).slice(0, 200)) });
+  return ['save', 'drop'][response] || null;
+});
+
 // Paperview's own window, showing what these arguments name.
 let updating = false;
 function openWindow(argv, cwd = process.cwd()) {
@@ -364,7 +369,7 @@ if (!app.requestSingleInstanceLock()) {
     loadShown();
     prepare(session.defaultSession, reaches);
     history.setupHistory({ mustAllow: must(isTheirs), pressed, pinned, ask, tell: (text) => win?.webContents.send('problem', text) });
-    setupAgents({ grantFile: grantShown, pressed, isOpened: (p) => access.allows(p) });
+    setupAgents({ grantFile: grantShown, pressed, openWindow: () => openWindow([]), isOpened: (p) => access.allows(p) });
     const { contents } = setupInside({ mustAllow, pressed });
     setupLook({
       prepare, contents, pressed, openLink, read: readShown, isOpen: () => Boolean(win), background,
@@ -641,7 +646,7 @@ ipcMain.handle('show-in-folder', async (_e, p) => {
 // Resolves with where it is now, if it had to go somewhere else first.
 ipcMain.handle('open-default', async (_e, p) => {
   await mustAllow(p);
-  if (kindOf(p) === 'other') throw new Error('Only documents, pictures, videos and text open in their usual app from here.');
+  if (!hasApp(p)) throw new Error('Only documents, pictures, videos and text open in their usual app from here.');
   notToBrowser(p);
   let to = p;
   if (await leadsInside(p)) {

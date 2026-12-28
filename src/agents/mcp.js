@@ -1,32 +1,54 @@
 // What an agent starts ("paperview mcp"): it speaks the agent's protocol, and passes what's
 // asked on to the Paperview that's open, through a pipe only this user's programs can use. It runs in Paperview's
 // own exe, as plain Node.
+const { spawn } = require('child_process');
+const path = require('path');
 const readline = require('readline');
 const { protocol } = require('./protocol.js');
 const { TOOLS, INSTRUCTIONS } = require('./tools.js');
 const { toPaperview, toAgent } = require('./paths.js');
-const { option, connect: open } = require('./link.js');
+const { option, connect, startAndConnect } = require('./link.js');
 
 const place = { distro: option('distro'), cwd: option('cwd') || process.cwd() };
-const OFF = 'Paperview is not taking agents. Ask the user to open Paperview and switch on Agents in its Settings (Ctrl+,).';
+const WHY = {
+  off: 'Agents are switched off in Paperview. Ask the user to switch on Agents in its Settings (Ctrl+,).',
+  closed: 'Paperview is closed. show_file and show_files open it.',
+  stuck: 'Paperview is open but does not answer. Ask the user to close it and open it again.',
+};
+const SHOWS = ['show_file', 'show_files'];
 
-let link = null, asked = 0;
+function start() {
+  const { ELECTRON_RUN_AS_NODE: _, ...env } = process.env, exe = path.normalize(process.execPath);
+  spawn(exe, [], { cwd: path.dirname(exe), env, detached: true, stdio: 'ignore' }).on('error', () => {}).unref();
+}
+
+let link = null, asked = 0;  // link: a promise of the socket, which every request shares
 const waiting = new Map();
-function connect() {
-  return (link ||= open().then((socket) => {
-    socket.on('close', () => {
-      link = null;
-      for (const { reject } of waiting.values()) reject(new Error('Paperview was closed.'));
-      waiting.clear();
-    });
-    readline.createInterface({ input: socket }).on('line', (line) => {
-      const { id, value, error } = JSON.parse(line);
-      const w = waiting.get(id);
-      waiting.delete(id);
-      error ? w?.reject(new Error(error)) : w?.resolve(value);
-    });
-    return socket;
-  }, () => { link = null; throw new Error(OFF); }));
+const share = (connecting) => (link ||= connecting().then((socket) => {
+  socket.on('close', () => {
+    link = null;
+    for (const { reject } of waiting.values()) reject(new Error('Paperview was closed.'));
+    waiting.clear();
+  });
+  readline.createInterface({ input: socket }).on('line', (line) => {
+    const { id, value, error } = JSON.parse(line);
+    const w = waiting.get(id);
+    waiting.delete(id);
+    error ? w?.reject(new Error(error)) : w?.resolve(value);
+  });
+  return socket;
+}, (e) => { link = null; throw e; }));
+
+// started: whether it was closed, so that nobody is reading in it.
+async function reach(tool) {
+  try {
+    return { socket: await share(connect), started: false };
+  } catch (e) {
+    if (e.why !== 'closed' || !SHOWS.includes(tool)) throw new Error(WHY[e.why]);
+  }
+  try {
+    return { socket: await share(() => startAndConnect(start)), started: true };
+  } catch (e) { throw new Error(e.why === 'closed' ? 'Paperview was closed, and did not open.' : WHY[e.why]); }
 }
 
 // Every path in what's asked and answered, in the way of whoever reads it.
@@ -55,12 +77,12 @@ const SAYS = {
 };
 
 async function call(tool, args, { client, signal }) {
-  const socket = await connect();
+  const { socket, started } = await reach(tool);
   const id = ++asked;
   const value = await new Promise((resolve, reject) => {
     waiting.set(id, { resolve, reject });
     signal.addEventListener('abort', () => { waiting.delete(id); reject(new Error('Cancelled.')); });
-    socket.write(JSON.stringify({ id, tool, client, args: eachPath(args, (p) => toPaperview(p, place)) }) + '\n');
+    socket.write(JSON.stringify({ id, tool, client, started, args: eachPath(args, (p) => toPaperview(p, place)) }) + '\n');
   });
   return SAYS[tool](eachPath(value, (p) => toAgent(p, place)));
 }

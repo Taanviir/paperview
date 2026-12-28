@@ -132,6 +132,8 @@ async function readAloud() {
   const within = selectedText();
   if (readerOpen() && !within) return togglePlay();
   const path = state.path;
+  const some = within ? getSelection().toString() : docEl.textContent.slice(0, 20000), letters = some.match(/\p{L}/gu)?.length || 0;
+  if ((some.match(/\p{Script=Latin}/gu)?.length || 0) < letters * 0.3) return toast('Read aloud only speaks English so far.', 4000);
   if (!(await haveVoice()) || path !== state.path || !canRead()) return;
   await busy(state.view?.ensureText?.());
   if (path !== state.path || !canRead()) return;
@@ -278,7 +280,7 @@ viewer.addEventListener('click', (e) => {
 document.addEventListener('keydown', (e) => {
   const mod = e.ctrlKey || e.metaKey;
   if (e.defaultPrevented || document.querySelector('dialog[open], .menu:not([hidden])')) return;
-  if (mod && e.shiftKey && e.key.toLowerCase() === 'u') { e.preventDefault(); return void readAloud(); }
+  if (mod && e.shiftKey && Languages.shortcutKey(e) === 'u') { e.preventDefault(); return void readAloud(); }
   const el = document.activeElement;
   if (!readerOpen() || el.isContentEditable || el.matches('input:not(#read-speed), textarea')) return;
   if (e.key === ' ' && !mod && !el.matches('button, select, [role=treeitem]')) togglePlay();

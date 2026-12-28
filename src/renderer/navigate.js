@@ -6,7 +6,8 @@
 // searching: goes up with each search inside files, and with whatever ends one, so results that
 // come after that are dropped.
 // typed, files, among: what was typed last, the list it was looked for in, and which could still match.
-const quick = { items: [], pick: 0, searching: 0, typed: '', files: null, among: null };
+// folders: those right in the folder that's shown. inside: whether it's the results of a search inside files that show.
+const quick = { items: [], folders: [], inside: false, pick: 0, searching: 0, typed: '', files: null, among: null };
 const QUICK_MAX = 60;
 
 // aside: to show the one picked beside the open file.
@@ -17,7 +18,24 @@ function openQuick(aside = false) {
   $('quick-input').placeholder = quick.aside ? 'Show beside this one: find a file' : `Find a file in ${baseName(listRoot()) || listDir()}`;
   $('quick-dialog').showModal();
   $('quick-input').focus();
+  quick.folders = [];
   fillQuick();
+  if (!quick.aside) listFoldersHere();
+}
+
+// They come after the recent files, so nothing moves as they do. A folder with none in it has those of the open one.
+async function listFoldersHere() {
+  for (const dir of new Set([placeShown(), listRoot()].filter(Boolean).map(trimSep))) {
+    const found = await window.api.listFolder(dir).catch(() => null);
+    const names = (found?.dirs || []).filter((name) => !isSystemFolder(name) && !hiddenBy(name, dir + SEP + name).length).sort(byName);
+    if (!names.length) continue;
+    quick.folders = names.map((name) => dir + SEP + name);
+    if (!$('quick-dialog').open || quick.inside) return;
+    const { pick } = quick;
+    fillQuick();
+    if (!$('quick-input').value) { quick.pick = pick; markQuick(); }
+    return;
+  }
 }
 
 // With nothing to look through yet, the Open panel.
@@ -25,12 +43,14 @@ const search = () => (state.files.length || visitedFiles().length ? openQuick() 
 
 function fillQuick() {
   quick.searching++;
+  quick.inside = false;
   const root = listRoot();
   const q = $('quick-input').value.trim().toLowerCase().replace(/\s+/g, '');
   if (!q) {
     // Nothing typed yet: files with unsaved edits, then the ones opened last.
-    quick.items = [...new Set([...[...edit.files.keys()].filter(unsaved), ...visitedFiles().reverse()])].filter((p) => p !== state.path).slice(0, 12)
+    quick.items = [...new Set([...[...edit.files.keys()].filter(unsaved), ...visitedFiles().reverse()])].filter((p) => p !== state.path).slice(0, quick.aside ? 12 : 5)
       .map((p) => ({ path: p, recent: true }));
+    quick.items.push(...quick.folders.map((folder) => ({ folder, here: true })));
   } else {
     const typed = $('quick-input').value.trim().toLowerCase();
     const rels = lowerPaths(state.files, root);
@@ -55,8 +75,9 @@ function fillQuick() {
     Object.assign(quick, { typed, files: state.files, among });
     // Scattered letters are worth showing only when nothing matches better.
     quick.items = best[0]?.score >= IN_A_ROW ? best.filter((x) => x.score >= IN_A_ROW) : best;
-    // Pinned folders by their name, before the files.
-    if (!quick.aside) quick.items = [...pins.list.filter((d) => baseName(trimSep(d)).toLowerCase().startsWith(typed)).map((folder) => ({ folder })), ...quick.items];
+    // Folders by their name, before the files.
+    const named = (list, is) => list.filter((d) => is(baseName(trimSep(d)).toLowerCase()));
+    if (!quick.aside) quick.items = [...named(pins.list, (n) => n.startsWith(typed)).map((folder) => ({ folder })), ...named(quick.folders, (n) => n.includes(typed)).filter((d) => pinOf(d) < 0 || !baseName(d).toLowerCase().startsWith(typed)).map((folder) => ({ folder, here: true })), ...quick.items];
     const text = $('quick-input').value.trim();
     if (text.length >= 2 && state.files.length) quick.items.push({ search: text });
   }
@@ -72,8 +93,8 @@ function showQuick(empty) {
     const li = document.createElement('li');
     li.role = 'option';
     li.id = 'quick-option-' + i;
-    li.innerHTML = `${icon(it.search ? 'search' : it.elsewhere || it.folder ? 'folder' : iconOf(it.path))}<span class="qname"></span><span class="qdir"></span><span class="qnote"></span>`;
-    const at = it.path || it.folder, where = it.folder ? dirName(trimSep(it.folder)) : it.path && (it.path.startsWith(root + SEP) ? dirName(it.path).slice(root.length + 1) : dirName(it.path));
+    li.innerHTML = `${icon(it.search ? 'search' : it.elsewhere ? 'drive' : it.folder ? 'folder' : iconOf(it.path))}<span class="qname"></span><span class="qdir"></span><span class="qnote"></span>`;
+    const at = it.path || it.folder, where = it.here ? '' : it.folder ? dirName(trimSep(it.folder)) : it.path && (it.path.startsWith(root + SEP) ? dirName(it.path).slice(root.length + 1) : dirName(it.path));
     if (it.elsewhere) {
       li.classList.add('elsewhere');
       li.querySelector('.qname').textContent = 'Look everywhere…';
@@ -87,7 +108,7 @@ function showQuick(empty) {
       name.append(text);
     } else li.querySelector('.qname').textContent = baseName(trimSep(at));
     li.querySelector('.qdir').textContent = it.line ? '' : where || '';
-    li.querySelector('.qnote').textContent = it.elsewhere ? 'or type a path' : it.folder ? 'Folder' : it.recent && unsaved(it.path) ? 'Not saved' : '';
+    li.querySelector('.qnote').textContent = it.elsewhere ? 'or type a path' : it.folder && !it.here ? 'Folder' : it.recent && unsaved(it.path) ? 'Not saved' : '';
     li.title = it.path || '';
     li.onpointerdown = (e) => e.preventDefault();
     li.onclick = (e) => chooseQuick(i, e.ctrlKey || e.metaKey);
@@ -106,6 +127,7 @@ function showQuick(empty) {
 // read by the main process, PDFs here with PDF.js.
 async function searchInside(text) {
   const seq = ++quick.searching;
+  quick.inside = true;
   quick.items = [];
   showQuick(`Searching ${state.files.length.toLocaleString()} files…`);
   const pdfs = state.files.filter((f) => kindOf(f) === 'pdf');
@@ -178,6 +200,7 @@ function chooseQuick(i = quick.pick, aside = false) {
   if (it.search) return searchInside(it.search);
   $('quick-dialog').close();
   if (it.elsewhere) return window.api.showPicker(listDir(), quick.aside ? 'beside' : 'open');
+  if (it.here) return showFolder(it.folder);
   if (it.folder) return openFolder(it.folder);
   if ((aside || quick.aside) && state.path) return openBeside(it.path);
   // A line found inside a file: open it at the first match.
@@ -231,7 +254,8 @@ function rememberVisit(visit) {
   // Kept as it goes, for when there's no chance to at the end.
   clearTimeout(sessionTimer);
   sessionTimer = setTimeout(saveSession, 1000);
-  if (typeof visit === 'string' && state.root) history_.roots.set(visit, state.root);
+  // Flipped back to, a file shows while the other one's folder is still listed.
+  if (typeof visit === 'string' && state.root && (isInside(visit, state.root) || !history_.roots.has(visit))) history_.roots.set(visit, state.root);
   // Opening something else meanwhile is a visit like any other.
   if (sameVisit(history_.moving, visit) || sameVisit(history_.stack[history_.index], visit)) return;
   const passing = Boolean(follow.opening) && follow.opening === visit;
@@ -260,13 +284,6 @@ async function revisit(visit) {
   if (!browsing()) return false;
   leaveFolder();
   return true;
-}
-
-// Ctrl+Tab: back to the file before this one, and again to return.
-function flipFile() {
-  if (browsing() && state.path) return leaveFolder();
-  const last = visitedFiles().findLast((p) => p !== state.path);
-  if (last) openAndList(last);
 }
 
 // A file that no longer opens is dropped from the list and the step goes on past it.
