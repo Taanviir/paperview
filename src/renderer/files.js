@@ -36,10 +36,12 @@ function updateTools() {
   const single = !ownCompare();
   const isPdf = file && state.kind === 'pdf' && showing() === 'file' && !compare && !docEl.querySelector('.pv-cannot');
   if (!isPdf) endPdfEdit();
+  $('btn-sign-pdf').hidden = !isPdf;
   $('btn-edit').hidden = !isPdf && (!editable || !single || state.data.length > FileTypes.EDIT_LIMIT);
   $('btn-diff').hidden = !file || kindOfChange(state.path) !== 'edited' || state.kind === 'media';
   state.view?.form?.allow(showing() === 'file');
-  $('btn-save').hidden = !can.save || !(notSaved() || state.rotation);
+  $('btn-save').hidden = !(can.save || state.kind === 'pptx') || !(notSaved() || (can.save && state.rotation));
+  $('btn-save').textContent = state.kind === 'pptx' ? 'Save as PDF…' : 'Save';
   $('btn-save').title = `${can.save} (Ctrl+S)`;
   $('btn-edit-save').hidden = !(file && editActive() && edit.files.get(state.path).dirty);
   const paging = showing() === 'pages';

@@ -192,7 +192,7 @@ window.addEventListener('keydown', (e) => {
   const el = document.activeElement;
   if (!player || showing() !== 'file' || e.altKey || document.querySelector('dialog[open], .menu:not([hidden])')) return;
   if (el.matches('select, textarea, [contenteditable], input:not(.media-seek, .media-volume)')) return;
-  const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
+  const mod = e.ctrlKey || e.metaKey, k = Languages.shortcutKey(e);
   // On another row of the file list, or a pin, the keys are its own.
   const row = el.closest('[role=treeitem]');
   if ((row && !row.classList.contains('current')) || el.closest('#pins')) return;

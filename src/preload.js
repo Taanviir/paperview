@@ -18,6 +18,8 @@ const api = {
   isFolder: call('is-folder'),
   saveDialog: call('save-dialog'),
   writeFile: call('write-file'),
+  askSave: call('ask-save'),
+  onSaveAndClose: (fn) => ipcRenderer.on('save-and-close', () => fn()),
   printPdf: call('print-pdf'),
   typeset: call('typeset'),
   listSignatures: call('list-signatures'),

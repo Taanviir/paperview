@@ -731,8 +731,15 @@ function setSidebarWidth(w, keep = true) {
   });
 })();
 
-function confirmDiscard() {
-  return !notSaved() || confirm(pagesChanged() ? 'You have changed pages without saving. Discard the changes?' : fieldsChanged() && !state.stamps.length ? 'You have filled in fields without saving. Discard them?' : 'You have added items that are not saved. Discard them?');
+// Whether what isn't saved is settled: saved, or let go. The question waits for the user, so ask notSaved() first.
+let settling = null;
+const confirmDiscard = () => (settling ||= settleItems().finally(() => (settling = null)));
+async function settleItems() {
+  const answer = await askSave(baseName(state.path));
+  if (answer !== 'save') return answer === 'drop';
+  await save({ leaving: true });
+  return !notSaved();
 }
+function askSave(name) { return window.api.askSave(name); }
 
 const openPicker = () => window.api.showPicker(listDir());

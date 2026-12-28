@@ -422,6 +422,8 @@ async function renderText(bytes, host, path) {
   const urls = [];
   await renderMarkdown(text, page, dirName(path), urls);
   host.append(stack);
+  // Bullets, numbers and columns go on the side their text starts from.
+  for (const el of page.querySelectorAll('ul, ol, table')) el.dir = 'auto';
   const rest = page.childElementCount > LONG_MARKDOWN && layOutInView(page);
   return {
     cleanup: () => { rest?.stop?.(); urls.forEach((u) => URL.revokeObjectURL(u)); },

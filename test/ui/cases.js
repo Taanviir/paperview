@@ -1405,7 +1405,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         // Another file asks about them first.
         await main.js('answer = false, questions = []');
         await main.js(`openPath(${JSON.stringify(path.join(docs, 'paper.pdf'))})`);
-        assert.deepEqual(await main.js('questions'), ['You have filled in fields without saving. Discard them?']);
+        assert.deepEqual(await main.js('questions'), ['form.pdf']);
         await showing('form.pdf');
         await main.js('answer = true, questions = []');
 
@@ -1477,7 +1477,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         // Leaving asks first, and no leaves it all as it is.
         await main.js('answer = false');
         await main.key('Escape');
-        assert.deepEqual(await main.js('questions.splice(0)'), ['You have changed pages without saving. Discard the changes?']);
+        assert.deepEqual(await main.js('questions.splice(0)'), ['six.pdf']);
         assert.deepEqual(await left(), [1, 3, 5, 6]);
         await main.js('answer = true');
 
@@ -1741,7 +1741,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         await main.click(thumb(2), 2);
         const some = saveAs('six some.pdf');
         await main.click('#pages-extract');
-        await main.until("document.getElementById('toast').textContent === 'Saved six some.pdf'");
+        await main.until("document.getElementById('toast').textContent.startsWith('Saved six some.pdf in ')");
         assert.equal(await main.js(`readPages(new Uint8Array(${JSON.stringify([...fs.readFileSync(some)])})).then((p) => { p.close(); return p.sizes.length; })`), 2);
         assert.equal(await main.js("showing()"), 'pages');
 
@@ -1828,7 +1828,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       agreeOnce();  // to save the text file; the question about the PDF gets a no
       require('electron').BrowserWindow.fromWebContents(main.contents).close();
       await main.until('!edit.files.size', 'editing to end');
-      assert.deepEqual(asked.splice(0), ['You have changes that are not saved.']);
+      assert.deepEqual(asked.splice(0), ['Save your changes to paper.pdf?']);
       await main.click('.stamp');
       await main.click('.stamp .del');
       await openAt(file);
@@ -2435,7 +2435,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
 
     'the tools fit the file, also in a narrow window': async () => {
       const tools = () => main.js("[...document.querySelectorAll('#tools button')].filter((b) => b.offsetParent).map((b) => b.id.replace('btn-', '')).join()");
-      for (const [name, has] of [['report.docx', 'mark,read,beside,smaller,fit,larger,split,find,print,more'], ['paper.pdf', 'edit,read,beside,page,smaller,fit,larger,turn,split,find,print,more'], ['picture.png', 'mark,beside,smaller,fit,larger,turn,split,print,more'], ['book.xlsx', 'beside,usual,smaller,fit,larger,split,find,more'], ['notes.txt', 'edit,read,beside,smaller,fit,larger,split,find,more'], ['clip.mp4', 'usual,split,more']]) {
+      for (const [name, has] of [['report.docx', 'mark,read,beside,smaller,fit,larger,split,find,print,more'], ['paper.pdf', 'edit,sign-pdf,read,beside,page,smaller,fit,larger,turn,split,find,print,more'], ['picture.png', 'mark,beside,smaller,fit,larger,turn,split,print,more'], ['book.xlsx', 'beside,usual,smaller,fit,larger,split,find,more'], ['notes.txt', 'edit,read,beside,smaller,fit,larger,split,find,more'], ['clip.mp4', 'usual,split,more']]) {
         if (!fs.existsSync(path.join(docs, name))) continue;
         await open(name);
         assert.equal(await tools(), has, name);
@@ -2654,6 +2654,94 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await main.until(`${marked('reading')} === 'Ada' && player.currentTime > 0`, 'only the selection to be read');
       await open('people.csv');
       assert(!(await main.js(shown('read-bar'))) && await main.js('player.paused'), 'opening another file stops it');
+    },
+
+    'a PDF has a button to sign it, and what is not saved is said, asked about, and saved on the way out': async () => {
+      const saying = () => main.js("document.getElementById('toast').textContent");
+      const deck = path.join(docs, 'deck.pdf'), copy = path.join(docs, 'paper signed too.pdf');
+      try {
+        await open('paper.pdf');
+        await main.click('#btn-sign-pdf');
+        await main.until("pdfEdit.on && $('sign-dialog').open", 'the signature window, over the tools');
+        await main.key('Escape');
+        await clickAt(await emptySpot());
+        await main.until('document.activeElement.isContentEditable');
+        await main.type('Ada');
+        await main.key('Escape');
+        await main.click('#pdf-done');
+        assert((await saying()).startsWith('Not saved yet'), await saying());
+        assert(await main.js(shown('btn-save')), 'Save stays');
+
+        await main.js('answer = false');
+        await main.click(row('people.csv'));
+        await main.until('questions.length === 1', 'the question');
+        assert(await main.js("state.path.endsWith('paper.pdf') && state.stamps.length === 1"), 'Cancel stays');
+        await main.js("answer = 'save'");
+        await main.click(row('people.csv'));
+        await main.until('questions.length === 2 && questions[1]');
+        assert(await main.js("state.path.endsWith('paper.pdf') && state.stamps.length === 1"), 'as does not saying where');
+        assert.equal(asked.splice(0).length, 1);
+        saveAs('paper signed too.pdf');
+        await main.click(row('people.csv'));
+        await showing('people.csv');
+        await main.until("document.getElementById('toast').textContent.startsWith('Saved paper signed too.pdf in docs')", 'where the copy is');
+        assert(fs.existsSync(copy) && await main.js('state.stamps.length') === 0);
+        await main.js('answer = true, questions = []');
+
+        // Slides are saved as a PDF.
+        await open('deck.pptx');
+        await mark('#btn-text');
+        await main.until('document.activeElement.isContentEditable');
+        await main.type('Seen');
+        await main.key('Escape');
+        assert.equal(await main.js("$('btn-save').textContent"), 'Save as PDF…');
+        saveAs('deck.pdf');
+        await main.click('#btn-save');
+        await main.until("document.getElementById('toast').textContent.startsWith('Saved deck.pdf in ')");
+        assert(await main.js("$('btn-save').hidden && state.stamps.length === 1"), 'what was added still shows');
+        await open('people.csv');
+        assert.equal(await main.js('questions.length'), 0, 'and is saved');
+      } finally {
+        await main.js('answer = true, questions = []');
+        await open('people.csv');
+        for (const f of [deck, copy]) fs.rmSync(f, { force: true });
+      }
+    },
+
+    'files in Arabic and Chinese read as they should': async () => {
+      const cp = { ا: 0xc7, ل: 0xe1, س: 0xd3, م: 0xe3, د: 0xcf, ي: 0xed, ن: 0xe4, ة: 0xc9, ح: 0xcd, ر: 0xd1, ض: 0xd6, '\n': 10, ',': 44 };
+      const csv = path.join(docs, 'arabic.csv'), md = path.join(docs, 'arabic.md'), zh = path.join(docs, '报告.txt'), xlsx = path.join(docs, 'arabic.xlsx');
+      try {
+        fs.writeFileSync(csv, Buffer.from([...'الاسم,المدينة\nمحمد,الرياض'].map((c) => cp[c])));
+        await openAt(csv);
+        await says('المدينة');
+        fs.writeFileSync(md, '# تقرير\n\nقال محمَّد: مرحبا.\n\n- أول\n- ثان\n\nOK then.\n');
+        await openAt(md);
+        await says('OK then.');
+        const sides = await main.js("[...docEl.querySelectorAll('p')].map((p) => { const r = new Range(); r.selectNodeContents(p); const a = r.getBoundingClientRect(), b = p.getBoundingClientRect(); return b.right - a.right < a.left - b.left ? 'right' : 'left'; })");
+        assert.deepEqual([sides, await main.js("getComputedStyle(docEl.querySelector('ul')).direction")], [['right', 'left'], 'rtl']);
+        await main.key('Ctrl+f');
+        await main.type('محمد');
+        await main.until(`${count} === '1 of 1'`, 'the name, written without its signs');
+        await main.key('Escape');
+        await main.key('Ctrl+Shift+U');
+        await main.until("document.getElementById('toast').textContent.startsWith('Read aloud only speaks English')");
+        // An Arabic keyboard gives another letter for F.
+        await main.js("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'ب', code: 'KeyF', ctrlKey: true, bubbles: true, cancelable: true }))");
+        await main.until("!$('find-bar').hidden", 'Find on an Arabic keyboard');
+        await main.key('Escape');
+        fs.writeFileSync(zh, Buffer.from('d5e2cac7d2bbb7ddb1a8b8e6a1a3cffacadbc7e9bff6babca1a3', 'hex'));
+        await openAt(zh);
+        await says('这是一份报告');
+        const made = await main.js("(async () => { const X = await import(NODE_MODULES + 'xlsx/xlsx.mjs'); const ws = X.utils.aoa_to_sheet([[46384, 46384, 46384]]); ws.A1.z = '[$-2000401]0'; ws.B1.z = '[$-ar-SA]#,##0'; ws.C1.z = '[$-1170000]dd/mm/yyyy'; const wb = X.utils.book_new(ws, 'A'); return [...new Uint8Array(X.write(wb, { type: 'array', bookType: 'xlsx' }))]; })()");
+        fs.writeFileSync(xlsx, Buffer.from(made));
+        await openAt(xlsx);
+        await main.until("docEl.querySelectorAll('.sheet-rows td').length >= 3");
+        assert.deepEqual(await main.js("[...docEl.querySelectorAll('.sheet-rows td')].slice(0, 3).map((c) => c.textContent)"), ['46384', '46,384', '19/07/1448']);
+      } finally {
+        await open('people.csv');
+        for (const f of [csv, md, zh, xlsx]) fs.rmSync(f, { force: true });
+      }
     },
 
     'closing a file with unsaved text asks first': async () => {

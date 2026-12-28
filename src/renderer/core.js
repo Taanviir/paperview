@@ -27,6 +27,7 @@ const state = {
   rotation: 0,      // extra turn of the open picture or PDF, in degrees
   presenting: false,
   stamps: [],       // { el, page, kind, x, y, w, h, png?, textEl? }
+  exported: false,  // whether slides were exported since the last change to those
   selected: null,
 };
 

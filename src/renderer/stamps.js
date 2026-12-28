@@ -62,6 +62,7 @@ const dataOf = ({ el, textEl, entry, ...data }) => data;
 
 // Runs what changes the items, as one step. key: small changes with the same one, close together, are one step too.
 function changeItems(work, key = null) {
+  state.exported = false;
   if (inChange) return work();
   undone.length = 0;
   const last = itemUndo.at(-1), now = performance.now();
@@ -86,6 +87,7 @@ function undoItems(el) {
 function putItems(items) {
   for (const s of state.stamps) s.el.remove();
   state.stamps = [];
+  state.exported = false;
   inChange = true;
   try { for (const data of items) addStamp({ ...data }, data.page, { x: data.x, y: data.y }); } finally { inChange = false; }
   select(null);
@@ -110,6 +112,7 @@ function redoChange(el) {
 function clearItems() {
   endPdfEdit();
   state.stamps = [];
+  state.exported = false;
   itemUndo.length = undone.length = 0;
 }
 

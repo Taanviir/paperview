@@ -145,6 +145,7 @@ function highlightOf(ranges) {
   return lit;
 }
 
+const WITHOUT_SPACES = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
 // The words of a column, each with where it is in the page.
 function wordsOf(col) {
   const out = [];
@@ -152,7 +153,11 @@ function wordsOf(col) {
     acceptNode: (n) => (n.parentElement.closest('.pv-column-head, .stamp, .sheet-empty, .pv-sheet th, style, script') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
   });
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-    for (const m of n.data.matchAll(/\S+/g)) out.push({ word: m[0], node: n, start: m.index, end: m.index + m[0].length });
+    for (const m of n.data.matchAll(/\S+/g)) {
+      // A sentence in Chinese has no spaces, and would count as one word.
+      let at = m.index;
+      for (const word of WITHOUT_SPACES.test(m[0]) ? Diff.words(m[0]) : [m[0]]) { out.push({ word, node: n, start: at, end: at + word.length }); at += word.length; }
+    }
   }
   return out;
 }

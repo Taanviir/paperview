@@ -464,7 +464,16 @@ for (const b of document.querySelectorAll('[data-tool]')) b.onclick = () => { cl
 for (const b of $('pdf-tools').querySelectorAll('[data-menu]')) b.onclick = () => toggleMenu($(b.dataset.menu), b);
 $('pdf-date').onclick = () => { pickTool('text'); addDate(); };
 $('pdf-note').onclick = () => { pickTool('text'); addNote(); };
-$('pdf-done').onclick = endPdfEdit;
+$('pdf-done').onclick = () => {
+  endPdfEdit();
+  if (notSaved()) toast('Not saved yet. Save makes a copy with your changes.', 5000);
+};
+// A locked one gets its signature for Export PDF, which startPdfEdit sees to.
+$('btn-sign-pdf').onclick = async () => {
+  const { view } = state;
+  await startPdfEdit();
+  if (state.view === view && (pdfEdit.on || marking())) openSignature();
+};
 $('pdf-sign').onclick = () => { pickTool('text'); openSignature(); };
 $('pdf-redo').onclick = () => redoChange(null) || toast('Nothing to redo.');
 $('pdf-undo').onclick = () => undoItems(null) || undoField(null) || toast('Nothing to undo.');

@@ -10,7 +10,7 @@ let listSeq = 0;
 // Returns true once it shows, or says why it can't be, false if there's nothing to show, and nothing if the user kept
 // the current file or a newer open took over.
 async function openPath(path, reload = false, rotation = path === state.path ? state.rotation : 0) {
-  if (!path || !confirmDiscard()) return;
+  if (!path || (notSaved() && !(await confirmDiscard()))) return;
   let kind = kindOf(path);
   const seq = ++openSeq;
   const discarded = new Set(state.stamps), edits = pageTools.undo.length, filled = fieldsChanged();
@@ -58,7 +58,8 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
     }
   }
   const placedMeanwhile = state.stamps.some((s) => !discarded.has(s)) || pageTools.undo.length > edits || (!filled && fieldsChanged());
-  if (seq !== openSeq || (placedMeanwhile && !confirmDiscard())) {
+  const kept = placedMeanwhile && seq === openSeq && notSaved() && !(await confirmDiscard());
+  if (seq !== openSeq || kept) {
     stage.remove();
     cleanup?.();
     return;
@@ -132,7 +133,11 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
 }
 
 function closeFile() {
-  if (!state.path || !confirmDiscard()) return;
+  if (!state.path) return;
+  if (notSaved()) return confirmDiscard().then((ok) => ok && closeNow());
+  closeNow();
+}
+function closeNow() {
   const folder = dirName(state.path);
   endPresent();
   endPages();

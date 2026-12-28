@@ -6,7 +6,7 @@ Paperview opens:
 | --- | --- | --- |
 | Word documents | .docx | Yes |
 | PDFs | .pdf | Yes |
-| PowerPoint slides | .pptx | Export PDF only |
+| PowerPoint slides | .pptx | As a PDF |
 | Images | PNG, JPG, GIF, WebP, BMP, AVIF, SVG, ICO, HEIC | Yes |
 | Spreadsheets | .xlsx, .xlsm, .xls, .ods, .csv, .tsv | No, for reading |
 | Text and Markdown | .txt, .md | No, for reading |

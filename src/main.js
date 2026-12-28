@@ -246,12 +246,10 @@ function createWindow() {
   win.webContents.on('will-prevent-unload', (e) => {
     const choice = dialog.showMessageBoxSync(win, {
       type: 'question',
-      buttons: ['Discard and close', 'Cancel'],
-      defaultId: 1,
-      cancelId: 1,
-      message: 'You have changes that are not saved.',
+      ...toSettle(win.getTitle().replace(/ [-–—] Paperview$/, '')),
     });
-    if (choice === 0) e.preventDefault();
+    if (choice === 1) e.preventDefault();
+    else if (choice === 0) win.webContents.send('save-and-close');
   });
   // Links inside documents open in the browser; the app window never navigates away.
   // Only for a click or a key: a document can't ask by itself.
@@ -325,6 +323,13 @@ function allowOnlyAppFiles(own) {
     (details, done) => done({ cancel: !details.url.startsWith(APP_URL) }),
   );
 }
+
+// The question before what was added to a file goes. What's saved is a copy, so it says so.
+const toSettle = (name) => ({ buttons: ['Save…', 'Don\'t save', 'Cancel'], defaultId: 0, cancelId: 2, noLink: true, message: `Save your changes to ${name}?`, detail: 'Saving makes a copy. The file itself stays as it is.' });
+ipcMain.handle('ask-save', async (_e, name) => {
+  const { response } = await dialog.showMessageBox(win, { type: 'question', ...toSettle(String(name).slice(0, 200)) });
+  return ['save', 'drop'][response] || null;
+});
 
 // Paperview's own window, showing what these arguments name.
 let updating = false;

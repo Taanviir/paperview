@@ -2,7 +2,7 @@
 
 ## Adding a signature
 
-In a PDF press **Edit** in the bar over the file, then **Sign**. In a Word file or a picture press **Mark up**, then **Signature** in the bar at the bottom. Draw with the mouse or a pen, or press **Use a picture…** to use a scan of your signature. Press **Add signature** and it lands in the middle of the page you're looking at. Drag it into position and drag the blue corner to resize it.
+In a PDF press **Sign** in the bar over the file. In a Word file or a picture press **Mark up**, then **Signature** in the bar at the bottom. Draw with the mouse or a pen, or press **Use a picture…** to use a scan of your signature. Press **Add signature** and it lands in the middle of the page you're looking at. Drag it into position and drag the blue corner to resize it.
 
 "Save for next time" keeps it on this computer. Saved signatures show at the top the next time you press Signature; click one to place it as it was saved. Up to eight are kept, so initials and a company stamp can sit next to your signature. Hover one and press × to forget it.
 
@@ -79,10 +79,10 @@ Added pages bring their links and form fields, but not their PDF's bookmarks. If
 | Word document | **Save** writes `name (signed).docx`. The items go in as pictures that float over the page, so they stay put when the file is opened in Word. | Yes |
 | PDF | **Save** writes `name (edited).pdf`: the original PDF with your changes in it, so its text stays selectable and searchable. With only a signature added it's `name (signed).pdf`, and with only its fields filled in, `name (filled).pdf`. | Yes |
 | Image | **Save** writes `name (signed).png` (or .jpg/.webp to match the original) at the picture's full size. SVG drawings are saved as PNG at twice the size shown. | Yes |
-| Slides | No save of their own. Use Export PDF to keep a signed copy. | Yes |
+| Slides | **Save as PDF…** keeps what you added. They have no save of their own. | Yes |
 
 Saving never changes the original file. In a Word document or an image, text you add is saved as a picture, so it can't be edited as text afterwards. In a PDF it's real text.
 
 **Export PDF** (Ctrl+Shift+S, or **⋯**) saves the pages exactly as you see them, items included. For a PDF, Save is better: Export PDF prints the pages as pictures. Use it only for a PDF that is locked against changes, which Save can't write to.
 
-If you close Paperview or open another file with unsaved items, it asks first.
+If you close Paperview or open another file with unsaved items, it asks whether to save them first.

@@ -37,7 +37,7 @@ if (window.api.looking) {
   window.addEventListener('keydown', (e) => {
     const mod = e.ctrlKey || e.metaKey;
     if (window.api.isBeside) {
-      if (e.target.matches('input') || e.key === 'F3' || e.key === 'Escape' || (mod && !e.shiftKey && e.key.toLowerCase() === 'f')) return;
+      if (e.target.matches('input') || e.key === 'F3' || e.key === 'Escape' || (mod && !e.shiftKey && Languages.shortcutKey(e) === 'f')) return;
       // The rest is for the main page: another file, the sidebar, and so on.
       if ((mod && !['c', 'a', '=', '+', '-', '0', '1', 'Control'].includes(e.key)) || /^F\d+$/.test(e.key) || (e.altKey && e.key.startsWith('Arrow'))) {
         e.preventDefault();

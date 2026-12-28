@@ -7,7 +7,7 @@ const { createHash } = require('crypto');
 const fs = require('fs/promises');
 const path = require('path');
 const { EDIT_LIMIT, looksBinary } = require('../renderer/file-types.js');
-const { decode, encode, describe } = require('./text-file.js');
+const { decode, encode, describe, NAMES } = require('./text-file.js');
 const { Backups } = require('./backups.js');
 const { writeWhole } = require('../safe-write.js');
 
@@ -169,7 +169,7 @@ function setupEditor({ reaches, dropped }) {
       if (!bytes) {
         const { response } = await dialog.showMessageBox(win, {
           type: 'question', buttons: ['Save as UTF-8', 'Cancel'], cancelId: 1,
-          message: `${path.basename(p)} is in an older encoding (Windows-1252) that doesn't have some of the letters you typed.`,
+          message: `${path.basename(p)} is in an older encoding, ${NAMES[file.format.encoding]}, that doesn't have some of the letters you typed.`,
           detail: 'UTF-8 has them all, and nearly every program reads it.',
         });
         if (response !== 0) return { error: 'Not saved.' };

@@ -20,7 +20,7 @@ const PAGES_LOCKED = 'This PDF is locked against changes, so its pages can\'t be
 const THUMB = { width: 150, height: 200 };
 
 // Something was done to the open file that a Save would keep.
-const notSaved = () => state.stamps.length > 0 || pagesChanged() || fieldsChanged();
+const notSaved = () => (state.stamps.length > 0 && !state.exported) || pagesChanged() || fieldsChanged();
 const saveFirst = () => toast(pagesChanged() ? 'Save or undo the changes to the pages first.'
   : state.stamps.length ? 'Save or remove the items on the open file first.' : 'Save or undo what you filled in first.', 4000);
 const ownPages = () => pageTools.files[0]?.count || 0;
@@ -61,8 +61,8 @@ function endPages() {
   viewer.inert = browsing();
 }
 
-function closePages() {
-  if (!confirmDiscard()) return;
+async function closePages() {
+  if ((notSaved() && !(await confirmDiscard()))) return;
   endPages();
   updateTools();
   drawComments();
@@ -380,16 +380,16 @@ async function writePages(order, what, more) {
   }
 }
 
-async function savePages() {
+async function savePages({ leaving } = {}) {
   if (!pagesChanged() && !state.rotation) return toast('Nothing to save yet. Move, turn, add or delete a page first.');
   const { path } = state;
   const target = await writePages(pageTools.order, 'edited');
   if (!target) return;
   if (state.path === path) {
     endPages();
-    await openPath(target, false, 0);  // the turn is saved in the file now
+    if (!leaving) await openPath(target, false, 0);  // the turn is saved in the file now
   }
-  toast('Saved ' + baseName(target));
+  saySaved(target);
 }
 
 // The picked pages as a PDF of their own, without the files attached to the whole. Nothing changes here.
@@ -398,7 +398,7 @@ async function extractPages() {
   const at = order.map((_p, i) => i).filter((i) => picked.has(order[i]));
   const [a, b] = [at[0] + 1, at.at(-1) + 1];
   const target = await writePages(at.map((i) => order[i]), a === b ? `page ${a}` : b - a === at.length - 1 ? `pages ${a}-${b}` : 'pages', { attachments: false });
-  if (target) toast('Saved ' + baseName(target));
+  if (target) saySaved(target);
 }
 
 // Keys in the Pages view. Returns true when it used the key, or when the key acts on the

@@ -55,6 +55,22 @@ function headingRows({ firstRow, firstCol, rows, kinds }, look) {
 
 // ---------- formulas without results, and conditions ----------
 
+// A format can name a language, as [$-ar-SA] does. The library takes that for a currency, and puts a dollar sign there.
+// It can also ask for dates in the Islamic calendar, which it works out wrong.
+const ISLAMIC = new Intl.DateTimeFormat('en-u-ca-islamic-umalqura-nu-latn', { day: 'numeric', month: 'numeric', year: 'numeric', timeZone: 'UTC' });
+function shownAs(cell) {
+  const z = XLSX.SSF.get_table()[cell.z] || cell.z;
+  if (typeof z !== 'string' || !/\[\$-|^b2/i.test(z)) return XLSX.utils.format_cell(cell);
+  const plain = z.replace(/\[\$-[^\]]*\]/g, '') || 'General';
+  if (['n', 'd'].includes(cell.t) && /^b2|\[\$-(?:[0-9a-f]{0,2})?(?:06|17)[0-9a-f]{4}\]/i.test(z) && XLSX.SSF.is_date(plain)) {
+    const [y, m, d] = XLSX.utils.format_cell({ t: cell.t, v: cell.v, z: 'yyyy-mm-dd' }).split('-').map(Number), is = Object.fromEntries(ISLAMIC.formatToParts(Date.UTC(y, m - 1, d)).map((p) => [p.type, p.value]));
+    const two = (n, all) => (all.length > 1 ? n.padStart(2, '0') : n);
+    // Its months have other names, so they go as numbers.
+    return plain.replace(/;.*/, '').replace(/^b2/i, '').replace(/\\(.)|"([^"]*)"/g, '$1$2').replace(/y+|m+|d+/gi, (t) => (/y/i.test(t) ? (t.length < 3 ? is.year.slice(-2) : is.year) : /m/i.test(t) ? two(is.month, t) : two(is.day, t)));
+  }
+  return XLSX.utils.format_cell({ t: cell.t, v: cell.v, z: plain });
+}
+
 const isDone = (v) => !(v instanceof Error);
 async function solve(name, look) {
   const trees = new Map();
@@ -144,7 +160,7 @@ async function sheet(i) {
     const text = [], kind = [], num = [];
     for (let c = s.c; c <= e.c; c++) {
       const cell = ws['!data'][r]?.[c];
-      text.push(cell ? XLSX.utils.format_cell(cell) : '');
+      text.push(cell ? shownAs(cell) : '');
       kind.push(cell?.t === 'n' || cell?.t === 'd' ? 'num' : cell?.t === 'e' ? 'err' : '');
       num.push(cell?.t === 'n' && !XLSX.SSF.is_date(cell.z || 'General') ? cell.v : null);
       if (cell?.f && worked < 50000) { formulas[r + ',' + c] = cell.f; worked++; }
@@ -157,7 +173,7 @@ async function sheet(i) {
     if (r < s.r || r > lastRow || c < s.c || c > e.c) continue;
     const failed = result instanceof Error, formula = ws['!data'][r]?.[c]?.f || written, format = look.lookAt(r, c).format || 0;
     rows[r - s.r][c - s.c] = failed ? (isFault(result) ? result.message : '=' + (formula.length > 40 ? formula.slice(0, 40) + '…' : formula))
-      : typeof result === 'number' ? XLSX.utils.format_cell({ t: 'n', v: result, z: format })
+      : typeof result === 'number' ? shownAs({ t: 'n', v: result, z: format })
       : typeof result === 'boolean' ? String(result).toUpperCase() : result;
     kinds[r - s.r][c - s.c] = failed && isFault(result) ? 'err' : typeof result === 'number' ? 'num' : '';
     if (typeof result === 'number' && !XLSX.SSF.is_date(XLSX.SSF.get_table()[format] || String(format))) nums[r - s.r][c - s.c] = result;

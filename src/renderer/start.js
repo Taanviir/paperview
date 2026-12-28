@@ -114,7 +114,7 @@ document.addEventListener('keydown', (e) => {
   const mod = e.ctrlKey || e.metaKey;
   if (document.querySelector('dialog[open]')) return;
   if (onPresentKey(e) || onSheetKey(e)) return;
-  const k = e.key.toLowerCase();
+  const k = Languages.shortcutKey(e);
   if (mod && !e.shiftKey && !e.altKey && k === 'z' && (undoItems(el) || undoField(el))) return e.preventDefault();
   if (mod && !e.altKey && k === (e.shiftKey ? 'z' : 'y') && redoChange(el)) return e.preventDefault();
   // Moving files, from the list or the cards.
@@ -163,7 +163,7 @@ document.addEventListener('keydown', (e) => {
   else if (mod && e.key === '1') { e.preventDefault(); webShown() ? zoomWeb(1) : zoomTo(1); }
   else if (mod && e.shiftKey && k === 'v') { e.preventDefault(); toggleCode(); }
   else if (mod && k === 's') { e.preventDefault(); e.shiftKey ? exportPdf() : save(); }
-  else if (mod && e.key === ',') { e.preventDefault(); showSettings(); }
+  else if (mod && k === ',') { e.preventDefault(); showSettings(); }
   else if (mod && k === 'e') {
     e.preventDefault();
     if (e.shiftKey) state.path && fileAction('show', state.path);
@@ -171,8 +171,8 @@ document.addEventListener('keydown', (e) => {
     else if (state.kind === 'pdf') togglePdfEdit();
     else if (state.path) toast('Only PDFs and text can be edited. Ctrl+Shift+S exports a PDF.');
   }
-  else if (mod && (e.key === '=' || e.key === '+')) { e.preventDefault(); zoomBy(0.1); }
-  else if (mod && e.key === '-') { e.preventDefault(); zoomBy(-0.1); }
+  else if (mod && (k === '=' || k === '+')) { e.preventDefault(); zoomBy(0.1); }
+  else if (mod && k === '-') { e.preventDefault(); zoomBy(-0.1); }
   else if (mod && e.key === '0') { e.preventDefault(); editActive() ? window.api.editDo('zoom', 0) : webShown() ? zoomWeb(1) : fit(); }
   else if (e.key === 'Escape' && state.selected) select(null);
   else if (e.key === 'Escape' && marking()) { e.preventDefault(); showMarkBar(false); }
@@ -205,6 +205,10 @@ document.addEventListener('click', (e) => {
   else if (/^(https?|mailto):/i.test(a.href)) window.open(a.href);
 });
 
+window.api.onSaveAndClose?.(async () => {
+  await save({ leaving: true });
+  if (!notSaved()) window.close();
+});
 window.addEventListener('beforeunload', (e) => {
   saveSession();
   if (notSaved() && !updating) e.preventDefault();

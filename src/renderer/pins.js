@@ -136,7 +136,7 @@ function endAlone() {
 }
 async function leaveAlone() {
   const { from } = alone;
-  if (!from || !confirmDiscard()) return;
+  if (!from || (notSaved() && !(await confirmDiscard()))) return;
   if (from.session) await restoreSession();
   else if (from.folder) showFolder(from.folder);
   else if (await openPath(from.path) === undefined) return;

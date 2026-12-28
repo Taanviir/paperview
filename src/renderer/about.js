@@ -16,7 +16,7 @@ const UPDATE_SAYS = {
 };
 let updating = false;  // agreed to, with what isn't saved
 async function restart() {
-  if (!confirmDiscard()) return;
+  if ((notSaved() && !(await confirmDiscard()))) return;
   const was = update;
   showUpdate({ ...was, state: 'installing' });
   await new Promise((r) => setTimeout(r, 100));  // drawn before Windows' check of the installer holds everything up
