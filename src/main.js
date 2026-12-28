@@ -44,6 +44,7 @@ const { setupUpdates, installed } = require('./updates.js');
 const { setupPicker, createView, showPicker } = require('./picker/main.js');
 const { setupEditor, attachEditor, settleAll, setEditorAside } = require('./editor/main.js');
 require('./voice/main.js');
+require('./typeset.js');
 const { setupInside, isInside, leadsInside, holdsCopies } = require('./inside/main.js');
 const { setupMedia } = require('./media.js');
 const { setupWeb, attachWeb, webPdf, closeWeb } = require('./web/main.js');

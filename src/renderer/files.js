@@ -34,17 +34,22 @@ function updateTools() {
   $('tools').hidden = showing() === 'nothing' && !shows.list.length;
   // Beside another file or version, it's the comparison that's worked on.
   const single = !ownCompare();
-  $('btn-edit').hidden = !editable || !single || state.data.length > FileTypes.EDIT_LIMIT;
+  const isPdf = file && state.kind === 'pdf' && showing() === 'file' && !compare && !docEl.querySelector('.pv-cannot');
+  if (!isPdf) endPdfEdit();
+  $('btn-edit').hidden = !isPdf && (!editable || !single || state.data.length > FileTypes.EDIT_LIMIT);
   $('btn-diff').hidden = !file || kindOfChange(state.path) !== 'edited' || state.kind === 'media';
+  state.view?.form?.allow(showing() === 'file');
   $('btn-save').hidden = !can.save || !(notSaved() || state.rotation);
   $('btn-save').title = `${can.save} (Ctrl+S)`;
   $('btn-edit-save').hidden = !(file && editActive() && edit.files.get(state.path).dirty);
   const paging = showing() === 'pages';
   $('more-file').hidden = !file || paging;
   $('btn-pages').hidden = state.kind !== 'pdf' || showing() !== 'file';
-  $('btn-mark').hidden = !can.sign || Boolean(compare) || paging;
+  // A PDF's own tools hold these.
+  const signs = can.sign && !compare && !paging;
+  $('btn-mark').hidden = !signs || state.kind === 'pdf';
   $('btn-note').hidden = state.kind !== 'pdf';
-  if ($('btn-mark').hidden) showMarkBar(false);
+  if (!signs) showMarkBar(false);
   $('btn-comments-pdf').hidden = state.kind !== 'pdf' || remarks.items.every((i) => i.lost);
   drawPanel();
   drawTheBar();
@@ -176,7 +181,7 @@ viewer.addEventListener('contextmenu', (e) => {
   showActs([
     [
       range && { label: 'Copy', key: 'Ctrl+C', run: () => { again(); document.execCommand('copy'); } },
-      range && at === 'file' && state.kind === 'pdf' && { label: 'Highlight', run: () => { again(); addHighlight(); } },
+      range && at === 'file' && state.kind === 'pdf' && { label: 'Highlight', run: () => { again(); addMark(); } },
       range && canRead() && { label: 'Read aloud', key: 'Ctrl+Shift+U', run: () => { again(); readAloud(); } },
       /^(https?|mailto):/i.test(link || '') && { label: 'Copy link', run: () => window.api.copyLink(link) },
     ].filter(Boolean),

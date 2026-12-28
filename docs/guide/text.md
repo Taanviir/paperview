@@ -12,7 +12,7 @@ Markdown files show formatted:
 
 ## Editing text, code and Markdown
 
-**Edit** (Ctrl+E) turns a text file into an editor. **Save** (Ctrl+S) writes it, and **Done** (Ctrl+E again) goes back to reading. It works on code, JSON, logs, settings, .txt, .md and .html files up to 2 MB. Word documents, slides, sheets and PDFs can't be edited.
+**Edit** (Ctrl+E) turns a text file into an editor. **Save** (Ctrl+S) writes it, and **Done** (Ctrl+E again) goes back to reading. It works on code, JSON, logs, settings, .txt, .md and .html files up to 2 MB. PDFs have [an editor of their own](signing.md#editing-a-pdf). Word documents, slides and sheets can't be edited.
 
 - A dot beside a file's name, in the top bar and the sidebar, means it has changes you haven't saved. You can open other files meanwhile: each keeps its changes, its undo history and its place. Ctrl+O lists unsaved files first. Closing the file or Paperview asks first.
 - Unsaved changes are copied to Paperview's own folder as you type. After a crash or a power cut, the files open again with your changes in them. If a file can't be opened any more, Paperview asks whether to save your changes as a copy or delete them.

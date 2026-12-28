@@ -2,25 +2,60 @@
 
 ## Adding a signature
 
-Press **Mark up** in the bar over the file, then **Signature** in the bar at the bottom. Draw with the mouse or a pen, or press **Use a picture…** to use a scan of your signature. Press **Add signature** and it lands in the middle of the page you're looking at. Drag it into position and drag the blue corner to resize it.
+In a PDF press **Edit** in the bar over the file, then **Sign**. In a Word file or a picture press **Mark up**, then **Signature** in the bar at the bottom. Draw with the mouse or a pen, or press **Use a picture…** to use a scan of your signature. Press **Add signature** and it lands in the middle of the page you're looking at. Drag it into position and drag the blue corner to resize it.
 
 "Save for next time" keeps it on this computer. Saved signatures show at the top the next time you press Signature; click one to place it as it was saved. Up to eight are kept, so initials and a company stamp can sit next to your signature. Hover one and press × to forget it.
 
-**Date**, in the same bar, adds today's as text, written out in full.
+The date, in the same bar, adds today's as text, written out in full.
 
 **On every page**, in the bar that appears while an item is selected, puts a copy at the same spot on every other page. That's useful for initials on each page of a contract.
 
-## Adding text
+## Editing a PDF
 
-Press **Mark up** in the bar over the file, then **Text**, and type. Drag the text into position. Double-click it to edit it again. While it's selected, a second bar at the bottom sets the size and colour.
+Press **Edit** (Ctrl+E) on an open PDF. Its tools take the place of the others, a bar at the bottom sets how things look, and **Done** or Esc goes back to reading.
+
+- **Change text**: with **Text** picked, point at the page and a frame shows what a click would change: a line or a paragraph. Click it and type. It keeps its font, size and colour, or gets those you pick in the bar.
+- **Add text**: click an empty spot and type, in any language. Arabic, Urdu and Hebrew run from right to left by themselves. The bar has the font, size, bold, italic, alignment and colour; the next text starts with the same. Drag the text to move it, and double-click it to change it again. Drag the handle on its side to make its lines shorter.
+- **White out**: drag over a part of the page to cover it. The text under it is also taken out of the saved copy, both the PDF's own and any you added before. A picture under it is only covered, and so stays in the file: don't rely on this to hide something in a scan. Form fields, notes and links under it stay too.
+- **Sign**, **Picture**, the date and a note go in the middle of the page. Drag them into place.
+- **Highlight, underline, strike out**: pick one, then select text.
+- **Draw, line, arrow, box, circle**: drag on the page. The bar has the colour and the thickness, and for a box or circle also the fill. Switch **Outline** off for one without a border.
+- **Write on a box**: click inside a selected box, circle or white-out and type. That's how to change text in a scan: cover it, then write on top.
+- **Link**: drag over what should be a link, and type a web address, an email address or a page number.
+- **Form field**: drag where it should be, then pick the kind: a line of text, several lines, a tick box or a list to pick from.
+- **Find and replace** (Ctrl+H) changes a word everywhere in the PDF, in the font it was in.
+
+**Undo** (Ctrl+Z) takes back one change at a time, and **Redo** (Ctrl+Y or Ctrl+Shift+Z) makes it again. Delete removes the selected item, and the arrow keys nudge it. **Save** writes `name (edited).pdf`; the original stays as it is. What you typed is real text in it, which can be searched and copied.
+
+Some limits come from how PDFs are made:
+
+- Text that gets longer doesn't push what's below it down, and never moves on to the next page.
+- A line with a word in bold or italics gets one look when you change it.
+- Many PDFs hold only the letters they use. When one you type is missing, the text is shown in the nearest font on your computer.
+- The text in a scan is part of the picture, so it can't be changed. Cover it and write on top.
+- A PDF that is locked against changes can't be edited, but **Edit** still lets you sign it and add text, for **Export PDF**. A digital signature in the PDF no longer counts in the copy.
+
+## Adding text to other files
+
+Press **Mark up** in the bar over the file, then **Text**, and type. Drag the text into position. Double-click it to edit it again. While it's selected, a bar at the bottom sets how it looks.
 
 Click an item to select it, and press Delete or the × on it to remove it.
 
 ## Highlights and notes (PDF)
 
-Select text in a PDF and press **Highlight** beside the selection. **Note**, under **Mark up**, adds a sticky note to the page you're looking at; drag it into place. With a highlight or note selected, type its note in the bar that appears. Delete removes it.
+Select text in a PDF and press **Highlight**, **Underline** or **Strike out** beside the selection. The note under **Edit** adds a sticky note to the page you're looking at; drag it into place. With a highlight or note selected, type its note in the bar that appears. Delete removes it.
 
-Save PDF writes them into the PDF as standard highlights and notes, so Edge, Acrobat and other readers show them too. Notes already in a PDF show when you rest the pointer on them.
+**Save** writes them into the PDF as standard highlights and notes, so Edge, Acrobat and other readers show them too. Notes already in a PDF show when you rest the pointer on them.
+
+## Filling in forms (PDF)
+
+Fields that a PDF has for filling in are tinted blue. Click one and type, tick or pick; Tab goes to the next. Ctrl+Z takes back the last change, one field at a time once you've left it, and Ctrl+Y makes it again. A field that is on several pages is filled in on all of them.
+
+**Save** writes `name (filled).pdf`, and the original stays as it is. The fields stay fields, so you or others can change them later, in other programs too. You can also sign and fill in a form at once; the copy is then `name (signed).pdf`. Export PDF and Print put what you filled in on the page.
+
+Letters that the form's own font doesn't have, such as Arabic or Chinese in many forms, are saved with a picture of them, so that every program shows them. In a PDF that is locked but may be filled in, that picture can't be added, and some programs show those fields empty.
+
+Paperview doesn't run a form's scripts, so totals aren't added up and dates aren't checked. Buttons do nothing. New fields are made by [editing the PDF](#editing-a-pdf). If a PDF is locked against filling in, its fields only show what they hold.
 
 ## Moving, turning, adding and deleting pages (PDF)
 
@@ -42,11 +77,11 @@ Added pages bring their links and form fields, but not their PDF's bookmarks. If
 | File type | Save | Export PDF |
 | --- | --- | --- |
 | Word document | **Save** writes `name (signed).docx`. The items go in as pictures that float over the page, so they stay put when the file is opened in Word. | Yes |
-| PDF | **Save** writes `name (signed).pdf`: the original PDF with the items drawn on, so its text stays selectable and searchable. With its pages edited, it writes `name (edited).pdf`. | Yes |
+| PDF | **Save** writes `name (edited).pdf`: the original PDF with your changes in it, so its text stays selectable and searchable. With only a signature added it's `name (signed).pdf`, and with only its fields filled in, `name (filled).pdf`. | Yes |
 | Image | **Save** writes `name (signed).png` (or .jpg/.webp to match the original) at the picture's full size. SVG drawings are saved as PNG at twice the size shown. | Yes |
 | Slides | No save of their own. Use Export PDF to keep a signed copy. | Yes |
 
-Saving never changes the original file. Text you add is saved as a picture, so it can't be edited as text in Word afterwards.
+Saving never changes the original file. In a Word document or an image, text you add is saved as a picture, so it can't be edited as text afterwards. In a PDF it's real text.
 
 **Export PDF** (Ctrl+Shift+S, or **⋯**) saves the pages exactly as you see them, items included. For a PDF, Save is better: Export PDF prints the pages as pictures. Use it only for a PDF that is locked against changes, which Save can't write to.
 

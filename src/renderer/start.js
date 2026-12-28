@@ -117,6 +117,8 @@ document.addEventListener('keydown', (e) => {
   if (document.querySelector('dialog[open]')) return;
   if (onPresentKey(e) || onSheetKey(e)) return;
   const k = e.key.toLowerCase();
+  if (mod && !e.shiftKey && !e.altKey && k === 'z' && (undoItems(el) || undoField(el))) return e.preventDefault();
+  if (mod && !e.altKey && k === (e.shiftKey ? 'z' : 'y') && redoChange(el)) return e.preventDefault();
   // Moving files, from the list or the cards.
   if (mod && !e.shiftKey && !e.altKey && !editing) {
     const listed = $('doc-list').contains(el);
@@ -126,6 +128,7 @@ document.addEventListener('keydown', (e) => {
   }
   if (browsing() && !(editing && mod && 'xvcza'.includes(k)) && onBrowseKey(e, mod, k)) return;
   if (!editing && onPagesKey(e, mod, k)) return;
+  if (onPdfEditKey(e, mod, k)) return;
   if (mod && e.shiftKey && k === 'n') { e.preventDefault(); askNewFolder(); }
   else if (mod && e.shiftKey && k === 'o') { e.preventDefault(); listThisFolder(); }
   else if (mod && k === 'o') { e.preventDefault(); search(); }
@@ -169,7 +172,8 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     if (e.shiftKey) state.path && fileAction('show', state.path);
     else if (editActive() || canEdit()) toggleEdit();
-    else if (state.path) toast('Only text can be edited. Ctrl+Shift+S exports a PDF.');
+    else if (state.kind === 'pdf') togglePdfEdit();
+    else if (state.path) toast('Only PDFs and text can be edited. Ctrl+Shift+S exports a PDF.');
   }
   else if (mod && (e.key === '=' || e.key === '+')) { e.preventDefault(); zoomBy(0.1); }
   else if (mod && e.key === '-') { e.preventDefault(); zoomBy(-0.1); }

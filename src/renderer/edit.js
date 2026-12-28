@@ -100,7 +100,7 @@ function syncEditor() {
   $('editor-slot').hidden = !on;
   $('btn-edit').firstElementChild.innerHTML = icon(on ? 'check' : 'edit');
   $('btn-edit').lastElementChild.textContent = on ? 'Done' : 'Edit';
-  $('btn-edit').title = on ? 'Back to reading (Ctrl+E)' : 'Edit this file (Ctrl+E)';
+  $('btn-edit').title = on ? 'Back to reading (Ctrl+E)' : state.kind === 'pdf' ? 'Change its text, sign it, or add to it (Ctrl+E)' : 'Edit this file (Ctrl+E)';
   updateTools();
   placeEditor();
   syncWeb(Boolean(covered));
@@ -170,5 +170,5 @@ window.api.onEditScroll((path, at) => {
   if (path === state.path && document.body.classList.contains('previewing')) viewer.scrollTop = at * (viewer.scrollHeight - viewer.clientHeight);
 });
 
-$('btn-edit').onclick = toggleEdit;
+$('btn-edit').onclick = () => (state.kind === 'pdf' ? togglePdfEdit() : toggleEdit());
 $('btn-edit-save').onclick = () => window.api.editDo('save');

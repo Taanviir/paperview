@@ -102,7 +102,7 @@ function worksNow() {
   add('present', can.sign);
   add('print', can.print);
   add('aloud', canRead());
-  add('edit', canEdit());
+  add('edit', canEdit() || state.kind === 'pdf');
   add('compare', !['media', 'archive'].includes(state.kind));
   add('changes', changesHere());
   add('paging', at === 'pages');

@@ -68,7 +68,7 @@ One file is open at a time, or [two side by side](versions.md#two-files-side-by-
 
 The panel in the middle of the top bar says what's open: a file, or the folder you're [browsing](folders.md#browsing-folders). Click it to find another file, right-click it for the file's menu, and point at it for the whole path. Before the name is the folder it's in, unless the sidebar shows that. Click it to go there.
 
-The bar under it has the tools for what's open. On the left is what you can do with it, such as **Edit** for text and code. In the middle are the page number, which you click to go to a page, and the zoom: click the percentage to fit the window or go back to actual size. On the right, **Save** appears once there's something to save, and **⋯** has everything else. In a narrow window some of these move away to make room.
+The bar under it has the tools for what's open. On the left is what you can do with it, such as **Edit** for PDFs, text and code. In the middle are the page number, which you click to go to a page, and the zoom: click the percentage to fit the window or go back to actual size. On the right, **Save** appears once there's something to save, and **⋯** has everything else. In a narrow window some of these move away to make room.
 
 ## Files in WSL
 

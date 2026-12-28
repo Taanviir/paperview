@@ -13,7 +13,7 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   if (!path || !confirmDiscard()) return;
   let kind = kindOf(path);
   const seq = ++openSeq;
-  const discarded = new Set(state.stamps), edits = pageTools.undo.length;
+  const discarded = new Set(state.stamps), edits = pageTools.undo.length, filled = fieldsChanged();
   const change = kindOfChange(path), diff = change === 'deleted' || wantsDiff(path);
   let bytes, ready;
   try {
@@ -57,7 +57,7 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
       view = { broken: true };
     }
   }
-  const placedMeanwhile = state.stamps.some((s) => !discarded.has(s)) || pageTools.undo.length > edits;
+  const placedMeanwhile = state.stamps.some((s) => !discarded.has(s)) || pageTools.undo.length > edits || (!filled && fieldsChanged());
   if (seq !== openSeq || (placedMeanwhile && !confirmDiscard())) {
     stage.remove();
     cleanup?.();
@@ -85,7 +85,7 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   state.kind = kind;
   state.rotation = rotation;
   state.data = bytes;
-  state.stamps = [];
+  clearItems();
   state.selected = null;
   $('text-bar').hidden = true;
   if (!reload) showMarkBar(false);
@@ -141,7 +141,8 @@ function closeFile() {
   stopReading();
   openSeq++;
   state.cleanup?.();
-  Object.assign(state, { path: null, kind: null, cleanup: null, view: null, data: null, rotation: 0, stamps: [], selected: null });
+  clearItems();
+  Object.assign(state, { path: null, kind: null, cleanup: null, view: null, data: null, rotation: 0, selected: null });
   closeFind();
   window.api.watchFile(null);
   docEl.replaceChildren();
