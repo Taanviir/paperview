@@ -25,8 +25,9 @@ process.exitCode = 1;
     fs.writeFileSync(at('pi/extensions'), 'in the way');
     const old = { on: true, places: [claude, pi], version: '1.0.0', exe: process.execPath, setup: 'before' };
     fs.writeFileSync(at('data/agents/settings.json'), JSON.stringify(old));
+    let opens = 0;
     const { setupAgents, attachAgents } = require('../src/agents/main.js');
-    setupAgents({ grantFile() {}, pressed: () => true, ask: async () => true, noteAs() {} });
+    setupAgents({ grantFile() {}, pressed: () => true, openWindow: () => { opens++; attachAgents(win); setImmediate(() => win.webContents.emit('did-finish-load')); } });
     await until(() => read('settings.json').setup !== 'before');
     assert.deepStrictEqual(read('settings.json').places, [claude, pi]);
 
@@ -42,10 +43,19 @@ process.exitCode = 1;
     const file = at('work', 'a.md'), kept = () => (fs.existsSync(at('data/agents/comments.json')) ? read('comments.json') : []);
     fs.writeFileSync(file, 'one');
 
-    // With no window to show a file in, its comment goes too.
-    assert.match((await answer(call('show_file', { path: file, comment: 'Look' }))).error, /no window/);
-    assert.deepStrictEqual(kept(), []);
-    attachAgents(win);
+    // Only for showing something is a window opened. There, it isn't offered but shown, though it has the keyboard.
+    assert.match((await answer(call('whats_open', {}))).error, /no window/);
+    win.isFocused = () => true;
+    const first = call('show_file', { path: file }), shown = await until(() => sent.at(-1)?.[0] === 'agent-asks').then(() => sent.pop());
+    assert.deepStrictEqual([opens, shown[2].ask], [1, false]);
+    await ask('agent-answer', shown[1], true);
+    await answer(first);
+    // Nor in one that was only just started for it.
+    say({ id: ++id, tool: 'show_file', started: true, args: { path: file } });
+    const fresh = await until(() => sent.at(-1)?.[0] === 'agent-asks').then(() => sent.pop());
+    assert.strictEqual(fresh[2].ask, false);
+    await ask('agent-answer', fresh[1], true);
+    win.isFocused = () => false;
 
     // What the page is asked, once it is.
     const asked = async () => { await until(() => sent.at(-1)?.[0] === 'agent-asks'); return sent.pop()[1]; };

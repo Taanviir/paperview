@@ -360,7 +360,7 @@ if (!app.requestSingleInstanceLock()) {
     loadShown();
     prepare(session.defaultSession, reaches);
     history.setupHistory({ mustAllow: must(isTheirs), pressed, pinned, ask, tell: (text) => win?.webContents.send('problem', text) });
-    setupAgents({ grantFile: grantShown, pressed });
+    setupAgents({ grantFile: grantShown, pressed, openWindow: () => openWindow([]) });
     const { contents } = setupInside({ mustAllow, pressed });
     setupLook({
       prepare, contents, pressed, openLink, read: readShown, isOpen: () => Boolean(win), background,

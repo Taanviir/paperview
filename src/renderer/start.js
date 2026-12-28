@@ -259,5 +259,5 @@ async function start() {
   return '';
 }
 window.api.getPins().then((list) => { pins.list = list; renderList(); });
-if (!window.api.looking) start().then(recoverEdits);
+const starting = window.api.looking ? null : start().then(recoverEdits);
 window.api.onProblem((text) => toast(text || 'Something went wrong. If Paperview acts up, close it and open it again.', 7000));
