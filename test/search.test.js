@@ -39,6 +39,16 @@ const { search, textOf, matches, kept, forgetAll } = require('../src/search.js')
   assert.deepStrictEqual(m, [{ line: 2, before: 'Patch the ', match: 'FortiGate', after: ' boxes' }]);
 
   assert.deepStrictEqual(matches('aXb a.b\r\nA.B a.b\r\n\r\na.b\r\na.b', 'a.b').map((l) => [l.line, l.match, l.after]), [[1, 'a.b', ''], [2, 'A.B', ' a.b'], [4, 'a.b', '']], 'one for each line, three at most');
+  // Files made to keep it busy: one that never ends a tag, and one that unpacks to far more than it is.
+  for (const [name, xml] of [['tags.docx', '<w:t '.repeat(4e5) + '<'.repeat(4e5)], ['bomb.docx', Buffer.alloc(210 * 1024 * 1024, 32)]]) {
+    const zip = new JSZip(), file = path.join(os.tmpdir(), 'paperview-' + name);
+    zip.file('word/document.xml', xml);
+    fs.writeFileSync(file, await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }));
+    const from = Date.now();
+    assert.strictEqual(await textOf(file).then(() => 'read', () => 'left'), name.startsWith('tags') ? 'read' : 'left');
+    assert(Date.now() - from < 3000, `${name} took ${Date.now() - from} ms`);
+    fs.unlinkSync(file);
+  }
   const files = fs.readdirSync(dir).sort().map((n) => path.join(dir, n));
   const hits = await search(files, 'forti');
   assert.deepStrictEqual(hits.map((h) => path.basename(h.path)), ['app.ts', 'notes.md', 'report.docx'], 'code too, but not a program');
