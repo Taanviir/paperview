@@ -57,6 +57,8 @@ function placeFor(name) {
 // Windows marks what came from the internet, and Word opens that carefully. The mark goes along.
 const markOf = (p) => fs.promises.readFile(p + ':Zone.Identifier', 'utf8').catch(() => '');
 const mark = (p, text) => (text && process.platform === 'win32' ? fs.promises.writeFile(p + ':Zone.Identifier', text).catch(() => {}) : null);
+// Another program that opens the copy can't save over it, as it goes.
+const onlyToRead = (p) => fs.promises.chmod(p, 0o444);
 const INTERNET = '[ZoneTransfer]\r\nZoneId=3\r\n';
 
 const clear = () => fs.rmSync(root(), { recursive: true, force: true, maxRetries: 3 });
@@ -84,6 +86,7 @@ function setupInside({ mustAllow, pressed }) {
     const to = placeFor(entry.name);
     await takeOut(p, entry, to);
     await mark(to, await markOf(p));
+    await onlyToRead(to);
     return to;
   });
   ipcMain.handle('mail-open', async (_e, name, bytes) => {
@@ -91,6 +94,7 @@ function setupInside({ mustAllow, pressed }) {
     const to = placeFor(name);
     await fs.promises.writeFile(to, Buffer.from(bytes), { flag: 'wx' });
     await mark(to, INTERNET);
+    await onlyToRead(to);
     return to;
   });
   return { contents };

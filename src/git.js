@@ -42,6 +42,33 @@ const OFF = {
 // settings can name files anywhere, so one that leads to a share is left alone, unless it's on that share itself.
 const SHARE = /^(?::\(optional\))?[\\/]{2}[^\\/]+[\\/]+[^\\/]+/;
 const shareOf = (p) => SHARE.exec(p)?.[0].replace(/^:\(optional\)/, '').replace(/[\\/]+/g, '/').toLowerCase();
+
+// The paths in a repository's list of files, which can hold any, also ones that lead out of it.
+function* listed(b, hash) {
+  if (b.toString('latin1', 0, 4) !== 'DIRC') return;
+  const version = b.readUInt32BE(4);
+  let name = Buffer.alloc(0);
+  for (let n = b.readUInt32BE(8), at = 12; n > 0; n--) {
+    const from = at;
+    at += 40 + hash;
+    at += b.readUInt16BE(at) & 0x4000 ? 4 : 2;
+    let cut = name.length;
+    if (version === 4) {
+      // Only what differs from the end of the one before.
+      let c = b[at++], less = c & 127;
+      while (c & 128) { c = b[at++]; less = ((less + 1) << 7) + (c & 127); }
+      cut -= less;
+    } else cut = 0;
+    const end = b.indexOf(0, at);
+    if (end < 0 || cut < 0) return;
+    name = Buffer.concat([name.subarray(0, cut), b.subarray(at, end)]);
+    yield name.toString();
+    at = version === 4 ? end + 1 : from + ((end - from + 8) & ~7);
+  }
+}
+
+const MOST_FOLDERS = 60000;
+// Resolves with true if it does, false if not, and 'unknown' if there are too many folders to say.
 async function leadsToShare(root) {
   const own = shareOf(root), seen = new Set();
   const read = (p) => fs.readFile(p, 'utf8').catch(() => '');
@@ -75,7 +102,34 @@ async function leadsToShare(root) {
   const mine = link ? path.resolve(root, link) : top, common = (await read(path.join(mine, 'commondir'))).trim();
   if (common && away(common)) return true;
   const dir = path.resolve(mine, common);
-  return await config(path.join(mine, 'config.worktree')) || await config(path.join(dir, 'config')) || objects(path.join(dir, 'objects'));
+  if (await config(path.join(mine, 'config.worktree')) || await config(path.join(dir, 'config')) || await objects(path.join(dir, 'objects'))) return true;
+  const hash = /objectformat\s*=\s*"?sha256/i.test(await read(path.join(dir, 'config'))) ? 32 : 20;
+  for (const name of await fs.readdir(mine).catch(() => [])) {
+    if (!/^(index|sharedindex\..+)$/i.test(name)) continue;
+    try {
+      for (const p of listed(await fs.readFile(path.join(mine, name)), hash)) if (away(p)) return true;
+    } catch (e) { if (!(e instanceof RangeError)) throw e; }  // cut short, which Git won't read either
+  }
+  // Git looks into a repository inside this one too, to see that it's one.
+  let folders = [root], count = 0;
+  while (folders.length) {
+    if ((count += folders.length) > MOST_FOLDERS) return 'unknown';
+    const next = [];
+    for (let i = 0; i < folders.length; i += 32) {
+      const found = await Promise.all(folders.slice(i, i + 32).map(async (at) => {
+        for (const e of await fs.readdir(at, { withFileTypes: true }).catch(() => [])) {
+          if (e.name.toLowerCase() !== '.git') { if (e.isDirectory()) next.push(path.join(at, e.name)); continue; }
+          if (at === root) continue;
+          const to = e.isDirectory() ? '' : /^gitdir: (.*)/.exec(await read(path.join(at, e.name)))?.[1].trim() || '';
+          if (away(to) || away((await read(path.join(path.resolve(at, to || e.name), 'commondir'))).trim())) return true;
+        }
+        return false;
+      }));
+      if (found.includes(true)) return true;
+    }
+    folders = next;
+  }
+  return false;
 }
 
 // Runs Git in a repository: the one inside WSL for a folder there, else the one on Windows.
@@ -91,7 +145,7 @@ async function git(root, args, settings = {}, input) {
   if (where) return runInWsl(where, 'git', args, { vars, input });
   if (process.platform === 'win32') {
     if (!leads.has(root)) leads.set(root, leadsToShare(root));
-    if (await leads.get(root)) throw new Error('This repository leads to another computer.');
+    if (await leads.get(root) === true) throw new Error('This repository leads to another computer.');
   }
   return plainGit(args, { vars, cwd: root, input });
 }
@@ -145,7 +199,10 @@ function readStatus(text) {
 
 async function changesIn(root) {
   leads.delete(root);
-  const status = await git(root, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all', '--ignore-submodules=all'], await ownFilters(root));
+  const filters = await ownFilters(root);
+  // Without looking for new files, Git goes into no folder that isn't in its list.
+  const all = await leads.get(root) !== 'unknown';
+  const status = await git(root, ['status', '--porcelain=v2', '--branch', '-z', `--untracked-files=${all ? 'all' : 'no'}`, '--ignore-submodules=all'], filters);
   const { branch, head, files } = readStatus(status.toString());
   const list = [...files].filter(([name]) => path.sep === '/' || !name.includes('\\'))
     .sort(([a], [b]) => (a < b ? -1 : 1))

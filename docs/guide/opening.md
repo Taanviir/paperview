@@ -47,7 +47,7 @@ A zip shows what's in it. Click a file to open it; nothing else is unpacked. Its
 
 An email (.eml, or .msg from Outlook) shows who wrote it, when, the message and what's attached. Pictures that would load from the internet are left out, since they tell the sender you read it. Outlook emails that hold only Outlook's own kind of text show without their fonts and colours, and an email attached to one is listed but can't be opened.
 
-A file opened from a zip or an email is a copy that goes when Paperview closes, so it can't be edited here. **Save** and **Export PDF** suggest your Downloads folder.
+A file opened from a zip or an email is a copy that goes when Paperview closes, so it can't be edited here. To open it in its usual app, Paperview first asks where to save it. **Save** and **Export PDF** suggest your Downloads folder.
 
 ## Quick look from File Explorer
 

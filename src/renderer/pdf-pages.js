@@ -70,9 +70,59 @@ const PdfPages = (() => {
   }
   // The same for a document about to be saved. pdf-lib writes fonts and pictures that were added only
   // then, so they come first, or what they need would go too.
-  async function dropUnused(lib, doc) {
+  async function dropUnused(lib, doc, gone = new Set()) {
+    if (gone.size) pruneForm(lib, doc, gone);
     await doc.flush();
-    sweep(lib, doc);
+    sweep(lib, doc, gone);
+  }
+
+  // Takes what's gone out of the form: a field goes with the last of its boxes, and with it what was filled in.
+  function pruneForm(lib, doc, gone) {
+    const { N, dictOf, listOf } = around(lib, doc), { context, catalog } = doc;
+    function pruneFields(holder, key, seen) {
+      const list = listOf(holder.get(N(key)));
+      const left = list.filter((ref) => {
+        const field = dictOf(ref);
+        if (gone.has(ref)) return false;
+        if (!field?.has(N('Kids')) || seen.has(field)) return true;
+        seen.add(field);
+        if (pruneFields(field, 'Kids', seen)) return true;
+        gone.add(ref);
+        return false;
+      });
+      if (left.length < list.length) holder.set(N(key), context.obj(left));
+      return left.length || !list.length;
+    }
+    const form = dictOf(catalog.get(N('AcroForm')));
+    if (!form) return;
+    pruneFields(form, 'Fields', new Set());
+    if (form.has(N('CO'))) form.set(N('CO'), context.obj(listOf(form.get(N('CO'))).filter((f) => !gone.has(f))));
+    form.delete(N('XFA'));  // a second copy of the whole form, filled in, which only a few readers use
+  }
+
+  // Takes the notes, links and form fields that reach into spots off a page. index: the page, from 0. spots: each the
+  // four corners of an area, in the PDF's points. gone: the refs of what goes, for dropUnused.
+  function eraseNotes(lib, doc, index, spots, gone) {
+    const { N, look, dictOf, listOf } = around(lib, doc), { node } = doc.getPage(index);
+    const boxOf = (xs, ys) => [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+    const areas = spots.map((s) => boxOf(s.map((p) => p[0]), s.map((p) => p[1])));
+    const list = listOf(node.get(N('Annots'))), went = new Set();
+    const goes = (a) => {
+      const r = listOf(a?.get(N('Rect'))).map((v) => look(v)?.asNumber?.() ?? 0);
+      const [x1, y1, x2, y2] = boxOf([r[0], r[2]], [r[1], r[3]]);
+      // Only touching its edge isn't covering it.
+      return r.length === 4 && areas.some((b) => Math.min(x2, b[2]) - Math.max(x1, b[0]) > 1 && Math.min(y2, b[3]) - Math.max(y1, b[1]) > 1);
+    };
+    for (const a of list) if (goes(dictOf(a))) went.add(a);
+    if (!went.size) return;
+    // With a note go its window and the answers to it.
+    for (let size = 0; size !== went.size;) {
+      size = went.size;
+      for (const a of list) if (went.has(dictOf(a)?.get(N('IRT'))) || went.has(dictOf(a)?.get(N('Parent')))) went.add(a);
+      for (const a of [...went]) { const popup = dictOf(a)?.get(N('Popup')); if (popup) went.add(popup); }
+    }
+    for (const a of went) gone.add(a);
+    node.set(N('Annots'), doc.context.obj(list.filter((a) => !went.has(a))));
   }
 
   // doc: a PDFDocument, which is changed. order: the pages to keep, counted from 0, as they should
@@ -158,27 +208,7 @@ const PdfPages = (() => {
 
     // ---------- form fields ----------
 
-    // A field goes with the last of its boxes, and with it what was filled in.
-    function pruneFields(holder, key, seen) {
-      const list = listOf(holder.get(N(key)));
-      const left = list.filter((ref) => {
-        const field = dictOf(ref);
-        if (gone.has(ref)) return false;
-        if (!field?.has(N('Kids')) || seen.has(field)) return true;
-        seen.add(field);
-        if (pruneFields(field, 'Kids', seen)) return true;
-        gone.add(ref);
-        return false;
-      });
-      if (left.length < list.length) holder.set(N(key), context.obj(left));
-      return left.length || !list.length;
-    }
-    const form = dictOf(catalog.get(N('AcroForm')));
-    if (form && out.length) {
-      pruneFields(form, 'Fields', new Set());
-      if (form.has(N('CO'))) form.set(N('CO'), context.obj(listOf(form.get(N('CO'))).filter((f) => !gone.has(f))));
-      form.delete(N('XFA'));  // a second copy of the whole form, filled in, which only a few readers use
-    }
+    if (out.length) pruneForm(lib, doc, gone);
 
     // ---------- tags ----------
 
@@ -368,6 +398,6 @@ const PdfPages = (() => {
     arrangePages(lib, doc, order, turns);
     return doc;
   }
-  return { arrangePages, buildPdf, dropUnused };
+  return { arrangePages, buildPdf, dropUnused, eraseNotes };
 })();
 if (typeof module === 'object') module.exports = PdfPages;

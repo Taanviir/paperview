@@ -8,7 +8,7 @@ async function renderDocx(bytes, host) {
   // docx-preview measures tab stops on screen; the patch in patches/ hands that step over,
   // to run once the fixes below have settled the text.
   let layTabs;
-  const options = { inWrapper: true, ignoreLastRenderedPageBreak: false, experimental: true, whenLaidOut: (fn) => (layTabs = fn) };
+  const options = { inWrapper: true, ignoreLastRenderedPageBreak: false, experimental: true, renderAltChunks: false, whenLaidOut: (fn) => (layTabs = fn) };
   const zip = await prepareWordXml(bytes), kinds = {};
   for (const [, name, about] of (await zip.file('word/fontTable.xml')?.async('string') || '').matchAll(/<w:font w:name="([^"]+)"[^>]*>([^]*?)<\/w:font>/g)) kinds[name] = /<w:family w:val="(\w+)"/.exec(about)?.[1];
   const parsed = await docx.parseAsync(zip, options);
@@ -16,6 +16,8 @@ async function renderDocx(bytes, host) {
   const drawn = await docx.renderDocument(parsed, options);
   keepStylesInside(drawn, host);
   host.append(...drawn);
+  // It would come in with whatever its page has in it, which nobody cleaned.
+  if (zip.leftOut) host.prepend(Object.assign(document.createElement('p'), { className: 'sheet-note', textContent: 'Part of this document is a web page inside it, which isn\'t shown.' }));
   host.querySelectorAll('.docx-wrapper > section.docx').forEach((p) => p.classList.add('pv-page'));
   // Links find bookmarks by name too, and as ids they could be ones the app itself uses.
   for (const el of host.querySelectorAll('span[id]')) {
@@ -133,6 +135,7 @@ async function prepareWordXml(bytes) {
   const zip = await JSZip.loadAsync(bytes);
   for (const file of zip.file(/^word\/(document|header\d*|footer\d*)\.xml$/)) {
     const xml = await file.async('string');
+    zip.leftOut ||= /<(?:\w+:)?altChunk\b/.test(xml);
     const out = realTabs(markPageFields(xml));
     zip.file(file.name, file.name === 'word/document.xml' ? blendShading(out) : out);
   }

@@ -17,6 +17,8 @@ process.exitCode = 1;
     const { app, ask, press, sent } = standIn(path.join(base, 'data'));
     fs.mkdirSync(path.join(base, 'data'));
     process.argv = ['electron', '.', at('a.txt')];
+    const electron = require('electron'), ran = [];
+    electron.shell = { openPath: async (p) => { ran.push(p); return ''; } };
     require('../src/main.js');
     await wait(20);
 
@@ -51,6 +53,15 @@ process.exitCode = 1;
     await ask('read-file', copy);
     await ask('watch-file', copy);
     await wait(100);
+    // Opened in another program, it's saved somewhere first, as what's changed there would go with it.
+    const saved = at('saved.txt');
+    assert.strictEqual(await ask('open-default', copy), null);
+    assert.deepStrictEqual([ran, fs.statSync(copy).mode & 0o222], [[], 0], 'not without a place, and not to be written over');
+    electron.dialog.saveTo = saved;
+    assert.strictEqual(await ask('open-default', copy), saved);
+    assert.deepStrictEqual([ran, fs.readFileSync(saved, 'utf8'), Boolean(fs.statSync(saved).mode & 0o200)], [[saved], 'x', true]);
+    electron.dialog.saveTo = null;
+    fs.chmodSync(copy, 0o600);
     fs.writeFileSync(copy, 'changed');
     for (let i = 0; i < 40 && sent.at(-1)[1] !== copy; i++) await wait(50);
     await wait(50);

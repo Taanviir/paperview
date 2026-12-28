@@ -7,7 +7,7 @@ import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 const require = createRequire(import.meta.url);
 const lib = require('pdf-lib');
 const { commands, eraseText } = require('../src/renderer/pdf-text.js');
-const { dropUnused } = require('../src/renderer/pdf-pages.js');
+const { dropUnused, eraseNotes } = require('../src/renderer/pdf-pages.js');
 const { PDFDocument, PDFName, PDFRawStream, PDFString, StandardFonts, decodePDFRawStream, degrees } = lib;
 
 const read = async (bytes, page = 1) => {
@@ -126,4 +126,34 @@ async function insides(bytes) {
   assert(!all.includes('SECRET'), 'nothing in the file has it');
   assert(all.includes('stays, as a tag'), 'what others say stays');
   console.log('ok - it goes from what screen readers are told too');
+}
+
+{
+  // Under a cover, pictures, fields and notes go too, and nothing of them stays in the file.
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+  const make = () => sample(async (page, font, doc) => {
+    page.drawImage(await doc.embedPng(png), { x: 40, y: 200, width: 100, height: 50 });
+    const form = doc.getForm();
+    for (const [name, y] of [['secret', 150], ['open', 40]]) { const f = form.createTextField(name); f.addToPage(page, { x: 40, y, width: 100, height: 20 }); f.setText(`${name} value`); }
+    const note = doc.context.register(doc.context.obj({ Type: 'Annot', Subtype: 'Text', Rect: [200, 150, 220, 170], Contents: PDFString.of('a secret note') }));
+    const answer = doc.context.register(doc.context.obj({ Type: 'Annot', Subtype: 'Text', Rect: [300, 20, 320, 40], Contents: PDFString.of('a secret answer'), IRT: note }));
+    page.node.addAnnot(note);
+    page.node.addAnnot(answer);
+  });
+  const covered = async (spot) => {
+    const doc = await make(), cover = {}, gone = new Set();
+    eraseText(lib, doc, 0, [spot], cover);
+    eraseNotes(lib, doc, 0, [spot], gone);
+    await dropUnused(lib, doc, gone);
+    const again = await PDFDocument.load(await doc.save({ useObjectStreams: false }), { updateMetadata: false });
+    const all = again.context.enumerateIndirectObjects().map(([, o]) => (o instanceof PDFRawStream ? `${o.dict} ${/Image/.test(o.dict) ? '' : Buffer.from(decodePDFRawStream(o).decode())}` : String(o))).join('\n');
+    const says = (text) => all.includes(text) || all.includes(Buffer.from(text).toString('hex').toUpperCase());
+    return { partly: Boolean(cover.partly), picture: /Subtype \/Image/.test(all), fields: again.getForm().getFields().map((f) => f.getName()), left: ['secret value', 'a secret note', 'a secret answer', 'open value'].filter(says) };
+  };
+  assert.deepEqual(await covered(box(300, 250, 20, 20)), { partly: false, picture: true, fields: ['secret', 'open'], left: ['secret value', 'a secret note', 'a secret answer', 'open value'] });
+  assert.deepEqual(await covered(box(30, 140, 220, 120)), { partly: false, picture: false, fields: ['open'], left: ['open value'] });
+  assert.deepEqual(await covered(box(60, 210, 20, 20)), { partly: true, picture: true, fields: ['secret', 'open'], left: ['secret value', 'a secret note', 'a secret answer', 'open value'] });
+  assert.deepEqual((await covered(box(130, 160, 100, 5))).fields, ['open'], 'a field covered in part goes whole');
+  assert.equal((await covered(box(140, 200, 20, 50))).partly, false, 'beside a picture isn\'t on it');
+  console.log('ok - pictures, fields and notes under a cover are out of the file');
 }

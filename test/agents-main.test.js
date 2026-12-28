@@ -27,7 +27,7 @@ process.exitCode = 1;
     fs.writeFileSync(at('data/agents/settings.json'), JSON.stringify(old));
     let opens = 0;
     const { setupAgents, attachAgents } = require('../src/agents/main.js');
-    setupAgents({ grantFile() {}, pressed: () => true, openWindow: () => { opens++; attachAgents(win); setImmediate(() => win.webContents.emit('did-finish-load')); } });
+    setupAgents({ grantFile() {}, isOpened: (p) => p.startsWith('\\\\office\\'), pressed: () => true, openWindow: () => { opens++; attachAgents(win); setImmediate(() => win.webContents.emit('did-finish-load')); } });
     await until(() => read('settings.json').setup !== 'before');
     assert.deepStrictEqual(read('settings.json').places, [claude, pi]);
 
@@ -43,6 +43,9 @@ process.exitCode = 1;
     const file = at('work', 'a.md'), kept = () => (fs.existsSync(at('data/agents/comments.json')) ? read('comments.json') : []);
     fs.writeFileSync(file, 'one');
 
+    // Looking at one on a share would send its server the user's sign-in.
+    for (const p of ['\\\\bad\\share\\a.md', '//bad/share/a.md', '\\\\?\\UNC\\bad\\share\\a.md']) assert.match((await answer(call('show_file', { path: p }))).error, /on another computer/, p);
+    assert.match((await answer(call('show_file', { path: '\\\\office\\share\\a.md' }))).error, /no file at/, 'unless the user opened it');
     // Only for showing something is a window opened. There, it isn't offered but shown, though it has the keyboard.
     assert.match((await answer(call('whats_open', {}))).error, /no window/);
     win.isFocused = () => true;

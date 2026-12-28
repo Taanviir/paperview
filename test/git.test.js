@@ -79,6 +79,34 @@ const { leadsToShare, repoOf, changesIn, contentOf } = require('../src/git.js');
     assert.equal(await leadsToShare(linked), false);
     fs.rmSync(linked, { recursive: true });
 
+    // Git looks at these as well: a repository inside this one, and what its list of files names.
+    const inner = (name) => path.join(dir, 'in', 'ner', name);
+    fs.mkdirSync(inner('.git'), { recursive: true });
+    fs.writeFileSync(inner('.git/commondir'), '//bad/share/.git');
+    assert.equal(await leadsToShare(dir), true, 'what one inside it shares');
+    fs.rmSync(inner('.git'), { recursive: true });
+    fs.writeFileSync(inner('.git'), 'gitdir: //bad/share/x\n');
+    assert.equal(await leadsToShare(dir), true, 'where one inside it is kept');
+    fs.writeFileSync(inner('.git'), 'gitdir: ../../.git\n');
+    assert.equal(await leadsToShare(dir), false);
+    fs.rmSync(path.join(dir, 'in'), { recursive: true });
+    const index = fs.readFileSync(inGit('index')), swap = (b, a, c) => { const i = b.indexOf(a); assert(i > 0); const out = Buffer.from(b); out.write(c, i); return out; };
+    for (const version of ['2', '4']) {
+      git('update-index', '--index-version', version);
+      assert.equal(await leadsToShare(dir), false);
+      fs.writeFileSync(inGit('index'), swap(fs.readFileSync(inGit('index')), 'edited.txt', '//bad/a/b'.padEnd(10, 'x')));
+      assert.equal(await leadsToShare(dir), true, `a path in its list of files, version ${version}`);
+      fs.writeFileSync(inGit('index'), index);
+    }
+    git('update-index', '--split-index');
+    assert.equal(await leadsToShare(dir), false);
+    const [shared] = fs.readdirSync(path.join(dir, '.git')).filter((n) => n.startsWith('sharedindex.'));
+    fs.chmodSync(inGit(shared), 0o644);
+    fs.writeFileSync(inGit(shared), swap(fs.readFileSync(inGit(shared)), 'edited.txt', '//bad/a/bx'));
+    assert.equal(await leadsToShare(dir), true, 'the shared part of that list');
+    fs.unlinkSync(inGit(shared));
+    fs.writeFileSync(inGit('index'), index);
+
     // A repository from anywhere can name programs for Git to run. Plain Git runs each of these.
     const ran = path.join(dir, '.git', 'ran');
     git('config', 'core.fsmonitor', `touch '${ran}-monitor'; false`);

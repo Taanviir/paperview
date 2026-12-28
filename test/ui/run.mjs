@@ -66,6 +66,7 @@ fs.copyFileSync(path.join(here, 'driver.js'), path.join(app, 'driver.js'));
 fs.copyFileSync(path.join(here, shots ? 'shots/shots.js' : 'cases.js'), path.join(app, 'cases.js'));
 // The packed app leaves out the one that Node can load.
 fs.copyFileSync(path.join(root, 'node_modules', 'pdf-lib', 'dist', 'pdf-lib.min.js'), path.join(app, 'pdf-lib.min.js'));
+fs.copyFileSync(path.join(root, 'node_modules', 'jszip', 'dist', 'jszip.min.js'), path.join(app, 'jszip.min.js'));
 fs.writeFileSync(path.join(app, 'package.json'), JSON.stringify({ name: 'paperview-ui-tests', version: '0.0.0', main: 'driver.js' }));
 // PAPERVIEW_ASAR: another build to test.
 const asar = process.env.PAPERVIEW_ASAR || path.join(built, 'resources', 'app.asar');
