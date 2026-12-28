@@ -63,7 +63,7 @@ if (!check) {
 
 const kept = [builtFrom, ...files].every((f) => fs.existsSync(f)) && fs.readFileSync(builtFrom, 'utf8') === commit;
 say(kept ? `${version} was already built from this commit` : `building ${version}`);
-const first = await Promise.all([job('unit tests', ['pnpm', 'test']), kept || job('build', ['sh', '-c', 'pnpm build:win && pnpm build:linux'])]);
+const first = await Promise.all([job('unit tests', ['pnpm', 'test']), kept || job('build', ['sh', '-c', 'pnpm build:win --zip && pnpm build:linux'])]);
 if (!first.every(Boolean)) process.exit(1);
 if (!unchanged()) stop('something changed while it was building.');
 for (const feed of ['dist/latest.yml', 'dist-linux/latest-linux.yml']) assert.match(fs.readFileSync(feed, 'utf8'), new RegExp(`^version: ${version.replaceAll('.', '\\.')}$`, 'm'));

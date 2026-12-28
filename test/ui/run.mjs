@@ -3,7 +3,7 @@
 // pnpm shots runs it with --shots instead: it opens a sample folder (shots/) and takes the
 // pictures the site and the README show, into site/shots.
 //
-// It runs from WSL, on the packed app that build:win just made, dist/win-unpacked, under a
+// It runs from WSL, on the packed app that build:quick or build:win just made, dist/win-unpacked, under a
 // copy of its own Electron kept in Windows' temp folder. It has settings and files of its
 // own, so an installed Paperview is left alone.
 import fs from 'node:fs';
@@ -26,7 +26,7 @@ if (!process.env.WSL_DISTRO_NAME) {
 }
 const built = path.join(root, 'dist', 'win-unpacked');
 if (!fs.existsSync(built)) {
-  console.error('Run pnpm build:win first: these tests run the app it makes.');
+  console.error('Run pnpm build:quick first: these tests run the app it makes.');
   process.exit(1);
 }
 
@@ -64,6 +64,8 @@ fs.rmSync(app, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }
 fs.mkdirSync(app);
 fs.copyFileSync(path.join(here, 'driver.js'), path.join(app, 'driver.js'));
 fs.copyFileSync(path.join(here, shots ? 'shots/shots.js' : 'cases.js'), path.join(app, 'cases.js'));
+// The packed app leaves out the one that Node can load.
+fs.copyFileSync(path.join(root, 'node_modules', 'pdf-lib', 'dist', 'pdf-lib.min.js'), path.join(app, 'pdf-lib.min.js'));
 fs.writeFileSync(path.join(app, 'package.json'), JSON.stringify({ name: 'paperview-ui-tests', version: '0.0.0', main: 'driver.js' }));
 // PAPERVIEW_ASAR: another build to test.
 const asar = process.env.PAPERVIEW_ASAR || path.join(built, 'resources', 'app.asar');

@@ -198,10 +198,20 @@ async function showMatch() {
   if (!r) return CSS.highlights.delete('find-current');
   CSS.highlights.set('find-current', new Highlight(r));
   state.view?.settle?.(r.startContainer);
+  if (scrollToMatch(r)) return;
+  // Until it next draws, the browser can hold the height of before the parts were measured, and stop short of the place.
+  await new Promise((go) => requestAnimationFrame(() => setTimeout(go)));
+  if (run === finder.run && index === finder.index) scrollToMatch(r);
+}
+
+// Whether it was in view already.
+function scrollToMatch(r) {
   const box = r.getBoundingClientRect();
   const view = viewer.getBoundingClientRect();
-  if (box.top < view.top + 40 || box.bottom > view.bottom - 20) viewer.scrollTop += box.top - view.top - view.height / 3;
-  if (box.left < view.left || box.right > view.right) viewer.scrollLeft += box.left - view.left - view.width / 3;
+  const high = box.top < view.top + 40 || box.bottom > view.bottom - 20, wide = box.left < view.left || box.right > view.right;
+  if (high) viewer.scrollTop += box.top - view.top - view.height / 3;
+  if (wide) viewer.scrollLeft += box.left - view.left - view.width / 3;
+  return !high && !wide;
 }
 
 $('find-input').addEventListener('input', runFind);

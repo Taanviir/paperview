@@ -44,7 +44,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
 
   // All that a PDF's streams say, also those that no page shows.
   async function wordsIn(file) {
-    const { PDFDocument, PDFRawStream, decodePDFRawStream } = require(path.join(app, 'node_modules/pdf-lib'));
+    const { PDFDocument, PDFRawStream, decodePDFRawStream } = require('./pdf-lib.min.js');
     const { context } = await PDFDocument.load(fs.readFileSync(file), { updateMetadata: false });
     const all = context.enumerateIndirectObjects().flatMap(([, o]) => (o instanceof PDFRawStream && !/Image|FontFile|Length1/.test(o.dict) ? [Buffer.from(decodePDFRawStream(o).decode()).toString('latin1')] : [])).join('\n');
     return all + all.replace(/<([0-9A-Fa-f]+)>/g, (_m, hex) => Buffer.from(hex, 'hex').toString('latin1'));
@@ -55,7 +55,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
     for (const type of ['mousePressed', 'mouseReleased']) await main.send('Input.dispatchMouseEvent', { type, ...at, button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount });
   };
   // A place on the first page, by how far across and down it is.
-  const emptySpot = (x = 0.3, y = 0.4) => main.until(`(() => { const r = pdfEdit.on && pages()[0].getBoundingClientRect(); return r && { x: r.left + r.width * ${x}, y: r.top + r.height * ${y} }; })()`, 'the PDF to be ready to edit');
+  const emptySpot = (x = 0.3, y = 0.4) => main.until(`(() => { if (!pdfEdit.on) return null; pages()[0].scrollIntoView(); const r = pages()[0].getBoundingClientRect(); return { x: r.left + r.width * ${x}, y: r.top + r.height * ${y} }; })()`, 'the PDF to be ready to edit');
   // The line of the PDF that has these words.
   const lineOn = (words) => main.until(`(async () => {
     if (!pdfEdit.on) return null;
@@ -353,6 +353,10 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         // Out of the way, and back. The marks stay.
         await main.key('Escape');
         await main.until("!panel.shown && panel.el.inert && docEl.querySelectorAll('.mark').length === 2", 'the panel to close');
+        // A comment that's gone to while its panel is closed doesn't pull the file sideways, out of view.
+        const beside = "document.getElementById('sidebar').getBoundingClientRect().right - document.getElementById('below').firstElementChild.getBoundingClientRect().left";
+        await main.js("document.querySelector('.comment').scrollIntoView({ block: 'nearest' })");
+        assert(Math.abs(await main.js(beside)) < 2, `the file starts beside the sidebar, not ${await main.js(beside)}px under it`);
         await main.click('#btn-notes');
         await list('Which quarter?', 'By how much?');
         await settled();
@@ -1201,7 +1205,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
     },
 
     'the text of a PDF is changed and added to, in a copy that has it as text': async () => {
-      const { PDFDocument, StandardFonts } = require(path.join(app, 'node_modules/pdf-lib'));
+      const { PDFDocument, StandardFonts } = require('./pdf-lib.min.js');
       const doc = await PDFDocument.create(), font = await doc.embedFont(StandardFonts.Helvetica);
       for (const words of [['Meeting on Monday', 'Bring the red folder'], ['Second page, also on Monday']]) {
         const page = doc.addPage([500, 400]);
@@ -1272,7 +1276,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
     },
 
     'shapes, links, fields and white parts are put on a PDF, and saved in a copy': async () => {
-      const { PDFDocument } = require(path.join(app, 'node_modules/pdf-lib'));
+      const { PDFDocument } = require('./pdf-lib.min.js');
       const tool = (name) => main.click(`[data-tool="${name}"]`);
       const kinds = () => main.js('state.stamps.map((s) => s.kind)');
       const draw = async (x1, y1, x2, y2) => main.drag(await emptySpot(x1, y1), await emptySpot(x2, y2));
@@ -1323,7 +1327,7 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
     },
 
     'the fields of a PDF are filled in on the page, and saved in a copy': async () => {
-      const { PDFDocument } = require(path.join(app, 'node_modules/pdf-lib'));
+      const { PDFDocument } = require('./pdf-lib.min.js');
       const doc = await PDFDocument.create(), form = doc.getForm(), sheets = [doc.addPage([400, 500]), doc.addPage([400, 500])];
       const name = form.createTextField('name');
       for (const page of sheets) name.addToPage(page, { x: 40, y: 440, width: 200, height: 24 });
