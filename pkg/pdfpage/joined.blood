@@ -32,17 +32,34 @@ priv fn end_of(text: str, last: bool) -> u32 {
     out
 }
 
+/// Letters that look the same share a glyph, and browsers then write down whichever comes first: the Urdu heh for the
+/// Arabic one, and the Persian yeh for the Arabic one at the start or in the middle of a word. In a file that has none of
+/// the Arabic letter, or both kinds of yeh, they mean the Arabic one.
+pub fn File.as_arabic(mut f: File, text: str) -> str {
+    if !text.contains("\u{6be}") && !text.contains("\u{6cc}") { return text.clone() }
+    let _ = f.learned_pages()
+    let heh = f.seen_letters.get_view(0x6be).is_some() && f.seen_letters.get_view(0x647).is_none() && f.seen_letters.get_view(0x6c1).is_none()
+    let yeh = f.seen_letters.get_view(0x64a).is_some()
+    let out = if heh { text.replace("\u{6be}", "\u{647}") } else { text.clone() }
+    if yeh { out.replace("\u{6cc}", "\u{64a}") } else { out }
+}
+
+/// What a letter may be called in the file instead.
+priv fn other_name(text: str) -> str { text.replace("\u{647}", "\u{6be}").replace("\u{64a}", "\u{6cc}") }
+
 priv fn form_key(id: u32, form: u32, text: str) -> str { "$id $form $text" }
 
 /// The shapes a font's letters have in a file, for a copy of it that no longer has the words that show them.
-pub struct Shapes { priv all: Map<str, FormCode> = Map.new<str, FormCode>() }
+pub struct Shapes { priv all: Map<str, FormCode> = Map.new<str, FormCode>(), priv letters: Map<u32, bool> = Map.new<u32, bool>() }
 
 pub fn Shapes.new() -> Shapes { Shapes {} }
 
 /// Adds what the page that's near and the first ones show of font `id`.
 pub fn File.shapes(mut f: File, id: u32, mut into: Shapes) {
     let lead = "$id "
-    for i in f.learned_pages() {
+    let pages = f.learned_pages()
+    for c in f.seen_letters.keys() { into.letters.insert(c, true) }
+    for i in pages {
         if f.forms[i] is .Some(m) { for k in m.keys() { if k.starts_with(lead) { let bare = k[lead.len()..].clone(); if into.all.lookup(bare).is_none() { if m.lookup(k) is .Some(x) { into.all.insert(bare, x) } } } } }
     }
 }
@@ -52,6 +69,7 @@ pub fn File.lend(mut f: File, num: u32, s: Shapes) {
     let m: Map<str, FormCode> = Map.new()
     for k in s.all.keys() { if s.all.lookup(k) is .Some(x) { m.insert(k.clone(), x) } }
     f.lent.insert(num, move m)
+    for c in s.letters.keys() { f.seen_letters.insert(c, true) }
 }
 
 /// The pages looked at, in turn, each read by now.
@@ -88,6 +106,7 @@ priv fn File.forms_on(mut f: File, i: u64) -> Map<str, FormCode> {
         // They're sorted from the left, and read from the right.
         let after: Option<u32> = if k > 0 && beside(all[k - 1], l) { .Some(end_of(all[k - 1].text, false)) } else { .None }
         let before: Option<u32> = if k + 1 < all.len() && beside(l, all[k + 1]) { .Some(end_of(all[k + 1].text, true)) } else { .None }
+        for c in l.text.chars() { let u: u32 = c; f.seen_letters.insert(u, true) }
         let key = form_key(l.font, form_between(before, l.text, after), l.text)
         let at = "$key ${l.code}"
         seen.insert(at.clone(), (seen.lookup(at) ?? 0) + 1)
@@ -116,6 +135,13 @@ pub fn File.near(mut f: File, i: u64) { f.close_to = i }
 
 /// How a font of the file shows an Arabic letter, or a few as one, in a shape. None when none of its words do.
 pub fn File.joined(mut f: File, id: u32, text: str, form: u32) -> Option<Coded> {
+    let own = f.called(id, text, form)
+    if own.is_some() { return own }
+    let other = other_name(text)
+    if other == text || f.as_arabic(other) != text { .None } else { f.called(id, other, form) }
+}
+
+priv fn File.called(mut f: File, id: u32, text: str, form: u32) -> Option<Coded> {
     if id >= f.fonts.len() { return .None }
     if f.lent.get_view(f.fonts[id].num) is .Some(m) {
         let known: Option<FormCode> = m.lookup("$form $text")

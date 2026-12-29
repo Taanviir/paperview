@@ -1,9 +1,10 @@
 namespace pdfsave
 
 /// A page of Arabic in a font that has some letters in some shapes: seen at the start of a word (a) and its end (e), lam in
-/// the middle (b) and at the end (f), meem at the start (d) and at the end (c). And a Hebrew alef (g) and bet (h).
+/// the middle (b) and at the end (f), meem at the start (d) and at the end (c). And a Hebrew alef (g) and bet (h), and a heh in the
+/// middle (i) and at the end (j) that goes by the Urdu one's name, as browsers write it.
 priv fn arabic(shown: str) -> Vec<u8> {
-    let map = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <00> <ff> endcodespacerange 9 beginbfchar <20> <0020> <61> <0633> <62> <0644> <63> <0645> <64> <0645> <65> <0633> <66> <0644> <67> <05D0> <68> <05D1> endbfchar endcmap"
+    let map = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <00> <ff> endcodespacerange 11 beginbfchar <20> <0020> <61> <0633> <62> <0644> <63> <0645> <64> <0645> <65> <0633> <66> <0644> <67> <05D0> <68> <05D1> <69> <06BE> <6a> <06BE> endbfchar endcmap"
     let widths = ""
     for _ in 0..224u64 { widths.push("500 ") }
     file_of([
@@ -62,4 +63,16 @@ test "a shape seen wrongly once doesn't take the place of the one that's mostly 
     let .Some(n) = f.font(.Ref(found[0].own)) else { assert false; return }
     let .Some(t) = joined_text(mut f, n, "سل", Style { size: 10.0, color: svg.rgba(0, 0, 0, 255) }) else { assert false; return }
     assert t.lines[0].0.codes.view_of() == b"fa"
+}
+
+test "a heh that goes by the Urdu one's name is read and written as the Arabic one" {
+    // From the right: seen heh meem, seen lam heh.
+    let f = pdfpage.File.open(arabic("jba cia"), "")?
+    let found = blocks(mut f, 0)
+    assert found[0].text == "سهم سله"
+    let made = save(arabic("jba cia"), "", Edits { items: found[0].changed(0, "سله سهم سله") }, paint.Faces.new(), 0)?.bytes
+    let again = pdfpage.File.open(made, "")?
+    let codes = ""
+    for l in again.letters(0) { if l.text.trim() != "" { codes.push_scalar(l.code) } }
+    assert codes == "jbaciajba"
 }
