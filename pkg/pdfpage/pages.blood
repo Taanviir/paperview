@@ -122,7 +122,7 @@ pub fn File.page_without(mut f: File, i: u64, mut doc: page.Doc, move less: Less
 }
 
 /// Everything a page draws, one stream after another.
-priv fn File.contents(mut f: File, p: PageAt) -> Vec<u8> {
+pub fn File.contents(mut f: File, p: PageAt) -> Vec<u8> {
     let contents = f.key(p.dict, b"Contents")
     if contents is .Stream(_) { return f.stream_data(contents, MAX_STREAM) }
     let data: Vec<u8> = []
@@ -246,9 +246,13 @@ fn File.fonts_in(mut f: File, res: Obj, depth: u64, mut visited: Map<u32, bool>,
 
 /// The normal appearance of an annotation, in its current state.
 fn File.appearance(mut f: File, note: Obj) -> Option<Obj> {
+    let state: Vec<u8> = std.slice.to_vec(f.a.text(f.key(note, b"AS")))
+    f.appearance_in(note, state)
+}
+
+fn File.appearance_in(mut f: File, note: Obj, state: [u8]) -> Option<Obj> {
     let normal = f.key(f.key(note, b"AP"), b"N")
     if normal is .Stream(_) { return .Some(normal) }
-    let state: Vec<u8> = std.slice.to_vec(f.a.text(f.key(note, b"AS")))
     if state.len() == 0 { return .None }
     let one = f.key(normal, state)
     if one is .Stream(_) { .Some(one) } else { .None }
@@ -273,7 +277,9 @@ fn File.annotations(mut f: File, mut doc: page.Doc, mut d: Draw, p: PageAt, scop
                 links.push(page.Link { x: r.x0, y: r.y0, w: r.x1 - r.x0, h: r.y1 - r.y0, url })
             }
         }
-        let .Some(form) = f.appearance(note) else { continue }
+        let look = f.appearance(note)
+        for (at, state) in d.less.states { if at == i { look = f.appearance_in(note, std.bytes.of_str(state)) } }
+        let .Some(form) = look else { continue }
         let b = f.nums(f.key(form, b"BBox"), 4)
         if b.len() < 4 { continue }
         let m = matrix_of(f.nums(f.key(form, b"Matrix"), 6))
