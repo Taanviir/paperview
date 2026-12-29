@@ -3279,6 +3279,8 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await main.js("state.collapsed.clear(); renderList(); $('side-list').scrollTop = tree.rows.findIndex((r) => r.path?.endsWith('row 40.txt')) * ROW");
       const top = () => main.js("[...document.querySelectorAll('#side-parents li')].map((l) => l.querySelector('.name').textContent)");
       await main.until("document.querySelectorAll('#side-parents li').length === 3");
+      const edge = await main.js("(() => { const r = $('side-list').getBoundingClientRect(); return [0.5, 3, 7].map((y) => Boolean(document.elementFromPoint(r.left + 60, r.top + y).closest('#side-parents'))); })()");
+      assert.deepEqual(edge, [true, true, true], 'no row shows over them');
       assert.deepEqual(await top(), ['docs', 'tall', 'inner']);
       await main.click("document.querySelector('#side-parents li:last-child .name')");
       await main.until("tree.rows[tree.focus].key === 'tall/inner'", 'the folder itself');

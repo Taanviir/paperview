@@ -209,13 +209,14 @@ let parentsDrawn = '';
 function drawParents(rebuild = false) {
   const side = $('side-list');
   const most = Math.min(MAX_PARENTS, Math.floor(side.clientHeight / ROW / 3));
-  const first = Math.floor(side.scrollTop / ROW);
+  const past = side.scrollTop - $('doc-list').offsetTop;  // how much of the rows is out of view
+  const first = Math.floor(past / ROW);
   const above = [];
-  while (side.scrollTop > 0 && above.length < most) {
+  while (past > 0 && above.length < most) {
     const depth = above.length;
     // Under those already there, the row in view, and the folder at this depth it's in.
     let i = Math.min(first + depth, tree.rows.length - 1);
-    if (!(tree.rows[i]?.depth > depth) && !(tree.rows[i]?.depth === depth && tree.rows[i].open && i * ROW < side.scrollTop + depth * ROW)) break;
+    if (!(tree.rows[i]?.depth > depth) && !(tree.rows[i]?.depth === depth && tree.rows[i].open && i * ROW < past + depth * ROW)) break;
     while (i > 0 && !(tree.rows[i].folder && tree.rows[i].depth === depth)) i--;
     above.push(i);
   }
@@ -231,7 +232,8 @@ function drawParents(rebuild = false) {
 
 // A click on one of those goes to where the folder is.
 function goToParent(i) {
-  $('side-list').scrollTop = (i - tree.rows[i].depth) * ROW;
+  const y = (i - tree.rows[i].depth) * ROW;
+  $('side-list').scrollTop = y && y + $('doc-list').offsetTop;
   focusRow(i);
 }
 
