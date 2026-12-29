@@ -155,7 +155,7 @@ const windowStatePath = () => path.join(app.getPath('userData'), 'window.json');
 const nativeTheme = () => require('electron').nativeTheme;
 const background = () => (nativeTheme().shouldUseDarkColors ? '#1c1c20' : '#e8e8ea');
 
-const frameButtons = () => (nativeTheme().shouldUseDarkColors ? { color: '#25252a', symbolColor: '#e4e4e9', height: 42 } : { color: '#f7f7f8', symbolColor: '#1f1f23', height: 42 });  // --panel and --text
+const frameButtons = () => (nativeTheme().shouldUseDarkColors ? { color: '#141417', symbolColor: '#e4e4e9', height: 42 } : { color: '#f7f7f8', symbolColor: '#1f1f23', height: 42 });  // the bar's, and --text
 
 // Light, dark or as Windows is set. What it's set to here is what the pages see as their
 // colour scheme, so the Open panel, scrollbars and dialogs follow along.
