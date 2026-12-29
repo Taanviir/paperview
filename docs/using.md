@@ -118,7 +118,7 @@ Ctrl+D asks for a second file and suggests ones with nearly the same name. It wo
 
 The older file is on the left. Words only it has are red, and words only the newer one has are green. F7 and Shift+F7 go through the changes. Only text is compared, so a changed picture isn't marked.
 
-Two workbooks show the same sheet side by side, starting with the first one that differs. A dot marks each sheet that isn't the same in both.
+Two workbooks show the same sheet side by side, starting with the first one that differs. A dot marks each sheet that isn't the same in both. Long sheets are compared to their last row.
 
 ## Earlier versions of a file
 
@@ -224,7 +224,13 @@ Click a cell, and the bar at the bottom says what you can do with it. A double-c
 - **Several cells** picked together show their sum, average and count.
 - **A row by itself.** Click its number and it opens at the side, each value under its column's heading. ↑ and ↓ go to the next row, and Esc closes it.
 
+In a CSV file, Paperview works out for each column whether a comma or a point starts the decimals, so 1.234,56 and 1,234.56 both add up right. If a column has both, there's no sum. Cells that look like an amount but can't be read as one are counted as not added.
+
 Leaving only some rows needs column headings. Where Paperview finds none, it isn't offered.
+
+A sheet shows only the cells that are used. Long text wraps, and columns and rows are as large as that needs. The headings stay in view as you scroll: the rows frozen in Excel, or the first row that looks like headings.
+
+Rows and columns that the file hides, such as those a filter left out, show in grey, with a line above the sheet that says how many there are. They aren't in a sum, as in Excel. A hidden sheet has its name in italics on Windows, and paler on Linux.
 
 Charts and pictures in a sheet don't show.
 
