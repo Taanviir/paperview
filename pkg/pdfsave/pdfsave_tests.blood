@@ -186,3 +186,37 @@ test "a key that is there twice is changed once and for all" {
     put_key(mut gone, "Rotate", .Null)
     assert gone.find("Rotate") is .Null && gone is .Dict(rest) && rest.len() == 3
 }
+
+test "text wraps at its width, and a long word goes on in the next line" {
+    let faces = paint.Faces.new()
+    faces.set(0, font.Face.parse(std.text.from_hex(TINY_TTF) ?? [], 0)?, false, false)
+    let black = svg.rgba(0, 0, 0, 255)
+    let one = set_text("AAAA", 10.0, black, faces).w
+    let style = Style { size: 10.0, color: black, width: one * 1.5 }
+    let said = [s.text.clone() for s in set_styled("AAAA AAAA AAAAAAAA", style, faces).sheet.spans]
+    assert said == ["AAAA", "AAAA", "AAAAAA", "AA"]
+    style.align = .Right
+    let last = set_styled("AAAA AA", style, faces).sheet.spans[1].clone()
+    assert (last.x + last.w - one * 1.5).abs() < 0.01
+}
+
+priv fn caret_xs(l: Laid) -> Vec<(u64, i64, i64)> { [(c.at, (c.x * 10.0).round().to_i64(), (c.y / c.h).round().to_i64()) for c in l.carets] }
+
+test "there's a place to type at between any two letters, on every line" {
+    let faces = paint.Faces.new()
+    faces.set(0, font.Face.parse(std.text.from_hex(TINY_TTF) ?? [], 0)?, false, false)
+    let style = Style { size: 10.0, color: svg.rgba(0, 0, 0, 255) }
+    let one = (set_text("A", 10.0, style.color, faces).w * 10.0).round().to_i64()
+    assert caret_xs(set_styled("", style, faces)) == [(0, 0, 0)]
+    assert caret_xs(set_styled("AA\r\n\nA", style, faces)) == [(0, 0, 0), (1, one, 0), (2, one * 2, 0), (4, 0, 1), (5, 0, 2), (6, one, 2)]
+    style.width = one.to_f64() * 0.25
+    let wrapped = caret_xs(set_styled("AA AA", style, faces))
+    assert [c.0 for c in wrapped] == [0, 1, 2, 3, 4, 5] && wrapped[2].2 == 0 && wrapped[3] == (3, 0, 1)
+}
+
+test "a line read from the right starts there" {
+    let faces = paint.Faces.new()
+    faces.set(0, font.Face.parse(std.text.from_hex(TINY_TTF) ?? [], 0)?, false, false)
+    let l = set_styled("\u{628}\u{628}", Style { size: 10.0, color: svg.rgba(0, 0, 0, 255) }, faces)
+    assert l.carets.len() == 3 && l.carets[0].x > l.carets[1].x && l.carets[1].x > l.carets[2].x && l.carets[2].x.abs() < 0.01
+}
