@@ -963,6 +963,27 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await main.until('state.view.sheets.shown() === 0');
     },
 
+    'the row under the mouse is tinted all over, also in a tall cell': async () => {
+      const file = path.join(docs, 'tall.csv');
+      fs.writeFileSync(file, `Name,${'A heading for a wide column '.repeat(2)},Notes\nAda,Yes,"${'A long note about her.\n'.repeat(30)}"\nLin,No,Short\n`);
+      try {
+        await openAt(file);
+        await main.js('zoomTo(1)');
+        const cell = "[...document.querySelectorAll('.sheet-rows:not(.pinned) tr')].find((t) => t.textContent.includes('Ada')).cells[2]";
+        const box = await main.until(`(() => { const r = ${cell}?.getBoundingClientRect(); return r?.height > 230 && r.width > 230 && { x: r.left, y: r.top, w: r.width, h: Math.min(r.height, 600) }; })()`, 'a cell that large');
+        await main.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box.x + 30, y: box.y + 60 });
+        await main.until(`${cell}.matches(':hover')`);
+        await wait(300);
+        const { webContents } = require('electron').BrowserWindow.getAllWindows()[0];
+        const colorAt = async (x, y) => (await webContents.capturePage({ x: Math.round(x), y: Math.round(y), width: 4, height: 4 })).toBitmap().subarray(0, 4).toString('hex');
+        const edge = await colorAt(box.x + box.w - 12, box.y + 60), middle = await colorAt(box.x + box.w / 2, box.y + box.h / 2);
+        assert.equal(middle, edge);
+        assert.notEqual(middle, 'ffffffff');
+      } finally {
+        await cleanUp(file);
+      }
+    },
+
     'a column is resized by dragging its edge, and reset by double-clicking it': async () => {
       await open('book.xlsx');
       const tab = (name) => main.click(`[...document.querySelectorAll('.sheet-tabs button')].find((b) => b.textContent === '${name}')`);
