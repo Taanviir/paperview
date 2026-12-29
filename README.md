@@ -16,9 +16,10 @@ It's one 12 MB program without a browser inside. Web pages and emails are the ex
 - Finds files and folders by name, and words inside files, from one search (Ctrl+O). It searches folders in WSL too.
 - Shows a file when you press Space on it in File Explorer on Windows, if you switch that on.
 - Works with spreadsheets as you read them: only the rows with a value, the sum of a selection, and where a total comes from.
-- Adds a signature, text or a date to a document, and saves a signed copy. PDFs also take highlights and notes that other PDF readers show.
+- Adds a signature, text or a date to a document, and saves a signed copy.
+- Edits PDFs: change the text on the page, white things out, draw, highlight, and add links and form fields. It fills in forms too.
 - Edits text, code and Markdown, with the result beside the text.
-- Compares two versions of a file side by side, and shows what changed since the last Git commit. It can also keep earlier versions of your documents.
+- Shows any two files side by side. It compares two versions of one, and shows what changed since the last Git commit. It can also keep earlier versions of your documents.
 - Reads documents aloud in English, on your PC.
 - Moves, turns, deletes and adds the pages of a PDF, and puts PDFs together. The original stays as it is.
 - Exports documents, slides, sheets, pictures and web pages as PDF.
