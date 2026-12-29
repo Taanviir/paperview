@@ -15,7 +15,7 @@ priv struct LinkMark { row: u32, col: u32, to_row: u32, to_col: u32 }
 priv struct Under { bold: bool = false, color: Option<Color> = .None, fill: Option<Color> = .None, top: Option<Border> = .None, bottom: Option<Border> = .None }
 
 @derive(Copy)
-priv struct Table { row: u32, col: u32, to_row: u32, to_col: u32, head: Option<u32>, band: Option<u32>, total: Option<u32> }
+priv struct Table { row: u32, col: u32, to_row: u32, to_col: u32, head: Option<u32>, band: Option<u32>, total: Option<u32>, headed: bool = true }
 
 priv struct Grid {
     cells: Vec<Cell> = []
@@ -23,6 +23,8 @@ priv struct Grid {
     /// One past the last cell with something to show.
     rows: u64 = 0
     cols: u64 = 0
+    first_row: u64 = MAX_ROWS
+    first_col: u64 = MAX_COLS
     text_bytes: u64 = 0
     full: bool = false
     marks: Vec<RowMark> = []
@@ -55,6 +57,8 @@ priv fn put_cell(mut g: Grid, move c: Cell, visible: bool) {
     if visible || c.text.len() > 0 {
         g.rows = std.num.max(g.rows, c.row.to_u64() + 1)
         g.cols = std.num.max(g.cols, c.col.to_u64() + 1)
+        g.first_row = std.num.min(g.first_row, c.row.to_u64())
+        g.first_col = std.num.min(g.first_col, c.col.to_u64())
     }
     g.text_bytes += c.text.len()
     g.cells.push(move c)
@@ -237,6 +241,8 @@ priv fn finish_grid(mut b: Book, move done: Grid) -> Sheet {
     }
     g.rows = rows
     g.cols = cols
+    let table_head: Option<u64> = .None
+    for t in g.tables { if table_head.is_none() && t.headed { table_head = .Some(t.row.to_u64()) } }
     if g.tables.len() > 0 { dress_tables(mut b, mut g) }
     let row_info = index_rows(g)
     attach_links(mut g, row_info)
@@ -251,7 +257,7 @@ priv fn finish_grid(mut b: Book, move done: Grid) -> Sheet {
         }
     }
     Sheet {
-        rows: g.rows, cols: g.cols
+        rows: g.rows, cols: g.cols, first_row: std.num.min(g.first_row, g.rows), first_col: std.num.min(g.first_col, g.cols), table_head
         merges: std.mem.take(mut g.merges)
         frozen_rows: std.num.min(g.frozen_rows, g.rows), frozen_cols: std.num.min(g.frozen_cols, g.cols)
         grid: g.grid

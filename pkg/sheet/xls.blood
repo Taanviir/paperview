@@ -119,16 +119,14 @@ priv fn open_xls(move data: Vec<u8>) -> Book fails { Error } {
     if version != 0x600 && version != 0x500 { fail .Unsupported }
     let b = Book { source: .Xls, biff5: version == 0x500 }
     let looks = XlsLooks { palette: [rgb(INDEXED[if i < 8 { i } else { i - 8 }]) for i in 0..64] }
-    let hidden: Vec<Tab> = []
     let rec = record_at(data, head.to)
     while rec.id != EOF {
         let from = rec.from
         match rec.id {
             0x2F => fail .Encrypted
             0x22 => { b.mac_dates = u16_at(data, from) == 1 }
-            0x85 => if u8_at(data, from + 5) == 0 && b.tabs.len() + hidden.len() < MAX_SHEETS {
-                let tab = Tab { name: record_text(data, rec, 6, 1, b.biff5), at: u32_at(data, from) }
-                if u8_at(data, from + 4) & 3 == 0 { b.tabs.push(move tab) } else { hidden.push(move tab) }
+            0x85 => if u8_at(data, from + 5) == 0 && b.tabs.len() < MAX_SHEETS {
+                b.tabs.push(Tab { name: record_text(data, rec, 6, 1, b.biff5), at: u32_at(data, from), hidden: u8_at(data, from + 4) & 3 != 0 })
             }
             0x31 => if looks.fonts.len() < MAX_STYLES {
                 let flags = u16_at(data, from + 2)
@@ -167,7 +165,6 @@ priv fn open_xls(move data: Vec<u8>) -> Book fails { Error } {
         b.formats.push(parse_format("General"))
         b.styles.push(Style {})
     }
-    if b.tabs.len() == 0 { b.tabs = hidden }
     if b.tabs.len() == 0 { fail .Malformed }
     b.data = data
     b

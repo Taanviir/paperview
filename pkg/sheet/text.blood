@@ -73,74 +73,13 @@ priv fn guess_separator(s: [u8]) -> u8 {
             // Agreement between lines first, then the number of columns.
             if same > 0 { score = std.num.max(score, same * 1000 + n) }
         }
-        if score > most {
+        // Where both split the lines alike, the commas are most likely in the numbers.
+        if score > most || score > 0 && score == most && sep == ';' {
             most = score
             best = sep
         }
     }
     best
-}
-
-/// What a field that reads as a number is worth. A comma after a lone 0, or with other than
-/// three digits after it, stands for the point, as in much of Europe.
-priv fn worth_of(s: [u8]) -> Option<f64> {
-    if !reads_as_number(s) { return .None }
-    let t = std.bytes.trim_ascii(s)
-    let point: Option<u64> = .None
-    let commas: u64 = 0
-    for i in 0..t.len() { if t[i] == ',' { commas += 1; point = .Some(i) } }
-    let after: u64 = 0
-    if point is .Some(p) { for i in p + 1..t.len() { if t[i] < '0' || t[i] > '9' { break }; after += 1 } }
-    let below_one = if point is .Some(p) { t[p - 1] == '0' && (p == 1 || t[p - 2] < '0' || t[p - 2] > '9') } else { false }
-    let own = std.bytes.Bytes.new()
-    for i in 0..t.len() {
-        let c = t[i]
-        if c >= '0' && c <= '9' || c == '.' || c == '-' || c == '+' || low(c) == 'e' { own.push_byte(c) }
-        else if c == ',' && commas == 1 && (after != 3 || below_one) { own.push_byte('.') }
-    }
-    let n: Option<f64> = try std.num.parse_f64_bytes(own.view_of())
-    let .Some(v) = n else { return .None }
-    .Some((if t[0] == '(' { -v } else { v }) / (if t[t.len() - 1] == '%' { 100.0 } else { 1.0 }))
-}
-
-/// Whether a field reads as a number. Codes such as 007 and long ids do not.
-priv fn reads_as_number(s: [u8]) -> bool {
-    let t = std.bytes.trim_ascii(s)
-    if t.len() == 0 || t.len() > 32 { return false }
-    let at: u64 = 0
-    let paren = t[0] == '('
-    if paren || t[0] == '-' || t[0] == '+' { at += 1 }
-    if at < t.len() && t[at] == '$' { at += 1 }
-    let from = at
-    let digits: u64 = 0
-    let commas: u64 = 0
-    while at < t.len() && (t[at] >= '0' && t[at] <= '9' || t[at] == ',' && digits > 0) {
-        if t[at] == ',' { commas += 1 } else { digits += 1 }
-        at += 1
-    }
-    let below_one = commas == 1 && t[from + 1] == ',' && !(at < t.len() && t[at] == '.')
-    if digits > 1 && t[from] == '0' && !below_one { return false }
-    if at < t.len() && t[at] == '.' {
-        at += 1
-        while at < t.len() && t[at] >= '0' && t[at] <= '9' {
-            digits += 1
-            at += 1
-        }
-    } else if digits > 15 { return false }
-    if digits == 0 { return false }
-    if at + 1 < t.len() && low(t[at]) == 'e' {
-        let e = at + 1
-        if t[e] == '-' || t[e] == '+' { e += 1 }
-        let start = e
-        while e < t.len() && t[e] >= '0' && t[e] <= '9' { e += 1 }
-        if e > start { at = e }
-    }
-    if at < t.len() && t[at] == '%' { at += 1 }
-    if paren {
-        if at >= t.len() || t[at] != ')' { return false }
-        at += 1
-    }
-    at == t.len()
 }
 
 priv fn load_text(mut b: Book) -> Sheet {
@@ -160,15 +99,17 @@ priv fn load_text(mut b: Book) -> Sheet {
         for i in 0..rec.len() {
             let field = rec.field(i)
             if field.len() > 0 {
-                let kind: Kind = if reads_as_number(field) { .Number } else { .Text }
-                let shown = if kind is .Number { std.bytes.trim_ascii(field) } else { field }
-                put_cell(mut g, Cell { row, col: i.to_u32(), text: std.text.from_utf8_lossy(shown), kind, style: 0, value: worth_of(field) }, true)
+                put_cell(mut g, Cell { row, col: i.to_u32(), text: std.text.from_utf8_lossy(field), kind: .Text, style: 0 }, true)
             }
         }
         at = got.next
         row += 1
     }
-    finish_grid(mut b, move g)
+    let (commas, unclear) = read_numbers(mut g, b.delimiter == ';')
+    let s = finish_grid(mut b, move g)
+    s.commas = move commas
+    s.unclear = move unclear
+    s
 }
 
 priv fn put_rest(b: Book, mut g: Grid, from_row: u32, from: u64) {
@@ -182,7 +123,7 @@ priv fn put_rest(b: Book, mut g: Grid, from_row: u32, from: u64) {
         if c != b.delimiter && c != '\n' { continue }
         let field = std.bytes.trim_ascii(s[start..at])
         if field.len() > 0 {
-            put_cell(mut g, Cell { row, col, text: std.text.from_utf8_lossy(field), kind: if reads_as_number(field) { .Number } else { .Text }, style: 0, value: worth_of(field) }, true)
+            put_cell(mut g, Cell { row, col, text: std.text.from_utf8_lossy(field), kind: .Text, style: 0 }, true)
         }
         start = at + 1
         col += 1
