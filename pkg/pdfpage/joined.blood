@@ -80,6 +80,8 @@ priv fn File.forms_on(mut f: File, i: u64) -> Map<str, FormCode> {
         let (p, q) = if (a.y - b.y).abs() > 0.01 { (a.y, b.y) } else { (a.x, b.x) }
         if p < q { .Less } else if p > q { .Greater } else { .Equal }
     }
+    let (seen, uses): (Map<str, u64>, Map<str, u64>) = (Map.new(), Map.new())
+    let found: Vec<(str, FormCode, str, str)> = []
     for k in 0..all.len() {
         let l = all[k]
         if !is_arabic(end_of(l.text, false)) { continue }
@@ -87,15 +89,26 @@ priv fn File.forms_on(mut f: File, i: u64) -> Map<str, FormCode> {
         let after: Option<u32> = if k > 0 && beside(all[k - 1], l) { .Some(end_of(all[k - 1].text, false)) } else { .None }
         let before: Option<u32> = if k + 1 < all.len() && beside(l, all[k + 1]) { .Some(end_of(all[k + 1].text, true)) } else { .None }
         let key = form_key(l.font, form_between(before, l.text, after), l.text)
-        // One shape can have several codes; the first one stays.
-        if out.lookup(key).is_none() { out.insert(key, FormCode { code: l.code, bytes: l.bytes }) }
+        let at = "$key ${l.code}"
+        seen.insert(at.clone(), (seen.lookup(at) ?? 0) + 1)
+        let whole = "${l.font} ${l.code}"
+        uses.insert(whole.clone(), (uses.lookup(whole) ?? 0) + 1)
+        found.push((key, FormCode { code: l.code, bytes: l.bytes }, at, whole))
+    }
+    // A neighbour that's read wrongly gives a code a shape it doesn't have, so the code that's mostly used for a shape
+    // is the one for it.
+    let best: Map<str, f64> = Map.new()
+    for x in found {
+        let n = (seen.lookup(x.2) ?? 0).to_f64()
+        let score = n * n / (uses.lookup(x.3) ?? 1).to_f64()
+        if score > (best.lookup(x.0) ?? 0.0) { best.insert(x.0.clone(), score); out.insert(x.0.clone(), x.1) }
     }
     out
 }
 
 priv fn beside(a: Letter, b: Letter) -> bool {
     let gap = b.x - a.x - a.w
-    a.font == b.font && (a.y - b.y).abs() < 0.02 * a.size && a.text.trim() != "" && b.text.trim() != "" && gap.abs() < 0.12 * a.size
+    a.font == b.font && (a.y - b.y).abs() < 0.02 * a.size && a.text.trim() != "" && b.text.trim() != "" && gap < 0.12 * a.size && gap > -0.6 * a.size
 }
 
 /// Sets the page whose own words are looked at first.
