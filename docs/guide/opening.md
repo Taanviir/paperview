@@ -31,6 +31,8 @@ Or type a path, also straight after Ctrl+O, and it lists what's under it:
 
 You can also drop a file or folder on the window, or use the right-click menu if you [installed it](../installing.md).
 
+A PDF with a password asks for it where its pages would be. Paperview remembers it until you close it, and doesn't write it down. Such a PDF is usually [locked against changes](signing.md#editing-a-pdf) too, and **Export PDF** makes a copy that opens without the password.
+
 A folder opens with every file in it and its subfolders, grouped by subfolder. To find one, press **Ctrl+O** or click the panel in the middle of the top bar. Hidden and system folders are skipped.
 
 The sidebar lists the files of the folder you opened. Click one to switch to it, or step through the list with **Alt+↑** and **Alt+↓** from anywhere, or ↑ and ↓ in the list. Stepping skips files in folded folders. Click a folder to fold or unfold it, which leaves the open file where it is, and double-click it to [browse it](folders.md#browsing-folders). Opening a file unfolds the folders above it.

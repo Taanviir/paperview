@@ -2189,6 +2189,50 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       assert.equal(await lane(), 12, 'a long one');
     },
 
+    'a PDF with a password asks for it, and keeps it in what is filled in': async () => {
+      const file = path.join(docs, 'secret.pdf'), box = "docEl.querySelector('.password input')";
+      fs.copyFileSync(path.join(docs, '..', 'secret.pdf'), file);
+      const says = () => main.js("docEl.querySelector('.pv-cannot').innerText");
+      try {
+        await openAt(file);
+        await main.until(`document.activeElement === ${box}`, 'the keyboard in the box');
+        assert.equal((await says()).trim().split('\n')[0], 'This PDF needs a password');
+        assert(await main.js("$('btn-edit').hidden && $('btn-print').hidden && $('btn-find').hidden"), 'nothing to do with it yet');
+        const top = await main.js(`${box}.getBoundingClientRect().top`);
+        await main.type('open sesame');
+        await main.key('Enter');
+        await main.until("docEl.querySelector('.pv-cannot')?.innerText.includes('That isn\\'t the password')", 'word that it is wrong');
+        assert.equal(await main.js(`${box}.getBoundingClientRect().top`), top, 'and nothing moves');
+        await main.until(`document.activeElement === ${box} && !${box}.value`, 'the box again');
+        await main.type('Open Sesame');
+        await main.key('Enter');
+        await main.until("docEl.querySelector('.textLayer')?.textContent.includes('Behind the door')", 'its page');
+        // Not asked again while Paperview is open, and not kept anywhere else.
+        await open('notes.txt');
+        await openAt(file);
+        await main.until("docEl.querySelector('.textLayer')?.textContent.includes('Behind the door')");
+        assert(!(await main.js('JSON.stringify(localStorage)')).includes('Sesame'));
+
+        await main.until("docEl.querySelector('.pv-form input')", 'its field');
+        await main.click('#doc .pv-form input');
+        await main.type('Jane');
+        const filled = saveAs('secret filled.pdf');
+        await main.key('Ctrl+s');
+        await showing('secret filled.pdf');
+        await main.until("docEl.querySelector('.pv-form input')?.value === 'Jane'", 'the copy, without asking');
+        assert(fs.readFileSync(filled).includes('/Encrypt'), 'which has the password too');
+        fs.rmSync(filled);
+        await openAt(file);
+        saveAs('secret open.pdf');
+        await main.js('exportPdf()');
+        await main.until("$('toast').textContent.endsWith('It opens without the password.')", 'word that this one has none');
+      } finally {
+        await main.js('pdfPasswords.clear()');
+        for (const name of ['secret filled.pdf', 'secret open.pdf']) fs.rmSync(path.join(docs, name), { force: true });
+        await cleanUp(file);
+      }
+    },
+
     'text selected in a PDF ends where the mouse is, also between two lines': async () => {
       await openAt(path.join(docs, 'aloud', 'long.pdf'));
       const mouse = (type, x, y) => main.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1 });

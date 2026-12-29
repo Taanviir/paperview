@@ -199,7 +199,7 @@ async function exportPdf() {
     });
     // Slides have no other way to be saved, so what was added is kept now.
     if (state.kind === 'pptx') { state.exported = true; updateTools(); }
-    saySaved(target);
+    saySaved(target, pdfPasswords.has(state.path) ? ' It opens without the password.' : '');
   } catch (e) {
     toast('PDF export failed: ' + plainError(e), 5000);
   }

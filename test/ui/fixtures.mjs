@@ -1,6 +1,7 @@
 // The files the interface tests open, made afresh in dir for each run.
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 
@@ -48,6 +49,7 @@ export async function makeFixtures(dir) {
   put('../holders/photo.heic', Buffer.from(HEIC, 'base64'));
   put('../holders/letter.eml', EMAIL);
   put('../holders/pack.zip', await pack());
+  put('../secret.pdf', withPassword('Open Sesame', 'Behind the door'));
   put('../fonts/nowhere.docx', await inFont(await word(), 'word/document.xml', /<w:r>(?!<w:rPr>)/g, '<w:r><w:rPr><w:rFonts w:ascii="Nowhere Sans" w:hAnsi="Nowhere Sans"/></w:rPr>'));
   put('../fonts/georgia.xlsx', await inFont(workbook(), 'xl/styles.xml', /<name val="[^"]*"\/>/g, '<name val="Georgia"/>'));
   put('checks.xlsx', await checks());
@@ -222,4 +224,33 @@ export function deck(slides = ['Opening slide', 'Closing slide']) {
   xml('ppt/_rels/presentation.xml.rels', rels(slides.map((_, i) => [`rId${i + 1}`, 'slide', `slides/slide${i + 1}.xml`])));
   slides.forEach((text, i) => xml(`ppt/slides/slide${i + 1}.xml`, `<p:sld ${NS}><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Text"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="914400" y="914400"/><a:ext cx="7000000" cy="1200000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:rPr sz="3200"/><a:t>${text}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`));
   return bytes();
+}
+
+// A PDF of one page that opens with a password, as PDF 1.4 has it: locked against changes, but it may be filled in.
+function withPassword(password, words) {
+  const md5 = (...parts) => createHash('md5').update(Buffer.concat(parts)).digest();
+  const rc4 = (key, data) => {
+    const s = Array.from({ length: 256 }, (_v, i) => i), out = Buffer.alloc(data.length);
+    for (let i = 0, j = 0; i < 256; i++) { j = (j + s[i] + key[i % key.length]) & 255; [s[i], s[j]] = [s[j], s[i]]; }
+    for (let n = 0, i = 0, j = 0; n < data.length; n++) { i = (i + 1) & 255; j = (j + s[i]) & 255; [s[i], s[j]] = [s[j], s[i]]; out[n] = data[n] ^ s[(s[i] + s[j]) & 255]; }
+    return out;
+  };
+  const PAD = Buffer.from('28bf4e5e4e758a4164004e56fffa01082e2e00b6d0683e802f0ca9fe6453697a', 'hex');
+  const pad = (text) => Buffer.concat([Buffer.from(text, 'latin1'), PAD]).subarray(0, 32), id = Buffer.from('0123456789abcdef'), may = -64 + 32;
+  const p = Buffer.alloc(4), hex = (b) => `<${b.toString('hex')}>`;
+  p.writeInt32LE(may);
+  const O = rc4(md5(pad('owner')).subarray(0, 5), pad(password)), key = md5(pad(password), O, p, id).subarray(0, 5), U = rc4(key, PAD);
+  const sealed = (n, data) => rc4(md5(key, Buffer.from([n, 0, 0, 0, 0])).subarray(0, 10), Buffer.from(data, 'latin1'));
+  const drawn = sealed(4, `BT /F1 24 Tf 60 700 Td (${words}) Tj ET`);
+  const objects = [
+    '<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[6 0 R]/DR<</Font<</F1 5 0 R>>>>/DA' + hex(sealed(1, '/F1 12 Tf 0 g')) + '>>>>', '<</Type/Pages/Kids[3 0 R]/Count 1>>',
+    '<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 5 0 R>>>>/Contents 4 0 R/Annots[6 0 R]>>',
+    Buffer.concat([Buffer.from(`<</Length ${drawn.length}>>stream\n`), drawn, Buffer.from('\nendstream')]), '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>',
+    `<</Type/Annot/Subtype/Widget/FT/Tx/T${hex(sealed(6, 'name'))}/DA${hex(sealed(6, '/F1 12 Tf 0 g'))}/Rect[60 600 260 624]/F 4/P 3 0 R>>`,
+    `<</Filter/Standard/V 1/R 2/O${hex(O)}/U${hex(U)}/P ${may}>>`,
+  ];
+  let out = Buffer.from('%PDF-1.4\n');
+  const at = objects.map((o, i) => { const from = out.length; out = Buffer.concat([out, Buffer.from(`${i + 1} 0 obj\n`), Buffer.from(o), Buffer.from('\nendobj\n')]); return from; });
+  const table = at.map((n) => String(n).padStart(10, '0') + ' 00000 n \n').join('');
+  return Buffer.concat([out, Buffer.from(`xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${table}trailer<</Size ${objects.length + 1}/Root 1 0 R/Encrypt 7 0 R/ID[${hex(id)}${hex(id)}]>>\nstartxref\n${out.length}\n%%EOF`)]);
 }

@@ -58,8 +58,12 @@ async function putBeside(other, bytes, heads, openFirst, job) {
   try {
     r = await busy(RENDERERS[kind](bytes, host, other, 0));
   } catch (e) {
-    console.error(e);
     host.remove();
+    if (e.name === 'PasswordException') {
+      toast(`"${baseName(other)}" needs a password. Open it by itself first.`, 5000);
+      return true;
+    }
+    console.error(e);
     return false;
   }
   const cleanup = r?.cleanup;

@@ -44,15 +44,17 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
       cleanup = r?.cleanup;
       view = r || null;
     } catch (e) {
-      console.error(e);
+      const asks = e.name === 'PasswordException';
+      if (!asks) console.error(e);
       if (seq !== openSeq) return stage.remove();
-      if (reload) {
+      if (reload && !asks) {
         stage.remove();
         toast(openFailed(kind).join('. '), 5000);
         return false;
       }
       stage.replaceChildren();
-      await renderCannotShow(stage, path, ...openFailed(kind));
+      if (asks) renderPassword(stage, path, e);
+      else await renderCannotShow(stage, path, ...openFailed(kind));
       kind = 'other';
       view = { broken: true };
     }
@@ -129,7 +131,9 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   if (paging) openPages();
   if (changes.flip !== path) changes.flip = null;
   if (diff && change === 'edited' && !DIFFED.has(kind)) showBefore(path);
-  if (!reload && keeper.left.has(path)) await putBackKept(path);
+  // Not while the arrow keys go through the list, which would lose the keyboard.
+  if (follow.opening !== path) docEl.querySelector('.password input')?.focus();
+  if (!reload && !view?.broken && keeper.left.has(path)) await putBackKept(path);
   return true;
 }
 
