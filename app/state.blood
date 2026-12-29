@@ -210,6 +210,10 @@ pub enum Msg {
     MenuBeside
     /// Asks which file to show beside the open one.
     BesideAsk
+    /// Ctrl+Enter in the search.
+    QuickBeside
+    PinMove { from: u64, by: i64 }
+    AllKeys
     BesidePath { path: str }
     /// For the file beside the open one.
     Aside { act: std.Box<Msg> }
@@ -527,6 +531,8 @@ pub struct State {
     pub side_on: str = ""
     pub side_next: str = ""
     pub pins: Vec<str> = []
+    /// The list of shortcuts shows the ones for other files too.
+    pub all_keys: bool = false
     /// Folders opened before, the newest first, for the Open panel.
     pub opened: Vec<str> = []
     pub press: Option<Press> = .None
@@ -913,7 +919,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .CloseFile => { if s.changed { s.over = .Leave(.Close) } else if s.path != "" { s.todo.push(.CloseFile) } }
         .Reload => { if s.path != "" && !s.changed { let paging = pages_shown(s); s.todo.push(.Reload); if paging { s.todo.push(.Pages) } } }
         .CheckDisk => { if s.path != "" && !s.changed && s.edit.is_none() && s.playing.is_none() { s.todo.push(.CheckDisk) } }
-        .Keys => { leave_screen(mut s); s.sheet = match s.sheet { .Keys { settings } => if settings { Sheet.Settings { news: false } } else { .None }, .Settings { .. } => .Keys { settings: true }, .None => .Keys { settings: false } } }
+        .Keys => { leave_screen(mut s); s.all_keys = false; s.sheet = match s.sheet { .Keys { settings } => if settings { Sheet.Settings { news: false } } else { .None }, .Settings { .. } => .Keys { settings: true }, .None => .Keys { settings: false } } }
         .FullScreen => { if s.screen == .Window { s.screen = .Full } else if s.screen == .Full { s.screen = .Window } else { leave_screen(mut s) } }
         .FillScreen => cmds.fullscreen()
         .EditToggle => {
@@ -1003,7 +1009,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if index >= rows.len() { return }
             match rows[index] {
                 .File { i } => quick_go(mut s, i)
-                .Place { i } => { let p = q.places[i]; let to: Todo = if p.is_dir { .GoTo { dir: p.path.clone() } } else { .OpenPath { path: p.path.clone() } }; s.quick = .None; s.todo.push(move to) }
+                .Place { i } => { let p = q.places[i]; let to: Todo = if p.is_dir { .GoTo { dir: p.path.clone() } } else if q.beside { .Aside { path: p.path.clone() } } else { .OpenPath { path: p.path.clone() } }; s.quick = .None; s.todo.push(move to) }
                 .Inside => on(mut s, .DeepStart, mut cmds)
                 .Here => {
                     let what = q.query.trim().clone()
@@ -1513,6 +1519,14 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .MenuMore => { if s.over is .Menu(_) { s.over = .None } else { let m = more_menu(s); let x = s.win_w; let y = bar_h(s) + tools_h(s) - 2.0; show_menu(mut s, move m, x, y) } }
         .MenuBeside => { if s.over is .Menu(_) { s.over = .None } else { let m = beside_menu(s); let x = s.win_w - 108.0 - menu_wide(m); let y = bar_h(s) + tools_h(s) - 2.0; show_menu(mut s, move m, x, y) } }
+        .QuickBeside => {
+            if s.path == "" || s.folder.is_some() { on(mut s, .Enter, mut cmds); return }
+            if std.mem.take(mut s.quick) is .Some(q) { if q.without == "" && !q.pdfs { q.beside = true }; s.quick = .Some(move q) }
+            on(mut s, .Enter, mut cmds)
+            if std.mem.take(mut s.quick) is .Some(q) { q.beside = false; s.quick = .Some(move q) }
+        }
+        .PinMove { from, by } => { let to = from.to_i64() + by; if to >= 0 { move_pin(mut s, from, to.to_u64()) } }
+        .AllKeys => s.all_keys = !s.all_keys
         .BesideAsk => { s.quick = .Some(Quick { beside: true, ..start_quick(s.tree.root, s.tree.rules) }); cmds.focus(quick_field()) }
         .BesidePath { path } => s.todo.push(.Aside { path: path.clone() })
         .Aside { act } => { let m: Msg = std.Box.get(act).clone(); on_aside(mut s, move m, mut cmds) }
@@ -2203,7 +2217,7 @@ priv fn card_go(mut s: State, index: u64) {
 priv fn deep_go(mut s: State, index: u64) {
     let .Some(q) = std.mem.take(mut s.quick) else { return }
     let .Some(d) = q.inside else { return }
-    if index < d.hits.len() { s.todo.push(.OpenPath { path: d.hits[index].path.clone(), how: How { find: d.query.clone() } }) }
+    if index < d.hits.len() { s.todo.push(if q.beside { Todo.Aside { path: d.hits[index].path.clone() } } else { .OpenPath { path: d.hits[index].path.clone(), how: How { find: d.query.clone() } } }) }
 }
 
 pub fn end_compare(mut s: State) {
