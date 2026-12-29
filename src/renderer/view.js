@@ -21,12 +21,13 @@ function applyZoom(z, x = viewer.clientWidth / 2, y = 0) {
   viewer.scrollLeft = left * state.zoom - x;
   viewer.scrollTop = top * state.zoom + centerPad() - y;
   docEl.classList.toggle('zooming', state.kind === 'sheet');
+  state.view?.onZooming?.();
   if (state.kind === 'sheet') holdHeads();
   clearTimeout(zoomedTimer);
   zoomedTimer = setTimeout(() => {
     if (sticks()) settleZoom();
     state.view?.onZoom?.();
-  }, 150);
+  }, state.kind === 'pdf' ? 250 : 150);  // drawing a PDF's pages holds up the next step, so not between two turns of a wheel
 }
 let zoomedTimer;
 

@@ -17,7 +17,8 @@ for (const type of ['keydown', 'wheel', 'pointerdown']) {
 viewer.addEventListener('scroll', () => (ahead.input = performance.now()), { passive: true });
 
 // Whether the user has paused.
-const resting = () => performance.now() - ahead.input >= 250;
+const resting = (ms = 250) => performance.now() - ahead.input >= ms;
+async function rest(ms) { while (!resting(ms)) await new Promise((r) => setTimeout(r, 40)); }
 
 function lookAhead() {
   clearTimeout(ahead.timer);

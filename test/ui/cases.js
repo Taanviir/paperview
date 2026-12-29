@@ -658,6 +658,15 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         await main.js(`openPath(${JSON.stringify(path.join(dir, 'bad.zip'))})`);
         await main.until("docEl.querySelector('.pv-cannot h2')?.textContent === 'This zip file can\\'t be opened'", 'what is wrong with it');
         forgive();
+        // The copies go, though they're only to read: those of a crash at the next start, the rest on closing.
+        const { clear, clearOld } = require(path.join(app, 'src/inside/main.js'));
+        assert.throws(() => fs.writeFileSync(copy, 'x'), 'only to read');
+        await clearOld();
+        assert.deepEqual(fs.readdirSync(all), []);
+        await main.pressed("window.api.mailOpen('last.txt', new Uint8Array([1]))");
+        const began = Date.now();
+        clear();
+        assert(!fs.existsSync(all) && Date.now() - began < 500, 'at once');
       } finally {
         await cleanUp(dir, path.join(docs, 'letter.pdf'));
       }
@@ -2155,6 +2164,71 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       assert.equal(await lane(), 12, 'a long one');
     },
 
+    'text selected in a PDF ends where the mouse is, also between two lines': async () => {
+      await openAt(path.join(docs, 'aloud', 'long.pdf'));
+      const mouse = (type, x, y) => main.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1 });
+      const picked = () => main.js('getSelection().toString().length');
+      try {
+        const lines = await main.until(`(() => {
+          const port = viewer.getBoundingClientRect();
+          const spans = [...pages()[0].querySelectorAll('.textLayer span')].filter((s) => s.textContent.trim() && s.childElementCount === 0);
+          const all = Map.groupBy(spans, (s) => Math.round(s.getBoundingClientRect().top / 6));
+          return all.size > 4 && [...all.values()].map((l) => ({ text: l.map((s) => s.textContent).join(''), left: Math.min(...l.map((s) => s.getBoundingClientRect().left)), top: Math.min(...l.map((s) => s.getBoundingClientRect().top)), bottom: Math.max(...l.map((s) => s.getBoundingClientRect().bottom)), right: Math.max(...l.map((s) => s.getBoundingClientRect().right)) }))
+            .filter((l) => l.top > port.top && l.bottom < port.bottom).sort((a, b) => a.top - b.top);
+        })()`, 'its text');
+        const [first] = lines;
+        await mouse('mousePressed', first.left + 1, (first.top + first.bottom) / 2);
+        for (let i = 0, letters = 0; i < lines.length - 1; i++) {
+          letters += lines[i].text.length + 2;
+          for (const x of [first.left - 40, first.left + 60, first.left + 260, lines[i].right + 60]) {
+            await mouse('mouseMoved', x, lines[i].bottom - 3);
+            await mouse('mouseMoved', x, (lines[i].bottom + lines[i + 1].top) / 2);
+            const n = await picked(), most = letters + lines[i + 1].text.length + 2;
+            assert(n <= most, `${n} letters by line ${i + 1}, where there are ${most}`);
+          }
+        }
+        await mouse('mouseReleased', first.left + 60, (lines[0].bottom + lines[1].top) / 2);
+        assert(await picked() > 0 && await main.js("!docEl.classList.contains('selecting')"), 'it stays selected');
+      } finally {
+        await main.js("getSelection().empty(); $('hl-pop').hidden = true");
+        await open('paper.pdf');
+      }
+    },
+
+    'zoomed in, a PDF is sharp where it is looked at': async () => {
+      await open('paper.pdf');
+      const covers = `(() => {
+        const port = viewer.getBoundingClientRect(), one = devicePixelRatio * state.zoom;
+        const seen = pages().filter((p) => { const r = p.getBoundingClientRect(); return r.bottom > port.top + 1 && r.top < port.bottom - 1; });
+        return seen.length > 0 && seen.every((p) => {
+          const part = p.querySelector('canvas.part'), r = part?.getBoundingClientRect(), page = p.getBoundingClientRect();
+          return r && Math.abs(part.width / r.width - devicePixelRatio) < 0.01 && p.pdfView.part.res === one
+            && r.top <= Math.max(port.top, page.top) + 1 && r.bottom >= Math.min(port.bottom, page.bottom) - 1 && r.left <= Math.max(port.left, page.left) + 1 && r.right >= Math.min(port.right, page.right) - 1;
+        });
+      })()`;
+      const dark = "(() => { const c = document.querySelector('canvas.part'); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] < 100) n++; return n; })()";
+      try {
+        await main.js('zoomTo(3); viewer.scrollTop = 0');
+        await main.until(covers, 'the part in view');
+        assert(await main.js(dark) > 100, 'with its words');
+        await main.js('viewer.scrollTop = 1500');
+        await main.until(covers, 'the part in view after scrolling');
+        // Text that was changed doesn't show under the new one there either.
+        await main.js("viewer.scrollTop = 0; { const { viewport: v, el } = pages()[0].pdfView, h = v.height / 100; state.stamps.push({ el: document.createElement('i'), replaces: { page: el, rects: Array.from({ length: 100 }, (_v, i) => ({ x: 0, y: i * h, w: v.width, h })) } }); } state.view.hideText()");
+        await main.until(covers, 'it to be drawn again');
+        assert.equal(await main.js(dark), 0, 'without them');
+        await main.js('state.stamps = []; state.view.hideText()');
+        await main.until(covers);
+        const printed = await main.js("(async () => { let n; await withPagesForPrint(async () => { n = document.querySelectorAll('canvas.part').length; }); return n; })()");
+        assert.equal(printed, 0, 'on paper the whole page is as sharp');
+        await main.until(covers, 'it to come back after printing');
+        await main.js('zoomTo(1)');
+        await main.until("!document.querySelector('canvas.part')", 'the whole page to be enough');
+      } finally {
+        await main.js('state.stamps = []; fit()');
+      }
+    },
+
     'zooming and fitting change the size': async () => {
       await open('report.docx');
       const zoom = () => main.js("parseInt(document.getElementById('btn-fit').textContent)");
@@ -2302,6 +2376,16 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await main.js('goHistory(-1)');
       assert.deepEqual(await main.js("[questions.splice(0).length, baseName(state.path), baseName(state.root)]"), [1, 'notes.txt', 'docs'], 'kept, the file keeps its list too');
       await main.js('state.stamps = []; answer = true');
+      // Paperview is started with the file it had open last time: that one leads back to nothing.
+      const last = { root: docs, path: path.join(docs, 'notes.txt'), folder: null };
+      await main.js(`openFirst(${JSON.stringify(last.path)}, ${JSON.stringify(last)})`);
+      await lists('notes.txt');
+      assert(await main.js("!alone.on && $('btn-back').hidden"), 'no way back to itself');
+      await main.js(`openFirst(${JSON.stringify(path.join(away, 'far.txt'))}, ${JSON.stringify(last)})`);
+      await main.until("alone.on && $('btn-back').textContent.trim() === 'Back to notes.txt'", 'another one to lead back');
+      await main.js(`localStorage.setItem('session', ${JSON.stringify(JSON.stringify(last))})`);
+      await main.click('#btn-back');
+      await lists('notes.txt');
     },
 
     'the panel in the top bar says what is open, leads to its folder, and searches': async () => {

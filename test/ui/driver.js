@@ -14,6 +14,9 @@ dialog.showErrorBox = (title, text) => giveUp(`${title}: ${text}`);
 if (!app.commandLine.hasSwitch('ui-config')) process.exit(1);
 config = JSON.parse(fs.readFileSync(app.commandLine.getSwitchValue('ui-config'), 'utf8'));
 app.setPath('userData', config.userData);
+// Copies of what's in zips go there, and an open Paperview keeps its own in the usual place.
+fs.mkdirSync(path.join(config.out, 'temp'), { recursive: true });
+app.setPath('temp', path.join(config.out, 'temp'));
 // Quick look without its program, which would start with this PC's Windows and take its Space key.
 process.env.PAPERVIEW_LOOK = 'alone';
 // Never the agents that are on this PC.

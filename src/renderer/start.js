@@ -255,8 +255,17 @@ async function start() {
   const p = await window.api.initialFile();
   const line = p && await window.api.initialLine();
   const session = stored('session');
-  await (p ? (await window.api.isFolder(p) ? openFolder(p) : openAndList(p, true, session?.root ? { path: session.path, folder: session.folder, session } : null)).then(() => line && goToLine(p, line)) : firstStart().then(() => restoreSession()));
+  await (p ? openFirst(p, session).then(() => line && goToLine(p, line)) : firstStart().then(() => restoreSession()));
   return '';
+}
+async function openFirst(p, session) {
+  if (await window.api.isFolder(p)) return openFolder(p);
+  // The file that was open last time has nothing else to go back to.
+  if (session?.root && p === session.path && isInside(p, session.root)) {
+    await openFolder(session.root, true);
+    return openPath(p);
+  }
+  return openAndList(p, true, session?.root ? { path: session.path, folder: session.folder, session } : null);
 }
 window.api.getPins().then((list) => { pins.list = list; renderList(); });
 const starting = window.api.looking ? null : start().then(recoverEdits);
