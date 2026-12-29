@@ -1,0 +1,443 @@
+/// Takes what lies under parts of a page out of its contents, and leaves the rest where it was.
+///
+/// Contents are a list of commands. This follows those that place text and pictures as `pdfpage` does,
+/// and leaves a gap as wide as each letter that goes.
+namespace pdfsave
+
+/// What going over one page finds.
+struct Rub {
+    /// Letters go from here.
+    areas: Vec<pdfpage.Area>
+    /// Pictures too from here, which is part of `areas`.
+    covers: Vec<pdfpage.Area> = []
+    /// Something under the areas can't be taken apart from the rest, so the page has to become one picture.
+    flat: bool = false
+    /// Marked parts something went from: the form they're in, or 0 for the page, and their number there.
+    told: Vec<(u32, i64)> = []
+    /// Forms and the changed copies drawn in their place.
+    moved: Map<u32, u32> = Map.new()
+    /// Forms and pictures this page drew.
+    lost: Vec<u32> = []
+    gone: u64 = 0
+    steps: u64 = 0
+}
+
+/// Contents without what went, and what their names stand for now.
+struct Cut { data: Vec<u8>, res: Val }
+
+@derive(Copy)
+priv struct Edit { from: u64, to: u64, at: u64, n: u64 }
+
+@derive(Copy)
+priv struct Pen {
+    ctm: page.Matrix
+    char_gap: f64 = 0.0
+    word_gap: f64 = 0.0
+    stretch: f64 = 1.0
+    leading: f64 = 0.0
+    rise: f64 = 0.0
+    size: f64 = 0.0
+    font: Option<u32> = .None
+    pattern: pdfpage.Obj = .Null
+}
+
+/// A part of the contents that says something about itself.
+priv struct Mark { from: u64, to: u64, tag: Vec<u8>, id: Option<i64>, says: bool, name: Vec<u8>, told: bool = false }
+
+/// The contents being gone over.
+priv struct Work {
+    edits: Vec<Edit> = []
+    words: Vec<u8> = []
+    marks: Vec<Mark> = []
+    /// Names of forms and pictures still drawn.
+    kept: Map<Vec<u8>, bool> = Map.new()
+    /// And of those no longer drawn, each time.
+    left: Vec<Vec<u8>> = []
+    /// Drawn instead: a name and its object.
+    drawn: Vec<(Vec<u8>, u32)> = []
+    /// Properties that say what the text they're for says.
+    hushed: Vec<Vec<u8>> = []
+    box: svg.BBox
+}
+
+priv const MAX_STEPS: u64 = 4_000_000
+priv const MAX_FORMS: u64 = 20
+priv const MAX_SAVES: u64 = 512
+
+fn Work.put(mut w: Work, from: u64, to: u64, text: [u8]) {
+    w.edits.push(Edit { from, to, at: w.words.len(), n: text.len() })
+    w.words.push_bytes(text)
+}
+
+/// Every part that's open now has lost something.
+fn Work.tell(mut w: Work) { for m in mut w.marks { m.told = true } }
+
+fn matrix_from(v: Vec<f64>) -> page.Matrix {
+    if v.len() < 6 { return page.identity() }
+    page.Matrix { a: v[0], b: v[1], c: v[2], d: v[3], e: v[4], f: v[5] }
+}
+
+/// Goes over `data`, whose names stand for what `res` says. `stream` is the form it is, or 0. `kept` gets the names
+/// it draws by its user's resources, when it has none of its own.
+fn Rub.over(mut e: Rub, mut f: pdfpage.File, mut g: Graph, data: [u8], res: pdfpage.Obj, ctm: page.Matrix, stream: u32, depth: u64, mut kept: Map<Vec<u8>, bool>) -> Option<Cut> {
+    let c = pdfpage.Arena {}
+    let w = Work { box: svg.bbox_empty() }
+    let args: Vec<pdfpage.Obj> = []
+    let pen = Pen { ctm }
+    let saved: Vec<Pen> = []
+    let (tm, line) = (page.identity(), page.identity())
+    let at: u64 = 0
+    let start: u64 = 0
+    loop {
+        let before = at
+        let (from, to): (u64, u64) = match c.next(data, mut at, 0) {
+            .Val(v) => {
+                if args.is_empty() { start = before }
+                if args.len() < 1024 { args.push(v) }
+                continue
+            }
+            .End => break
+            .Word { from, to } => (from, to)
+            _ => continue
+        }
+        if args.is_empty() { start = from }
+        e.steps += 1
+        if e.steps > MAX_STEPS { e.flat = true; break }
+        let b0 = data[from]
+        let b1: u8 = if to - from > 1 { data[from + 1] } else { 0 }
+        let b2: u8 = if to - from > 2 { data[from + 2] } else { 0 }
+        match (b0, b1, b2) {
+            ('q', 0, 0) => { if saved.len() < MAX_SAVES { saved.push(pen) } }
+            ('Q', 0, 0) => { if saved.try_pop() is .Some(was) { pen = was } }
+            ('c', 'm', 0) => { if args.len() >= 6 { pen.ctm = page.concat(pen.ctm, matrix_from(numbers(args))) } }
+            ('B', 'T', 0) => { tm = page.identity(); line = tm }
+            ('T', 'c', 0) => pen.char_gap = num_at(args, 0)
+            ('T', 'w', 0) => pen.word_gap = num_at(args, 0)
+            ('T', 'z', 0) => pen.stretch = num_at(args, 0) / 100.0
+            ('T', 'L', 0) => pen.leading = num_at(args, 0)
+            ('T', 's', 0) => pen.rise = num_at(args, 0)
+            ('T', 'f', 0) => {
+                pen.size = num_at(args, 1)
+                pen.font = f.font(f.a.find(f.key(res, b"Font"), c.text(arg(args, 0))))
+            }
+            ('T', 'd', 0) | ('T', 'D', 0) => {
+                if b1 == 'D' { pen.leading = 0.0 - num_at(args, 1) }
+                line = page.concat(line, page.translate(num_at(args, 0), num_at(args, 1)))
+                tm = line
+            }
+            ('T', 'm', 0) => { line = matrix_from(numbers(args)); tm = line }
+            ('T', '*', 0) => { line = page.concat(line, page.translate(0.0, 0.0 - pen.leading)); tm = line }
+            ('T', 'j', 0) | ('T', 'J', 0) | ('\'', 0, 0) | ('"', 0, 0) => {
+                let what = arg(args, if b0 == '"' { 2 } else { 0 })
+                let lead: Vec<u8> = []
+                if b0 != 'T' {
+                    if b0 == '"' {
+                        pen.word_gap = num_at(args, 0)
+                        pen.char_gap = num_at(args, 1)
+                        put_factor(mut lead, pen.word_gap)
+                        lead.push_str(" Tw ")
+                        put_factor(mut lead, pen.char_gap)
+                        lead.push_str(" Tc ")
+                    }
+                    lead.push_str("T* ")
+                    line = page.concat(line, page.translate(0.0, 0.0 - pen.leading))
+                    tm = line
+                }
+                let was = e.gone
+                e.show(f, c, what, pen, mut tm, mut lead)
+                if e.gone > was {
+                    w.put(start, to, lead)
+                    w.tell()
+                }
+            }
+            ('g', 's', 0) => {
+                let state = f.key(f.key(res, b"ExtGState"), c.text(arg(args, 0)))
+                let set = f.key(state, b"Font")
+                if f.a.count(set) >= 2 {
+                    pen.font = f.font(f.a.item(set, 0))
+                    pen.size = f.at(set, 1).f64_or(1.0)
+                }
+                let mask = f.key(f.key(state, b"SMask"), b"G")
+                e.masked(mut f, mask, pen.ctm)
+            }
+            ('s', 'c', _) => {
+                let name = arg(args, args.len().wrapping_sub(1))
+                pen.pattern = if name is .Name { .. } { f.key(f.key(res, b"Pattern"), c.text(name)) } else { .Null }
+            }
+            ('c', 's', 0) | ('g', 0, 0) | ('r', 'g', 0) | ('k', 0, 0) => pen.pattern = .Null
+            ('m', 0, 0) | ('l', 0, 0) | ('c', 0, 0) | ('v', 0, 0) | ('y', 0, 0) => {
+                for i in 0..args.len() / 2 { w.reach(pen.ctm, num_at(args, i * 2), num_at(args, i * 2 + 1)) }
+            }
+            ('r', 'e', 0) => {
+                let (x, y) = (num_at(args, 0), num_at(args, 1))
+                for p in [(x, y), (x + num_at(args, 2), y), (x, y + num_at(args, 3)), (x + num_at(args, 2), y + num_at(args, 3))] { w.reach(pen.ctm, p.0, p.1) }
+            }
+            ('f', _, 0) | ('F', 0, 0) | ('B', '*', 0) | ('B', 0, 0) | ('b', _, 0) => {
+                if pen.pattern is .Stream(_) && w.box.valid && e.touches(w.box) && holds_words(mut f, pen.pattern) { e.flat = true }
+                w.box = svg.bbox_empty()
+            }
+            ('n', 0, 0) | ('S', 0, 0) | ('s', 0, 0) => w.box = svg.bbox_empty()
+            ('B', 'M', 'C') | ('B', 'D', 'C') => { if w.marks.len() < 100_000 { w.marks.push(mark_of(mut f, c, args, res, start, to)) } }
+            ('E', 'M', 'C') => { if w.marks.try_pop() is .Some(m) { e.untell(mut w, m, stream) } }
+            ('B', 'I', 0) => {
+                let _ = f.inline_image(data, mut at)
+                if e.is_under(pen.ctm, mut w) { w.put(start, at, b" ") }
+            }
+            ('D', 'o', 0) => {
+                e.draw(mut f, mut g, mut w, res, c.text(arg(args, 0)), (start, to), pen.ctm, depth, mut kept)
+            }
+            _ => {}
+        }
+        args.clear()
+        c.clear()
+    }
+    while w.marks.try_pop() is .Some(m) { e.untell(mut w, m, stream) }
+    for name in w.kept.keys_view() { kept.insert(name.clone(), true) }
+    if w.edits.is_empty() { return .None }
+    .Some(Cut { data: w.apply(data), res: w.names(g, f, res) })
+}
+
+priv fn arg(args: Vec<pdfpage.Obj>, i: u64) -> pdfpage.Obj { if i < args.len() { args[i] } else { .Null } }
+priv fn num_at(args: Vec<pdfpage.Obj>, i: u64) -> f64 { arg(args, i).f64_or(0.0) }
+priv fn numbers(args: Vec<pdfpage.Obj>) -> Vec<f64> { [o.f64_or(0.0) for o in args] }
+
+fn Work.reach(mut w: Work, m: page.Matrix, x: f64, y: f64) {
+    let (px, py) = page.apply(m, x, y)
+    if (px + py).is_finite() { svg.bbox_include(mut w.box, px, py) }
+}
+
+/// Moves on past what's shown. `out` gets the command that shows what's left, if anything goes.
+fn Rub.show(mut e: Rub, f: pdfpage.File, c: pdfpage.Arena, what: pdfpage.Obj, pen: Pen, mut tm: page.Matrix, mut out: Vec<u8>) {
+    let to_page = page.concat(pen.ctm, page.concat(tm, page.Matrix { a: pen.size * pen.stretch, d: pen.size, f: pen.rise }))
+    let (x, y, gap) = (0.0f64, 0.0f64, 0.0f64)
+    let run: Vec<u8> = []
+    out.push('[')
+    for i in 0..if what is .Array { .. } { c.count(what) } else { 1 } {
+        let o = if what is .Array { .. } { c.item(what, i) } else { what }
+        if o is .Int(_) | .Real(_) {
+            let n = o.f64_or(0.0)
+            gap += n
+            if pen.font is .Some(id) && f.step(id, b"\x00\x00\x00\x00", 0).vertical { y -= n / 1000.0 } else { x -= n / 1000.0 }
+            continue
+        }
+        let s = c.text(o)
+        let at: u64 = 0
+        while at < s.len() {
+            let g = match pen.font { .Some(id) => f.step(id, s, at), .None => pdfpage.Step { code: s[at].to_u32(), bytes: 1, w: 0.5, vertical: false } }
+            let end = std.num.min(at + g.bytes, s.len())
+            let more = if pen.size == 0.0 { 0.0 } else { (pen.char_gap + (if g.code == 32 && g.bytes == 1 { pen.word_gap } else { 0.0 })) / pen.size }
+            let (mx, my) = pdfpage.middle_of(to_page, x, y, g.w, g.vertical)
+            e.steps += 1
+            if pdfpage.falls_in(e.areas, mx, my) {
+                gap -= (g.w + more) * 1000.0
+                e.gone += 1
+            } else {
+                if gap.abs() >= 0.001 {
+                    if run.len() > 0 { put_hex(mut out, run); run.clear() }
+                    put_num(mut out, gap, 3)
+                    gap = 0.0
+                }
+                run.push_bytes(s[at..end])
+            }
+            if g.vertical { y += g.w + more } else { x += g.w + more }
+            at = end
+        }
+    }
+    if run.len() > 0 { put_hex(mut out, run) }
+    if gap.abs() >= 0.001 { put_num(mut out, gap, 3) }
+    out.push_str("]TJ")
+    tm = page.concat(tm, page.translate(x * pen.size * pen.stretch, y * pen.size))
+}
+
+priv fn mark_of(mut f: pdfpage.File, c: pdfpage.Arena, args: Vec<pdfpage.Obj>, res: pdfpage.Obj, from: u64, to: u64) -> Mark {
+    let props = arg(args, 1)
+    let m = Mark { from, to, tag: std.slice.to_vec(c.text(arg(args, 0))), id: .None, says: false, name: [] }
+    if props is .Name { .. } {
+        m.name = std.slice.to_vec(c.text(props))
+        let own = f.key(f.key(res, b"Properties"), m.name)
+        for key in SAYS { if !(f.a.find(own, std.bytes.of_str(key)) is .Null) { m.says = true } }
+        if f.key(own, b"MCID") is .Int(n) { m.id = .Some(n) }
+    } else {
+        for key in SAYS { if !(c.find(props, std.bytes.of_str(key)) is .Null) { m.says = true } }
+        if c.find(props, b"MCID") is .Int(n) { m.id = .Some(n) }
+    }
+    m
+}
+
+/// What a tag can say its words are, once more.
+const SAYS: [str; 4] = ["ActualText", "Alt", "E", "T"]
+
+/// A part that lost something says nothing about its words any more.
+fn Rub.untell(mut e: Rub, mut w: Work, m: Mark, stream: u32) {
+    if !m.told { return }
+    if m.id is .Some(id) { e.told.push((stream, id)) }
+    if !m.says { return }
+    let out: Vec<u8> = [' ']
+    put_name(mut out, m.tag)
+    out.push_str(match m.id { .Some(id) => "<</MCID $id>>BDC", .None => " BMC" })
+    w.put(m.from, m.to, out)
+    if m.name.len() > 0 { w.hushed.push(m.name.clone()) }
+}
+
+/// Whether a picture drawn over the unit square of `m` is all under the areas. One that's only partly
+/// under them can't stay as it is either.
+fn Rub.is_under(mut e: Rub, m: page.Matrix, mut w: Work) -> bool {
+    if e.covers.is_empty() { return false }
+    let q: [(f64, f64); 4] = [page.apply(m, 0.0, 0.0), page.apply(m, 1.0, 0.0), page.apply(m, 1.0, 1.0), page.apply(m, 0.0, 1.0)]
+    let hit = false
+    for a in e.covers {
+        let all = true
+        for p in q { if !(p.0 >= a.x0 - EDGE && p.0 <= a.x1 + EDGE && p.1 >= a.y0 - EDGE && p.1 <= a.y1 + EDGE) { all = false } }
+        if all { w.tell(); return true }
+        if meets(q, a) { hit = true }
+    }
+    if hit { e.flat = true; w.tell() }
+    false
+}
+
+/// How near two edges are to be one, in points.
+priv const EDGE: f64 = 0.05
+
+/// Whether four corners and an area have a place in common: no side of either has all of the other beyond it.
+priv fn meets(q: [(f64, f64); 4], a: pdfpage.Area) -> bool {
+    let b = svg.bbox_empty()
+    for p in q { svg.bbox_include(mut b, p.0, p.1) }
+    if !(b.max_x > a.x0 + EDGE && b.min_x < a.x1 - EDGE && b.max_y > a.y0 + EDGE && b.min_y < a.y1 - EDGE) { return false }
+    let r: [(f64, f64); 4] = [(a.x0, a.y0), (a.x1, a.y0), (a.x1, a.y1), (a.x0, a.y1)]
+    let turns = (q[1].0 - q[0].0) * (q[3].1 - q[0].1) - (q[1].1 - q[0].1) * (q[3].0 - q[0].0)
+    for i in 0..4 {
+        let (s, t) = (q[i], q[(i + 1) % 4])
+        let out = true
+        for p in r { if ((t.0 - s.0) * (p.1 - s.1) - (t.1 - s.1) * (p.0 - s.0)) * turns > 0.0 { out = false } }
+        if out { return false }
+    }
+    true
+}
+
+fn Rub.touches(e: Rub, b: svg.BBox) -> bool {
+    for a in e.covers { if b.max_x > a.x0 && b.min_x < a.x1 && b.max_y > a.y0 && b.min_y < a.y1 { return true } }
+    false
+}
+
+/// Whether a drawing used as a pattern or a mask has words or pictures in it.
+priv fn holds_words(mut f: pdfpage.File, form: pdfpage.Obj) -> bool {
+    let data = f.stream_data(form, 16_000_000)
+    let c = pdfpage.Arena {}
+    let at: u64 = 0
+    loop {
+        match c.next(data, mut at, 0) {
+            .End => return false
+            .Word { from, to } => {
+                let word = data.view_of()[from..to]
+                for one in WORDY { if std.bytes.eq(word, std.bytes.of_str(one)) { return true } }
+                c.clear()
+            }
+            _ => {}
+        }
+    }
+}
+
+priv const WORDY: [str; 6] = ["Tj", "TJ", "'", "\"", "Do", "BI"]
+
+/// A drawing whose light and dark decide what shows can have words in it too.
+fn Rub.masked(mut e: Rub, mut f: pdfpage.File, form: pdfpage.Obj, ctm: page.Matrix) {
+    if e.covers.is_empty() || e.flat { return }
+    let .Stream(_) = form else { return }
+    let b = f.nums(f.key(form, b"BBox"), 4)
+    if b.len() < 4 { return }
+    let m = page.concat(ctm, matrix_from(f.nums(f.key(form, b"Matrix"), 6)))
+    let around = svg.bbox_empty()
+    for p in [(b[0], b[1]), (b[2], b[1]), (b[0], b[3]), (b[2], b[3])] {
+        let (x, y) = page.apply(m, p.0, p.1)
+        svg.bbox_include(mut around, x, y)
+    }
+    if e.touches(around) && holds_words(mut f, form) { e.flat = true }
+}
+
+/// A picture or a form. It can be on other pages too, so a form is changed in a copy.
+fn Rub.draw(mut e: Rub, mut f: pdfpage.File, mut g: Graph, mut w: Work, res: pdfpage.Obj, name: [u8], spot: (u64, u64), ctm: page.Matrix, depth: u64, mut kept: Map<Vec<u8>, bool>) {
+    let raw = f.a.find(f.key(res, b"XObject"), name)
+    let form = f.get(raw)
+    let num: u32 = if raw is .Ref(n) { n } else { 0 }
+    let .Stream(k) = form else { return }
+    let kind = f.key(form, b"Subtype")
+    if f.a.is_name(kind, b"Image") {
+        if !e.is_under(ctm, mut w) { w.kept.insert(std.slice.to_vec(name), true); return }
+        w.put(spot.0, spot.1, b" ")
+        w.left.push(std.slice.to_vec(name))
+        e.lost.push(num)
+        return
+    }
+    if depth >= MAX_FORMS { e.flat = true; return }
+    let own = f.key(form, b"Resources")
+    let bare = own is .Null
+    let m = page.concat(ctm, matrix_from(f.nums(f.key(form, b"Matrix"), 6)))
+    let data = f.stream_data(form, MAX_CONTENT)
+    let was = e.gone
+    let inner: Map<Vec<u8>, bool> = Map.new()
+    let (marks, pictures) = (e.told.len(), e.lost.len())
+    let cut = e.over(mut f, mut g, data, if bare { res } else { own }, m, num, depth + 1, mut inner)
+    if bare { for x in inner.keys_view() { w.kept.insert(x.clone(), true) } }
+    let .Some(left) = cut else { w.kept.insert(std.slice.to_vec(name), true); return }
+    if e.gone > was || e.told.len() > marks || e.lost.len() > pictures { w.tell() }
+    let dict = val_of(f, f.a.streams[k].dict, 0)
+    put_key(mut dict, "Resources", left.res.clone())
+    let copy = g.add_stream(move dict, left.data)
+    if num > 0 { e.moved.insert(num, copy); e.lost.push(num) }
+    let fresh = std.bytes.of_str("Pv$copy")
+    while !(f.a.find(f.key(res, b"XObject"), fresh) is .Null) { fresh.push('x') }
+    let line: Vec<u8> = [' ']
+    put_name(mut line, fresh)
+    line.push_str(" Do")
+    w.put(spot.0, spot.1, line)
+    w.drawn.push((fresh, copy))
+    w.left.push(std.slice.to_vec(name))
+}
+
+/// A new stream, packed. What says how it was packed, or belongs to the program that made it, goes.
+fn Graph.add_stream(mut g: Graph, move dict: Val, data: [u8]) -> u32 {
+    let own = move dict
+    for key in ["Length", "DecodeParms", "F", "FFilter", "FDecodeParms", "DL", "PieceInfo", "LastModified", "Metadata", "OPI", "Ref"] { put_key(mut own, key, .Null) }
+    put_key(mut own, "Filter", of_name("FlateDecode"))
+    let packed: Vec<u8> = []
+    let scratch = std.compress.deflate.CompressScratch.new()
+    std.compress.deflate.deflate_zlib_level_with_scratch_into(data, if data.len() > 4_000_000 { 3 } else { 6 }, mut scratch, mut packed)
+    let n = g.add(move own)
+    g.things[(n - g.base).to_u64()].data = .Some(move packed)
+    n
+}
+
+fn Work.apply(mut w: Work, data: [u8]) -> Vec<u8> {
+    w.edits.sort_by { (a: Edit, b: Edit) -> Ordering => a.from.cmp(b.from) }
+    let out: Vec<u8> = Vec.with_capacity_u8(data.len() + w.words.len())
+    let done: u64 = 0
+    for x in w.edits {
+        if x.from < done { continue }
+        out.push_bytes(data[done..x.from])
+        out.push('\n')
+        out.push_bytes(w.words.view_of()[x.at..x.at + x.n])
+        out.push('\n')
+        done = x.to
+    }
+    if done < data.len() { out.push_bytes(data[done..]) }
+    out
+}
+
+/// The resources, without what's no longer drawn.
+fn Work.names(w: Work, g: Graph, f: pdfpage.File, res: pdfpage.Obj) -> Val {
+    let all = val_of(f, res, 0)
+    let forms = g.look(all.find("XObject"))
+    for name in w.left { if !w.kept.contains(name) { put_at(mut forms, name, .Null) } }
+    for (name, num) in w.drawn { put_at(mut forms, name, .Ref(num)) }
+    if w.left.len() > 0 { put_key(mut all, "XObject", move forms) }
+    if w.hushed.len() > 0 {
+        let props = g.look(all.find("Properties"))
+        for name in w.hushed {
+            let own = g.look(props.find_at(name))
+            for k in SAYS { put_key(mut own, k, .Null) }
+            put_at(mut props, name, move own)
+        }
+        put_key(mut all, "Properties", move props)
+    }
+    all
+}

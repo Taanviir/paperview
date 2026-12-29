@@ -1,0 +1,145 @@
+/// Pages and items as they'll be once saved, for the window to show before that.
+///
+/// Text in the PDF's own fonts uses fonts of the caller's document. Typed text does too, by fonts that are `Named`
+/// "typed:0", "typed:1" and on, for the faces that were given: see `TYPED`.
+namespace pdfsave
+
+/// An item by itself. Everything is in points, counted from the sheet's top left, which goes at (x, y) on the page.
+pub struct ItemPage {
+    pub sheet: page.Page
+    pub x: f64
+    pub y: f64
+    /// Where to type in its text.
+    pub carets: Vec<Caret> = []
+}
+
+/// Draws one item as it'll be written, with a little room around it for what reaches out of its box. None for one
+/// without a drawing of its own: a note, a link, a new field, or text that's only taken out.
+pub fn item_page(mut f: pdfpage.File, item: Item, faces: paint.Faces, mut doc: page.Doc) -> Option<ItemPage> {
+    match item {
+        .Text { x, y, size, stands, ends, .. } => {
+            let own = own_font(mut f, item)
+            let piece = set_piece(mut f, own, text_in(item), style_of(item), faces)
+            let room = sound_points(size) * 0.5
+            let out = page.Page { w: piece.w() + room * 2.0, h: piece.h() + room * 2.0 }
+            take_in(mut out, piece.in_doc(mut f, mut doc), room, room)
+            let carets = [Caret { x: c.x + room, y: c.y + room, ..c } for c in piece.carets(mut f, text_in(item))]
+            .Some(ItemPage { sheet: out, x: (if ends { x - piece.w() } else { x }) - room, y: (if stands { y - piece.base() } else { y }) - room, carets })
+        }
+        .Picture { x, y, w, h, picture, .. } => {
+            doc.images.push(picture.clone())
+            let m = page.Matrix { a: w, d: h }
+            .Some(ItemPage { sheet: page.Page { w, h, ops: [.Image { image: (doc.images.len() - 1).to_u32(), m, alpha: 1.0 }] }, x, y })
+        }
+        _ => {
+            let ops: Vec<page.Op> = []
+            draw_plain(item, mut ops)
+            let b = svg.bbox_empty()
+            for op in ops {
+                match op {
+                    .Fill { cmds, .. } => path_reach(cmds, 0.0, mut b)
+                    .Stroke { cmds, style, .. } => path_reach(cmds, style.width / 2.0, mut b)
+                    _ => {}
+                }
+            }
+            if !b.valid { return .None }
+            let (x, y) = (b.min_x - 1.0, b.min_y - 1.0)
+            let all: Vec<page.Op> = [.Concat { m: page.translate(0.0 - x, 0.0 - y) }]
+            all.append_move(move ops)
+            .Some(ItemPage { sheet: page.Page { w: b.max_x - b.min_x + 2.0, h: b.max_y - b.min_y + 2.0, ops: all }, x, y })
+        }
+    }
+}
+
+priv fn path_reach(cmds: [svg.PathCmd], by: f64, mut b: svg.BBox) {
+    for c in cmds {
+        match c {
+            .Move { x, y } | .Line { x, y } => { svg.bbox_include(mut b, x - by, y - by); svg.bbox_include(mut b, x + by, y + by) }
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => { for p in [(c1x, c1y), (c2x, c2y), (x, y)] { svg.bbox_include(mut b, p.0 - by, p.1 - by); svg.bbox_include(mut b, p.0 + by, p.1 + by) } }
+            _ => {}
+        }
+    }
+}
+
+/// Covers, shapes and marks on text.
+priv fn draw_plain(item: Item, mut ops: Vec<page.Op>) {
+    match item {
+        .WhiteOut { .. } | .Shape { .. } => draw_shape(item, mut ops)
+        .Highlight { boxes, color, .. } => {
+            ops.push(.GroupStart { alpha: 1.0, blend: .Multiply })
+            for a in boxes { if sound_area(a) { ops.push(.Fill { cmds: box_path(a), rule: .NonZero, paint: .Solid(color) }) } }
+            ops.push(.GroupEnd)
+        }
+        .Underline { boxes, color, .. } => { for a in boxes { if sound_area(a) { ops.push(.Fill { cmds: box_path(inked_part(.Underline, a)), rule: .NonZero, paint: .Solid(color) }) } } }
+        .StrikeOut { boxes, color, .. } => { for a in boxes { if sound_area(a) { ops.push(.Fill { cmds: box_path(inked_part(.StrikeOut, a)), rule: .NonZero, paint: .Solid(color) }) } } }
+        _ => {}
+    }
+}
+
+/// Page `i` with the edits so far: what's taken out or covered is gone from it, the fields hold what they're filled in
+/// with, and what's added is on it, but for notes, links and new fields. `form` is the file's, for the fills. The fields
+/// in `hide` aren't drawn, for ones that are being typed in. `edits.quarters` isn't looked at: turn the file itself with
+/// `turn_all`.
+pub fn shown(mut f: pdfpage.File, i: u64, edits: Edits, form: Form, hide: Vec<u64>, faces: paint.Faces, mut doc: page.Doc) -> page.Page fails { Error } {
+    if i >= f.pages.len() { fail .NoSuchPage { index: i } }
+    let less = pdfpage.Less {}
+    let covers: Vec<pdfpage.Area> = []
+    for item in edits.items {
+        if item.page() != i { continue }
+        match item {
+            .TakeOut { areas, .. } => for a in areas { if is_area(a) { less.letters.push(on_page(a)) } }
+            .WhiteOut { area, .. } => if is_area(area) { less.letters.push(on_page(area)); covers.push(on_page(area)) }
+            _ => {}
+        }
+    }
+    if covers.len() > 0 { for k in covered_notes(mut f, i, covers) { less.notes.push(k) } }
+    let fields = fields_shown(mut f, i, form.fields, edits.fills, hide, faces, mut doc, mut less)
+    let drawn = try f.page_without(i, mut doc, move less)
+    let .Ok(out) = move drawn else { fail .NoSuchPage { index: i } }
+    for (sheet, to) in fields {
+        let (a, b) = (page.apply(to, 0.0, 0.0), page.apply(to, sheet.w, sheet.h))
+        let r = pdfpage.Area { x0: std.f64.min(a.0, b.0), y0: std.f64.min(a.1, b.1), x1: std.f64.max(a.0, b.0), y1: std.f64.max(a.1, b.1) }
+        if !is_covered(r, covers) { put_sheet(mut out, sheet, to) }
+    }
+    for item in edits.items {
+        if item.page() != i { continue }
+        if item is .WhiteOut { area, .. } { out.spans.retain { s => !(s.x + s.w / 2.0 > area.x && s.x + s.w / 2.0 < area.x + area.w && s.y + s.h / 2.0 > area.y && s.y + s.h / 2.0 < area.y + area.h) } }
+        if item is .Text { .. } | .Picture { .. } {
+            if item_page(mut f, item, faces, mut doc) is .Some(p) { put_sheet(mut out, p.sheet, page.translate(p.x, p.y)) }
+        } else { draw_plain(item, mut out.ops) }
+    }
+    out
+}
+
+priv fn put_sheet(mut out: page.Page, sheet: page.Page, to: page.Matrix) {
+    out.ops.push(.Save)
+    out.ops.push(.Concat { m: to })
+    for op in sheet.ops { out.ops.push(op.clone()) }
+    out.ops.push(.Restore)
+    for s in sheet.spans {
+        let (a, b) = (page.apply(to, s.x, s.y), page.apply(to, s.x + s.w, s.y + s.h))
+        out.spans.push(page.Span { text: s.text.clone(), x: std.f64.min(a.0, b.0), y: std.f64.min(a.1, b.1), w: (b.0 - a.0).abs(), h: (b.1 - a.1).abs() })
+    }
+}
+
+/// The notes, links and fields of page `i` a cover takes out, by their place in its list, as saving does.
+priv fn covered_notes(mut f: pdfpage.File, i: u64, covers: [pdfpage.Area]) -> Vec<u64> {
+    let base = f.pages[i].base()
+    let list = f.key(f.pages[i].dict, b"Annots")
+    let count = std.num.min(f.a.count(list), 20_000)
+    let gone: Map<u32, bool> = Map.new()
+    let out: Vec<u64> = []
+    for k in 0..count {
+        let .Some(r) = shown_area(base, f.nums(f.key(f.at(list, k), b"Rect"), 4)) else { continue }
+        if is_covered(r, covers) { out.push(k); if f.a.item(list, k) is .Ref(n) { gone.insert(n, true) } }
+    }
+    for _ in 0..20 {
+        let was = out.len()
+        for k in 0..count {
+            if out.contains(k) || gone.is_empty() { continue }
+            if f.a.find(f.at(list, k), b"IRT") is .Ref(n) && gone.contains(n) { out.push(k); if f.a.item(list, k) is .Ref(own) { gone.insert(own, true) } }
+        }
+        if out.len() == was { break }
+    }
+    out
+}

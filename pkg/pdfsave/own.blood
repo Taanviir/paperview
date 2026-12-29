@@ -1,0 +1,168 @@
+/// Text in a font the PDF has already, by the codes that font has for its letters.
+namespace pdfsave
+
+@derive(Copy)
+priv struct OwnGlyph { at: u32, n: u32, gid: u32, x: f64, w: f64, blank: bool }
+
+/// A line of such text. Lengths are in ems.
+struct OwnLine { glyphs: Vec<OwnGlyph> = [], codes: Vec<u8> = [], text: str = "", w: f64 = 0.0 }
+
+/// Letters that join or stack need more than a code each, and those of a PDF's font can't be told apart.
+priv fn stands_alone(c: u32) -> bool {
+    c < 0x300 || (c >= 0x370 && c < 0x483) || (c >= 0x48a && c < 0x590) || (c >= 0x1e00 && c < 0x200b) || (c >= 0x2010 && c < 0x2028)
+        || (c >= 0x2030 && c < 0x2060) || (c >= 0x2070 && c < 0x20d0) || (c >= 0x2100 && c < 0x302a) || (c >= 0x3030 && c < 0xa000)
+        || (c >= 0xac00 && c < 0xd7a4) || (c >= 0xf900 && c < 0xfb00) || (c >= 0xff00 && c < 0xffe0)
+}
+
+/// What a space is worth in a font without one.
+priv const SPACE: f64 = 0.25
+
+/// `text` in font `id` of the file, in lines no wider than `width`, 0 for no end. None when the font
+/// can't show all of it.
+fn own_lines(mut f: pdfpage.File, id: u32, text: str, width: f64, gap: f64) -> Option<Vec<OwnLine>> {
+    let out: Vec<OwnLine> = []
+    if text.len() > 200_000 { return .None }
+    for para in text.replace("\r\n", "\n").replace("\r", "\n").replace("\t", "    ").split("\n") {
+        let line = OwnLine {}
+        // Where the last word starts: its first glyph, its codes and its text.
+        let word: (u64, u64, u64) = (0, 0, 0)
+        let pen: f64 = 0.0
+        for c in para.chars() {
+            if !stands_alone(c) { return .None }
+            let blank = c == ' ' || c == 0xa0
+            let coded = f.coded(id, c)
+            if coded.is_none() && !blank { return .None }
+            let (bytes, gid, w): (Vec<u8>, u32, f64) = match move coded { .Some(k) => (k.bytes, k.gid, k.w), .None => ([], 0, SPACE) }
+            let w = if blank { std.f64.max(w + gap, 0.0) } else { w }
+            if width > 0.0 && !blank && pen + w > width && line.glyphs.len() > 0 {
+                let rest = line.cut(if word.0 > 0 { word } else { (line.glyphs.len(), line.codes.len(), line.text.len()) })
+                out.push(std.mem.replace(mut line, rest.clone()))
+                word = (0, 0, 0)
+                pen = 0.0
+                for g in line.glyphs { pen = std.f64.max(pen, g.x + g.w) }
+            }
+            line.glyphs.push(OwnGlyph { at: line.codes.len().to_u32(), n: bytes.len().to_u32(), gid, x: pen, w, blank })
+            line.codes.push_bytes(bytes)
+            line.text.push_scalar(c)
+            pen += w
+            if blank || breaks_after(c) { word = (line.glyphs.len(), line.codes.len(), line.text.len()) }
+        }
+        out.push(move line)
+    }
+    for l in mut out { for g in l.glyphs { if !g.blank { l.w = std.f64.max(l.w, g.x + g.w) } } }
+    .Some(out)
+}
+
+/// What comes after `at`, taken off this line and moved to the start of another.
+fn OwnLine.cut(mut l: OwnLine, at: (u64, u64, u64)) -> OwnLine {
+    let out = OwnLine { codes: std.slice.to_vec(l.codes.view_of()[at.1..]), text: l.text[at.2..].clone() }
+    let from = if at.0 < l.glyphs.len() { l.glyphs[at.0].x } else { 0.0 }
+    for i in at.0..l.glyphs.len() {
+        let g = l.glyphs[i]
+        out.glyphs.push(OwnGlyph { at: g.at - at.1.to_u32(), x: g.x - from, ..g })
+    }
+    l.glyphs.truncate(at.0)
+    l.codes.truncate(at.1)
+    l.text = l.text[..at.2].clone()
+    out
+}
+
+/// The command that shows a line, once the font and its place are set.
+fn OwnLine.show(l: OwnLine, mut out: Vec<u8>, mut f: pdfpage.File, id: u32) {
+    out.push('[')
+    let run: Vec<u8> = []
+    let pen: f64 = 0.0
+    for g in l.glyphs {
+        let off = (g.x - pen) * 1000.0
+        if off.abs() >= 0.05 {
+            if run.len() > 0 { put_hex(mut out, run); run.clear() }
+            put_num(mut out, 0.0 - off, 2)
+            pen = g.x
+        }
+        if g.n == 0 { continue }
+        let bytes = l.codes.view_of()[g.at.to_u64()..(g.at + g.n).to_u64()]
+        run.push_bytes(bytes)
+        pen += f.step(id, bytes, 0).w
+    }
+    if run.len() > 0 { put_hex(mut out, run) }
+    out.push_str("]TJ\n")
+}
+
+/// Such text, placed: its lines from the left and the top, and as `set_styled` would give it.
+struct OwnText { lines: Vec<(OwnLine, f64, f64)>, w: f64, h: f64, base: f64, reach: (f64, f64), size: f64, color: svg.Rgba8 }
+
+fn own_text(mut f: pdfpage.File, id: u32, text: str, style: Style) -> Option<OwnText> {
+    let size = sound_points(style.size)
+    let found = own_lines(mut f, id, text, std.f64.max(style.width, 0.0) / size, style.gap / size)
+    let .Some(lines) = found else { return .None }
+    let reach = f.font_reach(id)
+    let down = if style.lead > 0.0 && style.lead < 100_000.0 { style.lead } else { (reach.0 + reach.1) * size * 1.1 }
+    let first = reach.0 * size
+    let out = OwnText { lines: [], w: std.f64.max(style.width, 0.0), h: first + (lines.len() - 1).to_f64() * down + reach.1 * size, base: first, reach, size, color: style.color }
+    for l in lines { out.w = std.f64.max(out.w, l.w * size) }
+    let i: f64 = 0.0
+    for l in move lines {
+        let x = side_gap(style.align, style.rtl ?? false, out.w - l.w * size)
+        out.lines.push((move l, x, first + i * down))
+        i += 1.0
+    }
+    .Some(out)
+}
+
+/// The places to type at in `text`, which this was made from.
+fn OwnText.carets(t: OwnText, text: str) -> Vec<Caret> {
+    let out: Vec<Caret> = []
+    let (k, i): (u64, u64) = (0, 0)
+    let at: u64 = 0
+    let up = t.reach.0 * t.size
+    let high = (t.reach.0 + t.reach.1) * t.size
+    while at < text.len() {
+        let d = std.text.decode_char(text, at)
+        let ends = d.c == '\n' || d.c == '\r'
+        while !ends && i >= t.lines[k].0.glyphs.len() && k + 1 < t.lines.len() { k += 1; i = 0 }
+        let l = t.lines[k].0
+        let x = if i < l.glyphs.len() { l.glyphs[i].x } else { l.end() }
+        out.push(Caret { at, x: t.lines[k].1 + x * t.size, y: t.lines[k].2 - up, h: high })
+        if ends {
+            if d.c == '\r' && at + 1 < text.len() && text.byte(at + 1) == '\n' { at += 1 }
+            if k + 1 < t.lines.len() { k += 1; i = 0 }
+        } else { i += if d.c == '\t' { 4 } else { 1 } }
+        at += d.len
+    }
+    let l = t.lines[t.lines.len() - 1]
+    out.push(Caret { at: text.len(), x: l.1 + l.0.end() * t.size, y: l.2 - up, h: high })
+    out
+}
+
+/// How far it goes, with the spaces at its end.
+fn OwnLine.end(l: OwnLine) -> f64 { if l.glyphs.len() > 0 { let g = l.glyphs[l.glyphs.len() - 1]; g.x + g.w } else { 0.0 } }
+
+/// Its page, whose glyphs are of a font of `doc`.
+fn OwnText.sheet(t: OwnText, mut f: pdfpage.File, id: u32, mut doc: page.Doc) -> page.Page {
+    let size = t.size
+    let out = page.Page { w: t.w, h: t.h }
+    for (l, x, y) in t.lines {
+        let glyphs = [page.Glyph { id: g.gid, x: g.x, y: 0.0 } for g in l.glyphs if g.n > 0]
+        if glyphs.is_empty() { continue }
+        out.ops.push(.Glyphs { run: f.run_of(id, page.Matrix { a: size, d: 0.0 - size, e: x, f: y }, glyphs, t.color, mut doc) })
+        out.spans.push(page.Span { text: l.text.clone(), x, y: y - t.reach.0 * size, w: l.w * size, h: (t.reach.0 + t.reach.1) * size })
+    }
+    out
+}
+
+/// The commands that show it, in a space whose y grows down, with the font called `name`.
+fn OwnText.commands(t: OwnText, mut f: pdfpage.File, id: u32, name: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    put_color(mut out, t.color)
+    out.push_str("rg BT /$name ")
+    put_factor(mut out, t.size)
+    out.push_str(" Tf\n")
+    for (l, x, y) in t.lines {
+        if l.glyphs.is_empty() { continue }
+        put_matrix(mut out, page.Matrix { d: -1.0, e: x, f: y })
+        out.push_str("Tm ")
+        l.show(mut out, mut f, id)
+    }
+    out.push_str("ET\n")
+    out
+}

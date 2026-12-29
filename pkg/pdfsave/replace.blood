@@ -1,0 +1,126 @@
+/// Replacing a word everywhere in a PDF, a line at a time, so that the other lines stay as they are.
+namespace pdfsave
+
+@derive(Copy)
+pub struct How {
+    /// Not inside a longer word.
+    pub whole: bool = false
+    /// Large and small letters have to match.
+    pub case: bool = false
+}
+
+/// What to add to the items for it, and how many places that changes.
+pub struct Replaced { pub items: Vec<Item>, pub count: u64 }
+
+/// `items` are those so far: text they take out isn't there any more.
+pub fn replace_all(mut f: pdfpage.File, find: str, by: str, how: How, items: [Item]) -> Replaced {
+    let out = Replaced { items: [], count: 0 }
+    if find == "" { return out }
+    for page in 0..f.pages.len() {
+        let gone: Vec<Area> = []
+        for item in items {
+            if item.page() != page { continue }
+            match item { .TakeOut { areas, .. } => gone.append_copy(areas), .WhiteOut { area, .. } => gone.push(area), _ => {} }
+        }
+        for b in blocks(mut f, page) {
+            let in_lines: u64 = 0
+            for l in b.lines { in_lines += replace_in(l.text, find, by, how).1 }
+            let (all, n) = replace_in(b.text, find, by, how)
+            // One that goes on in the next line is only found in the paragraph as a whole.
+            if b.lines.len() > 1 && n > in_lines {
+                if !is_gone(b.spots, gone) { out.items.append_move(b.changed(page, all)); out.count += n }
+                continue
+            }
+            if in_lines == 0 { continue }
+            for k in 0..b.lines.len() {
+                let (text, count) = replace_in(b.lines[k].text, find, by, how)
+                let one = b.only(mut f, k)
+                if count == 0 || is_gone(one.spots, gone) { continue }
+                out.items.append_move(one.changed(page, text))
+                out.count += count
+            }
+        }
+    }
+    out
+}
+
+priv fn is_gone(spots: Vec<Area>, gone: Vec<Area>) -> bool {
+    for s in spots { for g in gone { if s.x < g.x + g.w && s.x + s.w > g.x && s.y + s.h * 0.5 > g.y && s.y + s.h * 0.5 < g.y + g.h { return true } } }
+    false
+}
+
+/// One line of a block by itself.
+priv fn Block.only(b: Block, mut f: pdfpage.File, k: u64) -> Block {
+    let l = b.lines[k]
+    if b.lines.len() == 1 { return b.clone() }
+    let gap: f64 = 0.0
+    if b.own > 0 && f.font(.Ref(b.own)) is .Some(id) {
+        gap = extra_gap(mut f, Run { x: l.x, w: l.w, base: l.base, size: l.size, font: id, letters: [], colors: [], text: l.text.clone() })
+    }
+    Block {
+        area: Area { x: l.x, y: l.base - l.size * 0.95, w: l.w, h: l.size * 1.25 }, lines: [l.clone()], text: l.text.clone(), size: l.size, lead: 0.0, gap
+        spots: [b.spots[k]], family: b.family.clone(), bold: b.bold, italic: b.italic, color: b.color, align: b.align, rtl: b.rtl, own: b.own
+    }
+}
+
+priv fn char_list(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in s.chars() { let u: u32 = c; out.push(u) }
+    out
+}
+
+priv fn in_word(c: u32) -> bool {
+    if c == '_' || (c >= 0x300 && c < 0x370) || (c >= 0x64b && c < 0x660) { return true }
+    let one = ""
+    one.push_scalar(c)
+    for x in one.chars() { return std.text.is_alphanumeric(x) }
+    false
+}
+
+/// `text` with every `find` replaced, and how many there were. For text that was added, too.
+pub fn replace_in(text: str, find: str, by: str, how: How) -> (str, u64) {
+    let (t, w) = (char_list(text), char_list(find))
+    let (low, word) = if how.case { (t.clone(), w.clone()) } else { ([low_one(c) for c in t], [low_one(c) for c in w]) }
+    let out = ""
+    let count: u64 = 0
+    let i: u64 = 0
+    while i < t.len() {
+        let hit = w.len() > 0 && i + w.len() <= t.len()
+        let k: u64 = 0
+        while hit && k < w.len() { if low[i + k] != word[k] { hit = false }; k += 1 }
+        if hit && how.whole && ((i > 0 && in_word(t[i - 1])) || (i + w.len() < t.len() && in_word(t[i + w.len()]))) { hit = false }
+        if hit {
+            let was = ""
+            for n in i..i + w.len() { was.push_scalar(t[n]) }
+            out.push(cased(was, by, how))
+            count += 1
+            i += w.len()
+        } else { out.push_scalar(t[i]); i += 1 }
+    }
+    (out, count)
+}
+
+priv fn low_one(c: u32) -> u32 {
+    let one = ""
+    one.push_scalar(c)
+    for x in one.chars() { let u: u32 = std.text.lower_char(x); return u }
+    c
+}
+
+/// 'Colour' becomes 'Color' for 'colour' and 'color', unless the case has to match.
+priv fn cased(was: str, by: str, how: How) -> str {
+    if how.case || by != by.lower() || was == was.lower() { return by.clone() }
+    let all = char_list(was)
+    if all.len() > 1 && was == was.upper() { return by.upper() }
+    if low_one(all[0]) == all[0] || by == "" { return by.clone() }
+    let end = std.text.decode_char(by, 0).len
+    let (head, tail): (str, str) = (by[..end].clone(), by[end..].clone())
+    "${head.upper()}$tail"
+}
+
+test "a replaced word keeps the case it had" {
+    assert replace_in("Colour, colour and COLOUR", "colour", "color", How {}) == ("Color, color and COLOR", 3)
+    assert replace_in("Colour, colour", "colour", "color", How { case: true }) == ("Colour, color", 1)
+    assert replace_in("cat concat cat's", "cat", "dog", How { whole: true }) == ("dog concat dog's", 2)
+    assert replace_in("ÉTÉ", "été", "hiver", How {}) == ("HIVER", 1)
+}

@@ -52,7 +52,10 @@ fn Source.keep_note(mut s: Source, i: u64, num: u32) {
     s.changes.insert(i, move c)
 }
 
-fn Source.add_highlight(mut s: Source, i: u64, boxes: [Area], color: svg.Rgba8, text: str, when: i64) {
+@derive(Copy, Eq)
+enum MarkKind { Highlight, Underline, StrikeOut }
+
+fn Source.add_mark(mut s: Source, i: u64, kind: MarkKind, boxes: [Area], color: svg.Rgba8, text: str, when: i64) {
     let .Some(back) = inverse(shown_of(s.f.pages[i])) else { return }
     let area = svg.bbox_empty()
     let quads: Vec<f64> = []
@@ -62,22 +65,25 @@ fn Source.add_highlight(mut s: Source, i: u64, boxes: [Area], color: svg.Rgba8, 
     for a in boxes {
         if !(a.w > 0.0) || !(a.h > 0.0) || !(a.x + a.y + a.w + a.h).is_finite() || quads.len() > 80_000 { continue }
         // Top left, top right, bottom left, bottom right: the order readers use, whatever the standard says.
-        let corners: [(f64, f64); 4] = [page.apply(back, a.x, a.y), page.apply(back, a.x + a.w, a.y), page.apply(back, a.x, a.y + a.h), page.apply(back, a.x + a.w, a.y + a.h)]
-        for c in corners {
-            quads.push(c.0)
-            quads.push(c.1)
-            svg.bbox_include(mut area, c.0, c.1)
+        for c in corners_of(a) {
+            let (x, y) = page.apply(back, c.0, c.1)
+            quads.push(x)
+            quads.push(y)
+            svg.bbox_include(mut area, x, y)
         }
-        for c in [(corners[0], "m "), (corners[1], "l "), (corners[3], "l "), (corners[2], "l h\n")] {
-            put_nums(mut shape, [c.0.0, c.0.1])
-            shape.push_str(c.1)
+        let c = corners_of(inked_part(kind, a))
+        for k in [(c[0], "m "), (c[1], "l "), (c[3], "l "), (c[2], "l h\n")] {
+            let (x, y) = page.apply(back, k.0.0, k.0.1)
+            put_nums(mut shape, [x, y])
+            shape.push_str(k.1)
         }
     }
     if quads.len() == 0 { return }
     shape.push_str("f")
     let (num, form) = (s.b.take(), s.b.take())
+    let name = match kind { .Highlight => "Highlight", .Underline => "Underline", .StrikeOut => "StrikeOut" }
     s.b.start(num, 0)
-    s.b.out.push_str("<</Type/Annot/Subtype/Highlight")
+    s.b.out.push_str("<</Type/Annot/Subtype/$name")
     s.put_common(i, num, area, color, text, when)
     s.b.out.push_str("/QuadPoints[")
     put_nums(mut s.b.out, quads)
@@ -85,12 +91,25 @@ fn Source.add_highlight(mut s: Source, i: u64, boxes: [Area], color: svg.Rgba8, 
     s.b.end()
     let dict = std.bytes.of_str("/Type/XObject/Subtype/Form/BBox[")
     put_nums(mut dict, [area.min_x, area.min_y, area.max_x, area.max_y])
-    dict.push_str("]/Resources<</ExtGState<</G<</BM/Multiply/ca ")
+    dict.push_str("]/Resources<</ExtGState<</G<<${if kind == .Highlight { "/BM/Multiply" } else { "" }}/ca ")
     put_alpha(mut dict, color.a)
     dict.push_str(">>>>>>")
     s.b.stream(form, dict, shape)
     s.keep_note(i, num)
 }
+
+/// The part of a line of text that gets the colour: a line as thick as the letters' own, under them or through
+/// their middle, or all of it.
+fn inked_part(kind: MarkKind, a: Area) -> Area {
+    match kind {
+        .Highlight => a
+        .Underline => Area { y: a.y + a.h * 0.9, h: a.h * 0.06, ..a }
+        .StrikeOut => Area { y: a.y + a.h * 0.55, h: a.h * 0.06, ..a }
+    }
+}
+
+/// Top left, top right, bottom left, bottom right.
+fn corners_of(a: Area) -> [(f64, f64); 4] { [(a.x, a.y), (a.x + a.w, a.y), (a.x, a.y + a.h), (a.x + a.w, a.y + a.h)] }
 
 /// A speech bubble with lines of writing in it, on a square of `NOTE_SIDE`.
 priv const NOTE_ART: str = "1 0.84 0.2 rg 0.35 0.28 0.05 RG 1 w 1 j\n2.5 16 m 15.5 16 l 15.5 5.5 l 8 5.5 l 4.5 2 l 4.5 5.5 l 2.5 5.5 l h B\n1 J 5 12.7 m 13 12.7 l 5 9 m 10.5 9 l S"

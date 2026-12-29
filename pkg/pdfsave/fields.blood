@@ -1,0 +1,262 @@
+/// The fields of a form: what they are, what they hold and where they are on the pages.
+namespace pdfsave
+
+@derive(Copy, Eq, Show)
+pub enum FieldKind {
+    Text
+    Tick
+    Radio
+    /// A list to pick from that opens.
+    Pick
+    /// One that's always open.
+    List
+    Button
+    Signature
+}
+
+/// Where a field shows. `on` is what a tick box or radio button gives the field when it's on.
+pub struct FieldBox { pub page: u64, pub area: Area, pub on: str = "", priv note: u32 = 0, priv turn: i64 = 0 }
+
+/// What one can pick: what the file keeps for it, and what people see.
+pub struct Choice { pub value: str, pub shown: str }
+
+pub struct Field {
+    /// Its full name, with those of the groups it's in.
+    pub name: str
+    /// What it's for, in words, when the file says.
+    pub label: str
+    pub kind: FieldKind
+    /// One for each place: boxes with one name are one field.
+    pub boxes: Vec<FieldBox>
+    /// Its text, the values picked, or what its ticked box gives. Empty when it's empty or off.
+    pub value: Vec<str>
+    pub choices: Vec<Choice>
+    /// It only shows what it holds.
+    pub read_only: bool
+    pub needed: bool
+    /// The most letters it takes, 0 for no end.
+    pub most: u64
+    /// Each letter has a place of its own, `most` in all.
+    pub comb: bool
+    pub multi_line: bool
+    pub secret: bool
+    /// More than one can be picked.
+    pub several: bool
+    /// Something else than the choices can be typed.
+    pub open: bool
+    /// Where its text stands: from the left, in the middle or from the right.
+    pub align: Align
+    /// The size of its text in points, 0 for as large as fits.
+    pub size: f64
+    /// The objects its value is kept in.
+    priv nums: Vec<u32>
+}
+
+pub struct Form {
+    pub fields: Vec<Field>
+    /// Whether the file may be filled in.
+    pub allowed: bool
+}
+
+priv const MAX_FIELDS: u64 = 50_000
+
+/// The object under `key` in a field or the groups it's in.
+fn up_key(mut f: pdfpage.File, field: pdfpage.Obj, key: [u8]) -> pdfpage.Obj {
+    let now = field
+    for _ in 0..40 {
+        let v = f.key(now, key)
+        if !(v is .Null) { return v }
+        now = f.a.find(f.get(now), b"Parent")
+        if now is .Null { return .Null }
+    }
+    .Null
+}
+
+fn form_of(mut f: pdfpage.File) -> pdfpage.Obj {
+    let top = f.root
+    f.key(top, b"AcroForm")
+}
+
+/// Its own text for people, whatever way it was written.
+fn said_by(f: pdfpage.File, v: pdfpage.Obj) -> str { if v is .Name { .. } { std.text.from_utf8_lossy(f.a.text(v)) } else { text_of(f.a.text(v)) } }
+
+/// A field's full name, and the lowest object that has a name, which is the field itself.
+priv fn named(mut f: pdfpage.File, note: u32) -> (str, u32) {
+    let parts: Vec<str> = []
+    let owner: u32 = 0
+    let now: u32 = note
+    for _ in 0..40 {
+        let t = f.key(.Ref(now), b"T")
+        if t is .Str { .. } {
+            if owner == 0 { owner = now }
+            parts.push(said_by(f, t))
+        }
+        let .Ref(up) = f.a.find(f.obj(now), b"Parent") else { break }
+        now = up
+    }
+    parts.reverse()
+    (std.text.join(parts, "."), if owner == 0 { note } else { owner })
+}
+
+/// The fields with a place on a page, in the order of the pages.
+pub fn form(mut f: pdfpage.File) -> Form {
+    let out = Form { fields: [], allowed: allowed(f).fill }
+    let by_name: Map<str, u64> = Map.new()
+    for i in 0..f.pages.len() {
+        let notes = f.key(f.pages[i].dict, b"Annots")
+        let base = f.pages[i].base()
+        for k in 0..std.num.min(f.a.count(notes), 20_000) {
+            let .Ref(num) = f.a.item(notes, k) else { continue }
+            let note = f.obj(num)
+            if !f.a.is_name(f.key(note, b"Subtype"), b"Widget") || out.fields.len() >= MAX_FIELDS { continue }
+            // Hidden ones stay hidden.
+            if f.key(note, b"F").uint(0, 0xffff) & 0x22 != 0 { continue }
+            let .Some(r) = shown_area(base, f.nums(f.key(note, b"Rect"), 4)) else { continue }
+            let box = FieldBox { page: i, area: Area { x: r.x0, y: r.y0, w: r.x1 - r.x0, h: r.y1 - r.y0 }, on: on_name(mut f, note), note: num, turn: turn_of(mut f, note) }
+            let (name, owner) = named(mut f, num)
+            let key = if name.len() > 0 { name.clone() } else { "\u{0}$num" }
+            if by_name.lookup(key) is .Some(at) {
+                if !out.fields[at].nums.contains(owner) { out.fields[at].nums.push(owner) }
+                if box.on == "" && (out.fields[at].kind == .Tick || out.fields[at].kind == .Radio) { box.on = "Yes" }
+                out.fields[at].boxes.push(move box)
+                continue
+            }
+            let .Some(made) = field_of(mut f, note, name, owner) else { continue }
+            if box.on == "" && (made.kind == .Tick || made.kind == .Radio) { box.on = "Yes" }
+            made.boxes.push(move box)
+            by_name.insert(key, out.fields.len())
+            out.fields.push(move made)
+        }
+    }
+    out
+}
+
+priv fn turn_of(mut f: pdfpage.File, note: pdfpage.Obj) -> i64 {
+    let r = f.key(f.key(note, b"MK"), b"R").f64_or(0.0)
+    if !r.is_finite() { return 0 }
+    ((std.f64.rem_euclid(r, 360.0) / 90.0 + 0.5).to_i64() % 4) * 90
+}
+
+/// The name of what shows when a tick box is on.
+priv fn on_name(mut f: pdfpage.File, note: pdfpage.Obj) -> str {
+    let looks = f.key(f.key(note, b"AP"), b"N")
+    let .Dict { at, n } = looks else { return "" }
+    for i in at..at + n {
+        let e = f.a.entries[i.to_u64()]
+        let name = std.text.from_utf8_lossy(f.a.text(.Name { at: e.key_at, n: e.key_n }))
+        if name != "Off" { return name }
+    }
+    ""
+}
+
+priv fn field_of(mut f: pdfpage.File, note: pdfpage.Obj, name: str, owner: u32) -> Option<Field> {
+    let flags = up_key(mut f, note, b"Ff").uint(0, 0xffff_ffff)
+    let t = up_key(mut f, note, b"FT")
+    let kind: FieldKind = match std.text.from_utf8_lossy(f.a.text(t)) {
+        "Tx" => .Text
+        "Btn" => if flags & 0x1_0000 != 0 { .Button } else if flags & 0x8000 != 0 { .Radio } else { .Tick }
+        "Ch" => if flags & 0x2_0000 != 0 { .Pick } else { .List }
+        "Sig" => .Signature
+        _ => return .None
+    }
+    let form = form_of(mut f)
+    let most = up_key(mut f, note, b"MaxLen").uint(0, 1_000_000)
+    let (multi, secret) = (flags & 0x1000 != 0, flags & 0x2000 != 0)
+    let q = up_key(mut f, note, b"Q")
+    if q is .Null { q = f.key(form, b"Q") }
+    let look = drawn_with(mut f, note)
+    let label = said_by(f, up_key(mut f, note, b"TU"))
+    .Some(Field {
+        name: name.clone(), label, kind, boxes: [], value: value_of(mut f, note, kind), choices: choices_of(mut f, note)
+        read_only: flags & 1 != 0 || kind == .Button || kind == .Signature, needed: flags & 2 != 0, most
+        comb: flags & 0x100_0000 != 0 && most > 0 && !multi && !secret && flags & 0x10_0000 == 0, multi_line: multi && kind == .Text, secret: secret && kind == .Text
+        several: kind == .List && flags & 0x20_0000 != 0, open: kind == .Pick && flags & 0x4_0000 != 0
+        align: match q.uint(0, 9) { 1 => .Center, 2 => .Right, _ => .Left }, size: look.size, nums: [owner]
+    })
+}
+
+priv fn value_of(mut f: pdfpage.File, note: pdfpage.Obj, kind: FieldKind) -> Vec<str> {
+    let v = up_key(mut f, note, b"V")
+    if kind == .Tick || kind == .Radio {
+        let state = said_by(f, v)
+        return if state == "" || state == "Off" { [] } else { [state] }
+    }
+    let all: Vec<str> = []
+    if v is .Array { .. } { for i in 0..std.num.min(f.a.count(v), 10_000) { all.push(said_by(f, f.at(v, i))) } }
+    else if v is .Stream(_) { all.push(text_of(f.stream_data(v, 4_000_000))) }
+    else if v is .Str { .. } | .Name { .. } { all.push(said_by(f, v)) }
+    [t.replace("\r\n", "\n").replace("\r", "\n") for t in all if t.len() > 0]
+}
+
+priv fn choices_of(mut f: pdfpage.File, note: pdfpage.Obj) -> Vec<Choice> {
+    let list = up_key(mut f, note, b"Opt")
+    let out: Vec<Choice> = []
+    for i in 0..std.num.min(f.a.count(list), 20_000) {
+        let o = f.at(list, i)
+        if o is .Array { .. } { out.push(Choice { value: said_by(f, f.at(o, 0)), shown: said_by(f, f.at(o, 1)) }) }
+        else { out.push(Choice { value: said_by(f, o), shown: said_by(f, o) }) }
+    }
+    out
+}
+
+/// What a field's text is drawn with, as its DA entry says.
+struct DrawnWith { font: Vec<u8> = [], size: f64 = 0.0, color: svg.Rgba8 }
+
+fn drawn_with(mut f: pdfpage.File, note: pdfpage.Obj) -> DrawnWith {
+    let da = up_key(mut f, note, b"DA")
+    if da is .Null { let form = form_of(mut f); da = f.key(form, b"DA") }
+    let text: Vec<u8> = std.slice.to_vec(f.a.text(da))
+    let out = DrawnWith { color: svg.rgba_black() }
+    let c = pdfpage.Arena {}
+    let at: u64 = 0
+    let args: Vec<pdfpage.Obj> = []
+    loop {
+        match c.next(text, mut at, 0) {
+            .End => return out
+            .Val(v) => { if args.len() < 100 { args.push(v) } }
+            .Word { from, to } => {
+                let n = args.len()
+                match std.text.from_utf8_lossy(text.view_of()[from..to]) {
+                    "Tf" => if n >= 2 { out.font = std.slice.to_vec(c.text(args[n - 2])); out.size = std.f64.clamp(args[n - 1].f64_or(0.0), 0.0, 2000.0) }
+                    "g" => if n >= 1 { let v = tone(args[n - 1]); out.color = svg.rgba(v, v, v, 255) }
+                    "rg" => if n >= 3 { out.color = svg.rgba(tone(args[n - 3]), tone(args[n - 2]), tone(args[n - 1]), 255) }
+                    "k" => if n >= 4 { out.color = ink_of([args[n - 4].f64_or(0.0), args[n - 3].f64_or(0.0), args[n - 2].f64_or(0.0), args[n - 1].f64_or(0.0)]) ?? out.color }
+                    _ => {}
+                }
+                args.clear()
+            }
+            _ => {}
+        }
+    }
+}
+
+priv fn tone(o: pdfpage.Obj) -> u8 { part(o.f64_or(0.0)) }
+priv fn part(x: f64) -> u8 { (std.f64.clamp(x, 0.0, 1.0) * 255.0 + 0.5).to_u8() }
+
+/// A colour as one, three or four numbers; none for none.
+fn ink_of(v: [f64]) -> Option<svg.Rgba8> {
+    match v.len() {
+        1 => .Some(svg.rgba(part(v[0]), part(v[0]), part(v[0]), 255))
+        3 => .Some(svg.rgba(part(v[0]), part(v[1]), part(v[2]), 255))
+        4 => .Some(svg.rgba(part((1.0 - v[0]) * (1.0 - v[3])), part((1.0 - v[1]) * (1.0 - v[3])), part((1.0 - v[2]) * (1.0 - v[3])), 255))
+        _ => .None
+    }
+}
+
+// ---- what a locked file lets people do ----
+
+@derive(Copy, Eq, Show)
+pub struct Allowed {
+    /// Its own text, pages and what's drawn on them.
+    pub change: bool
+    /// Filling in its form.
+    pub fill: bool
+    /// Highlights and notes.
+    pub annotate: bool
+}
+
+/// Everything, unless the file is locked and was opened without its owner's password.
+pub fn allowed(f: pdfpage.File) -> Allowed {
+    if f.crypt.is_none() && f.encrypt is .Null { return Allowed { change: true, fill: true, annotate: true } }
+    Allowed { change: f.may & 0x8 != 0, fill: f.may & 0x120 != 0, annotate: f.may & 0x20 != 0 }
+}

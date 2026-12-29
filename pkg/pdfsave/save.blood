@@ -1,0 +1,270 @@
+/// Everything changed in a PDF, saved at once: fields filled in, things taken out, and things added.
+namespace pdfsave
+
+pub struct Edits {
+    /// Every page is turned by quarters clockwise first. Items are placed on the turned pages.
+    pub quarters: u64 = 0
+    /// In the order they lie on top of one another.
+    pub items: Vec<Item> = []
+    pub fills: Vec<Fill> = []
+}
+
+/// `pictures` are the pages that became one picture, as a part of a picture on them was covered.
+pub struct Saved { pub bytes: Vec<u8>, pub pictures: Vec<u64> }
+
+/// The original with everything in `edits`. Fails with `Locked` when the file doesn't allow one of them; see
+/// `allowed`. `faces` are for typed text and for what the form's own fonts lack. A page that becomes a picture is
+/// drawn with them too, where its fonts aren't in the file: `fonts_for` says which.
+pub fn save(original: [u8], password: str, edits: Edits, faces: paint.Faces, when: i64) -> Saved fails { Error } {
+    let flat: Vec<u64> = []
+    let bytes = write_steps(original, password, edits.quarters, edits.items, edits.fills, faces, when, true, mut flat)?
+    if flat.len() > 0 { bytes = flatten(bytes, password, flat, faces)? }
+    Saved { bytes, pictures: flat }
+}
+
+/// The file as `save` would write it, open to draw its pages from. Covered parts of pictures are only under their cover.
+pub fn edited(original: [u8], password: str, edits: Edits, faces: paint.Faces) -> pdfpage.File fails { Error } {
+    let flat: Vec<u64> = []
+    opened(write_steps(original, password, edits.quarters, edits.items, edits.fills, faces, 0, true, mut flat)?, password)?
+}
+
+fn write_all(original: [u8], password: str, quarters: u64, items: [Item], faces: paint.Faces, when: i64) -> Vec<u8> fails { Error } {
+    let flat: Vec<u64> = []
+    let bytes = write_steps(original, password, quarters, items, [], faces, when, false, mut flat)?
+    if flat.is_empty() { bytes } else { flatten(bytes, password, flat, faces)? }
+}
+
+/// What an item needs a locked file to allow. Those that were always added to one still are, unless `strict`.
+priv fn may_add(item: Item, a: Allowed, strict: bool) -> bool {
+    match item {
+        .Highlight { .. } | .Note { .. } | .Underline { .. } | .StrikeOut { .. } => a.annotate || !strict
+        .Picture { .. } | .Text { .. } => a.change || !strict
+        _ => a.change
+    }
+}
+
+priv fn write_steps(original: [u8], password: str, quarters: u64, items: [Item], fills: [Fill], faces: paint.Faces, when: i64, strict: bool, mut flat: Vec<u64>) -> Vec<u8> fails { Error } {
+    let s = open(original, password)?
+    let a = allowed(s.f)
+    for item in items {
+        s.need(item.page())?
+        if !may_add(item, a, strict) { fail .Locked }
+    }
+    if (fills.len() > 0 && !a.fill) || (strict && quarters % 4 != 0 && !a.change) { fail .Locked }
+    let steps = steps_of(items, faces)
+    let clears = false
+    for item in items { if item is .WhiteOut { .. } | .TakeOut { .. } { clears = true } }
+    if !clears { return s.write_over(original, quarters, items, fills, faces, when)? }
+
+    let now = if fills.len() > 0 { s.write_over(original, 0, [], fills, faces, when)? } else { std.slice.to_vec(original) }
+    let turn = quarters
+    // The numbers of the file's fonts change each time it's written whole.
+    let fonts: Map<u32, u32> = Map.new()
+    for item in items { if item is .Text { own, .. } && own > 0 { fonts.insert(own, own) } }
+    for step in steps {
+        let list = clears_of(items, step)
+        if list.len() > 0 {
+            let f = opened(move now, password)?
+            f.turn_all(turn)
+            turn = 0
+            let done = clear(mut f, list)
+            for p in done.flat { if !flat.contains(p) { flat.push(p) } }
+            for own in fonts.keys() {
+                let at = (fonts.lookup(own) ?? 0).to_u64()
+                fonts.insert(own, if at < done.number.len() { done.number[at] } else { 0 })
+            }
+            now = done.bytes.clone()
+        }
+        let drawn: Vec<Item> = []
+        for i in step {
+            let item = items[i].clone()
+            if item is .Text { own, .. } && own > 0 { item = with_font(item, fonts.lookup(own) ?? 0) }
+            drawn.push(move item)
+        }
+        now = open(now, password)?.write_over(now, turn, drawn, [], faces, when)?
+        turn = 0
+    }
+    now
+}
+
+priv fn with_font(item: Item, num: u32) -> Item {
+    match item {
+        .Text { page, x, y, size, text, color, family, bold, italic, align, width, rtl, lead, gap, stands, ends, .. } => {
+            .Text { page, x, y, size, text: text.clone(), color, family: family.clone(), bold, italic, align, width, rtl, lead, gap, stands, ends, own: num }
+        }
+        _ => item.clone()
+    }
+}
+
+/// Writes additions over `original`, the bytes this was opened from.
+priv fn Source.write_over(move s: Source, original: [u8], quarters: u64, items: [Item], fills: [Fill], faces: paint.Faces, when: i64) -> Vec<u8> fails { Error } {
+    let now = move s
+    now.turn(quarters)
+    if !now.whole {
+        now.write_in(items, fills, faces, when)?
+        let done = now.finish(original)
+        // Damage in the way of an update is only found by reading that part of the file.
+        if !now.f.rebuilt { return done }
+        let again = open_file(move now.f, original)
+        // It knows the pages' turns, but not that they have to be written.
+        if quarters % 4 != 0 { again.turn(4) }
+        again.write_in(items, fills, faces, when)?
+        return again.finish(original)
+    }
+    now.write_in(items, fills, faces, when)?
+    now.finish(original)
+}
+
+priv fn Source.write_in(mut s: Source, items: [Item], fills: [Fill], faces: paint.Faces, when: i64) fails { Error } {
+    if fills.len() > 0 {
+        let fields = form(mut s.f).fields
+        s.fill(fields, fills, faces)
+    }
+    s.add_all(items, faces, when)?
+}
+
+priv fn opened(move bytes: Vec<u8>, password: str) -> pdfpage.File fails { Error } { open_pdf(move bytes, password)? }
+
+/// The items by step, as places among them. A cover takes out what was added under it before, which first has to be
+/// in the file for that. Pages don't touch each other, so most need one step.
+priv fn steps_of(items: [Item], faces: paint.Faces) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = [[]]
+    let step_of: Map<u64, u64> = Map.new()
+    let since: Map<u64, Vec<Area>> = Map.new()
+    for i in 0..items.len() {
+        let page = items[i].page()
+        let step = step_of.lookup(page) ?? 0
+        if items[i] is .WhiteOut { area, .. } {
+            let under = false
+            for a in since.lookup(page) ?? [] { if a.x < area.x + area.w && a.x + a.w > area.x && a.y < area.y + area.h && a.y + a.h > area.y { under = true } }
+            if under {
+                step += 1
+                step_of.insert(page, step)
+                since.insert(page, [])
+            }
+        } else { for a in room_of(items[i], faces) { since.push_entry(page, a) } }
+        while out.len() <= step { out.push([]) }
+        // The PDF's own text goes first, before anything's put where it was.
+        out[if items[i] is .TakeOut { .. } { 0 } else { step }].push(i)
+    }
+    out
+}
+
+/// Where an item can have something a cover would take out, with room to spare.
+priv fn room_of(item: Item, faces: paint.Faces) -> Vec<Area> {
+    match item {
+        .Picture { x, y, w, h, .. } => [Area { x: x - 1.0, y: y - 1.0, w: w + 2.0, h: h + 2.0 }]
+        .Text { x, y, size, text, stands, ends, .. } => {
+            let sheet = set_styled(text, style_of(item), faces).sheet
+            let (w, h, by) = (sheet.w * 1.5 + size * 2.0, sheet.h * 1.3 + size * 2.0, size * 2.0)
+            [Area { x: if ends { x - w } else { x - by }, y: if stands { y - by * 1.5 } else { y - by }, w: w + by * 2.0, h: h + by * 2.0 }]
+        }
+        .Highlight { boxes, .. } | .Underline { boxes, .. } | .StrikeOut { boxes, .. } => boxes.clone()
+        .Note { x, y, .. } => [Area { x, y, w: NOTE_SIDE, h: NOTE_SIDE }]
+        .Link { area, .. } | .Field { area, .. } => [area]
+        _ => []
+    }
+}
+
+priv fn clears_of(items: [Item], step: Vec<u64>) -> Vec<Clear> {
+    let out: Vec<Clear> = []
+    for i in step {
+        let page = items[i].page()
+        if !(items[i] is .WhiteOut { .. } | .TakeOut { .. }) { continue }
+        let at = out.find_index({ c => c.page == page }) ?? out.len()
+        if at == out.len() { out.push(Clear { page }) }
+        match items[i] {
+            .WhiteOut { area, .. } => out[at].covers.push(area)
+            .TakeOut { areas, .. } => out[at].letters.append_copy(areas)
+            _ => {}
+        }
+    }
+    out
+}
+
+// ---- a page as one picture ----
+
+priv const DOTS: f64 = 300.0 / 72.0
+priv const MOST_DOTS: f64 = 24_000_000.0
+
+/// What's under a cover on a part of a picture is still in that picture, so the page becomes one picture, cover and all.
+/// Fields, links and notes stay as they are.
+priv fn flatten(bytes: Vec<u8>, password: str, pages: [u64], faces: paint.Faces) -> Vec<u8> fails { Error } {
+    let f = opened(bytes.clone(), password)?
+    let g = Graph.read(mut f, 0)
+    for i in pages {
+        if i >= f.pages.len() { continue }
+        let .Some(back) = inverse(shown_of(f.pages[i])) else { continue }
+        let (w, h) = f.size(i)
+        let drawn = picture_of(mut f, i, faces)?
+        let packed = try image.jpeg_encode(image.Image { w: drawn.w, h: drawn.h, pixels: drawn.rgba.clone() }, 92)
+        let .Ok(jpeg) = packed else { fail .Unsupported { what: "a page this large as a picture" } }
+        let dict: Val = .Dict([pair("Type", of_name("XObject")), pair("Subtype", of_name("Image")), pair("Width", .Int(drawn.w.to_i64())), pair("Height", .Int(drawn.h.to_i64())), pair("ColorSpace", of_name("DeviceRGB")), pair("BitsPerComponent", .Int(8)), pair("Filter", of_name("DCTDecode"))])
+        let n = g.add(move dict)
+        g.things[n.to_u64()].data = .Some(jpeg)
+        let body: Vec<u8> = std.bytes.of_str("q ")
+        put_matrix(mut body, page.concat(back, page.Matrix { a: w, d: 0.0 - h, f: h }))
+        body.push_str("cm /Page Do Q")
+        let num = g.pages[i]
+        g.put(num, "Contents", .Ref(g.add_stream(.Dict([]), body)))
+        g.put(num, "Resources", .Dict([pair("XObject", .Dict([pair("Page", .Ref(n))]))]))
+        for key in ["Group", "Thumb", "PieceInfo", "StructParents"] { g.put(num, key, .Null) }
+    }
+    g.finish(Going { base: 0, gone: [], names: Names {} }).0
+}
+
+/// A page as it's printed, without its notes and fields.
+priv fn picture_of(mut f: pdfpage.File, i: u64, faces: paint.Faces) -> paint.Bitmap fails { Error } {
+    let (w, h) = f.size(i)
+    let scale = std.f64.min(std.f64.min(DOTS, (MOST_DOTS / (w * h)).sqrt()), 32_000.0 / std.f64.max(w, h))
+    f.forget()
+    f.density = scale
+    let doc = page.Doc {}
+    let own = paint.Faces.new()
+    for n in f.want_fonts(i, mut doc) {
+        let (family, bold, italic): (str, bool, bool) = match doc.fonts[n.to_u64()] { .Named { family, bold, italic } => (family.clone(), bold, italic), _ => continue }
+        let order = faces_in_order(faces, Style { size: 1.0, color: svg.rgba_black(), family: family.clone(), bold, italic })
+        if order.is_empty() { fail .Unsupported { what: "a page as a picture without the font $family" } }
+        let t = faces.fonts[order[0].to_u64()]
+        let .Some(face) = faces.fonts[faces.real(order[0].to_u64())].face else { continue }
+        f.give_font(n, face.clone())
+        own.set(n, face.clone(), t.bold || (bold && !face.is_bold()), t.italic || (italic && !face.is_italic()))
+    }
+    let drawn = try f.page_without(i, mut doc, pdfpage.Less { all_notes: true })
+    let .Ok(sheet) = move drawn else { fail .NoSuchPage { index: i } }
+    for n in 0..doc.fonts.len() {
+        if doc.fonts[n] is .Data { bytes } {
+            let parsed = try font.Face.parse(bytes.clone(), 0)
+            if move parsed is .Ok(face) { own.set(n.to_u32(), move face, false, false) }
+        }
+    }
+    let done = try paint.render(sheet, doc, mut own, scale, 0, .None)
+    match move done { .Ok(b) => b, .Err(_) => fail .Unsupported { what: "a page this large as a picture" } }
+}
+
+/// A font to have among the faces for `save` before it's asked to write.
+@derive(Eq, Show)
+pub struct Wanted { pub family: str, pub bold: bool, pub italic: bool }
+
+/// The fonts typed text names, and those the pages with a cover on them use without having them in the file. Give each
+/// to the faces with `Faces.set`, and `Faces.stand_for` when another takes its place.
+pub fn fonts_for(mut f: pdfpage.File, items: [Item]) -> Vec<Wanted> {
+    let out: Vec<Wanted> = []
+    let pages: Vec<u64> = []
+    for item in items {
+        if item is .Text { family, bold, italic, .. } && family != "" { want(mut out, family, bold, italic) }
+        if item is .WhiteOut { page, .. } && !pages.contains(page) { pages.push(page) }
+    }
+    for i in pages {
+        for id in f.letters(i).map({ l => l.font }) {
+            let c = f.font_called(id)
+            if !f.font_inside(id) { want(mut out, c.family, c.bold, c.italic) }
+        }
+    }
+    out
+}
+
+priv fn want(mut all: Vec<Wanted>, family: str, bold: bool, italic: bool) {
+    let one = Wanted { family: family.clone(), bold, italic }
+    if !all.contains(one) { all.push(one) }
+}

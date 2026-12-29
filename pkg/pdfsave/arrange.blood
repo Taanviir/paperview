@@ -156,20 +156,17 @@ fn Graph.arrange(mut g: Graph, order: Vec<u64>, turns: Vec<u64>) -> Vec<bool> {
     if x.is(opens_at) || (opens_at != 0 && opens_at == g.pages[0] && order[0] != 0) { g.put(g.root, "OpenAction", .Null) }
     if some_go {
         g.prune_links(x, order)
-        let form = g.own(g.root, "AcroForm")
-        if form != 0 {
-            let seen: Map<u32, bool> = Map.new()
-            let _ = g.prune_fields(form, "Fields", mut x, mut seen, 0)
-            let calc = g.items(g.get(form, "CO"))
-            if calc.len() > 0 { g.put(form, "CO", .List([f.clone() for f in calc if !x.has(f)])) }
-            // A second copy of the whole form, filled in, which only a few readers use.
-            g.put(form, "XFA", .Null)
-        }
+        g.prune_form(mut x)
         let tags = g.own(g.root, "StructTreeRoot")
         if tags != 0 { let seen: Map<u32, bool> = Map.new(); let _ = g.prune_tags(tags, mut x, mut seen, 0) }
     }
     g.number_pages(order)
+    g.new_tree(order, turns)
+    g.sweep(x)
+}
 
+/// A page tree of one branch.
+fn Graph.new_tree(mut g: Graph, order: Vec<u64>, turns: Vec<u64>) {
     let tree = g.add(.Dict([Pair { key: std.bytes.of_str("Type"), val: of_name("Pages") }]))
     let kids: Vec<Val> = []
     for i in order {
@@ -182,11 +179,10 @@ fn Graph.arrange(mut g: Graph, order: Vec<u64>, turns: Vec<u64>) -> Vec<bool> {
     g.put(tree, "Kids", .List(move kids))
     g.put(g.root, "Pages", .Ref(tree))
     g.pages = [g.pages[i] for i in order]
-    g.sweep(x)
 }
 
 /// From what the file starts with to all that's used, dropping what still points at something that went.
-priv fn Graph.sweep(mut g: Graph, x: Going) -> Vec<bool> {
+fn Graph.sweep(mut g: Graph, x: Going) -> Vec<bool> {
     let used = Vec.filled<bool>(g.things.len(), false)
     let todo: Vec<u32> = [g.root]
     if g.info is .Ref(n) { todo.push(n) }
@@ -310,9 +306,20 @@ priv fn Graph.prune_links(mut g: Graph, x: Going, order: Vec<u64>) {
 
 // ---- form fields ----
 
+fn Graph.prune_form(mut g: Graph, mut x: Going) {
+    let form = g.own(g.root, "AcroForm")
+    if form == 0 { return }
+    let seen: Map<u32, bool> = Map.new()
+    let _ = g.prune_fields(form, "Fields", mut x, mut seen, 0)
+    let calc = g.items(g.get(form, "CO"))
+    if calc.len() > 0 { g.put(form, "CO", .List([f.clone() for f in calc if !x.has(f)])) }
+    // A second copy of the whole form, filled in, which only a few readers use.
+    g.put(form, "XFA", .Null)
+}
+
 /// A field goes with the last of its boxes, and with it what was filled in. Says whether any are left.
 /// `seen` has the fields met so far, and whether each is done with. One inside itself is left out there.
-priv fn Graph.prune_fields(mut g: Graph, holder: u32, key: str, mut x: Going, mut seen: Map<u32, bool>, depth: u64) -> bool {
+fn Graph.prune_fields(mut g: Graph, holder: u32, key: str, mut x: Going, mut seen: Map<u32, bool>, depth: u64) -> bool {
     let list = g.items(g.get(holder, key))
     let left: Vec<Val> = []
     for f in list {
@@ -337,7 +344,7 @@ priv fn Graph.prune_fields(mut g: Graph, holder: u32, key: str, mut x: Going, mu
 // ---- tags ----
 
 /// Tags, for screen readers, can hold a page's words once more. One goes when all it's about does.
-priv fn Graph.prune_tags(mut g: Graph, tag: u32, mut x: Going, mut seen: Map<u32, bool>, depth: u64) -> bool {
+fn Graph.prune_tags(mut g: Graph, tag: u32, mut x: Going, mut seen: Map<u32, bool>, depth: u64) -> bool {
     if seen.lookup(tag) is .Some(done) { return done }
     // Inside itself it's no real tag.
     seen.insert(tag, false)

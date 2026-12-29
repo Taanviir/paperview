@@ -2,44 +2,240 @@
 namespace pdfsave
 
 @derive(Copy)
-priv struct Letter { at: u32, c: u32, level: u8 = 0, face: u32 = 0 }
+priv struct Letter { at: u32, end: u32 = 0, c: u32, level: u8 = 0, face: u32 = 0, rtl: bool = false }
+
+/// Where lines of text stand beside each other. `Start` is the side the text is read from.
+@derive(Copy, Eq, Show)
+pub enum Align { Start, Left, Center, Right }
+
+/// How text looks and how wide it may get.
+pub struct Style {
+    pub size: f64
+    pub color: svg.Rgba8
+    /// The font to look for first among the faces; none in particular when empty.
+    pub family: str = ""
+    pub bold: bool = false
+    pub italic: bool = false
+    pub align: Align = .Start
+    /// Lines longer than this go on in the next. 0 for no end.
+    pub width: f64 = 0.0
+    /// Whether it's read from the right. None for what its letters say.
+    pub rtl: Option<bool> = .None
+    /// From one line to the next. 0 for what the font says.
+    pub lead: f64 = 0.0
+    /// Added to each space.
+    pub gap: f64 = 0.0
+}
+
+/// Text laid out with its top left at (0, 0), as large as the room it takes.
+pub struct Laid {
+    pub sheet: page.Page
+    /// Where the first line stands.
+    pub base: f64
+    /// The places between its letters, in the order of the text.
+    pub carets: Vec<Caret> = []
+}
+
+/// Where typing goes on before the byte `at` of a text: the top of a line there, and how high that is.
+@derive(Copy, Show)
+pub struct Caret { pub at: u64, pub x: f64, pub y: f64, pub h: f64 }
 
 /// Lays `text` out with its top left at (0, 0), each line below the last, in the first of `faces`
 /// that has each letter. The page's fonts count as `faces` does, so drawing it with them shows
 /// what `add` will write. Its size is the room the text takes.
 pub fn set_text(text: str, points: f64, color: svg.Rgba8, faces: paint.Faces) -> page.Page {
-    let out = page.Page { w: 0.0, h: 0.0 }
-    let size = if points > 0.0 && points < 10_000.0 { points } else { 12.0 }
-    let (ascent, descent, gap) = (0.8f64, 0.2f64, 0.0f64)
-    for f in faces.fonts {
-        if f.face is .Some(face) {
+    set_styled(text, Style { size: points, color }, faces).sheet
+}
+
+fn sound_points(x: f64) -> f64 { if x > 0.0 && x < 10_000.0 { x } else { 12.0 } }
+
+/// As `set_text`, in a style.
+pub fn set_styled(text: str, style: Style, faces: paint.Faces) -> Laid {
+    let size = sound_points(style.size)
+    let order = faces_in_order(faces, style)
+    let (ascent, descent, between) = (0.8f64, 0.2f64, 0.0f64)
+    for n in order {
+        if faces.fonts[faces.real(n.to_u64())].face is .Some(face) {
             ascent = face.ascent()
             descent = face.descent()
-            gap = face.line_gap()
+            between = face.line_gap()
             break
         }
     }
-    let y: f64 = 0.0
-    let plain = text.replace("\r\n", "\n").replace("\t", "    ")
-    for line in plain.split("\n") {
-        let w = set_line(line, size, y + (gap / 2.0 + ascent) * size, (ascent, descent), color, faces, mut out)
-        out.w = std.f64.max(out.w, w)
-        y += (ascent + descent + gap) * size
+    let down = if style.lead > 0.0 && style.lead < 100_000.0 { style.lead } else { (ascent + descent + between) * size }
+    let first = (between / 2.0 + ascent) * size
+    let lines: Vec<(page.Page, bool, Vec<(u64, f64)>)> = []
+    let (plain, places) = plain_of(text)
+    let start: u64 = 0
+    for para in plain.split("\n") {
+        let letters = letters_of(para, style.rtl)
+        pick_faces(mut letters, faces, order)
+        let rtl = letters.len() > 0 && letters[0].rtl
+        let rows = wrapped(para, letters, size, style, faces)
+        for k in 0..rows.len() {
+            let r = rows[k]
+            // The spaces a line ends in are typed too, and the end of the text has a place of its own.
+            let end = if k + 1 < rows.len() { rows[k + 1].0 } else { letters.len() }
+            let line = page.Page { w: 0.0, h: 0.0 }
+            line.w = set_line(para, letters.view_of()[r.0..r.1], size, first + lines.len().to_f64() * down, (ascent, descent), style, faces, mut line)
+            let carets: Vec<(u64, f64)> = []
+            for (at, x) in places_in(para, letters, (r.0, r.1, end), k + 1 == rows.len(), size, style, faces, line.w) { carets.push((places[start + at].to_u64(), x)) }
+            lines.push((move line, rtl, move carets))
+        }
+        start += para.len() + 1
     }
-    out.h = y
+    let out = page.Page { w: 0.0, h: first + (lines.len() - 1).to_f64() * down + (descent + between / 2.0) * size }
+    for l in lines { out.w = std.f64.max(out.w, l.0.w) }
+    let room = if style.width > 0.0 { style.width } else { out.w }
+    let carets: Vec<Caret> = []
+    let y = first - ascent * size
+    for (line, rtl, places) in move lines {
+        let x = side_gap(style.align, rtl, room - line.w)
+        take_in(mut out, line, x, 0.0)
+        for c in places { add_caret(mut carets, Caret { at: c.0, x: if style.width > 0.0 { std.f64.clamp(x + c.1, 0.0, room) } else { x + c.1 }, y, h: (ascent + descent) * size }) }
+        y += down
+    }
+    if style.width > 0.0 { out.w = std.f64.max(out.w, room) }
+    Laid { sheet: out, base: first, carets }
+}
+
+/// The text with its line ends alike and spaces for tabs, and where each byte of it was.
+priv fn plain_of(text: str) -> (str, Vec<u32>) {
+    let out: Vec<u8> = []
+    let from: Vec<u32> = []
+    let d: [u8] = text
+    for i in 0..d.len() {
+        if d[i] == '\r' && i + 1 < d.len() && d[i + 1] == '\n' { continue }
+        let n: u64 = if d[i] == '\t' { 4 } else { 1 }
+        for _ in 0..n { out.push(if d[i] == '\t' { ' ' } else { d[i] }); from.push((if d[i] == '\n' && i > 0 && d[i - 1] == '\r' { i - 1 } else { i }).to_u32()) }
+    }
+    from.push(d.len().to_u32())
+    (std.text.from_utf8_lossy(out), from)
+}
+
+/// A tab is four spaces but one place.
+fn add_caret(mut all: Vec<Caret>, c: Caret) { if all.is_empty() || all[all.len() - 1].at != c.at { all.push(c) } }
+
+/// The bytes of a paragraph one can type before on a line, and how far from its left. The line has the letters from
+/// `of.0`, shows those up to `of.1`, and ends before `of.2`.
+priv fn places_in(line: str, letters: Vec<Letter>, of: (u64, u64, u64), last: bool, size: f64, style: Style, faces: paint.Faces, wide: f64) -> Vec<(u64, f64)> {
+    let sides = Vec.filled<(f64, f64)>(of.2 - of.0, (0.0, 0.0))
+    let x: f64 = 0.0
+    if of.1 > of.0 {
+        for r in runs_of(letters.view_of()[of.0..of.1]) {
+            let run = letters.view_of()[of.0 + r.0..of.0 + r.1]
+            x = run_sides(line, run, r.0, size, x, style, faces, mut sides)
+        }
+    }
+    let rtl = letters.len() > 0 && letters[0].rtl
+    let end = if rtl { 0.0 } else { wide }
+    for i in of.1..of.2 {
+        let w = (reach_of(line, letters.view_of()[i..i + 1], style.gap / size, faces)) * size
+        sides[i - of.0] = if rtl { (end - w, end) } else { (end, end + w) }
+        end = if rtl { end - w } else { end + w }
+    }
+    let out: Vec<(u64, f64)> = []
+    for i in of.0..of.2 {
+        if joins_on(letters[i].c) && i > 0 { continue }
+        let s = sides[i - of.0]
+        out.push((letters[i].at.to_u64(), if letters[i].level % 2 == 1 { s.1 } else { s.0 }))
+    }
+    if last {
+        let after = if of.2 > of.0 { let s = sides[of.2 - of.0 - 1]; if letters[of.2 - 1].level % 2 == 1 { s.0 } else { s.1 } } else { 0.0 }
+        out.push((line.len(), after))
+    }
     out
 }
 
-priv fn set_line(line: str, size: f64, base: f64, reach: (f64, f64), color: svg.Rgba8, faces: paint.Faces, mut out: page.Page) -> f64 {
+/// Marks that belong to the letter before.
+priv fn joins_on(c: u32) -> bool {
+    (c >= 0x300 && c < 0x370) || (c >= 0x591 && c < 0x5c8 && c != 0x5be && c != 0x5c0 && c != 0x5c3 && c != 0x5c6) || (c >= 0x610 && c < 0x61b)
+        || (c >= 0x64b && c < 0x660) || c == 0x670 || (c >= 0x6d6 && c < 0x6ee && c != 0x6dd && c != 0x6de && c != 0x6e5 && c != 0x6e6 && c != 0x6e9)
+        || c == 0x200d || (c >= 0x20d0 && c < 0x2100) || (c >= 0xfe00 && c < 0xfe10) || (c >= 0x1f3fb && c < 0x1f400)
+}
+
+/// The left and right side of each letter of a run that starts at `x`. Letters drawn as one share its width.
+priv fn run_sides(line: str, run: [Letter], from: u64, size: f64, x: f64, style: Style, faces: paint.Faces, mut sides: Vec<(f64, f64)>) -> f64 {
+    let head = run[0]
+    if head.face >= faces.fonts.len() { return x }
+    let .Some(face) = faces.fonts[faces.real(head.face.to_u64())].face else { return x }
+    let text: str = line[head.at.to_u64()..run[run.len() - 1].end.to_u64()].clone()
+    // How far the glyphs of each letter go, and where they start.
+    let wide = Vec.filled<f64>(run.len(), -1.0)
+    let left = Vec.filled<f64>(run.len(), 0.0)
+    let pen: f64 = 0.0
+    for g in font.shape(face, text, head.level % 2 == 1) {
+        let at = head.at + g.at
+        let k = run.partition_point({ l => l.at <= at }) - 1
+        if wide[k] < 0.0 { wide[k] = 0.0; left[k] = pen }
+        let w = g.advance + (if text.byte(g.at.to_u64()) == ' ' { style.gap / size } else { 0.0 })
+        wide[k] += w
+        pen += w
+    }
+    let i: u64 = 0
+    while i < run.len() {
+        let n = i + 1
+        while n < run.len() && wide[n] < 0.0 { n += 1 }
+        let each = std.f64.max(wide[i], 0.0) / (n - i).to_f64()
+        for k in i..n {
+            // Read from the right, the first of them is on the right.
+            let at = if head.level % 2 == 1 { left[i] + (n - 1 - k).to_f64() * each } else { left[i] + (k - i).to_f64() * each }
+            sides[from + k] = (x + at * size, x + (at + each) * size)
+        }
+        i = n
+    }
+    x + pen * size
+}
+
+/// How far a line starts from the left, with so much room left over.
+fn side_gap(align: Align, rtl: bool, left: f64) -> f64 {
+    let side = if align is .Start { if rtl { Align.Right } else { Align.Left } } else { align }
+    match side { .Center => left / 2.0, .Right => left, _ => 0.0 }
+}
+
+/// Adds the text another sheet has, moved.
+fn take_in(mut p: page.Page, other: page.Page, x: f64, y: f64) {
+    for op in other.ops {
+        if op is .Glyphs { run } { p.ops.push(.Glyphs { run: page.GlyphRun { font: run.font, m: page.concat(page.translate(x, y), run.m), glyphs: run.glyphs.clone(), paint: run.paint.clone() } }) }
+    }
+    for s in other.spans { p.spans.push(page.Span { text: s.text.clone(), x: s.x + x, y: s.y + y, w: s.w, h: s.h }) }
+}
+
+/// The faces with the ones that are most like what's asked for first.
+priv fn faces_in_order(faces: paint.Faces, style: Style) -> Vec<u32> {
+    let marks: Vec<(u32, u32)> = []
+    for i in 0..faces.fonts.len() {
+        let t = faces.fonts[i]
+        if faces.fonts[faces.real(i)].face is .Some(face) {
+            let far: u32 = 0
+            if style.family.len() > 0 && !same_family(face.family(), style.family) && !same_family(t.stands_for, style.family) { far += 4 }
+            if (t.bold || face.is_bold()) != style.bold { far += 1 }
+            if (t.italic || face.is_italic()) != style.italic { far += 1 }
+            marks.push((far, i.to_u32()))
+        }
+    }
+    marks.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
+    [m.1 for m in marks]
+}
+
+fn same_family(a: str, b: str) -> bool { a.len() > 0 && folded(a) == folded(b) }
+
+priv fn folded(s: str) -> str { s.lower().replace(" ", "").replace("-", "") }
+
+priv fn letters_of(line: str, rtl: Option<bool>) -> Vec<Letter> {
     let letters: Vec<Letter> = []
     let at: u64 = 0
     while at < line.len() && letters.len() < 100_000 {
         let d = std.text.decode_char(line, at)
-        letters.push(Letter { at: at.to_u32(), c: d.c })
+        letters.push(Letter { at: at.to_u32(), end: (at + d.len).to_u32(), c: d.c })
         at += d.len
     }
-    set_levels(mut letters)
-    pick_faces(mut letters, faces)
+    set_levels(mut letters, rtl)
+    letters
+}
+
+/// The runs of letters in one face and direction, in the order they're drawn.
+priv fn runs_of(letters: [Letter]) -> Vec<(u64, u64)> {
     let runs: Vec<(u64, u64)> = []
     let from: u64 = 0
     for i in 1..letters.len() + 1 {
@@ -59,23 +255,98 @@ priv fn set_line(line: str, size: f64, base: f64, reach: (f64, f64), color: svg.
         }
         high -= 1
     }
-    let x: f64 = 0.0
-    for r in runs {
-        let head = letters[r.0]
-        let end = if r.1 < letters.len() { letters[r.1].at.to_u64() } else { line.len() }
-        let text: str = line[head.at.to_u64()..end].clone()
-        let glyphs: Vec<page.Glyph> = []
-        let pen: f64 = 0.0
-        if head.face < faces.fonts.len() {
-            if faces.fonts[faces.real(head.face.to_u64())].face is .Some(face) {
-                for g in font.shape(face, text, head.level % 2 == 1) {
-                    glyphs.push(page.Glyph { id: g.gid, x: pen + g.dx, y: g.dy })
-                    pen += g.advance
-                }
+    runs
+}
+
+/// A run's glyphs, and how far they go, in ems. `gap` goes to each space.
+priv fn shape_run(line: str, run: [Letter], gap: f64, faces: paint.Faces) -> (Vec<page.Glyph>, f64) {
+    let head = run[0]
+    let text: str = line[head.at.to_u64()..run[run.len() - 1].end.to_u64()].clone()
+    let glyphs: Vec<page.Glyph> = []
+    let pen: f64 = 0.0
+    if head.face < faces.fonts.len() {
+        if faces.fonts[faces.real(head.face.to_u64())].face is .Some(face) {
+            for g in font.shape(face, text, head.level % 2 == 1) {
+                glyphs.push(page.Glyph { id: g.gid, x: pen + g.dx, y: g.dy })
+                pen += g.advance
+                if text.byte(g.at.to_u64()) == ' ' { pen += gap }
             }
         }
+    }
+    (glyphs, pen)
+}
+
+/// Where each line of a paragraph starts and ends among its letters.
+priv fn wrapped(line: str, letters: Vec<Letter>, size: f64, style: Style, faces: paint.Faces) -> Vec<(u64, u64)> {
+    let n = letters.len()
+    if !(style.width > 0.0) || n == 0 { return [(0, n)] }
+    let out: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    let used: f64 = 0.0
+    let at: u64 = 0
+    while at < n {
+        let end = piece_end(letters, at)
+        let ink = end
+        while ink > at && letters[ink - 1].c == ' ' { ink -= 1 }
+        let wide = reach_of(line, letters.view_of()[at..ink], style.gap / size, faces) * size
+        if used > 0.0 && used + wide > style.width {
+            out.push((from, trimmed(letters, from, at)))
+            from = at
+            used = 0.0
+        }
+        // A word longer than a line goes on in the next.
+        while wide > style.width && ink - at > 1 {
+            let k = at + 1
+            while k < ink && reach_of(line, letters.view_of()[at..k + 1], 0.0, faces) * size <= style.width { k += 1 }
+            if k >= ink { break }
+            out.push((at, k))
+            at = k
+            from = k
+            wide = reach_of(line, letters.view_of()[at..ink], 0.0, faces) * size
+        }
+        used += if end > ink { wide + reach_of(line, letters.view_of()[ink..end], style.gap / size, faces) * size } else { wide }
+        at = end
+    }
+    out.push((from, trimmed(letters, from, n)))
+    out
+}
+
+priv fn trimmed(letters: Vec<Letter>, from: u64, to: u64) -> u64 {
+    let end = to
+    while end > from && letters[end - 1].c == ' ' { end -= 1 }
+    end
+}
+
+/// The end of the word at `at` and the spaces after it. Chinese and Japanese can break after any letter.
+priv fn piece_end(letters: Vec<Letter>, at: u64) -> u64 {
+    let i = at
+    while i < letters.len() && letters[i].c == ' ' { i += 1 }
+    while i < letters.len() && letters[i].c != ' ' {
+        i += 1
+        if breaks_after(letters[i - 1].c) { break }
+    }
+    while i < letters.len() && letters[i].c == ' ' { i += 1 }
+    i
+}
+
+fn breaks_after(c: u32) -> bool { (c >= 0x2e80 && c < 0xa000) || (c >= 0xf900 && c < 0xfb00) || (c >= 0xff00 && c < 0xffe0) || (c >= 0x2_0000 && c < 0x3_2400) }
+
+priv fn reach_of(line: str, letters: [Letter], gap: f64, faces: paint.Faces) -> f64 {
+    let sum: f64 = 0.0
+    if letters.len() == 0 { return sum }
+    for r in runs_of(letters) { sum += shape_run(line, letters[r.0..r.1], gap, faces).1 }
+    sum
+}
+
+priv fn set_line(line: str, letters: [Letter], size: f64, base: f64, reach: (f64, f64), style: Style, faces: paint.Faces, mut out: page.Page) -> f64 {
+    let x: f64 = 0.0
+    if letters.len() == 0 { return x }
+    for r in runs_of(letters) {
+        let run = letters[r.0..r.1]
+        let (glyphs, pen) = shape_run(line, run, style.gap / size, faces)
         if glyphs.len() == 0 { continue }
-        out.ops.push(.Glyphs { run: page.GlyphRun { font: head.face, m: page.Matrix { a: size, d: 0.0 - size, e: x, f: base }, glyphs: move glyphs, paint: .Solid { color } } })
+        let text: str = line[run[0].at.to_u64()..run[run.len() - 1].end.to_u64()].clone()
+        out.ops.push(.Glyphs { run: page.GlyphRun { font: run[0].face, m: page.Matrix { a: size, d: 0.0 - size, e: x, f: base }, glyphs: move glyphs, paint: .Solid { color: style.color } } })
         out.spans.push(page.Span { text: move text, x, y: base - reach.0 * size, w: pen * size, h: (reach.0 + reach.1) * size })
         x += pen * size
     }
@@ -95,11 +366,12 @@ priv fn way_of(c: u32) -> Way {
 }
 
 /// The order letters are drawn in: a small part of the Unicode rules, without its overrides and
-/// isolates. The first letter with a direction decides the line's.
-priv fn set_levels(mut letters: [Letter]) {
+/// isolates. The first letter with a direction decides the line's, unless `rtl` does.
+priv fn set_levels(mut letters: [Letter], rtl: Option<bool>) {
     let ways: Vec<Way> = []
     let base: Way = .Left
     let known = false
+    if rtl is .Some(yes) { base = if yes { .Right } else { .Left }; known = true }
     for l in letters {
         let w = way_of(l.c)
         if !known && (w == .Left || w == .Right) {
@@ -130,24 +402,21 @@ priv fn set_levels(mut letters: [Letter]) {
         i = j
     }
     for k in 0..ways.len() {
+        letters[k].rtl = base == .Right
         letters[k].level = match ways[k] { .Right => 1, .Number => 2, _ => if base == .Right { 2 } else { 0 } }
     }
 }
 
 priv fn sided(w: Way) -> Way { if w == .Number { .Right } else { w } }
 
-priv fn pick_faces(mut letters: [Letter], faces: paint.Faces) {
+priv fn pick_faces(mut letters: [Letter], faces: paint.Faces, order: [u32]) {
     let last: Option<u32> = .None
     for l in mut letters {
         let quiet = way_of(l.c) == .None || (l.c >= 0x300 && l.c < 0x370) || (l.c >= 0x64b && l.c < 0x660)
         let found: Option<u32> = .None
         if quiet && last is .Some(f) && has_letter(faces, f, l.c) { found = last }
-        let f: u32 = 0
-        while found.is_none() && f < faces.fonts.len() {
-            if has_letter(faces, f, l.c) { found = .Some(f) }
-            f += 1
-        }
-        l.face = found ?? (last ?? 0)
+        if found.is_none() { for f in order { if has_letter(faces, f, l.c) { found = .Some(f); break } } }
+        l.face = found ?? (last ?? (if order.len() > 0 { order[0] } else { 0 }))
         if found.is_some() { last = found }
     }
 }
@@ -165,8 +434,42 @@ test "a line of two directions is ordered by its first letter" {
 priv fn levels_of(s: str) -> str {
     let letters: Vec<Letter> = []
     for c in s.chars() { letters.push(Letter { at: 0, c }) }
-    set_levels(mut letters)
+    set_levels(mut letters, .None)
     let out = ""
     for l in letters { out.push_u64(l.level.to_u64()) }
     out
+}
+
+test "text wraps at its width, and a long word goes on in the next line" {
+    let faces = paint.Faces.new()
+    faces.set(0, font.Face.parse(std.text.from_hex(TINY_TTF) ?? [], 0)?, false, false)
+    let black = svg.rgba(0, 0, 0, 255)
+    let one = set_text("AAAA", 10.0, black, faces).w
+    let style = Style { size: 10.0, color: black, width: one * 1.5 }
+    let said = [s.text.clone() for s in set_styled("AAAA AAAA AAAAAAAA", style, faces).sheet.spans]
+    assert said == ["AAAA", "AAAA", "AAAAAA", "AA"]
+    style.align = .Right
+    let last = set_styled("AAAA AA", style, faces).sheet.spans[1].clone()
+    assert (last.x + last.w - one * 1.5).abs() < 0.01
+}
+
+priv fn caret_xs(l: Laid) -> Vec<(u64, i64, i64)> { [(c.at, (c.x * 10.0).round().to_i64(), (c.y / c.h).round().to_i64()) for c in l.carets] }
+
+test "there's a place to type at between any two letters, on every line" {
+    let faces = paint.Faces.new()
+    faces.set(0, font.Face.parse(std.text.from_hex(TINY_TTF) ?? [], 0)?, false, false)
+    let style = Style { size: 10.0, color: svg.rgba(0, 0, 0, 255) }
+    let one = (set_text("A", 10.0, style.color, faces).w * 10.0).round().to_i64()
+    assert caret_xs(set_styled("", style, faces)) == [(0, 0, 0)]
+    assert caret_xs(set_styled("AA\r\n\nA", style, faces)) == [(0, 0, 0), (1, one, 0), (2, one * 2, 0), (4, 0, 1), (5, 0, 2), (6, one, 2)]
+    style.width = one.to_f64() * 0.25
+    let wrapped = caret_xs(set_styled("AA AA", style, faces))
+    assert [c.0 for c in wrapped] == [0, 1, 2, 3, 4, 5] && wrapped[2].2 == 0 && wrapped[3] == (3, 0, 1)
+}
+
+test "a line read from the right starts there" {
+    let faces = paint.Faces.new()
+    faces.set(0, font.Face.parse(std.text.from_hex(TINY_TTF) ?? [], 0)?, false, false)
+    let l = set_styled("\u{628}\u{628}", Style { size: 10.0, color: svg.rgba(0, 0, 0, 255) }, faces)
+    assert l.carets.len() == 3 && l.carets[0].x > l.carets[1].x && l.carets[1].x > l.carets[2].x && l.carets[2].x.abs() < 0.01
 }

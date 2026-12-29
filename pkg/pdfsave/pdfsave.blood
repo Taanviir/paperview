@@ -25,20 +25,55 @@ pub struct Area { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
 pub enum Item {
     /// Its alpha is kept.
     Picture { page: u64, x: f64, y: f64, w: f64, h: f64, picture: page.Picture }
-    /// (x, y) is the top left of what `set_text` lays out.
-    Text { page: u64, x: f64, y: f64, size: f64, text: str, color: svg.Rgba8 }
+    /// (x, y) is the top left of what `set_text` lays out, or `set_styled` with what `Style` says of the rest.
+    Text {
+        page: u64, x: f64, y: f64, size: f64, text: str, color: svg.Rgba8
+        family: str = "", bold: bool = false, italic: bool = false, align: Align = .Start, width: f64 = 0.0, rtl: Option<bool> = .None, lead: f64 = 0.0, gap: f64 = 0.0
+        /// y is where the first line stands, not its top.
+        stands: bool = false
+        /// x is where it ends on the right, as for a line that's read from there.
+        ends: bool = false
+        /// The number of a font in the PDF, as `Block.own` has it, used when it has all the letters and
+        /// is of this family and look.
+        own: u32 = 0
+    }
     /// A box for each line of the highlighted text. `text` is a note on it, and may be empty.
     Highlight { page: u64, boxes: Vec<Area>, color: svg.Rgba8, text: str = "" }
     /// (x, y) is the top left of its icon, `NOTE_SIDE` wide and high.
     Note { page: u64, x: f64, y: f64, text: str }
+    Underline { page: u64, boxes: Vec<Area>, color: svg.Rgba8, text: str = "" }
+    StrikeOut { page: u64, boxes: Vec<Area>, color: svg.Rgba8, text: str = "" }
+    /// Covers a part of the page, and takes out what's under it, also what came before it here.
+    WhiteOut { page: u64, area: Area, color: svg.Rgba8 = svg.Rgba8 { r: 255, g: 255, b: 255, a: 255 } }
+    /// Takes the PDF's own text out of these places, as `Block.spots` has them.
+    TakeOut { page: u64, areas: Vec<Area> }
+    Shape { page: u64, shape: Shape, line: Option<svg.Rgba8>, thick: f64, fill: Option<svg.Rgba8> = .None }
+    Link { page: u64, area: Area, to: To }
+    /// A new field to fill in: a line of text or several `lines`, a tick box, or a list with `choices`. A name
+    /// that's taken gets a number.
+    Field { page: u64, area: Area, kind: FieldKind, name: str, choices: Vec<str> = [], needed: bool = false, lines: bool = false }
 }
+
+pub enum Shape {
+    /// Strokes of a pen.
+    Pen(Vec<Vec<(f64, f64)>>)
+    Line { from: (f64, f64), to: (f64, f64) }
+    /// Points at `to`.
+    Arrow { from: (f64, f64), to: (f64, f64) }
+    /// The outer edge of its outline.
+    Box(Area)
+    Ellipse(Area)
+}
+
+/// Where a link leads.
+pub enum To { Web(str), Mail(str), Page(u64) }
 
 pub const NOTE_SIDE: f64 = 18.0
 
 /// The original with `items` added. The original's bytes come first, untouched, so signatures over
-/// them still hold; only a file whose index is broken is written anew. `faces` are the fonts for
-/// text, tried in order for each letter. `when` is the time in seconds since 1970 to date notes
-/// with, or 0 for none.
+/// them still hold; only a file whose index is broken, or one something is taken out of, is written anew.
+/// `faces` are the fonts for typed text, tried in order for each letter. `when` is in seconds since 1970, for the
+/// date notes are marked with, or 0 for none.
 pub fn add(original: [u8], password: str, items: [Item], faces: paint.Faces, when: i64) -> Vec<u8> fails { Error } {
     add_turned(original, password, 0, items, faces, when)?
 }
@@ -46,30 +81,22 @@ pub fn add(original: [u8], password: str, items: [Item], faces: paint.Faces, whe
 /// As `add`, with every page turned by quarters clockwise first. The items are placed on the
 /// turned pages.
 pub fn add_turned(original: [u8], password: str, quarters: u64, items: [Item], faces: paint.Faces, when: i64) -> Vec<u8> fails { Error } {
-    let s = open(original, password)?
-    s.turn(quarters)
-    if !s.whole {
-        s.add_all(items, faces, when)?
-        let done = s.finish(original)
-        // Damage in the way of an update is only found by reading that part of the file.
-        if !s.f.rebuilt { return done }
-        s = open_file(move s.f, original)
-    }
-    s.add_all(items, faces, when)?
-    s.finish(original)
+    write_all(original, password, quarters, items, faces, when)?
 }
 
-priv fn Source.turn(mut s: Source, quarters: u64) {
+fn Source.turn(mut s: Source, quarters: u64) {
     if quarters % 4 == 0 { return }
     s.f.turn_all(quarters)
     s.turned = true
     for i in 0..s.f.pages.len() { s.changes.insert(i, Change {}) }
 }
 
-priv fn open(original: [u8], password: str) -> Source fails { Error } {
-    let opened = try pdfpage.File.open(std.slice.to_vec(original), password)
+fn open(original: [u8], password: str) -> Source fails { Error } { open_file(open_pdf(std.slice.to_vec(original), password)?, original) }
+
+fn open_pdf(move bytes: Vec<u8>, password: str) -> pdfpage.File fails { Error } {
+    let opened = try pdfpage.File.open(move bytes, password)
     match move opened {
-        .Ok(f) => return open_file(move f, original)
+        .Ok(f) => f
         .Err(e) => fail match e {
             .NotPdf => Error.NotPdf
             .NeedsPassword => Error.NeedsPassword
@@ -81,7 +108,7 @@ priv fn open(original: [u8], password: str) -> Source fails { Error } {
     }
 }
 
-priv fn open_file(move f: pdfpage.File, original: [u8]) -> Source {
+fn open_file(move f: pdfpage.File, original: [u8]) -> Source {
     let page_nums: Vec<u32> = Vec.filled<u32>(f.pages.len(), 0)
     for num in f.page_of.keys_view() {
         if f.page_of.lookup(num) is .Some(i) && i < page_nums.len() { page_nums[i] = num }
@@ -124,62 +151,132 @@ fn Source.need(s: Source, i: u64) fails { Error } { if i >= s.page_nums.len() { 
 /// Takes a page's own space to the page as shown.
 priv fn shown_of(p: pdfpage.PageAt) -> page.Matrix { p.base() }
 
+/// The page an item is on.
+pub fn Item.page(item: Item) -> u64 {
+    match item {
+        .Picture { page, .. } | .Text { page, .. } | .Highlight { page, .. } | .Note { page, .. } | .Underline { page, .. } | .StrikeOut { page, .. }
+            | .WhiteOut { page, .. } | .TakeOut { page, .. } | .Shape { page, .. } | .Link { page, .. } | .Field { page, .. } => page
+    }
+}
+
+/// What's being drawn on one page. Text in the PDF's own fonts goes in between, in forms of its own.
+priv struct Sheets { page: page.Page, forms: Vec<u32> = [] }
+
 fn Source.add_all(mut s: Source, items: [Item], faces: paint.Faces, when: i64) fails { Error } {
-    let pages: Map<u64, page.Page> = Map.new()
+    let order: Vec<u64> = []
+    for item in items {
+        s.need(item.page())?
+        if !order.contains(item.page()) { order.push(item.page()) }
+    }
     let doc = page.Doc {}
-    let drawn: Vec<u64> = []
-    for item in items {
-        let i = match item { .Picture { page, .. } => page, .Text { page, .. } => page, .Highlight { page, .. } => page, .Note { page, .. } => page }
-        s.need(i)?
-        if item is .Picture { .. } | .Text { .. } && !pages.contains(i) {
-            let (w, h) = s.f.size(i)
-            pages.insert(i, page.Page { w, h })
-            drawn.push(i)
-        }
-    }
-    for item in items {
-        match item {
-            .Picture { page: i, x, y, w, h, picture } => {
-                let known = doc.images.find_index({ q => q.w == picture.w && q.h == picture.h && std.bytes.eq(q.rgba, picture.rgba) })
-                let image = known ?? doc.images.len()
-                if known.is_none() { doc.images.push(picture.clone()) }
-                let sheet = pages.remove(i) ?? page.Page { w: 0.0, h: 0.0 }
-                sheet.ops.push(.Image { image: image.to_u32(), m: page.Matrix { a: w, d: h, e: x, f: y }, alpha: 1.0 })
-                pages.insert(i, move sheet)
-            }
-            .Text { page: i, x, y, size, text, color } => {
-                let set = set_text(text, size, color, faces)
-                let sheet = pages.remove(i) ?? page.Page { w: 0.0, h: 0.0 }
-                for op in set.ops {
-                    if op is .Glyphs { run } {
-                        sheet.ops.push(.Glyphs { run: page.GlyphRun { font: run.font, m: page.concat(page.translate(x, y), run.m), glyphs: run.glyphs.clone(), paint: run.paint.clone() } })
-                    }
-                }
-                for q in set.spans { sheet.spans.push(page.Span { text: q.text.clone(), x: q.x + x, y: q.y + y, w: q.w, h: q.h }) }
-                pages.insert(i, move sheet)
-            }
-            .Highlight { page: i, boxes, color, text } => s.add_highlight(i, boxes, color, text, when)
-            .Note { page: i, x, y, text } => s.add_note(i, x, y, text, when)
-        }
-    }
-    if drawn.len() == 0 { return }
-    let p = Press { b: std.mem.replace(mut s.b, Book.new()) }
     let backs: Map<u32, Map<u32, u32>> = Map.new()
-    for i in drawn {
-        let .Some(sheet) = pages.get_view(i) else { continue }
-        let .Some(back) = inverse(shown_of(s.f.pages[i])) else { continue }
-        // The form counts up from the bottom of the page as shown, so that letters stand upright in it.
-        let flip = page.Matrix { d: -1.0, f: sheet.h }
-        let k = Canvas.new(flip, flip, sheet.w, sheet.h)
-        put_matrix(mut k.c, flip)
-        k.c.push_str("cm\n")
-        let reads = read_glyphs(sheet, faces, mut backs)
-        p.draw(mut k, sheet.ops, doc, faces, reads)
-        let form = p.form(k, page.concat(back, flip), [0.0, 0.0, sheet.w, sheet.h], "")
+    let p = Press { b: Book.new() }
+    for i in order {
+        let (w, h) = s.f.size(i)
+        let t = Sheets { page: page.Page { w, h } }
+        for item in items { if item.page() == i { s.add_item(item, mut t, mut doc, mut p, faces, mut backs, when) } }
+        s.end_sheet(i, mut t, doc, mut p, faces, mut backs)
+        if t.forms.is_empty() { continue }
         let c = s.changes.remove(i) ?? Change {}
-        c.forms.push(form)
+        c.forms.append_copy(t.forms)
         s.changes.insert(i, move c)
     }
+    std.mem.swap(mut p.b, mut s.b)
     p.write_fonts(faces)
-    s.b = std.mem.replace(mut p.b, Book.new())
+    std.mem.swap(mut p.b, mut s.b)
+}
+
+/// Makes a form of what's drawn so far.
+priv fn Source.end_sheet(mut s: Source, i: u64, mut t: Sheets, doc: page.Doc, mut p: Press, faces: paint.Faces, mut backs: Map<u32, Map<u32, u32>>) {
+    let sheet = std.mem.replace(mut t.page, page.Page { w: t.page.w, h: t.page.h })
+    if sheet.ops.is_empty() { return }
+    let .Some(back) = inverse(shown_of(s.f.pages[i])) else { return }
+    std.mem.swap(mut p.b, mut s.b)
+    t.forms.push(p.sheet_form(sheet, doc, faces, mut backs, back))
+    std.mem.swap(mut p.b, mut s.b)
+}
+
+/// `back` takes the sheet to where the form is used.
+fn Press.sheet_form(mut p: Press, sheet: page.Page, doc: page.Doc, faces: paint.Faces, mut backs: Map<u32, Map<u32, u32>>, back: page.Matrix) -> u32 {
+    // The form counts up from the bottom of the page as shown, so that letters stand upright in it.
+    let flip = page.Matrix { d: -1.0, f: sheet.h }
+    let k = Canvas.new(flip, flip, sheet.w, sheet.h)
+    put_matrix(mut k.c, flip)
+    k.c.push_str("cm\n")
+    let reads = read_glyphs(sheet, faces, mut backs)
+    p.draw(mut k, sheet.ops, doc, faces, reads)
+    p.form(k, page.concat(back, flip), [0.0, 0.0, sheet.w, sheet.h], "")
+}
+
+priv fn Source.add_item(mut s: Source, item: Item, mut t: Sheets, mut doc: page.Doc, mut p: Press, faces: paint.Faces, mut backs: Map<u32, Map<u32, u32>>, when: i64) {
+    match item {
+        .Picture { x, y, w, h, picture, .. } => {
+            let known = doc.images.find_index({ q => q.w == picture.w && q.h == picture.h && std.bytes.eq(q.rgba, picture.rgba) })
+            let image = known ?? doc.images.len()
+            if known.is_none() { doc.images.push(picture.clone()) }
+            t.page.ops.push(.Image { image: image.to_u32(), m: page.Matrix { a: w, d: h, e: x, f: y }, alpha: 1.0 })
+        }
+        .Text { page: i, x, y, stands, ends, .. } => {
+            let own = own_font(mut s.f, item)
+            let piece = set_piece(mut s.f, own, text_in(item), style_of(item), faces)
+            let top = if stands { y - piece.base() } else { y }
+            let x = if ends { x - piece.w() } else { x }
+            if !(x + top).is_finite() { return }
+            match piece {
+                .Set(l) => take_in(mut t.page, l.sheet, x, top)
+                .Own { text, font } => {
+                    s.end_sheet(i, mut t, doc, mut p, faces, mut backs)
+                    if s.own_form_of(i, text, font, x, top) is .Some(n) { t.forms.push(n) }
+                }
+            }
+        }
+        .Highlight { page: i, boxes, color, text } => s.add_mark(i, .Highlight, boxes, color, text, when)
+        .Underline { page: i, boxes, color, text } => s.add_mark(i, .Underline, boxes, color, text, when)
+        .StrikeOut { page: i, boxes, color, text } => s.add_mark(i, .StrikeOut, boxes, color, text, when)
+        .Note { page: i, x, y, text } => s.add_note(i, x, y, text, when)
+        .WhiteOut { .. } | .Shape { .. } => draw_shape(item, mut t.page.ops)
+        .TakeOut { .. } => {}
+        .Link { page: i, area, to } => s.add_link(i, area, to)
+        .Field { page: i, area, kind, name, choices, needed, lines } => s.add_field(i, area, kind, name, choices, needed, lines)
+    }
+}
+
+fn text_in(item: Item) -> str { match item { .Text { text, .. } => text.clone(), _ => "" } }
+
+fn style_of(item: Item) -> Style {
+    match item {
+        .Text { size, color, family, bold, italic, align, width, rtl, lead, gap, .. } => Style { size, color, family: family.clone(), bold, italic, align, width, rtl, lead, gap }
+        _ => Style { size: 12.0, color: svg.rgba_black() }
+    }
+}
+
+/// The font of the file an item is to be in, unless its look was changed since.
+fn own_font(mut f: pdfpage.File, item: Item) -> Option<u32> {
+    let .Text { own, family, bold, italic, .. } = item else { return .None }
+    if own == 0 { return .None }
+    let .Some(id) = f.font(.Ref(own)) else { return .None }
+    let is = f.font_called(id)
+    if is.bold != bold || is.italic != italic || !(family == "" || family == is.family) { return .None }
+    .Some(id)
+}
+
+/// Text in a font of the file, as a form of its own on page `i`.
+priv fn Source.own_form_of(mut s: Source, i: u64, text: OwnText, font: u32, x: f64, y: f64) -> Option<u32> {
+    let .Some(back) = inverse(shown_of(s.f.pages[i])) else { return .None }
+    let num = s.f.font_called(font).num
+    let (w, h) = s.f.size(i)
+    let gen = s.gen(num)
+    let dict = std.bytes.of_str("/Type/XObject/Subtype/Form/BBox[0 0 ")
+    put_nums(mut dict, [w, h])
+    dict.push_str("]/Matrix[")
+    put_matrix(mut dict, back)
+    dict.push_str("]/Resources<</Font<</F $num $gen R>>>>")
+    let body: Vec<u8> = std.bytes.of_str("q ")
+    put_matrix(mut body, page.translate(x, y))
+    body.push_str("cm ")
+    body.push_bytes(text.commands(mut s.f, font, "F"))
+    body.push('Q')
+    let n = s.b.take()
+    s.b.stream(n, dict, body)
+    .Some(n)
 }
