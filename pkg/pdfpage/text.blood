@@ -8,6 +8,47 @@ fn TextAt.move_line(mut t: TextAt, x: f64, y: f64) {
     t.tm = t.line
 }
 
+/// A letter as it's shown. Places and sizes are in points on the page as shown.
+pub struct Letter {
+    pub text: str
+    /// Where it stands on its line.
+    pub x: f64
+    pub y: f64
+    /// How far it moves the next one, along its direction.
+    pub w: f64
+    pub size: f64
+    /// Which font of the file: see `File.font_called`.
+    pub font: u32
+    pub color: svg.Rgba8
+    /// It stands upright and its line runs to the right.
+    pub upright: bool
+    /// Not one that only says what a scan shows.
+    pub seen: bool
+}
+
+priv const MAX_LETTERS: u64 = 1_000_000
+
+/// Whether what's taken out goes with a letter whose middle, a quarter of its size up, is there.
+pub fn falls_in(areas: [Area], x: f64, y: f64) -> bool {
+    for a in areas { if x >= a.x0 && x < a.x1 && y >= a.y0 && y < a.y1 { return true } }
+    false
+}
+
+/// The middle of a letter that moves the pen by `w`, in the space where its size is 1.
+pub fn middle_of(m: page.Matrix, x: f64, y: f64, w: f64, vertical: bool) -> (f64, f64) {
+    if vertical { page.apply(m, x, y + w / 2.0) } else { page.apply(m, x + w / 2.0, y + 0.25) }
+}
+
+fn Draw.note_letter(mut d: Draw, g: Shown, id: u32, m: page.Matrix, x: f64, y: f64, w: f64, vertical: bool, em: f64) {
+    if d.hidden > 1 || d.letters.len() >= MAX_LETTERS { return }
+    let (px, py) = page.apply(m, x, y)
+    if !(px + py + em).is_finite() { return }
+    let far = std.f64.hypot(m.a, m.b)
+    let ink = if d.gs.mode == 1 { d.gs.stroke.color } else { d.gs.fill.color }
+    let upright = !vertical && m.a > 0.0 && m.d < 0.0 && m.b.abs() < 0.01 * m.a
+    d.letters.push(Letter { text: g.text.clone(), x: px, y: py, w: w * far, size: std.f64.hypot(m.c, m.d), font: id, color: ink, upright, seen: d.gs.mode != 3 && d.gs.mode != 7 })
+}
+
 priv const MAX_GLYPH_ART: u64 = 20_000
 
 /// Shows a string, or an array of strings and shifts.
@@ -42,7 +83,14 @@ fn File.show(mut f: File, mut doc: page.Doc, mut d: Draw, mut t: TextAt, scope: 
             d.steps += 1
             if d.steps > MAX_STEPS { return }
             let w = if type3 { g.w * f.fonts[id].matrix.a } else { g.w }
-            if type3 {
+            let gone = false
+            if d.less.letters.len() > 0 {
+                let (mx, my) = middle_of(to_page, x, y, w, vertical)
+                gone = falls_in(d.less.letters, mx, my)
+            }
+            if d.noting { d.note_letter(g, id, to_page, x, y, w, vertical, em) }
+            if gone {
+            } else if type3 {
                 f.draw_glyph(mut doc, mut d, scope, id, g.code, page.concat(rm, page.translate(x, y)))
             } else if g.gid != 0 || f.files[f.fonts[id].file].embedded {
                 let own = f.advance(f.fonts[id].file, g.gid, w)
@@ -53,7 +101,7 @@ fn File.show(mut f: File, mut doc: page.Doc, mut d: Draw, mut t: TextAt, scope: 
                 }
             }
             let gap = (d.gs.char_gap + (if g.code == 32 && g.bytes == 1 { d.gs.word_gap } else { 0.0 })) / size
-            if d.hidden == 0 {
+            if d.hidden == 0 && !gone {
                 if vertical {
                     d.words.add(g.text, to_page, x - g.x, y, 0.0, w, 0.0, g.x * 2.0, em)
                 } else {

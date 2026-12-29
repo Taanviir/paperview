@@ -35,6 +35,13 @@ struct Font {
     matrix: page.Matrix = page.Matrix {}
     procs: Vec<Obj> = []
     res: Obj = .Null
+    /// The object it's in, or 0.
+    num: u32 = 0
+    family: str = ""
+    bold: bool = false
+    italic: bool = false
+    /// The code of each character it has, once asked for.
+    codes: Option<Map<u32, u32>> = .None
 }
 
 /// A font program, embedded or to be looked for, shared by every font that uses it.
@@ -55,7 +62,8 @@ struct Shown { code: u32, bytes: u64, gid: u32, w: f64, x: f64, y: f64, text: st
 
 priv const MAX_FONTS: u64 = 65_536
 
-fn File.font(mut f: File, o: Obj) -> Option<u32> {
+/// The font a dictionary describes, read once.
+pub fn File.font(mut f: File, o: Obj) -> Option<u32> {
     // A font written out in the resources is found again by where it sits.
     let key: u32 = match o { .Ref(n) => n, .Dict { at, n } if n > 0 => at | 0x8000_0000, _ => 0 }
     if key != 0 && f.font_of.lookup(key) is .Some(i) { return .Some(i) }
@@ -63,12 +71,24 @@ fn File.font(mut f: File, o: Obj) -> Option<u32> {
     let d = f.get(o)
     let .Dict { .. } = d else { return .None }
     let made = f.read_font(d)
+    if o is .Ref(n) { made.num = n }
+    f.name_font(d, mut made)
     f.fonts.push(move made)
     let i = (f.fonts.len() - 1).to_u32()
     if key != 0 { f.font_of.insert(key, i) }
     f.map_glyphs(i)
     f.guess_texts(i)
     .Some(i)
+}
+
+fn File.name_font(mut f: File, d: Obj, mut t: Font) {
+    let of = if t.kind is .Composite { f.at(f.key(d, b"DescendantFonts"), 0) } else { d }
+    let desc = f.key(of, b"FontDescriptor")
+    let (family, bold, italic) = split_name(std.text.from_utf8_lossy(f.a.text(f.key(d, b"BaseFont"))))
+    let flags = f.key(desc, b"Flags").uint(0, 0xffff_ffff)
+    t.family = family
+    t.bold = bold || flags & 0x4_0000 != 0 || f.key(desc, b"FontWeight").f64_or(400.0) >= 600.0
+    t.italic = italic || flags & 0x40 != 0
 }
 
 fn File.read_font(mut f: File, d: Obj) -> Font {
@@ -110,6 +130,11 @@ fn File.read_font(mut f: File, d: Obj) -> Font {
             t.descent = bbox[1] * t.matrix.d.abs()
         }
         return t
+    }
+    if list.len() == 0 && f.key(desc, b"MissingWidth") is .Null {
+        let name = std.text.from_utf8_lossy(f.a.text(f.key(d, b"BaseFont")))
+        let whole = f.key(desc, b"FontFile") is .Stream(_) || f.key(desc, b"FontFile2") is .Stream(_) || f.key(desc, b"FontFile3") is .Stream(_)
+        if !whole { for i in 0..256 { widths[i] = standard_width(name, i.to_u32(), t.chars[i]) ?? widths[i] } }
     }
     t.widths = widths.map { w => w / 1000.0 }
     f.read_metrics(desc, mut t)
@@ -455,3 +480,100 @@ fn File.font_out(mut f: File, file: u32, mut doc: page.Doc) -> u32 {
     f.files[file].out = .Some(n)
     n
 }
+
+/// `num` is the object it's in, or 0.
+pub struct FontCalled { pub num: u32, pub family: str, pub bold: bool, pub italic: bool }
+
+pub fn File.font_called(f: File, id: u32) -> FontCalled {
+    if id >= f.fonts.len() { return FontCalled { num: 0, family: "", bold: false, italic: false } }
+    let t: view Font = f.fonts[id]
+    FontCalled { num: t.num, family: t.family.clone(), bold: t.bold, italic: t.italic }
+}
+
+/// How far its letters reach above and below their line, in ems.
+pub fn File.font_reach(f: File, id: u32) -> (f64, f64) { (f.fonts[id].ascent, -f.fonts[id].descent) }
+
+/// One code of a shown string: how many bytes it takes, and how far it moves the pen, in ems.
+@derive(Copy)
+pub struct Step { pub code: u32, pub bytes: u64, pub w: f64, pub vertical: bool }
+
+pub fn File.step(f: File, id: u32, s: [u8], at: u64) -> Step {
+    let g = f.shown(id, s, at)
+    let t: view Font = f.fonts[id]
+    let vertical = t.cmap.vertical && t.kind is .Composite
+    Step { code: g.code, bytes: std.num.max(g.bytes, 1), w: if t.kind is .Type3 { g.w * t.matrix.a } else { g.w }, vertical }
+}
+
+/// A character in a font of the file: the bytes that show it, its glyph, and how far it moves the pen.
+pub struct Coded { pub bytes: Vec<u8>, pub gid: u32, pub w: f64 }
+
+/// How a font of the file shows a character. None when it can't, as many hold only the letters they use.
+pub fn File.coded(mut f: File, id: u32, c: u32) -> Option<Coded> {
+    if id >= f.fonts.len() || f.fonts[id].kind is .Type3 || f.fonts[id].cmap.vertical { return .None }
+    if f.fonts[id].codes.is_none() { f.fonts[id].codes = .Some(codes_of(f.fonts[id])) }
+    let code: Option<u32> = match f.fonts[id].codes { .Some(all) => all.lookup(c), .None => .None }
+    let .Some(code) = code else { return .None }
+    let most: u64 = if f.fonts[id].kind is .Simple { 1 } else { 4 }
+    for n in 1..=most {
+        if n < 4 && code >> (n * 8).to_u32() != 0 { continue }
+        let bytes: Vec<u8> = []
+        for i in 0..n { bytes.push((code >> ((n - 1 - i) * 8).to_u32()).to_u8()) }
+        let g = f.shown(id, bytes, 0)
+        if g.bytes != n || g.code != code { continue }
+        let says = ""
+        says.push_scalar(c)
+        if g.text != says || !(g.w > 0.0) || !f.shows(id, g.gid, c) { return .None }
+        return .Some(Coded { bytes, gid: g.gid, w: g.w })
+    }
+    .None
+}
+
+/// Whether a glyph is there, and not left empty by the program that cut the font down.
+fn File.shows(f: File, id: u32, gid: u32, c: u32) -> bool {
+    let file: view FontFile = f.files[f.fonts[id].file]
+    if !file.embedded { return true }
+    if gid == 0 { return false }
+    if c == ' ' || c == 0xa0 { return true }
+    match file.face {
+        .Some(face) => {
+            let p = svg.path_buf_new(64)
+            face.outline(gid, mut p)
+            !p.is_empty()
+        }
+        .None => false
+    }
+}
+
+/// The character each code of a font shows, the other way round. The lowest code wins.
+priv fn codes_of(t: Font) -> Map<u32, u32> {
+    let out: Map<u32, u32> = Map.new()
+    let keep: Vec<(u32, u32)> = []
+    for code in t.texts.keys_view() {
+        if t.texts.get_view(code) is .Some(text) && one_char(text) is .Some(c) { keep.push((c, code)) }
+    }
+    if t.kind is .Simple {
+        for i in 0..256 { if t.chars[i] != 0 && !t.texts.contains(i.to_u32()) { keep.push((t.chars[i], i.to_u32())) } }
+    } else {
+        for c in 0x20u32..0x1_0000 {
+            if t.cmap.meaning != .Cid && t.cmap.meaning != .Unknown && (c < 0xd800 || c >= 0xe000) { keep.push((c, c)) }
+            if t.latin_cids && t.cmap.identity && c < 127 { keep.push((c, c - 31)) }
+        }
+    }
+    for (c, code) in keep { if (out.lookup(c) ?? 0xffff_ffff) > code { out.insert(c, code) } }
+    out
+}
+
+priv fn one_char(s: str) -> Option<u32> {
+    let c = first_char(s)
+    let one = ""
+    if c != 0 { one.push_scalar(c) }
+    if c != 0 && one == s { .Some(c) } else { .None }
+}
+
+/// A run of glyphs of a font of the file, as pages show them.
+pub fn File.run_of(mut f: File, id: u32, m: page.Matrix, move glyphs: Vec<page.Glyph>, color: svg.Rgba8, mut doc: page.Doc) -> page.GlyphRun {
+    page.GlyphRun { font: f.font_out(f.fonts[id].file, mut doc), m, glyphs, paint: .Solid(color) }
+}
+
+/// Whether its letters are in the file, and need no font of this computer.
+pub fn File.font_inside(f: File, id: u32) -> bool { id < f.fonts.len() && (f.fonts[id].kind is .Type3 || f.files[f.fonts[id].file].embedded) }

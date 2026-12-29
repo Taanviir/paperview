@@ -496,3 +496,26 @@ test "a stroke painted with a function of the place is as clear as it is told to
         assert seen
     }
 }
+
+test "letters have their place, size and font, and can be left out of a page" {
+    let body = small("/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold>>>>", stream(4, "", "BT /F 20 Tf 10 30 Td (AV) Tj ET"))
+    let f = File.open(std.bytes.of_str(body), "")?
+    let all = f.letters(0)
+    assert all.len() == 2 && all[0].text == "A" && all[1].text == "V" && all[0].upright
+    assert (all[0].size - 20.0).abs() < 0.01 && (all[1].x - all[0].x - 0.722 * 20.0).abs() < 0.01
+    let of = f.font_called(all[0].font)
+    assert of.family == "Helvetica" && of.bold && !of.italic
+    let doc = page.Doc {}
+    let spot = Area { x0: all[1].x, y0: all[1].y - 10.0, x1: all[1].x + 14.0, y1: all[1].y }
+    let left = f.page_without(0, mut doc, Less { letters: [spot] })?
+    assert left.spans.len() == 1 && left.spans[0].text == "A"
+}
+
+test "a font of the file says how it shows a character" {
+    let body = small("/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>>>", stream(4, "", "BT /F 20 Tf (A) Tj ET"))
+    let f = File.open(std.bytes.of_str(body), "")?
+    let id = f.letters(0)[0].font
+    assert f.coded(id, 0xe9) is .Some(c) && c.bytes == [0xe9] && (c.w - 0.556).abs() < 0.001
+    assert f.coded(id, 0x20ac) is .Some(e) && e.bytes == [0x80]
+    assert f.coded(id, 0x645).is_none()
+}

@@ -1,0 +1,255 @@
+/// Taking things out of a file so that nothing of them stays in it: from the page, from what screen readers are
+/// told, from lists of what pages may draw, and from the form.
+namespace pdfsave
+
+/// Parts of one page to clear: the text under `letters`, and everything under `covers`.
+struct Clear { page: u64, letters: Vec<Area> = [], covers: Vec<Area> = [] }
+
+/// The file without them, written whole, and the pages that have to become one picture.
+struct Cleared { bytes: Vec<u8>, flat: Vec<u64>, number: Vec<u32> }
+
+fn on_page(a: Area) -> pdfpage.Area { pdfpage.Area { x0: a.x, y0: a.y, x1: a.x + a.w, y1: a.y + a.h } }
+
+fn is_area(a: Area) -> bool { a.w > 0.0 && a.h > 0.0 && (a.x + a.y + a.w + a.h).is_finite() }
+
+/// `list` has a page once at most.
+fn clear(mut f: pdfpage.File, list: [Clear]) -> Cleared {
+    let g = Graph.read(mut f, 0)
+    let x = Going { base: 0, gone: [], names: Names {} }
+    let flat: Vec<u64> = []
+    let tags: Vec<PageTags> = []
+    let lost: Vec<u32> = []
+    for c in list {
+        if c.page >= f.pages.len() { continue }
+        let covers = [on_page(a) for a in c.covers if is_area(a)]
+        let letters = [on_page(a) for a in c.letters if is_area(a)]
+        letters.append_copy(covers)
+        if letters.is_empty() { continue }
+        let e = Rub { areas: letters, covers: covers.clone() }
+        g.rub_page(mut f, c.page, mut e)
+        if e.flat { flat.push(c.page) }
+        for n in e.lost { if n > 0 { lost.push(n) } }
+        tags.push(PageTags { page: g.pages[c.page], told: std.mem.take(mut e.told), moved: std.mem.replace(mut e.moved, Map.new()) })
+        if covers.len() > 0 { g.drop_notes(f, c.page, covers, mut x) }
+    }
+    g.untag_all(tags)
+    if x.gone.len() > 0 {
+        g.prune_form(mut x)
+        let top = g.own(g.root, "StructTreeRoot")
+        if top != 0 { let seen: Map<u32, bool> = Map.new(); let _ = g.prune_tags(top, mut x, mut seen, 0) }
+    }
+    g.unlist(mut f, lost)
+    let (bytes, number) = g.finish(x)
+    Cleared { bytes, flat, number }
+}
+
+/// The file with the pages as they are now and nothing that isn't used, and the new number of each object.
+fn Graph.finish(mut g: Graph, x: Going) -> (Vec<u8>, Vec<u32>) {
+    // What programs keep for themselves can hold the pages once more.
+    g.put(g.root, "PieceInfo", .Null)
+    let order = [i for i in 0..g.pages.len()]
+    g.new_tree(order, Vec.filled<u64>(g.pages.len(), 0))
+    let used = g.sweep(x)
+    let number = Vec.filled<u32>(g.things.len(), 0)
+    let next: u32 = 1
+    for i in 0..g.things.len() { if used[i] { number[i] = next; next += 1 } }
+    (g.write(used), number)
+}
+
+/// Clears a page's own contents.
+priv fn Graph.rub_page(mut g: Graph, mut f: pdfpage.File, i: u64, mut e: Rub) {
+    let num = g.pages[i]
+    let now = f.pages[i]
+    let kept: Map<Vec<u8>, bool> = Map.new()
+    let data = f.contents(now)
+    let res = f.get(now.res)
+    let cut = e.over(mut f, mut g, data, res, now.base(), 0, 0, mut kept)
+    if e.covers.len() > 0 || e.gone > 0 { for key in ["Thumb", "PieceInfo"] { g.put(num, key, .Null) } }
+    let .Some(left) = cut else { return }
+    let body = g.add_stream(.Dict([]), left.data)
+    g.put(num, "Contents", .Ref(body))
+    g.put(num, "Resources", left.res.clone())
+}
+
+// ---- notes, links and fields ----
+
+/// Whether a note is under one of the areas, if only in part. Touching an edge isn't.
+fn is_covered(r: pdfpage.Area, areas: [pdfpage.Area]) -> bool {
+    for a in areas {
+        let (w, h) = (std.f64.min(r.x1, a.x1) - std.f64.max(r.x0, a.x0), std.f64.min(r.y1, a.y1) - std.f64.max(r.y0, a.y0))
+        if w > std.f64.min(1.0, (r.x1 - r.x0) * 0.9) && h > std.f64.min(1.0, (r.y1 - r.y0) * 0.9) { return true }
+    }
+    false
+}
+
+/// A box in the file's own space, as it's shown on the page.
+fn shown_area(m: page.Matrix, v: Vec<f64>) -> Option<pdfpage.Area> {
+    if v.len() < 4 { return .None }
+    let (a, b) = (page.apply(m, v[0], v[1]), page.apply(m, v[2], v[3]))
+    .Some(pdfpage.Area { x0: std.f64.min(a.0, b.0), y0: std.f64.min(a.1, b.1), x1: std.f64.max(a.0, b.0), y1: std.f64.max(a.1, b.1) })
+}
+
+priv fn Graph.nums(g: Graph, v: Val) -> Vec<f64> { [match g.look(x) { .Int(n) => n.to_f64(), .Real(r) => r, _ => 0.0 } for x in g.items(v)] }
+
+fn Graph.drop_notes(mut g: Graph, f: pdfpage.File, i: u64, areas: [pdfpage.Area], mut x: Going) {
+    let num = g.pages[i]
+    let base = f.pages[i].base()
+    let all = g.annots(num)
+    let going = Going { base: 0, gone: [], names: Names {} }
+    let count: u64 = 0
+    for a in all {
+        if shown_area(base, g.nums(g.get(a, "Rect"))) is .Some(r) && is_covered(r, areas) { going.add(a); count += 1 }
+    }
+    if count == 0 { return }
+    // With a note go its window and the answers to it.
+    loop {
+        let was = count
+        for a in all {
+            if !going.is(a) && (going.has(g.get(a, "IRT")) || (g.key(a, "Subtype").is_name("Popup") && going.has(g.get(a, "Parent")))) { going.add(a); count += 1 }
+            if going.is(a) && g.get(a, "Popup") is .Ref(p) && !going.is(p) { going.add(p); count += 1 }
+        }
+        if count == was { break }
+    }
+    for n in 0..going.gone.len() { if going.gone[n] { x.add(n.to_u32()) } }
+    g.put(num, "Annots", .List([.Ref(a) for a in all if !going.is(a)]))
+}
+
+// ---- tags ----
+
+/// What went from a page, by the numbers its parts have.
+struct PageTags { page: u32, told: Vec<(u32, i64)>, moved: Map<u32, u32> }
+
+fn Graph.untag_all(mut g: Graph, tags: [PageTags]) {
+    let by_page: Map<u32, Map<(u32, i64), bool>> = Map.new()
+    let moved: Map<(u32, u32), u32> = Map.new()
+    for t in tags {
+        let own = by_page.remove(t.page) ?? Map.new()
+        for k in t.told { own.insert(k, true) }
+        for from in t.moved.keys_view() { if t.moved.lookup(from) is .Some(to) { moved.insert((t.page, from), to) } }
+        by_page.insert(t.page, move own)
+    }
+    let top = g.own(g.root, "StructTreeRoot")
+    if top == 0 { return }
+    let seen: Map<u32, bool> = Map.new()
+    let _ = g.untag(top, 0, by_page, moved, mut seen, 0)
+}
+
+/// A tag can say its words once more, and so can those it's in. Says whether something in it went.
+priv fn Graph.untag(mut g: Graph, tag: u32, on: u32, told: Map<u32, Map<(u32, i64), bool>>, moved: Map<(u32, u32), u32>, mut seen: Map<u32, bool>, depth: u64) -> bool {
+    if seen.lookup(tag) is .Some(hit) { return hit }
+    seen.insert(tag, false)
+    let page = match g.get(tag, "Pg") { .Ref(n) => n, _ => on }
+    let k = g.get(tag, "K")
+    let is_list = g.look(k) is .List(_)
+    let list: Vec<Val> = if is_list { g.items(k) } else if k is .Null { [] } else { [k.clone()] }
+    let hit = depth >= 400 && list.len() > 0
+    if hit { g.put(tag, "K", .Null); list = [] }
+    let changed = false
+    for i in 0..list.len() {
+        let o = g.look(list[i])
+        if o is .Int(n) { if was_told(told, page, 0, n) { hit = true } }
+        else if o is .Dict(_) {
+            if o.find("S") is .Null && !(o.find("MCID") is .Null) {
+                let own = match o.find("Pg") { .Ref(n) => n, _ => page }
+                let from: u32 = match o.find("Stm") { .Ref(n) => n, _ => 0 }
+                if g.look(o.find("MCID")) is .Int(n) && was_told(told, own, from, n) { hit = true }
+                if from > 0 && moved.lookup((own, from)) is .Some(to) {
+                    put_key(mut o, "Stm", .Ref(to))
+                    list[i] = move o
+                    changed = true
+                }
+            } else if !(o.find("S") is .Null) {
+                let n = match list[i] { .Ref(n) => n, _ => { let made = g.add(move o); list[i] = .Ref(made); changed = true; made } }
+                if g.untag(n, page, told, moved, mut seen, depth + 1) { hit = true }
+            }
+        }
+    }
+    if changed { g.put(tag, "K", .List(move list)) }
+    if hit { for key in SAYS { g.put(tag, key, .Null) } }
+    seen.insert(tag, hit)
+    hit
+}
+
+priv fn was_told(told: Map<u32, Map<(u32, i64), bool>>, page: u32, stream: u32, id: i64) -> bool {
+    match told.get_view(page) { .Some(own) => own.contains((stream, id)), .None => false }
+}
+
+// ---- lists of what may be drawn ----
+
+/// Files can list a picture for every page, whether they draw it or not, and it would stay in the file for that.
+fn Graph.unlist(mut g: Graph, mut f: pdfpage.File, lost: Vec<u32>) {
+    if lost.is_empty() { return }
+    let gone: Map<u32, bool> = Map.new()
+    for n in lost { gone.insert(n, true) }
+    // Pages say for themselves what they may draw, so what they got from the page tree isn't needed.
+    for i in 0..g.things.len() {
+        let num = i.to_u32()
+        if g.key(num, "Type").is_name("Pages") { g.put(num, "Resources", .Null); continue }
+        let res = g.key(num, "Resources")
+        if !(res is .Dict(_)) { continue }
+        let forms = g.look(res.find("XObject"))
+        let .Dict(list) = forms else { continue }
+        let found = [p.key.clone() for p in list if listed_in(gone, p.val)]
+        if found.is_empty() { continue }
+        let names: Map<Vec<u8>, bool> = Map.new()
+        if !g.drawn_names(mut f, num, mut names) { continue }
+        let left = forms.clone()
+        for key in found { if !names.contains(key) { put_at(mut left, key, .Null) } }
+        put_key(mut res, "XObject", move left)
+        g.put(num, "Resources", move res)
+    }
+}
+
+priv fn listed_in(gone: Map<u32, bool>, v: Val) -> bool { match v { .Ref(n) => gone.contains(n), _ => false } }
+
+/// The names a page, form or pattern draws, and those of the forms in it that use its list. False when that can't be told.
+priv fn Graph.drawn_names(g: Graph, mut f: pdfpage.File, num: u32, mut names: Map<Vec<u8>, bool>) -> bool {
+    // The glyphs of a font are drawings too.
+    if g.key(num, "CharProcs") is .Dict(all) {
+        for p in all { if p.val is .Ref(n) && !g.names_in(mut f, num, n, mut names, 0) { return false } }
+        return true
+    }
+    let own = g.get(num, "Contents")
+    if own is .Null { return g.names_in(mut f, num, num, mut names, 0) }
+    let parts: Vec<Val> = if g.look(own) is .List(_) { g.items(own) } else { [own.clone()] }
+    for p in parts { if p is .Ref(n) && !g.names_in(mut f, num, n, mut names, 0) { return false } }
+    true
+}
+
+priv fn Graph.names_in(g: Graph, mut f: pdfpage.File, holder: u32, stream: u32, mut names: Map<Vec<u8>, bool>, depth: u64) -> bool {
+    if depth > MAX_FORMS { return false }
+    let data = g.unpacked(mut f, stream)
+    let c = pdfpage.Arena {}
+    let at: u64 = 0
+    let last: Vec<u8> = []
+    let found: Vec<Vec<u8>> = []
+    loop {
+        match c.next(data, mut at, 0) {
+            .End => break
+            .Val(v) => { if v is .Name { .. } { last = std.slice.to_vec(c.text(v)) } }
+            .Word { from, to } => {
+                if to - from == 2 && data[from] == 'D' && data[from + 1] == 'o' && !names.contains(last) { names.insert(last.clone(), true); found.push(last.clone()) }
+                if to - from == 2 && data[from] == 'B' && data[from + 1] == 'I' { let _ = f.inline_image(data, mut at) }
+                c.clear()
+            }
+            _ => {}
+        }
+    }
+    let forms = g.look(g.key(holder, "Resources").find("XObject"))
+    for name in found {
+        if forms.find_at(name) is .Ref(n) && g.key(n, "Subtype").is_name("Form") && g.get(n, "Resources") is .Null {
+            if !g.names_in(mut f, holder, n, mut names, depth + 1) { return false }
+        }
+    }
+    true
+}
+
+/// A stream's bytes: one of the file, or one that was made since.
+priv fn Graph.unpacked(g: Graph, mut f: pdfpage.File, num: u32) -> Vec<u8> {
+    if num < f.slots.len() { return f.stream_data(f.obj(num), MAX_CONTENT) }
+    let out: Vec<u8> = []
+    if g.has(num) && g.things[(num - g.base).to_u64()].data is .Some(d) {
+        let _ = try std.compress.deflate.inflate_zlib_prefix_into(d, std.compress.deflate.Options { max_out: MAX_CONTENT }, mut out)
+    }
+    out
+}

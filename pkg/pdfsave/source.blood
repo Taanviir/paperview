@@ -18,6 +18,14 @@ struct Source {
     changes: Map<u64, Change> = Map.new()
     /// Every page is to be written with the turn it has now.
     turned: bool = false
+    /// Other objects as they'll be, by number.
+    vals: Map<u32, Val> = Map.new()
+    /// The form, when the document has to be pointed to it anew.
+    root_form: u32 = 0
+    /// The names of its fields, once asked for.
+    names: Option<Vec<str>> = .None
+    /// Those already written.
+    done: Map<u32, bool> = Map.new()
 }
 
 priv const MAX_CONTENT: u64 = 268_435_456
@@ -68,6 +76,75 @@ fn Source.put_entries(mut s: Source, dict: pdfpage.Obj, skip: [str], num: u32, g
         put_name(mut s.b.out, key)
         s.b.out.push(' ')
         s.put(e.val, num, gen)
+    }
+}
+
+// ---- objects as they'll be ----
+
+/// Object `num` with the changes so far.
+fn Source.now(mut s: Source, num: u32) -> Val {
+    if s.vals.lookup(num) is .Some(v) { return v }
+    let o = s.f.obj(num)
+    val_of(s.f, o, 0)
+}
+
+/// Follows references to a value.
+fn Source.look(mut s: Source, v: Val) -> Val {
+    let now = v.clone()
+    for _ in 0..32 {
+        let .Ref(n) = now else { return now }
+        now = s.now(n)
+    }
+    .Null
+}
+
+fn Source.set(mut s: Source, num: u32, key: str, move v: Val) {
+    let now = s.now(num)
+    put_key(mut now, key, move v)
+    s.vals.insert(num, move now)
+}
+
+/// The number of the form, which is made if there's none.
+fn Source.own_form(mut s: Source) -> u32 {
+    if s.root_form > 0 { return s.root_form }
+    let top = s.f.root
+    let raw = s.f.a.find(s.f.get(top), b"AcroForm")
+    let now = s.f.get(raw)
+    if raw is .Ref(n) && now is .Dict { .. } { return n }
+    s.root_form = s.b.take()
+    s.vals.insert(s.root_form, if now is .Dict { .. } { val_of(s.f, now, 0) } else { .Dict([Pair { key: std.bytes.of_str("Fields"), val: .List([]) }]) })
+    s.root_form
+}
+
+/// Writes a value of object `num`, whose strings are encrypted by its number.
+fn Source.put_val(mut s: Source, v: Val, num: u32, gen: u32) {
+    match v {
+        .Str(b) => s.b.string(num, gen, b)
+        .Ref(n) => { let g = s.gen(n); s.b.out.push_str("$n $g R") }
+        .List(all) => {
+            s.b.out.push('[')
+            for x in all { s.put_val(x, num, gen); s.b.out.push(' ') }
+            s.b.out.push(']')
+        }
+        .Dict(all) => {
+            s.b.out.push_str("<<")
+            for p in all { put_name(mut s.b.out, p.key); s.b.out.push(' '); s.put_val(p.val, num, gen) }
+            s.b.out.push_str(">>")
+        }
+        _ => put_val(mut s.b.out, v)
+    }
+}
+
+fn Source.write_vals(mut s: Source) {
+    let all = std.mem.replace(mut s.vals, Map.new())
+    let nums = all.keys()
+    nums.sort()
+    for n in nums {
+        let gen = s.gen(n)
+        s.b.start(n, gen)
+        if all.get_view(n) is .Some(v) { s.put_val(v, n, gen) }
+        s.b.end()
+        s.done.insert(n, true)
     }
 }
 
@@ -201,7 +278,16 @@ fn Source.finish(mut s: Source, original: [u8]) -> Vec<u8> {
         s.b.stream_as_is(wrap, 0, [], b"q\n", true)
     }
     let root = s.f.root
+    s.write_vals()
     if !s.whole {
+        if s.root_form > 0 && root is .Ref(top) {
+            let gen = s.gen(top)
+            s.b.start(top, gen)
+            s.b.out.push_str("<</AcroForm ${s.root_form} 0 R")
+            s.put_entries(s.f.get(root), ["AcroForm"], top, gen)
+            s.b.out.push_str(">>")
+            s.b.end()
+        }
         for i in list { s.write_page(i, s.page_nums[i], 0, wrap) }
         let old = s.last_trailer()
         let mark = s.b.out.len()
@@ -228,13 +314,14 @@ fn Source.finish(mut s: Source, original: [u8]) -> Vec<u8> {
     let top: u32 = match root { .Ref(n) if !is_page.contains(n) => n, _ => s.b.take() }
     s.b.start(top, 0)
     s.b.out.push_str("<</Type/Catalog/Pages $tree 0 R")
-    s.put_entries(s.f.get(root), ["Type", "Pages"], top, 0)
+    if s.root_form > 0 { s.b.out.push_str("/AcroForm ${s.root_form} 0 R") }
+    s.put_entries(s.f.get(root), ["Type", "Pages", if s.root_form > 0 { "AcroForm" } else { "Type" }], top, 0)
     s.b.out.push_str(">>")
     s.b.end()
     let sealed: u32 = match s.f.encrypt { .Ref(n) => n, _ => 0 }
     for n in 1..s.f.slots.len() {
         let num = n.to_u32()
-        if num == top || is_page.contains(num) || s.f.slots[n] is .Free { continue }
+        if num == top || is_page.contains(num) || s.done.contains(num) || s.f.slots[n] is .Free { continue }
         s.copy_object(num, num == sealed)
     }
     let mark = s.b.out.len()

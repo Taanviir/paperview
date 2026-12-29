@@ -1,0 +1,54 @@
+/// Text ready to be drawn: in a font the PDF has when that shows all of it, else in those given.
+namespace pdfsave
+
+enum Piece { Own { text: OwnText, font: u32 }, Set(Laid) }
+
+fn set_piece(mut f: pdfpage.File, own: Option<u32>, text: str, style: Style, faces: paint.Faces) -> Piece {
+    if own is .Some(id) && !(style.rtl ?? false) {
+        let laid = own_text(mut f, id, text, style)
+        if move laid is .Some(t) { return .Own { text: move t, font: id } }
+    }
+    .Set(set_styled(text, style, faces))
+}
+
+fn Piece.w(p: Piece) -> f64 { match p { .Own { text, .. } => text.w, .Set(l) => l.sheet.w } }
+fn Piece.h(p: Piece) -> f64 { match p { .Own { text, .. } => text.h, .Set(l) => l.sheet.h } }
+fn Piece.base(p: Piece) -> f64 { match p { .Own { text, .. } => text.base, .Set(l) => l.base } }
+
+fn Piece.carets(p: Piece, mut f: pdfpage.File, text: str) -> Vec<Caret> { match p { .Own { text: t, .. } => t.carets(text), .Set(l) => l.carets.clone() } }
+
+/// Whether the faces have every letter that shows.
+fn all_shown(text: str, faces: paint.Faces) -> bool {
+    for c in text.chars() {
+        if c <= ' ' || c == 0xa0 || (c >= 0x200b && c < 0x2010) { continue }
+        let found = false
+        for i in 0..faces.fonts.len() { if has_letter(faces, i.to_u32(), c) { found = true; break } }
+        if !found { return false }
+    }
+    true
+}
+
+/// The faces' fonts go by this and their number among the document's own, as `Named` fonts: "typed:0" and on.
+pub const TYPED: str = "typed:"
+
+/// The place of face `n` among the fonts of `doc`.
+fn typed_font(mut doc: page.Doc, n: u32) -> u32 {
+    let name = "$TYPED$n"
+    for i in 0..doc.fonts.len() { if doc.fonts[i] is .Named { family, .. } && family == name { return i.to_u32() } }
+    doc.fonts.push(.Named { family: name, bold: false, italic: false })
+    (doc.fonts.len() - 1).to_u32()
+}
+
+/// It with fonts of `doc`.
+fn Piece.in_doc(p: Piece, mut f: pdfpage.File, mut doc: page.Doc) -> page.Page {
+    match p {
+        .Own { text, font } => text.sheet(mut f, font, mut doc)
+        .Set(l) => {
+            let out = page.Page { w: l.sheet.w, h: l.sheet.h, spans: l.sheet.spans.clone() }
+            for op in l.sheet.ops {
+                if op is .Glyphs { run } { out.ops.push(.Glyphs { run: page.GlyphRun { font: typed_font(mut doc, run.font), m: run.m, glyphs: run.glyphs.clone(), paint: run.paint.clone() } }) }
+            }
+            out
+        }
+    }
+}

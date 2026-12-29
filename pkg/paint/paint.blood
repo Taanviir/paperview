@@ -9,7 +9,7 @@ pub enum Error {
     TooLarge { w: u64, h: u64 }
 }
 
-/// Opaque RGBA in sRGB, top row first.
+/// RGBA in sRGB, top row first. Opaque but from `render_clear`.
 pub struct Bitmap { pub w: u32, pub h: u32, pub rgba: Vec<u8> }
 
 /// Pixels of the whole drawn page, counted from its top left after turning.
@@ -485,6 +485,22 @@ pub fn size(p: page.Page, scale: f64, turn: u32) -> (u32, u32) {
 /// Draws `p` at `scale` pixels a point, turned clockwise by `turn` quarters. With `clip` the bitmap
 /// is just that part, white wherever it runs past the page.
 pub fn render(p: page.Page, doc: page.Doc, mut faces: Faces, scale: f64, turn: u32, clip: Option<Region>) -> Bitmap fails { Error } {
+    render_on(p, doc, mut faces, scale, turn, clip, 255)?
+}
+
+/// Draws a whole page on nothing instead of on white: the alpha is what covers a pixel, and the colour isn't dimmed by it.
+pub fn render_clear(p: page.Page, doc: page.Doc, mut faces: Faces, scale: f64) -> Bitmap fails { Error } {
+    let b = render_on(p, doc, mut faces, scale, 0, .None, 0)?
+    for i in 0..b.rgba.len() / 4 {
+        let a = b.rgba[i * 4 + 3].to_u32()
+        if a == 0 || a == 255 { continue }
+        for c in 0..3 { b.rgba[i * 4 + c] = std.num.min((b.rgba[i * 4 + c].to_u32() * 255 + a / 2) / a, 255).to_u8() }
+    }
+    b
+}
+
+/// Every byte of the paper starts as `paper`: 255 for white, 0 for nothing.
+priv fn render_on(p: page.Page, doc: page.Doc, mut faces: Faces, scale: f64, turn: u32, clip: Option<Region>, paper: u8) -> Bitmap fails { Error } {
     let (pw, ph) = size(p, scale, turn)
     let r = clip ?? Region { x: 0, y: 0, w: pw, h: ph }
     if pw == 0 || ph == 0 || r.w == 0 || r.h == 0 { fail .Empty }
@@ -512,7 +528,7 @@ pub fn render(p: page.Page, doc: page.Doc, mut faces: Faces, scale: f64, turn: u
         layers: []
         spare: []
     }
-    pt.layers.push(Layer { x0: 0, y0: 0, w, px: Vec.filled<u8>(w * h * 4, 255), used: sheet })
+    pt.layers.push(Layer { x0: 0, y0: 0, w, px: Vec.filled<u8>(w * h * 4, paper), used: sheet })
     if !is_void(sheet) { draw(mut pt, p, doc, mut faces) }
     if faces.kit.raster.acc.len() > MAX_KEPT { faces.kit.raster = Raster {} }
     let popped = try pt.layers.pop()

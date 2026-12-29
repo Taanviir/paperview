@@ -20,6 +20,8 @@ struct Thing {
     val: Val = .Null
     /// A stream's bytes, still packed.
     data: Option<Vec<u8>> = .None
+    /// Those bytes aren't locked in a file that is.
+    open: bool = false
 }
 
 /// The objects of one file. Those of several can go into one graph, as each gets numbers of its own.
@@ -31,12 +33,17 @@ struct Graph {
     info: Val = .Null
     id: Val = .Null
     pages: Vec<u32> = []
+    /// How the file is locked, and what it says about that.
+    crypt: Option<pdfpage.Crypt> = .None
+    lock: Val = .Null
 }
 
 fn of_name(s: str) -> Val { .Name(std.bytes.of_str(s)) }
 
-fn Val.find(v: Val, key: str) -> Val {
-    if v is .Dict(list) { for p in list { if std.bytes.eq(p.key, std.bytes.of_str(key)) { return p.val.clone() } } }
+fn Val.find(v: Val, key: str) -> Val { v.find_at(std.bytes.of_str(key)) }
+
+fn Val.find_at(v: Val, key: [u8]) -> Val {
+    if v is .Dict(list) { for p in list { if std.bytes.eq(p.key, key) { return p.val.clone() } } }
     .Null
 }
 
@@ -45,11 +52,13 @@ fn Val.is_name(v: Val, name: str) -> bool { match v { .Name(b) => std.bytes.eq(b
 fn Val.int(v: Val) -> Option<i64> { match v { .Int(n) => .Some(n), .Real(x) => if x < 1.0e15 && x > -1.0e15 { .Some(x.to_i64()) } else { .None }, _ => .None } }
 
 /// Null takes the key out.
-fn put_key(mut v: Val, key: str, move val: Val) {
+fn put_key(mut v: Val, key: str, move val: Val) { put_at(mut v, std.bytes.of_str(key), move val) }
+
+fn put_at(mut v: Val, key: [u8], move val: Val) {
     if v is .Dict(_) {} else { v = .Dict([]) }
     if std.mem.replace(mut v, .Null) is .Dict(list) {
         let own = move list
-        let k = std.bytes.of_str(key)
+        let k = std.slice.to_vec(key)
         let rest: Vec<Pair> = Vec.with_capacity<Pair>(own.len() + 1)
         let at: Option<u64> = .None
         // A broken file can have the key more than once.
@@ -82,6 +91,7 @@ fn Graph.read(mut f: pdfpage.File, base: u32) -> Graph {
                             t.val = val_of(f, dict, base)
                             put_key(mut t.val, "Length", .Null)
                             t.data = .Some(f.stream_raw(.Stream(k)))
+                            t.open = f.crypt.is_some() && (f.own_crypt(dict) || (f.a.is_name(kind, b"Metadata") && plain_metadata(f.crypt)))
                         }
                     }
                     o => t.val = val_of(f, o, base)
@@ -96,6 +106,9 @@ fn Graph.read(mut f: pdfpage.File, base: u32) -> Graph {
         let info = val_of(f, f.info, base)
         g.info = if info is .Dict(_) { .Ref(g.add(move info)) } else { info.clone() }
         g.id = val_of(f, f.id, base)
+        g.crypt = f.crypt.clone()
+        let lock = f.encrypt
+        if f.crypt.is_some() { g.lock = val_of(f, f.get(lock), base) }
         let nums = Vec.filled<u32>(f.pages.len(), 0)
         for num in f.page_of.keys_view() { if f.page_of.lookup(num) is .Some(i) && i < nums.len() { nums[i] = num + base } }
         for i in 0..f.pages.len() {
@@ -113,6 +126,8 @@ fn Graph.read(mut f: pdfpage.File, base: u32) -> Graph {
         if f.rebuilt == sound { return g }
     }
 }
+
+priv fn plain_metadata(c: Option<pdfpage.Crypt>) -> bool { match c { .Some(k) => k.plain_metadata, .None => false } }
 
 priv fn area_of(a: pdfpage.Area) -> Val { .List([.Real(a.x0), .Real(a.y0), .Real(a.x1), .Real(a.y1)]) }
 
@@ -215,10 +230,33 @@ priv fn put_val(mut out: Vec<u8>, v: Val) {
     }
 }
 
+/// A stream's dictionary, whose strings are locked with its number in a file that is.
+priv fn Book.locked_val(mut b: Book, v: Val, num: u32) {
+    match v {
+        .Str(s) => b.string(num, 0, s)
+        .List(all) => {
+            b.out.push('[')
+            for x in all { b.locked_val(x, num); b.out.push(' ') }
+            b.out.push(']')
+        }
+        .Dict(all) => {
+            b.out.push_str("<<")
+            b.locked_pairs(all, num)
+            b.out.push_str(">>")
+        }
+        _ => put_val(mut b.out, v)
+    }
+}
+
+priv fn Book.locked_pairs(mut b: Book, all: Vec<Pair>, num: u32) {
+    for p in all { put_name(mut b.out, p.key); b.out.push(' '); b.locked_val(p.val, num) }
+}
+
 /// The file, with only the objects `used` says. Small ones are packed together, as in the files most programs write.
 fn Graph.write(g: Graph, used: Vec<bool>) -> Vec<u8> {
     let b = Book.new()
     b.out.push_bytes(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
+    b.crypt = g.crypt.clone()
     // Numbers without the gaps, from 1.
     let number = Vec.filled<u32>(g.things.len(), 0)
     let next: u32 = 1
@@ -229,10 +267,12 @@ fn Graph.write(g: Graph, used: Vec<bool>) -> Vec<u8> {
         if !used[i] { continue }
         let v = renumber(g.things[i].val, g.base, number)
         if g.things[i].data is .Some(data) {
-            let dict: Vec<u8> = []
-            if v is .Dict(all) { for p in all { put_name(mut dict, p.key); dict.push(' '); put_val(mut dict, p.val) } }
+            let mark = b.out.len()
+            if v is .Dict(all) { b.locked_pairs(all, number[i]) }
+            let dict: Vec<u8> = std.slice.to_vec(b.out.view_of()[mark..])
+            b.out.truncate(mark)
             rows[number[i].to_u64()] = (1, b.out.len().to_u32(), 0)
-            b.stream_as_is(number[i], 0, dict, data, false)
+            b.stream_as_is(number[i], 0, dict, data, !g.things[i].open)
         } else { small.push((number[i], move v)) }
     }
     let at: u64 = 0
@@ -253,6 +293,15 @@ fn Graph.write(g: Graph, used: Vec<bool>) -> Vec<u8> {
         b.stream(num, std.bytes.of_str("/Type/ObjStm/N ${end - at}/First $first"), heads)
         at = end
     }
+    // What says how the file is locked can't be locked itself, nor can the index.
+    b.crypt = .None
+    let lock = rows.len()
+    if g.crypt.is_some() {
+        rows.push((1, b.out.len().to_u32(), 0))
+        let own: Vec<u8> = []
+        put_val(mut own, renumber(g.lock, g.base, number))
+        b.plain(lock.to_u32(), own)
+    }
     let start = b.out.len()
     let num = rows.len()
     rows.push((1, start.to_u32(), 0))
@@ -265,12 +314,14 @@ fn Graph.write(g: Graph, used: Vec<bool>) -> Vec<u8> {
     let dict: Vec<u8> = std.bytes.of_str("/Type/XRef/W[1 4 2]/Size ${rows.len()}/Root ")
     put_val(mut dict, renumber(.Ref(g.root), g.base, number))
     if !(g.info is .Null) { dict.push_str("/Info "); put_val(mut dict, renumber(g.info, g.base, number)) }
+    if g.crypt.is_some() { dict.push_str("/Encrypt $lock 0 R") }
     // The first half names the document; the second is this version of it.
     let hash = std.crypto.md5(b.out)
     dict.push_str("/ID[")
     let had = g.items(g.id)
     let first = if had.len() > 0 { g.look(had[0]) } else { Val.Null }
-    if first is .Str(own) { put_hex(mut dict, own) } else { put_hex(mut dict, hash) }
+    // The key of a locked file is made with it, also when there was none.
+    if first is .Str(own) { put_hex(mut dict, own) } else if g.crypt.is_some() { put_hex(mut dict, []) } else { put_hex(mut dict, hash) }
     put_hex(mut dict, hash)
     dict.push(']')
     b.stream(num.to_u32(), dict, table)
