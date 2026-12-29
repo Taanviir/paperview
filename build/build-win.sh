@@ -6,6 +6,8 @@ cd "$(dirname "$0")/.."
 export PATH="$HOME/.local/llvm21/bin:$HOME/.blood/bin:$PATH"
 export BLOOD_CC="$HOME/.local/blood-win/bin/clang"
 mkdir -p dist
+version=$(sed -n 's/^pub const VERSION: str = "\(.*\)"$/\1/p' app/news.blood)
+grep -q "^    version: \"$version\"$" app/package.blood || { echo "app/package.blood and app/news.blood have different versions" >&2; exit 1; }
 blood build paperview.main --target x86_64-pc-windows-msvc -o dist/Paperview.exe "$@"
 
 # Blood links a console program, and Windows opens a terminal beside one of those. This marks it as

@@ -24,8 +24,8 @@ VIAddVersionKey "ProductName" "${APP}"
 VIAddVersionKey "FileDescription" "${APP} Setup"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 Taanviir"
-!define MUI_ICON "icon.ico"
-!define MUI_UNICON "icon.ico"
+!define MUI_ICON "../app/icon.ico"
+!define MUI_UNICON "../app/icon.ico"
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_COMPONENTS
@@ -86,7 +86,7 @@ Section
   !insertmacro WaitClosed Quit
   SetOutPath "$INSTDIR"
   File "/oname=${APP}.exe" "${DIST}\Paperview.exe"
-  File "icon.ico"
+  File "../app/icon.ico"
   File "${DIST}\LICENSES.txt"
   SetOutPath "$INSTDIR\wsl"
   File "wsl\paperview"

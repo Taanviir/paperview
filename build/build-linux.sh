@@ -29,7 +29,7 @@ strip "$app/paperview-blood" "$app/lib/libwgpu_native.so"
 ln -s ../lib/paperview-blood/paperview-blood "$out/tree/usr/bin/paperview-blood"
 cp build/linux/paperview-blood.desktop "$out/tree/usr/share/applications/"
 cp build/icon.svg "$out/tree/usr/share/icons/hicolor/scalable/apps/paperview-blood.svg"
-python3 -I - build/icon.ico "$out/tree/usr/share/icons/hicolor/256x256/apps/paperview-blood.png" <<'PY'
+python3 -I - app/icon.ico "$out/tree/usr/share/icons/hicolor/256x256/apps/paperview-blood.png" <<'PY'
 import struct, sys
 d = open(sys.argv[1], "rb").read()
 for i in range(struct.unpack("<H", d[4:6])[0]):

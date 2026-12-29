@@ -45,7 +45,7 @@ Drop a part once Blood does it.
 | `build/installer.sh` | Makes the installer and the zip in `dist/` from that. It needs NSIS 3.0.4.1, which it takes from electron-builder's cache in `~/.cache/electron-builder`. |
 | `build/build-linux.sh` | Makes the AppImage, the .deb and the .rpm in `dist/linux/`. It needs rpmbuild, mksquashfs, and the AppImage runtime from electron-builder's cache. |
 | `~/.local/paperview-linux/with COMMAND` | Runs a command, such as the Linux build, where those libraries look installed. |
-| `python3 build/icon.py` | Puts a changed `build/icon.ico` into the app. |
+| `python3 build/icon.py` | Puts a changed `app/icon.ico` into the app. Its drawings are `build/icon.svg` and `build/icon-small.svg`, which `app/art.blood` has too. |
 
 Blood keeps finished work in `~/.cache/blood`, so the next build is quicker. That folder can grow to many gigabytes. It's safe to delete when nothing is building. Run `blood pkg fetch` afterwards.
 
