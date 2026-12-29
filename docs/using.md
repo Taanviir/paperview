@@ -187,7 +187,7 @@ An email shows who wrote it, when, the message and what's attached. Click an att
 
 A zip shows what's in it. Click a file to open it. Nothing else is unpacked, and files locked with a password can't be opened.
 
-A file opened from either is a copy that goes when Paperview closes, so it can't be edited. Alt+↑ goes back to the email or zip. **Save** and **Export PDF** suggest your Downloads folder.
+A file opened from either is a copy that goes when Paperview closes, so it can't be edited. **Open in its usual app** first asks where to save a copy, and opens that one. Alt+↑ goes back to the email or zip. **Save** and **Export PDF** suggest your Downloads folder.
 
 ## Markdown
 

@@ -1091,6 +1091,11 @@ priv fn ask_file(mut s: State, what: Asking) needs { winshell.Host } {
             }
             .Pdf { .. } => match winshell.Host.save_dialog("Export PDF", .Some(save_dir(s)), copy_name(s.path, if s.stamps.len() > 0 { "(signed)" } else if ext_of(s.path) == "pdf" { "(copy)" } else { "" }, "pdf"), ["pdf"])? { .Some(p) => [p.clone()], .None => [] }
             .Print { path } => { winshell.Host.print_file(path, base_name(s.path))?; [] }
+            .Usual { of } => {
+                let exts: Vec<str> = [ext_of(of)]
+                if exts[0] == "" { exts.clear() }
+                match winshell.Host.save_dialog("Save a copy to open", .Some(downloads(s, of)), base_name(of), exts.view_of())? { .Some(p) => [p.clone()], .None => [] }
+            }
         }
         if got.len() > 0 { s.todo.push(.Chosen { what: what.clone(), path: got[0].clone() }) }
     } catch { e => if e == .Later { s.asking = .Some(what.clone()) } else { s.toast = match what {
@@ -1127,6 +1132,15 @@ priv fn chosen(mut s: State, desk: Desk, jobs: std.sync.Channel<Job>, what: Aski
         }
         .Print { .. } => {}
         .AddPdf => s.todo.push(.PagesAdd { paths: [path.clone()], at: .None })
+        .Usual { of } => {
+            try {
+                let b = std.sys.Fs.read(of)?
+                write_copy_at(path, b.view_of(), mark_of(of))?
+            } catch { _ => { s.toast = "${base_name(path)} couldn't be saved."; return } }
+            let saved = "Saved ${base_name(path)} in ${base_name(dir_name(path))}"
+            s.toast = "$saved, and opened it there."
+            try { winshell.Host.open_with_default(path)? } catch { e => s.toast = "$saved. ${e.text(base_name(path))}" }
+        }
         .Pages { of, some } => {
             if of != s.path { s.toast = "Another file is open now, so nothing was saved."; return }
             write_pages(mut s, jobs, path, some)
@@ -1225,8 +1239,13 @@ priv fn print_file(mut s: State, desk: Desk, path: str) needs { std.sys.Fs, wins
 
 /// A copy out of a zip or an email is somewhere the user never goes.
 priv fn save_dir(s: State) -> str needs { winshell.Host } {
-    let d: Option<str> = if is_copy(s, s.path) { try winshell.Host.known_folder(.Downloads) } else { .None }
-    d ?? dir_name(s.path)
+    if is_copy(s, s.path) { downloads(s, s.path) } else { dir_name(s.path) }
+}
+
+/// Where a copy out of a zip or an email is kept for good, or else beside what it came out of.
+priv fn downloads(s: State, path: str) -> str needs { winshell.Host } {
+    let d: Option<str> = try winshell.Host.known_folder(.Downloads)
+    d ?? dir_name(came_from(s, path) ?? path)
 }
 
 /// Saves a copy with what was added where the user says, and opens it. The open file is only
@@ -2028,8 +2047,10 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                         s.todo.push(.Reread)
                     } catch { e => s.toast = e.text(name) }
                 }
+                // Paperview deletes its copy when it closes, and what was changed in the other program would go with it.
+                .OpenUsual { path } if is_copy(s, path) && kind_of(path) != .Web => ask_file(mut s, .Usual { of: path.clone() })
                 .OpenUsual { path } => { try { winshell.Host.open_with_default(path)? } catch { e => s.toast = e.text(base_name(path)) } }
-                .RevealPath { path } => { try { winshell.Host.reveal(path)? } catch { e => s.toast = e.text(base_name(path)) } }
+                .RevealPath { path } => { try { winshell.Host.reveal(came_from(s, path) ?? path)? } catch { e => s.toast = e.text(base_name(path)) } }
                 .CopyText { text } => { try { winshell.Host.set_clipboard_text(text)?; s.toast = "Copied." } catch { e => s.toast = e.text("the clipboard") } }
                 .Turn { by } => turn(mut s, mut r, mut desk, by)
                 .Export => ask_file(mut s, .Pdf { of: s.path.clone() })
@@ -2068,7 +2089,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                 .DragOut { paths } => { let _: Option<()> = try winshell.Host.drag_out(paths) }
                 .Toggle { row } => { try { toggle(mut s.tree, row)? } catch { std.sys.IoError { .. } => {} } }
                 .Pick { folder } => ask_file(mut s, .Open { folder: folder })
-                .Reveal => { try { winshell.Host.reveal(s.path)? } catch { e => s.toast = e.text(base_name(s.path)) } }
+                .Reveal => { try { winshell.Host.reveal(came_from(s, s.path) ?? s.path)? } catch { e => s.toast = e.text(base_name(s.path)) } }
                 .Unlock => {
                     let typed = match s.password { .Some(t) => t.clone(), .None => "" }
                     let path = s.path.clone()
