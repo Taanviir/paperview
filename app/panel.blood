@@ -2,7 +2,11 @@
 /// search lists them, and "Move to" picks one.
 namespace paperview
 
-pub struct PanelRow { pub path: str, pub name: str, pub note: str = "", pub is_dir: bool = true }
+pub struct PanelRow { pub path: str, pub name: str, pub note: str = "", pub is_dir: bool = true, pub saves: bool = false }
+
+/// A copy that's to be saved where the panel says: what for, what its row says, and its name. `leave` is what
+/// was waiting for it.
+pub struct SaveAs { pub what: Asking, pub verb: str, pub name: str, pub leave: Option<Next> = .None }
 
 pub struct Panel {
     pub text: str = ""
@@ -10,6 +14,11 @@ pub struct Panel {
     pub on: u64 = 0
     /// What's being moved, when a folder is picked for that.
     pub moving: Vec<str> = []
+    pub copy: Option<SaveAs> = .None
+    /// It has only just come up, and the keyboard isn't in it yet.
+    pub fresh: bool = false
+    /// Why what was picked won't do.
+    pub say: str = ""
     /// The distribution Linux paths are in.
     pub distro: str = ""
     /// The text changed and the rows are to be worked out again.
@@ -80,11 +89,74 @@ pub fn open_panel(mut s: State, moving: Vec<str>) {
     s.over = .Move(Panel { moving: moving.clone(), distro: shown_path(here).1 })
 }
 
+/// Asks where a copy goes, starting with `name` in `dir`.
+pub fn open_save(mut s: State, move what: Asking, verb: str, dir: str, name: str) {
+    let (shown, distro) = shown_path(dir)
+    let text = "${as_folder(shown)}$name"
+    let leave = leaving(s)
+    s.over = .Move(Panel { text: text.clone(), distro: distro, fresh: true, copy: .Some(SaveAs { what: move what, verb: verb.clone(), name: name.clone(), leave: move leave }) })
+    mark_name(mut s, text, name)
+}
+
+/// Selects a name without its type, to type over.
+priv fn mark_name(mut s: State, text: str, name: str) {
+    let e = ext_of(name)
+    pick_in_box(mut s, .Panel, text, text.len() - name.len(), text.len() - (if e == "" { 0 } else { e.len() + 1 }))
+}
+
+/// The name with the type the copy has.
+priv fn with_type(c: SaveAs, name: str) -> str {
+    let e = ext_of(c.name)
+    if e == "" || ext_of(name) == e { name.clone() } else { "$name.$e" }
+}
+
+/// The start of the name in the box, when what's typed is a path.
+priv fn typed_name(p: Panel) -> str { split_path(p.text.trim().clone()).1 }
+
+/// The copy's own rows: under its name, or a free one beside a file that has it.
+priv fn save_rows(mut p: Panel, dir: str, taken: Vec<str>) {
+    let .Some(c) = p.copy else { return }
+    let part = if p.by_path { typed_name(p) } else { p.text.trim().clone() }
+    let name = with_type(c, if part == "" { c.name.clone() } else { part })
+    let had = false
+    for t in taken { if t.lower() == name.lower() { had = true } }
+    let note = "in ${if base_name(bare(dir)) == "" { dir.clone() } else { base_name(bare(dir)) }}"
+    if !had { p.rows.push(PanelRow { path: join(dir, name), name: "${c.verb} $name", note: note, is_dir: false, saves: true }); return }
+    let e = ext_of(name)
+    let stem = if e == "" { name.clone() } else { name[0..name.len() - e.len() - 1].clone() }
+    let n: u64 = 2
+    loop {
+        let free = if e == "" { "$stem ($n)" } else { "$stem ($n).$e" }
+        let used = false
+        for t in taken { if t.lower() == free.lower() { used = true } }
+        if !used { p.rows.push(PanelRow { path: join(dir, free), name: "${c.verb} $free", note: note.clone(), is_dir: false, saves: true }); break }
+        n += 1
+    }
+    p.rows.push(PanelRow { path: join(dir, name), name: "Replace $name", note: note, is_dir: false, saves: true })
+}
+
+/// Why a file can't be called that. Empty when it can.
+priv fn wrong_name(path: str, name: str) -> str {
+    if path.starts_with("/") { return "" }
+    for c in ["<", ">", ":", "\"", "|", "?", "*"] { if name.contains(c) { return "A name can't have any of < > : \" | ? * in it." } }
+    let low = name.lower()
+    let stem = if (try low.find(".")).ok() is .Some(k) { low[0..k].clone() } else { low.clone() }
+    let kept = stem.len() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) && stem.byte(3) >= '0' && stem.byte(3) <= '9'
+    if kept || stem == "con" || stem == "prn" || stem == "aux" || stem == "nul" { "Windows keeps that name for itself." } else { "" }
+}
+
+/// Every name in a folder, or nothing when it can't be read.
+priv fn names_in(dir: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let got: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
+    match got { .Some(all) => .Some([e.name.clone() for e in all]), .None => .None }
+}
+
 pub fn panel_text(mut s: State, text: str) {
     if take_panel(mut s) is .Some(p) {
         p.text = text.clone()
         p.on = 0
         p.stale = true
+        p.say = ""
         s.over = .Move(move p)
     }
 }
@@ -92,6 +164,14 @@ pub fn panel_text(mut s: State, text: str) {
 /// Tab goes into the picked folder.
 pub fn panel_into(mut s: State) {
     let .Move(p) = s.over else { return }
+    let at = p.on
+    if at < p.rows.len() && p.rows[at].saves {
+        // The start of a folder's name leads there.
+        let part = typed_name(p).lower()
+        if part == "" { return }
+        for i in 0..p.rows.len() { if p.rows[i].is_dir && p.rows[i].name.lower().starts_with(part) { at = i; break } }
+    }
+    if at < p.rows.len() && p.copy.is_some() && p.rows[at].is_dir { save_into(mut s, at); return }
     if p.on >= p.rows.len() || !p.rows[p.on].is_dir { return }
     let (text, distro) = shown_path(p.rows[p.on].path)
     let to = as_folder(text)
@@ -99,10 +179,35 @@ pub fn panel_into(mut s: State) {
     panel_text(mut s, to)
 }
 
+/// Goes into a folder with the name that's typed, unless that was the start of the folder's own.
+priv fn save_into(mut s: State, at: u64) {
+    let .Some(p) = take_panel(mut s) else { return }
+    let r = p.rows[at].clone()
+    let .Some(c) = std.mem.take(mut p.copy) else { return }
+    let part = typed_name(p)
+    if p.by_path && part != "" && !r.name.lower().starts_with(part.lower()) { c.name = with_type(c, part) }
+    let (shown, distro) = shown_path(r.path)
+    let text = "${as_folder(shown)}${c.name}"
+    if distro != "" { p.distro = distro }
+    let name = c.name.clone()
+    p.copy = .Some(move c)
+    s.over = .Move(move p)
+    panel_text(mut s, text)
+    mark_name(mut s, text, name)
+}
+
 pub fn panel_go(mut s: State, index: u64) {
     let .Some(p) = take_panel(mut s) else { return }
     if index >= p.rows.len() { s.over = .Move(move p); return }
-    let r = p.rows[index]
+    let r = p.rows[index].clone()
+    if p.copy is .Some(c) {
+        if !r.saves { s.over = .Move(move p); save_into(mut s, index); return }
+        let why = wrong_name(r.path, base_name(r.path))
+        if why != "" { p.say = why; p.rows.clear(); s.over = .Move(move p); return }
+        if c.leave is .Some(n) { s.over = .Leave(n.clone()) }
+        s.todo.push(.Chosen { what: c.what.clone(), path: r.path.clone() })
+        return
+    }
     s.todo.push(.Move { paths: p.moving.clone(), dir: r.path.clone(), undo: false })
 }
 
@@ -142,13 +247,26 @@ pub fn folders_here(mut p: Panel, s: State) needs { std.sys.Fs } {
     }
 }
 
+/// The copy under its name in `dir`, then the folders there: those that start with what's typed, if any do.
+pub fn fill_save(mut p: Panel, dir: str, want: str) needs { std.sys.Fs } {
+    let names = names_in(dir)
+    save_rows(mut p, dir, names ?? [])
+    if names.is_none() { let n = p.rows.len(); if n > 0 { p.rows[n - 1].note = "in a new folder, ${base_name(bare(dir))}" }; return }
+    if parent_of(bare(dir)) is .Some(up) { p.rows.push(PanelRow { path: up, name: ".." }) }
+    let got: Option<Vec<Row>> = try read_dir(dir, 0, Rules {}, false)
+    let .Some(rows) = got else { return }
+    let some = false
+    for r in rows { if r.is_dir && want != "" && r.name.lower().starts_with(want) { some = true } }
+    for r in rows { if r.is_dir && (!some || r.name.lower().starts_with(want)) && p.rows.len() < 400 { p.rows.push(PanelRow { path: r.path.clone(), name: r.name.clone() }) } }
+}
+
 /// Works out the rows for what's typed.
 pub fn fill_panel(mut p: Panel, s: State, known: Known) needs { std.sys.Fs, winshell.Host } {
     p.stale = false
     p.by_path = false
     p.rows.clear()
     let text = p.text.trim().clone()
-    let folders_only = p.moving.len() > 0
+    let folders_only = p.moving.len() > 0 || p.copy.is_some()
     if text == "" {
         for d in s.pins { p.rows.push(PanelRow { path: d.clone(), name: base_name(d), note: "Pinned" }) }
         for (which, name) in usual() {
@@ -170,6 +288,7 @@ pub fn fill_panel(mut p: Panel, s: State, known: Known) needs { std.sys.Fs, wins
         p.by_path = true
         let (dir, start) = split_path(path)
         let want = start.lower()
+        if p.copy.is_some() { fill_save(mut p, dir, want); return }
         if start == "" { p.rows.push(PanelRow { path: bare(dir), name: if folders_only { "Move here" } else { "Open this folder" } }) }
         let got: Option<Vec<Row>> = try read_dir(dir, 0, Rules {}, false)
         if got is .Some(rows) {

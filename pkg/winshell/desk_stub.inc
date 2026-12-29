@@ -1,7 +1,7 @@
 // Where there's no Linux desktop to ask.
 #define NONE { return -1; }
 uint64_t pv_lx_answer(uint8_t *o, size_t c) { (void)o; (void)c; return 0u; }
-int32_t pv_lx_ask(uint32_t w, const uint8_t *a, size_t an, const uint8_t *b, size_t bn, const uint8_t *c, size_t cn, const uint8_t *d, size_t dn, uint32_t m) { (void)w; (void)a; (void)an; (void)b; (void)bn; (void)c; (void)cn; (void)d; (void)dn; (void)m; return -1; }
+int32_t pv_lx_ask(uint32_t w, const uint8_t *a, size_t an, const uint8_t *b, size_t bn, const uint8_t *c, size_t cn, uint32_t m) { (void)w; (void)a; (void)an; (void)b; (void)bn; (void)c; (void)cn; (void)m; return -1; }
 int32_t pv_lx_asked(void) { return 0; }
 int32_t pv_lx_open(const uint8_t *s, size_t n, uint32_t p) { (void)s; (void)n; (void)p; return -1; }
 int32_t pv_lx_reveal(const uint8_t *s, size_t n) { (void)s; (void)n; return -1; }

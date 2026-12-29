@@ -10,7 +10,7 @@ pub struct IconRun { pub which: Strip, pub look: str, pub w: u64 = 0, pub h: u64
 
 pub enum Job {
     Icons { which: Strip, scale: f32, dark: bool }
-    Preview { path: str }
+    Preview { path: str, dark: bool }
     Open { s: State, path: str }
     /// Lists every file under a folder.
     Walk { run: u64, root: str, rules: Rules }
@@ -40,7 +40,7 @@ pub enum Job {
 /// The one file a job is about.
 fn Job.path(j: Job) -> str {
     match j {
-        .Preview { path } | .Open { path, .. } | .Ahead { path, .. } | .Whole { path, .. } | .Page { path, .. } | .Sheet { path, .. } => path.clone()
+        .Preview { path, .. } | .Open { path, .. } | .Ahead { path, .. } | .Whole { path, .. } | .Page { path, .. } | .Sheet { path, .. } => path.clone()
         _ => ""
     }
 }
@@ -72,7 +72,7 @@ pub const STRIPS: [Strip; 5] = [.Large, .Tools, .Fine, .White, .Small]
 pub fn draw_icons(which: Strip, scale: f32, dark: bool) -> IconRun {
     let run = IconRun { which: which, look: icon_look(scale, dark) }
     let got: Option<svg.Surface> = try draw_strip(which, scale, dark)
-    if got is .Some(x) { run.w = x.width; run.h = x.height; run.pixels = x.pixels.clone() }
+    if got is .Some(x) { run.w = x.width; run.h = x.height; run.pixels = if dark || which == .White || which == .Small || which == .Large { x.pixels.clone() } else { for_screen(x.pixels) } }
     run
 }
 
@@ -89,7 +89,7 @@ pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, places: P
         winshell.Guard.on(job.path())
         let out: Done = match move job {
             .Icons { which, scale, dark } => .Icons { run: draw_icons(which, scale, dark) }
-            .Preview { path } => .Preview { path: path.clone(), picture: desk.preview(path) }
+            .Preview { path, dark } => .Preview { path: path.clone(), picture: desk.preview(path, dark) }
             .Open { s, path } => {
                 let o = open_file(move s, Desk { places: places.clone() }, path, "")
                 paper = kept_now(mut o)

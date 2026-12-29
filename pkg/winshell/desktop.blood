@@ -3,7 +3,7 @@ namespace winshell
 
 pub extern service DeskSys {
     fn answer(mut out: [u8]) -> u64 = "pv_lx_answer"
-    fn ask(what: u32, title: [u8], folder: [u8], name: [u8], exts: [u8], many: u32) -> i32 = "pv_lx_ask"
+    fn ask(what: u32, title: [u8], folder: [u8], name: [u8], many: u32) -> i32 = "pv_lx_ask"
     fn asked() -> i32 = "pv_lx_asked"
     fn open(uri: [u8], is_path: u32) -> i32 = "pv_lx_open"
     fn reveal(path: [u8]) -> i32 = "pv_lx_reveal"
@@ -115,18 +115,13 @@ pub fn desk_name(name: str) -> str fails { Error } {
 
 pub layer Host.Desktop: Host needs { DeskSys } {
     fn open_dialog(title: str, folder: Option<str>, pick_folders: bool, many: bool) -> Vec<str> fails { Error } {
-        did(DeskSys.ask(if pick_folders { 1 } else { 0 }, raw(title), raw(folder ?? ""), [], [], if many { 1 } else { 0 }))?
-        fail .Later
-    }
-    fn save_dialog(title: str, folder: Option<str>, name: str, exts: [str]) -> Option<str> fails { Error } {
-        check_exts(exts)?
-        did(DeskSys.ask(2, raw(title), raw(folder ?? ""), raw(name), raw(std.text.join([e.clone() for e in exts], " ")), 0))?
+        did(DeskSys.ask(if pick_folders { 1 } else { 0 }, raw(title), raw(folder ?? ""), [], if many { 1 } else { 0 }))?
         fail .Later
     }
     fn dialog() -> Dialog {
         match DeskSys.asked() { 1 => .Open, 2 => .Done { paths: texts_in(bytes_back()) }, 3 => .Cancelled, 4 => .Failed, _ => .None }
     }
-    fn print_file(path: str, title: str) fails { Error } { did(DeskSys.ask(3, raw(title), [], raw(desk_path(path)?), [], 0))?; fail .Later }
+    fn print_file(path: str, title: str) fails { Error } { did(DeskSys.ask(3, raw(title), [], raw(desk_path(path)?), 0))?; fail .Later }
     fn dark_mode() -> bool fails { Error } { let d = DeskSys.dark(); if d < 0 { fail .Unsupported }; d == 1 }
     fn reveal(path: str) fails { Error } { opened(DeskSys.reveal(raw(desk_path(path)?)), "No program here shows folders.")? }
     fn open_with_default(path: str) fails { Error } {
@@ -293,5 +288,6 @@ pub layer Look.None: Look {
     fn end() {}
     fn closed() {}
     fn place(w: f32, h: f32, more_w: f32, more_h: f32) fails { Error } { fail .Unsupported }
+    fn fill() fails { Error } { fail .Missing }
     fn open(exe: str, path: str) fails { Error } { fail .Unsupported }
 }

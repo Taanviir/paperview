@@ -79,6 +79,7 @@ pub enum Todo {
     TakePart { path: str }
     History { ask: Past }
     Glance { open: bool }
+    GlanceLarge
     SwitchLook
     /// Tells file history where something went.
     PastMoved { from: str, to: str }
@@ -296,6 +297,7 @@ pub enum Msg {
     PanelText { text: str }
     PanelMove { down: bool }
     PanelInto
+    PanelFocus
     PanelPick { index: u64 }
     PanelBrowse { folder: bool }
     CardSelect
@@ -336,6 +338,7 @@ pub enum Msg {
     History { ask: Past }
     /// Opens what quick look shows in Paperview's own window, or puts it away.
     Glance { open: bool }
+    GlanceLarge
     SwitchLook
     /// Yes to what `Over.Sure` asks.
     Sure
@@ -529,6 +532,8 @@ pub struct State {
     /// This is the small window of quick look, and whether it shows now.
     pub looking: bool = false
     pub looked: bool = false
+    /// It fills the screen.
+    pub look_large: bool = false
     /// Space in File Explorer shows the file picked there.
     pub quick_look: bool = false
     /// Earlier versions are kept, and those of the file they were last asked for, with when each was saved.
@@ -1129,6 +1134,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .History { ask } => past(mut s, ask)
         .Sure => { if s.over is .Sure(q) { let what = q.then; s.over = .None; s.todo.push(.History { ask: what }) } }
         .Glance { open } => s.todo.push(.Glance { open: open })
+        .GlanceLarge => { if s.looking { s.look_large = !s.look_large; s.todo.push(.GlanceLarge) } }
         .SwitchLook => s.todo.push(.SwitchLook)
         .SwitchUpdates => { s.auto_update = !s.auto_update; if s.auto_update { s.todo.push(.UpdateAsk) } }
         .PackOpen { row } => { if std.mem.take(mut s.pack) is .Some(p) { p.on = row; s.pack = .Some(move p); s.todo.push(.PackOpen { row: row }) } }
@@ -1180,7 +1186,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             else { step_find(mut s, true) }
         }
         .Escape => {
-            if leaving(s).is_some() { stay(mut s) } else if is_modal(s) { if !(s.over is .Setup(_)) { s.over = .None } }
+            if leaving(s).is_some() { stay(mut s) } else if s.over is .Move(p) && p.copy.is_some() { let back = match p.copy { .Some(c) => match c.leave { .Some(n) => Over.Leave(n.clone()), .None => Over.None }, .None => Over.None }; s.over = move back } else if is_modal(s) { if !(s.over is .Setup(_)) { s.over = .None } }
             else if s.press.is_some() { s.press = .None }
             else if presenting(s) || in_cinema(s) { leave_screen(mut s) }
             else if inside(s) { if std.mem.take(mut s.quick) is .Some(q) { q.inside = .None; s.quick = .Some(move q) } }
@@ -1591,8 +1597,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 show_menu(mut s, move m, x, y)
             } }
         }
-        .MenuMore => { if s.over is .Menu(_) { s.over = .None } else { let m = more_menu(s); let x = s.win_w; let y = bar_h(s) + tools_h(s) - 2.0; show_menu(mut s, move m, x, y) } }
-        .MenuBeside => { if s.over is .Menu(_) { s.over = .None } else { let m = beside_menu(s); let x = s.win_w - 108.0 - menu_wide(m); let y = bar_h(s) + tools_h(s) - 2.0; show_menu(mut s, move m, x, y) } }
+        .MenuMore => { if s.over is .Menu(_) { s.over = .None } else { let m = more_menu(s); let x = s.win_w; let y = bar_h(s) + tools_h(s) - 6.0; show_menu(mut s, move m, x, y) } }
+        .MenuBeside => { if s.over is .Menu(_) { s.over = .None } else { let m = beside_menu(s); let x = s.win_w - 6.0 - menu_wide(m); let y = bar_h(s) + tools_h(s) - 6.0; show_menu(mut s, move m, x, y) } }
         .QuickBeside => {
             if s.path == "" || s.folder.is_some() { on(mut s, .Enter, mut cmds); return }
             if std.mem.take(mut s.quick) is .Some(q) { if q.without == "" && !q.pdfs { q.beside = true }; s.quick = .Some(move q) }
@@ -1717,6 +1723,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .PanelInto => panel_into(mut s)
+        .PanelFocus => cmds.focus(panel_field())
         .PanelPick { index } => panel_go(mut s, index)
         .PanelBrowse { folder } => { s.quick = .None; s.todo.push(.Pick { folder: folder }) }
         .CardSelect => { if s.folder is .Some(f) { let i = f.on; pick_card(mut s, i, false) } }

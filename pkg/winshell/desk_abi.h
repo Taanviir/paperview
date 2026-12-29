@@ -9,7 +9,7 @@
 uint64_t pv_lx_answer(uint8_t *out, size_t cap);
 
 // Dialogs run beside the window. pv_lx_asked: 0 nothing asked, 1 open, 2 answered, 3 cancelled, 4 there's none to show.
-int32_t pv_lx_ask(uint32_t what, const uint8_t *title, size_t title_n, const uint8_t *folder, size_t folder_n, const uint8_t *name, size_t name_n, const uint8_t *exts, size_t exts_n, uint32_t many);
+int32_t pv_lx_ask(uint32_t what, const uint8_t *title, size_t title_n, const uint8_t *folder, size_t folder_n, const uint8_t *name, size_t name_n, uint32_t many);
 int32_t pv_lx_asked(void);
 
 int32_t pv_lx_open(const uint8_t *uri, size_t n, uint32_t is_path);

@@ -1,0 +1,63 @@
+/// Where a copy goes, picked in the panel.
+namespace paperview
+
+priv fn shown(mut s: State) -> Vec<str> needs { std.sys.Fs } {
+    if take_panel(mut s) is .Some(p) {
+        p.by_path = true
+        p.rows.clear()
+        let (dir, start) = split_path(p.text)
+        fill_save(mut p, dir, start.lower())
+        let out: Vec<str> = [r.name.clone() for r in p.rows]
+        s.over = .Move(move p)
+        return out
+    }
+    []
+}
+
+priv fn text_now(s: State) -> str { match s.over { .Move(p) => p.text.clone(), _ => "" } }
+
+test "a copy gets a free name beside a file that has its own, which can be replaced" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d/old")?
+        std.sys.Fs.write_atomic("/d/a (signed).pdf", b"x")?
+        let s = State { path: "/d/a.pdf" }
+        open_save(mut s, .Copy { of: "/d/a.pdf" }, "Save as", "/d", "a (signed).pdf")
+        assert text_now(s) == "/d/a (signed).pdf"
+        assert shown(mut s)[0..2] == ["Save as a (signed) (2).pdf", "Replace a (signed).pdf"]
+        panel_text(mut s, "/d/b")
+        assert shown(mut s)[0] == "Save as b.pdf"
+        panel_go(mut s, 0)
+        assert s.todo.contains(Todo.Chosen { what: .Copy { of: "/d/a.pdf" }, path: "/d/b.pdf" }) && !is_modal(s)
+    }
+}
+
+test "a name goes along to another folder, and into one that isn't there yet" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d/old")?
+        let s = State { path: "/d/a.pdf" }
+        open_save(mut s, .Pdf { of: "/d/a.pdf" }, "Export as", "/d", "a.pdf")
+        panel_text(mut s, "/d/mine")
+        let at: u64 = 0
+        let rows = shown(mut s)
+        for i in 0..rows.len() { if rows[i] == "old" { at = i } }
+        assert at > 0
+        panel_go(mut s, at)
+        assert text_now(s) == "/d/old/mine.pdf"
+        panel_text(mut s, "/d/new/x")
+        assert shown(mut s) == ["Export as x.pdf"]
+    }
+}
+
+test "leaving goes on after the copy is saved, and is asked again when it isn't" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        for saves in [true, false] {
+            let s = State { path: "/d/a.pdf", changed: true, over: .Leave(.Quit) }
+            open_save(mut s, .Copy { of: "/d/a.pdf" }, "Save as", "/d", "a.pdf")
+            assert leaving(s).is_none()
+            let _ = shown(mut s)
+            if saves { panel_go(mut s, 0) } else { send(mut s, .Escape) }
+            assert leaving(s) == .Some(.Quit)
+        }
+    }
+}

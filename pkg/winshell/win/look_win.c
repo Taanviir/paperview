@@ -281,13 +281,14 @@ void pv_shell_look_closed(void) {
 // As large as the file asks for and the screen has room for, around the middle of where it was.
 uint32_t pv_shell_look_place(uint64_t window, int32_t w, int32_t h, int32_t more_w, int32_t more_h) {
     HWND me = (HWND)(uintptr_t)window;
-    NEED(IsWindow(me) && w > 0 && h > 0 && more_w >= 0 && more_h >= 0);
+    NEED(IsWindow(me) && w >= 0 && h >= 0 && more_w >= 0 && more_h >= 0);
     RECT now;
     POINT mouse;
     MONITORINFO m = { .cbSize = sizeof m };
     bool there = IsWindowVisible(me) && GetWindowRect(me, &now);
     if (!there && !GetCursorPos(&mouse)) mouse = (POINT){ 0, 0 };
     if (!GetMonitorInfoW(there ? MonitorFromRect(&now, MONITOR_DEFAULTTONEAREST) : MonitorFromPoint(mouse, MONITOR_DEFAULTTONEAREST), &m)) return GetLastError();
+    if (w == 0 || h == 0) return SetWindowPos(me, HWND_TOPMOST, m.rcWork.left, m.rcWork.top, m.rcWork.right - m.rcWork.left, m.rcWork.bottom - m.rcWork.top, SWP_NOACTIVATE) ? 0u : GetLastError();
     double dpi = GetDpiForWindow(me) / 96.0, room_w = (m.rcWork.right - m.rcWork.left) * 0.8 / dpi - more_w, room_h = (m.rcWork.bottom - m.rcWork.top) * 0.86 / dpi - more_h;
     double z = min(1.0, min(room_w / w, room_h / h));
     int cx = (int)(max(420.0, w * z + more_w) * dpi), cy = (int)(max(260.0, h * z + more_h) * dpi);

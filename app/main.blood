@@ -925,11 +925,12 @@ priv fn fill_cards(mut s: State, mut r: ui.app.Runner<Win, Msg>, jobs: std.sync.
     let .Some(f) = std.mem.take(mut s.folder) else { return }
     let k = shelf_of(s, f)
     let (first, end) = card_rows(s, f)
+    if f.dark != s.dark { f.dark = s.dark; for i in 0..f.cards.len() { if kind_of(f.cards[i].path) == .Text { f.cards[i].tried = false } } }
     for i in k.cards(first).0..(if end > first { k.cards(end - 1).1 } else { 0 }) {
         if f.cards[i].tried { continue }
         f.cards[i].tried = true
         if f.cards[i].is_dir || !has_face(f.cards[i].path) || f.cards[i].path == s.shunned { continue }
-        let _ = jobs.try_send(.Preview { path: f.cards[i].path.clone() })
+        let _ = jobs.try_send(.Preview { path: f.cards[i].path.clone(), dark: s.dark })
         s.waiting += 1
     }
     s.folder = .Some(move f)
@@ -1223,36 +1224,45 @@ priv fn read_kept() -> Vec<KeptInk> needs { std.sys.Env, std.sys.Fs } {
     out
 }
 
-/// Asks for a file. `.Chosen` follows, on Linux once the dialog beside the window is answered.
+/// Asks for a file, or where one goes. `.Chosen` follows, once the panel or the dialog is answered.
 priv fn ask_file(mut s: State, what: Asking) needs { winshell.Host } {
     if s.asking.is_some() { return }
+    match what {
+        .Pages { some, .. } => {
+            let word = match s.arrange { .Some(p) => p.word(some), .None => "" }
+            let dir = save_dir(s)
+            let name = copy_name(s.path, word, "pdf")
+            open_save(mut s, what.clone(), if some { "Extract as" } else { "Save as" }, dir, name)
+            return
+        }
+        .Copy { .. } => {
+            let e = ext_of(s.path)
+            let ext = if (s.what == .Word) { "docx" } else if s.what != .Picture { "pdf" } else if e == "jpg" || e == "jpeg" || e == "webp" { e } else { "png" }
+            let dir = save_dir(s)
+            let name = copy_name(s.path, copy_word(s), ext)
+            open_save(mut s, what.clone(), "Save as", dir, name)
+            return
+        }
+        .Pdf { .. } => {
+            let dir = save_dir(s)
+            let name = copy_name(s.path, if s.stamps.len() + s.pdf.fills.len() > 0 { copy_word(s) } else if ext_of(s.path) == "pdf" { "(copy)" } else { "" }, "pdf")
+            open_save(mut s, what.clone(), "Export as", dir, name)
+            return
+        }
+        .Usual { of } => { let dir = downloads(s, of); open_save(mut s, what.clone(), "Save and open", dir, base_name(of)); return }
+        _ => {}
+    }
     try {
         let got: Vec<str> = match what {
             .Open { folder } => winshell.Host.open_dialog("Open", .None, folder, false)?
             .AddPdf => winshell.Host.open_dialog("Add a PDF", .Some(save_dir(s)), false, false)?
-            .Pages { some, .. } => {
-                let word = match s.arrange { .Some(p) => p.word(some), .None => "" }
-                match winshell.Host.save_dialog(if some { "Extract pages" } else { "Save a copy" }, .Some(save_dir(s)), copy_name(s.path, word, "pdf"), ["pdf"])? { .Some(p) => [p.clone()], .None => [] }
-            }
             .Signature => winshell.Host.open_dialog("Choose a picture of your signature", .None, false, false)?
             .Photo => winshell.Host.open_dialog("Choose a picture", .None, false, false)?
-            .Copy { .. } => {
-                let e = ext_of(s.path)
-                let ext = if (s.what == .Word) { "docx" } else if s.what != .Picture { "pdf" } else if e == "jpg" || e == "jpeg" || e == "webp" { e } else { "png" }
-                match winshell.Host.save_dialog("Save a copy", .Some(save_dir(s)), copy_name(s.path, copy_word(s), ext), [ext])? { .Some(p) => [p.clone()], .None => [] }
-            }
-            .Pdf { .. } => match winshell.Host.save_dialog("Export PDF", .Some(save_dir(s)), copy_name(s.path, if s.stamps.len() + s.pdf.fills.len() > 0 { copy_word(s) } else if ext_of(s.path) == "pdf" { "(copy)" } else { "" }, "pdf"), ["pdf"])? { .Some(p) => [p.clone()], .None => [] }
             .Print { path } => { winshell.Host.print_file(path, base_name(s.path))?; [] }
-            .Usual { of } => {
-                let exts: Vec<str> = [ext_of(of)]
-                if exts[0] == "" { exts.clear() }
-                match winshell.Host.save_dialog("Save a copy to open", .Some(downloads(s, of)), base_name(of), exts.view_of())? { .Some(p) => [p.clone()], .None => [] }
-            }
+            _ => []
         }
         if got.len() > 0 { s.todo.push(.Chosen { what: what.clone(), path: got[0].clone() }) }
     } catch { e => if e == .Later { s.asking = .Some(what.clone()) } else { s.toast = match what {
-        .Copy { .. } | .Pages { .. } => "It couldn't be saved. The original hasn't been changed."
-        .Pdf { .. } => "It couldn't be exported."
         .Print { .. } => e.text("the printer")
         _ => e.text("the window for choosing files")
     } } }
@@ -1270,6 +1280,8 @@ priv fn follow_dialog(mut s: State) needs { std.sys.Fs, winshell.Host } {
 }
 
 priv fn chosen(mut s: State, desk: Desk, jobs: std.sync.Channel<Job>, what: Asking, path: str) needs { std.sys.Clock, std.sys.Fs, webview.Host, winshell.Host, winshell.Pictures } {
+    // A folder that isn't there yet was asked for by name.
+    if (what is .Copy { .. }) || (what is .Pdf { .. }) || (what is .Pages { .. }) || (what is .Usual { .. }) { let _: Option<()> = try std.sys.Fs.make_dir_all(dir_name(path)) }
     match what {
         .Open { .. } => s.todo.push(.OpenPath { path: path.clone() })
         .Signature => load_signature(mut s, path)
@@ -1534,7 +1546,9 @@ priv fn run() -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys
     let kept = read_settings()
     let system: Option<bool> = try winshell.Host.dark_mode()
     let fonts: Option<Vec<str>> = try winshell.Host.system_fonts()
-    let places = Places { files: fonts ?? [], index: join(home(), "fonts.txt") }
+    let files = fonts ?? []
+    for (_, spec) in lettering() { if spec.ends_with(".ttf") { files.push(spec.clone()) } }
+    let places = Places { files: files, index: join(home(), "fonts.txt") }
     let jobs = std.sync.Channel.unbounded<Job>()
     let done = std.sync.Channel.unbounded<Done>()
     // Files have a hand of their own, so a folder full of previews can't hold one up.
@@ -1605,7 +1619,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
     s.looking = looking
     s.linux = std.os.linux()
     s.quick_look = kept.quick_look
-    if looking { s.web_code = true; s.sidebar = false; s.info = false; s.pins.clear(); s.fresh = false; s.frame.bare = true }
+    if looking { s.web_code = true; s.sidebar = false; s.info = false; s.pins.clear(); s.fresh = false; s.frame.bare = true; s.look_large = was_large() }
     let hidden_at = std.sys.Clock.wall().ns
     if !looking && !kept.set_up && kept.folder == "" && kept.file == "" { s.over = .Setup(Setup {}) }
     let own: Option<str> = try winshell.Host.program()
@@ -1769,7 +1783,10 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             if read_known(mut known) { p.stale = true }
             if known.at < known.dirs.len() { r.wake_now() }
             if p.stale { fill_panel(mut p, s, known); r.invalidate(.Main) }
+            let fresh = p.fresh
+            p.fresh = false
             s.over = .Move(move p)
+            if fresh { let _ = r.send(mut s, .Main, .PanelFocus, { mut s, move m, mut c => on(mut s, move m, mut c) }) }
         }
         if std.mem.take(mut s.quick) is .Some(q) {
             if q.without == "" {
@@ -2029,8 +2046,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                         open_path(mut s, mut r, mut desk, path, "", how, move ready)
                         if take_up(mut s) { focus_in = 3; desk.for_editing() }
                         if looking {
-                            let (w, h) = wanted_size(s)
-                            let _: Option<()> = try winshell.Look.place(w, h, AROUND_W, AROUND_H)
+                            place_glance(s)
                             s.looked = true
                         }
                         if s.path != left && !looking { note_opened(mut s, left, s.path.clone(), how.step) }
@@ -2201,6 +2217,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     s.toast = ""
                     let _ = jobs.try_send(.Unpack { zip: s.path.clone(), file: f, to: to })
                 }
+                .GlanceLarge => { keep_large(s.look_large); place_glance(s) }
                 .Glance { open } => {
                     let me: Option<str> = try winshell.Host.program()
                     if open { if me is .Some(exe) { let _: Option<()> = try winshell.Look.open(exe, s.path) } }

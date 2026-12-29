@@ -9,6 +9,17 @@ pub const STAYS: i64 = 600
 pub const AROUND_W: f32 = 40.0
 pub const AROUND_H: f32 = 84.0
 
+/// Quick look goes on filling the screen until it's made small again, also after a restart.
+priv fn large_mark() -> str needs { std.sys.Env } { join(home(), "look-large") }
+pub fn was_large() -> bool needs { std.sys.Env, std.sys.Fs } { let got: Option<bool> = try std.sys.Fs.exists(large_mark()); got == .Some(true) }
+pub fn keep_large(on: bool) needs { std.sys.Env, std.sys.Fs } { let _: Option<()> = if on { try std.sys.Fs.write(large_mark(), b"") } else { try std.sys.Fs.remove(large_mark()) } }
+
+/// Gives the window the room its file asks for, or all there is.
+pub fn place_glance(s: State) needs { winshell.Look } {
+    let (w, h) = wanted_size(s)
+    let _: Option<()> = if s.look_large { try winshell.Look.fill() } else { try winshell.Look.place(w, h, AROUND_W, AROUND_H) }
+}
+
 /// The size a file asks for: a page or a picture whole, a sheet as wide as it is, anything else enough to read.
 pub fn wanted_size(s: State) -> (f32, f32) {
     if s.table is .Some(t) {
@@ -27,8 +38,10 @@ pub fn glance_bar(s: State, mut v: ui.View<Msg>, l: Look) {
         v.text("n", shorten(base_name(s.path), std.num.max((s.win_w - 190.0).to_u64() / 8, 8)), strong_of(mut v, 13.0, l.text))
         v.space()
         word(mut v, "open", "Open", l, .Glance { open: true })
+        icon_button(mut v, "large", if s.look_large { "smaller" } else { "larger" }, TOOL, ui.Insets.xy(6.5, 6.5), if s.look_large { "Make it small (F11)" } else { "Fill the screen (F11)" }, false, l, .GlanceLarge)
         tool(mut v, "close", "close", l, .Glance { open: false })
     }
+    v.on_input { move e => if e.kind is .Down { button: .Left, clicks } && clicks == 2 { .Send(.GlanceLarge) } else { .Pass } }
 }
 
 pub fn glance_keys(s: State, mut v: ui.View<Msg>) {
@@ -36,6 +49,7 @@ pub fn glance_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Space, ui.Mods {}, .Glance { open: false })
     v.key(.Escape, ui.Mods {}, .Glance { open: false })
     v.key(.Enter, ui.Mods {}, .Glance { open: true })
+    v.key(.F { n: 11 }, ui.Mods {}, .GlanceLarge)
     v.key(.Char { ch: 'c' }, ctrl, .Copy)
     v.key(.Char { ch: 'a' }, ctrl, .SelectAll)
     v.key(.Char { ch: '0' }, ctrl, .Fit)

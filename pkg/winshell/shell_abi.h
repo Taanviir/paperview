@@ -12,7 +12,6 @@ uint64_t pv_shell_answer(uint16_t *out, size_t cap);
 
 uint32_t pv_shell_window(uint64_t *window);
 uint32_t pv_shell_open_dialog(uint64_t owner, const uint16_t *title, size_t title_n, const uint16_t *folder, size_t folder_n, uint32_t pick_folders, uint32_t many);
-uint32_t pv_shell_save_dialog(uint64_t owner, const uint16_t *title, size_t title_n, const uint16_t *folder, size_t folder_n, const uint16_t *name, size_t name_n, const uint16_t *filter, size_t filter_n, const uint16_t *ext, size_t ext_n);
 uint32_t pv_shell_open(const uint16_t *target, size_t target_n);
 uint32_t pv_shell_reveal(const uint16_t *path, size_t path_n);
 uint32_t pv_shell_runs(const uint16_t *path, size_t path_n);

@@ -181,30 +181,6 @@ uint32_t pv_shell_open_dialog(uint64_t owner, const uint16_t *title, size_t titl
     return from_hr(hr);
 }
 
-uint32_t pv_shell_save_dialog(uint64_t owner, const uint16_t *title, size_t title_n, const uint16_t *folder, size_t folder_n, const uint16_t *name, size_t name_n, const uint16_t *filter, size_t filter_n, const uint16_t *ext, size_t ext_n) {
-    NEED(text_ok(title, title_n) && text_ok(folder, folder_n) && text_ok(name, name_n) && text_ok(filter, filter_n) && text_ok(ext, ext_n));
-    text_free(&g_answer);
-    bool leave;
-    if (!com_enter(&leave)) return ERROR_GEN_FAILURE;
-    IFileSaveDialog *d = NULL;
-    IShellItem *item = NULL;
-    HRESULT hr = CoCreateInstance(&CLSID_FileSaveDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileSaveDialog, (void **)&d);
-    if (SUCCEEDED(hr)) hr = start_dialog((IFileDialog *)d, FOS_OVERWRITEPROMPT, W(title), W(folder));
-    if (SUCCEEDED(hr) && *name) hr = IFileSaveDialog_SetFileName(d, W(name));
-    if (SUCCEEDED(hr) && *filter) {
-        COMDLG_FILTERSPEC spec = { W(filter), W(filter) };
-        hr = IFileSaveDialog_SetFileTypes(d, 1u, &spec);
-        if (SUCCEEDED(hr) && *ext) hr = IFileSaveDialog_SetDefaultExtension(d, W(ext));
-    }
-    if (SUCCEEDED(hr)) hr = IFileSaveDialog_Show(d, owner_of(owner));
-    if (SUCCEEDED(hr)) hr = IFileSaveDialog_GetResult(d, &item);
-    if (SUCCEEDED(hr)) hr = add_path(item);
-    if (item) IShellItem_Release(item);
-    if (d) IFileSaveDialog_Release(d);
-    if (leave) CoUninitialize();
-    return from_hr(hr);
-}
-
 // ---- opening ----
 
 uint32_t pv_shell_open(const uint16_t *target, size_t target_n) {

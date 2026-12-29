@@ -178,7 +178,7 @@ priv fn drop_on(s: State) -> str {
 priv fn side_id() -> ui.Id { ui.key("win").child("root").child("body").child("side") }
 
 priv fn file_row(s: State, mut v: ui.View<Msg>, i: u64, r: Row, target: str, id: ui.Id, l: Look) {
-    let current = r.path == s.path
+    let current = r.path == s.path && s.folder.is_none()
     let on = s.side_focus && (if s.side_on == "" { current } else { s.side_on == r.path })
     let mark = changed_file(s, r.path)
     let tint = match mark { .Some(f) => if f.letter == "!" || f.kind == .Deleted { l.gone } else if f.kind == .New { l.fresh } else { l.edited }, .None => if r.is_dir && s.git.folders.contains(r.path) { l.edited } else { l.text } }
@@ -474,7 +474,7 @@ priv fn side_drawer(s: State, mut v: ui.View<Msg>, l: Look) {
 priv fn fact(mut v: ui.View<Msg>, key: str, i: u64, f: Fact, l: Look) {
     v.row_at(key, i, ui.Box { gap: 10.0, pad: ui.Insets { top: 4.0, bottom: 4.0 } }) { mut v =>
         v.text_box("n", f.name, .Fixed { pt: 92.0 }, .Hug, text_of_size(mut v, 13.0, l.muted))
-        v.text_box("v", f.value.replace("\\", "\\\u{200b}"), .Fill, .Hug, text_of_size(mut v, 13.0, l.text))
+        v.text_box("v", if f.name == "Folder" { f.value.replace("\\", "\\\u{200b}").replace("/", "/\u{200b}") } else { f.value.clone() }, .Fill, .Hug, text_of_size(mut v, 13.0, l.text))
     }
 }
 
@@ -612,11 +612,14 @@ priv fn card(s: State, f: Folder, i: u64, mut v: ui.View<Msg>, l: Look) {
     let on = i == f.on && !s.side_focus
     let picked = f.picked.contains(c.path)
     let target = c.is_dir && drop_on(s) == c.path
+    let now = on || picked || c.path == s.path
+    let edge: f32 = if now { 2.0 } else { 1.0 }
     let st = ui.Style {
         bg: .Some(if target { l.active } else if picked { l.sel_bg } else { l.pop })
-        border: .Some(if on || picked || c.path == s.path { l.accent } else { l.line })
+        border: .Some(if now { l.accent } else { l.line })
         hover_border: .Some(l.accent)
-        border_w: 1.0
+        border_w: edge
+        pad: ui.Insets.xy(edge, edge)
         radius: 10.0
         opacity: if s.cut.contains(c.path) { 0.45 } else if c.hidden { 0.6 } else { 1.0 }
         clip_children: true
@@ -630,7 +633,7 @@ priv fn card(s: State, f: Folder, i: u64, mut v: ui.View<Msg>, l: Look) {
             return
         }
         let paper = is_paper(c.path)
-        v.stack("top", ui.Box { h: .Fixed { pt: THUMB_H }, style: v.style(ui.Style { bg: .Some(if picked { l.sel_bg } else if c.image.is_none() || paper { l.subtle } else { l.pop }), clip_children: true }) }) { mut v =>
+        v.stack("top", ui.Box { h: .Fixed { pt: THUMB_H }, style: v.style(ui.Style { bg: .Some(if picked { l.sel_bg } else if c.image.is_none() || paper { l.subtle } else { l.pop }), radius: 9.0, clip_children: true }) }) { mut v =>
             v.row("mid", ui.Box { h: .Fill, align: if paper && c.h >= THUMB_H - LEAF_TOP { .End } else { .Center }, justify: .Center, pad: ui.Insets { top: if paper { LEAF_TOP } else { 0.0 } } }) { mut v =>
                 if c.image.is_none() { icon(mut v, "g", 44.0, l.art, .Large, file_art(c.path)) }
                 else if paper { v.stack("s", ui.Box { w: .Fixed { pt: c.w }, h: .Fixed { pt: c.h }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), shadow_blur: 4.0, shadow_dy: 1.0, shadow_alpha: 0.16 }) }) { mut v => v.image("t", ui.Size { w: c.w, h: c.h }, c.image) } }
@@ -698,7 +701,7 @@ const KEYS: [KeyRow; 65] = [
     KeyRow { keys: "Ctrl+Shift+G", does: "Go to page", when: "pages" },
     KeyRow { keys: "Ctrl+Page Up, Ctrl+Page Down", does: "The sheet before and after", when: "sheet" },
     KeyRow { keys: "Double-click", does: "Only the rows with this value, or where a total comes from", when: "sheet" },
-    KeyRow { keys: "Ctrl+= Ctrl+-", does: "Zoom", when: "zoom", main: true },
+    KeyRow { keys: "Ctrl++ Ctrl+-", does: "Zoom", when: "zoom", main: true },
     KeyRow { keys: "Ctrl+0", does: "Fit to the window", when: "zoom", main: true },
     KeyRow { keys: "Ctrl+1", does: "Actual size", when: "zoom" },
     KeyRow { keys: "Ctrl+R, Ctrl+Shift+R", does: "Turn it, or the selected pages", when: "picture pdf" },
@@ -794,7 +797,8 @@ priv fn editor_line(d: Edit, path: str, mut v: ui.View<Msg>, l: Look) {
     let f = d.e.format
     let letters = match f.encoding { .Utf8 => if f.bom { "UTF-8 with BOM" } else { "UTF-8" }, .Utf16Le | .Utf16Be => "UTF-16", .Old { page } => "Windows $page" }
     let ends = match f.ending { .Lf => "LF", .Crlf => "CRLF", .Mixed => "Mixed" }
-    v.row("line", ui.Box { h: .Fixed { pt: STATUS_H }, gap: 14.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0), style: v.style(ui.Style { bg: .Some(l.panel), border: .Some(l.line), border_w: 1.0 }) }) { mut v =>
+    v.rect("over", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) })
+    v.row("line", ui.Box { h: .Fixed { pt: STATUS_H - 1.0 }, gap: 14.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0), style: v.style(ui.Style { bg: .Some(l.panel) }) }) { mut v =>
         let at = d.e.caret
         v.text("at", "Line ${at.line + 1}, column ${letters_in(d.e.lines[at.line][0..at.at]) + 1}", text_of_size(mut v, 12.0, l.muted))
         v.space()
@@ -910,7 +914,7 @@ priv fn over_page(s: State, i: u64, unit: f32, mut v: ui.View<Msg>) {
         for k in 0..f.hits.len() {
             if f.hits[k].from.page > i { break }
             if f.hits[k].to.page < i { continue }
-            let ink = if k == f.now { ui.Color.from_rgb(0xff8a00, 0.5) } else { ui.Color.from_rgb(0xffd400, 0.4) }
+            let ink = if k == f.now { ui.Color.from_rgb(0xff7a00, 0.6) } else { ui.Color.from_rgb(0xffcc00, 0.5) }
             for m in marks(p, i, f.hits[k]) { mark(mut v, "f", n, m, unit, ink); n += 1 }
             if n > 500 { break }
         }
@@ -995,7 +999,7 @@ priv fn stamp(s: State, t: Stamp, k: u64, unit: f32, mut v: ui.View<Msg>) {
 priv fn leave_view(s: State, mut v: ui.View<Msg>, l: Look) {
     let more = s.drafts.len() + (if s.changed { 1 } else { 0 })
     let one = if s.edit.is_none() && s.drafts.len() == 1 { base_name(s.drafts[0].path) } else { base_name(s.path) }
-    v.col("leave", ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.28)) }) }) { mut v =>
+    v.col("leave", ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(veil()) }) }) { mut v =>
         let st = v.style(ui.Style { bg: .Some(l.pop), radius: 14.0, pad: ui.Insets.xy(20.0, 18.0), shadow_blur: 30.0, shadow_dy: 8.0, shadow_alpha: 0.3 })
         v.col("box", ui.Box { w: .Fixed { pt: 400.0 }, gap: 18.0, style: st }) { mut v =>
             v.text("say", if leaving(s) == .Some(.Quit) && more > 1 { "Save your changes to $more files?" } else { "Save your changes to ${shorten(one, 30)}?" }, strong_of(mut v, 15.0, l.text))
@@ -1013,7 +1017,7 @@ priv fn leave_view(s: State, mut v: ui.View<Msg>, l: Look) {
 
 /// Asked before anything is deleted that can't be brought back.
 priv fn delete_view(paths: Vec<str>, mut v: ui.View<Msg>, l: Look) {
-    v.col("delete", ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.28)) }) }) { mut v =>
+    v.col("delete", ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(veil()) }) }) { mut v =>
         let st = v.style(ui.Style { bg: .Some(l.pop), radius: 14.0, pad: ui.Insets.xy(20.0, 18.0), shadow_blur: 30.0, shadow_dy: 8.0, shadow_alpha: 0.3 })
         v.col("box", ui.Box { w: .Fixed { pt: 400.0 }, gap: 12.0, style: st }) { mut v =>
             v.text("say", if paths.len() == 1 { "Delete ${shorten(base_name(paths[0]), 30)} for good?" } else { "Delete ${paths.len()} items for good?" }, strong_of(mut v, 15.0, l.text))
@@ -1031,7 +1035,7 @@ priv fn delete_view(paths: Vec<str>, mut v: ui.View<Msg>, l: Look) {
 
 /// Asked before something Paperview keeps goes for good.
 priv fn sure_view(q: Question, mut v: ui.View<Msg>, l: Look) {
-    v.col("sure", ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.28)) }) }) { mut v =>
+    v.col("sure", ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(veil()) }) }) { mut v =>
         let st = v.style(ui.Style { bg: .Some(l.pop), radius: 14.0, pad: ui.Insets.xy(20.0, 18.0), shadow_blur: 30.0, shadow_dy: 8.0, shadow_alpha: 0.3 })
         v.col("box", ui.Box { w: .Fixed { pt: 420.0 }, gap: 12.0, style: st }) { mut v =>
             v.text("say", q.ask, strong_of(mut v, 15.0, l.text))
@@ -1256,7 +1260,7 @@ priv fn menu_line(m: Menu, i: u64, mut v: ui.View<Msg>, l: Look) {
 }
 
 priv fn ask_view(a: AskBox, s: State, mut v: ui.View<Msg>, l: Look) {
-    v.col("ask", ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.28)) }) }) { mut v =>
+    v.col("ask", ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(veil()) }) }) { mut v =>
         let st = v.style(ui.Style { bg: .Some(l.pop), radius: 14.0, pad: ui.Insets.xy(20.0, 18.0), shadow_blur: 30.0, shadow_dy: 8.0, shadow_alpha: 0.3 })
         v.col("box", ui.Box { w: .Fixed { pt: 380.0 }, gap: 12.0, style: st }) { mut v =>
             let (title, hint, yes) = match a.kind {
@@ -1278,22 +1282,22 @@ priv fn ask_view(a: AskBox, s: State, mut v: ui.View<Msg>, l: Look) {
 
 /// Going anywhere by name or by path.
 priv fn panel_view(s: State, p: Panel, mut v: ui.View<Msg>, l: Look) {
-    v.col("panel", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: 60.0, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.28)) }) }) { mut v =>
+    v.col("panel", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: 60.0, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { bg: .Some(veil()) }) }) { mut v =>
         let st = v.style(ui.Style { bg: .Some(l.pop), radius: 14.0, pad: ui.Insets.xy(14.0, 14.0), shadow_blur: 30.0, shadow_dy: 8.0, shadow_alpha: 0.3, clip_children: true })
         v.col("box", ui.Box { w: .Fixed { pt: 620.0 }, gap: 6.0, style: st }) { mut v =>
-            v.text("what", if p.moving.len() == 1 { "Move ${shorten(base_name(p.moving[0]), 50)} to" } else { "Move ${p.moving.len()} items to" }, strong_of(mut v, 14.0, l.text))
-            type_box(s, .Panel, "q", "A folder's name, or a path", p.text, .Fill, 38.0, field_style(mut v, l), mut v)
+            if p.copy.is_none() { v.text("what", if p.moving.len() == 1 { "Move ${shorten(base_name(p.moving[0]), 50)} to" } else { "Move ${p.moving.len()} items to" }, strong_of(mut v, 14.0, l.text)) }
+            type_box(s, .Panel, "q", if p.copy.is_some() { "Type a name, or a folder's name" } else { "A folder's name, or a path" }, p.text, .Fill, 38.0, field_style(mut v, l), mut v)
             let from = if p.on >= PANEL_ROWS { p.on + 1 - PANEL_ROWS } else { 0u64 }
             for i in from..std.num.min(from + PANEL_ROWS, p.rows.len()) {
                 let r = p.rows[i]
                 let on = i == p.on
                 act(mut v, "", .Some(i), r.name, .One { on: on }, false, ui.Box { h: .Fixed { pt: 32.0 }, gap: 10.0, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(9.0, 0.0), bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.hover }), clip_children: true }, .PanelPick { index: i }) { mut v =>
                     file_icon(mut v, "i", if r.is_dir { folder_art(false) } else { file_art(r.path) }, l)
-                    v.text("n", shorten(r.name, 40), text_of_size(mut v, 13.0, if on { l.sel_fg } else { l.text }))
+                    v.text("n", shorten(r.name, if r.saves { 60 } else { 40 }), text_of_size(mut v, 13.0, if on { l.sel_fg } else { l.text }))
                     if r.note != "" { v.text("d", shorten(r.note, 48), text_of_size(mut v, 11.5, l.muted)) }
                 }
             }
-            if p.rows.is_empty() && !p.stale { v.text("none", "No match", v.style(ui.Style { font: font(13.0), color: .Some(l.muted), pad: ui.Insets.xy(9.0, 8.0) })) }
+            if p.rows.is_empty() && !p.stale { v.text("none", if p.say != "" { p.say } else { "No match" }, v.style(ui.Style { font: font(13.0), color: .Some(l.muted), pad: ui.Insets.xy(9.0, 8.0) })) }
         }
         v.on_input { move e => if e.kind is .Down { .. } { .Take } else { .Pass } }
     }
@@ -1352,7 +1356,6 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         }
         if side_room(s) > 0.0 && s.tree.root != "" && !presenting(s) && !in_cinema(s) {
             if s.pins.len() > 0 { side_line(s, mut v, "over", list_top(s) - name_h(s), l) }
-            side_line(s, mut v, "under", list_top(s) - 7.0, l)
         }
         if s.press is .Some(p) { if p.dragging { drag_view(s, p, mut v, l) } }
         // In the list's margin, clear of its rows.

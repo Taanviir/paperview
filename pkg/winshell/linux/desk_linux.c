@@ -74,7 +74,7 @@ uint32_t pv_lx_window(void);
 
 static struct { int state; Buf answer; } g_ask;
 // `over` is the window the dialog belongs to.
-typedef struct { uint32_t what, many; char *title, *folder, *name, *exts, over[24]; } Ask;
+typedef struct { uint32_t what, many; char *title, *folder, *name, over[24]; } Ask;
 typedef struct { GMainLoop *loop; GVariant *got; uint32_t how; } Reply;
 
 static void on_reply(GDBusConnection *c, const char *from, const char *path, const char *face, const char *name, GVariant *v, void *arg) {
@@ -102,18 +102,9 @@ static GVariant *file_answer(const Ask *a, GDBusConnection *c, GMainContext *ctx
     GVariantBuilder o;
     g_variant_builder_init(&o, G_VARIANT_TYPE_VARDICT);
     if (a->folder[0] != 0) g_variant_builder_add(&o, "{sv}", "current_folder", g_variant_new_bytestring(a->folder));
-    if (a->what == 2u) g_variant_builder_add(&o, "{sv}", "current_name", g_variant_new_string(a->name));
     if (a->what == 1u) g_variant_builder_add(&o, "{sv}", "directory", g_variant_new_boolean(TRUE));
     if (a->many) g_variant_builder_add(&o, "{sv}", "multiple", g_variant_new_boolean(TRUE));
-    if (a->exts[0] != 0) {
-        GVariantBuilder f;
-        g_variant_builder_init(&f, G_VARIANT_TYPE("a(us)"));
-        g_auto(GStrv) all = g_strsplit(a->exts, " ", -1);
-        g_autoptr(GString) label = g_string_new(NULL);
-        for (char **e = all; *e != NULL; e++) { g_autofree char *glob = g_strdup_printf("*.%s", *e); g_variant_builder_add(&f, "(us)", 0u, glob); g_string_append_printf(label, "%s*.%s", e == all ? "" : " ", *e); }
-        g_variant_builder_add(&o, "{sv}", "filters", g_variant_new_array(G_VARIANT_TYPE("(sa(us))"), (GVariant *[]){ g_variant_new("(sa(us))", label->str, &f) }, 1));
-    }
-    return portal(c, ctx, "org.freedesktop.portal.FileChooser", a->what == 2u ? "SaveFile" : "OpenFile", g_variant_new("(ssa{sv})", a->over, a->title, &o), NULL, how);
+    return portal(c, ctx, "org.freedesktop.portal.FileChooser", "OpenFile", g_variant_new("(ssa{sv})", a->over, a->title, &o), NULL, how);
 }
 
 // Prints a PDF: the portal shows its dialog, then takes the file.
@@ -156,11 +147,11 @@ static void *ask_thread(void *arg) {
     g_ask.answer = out;
     g_ask.state = how == 0u ? 2 : how == 1u ? 3 : 4;
     pthread_mutex_unlock(&g_lock);
-    free(a->title); free(a->folder); free(a->name); free(a->exts); free(a);
+    free(a->title); free(a->folder); free(a->name); free(a);
     return NULL;
 }
 
-int32_t pv_lx_ask(uint32_t what, const uint8_t *title, size_t title_n, const uint8_t *folder, size_t folder_n, const uint8_t *name, size_t name_n, const uint8_t *exts, size_t exts_n, uint32_t many) {
+int32_t pv_lx_ask(uint32_t what, const uint8_t *title, size_t title_n, const uint8_t *folder, size_t folder_n, const uint8_t *name, size_t name_n, uint32_t many) {
     pthread_mutex_lock(&g_lock);
     bool busy = g_ask.state == 1;
     if (!busy) g_ask.state = 1;
@@ -169,7 +160,7 @@ int32_t pv_lx_ask(uint32_t what, const uint8_t *title, size_t title_n, const uin
     Ask *a = malloc(sizeof *a);
     pthread_t t;
     if (a == NULL) { g_ask.state = 0; return ENOMEM; }
-    *a = (Ask){ what, many, text(title, title_n), text(folder, folder_n), text(name, name_n), text(exts, exts_n), "" };
+    *a = (Ask){ what, many, text(title, title_n), text(folder, folder_n), text(name, name_n), "" };
     if (pv_lx_window() != 0u) snprintf(a->over, sizeof a->over, "x11:%x", pv_lx_window());
     if (pthread_create(&t, NULL, ask_thread, a) != 0) { g_ask.state = 0; return EAGAIN; }
     pthread_detach(t);

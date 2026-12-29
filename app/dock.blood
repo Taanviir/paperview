@@ -33,9 +33,12 @@ fn said(key: str, text: str, w: f32) -> Part { .Say { key: key.clone(), text: te
 
 fn wide_of_word(text: str) -> f32 { wide_as(text) + 22.0 }
 
+/// A tool that has others under it.
+priv fn drops(key: str) -> bool { key == "marks" || key == "shapes" }
+
 fn part_w(p: Part) -> f32 {
     match p {
-        .Tool { .. } => 30.0
+        .Tool { key, .. } => if drops(key) { 38.0 } else { 30.0 }
         .Word { text, .. } => wide_of_word(text)
         .Both { text, .. } => wide_of_word(text) + 23.0
         .Say { w, .. } => w
@@ -238,11 +241,11 @@ priv fn player_bar(s: State, video: bool, all: Vec<Part>, at: (f32, f32, f32, f3
 pub fn find_box(s: State) -> (f32, f32, f32, f32) {
     if s.find.is_none() || presenting(s) || s.folder.is_some() { return (0.0, 0.0, 0.0, 0.0) }
     let (left, room) = room_beside(s)
-    let w = std.f32.min(find_field_w(s) + 74.0 + 3.0 * 33.0 + 5.0 * PART_GAP + 2.0 * DOCK_PAD, room - 12.0)
+    let w = std.f32.min(find_field_w(s) + 80.0 + 3.0 * 33.0 + 5.0 * PART_GAP + 2.0 * DOCK_PAD, room - 12.0)
     (snap(s, left + room - w - 18.0), snap(s, bar_h(s) + tools_h(s) + web_bars(s) + edit_bars(s) + 10.0), snap(s, w), if s.edit.is_some() { 2.0 * DOCK_H - 6.0 } else { DOCK_H })
 }
 
-priv fn find_field_w(s: State) -> f32 { std.f32.clamp(room_beside(s).1 - 260.0, 90.0, 230.0) }
+priv fn find_field_w(s: State) -> f32 { std.f32.clamp(room_beside(s).1 - 260.0, 90.0, 200.0) }
 
 pub fn find_view(s: State, f: Find, mut v: ui.View<Msg>, l: Look) {
     let (x, y, w, h) = find_box(s)
@@ -250,8 +253,11 @@ pub fn find_view(s: State, f: Find, mut v: ui.View<Msg>, l: Look) {
     let wide = find_field_w(s)
     v.row("find", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y } }) { mut v =>
         v.col("box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, gap: 6.0, justify: .Center, style: pop_style(mut v, l, ui.Insets.xy(DOCK_PAD, 0.0)) }) { mut v =>
+            let plain = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(l.text), pad: ui.Insets.xy(6.0, 6.0) })
             v.row("first", ui.Box { h: .Fixed { pt: PART_H }, gap: PART_GAP, align: .Center }) { mut v =>
-                for p in [Part.Field { key: "q", hint: "Find", text: f.query.clone(), w: wide, what: .Find }, said("n", find_count(s, f), 74.0), button("up", "above", .FindStep { forward: false }), button("down", "below", .FindStep { forward: true }), button("close", "close", .FindClose)] { part(s, p, 0, mut v, l) }
+                type_box(s, .Find, "q", "Find", f.query, .Fixed { pt: wide }, 30.0, plain, mut v)
+                v.row("n", ui.Box { w: .Fixed { pt: 80.0 }, h: .Fixed { pt: PART_H }, align: .Center, justify: .End, pad: ui.Insets.xy(6.0, 0.0) }) { mut v => v.text("t", find_count(s, f), text_of_size(mut v, 12.0, l.muted)) }
+                for p in [button("up", "above", .FindStep { forward: false }), button("down", "below", .FindStep { forward: true }), button("close", "close", .FindClose)] { part(s, p, 0, mut v, l) }
             }
             if s.edit.is_some() {
                 v.row("second", ui.Box { h: .Fixed { pt: PART_H }, gap: PART_GAP, align: .Center }) { mut v =>
@@ -279,7 +285,13 @@ priv fn find_count(s: State, f: Find) -> str {
 fn part(s: State, p: Part, i: u64, mut v: ui.View<Msg>, l: Look) {
     let blue = ui.Color.from_rgb(0x2b5fd9, 1.0)
     match p {
-        .Tool { key, art, msg, on } => tool_on(mut v, key, art, on, l, msg.clone())
+        .Tool { key, art, msg, on } => {
+            if !drops(key) { tool_on(mut v, key, art, on, l, msg.clone()); return }
+            v.stack(key, ui.Box { w: .Fixed { pt: part_w(p) }, h: .Hug }) { mut v =>
+                tool_on(mut v, key, art, on, l, msg.clone())
+                v.row("a", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 28.0 } }) { mut v => v.text("t", "▾", text_of_size(mut v, 9.0, l.muted)); v.decorative() }
+            }
+        }
         .Word { key, text, msg, main } => {
             let white = ui.Color.from_rgb(0xffffff, 1.0)
             act(mut v, key, .None, if key == "fit" { "Zoom $text" } else if key == "page" { "Page $text" } else { text.clone() }, .Plain, false, ui.Box { w: .Fixed { pt: part_w(p) }, h: .Fixed { pt: PART_H }, align: .Center, justify: .Center }, ui.Style { radius: 7.0, bg: if main { .Some(blue) } else { .None }, hover_bg: .Some(if main { ui.Color.from_rgb(0x3a6fe8, 1.0) } else { l.hover }), pressed_bg: .Some(if main { ui.Color.from_rgb(0x224eb5, 1.0) } else { l.active }) }, msg.clone()) { mut v =>
