@@ -57,11 +57,15 @@ const startPdf = (pdfjs, bytes, more = {}) =>
     ...more,
   });
 
-async function renderPdf(bytes, host, _path, rotation) {
+// The passwords typed for PDFs, until Paperview closes. They're only here.
+const pdfPasswords = new Map();
+const passwordFor = (path) => (pdfPasswords.has(path) ? { password: pdfPasswords.get(path) } : {});
+
+async function renderPdf(bytes, host, path, rotation) {
   const pdfjs = await loadPdf();
-  const task = startPdf(pdfjs, bytes);
+  const password = passwordFor(path), task = startPdf(pdfjs, bytes, password);
   try {
-    return await drawPdf(pdfjs, task, host, rotation, bytes);
+    return await drawPdf(pdfjs, task, host, rotation, bytes, password);
   } catch (e) {
     task.destroy();
     throw e;
@@ -110,7 +114,7 @@ async function readPages(bytes) {
   }
 }
 
-async function drawPdf(pdfjs, task, host, rotation, bytes) {
+async function drawPdf(pdfjs, task, host, rotation, bytes, password) {
   const doc = await task.promise;
   const form = pdfForm(pdfjs, doc);
   const stack = document.createElement('div');
@@ -494,7 +498,7 @@ async function drawPdf(pdfjs, task, host, rotation, bytes) {
   // PDF.js only keeps their bytes when it's asked to from the start.
   let fontTask = null;
   const fontsOn = (v) => (v.fonts ||= (async () => {
-    fontTask ||= startPdf(pdfjs, bytes, { fontExtraProperties: true, disableWorkerRendering: true });
+    fontTask ||= startPdf(pdfjs, bytes, { fontExtraProperties: true, disableWorkerRendering: true, ...password });
     const page = await (await fontTask.promise).getPage(v.page.pageNumber);
     await page.getOperatorList();
     const [ours, theirs] = await Promise.all([v.page.getTextContent(), page.getTextContent()]);
@@ -645,6 +649,8 @@ async function savePdf(comments = null, { leaving } = {}) {
       form?.saved();
     }
     updateTools();
+    // With its fields filled in, a locked one keeps its password.
+    if (pdfPasswords.has(state.path)) pdfPasswords.set(target, pdfPasswords.get(state.path));
     if (!leaving) await openPath(target, false, 0);  // the turn is saved in the file now
   }
   saySaved(target, madePictures ? ' White out covered part of a picture, so that page is all one picture now.' : '');

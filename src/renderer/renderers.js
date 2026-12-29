@@ -832,6 +832,20 @@ function codeInBlocks(pre, text, ext, ready, asFile) {
 // In place of a file that isn't text or anything Paperview draws or plays, or that's damaged. It still counts as
 // open, so stepping through a folder goes on past it.
 const OLD_OFFICE = { doc: 'Word can save it as .docx, which Paperview shows.', ppt: 'PowerPoint can save it as .pptx, which Paperview shows.' };
+// Asks for the password of a PDF where its pages would be. e: what PDF.js said, which tells a wrong one from none.
+function renderPassword(host, path, e) {
+  const page = Object.assign(document.createElement('div'), { className: 'pv-page pv-cannot' }), wrong = pdfPasswords.delete(path) && e.code === 2;
+  host.append(quiet(page, 'pdf', wrong ? 'That isn\'t the password' : 'This PDF needs a password', window.api.looking ? 'Open it in Paperview to type it.' : ''));
+  if (window.api.looking) return;
+  const form = Object.assign(document.createElement('form'), { className: 'quiet-row password' });
+  form.innerHTML = '<input type="password" aria-label="Password" autocomplete="off" required><button class="primary">Open</button>';
+  form.onsubmit = (ev) => {
+    ev.preventDefault();
+    pdfPasswords.set(path, form.firstElementChild.value);
+    openPath(path);
+  };
+  page.append(form);
+}
 async function renderCannotShow(host, path, title = 'This file can\'t be shown', why = '') {
   const size = await window.api.fileInfo(path).then((i) => fmtSize(i.size)).catch(() => '');
   const about = [extOf(path).toUpperCase(), size].filter(Boolean).join(', ');
@@ -980,7 +994,7 @@ function joinPath(dir, rel) {
 const RENDERERS = { docx: renderDocx, pdf: renderPdf, pptx: renderPptx, sheet: renderSheet, image: renderImage, text: renderText, html: renderText, mail: renderMail, archive: renderZip, media: renderMedia, other: renderText };
 const OPEN_FAILED = {
   docx: ['This document can\'t be opened', 'It may be damaged, or saved by an old version of Word.'],
-  pdf: ['This PDF can\'t be opened', 'It may be damaged or need a password.'],
+  pdf: ['This PDF can\'t be opened', 'It may be damaged.'],
   pptx: ['This presentation can\'t be opened', 'It may be damaged, or saved by an old version of PowerPoint.'],
   sheet: ['This spreadsheet can\'t be opened', 'It may be damaged or need a password.'],
   image: ['This picture can\'t be opened', 'It may be damaged.'],
