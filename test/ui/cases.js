@@ -963,6 +963,42 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await main.until('state.view.sheets.shown() === 0');
     },
 
+    'a sheet says what it hides, adds up European numbers, and is compared to its last row': async () => {
+      const files = ['long before.xlsx', 'long after.xlsx', 'hidden.xlsx'].map((n) => path.join(docs, n)), euro = path.join(docs, 'euro.csv');
+      for (const f of files) fs.copyFileSync(path.join(docs, '..', path.basename(f)), f);
+      fs.writeFileSync(euro, 'Naam;Bedrag\nAda;1.234,56\nLin;10,50\nSam;2,5\n');
+      const bar = () => main.js("$('sheet-says').textContent"), count = (text) => main.until(`$('compare-count').textContent === ${JSON.stringify(text)}`, text);
+      const pick = (c) => main.js(`(() => { const g = gridNow(); Object.assign(picks, { from: { r: 1, c: ${c} }, to: { r: g.lastRow, c: ${c} } }); drawPicks(); })()`);
+      try {
+        await openAt(euro);
+        await main.until('Boolean(gridNow())');
+        await pick(1);
+        assert.equal(await bar(), 'Sum 1.247,56   Average 415,85   Count 3');
+
+        await openAt(files[2]);
+        await main.until('Boolean(gridNow())');
+        assert.equal(await main.js("docEl.querySelector('.sheet-note').textContent"), '1 row and 1 column are hidden in this file, and shown here in grey.');
+        assert.deepEqual(await main.js("[...document.querySelectorAll('.sheet-rows tr')].filter((t) => t.classList.contains('hid')).map((t) => t.cells[1].textContent)"), ['Lin']);
+        assert.deepEqual(await main.js("[...$('sheet-tabs').children].map((t) => t.title)"), ['Team', 'Old (hidden in this file)']);
+        await pick(2);
+        assert.equal(await bar(), 'Sum 50   Average 25   Count 2', 'as Excel adds it up');
+
+        await openAt(files[0]);
+        await main.js(`compareWith(${JSON.stringify(files[1])})`);
+        await count('No changes in the first 5,000 rows. Row 5,500 and 1 more below differ.');
+        assert.deepEqual(await main.js("[...$('sheet-tabs').children].map((t) => t.classList.contains('changed'))"), [true, false]);
+        await main.js("pickSheet('Short')");
+        await count('No changes in the text');
+        fs.copyFileSync(files[0], files[1]);
+        await main.js('closeCompare()');
+        await main.js(`compareWith(${JSON.stringify(files[1])})`);
+        await count('No changes in the text');
+        await main.js('closeCompare()');
+      } finally {
+        await cleanUp(...files, euro);
+      }
+    },
+
     'the row under the mouse is tinted all over, also in a tall cell': async () => {
       const file = path.join(docs, 'tall.csv');
       fs.writeFileSync(file, `Name,${'A heading for a wide column '.repeat(2)},Notes\nAda,Yes,"${'A long note about her.\n'.repeat(30)}"\nLin,No,Short\n`);

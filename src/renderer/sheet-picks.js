@@ -44,20 +44,29 @@ function sayPicked() {
   sayInBar();
 }
 
+// Text that looks like an amount, as a cell can hold: 'EUR 1 200' or '£5'. Its value isn't known.
+const NUMBERISH = /^\D{0,4}\d{1,3}(?:[ .,'\u00a0\u202f]?\d{3})*(?:[.,]\d+)?\D{0,4}$/;
 function totals(g, { r0, r1, c0, c1 }) {
-  let sum = 0, count = 0, filled = 0, percent = true, decimals = 0;
+  let sum = 0, count = 0, filled = 0, percent = true, decimals = 0, left = 0, commas = true;
+  const { hidden, unclear = [], commas: written = [] } = g.ws || {};
   for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+    // As in Excel, what it hides isn't in the total.
+    if (hidden?.cols[c - g.firstCol] || hidden?.rows[r - g.firstRow]) continue;
     const n = g.numAt(r, c), text = g.textAt(r, c);
     if (text) filled++;
-    if (n === null || n === undefined) continue;
+    if (n === null || n === undefined) { if (NUMBERISH.test(text)) left++; continue; }
     sum += n;
     count++;
     percent &&= text.trim().endsWith('%');
-    decimals = Math.max(decimals, Math.min(10, /\.(\d+)\D*$/.exec(text)?.[1].length || 0));
+    commas &&= written.includes(c);
+    decimals = Math.max(decimals, Math.min(10, (written.includes(c) ? /,(\d+)\D*$/ : /\.(\d+)\D*$/).exec(text)?.[1].length || 0));
   }
+  const total = ['Count ', { b: filled.toLocaleString() }];
+  for (let c = c0; c <= c1; c++) if (unclear.includes(c)) return [...total, '   No sum, as some have a decimal comma and others a point'];
+  const as = count && commas ? 'de-DE' : 'en-US';
   // An average of small numbers can need a digit more than they have.
-  const say = (n, most = Math.max(2, decimals)) => (percent ? (n * 100).toLocaleString('en-US', { maximumFractionDigits: 2 }) + '%' : Number(n.toPrecision(14)).toLocaleString('en-US', { minimumFractionDigits: Math.min(2, decimals), maximumFractionDigits: most }));
-  return [...(count > 1 ? ['Sum ', { b: say(sum) }, '   Average ', { b: say(sum / count, decimals > 2 ? decimals + 1 : 2) }, '   '] : []), 'Count ', { b: filled.toLocaleString() }];
+  const say = (n, most = Math.max(2, decimals)) => (percent ? (n * 100).toLocaleString(as, { maximumFractionDigits: 2 }) + '%' : Number(n.toPrecision(14)).toLocaleString(as, { minimumFractionDigits: Math.min(2, decimals), maximumFractionDigits: most }));
+  return [...(count > 1 ? ['Sum ', { b: say(sum) }, '   Average ', { b: say(sum / count, decimals > 2 ? decimals + 1 : 2) }, '   '] : []), ...total, ...(count > 1 && left ? [`   ${left.toLocaleString()} not added`] : [])];
 }
 
 // ---------- what can be done with a cell ----------

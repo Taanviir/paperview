@@ -15,13 +15,16 @@ function drawSheetBar() {
   if (!on || names.length < 2) return tabs.replaceChildren();
   const now = books.map((b) => b.names[b.shown()]).find(Boolean), had = tabs.querySelector('[aria-selected="true"]')?.textContent;
   if ([...tabs.children].map((t) => t.textContent).join('\n') !== names.join('\n')) {
-    tabs.replaceChildren(...names.map((name) => Object.assign(document.createElement('button'), { type: 'button', role: 'tab', textContent: name, title: name, onclick: () => pickSheet(name) })));
+    tabs.replaceChildren(...names.map((name) => Object.assign(document.createElement('button'), { type: 'button', role: 'tab', textContent: name, onclick: () => pickSheet(name) })));
   }
   for (const tab of tabs.children) {
     const here = tab.textContent === now;
     tab.setAttribute('aria-selected', here);
     tab.tabIndex = here ? 0 : -1;
     tab.classList.toggle('changed', Boolean(compare?.changed?.has(tab.textContent)));
+    const hides = books.some((b) => b.hidden[b.names.indexOf(tab.textContent)]);
+    tab.classList.toggle('hid', hides);
+    tab.title = tab.textContent + (hides ? ' (hidden in this file)' : '');
     if (here && had !== now) tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
 }

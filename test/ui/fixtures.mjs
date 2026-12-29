@@ -49,6 +49,9 @@ export async function makeFixtures(dir) {
   put('../holders/photo.heic', Buffer.from(HEIC, 'base64'));
   put('../holders/letter.eml', EMAIL);
   put('../holders/pack.zip', await pack());
+  put('../long before.xlsx', workbookOf(6000, []));
+  put('../long after.xlsx', workbookOf(6000, [5500, 5700]));
+  put('../hidden.xlsx', hiding());
   put('../secret.pdf', withPassword('Open Sesame', 'Behind the door'));
   put('../fonts/nowhere.docx', await inFont(await word(), 'word/document.xml', /<w:r>(?!<w:rPr>)/g, '<w:r><w:rPr><w:rFonts w:ascii="Nowhere Sans" w:hAnsi="Nowhere Sans"/></w:rPr>'));
   put('../fonts/georgia.xlsx', await inFont(workbook(), 'xl/styles.xml', /<name val="[^"]*"\/>/g, '<name val="Georgia"/>'));
@@ -224,6 +227,25 @@ export function deck(slides = ['Opening slide', 'Closing slide']) {
   xml('ppt/_rels/presentation.xml.rels', rels(slides.map((_, i) => [`rId${i + 1}`, 'slide', `slides/slide${i + 1}.xml`])));
   slides.forEach((text, i) => xml(`ppt/slides/slide${i + 1}.xml`, `<p:sld ${NS}><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Text"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="914400" y="914400"/><a:ext cx="7000000" cy="1200000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:rPr sz="3200"/><a:t>${text}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`));
   return bytes();
+}
+
+// More rows than show at once. changed: those that say something else.
+function workbookOf(rows, changed) {
+  const XLSX = require('xlsx'), book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Name', 'Amount'], ...Array.from({ length: rows - 1 }, (_v, i) => [`Row ${i + 2}`, changed.includes(i + 2) ? 7 : i])]), 'Long');
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['The same']]), 'Short');
+  return XLSX.write(book, { type: 'buffer', bookType: 'xlsx' });
+}
+
+// A row that a filter left out, a column and a sheet that were put away.
+function hiding() {
+  const XLSX = require('xlsx'), book = XLSX.utils.book_new(), sheet = XLSX.utils.aoa_to_sheet([['Name', 'Pay', 'Amount'], ['Ada', 900, 10], ['Lin', 800, 20], ['Sam', 700, 40]]);
+  sheet['!rows'] = [, , { hidden: true }];
+  sheet['!cols'] = [, { hidden: true }];
+  XLSX.utils.book_append_sheet(book, sheet, 'Team');
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Away']]), 'Old');
+  book.Workbook = { Sheets: [{ Hidden: 0 }, { Hidden: 1 }] };
+  return XLSX.write(book, { type: 'buffer', bookType: 'xlsx' });
 }
 
 // A PDF of one page that opens with a password, as PDF 1.4 has it: locked against changes, but it may be filled in.

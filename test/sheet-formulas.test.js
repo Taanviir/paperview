@@ -48,7 +48,7 @@ const assert = require('assert');
   const ask = (data) => new Promise((resolve) => { globalThis.postMessage = resolve; self.onmessage({ data }); });
   const read = async (sheets, which = 0) => {
     const source = await saved(...sheets);
-    assert.strictEqual((await ask({ id: 1, source, ext: 'xlsx' })).value.length, sheets.length);
+    assert.strictEqual((await ask({ id: 1, source, ext: 'xlsx' })).value.names.length, sheets.length);
     const { value, error } = await ask({ id: 2, sheet: which });
     assert(value, error);
     return value;
