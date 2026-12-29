@@ -99,7 +99,7 @@ async function itemFor(v, b) {
   const like = await fontLike(called.family);
   const own = {
     family: font.data ? b.font : null, data: font.data, like, bold: Boolean(font.bold || called.bold), italic: Boolean(font.italic || called.italic),
-    has: (text) => fontHas(b.font, text), name: called.family,
+    has: (text) => fontHas(b.font, text), name: called.family, font: font.name,
   };
   const s = {
     kind: 'text', text: b.text, fontSize: Math.round((b.size / PT) * 100) / 100, color: plainColor([...colors].sort((x, y) => y[1] - x[1])[0]?.[0]) || inkOf(v, rects[0]),
@@ -110,6 +110,13 @@ async function itemFor(v, b) {
   s.x = b.x - TEXT_PAD.x;
   s.y = b.lines[0].base - baseOf(s) - TEXT_PAD.y;
   return s;
+}
+// The font of such an item once the PDF was opened again, when PDF.js calls it something else. The page has to be drawn
+// once for the browser to have it.
+async function ownAgain(v, own) {
+  const [fonts] = await Promise.all([state.view.fontsOn(v), state.view.lettersOn(v)]);
+  const [id, font] = [...fonts].find(([, f]) => f.name === own.font) || [];
+  return { ...own, family: font?.data ? id : null, data: font?.data, has: (text) => fontHas(id, text) };
 }
 // What to add to its spaces for a line to be as wide as it was: justified ones have wider ones.
 async function spaceIn(s, b) {

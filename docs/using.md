@@ -21,7 +21,7 @@ Paperview follows Windows' light or dark setting. **Theme** in Settings (Ctrl+,)
 
 ## If something goes wrong
 
-If the window stops, Paperview starts it again with the same folder and file. If it stops again within a minute, the file it stopped on stays closed. Text you were editing comes back; a signature or text you had placed but not saved doesn't.
+If the window stops, Paperview starts it again with the same folder and file. If it stops again within a minute, the file it stopped on stays closed. What you hadn't saved comes back.
 
 What went wrong is written to a small log on your PC, which goes nowhere by itself. **Problem log** in **Settings** opens its folder, once there is one. It can hold names of files and folders.
 

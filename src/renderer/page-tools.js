@@ -59,6 +59,7 @@ function endPages() {
   $('pages-view').hidden = true;
   $('pages-grid').replaceChildren();
   viewer.inert = browsing();
+  forgetKept();
 }
 
 async function closePages() {
@@ -131,12 +132,10 @@ function addThumbs(file, sizes) {
   return sizes.map((_size, at) => first + at);
 }
 
-// Puts all pages of other PDFs in, at a place in the order, else after the picked ones or at the end.
-async function addPdfs(paths, place = null) {
+// Reads other PDFs, and returns the numbers their pages go by. Nothing if the view was closed meanwhile.
+async function addFiles(pdfs) {
   const { stop } = pageTools, added = [];
   if (!stop) return;
-  const pdfs = paths.filter((p) => kindOf(p) === 'pdf');
-  if (pdfs.length < paths.length) toast('Only PDFs can be added here.', 4000);
   for (const path of pdfs) {
     const name = baseName(path);
     let pdf = null, bytes;
@@ -157,9 +156,17 @@ async function addPdfs(paths, place = null) {
       toast(`"${name}" is locked against changes, so its pages can't be added.`, 5000);
       continue;
     }
-    added.push(...addThumbs({ name, bytes, thumb: pdf.thumb, close: pdf.close }, pdf.sizes));
+    added.push(...addThumbs({ name, path, bytes, thumb: pdf.thumb, close: pdf.close }, pdf.sizes));
   }
-  if (!added.length) return;
+  return added;
+}
+
+// Puts all pages of other PDFs in, at a place in the order, else after the picked ones or at the end.
+async function addPdfs(paths, place = null) {
+  const pdfs = paths.filter((p) => kindOf(p) === 'pdf');
+  if (pdfs.length < paths.length) toast('Only PDFs can be added here.', 4000);
+  const added = await addFiles(pdfs);
+  if (!added?.length) return;
   const { order, picked } = pageTools;
   const last = order.findLastIndex((p) => picked.has(p));
   const at = Math.min(place ?? (last < 0 ? order.length : last + 1), order.length);

@@ -129,6 +129,7 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   if (paging) openPages();
   if (changes.flip !== path) changes.flip = null;
   if (diff && change === 'edited' && !DIFFED.has(kind)) showBefore(path);
+  if (!reload && keeper.left.has(path)) await putBackKept(path);
   return true;
 }
 

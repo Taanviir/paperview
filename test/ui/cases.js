@@ -1395,6 +1395,10 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         await main.click(box('size', 1));
         assert.deepEqual(await holds(), ['Jane Example', 'مدينة', true, false, true, 'Jane Example'], 'the same field on the other page too');
 
+        // Kept meanwhile, as a crash would find it.
+        await main.until("keeper.what.includes('Jane Example')", 'a copy of it');
+        assert.deepEqual(await main.js("(async () => { const { fields } = JSON.parse(await window.api.itemsRead(state.path)); return fields.length; })()"), await main.js('state.view.form.filled().length'));
+
         // One at a time, to nothing left to save.
         await main.key('Ctrl+z');
         assert.deepEqual(await holds(), ['Jane Example', 'مدينة', true, false, false, 'Jane Example']);
@@ -3403,6 +3407,88 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         await main.js('setPins([])');
         await goTo(docs);
         await cleanUp(at());
+      }
+    },
+
+    'what is not saved on a PDF comes back after a crash': async () => {
+      const { Restarts } = require(path.join(app, 'src', 'problems.js')), { next } = Restarts.prototype;
+      const copies = () => { try { return fs.readdirSync(path.join(userData, 'unsaved items')); } catch { return []; } };
+      const items = () => main.js('JSON.stringify(itemsNow([]))');
+      const crash = async () => {
+        await main.until('keeper.path === state.path', 'a copy of it');
+        await wait(1500);
+        main.contents.forcefullyCrashRenderer();
+        await wait(300);
+        for (let i = 0; i < 100 && main.contents.isLoading(); i++) await wait(50);
+        await main.until("typeof state === 'object' && $('toast').textContent.endsWith('are back. Save keeps them.')", 'word that it is back');
+        await answerQuestions();
+      };
+      // Printed by the browser, so it has a font of its own.
+      const { BrowserWindow } = require('electron'), sheet = new BrowserWindow({ show: false }), deposit = path.join(docs, 'deposit.pdf');
+      await sheet.loadURL('data:text/html,<p style="font: 30px Georgia">The deposit is 100 euro.</p><p style="font: 30px Georgia; margin-top: 200px">Due in May.</p>');
+      fs.writeFileSync(deposit, await sheet.webContents.printToPDF({}));
+      sheet.destroy();
+      const six = await sixPages();
+      await goTo(docs);
+      Restarts.prototype.next = () => 'same';  // the test after this one is about how often it tries
+      try {
+        // Text that was changed, something added, and text that's still being typed.
+        await openAt(deposit);
+        await main.js("startPdfEdit('text')");
+        await clickAt(await lineOn('deposit'));
+        await main.until('document.activeElement.isContentEditable', 'the text to take typing');
+        await main.js('getSelection().selectAllChildren(document.activeElement)');
+        await main.type('The deposit is 110 euro.');
+        await main.js("select(null); addStamp({ kind: 'image', png: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', w: 60, h: 30 }); select(null)");
+        await textOnPdf();
+        await main.until('document.activeElement.isContentEditable');
+        await main.type('Half a sent');
+        const before = await items();
+        assert(before.includes('110 euro') && before.includes('Half a sent') && await main.js('usesOwn(state.stamps[0])'), 'in the font it had');
+        await crash();
+        assert.equal(await main.js('baseName(state.path)'), 'deposit.pdf');
+        assert.equal(await items(), before);
+        assert(await main.js("usesOwn(state.stamps[0]) && state.stamps[1].png.startsWith('data:image/png') && notSaved()"), 'its font too');
+        const saved = saveAs('deposit kept.pdf');
+        await main.click('#btn-save');
+        await showing('deposit kept.pdf');
+        const words = await main.js("pages()[0].pdfView.page.getTextContent().then((t) => t.items.map((i) => i.str).join(''))");
+        assert(words.includes('110 euro') && words.includes('Half a sent') && !words.includes('100 euro'), words);
+        assert.deepEqual(copies(), [], 'saved, the copy goes');
+        fs.rmSync(saved);
+
+        // Pages that were turned, moved and taken out, and those of another PDF.
+        await openPages(six);
+        await main.js(`addPdfs([${JSON.stringify(path.join(docs, 'paper.pdf'))}], 1)`);
+        await main.until('pageTools.order.length === 8');
+        await main.js("pickPage(4, 'only'); turnPicked(90); pickPage(5, 'only'); deletePages()");
+        const order = await main.js('JSON.stringify([pageTools.order, pageTools.turns.map((t) => t || 0)])');
+        await crash();
+        assert.equal(await main.js('JSON.stringify([pageTools.order, pageTools.turns.map((t) => t || 0)])'), order);
+        await main.key('Ctrl+z');
+        await main.until('!pagesChanged()', 'Undo to take it back');
+        await main.until('!keeper.path');
+        for (let i = 0; i < 50 && copies().length; i++) await wait(30);
+        assert.deepEqual(copies(), [], 'undone, the copy goes');
+        await main.js('closePages()');
+
+        // Let go, it's gone at once, and doesn't come back.
+        await openAt(deposit);
+        await main.js("void addStamp({ kind: 'note', note: 'Ask them' })");
+        await main.until('keeper.path');
+        await wait(300);
+        assert.equal(copies().length, 1);
+        await openAt(path.join(docs, 'notes.txt'));
+        assert.deepEqual(await main.js('questions.splice(0)'), ['deposit.pdf']);
+        await openAt(deposit);
+        assert(await main.js('!notSaved()') && !copies().length);
+      } finally {
+        Restarts.prototype.next = next;
+        await answerQuestions();
+        await openAt(path.join(docs, 'notes.txt'));
+        for (const p of [deposit, six]) fs.rmSync(p, { force: true });
+        await main.js('rereadFolder()');
+        forgive();
       }
     },
 

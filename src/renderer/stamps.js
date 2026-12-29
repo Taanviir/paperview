@@ -114,6 +114,7 @@ function clearItems() {
   state.stamps = [];
   state.exported = false;
   itemUndo.length = undone.length = 0;
+  forgetKept();
 }
 
 function itemsChanged() {

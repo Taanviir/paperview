@@ -63,9 +63,9 @@ async function recoverEdits(said = '') {
     back.push(path);
   }
   const wrong = stuck.filter(Boolean).join(' ');
-  if (!back.length) return void (said || wrong ? toast(`${said} ${wrong}`.trim(), 7000) : null);
+  if (!back.length) return void ((said && !notSaved()) || wrong ? toast(`${said} ${wrong}`.trim(), 7000) : null);
   if (state.path === back[0]) syncEditor();
-  else await openAndList(back[0]);
+  else if (!notSaved()) await openAndList(back[0]);
   markUnsaved();
   toast(`${said || 'Paperview closed without saving.'} Your changes to ${back.length === 1 ? `"${baseName(back[0])}"` : `${back.length} files`} are back. Press Ctrl+S to keep them.${back.length > 1 ? ' Ctrl+P lists the others.' : ''} ${wrong}`.trim(), 9000);
 }

@@ -86,6 +86,7 @@ Each file says at its top what it's for. This is only where to look, and what th
 - **`src/look/`** is quick look: the same page in a second window, with less allowed. `build/look/look.cs` is the program that gets Space from File Explorer. It runs from a copy in the app's data folder, so that updates can replace Paperview's.
 - **`src/agents/`** speaks the Model Context Protocol, 2026-07-28 only. An agent starts `mcp.js`, in Paperview's own exe as plain Node. It passes requests to Paperview through a named pipe, and opens Paperview first if it's closed. The pipe's name and key are in `agents/link.json` in the app's data folder while agents are switched on.
 - **Editing PDFs** is in `src/renderer/pdf-*.js` and `form.js`. `src/typeset.js` has Chromium set added text as a small PDF, in a window nobody sees with scripts and the network off, so that any language comes out as it looked.
+- **`src/kept.js`** and `src/renderer/keep.js` keep a copy of what's put on a page and not saved yet, for after a crash. A new kind of item has to come back from what `itemsNow` writes, so give it nothing but plain data.
 - **`src/history/`** keeps earlier versions, **`src/inside/`** opens zips and emails, and **`src/voice/`** reads aloud with [nano-edge-tts](https://huggingface.co/drmhse/nano-edge-tts-standalone), a small version of Kokoro (Apache 2.0).
 - **`test/`** has a file for each part, which `pnpm test` runs, and the tests of the whole app in `ui/`, `linux/` and `update/`.
 - **`site/`** is the website. GitHub publishes it when `main` is pushed.
