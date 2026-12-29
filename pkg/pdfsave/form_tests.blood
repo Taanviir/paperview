@@ -1,0 +1,178 @@
+namespace pdfsave
+
+priv const LOOKS: str = "/MK<</BC[0]>>/DA(/F 10 Tf 0 g)"
+
+/// A page of 200 by 100 with these widgets as objects 6 and on, of which `tops` are fields. `more` goes in the form.
+priv fn form_file(tops: str, more: str, widgets: [str]) -> Vec<u8> {
+    let list = ""
+    for i in 0..widgets.len() { list.push("${i + 6} 0 R ") }
+    let objects: Vec<str> = [
+        "<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[$tops]/DR<</Font<</F 5 0 R>>>>$more>>>>", "<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>"
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Annots[$list]>>", "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Rotate 90/Annots[$list]>>"
+        "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>"
+    ]
+    for w in widgets { objects.push(w.clone()) }
+    file_of(objects)
+}
+
+priv fn box_at(y: u64, more: str) -> str { "<</Type/Annot/Subtype/Widget/Rect[10 $y 110 ${y + 14}]$LOOKS$more>>" }
+
+priv fn filled(file: Vec<u8>, name: str, value: [str]) -> Vec<u8> fails { Error, font.Error } {
+    let f = open_pdf(file.clone(), "")?
+    let all = form(mut f)
+    let at = all.fields.find_index({ x => x.name == name }) ?? 99
+    let text = [v.clone() for v in value]
+    save(file, "", Edits { fills: [Fill { field: at, value: text }] }, tiny_faces()?, 0)?.bytes
+}
+
+priv fn tiny_faces() -> paint.Faces fails { font.Error } {
+    let faces = paint.Faces.new()
+    faces.set(0, font.Face.parse(std.text.from_hex(TINY_TTF) ?? [], 0)?, false, false)
+    faces
+}
+
+priv fn spans_on(file: Vec<u8>, i: u64) -> str fails { pdfpage.Error } {
+    let f = pdfpage.File.open(file.clone(), "")?
+    let doc = page.Doc {}
+    std.text.join([s.text.trim() for s in f.page(i, mut doc)?.spans], " ")
+}
+
+test "a field's boxes on two pages are filled in at once, and the original's bytes stay" {
+    let file = form_file("8 0 R", "", [box_at(10, "/Parent 8 0 R"), box_at(30, "/Parent 8 0 R"), "<</FT/Tx/T(who)/Kids[6 0 R 7 0 R]/RV(old)>>"])
+    let out = filled(file, "who", ["Jane"])?
+    assert std.bytes.eq(out.view_of()[..file.len()], file)
+    assert spans_on(out, 0)? == "Jane Jane" && spans_on(out, 1)? == "Jane Jane"
+    let f = pdfpage.File.open(out, "")?
+    let again = form(mut f).fields
+    assert again.len() == 1 && again[0].value == ["Jane"] && again[0].boxes.len() == 4
+}
+
+test "letters the form's font lacks come from another, and stay text in the field" {
+    let file = form_file("6 0 R", "", [box_at(10, "/FT/Tx/T(a)")])
+    let out = filled(file, "a", ["\u{628}\u{628}"])?
+    let f = pdfpage.File.open(out.clone(), "")?
+    assert form(mut f).fields[0].value == ["\u{628}\u{628}"] && spans_on(out, 0)? == "\u{628}\u{628}"
+    let top = form_of(mut f)
+    assert f.key(top, b"NeedAppearances") is .Null
+    // One no font here has is left to other programs.
+    let g = pdfpage.File.open(filled(file, "a", ["\u{4f60}"])?, "")?
+    let form = form_of(mut g)
+    assert g.key(form, b"NeedAppearances") is .Bool(true)
+}
+
+test "ticks, buttons and lists take what they can hold" {
+    let tick = box_at(10, "/FT/Btn/T(tick)")
+    let one = "<</Type/Annot/Subtype/Widget/Rect[120 10 130 20]/Parent 9 0 R/AP<</N<</a 5 0 R>>>>>>"
+    let two = "<</Type/Annot/Subtype/Widget/Rect[120 30 130 40]/Parent 9 0 R/AP<</N<</b 5 0 R>>>>>>"
+    let group = "<</FT/Btn/Ff 32768/T(radio)/Kids[7 0 R 8 0 R]>>"
+    let list = box_at(60, "/FT/Ch/Ff 131072/T(pick)/Opt[[(1)(First)][(2)(Second)]]")
+    let file = form_file("6 0 R 9 0 R 10 0 R", "", [tick, one, two, group, list])
+    let ticked = pdfpage.File.open(filled(file, "tick", ["Yes"])?, "")?
+    assert form(mut ticked).fields[0].value == ["Yes"] && ticked.a.is_name(ticked.key(.Ref(6), b"AS"), b"Yes")
+    let picked = pdfpage.File.open(filled(file, "radio", ["b"])?, "")?
+    assert picked.a.is_name(picked.key(.Ref(7), b"AS"), b"Off") && picked.a.is_name(picked.key(.Ref(8), b"AS"), b"b")
+    let out = filled(file, "pick", ["2"])?
+    assert spans_on(out, 0)? == "Second"
+    let f = pdfpage.File.open(out, "")?
+    assert [x.value.clone() for x in form(mut f).fields if x.name == "pick"] == [["2"]]
+    assert spans_on(filled(file, "pick", ["nothing"])?, 0)? == ""
+}
+
+test "a field takes no more letters than it may, each in its place when it's a comb" {
+    let out = filled(form_file("6 0 R", "", [box_at(10, "/FT/Tx/Ff 16777216/MaxLen 4/T(a)")]), "a", ["ABCDEF"])?
+    let f = pdfpage.File.open(out, "")?
+    assert form(mut f).fields[0].value == ["ABCD"]
+    let look = f.key(f.key(.Ref(6), b"AP"), b"N")
+    // Four places of 25 points: each letter starts in its own.
+    let said = std.text.from_utf8_lossy(f.stream_data(look, 100_000))
+    assert said.split("Tm").len() == 5
+}
+
+test "what a page shows is what's saved, and fields being typed in are left out" {
+    let file = form_file("6 0 R", "", [box_at(10, "/FT/Tx/T(a)/V(old)")])
+    let f = pdfpage.File.open(file, "")?
+    let all = form(mut f)
+    let edits = Edits { fills: [Fill { field: 0, value: ["new"] }], items: [.WhiteOut { page: 1, area: Area { x: 0.0, y: 0.0, w: 100.0, h: 200.0 } }] }
+    let doc = page.Doc {}
+    assert spans_of(shown(mut f, 0, edits, all, [], tiny_faces()?, mut doc)?) == "new"
+    assert spans_of(shown(mut f, 0, edits, all, [0], tiny_faces()?, mut doc)?) == ""
+    assert spans_of(shown(mut f, 1, edits, all, [], tiny_faces()?, mut doc)?) == ""
+}
+
+priv fn spans_of(p: page.Page) -> str { std.text.join([s.text.trim() for s in p.spans], " ") }
+
+test "new fields and links are where they were put, each field with a name of its own" {
+    let file = form_file("6 0 R", "", [box_at(10, "/FT/Tx/T(Name)")])
+    let area = Area { x: 20.0, y: 40.0, w: 60.0, h: 20.0 }
+    for i in 0..2 {
+        let items: Vec<Item> = [
+            .Field { page: i, area, kind: .Text, name: "Name" }, .Field { page: i, area, kind: .Pick, name: "a.b", choices: ["One", "أحمر"], needed: true }
+            .Field { page: i, area, kind: .Tick, name: "" }, .Link { page: i, area, to: .Web("example.com/(a)") }, .Link { page: i, area, to: .Page(1) }
+        ]
+        let out = save(file, "", Edits { items }, paint.Faces.new(), 0)?.bytes
+        let f = pdfpage.File.open(out.clone(), "")?
+        let all = form(mut f).fields
+        assert [x.name.clone() for x in all] == ["Name", "Name (2)", "a b", "Field"]
+        assert all[2].choices[1].value == "أحمر" && all[2].needed && all[3].kind == .Tick && all[3].value.is_empty()
+        let b = all[1].boxes[0]
+        assert b.page == i && (b.area.x - 20.0).abs() < 0.01 && (b.area.y - 40.0).abs() < 0.01 && (b.area.w - 60.0).abs() < 0.01
+        let doc = page.Doc {}
+        assert [l.url.clone() for l in f.page(i, mut doc)?.links] == ["https://example.com/%28a%29", "#page=2"]
+    }
+}
+
+test "an address, an email address or a page number makes a link" {
+    assert link_to("3", 5) is .Some(.Page(2)) && link_to("6", 5).is_none()
+    assert link_to("me@example.com", 5) is .Some(.Mail(_)) && link_to("me@", 5).is_none()
+    assert link_to("example.com/a", 5) is .Some(.Web(u)) && u == "https://example.com/a"
+    assert link_to("javascript:alert(1)", 5).is_none() && link_to("two words", 5).is_none()
+}
+
+/// A page locked with an owner's password, which opens without one and allows what `p` says.
+priv fn locked_file(p: i64) -> Vec<u8> fails { Error } {
+    let pad = "28BF4E5E4E758A4164004E56FFFA01082E2E00B6D0683E802F0CA9FE6453697A"
+    let key = {
+        let m: Vec<u8> = std.text.from_hex("$pad$pad") ?? []
+        m.push_u32_le(p.to_u32())
+        m.push_bytes(b"\x01\x02")
+        std.slice.to_vec(std.crypto.md5(m)[..5])
+    }
+    let c = pdfpage.Crypt { key: move key, strings: .None, streams: .None, plain_metadata: false, wide: false }
+    // Undoing RC4 is the same as doing it, but the check of a password uses the bare key.
+    let u = bare_rc4(c.key, std.text.from_hex(pad) ?? [])
+    let hex = ""
+    for b in u { hex.push(std.text.fmt_hex_u64_upper(b.to_u64(), 2)) }
+    let content = c.undo(.Rc4, 4, 0, std.bytes.of_str("BT /F 10 Tf 20 60 Td (SECRET) Tj 0 -40 Td (stays) Tj ET"))
+    let out: Vec<u8> = std.bytes.of_str("%PDF-1.4\n1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n2 0 obj\n<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n3 0 obj\n<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Contents 4 0 R/Resources<</Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>>>>>\nendobj\n4 0 obj\n<</Length ${content.len()}>>\nstream\n")
+    out.push_bytes(content)
+    out.push_str("\nendstream\nendobj\n5 0 obj\n<</Filter/Standard/V 1/R 2/P $p/O<$pad>/U<$hex>>>\nendobj\ntrailer\n<</Root 1 0 R/Encrypt 5 0 R/ID[<0102><0102>]>>\n")
+    out
+}
+
+priv fn bare_rc4(key: [u8], move data: Vec<u8>) -> Vec<u8> {
+    let s: Vec<u8> = [i.to_u8() for i in 0u64..256]
+    let j: u64 = 0
+    for i in 0..256 { j = (j + s[i].to_u64() + key[i % key.len()].to_u64()) & 255; s.swap(i, j) }
+    let (a, b): (u64, u64) = (0, 0)
+    for k in 0..data.len() {
+        a = (a + 1) & 255
+        b = (b + s[a].to_u64()) & 255
+        s.swap(a, b)
+        data[k] = data[k] ^ s[(s[a].to_u64() + s[b].to_u64()) & 255]
+    }
+    data
+}
+
+test "a locked file says what it allows, and stays locked when it's written whole" {
+    // Bit 4 is changing, 6 notes and 9 filling in.
+    for (p, want) in [(-4i64, (true, true, true)), (-300, (false, false, false)), (-12, (false, true, true))] {
+        let a = allowed(open_pdf(locked_file(p)?, "")?)
+        assert (a.change, a.fill, a.annotate) == want
+    }
+    let cover: Item = .WhiteOut { page: 0, area: Area { x: 10.0, y: 25.0, w: 100.0, h: 25.0 } }
+    assert (try save(locked_file(-12)?, "", Edits { items: [cover.clone()] }, paint.Faces.new(), 0)) is .Err(.Locked)
+    let out = save(locked_file(-4)?, "", Edits { items: [cover] }, paint.Faces.new(), 0)?.bytes
+    assert spans_on(out, 0)? == "stays"
+    let f = pdfpage.File.open(out, "")?
+    assert f.crypt.is_some() && !f.rebuilt
+}

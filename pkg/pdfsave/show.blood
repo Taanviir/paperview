@@ -96,6 +96,11 @@ pub fn shown(mut f: pdfpage.File, i: u64, edits: Edits, form: Form, hide: Vec<u6
     let fields = fields_shown(mut f, i, form.fields, edits.fills, hide, faces, mut doc, mut less)
     let drawn = try f.page_without(i, mut doc, move less)
     let .Ok(out) = move drawn else { fail .NoSuchPage { index: i } }
+    // What the page draws is in the file's own space, and what comes after isn't.
+    let own = std.mem.take(mut out.ops)
+    out.ops.push(.Save)
+    out.ops.append_move(move own)
+    out.ops.push(.Restore)
     for (sheet, to) in fields {
         let (a, b) = (page.apply(to, 0.0, 0.0), page.apply(to, sheet.w, sheet.h))
         let r = pdfpage.Area { x0: std.f64.min(a.0, b.0), y0: std.f64.min(a.1, b.1), x1: std.f64.max(a.0, b.0), y1: std.f64.max(a.1, b.1) }

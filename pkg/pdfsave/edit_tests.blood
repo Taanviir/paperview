@@ -188,3 +188,17 @@ test "a word is replaced everywhere, and the other lines stay" {
     let said = [b.text.clone() for b in blocks(mut again, 0)]
     assert said == ["New and new", "stays", "older"]
 }
+
+test "an item drawn by itself is where it'll be on the page, with places to type" {
+    let f = pdfpage.File.open(one("", "", "BT /F 10 Tf 20 60 Td (Hello) Tj ET", []), "")?
+    let faces = tiny()?
+    let doc = page.Doc {}
+    let changed = blocks(mut f, 0)[0].changed(0, "Hallo\nyou")
+    let .Some(own) = item_page(mut f, changed[1], faces, mut doc) else { assert false; return }
+    assert [c.at for c in own.carets] == [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    assert (own.x + own.carets[0].x - 20.0).abs() < 0.05 && own.carets[6].y > own.carets[5].y && (own.carets[6].x - own.carets[0].x).abs() < 0.01
+    let .Some(box) = item_page(mut f, .Shape { page: 0, shape: .Box(Area { x: 30.0, y: 40.0, w: 50.0, h: 20.0 }), line: .Some(svg.rgba(255, 0, 0, 255)), thick: 4.0 }, faces, mut doc) else { assert false; return }
+    // A point of room on each side.
+    assert (box.x - 29.0).abs() < 0.01 && (box.y - 39.0).abs() < 0.01 && (box.sheet.w - 52.0).abs() < 0.01
+    assert item_page(mut f, .Note { page: 0, x: 1.0, y: 1.0, text: "" }, faces, mut doc).is_none()
+}
