@@ -77,7 +77,7 @@ pub fn Desk.for_editing(mut d: Desk) needs { std.sys.Fs } {
 /// Reads font files for `layout`.
 pub layer DiskFonts: layout.FontFiles needs { std.sys.Fs } {
     fn read(path: str) -> Vec<u8> fails { layout.Unreadable } {
-        let got: Option<Vec<u8>> = try read_whole(path)
+        let got: Option<Vec<u8>> = try std.sys.Fs.read(path)
         match got { .Some(b) => b.clone(), .None => fail layout.Unreadable { path: path.clone() } }
     }
 }
@@ -110,7 +110,7 @@ pub fn load_image(path: str) -> image.Image needs { std.sys.Fs } fails { std.sys
 
 /// A picture as the file has it, and the tag that says which way up it goes.
 pub fn load_raw(path: str) -> (image.Image, u64) needs { std.sys.Fs } fails { std.sys.IoError, image.Error, svg.Error } {
-    let bytes = read_bounded(path, MAX_PICTURE_FILE)?
+    let bytes = std.sys.Fs.read_regular_bounded(path, MAX_PICTURE_FILE)?
     if ext_of(path) == "heic" || ext_of(path) == "heif" {
         let got: Option<heic.Photo> = try heic.decode(bytes.view_of())
         let .Some(p) = std.mem.take(mut got) else { fail image.Error.Unsupported }
@@ -415,7 +415,7 @@ pub fn Desk.preview(mut d: Desk, path: str, dark: bool) -> Option<image.Image> n
             .Some(move f.img)
         }
         .Sheet => {
-            let bytes: Option<std.bytes.Bytes> = try read_bounded(path, MAX_CARD_FILE)
+            let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, MAX_CARD_FILE)
             let .Some(b) = bytes else { return .None }
             let read: Option<sheet.Book> = try sheet.open(b.clone().into_vec(), ext_of(path))
             let .Some(k) = move read else { return .None }
@@ -432,7 +432,7 @@ pub fn Desk.preview(mut d: Desk, path: str, dark: bool) -> Option<image.Image> n
             match drawn { .Some(x) => .Some(image.Image { w: x.w, h: x.h, pixels: x.rgba.clone() }), .None => .None }
         }
         .Pdf | .Word | .Slides | .Text => {
-            let bytes: Option<std.bytes.Bytes> = try read_bounded(path, if kind_of(path) == .Pdf { MAX_PICTURE_FILE } else { MAX_CARD_FILE })
+            let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, if kind_of(path) == .Pdf { MAX_PICTURE_FILE } else { MAX_CARD_FILE })
             let .Some(b) = bytes else { return .None }
             // A desk of its own, so the open file's pages and fonts are left alone.
             let own = Desk { places: d.places.clone(), library: d.library.clone() }
@@ -589,7 +589,7 @@ pub fn Desk.fine_as(mut d: Desk, mut s: State, scale: f64) {
 /// Opens the file the crew has, for what the window does with it.
 pub fn Desk.fetch(mut d: Desk, mut s: State) needs { std.sys.Fs } {
     if !d.is_away || d.pdf.is_some() || d.deck.is_some() { return }
-    let bytes: Option<Vec<u8>> = try read_whole(s.path)
+    let bytes: Option<Vec<u8>> = try std.sys.Fs.read(s.path)
     let .Some(b) = bytes else { return }
     if (s.what == .Slides) {
         let again: Option<slides.Deck> = try slides.open(b.clone())
@@ -674,7 +674,7 @@ priv fn Desk.load_named(mut d: Desk, doc: page.Doc, n: u32) -> Option<Loaded> ne
     let hit = d.library.find(family, bold, italic)
     if hit is .None { hit = d.library.find(like, bold, italic) }
     let .Some((path, index, fake_bold, fake_italic)) = hit else { return .None }
-    let bytes: Option<Vec<u8>> = try read_whole(path)
+    let bytes: Option<Vec<u8>> = try std.sys.Fs.read(path)
     let .Some(b) = bytes else { return .None }
     let face: Option<font.Face> = try font.Face.parse(b.clone(), index)
     match face {
@@ -726,7 +726,7 @@ priv fn Desk.typed_fonts(mut d: Desk) needs { std.sys.Fs } {
     let n: u32 = 0
     for name in TYPED {
         let .Some((path, index, _, _)) = d.library.find(name, false, false) else { continue }
-        let bytes: Option<Vec<u8>> = try read_whole(path)
+        let bytes: Option<Vec<u8>> = try std.sys.Fs.read(path)
         let .Some(b) = bytes else { continue }
         let face: Option<font.Face> = try font.Face.parse(b.clone(), index)
         if face is .Some(f) { faces.set(n, f.clone(), false, false); n += 1 }
@@ -767,7 +767,7 @@ priv fn Desk.want_typed(mut d: Desk, wanted: Vec<pdfsave.Wanted>) needs { std.sy
         if hit.is_none() { hit = d.library.find(TYPED[0], w.bold, w.italic) }
         if hit.is_none() { hit = d.library.find("sans-serif", w.bold, w.italic) }
         let .Some((path, index, fake_bold, fake_italic)) = hit else { continue }
-        let bytes: Option<Vec<u8>> = try read_whole(path)
+        let bytes: Option<Vec<u8>> = try std.sys.Fs.read(path)
         let .Some(b) = bytes else { continue }
         let face: Option<font.Face> = try font.Face.parse(b.clone(), index)
         if face is .Some(f) {
@@ -1106,7 +1106,7 @@ pub fn Desk.printed_of(mut d: Desk, doc: page.Doc, i: u64) -> winshell.PrintPage
 
 /// The open file with what was added. The file itself isn't touched.
 pub fn Desk.copy_of(mut d: Desk, mut s: State, now: i64) -> Vec<u8> needs { std.sys.Fs, winshell.Pictures } fails { std.sys.IoError, pdfsave.Error, image.Error, svg.Error, word.Error, sheet.Error } {
-    if (s.what == .Word) { return word.stamp(read_whole(s.path)?.view_of(), d.word_items(s.stamps)?)? }
+    if (s.what == .Word) { return word.stamp(std.sys.Fs.read(s.path)?.view_of(), d.word_items(s.stamps)?)? }
     if (s.what == .Picture) {
         let .Some(whole) = any_picture(s.path) else { fail image.Error.Unsupported }
         let img = turn_picture(whole, s.turn)
@@ -1115,7 +1115,7 @@ pub fn Desk.copy_of(mut d: Desk, mut s: State, now: i64) -> Vec<u8> needs { std.
         return if e == "jpg" || e == "jpeg" { image.jpeg_encode(img, 95)? } else if e == "webp" { image.webp_encode(img)? } else { image.png_encode(img)? }
     }
     if d.pdf.is_some() {
-        let original = read_whole(s.path)?
+        let original = std.sys.Fs.read(s.path)?
         let items = pdf_items(s.stamps)
         d.fonts_like(s.stamps)
         if std.mem.take(mut d.pdf) is .Some(f) { let more = pdfsave.fonts_for(mut f, items.view_of()); f.forget(); d.pdf = .Some(move f); d.want_typed(more) }

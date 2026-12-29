@@ -60,7 +60,7 @@ fn write_in_place(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.I
     if there == .Some(false) { std.sys.Fs.write_atomic(path, bytes)?; return }
     let real: Option<str> = try std.sys.Fs.resolve(path)
     let to = real ?? path
-    let old = read_whole(to)?
+    let old = std.sys.Fs.read(to)?
     let aside = join(dir_name(to), ".${kept_name(to)[0..8]}$ASIDE")
     let spare = true
     try { std.sys.Fs.write_durable(aside, bytes, .Stable)? } catch { e => {
@@ -102,7 +102,7 @@ pub const EDIT_LIMIT: u64 = 2097152
 
 /// Opens the shown text file for editing, with edits left from last time if there are any.
 pub fn start_edit(mut s: State) needs { std.sys.Env, std.sys.Fs } {
-    let bytes: Option<std.bytes.Bytes> = try read_bounded(s.path, EDIT_LIMIT)
+    let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(s.path, EDIT_LIMIT)
     let .Some(b) = bytes else {
         let there: Option<std.sys.Stat> = try std.sys.Fs.stat(s.path)
         s.toast = if there is .Some(x) && x.len > EDIT_LIMIT { "Files over 2 MB can't be edited." } else { "${base_name(s.path)} can't be read. It may be gone, or open in another program." }
@@ -133,7 +133,7 @@ pub fn save_edit(mut s: State, over: bool) -> bool needs { std.sys.Env, std.sys.
     let format = d.e.format
     if d.widen { format = Format { encoding: .Utf8, bom: true, ending: format.ending } }
     let made = write_text(text, format)
-    let now: Option<Vec<u8>> = try read_whole(s.path)
+    let now: Option<Vec<u8>> = try std.sys.Fs.read(s.path)
     let theirs = match now { .Some(b) => hash_of(b.view_of()), .None => "" }
     if theirs != "" && theirs != d.base && !over { if now is .Some(b) { start_clash(mut d, b.view_of()) } }
     else if made is .Some(b) {
@@ -170,7 +170,7 @@ pub fn watch_edit(mut s: State) needs { std.sys.Env, std.sys.Fs } {
         let kept: Option<()> = try keep_edits(s.path, d.e.text(), d.base)
         if kept.is_some() { d.kept = d.e.rev }
     }
-    let now: Option<std.bytes.Bytes> = try read_bounded(s.path, EDIT_LIMIT)
+    let now: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(s.path, EDIT_LIMIT)
     if now is .Some(b) {
         if !d.conflict && hash_of(b.view_of()) != d.base {
             if d.e.is_changed() { start_clash(mut d, b.view_of()) } else { take_disk(mut d, b.view_of()) }
