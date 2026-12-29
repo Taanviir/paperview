@@ -1,4 +1,5 @@
-// Renders icon.svg into icon.png (512px) and a multi-size icon.ico, and the app's own icons
+// Renders icon.svg into icon.png (512px) and a multi-size icon.ico, whose small sizes come from
+// icon-small.svg, with fewer lines on the page, and the app's own icons
 // for files (src/renderer/icons.js) into file-icons/*.ico, which File Explorer shows.
 // Run as an Electron main script; writes next to this file.
 const { app, BrowserWindow } = require('electron');
@@ -52,8 +53,9 @@ function ico(entries) {
 app.on('window-all-closed', () => {});  // each picture has one of its own
 app.whenReady().then(async () => {
   try {
-    const svg = fs.readFileSync(path.join(__dirname, 'icon.svg'), 'utf8');
-    const pngs = await renderAll(svg, [...ICO_SIZES, 512]);
+    const drawing = (name) => fs.readFileSync(path.join(__dirname, name), 'utf8');
+    const small = ICO_SIZES.filter((s) => s <= 24), large = ICO_SIZES.filter((s) => s > 24);
+    const pngs = [...await renderAll(drawing('icon-small.svg'), small), ...await renderAll(drawing('icon.svg'), [...large, 512])];
     fs.writeFileSync(path.join(__dirname, 'icon.ico'), ico(ICO_SIZES.map((size, i) => ({ size, png: pngs[i] }))));
     fs.writeFileSync(path.join(__dirname, 'icon.png'), pngs[pngs.length - 1]);
 

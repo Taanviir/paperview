@@ -52,7 +52,7 @@ electron-builder runs the new installer under Wine to get its uninstaller out; `
 
 `node build/installer-nsh.js "<another name>" <file> <package>` writes the installer's part for a copy under another name, to try installing, updating and removing beside your own Paperview.
 
-The icon is drawn in `build/icon.svg`. After changing it, run `pnpm exec electron build/make-icon.js` to regenerate `icon.png`, `icon.ico` and `file-icons/`, the icons File Explorer shows, which come from `src/renderer/icons.js`.
+The icon is drawn in `build/icon.svg`, and for its sizes up to 24 pixels in `build/icon-small.svg`. After changing them, run `pnpm exec electron build/make-icon.js` to regenerate `icon.png`, `icon.ico` and `file-icons/`, the icons File Explorer shows, which come from `src/renderer/icons.js`. Take back changes to the ones you didn't mean to change: they come out slightly differently on each system.
 
 pnpm uses a flat `node_modules` (`nodeLinker: hoisted` in `pnpm-workspace.yaml`), because electron-builder and the page's `<script>` tags expect one.
 
