@@ -62,7 +62,7 @@ function renderList() {
   const keep = same >= 0 && (focused.folder || !opened || current < 0);
   tree.focus = keep ? same : current >= 0 ? current : rows.length ? 0 : -1;
   list.dataset.empty = rows.length ? '' : 'What\'s in the folder you open is listed here.';
-  list.style.height = (rows.length || (list.dataset.empty ? 1 : 0)) * ROW + 'px';
+  list.style.height = (rows.length || (list.dataset.empty ? 3 : 0)) * ROW + 'px';
   if (tree.top !== null) $('side-list').scrollTop = tree.top;
   tree.top = null;
   // Only for a newly opened file: any other redraw leaves the list where the user put it.
