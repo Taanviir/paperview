@@ -59,6 +59,7 @@ Blood keeps finished work in `~/.cache/blood`, so the next build is quicker. Tha
 | `pkg/pdfpage`, `word`, `slides`, `sheet`, `textpage` | Read each type of file. |
 | `pkg/page`, `paint`, `font`, `layout`, `scancodec` | Pages, and how they turn into pixels. |
 | `pkg/pdfsave` | Writes PDFs, adds to them, and puts their pages in another order. |
+| `pkg/letters` | Text in the encodings from before Unicode. `python3 -I pkg/letters/gen/tables.py` makes its tables. |
 | `pkg/voice` | Read aloud. |
 | `pkg/winshell`, `media`, `webview` | What needs the system: dialogs, the clipboard, printing, running Git and WSL, starting again after a crash, video and music, and web pages. |
 | `build/` | The icon, the build and the installer. |
