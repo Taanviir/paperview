@@ -4,8 +4,6 @@ namespace paperview
 
 pub const SIDE_PAD: f32 = 8.0
 pub const SIDE_WIDE: f32 = 250.0
-/// The eye at the end of a folder's row.
-pub const EYE: f32 = 30.0
 
 pub fn row_h(s: State) -> f32 { snap(s, 28.0) }
 /// The line with the opened folder's name, over its files.
@@ -108,15 +106,15 @@ pub fn under(s: State, x: f32, y: f32) -> Under {
         if s.quick.is_some() || s.sheet != .None || (s.over is .Move(_)) { return .Nothing }
         let top = s.win_h - viewer_h(s)
         if y < top { return .Nothing }
-        let n = across(s)
+        let k = shelf_of(s, f)
         let cx = x - left - cards_left(s)
-        let cy = y - top + f.scroll - MARGIN
+        let cy = y - top + f.scroll
         if cx < 0.0 || cy < 0.0 { return .Cards }
         let col = (cx / (CARD_W + CARD_GAP)).to_u64()
-        let row = (cy / (CARD_H + CARD_GAP)).to_u64()
-        let i = row * n + col
-        let on = col < n && cx - col.to_f32() * (CARD_W + CARD_GAP) < CARD_W && cy - row.to_f32() * (CARD_H + CARD_GAP) < CARD_H
-        return if on && i < f.cards.len() { .Card { i: i } } else { .Cards }
+        let row = k.row_at(cy)
+        let (a, b) = k.cards(row)
+        let on = col < b - a && cx - col.to_f32() * (CARD_W + CARD_GAP) < CARD_W && cy > k.top(row) && cy < k.top(row) + k.high(row)
+        return if on { .Card { i: a + col } } else { .Cards }
     }
     .Nothing
 }
@@ -288,15 +286,15 @@ pub fn press_up(mut s: State, mut cmds: ui.Cmds<Msg>) {
             s.pick_from = p.path.clone()
             s.side_picked.clear()
             if i >= s.tree.rows.len() || s.tree.rows[i].path != p.path { return }
-            if p.is_dir && p.x > side_w(s) - EYE - 6.0 { on(mut s, .HideFolder { path: p.path.clone() }, mut cmds); return }
             if !p.is_dir { s.todo.push(.OpenPath { path: p.path.clone() }); return }
             if stuck_at(s, p.y - list_top(s)) == .Some(i) { show_row(mut s, i); return }
-            if repo_at(s, p.path) is .Some(g) { if g.files.len() > 0 && p.x > side_w(s) - EYE - 44.0 { s.todo.push(.Only { root: p.path.clone() }); return } }
+            if repo_at(s, p.path) is .Some(g) { if g.files.len() > 0 && p.x > side_w(s) - 50.0 { s.todo.push(.Only { root: p.path.clone() }); return } }
             // A second click opens again what the first one folded.
             if p.clicks < 2 || !s.tree.rows[i].open { s.todo.push(.Toggle { row: i }) }
             if p.clicks >= 2 { s.todo.push(.Browse { dir: p.path.clone() }) }
         }
-        .Pin { .. } => s.todo.push(.GoTo { dir: p.path.clone() })
+        // The one that's listed, or a second click, shows what's in it.
+        .Pin { .. } => s.todo.push(if p.clicks >= 2 || p.path == s.tree.root && !s.alone { Todo.Browse { dir: p.path.clone() } } else { .ListOf { dir: p.path.clone() } })
         .Card { i } => {
             s.side_focus = false
             on(mut s, .CardPick { index: i }, mut cmds)

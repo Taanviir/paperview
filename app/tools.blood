@@ -1,0 +1,113 @@
+/// The bar over the open file: what can be done with it, its page and zoom in the middle, and what's
+/// for every file at the end. In a narrow window words go first, then the page.
+namespace paperview
+
+priv const TOOLS_PAD: f32 = 10.0
+
+pub fn tools_h(s: State) -> f32 {
+    if s.passive || s.looking || presenting(s) || in_cinema(s) || s.sheet != .None || (s.over is .Setup(_)) || s.path == "" && s.folder.is_none() { return 0.0 }
+    snap(s, 40.0)
+}
+
+/// What fills the bar now: at its start, in its middle, and at its end.
+pub struct Tools { pub start: Vec<Part> = [], pub mid: Vec<Part> = [], pub end: Vec<Part> = [] }
+
+fn both(key: str, art: str, text: str, move msg: Msg) -> Part { .Both { key: key.clone(), art: art.clone(), text: text.clone(), msg: move msg, on: false } }
+
+/// Nothing to read or do with it here, so it's offered to the program that has more.
+priv fn only_shown(s: State) -> bool { s.table.is_some() || s.leaves.is_empty() && s.web.is_none() && s.pack.is_none() && s.playing.is_none() && s.edit.is_none() && s.password.is_none() }
+
+priv fn at_start(s: State) -> Vec<Part> {
+    let out: Vec<Part> = []
+    if s.folder is .Some(f) {
+        out.push(both("new", "newfolder", "New folder", .NewFolderAsk))
+        if f.dir != s.tree.root { out.push(both("here", "sidebar", "Open in the sidebar", .OpenHere { dir: f.dir.clone() })) }
+        if f.picked.len() > 0 { out.push(said("picked", "${f.picked.len()} selected", 96.0)) }
+        return out
+    }
+    if s.arrange is .Some(p) { return pages_parts(p, pane_w(s) - 130.0) }
+    if s.compare.is_some() { return out }
+    if s.alone && s.alone_from != "" && s.edit.is_none() { out.push(both("backto", "back", "Back to ${shorten(base_name(bare(s.alone_from)), 22)}", .BackTo)) }
+    if can_edit(s) && s.edit.is_none() && !gone_file(s) { out.push(both("edit", "edit", "Edit", .EditToggle)) }
+    if s.signable && s.edit.is_none() { out.push(.Both { key: "mark", art: "signature", text: if s.what == .Pages { "Sign" } else { "Mark up" }, msg: if s.what == .Pages { .Sign } else { .MarkUp }, on: marking(s) }) }
+    if readable(s) { out.push(.Both { key: "read", art: "aloud", text: "Read aloud", msg: if s.aloud.is_some() { .AloudStop } else { .ReadAloud }, on: s.aloud.is_some() }) }
+    if kind_of(s.path) == .Web && s.edit.is_none() { out.push(both("web", if s.web.is_some() { "code" } else { "web" }, if s.web.is_some() { "Show the code" } else { "Show the page" }, .Web { ask: .Code })) }
+    if only_shown(s) { out.push(both("usual", "external", "Open in its usual app", .OpenUsual { path: s.path.clone() })) }
+    out
+}
+
+fn in_middle(s: State) -> Vec<Part> {
+    let out: Vec<Part> = []
+    if s.folder.is_some() || s.arrange.is_some() || s.playing.is_some() || s.leaves.is_empty() && s.table.is_none() && s.edit.is_none() && s.web.is_none() { return out }
+    if s.web is .Some(w) { if w.now.failed.is_some() { return out } }
+    zoom_parts(s, mut out)
+    if (s.what == .Picture) && s.compare.is_none() { out.push(.Tool { key: "turn", art: "turn", msg: .Turn { right: true }, on: false }) }
+    out
+}
+
+priv fn at_end(s: State) -> Vec<Part> {
+    let out: Vec<Part> = []
+    if s.folder.is_none() && s.compare.is_none() {
+        if s.changed || s.turn != 0 { out.push(.Word { key: "save", text: "Save", msg: .Save, main: true }) }
+        if s.edit.is_some() { out.push(named("done", "Done", .EditToggle)) }
+        if s.arrange.is_some() { out.push(named("done", "Done", .Pages { act: .Shut })) }
+        if s.arrange.is_none() && s.edit.is_none() { out.push(.Tool { key: "beside", art: "beside", msg: .MenuBeside, on: false }) }
+    }
+    if findable(s) { out.push(.Tool { key: "find", art: "find", msg: if s.find.is_some() { .FindClose } else { .FindOpen }, on: s.find.is_some() }) }
+    out.push(.Tool { key: "dots", art: "dots", msg: .MenuMore, on: false })
+    out
+}
+
+/// Without its words, which its tooltip has instead.
+priv fn bare_part(p: Part) -> Part {
+    match p {
+        .Both { key, art, msg, on, .. } => .Tool { key: key.clone(), art: art.clone(), msg: msg.clone(), on: on }
+        _ => p.clone()
+    }
+}
+
+/// Where the middle starts: the middle of the bar, or as near as what's beside it allows.
+priv fn mid_left(t: Tools, w: f32) -> f32 {
+    let mid = parts_w(t.mid)
+    std.f32.max(std.f32.min((w - mid) / 2.0, w - parts_w(t.end) - mid), parts_w(t.start))
+}
+
+pub fn tools_of(s: State) -> Tools {
+    let t = if s.aside { aside_tools(s) } else { Tools { start: at_start(s), mid: in_middle(s), end: at_end(s) } }
+    let w = pane_w(s)
+    let k = t.start.len()
+    while k > 0 && !(parts_w(t.start) + parts_w(t.mid) + parts_w(t.end) + 8.0 <= w) { k -= 1; t.start[k] = bare_part(t.start[k]) }
+    while t.mid.len() > 3 && parts_w(t.start) + parts_w(t.mid) + parts_w(t.end) + 8.0 > w { let _ = t.mid.try_remove(0) }
+    if parts_w(t.start) + parts_w(t.mid) + parts_w(t.end) > w { t.mid.clear() }
+    while t.start.len() > 1 && parts_w(t.start) + parts_w(t.end) > w { let _ = t.start.try_pop() }
+    t
+}
+
+/// The field for a page's number.
+pub fn page_field() -> ui.Id { ui.key("win").child("root").child("body").child("pane").child("tools").child("mid").child("page") }
+
+pub fn tools_view(s: State, mut v: ui.View<Msg>, l: Look) {
+    let h = tools_h(s)
+    if h <= 0.0 { return }
+    let t = tools_of(s)
+    let w = pane_w(s)
+    v.stack("tools", ui.Box { h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(l.panel), clip_children: true }) }) { mut v =>
+        let line = ui.Box { w: .Hug, h: .Fixed { pt: h - 1.0 }, gap: PART_GAP, align: .Center }
+        v.row("start", ui.Box { pad: ui.Insets { left: TOOLS_PAD - DOCK_PAD }, ..line }) { mut v => for p in t.start { part(s, p, mut v, l) } }
+        v.row("mid", ui.Box { pad: ui.Insets { left: snap(s, mid_left(t, w) + DOCK_PAD) }, ..line }) { mut v => for p in t.mid { part(s, p, mut v, l) } }
+        v.row("end", ui.Box { pad: ui.Insets { left: snap(s, w - parts_w(t.end) + DOCK_PAD) }, ..line }) { mut v => for p in t.end { part(s, p, mut v, l) } }
+        v.col("under", ui.Box { h: .Fill, justify: .End }) { mut v => v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) }) }
+    }
+}
+
+/// What can be shown beside the open file, or compared with it.
+pub fn beside_menu(s: State) -> Vec<Entry> {
+    let m: Vec<Entry> = []
+    if s.pair { m.push(entry("swap", "Swap the two files", "", .Aside { act: std.Box.new(Msg.AsideSwap) })); m.push(entry("close", "Close the other file", "", .Aside { act: std.Box.new(Msg.AsideShut) })) }
+    let read = s.doc.pages.len() > 0 && s.edit.is_none()
+    m.push(entry("beside", "Open another file beside it", "", .BesideAsk))
+    if (read || s.table.is_some()) && s.edit.is_none() { m.push(entry("compare", "Compare with another file", "Ctrl+D", .CompareWith)) }
+    if has_past(s) { m.push(entry("date", "Compare with an earlier version", "", .History { ask: .Show })) }
+    if shows_changes(s) { m.push(entry("git", if s.diff.is_some() || s.compare.is_some() { "Show only the file" } else { "Compare with the last commit" }, "", .FlipDiff)) }
+    m
+}

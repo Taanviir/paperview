@@ -53,7 +53,21 @@ fn tip_of(key: str, name: str) -> str {
         "forget" => return "Delete the earlier versions"
         _ => {}
     }
-    if key == "read" { return "Read aloud (Ctrl+Shift+U)" }
+    match key {
+        "read" => return "Read aloud (Ctrl+Shift+U)"
+        "beside" => return "Another file beside this one, or compare"
+        "find" => return "Find (Ctrl+F)"
+        "turn" => return "Turn right (Ctrl+R)"
+        "edit" => return "Edit (Ctrl+E)"
+        "mark" => return "Sign, add text or a date"
+        "new" => return "New folder (Ctrl+Shift+N)"
+        "here" => return "Open in the sidebar (Ctrl+Shift+O)"
+        "web" => return "The page or its code (Ctrl+Shift+V)"
+        "usual" => return "Open in its usual app"
+        "swap" => return "Swap the two files"
+        "shut" => return "Close this file"
+        _ => {}
+    }
     match key { "pleft" => return "Turn left (Ctrl+Shift+R)", "pright" => return "Turn right (Ctrl+R)", "pbin" => return "Delete pages (Delete)", "pundo" => return "Undo (Ctrl+Z)", "predo" => return "Redo (Ctrl+Y)", _ => {} }
     match name {
         "dots" => "More"
@@ -167,11 +181,7 @@ priv fn file_row(s: State, mut v: ui.View<Msg>, i: u64, r: Row, target: str, id:
             v.space()
             v.text("letter", f.letter, text_of_size(mut v, 12.0, tint))
         }
-        if count > 0 || r.is_dir && v.hover_within(id) { v.space() }
-        if count > 0 { v.text("count", "$count", text_of_size(mut v, 12.0, l.edited)) }
-        if r.is_dir && v.hover_within(id) {
-            icon(mut v, "eye", 16.0, l.art, .Tools, tool_at(if r.hidden { "eye" } else { "hidden" }))
-        }
+        if count > 0 { v.space(); v.text("count", "$count", text_of_size(mut v, 12.0, l.edited)) }
     }
 }
 
@@ -504,7 +514,7 @@ priv fn web_page(s: State, w: Web, mut v: ui.View<Msg>, l: Look) {
 }
 
 priv fn folder_view(s: State, f: Folder, mut v: ui.View<Msg>, l: Look) {
-    let n = across(s)
+    let k = shelf_of(s, f)
     let (first, end) = card_rows(s, f)
     v.stack("folder", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(l.bg), clip_children: true }) }) { mut v =>
         if f.cards.is_empty() {
@@ -512,11 +522,11 @@ priv fn folder_view(s: State, f: Folder, mut v: ui.View<Msg>, l: Look) {
             return
         }
         let left = cards_left(s)
-        let at = ui.ListAt { first: first, end: end, anchor: first, top: snap(s, MARGIN + first.to_f32() * (CARD_H + CARD_GAP) - f.scroll), sticky: .None, count: (f.cards.len() + n - 1) / n }
+        let at = ui.ListAt { first: first, end: end, anchor: first, top: snap(s, k.top(first) - f.scroll), sticky: .None, count: k.rows() }
         v.list("rows", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }, at) { mut v =>
             for r in first..end {
-                v.row_ix(r, ui.Box { w: .Fill, h: .Fixed { pt: CARD_H + CARD_GAP }, gap: CARD_GAP, pad: ui.Insets { left: left } }) { mut v =>
-                    for i in r * n..std.num.min((r + 1) * n, f.cards.len()) { card(s, f, i, mut v, l) }
+                v.row_ix(r, ui.Box { w: .Fill, h: .Fixed { pt: k.high(r) + CARD_GAP }, gap: CARD_GAP, pad: ui.Insets { left: left } }) { mut v =>
+                    for i in k.cards(r).0..k.cards(r).1 { card(s, f, i, mut v, l) }
                 }
             }
         }
@@ -545,10 +555,17 @@ priv fn card(s: State, f: Folder, i: u64, mut v: ui.View<Msg>, l: Look) {
         opacity: if s.cut.contains(c.path) { 0.45 } else if c.hidden { 0.6 } else { 1.0 }
         clip_children: true
     }
-    act_on(mut v, "", .Some(i), c.name, .One { on: picked || on }, true, ui.Box { w: .Fixed { pt: CARD_W }, h: .Fixed { pt: CARD_H } }, st, .CardPick { index: i }, true, { move e => pressed(s, e) }) { mut v =>
+    act_on(mut v, "", .Some(i), c.name, .One { on: picked || on }, true, ui.Box { w: .Fixed { pt: CARD_W }, h: .Fixed { pt: if c.is_dir { DIR_H } else { CARD_H } } }, st, .CardPick { index: i }, true, { move e => pressed(s, e) }) { mut v =>
+        if c.is_dir {
+            v.row("dir", ui.Box { h: .Fill, align: .Center, gap: 9.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                icon(mut v, "g", SMALL, l.art, .Small, 0)
+                v.text("n", shorten(c.name, 20), text_of_size(mut v, 13.0, if picked { l.sel_fg } else { l.text }))
+            }
+            return
+        }
         let plain = c.image.is_none()
         v.row("top", ui.Box { h: .Fixed { pt: CARD_H - 34.0 }, align: .Center, justify: .Center  }) { mut v =>
-            if !plain { v.image("t", ui.Size { w: c.w, h: c.h }, c.image) } else { icon(mut v, "g", 48.0, l.art, .Large, if c.is_dir { 0 } else { file_art(c.path) }) }
+            if !plain { v.image("t", ui.Size { w: c.w, h: c.h }, c.image) } else { icon(mut v, "g", 48.0, l.art, .Large, file_art(c.path)) }
         }
         v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) })
         v.row("name", ui.Box { h: .Fixed { pt: 33.0 }, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => v.text("n", shorten(c.name, 24), text_of_size(mut v, 13.0, if picked { l.sel_fg } else { l.text })) }
@@ -580,7 +597,7 @@ priv fn two_viewers(s: State, c: Compare, mut v: ui.View<Msg>, l: Look) {
 }
 
 /// By what they're for. A name with no keys starts a group.
-priv const KEYS: [(str, str); 52] = [
+priv const KEYS: [(str, str); 49] = [
     ("", "Finding"),
     ("Ctrl+O", "Search files and folders, and inside files"),
     ("Ctrl+F", "Find in the file, and replace while editing"),
@@ -588,7 +605,6 @@ priv const KEYS: [(str, str); 52] = [
     ("", "Getting around"),
     ("Alt+↑ Alt+↓", "Previous and next file"),
     ("Alt+← Alt+→", "Back and forward"),
-    ("Ctrl+Tab", "The last two files, in turn"),
     ("Alt+↑", "Up a folder, while browsing one"),
     ("Ctrl+G", "Browse the folder, or back to the file"),
     ("Ctrl+Shift+O", "Open the folder you're browsing in the sidebar"),
@@ -628,8 +644,6 @@ priv const KEYS: [(str, str); 52] = [
     ("Ctrl+X, Ctrl+V", "Cut, then paste in another folder"),
     ("Ctrl+M", "Move to a folder picked by name"),
     ("F2", "Rename"),
-    ("Ctrl+H, Ctrl+Shift+H", "Hide a folder, or every folder with its name"),
-    ("Ctrl+Alt+H", "Show hidden folders"),
     ("Ctrl+click", "Select more than one"),
     ("Ctrl+,", "Settings"),
     ("Esc", "Close what's open on top")
@@ -1227,7 +1241,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.press is .Some(p) { if p.dragging { drag_view(s, p, mut v, l) } }
         // In the list's margin, clear of its rows.
         if side_room(s) > 0.0 && !presenting(s) && !in_cinema(s) { thumb(mut v, .Side, side_w(s) - 1.0, list_top(s), list_h(s), s.tree.rows.len().to_f32() * row_h(s), s.side_scroll, l) }
-        if info_shown(s) && info_room(s) == 0.0 && !in_cinema(s) { v.row("details", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: s.win_w - info_w(s), top: bar_h(s) } }) { mut v => info_panel(s, mut v, l) } }
+        if info_shown(s) && info_room(s) == 0.0 && !in_cinema(s) { v.row("details", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: side_room(s) + pane_w(s) - info_w(s), top: bar_h(s) + tools_h(s) } }) { mut v => info_panel(s, mut v, l) } }
         dock_view(s, mut v, l)
         if s.tool is .Sign(p) { signature_pad(s, p, mut v, l) }
         if s.sheet is .Settings { .. } { settings_view(s, mut v, l) }
@@ -1253,7 +1267,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 }
 
 /// What fills the window beside the list and under the bars.
-priv fn content(s: State, mut v: ui.View<Msg>, l: Look) {
+fn content(s: State, mut v: ui.View<Msg>, l: Look) {
     if s.sheet is .Keys { .. } { keys_view(s, mut v, l) } else if s.folder is .Some(f) { folder_view(s, f, mut v, l) } else if s.arrange is .Some(p) && !presenting(s) { pages_view(s, p, mut v, l) } else if s.edit is .Some(d) { v.row("two", ui.Box { h: .Fill }) { mut v => v.col("text", ui.Box { w: .Fixed { pt: viewer_w(s) }, h: .Fill }) { mut v => editor(s, d, mut v, l) }; if s.preview.len() > 0 { v.col("look", ui.Box { h: .Fill }) { mut v => viewer(s.preview[0], mut v, l) } } else if web_beside(s) { v.rect("line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.line) }) }); v.rect("hole", ui.Box { h: .Fill, style: v.style(ui.Style { vibrancy: true }) }) } } } else if s.web is .Some(w) { web_page(s, w, mut v, l) } else if s.playing is .Some(p) { player(s, p, mut v, l) } else if s.table is .Some(t) { table(s, t, mut v, l) } else if s.pack is .Some(p) { pack_view(s, p, mut v, l) } else if s.compare is .Some(c) { two_viewers(s, c, mut v, l) } else { viewer(s, mut v, l) }
 }
 
@@ -1296,13 +1310,9 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'b' }, ctrl, .Sidebar)
     v.key(.Char { ch: 'o' }, ctrl, .PanelOpen)
     if s.folder is .Some(f) { v.key(.Char { ch: 'o' }, both, .OpenHere { dir: f.dir.clone() }) }
-    v.key(.Char { ch: 'f' }, both, .QuickOpen)
     v.key(.Char { ch: 's' }, both, .Export)
     v.key(.Char { ch: 'n' }, both, .NewFolderAsk)
     v.key(.Char { ch: 'g' }, both, .GoPageAsk)
-    v.key(.Char { ch: 'h' }, ctrl, .HideOn { name: false })
-    v.key(.Char { ch: 'h' }, both, .HideOn { name: true })
-    v.key(.Char { ch: 'h' }, ui.Mods { cmd: true, opt: true }, .HideShown)
     v.key(.Char { ch: 'i' }, ctrl, .Info)
     v.key(.Char { ch: ',' }, ctrl, .Settings)
     v.key(.F { n: 10 }, ui.Mods { shift: true }, .MenuKey)
@@ -1327,7 +1337,6 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.F { n: 11 }, ui.Mods {}, .FullScreen)
         v.key(.Char { ch: 'z' }, ui.Mods { opt: true }, .WrapCode)
     }
-    v.key(.Tab, ctrl, .LastFile)
     v.key(.Left, ui.Mods { opt: true }, .Back)
     v.key(.Right, ui.Mods { opt: true }, .Forward)
     for (n, plain, shifted) in [(1u8, Msg.Keys, Msg.Keys), (3u8, Msg.FindStep { forward: true }, Msg.FindStep { forward: false }), (5u8, Msg.Refresh, Msg.Present), (7u8, Msg.CompareStep { forward: true }, Msg.CompareStep { forward: false })] {
@@ -1410,21 +1419,27 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
 }
 
 priv fn window(s: State, mut v: ui.View<Msg>, l: Look) {
-    v.col("root", ui.Box { style: v.style(ui.Style { bg: if s.web.is_some() { .None } else { .Some(l.bg) } }), h: .Fill }) { mut v =>
+    v.col("root", ui.Box { style: v.style(ui.Style { bg: if s.web.is_some() || s.pair && s.beside[0].web.is_some() { .None } else { .Some(l.bg) } }), h: .Fill }) { mut v =>
         if s.looking { glance_keys(s, mut v); glance_bar(s, mut v, l); v.row("body", ui.Box { h: .Fill }) { mut v => v.col("main", ui.Box { h: .Fill }) { mut v => content(s, mut v, l) } }; return }
         if is_modal(s) { top_keys(s, mut v) } else { app_keys(s, mut v) }
         let whole = presenting(s) || in_cinema(s)
         if !whole { bar(s, mut v, l) }
         v.row("body", ui.Box { h: .Fill }) { mut v =>
             if side_room(s) > 0.0 && !whole { sidebar(s, mut v, l) }
-            v.col("main", ui.Box { h: .Fill }) { mut v =>
-                if in_cinema(s) { if s.playing is .Some(p) { player(s, p, mut v, l); return } }
-                if presenting(s) { viewer(s, mut v, Look { bg: ui.Color.from_rgb(0x101012, 1.0), ..l }); return }
-                if s.edit is .Some(d) { if d.conflict { conflict_bar(s, d, mut v, l) } }
-                if short_bar(s) > 0.0 { v.row("short", ui.Box { h: .Fixed { pt: short_bar(s) }, align: .Center, style: v.style(ui.Style { bg: .Some(l.sel_bg), pad: ui.Insets.xy(12.0, 0.0), clip_children: true }) }) { mut v => v.text("say", s.short, text_of_size(mut v, 13.0, l.sel_fg)) } }
-                content(s, mut v, l)
+            v.col("pane", ui.Box { h: .Fill }) { mut v =>
+                tools_view(s, mut v, l)
+                v.row("under", ui.Box { h: .Fill }) { mut v =>
+                    v.col("main", ui.Box { h: .Fill }) { mut v =>
+                        if in_cinema(s) { if s.playing is .Some(p) { player(s, p, mut v, l); return } }
+                        if presenting(s) { viewer(s, mut v, Look { bg: ui.Color.from_rgb(0x101012, 1.0), ..l }); return }
+                        if s.edit is .Some(d) { if d.conflict { conflict_bar(s, d, mut v, l) } }
+                        if short_bar(s) > 0.0 { v.row("short", ui.Box { h: .Fixed { pt: short_bar(s) }, align: .Center, style: v.style(ui.Style { bg: .Some(l.sel_bg), pad: ui.Insets.xy(12.0, 0.0), clip_children: true }) }) { mut v => v.text("say", s.short, text_of_size(mut v, 13.0, l.sel_fg)) } }
+                        content(s, mut v, l)
+                    }
+                    if info_room(s) > 0.0 { info_panel(s, mut v, l) }
+                }
             }
-            if info_room(s) > 0.0 { info_panel(s, mut v, l) }
+            aside_view(s, mut v, l)
         }
     }
 }

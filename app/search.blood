@@ -25,9 +25,9 @@ pub fn found_rows(s: State, q: Quick) -> Vec<Listed> {
         for i in 0..std.num.min(q.places.len(), 4) { if base_name(q.places[i].path).lower().starts_with(query) { out.push(.Place { i: i }) } else { places.push(.Place { i: i }) } }
         for i in 0..std.num.min(q.shown.len(), 9) { out.push(.File { i: i }) }
         for p in places { out.push(p) }
-        if letters_in(query) >= 2 && s.tree.root != "" { out.push(.Inside) }
+        if letters_in(query) >= 2 && !q.beside && s.tree.root != "" { out.push(.Inside) }
     }
-    if findable(s) { out.push(.Here) }
+    if findable(s) && !q.beside { out.push(.Here) }
     out
 }
 
@@ -49,7 +49,7 @@ pub fn search_box(s: State, q: Quick) -> (f32, f32, f32, f32) {
     let w = std.f32.min(SEARCH_WIDE, s.win_w - 24.0)
     let rows = found_rows(s, q)
     let n = (match q.inside { .Some(d) => std.num.min(d.hits.len(), SEARCH_HITS), .None => std.num.min(rows.len(), SEARCH_HITS + 3) }) + (if says(s, q, rows) != "" { 1 } else { 0 })
-    let foot = if (q.without == "" || q.pdfs) && q.inside.is_none() { 38.0f32 } else { 0.0f32 }
+    let foot = if (q.without == "" && !q.beside || q.pdfs) && q.inside.is_none() { 38.0f32 } else { 0.0f32 }
     (snap(s, (s.win_w - w) / 2.0), snap(s, 6.0), snap(s, w), 2.0 * SEARCH_PAD + 38.0 + (if n > 0 { 6.0 } else { 0.0 }) + n.to_f32() * SEARCH_ROW + foot)
 }
 
@@ -62,7 +62,7 @@ pub fn search_view(s: State, q: Quick, mut v: ui.View<Msg>, l: Look) {
         let st = v.style(ui.Style { bg: .Some(l.pop), radius: 14.0, pad: ui.Insets.xy(SEARCH_PAD, SEARCH_PAD), border: .Some(l.line), border_w: 1.0, shadow_blur: 30.0, shadow_dy: 8.0, shadow_alpha: 0.2, clip_children: true })
         v.col("box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: st }) { mut v =>
             let plain = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(l.text), pad: ui.Insets.xy(10.0, 8.0) })
-            type_box(s, .Quick, "q", if q.pdfs { "Add the pages of" } else if q.without != "" { "Compare with" } else { "Search files and folders, or type a path" }, q.query, .Fill, 38.0, plain, mut v)
+            type_box(s, .Quick, "q", if q.beside { "Open beside this file" } else if q.pdfs { "Add the pages of" } else if q.without != "" { "Compare with" } else { "Search files and folders, or type a path" }, q.query, .Fill, 38.0, plain, mut v)
             let say = says(s, q, rows)
             if !rows.is_empty() || say != "" || q.inside.is_some() { v.spacer("under", .Fill, .Fixed { pt: 6.0 }) }
             if say != "" { v.row("say", ui.Box { h: .Fixed { pt: SEARCH_ROW }, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => v.text("t", say, text_of_size(mut v, 13.0, l.muted)) } }
@@ -72,7 +72,7 @@ pub fn search_view(s: State, q: Quick, mut v: ui.View<Msg>, l: Look) {
             } else {
                 let from = first_row(q.on, SEARCH_HITS + 3)
                 for i in from..std.num.min(from + SEARCH_HITS + 3, rows.len()) { found_row(s, q, rows[i], i, mut v, l) }
-                if q.without == "" || q.pdfs {
+                if q.without == "" && !q.beside || q.pdfs {
                     v.row("foot", ui.Box { h: .Fixed { pt: 38.0 }, align: .End, justify: .End, gap: 2.0 }) { mut v =>
                         for (key, text, folder) in [("files", "Browse files", false), ("folders", "Browse folders", true)] {
                             if folder && q.pdfs { continue }

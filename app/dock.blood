@@ -4,8 +4,8 @@ namespace paperview
 
 pub const DOCK_H: f32 = 44.0
 priv const DOCK_UP: f32 = 14.0
-priv const DOCK_PAD: f32 = 6.0
-priv const PART_GAP: f32 = 2.0
+const DOCK_PAD: f32 = 6.0
+const PART_GAP: f32 = 2.0
 priv const PART_H: f32 = 32.0
 /// What a page keeps clear of the toolbar when it's seen whole.
 pub const DOCK_ROOM: f32 = 58.0
@@ -23,8 +23,8 @@ pub enum Part {
 }
 
 priv fn button(key: str, art: str, move msg: Msg) -> Part { .Tool { key: key.clone(), art: art.clone(), msg: move msg, on: false } }
-priv fn named(key: str, text: str, move msg: Msg) -> Part { .Word { key: key.clone(), text: text.clone(), msg: move msg, main: false } }
-priv fn said(key: str, text: str, w: f32) -> Part { .Say { key: key.clone(), text: text.clone(), w: w } }
+fn named(key: str, text: str, move msg: Msg) -> Part { .Word { key: key.clone(), text: text.clone(), msg: move msg, main: false } }
+fn said(key: str, text: str, w: f32) -> Part { .Say { key: key.clone(), text: text.clone(), w: w } }
 
 fn wide_of_word(text: str) -> f32 { wide_as(text) + 22.0 }
 
@@ -51,17 +51,16 @@ fn parts_w(all: Vec<Part>) -> f32 {
 /// The room the page has beside the list.
 priv fn room_beside(s: State) -> (f32, f32) {
     if in_cinema(s) { return (0.0, s.win_w) }
-    (side_room(s), s.win_w - side_room(s) - info_room(s))
+    (side_room(s), pane_w(s) - info_room(s))
 }
 
-priv fn zoom_parts(s: State, mut out: Vec<Part>) {
+fn zoom_parts(s: State, mut out: Vec<Part>) {
     if s.leaves.len() > 1 && s.what != .Text && s.edit.is_none() && s.compare.is_none() {
         let n = "${s.leaves.len()}"
         if s.paging is .Some(t) {
             out.push(.Field { key: "page", hint: "Page", text: t.clone(), w: 60.0, what: .Page })
-            out.push(said("of", "of $n", wide_of_word("of $n")))
-        } else { out.push(named("page", "${middle_page(s) + 1} of $n", .GoPageAsk)) }
-        out.push(.Split)
+            out.push(said("of", "/ $n", wide_of_word("/ $n")))
+        } else { out.push(.Word { key: "page", text: "${middle_page(s) + 1} / $n", msg: .GoPageAsk, main: false }) }
     }
     out.push(button("out", "less", .ZoomOut))
     out.push(.Word { key: "fit", text: percent(s), msg: .FitToggle, main: false })
@@ -115,7 +114,6 @@ priv fn aloud_parts(s: State, a: Aloud, room: f32) -> Vec<Part> {
     if a.phase is .Getting { part } { return [said("got", "Downloading the voice, ${(part * 100.0).to_u64()}%", 210.0), named("no", "Cancel", .AloudStop)] }
     let out: Vec<Part> = [button("back", "previous", .AloudStep { forward: false }), button("pause", if a.phase == .Paused { "play" } else { "pause" }, .AloudPause), button("on", "next", .AloudStep { forward: true }), .Split,
         button("slower", "less", .AloudSpeed { up: false }), said("speed", times(a.speed), 42.0), button("faster", "more", .AloudSpeed { up: true }), .Split, named("voice", voice_label(a.voice), .AloudVoice), button("close", "close", .AloudStop)]
-    if room > 760.0 { out.push(.Split); zoom_parts(s, mut out) }
     out
 }
 
@@ -138,7 +136,7 @@ priv fn player_parts(s: State, p: Playing, room: f32) -> Vec<Part> {
 }
 
 /// The room for what's said stays the same, so the buttons do too.
-priv fn pages_parts(p: Pages, room: f32) -> Vec<Part> {
+fn pages_parts(p: Pages, room: f32) -> Vec<Part> {
     let out: Vec<Part> = []
     if room > 580.0 || p.now.picked.is_empty() && room > 400.0 { out.push(said("says", p.says(), std.f32.max(wide_of_word(p.says()), 150.0))) }
     if p.now.picked.len() > 0 {
@@ -154,7 +152,6 @@ priv fn pages_parts(p: Pages, room: f32) -> Vec<Part> {
         out.push(.Split)
     }
     out.push(named("add", "Add PDF", .Pages { act: .Add }))
-    out.push(button("close", "close", .Pages { act: .Shut }))
     out
 }
 
@@ -179,7 +176,7 @@ pub fn dock_parts(s: State) -> Vec<Part> {
         return player_parts(s, p, room)
     }
     if s.picked is .Some(k) { if k < s.stamps.len() { return stamp_parts(s, s.stamps[k], room) } }
-    if s.arrange is .Some(p) { return pages_parts(p, room) }
+    if s.arrange.is_some() { return [] }
     if s.aloud is .Some(a) { return aloud_parts(s, a, room) }
     if marking(s) { return markup_parts(s, room) }
     let out: Vec<Part> = []
@@ -203,17 +200,7 @@ pub fn dock_parts(s: State) -> Vec<Part> {
         out.push(button("close", "close", .CompareEnd))
         return out
     }
-    if s.leaves.is_empty() && s.table.is_none() && s.edit.is_none() && s.web.is_none() { return out }
-    if s.web is .Some(w) { if w.now.failed.is_some() { return out } }
-    // The details lie over its corner.
-    if info_shown(s) && info_room(s) == 0.0 && s.paging.is_none() { return out }
-    zoom_parts(s, mut out)
     out
-}
-
-/// With nothing but the page and the zoom to say, it's small and in the corner.
-pub fn cornered(s: State) -> bool {
-    !(s.looking || presenting(s) || s.sheet != .None || s.folder.is_some() || s.over is .Setup(_) || s.link.is_some() || s.playing.is_some() || s.picked.is_some() || s.arrange.is_some() || s.aloud.is_some() || marking(s) || s.compare.is_some() || s.paging.is_some())
 }
 
 /// Left, top, width and height, or a width of nothing.
@@ -221,11 +208,6 @@ pub fn dock_box(s: State) -> (f32, f32, f32, f32) {
     let all = dock_parts(s)
     if all.is_empty() { return (0.0, 0.0, 0.0, 0.0) }
     let (left, room) = room_beside(s)
-    if cornered(s) {
-        let w = corner_w(all)
-        let inset = if s.table.is_some() { 6.0 } else { 23.0 }
-        return (snap(s, left + room - w - inset), snap(s, if s.table.is_some() { s.win_h - tabs_h(s) + 1.0 } else { s.win_h - CORNER_H - 17.0 }), snap(s, w), if s.table.is_some() { tabs_h(s) - 1.0 } else { CORNER_H })
-    }
     let w = std.f32.min(parts_w(all), room - 12.0)
     (snap(s, left + (room - w) / 2.0), snap(s, s.win_h - DOCK_H - DOCK_UP - (if s.table.is_some() { tabs_h(s) } else { 0.0 })), snap(s, w), DOCK_H)
 }
@@ -236,35 +218,9 @@ fn pop_style(mut v: ui.View<Msg>, l: Look, pad: ui.Insets) -> ui.StyleId {
     v.style(ui.Style { bg: .Some(l.pop), radius: 12.0, pad: pad, border: .Some(l.line), border_w: 1.0, shadow_blur: 18.0, shadow_dy: 4.0, shadow_alpha: 0.14, clip_children: true })
 }
 
-priv const CORNER_H: f32 = 32.0
-
-priv fn corner_part(p: Part) -> f32 { match p { .Tool { .. } => 28.0, .Word { key, .. } => if key == "fit" { 46.0 } else { part_w(p) - 6.0 }, .Split => 0.0, _ => part_w(p) } }
-
-priv fn corner_w(all: Vec<Part>) -> f32 { let w: f32 = 6.0; for p in all { w += corner_part(p) }; w }
-
-priv fn corner_view(s: State, all: Vec<Part>, mut v: ui.View<Msg>, l: Look) {
-    let (x, y, w, h) = dock_box(s)
-    // A web page leaves out a shape with corners of 12 for what floats over it.
-    let st = if s.table.is_some() { ui.Style { bg: .Some(l.panel), pad: ui.Insets.xy(3.0, 0.0), clip_children: true } } else { ui.Style { bg: .Some(l.pop), radius: if s.web.is_some() { 12.0 } else { 8.0 }, border: .Some(l.line), border_w: 1.0, pad: ui.Insets.xy(3.0, 0.0), clip_children: true } }
-    v.row("dock", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y } }) { mut v =>
-        v.row("box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, align: .Center, style: v.style(st) }) { mut v =>
-            for p in all {
-                let cell = ui.Box { w: .Fixed { pt: corner_part(p) }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center }
-                match p {
-                    .Tool { key, art, msg, .. } => act(mut v, key, .None, if key == "in" { "Zoom in" } else { "Zoom out" }, .Plain, false, cell, ui.Style { radius: 6.0, hover_bg: .Some(l.hover), pressed_bg: .Some(l.active) }, msg.clone()) { mut v => faint(mut v, "i", 13.0, art, l) }
-                    .Word { key, text, msg, .. } => act(mut v, key, .None, if key == "fit" { "Zoom $text" } else { "Page $text" }, .Plain, false, cell, ui.Style { radius: 6.0, hover_bg: .Some(l.hover), pressed_bg: .Some(l.active) }, msg.clone()) { mut v => v.text("w", text, text_of_size(mut v, 12.5, l.muted)) }
-                    _ => {}
-                }
-            }
-        }
-        v.on_input { move e => match e.kind { .Down { .. } | .Wheel { .. } => .Take, _ => .Pass } }
-    }
-}
-
 pub fn dock_view(s: State, mut v: ui.View<Msg>, l: Look) {
     let all = dock_parts(s)
     if all.is_empty() { return }
-    if cornered(s) { corner_view(s, all, mut v, l); return }
     let (x, y, w, h) = dock_box(s)
     v.row("dock", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y } }) { mut v =>
         v.row("box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, gap: PART_GAP, align: .Center, style: pop_style(mut v, l, ui.Insets.xy(DOCK_PAD, 0.0)) }) { mut v => for p in all { part(s, p, mut v, l) } }
@@ -277,7 +233,7 @@ pub fn find_box(s: State) -> (f32, f32, f32, f32) {
     if s.find.is_none() || presenting(s) || s.folder.is_some() || s.sheet != .None { return (0.0, 0.0, 0.0, 0.0) }
     let (left, room) = room_beside(s)
     let w = std.f32.min(find_field_w(s) + 74.0 + 3.0 * 33.0 + 5.0 * PART_GAP + 2.0 * DOCK_PAD, room - 12.0)
-    (snap(s, left + room - w - 18.0), snap(s, bar_h(s) + web_bars(s) + edit_bars(s) + 10.0), snap(s, w), if s.edit.is_some() { 2.0 * DOCK_H - 6.0 } else { DOCK_H })
+    (snap(s, left + room - w - 18.0), snap(s, bar_h(s) + tools_h(s) + web_bars(s) + edit_bars(s) + 10.0), snap(s, w), if s.edit.is_some() { 2.0 * DOCK_H - 6.0 } else { DOCK_H })
 }
 
 priv fn find_field_w(s: State) -> f32 { std.f32.clamp(room_beside(s).1 - 260.0, 90.0, 230.0) }
@@ -311,7 +267,7 @@ priv fn find_count(s: State, f: Find) -> str {
     if f.hits.is_empty() { if reading { "Searching" } else { "Not found" } } else { "${f.now + 1} of ${f.hits.len()}${if reading { "+" } else { "" }}" }
 }
 
-priv fn part(s: State, p: Part, mut v: ui.View<Msg>, l: Look) {
+fn part(s: State, p: Part, mut v: ui.View<Msg>, l: Look) {
     let blue = ui.Color.from_rgb(0x2b5fd9, 1.0)
     match p {
         .Tool { key, art, msg, on } => tool_on(mut v, key, art, on, l, msg.clone())

@@ -34,6 +34,9 @@ priv fn menu_w(m: Menu) -> f32 {
 }
 
 /// Opens a menu by a point, moved so all of it is in the window.
+/// How wide a menu of these is.
+pub fn menu_wide(entries: Vec<Entry>) -> f32 { menu_w(Menu { entries: [e.clone() for e in entries], x: 0.0, y: 0.0, row: 28.0, gap: 9.0, hair: 1.0 }) }
+
 pub fn show_menu(mut s: State, move entries: Vec<Entry>, x: f32, y: f32) {
     while entries.len() > 0 && entries[entries.len() - 1].msg.is_none() { let _ = entries.try_pop() }
     if entries.is_empty() { return }
@@ -60,49 +63,27 @@ pub fn menu_step(mut s: State, down: bool) {
     }
 }
 
-/// Everything for what's open, behind the ... button.
+/// What's behind the ... button: less than all of it, as the bar beside it has the rest.
 pub fn more_menu(s: State) -> Vec<Entry> {
     let m: Vec<Entry> = []
     let read = s.doc.pages.len() > 0 && s.edit.is_none()
-    if s.folder is .Some(f) {
-        m.push(entry("newfolder", "New folder", "Ctrl+Shift+N", .NewFolderAsk))
+    if s.folder.is_some() {
+        m.push(entry(if s.tree.rules.show { "hidden" } else { "eye" }, if s.tree.rules.show { "Leave out hidden folders" } else { "Show hidden folders" }, "", .HideShown))
         line(mut m)
-    } else if s.arrange.is_none() {
-        if findable(s) { m.push(entry("search", "Find", "Ctrl+F", .FindOpen)) }
-        if readable(s) { m.push(entry("aloud", "Read aloud", "Ctrl+Shift+U", .ReadAloud)) }
-        if kind_of(s.path) == .Web && s.edit.is_none() {
-            m.push(entry("code", if s.web.is_some() { "Show the code" } else { "Show the page" }, "Ctrl+Shift+V", .Web { ask: .Code }))
-            m.push(entry("external", "Open in browser", "", .OpenBrowser))
+    } else if s.arrange.is_none() && s.path != "" {
+        let printed = (read || s.table.is_some() || s.web.is_some()) && s.edit.is_none()
+        if printed { m.push(entry("print", "Print", "Ctrl+P", .Print)) }
+        if kind_of(s.path) == .Pdf && read {
+            m.push(entry("turn", "Turn right", "Ctrl+R", .Turn { right: true }))
+            if s.compare.is_none() { m.push(entry("pages", "Edit pages", "", .PagesOpen)) }
         }
-        if s.code && s.edit.is_none() { m.push(entry("turn", if s.wrap_code { "Keep long lines whole" } else { "Wrap long lines" }, "Alt+Z", .WrapCode)) }
-        if read {
-            m.push(entry("present", "Present", "Shift+F5", .Present))
-        }
-        if (read || s.table.is_some() || s.web.is_some()) && s.edit.is_none() {
-            m.push(entry("export", "Export PDF", "Ctrl+Shift+S", .Export))
-            m.push(entry("print", "Print", "Ctrl+P", .Print))
-        }
-        if (s.what == .Picture) || kind_of(s.path) == .Pdf && read { m.push(entry("turn", "Turn", "Ctrl+R", .Turn { right: true })) }
-        if kind_of(s.path) == .Pdf && read && s.compare.is_none() { m.push(entry("cards", "Edit pages", "", .PagesOpen)) }
-        if s.turn != 0 { m.push(entry("save", "Save turned copy", "Ctrl+S", .Save)) }
-        if s.path != "" { m.push(entry("info", "Details", "Ctrl+I", .Info)) }
-        if (read || s.table.is_some()) && s.edit.is_none() { m.push(entry("compare", "Compare with", "Ctrl+D", .CompareWith)) }
-        if has_past(s) { m.push(entry("date", "Earlier versions", "", .History { ask: .Show })) }
+        if read && (s.what == .Slides || s.what == .Pages && s.leaves.len() > 1 && s.leaves[0].w > s.leaves[0].h) { m.push(entry("present", "Present", "Shift+F5", .Present)) }
+        if printed { m.push(entry("export", "Export PDF", "Ctrl+Shift+S", .Export)) }
+        if (s.what == .Picture) { m.push(entry("image", "Copy image", "Ctrl+C", .CopyImage { path: s.path.clone() })) }
+        m.push(entry("info", "Details", "Ctrl+I", .Info))
         line(mut m)
-        if s.signable {
-            m.push(entry("signature", "Add signature", "", .Sign))
-            m.push(entry("type", "Add text", "", .AddText { date: false }))
-            m.push(entry("date", "Add today's date", "", .AddText { date: true }))
-            if s.what != .Picture && s.what != .Word && s.what != .Slides {
-                m.push(entry("note", "Add note", "", .AddNote))
-                m.push(entry("highlight", "Highlight", "", .Pen))
-            }
-            line(mut m)
-        }
     }
-    m.push(entry("folder", "Open", "Ctrl+O", .PanelOpen))
     m.push(entry("settings", "Settings", "Ctrl+,", .Settings))
-    m.push(entry("keys", "Keyboard shortcuts", "F1", .Keys))
     m
 }
 
@@ -113,7 +94,7 @@ pub fn side_menu(s: State) -> Vec<Entry> {
     m.push(if s.tree.rules.newest { entry("sort", "Sort by name", "", .Newest) } else { entry("sort", "Sort by newest", "", .Newest) })
     m.push(entry("turn", "Refresh", "F5", .Refresh))
     line(mut m)
-    m.push(entry(if s.tree.rules.show { "hidden" } else { "eye" }, if s.tree.rules.show { "Leave out hidden folders" } else { "Show hidden folders" }, "Ctrl+Alt+H", .HideShown))
+    m.push(entry(if s.tree.rules.show { "hidden" } else { "eye" }, if s.tree.rules.show { "Leave out hidden folders" } else { "Show hidden folders" }, "", .HideShown))
     let root = s.tree.root.clone()
     m.push(if s.pins.contains(root) { entry("pin", "Unpin from sidebar", "", .PinDrop { path: root }) } else { entry("pin", "Pin to sidebar", "", .PinAdd { path: root }) })
     m
@@ -127,6 +108,7 @@ pub fn file_menu(s: State, at: Under, path: str, is_dir: bool) -> Vec<Entry> {
     let own = itself && !(at is .Pin { .. })
     let pinned = s.pins.contains(path)
     if !is_dir && many.len() == 1 { m.push(entry("external", "Open in its usual app", "", .OpenUsual { path: path.clone() })) }
+    if !is_dir && many.len() == 1 && s.path != "" && path != s.path { m.push(entry("beside", "Open beside", "", .BesidePath { path: path.clone() })) }
     if is_dir && itself { m.push(entry("folder", "Open this folder", "", .OpenHere { dir: path.clone() })) }
     m.push(entry("reveal", in_folder(s), "", .RevealPath { path: path.clone() }))
     if at is .Cards { m.push(entry("newfolder", "New folder", "Ctrl+Shift+N", .NewFolderAsk)) }
@@ -143,8 +125,7 @@ pub fn file_menu(s: State, at: Under, path: str, is_dir: bool) -> Vec<Entry> {
         line(mut m)
         m.push(if pinned { entry("pin", "Unpin", "", .PinDrop { path: path.clone() }) } else { entry("pin", "Pin to sidebar", "", .PinAdd { path: path.clone() }) })
         if own {
-            m.push(entry("hidden", if s.tree.rules.has(path) { "Show this folder again" } else { "Hide" }, "Ctrl+H", .HideFolder { path: path.clone() }))
-            m.push(entry("hidden", "Hide every ${shorten(base_name(path), 14)}", "Ctrl+Shift+H", .HideName { name: base_name(path) }))
+            m.push(entry("hidden", if s.tree.rules.has(path) { "Stop hiding" } else { "Hide" }, "", .HideFolder { path: path.clone() }))
         }
     }
     line(mut m)
@@ -173,6 +154,5 @@ pub fn page_menu(s: State) -> Vec<Entry> {
     if (s.what == .Picture) { m.push(entry("image", "Copy image", "Ctrl+C", .CopyImage { path: s.path.clone() })) }
     m.push(entry("external", "Open in its usual app", "", .OpenUsual { path: s.path.clone() }))
     m.push(entry("reveal", in_folder(s), "Ctrl+Shift+E", .Reveal))
-    m.push(entry("copy", "Copy path", "", .CopyPath { path: s.path.clone() }))
     m
 }

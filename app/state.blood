@@ -27,6 +27,10 @@ pub enum Todo {
     Print
     Browse { dir: str, step: bool = false }
     Compare { path: str }
+    Aside { path: str }
+    AsideSwap
+    /// A page that was beside the open file is closed.
+    AsideGone { page: webview.Handle }
     Reload
     CloseFile
     CheckDisk
@@ -39,7 +43,8 @@ pub enum Todo {
     KeepSignature
     /// Shows a folder in the list and as cards.
     GoTo { dir: str }
-    /// Puts a folder in the list.
+    /// Puts a folder in the list, and leaves the open file.
+    ListOf { dir: str }
     OpenHere { dir: str }
     /// Lists the folders again, keeping what's open in them.
     Reread
@@ -139,6 +144,8 @@ pub enum Msg {
     Browse
     BrowseUp
     BrowseTo { dir: str }
+    /// Leaves a file that was open by itself.
+    BackTo
     CardMove { by: i64 }
     CardRow { down: bool }
     CardPick { index: u64 }
@@ -148,7 +155,6 @@ pub enum Msg {
     CompareEnd
     Back
     Forward
-    LastFile
     CloseFile
     Reload
     CheckDisk
@@ -201,6 +207,14 @@ pub enum Msg {
     /// The menu key, for what the keyboard is on.
     MenuKey
     MenuMore
+    MenuBeside
+    /// Asks which file to show beside the open one.
+    BesideAsk
+    BesidePath { path: str }
+    /// For the file beside the open one.
+    Aside { act: std.Box<Msg> }
+    AsideSwap
+    AsideShut
     MenuSide
     MenuPick { index: u64 }
     MenuStep { down: bool }
@@ -222,9 +236,6 @@ pub enum Msg {
     HideShown
     /// Hides a folder, or puts a hidden one back.
     HideFolder { path: str }
-    HideName { name: str }
-    /// Hides what the keyboard is on.
-    HideOn { name: bool }
     PinAdd { path: str }
     PinDrop { path: str }
     OpenUsual { path: str }
@@ -353,8 +364,8 @@ pub fn side_w(s: State) -> f32 { snap(s, s.side_wide) }
 pub fn info_w(s: State) -> f32 { snap(s, 280.0) }
 
 /// What the details take from the page. In a small window they lie over it.
-pub fn info_room(s: State) -> f32 { if info_shown(s) && !in_cinema(s) && s.win_w - side_room(s) - info_w(s) >= 300.0 { info_w(s) } else { 0.0 } }
-pub fn bar_h(s: State) -> f32 { snap(s, 43.0) }
+pub fn info_room(s: State) -> f32 { if info_shown(s) && !in_cinema(s) && pane_w(s) - info_w(s) >= 300.0 { info_w(s) } else { 0.0 } }
+pub fn bar_h(s: State) -> f32 { if s.aside { 0.0 } else { snap(s, 43.0) } }
 pub fn find_h(s: State) -> f32 { snap(s, 40.0) }
 pub fn tabs_h(s: State) -> f32 { snap(s, 32.0) }
 pub fn player_h(s: State) -> f32 { snap(s, DOCK_ROOM + 8.0) }
@@ -565,6 +576,14 @@ pub struct State {
     /// What to mark on the pages, in `mark_rgb`: the words only this file has.
     pub differs: Vec<Range> = []
     pub mark_rgb: u32 = 0
+    /// `beside` holds a file of its own, not one that's compared with.
+    pub pair: bool = false
+    /// This is that file, and where its part of the window starts.
+    pub aside: bool = false
+    pub left: f32 = 0.0
+    /// The window asks something that lies over it.
+    pub covered: bool = false
+    pub top: f32 = 0.0
     /// This is the file beside the open one, so the mouse only scrolls it.
     pub passive: bool = false
     /// Files and folders gone back from and forward to, the nearest last. Folders end with a `\`.
@@ -612,6 +631,12 @@ pub struct State {
     pub zoom: f32 = 1.0
     pub fit: bool = true
     pub sidebar: bool = true
+    /// The open file came from outside the listed folder, and has the window to itself. `alone_from` is where to go
+    /// back to, as `stop_of` has it.
+    pub alone: bool = false
+    pub alone_from: str = ""
+    /// What was open when Paperview last closed, as `stop_of` has it.
+    pub last_stop: str = ""
     pub side_over: bool = false
     pub dark: bool = true
     pub win_w: f32 = 1100.0
@@ -629,14 +654,14 @@ pub fn rim(s: State) -> f32 { if s.code && !presenting(s) { 0.0 } else { MARGIN 
 priv const MAX_PIXELS: f32 = 24000000.0
 
 pub fn viewer_w(s: State) -> f32 {
-    let all = s.win_w - side_room(s) - row_w(s) - info_room(s)
+    let all = pane_w(s) - row_w(s) - info_room(s)
     if presenting(s) || in_cinema(s) { return s.win_w }
     let rest = all
     if s.compare.is_some() || s.preview.len() > 0 || web_beside(s) { snap(s, rest / 2.0) } else { rest }
 }
 
 /// Whether an edited file has room for what it looks like beside its text.
-pub fn has_room(s: State) -> bool { s.win_w - side_room(s) >= 760.0 }
+pub fn has_room(s: State) -> bool { pane_w(s) >= 760.0 }
 
 /// The page an HTML file makes shows beside its text while that's edited.
 pub fn web_beside(s: State) -> bool { s.web.is_some() && s.edit.is_some() && has_room(s) }
@@ -663,13 +688,13 @@ pub fn shown_zoom(s: State) -> f32 {
 }
 
 /// The page goes on behind what floats over it. Only what waits for an answer takes room.
-pub fn viewer_h(s: State) -> f32 { if presenting(s) { s.win_h } else { s.win_h - bar_h(s) - web_bars(s) - edit_bars(s) - short_bar(s) } }
+pub fn viewer_h(s: State) -> f32 { if presenting(s) { s.win_h } else { s.win_h - bar_h(s) - tools_h(s) - web_bars(s) - edit_bars(s) - short_bar(s) } }
 
 /// The line over a file that isn't all there.
 pub fn short_bar(s: State) -> f32 { if s.short == "" || s.folder.is_some() || s.edit.is_some() || s.sheet != .None || presenting(s) { 0.0 } else { snap(s, 32.0) } }
 
 /// What's left of it over the toolbar, for a page that's seen whole.
-priv fn clear_h(s: State) -> f32 { if presenting(s) || s.passive || s.looking || cornered(s) { viewer_h(s) } else { viewer_h(s) - DOCK_ROOM } }
+priv fn clear_h(s: State) -> f32 { if presenting(s) || s.passive || s.looking || dock_parts(s).is_empty() { viewer_h(s) } else { viewer_h(s) - DOCK_ROOM } }
 
 pub fn gap(s: State) -> f32 { if (s.what == .Text) { 0.0 } else { GAP } }
 
@@ -832,11 +857,11 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let from = match s.folder { .Some(f) => f.dir.clone(), .None => s.path.clone() }
             if from != "" { if parent_of(from) is .Some(up) { s.todo.push(.Browse { dir: up.clone() }) } }
         }
+        .BackTo => { if s.alone && s.alone_from != "" { let to = s.alone_from.clone(); go_stop(mut s, to, .None) } }
         .BrowseTo { dir } => s.todo.push(.Browse { dir: dir.clone() })
         .CardMove { by } => { if std.mem.take(mut s.folder) is .Some(f) { move_card(s, mut f, by); f.anchor = f.on; f.picked.clear(); s.folder = .Some(move f) } }
         .CardRow { down } => {
-            let n = across(s).to_i64()
-            if std.mem.take(mut s.folder) is .Some(f) { move_card(s, mut f, if down { n } else { -n }); f.anchor = f.on; f.picked.clear(); s.folder = .Some(move f) }
+            if std.mem.take(mut s.folder) is .Some(f) { move_card_row(s, mut f, down); f.anchor = f.on; f.picked.clear(); s.folder = .Some(move f) }
         }
         .CardPick { index } => {
             if std.mem.take(mut s.folder) is .Some(f) { f.picked.clear(); f.anchor = index; f.on = index; s.folder = .Some(move f) }
@@ -868,6 +893,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .DeepPick { index } => deep_go(mut s, index)
         .CompareWith => {
             if s.compare.is_some() { end_compare(mut s); return }
+            shut_aside(mut s)
             if s.doc.pages.is_empty() && s.table.is_none() || s.tree.root == "" { return }
             // Another version often has nearly the same name.
             s.quick = .Some(Quick { query: plain_stem(s.path), without: s.path.clone(), ..start_quick(s.tree.root, s.tree.rules) })
@@ -882,7 +908,6 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .CompareEnd => end_compare(mut s)
         .Back => { if s.past.try_pop() is .Some(p) { s.ahead.push(stop_of(s)); go_stop(mut s, p, .Back) } }
         .Forward => { if s.ahead.try_pop() is .Some(p) { s.past.push(stop_of(s)); go_stop(mut s, p, .Forward) } }
-        .LastFile => { if s.recent.len() > 1 { s.todo.push(.OpenPath { path: s.recent[1].clone() }) } }
         // The file behind a folder isn't in sight, so this only leaves the folder.
         .CloseFile if s.folder.is_some() => { if s.path != "" { s.folder = .None } }
         .CloseFile => { if s.changed { s.over = .Leave(.Close) } else if s.path != "" { s.todo.push(.CloseFile) } }
@@ -1005,7 +1030,13 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Print => { if s.doc.pages.len() > 0 || s.table.is_some() || s.web.is_some() { s.todo.push(.Print) } }
         .Sidebar => {
             s.tip = .None
-            if is_narrow(s) { s.side_over = !s.side_over } else { s.sidebar = !s.sidebar }
+            if s.alone && !is_narrow(s) {
+                // With no list to go back to, the file's own folder is listed.
+                s.alone = false
+                s.sidebar = true
+                if s.tree.root == "" || !is_inside(s.path, s.tree.root) { s.todo.push(.ListOf { dir: dir_name(s.path) }) }
+            }
+            else if is_narrow(s) { s.side_over = !s.side_over } else { s.sidebar = !s.sidebar }
             settle(mut s)
         }
         .Slide { dx, dy } => slide(mut s, dx, dy)
@@ -1446,7 +1477,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                     s.table = .Some(move t)
                 }
                 s.todo.push(.Cells { ask: .Menu { x: x, y: y } })
-            } else if x >= side_room(s) && y > bar_h(s) && s.folder.is_none() {
+            } else if x >= side_room(s) && x < side_room(s) + pane_w(s) && y > bar_h(s) + tools_h(s) && s.folder.is_none() {
                 let m = page_menu(s)
                 show_menu(mut s, move m, x, y)
             }
@@ -1462,7 +1493,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.todo.push(.PagesAdd { paths: paths.clone(), at: .Some(at) })
             }
             else if ours || pin { if drop_dir(s, x, y) is .Some(dir) { s.todo.push(.Move { paths: paths.clone(), dir: dir, undo: false }) } }
-            else if paths.len() > 0 { s.todo.push(.OpenPath { path: paths[0].clone() }) }
+            else if paths.len() > 0 { s.todo.push(.OpenPath { path: paths[0].clone(), how: How { outside: true } }) }
         }
         .MenuKey => {
             if s.side_focus { if side_row(s) is .Some(i) {
@@ -1473,13 +1504,19 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             } }
             if s.folder is .Some(f) { if f.on < f.cards.len() {
                 let m = file_menu(s, .Card { i: f.on }, f.cards[f.on].path.clone(), f.cards[f.on].is_dir)
-                let n = across(s)
-                let x = side_room(s) + cards_left(s) + (f.on % n).to_f32() * (CARD_W + CARD_GAP) + 30.0
-                let y = s.win_h - viewer_h(s) + MARGIN + (f.on / n).to_f32() * (CARD_H + CARD_GAP) - f.scroll + 60.0
+                let k = shelf_of(s, f)
+                let (row, col) = k.spot(f.on)
+                let x = side_room(s) + cards_left(s) + col.to_f32() * (CARD_W + CARD_GAP) + 30.0
+                let y = s.win_h - viewer_h(s) + k.top(row) - f.scroll + k.high(row) * 0.4
                 show_menu(mut s, move m, x, y)
             } }
         }
-        .MenuMore => { if s.over is .Menu(_) { s.over = .None } else { let m = more_menu(s); let x = s.win_w; let y = bar_h(s) - 2.0; show_menu(mut s, move m, x, y) } }
+        .MenuMore => { if s.over is .Menu(_) { s.over = .None } else { let m = more_menu(s); let x = s.win_w; let y = bar_h(s) + tools_h(s) - 2.0; show_menu(mut s, move m, x, y) } }
+        .MenuBeside => { if s.over is .Menu(_) { s.over = .None } else { let m = beside_menu(s); let x = s.win_w - 108.0 - menu_wide(m); let y = bar_h(s) + tools_h(s) - 2.0; show_menu(mut s, move m, x, y) } }
+        .BesideAsk => { s.quick = .Some(Quick { beside: true, ..start_quick(s.tree.root, s.tree.rules) }); cmds.focus(quick_field()) }
+        .BesidePath { path } => s.todo.push(.Aside { path: path.clone() })
+        .Aside { act } => { let m: Msg = std.Box.get(act).clone(); on_aside(mut s, move m, mut cmds) }
+        .AsideSwap | .AsideShut => {}
         .MenuSide => { let m = side_menu(s); let y = list_top(s) - 2.0; show_menu(mut s, move m, SIDE_PAD, y) }
         .MenuStep { down } => menu_step(mut s, down)
         .MenuClose => { let _ = take_menu(mut s) }
@@ -1520,18 +1557,9 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             } else {
                 next_after(mut s, path)
                 s.tree.rules.paths.push(path.clone())
-                s.toast = "$name is hidden. Ctrl+Alt+H shows it."
+                s.toast = "$name is hidden."
             }
             s.todo.push(.Reread)
-        }
-        .HideName { name } => {
-            if thing_on(s) is .Some(t) { next_after(mut s, t.0) }
-            if !s.tree.rules.names.contains(name) { s.tree.rules.names.push(name.clone()) }
-            s.toast = "Every folder named $name is hidden. Ctrl+Alt+H shows them."
-            s.todo.push(.Reread)
-        }
-        .HideOn { name } => {
-            if thing_on(s) is .Some(t) { if t.1 { on(mut s, if name { Msg.HideName { name: base_name(t.0) } } else { .HideFolder { path: t.0.clone() } }, mut cmds) } }
         }
         .PinAdd { path } => { if !s.pins.contains(path) { s.pins.push(path.clone()) } }
         .PinDrop { path } => s.pins.retain({ p => p != path })
@@ -1562,7 +1590,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.leaves.len() < 2 || s.what == .Text || presenting(s) { return }
             s.paging = .Some("")
             into_box(mut s)
-            cmds.focus(dock_field("page"))
+            cmds.focus(page_field())
         }
         .GoPageText { text } => s.paging = .Some(text.clone())
         .FindClose => { s.find = .None; if s.web.is_some() && s.edit.is_none() { s.todo.push(.Web { ask: .StopFind }) } }
@@ -1605,8 +1633,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PanelPick { index } => panel_go(mut s, index)
         .PanelBrowse { folder } => { s.quick = .None; s.todo.push(.Pick { folder: folder }) }
         .CardSelect => { if s.folder is .Some(f) { let i = f.on; pick_card(mut s, i, false) } }
-        .CardRun { by } => card_run(mut s, by)
-        .CardRunRow { down } => { let n = across(s).to_i64(); card_run(mut s, if down { n } else { -n }) }
+        .CardRun { by } => card_run(mut s, { s, mut f => move_card(s, mut f, by) })
+        .CardRunRow { down } => card_run(mut s, { s, mut f => move_card_row(s, mut f, down) })
         .CardAll => { if std.mem.take(mut s.folder) is .Some(f) { f.picked.clear(); for c in f.cards { f.picked.push(c.path.clone()) }; s.folder = .Some(move f) } }
         .ZoomAt { x, y, up } => { let z = step_zoom(shown_zoom(s), up); if s.table.is_some() || s.edit.is_some() || s.web.is_some() { zoom_to(mut s, z, false) } else { zoom_at(mut s, z, x, y) } }
         .FitToggle => zoom_to(mut s, 1.0, !s.fit)
@@ -1650,7 +1678,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 }
 
 /// What fills the window beside the list and under the bars.
-pub fn content_id() -> ui.Id { ui.key("win").child("root").child("body").child("main") }
+pub fn content_id() -> ui.Id { ui.key("win").child("root").child("body").child("pane").child("under").child("main") }
 
 /// The field in the small box that asks, and the Open panel's.
 pub fn ask_field() -> ui.Id { ui.key("win").child("ask").child("box").child("q") }
@@ -1727,9 +1755,9 @@ pub enum Way { None, Back, Forward }
 /// How a file is to be opened. It goes along with the asking, so it can't be left over for another file.
 /// `step` is for going back, forward or to a neighbour, which isn't a new stop. `quiet` leaves a video
 /// for the user to start, `end` starts on the last page, `find` is looked for once it's open, and
-/// `line` is gone to, from 1. `way` is for undoing the step when the user stays after all.
+/// `line` is gone to, from 1. `outside` is for one that comes from another program. `way` is for undoing the step when the user stays after all.
 @derive(Eq, Show)
-pub struct How { pub step: bool = false, pub way: Way = .None, pub quiet: bool = false, pub end: bool = false, pub find: str = "", pub line: u64 = 0 }
+pub struct How { pub step: bool = false, pub way: Way = .None, pub quiet: bool = false, pub end: bool = false, pub find: str = "", pub line: u64 = 0, pub outside: bool = false }
 
 pub struct Coming { pub path: str, pub how: How = How {} }
 
@@ -1817,10 +1845,10 @@ fn next_after(mut s: State, path: str) {
     if k < s.tree.rows.len() { s.side_on = s.tree.rows[k].path.clone() }
 }
 
-priv fn card_run(mut s: State, by: i64) {
+priv fn card_run(mut s: State, step: (State, mut Folder) -> ()) {
     if std.mem.take(mut s.folder) is .Some(f) {
         let anchor = f.anchor
-        move_card(s, mut f, by)
+        step(s, mut f)
         f.anchor = anchor
         let i = f.on
         s.folder = .Some(move f)
@@ -2107,7 +2135,7 @@ priv fn quick_go(mut s: State, index: u64) {
     if index >= q.shown.len() { return }
     let path = q.files[q.shown[index]].clone()
     if q.pdfs { s.todo.push(.PagesAdd { paths: [path], at: .None }); return }
-    s.todo.push(if q.without != "" { Todo.Compare { path: path } } else { .OpenPath { path: path } })
+    s.todo.push(if q.beside { Todo.Aside { path: path } } else if q.without != "" { Todo.Compare { path: path } } else { .OpenPath { path: path } })
 }
 
 /// The room taken by what the page asks.
@@ -2120,14 +2148,14 @@ pub fn web_bars(s: State) -> f32 {
 /// Where the page goes in the window's pixels. It's hidden under anything Paperview draws there,
 /// since clicks would still reach it.
 pub fn web_place(s: State) -> Place {
-    let left = side_room(s) + (if s.edit.is_some() { viewer_w(s) + 1.0 } else { 0.0 })
-    let top = s.win_h - viewer_h(s)
+    let left = s.left + side_room(s) + (if s.edit.is_some() { viewer_w(s) + 1.0 } else { 0.0 })
+    let top = s.top + s.win_h - viewer_h(s)
     Place {
         x: (left * s.scale).round().to_i32()
         y: (top * s.scale).round().to_i32()
         w: (viewer_w(s) * s.scale).round().to_u32()
         h: (viewer_h(s) * s.scale).round().to_u32()
-        visible: !(s.web is .Some(w) && w.now.failed.is_some()) && (s.edit.is_none() || web_beside(s)) && leaving(s).is_none() && s.folder.is_none() && !(s.over is .Delete(_)) && !(s.over is .Sure(_)) && !(s.over is .Ask(_)) && !(s.over is .Move(_)) && s.sheet == .None && !(s.over is .Setup(_))
+        visible: !s.covered && !(s.web is .Some(w) && w.now.failed.is_some()) && (s.edit.is_none() || web_beside(s)) && leaving(s).is_none() && s.folder.is_none() && !(s.over is .Delete(_)) && !(s.over is .Sure(_)) && !(s.over is .Ask(_)) && !(s.over is .Move(_)) && s.sheet == .None && !(s.over is .Setup(_))
     }
 }
 
@@ -2179,6 +2207,7 @@ priv fn deep_go(mut s: State, index: u64) {
 }
 
 pub fn end_compare(mut s: State) {
+    if s.pair { return }
     if s.beside.try_pop() is .Some(o) {
         for l in o.leaves { if !l.image.is_none() { s.loose.push(l.image) } }
         if o.table is .Some(t) { if !t.image.is_none() { s.loose.push(t.image) } }
@@ -2239,6 +2268,9 @@ pub fn stop_of(s: State) -> str {
     if f.dir.ends_with("\\") { f.dir.clone() } else { "${f.dir}\\" }
 }
 
+/// Where a file that's opened by itself leads back to.
+pub fn back_from(s: State) -> str { if stop_of(s) != "" { stop_of(s) } else { s.last_stop.clone() } }
+
 priv fn go_stop(mut s: State, stop: str, way: Way) {
     // The open file is still there behind its folder.
     if stop == s.path && s.folder.is_some() { s.folder = .None; return }
@@ -2252,7 +2284,7 @@ pub fn is_narrow(s: State) -> bool { s.win_w < 760.0 }
 /// A folder's own files fill the window, so the list stays away until it's asked for.
 pub fn side_shown(s: State) -> bool {
     if s.looking || s.tree.root == "" && s.pins.is_empty() { return false }
-    if is_narrow(s) { s.side_over } else { s.sidebar }
+    if is_narrow(s) { s.side_over } else { s.sidebar && !s.alone }
 }
 
 /// How much of the window's width the list takes from the page.

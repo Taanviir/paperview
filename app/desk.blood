@@ -366,6 +366,17 @@ pub fn Desk.preview(mut d: Desk, path: str) -> Option<image.Image> needs { std.s
             let .Some(f) = picture_at(path, { w, h => thumb_size(w.to_f64(), h.to_f64()).0.to_f32() / w.to_f32() }) else { return .None }
             .Some(move f.img)
         }
+        .Sheet => {
+            let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, MAX_CARD_FILE)
+            let .Some(b) = bytes else { return .None }
+            let t: Option<Table> = try { open_table(sheet.open(b.clone().into_vec(), ext_of(path))?, 0)? }
+            let .Some(t) = t else { return .None }
+            d.list_fonts()
+            let book = layout.Book.new(d.library.clone())
+            let p = provide { DiskFonts } { draw_table(t, 430.0, 280.0, 0.0, 0.0, false, mut book) }
+            let drawn: Option<paint.Bitmap> = try paint.render(p, page.Doc {}, mut d.faces, THUMB_W.to_f64() * 2.0 / 430.0, 0, .None)
+            match drawn { .Some(x) => .Some(image.Image { w: x.w, h: x.h, pixels: x.rgba.clone() }), .None => .None }
+        }
         .Pdf | .Word | .Slides | .Text => {
             let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, if kind_of(path) == .Pdf { MAX_PICTURE_FILE } else { MAX_CARD_FILE })
             let .Some(b) = bytes else { return .None }

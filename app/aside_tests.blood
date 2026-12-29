@@ -1,0 +1,49 @@
+namespace paperview
+
+priv fn page_file(path: str, pages: u64) -> State {
+    let s = State { win_w: 1400.0, win_h: 800.0, sidebar: false, path: path.clone() }
+    for _ in 0..pages { s.leaves.push(Leaf { w: 600.0, h: 800.0 }); s.doc.pages.push(page.Page { w: 450.0, h: 600.0 }) }
+    s
+}
+
+priv fn two_files() -> State {
+    let s = page_file("/d/a.pdf", 4)
+    let o = page_file("/d/b.pdf", 6)
+    o.aside = true
+    s.beside.push(move o)
+    s.pair = true
+    fit_aside(mut s)
+    s
+}
+
+test "a second file has half the window, and scrolls and zooms by itself" {
+    let s = two_files()
+    assert viewer_w(s) == 700.0 && s.beside[0].win_w == 699.0 && viewer_h(s) == viewer_h(s.beside[0])
+    send(mut s, .Aside { act: std.Box.new(Msg.Scroll { dy: 300.0 }) })
+    assert s.beside[0].scroll == 300.0 && s.scroll == 0.0
+    send(mut s, .Aside { act: std.Box.new(Msg.ZoomIn) })
+    assert !s.beside[0].fit && s.fit
+    send(mut s, .Scroll { dy: 100.0 })
+    assert s.scroll == 100.0 && s.beside[0].scroll > 100.0
+}
+
+test "the second file is only for reading, and closes or swaps places" {
+    let s = two_files()
+    let t = tools_of(s.beside[0])
+    for p in t.start { assert !(p is .Both { .. }) }
+    send(mut s, .Aside { act: std.Box.new(Msg.AsideSwap) })
+    assert s.todo == [Todo.AsideSwap]
+    send(mut s, .Aside { act: std.Box.new(Msg.AsideShut) })
+    assert !s.pair && s.beside.is_empty() && viewer_w(s) == 1400.0
+}
+
+test "a file is picked to open beside, and comparing takes its place" {
+    let s = two_files()
+    s.tree.root = "/d"
+    send(mut s, .BesideAsk)
+    if std.mem.take(mut s.quick) is .Some(q) { q.files = ["/d/c.md"]; q.shown = [0]; s.quick = .Some(move q) }
+    quick_go(mut s, 0)
+    assert s.todo == [Todo.Aside { path: "/d/c.md" }]
+    send(mut s, .CompareWith)
+    assert !s.pair && s.quick.is_some()
+}

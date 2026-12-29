@@ -1,0 +1,23 @@
+namespace paperview
+
+test "the bar keeps its page and zoom in the middle, and nothing in it overlaps, at any width" {
+    for w in [360.0f32, 480.0, 620.0, 900.0, 1500.0] {
+        let s = State { win_w: w, win_h: 700.0, sidebar: false, path: "/d/a.pdf", signable: true, changed: true }
+        for _ in 0..12u64 { s.leaves.push(Leaf { w: 600.0, h: 800.0 }); s.doc.pages.push(page.Page { w: 450.0, h: 600.0 }) }
+        let t = tools_of(s)
+        let all = [parts_w(t.start), parts_w(t.mid), parts_w(t.end)]
+        assert (if t.mid.is_empty() { all[0] + all[2] } else { all[0] + all[1] + all[2] }) <= w
+        assert t.end.len() >= 3 && t.start.len() >= 1
+        if w > 800.0 { assert (mid_left(t, w) + all[1] / 2.0 - w / 2.0).abs() < 1.0 }
+    }
+}
+
+priv fn first(s: State) -> str { match tools_of(s).start[0] { .Both { text, .. } => text.clone(), _ => "" } }
+
+test "each kind of file has its own tools, and nothing open has no bar" {
+    let pdf = State { path: "/d/a.pdf", signable: true, leaves: [Leaf { w: 1.0, h: 1.0 }] }
+    let other = State { path: "/d/a.bin" }
+    let text = State { path: "/d/a.txt", what: .Text, leaves: [Leaf { w: 1.0, h: 1.0 }] }
+    assert first(pdf) == "Sign" && first(other) == "Open in its usual app" && first(text) == "Edit"
+    assert tools_h(State {}) == 0.0 && tools_h(pdf) == 40.0
+}

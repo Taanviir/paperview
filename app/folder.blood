@@ -1,4 +1,4 @@
-/// Browsing a folder: what's in it as cards, with previews of pictures and PDFs.
+/// Browsing a folder: what's in it as cards, with previews of the files.
 namespace paperview
 
 pub struct Card {
@@ -25,6 +25,8 @@ pub struct Folder {
 
 pub const CARD_W: f32 = 190.0
 pub const CARD_H: f32 = 160.0
+/// A folder's card, which has no preview.
+pub const DIR_H: f32 = 42.0
 pub const CARD_GAP: f32 = 14.0
 pub const THUMB_W: f32 = 172.0
 pub const THUMB_H: f32 = 112.0
@@ -68,19 +70,52 @@ pub fn pick_card(mut s: State, i: u64, run: bool) {
     }
 }
 
-pub fn folder_h(s: State, f: Folder) -> f32 {
-    let n = across(s)
-    2.0 * MARGIN + ((f.cards.len() + n - 1) / n).to_f32() * (CARD_H + CARD_GAP)
+/// How the cards stand: folders first, in low rows of their own, then the files.
+pub struct Shelf { pub across: u64, pub dirs: u64, pub all: u64 }
+
+pub fn shelf_of(s: State, f: Folder) -> Shelf {
+    let dirs = 0u64
+    while dirs < f.cards.len() && f.cards[dirs].is_dir { dirs += 1 }
+    Shelf { across: across(s), dirs: dirs, all: f.cards.len() }
 }
+
+pub fn Shelf.dir_rows(k: Shelf) -> u64 { (k.dirs + k.across - 1) / k.across }
+
+pub fn Shelf.rows(k: Shelf) -> u64 { k.dir_rows() + (k.all - k.dirs + k.across - 1) / k.across }
+
+/// The cards in a row, first and one past the last.
+pub fn Shelf.cards(k: Shelf, row: u64) -> (u64, u64) {
+    let d = k.dir_rows()
+    if row < d { (row * k.across, std.num.min((row + 1) * k.across, k.dirs)) }
+    else { (std.num.min(k.dirs + (row - d) * k.across, k.all), std.num.min(k.dirs + (row - d + 1) * k.across, k.all)) }
+}
+
+/// The row and the column a card is in.
+pub fn Shelf.spot(k: Shelf, i: u64) -> (u64, u64) {
+    if i < k.dirs { (i / k.across, i % k.across) } else { (k.dir_rows() + (i - k.dirs) / k.across, (i - k.dirs) % k.across) }
+}
+
+pub fn Shelf.high(k: Shelf, row: u64) -> f32 { if row < k.dir_rows() { DIR_H } else { CARD_H } }
+
+/// How far down the cards a row starts.
+pub fn Shelf.top(k: Shelf, row: u64) -> f32 {
+    let low = std.num.min(row, k.dir_rows())
+    MARGIN + low.to_f32() * (DIR_H + CARD_GAP) + (row - low).to_f32() * (CARD_H + CARD_GAP)
+}
+
+/// The row at a height, or the one after the last.
+pub fn Shelf.row_at(k: Shelf, y: f32) -> u64 {
+    let files = k.top(k.dir_rows())
+    let r = if y < files { std.f32.max((y - MARGIN) / (DIR_H + CARD_GAP), 0.0).to_u64() } else { k.dir_rows() + ((y - files) / (CARD_H + CARD_GAP)).to_u64() }
+    std.num.min(r, k.rows())
+}
+
+pub fn folder_h(s: State, f: Folder) -> f32 { let k = shelf_of(s, f); k.top(k.rows()) + MARGIN }
 
 /// The rows of cards in view, first and one past the last.
 pub fn card_rows(s: State, f: Folder) -> (u64, u64) {
-    let n = across(s)
-    let all = (f.cards.len() + n - 1) / n
-    let first = (f.scroll - MARGIN) / (CARD_H + CARD_GAP)
-    let a = if first > 0.0 { first.to_u64() } else { 0u64 }
-    let b = ((f.scroll + viewer_h(s) - MARGIN) / (CARD_H + CARD_GAP)).to_u64() + 1
-    (std.num.min(a, all), std.num.min(b, all))
+    let k = shelf_of(s, f)
+    (k.row_at(f.scroll), std.num.min(k.row_at(f.scroll + viewer_h(s)) + 1, k.rows()))
 }
 
 pub fn settle_folder(s: State, mut f: Folder) {
@@ -92,13 +127,26 @@ pub fn settle_folder(s: State, mut f: Folder) {
 /// Moves to another card and brings it into view.
 pub fn move_card(s: State, mut f: Folder, by: i64) {
     if f.cards.is_empty() { return }
-    let to = f.on.to_i64() + by
-    let last = f.cards.len().to_i64() - 1
-    if by > 1 && to > last && f.on.to_i64() / by == last / by { return }
-    f.on = (if to < 0 { f.on.to_i64() % (if by < -1 { -by } else { 1 }) } else if to > last { last } else { to }).to_u64()
-    let y = MARGIN + (f.on / across(s)).to_f32() * (CARD_H + CARD_GAP)
+    let to = std.num.max(f.on.to_i64() + by, 0).to_u64()
+    show_card(s, mut f, std.num.min(to, f.cards.len() - 1))
+}
+
+/// Moves to the card above or below, or the last of a row that's shorter.
+pub fn move_card_row(s: State, mut f: Folder, down: bool) {
+    let k = shelf_of(s, f)
+    let (row, col) = k.spot(f.on)
+    if k.all == 0 || (if down { row + 1 >= k.rows() } else { row == 0 }) { return }
+    let (a, b) = k.cards(if down { row + 1 } else { row - 1 })
+    show_card(s, mut f, std.num.min(a + col, b - 1))
+}
+
+priv fn show_card(s: State, mut f: Folder, i: u64) {
+    let k = shelf_of(s, f)
+    f.on = i
+    let row = k.spot(i).0
+    let y = k.top(row)
     if y < f.scroll + 8.0 { f.scroll = y - 8.0 }
-    if y + CARD_H + 8.0 > f.scroll + viewer_h(s) { f.scroll = y + CARD_H + 8.0 - viewer_h(s) }
+    if y + k.high(row) + 8.0 > f.scroll + viewer_h(s) { f.scroll = y + k.high(row) + 8.0 - viewer_h(s) }
     settle_folder(s, mut f)
 }
 

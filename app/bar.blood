@@ -15,10 +15,10 @@ pub fn findable(s: State) -> bool { s.folder.is_none() && s.arrange.is_none() &&
 /// Whether there are words that can be read out.
 pub fn readable(s: State) -> bool { s.folder.is_none() && s.arrange.is_none() && s.doc.pages.len() > 0 && s.what != .Picture && s.edit.is_none() && s.web.is_none() }
 
-priv fn gone_file(s: State) -> bool { match changed_file(s, s.path) { .Some(f) => f.kind == .Deleted, .None => false } }
+fn gone_file(s: State) -> bool { match changed_file(s, s.path) { .Some(f) => f.kind == .Deleted, .None => false } }
 
 /// Whether the open file can be shown beside what it was.
-priv fn shows_changes(s: State) -> bool { s.folder.is_none() && s.arrange.is_none() && s.edit.is_none() && has_before(s, s.path) && !gone_file(s) && (by_line(s.path) || by_pages(s.path)) }
+fn shows_changes(s: State) -> bool { s.folder.is_none() && s.arrange.is_none() && s.edit.is_none() && has_before(s, s.path) && !gone_file(s) && (by_line(s.path) || by_pages(s.path)) }
 
 /// What the bar says about a new version, when there's room.
 priv fn news_word(s: State) -> str {
@@ -26,22 +26,8 @@ priv fn news_word(s: State) -> str {
     if s.update is .Ready { .. } { "Update" } else if s.update is .Out { .. } { "New version" } else if s.fresh { "What's new" } else { "" }
 }
 
-/// Where the buttons at the right may start. Words are measured roughly, on the wide side.
-priv fn right_start(s: State) -> f32 {
-    let w = frame_w(s) + EDGE + TOOL_W
-    let words: Vec<str> = []
-    if s.folder is .Some(f) {
-        if f.picked.len() > 0 { words.push("99 selected") }
-        if f.dir != s.tree.root { words.push("Open this folder") }
-    } else {
-        if s.changed { words.push("Save") }
-        if can_edit(s) { words.push("Done") }
-        if shows_changes(s) { words.push("Show changes") }
-    }
-    if news_word(s) != "" { words.push(news_word(s)) }
-    for t in words { w += letters_in(t).to_f32() * 7.5 + 32.0 }
-    s.win_w - w
-}
+/// Where what's at the right may start. Words are measured roughly, on the wide side.
+priv fn right_start(s: State) -> f32 { s.win_w - frame_w(s) - EDGE - (if news_word(s) == "" { 0.0 } else { wide_of_word(news_word(s)) }) }
 
 /// The panel: where it starts and how wide it is. It keeps its size and place whatever is open, and
 /// only moves over for buttons beside it.
@@ -83,25 +69,12 @@ pub fn bar(s: State, mut v: ui.View<Msg>, l: Look) {
         v.row("tools", ui.Box { h: .Fill, gap: TOOL_GAP, align: .Center, pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE + frame_w(s), bottom: 0.0 } }) { mut v =>
             tool(mut v, "side", "sidebar", l, .Sidebar)
             v.space()
-            right_tools(s, mut v, l)
+            let news = news_word(s)
+            if news != "" { word(mut v, "news", news, l, .Settings) }
         }
         v.col("under", ui.Box { h: .Fill, justify: .End }) { mut v => v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) }) }
         name_panel(s, mut v, l)
     }
-}
-
-priv fn right_tools(s: State, mut v: ui.View<Msg>, l: Look) {
-    if s.folder is .Some(f) {
-        if f.picked.len() > 0 { v.text("picked", "${f.picked.len()} selected", v.style(ui.Style { font: font(12.5), color: .Some(l.muted), pad: ui.Insets.xy(8.0, 0.0) })) }
-        if f.dir != s.tree.root { word(mut v, "here", "Open this folder", l, .OpenHere { dir: f.dir.clone() }) }
-    } else {
-        if s.changed { primary(mut v, "save", "Save", l, .Save) }
-        if shows_changes(s) { word(mut v, "diff", if s.diff.is_some() || s.compare.is_some() { "Show file" } else { "Show changes" }, l, .FlipDiff) }
-        if can_edit(s) && !gone_file(s) { word(mut v, "edit", if s.edit.is_some() { "Done" } else { "Edit" }, l, .EditToggle) }
-    }
-    let news = news_word(s)
-    if news != "" { word(mut v, "news", news, l, .Settings) }
-    tool(mut v, "more", "dots", l, .MenuMore)
 }
 
 /// Says what's open. A click on it searches, and one on the folder in it goes there.

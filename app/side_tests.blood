@@ -24,10 +24,10 @@ test "a click finds the row under it, with and without pinned folders" {
     assert s.todo == [Todo.OpenPath { path: "/d/a.txt" }]
     s.todo.clear()
     click(mut s, 110.0, bar_h(s) + 30.0)
-    assert s.todo == [Todo.GoTo { dir: "/q" }]
+    assert s.todo == [Todo.ListOf { dir: "/q" }]
 }
 
-test "a click opens or closes a folder, a second one browses it, and the eye hides it" {
+test "a click opens or closes a folder, a second one browses it, and its menu hides it" {
     let s = listed()
     click(mut s, 100.0, row_y(s, 0))
     assert s.todo == [Todo.Toggle { row: 0 }] && s.path == "/d/b.txt"
@@ -37,7 +37,7 @@ test "a click opens or closes a folder, a second one browses it, and the eye hid
     send(mut s, .PressUp)
     assert s.todo == [Todo.Browse { dir: "/d/sub" }]
     s.todo.clear()
-    click(mut s, side_w(s) - 20.0, row_y(s, 0))
+    send(mut s, .HideFolder { path: "/d/sub" })
     assert s.tree.rules.paths == ["/d/sub"] && s.todo == [Todo.Reread]
     assert s.side_on == "/d/a.txt"
 }
@@ -177,10 +177,12 @@ test "several cards are selected with Ctrl and Shift, and dragged together" {
     pick_card(mut s, 4, true)
     assert with_picked(s, "/d/3") == ["/d/2", "/d/3", "/d/4"] && with_picked(s, "/d/5") == ["/d/5"]
     let x = cards_left(s)
-    let y = bar_h(s) + MARGIN + 20.0
+    let y = bar_h(s) + tools_h(s) + MARGIN + 20.0
     assert under(s, x + 10.0, y) == .Card { i: 0 }
-    assert under(s, x + CARD_W + CARD_GAP + 10.0, y) == .Card { i: 1 }
-    send(mut s, .PressAt { x: x + 3.0 * (CARD_W + CARD_GAP) + 10.0, y: y, ctrl: false, shift: false })
+    assert under(s, x + CARD_W + CARD_GAP + 10.0, y) == .Cards
+    let files = y + DIR_H + CARD_GAP
+    assert under(s, x + CARD_W + CARD_GAP + 10.0, files) == .Card { i: 2 }
+    send(mut s, .PressAt { x: x + 2.0 * (CARD_W + CARD_GAP) + 10.0, y: files, ctrl: false, shift: false })
     send(mut s, .PressMove { x: x + 10.0, y: y })
     send(mut s, .PressUp)
     assert s.todo == [Todo.Move { paths: ["/d/2", "/d/3", "/d/4"], dir: "/d/0", undo: false }]
@@ -306,4 +308,26 @@ test "on Linux a backslash is part of a name" {
 test "buttons say what they do where they are" {
     assert tip_of("up", "above") == "Previous change (Shift+F7)" && tip_of("forget", "bin") == "Delete the earlier versions"
     assert tip_of("remove", "bin") == "Remove (Delete)"
+}
+
+test "a file from outside has the window to itself, and leads back" {
+    let s = State { win_w: 1000.0, win_h: 700.0, path: "/other/x.pdf", alone: true, alone_from: "/d/a.txt" }
+    s.tree.root = "/d"
+    assert side_room(s) == 0.0 && tools_of(s).start[0] is .Both { text: "Back to a.txt", .. }
+    send(mut s, .BackTo)
+    assert s.todo == [Todo.OpenPath { path: "/d/a.txt", how: How { step: true } }]
+    s.todo.clear()
+    send(mut s, .Sidebar)
+    assert !s.alone && side_room(s) > 0.0 && s.todo == [Todo.ListOf { dir: "/other" }]
+}
+
+test "a pinned folder is listed by a click, and browsed by another" {
+    let s = listed()
+    s.pins = ["/d", "/q"]
+    send(mut s, .PressAt { x: SIDE_PAD + pins_across(s).1 + PIN_GAP + 20.0, y: pins_top(s) + 30.0, ctrl: false, shift: false })
+    send(mut s, .PressUp)
+    assert s.todo == [Todo.ListOf { dir: "/q" }]
+    s.todo.clear()
+    click(mut s, SIDE_PAD + 20.0, pins_top(s) + 30.0)
+    assert s.todo == [Todo.Browse { dir: "/d" }]
 }
