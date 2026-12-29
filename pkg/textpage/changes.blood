@@ -171,31 +171,36 @@ priv fn Changes.height_of(c: Changes, k: u64, mut book: layout.Book) -> f64 need
     }
 }
 
+/// Letters of languages written without spaces between words.
+pub fn goes_unspaced(c: u32) -> bool {
+    (c >= 0xe00 && c < 0xf00) || (c >= 0x1000 && c < 0x10a0) || (c >= 0x1780 && c < 0x1800) || (c >= 0x2e80 && c < 0xa000) || (c >= 0xf900 && c < 0xfb00) || c >= 0x20000
+}
+
 /// Words, spaces and single signs.
 priv fn pieces_of(l: str) -> Vec<str> {
     let out: Vec<str> = []
-    let at: u64 = 0
-    while at < l.len() {
-        let kind = letter_kind(l.byte(at))
-        let end = at + 1
-        while kind != 0 && end < l.len() && letter_kind(l.byte(end)) == kind { end += 1 }
-        out.push(l[at..end].clone())
-        at = end
+    let last: u8 = 0
+    for c in l.chars() {
+        let kind = letter_kind(c)
+        if kind != 0 && kind == last { let k = out.len() - 1; out[k].push_scalar(c) } else { out.push(std.text.from_scalar(c)) }
+        last = kind
     }
     out
 }
 
-priv fn letter_kind(c: u8) -> u8 {
+priv fn letter_kind(c: u32) -> u8 {
     if c == ' ' { return 1 }
-    if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' { return 2 }
+    if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || (c >= 0xc0 && c != 0xd7 && c != 0xf7) { return 2 }
     0
 }
+
+priv fn letters_of(s: str) -> u64 { let n: u64 = 0; for _ in s.chars() { n += 1 }; n }
 
 /// The columns that differ between a line and the one that took its place. None when hardly
 /// anything is shared, as then it's another line, or when the letters aren't all as wide.
 priv fn word_marks(was: str, now: str) -> Option<(Vec<(u64, u64)>, Vec<(u64, u64)>)> {
     if was.len() > 1000 || now.len() > 1000 { return .None }
-    for l in [was.clone(), now.clone()] { for i in 0..l.len() { if l.byte(i) < ' ' || l.byte(i) > 126 { return .None } } }
+    for l in [was.clone(), now.clone()] { for c in l.chars() { if c < ' ' || c == 127 || (c >= 0x300 && c < 0x370) || c >= 0x483 { return .None } } }
     let a = pieces_of(was)
     let b = pieces_of(now)
     let gone: Vec<(u64, u64)> = []
@@ -204,13 +209,13 @@ priv fn word_marks(was: str, now: str) -> Option<(Vec<(u64, u64)>, Vec<(u64, u64
     for h in clashes(a, b) {
         for (words, from, n, first) in [(a.clone(), h.from, h.mine, true), (b.clone(), h.their_from, h.theirs, false)] {
             let x: u64 = 0
-            for i in 0..from { x += words[i].len() }
+            for i in 0..from { x += letters_of(words[i]) }
             let end = x
-            for i in from..from + n { end += words[i].len() }
+            for i in from..from + n { end += letters_of(words[i]) }
             if end > x { if first { gone.push((x, end)); lost += end - x } else { fresh.push((x, end)) } }
         }
     }
-    if (was.len() - lost) * 10 < std.num.max(was.len(), now.len()) * 4 { return .None }
+    if (letters_of(was) - lost) * 10 < std.num.max(letters_of(was), letters_of(now)) * 4 { return .None }
     .Some((gone, fresh))
 }
 

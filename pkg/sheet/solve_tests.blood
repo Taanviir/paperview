@@ -122,3 +122,35 @@ test "formulas past the most that are worked out still show" {
     assert text_at(s, 99_998, 0) == "2" && text_at(s, 100_001, 0) == "=2"
     assert text_at(s, 0, 0) == "=SUM(A99999:A100002)" && text_at(s, 0, 1) == "16"
 }
+
+test "formulas come to what they do in Excel" {
+    let z = "<row r=\"1\"><c r=\"A1\"><v>0.1</v></c><c r=\"B1\"><v>0.2</v></c><c r=\"C1\"><v>0.3</v></c></row><row r=\"2\"><c r=\"A2\" t=\"str\"><v>x</v></c><c r=\"B2\"><v>5</v></c><c r=\"C2\" t=\"b\"><v>1</v></c></row><row r=\"3\"><c r=\"C3\" t=\"b\"><v>0</v></c></row><row r=\"4\"><c r=\"A4\" t=\"str\"><v>abc</v></c><c r=\"C4\"><v>1</v></c></row>"
+    for (f, want) in [
+        ("IF(A1+B1=C1,\"ok\",\"off\")", "ok"), ("AND(A2:B2)", "TRUE"), ("OR(A2:A3,C2)", "TRUE"), ("AND(\"true\",1)", "TRUE"), ("COUNTIF(C1:C4,\"TRUE\")", "1"), ("COUNTIF(C2:C3,\"<>true\")", "1")
+        ("PRODUCT(A3:B3)", "0"), ("PRODUCT(B2,2)", "10"), ("ISNUMBER(1/0)", "FALSE"), ("ISTEXT(1/0)", "FALSE"), ("ISBLANK(1/0)", "FALSE"), ("ISBLANK(A3)", "TRUE")
+        ("LEFT(A4,2)", "ab"), ("RIGHT(A4,1.9)", "c"), ("RIGHT(A4,0)", ""), ("MID(A4,2,5)", "bc"), ("COUNTBLANK(A:A)", "1048573"), ("COUNTIF(A:A,\"<>\")", "3")
+        ("LEFT(A4,LEN(A4)-5)", "#VALUE!"), ("RIGHT(A4,-1)", "#VALUE!"), ("MID(A4,0,2)", "#VALUE!"), ("MID(A4,1,-1)", "#VALUE!"), ("AND(A2:A3)", "#VALUE!"), ("OR(\"x\",TRUE)", "#VALUE!")
+        ("COUNTIF(A:A,\"\")", "1048573"), ("COUNTIFS(A:A,\"<>x\")", "1048575"), ("SUMIF(A:A,0.1,C:C)", "0.3")
+    ] {
+        let s = made("$z<row r=\"9\"><c r=\"E9\"><f>${f.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")}</f></c></row>", "")?
+        assert text_at(s, 8, 4) == want
+    }
+}
+
+test "a formula cells share is worked out in each, and an empty cell comes to 0" {
+    let one = "<f t=\"shared\" si=\"0\" ref=\"B1:B3\">A1*2</f>"
+    let again = "<f t=\"shared\" si=\"0\"/>"
+    let rows = "<row r=\"1\"><c r=\"A1\"><v>1</v></c><c r=\"B1\">$one</c></row><row r=\"2\"><c r=\"A2\"><v>2</v></c><c r=\"B2\">$again</c></row><row r=\"3\"><c r=\"A3\"><v>3</v></c><c r=\"B3\"><f t=\"shared\" si=\"0\"></f><v></v></c></row><row r=\"4\"><c r=\"B4\"><f>SUM(B1:B3)</f></c></row>"
+    assert text_at(made(rows, "")?, 3, 1) == "12"
+    let quoted = rows.replace("A1*2", "IF(A1&gt;0,\"Q1\",\"\")")
+    assert text_at(made(quoted, "")?, 1, 1) == "Q1"
+    let empty = made("<row r=\"1\"><c r=\"B1\"><f>A1</f></c><c r=\"C1\"><f>AVERAGE(B1:B3)</f></c></row><row r=\"2\"><c r=\"B2\"><v>10</v></c><c r=\"C2\"><f>COUNT(B1:B3)</f></c></row><row r=\"3\"><c r=\"B3\"><v>20</v></c></row>", "")?
+    assert text_at(empty, 0, 1) == "0" && text_at(empty, 0, 2) == "10" && text_at(empty, 1, 2) == "3"
+}
+
+test "whole columns merged, and cells far down, are no trouble" {
+    let merged = made("<row r=\"1\"><c r=\"A1\"><v>1</v></c><c r=\"B1\"><v>2</v></c></row><row r=\"2\"><c r=\"A2\"><v>3</v></c></row>", "<mergeCells count=\"1\"><mergeCell ref=\"A1:Z1048576\"/></mergeCells>")?
+    assert merged.rows == 2 && merged.cols == 2
+    let low = made("<row r=\"6000\"><c r=\"A6000\"><v>1</v></c></row><row r=\"6001\"><c r=\"B6001\"><v>2</v></c></row>", "")?
+    assert low.rows == 6001 && text_at(low, 6000, 1) == "2"
+}

@@ -185,3 +185,27 @@ test "every line is found on the page and at the height it is at" {
         }
     }
 }
+
+priv fn left_of(d: page.Doc, said: str) -> f64 {
+    for p in d.pages { for x in p.spans { if x.text.contains(said) { return x.x } } }
+    -1.0
+}
+
+test "a table in Arabic starts from the right, and one in English from the left" {
+    provide { layout.FontFiles.None, Pictures.None } {
+        let d = read("| الاسم | المدينة |\n|---|---|\n| محمد | Riyadh |\n").doc
+        assert left_of(d, "محمد") > left_of(d, "Riyadh") && left_of(d, "Riyadh") > 300.0
+        let e = read("| Name | City |\n|---|---|\n| Ada | الرياض |\n").doc
+        assert left_of(e, "Ada") < left_of(e, "الرياض") && left_of(e, "Ada") < 100.0
+    }
+}
+
+test "each line of a text runs the way its words do, but code starts at the left" {
+    provide { layout.FontFiles.None } {
+        let book = layout.Book.new(font.Library.new())
+        let d = plain("مرحبا\nhello\n25 kg\n", "a.txt", light(), 615.0, mut book)
+        assert left_of(d, "مرحبا") > 500.0 && left_of(d, "hello") < 50.0 && left_of(d, "25") < 50.0
+        let c = Plain.open_code("مرحبا\n", "a.js", light(), Code { numbers: false }, mut book).page(0, mut book)
+        assert c.spans[0].x < 50.0
+    }
+}

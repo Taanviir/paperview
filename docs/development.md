@@ -20,10 +20,11 @@ build/toolchain/linux-libs.sh
 
 ## Our changes to Blood
 
-Blood's window lacks a few things Paperview needs. Two patches in `build/toolchain/` add them. A build applies them to copies of Blood's files, and stops when one no longer fits.
+Blood's window lacks a few things Paperview needs. Three patches in `build/toolchain/` add them. A build applies them to copies of Blood's files, and stops when one no longer fits.
 
 - `right-to-left.patch` is for Windows, where Blood draws Arabic and Hebrew back to front ([anomalyco/blood#2076](https://github.com/anomalyco/blood/issues/2076)). After changing it, run `windows-sdk.sh` again, since the build uses the copy that makes.
-- `linux-window.patch` is for Linux. It adds Arabic, Hebrew and Chinese in the app's own words, video frames, dragging files in and out, F11 and Ctrl+Q reaching the app, and the bar in place of the title bar. After a change in it, Blood builds everything again, which takes a few minutes.
+- `shortcuts.patch` is for Windows too. With it, shortcuts such as Ctrl+, work on keyboards for Arabic, Russian and other scripts. It also needs `windows-sdk.sh` after a change.
+- `linux-window.patch` is for Linux. It adds Arabic, Hebrew and Chinese in the app's own words, video frames, dragging files in and out, F11 and Ctrl+Q reaching the app, shortcuts on keyboards for other scripts, and the bar in place of the title bar. After a change in it, Blood builds everything again, which takes a few minutes.
 
 Drop a part once Blood does it.
 
@@ -58,6 +59,7 @@ Blood keeps finished work in `~/.cache/blood`, so the next build is quicker. Tha
 | `pkg/pdfpage`, `word`, `slides`, `sheet`, `textpage` | Read each type of file. |
 | `pkg/page`, `paint`, `font`, `layout`, `scancodec` | Pages, and how they turn into pixels. |
 | `pkg/pdfsave` | Writes PDFs, adds to them, and puts their pages in another order. |
+| `pkg/letters` | Text in the encodings from before Unicode. `python3 -I pkg/letters/gen/tables.py` makes its tables. |
 | `pkg/voice` | Read aloud. |
 | `pkg/winshell`, `media`, `webview` | What needs the system: dialogs, the clipboard, printing, running Git and WSL, starting again after a crash, video and music, and web pages. |
 | `build/` | The icon, the build and the installer. |

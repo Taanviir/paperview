@@ -467,6 +467,7 @@ priv fn table(mut f: Flow, aligns: [md.Align], rows: [Vec<Vec<Bit>>], mut book: 
     let pad = 10.0 * PX
     let room = f.right - f.x
     let cells: Vec<Vec<layout.Para>> = []
+    let from_right: Option<bool> = .None
     let least = Vec.filled<f64>(n, 0.0)
     let most = Vec.filled<f64>(n, 0.0)
     for r in 0..rows.len() {
@@ -476,6 +477,7 @@ priv fn table(mut f: Flow, aligns: [md.Align], rows: [Vec<Vec<Bit>>], mut book: 
             let style = layout.Style { bold: r == 0, ..body_style(f) }
             if fill_para(mut f, rows[r][c], style, room - pad * 2.0, mut p, mut book) { p.spacing = .AtLeast(LINE) }
             turn(rows[r][c], mut p)
+            for b in rows[r][c] { if from_right is .None && !b.code { from_right = layout.reads_from_right(b.text) } }
             p.align = match aligns[c] {
                 .Left => .Left
                 .Right => .Right
@@ -495,6 +497,9 @@ priv fn table(mut f: Flow, aligns: [md.Align], rows: [Vec<Vec<Bit>>], mut book: 
     let total: f64 = 0.0
     for w in wide { total += w }
     let up = half_leading(book, book.pick("Segoe UI", false, false), BODY, LINE)
+    // One in Arabic or Hebrew stands at the right, with its first column there.
+    let turned = from_right ?? false
+    let side = if turned { std.f64.max(f.right - total - PX, f.x) } else { f.x }
     for row in cells {
         let set: Vec<layout.Lines> = []
         let h = LINE
@@ -506,19 +511,20 @@ priv fn table(mut f: Flow, aligns: [md.Align], rows: [Vec<Vec<Bit>>], mut book: 
         h += 10.0 * PX
         let pages = f.out.pages.len()
         let top = f.room(h)
-        if head || f.out.pages.len() != pages { f.now.ops.push(across(f.x, top, total + PX, f.look.rule)) }
+        if head || f.out.pages.len() != pages { f.now.ops.push(across(side, top, total + PX, f.look.rule)) }
         head = false
-        let x = f.x
+        let x = if turned { side + total } else { side }
         for c in 0..row.len() {
+            if turned { x -= wide[c] }
             f.now.ops.push(down(x, top, h, f.look.rule))
             let tall = set[c].height()
             let lift = if tall <= set[c].lines.len().to_f64() * LINE + 0.01 { up } else { 0.0 }
             let _ = layout.draw(set[c], 0, set[c].lines.len(), x + pad, top + (h - tall) / 2.0 - lift, mut f.now, .Some(f.para))
             f.para += 1
-            x += wide[c]
+            if !turned { x += wide[c] }
         }
-        f.now.ops.push(down(f.x + total, top, h, f.look.rule))
-        f.now.ops.push(across(f.x, top + h - PX, total + PX, f.look.rule))
+        f.now.ops.push(down(side + total, top, h, f.look.rule))
+        f.now.ops.push(across(side, top + h - PX, total + PX, f.look.rule))
     }
 }
 

@@ -2,7 +2,7 @@ namespace paperview
 
 priv const T: i64 = 1700000000000
 
-priv fn has(s: Store, path: str) -> u64 { s.versions(path).len() }
+priv fn has(s: Store, path: str) -> u64 needs { std.sys.Fs } { s.versions(path).len() }
 
 test "a file is kept each time it changes, and can go back" {
     provide { std.sys.MemFs } {
@@ -96,4 +96,43 @@ test "the switch asks before anything goes" {
     on(mut s, .History { ask: .Switch }, mut c)
     on(mut s, .Sure, mut c)
     assert s.todo == [Todo.History { ask: .Switch }]
+}
+
+test "a list that can't be read, or is damaged, costs no versions" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write_atomic("/a.md", b"one")?
+        let s = open_store("/h")
+        assert s.start() && s.note("/a.md", T, .None)
+        std.sys.Fs.write_atomic("/a.md", b"two!")?
+        assert s.note("/a.md", T + 1, .None)
+        s.save()
+        let good = std.sys.Fs.read("/h/index.json")?
+        let blobs = std.sys.Fs.list("/h/blobs")?.len()
+        // Reading a folder fails, as when another program has the list open.
+        std.sys.Fs.remove("/h/index.json")?
+        std.sys.Fs.make_dir_all("/h/index.json")?
+        let t = open_store("/h")
+        assert !t.on && t.waiting && !t.start()
+        std.sys.Fs.remove_tree("/h/index.json")?
+        std.sys.Fs.write_atomic("/h/index.json", good)?
+        assert t.start() && has(t, "/a.md") == 1
+        t.tidy(T + 2)
+        assert std.sys.Fs.list("/h/blobs")?.len() == blobs
+        std.sys.Fs.write_atomic("/h/index.json", b"{\"files\":[{\"pa")?
+        let u = open_store("/h")
+        u.tidy(T + 2)
+        assert u.on && has(u, "/a.md") == 0 && std.sys.Fs.list("/h-damaged/blobs")?.len() == blobs
+        u.stop()
+        assert !std.sys.Fs.exists("/h-damaged/blobs")?
+    }
+}
+
+test "a file that's gone has its latest version too" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write_atomic("/a.md", b"one")?
+        let s = open_store("/h")
+        assert s.start() && s.note("/a.md", T, .None) && has(s, "/a.md") == 0
+        std.sys.Fs.remove("/a.md")?
+        assert has(s, "/a.md") == 1
+    }
 }

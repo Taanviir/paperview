@@ -1,0 +1,200 @@
+/// The encodings go by Windows' numbers for them, such as 1256 for Arabic.
+namespace letters
+
+pub const UTF8: u32 = 65001
+pub const WESTERN: u32 = 1252
+pub const CHINESE_ANY: u32 = 54936
+pub const BIG5: u32 = 950
+pub const SHIFT_JIS: u32 = 932
+pub const EUC_JP: u32 = 20932
+pub const EUC_KR: u32 = 949
+
+/// What a byte or two stand for, in one encoding. 0 is for what means nothing in it.
+priv struct Table { page: u32, high: Vec<u32> = [], pairs: Vec<u32> = [], first: u32 = 0x81 }
+
+priv fn unpacked(held: str, n: u64) -> Vec<u32> {
+    let raw: Vec<u8> = (try std.enc.base64_decode_vec(std.bytes.of_str(held).view_of(), .Standard)).unwrap_or([])
+    let b: Vec<u8> = (try std.compress.deflate.inflate_raw(raw, n * 3)).unwrap_or([])
+    let out: Vec<u32> = Vec.with_capacity<u32>(n)
+    if b.len() < n * 2 { return Vec.filled<u32>(n, 0) }
+    let more = b.len() == n * 3
+    let c: u32 = 0
+    for i in 0..n {
+        c = (c + ((b[i].to_u32() << 8) | b[n + i].to_u32())) & 0xffff
+        out.push(if more { c | (b[n * 2 + i].to_u32() << 16) } else { c })
+    }
+    out
+}
+
+/// None for an encoding that isn't here.
+priv fn table_of(page: u32) -> Option<Table> {
+    let t = Table { page: page }
+    match page {
+        1252 | 28591 => { for b in 0x80..0x100u32 { t.high.push(std.text.scalar_at(std.text.from_windows_1252([b.to_u8()]), 0)) } }
+        936 | 54936 => { t.pairs = unpacked(CHINESE, 126 * 190) }
+        950 => { t.first = 0x87; t.pairs = unpacked(TAIWAN, 120 * 157) }
+        932 | 20932 | 51932 | 50220 | 50221 | 50222 => { t.pairs = unpacked(JAPANESE, 60 * 188) }
+        949 | 51949 => { t.pairs = unpacked(KOREAN, 126 * 190) }
+        _ => {
+            let at: Option<u64> = .None
+            for i in 0..PAGES.len() { if PAGES[i] == page { at = .Some(i) } }
+            let .Some(i) = at else { return .None }
+            t.high = unpacked(ONES, PAGES.len() * 128).slice(i * 128, i * 128 + 128)
+        }
+    }
+    .Some(t)
+}
+
+/// Where the letter of two bytes is in `pairs`.
+priv fn place(t: Table, a: u32, b: u32) -> Option<u64> {
+    if a < t.first || a > 0xfe { return .None }
+    let (row, cell, wide) = match t.page {
+        950 => if b >= 0x40 && b < 0x7f { (a - 0x87, b - 0x40, 157u32) } else if b >= 0xa1 && b < 0xff { (a - 0x87, b - 0xa1 + 63, 157u32) } else { return .None }
+        949 | 51949 => if b >= 0x41 && b < 0xff { (a - 0x81, b - 0x41, 190u32) } else { return .None }
+        936 | 54936 => if b >= 0x40 && b < 0xff && b != 0x7f { (a - 0x81, if b > 0x7f { b - 0x41 } else { b - 0x40 }, 190u32) } else { return .None }
+        932 => {
+            if b < 0x40 || b > 0xfc || b == 0x7f || (a > 0x9f && a < 0xe0) || a > 0xfc { return .None }
+            (if a < 0xa0 { a - 0x81 } else { a - 0xc1 }, if b > 0x7f { b - 0x41 } else { b - 0x40 }, 188u32)
+        }
+        // The same letters as Shift JIS has, 94 to a row.
+        _ => {
+            if a < 0xa1 || b < 0xa1 || b > 0xfe { return .None }
+            let k = (a - 0xa1) * 94 + b - 0xa1
+            (k / 188, k % 188, 188u32)
+        }
+    }
+    let k = (row * wide + cell).to_u64()
+    if k < t.pairs.len() { .Some(k) } else { .None }
+}
+
+/// The letter at `i` and how many bytes it takes. 0 is for bytes that mean nothing.
+priv fn letter_at(t: Table, b: [u8], i: u64) -> (u32, u64) {
+    let a = b[i].to_u32()
+    if a < 0x80 { return (a, 1) }
+    if t.pairs.is_empty() { return (t.high[(a - 0x80).to_u64()], 1) }
+    if t.page == SHIFT_JIS && a >= 0xa1 && a < 0xe0 { return (a - 0xa1 + 0xff61, 1) }
+    if i + 1 >= b.len { return (0, 1) }
+    let c = b[i + 1].to_u32()
+    if (t.page == EUC_JP || t.page == 51932) && a == 0x8e { return if c >= 0xa1 && c < 0xe0 { (c - 0xa1 + 0xff61, 2) } else { (0, 1) } }
+    if t.page == CHINESE_ANY && c >= 0x30 && c < 0x3a && a >= 0x81 && a < 0xff {
+        if i + 3 >= b.len { return (0, 1) }
+        let (d, e) = (b[i + 2].to_u32(), b[i + 3].to_u32())
+        if d < 0x81 || d > 0xfe || e < 0x30 || e > 0x39 { return (0, 1) }
+        return (FOUR + ((a - 0x81) * 10 + c - 0x30) * 1260 + (d - 0x81) * 10 + e - 0x30, 4)
+    }
+    match place(t, a, c) { .Some(k) => if t.pairs[k] == 0 { (0, 1) } else { (t.pairs[k], 2) }, .None => (0, 1) }
+}
+
+/// Added to the place of a letter that takes four bytes in GB18030.
+priv const FOUR: u32 = 0x40_0000
+
+/// GB18030 gives four bytes, in order, to each letter it has no pair for.
+priv fn fours(t: Table) -> Vec<u32> {
+    let paired = Vec.filled<bool>(0x10000, false)
+    for c in t.pairs { paired[c.to_u64()] = true }
+    [c for c in 0x80..0x10000u32 if !paired[c.to_u64()] && !(c >= 0xd800 && c < 0xe000)]
+}
+
+/// Appends what `b` says, and gives how many bytes meant nothing. A letter cut off at the end isn't one of them.
+priv fn read_into(t: Table, b: [u8], mut out: Vec<u8>) -> u64 {
+    if t.page >= 50220 && t.page <= 50222 { return read_jis(t, b, mut out) }
+    let bad: u64 = 0
+    let four: Vec<u32> = []
+    let i: u64 = 0
+    while i < b.len {
+        let (c, n) = letter_at(t, b, i)
+        if c >= FOUR {
+            if four.is_empty() { four = fours(t) }
+            let k = c - FOUR
+            c = if k.to_u64() < four.len() { four[k.to_u64()] } else if k >= 189000 && k < 189000 + 0x100000 { k - 189000 + 0x10000 } else { 0 }
+        }
+        if c == 0 && b[i] != 0 {
+            c = 0xfffd
+            if b.len - i >= (if t.page == CHINESE_ANY { 4 } else if t.pairs.is_empty() { 1 } else { 2 }) { bad += 1 }
+        }
+        let _ = out.push_scalar(c)
+        i += n
+    }
+    bad
+}
+
+/// Emails in Japanese: seven bits, with marks that say which letters come next.
+priv fn read_jis(t: Table, b: [u8], mut out: Vec<u8>) -> u64 {
+    let bad: u64 = 0
+    let set: u8 = 'B'
+    let i: u64 = 0
+    while i < b.len {
+        if b[i] == 0x1b && i + 2 < b.len && (b[i + 1] == '(' || b[i + 1] == '$') {
+            set = if b[i + 1] == '$' { '$' } else { b[i + 2] }
+            i += 3
+            continue
+        }
+        let c = b[i].to_u32()
+        if b[i] < 0x21 || set == 'B' || set == 'J' { let _ = out.push_scalar(if c < 0x80 { c } else { 0xfffd }); i += 1; continue }
+        if set == 'I' { let _ = out.push_scalar(if c < 0x60 { c - 0x21 + 0xff61 } else { 0xfffd }); i += 1; continue }
+        let k: Option<u64> = if i + 1 < b.len { place(t, c + 0x80, b[i + 1].to_u32() + 0x80) } else { .None }
+        let is = match k { .Some(x) => t.pairs[x], .None => 0 }
+        if is == 0 { bad += 1 }
+        let _ = out.push_scalar(if is == 0 { 0xfffd } else { is })
+        i += 2
+    }
+    bad
+}
+
+/// The text in `b`, with a mark for each part that means nothing. None for an encoding that isn't here.
+pub fn read(b: [u8], page: u32) -> Option<str> {
+    let .Some(t) = table_of(page) else { return .None }
+    let out = Vec.with_capacity<u8>(b.len + b.len / 2)
+    let _ = read_into(t, b, mut out)
+    try out.to_str()
+}
+
+/// `text` in an older encoding, or None if that has no such letters.
+pub fn write(text: str, page: u32) -> Option<Vec<u8>> {
+    let .Some(t) = table_of(page) else { return .None }
+    // The bytes of each letter, as one number.
+    let own = Vec.filled<u16>(0x30000, 0)
+    for i in 0..t.high.len() { own[t.high[i].to_u64()] = (0x80 + i).to_u16() }
+    if t.pairs.len() > 0 {
+        // Hong Kong's own letters come before the rest of Big5, which is the usual place for a letter.
+        for a in 0xa1..0xffu32 { own_pairs(t, a, mut own) }
+        for a in t.first..0xa1u32 { own_pairs(t, a, mut own) }
+    }
+    let four: Vec<u32> = if page == CHINESE_ANY { fours(t) } else { [] }
+    let out = Vec.with_capacity<u8>(text.len())
+    for c in text.chars() {
+        if c < 0x80 { out.push(c.to_u8()); continue }
+        if c >= 0xff61 && c < 0xffa0 && (page == SHIFT_JIS || page == EUC_JP) {
+            if page == EUC_JP { out.push(0x8e) }
+            out.push((c - 0xff61 + 0xa1).to_u8())
+            continue
+        }
+        let k: u32 = if c < 0x30000 { own[c.to_u64()].to_u32() } else { 0 }
+        if k > 0xff { out.push((k >> 8).to_u8()); out.push((k & 0xff).to_u8()); continue }
+        if k > 0 { out.push(k.to_u8()); continue }
+        if page != CHINESE_ANY { return .None }
+        let n: u32 = 0
+        if c >= 0x10000 { n = c - 0x10000 + 189000 } else {
+            let (lo, hi) = (0u64, four.len())
+            while lo < hi { let mid = (lo + hi) / 2; if four[mid] < c { lo = mid + 1 } else { hi = mid } }
+            if lo == four.len() || four[lo] != c { return .None }
+            n = lo.to_u32()
+        }
+        out.push((0x81 + n / 12600).to_u8())
+        out.push((0x30 + n / 1260 % 10).to_u8())
+        out.push((0x81 + n / 10 % 126).to_u8())
+        out.push((0x30 + n % 10).to_u8())
+    }
+    .Some(out)
+}
+
+/// Notes the letters that begin with `a`, unless they have a place already.
+priv fn own_pairs(t: Table, a: u32, mut own: Vec<u16>) {
+    // Shift JIS has these again further on, where Windows writes them.
+    if t.page == SHIFT_JIS && (a == 0xed || a == 0xee) { return }
+    for b in 0x40..0xffu32 {
+        let .Some(k) = place(t, a, b) else { continue }
+        let c = t.pairs[k].to_u64()
+        if c >= 0x80 && own[c] == 0 { own[c] = ((a << 8) | b).to_u16() }
+    }
+}

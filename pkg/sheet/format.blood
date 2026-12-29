@@ -49,6 +49,8 @@ priv struct Section {
     /// The low byte of a Windows language id: 1 is Arabic, 4 is Chinese.
     lang: u8 = 0
     arabic_digits: bool = false
+    /// Its dates are in the Islamic calendar.
+    islamic: bool = false
     group: bool = false
     /// Each step divides by a thousand.
     thousands: i64 = 0
@@ -136,14 +138,21 @@ priv fn read_bracket(mut f: Format, mut p: Section, inner: [u8]) {
         }
     }
     if c == '$' {
-        let end = std.bytes.rfind_byte(inner, '-') ?? inner.len()
+        let end = std.bytes.find_byte(inner, 0, inner.len(), '-')
         if end > 1 { put_lit(mut f, mut p, inner[1..end]) }
         if end + 1 < inner.len() {
+            // A number, or a name such as ar-SA, which can have a number after a comma.
             let at = end + 1
             let id = std.bytes.parse_u64(inner, 16, mut at) ?? 0
-            p.lang = (id & 0xFF).to_u8()
+            if at < inner.len() {
+                p.lang = if word_at(inner, end + 1, "ar") { LANG_AR } else if word_at(inner, end + 1, "zh") { LANG_ZH } else { 0 }
+                at = std.bytes.find_byte(inner, 0, inner.len(), ',') + 1
+                id = if at < inner.len() { std.bytes.parse_u64(inner, 16, mut at) ?? 0 } else { 0 }
+            } else { p.lang = (id & 0xFF).to_u8() }
             let shape = (id >> 24) & 0xFF
             p.arabic_digits = shape == 2
+            let calendar = (id >> 16) & 0xFF
+            p.islamic = calendar == 0x06 || calendar == 0x17
         }
         return
     }
@@ -270,7 +279,10 @@ priv fn parse_format(code: str) -> Format {
         } else if word_at(s, at, "上午/下午") {
             p.toks.push(.Noon)
             at += 13
-        } else if low(c) == 'b' && at + 1 < s.len() && (s[at + 1] == '1' || s[at + 1] == '2') { at += 2 }
+        } else if low(c) == 'b' && at + 1 < s.len() && (s[at + 1] == '1' || s[at + 1] == '2') {
+            if s[at + 1] == '2' { p.islamic = true }
+            at += 2
+        }
         else if low(c) == 'g' { at += run }
         else {
             let t: Option<Tok> = match low(c) {
@@ -693,6 +705,32 @@ priv const AR_DAYS: [str; 7] = ["الأحد", "الإثنين", "الثلاثا�
 priv const ZH_COUNT: [str; 12] = ["一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一", "十二"]
 priv const ZH_DAYS: [str; 7] = ["日", "一", "二", "三", "四", "五", "六"]
 
+priv const ISLAMIC_MONTHS: [str; 12] = ["محرم", "صفر", "ربيع الأول", "ربيع الآخر", "جمادى الأولى", "جمادى الآخرة", "رجب", "شعبان", "رمضان", "شوال", "ذو القعدة", "ذو الحجة"]
+
+/// The calendar of Umm al-Qura, which Excel uses, from the year 1300 to 1600. Each year is three hex
+/// digits, with a bit for each month that has 30 days, the first month's the lowest.
+priv const ISLAMIC_YEARS: str = "5552ab9372b657636cb55aaa95649e95d2ba5b53aab4ba9652e2ad56db5a752f25e8ad16a56ab56b4da9b92b2564ba9b35a6d95d4da5d4aa955369752f46e96d46a953525d4bd9ba3b4b69b2aa554ada5d2da6d9eaae94d2ac564aea6d56ad55d4aa9352ba5b53a6b5ea9d52d29a554ad56daea6e4ed1da2aaa95a2da5b9bb27646c95552ab4dbaba5b4da9d52aa592d26d8ed2daad5aa5a4b4979372b6975d69d52c9592b25b4db9d55d2da5d4aa9554daad3aabd2bc4b89a9552d5adb6a6d4dc9d92aa69562ae56d36ab55aaa94d49d95d2ba5b55aad55a9a92e26e55dada6d46a5b27a4d4ad56db5a754f49e92d26a563566b5baab92b2568ba9b55aada5b4da9b52a9a536276575af26d46a95552ad4bd9ba574b69b52a9552da5d4daad96b2e95e2ac9692eaad56ad65d4ad1562bc5b53a6b5db2d64d29a554ad96daea6e8ed1da4d4aa6a2da5b9b72b686d16554ab95b2ba5b5da9d52ca694e46e95d4daad5aaaa4d49b9374b6975d6ad52aa594b2ab55bad95d2dc5d92b25555ab55b4ba97a2745593aab4d69d65d2ba5b4aa954ad15d2dd9da5b45a952d25b8b717656db6aacaa9652b15b2bb5b6daab94d46a8d52da9d55a755749f13e4aa965566b5baab94"
+/// The serial of the first day in it.
+priv const ISLAMIC_FROM: i64 = -6257
+
+priv fn hex_of(b: u8) -> u64 { if b <= '9' { (b - '0').to_u64() } else { (b - 'a').to_u64() + 10 } }
+
+/// A day in the Islamic calendar, or none past where the calendar is known.
+priv fn islamic(day: i64) -> Option<(i64, u64, u64)> {
+    let years: [u8] = ISLAMIC_YEARS
+    // Before March 1900 Excel's days are one off.
+    let left = (if day > 60 { day } else { day + 1 }) - ISLAMIC_FROM
+    for y in 0..years.len() / 3 {
+        let long = hex_of(years[y * 3]) << 8 | hex_of(years[y * 3 + 1]) << 4 | hex_of(years[y * 3 + 2])
+        for m in 0..12u64 {
+            let days: i64 = if long >> m & 1 == 1 { 30 } else { 29 }
+            if left < days { return .Some((1300 + y.to_i64(), m + 1, left.to_u64() + 1)) }
+            left -= days
+        }
+    }
+    .None
+}
+
 priv const LANG_AR: u8 = 1
 priv const LANG_ZH: u8 = 4
 
@@ -783,13 +821,15 @@ priv fn show_date(text: Vec<u8>, p: Section, v: f64, mac_dates: bool, mut out: s
     if mac_dates { day += 1462 }
     if day > LAST_DAY { return false }
     let (year, month, date) = civil(day)
+    let moon = false
+    if p.islamic { if islamic(day) is .Some(x) { year = x.0; month = x.1; date = x.2; moon = true } }
     let weekday = ((day + 6) % 7).to_u64()
     let hour = (secs / 3600).to_u64()
     for t in p.toks {
         match t {
             .Year(n) => if n <= 2 { put_padded(mut out, (year % 100).to_u64(), 2) } else { put_padded(mut out, year.to_u64(), 4) }
             .ThaiYear(n) => if n <= 2 { put_padded(mut out, ((year + 543) % 100).to_u64(), 2) } else { out.push_i64(year + 543) }
-            .Month(n) => put_month(mut out, month, n, p.lang)
+            .Month(n) => if moon && n > 2 { if p.lang == LANG_AR { out.push_str(ISLAMIC_MONTHS[month - 1]) } else { out.push_u64(month) } } else { put_month(mut out, month, n, p.lang) }
             .Day(n) => if n <= 2 { put_padded(mut out, date, n) } else { put_day_name(mut out, weekday, n == 3, p.lang) }
             .Weekday(n) => if p.lang == LANG_ZH && n == 3 { out.push_str(ZH_DAYS[weekday]) } else { put_day_name(mut out, weekday, n == 3, p.lang) }
             .Hour(n) => put_padded(mut out, if half_day { (hour + 11) % 12 + 1 } else { hour }, std.num.min(n, 2))

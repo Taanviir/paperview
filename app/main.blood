@@ -120,6 +120,7 @@ priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, 
         }
         if row_of(s.tree, path) is .Some(i) { show_row(mut s, i) }
     } catch { std.sys.IoError { kind, .. } => { let say = "Couldn't open ${base_name(path)}: ${kind}."; if s.path == "" && s.folder.is_none() { s.note = say } else { s.toast = say }; return } }
+    if !gone { if led_to(path) is .Some(to) { s.todo.push(.OpenPath { path: to, how: how.clone() }); return } }
     free_cards(mut s)
     s.folder = .None
     s.sheet = .None
@@ -439,7 +440,12 @@ priv fn ask_player(mut s: State, ask: Ask) needs { media.Player } {
             .To { seconds } => media.Player.seek(p.handle, seconds)?
             .Faster => { p.rate = step_rate(p.rate, true); media.Player.set_rate(p.handle, p.rate)? }
             .Slower => { p.rate = step_rate(p.rate, false); media.Player.set_rate(p.handle, p.rate)? }
-            .Mute => { p.muted = !p.muted; s.muted = p.muted; media.Player.set_muted(p.handle, p.muted)? }
+            .Mute => {
+                let quiet = p.muted || s.volume <= 0.0
+                p.muted = !quiet; s.muted = p.muted
+                if s.volume <= 0.0 { s.volume = 0.5; media.Player.set_volume(p.handle, 0.5)? }
+                media.Player.set_muted(p.handle, p.muted)?
+            }
             .Volume { to } => { p.muted = false; s.muted = false; s.volume = to; media.Player.set_muted(p.handle, false)?; media.Player.set_volume(p.handle, to)? }
             .Pause => { if p.now.playing { media.Player.pause(p.handle)? } }
         }
@@ -452,7 +458,7 @@ priv fn read_cues(path: str) -> Vec<media.Cue> needs { std.sys.Fs } {
     let stem = path[0..(path.len() - ext_of(path).len() - 1)].clone()
     for end in [".srt", ".vtt", ".en.srt", ".en.vtt"] {
         let got: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded("$stem$end", OTHER_LIMIT)
-        if got is .Some(b) { return media.subtitles(textpage.decode(b.view_of())) }
+        if got is .Some(b) { return media.subtitles(letters.decode(b.view_of())) }
     }
     []
 }
@@ -644,7 +650,7 @@ priv fn start_compare(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: De
 priv fn index_of(names: Vec<str>, name: str) -> Option<u64> { for i in 0..names.len() { if names[i] == name { return .Some(i) } }; .None }
 
 /// Shows the same sheet of both workbooks, with what differs in it.
-priv fn beside_tab(mut s: State, mut desk: Desk, mut second: Desk, i: u64) {
+priv fn beside_tab(mut s: State, mut desk: Desk, mut second: Desk, i: u64) needs { std.sys.Fs } {
     let .Some(o) = s.beside.try_pop() else { return }
     let name = match s.table { .Some(t) => t.names[std.num.min(i, t.names.len() - 1)].clone(), .None => "" }
     let _: Option<()> = try desk.show_tab(mut s, i)
@@ -1818,7 +1824,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     s.toast = if wrong == "" { "Restored. The version it replaced is kept too." } else { wrong.clone() }
                     if wrong == "" && path == s.path { end_compare(mut s); s.todo.push(.Reload) }
                 }
-                .NoFolder => { s.history = false; s.toast = "File history couldn't be switched on: its folder can't be written to." }
+                .NoFolder => { s.history = false; s.toast = "File history couldn't be switched on: its folder can't be used just now." }
             }
         }
         if std.mem.take(mut crew.unpacked) is .Some(u) {

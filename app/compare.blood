@@ -29,12 +29,14 @@ pub fn words_in(doc: page.Doc) -> Words {
         let from: Option<u64> = .None
         for k in 0..=text.len() {
             let gap = k == text.len() || text.byte(k) == ' ' || text.byte(k) == '\n' || text.byte(k) == '\t'
-            if !gap { if from is .None { from = .Some(k) }; continue }
+            // A sentence in Chinese has no spaces, so it goes letter by letter.
+            let alone = !gap && text.is_char_boundary(k) && (textpage.goes_unspaced(std.text.scalar_at(text, k)) || from is .Some(a) && textpage.goes_unspaced(std.text.scalar_at(text, a)))
+            if !gap && !(alone && from.is_some()) { if from is .None { from = .Some(k) }; continue }
             if from is .Some(a) {
                 w.text.push(text[a..k].clone())
                 w.at.push(Range { from: spot_in(starts, i, a, false), to: spot_in(starts, i, k, true) })
             }
-            from = .None
+            from = if gap { .None } else { .Some(k) }
         }
     }
     w
@@ -128,31 +130,49 @@ pub fn hunks_of(a: Words, b: Words) -> Vec<Hunk> {
     out
 }
 
-/// Whether the first file is the older, going by names such as before and after, old and new, or
-/// v1 and v2, then by when each was saved.
+priv const EARLY: [str; 9] = ["before", "old", "orig", "original", "previous", "prev", "draft", "base", "baseline"]
+priv const LATE: [str; 9] = ["after", "new", "latest", "final", "current", "update", "updated", "revised", "newer"]
+
+/// Whether the first file is the older, going by words such as before and after, old and new, or v1 and v2,
+/// then by when each was saved. What both paths have, such as a folder, says nothing.
 pub fn is_older(a: str, b: str, saved_a: i64, saved_b: i64) -> bool {
-    let x = a.lower()
-    let y = b.lower()
-    for (old, new) in [("before", "after"), ("old", "new"), ("draft", "final"), ("original", "revised")] {
-        if x.contains(old) && !y.contains(old) && y.contains(new) { return true }
-        if y.contains(old) && !x.contains(old) && x.contains(new) { return false }
-    }
-    let p = version_in(x)
-    let q = version_in(y)
-    if p is .Some(m) && q is .Some(n) { if m != n { return m < n } }
+    let all = [path_words(a), path_words(b)]
+    let x = [w.clone() for w in all[0] if !all[1].contains(w)]
+    let y = [w.clone() for w in all[1] if !all[0].contains(w)]
+    let p = age_in(x)
+    let q = age_in(y)
+    if p > 0 && q > 0 && p != q { return p < q }
+    p = version_in(x)
+    q = version_in(y)
+    if p > 0 && q > 0 && p != q { return p < q }
     saved_a <= saved_b
 }
 
-priv fn version_in(s: str) -> Option<u64> {
-    let out: Option<u64> = .None
-    for i in 0..s.len() {
-        if s.byte(i) != 'v' || (i > 0 && wordy(s.byte(i - 1))) { continue }
-        let n: u64 = 0
-        let k = i + 1
-        while k < s.len() && s.byte(k) >= '0' && s.byte(k) <= '9' && k < i + 8 { n = n * 10 + (s.byte(k) - '0').to_u64(); k += 1 }
-        if k > i + 1 { out = .Some(n) }
+priv fn path_words(path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    for c in path.lower().chars() {
+        if c == '\\' || c == '/' || c == '_' || c == '.' || c == ' ' || c == '-' { out.push(std.mem.take(mut word)) } else { word.push_scalar(c) }
     }
+    out.push(word)
     out
+}
+
+/// 1 for the older of two, 2 for the newer, and 0 when the words don't say.
+priv fn age_in(words: Vec<str>) -> u64 {
+    for w in words { for e in EARLY { if w == e { return 1 } } }
+    for w in words { for l in LATE { if w == l { return 2 } } }
+    0
+}
+
+/// 1 more than the number in a word such as v2, or 0.
+priv fn version_in(words: Vec<str>) -> u64 {
+    for w in words {
+        if !w.starts_with("v") || w.len() > 8 { continue }
+        let n: Option<u64> = try std.num.parse_u64(w[1..w.len()])
+        if n is .Some(k) { return k + 1 }
+    }
+    0
 }
 
 /// Keeps the file beside the open one at the same place, zoom and size.

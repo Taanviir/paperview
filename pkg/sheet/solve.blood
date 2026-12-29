@@ -344,6 +344,17 @@ priv fn truth_of(v: Val) -> bool fails { Stop } {
     }
 }
 
+/// Whether two numbers have the same 15 digits, which is all Excel goes by: 0.1+0.2 is 0.3.
+priv fn same_number(a: f64, b: f64) -> bool {
+    if a == b { return true }
+    if (a < 0.0) != (b < 0.0) || (a - b).abs() > a.abs() * 1.0e-13 { return false }
+    let x = dec_of(a.abs())
+    let y = dec_of(b.abs())
+    if x.n != y.n || x.exp != y.exp { return false }
+    for i in 0..x.n { if x.d[i] != y.d[i] { return false } }
+    true
+}
+
 /// Numbers come before text, and text before TRUE and FALSE. Capitals make no difference.
 priv fn compare_vals(a: Val, b: Val) -> i64 {
     let x = if a is .Empty { empty_like(b) } else { a.clone() }
@@ -352,7 +363,7 @@ priv fn compare_vals(a: Val, b: Val) -> i64 {
     let ry = rank_of(y)
     if rx != ry { return rx - ry }
     match x {
-        .Num { n } => { let .Num { n: m } = y else { return 0 }; if n < m { -1 } else if n > m { 1 } else { 0 } }
+        .Num { n } => { let .Num { n: m } = y else { return 0 }; if same_number(n, m) { 0 } else if n < m { -1 } else { 1 } }
         .Yes { b: p } => { let .Yes { b: q } = y else { return 0 }; if p == q { 0 } else if q { -1 } else { 1 } }
         .Str { s } => { let .Str { s: o } = y else { return 0 }; let l = s.lower(); let r = o.lower(); if l < r { -1 } else if l > r { 1 } else { 0 } }
         _ => 0
@@ -379,6 +390,8 @@ priv fn want_of(v: Val) -> Want {
     }
     let n: Option<f64> = if rest.trim() == "" { .None } else { try std.num.parse_f64_bytes(std.bytes.of_str(rest.trim()).view_of()) }
     if n is .Some(x) { return Want { sign: sign, rest: .Num { n: x }, plain: !said } }
+    let word = rest.upper()
+    if word == "TRUE" || word == "FALSE" { return Want { sign: sign, rest: .Yes { b: word == "TRUE" }, plain: !said } }
     Want { sign: sign, rest: .Str { s: rest }, plain: !said }
 }
 
@@ -511,7 +524,7 @@ priv fn Solver.area(mut z: Solver, t: Tree, node: u64, at: At) -> Area fails { S
     let (r0, r1) = if from.row is .Some(a) {
         let .Some(b) = to.row else { fail .Unknown }
         (moved_by(a, at.down, from.row_fixed)?, moved_by(b, at.down, to.row_fixed)?)
-    } else { (0u64, std.num.max(z.sheets[n].rows, 1) - 1) }
+    } else { (0u64, MAX_ROWS - 1) }
     Area { sheet: n, row: std.num.min(r0, r1), col: std.num.min(c0, c1), rows: std.num.max(r0, r1) - std.num.min(r0, r1) + 1, cols: std.num.max(c0, c1) - std.num.min(c0, c1) + 1 }
 }
 
@@ -560,14 +573,13 @@ priv fn Solver.matching(mut z: Solver, t: Tree, from: Option<u64>, pairs: Vec<u6
     let take: Option<Area> = match from { .Some(n) => .Some(z.area(t, n, at)?), .None => .None }
     let rows: u64 = 0
     for a in areas { let end = z.sheets[a.sheet].rows; if end > a.row { rows = std.num.max(rows, end - a.row) } }
+    if take is .Some(a) { let end = z.sheets[a.sheet].rows; if end > a.row { rows = std.num.max(rows, end - a.row) } }
     rows = std.num.min(rows, areas[0].rows)
-    if rows < areas[0].rows && take.is_none() {
-        let all = true
-        for w in wants { if !w.fits(.Empty) { all = false } }
-        if all { fail .Unknown }
-    }
     let out: Vec<f64> = []
-    let count: u64 = 0
+    // Past the end of the sheet every cell is empty, and an empty one can be what's looked for.
+    let blank = true
+    for w in wants { if !w.fits(.Empty) { blank = false } }
+    let count: u64 = if blank { (areas[0].rows - rows) * areas[0].cols } else { 0 }
     for r in 0..rows {
         for c in 0..areas[0].cols {
             let ok = true
@@ -695,6 +707,10 @@ priv fn Solver.call(mut z: Solver, t: Tree, name: str, k: Vec<u64>, at: At) -> V
         let got = try z.value(t, k[0], at)
         match got { .Ok(_) => return .Yes { b: false }, .Err(e) => { if e is .Fault { .. } { return .Yes { b: true } }; fail .Unknown } }
     }
+    if (name == "ISBLANK" || name == "ISNUMBER" || name == "ISTEXT") && one {
+        let v = or_error(try z.value(t, k[0], at))?
+        return .Yes { b: if name == "ISBLANK" { v is .Empty } else if name == "ISNUMBER" { v is .Num { .. } } else { v is .Str { .. } } }
+    }
     if name == "AND" { return .Yes { b: !z.truths(t, k, at)?.contains(false) } }
     if name == "OR" { return .Yes { b: z.truths(t, k, at)?.contains(true) } }
     if name == "CONCAT" { let s = ""; for (v, _) in z.values(t, k, at, false)? { s.push(text_of_val(v)) }; return .Str { s: s } }
@@ -730,9 +746,6 @@ priv fn Solver.call(mut z: Solver, t: Tree, name: str, k: Vec<u64>, at: At) -> V
     if !one { fail .Unknown }
     let v = z.value(t, k[0], at)?
     if name == "NOT" { return .Yes { b: !truth_of(v)? } }
-    if name == "ISBLANK" { return .Yes { b: v is .Empty } }
-    if name == "ISNUMBER" { return .Yes { b: v is .Num { .. } } }
-    if name == "ISTEXT" { return .Yes { b: v is .Str { .. } } }
     if name == "ABS" { return num(std.f64.abs(number_of(v)?)) }
     if name == "INT" { return num(std.f64.floor(number_of(v)?)) }
     let s = text_of_val(v)

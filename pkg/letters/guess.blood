@@ -1,0 +1,95 @@
+/// Which encoding a text is in when nothing says so.
+namespace letters
+
+/// The letters that make up about half of any text in these languages.
+priv const ARABIC: str = "اليمونرتبةدسعهأفحق"
+priv const RUSSIAN: str = "оеаинтсрвлкмд"
+priv const HEBREW: str = "יוהלארשתמב"
+priv const KOREAN_USUAL: str = "이다는에의을를가한은하고지도로서사기어시자나리대그해있일정아인부수제것들보원관계전주상장구조국성공명과요세습입니안녕으로"
+
+/// How much of a text says enough about it.
+priv const ENOUGH: u64 = 65536
+
+/// What's beyond ASCII in the start of a text, or nothing if that can't be in this encoding.
+priv fn beyond(b: [u8], page: u32) -> Vec<std.text.Char> {
+    let .Some(t) = table_of(page) else { return [] }
+    let raw = Vec.with_capacity<u8>(b.len + b.len / 2)
+    if read_into(t, b, mut raw) > 0 { return [] }
+    let text = std.text.from_utf8_lossy(raw)
+    [c for c in text.chars() if c > 127 && c != 0xfffd]
+}
+
+priv fn share(n: u64, all: u64) -> f64 { if all == 0 { 0.0 } else { n.to_f64() / all.to_f64() } }
+
+/// Vowel signs, which a text may be full of or have none of.
+priv fn is_sign(c: u32) -> bool { (c >= 0x64b && c < 0x660) || (c >= 0x591 && c < 0x5c8) }
+
+priv fn is_kana(c: u32) -> bool { c >= 0x3041 && c < 0x3100 }
+
+/// How much of the pairs is among the characters of ordinary text, which these encodings keep together.
+priv fn usual_pairs(b: [u8], from: u8, to: u8, low: u8) -> f64 {
+    let pairs: u64 = 0
+    let usual: u64 = 0
+    let i: u64 = 0
+    while i + 1 < b.len {
+        if b[i] < 0x81 { i += 1; continue }
+        // A letter GB18030 gives four bytes.
+        if b[i + 1] >= 0x30 && b[i + 1] < 0x3a { i += 4; continue }
+        pairs += 1
+        if b[i] >= from && b[i] <= to && b[i + 1] >= low { usual += 1 }
+        i += 2
+    }
+    share(usual, pairs)
+}
+
+/// The encoding of text that isn't Unicode. It goes by what the text comes to: of the languages that
+/// fit, the one it reads as ordinary text in.
+pub fn guess(whole: [u8]) -> u32 {
+    let b = whole[0..std.num.min(whole.len, ENOUGH)]
+    let high: u64 = 0
+    let together: u64 = 0
+    for i in 0..b.len {
+        if b[i] < 0x80 { continue }
+        high += 1
+        if (i > 0 && b[i - 1] > 127) || (i + 1 < b.len && b[i + 1] > 127) { together += 1 }
+    }
+    // In Western languages only some letters have accents, and those rarely meet.
+    if together * 2 < high || high == 0 { return WESTERN }
+    let best = WESTERN
+    let most = 0.0f64
+    for (page, usual) in [(1256u32, ARABIC), (1251u32, RUSSIAN), (1255u32, HEBREW)] {
+        let all: u64 = 0
+        let own: u64 = 0
+        let common: u64 = 0
+        for c in beyond(b, page) {
+            if is_sign(c) { continue }
+            all += 1
+            let is = match page { 1256 => (c >= 0x600 && c < 0x700) || (c >= 0x200c && c < 0x2010), 1251 => c >= 0x400 && c < 0x530, _ => c >= 0x5be && c < 0x5f5 }
+            if is { own += 1 }
+            if usual.contains(std.text.from_scalar(std.text.lower_char(c))) { common += 1 }
+        }
+        let how = share(common, all)
+        if share(own, all) > 0.93 && how > 0.4 && how > most { best = page; most = how }
+    }
+    if best != WESTERN { return best }
+    let korean = beyond(b, EUC_KR)
+    let n: u64 = 0
+    for c in korean { if KOREAN_USUAL.contains(std.text.from_scalar(c)) { n += 1 } }
+    if share(n, korean.len()) > 0.35 { return EUC_KR }
+    // Japanese mixes its own letters in with Chinese ones.
+    for page in [SHIFT_JIS, EUC_JP] {
+        let all = beyond(b, page)
+        let kana: u64 = 0
+        for c in all { if is_kana(c) { kana += 1 } }
+        if share(kana, all.len()) > 0.1 { return page }
+    }
+    if beyond(b, CHINESE_ANY).len() > 0 {
+        let how = usual_pairs(b, 0xa1, 0xd7, 0xa1) - 0.05 * usual_pairs(b, 0xa4, 0xaf, 0x40)
+        if how > most { best = CHINESE_ANY; most = how }
+    }
+    if beyond(b, BIG5).len() > 0 {
+        let how = usual_pairs(b, 0xa1, 0xc6, 0x40)
+        if how > most { best = BIG5; most = how }
+    }
+    if most > 0.7 { best } else { WESTERN }
+}

@@ -370,16 +370,6 @@ int32_t pv_lx_run(const uint8_t *args, size_t n, const uint8_t *input, size_t in
     return 0;
 }
 
-uint64_t pv_lx_letters(const uint8_t *in, size_t n, uint32_t page, uint8_t *out, size_t cap) {
-    char name[32];
-    (void)snprintf(name, sizeof name, page == 50220u ? "ISO-2022-JP" : page == 20932u ? "EUC-JP" : page == 20866u ? "KOI8-R" : page == 21866u ? "KOI8-U" : page == 54936u ? "GB18030" : page == 10000u ? "MACINTOSH" : page >= 28591u && page <= 28606u ? "ISO-8859-%u" : "CP%u", page >= 28591u && page <= 28606u ? page - 28590u : page);
-    gsize got = 0u;
-    g_autofree char *t = g_convert_with_fallback((const char *)in, (gssize)n, "UTF-8", name, "?", NULL, &got, NULL);
-    if (t == NULL) return 0u;
-    if (cap >= got && out != NULL) memcpy(out, t, got);
-    return got;
-}
-
 int32_t pv_lx_picture_size(const uint8_t *s, size_t n, uint32_t *w, uint32_t *h) {
     g_autofree char *t = g_strndup((const char *)s, n);
     int x = 0, y = 0;

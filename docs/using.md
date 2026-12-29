@@ -29,12 +29,14 @@ Ctrl+O, or a click on the panel in the middle of the top bar, opens the search. 
 
 - **By name.** Type a few letters of a file or folder. Files come from the open folder. Folders can be anywhere in your home folder, or near a folder you've opened before, in WSL too.
 - **By path.** Type a Windows path such as `C:\Users\me`, or a Linux one such as `/home/me` or `~`. The list shows what's in there. Tab goes into the folder you're on.
-- **Inside files.** Type at least two letters and pick **Search inside files**. It looks in Word documents, slides, sheets, PDFs and text under the open folder. Pick a line to open the file at that place.
+- **Inside files.** Type at least two letters and pick **Search inside files**. It looks in Word documents, slides, sheets, PDFs and text under the open folder. Headers, footnotes and notes to slides count too. Pick a line to open the file at that place.
 - **With the system's own window.** **Browse files** and **Browse folders** are at the bottom.
 
 You can also drop a file or folder on the window.
 
 Ctrl+F searches the open file. Enter or F3 goes to the next match, and Shift+F3 to the one before.
+
+Arabic words are found with or without their vowel signs, and however their alef, yeh or teh marbuta is written. That goes for the search inside files too.
 
 ## Quick look from File Explorer
 
@@ -151,6 +153,7 @@ Ctrl+R turns a picture or PDF, and saving then keeps the turn.
 
 - Markdown and web pages show the result beside the text, when the window is wide enough.
 - You can open other files before saving. A dot marks the ones with changes, and Paperview asks before it closes them.
+- Older files in Arabic, Hebrew, Russian, Chinese, Japanese or Korean often don't say how their letters are stored. Paperview works it out from the text, and saves the file the same way. If a very short file shows the wrong letters, that guess was wrong.
 - Unsaved changes are kept on disk while you type, so they come back after a crash.
 - If another program changed the file too, a bar at the top lets you choose **Keep mine** or **Use theirs** for each place, or for all of them.
 

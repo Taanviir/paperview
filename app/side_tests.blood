@@ -299,6 +299,25 @@ test "of several files that go back, those that couldn't can be tried again" {
     }
 }
 
+test "a move is undone from where its file has gone since, to where its folder has" {
+    let s = State { cut: ["/a/z.txt"], moves: [[("/a/x.txt", "/b/x.txt")]], folds: [Folds { dir: "/a", open: ["/a/in"] }] }
+    follow_move(mut s, "/b", "/c")
+    follow_move(mut s, "/a", "/n")
+    assert s.moves == [[("/n/x.txt", "/c/x.txt")]] && s.cut == ["/n/z.txt"] && s.folds[0].dir == "/n" && s.folds[0].open == ["/n/in"]
+    // Another file by the old name isn't the one that was moved.
+    follow_move(mut s, "/n/x.txt", "/q/x.txt")
+    assert s.moves == [[("/n/x.txt", "/c/x.txt")]]
+}
+
+test "with the open folder deleted, the one it was in opens" {
+    provide { winshell.Host.Memory } {
+        let s = State {}
+        s.tree.root = "C:\\a\\b"
+        delete_files(mut s, ["C:\\a"], true)
+        assert s.todo.contains(Todo.OpenPath { path: "C:\\" })
+    }
+}
+
 test "on Linux a backslash is part of a name" {
     assert join("/zz/a\\b", "x.txt") == "/zz/a\\b/x.txt" && join("/zz/a\\", "x") == "/zz/a\\/x"
     assert base_name("/zz/a\\b") == "a\\b" && dir_name("/zz/a\\b") == "/zz"

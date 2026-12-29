@@ -48,7 +48,6 @@ priv const MOST_HITS: u64 = 2000
 priv const MOST_FROM_ONE: u64 = 50
 priv const MOST_BYTES: u64 = 52428800
 
-/// The text of a Word or PowerPoint part: what's between the `t` tags, a line for each paragraph.
 /// The words of an email's page, a line for each of its blocks.
 pub fn html_lines(html: str) -> Vec<str> {
     let out: Vec<str> = []
@@ -88,6 +87,8 @@ priv fn keep_line(mut out: Vec<str>, mut line: str) {
     line = ""
 }
 
+/// The text of a Word or PowerPoint part: what's between the `t` tags, a line for each paragraph. What was
+/// deleted, field codes and places are in others. What's before the colon in a tag's name can differ.
 pub fn xml_lines(x: [u8]) -> Vec<str> {
     let out: Vec<str> = []
     let line = std.bytes.Bytes.new()
@@ -101,14 +102,14 @@ pub fn xml_lines(x: [u8]) -> Vec<str> {
             let closing = tag.len > 0 && tag[0] == '/'
             let from: u64 = if closing { 1 } else { 0 }
             let to = from
-            while to < tag.len && tag[to] != ' ' && tag[to] != '/' { to += 1 }
+            while to < tag.len && tag[to] > ' ' && tag[to] != '/' { to += 1; if tag[to - 1] == ':' { from = to } }
             let name = tag[from..to]
             let empty = tag.len > 0 && tag[tag.len - 1] == '/'
-            if std.bytes.eq(name, b"w:t") || std.bytes.eq(name, b"a:t") { inside = !closing && !empty }
-            else if std.bytes.eq(name, b"w:tab") { line.push_byte(' ') }
-            else if closing && (std.bytes.eq(name, b"w:p") || std.bytes.eq(name, b"a:p")) {
+            if std.bytes.eq(name, b"t") { inside = !closing && !empty }
+            else if std.bytes.eq(name, b"tab") || std.bytes.eq(name, b"br") || std.bytes.eq(name, b"cr") { line.push_byte(' ') }
+            else if closing && std.bytes.eq(name, b"p") {
                 let text = line.to_str() ?? ""
-                if text.trim() != "" { out.push(text) }
+                if text.trim() != "" { out.push(text.trim().clone()) }
                 line.clear()
             }
             i = j + 1
@@ -125,6 +126,15 @@ pub fn xml_lines(x: [u8]) -> Vec<str> {
     out
 }
 
+/// A part of a Word file whose words show.
+priv fn is_words(name: str) -> bool {
+    if !name.starts_with("word/") { return false }
+    let part = name[5..name.len() - 4]
+    part.starts_with("document") || part == "footnotes" || part == "endnotes" || part.starts_with("header") || part.starts_with("footer")
+}
+
+priv fn is_around(name: str) -> bool { !name.starts_with("word/document") && !name.starts_with("ppt/slides/") }
+
 /// A piece of a long line around the match, short enough to show.
 pub fn around(line: str, at: u64, n: u64) -> str {
     let from = if at > 40 { line.floor_char_boundary(at - 40) } else { 0 }
@@ -136,9 +146,8 @@ pub fn around(line: str, at: u64, n: u64) -> str {
 
 priv fn Deep.look(mut d: Deep, path: str, line: str, place: str, mut found: u64) {
     if found >= MOST_FROM_ONE || d.hits.len() >= MOST_HITS { return }
-    let hit: Option<u64> = try small(line).find(small(d.query))
-    if hit is .Some(at) {
-        d.hits.push(DeepHit { path: path.clone(), line: around(line, at, d.query.len()), place: place.clone() })
+    for (at, to) in wanted(d.query).all(line, 0, 1) {
+        d.hits.push(DeepHit { path: path.clone(), line: around(line, at, to - at), place: place.clone() })
         found += 1
     }
 }
@@ -183,17 +192,18 @@ pub fn Deep.step(mut d: Deep, mut w: DeepWork) -> bool needs { std.sys.Fs } {
             let .Some(z) = got else { return true }
             let names: Vec<str> = []
             for e in z.entries() {
-                if e.path == "word/document.xml" || (e.path.starts_with("ppt/slides/slide") && e.path.ends_with(".xml")) { names.push(e.path.clone()) }
+                if e.path.ends_with(".xml") && (e.path.starts_with("ppt/slides/slide") || e.path.starts_with("ppt/notesSlides/notesSlide") || is_words(e.path)) { names.push(e.path.clone()) }
             }
-            names.sort_by({ a, b => name_order(a, b) })
+            // The document comes before what's around it, and slides before their notes.
+            names.sort_by({ a, b => is_around(a).cmp(is_around(b)).then(name_order(a, b)) })
             for i in 0..names.len() {
                 let part: Option<Vec<u8>> = try z.bytes(names[i], zip.Options.default())
                 let .Some(x) = part else { continue }
-                for line in xml_lines(x.view_of()) { d.look(path, line, if kind == .Slides { "slide ${i + 1}" } else { "" }, mut found) }
+                for line in xml_lines(x.view_of()) { d.look(path, line, if kind != .Slides { "" } else if is_around(names[i]) { "notes" } else { "slide ${i + 1}" }, mut found) }
             }
         }
         .Mail => {
-            let got: Option<inside.Mail> = provide { inside.Letters.None } { if ext_of(path) == "msg" { try inside.read_msg(b.clone().into_vec()) } else { try inside.read_eml(b.view_of()) } }
+            let got: Option<inside.Mail> = if ext_of(path) == "msg" { try inside.read_msg(b.clone().into_vec()) } else { try inside.read_eml(b.view_of()) }
             let .Some(m) = got else { return true }
             d.look(path, m.subject, "", mut found)
             if m.text != "" { for line in m.text.split("\n") { d.look(path, line.trim(), "", mut found) } }
@@ -212,7 +222,7 @@ pub fn Deep.step(mut d: Deep, mut w: DeepWork) -> bool needs { std.sys.Fs } {
         }
         _ => {
             if looks_binary(b.view_of()) { return true }
-            let lines = textpage.decode(b.view_of()).split("\n")
+            let lines = letters.decode(b.view_of()).split("\n")
             for i in 0..lines.len() { d.look(path, lines[i], "line ${i + 1}", mut found) }
         }
     }

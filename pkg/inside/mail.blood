@@ -13,7 +13,7 @@ pub enum Error {
 }
 
 /// A file in an email. `id` is what a picture in the text goes by.
-pub struct Part { pub name: str = "", pub kind: str = "", pub id: str = "", pub data: Vec<u8> = [] }
+pub struct Part { pub name: str = "", pub kind: str = "", pub id: str = "", pub data: Vec<u8> = [], pub in_pieces: bool = false }
 
 pub struct Mail {
     pub subject: str = ""
@@ -89,7 +89,7 @@ priv fn from_base64(b: [u8]) -> Vec<u8> {
 }
 
 /// A header with its =?set?B?words?= turned into text.
-priv fn words(raw: [u8]) -> str needs { Letters } {
+priv fn words(raw: [u8]) -> str {
     let out = ""
     let from: u64 = 0
     let i: u64 = 0
@@ -167,7 +167,7 @@ priv fn params(raw: [u8]) -> Vec<(str, Vec<u8>)> {
 }
 
 /// One of the rest as text. A long one may come in pieces, `name*0*=utf-8''...`.
-priv fn param(raw: [u8], name: str) -> str needs { Letters } {
+priv fn param(raw: [u8], name: str) -> str {
     let all = params(raw)
     let set = ""
     let joined: Vec<u8> = []
@@ -237,7 +237,7 @@ priv fn split_parts(b: [u8], mark: [u8]) -> Vec<(u64, u64)> {
     out
 }
 
-priv fn read_part(b: [u8], deep: u64, mut m: Mail) -> Said needs { Letters } {
+priv fn read_part(b: [u8], deep: u64, mut m: Mail) -> Said {
     let (all, from) = heads_of(b)
     let body = b[from..]
     let how = head(all, "content-type")
@@ -257,7 +257,7 @@ priv fn read_part(b: [u8], deep: u64, mut m: Mail) -> Said needs { Letters } {
         let rich = false
         for s in said { if s.html != "" { rich = true } }
         for s in said {
-            if rich { out.html.push(if s.html != "" { s.html.clone() } else if s.text != "" { "<div style=\"white-space:pre-wrap\">${escaped(s.text)}</div>" } else { "" }) }
+            if rich { out.html.push(if s.html != "" { s.html.clone() } else if s.text != "" { "<div style=\"white-space:pre-wrap;unicode-bidi:plaintext\">${escaped(s.text)}</div>" } else { "" }) }
             if s.text != "" { if out.text != "" { out.text.push("\n") }; out.text.push(s.text) }
         }
         return out
@@ -318,7 +318,7 @@ fn seconds_of(s: str) -> Option<i64> {
     .Some(days * 86400 + hours * 3600 + minutes * 60 + secs - zone)
 }
 
-pub fn read_eml(b: [u8]) -> Mail needs { Letters } fails { Error } {
+pub fn read_eml(b: [u8]) -> Mail fails { Error } {
     let (all, _) = heads_of(b)
     let known = false
     for h in all { if " from to subject date received mime-version content-type message-id return-path ".contains(" ${h.name} ") { known = true } }
@@ -331,7 +331,7 @@ pub fn read_eml(b: [u8]) -> Mail needs { Letters } fails { Error } {
 }
 
 /// An Outlook email. Each property is a stream, named by its number and its type.
-pub fn read_msg(move b: Vec<u8>) -> Mail needs { Letters } fails { Error } {
+pub fn read_msg(move b: Vec<u8>) -> Mail fails { Error } {
     let got: Option<ole.Files> = try ole.open(move b)
     let .Some(f) = got else { fail .Malformed }
     let .Some(p) = f.find("__properties_version1.0") else { fail .Malformed }
@@ -369,22 +369,25 @@ pub fn read_msg(move b: Vec<u8>) -> Mail needs { Letters } fails { Error } {
     }
     folders.sort_by({ a, b => a.cmp(b) })
     for d in folders {
-        // An email attached as such has no bytes of its own.
-        let .Some(i) = f.find("${d}__substg1.0_37010102") else { continue }
+        // An email attached as such is a folder of its own, in pieces.
+        let at = f.find("${d}__substg1.0_37010102")
+        let within = false
+        if at.is_none() { for x in f.items { if x.path.starts_with("${d}__substg1.0_3701000D/") { within = true } } }
+        if at.is_none() && !within { continue }
         let called = prop(f, d, "3707", page)
         for other in ["3704", "3001"] { if called == "" { called = prop(f, d, other, page) } }
         let id = prop(f, d, "3712", page)
         if id.starts_with("<") && id.ends_with(">") { id = id[1..id.len() - 1].clone() }
-        m.parts.push(Part { name: if called == "" { "Attachment" } else { called }, kind: prop(f, d, "370E", page).lower(), id: id, data: f.read(i) })
+        m.parts.push(Part { name: if called == "" { "Attachment" } else { called }, kind: prop(f, d, "370E", page).lower(), id: id, data: match at { .Some(i) => f.read(i), .None => [] }, in_pieces: within })
     }
     m
 }
 
 /// A property as text: 001F is UTF-16, and 001E is in the letters of the PC it was written on.
-priv fn prop(f: ole.Files, folder: str, id: str, page: u32) -> str needs { Letters } {
+priv fn prop(f: ole.Files, folder: str, id: str, page: u32) -> str {
     let s = match f.find("${folder}__substg1.0_${id}001F") {
         .Some(i) => wide(f.read(i), false)
-        .None => match f.find("${folder}__substg1.0_${id}001E") { .Some(i) => text_of(f.read(i), if page == 0 { 1252 } else { page }), .None => "" }
+        .None => match f.find("${folder}__substg1.0_${id}001E") { .Some(i) => text_of(f.read(i), if page == 0 { letters.UTF8 } else { page }), .None => "" }
     }
     while s.ends_with("\0") { s = s[0..s.len() - 1].clone() }
     s

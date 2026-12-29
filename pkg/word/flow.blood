@@ -12,6 +12,8 @@ pub struct Doc {
     pub pages: page.Doc = page.Doc {}
     pub headings: Vec<Heading> = []
     pub starts: Vec<Start> = []
+    /// A web page or another file is part of the text, which isn't shown.
+    pub left_out: bool = false
 }
 
 @derive(Copy, Eq)
@@ -143,6 +145,7 @@ priv const NOTE_LINE: f64 = 144.0
 pub fn open(move data: Vec<u8>, mut book: layout.Book) -> Doc needs { layout.FontFiles } fails { Error } {
     let src = open_source(data)?
     // What Word counted last time stands in until the pages are counted here.
+    let left_out = std.text.from_utf8_lossy(src.files.xml(src.files.main_part()?)).contains(":altChunk ")
     let app = src.files.tree("docProps/app.xml")
     let total = std.num.clamp<u64>(number_in(app, app.child(app.top(), "Pages")).to_u64(), 1, MAX_PAGES)
     add_fonts(src, mut book)
@@ -152,6 +155,7 @@ pub fn open(move data: Vec<u8>, mut book: layout.Book) -> Doc needs { layout.Fon
         let (found, counts) = (job.total, job.counts.clone())
         job = lay(move job.src, found, move counts, mut book)
     }
+    job.doc.left_out = left_out
     move job.doc
 }
 

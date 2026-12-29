@@ -131,7 +131,9 @@ priv const TEXT_W: f64 = 615.0
 pub fn Desk.open_text(mut d: Desk, mut s: State, bytes: [u8], path: str) needs { std.sys.Fs } {
     d.list_fonts()
     let book = layout.Book.new(d.library.clone())
-    let text = textpage.decode(bytes)
+    let text = letters.decode(bytes)
+    // Old Macs end a line with this alone.
+    if text.contains("\r") { text = text.replace("\r\n", "\n").replace("\r", "\n") }
     let laid = false
     if ext_of(path) == "json" { if textpage.lay_json(text) is .Some(t) { text = t.clone(); laid = true } }
     let look = if s.dark { textpage.dark() } else { textpage.light() }
@@ -172,7 +174,7 @@ pub fn Desk.open_changes(mut d: Desk, mut s: State, before: [u8], now: [u8], pat
     s.code_w = viewer_w(s)
     d.whole_lines = false
     let look = if s.dark { textpage.dark() } else { textpage.light() }
-    let c = provide { DiskFonts } { textpage.Changes.open(textpage.decode(before), textpage.decode(now), base_name(path), look, (s.code_w * 0.75).to_f64(), unfolded, mut book) }
+    let c = provide { DiskFonts } { textpage.Changes.open(letters.decode(before), letters.decode(now), base_name(path), look, (s.code_w * 0.75).to_f64(), unfolded, mut book) }
     for i in 0..c.count() {
         let (w, h) = c.size(i)
         s.doc.pages.push(page.Page { w: w, h: h })
@@ -193,11 +195,13 @@ pub fn Desk.open_sheet(mut d: Desk, mut s: State, move bytes: Vec<u8>, ext: str)
     let b = sheet.open(move bytes, ext)?
     let names = b.names()
     let t = open_table(move b, 0)?
+    d.list_fonts()
+    let book = layout.Book.new(d.library.clone())
+    provide { DiskFonts } { t.fit_numbers(mut book) }
     s.table = .Some(TableInfo { names: names, w: t.xs[t.xs.len() - 1], h: t.ys[t.ys.len() - 1], xs: t.xs.clone(), ys: t.ys.clone(), first_xs: t.xs.clone(), frozen_rows: t.sheet.frozen_rows, frozen_cols: t.sheet.frozen_cols })
     note_cut(mut s, t)
     d.table = .Some(move t)
-    d.list_fonts()
-    d.book_in(layout.Book.new(d.library.clone()))
+    d.book_in(move book)
 }
 
 pub fn Desk.open_word(mut d: Desk, mut s: State, move bytes: Vec<u8>) needs { std.sys.Fs } fails { word.Error } {
@@ -207,6 +211,7 @@ pub fn Desk.open_word(mut d: Desk, mut s: State, move bytes: Vec<u8>) needs { st
     for p in w.pages.pages { d.lay(mut s, p.w, p.h); d.made[d.made.len() - 1] = true }
     s.doc = w.pages.clone()
     d.starts = w.starts.clone()
+    if w.left_out { s.short = "Part of this document is a web page inside it, which isn't shown." }
     s.what = .Word
     s.signable = true
     d.book_in(move book)
@@ -226,10 +231,14 @@ pub fn Desk.open_slides(mut d: Desk, mut s: State, move bytes: Vec<u8>) needs { 
     s.what = .Slides
 }
 
-pub fn Desk.show_tab(mut d: Desk, mut s: State, i: u64) fails { sheet.Error } {
+pub fn Desk.show_tab(mut d: Desk, mut s: State, i: u64) needs { std.sys.Fs } fails { sheet.Error } {
     if s.table.is_none() { return }
     // One that can't be read leaves the sheet that's open where it is.
     let t = match d.table { .Some(old) => open_table(old.book.clone(), i)?, .None => return }
+    if d.book_out() is .Some(book) {
+        provide { DiskFonts } { t.fit_numbers(mut book) }
+        d.book_in(move book)
+    }
     let .Some(info) = std.mem.take(mut s.table) else { return }
     let was = info.active
     let back = KeptSheet { tab: i }
@@ -261,7 +270,7 @@ pub fn Desk.show_tab(mut d: Desk, mut s: State, i: u64) fails { sheet.Error } {
 }
 
 /// Opens on the sheet that was shown last, where it was left.
-pub fn Desk.back_to_sheet(mut d: Desk, mut s: State) {
+pub fn Desk.back_to_sheet(mut d: Desk, mut s: State) needs { std.sys.Fs } {
     for p in s.spots.clone() {
         if p.path != s.path { continue }
         let n = match s.table { .Some(t) => t.names.len(), .None => 0 }
@@ -511,7 +520,7 @@ pub fn Desk.away(d: Desk) -> Desk {
 pub fn Desk.secret(d: Desk) -> str { d.password.clone() }
 
 /// Shows the sheet as the window had it: which one, and how wide its columns are.
-pub fn Desk.set_sheet(mut d: Desk, mut s: State, active: u64, xs: Vec<f64>) fails { sheet.Error } {
+pub fn Desk.set_sheet(mut d: Desk, mut s: State, active: u64, xs: Vec<f64>) needs { std.sys.Fs } fails { sheet.Error } {
     if active > 0 { d.show_tab(mut s, active)? }
     if std.mem.take(mut d.table) is .Some(t) {
         if xs.len() == t.xs.len() { t.xs = xs.clone() }
@@ -645,9 +654,9 @@ pub fn Desk.search(mut d: Desk, mut s: State) -> bool needs { std.sys.Fs } {
         // A cell's place goes in as a span and a letter: its row and its column.
         if f.query == "" || f.read > 0 { s.find = .Some(move f); return false }
         f.read = 1
-        let want = f.query.lower()
+        let want = wanted(f.query)
         if d.table is .Some(t) {
-            for r in 0..t.sheet.rows { if t.is_out(r) { continue }; for c in t.sheet.row(r) { if c.text != "" && f.hits.len() < 5000 && c.text.lower().contains(want) { let at = Spot { page: 0, span: r, at: c.col.to_u64() }; f.hits.push(Range { from: at, to: at }) } } }
+            for r in 0..t.sheet.rows { if t.is_out(r) { continue }; for c in t.sheet.row(r) { if c.text != "" && f.hits.len() < 5000 && want.is_in(c.text) { let at = Spot { page: 0, span: r, at: c.col.to_u64() }; f.hits.push(Range { from: at, to: at }) } } }
         }
         let first: Option<Range> = if f.hits.len() > 0 { .Some(f.hits[0]) } else { .None }
         s.find = .Some(move f)

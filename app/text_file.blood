@@ -3,7 +3,7 @@
 namespace paperview
 
 @derive(Copy, Eq, Show)
-pub enum Encoding { Utf8, Utf16Le, Utf16Be, Western }
+pub enum Encoding { Utf8, Utf16Le, Utf16Be, Old { page: u32 } }
 
 /// `Mixed` leaves each line's own ending in the text.
 @derive(Copy, Eq, Show)
@@ -11,12 +11,6 @@ pub enum Ending { Lf, Crlf, Mixed }
 
 @derive(Copy, Eq, Show)
 pub struct Format { pub encoding: Encoding = .Utf8, pub bom: bool = false, pub ending: Ending = .Lf }
-
-/// What Windows-1252 has at 0x80 to 0x9f. The five bytes it leaves out stay as they are.
-priv const WESTERN: [u32; 32] = [
-    0x20ac, 0x81, 0x201a, 0x192, 0x201e, 0x2026, 0x2020, 0x2021, 0x2c6, 0x2030, 0x160, 0x2039, 0x152, 0x8d, 0x17d, 0x8f,
-    0x90, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x2dc, 0x2122, 0x161, 0x203a, 0x153, 0x9d, 0x17e, 0x178,
-]
 
 /// The text, with `\n` alone between lines unless they're mixed. None if it can't be read as text
 /// and written back the same.
@@ -53,14 +47,11 @@ pub fn read_text(b: [u8]) -> Option<(str, Format)> {
     } else {
         let got: Option<str> = try std.text.from_utf8_slice(b)
         if got is .Some(t) { text = t.clone() } else {
-            f.encoding = .Western
-            let out: Vec<u8> = []
-            for i in 0..b.len {
-                let c = b[i].to_u32()
-                let _ = out.push_scalar(if c >= 0x80 && c < 0xa0 { WESTERN[(c - 0x80).to_u64()] } else { c })
-            }
-            let made: Option<str> = try out.to_str()
-            let .Some(t) = made else { return .None }
+            let page = letters.guess(b)
+            f.encoding = .Old { page }
+            let .Some(t) = letters.read(b, page) else { return .None }
+            let back = letters.write(t, page) ?? []
+            if !std.bytes.eq(back.view_of(), b) { return .None }
             text = t.clone()
         }
     }
@@ -91,14 +82,7 @@ pub fn write_text(text: str, f: Format) -> Option<Vec<u8>> {
             if f.bom { out.push(0xef); out.push(0xbb); out.push(0xbf) }
             out.push_str(whole)
         }
-        .Western => {
-            for c in whole.chars() {
-                if c < 0x80 || (c >= 0xa0 && c < 0x100) { out.push(c.to_u8()); continue }
-                let found = false
-                for i in 0..32u64 { if WESTERN[i] == c { out.push(0x80 + i.to_u8()); found = true; break } }
-                if !found { return .None }
-            }
-        }
+        .Old { page } => return letters.write(whole, page)
         _ => {
             let little = f.encoding == .Utf16Le
             if f.bom { push_unit(mut out, 0xfeff, little) }

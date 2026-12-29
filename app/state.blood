@@ -1290,7 +1290,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ReplaceOne => {
             let what = match s.find { .Some(f) => f.query.clone(), .None => "" }
             if std.mem.take(mut s.edit) is .Some(d) {
-                if what != "" && d.e.selected().lower() == what.lower() { d.e.replace(s.replace_with, false) }
+                if wanted(what).is(d.e.selected()) { d.e.replace(s.replace_with, false) }
                 d.lay_out(d.cols)
                 s.changed = d.e.is_changed()
                 s.edit = .Some(move d)
@@ -2317,6 +2317,14 @@ pub fn keep_spot(mut s: State) {
     let seconds = match s.playing { .Some(p) => if p.now.position > 3.0 && p.now.position < p.now.duration - 5.0 { p.now.position } else { 0.0 }, .None => 0.0 }
     let here = Placed { path: s.path.clone(), down: if room > 1.0 { (s.scroll / room).to_f64() } else { 0.0 }, zoom: if s.fit { 0.0 } else { s.zoom.to_f64() }, at: seconds }
     if s.table is .Some(t) { here.tab = t.active; here.at = t.y; here.across = t.x; here.zoom = s.zoom.to_f64() }
+    // How large a presentation shows it isn't kept, only which page.
+    if s.screen is .Present { at } {
+        s.screen = .Window
+        let tall = content_h(s)
+        if tall > 1.0 { here.down = (std.f32.max(top_of(s, std.num.min(at, s.leaves.len())) - MARGIN, 0.0) / tall).to_f64() }
+        s.screen = .Present { at: at }
+        here.zoom = 0.0
+    }
     let path = s.path.clone()
     s.spots.retain({ p => p.path != path })
     s.spots.push(move here)
