@@ -130,6 +130,53 @@ test "two workbooks show which sheets and cells differ" {
     }
 }
 
+priv fn long_rows(changed: u64) -> str {
+    let out = "Name,Amount\n"
+    for r in 2..6001u64 { out.push("Row $r,${if r == 5500 || r == 5700 { changed } else { r }}\n") }
+    out
+}
+
+test "two long sheets are compared to their last row" {
+    provide { std.sys.MemFs } {
+        let (a, d) = (State {}, Desk {})
+        let (b, e) = (State {}, Desk {})
+        d.open_sheet(mut a, std.bytes.of_str(long_rows(1)), "csv")?
+        e.open_sheet(mut b, std.bytes.of_str(long_rows(7)), "csv")?
+        let h = mark_cells(mut d, mut e)
+        assert h.len() == 2
+        let .Some(last) = h[1].new else { assert false; return }
+        assert last.from.span == 5699 && last.from.at == 1
+        assert sheets_changed(mut d, mut e) == ["Sheet1"]
+    }
+}
+
+test "when every row has changed, only the cells that did are marked" {
+    let (one, two) = ("", "")
+    for r in 0..4000u64 { one.push("Row $r,$r\n"); two.push("Row $r,${r + 1}.5\n") }
+    provide { std.sys.MemFs } {
+        let (a, d) = (State {}, Desk {})
+        let (b, e) = (State {}, Desk {})
+        d.open_sheet(mut a, std.bytes.of_str(one), "csv")?
+        e.open_sheet(mut b, std.bytes.of_str(two), "csv")?
+        assert mark_cells(mut d, mut e).len() == 4000
+        let .Some(t) = d.table else { assert false; return }
+        assert t.differs.len() == 4000 && !t.differs.contains((3000, 0))
+    }
+}
+
+test "a sheet that only one of two workbooks has says so beside it" {
+    provide { std.sys.MemFs } {
+        let (s, d) = sheet_open(PEOPLE)?
+        d.show_no_tab(mut s)
+        let _ = d.table_picture(mut s)
+        let .Some(t) = s.table else { assert false; return }
+        assert !t.has(60.0, 30.0)
+        d.show_tab(mut s, 0)?
+        let .Some(u) = s.table else { assert false; return }
+        assert u.has(60.0, 30.0)
+    }
+}
+
 test "numbers are written as a sheet has them" {
     assert grouped(1234567.5, 2, 2) == "1,234,567.50" && grouped(0.1 + 0.2, 0, 2) == "0.3" && grouped(-1000.0, 0, 2) == "-1,000" && grouped(999.999, 0, 2) == "1,000" && grouped(5.0, 0, 0) == "5"
     assert say_test(">=5") == ("is at least ", "5") && say_test("Open") == ("is ", "Open") && say_test("<>") == ("isn't ", "")
@@ -189,5 +236,23 @@ test "small numbers keep their digits when they're added up, and money has two" 
         let said = ""
         for (text, _) in totals(t, (0, 0, 1, 0)) { said.push(text) }
         assert said == want
+    }
+}
+
+test "the open sheet's tab has a line under it, at the end of a bar 38 high" {
+    let row = "<row r=\"1\">${txt("A1", "Name")}</row>"
+    provide { std.sys.MemFs } {
+        let s = State { win_w: 1000.0, win_h: 700.0, sidebar: false, path: "/a.xlsx" }
+        let d = Desk {}
+        d.open_sheet(mut s, book_with(row, row)?, "xlsx")?
+        let w = ui.Scene.open<Msg>(512, 1000.0, 700.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let names = content_id().child("tabs").child("names")
+        let .Some(first) = w.rect_of(names.index(0)) else { assert false; return }
+        let .Some(second) = w.rect_of(names.index(1)) else { assert false; return }
+        let .Some(under) = w.rect_of(names.index(0).child("in").child("under")) else { assert false; return }
+        assert first.x == 8.0 && first.y == 663.0 && first.h == 37.0 && second.x == first.x + first.w
+        assert under.w == first.w && under.h == 2.0 && under.y + under.h == 700.0
     }
 }

@@ -418,6 +418,10 @@ pub fn row_w(s: State) -> f32 { match s.table { .Some(t) => if t.row.is_some() &
 
 priv fn saying_w(all: Vec<(str, bool)>) -> f32 { let w: f32 = 0.0; for p in all { w += wide_as(p.0) }; w }
 
+priv const TAB_MOST: f32 = 220.0
+
+priv fn tab_w(name: str) -> f32 { std.f32.min(wide_as(name) + 28.0, TAB_MOST) }
+
 /// The sheets, and what's to be said about the cells picked.
 pub fn sheet_bar(s: State, t: TableInfo, mut v: ui.View<Msg>, l: Look) {
     let acts: Vec<(str, Msg)> = []
@@ -426,43 +430,52 @@ pub fn sheet_bar(s: State, t: TableInfo, mut v: ui.View<Msg>, l: Look) {
         if t.away.is_some() { acts.push(("Show them", .Cells { ask: .Source })) }
     }
     let tags: f32 = 0.0
-    for o in t.only { tags += wide_as(shorten("${o.head} ${o.text}", 34)) + 34.0 }
-    let right = saying_w(t.says) + tags + 16.0
-    for a in acts { right += wide_as(a.0) + 26.0 }
+    for o in t.only { tags += wide_as(shorten("${o.head} ${o.text}", 34)) + 38.0 }
+    let right = saying_w(t.says) + tags + 20.0
+    for a in acts { right += wide_as(a.0) + 30.0 }
     let whole = pane_w(s)
     let room = std.f32.max(whole - 16.0 - std.f32.min(right, whole * 0.75), 60.0)
     // The sheet being shown stays in the row, however many come before it.
     let from: u64 = 0
     loop {
         let w: f32 = 0.0
-        for i in from..=t.active { w += wide_as(t.names[i]) + 24.0 }
+        for i in from..=t.active { w += tab_w(t.names[i]) }
         if w <= room || from >= t.active { break }
         from += 1
     }
-    v.row("tabs", ui.Box { h: .Fixed { pt: tabs_h(s) }, align: .Center, style: v.style(ui.Style { bg: .Some(l.panel), pad: ui.Insets.xy(8.0, 0.0), clip_children: true }) }) { mut v =>
-        v.row("names", ui.Box { w: .Fixed { pt: room }, h: .Fill, gap: 2.0, align: .Center, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-            for i in from..t.names.len() {
-                let on = i == t.active
-                let changed = match s.compare { .Some(c) => c.sheets.contains(t.names[i]), .None => false }
-                let st = ui.Style { radius: 6.0, pad: ui.Insets.xy(10.0, 4.0), bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.hover }) }
-                act(mut v, "", .Some(i), t.names[i], .One { on: on }, false, ui.Box { w: .Hug }, st, .Tab { index: i }) { mut v =>
-                    v.text("n", if changed { "${t.names[i]} •" } else { t.names[i] }, v.style(ui.Style { font: font(12.0), color: .Some(if on { l.sel_fg } else { l.text }) }))
-                }
-            }
-        }
+    v.rect("edge", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) })
+    v.row("tabs", ui.Box { h: .Fixed { pt: tabs_h(s) - 1.0 }, align: .Center, style: v.style(ui.Style { bg: .Some(l.panel), pad: ui.Insets.xy(8.0, 0.0), clip_children: true }) }) { mut v =>
+        v.row("names", ui.Box { w: .Fixed { pt: room }, h: .Fill, align: .Center, style: v.style(ui.Style { clip_children: true }) }) { mut v => if t.names.len() > 1 { for i in from..t.names.len() { sheet_tab(s, t, i, mut v, l) } } }
         v.space()
         for i in 0..t.only.len() {
             let said = shorten("${t.only[i].head} ${tidy(t.only[i].text)}", 34)
-            act(mut v, "only", .Some(i), "Show the other rows again: $said", .Plain, false, ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, gap: 6.0, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(8.0, 0.0), bg: .Some(l.sel_bg), hover_bg: .Some(l.active) }, .Cells { ask: .Drop { index: i } }) { mut v =>
-                v.text("n", said, text_of_size(mut v, 12.0, l.sel_fg))
+            act(mut v, "only", .Some(i), "Show the other rows again: $said", .Plain, false, ui.Box { w: .Hug, h: .Fixed { pt: 25.0 }, gap: 6.0, align: .Center }, ui.Style { radius: 12.5, pad: ui.Insets.xy(10.0, 0.0), bg: .Some(l.sel_bg), hover_bg: .Some(l.active) }, .Cells { ask: .Drop { index: i } }) { mut v =>
+                v.text("n", said, text_of_size(mut v, 13.0, l.sel_fg))
                 icon(mut v, "x", 11.0, l.art, .Tools, tool_at("close"))
             }
-            v.spacer("g$i", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
+            v.spacer("g$i", .Fixed { pt: 6.0 }, .Fixed { pt: 1.0 })
         }
-        for i in 0..t.says.len() { let (text, strong) = t.says[i]; v.row_at("say", i, ui.Box { w: .Hug, h: .Hug }) { mut v => v.text("t", text, if strong { strong_of(mut v, 12.5, l.text) } else { text_of_size(mut v, 12.5, l.muted) }) } }
+        for i in 0..t.says.len() { let (text, strong) = t.says[i]; v.row_at("say", i, ui.Box { w: .Hug, h: .Hug }) { mut v => v.text("t", text, if strong { strong_of(mut v, 13.0, l.text) } else { text_of_size(mut v, 13.0, l.muted) }) } }
         for i in 0..acts.len() {
-            act(mut v, "do", .Some(i), acts[i].0, .Plain, false, ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(9.0, 0.0), hover_bg: .Some(l.hover) }, acts[i].1.clone()) { mut v => v.text("n", acts[i].0, text_of_size(mut v, 12.5, l.accent)) }
+            v.spacer("a$i", .Fixed { pt: 8.0 }, .Fixed { pt: 1.0 })
+            act(mut v, "do", .Some(i), acts[i].0, .Plain, false, ui.Box { w: .Hug, h: .Fixed { pt: 25.0 }, align: .Center }, ui.Style { radius: 7.0, pad: ui.Insets.xy(11.0, 0.0), bg: .Some(l.sel_bg), hover_bg: .Some(l.active) }, acts[i].1.clone()) { mut v => v.text("n", acts[i].0, text_of_size(mut v, 13.0, l.sel_fg)) }
         }
+    }
+}
+
+/// A sheet's name, with a line under the open one and a dot after one that differs. One that the file hides is slanted.
+priv fn sheet_tab(s: State, t: TableInfo, i: u64, mut v: ui.View<Msg>, l: Look) {
+    let on = i == t.active
+    let hidden = i < t.hides.len() && t.hides[i]
+    let changed = match s.compare { .Some(c) => c.sheets.contains(t.names[i]), .None => false }
+    let w = tab_w(t.names[i]) + (if changed { 12.0 } else { 0.0 })
+    let st = ui.Style { hover_bg: .Some(l.hover), opacity: if hidden { 0.7 } else { 1.0 }, clip_children: true }
+    act(mut v, "", .Some(i), if hidden { "${t.names[i]} (hidden in this file)" } else { t.names[i] }, .One { on: on }, true, ui.Box { w: .Fixed { pt: w }, h: .Fill }, st, .Tab { index: i }) { mut v =>
+        v.row("name", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
+            v.text("n", shorten(t.names[i], 27), v.style(ui.Style { font: ui.Font.sized(13.0, if hidden { slanted_face() } else { PLAIN }), color: .Some(if on { l.text } else { l.muted }) }))
+            if changed { v.rect("dot", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: v.style(ui.Style { bg: .Some(l.edited), radius: 3.0 }) }) }
+        }
+        v.rect("under", ui.Box { h: .Fixed { pt: 2.0 }, style: v.style(ui.Style { bg: .Some(if on { l.accent } else { ui.Color.clear() }) }) })
     }
 }
 
@@ -485,10 +498,10 @@ pub fn row_view(s: State, t: TableInfo, mut v: ui.View<Msg>, l: Look) {
     }
 }
 
-/// Every filled cell in reading order, for finding what differs. Its place is its row and column.
-priv fn cells_in(t: Table) -> Words {
+/// The filled cells of some rows in reading order, for finding what differs. Their place is their row and column.
+priv fn cells_in(t: Table, from: u64, to: u64) -> Words {
     let w = Words {}
-    for r in 0..t.sheet.rows {
+    for r in from..to {
         for c in t.sheet.row(r) {
             if c.text == "" || w.text.len() >= 400000 { continue }
             let at = Spot { page: 0, span: r, at: c.col.to_u64() }
@@ -499,14 +512,19 @@ priv fn cells_in(t: Table) -> Words {
     w
 }
 
-priv fn same_cells(a: sheet.Sheet, b: sheet.Sheet) -> bool {
-    if a.rows != b.rows { return false }
-    for r in 0..a.rows {
-        let x = [(c.col, c.text.clone()) for c in a.row(r) if c.text != ""]
-        let y = [(c.col, c.text.clone()) for c in b.row(r) if c.text != ""]
-        if x != y { return false }
+/// A number for each row that stands for all its text, so that even a very long sheet is compared to its end.
+priv fn row_keys(s: sheet.Sheet) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity<u64>(s.rows)
+    for r in 0..s.rows {
+        let key: u64 = 14695981039346656037
+        for c in s.row(r) {
+            if c.text == "" { continue }
+            key = (key ^ (c.col.to_u64() + 256)).wrapping_mul(1099511628211)
+            for i in 0..c.text.len() { key = (key ^ c.text.byte(i).to_u64()).wrapping_mul(1099511628211) }
+        }
+        out.push(key)
     }
-    true
+    out
 }
 
 /// The sheets of two workbooks that aren't the same, or that only one of them has.
@@ -524,7 +542,7 @@ pub fn sheets_changed(mut a: Desk, mut b: Desk) -> Vec<str> {
             if i >= 60 { break }
             let p: Option<sheet.Sheet> = try x.book.load(i)
             let q: Option<sheet.Sheet> = try y.book.load(n)
-            let same = if p is .Some(u) && q is .Some(v) { same_cells(u, v) } else { p.is_none() && q.is_none() }
+            let same = if p is .Some(u) && q is .Some(v) { row_keys(u) == row_keys(v) } else { p.is_none() && q.is_none() }
             if !same { out.push(mine[i].clone()) }
         }
         for n in theirs { if !mine.contains(n) { out.push(n.clone()) } }
@@ -534,25 +552,43 @@ pub fn sheets_changed(mut a: Desk, mut b: Desk) -> Vec<str> {
     out
 }
 
-/// Marks the cells that differ between two sheets, and returns the changes in order.
+/// As many rows as this, and as many in the other sheet, are the same rows changed: they're compared one by one.
+priv const MANY_ROWS: u64 = 100
+
+/// Marks the cells that differ between two sheets, and returns the changes in order. Rows that are the same in both are
+/// found first, and only what lies between those is looked at cell by cell.
 pub fn mark_cells(mut old: Desk, mut new: Desk) -> Vec<Hunk> {
     let .Some(a) = std.mem.take(mut old.table) else { return [] }
     let out: Vec<Hunk> = []
     if std.mem.take(mut new.table) is .Some(b) {
-        let x = cells_in(a)
-        let y = cells_in(b)
-        let (gone, fresh) = diff_words(x.text, y.text)
-        out = hunks_of(x, y)
         a.differs.clear()
         b.differs.clear()
-        for i in 0..gone.len() { if gone[i] { let _ = a.differs.insert((x.at[i].from.span, x.at[i].from.at)) } }
-        for i in 0..fresh.len() { if fresh[i] { let _ = b.differs.insert((y.at[i].from.span, y.at[i].from.at)) } }
+        let (gone, fresh) = diff_words(row_keys(a.sheet), row_keys(b.sheet))
+        let i: u64 = 0
+        let j: u64 = 0
+        while i < gone.len() || j < fresh.len() {
+            let (i0, j0) = (i, j)
+            while i < gone.len() && gone[i] { i += 1 }
+            while j < fresh.len() && fresh[j] { j += 1 }
+            if i == i0 && j == j0 { i += 1; j += 1; continue }
+            if i - i0 == j - j0 && i - i0 > MANY_ROWS { for k in 0..i - i0 { mark_rows(mut a, mut b, (i0 + k, i0 + k + 1), (j0 + k, j0 + k + 1), mut out) } }
+            else { mark_rows(mut a, mut b, (i0, i), (j0, j), mut out) }
+        }
         a.differ_rgb = 0xe03131
         b.differ_rgb = 0x2f9e44
         new.table = .Some(move b)
     }
     old.table = .Some(move a)
     out
+}
+
+priv fn mark_rows(mut a: Table, mut b: Table, mine: (u64, u64), theirs: (u64, u64), mut out: Vec<Hunk>) {
+    let x = cells_in(a, mine.0, mine.1)
+    let y = cells_in(b, theirs.0, theirs.1)
+    let (gone, fresh) = diff_words(x.text, y.text)
+    for i in 0..gone.len() { if gone[i] { let _ = a.differs.insert((x.at[i].from.span, x.at[i].from.at)) } }
+    for i in 0..fresh.len() { if fresh[i] { let _ = b.differs.insert((y.at[i].from.span, y.at[i].from.at)) } }
+    out.append_move(hunks_of(x, y))
 }
 
 pub fn Desk.unmark(mut d: Desk) { if std.mem.take(mut d.table) is .Some(t) { t.differs.clear(); d.table = .Some(move t) } }
