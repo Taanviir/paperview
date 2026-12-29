@@ -46,6 +46,8 @@ pub struct File {
     pub encrypt: Obj
     pub id: Obj
     pub crypt: Option<Crypt>
+    /// What an encrypted file may be used for, as its P entry says. All of it for the owner.
+    pub may: u32
     priv unpacked: u64
     /// The globals of a JBIG2 picture are being read. They have none of their own.
     priv in_globals: bool
@@ -87,7 +89,7 @@ pub struct File {
 fn File.blank(move data: Vec<u8>) -> File {
     File {
         data: move data, a: Arena {}, slots: [], seen: [], state: [], packs: Map.new(), root: .Null, info: .Null, encrypt: .Null, id: .Null
-        crypt: .None, unpacked: 0, in_globals: false, rebuilt: false, pages: [], page_of: Map.new(), spaces: [.Gray, .Rgb, .Cmyk, .Pattern { base: 0 }]
+        crypt: .None, may: 0xffff_ffff, unpacked: 0, in_globals: false, rebuilt: false, pages: [], page_of: Map.new(), spaces: [.Gray, .Rgb, .Cmyk, .Pattern { base: 0 }]
         space_of: Map.new(), fns: [], fonts: [], font_of: Map.new(), files: [], faces: Map.new(), pictures: Map.new(), asked: Map.new(), density: 3.0, words_only: false, shrunk: false, glyph_ops: Map.new(), hidden: Map.new()
         painter: paint.Faces.new(), painted: Map.new(), tiles: Map.new(), nested: 0, pixels: 0
     }
@@ -663,10 +665,13 @@ fn File.unlock(mut f: File, password: str) fails { Error } {
     let metadata = !(f.key(e, b"EncryptMetadata") is .Bool(false))
     let pw: Vec<u8> = std.bytes.of_str(password)
     let found: Option<Vec<u8>> = .None
+    let owner = false
+    f.may = f.key(e, b"P").int_or(0).to_u32()
     if v == 5 {
         let oe: Vec<u8> = std.slice.to_vec(f.a.text(f.key(e, b"OE")))
         let ue: Vec<u8> = std.slice.to_vec(f.a.text(f.key(e, b"UE")))
         found = wide_key(pw, o, u, oe, ue, r >= 6)
+        owner = pw.len() > 0 && found.is_some() && is_owner(pw, o, u, r >= 6)
     } else {
         let id = f.id
         let first = f.at(id, 0)
@@ -675,6 +680,7 @@ fn File.unlock(mut f: File, password: str) fails { Error } {
             id: std.slice.to_vec(f.a.text(first)), metadata
         }
         found = h.open(pw)
+        owner = pw.len() > 0 && found.is_some() && h.fits(h.key(h.user_of(pw)))
         if found.is_none() {
             let narrow = latin1(password)
             found = h.open(narrow)
@@ -684,6 +690,7 @@ fn File.unlock(mut f: File, password: str) fails { Error } {
         if password.len() == 0 { fail .NeedsPassword }
         fail .WrongPassword
     }
+    if owner { f.may = 0xffff_ffff }
     f.crypt = .Some(Crypt { key, strings, streams, plain_metadata: !metadata, wide: v == 5 })
     // What was read before the key was known has its strings still sealed, so it is read again.
     f.packs.clear()
