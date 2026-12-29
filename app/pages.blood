@@ -118,7 +118,7 @@ pub fn sheet_size(s: State, p: Pages, page: u64) -> (f32, f32) {
 }
 
 pub fn sheets_across(s: State) -> u64 {
-    let n = (viewer_w(s) - 2.0 * MARGIN + SHEET_GAP) / (SHEET_W + SHEET_GAP)
+    let n = (viewer_w(s) - 2.0 * SHELF + SHEET_GAP) / (SHEET_W + SHEET_GAP)
     if n < 1.0 { 1 } else { n.to_u64() }
 }
 
@@ -126,15 +126,15 @@ pub fn sheets_left(s: State) -> f32 { snap(s, (viewer_w(s) - sheets_across(s).to
 
 pub fn sheets_h(s: State, p: Pages) -> f32 {
     let n = sheets_across(s)
-    2.0 * MARGIN + ((p.now.order.len() + n - 1) / n).to_f32() * (SHEET_H + SHEET_GAP) + DOCK_ROOM
+    2.0 * SHELF + ((p.now.order.len() + n - 1) / n).to_f32() * (SHEET_H + SHEET_GAP) + DOCK_ROOM
 }
 
 /// The rows in view, first and one past the last.
 pub fn sheet_rows(s: State, p: Pages) -> (u64, u64) {
     let n = sheets_across(s)
     let all = (p.now.order.len() + n - 1) / n
-    let first = std.f32.max((p.scroll - MARGIN) / (SHEET_H + SHEET_GAP), 0.0).to_u64()
-    let end = ((p.scroll + viewer_h(s) - MARGIN) / (SHEET_H + SHEET_GAP)).to_u64() + 1
+    let first = std.f32.max((p.scroll - SHELF) / (SHEET_H + SHEET_GAP), 0.0).to_u64()
+    let end = ((p.scroll + viewer_h(s) - SHELF) / (SHEET_H + SHEET_GAP)).to_u64() + 1
     (std.num.min(first, all), std.num.min(end, all))
 }
 
@@ -149,7 +149,7 @@ fn spot(all: Vec<u64>, x: u64) -> Option<u64> { all.find_index({ y => y == x }) 
 /// Brings a page into view.
 pub fn show_sheet(s: State, mut p: Pages, page: u64) {
     let .Some(i) = spot(p.now.order, page) else { return }
-    let y = MARGIN + (i / sheets_across(s)).to_f32() * (SHEET_H + SHEET_GAP)
+    let y = SHELF + (i / sheets_across(s)).to_f32() * (SHEET_H + SHEET_GAP)
     if y < p.scroll + 8.0 { p.scroll = y - 8.0 }
     if y + SHEET_H + 8.0 > p.scroll + viewer_h(s) - DOCK_ROOM { p.scroll = y + SHEET_H + 8.0 - viewer_h(s) + DOCK_ROOM }
     settle_pages(s, mut p)
@@ -158,7 +158,7 @@ pub fn show_sheet(s: State, mut p: Pages, page: u64) {
 /// The page at a point of the view.
 pub fn sheet_at(s: State, p: Pages, x: f32, y: f32) -> Option<u64> {
     let across = x - sheets_left(s)
-    let down = y + p.scroll - MARGIN
+    let down = y + p.scroll - SHELF
     if across < 0.0 || down < 0.0 { return .None }
     let c = (across / (SHEET_W + SHEET_GAP)).to_u64()
     let r = (down / (SHEET_H + SHEET_GAP)).to_u64()
@@ -173,7 +173,7 @@ pub fn place_near(s: State, p: Pages, x: f32, y: f32) -> (u64, u64, u64) {
     let n = sheets_across(s)
     let rows = (p.now.order.len() + n - 1) / n
     if rows == 0 { return (0, 0, 0) }
-    let r = std.num.min(std.f32.max((y + p.scroll - MARGIN + SHEET_GAP / 2.0) / (SHEET_H + SHEET_GAP), 0.0).to_u64(), rows - 1)
+    let r = std.num.min(std.f32.max((y + p.scroll - SHELF + SHEET_GAP / 2.0) / (SHEET_H + SHEET_GAP), 0.0).to_u64(), rows - 1)
     let here = std.num.min(n, p.now.order.len() - r * n)
     let c: u64 = 0
     while c < here && x > sheets_left(s) + c.to_f32() * (SHEET_W + SHEET_GAP) + SHEET_W / 2.0 { c += 1 }
@@ -185,7 +185,7 @@ pub fn drop_line(s: State, p: Pages) -> Option<(f32, f32)> {
     let at: Option<(f32, f32)> = if p.drag is .Some(d) && d.moving { .Some((d.x, d.y)) } else { over_pages(s) }
     let .Some((x, y)) = at else { return .None }
     let (_, r, c) = place_near(s, p, x, y)
-    .Some((sheets_left(s) + c.to_f32() * (SHEET_W + SHEET_GAP) - SHEET_GAP / 2.0 - 1.5, MARGIN + r.to_f32() * (SHEET_H + SHEET_GAP) - p.scroll))
+    .Some((sheets_left(s) + c.to_f32() * (SHEET_W + SHEET_GAP) - SHEET_GAP / 2.0 - 1.5, SHELF + r.to_f32() * (SHEET_H + SHEET_GAP) - p.scroll))
 }
 
 /// Where a file dragged from the list is over the pages.
@@ -420,7 +420,7 @@ pub fn pages_view(s: State, p: Pages, mut v: ui.View<Msg>, l: Look) {
     let n = sheets_across(s)
     let (first, end) = sheet_rows(s, p)
     v.stack("pages", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(l.panel), clip_children: true }) }) { mut v =>
-        let at = ui.ListAt { first: first, end: end, anchor: first, top: snap(s, MARGIN + first.to_f32() * (SHEET_H + SHEET_GAP) - p.scroll), sticky: .None, count: (p.now.order.len() + n - 1) / n }
+        let at = ui.ListAt { first: first, end: end, anchor: first, top: snap(s, SHELF + first.to_f32() * (SHEET_H + SHEET_GAP) - p.scroll), sticky: .None, count: (p.now.order.len() + n - 1) / n }
         v.list("rows", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }, at) { mut v =>
             for r in first..end {
                 v.row_ix(r, ui.Box { w: .Fill, h: .Fixed { pt: SHEET_H + SHEET_GAP }, gap: SHEET_GAP, pad: ui.Insets { left: sheets_left(s) } }) { mut v =>

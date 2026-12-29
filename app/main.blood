@@ -439,6 +439,7 @@ priv fn ask_player(mut s: State, ask: Ask) needs { media.Player } {
             }
             .To { seconds } => media.Player.seek(p.handle, seconds)?
             .Faster => { p.rate = step_rate(p.rate, true); media.Player.set_rate(p.handle, p.rate)? }
+            .Rate { to } => { p.rate = to; media.Player.set_rate(p.handle, to)? }
             .Slower => { p.rate = step_rate(p.rate, false); media.Player.set_rate(p.handle, p.rate)? }
             .Mute => {
                 let quiet = p.muted || s.volume <= 0.0
@@ -876,10 +877,10 @@ priv fn draw_art(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut crew: Crew, j
         if x.look != now || x.pixels.is_empty() { continue }
         let id = ui.ImageId.none()
         let _ = r.with_window(.Main, { mut w => id = w.upload_image(x.pixels.view_of(), x.w, x.h) })
-        match x.which { .Small => art.small = id, .Large => art.large = id, .Tools => art.tools = id, .Fine => art.fine = id }
+        match x.which { .Small => art.small = id, .Large => art.large = id, .Tools => art.tools = id, .Fine => art.fine = id, .White => art.white = id }
     }
     crew.runs.clear()
-    for id in [old.small, old.large, old.tools, old.fine] { if !id.is_none() { s.loose.push(id) } }
+    for id in [old.small, old.large, old.tools, old.fine, old.white] { if !id.is_none() { s.loose.push(id) } }
     s.art = art
     r.invalidate(.Main)
 }
@@ -1041,7 +1042,7 @@ priv fn set_preview(mut c: Card, mut r: ui.app.Runner<Win, Msg>, p: image.Image)
     let id = ui.ImageId.none()
     let _ = r.with_window(.Main, { mut w => id = w.upload_image(p.pixels.view_of(), p.w.to_u64(), p.h.to_u64()) })
     c.image = id
-    let z = std.f32.min(std.f32.min(THUMB_W / p.w.to_f32(), THUMB_H / p.h.to_f32()), 1.0)
+    let z = if is_paper(c.path) { std.f32.min(LEAF_W / p.w.to_f32(), (THUMB_H - LEAF_TOP) / p.h.to_f32()) } else { std.f32.min(THUMB_W / p.w.to_f32(), THUMB_H / p.h.to_f32()) }
     c.w = p.w.to_f32() * z
     c.h = p.h.to_f32() * z
 }
@@ -1778,7 +1779,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                 if q.stale {
                     let here = if s.path != "" { s.path.clone() } else { s.tree.root.clone() }
                     let p = Panel { text: q.query.clone(), distro: shown_path(here).1 }
-                    fill_panel(mut p, s, known)
+                    if q.query.trim() == "" { folders_here(mut p, s) } else { fill_panel(mut p, s, known) }
                     q.places = std.mem.take(mut p.rows)
                     q.by_path = p.by_path
                     q.stale = false
@@ -1930,6 +1931,10 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             }
         }
         drop_work(mut s)
+        if s.app_art.is_none() && s.sheet != .None {
+            let got: Option<svg.Surface> = try draw_app(60)
+            if got is .Some(a) { let _ = r.with_window(.Main, { mut w => s.app_art = w.upload_image(a.pixels.view_of(), a.width, a.height) }) }
+        }
         if s.pdf.on && s.pdf.families.is_empty() { s.pdf.families = desk.families() }
         desk.draw_stamps(mut s)
         show_stamps(mut s, mut r)

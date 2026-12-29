@@ -6,9 +6,10 @@ pub struct Entry { pub icon: str = "", pub label: str = "", pub key: str = "", p
 
 /// `on` is one past the last until the keyboard picks something.
 /// Its sizes are whole pixels, so every line in it is as thin as the next.
-pub struct Menu { pub entries: Vec<Entry>, pub x: f32, pub y: f32, pub on: u64 = 999, pub w: f32 = 0.0, pub row: f32 = 28.0, pub gap: f32 = 9.0, pub hair: f32 = 1.0 }
+pub struct Menu { pub entries: Vec<Entry>, pub x: f32, pub y: f32, pub on: u64 = 999, pub w: f32 = 0.0, pub row: f32 = MENU_ROW, pub gap: f32 = 9.0, pub hair: f32 = 1.0, pub from: u64 = 0, pub most: u64 = 999 }
 
 pub const MENU_PAD: f32 = 5.0
+priv const MENU_ROW: f32 = 28.5
 
 pub enum AskKind { Rename { path: str }, NewFolder { dir: str } }
 pub struct AskBox { pub kind: AskKind, pub text: str = "" }
@@ -19,13 +20,23 @@ priv fn line(mut m: Vec<Entry>) { if m.len() > 0 && m[m.len() - 1].msg.is_some()
 
 pub fn menu_h(m: Menu) -> f32 {
     let h = 2.0 * MENU_PAD
-    for e in m.entries { h += if e.msg.is_some() { m.row } else { m.gap } }
+    for i in m.from..std.num.min(m.from + m.most, m.entries.len()) { h += if m.entries[i].msg.is_some() { m.row } else { m.gap } }
     h
+}
+
+/// How high a menu of these is.
+pub fn menu_tall(entries: Vec<Entry>) -> f32 { menu_h(Menu { entries: [e.clone() for e in entries], x: 0.0, y: 0.0 }) }
+
+pub fn menu_wheel(mut s: State, down: bool) {
+    if take_menu(mut s) is .Some(m) {
+        if m.entries.len() > m.most { m.from = if down { std.num.min(m.from + 3, m.entries.len() - m.most) } else if m.from > 3 { m.from - 3 } else { 0 } }
+        s.over = .Menu(move m)
+    }
 }
 
 /// Room for the longest entry.
 priv fn menu_w(m: Menu) -> f32 {
-    let most: f32 = 150.0
+    let most: f32 = 210.0
     for e in m.entries {
         let w = letters_in(e.label).to_f32() * 6.7 + (if e.key == "" { 0.0 } else { letters_in(e.key).to_f32() * 6.3 + 26.0 }) + 26.0
         if w > most { most = w }
@@ -35,13 +46,15 @@ priv fn menu_w(m: Menu) -> f32 {
 
 /// Opens a menu by a point, moved so all of it is in the window.
 /// How wide a menu of these is.
-pub fn menu_wide(entries: Vec<Entry>) -> f32 { menu_w(Menu { entries: [e.clone() for e in entries], x: 0.0, y: 0.0, row: 28.0, gap: 9.0, hair: 1.0 }) }
+pub fn menu_wide(entries: Vec<Entry>) -> f32 { menu_w(Menu { entries: [e.clone() for e in entries], x: 0.0, y: 0.0, row: MENU_ROW, gap: 9.0, hair: 1.0 }) }
 
 pub fn show_menu(mut s: State, move entries: Vec<Entry>, x: f32, y: f32) {
     while entries.len() > 0 && entries[entries.len() - 1].msg.is_none() { let _ = entries.try_pop() }
     if entries.is_empty() { return }
-    let m = Menu { entries: move entries, x: x, y: y, row: snap(s, 28.0), gap: snap(s, 9.0), hair: 1.0 / s.scale }
+    let m = Menu { entries: move entries, x: x, y: y, row: snap(s, MENU_ROW), gap: snap(s, 9.0), hair: 1.0 / s.scale }
     m.w = snap(s, menu_w(m))
+    let fits = std.f32.max((s.win_h - 24.0) / m.row, 4.0).to_u64()
+    if m.entries.len() > fits { m.most = std.num.min(fits, 18) }
     let h = menu_h(m)
     if m.x + m.w > s.win_w - 6.0 { m.x = s.win_w - 6.0 - m.w }
     if m.y + h > s.win_h - 6.0 { m.y = s.win_h - 6.0 - h }
@@ -59,6 +72,7 @@ pub fn menu_step(mut s: State, down: bool) {
             if m.entries[i].msg.is_some() { break }
         }
         m.on = i
+        if i < m.from { m.from = i } else if i >= m.from + m.most { m.from = i + 1 - m.most }
         s.over = .Menu(move m)
     }
 }
@@ -68,35 +82,19 @@ pub fn more_menu(s: State) -> Vec<Entry> {
     let m: Vec<Entry> = []
     let read = s.doc.pages.len() > 0 && s.edit.is_none()
     if s.folder.is_some() {
-        m.push(entry(if s.tree.rules.show { "hidden" } else { "eye" }, if s.tree.rules.show { "Leave out hidden folders" } else { "Show hidden folders" }, "", .HideShown))
+        m.push(entry("", if s.tree.rules.show { "Leave out hidden folders" } else { "Show hidden folders" }, "", .HideShown))
         line(mut m)
     } else if s.arrange.is_none() && s.path != "" {
         let printed = (read || s.table.is_some() || s.web.is_some()) && s.edit.is_none()
-        if printed { m.push(entry("print", "Print", "Ctrl+P", .Print)) }
-        if kind_of(s.path) == .Pdf && read {
-            m.push(entry("turn", "Turn right", "Ctrl+R", .Turn { right: true }))
-            if s.compare.is_none() { m.push(entry("pages", "Edit pages", "", .PagesOpen)) }
-        }
-        if read && (s.what == .Slides || s.what == .Pages && s.leaves.len() > 1 && s.leaves[0].w > s.leaves[0].h) { m.push(entry("present", "Present", "Shift+F5", .Present)) }
-        if printed { m.push(entry("export", "Export PDF", "Ctrl+Shift+S", .Export)) }
-        if (s.what == .Picture) { m.push(entry("image", "Copy image", "Ctrl+C", .CopyImage { path: s.path.clone() })) }
-        m.push(entry("info", "Details", "Ctrl+I", .Info))
+        if printed { m.push(entry("", "Print…", "Ctrl+P", .Print)) }
+        if kind_of(s.path) == .Pdf && read { m.push(entry("", "Turn right", "Ctrl+R", .Turn { right: true })) }
+        if read && (s.what == .Slides || s.what == .Pages && s.leaves.len() > 1 && s.leaves[0].w > s.leaves[0].h) { m.push(entry("", "Present", "Shift+F5", .Present)) }
+        if printed { m.push(entry("", "Export PDF…", "Ctrl+Shift+S", .Export)) }
+        if (s.what == .Picture) { m.push(entry("", "Copy image", "Ctrl+C", .CopyImage { path: s.path.clone() })) }
+        m.push(entry("", "Details", "Ctrl+I", .Info))
         line(mut m)
     }
-    m.push(entry("settings", "Settings", "Ctrl+,", .Settings))
-    m
-}
-
-pub fn side_menu(s: State) -> Vec<Entry> {
-    let m: Vec<Entry> = []
-    m.push(entry("cards", "Browse this folder", "Ctrl+G", .BrowseTo { dir: s.tree.root.clone() }))
-    line(mut m)
-    m.push(if s.tree.rules.newest { entry("sort", "Sort by name", "", .Newest) } else { entry("sort", "Sort by newest", "", .Newest) })
-    m.push(entry("turn", "Refresh", "F5", .Refresh))
-    line(mut m)
-    m.push(entry(if s.tree.rules.show { "hidden" } else { "eye" }, if s.tree.rules.show { "Leave out hidden folders" } else { "Show hidden folders" }, "", .HideShown))
-    let root = s.tree.root.clone()
-    m.push(if s.pins.contains(root) { entry("pin", "Unpin from sidebar", "", .PinDrop { path: root }) } else { entry("pin", "Pin to sidebar", "", .PinAdd { path: root }) })
+    m.push(entry("", "Settings", "Ctrl+,", .Settings))
     m
 }
 
@@ -104,32 +102,38 @@ pub fn side_menu(s: State) -> Vec<Entry> {
 pub fn file_menu(s: State, at: Under, path: str, is_dir: bool) -> Vec<Entry> {
     let m: Vec<Entry> = []
     let many = with_picked(s, path)
+    let one = many.len() == 1
     let itself = !(at is .Cards) && !(at is .Name)
     let own = itself && !(at is .Pin { .. })
-    let pinned = s.pins.contains(path)
-    if !is_dir && many.len() == 1 { m.push(entry("external", "Open in its usual app", "", .OpenUsual { path: path.clone() })) }
-    if !is_dir && many.len() == 1 && s.path != "" && path != s.path { m.push(entry("beside", "Open beside", "", .BesidePath { path: path.clone() })) }
-    if is_dir && itself { m.push(entry("folder", "Open this folder", "", .OpenHere { dir: path.clone() })) }
-    m.push(entry("reveal", in_folder(s), "", .RevealPath { path: path.clone() }))
-    if at is .Cards { m.push(entry("newfolder", "New folder", "Ctrl+Shift+N", .NewFolderAsk)) }
-    line(mut m)
+    if !is_dir && one {
+        if s.path != "" && path != s.path { m.push(entry("", "Open beside", "", .BesidePath { path: path.clone() })) }
+        m.push(entry("", "Open in its usual app", "", .OpenUsual { path: path.clone() }))
+    }
+    if is_dir && itself { m.push(entry("", "Open in the sidebar", "", .OpenHere { dir: path.clone() })) }
+    if one {
+        m.push(entry("", in_folder(s), "", .RevealPath { path: path.clone() }))
+        m.push(entry("", "Copy path", "", .CopyPath { path: path.clone() }))
+        if !is_dir && kind_of(path) == .Image { m.push(entry("", "Copy image", "", .CopyImage { path: path.clone() })) }
+    }
+    if at is .Cards { m.push(entry("", "New folder", "Ctrl+Shift+N", .NewFolderAsk)) }
     if own {
-        if many.len() == 1 { m.push(entry("edit", "Rename", "F2", .RenameAsk { path: path.clone() })) }
-        m.push(entry("cut", if many.len() == 1 { "Cut" } else { "Cut ${many.len()} items" }, "Ctrl+X", .Cut { paths: many.clone() }))
+        if one { m.push(entry("", "Rename", "F2", .RenameAsk { path: path.clone() })) }
+        m.push(entry("", if one { "Cut" } else { "Cut ${many.len()} items" }, "Ctrl+X", .Cut { paths: many.clone() }))
     }
-    if is_dir && s.cut.len() > 0 { m.push(entry("below", "Paste here", "Ctrl+V", .Paste { dir: path.clone() })) }
-    if own { m.push(entry("move", "Move to", "Ctrl+M", .MoveAsk { paths: many.clone() })) }
-    m.push(entry("copy", "Copy path", "", .CopyPath { path: path.clone() }))
-    if !is_dir && many.len() == 1 && kind_of(path) == .Image { m.push(entry("image", "Copy image", "", .CopyImage { path: path.clone() })) }
+    if is_dir && s.cut.len() > 0 { m.push(entry("", "Paste here", "Ctrl+V", .Paste { dir: path.clone() })) }
+    if own {
+        m.push(entry("", "Move to…", "Ctrl+M", .MoveAsk { paths: many.clone() }))
+        m.push(entry("", if one { "Delete" } else { "Delete ${many.len()} items" }, "Delete", .Delete { paths: many.clone() }))
+    }
+    if at is .Name {
+        m.push(entry("", "Collapse all folders", "", .Collapse))
+        m.push(entry("", if s.tree.rules.newest { "Sort by name" } else { "Sort by newest" }, "", .Newest))
+        m.push(entry("", if s.tree.rules.show { "Leave out hidden folders" } else { "Show hidden folders" }, "", .HideShown))
+    }
     if is_dir {
-        line(mut m)
-        m.push(if pinned { entry("pin", "Unpin", "", .PinDrop { path: path.clone() }) } else { entry("pin", "Pin to sidebar", "", .PinAdd { path: path.clone() }) })
-        if own {
-            m.push(entry("hidden", if s.tree.rules.has(path) { "Stop hiding" } else { "Hide" }, "", .HideFolder { path: path.clone() }))
-        }
+        m.push(if s.pins.contains(path) { entry("", "Unpin from sidebar", "", .PinDrop { path: path.clone() }) } else { entry("", "Pin to sidebar", "", .PinAdd { path: path.clone() }) })
+        if own { m.push(entry("", if s.tree.rules.has(path) { "Stop hiding" } else { "Hide" }, "", .HideFolder { path: path.clone() })) }
     }
-    line(mut m)
-    if own { m.push(entry("bin", if many.len() == 1 { "Delete" } else { "Delete ${many.len()} items" }, "Del", .Delete { paths: many.clone() })) }
     m
 }
 
@@ -139,20 +143,20 @@ pub fn in_folder(s: State) -> str { if s.linux { "Show in folder" } else { "Show
 pub fn page_menu(s: State) -> Vec<Entry> {
     let m: Vec<Entry> = []
     if s.edit.is_some() {
-        m.push(entry("cut", "Cut", "Ctrl+X", .Edit { act: .Cut }))
-        m.push(entry("copy", "Copy", "Ctrl+C", .Edit { act: .Copy }))
-        m.push(entry("below", "Paste", "Ctrl+V", .Edit { act: .Paste }))
+        m.push(entry("", "Cut", "Ctrl+X", .Edit { act: .Cut }))
+        m.push(entry("", "Copy", "Ctrl+C", .Edit { act: .Copy }))
+        m.push(entry("", "Paste", "Ctrl+V", .Edit { act: .Paste }))
         return m
     }
     if s.selected.is_some() {
-        m.push(entry("copy", "Copy", "Ctrl+C", .Copy))
-        if s.signable && s.what != .Word && s.what != .Picture && s.what != .Slides { m.push(entry("highlight", "Highlight", "", .Highlight)) }
-        if s.what != .Picture { m.push(entry("aloud", "Read aloud from here", "Ctrl+Shift+U", .ReadAloud)) }
+        m.push(entry("", "Copy", "Ctrl+C", .Copy))
+        if s.signable && s.what != .Word && s.what != .Picture && s.what != .Slides { m.push(entry("", "Highlight", "", .Highlight)) }
+        if s.what != .Picture { m.push(entry("", "Read aloud from here", "Ctrl+Shift+U", .ReadAloud)) }
         line(mut m)
     }
     if s.path == "" { return m }
-    if (s.what == .Picture) { m.push(entry("image", "Copy image", "Ctrl+C", .CopyImage { path: s.path.clone() })) }
-    m.push(entry("external", "Open in its usual app", "", .OpenUsual { path: s.path.clone() }))
-    m.push(entry("reveal", in_folder(s), "Ctrl+Shift+E", .Reveal))
+    if (s.what == .Picture) { m.push(entry("", "Copy image", "Ctrl+C", .CopyImage { path: s.path.clone() })) }
+    m.push(entry("", "Open in its usual app", "", .OpenUsual { path: s.path.clone() }))
+    m.push(entry("", in_folder(s), "Ctrl+Shift+E", .Reveal))
     m
 }

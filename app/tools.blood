@@ -5,7 +5,7 @@ namespace paperview
 priv const TOOLS_PAD: f32 = 10.0
 
 pub fn tools_h(s: State) -> f32 {
-    if s.passive || s.looking || presenting(s) || in_cinema(s) || s.sheet != .None || (s.over is .Setup(_)) || s.path == "" && s.folder.is_none() { return 0.0 }
+    if s.passive || s.looking || presenting(s) || in_cinema(s) || (s.over is .Setup(_)) || s.path == "" && s.folder.is_none() { return 0.0 }
     snap(s, 40.0)
 }
 
@@ -15,7 +15,7 @@ pub struct Tools { pub start: Vec<Part> = [], pub mid: Vec<Part> = [], pub end: 
 fn both(key: str, art: str, text: str, move msg: Msg) -> Part { .Both { key: key.clone(), art: art.clone(), text: text.clone(), msg: move msg, on: false } }
 
 /// Nothing to read or do with it here, so it's offered to the program that has more.
-priv fn only_shown(s: State) -> bool { s.table.is_some() || s.leaves.is_empty() && s.web.is_none() && s.pack.is_none() && s.playing.is_none() && s.edit.is_none() && s.password.is_none() }
+priv fn only_shown(s: State) -> bool { s.table.is_some() || s.playing.is_some() || kind_of(s.path) == .Mail || s.leaves.is_empty() && s.web.is_none() && s.pack.is_none() && s.playing.is_none() && s.edit.is_none() && s.password.is_none() }
 
 priv fn at_start(s: State) -> Vec<Part> {
     let out: Vec<Part> = []
@@ -27,6 +27,7 @@ priv fn at_start(s: State) -> Vec<Part> {
     }
     if s.arrange is .Some(p) { return pages_parts(p, pane_w(s) - 130.0) }
     if s.compare.is_some() { return out }
+    if s.edit.is_some() { out.push(both("finish", "tick", "Done", .EditToggle)) }
     if s.pdf.on { return pdf_tools(s) }
     if s.alone && s.alone_from != "" && s.edit.is_none() { out.push(both("backto", "back", "Back to ${shorten(base_name(bare(s.alone_from)), 22)}", .BackTo)) }
     if can_change(s) { out.push(both("edit", "edit", "Edit", .EditToggle)) }
@@ -52,9 +53,9 @@ priv fn at_end(s: State) -> Vec<Part> {
     let out: Vec<Part> = []
     if s.folder.is_none() && s.compare.is_none() {
         if s.changed || s.turn != 0 { out.push(.Word { key: "save", text: "Save", msg: .Save, main: true }) }
-        if s.edit.is_some() || s.pdf.on && s.arrange.is_none() { out.push(named("done", "Done", .EditToggle)) }
+        if s.pdf.on && s.arrange.is_none() { out.push(named("done", "Done", .EditToggle)) }
         if s.arrange.is_some() { out.push(named("done", "Done", .Pages { act: .Shut })) }
-        if s.arrange.is_none() && s.edit.is_none() && !s.pdf.on { out.push(.Tool { key: "beside", art: "beside", msg: .MenuBeside, on: false }) }
+        if s.arrange.is_none() && !s.pdf.on { out.push(.Tool { key: "beside", art: "beside", msg: .MenuBeside, on: false }) }
     }
     if findable(s) && !s.pdf.on { out.push(.Tool { key: "find", art: "find", msg: if s.find.is_some() { .FindClose } else { .FindOpen }, on: s.find.is_some() }) }
     out.push(.Tool { key: "dots", art: "dots", msg: .MenuMore, on: false })
@@ -108,11 +109,11 @@ pub fn tools_view(s: State, mut v: ui.View<Msg>, l: Look) {
 /// What can be shown beside the open file, or compared with it.
 pub fn beside_menu(s: State) -> Vec<Entry> {
     let m: Vec<Entry> = []
-    if s.pair { m.push(entry("swap", "Swap the two files", "", .Aside { act: std.Box.new(Msg.AsideSwap) })); m.push(entry("close", "Close the other file", "", .Aside { act: std.Box.new(Msg.AsideShut) })) }
+    if s.pair { m.push(entry("", "Swap the two files", "", .Aside { act: std.Box.new(Msg.AsideSwap) })); m.push(entry("", "Close the other file", "", .Aside { act: std.Box.new(Msg.AsideShut) })) }
     let read = s.doc.pages.len() > 0 && s.edit.is_none()
-    m.push(entry("beside", "Open another file beside it", "", .BesideAsk))
-    if (read || s.table.is_some()) && s.edit.is_none() { m.push(entry("compare", "Compare with another file", "Ctrl+D", .CompareWith)) }
-    if has_past(s) { m.push(entry("date", "Compare with an earlier version", "", .History { ask: .Show })) }
-    if shows_changes(s) { m.push(entry("git", if s.diff.is_some() || s.compare.is_some() { "Show only the file" } else { "Compare with the last commit" }, "", .FlipDiff)) }
+    m.push(entry("", "Open another file beside it…", "", .BesideAsk))
+    if (read || s.table.is_some()) && s.edit.is_none() { m.push(entry("", "Compare with another file…", "Ctrl+D", .CompareWith)) }
+    if has_past(s) { m.push(entry("", "Compare with an earlier version…", "", .History { ask: .Show })) }
+    if shows_changes(s) { m.push(entry("", if s.diff.is_some() || s.compare.is_some() { "Show only the file" } else { "Compare with the last commit" }, "", .FlipDiff)) }
     m
 }

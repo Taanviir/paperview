@@ -7,6 +7,18 @@ pub struct Library {
     priv faces: Vec<Entry> = []
     /// Faces by family, full and PostScript name in every language, folded by `name_key`.
     priv names: Map<str, Vec<u32>> = Map.new<str, Vec<u32>>()
+    /// The families as people see them, in order.
+    priv families: Vec<str> = []
+}
+
+pub fn Library.families(l: Library) -> Vec<str> { l.families.clone() }
+
+priv fn note_family(mut l: Library, name: str) {
+    if name.trim() == "" || name.starts_with("@") || name.starts_with(".") { return }
+    let at: u64 = 0
+    while at < l.families.len() && l.families[at].lower() < name.lower() { at += 1 }
+    if at < l.families.len() && l.families[at] == name { return }
+    let _: Option<()> = try l.families.insert(at, name.clone())
 }
 
 pub fn Library.new() -> Library { Library {} }
@@ -34,10 +46,17 @@ pub fn Library.add(mut l: Library, path: str, data: [u8]) {
         let bold = (selection & 32) != 0 || (style & 1) != 0
         let weight = if os2.len >= 6 { u16_at(data, os2.at + 4).to_i32() } else if bold { 700 } else { 400 }
         let known: Vec<str> = []
+        let (family, better) = ("", "")
         for i in 0..name_rows(data, names) {
             let r = name_row(data, names, i)
-            if r.id == 1 || r.id == 4 || r.id == 6 || r.id == 16 { known.push(decode_name(data, r.platform, r.text)) }
+            if r.id == 1 || r.id == 4 || r.id == 6 || r.id == 16 {
+                let name = decode_name(data, r.platform, r.text)
+                if r.id == 1 && family == "" && name.is_ascii() { family = name.clone() }
+                if r.id == 16 && better == "" && name.is_ascii() { better = name.clone() }
+                known.push(name)
+            }
         }
+        note_family(mut l, if better != "" { better } else { family })
         enter(mut l, Entry { path: path.clone(), index, bold: bold || weight >= 600, italic: (selection & 1) != 0 || (style & 2) != 0, weight }, known)
     }
 }
@@ -58,8 +77,9 @@ priv fn enter(mut l: Library, move e: Entry, names: [str]) {
 
 /// The list as text, for `read` to bring back while `stamp` still says it's right.
 pub fn Library.write(l: Library, stamp: str) -> str {
-    let out = "fonts 1 $stamp\n"
+    let out = "fonts 2 $stamp\n"
     for e in l.faces { out.push("F\t${packed_path(e.path)}\t${e.index}\t${e.bold}\t${e.italic}\t${e.weight}\n") }
+    for f in l.families { out.push("A\t${packed_path(f)}\n") }
     for (key, ids) in l.names.entries() {
         out.push("N\t$key")
         for id in ids { out.push("\t$id") }
@@ -76,7 +96,7 @@ pub fn Library.read(text: str, stamp: str) -> Option<Library> {
     let l = Library {}
     let first = true
     for line in text.split("\n") {
-        if first { if line != "fonts 1 $stamp" { return .None }; first = false; continue }
+        if first { if line != "fonts 2 $stamp" { return .None }; first = false; continue }
         if line == "" { continue }
         let parts: Vec<str> = []
         for w in line.split("\t") { parts.push(w.clone()) }
@@ -85,7 +105,8 @@ pub fn Library.read(text: str, stamp: str) -> Option<Library> {
             let weight: Option<u64> = try std.num.parse_u64(parts[5])
             let (.Some(i), .Some(w)) = (index, weight) else { return .None }
             l.faces.push(Entry { path: parts[1].replace("%09", "\t").replace("%0A", "\n").replace("%25", "%"), index: i.to_u32(), bold: parts[3] == "true", italic: parts[4] == "true", weight: w.to_i32() })
-        } else if parts[0] == "N" && parts.len() > 2 {
+        } else if parts[0] == "A" && parts.len() == 2 { l.families.push(parts[1].replace("%09", "\t").replace("%0A", "\n").replace("%25", "%")) }
+        else if parts[0] == "N" && parts.len() > 2 {
             let ids: Vec<u32> = []
             for k in 2..parts.len() {
                 let id: Option<u64> = try std.num.parse_u64(parts[k])

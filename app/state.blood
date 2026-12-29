@@ -89,7 +89,7 @@ pub enum Todo {
 
 /// What the playing file is asked to do.
 @derive(Copy, Eq)
-pub enum Ask { PlayPause, By { seconds: f64 }, To { seconds: f64 }, Faster, Slower, Mute, Volume { to: f64 }, Pause }
+pub enum Ask { PlayPause, By { seconds: f64 }, To { seconds: f64 }, Faster, Slower, Mute, Volume { to: f64 }, Rate { to: f64 }, Pause }
 
 @derive(Eq)
 pub enum Msg {
@@ -230,7 +230,6 @@ pub enum Msg {
     Aside { act: std.Box<Msg> }
     AsideSwap
     AsideShut
-    MenuSide
     MenuPick { index: u64 }
     MenuStep { down: bool }
     MenuClose
@@ -270,6 +269,16 @@ pub enum Msg {
     QuickInto
     QuickShut
     NameMenu
+    RootFold
+    RateMenu
+    AloudRate { to: f64 }
+    /// Asks for any colour, for the line or the fill.
+    Colours { fill: bool }
+    Hex { text: str }
+    Shade { rgb: u32 }
+    MenuWheel { down: bool }
+    /// What's new in this version, or back to Settings.
+    News
     FindClose
     /// Shows or puts away what adds to the page.
     MarkUp
@@ -378,14 +387,13 @@ pub fn snap(s: State, v: f32) -> f32 { (v * s.scale).round() / s.scale }
 /// The parts of the window around the pages, each a whole number of pixels so that what's beside
 /// them starts on one.
 pub fn side_w(s: State) -> f32 { snap(s, s.side_wide) }
-pub fn info_w(s: State) -> f32 { snap(s, 280.0) }
+pub fn info_w(s: State) -> f32 { snap(s, 300.0) }
 
 /// What the details take from the page. In a small window they lie over it.
 pub fn info_room(s: State) -> f32 { if info_shown(s) && !in_cinema(s) && pane_w(s) - info_w(s) >= 300.0 { info_w(s) } else { 0.0 } }
 pub fn bar_h(s: State) -> f32 { if s.aside { 0.0 } else { snap(s, 43.0) } }
 pub fn find_h(s: State) -> f32 { snap(s, 40.0) }
 pub fn tabs_h(s: State) -> f32 { snap(s, 32.0) }
-pub fn player_h(s: State) -> f32 { snap(s, DOCK_ROOM + 8.0) }
 
 /// The size page `i` is shown at: its picture's own, to the pixel, once that's drawn for this zoom.
 pub fn shown_size(s: State, i: u64) -> (f32, f32) {
@@ -430,6 +438,8 @@ pub struct Tip { pub text: str, pub x: f32, pub y: f32, pub w: f32, pub h: f32, 
 
 pub struct State {
     pub tree: Tree = Tree {}
+    /// The opened folder is folded, so only its own row shows.
+    pub root_shut: bool = false
     pub path: str = ""
     pub what: What = .Pages
     pub leaves: Vec<Leaf> = []
@@ -454,6 +464,8 @@ pub struct State {
     /// The PDF doesn't let itself be changed.
     pub locked: bool = false
     /// The copy kept of what isn't saved: its file, what's in it, and the pictures written beside it.
+    /// Paperview's own icon.
+    pub app_art: ui.ImageId = ui.ImageId.none()
     pub kept_for: str = ""
     pub kept_work: str = ""
     pub kept_inks: Vec<u64> = []
@@ -676,8 +688,12 @@ pub struct State {
     pub todo: Vec<Todo> = []
 }
 
-pub const MARGIN: f32 = 20.0
-pub const GAP: f32 = 16.0
+pub const MARGIN: f32 = 24.0
+pub const GAP: f32 = 24.0
+/// Kept free for the scrollbar.
+pub const LANE: f32 = 12.0
+/// The line under the editor.
+pub const STATUS_H: f32 = 28.0
 
 /// Around the pages. Code goes from edge to edge.
 pub fn rim(s: State) -> f32 { if s.code && !presenting(s) { 0.0 } else { MARGIN } }
@@ -704,7 +720,7 @@ pub fn shown_zoom(s: State) -> f32 {
     if !s.fit || s.leaves.is_empty() { return s.zoom }
     let l = s.leaves[0]
     if s.code && !presenting(s) { return 1.0 }
-    let w = (viewer_w(s) - 2.0 * MARGIN) / widest(s)
+    let w = (viewer_w(s) - lane(s) - 2.0 * MARGIN) / widest(s)
     let h = (clear_h(s) - 2.0 * MARGIN) / l.h
     // One page by itself is seen whole. More are read by scrolling, as is text.
     if presenting(s) {
@@ -722,7 +738,7 @@ pub fn shown_zoom(s: State) -> f32 {
 pub fn viewer_h(s: State) -> f32 { if presenting(s) { s.win_h } else { s.win_h - bar_h(s) - tools_h(s) - web_bars(s) - edit_bars(s) - short_bar(s) } }
 
 /// The line over a file that isn't all there.
-pub fn short_bar(s: State) -> f32 { if s.short == "" || s.folder.is_some() || s.edit.is_some() || s.sheet != .None || presenting(s) { 0.0 } else { snap(s, 32.0) } }
+pub fn short_bar(s: State) -> f32 { if s.short == "" || s.folder.is_some() || s.edit.is_some() || presenting(s) { 0.0 } else { snap(s, 32.0) } }
 
 /// What's left of it over the toolbar, for a page that's seen whole.
 priv fn clear_h(s: State) -> f32 { if presenting(s) || s.passive || s.looking || dock_parts(s).is_empty() { viewer_h(s) } else { viewer_h(s) - DOCK_ROOM } }
@@ -801,13 +817,16 @@ priv fn widest(s: State) -> f32 {
 /// The width of the widest page with its margins.
 pub fn content_w(s: State) -> f32 { widest(s) * shown_zoom(s) + 2.0 * rim(s) }
 
-pub fn too_wide(s: State) -> bool { !s.leaves.is_empty() && content_w(s) > viewer_w(s) + 0.5 }
+pub fn too_wide(s: State) -> bool { !s.leaves.is_empty() && content_w(s) > viewer_w(s) - lane(s) + 0.5 }
+
+priv fn lane(s: State) -> f32 { if presenting(s) || s.code || s.passive || s.looking { 0.0 } else { LANE } }
 
 /// Where page `i` starts from the left of the view, in the middle, or left of the view itself.
 pub fn page_left(s: State, i: u64) -> f32 {
     if s.code && !presenting(s) { return -s.scroll_x }
     let all = content_w(s)
-    let room = if all > viewer_w(s) { all } else { viewer_w(s) }
+    let wide = viewer_w(s) - lane(s)
+    let room = if all > wide { all } else { wide }
     let left = (room - s.leaves[i].w * shown_zoom(s)) / 2.0
     left - s.scroll_x
 }
@@ -1049,12 +1068,6 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 .File { i } => quick_go(mut s, i)
                 .Place { i } => { let p = q.places[i]; let to: Todo = if p.is_dir { .GoTo { dir: p.path.clone() } } else if q.beside { .Aside { path: p.path.clone() } } else { .OpenPath { path: p.path.clone() } }; s.quick = .None; s.todo.push(move to) }
                 .Inside => on(mut s, .DeepStart, mut cmds)
-                .Here => {
-                    let what = q.query.trim().clone()
-                    on(mut s, .QuickShut, mut cmds)
-                    on(mut s, .FindOpen, mut cmds)
-                    if what != "" { on(mut s, .FindText { text: what }, mut cmds) }
-                }
             }
         }
         .QuickInto => {
@@ -1063,6 +1076,21 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if q.on >= rows.len() { return }
             if rows[q.on] is .Place { i } { if q.places[i].is_dir { let to = as_folder(shown_path(q.places[i].path).0); on(mut s, .QuickText { text: to }, mut cmds) } }
         }
+        .News => s.sheet = .Settings { news: !(s.sheet is .Settings { news: true }) }
+        .RateMenu => {
+            let m = rate_menu(s)
+            let x = dock_part_left(s, "rate")
+            let y = s.win_h - 50.0 - menu_tall(m)
+            show_menu(mut s, move m, x, y)
+        }
+        .AloudRate { to } => { if std.mem.take(mut s.aloud) is .Some(a) { a.speed = to; s.aloud_speed = to; a.jump = true; s.aloud = .Some(move a) } }
+        .Colours { fill } => s.over = .Colours(Colours { fill: fill, x: dock_part_left(s, if fill { "wheelfill" } else { "wheel" }), y: dock_box(s).1 - COLOURS_H - 6.0, hex: "" })
+        .Hex { text } => {
+            if s.over is .Colours(c) { let next = Colours { hex: text.clone(), fill: c.fill, x: c.x, y: c.y }; let to = c.fill; s.over = .Colours(move next); if hex_colour(text) is .Some(rgb) { restyle(mut s, if to { PdfAct.Fill { rgb: .Some(rgb) } } else { .Ink { rgb: rgb } }) } }
+        }
+        .Shade { rgb } => { if s.over is .Colours(c) { let to = c.fill; s.over = .None; restyle(mut s, if to { PdfAct.Fill { rgb: .Some(rgb) } } else { .Ink { rgb: rgb } }); refocus(s, mut cmds) } }
+        .MenuWheel { down } => menu_wheel(mut s, down)
+        .RootFold => s.root_shut = !s.root_shut
         .NameMenu => {
             let (path, dir) = if s.folder is .Some(f) { (f.dir.clone(), true) } else { (s.path.clone(), false) }
             if path == "" { return }
@@ -1577,7 +1605,6 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .BesidePath { path } => s.todo.push(.Aside { path: path.clone() })
         .Aside { act } => { let m: Msg = std.Box.get(act).clone(); on_aside(mut s, move m, mut cmds) }
         .AsideSwap | .AsideShut => {}
-        .MenuSide => { let m = side_menu(s); let y = list_top(s) - 2.0; show_menu(mut s, move m, SIDE_PAD, y) }
         .MenuStep { down } => menu_step(mut s, down)
         .MenuClose => { let _ = take_menu(mut s) }
         .MenuPick { index } => {
@@ -1861,7 +1888,7 @@ pub enum Sheet { None, Settings { news: bool }, Keys { settings: bool } }
 /// What's open over everything and takes the keys and the mouse. One at a time.
 /// `Delete` is for files that would be gone for good.
 /// `Sure` asks before something of Paperview's own goes for good.
-pub enum Over { None, Menu(Menu), Ask(AskBox), Move(Panel), Leave(Next), Setup(Setup), Delete(Vec<str>), Sure(Question) }
+pub enum Over { None, Menu(Menu), Ask(AskBox), Move(Panel), Leave(Next), Setup(Setup), Delete(Vec<str>), Sure(Question), Colours(Colours) }
 
 pub struct Question { pub ask: str, pub why: str, pub yes: str, pub then: Past }
 

@@ -2,13 +2,15 @@
 /// It looks the same whichever of them it's showing.
 namespace paperview
 
-priv const SEARCH_WIDE: f32 = 580.0
-priv const SEARCH_ROW: f32 = 34.0
-priv const SEARCH_PAD: f32 = 8.0
+priv const SEARCH_WIDE: f32 = 560.0
+priv const SEARCH_ROW: f32 = 28.0
+priv const SEARCH_PAD: f32 = 4.0
+priv const SEARCH_HEAD: f32 = 41.0
+priv const SEARCH_FOOT: f32 = 39.0
 priv const SEARCH_HITS: u64 = 12
 
 @derive(Copy, Eq, Show)
-pub enum Listed { File { i: u64 }, Place { i: u64 }, Here, Inside }
+pub enum Listed { File { i: u64 }, Place { i: u64 }, Inside }
 
 /// What's listed, top to bottom.
 pub fn found_rows(s: State, q: Quick) -> Vec<Listed> {
@@ -17,8 +19,8 @@ pub fn found_rows(s: State, q: Quick) -> Vec<Listed> {
     if q.by_path { for i in 0..std.num.min(q.places.len(), 60) { out.push(.Place { i: i }) }; return out }
     let query = q.query.trim().lower()
     if query == "" {
-        for i in 0..std.num.min(q.shown.len(), 7) { out.push(.File { i: i }) }
-        for i in 0..std.num.min(q.places.len(), 5) { out.push(.Place { i: i }) }
+        for i in 0..std.num.min(q.shown.len(), if q.beside { 12 } else { 5 }) { out.push(.File { i: i }) }
+        if !q.beside { for i in 0..std.num.min(q.places.len(), 10) { out.push(.Place { i: i }) } }
     } else {
         // A folder that's meant shows over the files, and one that only has the letters under them.
         let places: Vec<Listed> = []
@@ -27,7 +29,6 @@ pub fn found_rows(s: State, q: Quick) -> Vec<Listed> {
         for p in places { out.push(p) }
         if letters_in(query) >= 2 && !q.beside && s.tree.root != "" { out.push(.Inside) }
     }
-    if findable(s) && !q.beside { out.push(.Here) }
     out
 }
 
@@ -49,8 +50,8 @@ pub fn search_box(s: State, q: Quick) -> (f32, f32, f32, f32) {
     let w = std.f32.min(SEARCH_WIDE, s.win_w - 24.0)
     let rows = found_rows(s, q)
     let n = (match q.inside { .Some(d) => std.num.min(d.hits.len(), SEARCH_HITS), .None => std.num.min(rows.len(), SEARCH_HITS + 3) }) + (if says(s, q, rows) != "" { 1 } else { 0 })
-    let foot = if (q.without == "" && !q.beside || q.pdfs) && q.inside.is_none() { 38.0f32 } else { 0.0f32 }
-    (snap(s, (s.win_w - w) / 2.0), snap(s, 6.0), snap(s, w), 2.0 * SEARCH_PAD + 38.0 + (if n > 0 { 6.0 } else { 0.0 }) + n.to_f32() * SEARCH_ROW + foot)
+    let foot = if (q.without == "" && !q.beside || q.pdfs) && q.inside.is_none() { SEARCH_FOOT } else { 0.0f32 }
+    (snap(s, (s.win_w - w) / 2.0), snap(s, std.f32.min(s.win_h * 0.12, std.f32.max(s.win_h - 520.0, 6.0))), snap(s, w), SEARCH_HEAD + (if n > 0 { 2.0 * SEARCH_PAD } else { 0.0 }) + n.to_f32() * SEARCH_ROW + foot)
 }
 
 pub fn quick_field() -> ui.Id { ui.key("win").child("search").child("box").child("q") }
@@ -58,38 +59,48 @@ pub fn quick_field() -> ui.Id { ui.key("win").child("search").child("box").child
 pub fn search_view(s: State, q: Quick, mut v: ui.View<Msg>, l: Look) {
     let (x, y, w, h) = search_box(s, q)
     let rows = found_rows(s, q)
-    v.stack("search", ui.Box { h: .Fill, pad: ui.Insets { left: x, top: y } }) { mut v =>
-        let st = v.style(ui.Style { bg: .Some(l.pop), radius: 14.0, pad: ui.Insets.xy(SEARCH_PAD, SEARCH_PAD), border: .Some(l.line), border_w: 1.0, shadow_blur: 30.0, shadow_dy: 8.0, shadow_alpha: 0.2, clip_children: true })
+    v.stack("search", ui.Box { h: .Fill, pad: ui.Insets { left: x, top: y }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.3)) }) }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(if s.dark { l.panel } else { l.pop }), radius: 14.0, shadow_blur: 40.0, shadow_dy: 8.0, shadow_alpha: 0.25, clip_children: true })
         v.col("box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: st }) { mut v =>
-            let plain = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(l.text), pad: ui.Insets.xy(10.0, 8.0) })
-            type_box(s, .Quick, "q", if q.beside { "Open beside this file" } else if q.pdfs { "Add the pages of" } else if q.without != "" { "Compare with" } else { "Search files and folders, or type a path" }, q.query, .Fill, 38.0, plain, mut v)
+            let plain = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(l.text), pad: ui.Insets.xy(12.0, 10.0) })
+            let root = if s.tree.root == "" { "" } else if base_name(s.tree.root) == "" { s.tree.root.clone() } else { base_name(s.tree.root) }
+            type_box(s, .Quick, "q", if q.beside { "Show beside this one: find a file" } else if q.pdfs { "Add the pages of" } else if q.without != "" { "Compare with" } else if root == "" { "Find a file" } else { "Find a file in $root" }, q.query, .Fill, SEARCH_HEAD - 1.0, plain, mut v)
+            v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) })
             let say = says(s, q, rows)
-            if !rows.is_empty() || say != "" || q.inside.is_some() { v.spacer("under", .Fill, .Fixed { pt: 6.0 }) }
-            if say != "" { v.row("say", ui.Box { h: .Fixed { pt: SEARCH_ROW }, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => v.text("t", say, text_of_size(mut v, 13.0, l.muted)) } }
-            if q.inside is .Some(d) {
-                let from = first_row(d.on, SEARCH_HITS)
-                for i in from..std.num.min(from + SEARCH_HITS, d.hits.len()) { hit_row(d, i, mut v, l) }
-            } else {
-                let from = first_row(q.on, SEARCH_HITS + 3)
-                for i in from..std.num.min(from + SEARCH_HITS + 3, rows.len()) { found_row(s, q, rows[i], i, mut v, l) }
-                if q.without == "" && !q.beside || q.pdfs {
-                    v.row("foot", ui.Box { h: .Fixed { pt: 38.0 }, align: .End, justify: .End, gap: 2.0 }) { mut v =>
-                        for (key, text, folder) in [("files", "Browse files", false), ("folders", "Browse folders", true)] {
-                            if folder && q.pdfs { continue }
-                            act(mut v, key, .None, text, .Plain, false, ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center }, ui.Style { radius: 7.0, pad: ui.Insets.xy(10.0, 0.0), hover_bg: .Some(l.hover), pressed_bg: .Some(l.active) }, if q.pdfs { Msg.Pages { act: .Browse } } else { .PanelBrowse { folder: folder } }) { mut v => v.text("t", text, text_of_size(mut v, 13.0, l.muted)) }
-                        }
-                    }
+            v.col("list", ui.Box { h: .Hug, pad: ui.Insets.xy(SEARCH_PAD, if rows.is_empty() && say == "" && q.inside.is_none() { 0.0 } else { SEARCH_PAD }) }) { mut v =>
+                if say != "" { v.row("say", ui.Box { h: .Fixed { pt: SEARCH_ROW }, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => v.text("t", say, text_of_size(mut v, 13.0, l.muted)) } }
+                if q.inside is .Some(d) {
+                    let from = first_row(d.on, SEARCH_HITS)
+                    for i in from..std.num.min(from + SEARCH_HITS, d.hits.len()) { hit_row(d, i, mut v, l) }
+                } else {
+                    let from = first_row(q.on, SEARCH_HITS + 3)
+                    for i in from..std.num.min(from + SEARCH_HITS + 3, rows.len()) { found_row(s, q, rows[i], i, mut v, l) }
                 }
             }
+            if (q.without == "" && !q.beside || q.pdfs) && q.inside.is_none() { search_foot(q, mut v, l) }
         }
         v.on_input { move e => if e.kind is .Down { .. } { .Take } else { .Pass } }
     }
     v.on_input { move e => match e.kind { .Down { .. } => .Send(.QuickShut), .Wheel { dy, .. } => .Send(if q.inside.is_some() { Msg.DeepMove { down: dy > 0.0 } } else { .QuickMove { down: dy > 0.0 } }), _ => .Pass } }
 }
 
+/// The ways out of this folder, which aren't among what's found.
+priv fn search_foot(q: Quick, mut v: ui.View<Msg>, l: Look) {
+    v.rect("fline", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) })
+    v.row("foot", ui.Box { h: .Fixed { pt: SEARCH_FOOT - 1.0 }, align: .Center, gap: 2.0, pad: ui.Insets { left: 14.0, right: 14.0 } }) { mut v =>
+        faint(mut v, "i", SMALL, "drive", l)
+        for (key, text, folder) in [("files", "Browse files…", false), ("folders", "Browse folders…", true)] {
+            if folder && q.pdfs { continue }
+            act(mut v, key, .None, text, .Plain, false, ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(7.0, 0.0), hover_bg: .Some(l.hover), pressed_bg: .Some(l.active) }, if q.pdfs { Msg.Pages { act: .Browse } } else { .PanelBrowse { folder: folder } }) { mut v => v.text("t", text, text_of_size(mut v, 13.0, l.muted)) }
+        }
+        v.space()
+        if !q.pdfs { v.text("or", "or type a path", text_of_size(mut v, 12.0, l.muted)) }
+    }
+}
+
 /// A row in a list that's picked from.
 fn pick_style(on: bool, l: Look) -> ui.Style {
-    ui.Style { radius: 8.0, pad: ui.Insets.xy(10.0, 0.0), bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.hover }), clip_children: true }
+    ui.Style { radius: 6.0, pad: ui.Insets.xy(10.0, 0.0), bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.soft }), clip_children: true }
 }
 
 /// A drive's own folder ends in the mark that others have after them.
@@ -110,13 +121,13 @@ priv fn found_row(s: State, q: Quick, r: Listed, i: u64, mut v: ui.View<Msg>, l:
     match r {
         .File { i: k } => { let path = q.files[q.shown[k]]; name = if has_draft(s, path) { "${shorten(base_name(path), 48)} •" } else { shorten(base_name(path), 48) }; place = place_of(s, dir_name(path)); art = file_art(path) }
         .Place { i: k } => { let p = q.places[k]; name = shorten(p.name, 48); place = if q.by_path { "" } else if is_inside(p.path, s.tree.root) && p.note != "Pinned" { place_of(s, dir_name(p.path)) } else { p.note.clone() }; art = if p.is_dir { folder_art(false) } else { file_art(p.path) } }
-        .Here => { let what = shorten(q.query.trim(), 24); name = if what == "" { "Find in ${shorten(base_name(s.path), 36)}" } else { "Find “$what” in ${shorten(base_name(s.path), 30)}" }; place = "Ctrl+F" }
         .Inside => name = "Search inside files for “${shorten(q.query.trim(), 36)}”"
     }
-    act(mut v, "", .Some(i), name, .One { on: on }, false, ui.Box { h: .Fixed { pt: SEARCH_ROW }, gap: 9.0, align: .Center }, pick_style(on, l), .QuickPick { index: i }) { mut v =>
-        if art < FILE_ARTS + 2 && !(r is .Here) && !(r is .Inside) { file_icon(mut v, "i", art, l) } else { icon(mut v, "i", SMALL, l.art, .Tools, tool_at("search")) }
-        v.text("n", name, text_of_size(mut v, 13.0, l.text))
-        if place != "" { v.space(); v.text("d", shorten(place, 34), text_of_size(mut v, 12.0, l.muted)) }
+    act(mut v, "", .Some(i), name, .One { on: on }, false, ui.Box { h: .Fixed { pt: SEARCH_ROW }, gap: 8.0, align: .Center }, pick_style(on, l), .QuickPick { index: i }) { mut v =>
+        if r is .Inside { faint(mut v, "i", SMALL, "search", l) } else { file_icon(mut v, "i", art, l) }
+        let ink = if on { l.sel_fg } else { l.text }
+        v.text("n", name, if r is .Inside { text_of_size(mut v, 13.0, ink) } else { strong_of(mut v, 13.0, ink) })
+        if place != "" { v.text("d", shorten(place, 40), text_of_size(mut v, 12.0, l.muted)) }
     }
 }
 

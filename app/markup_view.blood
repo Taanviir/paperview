@@ -55,36 +55,39 @@ pub fn open_pdf_menu(mut s: State, act: PdfAct) {
         .Shapes => ("shapes", [pick_tool("line", "Line", .Line), pick_tool("arrow", "Arrow", .Arrow), pick_tool("box", "Box", .Box), pick_tool("ellipse", "Circle", .Ellipse)])
         .Families => {
             let all: Vec<Entry> = [entry("", "Standard", "", .Pdf { act: .Family { name: "" } })]
-            for f in s.pdf.families { all.push(entry("", f, "", .Pdf { act: .Family { name: f.clone() } })) }
+            for f in s.pdf.families { all.push(if f == "" { Entry {} } else { entry("", f, "", .Pdf { act: .Family { name: f.clone() } }) }) }
             ("family", all)
         }
         _ => ("kind", [entry("", k.1, "", .Pdf { act: .Kind { kind: k.0 } }) for k in FIELD_KINDS])
     }
     let (x, y) = part_place(s, key)
     // Up from the bar under the page, down from the one over it.
-    let up = if y > s.win_h / 2.0 { y - 28.0 * m.len().to_f32() - 14.0 } else { y }
+    let up = if y > s.win_h / 2.0 { y - std.f32.min(menu_tall(m), 18.0 * 28.5 + 10.0) - 4.0 } else { y }
     show_menu(mut s, m, x, up)
 }
 
 priv const FIELD_KINDS: [(NewField, str); 4] = [(.Line, "One line of text"), (.Lines, "Several lines"), (.Tick, "Tick box"), (.Pick, "List to pick from")]
 
-priv fn strokes() -> Vec<(u32, str)> { [(0xe5242a, "Red"), (0x1c7ed6, "Blue"), (0x2b8a3e, "Green"), (0xf08c00, "Orange"), (0x111111, "Black"), (0xffffff, "White")] }
-priv fn markers() -> Vec<(u32, str)> { [(0xffd633, "Yellow"), (0x8ce99a, "Green"), (0x74c0fc, "Blue"), (0xfaa2c1, "Pink"), (0xe5242a, "Red")] }
-priv fn covers() -> Vec<(u32, str)> { [(0xffffff, "White"), (0xf1f3f5, "Light grey"), (0xfff9db, "Cream"), (0x111111, "Black")] }
+priv fn strokes() -> Vec<(u32, str)> { [(0xe5242a, "Red"), (0x1c7ed6, "Blue"), (0x111111, "Black")] }
+priv fn fills() -> Vec<(u32, str)> { [(0xffffff, "White"), (0xfff3bf, "Yellow"), (0xe5242a, "Red")] }
+priv fn markers() -> Vec<(u32, str)> { [(0xffd633, "Yellow"), (0x8ce99a, "Green"), (0xe5242a, "Red")] }
+priv fn covers() -> Vec<(u32, str)> { [(0xffffff, "White"), (0xf1f3f5, "Light grey"), (0x111111, "Black")] }
 
-/// The colours to pick from, and the one it has when that's another.
-priv fn colours(mut out: Vec<Part>, all: Vec<(u32, str)>, now: u32) {
+/// The colours to pick from, and one for all the others.
+priv fn colours(mut out: Vec<Part>, all: Vec<(u32, str)>, now: u32, fill: bool = false) {
     let known = false
-    for i in 0..all.len() { if all[i].0 == now { known = true } }
-    if !known { out.push(.Ink { i: 90, rgb: now, name: "The colour it has", on: true, msg: .Pdf { act: .Ink { rgb: now } } }) }
-    for i in 0..all.len() { out.push(.Ink { i: i, rgb: all[i].0, name: all[i].1.clone(), on: all[i].0 == now, msg: .Pdf { act: .Ink { rgb: all[i].0 } } }) }
+    for i in 0..all.len() {
+        if all[i].0 == now { known = true }
+        out.push(.Ink { i: if fill { 40 + i } else { i }, rgb: all[i].0, name: if fill { "Fill with ${all[i].1.lower()}" } else { all[i].1.clone() }, on: all[i].0 == now, msg: .Pdf { act: if fill { PdfAct.Fill { rgb: .Some(all[i].0) } } else { .Ink { rgb: all[i].0 } } } })
+    }
+    out.push(.Wheel { fill: fill, on: !known })
 }
 
 fn word_parts(s: State, look: Wording) -> Vec<Part> {
     let out: Vec<Part> = []
     if s.pdf.on { out.push(.Word { key: "family", text: if look.family != "" { look.family.clone() } else if look.was.len() > 0 { "As it was" } else { "Standard" }, msg: .Pdf { act: .Families }, main: false }) }
     out.push(button("less", "less", .StampSize { up: false }))
-    out.push(said("size", "${(look.size + 0.5).to_u64()} pt", 44.0))
+    out.push(said("size", "${(look.size + 0.5).to_u64()}", 30.0))
     out.push(button("more", "more", .StampSize { up: true }))
     if s.pdf.on {
         out.push(does("bold", "bold", .Bold, look.bold))
@@ -109,7 +112,7 @@ fn stroke_parts(look: Stroke, closed: bool) -> Vec<Part> {
     if closed {
         out.push(.Split)
         out.push(.Word { key: "filled", text: "Fill", msg: .Pdf { act: .Fill { rgb: if look.fill.is_some() { .None } else { .Some(0xffffff) } } }, main: look.fill.is_some() })
-        if look.fill is .Some(now) { let all = strokes(); for i in 0..all.len() { out.push(.Ink { i: 40 + i, rgb: all[i].0, name: "Fill with ${all[i].1.lower()}", on: all[i].0 == now, msg: .Pdf { act: .Fill { rgb: .Some(all[i].0) } } }) } }
+        if look.fill is .Some(now) { colours(mut out, fills(), now, true) }
     }
     out
 }
@@ -191,4 +194,53 @@ pub fn typed_view(s: State, k: u64, unit: f32, mut v: ui.View<Msg>) {
             v.rect("c", ui.Box { w: .Fixed { pt: if m.w == 0.0 { 1.5 } else { w } }, h: .Fixed { pt: m.h.to_f32() * unit }, style: v.style(ui.Style { bg: .Some(if m.w == 0.0 { ui.Color.from_rgb(0x111111, 1.0) } else { ui.Color.from_rgb(0x2b5fd9, 0.28) }) }) })
         }
     }
+}
+
+/// Any other colour: a grid to pick from, and a box for one that's known by its number.
+pub struct Colours { pub fill: bool, pub x: f32, pub y: f32, pub hex: str }
+
+priv const SWATCH: f32 = 22.0
+pub const COLOURS_H: f32 = 6.0 * 22.0 + 20.0 + 40.0
+priv const HUES: [u32; 10] = [0x868e96, 0xe03131, 0xe8590c, 0xf08c00, 0x2f9e44, 0x0c8599, 0x1971c2, 0x3b5bdb, 0x6741d9, 0xc2255c]
+
+/// A hue from nearly white, at the top, to nearly black.
+pub fn shade_of(rgb: u32, row: u64) -> u32 {
+    let (to, part) = [(255u32, 80u32), (255, 55), (255, 28), (0, 0), (0, 30), (0, 60)][row]
+    let out: u32 = 0
+    for shift in [16u32, 8, 0] { let c = (rgb >> shift) & 255; out = out << 8 | (c * (100 - part) + to * part) / 100 }
+    if row == 5 && rgb == HUES[0] { 0x111111 } else { out }
+}
+
+/// "#1b2f7a", also without the sign and as three letters.
+pub fn hex_colour(text: str) -> Option<u32> {
+    let t = text.trim().replace("#", "").lower()
+    let long = if t.len() == 3 { "${t[0..1]}${t[0..1]}${t[1..2]}${t[1..2]}${t[2..3]}${t[2..3]}" } else { t.clone() }
+    if long.len() != 6 { return .None }
+    let out: u32 = 0
+    for i in 0..6u64 {
+        let b = long.byte(i)
+        let n = if b >= '0' && b <= '9' { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else { return .None }
+        out = out * 16 + n.to_u32()
+    }
+    .Some(out)
+}
+
+pub fn colours_view(s: State, c: Colours, mut v: ui.View<Msg>, l: Look) {
+    let w = 10.0 * SWATCH + 20.0
+    let x = std.f32.clamp(c.x - w / 2.0, 6.0, std.f32.max(s.win_w - w - 6.0, 6.0))
+    v.stack("colours", ui.Box { h: .Fill, pad: ui.Insets { left: x, top: std.f32.max(c.y, 6.0) } }) { mut v =>
+        v.col("box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: COLOURS_H }, style: pop_style(mut v, l, ui.Insets.xy(9.0, 9.0)) }) { mut v =>
+            for r in 0..6u64 {
+                v.row_ix(r, ui.Box { h: .Fixed { pt: SWATCH } }) { mut v =>
+                    for k in 0..10u64 {
+                        let rgb = shade_of(HUES[k], r)
+                        act(mut v, "", .Some(k), "Colour ${r * 10 + k + 1}", .Plain, false, ui.Box { w: .Fixed { pt: SWATCH }, h: .Fixed { pt: SWATCH } }, ui.Style { bg: .Some(ui.Color.from_rgb(rgb, 1.0)), border: .Some(l.pop), hover_border: .Some(l.accent), border_w: 1.5, radius: 5.0 }, .Shade { rgb: rgb }) { _ => {} }
+                    }
+                }
+            }
+            v.row("hex", ui.Box { h: .Fixed { pt: 40.0 }, align: .End }) { mut v => type_box(s, .Hex, "h", "#1b2f7a", c.hex, .Fill, 30.0, field_style(mut v, l), mut v) }
+        }
+        v.on_input { move e => if e.kind is .Down { .. } { .Take } else { .Pass } }
+    }
+    v.on_input { move e => match e.kind { .Down { .. } => .Send(.Escape), .Wheel { .. } => .Take, _ => .Pass } }
 }

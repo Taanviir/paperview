@@ -120,10 +120,10 @@ fn tip_of(key: str, name: str) -> str {
 fn tool(mut v: ui.View<Msg>, key: str, name: str, l: Look, move msg: Msg) { tool_on(mut v, key, name, false, l, move msg) }
 
 /// `on` is for a tool that's in use.
-fn tool_on(mut v: ui.View<Msg>, key: str, name: str, on: bool, l: Look, move msg: Msg) { icon_button(mut v, key, name, TOOL, ui.Insets.xy(7.0, 7.0), tip_of(key, name), on, l, move msg) }
+fn tool_on(mut v: ui.View<Msg>, key: str, name: str, on: bool, l: Look, move msg: Msg) { icon_button(mut v, key, name, TOOL, ui.Insets.xy(6.5, 6.5), tip_of(key, name), on, l, move msg) }
 
 fn icon_button(mut v: ui.View<Msg>, key: str, name: str, side: f32, pad: ui.Insets, tip: str, on: bool, l: Look, move msg: Msg) {
-    act_on(mut v, key, .None, name_of(tip), .Plain, false, ui.Box { w: .Fixed { pt: side + pad.left + pad.right }, align: .Center }, ui.Style { radius: 7.0, pad: pad, bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.hover }), pressed_bg: .Some(l.active) }, move msg, tip != "", { move e =>
+    act_on(mut v, key, .None, name_of(tip), .Plain, false, ui.Box { w: .Fixed { pt: side + pad.left + pad.right }, align: .Center }, ui.Style { radius: 6.0, pad: pad, bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.hover }), pressed_bg: .Some(l.active) }, move msg, tip != "", { move e =>
         match e.kind {
             .Move => if l.tip_x == e.rect.x && l.tip_y == e.rect.y { .Pass } else { .Send(.Tip { text: tip.clone(), x: e.rect.x, y: e.rect.y, w: e.rect.w, h: e.rect.h }) }
             .Leave => .Send(.TipOff)
@@ -185,27 +185,30 @@ priv fn file_row(s: State, mut v: ui.View<Msg>, i: u64, r: Row, target: str, id:
     let count = if r.is_dir { match repo_at(s, r.path) { .Some(g) => g.files.len(), .None => 0 } } else { 0 }
     let ink = if mark.is_some() || r.is_dir && s.git.folders.contains(r.path) { tint } else if current { l.sel_fg } else if r.hidden { l.muted } else { l.text }
     let picked = s.side_picked.contains(r.path)
+    let deep = r.depth.to_f32() + 1.0
     let st = ui.Style {
         radius: 6.0
-        pad: ui.Insets { left: 2.0 + 14.0 * r.depth.to_f32(), top: 0.0, right: 6.0, bottom: 0.0 }
         bg: if current || picked { .Some(l.sel_bg) } else if target == r.path { .Some(l.active) } else { .None }
-        hover_bg: .Some(if current || picked { l.sel_bg } else { l.hover })
+        hover_bg: .Some(if current || picked { l.sel_bg } else { l.soft })
         border: .Some(if on && !current { l.line } else { ui.Color.clear() })
         border_w: 1.0
-        opacity: if s.cut.contains(r.path) { 0.45 } else { 1.0 }
+        opacity: if s.cut.contains(r.path) { 0.5 } else { 1.0 }
         clip_children: true
     }
-    act_on(mut v, "", .Some(i), r.name, .One { on: current }, false, ui.Box { h: .Fixed { pt: row_h(s) }, gap: 4.0, align: .Center }, st, .Click { row: i }, true, { move e => pressed(s, e) }) { mut v =>
-        v.stack("fold", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 } }) { mut v =>
-            if r.is_dir { icon(mut v, "a", 12.0, l.art, .Tools, tool_at(if r.open { "below" } else { "right" })) }
+    act_on(mut v, "", .Some(i), r.name, .One { on: current }, false, ui.Box { h: .Fixed { pt: row_h(s) }, align: .Center }, st, .Click { row: i }, true, { move e => pressed(s, e) }) { mut v =>
+        // A line down from each folder it's in.
+        v.stack("in", ui.Box { w: .Fixed { pt: 7.0 + 14.0 * deep }, h: .Fill }) { mut v =>
+            for k in 0..r.depth + 1 { v.row_at("line", k, ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: snap(s, 13.0 + 14.0 * k.to_f32()) } }) { mut v => v.rect("l", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.line) }) }) } }
         }
-        file_icon(mut v, "i", if r.is_dir { folder_art(r.open) } else { file_art(r.path) }, l)
-        v.text("n", if (s.changed && current) || has_draft(s, r.path) { from_left("${r.name} •") } else { from_left(r.name) }, text_of_size(mut v, 13.0, ink))
-        if mark is .Some(f) {
-            v.space()
-            v.text("letter", f.letter, text_of_size(mut v, 12.0, tint))
+        v.row("of", ui.Box { h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets { right: 8.0 } }) { mut v =>
+            if r.is_dir { faint(mut v, "i", SMALL, if r.open { "chevron" } else { "right" }, l) } else { file_icon(mut v, "i", file_art(r.path), l) }
+            v.text("n", if (s.changed && current) || has_draft(s, r.path) { from_left("${r.name} •") } else { from_left(r.name) }, text_of_size(mut v, 13.0, ink))
+            if mark is .Some(f) {
+                v.space()
+                v.text("letter", f.letter, text_of_size(mut v, 12.0, tint))
+            }
+            if count > 0 { v.space(); v.text("count", "$count", text_of_size(mut v, 12.0, l.edited)) }
         }
-        if count > 0 { v.space(); v.text("count", "$count", text_of_size(mut v, 12.0, l.edited)) }
     }
 }
 
@@ -282,6 +285,22 @@ fn thumb(mut v: ui.View<Msg>, what: Scroller, w: f32, top: f32, room: f32, long:
 }
 
 /// The pinned folders, then the opened folder and its files.
+/// The folder that's listed, over what's in it.
+priv fn root_row(s: State, mut v: ui.View<Msg>, target: str, l: Look) {
+    let root = s.tree.root
+    let on = match s.folder { .Some(f) => f.dir == root, .None => false }
+    let name = if base_name(root) == "" { root.clone() } else { base_name(root) }
+    let only = s.git.only != ""
+    let count = match repo_at(s, root) { .Some(g) => g.files.len(), .None => 0 }
+    let st = ui.Style { radius: 6.0, pad: ui.Insets.xy(7.0, 0.0), bg: if on { .Some(l.sel_bg) } else if target != "" && target == root { .Some(l.active) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.soft }), clip_children: true }
+    act_on(mut v, "b", .None, name, .One { on: on }, false, ui.Box { h: .Fixed { pt: row_h(s) }, gap: 6.0, align: .Center }, st, .RootFold, true, { move e => pressed(s, e) }) { mut v =>
+        faint(mut v, "a", SMALL, if only { "back" } else if s.root_shut { "right" } else { "chevron" }, l)
+        if !only { file_icon(mut v, "i", folder_art(false), l) }
+        v.text("n", if only { "All files" } else { shorten(name, ((side_w(s) - 90.0) / 7.4).to_u64()) }, strong_of(mut v, 13.0, if on { l.sel_fg } else { l.text }))
+        if count > 0 && !only { v.space(); v.text("count", "$count", text_of_size(mut v, 12.0, l.edited)) }
+    }
+}
+
 priv fn sidebar(s: State, mut v: ui.View<Msg>, l: Look) {
     let st = v.style(ui.Style { bg: .Some(l.panel), pad: ui.Insets { left: SIDE_PAD, top: 0.0, right: SIDE_PAD, bottom: 6.0 }, clip_children: true })
     let target = drop_on(s)
@@ -294,19 +313,8 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>, l: Look) {
             }
         }
         if s.tree.root == "" { return }
-        v.col("name", ui.Box { h: .Fixed { pt: name_h(s) } }) { mut v =>
-            v.row("in", ui.Box { h: .Fill, gap: 2.0, align: .Center }) { mut v =>
-                act(mut v, "b", .None, base_name(s.tree.root), .Plain, false, ui.Box { w: .Hug, h: .Fixed { pt: 26.0 }, gap: 4.0, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(8.0, 0.0), bg: if target != "" && target == s.tree.root { .Some(l.active) } else { .None }, hover_bg: .Some(l.hover), clip_children: true }, .MenuSide) { mut v =>
-                    let name = if base_name(s.tree.root) == "" { s.tree.root.clone() } else { base_name(s.tree.root) }
-                    v.text("n", shorten(name, ((side_w(s) - 140.0) / 7.6).to_u64()), strong_of(mut v, 13.0, l.text))
-                    icon(mut v, "a", 12.0, l.art, .Tools, tool_at("caret"))
-                }
-                v.space()
-                if repo_at(s, if s.git.only != "" { s.git.only } else { s.git.here }) is .Some(g) { if g.files.len() > 0 || s.git.only != "" { side_tool(mut v, "changed", "git", "Only changed files", s.git.only != "", l, .OnlyChanged) } }
-                side_tool(mut v, "fold", "collapse", "Collapse all folders", false, l, .Collapse)
-            }
-            v.spacer("after", .Fill, .Fixed { pt: 7.0 })
-        }
+        v.col("name", ui.Box { h: .Fixed { pt: name_h(s) }, justify: .End }) { mut v => root_row(s, mut v, target, l) }
+        if s.root_shut { return }
         let (first, end) = side_rows(s)
         if s.tree.rows.is_empty() {
             v.text("none", if s.git.only != "" { "Nothing has changed" } else { "This folder is empty" }, v.style(ui.Style { font: font(12.5), color: .Some(l.muted), pad: ui.Insets.xy(8.0, 6.0) }))
@@ -430,20 +438,21 @@ priv fn note_bubble(s: State, text: str, x: f32, y: f32, mut v: ui.View<Msg>, l:
 
 /// The file, what it says about itself, and its headings.
 priv fn info_panel(s: State, mut v: ui.View<Msg>, l: Look) {
-    v.row("info", ui.Box { w: .Fixed { pt: info_w(s) }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.panel) }) }) { mut v =>
+    v.row("info", ui.Box { w: .Fixed { pt: info_w(s) }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.pop) }) }) { mut v =>
         v.rect("edge", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.line) }) })
         v.col("all", ui.Box { h: .Fill }) { mut v =>
-            v.row("head", ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, pad: ui.Insets { left: 14.0, right: 10.0 } }) { mut v => v.text("t", "Details", strong_of(mut v, 13.0, l.text)); v.space(); side_tool(mut v, "shut", "close", "Close (Ctrl+I)", false, l, .Info) }
-            v.scroll("in", ui.Box { h: .Fill, style: v.style(ui.Style { pad: ui.Insets { left: 14.0, right: 14.0, bottom: 20.0 } }) }) { mut v =>
+            v.row("head", ui.Box { h: .Fixed { pt: 42.0 }, align: .Center, pad: ui.Insets { left: 15.0, right: 9.0 } }) { mut v => v.text("t", "Details", strong_of(mut v, 14.0, l.text)); v.space(); icon_button(mut v, "shut", "close", FINE, ui.Insets.xy(6.0, 6.0), "Close (Ctrl+I)", false, l, .Info) }
+            v.scroll("in", ui.Box { h: .Fill, style: v.style(ui.Style { pad: ui.Insets { left: 15.0, right: 14.0, bottom: 20.0 } }) }) { mut v =>
                 for i in 0..s.facts.file.len() { fact(mut v, "f", i, s.facts.file[i], l) }
+                if s.facts.about.len() > 0 { info_title(mut v, "ahead", "Document", l) }
                 for i in 0..std.num.min(s.facts.about.len(), 10) { fact(mut v, "a", i, s.facts.about[i], l) }
                 if s.facts.outline.is_empty() { return }
-                v.row("ohead", ui.Box { h: .Fixed { pt: 38.0 }, align: .End, pad: ui.Insets { bottom: 6.0 } }) { mut v => v.text("t", "Outline", strong_of(mut v, 13.0, l.text)) }
+                info_title(mut v, "ohead", "Outline", l)
                 let here = lead_here(s)
                 for i in 0..std.num.min(s.facts.outline.len(), 300) {
                     let o = s.facts.outline[i]
                     let on = here == .Some(i)
-                    act(mut v, "o", .Some(i), o.title, .One { on: on }, false, ui.Box { h: .Fixed { pt: 28.0 }, align: .Center }, ui.Style { radius: 6.0, bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.hover }), clip_children: true, pad: ui.Insets { left: 8.0 + 14.0 * o.depth.to_f32(), top: 0.0, right: 6.0, bottom: 0.0 } }, .InfoGo { index: i }) { mut v =>
+                    act(mut v, "o", .Some(i), o.title, .One { on: on }, false, ui.Box { h: .Fixed { pt: 28.0 }, align: .Center }, ui.Style { radius: 6.0, bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.soft }), clip_children: true, pad: ui.Insets { left: 8.0 + 14.0 * o.depth.to_f32(), top: 0.0, right: 6.0, bottom: 0.0 } }, .InfoGo { index: i }) { mut v =>
                         v.text("t", cut(o.title, 60), text_of_size(mut v, 13.0, if on { l.sel_fg } else { l.text }))
                     }
                 }
@@ -451,6 +460,8 @@ priv fn info_panel(s: State, mut v: ui.View<Msg>, l: Look) {
         }
     }
 }
+
+priv fn info_title(mut v: ui.View<Msg>, key: str, text: str, l: Look) { v.row(key, ui.Box { h: .Fixed { pt: 36.0 }, align: .End, pad: ui.Insets { bottom: 5.0 } }) { mut v => v.text("t", text, strong_of(mut v, 13.0, l.text)) } }
 
 /// The list over the page, in a narrow window.
 priv fn side_drawer(s: State, mut v: ui.View<Msg>, l: Look) {
@@ -461,9 +472,9 @@ priv fn side_drawer(s: State, mut v: ui.View<Msg>, l: Look) {
 }
 
 priv fn fact(mut v: ui.View<Msg>, key: str, i: u64, f: Fact, l: Look) {
-    v.row_at(key, i, ui.Box { gap: 8.0, pad: ui.Insets { top: 3.0, bottom: 3.0 } }) { mut v =>
-        v.text_box("n", f.name, .Fixed { pt: 84.0 }, .Hug, text_of_size(mut v, 12.5, l.muted))
-        v.text_box("v", f.value, .Fill, .Hug, text_of_size(mut v, 12.5, l.text))
+    v.row_at(key, i, ui.Box { gap: 10.0, pad: ui.Insets { top: 4.0, bottom: 4.0 } }) { mut v =>
+        v.text_box("n", f.name, .Fixed { pt: 92.0 }, .Hug, text_of_size(mut v, 13.0, l.muted))
+        v.text_box("v", f.value.replace("\\", "\\\u{200b}"), .Fill, .Hug, text_of_size(mut v, 13.0, l.text))
     }
 }
 
@@ -603,7 +614,7 @@ priv fn card(s: State, f: Folder, i: u64, mut v: ui.View<Msg>, l: Look) {
     let target = c.is_dir && drop_on(s) == c.path
     let st = ui.Style {
         bg: .Some(if target { l.active } else if picked { l.sel_bg } else { l.pop })
-        border: .Some(if on || picked { l.accent } else { l.line })
+        border: .Some(if on || picked || c.path == s.path { l.accent } else { l.line })
         hover_border: .Some(l.accent)
         border_w: 1.0
         radius: 10.0
@@ -613,17 +624,21 @@ priv fn card(s: State, f: Folder, i: u64, mut v: ui.View<Msg>, l: Look) {
     act_on(mut v, "", .Some(i), c.name, .One { on: picked || on }, true, ui.Box { w: .Fixed { pt: CARD_W }, h: .Fixed { pt: if c.is_dir { DIR_H } else { CARD_H } } }, st, .CardPick { index: i }, true, { move e => pressed(s, e) }) { mut v =>
         if c.is_dir {
             v.row("dir", ui.Box { h: .Fill, align: .Center, gap: 9.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
-                icon(mut v, "g", SMALL, l.art, .Small, 0)
+                icon(mut v, "g", 22.0, l.art, .Large, 0)
                 v.text("n", shorten(c.name, 20), text_of_size(mut v, 13.0, if picked { l.sel_fg } else { l.text }))
             }
             return
         }
-        let plain = c.image.is_none()
-        v.row("top", ui.Box { h: .Fixed { pt: CARD_H - 34.0 }, align: .Center, justify: .Center  }) { mut v =>
-            if !plain { v.image("t", ui.Size { w: c.w, h: c.h }, c.image) } else { icon(mut v, "g", 48.0, l.art, .Large, file_art(c.path)) }
+        let paper = is_paper(c.path)
+        v.stack("top", ui.Box { h: .Fixed { pt: THUMB_H }, style: v.style(ui.Style { bg: .Some(if picked { l.sel_bg } else if c.image.is_none() || paper { l.subtle } else { l.pop }), clip_children: true }) }) { mut v =>
+            v.row("mid", ui.Box { h: .Fill, align: if paper && c.h >= THUMB_H - LEAF_TOP { .End } else { .Center }, justify: .Center, pad: ui.Insets { top: if paper { LEAF_TOP } else { 0.0 } } }) { mut v =>
+                if c.image.is_none() { icon(mut v, "g", 44.0, l.art, .Large, file_art(c.path)) }
+                else if paper { v.stack("s", ui.Box { w: .Fixed { pt: c.w }, h: .Fixed { pt: c.h }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), shadow_blur: 4.0, shadow_dy: 1.0, shadow_alpha: 0.16 }) }) { mut v => v.image("t", ui.Size { w: c.w, h: c.h }, c.image) } }
+                else { v.image("t", ui.Size { w: c.w, h: c.h }, c.image) }
+            }
         }
-        v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) })
-        v.row("name", ui.Box { h: .Fixed { pt: 33.0 }, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => v.text("n", shorten(c.name, 24), text_of_size(mut v, 13.0, if picked { l.sel_fg } else { l.text })) }
+        v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.rule) }) })
+        v.row("name", ui.Box { h: .Fixed { pt: CARD_H - THUMB_H - 3.0 }, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => v.text("n", shorten(c.name, 24), text_of_size(mut v, 13.0, if picked { l.sel_fg } else { l.text })) }
     }
 }
 
@@ -653,9 +668,9 @@ priv fn two_viewers(s: State, c: Compare, mut v: ui.View<Msg>, l: Look) {
 
 /// A shortcut, what it does, what has to be open for it, and whether it's among the ones used most.
 /// One with no keys starts a group.
-priv struct KeyRow { keys: str, does: str, when: str = "", main: bool = false }
+struct KeyRow { keys: str, does: str, when: str = "", main: bool = false }
 
-priv const KEYS: [KeyRow; 65] = [
+const KEYS: [KeyRow; 65] = [
     KeyRow { keys: "", does: "Files and folders" },
     KeyRow { keys: "Ctrl+O", does: "Find a file, search inside files, or type a path", main: true },
     KeyRow { keys: "Ctrl+G", does: "Browse the file's folder, or back to the file" },
@@ -750,27 +765,6 @@ pub fn keys_shown(s: State) -> Vec<u64> {
     out
 }
 
-priv fn keys_view(s: State, mut v: ui.View<Msg>, l: Look) {
-    let w = std.f32.min(620.0, viewer_w(s) - 48.0)
-    let side = std.f32.max((viewer_w(s) - w) / 2.0, 0.0)
-    v.scroll("keys", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(l.panel), pad: ui.Insets { left: side, top: 26.0, right: side, bottom: 30.0 } }) }) { mut v =>
-        v.row("head", ui.Box { h: .Fixed { pt: 46.0 }, align: .Center }) { mut v =>
-            v.text("t", "Keyboard shortcuts", strong_of(mut v, 22.0, l.text))
-            v.space()
-            word(mut v, "all", if s.all_keys { "Show fewer" } else { "Show all" }, l, .AllKeys)
-            tool(mut v, "close", "close", l, .Escape)
-        }
-        for i in keys_shown(s) {
-            if KEYS[i].keys == "" { v.text("g$i", KEYS[i].does, v.style(ui.Style { font: ui.Font.sized(14.0, STRONG), color: .Some(l.text), pad: ui.Insets { left: 0.0, top: if i == 0 { 8.0 } else { 24.0 }, right: 0.0, bottom: 6.0 } })); continue }
-            v.row_ix(i, ui.Box { h: .Fixed { pt: 28.0 }, align: .Center }) { mut v =>
-                v.text("d", if s.linux && KEYS[i].keys == "Ctrl+W" { "Close the file. Ctrl+Q closes Paperview" } else { KEYS[i].does }, text_of_size(mut v, 13.0, l.text))
-                v.space()
-                v.text("k", KEYS[i].keys, text_of_size(mut v, 13.0, l.muted))
-            }
-        }
-    }
-}
-
 /// The file was changed by another program too: each place is settled on its own, or all at once.
 priv fn conflict_bar(s: State, d: Edit, mut v: ui.View<Msg>, l: Look) {
     v.row("clash", ui.Box { style: v.style(ui.Style { bg: .Some(l.sel_bg), pad: ui.Insets.xy(12.0, 5.0), clip_children: true }), h: .Fixed { pt: find_h(s) }, gap: 8.0, align: .Center }) { mut v =>
@@ -792,6 +786,20 @@ priv fn conflict_bar(s: State, d: Edit, mut v: ui.View<Msg>, l: Look) {
     let show = std.num.min(c.theirs, 5)
     v.col("their", ui.Box { h: .Fixed { pt: 20.0 * show.to_f32() + 12.0 }, style: v.style(ui.Style { bg: .Some(l.panel), pad: ui.Insets.xy(14.0, 6.0), clip_children: true }) }) { mut v =>
         for i in 0..show { v.row_ix(i, ui.Box { h: .Fixed { pt: 20.0 }, align: .Center }) { mut v => v.text("t", if i + 1 == show && c.theirs > show { "and ${c.theirs - show + 1} more lines" } else { cut(d.theirs[c.their_from + i].replace("\t", "    "), 160) }, text_of_size(mut v, 12.0, l.muted)) } }
+    }
+}
+
+/// Where the caret is, and how the file is kept.
+priv fn editor_line(d: Edit, path: str, mut v: ui.View<Msg>, l: Look) {
+    let f = d.e.format
+    let letters = match f.encoding { .Utf8 => if f.bom { "UTF-8 with BOM" } else { "UTF-8" }, .Utf16Le | .Utf16Be => "UTF-16", .Old { page } => "Windows $page" }
+    let ends = match f.ending { .Lf => "LF", .Crlf => "CRLF", .Mixed => "Mixed" }
+    v.row("line", ui.Box { h: .Fixed { pt: STATUS_H }, gap: 14.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0), style: v.style(ui.Style { bg: .Some(l.panel), border: .Some(l.line), border_w: 1.0 }) }) { mut v =>
+        let at = d.e.caret
+        v.text("at", "Line ${at.line + 1}, column ${letters_in(d.e.lines[at.line][0..at.at]) + 1}", text_of_size(mut v, 12.0, l.muted))
+        v.space()
+        v.text("kind", type_name(path).replace(" file", ""), text_of_size(mut v, 12.0, l.muted))
+        v.text("how", "$letters $ends", text_of_size(mut v, 12.0, l.muted))
     }
 }
 
@@ -1041,7 +1049,7 @@ priv fn sure_view(q: Question, mut v: ui.View<Msg>, l: Look) {
 
 /// Something that's on or off.
 fn switch_box(mut v: ui.View<Msg>, key: str, name: str, on: bool, l: Look, move msg: Msg) {
-    act(mut v, key, .None, name, .Check { on: on }, false, ui.Box { w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: if on { .End } else { .Start } }, ui.Style { radius: 11.0, pad: ui.Insets.xy(3.0, 0.0), bg: .Some(if on { ui.Color.from_rgb(0x2b5fd9, 1.0) } else { ui.Color.with_alpha(l.muted, 0.45) }) }, move msg) { mut v =>
+    act(mut v, key, .None, name, .Check { on: on }, false, ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: if on { .End } else { .Start } }, ui.Style { radius: 10.0, pad: ui.Insets.xy(2.0, 0.0), bg: .Some(if on { l.accent } else { l.scroll }) }, move msg) { mut v =>
         v.rect("k", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), radius: 8.0 }) })
     }
 }
@@ -1139,7 +1147,7 @@ priv fn player(s: State, p: Playing, mut v: ui.View<Msg>, l: Look) {
     let bar = !in_cinema(s) || !p.now.playing || stirred(s)
     v.stack("player", ui.Box { style: st, h: .Fill }) { mut v =>
         let room_w = if in_cinema(s) { s.win_w } else { viewer_w(s) }
-        let room_h = if in_cinema(s) { s.win_h } else { viewer_h(s) - player_h(s) }
+        let room_h = if in_cinema(s) { s.win_h } else if p.now.has_video { viewer_h(s) } else { viewer_h(s) - PLAYER_BAR }
         v.col("stage", ui.Box { h: .Fixed { pt: room_h }, align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
             if p.now.failed is .Some(why) {
                 v.text("why", why, text_of_size(mut v, 14.0, l.muted))
@@ -1161,7 +1169,7 @@ priv fn player(s: State, p: Playing, mut v: ui.View<Msg>, l: Look) {
             }
         }
         if !s.no_cues { if cue_at(p) is .Some(words) {
-            v.col("cues", ui.Box { h: .Fixed { pt: room_h }, align: .Center, justify: .End, gap: 2.0, pad: ui.Insets { left: 20.0, top: 0.0, right: 20.0, bottom: if in_cinema(s) && bar { player_h(s) + 14.0 } else { 18.0 } } }) { mut v =>
+            v.col("cues", ui.Box { h: .Fixed { pt: room_h }, align: .Center, justify: .End, gap: 2.0, pad: ui.Insets { left: 20.0, top: 0.0, right: 20.0, bottom: if bar { 74.0 } else { 18.0 } } }) { mut v =>
                 let n: u64 = 0
                 for line in words.split("\n") {
                     v.row_ix(n, ui.Box { w: .Hug, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.68)), radius: 4.0, pad: ui.Insets.xy(9.0, 3.0) }) }) { mut v => v.text("t", line, text_of_size(mut v, if in_cinema(s) { 24.0 } else { 17.0 }, ui.Color.from_rgb(0xffffff, 1.0))) }
@@ -1185,38 +1193,20 @@ pub fn cue_at(p: Playing) -> Option<str> {
     .None
 }
 
-priv fn volume_bar(to: f32, mut v: ui.View<Msg>, l: Look) {
-    v.row("loud", ui.Box { w: .Fixed { pt: 64.0 }, h: .Fixed { pt: 24.0 }, align: .Center }) { mut v =>
-        v.grid("line", ui.Box { h: .Fixed { pt: 4.0 } }, [ui.GridTrack.Fr { n: to }, ui.GridTrack.Fr { n: 1.0 - to }]) { mut v =>
-            v.rect("done", ui.Box { h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(l.accent), radius: 2.0 }) })
-            v.rect("left", ui.Box { h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(l.line), radius: 2.0 }) })
-        }
+fn slider(key: str, w: f32, share: f32, mut v: ui.View<Msg>, l: Look, send: |f32| -> Msg) {
+    let at = std.f32.clamp(share, 0.0, 1.0)
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 24.0 } }) { mut v =>
+        v.col("line", ui.Box { h: .Fill, justify: .Center }) { mut v => v.rect("l", ui.Box { h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.with_alpha(l.text, if l.accent == l.text { 0.12 } else { 0.22 })), radius: 2.0 }) }) }
+        v.row("knob", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: at * (w - 14.0) } }) { mut v => v.rect("k", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, style: v.style(ui.Style { bg: .Some(l.accent), radius: 7.0 }) }) }
+        v.decorative()
     }
-    v.on_input { move e =>
-        let share = if e.rect.w > 0.0 { (e.x / e.rect.w).to_f64() } else { 0.0 }
-        match e.kind {
-            .Down { .. } => .Send(.Player { ask: .Volume { to: std.f64.max(std.f64.min(share, 1.0), 0.0) } })
-            _ => .Pass
-        }
-    }
+    v.on_input { move e => if e.kind is .Down { .. } { .Send(send(std.f32.clamp((e.x - 7.0) / (w - 14.0), 0.0, 1.0))) } else { .Pass } }
+    v.on_drag { e => if e.kind is .Move { .Some(send(std.f32.clamp((e.x - 7.0) / (w - 14.0), 0.0, 1.0))) } else { .None } }
 }
 
-priv fn seek_bar(p: Playing, mut v: ui.View<Msg>, l: Look) {
+fn seek_bar(p: Playing, w: f32, mut v: ui.View<Msg>, l: Look) {
     let length = p.now.duration
-    let done = if length > 0.0 { (p.now.position / length).to_f32() } else { 0.0 }
-    v.row("seek", ui.Box { h: .Fixed { pt: 24.0 }, align: .Center }) { mut v =>
-        v.grid("line", ui.Box { h: .Fixed { pt: 4.0 } }, [ui.GridTrack.Fr { n: done }, ui.GridTrack.Fr { n: 1.0 - done }]) { mut v =>
-            v.rect("done", ui.Box { h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(l.accent), radius: 2.0 }) })
-            v.rect("left", ui.Box { h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(l.line), radius: 2.0 }) })
-        }
-    }
-    v.on_input { move e =>
-        let share = if e.rect.w > 0.0 { (e.x / e.rect.w).to_f64() } else { 0.0 }
-        match e.kind {
-            .Down { .. } => if length > 0.0 { .Send(.Player { ask: .To { seconds: share * length } }) } else { .Take }
-            _ => .Pass
-        }
-    }
+    slider("seek", w, if length > 0.0 { (p.now.position / length).to_f32() } else { 0.0 }, mut v, l, { to => .Player { ask: .To { seconds: to.to_f64() * length } } })
 }
 
 /// Something that takes the keys is on top.
@@ -1242,14 +1232,14 @@ pub fn wants_typing(s: State) -> bool { is_modal(s) || over(s) || s.boxed || s.f
 priv fn menu_view(m: Menu, mut v: ui.View<Msg>, l: Look) {
     v.stack("menu", ui.Box { h: .Fill }) { mut v =>
         v.row("at", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: m.x, top: m.y } }) { mut v =>
-            let st = v.style(ui.Style { bg: .Some(l.pop), radius: 9.0, border: .Some(l.line), border_w: m.hair, pad: ui.Insets.xy(MENU_PAD, MENU_PAD), shadow_blur: 20.0, shadow_dy: 5.0, shadow_alpha: 0.16 })
+            let st = v.style(ui.Style { bg: .Some(l.pop), radius: 8.0, border: .Some(l.line), border_w: m.hair, pad: ui.Insets.xy(MENU_PAD, MENU_PAD), shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: 0.16 })
             v.col("box", ui.Box { w: .Fixed { pt: m.w }, style: st }) { mut v =>
-                for i in 0..m.entries.len() {
+                for i in m.from..std.num.min(m.from + m.most, m.entries.len()) {
                     let e = m.entries[i]
                     if e.msg.is_none() { menu_line(m, i, mut v, l); continue }
                     let on = m.on == i
-                    act(mut v, "", .Some(i), e.label, .One { on: on }, false, ui.Box { h: .Fixed { pt: m.row }, gap: 10.0, align: .Center }, ui.Style { radius: 5.0, pad: ui.Insets.xy(9.0, 0.0), bg: if on { .Some(l.active) } else { .None }, hover_bg: .Some(l.active) }, .MenuPick { index: i }) { mut v =>
-                        if e.icon != "" { icon(mut v, "i", 16.0, l.art, .Tools, tool_at(e.icon)) } else { v.spacer("i", .Fixed { pt: 16.0 }, .Fixed { pt: 16.0 }) }
+                    act(mut v, "", .Some(i), e.label, .One { on: on }, false, ui.Box { h: .Fixed { pt: m.row }, gap: 10.0, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(10.0, 0.0), bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.hover }) }, .MenuPick { index: i }) { mut v =>
+                        if e.icon != "" { icon(mut v, "i", 16.0, l.art, .Tools, tool_at(e.icon)) }
                         v.text("n", e.label, text_of_size(mut v, 13.0, l.text))
                         v.space()
                         if e.key != "" { v.text("k", e.key, text_of_size(mut v, 12.0, l.muted)) }
@@ -1258,11 +1248,11 @@ priv fn menu_view(m: Menu, mut v: ui.View<Msg>, l: Look) {
             }
         }
     }
-    v.on_input { move e => match e.kind { .Down { .. } => .Send(.MenuClose), .Wheel { .. } => .Take, _ => .Pass } }
+    v.on_input { move e => match e.kind { .Down { .. } => .Send(.MenuClose), .Wheel { dy, .. } => .Send(.MenuWheel { down: dy > 0.0 }), _ => .Pass } }
 }
 
 priv fn menu_line(m: Menu, i: u64, mut v: ui.View<Msg>, l: Look) {
-    v.row_ix(i, ui.Box { h: .Fixed { pt: m.gap }, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v => v.rect("l", ui.Box { h: .Fixed { pt: m.hair }, style: v.style(ui.Style { bg: .Some(l.line) }) }) }
+    v.row_ix(i, ui.Box { h: .Fixed { pt: m.gap }, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v => v.rect("l", ui.Box { h: .Fixed { pt: m.hair }, style: v.style(ui.Style { bg: .Some(l.rule) }) }) }
 }
 
 priv fn ask_view(a: AskBox, s: State, mut v: ui.View<Msg>, l: Look) {
@@ -1370,7 +1360,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if info_shown(s) && info_room(s) == 0.0 && !in_cinema(s) { v.row("details", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: side_room(s) + pane_w(s) - info_w(s), top: bar_h(s) + tools_h(s) } }) { mut v => info_panel(s, mut v, l) } }
         dock_view(s, mut v, l)
         if s.tool is .Sign(p) { signature_pad(s, p, mut v, l) }
-        if s.sheet is .Settings { .. } { settings_view(s, mut v, l) }
+        if s.sheet is .Settings { .. } { settings_view(s, mut v, l) } else if s.sheet is .Keys { .. } { keys_view(s, mut v, l) }
         if s.find is .Some(f) { find_view(s, f, mut v, l) }
         if side_shown(s) && is_narrow(s) && !presenting(s) && !in_cinema(s) { side_drawer(s, mut v, l) }
         if s.tip is .Some(t) { if t.shown && !is_modal(s) { tip_view(s, t, mut v, l) } }
@@ -1385,6 +1375,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.over is .Ask(a) { ask_view(a, s, mut v, l) }
         if s.over is .Move(p) { panel_view(s, p, mut v, l) }
         if leaving(s).is_some() { leave_view(s, mut v, l) }
+        if s.over is .Colours(c) { colours_view(s, c, mut v, l) }
         if s.over is .Delete(p) { delete_view(p, mut v, l) }
         if s.over is .Sure(q) { sure_view(q, mut v, l) }
         if s.over is .Setup(x) { setup_view(s, x, mut v, l) }
@@ -1394,7 +1385,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 
 /// What fills the window beside the list and under the bars.
 fn content(s: State, mut v: ui.View<Msg>, l: Look) {
-    if s.sheet is .Keys { .. } { keys_view(s, mut v, l) } else if s.folder is .Some(f) { folder_view(s, f, mut v, l) } else if s.arrange is .Some(p) && !presenting(s) { pages_view(s, p, mut v, l) } else if s.edit is .Some(d) { v.row("two", ui.Box { h: .Fill }) { mut v => v.col("text", ui.Box { w: .Fixed { pt: viewer_w(s) }, h: .Fill }) { mut v => editor(s, d, mut v, l) }; if s.preview.len() > 0 { v.col("look", ui.Box { h: .Fill }) { mut v => viewer(s.preview[0], mut v, l) } } else if web_beside(s) { v.rect("line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.line) }) }); v.rect("hole", ui.Box { h: .Fill, style: v.style(ui.Style { vibrancy: true }) }) } } } else if s.web is .Some(w) { web_page(s, w, mut v, l) } else if s.playing is .Some(p) { player(s, p, mut v, l) } else if s.table is .Some(t) { table(s, t, mut v, l) } else if s.pack is .Some(p) { pack_view(s, p, mut v, l) } else if s.compare is .Some(c) { two_viewers(s, c, mut v, l) } else { viewer(s, mut v, l) }
+    if s.folder is .Some(f) { folder_view(s, f, mut v, l) } else if s.arrange is .Some(p) && !presenting(s) { pages_view(s, p, mut v, l) } else if s.edit is .Some(d) { v.row("two", ui.Box { h: .Fill }) { mut v => v.col("text", ui.Box { w: .Fixed { pt: viewer_w(s) }, h: .Fill }) { mut v => editor(s, d, mut v, l); editor_line(d, s.path, mut v, l) }; if s.preview.len() > 0 { v.col("look", ui.Box { h: .Fill }) { mut v => viewer(s.preview[0], mut v, l) } } else if web_beside(s) { v.rect("line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.line) }) }); v.rect("hole", ui.Box { h: .Fill, style: v.style(ui.Style { vibrancy: true }) }) } } } else if s.web is .Some(w) { web_page(s, w, mut v, l) } else if s.playing is .Some(p) { player(s, p, mut v, l) } else if s.table is .Some(t) { table(s, t, mut v, l) } else if s.pack is .Some(p) { pack_view(s, p, mut v, l) } else if s.compare is .Some(c) { two_viewers(s, c, mut v, l) } else { viewer(s, mut v, l) }
 }
 
 /// The keys while a menu or a dialog is open: its own, and none of what's behind it.

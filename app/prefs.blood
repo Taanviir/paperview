@@ -1,93 +1,117 @@
-/// Settings, in a box over the page.
+/// Settings, what's new, and the keyboard shortcuts, each in a box over the page.
 namespace paperview
 
-priv const LINE: f32 = 44.0
-priv const WIDE: f32 = 460.0
+priv const LINE: f32 = 38.0
 
-/// Lines of text as wide as the box, at the least they take.
-priv fn lines_h(text: str) -> f32 { ((letters_in(text) / 62) + 1).to_f32() * 18.0 + 8.0 }
-
-priv fn settings_h(s: State) -> f32 {
-    let n: u64 = 5
-    if !s.linux { n += 1 }
-    if s.installed { n += 2 }
-    if s.has_log { n += 1 }
-    let h = n.to_f32() * LINE + 36.0
-    let say = update_text(s.update)
-    if say != "" { h += lines_h(say) }
-    if s.sheet is .Settings { news } && news { h += 50.0; for t in NEWS { h += lines_h(t) } }
-    h
-}
-
-pub fn settings_view(s: State, mut v: ui.View<Msg>, l: Look) {
-    v.col("prefs", ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.28)) }) }) { mut v =>
-        let st = v.style(ui.Style { bg: .Some(l.pop), radius: 14.0, shadow_blur: 30.0, shadow_dy: 8.0, shadow_alpha: 0.3, clip_children: true })
-        v.col("box", ui.Box { w: .Fixed { pt: std.f32.min(WIDE, s.win_w - 32.0) }, h: .Fixed { pt: std.f32.min(settings_h(s), s.win_h - 60.0) }, style: st }) { mut v =>
-            settings_list(s, mut v, l)
+/// A box in the middle of the window, over all of it. A click beside it does `shut`.
+fn dialog(s: State, key: str, w: f32, h: f32, pad: ui.Insets, move shut: Msg, mut v: ui.View<Msg>, l: Look, inside: |mut ui.View<Msg>|) {
+    v.col(key, ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.3)) }) }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(if s.dark { l.panel } else { l.pop }), radius: 14.0, pad: pad, shadow_blur: 40.0, shadow_dy: 8.0, shadow_alpha: 0.25, clip_children: true })
+        v.col("box", ui.Box { w: .Fixed { pt: snap(s, std.f32.min(w, s.win_w * 0.94)) }, h: .Fixed { pt: snap(s, std.f32.min(h, s.win_h - 60.0)) }, style: st }) { mut v =>
+            inside(mut v)
             v.on_input { move e => match e.kind { .Down { .. } | .Wheel { .. } => .Take, _ => .Pass } }
         }
-        v.on_input { move e => match e.kind { .Down { .. } => .Send(.Settings), .Wheel { .. } => .Take, _ => .Pass } }
+        v.on_input { move e => match e.kind { .Down { .. } => .Send(shut.clone()), .Wheel { .. } => .Take, _ => .Pass } }
     }
 }
 
-priv fn settings_list(s: State, mut v: ui.View<Msg>, l: Look) {
-    v.scroll("settings", ui.Box { h: .Fill, style: v.style(ui.Style { pad: ui.Insets { left: 22.0, top: 14.0, right: 22.0, bottom: 18.0 } }) }) { mut v =>
-        v.row("head", ui.Box { h: .Fixed { pt: LINE }, align: .Center }) { mut v =>
-            v.text("t", "Settings", strong_of(mut v, 17.0, l.text))
-            v.space()
-            tool(mut v, "close", "close", l, .Settings)
+fn dialog_head(mut v: ui.View<Msg>, title: str, l: Look, move shut: Msg) {
+    v.row("head", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center }) { mut v =>
+        v.text("t", title, strong_of(mut v, 16.0, l.text))
+        v.space()
+        icon_button(mut v, "close", "close", FINE, ui.Insets.xy(7.0, 7.0), "Close (Esc)", false, l, move shut)
+    }
+}
+
+/// How many rows each group has, and the lines under them.
+priv fn first_rows(s: State) -> u64 { 2 + (if s.linux { 0 } else { 1 }) + (if s.installed { 1 } else { 0 }) }
+
+pub fn settings_view(s: State, mut v: ui.View<Msg>, l: Look) {
+    if s.sheet is .Settings { news } && news { news_view(s, mut v, l); return }
+    let h = 24.0 + 40.0 + first_rows(s).to_f32() * LINE + 18.0 + 60.0 + (if s.installed { LINE } else { 0.0 }) + 10.0 + 24.0 + 30.0
+    dialog(s, "prefs", 400.0, h, ui.Insets { left: 14.0, top: 14.0, right: 14.0, bottom: 10.0 }, .Settings, mut v, l) { mut v =>
+        v.col("in", ui.Box { h: .Fill }) { mut v =>
+            v.col("top", ui.Box { h: .Fixed { pt: 40.0 }, pad: ui.Insets { left: 6.0 } }) { mut v => dialog_head(mut v, "Settings", l, .Settings) }
+            group(mut v, "one", first_rows(s).to_f32() * LINE, l) { mut v => first_group(s, mut v, l) }
+            v.spacer("gap", .Fill, .Fixed { pt: 10.0 })
+            group(mut v, "two", 52.0 + (if s.installed { LINE } else { 0.0 }), l) { mut v => about_group(s, mut v, l) }
+            v.row("say", ui.Box { h: .Fixed { pt: 24.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v => v.text("t", "", text_of_size(mut v, 12.5, l.muted)) }
+            v.row("foot", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center }) { mut v =>
+                quiet_word(mut v, "keys", "Keyboard shortcuts", l, .Keys)
+                v.space()
+                quiet_word(mut v, "news", "What's new", l, .News)
+                if s.has_log { v.space(); quiet_word(mut v, "log", "Problem log", l, .ShowLog) }
+            }
         }
-        v.row("theme", ui.Box { h: .Fixed { pt: LINE }, gap: 4.0, align: .Center }) { mut v =>
-            v.text("t", "Theme", text_of_size(mut v, 14.0, l.text))
-            v.space()
+    }
+}
+
+priv fn group(mut v: ui.View<Msg>, key: str, h: f32, l: Look, inside: |mut ui.View<Msg>|) {
+    v.col(key, ui.Box { h: .Fixed { pt: h + 8.0 }, pad: ui.Insets.xy(12.0, 4.0), style: v.style(ui.Style { bg: .Some(l.subtle), radius: 10.0 }) }) { mut v => inside(mut v) }
+}
+
+priv fn quiet_word(mut v: ui.View<Msg>, key: str, text: str, l: Look, move msg: Msg) {
+    act(mut v, key, .None, text, .Plain, false, ui.Box { w: .Hug, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(8.0, 5.0), hover_bg: .Some(l.hover) }, move msg) { mut v => v.text("w", text, text_of_size(mut v, 12.5, l.muted)) }
+}
+
+/// A word in the colour of a link, that does something.
+fn blue_word(mut v: ui.View<Msg>, key: str, text: str, l: Look, move msg: Msg) {
+    act(mut v, key, .None, text, .Plain, false, ui.Box { w: .Hug, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(8.0, 5.0), hover_bg: .Some(l.hover) }, move msg) { mut v => v.text("w", text, text_of_size(mut v, 13.0, l.accent)) }
+}
+
+priv fn setting(mut v: ui.View<Msg>, key: str, name: str, tip: str, l: Look, last: |mut ui.View<Msg>|) {
+    v.row(key, ui.Box { h: .Fixed { pt: LINE }, gap: 8.0, align: .Center }) { mut v =>
+        v.text("t", name, text_of_size(mut v, 13.5, l.text))
+        v.space()
+        last(mut v)
+    }
+    if tip != "" { tells(mut v, tip, l) }
+}
+
+priv fn first_group(s: State, mut v: ui.View<Msg>, l: Look) {
+    setting(mut v, "theme", "Theme", "", l) { mut v =>
+        v.row("pick", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(2.0, 2.0), style: v.style(ui.Style { bg: .Some(l.hover), radius: 8.0 }) }) { mut v =>
             for (i, name, text) in [(0u64, "", "System"), (1u64, "light", "Light"), (2u64, "dark", "Dark")] {
                 let on = s.theme == name
-                act(mut v, "", .Some(i), text, .One { on: on }, false, ui.Box { w: .Hug }, ui.Style { radius: 7.0, pad: ui.Insets.xy(12.0, 6.0), bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.hover }) }, .SetupTheme { name: name.clone() }) { mut v =>
-                    v.text("n", text, text_of_size(mut v, 13.0, if on { l.sel_fg } else { l.text }))
+                act(mut v, "", .Some(i), text, .One { on: on }, false, ui.Box { w: .Hug, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(12.0, 5.0), bg: if on { .Some(if s.dark { l.scroll } else { l.pop }) } else { .None } }, .SetupTheme { name: name.clone() }) { mut v =>
+                    v.text("n", text, text_of_size(mut v, 12.5, l.text))
                 }
             }
         }
-        if s.installed { v.row("types", ui.Box { h: .Fixed { pt: LINE }, gap: 4.0, align: .Center }) { mut v =>
-            v.text("t", "File types", text_of_size(mut v, 14.0, l.text))
-            v.space()
-            word(mut v, "go", "Choose in Windows Settings", l, .DefaultApps)
-        } }
-        for (key, name, tip, on, msg) in [("look", "Quick look", "Press Space on a file in File Explorer to see it, even while Paperview is closed", s.quick_look, Msg.SwitchLook), ("history", "File history", "Keeps earlier versions of your documents on this PC for 30 days", s.history, Msg.History { ask: .Switch })] {
-            if s.linux && key == "look" { continue }
-            v.row(key, ui.Box { h: .Fixed { pt: LINE }, gap: 4.0, align: .Center }) { mut v =>
-                v.text("t", name, text_of_size(mut v, 14.0, l.text))
-                v.space()
-                switch_box(mut v, "on", name, on, l, msg.clone())
+    }
+    if !s.linux { setting(mut v, "look", "Quick look", "Press Space on a file in File Explorer to see it, even while Paperview is closed", l) { mut v => switch_box(mut v, "on", "Quick look", s.quick_look, l, .SwitchLook) } }
+    setting(mut v, "history", "File history", "Keeps earlier versions of the documents you open and those in pinned folders, on this PC", l) { mut v => switch_box(mut v, "on", "File history", s.history, l, .History { ask: .Switch }) }
+    if s.installed { setting(mut v, "types", "Default app", "Pick which files Windows opens with Paperview", l) { mut v => blue_word(mut v, "go", "Choose files…", l, .DefaultApps) } }
+}
+
+priv fn about_group(s: State, mut v: ui.View<Msg>, l: Look) {
+    v.row("about", ui.Box { h: .Fixed { pt: 52.0 }, gap: 11.0, align: .Center }) { mut v =>
+        if !s.app_art.is_none() { v.image("i", ui.Size { w: 30.0, h: 30.0 }, s.app_art) }
+        v.col("says", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
+            v.text("v", "Paperview $VERSION", strong_of(mut v, 13.5, l.text))
+            let say = update_text(s.update)
+            if say != "" { v.text("s", cut(say, 44), text_of_size(mut v, 12.5, l.muted)) }
+        }
+        v.space()
+        if s.update is .Ready { .. } { primary(mut v, "go", "Restart to update", l, .UpdateGo) }
+        else if s.update is .Out { .. } { primary(mut v, "go", "Download page", l, .UpdateGo) }
+        else if !(s.update is .Asking) && !(s.update is .Getting { .. }) { blue_word(mut v, "ask", "Check for updates", l, .UpdateAsk) }
+    }
+    if s.installed { setting(mut v, "auto", "Automatic updates", "Looks for a new version on GitHub every few hours, and gets it", l) { mut v => switch_box(mut v, "on", "Automatic updates", s.auto_update, l, .SwitchUpdates) } }
+}
+
+priv fn news_view(s: State, mut v: ui.View<Msg>, l: Look) {
+    let h: f32 = 74.0
+    for t in NEWS { h += ((letters_in(t) / 58) + 1).to_f32() * 18.0 + 8.0 }
+    dialog(s, "news", 460.0, h, ui.Insets.xy(20.0, 16.0), .News, mut v, l) { mut v =>
+        dialog_head(mut v, "What's new in $VERSION", l, .News)
+        v.scroll("list", ui.Box { h: .Fill, style: v.style(ui.Style { pad: ui.Insets { top: 10.0 } }) }) { mut v =>
+            for i in 0..NEWS.len() {
+                v.row_ix(i, ui.Box { gap: 8.0, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+                    v.text("b", "•", text_of_size(mut v, 13.0, l.muted))
+                    v.text_box("t", NEWS[i], .Fill, .Hug, text_of_size(mut v, 13.0, l.text))
+                }
             }
-            tells(mut v, tip, l)
-        }
-        v.row("keys", ui.Box { h: .Fixed { pt: LINE }, gap: 4.0, align: .Center }) { mut v =>
-            v.text("t", "Keyboard shortcuts", text_of_size(mut v, 14.0, l.text))
-            v.space()
-            word(mut v, "go", "Show shortcuts", l, .Keys)
-        }
-        if s.has_log { v.row("log", ui.Box { h: .Fixed { pt: LINE }, gap: 4.0, align: .Center }) { mut v =>
-            v.text("t", "Problem log", text_of_size(mut v, 14.0, l.text))
-            v.space()
-            word(mut v, "go", "Show in folder", l, .ShowLog)
-        } }
-        v.row("version", ui.Box { h: .Fixed { pt: LINE }, gap: 4.0, align: .Center }) { mut v =>
-            v.text("t", "Version $VERSION", text_of_size(mut v, 14.0, l.text))
-            v.space()
-            if s.update is .Ready { .. } { primary(mut v, "go", "Restart to update", l, .UpdateGo) }
-            else if s.update is .Out { .. } { primary(mut v, "go", "Open download page", l, .UpdateGo) }
-            else if !(s.update is .Asking) && !(s.update is .Getting { .. }) { word(mut v, "ask", "Check for updates", l, .UpdateAsk) }
-        }
-        if s.installed { v.row("auto", ui.Box { h: .Fixed { pt: LINE }, gap: 4.0, align: .Center }) { mut v =>
-            v.text("t", "Update automatically", text_of_size(mut v, 14.0, l.text))
-            v.space()
-            switch_box(mut v, "on", "Update automatically", s.auto_update, l, .SwitchUpdates)
-        } }
-        let say = update_text(s.update)
-        if say != "" { v.text_box("say", say, .Fill, .Hug, v.style(ui.Style { font: font(12.5), color: .Some(l.muted), pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 8.0 } })) }
-        if s.sheet is .Settings { news } && news {
-            v.text("new", "What's new", v.style(ui.Style { font: font(15.0), color: .Some(l.text), pad: ui.Insets { left: 0.0, top: 22.0, right: 0.0, bottom: 8.0 } }))
-        for i in 0..NEWS.len() { v.row_ix(i, ui.Box { pad: ui.Insets.xy(0.0, 4.0) }) { mut v => v.text_box("t", NEWS[i], .Fill, .Hug, text_of_size(mut v, 13.0, l.text)) } }
         }
     }
 }
@@ -101,4 +125,79 @@ fn tells(mut v: ui.View<Msg>, tip: str, l: Look) {
             _ => .Pass
         }
     }
+}
+
+// ---- the shortcuts ----
+
+/// Lines a shortcut takes, in a column so wide.
+priv fn key_lines(does: str, room: f32) -> f32 { ((wide_as(does) / room).to_u64() + 1).to_f32() * 18.0 + 6.0 }
+
+priv fn key_words(s: State, i: u64) -> str { if s.linux && KEYS[i].keys == "Ctrl+W" { "Close the file. Ctrl+Q closes Paperview" } else { KEYS[i].does } }
+
+priv fn key_high(s: State, i: u64, room: f32) -> f32 { if KEYS[i].keys == "" { 40.0 } else { key_lines(key_words(s, i), room) } }
+
+/// The rows of each column: groups stay whole, and the first takes them until it has half.
+priv fn key_columns(s: State, room: f32) -> (Vec<Vec<u64>>, f32) {
+    let shown = keys_shown(s)
+    let all: f32 = 0.0
+    for i in shown { all += key_high(s, i, room) }
+    let out: Vec<Vec<u64>> = [[], []]
+    let tall: [f32; 2] = [0.0, 0.0]
+    let at: u64 = 0
+    for i in shown {
+        if at == 0 && KEYS[i].keys == "" && tall[0] >= all * 0.5 - 20.0 { at = 1 }
+        out[at].push(i)
+        tall[at] += key_high(s, i, room)
+    }
+    (out, std.f32.max(tall[0], tall[1]))
+}
+
+pub fn keys_view(s: State, mut v: ui.View<Msg>, l: Look) {
+    let w = std.f32.min(860.0, s.win_w * 0.94)
+    let two = w > 720.0
+    let wide = if two { (w - 40.0 - 36.0) / 2.0 } else { w - 40.0 }
+    let (cols, tall) = key_columns(s, wide - 160.0)
+    dialog(s, "keysover", w, tall + 76.0, ui.Insets.xy(20.0, 16.0), .Escape, mut v, l) { mut v =>
+        v.row("head", ui.Box { h: .Fixed { pt: 36.0 }, gap: 8.0 }) { mut v =>
+            v.row("h", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, gap: 8.0 }) { mut v =>
+                v.text("t", "Keyboard shortcuts", strong_of(mut v, 16.0, l.text))
+                v.space()
+                blue_word(mut v, "all", if s.all_keys { "Show fewer" } else { "Show all" }, l, .AllKeys)
+                icon_button(mut v, "close", "close", FINE, ui.Insets.xy(7.0, 7.0), "Close (Esc)", false, l, .Escape)
+            }
+        }
+        v.scroll("list", ui.Box { h: .Fill }) { mut v =>
+            if two { v.row("two", ui.Box { h: .Hug, gap: 36.0 }) { mut v => for c in 0..2u64 { v.col_ix(c, ui.Box { w: .Fixed { pt: wide }, h: .Hug }) { mut v => key_list(s, cols[c], mut v, l) } } } }
+            else { for c in 0..2u64 { v.col_ix(c, ui.Box { h: .Hug }) { mut v => key_list(s, cols[c], mut v, l) } } }
+        }
+    }
+}
+
+priv fn key_list(s: State, rows: Vec<u64>, mut v: ui.View<Msg>, l: Look) {
+    for i in rows {
+        if KEYS[i].keys == "" { v.row_at("g", i, ui.Box { h: .Fixed { pt: if i == rows[0] { 26.0 } else { 40.0 } }, align: .End, pad: ui.Insets { bottom: 6.0 } }) { mut v => v.text("t", KEYS[i].does, strong_of(mut v, 13.0, l.text)) }; continue }
+        v.row_ix(i, ui.Box { h: .Hug, gap: 12.0, pad: ui.Insets.xy(0.0, 3.0) }) { mut v =>
+            v.row("k", ui.Box { w: .Fixed { pt: 142.0 }, h: .Hug, gap: 4.0 }) { mut v =>
+                let n: u64 = 0
+                for k in key_caps(KEYS[i].keys) {
+                    v.row_ix(n, ui.Box { w: .Hug, h: .Fixed { pt: 19.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(l.pop), radius: 4.0, border: .Some(l.line), border_w: 1.0, pad: ui.Insets.xy(6.0, 0.0) }) }) { mut v => v.text("t", k, text_of_size(mut v, 11.0, l.text)) }
+                    n += 1
+                }
+            }
+            v.text_box("d", key_words(s, i), .Fill, .Hug, text_of_size(mut v, 13.0, l.text))
+        }
+    }
+}
+
+/// Each key by itself: "Alt+↑ Alt+↓" is Alt, ↑ and ↓.
+pub fn key_caps(keys: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for one in keys.replace("Page Up", "PgUp").replace("Page Down", "PgDn").split(" ") {
+        for k in one.replace(",", if one.ends_with("+,") { "Comma" } else { "" }).split("+") {
+            let cap = if k == "Comma" { "," } else { k.clone() }
+            if cap == "" && one.ends_with("+") { continue }
+            if cap != "" && !out.contains(cap) { out.push(cap) }
+        }
+    }
+    out
 }

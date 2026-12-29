@@ -2,12 +2,12 @@
 /// is worked out here, so a click, a right click and a drop all find the same row.
 namespace paperview
 
-pub const SIDE_PAD: f32 = 8.0
+pub const SIDE_PAD: f32 = 7.0
 pub const SIDE_WIDE: f32 = 250.0
 
 pub fn row_h(s: State) -> f32 { snap(s, 28.0) }
-/// The line with the opened folder's name, over its files.
-pub fn name_h(s: State) -> f32 { snap(s, 41.0) }
+/// The opened folder's own row, over its files.
+pub fn name_h(s: State) -> f32 { snap(s, 6.0) + row_h(s) }
 
 pub const PIN_H: f32 = 60.0
 /// The word over them.
@@ -214,6 +214,7 @@ pub fn show_tree(mut s: State, move t: Tree) needs { std.sys.Fs } {
     s.folds = folds_now(s)
     leave_only(mut s)
     s.tree = move t
+    s.root_shut = false
     s.side_picked.clear()
     s.pick_from = ""
     s.side_on = ""
@@ -294,6 +295,11 @@ pub fn press_up(mut s: State, mut cmds: ui.Cmds<Msg>) {
             // A second click opens again what the first one folded.
             if p.clicks < 2 || !s.tree.rows[i].open { s.todo.push(.Toggle { row: i }) }
             if p.clicks >= 2 { s.todo.push(.Browse { dir: p.path.clone() }) }
+        }
+        .Name => {
+            if s.git.only != "" { on(mut s, .OnlyChanged, mut cmds); return }
+            if repo_at(s, p.path) is .Some(g) { if g.files.len() > 0 && p.x > side_w(s) - 50.0 { s.todo.push(.Only { root: p.path.clone() }); return } }
+            if p.clicks >= 2 { s.root_shut = false; s.todo.push(.Browse { dir: p.path.clone() }) } else { s.root_shut = !s.root_shut }
         }
         // The one that's listed, or a second click, shows what's in it.
         .Pin { .. } => s.todo.push(if p.clicks >= 2 || p.path == s.tree.root && !s.alone { Todo.Browse { dir: p.path.clone() } } else { .ListOf { dir: p.path.clone() } })

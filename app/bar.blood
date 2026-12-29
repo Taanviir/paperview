@@ -5,7 +5,7 @@ namespace paperview
 
 /// Windows' own three buttons, which we draw and Windows presses.
 pub const FRAME_W: f32 = 138.0
-priv const TOOL_W: f32 = 34.0
+priv const TOOL_W: f32 = 30.0
 priv const TOOL_GAP: f32 = 2.0
 priv const EDGE: f32 = 8.0
 priv fn frame_w(s: State) -> f32 { if s.frame.bare { 0.0 } else { FRAME_W } }
@@ -29,13 +29,14 @@ priv fn news_word(s: State) -> str {
 /// Where what's at the right may start. Words are measured roughly, on the wide side.
 priv fn right_start(s: State) -> f32 { s.win_w - frame_w(s) - EDGE - (if news_word(s) == "" { 0.0 } else { wide_of_word(news_word(s)) }) }
 
-/// The panel: where it starts and how wide it is. It keeps its size and place whatever is open, and
-/// only moves over for buttons beside it.
+/// The panel: where it starts and how wide it is. It's over the middle of the file, and only moves over
+/// for buttons beside it.
 pub fn name_box(s: State) -> (f32, f32) {
     let least = EDGE + TOOL_W + 8.0
     let most = right_start(s) - 14.0
     let w = std.f32.max(std.f32.min(std.f32.clamp(s.win_w * 0.36, 200.0, 460.0), most - least), 40.0)
-    (snap(s, std.f32.max(std.f32.min((s.win_w - w) / 2.0, most - w), least)), snap(s, w))
+    let left = side_room(s)
+    (snap(s, std.f32.max(std.f32.min(left + (s.win_w - left - w) / 2.0, most - w), least)), snap(s, w))
 }
 
 priv fn folder_name(dir: str) -> str { if base_name(dir) == "" { dir.clone() } else { base_name(dir) } }
@@ -85,9 +86,9 @@ priv fn name_panel(s: State, mut v: ui.View<Msg>, l: Look) {
     let shown = shorten(name, most)
     let near = if letters_in(shown) + 8 > most { "" } else { shorten(inside, most - letters_in(shown) - 3) }
     v.row("mid", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets { left: x } }) { mut v =>
-        v.stack("panel", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 30.0 }, style: v.style(ui.Style { bg: .Some(l.pop), radius: 8.0, border: .Some(l.line), border_w: 1.0, shadow_blur: 4.0, shadow_dy: 1.0, shadow_alpha: 0.06, clip_children: true }) }) { mut v =>
+        v.stack("panel", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 30.0 }, style: v.style(ui.Style { bg: .Some(l.pop), radius: 8.0, border: .Some(l.line), border_w: 1.0, clip_children: true }) }) { mut v =>
             let tip = "Search (Ctrl+O)"
-            act_on(mut v, "open", .None, if name == "" { "Search" } else { "Search, $name" }, .Plain, false, ui.Box { h: .Fill, align: .Center }, ui.Style { pad: ui.Insets.xy(10.0, 0.0), hover_bg: .Some(l.hover), pressed_bg: .Some(l.active) }, .QuickOpen, true, { move e =>
+            act_on(mut v, "open", .None, if name == "" { "Search" } else { "Search, $name" }, .Plain, false, ui.Box { h: .Fill, align: .Center }, ui.Style { pad: ui.Insets.xy(10.0, 0.0), hover_bg: .Some(l.soft), pressed_bg: .Some(l.active) }, .QuickOpen, true, { move e =>
                 match e.kind {
                     .Move => if l.tip_x == e.rect.x && l.tip_y == e.rect.y { .Pass } else { .Send(.Tip { text: tip.clone(), x: e.rect.x, y: e.rect.y, w: e.rect.w, h: e.rect.h }) }
                     .Leave => .Send(.TipOff)
@@ -95,7 +96,7 @@ priv fn name_panel(s: State, mut v: ui.View<Msg>, l: Look) {
                 }
             }) { mut v => faint(mut v, "i", 14.0, "search", l) }
             v.row("names", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                if name == "" { v.text("n", "Search files and folders", text_of_size(mut v, 13.0, l.muted)); return }
+                if name == "" { v.text("n", "Find a file", text_of_size(mut v, 13.0, l.muted)); return }
                 if near != "" {
                     act(mut v, "in", .None, "Go to $inside", .Plain, false, ui.Box { w: .Hug, h: .Fixed { pt: 22.0 }, align: .Center }, ui.Style { radius: 5.0, pad: ui.Insets.xy(6.0, 0.0), hover_bg: .Some(l.active), clip_children: true }, .BrowseUp) { mut v => v.text("n", near, text_of_size(mut v, 13.0, l.muted)) }
                     v.row("sep", ui.Box { w: .Fixed { pt: 12.0 } }) { mut v => v.text("t", "›", text_of_size(mut v, 13.0, l.muted)) }
@@ -116,8 +117,8 @@ pub fn frame_buttons(s: State, mut v: ui.View<Msg>, l: Look) {
             let hot = s.frame.hot == mine
             let held = hot && s.frame.held == mine
             let bg: Option<ui.Color> = if !hot { .None } else if i == 2 { .Some(ui.Color.from_rgb(if held { 0xb3271a } else { 0xc42b1c }, 1.0)) } else { .Some(if held { l.active } else { l.hover }) }
-            let art = if i == 0 { "minimize" } else if i == 1 { if s.frame.maximized { "restore" } else { "maximize" } } else if hot { "shut" } else { "close" }
-            v.row_ix(i, ui.Box { w: .Fixed { pt: FRAME_W / 3.0 }, h: .Fixed { pt: bar_h(s) }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: bg }) }) { mut v => icon(mut v, "i", 15.0, l.art, .Tools, tool_at(art)) }
+            let art = if i == 0 { "minimize" } else if i == 1 { if s.frame.maximized { "restore" } else { "maximize" } } else if hot { "shut" } else { "leave" }
+            v.row_ix(i, ui.Box { w: .Fixed { pt: FRAME_W / 3.0 }, h: .Fixed { pt: bar_h(s) }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: bg }) }) { mut v => icon(mut v, "i", 16.0, l.art, .Tools, tool_at(art)) }
         }
     }
 }

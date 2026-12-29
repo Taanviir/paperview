@@ -128,6 +128,20 @@ fn home_dir() -> str needs { winshell.Host } {
     got ?? ""
 }
 
+/// The folders right in the one that's shown, or in the listed one when it has none.
+pub fn folders_here(mut p: Panel, s: State) needs { std.sys.Fs } {
+    p.stale = false
+    p.by_path = false
+    p.rows.clear()
+    let shown = match s.folder { .Some(f) => f.dir.clone(), .None => dir_name(s.path) }
+    for dir in [shown, s.tree.root.clone()] {
+        if dir == "" { continue }
+        let got: Option<Vec<Row>> = try read_dir(dir, 0, s.tree.rules, false)
+        if got is .Some(rows) { for r in rows { if r.is_dir && p.rows.len() < 12 { p.rows.push(PanelRow { path: r.path.clone(), name: r.name.clone() }) } } }
+        if p.rows.len() > 0 { return }
+    }
+}
+
 /// Works out the rows for what's typed.
 pub fn fill_panel(mut p: Panel, s: State, known: Known) needs { std.sys.Fs, winshell.Host } {
     p.stale = false

@@ -344,7 +344,7 @@ pub fn Desk.edit_picture(mut d: Desk, mut s: State) -> Option<paint.Bitmap> need
     let zoom = shown_zoom(s)
     let unit = (zoom * 4.0 / 3.0).to_f64()
     let w = viewer_w(s)
-    let h = viewer_h(s)
+    let h = viewer_h(s) - STATUS_H
     let .Some(t) = std.mem.take(mut s.edit) else { return .None }
     let cols = std.f64.max((w.to_f64() / unit - t.gutter()) / CELL - 2.0, 10.0).to_u64()
     t.wide = w.to_f64() / unit
@@ -400,9 +400,9 @@ pub fn Desk.preview(mut d: Desk, path: str) -> Option<image.Image> needs { std.s
             if s.doc.pages.len() > 0 {
                 own.ready(mut s, 0)
                 // Text can be one long page: its start says enough.
-                let p = page.Page { h: std.f64.min(s.doc.pages[0].h, s.doc.pages[0].w * 1.3), ..s.doc.pages[0].clone() }
-                let (w, _) = thumb_size(p.w * 10.0, p.h * 10.0)
-                let drawn: Option<paint.Bitmap> = try paint.render(p, s.doc, mut own.faces, w.to_f64() / p.w, 0, .None)
+                let p = page.Page { h: std.f64.min(s.doc.pages[0].h, s.doc.pages[0].w * ((THUMB_H - LEAF_TOP) / LEAF_W).to_f64()), ..s.doc.pages[0].clone() }
+                let w = LEAF_W.to_f64() * 2.0
+                let drawn: Option<paint.Bitmap> = try paint.render(p, s.doc, mut own.faces, w / p.w, 0, .None)
                 if drawn is .Some(x) { out = .Some(image.Image { w: x.w, h: x.h, pixels: x.rgba.clone() }) }
             }
             if d.library.is_empty() { d.library = own.library.clone() }
@@ -696,11 +696,13 @@ priv fn Desk.typed_fonts(mut d: Desk) needs { std.sys.Fs } {
 
 priv const COMMON_FONTS: [str; 14] = ["Segoe UI", "Arial", "Calibri", "Cambria", "Courier New", "Georgia", "Times New Roman", "Verdana", "Liberation Sans", "Liberation Serif", "Liberation Mono", "DejaVu Sans", "Noto Sans", "Noto Serif"]
 
-/// The usual fonts this computer has.
+/// The fonts this computer has, the usual ones first with nothing after them.
 pub fn Desk.families(mut d: Desk) -> Vec<str> needs { std.sys.Fs } {
     d.list_fonts()
     let out: Vec<str> = []
     for name in COMMON_FONTS { if d.library.has(name) { out.push(name.clone()) } }
+    out.push("")
+    for f in d.library.families() { if !out.contains(f) { out.push(f.clone()) } }
     out
 }
 
