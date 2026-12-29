@@ -112,6 +112,7 @@ priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, 
         }
         if row_of(s.tree, path) is .Some(i) { show_row(mut s, i) }
     } catch { std.sys.IoError { kind, .. } => { let say = "Couldn't open ${base_name(path)}: ${kind}."; if s.path == "" && s.folder.is_none() { s.note = say } else { s.toast = say }; return } }
+    if !gone { if led_to(path) is .Some(to) { s.todo.push(.OpenPath { path: to, how: how.clone() }); return } }
     free_cards(mut s)
     s.folder = .None
     s.sheet = .None
@@ -394,7 +395,12 @@ priv fn ask_player(mut s: State, ask: Ask) needs { media.Player } {
             .To { seconds } => media.Player.seek(p.handle, seconds)?
             .Faster => { p.rate = step_rate(p.rate, true); media.Player.set_rate(p.handle, p.rate)? }
             .Slower => { p.rate = step_rate(p.rate, false); media.Player.set_rate(p.handle, p.rate)? }
-            .Mute => { p.muted = !p.muted; s.muted = p.muted; media.Player.set_muted(p.handle, p.muted)? }
+            .Mute => {
+                let quiet = p.muted || s.volume <= 0.0
+                p.muted = !quiet; s.muted = p.muted
+                if s.volume <= 0.0 { s.volume = 0.5; media.Player.set_volume(p.handle, 0.5)? }
+                media.Player.set_muted(p.handle, p.muted)?
+            }
             .Volume { to } => { p.muted = false; s.muted = false; s.volume = to; media.Player.set_muted(p.handle, false)?; media.Player.set_volume(p.handle, to)? }
             .Pause => { if p.now.playing { media.Player.pause(p.handle)? } }
         }
@@ -1666,7 +1672,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     s.toast = if wrong == "" { "Restored. The version it replaced is kept too." } else { wrong.clone() }
                     if wrong == "" && path == s.path { end_compare(mut s); s.todo.push(.Reload) }
                 }
-                .NoFolder => { s.history = false; s.toast = "File history couldn't be switched on: its folder can't be written to." }
+                .NoFolder => { s.history = false; s.toast = "File history couldn't be switched on: its folder can't be used just now." }
             }
         }
         if std.mem.take(mut crew.unpacked) is .Some(u) {

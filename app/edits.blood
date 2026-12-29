@@ -183,7 +183,23 @@ pub fn watch_edit(mut s: State) needs { std.sys.Env, std.sys.Fs } {
 pub fn start_clash(mut d: Edit, disk: [u8]) {
     d.conflict = true
     d.met = hash_of(disk)
-    if read_text(disk) is .Some(t) { d.theirs = t.0.split("\n"); d.find_clashes() }
+    if read_text(disk) is .Some(t) { end_like(mut d, t.1); d.theirs = t.0.split("\n"); d.find_clashes() }
+}
+
+/// Another program can change how the lines end too. The text here follows, each line with the ending it had.
+priv fn end_like(mut d: Edit, f: Format) {
+    let was = d.e.format.ending
+    d.e.format = f
+    if (was == .Mixed) == (f.ending == .Mixed) { return }
+    let text = d.e.text()
+    let now = if f.ending != .Mixed { text.replace("\r", "") } else if was == .Crlf { text.replace("\n", "\r\n") } else { text.clone() }
+    if now == text { return }
+    let at = d.e.caret
+    d.e.put(Pos {}, false)
+    d.e.go(.Bottom, true)
+    d.e.replace(now, false)
+    let line = std.num.min(at.line, d.e.lines.len() - 1)
+    d.e.put(Pos { line: line, at: std.num.min(at.at, d.e.lines[line].len()) }, false)
 }
 
 /// Settles the place being looked at, or all of them. With none left, saving is safe again.

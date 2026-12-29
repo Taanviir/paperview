@@ -268,3 +268,30 @@ test "what's said about a failed save tells a full disk and a half-written file 
     assert save_trouble(std.sys.io(.Other { code: 28 }, "/d/.0a1b2c3d.paperview"), "a.txt").contains("in .0a1b2c3d.paperview")
     assert save_trouble(std.sys.io(.Denied, "/d/a.txt"), "a.txt").contains("read-only")
 }
+
+test "line endings that change on the disk are kept, each line's own" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?) } {
+        std.sys.write_text("/n.txt", "one\r\ntwo\r\n")?
+        let s = editing("/n.txt")
+        // Nothing unsaved: the new text is taken over with its endings.
+        std.sys.write_text("/n.txt", "one\r\ntwo\r\nfour\n")?
+        watch_edit(mut s)
+        put_in(mut s, "X")
+        assert save_edit(mut s, false)
+        assert std.sys.Fs.read_text("/n.txt")? == "Xone\r\ntwo\r\nfour\n"
+        // Unsaved text kept over a file whose lines all end the same way by now.
+        put_in(mut s, "Y")
+        std.sys.write_text("/n.txt", "one\r\ntwo\r\n")?
+        watch_edit(mut s)
+        settle_edit(mut s, true, true)
+        assert save_edit(mut s, false)
+        assert std.sys.Fs.read_text("/n.txt")? == "XYone\r\ntwo\r\nfour\r\n"
+        // And the other way.
+        put_in(mut s, "Z")
+        std.sys.write_text("/n.txt", "one\ntwo\r\n")?
+        watch_edit(mut s)
+        settle_edit(mut s, true, true)
+        assert save_edit(mut s, false)
+        assert std.sys.Fs.read_text("/n.txt")? == "XYZone\r\ntwo\r\nfour\r\n"
+    }
+}

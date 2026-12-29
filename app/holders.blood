@@ -103,13 +103,13 @@ priv fn body_of(m: inside.Mail, names: Vec<str>, mut shown: Vec<bool>) -> str {
     order.sort_by({ a, b => m.parts[b].id.len().cmp(m.parts[a].id.len()) })
     for i in order {
         let id = m.parts[i].id
-        if id == "" || !m.parts[i].kind.starts_with("image/") { continue }
+        if id == "" || m.parts[i].in_pieces || !m.parts[i].kind.starts_with("image/") { continue }
         for form in ["cid:$id", "cid:${in_url(id)}"] { if h.contains(form) { h = h.replace(form, "file-$i/${in_url(names[i])}"); shown[i] = true } }
     }
     h
 }
 
-priv const LETTER_STYLE: str = "body{margin:0;background:#fff;color:#1b1b1f;font:15px/1.5 'Segoe UI',sans-serif}header{padding:26px 34px 16px;border-bottom:1px solid #e3e3e8}h1{font-size:22px;line-height:1.3;margin:0 0 10px;overflow-wrap:anywhere}header h1,header p{unicode-bidi:plaintext}header p{margin:2px 0;color:#5c5c65;font-size:13px;overflow-wrap:anywhere}header p.from{color:#1b1b1f}ul{list-style:none;margin:14px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:8px}li a{display:block;padding:7px 12px;border-radius:7px;background:#f0f0f3;color:#1b1b1f;text-decoration:none;font-size:13px}li a:hover{background:#e3e3e8}li small{color:#5c5c65;margin-left:8px;font-size:12px}.frame{contain:layout paint;overflow:auto;padding:22px 34px}@media print{.frame{overflow:visible}}"
+priv const LETTER_STYLE: str = "body{margin:0;background:#fff;color:#1b1b1f;font:15px/1.5 'Segoe UI',sans-serif}header{padding:26px 34px 16px;border-bottom:1px solid #e3e3e8}h1{font-size:22px;line-height:1.3;margin:0 0 10px;overflow-wrap:anywhere}header h1,header p{unicode-bidi:plaintext}header p{margin:2px 0;color:#5c5c65;font-size:13px;overflow-wrap:anywhere}header p.from{color:#1b1b1f}ul{list-style:none;margin:14px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:8px}li a,li span{display:block;padding:7px 12px;border-radius:7px;background:#f0f0f3;color:#1b1b1f;text-decoration:none;font-size:13px}li a:hover{background:#e3e3e8}li small{color:#5c5c65;margin-left:8px;font-size:12px}.frame{contain:layout paint;overflow:auto;padding:22px 34px}@media print{.frame{overflow:visible}}"
 
 /// The browser goes by a picture's name, which some programs leave out.
 priv fn part_name(p: inside.Part) -> str {
@@ -132,7 +132,7 @@ pub fn letter_of(m: inside.Mail) -> Letter {
     if m.cc != "" { head.push("<p>Cc ${no_html(m.cc)}</p>") }
     if m.date.is_some() { head.push(WHEN) }
     let list = ""
-    for i in 0..m.parts.len() { if !shown[i] { list.push("<li><a href=\"file-$i/${in_url(names[i])}\">${no_html(names[i])}<small>${size_text(m.parts[i].data.len())}</small></a></li>") } }
+    for i in 0..m.parts.len() { if m.parts[i].in_pieces { list.push("<li><span>${no_html(names[i])}<small>Can't be opened here</small></span></li>") } else if !shown[i] { list.push("<li><a href=\"file-$i/${in_url(names[i])}\">${no_html(names[i])}<small>${size_text(m.parts[i].data.len())}</small></a></li>") } }
     if list != "" { head.push("<ul>$list</ul>") }
     let policy = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'"
     let page = "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"$policy\"><title>${no_html(m.subject)}</title><style>$LETTER_STYLE</style></head><body><header>$head</header><div class=\"frame\"><div><template shadowrootmode=\"open\">$body</template></div></div></body></html>"

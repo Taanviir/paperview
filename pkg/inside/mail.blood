@@ -13,7 +13,7 @@ pub enum Error {
 }
 
 /// A file in an email. `id` is what a picture in the text goes by.
-pub struct Part { pub name: str = "", pub kind: str = "", pub id: str = "", pub data: Vec<u8> = [] }
+pub struct Part { pub name: str = "", pub kind: str = "", pub id: str = "", pub data: Vec<u8> = [], pub in_pieces: bool = false }
 
 pub struct Mail {
     pub subject: str = ""
@@ -369,13 +369,16 @@ pub fn read_msg(move b: Vec<u8>) -> Mail fails { Error } {
     }
     folders.sort_by({ a, b => a.cmp(b) })
     for d in folders {
-        // An email attached as such has no bytes of its own.
-        let .Some(i) = f.find("${d}__substg1.0_37010102") else { continue }
+        // An email attached as such is a folder of its own, in pieces.
+        let at = f.find("${d}__substg1.0_37010102")
+        let within = false
+        if at.is_none() { for x in f.items { if x.path.starts_with("${d}__substg1.0_3701000D/") { within = true } } }
+        if at.is_none() && !within { continue }
         let called = prop(f, d, "3707", page)
         for other in ["3704", "3001"] { if called == "" { called = prop(f, d, other, page) } }
         let id = prop(f, d, "3712", page)
         if id.starts_with("<") && id.ends_with(">") { id = id[1..id.len() - 1].clone() }
-        m.parts.push(Part { name: if called == "" { "Attachment" } else { called }, kind: prop(f, d, "370E", page).lower(), id: id, data: f.read(i) })
+        m.parts.push(Part { name: if called == "" { "Attachment" } else { called }, kind: prop(f, d, "370E", page).lower(), id: id, data: match at { .Some(i) => f.read(i), .None => [] }, in_pieces: within })
     }
     m
 }

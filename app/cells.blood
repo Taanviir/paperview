@@ -4,7 +4,7 @@ namespace paperview
 
 /// Only the rows with this text in a column are left.
 @derive(Eq)
-pub struct Only { pub col: u64, pub text: str, pub head: str }
+pub struct Only { pub col: u64, pub text: str, pub head: str, pub any_case: bool = false }
 
 /// What a cell offers, the first by a double-click.
 @derive(Eq)
@@ -87,7 +87,7 @@ priv fn places_in(s: str) -> u64 {
     n
 }
 
-priv fn amount(n: f64, percent: bool, places: u64) -> str { if percent { "${grouped(n * 100.0, 0, 2)}%" } else { grouped(n, places, 2) } }
+priv fn amount(n: f64, percent: bool, places: u64) -> str { if percent { "${grouped(n * 100.0, 0, 2)}%" } else { grouped(n, std.num.min(places, 2), std.num.max(places, 2)) } }
 
 /// The sum, average and count of the cells picked. Dates only count.
 pub fn totals(t: Table, b: (u64, u64, u64, u64)) -> Vec<(str, bool)> {
@@ -107,18 +107,22 @@ pub fn totals(t: Table, b: (u64, u64, u64, u64)) -> Vec<(str, bool)> {
             sum += v
             count += 1
             percent = percent && c.text.trim().ends_with("%")
-            places = std.num.max(places, std.num.min(places_in(c.text), 2))
+            places = std.num.max(places, std.num.min(places_in(c.text), 9))
         }
     }
     let out: Vec<(str, bool)> = []
     if count > 1 {
         out.push(("Sum ", false)); out.push((amount(sum, percent, places), true))
-        out.push(("   Average ", false)); out.push((amount(sum / count.to_f64(), percent, places), true)); out.push(("   ", false))
+        // Of small numbers it can need a digit more than they have.
+        out.push(("   Average ", false)); out.push((amount(sum / count.to_f64(), percent, if places > 2 { places + 1 } else { places }), true)); out.push(("   ", false))
     }
     out.push(("Count ", false))
     out.push((grouped(filled.to_f64(), 0, 0), true))
     out
 }
+
+/// Capitals make no difference to a formula.
+priv fn Only.keeps(o: Only, text: str) -> bool { text == o.text || o.any_case && text.lower() == o.text.lower() }
 
 /// Works out which rows are left, and where the others then start.
 pub fn Table.leave_only(mut t: Table, only: Vec<Only>) {
@@ -130,7 +134,7 @@ pub fn Table.leave_only(mut t: Table, only: Vec<Only>) {
     let ys: Vec<f64> = [0.0]
     for r in 0..t.all_ys.len() - 1 {
         let gone = false
-        if r >= from { for o in only { if r >= t.sheet.rows || text_in(t.sheet, r, o.col) != o.text { gone = true } } }
+        if r >= from { for o in only { if r >= t.sheet.rows || !o.keeps(text_in(t.sheet, r, o.col)) { gone = true } } }
         t.out.push(gone && r < t.sheet.rows)
         if !gone || r >= t.sheet.rows { at += t.all_ys[r + 1] - t.all_ys[r] }
         ys.push(at)
@@ -330,7 +334,7 @@ priv fn Desk.show_source(mut d: Desk, mut s: State, a: Away) needs { std.sys.Fs 
             // As it's written there.
             for r in (heads_at(t) ?? 0) + 1..t.sheet.rows {
                 let x = text_in(t.sheet, r, at.col0)
-                if x != "" && x.lower() == text.lower() { only.push(Only { col: at.col0, text: x, head: head_of(t, at.col0) }); break }
+                if x != "" && x.lower() == text.lower() { only.push(Only { col: at.col0, text: x, head: head_of(t, at.col0), any_case: true }); break }
             }
         }
     }
