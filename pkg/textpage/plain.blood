@@ -88,7 +88,7 @@ priv fn Plain.split(mut p: Plain, name: str, mut book: layout.Book) needs { layo
         if layout.fixed_rows(book, line, columns) is .Some(n) {
             rows = n
         } else {
-            let one = code_para(p.tab, p.row)
+            let one = p.para(line)
             one.text(line, p.style)
             rows = layout.set(one, p.inner, mut book).lines.len()
         }
@@ -178,7 +178,7 @@ pub fn Plain.line_at(p: Plain, i: u64, y: f64, mut book: layout.Book) -> (u64, f
         let line: view str = p.text[at..end]
         let rows: u64 = 0
         if layout.fixed_rows(book, line, columns) is .Some(n) { rows = n } else {
-            let one = code_para(p.tab, p.row)
+            let one = p.para(line)
             one.text(line, p.style)
             rows = layout.set(one, p.inner, mut book).lines.len()
         }
@@ -222,7 +222,7 @@ pub fn Plain.page(p: Plain, i: u64, mut book: layout.Book) -> page.Page needs { 
     while at < end {
         let part = part_at(p.text, at, p.long)
         let line: view str = p.text[at..part.0]
-        let one = code_para(p.tab, p.row)
+        let one = p.para(line)
         add_code(mut lexer, line, p.style, p.look, mut spans, mut one)
         let l = layout.set(one, p.inner, mut book)
         if p.code {
@@ -247,6 +247,13 @@ pub fn Plain.page(p: Plain, i: u64, mut book: layout.Book) -> page.Page needs { 
         if p.text.byte(at - 1) == '\n' { number += 1 }
     }
     out.ops.append_move(std.mem.take(mut aside.ops))
+    out
+}
+
+/// A line of a text runs the way its own words do. Code always starts at the left.
+priv fn Plain.para(p: Plain, line: str) -> layout.Para {
+    let out = code_para(p.tab, p.row)
+    out.rtl = !p.code && (layout.reads_from_right(line) ?? false)
     out
 }
 

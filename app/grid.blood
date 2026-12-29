@@ -477,10 +477,10 @@ priv fn words(mut p: page.Page, t: Table, k: Inks, cell: sheet.Cell, x: f64, y: 
         .Left | .Fill | .Justify | .Distributed => .Left
         .Center | .CenterAcross => .Center
         .Right => .Right
-        .General => match cell.kind { .Number => .Right, .Bool | .Error => .Center, .Text => .Left }
+        .General => match cell.kind { .Number => .Right, .Bool | .Error => .Center, .Text => if from_right(cell.text) { .Right } else { .Left } }
     } }
     if st.wrap {
-        let para = layout.Para { align: side }
+        let para = layout.Para { align: side, rtl: from_right(cell.text) }
         para.text(cell.text, look)
         let lines = layout.set(para, std.f64.max(w - 2.0 * PAD - indent, 4.0), mut book)
         p.ops.push(.Save)
@@ -493,6 +493,8 @@ priv fn words(mut p: page.Page, t: Table, k: Inks, cell: sheet.Cell, x: f64, y: 
     line_of(mut p, cell.text, look, x + PAD + (if side == .Right { 0.0 } else { indent }), y, w - 2.0 * PAD - indent, h, side, st.down, if bounded { x } else { left }, if bounded { x + w } else { right }, cell.kind == .Number, mut book)
 }
 
+priv fn from_right(text: str) -> bool { layout.reads_from_right(text) ?? false }
+
 priv fn down_at(down: sheet.Down, y: f64, h: f64, text: f64) -> f64 {
     match down {
         .Top | .Justify => y + 0.5
@@ -504,7 +506,7 @@ priv fn down_at(down: sheet.Down, y: f64, h: f64, text: f64) -> f64 {
 /// One line of text, which may run past its cell as far as `left` and `right`. A number that
 /// doesn't fit shows as #####, as in Excel.
 priv fn line_of(mut p: page.Page, text: str, look: layout.Style, x: f64, y: f64, w: f64, h: f64, side: layout.Align, down: sheet.Down, left: f64, right: f64, number: bool, mut book: layout.Book) needs { layout.FontFiles } {
-    let para = layout.Para { align: .Left }
+    let para = layout.Para { align: .Left, rtl: from_right(text) }
     para.text(text.replace("\n", " "), look)
     let lines = layout.set(para, 100000.0, mut book)
     if lines.lines.is_empty() { return }
