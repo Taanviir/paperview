@@ -83,6 +83,8 @@ Added pages bring their links and form fields, but not their PDF's bookmarks. If
 
 Saving never changes the original file. In a Word document or an image, text you add is saved as a picture, so it can't be edited as text afterwards. In a PDF it's real text.
 
+Paperview asks where the copy goes, in the same panel that opens files. Enter saves it beside the original, under the name it proposes. Type to change the name, and pick a folder to save it there, or type a folder's name to find it anywhere. If the name is taken, it proposes one that's free, with **Replace** below it.
+
 **Export PDF** (Ctrl+Shift+S, or **⋯**) saves the pages exactly as you see them, items included. For a PDF, Save is better: Export PDF prints the pages as pictures. Use it only for a PDF that is locked against changes, which Save can't write to.
 
 If you close Paperview or open another file with unsaved items, it asks whether to save them first.

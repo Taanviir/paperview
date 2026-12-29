@@ -11,7 +11,8 @@ const { KINDS, ALL_EXTS, kindOf } = require('../renderer/file-types.js');
 let view = null;
 let win = null;
 let loaded = null;
-let mode = 'open';  // or 'compare': a file to compare the open one with; 'move': a folder to move files to; 'pages': a PDF to add the pages of; 'beside': a file to show beside the open one
+let mode = 'open';  // or 'compare': a file to compare the open one with; 'move': a folder to move files to; 'pages': a PDF to add the pages of; 'beside': a file to show beside the open one; 'save': where to save a copy
+let saving = null;  // what's saved: its extension, and who waits for the answer
 
 // isDoc: whether a file is worth listing. recent: the folders opened before,
 // newest first. pinned: the pinned ones. pick: called with the file or folder picked.
@@ -44,12 +45,32 @@ function setupPicker({ isDoc, recent, pinned, pick }) {
     await Promise.all(entries.map(async (e) => {
       const st = e.isSymbolicLink() ? await fs.stat(path.join(dir, e.name)).catch(() => null) : e;
       if (st?.isDirectory()) { if (!/^\$|^System Volume Information$/.test(e.name)) out.dirs.push(e.name); }
-      else if (st?.isFile() && isDoc(e.name)) out.files.push(e.name);
+      else if (st?.isFile() && (mode === 'save' || isDoc(e.name))) out.files.push(e.name);
     }));
     return out;
   });
+  // sure: whether the user agreed to replace the file there, or to have its folder made.
+  handle('picker-save', async (p, sure) => {
+    if (mode !== 'save' || !saving) return 'Nothing is being saved.';
+    p = path.resolve(p);
+    const wrong = wrongName(path.basename(p));
+    if (wrong) return wrong;
+    if (saving.ext && path.extname(p).toLowerCase() !== saving.ext.toLowerCase()) return `The name has to end in ${saving.ext}.`;
+    const st = await fs.stat(p).catch(() => null);
+    if (st && !st.isFile()) return 'A folder has that name.';
+    if (st && !sure) return 'A file has that name by now.';
+    try {
+      if (sure) await fs.mkdir(path.dirname(p), { recursive: true });
+      else if (!(await fs.stat(path.dirname(p))).isDirectory()) return 'That folder is no longer there.';
+    } catch (e) {
+      return e.code === 'ENOENT' ? 'That folder is no longer there.' : "That folder can't be made.";
+    }
+    settle(p);
+    hidePicker();
+  });
   // Returns what went wrong, if anything.
   handle('picker-pick', async (p) => {
+    if (mode === 'save') return 'Pick a folder to save in.';
     const st = await fs.stat(p).catch(() => null);
     if (!st) return 'That is no longer there.';
     if (mode === 'compare' && !st.isFile()) return 'Pick a file to compare with.';
@@ -68,7 +89,7 @@ function setupPicker({ isDoc, recent, pinned, pick }) {
         ...Object.values(KINDS).map((k) => ({ name: k.label, extensions: k.exts })),
       ],
     });
-    if (r.canceled) return view.webContents.focus();
+    if (r.canceled || mode === 'save') { view.webContents.focus(); return r.filePaths[0]; }
     hidePicker();
     pick(r.filePaths[0], mode);
   });
@@ -90,6 +111,7 @@ function createView(parent) {
   win.on('resize', cover);
   win.on('closed', () => {
     const { webContents } = view;
+    settle(null);
     view = win = null;
     webContents?.close();  // it wouldn't go with the window
   });
@@ -99,17 +121,45 @@ function createView(parent) {
   load();
 }
 
+// Why a file can't be called that, if it can't.
+function wrongName(name) {
+  if (process.platform !== 'win32') return null;
+  if (/[<>:"/\\|?*\x00-\x1f]/.test(name)) return 'A name can\'t have any of < > : " / \\ | ? * in it.';
+  if (/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name)) return 'Windows keeps that name for itself.';
+  return null;
+}
+
+function settle(p) {
+  saving?.done({ canceled: !p, filePath: p });
+  saving = null;
+}
+
+// Asks where to save a copy, as dialog.showSaveDialog does. verb: what the panel says before the name.
+async function askSave({ defaultPath, verb = 'Save as' }) {
+  settle(null);
+  const answer = new Promise((done) => (saving = { done, ext: path.extname(defaultPath) }));
+  await open('save', [defaultPath, 'save', [], 1, '', verb]);
+  return answer;
+}
+
 // start: the folder to show first; in Compare and for adding pages, the open file.
 // typed: what to start with in the box instead.
 async function showPicker(start, how, count, typed) {
-  mode = ['compare', 'move', 'pages', 'beside'].includes(how) ? how : 'open';
+  if (saving) return;
+  how = ['compare', 'move', 'pages', 'beside'].includes(how) ? how : 'open';
   start = typeof start === 'string' ? start : '';
-  const twins = mode === 'compare' ? await sameNameNearby(start) : [];
+  const twins = how === 'compare' ? await sameNameNearby(start) : [];
+  if (saving) return;
+  await open(how, [['compare', 'pages'].includes(how) ? path.dirname(start) : start, how, twins, Number(count) || 1, typeof typed === 'string' ? typed : '']);
+}
+
+async function open(how, shown) {
+  mode = how;
   await loaded;
   win.contentView.addChildView(view);  // over the editor, if that came later
   view.setVisible(true);
   view.webContents.focus();
-  view.webContents.send('picker-show', ['compare', 'pages'].includes(mode) ? path.dirname(start) : start, mode, twins, Number(count) || 1, typeof typed === 'string' ? typed : '');
+  view.webContents.send('picker-show', ...shown);
 }
 
 // Files with the same name in the folders beside this one's, such as before\report.docx
@@ -126,6 +176,7 @@ async function sameNameNearby(file) {
 }
 
 function hidePicker() {
+  settle(null);
   view.setVisible(false);
   win.webContents.focus();
   win.webContents.send('picker-closed');
@@ -165,4 +216,4 @@ async function wslHome(name) {
   return user?.[5] || '/';
 }
 
-module.exports = { setupPicker, createView, showPicker };
+module.exports = { setupPicker, createView, showPicker, askSave };

@@ -59,7 +59,7 @@ const inTurn = (job) => (p, ...args) => {
 
 // reaches: whether a path is inside the places the user opened. dropped: called with a file
 // dropped on the editor.
-function setupEditor({ reaches, dropped }) {
+function setupEditor({ reaches, dropped, askSave }) {
   backups = new Backups(path.join(app.getPath('userData'), 'unsaved'));
   const tell = (...args) => win?.webContents.send(...args);
   const fromPage = (channel, fn) => ipcMain.handle(channel, (e, ...args) => {
@@ -107,7 +107,7 @@ function setupEditor({ reaches, dropped }) {
     });
     if (response === 2) return null;
     if (response === 0) {
-      const { canceled, filePath } = await dialog.showSaveDialog(win, { defaultPath: p });
+      const { canceled, filePath } = await askSave({ defaultPath: p });
       if (canceled) return null;
       try {
         await writeWhole(filePath, (left.format && encode(left.text, left.format)) || left.text);

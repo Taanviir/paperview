@@ -42,7 +42,7 @@ const { inWsl, timesInWsl } = require('./wsl.js');
 const { hasBin, deleteForGood, outermost } = require('./trash.js');
 const { writeWhole } = require('./safe-write.js');
 const { setupUpdates, installed } = require('./updates.js');
-const { setupPicker, createView, showPicker } = require('./picker/main.js');
+const { setupPicker, createView, showPicker, askSave } = require('./picker/main.js');
 const { setupEditor, attachEditor, settleAll, setEditorAside } = require('./editor/main.js');
 require('./voice/main.js');
 require('./typeset.js');
@@ -413,6 +413,7 @@ setupPicker({
   },
 });
 setupEditor({
+  askSave,
   reaches: isTheirs,
   dropped: (p) => {
     grantAny(p);
@@ -588,10 +589,10 @@ ipcMain.handle('open-above', (_e, dir, above) => {
 const chosen = new Chosen();
 
 ipcMain.handle('save-dialog', async (_e, defaultPath, ext) => {
-  const r = await dialog.showSaveDialog(win, {
+  if (typeof defaultPath !== 'string' || typeof ext !== 'string' || !/^[a-z0-9]+$/i.test(ext) || path.extname(defaultPath).toLowerCase() !== `.${ext.toLowerCase()}`) throw new Error('Not a file to save.');
+  const r = await askSave({
     // Beside the file, but not in the folder for those from inside others, which goes.
     defaultPath: isInside(defaultPath) ? path.join(app.getPath('downloads'), path.basename(defaultPath)) : defaultPath,
-    filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
   });
   if (r.canceled) return null;
   chosen.add(r.filePath);
@@ -659,7 +660,7 @@ ipcMain.handle('open-default', async (_e, p) => {
   let to = p;
   if (await leadsInside(p)) {
     // The copy goes when Paperview closes, and what was changed in the app would go with it.
-    const { canceled, filePath } = await dialog.showSaveDialog(win, { title: 'Save a copy to open', buttonLabel: 'Save and open', defaultPath: path.join(app.getPath('downloads'), path.basename(p)) });
+    const { canceled, filePath } = await askSave({ verb: 'Save and open', defaultPath: path.join(app.getPath('downloads'), path.basename(p)) });
     if (canceled) return null;
     await fs.copyFile(p, filePath);
     await fs.chmod(filePath, 0o644);
