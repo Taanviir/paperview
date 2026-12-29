@@ -189,7 +189,9 @@ test "saving through a link changes the file it leads to, and leaves the link" {
         std.sys.Fs.symlink("/d/real.txt", "/d/link.txt")?
         write_in_place("/d/link.txt", std.bytes.of_str("short").view_of())?
         assert std.sys.Fs.read_text("/d/real.txt")? == "short"
-        for e in std.sys.Fs.list("/d")? { if e.name == "link.txt" { assert e.kind is .Symlink } }
+        let left = std.sys.Fs.list("/d")?
+        assert left.len() == 2
+        for e in left { if e.name == "link.txt" { assert e.kind is .Symlink } }
     }
 }
 
@@ -259,4 +261,10 @@ test "a file that's gone isn't called too big to edit" {
         std.sys.write_text("/big.txt", "x".repeat(EDIT_LIMIT + 1))?
         assert editing("/big.txt").toast.contains("2 MB")
     }
+}
+
+test "what's said about a failed save tells a full disk and a half-written file apart" {
+    assert save_trouble(std.sys.io(.Other { code: 112 }, "/d/a.txt"), "a.txt").contains("the disk is full")
+    assert save_trouble(std.sys.io(.Other { code: 28 }, "/d/.0a1b2c3d.paperview"), "a.txt").contains("in .0a1b2c3d.paperview")
+    assert save_trouble(std.sys.io(.Denied, "/d/a.txt"), "a.txt").contains("read-only")
 }
