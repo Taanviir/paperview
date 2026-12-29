@@ -128,7 +128,7 @@ priv fn read_cell_look(r: Reader, t: xml.Token, mut s: Style) {
             s.bottom = all
         } else if std.bytes.eq(n, "border-left") { s.left = web_border(v) } else if std.bytes.eq(n, "border-right") { s.right = web_border(v) }
         else if std.bytes.eq(n, "border-top") { s.top = web_border(v) } else if std.bytes.eq(n, "border-bottom") { s.bottom = web_border(v) }
-        else if std.bytes.eq(n, "vertical-align") { s.down = if std.bytes.eq(v, "top") { .Top } else if std.bytes.eq(v, "middle") { .Middle } else { .Bottom } }
+        else if std.bytes.eq(n, "vertical-align") { s.down = if std.bytes.eq(v, "top") { .Top } else if std.bytes.eq(v, "middle") { .Middle } else { .Bottom }; s.sets_down = !std.bytes.eq(v, "automatic") }
         else if std.bytes.eq(n, "wrap-option") { s.wrap = std.bytes.eq(v, "wrap") }
     }
 }
@@ -179,7 +179,6 @@ priv fn open_ods(move files: zip.Archive) -> Book fails { Error } {
     read_ods_styles(mut b, data)
     let settings = part_or_none(b.files, "settings.xml")
     read_ods_views(mut b, settings)
-    let hidden: Vec<Tab> = []
     let r = reader(data)
     let depth: u64 = 0
     let known = false
@@ -198,14 +197,13 @@ priv fn open_ods(move files: zip.Archive) -> Book fails { Error } {
             tab = Tab { name: attr_text(r, t, "name") ?? "", at: t.start + skip }
         } else if t.kind is .EndTag && depth > 0 {
             depth -= 1
-            if depth > 0 || b.tabs.len() + hidden.len() >= MAX_SHEETS { continue }
+            if depth > 0 || b.tabs.len() >= MAX_SHEETS { continue }
             tab.end = t.end + skip
-            let done = std.mem.replace(mut tab, Tab { name: "" })
-            if shown { b.tabs.push(move done) } else { hidden.push(move done) }
+            tab.hidden = !shown
+            b.tabs.push(std.mem.replace(mut tab, Tab { name: "" }))
         }
     }
     if !known { fail .Malformed }
-    if b.tabs.len() == 0 { b.tabs = hidden }
     b.data = data
     b
 }

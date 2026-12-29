@@ -1,0 +1,43 @@
+namespace sheet
+
+/// One column of a CSV file: what starts its decimals, and what each cell is worth.
+priv fn column(texts: Vec<str>, semicolons: bool = false) -> (str, Vec<Option<f64>>) {
+    let g = Grid {}
+    for i in 0..texts.len() { put_cell(mut g, Cell { row: i.to_u32(), col: 0, text: texts[i].clone(), kind: .Text, style: 0 }, true) }
+    let (commas, unclear) = read_numbers(mut g, semicolons)
+    (if unclear[0] { "unclear" } else if commas[0] { "," } else { "." }, [c.value for c in g.cells])
+}
+
+priv fn worths(all: Vec<f64>) -> Vec<Option<f64>> { [.Some(x) for x in all] }
+
+test "a column says whether a comma or a point starts its decimals" {
+    assert column(["1.234,56", "10,50", "2,5"]) == (",", worths([1234.56, 10.5, 2.5]))
+    assert column(["1,234.56", "10.50", "2.5"]) == (".", worths([1234.56, 10.5, 2.5]))
+    // One number says it for the others in its column.
+    assert column(["1.234", "7", "0,5"]) == (",", worths([1234.0, 7.0, 0.5]))
+    assert column(["1,234", "7", "0.5"]) == (".", worths([1234.0, 7.0, 0.5]))
+    // With nothing to go by, what parts the cells tells where the file is from.
+    assert column(["1.234", "5.678"], true) == (",", worths([1234.0, 5678.0]))
+    assert column(["1.234", "5.678"]) == (".", worths([1.234, 5.678]))
+    assert column(["1,234", "5,678"]) == (".", worths([1234.0, 5678.0]))
+    assert column(["1,5", "1.5"]).0 == "unclear"
+}
+
+test "one column says it for the rest of the file" {
+    let b = open(std.bytes.of_str("1.234\t3,14159\n20\t2,7\n"), "tsv")?
+    let s = b.load(0)?
+    assert s.has_commas(0) && s.cell(0, 0) is .Some(a) && a.value == .Some(1234.0)
+    assert s.has_commas(1) && s.cell(0, 1) is .Some(c) && c.value == .Some(3.14159) && !s.is_unclear(1)
+}
+
+test "money, percent, minus and spaces are read before and after a number" {
+    assert column(["€ 5,00", "-3,2", "(4,5)", "12,5%", "1 234,50 kr", "−1,5 EUR", "-€2,50"]) == (",", worths([5.0, -3.2, -4.5, 0.125, 1234.5, -1.5, -2.5]))
+    assert column(["£5", "$$1,200.50", "1'234.50", "+2.5", "1,23,456.50"]) == (".", worths([5.0, 1200.5, 1234.5, 2.5, 123456.5]))
+    assert column(["-1e3", "2.5E-1"]) == (".", worths([-1000.0, 0.25]))
+}
+
+test "dates, codes and long ids aren't numbers" {
+    let (_, all) = column(["01.02.2024", "1.2.3", "Room 5", "12:30", "555-1234", "A4", "007", "1234567890123456", "-", "%", "3"])
+    for i in 0..10u64 { assert all[i] is .None }
+    assert all[10] == .Some(3.0)
+}

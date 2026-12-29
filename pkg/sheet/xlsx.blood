@@ -18,7 +18,6 @@ priv fn open_xlsx(move files: zip.Archive) -> Book fails { Error } {
         b.styles.push(Style {})
     }
     b.strings_part = rel_target(rels, "/sharedStrings")
-    let hidden: Vec<Tab> = []
     let known = false
     let r = reader(bytes)
     while next_token(mut r) is .Some(t) {
@@ -26,19 +25,17 @@ priv fn open_xlsx(move files: zip.Archive) -> Book fails { Error } {
         if !opens(t) { continue }
         if t.named(buf, "workbook") { known = true }
         else if t.named(buf, "workbookPr") { b.mac_dates = attr_on(r, t, "date1904", false) }
-        else if t.named(buf, "sheet") && b.tabs.len() + hidden.len() < MAX_SHEETS {
+        else if t.named(buf, "sheet") && b.tabs.len() < MAX_SHEETS {
             let id = attr_text(r, t, "id") ?? ""
             for rel in rels {
                 if rel.id == id && rel.kind.ends_with("/worksheet") {
-                    let tab = Tab { name: attr_text(r, t, "name") ?? "", part: rel.target.clone() }
-                    if attr_is(r, t, "state", "hidden") || attr_is(r, t, "state", "veryHidden") { hidden.push(move tab) } else { b.tabs.push(move tab) }
+                    b.tabs.push(Tab { name: attr_text(r, t, "name") ?? "", part: rel.target.clone(), hidden: attr_is(r, t, "state", "hidden") || attr_is(r, t, "state", "veryHidden") })
                     break
                 }
             }
         }
     }
     if !known { fail .Malformed }
-    if b.tabs.len() == 0 { b.tabs = hidden }
     b
 }
 

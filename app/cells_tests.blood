@@ -32,19 +32,19 @@ test "only the rows with a value are left, and come back" {
         let _ = d.say_cells(mut s)
         let .Some(t) = s.table else { assert false; return }
         assert t.offers == [Offer.Only { text: "Paris" }, .Row]
-        let tall = t.h
+        let tall = t.size().1
         d.cells(mut s, .First)?
         let _ = d.say_cells(mut s)
         assert bar_says(s) == "3 of 5 rows"
         let .Some(u) = s.table else { assert false; return }
-        assert u.h < tall && u.only[0].head == "City" && u.ys[3] == u.ys[2]
+        assert u.size().1 < tall && u.only[0].head == "City" && u.ys[3] == u.ys[2]
         // Totals and copying leave out the rows that don't show.
         pick(mut s, (1, 2, 5, 2))
         let _ = d.say_cells(mut s)
         assert bar_says(s).starts_with("Sum 80.50") && d.selected_cells(s) == "10.50\r\n30\r\n40"
         d.cells(mut s, .Drop { index: 0 })?
         let .Some(w) = s.table else { assert false; return }
-        assert w.h == tall && w.only.is_empty()
+        assert w.size().1 == tall && w.only.is_empty()
         // A name that's there once stands for no group.
         pick(mut s, (1, 0, 1, 0))
         let _ = d.say_cells(mut s)
@@ -130,6 +130,53 @@ test "two workbooks show which sheets and cells differ" {
     }
 }
 
+priv fn long_rows(changed: u64) -> str {
+    let out = "Name,Amount\n"
+    for r in 2..6001u64 { out.push("Row $r,${if r == 5500 || r == 5700 { changed } else { r }}\n") }
+    out
+}
+
+test "two long sheets are compared to their last row" {
+    provide { std.sys.MemFs } {
+        let (a, d) = (State {}, Desk {})
+        let (b, e) = (State {}, Desk {})
+        d.open_sheet(mut a, std.bytes.of_str(long_rows(1)), "csv")?
+        e.open_sheet(mut b, std.bytes.of_str(long_rows(7)), "csv")?
+        let h = mark_cells(mut d, mut e)
+        assert h.len() == 2
+        let .Some(last) = h[1].new else { assert false; return }
+        assert last.from.span == 5699 && last.from.at == 1
+        assert sheets_changed(mut d, mut e) == ["Sheet1"]
+    }
+}
+
+test "when every row has changed, only the cells that did are marked" {
+    let (one, two) = ("", "")
+    for r in 0..4000u64 { one.push("Row $r,$r\n"); two.push("Row $r,${r + 1}.5\n") }
+    provide { std.sys.MemFs } {
+        let (a, d) = (State {}, Desk {})
+        let (b, e) = (State {}, Desk {})
+        d.open_sheet(mut a, std.bytes.of_str(one), "csv")?
+        e.open_sheet(mut b, std.bytes.of_str(two), "csv")?
+        assert mark_cells(mut d, mut e).len() == 4000
+        let .Some(t) = d.table else { assert false; return }
+        assert t.differs.len() == 4000 && !t.differs.contains((3000, 0))
+    }
+}
+
+test "a sheet that only one of two workbooks has says so beside it" {
+    provide { std.sys.MemFs } {
+        let (s, d) = sheet_open(PEOPLE)?
+        d.show_no_tab(mut s)
+        let _ = d.table_picture(mut s)
+        let .Some(t) = s.table else { assert false; return }
+        assert !t.has(60.0, 30.0)
+        d.show_tab(mut s, 0)?
+        let .Some(u) = s.table else { assert false; return }
+        assert u.has(60.0, 30.0)
+    }
+}
+
 test "numbers are written as a sheet has them" {
     assert grouped(1234567.5, 2, 2) == "1,234,567.50" && grouped(0.1 + 0.2, 0, 2) == "0.3" && grouped(-1000.0, 0, 2) == "-1,000" && grouped(999.999, 0, 2) == "1,000" && grouped(5.0, 0, 0) == "5"
     assert say_test(">=5") == ("is at least ", "5") && say_test("Open") == ("is ", "Open") && say_test("<>") == ("isn't ", "")
@@ -148,20 +195,39 @@ test "a sheet that can't be read leaves the open one" {
 
 priv fn city_row(n: u64, city: str, more: str) -> str { "<row r=\"$n\" $more><c r=\"A$n\" t=\"str\"><v>id</v></c><c r=\"B$n\" t=\"str\"><v>$city</v></c><c r=\"C$n\"><v>$n</v></c></row>" }
 
-test "what a workbook hides is neither counted nor copied" {
+test "what a workbook hides shows in grey, and isn't added up" {
     provide { std.sys.MemFs } {
-        let s = State { win_w: 900.0, win_h: 500.0 }
+        let s = State { win_w: 900.0, win_h: 500.0, sidebar: false }
         let d = Desk {}
-        let book = book_with("<row r=\"1\"><c r=\"A1\" t=\"str\"><v>Id</v></c><c r=\"B1\" t=\"str\"><v>City</v></c><c r=\"C1\" t=\"str\"><v>Paid</v></c></row>${city_row(2, "Paris", "")}${city_row(3, "Paris", "hidden=\"1\"")}${city_row(4, "Paris", "")}${city_row(5, "Rome", "")}</sheetData><cols><col min=\"1\" max=\"1\" hidden=\"1\"/></cols><sheetData>", "")?
+        let head = "<row r=\"1\"><c r=\"A1\" t=\"str\"><v>Id</v></c><c r=\"B1\" t=\"str\"><v>City</v></c><c r=\"C1\" t=\"str\"><v>Paid</v></c></row>"
+        let book = book_with("$head${city_row(2, "Paris", "")}${city_row(3, "Paris", "hidden=\"1\"")}${city_row(4, "Paris", "")}${city_row(5, "Rome", "")}", "<row r=\"1\"/>")?
         d.open_sheet(mut s, move book, "xlsx")?
-        pick(mut s, (1, 0, 2, 2))
-        assert d.selected_cells(s) == "Paris\t2"
+        let .Some(t) = d.table else { assert false; return }
+        assert t.note == "1 row is hidden in this file, and shown here in grey." && t.ys[3] > t.ys[2]
+        pick(mut s, (1, 2, 4, 2))
+        let _ = d.say_cells(mut s)
+        assert bar_says(s) == "Sum 11   Average 3.67   Count 3" && d.selected_cells(s) == "2\r\n3\r\n4\r\n5"
         pick(mut s, (1, 1, 1, 1))
         let _ = d.say_cells(mut s)
         d.cells(mut s, .First)?
         let _ = d.say_cells(mut s)
-        assert bar_says(s) == "2 of 3 rows"
+        assert bar_says(s) == "3 of 4 rows"
     }
+}
+
+priv fn said_of(csv: str, last: u64) -> str fails { sheet.Error } {
+    let t = open_table(sheet.open(std.bytes.of_str(csv), "csv")?, 0)?
+    let said = ""
+    for (text, _) in totals(t, (0, 0, last, 0)) { said.push(text) }
+    said
+}
+
+test "a total is written as its column is, and says what isn't in it" {
+    assert said_of("1.234,56;a\n10,50;b\n", 1)? == "Sum 1.245,06   Average 622,53   Count 2"
+    assert said_of("1\n2\n£5x\nAda\n", 3)? == "Sum 3   Average 1.5   Count 4   1 not added"
+    assert said_of("1,5;a\n1.5;b\n", 1)? == "Count 2   No sum, as some have a decimal comma and others a point"
+    for yes in ["EUR 1 200", "£5", "1.234,5 kr", "12345"] { assert looks_like_amount(yes) }
+    for no in ["Ada", "12:30", "2024-01-05", "Room number 5", "555-1234"] { assert !looks_like_amount(no) }
 }
 
 test "small numbers keep their digits when they're added up, and money has two" {
@@ -170,5 +236,23 @@ test "small numbers keep their digits when they're added up, and money has two" 
         let said = ""
         for (text, _) in totals(t, (0, 0, 1, 0)) { said.push(text) }
         assert said == want
+    }
+}
+
+test "the open sheet's tab has a line under it, at the end of a bar 38 high" {
+    let row = "<row r=\"1\">${txt("A1", "Name")}</row>"
+    provide { std.sys.MemFs } {
+        let s = State { win_w: 1000.0, win_h: 700.0, sidebar: false, path: "/a.xlsx" }
+        let d = Desk {}
+        d.open_sheet(mut s, book_with(row, row)?, "xlsx")?
+        let w = ui.Scene.open<Msg>(512, 1000.0, 700.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let names = content_id().child("tabs").child("names")
+        let .Some(first) = w.rect_of(names.index(0)) else { assert false; return }
+        let .Some(second) = w.rect_of(names.index(1)) else { assert false; return }
+        let .Some(under) = w.rect_of(names.index(0).child("in").child("under")) else { assert false; return }
+        assert first.x == 8.0 && first.y == 663.0 && first.h == 37.0 && second.x == first.x + first.w
+        assert under.w == first.w && under.h == 2.0 && under.y + under.h == 700.0
     }
 }

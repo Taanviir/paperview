@@ -52,6 +52,8 @@ pub struct Style {
     pub bottom: Option<Border> = .None
     pub across: Across = .General
     pub down: Down = .Bottom
+    /// The file itself says how high in its cell the text is.
+    pub sets_down: bool = false
     pub wrap: bool = false
     /// Steps of about three spaces each.
     pub indent: u32 = 0
@@ -86,6 +88,11 @@ pub struct Sheet {
     /// How far the cells with something to show reach.
     pub rows: u64 = 0
     pub cols: u64 = 0
+    /// The first row and column with something to show.
+    pub first_row: u64 = 0
+    pub first_col: u64 = 0
+    /// The headings of the first table made with "Format as table".
+    pub table_head: Option<u64> = .None
     pub merges: Vec<Merge> = []
     pub frozen_rows: u64 = 0
     pub frozen_cols: u64 = 0
@@ -102,6 +109,9 @@ pub struct Sheet {
     priv codes: Vec<str> = []
     priv written: Vec<Written> = []
     priv rules: Vec<Rule> = []
+    /// Of plain text: the columns with a decimal comma, and those with both that and a point.
+    priv commas: Vec<bool> = []
+    priv unclear: Vec<bool> = []
 }
 
 pub fn Sheet.cell(s: Sheet, row: u64, col: u64) -> Option<view Cell> {
@@ -144,13 +154,19 @@ pub fn Sheet.height_of(s: Sheet, row: u64) -> Option<f64> {
 }
 
 pub fn Sheet.row_hidden(s: Sheet, row: u64) -> bool { row < s.row_info.len() && s.row_info[row].hidden }
+/// Whether a column of a CSV file writes its decimals after a comma.
+pub fn Sheet.has_commas(s: Sheet, col: u64) -> bool { col < s.commas.len() && s.commas[col] }
+
+/// Whether some numbers of a CSV file's column have a decimal comma and others a point, so that they can't be added up.
+pub fn Sheet.is_unclear(s: Sheet, col: u64) -> bool { col < s.unclear.len() && s.unclear[col] }
+
 pub fn Sheet.col_hidden(s: Sheet, col: u64) -> bool { col < s.col_info.len() && s.col_info[col].hidden }
 
 @derive(Copy, Eq)
 priv enum Source { Xlsx, Xls, Ods, Text }
 
 /// Where a sheet is: a part of the zip, or a stretch of `Book.data`.
-priv struct Tab { name: str, part: str = "", at: u64 = 0, end: u64 = 0 }
+priv struct Tab { name: str, part: str = "", at: u64 = 0, end: u64 = 0, hidden: bool = false }
 
 pub struct Book {
     /// Grows as sheets are loaded; an index stays good.
@@ -215,8 +231,14 @@ pub fn Book.is_date(b: Book, style: u32) -> bool {
     false
 }
 
-/// The sheets in order, without hidden ones.
+/// Whether it's plain text, such as a CSV file.
+pub fn Book.is_plain(b: Book) -> bool { b.source == .Text }
+
+/// The sheets in order.
 pub fn Book.names(b: Book) -> Vec<str> { [t.name.clone() for t in b.tabs] }
+
+/// Whether the file keeps sheet `i` of `Book.names` out of sight.
+pub fn Book.hides(b: Book, i: u64) -> bool { i < b.tabs.len() && b.tabs[i].hidden }
 
 /// Reads sheet `i` of `Book.names`.
 pub fn Book.load(mut b: Book, i: u64) -> Sheet fails { Error } {

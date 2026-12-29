@@ -1,0 +1,181 @@
+/// What the numbers of a CSV file are worth. It has only their text, in which 1.234 can be a thousand or a bit
+/// over one: it depends on where the file is from. So each column is looked at as a whole.
+namespace sheet
+
+/// What can stand before or after an amount, besides three capitals such as EUR.
+priv const SIGNS: [str; 18] = ["€", "£", "R$$", "$$", "¥", "₹", "₽", "₺", "₩", "₪", "฿", "%", "kr.", "kr", "zł", "Kč", "Ft", "lei"]
+/// What can part the thousands, besides a point and a comma.
+priv const GAPS: [str; 5] = [" ", "\u{a0}", "\u{202f}", "'", "’"]
+
+@derive(Copy)
+priv struct Around { negative: bool, percent: bool }
+
+/// How long the gap at a place is, or 0.
+priv fn gap_at(t: [u8], at: u64) -> u64 {
+    if at >= t.len() || is_digit(t[at]) { return 0 }
+    for g in GAPS { if word_at(t, at, g) { return g.len() } }
+    0
+}
+
+priv fn gap_before(t: [u8], end: u64) -> u64 {
+    for g in GAPS { if end >= g.len() && word_at(t, end - g.len(), g) { return g.len() } }
+    0
+}
+
+priv fn is_capital(b: u8) -> bool { b >= 'A' && b <= 'Z' }
+
+priv fn sign_at(t: [u8], at: u64) -> u64 {
+    for s in SIGNS { if word_at(t, at, s) { return s.len() } }
+    if at + 3 <= t.len() && is_capital(t[at]) && is_capital(t[at + 1]) && is_capital(t[at + 2]) { 3 } else { 0 }
+}
+
+priv fn sign_before(t: [u8], end: u64) -> u64 {
+    for s in SIGNS { if end >= s.len() && word_at(t, end - s.len(), s) { return s.len() } }
+    if end >= 3 && is_capital(t[end - 1]) && is_capital(t[end - 2]) && is_capital(t[end - 3]) { 3 } else { 0 }
+}
+
+/// Puts the digits, points and commas of a number in `core`. None for other text, codes such as 007 and long ids.
+priv fn parts_of(field: [u8], mut core: std.bytes.Bytes) -> Option<Around> {
+    core.clear()
+    if field.len() > 60 { return .None }
+    let some = false
+    for b in field { if is_digit(b) { some = true; break } }
+    if !some { return .None }
+    let t = std.bytes.trim_ascii(field)
+    let out = Around { negative: false, percent: false }
+    if t.len() > 2 && t[0] == '(' && t[t.len() - 1] == ')' { out.negative = true; t = std.bytes.trim_ascii(t[1..t.len() - 1]) }
+    out.percent = t.len() > 0 && t[t.len() - 1] == '%'
+    for _ in 0..2u64 {
+        let a = sign_at(t, 0)
+        if a > 0 { a += gap_at(t, a) }
+        t = t[a..]
+        let end = t.len() - sign_before(t, t.len())
+        if end < t.len() { end -= gap_before(t, end) }
+        t = std.bytes.trim_ascii(t[..end])
+        if t.len() == 0 { return .None }
+        let less = if t[0] == '-' { 1 } else if word_at(t, 0, "−") { "−".len() } else { 0u64 }
+        if less > 0 { out.negative = true }
+        t = std.bytes.trim_ascii(t[if t[0] == '+' { 1 } else { less }..])
+    }
+    let i: u64 = 0
+    let run: u64 = 0
+    let gaps = false
+    let marked = false
+    while i < t.len() {
+        let b = t[i]
+        if is_digit(b) { core.push_byte(b); run += 1; i += 1; continue }
+        if b == '.' || b == ',' {
+            if gaps && (marked || run != 3) { return .None }
+            core.push_byte(b); marked = true; run = 0; i += 1
+            continue
+        }
+        // 1 234,50 and 1'234.50
+        let g = gap_at(t, i)
+        if g == 0 || marked || run == 0 || run > 3 || gaps && run != 3 { return .None }
+        gaps = true
+        run = 0
+        i += g
+    }
+    if gaps && !marked && run != 3 { return .None }
+    let c = core.view_of()
+    if c.len() == 0 || c.len() > 1 && c[0] == '0' && is_digit(c[1]) || !marked && c.len() > 15 { return .None }
+    if !is_digit(c[c.len() - 1]) { return .None }
+    .Some(out)
+}
+
+/// How a number reads with thousands parted by `group` and decimals after `mark`: how many groups it has, and
+/// whether it has decimals. None if it can't be read so. 1,23,456 is how India writes it.
+priv fn read_as(c: [u8], group: u8, mark: u8) -> Option<(u64, bool)> {
+    let i: u64 = 0
+    while i < c.len() && is_digit(c[i]) { i += 1 }
+    let first = i
+    let groups: u64 = 0
+    let threes = true
+    let twos = true
+    let last: u64 = 0
+    while i < c.len() && c[i] == group {
+        if groups > 0 && last != 2 { twos = false }
+        let from = i + 1
+        i = from
+        while i < c.len() && is_digit(c[i]) { i += 1 }
+        last = i - from
+        groups += 1
+        if last != 3 { threes = false }
+    }
+    if groups > 0 && !(threes && first >= 1 && first <= 3 || groups > 1 && twos && last == 3 && first >= 1 && first <= 2) { return .None }
+    let decimals = i < c.len() && c[i] == mark
+    if decimals {
+        let from = i + 1
+        i = from
+        while i < c.len() && is_digit(c[i]) { i += 1 }
+        if i == from { return .None }
+    }
+    if i < c.len() { .None } else { .Some((groups, decimals)) }
+}
+
+/// Which of the two starts the decimals, if this number alone says so.
+priv fn mark_of(c: [u8]) -> Option<u8> {
+    for pair in [b".,", b",."] {
+        let group = pair[0]
+        let mark = pair[1]
+        if read_as(c, group, mark) is .Some((groups, decimals)) { if groups > 1 || groups == 1 && decimals { return .Some(mark) } }
+    }
+    let at: u64 = 0
+    while at < c.len() && is_digit(c[at]) { at += 1 }
+    if at == c.len() { return .None }
+    for i in at + 1..c.len() { if !is_digit(c[i]) { return .None } }
+    let nothing = true
+    for i in 0..at { if c[i] != '0' { nothing = false } }
+    if c.len() - at - 1 != 3 || at > 3 || nothing { .Some(c[at]) } else { .None }
+}
+
+priv fn value_of(c: [u8], how: Around, mark: u8) -> Option<f64> {
+    let group: u8 = if mark == ',' { '.' } else { ',' }
+    if read_as(c, group, mark) is .None { return .None }
+    let plain = std.bytes.Bytes.new()
+    plain.push_byte('0')
+    for b in c { if b == mark { plain.push_byte('.') } else if b != group { plain.push_byte(b) } }
+    let got: Option<f64> = try std.num.parse_f64_bytes(plain.view_of())
+    let .Some(n) = got else { return .None }
+    .Some((if how.negative { -n } else { n }) / (if how.percent { 100.0 } else { 1.0 }))
+}
+
+/// Such as 1.5e-3.
+priv fn power_of(field: [u8]) -> Option<f64> {
+    let t = std.bytes.trim_ascii(field)
+    if t.len() < 3 || t.len() > 32 || !is_digit(t[t.len() - 1]) { return .None }
+    let power = false
+    for i in 0..t.len() {
+        let c = t[i]
+        if low(c) == 'e' && i > 0 && (is_digit(t[i - 1]) || t[i - 1] == '.') { power = true } else if !(is_digit(c) || c == '.' || c == '-' || c == '+') { return .None }
+    }
+    if power { try std.num.parse_f64_bytes(t) } else { .None }
+}
+
+/// Gives the cells of plain text their numbers. Answers which columns have a decimal comma, and which have both
+/// that and a point, so that nothing can be said of them. Where semicolons part the cells, the comma is for decimals.
+priv fn read_numbers(mut g: Grid, semicolons: bool) -> (Vec<bool>, Vec<bool>) {
+    let said = Vec.filled<u8>(g.cols, 0)
+    let core = std.bytes.Bytes.new()
+    let seen: u8 = 0
+    for c in g.cells {
+        if parts_of(std.bytes.of_str(c.text).view_of(), mut core).is_none() { continue }
+        if mark_of(core.view_of()) is .Some(m) { let k: u8 = if m == ',' { 1 } else { 2 }; said[c.col] = said[c.col] | k; seen = seen | k }
+    }
+    let usual: u8 = if seen == 1 || seen == 2 { seen } else if semicolons { 1 } else { 2 }
+    for i in 0..g.cells.len() {
+        let c = g.cells[i].col.to_u64()
+        let field = std.bytes.of_str(g.cells[i].text)
+        let worth: Option<f64> = .None
+        let unclear = false
+        if parts_of(field.view_of(), mut core) is .Some(how) {
+            unclear = said[c] == 3
+            if !unclear { worth = value_of(core.view_of(), how, if (if said[c] == 0 { usual } else { said[c] }) == 1 { ',' } else { '.' }) }
+        } else { worth = power_of(field.view_of()) }
+        if worth.is_none() && !unclear { continue }
+        g.cells[i].kind = .Number
+        g.cells[i].value = worth
+        g.cells[i].text = g.cells[i].text.trim()
+    }
+    ([(if x == 0 { usual } else { x }) == 1 for x in said], [x == 3 for x in said])
+}

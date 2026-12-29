@@ -193,12 +193,16 @@ priv fn Desk.lay(mut d: Desk, mut s: State, w: f64, h: f64) {
 
 pub fn Desk.open_sheet(mut d: Desk, mut s: State, move bytes: Vec<u8>, ext: str) needs { std.sys.Fs } fails { sheet.Error } {
     let b = sheet.open(move bytes, ext)?
-    let names = b.names()
-    let t = open_table(move b, 0)?
+    let info = TableInfo { names: b.names() }
+    for i in 0..info.names.len() { info.hides.push(b.hides(i)) }
+    while info.active + 1 < info.names.len() && info.hides[info.active] { info.active += 1 }
+    if info.hides[info.active] { info.active = 0 }
     d.list_fonts()
     let book = layout.Book.new(d.library.clone())
-    provide { DiskFonts } { t.fit_numbers(mut book) }
-    s.table = .Some(TableInfo { names: names, w: t.xs[t.xs.len() - 1], h: t.ys[t.ys.len() - 1], xs: t.xs.clone(), ys: t.ys.clone(), first_xs: t.xs.clone(), frozen_rows: t.sheet.frozen_rows, frozen_cols: t.sheet.frozen_cols })
+    let t = provide { DiskFonts } { fitted_table(move b, info.active, mut book)? }
+    t.tell(mut info)
+    info.first_xs = t.xs.clone()
+    s.table = .Some(move info)
     note_cut(mut s, t)
     d.table = .Some(move t)
     d.book_in(move book)
@@ -236,7 +240,7 @@ pub fn Desk.show_tab(mut d: Desk, mut s: State, i: u64) needs { std.sys.Fs } fai
     // One that can't be read leaves the sheet that's open where it is.
     let t = match d.table { .Some(old) => open_table(old.book.clone(), i)?, .None => return }
     if d.book_out() is .Some(book) {
-        provide { DiskFonts } { t.fit_numbers(mut book) }
+        provide { DiskFonts } { t.lay_out(mut book) }
         d.book_in(move book)
     }
     let .Some(info) = std.mem.take(mut s.table) else { return }
@@ -253,13 +257,9 @@ pub fn Desk.show_tab(mut d: Desk, mut s: State, i: u64) needs { std.sys.Fs } fai
     info.row = .None
     info.lit.clear()
     info.said_for = .None
-    info.w = t.xs[t.xs.len() - 1]
-    info.h = t.ys[t.ys.len() - 1]
-    info.xs = t.xs.clone()
-    info.ys = t.ys.clone()
+    t.tell(mut info)
     info.first_xs = t.xs.clone()
-    info.frozen_rows = t.sheet.frozen_rows
-    info.frozen_cols = t.sheet.frozen_cols
+    info.rev = 0
     info.sel = .None
     info.grip = .None
     info.drawn = .None
@@ -269,12 +269,31 @@ pub fn Desk.show_tab(mut d: Desk, mut s: State, i: u64) needs { std.sys.Fs } fai
     d.table = .Some(move t)
 }
 
+/// For a sheet that only the other of two workbooks has.
+pub fn Desk.show_no_tab(mut d: Desk, mut s: State) {
+    if std.mem.take(mut d.table) is .Some(t) {
+        t.gone = true
+        t.note = ""
+        t.xs = [0.0, 0.0]
+        t.ys = [0.0, 0.0]
+        t.pin = Rows {}
+        if std.mem.take(mut s.table) is .Some(info) {
+            t.tell(mut info)
+            info.frozen_cols = 0
+            info.sel = .None
+            info.drawn = .None
+            s.table = .Some(move info)
+        }
+        d.table = .Some(move t)
+    }
+}
+
 /// Opens on the sheet that was shown last, where it was left.
 pub fn Desk.back_to_sheet(mut d: Desk, mut s: State) needs { std.sys.Fs } {
     for p in s.spots.clone() {
         if p.path != s.path { continue }
-        let n = match s.table { .Some(t) => t.names.len(), .None => 0 }
-        if p.tab > 0 && p.tab < n { let _: Option<()> = try d.show_tab(mut s, p.tab) }
+        let (n, now) = match s.table { .Some(t) => (t.names.len(), t.active), .None => (0u64, 0u64) }
+        if p.tab != now && p.tab < n { let _: Option<()> = try d.show_tab(mut s, p.tab) }
         if p.zoom > 0.0 { s.zoom = p.zoom.to_f32() }
         if std.mem.take(mut s.table) is .Some(t) { if t.active == p.tab { t.x = p.across; t.y = p.at }; s.table = .Some(move t) }
         slide(mut s, 0.0, 0.0)
@@ -285,18 +304,36 @@ priv fn note_cut(mut s: State, t: Table) {
     s.short = if t.sheet.cut { "This sheet is too big or damaged to show whole. It stops at row ${t.sheet.rows}." } else { "" }
 }
 
+/// Wraps the text again in a column that has another width. A long sheet waits for that until the mouse lets go.
+priv fn Desk.fit_rows(mut d: Desk, mut s: State) needs { std.sys.Fs } {
+    let .Some(info) = std.mem.take(mut s.table) else { return }
+    let .Some(book) = d.book_out() else { s.table = .Some(move info); return }
+    if std.mem.take(mut d.table) is .Some(t) {
+        if info.xs != t.xs { t.xs = info.xs.clone(); t.stale = true }
+        if t.stale && !t.gone && (t.sheet.rows < 20000 || info.grip is .None) {
+            provide { DiskFonts } { t.set_rows(mut book) }
+            t.stale = false
+            info.ys = t.ys.clone()
+        }
+        d.table = .Some(move t)
+    }
+    d.book_in(move book)
+    s.table = .Some(move info)
+}
+
 /// The sheet as the window shows it now, if that has changed since it was last drawn.
 pub fn Desk.table_picture(mut d: Desk, mut s: State) -> Option<paint.Bitmap> needs { std.sys.Fs } {
+    d.fit_rows(mut s)
     let .Some(info) = s.table else { return .None }
     let unit = (shown_zoom(s) * 4.0 / 3.0).to_f64()
-    let shot = TableShot { x: info.x, y: info.y, w: viewer_w(s), h: table_h(s), sharp: shown_zoom(s) * s.scale, dark: s.dark, active: info.active, sel: info.sel, rev: info.rev, lit: info.lit.len() }
+    let shot = TableShot { x: info.x, y: info.y, w: viewer_w(s), h: table_h(s), sharp: shown_zoom(s) * s.scale, dark: s.dark, active: info.active, sel: info.sel, reading: info.row.is_some(), rev: info.rev, lit: info.lit.len() }
     if info.drawn == .Some(shot) || shot.w < 1.0 || shot.h < 1.0 { return .None }
     let .Some(book) = d.book_out() else { return .None }
     let out: Option<paint.Bitmap> = .None
     if std.mem.take(mut d.table) is .Some(k) {
         k.sel = info.sel
+        k.reading = info.row.is_some()
         k.lit = info.lit.clone()
-        if info.rev > 0 { k.xs = info.xs.clone() }
         d.table = .Some(move k)
     }
     let made: Option<page.Page> = .None
@@ -380,13 +417,17 @@ pub fn Desk.preview(mut d: Desk, path: str, dark: bool) -> Option<image.Image> n
         .Sheet => {
             let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, MAX_CARD_FILE)
             let .Some(b) = bytes else { return .None }
-            let t: Option<Table> = try { open_table(sheet.open(b.clone().into_vec(), ext_of(path))?, 0)? }
-            let .Some(t) = t else { return .None }
+            let read: Option<sheet.Book> = try sheet.open(b.clone().into_vec(), ext_of(path))
+            let .Some(k) = move read else { return .None }
+            let first: u64 = 0
+            while k.hides(first) { first += 1 }
+            if first >= k.names().len() { first = 0 }
             d.for_editing()
             let .Some(book) = d.book_out() else { return .None }
-            let p = provide { DiskFonts } { draw_table(t, 430.0, 280.0, 0.0, 0.0, false, mut book) }
+            let made: Option<page.Page> = provide { DiskFonts } { try { table_card(fitted_table(move k, first, mut book)?, dark, mut book) } }
             d.book_in(move book)
-            let drawn: Option<paint.Bitmap> = try paint.render(p, page.Doc {}, mut d.faces, THUMB_W.to_f64() * 2.0 / 430.0, 0, .None)
+            let .Some(p) = made else { return .None }
+            let drawn: Option<paint.Bitmap> = try paint.render(p, page.Doc {}, mut d.faces, CARD_SHEET_W * 2.0 / p.w, 0, .None)
             match drawn { .Some(x) => .Some(image.Image { w: x.w, h: x.h, pixels: x.rgba.clone() }), .None => .None }
         }
         .Pdf | .Word | .Slides | .Text => {
@@ -521,11 +562,9 @@ pub fn Desk.secret(d: Desk) -> str { d.password.clone() }
 
 /// Shows the sheet as the window had it: which one, and how wide its columns are.
 pub fn Desk.set_sheet(mut d: Desk, mut s: State, active: u64, xs: Vec<f64>) needs { std.sys.Fs } fails { sheet.Error } {
-    if active > 0 { d.show_tab(mut s, active)? }
-    if std.mem.take(mut d.table) is .Some(t) {
-        if xs.len() == t.xs.len() { t.xs = xs.clone() }
-        d.table = .Some(move t)
-    }
+    if match s.table { .Some(t) => t.active != active, .None => false } { d.show_tab(mut s, active)? }
+    if std.mem.take(mut s.table) is .Some(i) { if xs.len() == i.xs.len() { i.xs = xs.clone() }; s.table = .Some(move i) }
+    d.fit_rows(mut s)
 }
 
 /// The page is read again before it's drawn.
@@ -1040,8 +1079,13 @@ pub fn Desk.as_pdf(mut d: Desk, mut s: State, now: i64) -> Vec<u8> needs { std.s
 pub fn Desk.sheet_pages(mut d: Desk) -> page.Doc needs { std.sys.Fs } {
     let doc = page.Doc {}
     let .Some(book) = d.book_out() else { return doc }
-    if d.table is .Some(t) {
+    if std.mem.take(mut d.table) is .Some(t) {
+        // What's picked in the window isn't part of the sheet.
+        let (sel, lit) = (std.mem.take(mut t.sel), std.mem.take(mut t.lit))
         provide { DiskFonts } { for p in paper_pages(t, mut book) { doc.pages.push(p.clone()) } }
+        t.sel = sel
+        t.lit = move lit
+        d.table = .Some(move t)
     }
     d.book_in(move book)
     doc

@@ -1,0 +1,232 @@
+/// How wide a sheet's columns are, and how high its rows: enough for what's in them, whatever the file says of
+/// the rows.
+namespace paperview
+
+/// Most of a sheet's text is this large, in points. Text the file has larger or smaller keeps its share.
+pub const CELL_TEXT: f64 = 9.75
+/// A line of text, for each point of its size.
+pub const CELL_LINE: f64 = 1.35
+/// From a cell's edge to its text, half of the line between two cells counted in.
+pub const PAD: f64 = 4.875
+pub const PAD_Y: f64 = 1.875
+
+/// The widest a column gets for its text, and for one word of text that the file wraps.
+priv const WIDEST: f64 = 240.0
+priv const WIDEST_WORD: f64 = 120.0
+priv const NARROWEST: f64 = 30.0
+/// The file's own width counts up to here. Without one it's `USUAL_W`.
+priv const WIDEST_SET: f64 = 375.0
+priv const USUAL_W: f64 = 60.0
+/// Letters set line by line to count their lines. Past that it's worked out from how wide the text is.
+priv const MOST_SET: u64 = 1500000
+
+/// Which letters a cell is in, by its style, and how wide each of them is for a point of size.
+@derive(std.Default)
+pub struct Ruler {
+    faces: Vec<(str, bool, bool)> = []
+    /// For each style, one past its place in `faces`.
+    of: Vec<u32> = []
+    plain: Vec<Vec<f64>> = []
+    rest: Map<u64, f64> = Map.new<u64, f64>()
+}
+
+priv fn Ruler.face(mut r: Ruler, st: sheet.Style, style: u64) -> u64 {
+    while r.of.len() <= style { r.of.push(0) }
+    if r.of[style] > 0 { return r.of[style].to_u64() - 1 }
+    let want = (st.family.clone(), st.bold, st.italic)
+    let at = r.faces.len()
+    for i in 0..r.faces.len() { if r.faces[i] == want { at = i; break } }
+    if at == r.faces.len() { r.faces.push(want); r.plain.push(Vec.filled<f64>(128, -1.0)) }
+    r.of[style] = at.to_u32() + 1
+    at
+}
+
+priv fn Ruler.letter(r: Ruler, face: u64, c: u32, mut book: layout.Book) -> f64 needs { layout.FontFiles } {
+    let look = layout.Style { family: r.faces[face].0.clone(), size: 100.0, bold: r.faces[face].1, italic: r.faces[face].2 }
+    // A line's end doesn't count the spaces there.
+    let w = if c <= 32 { one_line("n n", look, mut book) - 2.0 * one_line("n", look, mut book) } else { one_line(std.text.from_scalar(c), look, mut book) }
+    w / 100.0
+}
+
+priv fn one_line(text: str, look: layout.Style, mut book: layout.Book) -> f64 needs { layout.FontFiles } {
+    let p = layout.Para {}
+    p.text(text, look)
+    layout.widths(p, mut book).1
+}
+
+/// How wide a text is on one line, for a point of its size.
+priv fn Ruler.wide(mut r: Ruler, face: u64, text: str, mut book: layout.Book) -> f64 needs { layout.FontFiles } {
+    let all = 0.0f64
+    for c in text.chars() {
+        if c < 128 {
+            if r.plain[face][c] < 0.0 { let w = r.letter(face, c, mut book); r.plain[face][c] = w }
+            all += r.plain[face][c]
+        } else {
+            let key = face << 32 | c.to_u64()
+            let known = r.rest.get_cloned(key)
+            if known.is_none() { let w = r.letter(face, c, mut book); known = .Some(w); r.rest.insert(key, w) }
+            all += known ?? 0.0
+        }
+    }
+    all
+}
+
+/// The size a cell's text is drawn at: 13 pixels for what most of the sheet has.
+pub fn Table.size_of(t: Table, st: sheet.Style) -> f64 {
+    if st.size == t.usual { CELL_TEXT } else { std.f64.clamp(CELL_TEXT * st.size / t.usual, 6.75, 22.5) }
+}
+
+fn Table.indent_of(t: Table, st: sheet.Style) -> f64 { st.indent.to_f64() * 6.75 }
+
+/// The merged cells a place is in, as its place among the sheet's.
+pub fn Table.merge_at(t: Table, r: u64, c: u64) -> Option<u64> {
+    if t.joined.len() > 0 { if t.joined.get_view(r) is .Some(all) { for i in all { if holds(t.sheet.merges[i], r, c) { return .Some(i) } } } }
+    for i in t.tall { if holds(t.sheet.merges[i], r, c) { return .Some(i) } }
+    .None
+}
+
+fn holds(m: sheet.Merge, r: u64, c: u64) -> bool { r >= m.row.to_u64() && r < m.row.to_u64() + m.rows.to_u64() && c >= m.col.to_u64() && c < m.col.to_u64() + m.cols.to_u64() }
+
+/// Whether a cell's text goes on over the empty ones beside it, as Excel lets a title.
+fn Table.runs_on(t: Table, r: u64, cells: [sheet.Cell], i: u64) -> bool {
+    let x = cells[i]
+    let c = x.col.to_u64()
+    if c + 1 >= t.sheet.cols || x.kind == .Number || x.kind == .Error || t.book.styles[x.style].wrap || x.text.contains("\n") { return false }
+    if i + 1 < cells.len() && cells[i + 1].col.to_u64() == c + 1 && cells[i + 1].text != "" { return false }
+    t.merge_at(r, c).is_none() && t.merge_at(r, c + 1).is_none()
+}
+
+/// The last column such a text can take: up to the next one with text, or with another colour.
+fn Table.runs_to(t: Table, r: u64, cells: [sheet.Cell], i: u64) -> u64 {
+    let to = cells[i].col.to_u64()
+    let fill = t.book.styles[cells[i].style].fill
+    let k = i + 1
+    while to + 1 < t.sheet.cols {
+        let there = k < cells.len() && cells[k].col.to_u64() == to + 1
+        if there && cells[k].text != "" { break }
+        let style = if there { cells[k].style } else { t.sheet.style_at(r, to + 1) }
+        if t.book.styles[style].fill != fill || t.merge_at(r, to + 1).is_some() { break }
+        to += 1
+        if there { k += 1 }
+    }
+    to
+}
+
+/// What most cells have, of what `key` says of a style.
+priv fn mostly<T: std.Eq + std.Clone>(t: Table, used: Vec<u64>, key: |sheet.Style| -> T) -> Option<T> {
+    let all: Vec<(T, u64)> = []
+    for i in 0..used.len() {
+        if used[i] == 0 { continue }
+        let k = key(t.book.styles[i])
+        let had = false
+        for n in 0..all.len() { if all[n].0 == k { all[n].1 += used[i]; had = true; break } }
+        if !had { all.push((move k, used[i])) }
+    }
+    let best: u64 = 0
+    for n in 0..all.len() { if all[n].1 > all[best].1 { best = n } }
+    if all.is_empty() { .None } else { .Some(all[best].0.clone()) }
+}
+
+/// Makes the columns wide enough for what's in them, and the rows as high as that needs.
+pub fn Table.lay_out(mut t: Table, mut book: layout.Book) needs { layout.FontFiles } {
+    let used = Vec.filled<u64>(t.book.styles.len(), 0)
+    for r in t.sheet.first_row..t.sheet.rows { for c in t.sheet.row(r) { if c.text != "" { used[c.style] += 1 } } }
+    t.usual = mostly(t, used, { s => s.size }) ?? 11.0
+    t.family = mostly(t, used, { s => s.family.clone() }) ?? t.book.styles[0].family.clone()
+    let ruler = Ruler {}
+    let cols = t.sheet.cols
+    let own = Vec.filled<f64>(cols, 0.0)
+    for r in t.sheet.first_row..t.sheet.rows {
+        let cells = t.sheet.row(r)
+        for i in 0..cells.len() {
+            let x = cells[i]
+            let c = x.col.to_u64()
+            if x.text == "" || t.merge_at(r, c).is_some() { continue }
+            let st = t.book.styles[x.style]
+            let size = t.size_of(st)
+            let face = ruler.face(st, x.style.to_u64())
+            let around = 10.5 + t.indent_of(st)
+            let need = if x.kind == .Number || x.kind == .Error { ruler.wide(face, x.text, mut book) * size + around }
+                else if st.wrap {
+                    // It needs no more room than its longest word, or all of it when short.
+                    let most = 0.0f64
+                    if x.text.len() <= 12 { most = ruler.wide(face, x.text, mut book) } else { for w in x.text.replace("\n", " ").split(" ") { most = std.f64.max(most, ruler.wide(face, w, mut book)) } }
+                    std.f64.min(most * size * 1.1 + around, WIDEST_WORD)
+                } else if t.runs_on(r, cells, i) { 0.0 }
+                else {
+                    let most = 0.0f64
+                    if x.text.contains("\n") { for line in x.text.split("\n") { most = std.f64.max(most, ruler.wide(face, line, mut book)) } } else { most = ruler.wide(face, x.text, mut book) }
+                    std.f64.min(most * size + around, WIDEST)
+                }
+            own[c] = std.f64.max(own[c], need)
+        }
+    }
+    let at = 0.0f64
+    t.xs = [0.0]
+    for c in 0..std.num.max(cols, 1) {
+        if c >= t.sheet.first_col && c < cols { at += std.f64.max(std.f64.max(own[c], NARROWEST), if t.sheet.sets_width(c) { std.f64.min(t.sheet.width_of(c), WIDEST_SET) } else { USUAL_W }) }
+        t.xs.push(at)
+    }
+    t.head_w = std.f64.max(NARROWEST, one_line("${t.sheet.rows}", layout.Style { family: t.family.clone(), size: CELL_TEXT }, mut book) + 10.5)
+    t.ruler = move ruler
+    t.set_rows(mut book)
+}
+
+/// How high the rows are at the width the columns have now.
+pub fn Table.set_rows(mut t: Table, mut book: layout.Book) needs { layout.FontFiles } {
+    let ruler = std.mem.take(mut t.ruler)
+    let line = CELL_TEXT * CELL_LINE
+    let highs = Vec.filled<f64>(std.num.max(t.sheet.rows, 1), 0.0)
+    let left = MOST_SET
+    for r in t.sheet.first_row..t.sheet.rows {
+        let high = line
+        let cells = t.sheet.row(r)
+        for i in 0..cells.len() {
+            let x = cells[i]
+            let c = x.col.to_u64()
+            if x.text == "" { continue }
+            let st = t.book.styles[x.style]
+            let size = t.size_of(st)
+            high = std.f64.max(high, size * CELL_LINE)
+            if x.kind == .Number || x.kind == .Error || t.merge_at(r, c).is_some() { continue }
+            let to = if t.runs_on(r, cells, i) { t.runs_to(r, cells, i) } else { c }
+            high = std.f64.max(high, t.lines_of(mut ruler, x, t.xs[to + 1] - t.xs[c], mut left, mut book) * size * CELL_LINE)
+        }
+        highs[r] = high + 2.0 * PAD_Y
+    }
+    for m in t.sheet.merges {
+        let (r, c) = (m.row.to_u64(), m.col.to_u64())
+        if r >= t.sheet.rows || c >= t.sheet.cols { continue }
+        let .Some(x) = t.sheet.cell(r, c) else { continue }
+        if x.text == "" { continue }
+        let end = std.num.min(r + m.rows.to_u64(), t.sheet.rows)
+        let need = t.lines_of(mut ruler, x, span(t.xs, c, m.cols.to_u64()), mut left, mut book) * t.size_of(t.book.styles[x.style]) * CELL_LINE + 2.0 * PAD_Y
+        let has = 0.0f64
+        if end - r < 1000 { for k in r..end { has += highs[k] }; if need > has { highs[end - 1] += need - has } }
+    }
+    let at = 0.0f64
+    t.all_ys = [0.0]
+    for h in highs { at += h; t.all_ys.push(at) }
+    t.ruler = move ruler
+    let only = t.only.clone()
+    t.leave_only(only)
+}
+
+/// How many lines a cell's text takes in a cell this wide.
+priv fn Table.lines_of(t: Table, mut ruler: Ruler, x: sheet.Cell, wide: f64, mut left: u64, mut book: layout.Book) -> f64 needs { layout.FontFiles } {
+    let st = t.book.styles[x.style]
+    let room = std.f64.max(wide - 2.0 * PAD - t.indent_of(st), 4.0)
+    let size = t.size_of(st)
+    let broken = x.text.contains("\n")
+    let all = ruler.wide(ruler.face(st, x.style.to_u64()), x.text, mut book) * size
+    if !broken && all <= room { return 1.0 }
+    if left < x.text.len() {
+        let n = 0.0f64
+        for part in x.text.split("\n") { n += std.f64.max((ruler.wide(ruler.face(st, x.style.to_u64()), part, mut book) * size * 1.08 / room).ceil(), 1.0) }
+        return n
+    }
+    left -= x.text.len()
+    let p = layout.Para {}
+    p.text(x.text, layout.Style { family: st.family.clone(), size: size, bold: st.bold, italic: st.italic })
+    layout.set(p, room, mut book).lines.len().to_f64()
+}

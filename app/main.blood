@@ -656,7 +656,7 @@ priv fn beside_tab(mut s: State, mut desk: Desk, mut second: Desk, i: u64) needs
     let name = match s.table { .Some(t) => t.names[std.num.min(i, t.names.len() - 1)].clone(), .None => "" }
     let _: Option<()> = try desk.show_tab(mut s, i)
     let there: Option<u64> = match o.table { .Some(t) => index_of(t.names, name), .None => .None }
-    if there is .Some(k) { let _: Option<()> = try second.show_tab(mut o, k) }
+    if there is .Some(k) { let _: Option<()> = try second.show_tab(mut o, k) } else { second.show_no_tab(mut o) }
     let mine_old = match s.compare { .Some(c) => c.open_is_old, .None => true }
     let hunks = if there.is_none() { [] } else if mine_old { mark_cells(mut desk, mut second) } else { mark_cells(mut second, mut desk) }
     redraw_cells(mut s)
@@ -925,7 +925,7 @@ priv fn fill_cards(mut s: State, mut r: ui.app.Runner<Win, Msg>, jobs: std.sync.
     let .Some(f) = std.mem.take(mut s.folder) else { return }
     let k = shelf_of(s, f)
     let (first, end) = card_rows(s, f)
-    if f.dark != s.dark { f.dark = s.dark; for i in 0..f.cards.len() { if kind_of(f.cards[i].path) == .Text { f.cards[i].tried = false } } }
+    if f.dark != s.dark { f.dark = s.dark; for i in 0..f.cards.len() { if kind_of(f.cards[i].path) == .Text || kind_of(f.cards[i].path) == .Sheet { f.cards[i].tried = false } } }
     for i in k.cards(first).0..(if end > first { k.cards(end - 1).1 } else { 0 }) {
         if f.cards[i].tried { continue }
         f.cards[i].tried = true
@@ -1043,7 +1043,9 @@ priv fn set_preview(mut c: Card, mut r: ui.app.Runner<Win, Msg>, p: image.Image)
     let id = ui.ImageId.none()
     let _ = r.with_window(.Main, { mut w => id = w.upload_image(p.pixels.view_of(), p.w.to_u64(), p.h.to_u64()) })
     c.image = id
-    let z = if is_paper(c.path) { std.f32.min(LEAF_W / p.w.to_f32(), (THUMB_H - LEAF_TOP) / p.h.to_f32()) } else { std.f32.min(THUMB_W / p.w.to_f32(), THUMB_H / p.h.to_f32()) }
+    let z = if kind_of(c.path) == .Sheet { std.f32.min(std.f32.min(CARD_SHEET_W.to_f32() / p.w.to_f32(), CARD_SHEET_H.to_f32() / p.h.to_f32()), 1.0) }
+        else if is_paper(c.path) { std.f32.min(LEAF_W / p.w.to_f32(), (THUMB_H - LEAF_TOP) / p.h.to_f32()) }
+        else { std.f32.min(THUMB_W / p.w.to_f32(), THUMB_H / p.h.to_f32()) }
     c.w = p.w.to_f32() * z
     c.h = p.h.to_f32() * z
 }
@@ -1682,6 +1684,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
     let r = ui.app.Runner.open<Win, Msg>()
     defer r.close()
     for (face, spec) in lettering() { r.font(face, spec) }
+    if slanted() is .Some(file) { r.font(SLANTED, file) }
     loop {
         // Looks in on the page and the crew this often. A timer would redraw the window each time.
         r.set_idle_wait_ms(if s.drawing > 0 { 3 } else if s.saving.is_some() { 30 } else if searching(s) { 8 } else if s.waiting > 0 || s.coming.is_some() || s.unpacking != "" || (s.whole && (s.what == .Picture) && s.leaves.len() > 0 && s.leaves[0].px_w.to_f32() < s.leaves[0].w) { 8 } else if s.web.is_some() { 50 } else { 250 })
