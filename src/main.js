@@ -155,7 +155,7 @@ const windowStatePath = () => path.join(app.getPath('userData'), 'window.json');
 const nativeTheme = () => require('electron').nativeTheme;
 const background = () => (nativeTheme().shouldUseDarkColors ? '#1c1c20' : '#e8e8ea');
 
-const frameButtons = () => (nativeTheme().shouldUseDarkColors ? { color: '#25252a', symbolColor: '#e4e4e9', height: 42 } : { color: '#f7f7f8', symbolColor: '#1f1f23', height: 42 });  // --panel and --text
+const frameButtons = () => (nativeTheme().shouldUseDarkColors ? { color: '#141417', symbolColor: '#e4e4e9', height: 42 } : { color: '#f7f7f8', symbolColor: '#1f1f23', height: 42 });  // the bar's, and --text
 
 // Light, dark or as Windows is set. What it's set to here is what the pages see as their
 // colour scheme, so the Open panel, scrollbars and dialogs follow along.
@@ -208,6 +208,23 @@ function savedBounds() {
 const isDoc = (name) => !/^(~\$.*|desktop\.ini|thumbs\.db|\.ds_store)$/i.test(name);
 const MAX_DIRS = 20000;
 
+let reveal = () => {};
+// Out of sight a page isn't drawn, unless a picture of it is asked for. So they are, from when it has something to show
+// until that's drawn.
+let drawing = false;
+// Now and then one never comes.
+const oneFrame = () => Promise.race([win.webContents.capturePage({ x: 0, y: 0, width: 8, height: 8 }).catch(() => new Promise((r) => setTimeout(r, 20))), new Promise((r) => setTimeout(r, 50))]);
+ipcMain.handle('window-ready', async (e, drawn) => {
+  if (e.sender !== win?.webContents || win.isVisible()) return;
+  if (drawn) return void (drawing = false);
+  drawing = true;
+  while (drawing && win && !win.isVisible()) await oneFrame();
+  if (!win) return;
+  await oneFrame();
+  // What's drawn is let go of as soon as nothing asks for it, so the window shows while something does.
+  oneFrame();
+  reveal();
+});
 function createWindow() {
   const saved = savedBounds();
   win = new BrowserWindow({
@@ -227,9 +244,18 @@ function createWindow() {
   // Placed after creation: a first window given x and y gets resized a few pixels as
   // Windows applies display scaling, and would grow every launch.
   if (saved) win.setPosition(saved.x, saved.y);
-  // Shown only once it's in place, or it would open small and then grow. Maximizing shows it.
-  if (saved?.maximized) win.maximize();
-  else win.show();
+  // Shown once there's something on it, or after a second: an empty window that fills later looks broken. One that will be
+  // maximized is as large before that, for the page to be laid out as it stays. Maximizing shows it.
+  if (saved?.maximized) win.setBounds(screen.getDisplayMatching(saved).workArea);
+  const mine = win;
+  win.webContents.setBackgroundThrottling(false);  // out of sight, its timers would wait for up to a second
+  reveal = () => {
+    clearTimeout(late);
+    if (mine !== win || win.isVisible()) return;
+    if (saved?.maximized) { win.setBounds({ x: saved.x, y: saved.y, width: saved.width, height: saved.height }); win.maximize(); } else win.show();
+    win.webContents.setBackgroundThrottling(true);
+  };
+  const late = setTimeout(() => reveal(), 1000);
   win.on('close', () => {
     const maximized = win.isMaximized();
     // getNormalBounds reads a few pixels small under display scaling, so the window

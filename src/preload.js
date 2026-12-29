@@ -5,6 +5,7 @@ const call = (ch) => (...args) => ipcRenderer.invoke(ch, ...args);
 const api = {
   linux: process.platform === 'linux',
   initialFile: call('initial-file'),
+  windowReady: call('window-ready'),
   initialLine: call('initial-line'),
   showPicker: call('show-picker'),
   getTheme: call('get-theme'),

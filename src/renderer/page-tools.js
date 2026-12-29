@@ -183,7 +183,9 @@ function drawPages() {
     el.setAttribute('aria-selected', picked.has(page));
     el.lastChild.textContent = i + 1;
     el.setAttribute('aria-label', `Page ${i + 1}` + (turn ? `, turned ${turn} degrees` : ''));
-    img.style.transform = turn ? `rotate(${turn}deg) scale(${turn % 180 ? thumbScale(img.height, img.width) : 1})` : '';
+    // The short way round, so on from 270 degrees rather than all the way back.
+    el.turn = (el.turn || 0) + ((((turn || 0) - (el.turn || 0)) % 360) + 540) % 360 - 180;
+    img.style.transform = el.turn || img.style.transform ? `rotate(${el.turn}deg) scale(${turn % 180 ? thumbScale(img.height, img.width) : 1})` : '';
   });
   const count = (n) => (n === 1 ? '1 page' : `${n} pages`), extra = order.filter((p) => p >= own).length, gone = own - order.length + extra;
   $('pages-says').textContent = picked.size ? `${count(picked.size)} selected` : count(order.length) + (extra ? `, ${extra} added` : '') + (gone ? `, ${gone} deleted` : '');
@@ -191,6 +193,26 @@ function drawPages() {
   $('pages-undo').disabled = !pageTools.undo.length;
   $('pages-redo').disabled = !pageTools.redo.length;
   updateTools();
+}
+
+// The pages go from where they are now to where they are once this is called, and new ones come in.
+function pagesGlide() {
+  if (calm()) return () => {};
+  const { order, els } = pageTools, port = $('pages-grid').getBoundingClientRect();
+  const seen = (r) => r.bottom > port.top && r.top < port.bottom;
+  const was = new Map(order.map((p) => [p, els[p].getBoundingClientRect()]));
+  return () => {
+    if (els !== pageTools.els) return;
+    const moves = pageTools.order.map((p) => [els[p], was.get(p), els[p].getBoundingClientRect(), pageTools.picked.has(p) ? 1 : 0]).filter(([, a, b]) => seen(b) || (a && seen(a)));
+    for (const [el, a, b, zIndex] of moves) {  // the picked ones over the others
+      el.getAnimations().forEach((m) => m.id === 'glide' && m.cancel());
+      const to = a && seen(a) ? el.getBoundingClientRect() : b, x = a ? a.left - to.left : 0, y = a ? a.top - to.top : 0;
+      if (a && !x && !y) continue;
+      // One from far out of view only shows up: flying through the others, it would say nothing.
+      const from = a && Math.abs(y) < port.height ? { transform: `translate(${x}px, ${y}px)` } : { opacity: 0, transform: 'scale(0.96)' };
+      el.animate([{ ...from, zIndex }, { opacity: 1, transform: 'none', zIndex }], { id: 'glide', duration: 220, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' });
+    }
+  };
 }
 
 function focusPage(i) {
@@ -225,11 +247,13 @@ function keepPages(list) {
 
 // Makes a change to the pages, which Undo takes back whole.
 function changePages(change, focus) {
+  const glide = pagesGlide();
   keepPages(pageTools.undo);
   Object.assign(pageTools, change, { redo: [] });
   if (focus !== undefined) pageTools.from = focus;
   drawPages();
   focusPage(focus ?? pageTools.focus);
+  glide();
 }
 
 function deletePages() {
@@ -263,10 +287,12 @@ const othersBefore = (place) => pageTools.order.slice(0, place).filter((p) => !p
 function stepPages(from, to) {
   const was = from.pop();
   if (!was) return;
+  const glide = pagesGlide();
   keepPages(to);
   Object.assign(pageTools, was, { picked: new Set(was.picked) });
   drawPages();
   focusPage(was.focus);
+  glide();
 }
 const undoPages = () => stepPages(pageTools.undo, pageTools.redo);
 const redoPages = () => stepPages(pageTools.redo, pageTools.undo);
@@ -337,6 +363,7 @@ $('pages-grid').addEventListener('pointermove', (e) => {
   if (!drag.moving) {
     if (Math.hypot(drag.x - drag.startX, drag.y - drag.startY) < 6) return;
     drag.moving = true;
+    for (const el of pageTools.els) for (const m of el.getAnimations()) if (m.id === 'glide') m.finish();  // where they'd go is told from where they are
     if (!pageTools.picked.has(drag.page)) pickPage(drag.page, 'only');
     $('pages-grid').setPointerCapture(drag.id);
     $('pages-grid').classList.add('dragging');

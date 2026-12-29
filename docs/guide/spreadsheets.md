@@ -8,6 +8,7 @@ Click a cell, and the bar at the bottom says what you can do with it. Double-cli
 
 - **Only this value.** Leaves the rows that have the same in that column. Do it again in another column to narrow it further. Each one is a tag in the bar over the sheet: click it, or press Esc, to bring the other rows back.
 - **Where from?** Says in words how a total is worked out, such as "Adds up Price in Bookings where Status is Open", and lights up the cells it reads. **Show them** goes to those on another sheet. A formula that's hard to put in words shows as it is.
+- **With the keyboard.** The arrow keys go from cell to cell, as in Excel. Ctrl with an arrow jumps to the end of the filled cells, Home and End go to either end of the row, Ctrl+Home and Ctrl+End to the first and last cell, and Page Up and Page Down a screen at a time. With Shift, each of them picks the cells on the way. Tab and Enter go right and down. Esc lets go of the cell.
 - **Several cells.** Drag over them, or click one and Shift+click another. The bar gives their sum, average and count. Ctrl+C copies them so that they paste into Excel as cells. Ctrl+A picks them all.
 - **A row like a page.** Click its number and it opens at the side, each value under its column's heading. ↑ and ↓ go to the next row, Esc closes it. Text in it can be selected and copied in part.
 

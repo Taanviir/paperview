@@ -17,11 +17,17 @@ const several = (b) => b.r1 > b.r0 || b.c1 > b.c0;
 
 // ---------- what shows ----------
 
+// The cells merged with this one, as a box.
+function mergedAt(g, r, c) {
+  const m = g.ws.merges.find(({ s, e }) => r >= s.r && r <= e.r && c >= s.c && c <= e.c);
+  return m ? { r0: m.s.r, r1: m.e.r, c0: m.s.c, c1: m.e.c } : { r0: r, r1: r, c0: c, c1: c };
+}
+
 function drawPicks(more = []) {
   const { sheets } = state.view || {}, g = gridNow();
   if (!g) return;
   const box = pickBox(), row = picks.row;
-  sheets.light([...more, ...(box ? [{ ...box, look: several(box) ? 'many' : 'one' }] : []), ...(row === null ? [] : [{ r0: row, r1: row, c0: g.firstCol, c1: g.lastCol, look: 'row' }])]);
+  sheets.light([...more, ...(box ? [several(box) ? { ...box, look: 'many' } : { ...mergedAt(g, box.r0, box.c0), look: 'one' }] : []), ...(row === null ? [] : [{ r0: row, r1: row, c0: g.firstCol, c1: g.lastCol, look: 'row' }])]);
   sayPicked();
 }
 
@@ -155,7 +161,7 @@ function readRow(r) {
     $('row-title').textContent = title || `Row ${g.inFile(r) + 1}`;
     $('row-panel').querySelector('.panel-body').scrollTop = 0;
   }
-  if (on !== was) putSide($('row-panel'), on);
+  if (on !== was) putSide($('row-panel'), on, byKey());
   drawPicks();
   if (on) keepRowInView(r);
 }
@@ -175,6 +181,7 @@ docEl.addEventListener('pointerdown', (e) => {
   const at = e.button === 0 && cellUnder(e);
   if (!at) return;
   if (at.c === null) return readRow(rowOpens(gridNow(), at.r) ? at.r : null);
+  if (!docEl.contains(document.activeElement)) document.activeElement.blur();  // the arrow keys are for the cells now, not the file list
   picks.turn++;
   picks.to = at;
   if (!e.shiftKey || !picks.from) picks.from = at;
@@ -229,6 +236,81 @@ function pickedCells() {
   return { cell: a === b ? a : `${a}:${b}`, sheet: sheets.names[sheets.shown()], text: rows.join('\n') };
 }
 
+// ---------- from cell to cell ----------
+
+// How far a key goes from a cell: the cell it leads to, or null for another key.
+function cellFrom(g, { r, c }, e) {
+  const here = mergedAt(g, r, c), far = e.ctrlKey || e.metaKey, way = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1], Tab: [0, e.shiftKey ? -1 : 1], Enter: [e.shiftKey ? -1 : 1, 0] }[e.key];
+  const inSheet = (y, x) => y >= g.firstRow && y <= g.lastRow && x >= g.firstCol && x <= g.lastCol, filled = (y, x) => inSheet(y, x) && g.textAt(y, x) !== '';
+  if (way) {
+    const [dy, dx] = way;
+    let y = dy > 0 ? here.r1 + 1 : dy < 0 ? here.r0 - 1 : r, x = dx > 0 ? here.c1 + 1 : dx < 0 ? here.c0 - 1 : c;
+    if (!inSheet(y, x)) return { r, c };
+    if (far && e.key.startsWith('Arrow')) {
+      // Along the filled cells to the last of them, or over empty ones to the next that isn't, as in Excel.
+      const along = filled(here.r0, here.c0) && filled(y, x);
+      while (inSheet(y + dy, x + dx) && (along ? filled(y + dy, x + dx) : !filled(y, x))) { y += dy; x += dx; }
+    }
+    return { r: y, c: x };
+  }
+  if (e.key === 'Home') return { r: far ? g.firstRow : r, c: g.firstCol };
+  if (e.key === 'End') {
+    let x = g.lastCol;
+    while (!far && x > g.firstCol && !filled(r, x)) x--;
+    return { r: far ? g.lastRow : r, c: x };
+  }
+  if (!far && (e.key === 'PageDown' || e.key === 'PageUp')) {
+    const port = roomFor(g.lastRow), box = cellRect(g, { r, c }), rows = Math.max(1, Math.floor((port.bottom - port.top) / box.height) - 1);
+    return { r: Math.max(g.firstRow, Math.min(g.lastRow, r + (e.key === 'PageDown' ? rows : -rows))), c };
+  }
+  return null;
+}
+// Where a cell is in the window.
+function cellRect(g, { r, c }) {
+  const m = mergedAt(g, r, c), found = state.view.sheets.boxOf(g.refAt(m.r0, m.c0)), [box] = found.rects;
+  const el = found.page.getBoundingClientRect(), k = el.width / found.page.offsetWidth;
+  return { left: el.left + box.x * k, top: el.top + box.y * k, right: el.left + (box.x + box.w) * k, bottom: el.top + (box.y + box.h) * k, height: box.h * k };
+}
+// The part of the window where a row shows, which the headings and the rows' numbers lie over.
+function roomFor(r) {
+  const port = viewer.getBoundingClientRect(), { page } = state.view.sheets, g = gridNow(), head = page.querySelector('.sheet-head').getBoundingClientRect(), held = page.querySelector('.sheet-rows.pinned');
+  const over = held && r > g.ws.pinned[1] ? held.getBoundingClientRect().height : 0;
+  return { top: port.top + head.height + over, bottom: port.top + viewer.clientHeight, left: port.left + page.querySelector('.sheet-head th').getBoundingClientRect().width, right: port.left + viewer.clientWidth };
+}
+function keepCellInView() {
+  const g = gridNow();
+  if (!g || !picks.to) return;
+  const { r } = picks.to, room = roomFor(r), box = cellRect(g, picks.to);
+  if (r === g.firstRow) viewer.scrollTop = 0;
+  else if (box.top < room.top) viewer.scrollTop -= room.top - box.top;
+  else if (box.bottom > room.bottom) viewer.scrollTop += Math.min(box.bottom - room.bottom, box.top - room.top);
+  if (picks.to.c === g.firstCol) viewer.scrollLeft = 0;
+  else if (box.left < room.left) viewer.scrollLeft -= room.left - box.left;
+  else if (box.right > room.right) viewer.scrollLeft += Math.min(box.right - room.right, box.left - room.left);
+}
+// The first cell in view, which the first press of an arrow key picks.
+function firstInView(g) {
+  const room = roomFor(g.lastRow), at = (viewer.scrollTop || viewer.scrollLeft) && document.elementFromPoint(room.left + 12, room.top + 12);
+  const cell = at && state.view.sheets.page.contains(at) && g.cellOf(at);
+  return cell && cell.c !== null ? cell : { r: g.firstRow, c: g.firstCol };
+}
+function goToCell(g, e) {
+  const arrow = e.key.startsWith('Arrow'), el = document.activeElement;
+  if (e.altKey || !(arrow || picks.to) || el.closest('#sidebar, [role="tablist"], .menu') || (!arrow && el !== document.body && !docEl.contains(el) && el !== viewer)) return false;
+  const to = picks.to ? cellFrom(g, picks.to, e) : firstInView(g);
+  if (!to) return false;
+  picks.turn++;
+  const { r0, c0 } = mergedAt(g, to.r, to.c);
+  if (picks.to && e.shiftKey && !['Tab', 'Enter'].includes(e.key)) picks.to = to;
+  else picks.from = picks.to = { r: r0, c: c0 };
+  drawPicks();
+  keepCellInView();
+  // The rows near it get their real height once they're drawn.
+  const { turn } = picks;
+  requestAnimationFrame(() => requestAnimationFrame(() => { if (turn === picks.turn) keepCellInView(); }));
+  return true;
+}
+
 // Returns true for a key it used.
 function onSheetKey(e) {
   const g = gridNow();
@@ -242,7 +324,7 @@ function onSheetKey(e) {
   } else if (e.key === 'Escape' && !findOpen() && picks.row !== null) readRow(null);
   else if (e.key === 'Escape' && !findOpen() && picks.from) { forgetPicks(); drawPicks(); }
   else if (e.key === 'Escape' && !findOpen() && !panel.shown && state.view.sheets.only().length) narrowTo(state.view.sheets.shown(), state.view.sheets.only().slice(0, -1));
-  else return false;
+  else if (!goToCell(g, e)) return false;
   e.preventDefault();
   return true;
 }

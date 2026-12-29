@@ -90,18 +90,42 @@ new ResizeObserver(() => state.presenting && showWhole(visiblePage())).observe(v
 
 // ---------- turning ----------
 
-async function rotate(delta) {
+// glide: seen turning, for the button.
+async function rotate(delta, glide = false) {
   if (!state.path) return;
   if (!['image', 'pdf'].includes(state.kind)) return toast('Pictures and PDFs can be turned.');
   if (notSaved()) return saveFirst();
-  const at = pages().indexOf(visiblePage());
+  const at = pages().indexOf(visiblePage()), was = glide && !calm() && pages()[at]?.getBoundingClientRect(), look = was && state.kind === 'pdf' && copyOf(pages()[at].querySelector(':scope > canvas[style]'));
   if (!await openPath(state.path, true, (state.rotation + delta + 360) % 360)) return;
   if (state.presenting) return showWhole(pages()[at]);
   fit();
   if (at > 0) goToPage(at + 1);
+  if (was) turnFrom(pages()[at], was, delta, look);
+}
+function copyOf(canvas) {
+  if (!canvas) return null;
+  const copy = Object.assign(document.createElement('canvas'), { width: canvas.width, height: canvas.height });
+  copy.getContext('2d').drawImage(canvas, 0, 0);
+  return copy;
+}
+// The page is where it belongs by now. It's shown from how it was, turning into its place. look: what was on it, for
+// until a PDF's page is drawn again.
+async function turnFrom(el, was, delta, look) {
+  const now = el.getBoundingClientRect(), k = now.width / el.offsetWidth;
+  const x = (was.left + was.width / 2 - now.left - now.width / 2) / k, y = (was.top + was.height / 2 - now.top - now.height / 2) / k;
+  if (look) {
+    look.className = 'turning';
+    Object.assign(look.style, { width: el.offsetHeight + 'px', height: el.offsetWidth + 'px', transform: `translate(-50%, -50%) rotate(${delta}deg)` });
+    el.append(look);
+  }
+  docSize.classList.add('turning');  // its corners reach past the page's own room
+  await el.animate([{ transform: `translate(${x}px, ${y}px) rotate(${-delta}deg) scale(${was.width / now.height})`, zIndex: 1 }, { transform: 'none', zIndex: 1 }], { duration: 220, easing: 'cubic-bezier(0.77, 0, 0.175, 1)' }).finished.catch(() => {});
+  docSize.classList.remove('turning');
+  for (let n = 0; look && n < 60 && !el.querySelector(':scope > canvas[style]:not(.turning)'); n++) await new Promise((r) => setTimeout(r, 16));
+  if (look) look.remove();
 }
 
-$('btn-turn').onclick = $('btn-turn-pdf').onclick = () => rotate(90);
+$('btn-turn').onclick = $('btn-turn-pdf').onclick = () => rotate(90, !byKey());
 
 // ---------- printing ----------
 

@@ -80,6 +80,12 @@ async function afterPress() {
   while (pressing) await new Promise((r) => setTimeout(r, 30));
 }
 
+// Nothing moves for a key: what one opens is there at once. by-key is for the styles, until the pointer is used again.
+const byKey = () => document.body.classList.contains('by-key');
+window.addEventListener('keydown', () => document.body.classList.add('by-key'), true);
+window.addEventListener('pointerdown', () => document.body.classList.remove('by-key'), true);
+const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+
 let toastTimer;
 function toast(msg, ms = 2600) {
   if (editActive()) window.api.editDo('say', msg);  // the editor would cover it
@@ -121,6 +127,16 @@ async function busy(work) {
       $('busy').hidden = true;
     }
   }
+}
+
+// There's something to see, so the window can show once it's drawn. The pages of a PDF come a moment after the file.
+async function windowReady() {
+  window.api.windowReady();
+  const frame = () => new Promise((r) => { requestAnimationFrame(r); setTimeout(r, 50); });
+  await frame();
+  while (state.kind === 'pdf' && !state.view?.broken && !docEl.querySelector('.pv-pdf-page > canvas[style]')) await frame();
+  for (let n = 0; n < 2; n++) await frame();
+  window.api.windowReady(true);
 }
 
 // Asks where to save a copy of the open file. Nothing if the user cancels, or if another file took its

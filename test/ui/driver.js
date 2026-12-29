@@ -48,6 +48,8 @@ dialog.showMessageBox = async (_w, o) => { if (agree) { agree = false; return { 
 dialog.showMessageBoxSync = (_w, o) => { asked.push(o.message); return o.cancelId ?? 0; };
 
 app.on('web-contents-created', (_e, contents) => {
+  // Turned on again once the window shows, it would slow down one that's off the screen, as this is.
+  contents.setBackgroundThrottling = () => {};
   // As in main.js, not the one that only says the rest follows a frame later.
   contents.on('console-message', (e) => { if (e.level === 'error' && !/^ResizeObserver loop/.test(e.message)) errors.push(e.message); });
   contents.on('render-process-gone', (_e2, d) => errors.push('a page crashed: ' + d.reason));
@@ -95,7 +97,7 @@ class Page {
     const at = await this.until(`(() => {
       const el = ${find};
       const r = el?.getBoundingClientRect();
-      if (!r?.width || el.disabled) return null;
+      if (!r?.width || el.disabled || (el.closest('.page-thumb') && document.getAnimations().some((a) => a.id === 'glide'))) return null;  // or it would have moved on by the time of the click
       const x = r.left + r.width / 2, y = r.top + r.height / 2;
       return el.contains(document.elementFromPoint(x, y)) ? { x, y } : null;
     })()`, `${target} to be there to click`);

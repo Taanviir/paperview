@@ -74,8 +74,10 @@ const install = [
   `  WriteRegStr HKCU "\${UNINSTALL_REGISTRY_KEY}" "UninstallString" '"$INSTDIR\\Uninstall ${APP}.exe" /currentuser /S --ask'`,
   "  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'",
   // Windows checks a new program the first time it starts, which can take many seconds. This
-  // way that's while the progress window still shows.
-  '  ${ifNot} ${Silent}',
+  // way that's while the progress window still shows. An update without one doesn't wait for it.
+  '  ${if} ${Silent}',
+  `    Exec '"${EXE}" --warm-up'`,
+  '  ${else}',
   `    nsExec::Exec '"${EXE}" --warm-up'`,
   '    Pop $0',
   '  ${endIf}',

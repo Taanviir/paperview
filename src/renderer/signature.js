@@ -90,7 +90,8 @@ function trimmedPad() {
 async function placeSignature(png) {
   const img = await loadImage(png);
   const w = 180;
-  addStamp({ kind: 'image', png, w, h: Math.round((w * img.height) / img.width) });
+  const { el } = addStamp({ kind: 'image', png, w, h: Math.round((w * img.height) / img.width) });
+  el.animate([{ opacity: 0, scale: calm() ? 1 : 1.04 }, { opacity: 1, scale: 1 }], { duration: 180, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' });  // put down on the page
 }
 
 // Saved signatures, initials and stamps show as pictures above the pad. A click places
