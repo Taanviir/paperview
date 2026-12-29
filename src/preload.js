@@ -152,9 +152,10 @@ if (looking) {
     api[name] = name.startsWith('on') ? () => {} : () => (['about', 'getPins', 'updateState'].includes(name) ? new Promise(() => {}) : Promise.resolve(null));
   }
   Object.assign(api, {
-    readFile: call('look-read'), readAhead: async (p) => ({ data: await ipcRenderer.invoke('look-read', p) }), zipList: call('look-zip'), lookReady: call('look-ready'), lookDrawn: call('look-drawn'), lookHide: call('look-hide'), lookOpen: call('look-open'),
+    readFile: call('look-read'), readAhead: async (p) => ({ data: await ipcRenderer.invoke('look-read', p) }), zipList: call('look-zip'), lookReady: call('look-ready'), lookDrawn: call('look-drawn'), lookHide: call('look-hide'), lookResize: call('look-resize'), lookOpen: call('look-open'),
     lookKey: call('look-key'),
     onLook: (fn) => ipcRenderer.on('look', (_e, p) => fn(p)),
+    onLookLarge: (fn) => ipcRenderer.on('look-large', (_e, on) => fn(on)),
     onLookAgain: (fn) => ipcRenderer.on('look-again', (_e, p) => fn(p)),
   });
 }

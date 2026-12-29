@@ -5,16 +5,19 @@
 import * as XLSX from '../../node_modules/xlsx/xlsx.mjs';
 import { readLook } from './sheet-look.mjs';
 import { calculator, isFault, parse, sheetsIn } from './sheet-formulas.mjs';
+import { numbersIn } from './sheet-numbers.mjs';
 
 // A sheet this big is shown in part: a table of a million cells would freeze the window.
 const MAX_CELLS = 250000;
 const MAX_ROWS = 5000;
+// Up to this many cells, all of a sheet is read to compare it. It takes about a kilobyte for each.
+const MOST_COMPARED = 1.5e6;
 
 let source, ext, book;
 
 async function read(sheets, from = 0) {
   // cellStyles is what makes SheetJS read column widths.
-  const opts = { sheetRows: from + MAX_ROWS + 1, cellDates: true, cellStyles: true, cellHTML: false, cellFormula: true, dense: true, bookFiles: true, sheets };
+  const opts = { sheetRows: from === Infinity ? 0 : from + MAX_ROWS + 1, cellDates: true, cellStyles: true, cellHTML: false, cellFormula: true, dense: true, bookFiles: true, sheets };
   if (typeof source === 'string') return XLSX.read(source, { ...opts, type: 'string', FS: ext === 'tsv' ? '\t' : undefined });
   // Only the old formats need the code pages, which are large.
   if (source[0] !== 0x50) XLSX.set_cptable(await import('../../node_modules/xlsx/dist/cpexcel.full.mjs'));
@@ -144,6 +147,24 @@ async function solve(name, look) {
   }
 }
 
+// For a comparison: a number for each row of the file that stands for its text, also for the rows that don't show.
+// Null if there are too many.
+async function allRows(i) {
+  const name = book.SheetNames[i], some = await load(i), all = some?.['!fullref'] || some?.['!ref'];
+  if (!all) return [];
+  const { s, e } = XLSX.utils.decode_range(all);
+  if ((e.r + 1) * (e.c - s.c + 1) > MOST_COMPARED) return null;
+  const data = (await read(i, Infinity)).Sheets[name]['!data'];
+  return Array.from({ length: e.r + 1 }, (_, r) => {
+    let a = 5381, b = 52711;
+    for (const cell of data[r] || []) {
+      const text = (cell ? (cell.t === 'z' && cell.f ? '=' + cell.f : shownAs(cell)) : '') + '\t';
+      for (let n = 0; n < text.length; n++) { const c = text.charCodeAt(n); a = Math.imul(a, 33) ^ c; b = Math.imul(b, 31) ^ c; }
+    }
+    return (a >>> 0) * 2 ** 21 + ((b >>> 0) & 0x1fffff);
+  });
+}
+
 async function sheet(i) {
   const name = book.SheetNames[i], ws = await load(i);
   if (!ws?.['!ref']) return null;
@@ -169,6 +190,20 @@ async function sheet(i) {
     kinds.push(kind);
     nums.push(num);
   }
+  let commas = [], unclear = [];
+  if (typeof source === 'string') {
+    const at = (r, c) => ws['!data'][s.r + r]?.[s.c + c], isDate = (cell) => cell?.t === 'd' || (cell?.t === 'n' && XLSX.SSF.is_date(cell.z || 'General'));
+    const line = source.slice(0, source.search(/[\r\n]/) >>> 0).replace(/"[^"]*"/g, '');
+    const read = numbersIn(rows, (r, c) => isDate(at(r, c)), line.includes(';'));
+    [commas, unclear] = [read.commas, read.unclear].map((all) => all.map((c) => s.c + c));
+    read.nums.forEach((row, r) => row.forEach((n, c) => {
+      if (n !== null) kinds[r][c] = 'num';
+      else if (/\d[.,]\d/.test(rows[r][c])) nums[r][c] = null;
+      nums[r][c] = n ?? nums[r][c];
+    }));
+  }
+  // Those the file hides, which show here all the same: { rows, cols }, whether each is one.
+  const hidden = { rows: rows.map((_, r) => Boolean(ws['!rows']?.[s.r + r]?.hidden)), cols: rows[0].map((_, c) => Boolean(ws['!cols']?.[s.c + c]?.hidden)) };
   for (const { r, c, formula: written, result } of look?.unsolved || []) {
     if (r < s.r || r > lastRow || c < s.c || c > e.c) continue;
     const failed = result instanceof Error, formula = ws['!data'][r]?.[c]?.f || written, format = look.lookAt(r, c).format || 0;
@@ -196,7 +231,7 @@ async function sheet(i) {
     }
   }
   return {
-    firstRow: s.r, firstCol: s.c, lastRow, rows, kinds, nums, formulas, looks, styles, wraps,
+    firstRow: s.r, firstCol: s.c, lastRow, rows, kinds, nums, formulas, looks, styles, wraps, commas, unclear, hidden,
     font: look?.font || 'Calibri', fonts: look?.fonts || [],
     grid: look?.grid ?? true,
     pinned: headingRows({ firstRow: s.r, firstCol: s.c, rows, kinds }, look),
@@ -219,7 +254,9 @@ self.onmessage = ({ data }) => {
       if ('source' in data) {
         ({ source, ext } = data);
         book = await read(0);
-        postMessage({ id: data.id, value: book.SheetNames });
+        postMessage({ id: data.id, value: { names: book.SheetNames, hidden: book.SheetNames.map((_, i) => Boolean(book.Workbook?.Sheets?.[i]?.Hidden)) } });
+      } else if ('rows' in data) {
+        postMessage({ id: data.id, value: await allRows(data.rows) });
       } else {
         postMessage({ id: data.id, value: await sheet(data.sheet) });
       }

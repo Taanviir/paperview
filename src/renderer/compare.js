@@ -125,6 +125,31 @@ async function sameSheets(mine) {
   const first = [...a.names, ...b.names].find((name) => mine.changed.has(name)) || a.names[a.shown()];
   await Promise.all(mine.books.map((book) => book.show(book.names.indexOf(first))));
   await sheetDrawn();
+  checkRest(mine).catch(console.error);
+}
+
+// A long sheet shows only its start. The rows below that are compared too, and mine.rest says of each such sheet
+// how many rows show and, once it's known, how many differ below them, and which is the first.
+async function checkRest(mine) {
+  const [a, b] = mine.books;
+  mine.rest = new Map();
+  for (const name of a.names.filter((n) => b.names.includes(n))) {
+    const [i, j] = mine.books.map((book) => book.names.indexOf(name)), [x, y] = await Promise.all([a.sheet(i), b.sheet(j)]);
+    if (compare !== mine) return;
+    if (!x?.cut && !y?.cut) continue;
+    const said = { checking: true, shown: Math.min(...[x, y].filter((ws) => ws?.cut).map((ws) => ws.rows.length)) };
+    mine.rest.set(name, said);
+    sayChange();
+    const [p, q] = await Promise.all([a.allRows(i), b.allRows(j)]).catch(() => []);
+    if (compare !== mine) return;
+    said.checking = false;
+    if (!p || !q) { sayChange(); continue; }
+    const { removed, added } = Diff.diff(p, q), below = [removed.filter((r) => r > (x?.lastRow ?? -1)), added.filter((r) => r > (y?.lastRow ?? -1))];
+    Object.assign(said, { differ: Math.max(...below.map((l) => l.length)), first: Math.min(...below.map(([r = Infinity]) => r)) + 1 });
+    if (said.differ) mine.changed.add(name);
+    drawSheetBar();
+    sayChange();
+  }
 }
 
 // Whether a is the older of the two. Folder and file names say it best (before and after,
@@ -208,9 +233,17 @@ function showChange() {
 
 // The changes there are to step through: words of a comparison once they're marked, else rows of a text's changes.
 const changesHere = () => (showing() === 'comparison' ? (compare.marked ? compare.hunks : null) : showing() === 'changes' ? state.view.steps : null);
+// Where those changes are, if it isn't all of the text.
+function whereSaid(changes) {
+  const rest = compare?.rest?.get(compare.books.map((b) => b.names[b.shown()]).find(Boolean));
+  if (!rest || rest.differ === 0) return changes ? '' : ' in the text';
+  const others = rest.differ - 1;
+  return ` in the first ${rest.shown.toLocaleString()} rows.${rest.differ ? ` Row ${rest.first.toLocaleString()}${others ? ` and ${others.toLocaleString()} more` : ''} below ${others ? 'differ' : 'differs'}.` : rest.checking ? ' Checking the rest…' : ' The rest isn\'t compared.'}`;
+}
 function sayChange() {
   const all = changesHere(), at = (compare || state.view)?.index ?? -1;
-  if (all) $('compare-count').textContent = !all.length ? 'No changes in the text' : at >= 0 ? `${at + 1} of ${all.length.toLocaleString()}` : all.length === 1 ? '1 change' : `${all.length.toLocaleString()} changes`;
+  // Empty until it's known, or the last comparison's would show.
+  $('compare-count').textContent = !all ? '' : at >= 0 ? `${at + 1} of ${all.length.toLocaleString()}` : (!all.length ? 'No changes' : all.length === 1 ? '1 change' : `${all.length.toLocaleString()} changes`) + whereSaid(all.length);
   $('compare-prev').disabled = $('compare-next').disabled = !all?.length;
 }
 

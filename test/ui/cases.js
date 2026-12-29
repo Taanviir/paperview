@@ -872,6 +872,27 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
           show(name);
           await look.until(`state.path?.endsWith('${name}') && docEl.querySelector('img')?.naturalWidth > 0`, `the picture in ${name}`);
         }
+        // As large as the screen, also for the next file, until it's made small again.
+        const { screen } = require('electron');
+        const filled = () => { const { width, height } = window().getBounds(), { workArea: all } = screen.getDisplayMatching(window().getBounds()); return Math.abs(width - all.width) < 4 && Math.abs(height - all.height) < 4; };  // Windows rounds, with its text enlarged
+        const fills = async (yes, how) => { for (let i = 0; i < 200 && filled() !== yes; i++) await wait(30); assert.equal(filled(), yes, how); };
+        await look.click('#look-large');
+        await fills(true, 'the button');
+        await look.until("$('look-large').title.startsWith('Make it small')");
+        show('report.docx');
+        await shows('report.docx', 'Quarterly report');
+        await fills(true, 'the next file too');
+        await look.key('F11');
+        await fills(false, 'F11');
+        // The message Windows sends for a double-click on the bar.
+        const twice = () => new Promise((resolve, reject) => require('child_process').execFile('powershell.exe', ['-NoProfile', '-Command',
+          `(Add-Type -PassThru -Name Post -Namespace Test -MemberDefinition '[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);')::PostMessage([IntPtr]${window().getNativeWindowHandle().readBigUInt64LE()}, 0xa3, [IntPtr]2, [IntPtr]0)`],
+        { windowsHide: true }, (e) => (e ? reject(e) : resolve())));
+        await twice();
+        await fills(true, 'a double-click on the bar');
+        await twice();
+        await fills(false, 'and another');
+
         // One key after another: the last one is what shows.
         for (const name of ['paper.pdf', 'book.xlsx', 'report.docx', 'notes.txt']) show(name);
         await shows('notes.txt', 'Second line');
@@ -961,6 +982,42 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       for (const key of ['Ctrl+PageDown', 'Ctrl+PageUp', 'Ctrl+PageDown']) { await main.key(key); await wait(300); assert(await main.js(whole), 'none is cut off'); }
       await main.key('Ctrl+PageUp');  // it opens there again
       await main.until('state.view.sheets.shown() === 0');
+    },
+
+    'a sheet says what it hides, adds up European numbers, and is compared to its last row': async () => {
+      const files = ['long before.xlsx', 'long after.xlsx', 'hidden.xlsx'].map((n) => path.join(docs, n)), euro = path.join(docs, 'euro.csv');
+      for (const f of files) fs.copyFileSync(path.join(docs, '..', path.basename(f)), f);
+      fs.writeFileSync(euro, 'Naam;Bedrag\nAda;1.234,56\nLin;10,50\nSam;2,5\n');
+      const bar = () => main.js("$('sheet-says').textContent"), count = (text) => main.until(`$('compare-count').textContent === ${JSON.stringify(text)}`, text);
+      const pick = (c) => main.js(`(() => { const g = gridNow(); Object.assign(picks, { from: { r: 1, c: ${c} }, to: { r: g.lastRow, c: ${c} } }); drawPicks(); })()`);
+      try {
+        await openAt(euro);
+        await main.until('Boolean(gridNow())');
+        await pick(1);
+        assert.equal(await bar(), 'Sum 1.247,56   Average 415,85   Count 3');
+
+        await openAt(files[2]);
+        await main.until('Boolean(gridNow())');
+        assert.equal(await main.js("docEl.querySelector('.sheet-note').textContent"), '1 row and 1 column are hidden in this file, and shown here in grey.');
+        assert.deepEqual(await main.js("[...document.querySelectorAll('.sheet-rows tr')].filter((t) => t.classList.contains('hid')).map((t) => t.cells[1].textContent)"), ['Lin']);
+        assert.deepEqual(await main.js("[...$('sheet-tabs').children].map((t) => t.title)"), ['Team', 'Old (hidden in this file)']);
+        await pick(2);
+        assert.equal(await bar(), 'Sum 50   Average 25   Count 2', 'as Excel adds it up');
+
+        await openAt(files[0]);
+        await main.js(`compareWith(${JSON.stringify(files[1])})`);
+        await count('No changes in the first 5,000 rows. Row 5,500 and 1 more below differ.');
+        assert.deepEqual(await main.js("[...$('sheet-tabs').children].map((t) => t.classList.contains('changed'))"), [true, false]);
+        await main.js("pickSheet('Short')");
+        await count('No changes in the text');
+        fs.copyFileSync(files[0], files[1]);
+        await main.js('closeCompare()');
+        await main.js(`compareWith(${JSON.stringify(files[1])})`);
+        await count('No changes in the text');
+        await main.js('closeCompare()');
+      } finally {
+        await cleanUp(...files, euro);
+      }
     },
 
     'the row under the mouse is tinted all over, also in a tall cell': async () => {

@@ -79,17 +79,25 @@ function narrowed(ws, wanted) {
   const of = (list) => (list.length ? keep.map((i) => list[i]) : list);
   return {
     ...ws, rows: of(ws.rows), kinds: of(ws.kinds), nums: of(ws.nums), looks: of(ws.looks), wraps: of(ws.wraps),
-    numbers: keep.map((i) => ws.firstRow + i), lastRow: ws.firstRow + keep.length - 1, merges: ws.merges.filter((m) => m.e.r <= ws.pinned[1]),
+    hidden: { ...ws.hidden, rows: of(ws.hidden.rows) }, numbers: keep.map((i) => ws.firstRow + i), lastRow: ws.firstRow + keep.length - 1, merges: ws.merges.filter((m) => m.e.r <= ws.pinned[1]),
   };
+}
+
+// What to say about rows and columns that Excel wouldn't show, of those that hold something.
+function hiddenIn(ws) {
+  const rows = ws.hidden.rows.filter((is, r) => is && ws.rows[r].some(Boolean)).length;
+  const cols = ws.hidden.cols.filter((is, c) => is && ws.rows.some((row) => row[c])).length;
+  const said = [rows && `${rows.toLocaleString()} ${rows === 1 ? 'row' : 'rows'}`, cols && `${cols.toLocaleString()} ${cols === 1 ? 'column' : 'columns'}`].filter(Boolean).join(' and ');
+  return said && `${said} ${rows + cols === 1 ? 'is' : 'are'} hidden in this file, and shown here in grey.`;
 }
 
 async function renderSheet(bytes, host, path) {
   const ext = extOf(path);
-  const reader = sheetReader();
-  let names, first;
+  const reader = sheetReader(), source = { ext, source: ext === 'csv' || ext === 'tsv' ? decodeText(bytes) : bytes };
+  let names, hidden, first;
   try {
-    [names, first] = await Promise.all([
-      reader.ask({ ext, source: ext === 'csv' || ext === 'tsv' ? decodeText(bytes) : bytes }),
+    [{ names, hidden }, first] = await Promise.all([
+      reader.ask(source),
       reader.ask({ sheet: 0 }),
     ]);
   } catch (e) {
@@ -141,10 +149,8 @@ async function renderSheet(bytes, host, path) {
     const { firstRow, firstCol, lastRow, letters, merges, pinned } = ws;
     const lastCol = firstCol + letters.length - 1;
     const inFile = (r) => (ws.numbers ? ws.numbers[r - firstRow] : r);  // which row of the file it is
-    if (ws.cut) {
-      note.hidden = false;
-      note.textContent = `Showing the first ${(whole.lastRow - firstRow + 1).toLocaleString()} rows.`;
-    }
+    note.textContent = [ws.cut && `Showing the first ${(whole.lastRow - firstRow + 1).toLocaleString()} rows.`, hiddenIn(whole)].filter(Boolean).join(' ');
+    note.hidden = !note.textContent;
     const covered = new Set();
     const spans = new Map();
     for (const m of merges) {
@@ -192,6 +198,7 @@ async function renderSheet(bytes, host, path) {
 
     const headRow = document.createElement('tr');
     headRow.append(th(''), ...letters.map(th));
+    ws.hidden.cols.forEach((is, c) => headRow.children[c + 1].classList.toggle('hid', is));
     const setWidth = (n, w) => {
       if (w === auto[n]) resized[i].delete(n);
       else resized[i].set(n, w);
@@ -256,6 +263,7 @@ async function renderSheet(bytes, host, path) {
       const rows = [], mayRun = new Map();
       for (let r = from; r <= to; r++) {
         const tr = document.createElement('tr');
+        if (ws.hidden.rows[r - firstRow]) tr.className = 'hid';
         tr.append(th(inFile(r) + 1));
         for (let c = firstCol; c <= lastCol; c++) {
           if (covered.has(r + ',' + c)) continue;
@@ -264,6 +272,7 @@ async function renderSheet(bytes, host, path) {
           const kind = ws.kinds[r - firstRow][c - firstCol];
           const look = ws.looks[r - firstRow]?.[c - firstCol];
           if (kind || look) td.className = kind + (look ? ' s' + look : '');
+          if (ws.hidden.cols[c - firstCol]) td.classList.add('hid');
           if (lettersIn(text) * 7 * scaleOf(look) > widths[c - firstCol + 1] && runsOn(r, c)) {
             const wide = textWidth([text], ws.font) * scaleOf(look);
             let room = widths[c - firstCol + 1], to = c;
@@ -400,7 +409,13 @@ async function renderSheet(bytes, host, path) {
     },
     texts: () => ready.then(() => blocks.map(textOf)),
     sheets: {
-      names, shown: () => shown, grid: () => grid, page,
+      names, hidden, shown: () => shown, grid: () => grid, page,
+      sheet,
+      // Read anew, as the reader has let go of the file by now.
+      allRows: async (i) => {
+        const again = sheetReader();
+        try { return (await Promise.all([again.ask(source), again.ask({ rows: i })]))[1]; } finally { again.stop(true); }
+      },
       light: (list) => { lit = list; drawLit(); },
       only: () => only[shown] || [],
       narrow: (i, wanted) => { only[i] = wanted; },

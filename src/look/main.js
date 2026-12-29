@@ -17,6 +17,8 @@ const STAYS = 10 * 60 * 1000;
 const dir = () => path.join(app.getPath('userData'), 'quick-look');
 const link = () => path.join(dir(), 'look.json');
 const isOn = () => fs.existsSync(path.join(dir(), 'on'));
+// Whether it fills the screen, which it goes on doing until it's made small again.
+const large = () => path.join(dir(), 'large'), isLarge = () => fs.existsSync(large());
 
 let look = null;      // the window
 let own = null;       // its session, the same for each window
@@ -25,6 +27,7 @@ let helper = null;    // the program's end of the pipe
 let server = null, idle = null;
 let ready = null;     // resolves once the page can take a file
 let given = {};       // what setupLook got
+let drawn = null;     // the room the file on it asks for
 
 // The page may read what it shows and, for a Markdown file's sake, the pictures under its folder.
 const lookAllows = (p) => Boolean(file) && typeof p === 'string' && (p === file || (kindOf(p) === 'image' && within(path.resolve(p), path.dirname(file))));
@@ -42,6 +45,8 @@ function makeWindow() {
   look.webContents.setWindowOpenHandler(({ url }) => { given.openLink(url); return { action: 'deny' }; });
   look.webContents.on('will-frame-navigate', (e) => e.preventDefault());
   look.webContents.on('render-process-gone', () => look?.destroy());  // the next file gets a new one
+  // A double-click on its bar, which Windows has to itself, as the window is moved by it.
+  if (process.platform === 'win32') look.hookWindowMessage(0xa3, resize);
   look.on('closed', () => { look = ready = null; hide(); if (!given.isOpen()) app.quit(); });
   ready = new Promise((resolve) => look.webContents.ipc.handleOnce('look-ready', resolve));
   look.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
@@ -69,11 +74,20 @@ function hide(tell = true) {
 const AROUND = { width: 48, height: 64 + 40 };  // the page's margins, and the bar
 function place({ width, height }) {
   const { workArea: area } = screen.getDisplayNearestPoint(look.isVisible() ? look.getBounds() : screen.getCursorScreenPoint());
+  if (isLarge()) return look.setBounds(area);
   const most = { width: area.width * 0.8 - AROUND.width, height: area.height * 0.86 - AROUND.height };
   const scale = Math.min(1, most.width / width, most.height / height);
   const size = { width: Math.round(Math.max(420, width * scale + AROUND.width)), height: Math.round(Math.max(260, height * scale + AROUND.height)) };
   const { x, y, width: w, height: h } = look.isVisible() ? look.getBounds() : area;
   look.setBounds({ ...size, x: Math.round(Math.min(Math.max(area.x, x + (w - size.width) / 2), area.x + area.width - size.width)), y: Math.round(Math.min(Math.max(area.y, y + (h - size.height) / 2), area.y + area.height - size.height)) });
+}
+
+function resize() {
+  if (!file || !drawn) return;
+  if (isLarge()) fs.rmSync(large(), { force: true });
+  else fs.writeFileSync(large(), '');
+  place(drawn);
+  look.webContents.send('look-large', isLarge());
 }
 
 // Paperview's own window closed. Whether it stays anyway, for the next file.
@@ -167,10 +181,13 @@ function setupLook(options) {
   fromLook('look-zip', (p) => { if (p !== file) throw new Error('Quick look reads only what it shows.'); return given.contents(p); });
   fromLook('look-drawn', (p, size) => {
     if (p !== file) return;
+    drawn = size;
     place(size);
+    look.webContents.send('look-large', isLarge());
     if (!look.isVisible()) look.showInactive();
   });
   fromLook('look-hide', () => hide());
+  fromLook('look-resize', resize);
   fromLook('look-open', () => { const p = file; hide(); if (p) given.open(p); });
   fromLook('look-key', () => {});
   ipcMain.handle('look-state', isOn);

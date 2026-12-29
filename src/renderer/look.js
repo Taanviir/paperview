@@ -20,6 +20,13 @@ if (window.api.looking) {
   setSidebar(false);
   $('look-open').onclick = () => window.api.lookOpen();
   $('look-close').onclick = () => window.api.lookHide();
+  $('look-large').onclick = () => window.api.lookResize();
+  window.api.onLookLarge((on) => {
+    const button = $('look-large');
+    button.innerHTML = icon(on ? 'smaller' : 'larger');
+    button.title = on ? 'Make it small (F11)' : 'Fill the screen (F11)';
+    button.setAttribute('aria-label', on ? 'Make it small' : 'Fill the screen');
+  });
   if (window.api.isBeside) {
     document.body.classList.add('beside');
     const tools = $('tools'), name = $('look-name'), swap = $('look-open'), close = $('look-close');
@@ -53,6 +60,7 @@ if (window.api.looking) {
     if (window.api.isBeside) return;
     if (e.key === ' ' || e.key === 'Escape') window.api.lookHide();
     else if (e.key === 'Enter') window.api.lookOpen();
+    else if (e.key === 'F11') window.api.lookResize();
   }, true);
   window.api.onLook(quickLook);
   // Not yet: start.js, which comes next, has some of what opening a file takes.
