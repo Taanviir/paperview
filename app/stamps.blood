@@ -388,3 +388,19 @@ pub fn stamp_picture(mut img: image.Image, stamps: Vec<Stamp>, page: u64, unit: 
         }
     }
 }
+
+/// The graphics card blends light, and a page is blended as its colours are written, which leaves the edges of
+/// letters darker. This gives half-clear pixels what they need to look on white paper as they'll be saved.
+pub fn for_screen(rgba: Vec<u8>) -> Vec<u8> {
+    let light: Vec<f32> = [(((i.to_f32() / 255.0) + 0.055) / 1.055).pow(2.4) for i in 0..256u64]
+    let out = rgba.clone()
+    for i in 0..rgba.len() / 4 {
+        let a = rgba[i * 4 + 3]
+        if a == 0 || a == 255 { continue }
+        let ink = std.num.min(std.num.min(rgba[i * 4], rgba[i * 4 + 1]), rgba[i * 4 + 2]).to_u64()
+        if ink > 240 { continue }
+        let want = (255 * (255 - a.to_u64()) + ink * a.to_u64()) / 255
+        out[i * 4 + 3] = ((1.0 - light[want]) / (1.0 - light[ink]) * 255.0 + 0.5).to_u8()
+    }
+    out
+}

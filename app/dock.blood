@@ -150,7 +150,8 @@ pub fn dock_parts(s: State) -> Vec<Part> {
         if p.now.failed.is_some() || (in_cinema(s) && p.now.playing && !stirred(s)) { return [] }
         return player_parts(s, p, room)
     }
-    if s.picked is .Some(k) { if k < s.stamps.len() { return stamp_parts(s, s.stamps[k], room) } }
+    if s.filling.is_some() && !s.pdf.on { return [] }
+    if s.picked is .Some(k) && s.filling.is_none() { if k < s.stamps.len() { return stamp_parts(s, s.stamps[k], room) } }
     if s.arrange.is_some() { return [] }
     if s.aloud is .Some(a) { return aloud_parts(s, a, room) }
     if s.pdf.on && !(s.tool is .Sign(_)) { return next_parts(s, room) }
@@ -199,7 +200,7 @@ pub fn dock_view(s: State, mut v: ui.View<Msg>, l: Look) {
     if all.is_empty() { return }
     let (x, y, w, h) = dock_box(s)
     v.row("dock", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y } }) { mut v =>
-        v.row("box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, gap: PART_GAP, align: .Center, style: pop_style(mut v, l, ui.Insets.xy(DOCK_PAD, 0.0)) }) { mut v => for p in all { part(s, p, mut v, l) } }
+        v.row("box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, gap: PART_GAP, align: .Center, style: pop_style(mut v, l, ui.Insets.xy(DOCK_PAD, 0.0)) }) { mut v => for i in 0..all.len() { part(s, all[i], i, mut v, l) } }
         v.on_input { move e => match e.kind { .Down { .. } | .Wheel { .. } => .Take, _ => .Pass } }
     }
 }
@@ -221,11 +222,11 @@ pub fn find_view(s: State, f: Find, mut v: ui.View<Msg>, l: Look) {
     v.row("find", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y } }) { mut v =>
         v.col("box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, gap: 6.0, justify: .Center, style: pop_style(mut v, l, ui.Insets.xy(DOCK_PAD, 0.0)) }) { mut v =>
             v.row("first", ui.Box { h: .Fixed { pt: PART_H }, gap: PART_GAP, align: .Center }) { mut v =>
-                for p in [Part.Field { key: "q", hint: "Find", text: f.query.clone(), w: wide, what: .Find }, said("n", find_count(s, f), 74.0), button("up", "above", .FindStep { forward: false }), button("down", "below", .FindStep { forward: true }), button("close", "close", .FindClose)] { part(s, p, mut v, l) }
+                for p in [Part.Field { key: "q", hint: "Find", text: f.query.clone(), w: wide, what: .Find }, said("n", find_count(s, f), 74.0), button("up", "above", .FindStep { forward: false }), button("down", "below", .FindStep { forward: true }), button("close", "close", .FindClose)] { part(s, p, 0, mut v, l) }
             }
             if s.edit.is_some() {
                 v.row("second", ui.Box { h: .Fixed { pt: PART_H }, gap: PART_GAP, align: .Center }) { mut v =>
-                    for p in [Part.Field { key: "w", hint: "Replace with", text: s.replace_with.clone(), w: wide, what: .Replace }, named("one", "Replace", .ReplaceOne), named("all", "Replace all", .ReplaceAll)] { part(s, p, mut v, l) }
+                    for p in [Part.Field { key: "w", hint: "Replace with", text: s.replace_with.clone(), w: wide, what: .Replace }, named("one", "Replace", .ReplaceOne), named("all", "Replace all", .ReplaceAll)] { part(s, p, 0, mut v, l) }
                 }
             }
         }
@@ -246,7 +247,7 @@ priv fn find_count(s: State, f: Find) -> str {
     if f.hits.is_empty() { if reading { "Searching" } else { "Not found" } } else { "${f.now + 1} of ${f.hits.len()}${if reading { "+" } else { "" }}" }
 }
 
-fn part(s: State, p: Part, mut v: ui.View<Msg>, l: Look) {
+fn part(s: State, p: Part, i: u64, mut v: ui.View<Msg>, l: Look) {
     let blue = ui.Color.from_rgb(0x2b5fd9, 1.0)
     match p {
         .Tool { key, art, msg, on } => tool_on(mut v, key, art, on, l, msg.clone())
@@ -269,7 +270,7 @@ fn part(s: State, p: Part, mut v: ui.View<Msg>, l: Look) {
                 v.rect("c", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(rgb, 1.0)), radius: 8.0, border: .Some(ui.Color.with_alpha(l.muted, 0.5)), border_w: 1.0 }) })
             }
         }
-        .Split => v.row("split", ui.Box { w: .Fixed { pt: 13.0 }, h: .Fixed { pt: 18.0 }, justify: .Center }) { mut v => v.rect("l", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 18.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) }) }
+        .Split => v.row_at("split", i, ui.Box { w: .Fixed { pt: 13.0 }, h: .Fixed { pt: 18.0 }, justify: .Center }) { mut v => v.rect("l", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 18.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) }) }
         .Seek { w } => { if s.playing is .Some(q) { v.row("seekat", ui.Box { w: .Fixed { pt: w } }) { mut v => seek_bar(q, mut v, l) } } }
         .Loud => { if s.playing is .Some(q) { volume_bar(if q.muted { 0.0 } else { s.volume.to_f32() }, mut v, l) } }
     }

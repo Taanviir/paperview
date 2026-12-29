@@ -123,7 +123,7 @@ fn tool(mut v: ui.View<Msg>, key: str, name: str, l: Look, move msg: Msg) { tool
 fn tool_on(mut v: ui.View<Msg>, key: str, name: str, on: bool, l: Look, move msg: Msg) { icon_button(mut v, key, name, TOOL, ui.Insets.xy(7.0, 7.0), tip_of(key, name), on, l, move msg) }
 
 fn icon_button(mut v: ui.View<Msg>, key: str, name: str, side: f32, pad: ui.Insets, tip: str, on: bool, l: Look, move msg: Msg) {
-    act_on(mut v, key, .None, name_of(tip), .Plain, false, ui.Box { w: .Hug, align: .Center }, ui.Style { radius: 7.0, pad: pad, bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.hover }), pressed_bg: .Some(l.active) }, move msg, tip != "", { move e =>
+    act_on(mut v, key, .None, name_of(tip), .Plain, false, ui.Box { w: .Fixed { pt: side + pad.left + pad.right }, align: .Center }, ui.Style { radius: 7.0, pad: pad, bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.hover }), pressed_bg: .Some(l.active) }, move msg, tip != "", { move e =>
         match e.kind {
             .Move => if l.tip_x == e.rect.x && l.tip_y == e.rect.y { .Pass } else { .Send(.Tip { text: tip.clone(), x: e.rect.x, y: e.rect.y, w: e.rect.w, h: e.rect.h }) }
             .Leave => .Send(.TipOff)
@@ -350,7 +350,7 @@ priv fn viewer(s: State, mut v: ui.View<Msg>, l: Look) {
             v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 14.0 }) { mut v =>
                 if s.path != "" { icon(mut v, "art", LARGE, l.art, .Large, file_art(s.path)) }
                 v.text("say", note, v.style(ui.Style { font: font(14.0), color: .Some(l.muted) }))
-                if s.path == "" { primary(mut v, "pick", "Open a file or folder", l, .QuickOpen) }
+                if s.path == "" { primary(mut v, "pick", "Open a file or folder", l, .QuickOpen); word(mut v, "settings", "Settings", l, .Settings) }
                 else {
                     v.row("do", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
                         word(mut v, "show", in_folder(s), l, .Reveal)
@@ -405,6 +405,8 @@ priv fn viewer(s: State, mut v: ui.View<Msg>, l: Look) {
                     .Down { button: .Left, clicks } => .Send(.Point { x: e.x, y: e.y, clicks: clicks })
                     .Move => if s.grip.is_some() || s.held.is_some() || pulling(s) { .Send(.Point { x: e.x, y: e.y, clicks: 0 }) } else if s.notes.len() > 0 || s.pdf.on { .Send(.Hover { x: e.x, y: e.y }) } else { .Pass }
                     .Up { .. } => if s.grip.is_some() || s.held.is_some() || s.pressed.is_some() || s.pick.is_some() || pulling(s) { .Send(.PointUp) } else { .Pass }
+                    // The list would take it for a click.
+                    .Key { key: .Space, .. } if is_typing(s) => .Send(.EditType { text: " " })
                     .Text { .. } | .Key { .. } if is_typing(s) => match edit_input(e, false) { .Some(m) => .Send(m), .None => .Pass }
                     _ => .Pass
                 }
@@ -478,7 +480,7 @@ priv fn highlight_pop(s: State, mut v: ui.View<Msg>, l: Look) {
     let x = page_left(s, i) + (end.x + end.w).to_f32() * unit + 8.0
     let y = top_of(s, i) - s.scroll + (end.y + end.h).to_f32() * unit + 6.0
     if y < 0.0 || y > viewer_h(s) - 40.0 { return }
-    v.row("pop", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: if x > viewer_w(s) - 200.0 { viewer_w(s) - 200.0 } else if x < 0.0 { 0.0 } else { x }, top: y } }) { mut v => v.row("p", ui.Box { w: .Hug, style: pop_style(mut v, l, ui.Insets.xy(4.0, 4.0)) }) { mut v => for p in [Part.Both { key: "hl", art: "marker", text: "Highlight", msg: .Highlight, on: false }, .Tool { key: "ul", art: "underline", msg: .MarkSelected { how: .Underline }, on: false }, .Tool { key: "so", art: "strike", msg: .MarkSelected { how: .Strike }, on: false }] { part(s, p, mut v, l) } } }
+    v.row("pop", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: if x > viewer_w(s) - 200.0 { viewer_w(s) - 200.0 } else if x < 0.0 { 0.0 } else { x }, top: y } }) { mut v => v.row("p", ui.Box { w: .Hug, style: pop_style(mut v, l, ui.Insets.xy(4.0, 4.0)) }) { mut v => for p in [Part.Both { key: "hl", art: "marker", text: "Highlight", msg: .Highlight, on: false }, .Tool { key: "ul", art: "underline", msg: .MarkSelected { how: .Underline }, on: false }, .Tool { key: "so", art: "strike", msg: .MarkSelected { how: .Strike }, on: false }] { part(s, p, 0, mut v, l) } } }
 }
 
 /// The sheet, the row being read, and the bar under them.
@@ -934,7 +936,7 @@ priv fn over_page(s: State, i: u64, unit: f32, mut v: ui.View<Msg>) {
 priv fn pulling(s: State) -> bool { s.pdf.sketch.is_some() || (match s.pdf.typing { .Some(t) => t.held, .None => false }) }
 
 priv fn stamp(s: State, t: Stamp, k: u64, unit: f32, mut v: ui.View<Msg>) {
-    let on = s.picked == .Some(k)
+    let on = s.picked == .Some(k) && s.filling.is_none()
     if t.kind is .Highlight { how, boxes, rgb, .. } {
         let ink = ui.Color.from_rgb(rgb, if how != .Highlight { 1.0 } else if on { 0.6 } else { 0.4 })
         for j in 0..boxes.len() {
@@ -952,7 +954,7 @@ priv fn stamp(s: State, t: Stamp, k: u64, unit: f32, mut v: ui.View<Msg>) {
     let framed = on || t.kind is .Link { .. } || t.kind is .Field { .. }
     let edge = v.style(ui.Style { border: if framed { .Some(if on { blue } else { ui.Color.from_rgb(0x2b5fd9, 0.45) }) } else { .None }, border_w: if framed { 1.0 } else { 0.0 }, bg: match t.kind { .Field { .. } => .Some(ui.Color.from_rgb(0x2b5fd9, 0.12)), .Cover { rgb } => .Some(ui.Color.from_rgb(rgb, 1.0)), _ => .None } })
     if t.shown.w > 0.0 && !t.image.is_none() {
-        v.row_at("art", k, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.max((t.x + t.shown.x).to_f32() * unit, 0.0), top: std.f32.max((t.y + t.shown.y).to_f32() * unit, 0.0) } }) { mut v => v.image("p", ui.Size { w: t.shown.w.to_f32() * unit, h: t.shown.h.to_f32() * unit }, t.image) }
+        v.row_at("art", k, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.max(snap(s, (t.x + t.shown.x).to_f32() * unit), 0.0), top: std.f32.max(snap(s, (t.y + t.shown.y).to_f32() * unit), 0.0) } }) { mut v => v.image("p", ui.Size { w: snap(s, t.shown.w.to_f32() * unit), h: snap(s, t.shown.h.to_f32() * unit) }, t.image) }
     }
     v.row_at("stamp", k, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.max(t.x.to_f32() * unit, 0.0), top: std.f32.max(t.y.to_f32() * unit, 0.0) } }) { mut v =>
         v.stack("b", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: edge }) { mut v =>
@@ -1245,7 +1247,7 @@ priv fn menu_view(m: Menu, mut v: ui.View<Msg>, l: Look) {
                     if e.msg.is_none() { menu_line(m, i, mut v, l); continue }
                     let on = m.on == i
                     act(mut v, "", .Some(i), e.label, .One { on: on }, false, ui.Box { h: .Fixed { pt: m.row }, gap: 10.0, align: .Center }, ui.Style { radius: 5.0, pad: ui.Insets.xy(9.0, 0.0), bg: if on { .Some(l.active) } else { .None }, hover_bg: .Some(l.active) }, .MenuPick { index: i }) { mut v =>
-                        icon(mut v, "i", 16.0, l.art, .Tools, tool_at(e.icon))
+                        if e.icon != "" { icon(mut v, "i", 16.0, l.art, .Tools, tool_at(e.icon)) } else { v.spacer("i", .Fixed { pt: 16.0 }, .Fixed { pt: 16.0 }) }
                         v.text("n", e.label, text_of_size(mut v, 13.0, l.text))
                         v.space()
                         if e.key != "" { v.text("k", e.key, text_of_size(mut v, 12.0, l.muted)) }
@@ -1551,6 +1553,8 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Home, ui.Mods {}, .Edge { end: false })
         v.key(.End, ui.Mods {}, .Edge { end: true })
         let reading = match s.table { .Some(t) => t.row.is_some(), .None => false }
+        // They move what's selected on a PDF instead.
+        if s.pdf.on && s.picked.is_some() { return }
         v.key(.Down, ui.Mods {}, if s.pack.is_some() { Msg.PackStep { down: true } } else if reading { .Cells { ask: .RowStep { down: true } } } else { .Scroll { dy: 60.0 } })
         v.key(.Up, ui.Mods {}, if s.pack.is_some() { Msg.PackStep { down: false } } else if reading { .Cells { ask: .RowStep { down: false } } } else { .Scroll { dy: -60.0 } })
         v.key(.Right, ui.Mods {}, .Arrow { right: true })

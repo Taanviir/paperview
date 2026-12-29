@@ -1,6 +1,6 @@
 # Using Paperview
 
-F1 shows every shortcut in the app. This page covers what the shortcuts don't explain.
+F1 shows the shortcuts that work with what's open, and **Show all** lists the rest. This page covers what the shortcuts don't explain.
 
 ## What it opens
 
@@ -30,6 +30,7 @@ Ctrl+O, or a click on the panel in the middle of the top bar, opens the search. 
 - **By name.** Type a few letters of a file or folder. Files come from the open folder. Folders can be anywhere in your home folder, or near a folder you've opened before, in WSL too.
 - **By path.** Type a Windows path such as `C:\Users\me`, or a Linux one such as `/home/me` or `~`. The list shows what's in there. Tab goes into the folder you're on.
 - **Inside files.** Type at least two letters and pick **Search inside files**. It looks in Word documents, slides, sheets, PDFs and text under the open folder. Headers, footnotes and notes to slides count too. Pick a line to open the file at that place.
+- **Beside the open file.** Press Ctrl+Enter instead of Enter to show what you picked [next to it](#two-files-side-by-side).
 - **With the system's own window.** **Browse files** and **Browse folders** are at the bottom.
 
 You can also drop a file or folder on the window.
@@ -51,14 +52,21 @@ Switch on **Quick look** in Settings (Ctrl+,). Then select a file in File Explor
 
 For this, a part of Paperview starts with Windows and stays running. It can't see what you type: Windows tells it only about Space and Esc, and only while a list of files has the keyboard. Switching Quick look off ends it.
 
+## The window
+
+The panel in the middle of the top bar says what's open. Click it to search, or right-click it for the file's menu.
+
+The bar under it has what you can do with the file. On the left are tools such as **Edit**, **Sign** and **Read aloud**. In the middle are the page and the zoom: click the page number to go to a page, and the percentage to fit the window. On the right are **Save**, once there's something to save, two files side by side, Find, and ... for the rest. In a narrow window the words go first, then the page and zoom.
+
 ## Going between files
 
-One file is open at a time. Each of the last 300 opens again at the page and zoom you left it at.
+Each of the last 300 files opens again at the page and zoom you left it at.
 
 - Alt+↑ and Alt+↓ go to the previous and next file in the folder.
 - Alt+← and Alt+→, or the mouse's side buttons, go back and forward.
 - ← and → go to the previous and next page, or picture. When the page is wider than the window, they move it sideways. In a video they skip five seconds.
-- Ctrl+Tab goes between your last two files.
+
+A file you open from outside Paperview, such as from File Explorer or by dropping it on the window, opens by itself, without the sidebar. **Back to** at the left takes you to where you were.
 
 If another program saves the open file, Paperview shows the new version within a couple of seconds.
 
@@ -66,16 +74,21 @@ If another program saves the open file, Paperview shows the new version within a
 
 Ctrl+B shows or hides it. Drag its edge to make it wider.
 
-Click a folder to open or close it in the list, and double-click it to see what's in it as large icons. The panel in the middle of the top bar says what's open. Click it to search, or right-click it for the file's menu. A file's own headings are in its details (Ctrl+I).
+Click a folder to open or close it in the list, and double-click it to see what's in it. A file's own headings are in its details (Ctrl+I).
 
 Click the folder's name at the top to sort by newest or show hidden folders. The button beside it collapses every folder.
 
-- **Pin** a folder from its right-click menu to keep it at the top of the sidebar. Drag pinned folders to change their order.
-- **Hide** a folder with the eye at the end of its row, or with Ctrl+H. Ctrl+Shift+H hides every folder with that name. Ctrl+Alt+H shows hidden folders, and the eye or Ctrl+H puts one back.
+**Pin** a folder from its right-click menu to keep it at the top of the sidebar.
+
+- Click a pinned folder to list its files. The open file stays. Click it again to see what's in it as large icons.
+- Drag pinned folders to change their order, or press Ctrl and an arrow key on one.
+- Drop files on one to move them there.
+
+**Hide** a folder from its right-click menu to leave it out of the list and the search. To put it back, show hidden folders, right-click it and pick **Stop hiding**.
 
 ## Browsing folders
 
-Ctrl+G shows the open file's folder as large icons, with previews of pictures, PDFs, documents, slides and text. Press it again to go back to the file. Alt+↑ goes up a folder. **Open this folder** at the top puts the folder you're looking at in the sidebar.
+Ctrl+G shows the open file's folder as large icons, with previews of pictures, PDFs, documents, slides, spreadsheets and text. Folders come first. Press it again to go back to the file. Alt+↑ goes up a folder. **Open in the sidebar** puts the folder you're looking at in the sidebar.
 
 ## Moving, renaming and deleting
 
@@ -91,9 +104,13 @@ Drag files out of Paperview to drop them in an email or a folder.
 
 In a Git repository, the sidebar colours what changed since the last commit. Each file has a letter: **M** edited, **A** new and added, **U** new and not added, **D** deleted, **R** renamed or moved, **!** in conflict. The button beside the folder's name lists only those files.
 
-**Show changes** at the top puts a text file beside how it was, with the unchanged parts folded. Documents, PDFs and slides open in the [comparison](#comparing-two-files) instead.
+**Compare with the last commit**, under the button with two halves, puts a text file beside how it was, with the unchanged parts folded. Documents, PDFs and slides open in the [comparison](#comparing-two-files) instead.
 
 Paperview only looks. It never changes a repository. For repositories in WSL it uses the Git in there. For those on a Windows drive you need Git for Windows. A repository there that names files on another computer shows no changes, since only looking at them would send that computer your Windows sign-in.
+
+## Two files side by side
+
+Right-click a file and pick **Open beside**, or use the button with two halves in the bar over the file. Each scrolls and zooms by itself, and they can be of different kinds. The arrows swap the two, and × closes the one on the right, which is only for reading. An email, a zip and a video can only be shown by themselves.
 
 ## Comparing two files
 
@@ -105,7 +122,7 @@ Two workbooks show the same sheet side by side, starting with the first one that
 
 ## Earlier versions of a file
 
-Switch on **File history** in Settings (Ctrl+,) and Paperview keeps earlier versions of your documents. It's off until you do. Then **Earlier versions** in the ... menu shows the open file beside the version before, with what changed marked. The date in the bar at the bottom lists the others.
+Switch on **File history** in Settings (Ctrl+,) and Paperview keeps earlier versions of your documents. It's off until you do. Then **Compare with an earlier version**, under the button with two halves, shows the open file beside the version before, with what changed marked. The date in the bar at the bottom lists the others.
 
 - **Restore** makes the file that version again. The one it replaces is kept first, so you can go back.
 - The bin deletes the earlier versions of this file and leaves the file.
@@ -116,17 +133,44 @@ Switch on **File history** in Settings (Ctrl+,) and Paperview keeps earlier vers
 
 ## Signing and marking up
 
-Pick **Add signature**, **Add text** or **Add today's date** in the ... menu. The other tools are then in a bar at the bottom. While something you added is selected, the bar shows what you can change about it.
+In a PDF press **Sign**. In a Word document or a picture press **Mark up**, and the tools show in a bar at the bottom.
 
 - **Sign.** Draw your signature or load a picture of it. **Keep for next time** saves it on this PC, up to eight of them.
-- **Text** and **Date** add words. The bar changes the text, its size and its colour.
-- **Note** and **Highlight** are for PDFs. Other PDF readers show them too. You can also select text and right-click it to highlight.
+- **Text** and **Date** add words. Type right on the page.
 
-Drag anything you added to move it, and drag a signature's corner to resize it. **On every page** copies a signature or text to the other pages. Delete removes it.
+Drag anything you added to move it, and drag a corner to resize it. While it's selected, the bar at the bottom changes how it looks. **On every page** copies a signature or text to the other pages. Delete removes it, and Ctrl+Z takes back a change.
+
+## Editing a PDF
+
+Press **Edit** (Ctrl+E). The bar over the page then has the tools, and the one at the bottom sets how things look. **Done** or Esc goes back to reading.
+
+- **Text.** Point at the page, and a frame shows the line or paragraph a click would change. Click it and type. It keeps its font, size and colour. Click an empty spot to add text.
+- **Picture**, the date and a note go in the middle of the page. Drag them into place.
+- **White out.** Drag over a part of the page to cover it. What's under it is taken out of the saved copy too: text, pictures, form fields, notes and links. If a picture is only partly covered, as in a scan, the whole page is saved as a picture.
+- **Highlight, underline and strike out** share a button. Pick one, then select text. Without editing, the same three show beside text you select.
+- **Draw** by hand, or drag out a **line, arrow, box or circle**. To write on a box, click inside it once it's selected.
+- **Link.** Drag over what should be a link, then type a web address, an email address or a page number.
+- **Form field.** Drag where it should be, then pick its kind: a line of text, several lines, a tick box or a list.
+- **Find and replace** (Ctrl+H) changes a word everywhere in the PDF.
+- **Undo** with Ctrl+Z, and **redo** with Ctrl+Y. The arrow keys move what's selected.
+
+Some things to know:
+
+- Text that gets longer doesn't push what's below it down.
+- If the PDF's own font lacks a letter you type, the text shows in the nearest font on your PC. Changed Arabic and Hebrew text always does.
+- A paragraph set to fill its lines from edge to edge becomes left-aligned when you change it.
+- The text in a scan is part of the picture. Cover it and write on top.
+- A PDF that's locked against changes can't be edited. You can still sign it.
+
+## Filling in forms
+
+Fields you can fill in are tinted blue. Click one and type, tick or pick. Tab goes to the next field you can type in, and Ctrl+Z takes back the last change.
+
+**Save** writes a copy in which the fields stay fields, so you or others can change them later. Paperview doesn't run a form's scripts, so totals aren't added up.
 
 ## Changing the pages of a PDF
 
-Pick **Edit pages** in the ... menu to see the pages as small pictures. Click one to select it, Ctrl+click for more, or Shift+click for all up to there. Ctrl+A selects them all.
+Press **Edit**, then **Pages**, to see the pages as small pictures. Click one to select it, Ctrl+click for more, or Shift+click for all up to there. Ctrl+A selects them all.
 
 - **Move** them by dragging. A line shows where they'll go. Alt+← and Alt+→ move them one place at a time.
 - **Turn** them with the two arrows, or Ctrl+R and Ctrl+Shift+R.
@@ -141,7 +185,7 @@ Added pages bring their links and form fields, but not their PDF's bookmarks. A 
 
 ## Saving, exporting and printing
 
-**Save** (Ctrl+S) writes a copy named `name (signed)` where you choose. The original stays as it was.
+**Save** (Ctrl+S) writes a copy where you choose. The original stays as it was. The copy of a PDF is called `name (edited)`, or `name (signed)` or `name (filled)` when that's all you did.
 
 **Export PDF** works on documents, slides, the sheet you're on, pictures, text and web pages. It's Ctrl+Shift+S, and **Print** is Ctrl+P. Both are in the ... menu.
 
@@ -204,7 +248,7 @@ The page can use only the files in its own folder. The internet is off until you
 
 ## Reading aloud
 
-**Read aloud** in the ... menu, or Ctrl+Shift+U, reads the file in English, from what's in view. If you selected text, it starts there. The first time, it downloads a voice. After that it works without the internet, and nothing you read leaves your PC.
+**Read aloud** in the bar over the file, or Ctrl+Shift+U, reads the file in English, from what's in view. If you selected text, it starts there. The first time, it downloads a voice. After that it works without the internet, and nothing you read leaves your PC.
 
 Ctrl+← and Ctrl+→ go a sentence back or on. The bar at the bottom has the speed, from 0.5× to 3×, and three voices. A scanned PDF can't be read aloud, since its words are part of the picture.
 
@@ -232,7 +276,7 @@ Then `paperview .` opens the current folder, and `paperview contract.docx` opens
 
 Paperview starts again by itself with the same file open. If it stops again within a minute, it leaves that file closed. **Problem log** in Settings shows what happened. The log stays on your PC, but it can contain file names.
 
-A signature, text or highlight you hadn't saved is lost.
+What you hadn't saved comes back when you open the file again: text you typed, signatures, what you filled in, and changes to a PDF's pages. At most the last few seconds are missing. This doesn't work for a file from a zip or an email.
 
 ## What looks different from Office
 

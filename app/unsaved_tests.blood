@@ -1,0 +1,26 @@
+namespace paperview
+
+test "what wasn't saved comes back after a crash, pictures too, and goes once it's saved" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?), winshell.Pictures.Memory } {
+        let s = State { path: "/d/a.pdf", seen: "1", changed: true, leaves: [Leaf { w: 800.0, h: 1000.0 }] }
+        s.doc.pages.push(page.Page { w: 600.0, h: 750.0 })
+        let ink = page.Picture { w: 2, h: 1, rgba: [1, 2, 3, 255, 4, 5, 6, 255] }
+        s.stamps = [
+            Stamp { kind: .Shape { form: .Line { from: Dot { x: 0.0, y: 0.0 }, to: Dot { x: 1.0, y: 1.0 }, arrow: true }, look: Stroke { fill: .Some(5) } }, page: 0, x: 1.0, y: 2.0, w: 3.0, h: 4.0 }
+            Stamp { kind: .Text { text: "é\n2", look: Wording { rtl: .Some(true), was: [Mark { x: 1.0, y: 1.0, w: 2.0, h: 2.0 }] } }, page: 0, x: 5.0, y: 5.0, w: 9.0, h: 9.0 }
+            Stamp { kind: .Signature, page: 0, x: 0.0, y: 0.0, w: 20.0, h: 10.0, picture: ink, ink: 1 }
+        ]
+        s.pdf.fills = [Filled { field: 2, value: ["Ada"] }]
+        keep_work(mut s)
+        assert left_work().is_empty()
+        std.sys.Fs.make_dir_all("/d")?
+        std.sys.Fs.write("/d/a.pdf", b"x")?
+        assert left_work() == ["/d/a.pdf"]
+        let t = State { path: "/d/a.pdf", seen: "2", leaves: [Leaf { w: 800.0, h: 1000.0 }] }
+        assert put_work_back(mut t).is_some() && t.changed && t.toast.contains("has changed since")
+        assert t.stamps[0].kind == s.stamps[0].kind && t.stamps[1].kind == s.stamps[1].kind && t.pdf.fills == s.pdf.fills
+        t.changed = false
+        drop_work(mut t)
+        assert read_work("/d/a.pdf").is_none()
+    }
+}
