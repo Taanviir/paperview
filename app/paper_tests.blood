@@ -1,0 +1,19 @@
+namespace paperview
+
+test "what's found is marked in the page's picture, and its letters stay dark" {
+    let s = State { path: "/a.pdf" }
+    s.doc.pages.push(page.Page { w: 10.0, h: 10.0, spans: [page.Span { text: "ab", x: 0.0, y: 0.0, w: 10.0, h: 5.0 }] })
+    s.leaves.push(Leaf { w: 10.0, h: 10.0 })
+    assert lit_on(s, 0) == 0
+    s.find = .Some(Find { query: "a", hits: [Range { from: Spot { page: 0, span: 0, at: 0 }, to: Spot { page: 0, span: 0, at: 2 } }] })
+    let before = lit_on(s, 0)
+    assert before != 0
+    let bits: Vec<u8> = Vec.filled<u8>(400, 255)
+    for c in 0..3u64 { bits[c] = 0 }
+    light_up(s, 0, mut bits, 10, 10)
+    assert bits[0] == 0 && bits[1] == 0 && bits[2] == 0
+    assert bits[4] == 255 && bits[5] == 169 && bits[6] == 64 && bits[7] == 255
+    assert bits[9 * 40 + 1] == 255
+    if std.mem.take(mut s.find) is .Some(f) { f.now = 5; s.find = .Some(move f) }
+    assert lit_on(s, 0) != before
+}

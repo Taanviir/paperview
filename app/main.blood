@@ -215,6 +215,7 @@ priv fn show_pages(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk,
         if s.leaves[p.i].edits != "" { continue }
         for f in p.missing { if !s.gone_fonts.contains(f) { s.gone_fonts.push(f.clone()) } }
         s.leaves[p.i].sharp = p.sharp
+        s.leaves[p.i].lit = lit_on(s, p.i)
         let .Some(b) = p.bits else { continue }
         s.doc.pages[p.i] = p.page.clone()
         desk.unmake(p.i)
@@ -225,7 +226,9 @@ priv fn show_pages(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk,
         // It went out of sight while it was drawn.
         if p.i < near || p.i >= near_end { s.leaves[p.i].sharp = 0.0; continue }
         let old = s.leaves[p.i].image
-        let _ = r.with_window(.Main, { mut w => s.leaves[p.i].image = w.upload_image(b.rgba.view_of(), b.w.to_u64(), b.h.to_u64()) })
+        let bits = std.mem.take(mut b.rgba)
+        light_up(s, p.i, mut bits, b.w.to_u64(), b.h.to_u64())
+        let _ = r.with_window(.Main, { mut w => s.leaves[p.i].image = w.upload_image(bits.view_of(), b.w.to_u64(), b.h.to_u64()) })
         if !old.is_none() { release(mut r, old) }
         s.leaves[p.i].px_w = b.w
         s.leaves[p.i].px_h = b.h
@@ -253,11 +256,15 @@ priv fn edited_pages(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Des
         }
         if mine == "" || i < a || i >= b { continue }
         let sharp = sharp_for(s, i)
-        if s.leaves[i].sharp == sharp { continue }
+        let lit = lit_on(s, i)
+        if s.leaves[i].sharp == sharp && s.leaves[i].lit == lit { continue }
         s.leaves[i].sharp = sharp
+        s.leaves[i].lit = lit
         if desk.edited_page(mut s, i, (sharp * 4.0 / 3.0).to_f64()) is .Some(p) {
             let old = s.leaves[i].image
-            let _ = r.with_window(.Main, { mut w => s.leaves[i].image = w.upload_image(p.rgba.view_of(), p.w.to_u64(), p.h.to_u64()) })
+            let bits = std.mem.take(mut p.rgba)
+            light_up(s, i, mut bits, p.w.to_u64(), p.h.to_u64())
+            let _ = r.with_window(.Main, { mut w => s.leaves[i].image = w.upload_image(bits.view_of(), p.w.to_u64(), p.h.to_u64()) })
             if !old.is_none() { release(mut r, old) }
             s.leaves[i].px_w = p.w
             s.leaves[i].px_h = p.h
@@ -277,7 +284,7 @@ priv fn draw_pages(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk)
     let (first, end) = in_view(s, 0.0)
     let next: Option<u64> = .None
     for i in near..near_end {
-        if s.leaves[i].sharp == sharp_for(s, i) { continue }
+        if s.leaves[i].sharp == sharp_for(s, i) && s.leaves[i].lit == lit_on(s, i) { continue }
         if next.is_none() || (i >= first && i < end) { next = .Some(i) }
         if i >= first && i < end { break }
     }
@@ -287,13 +294,16 @@ priv fn draw_pages(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk)
     let drawn: Option<paint.Bitmap> = try paint.render(s.doc.pages[i], s.doc, mut desk.faces, (sharp * 4.0 / 3.0).to_f64(), 0, .None)
     if drawn is .Some(b) {
         let id = ui.ImageId.none()
-        let _ = r.with_window(.Main, { mut w => id = w.upload_image(b.rgba.view_of(), b.w.to_u64(), b.h.to_u64()) })
+        let bits = std.mem.take(mut b.rgba)
+        light_up(s, i, mut bits, b.w.to_u64(), b.h.to_u64())
+        let _ = r.with_window(.Main, { mut w => id = w.upload_image(bits.view_of(), b.w.to_u64(), b.h.to_u64()) })
         if !s.leaves[i].image.is_none() { release(mut r, s.leaves[i].image) }
         s.leaves[i].image = id
         s.leaves[i].px_w = b.w
         s.leaves[i].px_h = b.h
     }
     s.leaves[i].sharp = sharp
+    s.leaves[i].lit = lit_on(s, i)
     r.invalidate(.Main)
     r.wake_now()
 }
@@ -303,13 +313,14 @@ priv fn follow(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut frame: Vec<u8>)
     let .Some(p) = std.mem.take(mut s.playing) else { return }
     let wide = (viewer_w(s) * s.scale).to_u32()
     let high = (s.win_h * s.scale).to_u32()
+    let slot = frame_slot(s)
     try {
         let fresh = media.Player.frame(p.handle, wide, high, mut frame)?
         p.now = media.Player.state(p.handle)?
         if fresh {
             let w = p.now.frame_width.to_u64()
             let h = p.now.frame_height.to_u64()
-            let _ = r.with_window(.Main, { mut win => p.shown = win.upload_external(FRAME_SLOT, frame.view_of(), w, h, .Bgra8) })
+            let _ = r.with_window(.Main, { mut win => p.shown = win.upload_external(slot, frame.view_of(), w, h, .Bgra8) })
         }
     } catch { _ => {} }
     s.playing = .Some(p)
@@ -559,7 +570,7 @@ priv fn read_beside(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut second: De
 }
 
 /// Shows a second file beside the open one, each by itself.
-priv fn start_aside(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, mut second: Desk, path: str) needs { std.sys.Fs, ui.WindowHost, webview.Host, winshell.Pictures } {
+priv fn start_aside(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, mut second: Desk, path: str) needs { std.sys.Clock, std.sys.Fs, ui.WindowHost, media.Player, webview.Host, winshell.Pictures } {
     if s.compare.is_some() { end_compare(mut s) }
     shut_aside(mut s)
     // Two files need the room more than the list does.
@@ -569,11 +580,34 @@ priv fn start_aside(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk
     if (kind_of(path) == .Web || kind_of(path) == .Mail) && webview.Host.available() {
         try {
             let at = path.clone()
-            if kind_of(path) == .Mail { s.toast = "An email can only be shown by itself."; return }
+            if kind_of(path) == .Mail {
+                let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, MOST_MAIL)
+                if move bytes is .Some(b) { o.letter = try read_letter(path, b.into_vec()) }
+                o.copies = s.copies.clone()
+                o.copied_n = s.copied_n
+                let laid = lay_letter(mut o)
+                s.copied_n = o.copied_n
+                let .Some(page) = laid else { s.toast = "${base_name(path)} isn't an email Paperview can read."; return }
+                at = page
+            }
             let h = webview.Host.open(0, at)?
             o.web = .Some(Web { handle: h, now: webview.Host.state(h)? })
             s.beside.push(move o)
         } catch { _ => { s.toast = "${base_name(path)} couldn't be shown."; return } }
+    } else if kind_of(path) == .Media {
+        try {
+            let h = media.Player.open(path)?
+            media.Player.set_volume(h, s.volume)?
+            media.Player.set_muted(h, s.muted)?
+            o.volume = s.volume
+            o.muted = s.muted
+            o.playing = .Some(Playing { handle: h, now: media.Player.state(h)?, muted: s.muted, cues: read_cues(path) })
+            s.beside.push(move o)
+        } catch { _ => { s.toast = "${base_name(path)} can't be played."; return } }
+    } else if kind_of(path) == .Archive {
+        o.pack = try read_pack(path)
+        if o.pack.is_none() { s.toast = "${base_name(path)} is damaged, or isn't a zip."; return }
+        s.beside.push(move o)
     } else {
         second.share_fonts(desk)
         let .Some(x) = read_beside(mut s, mut r, mut second, path, move o) else { if s.toast == "" { s.toast = "${base_name(path)} can only be shown by itself." }; return }
@@ -586,7 +620,7 @@ priv fn start_aside(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk
 }
 
 /// What the second file waits for: the clipboard, another sheet, or a file one of its links leads to.
-priv fn do_aside(mut s: State, mut second: Desk) needs { std.sys.Fs, winshell.Host } {
+priv fn do_aside(mut s: State, mut second: Desk) needs { std.sys.Fs, media.Player, webview.Host, winshell.Host } {
     if !s.pair { return }
     let .Some(o) = s.beside.try_pop() else { return }
     for t in move std.mem.take(mut o.todo) {
@@ -599,6 +633,14 @@ priv fn do_aside(mut s: State, mut second: Desk) needs { std.sys.Fs, winshell.Ho
             .Cells { ask } => { let _: Option<()> = try second.cells(mut o, ask) }
             .OpenPath { path, .. } => s.todo.push(.Aside { path: path.clone() })
             .CopyImage { path } => s.todo.push(.CopyImage { path: path.clone() })
+            .Player { ask } => ask_player(mut o, ask)
+            .PackOpen { row } => s.todo.push(.AsidePack { row: row })
+            .TakePart { path } => {
+                take_part(mut o, path)
+                for c in o.came { s.came.retain({ x => x.0 != c.0 }); s.came.push(c.clone()) }
+                o.came.clear()
+                if o.toast != "" { s.toast = std.mem.take(mut o.toast) }
+            }
             _ => {}
         }
     }
@@ -1248,7 +1290,7 @@ priv fn ask_file(mut s: State, what: Asking) needs { winshell.Host } {
         .Pdf { .. } => {
             let dir = save_dir(s)
             let name = copy_name(s.path, if s.stamps.len() + s.pdf.fills.len() > 0 { copy_word(s) } else if ext_of(s.path) == "pdf" { "(copy)" } else { "" }, "pdf")
-            open_save(mut s, what.clone(), "Export as", dir, name)
+            open_save(mut s, what.clone(), "Save as", dir, name)
             return
         }
         .Usual { of } => { let dir = downloads(s, of); open_save(mut s, what.clone(), "Save and open", dir, base_name(of)); return }
@@ -1710,6 +1752,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             sh.on_close(.Close)
             sh.on_change { w => .Resized { w: w.w, h: w.h, scale: w.scale } }
             if s.playing is .Some(p) { if p.now.playing { sh.frame() } else { sh.every("player", std.time.millis(100), .Tick) } }
+            if s.pair { if s.beside[0].playing is .Some(p) { if p.now.playing { sh.frame() } else { sh.every("player beside", std.time.millis(100), .Tick) } } }
             if s.path != "" && s.edit.is_none() { sh.every("disk", std.time.millis(1500), .CheckDisk) }
             if s.changed && s.edit.is_none() { sh.every("work", std.time.millis(1500), .KeepWork) }
             if s.edit.is_some() { sh.every("edit", std.time.millis(2000), .EditWatch) }
@@ -1850,10 +1893,11 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         }
         if std.mem.take(mut crew.unpacked) is .Some(u) {
             // Whoever has gone on to something else since stays there.
-            let here = s.unpacking == u.1 && s.path == u.0
+            let from = if s.unpack_beside { if s.pair { s.beside[0].path.clone() } else { "" } } else { s.path.clone() }
+            let here = s.unpacking == u.1 && from == u.0
             if s.unpacking == u.1 { s.unpacking = "" }
             if u.2 != "" { if here { s.toast = u.2.clone() } }
-            else if here { s.came.push((u.1.clone(), u.0.clone())); s.todo.push(.OpenPath { path: u.1.clone() }) }
+            else if here { s.came.push((u.1.clone(), u.0.clone())); s.todo.push(if s.unpack_beside { Todo.Aside { path: u.1.clone() } } else { .OpenPath { path: u.1.clone() } }) }
             r.invalidate(.Main)
             r.wake_now()
         }
@@ -1891,6 +1935,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             let over = floating(s)
             if s.beside.try_pop() is .Some(o) {
                 if o.web.is_some() { if follow_web(mut o, over) { r.invalidate(.Main) }; r.wake_now() }
+                if o.playing.is_some() { follow(mut o, mut r, mut frame) }
                 s.beside.push(move o)
             }
         }
@@ -2115,6 +2160,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     open_path(mut s, mut r, mut desk, theirs, "", How {}, .None)
                     if mine != "" { s.todo.push(.Aside { path: mine }) }
                 }
+                .AsideQuiet { player } => { let _: Option<()> = try media.Player.close(player) }
                 .AsideGone { page } => { let _: Option<()> = try webview.Host.close(page) }
                 .Compare { path } => { leave_screen(mut s); second.share_fonts(desk); start_compare(mut s, mut r, mut desk, mut second, path, .None) }
                 .Reload => {
@@ -2211,6 +2257,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                 .PackOpen { row } => {
                     if looking { continue }
                     let .Some(p) = s.pack else { continue }
+                    s.unpack_beside = false
                     if row >= p.rows.len() || s.unpacking != "" { continue }
                     let .File { i } = p.rows[row] else { continue }
                     let f = p.files[i].clone()
@@ -2219,6 +2266,19 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     s.unpacking = to.clone()
                     s.toast = ""
                     let _ = jobs.try_send(.Unpack { zip: s.path.clone(), file: f, to: to })
+                }
+                .AsidePack { row } => {
+                    if !s.pair || s.unpacking != "" { continue }
+                    let .Some(p) = s.beside[0].pack else { continue }
+                    if row >= p.rows.len() { continue }
+                    let .File { i } = p.rows[row] else { continue }
+                    let f = p.files[i].clone()
+                    if f.locked { s.toast = unpack_trouble(.Locked, base_name(f.name)); continue }
+                    let to = copy_place(mut s, safe_name(f.name))
+                    s.unpack_beside = true
+                    s.unpacking = to.clone()
+                    s.toast = ""
+                    let _ = jobs.try_send(.Unpack { zip: s.beside[0].path.clone(), file: f, to: to })
                 }
                 .GlanceLarge => { keep_large(s.look_large); place_glance(s) }
                 .Glance { open } => {
@@ -2370,7 +2430,10 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
     last.place = match place { .Some(p) => p.clone(), .None => kept.place.clone() }
     let _: Option<()> = try write_settings(last)
     // A page keeps files in a folder of its own until it's closed.
-    if s.pair { if s.beside[0].web is .Some(w) { let _: Option<()> = try webview.Host.close(w.handle) } }
+    if s.pair {
+        if s.beside[0].web is .Some(w) { let _: Option<()> = try webview.Host.close(w.handle) }
+        if s.beside[0].playing is .Some(p) { let _: Option<()> = try media.Player.close(p.handle) }
+    }
     if s.web is .Some(w) { let _: Option<()> = try webview.Host.close(w.handle) }
     let _: Option<()> = try winshell.Host.erase(s.copies)
     clear_before()

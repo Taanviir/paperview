@@ -909,7 +909,8 @@ priv fn spoken(p: page.Page, unit: f32, mut v: ui.View<Msg>) {
 priv fn over_page(s: State, i: u64, unit: f32, mut v: ui.View<Msg>) {
     let p = s.doc.pages[i]
     if s.reader { spoken(p, unit, mut v) }
-    if s.find is .Some(f) {
+    // Once its picture is marked, there's no need to lie over the letters.
+    if s.find is .Some(f) && (s.leaves[i].lit == 0 || s.leaves[i].lit != lit_on(s, i)) {
         let n: u64 = 0
         for k in 0..f.hits.len() {
             if f.hits[k].from.page > i { break }
@@ -1144,7 +1145,7 @@ fn edit_count(d: Edit, what: str) -> str {
 }
 
 /// The slot the newest video frame is kept in on the graphics card.
-pub const FRAME_SLOT: ui.ExternalSlot = ui.ExternalSlot { raw: 1u32 }
+pub fn frame_slot(s: State) -> ui.ExternalSlot { ui.ExternalSlot { raw: if s.aside { 2u32 } else { 1u32 } } }
 
 priv fn player(s: State, p: Playing, mut v: ui.View<Msg>, l: Look) {
     let st = v.style(ui.Style { bg: .Some(if in_cinema(s) || p.now.has_video && p.shown { ui.Color.from_rgb(0x000000, 1.0) } else { l.bg }), clip_children: true })
@@ -1159,7 +1160,7 @@ priv fn player(s: State, p: Playing, mut v: ui.View<Msg>, l: Look) {
                 let w = p.now.width.to_f32()
                 let h = p.now.height.to_f32()
                 let z = if room_w / w < room_h / h { room_w / w } else { room_h / h }
-                v.image("frame", ui.Size { w: w * z, h: h * z }, ui.ImageId.external(FRAME_SLOT))
+                v.image("frame", ui.Size { w: w * z, h: h * z }, ui.ImageId.external(frame_slot(s)))
             } else if !p.now.has_video {
                 icon(mut v, "note", LARGE, l.art, .Large, file_art(s.path))
                 v.text("song", from_left(base_name(s.path)), text_of_size(mut v, 16.0, l.text))
@@ -1282,22 +1283,29 @@ priv fn ask_view(a: AskBox, s: State, mut v: ui.View<Msg>, l: Look) {
 
 /// Going anywhere by name or by path.
 priv fn panel_view(s: State, p: Panel, mut v: ui.View<Msg>, l: Look) {
-    v.col("panel", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: 60.0, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { bg: .Some(veil()) }) }) { mut v =>
-        let st = v.style(ui.Style { bg: .Some(l.pop), radius: 14.0, pad: ui.Insets.xy(14.0, 14.0), shadow_blur: 30.0, shadow_dy: 8.0, shadow_alpha: 0.3, clip_children: true })
-        v.col("box", ui.Box { w: .Fixed { pt: 620.0 }, gap: 6.0, style: st }) { mut v =>
-            if p.copy.is_none() { v.text("what", if p.moving.len() == 1 { "Move ${shorten(base_name(p.moving[0]), 50)} to" } else { "Move ${p.moving.len()} items to" }, strong_of(mut v, 14.0, l.text)) }
-            type_box(s, .Panel, "q", if p.copy.is_some() { "Type a name, or a folder's name" } else { "A folder's name, or a path" }, p.text, .Fill, 38.0, field_style(mut v, l), mut v)
-            let from = if p.on >= PANEL_ROWS { p.on + 1 - PANEL_ROWS } else { 0u64 }
-            for i in from..std.num.min(from + PANEL_ROWS, p.rows.len()) {
-                let r = p.rows[i]
-                let on = i == p.on
-                act(mut v, "", .Some(i), r.name, .One { on: on }, false, ui.Box { h: .Fixed { pt: 32.0 }, gap: 10.0, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(9.0, 0.0), bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.hover }), clip_children: true }, .PanelPick { index: i }) { mut v =>
-                    file_icon(mut v, "i", if r.is_dir { folder_art(false) } else { file_art(r.path) }, l)
-                    v.text("n", shorten(r.name, if r.saves { 60 } else { 40 }), text_of_size(mut v, 13.0, if on { l.sel_fg } else { l.text }))
-                    if r.note != "" { v.text("d", shorten(r.note, 48), text_of_size(mut v, 11.5, l.muted)) }
+    let w = std.f32.min(SEARCH_WIDE, s.win_w - 24.0)
+    let top = snap(s, std.f32.min(s.win_h * 0.12, std.f32.max(s.win_h - 520.0, 6.0)))
+    v.col("panel", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { top: top }, style: v.style(ui.Style { bg: .Some(veil()) }) }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(if s.dark { l.panel } else { l.pop }), radius: 14.0, shadow_blur: 40.0, shadow_dy: 8.0, shadow_alpha: 0.25, clip_children: true })
+        v.col("box", ui.Box { w: .Fixed { pt: w }, h: .Hug, style: st }) { mut v =>
+            let plain = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(l.text), pad: ui.Insets.xy(12.0, 10.0) })
+            let hint = if p.copy.is_some() { "Type a name, or a folder's name" } else { "Move ${if p.moving.len() == 1 { "it" } else { "${p.moving.len()} items" }} to: type a folder's name or a path" }
+            type_box(s, .Panel, "q", hint, p.text, .Fill, SEARCH_HEAD - 1.0, plain, mut v)
+            v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) })
+            v.col("list", ui.Box { h: .Hug, pad: ui.Insets.xy(SEARCH_PAD, SEARCH_PAD) }) { mut v =>
+                let from = if p.on >= PANEL_ROWS { p.on + 1 - PANEL_ROWS } else { 0u64 }
+                for i in from..std.num.min(from + PANEL_ROWS, p.rows.len()) {
+                    let r = p.rows[i]
+                    let on = i == p.on
+                    act(mut v, "", .Some(i), r.name, .One { on: on }, false, ui.Box { h: .Fixed { pt: SEARCH_ROW }, gap: 8.0, align: .Center }, pick_style(on, l), .PanelPick { index: i }) { mut v =>
+                        file_icon(mut v, "i", if r.is_dir { folder_art(false) } else { file_art(r.path) }, l)
+                        v.text("n", shorten(r.name, if r.saves { 52 } else { 36 }), text_of_size(mut v, 13.0, if on { l.sel_fg } else { l.text }))
+                        v.space()
+                        if r.note != "" { v.text("d", shorten(r.note, if r.saves { 24 } else { 40 }), text_of_size(mut v, 12.0, l.muted)) }
+                    }
                 }
+                if p.rows.is_empty() && !p.stale { v.row("none", ui.Box { h: .Fixed { pt: SEARCH_ROW }, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => v.text("t", if p.say != "" { p.say } else { "No folder with that name" }, text_of_size(mut v, 13.0, l.muted)) } }
             }
-            if p.rows.is_empty() && !p.stale { v.text("none", if p.say != "" { p.say } else { "No match" }, v.style(ui.Style { font: font(13.0), color: .Some(l.muted), pad: ui.Insets.xy(9.0, 8.0) })) }
         }
         v.on_input { move e => if e.kind is .Down { .. } { .Take } else { .Pass } }
     }

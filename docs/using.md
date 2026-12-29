@@ -47,6 +47,7 @@ Switch on **Quick look** in Settings (Ctrl+,). Then select a file in File Explor
 
 - The arrow keys still move in File Explorer, and the window follows.
 - Space or Esc closes it, and so does going to another program. After a click in the window, Enter or **Open** opens the file in Paperview.
+- Double-click it, press F11 or click the arrows at its top to fill the screen, and again to go back. It opens the next file the same way.
 - With a folder or several files selected, or while you type a name, Space does what it always does.
 - A web page shows as its code.
 
@@ -76,7 +77,7 @@ Ctrl+B shows or hides it. Drag its edge to make it wider.
 
 Click a folder to open or close it in the list, and double-click it to see what's in it. A file's own headings are in its details (Ctrl+I).
 
-Click the folder's name at the top to sort by newest or show hidden folders. The button beside it collapses every folder.
+The folder you opened is the first row. Click it to fold the list away. Right-click it to sort by newest, show hidden folders or collapse every folder.
 
 **Pin** a folder from its right-click menu to keep it at the top of the sidebar.
 
@@ -102,7 +103,7 @@ Drag files out of Paperview to drop them in an email or a folder.
 
 ## Git
 
-In a Git repository, the sidebar colours what changed since the last commit. Each file has a letter: **M** edited, **A** new and added, **U** new and not added, **D** deleted, **R** renamed or moved, **!** in conflict. The button beside the folder's name lists only those files.
+In a Git repository, the sidebar colours what changed since the last commit. Each file has a letter: **M** edited, **A** new and added, **U** new and not added, **D** deleted, **R** renamed or moved, **!** in conflict. The number beside the repository's folder is how many there are. Click it to list only those files, and click **All files** at the top to go back.
 
 **Compare with the last commit**, under the button with two halves, puts a text file beside how it was, with the unchanged parts folded. Documents, PDFs and slides open in the [comparison](#comparing-two-files) instead.
 
@@ -110,7 +111,7 @@ Paperview only looks. It never changes a repository. For repositories in WSL it 
 
 ## Two files side by side
 
-Right-click a file and pick **Open beside**, or use the button with two halves in the bar over the file. Each scrolls and zooms by itself, and they can be of different kinds. The arrows swap the two, and × closes the one on the right, which is only for reading. An email, a zip and a video can only be shown by themselves.
+Right-click a file and pick **Open beside**, or use the button with two halves in the bar over the file. Each scrolls and zooms by itself, and they can be of different kinds. The arrows swap the two, and × closes the one on the right, which is only for reading. A video there waits for you to press play, and a file you click in a zip or an email there opens in its place.
 
 ## Comparing two files
 
@@ -142,7 +143,7 @@ Drag anything you added to move it, and drag a corner to resize it. While it's s
 
 ## Editing a PDF
 
-Press **Edit** (Ctrl+E). The bar over the page then has the tools, and the one at the bottom sets how things look. **Done** or Esc goes back to reading.
+Press **Edit** (Ctrl+E). The bar over the page then has the tools, and the one at the bottom sets how things look: any font on your PC, and any colour under the coloured wheel. **Done** or Esc goes back to reading.
 
 - **Text.** Point at the page, and a frame shows the line or paragraph a click would change. Click it and type. It keeps its font, size and colour. Click an empty spot to add text.
 - **Picture**, the date and a note go in the middle of the page. Drag them into place.
@@ -185,7 +186,7 @@ Added pages bring their links and form fields, but not their PDF's bookmarks. A 
 
 ## Saving, exporting and printing
 
-**Save** (Ctrl+S) writes a copy where you choose. The original stays as it was. The copy of a PDF is called `name (edited)`, or `name (signed)` or `name (filled)` when that's all you did.
+**Save** (Ctrl+S) writes a copy, and the original stays as it was. Paperview asks where it goes. Press Enter to save it beside the original, or type another name. Pick a folder to save it there, or type a new folder's name in the path to have it made. If the name is taken you get one that's free, with **Replace** below it. The copy of a PDF is called `name (edited)`, or `name (signed)` or `name (filled)` when that's all you did.
 
 **Export PDF** works on documents, slides, the sheet you're on, pictures, text and web pages. It's Ctrl+Shift+S, and **Print** is Ctrl+P. Both are in the ... menu.
 

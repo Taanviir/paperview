@@ -54,3 +54,20 @@ test "Ctrl+Enter in the search opens what's picked beside the file" {
     send(mut s, .QuickBeside)
     assert s.todo == [Todo.Aside { path: "/d/b.txt" }] && s.quick.is_none()
 }
+
+test "a video beside the open file has its own controls, and stops when it's closed" {
+    provide { media.Player.Memory } {
+        media.MemoryPlayer.add("/d/b.mp4", media.Clip { duration: 9.0 })
+        let h = media.Player.open("/d/b.mp4")?
+        let s = two_files()
+        s.beside[0].leaves.clear()
+        s.beside[0].doc = page.Doc {}
+        s.beside[0].playing = .Some(Playing { handle: h, now: media.State { has_video: true, duration: 9.0 }, cues: [] })
+        let keys: Vec<str> = [part_key(p) for p in dock_parts(s.beside[0])]
+        assert keys.contains("play") && !keys.contains("rate") && !keys.contains("full")
+        send(mut s, .Aside { act: std.Box.new(Msg.Player { ask: .PlayPause }) })
+        assert s.beside[0].todo == [Todo.Player { ask: .PlayPause }] && s.todo.is_empty()
+        send(mut s, .Aside { act: std.Box.new(Msg.AsideShut) })
+        assert s.todo.contains(Todo.AsideQuiet { player: h })
+    }
+}
