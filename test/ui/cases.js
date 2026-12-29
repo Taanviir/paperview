@@ -3404,7 +3404,8 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
         const focus = () => main.js("(() => { reveal(state.files.find((f) => f.includes('odd '))); renderList(); focusRow(tree.rows.findIndex((r) => r.path?.includes('odd '))); })()");
         await focus();
         pressDelete();
-        await wait(500);
+        for (let i = 0; i < 200 && !said.length; i++) await wait(30);
+        await wait(200);
         assert.deepEqual([fs.existsSync(file), said.map((o) => o.message), said[0]?.defaultId], [true, [`Delete "${path.basename(file)}" for good?`], 1], 'Cancel is what Enter presses');
         answer = 0;
         await focus();
