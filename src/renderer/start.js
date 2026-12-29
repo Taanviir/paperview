@@ -247,10 +247,13 @@ setDocLoaded(false);
 // The first start asks a few things, unless there's a file to show.
 // Returns what to say about it, if anything.
 async function start() {
+  keeper.left = new Set(await window.api.itemsLeft());
   const how = await window.api.restarted();  // after the page stopped
   if (how) {
     const left = await restoreSession(how === 'same');
-    return left ? `Paperview stopped on "${left}", so that file is closed for now.` : 'Paperview had a problem and started again.';
+    if (!left) return 'Paperview had a problem and started again.';
+    keeper.later = true;
+    return `Paperview stopped on "${left}", so that file is closed for now.${keeper.left.size ? ' What you didn\'t save comes back when you open it.' : ''}`;
   }
   const p = await window.api.initialFile();
   const line = p && await window.api.initialLine();
@@ -268,5 +271,5 @@ async function openFirst(p, session) {
   return openAndList(p, true, session?.root ? { path: session.path, folder: session.folder, session } : null);
 }
 window.api.getPins().then((list) => { pins.list = list; renderList(); });
-const starting = window.api.looking ? null : start().then(recoverEdits);
+const starting = window.api.looking ? null : start().then(async (said) => { await reopenKept(); return recoverEdits(notSaved() ? `Your changes to "${baseName(state.path)}" are back.` : said); });
 window.api.onProblem((text) => toast(text || 'Something went wrong. If Paperview acts up, close it and open it again.', 7000));

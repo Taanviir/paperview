@@ -86,3 +86,5 @@ Saving never changes the original file. In a Word document or an image, text you
 **Export PDF** (Ctrl+Shift+S, or **⋯**) saves the pages exactly as you see them, items included. For a PDF, Save is better: Export PDF prints the pages as pictures. Use it only for a PDF that is locked against changes, which Save can't write to.
 
 If you close Paperview or open another file with unsaved items, it asks whether to save them first.
+
+After a crash or a power cut, what you hadn't saved comes back when Paperview starts again: signatures, text, what you filled in, and changes to a PDF's pages. At most the last few seconds are missing. It doesn't work for a file from a zip or an email, as Paperview's copy of that is gone.

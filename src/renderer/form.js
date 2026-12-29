@@ -201,6 +201,7 @@ function pdfForm(pdfjs, doc) {
     save,
     takeBack,
     putBack,
+    filled: () => [...now()],
     changed: () => undo.length > 0,
     lastChange: () => undo.at(-1)?.left ?? -1,
     typing: () => typing,

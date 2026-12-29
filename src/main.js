@@ -47,6 +47,7 @@ const { setupEditor, attachEditor, settleAll, setEditorAside } = require('./edit
 require('./voice/main.js');
 require('./typeset.js');
 const { setupInside, isInside, leadsInside, holdsCopies } = require('./inside/main.js');
+const { Kept } = require('./kept.js');
 const { setupMedia } = require('./media.js');
 const { setupWeb, attachWeb, webPdf, closeWeb } = require('./web/main.js');
 const { setupAgents, attachAgents } = require('./agents/main.js');
@@ -237,12 +238,13 @@ function createWindow() {
     try { writeFileSync(windowStatePath(), JSON.stringify(state)); } catch {}
   });
   // Quick look, waiting for the next file, doesn't keep Paperview from closing.
-  win.on('closed', () => { win = null; if (!lookStays()) app.quit(); });
+  win.on('closed', () => { win = null; kept.closed(); if (!lookStays()) app.quit(); });
   started = true;
   win.on('focus', () => { hideLook(); history.look(pinned()); win.webContents.send('window-focus'); });
   // An email with scripts in it isn't a problem of Paperview's: they were stopped.
   win.webContents.on('console-message', (e) => e.level === 'error' && !/^(ResizeObserver loop|Executing inline event handler)/.test(e.message) && log.add(`Paperview ${app.getVersion()}, in the page`, e.message));
-  win.webContents.on('render-process-gone', (_e, { reason }) => reason !== 'clean-exit' && startAgain(reason));
+  win.webContents.on('render-process-gone', (_e, { reason }) => { if (reason !== 'clean-exit') { kept.hold = true; startAgain(reason); } });
+  win.on('session-end', () => { kept.hold = true; });
   win.webContents.on('will-prevent-unload', (e) => {
     const choice = dialog.showMessageBoxSync(win, {
       type: 'question',
@@ -291,6 +293,12 @@ async function startAgain(reason) {
   }
   win?.webContents.reload();
 }
+// What's on a page and not saved yet, for after a crash.
+const kept = new Kept(path.join(app.getPath('userData'), 'unsaved items'));
+ipcMain.handle('items-keep', async (_e, p, what) => { await mustAllow(p); await kept.keep(p, what); });
+ipcMain.handle('items-drop', (_e, p) => kept.drop(p));
+ipcMain.handle('items-read', (_e, p) => kept.read(p));
+ipcMain.handle('items-left', () => kept.list());
 ipcMain.handle('restarted', () => { const how = restarted; restarted = null; return how; });
 ipcMain.handle('has-log', () => log.exists());
 ipcMain.handle('show-log', () => shell.showItemInFolder(log.file));
