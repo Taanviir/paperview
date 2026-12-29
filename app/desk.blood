@@ -785,7 +785,11 @@ pub fn Desk.draw_stamps(mut d: Desk, mut s: State) needs { std.sys.Fs } {
     if !any { return }
     d.fonts_like(s.stamps)
     d.fetch(mut s)
-    let doc = std.mem.replace(mut s.doc, page.Doc {})
+    // What isn't a PDF was set with fonts of its own, by their place in `faces`. These go somewhere else.
+    let apart = d.pdf.is_none()
+    let doc = if apart { page.Doc {} } else { std.mem.replace(mut s.doc, page.Doc {}) }
+    let (faces, have) = (paint.Faces.new(), Vec.new<bool>())
+    if apart { std.mem.swap(mut d.faces, mut faces); std.mem.swap(mut d.have, mut have) }
     for k in 0..s.stamps.len() {
         if !s.stamps[k].stale || s.stamps[k].kind is .Signature { continue }
         let t = s.stamps[k]
@@ -797,7 +801,7 @@ pub fn Desk.draw_stamps(mut d: Desk, mut s: State) needs { std.sys.Fs } {
         d.have_fonts(doc)
         d.set_stamp(mut s, k, made, doc)
     }
-    s.doc = move doc
+    if apart { std.mem.swap(mut d.faces, mut faces); std.mem.swap(mut d.have, mut have) } else { s.doc = move doc }
 }
 
 priv fn Desk.item_alone(mut d: Desk, item: pdfsave.Item, mut doc: page.Doc) -> Option<pdfsave.ItemPage> {

@@ -191,3 +191,19 @@ test "ink that's half there is made stronger for the screen, and full ink isn't"
     let out = for_screen([0, 0, 0, 128, 0, 0, 0, 255, 255, 255, 255, 128])
     assert out[3] > 180 && out[3] < 220 && out[7] == 255 && out[11] == 128
 }
+
+test "a date on a Word document leaves the document's own fonts alone" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?) } {
+        let files: Vec<str> = [spec.1.clone() for spec in lettering() if spec.1.ends_with(".ttf")]
+        let d = Desk { places: Places { files: files } }
+        let s = State { path: "/a.docx", win_w: 800.0, win_h: 600.0 }
+        d.open_word(mut s, tiny_word()?)?
+        let had = d.faces.fonts.len()
+        let before = paint.render(s.doc.pages[0], s.doc, mut d.faces, 1.0, 0, .None)?
+        s.stamps.push(Stamp { id: 1, page: 0, x: 10.0, y: 10.0, w: 80.0, h: 20.0, stale: true, kind: .Text { text: "29 December", look: Wording { family: "Figtree", bold: true } } })
+        d.draw_stamps(mut s)
+        assert s.stamps[0].picture.w > 0
+        assert s.doc.fonts.len() == 0 && d.faces.fonts.len() == had
+        assert paint.render(s.doc.pages[0], s.doc, mut d.faces, 1.0, 0, .None)?.rgba == before.rgba
+    }
+}
