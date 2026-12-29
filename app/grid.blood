@@ -90,6 +90,48 @@ pub fn open_table(move book: sheet.Book, active: u64) -> Table fails { sheet.Err
     Table { book: move book, sheet: move s, xs: move xs, all_ys: ys.clone(), ys: move ys }
 }
 
+/// The widest a column gets for its numbers.
+priv const WIDEST: f64 = 375.0
+
+/// Makes the columns the file gives no width wide enough for their numbers and dates. Excel does that as they're
+/// typed, and what a script writes would show as #####.
+pub fn Table.fit_numbers(mut t: Table, mut book: layout.Book) needs { layout.FontFiles } {
+    let n = std.num.min(t.sheet.cols, t.xs.len() - 1)
+    // For each column, its longest few by letters, which include the widest: the row, and about how long.
+    let longest: Vec<Vec<(u64, f64)>> = [[] for _ in 0..n]
+    for r in 0..t.sheet.rows {
+        if t.sheet.row_hidden(r) { continue }
+        for x in t.sheet.row(r) {
+            let c = x.col.to_u64()
+            if x.kind != .Number || c >= n || t.sheet.sets_width(c) || t.sheet.col_hidden(c) { continue }
+            let st = t.book.styles[x.style.to_u64()]
+            let about = x.text.len().to_f64() * st.size * (if st.bold { 1.1 } else { 1.0 })
+            let full = longest[c].len() == 3
+            if full && about <= longest[c][2].1 { continue }
+            if in_merge(t.sheet.merges, r, c) { continue }
+            if full { let _ = longest[c].try_pop() }
+            longest[c].push((r, about))
+            longest[c].sort_by({ a, b => if b.1 > a.1 { .Greater } else if b.1 < a.1 { .Less } else { .Equal } })
+        }
+    }
+    let more = 0.0f64
+    for c in 0..n {
+        let widest = 0.0f64
+        for (r, _) in longest[c] {
+            if t.sheet.cell(r, c) is .Some(x) {
+                let st = t.book.styles[x.style.to_u64()]
+                let para = layout.Para {}
+                para.text(x.text, layout.Style { family: st.family.clone(), size: st.size, bold: st.bold, italic: st.italic })
+                widest = std.f64.max(widest, layout.widths(para, mut book).1 + 2.0 * PAD + st.indent.to_f64() * 7.0 + 0.5)
+            }
+        }
+        // Moved by what the columns before it have grown.
+        more += std.f64.max(std.f64.min(widest, WIDEST) - (if t.sheet.col_hidden(c) { widest } else { t.sheet.width_of(c) }), 0.0)
+        t.xs[c + 1] += more
+    }
+    for i in n + 1..t.xs.len() { t.xs[i] += more }
+}
+
 /// How many rows to keep in view when the file doesn't say: up to the first row, when it looks
 /// like headings. That's several texts side by side, over a row that isn't all text, or in bold.
 fn heading_rows(book: sheet.Book, s: sheet.Sheet) -> u64 {
@@ -162,6 +204,13 @@ pub fn cells_text(t: Table, sel: (u64, u64, u64, u64)) -> str {
     out
 }
 
+/// How long a text is in letters. A Chinese one is as wide as two of ours.
+priv fn letters_wide(s: str) -> f64 {
+    let n = 0.0f64
+    for c in s.chars() { n += if c >= 0x2e80 { 2.0 } else { 1.0 } }
+    n
+}
+
 /// The height Excel gives a row when the file leaves it out: enough for its tallest text.
 priv fn natural_height(book: sheet.Book, s: sheet.Sheet, row: u64) -> f64 {
     let most = s.row_height
@@ -172,7 +221,7 @@ priv fn natural_height(book: sheet.Book, s: sheet.Sheet, row: u64) -> f64 {
             let room = std.f64.max(s.width_of(c.col.to_u64()) - 2.0 * PAD, 10.0)
             let on_line = std.f64.max(room / (st.size * 0.5), 1.0)
             lines = 0.0
-            for part in c.text.split("\n") { lines += std.f64.max((part.len().to_f64() / on_line).ceil(), 1.0) }
+            for part in c.text.split("\n") { lines += std.f64.max((letters_wide(part) / on_line).ceil(), 1.0) }
         }
         most = std.f64.max(most, lines * st.size * 1.23 + 1.5)
     }
