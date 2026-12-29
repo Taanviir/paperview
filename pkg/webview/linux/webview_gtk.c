@@ -19,6 +19,7 @@
 #define _GNU_SOURCE
 #include "../webview_abi.h"
 
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <gdk/gdkkeysyms.h>
@@ -62,6 +63,7 @@ typedef struct {
     size_t holes_n;
     double zoom;
     uint32_t fail, fail_code, pdf, pdf_code;
+    double tall;        // the page's own height once it has loaded, 1 when that isn't known
     GArray *sites, *links, *files, *keys;   // UTF-16, as the calls hand them over
     Served *served;
     size_t served_n;
@@ -319,6 +321,24 @@ static gboolean on_policy(WebKitWebView *web, WebKitPolicyDecision *d, WebKitPol
     return TRUE;
 }
 
+static void on_tall(GObject *web, GAsyncResult *r, gpointer finish) {
+    JSCValue *v = ((JSCValue *(*)(WebKitWebView *, GAsyncResult *, GError **))finish)(WEBKIT_WEB_VIEW(web), r, NULL);
+    double n = v != NULL ? jsc_value_to_double(v) : 1.0;
+    if (v != NULL) g_object_unref(v);
+    Page *p = page_of(WEBKIT_WEB_VIEW(web));
+    if (p != NULL) p->tall = n >= 1.0 && n < 1.0e7 ? n : 1.0;
+    stirred = true;
+}
+
+// WebKitGTK before 2.40 has no such call.
+static void measure(Page *p) {
+    typedef void (*Ask)(WebKitWebView *, const char *, gssize, const char *, const char *, GCancellable *, GAsyncReadyCallback, gpointer);
+    Ask ask_page = (Ask)dlsym(RTLD_DEFAULT, "webkit_web_view_evaluate_javascript");
+    void *finish = dlsym(RTLD_DEFAULT, "webkit_web_view_evaluate_javascript_finish");
+    p->tall = ask_page != NULL && finish != NULL ? 0.0 : 1.0;
+    if (p->tall == 0.0) ask_page(p->web, "document.body ? document.body.offsetHeight : 1", -1, NULL, NULL, NULL, on_tall, finish);
+}
+
 static void on_load(WebKitWebView *web, WebKitLoadEvent e, gpointer unused) {
     (void)unused;
     Page *p = page_of(web);
@@ -326,7 +346,7 @@ static void on_load(WebKitWebView *web, WebKitLoadEvent e, gpointer unused) {
     stirred = true;
     if (e == WEBKIT_LOAD_STARTED) { p->loading = true; p->fail = PV_FAIL_NONE; p->dialogs = 0u; }
     if (e == WEBKIT_LOAD_COMMITTED) p->ready = true;
-    if (e == WEBKIT_LOAD_FINISHED) p->loading = false;
+    if (e == WEBKIT_LOAD_FINISHED) { p->loading = false; measure(p); }
 }
 
 static gboolean on_load_failed(WebKitWebView *web, WebKitLoadEvent e, const char *url, GError *why, gpointer unused) {
@@ -817,6 +837,7 @@ uint32_t pv_web_state(uint64_t handle, double *out, size_t out_n) {
     out[PV_CHANGED] = p->changed;
     out[PV_PDF] = p->pdf;
     out[PV_PDF_CODE] = p->pdf_code;
+    out[PV_TALL] = p->tall;
     out[PV_MATCHES] = p->matches;
     out[PV_MATCH_AT] = p->match_at;
     if (p->web == NULL) return 0u;

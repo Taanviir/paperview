@@ -284,6 +284,22 @@ fn thumb(mut v: ui.View<Msg>, what: Scroller, w: f32, top: f32, room: f32, long:
     }
 }
 
+/// The same along the bottom.
+fn thumb_across(mut v: ui.View<Msg>, room: f32, top: f32, wide: f32, at: f32, l: Look) {
+    let .Some((w, x)) = thumb_of(room, wide, at) else { return }
+    v.row("low", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: top - 8.0 } }) { mut v =>
+        v.rect("thumb", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 6.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.with_alpha(l.muted, 0.35)), hover_bg: .Some(ui.Color.with_alpha(l.muted, 0.7)), pressed_bg: .Some(l.muted), radius: 3.0 }) })
+        v.decorative()
+        v.on_drag { e =>
+            match e.kind {
+                .Start => .Some(.ThumbGrab { what: .Across })
+                .Move => .Some(.ThumbMove { what: .Across, dy: e.x - e.start_x })
+                _ => .None
+            }
+        }
+    }
+}
+
 /// The pinned folders, then the opened folder and its files.
 /// The folder that's listed, over what's in it.
 priv fn root_row(s: State, mut v: ui.View<Msg>, target: str, l: Look) {
@@ -515,6 +531,12 @@ priv fn cells_view(s: State, t: TableInfo, mut v: ui.View<Msg>, l: Look) {
     let h = table_h(s)
     v.stack("table", ui.Box { h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(l.bg), clip_children: true }) }) { mut v =>
         if !t.image.is_none() { v.image("cells", ui.Size { w: t.px_w.to_f32() / s.scale, h: t.px_h.to_f32() / s.scale }, t.image) }
+        let (wide, tall) = sheet_long(s)
+        // The two workbooks of a comparison move together, so one bar does.
+        if !s.passive {
+            thumb(mut v, .Sheet, viewer_w(s) - 1.0, 0.0, h, tall, t.y.to_f32() * shown_zoom(s) * 4.0 / 3.0, l)
+            thumb_across(mut v, viewer_w(s), h, wide, t.x.to_f32() * shown_zoom(s) * 4.0 / 3.0, l)
+        }
     }
     v.on_input { move e =>
         match e.kind {
@@ -1310,6 +1332,13 @@ priv fn panel_view(s: State, p: Panel, mut v: ui.View<Msg>, l: Look) {
                     }
                 }
                 if p.rows.is_empty() && !p.stale { v.row("none", ui.Box { h: .Fixed { pt: SEARCH_ROW }, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => v.text("t", if p.say != "" { p.say } else { "No folder with that name" }, text_of_size(mut v, 13.0, l.muted)) } }
+            }
+            if p.copy.is_some() {
+                v.rect("fline", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) })
+                v.row("foot", ui.Box { h: .Fixed { pt: 38.0 }, align: .Center, gap: 2.0, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+                    faint(mut v, "i", SMALL, "drive", l)
+                    act(mut v, "browse", .None, "Browse folders…", .Plain, false, ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(7.0, 0.0), hover_bg: .Some(l.hover), pressed_bg: .Some(l.active) }, .PanelFolders) { mut v => v.text("t", "Browse folders…", text_of_size(mut v, 13.0, l.text)) }
+                }
             }
         }
         v.on_input { move e => if e.kind is .Down { .. } { .Take } else { .Pass } }

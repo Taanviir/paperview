@@ -34,6 +34,8 @@ pub enum Todo {
     AsideQuiet { player: media.Handle }
     /// Takes a file out of the zip that's beside the open file.
     AsidePack { row: u64 }
+    /// Asks the system's own window for the folder a copy goes in.
+    SaveIn
     Reload
     CloseFile
     CheckDisk
@@ -301,6 +303,7 @@ pub enum Msg {
     PanelMove { down: bool }
     PanelInto
     PanelFocus
+    PanelFolders
     PanelPick { index: u64 }
     PanelBrowse { folder: bool }
     CardSelect
@@ -726,8 +729,16 @@ pub fn web_beside(s: State) -> bool { s.web.is_some() && s.edit.is_some() && has
 
 pub fn info_shown(s: State) -> bool { s.info && s.folder.is_none() && !presenting(s) && s.path != "" }
 
+/// An email no longer than a sheet of paper shows whole. A longer one is as wide as there's room for.
+priv fn letter_zoom(s: State, tall: f32) -> f32 {
+    let z = (viewer_w(s) - 48.0) / LETTER_W
+    if tall > 1.0 && tall <= LETTER_W * 1.6 { z = std.f32.min(z, (viewer_h(s) - 64.0) / tall) }
+    std.f32.clamp(z, 0.4, 1.0)
+}
+
 pub fn shown_zoom(s: State) -> f32 {
     if s.edit.is_some() { return if s.fit { 1.0 } else { s.zoom } }
+    if s.letter.is_some() && s.fit { if s.web is .Some(w) { return letter_zoom(s, w.now.tall) } }
     if !s.fit || s.leaves.is_empty() { return s.zoom }
     let l = s.leaves[0]
     if s.code && !presenting(s) { return 1.0 }
@@ -1127,8 +1138,9 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Tab { index } => s.todo.push(.Tab { index: index })
         .TabStep { forward } => {
             if s.table is .Some(t) {
-                if forward && t.active + 1 < t.names.len() { s.todo.push(.Tab { index: t.active + 1 }) }
-                if !forward && t.active > 0 { s.todo.push(.Tab { index: t.active - 1 }) }
+                let on = tab_on(s, t)
+                if forward && on + 1 < tab_names(s, t).len() { s.todo.push(.Tab { index: on + 1 }) }
+                if !forward && on > 0 { s.todo.push(.Tab { index: on - 1 }) }
             }
         }
         .ZoomIn => { let z = step_zoom(shown_zoom(s), true); zoom_to(mut s, z, false) }
@@ -1369,13 +1381,17 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .TipOn => { if std.mem.take(mut s.tip) is .Some(t) { t.shown = true; s.tip = .Some(move t) } }
         .TipOff => s.tip = .None
-        .ThumbGrab { what } => s.thumb_from = match what { .Side => s.side_scroll, .Cards => match s.folder { .Some(f) => f.scroll, .None => 0.0 }, .Pack => match s.pack { .Some(p) => p.scroll, .None => 0.0 }, .Pages => match s.arrange { .Some(p) => p.scroll, .None => 0.0 } }
+        .ThumbGrab { what } => s.thumb_from = match what { .Side => s.side_scroll, .Cards => match s.folder { .Some(f) => f.scroll, .None => 0.0 }, .Pack => match s.pack { .Some(p) => p.scroll, .None => 0.0 }, .Pages => match s.arrange { .Some(p) => p.scroll, .None => 0.0 }, .Sheet | .Across => { let (x, y) = slid_to(s); if what == .Sheet { y } else { x } } }
         .ThumbMove { what, dy } => {
             if what == .Side {
                 s.side_scroll = s.thumb_from + thumb_scroll(list_h(s), s.tree.rows.len().to_f32() * row_h(s), dy)
                 settle_side(mut s)
             } else if what == .Pack {
                 if s.pack is .Some(p) { let to = s.thumb_from + thumb_scroll(viewer_h(s), pack_h(s, p), dy) - p.scroll; pack_scroll(mut s, to) }
+            } else if what == .Sheet || what == .Across {
+                let (wide, tall) = sheet_long(s)
+                let (x, y) = slid_to(s)
+                if what == .Sheet { slide(mut s, 0.0, s.thumb_from + thumb_scroll(table_h(s), tall, dy) - y) } else { slide(mut s, s.thumb_from + thumb_scroll(viewer_w(s), wide, dy) - x, 0.0) }
             } else if what == .Pages {
                 if std.mem.take(mut s.arrange) is .Some(p) {
                     p.scroll = s.thumb_from + thumb_scroll(viewer_h(s), sheets_h(s, p), dy)
@@ -1732,6 +1748,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .PanelInto => panel_into(mut s)
         .PanelFocus => cmds.focus(panel_field())
+        .PanelFolders => s.todo.push(.SaveIn)
         .PanelPick { index } => panel_go(mut s, index)
         .PanelBrowse { folder } => { s.quick = .None; s.todo.push(.Pick { folder: folder }) }
         .CardSelect => { if s.folder is .Some(f) { let i = f.on; pick_card(mut s, i, false) } }
@@ -1848,7 +1865,7 @@ pub struct Saving { pub to: str, pub of: str, pub then: Option<Next> = .None, pu
 
 /// What a file is chosen for. `of` is the file that was open then.
 @derive(Eq, Show)
-pub enum Asking { Open { folder: bool }, Signature, Photo, Copy { of: str }, Pdf { of: str }, Print { path: str }, Pages { of: str, some: bool }, AddPdf, Usual { of: str } }
+pub enum Asking { Open { folder: bool }, Signature, Photo, Copy { of: str }, Pdf { of: str }, Print { path: str }, Pages { of: str, some: bool }, AddPdf, Usual { of: str }, SaveIn }
 
 /// Which way through where the user has been.
 @derive(Copy, Eq, Show)
@@ -2130,6 +2147,19 @@ pub fn table_point(mut t: TableInfo, x: f64, y: f64, clicks: u32, more: bool) {
 
 pub fn table_h(s: State) -> f32 { viewer_h(s) - tabs_h(s) }
 
+/// How long the open sheet is, and how far it has been moved, both across and down.
+pub fn sheet_long(s: State) -> (f32, f32) {
+    let .Some(t) = s.table else { return (0.0, 0.0) }
+    let unit = (shown_zoom(s) * 4.0 / 3.0).to_f64()
+    let (w, h) = t.size()
+    ((w * unit).to_f32(), (h * unit).to_f32())
+}
+pub fn slid_to(s: State) -> (f32, f32) {
+    let .Some(t) = s.table else { return (0.0, 0.0) }
+    let unit = (shown_zoom(s) * 4.0 / 3.0).to_f64()
+    ((t.x * unit).to_f32(), (t.y * unit).to_f32())
+}
+
 /// Scrolls the sheet by window units, kept to where it has cells.
 pub fn slide(mut s: State, dx: f32, dy: f32) {
     let unit = (shown_zoom(s) * 4.0 / 3.0).to_f64()
@@ -2271,7 +2301,8 @@ pub fn web_place(s: State) -> Place {
         y: (top * s.scale).round().to_i32()
         w: (viewer_w(s) * s.scale).round().to_u32()
         h: (viewer_h(s) * s.scale).round().to_u32()
-        visible: !s.covered && !(s.web is .Some(w) && w.now.failed.is_some()) && (s.edit.is_none() || web_beside(s)) && leaving(s).is_none() && s.folder.is_none() && !(s.over is .Delete(_)) && !(s.over is .Sure(_)) && !(s.over is .Ask(_)) && !(s.over is .Move(_)) && s.sheet == .None && !(s.over is .Setup(_))
+        // An email waits until it's known how large it's to be.
+        visible: !s.covered && !(s.web is .Some(w) && (w.now.failed.is_some() || s.letter.is_some() && w.now.tall == 0.0)) && (s.edit.is_none() || web_beside(s)) && leaving(s).is_none() && s.folder.is_none() && !(s.over is .Delete(_)) && !(s.over is .Sure(_)) && !(s.over is .Ask(_)) && !(s.over is .Move(_)) && s.sheet == .None && !(s.over is .Setup(_))
     }
 }
 

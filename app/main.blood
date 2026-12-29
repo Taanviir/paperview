@@ -666,10 +666,12 @@ priv fn start_compare(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: De
     let mine_old = dir_name(path) != join(home(), "before") && is_older(s.path, path, saved[0], saved[1])
     if s.table.is_some() {
         let sheets = sheets_changed(mut desk, mut second)
-        s.compare = .Some(Compare { path: path.clone(), open_is_old: mine_old, sheets: sheets.clone(), version: at })
+        let extra: Vec<str> = []
+        if s.table is .Some(a) && o.table is .Some(b) { for n in b.names { if !a.names.contains(n) { extra.push(n.clone()) } } }
+        s.compare = .Some(Compare { path: path.clone(), open_is_old: mine_old, sheets: sheets.clone(), extra: move extra, version: at })
         s.beside.push(move o)
         s.find = .None
-        let first = match s.table { .Some(t) => if sheets.is_empty() || sheets.contains(t.names[t.active]) { t.active } else { index_of(t.names, sheets[0]) ?? t.active }, .None => 0 }
+        let first = match s.table { .Some(t) => if sheets.is_empty() || sheets.contains(t.names[t.active]) { t.active } else { index_of(tab_names(s, t), sheets[0]) ?? t.active }, .None => 0 }
         beside_tab(mut s, mut desk, mut second, first)
         return
     }
@@ -695,16 +697,18 @@ priv fn index_of(names: Vec<str>, name: str) -> Option<u64> { for i in 0..names.
 /// Shows the same sheet of both workbooks, with what differs in it.
 priv fn beside_tab(mut s: State, mut desk: Desk, mut second: Desk, i: u64) needs { std.sys.Fs } {
     let .Some(o) = s.beside.try_pop() else { return }
-    let name = match s.table { .Some(t) => t.names[std.num.min(i, t.names.len() - 1)].clone(), .None => "" }
-    let _: Option<()> = try desk.show_tab(mut s, i)
+    let mine = match s.table { .Some(t) => t.names.len(), .None => 0 }
+    let extra: Option<u64> = if i >= mine { .Some(i - mine) } else { .None }
+    let name = match s.table { .Some(t) => { let all = tab_names(s, t); all[std.num.min(i, all.len() - 1)].clone() }, .None => "" }
+    if extra.is_some() { desk.show_no_tab(mut s) } else { let _: Option<()> = try desk.show_tab(mut s, i) }
     let there: Option<u64> = match o.table { .Some(t) => index_of(t.names, name), .None => .None }
     if there is .Some(k) { let _: Option<()> = try second.show_tab(mut o, k) } else { second.show_no_tab(mut o) }
     let mine_old = match s.compare { .Some(c) => c.open_is_old, .None => true }
-    let hunks = if there.is_none() { [] } else if mine_old { mark_cells(mut desk, mut second) } else { mark_cells(mut second, mut desk) }
+    let hunks = if there.is_none() || extra.is_some() { [] } else if mine_old { mark_cells(mut desk, mut second) } else { mark_cells(mut second, mut desk) }
     redraw_cells(mut s)
     redraw_cells(mut o)
     s.beside.push(move o)
-    if std.mem.take(mut s.compare) is .Some(c) { c.hunks = move hunks; c.on = 0; s.compare = .Some(move c) }
+    if std.mem.take(mut s.compare) is .Some(c) { c.hunks = move hunks; c.on = 0; c.extra_on = extra; s.compare = .Some(move c) }
     go_hunk(mut s, 0)
 }
 
@@ -1299,6 +1303,7 @@ priv fn ask_file(mut s: State, what: Asking) needs { winshell.Host } {
     try {
         let got: Vec<str> = match what {
             .Open { folder } => winshell.Host.open_dialog("Open", .None, folder, false)?
+            .SaveIn => winshell.Host.open_dialog("Save in", .Some(save_dir(s)), true, false)?
             .AddPdf => winshell.Host.open_dialog("Add a PDF", .Some(save_dir(s)), false, false)?
             .Signature => winshell.Host.open_dialog("Choose a picture of your signature", .None, false, false)?
             .Photo => winshell.Host.open_dialog("Choose a picture", .None, false, false)?
@@ -1328,6 +1333,7 @@ priv fn chosen(mut s: State, desk: Desk, jobs: std.sync.Channel<Job>, what: Aski
     if (what is .Copy { .. }) || (what is .Pdf { .. }) || (what is .Pages { .. }) || (what is .Usual { .. }) { let _: Option<()> = try std.sys.Fs.make_dir_all(dir_name(path)) }
     match what {
         .Open { .. } => s.todo.push(.OpenPath { path: path.clone() })
+        .SaveIn => save_in(mut s, path)
         .Signature => load_signature(mut s, path)
         .Photo => add_photo(mut s, path)
         .Copy { of } => {
@@ -2267,6 +2273,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     s.toast = ""
                     let _ = jobs.try_send(.Unpack { zip: s.path.clone(), file: f, to: to })
                 }
+                .SaveIn => ask_file(mut s, .SaveIn)
                 .AsidePack { row } => {
                     if !s.pair || s.unpacking != "" { continue }
                     let .Some(p) = s.beside[0].pack else { continue }

@@ -76,3 +76,18 @@ test "an email inside an email is named, and says it can't be opened" {
     let page = letter_of(inside.Mail { parts: [inside.Part { name: "Older", in_pieces: true }] }).page
     assert page.contains("Older<small>Can't be opened here</small></span>") && !page.contains("file-0")
 }
+
+test "a short email shows whole, and a long one as wide as there's room" {
+    provide { webview.Host.Memory } {
+        let s = State { path: "/a.eml", win_w: 1200.0, win_h: 700.0, letter: .Some(Letter { page: "" }) }
+        s.web = .Some(Web { handle: webview.Host.open(0, "/a.html")?, now: webview.State {} })
+        assert !web_place(s).visible
+        for (tall, whole) in [(1000.0f32, true), (3000.0, false), (1.0, false)] {
+            if std.mem.take(mut s.web) is .Some(w) { w.now.tall = tall; s.web = .Some(move w) }
+            assert web_place(s).visible
+            assert if whole { shown_zoom(s) < 0.7 && tall * shown_zoom(s) <= viewer_h(s) } else { shown_zoom(s) == 1.0 }
+        }
+        send(mut s, .FitToggle)
+        assert shown_zoom(s) == 1.0
+    }
+}

@@ -422,6 +422,18 @@ priv const TAB_MOST: f32 = 220.0
 
 priv fn tab_w(name: str) -> f32 { std.f32.min(wide_as(name) + 28.0, TAB_MOST) }
 
+/// The open workbook's sheets, and in a comparison those that only the other has.
+pub fn tab_names(s: State, t: TableInfo) -> Vec<str> {
+    let out = t.names.clone()
+    if s.compare is .Some(c) { for n in c.extra { out.push(n.clone()) } }
+    out
+}
+
+pub fn tab_on(s: State, t: TableInfo) -> u64 {
+    if s.compare is .Some(c) { if c.extra_on is .Some(k) { return t.names.len() + k } }
+    t.active
+}
+
 /// The sheets, and what's to be said about the cells picked.
 pub fn sheet_bar(s: State, t: TableInfo, mut v: ui.View<Msg>, l: Look) {
     let acts: Vec<(str, Msg)> = []
@@ -436,16 +448,18 @@ pub fn sheet_bar(s: State, t: TableInfo, mut v: ui.View<Msg>, l: Look) {
     let whole = pane_w(s)
     let room = std.f32.max(whole - 16.0 - std.f32.min(right, whole * 0.75), 60.0)
     // The sheet being shown stays in the row, however many come before it.
+    let names = tab_names(s, t)
+    let on = tab_on(s, t)
     let from: u64 = 0
     loop {
         let w: f32 = 0.0
-        for i in from..=t.active { w += tab_w(t.names[i]) }
-        if w <= room || from >= t.active { break }
+        for i in from..=on { w += tab_w(names[i]) }
+        if w <= room || from >= on { break }
         from += 1
     }
     v.rect("edge", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) })
     v.row("tabs", ui.Box { h: .Fixed { pt: tabs_h(s) - 1.0 }, align: .Center, style: v.style(ui.Style { bg: .Some(l.panel), pad: ui.Insets.xy(8.0, 0.0), clip_children: true }) }) { mut v =>
-        v.row("names", ui.Box { w: .Fixed { pt: room }, h: .Fill, align: .Center, style: v.style(ui.Style { clip_children: true }) }) { mut v => if t.names.len() > 1 { for i in from..t.names.len() { sheet_tab(s, t, i, mut v, l) } } }
+        v.row("names", ui.Box { w: .Fixed { pt: room }, h: .Fill, align: .Center, style: v.style(ui.Style { clip_children: true }) }) { mut v => if names.len() > 1 { for i in from..names.len() { sheet_tab(s, t, i, names[i], i == on, mut v, l) } } }
         v.space()
         for i in 0..t.only.len() {
             let said = shorten("${t.only[i].head} ${tidy(t.only[i].text)}", 34)
@@ -464,15 +478,14 @@ pub fn sheet_bar(s: State, t: TableInfo, mut v: ui.View<Msg>, l: Look) {
 }
 
 /// A sheet's name, with a line under the open one and a dot after one that differs. One that the file hides is slanted.
-priv fn sheet_tab(s: State, t: TableInfo, i: u64, mut v: ui.View<Msg>, l: Look) {
-    let on = i == t.active
+priv fn sheet_tab(s: State, t: TableInfo, i: u64, name: str, on: bool, mut v: ui.View<Msg>, l: Look) {
     let hidden = i < t.hides.len() && t.hides[i]
-    let changed = match s.compare { .Some(c) => c.sheets.contains(t.names[i]), .None => false }
-    let w = tab_w(t.names[i]) + (if changed { 12.0 } else { 0.0 })
+    let changed = match s.compare { .Some(c) => c.sheets.contains(name), .None => false }
+    let w = tab_w(name) + (if changed { 12.0 } else { 0.0 })
     let st = ui.Style { hover_bg: .Some(l.hover), opacity: if hidden { 0.7 } else { 1.0 }, clip_children: true }
-    act(mut v, "", .Some(i), if hidden { "${t.names[i]} (hidden in this file)" } else { t.names[i] }, .One { on: on }, true, ui.Box { w: .Fixed { pt: w }, h: .Fill }, st, .Tab { index: i }) { mut v =>
+    act(mut v, "", .Some(i), if hidden { "$name (hidden in this file)" } else { name }, .One { on: on }, true, ui.Box { w: .Fixed { pt: w }, h: .Fill }, st, .Tab { index: i }) { mut v =>
         v.row("name", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
-            v.text("n", shorten(t.names[i], 27), v.style(ui.Style { font: ui.Font.sized(13.0, if hidden { slanted_face() } else { PLAIN }), color: .Some(if on { l.text } else { l.muted }) }))
+            v.text("n", shorten(name, 27), v.style(ui.Style { font: ui.Font.sized(13.0, if hidden { slanted_face() } else { PLAIN }), color: .Some(if on { l.text } else { l.muted }) }))
             if changed { v.rect("dot", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: v.style(ui.Style { bg: .Some(l.edited), radius: 3.0 }) }) }
         }
         v.rect("under", ui.Box { h: .Fixed { pt: 2.0 }, style: v.style(ui.Style { bg: .Some(if on { l.accent } else { ui.Color.clear() }) }) })

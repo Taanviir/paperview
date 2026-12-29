@@ -58,6 +58,7 @@ typedef struct {
     size_t holes_n;
     double zoom;
     uint32_t fail, fail_code, pdf, pdf_code;
+    double tall;        // the page's own height once it has loaded, 1 when that isn't known
     Text sites, links, files, keys;
     Served *served;
     size_t served_n;
@@ -678,6 +679,14 @@ static HRESULT on_content(Page *p, void *s, void *args) {
     return S_OK;
 }
 
+static HRESULT on_tall(Page *p, void *a, void *b) {
+    if (p == NULL) return S_OK;
+    const wchar_t *said = SUCCEEDED((HRESULT)(intptr_t)a) && b != NULL ? wcsstr((const wchar_t *)b, L"\"value\":") : NULL;
+    double n = said != NULL ? wcstod(said + 8, NULL) : 1.0;
+    p->tall = n >= 1.0 && n < 1.0e7 ? n : 1.0;
+    return S_OK;
+}
+
 static HRESULT on_loaded(Page *p, void *s, void *b) {
     ICoreWebView2NavigationCompletedEventArgs *args = b;
     UINT64 id = 0u;
@@ -690,6 +699,8 @@ static HRESULT on_loaded(Page *p, void *s, void *b) {
     (void)ICoreWebView2NavigationCompletedEventArgs_get_IsSuccess(args, &ok);
     (void)ICoreWebView2NavigationCompletedEventArgs_get_WebErrorStatus(args, &why);
     p->loading = false;
+    p->tall = 1.0;
+    if (ok) { HRESULT hr; WITH_HOOK(hr, p, ICoreWebView2CallDevToolsProtocolMethodCompletedHandler, on_tall, ICoreWebView2_28_CallDevToolsProtocolMethod(p->web, L"Runtime.evaluate", L"{\"expression\":\"document.body ? document.body.offsetHeight : 1\",\"returnByValue\":true}", h)); p->tall = SUCCEEDED(hr) ? 0.0 : 1.0; }
     if (!ok && why != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED && p->fail == PV_FAIL_NONE) fail_page(p, PV_FAIL_LOAD, (uint32_t)why);
     return S_OK;
 }
@@ -1255,6 +1266,7 @@ uint32_t pv_web_state(uint64_t handle, double *out, size_t out_n) {
     out[PV_CHANGED] = p->changed;
     out[PV_PDF] = p->pdf;
     out[PV_PDF_CODE] = p->pdf_code;
+    out[PV_TALL] = p->tall;
     if (p->web == NULL) return 0u;
     INT32 n = 0, at = 0;
     if (p->find != NULL && p->term != NULL) {

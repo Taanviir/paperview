@@ -256,3 +256,38 @@ test "the open sheet's tab has a line under it, at the end of a bar 38 high" {
         assert under.w == first.w && under.h == 2.0 && under.y + under.h == 700.0
     }
 }
+
+test "a sheet has a bar down its side and one along its foot, and dragging them moves it" {
+    provide { std.sys.MemFs } {
+        let csv = ""
+        for i in 0..400u64 { csv.push("row $i"); for k in 0..30u64 { csv.push(",value $k") }; csv.push("\n") }
+        let (s, _) = sheet_open(csv)?
+        s.win_w = 900.0
+        s.win_h = 700.0
+        let (wide, tall) = sheet_long(s)
+        assert wide > viewer_w(s) && tall > table_h(s)
+        send(mut s, .ThumbGrab { what: .Sheet })
+        send(mut s, .ThumbMove { what: .Sheet, dy: 5000.0 })
+        assert (slid_to(s).1 - (tall - table_h(s))).abs() < 1.0 && slid_to(s).0 == 0.0
+        send(mut s, .ThumbGrab { what: .Across })
+        send(mut s, .ThumbMove { what: .Across, dy: 5000.0 })
+        assert (slid_to(s).0 - (wide - viewer_w(s))).abs() < 1.0
+        send(mut s, .ThumbMove { what: .Across, dy: -5000.0 })
+        assert slid_to(s).0 == 0.0
+    }
+}
+
+test "sheets that only the other workbook has come after the open one's" {
+    let s = State { path: "/a.xlsx" }
+    s.table = .Some(TableInfo { names: ["Jan", "Feb"], active: 1 })
+    s.compare = .Some(Compare { path: "/b.xlsx", extra: ["Mar"] })
+    if s.table is .Some(t) { assert tab_names(s, t) == ["Jan", "Feb", "Mar"] && tab_on(s, t) == 1 }
+    send(mut s, .TabStep { forward: true })
+    assert s.todo == [Todo.Tab { index: 2 }]
+    if std.mem.take(mut s.compare) is .Some(c) { c.extra_on = .Some(0); s.compare = .Some(move c) }
+    s.todo.clear()
+    send(mut s, .TabStep { forward: true })
+    assert s.todo.is_empty()
+    send(mut s, .TabStep { forward: false })
+    assert s.todo == [Todo.Tab { index: 1 }]
+}
