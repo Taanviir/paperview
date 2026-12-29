@@ -72,6 +72,11 @@ pub struct Fitting { pub img: image.Image, pub w: u32, pub h: u32 }
 /// Reads any picture, at the share of its size that `share` gives for its width and height. Windows
 /// helps with the formats Blood can't read and the ones too large for it.
 pub fn picture_at(path: str, share: |u32, u32| -> f32) -> Option<Fitting> needs { std.sys.Fs, winshell.Pictures } {
+    // A photo that shows small is read small, which is quicker. Windows asks for a far one in many small pieces.
+    if (ext_of(path) == "jpg" || ext_of(path) == "jpeg") && !is_far(path) {
+        let got = system_picture(path, { w, h => let z = share(w, h); if z <= 0.5 && w.to_u64() * h.to_u64() > 2000000 { z } else { 0.0 } })
+        if got.is_some() { return got }
+    }
     let own: Option<(image.Image, u64)> = if needs_windows(path) { .None } else { try load_raw(path) }
     if std.mem.take(mut own) is .Some(got) {
         let tag = got.1
@@ -84,12 +89,18 @@ pub fn picture_at(path: str, share: |u32, u32| -> f32) -> Option<Fitting> needs 
         }
         return .Some(Fitting { img: upright(move i, tag), w: w, h: h })
     }
+    system_picture(path, { w, h => share(w, h) })
+}
+
+/// Has the system read it. None when it can't, or when `share` says 0.
+priv fn system_picture(path: str, share: |u32, u32| -> f32) -> Option<Fitting> needs { std.sys.Fs, winshell.Pictures } {
     let size: Option<(u32, u32)> = try winshell.Pictures.size(path)
     let .Some((rw, rh)) = size else { return .None }
     let known: Option<u64> = try tag_in(path)
     let tag = known ?? 1
     let (w, h) = if tag >= 5 { (rh, rw) } else { (rw, rh) }
     let z = share(w, h)
+    if z <= 0.0 { return .None }
     let got: Option<winshell.Picture> = try winshell.Pictures.read(path, if z < 1.0 { part_of(rw, z) } else { 0 })
     let .Some(p) = std.mem.take(mut got) else { return .None }
     .Some(Fitting { img: upright(image.Image { w: p.w, h: p.h, pixels: std.mem.take(mut p.rgba) }, tag), w: w, h: h })

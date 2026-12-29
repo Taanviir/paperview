@@ -119,7 +119,7 @@ Ctrl+D asks for a second file and suggests ones with nearly the same name. It wo
 
 The older file is on the left. Words only it has are red, and words only the newer one has are green. F7 and Shift+F7 go through the changes. Only text is compared, so a changed picture isn't marked.
 
-Two workbooks show the same sheet side by side, starting with the first one that differs. A dot marks each sheet that isn't the same in both. Long sheets are compared to their last row.
+Two workbooks show the same sheet side by side, starting with the first one that differs. A dot marks each sheet that isn't the same in both. Sheets that only the other workbook has come last. Long sheets are compared to their last row.
 
 ## Earlier versions of a file
 
@@ -158,7 +158,7 @@ Press **Edit** (Ctrl+E). The bar over the page then has the tools, and the one a
 Some things to know:
 
 - Text that gets longer doesn't push what's below it down.
-- If the PDF's own font lacks a letter you type, the text shows in the nearest font on your PC. Changed Arabic and Hebrew text always does.
+- If the PDF's own font lacks a letter you type, the text shows in the nearest font on your PC. In Arabic that goes for a letter's shape too: one the PDF never uses at the start of a word, say, isn't in it.
 - A paragraph set to fill its lines from edge to edge becomes left-aligned when you change it.
 - The text in a scan is part of the picture. Cover it and write on top.
 - A PDF that's locked against changes can't be edited. You can still sign it.
@@ -186,7 +186,7 @@ Added pages bring their links and form fields, but not their PDF's bookmarks. A 
 
 ## Saving, exporting and printing
 
-**Save** (Ctrl+S) writes a copy, and the original stays as it was. Paperview asks where it goes. Press Enter to save it beside the original, or type another name. Pick a folder to save it there, or type a new folder's name in the path to have it made. If the name is taken you get one that's free, with **Replace** below it. The copy of a PDF is called `name (edited)`, or `name (signed)` or `name (filled)` when that's all you did.
+**Save** (Ctrl+S) writes a copy, and the original stays as it was. Paperview asks where it goes. Press Enter to save it beside the original, or type another name. Pick a folder to save it there, find one with **Browse folders**, or type a new folder's name in the path to have it made. If the name is taken you get one that's free, with **Replace** below it. The copy of a PDF is called `name (edited)`, or `name (signed)` or `name (filled)` when that's all you did.
 
 **Export PDF** works on documents, slides, the sheet you're on, pictures, text and web pages. It's Ctrl+Shift+S, and **Print** is Ctrl+P. Both are in the ... menu.
 

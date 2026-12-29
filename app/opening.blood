@@ -14,6 +14,8 @@ fn show_limit(path: str) -> u64 {
 
 /// A picture with more pixels is only held whole while it's looked at closely.
 pub const ROOMY: u64 = 32000000
+/// Pixels in a picture that's kept whole.
+priv const SMALL_PICTURE: f32 = 6000000.0
 // Graphics cards take no picture larger.
 priv const MAX_ACROSS: f64 = 16384.0
 pub const MAX_FILE: u64 = 1073741824
@@ -74,7 +76,7 @@ pub fn open_file(move s: State, move desk: Desk, path: str, password: str) -> Op
             return o
         }
         .Mail => {
-            let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, MOST_MAIL)
+            let bytes: Option<std.bytes.Bytes> = try read_bounded(path, MOST_MAIL)
             if move bytes is .Some(b) { o.letter = try read_letter(path, b.into_vec()) }
             if o.letter.is_none() { o.s.note = "${base_name(path)} isn't an email Paperview can read." }
             return o
@@ -83,7 +85,7 @@ pub fn open_file(move s: State, move desk: Desk, path: str, password: str) -> Op
         .Other if is_packed(path) => { o.s.note = "Paperview doesn't open ${ext_of(path)} files."; return o }
         .Text | .Web | .Other => {
             let most = show_limit(path)
-            let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, most)
+            let bytes: Option<std.bytes.Bytes> = try read_bounded(path, most)
             if bytes.is_none() { bytes = try read_start(path, most); if bytes.is_some() { o.s.short = "Only the first ${most / 1048576} MB of this file is shown." } }
             match bytes {
                 .Some(b) => {
@@ -94,7 +96,7 @@ pub fn open_file(move s: State, move desk: Desk, path: str, password: str) -> Op
             }
         }
         .Word | .Slides | .Sheet | .Pdf => {
-            let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, MAX_FILE)
+            let bytes: Option<std.bytes.Bytes> = try read_bounded(path, MAX_FILE)
             match move bytes {
                 .Some(b) => read_in(mut o.desk, mut o.s, b.into_vec(), path, password)
                 .None => o.s.note = "Couldn't read ${base_name(path)}."
@@ -129,10 +131,13 @@ priv fn share_shown(s: State, w: u32, h: u32) -> f32 {
 
 pub fn most_share(w: u32, h: u32) -> f32 { std.f64.min(MAX_ACROSS / std.num.max(w, h).to_f64(), 1.0).to_f32() }
 
-/// How much of its size a picture is wanted at when it's shown `across` pixels wide: all of it, or
-/// half of a very large one for as long as that will do.
+/// How much of its size a picture is wanted at when it's shown `across` pixels wide: as much as shows, in steps so that
+/// zooming in doesn't read it each time. The graphics card has no trouble with a small one.
 pub fn share_wanted(l: Leaf, across: f32) -> f32 {
-    if (l.w * l.h).to_u64() > ROOMY && across <= l.w * 0.52 { 0.5 } else { most_share(l.w.to_u32(), l.h.to_u32()) }
+    let most = most_share(l.w.to_u32(), l.h.to_u32())
+    if l.w * l.h <= SMALL_PICTURE { return most }
+    for step in [0.125f32, 0.25, 0.5] { if step < most && across <= l.w * step * 1.04 { return step } }
+    most
 }
 
 /// Draws the page that shows first, before the window asks.
@@ -154,7 +159,7 @@ priv const MOST_DIFFED: u64 = 2097152
 priv fn read_changes(mut o: Opened, given: Diff, path: str) -> bool needs { std.sys.Fs, winshell.Programs } {
     let d = Diff { root: given.root.clone(), id: given.id.clone(), kind: given.kind, exe: given.exe.clone(), before: given.before.clone(), unfolded: given.unfolded.clone() }
     if d.before.is_none() { d.before = before_of(d.exe, d.root, d.id) }
-    let now: Option<std.bytes.Bytes> = if d.kind == .Deleted { .Some(std.bytes.Bytes.new()) } else { try std.sys.Fs.read_regular_bounded(path, MOST_DIFFED) }
+    let now: Option<std.bytes.Bytes> = if d.kind == .Deleted { .Some(std.bytes.Bytes.new()) } else { try read_bounded(path, MOST_DIFFED) }
     let .Some(a) = d.before else { return false }
     let .Some(b) = now else { return false }
     if a.len() > MOST_DIFFED || !o.desk.open_changes(mut o.s, a.view_of(), b.view_of(), path, d.unfolded) { return false }

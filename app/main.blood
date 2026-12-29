@@ -139,7 +139,8 @@ priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, 
     // The headings' tab takes some of the list's room.
     if row_of(s.tree, path) is .Some(i) { show_row(mut s, i) }
     for d in o.drawn {
-        if d.page >= s.leaves.len() || d.sharp != sharp_for(s, d.page) { continue }
+        // The window can turn out a little larger or smaller than it was. It shows meanwhile, and is drawn again after.
+        if d.page >= s.leaves.len() || (d.sharp / sharp_for(s, d.page) - 1.0).abs() > 0.3 { continue }
         let id = ui.ImageId.none()
         let _ = r.with_window(.Main, { mut w => id = w.upload_image(d.bits.rgba.view_of(), d.bits.w.to_u64(), d.bits.h.to_u64()) })
         s.leaves[d.page].image = id
@@ -469,7 +470,7 @@ priv fn ask_player(mut s: State, ask: Ask) needs { media.Player } {
 priv fn read_cues(path: str) -> Vec<media.Cue> needs { std.sys.Fs } {
     let stem = path[0..(path.len() - ext_of(path).len() - 1)].clone()
     for end in [".srt", ".vtt", ".en.srt", ".en.vtt"] {
-        let got: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded("$stem$end", OTHER_LIMIT)
+        let got: Option<std.bytes.Bytes> = try read_bounded("$stem$end", OTHER_LIMIT)
         if got is .Some(b) { return media.subtitles(letters.decode(b.view_of())) }
     }
     []
@@ -544,7 +545,7 @@ priv fn go_to(mut s: State, given: str, and_cards: bool) needs { std.sys.Fs } {
 /// Reads a file to lay it out beside the open one. None when it can't be shown there.
 priv fn read_beside(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut second: Desk, path: str, move o: State) -> Option<State> needs { std.sys.Fs, ui.WindowHost, winshell.Pictures } {
     second.clear()
-    let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, MAX_FILE)
+    let bytes: Option<std.bytes.Bytes> = try read_bounded(path, MAX_FILE)
     let .Some(b) = bytes else { s.toast = "Couldn't read ${base_name(path)}."; return .None }
     let ok: Option<()> = match kind_of(path) {
         .Word => try second.open_word(mut o, b.clone().into_vec())
@@ -581,7 +582,7 @@ priv fn start_aside(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk
         try {
             let at = path.clone()
             if kind_of(path) == .Mail {
-                let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, MOST_MAIL)
+                let bytes: Option<std.bytes.Bytes> = try read_bounded(path, MOST_MAIL)
                 if move bytes is .Some(b) { o.letter = try read_letter(path, b.into_vec()) }
                 o.copies = s.copies.clone()
                 o.copied_n = s.copied_n
@@ -1033,7 +1034,7 @@ priv fn add_pdfs(mut s: State, paths: Vec<str>, at: Option<u64>) needs { std.sys
         let name = base_name(path)
         if kind_of(path) != .Pdf { s.toast = "Only PDFs can be added here."; continue }
         let seen = stamp_of(path)
-        let bytes: Option<Vec<u8>> = try std.sys.Fs.read(path)
+        let bytes: Option<Vec<u8>> = try read_whole(path)
         let .Some(b) = bytes else { s.toast = "$name couldn't be read."; continue }
         let got = try pdfpage.File.open(b.clone(), "")
         match got {
@@ -1349,7 +1350,7 @@ priv fn chosen(mut s: State, desk: Desk, jobs: std.sync.Channel<Job>, what: Aski
         .AddPdf => s.todo.push(.PagesAdd { paths: [path.clone()], at: .None })
         .Usual { of } => {
             try {
-                let b = std.sys.Fs.read(of)?
+                let b = read_whole(of)?
                 write_copy_at(path, b.view_of(), mark_of(of))?
             } catch { _ => { s.toast = "${base_name(path)} couldn't be saved."; return } }
             let saved = "Saved ${base_name(path)} in ${base_name(dir_name(path))}"
@@ -1410,7 +1411,7 @@ priv fn print(mut s: State, mut desk: Desk) needs { std.sys.Fs, winshell.Host, w
     try {
         if redo {
             light.dark = false
-            own.open_text(mut light, std.sys.Fs.read(s.path)?.view_of(), s.path)
+            own.open_text(mut light, read_whole(s.path)?.view_of(), s.path)
             n = light.doc.pages.len()
         }
     } catch { _ => { s.toast = "${base_name(s.path)} couldn't be read."; return } }
@@ -1442,7 +1443,7 @@ priv fn print_file(mut s: State, desk: Desk, path: str) needs { std.sys.Fs, wins
     let own = Desk {}
     own.share_fonts(desk)
     let t = State { path: path.clone() }
-    let bytes: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    let bytes: Option<Vec<u8>> = try read_whole(path)
     let .Some(b) = bytes else { s.toast = "The page couldn't be printed."; return }
     let ok: Option<()> = try own.open_pdf(mut t, b.clone(), "")
     if ok.is_none() { s.toast = "The page couldn't be printed."; return }
