@@ -80,6 +80,10 @@ priv fn close_file(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk)
     s.tool = .None
     for t in s.stamps { if !t.image.is_none() { release(mut r, t.image) } }
     s.stamps.clear()
+    forget_past(mut s)
+    s.form = .None
+    s.filling = .None
+    s.locked = false
     s.zoom = 1.0
     s.leaves.clear()
     s.doc = page.Doc {}
@@ -206,6 +210,8 @@ priv fn show_pages(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk,
         let was = (p.i, p.sharp)
         crew.drawing.retain({ d => d != was })
         if p.path != s.path || p.turn != s.turn || p.i >= s.leaves.len() { continue }
+        // It was asked for before something on it changed.
+        if s.leaves[p.i].edits != "" { continue }
         for f in p.missing { if !s.gone_fonts.contains(f) { s.gone_fonts.push(f.clone()) } }
         s.leaves[p.i].sharp = p.sharp
         let .Some(b) = p.bits else { continue }
@@ -230,6 +236,35 @@ priv fn show_pages(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk,
         let _ = files.try_send(.Page { path: s.path.clone(), i: i, sharp: sharp, turn: s.turn })
     }
     s.drawing = crew.drawing.len()
+}
+
+/// Pages that look different from the file, as something's gone from them or filled in, are drawn here.
+priv fn edited_pages(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk) needs { std.sys.Fs, ui.WindowHost } {
+    if kind_of(s.path) != .Pdf || s.leaves.len() != s.doc.pages.len() { return }
+    let (a, b) = in_view(s, drawn_ahead(s))
+    for i in 0..s.leaves.len() {
+        let mine = edits_on(s, i)
+        if s.leaves[i].edits != mine {
+            s.leaves[i].edits = mine.clone()
+            s.leaves[i].sharp = 0.0
+            s.pdf.blocks.retain({ p => p.0 != i })
+            r.invalidate(.Main)
+        }
+        if mine == "" || i < a || i >= b { continue }
+        let sharp = sharp_for(s, i)
+        if s.leaves[i].sharp == sharp { continue }
+        s.leaves[i].sharp = sharp
+        if desk.edited_page(mut s, i, (sharp * 4.0 / 3.0).to_f64()) is .Some(p) {
+            let old = s.leaves[i].image
+            let _ = r.with_window(.Main, { mut w => s.leaves[i].image = w.upload_image(p.rgba.view_of(), p.w.to_u64(), p.h.to_u64()) })
+            if !old.is_none() { release(mut r, old) }
+            s.leaves[i].px_w = p.w
+            s.leaves[i].px_h = p.h
+        }
+        r.invalidate(.Main)
+        r.wake_now()
+        break
+    }
 }
 
 /// Draws the pages in view that aren't drawn at this zoom yet, one a turn so the window stays
@@ -893,6 +928,23 @@ priv fn fill_cards(mut s: State, mut r: ui.app.Runner<Win, Msg>, jobs: std.sync.
     s.folder = .Some(move f)
 }
 
+/// What a crash left of the file that's just been opened goes back on it, still unsaved.
+priv fn bring_back(mut s: State, mut desk: Desk) needs { std.sys.Env, std.sys.Fs, winshell.Pictures } {
+    let .Some(w) = put_work_back(mut s) else { return }
+    let .Some(o) = w.order else { return }
+    let said = s.toast.clone()
+    let was = s.changed
+    s.changed = false
+    open_pages(mut s, mut desk)
+    let more: Vec<str> = []
+    for i in 1..o.files.len() { more.push(o.files[i].path.clone()) }
+    if more.len() > 0 { add_pdfs(mut s, more, .None) }
+    let good = false
+    if std.mem.take(mut s.arrange) is .Some(p) { good = put_order_back(mut p, o); s.arrange = .Some(move p) }
+    s.changed = good || was
+    s.toast = if good { said } else { "The pages of ${base_name(s.path)} couldn't be put back as they were. A file that was added may have gone or changed." }
+}
+
 priv fn drop_pages(mut s: State) {
     if std.mem.take(mut s.arrange) is .Some(p) { for t in p.all { if !t.image.is_none() { s.loose.push(t.image) } } }
 }
@@ -1022,8 +1074,33 @@ priv fn show_table(mut s: State, mut r: ui.app.Runner<Win, Msg>, drawn: Option<p
     r.invalidate(.Main)
 }
 
+/// Copies, cuts or pastes in the words being typed on a page.
+priv fn clip_typing(mut s: State, act: EditAct) needs { winshell.Host } {
+    if act is .Paste {
+        let got: Option<str> = try winshell.Host.clipboard_text()
+        if got is .Some(t) { type_text(mut s, t.replace("\r\n", "\n").replace("\r", "\n")) }
+        return
+    }
+    let text = match s.pdf.typing { .Some(t) => t.e.selected(), .None => "" }
+    if text == "" { return }
+    let sent = try winshell.Host.set_clipboard_text(text.replace("\n", "\r\n"))
+    if sent is .Err(_) { s.toast = "It couldn't be copied." } else if act is .Cut { type_text(mut s, "") }
+}
+
+/// Puts a picture from a file on the page, at most half as large as it.
+priv fn add_photo(mut s: State, path: str) needs { std.sys.Fs, winshell.Pictures } {
+    let got: Option<image.Image> = any_picture(path)
+    let .Some(whole) = got else { s.toast = "${base_name(path)} couldn't be read."; return }
+    let most = 1800.0f64
+    let z = std.f64.min(most / std.f64.max(whole.w.to_f64(), whole.h.to_f64()), 1.0)
+    let small: Option<image.Image> = if z < 1.0 { try image.resample(whole, (whole.w.to_f64() * z).to_u32(), (whole.h.to_f64() * z).to_u32(), .Lanczos) } else { .None }
+    let img = small ?? whole
+    place_photo(mut s, page.Picture { w: img.w, h: img.h, rgba: img.pixels.clone() })
+}
+
 /// Copies, cuts or pastes in the editor.
 priv fn clip_edit(mut s: State, act: EditAct) needs { winshell.Host } {
+    if is_typing(s) { clip_typing(mut s, act); return }
     let .Some(d) = std.mem.take(mut s.edit) else { return }
     if act is .Paste {
         let got: Option<str> = try winshell.Host.clipboard_text()
@@ -1151,12 +1228,13 @@ priv fn ask_file(mut s: State, what: Asking) needs { winshell.Host } {
                 match winshell.Host.save_dialog(if some { "Extract pages" } else { "Save a copy" }, .Some(save_dir(s)), copy_name(s.path, word, "pdf"), ["pdf"])? { .Some(p) => [p.clone()], .None => [] }
             }
             .Signature => winshell.Host.open_dialog("Choose a picture of your signature", .None, false, false)?
+            .Photo => winshell.Host.open_dialog("Choose a picture", .None, false, false)?
             .Copy { .. } => {
                 let e = ext_of(s.path)
                 let ext = if (s.what == .Word) { "docx" } else if s.what != .Picture { "pdf" } else if e == "jpg" || e == "jpeg" || e == "webp" { e } else { "png" }
-                match winshell.Host.save_dialog("Save a copy", .Some(save_dir(s)), copy_name(s.path, if s.stamps.is_empty() { "(turned)" } else { "(signed)" }, ext), [ext])? { .Some(p) => [p.clone()], .None => [] }
+                match winshell.Host.save_dialog("Save a copy", .Some(save_dir(s)), copy_name(s.path, copy_word(s), ext), [ext])? { .Some(p) => [p.clone()], .None => [] }
             }
-            .Pdf { .. } => match winshell.Host.save_dialog("Export PDF", .Some(save_dir(s)), copy_name(s.path, if s.stamps.len() > 0 { "(signed)" } else if ext_of(s.path) == "pdf" { "(copy)" } else { "" }, "pdf"), ["pdf"])? { .Some(p) => [p.clone()], .None => [] }
+            .Pdf { .. } => match winshell.Host.save_dialog("Export PDF", .Some(save_dir(s)), copy_name(s.path, if s.stamps.len() + s.pdf.fills.len() > 0 { copy_word(s) } else if ext_of(s.path) == "pdf" { "(copy)" } else { "" }, "pdf"), ["pdf"])? { .Some(p) => [p.clone()], .None => [] }
             .Print { path } => { winshell.Host.print_file(path, base_name(s.path))?; [] }
             .Usual { of } => {
                 let exts: Vec<str> = [ext_of(of)]
@@ -1184,10 +1262,11 @@ priv fn follow_dialog(mut s: State) needs { std.sys.Fs, winshell.Host } {
     s.asking = .None
 }
 
-priv fn chosen(mut s: State, desk: Desk, jobs: std.sync.Channel<Job>, what: Asking, path: str) needs { std.sys.Clock, std.sys.Fs, webview.Host, winshell.Host } {
+priv fn chosen(mut s: State, desk: Desk, jobs: std.sync.Channel<Job>, what: Asking, path: str) needs { std.sys.Clock, std.sys.Fs, webview.Host, winshell.Host, winshell.Pictures } {
     match what {
         .Open { .. } => s.todo.push(.OpenPath { path: path.clone() })
         .Signature => load_signature(mut s, path)
+        .Photo => add_photo(mut s, path)
         .Copy { of } => {
             if of != s.path { s.toast = "Another file is open now, so nothing was saved."; return }
             write_away(mut s, desk, jobs, path, false, .Some(take_leave(mut s) ?? .Open { path: path.clone() }))
@@ -1332,7 +1411,7 @@ priv fn save(mut s: State) needs { winshell.Host } {
 /// that fails.
 priv fn write_away(mut s: State, desk: Desk, jobs: std.sync.Channel<Job>, to: str, pdf: bool, then: Option<Next>, print: bool = false) needs { std.sys.Clock, std.sys.Fs, winshell.Host } {
     if s.saving is .Some(c) { s.toast = "${base_name(c.to)} is still being saved."; return }
-    let c = Copying { path: s.path.clone(), to: to.clone(), pdf: pdf, password: desk.secret(), stamps: s.stamps.clone(), turn: s.turn, now: std.sys.Clock.wall().ns / 1000000000 }
+    let c = Copying { path: s.path.clone(), to: to.clone(), pdf: pdf, password: desk.secret(), stamps: s.stamps.clone(), fills: s.pdf.fills.clone(), turn: s.turn, now: std.sys.Clock.wall().ns / 1000000000 }
     if s.table is .Some(t) { c.active = t.active; if t.rev > 0 { c.xs = t.xs.clone() } }
     s.saving = .Some(Saving { to: to.clone(), of: s.path.clone(), then: then.clone(), print: print })
     s.toast = ""
@@ -1346,7 +1425,7 @@ priv fn copied(mut s: State, to: str, good: bool) {
     let of = c.of.clone()
     let then = c.then.clone()
     if !good {
-        if s.path == of && (s.stamps.len() > 0 || (match s.arrange { .Some(p) => pages_changed(p), .None => false })) { s.changed = true }
+        if s.path == of && (s.stamps.len() + s.pdf.fills.len() > 0 || (match s.arrange { .Some(p) => pages_changed(p), .None => false })) { s.changed = true }
         s.quit_after = false
         s.toast = if c.print { "${base_name(of)} couldn't be printed." } else { "${base_name(to)} couldn't be saved. The original hasn't been changed." }
         return
@@ -1555,6 +1634,10 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
     s.has_log = logged == .Some(true)
     let last_file = match stopped { .Some(x) => x.open.clone(), .None => kept.file.clone() }
     let there: Option<bool> = try std.sys.Fs.exists(last_file)
+    if !looking && s.drafts.is_empty() && stopped.is_none() {
+        let left = left_work()
+        if left.len() > 0 && !left.contains(last_file) { last_file = left[0].clone(); there = .Some(true) }
+    }
     s.last_stop = if there == .Some(true) { last_file.clone() } else if s.tree.root != "" { "${s.tree.root}\\" } else { "" }
     if looking { if args.len() > 0 { s.todo.push(.OpenPath { path: args[0].clone(), how: How { quiet: true } }) } }
     else if args.len() > 0 { s.todo.push(asked_for(args[0])) }
@@ -1604,6 +1687,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             sh.on_change { w => .Resized { w: w.w, h: w.h, scale: w.scale } }
             if s.playing is .Some(p) { if p.now.playing { sh.frame() } else { sh.every("player", std.time.millis(100), .Tick) } }
             if s.path != "" && s.edit.is_none() { sh.every("disk", std.time.millis(1500), .CheckDisk) }
+            if s.changed && s.edit.is_none() { sh.every("work", std.time.millis(1500), .KeepWork) }
             if s.edit.is_some() { sh.every("edit", std.time.millis(2000), .EditWatch) }
             if s.aloud.is_some() { sh.every("aloud", std.time.millis(40), .Tick) }
             if stirred(s) { sh.every("rest", std.time.millis(2500), .Rest) }
@@ -1772,6 +1856,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         let looked = match s.find { .Some(f) => f.read, .None => 0 }
         if desk.search(mut s) { r.wake_now() }
         if s.find is .Some(f) { if f.read != looked { r.invalidate(.Main) } }
+        edited_pages(mut s, mut r, mut desk)
         if desk.is_away { show_pages(mut s, mut r, mut desk, mut crew, files) } else { draw_pages(mut s, mut r, mut desk) }
         fit_aside(mut s)
         do_aside(mut s, mut second)
@@ -1829,6 +1914,16 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             follow_preview(mut s)
             if s.preview.try_pop() is .Some(o) { draw_pages(mut o, mut r, mut third); s.preview.push(move o) }
         }
+        if is_modal(s) || !s.pdf.on || s.pdf.tool != .Text || s.pdf.typing.is_some() || s.pdf.sketch.is_some() { } else {
+            // The words of the pages in view that a click can change, a page a turn.
+            let (a, b) = in_view(s, 0.0)
+            for i in a..b {
+                let known = false
+                for p in s.pdf.blocks { if p.0 == i { known = true } }
+                if !known { desk.find_blocks(mut s, i); r.wake_now(); break }
+            }
+        }
+        drop_work(mut s)
         desk.draw_stamps(mut s)
         show_stamps(mut s, mut r)
         if desk.say_cells(mut s) { r.invalidate(.Main) }
@@ -1946,6 +2041,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                         }
                         if s.installed && s.path != from && !is_copy(s, s.path) { let _: Option<()> = try winshell.Host.note_recent(s.path) }
                         s.seen = stamp_of(s.path)
+                        bring_back(mut s, mut desk)
                         if s.history && !is_copy(s, s.path) { let _ = versions.try_send(.Note { path: s.path.clone() }) }
                         if how.line > 0 { desk.go_to_line(mut s, how.line) }
                         if how.find != "" && (s.doc.pages.len() > 0 && s.what != .Picture || s.table.is_some()) { s.find = .Some(Find { query: how.find.clone() }) }
@@ -2033,6 +2129,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     if s.edit.is_some() { focus_in = 3 }
                 }
                 .EditWatch => watch_edit(mut s)
+                .KeepWork => keep_work(mut s)
                 .Settle { mine, all } => settle_edit(mut s, mine, all)
                 .EditClip { act } => clip_edit(mut s, act)
                 .Quit => s.quitting = true
@@ -2053,6 +2150,14 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                 }
                 .OpenLink { url } => { try { winshell.Host.open_url(url)? } catch { e => s.toast = e.text("the link") } }
                 .KeepSignature => keep_signature(mut s)
+                .AddPicture => ask_file(mut s, .Photo)
+                .ReplaceInPdf => {
+                    let want: Option<Swap> = match s.pdf.swap { .Some(w) => .Some(Swap { find: w.find.clone(), by: w.by.clone(), case: w.case, whole: w.whole }), .None => .None }
+                    if want is .Some(w) {
+                        let n = desk.replace_everywhere(mut s, w)
+                        s.toast = if n == 0 { "\"${w.find}\" isn't in this PDF." } else if n == 1 { "Replaced 1 place." } else { "Replaced $n places." }
+                    }
+                }
                 .GoTo { dir } => go_to(mut s, dir, true)
                 .ListOf { dir } => go_to(mut s, dir, false)
                 .OpenHere { dir } => go_to(mut s, dir, true)

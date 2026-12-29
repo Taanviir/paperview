@@ -1,0 +1,116 @@
+namespace paperview
+
+/// A PDF of one page being edited, shown at 100%.
+priv fn marking_up() -> State {
+    let s = State { win_w: 1000.0, win_h: 843.0, sidebar: false, fit: false, path: "/d/a.pdf", signable: true, zoom: 1.0 }
+    s.doc.pages.push(page.Page { w: 600.0, h: 800.0 })
+    s.leaves.push(Leaf { w: 800.0, h: 1066.6 })
+    send(mut s, .EditToggle)
+    s
+}
+
+priv fn drag(mut s: State, a: (f64, f64), b: (f64, f64)) {
+    let _ = press_pdf(mut s, 0, a.0, a.1, 1)
+    let _ = drag_pdf(mut s, 0, b.0, b.1)
+    let _ = release_pdf(mut s)
+}
+
+test "a click on nothing starts writing there, and saying nothing leaves nothing" {
+    let s = marking_up()
+    assert s.pdf.on && press_pdf(mut s, 0, 100.0, 100.0, 1) && is_typing(s) && s.stamps.len() == 1
+    send(mut s, .EditType { text: "Hi" })
+    send(mut s, .Edit { act: .Enter })
+    send(mut s, .EditType { text: "you" })
+    assert s.stamps[0].kind is .Text { text, .. } && text == "Hi\nyou"
+    send(mut s, .Escape)
+    assert !is_typing(s) && s.stamps.len() == 1 && s.changed
+    let _ = press_pdf(mut s, 0, 300.0, 300.0, 1)
+    assert is_typing(s) && s.stamps.len() == 2
+    send(mut s, .Escape)
+    assert s.stamps.len() == 1
+}
+
+test "a paragraph that's clicked and not changed is left alone" {
+    let s = marking_up()
+    let look = Wording { was: [Mark { x: 50.0, y: 50.0, w: 100.0, h: 12.0 }] }
+    s.pdf.blocks = [(0, [BlockAt { x: 48.0, y: 48.0, w: 104.0, h: 16.0, text: "Rent", look: look, left: 50.0, top: 60.0 }])]
+    let _ = press_pdf(mut s, 0, 60.0, 55.0, 1)
+    assert is_typing(s) && edits_on(s, 0) != ""
+    send(mut s, .Escape)
+    assert s.stamps.is_empty() && !s.changed && !can_undo(s) && edits_on(s, 0) == ""
+    let _ = press_pdf(mut s, 0, 60.0, 55.0, 1)
+    send(mut s, .Edit { act: .All })
+    send(mut s, .Edit { act: .Delete { go: .Left } })
+    send(mut s, .Escape)
+    // Its words go from the page, and there's something to save.
+    assert s.stamps.len() == 1 && s.changed && pdf_items(s.stamps).len() == 1
+}
+
+test "shapes are dragged out, and changes are taken back and made again one at a time" {
+    let s = marking_up()
+    send(mut s, .Pdf { act: .Pick { tool: .Arrow } })
+    drag(mut s, (200.0, 200.0), (100.0, 260.0))
+    assert s.stamps.len() == 1 && s.pdf.tool == .Text && s.stamps[0].x == 100.0 && s.stamps[0].h == 60.0
+    let .Some(.Shape { shape: .Arrow { from, to }, .. }) = pdf_item(s.stamps[0]) else { assert false; return }
+    assert from == (200.0, 200.0) && to == (100.0, 260.0)
+    send(mut s, .Pdf { act: .Thick { up: true } })
+    send(mut s, .Pdf { act: .Nudge { dx: 1.0, dy: 0.0 } })
+    send(mut s, .Pdf { act: .Nudge { dx: 1.0, dy: 0.0 } })
+    assert s.stamps[0].x == 102.0
+    send(mut s, .Undo)
+    assert s.stamps[0].x == 100.0
+    send(mut s, .Undo)
+    send(mut s, .Undo)
+    assert s.stamps.is_empty() && !s.changed && !can_undo(s)
+    for _ in 0..3u64 { send(mut s, .Pdf { act: .Redo }) }
+    assert s.stamps.len() == 1 && s.stamps[0].x == 102.0 && s.changed && !can_redo(s)
+}
+
+test "a box without an outline has a fill" {
+    let s = marking_up()
+    send(mut s, .Pdf { act: .Pick { tool: .Box } })
+    send(mut s, .Pdf { act: .Outline })
+    assert !s.pdf.stroke.outline && s.pdf.stroke.fill.is_some()
+    send(mut s, .Pdf { act: .Fill { rgb: .None } })
+    assert s.pdf.stroke.outline
+}
+
+test "new fields get names of their own, and a tick box is small" {
+    let s = marking_up()
+    for y in [100.0f64, 200.0] {
+        send(mut s, .Pdf { act: .Pick { tool: .Field } })
+        drag(mut s, (100.0, y), (220.0, y + 20.0))
+    }
+    assert s.stamps[0].kind is .Field { name, .. } && name == "Field 1"
+    assert s.stamps[1].kind is .Field { name, .. } && name == "Field 2"
+    send(mut s, .Pdf { act: .Kind { kind: .Tick } })
+    assert s.stamps[1].w == 18.0
+}
+
+priv fn one_field(y: f64, name: str) -> Stamp { Stamp { page: 0, x: 50.0, y: y, w: 200.0, h: 20.0, kind: .Field { kind: .Line, name: name.clone(), choices: "", needed: false } } }
+
+test "the form is filled in on the page, and typing Tab goes to the next field" {
+    let s = marking_up()
+    let plain = pdfsave.from_pages(page.Doc { pages: [page.Page { w: 600.0, h: 800.0 }] }, paint.Faces.new(), pdfsave.Extras {})
+    let made = pdfsave.add(plain.view_of(), "", pdf_items([one_field(100.0, "a"), one_field(200.0, "b")]).view_of(), paint.Faces.new(), 0)?
+    let f = pdfpage.File.open(move made, "")?
+    s.form = .Some(pdfsave.form(mut f))
+    let _ = press_pdf(mut s, 0, 60.0, 110.0, 1)
+    assert s.filling.is_some()
+    send(mut s, .EditType { text: "Ada" })
+    send(mut s, .Edit { act: .Tab { out: false } })
+    send(mut s, .EditType { text: "Paris" })
+    send(mut s, .Edit { act: .Enter })
+    assert s.stamps.is_empty() && field_value(s, 0) == ["Ada"] && field_value(s, 1) == ["Paris"] && copy_word(s) == "(filled)"
+    send(mut s, .Undo)
+    assert field_value(s, 1).is_empty() && field_value(s, 0) == ["Ada"]
+}
+
+test "the caret goes to the nearest letter, and what's selected is marked a line at a time" {
+    let carets: Vec<(u64, f64, f64, f64)> = [(0u64, 0.0, 0.0, 10.0), (1u64, 5.0, 0.0, 10.0), (2u64, 0.0, 10.0, 10.0), (3u64, 5.0, 10.0, 10.0)]
+    assert caret_near(carets, 6.0, 12.0) == 3 && caret_near(carets, 6.0, -4.0) == 1
+    let e = open_editor("a\nb", Format {})
+    e.go(.Bottom, true)
+    let m = typed_marks(Typing { id: 1, e: move e }, carets)
+    assert m.len() == 2 && m[1].y == 10.0
+}

@@ -1,0 +1,728 @@
+/// Editing a PDF on its pages: a tool at a time puts words, shapes, marks, links and fields there, and
+/// every change can be taken back. What they make are stamps.
+namespace paperview
+
+@derive(Copy, Eq, Show)
+pub enum PdfTool { Text, Pen, Line, Arrow, Box, Ellipse, Cover, Link, Field, Mark { how: MarkHow } }
+
+/// A line or paragraph of the PDF that a click would change.
+@derive(Eq)
+pub struct BlockAt {
+    /// The frame around it.
+    pub x: f64
+    pub y: f64
+    pub w: f64
+    pub h: f64
+    pub text: str
+    pub look: Wording
+    /// The top left of its words as Paperview sets them.
+    pub left: f64
+    pub top: f64
+}
+
+/// Words being typed right on the page.
+pub struct Typing {
+    /// The stamp they're in.
+    pub id: u64
+    pub e: Editor
+    /// Where the caret goes once the words are laid out.
+    pub hit: Option<(f64, f64)> = .None
+    pub held: bool = false
+    /// What a block of the PDF said and how it looked, to leave it alone when nothing's changed.
+    pub first: Option<StampKind> = .None
+}
+
+/// Something being dragged out on a page: where it began, and what it is so far.
+pub struct Sketch { pub page: u64, pub x: f64, pub y: f64, pub points: Vec<(f64, f64)> = [], pub id: u64 = 0 }
+
+/// What was on the pages before a change.
+priv struct PagesWere { stamps: Vec<Stamp>, fills: Vec<Filled> }
+
+/// What a field of the form holds that isn't saved yet.
+@derive(Eq, std.Json)
+pub struct Filled { pub field: u64, pub value: Vec<str> }
+
+pub struct PdfEdit {
+    pub on: bool = false
+    pub tool: PdfTool = .Text
+    /// What the two buttons with a menu do.
+    pub marker: MarkHow = .Highlight
+    pub shape: PdfTool = .Box
+    /// How the next one looks: that of the last.
+    pub words: Wording = Wording {}
+    pub stroke: Stroke = Stroke {}
+    pub cover: u32 = 0xffffff
+    pub inks: [u32; 3] = [0xffd633, 0xe5242a, 0xe5242a]
+    pub typing: Option<Typing> = .None
+    pub sketch: Option<Sketch> = .None
+    /// The lines and paragraphs of the pages in view.
+    pub blocks: Vec<(u64, Vec<BlockAt>)> = []
+    /// The one under the mouse: its page and place.
+    pub over: Option<(u64, u64)> = .None
+    /// The selected one was selected before the mouse went down on it, and hasn't been moved.
+    pub again: bool = false
+    pub fills: Vec<Filled> = []
+    priv past: Vec<PagesWere> = []
+    priv ahead: Vec<PagesWere> = []
+    /// Changes of one kind in a row are one to undo.
+    priv key: str = ""
+    priv pictures: Vec<page.Picture> = []
+    priv ids: u64 = 0
+    /// Find and replace: whether it shows, and what it asks for.
+    pub swap: Option<Swap> = .None
+    /// The fonts there are to pick from.
+    pub families: Vec<str> = []
+}
+
+@derive(Eq)
+pub struct Swap { pub find: str = "", pub by: str = "", pub case: bool = false, pub whole: bool = false }
+
+@derive(Eq)
+pub enum PdfAct {
+    Open, Shut
+    Pick { tool: PdfTool }
+    Marks, Shapes, Families, Kinds
+    Picture, Replace, ReplaceAll, Case, Whole
+    Family { name: str }
+    Bold, Italic
+    Side { to: Flush }
+    Ink { rgb: u32 }
+    Thick { up: bool }
+    Outline
+    Fill { rgb: Option<u32> }
+    Kind { kind: NewField }
+    Needed
+    Nudge { dx: f64, dy: f64 }
+    Redo
+}
+
+priv const MOST_PAST: u64 = 300
+
+/// Shows what a tool does while nothing's selected.
+pub fn hint_of(tool: PdfTool) -> str {
+    match tool {
+        .Text => "Click any text to change it, or an empty spot to write there."
+        .Pen => "Draw with the mouse. Pick Text when you're done."
+        .Line => "Drag from one end to the other."
+        .Arrow => "Drag to where the arrow should point."
+        .Box => "Drag to draw a box."
+        .Ellipse => "Drag to draw a circle."
+        .Cover => "Drag over what should go. It's taken out of the saved copy, not only covered."
+        .Mark { how } => match how { .Highlight => "Select text to highlight it.", .Underline => "Select text to underline it.", .Strike => "Select text to strike it out." }
+        .Link => "Drag over what should be a link, then say where it goes."
+        .Field => "Drag where the field should be."
+    }
+}
+
+pub fn is_dragged(tool: PdfTool) -> bool { match tool { .Text | .Mark { .. } => false, _ => true } }
+
+/// Whether letters go onto the page.
+pub fn is_typing(s: State) -> bool { s.pdf.typing.is_some() }
+
+pub fn stamp_with(s: State, id: u64) -> Option<u64> {
+    for k in 0..s.stamps.len() { if s.stamps[k].id == id && id > 0 { return .Some(k) } }
+    .None
+}
+
+fn next_id(mut s: State) -> u64 { s.pdf.ids += 1; s.pdf.ids }
+
+/// Keeps a picture that's put on a page, so taking back and bringing back needn't copy it each time.
+fn keep_picture(mut s: State, p: page.Picture) -> u64 { s.pdf.pictures.push(p.clone()); s.pdf.pictures.len() }
+
+priv fn now_on(s: State) -> PagesWere {
+    let all: Vec<Stamp> = []
+    for t in s.stamps { all.push(Stamp { kind: t.kind.clone(), page: t.page, x: t.x, y: t.y, w: t.w, h: t.h, id: t.id, ink: t.ink }) }
+    PagesWere { stamps: move all, fills: s.pdf.fills.clone() }
+}
+
+/// To be called before a change. Those with the same `key` in a row are undone together.
+pub fn about_to(mut s: State, key: str) {
+    if key != "" && key == s.pdf.key { return }
+    s.pdf.key = key.clone()
+    let was = now_on(s)
+    s.pdf.past.push(move was)
+    if s.pdf.past.len() > MOST_PAST { let _ = s.pdf.past.try_remove(0) }
+    s.pdf.ahead.clear()
+}
+
+pub fn can_undo(s: State) -> bool { s.pdf.past.len() > 0 }
+pub fn can_redo(s: State) -> bool { s.pdf.ahead.len() > 0 }
+
+pub fn step_past(mut s: State, back: bool) {
+    end_typing(mut s)
+    let to = if back { s.pdf.past.try_pop() } else { s.pdf.ahead.try_pop() }
+    let .Some(p) = to else { return }
+    let was = now_on(s)
+    if back { s.pdf.ahead.push(move was) } else { s.pdf.past.push(move was) }
+    s.pdf.key = ""
+    put_back(mut s, move p)
+}
+
+/// Those that didn't change keep their pictures.
+priv fn put_back(mut s: State, move p: PagesWere) {
+    let old = std.mem.take(mut s.stamps)
+    for t in p.stamps {
+        let made = Stamp { kind: t.kind.clone(), page: t.page, x: t.x, y: t.y, w: t.w, h: t.h, id: t.id, ink: t.ink }
+        for o in 0..old.len() {
+            if old[o].id != t.id || old[o].kind != t.kind || old[o].w != t.w || old[o].h != t.h { continue }
+            std.mem.swap(mut made.picture, mut old[o].picture)
+            std.mem.swap(mut made.carets, mut old[o].carets)
+            std.mem.swap(mut made.image, mut old[o].image)
+            made.stale = old[o].stale
+            break
+        }
+        if made.picture.w == 0 && t.ink > 0 && t.ink <= s.pdf.pictures.len() { made.picture = s.pdf.pictures[t.ink - 1].clone() }
+        s.stamps.push(move made)
+    }
+    for o in old { if !o.image.is_none() { s.loose.push(o.image) } }
+    s.pdf.fills = p.fills.clone()
+    s.picked = .None
+    s.held = .None
+    s.changed = s.stamps.len() + s.pdf.fills.len() > 0
+}
+
+/// Another file, or this one read again: nothing's left of what was done.
+pub fn forget_past(mut s: State) {
+    let kept = std.mem.replace(mut s.pdf, PdfEdit {})
+    s.pdf = PdfEdit { words: Wording { was: [], of: 0, own: 0, lead: 0.0, gap: 0.0, width: 0.0, ..kept.words.clone() }, stroke: kept.stroke, cover: kept.cover, inks: kept.inks, marker: kept.marker, shape: kept.shape }
+}
+
+/// Lets go of the words being typed. Ones that say nothing go, and a paragraph that's as it was is left alone.
+pub fn end_typing(mut s: State) {
+    if end_field(mut s) { return }
+    let .Some(t) = std.mem.take(mut s.pdf.typing) else { return }
+    s.pdf.key = ""
+    let .Some(k) = stamp_with(s, t.id) else { return }
+    let bare = match s.stamps[k].kind { .Text { text, look } => text.trim() == "" && look.was.is_empty(), _ => return }
+    let same = t.first == .Some(s.stamps[k].kind.clone())
+    if bare || same {
+        drop_quietly(mut s, k)
+        // It was the only change since, so there's nothing to take back.
+        if s.pdf.past.len() > 0 { let last = s.pdf.past[s.pdf.past.len() - 1]; if last.stamps.len() == s.stamps.len() { let _ = s.pdf.past.try_pop() } }
+        s.changed = s.stamps.len() + s.pdf.fills.len() > 0
+    }
+}
+
+/// The pages, which take the letters typed on them.
+pub fn area_id() -> ui.Id { content_id().child("viewer").child("area") }
+
+/// Keeps the keyboard on the words being typed, after a click on them or on a button.
+fn refocus(s: State, mut cmds: ui.Cmds<Msg>) { if is_typing(s) { cmds.focus(area_id()) } }
+
+/// Selects nothing.
+pub fn let_go(mut s: State) {
+    end_typing(mut s)
+    s.picked = .None
+    s.held = .None
+    s.pdf.key = ""
+}
+
+fn drop_quietly(mut s: State, k: u64) {
+    if s.stamps.try_remove(k) is .Some(gone) { if !gone.image.is_none() { s.loose.push(gone.image) } }
+    s.picked = .None
+    s.held = .None
+}
+
+/// Starts typing in a stamp's words, the caret near a point of the page or at their end.
+pub fn type_on(mut s: State, k: u64, at: Option<(f64, f64)>, move first: Option<StampKind>) {
+    let .Text { text, .. } = s.stamps[k].kind else { return }
+    let e = open_editor(text, Format {})
+    e.go(.Bottom, false)
+    if at.is_none() && text == HOLDER { e.put(Pos {}, false); e.go(.Bottom, true) }
+    s.pdf.typing = .Some(Typing { id: s.stamps[k].id, e: move e, hit: at, first: move first })
+    s.picked = .Some(k)
+    s.selected = .None
+    s.pdf.key = "typing ${s.stamps[k].id}"
+}
+
+/// What new words say until something's typed.
+pub const HOLDER: str = "Text"
+
+pub fn byte_at(e: Editor, p: Pos) -> u64 {
+    let n = p.at
+    for i in 0..p.line { n += e.lines[i].len() + 1 }
+    n
+}
+
+pub fn pos_at(e: Editor, at: u64) -> Pos {
+    let left = at
+    for i in 0..e.lines.len() {
+        if left <= e.lines[i].len() { return Pos { line: i, at: left } }
+        left -= e.lines[i].len() + 1
+    }
+    let last = e.lines.len() - 1
+    Pos { line: last, at: e.lines[last].len() }
+}
+
+/// The place for a caret nearest to a point, first by its line.
+pub fn caret_near(all: Vec<(u64, f64, f64, f64)>, x: f64, y: f64) -> u64 {
+    let best: Option<(f64, f64, u64)> = .None
+    for c in all {
+        let down = if y < c.2 { c.2 - y } else if y > c.2 + c.3 { y - c.2 - c.3 } else { 0.0 }
+        let across = (x - c.1).abs()
+        let nearer = match best { .Some(b) => down < b.0 - 0.01 || down < b.0 + 0.01 && across < b.1, .None => true }
+        if nearer { best = .Some((down, across, c.0)) }
+    }
+    match best { .Some(b) => b.2, .None => 0 }
+}
+
+/// What a key does to the words being typed on the page.
+pub fn type_act(mut s: State, act: EditAct) {
+    let .Some(t) = std.mem.take(mut s.pdf.typing) else { return }
+    let .Some(k) = stamp_with(s, t.id) else { return }
+    let carets = s.stamps[k].carets.clone()
+    let before = t.e.rev
+    match act {
+        .Go { go, select } => {
+            if (go == .LineStart || go == .LineEnd) && carets.len() > 0 { line_edge(mut t.e, carets, go == .LineEnd, select) } else { t.e.go(go, select) }
+        }
+        .Up { select, .. } => climb(mut t.e, carets, false, select)
+        .Down { select, .. } => climb(mut t.e, carets, true, select)
+        .Delete { go } => t.e.delete(go)
+        .Enter if is_one_line(s) => { s.pdf.typing = .Some(move t); let _ = end_field(mut s); s.picked = .None; return }
+        .Tab { out } if s.filling.is_some() => { s.pdf.typing = .Some(move t); step_field(mut s, out); return }
+        .Enter => t.e.replace("\n", true)
+        .Undo => { if t.e.undo.is_empty() { s.pdf.typing = .Some(move t); step_past(mut s, true); return }; t.e.step_back() }
+        .Redo => t.e.step_forward()
+        .All => { t.e.put(Pos {}, false); t.e.go(.Bottom, true) }
+        _ => {}
+    }
+    let changed = t.e.rev != before
+    s.pdf.typing = .Some(move t)
+    if changed { typed(mut s) }
+}
+
+pub fn type_text(mut s: State, text: str) {
+    let .Some(t) = std.mem.take(mut s.pdf.typing) else { return }
+    t.e.replace(text, true)
+    s.pdf.typing = .Some(move t)
+    typed(mut s)
+}
+
+/// Puts what the editor holds into the stamp.
+priv fn typed(mut s: State) {
+    let .Some(t) = s.pdf.typing else { return }
+    let text = t.e.text()
+    let .Some(k) = stamp_with(s, t.id) else { return }
+    let .Text { look, .. } = s.stamps[k].kind else { return }
+    let kept = look.clone()
+    s.stamps[k].kind = .Text { text: text, look: kept }
+    s.stamps[k].stale = true
+    s.changed = true
+}
+
+priv fn caret_of(all: Vec<(u64, f64, f64, f64)>, at: u64) -> Option<(f64, f64, f64)> {
+    for c in all { if c.0 == at { return .Some((c.1, c.2, c.3)) } }
+    .None
+}
+
+priv fn climb(mut e: Editor, all: Vec<(u64, f64, f64, f64)>, down: bool, select: bool) {
+    let .Some((x, y, h)) = caret_of(all, byte_at(e, e.caret)) else { return }
+    let aim = if down { y + h * 1.5 } else { y - h * 0.5 }
+    let there = false
+    for c in all { if c.2 <= aim && c.2 + c.3 >= aim { there = true } }
+    if !there { e.go(if down { .Bottom } else { .Top }, select); return }
+    let to = pos_at(e, caret_near(all, x, aim))
+    e.put(to, select)
+}
+
+/// To the end of the line as it shows, which can be part of a longer one.
+priv fn line_edge(mut e: Editor, all: Vec<(u64, f64, f64, f64)>, end: bool, select: bool) {
+    let at = byte_at(e, e.caret)
+    let .Some((_, y, _)) = caret_of(all, at) else { return }
+    let best = at
+    for c in all { if (c.2 - y).abs() < 0.5 && (if end { c.0 > best } else { c.0 < best }) { best = c.0 } }
+    let to = pos_at(e, best)
+    e.put(to, select)
+}
+
+/// The caret, or the marks of what's selected, in points from the stamp's top left.
+pub fn typed_marks(t: Typing, all: Vec<(u64, f64, f64, f64)>) -> Vec<Mark> {
+    let (a, b) = t.e.span()
+    let from = byte_at(t.e, a)
+    let to = byte_at(t.e, b)
+    if from == to { return match caret_of(all, from) { .Some(c) => [Mark { x: c.0, y: c.1, w: 0.0, h: c.2 }], .None => [] } }
+    let out: Vec<Mark> = []
+    for i in 1..all.len() {
+        let l = all[i - 1]
+        let r = all[i]
+        if l.0 < from || r.0 > to || (l.2 - r.2).abs() > 0.5 { continue }
+        let x = std.f64.min(l.1, r.1)
+        let w = (l.1 - r.1).abs()
+        let last = out.len()
+        if last > 0 && (out[last - 1].y - l.2).abs() < 0.5 && (out[last - 1].x + out[last - 1].w - x).abs() < 0.5 { out[last - 1].w += w } else { out.push(Mark { x: x, y: l.2, w: w, h: l.3 }) }
+    }
+    out
+}
+
+priv fn block_at(s: State, i: u64, x: f64, y: f64) -> Option<u64> {
+    for b in s.pdf.blocks {
+        if b.0 != i { continue }
+        for k in 0..b.1.len() { let f = b.1[k]; if x >= f.x && x <= f.x + f.w && y >= f.y && y <= f.y + f.h { return .Some(k) } }
+    }
+    .None
+}
+
+/// The mouse moves over a page with nothing pressed.
+pub fn hover_pdf(mut s: State, i: u64, x: f64, y: f64) {
+    s.pdf.over = if s.pdf.on && s.pdf.tool == .Text && !is_typing(s) && stamp_at(s.stamps, i, x, y).is_none() { match block_at(s, i, x, y) { .Some(k) => .Some((i, k)), .None => .None } } else { .None }
+}
+
+fn put_on(mut s: State, move t: Stamp) -> u64 {
+    t.id = next_id(mut s)
+    s.stamps.push(move t)
+    s.picked = .Some(s.stamps.len() - 1)
+    s.selected = .None
+    s.changed = true
+    s.stamps.len() - 1
+}
+
+/// Words at a place, ready to be typed.
+priv fn write_at(mut s: State, i: u64, x: f64, y: f64) {
+    about_to(mut s, "")
+    let look = s.pdf.words.clone()
+    let k = put_on(mut s, Stamp { page: i, x: x, y: y - look.size * 0.7, w: 8.0, h: look.size * 1.3, kind: .Text { text: "", look: look } })
+    type_on(mut s, k, .None, .None)
+}
+
+/// A press on a page while the PDF is being edited. True when it's been used.
+pub fn press_pdf(mut s: State, i: u64, x: f64, y: f64, clicks: u32) -> bool {
+    if s.pdf.typing is .Some(t) {
+        if stamp_with(s, t.id) is .Some(k) {
+            let on = s.stamps[k]
+            if on.page == i && x >= on.x - 3.0 && x <= on.x + on.w + 3.0 && y >= on.y - 2.0 && y <= on.y + on.h + 2.0 && !(x > on.x + on.w - 3.0 && on.w > 20.0 && clicks == 1 && !s.pdf.on) {
+                caret_to(mut s, x, y, clicks, false)
+                return true
+            }
+        }
+        let_go(mut s)
+        s.pdf.again = true
+    }
+    let hit = stamp_at(s.stamps, i, x, y)
+    if hit is .Some(h) {
+        if clicks == 2 && s.stamps[h.index].kind is .Text { .. } {
+            about_to(mut s, "")
+            type_on(mut s, h.index, .Some((x, y)), .None)
+            return true
+        }
+        s.pdf.again = s.picked == .Some(h.index)
+        if s.picked != .Some(h.index) { s.pdf.key = "" }
+        return false
+    }
+    if clicks == 1 && (!s.pdf.on || s.pdf.tool == .Text) && !(s.tool is .Pen) { if field_at(s, i, x, y) is .Some((n, b)) { press_field(mut s, n, b, x, y); return true } }
+    if !s.pdf.on || clicks == 0 { return false }
+    let had = s.picked.is_some() || s.pdf.again
+    s.pdf.again = false
+    if is_dragged(s.pdf.tool) {
+        let_go(mut s)
+        s.pdf.sketch = .Some(Sketch { page: i, x: x, y: y, points: [(x, y)] })
+        return true
+    }
+    if s.pdf.tool != .Text { return false }
+    if block_at(s, i, x, y) is .Some(n) {
+        let_go(mut s)
+        let found: Option<BlockAt> = .None
+        for b in s.pdf.blocks { if b.0 == i { found = .Some(b.1[n].clone()) } }
+        let .Some(b) = found else { return true }
+        about_to(mut s, "")
+        let kind: StampKind = .Text { text: b.text.clone(), look: b.look.clone() }
+        let k = put_on(mut s, Stamp { page: i, x: b.left, y: b.top, w: b.w, h: b.h, kind: kind.clone() })
+        type_on(mut s, k, .Some((x, y)), .Some(move kind))
+        s.pdf.over = .None
+        return true
+    }
+    // The first click on nothing only lets go of what was selected.
+    let_go(mut s)
+    if !had { write_at(mut s, i, x, y) }
+    true
+}
+
+pub fn caret_to(mut s: State, x: f64, y: f64, clicks: u32, select: bool) {
+    let .Some(t) = std.mem.take(mut s.pdf.typing) else { return }
+    if stamp_with(s, t.id) is .Some(k) {
+        let on = s.stamps[k]
+        let p = pos_at(t.e, caret_near(on.carets, x - on.x, y - on.y))
+        if clicks == 2 { t.e.pick_word(p) } else if clicks > 2 { t.e.put(Pos {}, false); t.e.go(.Bottom, true) } else { t.e.put(p, select) }
+        t.held = true
+    }
+    s.pdf.typing = .Some(move t)
+}
+
+/// The mouse moves with its button down. True when that draws or selects.
+pub fn drag_pdf(mut s: State, i: u64, x: f64, y: f64) -> bool {
+    if s.pdf.typing is .Some(t) { if t.held { caret_to(mut s, x, y, 1, true); return true } }
+    let .Some(d) = std.mem.take(mut s.pdf.sketch) else { return false }
+    if d.page < s.doc.pages.len() && i == d.page { sketch_to(mut s, mut d, std.f64.clamp(x, 0.0, s.doc.pages[i].w), std.f64.clamp(y, 0.0, s.doc.pages[i].h)) }
+    s.pdf.sketch = .Some(move d)
+    true
+}
+
+priv fn sketch_to(mut s: State, mut d: Sketch, x: f64, y: f64) {
+    if d.id == 0 && (x - d.x).abs() + (y - d.y).abs() < 3.0 { return }
+    if s.pdf.tool == .Pen && d.points.len() < 20000 { d.points.push((x, y)) }
+    let left = std.f64.min(d.x, x)
+    let top = std.f64.min(d.y, y)
+    let right = std.f64.max(d.x, x)
+    let low = std.f64.max(d.y, y)
+    if s.pdf.tool == .Pen { for p in d.points { left = std.f64.min(left, p.0); right = std.f64.max(right, p.0); top = std.f64.min(top, p.1); low = std.f64.max(low, p.1) } }
+    let w = std.f64.max(right - left, 1.0)
+    let h = std.f64.max(low - top, 1.0)
+    let look = s.pdf.stroke
+    let kind: StampKind = match s.pdf.tool {
+        .Pen => .Shape { form: .Pen { strokes: [[Dot { x: (p.0 - left) / w, y: (p.1 - top) / h } for p in d.points]] }, look: look }
+        .Line | .Arrow => .Shape { form: .Line { from: Dot { x: (d.x - left) / w, y: (d.y - top) / h }, to: Dot { x: (x - left) / w, y: (y - top) / h }, arrow: s.pdf.tool == .Arrow }, look: look }
+        .Box => .Shape { form: .Box, look: look }
+        .Ellipse => .Shape { form: .Ellipse, look: look }
+        .Cover => .Cover { rgb: s.pdf.cover }
+        .Link => .Link { to: "" }
+        _ => .Field { kind: .Line, name: next_name(s, d.id), choices: "", needed: false }
+    }
+    if stamp_with(s, d.id) is .Some(k) {
+        s.stamps[k].kind = move kind
+        s.stamps[k].x = left
+        s.stamps[k].y = top
+        s.stamps[k].w = w
+        s.stamps[k].h = h
+        s.stamps[k].stale = true
+        return
+    }
+    about_to(mut s, "")
+    let k = put_on(mut s, Stamp { kind: move kind, page: d.page, x: left, y: top, w: w, h: h })
+    d.id = s.stamps[k].id
+}
+
+/// The name of a new field: the first number that's free.
+priv fn next_name(s: State, own: u64) -> str {
+    let n: u64 = 1
+    while true {
+        let name = "Field $n"
+        let taken = false
+        for t in s.stamps { if t.id != own && t.kind is .Field { name: other, .. } { if other == name { taken = true } } }
+        if !taken { return name }
+        n += 1
+    }
+    ""
+}
+
+/// The mouse button comes up. True when a link or a field was made, whose box is typed in next.
+pub fn release_pdf(mut s: State) -> bool {
+    if std.mem.take(mut s.pdf.typing) is .Some(t) { t.held = false; s.pdf.typing = .Some(move t) }
+    if s.held is .Some(h) {
+        // A click inside a box that's selected already writes on it.
+        if s.pdf.again && s.pdf.on && s.pdf.tool == .Text && h.index < s.stamps.len() {
+            let t = s.stamps[h.index]
+            let box = t.kind is .Cover { .. } || (t.kind is .Shape { form, .. } && (form is .Box || form is .Ellipse))
+            if box && !h.corner {
+                let i = t.page
+                let x = t.x + h.dx
+                let y = t.y + h.dy
+                s.held = .None
+                write_at(mut s, i, x, y)
+                return false
+            }
+        }
+        s.pdf.key = ""
+    }
+    let .Some(d) = std.mem.take(mut s.pdf.sketch) else { return false }
+    if s.pdf.tool == .Pen { s.picked = .None; return false }
+    if d.id == 0 { return false }
+    let boxed = s.pdf.tool == .Link || s.pdf.tool == .Field
+    s.pdf.tool = .Text
+    boxed
+}
+
+/// Marks what's selected, on each page it's on.
+pub fn mark_selected(mut s: State, how: MarkHow) -> bool {
+    let .Some(r) = s.selected else { return false }
+    if !can_note(s) { return false }
+    let rgb = s.pdf.inks[how_at(how)]
+    about_to(mut s, "")
+    let last: Option<u64> = .None
+    for i in r.from.page..=r.to.page {
+        if i >= s.doc.pages.len() { break }
+        let m = marks(s.doc.pages[i], i, r)
+        if m.len() > 0 { last = .Some(put_on(mut s, Stamp { kind: .Highlight { how: how, boxes: m, rgb: rgb, text: "" }, page: i, x: 0.0, y: 0.0, w: 0.0, h: 0.0 })) }
+    }
+    s.selected = .None
+    s.picked = .None
+    last.is_some()
+}
+
+pub fn how_at(how: MarkHow) -> u64 { match how { .Highlight => 0, .Underline => 1, .Strike => 2 } }
+
+/// Notes and marks are for PDFs.
+pub fn can_note(s: State) -> bool { s.signable && s.what == .Pages }
+
+/// Changes how the selected one looks, or the next one when nothing is.
+pub fn restyle(mut s: State, act: PdfAct) {
+    let .Some(k) = s.picked else { restyle_next(mut s, act); return }
+    if k >= s.stamps.len() { return }
+    about_to(mut s, match act { .Thick { .. } => "thick", .Ink { .. } => "ink", _ => "" })
+    let old = s.stamps[k].kind.clone()
+    let next: StampKind = match old {
+        .Text { text, look } => {
+            let w = look.clone()
+            word_style(mut w, act)
+            if look.was.is_empty() { let keep = w.clone(); keep.width = 0.0; s.pdf.words = move keep }
+            .Text { text: text.clone(), look: move w }
+        }
+        .Highlight { how, boxes, rgb, text } => {
+            let to = if act is .Ink { rgb: c } { c } else { rgb }
+            s.pdf.inks[how_at(how)] = to
+            .Highlight { how: how, boxes: boxes.clone(), rgb: to, text: text.clone() }
+        }
+        .Shape { form, look } => { let l = stroke_style(look, act); s.pdf.stroke = l; .Shape { form: form.clone(), look: l } }
+        .Cover { rgb } => { let to = if act is .Ink { rgb: c } { c } else { rgb }; s.pdf.cover = to; .Cover { rgb: to } }
+        .Field { kind, name, choices, needed } => {
+            let to = if act is .Kind { kind: c } { c } else { kind }
+            .Field { kind: to, name: name.clone(), choices: if to == .Pick && choices == "" { "One, Two" } else { choices.clone() }, needed: if act == .Needed { !needed } else { needed } }
+        }
+        _ => old.clone()
+    }
+    // A tick box is small and square.
+    if act == (PdfAct.Kind { kind: .Tick }) && s.stamps[k].w > 40.0 { s.stamps[k].w = 18.0; s.stamps[k].h = 18.0 }
+    s.stamps[k].kind = move next
+    s.stamps[k].stale = true
+    s.changed = true
+}
+
+priv fn restyle_next(mut s: State, act: PdfAct) {
+    match s.pdf.tool {
+        .Text => { let w = s.pdf.words.clone(); word_style(mut w, act); s.pdf.words = move w }
+        .Mark { how } => { if act is .Ink { rgb } { s.pdf.inks[how_at(how)] = rgb } }
+        .Cover => { if act is .Ink { rgb } { s.pdf.cover = rgb } }
+        _ => s.pdf.stroke = stroke_style(s.pdf.stroke, act)
+    }
+}
+
+priv fn word_style(mut w: Wording, act: PdfAct) {
+    match act {
+        .Family { name } => { w.family = name.clone(); w.own = 0 }
+        .Bold => { w.bold = !w.bold; w.own = 0 }
+        .Italic => { w.italic = !w.italic; w.own = 0 }
+        .Side { to } => w.side = to
+        .Ink { rgb } => w.rgb = rgb
+        .Thick { up } => { w.size = std.f64.clamp((w.size + (if up { 1.0 } else { -1.0 })).round(), 4.0, 200.0); w.lead = 0.0 }
+        _ => {}
+    }
+}
+
+/// One of the outline and the fill always shows, or there would be nothing to see.
+priv fn stroke_style(from: Stroke, act: PdfAct) -> Stroke {
+    let l = from
+    match act {
+        .Ink { rgb } => l.rgb = rgb
+        .Thick { up } => l.thick = std.f64.clamp(if up { if l.thick < 1.0 { 1.0 } else { l.thick + 1.0 } } else if l.thick <= 1.0 { 0.5 } else { l.thick - 1.0 }, 0.5, 40.0)
+        .Outline => { l.outline = !l.outline; if !l.outline && l.fill.is_none() { l.fill = .Some(0xffffff) } }
+        .Fill { rgb } => { l.fill = rgb; if rgb.is_none() { l.outline = true } }
+        _ => {}
+    }
+    l
+}
+
+pub fn pdf_act(mut s: State, act: PdfAct) {
+    match act {
+        .Open => {
+            if s.what != .Pages || kind_of(s.path) != .Pdf || s.leaves.is_empty() { return }
+            if s.locked { s.tool = .Ready; s.toast = "This PDF is locked, so its own text stays as it is. What you add goes along in Export PDF."; return }
+            s.pdf.on = true
+            s.pdf.tool = .Text
+            s.tool = .None
+            s.find = .None
+            s.aloud = .None
+            s.selected = .None
+        }
+        .Shut => {
+            let_go(mut s)
+            if s.changed && s.pdf.on { s.toast = "Not saved yet. Save makes a copy with your changes." }
+            s.pdf.on = false
+            s.pdf.tool = .Text
+            s.pdf.over = .None
+            s.pdf.swap = .None
+            s.tool = .None
+        }
+        .Pick { tool } => {
+            let_go(mut s)
+            s.pdf.tool = tool
+            s.pdf.over = .None
+            s.pdf.swap = .None
+            match tool {
+                .Mark { how } => { s.pdf.marker = how; if s.selected.is_some() { let _ = mark_selected(mut s, how) } }
+                .Line | .Arrow | .Box | .Ellipse => s.pdf.shape = tool
+                _ => {}
+            }
+        }
+        .Picture => s.todo.push(.AddPicture)
+        .Replace => { let_go(mut s); s.pdf.swap = if s.pdf.swap.is_some() { .None } else { .Some(Swap {}) } }
+        .ReplaceAll => { if s.pdf.swap is .Some(w) { if w.find != "" { s.todo.push(.ReplaceInPdf) } } }
+        .Case => { if std.mem.take(mut s.pdf.swap) is .Some(w) { w.case = !w.case; s.pdf.swap = .Some(move w) } }
+        .Whole => { if std.mem.take(mut s.pdf.swap) is .Some(w) { w.whole = !w.whole; s.pdf.swap = .Some(move w) } }
+        .Nudge { dx, dy } => {
+            let .Some(k) = s.picked else { return }
+            if k >= s.stamps.len() || s.stamps[k].kind is .Highlight { .. } { return }
+            about_to(mut s, "nudge")
+            let sheet = s.doc.pages[s.stamps[k].page]
+            s.stamps[k].x = std.f64.clamp(s.stamps[k].x + dx, 0.0, std.f64.max(sheet.w - s.stamps[k].w, 0.0))
+            s.stamps[k].y = std.f64.clamp(s.stamps[k].y + dy, 0.0, std.f64.max(sheet.h - s.stamps[k].h, 0.0))
+            s.changed = true
+        }
+        .Redo => step_past(mut s, false)
+        .Marks | .Shapes | .Families | .Kinds => {}
+        _ => restyle(mut s, act)
+    }
+}
+
+/// Escape goes back a step at a time: from the box, the selection, the tool, and the editing. True when
+/// there was one to go back from.
+pub fn escape_pdf(mut s: State) -> bool {
+    if is_typing(s) || s.picked.is_some() { let_go(mut s); return true }
+    if !s.pdf.on { return false }
+    if s.pdf.swap.is_some() { s.pdf.swap = .None } else if s.pdf.tool != .Text { s.pdf.tool = .Text } else { pdf_act(mut s, .Shut) }
+    true
+}
+
+/// Nothing came of the change that was about to be made.
+fn drop_last_past(mut s: State) { let _ = s.pdf.past.try_pop() }
+
+/// Puts the caret where the mouse went down, now that it's known where the letters are.
+fn place_caret(mut s: State, k: u64) {
+    let .Some(t) = std.mem.take(mut s.pdf.typing) else { return }
+    if t.id == s.stamps[k].id {
+        if std.mem.take(mut t.hit) is .Some((x, y)) {
+            let on = s.stamps[k]
+            let to = pos_at(t.e, caret_near(on.carets, x - on.x, y - on.y))
+            t.e.put(to, false)
+        }
+    }
+    s.pdf.typing = .Some(move t)
+}
+
+/// A picture in the middle of the page, at most half as large as it.
+pub fn place_photo(mut s: State, p: page.Picture) {
+    let_go(mut s)
+    s.pdf.tool = .Text
+    let sheet = if s.doc.pages.is_empty() { page.Page { w: 600.0, h: 800.0 } } else { page.Page { w: s.doc.pages[0].w, h: s.doc.pages[0].h } }
+    let z = std.f64.min(std.f64.min(sheet.w * 0.5 / p.w.to_f64(), sheet.h * 0.5 / p.h.to_f64()), 0.75)
+    add_stamp(mut s, .Signature, p.w.to_f64() * z, p.h.to_f64() * z, p)
+}
+
+/// What makes page `i` look different from the file, as text to compare.
+pub fn edits_on(s: State, i: u64) -> str {
+    if s.stamps.is_empty() && s.pdf.fills.is_empty() && s.filling.is_none() { return "" }
+    let out = ""
+    for t in s.stamps { if t.kind is .Text { look, .. } { if look.of == i { for m in look.was { out.push("${m.x} ${m.y} ${m.w};") } } } }
+    if s.form is .Some(form) {
+        for x in s.pdf.fills { if x.field < form.fields.len() { for b in form.fields[x.field].boxes { if b.page == i { out.push("${x.field}=${std.text.join(x.value, "|")};"); break } } } }
+        if s.filling is .Some(x) { if x.field < form.fields.len() { for b in form.fields[x.field].boxes { if b.page == i { out.push("-${x.field};"); break } } } }
+    }
+    out
+}
+
+/// What a copy is called after its file. Only a signature or only a form say so.
+pub fn copy_word(s: State) -> str {
+    if s.what != .Pages || kind_of(s.path) != .Pdf { return if s.stamps.is_empty() { "(turned)" } else { "(signed)" } }
+    let signed = false
+    let edited = false
+    for t in s.stamps { if t.kind is .Signature { signed = true } else { edited = true } }
+    if edited { "(edited)" } else if signed { "(signed)" } else if s.pdf.fills.len() > 0 { "(filled)" } else { "(turned)" }
+}

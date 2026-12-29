@@ -3,9 +3,9 @@
 namespace paperview
 
 @derive(Copy, Eq, Show)
-pub enum Typed { Quick, Find, Replace, Page, Stamp, Password, Reply, Ask, Panel }
+pub enum Typed { Quick, Find, Replace, Page, Stamp, Password, Reply, Ask, Panel, Choices, SwapFind, SwapBy }
 
-priv const BOXES: [Typed; 9] = [.Quick, .Find, .Replace, .Page, .Stamp, .Password, .Reply, .Ask, .Panel]
+priv const BOXES: [Typed; 12] = [.Quick, .Find, .Replace, .Page, .Stamp, .Password, .Reply, .Ask, .Panel, .Choices, .SwapFind, .SwapBy]
 
 pub struct TypeBox { pub what: Typed, pub field: ui.TextField }
 
@@ -22,6 +22,9 @@ priv fn held(s: State, what: Typed) -> Option<str> {
         .Replace => if s.find.is_some() && s.edit.is_some() { .Some(s.replace_with.clone()) } else { .None }
         .Page => s.paging.clone()
         .Stamp => match s.picked { .Some(k) => if k < s.stamps.len() { stamp_words(s.stamps[k]) } else { .None }, .None => .None }
+        .Choices => match s.picked { .Some(k) => if k < s.stamps.len() { match s.stamps[k].kind { .Field { choices, .. } => .Some(choices.clone()), _ => .None } } else { .None }, .None => .None }
+        .SwapFind => match s.pdf.swap { .Some(w) => .Some(w.find.clone()), .None => .None }
+        .SwapBy => match s.pdf.swap { .Some(w) => .Some(w.by.clone()), .None => .None }
         .Password => s.password.clone()
         .Reply => match s.web { .Some(w) => .Some(w.reply.clone()), .None => .None }
         .Ask => match s.over { .Ask(a) => .Some(a.text.clone()), _ => .None }
@@ -30,7 +33,7 @@ priv fn held(s: State, what: Typed) -> Option<str> {
 }
 
 priv fn stamp_words(t: Stamp) -> Option<str> {
-    match t.kind { .Text { text, .. } | .Note { text } | .Highlight { text, .. } => .Some(text.clone()), .Signature => .None }
+    match t.kind { .Text { text, .. } | .Note { text } | .Highlight { text, .. } => .Some(text.clone()), .Link { to } => .Some(to.clone()), .Field { name, .. } => .Some(name.clone()), _ => .None }
 }
 
 priv fn says_so(what: Typed, move text: str) -> Msg {
@@ -41,6 +44,9 @@ priv fn says_so(what: Typed, move text: str) -> Msg {
         .Page => .GoPageText { text: text }
         .Stamp => .StampText { text: text }
         .Password => .Password { text: text }
+        .Choices => .StampChoices { text: text }
+        .SwapFind => .SwapText { by: false, text: text }
+        .SwapBy => .SwapText { by: true, text: text }
         .Reply => .WebReply { text: text }
         .Ask => .AskText { text: text }
         .Panel => .PanelText { text: text }
@@ -87,6 +93,9 @@ priv fn id_of(what: Typed) -> Option<ui.Id> {
         .Stamp => .Some(dock_field("t"))
         .Ask => .Some(ask_field())
         .Panel => .Some(panel_field())
+        .SwapFind => .Some(swap_field())
+        .Choices => .Some(dock_field("c"))
+        .SwapBy => .Some(dock_field("by"))
         .Page | .Password | .Reply => .None
     }
 }

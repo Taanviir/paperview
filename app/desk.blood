@@ -24,6 +24,8 @@ pub struct Desk {
     priv password: str = ""
     /// The fonts typed text is set in, tried in order for each letter.
     priv typed: Option<paint.Faces> = .None
+    /// What was asked for besides the usual ones.
+    priv typed_as: Vec<pdfsave.Wanted> = []
     /// The fonts of `State.doc` that `faces` has, by place.
     priv have: Vec<bool> = []
     /// The pages of `State.doc` that have been read.
@@ -415,6 +417,9 @@ pub fn Desk.open_pdf(mut d: Desk, mut s: State, move data: Vec<u8>, password: st
     let f = pdfpage.File.open(move data, password)?
     d.password = password.clone()
     s.signable = true
+    s.locked = !pdfsave.allowed(f).change
+    let form = pdfsave.form(mut f)
+    s.form = if form.fields.is_empty() { .None } else { .Some(move form) }
     for i in 0..f.count() {
         let (w, h) = f.size(i)
         s.doc.pages.push(page.Page { w: w, h: h })
@@ -454,20 +459,34 @@ pub fn Desk.ready(mut d: Desk, mut s: State, i: u64) needs { std.sys.Fs } {
         }
     }
     if d.book.is_some() { return }
-    for n in 0..s.doc.fonts.len() {
+    d.have_fonts(s.doc)
+}
+
+/// Loads the fonts of the document that aren't here yet, and those typed text is in.
+priv fn Desk.have_fonts(mut d: Desk, doc: page.Doc) needs { std.sys.Fs } {
+    for n in 0..doc.fonts.len() {
         if n < d.have.len() && d.have[n] { continue }
-        let got: Option<Loaded> = match s.doc.fonts[n] {
+        let got: Option<Loaded> = match doc.fonts[n] {
             .Data { bytes } => {
                 let face: Option<font.Face> = try font.Face.parse(bytes.clone(), 0)
                 match face { .Some(f) => .Some(Loaded { face: f.clone(), bold: false, italic: false }), .None => .None }
             }
-            .Named { .. } => d.load_named(s.doc, n.to_u32())
+            .Named { family, .. } => if family.starts_with(pdfsave.TYPED) { d.typed_face(family) } else { d.load_named(doc, n.to_u32()) }
         }
         match got {
             .Some(l) => d.put(n, l)
             .None => d.mark(n)
         }
     }
+}
+
+priv fn Desk.typed_face(d: Desk, name: str) -> Option<Loaded> {
+    let k: Option<u64> = try std.num.parse_u64(name[pdfsave.TYPED.len()..name.len()])
+    let .Some(i) = k else { return .None }
+    let .Some(f) = d.typed else { return .None }
+    if i >= f.fonts.len() { return .None }
+    let one = f.fonts[f.real(i)]
+    match one.face { .Some(x) => .Some(Loaded { face: x.clone(), bold: f.fonts[i].bold, italic: f.fonts[i].italic }), .None => .None }
 }
 
 priv fn Desk.put(mut d: Desk, n: u64, l: Loaded) {
@@ -666,23 +685,226 @@ priv fn Desk.typed_fonts(mut d: Desk) needs { std.sys.Fs } {
     d.typed = .Some(move faces)
 }
 
-/// Draws the words of text stamps that changed, and gives each the size its words take.
+/// Has the fonts that words on the pages are in, also bold and slanted.
+priv fn Desk.fonts_like(mut d: Desk, stamps: Vec<Stamp>) needs { std.sys.Fs } {
+    d.typed_fonts()
+    let wanted: Vec<pdfsave.Wanted> = []
+    for t in stamps {
+        let .Text { look, .. } = t.kind else { continue }
+        if look.family == "" && !look.bold && !look.italic { continue }
+        wanted.push(pdfsave.Wanted { family: if look.family == "" { TYPED[0] } else { look.family }, bold: look.bold, italic: look.italic })
+    }
+    d.want_typed(wanted)
+}
+
+priv fn Desk.want_typed(mut d: Desk, wanted: Vec<pdfsave.Wanted>) needs { std.sys.Fs } {
+    let .Some(faces) = std.mem.take(mut d.typed) else { return }
+    for w in wanted {
+        if d.typed_as.contains(w) { continue }
+        d.typed_as.push(w.clone())
+        let hit = d.library.find(w.family, w.bold, w.italic)
+        if hit.is_none() { hit = d.library.find(TYPED[0], w.bold, w.italic) }
+        if hit.is_none() { hit = d.library.find("sans-serif", w.bold, w.italic) }
+        let .Some((path, index, fake_bold, fake_italic)) = hit else { continue }
+        let bytes: Option<Vec<u8>> = try std.sys.Fs.read(path)
+        let .Some(b) = bytes else { continue }
+        let face: Option<font.Face> = try font.Face.parse(b.clone(), index)
+        if face is .Some(f) {
+            let n = faces.fonts.len().to_u32()
+            faces.set(n, f.clone(), fake_bold, fake_italic)
+            faces.stand_for(n, w.family)
+        }
+    }
+    d.typed = .Some(move faces)
+}
+
+/// Draws the stamps that changed, and gives words the size they take. Pictures are as they are.
 pub fn Desk.draw_stamps(mut d: Desk, mut s: State) needs { std.sys.Fs } {
+    let any = false
+    for t in s.stamps { if t.stale && !(t.kind is .Signature) { any = true } }
+    if !any { return }
+    d.fonts_like(s.stamps)
+    d.fetch(mut s)
+    let doc = std.mem.replace(mut s.doc, page.Doc {})
     for k in 0..s.stamps.len() {
-        if !s.stamps[k].stale { continue }
-        let .Text { text, size, rgb } = s.stamps[k].kind else { continue }
-        d.typed_fonts()
-        let .Some(faces) = std.mem.take(mut d.typed) else { continue }
-        let p = pdfsave.set_text(text, size, svg.rgba(0, 0, 0, 255), faces)
-        let drawn: Option<paint.Bitmap> = try paint.render(p, page.Doc {}, mut faces, 4.0, 0, .None)
-        d.typed = .Some(move faces)
-        let w = std.f64.max(p.w, 8.0)
-        let h = std.f64.max(p.h, 8.0)
-        let pic: Option<page.Picture> = if drawn is .Some(b) { cut_out(b, ink_of(rgb), false) } else { .None }
+        if !s.stamps[k].stale || s.stamps[k].kind is .Signature { continue }
+        let t = s.stamps[k]
+        let made: Option<pdfsave.ItemPage> = match pdf_item(t) {
+            .Some(item) => if t.kind is .Text { .. } | .Shape { .. } { d.item_alone(item, mut doc) } else { .None }
+            // Words that say nothing still have a caret.
+            .None => if t.kind is .Text { text: _, look } { .Some(pdfsave.ItemPage { sheet: page.Page { w: 0.0, h: 0.0 }, x: t.x, y: t.y, carets: [pdfsave.Caret { at: 0, x: 0.0, y: 0.0, h: look.size * 1.3 }] }) } else { .None }
+        }
+        d.have_fonts(doc)
+        d.set_stamp(mut s, k, made, doc)
+    }
+    s.doc = move doc
+}
+
+priv fn Desk.item_alone(mut d: Desk, item: pdfsave.Item, mut doc: page.Doc) -> Option<pdfsave.ItemPage> {
+    let none = paint.Faces.new()
+    let faces = std.mem.take(mut d.typed) ?? none
+    let out: Option<pdfsave.ItemPage> = .None
+    if std.mem.take(mut d.pdf) is .Some(f) {
+        out = pdfsave.item_page(mut f, item, faces, mut doc)
+        d.pdf = .Some(move f)
+    } else if d.blank_pdf() is .Some(f) { out = pdfsave.item_page(mut f, item, faces, mut doc) }
+    d.typed = .Some(move faces)
+    out
+}
+
+/// A PDF with nothing in it, for words that go on a picture or a document.
+priv fn Desk.blank_pdf(d: Desk) -> Option<pdfpage.File> {
+    let faces = paint.Faces.new()
+    let made = pdfsave.from_pages(page.Doc { pages: [page.Page { w: 10.0, h: 10.0 }] }, faces, pdfsave.Extras {})
+    let f: Option<pdfpage.File> = try pdfpage.File.open(move made, "")
+    f
+}
+
+priv fn Desk.set_stamp(mut d: Desk, mut s: State, k: u64, made: Option<pdfsave.ItemPage>, doc: page.Doc) {
+    let .Some(p) = made else { return }
+    let id = s.stamps[k].id
+    let kind = s.stamps[k].kind.clone()
+    let (left, top, wide) = (s.stamps[k].x, s.stamps[k].y, s.stamps[k].w)
+    let sharp = std.f64.clamp((shown_zoom(s) * s.scale * 4.0 / 3.0).to_f64(), 1.0, 8.0)
+    s.stamps[k].picture = page.Picture { w: 0, h: 0, rgba: [] }
+    if p.sheet.w > 0.0 {
+        let bits: Option<paint.Bitmap> = try paint.render_clear(p.sheet, doc, mut d.faces, sharp)
+        if bits is .Some(b) { s.stamps[k].picture = page.Picture { w: b.w, h: b.h, rgba: b.rgba.clone() } }
+    }
+    if kind is .Text { text, look } {
+        // The room around the words that item_page leaves.
+        let room = if text.trim() == "" { 0.0 } else { std.f64.max(p.sheet.w - 1.0, 0.0).min(look.size * 0.5) }
+        let w = std.f64.max(p.sheet.w - room * 2.0, 8.0)
+        let h = std.f64.max(p.sheet.h - room * 2.0, look.size)
+        if look.stands || look.ends {
+            let kept = look.clone()
+            kept.stands = false
+            kept.ends = false
+            let words = text.clone()
+            s.stamps[k].x = p.x + room
+            s.stamps[k].y = p.y + room
+            s.stamps[k].kind = .Text { text: words, look: move kept }
+            if std.mem.take(mut s.pdf.typing) is .Some(q) { if q.id == id && q.first.is_some() { q.first = .Some(s.stamps[k].kind.clone()) }; s.pdf.typing = .Some(move q) }
+        } else if look.width == 0.0 && wide > 8.0 {
+            // Words set from the right or in the middle grow from there.
+            let part = match look.side { .Right => 1.0, .Center => 0.5, .Start => if look.rtl == .Some(true) { 1.0 } else { 0.0 }, .Left => 0.0 }
+            s.stamps[k].x += (wide - w) * part
+        }
         s.stamps[k].w = w
         s.stamps[k].h = h
-        s.stamps[k].picture = match pic { .Some(q) => q.clone(), .None => page.Picture { w: 0, h: 0, rgba: [] } }
+        s.stamps[k].shown = Mark { x: 0.0 - room, y: 0.0 - room, w: p.sheet.w, h: p.sheet.h }
+        s.stamps[k].carets = [(c.at, c.x - room, c.y - room, c.h) for c in p.carets]
+        place_caret(mut s, k)
+    } else { s.stamps[k].shown = Mark { x: p.x - left, y: p.y - top, w: p.sheet.w, h: p.sheet.h } }
+}
+
+/// Draws the page as the edits so far leave it: without what was taken out, and with what's filled in.
+pub fn Desk.edited_page(mut d: Desk, mut s: State, i: u64, sharp: f64) -> Option<paint.Bitmap> needs { std.sys.Fs } {
+    d.fetch(mut s)
+    d.typed_fonts()
+    let .Some(f) = std.mem.take(mut d.pdf) else { return .None }
+    let doc = std.mem.replace(mut s.doc, page.Doc {})
+    for n in f.want_fonts(i, mut doc) {
+        if d.load_named(doc, n) is .Some(got) {
+            f.give_font(n, got.face.clone())
+            d.put(n.to_u64(), got)
+        }
     }
+    let edits = pdfsave.Edits { items: page_items(s, i), fills: [pdfsave.Fill { field: x.field, value: x.value.clone() } for x in s.pdf.fills] }
+    let form = std.mem.take(mut s.form) ?? pdfsave.Form { fields: [], allowed: false }
+    let hide: Vec<u64> = match s.filling { .Some(x) => [x.field], .None => [] }
+    let out: Option<paint.Bitmap> = .None
+    if d.typed is .Some(faces) {
+        let got: Option<page.Page> = try pdfsave.shown(mut f, i, edits, form, hide, faces, mut doc)
+        if got is .Some(p) { doc.pages[i] = p.clone() }
+    }
+    d.pdf = .Some(move f)
+    s.form = if form.fields.is_empty() { .None } else { .Some(move form) }
+    d.have_fonts(doc)
+    out = try paint.render(doc.pages[i], doc, mut d.faces, sharp, 0, .None)
+    // Only its words are needed from here on.
+    doc.pages[i].ops.clear()
+    s.doc = move doc
+    if i < d.worded.len() { d.worded[i] = true }
+    d.unmake(i)
+    out
+}
+
+/// What goes from page `i`. What's added is shown over it.
+priv fn page_items(s: State, i: u64) -> Vec<pdfsave.Item> {
+    let out: Vec<pdfsave.Item> = []
+    for t in s.stamps { if t.kind is .Text { look, .. } { if look.was.len() > 0 && look.of == i { out.push(.TakeOut { page: i, areas: areas_of(look.was) }) } } }
+    out
+}
+
+/// Finds the lines and paragraphs of a page that can be changed. What's gone or covered isn't there any more.
+pub fn Desk.find_blocks(mut d: Desk, mut s: State, i: u64) needs { std.sys.Fs } {
+    d.fetch(mut s)
+    let out: Vec<BlockAt> = []
+    if std.mem.take(mut d.pdf) is .Some(f) {
+        for b in pdfsave.blocks(mut f, i) {
+            let many = b.lines.len() > 1
+            let last = b.lines[b.lines.len() - 1]
+            let top = b.lines[0].base - b.size * 0.95
+            out.push(BlockAt {
+                x: b.area.x - 2.0, y: top, w: b.area.w + 4.0, h: last.base + b.size * 0.3 - top, text: b.text.clone()
+                left: if b.rtl && !many { b.area.x + b.area.w } else { b.area.x }, top: b.lines[0].base
+                look: Wording {
+                    size: b.size, rgb: (b.color.r.to_u32() << 16) | (b.color.g.to_u32() << 8) | b.color.b.to_u32(), family: b.family.clone(), bold: b.bold, italic: b.italic
+                    width: if many { b.area.w + 1.0 } else { 0.0 }, lead: b.lead, gap: b.gap, rtl: if b.rtl { .Some(true) } else { .None }, own: b.own
+                    was: [Mark { x: a.x, y: a.y, w: a.w, h: a.h } for a in b.spots], of: i, stands: true, ends: b.rtl && !many
+                }
+            })
+        }
+        // Its fonts were numbered for a document of its own.
+        f.forget()
+        d.pdf = .Some(move f)
+    }
+    s.pdf.blocks.retain({ b => b.0 != i })
+    if s.pdf.blocks.len() > 12 { let _ = s.pdf.blocks.try_remove(0) }
+    s.pdf.blocks.push((i, move out))
+}
+
+/// Replaces a word everywhere in the PDF, and in what was added to it. How many places that changed.
+pub fn Desk.replace_everywhere(mut d: Desk, mut s: State, w: Swap) -> u64 needs { std.sys.Fs } {
+    d.fetch(mut s)
+    let how = pdfsave.How { whole: w.whole, case: w.case }
+    let .Some(f) = std.mem.take(mut d.pdf) else { return 0 }
+    let made = pdfsave.replace_all(mut f, w.find, w.by, how, pdf_items(s.stamps).view_of())
+    f.forget()
+    d.pdf = .Some(move f)
+    let count = made.count
+    about_to(mut s, "")
+    for t in mut s.stamps {
+        let .Text { text, look } = t.kind else { continue }
+        let (now, n) = pdfsave.replace_in(text, w.find, w.by, how)
+        if n == 0 { continue }
+        let kept = look.clone()
+        t.kind = .Text { text: now, look: move kept }
+        t.stale = true
+        count += n
+    }
+    let gone: Option<(u64, Vec<Mark>)> = .None
+    for item in made.items {
+        match item {
+            .TakeOut { page, areas } => {
+                if std.mem.take(mut gone) is .Some(g) { let _ = put_on(mut s, Stamp { page: g.0, x: 0.0, y: 0.0, w: 8.0, h: 8.0, kind: .Text { text: "", look: Wording { was: g.1.clone(), of: g.0 } } }) }
+                gone = .Some((page, [Mark { x: a.x, y: a.y, w: a.w, h: a.h } for a in areas]))
+            }
+            .Text { page, x, y, size, text, color, family, bold, italic, align: _, width, rtl, lead, gap, stands, ends, own } => {
+                let was: Vec<Mark> = []
+                if std.mem.take(mut gone) is .Some(g) { if g.0 == page { was = g.1.clone() } }
+                let look = Wording { size: size, rgb: (color.r.to_u32() << 16) | (color.g.to_u32() << 8) | color.b.to_u32(), family: family.clone(), bold: bold, italic: italic, width: width, rtl: rtl, lead: lead, gap: gap, own: own, stands: stands, ends: ends, was: move was, of: page }
+                let _ = put_on(mut s, Stamp { page: page, x: x, y: y, w: 8.0, h: 8.0, kind: .Text { text: text.clone(), look: move look } })
+            }
+            _ => {}
+        }
+    }
+    if gone is .Some(g) { let _ = put_on(mut s, Stamp { page: g.0, x: 0.0, y: 0.0, w: 8.0, h: 8.0, kind: .Text { text: "", look: Wording { was: g.1.clone(), of: g.0 } } }) }
+    s.picked = .None
+    if count == 0 { drop_last_past(mut s) }
+    s.changed = s.stamps.len() + s.pdf.fills.len() > 0
+    count
 }
 
 /// The stamps hung from the paragraphs they stand by, so Word keeps them there.
@@ -692,9 +914,9 @@ priv fn Desk.word_items(d: Desk, stamps: Vec<Stamp>) -> Vec<word.Item> fails { w
     for t in stamps {
         let what: word.Added = match t.kind {
             .Signature => .Picture { png: image.png_encode(image.Image { w: t.picture.w, h: t.picture.h, pixels: t.picture.rgba.clone() })? }
-            .Text { text, size, rgb } => {
+            .Text { text, look } => {
                 if text.trim() == "" { continue }
-                .Text { text: text.clone(), family: "Segoe UI", size: size, bold: false, italic: false, color: ink_of(rgb) }
+                .Text { text: text.clone(), family: "Segoe UI", size: look.size, bold: look.bold, italic: look.italic, color: ink_of(look.rgb) }
             }
             _ => continue
         }
@@ -823,9 +1045,18 @@ pub fn Desk.copy_of(mut d: Desk, mut s: State, now: i64) -> Vec<u8> needs { std.
         return if e == "jpg" || e == "jpeg" { image.jpeg_encode(img, 95)? } else if e == "webp" { image.webp_encode(img)? } else { image.png_encode(img)? }
     }
     if d.pdf.is_some() {
-        d.typed_fonts()
         let original = std.sys.Fs.read(s.path)?
+        let items = pdf_items(s.stamps)
+        d.fonts_like(s.stamps)
+        if std.mem.take(mut d.pdf) is .Some(f) { let more = pdfsave.fonts_for(mut f, items.view_of()); f.forget(); d.pdf = .Some(move f); d.want_typed(more) }
         let none = paint.Faces.new()
+        // A signature goes on a locked one too, as it always has.
+        let changes = s.pdf.fills.len() > 0
+        for x in items { if x is .WhiteOut { .. } | .TakeOut { .. } { changes = true } }
+        if changes {
+            let edits = pdfsave.Edits { quarters: s.turn, items: move items, fills: [pdfsave.Fill { field: x.field, value: x.value.clone() } for x in s.pdf.fills] }
+            return pdfsave.save(original.view_of(), d.password, edits, match d.typed { .Some(f) => f, .None => none }, now)?.bytes
+        }
         return pdfsave.add_turned(original.view_of(), d.password, s.turn, pdf_items(s.stamps).view_of(), match d.typed { .Some(f) => f, .None => none }, now)?
     }
     d.as_pdf(mut s, now)?

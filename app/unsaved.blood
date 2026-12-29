@@ -1,0 +1,118 @@
+/// Copies of what's been put on a file's pages, filled in or moved but not saved, so a crash or a power cut
+/// doesn't take it. Each file has one, in Paperview's own folder, gone once it's saved or dropped.
+namespace paperview
+
+@derive(std.Json)
+priv struct KeptStamp { kind: StampKind = .Signature, page: u64 = 0, x: f64 = 0.0, y: f64 = 0.0, w: f64 = 0.0, h: f64 = 0.0, picture: u64 = 0 }
+
+@derive(std.Json)
+priv struct KeptFile { path: str = "", count: u64 = 0 }
+
+/// How the pages of a PDF were moved, and the files that were added to it.
+@derive(std.Json)
+priv struct KeptOrder { files: Vec<KeptFile> = [], order: Vec<u64> = [], turns: Vec<u64> = [] }
+
+@derive(std.Json)
+pub struct KeptWork {
+    pub path: str = ""
+    /// What the file was then.
+    pub seen: str = ""
+    pub turn: u64 = 0
+    pub stamps: Vec<KeptStamp> = []
+    pub fills: Vec<Filled> = []
+    pub order: Option<KeptOrder> = .None
+}
+
+priv fn work_dir() -> str needs { std.sys.Env } { join(home(), "changes") }
+priv fn work_at(path: str) -> str needs { std.sys.Env } { join(work_dir(), "${hash_of(std.bytes.of_str(path).view_of())[0..32]}.json") }
+priv fn picture_file(path: str, n: u64) -> str needs { std.sys.Env } { let to = work_at(path); "${to[0..to.len() - 5]}-$n.png" }
+
+/// Keeps a copy of what isn't saved, when it's not the same as the last.
+pub fn keep_work(mut s: State) needs { std.sys.Env, std.sys.Fs } {
+    if !s.changed || s.edit.is_some() || s.path == "" || is_copy(s, s.path) || s.looking { return }
+    let w = KeptWork { path: s.path.clone(), seen: s.seen.clone(), turn: s.turn, fills: s.pdf.fills.clone() }
+    let filling: u64 = match s.filling { .Some(x) => x.id, .None => 0 }
+    for t in s.stamps { if filling == 0 || t.id != filling { w.stamps.push(KeptStamp { kind: t.kind.clone(), page: t.page, x: t.x, y: t.y, w: t.w, h: t.h, picture: t.ink }) } }
+    if s.arrange is .Some(p) { if pages_changed(p) { w.order = .Some(KeptOrder { files: [KeptFile { path: f.path.clone(), count: f.count } for f in p.files], order: p.now.order.clone(), turns: p.now.turns.clone() }) } }
+    let text = std.json.encode(w)
+    if s.kept_work == text { return }
+    let _: Option<()> = try std.sys.Fs.make_dir_all(work_dir())
+    for t in s.stamps {
+        if t.ink == 0 || s.kept_inks.contains(t.ink) { continue }
+        s.kept_inks.push(t.ink)
+        let png: Option<Vec<u8>> = try image.png_encode(image.Image { w: t.picture.w, h: t.picture.h, pixels: t.picture.rgba.clone() })
+        if png is .Some(b) { let _: Option<()> = try std.sys.Fs.write_atomic(picture_file(s.path, t.ink), b.view_of()) }
+    }
+    let done: Option<()> = try std.sys.Fs.write_atomic(work_at(s.path), std.bytes.of_str(text).view_of())
+    if done.is_some() { s.kept_work = text; s.kept_for = s.path.clone() }
+}
+
+/// Lets go of the copy once there's nothing unsaved.
+pub fn drop_work(mut s: State) needs { std.sys.Env, std.sys.Fs } {
+    if s.kept_for == "" || s.changed && s.path == s.kept_for { return }
+    let path = std.mem.take(mut s.kept_for)
+    let _: Option<()> = try std.sys.Fs.remove(work_at(path))
+    for n in s.kept_inks { let _: Option<()> = try std.sys.Fs.remove(picture_file(path, n)) }
+    s.kept_inks.clear()
+    s.kept_work = ""
+}
+
+pub fn read_work(path: str) -> Option<KeptWork> needs { std.sys.Env, std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(work_at(path))
+    let .Some(t) = text else { return .None }
+    let got: Option<KeptWork> = try std.json.decode<KeptWork>(t)
+    let .Some(w) = got else { return .None }
+    if w.path == path { .Some(move w) } else { .None }
+}
+
+/// The files a crash left something of that are still there.
+pub fn left_work() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<str> = []
+    let got: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(work_dir())
+    let .Some(all) = got else { return out }
+    for e in all {
+        if ext_of(e.name) != "json" { continue }
+        let text: Option<str> = try std.sys.Fs.read_text(join(work_dir(), e.name))
+        let .Some(t) = text else { continue }
+        let kept: Option<KeptWork> = try std.json.decode<KeptWork>(t)
+        let .Some(w) = kept else { continue }
+        let there: Option<bool> = try std.sys.Fs.exists(w.path)
+        if there == .Some(true) { out.push(w.path.clone()) }
+    }
+    out
+}
+
+/// Puts back what was added and filled in. The order of the pages is for the caller. What it was, when there was any.
+pub fn put_work_back(mut s: State) -> Option<KeptWork> needs { std.sys.Env, std.sys.Fs, winshell.Pictures } {
+    if s.changed || s.looking || s.leaves.is_empty() { return .None }
+    let .Some(w) = read_work(s.path) else { return .None }
+    for t in w.stamps {
+        if t.page >= s.leaves.len() { continue }
+        let made = Stamp { kind: t.kind.clone(), page: t.page, x: t.x, y: t.y, w: t.w, h: t.h, id: next_id(mut s) }
+        if t.kind is .Signature {
+            let got = any_picture(picture_file(s.path, t.picture))
+            let .Some(i) = got else { continue }
+            made.picture = page.Picture { w: i.w, h: i.h, rgba: i.pixels.clone() }
+            made.ink = keep_picture(mut s, made.picture)
+        }
+        s.stamps.push(move made)
+    }
+    s.pdf.fills = w.fills.clone()
+    s.changed = s.stamps.len() + s.pdf.fills.len() > 0
+    s.kept_for = s.path.clone()
+    // Pictures go by other numbers now, and are written again.
+    for t in w.stamps { if t.picture > 0 { let _: Option<()> = try std.sys.Fs.remove(picture_file(s.path, t.picture)) } }
+    let same = w.seen == s.seen
+    s.toast = "Paperview closed without saving. Your changes to ${base_name(s.path)} are back. ${if same { "Save keeps them." } else { "The file has changed since, so check that they're in the right place." }}"
+    .Some(move w)
+}
+
+/// Puts the pages in the order they were in. False when they aren't the same ones any more.
+pub fn put_order_back(mut p: Pages, w: KeptOrder) -> bool {
+    let all: u64 = 0
+    for f in w.files { all += f.count }
+    if w.turns.len() != p.all.len() || all != p.all.len() || w.order.is_empty() { return false }
+    for i in w.order { if i >= p.all.len() { return false } }
+    p.now = Laid { order: w.order.clone(), turns: w.turns.clone(), focus: w.order[0], from: w.order[0] }
+    true
+}

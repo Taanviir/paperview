@@ -37,6 +37,7 @@ pub enum Todo {
     Edit
     EditClip { act: EditAct }
     EditWatch
+    KeepWork
     Settle { mine: bool, all: bool }
     Web { ask: WebAsk }
     OpenLink { url: str }
@@ -50,6 +51,8 @@ pub enum Todo {
     Reread
     Move { paths: Vec<str>, dir: str, undo: bool }
     UndoMove
+    AddPicture
+    ReplaceInPdf
     Rename { path: str, name: str }
     Delete { paths: Vec<str>, for_good: bool }
     NewFolder { dir: str, name: str }
@@ -133,6 +136,10 @@ pub enum Msg {
     /// Something typed, picked or pasted in a box.
     Typed { what: Typed, did: TypeChange }
     StampSize { up: bool }
+    StampChoices { text: str }
+    MarkSelected { how: MarkHow }
+    /// What to find in the PDF, or what goes in its place.
+    SwapText { by: bool, text: str }
     StampRemove
     Undo
     Save
@@ -179,6 +186,7 @@ pub enum Msg {
     OnlyChanged
     EditType { text: str }
     EditWatch
+    KeepWork
     ReadAloud
     AloudGet
     AloudPause
@@ -210,6 +218,9 @@ pub enum Msg {
     MenuBeside
     /// Asks which file to show beside the open one.
     BesideAsk
+    Pdf { act: PdfAct }
+    /// Something picked for a field of the form, or nothing.
+    FormPick { field: u64, choice: Option<u64> }
     /// Ctrl+Enter in the search.
     QuickBeside
     PinMove { from: u64, by: i64 }
@@ -354,6 +365,8 @@ pub struct Leaf {
     /// The size of `image` in pixels.
     pub px_w: u32 = 0
     pub px_h: u32 = 0
+    /// What it was last drawn with that the file doesn't have, as `edits_on` says it.
+    pub edits: str = ""
 }
 
 /// How far past the view pages are kept drawn. Those of code are wide, and quick to draw.
@@ -432,6 +445,18 @@ pub struct State {
     /// Signatures and notes can be added and saved.
     pub signable: bool = false
     pub stamps: Vec<Stamp> = []
+    pub pdf: PdfEdit = PdfEdit {}
+    /// The PDF's own fields to fill in, and the one being typed in.
+    pub form: Option<pdfsave.Form> = .None
+    pub filling: Option<Filling> = .None
+    /// A field and its box whose list is asked for.
+    pub pick: Option<(u64, u64)> = .None
+    /// The PDF doesn't let itself be changed.
+    pub locked: bool = false
+    /// The copy kept of what isn't saved: its file, what's in it, and the pictures written beside it.
+    pub kept_for: str = ""
+    pub kept_work: str = ""
+    pub kept_inks: Vec<u64> = []
     pub changed: bool = false
     pub saving: Option<Saving> = .None
     /// The file that's taking a while to open.
@@ -922,13 +947,24 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Keys => { leave_screen(mut s); s.all_keys = false; s.sheet = match s.sheet { .Keys { settings } => if settings { Sheet.Settings { news: false } } else { .None }, .Settings { .. } => .Keys { settings: true }, .None => .Keys { settings: false } } }
         .FullScreen => { if s.screen == .Window { s.screen = .Full } else if s.screen == .Full { s.screen = .Window } else { leave_screen(mut s) } }
         .FillScreen => cmds.fullscreen()
+        .FormPick { field, choice } => pick_choice(mut s, field, choice)
+        .Pdf { act } => {
+            match act {
+                .Marks | .Shapes | .Families | .Kinds => open_pdf_menu(mut s, act)
+                _ => pdf_act(mut s, act)
+            }
+            if act == .Replace && s.pdf.swap.is_some() { into_box(mut s); cmds.focus(swap_field()) }
+            refocus(s, mut cmds)
+        }
         .EditToggle => {
+            if s.what == .Pages && s.edit.is_none() && kind_of(s.path) == .Pdf { pdf_act(mut s, if s.pdf.on { .Shut } else { .Open }); return }
             if s.edit.is_some() {
                 if s.changed { s.over = .Leave(.Open { path: s.path.clone() }) } else { s.todo.push(.OpenPath { path: s.path.clone() }) }
             } else if can_edit(s) {
                 s.todo.push(.Edit)
             }
         }
+        .Edit { act } if is_typing(s) => { if act == .Copy || act == .Cut || act == .Paste { s.todo.push(.EditClip { act: act }) } else { type_act(mut s, act) } }
         .Edit { act } => {
             if act is .Point { .. } { s.held_text = true }
             edit_act(mut s, act)
@@ -945,6 +981,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.code && s.edit.is_none() { s.scroll_x = 0.0; s.todo.push(.Reload) }
         }
         .EditFocus => cmds.focus(content_id().child("two").child("text").child("edit"))
+        .EditType { text } if is_typing(s) => type_text(mut s, text)
         .EditType { text } => {
             if std.mem.take(mut s.edit) is .Some(d) {
                 d.e.replace(text, true)
@@ -955,6 +992,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .EditWatch => s.todo.push(.EditWatch)
+        .KeepWork => s.todo.push(.KeepWork)
         .ReadAloud => { if s.aloud.is_some() { s.aloud = .None } else { start_aloud(mut s) } }
         .AloudGet => { if std.mem.take(mut s.aloud) is .Some(a) { a.phase = .Getting { part: 0.0 }; s.aloud = .Some(move a) } }
         .AloudPause => { if std.mem.take(mut s.aloud) is .Some(a) { a.phase = if a.phase == .Paused { .Reading } else if a.phase == .Reading { .Paused } else { a.phase }; s.aloud = .Some(move a) } }
@@ -1131,8 +1169,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             else if s.folder.is_some() && s.path != "" { s.folder = .None }
             else if s.paging.is_some() { s.paging = .None }
             else if s.link.is_some() { s.link = .None }
-            else if s.tool is .Sign(_) { s.tool = .Ready }
-            else if s.picked.is_some() { s.picked = .None }
+            else if s.tool is .Sign(_) { s.tool = after_pad(s) }
+            else if escape_pdf(mut s) {}
             else if marking(s) { on(mut s, .MarkUp, mut cmds) }
             else if s.aloud.is_some() { s.aloud = .None }
             else if s.edit is .Some(d) && d.e.others.len() > 0 { if std.mem.take(mut s.edit) is .Some(x) { x.e.one_caret(); s.edit = .Some(move x) } }
@@ -1174,6 +1212,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Password { text } => { if s.password.is_some() { s.password = .Some(text.clone()) } }
         .PointUp => {
             s.held_text = false
+            let made = release_pdf(mut s)
+            open_choices(mut s)
             // A click on a sentence goes on from there.
             if s.grip is .Some(at) { if s.selected.is_none() && s.pressed.is_none() { aloud_from(mut s, at) } }
             s.grip = .None
@@ -1181,6 +1221,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let link = std.mem.take(mut s.pressed)
             if s.selected is .None && link is .Some(url) { follow_link(mut s, url) }
             if (s.tool is .Pen) && s.selected.is_some() { on(mut s, .Highlight, mut cmds) }
+            if s.pdf.on { if s.pdf.tool is .Mark { how } { if s.selected.is_some() { let _ = mark_selected(mut s, how) } } }
+            if made { into_box(mut s); cmds.focus(dock_field("t")) }
         }
         .BarGrab => s.bar_from = s.scroll
         .BarMove { dy } => {
@@ -1193,7 +1235,10 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if !s.signable { return }
             s.tip = .None
             s.folder = .None
-            s.tool = if s.tool is .Sign(_) { .Ready } else { .Sign(Pad {}) }
+            let_go(mut s)
+            if can_change(s) && !s.pdf.on { pdf_act(mut s, .Open) }
+            s.pdf.tool = .Text
+            s.tool = if s.tool is .Sign(_) { after_pad(s) } else { .Sign(Pad {}) }
         }
         .PadLoad => s.todo.push(.PadLoad)
         .PadKeep => { if take_pad(mut s) is .Some(p) { p.keep = !p.keep; s.tool = .Sign(move p) } }
@@ -1207,15 +1252,13 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .StampColor { rgb } => {
             let .Some(k) = s.picked else { return }
             if k >= s.stamps.len() { return }
-            let .Text { text, size, .. } = s.stamps[k].kind else { return }
-            let words = text.clone()
-            s.stamps[k].kind = .Text { text: words, size: size, rgb: rgb }
-            s.stamps[k].stale = true
-            s.changed = true
+            restyle(mut s, .Ink { rgb: rgb })
+            refocus(s, mut cmds)
         }
         .StampEvery => {
             let .Some(k) = s.picked else { return }
             if k >= s.stamps.len() { return }
+            about_to(mut s, "")
             let t = s.stamps[k].clone()
             for i in 0..s.doc.pages.len() {
                 if i == t.page { continue }
@@ -1225,6 +1268,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 c.y = std.f64.max(std.f64.min(t.y, s.doc.pages[i].h - t.h), 0.0)
                 c.image = ui.ImageId.none()
                 c.stale = true
+                c.id = next_id(mut s)
                 s.stamps.push(move c)
             }
             s.changed = true
@@ -1351,7 +1395,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             } }
         }
         .Rest => { if in_cinema(s) { s.screen = .Cinema { stirred: false } } }
-        .EditAsk => { if s.edit.is_some() || can_edit(s) { on(mut s, .EditToggle, mut cmds) } else if s.path != "" && s.folder.is_none() { s.toast = "This kind of file can't be edited." } }
+        .EditAsk => { if s.edit.is_some() || can_edit(s) || can_change(s) { on(mut s, .EditToggle, mut cmds) } else if s.path != "" && s.folder.is_none() { s.toast = "This kind of file can't be edited." } }
         .Export => { if s.doc.pages.len() > 0 || s.table.is_some() || s.web.is_some() { s.todo.push(.Export) } }
         .InfoGo { index } => {
             if index >= s.facts.outline.len() { return }
@@ -1364,6 +1408,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Hover { x, y } => {
             s.noted = .None
             if page_under(s, x, y) is .Some(at) {
+                if s.pdf.on { let i = at.0; let px = at.1; let py = at.2; hover_pdf(mut s, i, px, py) }
                 for n in s.notes { if n.0 == at.0 && at.1 >= n.1.x && at.1 <= n.1.x + n.1.w && at.2 >= n.1.y && at.2 <= n.1.y + n.1.h { s.noted = .Some((n.2.clone(), x, y)) } }
             }
         }
@@ -1384,62 +1429,63 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .AddText { date } => {
             if !s.signable { return }
             let text = if date { s.today.clone() } else { "Text" }
-            add_stamp(mut s, .Text { text: text, size: TEXT_SIZE, rgb: INKS[0] }, 60.0, 16.0, page.Picture { w: 0, h: 0, rgba: [] })
-            if s.tool is .Sign(_) { s.tool = .Ready }
-            into_box(mut s)
-            cmds.focus(dock_field("t"))
+            let_go(mut s)
+            let look = s.pdf.words.clone()
+            add_stamp(mut s, .Text { text: text, look: look }, 60.0, 16.0, page.Picture { w: 0, h: 0, rgba: [] })
+            if s.tool is .Sign(_) { s.tool = after_pad(s) }
+            s.pdf.tool = .Text
+            if !date { if s.picked is .Some(k) { type_on(mut s, k, .None, .None) } }
+            refocus(s, mut cmds)
         }
         .AddNote => {
-            if !s.signable || (s.what == .Picture) || (s.what == .Word) || (s.what == .Slides) { return }
+            if !can_note(s) { return }
+            let_go(mut s)
             add_stamp(mut s, .Note { text: "" }, pdfsave.NOTE_SIDE, pdfsave.NOTE_SIDE, page.Picture { w: 0, h: 0, rgba: [] })
-            if s.tool is .Sign(_) { s.tool = .Ready }
+            if s.tool is .Sign(_) { s.tool = after_pad(s) }
+            s.pdf.tool = .Text
             into_box(mut s)
             cmds.focus(dock_field("t"))
         }
-        .Highlight => {
-            let .Some(r) = s.selected else { return }
-            if !s.signable || (s.what == .Word) || (s.what == .Slides) { return }
-            for i in r.from.page..=r.to.page {
-                if i >= s.doc.pages.len() { break }
-                let m = marks(s.doc.pages[i], i, r)
-                if m.len() > 0 { s.stamps.push(Stamp { kind: .Highlight { boxes: m, text: "" }, page: i, x: 0.0, y: 0.0, w: 0.0, h: 0.0 }) }
-            }
-            s.selected = .None
-            s.changed = true
-        }
+        .Highlight => { let _ = mark_selected(mut s, .Highlight) }
+        .MarkSelected { how } => { let _ = mark_selected(mut s, how) }
         .Typed { what, did } => { if type_in(mut s, what, did) is .Some(m) { on(mut s, m.clone(), mut cmds) } }
         .StampText { text } => {
             let .Some(k) = s.picked else { return }
             if k >= s.stamps.len() { return }
             let next: StampKind = match s.stamps[k].kind {
-                .Text { size, rgb, .. } => .Text { text: text.clone(), size: size, rgb: rgb }
-                .Highlight { boxes, .. } => .Highlight { boxes: boxes.clone(), text: text.clone() }
+                .Text { look, .. } => .Text { text: text.clone(), look: look.clone() }
+                .Highlight { how, boxes, rgb, .. } => .Highlight { how: how, boxes: boxes.clone(), rgb: rgb, text: text.clone() }
                 .Note { .. } => .Note { text: text.clone() }
+                .Link { .. } => .Link { to: text.clone() }
+                .Field { kind, choices, needed, .. } => .Field { kind: kind, name: text.clone(), choices: choices.clone(), needed: needed }
                 _ => return
             }
+            about_to(mut s, "words")
             s.stamps[k].kind = move next
             s.stamps[k].stale = true
             s.changed = true
         }
-        .StampSize { up } => {
+        .StampChoices { text } => {
             let .Some(k) = s.picked else { return }
             if k >= s.stamps.len() { return }
-            let .Text { text, size, rgb } = s.stamps[k].kind else { return }
-            let to = if up { size + 1.0 } else { size - 1.0 }
-            let words = text.clone()
-            s.stamps[k].kind = .Text { text: words, size: std.f64.max(std.f64.min(to, 96.0), 5.0), rgb: rgb }
-            s.stamps[k].stale = true
+            let .Field { kind, name, needed, .. } = s.stamps[k].kind else { return }
+            let called = name.clone()
+            about_to(mut s, "choices")
+            s.stamps[k].kind = .Field { kind: kind, name: called, choices: text.clone(), needed: needed }
             s.changed = true
         }
+        .SwapText { by, text } => { if std.mem.take(mut s.pdf.swap) is .Some(w) { if by { w.by = text.clone() } else { w.find = text.clone() }; s.pdf.swap = .Some(move w) } }
+        .StampSize { up } => { restyle(mut s, .Thick { up: up }); refocus(s, mut cmds) }
         .StampRemove => {
+            end_typing(mut s)
             if s.picked is .Some(k) { drop_stamp(mut s, k) }
         }
         .Undo if s.edit.is_some() => edit_act(mut s, .Undo)
-        .Undo if s.stamps.is_empty() => s.todo.push(.UndoMove)
+        .Undo if can_undo(s) && s.folder.is_none() && !s.side_focus => step_past(mut s, true)
+        .Undo => s.todo.push(.UndoMove)
         .PagesOpen => s.todo.push(.Pages)
         .Pages { act } => { pages_act(mut s, act); if act == .Add { cmds.focus(quick_field()) } }
-        .Undo => { if s.stamps.len() > 0 { let last = s.stamps.len() - 1; drop_stamp(mut s, last) } }
-        .Save => s.todo.push(.Save)
+        .Save => { end_typing(mut s); s.todo.push(.Save) }
         .Leave => {
             let .Some(to) = take_leave(mut s) else { return }
             s.changed = false
@@ -1455,7 +1501,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.quick = .None
             s.over = .Leave(.Quit)
         }
-        .Point { x, y, clicks } => { if clicks > 0 { s.side_focus = false }; if presenting(s) { if clicks > 0 { on(mut s, .PresentStep { forward: true }, mut cmds) }; return }; point(mut s, x, y, clicks) }
+        .Point { x, y, clicks } => { if clicks > 0 { s.side_focus = false }; if presenting(s) { if clicks > 0 { on(mut s, .PresentStep { forward: true }, mut cmds) }; return }; point(mut s, x, y, clicks); if clicks > 0 { refocus(s, mut cmds) } }
         .PressAt { x, y, ctrl, shift, clicks } => press(mut s, x, y, ctrl, shift, clicks)
         .PressMove { x, y } => press_move(mut s, x, y)
         .PressUp => press_up(mut s, mut cmds)
@@ -1760,7 +1806,7 @@ pub struct Saving { pub to: str, pub of: str, pub then: Option<Next> = .None, pu
 
 /// What a file is chosen for. `of` is the file that was open then.
 @derive(Eq, Show)
-pub enum Asking { Open { folder: bool }, Signature, Copy { of: str }, Pdf { of: str }, Print { path: str }, Pages { of: str, some: bool }, AddPdf, Usual { of: str } }
+pub enum Asking { Open { folder: bool }, Signature, Photo, Copy { of: str }, Pdf { of: str }, Print { path: str }, Pages { of: str, some: bool }, AddPdf, Usual { of: str } }
 
 /// Which way through where the user has been.
 @derive(Copy, Eq, Show)
@@ -1791,6 +1837,12 @@ pub enum What { Pages, Picture, Word, Slides, Text }
 
 /// Adding to the page: nothing picked yet, highlighting what's selected, or drawing a signature.
 pub enum Tool { None, Ready, Pen, Sign(Pad) }
+
+/// What's left once a signature's picked: a PDF's own tools, or the bar for marking up.
+pub fn after_pad(s: State) -> Tool { if s.pdf.on { .None } else { .Ready } }
+
+/// The pages of a PDF, whose words and pages can be changed.
+pub fn can_change(s: State) -> bool { s.what == .Pages && kind_of(s.path) == .Pdf && s.leaves.len() > 0 && !s.locked && s.compare.is_none() && s.folder.is_none() }
 
 pub fn marking(s: State) -> bool { !(s.tool is .None) }
 /// Lets go of the pad's picture once the pad is gone, however it was closed.
@@ -1909,9 +1961,14 @@ pub fn page_under(s: State, x: f32, y: f32) -> Option<(u64, f64, f64)> {
 priv fn point(mut s: State, x: f32, y: f32, clicks: u32) {
     let .Some((i, px, py)) = page_under(s, x, y) else { return }
     if i >= s.doc.pages.len() { return }
+    if clicks == 0 && drag_pdf(mut s, i, px, py) { return }
+    if clicks > 0 && press_pdf(mut s, i, px, py, clicks) { return }
     if clicks == 0 && s.held.is_some() {
         let .Some(h) = s.held else { return }
         if h.index < s.stamps.len() && s.stamps[h.index].page == i {
+            if s.pdf.again && !h.corner && (px - s.stamps[h.index].x - h.dx).abs() + (py - s.stamps[h.index].y - h.dy).abs() < 3.0 { return }
+            s.pdf.again = false
+            about_to(mut s, "drag")
             drag_stamp(mut s.stamps[h.index], h, px, py, s.doc.pages[i].w, s.doc.pages[i].h)
             s.changed = true
         }
@@ -2062,7 +2119,7 @@ pub fn place_signature(mut s: State, picture: page.Picture) {
 }
 
 /// Puts a stamp in the middle of the page being read, where it can be seen and dragged.
-priv fn add_stamp(mut s: State, move kind: StampKind, w: f64, h: f64, picture: page.Picture) {
+fn add_stamp(mut s: State, move kind: StampKind, w: f64, h: f64, picture: page.Picture) {
     let x = viewer_w(s) / 2.0
     let y = viewer_h(s) / 2.0
     let .Some((i, px, py)) = page_under(s, x, y) else { return }
@@ -2070,8 +2127,11 @@ priv fn add_stamp(mut s: State, move kind: StampKind, w: f64, h: f64, picture: p
     let page_h = s.doc.pages[i].h
     // Another added in the same spot would hide the one before it.
     let n = (s.stamps.len() % 6).to_f64() * 22.0
+    about_to(mut s, "")
+    let ink = if picture.w > 0 { keep_picture(mut s, picture) } else { 0 }
+    let id = next_id(mut s)
     s.stamps.push(Stamp {
-        kind: move kind, page: i, w: w, h: h, picture: picture.clone()
+        kind: move kind, page: i, w: w, h: h, picture: picture.clone(), ink: ink, id: id
         x: std.f64.max(std.f64.min(px - w / 2.0 + n, page_w - w), 0.0)
         y: std.f64.max(std.f64.min(py - h / 2.0 + n, page_h - h), 0.0)
     })
@@ -2082,10 +2142,21 @@ priv fn add_stamp(mut s: State, move kind: StampKind, w: f64, h: f64, picture: p
 
 /// Its picture stays on the graphics card until the loop lets go of it.
 priv fn drop_stamp(mut s: State, k: u64) {
-    if s.stamps.try_remove(k) is .Some(gone) { if !gone.image.is_none() { s.loose.push(gone.image) } }
-    s.picked = .None
-    s.held = .None
-    s.changed = s.stamps.len() > 0
+    if k >= s.stamps.len() { return }
+    about_to(mut s, "")
+    // Words that are there instead of the PDF's own: those stay gone.
+    if s.stamps[k].kind is .Text { look, .. } {
+        if look.was.len() > 0 {
+            let kept = look.clone()
+            s.stamps[k].kind = .Text { text: "", look: kept }
+            s.stamps[k].stale = true
+            s.picked = .None
+            s.held = .None
+            return
+        }
+    }
+    drop_quietly(mut s, k)
+    s.changed = s.stamps.len() + s.pdf.fills.len() > 0
 }
 
 pub fn link_at(p: page.Page, x: f64, y: f64) -> Option<str> {

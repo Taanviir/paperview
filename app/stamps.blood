@@ -1,12 +1,68 @@
 /// What the user puts on pages: signatures, lines of text, notes and highlights.
 namespace paperview
 
+@derive(Eq, std.Json)
 pub enum StampKind {
+    /// Any picture.
     Signature
-    Text { text: str, size: f64, rgb: u32 }
+    Text { text: str, look: Wording }
     Note { text: str }
-    Highlight { boxes: Vec<Mark>, text: str }
+    Highlight { how: MarkHow, boxes: Vec<Mark>, rgb: u32, text: str }
+    Shape { form: Figure, look: Stroke }
+    /// Covers a part of the page, and what's under it goes from the copy.
+    Cover { rgb: u32 }
+    Link { to: str }
+    Field { kind: NewField, name: str, choices: str, needed: bool }
 }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum MarkHow { Highlight, Underline, Strike }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Flush { Start, Left, Center, Right }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum NewField { Line, Lines, Tick, Pick }
+
+/// How words on a page look, and the words of the PDF they're there instead of.
+@derive(Eq, std.Json)
+pub struct Wording {
+    pub size: f64 = TEXT_SIZE
+    pub rgb: u32 = 0x111111
+    /// Empty for the usual one.
+    pub family: str = ""
+    pub bold: bool = false
+    pub italic: bool = false
+    pub side: Flush = .Start
+    /// Lines go on in the next after this much. 0 for no end.
+    pub width: f64 = 0.0
+    pub lead: f64 = 0.0
+    pub gap: f64 = 0.0
+    pub rtl: Option<bool> = .None
+    /// Its place is where the first line stands, or where it ends on the right, until it's been laid out.
+    pub stands: bool = false
+    pub ends: bool = false
+    /// The PDF's own font, as `pdfsave` numbers them, or 0.
+    pub own: u32 = 0
+    /// Where the words of the PDF were that go from the copy, on `of`.
+    pub was: Vec<Mark> = []
+    pub of: u64 = 0
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Dot { pub x: f64, pub y: f64 }
+
+/// Points are parts of the box the shape is in, from 0 to 1.
+@derive(Eq, std.Json)
+pub enum Figure {
+    Pen { strokes: Vec<Vec<Dot>> }
+    Line { from: Dot, to: Dot, arrow: bool }
+    Box
+    Ellipse
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Stroke { pub rgb: u32 = 0xe5242a, pub thick: f64 = 2.0, pub outline: bool = true, pub fill: Option<u32> = .None }
 
 /// In points on its page.
 pub struct Stamp {
@@ -20,6 +76,14 @@ pub struct Stamp {
     pub image: ui.ImageId = ui.ImageId.none()
     /// `picture` or its place on the graphics card is out of date.
     pub stale: bool = true
+    /// Which one it is, also after another's gone or it's been taken back.
+    pub id: u64 = 0
+    /// Its picture's place among those that were put on a page, from 1.
+    pub ink: u64 = 0
+    /// Where the caret can stand in its words: a byte, left, top and height.
+    pub carets: Vec<(u64, f64, f64, f64)> = []
+    /// Where its picture is, from its top left.
+    pub shown: Mark = Mark { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
 }
 
 /// A stamp being dragged: which, where it was taken hold of, and whether by its corner.
@@ -119,7 +183,12 @@ pub fn stamp_at(stamps: Vec<Stamp>, page: u64, x: f64, y: f64) -> Option<Held> {
             continue
         }
         if x < t.x || y < t.y || x > t.x + t.w || y > t.y + t.h { continue }
-        let corner = t.kind is .Signature && x > t.x + t.w - CORNER && y > t.y + t.h - CORNER
+        let corner = match t.kind {
+            .Text { .. } => x > t.x + t.w - 6.0
+            .Note { .. } => false
+            .Shape { form, .. } => !(form is .Pen { .. }) && x > t.x + t.w - CORNER && y > t.y + t.h - CORNER
+            _ => x > t.x + t.w - CORNER && y > t.y + t.h - CORNER
+        }
         return .Some(Held { index: i, dx: x - t.x, dy: y - t.y, corner: corner })
     }
     .None
@@ -128,6 +197,21 @@ pub fn stamp_at(stamps: Vec<Stamp>, page: u64, x: f64, y: f64) -> Option<Held> {
 /// Moves or resizes a stamp to follow the mouse. It stays on its page, and keeps its shape.
 pub fn drag_stamp(mut t: Stamp, h: Held, x: f64, y: f64, page_w: f64, page_h: f64) {
     if t.kind is .Highlight { .. } { return }
+    if h.corner && t.kind is .Text { text, look } {
+        // Only how long its lines are: their size stays.
+        let words = text.clone()
+        let kept = look.clone()
+        kept.width = std.f64.clamp(x - t.x, 20.0, page_w - t.x)
+        t.kind = .Text { text: words, look: kept }
+        t.stale = true
+        return
+    }
+    if h.corner && !(t.kind is .Signature) {
+        t.w = std.f64.max(std.f64.min(x, page_w) - t.x, 4.0)
+        t.h = std.f64.max(std.f64.min(y, page_h) - t.y, 4.0)
+        t.stale = true
+        return
+    }
     if h.corner {
         let shape = t.h / t.w
         let w = std.f64.max(x - t.x, LEAST)
@@ -197,19 +281,58 @@ pub fn cut_out(b: paint.Bitmap, ink: svg.Rgba8, trim: bool) -> Option<page.Pictu
 pub fn pdf_items(stamps: Vec<Stamp>) -> Vec<pdfsave.Item> {
     let out: Vec<pdfsave.Item> = []
     for t in stamps {
-        match t.kind {
-            .Signature => out.push(.Picture { page: t.page, x: t.x, y: t.y, w: t.w, h: t.h, picture: t.picture.clone() })
-            .Text { text, size, rgb } => { if text.trim() != "" { out.push(.Text { page: t.page, x: t.x, y: t.y, size: size, text: text.clone(), color: ink_of(rgb) }) } }
-            .Note { text } => out.push(.Note { page: t.page, x: t.x, y: t.y, text: text.clone() })
-            .Highlight { boxes, text } => {
-                let areas: Vec<pdfsave.Area> = []
-                for b in boxes { areas.push(pdfsave.Area { x: b.x, y: b.y, w: b.w, h: b.h }) }
-                out.push(.Highlight { page: t.page, boxes: areas, color: svg.rgba(255, 212, 0, 255), text: text.clone() })
-            }
-        }
+        // What goes from the page goes before anything is put on it.
+        if t.kind is .Text { look, .. } { if look.was.len() > 0 { out.push(.TakeOut { page: look.of, areas: areas_of(look.was) }) } }
     }
+    for t in stamps { if pdf_item(t) is .Some(x) { out.push(move x) } }
     out
 }
+
+fn areas_of(all: Vec<Mark>) -> Vec<pdfsave.Area> { [pdfsave.Area { x: b.x, y: b.y, w: b.w, h: b.h } for b in all] }
+
+/// One stamp, or nothing for words that only go or a link that leads nowhere.
+pub fn pdf_item(t: Stamp) -> Option<pdfsave.Item> {
+    let area = pdfsave.Area { x: t.x, y: t.y, w: t.w, h: t.h }
+    match t.kind {
+        .Signature => .Some(.Picture { page: t.page, x: t.x, y: t.y, w: t.w, h: t.h, picture: t.picture.clone() })
+        .Text { text, look } => if text.trim() == "" { .None } else { .Some(.Text {
+            page: t.page, x: t.x, y: t.y, size: look.size, text: text.clone(), color: ink_of(look.rgb), family: look.family.clone(), bold: look.bold, italic: look.italic
+            align: align_of(look.side), width: look.width, rtl: look.rtl, lead: look.lead, gap: look.gap, own: look.own, stands: look.stands, ends: look.ends
+        }) }
+        .Note { text } => .Some(.Note { page: t.page, x: t.x, y: t.y, text: text.clone() })
+        .Highlight { how, boxes, rgb, text } => {
+            let areas = areas_of(boxes)
+            .Some(match how {
+                .Highlight => .Highlight { page: t.page, boxes: areas, color: ink_of(rgb), text: text.clone() }
+                .Underline => .Underline { page: t.page, boxes: areas, color: ink_of(rgb), text: text.clone() }
+                .Strike => .StrikeOut { page: t.page, boxes: areas, color: ink_of(rgb), text: text.clone() }
+            })
+        }
+        .Shape { form, look } => {
+            let shape: pdfsave.Shape = match form {
+                .Pen { strokes } => .Pen([[on_it(t, p) for p in one] for one in strokes])
+                .Line { from, to, arrow } => if arrow { .Arrow { from: on_it(t, from), to: on_it(t, to) } } else { .Line { from: on_it(t, from), to: on_it(t, to) } }
+                .Box => .Box(area)
+                .Ellipse => .Ellipse(area)
+            }
+            let closed = form is .Box || form is .Ellipse
+            .Some(.Shape {
+                page: t.page, shape: move shape, line: if look.outline || !closed { .Some(ink_of(look.rgb)) } else { .None }, thick: look.thick
+                fill: match look.fill { .Some(c) => if closed { .Some(ink_of(c)) } else { .None }, .None => .None }
+            })
+        }
+        .Cover { rgb } => .Some(.WhiteOut { page: t.page, area: area, color: ink_of(rgb) })
+        .Link { to } => match pdfsave.link_to(to, 1000000) { .Some(x) => .Some(.Link { page: t.page, area: area, to: move x }), .None => .None }
+        .Field { kind, name, choices, needed } => .Some(.Field {
+            page: t.page, area: area, name: name.clone(), needed: needed, lines: kind == .Lines, choices: if kind == .Pick { [c.trim().clone() for c in choices.split(",") if c.trim() != ""] } else { [] }
+            kind: match kind { .Line | .Lines => .Text, .Tick => .Tick, .Pick => .Pick }
+        })
+    }
+}
+
+priv fn on_it(t: Stamp, p: Dot) -> (f64, f64) { (t.x + p.x * t.w, t.y + p.y * t.h) }
+
+fn align_of(f: Flush) -> pdfsave.Align { match f { .Start => .Start, .Left => .Left, .Center => .Center, .Right => .Right } }
 
 /// "Lease.pdf" is offered as "Lease (signed).pdf".
 pub fn copy_name(path: str, word: str, ext: str) -> str {
