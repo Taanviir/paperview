@@ -35,7 +35,7 @@ priv fn end_of(text: str, last: bool) -> u32 {
 /// Letters that look the same share a glyph, and browsers then write down whichever comes first: the Urdu heh for the
 /// Arabic one, and the Persian yeh for the Arabic one at the start or in the middle of a word. In a file that has none of
 /// the Arabic letter, or both kinds of yeh, they mean the Arabic one.
-pub fn File.as_arabic(mut f: File, text: str) -> str {
+pub fn File.as_arabic(mut f: File, text: str) -> str needs { std.tasks.Tasks } {
     if !text.contains("\u{6be}") && !text.contains("\u{6cc}") { return text.clone() }
     let _ = f.learned_pages()
     let heh = f.seen_letters.get_view(0x6be).is_some() && f.seen_letters.get_view(0x647).is_none() && f.seen_letters.get_view(0x6c1).is_none()
@@ -55,7 +55,7 @@ pub struct Shapes { priv all: Map<str, FormCode> = Map.new<str, FormCode>(), pri
 pub fn Shapes.new() -> Shapes { Shapes {} }
 
 /// Adds what the page that's near and the first ones show of font `id`.
-pub fn File.shapes(mut f: File, id: u32, mut into: Shapes) {
+pub fn File.shapes(mut f: File, id: u32, mut into: Shapes) needs { std.tasks.Tasks } {
     let lead = "$id "
     let pages = f.learned_pages()
     for c in f.seen_letters.keys() { into.letters.insert(c, true) }
@@ -73,7 +73,7 @@ pub fn File.lend(mut f: File, num: u32, s: Shapes) {
 }
 
 /// The pages looked at, in turn, each read by now.
-priv fn File.learned_pages(mut f: File) -> Vec<u64> {
+priv fn File.learned_pages(mut f: File) -> Vec<u64> needs { std.tasks.Tasks } {
     let out: Vec<u64> = []
     let first = f.close_to
     if first < f.pages.len() { out.push(first) }
@@ -86,7 +86,7 @@ priv fn File.learned_pages(mut f: File) -> Vec<u64> {
 }
 
 /// The shapes that page `i` shows.
-priv fn File.forms_on(mut f: File, i: u64) -> Map<str, FormCode> {
+priv fn File.forms_on(mut f: File, i: u64) -> Map<str, FormCode> needs { std.tasks.Tasks } {
     let out: Map<str, FormCode> = Map.new()
     let all: Vec<Letter> = []
     for l in f.letters(i) {
@@ -134,14 +134,14 @@ priv fn beside(a: Letter, b: Letter) -> bool {
 pub fn File.near(mut f: File, i: u64) { f.close_to = i }
 
 /// How a font of the file shows an Arabic letter, or a few as one, in a shape. None when none of its words do.
-pub fn File.joined(mut f: File, id: u32, text: str, form: u32) -> Option<Coded> {
+pub fn File.joined(mut f: File, id: u32, text: str, form: u32) -> Option<Coded> needs { std.tasks.Tasks } {
     let own = f.called(id, text, form)
     if own.is_some() { return own }
     let other = other_name(text)
     if other == text || f.as_arabic(other) != text { .None } else { f.called(id, other, form) }
 }
 
-priv fn File.called(mut f: File, id: u32, text: str, form: u32) -> Option<Coded> {
+priv fn File.called(mut f: File, id: u32, text: str, form: u32) -> Option<Coded> needs { std.tasks.Tasks } {
     if id >= f.fonts.len() { return .None }
     if f.lent.get_view(f.fonts[id].num) is .Some(m) {
         let known: Option<FormCode> = m.lookup("$form $text")

@@ -24,7 +24,7 @@ priv fn small(page_more: str, contents: str) -> Vec<u8> {
 
 priv fn dot() -> page.Picture { page.Picture { w: 1, h: 2, rgba: [255, 0, 0, 255, 0, 0, 255, 128] } }
 
-priv fn drawn(file: Vec<u8>) -> page.Page fails { pdfpage.Error } {
+priv fn drawn(file: Vec<u8>) -> page.Page needs { std.tasks.Tasks } fails { pdfpage.Error } {
     let f = pdfpage.File.open(file.clone(), "")?
     let doc = page.Doc {}
     f.page(0, mut doc)?
@@ -53,13 +53,15 @@ priv fn picture_at(p: page.Page) -> (f64, f64, f64, f64) {
 }
 
 test "a picture lands where it was put, whatever the page's turn, crop and leftover state" {
-    for turn in ["0", "90", "180", "270", "-90"] {
-        for contents in ["0 g 1 1 5 5 re f", "q 3 0 0 3 9 9 cm q", "2 0 0 2 5 5 cm Q Q 1 1 5 5 re f", "BT 1 1 Td", "q 2 0 0 2 0 0 cm (cut", "/A BMC 5 5 m"] {
-            let file = small("/Rotate $turn/CropBox[10 5 180 90]", contents)
-            let out = add(file, "", [.Picture { page: 0, x: 20.0, y: 10.0, w: 40.0, h: 30.0, picture: dot() }], paint.Faces.new(), 0)?
-            assert std.bytes.eq(out.view_of()[..file.len()], file)
-            let (x, y, x1, y1) = picture_at(drawn(out)?)
-            assert (x - 20.0).abs() < 0.01 && (y - 10.0).abs() < 0.01 && (x1 - 60.0).abs() < 0.01 && (y1 - 40.0).abs() < 0.01
+    provide { std.tasks.PoolTasks } {
+        for turn in ["0", "90", "180", "270", "-90"] {
+            for contents in ["0 g 1 1 5 5 re f", "q 3 0 0 3 9 9 cm q", "2 0 0 2 5 5 cm Q Q 1 1 5 5 re f", "BT 1 1 Td", "q 2 0 0 2 0 0 cm (cut", "/A BMC 5 5 m"] {
+                let file = small("/Rotate $turn/CropBox[10 5 180 90]", contents)
+                let out = add(file, "", [.Picture { page: 0, x: 20.0, y: 10.0, w: 40.0, h: 30.0, picture: dot() }], paint.Faces.new(), 0)?
+                assert std.bytes.eq(out.view_of()[..file.len()], file)
+                let (x, y, x1, y1) = picture_at(drawn(out)?)
+                assert (x - 20.0).abs() < 0.01 && (y - 10.0).abs() < 0.01 && (x1 - 60.0).abs() < 0.01 && (y1 - 40.0).abs() < 0.01
+            }
         }
     }
 }
@@ -73,50 +75,56 @@ test "extra restores are blanked and the rest is kept" {
 }
 
 test "highlights and notes are written where they were put" {
-    let items: Vec<Item> = [
-        .Highlight { page: 0, boxes: [Area { x: 10.0, y: 20.0, w: 50.0, h: 12.0 }, Area { x: 10.0, y: 34.0, w: 20.0, h: 12.0 }], color: svg.rgba(255, 220, 0, 255), text: "سؤال" }
-        .Note { page: 0, x: 60.0, y: 70.0, text: "line one\nline two" }
-    ]
-    let s = open(add(small("/Rotate 90", ""), "", items, paint.Faces.new(), 1_797_500_000)?, "")?
-    let shown = shown_of(s.f.pages[0])
-    let list = s.f.key(s.f.pages[0].dict, b"Annots")
-    assert s.f.a.count(list) == 2
-    // The corners of the second line's box, then of the note's icon.
-    for want in [(0u64, "Highlight", "سؤال", "QuadPoints", 8u64, 14u64, (10.0f64, 34.0f64, 30.0f64, 46.0f64)), (1, "Text", "line one\nline two", "Rect", 0, 2, (60.0, 70.0, 78.0, 88.0))] {
-        let note = s.f.at(list, want.0)
-        let (kind, said, name) = (s.f.key(note, b"Subtype"), s.f.key(note, b"Contents"), s.f.key(note, b"NM"))
-        assert s.f.a.is_name(kind, std.bytes.of_str(want.1)) && text_of(s.f.a.text(said)) == want.2 && text_of(s.f.a.text(name)).starts_with(OURS)
-        let v = s.f.nums(s.f.key(note, std.bytes.of_str(want.3)), 80_000)
-        assert v.len() == if want.0 == 0 { 16 } else { 4 }
-        let (a, b) = (page.apply(shown, v[want.4], v[want.4 + 1]), page.apply(shown, v[want.5], v[want.5 + 1]))
-        let (x0, y0, x1, y1) = want.6
-        assert (std.f64.min(a.0, b.0) - x0).abs() < 0.01 && (std.f64.min(a.1, b.1) - y0).abs() < 0.01
-        assert (std.f64.max(a.0, b.0) - x1).abs() < 0.01 && (std.f64.max(a.1, b.1) - y1).abs() < 0.01
+    provide { std.tasks.PoolTasks } {
+        let items: Vec<Item> = [
+            .Highlight { page: 0, boxes: [Area { x: 10.0, y: 20.0, w: 50.0, h: 12.0 }, Area { x: 10.0, y: 34.0, w: 20.0, h: 12.0 }], color: svg.rgba(255, 220, 0, 255), text: "سؤال" }
+            .Note { page: 0, x: 60.0, y: 70.0, text: "line one\nline two" }
+        ]
+        let s = open(add(small("/Rotate 90", ""), "", items, paint.Faces.new(), 1_797_500_000)?, "")?
+        let shown = shown_of(s.f.pages[0])
+        let list = s.f.key(s.f.pages[0].dict, b"Annots")
+        assert s.f.a.count(list) == 2
+        // The corners of the second line's box, then of the note's icon.
+        for want in [(0u64, "Highlight", "سؤال", "QuadPoints", 8u64, 14u64, (10.0f64, 34.0f64, 30.0f64, 46.0f64)), (1, "Text", "line one\nline two", "Rect", 0, 2, (60.0, 70.0, 78.0, 88.0))] {
+            let note = s.f.at(list, want.0)
+            let (kind, said, name) = (s.f.key(note, b"Subtype"), s.f.key(note, b"Contents"), s.f.key(note, b"NM"))
+            assert s.f.a.is_name(kind, std.bytes.of_str(want.1)) && text_of(s.f.a.text(said)) == want.2 && text_of(s.f.a.text(name)).starts_with(OURS)
+            let v = s.f.nums(s.f.key(note, std.bytes.of_str(want.3)), 80_000)
+            assert v.len() == if want.0 == 0 { 16 } else { 4 }
+            let (a, b) = (page.apply(shown, v[want.4], v[want.4 + 1]), page.apply(shown, v[want.5], v[want.5 + 1]))
+            let (x0, y0, x1, y1) = want.6
+            assert (std.f64.min(a.0, b.0) - x0).abs() < 0.01 && (std.f64.min(a.1, b.1) - y0).abs() < 0.01
+            assert (std.f64.max(a.0, b.0) - x1).abs() < 0.01 && (std.f64.max(a.1, b.1) - y1).abs() < 0.01
+        }
     }
 }
 
 test "a file without a sound index is written whole" {
-    let file = small("", "0 0 9 9 re f")
-    file.truncate(file.len() - 20)
-    let out = add(file, "", [.Picture { page: 0, x: 1.0, y: 2.0, w: 3.0, h: 4.0, picture: dot() }], paint.Faces.new(), 0)?
-    let f = pdfpage.File.open(out.clone(), "")?
-    assert !f.rebuilt && f.count() == 1
-    assert drawn(out)?.ops.len() > 5
+    provide { std.tasks.PoolTasks } {
+        let file = small("", "0 0 9 9 re f")
+        file.truncate(file.len() - 20)
+        let out = add(file, "", [.Picture { page: 0, x: 1.0, y: 2.0, w: 3.0, h: 4.0, picture: dot() }], paint.Faces.new(), 0)?
+        let f = pdfpage.File.open(out.clone(), "")?
+        assert !f.rebuilt && f.count() == 1
+        assert drawn(out)?.ops.len() > 5
+    }
 }
 
 test "pages past the end and odd places do not trap" {
-    let file = small("", "")
-    let past = try add(file, "", [.Note { page: 1, x: 0.0, y: 0.0, text: "" }], paint.Faces.new(), 0)
-    assert past is .Err(e) && e == .NoSuchPage { index: 1 }
-    let bad = 0.0f64 / 0.0
-    let items: Vec<Item> = [
-        .Picture { page: 0, x: bad, y: 0.0, w: 1.0e300, h: 0.0, picture: page.Picture { w: 9, h: 9, rgba: [1] } }
-        .Text { page: 0, x: 1.0, y: bad, size: bad, text: "no face for this", color: svg.rgba(0, 0, 0, 255) }
-        .Highlight { page: 0, boxes: [Area { x: bad, y: 1.0, w: 1.0, h: 1.0 }], color: svg.rgba(0, 0, 0, 0) }
-        .Note { page: 0, x: bad, y: 1.0 / 0.0, text: "" }
-    ]
-    let s = open(add(file, "", items, paint.Faces.new(), -5)?, "")?
-    assert s.f.key(s.f.pages[0].dict, b"Annots") is .Null
+    provide { std.tasks.PoolTasks } {
+        let file = small("", "")
+        let past = try add(file, "", [.Note { page: 1, x: 0.0, y: 0.0, text: "" }], paint.Faces.new(), 0)
+        assert past is .Err(e) && e == .NoSuchPage { index: 1 }
+        let bad = 0.0f64 / 0.0
+        let items: Vec<Item> = [
+            .Picture { page: 0, x: bad, y: 0.0, w: 1.0e300, h: 0.0, picture: page.Picture { w: 9, h: 9, rgba: [1] } }
+            .Text { page: 0, x: 1.0, y: bad, size: bad, text: "no face for this", color: svg.rgba(0, 0, 0, 255) }
+            .Highlight { page: 0, boxes: [Area { x: bad, y: 1.0, w: 1.0, h: 1.0 }], color: svg.rgba(0, 0, 0, 0) }
+            .Note { page: 0, x: bad, y: 1.0 / 0.0, text: "" }
+        ]
+        let s = open(add(file, "", items, paint.Faces.new(), -5)?, "")?
+        assert s.f.key(s.f.pages[0].dict, b"Annots") is .Null
+    }
 }
 
 priv fn same_shape(a: font.Face, ga: u32, b: font.Face, gb: u32) -> bool {
@@ -143,18 +151,20 @@ test "a cut font draws the glyphs it was given" {
 }
 
 test "text set in a face reads back from the PDF" {
-    let faces = paint.Faces.new()
-    faces.set(0, font.Face.parse(std.text.from_hex(TINY_TTF) ?? [], 0)?, false, false)
-    let p = set_text("AB A", 20.0, svg.rgba(0, 0, 0, 255), faces)
-    p.w = 200.0
-    p.h = 100.0
-    p.links.push(page.Link { x: 1.0, y: 2.0, w: 3.0, h: 4.0, url: "#end" })
-    let out = from_pages(page.Doc { pages: [move p] }, faces, Extras { places: [Place { id: "end", page: 0, y: 50.0 }] })
-    let back = drawn(out)?
-    let said = ""
-    for s in back.spans { said.push(s.text) }
-    assert said == "AB A"
-    assert back.links.len() == 1 && back.links[0].url == "#page=1" && (back.links[0].y - 2.0).abs() < 0.01
+    provide { std.tasks.PoolTasks } {
+        let faces = paint.Faces.new()
+        faces.set(0, font.Face.parse(std.text.from_hex(TINY_TTF) ?? [], 0)?, false, false)
+        let p = set_text("AB A", 20.0, svg.rgba(0, 0, 0, 255), faces)
+        p.w = 200.0
+        p.h = 100.0
+        p.links.push(page.Link { x: 1.0, y: 2.0, w: 3.0, h: 4.0, url: "#end" })
+        let out = from_pages(page.Doc { pages: [move p] }, faces, Extras { places: [Place { id: "end", page: 0, y: 50.0 }] })
+        let back = drawn(out)?
+        let said = ""
+        for s in back.spans { said.push(s.text) }
+        assert said == "AB A"
+        assert back.links.len() == 1 && back.links[0].url == "#page=1" && (back.links[0].y - 2.0).abs() < 0.01
+    }
 }
 
 test "an empty document, a huge page and unmatched ops still make a PDF" {
@@ -166,10 +176,12 @@ test "an empty document, a huge page and unmatched ops still make a PDF" {
 }
 
 test "links between slides lead to the pages they become" {
-    let p = page.Page { w: 100.0, h: 100.0 }
-    for url in ["#slide=2", "#slide=3", "#slide=x"] { p.links.push(page.Link { x: 1.0, y: 2.0, w: 3.0, h: 4.0, url: url.clone() }) }
-    let back = drawn(from_pages(page.Doc { pages: [move p, page.Page { w: 100.0, h: 100.0 }] }, paint.Faces.new(), Extras {}))?
-    assert back.links.len() == 1 && back.links[0].url == "#page=2"
+    provide { std.tasks.PoolTasks } {
+        let p = page.Page { w: 100.0, h: 100.0 }
+        for url in ["#slide=2", "#slide=3", "#slide=x"] { p.links.push(page.Link { x: 1.0, y: 2.0, w: 3.0, h: 4.0, url: url.clone() }) }
+        let back = drawn(from_pages(page.Doc { pages: [move p, page.Page { w: 100.0, h: 100.0 }] }, paint.Faces.new(), Extras {}))?
+        assert back.links.len() == 1 && back.links[0].url == "#page=2"
+    }
 }
 
 test "a key that is there twice is changed once and for all" {

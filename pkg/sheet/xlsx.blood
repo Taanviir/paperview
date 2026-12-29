@@ -20,7 +20,8 @@ priv fn open_xlsx(move files: zip.Archive) -> Book fails { Error } {
     b.strings_part = rel_target(rels, "/sharedStrings")
     let known = false
     let r = reader(bytes)
-    while next_token(mut r) is .Some(t) {
+    loop {
+        let .Ok(.Token { token: t }) = try r.sc.next() else { break }
         let buf = r.sc.buffer()
         if !opens(t) { continue }
         if t.named(buf, "workbook") { known = true }
@@ -46,7 +47,8 @@ priv fn read_strings(bytes: [u8]) -> Vec<str> {
     let inside = false
     let aid = false
     let r = reader(bytes)
-    while next_token(mut r) is .Some(t) {
+    loop {
+        let .Ok(.Token { token: t }) = try r.sc.next() else { break }
         let buf = r.sc.buffer()
         match t.kind {
             .StartTag => {
@@ -129,7 +131,8 @@ priv fn read_xlsx(mut b: Book, i: u64) -> Sheet fails { Error } {
     let shared: Map<u64, (u64, u32, u32)> = Map.new()
     let group: Option<u64> = .None
     let r = reader(bytes)
-    while next_token(mut r) is .Some(t) {
+    loop {
+        let .Ok(.Token { token: t }) = try r.sc.next() else { break }
         let buf = r.sc.buffer()
         match t.kind {
             .Text => {
@@ -249,7 +252,8 @@ priv fn read_xlsx(mut b: Book, i: u64) -> Sheet fails { Error } {
             put_link(mut g, m.0, m.1, m.2, m.3)
         }
     }
-    g.full = g.full || r.broken
+    // Damage ends the part there, keeping what came before.
+    g.full = g.full || (try r.sc.next()) is .Err(_)
     for path in tables {
         let packed = part_or_none(b.files, path)
         if read_table(mut b, packed) is .Some(table) { g.tables.push(table) }

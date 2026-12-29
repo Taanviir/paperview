@@ -15,7 +15,7 @@ pub struct Saved { pub bytes: Vec<u8>, pub pictures: Vec<u64> }
 /// The original with everything in `edits`. Fails with `Locked` when the file doesn't allow one of them; see
 /// `allowed`. `faces` are for typed text and for what the form's own fonts lack. A page that becomes a picture is
 /// drawn with them too, where its fonts aren't in the file: `fonts_for` says which.
-pub fn save(original: [u8], password: str, edits: Edits, faces: paint.Faces, when: i64) -> Saved fails { Error } {
+pub fn save(original: [u8], password: str, edits: Edits, faces: paint.Faces, when: i64) -> Saved needs { std.tasks.Tasks } fails { Error } {
     let flat: Vec<u64> = []
     let bytes = write_steps(original, password, edits.quarters, edits.items, edits.fills, faces, when, true, mut flat)?
     if flat.len() > 0 { bytes = flatten(bytes, password, flat, faces)? }
@@ -23,12 +23,12 @@ pub fn save(original: [u8], password: str, edits: Edits, faces: paint.Faces, whe
 }
 
 /// The file as `save` would write it, open to draw its pages from. Covered parts of pictures are only under their cover.
-pub fn edited(original: [u8], password: str, edits: Edits, faces: paint.Faces) -> pdfpage.File fails { Error } {
+pub fn edited(original: [u8], password: str, edits: Edits, faces: paint.Faces) -> pdfpage.File needs { std.tasks.Tasks } fails { Error } {
     let flat: Vec<u64> = []
     opened(write_steps(original, password, edits.quarters, edits.items, edits.fills, faces, 0, true, mut flat)?, password)?
 }
 
-fn write_all(original: [u8], password: str, quarters: u64, items: [Item], faces: paint.Faces, when: i64) -> Vec<u8> fails { Error } {
+fn write_all(original: [u8], password: str, quarters: u64, items: [Item], faces: paint.Faces, when: i64) -> Vec<u8> needs { std.tasks.Tasks } fails { Error } {
     let flat: Vec<u64> = []
     let bytes = write_steps(original, password, quarters, items, [], faces, when, false, mut flat)?
     if flat.is_empty() { bytes } else { flatten(bytes, password, flat, faces)? }
@@ -43,7 +43,7 @@ priv fn may_add(item: Item, a: Allowed, strict: bool) -> bool {
     }
 }
 
-priv fn write_steps(original: [u8], password: str, quarters: u64, items: [Item], fills: [Fill], faces: paint.Faces, when: i64, strict: bool, mut flat: Vec<u64>) -> Vec<u8> fails { Error } {
+priv fn write_steps(original: [u8], password: str, quarters: u64, items: [Item], fills: [Fill], faces: paint.Faces, when: i64, strict: bool, mut flat: Vec<u64>) -> Vec<u8> needs { std.tasks.Tasks } fails { Error } {
     let s = open(original, password)?
     let a = allowed(s.f)
     for item in items {
@@ -91,7 +91,7 @@ priv fn write_steps(original: [u8], password: str, quarters: u64, items: [Item],
 }
 
 /// The shapes of the letters in the fonts that Arabic is to go back in, by the font's number.
-priv fn shapes_in(now: Vec<u8>, password: str, items: [Item]) -> Vec<(u32, pdfpage.Shapes)> fails { Error } {
+priv fn shapes_in(now: Vec<u8>, password: str, items: [Item]) -> Vec<(u32, pdfpage.Shapes)> needs { std.tasks.Tasks } fails { Error } {
     let out: Vec<(u32, pdfpage.Shapes)> = []
     let f: Option<pdfpage.File> = .None
     for item in items {
@@ -121,7 +121,7 @@ priv fn with_font(item: Item, num: u32) -> Item {
 }
 
 /// Writes additions over `original`, the bytes this was opened from.
-priv fn Source.write_over(move s: Source, original: [u8], quarters: u64, items: [Item], fills: [Fill], faces: paint.Faces, when: i64) -> Vec<u8> fails { Error } {
+priv fn Source.write_over(move s: Source, original: [u8], quarters: u64, items: [Item], fills: [Fill], faces: paint.Faces, when: i64) -> Vec<u8> needs { std.tasks.Tasks } fails { Error } {
     let now = move s
     now.turn(quarters)
     if !now.whole {
@@ -139,7 +139,7 @@ priv fn Source.write_over(move s: Source, original: [u8], quarters: u64, items: 
     now.finish(original)
 }
 
-priv fn Source.write_in(mut s: Source, items: [Item], fills: [Fill], faces: paint.Faces, when: i64) fails { Error } {
+priv fn Source.write_in(mut s: Source, items: [Item], fills: [Fill], faces: paint.Faces, when: i64) needs { std.tasks.Tasks } fails { Error } {
     if fills.len() > 0 {
         let fields = form(mut s.f).fields
         s.fill(fields, fills, faces)
@@ -213,7 +213,7 @@ priv const MOST_DOTS: f64 = 24_000_000.0
 
 /// What's under a cover on a part of a picture is still in that picture, so the page becomes one picture, cover and all.
 /// Fields, links and notes stay as they are.
-priv fn flatten(bytes: Vec<u8>, password: str, pages: [u64], faces: paint.Faces) -> Vec<u8> fails { Error } {
+priv fn flatten(bytes: Vec<u8>, password: str, pages: [u64], faces: paint.Faces) -> Vec<u8> needs { std.tasks.Tasks } fails { Error } {
     let f = opened(bytes.clone(), password)?
     let g = Graph.read(mut f, 0)
     for i in pages {
@@ -238,7 +238,7 @@ priv fn flatten(bytes: Vec<u8>, password: str, pages: [u64], faces: paint.Faces)
 }
 
 /// A page as it's printed, without its notes and fields.
-priv fn picture_of(mut f: pdfpage.File, i: u64, faces: paint.Faces) -> paint.Bitmap fails { Error } {
+priv fn picture_of(mut f: pdfpage.File, i: u64, faces: paint.Faces) -> paint.Bitmap needs { std.tasks.Tasks } fails { Error } {
     let (w, h) = f.size(i)
     let scale = std.f64.min(std.f64.min(DOTS, (MOST_DOTS / (w * h)).sqrt()), 32_000.0 / std.f64.max(w, h))
     f.forget()
@@ -272,7 +272,7 @@ pub struct Wanted { pub family: str, pub bold: bool, pub italic: bool }
 
 /// The fonts typed text names, and those the pages with a cover on them use without having them in the file. Give each
 /// to the faces with `Faces.set`, and `Faces.stand_for` when another takes its place.
-pub fn fonts_for(mut f: pdfpage.File, items: [Item]) -> Vec<Wanted> {
+pub fn fonts_for(mut f: pdfpage.File, items: [Item]) -> Vec<Wanted> needs { std.tasks.Tasks } {
     let out: Vec<Wanted> = []
     let pages: Vec<u64> = []
     for item in items {

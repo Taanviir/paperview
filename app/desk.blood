@@ -78,7 +78,7 @@ pub fn Desk.for_editing(mut d: Desk) needs { std.sys.Fs } {
 pub layer DiskFonts: layout.FontFiles needs { std.sys.Fs } {
     fn read(path: str) -> Vec<u8> fails { layout.Unreadable } {
         let got: Option<Vec<u8>> = try std.sys.Fs.read(path)
-        match got { .Some(b) => b.clone(), .None => fail layout.Unreadable { path: path.clone() } }
+        match move got { .Some(b) => b, .None => fail layout.Unreadable { path: path.clone() } }
     }
 }
 
@@ -86,30 +86,30 @@ priv const MAX_PICTURE_FILE: u64 = 100000000
 priv const MAX_CARD_FILE: u64 = 20000000
 
 /// Pictures a Markdown file shows from its own folder. Nothing is fetched from the internet.
-pub layer Beside(dir: str): textpage.Pictures needs { std.sys.Fs } {
+pub layer Beside(dir: str): textpage.Pictures needs { std.sys.Fs, std.tasks.Tasks } {
     fn load(src: str) -> Option<page.Picture> {
         if src.contains(":") || src.starts_with("//") || src.starts_with("\\") { return .None }
         let path = join(dir, src)
         let img: Option<image.Image> = try load_image(path)
-        match img { .Some(i) => .Some(page.Picture { w: i.w, h: i.h, rgba: i.pixels.clone() }), .None => .None }
+        match move img { .Some(i) => .Some(page.Picture { w: i.w, h: i.h, rgba: move i.pixels }), .None => .None }
     }
 }
 
 /// Only Windows can read these.
 pub fn needs_windows(path: str) -> bool { ext_of(path) == "avif" || ext_of(path) == "ico" }
 
-pub fn any_picture(path: str) -> Option<image.Image> needs { std.sys.Fs, winshell.Pictures } {
+pub fn any_picture(path: str) -> Option<image.Image> needs { std.tasks.Tasks, std.sys.Fs, winshell.Pictures } {
     let .Some(f) = picture_at(path, { _w, _h => 1.0 }) else { return .None }
     .Some(move f.img)
 }
 
-pub fn load_image(path: str) -> image.Image needs { std.sys.Fs } fails { std.sys.IoError, image.Error, svg.Error } {
+pub fn load_image(path: str) -> image.Image needs { std.tasks.Tasks, std.sys.Fs } fails { std.sys.IoError, image.Error, svg.Error } {
     let (img, tag) = load_raw(path)?
-    upright(img.clone(), tag)
+    upright(move img, tag)
 }
 
 /// A picture as the file has it, and the tag that says which way up it goes.
-pub fn load_raw(path: str) -> (image.Image, u64) needs { std.sys.Fs } fails { std.sys.IoError, image.Error, svg.Error } {
+pub fn load_raw(path: str) -> (image.Image, u64) needs { std.tasks.Tasks, std.sys.Fs } fails { std.sys.IoError, image.Error, svg.Error } {
     let bytes = std.sys.Fs.read_regular_bounded(path, MAX_PICTURE_FILE)?
     if ext_of(path) == "heic" || ext_of(path) == "heif" {
         let got: Option<heic.Photo> = try heic.decode(bytes.view_of())
@@ -119,7 +119,7 @@ pub fn load_raw(path: str) -> (image.Image, u64) needs { std.sys.Fs } fails { st
     if ext_of(path) == "svg" {
         let v = svg.probe_svg_viewport(bytes.view_of(), 0, 0)?
         let s = svg.render(bytes.view_of(), v.width, v.height)?
-        return (image.Image { w: s.width.to_u32(), h: s.height.to_u32(), pixels: s.pixels.clone() }, 1)
+        return (image.Image { w: s.width.to_u32(), h: s.height.to_u32(), pixels: move s.pixels }, 1)
     }
     (image.decode(bytes.view_of(), image.Caps.default())?, tag_of(bytes.view_of()))
 }
@@ -128,7 +128,7 @@ pub fn load_raw(path: str) -> (image.Image, u64) needs { std.sys.Fs } fails { st
 priv const TEXT_W: f64 = 615.0
 
 /// Shows a text, code or Markdown file.
-pub fn Desk.open_text(mut d: Desk, mut s: State, bytes: [u8], path: str) needs { std.sys.Fs } {
+pub fn Desk.open_text(mut d: Desk, mut s: State, bytes: [u8], path: str) needs { std.tasks.Tasks, std.sys.Fs } {
     d.list_fonts()
     let book = layout.Book.new(d.library.clone())
     let text = letters.decode(bytes)
@@ -350,7 +350,7 @@ pub fn Desk.table_picture(mut d: Desk, mut s: State) -> Option<paint.Bitmap> nee
 }
 
 /// Shows a line of the open text, from 1, and selects it.
-pub fn Desk.go_to_line(mut d: Desk, mut s: State, line: u64) needs { std.sys.Fs } {
+pub fn Desk.go_to_line(mut d: Desk, mut s: State, line: u64) needs { std.tasks.Tasks, std.sys.Fs } {
     if !d.whole_lines || line == 0 || s.edit.is_some() { return }
     let .Some(p) = d.plain else { return }
     let .Some(book) = d.book_out() else { return }
@@ -408,7 +408,7 @@ pub fn Desk.edit_picture(mut d: Desk, mut s: State) -> Option<paint.Bitmap> need
 }
 
 /// A small picture of a file for its card: the picture itself, or its first page.
-pub fn Desk.preview(mut d: Desk, path: str, dark: bool) -> Option<image.Image> needs { std.sys.Fs, winshell.Pictures } {
+pub fn Desk.preview(mut d: Desk, path: str, dark: bool) -> Option<image.Image> needs { std.tasks.Tasks, std.sys.Fs, winshell.Pictures } {
     match kind_of(path) {
         .Image => {
             let .Some(f) = picture_at(path, { w, h => thumb_size(w.to_f64(), h.to_f64()).0.to_f32() / w.to_f32() }) else { return .None }
@@ -416,8 +416,8 @@ pub fn Desk.preview(mut d: Desk, path: str, dark: bool) -> Option<image.Image> n
         }
         .Sheet => {
             let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, MAX_CARD_FILE)
-            let .Some(b) = bytes else { return .None }
-            let read: Option<sheet.Book> = try sheet.open(b.clone().into_vec(), ext_of(path))
+            let .Some(b) = move bytes else { return .None }
+            let read: Option<sheet.Book> = try sheet.open(b.into_vec(), ext_of(path))
             let .Some(k) = move read else { return .None }
             let first: u64 = 0
             while k.hides(first) { first += 1 }
@@ -429,15 +429,15 @@ pub fn Desk.preview(mut d: Desk, path: str, dark: bool) -> Option<image.Image> n
             d.book_in(move book)
             let .Some(p) = made else { return .None }
             let drawn: Option<paint.Bitmap> = try paint.render(p, page.Doc {}, mut d.faces, CARD_SHEET_W * 2.0 / p.w, 0, .None)
-            match drawn { .Some(x) => .Some(image.Image { w: x.w, h: x.h, pixels: x.rgba.clone() }), .None => .None }
+            match move drawn { .Some(x) => .Some(image.Image { w: x.w, h: x.h, pixels: move x.rgba }), .None => .None }
         }
         .Pdf | .Word | .Slides | .Text => {
             let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, if kind_of(path) == .Pdf { MAX_PICTURE_FILE } else { MAX_CARD_FILE })
-            let .Some(b) = bytes else { return .None }
+            let .Some(b) = move bytes else { return .None }
             // A desk of its own, so the open file's pages and fonts are left alone.
             let own = Desk { places: d.places.clone(), library: d.library.clone() }
             let s = State { path: path.clone(), dark: dark }
-            if kind_of(path) == .Text { if looks_binary(b.view_of()) { return .None }; own.open_text(mut s, b.view_of(), path) } else { read_in(mut own, mut s, b.clone().into_vec(), path, "") }
+            if kind_of(path) == .Text { if looks_binary(b.view_of()) { return .None }; own.open_text(mut s, b.view_of(), path) } else { read_in(mut own, mut s, b.into_vec(), path, "") }
             let out: Option<image.Image> = .None
             if s.doc.pages.len() > 0 {
                 own.ready(mut s, 0)
@@ -445,7 +445,7 @@ pub fn Desk.preview(mut d: Desk, path: str, dark: bool) -> Option<image.Image> n
                 let p = page.Page { h: std.f64.min(s.doc.pages[0].h, s.doc.pages[0].w * ((THUMB_H - LEAF_TOP) / LEAF_W).to_f64()), ..s.doc.pages[0].clone() }
                 let w = LEAF_W.to_f64() * 2.0
                 let drawn: Option<paint.Bitmap> = try paint.render(p, s.doc, mut own.faces, w / p.w, 0, .None)
-                if drawn is .Some(x) { out = .Some(image.Image { w: x.w, h: x.h, pixels: x.rgba.clone() }) }
+                if move drawn is .Some(x) { out = .Some(image.Image { w: x.w, h: x.h, pixels: move x.rgba }) }
             }
             if d.library.is_empty() { d.library = own.library.clone() }
             out
@@ -480,7 +480,7 @@ pub fn Desk.open_pdf(mut d: Desk, mut s: State, move data: Vec<u8>, password: st
 }
 
 /// Reads page `i` if it hasn't been, and sees that its fonts are ready to draw with.
-pub fn Desk.ready(mut d: Desk, mut s: State, i: u64) needs { std.sys.Fs } {
+pub fn Desk.ready(mut d: Desk, mut s: State, i: u64) needs { std.tasks.Tasks, std.sys.Fs } {
     if i < d.made.len() && !d.made[i] {
         if !d.whole { d.drop_past(mut s, MAX_PICTURES) }
         d.fetch(mut s)
@@ -489,7 +489,7 @@ pub fn Desk.ready(mut d: Desk, mut s: State, i: u64) needs { std.sys.Fs } {
             for n in f.want_fonts(i, mut s.doc) {
                 if d.load_named(s.doc, n) is .Some(got) {
                     f.give_font(n, got.face.clone())
-                    d.put(n.to_u64(), got)
+                    d.put(n.to_u64(), move got)
                 }
             }
             let got: Option<page.Page> = try f.page(i, mut s.doc)
@@ -520,12 +520,12 @@ priv fn Desk.have_fonts(mut d: Desk, doc: page.Doc) needs { std.sys.Fs } {
         let got: Option<Loaded> = match doc.fonts[n] {
             .Data { bytes } => {
                 let face: Option<font.Face> = try font.Face.parse(bytes.clone(), 0)
-                match face { .Some(f) => .Some(Loaded { face: f.clone(), bold: false, italic: false }), .None => .None }
+                match move face { .Some(f) => .Some(Loaded { face: move f, bold: false, italic: false }), .None => .None }
             }
             .Named { family, .. } => if family.starts_with(pdfsave.TYPED) { d.typed_face(family) } else { d.load_named(doc, n.to_u32()) }
         }
         match got {
-            .Some(l) => d.put(n, l)
+            .Some(l) => d.put(n, move l)
             .None => d.mark(n)
         }
     }
@@ -540,8 +540,8 @@ priv fn Desk.typed_face(d: Desk, name: str) -> Option<Loaded> {
     match one.face { .Some(x) => .Some(Loaded { face: x.clone(), bold: f.fonts[i].bold, italic: f.fonts[i].italic }), .None => .None }
 }
 
-priv fn Desk.put(mut d: Desk, n: u64, l: Loaded) {
-    d.faces.set(n.to_u32(), l.face.clone(), l.bold, l.italic)
+priv fn Desk.put(mut d: Desk, n: u64, move l: Loaded) {
+    d.faces.set(n.to_u32(), move l.face, l.bold, l.italic)
     d.mark(n)
 }
 
@@ -590,9 +590,9 @@ pub fn Desk.fine_as(mut d: Desk, mut s: State, scale: f64) {
 pub fn Desk.fetch(mut d: Desk, mut s: State) needs { std.sys.Fs } {
     if !d.is_away || d.pdf.is_some() || d.deck.is_some() { return }
     let bytes: Option<Vec<u8>> = try std.sys.Fs.read(s.path)
-    let .Some(b) = bytes else { return }
+    let .Some(b) = move bytes else { return }
     if (s.what == .Slides) {
-        let again: Option<slides.Deck> = try slides.open(b.clone())
+        let again: Option<slides.Deck> = try slides.open(move b)
         if std.mem.take(mut again) is .Some(k) {
             d.list_fonts()
             d.book_in(layout.Book.new(d.library.clone()))
@@ -600,7 +600,7 @@ pub fn Desk.fetch(mut d: Desk, mut s: State) needs { std.sys.Fs } {
         }
         return
     }
-    let got: Option<pdfpage.File> = try pdfpage.File.open(b.clone(), d.password)
+    let got: Option<pdfpage.File> = try pdfpage.File.open(move b, d.password)
     if std.mem.take(mut got) is .Some(f) {
         if s.turn != 0 { f.turn_all(s.turn) }
         d.pdf = .Some(move f)
@@ -608,7 +608,7 @@ pub fn Desk.fetch(mut d: Desk, mut s: State) needs { std.sys.Fs } {
 }
 
 /// Sees that page `i` has its words. For a PDF that skips the pictures, so it's quick.
-pub fn Desk.words(mut d: Desk, mut s: State, i: u64) needs { std.sys.Fs } {
+pub fn Desk.words(mut d: Desk, mut s: State, i: u64) needs { std.tasks.Tasks, std.sys.Fs } {
     if !d.is_away { d.ready(mut s, i); return }
     if (s.what == .Slides) { if i < d.worded.len() && !d.worded[i] { d.worded[i] = true; d.ready(mut s, i) }; return }
     if i >= d.worded.len() || d.worded[i] { return }
@@ -675,10 +675,10 @@ priv fn Desk.load_named(mut d: Desk, doc: page.Doc, n: u32) -> Option<Loaded> ne
     if hit is .None { hit = d.library.find(like, bold, italic) }
     let .Some((path, index, fake_bold, fake_italic)) = hit else { return .None }
     let bytes: Option<Vec<u8>> = try std.sys.Fs.read(path)
-    let .Some(b) = bytes else { return .None }
-    let face: Option<font.Face> = try font.Face.parse(b.clone(), index)
-    match face {
-        .Some(f) => .Some(Loaded { face: f.clone(), bold: fake_bold, italic: fake_italic })
+    let .Some(b) = move bytes else { return .None }
+    let face: Option<font.Face> = try font.Face.parse(move b, index)
+    match move face {
+        .Some(f) => .Some(Loaded { face: move f, bold: fake_bold, italic: fake_italic })
         .None => .None
     }
 }
@@ -687,7 +687,7 @@ priv fn Desk.load_named(mut d: Desk, doc: page.Doc, n: u32) -> Option<Loaded> ne
 priv struct Loaded { face: font.Face, bold: bool, italic: bool }
 
 /// Searches a few more pages for what is typed in the find bar. True while there are more to do.
-pub fn Desk.search(mut d: Desk, mut s: State) -> bool needs { std.sys.Fs } {
+pub fn Desk.search(mut d: Desk, mut s: State) -> bool needs { std.tasks.Tasks, std.sys.Fs } {
     let .Some(f) = std.mem.take(mut s.find) else { return false }
     let had = f.hits.len()
     if s.table.is_some() {
@@ -727,9 +727,9 @@ priv fn Desk.typed_fonts(mut d: Desk) needs { std.sys.Fs } {
     for name in TYPED {
         let .Some((path, index, _, _)) = d.library.find(name, false, false) else { continue }
         let bytes: Option<Vec<u8>> = try std.sys.Fs.read(path)
-        let .Some(b) = bytes else { continue }
-        let face: Option<font.Face> = try font.Face.parse(b.clone(), index)
-        if face is .Some(f) { faces.set(n, f.clone(), false, false); n += 1 }
+        let .Some(b) = move bytes else { continue }
+        let face: Option<font.Face> = try font.Face.parse(move b, index)
+        if move face is .Some(f) { faces.set(n, move f, false, false); n += 1 }
     }
     d.typed = .Some(move faces)
 }
@@ -768,11 +768,11 @@ priv fn Desk.want_typed(mut d: Desk, wanted: Vec<pdfsave.Wanted>) needs { std.sy
         if hit.is_none() { hit = d.library.find("sans-serif", w.bold, w.italic) }
         let .Some((path, index, fake_bold, fake_italic)) = hit else { continue }
         let bytes: Option<Vec<u8>> = try std.sys.Fs.read(path)
-        let .Some(b) = bytes else { continue }
-        let face: Option<font.Face> = try font.Face.parse(b.clone(), index)
-        if face is .Some(f) {
+        let .Some(b) = move bytes else { continue }
+        let face: Option<font.Face> = try font.Face.parse(move b, index)
+        if move face is .Some(f) {
             let n = faces.fonts.len().to_u32()
-            faces.set(n, f.clone(), fake_bold, fake_italic)
+            faces.set(n, move f, fake_bold, fake_italic)
             faces.stand_for(n, w.family)
         }
     }
@@ -780,7 +780,7 @@ priv fn Desk.want_typed(mut d: Desk, wanted: Vec<pdfsave.Wanted>) needs { std.sy
 }
 
 /// Draws the stamps that changed, and gives words the size they take. Pictures are as they are.
-pub fn Desk.draw_stamps(mut d: Desk, mut s: State) needs { std.sys.Fs } {
+pub fn Desk.draw_stamps(mut d: Desk, mut s: State) needs { std.tasks.Tasks, std.sys.Fs } {
     let any = false
     for t in s.stamps { if t.stale && !(t.kind is .Signature) { any = true } }
     if !any { return }
@@ -805,7 +805,7 @@ pub fn Desk.draw_stamps(mut d: Desk, mut s: State) needs { std.sys.Fs } {
     if apart { std.mem.swap(mut d.faces, mut faces); std.mem.swap(mut d.have, mut have) } else { s.doc = move doc }
 }
 
-priv fn Desk.item_alone(mut d: Desk, item: pdfsave.Item, mut doc: page.Doc) -> Option<pdfsave.ItemPage> {
+priv fn Desk.item_alone(mut d: Desk, item: pdfsave.Item, mut doc: page.Doc) -> Option<pdfsave.ItemPage> needs { std.tasks.Tasks } {
     let none = paint.Faces.new()
     let faces = std.mem.take(mut d.typed) ?? none
     let out: Option<pdfsave.ItemPage> = .None
@@ -864,7 +864,7 @@ priv fn Desk.set_stamp(mut d: Desk, mut s: State, k: u64, made: Option<pdfsave.I
 }
 
 /// Draws the page as the edits so far leave it: without what was taken out, and with what's filled in.
-pub fn Desk.edited_page(mut d: Desk, mut s: State, i: u64, sharp: f64) -> Option<paint.Bitmap> needs { std.sys.Fs } {
+pub fn Desk.edited_page(mut d: Desk, mut s: State, i: u64, sharp: f64) -> Option<paint.Bitmap> needs { std.tasks.Tasks, std.sys.Fs } {
     d.fetch(mut s)
     d.typed_fonts()
     let .Some(f) = std.mem.take(mut d.pdf) else { return .None }
@@ -872,7 +872,7 @@ pub fn Desk.edited_page(mut d: Desk, mut s: State, i: u64, sharp: f64) -> Option
     for n in f.want_fonts(i, mut doc) {
         if d.load_named(doc, n) is .Some(got) {
             f.give_font(n, got.face.clone())
-            d.put(n.to_u64(), got)
+            d.put(n.to_u64(), move got)
         }
     }
     let edits = pdfsave.Edits { items: page_items(s, i), fills: [pdfsave.Fill { field: x.field, value: x.value.clone() } for x in s.pdf.fills] }
@@ -903,7 +903,7 @@ priv fn page_items(s: State, i: u64) -> Vec<pdfsave.Item> {
 }
 
 /// Finds the lines and paragraphs of a page that can be changed. What's gone or covered isn't there any more.
-pub fn Desk.find_blocks(mut d: Desk, mut s: State, i: u64) needs { std.sys.Fs } {
+pub fn Desk.find_blocks(mut d: Desk, mut s: State, i: u64) needs { std.tasks.Tasks, std.sys.Fs } {
     d.fetch(mut s)
     let out: Vec<BlockAt> = []
     if std.mem.take(mut d.pdf) is .Some(f) {
@@ -931,7 +931,7 @@ pub fn Desk.find_blocks(mut d: Desk, mut s: State, i: u64) needs { std.sys.Fs } 
 }
 
 /// Replaces a word everywhere in the PDF, and in what was added to it. How many places that changed.
-pub fn Desk.replace_everywhere(mut d: Desk, mut s: State, w: Swap) -> u64 needs { std.sys.Fs } {
+pub fn Desk.replace_everywhere(mut d: Desk, mut s: State, w: Swap) -> u64 needs { std.tasks.Tasks, std.sys.Fs } {
     d.fetch(mut s)
     let how = pdfsave.How { whole: w.whole, case: w.case }
     let .Some(f) = std.mem.take(mut d.pdf) else { return 0 }
@@ -993,7 +993,7 @@ priv fn Desk.word_items(d: Desk, stamps: Vec<Stamp>) -> Vec<word.Item> fails { w
 }
 
 /// Page `i` as it's printed, at 200 dots to the inch.
-pub fn Desk.printed(mut d: Desk, mut s: State, i: u64) -> winshell.PrintPage needs { std.sys.Fs, winshell.Pictures } {
+pub fn Desk.printed(mut d: Desk, mut s: State, i: u64) -> winshell.PrintPage needs { std.tasks.Tasks, std.sys.Fs, winshell.Pictures } {
     let p = s.doc.pages[i]
     let w = p.w.to_f32()
     let h = p.h.to_f32()
@@ -1051,7 +1051,7 @@ pub fn Desk.selected_cells(d: Desk, s: State) -> str {
 
 /// Everything as a PDF, with what was added. Text goes on white when `s` was read for
 /// the light look.
-pub fn Desk.as_pdf(mut d: Desk, mut s: State, now: i64) -> Vec<u8> needs { std.sys.Fs, winshell.Pictures } fails { std.sys.IoError, pdfsave.Error, image.Error, svg.Error, word.Error, sheet.Error } {
+pub fn Desk.as_pdf(mut d: Desk, mut s: State, now: i64) -> Vec<u8> needs { std.tasks.Tasks, std.sys.Fs, winshell.Pictures } fails { std.sys.IoError, pdfsave.Error, image.Error, svg.Error, word.Error, sheet.Error } {
     let title = base_name(s.path)
     if s.table.is_some() {
         let doc = d.sheet_pages()
@@ -1105,7 +1105,7 @@ pub fn Desk.printed_of(mut d: Desk, doc: page.Doc, i: u64) -> winshell.PrintPage
 }
 
 /// The open file with what was added. The file itself isn't touched.
-pub fn Desk.copy_of(mut d: Desk, mut s: State, now: i64) -> Vec<u8> needs { std.sys.Fs, winshell.Pictures } fails { std.sys.IoError, pdfsave.Error, image.Error, svg.Error, word.Error, sheet.Error } {
+pub fn Desk.copy_of(mut d: Desk, mut s: State, now: i64) -> Vec<u8> needs { std.tasks.Tasks, std.sys.Fs, winshell.Pictures } fails { std.sys.IoError, pdfsave.Error, image.Error, svg.Error, word.Error, sheet.Error } {
     if (s.what == .Word) { return word.stamp(std.sys.Fs.read(s.path)?.view_of(), d.word_items(s.stamps)?)? }
     if (s.what == .Picture) {
         let .Some(whole) = any_picture(s.path) else { fail image.Error.Unsupported }

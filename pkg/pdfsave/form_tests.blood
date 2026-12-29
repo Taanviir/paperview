@@ -17,7 +17,7 @@ priv fn form_file(tops: str, more: str, widgets: [str]) -> Vec<u8> {
 
 priv fn box_at(y: u64, more: str) -> str { "<</Type/Annot/Subtype/Widget/Rect[10 $y 110 ${y + 14}]$LOOKS$more>>" }
 
-priv fn filled(file: Vec<u8>, name: str, value: [str]) -> Vec<u8> fails { Error, font.Error } {
+priv fn filled(file: Vec<u8>, name: str, value: [str]) -> Vec<u8> needs { std.tasks.Tasks } fails { Error, font.Error } {
     let f = open_pdf(file.clone(), "")?
     let all = form(mut f)
     let at = all.fields.find_index({ x => x.name == name }) ?? 99
@@ -31,93 +31,105 @@ priv fn tiny_faces() -> paint.Faces fails { font.Error } {
     faces
 }
 
-priv fn spans_on(file: Vec<u8>, i: u64) -> str fails { pdfpage.Error } {
+priv fn spans_on(file: Vec<u8>, i: u64) -> str needs { std.tasks.Tasks } fails { pdfpage.Error } {
     let f = pdfpage.File.open(file.clone(), "")?
     let doc = page.Doc {}
     std.text.join([s.text.trim() for s in f.page(i, mut doc)?.spans], " ")
 }
 
 test "a field's boxes on two pages are filled in at once, and the original's bytes stay" {
-    let file = form_file("8 0 R", "", [box_at(10, "/Parent 8 0 R"), box_at(30, "/Parent 8 0 R"), "<</FT/Tx/T(who)/Kids[6 0 R 7 0 R]/RV(old)>>"])
-    let out = filled(file, "who", ["Jane"])?
-    assert std.bytes.eq(out.view_of()[..file.len()], file)
-    assert spans_on(out, 0)? == "Jane Jane" && spans_on(out, 1)? == "Jane Jane"
-    let f = pdfpage.File.open(out, "")?
-    let again = form(mut f).fields
-    assert again.len() == 1 && again[0].value == ["Jane"] && again[0].boxes.len() == 4
+    provide { std.tasks.PoolTasks } {
+        let file = form_file("8 0 R", "", [box_at(10, "/Parent 8 0 R"), box_at(30, "/Parent 8 0 R"), "<</FT/Tx/T(who)/Kids[6 0 R 7 0 R]/RV(old)>>"])
+        let out = filled(file, "who", ["Jane"])?
+        assert std.bytes.eq(out.view_of()[..file.len()], file)
+        assert spans_on(out, 0)? == "Jane Jane" && spans_on(out, 1)? == "Jane Jane"
+        let f = pdfpage.File.open(out, "")?
+        let again = form(mut f).fields
+        assert again.len() == 1 && again[0].value == ["Jane"] && again[0].boxes.len() == 4
+    }
 }
 
 test "letters the form's font lacks come from another, and stay text in the field" {
-    let file = form_file("6 0 R", "", [box_at(10, "/FT/Tx/T(a)")])
-    let out = filled(file, "a", ["\u{628}\u{628}"])?
-    let f = pdfpage.File.open(out.clone(), "")?
-    assert form(mut f).fields[0].value == ["\u{628}\u{628}"] && spans_on(out, 0)? == "\u{628}\u{628}"
-    let top = form_of(mut f)
-    assert f.key(top, b"NeedAppearances") is .Null
-    // One no font here has is left to other programs.
-    let g = pdfpage.File.open(filled(file, "a", ["\u{4f60}"])?, "")?
-    let form = form_of(mut g)
-    assert g.key(form, b"NeedAppearances") is .Bool(true)
+    provide { std.tasks.PoolTasks } {
+        let file = form_file("6 0 R", "", [box_at(10, "/FT/Tx/T(a)")])
+        let out = filled(file, "a", ["\u{628}\u{628}"])?
+        let f = pdfpage.File.open(out.clone(), "")?
+        assert form(mut f).fields[0].value == ["\u{628}\u{628}"] && spans_on(out, 0)? == "\u{628}\u{628}"
+        let top = form_of(mut f)
+        assert f.key(top, b"NeedAppearances") is .Null
+        // One no font here has is left to other programs.
+        let g = pdfpage.File.open(filled(file, "a", ["\u{4f60}"])?, "")?
+        let form = form_of(mut g)
+        assert g.key(form, b"NeedAppearances") is .Bool(true)
+    }
 }
 
 test "ticks, buttons and lists take what they can hold" {
-    let tick = box_at(10, "/FT/Btn/T(tick)")
-    let one = "<</Type/Annot/Subtype/Widget/Rect[120 10 130 20]/Parent 9 0 R/AP<</N<</a 5 0 R>>>>>>"
-    let two = "<</Type/Annot/Subtype/Widget/Rect[120 30 130 40]/Parent 9 0 R/AP<</N<</b 5 0 R>>>>>>"
-    let group = "<</FT/Btn/Ff 32768/T(radio)/Kids[7 0 R 8 0 R]>>"
-    let list = box_at(60, "/FT/Ch/Ff 131072/T(pick)/Opt[[(1)(First)][(2)(Second)]]")
-    let file = form_file("6 0 R 9 0 R 10 0 R", "", [tick, one, two, group, list])
-    let ticked = pdfpage.File.open(filled(file, "tick", ["Yes"])?, "")?
-    assert form(mut ticked).fields[0].value == ["Yes"] && ticked.a.is_name(ticked.key(.Ref(6), b"AS"), b"Yes")
-    let picked = pdfpage.File.open(filled(file, "radio", ["b"])?, "")?
-    assert picked.a.is_name(picked.key(.Ref(7), b"AS"), b"Off") && picked.a.is_name(picked.key(.Ref(8), b"AS"), b"b")
-    let out = filled(file, "pick", ["2"])?
-    assert spans_on(out, 0)? == "Second"
-    let f = pdfpage.File.open(out, "")?
-    assert [x.value.clone() for x in form(mut f).fields if x.name == "pick"] == [["2"]]
-    assert spans_on(filled(file, "pick", ["nothing"])?, 0)? == ""
+    provide { std.tasks.PoolTasks } {
+        let tick = box_at(10, "/FT/Btn/T(tick)")
+        let one = "<</Type/Annot/Subtype/Widget/Rect[120 10 130 20]/Parent 9 0 R/AP<</N<</a 5 0 R>>>>>>"
+        let two = "<</Type/Annot/Subtype/Widget/Rect[120 30 130 40]/Parent 9 0 R/AP<</N<</b 5 0 R>>>>>>"
+        let group = "<</FT/Btn/Ff 32768/T(radio)/Kids[7 0 R 8 0 R]>>"
+        let list = box_at(60, "/FT/Ch/Ff 131072/T(pick)/Opt[[(1)(First)][(2)(Second)]]")
+        let file = form_file("6 0 R 9 0 R 10 0 R", "", [tick, one, two, group, list])
+        let ticked = pdfpage.File.open(filled(file, "tick", ["Yes"])?, "")?
+        assert form(mut ticked).fields[0].value == ["Yes"] && ticked.a.is_name(ticked.key(.Ref(6), b"AS"), b"Yes")
+        let picked = pdfpage.File.open(filled(file, "radio", ["b"])?, "")?
+        assert picked.a.is_name(picked.key(.Ref(7), b"AS"), b"Off") && picked.a.is_name(picked.key(.Ref(8), b"AS"), b"b")
+        let out = filled(file, "pick", ["2"])?
+        assert spans_on(out, 0)? == "Second"
+        let f = pdfpage.File.open(out, "")?
+        assert [x.value.clone() for x in form(mut f).fields if x.name == "pick"] == [["2"]]
+        assert spans_on(filled(file, "pick", ["nothing"])?, 0)? == ""
+    }
 }
 
 test "a field takes no more letters than it may, each in its place when it's a comb" {
-    let out = filled(form_file("6 0 R", "", [box_at(10, "/FT/Tx/Ff 16777216/MaxLen 4/T(a)")]), "a", ["ABCDEF"])?
-    let f = pdfpage.File.open(out, "")?
-    assert form(mut f).fields[0].value == ["ABCD"]
-    let look = f.key(f.key(.Ref(6), b"AP"), b"N")
-    // Four places of 25 points: each letter starts in its own.
-    let said = std.text.from_utf8_lossy(f.stream_data(look, 100_000))
-    assert said.split("Tm").len() == 5
+    provide { std.tasks.PoolTasks } {
+        let out = filled(form_file("6 0 R", "", [box_at(10, "/FT/Tx/Ff 16777216/MaxLen 4/T(a)")]), "a", ["ABCDEF"])?
+        let f = pdfpage.File.open(out, "")?
+        assert form(mut f).fields[0].value == ["ABCD"]
+        let look = f.key(f.key(.Ref(6), b"AP"), b"N")
+        // Four places of 25 points: each letter starts in its own.
+        let said = std.text.from_utf8_lossy(f.stream_data(look, 100_000))
+        assert said.split("Tm").len() == 5
+    }
 }
 
 test "what a page shows is what's saved, and fields being typed in are left out" {
-    let file = form_file("6 0 R", "", [box_at(10, "/FT/Tx/T(a)/V(old)")])
-    let f = pdfpage.File.open(file, "")?
-    let all = form(mut f)
-    let edits = Edits { fills: [Fill { field: 0, value: ["new"] }], items: [.WhiteOut { page: 1, area: Area { x: 0.0, y: 0.0, w: 100.0, h: 200.0 } }] }
-    let doc = page.Doc {}
-    assert spans_of(shown(mut f, 0, edits, all, [], tiny_faces()?, mut doc)?) == "new"
-    assert spans_of(shown(mut f, 0, edits, all, [0], tiny_faces()?, mut doc)?) == ""
-    assert spans_of(shown(mut f, 1, edits, all, [], tiny_faces()?, mut doc)?) == ""
+    provide { std.tasks.PoolTasks } {
+        let file = form_file("6 0 R", "", [box_at(10, "/FT/Tx/T(a)/V(old)")])
+        let f = pdfpage.File.open(file, "")?
+        let all = form(mut f)
+        let edits = Edits { fills: [Fill { field: 0, value: ["new"] }], items: [.WhiteOut { page: 1, area: Area { x: 0.0, y: 0.0, w: 100.0, h: 200.0 } }] }
+        let doc = page.Doc {}
+        assert spans_of(shown(mut f, 0, edits, all, [], tiny_faces()?, mut doc)?) == "new"
+        assert spans_of(shown(mut f, 0, edits, all, [0], tiny_faces()?, mut doc)?) == ""
+        assert spans_of(shown(mut f, 1, edits, all, [], tiny_faces()?, mut doc)?) == ""
+    }
 }
 
 priv fn spans_of(p: page.Page) -> str { std.text.join([s.text.trim() for s in p.spans], " ") }
 
 test "new fields and links are where they were put, each field with a name of its own" {
-    let file = form_file("6 0 R", "", [box_at(10, "/FT/Tx/T(Name)")])
-    let area = Area { x: 20.0, y: 40.0, w: 60.0, h: 20.0 }
-    for i in 0..2 {
-        let items: Vec<Item> = [
-            .Field { page: i, area, kind: .Text, name: "Name" }, .Field { page: i, area, kind: .Pick, name: "a.b", choices: ["One", "أحمر"], needed: true }
-            .Field { page: i, area, kind: .Tick, name: "" }, .Link { page: i, area, to: .Web("example.com/(a)") }, .Link { page: i, area, to: .Page(1) }
-        ]
-        let out = save(file, "", Edits { items }, paint.Faces.new(), 0)?.bytes
-        let f = pdfpage.File.open(out.clone(), "")?
-        let all = form(mut f).fields
-        assert [x.name.clone() for x in all] == ["Name", "Name (2)", "a b", "Field"]
-        assert all[2].choices[1].value == "أحمر" && all[2].needed && all[3].kind == .Tick && all[3].value.is_empty()
-        let b = all[1].boxes[0]
-        assert b.page == i && (b.area.x - 20.0).abs() < 0.01 && (b.area.y - 40.0).abs() < 0.01 && (b.area.w - 60.0).abs() < 0.01
-        let doc = page.Doc {}
-        assert [l.url.clone() for l in f.page(i, mut doc)?.links] == ["https://example.com/%28a%29", "#page=2"]
+    provide { std.tasks.PoolTasks } {
+        let file = form_file("6 0 R", "", [box_at(10, "/FT/Tx/T(Name)")])
+        let area = Area { x: 20.0, y: 40.0, w: 60.0, h: 20.0 }
+        for i in 0..2 {
+            let items: Vec<Item> = [
+                .Field { page: i, area, kind: .Text, name: "Name" }, .Field { page: i, area, kind: .Pick, name: "a.b", choices: ["One", "أحمر"], needed: true }
+                .Field { page: i, area, kind: .Tick, name: "" }, .Link { page: i, area, to: .Web("example.com/(a)") }, .Link { page: i, area, to: .Page(1) }
+            ]
+            let out = save(file, "", Edits { items }, paint.Faces.new(), 0)?.bytes
+            let f = pdfpage.File.open(out.clone(), "")?
+            let all = form(mut f).fields
+            assert [x.name.clone() for x in all] == ["Name", "Name (2)", "a b", "Field"]
+            assert all[2].choices[1].value == "أحمر" && all[2].needed && all[3].kind == .Tick && all[3].value.is_empty()
+            let b = all[1].boxes[0]
+            assert b.page == i && (b.area.x - 20.0).abs() < 0.01 && (b.area.y - 40.0).abs() < 0.01 && (b.area.w - 60.0).abs() < 0.01
+            let doc = page.Doc {}
+            assert [l.url.clone() for l in f.page(i, mut doc)?.links] == ["https://example.com/%28a%29", "#page=2"]
+        }
     }
 }
 
@@ -164,15 +176,17 @@ priv fn bare_rc4(key: [u8], move data: Vec<u8>) -> Vec<u8> {
 }
 
 test "a locked file says what it allows, and stays locked when it's written whole" {
-    // Bit 4 is changing, 6 notes and 9 filling in.
-    for (p, want) in [(-4i64, (true, true, true)), (-300, (false, false, false)), (-12, (false, true, true))] {
-        let a = allowed(open_pdf(locked_file(p)?, "")?)
-        assert (a.change, a.fill, a.annotate) == want
+    provide { std.tasks.PoolTasks } {
+        // Bit 4 is changing, 6 notes and 9 filling in.
+        for (p, want) in [(-4i64, (true, true, true)), (-300, (false, false, false)), (-12, (false, true, true))] {
+            let a = allowed(open_pdf(locked_file(p)?, "")?)
+            assert (a.change, a.fill, a.annotate) == want
+        }
+        let cover: Item = .WhiteOut { page: 0, area: Area { x: 10.0, y: 25.0, w: 100.0, h: 25.0 } }
+        assert (try save(locked_file(-12)?, "", Edits { items: [cover.clone()] }, paint.Faces.new(), 0)) is .Err(.Locked)
+        let out = save(locked_file(-4)?, "", Edits { items: [cover] }, paint.Faces.new(), 0)?.bytes
+        assert spans_on(out, 0)? == "stays"
+        let f = pdfpage.File.open(out, "")?
+        assert f.crypt.is_some() && !f.rebuilt
     }
-    let cover: Item = .WhiteOut { page: 0, area: Area { x: 10.0, y: 25.0, w: 100.0, h: 25.0 } }
-    assert (try save(locked_file(-12)?, "", Edits { items: [cover.clone()] }, paint.Faces.new(), 0)) is .Err(.Locked)
-    let out = save(locked_file(-4)?, "", Edits { items: [cover] }, paint.Faces.new(), 0)?.bytes
-    assert spans_on(out, 0)? == "stays"
-    let f = pdfpage.File.open(out, "")?
-    assert f.crypt.is_some() && !f.rebuilt
 }

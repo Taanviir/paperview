@@ -6,7 +6,7 @@ test "text comes out of Word's XML a paragraph at a time" {
 }
 
 test "every file is searched, and each match says where it is" {
-    provide { std.sys.MemFs } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/d")?
         std.sys.write_text("/d/a.txt", "one\nThe LEASE starts\n")?
         std.sys.write_text("/d/b.csv", "x,y\nlease,2\n")?
@@ -55,7 +55,7 @@ priv fn zipped(parts: [(str, str)]) -> Vec<u8> fails { zip.Error } {
 
 test "search finds what a document shows, also around its pages, and not what was deleted" {
     let body = "<w:document><w:p><w:pPr><w:tabs><w:tab w:val=\"left\"/></w:tabs></w:pPr><w:r><w:t>Second</w:t><w:tab/><w:t>paragraph</w:t><w:br/><w:t>here</w:t></w:r><w:del><w:r><w:delText>gone</w:delText></w:r></w:del><w:r><w:instrText>PAGEREF</w:instrText></w:r><wp:posOffset>914400</wp:posOffset></w:p></w:document>"
-    provide { std.sys.MemFs } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs } {
         std.sys.Fs.write("/a.docx", zipped([("word/header1.xml", "<x:hdr><x:p><x:r><x:t>On top</x:t></x:r></x:p></x:hdr>"), ("word/document.xml", body), ("word/endnotes.xml", "<w:p><w:t>At the end</w:t></w:p>"), ("word/styles.xml", "<w:p><w:t>top style</w:t></w:p>")])?)?
         std.sys.Fs.write("/b.pptx", zipped([("ppt/notesSlides/notesSlide1.xml", "<a:p><a:t>Said on top</a:t></a:p>"), ("ppt/slides/slide10.xml", "<a:p><a:t>top ten</a:t></a:p>"), ("ppt/slides/slide2.xml", "<a:p><a:t>top two</a:t></a:p>")])?)?
         for (query, want) in [("top", "On top|slide 1: top two|slide 2: top ten|notes: Said on top"), ("paragraph here", "Second paragraph here"), ("end", "At the end"), ("gone", ""), ("pageref", ""), ("914400", "")] {

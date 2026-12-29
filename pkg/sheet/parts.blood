@@ -1,7 +1,7 @@
 /// Reading the XML parts of a zipped workbook.
 namespace sheet
 
-priv struct Reader { sc: xml.Scanner, broken: bool = false }
+priv struct Reader { sc: xml.Scanner }
 
 priv fn reader(bytes: [u8]) -> Reader {
     let sc = xml.Scanner.with_options(xml.Options { max_token_bytes: 67_108_864, reject_duplicate_attrs: false })
@@ -9,16 +9,6 @@ priv fn reader(bytes: [u8]) -> Reader {
     sc.push(bytes[from..])
     sc.finish()
     Reader { sc }
-}
-
-/// The next token. Damage ends the part there, keeping what came before.
-@inline
-priv fn next_token(mut r: Reader) -> Option<xml.Token> {
-    let .Ok(step) = try r.sc.next() else {
-        r.broken = true
-        return .None
-    }
-    match step { .Token(token) => .Some(token), _ => .None }
 }
 
 priv fn opens(t: xml.Token) -> bool { t.kind is .StartTag | .EmptyTag }
@@ -171,7 +161,8 @@ priv fn rels_of(files: zip.Archive, name: str) -> Vec<Rel> {
     let out: Vec<Rel> = []
     let bytes = part_or_none(files, path)
     let r = reader(bytes)
-    while next_token(mut r) is .Some(t) {
+    loop {
+        let .Ok(.Token { token: t }) = try r.sc.next() else { break }
         if !opens(t) || !t.named(r.sc.buffer(), "Relationship") || out.len() >= MAX_LINKS { continue }
         let target = attr_text(r, t, "Target") ?? ""
         let outside = attr_is(r, t, "TargetMode", "External")

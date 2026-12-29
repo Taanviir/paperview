@@ -11,7 +11,7 @@ priv fn drop_preview(mut s: State) {
 }
 
 /// Lays the edited Markdown out as it reads. The old pages' pictures go once the new ones are here.
-priv fn make_preview(mut s: State, mut desk: Desk) needs { std.sys.Fs, winshell.Host } {
+priv fn make_preview(mut s: State, mut desk: Desk) needs { std.tasks.Tasks, std.sys.Fs, winshell.Host } {
     let .Some(d) = s.edit else { return }
     let o = State { path: s.path.clone(), sidebar: false, dark: s.dark, scale: s.scale, passive: true }
     let text = d.e.text()
@@ -244,7 +244,7 @@ priv fn show_pages(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk,
 }
 
 /// Pages that look different from the file, as something's gone from them or filled in, are drawn here.
-priv fn edited_pages(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk) needs { std.sys.Fs, ui.WindowHost } {
+priv fn edited_pages(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk) needs { std.tasks.Tasks, std.sys.Fs, ui.WindowHost } {
     if kind_of(s.path) != .Pdf || s.leaves.len() != s.doc.pages.len() { return }
     let (a, b) = in_view(s, drawn_ahead(s))
     for i in 0..s.leaves.len() {
@@ -278,7 +278,7 @@ priv fn edited_pages(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Des
 
 /// Draws the pages in view that aren't drawn at this zoom yet, one a turn so the window stays
 /// quick, then the ones next to them. Lets go of pages far away.
-priv fn draw_pages(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk) needs { std.sys.Fs, ui.WindowHost, winshell.Host } {
+priv fn draw_pages(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk) needs { std.tasks.Tasks, std.sys.Fs, ui.WindowHost, winshell.Host } {
     if s.doc.pages.is_empty() || (s.what == .Picture) { return }
     drop_far(mut s, mut r)
     let (near, near_end) = in_view(s, drawn_ahead(s))
@@ -543,15 +543,15 @@ priv fn go_to(mut s: State, given: str, and_cards: bool) needs { std.sys.Fs } {
 }
 
 /// Reads a file to lay it out beside the open one. None when it can't be shown there.
-priv fn read_beside(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut second: Desk, path: str, move o: State) -> Option<State> needs { std.sys.Fs, ui.WindowHost, winshell.Pictures } {
+priv fn read_beside(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut second: Desk, path: str, move o: State) -> Option<State> needs { std.tasks.Tasks, std.sys.Fs, ui.WindowHost, winshell.Pictures } {
     second.clear()
     let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, MAX_FILE)
-    let .Some(b) = bytes else { s.toast = "Couldn't read ${base_name(path)}."; return .None }
+    let .Some(b) = move bytes else { s.toast = "Couldn't read ${base_name(path)}."; return .None }
     let ok: Option<()> = match kind_of(path) {
-        .Word => try second.open_word(mut o, b.clone().into_vec())
-        .Pdf => try second.open_pdf(mut o, b.clone().into_vec(), "")
-        .Slides => try second.open_slides(mut o, b.clone().into_vec())
-        .Sheet => try second.open_sheet(mut o, b.clone().into_vec(), ext_of(path))
+        .Word => try second.open_word(mut o, b.into_vec())
+        .Pdf => try second.open_pdf(mut o, b.into_vec(), "")
+        .Slides => try second.open_slides(mut o, b.into_vec())
+        .Sheet => try second.open_sheet(mut o, b.into_vec(), ext_of(path))
         .Image => {
             let got = read_fitting(path, stand_in(s, path), 0)
             if got is .Some(f) {
@@ -571,7 +571,7 @@ priv fn read_beside(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut second: De
 }
 
 /// Shows a second file beside the open one, each by itself.
-priv fn start_aside(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, mut second: Desk, path: str) needs { std.sys.Clock, std.sys.Fs, ui.WindowHost, media.Player, webview.Host, winshell.Pictures } {
+priv fn start_aside(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, mut second: Desk, path: str) needs { std.tasks.Tasks, std.sys.Clock, std.sys.Fs, ui.WindowHost, media.Player, webview.Host, winshell.Pictures } {
     if s.compare.is_some() { end_compare(mut s) }
     shut_aside(mut s)
     // Two files need the room more than the list does.
@@ -621,7 +621,7 @@ priv fn start_aside(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk
 }
 
 /// What the second file waits for: the clipboard, another sheet, or a file one of its links leads to.
-priv fn do_aside(mut s: State, mut second: Desk) needs { std.sys.Fs, media.Player, webview.Host, winshell.Host } {
+priv fn do_aside(mut s: State, mut second: Desk) needs { std.tasks.Tasks, std.sys.Fs, media.Player, webview.Host, winshell.Host } {
     if !s.pair { return }
     let .Some(o) = s.beside.try_pop() else { return }
     for t in move std.mem.take(mut o.todo) {
@@ -649,7 +649,7 @@ priv fn do_aside(mut s: State, mut second: Desk) needs { std.sys.Fs, media.Playe
 }
 
 /// Lays another file out beside the open one and marks the words that differ.
-priv fn start_compare(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, mut second: Desk, path: str, at: Option<KeptAt>) needs { std.sys.Env, std.sys.Fs, ui.WindowHost, winshell.Host, winshell.Pictures } {
+priv fn start_compare(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, mut second: Desk, path: str, at: Option<KeptAt>) needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, ui.WindowHost, winshell.Host, winshell.Pictures } {
     shut_aside(mut s)
     end_compare(mut s)
     let stand = State { path: path.clone(), sidebar: false, dark: s.dark, scale: s.scale, passive: true, as_code: s.code, wrap_code: s.wrap_code, win_w: s.win_w, win_h: s.win_h }
@@ -984,7 +984,7 @@ priv fn fill_cards(mut s: State, mut r: ui.app.Runner<Win, Msg>, jobs: std.sync.
 }
 
 /// What a crash left of the file that's just been opened goes back on it, still unsaved.
-priv fn bring_back(mut s: State, mut desk: Desk) needs { std.sys.Env, std.sys.Fs, winshell.Pictures } {
+priv fn bring_back(mut s: State, mut desk: Desk) needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, winshell.Pictures } {
     let .Some(w) = put_work_back(mut s) else { return }
     let .Some(o) = w.order else { return }
     let said = s.toast.clone()
@@ -1035,8 +1035,8 @@ priv fn add_pdfs(mut s: State, paths: Vec<str>, at: Option<u64>) needs { std.sys
         if kind_of(path) != .Pdf { s.toast = "Only PDFs can be added here."; continue }
         let seen = stamp_of(path)
         let bytes: Option<Vec<u8>> = try std.sys.Fs.read(path)
-        let .Some(b) = bytes else { s.toast = "$name couldn't be read."; continue }
-        let got = try pdfpage.File.open(b.clone(), "")
+        let .Some(b) = move bytes else { s.toast = "$name couldn't be read."; continue }
+        let got = try pdfpage.File.open(move b, "")
         match got {
             .Err(e) => s.toast = if e is .NeedsPassword { "$name needs a password, so its pages can't be added." } else { "$name couldn't be read." }
             .Ok(f) => {
@@ -1145,7 +1145,7 @@ priv fn clip_typing(mut s: State, act: EditAct) needs { winshell.Host } {
 }
 
 /// Puts a picture from a file on the page, at most half as large as it.
-priv fn add_photo(mut s: State, path: str) needs { std.sys.Fs, winshell.Pictures } {
+priv fn add_photo(mut s: State, path: str) needs { std.tasks.Tasks, std.sys.Fs, winshell.Pictures } {
     let got: Option<image.Image> = any_picture(path)
     let .Some(whole) = got else { s.toast = "${base_name(path)} couldn't be read."; return }
     let most = 1800.0f64
@@ -1258,7 +1258,7 @@ priv fn forget_kept(mut s: State, i: u64) needs { std.sys.Fs } {
     }
 }
 
-priv fn read_kept() -> Vec<KeptInk> needs { std.sys.Env, std.sys.Fs } {
+priv fn read_kept() -> Vec<KeptInk> needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs } {
     let out: Vec<KeptInk> = []
     let names: Vec<str> = []
     let got: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(kept_dir())
@@ -1329,7 +1329,7 @@ priv fn follow_dialog(mut s: State) needs { std.sys.Fs, winshell.Host } {
     s.asking = .None
 }
 
-priv fn chosen(mut s: State, desk: Desk, jobs: std.sync.Channel<Job>, what: Asking, path: str) needs { std.sys.Clock, std.sys.Fs, webview.Host, winshell.Host, winshell.Pictures } {
+priv fn chosen(mut s: State, desk: Desk, jobs: std.sync.Channel<Job>, what: Asking, path: str) needs { std.tasks.Tasks, std.sys.Clock, std.sys.Fs, webview.Host, winshell.Host, winshell.Pictures } {
     // A folder that isn't there yet was asked for by name.
     if (what is .Copy { .. }) || (what is .Pdf { .. }) || (what is .Pages { .. }) || (what is .Usual { .. }) { let _: Option<()> = try std.sys.Fs.make_dir_all(dir_name(path)) }
     match what {
@@ -1382,7 +1382,7 @@ priv fn write_pages(mut s: State, jobs: std.sync.Channel<Job>, to: str, some: bo
 }
 
 /// Uses a scan or a photo of a signature.
-priv fn load_signature(mut s: State, path: str) needs { std.sys.Fs } {
+priv fn load_signature(mut s: State, path: str) needs { std.tasks.Tasks, std.sys.Fs } {
     let img: Option<image.Image> = try load_image(path)
     let .Some(i) = img else { s.toast = "${base_name(path)} isn't a picture Paperview can read."; return }
     // More detail than this is lost on a page.
@@ -1400,7 +1400,7 @@ priv fn load_signature(mut s: State, path: str) needs { std.sys.Fs } {
 
 /// Prints the document with what was added to it, a page at a time so a long one isn't all in
 /// memory at once.
-priv fn print(mut s: State, mut desk: Desk) needs { std.sys.Fs, winshell.Host, winshell.Pictures } {
+priv fn print(mut s: State, mut desk: Desk) needs { std.tasks.Tasks, std.sys.Fs, winshell.Host, winshell.Pictures } {
     let sheets = if s.table.is_some() { desk.sheet_pages() } else { page.Doc {} }
     let n = if s.table.is_some() { sheets.pages.len() } else { s.doc.pages.len() }
     // Text is printed on white, whatever the look is.
@@ -1439,7 +1439,7 @@ priv fn web_pdf(mut s: State, path: str, print: bool) needs { webview.Host } {
 }
 
 /// Prints a PDF Paperview made of something else.
-priv fn print_file(mut s: State, desk: Desk, path: str) needs { std.sys.Fs, winshell.Host, winshell.Pictures } {
+priv fn print_file(mut s: State, desk: Desk, path: str) needs { std.tasks.Tasks, std.sys.Fs, winshell.Host, winshell.Pictures } {
     let own = Desk {}
     own.share_fonts(desk)
     let t = State { path: path.clone() }
@@ -1509,7 +1509,7 @@ priv fn copied(mut s: State, to: str, good: bool) {
 }
 
 /// Turns the pages. A picture is read again, since only the graphics card has it.
-priv fn turn(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, by: u64) needs { std.sys.Fs, ui.WindowHost, winshell.Host, winshell.Pictures } {
+priv fn turn(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, by: u64) needs { std.tasks.Tasks, std.sys.Fs, ui.WindowHost, winshell.Host, winshell.Pictures } {
     s.turn = (s.turn + by) % 4
     s.selected = .None
     s.find = .None

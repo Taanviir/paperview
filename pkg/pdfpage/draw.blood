@@ -190,7 +190,7 @@ fn Draw.clip(mut d: Draw, move cmds: Vec<svg.PathCmd>, rule: svg.FillRule) {
     d.ops.push(.Clip { cmds, rule })
 }
 
-fn File.restore(mut f: File, mut doc: page.Doc, mut d: Draw) {
+fn File.restore(mut f: File, mut doc: page.Doc, mut d: Draw) needs { std.tasks.Tasks } {
     if d.masking is .Some(k) && k.level >= d.stack.len() { f.end_mask(mut doc, mut d) }
     let .Some(old) = d.stack.try_pop() else { return }
     d.gs = move old
@@ -198,7 +198,7 @@ fn File.restore(mut f: File, mut doc: page.Doc, mut d: Draw) {
 }
 
 /// Called before anything is painted, so that ops under a soft mask can be told apart.
-fn File.sync(mut f: File, mut doc: page.Doc, mut d: Draw) {
+fn File.sync(mut f: File, mut doc: page.Doc, mut d: Draw) needs { std.tasks.Tasks } {
     if d.noting { return }
     let open: Option<u32> = match d.masking { .Some(k) => .Some(k.id), .None => .None }
     if open == d.gs.mask { return }
@@ -213,7 +213,7 @@ priv fn with_alpha(c: svg.Rgba8, alpha: f64) -> svg.Rgba8 {
 }
 
 /// Fills or strokes `cmds` with the current colour or pattern.
-fn File.paint_path(mut f: File, mut doc: page.Doc, mut d: Draw, scope: Scope, move cmds: Vec<svg.PathCmd>, rule: svg.FillRule, stroke: bool) {
+fn File.paint_path(mut f: File, mut doc: page.Doc, mut d: Draw, scope: Scope, move cmds: Vec<svg.PathCmd>, rule: svg.FillRule, stroke: bool) needs { std.tasks.Tasks } {
     if d.hidden > 0 || cmds.len() == 0 || d.gs.clip.empty() { return }
     let seen = area_through(d.gs.ctm, path_area(cmds))
     let reach = if stroke { (d.gs.width * (d.gs.ctm.a.abs() + d.gs.ctm.b.abs() + d.gs.ctm.c.abs() + d.gs.ctm.d.abs())) * std.f64.max(d.gs.miter, 1.0) + 1.0 } else { 1.0 }
@@ -233,7 +233,7 @@ fn File.paint_path(mut f: File, mut doc: page.Doc, mut d: Draw, scope: Scope, mo
 }
 
 /// The current colour, or the nearest a single paint can come to the current pattern.
-fn File.paint_of(mut f: File, mut doc: page.Doc, mut d: Draw, scope: Scope, stroke: bool) -> Option<page.Paint> {
+fn File.paint_of(mut f: File, mut doc: page.Doc, mut d: Draw, scope: Scope, stroke: bool) -> Option<page.Paint> needs { std.tasks.Tasks } {
     let ink = if stroke { d.gs.stroke } else { d.gs.fill }
     let alpha = if stroke { d.gs.stroke_alpha } else { d.gs.fill_alpha }
     if ink.pattern is .Null {
@@ -244,7 +244,7 @@ fn File.paint_of(mut f: File, mut doc: page.Doc, mut d: Draw, scope: Scope, stro
 }
 
 /// Draws a form: its matrix, its box, then its content, set apart when it has to be blended as one.
-fn File.form(mut f: File, mut doc: page.Doc, mut d: Draw, scope: Scope, form: Obj, extra: page.Matrix) {
+fn File.form(mut f: File, mut doc: page.Doc, mut d: Draw, scope: Scope, form: Obj, extra: page.Matrix) needs { std.tasks.Tasks } {
     if scope.depth >= MAX_DEPTH || d.stack.len() >= MAX_SAVES || d.ops.len() >= MAX_OPS { return }
     let .Stream(_) = form else { return }
     let m = page.concat(extra, matrix_of(f.nums(f.key(form, b"Matrix"), 6)))
@@ -297,7 +297,7 @@ fn File.blends(mut f: File, res: Obj) -> bool {
 }
 
 /// Draws an image XObject or an inline image over the unit square.
-fn File.image(mut f: File, mut doc: page.Doc, mut d: Draw, scope: Scope, dict: Obj, inline_data: Option<Vec<u8>>) {
+fn File.image(mut f: File, mut doc: page.Doc, mut d: Draw, scope: Scope, dict: Obj, inline_data: Option<Vec<u8>>) needs { std.tasks.Tasks } {
     if f.words_only || d.hidden > 0 || meet(area_through(d.gs.ctm, Area { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 }), d.gs.clip).empty() { return }
     f.sync(mut doc, mut d)
     let stencil = f.key2(dict, b"ImageMask", b"IM").is_true()
@@ -395,7 +395,7 @@ struct Marked { hides: bool, says: bool }
 @derive(Copy, Eq)
 enum Ending { Nothing, Fill, Stroke, Both }
 
-fn File.run(mut f: File, mut doc: page.Doc, mut d: Draw, data: [u8], scope: Scope) {
+fn File.run(mut f: File, mut doc: page.Doc, mut d: Draw, data: [u8], scope: Scope) needs { std.tasks.Tasks } {
     let args = Args {}
     let at: u64 = 0
     let path: Vec<svg.PathCmd> = []

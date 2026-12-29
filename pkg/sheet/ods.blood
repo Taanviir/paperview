@@ -53,7 +53,8 @@ priv fn read_ods_styles(mut b: Book, bytes: [u8]) {
     let name = ""
     let kind = ""
     let made: Option<u32> = .None
-    while next_token(mut r) is .Some(t) {
+    loop {
+        let .Ok(.Token { token: t }) = try r.sc.next() else { break }
         let buf = r.sc.buffer()
         if t.kind is .EndTag {
             if t.named(buf, "style") || t.named(buf, "default-style") {
@@ -141,7 +142,8 @@ priv fn read_ods_views(mut b: Book, bytes: [u8]) {
     let view = OdsView {}
     let across = false
     let down = false
-    while next_token(mut r) is .Some(t) {
+    loop {
+        let .Ok(.Token { token: t }) = try r.sc.next() else { break }
         let buf = r.sc.buffer()
         if t.kind is .StartTag {
             if t.named(buf, "config-item-map-entry") {
@@ -185,7 +187,8 @@ priv fn open_ods(move files: zip.Archive) -> Book fails { Error } {
     let tab = Tab { name: "" }
     let shown = true
     let skip: u64 = if std.bytes.starts_with(data, b"\xEF\xBB\xBF") { 3 } else { 0 }
-    while next_token(mut r) is .Some(t) {
+    loop {
+        let .Ok(.Token { token: t }) = try r.sc.next() else { break }
         let buf = r.sc.buffer()
         if t.named(buf, "spreadsheet") { known = true }
         if !t.named(buf, "table") { continue }
@@ -240,7 +243,8 @@ priv fn load_ods(mut b: Book, i: u64) -> Sheet {
     let lines: u64 = 0
     let text = std.bytes.Bytes.new()
     let url = ""
-    while next_token(mut r) is .Some(t) {
+    loop {
+        let .Ok(.Token { token: t }) = try r.sc.next() else { break }
         if g.full { break }
         let buf = r.sc.buffer()
         if t.kind is .Text | .Cdata {
@@ -318,7 +322,8 @@ priv fn load_ods(mut b: Book, i: u64) -> Sheet {
             row += row_times
         }
     }
-    g.full = g.full || r.broken
+    // Damage ends the part there, keeping what came before.
+    g.full = g.full || (try r.sc.next()) is .Err(_)
     finish_grid(mut b, move g)
 }
 

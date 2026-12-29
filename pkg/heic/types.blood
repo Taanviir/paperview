@@ -18,13 +18,20 @@ pub struct Photo {
 
 /// The most pixels a photo may have.
 pub const MAX_PIXELS: u64 = 210_000_000
+priv const BATCH: u64 = 48
 
 /// Decodes the main photo of a file. Alpha pictures are ignored.
-pub fn decode(data: [u8]) -> Photo fails { Error } {
+pub fn decode(data: [u8]) -> Photo needs { std.tasks.Tasks } fails { Error } {
     let s = Scene.read(data)?
     let canvas: Vec<u8> = []
     let drawn = Drawn {}
-    for i in 0..s.tiles.len() { drawn.add(mut canvas, s, i, try s.tile(data, i)) }
+    let i: u64 = 0
+    while i < s.tiles.len() {
+        // On every core, some at a time so that they aren't all held at once.
+        let some: Vec<u64> = [k for k in i..std.num.min(i + BATCH, s.tiles.len())]
+        let parts = std.tasks.par_map_dynamic(some, 1) { k => try s.tile(data, k) }
+        for part in move parts { drawn.add(mut canvas, s, i, move part); i += 1 }
+    }
     drawn.check()?
     s.finish(move canvas)
 }

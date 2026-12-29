@@ -15,7 +15,7 @@ struct Opacity { plane: Samples, blended: bool }
 
 /// Reads the image `dict`, whose packed bytes are `raw`. `ink` is what a stencil paints with, and
 /// `need` the pixels worth having, for a format that can be read at a smaller size.
-fn File.picture(mut f: File, dict: Obj, move raw: Vec<u8>, res: Obj, ink: svg.Rgba8, need: (u32, u32), depth: u64) -> Option<page.Picture> {
+fn File.picture(mut f: File, dict: Obj, move raw: Vec<u8>, res: Obj, ink: svg.Rgba8, need: (u32, u32), depth: u64) -> Option<page.Picture> needs { std.tasks.Tasks } {
     if depth > 2 { return .None }
     let left: Left = .Nothing
     let w = f.key2(dict, b"Width", b"W").uint(0, 1_000_000)
@@ -101,7 +101,7 @@ priv fn from_bits(move b: scancodec.Bits, w: u64, h: u64) -> Samples {
     }
 }
 
-priv fn jpx(d: [u8], need: (u32, u32)) -> Option<scancodec.Jpx> {
+priv fn jpx(d: [u8], need: (u32, u32)) -> Option<scancodec.Jpx> needs { std.tasks.Tasks } {
     let made = try scancodec.jpx(d, .Cover { w: need.0, h: need.1 })
     if made is .Err(e) && e == .TooLarge { made = try scancodec.jpx(d, .Within(MAX_PIXELS)) }
     let .Ok(j) = move made else { return .None }
@@ -147,7 +147,7 @@ priv fn jpeg(d: [u8], need: (u32, u32)) -> Option<Samples> {
         let .Ok(s) = move small else { return .None }
         w = s.w
         h = s.h
-        out = s.pixels.clone()
+        out = std.mem.take(mut s.pixels)
     }
     let count = w.to_u64() * h.to_u64()
     for i in 0..count {
@@ -263,18 +263,21 @@ fn Sink.finish(move k: Sink) -> page.Picture {
     page.Picture { w, h, rgba: move out }
 }
 
+priv const OPAQUE: u32 = 0xff00_0000
+
+/// The bytes of a colour in one number, as pictures have them.
+priv fn packed(c: svg.Rgba8) -> u32 { c.r.to_u32() | c.g.to_u32() << 8 | c.b.to_u32() << 16 | c.a.to_u32() << 24 }
+
 priv fn paint_stencil(s: Samples, flip: bool, ink: svg.Rgba8) -> page.Picture {
     let sink = Sink.new(s.w, s.h)
     let stride = s.stride
-    let row: Vec<u8> = Vec.with_capacity(s.w * 4)
+    let row = Vec.zeroed_u8(s.w * 4)
+    let on = packed(ink)
+    let off = on & 0xff_ffff
     for y in 0..std.num.min(s.h, (s.data.len() + stride - 1) / stride) {
-        row.clear()
         for x in 0..s.w {
             let v = bits_at(s.data, y * stride, x, s.bits)
-            row.push(ink.r)
-            row.push(ink.g)
-            row.push(ink.b)
-            row.push(if (v == 0) != flip { ink.a } else { 0 })
+            std.bytes.store_u32_le_slice(mut row, x * 4, if (v == 0) != flip { on } else { off })
         }
         sink.row(row)
     }
@@ -289,34 +292,28 @@ fn File.convert(mut f: File, s: Samples, space: u32, decode: Vec<f64>, keys: Vec
     let keyed = keys.len() >= n * 2
     let stride = s.stride
     let sink = Sink.new(s.w, s.h)
-    let row: Vec<u8> = Vec.with_capacity(s.w * 4)
-    let table: Vec<svg.Rgba8> = []
+    let row = Vec.zeroed_u8(s.w * 4)
+    let table: Vec<u32> = []
     let shift: u64 = if s.bits == 16 { 8 } else { 0 }
     let top = s.top >> shift
     if n == 1 {
         for v in 0..top + 1 {
             let x = scale[0] + v.to_f64() * (scale[1] - scale[0]) / top.to_f64()
-            table.push(rgb_of(f.spaces, f.fns, space, [x]))
+            table.push(packed(rgb_of(f.spaces, f.fns, space, [x])) | OPAQUE)
         }
     }
     let direct = space == RGB && !given && s.bits == 8 && !keyed
     let memo: u64 = std.u64.MAX
-    let memo_rgb = svg.rgba_black()
+    let memo_rgb = OPAQUE
     for y in 0..std.num.min(s.h, (s.data.len() + stride - 1) / stride) {
         let at = y * stride
-        row.clear()
         if direct && at + s.w * 3 <= s.data.len() {
-            for x in 0..s.w {
-                row.push(s.data[at + x * 3])
-                row.push(s.data[at + x * 3 + 1])
-                row.push(s.data[at + x * 3 + 2])
-                row.push(255)
-            }
+            for x in 0..s.w { std.bytes.store_u32_le_slice(mut row, x * 4, packed(svg.Rgba8 { r: s.data[at + x * 3], g: s.data[at + x * 3 + 1], b: s.data[at + x * 3 + 2], a: 255 })) }
             sink.row(row)
             continue
         }
         for x in 0..s.w {
-            let c = svg.rgba_black()
+            let c = OPAQUE
             let out = keyed
             if n == 1 {
                 let raw = bits_at(s.data, at, x, s.bits)
@@ -335,15 +332,12 @@ fn File.convert(mut f: File, s: Samples, space: u32, decode: Vec<f64>, keys: Vec
                         let raw = bits_at(s.data, at, x * n + k, s.bits)
                         v.push(scale[k * 2] + raw.to_f64() * (scale[k * 2 + 1] - scale[k * 2]) / s.top.to_f64())
                     }
-                    memo_rgb = rgb_of(f.spaces, f.fns, space, v)
+                    memo_rgb = packed(rgb_of(f.spaces, f.fns, space, v)) | OPAQUE
                     memo = key
                 }
                 c = memo_rgb
             }
-            row.push(c.r)
-            row.push(c.g)
-            row.push(c.b)
-            row.push(if out { 0 } else { 255 })
+            std.bytes.store_u32_le_slice(mut row, x * 4, if out { c & 0xff_ffff } else { c })
         }
         sink.row(row)
     }
@@ -351,7 +345,7 @@ fn File.convert(mut f: File, s: Samples, space: u32, decode: Vec<f64>, keys: Vec
 }
 
 /// Applies the image's soft mask or stencil mask.
-fn File.masked(mut f: File, dict: Obj, res: Obj, move p: page.Picture, need: (u32, u32), depth: u64) -> page.Picture {
+fn File.masked(mut f: File, dict: Obj, res: Obj, move p: page.Picture, need: (u32, u32), depth: u64) -> page.Picture needs { std.tasks.Tasks } {
     let soft = f.key(dict, b"SMask")
     if soft is .Stream(_) {
         let made = f.picture(soft, f.stream_raw(soft), res, svg.rgba_black(), need, depth + 1)

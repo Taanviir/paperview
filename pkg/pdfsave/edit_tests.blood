@@ -60,7 +60,7 @@ priv fn one(page_more: str, root_more: str, contents: str, more: [str]) -> Vec<u
     file_of(objects)
 }
 
-priv fn words(file: Vec<u8>, i: u64) -> str fails { pdfpage.Error } {
+priv fn words(file: Vec<u8>, i: u64) -> str needs { std.tasks.Tasks } fails { pdfpage.Error } {
     let f = pdfpage.File.open(file.clone(), "")?
     let doc = page.Doc {}
     let out = ""
@@ -68,7 +68,7 @@ priv fn words(file: Vec<u8>, i: u64) -> str fails { pdfpage.Error } {
     out
 }
 
-priv fn letter_at(file: Vec<u8>, c: str) -> (f64, f64) fails { pdfpage.Error } {
+priv fn letter_at(file: Vec<u8>, c: str) -> (f64, f64) needs { std.tasks.Tasks } fails { pdfpage.Error } {
     let f = pdfpage.File.open(file.clone(), "")?
     for l in f.letters(0) { if l.text == c { return (l.x, l.y) } }
     (-1.0, -1.0)
@@ -83,122 +83,140 @@ priv fn tiny() -> paint.Faces fails { font.Error } {
 }
 
 test "a word goes from the middle of a line, and the rest stays where it was" {
-    for show in ["(keep SECRET Zeep) Tj", "[(keep SEC)-20(RET Zeep)] TJ", "14 TL (keep SECRET Zeep) '", "14 TL 0 0 (keep SECRET Zeep) \""] {
-        let file = one("", "", "BT /F 10 Tf 20 60 Td $show ET", [])
-        let f = pdfpage.File.open(file.clone(), "")?
-        let (from, to, y) = (0.0f64, 0.0f64, 0.0f64)
-        for l in f.letters(0) { if l.text == "S" { from = l.x; y = l.y }; if l.text == "T" { to = l.x + l.w } }
-        let out = save(file, "", Edits { items: [.TakeOut { page: 0, areas: [Area { x: from, y: y - 7.0, w: to - from, h: 8.0 }] }] }, paint.Faces.new(), 0)?.bytes
-        assert words(out, 0)? == "keep Zeep"
-        let (a, b) = (letter_at(file, "Z")?, letter_at(out, "Z")?)
-        assert (a.0 - b.0).abs() < 0.02 && (a.1 - b.1).abs() < 0.02
-        assert !insides(out, "")?.contains("SECRET") && !insides(out, "")?.contains("SEC")
+    provide { std.tasks.PoolTasks } {
+        for show in ["(keep SECRET Zeep) Tj", "[(keep SEC)-20(RET Zeep)] TJ", "14 TL (keep SECRET Zeep) '", "14 TL 0 0 (keep SECRET Zeep) \""] {
+            let file = one("", "", "BT /F 10 Tf 20 60 Td $show ET", [])
+            let f = pdfpage.File.open(file.clone(), "")?
+            let (from, to, y) = (0.0f64, 0.0f64, 0.0f64)
+            for l in f.letters(0) { if l.text == "S" { from = l.x; y = l.y }; if l.text == "T" { to = l.x + l.w } }
+            let out = save(file, "", Edits { items: [.TakeOut { page: 0, areas: [Area { x: from, y: y - 7.0, w: to - from, h: 8.0 }] }] }, paint.Faces.new(), 0)?.bytes
+            assert words(out, 0)? == "keep Zeep"
+            let (a, b) = (letter_at(file, "Z")?, letter_at(out, "Z")?)
+            assert (a.0 - b.0).abs() < 0.02 && (a.1 - b.1).abs() < 0.02
+            assert !insides(out, "")?.contains("SECRET") && !insides(out, "")?.contains("SEC")
+        }
     }
 }
 
 test "what's covered is nowhere in the saved file: not in words for screen readers, forms, unused lists or fields" {
-    let secret = "BT /F 10 Tf 20 60 Td (SECRET) Tj ET"
-    let page_more = "/Annots[8 0 R 9 0 R 10 0 R 14 0 R]/Thumb 12 0 R/PieceInfo<</A<</Private(SECRET-piece)>>>>/StructParents 0"
-    let root_more = "/AcroForm<</Fields[8 0 R 14 0 R]/XFA(SECRET-xfa)>>/StructTreeRoot 11 0 R"
-    let file = one(page_more, root_more, "/P<</MCID 0/ActualText(SECRET-a)>>BDC $secret EMC /X Do BT /F 10 Tf 20 20 Td (stays) Tj ET", [
-        stream_of("/Type/XObject/Subtype/Form/BBox[0 0 200 100]/Resources<</Font<</F 5 0 R>>/XObject<</Z 7 0 R>>>>", "/S<</MCID 3>>BDC $secret EMC q 20 0 0 10 20 55 cm /Z Do Q")
-        stream_of("/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray/Alternates(SECRET-picture)", "x")
-        "<</Type/Annot/Subtype/Widget/FT/Tx/T(SECRET-name)/V(SECRET-value)/Rect[20 55 60 70]>>"
-        "<</Type/Annot/Subtype/Text/Rect[30 55 40 65]/Contents(SECRET-note)>>"
-        "<</Type/Annot/Subtype/Text/Rect[180 5 190 15]/Contents(SECRET-answer)/IRT 9 0 R>>"
-        "<</Type/StructTreeRoot/K[13 0 R]>>"
-        stream_of("/Width 1/Height 1/Said(SECRET-thumb)", "x")
-        "<</S/P/P 11 0 R/Pg 3 0 R/Alt(SECRET-tag)/K[0<</Type/MCR/Stm 6 0 R/MCID 3>><</S/Span/Pg 3 0 R/K 5/ActualText(stays-tag)>>]>>"
-        "<</Type/Annot/Subtype/Widget/FT/Tx/T(open)/V(stays-value)/Rect[100 5 140 15]>>"
-    ])
-    assert insides(file, "")?.contains("SECRET-value")
-    for turn in 0..4 {
-        // The same place on the page as it's turned.
-        let a: (f64, f64, f64, f64) = match turn { 0 => (15.0, 25.0, 60.0, 25.0), 1 => (50.0, 15.0, 25.0, 60.0), 2 => (125.0, 50.0, 60.0, 25.0), _ => (25.0, 125.0, 25.0, 60.0) }
-        let done = save(file, "", Edits { quarters: turn, items: [cover(a.0, a.1, a.2, a.3)] }, paint.Faces.new(), 0)?
-        assert done.pictures.is_empty()
-        let all = insides(done.bytes, "")?
-        assert !all.contains("SECRET")
-        for w in ["stays", "stays-tag", "stays-value", "open"] { assert all.contains(w) }
-        assert words(done.bytes, 0)? == "stays"
+    provide { std.tasks.PoolTasks } {
+        let secret = "BT /F 10 Tf 20 60 Td (SECRET) Tj ET"
+        let page_more = "/Annots[8 0 R 9 0 R 10 0 R 14 0 R]/Thumb 12 0 R/PieceInfo<</A<</Private(SECRET-piece)>>>>/StructParents 0"
+        let root_more = "/AcroForm<</Fields[8 0 R 14 0 R]/XFA(SECRET-xfa)>>/StructTreeRoot 11 0 R"
+        let file = one(page_more, root_more, "/P<</MCID 0/ActualText(SECRET-a)>>BDC $secret EMC /X Do BT /F 10 Tf 20 20 Td (stays) Tj ET", [
+            stream_of("/Type/XObject/Subtype/Form/BBox[0 0 200 100]/Resources<</Font<</F 5 0 R>>/XObject<</Z 7 0 R>>>>", "/S<</MCID 3>>BDC $secret EMC q 20 0 0 10 20 55 cm /Z Do Q")
+            stream_of("/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray/Alternates(SECRET-picture)", "x")
+            "<</Type/Annot/Subtype/Widget/FT/Tx/T(SECRET-name)/V(SECRET-value)/Rect[20 55 60 70]>>"
+            "<</Type/Annot/Subtype/Text/Rect[30 55 40 65]/Contents(SECRET-note)>>"
+            "<</Type/Annot/Subtype/Text/Rect[180 5 190 15]/Contents(SECRET-answer)/IRT 9 0 R>>"
+            "<</Type/StructTreeRoot/K[13 0 R]>>"
+            stream_of("/Width 1/Height 1/Said(SECRET-thumb)", "x")
+            "<</S/P/P 11 0 R/Pg 3 0 R/Alt(SECRET-tag)/K[0<</Type/MCR/Stm 6 0 R/MCID 3>><</S/Span/Pg 3 0 R/K 5/ActualText(stays-tag)>>]>>"
+            "<</Type/Annot/Subtype/Widget/FT/Tx/T(open)/V(stays-value)/Rect[100 5 140 15]>>"
+        ])
+        assert insides(file, "")?.contains("SECRET-value")
+        for turn in 0..4 {
+            // The same place on the page as it's turned.
+            let a: (f64, f64, f64, f64) = match turn { 0 => (15.0, 25.0, 60.0, 25.0), 1 => (50.0, 15.0, 25.0, 60.0), 2 => (125.0, 50.0, 60.0, 25.0), _ => (25.0, 125.0, 25.0, 60.0) }
+            let done = save(file, "", Edits { quarters: turn, items: [cover(a.0, a.1, a.2, a.3)] }, paint.Faces.new(), 0)?
+            assert done.pictures.is_empty()
+            let all = insides(done.bytes, "")?
+            assert !all.contains("SECRET")
+            for w in ["stays", "stays-tag", "stays-value", "open"] { assert all.contains(w) }
+            assert words(done.bytes, 0)? == "stays"
+        }
     }
 }
 
 test "a form on two pages only changes on the one it's covered on" {
-    let stamp = stream_of("/Type/XObject/Subtype/Form/BBox[0 0 200 100]/Resources<</Font<</F 7 0 R>>>>", "BT /F 10 Tf 20 60 Td (stamped) Tj ET")
-    let page = "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Contents 5 0 R/Resources<</XObject<</X 6 0 R>>>>>>"
-    let file = file_of(["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>", page.clone(), page, stream_of("", "/X Do"), stamp, "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"])
-    let out = save(file, "", Edits { items: [cover(10.0, 25.0, 100.0, 25.0)] }, paint.Faces.new(), 0)?.bytes
-    assert words(out, 0)? == "" && words(out, 1)? == "stamped"
+    provide { std.tasks.PoolTasks } {
+        let stamp = stream_of("/Type/XObject/Subtype/Form/BBox[0 0 200 100]/Resources<</Font<</F 7 0 R>>>>", "BT /F 10 Tf 20 60 Td (stamped) Tj ET")
+        let page = "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Contents 5 0 R/Resources<</XObject<</X 6 0 R>>>>>>"
+        let file = file_of(["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>", page.clone(), page, stream_of("", "/X Do"), stamp, "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"])
+        let out = save(file, "", Edits { items: [cover(10.0, 25.0, 100.0, 25.0)] }, paint.Faces.new(), 0)?.bytes
+        assert words(out, 0)? == "" && words(out, 1)? == "stamped"
+    }
 }
 
 test "a picture that's only partly covered makes its page one picture" {
-    let picture = stream_of("/Type/XObject/Subtype/Image/Width 2/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray/Said(SECRET)", "ab")
-    let file = one("/Annots[8 0 R]", "", "q 100 0 0 50 20 20 cm /X Do Q BT /F 10 Tf 150 80 Td (gone) Tj ET", [picture, "<<>>", "<</Type/Annot/Subtype/Text/Rect[180 5 190 15]/Contents(stays)>>"])
-    let whole = save(file, "", Edits { items: [cover(10.0, 20.0, 120.0, 70.0)] }, tiny()?, 0)?
-    assert whole.pictures.is_empty() && !insides(whole.bytes, "")?.contains("SECRET")
-    let part = save(file, "", Edits { items: [cover(30.0, 40.0, 20.0, 10.0)] }, tiny()?, 0)?
-    assert part.pictures == [0]
-    let all = insides(part.bytes, "")?
-    assert !all.contains("SECRET") && !all.contains("gone") && all.contains("stays") && all.contains("DCTDecode")
-    assert words(part.bytes, 0)? == ""
+    provide { std.tasks.PoolTasks } {
+        let picture = stream_of("/Type/XObject/Subtype/Image/Width 2/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray/Said(SECRET)", "ab")
+        let file = one("/Annots[8 0 R]", "", "q 100 0 0 50 20 20 cm /X Do Q BT /F 10 Tf 150 80 Td (gone) Tj ET", [picture, "<<>>", "<</Type/Annot/Subtype/Text/Rect[180 5 190 15]/Contents(stays)>>"])
+        let whole = save(file, "", Edits { items: [cover(10.0, 20.0, 120.0, 70.0)] }, tiny()?, 0)?
+        assert whole.pictures.is_empty() && !insides(whole.bytes, "")?.contains("SECRET")
+        let part = save(file, "", Edits { items: [cover(30.0, 40.0, 20.0, 10.0)] }, tiny()?, 0)?
+        assert part.pictures == [0]
+        let all = insides(part.bytes, "")?
+        assert !all.contains("SECRET") && !all.contains("gone") && all.contains("stays") && all.contains("DCTDecode")
+        assert words(part.bytes, 0)? == ""
+    }
 }
 
 test "a cover takes what was added before it, and not what's added after" {
-    let items: Vec<Item> = [typed("AAA"), cover(10.0, 10.0, 100.0, 40.0), typed("BVB"), .Note { page: 0, x: 150.0, y: 10.0, text: "SECRET" }, cover(140.0, 5.0, 40.0, 40.0)]
-    let out = save(one("", "", "", []), "", Edits { items }, tiny()?, 0)?.bytes
-    let all = insides(out, "")?
-    assert !all.contains("SECRET")
-    assert !words(out, 0)?.contains("A")
+    provide { std.tasks.PoolTasks } {
+        let items: Vec<Item> = [typed("AAA"), cover(10.0, 10.0, 100.0, 40.0), typed("BVB"), .Note { page: 0, x: 150.0, y: 10.0, text: "SECRET" }, cover(140.0, 5.0, 40.0, 40.0)]
+        let out = save(one("", "", "", []), "", Edits { items }, tiny()?, 0)?.bytes
+        let all = insides(out, "")?
+        assert !all.contains("SECRET")
+        assert !words(out, 0)?.contains("A")
+    }
 }
 
 test "text in the PDF's own font goes back in it" {
-    let file = one("", "", "BT /F 10 Tf 1 0 0 rg 20 60 Td (Hello there) Tj ET", [])
-    let f = pdfpage.File.open(file.clone(), "")?
-    let found = blocks(mut f, 0)
-    assert found.len() == 1 && found[0].text == "Hello there" && found[0].family == "Helvetica" && found[0].color == svg.rgba(255, 0, 0, 255)
-    assert block_at(found, 30.0, 38.0) == .Some(0) && block_at(found, 30.0, 80.0).is_none()
-    let items = found[0].changed(0, "Hallo dort")
-    // Something else written whole first gives its font another number.
-    items.push(cover(150.0, 60.0, 10.0, 10.0))
-    let out = save(file, "", Edits { items }, paint.Faces.new(), 0)?.bytes
-    let again = pdfpage.File.open(out.clone(), "")?
-    let now = blocks(mut again, 0)
-    assert now.len() == 1 && now[0].text == "Hallo dort" && now[0].family == "Helvetica" && now[0].color == svg.rgba(255, 0, 0, 255)
-    assert (now[0].area.x - found[0].area.x).abs() < 0.05 && (now[0].lines[0].base - found[0].lines[0].base).abs() < 0.05
-    assert !insides(out, "")?.contains("Hello")
+    provide { std.tasks.PoolTasks } {
+        let file = one("", "", "BT /F 10 Tf 1 0 0 rg 20 60 Td (Hello there) Tj ET", [])
+        let f = pdfpage.File.open(file.clone(), "")?
+        let found = blocks(mut f, 0)
+        assert found.len() == 1 && found[0].text == "Hello there" && found[0].family == "Helvetica" && found[0].color == svg.rgba(255, 0, 0, 255)
+        assert block_at(found, 30.0, 38.0) == .Some(0) && block_at(found, 30.0, 80.0).is_none()
+        let items = found[0].changed(0, "Hallo dort")
+        // Something else written whole first gives its font another number.
+        items.push(cover(150.0, 60.0, 10.0, 10.0))
+        let out = save(file, "", Edits { items }, paint.Faces.new(), 0)?.bytes
+        let again = pdfpage.File.open(out.clone(), "")?
+        let now = blocks(mut again, 0)
+        assert now.len() == 1 && now[0].text == "Hallo dort" && now[0].family == "Helvetica" && now[0].color == svg.rgba(255, 0, 0, 255)
+        assert (now[0].area.x - found[0].area.x).abs() < 0.05 && (now[0].lines[0].base - found[0].lines[0].base).abs() < 0.05
+        assert !insides(out, "")?.contains("Hello")
+    }
 }
 
 test "lines that go on in the next are one paragraph" {
-    let line = "the quick brown fox jumps right over"
-    let file = one("", "", "BT /F 7 Tf 12 TL 20 80 Td ($line) Tj T* (the lazy dog and then after some-) Tj T* (thing) Tj 0 -30 Td (other) Tj ET", [])
-    let f = pdfpage.File.open(file, "")?
-    let found = blocks(mut f, 0)
-    assert [b.text.clone() for b in found] == ["$line the lazy dog and then after something", "other"]
-    assert (found[0].lead - 12.0).abs() < 0.01 && found[0].spots.len() == 3
+    provide { std.tasks.PoolTasks } {
+        let line = "the quick brown fox jumps right over"
+        let file = one("", "", "BT /F 7 Tf 12 TL 20 80 Td ($line) Tj T* (the lazy dog and then after some-) Tj T* (thing) Tj 0 -30 Td (other) Tj ET", [])
+        let f = pdfpage.File.open(file, "")?
+        let found = blocks(mut f, 0)
+        assert [b.text.clone() for b in found] == ["$line the lazy dog and then after something", "other"]
+        assert (found[0].lead - 12.0).abs() < 0.01 && found[0].spots.len() == 3
+    }
 }
 
 test "a word is replaced everywhere, and the other lines stay" {
-    let file = one("", "", "BT /F 10 Tf 20 80 Td (Old and old) Tj 0 -20 Td (stays) Tj 0 -20 Td (older) Tj ET", [])
-    let f = pdfpage.File.open(file.clone(), "")?
-    let done = replace_all(mut f, "old", "new", How { whole: true }, [])
-    assert done.count == 2
-    let out = save(file, "", Edits { items: done.items }, paint.Faces.new(), 0)?.bytes
-    let again = pdfpage.File.open(out.clone(), "")?
-    let said = [b.text.clone() for b in blocks(mut again, 0)]
-    assert said == ["New and new", "stays", "older"]
+    provide { std.tasks.PoolTasks } {
+        let file = one("", "", "BT /F 10 Tf 20 80 Td (Old and old) Tj 0 -20 Td (stays) Tj 0 -20 Td (older) Tj ET", [])
+        let f = pdfpage.File.open(file.clone(), "")?
+        let done = replace_all(mut f, "old", "new", How { whole: true }, [])
+        assert done.count == 2
+        let out = save(file, "", Edits { items: done.items }, paint.Faces.new(), 0)?.bytes
+        let again = pdfpage.File.open(out.clone(), "")?
+        let said = [b.text.clone() for b in blocks(mut again, 0)]
+        assert said == ["New and new", "stays", "older"]
+    }
 }
 
 test "an item drawn by itself is where it'll be on the page, with places to type" {
-    let f = pdfpage.File.open(one("", "", "BT /F 10 Tf 20 60 Td (Hello) Tj ET", []), "")?
-    let faces = tiny()?
-    let doc = page.Doc {}
-    let changed = blocks(mut f, 0)[0].changed(0, "Hallo\nyou")
-    let .Some(own) = item_page(mut f, changed[1], faces, mut doc) else { assert false; return }
-    assert [c.at for c in own.carets] == [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
-    assert (own.x + own.carets[0].x - 20.0).abs() < 0.05 && own.carets[6].y > own.carets[5].y && (own.carets[6].x - own.carets[0].x).abs() < 0.01
-    let .Some(box) = item_page(mut f, .Shape { page: 0, shape: .Box(Area { x: 30.0, y: 40.0, w: 50.0, h: 20.0 }), line: .Some(svg.rgba(255, 0, 0, 255)), thick: 4.0 }, faces, mut doc) else { assert false; return }
-    // A point of room on each side.
-    assert (box.x - 29.0).abs() < 0.01 && (box.y - 39.0).abs() < 0.01 && (box.sheet.w - 52.0).abs() < 0.01
-    assert item_page(mut f, .Note { page: 0, x: 1.0, y: 1.0, text: "" }, faces, mut doc).is_none()
+    provide { std.tasks.PoolTasks } {
+        let f = pdfpage.File.open(one("", "", "BT /F 10 Tf 20 60 Td (Hello) Tj ET", []), "")?
+        let faces = tiny()?
+        let doc = page.Doc {}
+        let changed = blocks(mut f, 0)[0].changed(0, "Hallo\nyou")
+        let .Some(own) = item_page(mut f, changed[1], faces, mut doc) else { assert false; return }
+        assert [c.at for c in own.carets] == [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+        assert (own.x + own.carets[0].x - 20.0).abs() < 0.05 && own.carets[6].y > own.carets[5].y && (own.carets[6].x - own.carets[0].x).abs() < 0.01
+        let .Some(box) = item_page(mut f, .Shape { page: 0, shape: .Box(Area { x: 30.0, y: 40.0, w: 50.0, h: 20.0 }), line: .Some(svg.rgba(255, 0, 0, 255)), thick: 4.0 }, faces, mut doc) else { assert false; return }
+        // A point of room on each side.
+        assert (box.x - 29.0).abs() < 0.01 && (box.y - 39.0).abs() < 0.01 && (box.sheet.w - 52.0).abs() < 0.01
+        assert item_page(mut f, .Note { page: 0, x: 1.0, y: 1.0, text: "" }, faces, mut doc).is_none()
+    }
 }

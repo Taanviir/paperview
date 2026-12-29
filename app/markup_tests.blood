@@ -90,20 +90,22 @@ test "new fields get names of their own, and a tick box is small" {
 priv fn one_field(y: f64, name: str) -> Stamp { Stamp { page: 0, x: 50.0, y: y, w: 200.0, h: 20.0, kind: .Field { kind: .Line, name: name.clone(), choices: "", needed: false } } }
 
 test "the form is filled in on the page, and typing Tab goes to the next field" {
-    let s = marking_up()
-    let plain = pdfsave.from_pages(page.Doc { pages: [page.Page { w: 600.0, h: 800.0 }] }, paint.Faces.new(), pdfsave.Extras {})
-    let made = pdfsave.add(plain.view_of(), "", pdf_items([one_field(100.0, "a"), one_field(200.0, "b")]).view_of(), paint.Faces.new(), 0)?
-    let f = pdfpage.File.open(move made, "")?
-    s.form = .Some(pdfsave.form(mut f))
-    let _ = press_pdf(mut s, 0, 60.0, 110.0, 1)
-    assert s.filling.is_some()
-    send(mut s, .EditType { text: "Ada" })
-    send(mut s, .Edit { act: .Tab { out: false } })
-    send(mut s, .EditType { text: "Paris" })
-    send(mut s, .Edit { act: .Enter })
-    assert s.stamps.is_empty() && field_value(s, 0) == ["Ada"] && field_value(s, 1) == ["Paris"] && copy_word(s) == "(filled)"
-    send(mut s, .Undo)
-    assert field_value(s, 1).is_empty() && field_value(s, 0) == ["Ada"]
+    provide { std.tasks.PoolTasks } {
+        let s = marking_up()
+        let plain = pdfsave.from_pages(page.Doc { pages: [page.Page { w: 600.0, h: 800.0 }] }, paint.Faces.new(), pdfsave.Extras {})
+        let made = pdfsave.add(plain.view_of(), "", pdf_items([one_field(100.0, "a"), one_field(200.0, "b")]).view_of(), paint.Faces.new(), 0)?
+        let f = pdfpage.File.open(move made, "")?
+        s.form = .Some(pdfsave.form(mut f))
+        let _ = press_pdf(mut s, 0, 60.0, 110.0, 1)
+        assert s.filling.is_some()
+        send(mut s, .EditType { text: "Ada" })
+        send(mut s, .Edit { act: .Tab { out: false } })
+        send(mut s, .EditType { text: "Paris" })
+        send(mut s, .Edit { act: .Enter })
+        assert s.stamps.is_empty() && field_value(s, 0) == ["Ada"] && field_value(s, 1) == ["Paris"] && copy_word(s) == "(filled)"
+        send(mut s, .Undo)
+        assert field_value(s, 1).is_empty() && field_value(s, 0) == ["Ada"]
+    }
 }
 
 test "the caret goes to the nearest letter, and what's selected is marked a line at a time" {

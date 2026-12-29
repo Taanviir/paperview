@@ -8,61 +8,73 @@ priv fn hash_of(d: [u8]) -> u64 {
 }
 
 test "photos of each kind decode to the pixels libheif gives" {
-    assert hash_of(decode(TURNED)?.rgba) == TURNED_HASH
-    assert hash_of(decode(FULL)?.rgba) == FULL_HASH
-    assert hash_of(decode(DEEP)?.rgba) == DEEP_HASH
-    assert hash_of(decode(GREY)?.rgba) == GREY_HASH
-    assert hash_of(decode(TILED)?.rgba) == TILED_HASH
+    provide { std.tasks.PoolTasks } {
+        assert hash_of(decode(TURNED)?.rgba) == TURNED_HASH
+        assert hash_of(decode(FULL)?.rgba) == FULL_HASH
+        assert hash_of(decode(DEEP)?.rgba) == DEEP_HASH
+        assert hash_of(decode(GREY)?.rgba) == GREY_HASH
+        assert hash_of(decode(TILED)?.rgba) == TILED_HASH
+    }
 }
 
 test "the size is the one of the upright photo" {
-    let p = decode(TURNED)?
-    assert p.w == 34 && p.h == 48 && p.rgba.len() == 34 * 48 * 4
+    provide { std.tasks.PoolTasks } {
+        let p = decode(TURNED)?
+        assert p.w == 34 && p.h == 48 && p.rgba.len() == 34 * 48 * 4
+    }
 }
 
 test "a cut grid keeps the tile it has" {
-    let whole = decode(TILED)?
-    let cut = decode(TILED[0..TILED.len() - 200])?
-    assert cut.rgba.len() == whole.rgba.len()
-    // Mirrored, so the first tile is on the right.
-    let row: u64 = 100 * 4
-    assert std.bytes.eq(cut.rgba.view_of()[row - 64 * 4..row], whole.rgba.view_of()[row - 64 * 4..row])
+    provide { std.tasks.PoolTasks } {
+        let whole = decode(TILED)?
+        let cut = decode(TILED[0..TILED.len() - 200])?
+        assert cut.rgba.len() == whole.rgba.len()
+        // Mirrored, so the first tile is on the right.
+        let row: u64 = 100 * 4
+        assert std.bytes.eq(cut.rgba.view_of()[row - 64 * 4..row], whole.rgba.view_of()[row - 64 * 4..row])
+    }
 }
 
 test "what is not a photo is refused" {
-    assert (try decode([])) is .Err(.Malformed)
-    assert (try decode(TILED[0..100])) is .Err(.Malformed)
-    let other = std.slice.to_vec(GREY)
-    let at = std.bytes.find(other, 0, other.len(), "hvc1Image")
-    if at == other.len() { at = std.bytes.find(other, 0, other.len(), "hvc1\0") }
-    other[at] = 'a'
-    assert (try decode(other)) is .Err(.Unsupported)
+    provide { std.tasks.PoolTasks } {
+        assert (try decode([])) is .Err(.Malformed)
+        assert (try decode(TILED[0..100])) is .Err(.Malformed)
+        let other = std.slice.to_vec(GREY)
+        let at = std.bytes.find(other, 0, other.len(), "hvc1Image")
+        if at == other.len() { at = std.bytes.find(other, 0, other.len(), "hvc1\0") }
+        other[at] = 'a'
+        assert (try decode(other)) is .Err(.Unsupported)
+    }
 }
 
 test "a photo that says it is huge is refused before anything is allocated" {
-    let d = std.slice.to_vec(GREY)
-    let at = std.bytes.find(d, 0, d.len(), "ispe") + 8
-    for i in 0..8u64 { d[at + i] = 0x7f }
-    assert (try decode(d)) is .Err(.TooLarge)
+    provide { std.tasks.PoolTasks } {
+        let d = std.slice.to_vec(GREY)
+        let at = std.bytes.find(d, 0, d.len(), "ispe") + 8
+        for i in 0..8u64 { d[at + i] = 0x7f }
+        assert (try decode(d)) is .Err(.TooLarge)
+    }
 }
 
 test "damage anywhere never traps" {
-    let seed: u64 = 7
-    let shown: u64 = 0
-    for round in 0..300u64 {
-        let from: [u8] = if round % 3 == 0 { TILED } else if round % 3 == 1 { DEEP } else { FULL }
-        let d = std.slice.to_vec(from)
-        for _ in 0..4 {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
-            let i = (seed >> 33) % d.len()
-            d[i] ^= 1u8 << ((seed >> 20) & 7).to_u8()
+    provide { std.tasks.PoolTasks } {
+        let seed: u64 = 7
+        let shown: u64 = 0
+        for round in 0..300u64 {
+            let from: [u8] = if round % 3 == 0 { TILED } else if round % 3 == 1 { DEEP } else { FULL }
+            let d = std.slice.to_vec(from)
+            for _ in 0..4 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+                let i = (seed >> 33) % d.len()
+                d[i] ^= 1u8 << ((seed >> 20) & 7).to_u8()
+            }
+            if round % 5 == 0 { d.truncate((seed >> 33) % d.len()) }
+            if (try decode(d)) is .Ok(p) {
+                if p.rgba.len() == p.w.to_u64() * p.h.to_u64() * 4 { shown += 1 }
+            }
         }
-        if round % 5 == 0 { d.truncate((seed >> 33) % d.len()) }
-        if (try decode(d)) is .Ok(p) {
-            if p.rgba.len() == p.w.to_u64() * p.h.to_u64() * 4 { shown += 1 }
-        }
+        assert shown > 100
     }
-    assert shown > 100
 }
 
 test "crops keep the middle and follow the turns" {

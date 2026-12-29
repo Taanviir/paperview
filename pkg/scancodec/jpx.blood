@@ -43,7 +43,7 @@ pub struct Jpx {
 /// channels when it says nothing: 1 is gray, 3 are RGB, or sYCC when the last
 /// two are stored smaller, and 4 are CMYK. Damaged tiles keep what could be
 /// read, and missing ones are blank.
-pub fn jpx(data: [u8], want: Shrink) -> Jpx fails { Error } {
+pub fn jpx(data: [u8], want: Shrink) -> Jpx needs { std.tasks.Tasks } fails { Error } {
     let b = boxes(data)?
     let s = stream(data, b.stream)?
     let drop = choose(data, s, want)
@@ -61,7 +61,7 @@ pub fn jpx(data: [u8], want: Shrink) -> Jpx fails { Error } {
             parts.push(s.tiles[order[i]])
             i += 1
         }
-        let r = try decode_tile(data, s, n, parts, drop, heads, head_parts, mut tables, mut c)
+        let r = try decode_tile(data, s, n, parts, drop, heads, head_parts, tables, mut c)
         match r {
             .Ok(_) => done += 1
             .Err(.TooLarge) => {
@@ -254,7 +254,7 @@ priv fn Canvas.new(b: Boxes, s: Stream, drop: u64, bytes: u64) -> Canvas fails {
 /// The coefficients and later the samples of one component. Only one of the two is filled.
 priv struct Grid { whole: Vec<i32>, real: Vec<f32> }
 
-priv fn decode_tile(d: [u8], s: Stream, n: u64, parts: Vec<TilePart>, drop: u64, heads: Vec<u8>, head_parts: Vec<(u64, u64)>, mut tables: Blocks, mut c: Canvas) fails { Error } {
+priv fn decode_tile(d: [u8], s: Stream, n: u64, parts: Vec<TilePart>, drop: u64, heads: Vec<u8>, head_parts: Vec<(u64, u64)>, tables: Blocks, mut c: Canvas) needs { std.tasks.Tasks } fails { Error } {
     let (rules, packed) = tile_rules(d, s, parts)?
     for p in rules.parts {
         if p.levels < drop { fail .Malformed }
@@ -274,18 +274,8 @@ priv fn decode_tile(d: [u8], s: Stream, n: u64, parts: Vec<TilePart>, drop: u64,
     }
     let from = Reader { parts: parts.clone(), now: 0, at: parts[0].from, heads: own, head_at: 0, apart }
     t.packets(d, rules, mut from)
-    let grids: Vec<Grid> = []
-    let scratch: Vec<u8> = []
-    for i in 0..t.planes.len() {
-        let g = Grid { whole: [], real: [] }
-        let size = t.planes[i].w * t.planes[i].h
-        if rules.parts[i].whole { g.whole = Vec.filled(size, 0) } else { g.real = Vec.filled(size, 0.0) }
-        fill_grid(d, t, i, rules.parts[i], mut tables, mut scratch, mut g)
-        for l in t.planes[i].levels {
-            if rules.parts[i].whole { whole(mut g.whole, t.planes[i].w, l) } else { real(mut g.real, t.planes[i].w, l) }
-        }
-        grids.push(g)
-    }
+    let which: Vec<u64> = [i for i in 0..t.planes.len()]
+    let grids = std.tasks.par_map_dynamic(which, 1) { i => t.grid(d, i, rules.parts[i], tables) }
     if rules.mix && grids.len() >= 3 { unmix(mut grids) }
     for k in 0..c.routes.len() {
         let part = c.routes[k].part
@@ -293,26 +283,23 @@ priv fn decode_tile(d: [u8], s: Stream, n: u64, parts: Vec<TilePart>, drop: u64,
     }
 }
 
-/// Decodes every block of component `i` into its bands.
-priv fn fill_grid(d: [u8], t: Tile, i: u64, code: Coding, mut tables: Blocks, mut scratch: Vec<u8>, mut g: Grid) {
+/// Decodes component `i`: its blocks on every core, then the wavelets.
+priv fn Tile.grid(t: Tile, d: [u8], i: u64, code: Coding, tables: Blocks) -> Grid needs { std.tasks.Tasks } {
     let stride = t.planes[i].w
-    for n in t.planes[i].first_block..t.planes[i].end_block {
-        if t.blocks[n].first == NOTHING { continue }
+    let size = stride * t.planes[i].h
+    let g = Grid { whole: Vec.filled(if code.whole { size } else { 0 }, 0), real: Vec.filled(if code.whole { 0 } else { size }, 0.0) }
+    let from = t.planes[i].first_block
+    let which: Vec<u64> = [n for n in from..t.planes[i].end_block]
+    let done = std.tasks.par_map_dynamic(which, 4) { n => t.coefficients(d, n, code, tables.clone()) }
+    for k in 0..done.len() {
+        if done[k].len() == 0 { continue }
+        let n = from + k
         let band = t.blocks[n].band
-        if !t.bands[band].wanted { continue }
-        let planes = t.bands[band].planes + code.raise
-        // The exponent and guard bits count one plane more than there are.
-        if planes <= t.blocks[n].zeros + 1 || planes - 1 - t.blocks[n].zeros > 30 { continue }
-        planes -= 1 + t.blocks[n].zeros
         let w = t.blocks[n].w.to_u64()
-        let h = t.blocks[n].h.to_u64()
-        let parts = t.stretches(d, n, mut scratch)
-        if scratch.len() > 0 { tables.decode(scratch, parts, w, h, planes, t.bands[band].kind, code.style) } else { tables.decode(d, parts, w, h, planes, t.bands[band].kind, code.style) }
-        if code.raise > 0 && code.raise < 31 { lower(mut tables.data, code.raise.to_i32()) }
         let at = (t.bands[band].put_y + t.blocks[n].y.to_u64()) * stride + t.bands[band].put_x + t.blocks[n].x.to_u64()
         let step = t.bands[band].step
-        for y in 0..h {
-            let from: [i32] = tables.data.view_of()[y * w..y * w + w]
+        for y in 0..t.blocks[n].h.to_u64() {
+            let from: [i32] = done[k].view_of()[y * w..y * w + w]
             if code.whole {
                 let to: [i32] = g.whole.items.slice_mut(at + y * stride, at + y * stride + w)
                 for x in 0..w { to[x] = from[x] / 2 }
@@ -322,6 +309,25 @@ priv fn fill_grid(d: [u8], t: Tile, i: u64, code: Coding, mut tables: Blocks, mu
             }
         }
     }
+    for l in t.planes[i].levels {
+        if code.whole { whole(mut g.whole, stride, l) } else { real(mut g.real, stride, l) }
+    }
+    g
+}
+
+/// Decodes block `n`. One with nothing to show comes back empty.
+priv fn Tile.coefficients(t: Tile, d: [u8], n: u64, code: Coding, move tables: Blocks) -> Vec<i32> {
+    let band = t.blocks[n].band
+    if t.blocks[n].first == NOTHING || !t.bands[band].wanted { return [] }
+    let planes = t.bands[band].planes + code.raise
+    // The exponent and guard bits count one plane more than there are.
+    if planes <= t.blocks[n].zeros + 1 || planes - 1 - t.blocks[n].zeros > 30 { return [] }
+    planes -= 1 + t.blocks[n].zeros
+    let scratch: Vec<u8> = []
+    let parts = t.stretches(d, n, mut scratch)
+    tables.decode(if scratch.len() > 0 { scratch.view_of() } else { d }, parts, t.blocks[n].w.to_u64(), t.blocks[n].h.to_u64(), planes, t.bands[band].kind, code.style)
+    if code.raise > 0 && code.raise < 31 { lower(mut tables.data, code.raise.to_i32()) }
+    tables.data
 }
 
 /// Brings the region of interest back down among the other coefficients.
