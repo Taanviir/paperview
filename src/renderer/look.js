@@ -55,5 +55,6 @@ if (window.api.looking) {
     else if (e.key === 'Enter') window.api.lookOpen();
   }, true);
   window.api.onLook(quickLook);
-  window.api.lookReady();
+  // Not yet: start.js, which comes next, has some of what opening a file takes.
+  document.addEventListener('DOMContentLoaded', () => window.api.lookReady());
 }

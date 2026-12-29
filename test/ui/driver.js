@@ -27,6 +27,16 @@ for (const s of ['mute-audio', 'disable-renderer-backgrounding', 'disable-backgr
 // It leaves the keyboard to the window in use: keys typed there would otherwise go to a test.
 BrowserWindow.prototype.show = function () { this.shown = true; this.showInactive(); };
 
+// The pages that show one file get their last script late, as on a busy PC. They have to wait for it.
+app.whenReady().then(() => {
+  const { session } = require('electron'), { fromPartition } = session;
+  session.fromPartition = (name, ...more) => {
+    const own = fromPartition.call(session, name, ...more);
+    if (['quick-look', 'beside'].includes(name)) own.webRequest.onBeforeSendHeaders({ urls: ['file://*/*start.js'] }, (_d, done) => setTimeout(() => done({}), 300));
+    return own;
+  };
+});
+
 const errors = [];   // anything any page logged as an error during the test
 const asked = [];    // questions Windows would have shown
 let agree = false;   // whether the next one is agreed to, once
