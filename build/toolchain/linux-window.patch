@@ -1,6 +1,6 @@
 --- a/linux/shell_linux.c
 +++ b/linux/shell_linux.c
-@@ -663,12 +663,6 @@ UI_LINUX_INTERNAL void key_down_sym_repeat(LinuxShell *s, xkb_keysym_t sym, uint
+@@ -663,12 +663,6 @@ UI_LINUX_INTERNAL void key_down_sym_repe
      if (compose_key(s, sym, mods, is_repeat, ts)) return;
      int32_t named = named_key_code(sym);
 -    // The chords the shell owns, as the Mac's menu bar owns Quit and Enter Full Screen, run here
@@ -15,34 +15,58 @@
 +    if (named != 0) {
          push(s, (HostEvent){ .kind = EV_KEY, .mods = ev_mods, .a = named, .t_ns = ts });
      } else if ((mods & (MOD_PRIMARY | MOD_SUPER)) != 0) {
-@@ -1016,4 +1010,6 @@ static void reset_fd_watches(uint64_t host) {
+@@ -683,9 +677,24 @@ UI_LINUX_INTERNAL void key_down_sym_repe
+ }
+ 
++// The key a shortcut is under on a keyboard for another script: the Latin one at that place.
++UI_LINUX_INTERNAL uint32_t chord_char(uint32_t ch, uint32_t key, bool other_script) {
++    // From the 1 to the slash, by the kernel's numbers, which an X keycode is 8 above.
++    static const char at[] = "1234567890-=\0\0qwertyuiop\0\0\0\0asdfghjkl\0\0\0\0\0zxcvbnm,./";
++    if ((ch < 0x80u && !other_script) || key < 10u || key - 10u >= sizeof(at) - 1u || at[key - 10u] == 0) return ch;
++    return (uint32_t)at[key - 10u];
++}
++
+ // One pressed key (an xkb keycode) as the HostEvent the Mac host would send for it.
+ UI_LINUX_INTERNAL void key_down_repeat(LinuxShell *s, uint32_t key, bool is_repeat) {
+     if (!s->xkb_st) return;
+     xkb_keysym_t sym = xkb_state_key_get_one_sym(s->xkb_st, key);
+-    key_down_sym_repeat(s, sym, xkb_state_key_get_utf32(s->xkb_st, key), is_repeat);
++    uint32_t ch = xkb_state_key_get_utf32(s->xkb_st, key);
++    if ((xkb_mods(s->xkb_st) & (MOD_PRIMARY | MOD_ALT | MOD_SUPER)) != 0u) {
++        // Greek and Hebrew have a few signs of ours where we have letters, so the A says which script it is.
++        bool other_script = xkb_keysym_to_utf32(xkb_state_key_get_one_sym(s->xkb_st, 38u)) >= 0x80u;
++        uint32_t was = xkb_keysym_to_utf32(sym), is = named_key_code(sym) != 0 ? was : chord_char(was, key, other_script);
++        if (is != was) sym = ch = is;
++    }
++    key_down_sym_repeat(s, sym, ch, is_repeat);
+ }
+ 
+@@ -1016,4 +1025,6 @@ static void reset_fd_watches(uint64_t ho
  // Wait on the display, wake pipe and this window's armed watches together. A zero
  // host is a Wayland protocol-only wait: it must not consume a wake-only watch.
 +// A page inside the window has events of its own to deal with while this waits.
 +extern __attribute__((weak)) int pv_lx_wait(struct pollfd *fds, unsigned long n, int timeout);
  UI_LINUX_INTERNAL int ui_linux_poll_fds(LinuxShell *s, uint64_t host, struct pollfd *display, int timeout) {
      struct pollfd fds[2 + UI_FD_WATCH_CAP];
-@@ -1036,5 +1032,5 @@ UI_LINUX_INTERNAL int ui_linux_poll_fds(LinuxShell *s, uint64_t host, struct pol
+@@ -1036,5 +1047,5 @@ UI_LINUX_INTERNAL int ui_linux_poll_fds(
      }
  
 -    int ready = poll(fds, n, timeout);
 +    int ready = pv_lx_wait ? pv_lx_wait(fds, n, timeout) : poll(fds, n, timeout);
      if (host) {
          pthread_mutex_lock(&g_fd_mu);
-@@ -1885,5 +1881,5 @@ uint64_t blood_ui_capabilities(void) {
+@@ -1885,5 +1896,5 @@ uint64_t blood_ui_capabilities(void) {
  #endif
  #if UI_LINUX_HAS_WGPU
 -    uint64_t caps = UI_CAP_UI_SCALE;
 +    uint64_t caps = UI_CAP_UI_SCALE | UI_CAP_EXTERNAL_TEX;
      // Before open, only an X11-only session guarantees positioning. Window.open
      // also probes the selected backend in case Wayland falls back to X11.
-@@ -2270,8 +2266,19 @@ uint64_t blood_ui_upload_external_pixels(
+@@ -2270,8 +2281,19 @@ uint64_t blood_ui_upload_external_pixels
      uint64_t w, uint64_t h, uint64_t row_bytes, uint64_t order
  ) {
 -    (void)host; (void)slot; (void)pixels; (void)pixels_len; (void)w; (void)h; (void)row_bytes; (void)order;
 -    return 0u;
--}
--uint64_t blood_ui_clear_external_texture(uint64_t host, uint64_t slot) { (void)host; (void)slot; return 0u; }
 +    // A slot is drawn like any picture, which has red first.
 +    if (slot == 0u || slot > UI_MAX_EXTERNAL || w == 0u || h == 0u || w > 16384u || h > 16384u || row_bytes < w * 4u || pixels_len < row_bytes * h) return 0u;
 +    uint8_t *rgba = malloc((size_t)(w * h * 4u));
@@ -56,7 +80,8 @@
 +    uint64_t did = blood_linux_image(host, UI_IMAGE_EXTERNAL | (uint32_t)slot, rgba, w * h * 4u, w, h);
 +    free(rgba);
 +    return did != 0u ? 1u : 0u;
-+}
+ }
+-uint64_t blood_ui_clear_external_texture(uint64_t host, uint64_t slot) { (void)host; (void)slot; return 0u; }
 +uint64_t blood_ui_clear_external_texture(uint64_t host, uint64_t slot) { return slot != 0u && slot <= UI_MAX_EXTERNAL ? blood_linux_image_release(host, UI_IMAGE_EXTERNAL | (uint32_t)slot) : 0u; }
  // This backend has no external texture leases.
  uint64_t blood_ui_gpu_fence(uint64_t host, uint64_t token) { (void)host; (void)token; return 0u; }
@@ -85,7 +110,7 @@
 +    uint16_t font; // one of pv_lx_font's, or 0
  } Shaped;
  
-@@ -283,5 +296,11 @@ static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
+@@ -283,5 +296,11 @@ static SizedFont *get_font(UiText *t, ui
      if (!t || size_milli == 0u) return NULL;
      const FaceFile *ff;
 -    if (slot == FALLBACK_SLOT) {
@@ -98,14 +123,14 @@
 +    } else if (slot == FALLBACK_SLOT) {
          ff = &t->fallback;
      } else {
-@@ -449,5 +468,5 @@ static uint32_t ensure_shaped(UiText *t, uint32_t need) {
+@@ -449,5 +468,5 @@ static uint32_t ensure_shaped(UiText *t,
  // Shapes 'len' bytes; a glyph 'f' lacks comes from the fallback face. Answers the glyph count
  // and, through width_px, their whole advance, and returns the glyphs in *out_glyphs.
 -static uint32_t shape(UiText *t, SizedFont *f, SizedFont *fb, const uint8_t *s, uint32_t len, float *width_px, const Shaped **out_glyphs) {
 +static uint32_t shape(UiText *t, SizedFont *f, SizedFont *fb, uint16_t size_milli, const uint8_t *s, uint32_t len, float *width_px, const Shaped **out_glyphs) {
      if (!s || len == 0u) {
          *width_px = 0.0f;
-@@ -455,4 +474,27 @@ static uint32_t shape(UiText *t, SizedFont *f, SizedFont *fb, const uint8_t *s,
+@@ -455,4 +474,27 @@ static uint32_t shape(UiText *t, SizedFo
          return 0u;
      }
 +    PvRun runs[64];
@@ -133,7 +158,7 @@
 +    }
      uint32_t fb_key = fb ? fb->key : 0u;
      bool cacheable = len <= SHAPE_CACHE_MAX_BYTES;
-@@ -569,9 +611,12 @@ static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx
+@@ -569,9 +611,12 @@ static void emit_glyph(UiText *t, Emit *
  
  // Shaped glyphs [i0, i1) from pen x_px on the baseline base_px.
 -static void emit_range(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const Shaped *shaped, uint32_t i0, uint32_t i1, float x_px, float base_px) {
@@ -148,28 +173,28 @@
 +        if (own) emit_glyph(t, em, g->fb ? fb : own, g->gid, pen + g->dx, base_px, g->dy);
          pen += g->adv;
      }
-@@ -583,5 +628,5 @@ static void emit_line(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const ui
+@@ -583,5 +628,5 @@ static void emit_line(UiText *t, Emit *e
      float tw = 0.0f;
      const Shaped *shaped = NULL;
 -    uint32_t n = shape(t, f, fb, s, len, &tw, &shaped);
 +    uint32_t n = shape(t, f, fb, tr->size_milli, s, len, &tw, &shaped);
      uint32_t keep = n;
      uint32_t ell = 0;
-@@ -603,5 +648,5 @@ static void emit_line(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const ui
+@@ -603,5 +648,5 @@ static void emit_line(UiText *t, Emit *e
          ? (tr->rect[1] * sc + (tr->rect[3] * sc + f->cap_px) * 0.5f)
          : (tr->rect[1] * sc + (tr->rect[3] * sc + f->ascent_px - f->descent_px) * 0.5f);
 -    emit_range(t, em, f, fb, shaped, 0, keep, ox, base);
 +    emit_range(t, em, f, fb, tr->size_milli, shaped, 0, keep, ox, base);
      if (keep < n && ell) {
          float pen = ox;
-@@ -625,5 +670,5 @@ static void emit_wrapped(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const
+@@ -625,5 +670,5 @@ static void emit_wrapped(UiText *t, Emit
          float pw = 0.0f;
          const Shaped *shaped = NULL;
 -        uint32_t n = p1 > p0 ? shape(t, f, fb, s + p0, p1 - p0, &pw, &shaped) : 0u;
 +        uint32_t n = p1 > p0 ? shape(t, f, fb, tr->size_milli, s + p0, p1 - p0, &pw, &shaped) : 0u;
          uint32_t start = 0;
          do {
-@@ -645,5 +690,5 @@ static void emit_wrapped(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const
+@@ -645,5 +690,5 @@ static void emit_wrapped(UiText *t, Emit
              uint32_t end = i, next = i;
              if (i < n && brk != UINT32_MAX && brk > start) { end = brk; next = brk + 1; }
 -            emit_range(t, em, f, fb, shaped, start, end, box_x, base);
@@ -178,13 +203,13 @@
              base += pitch;
 --- a/linux/wayland_linux.c
 +++ b/linux/wayland_linux.c
-@@ -697,4 +697,5 @@ static inline bool wayland_button_code(uint32_t button, uint32_t *out) {
+@@ -697,4 +697,5 @@ static inline bool wayland_button_code(u
      }
  }
 +extern __attribute__((weak)) void pv_lx_button(uint32_t button, double x, double y);
  // A press and a release carry the point they happened at, so the host can tell a click from a drag.
  static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t, uint32_t button, uint32_t state) {
-@@ -703,5 +704,7 @@ static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t,
+@@ -703,5 +704,7 @@ static void ptr_button(void *d, struct w
      if (state == WL_POINTER_BUTTON_STATE_PRESSED) wl_clip_set_serial(s, ser);
      uint32_t btn = 0u;
 -    if (wayland_button_code(button, &btn)) {
@@ -250,14 +275,14 @@
          if (info[i].codepoint == 0u && fb && fb->used) {
 --- a/linux/x11_linux.c
 +++ b/linux/x11_linux.c
-@@ -1281,4 +1281,6 @@ static inline bool x11_button_code(uint8_t detail, uint32_t *out) {
+@@ -1281,4 +1281,6 @@ static inline bool x11_button_code(uint8
  }
  
 +// The app hears of each event first, and says whether it dealt with it.
 +extern __attribute__((weak)) bool pv_lx_event(xcb_connection_t *c, xcb_window_t w, xcb_window_t root, xcb_generic_event_t *ev);
  UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
      X11ClipState *cs = x11_clip_find(s);
-@@ -1286,4 +1288,5 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+@@ -1286,4 +1288,5 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShe
      bool exposed = false;
      while ((ev = xcb_poll_for_event(s->xcb)) != NULL) {
 +        if (pv_lx_event && s->xwin && pv_lx_event(s->xcb, s->xwin, s->xroot, ev)) { free(ev); continue; }

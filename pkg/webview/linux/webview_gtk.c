@@ -419,6 +419,16 @@ static uint32_t key_number(guint v) {
     }
 }
 
+// On a keyboard for another script, a shortcut's key is the Latin one at that place.
+static uint32_t shortcut_number(const GdkEventKey *e) {
+    // From the 1 to the M, by X's numbers.
+    static const char at[] = "1234567890\0\0\0\0QWERTYUIOP\0\0\0\0ASDFGHJKL\0\0\0\0\0ZXCVBNM";
+    uint32_t key = key_number(e->keyval), k = e->hardware_keycode;
+    if (key != 0u || (e->state & (GDK_CONTROL_MASK | GDK_MOD1_MASK)) == 0u || gdk_keyval_to_unicode(e->keyval) == 0u) return key;
+    if (k >= 10u && k - 10u < sizeof at - 1u && at[k - 10u] != 0) return (uint32_t)at[k - 10u];
+    return k == 59u ? 188u : 0u;
+}
+
 static gboolean on_key(GtkWidget *w, GdkEventKey *e, gpointer web) {
     (void)w;
     Page *p = page_of(web);
@@ -434,7 +444,7 @@ static gboolean on_key(GtkWidget *w, GdkEventKey *e, gpointer web) {
     if (e->type != GDK_KEY_PRESS) { if (held == e->hardware_keycode) let_go = e->time; return FALSE; }
     bool again = held == e->hardware_keycode && (let_go == 0u || let_go == e->time);
     held = e->hardware_keycode; let_go = 0u;
-    uint32_t key = key_number(e->keyval), mods = (e->state & GDK_CONTROL_MASK ? 1u : 0u) | (e->state & GDK_SHIFT_MASK ? 2u : 0u) | (e->state & GDK_MOD1_MASK ? 4u : 0u) | (e->state & GDK_MOD4_MASK ? 8u : 0u);
+    uint32_t key = shortcut_number(e), mods = (e->state & GDK_CONTROL_MASK ? 1u : 0u) | (e->state & GDK_SHIFT_MASK ? 2u : 0u) | (e->state & GDK_MOD1_MASK ? 4u : 0u) | (e->state & GDK_MOD4_MASK ? 8u : 0u);
     uint32_t answer = key != 0u ? ask(p, PV_ASK_KEY, key | mods << 16, NULL, p->file, NULL) : 0u;
     if ((answer & 1u) != 0u && p->keys->len < 256u) {
         uint16_t pair[2] = { (uint16_t)key, (uint16_t)(mods | (again ? 16u : 0u)) };

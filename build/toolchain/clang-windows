@@ -8,16 +8,20 @@ x="$HOME/.cache/cargo-xwin/xwin"
 i="$w/include"
 export INCLUDE="$i/crt;$i/ucrt;$i/um;$i/shared;$i/winrt"
 export LIB="$w/lib/static-crt;$x/crt/lib/x86_64;$x/sdk/lib/um/x86_64;$x/sdk/lib/ucrt/x86_64"
-# Blood's toolkit draws Arabic and Hebrew from left to right on Windows (anomalyco/blood#2076).
-# Its text file is patched on the way through, and the build stops once the patch no longer fits.
+# Blood's toolkit draws Arabic and Hebrew from left to right on Windows (anomalyco/blood#2076), and
+# gives shortcuts such as Ctrl+, the letters of other scripts. Its files are patched on the way
+# through, and the build stops once a patch no longer fits.
 # Blood only takes files from inside the package, so the patched one stands in at the same path.
 for a in "$@"; do
     case "$a" in
-        */win/text_win.c)
-            t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT
-            patch -s -F0 -o "$t/text_win.c" "$a" "$w/right-to-left.patch"
-            printf '{"version":0,"use-external-names":false,"roots":[{"type":"file","name":"%s","external-contents":"%s"}]}' "$a" "$t/text_win.c" > "$t/swap.yaml"
-            set -- -ivfsoverlay "$t/swap.yaml" "$@"; break ;;
+        */win/text_win.c) p=right-to-left.patch ;;
+        */win/shell_win.c) grep -q win_vk_base_scalar "$a" || continue; p=shortcuts.patch ;;
+        *) continue ;;
     esac
+    f="$(basename "$a")"
+    t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT
+    patch -s -F0 -o "$t/$f" "$a" "$w/$p"
+    printf '{"version":0,"use-external-names":false,"roots":[{"type":"file","name":"%s","external-contents":"%s"}]}' "$a" "$t/$f" > "$t/swap.yaml"
+    set -- -ivfsoverlay "$t/swap.yaml" "$@"; break
 done
 "$l/clang" -resource-dir "$w/lib/clang/21" "$@"
