@@ -21,23 +21,20 @@ pub struct KeptSheet { pub tab: u64, pub x: f64 = 0.0, pub y: f64 = 0.0, pub onl
 
 pub fn one_cell(b: (u64, u64, u64, u64)) -> bool { b.0 == b.2 && b.1 == b.3 }
 
-/// The last row of the headings: what the file keeps in view, or what looks like them.
-priv fn heads_at(t: Table) -> Option<u64> { if t.sheet.frozen_rows > 0 { .Some(t.sheet.frozen_rows - 1) } else { .None } }
-
-priv fn is_below(t: Table, row: u64) -> bool { match heads_at(t) { .Some(h) => row > h && row < t.sheet.rows, .None => false } }
+priv fn is_below(t: Table, row: u64) -> bool { match t.heads { .Some(h) => row > h && row < t.sheet.rows, .None => false } }
 
 priv fn text_in(s: sheet.Sheet, row: u64, col: u64) -> str { match s.cell(row, col) { .Some(c) => c.text.clone(), .None => "" } }
 
 priv fn tidy(s: str) -> str { std.text.join([w.clone() for w in s.replace("\n", " ").split(" ") if w != ""], " ") }
 
 priv fn head_of(t: Table, col: u64) -> str {
-    let said = match heads_at(t) { .Some(h) => tidy(text_in(t.sheet, h, col)), .None => "" }
+    let said = match t.heads { .Some(h) => tidy(text_in(t.sheet, h, col)), .None => "" }
     if said == "" { "Column ${column_name(col)}" } else { said }
 }
 
 /// Whether a value stands for a group of rows, as the values of its column repeat.
 priv fn repeats(t: Table, col: u64, text: str) -> bool {
-    let .Some(h) = heads_at(t) else { return false }
+    let .Some(h) = t.heads else { return false }
     let counts: Map<str, u64> = Map.new()
     let all: u64 = 0
     for r in h + 1..t.sheet.rows {
@@ -62,7 +59,7 @@ priv fn offers_of(t: Table, row: u64, col: u64) -> Vec<Offer> {
 pub fn offer_text(o: Offer) -> str { match o { .Where => "Where from?", .Only { text } => "Only ${cut(tidy(text), 28)}", .Row => "Read this row" } }
 
 /// 1234567.5 is "1,234,567.50" with two places. At most `most` are shown, and at least `least`.
-pub fn grouped(n: f64, least: u64, most: u64) -> str {
+pub fn grouped(n: f64, least: u64, most: u64, commas: bool = false) -> str {
     let unit = 1.0f64
     for _ in 0..most { unit *= 10.0 }
     let whole = std.f64.abs(n)
@@ -75,49 +72,80 @@ pub fn grouped(n: f64, least: u64, most: u64) -> str {
     let keep = back.len()
     while keep > least && back.byte(keep - 1) == '0' { keep -= 1 }
     let out = ""
-    for i in 0..front.len() { if i > 0 && (front.len() - i) % 3 == 0 { out.push(",") }; out.push(front[i..i + 1]) }
+    for i in 0..front.len() { if i > 0 && (front.len() - i) % 3 == 0 { out.push(if commas { "." } else { "," }) }; out.push(front[i..i + 1]) }
     let sign = if n < 0.0 && all > 0 { "-" } else { "" }
-    if most == 0 || keep == 0 { "$sign$out" } else { "$sign$out.${back[0..keep]}" }
+    if most == 0 || keep == 0 { "$sign$out" } else { "$sign$out${if commas { "," } else { "." }}${back[0..keep]}" }
 }
 
-priv fn places_in(s: str) -> u64 {
+priv fn places_in(s: str, mark: u8) -> u64 {
     let n: u64 = 0
     let dot = false
-    for i in 0..s.len() { let b = s.byte(i); if b == '.' { dot = true; n = 0 } else if dot && b >= '0' && b <= '9' { n += 1 } else if dot { break } }
+    for i in 0..s.len() { let b = s.byte(i); if b == mark { dot = true; n = 0 } else if dot && b >= '0' && b <= '9' { n += 1 } else if dot { break } }
     n
 }
 
-priv fn amount(n: f64, percent: bool, places: u64) -> str { if percent { "${grouped(n * 100.0, 0, 2)}%" } else { grouped(n, std.num.min(places, 2), std.num.max(places, 2)) } }
+/// How the cells added up write their numbers.
+@derive(Copy)
+priv struct Written { percent: bool = true, commas: bool = true, places: u64 = 0 }
 
-/// The sum, average and count of the cells picked. Dates only count.
+priv fn amount(n: f64, w: Written, places: u64) -> str { if w.percent { "${grouped(n * 100.0, 0, 2, w.commas)}%" } else { grouped(n, std.num.min(w.places, 2), std.num.max(places, 2), w.commas) } }
+
+/// Whether a text looks like an amount, such as "about 1 200" or "£5": a number with up to four letters or signs
+/// on either side.
+fn looks_like_amount(s: str) -> bool {
+    let all: Vec<u32> = []
+    for c in s.chars() { let x: u32 = c; all.push(x) }
+    let i: u64 = 0
+    let digit: fn(u32) -> bool = { c => c >= '0' && c <= '9' }
+    while i < all.len() && !digit(all[i]) { i += 1 }
+    if i == all.len() || i > 4 { return false }
+    while i < all.len() && digit(all[i]) { i += 1 }
+    while i + 1 < all.len() && digit(all[i + 1]) {
+        let mark = all[i]
+        if mark != ' ' && mark != '.' && mark != ',' && mark != '\'' && mark != 0xa0 && mark != 0x202f { break }
+        let from = i + 1
+        i = from
+        while i < all.len() && digit(all[i]) { i += 1 }
+        if (i - from) % 3 == 0 { continue }
+        if mark != '.' && mark != ',' { return false }
+        break
+    }
+    let after = all.len() - i
+    for k in i..all.len() { if digit(all[k]) { return false } }
+    after <= 4
+}
+
+/// The sum, average and count of the cells picked, without what the file hides, as in Excel. Dates only count.
 pub fn totals(t: Table, b: (u64, u64, u64, u64)) -> Vec<(str, bool)> {
     let sum = 0.0f64
     let count: u64 = 0
     let filled: u64 = 0
-    let percent = true
-    let places: u64 = 0
+    let left: u64 = 0
+    let how = Written {}
     for r in b.0..std.num.min(b.2 + 1, t.sheet.rows) {
-        if t.is_out(r) { continue }
+        if t.is_out(r) || t.sheet.row_hidden(r) { continue }
         for c in t.sheet.row(r) {
             let col = c.col.to_u64()
             if col < b.1 || col > b.3 || c.text == "" || t.sheet.col_hidden(col) { continue }
             filled += 1
-            if c.kind != .Number || t.book.is_date(c.style) { continue }
-            let .Some(v) = c.value else { continue }
+            let date = c.kind == .Number && t.book.is_date(c.style)
+            let worth: Option<f64> = if c.kind != .Number || date { .None } else { c.value }
+            let .Some(v) = worth else { if !date && looks_like_amount(c.text) { left += 1 }; continue }
             sum += v
             count += 1
-            percent = percent && c.text.trim().ends_with("%")
-            places = std.num.max(places, std.num.min(places_in(c.text), 9))
+            let commas = t.sheet.has_commas(col)
+            how.percent = how.percent && c.text.trim().ends_with("%")
+            how.commas = how.commas && commas
+            how.places = std.num.max(how.places, std.num.min(places_in(c.text, if commas { ',' } else { '.' }), 9))
         }
     }
-    let out: Vec<(str, bool)> = []
-    if count > 1 {
-        out.push(("Sum ", false)); out.push((amount(sum, percent, places), true))
-        // Of small numbers it can need a digit more than they have.
-        out.push(("   Average ", false)); out.push((amount(sum / count.to_f64(), percent, if places > 2 { places + 1 } else { places }), true)); out.push(("   ", false))
-    }
-    out.push(("Count ", false))
-    out.push((grouped(filled.to_f64(), 0, 0), true))
+    let total: Vec<(str, bool)> = [("Count ", false), (grouped(filled.to_f64(), 0, 0), true)]
+    for c in b.1..std.num.min(b.3 + 1, t.sheet.cols) { if t.sheet.is_unclear(c) { total.push(("   No sum, as some have a decimal comma and others a point", false)); return total } }
+    if count < 2 { return total }
+    // An average of small numbers can need a digit more than they have.
+    let out: Vec<(str, bool)> = [("Sum ", false), (amount(sum, how, how.places), true), ("   Average ", false), (amount(sum / count.to_f64(), how, if how.places > 2 { how.places + 1 } else { 2 }), true), ("   ", false)]
+    out.append_move(move total)
+    if left > 0 { out.push(("   ${grouped(left.to_f64(), 0, 0)} not added", false)) }
     out
 }
 
@@ -129,7 +157,7 @@ pub fn Table.leave_only(mut t: Table, only: Vec<Only>) {
     t.only = only.clone()
     t.out.clear()
     if only.is_empty() { t.ys = t.all_ys.clone(); return }
-    let from = match heads_at(t) { .Some(h) => h + 1, .None => 0 }
+    let from = match t.heads { .Some(h) => h + 1, .None => t.sheet.first_row }
     let at = 0.0f64
     let ys: Vec<f64> = [0.0]
     for r in 0..t.all_ys.len() - 1 {
@@ -142,17 +170,13 @@ pub fn Table.leave_only(mut t: Table, only: Vec<Only>) {
     t.ys = move ys
 }
 
-pub fn Table.is_out(t: Table, row: u64) -> bool { t.sheet.row_hidden(row) || row < t.out.len() && t.out[row] }
+pub fn Table.is_out(t: Table, row: u64) -> bool { row < t.out.len() && t.out[row] }
 
 priv fn rows_left(t: Table) -> (u64, u64) {
-    let from = match heads_at(t) { .Some(h) => h + 1, .None => 0 }
+    let from = match t.heads { .Some(h) => h + 1, .None => t.sheet.first_row }
     let left: u64 = 0
-    let all: u64 = 0
-    for r in from..t.sheet.rows {
-        if !t.sheet.row_hidden(r) { all += 1 }
-        if !t.is_out(r) { left += 1 }
-    }
-    (left, all)
+    for r in from..t.sheet.rows { if !t.is_out(r) { left += 1 } }
+    (left, t.sheet.rows - from)
 }
 
 priv fn cell_name(col: u64, row: Option<u64>) -> str { match row { .Some(n) => "${column_name(col)}${n + 1}", .None => column_name(col) } }
@@ -166,7 +190,7 @@ priv fn named_ref(r: sheet.Ref) -> str {
 priv fn head_there(r: sheet.Ref, t: Table) -> str {
     let long = r.row0.is_none() || (r.row1 ?? 0) > (r.row0 ?? 0) + 1
     if r.sheet == "" || r.col0 != r.col1 || !long { return "" }
-    match heads_at(t) { .Some(h) => tidy(text_in(t.sheet, h, r.col0)), .None => "" }
+    match t.heads { .Some(h) => tidy(text_in(t.sheet, h, r.col0)), .None => "" }
 }
 
 /// A column goes by its heading, anything else by its address.
@@ -186,7 +210,7 @@ fn say_test(want: str) -> (str, str) {
 
 /// The cells of a reference as the sheet has them, or none. A whole column starts under its heading.
 priv fn lit_for(t: Table, r: sheet.Ref) -> Option<(u64, u64, u64, u64)> {
-    let from = match r.row0 { .Some(n) => n, .None => match heads_at(t) { .Some(h) => h + 1, .None => 0 } }
+    let from = match r.row0 { .Some(n) => n, .None => match t.heads { .Some(h) => h + 1, .None => 0 } }
     let to = std.num.min(r.row1 ?? t.sheet.rows, std.num.max(t.sheet.rows, 1) - 1)
     let c1 = std.num.min(r.col1, std.num.max(t.sheet.cols, 1) - 1)
     if from > to || r.col0 > c1 { return .None }
@@ -279,7 +303,6 @@ priv fn Desk.narrow(mut d: Desk, mut s: State, move only: Vec<Only>) {
         t.leave_only(only)
         info.only = move only
         info.ys = t.ys.clone()
-        info.h = t.ys[t.ys.len() - 1]
         info.y = 0.0
         info.sel = .None
         info.row = .None
@@ -293,12 +316,11 @@ priv fn Desk.narrow(mut d: Desk, mut s: State, move only: Vec<Only>) {
 
 priv fn Desk.read_row(mut d: Desk, mut s: State, row: u64) {
     let .Some(t) = d.table else { return }
-    if row >= t.sheet.rows || heads_at(t).is_some() && !is_below(t, row) || t.is_out(row) { return }
+    if row >= t.sheet.rows || t.heads.is_some() && !is_below(t, row) || t.is_out(row) { return }
     let .Some(info) = std.mem.take(mut s.table) else { return }
     info.values.clear()
     info.title = ""
     for c in 0..t.sheet.cols {
-        if t.sheet.col_hidden(c) { continue }
         let text = text_in(t.sheet, row, c)
         let worded = match t.sheet.cell(row, c) { .Some(x) => x.kind == .Text, .None => false }
         if info.title == "" && text != "" && worded { info.title = tidy(text) }
@@ -308,7 +330,7 @@ priv fn Desk.read_row(mut d: Desk, mut s: State, row: u64) {
     }
     if info.title == "" { info.title = "Row ${row + 1}" }
     info.row = .Some(row)
-    info.sel = .Some((row, 0, row, std.num.max(t.xs.len(), 2) - 2))
+    info.sel = .Some((row, t.sheet.first_col, row, t.xs.len() - 2))
     info.said_for = .None
     s.info = false
     s.table = .Some(move info)
@@ -330,9 +352,9 @@ priv fn Desk.show_source(mut d: Desk, mut s: State, a: Away) needs { std.sys.Fs 
     if d.table is .Some(t) {
         for (at, want) in a.tests {
             let (says, text) = say_test(want)
-            if says != "is " || text.contains("*") || text.contains("?") || heads_at(t).is_none() { continue }
+            if says != "is " || text.contains("*") || text.contains("?") || t.heads.is_none() { continue }
             // As it's written there.
-            for r in (heads_at(t) ?? 0) + 1..t.sheet.rows {
+            for r in (t.heads ?? 0) + 1..t.sheet.rows {
                 let x = text_in(t.sheet, r, at.col0)
                 if x != "" && x.lower() == text.lower() { only.push(Only { col: at.col0, text: x, head: head_of(t, at.col0), any_case: true }); break }
             }

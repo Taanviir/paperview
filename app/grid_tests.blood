@@ -16,32 +16,63 @@ test "the cell under a point is found by its edges" {
     assert index_at(e, 500.0) == 2
 }
 
+/// A sheet of plain text with its sizes worked out, without any font to be had.
+priv fn plain_table(csv: str, mut book: layout.Book) -> Table needs { layout.FontFiles } fails { sheet.Error } { fitted_table(sheet.open(std.bytes.of_str(csv), "csv")?, 0, mut book)? }
+
+priv fn window_on(t: Table) -> TableInfo { let i = TableInfo { names: ["One"] }; t.tell(mut i); i }
+
+priv fn words_on(p: page.Page) -> str { let out = "|"; for s in p.spans { out.push(s.text); out.push("|") }; out }
+
 test "a sheet draws the cells in view and nothing else" {
-    let csv = ""
+    let csv = "Name,Amount\n"
     for r in 0..5000u64 { csv.push("row $r,$r\n") }
     provide { layout.FontFiles.None } {
-        let t = open_table(sheet.open(std.bytes.of_str(csv), "csv")?, 0)?
         let book = layout.Book.new(font.Library.new())
-        let p = draw_table(t, 400.0, 150.0, 0.0, 15.0 * 3000.0, false, mut book)
-        let seen = ""
-        for s in p.spans { seen.push(s.text) }
-        assert seen.contains("row 3000") && seen.contains("3001")
-        assert !seen.contains("row 2990") && !seen.contains("row 3020")
+        let t = plain_table(csv, mut book)?
+        let seen = words_on(draw_table(t, 400.0, 150.0, 0.0, t.ys[3000], false, mut book))
+        assert seen.contains("|row 3000|") && seen.contains("|3002|")
+        assert !seen.contains("|row 2990|") && !seen.contains("|row 3020|")
+        // The headings and the letters stay.
+        assert seen.contains("|Amount|") && seen.contains("|B|")
+    }
+}
+
+/// The colour at a place in points, of a page drawn at its own size.
+priv fn colour_at(b: paint.Bitmap, scale: f64, x: f64, y: f64) -> u32 {
+    let i = ((y * scale).to_u64() * b.w.to_u64() + (x * scale).to_u64()) * 4
+    b.rgba[i].to_u32() << 16 | b.rgba[i + 1].to_u32() << 8 | b.rgba[i + 2].to_u32()
+}
+
+test "a sheet is a piece of paper on the desk, with nothing past its last cell" {
+    provide { layout.FontFiles.None } {
+        let book = layout.Book.new(font.Library.new())
+        let t = plain_table("Name,Paid\nAda,1\nBob,2\n", mut book)?
+        let i = window_on(t)
+        let p = draw_table(t, 600.0, 300.0, 0.0, 0.0, false, mut book)
+        let faces = paint.Faces.new()
+        let b = paint.render(p, page.Doc {}, mut faces, 4.0, 0, .None)?
+        let (right, end) = (18.0 + t.head_w + t.xs[2], 4.5 + HEAD_H + t.ys[3])
+        assert colour_at(b, 4.0, 5.0, 40.0) == 0xe8e8ea && colour_at(b, 4.0, 300.0, 250.0) == 0xe8e8ea
+        assert colour_at(b, 4.0, 20.0, 6.0) == 0xf3f3f5 && colour_at(b, 4.0, right - 2.0, end - 2.0) == 0xffffff
+        assert colour_at(b, 4.0, right + 6.0, end - 2.0) == 0xe8e8ea && i.has(right - 2.0, end - 2.0) && !i.has(right + 2.0, end - 2.0) && !i.has(10.0, 40.0)
+        // In the dark the paper is dark too.
+        let dark = paint.render(draw_table(t, 600.0, 300.0, 0.0, 0.0, true, mut book), page.Doc {}, mut faces, 4.0, 0, .None)?
+        assert colour_at(dark, 4.0, 5.0, 40.0) == 0x1c1c20 && colour_at(dark, 4.0, right - 2.0, end - 2.0) == 0x232328
     }
 }
 
 test "every grid line is one pixel thick at 125%" {
     provide { layout.FontFiles.None } {
-        let t = open_table(sheet.open(std.bytes.of_str("a\n"), "csv")?, 0)?
         let book = layout.Book.new(font.Library.new())
-        let p = draw_table(t, 300.0, 200.0, 0.0, 0.0, false, mut book)
+        let t = plain_table("a,b\n1,\n2,\n3,\n4,\n5,\n6,\n7,\n8,\n9,x\n", mut book)?
+        let p = draw_table(t, 300.0, 250.0, 0.0, 0.0, false, mut book)
         let faces = paint.Faces.new()
         let b = paint.render(p, page.Doc {}, mut faces, 5.0 / 3.0, 0, .None)?
         // Down a column's middle, past the headings.
-        let x: u64 = 300
+        let x = ((18.0 + t.head_w + t.xs[1] + 20.0) * 5.0 / 3.0).to_u64()
         let lines: u64 = 0
         let run: u64 = 0
-        for y in 40..b.h.to_u64() {
+        for y in 68..((4.5 + HEAD_H + t.ys[8]) * 5.0 / 3.0).to_u64() + 2 {
             if b.rgba[(y * b.w.to_u64() + x) * 4] < 250 {
                 run += 1
                 assert run == 1
@@ -50,43 +81,99 @@ test "every grid line is one pixel thick at 125%" {
                 run = 0
             }
         }
-        assert lines > 8
+        assert lines >= 6
+    }
+}
+
+test "the cell under the mouse is found on the paper, and beside it none" {
+    provide { layout.FontFiles.None } {
+        let book = layout.Book.new(font.Library.new())
+        let t = plain_table("Name,Paid\nAda,1\nBob,2\nCleo,3\nDan,4\n", mut book)?
+        let i = window_on(t)
+        let (x, y) = (18.0 + t.head_w + t.xs[1] + 3.0, 4.5 + HEAD_H + t.ys[2] + 3.0)
+        assert cell_under(i, x, y) == (2, 1) && i.on_cells(x, y) && !i.on_cells(20.0, y) && i.has(20.0, y)
+        // Scrolled, the letters and the headings are at the window's top.
+        i.y = 4.5 + t.ys[2]
+        assert cell_under(i, x, HEAD_H + 3.0) == (0, 1) && cell_under(i, x, 2.0 * HEAD_H + 3.0) == (3, 1)
+        bring(mut i, 1, 0, 400.0, 200.0)
+        assert i.y == 4.5
+        assert edge_under(i, 18.0 + t.head_w + t.xs[1] - 1.0, 5.0) == .Some(0)
+        let was = i.xs[2] - i.xs[1]
+        widen(mut i, 0, 100.0)
+        assert i.xs[1] == 100.0 && i.xs[2] - i.xs[1] == was
     }
 }
 
 test "a cell in Arabic starts at its right side" {
     provide { layout.FontFiles.None } {
-        let t = open_table(sheet.open(std.bytes.of_str("محمد,Ada\n"), "csv")?, 0)?
         let book = layout.Book.new(font.Library.new())
+        let t = plain_table("محمد,Ada\n", mut book)?
+        let left = 18.0 + t.head_w + t.xs[1]
         let p = draw_table(t, 400.0, 150.0, 0.0, 0.0, false, mut book)
         for s in p.spans {
-            if s.text == "محمد" { assert (s.x + s.w - (HEAD_W + t.xs[1] - PAD)).abs() < 1.0 }
-            if s.text == "Ada" { assert (s.x - (HEAD_W + t.xs[1] + PAD)).abs() < 1.0 }
+            if s.text == "محمد" { assert (s.x + s.w - (left - PAD)).abs() < 1.0 }
+            if s.text == "Ada" { assert (s.x - (left + PAD)).abs() < 1.0 }
         }
     }
 }
 
-test "a column without a width of its own is as wide as its dates and numbers" {
-    let rows = "<row r=\"1\"><c r=\"A1\"><v>123456789012.25</v></c><c r=\"B1\"><v>123456789012.25</v></c><c r=\"C1\"><v>5</v></c><c r=\"D1\" t=\"str\"><v>a text that is longer than its column</v></c></row>"
-    let z = zip.Archive.new()
-    let ns = "xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\""
-    add_part(mut z, "_rels/.rels", "<Relationships $ns><Relationship Id=\"r1\" Type=\"x/officeDocument\" Target=\"/xl/workbook.xml\"/></Relationships>")?
-    add_part(mut z, "xl/workbook.xml", "<workbook><sheets><sheet name=\"One\" r:id=\"r1\"/></sheets></workbook>")?
-    add_part(mut z, "xl/_rels/workbook.xml.rels", "<Relationships $ns><Relationship Id=\"r1\" Type=\"x/worksheet\" Target=\"a.xml\"/></Relationships>")?
-    add_part(mut z, "xl/a.xml", "<worksheet><cols><col min=\"2\" max=\"2\" width=\"5\" customWidth=\"1\"/></cols><sheetData>$rows</sheetData></worksheet>")?
+test "long text wraps in a column of a fair width, and its row is as high as that needs" {
+    let long = "a note that goes on and on, "
+    for _ in 0..3u64 { long.push(long.clone()) }
     provide { layout.FontFiles.None } {
-        let t = open_table(sheet.open(zip.Archive.to_bytes(z), "xlsx")?, 0)?
-        let was = t.xs.clone()
         let book = layout.Book.new(font.Library.new())
-        t.fit_numbers(mut book)
-        let grown = t.xs[1] - was[1]
-        assert was[1] == 48.0 && grown > 10.0
-        for i in 1..t.xs.len() { assert (t.xs[i] - was[i] - grown).abs() < 0.001 }
-        let p = draw_table(t, 600.0, 150.0, 0.0, 0.0, false, mut book)
-        let seen = ""
-        for s in p.spans { seen.push(s.text) }
-        // Only the column whose width is the file's shows that its number doesn't fit.
-        assert seen.contains("123456789012.25") || seen.contains("1.23457E+11")
-        assert seen.contains("##########")
+        let t = plain_table("Name,Note,Paid\nAda,\"$long\",123456789012.25\nBob,short,2\n", mut book)?
+        assert t.xs[2] - t.xs[1] == 240.0 && t.xs[3] - t.xs[2] > 80.0
+        assert t.ys[2] - t.ys[1] > 4.0 * HEAD_H && t.ys[3] - t.ys[2] < 1.1 * HEAD_H
+        // Made wider, it takes fewer lines.
+        let was = t.ys[2]
+        for i in 2..4u64 { t.xs[i] += 240.0 }
+        t.set_rows(mut book)
+        assert t.ys[2] < was
+        // A number is never shown in part without a sign of that.
+        let i = window_on(t)
+        widen(mut i, 2, 30.0)
+        t.xs = i.xs.clone()
+        assert words_on(draw_table(t, 900.0, 300.0, 0.0, 0.0, false, mut book)).contains("…|")
+    }
+}
+
+test "headings stay in view though a title above them scrolls away" {
+    let csv = "The team in June\n\nName,Paid\n"
+    for r in 0..60u64 { csv.push("person $r,$r\n") }
+    provide { layout.FontFiles.None } {
+        let book = layout.Book.new(font.Library.new())
+        let t = plain_table(csv, mut book)?
+        assert t.heads == .Some(2) && t.pin == Rows { from: 2, to: 3 }
+        assert words_on(draw_table(t, 400.0, 150.0, 0.0, 0.0, false, mut book)).contains("|The team in June|")
+        let seen = words_on(draw_table(t, 400.0, 150.0, 0.0, 400.0, false, mut book))
+        assert !seen.contains("|The team in June|") && seen.contains("|Paid|") && seen.contains("|3|")
+        assert t.xs[1] < 100.0
+        // Printed, they're on each page.
+        let pages = paper_pages(t, mut book)
+        assert pages.len() == 3 && words_on(pages[0]).contains("|The team in June|")
+        for p in pages { assert words_on(p).contains("|Paid|") }
+        assert words_on(pages[2]).contains("|person 59|") && !words_on(pages[2]).contains("|person 20|")
+    }
+}
+
+test "the picture on a card is the sheet's top left, and no wider than it's used" {
+    let wide = ""
+    for r in 0..100u64 { for c in 0..30u64 { wide.push("cell $r $c,") }; wide.push("\n") }
+    provide { layout.FontFiles.None } {
+        let book = layout.Book.new(font.Library.new())
+        let a = table_card(plain_table("Name,Paid\nAda,1\n", mut book)?, mut book)
+        assert a.w < 200.0 && a.h < 60.0 && words_on(a).contains("|Ada|")
+        let b = table_card(plain_table(wide, mut book)?, mut book)
+        assert b.w == 465.0 && (b.h / b.w * CARD_SHEET_W - CARD_SHEET_H).abs() < 0.01 && !words_on(b).contains("|cell 50 1|")
+    }
+}
+
+test "an empty sheet says so" {
+    provide { layout.FontFiles.None } {
+        let book = layout.Book.new(font.Library.new())
+        let t = plain_table("", mut book)?
+        assert words_on(draw_table(t, 400.0, 150.0, 0.0, 0.0, false, mut book)).contains("This sheet is empty.") && !window_on(t).has(40.0, 20.0)
+        assert paper_pages(t, mut book).len() <= 1
     }
 }

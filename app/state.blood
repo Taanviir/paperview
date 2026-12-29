@@ -384,7 +384,7 @@ pub fn info_w(s: State) -> f32 { snap(s, 280.0) }
 pub fn info_room(s: State) -> f32 { if info_shown(s) && !in_cinema(s) && pane_w(s) - info_w(s) >= 300.0 { info_w(s) } else { 0.0 } }
 pub fn bar_h(s: State) -> f32 { if s.aside { 0.0 } else { snap(s, 43.0) } }
 pub fn find_h(s: State) -> f32 { snap(s, 40.0) }
-pub fn tabs_h(s: State) -> f32 { snap(s, 32.0) }
+pub fn tabs_h(s: State) -> f32 { snap(s, 38.0) }
 pub fn player_h(s: State) -> f32 { snap(s, DOCK_ROOM + 8.0) }
 
 /// The size page `i` is shown at: its picture's own, to the pixel, once that's drawn for this zoom.
@@ -1186,7 +1186,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Copy if s.what == .Picture => s.todo.push(.CopyImage { path: s.path.clone() })
         .Copy => { if s.selected.is_some() || s.table.is_some() { s.todo.push(.Copy) } }
         .SelectAll => {
-            if std.mem.take(mut s.table) is .Some(t) { t.sel = .Some((0, 0, t.ys.len() - 2, t.xs.len() - 2)); s.table = .Some(move t); return }
+            if std.mem.take(mut s.table) is .Some(t) { t.sel = .Some((t.first_row, t.first_col, t.ys.len() - 2, t.xs.len() - 2)); s.table = .Some(move t); return }
             let n = s.doc.pages.len()
             if n > 0 { s.selected = .Some(Range { from: Spot { page: 0, span: 0, at: 0 }, to: Spot { page: n, span: 0, at: 0 } }) }
         }
@@ -1388,7 +1388,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let unit = (shown_zoom(s) * 4.0 / 3.0).to_f64()
             if std.mem.take(mut s.table) is .Some(t) { {
                 let (px, py) = (x.to_f64() / unit, y.to_f64() / unit)
-                if clicks == 2 && px > HEAD_W && py > HEAD_H { s.todo.push(.Cells { ask: .First }) }
+                if clicks == 2 && t.on_cells(px, py) { s.todo.push(.Cells { ask: .First }) }
+                if clicks > 0 && !t.has(px, py) { s.table = .Some(move t); return }
                 if clicks > 0 { t.row = .None; t.said_for = .None }
                 table_point(mut t, px, py, clicks, more)
                 s.table = .Some(move t)
@@ -1520,7 +1521,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 let unit = (shown_zoom(s) * 4.0 / 3.0).to_f64()
                 let px = (x - side_room(s)).to_f64() / unit
                 let py = (y - (s.win_h - viewer_h(s))).to_f64() / unit
-                if px < HEAD_W || py < HEAD_H { return }
+                if !(match s.table { .Some(t) => t.on_cells(px, py), .None => false }) { return }
                 if std.mem.take(mut s.table) is .Some(t) {
                     let (row, col) = cell_under(t, px, py)
                     let inside = match t.sel { .Some(b) => row >= b.0 && row <= b.2 && col >= b.1 && col <= b.3, .None => false }
@@ -2044,16 +2045,7 @@ pub fn show(mut s: State, r: Range) {
         t.sel = .Some((row, col, row, col))
         t.row = .None
         let unit = (shown_zoom(s) * 4.0 / 3.0).to_f64()
-        let w = viewer_w(s).to_f64() / unit - HEAD_W
-        let h = table_h(s).to_f64() / unit - HEAD_H
-        if row >= t.frozen_rows {
-            if t.ys[row] - t.y < t.ys[t.frozen_rows] { t.y = t.ys[row] - t.ys[t.frozen_rows] }
-            if t.ys[row + 1] - t.y > h - 20.0 { t.y = t.ys[row + 1] - h / 2.0 }
-        }
-        if col >= t.frozen_cols {
-            if t.xs[col] - t.x < t.xs[t.frozen_cols] { t.x = t.xs[col] - t.xs[t.frozen_cols] }
-            if t.xs[col + 1] - t.x > w - 10.0 { t.x = t.xs[col + 1] - w / 2.0 }
-        }
+        bring(mut t, row, col, viewer_w(s).to_f64() / unit, table_h(s).to_f64() / unit)
         s.table = .Some(move t)
         slide(mut s, 0.0, 0.0)
         return
@@ -2072,6 +2064,7 @@ pub fn show(mut s: State, r: Range) {
 /// Selects cells, columns or rows, or changes a column's width by its edge.
 pub fn table_point(mut t: TableInfo, x: f64, y: f64, clicks: u32, more: bool) {
     let (row, col) = cell_under(t, x, y)
+    let at = t.parts()
     let last_row = t.ys.len() - 2
     let last_col = t.xs.len() - 2
     if clicks > 0 {
@@ -2080,21 +2073,17 @@ pub fn table_point(mut t: TableInfo, x: f64, y: f64, clicks: u32, more: bool) {
             return
         }
         if more && t.sel is .Some(s) { t.grip = .Cells { row: s.0, col: s.1 } }
-        else if x < HEAD_W && y < HEAD_H { t.sel = .Some((0, 0, last_row, last_col)); return }
-        else if y < HEAD_H { t.grip = .Cols { col: col } }
-        else if x < HEAD_W { t.grip = .Rows { row: row } }
+        else if x < at.cells_x && y < at.cells_y { t.sel = .Some((t.first_row, t.first_col, last_row, last_col)); return }
+        else if y < at.cells_y { t.grip = .Cols { col: col } }
+        else if x < at.cells_x { t.grip = .Rows { row: row } }
         else { t.grip = .Cells { row: row, col: col } }
     }
     match t.grip {
         .None => {}
-        .Edge { col: c } => {
-            let fx = HEAD_W + t.xs[t.frozen_cols]
-            let from = HEAD_W + t.xs[c] - (if c >= t.frozen_cols && x > fx - 4.0 { t.x } else { 0.0 })
-            widen(mut t, c, x - from)
-        }
+        .Edge { col: c } => { let w = into_column(t, c, x); widen(mut t, c, w) }
         .Cells { row: r, col: c } => t.sel = .Some((std.num.min(r, row), std.num.min(c, col), std.num.max(r, row), std.num.max(c, col)))
-        .Cols { col: c } => t.sel = .Some((0, std.num.min(c, col), last_row, std.num.max(c, col)))
-        .Rows { row: r } => t.sel = .Some((std.num.min(r, row), 0, std.num.max(r, row), last_col))
+        .Cols { col: c } => t.sel = .Some((t.first_row, std.num.min(c, col), last_row, std.num.max(c, col)))
+        .Rows { row: r } => t.sel = .Some((std.num.min(r, row), t.first_col, std.num.max(r, row), last_col))
     }
 }
 
@@ -2103,11 +2092,12 @@ pub fn table_h(s: State) -> f32 { viewer_h(s) - tabs_h(s) }
 /// Scrolls the sheet by window units, kept to where it has cells.
 pub fn slide(mut s: State, dx: f32, dy: f32) {
     let unit = (shown_zoom(s) * 4.0 / 3.0).to_f64()
-    let w = viewer_w(s).to_f64() / unit - HEAD_W
-    let h = table_h(s).to_f64() / unit - HEAD_H
+    let w = viewer_w(s).to_f64() / unit
+    let h = table_h(s).to_f64() / unit
     if std.mem.take(mut s.table) is .Some(t) {
-        t.x = std.f64.max(std.f64.min(t.x + dx.to_f64() / unit, t.w - w), 0.0)
-        t.y = std.f64.max(std.f64.min(t.y + dy.to_f64() / unit, t.h - h), 0.0)
+        let (wide, tall) = t.size()
+        t.x = std.f64.max(std.f64.min(t.x + dx.to_f64() / unit, wide - w), 0.0)
+        t.y = std.f64.max(std.f64.min(t.y + dy.to_f64() / unit, tall - h), 0.0)
         s.table = .Some(move t)
     }
 }
