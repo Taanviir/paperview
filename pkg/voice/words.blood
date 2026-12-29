@@ -104,7 +104,10 @@ priv fn regroup(tokens: [Word], pieces: Pattern, mut trail: Trail) -> Vec<Group>
             if t.tag == "$" && (t.text == "$" || t.text == "£" || t.text == "€") {
                 currency = t.text.clone()
                 t.sound = .Some("")
-            } else if t.tag == ":" && (t.text == "-" || t.text == "–") { t.sound = .Some("—") } else if is_sign(t.tag) && !is_latin(t.text) { t.sound = .Some(sign_sound(t.tag, t.text)) } else if !currency.is_empty() {
+            } else if t.tag == ":" && (t.text == "-" || t.text == "–") { t.sound = .Some("—") } else if is_sign(t.tag) && !is_latin(t.text) {
+                t.sound = .Some(sign_sound(t.tag, t.text))
+                currency = ""
+            } else if !currency.is_empty() {
                 if t.tag != "CD" { currency = "" } else if j == last && !(i + 1 < tokens.len() && tokens[i + 1].tag == "CD") { t.currency = currency.clone() }
             } else if j > 0 && j < last && t.text == "2" && is_alpha(from_end(parts[j - 1].text, 0)) && is_alpha(char_str(points(parts[j + 1].text)[0])) { t.alias = .Some("to") }
             if t.alias is .Some(_) || t.sound is .Some(_) {
@@ -182,6 +185,9 @@ priv fn settle(mut words: Vec<Word>) {
     let count: u64 = 0
     for k in kinds { if k { count += 1 } }
     let apart = text.contains(" ") || text.contains("/") || count > 1
+    // Feet and inches, or a time: 6'2.
+    let b: [u8] = plain_quotes(text)
+    for i in 1..std.num.max(b.len(), 2) - 1 { if b[i] == 0x27 && b[i - 1] >= '0' && b[i - 1] <= '9' && b[i + 1] >= '0' && b[i + 1] <= '9' { apart = true } }
     let n = words.len()
     for i in 0..n {
         if words[i].sound is .None {
@@ -214,10 +220,19 @@ priv fn soften(mut w: Word) { w.sound = stressed(w.sound, .Some(-0.5)) }
 
 priv fn plain_quotes(s: str) -> str { s.replace("‘", "'").replace("’", "'") }
 
+/// 1'000'000, as the Swiss write it.
+priv fn in_thousands(s: str) -> bool {
+    let parts = s.split("'")
+    if parts.len() < 2 || parts[0].len() > 3 { return false }
+    for i in 0..parts.len() { if parts[i] == "" || !is_digits(parts[i]) || i > 0 && parts[i].len() != 3 { return false } }
+    true
+}
+
 /// How a word is said by the lists and rules, if they know it.
 priv fn Speller.known(s: Speller, w: Word, next: Next) -> Option<str> {
-    let text = if w.alias is .Some(a) { a.clone() } else { w.text.clone() }
-    s.lexicon.say(s.characters.join(plain_quotes(text)), w.tag, w.currency, w.head, next)
+    let text = plain_quotes(if w.alias is .Some(a) { a.clone() } else { w.text.clone() })
+    if in_thousands(text) { text = text.replace("'", ",") }
+    s.lexicon.say(s.characters.join(text), w.tag, w.currency, w.head, next)
 }
 
 priv fn Speller.unknown(mut s: Speller, text: str) -> Option<str> fails { Error } {
@@ -359,6 +374,16 @@ test "cutting words up loses nothing of them" {
         for g in regroup([Word { text: text.clone(), tag: "CD" }], pieces, mut trail) { for w in g.words { all.push(w.text) } }
         assert all == text
     }
+}
+
+test "a price ends at a comma, and thousands may be set apart with a quote mark" {
+    let pieces = Pattern.parse(PIECES)?
+    let trail = Trail {}
+    let said = [Word { text: "$$", tag: "$$" }, Word { text: "5", tag: "CD" }, Word { text: ",", tag: ",", space: true }, Word { text: "6", tag: "CD", space: true }, Word { text: "years", tag: "NNS" }]
+    let currencies: Vec<str> = []
+    for g in regroup(said, pieces, mut trail) { for w in g.words { if w.tag == "CD" { currencies.push(w.currency.clone()) } } }
+    assert currencies == ["$$", ""]
+    assert in_thousands("1'000'000") && !in_thousands("6'2") && !in_thousands("1000") && !in_thousands("'000") && !in_thousands("1'0000")
 }
 
 test "more sounds than the voice takes are said in parts" {
