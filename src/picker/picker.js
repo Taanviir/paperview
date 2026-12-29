@@ -11,18 +11,24 @@ if (window.api.linux) {
 
 const panel = { mode: 'open', twins: [], distro: null, places: null, folders: Promise.resolve([]), lists: new Map(), start: null, choices: [], pick: 0, updated: null };
 // Whether it's a file that's asked for, and folders are only the way to it.
-const takesFile = () => ['compare', 'pages', 'beside'].includes(panel.mode);
+const takesFile = () => ['compare', 'pages', 'beside', 'save'].includes(panel.mode);
+const saves = () => panel.mode === 'save';
 
-window.api.onShow(async (start, mode, twins, count, typed) => {
-  Object.assign(panel, { mode, twins });
+window.api.onShow(async (start, mode, twins, count, typed, verb) => {
+  Object.assign(panel, { mode, twins, verb });
   panel.lists.clear();
   panel.places = window.api.places();
   panel.folders = window.api.folders();
-  document.body.classList.toggle('compare', takesFile());
-  document.body.classList.toggle('move', mode === 'move');
-  panel.hint = { compare: 'Pick a file to compare with', beside: 'Pick a file to show beside this one', pages: 'Pick a PDF to add the pages of', move: `Move ${count === 1 ? 'it' : count + ' items'} to: type a folder's name or a path` }[mode] || 'Type a folder\'s name or a path';
+  document.body.classList.toggle('compare', takesFile() && !saves());
+  document.body.classList.toggle('move', mode === 'move' || saves());
+  panel.hint = { compare: 'Pick a file to compare with', beside: 'Pick a file to show beside this one', pages: 'Pick a PDF to add the pages of', save: 'Type a name, or a folder\'s name', move: `Move ${count === 1 ? 'it' : count + ' items'} to: type a folder's name or a path` }[mode] || 'Type a folder\'s name or a path';
   $('path').placeholder = panel.hint;
   if (!$('picker').open) $('picker').showModal();
+  if (saves()) {
+    const [dir, name] = split(start);
+    panel.name = name;
+    return goTo(dir);
+  }
   if (typed) return setPath(typed);
   if (twins.length) return setPath('');
   goTo(start || localStorage.getItem('last') || (await panel.places).home);
@@ -43,13 +49,35 @@ function goTo(dir) {
 }
 
 function setPath(text) {
-  $('path').value = text;
+  const named = saves() && /[\\/]$/.test(text) ? text + panel.name : text;
+  $('path').value = named;
   $('path').focus();
-  $('path').setSelectionRange(text.length, text.length);
+  $('path').setSelectionRange(text.length, named === text ? text.length : named.length - extOf(panel.name).length);
+  if (named !== text) $('path').scrollLeft = $('path').scrollWidth;  // the whole name, after a long path
   update();
 }
 
 const update = () => (panel.updated = list());
+
+// ---------- saving a copy ----------
+
+const extOf = (name) => /[^.]\.[^.]+$/.exec(name)?.[0].slice(1) || '';
+const withExt = (name) => { const ext = extOf(panel.name); return name.toLowerCase().endsWith(ext.toLowerCase()) ? name : name + ext; };
+// The file it would be, and with a name that's taken, one that's free first.
+function saveRows(path, name, { files, dirs }) {
+  const taken = new Set([...files, ...dirs].map((n) => n.toLowerCase()));
+  const row = (n, verb, sure) => ({ save: path + n, sure, label: `${verb} ${n}`, icon: FileTypes.iconOf(n), here: true, where: `in ${nameOf(path)}` });
+  if (!taken.has(name.toLowerCase())) return [row(name, panel.verb)];
+  const ext = extOf(name), bare = name.slice(0, name.length - ext.length);
+  let n = 2;
+  while (taken.has(`${bare} (${n})${ext}`.toLowerCase())) n++;
+  return [row(`${bare} (${n})${ext}`, panel.verb), ...(files.some((f) => f.toLowerCase() === name.toLowerCase()) ? [row(name, 'Replace', true)] : [])];
+}
+// A name typed goes along to another folder, unless it was the start of that one's.
+function keepName(to = '') {
+  const part = split($('path').value)[1].trim();
+  if (saves() && part && !to.toLowerCase().startsWith(part.toLowerCase())) panel.name = withExt(part);
+}
 
 async function list() {
   const typed = $('path').value;
@@ -77,6 +105,16 @@ async function list() {
   // Moving something, the pinned folders come first until something is typed.
   const pinned = panel.mode === 'move' && typed === panel.start ? pins(await panel.places).filter((c) => asFolder(c.goTo) !== path) : [];
   if (stale()) return;
+  panel.dir = path;
+  if (saves()) {
+    const name = withExt(part || panel.name);
+    if (found === null) return show([{ save: path + name, sure: true, label: `${panel.verb} ${name}`, icon: 'newFolder', here: true, where: `in a new folder, ${nameOf(dir)}` }]);
+    if (found.dirs) {
+      const up = parent(dir), starts = found.dirs.filter((n) => n.toLowerCase().startsWith(part.toLowerCase()));
+      const dirs = part && starts.length ? starts : found.dirs.filter((n) => !n.startsWith('.'));
+      return show([...saveRows(path, name, found), ...(up ? [{ into: up, label: '..', icon: 'folder' }] : []), ...dirs.sort(byName).map((n) => ({ into: asFolder(dir + n), label: n, icon: 'folder' }))]);
+    }
+  }
   if (!found?.dirs) return show([], found ? `${dir} could not be read` : `There is no folder ${dir}`);
 
   const start = part.toLowerCase();
@@ -115,7 +153,10 @@ async function showPlaces(query, stale) {
   const found = q ? await findFolders(q, [...p.pinned, ...p.recent]) : [];
   if (stale()) return;
   const has = new Set(found.map((c) => c.goTo));
-  show([...found, ...places.filter((c) => !has.has(c.goTo))], 'No folder found. Type more of its name, or a path such as ' + (window.api.linux ? '/home.' : 'C:\\ or /home.'));
+  // Only a name: also for the folder it was about to go to.
+  const here = saves() && q && panel.dir && (await panel.lists.get(panel.dir));
+  if (stale()) return;
+  show([...found, ...places.filter((c) => !has.has(c.goTo)), ...(here?.dirs ? saveRows(panel.dir, withExt(query), here) : [])], 'No folder found. Type more of its name, or a path such as ' + (window.api.linux ? '/home.' : 'C:\\ or /home.'));
 }
 
 // Folders anywhere with these letters in their path, best first. One pinned or opened before beats
@@ -182,6 +223,12 @@ function mark() {
 // Tab, or a click on a folder: show what's in it.
 async function enter(i = panel.pick) {
   const c = panel.choices[i];
+  if (c?.save) {
+    // Tab, with the start of a folder's name typed.
+    const part = split($('path').value)[1].toLowerCase(), folder = part ? panel.choices.findIndex((f) => f.into && f.label.toLowerCase().startsWith(part)) : -1;
+    return folder < 0 ? undefined : enter(folder);
+  }
+  if (c) keepName(c.label);
   if (c?.distro) {
     const typed = $('path').value;
     panel.distro = c.distro;
@@ -198,6 +245,11 @@ async function enter(i = panel.pick) {
 async function choose(i = panel.pick) {
   const c = panel.choices[i];
   if (!c) return;
+  if (c.save) {
+    const wrong = await window.api.save(c.save, Boolean(c.sure));
+    panel.lists.clear();
+    return wrong ? show([], wrong) : undefined;
+  }
   if (!c.open) return enter(i);
   const wrong = await window.api.pick(c.open);
   if (wrong) return show([], wrong);
@@ -218,9 +270,9 @@ $('path').addEventListener('keydown', async (e) => {
   e.preventDefault();
   mark();
 });
-$('where').onclick = () => setPath('');
+$('where').onclick = () => { keepName(); setPath(''); };
 $('browse-files').onclick = () => window.api.browse(false);
-$('browse-folders').onclick = () => window.api.browse(true);
+$('browse-folders').onclick = async () => { const dir = await window.api.browse(true); if (dir) { keepName(); goTo(dir); } };
 $('picker').addEventListener('click', (e) => e.target === $('picker') && window.api.close());
 $('picker').addEventListener('cancel', (e) => { e.preventDefault(); window.api.close(); });
 for (const type of ['dragover', 'drop']) document.addEventListener(type, (e) => e.preventDefault());

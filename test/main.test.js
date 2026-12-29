@@ -19,6 +19,8 @@ process.exitCode = 1;
     process.argv = ['electron', '.', at('a.txt')];
     const electron = require('electron'), ran = [];
     electron.shell = { openPath: async (p) => { ran.push(p); return ''; } };
+    const picker = require('../src/picker/main.js');
+    picker.askSave = () => electron.dialog.showSaveDialog();
     require('../src/main.js');
     await wait(20);
 

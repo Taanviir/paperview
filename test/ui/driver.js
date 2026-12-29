@@ -40,8 +40,10 @@ app.whenReady().then(() => {
 const errors = [];   // anything any page logged as an error during the test
 const asked = [];    // questions Windows would have shown
 let agree = false;   // whether the next one is agreed to, once
-let saveTo = null;   // where the next Save dialog saves
-dialog.showSaveDialog = async (_w, o) => { const filePath = saveTo; saveTo = null; if (!filePath) asked.push('where to save ' + o.defaultPath); return { canceled: !filePath, filePath }; };
+let saveTo = null;   // where the next copy is saved, or 'panel' to pick it there
+let meanwhile = null;  // what happens while it's asked
+const picker = require(path.join(config.app, 'src', 'picker', 'main.js')), { askSave } = picker;
+picker.askSave = async (o) => { const filePath = saveTo; saveTo = null; if (filePath === 'panel') return askSave(o); await meanwhile?.(); meanwhile = null; if (!filePath) asked.push('where to save ' + o.defaultPath); return { canceled: !filePath, filePath }; };
 dialog.showMessageBox = async (_w, o) => { if (agree) { agree = false; return { response: 0 }; } asked.push(o.message); return { response: o.cancelId ?? 0 }; };
 dialog.showMessageBoxSync = (_w, o) => { asked.push(o.message); return o.cancelId ?? 0; };
 
@@ -167,13 +169,14 @@ app.once('browser-window-created', (_e, win) => {
         main, pageAt, wait, app: config.app, docs: config.docs, repo: config.repo, userData: config.userData,
         asked, answerQuestions, agreeOnce: () => { if (agree) throw new Error('the last yes was not used'); agree = true; },
         forgive: () => errors.splice(0),  // what a test broke on purpose
-        saveAs: (name) => (saveTo = path.join(config.docs, name)),
+        saveInPanel: () => (saveTo = 'panel'),
+        saveAs: (name, during = null) => { meanwhile = during; return (saveTo = path.join(config.docs, name)); },
       });
       for (const [name, run] of Object.entries(cases)) {
         if (config.only && !name.includes(config.only)) continue;
         errors.length = asked.length = 0;
         agree = false;
-        saveTo = null;
+        saveTo = meanwhile = null;
         let running;
         await main.js('questions.length = 0; answer = true');
         try {

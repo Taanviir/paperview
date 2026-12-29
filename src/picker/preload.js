@@ -10,7 +10,8 @@ contextBridge.exposeInMainWorld('api', {
   onFoldersChanged: (fn) => ipcRenderer.on('picker-folders-changed', () => fn()),
   list: call('picker-list'),
   pick: call('picker-pick'),
+  save: call('picker-save'),
   browse: call('picker-browse'),
   close: call('picker-close'),
-  onShow: (fn) => ipcRenderer.on('picker-show', (_e, start, mode, twins, count, typed) => fn(start, mode, twins, count, typed)),
+  onShow: (fn) => ipcRenderer.on('picker-show', (_e, ...shown) => fn(...shown)),
 });

@@ -15,7 +15,7 @@ function start() {
   delete require.cache[require.resolve('../src/editor/main.js')];
   const editor = require('../src/editor/main.js');
   electron.app.userData = at('settings');
-  editor.setupEditor({ reaches: async () => true, dropped() {} });
+  editor.setupEditor({ reaches: async () => true, dropped() {}, askSave: () => electron.dialog.showSaveDialog() });
   const open = () => { const win = new Window(); editor.attachEditor(win); return win; };
   return { open, win: open() };
 }

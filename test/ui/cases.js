@@ -3,7 +3,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 
-module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answerQuestions, agreeOnce, forgive, saveAs }) => {
+module.exports = ({ saveInPanel, main, pageAt, wait, app, docs, repo, userData, asked, answerQuestions, agreeOnce, forgive, saveAs }) => {
   const row = (name) => `document.querySelector('#doc-list li[title$=${JSON.stringify('\\\\' + name)}]')`;
   const showing = (name) => main.until(`document.title.startsWith(${JSON.stringify(name + ' ')}) && document.getElementById('folder-view').hidden`, `${name} to open`);
   const says = (text) => main.until(`document.getElementById('doc').innerText.includes(${JSON.stringify(text)})`, `"${text}" on the page`);
@@ -2015,13 +2015,9 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
     },
 
     'a copy is of the file it was asked for, as it was then': async () => {
-      const { dialog } = require('electron'), ask = dialog.showSaveDialog, target = path.join(docs, 'exported.pdf');
       await open('report.docx');
-      dialog.showSaveDialog = async () => {
-        await main.js(`openPath(${JSON.stringify(path.join(docs, 'paper.pdf'))})`);
-        return { canceled: false, filePath: target };
-      };
-      try { await main.js('exportPdf()'); } finally { dialog.showSaveDialog = ask; }
+      const target = saveAs('exported.pdf', () => main.js(`openPath(${JSON.stringify(path.join(docs, 'paper.pdf'))})`));
+      await main.js('exportPdf()');
       await main.until("document.getElementById('toast').textContent.includes('Another file was opened')", 'word that nothing was saved');
       assert(!fs.existsSync(target));
 
@@ -2321,6 +2317,95 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       }
     },
 
+    'where a copy is saved is picked in the Open panel': async () => {
+      const at = (...names) => path.join(docs, 'saves', ...names);
+      fs.rmSync(at(), { recursive: true, force: true });
+      fs.mkdirSync(at('letters'), { recursive: true });
+      fs.copyFileSync(path.join(docs, 'paper.pdf'), at('paper.pdf'));
+      const picker = await pageAt(/picker\/index\.html/);
+      const row = (n, text) => picker.until(`document.visibilityState === 'visible' && document.querySelectorAll('#list .label')[${n}]?.textContent === ${JSON.stringify(text)}`, `${text} in row ${n + 1}`);
+      const ask = () => { saveInPanel(); return main.js(`window.asked = window.api.saveDialog(${JSON.stringify(at('paper (signed).pdf'))}, 'pdf').then((p) => (window.answered = p)); window.answered = undefined; void 0`); };
+      const answer = () => main.until('answered !== undefined && { p: answered }', 'the answer');
+      try {
+        // Enter saves beside the file, under the name it proposes.
+        await ask();
+        await row(0, 'Save as paper (signed).pdf');
+        assert.equal(await picker.js("getSelection().toString() || $('path').value.slice($('path').selectionStart, $('path').selectionEnd)"), 'paper (signed)');
+        assert(await picker.js("$('path').scrollLeft + $('path').clientWidth >= $('path').scrollWidth - 2"), 'the end of a long path shows');
+        await picker.key('Enter');
+        assert.equal((await answer()).p, at('paper (signed).pdf'));
+
+        // A name of one's own goes along to another folder.
+        await ask();
+        await row(0, 'Save as paper (signed).pdf');
+        await picker.type('mine');
+        await row(0, 'Save as mine.pdf');
+        await picker.click("[...document.querySelectorAll('#list li')].find((li) => li.textContent === 'letters')");
+        await picker.until(`$('path').value === ${JSON.stringify(at('letters', 'mine.pdf'))}`, 'the name, in that folder');
+        await row(0, 'Save as mine.pdf');
+        await picker.key('Enter');
+        assert.equal((await answer()).p, at('letters', 'mine.pdf'));
+
+        // A name that's taken: another first, and to replace it only if that's picked.
+        fs.writeFileSync(at('paper (signed).pdf'), 'x');
+        await ask();
+        await row(0, 'Save as paper (signed) (2).pdf');
+        await row(1, 'Replace paper (signed).pdf');
+        assert.equal(await picker.js(`window.api.save(${JSON.stringify(at('paper (signed).pdf'))}, false)`), 'A file has that name by now.');
+        assert.match(await picker.js(`window.api.save(${JSON.stringify(at('a:b.pdf'))}, false)`), /^A name can't have/);
+        await picker.key('ArrowDown');
+        await picker.key('Enter');
+        assert.equal((await answer()).p, at('paper (signed).pdf'));
+
+        // A folder that isn't there yet is made.
+        await ask();
+        await row(0, 'Save as paper (signed) (2).pdf');
+        await picker.js(`setPath(${JSON.stringify(at('new') + '\\')})`);
+        await picker.until("document.querySelector('#list .where')?.textContent === 'in a new folder, new'");
+        await picker.key('Enter');
+        assert.equal((await answer()).p, at('new', 'paper (signed).pdf'));
+        assert(fs.statSync(at('new')).isDirectory());
+
+        await ask();
+        await row(0, 'Save as paper (signed) (2).pdf');
+        await picker.key('Escape');
+        assert.equal((await answer()).p, null);
+      } finally {
+        fs.rmSync(at(), { recursive: true, force: true });
+      }
+    },
+
+    'selected text in a PDF has one colour, also where its pieces overlap': async () => {
+      await open('paper.pdf');
+      try {
+        const { x, y } = await main.until(`(() => {
+          const layer = pages()[0].querySelector('.textLayer');
+          if (!layer?.querySelector('span')) return false;
+          for (const left of [60, 100]) {
+            const piece = Object.assign(document.createElement('span'), { className: 'piece', textContent: 'mmmmmmmm' });
+            piece.style.cssText = \`left: \${left}px; top: 20px; font: 20px/1 monospace; transform: none\`;
+            layer.append(piece);
+          }
+          const r = new Range(), [a, b] = layer.querySelectorAll('.piece');
+          r.setStart(a, 0);
+          r.setEnd(b, 1);
+          getSelection().removeAllRanges();
+          getSelection().addRange(r);
+          const box = layer.getBoundingClientRect();
+          return { x: box.left, y: box.top + 28 };
+        })()`, 'its text');
+        await wait(200);
+        const { webContents } = require('electron').BrowserWindow.getAllWindows()[0];
+        const colorAt = async (left) => (await webContents.capturePage({ x: Math.round(x + left), y: Math.round(y), width: 4, height: 4 })).toBitmap().subarray(0, 4);
+        const [none, one, both] = [await colorAt(30), await colorAt(75), await colorAt(115)];
+        const apart = (a, b) => Math.max(...[...a].map((v, i) => Math.abs(v - b[i])));
+        assert(apart(one, none) > 20, 'it shows');
+        assert(apart(both, one) < 3, `${both.join()} over ${one.join()}`);
+      } finally {
+        await main.js("getSelection().empty(); document.querySelectorAll('.piece').forEach((s) => s.remove()); $('hl-pop').hidden = true");
+      }
+    },
+
     'zoomed in, a PDF is sharp where it is looked at': async () => {
       await open('paper.pdf');
       const covers = `(() => {
@@ -2427,6 +2512,19 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
       await main.until("document.getElementById('toast').textContent === 'That picture can\\'t be read.'", 'a damaged picture to be told');
       await load('await new Promise((r) => c.toBlob(r))');
       await main.until('trimmedPad()?.w > 40', 'the picture on the pad');
+      // A saved one stays in its frame, also a tall one.
+      const kept = await main.js(`(async () => {
+        const c = Object.assign(document.createElement('canvas'), { width: 400, height: 300 });
+        c.getContext('2d').fillRect(0, 0, 400, 300);
+        await window.api.addSignature(c.toDataURL('image/png'));
+        await fillSaved();
+        const img = document.querySelector('.saved-sig img');
+        await img.decode();
+        const [a, b] = [img, img.parentElement].map((e) => e.getBoundingClientRect());
+        for (const { id } of await window.api.listSignatures()) await window.api.removeSignature(id);
+        return { inside: a.top >= b.top + 6 && a.bottom <= b.bottom - 6, shape: a.width / a.height };
+      })()`);
+      assert(kept.inside && Math.abs(kept.shape - 4 / 3) < 0.05, JSON.stringify(kept));
       await main.key('Escape');
       await main.key('Ctrl+o');
       await main.until("$('quick-dialog').open && $('quick-list').lastElementChild.textContent.startsWith('Look everywhere')", 'the search');
