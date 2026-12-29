@@ -173,24 +173,85 @@ pub fn small(s: str) -> str {
     out
 }
 
-/// Adds the places `f.query` is on page `i`, in any case, also where it runs over a line's end.
+/// What's looked for, as `Want.all` compares it.
+pub struct Want {
+    priv text: str
+    /// Only signs were typed, so those are looked for.
+    priv signs: bool
+}
+
+pub fn wanted(query: str) -> Want {
+    let at: Vec<u32> = []
+    let plain = alike(query, false, mut at)
+    if plain != "" || query == "" { Want { text: plain, signs: false } } else { Want { text: alike(query, true, mut at), signs: true } }
+}
+
+/// Vowel signs, and the line that stretches a word. People often leave them out.
+priv fn is_sign(c: u32) -> bool { (c >= 0x64b && c <= 0x65f) || c == 0x670 || c == 0x640 }
+
+/// `s` in small letters, with those people write either way made the same. `at` gets where each byte
+/// of it came from, or nothing when that's the same place.
+priv fn alike(s: str, signs: bool, mut at: Vec<u32>) -> str {
+    if std.text.is_ascii(s) { return s.lower() }
+    let out = ""
+    let i: u32 = 0
+    for c in s.chars() {
+        let here = i
+        i += if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+        if !signs && is_sign(c) { continue }
+        let same: u32 = match c {
+            'أ' | 'إ' | 'آ' | 'ٱ' => 'ا'
+            'ى' | 'ی' => 'ي'
+            'ک' => 'ك'
+            'ة' => 'ه'
+            0x3000 => ' '
+            _ => if c >= 0x660 && c < 0x66a { c - 0x660 + '0' } else if c >= 0x6f0 && c < 0x6fa { c - 0x6f0 + '0' } else if c > 0xff00 && c < 0xff5f { std.text.lower_char(std.text.Char(c - 0xfee0)) } else { std.text.lower_char(c) }
+        }
+        let was = out.len()
+        out.push_scalar(same)
+        for _ in was..out.len() { at.push(here) }
+    }
+    at.push(i)
+    out
+}
+
+/// The places in `s` that say it, from byte `from` on: where each starts and ends.
+pub fn Want.all(w: Want, s: str, from: u64 = 0, most: u64 = MAX_HITS) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    if w.text == "" { return out }
+    let back: Vec<u32> = []
+    let text = alike(s[from..s.len()], w.signs, mut back)
+    let at: u64 = 0
+    while out.len() < most {
+        let hit: Option<u64> = try text.find_from(w.text, at)
+        let .Some(k) = hit else { break }
+        at = k + w.text.len()
+        out.push(if back.is_empty() { (from + k, from + at) } else { (from + back[k].to_u64(), from + back[at].to_u64()) })
+    }
+    out
+}
+
+/// Whether all of `s` says it.
+pub fn Want.is(w: Want, s: str) -> bool { w.all(s, 0, 1).contains((0, s.len())) }
+
+pub fn Want.is_in(w: Want, s: str) -> bool { w.all(s, 0, 1).len() > 0 }
+
+/// Adds the places `f.query` is on page `i`, also where it runs over a line's end.
 pub fn search_page(mut f: Find, p: page.Page, i: u64) {
-    let want = small(f.query)
-    if want == "" { return }
+    let want = wanted(f.query)
     let text = ""
     let starts: Vec<u64> = []
     for k in 0..p.spans.len() {
-        if k > 0 && new_line(p.spans[k - 1], p.spans[k]) && !text.ends_with(" ") { text.push(" ") }
+        if k > 0 {
+            // A cell or a paragraph and the next stay apart.
+            if p.spans[k - 1].para != p.spans[k].para { text.push("\n") } else if new_line(p.spans[k - 1], p.spans[k]) && !text.ends_with(" ") { text.push(" ") }
+        }
         starts.push(text.len())
-        text.push(small(p.spans[k].text))
+        text.push(p.spans[k].text)
     }
-    let from: u64 = 0
-    loop {
-        let hit: Option<u64> = try text.find_from(want, from)
-        let .Some(at) = hit else { break }
+    for (from, to) in want.all(text) {
         if f.hits.len() >= MAX_HITS { break }
-        f.hits.push(Range { from: spot_in(starts, i, at, false), to: spot_in(starts, i, at + want.len(), true) })
-        from = at + want.len()
+        f.hits.push(Range { from: spot_in(starts, i, from, false), to: spot_in(starts, i, to, true) })
     }
 }
 

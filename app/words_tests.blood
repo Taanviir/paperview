@@ -43,3 +43,25 @@ test "Arabic is marked from the right" {
     assert f.hits.len() == 1
     assert marks(d.pages[0], 0, f.hits[0])[0] == Mark { x: 230.0, y: 50.0, w: 10.0, h: 12.0 }
 }
+
+test "words are found however people write them" {
+    for (query, text, hits) in [
+        ("محمد", "محمَّد", 1u64), ("مُحَمَّد", "محمد", 1), ("احمد", "أحمد", 1), ("علی", "علي", 1), ("مدرسه", "مدرسة", 1), ("25", "٢٥", 1), ("ABC123", "ＡＢＣ１２３", 1), ("ＡＢ", "ab", 1)
+        ("a.b[1]-*", "a.b[1]-*", 1), ("数据", "大数据报告", 1), ("a b", "a　b", 1), ("office", "İstanbul Office", 1), ("مـحمد", "محمد محـمد", 2), ("َّ", "محمَّد محمد", 1)
+        ("a.b", "axb", 0), ("25", "26", 0), ("محمد", "محمود", 0), ("", "x", 0)
+    ] { assert wanted(query).all(text).len() == hits }
+    // What's marked is the word as it's written, with its signs.
+    let text = "قال محمَّدٌ لهم"
+    for (a, b) in wanted("محمد").all(text) { assert text[a..b] == "محمَّدٌ" }
+    assert wanted("محمد").all(text, 9).len() == 0 && wanted("محمد").is("مُحمد") && !wanted("محمد").is("محمد ")
+}
+
+test "a match doesn't run from one cell into the next" {
+    let p = page.Page { w: 300.0, h: 100.0 }
+    for (text, x, para) in [("Net", 10.0f64, 1u32), ("work", 30.0f64, 1u32), ("shop", 90.0f64, 2u32)] { p.spans.push(page.Span { text: text.clone(), x: x, y: 10.0, w: 20.0, h: 12.0, para: .Some(para) }) }
+    for (query, hits) in [("network", 1u64), ("workshop", 0), ("work shop", 0)] {
+        let f = Find { query: query.clone() }
+        search_page(mut f, p, 0)
+        assert f.hits.len() == hits
+    }
+}

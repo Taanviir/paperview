@@ -292,22 +292,19 @@ pub fn comment_of(ext: str) -> (str, str) {
 pub fn Editor.replace_all(mut e: Editor, what: str, with: str) -> u64 {
     e.one_caret()
     if what == "" { return 0 }
-    let want = small(what)
+    let want = wanted(what)
     let n: u64 = 0
     e.groups += 1
     e.group = e.groups
     let at = e.caret
     for i in 0..e.lines.len() {
         let s = e.lines[i].clone()
-        let low = small(s)
         let out = ""
         let from: u64 = 0
-        loop {
-            let hit: Option<u64> = try low.find_from(want, from)
-            let .Some(k) = hit else { break }
+        for (k, to) in want.all(s, 0, std.u64.MAX) {
             out.push(s[from..k])
             out.push(with)
-            from = k + want.len()
+            from = to
             n += 1
         }
         if from == 0 { continue }
@@ -564,29 +561,21 @@ pub fn Editor.pick_word(mut e: Editor, p: Pos) {
 
 /// Selects the next place `what` is, in any case, going round at the end. False if it's nowhere.
 pub fn Editor.find(mut e: Editor, what: str, forward: bool) -> bool {
-    let want = small(what)
-    if want == "" { return false }
+    if what == "" { return false }
+    let want = wanted(what)
     let n = e.lines.len()
     let (a, b) = e.span()
     for step in 0..=n {
         let i = if forward { (b.line + step) % n } else { (a.line + n + n - step) % n }
-        let low = small(e.lines[i])
-        let hit: Option<u64> = .None
+        let hit: Option<(u64, u64)> = .None
         if forward {
-            hit = try low.find_from(want, if step == 0 { b.at } else { 0 })
+            for x in want.all(e.lines[i], if step == 0 { b.at } else { 0 }, 1) { hit = .Some(x) }
         } else {
-            let from: u64 = 0
-            loop {
-                let next: Option<u64> = try low.find_from(want, from)
-                let .Some(k) = next else { break }
-                if step == 0 && k >= a.at { break }
-                hit = .Some(k)
-                from = k + 1
-            }
+            for x in want.all(e.lines[i], 0, std.u64.MAX) { if step > 0 || x.0 < a.at { hit = .Some(x) } }
         }
         if hit is .Some(k) {
-            e.anchor = Pos { line: i, at: k }
-            e.caret = Pos { line: i, at: k + want.len() }
+            e.anchor = Pos { line: i, at: k.0 }
+            e.caret = Pos { line: i, at: k.1 }
             e.aim = .None
             return true
         }
