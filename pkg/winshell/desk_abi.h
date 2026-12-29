@@ -48,7 +48,6 @@ int32_t pv_lx_fetch(const uint8_t *url, size_t url_n, const uint8_t *path, size_
 int32_t pv_lx_fetched(void);
 
 int32_t pv_lx_run(const uint8_t *args, size_t n, const uint8_t *input, size_t input_n, uint32_t wait_ms, uint32_t *status);
-uint64_t pv_lx_letters(const uint8_t *in, size_t n, uint32_t page, uint8_t *out, size_t cap);
 int32_t pv_lx_picture_size(const uint8_t *path, size_t n, uint32_t *w, uint32_t *h);
 int32_t pv_lx_picture(const uint8_t *path, size_t n, uint32_t across, uint32_t *w, uint32_t *h);
 

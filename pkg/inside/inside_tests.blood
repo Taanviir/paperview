@@ -1,6 +1,6 @@
 namespace inside
 
-priv fn eml(s: str) -> Mail fails { Error } { provide { Letters.None } { read_eml(std.bytes.of_str(s.replace("\n", "\r\n")).view_of())? } }
+priv fn eml(s: str) -> Mail fails { Error } { read_eml(std.bytes.of_str(s.replace("\n", "\r\n")).view_of())? }
 
 test "a plain email" {
     let m = eml("From: =?utf-8?Q?J=C3=B6rg_Smith?= <j@a.example>\nTo: b@b.example,\n  c@c.example\nSubject: =?utf-8?B?SMOp?=\n =?utf-8?B?bGxv?= there\nDate: Thu, 25 Dec 2025 17:12:00 +0400\n\nHi\n\nthere\n")?
@@ -96,9 +96,6 @@ test "Hebrew and Arabic sets that say which way they run are read as the sets th
     assert page_of("iso-8859-8-i") == 28598 && page_of("ISO-8859-8-E") == 28598 && page_of("iso-8859-6-e") == 28596 && page_of("iso-8859-6-i") == 28596
 }
 
-/// Names the code page instead of using it.
-layer PageNames: Letters { fn text(bytes: [u8], page: u32) -> Option<str> { .Some("page $page") } }
-
 /// A compound file with these streams, none in a folder.
 priv fn compound(files: [(str, Vec<u8>)]) -> Vec<u8> {
     let entries = files.len() + 1
@@ -144,12 +141,23 @@ priv fn msg(pages: [(u64, u64)]) -> Mail fails { Error } {
     for _ in 0..32 { props.push_byte(0) }
     for (tag, page) in pages { u32b(mut props, tag); u32b(mut props, 6); u32b(mut props, page); u32b(mut props, 0) }
     let word: Vec<u8> = [0x8a, 0xbf]
-    provide { PageNames } { read_msg(compound([("__properties_version1.0", props.into_vec()), ("__substg1.0_0037001E", word.clone()), ("__substg1.0_10130102", word.clone())]))? }
+    read_msg(compound([("__properties_version1.0", props.into_vec()), ("__substg1.0_0037001E", word.clone()), ("__substg1.0_10130102", word.clone())]))?
 }
 
 test "an Outlook email's words and its page are each in their own letters" {
-    for (pages, subject, html) in [([(0x3ffd0003u64, 932u64), (0x3fde0003, 50220)], "page 932", "page 50220"), ([(0x3fde0003, 50220), (0x3ffd0003, 932)], "page 932", "page 50220"), ([(0x3ffd0003, 932), (0, 0)], "page 932", "page 932"), ([(0x3fde0003, 1250), (0, 0)], "page 1250", "page 1250")] {
+    for (pages, subject, html) in [([(0x3ffd0003u64, 932u64), (0x3fde0003, 1251)], "漢", "Љї"), ([(0x3fde0003, 1251), (0x3ffd0003, 932)], "漢", "Љї"), ([(0x3ffd0003, 932), (0, 0)], "漢", "漢"), ([(0x3fde0003, 1250), (0, 0)], "Šż", "Šż")] {
         let m = msg(pages)?
         assert m.subject == subject && m.html == html
     }
+}
+
+test "words in letters from before Unicode are read, on every system" {
+    let head = "From: =?windows-1256?B?48PDzw==?= <a@example.com>\nSubject: =?iso-2022-jp?B?GyRCJDMkcxsoQg==?=\nContent-Type: text/plain; charset="
+    let m = eml("${head}koi8-r\nContent-Transfer-Encoding: base64\n\n8NLJ")?
+    assert m.subject == "こん" && m.from.starts_with("مأأد") && m.text.starts_with("При")
+    assert eml("${head}gb2312\nContent-Transfer-Encoding: base64\n\nxOO6ww==")?.text.starts_with("你好")
+}
+
+test "a sender whose name is the address in quotes keeps the address" {
+    assert eml("From: \"ada@example.com\" <ada@example.com>\n\nx")?.from == "\"ada@example.com\" <ada@example.com>"
 }

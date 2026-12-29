@@ -21,11 +21,11 @@ test "every kind of text file is written back byte for byte" {
 test "every byte of Windows-1252 goes both ways" {
     let b: Vec<u8> = []
     for i in 1..256u64 { if i != 13 && i != 10 { b.push(i.to_u8()) } }
-    assert same(b.view_of(), Format { encoding: .Western })
+    assert same(b.view_of(), Format { encoding: .Old { page: 1252 } })
 }
 
 test "letters an old encoding lacks are refused, not lost" {
-    let f = Format { encoding: .Western }
+    let f = Format { encoding: .Old { page: 1252 } }
     assert write_text("café €", f) is .Some(_)
     assert write_text("مرحبا", f) is .None
 }
@@ -33,4 +33,13 @@ test "letters an old encoding lacks are refused, not lost" {
 test "broken UTF-16 isn't opened for editing" {
     assert read_text([0xff, 0xfe, 'h']) is .None
     assert read_text([0xff, 0xfe, 0x00, 0xdc]) is .None
+}
+
+test "an Arabic, Chinese or Russian file from before Unicode is edited in its own encoding" {
+    for (page, text) in [(1256u32, "هذا تقرير عن المبيعات\n"), (54936u32, "这是一份关于第一季度销售情况的报告。\n"), (1251u32, "Привет, Москва\n")] {
+        let .Some(b) = letters.write(text, page) else { assert false; return }
+        let .Some((got, f)) = read_text(b) else { assert false; return }
+        assert got == text && f == Format { encoding: .Old { page } }
+        assert write_text("$got$text", f) == letters.write("$text$text", page)
+    }
 }

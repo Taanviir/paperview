@@ -1,14 +1,6 @@
 /// Text in the letters of whichever program wrote it.
 namespace inside
 
-/// The letters of Windows' code pages, for text that isn't Unicode or Western.
-pub shareable service Letters {
-    fn text(bytes: [u8], page: u32) -> Option<str>
-}
-
-/// Nothing but what this package reads by itself.
-pub layer Letters.None: Letters { fn text(bytes: [u8], page: u32) -> Option<str> { .None } }
-
 /// Windows' number for a character set, as emails and web pages name them.
 priv fn page_of(name: str) -> u32 {
     let n = name.trim().lower()
@@ -43,13 +35,11 @@ priv fn wide(b: [u8], big: bool) -> str {
     std.utf16.utf16_to_utf8_lossy(units)
 }
 
-fn text_of(b: [u8], page: u32) -> str needs { Letters } {
+fn text_of(b: [u8], page: u32) -> str {
     if page == 1200 { return wide(if std.bytes.starts_with(b, b"\xFF\xFE") { b[2..] } else { b }, false) }
     if page == 1201 { return wide(b, true) }
     // Many programs name another set and write Unicode all the same.
     let from: u64 = if std.bytes.starts_with(b, b"\xEF\xBB\xBF") { 3 } else { 0 }
-    let shifts = page == 50220
-    if !shifts && std.bytes.is_valid_utf8(b[from..]) { return std.text.from_utf8_lossy(b[from..]) }
-    if page != 65001 && page != 1252 { if Letters.text(b, page) is .Some(s) { return s.clone() } }
-    std.text.from_windows_1252(b)
+    if page != 50220 && std.bytes.is_valid_utf8(b[from..]) { return std.text.from_utf8_lossy(b[from..]) }
+    letters.read(b, if page == 65001 { letters.guess(b) } else { page }) ?? std.text.from_windows_1252(b)
 }
