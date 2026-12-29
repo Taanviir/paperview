@@ -113,12 +113,194 @@ pub fn own_filters(list: str) -> Option<Vec<str>> {
     .Some(out)
 }
 
-/// Asks about one repository. None when Git can't say.
-pub fn ask_repo(git: str, root: str) -> Option<Repo> needs { winshell.Programs } {
+/// Whether anything a repository names is on another computer.
+@derive(Copy, Eq, Show)
+pub enum Leads { Here, Away, Unsure }
+
+/// "\\\\server\\share" of a path on another computer, in small letters. Empty for any other.
+priv fn computer_of(given: str) -> str {
+    let p = if given.starts_with(OPTIONAL) { given[OPTIONAL.len()..given.len()].clone() } else { given.clone() }
+    p = p.replace("\\", "/")
+    if !p.starts_with("//") { return "" }
+    let parts = [x.clone() for x in p.split("/") if x != ""]
+    if parts.len() < 2 { "" } else { "//${parts[0]}/${parts[1]}".lower() }
+}
+priv const OPTIONAL: str = ":(optional)"
+
+/// Where `to` leads from the folder `dir`, without going there.
+priv fn led(dir: str, to: str) -> str {
+    let linux = dir.starts_with("/")
+    let t = if linux { to.clone() } else { to.replace("/", "\\") }
+    let whole = if linux { if t.starts_with("/") { t } else { join(dir, t) } }
+        else if t.len() > 1 && t.byte(1) == ':' || t.starts_with("\\\\") { t }
+        else if t.starts_with("\\") { "${dir[0..2]}$t" }
+        else { join(dir, t) }
+    let sep = if linux { "/" } else { "\\" }
+    let share = whole.starts_with("\\\\")
+    let out: Vec<str> = []
+    for part in whole.split(sep) {
+        if part == "" || part == "." { continue }
+        if part == ".." { if out.len() > (if share { 2u64 } else if linux { 0u64 } else { 1u64 }) { let _ = out.try_pop() }; continue }
+        out.push(part.clone())
+    }
+    let path = std.text.join(out, sep)
+    if share { "\\\\$path" } else if linux { "/$path" } else if out.len() == 1 { "$path\\" } else { path }
+}
+
+priv const MOST_WALKED: u64 = 60000
+priv const MOST_INDEX: u64 = 536870912
+
+/// Follows what a repository names, each path only once it's known to stay on this PC.
+priv struct Trail { git: str, user: str, own: str, seen: Set<str> }
+
+priv fn Trail.away(t: Trail, path: str) -> bool { let s = computer_of(path); s != "" && s != t.own }
+
+priv fn text_at(path: str) -> str needs { std.sys.Fs } {
+    let got: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, 16777216)
+    match got { .Some(b) => std.text.from_utf8_lossy(b.view_of()), .None => "" }
+}
+
+/// Where a .git that is a file says the repository is.
+priv fn gitdir_in(path: str) -> str needs { std.sys.Fs } {
+    let t = text_at(path)
+    if t.starts_with("gitdir: ") { t.split("\n")[0][8..].clone().trim().clone() } else { "" }
+}
+
+priv fn Trail.config(mut t: Trail, file: str) -> bool needs { std.sys.Fs, winshell.Programs } fails { winshell.Error } {
+    if t.seen.contains(file) { return false }
+    t.seen.insert(file.clone())
+    if text_at(file) == "" { return false }
+    // Told of a repository that isn't there, Git reads this file and no other settings.
+    let ran = winshell.Programs.run(t.git, ["--git-dir=/nonexistent", "config", "--file", file.clone(), "--no-includes", "--list", "-z"], [], WAIT)?
+    if ran.status != 0 { fail .Failed { code: ran.status } }
+    for line in std.text.from_utf8_lossy(ran.out).split("\0") {
+        let cut: Option<u64> = try line.find("\n")
+        let .Some(at) = cut else { continue }
+        let key = line[0..at].clone()
+        let value = line[at + 1..line.len()].clone()
+        // These are only for what goes online.
+        if key.starts_with("remote.") || key.starts_with("url.") || key.starts_with("submodule.") || key.starts_with("branch.") { continue }
+        if t.away(value) { return true }
+        if key != "include.path" && !(key.starts_with("includeif.") && key.ends_with(".path")) { continue }
+        let to = if value.starts_with(OPTIONAL) { value[OPTIONAL.len()..value.len()].clone() } else { value }
+        if to.starts_with("~") { to = "${t.user}${to[1..to.len()]}" }
+        if t.config(led(dir_name(file), to))? { return true }
+    }
+    false
+}
+
+priv fn Trail.objects(mut t: Trail, dir: str) -> bool needs { std.sys.Fs } {
+    if t.seen.contains(dir) { return false }
+    t.seen.insert(dir.clone())
+    for line in text_at(join(join(dir, "info"), "alternates")).replace("\r", "").split("\n") {
+        if line == "" { continue }
+        if line.starts_with("\"") || t.away(line) || t.objects(led(dir, line)) { return true }
+    }
+    false
+}
+
+priv fn big_u32(b: [u8], at: u64) -> u64 { (b[at].to_u64() << 24) | (b[at + 1].to_u64() << 16) | (b[at + 2].to_u64() << 8) | b[at + 3].to_u64() }
+
+/// The paths in a repository's list of files, which can hold any, also ones that lead out of it. One
+/// cut short ends there, which Git won't read either.
+fn paths_in(b: [u8], hash: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    if b.len < 12 || !std.bytes.eq(b[0..4], b"DIRC") { return out }
+    let version = big_u32(b, 4)
+    let left = big_u32(b, 8)
+    let name: Vec<u8> = []
+    let at: u64 = 12
+    while left > 0 {
+        left -= 1
+        let from = at
+        at += 40 + hash
+        if at + 4 > b.len { break }
+        at += if b[at] & 0x40 != 0 { 4u64 } else { 2u64 }
+        let keep: u64 = 0
+        if version == 4 {
+            // Only what differs from the end of the one before.
+            let less: u64 = 0
+            loop {
+                if at >= b.len || less > b.len { return out }
+                let c = b[at]
+                at += 1
+                less = (less << 7) + (c & 127).to_u64()
+                if c & 128 == 0 { break }
+                less += 1
+            }
+            if less > name.len() { return out }
+            keep = name.len() - less
+        }
+        let end = at
+        while end < b.len && b[end] != 0 { end += 1 }
+        if end >= b.len { break }
+        name.truncate(keep)
+        for x in b[at..end] { name.push(x) }
+        out.push(std.text.from_utf8_lossy(name))
+        at = if version == 4 { end + 1 } else { from + ((end - from + 8) & ~7u64) }
+    }
+    out
+}
+
+/// On Windows, only looking at a file on another computer sends it the user's sign-in, and a
+/// repository can name files anywhere. Unsure when it has too many folders to look through. `user` is
+/// the user's own folder, which settings write as ~.
+pub fn leads_away(git: str, root: str, user: str) -> Leads needs { std.sys.Fs, winshell.Programs } fails { winshell.Error } {
+    let t = Trail { git: git.clone(), user: user.clone(), own: computer_of(root), seen: Set.new() }
+    let top = join(root, ".git")
+    let link = gitdir_in(top)
+    if t.away(link) { return .Away }
+    let mine = if link != "" { led(root, link) } else { top }
+    let common = text_at(join(mine, "commondir")).trim().clone()
+    if t.away(common) { return .Away }
+    let dir = if common != "" { led(mine, common) } else { mine.clone() }
+    if t.config(join(mine, "config.worktree"))? || t.config(join(dir, "config"))? || t.objects(join(dir, "objects")) { return .Away }
+    let hash: u64 = if text_at(join(dir, "config")).lower().replace(" ", "").replace("\t", "").replace("\"", "").contains("objectformat=sha256") { 32 } else { 20 }
+    let there: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(mine)
+    if there is .Some(all) {
+        for e in all {
+            let low = e.name.lower()
+            if low != "index" && !low.starts_with("sharedindex.") { continue }
+            let got: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(join(mine, e.name), MOST_INDEX)
+            let .Some(b) = got else { return .Away }
+            for p in paths_in(b.view_of(), hash) { if t.away(p) { return .Away } }
+        }
+    }
+    // Git looks into a repository inside this one too, to see that it's one.
+    let folders: Vec<str> = [root.clone()]
+    let i: u64 = 0
+    while i < folders.len() {
+        if folders.len() > MOST_WALKED { return .Unsure }
+        let at = folders[i].clone()
+        i += 1
+        let got: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(at)
+        let .Some(entries) = got else { continue }
+        for e in entries {
+            let to = join(at, e.name)
+            if e.name.lower() != ".git" { if e.kind == .Dir { folders.push(to) }; continue }
+            if at == root { continue }
+            let inner = if e.kind == .Dir { "" } else { gitdir_in(to) }
+            if t.away(inner) { return .Away }
+            let shared = text_at(join(if inner != "" { led(at, inner) } else { to }, "commondir"))
+            if t.away(shared.trim().clone()) { return .Away }
+        }
+    }
+    .Here
+}
+
+/// Asks about one repository. None when Git can't say, or when it leads to another computer.
+pub fn ask_repo(git: str, root: str, user: str) -> Option<Repo> needs { std.sys.Fs, winshell.Programs } {
+    let leads = Leads.Here
+    if !root.starts_with("/") && winshell.in_wsl(root).is_none() {
+        let found: Option<Leads> = try leads_away(git, root, user)
+        leads = found ?? .Away
+        if leads == .Away { return .None }
+    }
     let set: Option<Vec<u8>> = try run_git(git, root, ["config", "--list", "--show-scope", "--name-only", "-z"], [])
     let .Some(s) = set else { return .None }
     let .Some(off) = own_filters(std.text.from_utf8_lossy(s)) else { return .None }
-    let got: Option<Vec<u8>> = try run_git(git, root, ["status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignore-submodules=all"], off)
+    // Without looking for new files, Git goes into no folder that isn't in its list.
+    let got: Option<Vec<u8>> = try run_git(git, root, ["status", "--porcelain=v2", "-z", if leads == .Unsure { "--untracked-files=no" } else { "--untracked-files=all" }, "--ignore-submodules=all"], off)
     let .Some(b) = got else { return .None }
     .Some(read_status(root, std.text.from_utf8_lossy(b)))
 }

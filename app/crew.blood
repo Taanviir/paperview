@@ -26,7 +26,7 @@ pub enum Job {
     /// Writes a copy of a file.
     Copy { what: Copying }
     /// Asks Git what changed under a folder, and in the repository `place` is in.
-    Git { run: u64, exe: str, root: str, place: str, rules: Rules }
+    Git { run: u64, exe: str, user: str, root: str, place: str, rules: Rules }
     /// Page `i` of the open PDF or slides.
     Page { path: str, i: u64, sharp: f32, turn: u64 }
     /// A page as a small picture. `which` is its place in `Pages.all`.
@@ -140,11 +140,11 @@ pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, places: P
                 paper = kept_now(mut o)
                 .Open { file: move o }
             }
-            .Git { run, exe, root, place, rules } => {
+            .Git { run, exe, user, root, place, rules } => {
                 let here = repo_of(place) ?? ""
                 let roots: Vec<str> = if here == "" { [] } else { [here.clone()] }
                 if root != "" { for r in repos_below(root, rules) { if !roots.contains(r) && roots.len() < MOST_REPOS { roots.push(r.clone()) } } }
-                let said = std.tasks.par_map_dynamic(roots, 1) { r => ask_repo(exe, r) }
+                let said = std.tasks.par_map_dynamic(roots, 1) { r => ask_repo(exe, r, user) }
                 let repos: Vec<Repo> = []
                 for r in said { if r is .Some(x) { repos.push(x.clone()) } }
                 .Git { run: run, here: here, repos: repos }

@@ -91,7 +91,7 @@ In a Git repository, the sidebar colours what changed since the last commit. Eac
 
 **Show changes** at the top puts a text file beside how it was, with the unchanged parts folded. Documents, PDFs and slides open in the [comparison](#comparing-two-files) instead.
 
-Paperview only looks. It never changes a repository. For repositories in WSL it uses the Git in there. For those on a Windows drive you need Git for Windows.
+Paperview only looks. It never changes a repository. For repositories in WSL it uses the Git in there. For those on a Windows drive you need Git for Windows. A repository there that names files on another computer shows no changes, since only looking at them would send that computer your Windows sign-in.
 
 ## Comparing two files
 

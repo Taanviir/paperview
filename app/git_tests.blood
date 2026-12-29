@@ -106,3 +106,81 @@ test "a file opens beside what it was, folds open, and one that's gone still sho
         assert plain.s.diff.is_none() && plain.s.doc.pages.len() > 0
     }
 }
+
+/// Reads settings the way Git lists them, from lines that are written "key = value".
+priv layer PlainSettings: winshell.Programs needs { std.sys.Fs } {
+    fn run(exe: str, args: Vec<str>, input: [u8], wait_ms: u32) -> winshell.Ran fails { winshell.Error } {
+        let text: Option<str> = try std.sys.Fs.read_text(args[3])
+        let out = std.bytes.Bytes.new()
+        for line in (text ?? "").split("\n") { if line.contains(" = ") { out.push_str(line.replace(" = ", "\n")); out.push_byte(0) } }
+        winshell.Ran { status: 0, out: out.into_vec() }
+    }
+    fn letters(bytes: [u8], page: u32) -> str fails { winshell.Error } { fail .Missing }
+}
+
+priv fn now_leads() -> Leads needs { std.sys.Fs, winshell.Programs } { let got: Option<Leads> = try leads_away("git", "/w", "/me"); got ?? .Unsure }
+
+test "a repository that leads to another computer is found out, wherever it says so" {
+    provide { std.sys.MemFs, PlainSettings } {
+        for d in ["/w/.git/objects/info", "/w/sub/in/.git", "/me"] { std.sys.Fs.make_dir_all(d)? }
+        std.sys.write_text("/w/.git/config", "core.bare = false\nremote.office.url = //files/share/repo.git\nbranch.x = //files/share/y")?
+        assert now_leads() == .Here
+        std.sys.write_text("/me/more", "core.attributesfile = //bad/share/x")?
+        for (file, text) in [
+            ("/w/.git/config", "core.excludesfile = //bad/share/x"), ("/w/.git/config", "core.excludesfile = \\\\bad\\share\\x"),
+            ("/w/.git/config", "core.excludesfile = :(optional)//bad/share/x"), ("/w/.git/config", "include.path = ../../me/more"),
+            ("/w/.git/config", "includeif.gitdir:/w.path = ~/more"), ("/w/.git/config.worktree", "core.excludesfile = //bad/share/x"),
+            ("/w/.git/objects/info/alternates", "/w/sub\n//bad/share/objects\n"), ("/w/.git/commondir", "//bad/share/.git\n"),
+            ("/w/sub/in/.git/commondir", "//bad/share/.git"), ("/w/sub/.git", "gitdir: //bad/share/x\n"),
+        ] {
+            let was: Option<str> = try std.sys.Fs.read_text(file)
+            std.sys.write_text(file, text)?
+            assert now_leads() == .Away
+            if was is .Some(t) { std.sys.write_text(file, t)? } else { std.sys.Fs.remove(file)? }
+            assert now_leads() == .Here
+        }
+        std.sys.Fs.make_dir_all("/w2")?
+        std.sys.write_text("/w2/.git", "gitdir: \\\\bad\\share\\.git\n")?
+        assert leads_away("git", "/w2", "/me")? == .Away
+    }
+}
+
+test "paths are followed from where they're written" {
+    for (dir, to, want) in [
+        ("C:\\w\\.git", "../../me/more", "C:\\me\\more"), ("C:\\w", "..\\..\\..\\x", "C:\\x"), ("C:\\w", "/x/y", "C:\\x\\y"), ("C:\\w", "D:/x/./y", "D:\\x\\y"),
+        ("\\\\srv\\share\\w", "../../../x", "\\\\srv\\share\\x"), ("/w/.git", "../../me", "/me"), ("/w", "/x", "/x"),
+    ] { assert led(dir, to) == want }
+    for (path, want) in [("\\\\Srv\\Share\\x", "//srv/share"), ("//srv//share", "//srv/share"), ("/\\srv\\share\\x", "//srv/share"), ("C:\\x", ""), ("//only", ""), ("a//b/c", "")] { assert computer_of(path) == want }
+}
+
+priv fn listing(version: u8, hash: u64, names: [str]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("DIRC")
+    for x in [0u8, 0, 0, version, 0, 0, 0, names.len().to_u8()] { b.push_byte(x) }
+    let last = ""
+    for name in names {
+        for _ in 0..40 + hash + 2 { b.push_byte(0) }
+        if version == 4 {
+            let same: u64 = 0
+            while same < name.len() && same < last.len() && name.byte(same) == last.byte(same) { same += 1 }
+            let less = last.len() - same
+            if less > 127 { b.push_byte((((less >> 7) - 1) | 128).to_u8()) }
+            b.push_byte((less & 127).to_u8())
+            b.push_str(name[same..name.len()]); b.push_byte(0)
+        } else {
+            b.push_str(name)
+            for _ in 0..8 - (42 + hash + name.len()) % 8 { b.push_byte(0) }
+        }
+        last = name.clone()
+    }
+    b.into_vec()
+}
+
+test "the paths in a repository's list of files are read, short ones and cut ones too" {
+    let names = ["a.txt", "a/${"long".repeat(50)}.txt", "b", "//bad/share/x"]
+    for (version, hash) in [(2u8, 20u64), (3u8, 32u64), (4u8, 20u64), (4u8, 32u64)] {
+        let b = listing(version, hash, names)
+        assert paths_in(b.view_of(), hash) == names.to_vec()
+        for n in 0..b.len() { assert paths_in(b.view_of()[0..n], hash).len() <= 4 }
+    }
+}
