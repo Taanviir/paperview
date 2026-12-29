@@ -109,16 +109,34 @@ priv fn missing() -> Vec<u64> needs { std.sys.Env, std.sys.Fs } {
     out
 }
 
-/// The page's words, with a space where a line ends without one.
+/// The page's words, with a space where a line ends without one, and a new line where a sentence can't go on:
+/// after a title, a cell or a short line.
 pub fn page_text(p: page.Page) -> (str, Vec<u64>) {
     let text = ""
     let starts: Vec<u64> = []
+    // Where the line or paragraph started.
+    let from: u64 = 0
     for k in 0..p.spans.len() {
-        if k > 0 && new_line(p.spans[k - 1], p.spans[k]) && !text.ends_with(" ") { text.push(" ") }
+        if k > 0 && p.spans[k - 1].para != p.spans[k].para {
+            // Lines of a text file that were only broken to keep them short go on.
+            let line = text[from..text.len()].trim()
+            if letters_in(line) < 50 || starts_item(p.spans[k].text) { text.push("\n") } else if !text.ends_with(" ") { text.push(" ") }
+            from = text.len()
+        } else if k > 0 && new_line(p.spans[k - 1], p.spans[k]) && !text.ends_with(" ") { text.push(" ") }
         starts.push(text.len())
         text.push(p.spans[k].text)
     }
     (no_dots(text), starts)
+}
+
+/// A line that starts as an item of a list does.
+priv fn starts_item(s: str) -> bool {
+    let t = s.trim()
+    if t.starts_with("•") { return true }
+    let i: u64 = 0
+    while i < t.len() && t.byte(i) >= '0' && t.byte(i) <= '9' { i += 1 }
+    if i > 0 { return i < t.len() && (t.byte(i) == '.' || t.byte(i) == ')') && (i + 1 == t.len() || t.byte(i + 1) == ' ') }
+    t.len() > 0 && (t.byte(0) == '-' || t.byte(0) == '*' || t.byte(0) == '#' || t.byte(0) == '>') && (t.len() == 1 || t.byte(1) == ' ')
 }
 
 /// The dots across a table of contents, as spaces, so they aren't read and nothing moves.

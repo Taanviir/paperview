@@ -53,6 +53,9 @@ pub fn follow_move(mut s: State, from: str, to: str) {
     if std.mem.take(mut s.arrange) is .Some(p) { for i in 0..p.files.len() { p.files[i].path = moved(p.files[i].path, from, to) }; s.arrange = .Some(move p) }
     s.path = moved(s.path, from, to)
     s.side_on = moved(s.side_on, from, to)
+    for i in 0..s.cut.len() { s.cut[i] = moved(s.cut[i], from, to) }
+    // A move can be undone from where its file is now, to the folder it was in, also when that has moved.
+    for i in 0..s.moves.len() { for k in 0..s.moves[i].len() { s.moves[i][k] = (join(moved(dir_name(s.moves[i][k].0), from, to), base_name(s.moves[i][k].0)), moved(s.moves[i][k].1, from, to)) } }
     for i in 0..s.past.len() { s.past[i] = moved(s.past[i], from, to) }
     for i in 0..s.ahead.len() { s.ahead[i] = moved(s.ahead[i], from, to) }
     for i in 0..s.recent.len() { s.recent[i] = moved(s.recent[i], from, to) }
@@ -62,6 +65,10 @@ pub fn follow_move(mut s: State, from: str, to: str) {
     for i in 0..s.tree.rules.paths.len() { s.tree.rules.paths[i] = moved(s.tree.rules.paths[i], from, to) }
     for i in 0..s.tree.rows.len() { s.tree.rows[i].path = moved(s.tree.rows[i].path, from, to) }
     s.tree.root = moved(s.tree.root, from, to)
+    for i in 0..s.folds.len() {
+        s.folds[i].dir = moved(s.folds[i].dir, from, to)
+        for k in 0..s.folds[i].open.len() { s.folds[i].open[k] = moved(s.folds[i].open[k], from, to) }
+    }
     if std.mem.take(mut s.folder) is .Some(f) { f.dir = moved(f.dir, from, to); s.folder = .Some(move f) }
 }
 
@@ -137,5 +144,7 @@ priv fn forget(mut s: State, gone: Vec<str>) {
     s.cut.retain({ p => !touches(p, gone) })
     s.spots.retain({ p => !touches(p.path, gone) })
     s.todo.retain({ t => match t { .Browse { dir, .. } => !touches(dir, gone), _ => true } })
+    // Without the folder that was open, the one it was in is.
+    for g in gone { if s.tree.root == g || is_inside(s.tree.root, g) { s.todo.push(.OpenPath { path: dir_name(g) }); return } }
     if s.folder is .Some(f) { if touches(f.dir, gone) { s.todo.push(.Browse { dir: s.tree.root.clone() }) } }
 }
