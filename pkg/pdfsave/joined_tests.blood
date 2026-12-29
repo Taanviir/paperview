@@ -1,0 +1,56 @@
+namespace pdfsave
+
+/// A page of Arabic in a font that has some letters in some shapes: seen at the start of a word (a) and its end (e), lam in
+/// the middle (b) and at the end (f), meem at the start (d) and at the end (c). And a Hebrew alef (g) and bet (h).
+priv fn arabic(shown: str) -> Vec<u8> {
+    let map = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <00> <ff> endcodespacerange 9 beginbfchar <20> <0020> <61> <0633> <62> <0644> <63> <0645> <64> <0645> <65> <0633> <66> <0644> <67> <05D0> <68> <05D1> endbfchar endcmap"
+    let widths = ""
+    for _ in 0..224u64 { widths.push("500 ") }
+    file_of([
+        "<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>"
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Contents 4 0 R/Resources<</Font<</F 5 0 R>>>>>>"
+        stream_of("", "BT /F 10 Tf 20 60 Td ($shown) Tj ET")
+        "<</Type/Font/Subtype/TrueType/BaseFont/Arial/Encoding/WinAnsiEncoding/FirstChar 32/LastChar 255/Widths[$widths]/ToUnicode 6 0 R>>"
+        stream_of("", map)
+    ])
+}
+
+test "changed Arabic stays in the PDF's own font, each letter in the shape its place asks for" {
+    // From the right: seen lam meem, meem seen, seen lam.
+    let file = arabic("fa ed cba")
+    let f = pdfpage.File.open(file.clone(), "")?
+    let found = blocks(mut f, 0)
+    assert found.len() == 1 && found[0].text == "سلم مس سل" && found[0].rtl && found[0].own > 0
+    let made = save(file, "", Edits { items: found[0].changed(0, "ملس مم") }, paint.Faces.new(), 0)?.bytes
+    let again = pdfpage.File.open(made.clone(), "")?
+    let now = blocks(mut again, 0)
+    assert now.len() == 1 && now[0].text == "ملس مم"
+    let codes = ""
+    for l in again.letters(0) { if l.text.trim() != "" { codes.push_scalar(l.code) } }
+    assert codes == "cdebd"
+    // It ends where it ended.
+    assert (now[0].area.x + now[0].area.w - found[0].area.x - found[0].area.w).abs() < 0.1
+}
+
+test "a shape the file never shows is left to another font" {
+    let f = pdfpage.File.open(arabic("fa ed cba"), "")?
+    let style = Style { size: 10.0, color: svg.rgba(0, 0, 0, 255) }
+    let id = blocks(mut f, 0)[0].own
+    let .Some(n) = f.font(.Ref(id)) else { assert false; return }
+    assert joined_text(mut f, n, "ملس", style).is_some()
+    // Lam at the start of a word isn't there.
+    assert joined_text(mut f, n, "لس", style).is_none()
+}
+
+test "Hebrew in the PDF's own font wraps, and has a place to type before each letter and after the last" {
+    let f = pdfpage.File.open(arabic("hg"), "")?
+    let found = blocks(mut f, 0)
+    let .Some(n) = f.font(.Ref(found[0].own)) else { assert false; return }
+    let text = "אב אב"
+    let .Some(one) = joined_text(mut f, n, text, Style { size: 10.0, color: svg.rgba(0, 0, 0, 255) }) else { assert false; return }
+    let at = one.carets(text)
+    assert one.lines.len() == 1 && at.len() == 6 && at[5].at == text.len() && (at[0].x - 25.0).abs() < 0.01 && at[5].x.abs() < 0.01
+    for k in 1..at.len() { assert at[k].x < at[k - 1].x }
+    let .Some(two) = joined_text(mut f, n, text, Style { size: 10.0, color: svg.rgba(0, 0, 0, 255), width: 16.0 }) else { assert false; return }
+    assert two.lines.len() == 2 && two.carets(text).len() == 6
+}

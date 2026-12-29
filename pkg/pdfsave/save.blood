@@ -61,6 +61,7 @@ priv fn write_steps(original: [u8], password: str, quarters: u64, items: [Item],
     // The numbers of the file's fonts change each time it's written whole.
     let fonts: Map<u32, u32> = Map.new()
     for item in items { if item is .Text { own, .. } && own > 0 { fonts.insert(own, own) } }
+    let shapes = shapes_in(now, password, items)?
     for step in steps {
         let list = clears_of(items, step)
         if list.len() > 0 {
@@ -81,10 +82,33 @@ priv fn write_steps(original: [u8], password: str, quarters: u64, items: [Item],
             if item is .Text { own, .. } && own > 0 { item = with_font(item, fonts.lookup(own) ?? 0) }
             drawn.push(move item)
         }
-        now = open(now, password)?.write_over(now, turn, drawn, [], faces, when)?
+        let s = open(now, password)?
+        for x in shapes { s.f.lend(fonts.lookup(x.0) ?? 0, x.1) }
+        now = s.write_over(now, turn, drawn, [], faces, when)?
         turn = 0
     }
     now
+}
+
+/// The shapes of the letters in the fonts that Arabic is to go back in, by the font's number.
+priv fn shapes_in(now: Vec<u8>, password: str, items: [Item]) -> Vec<(u32, pdfpage.Shapes)> fails { Error } {
+    let out: Vec<(u32, pdfpage.Shapes)> = []
+    let f: Option<pdfpage.File> = .None
+    for item in items {
+        let .Text { page, text, own, .. } = item else { continue }
+        if own == 0 || !reads_right(text) { continue }
+        if f.is_none() { f = .Some(opened(now.clone(), password)?) }
+        if std.mem.take(mut f) is .Some(g) {
+            if g.font(.Ref(own)) is .Some(id) {
+                let k = out.find_index({ x => x.0 == own }) ?? out.len()
+                if k == out.len() { out.push((own, pdfpage.Shapes.new())) }
+                g.near(page)
+                g.shapes(id, mut out[k].1)
+            }
+            f = .Some(move g)
+        }
+    }
+    out
 }
 
 priv fn with_font(item: Item, num: u32) -> Item {

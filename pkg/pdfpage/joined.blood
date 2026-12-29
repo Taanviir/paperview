@@ -1,0 +1,129 @@
+/// Arabic in the fonts of a file. A letter there has a code for each shape it takes, and the file only says which letter
+/// it is. Which shape a code draws is seen from the words it's used in.
+namespace pdfpage
+
+/// Pages from the start that are looked at, besides the one that's changed.
+priv const PAGES_LEARNED: u64 = 20
+
+@derive(Copy)
+priv struct FormCode { code: u32, bytes: u32 }
+
+/// Whether a letter takes another shape after or before others: Unicode's Joining_Type.
+priv fn opens(c: u32) -> bool { let k = font.joining_of(c); k == 'D' || k == 'L' || k == 'C' }
+priv fn takes(c: u32) -> bool { let k = font.joining_of(c); k == 'D' || k == 'R' || k == 'C' }
+priv fn is_mark(c: u32) -> bool { font.joining_of(c) == 'T' }
+
+pub fn is_arabic(c: u32) -> bool { (c >= 0x620 && c < 0x700) || (c >= 0x750 && c < 0x780) || (c >= 0x870 && c < 0x900) }
+
+/// The shape of `text`, which is a letter or a few drawn as one, between two others: 1 when it joins the one before,
+/// 2 the one after, 3 both.
+pub fn form_between(before: Option<u32>, text: str, after: Option<u32>) -> u32 {
+    let (first, last): (u32, u32) = (0, 0)
+    for c in text.chars() { let u: u32 = c; if is_mark(u) { continue }; if first == 0 { first = u }; last = u }
+    let out: u32 = 0
+    if before is .Some(b) { if opens(b) && takes(first) { out = 1 } }
+    if after is .Some(a) { if opens(last) && takes(a) { out += 2 } }
+    out
+}
+
+priv fn end_of(text: str, last: bool) -> u32 {
+    let out: u32 = 0
+    for c in text.chars() { let u: u32 = c; if is_mark(u) { continue }; if out == 0 || last { out = u } }
+    out
+}
+
+priv fn form_key(id: u32, form: u32, text: str) -> str { "$id $form $text" }
+
+/// The shapes a font's letters have in a file, for a copy of it that no longer has the words that show them.
+pub struct Shapes { priv all: Map<str, FormCode> = Map.new<str, FormCode>() }
+
+pub fn Shapes.new() -> Shapes { Shapes {} }
+
+/// Adds what the page that's near and the first ones show of font `id`.
+pub fn File.shapes(mut f: File, id: u32, mut into: Shapes) {
+    let lead = "$id "
+    for i in f.learned_pages() {
+        if f.forms[i] is .Some(m) { for k in m.keys() { if k.starts_with(lead) { let bare = k[lead.len()..].clone(); if into.all.lookup(bare).is_none() { if m.lookup(k) is .Some(x) { into.all.insert(bare, x) } } } } }
+    }
+}
+
+/// Has font number `num` go by these.
+pub fn File.lend(mut f: File, num: u32, s: Shapes) {
+    let m: Map<str, FormCode> = Map.new()
+    for k in s.all.keys() { if s.all.lookup(k) is .Some(x) { m.insert(k.clone(), x) } }
+    f.lent.insert(num, move m)
+}
+
+/// The pages looked at, in turn, each read by now.
+priv fn File.learned_pages(mut f: File) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let first = f.close_to
+    if first < f.pages.len() { out.push(first) }
+    for i in 0..std.num.min(f.pages.len(), PAGES_LEARNED) { if i != first { out.push(i) } }
+    for i in out {
+        while f.forms.len() <= i { f.forms.push(.None) }
+        if f.forms[i].is_none() { let made = f.forms_on(i); f.forms[i] = .Some(move made) }
+    }
+    out
+}
+
+/// The shapes that page `i` shows.
+priv fn File.forms_on(mut f: File, i: u64) -> Map<str, FormCode> {
+    let out: Map<str, FormCode> = Map.new()
+    let all: Vec<Letter> = []
+    for l in f.letters(i) {
+        let c = end_of(l.text, false)
+        if l.upright && l.seen && l.size > 0.0 && c != 0 { all.push(l.clone()) }
+    }
+    if !all.any({ l => is_arabic(end_of(l.text, false)) }) { return out }
+    all.sort_by { (a: Letter, b: Letter) -> Ordering =>
+        let (p, q) = if (a.y - b.y).abs() > 0.01 { (a.y, b.y) } else { (a.x, b.x) }
+        if p < q { .Less } else if p > q { .Greater } else { .Equal }
+    }
+    for k in 0..all.len() {
+        let l = all[k]
+        if !is_arabic(end_of(l.text, false)) { continue }
+        // They're sorted from the left, and read from the right.
+        let after: Option<u32> = if k > 0 && beside(all[k - 1], l) { .Some(end_of(all[k - 1].text, false)) } else { .None }
+        let before: Option<u32> = if k + 1 < all.len() && beside(l, all[k + 1]) { .Some(end_of(all[k + 1].text, true)) } else { .None }
+        let key = form_key(l.font, form_between(before, l.text, after), l.text)
+        // One shape can have several codes; the first one stays.
+        if out.lookup(key).is_none() { out.insert(key, FormCode { code: l.code, bytes: l.bytes }) }
+    }
+    out
+}
+
+priv fn beside(a: Letter, b: Letter) -> bool {
+    let gap = b.x - a.x - a.w
+    a.font == b.font && (a.y - b.y).abs() < 0.02 * a.size && a.text.trim() != "" && b.text.trim() != "" && gap.abs() < 0.12 * a.size
+}
+
+/// Sets the page whose own words are looked at first.
+pub fn File.near(mut f: File, i: u64) { f.close_to = i }
+
+/// How a font of the file shows an Arabic letter, or a few as one, in a shape. None when none of its words do.
+pub fn File.joined(mut f: File, id: u32, text: str, form: u32) -> Option<Coded> {
+    if id >= f.fonts.len() { return .None }
+    if f.lent.get_view(f.fonts[id].num) is .Some(m) {
+        let known: Option<FormCode> = m.lookup("$form $text")
+        return match known { .Some(x) => f.coded_as(id, x.code, x.bytes.to_u64(), text), .None => .None }
+    }
+    let key = form_key(id, form, text)
+    for i in f.learned_pages() {
+        let found: Option<FormCode> = match f.forms[i] { .Some(m) => m.lookup(key), .None => .None }
+        if found is .Some(x) { if f.coded_as(id, x.code, x.bytes.to_u64(), text) is .Some(c) { return .Some(c) } }
+    }
+    .None
+}
+
+/// A code of a font, when it does show `text`.
+priv fn File.coded_as(f: File, id: u32, code: u32, n: u64, text: str) -> Option<Coded> {
+    if id >= f.fonts.len() || n == 0 || n > 4 || f.fonts[id].kind is .Type3 || f.fonts[id].cmap.vertical { return .None }
+    let bytes: Vec<u8> = []
+    for i in 0..n { bytes.push((code >> ((n - 1 - i) * 8).to_u32()).to_u8()) }
+    let whole = bytes.clone()
+    whole.push_bytes(b"\x00\x00\x00\x00")
+    let g = f.shown(id, whole, 0)
+    if g.bytes != n || g.code != code || g.text != text || !(g.w > 0.0) || !f.shows(id, g.gid, 'x') { return .None }
+    .Some(Coded { bytes, gid: g.gid, w: g.w })
+}
