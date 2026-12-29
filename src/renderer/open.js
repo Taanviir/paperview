@@ -16,6 +16,7 @@ async function openPath(path, reload = false, rotation = path === state.path ? s
   const discarded = new Set(state.stamps), edits = pageTools.undo.length, filled = fieldsChanged();
   const change = kindOfChange(path), diff = change === 'deleted' || wantsDiff(path);
   let bytes, ready;
+  if (kind === 'sheet') readySheets();
   try {
     ready = reload || rotation || diff ? null : await busy(takeAhead(path));
     bytes = ready?.bytes || await busy(change === 'deleted' ? beforeOf(path) : window.api.readFile(path));

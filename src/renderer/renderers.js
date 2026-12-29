@@ -271,6 +271,31 @@ function drawRest(left, work, host) {
   return { stop: () => (stopped = true), now: () => { hurry = true; return done; } };
 }
 
+// How wide the pixels of a JPEG are stored, which is its height if it's turned as it's shown.
+function storedWidth(bytes) {
+  for (let i = 2; i + 9 < bytes.length && bytes[i] === 0xff;) {
+    const kind = bytes[i + 1];
+    if (kind >= 0xc0 && kind <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(kind)) return bytes[i + 7] * 256 + bytes[i + 8];
+    i += 2 + bytes[i + 2] * 256 + bytes[i + 3];
+  }
+  return 0;
+}
+// A JPEG can be read at an eighth of its size, or two eighths and so on, which takes about half as long as all of it.
+// The picture at the least of those that's still as wide as asked, or null.
+async function readSmall(bytes, w, h, across) {
+  const eighths = Math.ceil((8 * across) / w);
+  if (eighths > 7) return null;
+  const size = [w, h].map((n) => Math.ceil((n * eighths) / 8));
+  if (storedWidth(bytes) !== w) size.reverse();
+  const decoder = new ImageDecoder({ data: bytes, type: 'image/jpeg', desiredWidth: size[0], desiredHeight: size[1] });
+  try {
+    const { image } = await decoder.decode();
+    if (image.displayWidth >= across && (image.displayWidth > image.displayHeight) === (w > h)) return image;
+    image.close();
+    return null;
+  } finally { decoder.close(); }
+}
+
 // Large photos are shown at most this wide; saving writes them back at full size.
 const MAX_IMAGE_WIDTH = 1000;
 // A picture with more pixels than this is shrunk to what the screen shows: a 24-megapixel photo
@@ -336,7 +361,9 @@ async function renderImage(bytes, host, path, rotation) {
   };
   const shrunk = async (across) => {
     const mine = ++turn;
-    const small = await createImageBitmap(blob, { resizeWidth: across, resizeHeight: Math.max(1, Math.round((across * h) / w)), resizeQuality: 'high' });
+    const read = (/^jpe?g$/.test(extOf(path)) && !rotation && await readSmall(bytes, w, h, across).catch(() => null)) || blob;
+    const small = await createImageBitmap(read, { resizeWidth: across, resizeHeight: Math.max(1, Math.round((across * h) / w)), resizeQuality: 'high' });
+    if (read !== blob) read.close();
     if (mine !== turn || closed) return small.close();
     const canvas = Object.assign(document.createElement('canvas'), { width: small.width, height: small.height });
     canvas.getContext('bitmaprenderer').transferFromImageBitmap(small);

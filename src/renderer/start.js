@@ -271,5 +271,5 @@ async function openFirst(p, session) {
   return openAndList(p, true, session?.root ? { path: session.path, folder: session.folder, session } : null);
 }
 window.api.getPins().then((list) => { pins.list = list; renderList(); });
-const starting = window.api.looking ? null : start().then(async (said) => { await reopenKept(); return recoverEdits(notSaved() ? `Your changes to "${baseName(state.path)}" are back.` : said); });
+const starting = window.api.looking ? null : start().finally(windowReady).then(async (said) => { await reopenKept(); return recoverEdits(notSaved() ? `Your changes to "${baseName(state.path)}" are back.` : said); });
 window.api.onProblem((text) => toast(text || 'Something went wrong. If Paperview acts up, close it and open it again.', 7000));

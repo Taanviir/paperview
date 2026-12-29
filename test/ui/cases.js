@@ -750,6 +750,61 @@ module.exports = ({ saveInPanel, main, pageAt, wait, app, docs, repo, userData, 
       }
     },
 
+    'the keyboard goes from cell to cell in a spreadsheet': async () => {
+      const dir = path.join(docs, 'cells');
+      fs.cpSync(path.join(docs, '..', 'cells'), dir, { recursive: true });
+      const at = async (cell, how) => {
+        assert.equal(await main.js('pickedCells()?.cell'), cell, how);
+        await wait(60);
+        assert(await main.js(`(() => { const r = cellRect(gridNow(), picks.to), room = roomFor(picks.to.r); return r.top >= room.top - 2 && r.bottom <= room.bottom + 2; })()`), `${cell} is in view`);
+      };
+      const press = async (...keys) => { for (const k of keys) await main.key(k); };
+      try {
+        await main.js('rereadFolder()');
+        await open('cabins.xlsx');
+        await main.js("pickSheet('Bookings')");
+        await main.until("state.view.sheets.grid()?.lastRow === 150", 'the bookings');
+        await main.js('document.activeElement.blur()');
+        await press('ArrowDown');
+        await at('A1', 'the first press picks the first cell');
+        await press('ArrowDown', 'ArrowDown', 'ArrowRight');
+        await at('B3');
+        await press('Ctrl+ArrowDown');
+        await at('B151', 'the last filled one');
+        await press('ArrowDown');
+        await at('B151', 'and no further');
+        await press('Home');
+        await at('A151');
+        await press('End');
+        await at('F151', 'the last that is filled in its row');
+        await press('Ctrl+Home');
+        await at('A1', 'Ctrl+Home');
+        assert.equal(await main.js('viewer.scrollTop'), 0);
+        await press('PageDown');
+        const down = Number((await main.js('pickedCells().cell')).slice(1));
+        assert(down > 5 && down < 80, `a screen down is row ${down}`);
+        await at('A' + down);
+        await press('PageUp');
+        await at('A1', 'and back');
+        await press('ArrowRight', 'ArrowRight', 'ArrowRight', 'ArrowRight', 'ArrowDown', 'Shift+ArrowDown', 'Shift+ArrowDown');
+        await at('E2:E4', 'with Shift, those on the way');
+        await main.until("$('sheet-says').textContent.startsWith('Sum')", 'their sum');
+        await press('Tab');
+        await at('F4');
+        await press('Escape');
+        assert.equal(await main.js('pickedCells()'), null);
+
+        // From the file list, a click on a cell takes the keyboard along.
+        await main.js("document.querySelector('#doc-list li').focus()");
+        await main.click("[...document.querySelectorAll('.sheet-rows td')][8]");
+        const was = await main.js('state.path');
+        await press('ArrowDown');
+        assert.deepEqual([await main.js('state.path'), await main.js('picks.to.r - gridNow().firstRow')], [was, 2]);
+      } finally {
+        await cleanUp(dir);
+      }
+    },
+
     'files keep their own fonts, and one that is not here gets the nearest': async () => {
       const dir = path.join(docs, 'fonts');
       fs.cpSync(path.join(docs, '..', 'fonts'), dir, { recursive: true });

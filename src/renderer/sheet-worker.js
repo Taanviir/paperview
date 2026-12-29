@@ -6,6 +6,7 @@ import * as XLSX from '../../node_modules/xlsx/xlsx.mjs';
 import { readLook } from './sheet-look.mjs';
 import { calculator, isFault, parse, sheetsIn } from './sheet-formulas.mjs';
 import { numbersIn } from './sheet-numbers.mjs';
+import { partsOf } from './sheet-parts.mjs';
 
 // A sheet this big is shown in part: a table of a million cells would freeze the window.
 const MAX_CELLS = 250000;
@@ -13,12 +14,17 @@ const MAX_ROWS = 5000;
 // Up to this many cells, all of a sheet is read to compare it. It takes about a kilobyte for each.
 const MOST_COMPARED = 1.5e6;
 
-let source, ext, book;
+let source, ext, book, parts;  // parts: the file's, with only the rows that show
 
 async function read(sheets, from = 0) {
   // cellStyles is what makes SheetJS read column widths.
   const opts = { sheetRows: from === Infinity ? 0 : from + MAX_ROWS + 1, cellDates: true, cellStyles: true, cellHTML: false, cellFormula: true, dense: true, bookFiles: true, sheets };
   if (typeof source === 'string') return XLSX.read(source, { ...opts, type: 'string', FS: ext === 'tsv' ? '\t' : undefined });
+  if (source[0] === 0x50) {
+    // A zip this can't read may still be one the library can.
+    const all = await (from ? partsOf(source, opts.sheetRows || Infinity) : (parts ||= partsOf(source, opts.sheetRows))).catch(() => null);
+    if (all) return XLSX.parse_zip(all, { ...opts, cellNF: true, sheetStubs: true });  // as XLSX.read adds for cellStyles
+  }
   // Only the old formats need the code pages, which are large.
   if (source[0] !== 0x50) XLSX.set_cptable(await import('../../node_modules/xlsx/dist/cpexcel.full.mjs'));
   return XLSX.read(source, { ...opts, type: 'array' });
@@ -29,7 +35,11 @@ async function load(i) {
   const name = book.SheetNames[i];
   book.Sheets[name] ||= (await read(i)).Sheets[name];
   const all = book.Sheets[name]?.['!fullref'], from = all ? XLSX.utils.decode_range(all).s.r : 0;
-  if (from > MAX_ROWS / 2) book.Sheets[name] = (await read(i, from)).Sheets[name];
+  if (from > MAX_ROWS / 2) {
+    const far = await read(i, from);
+    book.Sheets[name] = far.Sheets[name];
+    [book.files, book.keys] = [far.files, far.keys];  // how its cells look is read from there
+  }
   return book.Sheets[name];
 }
 
@@ -253,6 +263,7 @@ self.onmessage = ({ data }) => {
     try {
       if ('source' in data) {
         ({ source, ext } = data);
+        parts = null;
         book = await read(0);
         postMessage({ id: data.id, value: { names: book.SheetNames, hidden: book.SheetNames.map((_, i) => Boolean(book.Workbook?.Sheets?.[i]?.Hidden)) } });
       } else if ('rows' in data) {

@@ -123,6 +123,16 @@ async function busy(work) {
   }
 }
 
+// There's something to see, so the window can show once it's drawn. The pages of a PDF come a moment after the file.
+async function windowReady() {
+  window.api.windowReady();
+  const frame = () => new Promise((r) => { requestAnimationFrame(r); setTimeout(r, 50); });
+  await frame();
+  while (state.kind === 'pdf' && !state.view?.broken && !docEl.querySelector('.pv-pdf-page > canvas[style]')) await frame();
+  for (let n = 0; n < 2; n++) await frame();
+  window.api.windowReady(true);
+}
+
 // Asks where to save a copy of the open file. Nothing if the user cancels, or if another file took its
 // place while the question was up: what's written would be that one, under this one's name.
 async function askWhere(name, ext) {

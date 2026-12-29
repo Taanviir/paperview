@@ -48,6 +48,8 @@ dialog.showMessageBox = async (_w, o) => { if (agree) { agree = false; return { 
 dialog.showMessageBoxSync = (_w, o) => { asked.push(o.message); return o.cancelId ?? 0; };
 
 app.on('web-contents-created', (_e, contents) => {
+  // Turned on again once the window shows, it would slow down one that's off the screen, as this is.
+  contents.setBackgroundThrottling = () => {};
   // As in main.js, not the one that only says the rest follows a frame later.
   contents.on('console-message', (e) => { if (e.level === 'error' && !/^ResizeObserver loop/.test(e.message)) errors.push(e.message); });
   contents.on('render-process-gone', (_e2, d) => errors.push('a page crashed: ' + d.reason));

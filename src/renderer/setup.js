@@ -12,6 +12,7 @@ async function firstStart() {
   $('setup').hidden = false;
   document.querySelector('.main').inert = true;
   showStep(0);
+  windowReady();
   await new Promise((r) => (setup.done = r));
 }
 
