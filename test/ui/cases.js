@@ -872,6 +872,27 @@ module.exports = ({ main, pageAt, wait, app, docs, repo, userData, asked, answer
           show(name);
           await look.until(`state.path?.endsWith('${name}') && docEl.querySelector('img')?.naturalWidth > 0`, `the picture in ${name}`);
         }
+        // As large as the screen, also for the next file, until it's made small again.
+        const { screen } = require('electron');
+        const filled = () => { const { width, height } = window().getBounds(), { workArea: all } = screen.getDisplayMatching(window().getBounds()); return Math.abs(width - all.width) < 4 && Math.abs(height - all.height) < 4; };  // Windows rounds, with its text enlarged
+        const fills = async (yes, how) => { for (let i = 0; i < 200 && filled() !== yes; i++) await wait(30); assert.equal(filled(), yes, how); };
+        await look.click('#look-large');
+        await fills(true, 'the button');
+        await look.until("$('look-large').title.startsWith('Make it small')");
+        show('report.docx');
+        await shows('report.docx', 'Quarterly report');
+        await fills(true, 'the next file too');
+        await look.key('F11');
+        await fills(false, 'F11');
+        // The message Windows sends for a double-click on the bar.
+        const twice = () => new Promise((resolve, reject) => require('child_process').execFile('powershell.exe', ['-NoProfile', '-Command',
+          `(Add-Type -PassThru -Name Post -Namespace Test -MemberDefinition '[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);')::PostMessage([IntPtr]${window().getNativeWindowHandle().readBigUInt64LE()}, 0xa3, [IntPtr]2, [IntPtr]0)`],
+        { windowsHide: true }, (e) => (e ? reject(e) : resolve())));
+        await twice();
+        await fills(true, 'a double-click on the bar');
+        await twice();
+        await fills(false, 'and another');
+
         // One key after another: the last one is what shows.
         for (const name of ['paper.pdf', 'book.xlsx', 'report.docx', 'notes.txt']) show(name);
         await shows('notes.txt', 'Second line');

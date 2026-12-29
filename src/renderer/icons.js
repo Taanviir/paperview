@@ -41,6 +41,8 @@ const ICONS = {
   newFolder: '<path d="M3 6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 10.500v6"/><path d="M9 13.500h6"/>',
   brackets: '<path d="m8 7-5 5 5 5"/><path d="m16 7 5 5-5 5"/>',
   beside: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/>',
+  larger: '<path d="M14 4h6v6"/><path d="M10 20H4v-6"/><path d="m20 4-7 7"/><path d="m4 20 7-7"/>',
+  smaller: '<path d="M19 10h-5V5"/><path d="M5 14h5v5"/><path d="m14 10 6-6"/><path d="m10 14-6 6"/>',
   swap: '<path d="m7 7-4 4 4 4"/><path d="M3 11h18"/><path d="m17 7 4 4-4 4"/>',
   out: '<path d="M14 4h6v6"/><path d="m20 4-9 9"/><path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/>',
   check: '<path d="m5 12.500 4.500 4.500L19 7"/>',

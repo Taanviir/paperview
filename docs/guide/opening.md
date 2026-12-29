@@ -57,6 +57,7 @@ Switch on **Quick look** in Settings (Ctrl+,). Then select a file in File Explor
 
 - The arrow keys still move in File Explorer, and the window follows.
 - **Space** or **Esc** closes it, and so does going to another program. After a click in the window, **Enter** or **Open** opens the file in Paperview.
+- The button with two arrows, or a double-click on the bar at the top, makes it fill the screen. It stays that way for the next files, until you press it again.
 - With a folder or several files selected, or while you type a name, Space does what it always does. The one exception: if you type to jump to a file and its name has a space, that Space opens quick look.
 - A web page shows as its code. Paperview shows it as a page.
 

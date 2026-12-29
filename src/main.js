@@ -25,7 +25,7 @@ app.on('child-process-gone', (_e, d) => d.reason !== 'clean-exit' && d.reason !=
 
 // The quick look page, and the one with the file beside the open one, may ask only for what they show. Said here, before the rest says what else there
 // is, so that it holds for all of it.
-const LOOK_MAY = ['look-read', 'look-zip', 'look-drawn', 'look-hide', 'look-open', 'look-key'];
+const LOOK_MAY = ['look-read', 'look-zip', 'look-drawn', 'look-hide', 'look-resize', 'look-open', 'look-key'];
 const handle = ipcMain.handle.bind(ipcMain);
 ipcMain.handle = (channel, answer) => handle(channel, (e, ...args) => {
   if ((isLook(e.sender) || isBeside(e.sender)) && !LOOK_MAY.includes(channel)) throw new Error('Quick look can\'t do this.');
