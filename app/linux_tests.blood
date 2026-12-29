@@ -40,3 +40,20 @@ test "Linux is asked for the part of a text it can be sure of" {
     assert sure_part("عقد الإيجار") == "عقد الإيجار" && sure_part("租约") == "租约"
     assert sure_part("Договор") == ""
 }
+
+/// Says where a link leads.
+priv layer Programs.Leads(to: str): winshell.Programs {
+    fn run(exe: str, args: Vec<str>, input: [u8], wait_ms: u32) -> winshell.Ran fails { winshell.Error } { winshell.Ran { status: 0, out: std.bytes.of_str("$to\0") } }
+}
+
+test "a link in WSL leads to its file, which Windows can open" {
+    provide { std.sys.MemFs } {
+        let link = join(ROOT, "link.txt")
+        provide { Programs.Leads("/d/a/10:30.md") } { assert led_to(link) == .Some(join(ROOT, "a\\10\u{f03a}30.md")) && led_to("C:\\link.txt").is_none() }
+        provide { Programs.Leads("/mnt/c/x.md") } { assert led_to(link) == .Some("C:\\x.md") }
+        // It is what it says, or there's nothing at its end.
+        provide { Programs.Leads("/d/link.txt") } { assert led_to(link).is_none() }
+        provide { Programs.Leads("") } { assert led_to(link).is_none() }
+        provide { winshell.Programs.None } { assert led_to(link).is_none() }
+    }
+}

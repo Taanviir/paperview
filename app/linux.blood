@@ -45,6 +45,19 @@ pub fn read_files(root: str, rules: Rules, list: str) -> Vec<str> {
     out
 }
 
+/// Where a link in WSL leads. No program on Windows can open one through the bridge, so Linux says. None for
+/// what isn't a link, or leads nowhere.
+pub fn led_to(path: str) -> Option<str> needs { std.sys.Fs, winshell.Programs } {
+    let .Some((distro, inside)) = winshell.in_wsl(path) else { return .None }
+    let opened: Option<std.os.Fd> = try std.sys.Fs.open(path, .Read)
+    if move opened is .Some(fd) { std.sys.Fs.close_quiet(move fd); return .None }
+    let got: Option<winshell.Ran> = try winshell.Programs.run("wsl.exe", ["-d", distro.clone(), "--cd", "/", "-e", "readlink", "-ez", "--", inside.clone()], [], 10000)
+    let .Some(ran) = got else { return .None }
+    let to = std.text.from_utf8_lossy(ran.out).replace("\0", "")
+    if ran.status != 0 || to == "" || to == inside { return .None }
+    typed_path(to, distro, "C:\\")
+}
+
 /// The places in `files` worth searching for a text. Of plain text files in WSL, those are the ones
 /// Linux finds it in.
 pub fn worth_reading(files: Vec<str>, query: str) -> Vec<u64> needs { winshell.Programs } {

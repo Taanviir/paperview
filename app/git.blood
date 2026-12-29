@@ -340,7 +340,8 @@ pub fn read_status(root: str, text: str) -> Repo {
         let path = under_root(root, std.text.join(fields.slice(skip, fields.len()), " "))
         let before = fields[if sort == 'u' { 8u64 } else { 6u64 }].clone()
         let is_new = before.replace("0", "") == ""
-        let gone = fields[1].byte(1) == 'D' || (fields[1].byte(0) == 'D' && fields[1].byte(1) == '.')
+        // Taken out by one side of a merge, it can still be there.
+        let gone = if sort == 'u' { fields[6] == "000000" } else { fields[1].byte(1) == 'D' || (fields[1].byte(0) == 'D' && fields[1].byte(1) == '.') }
         if is_new && gone { continue }
         let letter = if sort == 'u' { "!" } else if gone { "D" } else if is_new { "A" } else if sort == '2' { "R" } else { "M" }
         if gone { gone_from.insert(path.clone(), out.files.len()) }
@@ -352,6 +353,7 @@ pub fn read_status(root: str, text: str) -> Repo {
 }
 
 priv fn under_root(root: str, name: str) -> str {
+    if winshell.in_wsl(root).is_some() { return join(root, winshell.from_wsl(name)) }
     let at = root.clone()
     for part in name.split("/") { if part != "" { at = join(at, part) } }
     at

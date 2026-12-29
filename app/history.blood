@@ -32,7 +32,16 @@ pub enum HistoryAsk {
 
 pub enum HistorySaid { Versions { path: str, all: Vec<KeptAt> }, Brought { path: str, at: KeptAt, to: str, good: bool }, Restored { path: str, wrong: str }, NoFolder }
 
-pub struct Store { pub dir: str, pub on: bool = false, pub index: Index = Index {}, priv dirty: bool = false, priv last: i64 = 0, pub most: u64 = 2147483648 }
+pub struct Store {
+    pub dir: str
+    pub on: bool = false
+    pub index: Index = Index {}
+    /// It's on, but its list couldn't be read, as when another program has it open.
+    pub waiting: bool = false
+    priv dirty: bool = false
+    priv last: i64 = 0
+    pub most: u64 = 2147483648
+}
 
 priv const DAY: i64 = 86400000
 priv const DAYS: i64 = 30
@@ -45,13 +54,30 @@ pub fn keeps(path: str) -> bool { match kind_of(path) { .Word | .Pdf | .Slides |
 
 pub fn open_store(dir: str) -> Store needs { std.sys.Fs } {
     let s = Store { dir: dir.clone() }
-    let text: Option<str> = try std.sys.Fs.read_text(join(dir, "index.json"))
-    let .Some(t) = text else { return s }
-    s.on = true
-    let got: Option<Index> = try std.json.decode<Index>(t)
-    if got is .Some(i) { s.index = i.clone() }
+    let _ = s.load()
     s
 }
+
+/// Reads the list if there is one. False when that can't be done now, and starting a new one would lose
+/// every version.
+priv fn Store.load(mut s: Store) -> bool needs { std.sys.Fs } {
+    s.waiting = false
+    let at = join(s.dir, "index.json")
+    let there: Option<bool> = try std.sys.Fs.exists(at)
+    if there == .Some(false) { return true }
+    let raw: Option<Vec<u8>> = try std.sys.Fs.read(at)
+    let .Some(b) = raw else { s.waiting = true; return false }
+    let text: Option<str> = try b.to_str()
+    let got: Option<Index> = try std.json.decode<Index>(text ?? "")
+    if got is .Some(i) { s.index = i.clone(); s.on = true; return true }
+    // A damaged one is set aside with its versions, beside this one.
+    let _: Option<()> = try std.sys.Fs.remove_tree("${s.dir}$DAMAGED")
+    let aside: Option<()> = try std.sys.Fs.rename(s.dir, "${s.dir}$DAMAGED")
+    if aside.is_none() { s.waiting = true; return false }
+    s.make()
+}
+
+priv const DAMAGED: str = "-damaged"
 
 priv fn Store.blob_at(s: Store, blob: str) -> str { join(join(s.dir, "blobs"), blob) }
 
@@ -63,6 +89,10 @@ fn Store.save(mut s: Store) needs { std.sys.Fs } {
 
 pub fn Store.start(mut s: Store) -> bool needs { std.sys.Fs } {
     if s.on { return true }
+    s.load() && (s.on || s.make())
+}
+
+priv fn Store.make(mut s: Store) -> bool needs { std.sys.Fs } {
     let made: Option<()> = try std.sys.Fs.make_dir_all(join(s.dir, "blobs"))
     if made.is_none() { return false }
     s.on = true
@@ -74,10 +104,11 @@ pub fn Store.start(mut s: Store) -> bool needs { std.sys.Fs } {
 /// Switched off, everything kept is gone.
 pub fn Store.stop(mut s: Store) needs { std.sys.Fs } {
     s.on = false
+    s.waiting = false
     s.index = Index {}
     // The list goes first: without it history is off, whatever else is left.
     let _: Option<()> = try std.sys.Fs.remove(join(s.dir, "index.json"))
-    let _: Option<()> = try std.sys.Fs.remove_tree(s.dir)
+    for d in [s.dir.clone(), "${s.dir}$DAMAGED"] { let _: Option<()> = try std.sys.Fs.remove_tree(d) }
 }
 
 priv fn Store.place(s: Store, path: str) -> Option<u64> { for i in 0..s.index.files.len() { if s.index.files[i].path == path { return .Some(i) } }; .None }
@@ -115,12 +146,13 @@ pub fn Store.note(mut s: Store, path: str, now: i64, room: Option<u64>) -> bool 
 }
 
 /// The versions other than the one there is now, the latest first.
-pub fn Store.versions(s: Store, path: str) -> Vec<KeptAt> {
+pub fn Store.versions(s: Store, path: str) -> Vec<KeptAt> needs { std.sys.Fs } {
     let out: Vec<KeptAt> = []
     let .Some(i) = s.place(path) else { return out }
     let n = s.index.files[i].all.len()
     if n == 0 { return out }
-    let now = s.index.files[i].all[n - 1].blob.clone()
+    let there: Option<bool> = try std.sys.Fs.exists(path)
+    let now = if there == .Some(false) { "" } else { s.index.files[i].all[n - 1].blob.clone() }
     for k in 0..n { let v = s.index.files[i].all[n - 1 - k]; if v.blob != now { out.push(KeptAt { id: v.seen, time: v.time }) } }
     out
 }
@@ -185,19 +217,32 @@ pub fn Store.tidy(mut s: Store, now: i64) needs { std.sys.Fs } {
         if kept.len() != all.len() { s.dirty = true }
         s.index.files[i].all = move kept
     }
-    while s.size() > s.most {
-        let worst: Option<(u64, u64, bool, i64)> = .None
+    let size = s.size()
+    if size > s.most {
+        let uses: Map<str, u64> = Map.new()
+        // Whether it's the latest, when it was replaced, and where it is.
+        let old: Vec<(bool, i64, u64, i64)> = []
         for i in 0..s.index.files.len() {
             let n = s.index.files[i].all.len()
             for k in 0..n {
-                let last = k + 1 == n
-                let at = if last { s.index.files[i].all[k].seen } else { s.index.files[i].all[k + 1].seen }
-                let sooner = match worst { .Some(w) => if w.2 != last { w.2 } else { at < w.3 }, .None => true }
-                if sooner { worst = .Some((i, k, last, at)) }
+                let v = s.index.files[i].all[k]
+                uses.insert(v.blob.clone(), (uses.lookup(v.blob) ?? 0) + 1)
+                old.push((k + 1 == n, if k + 1 == n { v.seen } else { s.index.files[i].all[k + 1].seen }, i, v.seen))
             }
         }
-        let .Some(w) = worst else { break }
-        let _ = s.index.files[w.0].all.try_remove(w.1)
+        old.sort_by({ a, b => if a.0 != b.0 { if b.0 { .Less } else { .Greater } } else { a.1.cmp(b.1) } })
+        for (_, _, i, seen) in old {
+            if size <= s.most { break }
+            for k in 0..s.index.files[i].all.len() {
+                if s.index.files[i].all[k].seen != seen { continue }
+                let v = s.index.files[i].all[k].clone()
+                let left = (uses.lookup(v.blob) ?? 1) - 1
+                uses.insert(v.blob.clone(), left)
+                if left == 0 { size -= v.size }
+                let _ = s.index.files[i].all.try_remove(k)
+                break
+            }
+        }
         s.dirty = true
     }
     s.index.files.retain({ f => f.all.len() > 0 })
@@ -216,6 +261,7 @@ pub fn keep_versions(dir: str, asks: std.sync.Channel<HistoryAsk>, done: std.syn
     loop {
         let .Ok(ask) = try asks.recv() else { break }
         let now = std.sys.Clock.wall().ns / 1000000
+        if s.waiting { let _ = s.load() }
         match move ask {
             .Switch { on } => { if on { if !s.start() { let _ = done.try_send(.History { said: .NoFolder }) } } else { s.stop() } }
             .Note { path } => { let _ = s.note(path, now, .None) }
