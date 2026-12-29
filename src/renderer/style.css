@@ -30,6 +30,7 @@
   --paper-ours: #fff;
   --bar: 43px;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
   --shadow: 0 4px 16px rgb(0 0 0 / 0.14);
   --ui: Figtree, "Segoe UI", system-ui, sans-serif;
@@ -259,10 +260,12 @@ body.resizing #viewer { pointer-events: none; }
 .menu [data-key]::after { content: attr(data-key); color: var(--muted); font-size: 12px; }
 .menu button:focus-visible { outline: none; background: var(--sel-bg); }
 #more-menu { transform-origin: top right; }
-/* The two from a button grow out of it, quickly. The right-click ones are there at once. */
+#beside-menu { transform-origin: top right; }
+.tool-menu { transform-origin: top left; }
+/* Those from a button grow out of it, quickly. The right-click ones are there at once, and so is any from a key. */
 @media (prefers-reduced-motion: no-preference) {
-  #more-menu { transition: scale 130ms var(--ease-out), opacity 130ms var(--ease-out); }
-  @starting-style { #more-menu { scale: 0.96; opacity: 0; } }
+  body:not(.by-key) :is(#more-menu, #beside-menu, .tool-menu) { transition: scale 130ms var(--ease-out), opacity 130ms var(--ease-out); }
+  @starting-style { body:not(.by-key) :is(#more-menu, #beside-menu, .tool-menu) { scale: 0.96; opacity: 0; } }
 }
 
 /* An HTML file as a page: a view of its own covers the slot. */
@@ -293,6 +296,7 @@ body.paging :is(.tools-start, .file-bar) { display: none; }
 .page-thumb[aria-selected="true"] { border-color: var(--accent); background: var(--sel-bg); color: var(--sel-fg); }
 .page-thumb .frame { height: 200px; display: grid; place-items: center; }
 .page-thumb img { display: block; background: #fff; box-shadow: 0 1px 4px rgb(0 0 0 / 0.25); }
+@media (prefers-reduced-motion: no-preference) { body:not(.by-key) .page-thumb img { transition: transform 220ms var(--ease-in-out); } }
 .pages-grid.dragging, .pages-grid.dragging .page-thumb { cursor: grabbing; }
 .page-thumb.dragged { opacity: 0.45; }
 .page-thumb:is(.drop-before, .drop-after)::before { content: ""; position: absolute; top: 4px; bottom: 4px; width: 3px; border-radius: 2px; background: var(--accent); }
@@ -409,7 +413,10 @@ body.previewing #doc .pv-text { width: 600px; padding: 28px 36px; }
   animation: busy 1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 @keyframes busy { from { translate: -100% 0; } to { translate: 300% 0; } }
+@media (prefers-reduced-motion: reduce) { .busy::before { width: 100%; animation: waiting 1s ease-in-out infinite alternate; } }
 #doc-size { overflow: clip; }
+#doc-size.turning { overflow-clip-margin: 400px; }
+.pv-pdf-page > canvas.turning { position: absolute; top: 50%; left: 50%; pointer-events: none; }
 #doc { transform-origin: 0 0; }
 /* Files drawn ahead of time: laid out at the page's size, never seen or scrolled to. */
 .ahead { position: absolute; top: 0; left: 0; width: 100%; height: 100%; contain: strict; overflow: clip; opacity: 0; pointer-events: none; z-index: -1; }
@@ -421,7 +428,7 @@ body.previewing #doc .pv-text { width: 600px; padding: 28px 36px; }
 .pv-media video::cue { background: rgb(0 0 0 / 0.65); font-family: var(--ui); }
 /* Subtitles stay clear of the controls while those show. */
 .pv-media:not(.idle) video::-webkit-media-text-track-container { transform: translateY(-56px); }
-.media-bar { --handle: #fff; position: absolute; inset: auto 0 0; display: flex; align-items: center; gap: 8px; padding: 36px 14px 10px; background: linear-gradient(transparent, rgb(0 0 0 / 0.75)); color-scheme: dark; transition: opacity 200ms; }
+.media-bar { --handle: #fff; position: absolute; inset: auto 0 0; display: flex; align-items: center; gap: 8px; padding: 36px 14px 10px; background: linear-gradient(transparent, rgb(0 0 0 / 0.75)); color-scheme: dark; transition: opacity 100ms; }
 .media-bar button.icon { flex: none; color: inherit; }
 .media-bar button:hover { background: rgb(255 255 255 / 0.18); }
 .media-bar button[aria-pressed="false"] { opacity: 0.5; }
@@ -431,7 +438,7 @@ body.previewing #doc .pv-text { width: 600px; padding: 28px 36px; }
 .media-bar select:hover { background-color: rgb(255 255 255 / 0.18); }
 .media-time { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .pv-media.idle { cursor: none; }
-.pv-media.idle .media-bar { opacity: 0; }
+.pv-media.idle .media-bar { opacity: 0; transition-duration: 200ms; }
 .pv-media.sound { background: none; color: var(--text); }
 .pv-media.sound video { display: none; }
 .pv-media.sound .media-bar { background: var(--panel); border-top: 1px solid var(--line); padding-top: 10px; color-scheme: inherit; --handle: var(--accent); }
@@ -988,12 +995,17 @@ body:is(.reading, .mark-bar-on, .pdf-editing) .toast, .toast.over-media { bottom
   box-shadow: var(--shadow);
   z-index: 46;
 }
+.toast { transition: opacity 180ms, translate 220ms var(--ease-out); }
+.toast[hidden] { opacity: 0; translate: -50% 8px; pointer-events: none; transition: opacity 150ms var(--ease-out), translate 150ms var(--ease-out), display 150ms allow-discrete; }
+@starting-style { .toast { opacity: 0; translate: -50% 8px; } }
+@media (prefers-reduced-motion: reduce) {
+  .toast[hidden] { translate: -50% 0; }
+  @starting-style { .toast { translate: -50% 0; } }
+}
 @media (prefers-reduced-motion: no-preference) {
-  .toast { transition: opacity 180ms, translate 220ms var(--ease-out); }
-  @starting-style { .toast { opacity: 0; translate: -50% 8px; } }
-  /* Only the ones reached with the pointer or once in a while: search comes up at once. */
-  dialog:not(.palette) { transition: scale 180ms var(--ease-out), opacity 180ms var(--ease-out); }
-  @starting-style { dialog:not(.palette)[open] { scale: 0.97; opacity: 0; } }
+  /* Search comes up at once, and so does any opened with a key. */
+  body:not(.by-key) dialog:not(.palette) { transition: scale 180ms var(--ease-out), opacity 180ms var(--ease-out); }
+  @starting-style { body:not(.by-key) dialog:not(.palette)[open] { scale: 0.97; opacity: 0; } }
 }
 
 dialog {

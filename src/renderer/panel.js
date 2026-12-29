@@ -67,7 +67,7 @@ function slidePanel(shown, still) {
   if (shown) { setInfo(false); if (picks.row !== null) readRow(null); }
   putSide(panel.el, shown, still);
   const moved = was - at();
-  if (!still && moved && state.zoom === zoom && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  if (!still && moved && state.zoom === zoom && !calm()) {
     $('doc-size').animate([{ transform: `translateX(${moved}px)` }, { transform: 'none' }], { duration: shown ? 260 : 200, easing: 'cubic-bezier(0.32, 0.72, 0, 1)' });
   }
 }

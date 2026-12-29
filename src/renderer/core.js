@@ -80,6 +80,12 @@ async function afterPress() {
   while (pressing) await new Promise((r) => setTimeout(r, 30));
 }
 
+// Nothing moves for a key: what one opens is there at once. by-key is for the styles, until the pointer is used again.
+const byKey = () => document.body.classList.contains('by-key');
+window.addEventListener('keydown', () => document.body.classList.add('by-key'), true);
+window.addEventListener('pointerdown', () => document.body.classList.remove('by-key'), true);
+const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+
 let toastTimer;
 function toast(msg, ms = 2600) {
   if (editActive()) window.api.editDo('say', msg);  // the editor would cover it

@@ -805,6 +805,70 @@ module.exports = ({ saveInPanel, main, pageAt, wait, app, docs, repo, userData, 
       }
     },
 
+    'what moves after a click is there at once for a key, and ends where it belongs': async () => {
+      const six = await sixPages(), moving = (of) => main.js(`(() => { getComputedStyle(document.body).color; return document.getAnimations().filter((a) => ${of}).length; })()`);
+      const over = (what) => main.until("document.getAnimations().every((a) => a.playState !== 'running' || a.effect.getTiming().iterations === Infinity)", what);
+      const settings = "a.effect.target.id === 'settings-dialog'";
+      try {
+        // Windows and menus.
+        await open('paper.pdf');
+        await main.key('Ctrl+,');
+        await main.until("$('settings-dialog').open");
+        assert.equal(await moving(settings), 0, 'opened with a key');
+        await main.key('Escape');
+        await main.click('#btn-more');
+        assert(await moving("a.effect.target.id === 'more-menu'") > 0, 'the menu grows');
+        await over('the menu to be there');
+        await main.click('#btn-settings');
+        await main.until("$('settings-dialog').open");
+        assert(await moving(settings) > 0, 'opened with a click');
+        await main.key('Escape');
+
+        // A message goes, also when another takes its place while it does.
+        await main.js("toast('One', 30)");
+        await main.until("$('toast').hidden && getComputedStyle($('toast')).display !== 'none'", 'the message on its way out');
+        await main.js("toast('Two', 200)");
+        assert.equal(await main.js("getComputedStyle($('toast')).display + $('toast').textContent"), 'blockTwo');
+        await main.until("getComputedStyle($('toast')).display === 'none'", 'the message to be gone');
+
+        // A picture turns into the place it has without that.
+        await open('picture.png');
+        await main.click('#btn-turn');
+        await main.until("state.rotation === 90 && document.getAnimations().some((a) => a.effect.target === pages()[0])", 'the picture turning');
+        await over('the picture turned');
+        const box = () => main.js("(() => { const r = pages()[0].getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round).join(); })()"), turned = await box();
+        await main.js('fit()');
+        assert.equal(await box(), turned);
+        await main.js('rotate(-90)');
+        await openAt(path.join(docs, 'aloud', 'long.pdf'));
+        await main.until("docEl.querySelector('.pv-pdf-page > canvas[style]')", 'its first page');
+        await main.click('#btn-more');
+        await main.click('#btn-turn-pdf');
+        await main.until("docEl.querySelector('canvas.turning')", 'the page turning, with what was on it');
+        await main.until("!document.querySelector('.turning') && docEl.querySelector('.pv-pdf-page > canvas[style]')", 'only the page drawn again');
+        await main.js('rotate(-90)');
+
+        // Pages, and once more before they're there.
+        await openPages(six);
+        await main.click(thumb(2));
+        await main.click('#pages-delete');
+        assert(await moving("a.id === 'glide'") >= 3, 'the pages after it');
+        await main.click('#pages-undo');
+        await over('the pages to be there');
+        assert.deepEqual(await left(), [1, 2, 3, 4, 5, 6]);
+        for (let i = 0; i < 4; i++) await main.click('#pages-right');
+        await over('it to be turned');
+        assert(await main.js(`Math.abs(new DOMMatrix(getComputedStyle(${thumb(2)}.querySelector('img')).transform).a - 1) < 0.001`), 'upright again');
+        await main.click('#pages-undo');
+        await main.click('#pages-undo');
+        await main.click('#pages-undo');
+        await main.click('#pages-undo');
+      } finally {
+        await main.js('endPages()');
+        await cleanUp(six);
+      }
+    },
+
     'files keep their own fonts, and one that is not here gets the nearest': async () => {
       const dir = path.join(docs, 'fonts');
       fs.cpSync(path.join(docs, '..', 'fonts'), dir, { recursive: true });
@@ -1530,6 +1594,7 @@ module.exports = ({ saveInPanel, main, pageAt, wait, app, docs, repo, userData, 
 
         // Kept meanwhile, as a crash would find it.
         await main.until("keeper.what.includes('Jane Example')", 'a copy of it');
+        await main.until('window.api.itemsRead(state.path).then(Boolean)', 'the copy to be written');
         assert.deepEqual(await main.js("(async () => { const { fields } = JSON.parse(await window.api.itemsRead(state.path)); return fields.length; })()"), await main.js('state.view.form.filled().length'));
 
         // One at a time, to nothing left to save.
@@ -1661,6 +1726,7 @@ module.exports = ({ saveInPanel, main, pageAt, wait, app, docs, repo, userData, 
       const before = fs.readFileSync(six);
       // From the middle of one page to just left of the middle of another, in steps, as a hand does.
       const drag = async (from, to, side = -20) => {
+        await main.until("!document.getAnimations().some((a) => a.id === 'glide')", 'the pages to stand still');
         const at = await main.js(`[${thumb(from)}, ${thumb(to)}].map((el) => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })`);
         const mouse = (type, x, y) => main.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1 });
         await mouse('mousePressed', at[0].x, at[0].y);

@@ -97,7 +97,7 @@ class Page {
     const at = await this.until(`(() => {
       const el = ${find};
       const r = el?.getBoundingClientRect();
-      if (!r?.width || el.disabled) return null;
+      if (!r?.width || el.disabled || (el.closest('.page-thumb') && document.getAnimations().some((a) => a.id === 'glide'))) return null;  // or it would have moved on by the time of the click
       const x = r.left + r.width / 2, y = r.top + r.height / 2;
       return el.contains(document.elementFromPoint(x, y)) ? { x, y } : null;
     })()`, `${target} to be there to click`);

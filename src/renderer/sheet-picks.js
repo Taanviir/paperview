@@ -161,7 +161,7 @@ function readRow(r) {
     $('row-title').textContent = title || `Row ${g.inFile(r) + 1}`;
     $('row-panel').querySelector('.panel-body').scrollTop = 0;
   }
-  if (on !== was) putSide($('row-panel'), on);
+  if (on !== was) putSide($('row-panel'), on, byKey());
   drawPicks();
   if (on) keepRowInView(r);
 }
