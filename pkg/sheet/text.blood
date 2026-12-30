@@ -12,10 +12,20 @@ priv fn open_text(move raw: Vec<u8>, ext: str) -> Book {
     let delimiter: u8 = named ?? (if ext_is(ext, "tsv") { '\t' } else { guess_separator(data) })
     if delimiter == '"' || delimiter == '\n' || delimiter == '\r' { delimiter = ',' }
     let b = Book { source: .Text, data: move data, delimiter }
-    b.formats.push(parse_format("General"))
-    b.styles.push(Style {})
+    plain_styles(mut b)
     b.tabs.push(Tab { name: "Sheet1" })
     b
+}
+
+/// Cells of plain text that are dates, and those the file calls text however much they look like numbers.
+priv const AS_DATE: u32 = 1
+priv const AS_TEXT: u32 = 2
+
+priv fn plain_styles(mut b: Book) {
+    for code in ["General", "m/d/yyyy", "@"] {
+        b.styles.push(Style { format: b.formats.len().to_u32() })
+        b.formats.push(parse_format(code))
+    }
 }
 
 /// UTF-8 or UTF-16 by its mark or its look, and otherwise what its letters look like.
@@ -68,18 +78,30 @@ priv fn guess_separator(s: [u8]) -> u8 {
             at += 1
         }
         let score: u64 = 0
-        for n in 1..200 {
+        for n in counts.keys_view() {
+            if n == 0 { continue }
             let same = counts.get_cloned(n) ?? 0
             // Agreement between lines first, then the number of columns.
             if same > 0 { score = std.num.max(score, same * 1000 + n) }
         }
-        // Where both split the lines alike, the commas are most likely in the numbers.
-        if score > most || score > 0 && score == most && sep == ';' {
+        if score > most || sep == ';' && score > 0 && score / 1000 == most / 1000 && commas_in_numbers(s) {
             most = score
             best = sep
         }
     }
     best
+}
+
+/// Whether most of the first commas stand between digits, as in 1,5;2,5.
+priv fn commas_in_numbers(s: [u8]) -> bool {
+    let inside: u64 = 0
+    let all: u64 = 0
+    for i in 1..std.num.min(s.len(), 65_536) {
+        if s[i] != ',' { continue }
+        all += 1
+        if is_digit(s[i - 1]) && i + 1 < s.len() && is_digit(s[i + 1]) { inside += 1 }
+    }
+    inside * 2 > all
 }
 
 priv fn load_text(mut b: Book) -> Sheet {
@@ -105,7 +127,13 @@ priv fn load_text(mut b: Book) -> Sheet {
         at = got.next
         row += 1
     }
-    let (commas, unclear) = read_numbers(mut g, b.delimiter == ';')
+    finish_plain(mut b, move g, b.delimiter == ';')
+}
+
+priv fn finish_plain(mut b: Book, move done: Grid, semicolons: bool) -> Sheet {
+    let g = done
+    read_dates(mut g)
+    let (commas, unclear) = read_numbers(mut g, semicolons)
     let s = finish_grid(mut b, move g)
     s.commas = move commas
     s.unclear = move unclear

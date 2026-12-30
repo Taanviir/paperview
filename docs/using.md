@@ -226,12 +226,14 @@ Each sheet has a tab at the bottom. Ctrl+Page Up and Ctrl+Page Down go through t
 Click a cell, and the bar at the bottom says what you can do with it. A double-click does it at once, and a right-click lists everything. The file itself never changes.
 
 - **Only** and the cell's value, such as **Only Open**, leaves the rows with that value in the column. Do it again in another column to narrow it further. Click the tag in the bar, or press Esc, to bring the other rows back.
-- **Where from?** says in words how a total is worked out, such as "Adds up Price in Bookings where Status is Open", and lights up the cells it reads. **Show them** goes to those on another sheet. A formula that's hard to put in words shows as it is.
+- **Where from?** says in words how a total is worked out, such as "Adds up Price in Bookings where Status is Open", and lights up the cells it reads. **Show them** goes to those on another sheet. A formula that's hard to put in words shows as it is. It works in .xlsx, .xls and .ods files. A few rare formulas in an .xls can't be read and don't offer it.
 - **Several cells** picked together show their sum, average and count.
 - **With the keyboard.** The arrow keys go from cell to cell, as in Excel. Ctrl with an arrow jumps to the end of the filled cells, Home and End go to the ends of the row, and Ctrl+Home and Ctrl+End to the first and last cell. Tab and Enter go right and down. With Shift, the arrows pick several cells. Esc lets go.
 - **A row by itself.** Click its number and it opens at the side, each value under its column's heading. ↑ and ↓ go to the next row, and Esc closes it.
 
-In a CSV file, Paperview works out for each column whether a comma or a point starts the decimals, so 1.234,56 and 1,234.56 both add up right. If a column has both, there's no sum. Cells that look like an amount but can't be read as one are counted as not added.
+An .xls file that is really a web page, as banks and other sites export them, opens with each of its tables as a sheet. So does Excel's XML of 2003.
+
+In a CSV file, Paperview works out for each column whether a comma or a point starts the decimals, so 1.234,56 and 1,234.56 both add up right. If a column has both, there's no sum. Cells that look like an amount but can't be read as one are counted as not added. Dates and times stand at the right, as in Excel, and aren't added up.
 
 Leaving only some rows needs column headings. Where Paperview finds none, it isn't offered.
 
@@ -245,7 +247,7 @@ Charts and pictures in a sheet don't show.
 
 An email shows who wrote it, when, the message and what's attached. Click an attachment to open it. Pictures that would load from the internet are left out, since they tell the sender you read it.
 
-A zip shows what's in it. Click a file to open it. Nothing else is unpacked, and files locked with a password can't be opened.
+A zip shows what's in it, up to 20,000 files. Click a file to open it. Nothing else is unpacked, and files locked with a password can't be opened.
 
 A file opened from either is a copy that goes when Paperview closes, so it can't be edited. **Open in its usual app** first asks where to save a copy, and opens that one. Alt+↑ goes back to the email or zip. **Save** and **Export PDF** suggest your Downloads folder.
 
@@ -267,7 +269,7 @@ Ctrl+← and Ctrl+→ go a sentence back or on. The bar at the bottom has the sp
 
 ## Videos and music
 
-They go on from where you stopped. Space or a click pauses, and a double-click or F fills the screen. Ctrl+↑ and Ctrl+↓ change the speed, M mutes and C turns subtitles on or off. Subtitles come from a .srt or .vtt file with the same name as the video.
+They go on from where you stopped. Space or a click pauses, and a double-click or F fills the screen. Ctrl+↑ and Ctrl+↓ change the speed, M mutes and C turns subtitles on or off. Subtitles come from a .srt or .vtt file with the same name as the video. If the PC can't show a video's picture, the page says so and plays the sound.
 
 Paperview plays what Windows can, or GStreamer on Linux. If it can't play one, it says so.
 

@@ -340,3 +340,14 @@ test "the list of shortcuts leaves out what doesn't work now" {
 test "a pinned folder's letter is the first one its name has" {
     assert first_letter("_éclair") == "É" && first_letter("(2026) taxes") == "2" && first_letter("--") == ""
 }
+
+test "words that overlap in time both show, and a picture that can't be decoded is said" {
+    provide { media.Player.Memory } {
+        media.MemoryPlayer.add("/a.mp4", media.Clip { duration: 9.0 })
+        let p = Playing { handle: media.Player.open("/a.mp4")?, now: media.State { position: 2.0 }, cues: media.subtitles("1\n00:00:01,000 --> 00:00:04,000\none\n\n2\n00:00:02,000 --> 00:00:03,000\ntwo\n") }
+        assert cue_at(p) == .Some("two\none")
+        p.now.position = 3.5
+        assert cue_at(p) == .Some("one")
+    }
+    assert is_film("/a.MP4") && !is_film("/a.m4a") && !is_film("/a.mp3")
+}

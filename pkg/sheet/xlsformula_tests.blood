@@ -1,0 +1,60 @@
+namespace sheet
+
+priv fn read_codes(s: [u8]) -> str { read_codes_at(s, (0, 0), 0) }
+
+priv fn read_codes_at(s: [u8], at: (u32, u32), page: u32) -> str {
+    let known = XlsNames { functions: functions_of(), sheets: ["Two", "My list", ""], names: ["Rate", "_xlfn.IFS"] }
+    xls_formula(s, known, at, page) ?? "none"
+}
+
+test "codes of an xls become a formula" {
+    assert read_codes(b"\x24\x00\x00\x00\xC0\x24\x00\x00\x01\xC0\x05") == "A1*B1"
+    assert read_codes(b"\x25\x01\x00\x08\x00\x01\x00\x01\x00\x22\x01\x04\x00") == "SUM($$B$$2:$$B$$9)"
+    assert read_codes(b"\x25\x00\x00\xFF\xFF\x02\xC0\x02\xC0\x19\x10\x00\x00\x1E\x05\x00\x15\x03") == "SUM(C:C)+(5)"
+    assert read_codes(b"\x44\x00\x00\x00\xC0\x1E\x02\x00\x21\x1B\x00") == "ROUND(A1,2)"
+    assert read_codes(b"\x5A\x00\x00\x02\x00\x00\xC0\x3B\x01\x00\x00\x00\x01\x00\x00\xC0\x01\xC0\x08") == "Two!A3&'My list'!A1:B2"
+    assert read_codes(b"\x17\x03\x00a\"b\x1D\x01\x16\x1C\x2A\x22\x04\x01\x00") == "IF(\"a\"\"b\",TRUE,,#N/A)"
+    assert read_codes(b"\x17\x01\x01\x2D\x4E\x13\x14") == "-\"中\"%" && read_codes(b"\x1F\x00\x00\x00\x00\x00\x00\xF8\x3F") == "1.5"
+    assert read_codes(b"\x43\x01\x00\x00\x00") == "Rate" && read_codes(b"\x43\x02\x00\x00\x00\x1E\x01\x00\x22\x02\xFF\x00") == "IFS(1)"
+    // Written for the cell they're in: one row up, one column to the left.
+    assert read_codes_at(b"\x2C\xFF\xFF\xFF\xC0", (4, 2), 0) == "B4"
+    assert read_codes_at(b"\x24\x02\xC0\x01\x24\x03\x00\x02\x03", (0, 0), 1252) == "B3+$$C$$4" && read_codes_at(b"\x2C\xFF\xFF\xFF", (4, 2), 1252) == "B4"
+}
+
+test "codes this doesn't know, and damaged ones, are left without a formula" {
+    for bad in [std.slice.to_vec(b"\x20\x00\x00\x00\x00\x00\x00\x00"), std.slice.to_vec(b"\x03"), std.slice.to_vec(b"\x24\x00\x00"), std.slice.to_vec(b"\x1E\x01\x00\x1E\x01\x00"), std.slice.to_vec(b"\x3A\x02\x00\x00\x00\x00\x00"), std.slice.to_vec(b"\x22\x09\x04\x00"), std.slice.to_vec(b"\x21\x35\x00"), std.slice.to_vec(b"\x17\xFF\x01a"), std.slice.to_vec(b"\xFF")] { assert read_codes(bad) == "none" }
+}
+
+priv fn formula_cell(mut out: std.bytes.Bytes, row: u8, col: u8, codes: [u8]) {
+    let body = std.bytes.Bytes.new()
+    body.push_bytes([row, 0, col, 0, 0, 0])
+    body.push_bytes(b"\x00\x00\x00\x00\x00\x00\x08\x40\x00\x00\x00\x00\x00\x00")
+    body.push_u16_le(codes.len().to_u16())
+    body.push_bytes(codes)
+    record(mut out, 0x06, body.view_of())
+}
+
+test "an xls keeps its formulas, and lends one to the cells it was filled into" {
+    let out = std.bytes.Bytes.new()
+    record(mut out, 0x809, b"\x00\x06\x10\x00")
+    formula_cell(mut out, 0, 1, b"\x24\x00\x00\x00\xC0\x1E\x02\x00\x05")
+    formula_cell(mut out, 1, 1, b"\x01\x01\x00\x01\x00")
+    record(mut out, 0x4BC, b"\x01\x00\x02\x00\x01\x01\x00\x02\x05\x00\x4C\x00\x00\xFF\xC0")
+    formula_cell(mut out, 2, 1, b"\x01\x01\x00\x01\x00")
+    formula_cell(mut out, 3, 1, b"\x01\x09\x00\x09\x00")
+    record(mut out, 0x0A, [])
+    let b = people()?
+    let g = Grid {}
+    read_xls_sheet(mut b, mut g, out, 0)
+    let s = finish_grid(mut b, move g)
+    assert s.formula(0, 1) == .Some("A1*2") && s.formula(1, 1) == .Some("A2") && s.formula(2, 1) == .Some("A3") && s.formula(3, 1) is .None
+}
+
+test "OpenDocument formulas are written as Excel does" {
+    for (from, to) in [("of:=SUM([.A2:.B2])", "SUM(A2:B2)"), ("of:=IF([.$$A$$1]>5;\"a;b\";[$$Two.B3])", "IF($$A$$1>5,\"a;b\",Two!B3)"), ("of:=[$$'It''s'.A1:.B2]", "'It''s'!A1:B2"), ("of:=SUM({1;2|3;4})", "SUM({1,2;3,4})"), ("msoxl:=A1+1", "A1+1"), ("=[.A1]", "A1"), ("of:=#NUM!", "#NUM!"), ("of:=[.A1:.B2]![.B1:.C1]", "A1:B2 B1:C1")] { assert excel_formula(from) == .Some(to.clone()) }
+    for no in ["of:=['file:///a.ods'#$$Two.A1]", "of:=[.A1", "of:=[.#REF!]"] { assert excel_formula(no) is .None }
+    let z = zip.Archive.new()
+    put(mut z, "content.xml", "<document-content><body><spreadsheet><table name=\"One\"><table-row><table-cell value-type=\"float\" value=\"3\" formula=\"of:=SUM([.B1:.C1])\"><p>3</p></table-cell></table-row></table></spreadsheet></body></document-content>")?
+    let s = table_of(zip.Archive.to_bytes(z), "ods")?
+    assert s.formula(0, 0) == .Some("SUM(B1:C1)")
+}

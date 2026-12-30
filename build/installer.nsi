@@ -33,6 +33,7 @@ VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 Taanviir"
 !insertmacro MUI_LANGUAGE "English"
 
 Var Updating
+Var Closed
 
 ; A running copy holds its own file, so it can't be opened for writing. An update waits for it to
 ; close. Else the user is asked to close it, as it may have a question about unsaved changes.
@@ -78,6 +79,13 @@ Function .onInit
   ${GetOptions} $R8 "--update" $R9
   ${IfNot} ${Errors}
     StrCpy $Updating 1
+  ${EndIf}
+  ; An update put in on closing.
+  StrCpy $Closed 0
+  ClearErrors
+  ${GetOptions} $R8 "--stay-closed" $R9
+  ${IfNot} ${Errors}
+    StrCpy $Closed 1
   ${EndIf}
 FunctionEnd
 
@@ -133,6 +141,14 @@ Function .onInstSuccess
   ; A plain silent install starts nothing.
   ${If} ${Silent}
   ${AndIf} $Updating == 0
+    Return
+  ${EndIf}
+  ; Quick look was ended to get at the file. Opening Paperview starts it again, so without that it's done here.
+  ${If} $Closed == 1
+    ReadRegStr $R0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APP} Quick Look"
+    ${If} $R0 != ""
+      Exec '$R0'
+    ${EndIf}
     Return
   ${EndIf}
   Exec '"${EXE}"'

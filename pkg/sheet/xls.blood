@@ -101,11 +101,11 @@ priv fn tape_string(s: [u8], mut t: Tape, count: u64) -> str {
 }
 
 /// Text at `at` in a record, after a length of `size` bytes.
-priv fn record_text(s: [u8], rec: Record, at: u64, size: u64, biff5: bool) -> str {
+priv fn record_text(s: [u8], rec: Record, at: u64, size: u64, page: u32) -> str {
     let count = if size == 1 { u8_at(s, rec.from + at) } else { u16_at(s, rec.from + at) }
     let start = rec.from + at + size
     if start >= rec.to { return "" }
-    if biff5 { return std.text.from_windows_1252(s[start..std.num.min(start + count, rec.to)]) }
+    if page != 0 { let raw = s[start..std.num.min(start + count, rec.to)]; return letters.read(raw, page) ?? std.text.from_windows_1252(raw) }
     let t = tape_of(s, rec, at + size)
     tape_string(s, mut t, count)
 }
@@ -117,16 +117,32 @@ priv fn open_xls(move data: Vec<u8>) -> Book fails { Error } {
     let version = u16_at(data, head.from)
     if head.id != BOF { fail if head.id == 9 || head.id == 0x209 || head.id == 0x409 { Error.Unsupported } else { Error.Malformed } }
     if version != 0x600 && version != 0x500 { fail .Unsupported }
-    let b = Book { source: .Xls, biff5: version == 0x500 }
+    let b = Book { source: .Xls, page: if version == 0x500 { 1252 } else { 0 } }
     let looks = XlsLooks { palette: [rgb(INDEXED[if i < 8 { i } else { i - 8 }]) for i in 0..64] }
+    let own_books: Vec<bool> = []
+    let all_sheets: Vec<str> = []
+    let sheets_at = NO_RECORD
     let rec = record_at(data, head.to)
     while rec.id != EOF {
         let from = rec.from
         match rec.id {
             0x2F => fail .Encrypted
+            0x42 => if b.page != 0 { b.page = match u16_at(data, from) { 0 | 1200 | 0x8001 => 1252, 0x8000 => 10000, n => n.to_u32() } }
             0x22 => { b.mac_dates = u16_at(data, from) == 1 }
-            0x85 => if u8_at(data, from + 5) == 0 && b.tabs.len() < MAX_SHEETS {
-                b.tabs.push(Tab { name: record_text(data, rec, 6, 1, b.biff5), at: u32_at(data, from), hidden: u8_at(data, from + 4) & 3 != 0 })
+            0x85 => if all_sheets.len() < MAX_SHEETS {
+                let name = record_text(data, rec, 6, 1, b.page)
+                all_sheets.push(name.clone())
+                let sort = u8_at(data, from + 5)
+                if sort == 0 || sort == 2 { b.tabs.push(Tab { name, at: u32_at(data, from), hidden: u8_at(data, from + 4) & 3 != 0, chart: sort == 2 }) }
+            }
+            0x1AE => if own_books.len() < 65536 { own_books.push(u16_at(data, from + 2) == 0x0401) }
+            0x17 => { sheets_at = rec }
+            0x18 => if b.xls_names.names.len() < 65536 {
+                // Excel's own names, such as the area to print, are kept as numbers.
+                let own = u16_at(data, from) & 0x20 != 0
+                let count = u8_at(data, from + 3)
+                let t = tape_of(data, rec, 14)
+                b.xls_names.names.push(if own || b.page != 0 { "" } else { tape_string(data, mut t, count) })
             }
             0x31 => if looks.fonts.len() < MAX_STYLES {
                 let flags = u16_at(data, from + 2)
@@ -135,10 +151,10 @@ priv fn open_xls(move data: Vec<u8>) -> Book fails { Error } {
                     italic: flags & 2 != 0, strike: flags & 8 != 0
                     bold: u16_at(data, from + 6) >= 600, underline: u8_at(data, from + 10) != 0
                     shade: Shade { ink: .Indexed(u16_at(data, from + 4)) }
-                    family: record_text(data, rec, 14, 1, b.biff5)
+                    family: record_text(data, rec, 14, 1, b.page)
                 })
             }
-            0x41E => if looks.codes.len() < MAX_STYLES { looks.codes.insert(u16_at(data, from), record_text(data, rec, 2, if b.biff5 { 1 } else { 2 }, b.biff5)) }
+            0x41E => if looks.codes.len() < MAX_STYLES { looks.codes.insert(u16_at(data, from), record_text(data, rec, 2, if b.page != 0 { 1 } else { 2 }, b.page)) }
             0xE0 => if looks.xfs.len() < MAX_STYLES { looks.xfs.push(rec) }
             0x92 => for i in 0..std.num.min(u16_at(data, from), 56) {
                 let at = from + 2 + i * 4
@@ -159,13 +175,15 @@ priv fn open_xls(move data: Vec<u8>) -> Book fails { Error } {
     let known: Map<u64, u32> = Map.new()
     for xf in looks.xfs {
         let format = use_format(mut b, mut known, looks.codes, u16_at(data, xf.from + 2))
-        b.styles.push(xls_style(data, xf.from, looks, format, b.biff5))
+        b.styles.push(xls_style(data, xf.from, looks, format, b.page != 0))
     }
     if b.styles.len() == 0 {
         b.formats.push(parse_format("General"))
         b.styles.push(Style {})
     }
     if b.tabs.len() == 0 { fail .Malformed }
+    b.xls_names.sheets = named_sheets(data, sheets_at, own_books, all_sheets)
+    b.xls_names.functions = functions_of()
     b.data = data
     b
 }
@@ -230,13 +248,13 @@ priv fn packed_number(rk: u64) -> f64 {
 }
 
 priv fn error_name(code: u64) -> str {
-    match code { 0 => "#NULL!", 7 => "#DIV/0!", 0x0F => "#VALUE!", 0x17 => "#REF!", 0x1D => "#NAME?", 0x24 => "#NUM!", 0x2A => "#N/A", _ => "#ERR!" }
+    match code { 0 => "#NULL!", 7 => "#DIV/0!", 0x0F => "#VALUE!", 0x17 => "#REF!", 0x1D => "#NAME?", 0x24 => "#NUM!", 0x2A => "#N/A", 0x2B => "#GETTING_DATA", _ => "#ERR!" }
 }
 
 priv fn load_xls(mut b: Book, i: u64) -> Sheet {
     let data = std.mem.take(mut b.data)
     let g = Grid { most_rows: b.most_rows }
-    read_xls_sheet(mut b, mut g, data, b.tabs[i].at)
+    if b.tabs[i].chart { read_xls_chart(mut b, mut g, data, b.tabs[i].at) } else { read_xls_sheet(mut b, mut g, data, b.tabs[i].at) }
     b.data = data
     finish_grid(mut b, move g)
 }
@@ -245,6 +263,7 @@ priv fn read_xls_sheet(mut b: Book, mut g: Grid, s: [u8], start: u64) {
     let styles = b.styles.len()
     let depth: u64 = 0
     let waiting: Option<Spot> = .None
+    let formulas = XlsFormulas {}
     let rec = record_at(s, start)
     while !g.full {
         if rec.id == EOF {
@@ -272,7 +291,7 @@ priv fn read_xls_sheet(mut b: Book, mut g: Grid, s: [u8], start: u64) {
                     put_text(mut b, mut g, row, col, style, move text)
                 }
             }
-            0x204 | 0xD6 => put_text(mut b, mut g, row, col, style, record_text(s, rec, 6, 2, b.biff5))
+            0x204 | 0xD6 => put_text(mut b, mut g, row, col, style, record_text(s, rec, 6, 2, b.page))
             0x203 => if from + 14 <= rec.to { put_number(mut b, mut g, row, col, style, std.f64.from_bits(std.bytes.load_u64_le(s, from + 6))) }
             0x27E => put_number(mut b, mut g, row, col, style, packed_number(u32_at(s, from + 6)))
             0xBD => {
@@ -301,6 +320,7 @@ priv fn read_xls_sheet(mut b: Book, mut g: Grid, s: [u8], start: u64) {
             }
             0x06 | 0x206 | 0x406 => if from + 14 <= rec.to {
                 waiting = .None
+                note_xls(b, mut g, mut formulas, s, rec, row, col)
                 if u16_at(s, from + 12) != 0xFFFF { put_number(mut b, mut g, row, col, style, std.f64.from_bits(std.bytes.load_u64_le(s, from + 6))) }
                 else {
                     let v = u8_at(s, from + 8)
@@ -312,8 +332,9 @@ priv fn read_xls_sheet(mut b: Book, mut g: Grid, s: [u8], start: u64) {
                     }
                 }
             }
+            0x4BC | 0x221 => note_lent(mut formulas, s, rec)
             0x207 => if waiting is .Some(at) {
-                put_text(mut b, mut g, at.row, at.col, at.style, record_text(s, rec, 0, 2, b.biff5))
+                put_text(mut b, mut g, at.row, at.col, at.style, record_text(s, rec, 0, 2, b.page))
                 waiting = .None
             }
             0x208 => {
@@ -358,6 +379,27 @@ priv fn read_xls_sheet(mut b: Book, mut g: Grid, s: [u8], start: u64) {
         rec = record_at(s, rec.to)
     }
     if g.frozen_rows == std.u64.MAX { g.frozen_rows = 0 }
+    lend_formulas(b, mut g, formulas, s)
+}
+
+/// The numbers a chart was drawn from: its names in the first column, and a column for each line or set of bars.
+priv fn read_xls_chart(mut b: Book, mut g: Grid, s: [u8], start: u64) {
+    let sort: u64 = 0
+    let rec = record_at(s, start)
+    while rec.id != EOF && !g.full {
+        let from = rec.from
+        if rec.id == 0x1065 { sort = u16_at(s, from) }
+        let n = u16_at(s, from + 2)
+        // 1 is the numbers and 2 the names, which every set has again. 3 is how large bubbles are.
+        if (sort == 1 || sort == 2 && n == 0) && n < 256 {
+            let row = u16_at(s, from).to_u32()
+            let col = if sort == 1 { (n + 1).to_u32() } else { 0 }
+            let style = xls_line_style(u16_at(s, from + 4), b.styles.len())
+            if rec.id == 0x203 && from + 14 <= rec.to { put_number(mut b, mut g, row, col, style, std.f64.from_bits(std.bytes.load_u64_le(s, from + 6))) }
+            else if rec.id == 0x204 { put_text(mut b, mut g, row, col, style, record_text(s, rec, 6, 2, b.page)) }
+        }
+        rec = record_at(s, rec.to)
+    }
 }
 
 /// 15 is the look of cells nobody touched.

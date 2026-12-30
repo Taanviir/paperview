@@ -89,11 +89,11 @@ test "a character set nobody has heard of is read as Western" {
     for name in ["iso-8859-4294967295", "iso-8859-99999999999", "iso-8859-0", "windows-99999999999999"] {
         assert eml("Subject: x\nContent-Type: text/plain; charset=$name\n\nplain")?.text.starts_with("plain")
     }
-    assert page_of("iso-8859-4294967295") == 1252 && page_of("iso-8859-2") == 28592 && page_of("iso-8859-15") == 28605 && page_of("iso-8859-9") == 1254
+    assert letters.page_named("iso-8859-4294967295") == 1252 && letters.page_named("iso-8859-2") == 28592 && letters.page_named("iso-8859-15") == 28605 && letters.page_named("iso-8859-9") == 1254
 }
 
 test "Hebrew and Arabic sets that say which way they run are read as the sets they are" {
-    assert page_of("iso-8859-8-i") == 28598 && page_of("ISO-8859-8-E") == 28598 && page_of("iso-8859-6-e") == 28596 && page_of("iso-8859-6-i") == 28596
+    assert letters.page_named("iso-8859-8-i") == 28598 && letters.page_named("ISO-8859-8-E") == 28598 && letters.page_named("iso-8859-6-e") == 28596 && letters.page_named("iso-8859-6-i") == 28596
 }
 
 /// A compound file with these streams, none in a folder.
@@ -159,7 +159,7 @@ test "words in letters from before Unicode are read, on every system" {
 }
 
 test "a sender whose name is the address in quotes keeps the address" {
-    assert eml("From: \"ada@example.com\" <ada@example.com>\n\nx")?.from == "\"ada@example.com\" <ada@example.com>"
+    assert eml("From: \"ada@example.com\" <ada@example.com>\n\nx")?.from == "ada@example.com"
 }
 
 test "a message with a name of its own is read, and a second text with one is a file" {
@@ -168,4 +168,41 @@ test "a message with a name of its own is read, and a second text with one is a 
     let two = "Subject: a\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n--x\r\n$part--x\r\nContent-Type: text/plain; name=\"notes.txt\"\r\nContent-Disposition: inline\r\n\r\nNotes\r\n--x--\r\n"
     let m = read_eml(std.bytes.of_str(two).view_of())?
     assert m.text.trim() == "The message itself" && m.parts.len() == 1 && m.parts[0].name == "notes.txt"
+}
+
+test "names lose their quotes, and groups give way to who's in them" {
+    let m = eml("From: \"Smith, John\" <john@a.example>\nTo: \"Doe, Jane\" <jane@b.example>, <solo@c.example>, \"x@y.example\" <x@y.example>\nTo: john@a.example (John \\(J\\) Smith)\nCc: Team: a@a.example, \"=?UTF-8?B?SsO2cmc=?=\" <b@b.example>;\n\nhi")?
+    assert m.from == "Smith, John <john@a.example>" && m.to == "Doe, Jane <jane@b.example>, solo@c.example, x@y.example, John (J) Smith <john@a.example>" && m.cc == "a@a.example, Jörg <b@b.example>"
+    for (odd, says) in [("\"never closed <a@b>", "never closed <a@b>"), ("<a@b", "a@b"), ("undisclosed-recipients:;", ""), ("a@b, ,", "a@b"), ("Ada", "Ada")] { assert people(std.bytes.of_str(odd)) == says.clone() }
+}
+
+test "dates are read whichever way they're written" {
+    let noon: Option<i64> = .Some(1766682720)
+    for s in ["Dec 25, 2025 5:12 PM", "2025-12-25T17:12:00Z", "2025-12-25T21:12:00.123+04:00", "2025-12-25 17:12", "Thu Dec 25 17:12:00 2025", "Thursday, December 25, 2025 5:12 PM", "25 Dec 2025 17:12:00 GMT"] { assert seconds_of(s) == noon }
+    assert seconds_of("Dec 25, 2025 12:05 AM") == .Some(1766621100) && seconds_of("2025-13-25T17:12:00Z") is .None
+    assert has_zone("2025-12-25T17:12:00Z") && has_zone("Thu, 25 Dec 2025 17:12:00 +0400") && has_zone("25 Dec 2025 17:12:00 GMT") && !has_zone("Dec 25, 2025 5:12 PM") && !has_zone("2025-12-25 17:12")
+}
+
+test "text in short lines is joined as its program meant" {
+    let how = "Subject: x\nContent-Type: text/plain; format=flowed"
+    assert eml("$how; delsp=yes\n\nhttp://a.example/very \nlong\n >end\n")?.text.starts_with("http://a.example/verylong\n>end\n")
+    assert eml("$how\n\none \ntwo\n")?.text.starts_with("one two\n")
+}
+
+test "a remark after how a message is packed, and a message without the usual headers" {
+    assert eml("From: a@a.example\nContent-Type: text/plain; charset=\"utf-8\" (Plain text)\nContent-Transfer-Encoding: quoted-printable (x)\n\ncaf=C3=A9")?.text == "café"
+    assert eml("X-Mailer: foo\nReply-To: a@a.example\n\nhi")?.text == "hi"
+    assert (try eml("Dear all: hello\n\nhi")) is .Err(.Malformed)
+}
+
+test "a zip with more files than are listed says so" {
+    provide { std.sys.MemFs } {
+        let z = zip_of([("a.txt", "x"), ("b.txt", "y")], 0)
+        std.sys.Fs.write_atomic("/a.zip", z.view_of())?
+        let fd = std.sys.Fs.open("/a.zip", .Read)?
+        let whole: Option<Listing> = try listed(fd, z.len(), 2)
+        let part: Option<Listing> = try listed(fd, z.len(), 1)
+        std.sys.Fs.close_quiet(move fd)
+        assert whole is .Some(a) && !a.cut && a.files.len() == 2 && part is .Some(b) && b.cut && b.files.len() == 1
+    }
 }

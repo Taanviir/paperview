@@ -2,13 +2,13 @@
 /// One that's opened is copied to a folder of Paperview's own, which goes when Paperview closes.
 namespace paperview
 
-/// A row of an open zip: a folder's name, or a file by its place in `files`.
+/// A row of an open zip: a folder's name or other words, or a file by its place in `files`.
 pub enum PackRow { Folder { name: str }, File { i: u64 } }
 
 pub struct Pack { pub files: Vec<inside.Packed> = [], pub rows: Vec<PackRow> = [], pub on: u64 = 0, pub scroll: f32 = 0.0 }
 
 /// An open email: the page made of it, and its files, each with the name it's kept by.
-pub struct Letter { pub page: str, pub sent: Option<i64> = .None, pub parts: Vec<inside.Part> = [], pub names: Vec<str> = [], pub dir: str = "" }
+pub struct Letter { pub page: str, pub sent: Option<i64> = .None, pub no_zone: bool = false, pub parts: Vec<inside.Part> = [], pub names: Vec<str> = [], pub dir: str = "" }
 
 /// Whether a file is a copy out of a zip or an email.
 pub fn is_copy(s: State, path: str) -> bool { s.copies != "" && is_inside(path, s.copies) }
@@ -61,6 +61,7 @@ pub fn read_pack(path: str) -> Pack needs { std.sys.Fs } fails { inside.Error, s
         if folder != last { p.rows.push(.Folder { name: bare(folder).replace("/", " › ") }); last = folder.clone() }
         p.rows.push(.File { i: i })
     }
+    if l.cut { p.rows.push(.Folder { name: "Showing the first ${grouped(p.files.len().to_f64(), 0, 0)} files." }) }
     while p.on < p.rows.len() && (p.rows[p.on] is .Folder { .. }) { p.on += 1 }
     p
 }
@@ -152,7 +153,7 @@ pub fn letter_of(m: inside.Mail) -> Letter {
     if list != "" { head.push("<ul>$list</ul>") }
     let policy = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'"
     let page = "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"$policy\"><title>${no_html(m.subject)}</title><style>${letter_font("400", FIGTREE)}${letter_font("600 900", FIGTREE_STRONG)}$LETTER_STYLE</style></head><body><header>$head</header><div class=\"frame\"><div><template shadowrootmode=\"open\">$LEFT_OUT$body</template></div></div></body></html>"
-    Letter { page: page, sent: m.date, parts: [p.clone() for p in m.parts], names: names }
+    Letter { page: page, sent: m.date, no_zone: m.no_zone, parts: [p.clone() for p in m.parts], names: names }
 }
 
 /// Reads an email for the window to show.
@@ -192,8 +193,8 @@ pub fn from_url(s: str) -> str {
 
 priv fn hex_of(b: u8) -> u8 { if b >= '0' && b <= '9' { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else if b >= 'A' && b <= 'F' { b - 'A' + 10 } else { 16 } }
 
-priv fn sent_text(t: std.time.Timestamp) -> str needs { std.sys.Clock } {
-    let got: Option<std.time.DateTime> = try std.time.local(t)
+priv fn sent_text(t: std.time.Timestamp, no_zone: bool) -> str needs { std.sys.Clock } {
+    let got: Option<std.time.DateTime> = if no_zone { .Some(std.time.utc(t)) } else { try std.time.local(t) }
     let .Some(d) = got else { return "" }
     std.time.format_civil(d, "%A, %d %B %Y at %H:%M").replace(", 0", ", ")
 }
@@ -203,7 +204,7 @@ pub fn lay_letter(mut s: State) -> Option<str> needs { std.sys.Clock, std.sys.Fs
     let .Some(l) = std.mem.take(mut s.letter) else { return .None }
     let to = copy_place(mut s, "message.html")
     l.dir = dir_name(to)
-    let when = match l.sent { .Some(d) => sent_text(std.time.Timestamp { ns: std.num.clamp(d, -8000000000, 8000000000) * 1000000000 }), .None => "" }
+    let when = match l.sent { .Some(d) => sent_text(std.time.Timestamp { ns: std.num.clamp(d, -8000000000, 8000000000) * 1000000000 }, l.no_zone), .None => "" }
     let ok: Option<()> = try write_copy_at(to, std.bytes.of_str(l.page.replace(WHEN, if when == "" { "" } else { "<p>$when</p>" })).view_of(), "")
     for i in 0..l.parts.len() { if l.page.contains("file-$i/") && picture_kind(l.parts[i]) != "" && l.parts[i].id != "" { let _: Option<()> = try write_copy_at(part_path(l, i), l.parts[i].data.view_of(), INTERNET) } }
     s.letter = .Some(move l)

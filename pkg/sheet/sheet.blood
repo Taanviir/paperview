@@ -163,10 +163,10 @@ pub fn Sheet.is_unclear(s: Sheet, col: u64) -> bool { col < s.unclear.len() && s
 pub fn Sheet.col_hidden(s: Sheet, col: u64) -> bool { col < s.col_info.len() && s.col_info[col].hidden }
 
 @derive(Copy, Eq)
-priv enum Source { Xlsx, Xls, Ods, Text }
+priv enum Source { Xlsx, Xls, Xml, Ods, Text, Web }
 
 /// Where a sheet is: a part of the zip, or a stretch of `Book.data`.
-priv struct Tab { name: str, part: str = "", at: u64 = 0, end: u64 = 0, hidden: bool = false }
+priv struct Tab { name: str, part: str = "", at: u64 = 0, end: u64 = 0, hidden: bool = false, chart: bool = false }
 
 pub struct Book {
     /// Grows as sheets are loaded; an index stays good.
@@ -190,8 +190,11 @@ pub struct Book {
     priv unders: Vec<Under> = []
     priv changes: Vec<Change> = []
     priv ods: OdsLooks = OdsLooks {}
+    priv xml_styles: Map<str, u32> = Map.new<str, u32>()
     priv delimiter: u8 = ','
-    priv biff5: bool = false
+    /// Windows' number for the letters of an Excel 5 or 95 workbook. Later ones are in Unicode, which is 0 here.
+    priv page: u32 = 0
+    priv xls_names: XlsNames = XlsNames {}
 }
 
 pub const MAX_CELLS: u64 = 10_485_760
@@ -217,10 +220,17 @@ pub fn open(move data: Vec<u8>, ext: str) -> Book fails { Error } {
     if std.bytes.starts_with(data, b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1") { return open_xls(book_stream(move data)?)? }
     if data.len() > 8 && data[0] == 9 && (data[1] == 8 || data[1] == 4 || data[1] == 2 || data[1] == 0) && data[3] == 0 { return open_xls(move data)? }
     let head = std.bytes.trim_ascii_start(data.view_of()[..std.num.min(data.len(), 512)])
-    if !ext_is(ext, "csv") && !ext_is(ext, "tsv") {
+    let separated = ext_is(ext, "csv") || ext_is(ext, "tsv")
+    if starts_with_tag(head) && !separated {
+        data = web_text(move data)
+        if is_xml2003(data) { return open_xml(move data)? }
+        let .Some(b) = open_web(move data) else { fail .Unsupported }
+        return b
+    }
+    if !separated {
         // Some programs name plain text .xls. Damaged workbooks have zeros in them, and UTF-16 starts with a mark.
         let wide = std.bytes.starts_with(head, b"\xFF\xFE") || std.bytes.starts_with(head, b"\xFE\xFF")
-        if std.bytes.starts_with(head, b"<") || !wide && std.bytes.find_byte_opt(head, 0).is_some() { fail .Unsupported }
+        if !wide && std.bytes.find_byte_opt(head, 0).is_some() { fail .Unsupported }
     }
     open_text(move data, ext)
 }
@@ -239,8 +249,8 @@ pub fn Book.is_date(b: Book, style: u32) -> bool {
     false
 }
 
-/// Whether it's plain text, such as a CSV file.
-pub fn Book.is_plain(b: Book) -> bool { b.source == .Text }
+/// Whether its cells have no looks of their own, as in a CSV file.
+pub fn Book.is_plain(b: Book) -> bool { b.source == .Text || b.source == .Web }
 
 /// The sheets in order.
 pub fn Book.names(b: Book) -> Vec<str> { [t.name.clone() for t in b.tabs] }
@@ -248,14 +258,24 @@ pub fn Book.names(b: Book) -> Vec<str> { [t.name.clone() for t in b.tabs] }
 /// Whether the file keeps sheet `i` of `Book.names` out of sight.
 pub fn Book.hides(b: Book, i: u64) -> bool { i < b.tabs.len() && b.tabs[i].hidden }
 
+/// The sheet to start with: one with cells that the file doesn't hide, if it has any.
+pub fn Book.first(b: Book) -> u64 {
+    for i in 0..b.tabs.len() { if !b.tabs[i].hidden && !b.tabs[i].chart { return i } }
+    for i in 0..b.tabs.len() { if !b.tabs[i].hidden { return i } }
+    0
+}
+
 /// Reads sheet `i` of `Book.names`.
 pub fn Book.load(mut b: Book, i: u64) -> Sheet fails { Error } {
     if i >= b.tabs.len() { fail .NoSuchSheet }
     match b.source {
-        .Xlsx => { let s = read_xlsx(mut b, i)?; solve_sheet(mut b, i, move s) }
+        // Charts of an .xlsx keep their numbers in the sheets they're of.
+        .Xlsx => if b.tabs[i].chart { Sheet {} } else { let s = read_xlsx(mut b, i)?; solve_sheet(mut b, i, move s) }
         .Xls => load_xls(mut b, i)
+        .Xml => load_xml(mut b, i)
         .Ods => load_ods(mut b, i)
         .Text => load_text(mut b)
+        .Web => load_web(mut b, i)
     }
 }
 

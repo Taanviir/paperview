@@ -39,3 +39,29 @@ test "a download that isn't what GitHub said is thrown away" {
         assert s.update is .Failed && !std.sys.Fs.exists(setup_file())?
     }
 }
+
+test "a new version is put in on closing, once it's checked, and isn't fetched twice" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?), winshell.Host.Memory } {
+        let sha = hash_of(b"the installer")
+        let list = "[${listed_release("v9.0.0", SETUP_FILE, "https://github.com/Taanviir/paperview/releases/download/v9.0.0/$SETUP_FILE", "sha256:$sha")}]"
+        std.sys.Fs.make_dir_all(dir_name(setup_file()))?
+        std.sys.write_text(setup_file(), "the installer")?
+        let s = State { installed: true, auto_update: true }
+        let u = Updater {}
+        u.step(mut s, 1000, false)
+        std.sys.write_text(list_file(), list)?
+        u.step(mut s, 1001, false)
+        // Kept from the last time, so it's ready at once.
+        assert s.update is .Ready { .. }
+        for (auto, installed, held, runs) in [(false, true, "the installer", 0u64), (true, false, "the installer", 0), (true, true, "something else", 0), (true, true, "the installer", 1)] {
+            std.sys.write_text(setup_file(), held)?
+            s.auto_update = auto
+            s.installed = installed
+            u.put_in(s)
+            assert [c.clone() for c in winshell.MemoryControl.calls() if c.starts_with("run_setup")].len() == runs
+        }
+        s.update = .Unknown
+        u.put_in(s)
+        assert [c.clone() for c in winshell.MemoryControl.calls() if c.starts_with("run_setup")].len() == 1
+    }
+}

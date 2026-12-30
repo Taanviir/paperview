@@ -30,16 +30,17 @@ priv fn open_xlsx(move files: zip.Archive) -> Book fails { Error } {
         else if t.named(buf, "sheet") && b.tabs.len() < MAX_SHEETS {
             let id = attr_text(r, t, "id") ?? ""
             for rel in rels {
-                if rel.id == id && rel.kind.ends_with("/worksheet") {
-                    b.tabs.push(Tab { name: attr_text(r, t, "name") ?? "", part: rel.target.clone(), hidden: attr_is(r, t, "state", "hidden") || attr_is(r, t, "state", "veryHidden") })
+                let chart = rel.kind.ends_with("/chartsheet")
+                if rel.id == id && (chart || rel.kind.ends_with("/worksheet")) {
+                    b.tabs.push(Tab { name: attr_text(r, t, "name") ?? "", part: rel.target.clone(), hidden: attr_is(r, t, "state", "hidden") || attr_is(r, t, "state", "veryHidden"), chart })
                     break
                 }
             }
         }
     }
     if !known { fail .Malformed }
-    // One with only charts.
-    if b.tabs.is_empty() { fail .NoSuchSheet }
+    let cells = for t in b.tabs { if !t.chart { break true } } else { false }
+    if !cells { fail .NoSuchSheet }
     b
 }
 
@@ -105,7 +106,7 @@ priv fn read_spot(buf: [u8], t: xml.Token, row: u32, col: u32, styles: u64) -> S
 priv fn read_xlsx(mut b: Book, i: u64) -> Sheet fails { Error } {
     if b.strings_part.len() > 0 {
         let name = std.mem.take(mut b.strings_part)
-        let packed = part(b.files, name)?
+        let packed = part_or_none(b.files, name)
         b.strings = read_strings(packed)
     }
     let name = b.tabs[i].part.clone()

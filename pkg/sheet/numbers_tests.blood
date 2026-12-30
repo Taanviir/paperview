@@ -41,3 +41,13 @@ test "dates, codes and long ids aren't numbers" {
     for i in 0..10u64 { assert all[i] is .None }
     assert all[10] == .Some(3.0)
 }
+
+test "dates in plain text stand where numbers do, without a worth, unless they're a heading" {
+    let b = open(std.bytes.of_str("Name,2024-01-01,When,At\nAda,5,2024-01-31,10:20\nBob,#N/A,1/2/2024,3-4\n"), "csv")?
+    let s = b.load(0)?
+    for (row, col) in [(1u64, 2u64), (1, 3), (2, 2)] { assert s.cell(row, col) is .Some(c) && c.kind == .Number && c.value is .None && b.is_date(c.style) }
+    assert s.cell(0, 1) is .Some(h) && h.kind == .Text && s.cell(2, 3) is .Some(n) && n.kind == .Text && s.cell(2, 1) is .Some(e) && e.kind == .Error
+    assert s.cell(1, 1) is .Some(five) && five.value == .Some(5.0)
+    let bare = table_of(std.bytes.of_str("2024-01-31,1\n2024-02-01,2\n"), "csv")?
+    assert bare.cell(0, 0) is .Some(d) && d.kind == .Number
+}
