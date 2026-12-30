@@ -31,16 +31,23 @@ fn button(key: str, art: str, move msg: Msg) -> Part { .Tool { key: key.clone(),
 fn named(key: str, text: str, move msg: Msg) -> Part { .Word { key: key.clone(), text: text.clone(), msg: move msg, main: false } }
 fn said(key: str, text: str, w: f32) -> Part { .Say { key: key.clone(), text: text.clone(), w: w } }
 
-fn wide_of_word(text: str) -> f32 { wide_as(text) + 22.0 }
+fn wide_of_word(text: str) -> f32 { said_wide(text, 13.0).ceil() + 22.0 }
 
 /// A tool that has others under it.
 priv fn drops(key: str) -> bool { key == "marks" || key == "shapes" }
 
+/// A word that says what's picked, with more to pick from under it. Those that aren't in a bar over
+/// the page or a video have an edge.
+priv fn picks(key: str) -> bool { key == "rate" || key == "voice" || key == "family" || key == "kind" }
+
+/// A word with a tick box before it.
+priv fn ticks(key: str) -> bool { key == "case" || key == "whole" || key == "outline" || key == "filled" || key == "needed" }
+
 fn part_w(p: Part) -> f32 {
     match p {
-        .Tool { key, .. } => if drops(key) { 38.0 } else { 30.0 }
-        .Word { text, .. } => wide_of_word(text)
-        .Both { key: "agents", text, .. } => if text == "" { 30.0 } else { wide_as(text) + 38.0 }
+        .Tool { key, .. } => if drops(key) { 38.0 } else if key == "in" || key == "out" { 28.0 } else { 30.0 }
+        .Word { key, text, .. } => if picks(key) { wide_of_word(text) + 12.0 } else if ticks(key) { wide_of_word(text) + 8.0 } else if key == "fit" { std.f32.max(wide_of_word(text) - 16.0, 52.0) } else if key == "page" { wide_of_word(text) - 4.0 } else { wide_of_word(text) }
+        .Both { key: "agents", text, .. } => if text == "" { 30.0 } else { said_wide(text, 13.0).ceil() + 39.0 }
         .Both { text, .. } => wide_of_word(text) + 23.0
         .Say { w, .. } => w
         .Field { w, .. } => w
@@ -117,7 +124,8 @@ priv const PLAYER_SHADE: f32 = 76.0
 pub const PLAYER_BAR: f32 = 51.0
 
 /// The speeds to pick from.
-pub fn rate_menu(s: State) -> Vec<Entry> { [entry("", times(r), "", .Player { ask: .Rate { to: r } }) for r in [0.5f64, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]] }
+pub fn rate_menu(s: State) -> Vec<Entry> { [entry("", times(r), "", .Player { ask: .Rate { to: r } }) for r in RATES] }
+pub const RATES: [f64; 9] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]
 
 /// Left and top of the speed's word, and a menu's height over it.
 pub fn dock_part_left(s: State, key: str) -> f32 {
@@ -246,7 +254,7 @@ pub fn find_box(s: State) -> (f32, f32, f32, f32) {
     if s.find.is_none() || presenting(s) || s.folder.is_some() { return (0.0, 0.0, 0.0, 0.0) }
     let (left, room) = room_beside(s)
     let w = std.f32.min(find_field_w(s) + 80.0 + 3.0 * 33.0 + 5.0 * PART_GAP + 2.0 * DOCK_PAD, room - 12.0)
-    (snap(s, left + room - w - 18.0), snap(s, bar_h(s) + tools_h(s) + web_bars(s) + edit_bars(s) + 10.0), snap(s, w), if s.edit.is_some() { 3.0 * DOCK_H - 12.0 } else { DOCK_H })
+    (snap(s, left + room - w - 22.0), snap(s, bar_h(s) + tools_h(s) + web_bars(s) + edit_bars(s) + 10.0), snap(s, w), if s.edit.is_some() { 3.0 * DOCK_H - 12.0 } else { DOCK_H })
 }
 
 priv fn find_field_w(s: State) -> f32 { std.f32.clamp(room_beside(s).1 - 260.0, 90.0, 200.0) }
@@ -257,7 +265,7 @@ pub fn find_view(s: State, f: Find, mut v: ui.View<Msg>, l: Look) {
     let wide = find_field_w(s)
     v.row("find", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y } }) { mut v =>
         v.col("box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, gap: 6.0, justify: .Center, style: pop_style(mut v, l, ui.Insets.xy(DOCK_PAD, 0.0)) }) { mut v =>
-            let plain = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(l.text), pad: ui.Insets.xy(6.0, 6.0) })
+            let plain = bare_field(mut v, l, f.query, ui.Insets.xy(6.0, 6.0))
             v.row("first", ui.Box { h: .Fixed { pt: PART_H }, gap: PART_GAP, align: .Center }) { mut v =>
                 type_box(s, .Find, "q", "Find", f.query, .Fixed { pt: wide }, 30.0, plain, mut v)
                 v.row("n", ui.Box { w: .Fixed { pt: 80.0 }, h: .Fixed { pt: PART_H }, align: .Center, justify: .End, pad: ui.Insets.xy(6.0, 0.0) }) { mut v => v.text("t", find_count(s, f), text_of_size(mut v, 12.0, l.muted)) }
@@ -296,42 +304,43 @@ priv fn find_count(s: State, f: Find) -> str {
 }
 
 fn part(s: State, p: Part, i: u64, mut v: ui.View<Msg>, l: Look) {
-    let blue = ui.Color.from_rgb(0x2b5fd9, 1.0)
     match p {
         .Tool { key, art, msg, on } => {
+            if key == "in" || key == "out" { icon_button(mut v, key, art, FINE, ui.Insets.xy(6.0, 7.0), tip_of(key, art), on, l, msg.clone()); return }
             if !drops(key) { tool_on(mut v, key, art, on, l, msg.clone()); return }
             v.stack(key, ui.Box { w: .Fixed { pt: part_w(p) }, h: .Hug }) { mut v =>
                 tool_on(mut v, key, art, on, l, msg.clone())
                 v.row("a", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 28.0 } }) { mut v => v.text("t", "▾", text_of_size(mut v, 9.0, l.muted)); v.decorative() }
             }
         }
+        .Word { key, text, msg, main } if ticks(key) => check_box(mut v, key, text, main, l, msg.clone())
         .Word { key, text, msg, main } => {
-            let white = ui.Color.from_rgb(0xffffff, 1.0)
-            act(mut v, key, .None, if key == "fit" { "Zoom $text" } else if key == "page" { "Page $text" } else { text.clone() }, .Plain, false, ui.Box { w: .Fixed { pt: part_w(p) }, h: .Fixed { pt: PART_H }, align: .Center, justify: .Center }, ui.Style { radius: 7.0, bg: if main { .Some(blue) } else { .None }, hover_bg: .Some(if main { ui.Color.from_rgb(0x3a6fe8, 1.0) } else { l.hover }), pressed_bg: .Some(if main { ui.Color.from_rgb(0x224eb5, 1.0) } else { l.active }) }, msg.clone()) { mut v =>
-                v.text("w", text, if main { strong_of(mut v, 13.0, white) } else { text_of_size(mut v, 13.0, l.text) })
+            let tip = word_tip(key)
+            let edge = picks(key) && key != "rate"
+            let st = ui.Style { radius: 6.0, border: if edge { .Some(l.line) } else { .None }, border_w: if edge { 1.0 } else { 0.0 }, bg: if main { .Some(l.main) } else { .None }, hover_bg: .Some(if main { l.main_on } else { l.hover }), pressed_bg: .Some(if main { l.main_on } else { l.active }) }
+            act_on(mut v, key, .None, if key == "fit" { "Zoom $text" } else if key == "page" { "Page $text" } else { text.clone() }, .Plain, false, ui.Box { w: .Fixed { pt: part_w(p) }, h: .Fixed { pt: if main || edge { 28.0 } else { PART_H } }, gap: 6.0, align: .Center, justify: .Center }, st, msg.clone(), tip != "", { move e => tip_reply(e, tip, l) }) { mut v =>
+                v.text("w", text, text_of_size(mut v, 13.0, if main { ui.Color.from_rgb(0xffffff, 1.0) } else { l.text }))
+                if picks(key) { v.text("more", "▾", text_of_size(mut v, 9.0, l.muted)) }
             }
         }
         .Both { key, art, text, msg, on } if key == "agents" => {
             // It turns blue when something came that nobody has seen.
             let new = s.agents.fresh && !on
             let tip = if on { "Hide what agents show and say" } else { "What agents show and say" }
-            act_on(mut v, key, .None, tip, .One { on: on }, false, ui.Box { w: .Fixed { pt: part_w(p) }, h: .Fixed { pt: PART_H }, gap: 5.0, align: .Center, justify: .Center }, ui.Style { radius: 7.0, bg: if new { .Some(blue) } else if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if new { blue } else if on { l.sel_bg } else { l.hover }) }, msg.clone(), true, { move e => match e.kind {
-                .Move => if l.tip_x == e.rect.x && l.tip_y == e.rect.y { .Pass } else { .Send(.Tip { text: tip.clone(), x: e.rect.x, y: e.rect.y, w: e.rect.w, h: e.rect.h }) }
-                .Leave => .Send(.TipOff)
-                _ => .Pass
-            } }) { mut v =>
-                icon(mut v, "i", 17.0, l.art, if new { .White } else { .Tools }, tool_at(art))
+            act_on(mut v, key, .None, tip, .One { on: on }, false, ui.Box { w: .Fixed { pt: part_w(p) }, h: .Fixed { pt: PART_H }, gap: 5.0, align: .Center, justify: .Center }, ui.Style { radius: 6.0, bg: if new { .Some(l.accent) } else if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if new { l.accent } else if on { l.sel_bg } else { l.hover }) }, msg.clone(), true, { move e => tip_reply(e, tip, l) }) { mut v =>
+                icon(mut v, "i", FINE, l.art, if new { .White } else { .Tools }, tool_at(art))
                 if text != "" { v.text("w", text, text_of_size(mut v, 13.0, if new { ui.Color.from_rgb(0xffffff, 1.0) } else if on { l.sel_fg } else { l.text })) }
             }
         }
         .Both { key, art, text, msg, on } => {
-            act(mut v, key, .None, text, .One { on: on }, false, ui.Box { w: .Fixed { pt: part_w(p) }, h: .Fixed { pt: PART_H }, gap: 6.0, align: .Center, justify: .Center }, ui.Style { radius: 7.0, bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.hover }), pressed_bg: .Some(l.active) }, msg.clone()) { mut v =>
-                icon(mut v, "i", 17.0, l.art, .Tools, tool_at(art))
+            let tip = if key == "mark" && text == "Sign" { "Add your signature" } else { tip_of(key, "") }
+            act_on(mut v, key, .None, text, .One { on: on }, false, ui.Box { w: .Fixed { pt: part_w(p) }, h: .Fixed { pt: 28.0 }, gap: 7.0, align: .Center, justify: .Center }, ui.Style { radius: 6.0, bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.hover }), pressed_bg: .Some(if on { l.sel_bg } else { l.active }) }, msg.clone(), tip != "" && tip != text, { move e => tip_reply(e, tip, l) }) { mut v =>
+                icon(mut v, "i", FINE, l.art, .Tools, tool_at(art))
                 v.text("w", text, text_of_size(mut v, 13.0, if on { l.sel_fg } else { l.text }))
             }
         }
         .Say { key, text, w } => v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: PART_H }, align: .Center, justify: .Center, style: v.style(ui.Style { clip_children: true }) }) { mut v => v.text("t", text, text_of_size(mut v, 13.0, l.muted)) }
-        .Field { key, hint, text, w, what } => type_box(s, what, key, hint, text, .Fixed { pt: w }, 30.0, field_style(mut v, l), mut v)
+        .Field { key, hint, text, w, what } => type_box(s, what, key, hint, text, .Fixed { pt: w }, 28.0, field_style(mut v, l, text), mut v)
         .Ink { i, rgb, name, on, msg } => {
             act(mut v, "ink", .Some(i), name, .One { on: on }, false, ui.Box { w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center }, ui.Style { radius: 13.0, border: .Some(if on { l.accent } else { ui.Color.clear() }), border_w: 2.0 }, msg.clone()) { mut v =>
                 v.rect("c", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(rgb, 1.0)), radius: 9.0, border: .Some(ui.Color.with_alpha(l.muted, 0.5)), border_w: 1.0 }) })

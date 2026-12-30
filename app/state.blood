@@ -4,6 +4,7 @@ namespace paperview
 
 @derive(Eq)
 pub enum Todo {
+    TabOn { back: bool }
     ClipDo { ask: ClipAsk }
     OpenPath { path: str, how: How = How {} }
     Toggle { row: u64 }
@@ -122,6 +123,11 @@ pub enum Msg {
     Clip { ask: ClipAsk }
     Space
     AtOnce { what: Still }
+    /// The keyboard goes to the next button or field.
+    TabOn { back: bool }
+    FocusOn { id: ui.Id }
+    /// A button pressed from the keyboard.
+    ByKey { act: std.Box<Msg> }
     TurnSeen
     Tick
     ToastDone
@@ -212,6 +218,7 @@ pub enum Msg {
     AloudStep { forward: bool }
     AloudSpeed { up: bool }
     AloudVoice
+    AloudAs { voice: voice.Voice }
     AloudStop
     Web { ask: WebAsk }
     WebReply { text: str }
@@ -467,7 +474,7 @@ pub struct Web {
 pub enum WebAsk { Allow, Code, Reload, Answer { yes: bool }, Find { forward: bool }, StopFind }
 
 /// What the button under the mouse does. It shows once the mouse has rested there a moment.
-pub struct Tip { pub text: str, pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub shown: bool = false }
+pub struct Tip { pub text: str, pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub shown: bool = false, pub spent: bool = false }
 
 pub struct State {
     pub tree: Tree = Tree {}
@@ -856,6 +863,8 @@ priv fn past(mut s: State, ask: Past) {
             let (x, y, _, _) = dock_box(s)
             show_menu(mut s, move m, x, y)
             if take_menu(mut s) is .Some(k) { k.y = std.f32.max(y - menu_h(k) - 6.0, 6.0); s.over = .Menu(move k) }
+            let now: Option<KeptAt> = match s.compare { .Some(c) => c.version, .None => .None }
+            for i in 0..s.versions.len() { if now == .Some(s.versions[i].0) { mark_on(mut s, i) } }
         }
         .Forget => s.over = .Sure(Question { ask: "Delete the earlier versions of ${shorten(base_name(s.path), 30)}?", why: "The file stays as it is.", yes: "Delete", then: .Forget })
         .Switch if s.history => s.over = .Sure(Question { ask: "Switch off file history?", why: "This deletes the earlier versions Paperview kept. Your files stay as they are.", yes: "Switch off", then: .Switch })
@@ -1099,7 +1108,15 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.aloud = .Some(move a)
             }
         }
-        .AloudVoice => { if std.mem.take(mut s.aloud) is .Some(a) { a.voice = next_voice(a.voice); s.aloud_voice = a.voice.name(); a.jump = true; s.aloud = .Some(move a) } }
+        .AloudVoice => {
+            let .Some(a) = s.aloud else { return }
+            let m: Vec<Entry> = [entry("", voice_label(x), "", .AloudAs { voice: x }) for x in VOICES]
+            let x = dock_part_left(s, "voice")
+            let y = dock_box(s).1 - menu_tall(m) - 4.0
+            show_menu(mut s, move m, x, y)
+            for i in 0..VOICES.len() { if VOICES[i] == a.voice { mark_on(mut s, i) } }
+        }
+        .AloudAs { voice } => { if std.mem.take(mut s.aloud) is .Some(a) { a.voice = voice; s.aloud_voice = voice.name(); a.jump = true; s.aloud = .Some(move a) } }
         .AloudStop => s.aloud = .None
         .Agents { ask } => on_agents(mut s, ask)
         .QuickOpen => {
@@ -1151,7 +1168,9 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let m = rate_menu(s)
             let x = dock_part_left(s, "rate")
             let y = s.win_h - 50.0 - menu_tall(m)
+            let now: f64 = match s.playing { .Some(p) => p.rate, .None => 1.0 }
             show_menu(mut s, move m, x, y)
+            for i in 0..RATES.len() { if RATES[i] == now { mark_on(mut s, i) } }
         }
         .AloudRate { to } => { if std.mem.take(mut s.aloud) is .Some(a) { a.speed = to; s.aloud_speed = to; a.jump = true; s.aloud = .Some(move a) } }
         .Colours { fill } => s.over = .Colours(Colours { fill: fill, x: dock_part_left(s, if fill { "wheelfill" } else { "wheel" }), y: dock_box(s).1 - COLOURS_H - 6.0, hex: "" })
@@ -1227,6 +1246,9 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             on(mut s, match what { .Settings => .Settings, .Keys => .Keys, .Info => .Info, .NewFolder => .NewFolderAsk, .Rename => .RenameOn, .Close => .Close, .CloseFile => .CloseFile }, mut cmds)
             s.still = true
         }
+        .TabOn { back } => s.todo.push(.TabOn { back: back })
+        .FocusOn { id } => cmds.focus(id)
+        .ByKey { act } => { let m: Msg = std.Box.get(act).clone(); on(mut s, move m, mut cmds); s.still = true; if take_menu(mut s) is .Some(m) { m.grows = false; s.over = .Menu(move m); first_on(mut s) } }
         .TurnSeen => { s.turn_seen = true; on(mut s, .Turn { right: true }, mut cmds) }
         .Space => {
             if std.mem.take(mut s.aloud) is .Some(a) { a.phase = if a.phase == .Paused { .Reading } else if a.phase == .Reading { .Paused } else { a.phase }; s.aloud = .Some(move a); return }
@@ -1447,7 +1469,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let warm = match s.tip { .Some(t) => t.shown, .None => false }
             s.tip = .Some(Tip { text: text.clone(), x: x, y: y, w: w, h: h, shown: warm })
         }
-        .TipOn => { if std.mem.take(mut s.tip) is .Some(t) { t.shown = true; s.tip = .Some(move t) } }
+        .TipOn => { if std.mem.take(mut s.tip) is .Some(t) { t.shown = !t.spent; s.tip = .Some(move t) } }
         .TipOff => s.tip = .None
         .ThumbGrab { what } => s.thumb_from = match what { .Side => s.side_scroll, .Cards => match s.folder { .Some(f) => f.scroll, .None => 0.0 }, .Pack => match s.pack { .Some(p) => p.scroll, .None => 0.0 }, .Pages => match s.arrange { .Some(p) => p.scroll, .None => 0.0 }, .Sheet | .Across => { let (x, y) = slid_to(s); if what == .Sheet { y } else { x } } }
         .ThumbMove { what, dy } => {
@@ -1684,6 +1706,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 let m = file_menu(s, .Row { i: i }, s.tree.rows[i].path.clone(), s.tree.rows[i].is_dir)
                 let y = list_top(s) + (i + 1).to_f32() * row_h(s) - s.side_scroll
                 show_menu(mut s, move m, 40.0, y)
+                first_on(mut s)
                 return
             } }
             if s.folder is .Some(f) { if f.on < f.cards.len() {
@@ -1693,10 +1716,11 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 let x = side_room(s) + cards_left(s) + col.to_f32() * (CARD_W + CARD_GAP) + 30.0
                 let y = s.win_h - viewer_h(s) + k.top(row) - f.scroll + k.high(row) * 0.4
                 show_menu(mut s, move m, x, y)
+                first_on(mut s)
             } }
         }
         .MenuMore => { if s.over is .Menu(_) { s.over = .None } else { let m = more_menu(s); let x = s.win_w; let y = bar_h(s) + tools_h(s) - 5.0; show_menu(mut s, move m, x, y); from_button(mut s, true) } }
-        .MenuBeside => { if s.over is .Menu(_) { s.over = .None } else { let m = beside_menu(s); let x = s.win_w; let y = bar_h(s) + tools_h(s) - 5.0; show_menu(mut s, move m, x, y); from_button(mut s, true) } }
+        .MenuBeside => { if s.over is .Menu(_) { s.over = .None } else { let m = beside_menu(s); if m.len() == 1 { on(mut s, .BesideAsk, mut cmds); return }; let x = s.win_w; let y = bar_h(s) + tools_h(s) - 5.0; show_menu(mut s, move m, x, y); from_button(mut s, true) } }
         .QuickBeside => {
             if s.path == "" || s.folder.is_some() { on(mut s, .Enter, mut cmds); return }
             if std.mem.take(mut s.quick) is .Some(q) { if q.without == "" && !q.pdfs { q.beside = true }; s.quick = .Some(move q) }
@@ -1760,7 +1784,11 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .RevealPath { path } => s.todo.push(.RevealPath { path: path.clone() })
         .CopyPath { path } => s.todo.push(.CopyText { text: path.clone() })
         .RenameAsk { path } => {
-            s.over = .Ask(AskBox { kind: .Rename { path: path.clone() }, text: base_name(path) })
+            let name = base_name(path)
+            let end = ext_of(path)
+            s.over = .Ask(AskBox { kind: .Rename { path: path.clone() }, text: name.clone() })
+            // As Explorer does, only the ending stays when a new name is typed.
+            pick_in_box(mut s, .Ask, name, 0, if end == "" || end.len() + 1 >= name.len() { name.len() } else { name.len() - end.len() - 1 })
             cmds.focus(ask_field())
         }
         .RenameOn => { if thing_on(s) is .Some(t) { on(mut s, .RenameAsk { path: t.0.clone() }, mut cmds) } }
@@ -1889,14 +1917,20 @@ pub fn content_id() -> ui.Id { ui.key("win").child("root").child("body").child("
 pub fn ask_field() -> ui.Id { ui.key("win").child("ask").child("box").child("q") }
 pub fn panel_field() -> ui.Id { ui.key("win").child("panel").child("box").child("q") }
 
+pub const TOAST_PAD: f32 = 16.0
+
+/// How long a message stays, in milliseconds: long enough to read it.
+pub fn toast_ms(text: str) -> i64 { std.num.clamp(1300 + letters_in(text).to_i64() * 50, 1800, 7000) }
+
 /// Where a message shows: low in the middle of the page, over it. Left, top, width and height.
 pub fn toast_box(s: State) -> (f32, f32, f32, f32) {
     let left = if presenting(s) || in_cinema(s) { 0.0 } else { side_room(s) }
-    let room = s.win_w - left - 40.0
-    let long = letters_in(toast_of(s)).to_f32() * 7.0 + 36.0
-    let w = if long > room { room } else { long }
-    let h: f32 = if long > room { 54.0 } else { 36.0 }
-    (snap(s, left + (s.win_w - left - w) / 2.0), snap(s, s.win_h - h - (if dock_box(s).2 > 0.0 || presenting(s) || in_cinema(s) { DOCK_ROOM + 12.0 } else { 16.0 }) - (if s.table.is_some() { tabs_h(s) } else { 0.0 })), w, h)
+    let room = std.f32.min(s.win_w - left - 32.0, 560.0) - 2.0 * TOAST_PAD
+    let long = said_wide(toast_of(s), 13.0).ceil() + 2.0
+    let w = std.f32.min(long, room) + 2.0 * TOAST_PAD
+    // Words that don't fit at the end of a line leave some of it empty.
+    let h = 16.0 + 15.5 * (if long > room { (long * 1.08 / room).ceil() } else { 1.0 })
+    (snap(s, left + (s.win_w - left - w) / 2.0), snap(s, s.win_h - h - (if dock_box(s).2 > 0.0 || presenting(s) || in_cinema(s) { 76.0 } else { 20.0 }) - (if s.table.is_some() { tabs_h(s) } else { 0.0 })), snap(s, w), h)
 }
 
 /// The page in the middle of the view.
@@ -1965,6 +1999,13 @@ pub enum Way { None, Back, Forward }
 pub struct How { pub step: bool = false, pub way: Way = .None, pub quiet: bool = false, pub end: bool = false, pub find: str = "", pub line: u64 = 0, pub outside: bool = false }
 
 pub struct Coming { pub path: str, pub how: How = How {} }
+
+/// Whether this comes from time passing or the mouse moving, and not from something the user did.
+pub fn by_itself(m: Msg) -> bool { m is .Tick | .Tip { .. } | .TipOn | .TipOff | .ToastDone | .KeepWork | .EditWatch | .Rest | .SideShow | .Hover { .. } | .Stir | .PadOver { .. } | .Resized { .. } || (match m { .Aside { act } => by_itself(act.get()), .Agents { ask } => ask is .Point { .. }, _ => false }) }
+
+/// A tooltip goes with the first click or key, and stays away until the mouse has left its button.
+/// The button may be gone by then, and would never say so.
+pub fn drop_tip(mut s: State) { if std.mem.take(mut s.tip) is .Some(t) { t.shown = false; t.spent = true; s.tip = .Some(move t) } }
 
 /// The line shown over the page for a moment, or for as long as something takes.
 pub fn toast_of(s: State) -> str {

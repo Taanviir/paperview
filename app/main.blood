@@ -1911,6 +1911,8 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         if r.find_slot(.Main) is .Some(k) {
             if r.take_slot(k) is .Some(w) {
                 if w.session.scene.eph.caret is .Some(c) { caret = .Some((c.field, c.at.to_u64())) }
+                // A button that was clicked doesn't keep the keys: Space goes on turning the page.
+                else { drop_clicked(mut w.session.scene) }
                 r.restore_slot(k, move w)
             }
         }
@@ -1931,10 +1933,10 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             if stirred(s) { sh.every("rest", std.time.millis(2500), .Rest) }
             sh.every("news", std.time.millis(if s.update is .Asking || s.update is .Getting { .. } { 400 } else { 60000 }), .Tick)
             if s.side_next != "" { sh.every("step", std.time.millis(140), .SideShow) }
-            if s.tip is .Some(t) { if !t.shown { sh.every("tip", std.time.millis(450), .TipOn) } }
+            if s.tip is .Some(t) { if !t.shown && !t.spent { sh.every("tip", std.time.millis(450), .TipOn) } }
             if s.arrange is .Some(p) { if p.drag is .Some(d) && d.moving { sh.every("pages", std.time.millis(16), .Pages { act: .Creep }) } }
-            if s.toast != "" { sh.every("toast", std.time.millis(4000), .ToastDone) }
-        }, { _w, s, mut v => draw(s, mut v) }, { mut s, move m, mut c => if !(m is .Tick) && !has_dialog(s) && !s.info { s.still = false }; on(mut s, move m, mut c); measure_boxes(mut s, window) })
+            if s.toast != "" { sh.every("toast ${s.toast}", std.time.millis(toast_ms(s.toast)), .ToastDone) }
+        }, { _w, s, mut v => draw(s, mut v) }, { mut s, move m, mut c => if !(m is .Tick) && !has_dialog(s) && !s.info { s.still = false }; if !by_itself(m) { drop_tip(mut s) }; on(mut s, move m, mut c); measure_boxes(mut s, window) })
         if s.drop_copy != "" { drop_edits(s.drop_copy); s.drop_copy = "" }
         if s.drop_drafts { s.drop_drafts = false; for d in s.drafts { drop_edits(d.path) }; s.drafts.clear() }
         if s.path != said_open { said_open = s.path.clone(); winshell.Guard.opened(s.path); winshell.Guard.on(s.path) }
@@ -2207,8 +2209,8 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             }
         }
         drop_work(mut s)
-        if s.app_art.is_none() && s.sheet != .None {
-            let got: Option<svg.Surface> = try draw_app(60)
+        if s.app_art.is_none() && (s.sheet != .None || s.path == "" && s.folder.is_none()) {
+            let got: Option<svg.Surface> = try draw_app(72)
             if got is .Some(a) { let _ = r.with_window(.Main, { mut w => s.app_art = w.upload_image(a.pixels.view_of(), a.width, a.height) }) }
         }
         if s.pdf.on && s.pdf.families.is_empty() { s.pdf.families = desk.families() }
@@ -2449,6 +2451,11 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     if kept.is_some() { s.todo.push(.Compare { path: to }) } else { s.toast = "What it was before couldn't be read." }
                 }
                 .UndoMove => undo_move(mut s)
+                .TabOn { back } => {
+                    let to: Option<ui.Id> = .None
+                    if r.find_slot(.Main) is .Some(k) { if r.take_slot(k) is .Some(w) { to = next_stop(w.session.scene, back); r.restore_slot(k, move w) } }
+                    if to is .Some(id) { let _ = r.send(mut s, .Main, .FocusOn { id: id }, { mut s, move m, mut c => on(mut s, move m, mut c) }); r.invalidate(.Main) }
+                }
                 .SwitchAgents => {
                     let on = !s.agents.on
                     let noted: Option<()> = try want_agents(on)
