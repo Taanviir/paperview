@@ -121,7 +121,7 @@ pub fn under(s: State, x: f32, y: f32) -> Under {
     }
     if s.folder is .Some(f) {
         if s.quick.is_some() || s.sheet != .None || (s.over is .Move(_)) { return .Nothing }
-        let top = s.win_h - viewer_h(s)
+        let top = s.win_h - cards_h(s)
         if y < top { return .Nothing }
         let k = shelf_of(s, f)
         let cx = x - left - cards_left(s)
@@ -144,7 +144,7 @@ pub fn thing_at(s: State, at: Under) -> Option<(str, bool)> {
         .Card { i } => match s.folder { .Some(f) => if i < f.cards.len() { .Some((f.cards[i].path.clone(), f.cards[i].is_dir)) } else { .None }, .None => .None }
         .Cards => match s.folder { .Some(f) => .Some((f.dir.clone(), true)), .None => .None }
         .Name => if s.tree.root != "" { .Some((s.tree.root.clone(), true)) } else { .None }
-        .Within => match within(s) { .Some(dir) => .Some((dir, true)), .None => .None }
+        .Within => match folder_in(s) { .Some(dir) => .Some((dir, true)), .None => .None }
         .Nothing => .None
     }
 }
@@ -252,7 +252,7 @@ pub fn press(mut s: State, x: f32, y: f32, ctrl: bool, shift: bool, clicks: u32)
     let .Some((path, is_dir)) = thing_at(s, at) else { return }
     if at is .Within { return }
     if (at is .Card { .. }) || (at is .Cards) {
-        s.side_focus = false
+        off_list(mut s)
         // The second half of a double-click would open what's in the folder that just opened. It's a new card, so its clicks aren't counted together.
         let w = s.went_in
         if std.perf.now_ns() - w.at < 450000000 && (x - w.x).abs() < 6.0 && (y - w.y).abs() < 6.0 { return }
@@ -261,7 +261,7 @@ pub fn press(mut s: State, x: f32, y: f32, ctrl: bool, shift: bool, clicks: u32)
         if ctrl || shift { pick_card(mut s, i, shift); return }
     }
     if at is .Row { i } {
-        if ctrl || shift { s.side_focus = true; if shift { pick_rows(mut s, i) } else { pick_row(mut s, i) }; return }
+        if ctrl || shift { s.keyboard = .List; if shift { pick_rows(mut s, i) } else { pick_row(mut s, i) }; return }
     }
     if at is .Cards {
         if std.mem.take(mut s.folder) is .Some(f) { f.picked.clear(); s.folder = .Some(move f) }
@@ -312,7 +312,7 @@ pub fn press_up(mut s: State, mut cmds: ui.Cmds<Msg>) {
     }
     match p.from {
         .Row { i } => {
-            s.side_focus = true
+            s.keyboard = .List
             s.side_on = p.path.clone()
             s.pick_from = p.path.clone()
             s.side_picked.clear()
@@ -333,6 +333,7 @@ pub fn press_up(mut s: State, mut cmds: ui.Cmds<Msg>) {
         .Pin { .. } => s.todo.push(if p.clicks >= 2 || p.path == s.tree.root && !s.alone { Todo.Browse { dir: p.path.clone() } } else { .ListOf { dir: p.path.clone() } })
         .Card { i } => {
             if p.is_dir { s.went_in = WentIn { at: std.perf.now_ns(), x: p.x, y: p.y } }
+            off_list(mut s)
             on(mut s, .CardPick { index: i }, mut cmds)
         }
         _ => {}

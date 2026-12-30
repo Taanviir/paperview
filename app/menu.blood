@@ -20,7 +20,7 @@ pub struct AskBox { pub kind: AskKind, pub text: str = "", pub wrong: str = "", 
 
 /// The name is selected without its type, which mostly stays.
 fn ask_rename(mut s: State, path: str, text: str, wrong: str) {
-    let row = if s.side_focus && side_shown(s) { row_of(s.tree, path) } else { Option<u64>.None }
+    let row = if on_list(s) { row_of(s.tree, path) } else { Option<u64>.None }
     let is_dir = match thing_on(s) { .Some(t) => t.0 == path && t.1, .None => false }
     if row is .Some(i) { is_dir = s.tree.rows[i].is_dir; show_row(mut s, i) }
     let e = if is_dir { "" } else { ext_of(text) }
@@ -43,8 +43,11 @@ pub fn menu_h(m: Menu) -> f32 {
     h
 }
 
+/// An icon is a little higher than the words.
+priv fn menu_row(entries: Vec<Entry>) -> f32 { if entries.any({ e => e.icon != "" }) { MENU_ROW + 1.0 } else { MENU_ROW } }
+
 /// How high a menu of these is.
-pub fn menu_tall(entries: Vec<Entry>) -> f32 { menu_h(Menu { entries: [e.clone() for e in entries], x: 0.0, y: 0.0 }) }
+pub fn menu_tall(entries: Vec<Entry>) -> f32 { menu_h(Menu { entries: [e.clone() for e in entries], x: 0.0, y: 0.0, row: menu_row(entries) }) }
 
 pub fn menu_wheel(mut s: State, down: bool) {
     if take_menu(mut s) is .Some(m) {
@@ -68,7 +71,8 @@ priv fn menu_w(m: Menu) -> f32 {
 pub fn show_menu(mut s: State, move entries: Vec<Entry>, x: f32, y: f32) {
     while entries.len() > 0 && entries[entries.len() - 1].msg.is_none() { let _ = entries.try_pop() }
     if entries.is_empty() { return }
-    let m = Menu { entries: move entries, x: x, y: y, row: snap(s, MENU_ROW), gap: snap(s, 9.0), hair: 1.0 / s.scale }
+    let row = snap(s, menu_row(entries))
+    let m = Menu { entries: move entries, x: x, y: y, row: row, gap: snap(s, 9.0), hair: 1.0 / s.scale }
     m.w = snap(s, menu_w(m))
     let fits = std.f32.max((s.win_h - 24.0) / m.row, 4.0).to_u64()
     if m.entries.len() > fits { m.most = std.num.min(fits, 18) }
@@ -78,6 +82,22 @@ pub fn show_menu(mut s: State, move entries: Vec<Entry>, x: f32, y: f32) {
     if m.x < 6.0 { m.x = 6.0 }
     if m.y < 6.0 { m.y = 6.0 }
     s.over = .Menu(move m)
+}
+
+/// The menu's first entry, or the one that's in use, is where the keyboard starts.
+pub fn first_on(mut s: State) {
+    if take_menu(mut s) is .Some(m) {
+        if m.on >= m.entries.len() { for i in 0..m.entries.len() { if m.entries[i].msg.is_some() { m.on = i; break } } }
+        s.over = .Menu(move m)
+    }
+}
+
+/// The entry in use is marked in the menu that was just opened, and in view.
+pub fn mark_on(mut s: State, i: u64) {
+    if take_menu(mut s) is .Some(m) {
+        if i < m.entries.len() { m.on = i; if i >= m.most { m.from = i + 1 - m.most } }
+        s.over = .Menu(move m)
+    }
 }
 
 /// The menu that was just opened grows out of its button.
@@ -160,8 +180,8 @@ pub fn file_menu(s: State, at: Under, path: str, is_dir: bool) -> Vec<Entry> {
 
 pub fn in_folder(s: State) -> str { if s.linux { "Show in folder" } else { "Show in Explorer" } }
 
-/// For the page itself.
-pub fn page_menu(s: State) -> Vec<Entry> {
+/// For the page itself, with the link under the mouse.
+pub fn page_menu(s: State, link: str = "") -> Vec<Entry> {
     let m: Vec<Entry> = []
     if s.edit.is_some() {
         m.push(entry("", "Cut", "Ctrl+X", .Edit { act: .Cut }))
@@ -172,12 +192,15 @@ pub fn page_menu(s: State) -> Vec<Entry> {
     if s.selected.is_some() {
         m.push(entry("", "Copy", "Ctrl+C", .Copy))
         if s.signable && s.what != .Word && s.what != .Picture && s.what != .Slides { m.push(entry("", "Highlight", "", .Highlight)) }
-        if s.what != .Picture { m.push(entry("", "Read aloud from here", "Ctrl+Shift+U", .ReadAloud)) }
-        line(mut m)
+        if readable(s) { m.push(entry("", "Read aloud", "Ctrl+Shift+U", .ReadAloud)) }
     }
+    let low = link.lower()
+    if low.starts_with("http://") || low.starts_with("https://") || low.starts_with("mailto:") { m.push(entry("", "Copy link", "", .CopyPath { path: link.clone() })) }
+    if m.len() > 0 { line(mut m) }
     if s.path == "" { return m }
     if (s.what == .Picture) { m.push(entry("", "Copy image", "Ctrl+C", .CopyImage { path: s.path.clone() })) }
     m.push(entry("", "Open in its usual app", "", .OpenUsual { path: s.path.clone() }))
     m.push(entry("", in_folder(s), "Ctrl+Shift+E", .Reveal))
+    m.push(entry("", "Copy path", "", .CopyPath { path: s.path.clone() }))
     m
 }

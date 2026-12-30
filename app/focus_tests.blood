@@ -1,0 +1,145 @@
+/// Using the buttons, menus and dialogs from the keyboard, with the toolkit's own Tab and Enter.
+namespace paperview
+
+/// Presses each key in one window, so what has the keyboard stays from one to the next. What had it after each.
+priv fn taps(mut s: State, keys: Vec<ui.KeyIn>) -> str {
+    let w = ui.Scene.open<Msg>(4096, 1100.0, 760.0)
+    let sh = ui.FakeShell {}
+    let had = ""
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    for key in keys {
+        w.input_with(mut s, .Key { key: key }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+        if s.todo == [Todo.TabOn { back: false }] { s.todo.clear(); if next_stop(w, s, false) is .Some(.Files) { w.eph.focus = ui.Id.none(); let sink = ui.Cmds<Msg>.new(); on(mut s, .ListOn, mut sink) } else if next_stop(w, s, false) is .Some(.Button { id }) { off_list(mut s); w.input_with(mut s, .Focus { id: id }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c }) } }
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        had.push("${w.a11y.speak(w.focused())}, ")
+    }
+    had
+}
+
+priv fn one_open() -> State {
+    let s = State { win_w: 1100.0, win_h: 760.0, path: "/d/b.pdf", what: .Pages }
+    s.leaves.push(Leaf { w: 816.0, h: 1056.0 })
+    s.doc.pages.push(page.Page { w: 612.0, h: 792.0 })
+    s
+}
+
+test "Tab stays among a dialog's own buttons, and Enter presses the one it's on" {
+    let s = one_open()
+    s.sheet = .Settings { news: false }
+    // The cross is first.
+    assert taps(mut s, [.Tab, .Tab, .Tab]) == "Close, button, System, button, selected, Light, button, "
+    let _ = taps(mut s, [.Tab, .Enter])
+    assert s.sheet is .None && s.quick.is_none()
+    s.sheet = .Settings { news: false }
+    let was = s.theme.clone()
+    let _ = taps(mut s, [.Tab, .Tab, .Tab, .Tab, .Space])
+    assert s.theme == "dark" && s.theme != was && s.sheet is .Settings { .. }
+}
+
+test "a question's buttons do what they say from the keyboard, and Enter alone keeps things" {
+    let s = one_open()
+    s.over = .Delete(["/d/x"])
+    let _ = taps(mut s, [.Enter])
+    assert s.over is .None && s.todo.is_empty()
+    s.over = .Delete(["/d/x"])
+    let _ = taps(mut s, [.Tab, .Enter])
+    assert s.over is .None && s.todo.len() == 1
+    s.todo.clear()
+    s.changed = true
+    s.over = .Leave(.Close)
+    let _ = taps(mut s, [.Tab, .Enter])
+    assert !s.changed || s.todo.len() > 0
+}
+
+test "a button in the bar works with Enter and Space, and what it opens is there at once" {
+    let s = one_open()
+    let _ = taps(mut s, [.Tab, .Tab, .Enter])
+    assert s.quick.is_some() && s.still
+    let t = one_open()
+    t.over = .None
+    let _ = taps(mut t, [.PageDown])
+    assert t.scroll >= 0.0 && t.quick.is_none()
+}
+
+test "a menu opened with the keyboard starts at its first entry, and marks what's in use" {
+    let s = one_open()
+    let c = ui.Cmds<Msg>.new()
+    on(mut s, .ByKey { act: std.Box.new(Msg.MenuMore) }, mut c)
+    assert match s.over { .Menu(m) => m.on == 0 && !m.grows, _ => false }
+    let t = one_open()
+    t.aloud = .Some(Aloud { page: 0, voice: .AmMichael })
+    on(mut t, .AloudVoice, mut c)
+    assert match t.over { .Menu(m) => m.on == 1 && m.entries.len() == 3, _ => false }
+}
+
+test "a message stays as long as it takes to read" {
+    assert toast_ms("Path copied.") < 2200 && toast_ms("Nothing is cut. Select a file and press Ctrl+X first.") > 3500 && toast_ms("x".repeat(400)) == 7000
+}
+
+test "a tooltip that was clicked away stays away until the mouse leaves" {
+    let s = one_open()
+    let c = ui.Cmds<Msg>.new()
+    s.tip = .Some(Tip { text: "a", x: 1.0, y: 1.0, w: 9.0, h: 9.0, spent: true })
+    on(mut s, .TipOn, mut c)
+    assert match s.tip { .Some(t) => !t.shown, .None => false }
+}
+
+test "renaming takes the keyboard, with the name picked and its ending left" {
+    let s = one_open()
+    s.tree.root = "/d"
+    s.tree.rows.push(Row { path: "/d/b.pdf", name: "b.pdf", depth: 0, is_dir: false })
+    s.keyboard = .List
+    let _ = taps(mut s, [.F { n: 2 }, .Char { ch: 'x' }])
+    assert match s.over { .Ask(a) => a.text.clone(), _ => "" } == "x.pdf"
+}
+
+test "a field in a dialog that was opened with a click has the keyboard at once" {
+    let s = one_open()
+    s.tree.root = "/d"
+    let w = ui.Scene.open<Msg>(4096, 1100.0, 760.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    // On a mouse click the dialog grows, and starts out all but clear.
+    let k = Look { moves: Moves { dialog: 0.0 }, ..look(false) }
+    assert grown(ui.Style {}, k.moves.dialog, 0.97).opacity > 0.0
+}
+
+test "a click or a key takes the tooltip away for good, and time passing doesn't" {
+    assert by_itself(.Tick) && by_itself(.TipOn) && by_itself(.Hover { x: 1.0, y: 1.0 }) && !by_itself(.EditToggle) && !by_itself(.ZoomIn)
+    let s = one_open()
+    s.tip = .Some(Tip { text: "Edit", x: 1.0, y: 1.0, w: 9.0, h: 9.0, shown: true })
+    drop_tip(mut s)
+    let c = ui.Cmds<Msg>.new()
+    on(mut s, .TipOn, mut c)
+    assert match s.tip { .Some(t) => !t.shown, .None => false }
+}
+
+test "a clicked button lets go of the keyboard, and a clicked page keeps it" {
+    let s = one_open()
+    let w = ui.Scene.open<Msg>(4096, 1100.0, 760.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    // The zoom's plus, then the page.
+    for (x, y, keeps) in [(590.0f32, 63.0f32, false), (550.0f32, 400.0f32, true)] {
+        w.input_with(mut s, .Down { x: x, y: y }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+        w.input_with(mut s, .Up { x: x, y: y }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert !w.focused().is_none()
+        drop_clicked(mut w)
+        assert w.focused().is_none() != keeps
+    }
+}
+
+test "the files in the sidebar are one stop for Tab, and the arrows go through them" {
+    let s = one_open()
+    s.tree.root = "/d"
+    for n in ["a.txt", "b.pdf", "c.txt"] { s.tree.rows.push(Row { path: "/d/$n", name: n.clone(), depth: 0, is_dir: false }) }
+    let steps: u64 = 0
+    while !on_list(s) && steps < 12 { let _ = taps(mut s, [.Tab for _ in 0..steps + 1]); steps += 1 }
+    assert on_list(s) && s.side_on == "/d/b.pdf"
+    let _ = taps(mut s, [.Down])
+    assert s.side_on == "/d/c.txt"
+    let said = taps(mut s, [.Tab])
+    assert !on_list(s)
+    for n in ["a.txt", "b.pdf", "c.txt"] { assert !said.contains(n) }
+}

@@ -7,7 +7,7 @@ namespace paperview
 pub const FRAME_W: f32 = 138.0
 priv const TOOL_W: f32 = 30.0
 priv const TOOL_GAP: f32 = 2.0
-priv const EDGE: f32 = 8.0
+priv const EDGE: f32 = 7.0
 priv fn frame_w(s: State) -> f32 { if s.frame.bare { 0.0 } else { FRAME_W } }
 
 pub fn findable(s: State) -> bool { s.folder.is_none() && s.arrange.is_none() && (s.doc.pages.len() > 0 && s.what != .Picture || s.web.is_some() || s.table.is_some() || s.edit.is_some()) }
@@ -52,7 +52,7 @@ pub fn names_of(s: State) -> (str, str) {
 }
 
 /// The folder before the name, when that shows. An email or a zip there is a file.
-pub fn within(s: State) -> Option<str> {
+pub fn folder_in(s: State) -> Option<str> {
     if s.path != "" && s.folder.is_none() && came_from(s, s.path).is_some() || names_shown(s).1 == "" { return .None }
     parent_of(if s.folder is .Some(f) { f.dir } else { s.path })
 }
@@ -68,7 +68,7 @@ fn names_shown(s: State) -> (str, str) {
 
 /// From where to where that folder is, for the mouse.
 pub fn within_box(s: State) -> (f32, f32) {
-    if within(s).is_none() { return (0.0, 0.0) }
+    if folder_in(s).is_none() { return (0.0, 0.0) }
     let (shown, near) = names_shown(s)
     let (x, w) = name_box(s)
     let mine = said_wide(near, 13.0) + 12.0
@@ -112,13 +112,7 @@ priv fn name_panel(s: State, mut v: ui.View<Msg>, l: Look) {
         v.stack("panel", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 30.0 }, style: v.style(ui.Style { bg: .Some(l.bar_name), radius: 8.0, border: .Some(l.line), border_w: 1.0, clip_children: true }) }) { mut v =>
             let whole = if s.folder is .Some(f) { f.dir.clone() } else { came_from(s, s.path) ?? s.path.clone() }
             let tip = if whole == "" { "Find a file (Ctrl+O)" } else { "${from_left(shown_path(whole).0)}\nFind a file (Ctrl+O)" }
-            act_on(mut v, "open", .None, if name == "" { "Search" } else { "Search, $name" }, .Plain, false, ui.Box { h: .Fill, align: .Center }, ui.Style { pad: ui.Insets.xy(10.0, 0.0), hover_bg: .Some(l.soft), pressed_bg: .Some(l.soft) }, .QuickOpen, true, { move e =>
-                match e.kind {
-                    .Move => if l.tip_x == e.rect.x && l.tip_y == e.rect.y { .Pass } else { .Send(.Tip { text: tip.clone(), x: e.rect.x, y: e.rect.y, w: e.rect.w, h: e.rect.h }) }
-                    .Leave => .Send(.TipOff)
-                    _ => .Pass
-                }
-            }) { mut v => faint(mut v, "i", 14.0, "search", l) }
+            act_on(mut v, "open", .None, if name == "" { "Search" } else { "Search, $name" }, .Plain, false, ui.Box { h: .Fill, align: .Center }, ui.Style { pad: ui.Insets.xy(10.0, 0.0), hover_bg: .Some(l.soft), pressed_bg: .Some(l.soft) }, .QuickOpen, true, { move e => tip_reply(e, tip, l) }) { mut v => faint(mut v, "i", SMALL, "search", l) }
             v.row("names", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
                 if name == "" { v.text("n", "Find a file", text_of_size(mut v, 13.0, l.muted)); return }
                 if near != "" {
@@ -136,13 +130,33 @@ priv fn name_panel(s: State, mut v: ui.View<Msg>, l: Look) {
 pub fn frame_buttons(s: State, mut v: ui.View<Msg>, l: Look) {
     if s.frame.bare || presenting(s) || in_cinema(s) { return }
     v.row("frame", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.max(s.win_w - FRAME_W, 0.0) } }) { mut v =>
-        for i in 0..3u64 {
-            let mine = i.to_i32() + 1
-            let hot = s.frame.hot == mine
-            let held = hot && s.frame.held == mine
-            let bg: Option<ui.Color> = if !hot { .None } else if i == 2 { .Some(ui.Color.from_rgb(if held { 0xb3271a } else { 0xc42b1c }, 1.0)) } else { .Some(if held { l.active } else { l.hover }) }
-            let art = if i == 0 { "minimize" } else if i == 1 { if s.frame.maximized { "restore" } else { "maximize" } } else if hot { "shut" } else { "leave" }
-            v.row_ix(i, ui.Box { w: .Fixed { pt: FRAME_W / 3.0 }, h: .Fixed { pt: bar_h(s) }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: bg }) }) { mut v => icon(mut v, "i", 16.0, l.art, .Tools, tool_at(art)) }
+        frame_cells(s, s.frame.maximized, true, mut v, l)
+    }
+}
+
+/// Over a dialog they stay in sight, where Windows takes the clicks.
+priv fn frame_cells(s: State, large: bool, over: bool, mut v: ui.View<Msg>, l: Look) {
+    for i in 0..3u64 {
+        let mine = i.to_i32() + 1
+        let hot = s.frame.hot == mine
+        let held = hot && s.frame.held == mine
+        let bg: Option<ui.Color> = if !hot { .None } else if i == 2 { .Some(ui.Color.from_rgb(if held { 0xb3271a } else { 0xc42b1c }, 1.0)) } else { .Some(if held { l.active } else { l.hover }) }
+        let art = if i == 0 { "minimize" } else if i == 1 { if large { "restore" } else { "maximize" } } else if hot { "shut" } else { "leave" }
+        v.row_ix(i, ui.Box { w: .Fixed { pt: FRAME_W / 3.0 }, h: .Fixed { pt: bar_h(s) }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: bg, overlay: over, blocks_input: !over }) }) { mut v => icon(mut v, "i", 16.0, l.art, .Tools, tool_at(art)) }
+    }
+}
+
+/// The same ones for quick look, whose window Windows gives none to, so the clicks are taken here.
+pub fn glance_buttons(s: State, mut v: ui.View<Msg>, l: Look) {
+    v.row("frame", ui.Box { w: .Fixed { pt: FRAME_W }, h: .Fixed { pt: bar_h(s) } }) { mut v => frame_cells(s, s.look_large, false, mut v, l) }
+    v.on_input { move e =>
+        let at = if e.x < 0.0 || e.x >= FRAME_W || e.y < 0.0 || e.y >= e.rect.h { 0i32 } else { (e.x / (FRAME_W / 3.0)).to_i32() + 1 }
+        match e.kind {
+            .Move => if at == s.frame.hot { .Pass } else { .Send(.GlanceHot { hot: at, held: s.frame.held }) }
+            .Leave | .Cancel => .Send(.GlanceHot { hot: 0, held: 0 })
+            .Down { button: .Left, .. } => .Send(.GlanceHot { hot: at, held: at })
+            .Up { button: .Left } => if at == 0 || at != s.frame.held { .Send(.GlanceHot { hot: at, held: 0 }) } else { .Send(if at == 1 { Msg.GlanceAway } else if at == 2 { .GlanceLarge } else { .Glance { open: false } }) }
+            _ => .Pass
         }
     }
 }

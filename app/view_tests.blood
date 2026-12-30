@@ -28,7 +28,8 @@ test "the wheel scrolls the pages" {
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     w.input_with(mut s, .Wheel { x: 500.0, y: 400.0, dy: 24.0 }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
-    assert s.scroll == 96.0
+    while glide_on(mut s, 16.0) {}
+    assert (s.scroll - 96.0).abs() < 0.01
 }
 
 test "clicking half way along the bar jumps half way" {
@@ -46,6 +47,49 @@ test "clicking half way along the bar jumps half way" {
         assert s.todo.len() == 1
         let .Player { ask: .To { seconds } } = s.todo[0] else { assert false; return }
         assert seconds > 29.99 && seconds < 30.01
+        // Held, it follows the mouse, also past its end.
+        for x in [bar.x + bar.w * 0.75, bar.x + bar.w + 40.0] { w.input_with(mut s, .Move { x: x, y: bar.y + 40.0 }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c }) }
+        assert s.todo.len() == 3
+        let .Player { ask: .To { seconds: last } } = s.todo[2] else { assert false; return }
+        assert last == 60.0
+    }
+}
+
+test "a double click fills the screen and leaves the video playing as it was" {
+    provide { media.Player.Memory } {
+        media.MemoryPlayer.add("/a.mp4", media.Clip { duration: 60.0 })
+        let s = State { path: "/a.mp4" }
+        let h = media.Player.open("/a.mp4")?
+        s.playing = .Some(Playing { handle: h, now: media.State { has_video: true, playing: true, duration: 60.0 } })
+        let c = ui.Cmds<Msg>.new()
+        on(mut s, .Film { clicks: 1 }, mut c)
+        on(mut s, .Film { clicks: 2 }, mut c)
+        assert s.todo.len() == 2 && in_cinema(s)
+    }
+}
+
+test "a video's controls go once the mouse rests, but not under it or over a menu" {
+    provide { media.Player.Memory } {
+        media.MemoryPlayer.add("/a.mp4", media.Clip { duration: 60.0 })
+        let p = Playing { handle: media.Player.open("/a.mp4")?, now: media.State { has_video: true, playing: true, duration: 60.0 } }
+        let s = State { path: "/a.mp4" }
+        let c = ui.Cmds<Msg>.new()
+        for _ in 0..2u64 { on(mut s, .Rest, mut c) }
+        assert bar_shown(s, p)
+        on(mut s, .Stir { on_bar: false }, mut c)
+        for _ in 0..3u64 { on(mut s, .Rest, mut c) }
+        assert !bar_shown(s, p)
+        on(mut s, .Stir { on_bar: true }, mut c)
+        for _ in 0..9u64 { on(mut s, .Rest, mut c) }
+        assert bar_shown(s, p)
+        on(mut s, .Stir { on_bar: false }, mut c)
+        s.over = .Menu(Menu { entries: [], x: 0.0, y: 0.0 })
+        for _ in 0..9u64 { on(mut s, .Rest, mut c) }
+        assert bar_shown(s, p)
+        // C does nothing to the next video's subtitles when this one has none.
+        s.playing = .Some(p)
+        on(mut s, .Cues, mut c)
+        assert !s.no_cues && s.toast != ""
     }
 }
 

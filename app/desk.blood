@@ -215,6 +215,7 @@ pub fn Desk.open_sheet(mut d: Desk, mut s: State, move bytes: Vec<u8>, ext: str)
     t.tell(mut info)
     info.first_xs = t.xs.clone()
     s.table = .Some(move info)
+    bring_tab(mut s)
     note_cut(mut s, t)
     d.table = .Some(move t)
     d.book_in(move book)
@@ -280,6 +281,7 @@ pub fn Desk.show_tab(mut d: Desk, mut s: State, i: u64) needs { std.sys.Fs } fai
     info.drawn = .None
     if s.find is .Some(f) { s.find = .Some(Find { query: f.query.clone() }) }
     s.table = .Some(move info)
+    bring_tab(mut s)
     note_cut(mut s, t)
     d.table = .Some(move t)
 }
@@ -735,7 +737,6 @@ priv struct Loaded { face: font.Face, bold: bool, italic: bool }
 /// Searches a few more pages for what is typed in the find bar. True while there are more to do.
 pub fn Desk.search(mut d: Desk, mut s: State) -> bool needs { std.tasks.Tasks, std.sys.Fs } {
     let .Some(f) = std.mem.take(mut s.find) else { return false }
-    let had = f.hits.len()
     if s.table.is_some() {
         // A cell's place goes in as a span and a letter: its row and its column.
         if f.query == "" || f.read > 0 { s.find = .Some(move f); return false }
@@ -758,7 +759,20 @@ pub fn Desk.search(mut d: Desk, mut s: State) -> bool needs { std.tasks.Tasks, s
         some += 1
     }
     let more = f.query != "" && f.read < s.doc.pages.len()
-    let first: Option<Range> = if had == 0 && f.hits.len() > 0 { .Some(f.hits[0]) } else { .None }
+    let first: Option<Range> = .None
+    if !f.placed && f.hits.len() > 0 {
+        let from = page_under(s, 0.0, 0.0) ?? (0, 0.0, 0.0)
+        for k in 0..f.hits.len() {
+            let at = f.hits[k].from
+            if at.page < from.0 || at.page == from.0 && s.doc.pages[at.page].spans[at.span].y + s.doc.pages[at.page].spans[at.span].h < from.2 { continue }
+            f.now = k
+            f.placed = true
+            break
+        }
+        // There's none from here on, so it's the first.
+        if !more { f.placed = true }
+        if f.placed { first = .Some(f.hits[f.now]) }
+    }
     s.find = .Some(move f)
     if first is .Some(r) { show(mut s, r) }
     more
