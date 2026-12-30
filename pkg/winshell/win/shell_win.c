@@ -899,10 +899,10 @@ void pv_shell_turn_arrows(uint32_t on) { g_arrows_turned = on != 0u; }
 static HCURSOR g_pointer;
 
 void pv_shell_pointer(uint32_t kind) {
-    g_pointer = kind == 0u ? NULL : LoadCursorW(NULL, kind == 1u ? IDC_IBEAM : IDC_HAND);
+    g_pointer = kind == 0u ? NULL : LoadCursorW(NULL, (LPCWSTR)(kind == 1u ? IDC_IBEAM : IDC_HAND));
     HWND w = ui_window();
     POINT at;
-    if (w != NULL && GetCursorPos(&at) && WindowFromPoint(at) == w) SetCursor(g_pointer != NULL ? g_pointer : LoadCursorW(NULL, IDC_ARROW));
+    if (w != NULL && GetCursorPos(&at) && WindowFromPoint(at) == w) SetCursor(g_pointer != NULL ? g_pointer : LoadCursorW(NULL, (LPCWSTR)IDC_ARROW));
 }
 
 uint32_t pv_shell_still(void) {
