@@ -143,10 +143,16 @@ var size = () => { fit(); paint($('photo'), 6); paint($('film'), time * 2); };
 
 // ---------- getting it ----------
 const linux = /Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent);
-const show = (e, id) => { if (id === 'linux') e.preventDefault(); $(id).showModal(); };
+const show = (e, id) => { e?.preventDefault(); $(id).showModal(); };
 for (const a of document.querySelectorAll('[data-linux]')) a.onclick = (e) => show(e, 'linux');
 for (const a of document.querySelectorAll('[data-get]')) { if (linux) { a.textContent = 'Get it for Linux'; a.href = '#linux'; } a.onclick = (e) => show(e, linux ? 'linux' : 'windows'); }
-if (linux) for (const a of document.querySelectorAll('[data-linux]')) { a.textContent = 'For Windows'; a.href = 'https://github.com/Taanviir/paperview/releases/latest/download/Paperview-Setup.exe'; a.onclick = (e) => show(e, 'windows'); }
+if (linux) for (const a of document.querySelectorAll('[data-linux]')) { a.textContent = 'For Windows'; a.href = '#windows'; a.onclick = (e) => show(e, 'windows'); }
+// Nothing is downloaded before this. The box stays, as it says what to do next.
+const what = $('windows-what').innerHTML, quiet = $('windows').querySelector('.quiet');
+$('start').onclick = () => { $('windows-title').textContent = 'Paperview is downloading'; $('windows-what').innerHTML = 'Open <b>Paperview-Setup.exe</b> when it has arrived.'; $('start').hidden = true; quiet.textContent = 'Close'; };
+$('windows').onclose = () => { $('windows-title').textContent = 'Paperview for Windows'; $('windows-what').innerHTML = what; $('start').hidden = false; quiet.textContent = 'Cancel'; };
+// The README leads straight to a box.
+if (['#windows', '#linux'].includes(location.hash)) show(null, location.hash.slice(1));
 // Browsers that don't know closedby yet.
 if (!('closedBy' in HTMLDialogElement.prototype)) for (const d of document.querySelectorAll('dialog')) d.addEventListener('click', (e) => {
   if (e.target !== d) return;

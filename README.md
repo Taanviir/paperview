@@ -9,7 +9,7 @@ Word files, PDFs and spreadsheets each want their own program, and often a subsc
 
 ## Install
 
-**Windows:** [download the installer](https://github.com/Taanviir/paperview/releases/latest/download/Paperview-Setup.exe) and open it.
+**Windows:** [download the installer](https://taanviir.github.io/paperview/#windows) and open it.
 
 **Linux:** open a terminal and run:
 
