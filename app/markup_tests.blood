@@ -261,3 +261,42 @@ test "a size is typed whole while words are being typed on the page" {
     on(mut s, .Pdf { act: .Size { text: "3" } }, mut sink)
     assert is_typing(s) && sink.is_empty()
 }
+
+test "a kept signature shows its cross under the mouse, and the cross forgets it" {
+    let s = marking_up()
+    s.kept.push(KeptInk { file: "", picture: page.Picture { w: 10, h: 10, rgba: Vec.filled<u8>(400, 0) } })
+    s.tool = .Sign(Pad {})
+    let w = ui.Scene.open<Msg>(2048, 1000.0, 843.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let card = ui.key("win").child("padview").child("box").child("saved").index(0).child("one").index(0)
+    let .Some(r) = w.rect_of(card) else { assert false; return }
+    w.input_with(mut s, .Move { x: r.x + 40.0, y: r.y + 40.0 }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    assert s.tool is .Sign(p) && p.over == .Some(0)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Down { x: r.x + 148.0, y: r.y + 10.0 }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    w.input_with(mut s, .Up { x: r.x + 148.0, y: r.y + 10.0 }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    assert s.todo.contains(.KeptForget { index: 0 })
+}
+
+test "with the question about saving open, Enter answers it and isn't typed on the page" {
+    let s = marking_up()
+    let w = ui.Scene.open<Msg>(2048, 1000.0, 843.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let .Some(r) = w.rect_of(area_id()) else { assert false; return }
+    w.input_with(mut s, .Down { x: r.x + 400.0, y: r.y + 200.0 }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    w.input_with(mut s, .Up { x: r.x + 400.0, y: r.y + 200.0 }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    // The page has the keyboard: Enter starts a line in it.
+    w.input_with(mut s, .Key { key: .Enter }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    assert s.stamps[0].kind is .Text { text, .. } && text == "\n"
+    send(mut s, .Edit { act: .Delete { go: .Left } })
+    send(mut s, .EditType { text: "Bye" })
+    assert s.stamps[0].kind is .Text { text, .. } && text == "Bye"
+    send(mut s, .Close)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Key { key: .Enter }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    assert s.stamps[0].kind is .Text { text, .. } && text == "Bye"
+    assert s.todo.contains(.Save)
+}

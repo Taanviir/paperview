@@ -447,7 +447,9 @@ priv fn viewer(s: State, mut v: ui.View<Msg>, l: Look) {
                     .Down { button: .Left, clicks } => .Send(.Point { x: e.x, y: e.y, clicks: clicks })
                     .Move => if s.grip.is_some() || s.held.is_some() || pulling(s) { .Send(.Point { x: e.x, y: e.y, clicks: 0 }) } else if s.notes.len() > 0 || s.pdf.on || s.agents.items.len() > 0 { .Send(.Hover { x: e.x, y: e.y }) } else { .Pass }
                     .Up { .. } => if s.grip.is_some() || s.held.is_some() || s.pressed.is_some() || s.pick.is_some() || pulling(s) { .Send(.PointUp) } else { .Pass }
-                    .Text { .. } | .Key { .. } if is_typing(s) => match edit_input(e, false) { .Some(m) => .Send(m), .None => .Pass }
+                    // A question over the page has the keys.
+                    .Key { key: .Enter, .. } if is_modal(s) => .Send(.Enter)
+                    .Text { .. } | .Key { .. } if is_typing(s) && !is_modal(s) && !over(s) => match edit_input(e, false) { .Some(m) => .Send(m), .None => .Pass }
                     _ => .Pass
                 }
             }
@@ -1250,20 +1252,22 @@ priv fn signature_pad(s: State, p: Pad, mut v: ui.View<Msg>, l: Look) {
     }
 }
 
+priv fn over_ink(i: u64, over: bool, e: ui.InputEvent) -> ui.Reply<Msg> { match e.kind { .Move => if over { .Pass } else { .Send(.PadOver { index: .Some(i) }) }, .Leave => .Send(.PadOver { index: .None }), _ => .Pass } }
+
 /// A signature that was kept. A click puts it on the page, and the cross at its corner forgets it.
 priv fn saved_ink(s: State, i: u64, over: bool, mut v: ui.View<Msg>, l: Look) {
     v.stack_at("one", i, ui.Box { w: .Fixed { pt: 158.0 }, h: .Fixed { pt: 68.0 } }) { mut v =>
         v.col("card", ui.Box { h: .Fixed { pt: 68.0 }, pad: ui.Insets { top: 8.0, right: 8.0 } }) { mut v =>
-            act(mut v, "pic", .None, "Signature ${i + 1}", .Plain, false, ui.Box { h: .Fixed { pt: 60.0 }, align: .Center, justify: .Center }, ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), radius: 6.0, border: .Some(l.line), hover_border: .Some(l.accent), border_w: 1.0 }, .KeptUse { index: i }) { mut v =>
+            act_on(mut v, "pic", .None, "Signature ${i + 1}", .Plain, false, ui.Box { h: .Fixed { pt: 60.0 }, align: .Center, justify: .Center }, ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), radius: 6.0, border: .Some(l.line), hover_border: .Some(l.accent), border_w: 1.0 }, .KeptUse { index: i }, true, { move e => over_ink(i, over, e) }) { mut v =>
                 let z = std.f32.min(std.f32.min(136.0 / s.kept[i].picture.w.to_f32(), 46.0 / s.kept[i].picture.h.to_f32()), 1.0)
                 if !s.kept[i].image.is_none() { v.image("p", ui.Size { w: s.kept[i].picture.w.to_f32() * z, h: s.kept[i].picture.h.to_f32() * z }, s.kept[i].image) }
             }
         }
         // Always there, as a card that changes under the mouse loses its click.
         v.row("corner", ui.Box { h: .Hug, justify: .End, style: v.style(ui.Style { opacity: if over { 1.0 } else { 0.0 } }) }) { mut v =>
-            act(mut v, "no", .None, "Forget this signature", .Plain, false, ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center }, ui.Style { radius: 10.0, bg: .Some(l.pop), border: .Some(l.line), border_w: 1.0, hover_bg: .Some(l.hover) }, .KeptForget { index: i }) { mut v => icon(mut v, "x", 12.0, l.art, .Tools, tool_at("close")) }
+            act_on(mut v, "no", .None, "Forget this signature", .Plain, false, ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center }, ui.Style { radius: 10.0, bg: .Some(l.pop), border: .Some(l.line), border_w: 1.0, hover_bg: .Some(l.hover) }, .KeptForget { index: i }, true, { move e => over_ink(i, over, e) }) { mut v => icon(mut v, "x", 12.0, l.art, .Tools, tool_at("close")) }
         }
-        v.on_input { move e => match e.kind { .Move => if over { .Pass } else { .Send(.PadOver { index: .Some(i) }) }, .Leave => .Send(.PadOver { index: .None }), _ => .Pass } }
+        v.on_input { move e => over_ink(i, over, e) }
     }
 }
 
