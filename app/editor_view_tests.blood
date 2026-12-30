@@ -75,3 +75,18 @@ test "the space bar types a space, which comes as a key and not as text" {
         assert (edit_input(press, false) == .Some(Msg.EditType { text: " " })) == want
     }
 }
+
+test "letters that can't be seen show as a red dot, a cell wide" {
+    provide { layout.FontFiles.None } {
+        let text = "a\u{200b}b\u{202e}c"
+        let d = view_of(text, 40)
+        assert d.seen_at(Pos { line: 0, at: text.len() }) == (0, 5)
+        let book = layout.Book.new(font.Library.new())
+        let p = draw_editor(mut d, "a.js", 300.0, 60.0, false, mut book)
+        let dots: u64 = 0
+        for op in p.ops { if op is .Glyphs { run } { if run.paint is .Solid { color } { if color == svg.rgba(255, 0, 0, 255) { dots += 1 } } } }
+        assert dots == 2
+        // Joiners belong to the letters around them.
+        assert view_of("a\u{200d}b\tc", 40).seen_at(Pos { line: 0, at: 6 }) == (0, 4)
+    }
+}
