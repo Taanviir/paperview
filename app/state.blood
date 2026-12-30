@@ -111,6 +111,8 @@ pub enum Msg {
     Actual
     Player { ask: Ask }
     Space
+    AtOnce { what: Still }
+    TurnSeen
     Tick
     ToastDone
     Enter
@@ -550,6 +552,15 @@ pub struct State {
     pub versions: Vec<(KeptAt, str)> = []
     /// New versions of Paperview are looked for and fetched without being asked.
     pub auto_update: bool = false
+    /// What's open was opened with a key, so it's there at once.
+    pub still: bool = false
+    /// How many signatures were put down, and the last one, which settles on its page.
+    pub placed: u64 = 0
+    pub placed_id: u64 = 0
+    /// How often the button turned the page, and how large it was before, set against after.
+    pub turned: u64 = 0
+    pub turn_from: f32 = 1.0
+    pub turn_seen: bool = false
     /// The open GIF, when it moves.
     pub moving: Option<Moving> = .None
     /// The edit the page beside the text was last shown at.
@@ -1177,6 +1188,11 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Player { ask } if s.aloud.is_some() && (ask == .Faster || ask == .Slower) => on(mut s, .AloudSpeed { up: ask == .Faster }, mut cmds)
         .Player { ask } => { if s.playing.is_some() { s.todo.push(.Player { ask: ask }) } }
+        .AtOnce { what } => {
+            on(mut s, match what { .Settings => .Settings, .Keys => .Keys, .Info => .Info, .NewFolder => .NewFolderAsk, .Rename => .RenameOn, .Close => .Close, .CloseFile => .CloseFile }, mut cmds)
+            s.still = true
+        }
+        .TurnSeen => { s.turn_seen = true; on(mut s, .Turn { right: true }, mut cmds) }
         .Space => {
             if std.mem.take(mut s.aloud) is .Some(a) { a.phase = if a.phase == .Paused { .Reading } else if a.phase == .Reading { .Paused } else { a.phase }; s.aloud = .Some(move a); return }
             if s.playing.is_some() { s.todo.push(.Player { ask: .PlayPause }) }
@@ -1625,8 +1641,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 show_menu(mut s, move m, x, y)
             } }
         }
-        .MenuMore => { if s.over is .Menu(_) { s.over = .None } else { let m = more_menu(s); let x = s.win_w; let y = bar_h(s) + tools_h(s) - 6.0; show_menu(mut s, move m, x, y) } }
-        .MenuBeside => { if s.over is .Menu(_) { s.over = .None } else { let m = beside_menu(s); let x = s.win_w - 6.0 - menu_wide(m); let y = bar_h(s) + tools_h(s) - 6.0; show_menu(mut s, move m, x, y) } }
+        .MenuMore => { if s.over is .Menu(_) { s.over = .None } else { let m = more_menu(s); let x = s.win_w; let y = bar_h(s) + tools_h(s) - 6.0; show_menu(mut s, move m, x, y); from_button(mut s, true) } }
+        .MenuBeside => { if s.over is .Menu(_) { s.over = .None } else { let m = beside_menu(s); let x = s.win_w - 6.0 - menu_wide(m); let y = bar_h(s) + tools_h(s) - 6.0; show_menu(mut s, move m, x, y); from_button(mut s, true) } }
         .QuickBeside => {
             if s.path == "" || s.folder.is_some() { on(mut s, .Enter, mut cmds); return }
             if std.mem.take(mut s.quick) is .Some(q) { if q.without == "" && !q.pdfs { q.beside = true }; s.quick = .Some(move q) }
@@ -2180,7 +2196,9 @@ pub fn slide(mut s: State, dx: f32, dy: f32) {
 /// A signature at its own shape.
 pub fn place_signature(mut s: State, picture: page.Picture) {
     let shape = picture.h.to_f64() / picture.w.to_f64()
+    let had = s.stamps.len()
     add_stamp(mut s, .Signature, 135.0, 135.0 * shape, picture)
+    if s.stamps.len() > had { s.placed += 1; s.placed_id = s.stamps[had].id }
 }
 
 /// Puts a stamp in the middle of the page being read, where it can be seen and dragged.

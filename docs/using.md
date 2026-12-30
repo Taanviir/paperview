@@ -228,6 +228,7 @@ Click a cell, and the bar at the bottom says what you can do with it. A double-c
 - **Only** and the cell's value, such as **Only Open**, leaves the rows with that value in the column. Do it again in another column to narrow it further. Click the tag in the bar, or press Esc, to bring the other rows back.
 - **Where from?** says in words how a total is worked out, such as "Adds up Price in Bookings where Status is Open", and lights up the cells it reads. **Show them** goes to those on another sheet. A formula that's hard to put in words shows as it is.
 - **Several cells** picked together show their sum, average and count.
+- **With the keyboard.** The arrow keys go from cell to cell, as in Excel. Ctrl with an arrow jumps to the end of the filled cells, Home and End go to the ends of the row, and Ctrl+Home and Ctrl+End to the first and last cell. Tab and Enter go right and down. With Shift, the arrows pick several cells. Esc lets go.
 - **A row by itself.** Click its number and it opens at the side, each value under its column's heading. ↑ and ↓ go to the next row, and Esc closes it.
 
 In a CSV file, Paperview works out for each column whether a comma or a point starts the decimals, so 1.234,56 and 1,234.56 both add up right. If a column has both, there's no sum. Cells that look like an amount but can't be read as one are counted as not added.

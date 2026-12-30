@@ -291,3 +291,43 @@ test "sheets that only the other workbook has come after the open one's" {
     send(mut s, .TabStep { forward: false })
     assert s.todo == [Todo.Tab { index: 1 }]
 }
+
+/// The cells picked after some keys: `*` before one is with Ctrl, `+` with Shift.
+priv fn walked(mut s: State, mut d: Desk, keys: str) -> str needs { std.sys.Fs } fails { sheet.Error } {
+    for given in keys.split(" ") {
+        let k = given.replace("*", "").replace("+", "")
+        let key: ui.KeyIn = match k { "up" => .Up, "down" => .Down, "left" => .Left, "right" => .Right, "home" => .Home, "end" => .End, "pgdn" => .PageDown, "pgup" => .PageUp, "tab" => .Tab, _ => .Enter }
+        d.cells(mut s, .Step { key: key, far: given.contains("*"), back: given.contains("+") })?
+    }
+    let .Some(t) = s.table else { return "" }
+    let .Some(b) = t.sel else { return "" }
+    if one_cell(b) { cell_name(b.1, .Some(b.0)) } else { "${cell_name(b.1, .Some(b.0))}:${cell_name(b.3, .Some(b.2))}" }
+}
+
+test "the keyboard goes from cell to cell, as in Excel" {
+    provide { std.sys.MemFs } {
+        let (s, d) = sheet_open("${PEOPLE}Fay,,5\n")?
+        for (keys, at) in [("down", "A1"), ("down down right", "B3"), ("*down", "B6"), ("down", "B7"), ("home", "A7"), ("end", "C7"), ("*home", "A1"), ("*end", "C7"), ("right", "C7"), ("*up", "C1"), ("tab", "C1"), ("enter", "C2"), ("+down +down", "C2:C4"), ("+left", "B2:C4"), ("+up +up +up", "B1:C2"), ("+tab", "A1"), ("+enter", "A1")] {
+            assert walked(mut s, mut d, keys)? == at
+        }
+        // Rows left out are stepped over.
+        pick(mut s, (1, 1, 1, 1))
+        d.cells(mut s, .Do { what: .Only { text: "Paris" } })?
+        pick(mut s, (1, 0, 1, 0))
+        assert walked(mut s, mut d, "down")? == "A4"
+    }
+}
+
+test "a cell the keys go to stays in view" {
+    provide { std.sys.MemFs } {
+        let (s, d) = sheet_open("n,m\n".repeat(400))?
+        let _ = walked(mut s, mut d, "down pgdn pgdn")?
+        let .Some(t) = s.table else { assert false; return }
+        let .Some(b) = t.sel else { assert false; return }
+        let p = t.parts()
+        let h = table_h(s).to_f64() / (shown_zoom(s) * 4.0 / 3.0).to_f64()
+        assert b.0 > 10 && t.ys[b.0] + p.dy >= p.pin_end - 0.1 && t.ys[b.0 + 1] + p.dy <= h
+        assert walked(mut s, mut d, "*down")? == "A400" && walked(mut s, mut d, "*home")? == "A1"
+        assert match s.table { .Some(u) => u.y == 0.0, .None => false }
+    }
+}

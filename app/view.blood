@@ -385,7 +385,8 @@ priv fn viewer(s: State, mut v: ui.View<Msg>, l: Look) {
             return
         }
         // A sheet of paper on the desk.
-        let paper = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(if (s.what == .Text) && s.dark { 0x232328 } else { 0xffffff }, 1.0)), shadow_blur: 5.0, shadow_dy: 1.0, shadow_alpha: if presenting(s) || code { 0.0 } else { 0.22 } })
+        let paper = ui.Style { bg: .Some(ui.Color.from_rgb(if (s.what == .Text) && s.dark { 0x232328 } else { 0xffffff }, 1.0)), shadow_blur: 5.0, shadow_dy: 1.0, shadow_alpha: if presenting(s) || code { 0.0 } else { 0.22 } }
+        let turning = if l.moves.turned < 1.0 { Option<u64>.Some(middle_page(s)) } else { Option<u64>.None }
         let z = shown_zoom(s)
         let (first, end) = if presenting(s) { (slide_at(s), slide_at(s) + 1) } else { in_view(s, 0.0) }
         // Padding can't be negative, so a list places the first page, which may start above the view.
@@ -399,13 +400,13 @@ priv fn viewer(s: State, mut v: ui.View<Msg>, l: Look) {
                     let step = snap(s, top_of(s, i + 1) - s.scroll) - snap(s, top_of(s, i) - s.scroll)
                     // Set against its right end, a page can start left of the view.
                     v.row_ix(i, ui.Box { w: .Fixed { pt: left + w }, h: .Fixed { pt: step }, justify: .End }) { mut v =>
-                        v.stack("s", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: paper }) { mut v =>
+                        v.stack("s", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(if turning == .Some(i) { ui.Style { scale: s.turn_from + (1.0 - s.turn_from) * l.moves.turned, opacity: l.moves.turned, ..paper } } else { paper }) }) { mut v =>
                             if s.leaves[i].image.is_none() {
                                 v.rect("p", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(if (s.what == .Text) && s.dark { 0x232328 } else { 0xffffff }, 1.0)) }) })
                             } else {
                                 v.image("p", ui.Size { w: w, h: h }, s.leaves[i].image)
                             }
-                            if i < s.doc.pages.len() { over_page(s, i, z * 4.0 / 3.0, mut v) }
+                            if i < s.doc.pages.len() { over_page(s, i, z * 4.0 / 3.0, l.moves.placed, mut v) }
                             // The numbers stay at the left when the lines move sideways: the same picture, cut off after them.
                             if code && s.scroll_x > 0.0 && !s.leaves[i].image.is_none() {
                                 v.row("numbers", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: snap(s, s.scroll_x), top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
@@ -452,9 +453,9 @@ priv fn note_bubble(s: State, text: str, x: f32, y: f32, mut v: ui.View<Msg>, l:
 
 /// The file, what it says about itself, and its headings.
 priv fn info_panel(s: State, mut v: ui.View<Msg>, l: Look) {
-    v.row("info", ui.Box { w: .Fixed { pt: info_w(s) }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.pop) }) }) { mut v =>
+    v.row("info", ui.Box { w: .Fixed { pt: info_w(s) }, h: .Fill, pad: ui.Insets { left: slid_by(s, l.moves.info, info_w(s)) }, style: v.style(ui.Style { bg: if l.moves.info < 1.0 { .None } else { .Some(l.pop) }, clip_children: true }) }) { mut v =>
         v.rect("edge", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.line) }) })
-        v.col("all", ui.Box { h: .Fill }) { mut v =>
+        v.col("all", ui.Box { w: .Fixed { pt: info_w(s) - 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.pop) }) }) { mut v =>
             v.row("head", ui.Box { h: .Fixed { pt: 42.0 }, align: .Center, pad: ui.Insets { left: 15.0, right: 9.0 } }) { mut v => v.text("t", "Details", strong_of(mut v, 14.0, l.text)); v.space(); icon_button(mut v, "shut", "close", FINE, ui.Insets.xy(6.0, 6.0), "Close (Ctrl+I)", false, l, .Info) }
             v.scroll("in", ui.Box { h: .Fill, style: v.style(ui.Style { pad: ui.Insets { left: 15.0, right: 14.0, bottom: 20.0 } }) }) { mut v =>
                 for i in 0..s.facts.file.len() { fact(mut v, "f", i, s.facts.file[i], l) }
@@ -698,7 +699,7 @@ priv fn two_viewers(s: State, c: Compare, mut v: ui.View<Msg>, l: Look) {
 /// One with no keys starts a group.
 struct KeyRow { keys: str, does: str, when: str = "", main: bool = false }
 
-const KEYS: [KeyRow; 65] = [
+const KEYS: [KeyRow; 67] = [
     KeyRow { keys: "", does: "Files and folders" },
     KeyRow { keys: "Ctrl+O", does: "Find a file, search inside files, or type a path", main: true },
     KeyRow { keys: "Ctrl+G", does: "Browse the file's folder, or back to the file" },
@@ -724,6 +725,8 @@ const KEYS: [KeyRow; 65] = [
     KeyRow { keys: "← →", does: "Previous and next page, or sideways on a wide one", when: "pages", main: true },
     KeyRow { keys: "← →", does: "Previous and next picture", when: "picture", main: true },
     KeyRow { keys: "Ctrl+Shift+G", does: "Go to page", when: "pages" },
+    KeyRow { keys: "← → ↑ ↓", does: "From cell to cell (with Shift, pick several)", when: "sheet", main: true },
+    KeyRow { keys: "Ctrl+← → ↑ ↓", does: "To the end of the filled cells", when: "sheet" },
     KeyRow { keys: "Ctrl+Page Up, Ctrl+Page Down", does: "The sheet before and after", when: "sheet" },
     KeyRow { keys: "Double-click", does: "Only the rows with this value, or where a total comes from", when: "sheet" },
     KeyRow { keys: "Ctrl++ Ctrl+-", does: "Zoom", when: "zoom", main: true },
@@ -933,7 +936,7 @@ priv fn spoken(p: page.Page, unit: f32, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn over_page(s: State, i: u64, unit: f32, mut v: ui.View<Msg>) {
+priv fn over_page(s: State, i: u64, unit: f32, placed: f32, mut v: ui.View<Msg>) {
     let p = s.doc.pages[i]
     if s.reader { spoken(p, unit, mut v) }
     // Once its picture is marked, there's no need to lie over the letters.
@@ -964,7 +967,7 @@ priv fn over_page(s: State, i: u64, unit: f32, mut v: ui.View<Msg>) {
         }
     }
     for k in 0..s.stamps.len() {
-        if s.stamps[k].page == i { stamp(s, s.stamps[k], k, unit, mut v) }
+        if s.stamps[k].page == i { stamp(s, s.stamps[k], k, unit, if s.stamps[k].id == s.placed_id { placed } else { 1.0 }, mut v) }
     }
     if s.form.is_some() { fields_view(s, i, unit, mut v) }
     if s.pdf.on { block_frame(s, i, unit, mut v) }
@@ -977,7 +980,7 @@ priv fn over_page(s: State, i: u64, unit: f32, mut v: ui.View<Msg>) {
 /// Whether the mouse is drawing or selecting on a page.
 priv fn pulling(s: State) -> bool { s.pdf.sketch.is_some() || (match s.pdf.typing { .Some(t) => t.held, .None => false }) }
 
-priv fn stamp(s: State, t: Stamp, k: u64, unit: f32, mut v: ui.View<Msg>) {
+priv fn stamp(s: State, t: Stamp, k: u64, unit: f32, placed: f32, mut v: ui.View<Msg>) {
     let on = s.picked == .Some(k) && s.filling.is_none()
     if t.kind is .Highlight { how, boxes, rgb, .. } {
         let ink = ui.Color.from_rgb(rgb, if how != .Highlight { 1.0 } else if on { 0.6 } else { 0.4 })
@@ -999,7 +1002,7 @@ priv fn stamp(s: State, t: Stamp, k: u64, unit: f32, mut v: ui.View<Msg>) {
         v.row_at("art", k, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.max(snap(s, (t.x + t.shown.x).to_f32() * unit), 0.0), top: std.f32.max(snap(s, (t.y + t.shown.y).to_f32() * unit), 0.0) } }) { mut v => v.image("p", ui.Size { w: snap(s, t.shown.w.to_f32() * unit), h: snap(s, t.shown.h.to_f32() * unit) }, t.image) }
     }
     v.row_at("stamp", k, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.max(t.x.to_f32() * unit, 0.0), top: std.f32.max(t.y.to_f32() * unit, 0.0) } }) { mut v =>
-        v.stack("b", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: edge }) { mut v =>
+        v.stack("b", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: if placed < 1.0 { v.style(ui.Style { scale: 1.04 - 0.04 * placed, opacity: placed }) } else { edge } }) { mut v =>
             if t.kind is .Note { .. } {
                 v.rect("n", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffd400, 1.0)), radius: 3.0, border: .Some(ui.Color.from_rgb(0x8a7200, 1.0)), border_w: 1.0 }) })
             } else if t.kind is .Field { name, .. } {
@@ -1028,7 +1031,7 @@ priv fn leave_view(s: State, mut v: ui.View<Msg>, l: Look) {
     let more = s.drafts.len() + (if s.changed { 1 } else { 0 })
     let one = if s.edit.is_none() && s.drafts.len() == 1 { base_name(s.drafts[0].path) } else { base_name(s.path) }
     v.col("leave", ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(veil()) }) }) { mut v =>
-        let st = v.style(ui.Style { bg: .Some(l.pop), radius: 14.0, pad: ui.Insets.xy(20.0, 18.0), shadow_blur: 30.0, shadow_dy: 8.0, shadow_alpha: 0.3 })
+        let st = v.style(grown(ui.Style { bg: .Some(l.pop), radius: 14.0, pad: ui.Insets.xy(20.0, 18.0), shadow_blur: 30.0, shadow_dy: 8.0, shadow_alpha: 0.3 }, l.moves.dialog, 0.97))
         v.col("box", ui.Box { w: .Fixed { pt: 400.0 }, gap: 18.0, style: st }) { mut v =>
             v.text("say", if leaving(s) == .Some(.Quit) && more > 1 { "Save your changes to $more files?" } else { "Save your changes to ${shorten(one, 30)}?" }, strong_of(mut v, 15.0, l.text))
             v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
@@ -1046,7 +1049,7 @@ priv fn leave_view(s: State, mut v: ui.View<Msg>, l: Look) {
 /// Asked before anything is deleted that can't be brought back.
 priv fn delete_view(paths: Vec<str>, mut v: ui.View<Msg>, l: Look) {
     v.col("delete", ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(veil()) }) }) { mut v =>
-        let st = v.style(ui.Style { bg: .Some(l.pop), radius: 14.0, pad: ui.Insets.xy(20.0, 18.0), shadow_blur: 30.0, shadow_dy: 8.0, shadow_alpha: 0.3 })
+        let st = v.style(grown(ui.Style { bg: .Some(l.pop), radius: 14.0, pad: ui.Insets.xy(20.0, 18.0), shadow_blur: 30.0, shadow_dy: 8.0, shadow_alpha: 0.3 }, l.moves.dialog, 0.97))
         v.col("box", ui.Box { w: .Fixed { pt: 400.0 }, gap: 12.0, style: st }) { mut v =>
             v.text("say", if paths.len() == 1 { "Delete ${shorten(base_name(paths[0]), 30)} for good?" } else { "Delete ${paths.len()} items for good?" }, strong_of(mut v, 15.0, l.text))
             v.text("why", "It can't be brought back.", text_of_size(mut v, 13.0, l.muted))
@@ -1064,7 +1067,7 @@ priv fn delete_view(paths: Vec<str>, mut v: ui.View<Msg>, l: Look) {
 /// Asked before something Paperview keeps goes for good.
 priv fn sure_view(q: Question, mut v: ui.View<Msg>, l: Look) {
     v.col("sure", ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(veil()) }) }) { mut v =>
-        let st = v.style(ui.Style { bg: .Some(l.pop), radius: 14.0, pad: ui.Insets.xy(20.0, 18.0), shadow_blur: 30.0, shadow_dy: 8.0, shadow_alpha: 0.3 })
+        let st = v.style(grown(ui.Style { bg: .Some(l.pop), radius: 14.0, pad: ui.Insets.xy(20.0, 18.0), shadow_blur: 30.0, shadow_dy: 8.0, shadow_alpha: 0.3 }, l.moves.dialog, 0.97))
         v.col("box", ui.Box { w: .Fixed { pt: 420.0 }, gap: 12.0, style: st }) { mut v =>
             v.text("say", q.ask, strong_of(mut v, 15.0, l.text))
             v.text_box("why", q.why, .Fill, .Hug, text_of_size(mut v, 13.0, l.muted))
@@ -1082,7 +1085,7 @@ priv fn sure_view(q: Question, mut v: ui.View<Msg>, l: Look) {
 /// Something that's on or off.
 fn switch_box(mut v: ui.View<Msg>, key: str, name: str, on: bool, l: Look, move msg: Msg) {
     act(mut v, key, .None, name, .Check { on: on }, false, ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: if on { .End } else { .Start } }, ui.Style { radius: 10.0, pad: ui.Insets.xy(2.0, 0.0), bg: .Some(if on { l.accent } else { l.scroll }) }, move msg) { mut v =>
-        v.rect("k", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), radius: 8.0 }) })
+        v.rect("k", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: v.style(ui.Style { transition: .Curve(motion.Spring { duration: 0.12, bounce: 0.0 }), bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), radius: 8.0 }) })
     }
 }
 
@@ -1112,7 +1115,7 @@ fn word(mut v: ui.View<Msg>, key: str, text: str, l: Look, move msg: Msg) {
 /// Where a signature is drawn or picked, over the toolbar it came from.
 priv fn signature_pad(s: State, p: Pad, mut v: ui.View<Msg>, l: Look) {
     v.col("padview", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: side_room(s), top: 0.0, right: 0.0, bottom: DOCK_ROOM + 10.0 } }) { mut v =>
-        v.col("card", ui.Box { w: .Fixed { pt: PAD_W + 36.0 }, h: .Hug, align: .Center, gap: 12.0, style: pop_style(mut v, l, ui.Insets.xy(18.0, 16.0)) }) { mut v =>
+        v.col("card", ui.Box { w: .Fixed { pt: PAD_W + 36.0 }, h: .Hug, align: .Center, gap: 12.0, style: v.style(grown(popped(l, ui.Insets.xy(18.0, 16.0)), l.moves.dialog, 0.97)) }) { mut v =>
             if s.kept.len() > 0 {
                 v.text("old", "Pick or draw a signature", strong_of(mut v, 15.0, l.text))
                 for r in 0..(s.kept.len() + 3) / 4 {
@@ -1264,7 +1267,7 @@ pub fn wants_typing(s: State) -> bool { is_modal(s) || over(s) || s.boxed || s.f
 priv fn menu_view(m: Menu, mut v: ui.View<Msg>, l: Look) {
     v.stack("menu", ui.Box { h: .Fill }) { mut v =>
         v.row("at", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: m.x, top: m.y } }) { mut v =>
-            let st = v.style(ui.Style { bg: .Some(l.pop), radius: 8.0, border: .Some(l.line), border_w: m.hair, pad: ui.Insets.xy(MENU_PAD, MENU_PAD), shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: 0.16 })
+            let st = v.style(grown(ui.Style { bg: .Some(l.pop), radius: 8.0, border: .Some(l.line), border_w: m.hair, pad: ui.Insets.xy(MENU_PAD, MENU_PAD), shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: 0.16, anchor_x: if m.right { 1.0 } else { 0.0 }, anchor_y: 0.0 }, l.moves.menu, 0.96))
             v.col("box", ui.Box { w: .Fixed { pt: m.w }, style: st }) { mut v =>
                 for i in m.from..std.num.min(m.from + m.most, m.entries.len()) {
                     let e = m.entries[i]
@@ -1289,7 +1292,7 @@ priv fn menu_line(m: Menu, i: u64, mut v: ui.View<Msg>, l: Look) {
 
 priv fn ask_view(a: AskBox, s: State, mut v: ui.View<Msg>, l: Look) {
     v.col("ask", ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(veil()) }) }) { mut v =>
-        let st = v.style(ui.Style { bg: .Some(l.pop), radius: 14.0, pad: ui.Insets.xy(20.0, 18.0), shadow_blur: 30.0, shadow_dy: 8.0, shadow_alpha: 0.3 })
+        let st = v.style(grown(ui.Style { bg: .Some(l.pop), radius: 14.0, pad: ui.Insets.xy(20.0, 18.0), shadow_blur: 30.0, shadow_dy: 8.0, shadow_alpha: 0.3 }, l.moves.dialog, 0.97))
         v.col("box", ui.Box { w: .Fixed { pt: 380.0 }, gap: 12.0, style: st }) { mut v =>
             let (title, hint, yes) = match a.kind {
                 .Rename { path } => ("Rename ${shorten(base_name(path), 34)}", "New name", "Rename")
@@ -1386,6 +1389,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     let (tip_x, tip_y) = match s.tip { .Some(t) => (t.x, t.y), .None => (-1.0f32, -1.0f32) }
     let l = Look { art: s.art, tip_x: tip_x, tip_y: tip_y, ..look(s.dark) }
     v.stack("win", ui.Box { h: .Fill }) { mut v =>
+        l.moves = moves_of(s, mut v)
         window(s, mut v, l)
         if side_room(s) > 0.0 && !presenting(s) && !in_cinema(s) {
             v.row("edge", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: side_w(s) - 1.0, top: bar_h(s) } }) { mut v =>
@@ -1411,7 +1415,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.tip is .Some(t) { if t.shown && !is_modal(s) { tip_view(s, t, mut v, l) } }
         if toast_of(s) != "" {
             let t = toast_box(s)
-            v.row("toast", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: t.0, top: t.1 } }) { mut v =>
+            v.row("toast", ui.Box { w: .Hug, h: .Hug, style: v.style(fading(8.0)), pad: ui.Insets { left: t.0, top: t.1 } }) { mut v =>
                 v.row("t", ui.Box { w: .Fixed { pt: t.2 }, h: .Fixed { pt: t.3 }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(l.text), radius: 9.0, clip_children: true }) }) { mut v => v.text_box("say", from_left(toast_of(s)), .Hug, .Hug, text_of_size(mut v, 13.0, l.panel)) }
             }
         }
@@ -1458,10 +1462,10 @@ fn zoom_keys(mut v: ui.View<Msg>) {
 priv fn sheet_keys(s: State, mut v: ui.View<Msg>) {
     let ctrl = ui.Mods { cmd: true }
     v.key(.Escape, ui.Mods {}, .Escape)
-    v.key(.Char { ch: ',' }, ctrl, .Settings)
-    v.key(.F { n: 1 }, ui.Mods {}, .Keys)
+    v.key(.Char { ch: ',' }, ctrl, .AtOnce { what: .Settings })
+    v.key(.F { n: 1 }, ui.Mods {}, .AtOnce { what: .Keys })
     v.key(.Char { ch: 'o' }, ctrl, .PanelOpen)
-    if s.linux { v.key(.Char { ch: 'q' }, ctrl, .Close) }
+    if s.linux { v.key(.Char { ch: 'q' }, ctrl, .AtOnce { what: .Close }) }
 }
 
 /// The keys for editing a PDF, and for what's selected on it.
@@ -1485,22 +1489,21 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
     if pages_shown(s) && s.quick.is_none() { pages_keys(s, mut v); return }
     let ctrl = ui.Mods { cmd: true }
     let both = ui.Mods { cmd: true, shift: true }
-    if s.pdf.on || is_typing(s) { pdf_keys(s, mut v) } else { v.key(.Char { ch: 'b' }, ctrl, .Sidebar); v.key(.Char { ch: 'i' }, ctrl, .Info) }
+    if s.pdf.on || is_typing(s) { pdf_keys(s, mut v) } else { v.key(.Char { ch: 'b' }, ctrl, .Sidebar); v.key(.Char { ch: 'i' }, ctrl, .AtOnce { what: .Info }) }
     let writes = is_typing(s)
     v.key(.Char { ch: 'o' }, ctrl, .PanelOpen)
     if s.folder is .Some(f) { v.key(.Char { ch: 'o' }, both, .OpenHere { dir: f.dir.clone() }) }
     v.key(.Char { ch: 's' }, both, .Export)
-    v.key(.Char { ch: 'n' }, both, .NewFolderAsk)
+    v.key(.Char { ch: 'n' }, both, .AtOnce { what: .NewFolder })
     v.key(.Char { ch: 'g' }, both, .GoPageAsk)
-    v.key(.Char { ch: ',' }, ctrl, .Settings)
+    v.key(.Char { ch: ',' }, ctrl, .AtOnce { what: .Settings })
     v.key(.F { n: 10 }, ui.Mods { shift: true }, .MenuKey)
     if s.edit.is_none() { v.key(.Char { ch: 'm' }, ctrl, .MoveOn) }
     v.key(.Char { ch: 'e' }, both, .Reveal)
     v.key(.Char { ch: '0' }, ctrl, .Fit)
     v.key(.Char { ch: '1' }, ctrl, .Actual)
     zoom_keys(mut v)
-    v.key(.Up, ctrl, .Player { ask: .Faster })
-    v.key(.Down, ctrl, .Player { ask: .Slower })
+    if s.table.is_none() { v.key(.Up, ctrl, .Player { ask: .Faster }); v.key(.Down, ctrl, .Player { ask: .Slower }) }
     v.key(.PageDown, ctrl, .TabStep { forward: true })
     v.key(.PageUp, ctrl, .TabStep { forward: false })
     v.key(.Char { ch: 'f' }, ctrl, .FindOpen)
@@ -1509,15 +1512,15 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'g' }, ctrl, .Browse)
     // These come before the editor's own keys, so what it uses is left out while it's open.
     if s.edit.is_none() { v.key(.Char { ch: 'd' }, ctrl, .CompareWith); if s.folder.is_some() { v.key(.Up, ui.Mods { opt: true }, .BrowseUp) } else { for (key, on) in [(ui.KeyIn.Up, false), (ui.KeyIn.Down, true)] { v.key(key, ui.Mods { opt: true }, .StepFile { forward: on }) } } }
-    v.key(.Char { ch: 'w' }, ctrl, .CloseFile)
+    v.key(.Char { ch: 'w' }, ctrl, .AtOnce { what: .CloseFile })
     if s.linux {
-        v.key(.Char { ch: 'q' }, ctrl, .Close)
+        v.key(.Char { ch: 'q' }, ctrl, .AtOnce { what: .Close })
         v.key(.F { n: 11 }, ui.Mods {}, .FullScreen)
         v.key(.Char { ch: 'z' }, ui.Mods { opt: true }, .WrapCode)
     }
     v.key(.Left, ui.Mods { opt: true }, .Back)
     v.key(.Right, ui.Mods { opt: true }, .Forward)
-    for (n, plain, shifted) in [(1u8, Msg.Keys, Msg.Keys), (3u8, Msg.FindStep { forward: true }, Msg.FindStep { forward: false }), (5u8, Msg.Refresh, Msg.Present), (7u8, Msg.CompareStep { forward: true }, Msg.CompareStep { forward: false })] {
+    for (n, plain, shifted) in [(1u8, Msg.AtOnce { what: .Keys }, Msg.AtOnce { what: .Keys }), (3u8, Msg.FindStep { forward: true }, Msg.FindStep { forward: false }), (5u8, Msg.Refresh, Msg.Present), (7u8, Msg.CompareStep { forward: true }, Msg.CompareStep { forward: false })] {
         v.key(.F { n: n }, ui.Mods {}, plain.clone())
         v.key(.F { n: n }, ui.Mods { shift: true }, shifted.clone())
     }
@@ -1586,17 +1589,19 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Char { ch: 'a' }, ctrl, .SelectAll)
         v.key(.Delete, ui.Mods {}, .StampRemove)
         v.key(.Space, ui.Mods {}, .Space)
-        v.key(.PageDown, ui.Mods {}, .PageTurn { down: true })
-        v.key(.PageUp, ui.Mods {}, .PageTurn { down: false })
-        v.key(.Home, ui.Mods {}, .Edge { end: false })
-        v.key(.End, ui.Mods {}, .Edge { end: true })
+        let picked = if s.table is .Some(t) { cell_keys(t, mut v); t.sel.is_some() } else { false }
+        if !picked {
+            v.key(.PageDown, ui.Mods {}, .PageTurn { down: true })
+            v.key(.PageUp, ui.Mods {}, .PageTurn { down: false })
+            v.key(.Home, ui.Mods {}, .Edge { end: false })
+            v.key(.End, ui.Mods {}, .Edge { end: true })
+        }
         let reading = match s.table { .Some(t) => t.row.is_some(), .None => false }
         // They move what's selected on a PDF instead.
-        if s.pdf.on && s.picked.is_some() { return }
+        if s.pdf.on && s.picked.is_some() || s.table.is_some() && !reading { return }
         v.key(.Down, ui.Mods {}, if s.pack.is_some() { Msg.PackStep { down: true } } else if reading { .Cells { ask: .RowStep { down: true } } } else { .Scroll { dy: 60.0 } })
         v.key(.Up, ui.Mods {}, if s.pack.is_some() { Msg.PackStep { down: false } } else if reading { .Cells { ask: .RowStep { down: false } } } else { .Scroll { dy: -60.0 } })
-        v.key(.Right, ui.Mods {}, .Arrow { right: true })
-        v.key(.Left, ui.Mods {}, .Arrow { right: false })
+        if s.table.is_none() { v.key(.Right, ui.Mods {}, .Arrow { right: true }); v.key(.Left, ui.Mods {}, .Arrow { right: false }) }
     }
 }
 

@@ -1599,10 +1599,12 @@ priv fn copied(mut s: State, to: str, good: bool) {
 
 /// Turns the pages. A picture is read again, since only the graphics card has it.
 priv fn turn(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, by: u64) needs { std.tasks.Tasks, std.sys.Fs, ui.WindowHost, winshell.Host, winshell.Pictures } {
+    let seen = std.mem.replace(mut s.turn_seen, false) && s.leaves.len() > 0
+    let was = if seen { shown_size(s, middle_page(s)).0 } else { 0.0 }
     s.turn = (s.turn + by) % 4
     s.selected = .None
     s.find = .None
-    if s.what != .Picture { desk.turn_pages(mut s, by); s.fit = true; settle(mut s); return }
+    if s.what != .Picture { desk.turn_pages(mut s, by); s.fit = true; settle(mut s); if seen { turned_from(mut s, was) }; return }
     let bare = stand_in(s, s.path)
     bare.spots.clear()
     let .Some(f) = read_fitting(s.path, desk.places, bare, s.turn) else { s.toast = "${base_name(s.path)} couldn't be read."; return }
@@ -1615,7 +1617,11 @@ priv fn turn(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, by: u
     s.doc.pages[0] = page.Page { w: f.w.to_f64() * 0.75, h: f.h.to_f64() * 0.75 }
     s.fit = true
     settle(mut s)
+    if seen { turned_from(mut s, was) }
 }
+
+/// Has the page seen turning, from the width it had.
+priv fn turned_from(mut s: State, was: f32) { s.turn_from = was / std.f32.max(shown_size(s, middle_page(s)).1, 1.0); s.turned += 1 }
 
 /// Linux's file managers may pass an address: file:///home/me/a.pdf.
 pub fn local_path(given: str) -> str {
@@ -1863,7 +1869,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             if s.tip is .Some(t) { if !t.shown { sh.every("tip", std.time.millis(450), .TipOn) } }
             if s.arrange is .Some(p) { if p.drag is .Some(d) && d.moving { sh.every("pages", std.time.millis(16), .Pages { act: .Creep }) } }
             if s.toast != "" { sh.every("toast", std.time.millis(4000), .ToastDone) }
-        }, { _w, s, mut v => draw(s, mut v) }, { mut s, move m, mut c => on(mut s, move m, mut c); measure_boxes(mut s, window) })
+        }, { _w, s, mut v => draw(s, mut v) }, { mut s, move m, mut c => if !(m is .Tick) && !has_dialog(s) && !s.info { s.still = false }; on(mut s, move m, mut c); measure_boxes(mut s, window) })
         if s.drop_copy != "" { drop_edits(s.drop_copy); s.drop_copy = "" }
         if s.drop_drafts { s.drop_drafts = false; for d in s.drafts { drop_edits(d.path) }; s.drafts.clear() }
         if s.path != said_open { said_open = s.path.clone(); winshell.Guard.opened(s.path); winshell.Guard.on(s.path) }

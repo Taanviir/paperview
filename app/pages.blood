@@ -39,6 +39,8 @@ pub struct Pages {
     pub undo: Vec<Laid> = []
     pub redo: Vec<Laid> = []
     pub scroll: f32 = 0.0
+    /// How often they were moved, turned or taken out.
+    pub changes: u64 = 0
     pub drag: Option<PageDrag> = .None
     /// The press has done its work, so the click that comes with letting go does nothing.
     pub pressed: bool = false
@@ -202,8 +204,10 @@ pub fn over_pages(s: State) -> Option<(f32, f32)> {
 fn Pages.change(mut p: Pages, move to: Laid) {
     p.undo.push(p.now.clone())
     p.redo.clear()
-    p.now = move to
+    p.become(move to)
 }
+
+fn Pages.become(mut p: Pages, move to: Laid) { p.changes += 1; p.now = move to }
 
 /// 0: only this one. 1: this one too, or no longer. 2: all up to it from where the last pick was.
 fn Pages.pick(mut p: Pages, page: u64, how: u64) {
@@ -323,8 +327,8 @@ pub fn pages_act(mut s: State, act: PageAct) {
                 show_sheet(s, mut p, on)
             }
         }
-        .Undo => { if p.undo.try_pop() is .Some(was) { p.redo.push(p.now.clone()); p.now = was; let on = p.now.focus; show_sheet(s, mut p, on) } }
-        .Redo => { if p.redo.try_pop() is .Some(was) { p.undo.push(p.now.clone()); p.now = was; let on = p.now.focus; show_sheet(s, mut p, on) } }
+        .Undo => { if p.undo.try_pop() is .Some(was) { p.redo.push(p.now.clone()); p.become(was); let on = p.now.focus; show_sheet(s, mut p, on) } }
+        .Redo => { if p.redo.try_pop() is .Some(was) { p.undo.push(p.now.clone()); p.become(was); let on = p.now.focus; show_sheet(s, mut p, on) } }
         .All { on } => p.now.picked = if on { p.now.order.clone() } else { [] }
         .Step { by, run } => {
             let at = (spot(p.now.order, p.now.focus) ?? 0).to_i64() + by
@@ -420,8 +424,19 @@ pub fn pages_view(s: State, p: Pages, mut v: ui.View<Msg>, l: Look) {
     let n = sheets_across(s)
     let (first, end) = sheet_rows(s, p)
     v.stack("pages", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(l.panel), clip_children: true }) }) { mut v =>
-        let at = ui.ListAt { first: first, end: end, anchor: first, top: snap(s, SHELF + first.to_f32() * (SHEET_H + SHEET_GAP) - p.scroll), sticky: .None, count: (p.now.order.len() + n - 1) / n }
+        let places = gliding(s, p, first * n, std.num.min(end * n, p.now.order.len()), mut v)
+        let at = ui.ListAt { first: first, end: if places.is_some() { first + 1 } else { end }, anchor: first, top: snap(s, SHELF + first.to_f32() * (SHEET_H + SHEET_GAP) - p.scroll), sticky: .None, count: (p.now.order.len() + n - 1) / n }
         v.list("rows", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }, at) { mut v =>
+            if places is .Some(at) {
+                // On their way, each has a place of its own. The first row may be half out of view, so all hang from its top.
+                let top = first.to_f32() * (SHEET_H + SHEET_GAP)
+                v.stack("moving", ui.Box { h: .Fixed { pt: (end - first).to_f32() * (SHEET_H + SHEET_GAP) } }) { mut v =>
+                    for k in 0..at.len() {
+                        v.row_at("on", p.now.order[first * n + k], ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: sheets_left(s) + at[k].0, top: std.f32.max(at[k].1 - top, 0.0) } }) { mut v => sheet(s, p, first * n + k, mut v, l) }
+                    }
+                }
+                return
+            }
             for r in first..end {
                 v.row_ix(r, ui.Box { w: .Fill, h: .Fixed { pt: SHEET_H + SHEET_GAP }, gap: SHEET_GAP, pad: ui.Insets { left: sheets_left(s) } }) { mut v =>
                     for i in r * n..std.num.min((r + 1) * n, p.now.order.len()) { sheet(s, p, i, mut v, l) }
@@ -468,10 +483,12 @@ priv fn sheet(s: State, p: Pages, i: u64, mut v: ui.View<Msg>, l: Look) {
     }
     let turn = turn_of(s, p, x)
     let (w, h) = sheet_size(s, p, x)
+    // The old picture stays until it's drawn the new way up.
+    if t.drawn < 4 && t.drawn % 2 != turn % 2 { std.mem.swap(mut w, mut h) }
     act_on(mut v, "", .Some(i), "Page ${i + 1}", .One { on: on }, true, ui.Box { w: .Fixed { pt: SHEET_W }, h: .Fixed { pt: SHEET_H }, align: .Center, gap: 5.0, pad: ui.Insets.xy(10.0, 9.0) }, st, .Pages { act: .Pick { page: x } }, true, { move e => paged(s, e) }) { mut v =>
         v.row("top", ui.Box { h: .Fixed { pt: PIC_H }, align: .Center, justify: .Center }) { mut v =>
             v.stack("sheet", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), shadow_blur: 7.0, shadow_dy: 1.0, shadow_alpha: 0.16 }) }) { mut v =>
-                if !t.image.is_none() && t.drawn == turn { v.image("t", ui.Size { w: w, h: h }, t.image) }
+                if !t.image.is_none() && t.drawn < 4 { v.image("t", ui.Size { w: w, h: h }, t.image) }
             }
         }
         v.text("n", "${i + 1}", text_of_size(mut v, 12.0, if on { l.sel_fg } else { l.muted }))

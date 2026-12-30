@@ -11,7 +11,7 @@ pub struct Only { pub col: u64, pub text: str, pub head: str, pub any_case: bool
 pub enum Offer { Where, Only { text: str }, Row }
 
 @derive(Eq)
-pub enum CellAsk { First, Do { what: Offer }, Drop { index: u64 }, Source, Row { row: u64 }, RowStep { down: bool }, RowShut, Menu { x: f32, y: f32 } }
+pub enum CellAsk { First, Do { what: Offer }, Drop { index: u64 }, Source, Row { row: u64 }, RowStep { down: bool }, RowShut, Menu { x: f32, y: f32 }, Step { key: ui.KeyIn, far: bool, back: bool } }
 
 /// Another place of the workbook a formula reads, and the rows it counts there.
 pub struct Away { pub of: sheet.Ref, pub tests: Vec<(sheet.Ref, str)> = [] }
@@ -403,6 +403,7 @@ pub fn Desk.cells(mut d: Desk, mut s: State, ask: CellAsk) needs { std.sys.Fs } 
             }
             d.read_row(mut s, k)
         }
+        .Step { key, far, back } => d.walk(mut s, key, far, back)
         .RowShut => { if std.mem.take(mut s.table) is .Some(i) { i.row = .None; i.sel = .None; i.said_for = .None; s.table = .Some(move i) } }
         .Menu { x, y } => {
             let m: Vec<Entry> = []
@@ -494,7 +495,8 @@ priv fn sheet_tab(s: State, t: TableInfo, i: u64, name: str, on: bool, mut v: ui
 
 /// One row, each value under its column's heading.
 pub fn row_view(s: State, t: TableInfo, mut v: ui.View<Msg>, l: Look) {
-    v.col("row", ui.Box { w: .Fixed { pt: row_w(s) }, h: .Fixed { pt: table_h(s) }, style: v.style(ui.Style { bg: .Some(l.panel), clip_children: true }) }) { mut v =>
+    let slid = slid_by(s, l.moves.row, row_w(s))
+    v.row("row", ui.Box { w: .Fixed { pt: row_w(s) }, h: .Fixed { pt: table_h(s) }, pad: ui.Insets { left: slid }, style: v.style(ui.Style { clip_children: true }) }) { mut v => v.col("in", ui.Box { w: .Fixed { pt: row_w(s) }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.panel), clip_children: true }) }) { mut v =>
         v.row("head", ui.Box { h: .Fixed { pt: 46.0 }, align: .Center, pad: ui.Insets { left: 16.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
             v.text("t", shorten(t.title, 30), strong_of(mut v, 14.0, l.text))
             v.space()
@@ -508,7 +510,7 @@ pub fn row_view(s: State, t: TableInfo, mut v: ui.View<Msg>, l: Look) {
                 }
             }
         }
-    }
+    } }
 }
 
 /// The filled cells of some rows in reading order, for finding what differs. Their place is their row and column.
