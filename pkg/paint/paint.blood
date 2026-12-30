@@ -293,8 +293,11 @@ priv fn clip(mut pt: Painter, mut k: Kit, cmds: [svg.PathCmd], rule: svg.FillRul
         pt.st.clip.x1 = pt.st.clip.x0
         return
     }
+    let edge = bounds_of(k.poly)
     let upright = !k.exact && k.poly.subs.len() == 1 && snap_rects(mut k.poly)
-    let area = meet(pixels_around(bounds_of(k.poly)), pt.st.clip)
+    // A box takes in every pixel it touches, or a line right on its edge would be lost.
+    if upright { edge = Bounds { x0: edge.x0 + LEVEL, y0: edge.y0 + LEVEL, x1: edge.x1 - LEVEL, y1: edge.y1 - LEVEL } }
+    let area = meet(pixels_around(if upright { edge } else { bounds_of(k.poly) }), pt.st.clip)
     pt.st.clip = area
     if upright || is_void(area) { return }
     let w = (area.x1 - area.x0).to_u64()
