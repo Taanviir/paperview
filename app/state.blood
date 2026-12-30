@@ -643,7 +643,8 @@ pub struct State {
     pub keep_scroll: Option<f32> = .None
     /// Each move made, as where things were and are, for undoing.
     pub moves: Vec<Vec<(str, str)>> = []
-    pub info: bool = false
+    /// The panel at the right. It shows when there's something to have in it.
+    pub right: Right = .None
     pub sheet: Sheet = .None
     pub frame: winshell.Frame = winshell.Frame {}
     pub update: Update = .Unknown
@@ -767,7 +768,7 @@ pub fn has_room(s: State) -> bool { pane_w(s) >= 760.0 }
 /// The page an HTML file makes shows beside its text while that's edited.
 pub fn web_beside(s: State) -> bool { s.web.is_some() && s.edit.is_some() && has_room(s) }
 
-pub fn info_shown(s: State) -> bool { s.info && s.folder.is_none() && !presenting(s) && s.path != "" }
+pub fn info_shown(s: State) -> bool { s.right == .Details && s.folder.is_none() && !presenting(s) && s.path != "" }
 
 /// An email no longer than a sheet of paper shows whole. A longer one is as wide as there's room for.
 priv fn letter_zoom(s: State, tall: f32) -> f32 {
@@ -1259,7 +1260,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             else if inside(s) { if std.mem.take(mut s.quick) is .Some(q) { q.inside = .None; s.quick = .Some(move q) } }
             else if s.quick.is_some() { s.quick = .None }
             else if s.sheet is .Keys { .. } { on(mut s, .Keys, mut cmds) }
-            else if s.info && info_room(s) == 0.0 && s.find.is_none() { s.info = false }
+            else if info_shown(s) && info_room(s) == 0.0 && s.find.is_none() { s.right = .None }
             else if panel_shown(s) && info_room(s) == 0.0 && s.find.is_none() { close_said(mut s) }
             else if s.side_over { s.side_over = false }
             else if s.sheet != .None { s.sheet = .None }
@@ -1278,7 +1279,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             else if s.aloud.is_some() { s.aloud = .None }
             else if s.edit is .Some(d) && d.e.others.len() > 0 { if std.mem.take(mut s.edit) is .Some(x) { x.e.one_caret(); s.edit = .Some(move x) } }
             else if s.find.is_some() { on(mut s, .FindClose, mut cmds) }
-            else if s.info { s.info = false }
+            else if s.right == .Details { s.right = .None }
             else if panel_shown(s) { close_said(mut s) }
             else if s.table is .Some(t) && s.compare.is_none() {
                 if t.row.is_some() { s.todo.push(.Cells { ask: .RowShut }) }
@@ -1835,7 +1836,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ZoomAt { x, y, dy } => { let z = std.f32.clamp(shown_zoom(s) * std.f32.exp(-std.f32.clamp(dy * WHEEL, -12.0, 12.0) / 100.0), 0.1, 8.0); s.zoomed = true; if s.table.is_some() || s.edit.is_some() || s.web.is_some() { zoom_to(mut s, z, false) } else { zoom_at(mut s, z, x, y) } }
         .FitToggle => zoom_to(mut s, 1.0, !s.fit)
         .ScrollX { dx } => { s.scroll_x += dx; settle(mut s) }
-        .Info => { if presenting(s) { return }; s.info = !s.info; if s.info { s.agents.open = false }; settle(mut s) }
+        .Info => { if presenting(s) { return }; if s.right == .Details { s.right = .None } else { open_right(mut s, .Details) }; settle(mut s) }
         .Present => {
             s.tip = .None
             if presenting(s) { leave_screen(mut s); return }
@@ -1845,8 +1846,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.fit = true
             leave_folder(mut s)
             s.sheet = .None
-            s.info = false
-            s.agents.open = false
+            open_right(mut s, .None)
             s.paging = .None
             s.picked = .None
             s.find = .None
@@ -1997,6 +1997,17 @@ pub fn free_pad(mut s: State) {
 }
 
 pub fn take_pad(mut s: State) -> Option<Pad> { if !(s.tool is .Sign(_)) { return .None }; match move std.mem.replace(mut s.tool, Tool.Ready) { .Sign(p) => .Some(move p), _ => .None } }
+
+/// One at a time, all in the same place. `Row` is the row of a sheet that's being read, whose number the table has.
+@derive(Copy, Eq, Show)
+pub enum Right { None, Details, Agents, Row }
+
+/// Takes the place of what was there. The row that was being read is let go of.
+pub fn open_right(mut s: State, what: Right) {
+    s.right = what
+    if what == .Row { return }
+    if std.mem.take(mut s.table) is .Some(t) { if t.row.is_some() { t.row = .None; t.said_for = .None; t.rev += 1 }; s.table = .Some(move t) }
+}
 
 /// What's shown in place of the file. The shortcuts go back to the settings they were opened from.
 @derive(Copy, Eq, Show)

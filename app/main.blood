@@ -1110,7 +1110,7 @@ priv fn open_pages(mut s: State, mut desk: Desk) needs { std.sys.Fs } {
     if locked { s.toast = "This PDF is locked against changes, so its pages can't be changed."; return }
     s.sheet = .None
     leave_folder(mut s)
-    s.info = false
+    if s.right == .Details { s.right = .None }
     s.find = .None
     s.aloud = .None
     s.tool = .None
@@ -1820,11 +1820,11 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
     let wide_was: f32 = 0.0
     let wide_at: i64 = 0
     let last_rev: u64 = 0
-    let s = State { theme: kept.theme.clone(), sidebar: kept.sidebar, dark: if kept.theme == "" { system } else { kept.theme == "dark" }, recent: kept.recent.clone(), spots: kept.spots.clone(), pins: kept.pins.clone(), opened: kept.opened.clone(), folds: kept.folds.clone(), side_wide: kept.wide.to_f32(), info: kept.info, system_dark: system, web_code: kept.web_code, wrap_code: kept.wrap_code, volume: kept.volume, muted: kept.muted, no_cues: kept.no_cues, aloud_speed: kept.aloud_speed, aloud_voice: kept.aloud_voice.clone(), auto_update: kept.auto_update, fresh: kept.version != "" && kept.version != VERSION }
+    let s = State { theme: kept.theme.clone(), sidebar: kept.sidebar, dark: if kept.theme == "" { system } else { kept.theme == "dark" }, recent: kept.recent.clone(), spots: kept.spots.clone(), pins: kept.pins.clone(), opened: kept.opened.clone(), folds: kept.folds.clone(), side_wide: kept.wide.to_f32(), right: if kept.info { .Details } else { .None }, system_dark: system, web_code: kept.web_code, wrap_code: kept.wrap_code, volume: kept.volume, muted: kept.muted, no_cues: kept.no_cues, aloud_speed: kept.aloud_speed, aloud_voice: kept.aloud_voice.clone(), auto_update: kept.auto_update, fresh: kept.version != "" && kept.version != VERSION }
     s.looking = looking
     s.linux = std.os.linux()
     s.quick_look = kept.quick_look
-    if looking { s.web_code = true; s.sidebar = false; s.info = false; s.pins.clear(); s.fresh = false; s.frame.bare = true; s.look_large = was_large() }
+    if looking { s.web_code = true; s.sidebar = false; s.right = .None; s.pins.clear(); s.fresh = false; s.frame.bare = true; s.look_large = was_large() }
     let hidden_at = std.sys.Clock.wall().ns
     if !looking && !kept.set_up && kept.folder == "" && kept.file == "" { s.over = .Setup(Setup {}) }
     let own: Option<str> = try winshell.Host.program()
@@ -1937,7 +1937,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             if s.tip is .Some(t) { if !t.shown { sh.every("tip", std.time.millis(450), .TipOn) } }
             if s.arrange is .Some(p) { if p.drag is .Some(d) && d.moving { sh.every("pages", std.time.millis(16), .Pages { act: .Creep }) } }
             if s.toast != "" { sh.every("toast", std.time.millis(4000), .ToastDone) }
-        }, { _w, s, mut v => draw(s, mut v) }, { mut s, move m, mut c => if !(m is .Tick) && !has_dialog(s) && !s.info { s.still = false }; on(mut s, move m, mut c); measure_boxes(mut s, window) })
+        }, { _w, s, mut v => draw(s, mut v) }, { mut s, move m, mut c => if !(m is .Tick) && !has_dialog(s) && s.right != .Details { s.still = false }; on(mut s, move m, mut c); measure_boxes(mut s, window) })
         if s.drop_copy != "" { drop_edits(s.drop_copy); s.drop_copy = "" }
         if s.drop_drafts { s.drop_drafts = false; for d in s.drafts { drop_edits(d.path) }; s.drafts.clear() }
         if s.path != said_open { said_open = s.path.clone(); winshell.Guard.opened(s.path); winshell.Guard.on(s.path) }
@@ -2219,7 +2219,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         show_stamps(mut s, mut r)
         if desk.say_cells(mut s) { r.invalidate(.Main) }
         show_table(mut s, mut r, desk.table_picture(mut s))
-        if s.info {
+        if s.right == .Details {
             let about = "${s.path} ${s.seen} ${s.leaves.len()} ${s.gone_fonts.len()} ${match s.playing { .Some(p) => p.now.duration.to_u64(), .None => 0 }}"
             if about != s.facts_for { s.facts = desk.describe_file(mut s); s.facts_for = about; r.invalidate(.Main) }
         }
