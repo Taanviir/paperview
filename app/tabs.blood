@@ -7,12 +7,34 @@ priv fn is_stop(w: ui.Scene<Msg>, id: ui.Id) -> bool { match w.slab.v.decl.find(
 /// Takes the keyboard from a button that was clicked. An editor or a page that was clicked keeps it, to be typed in.
 pub fn drop_clicked(mut w: ui.Scene<Msg>) { if w.eph.pointer_focus && w.pressed().is_none() && is_stop(w, w.focused()) { w.eph.focus = ui.Id.none() } }
 
-/// The button or field after the one that has the keyboard, or before it. Those behind a dialog are left out.
-pub fn next_stop(w: ui.Scene<Msg>, back: bool) -> Option<ui.Id> {
-    let all: Vec<ui.Id> = []
-    for t in w.routing.displayed.tabs { let id = ui.Id { bits: t.owner.key }; if is_stop(w, id) { all.push(id) } }
+/// Where Tab goes: a button or field, or the files in the sidebar, which are one stop between them.
+@derive(Eq, Show)
+pub enum Stop { Button { id: ui.Id }, Files }
+
+/// The rows of the list on show, as the toolkit knows them.
+priv fn row_stops(s: State) -> Vec<ui.Id> {
+    let out: Vec<ui.Id> = []
+    if !side_shown(s) || s.root_shut { return out }
+    let side = if is_narrow(s) { ui.key("win").child("drawer").child("in").child("side") } else { side_id() }
+    let tree = side.child("tree")
+    let (first, end) = side_rows(s)
+    for i in first..end { out.push(tree.child("files").index(i).child("press")) }
+    let stuck = stuck_rows(s)
+    for k in 0..stuck.len() { out.push(tree.child("stuck").index(k).child("on").index(stuck[k].0).child("press")) }
+    out
+}
+
+/// The stop after the one that has the keyboard, or before it. Those behind a dialog are left out.
+pub fn next_stop(w: ui.Scene<Msg>, s: State, back: bool) -> Option<Stop> {
+    let rows = row_stops(s)
+    let all: Vec<Stop> = []
+    for t in w.routing.displayed.tabs {
+        let id = ui.Id { bits: t.owner.key }
+        if !is_stop(w, id) { continue }
+        if !rows.contains(id) { all.push(.Button { id: id }) } else if !all.contains(.Files) { all.push(.Files) }
+    }
     if all.is_empty() { return .None }
-    let now = w.focused()
-    for i in 0..all.len() { if all[i] == now { return .Some(all[if back { (i + all.len() - 1) % all.len() } else { (i + 1) % all.len() }]) } }
-    .Some(all[if back { all.len() - 1 } else { 0 }])
+    let now: Stop = if on_list(s) || rows.contains(w.focused()) { .Files } else { .Button { id: w.focused() } }
+    for i in 0..all.len() { if all[i] == now { return .Some(all[if back { (i + all.len() - 1) % all.len() } else { (i + 1) % all.len() }].clone()) } }
+    .Some(all[if back { all.len() - 1 } else { 0 }].clone())
 }

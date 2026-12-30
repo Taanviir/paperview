@@ -127,7 +127,7 @@ priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, 
         else if (!how.outside || !apart) && !(s.alone && (path == s.path || is_copy(s, path) || came_from(s, s.path) == .Some(path.clone()))) { s.alone = false }
         if s.alone {} else if row_of(s.tree, path) is .None && !gone && !is_copy(s, path) && !s.looking {
             uncover(mut s.tree, path)?
-            if row_of(s.tree, path) is .None && !is_inside(path, s.tree.root) { show_tree(mut s, open_tree(dir_name(path), s.tree.rules)?); note_folder(mut s, s.tree.root.clone()) }
+            if row_of(s.tree, path) is .None && !is_inside(path, s.tree.root) { show_tree(mut s, open_tree(list_for(s, path, how.step), s.tree.rules)?); uncover(mut s.tree, path)?; note_folder(mut s, s.tree.root.clone()) }
         }
         if row_of(s.tree, path) is .Some(i) { show_row(mut s, i) }
     } catch { std.sys.IoError { kind, .. } => { let say = "Couldn't open ${base_name(path)}: ${kind}."; if s.path == "" && s.folder.is_none() { s.note = say } else { s.toast = say }; return } }
@@ -664,7 +664,7 @@ priv fn note_folder(mut s: State, dir: str) {
 priv fn go_to(mut s: State, given: str, and_cards: bool) needs { std.sys.Fs } {
     let dir = bare(given)
     let got: Option<Tree> = try open_tree(dir, s.tree.rules)
-    let .Some(t) = std.mem.take(mut got) else { s.toast = "${base_name(dir)} can't be opened."; return }
+    let .Some(t) = std.mem.take(mut got) else { s.toast = "${folder_name(dir)} can't be opened."; return }
     show_tree(mut s, move t)
     note_folder(mut s, dir)
     s.alone = false
@@ -1125,16 +1125,37 @@ priv fn take_news(mut s: State, news: Vec<News>) needs { std.sys.Fs } {
     }
     if list { reread_tree(mut s) }
     if !cards { return }
+    renew_cards(mut s, edited, "")
+}
+
+/// Lists the folder that shows again. The cards that are still there keep their previews, and the keyboard and the view
+/// stay where they are, or go to `at`.
+priv fn renew_cards(mut s: State, edited: Vec<str>, at: str) needs { std.sys.Fs } {
+    let dir = match s.folder { .Some(f) => f.dir.clone(), .None => return }
     let got: Option<Folder> = try open_folder(dir, s.tree.rules)
-    let .Some(new) = std.mem.take(mut got) else { return }
+    let .Some(new) = std.mem.take(mut got) else {
+        // It went away, so what it was in shows.
+        if !stands(dir) { if parent_of(dir) is .Some(up) { s.todo.push(.Browse { dir: up }) } }
+        return
+    }
     if std.mem.take(mut s.folder) is .Some(old) {
         let still: Set<str> = Set.new()
         for n in new.cards { let _ = still.insert(n.path.clone()) }
         for c in old.cards { if !c.image.is_none() && !still.contains(c.path) { s.loose.push(c.image) } }
         let f = renewed(old, move new, edited)
         settle_folder(s, mut f)
+        for i in 0..f.cards.len() { if f.cards[i].path == at { f.on = i; f.anchor = i; move_card(s, mut f, 0) } }
         s.folder = .Some(move f)
     }
+}
+
+priv fn stands(path: str) -> bool needs { std.sys.Fs } { let there: Option<bool> = try std.sys.Fs.exists(path); there == .Some(true) }
+
+/// The folder to list for a file that isn't in the one that's listed: going back, the one it was seen in. Then a pinned one.
+priv fn list_for(s: State, path: str, step: bool) -> str {
+    if step { for d in s.opened { if is_inside(path, d) { return d.clone() } } }
+    for d in s.pins { if is_inside(path, d) { return d.clone() } }
+    dir_name(path)
 }
 
 /// The kinds whose first page tells one file from another.
@@ -2032,6 +2053,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
     r.font(HEAVY, page_bold() ?? "Segoe UI Bold")
     let beside_at = std.perf.now_ns()
     let typing_at: (i32, i32, i32) = (0, 0, 0)
+    if !s.linux { r.font(TITLE, "Sitka Heading", 2) }
     loop {
         // Looks in on the page and the crew this often. A timer would redraw the window each time.
         r.set_idle_wait_ms(if is_gliding(s) { 1 } else if (match s.edit { .Some(d) => d.pull.is_some(), .None => false }) { 8 } else if s.drawing > 0 || crew.sheeting > 0 || finding(s) { 3 } else if drafting { 8 } else if s.zooming { 20 } else if refitting { 20 } else if s.saving.is_some() { 30 } else if searching(s) { 8 } else if (match s.compare { .Some(c) => c.busy, .None => false }) { 30 } else if s.waiting > 0 || s.coming.is_some() || s.unpacking != "" || (s.whole && (s.what == .Picture) && s.leaves.len() > 0 && s.leaves[0].px_w.to_f32() < most_across(s)) { 8 } else if s.preview.len() > 0 && s.preview_rev != last_rev { 30 } else if s.aloud.is_some() { 40 } else if caret_shown(s) { 100 } else { std.num.min(player_wait(s), if s.pair { player_wait(s.beside[0]) } else { 250 }) })
@@ -2369,9 +2391,9 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             }
         }
         drop_work(mut s)
-        if s.app_art.is_none() && (s.sheet != .None || s.path == "" && s.folder.is_none()) {
+        if s.app_art.is_none() && (s.sheet != .None || (s.over is .Setup(_)) || s.path == "" && s.folder.is_none()) {
             let got: Option<svg.Surface> = try draw_app(72)
-            if got is .Some(a) { let _ = r.with_window(.Main, { mut w => s.app_art = w.upload_image(a.pixels.view_of(), a.width, a.height) }) }
+            if got is .Some(a) { let _ = r.with_window(.Main, { mut w => s.app_art = w.upload_image(a.pixels.view_of(), a.width, a.height) }); r.invalidate(.Main) }
         }
         if s.pdf.on && s.pdf.families.is_empty() { s.pdf.families = desk.families() }
         desk.draw_stamps(mut s)
@@ -2445,6 +2467,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                 .OpenPath { path, how } => {
                     // Another one was asked for since.
                     s.coming = .None
+                    if how.way != .None && !stands(path) && !(match changed_file(s, path) { .Some(f) => f.kind == .Deleted, .None => false }) { skip_stop(mut s, path, how.way); continue }
                     if s.edit.is_some() && path != s.path { put_aside(mut s) }
                     if s.changed { s.over = .Leave(.Open { path: path.clone(), how: how.clone() }) } else {
                         let had = std.mem.take(mut crew.opened)
@@ -2502,13 +2525,19 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     }
                 }
                 .Save => save_all(mut s)
-                .Browse { dir, step } => {
+                .Browse { dir, step, way, at } => {
+                    if way != .None && !stands(dir) { skip_stop(mut s, dir, way); continue }
                     leave_screen(mut s)
+                    if is_inside(dir, whole_list(s).root) && s.git.only == "" {
+                        let _: Option<()> = try uncover(mut s.tree, dir)
+                        if row_of(s.tree, dir) is .Some(i) { show_row(mut s, i) }
+                    }
+                    if at != "" && (match s.folder { .Some(f) => f.dir == dir, .None => false }) { renew_cards(mut s, [], at); continue }
                     s.alone = false
                     let got: Option<Folder> = try open_folder(dir, s.tree.rules)
                     if std.mem.take(mut got) is .Some(f) {
                         // Coming up from a folder, or from the file, starts on it.
-                        let from = match s.folder { .Some(old) => old.dir.clone(), .None => s.path.clone() }
+                        let from = if at != "" { at.clone() } else { match s.folder { .Some(old) => old.dir.clone(), .None => s.path.clone() } }
                         for i in 0..f.cards.len() { if f.cards[i].path == from { f.on = i } }
                         let left = stop_of(s)
                         s.sheet = .None
@@ -2520,7 +2549,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                         s.quick = .None
                         // Behind the cards a video stops, and music goes on.
                         if s.playing is .Some(p) { if p.now.has_video { ask_player(mut s, .Pause) } }
-                    } else { s.toast = "${base_name(dir)} can't be opened." }
+                    } else { s.toast = "${folder_name(dir)} can't be opened." }
                 }
                 .Aside { path } => { leave_screen(mut s); start_aside(mut s, mut r, mut desk, mut second, path) }
                 .AsideSwap => {
@@ -2540,9 +2569,13 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     let path = s.path.clone()
                     // What's in front of the file stays there.
                     let (front, sheet) = (std.mem.take(mut s.folder), s.sheet)
+                    let (down, shut) = (s.side_scroll, s.root_shut)
                     open_path(mut s, mut r, mut desk, path, "", How {}, .None)
                     s.folder = move front
                     s.sheet = sheet
+                    s.side_scroll = down
+                    s.root_shut = shut
+                    settle_side(mut s)
                     back_to_spot(mut s)
                     if std.mem.take(mut s.keep_scroll) is .Some(y) { s.scroll = y; settle(mut s) }
                     if presenting(s) { show_presented(mut s) }
@@ -2608,7 +2641,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                 .OpenHere { dir } => go_to(mut s, dir, true)
                 .Reread => {
                     reread_tree(mut s)
-                    if s.folder is .Some(f) { s.todo.push(.Browse { dir: f.dir.clone() }) }
+                    renew_cards(mut s, [], "")
                 }
                 .Move { paths, dir, undo } => move_files(mut s, paths, dir, undo)
                 .Only { root } => show_only(mut s, root)
@@ -2622,9 +2655,9 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                 }
                 .UndoMove => undo_move(mut s)
                 .TabOn { back } => {
-                    let to: Option<ui.Id> = .None
-                    if r.find_slot(.Main) is .Some(k) { if r.take_slot(k) is .Some(w) { to = next_stop(w.session.scene, back); r.restore_slot(k, move w) } }
-                    if to is .Some(id) { let _ = r.send(mut s, .Main, .FocusOn { id: id }, { mut s, move m, mut c => on(mut s, move m, mut c) }); r.invalidate(.Main) }
+                    let to: Option<Stop> = .None
+                    if r.find_slot(.Main) is .Some(k) { if r.take_slot(k) is .Some(w) { to = next_stop(w.session.scene, s, back); if to == .Some(.Files) { w.session.scene.eph.focus = ui.Id.none() }; r.restore_slot(k, move w) } }
+                    if to is .Some(at) { let _ = r.send(mut s, .Main, match at { .Button { id } => Msg.FocusOn { id: id }, .Files => .ListOn }, { mut s, move m, mut c => on(mut s, move m, mut c) }); r.invalidate(.Main) }
                 }
                 .SwitchAgents => {
                     let on = !s.agents.on
@@ -2707,18 +2740,24 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                 .Clip { url, beside } => { if take_clip(mut s, url, beside) is .Some(job) { let _ = jobs.try_send(job.clone()) } }
                 .Cells { ask } => { try { desk.cells(mut s, ask)? } catch { _ => s.toast = "That sheet can't be read." } }
                 .Delete { paths, for_good } => delete_files(mut s, paths, for_good)
-                .Rename { path, name } => {
+                .Rename { path, name, row } => {
                     try {
                         let to = winshell.Host.rename(path, name)?
                         follow_move(mut s, path, to)
-                        s.todo.push(.Reread)
-                    } catch { e => s.toast = e.text(name) }
+                        reread_tree(mut s)
+                        if on_list(s) && row_of(s.tree, to) is .Some(i) { show_row(mut s, i) }
+                        renew_cards(mut s, [], to)
+                    } catch { e => if row { s.toast = e.text(name) } else { let _ = r.send(mut s, .Main, .AskAgain { kind: .Rename { path: path }, text: name, wrong: e.text(name) }, { mut s, move m, mut c => on(mut s, move m, mut c) }) } }
                 }
                 .NewFolder { dir, name } => {
                     try {
-                        let _ = winshell.Host.new_folder(dir, name)?
-                        s.todo.push(.Reread)
-                    } catch { e => s.toast = e.text(name) }
+                        let made = winshell.Host.new_folder(dir, name)?
+                        reread_tree(mut s)
+                        if on_list(s) && s.folder.is_none() {
+                            let _: Option<()> = try uncover(mut s.tree, made)
+                            if row_of(s.tree, made) is .Some(i) { s.side_on = made.clone(); show_row(mut s, i) }
+                        } else { s.todo.push(.Browse { dir: dir, at: made }) }
+                    } catch { e => { let _ = r.send(mut s, .Main, .AskAgain { kind: .NewFolder { dir: dir }, text: name, wrong: e.text(name) }, { mut s, move m, mut c => on(mut s, move m, mut c) }) } }
                 }
                 // Paperview deletes its copy when it closes, and what was changed in the other program would go with it.
                 .OpenUsual { path } if is_copy(s, path) && kind_of(path) != .Web => ask_file(mut s, .Usual { of: path.clone() })
@@ -2760,7 +2799,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     } else { s.toast = "${base_name(path)} can't be read." }
                 }
                 .DragOut { paths } => { let _: Option<()> = try winshell.Host.drag_out(paths) }
-                .Toggle { row } => { try { toggle(mut s.tree, row)? } catch { std.sys.IoError { .. } => {} } }
+                .Toggle { row } => { try { toggle(mut s.tree, row)?; settle_side(mut s) } catch { std.sys.IoError { .. } => s.toast = "${base_name(s.tree.rows[row].path)} can't be opened." } }
                 .Pick { folder } => ask_file(mut s, .Open { folder: folder })
                 .Reveal => { try { winshell.Host.reveal(came_from(s, s.path) ?? s.path)? } catch { e => s.toast = e.text(base_name(s.path)) } }
                 .Unlock => {

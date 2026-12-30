@@ -39,7 +39,7 @@ pub fn name_box(s: State) -> (f32, f32) {
     (snap(s, std.f32.max(std.f32.min(left + (s.win_w - left - w) / 2.0, most - w), least)), snap(s, w))
 }
 
-priv fn folder_name(dir: str) -> str { if base_name(dir) == "" { dir.clone() } else { base_name(dir) } }
+fn folder_name(dir: str) -> str { if base_name(dir) == "" { dir.clone() } else { base_name(dir) } }
 
 /// What's open, and what it's in where nothing else says so: the file it came out of, or a folder
 /// the list beside it isn't of.
@@ -49,6 +49,31 @@ pub fn names_of(s: State) -> (str, str) {
     if came_from(s, s.path) is .Some(from) { return (base_name(s.path), base_name(from)) }
     let up = dir_name(s.path)
     (base_name(s.path), if up == "" || side_room(s) > 0.0 && up == s.tree.root { "" } else { folder_name(up) })
+}
+
+/// The folder before the name, when that shows. An email or a zip there is a file.
+pub fn folder_in(s: State) -> Option<str> {
+    if s.path != "" && s.folder.is_none() && came_from(s, s.path).is_some() || names_shown(s).1 == "" { return .None }
+    parent_of(if s.folder is .Some(f) { f.dir } else { s.path })
+}
+
+/// What the panel has room for: the name, and what it's in.
+fn names_shown(s: State) -> (str, str) {
+    let (name, inside) = names_of(s)
+    let most = std.f32.max((name_box(s).1 - 78.0) / 7.6, 4.0).to_u64()
+    let shown = shorten(name, most)
+    let near = if letters_in(shown) + 8 > most { "" } else { shorten(inside, most - letters_in(shown) - 3) }
+    (shown, near)
+}
+
+/// From where to where that folder is, for the mouse.
+pub fn within_box(s: State) -> (f32, f32) {
+    if folder_in(s).is_none() { return (0.0, 0.0) }
+    let (shown, near) = names_shown(s)
+    let (x, w) = name_box(s)
+    let mine = said_wide(near, 13.0) + 12.0
+    let all = mine + 12.0 + (if s.changed && s.folder.is_none() { 14.0 } else { 0.0 }) + said_wide(shown, 13.0)
+    (x + (w - all) / 2.0, x + (w - all) / 2.0 + mine)
 }
 
 priv fn pixels(s: State, v: f32) -> i32 { (v * s.scale).round().to_i32() }
@@ -82,17 +107,16 @@ pub fn bar(s: State, mut v: ui.View<Msg>, l: Look) {
 priv fn name_panel(s: State, mut v: ui.View<Msg>, l: Look) {
     let (x, w) = name_box(s)
     let (name, inside) = names_of(s)
-    let most = std.f32.max((w - 78.0) / 7.6, 4.0).to_u64()
-    let shown = shorten(name, most)
-    let near = if letters_in(shown) + 8 > most { "" } else { shorten(inside, most - letters_in(shown) - 3) }
+    let (shown, near) = names_shown(s)
     v.row("mid", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets { left: x } }) { mut v =>
         v.stack("panel", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 30.0 }, style: v.style(ui.Style { bg: .Some(l.bar_name), radius: 8.0, border: .Some(l.line), border_w: 1.0, clip_children: true }) }) { mut v =>
-            let tip = "Find a file (Ctrl+O)"
-            act_on(mut v, "open", .None, if name == "" { "Search" } else { "Search, $name" }, .Plain, false, ui.Box { h: .Fill, align: .Center }, ui.Style { pad: ui.Insets.xy(10.0, 0.0), hover_bg: .Some(l.soft), pressed_bg: .Some(l.active) }, .QuickOpen, true, { move e => tip_reply(e, tip, l) }) { mut v => faint(mut v, "i", SMALL, "search", l) }
+            let whole = if s.folder is .Some(f) { f.dir.clone() } else { came_from(s, s.path) ?? s.path.clone() }
+            let tip = if whole == "" { "Find a file (Ctrl+O)" } else { "${from_left(shown_path(whole).0)}\nFind a file (Ctrl+O)" }
+            act_on(mut v, "open", .None, if name == "" { "Search" } else { "Search, $name" }, .Plain, false, ui.Box { h: .Fill, align: .Center }, ui.Style { pad: ui.Insets.xy(10.0, 0.0), hover_bg: .Some(l.soft), pressed_bg: .Some(l.soft) }, .QuickOpen, true, { move e => tip_reply(e, tip, l) }) { mut v => faint(mut v, "i", SMALL, "search", l) }
             v.row("names", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
                 if name == "" { v.text("n", "Find a file", text_of_size(mut v, 13.0, l.muted)); return }
                 if near != "" {
-                    act(mut v, "in", .None, "Go to $inside", .Plain, false, ui.Box { w: .Hug, h: .Fixed { pt: 22.0 }, align: .Center }, ui.Style { radius: 5.0, pad: ui.Insets.xy(6.0, 0.0), hover_bg: .Some(l.active), clip_children: true }, .BrowseUp) { mut v => v.text("n", near, text_of_size(mut v, 13.0, l.muted)) }
+                    act(mut v, "in", .None, "Go to $inside", .Plain, false, ui.Box { w: .Hug, h: .Fixed { pt: 22.0 }, align: .Center }, ui.Style { radius: 5.0, pad: ui.Insets.xy(6.0, 0.0), bg: if drop_on(s) == .Within { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(l.active), clip_children: true }, .BrowseUp) { mut v => v.text("n", near, text_of_size(mut v, 13.0, l.muted)) }
                     v.row("sep", ui.Box { w: .Fixed { pt: 12.0 } }) { mut v => v.text("t", "›", text_of_size(mut v, 13.0, l.muted)) }
                 }
                 if s.changed && s.folder.is_none() { v.row("unsaved", ui.Box { w: .Fixed { pt: 14.0 }, align: .Center }) { mut v => v.rect("dot", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 }, style: v.style(ui.Style { bg: .Some(l.accent), radius: 3.5 }) }) } }

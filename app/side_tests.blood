@@ -343,11 +343,11 @@ test "a file from outside has the window to itself, and leads back" {
 test "a pinned folder is listed by a click, and browsed by another" {
     let s = listed()
     s.pins = ["/d", "/q"]
-    send(mut s, .PressAt { x: SIDE_PAD + pins_across(s).1 + PIN_GAP + 20.0, y: pins_top(s) + 30.0, ctrl: false, shift: false })
+    send(mut s, .PressAt { x: PIN_PAD + pins_across(s).1 + PIN_GAP + 20.0, y: pins_top(s) + 30.0, ctrl: false, shift: false })
     send(mut s, .PressUp)
     assert s.todo == [Todo.ListOf { dir: "/q" }]
     s.todo.clear()
-    click(mut s, SIDE_PAD + 20.0, pins_top(s) + 30.0)
+    click(mut s, PIN_PAD + 20.0, pins_top(s) + 30.0)
     assert s.todo == [Todo.Browse { dir: "/d" }]
 }
 
@@ -358,4 +358,224 @@ test "Ctrl and an arrow key move a pinned folder" {
     send(mut s, .PinMove { from: 0, by: -1 })
     send(mut s, .PinMove { from: 2, by: 1 })
     assert s.pins == ["/b", "/a", "/c"]
+}
+
+test "a double-click on a folder's card opens the folder, and nothing in it" {
+    let s = State { win_w: 1100.0, win_h: 760.0, sidebar: false }
+    s.folder = .Some(Folder { dir: "/d", cards: [Card { path: "/d/sub", name: "sub", is_dir: true }] })
+    let (x, y) = (cards_left(s) + 20.0, s.win_h - viewer_h(s) + SHELF + 10.0)
+    click(mut s, x, y)
+    assert s.todo == [Todo.Browse { dir: "/d/sub" }]
+    s.todo.clear()
+    s.folder = .Some(Folder { dir: "/d/sub", cards: [Card { path: "/d/sub/in", name: "in", is_dir: true }] })
+    send(mut s, .PressAt { x: x, y: y, ctrl: false, shift: false })
+    send(mut s, .PressUp)
+    assert s.todo.is_empty()
+}
+
+test "Delete is about the cards once one of them is picked, not about the list" {
+    let s = listed()
+    s.folder = .Some(Folder { dir: "/e", cards: [Card { path: "/e/x.txt", name: "x.txt", is_dir: false }] })
+    s.keyboard = .List
+    s.side_on = "/d/a.txt"
+    send(mut s, .PressAt { x: side_room(s) + cards_left(s) + 20.0, y: s.win_h - viewer_h(s) + SHELF + 10.0, ctrl: true, shift: false })
+    send(mut s, .DeleteOn)
+    assert s.todo == [Todo.Delete { paths: ["/e/x.txt"], for_good: false }]
+}
+
+test "in a folded list there's nothing to click, scroll or drop on" {
+    let s = listed()
+    s.root_shut = true
+    assert under(s, 100.0, row_y(s, 1)) == .Nothing
+    assert thumb_of(100.0, side_long(s), 0.0) == .None
+    show_row(mut s, 1)
+    assert !s.root_shut
+}
+
+test "Ctrl+G keeps the folder when there's no file behind it" {
+    let s = State { win_w: 1100.0, win_h: 760.0 }
+    s.folder = .Some(Folder { dir: "/d" })
+    send(mut s, .Browse)
+    assert s.folder.is_some()
+}
+
+test "pinned folders make room as one is dragged, and Esc puts it back" {
+    let s = listed()
+    s.pins = ["/p", "/q", "/r"]
+    let (_, w) = pins_across(s)
+    let y = pins_top(s) + PINS_NAME + 20.0
+    send(mut s, .PressAt { x: PIN_PAD + 20.0, y: y, ctrl: false, shift: false })
+    send(mut s, .PressMove { x: PIN_PAD + 20.0 + 2.0 * (w + PIN_GAP), y: y })
+    assert s.pins == ["/q", "/r", "/p"]
+    send(mut s, .Escape)
+    assert s.pins == ["/p", "/q", "/r"] && s.press.is_none()
+}
+
+test "many pinned folders leave most of the sidebar to the files, and scroll" {
+    let s = listed()
+    for i in 0..60u64 { s.pins.push("/p$i") }
+    assert pins_h(s) <= (s.win_h - bar_h(s)) * 0.4 + 1.0 && list_h(s) > 300.0
+    send(mut s, .PinScroll { dy: 1000000.0 })
+    let n = pins_across(s).0
+    assert under(s, PIN_PAD + 10.0, pins_top(s) + pins_h(s) - 12.0) == .Pin { i: (59 / n) * n }
+}
+
+test "the sidebar's edge moves with the mouse, and stops where the page needs the room" {
+    let s = listed()
+    send(mut s, .SideGrab)
+    send(mut s, .SideWide { by: 50.0 })
+    assert s.side_wide == 300.0
+    send(mut s, .SideWide { by: 2000.0 })
+    assert s.side_wide == 560.0
+    s.win_w = 800.0
+    assert side_w(s) == 481.0
+    send(mut s, .SideGrab)
+    send(mut s, .SideWide { by: -2000.0 })
+    assert s.side_wide == 180.0
+}
+
+test "a right-click on the folder in the top bar is about that folder, which can't be deleted from there" {
+    let s = listed()
+    s.path = "/d/sub/b.txt"
+    let (a, b) = within_box(s)
+    assert b > a
+    send(mut s, .RightAt { x: (a + b) / 2.0, y: 20.0 })
+    let .Menu(m) = s.over else { assert false; return }
+    let labels = [e.label.clone() for e in m.entries]
+    assert labels.contains("Pin to sidebar") && !labels.contains("Delete") && !labels.contains("Rename")
+}
+
+test "a file dropped on the folder in the top bar moves there" {
+    let s = listed()
+    s.folder = .Some(Folder { dir: "/d/sub", cards: [Card { path: "/d/sub/x.txt", name: "x.txt", is_dir: false }] })
+    let (a, b) = within_box(s)
+    send(mut s, .PressAt { x: side_room(s) + cards_left(s) + 20.0, y: s.win_h - viewer_h(s) + SHELF + 10.0, ctrl: false, shift: false })
+    send(mut s, .PressMove { x: (a + b) / 2.0, y: 20.0 })
+    send(mut s, .PressUp)
+    assert s.todo == [Todo.Move { paths: ["/d/sub/x.txt"], dir: "/d", undo: false }]
+}
+
+test "a new name is asked for with the old one selected, but not its type" {
+    let s = listed()
+    s.keyboard = .List
+    send(mut s, .RenameAsk { path: "/d/a.txt" })
+    let .Ask(a) = s.over else { assert false; return }
+    assert a.row && a.text == "a.txt"
+    for b in s.boxes { if b.what == .Ask { let k = b.field.selection; assert std.num.min(k.anchor, k.caret) == 0 && std.num.max(k.anchor, k.caret) == 1 } }
+    send(mut s, .AskText { text: "" })
+    send(mut s, .AskDone)
+    assert s.todo.is_empty() && !is_modal(s)
+}
+
+test "a name that can't be used is asked for again, with why" {
+    let s = listed()
+    send(mut s, .AskAgain { kind: .NewFolder { dir: "/d" }, text: "sub", wrong: "Taken." })
+    let .Ask(a) = s.over else { assert false; return }
+    assert a.text == "sub" && a.wrong == "Taken."
+}
+
+test "a new folder goes where the keyboard is in the list, or where the open file is" {
+    let s = listed()
+    s.path = "/d/sub/b.txt"
+    send(mut s, .NewFolderAsk)
+    assert s.over is .Ask(a) && a.kind == .NewFolder { dir: "/d/sub" }
+    s.over = .None
+    s.keyboard = .List
+    s.side_on = "/d/a.txt"
+    send(mut s, .NewFolderAsk)
+    assert s.over is .Ask(b) && b.kind == .NewFolder { dir: "/d" }
+}
+
+test "pasting a file where it already is says so" {
+    let s = listed()
+    s.cut = ["/d/a.txt"]
+    send(mut s, .Paste { dir: "/d" })
+    assert s.todo.is_empty() && s.toast == "a.txt is already in this folder."
+}
+
+test "going back passes over a file that's gone" {
+    let s = State { path: "/d/c.txt", past: ["/d/a.txt", "/d/b.txt"] }
+    send(mut s, .Back)
+    s.todo.clear()
+    skip_stop(mut s, "/d/b.txt", .Back)
+    assert s.todo == [Todo.OpenPath { path: "/d/a.txt", how: How { step: true, way: .Back } }]
+    assert s.ahead == ["/d/c.txt"] && s.past.is_empty()
+}
+
+test "the search goes round, and shows nothing it wasn't asked for" {
+    let q = recent_quick("/d", ["/d/open.txt"], Rules {})
+    q.add(["/d/a.txt", "/d/b.txt"])
+    assert q.shown.is_empty()
+    let s = listed()
+    q.query = "txt"
+    q.pick()
+    s.quick = .Some(move q)
+    send(mut s, .QuickMove { down: false })
+    let last = match s.quick { .Some(k) => k.on, .None => 0 }
+    assert last > 0
+    send(mut s, .QuickMove { down: true })
+    assert match s.quick { .Some(k) => k.on == 0, .None => false }
+}
+
+test "a long name in the list keeps its type" {
+    let name = "A file with a really long name.txt"
+    let short = keep_type(name, 120.0)
+    assert short.ends_with("….txt") && said_wide(short, 13.0) <= 121.0
+    assert keep_type("a.txt", 120.0) == "a.txt"
+}
+
+test "a drop lands where the mouse was let go, however quick" {
+    let s = listed()
+    send(mut s, .PressAt { x: 100.0, y: row_y(s, 2), ctrl: false, shift: false })
+    send(mut s, .PressDrop { x: 100.0, y: row_y(s, 0) })
+    assert s.todo == [Todo.Move { paths: ["/d/b.txt"], dir: "/d/sub", undo: false }]
+}
+
+test "in a low window the search stays in it, clear of the window's buttons" {
+    let s = State { win_w: 480.0, win_h: 320.0 }
+    s.tree.root = "/d"
+    let q = start_quick("/d", Rules {})
+    for i in 0..40u64 { q.files.push("/d/a$i.txt") }
+    q.query = "a"
+    q.pick()
+    let b = search_box(s, q)
+    assert b.1 >= bar_h(s) && b.1 + b.3 <= s.win_h
+}
+
+test "two pinned folders with one name have room to say where they are" {
+    let s = listed()
+    s.pins = ["/a/Docs", "/b/other"]
+    let low = pin_h(s)
+    s.pins.push("/c/docs")
+    assert pin_h(s) > low && has_twin(s, 0) && !has_twin(s, 1)
+}
+
+test "the last cards can be scrolled into view, also with no file open" {
+    let s = State { win_w: 1100.0, win_h: 760.0, sidebar: false }
+    s.folder = .Some(Folder { dir: "/d" })
+    for i in 0..60u64 { if std.mem.take(mut s.folder) is .Some(f) { f.cards.push(Card { path: "/d/$i.txt", name: "$i.txt", is_dir: false }); s.folder = .Some(move f) } }
+    send(mut s, .CardScroll { dy: 1000000.0 })
+    assert match s.folder { .Some(f) => f.scroll == folder_h(s, f) - viewer_h(s), .None => false }
+    send(mut s, .CardEdge { end: true })
+    assert match s.folder { .Some(f) => f.on == 59, .None => false }
+    send(mut s, .CardEdge { end: false })
+    assert match s.folder { .Some(f) => f.scroll == 0.0, .None => false }
+}
+
+test "a tooltip goes when what it's about does" {
+    let s = listed()
+    for m in [Msg.SideScroll { dy: 5.0 }, .CardScroll { dy: 5.0 }, .Browse] {
+        s.tip = .Some(Tip { text: "x", x: 0.0, y: 0.0, w: 1.0, h: 1.0, shown: true })
+        send(mut s, m.clone())
+        assert s.tip.is_none()
+    }
+}
+
+test "a second click on the search panel leaves the search open, and Ctrl+O shuts it" {
+    let s = listed()
+    send(mut s, .QuickOpen)
+    send(mut s, .QuickOpen)
+    assert s.quick.is_some()
+    send(mut s, .PanelOpen)
+    assert s.quick.is_none()
 }

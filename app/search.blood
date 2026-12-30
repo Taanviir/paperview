@@ -45,13 +45,19 @@ priv fn says(s: State, q: Quick, rows: Vec<Listed>) -> str {
     if q.looking() { "Searching" } else { "No file or folder with that name" }
 }
 
+/// Clear of the window's own buttons, however low the window is.
+pub fn search_top(s: State) -> f32 { snap(s, std.f32.max(std.f32.min(s.win_h * 0.12, s.win_h - 520.0), bar_h(s) + 6.0)) }
+
+/// How many rows it shows at once: `most`, or as many as fit.
+pub fn search_fits(s: State, most: u64) -> u64 { std.num.clamp(((s.win_h - search_top(s) - SEARCH_HEAD - SEARCH_FOOT - 2.0 * SEARCH_PAD - 8.0) / SEARCH_ROW).to_u64(), 1, most) }
+
 /// Left, top, width and height.
 pub fn search_box(s: State, q: Quick) -> (f32, f32, f32, f32) {
     let w = std.f32.min(SEARCH_WIDE, s.win_w - 24.0)
     let rows = found_rows(s, q)
-    let n = (match q.inside { .Some(d) => std.num.min(d.hits.len(), SEARCH_HITS), .None => std.num.min(rows.len(), SEARCH_HITS + 3) }) + (if says(s, q, rows) != "" { 1 } else { 0 })
+    let n = (match q.inside { .Some(d) => std.num.min(d.hits.len(), search_fits(s, SEARCH_HITS)), .None => std.num.min(rows.len(), search_fits(s, SEARCH_HITS + 3)) }) + (if says(s, q, rows) != "" { 1 } else { 0 })
     let foot = if (q.without == "" && !q.beside || q.pdfs) && q.inside.is_none() { SEARCH_FOOT } else { 0.0f32 }
-    (snap(s, (s.win_w - w) / 2.0), snap(s, std.f32.min(s.win_h * 0.12, std.f32.max(s.win_h - 520.0, 6.0))), snap(s, w), SEARCH_HEAD + (if n > 0 { 2.0 * SEARCH_PAD } else { 0.0 }) + n.to_f32() * SEARCH_ROW + foot)
+    (snap(s, (s.win_w - w) / 2.0), search_top(s), snap(s, w), SEARCH_HEAD + (if n > 0 { 2.0 * SEARCH_PAD } else { 0.0 }) + n.to_f32() * SEARCH_ROW + foot)
 }
 
 pub fn quick_field() -> ui.Id { ui.key("win").child("search").child("box").child("q") }
@@ -70,18 +76,21 @@ pub fn search_view(s: State, q: Quick, mut v: ui.View<Msg>, l: Look) {
             v.col("list", ui.Box { h: .Hug, pad: ui.Insets.xy(SEARCH_PAD, if rows.is_empty() && say == "" && q.inside.is_none() { 0.0 } else { SEARCH_PAD }) }) { mut v =>
                 if say != "" { v.row("say", ui.Box { h: .Fixed { pt: SEARCH_ROW }, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => v.text("t", say, text_of_size(mut v, 13.0, l.muted)) } }
                 if q.inside is .Some(d) {
-                    let from = first_row(d.on, SEARCH_HITS)
-                    for i in from..std.num.min(from + SEARCH_HITS, d.hits.len()) { hit_row(d, i, mut v, l) }
+                    let most = search_fits(s, SEARCH_HITS)
+                    let from = first_row(d.on, most)
+                    for i in from..std.num.min(from + most, d.hits.len()) { hit_row(d, i, s.dark, mut v, l) }
                 } else {
-                    let from = first_row(q.on, SEARCH_HITS + 3)
-                    for i in from..std.num.min(from + SEARCH_HITS + 3, rows.len()) { found_row(s, q, rows[i], i, mut v, l) }
+                    let most = search_fits(s, SEARCH_HITS + 3)
+                    let from = first_row(q.on, most)
+                    for i in from..std.num.min(from + most, rows.len()) { found_row(s, q, rows[i], i, mut v, l) }
                 }
             }
             if (q.without == "" && !q.beside || q.pdfs) && q.inside.is_none() { search_foot(q, mut v, l) }
         }
         v.on_input { move e => if e.kind is .Down { .. } { .Take } else { .Pass } }
     }
-    v.on_input { move e => match e.kind { .Down { .. } => .Send(.QuickShut), .Wheel { dy, .. } => .Send(if q.inside.is_some() { Msg.DeepMove { down: dy > 0.0 } } else { .QuickMove { down: dy > 0.0 } }), _ => .Pass } }
+    // The second half of a double-click on the panel would shut it again.
+    v.on_input { move e => match e.kind { .Down { .. } => if e.rect.y + e.y < bar_h(s) && e.rect.x + e.x >= name_box(s).0 && e.rect.x + e.x < name_box(s).0 + name_box(s).1 { .Take } else { .Send(.QuickShut) }, .Wheel { dy, .. } => .Send(if q.inside.is_some() { Msg.DeepMove { down: dy > 0.0 } } else { .QuickMove { down: dy > 0.0 } }), _ => .Pass } }
 }
 
 /// The ways out of this folder, which aren't among what's found.
@@ -131,12 +140,21 @@ priv fn found_row(s: State, q: Quick, r: Listed, i: u64, mut v: ui.View<Msg>, l:
     }
 }
 
-priv fn hit_row(d: Deep, i: u64, mut v: ui.View<Msg>, l: Look) {
+priv fn hit_row(d: Deep, i: u64, dark: bool, mut v: ui.View<Msg>, l: Look) {
     let h = d.hits[i]
     let on = i == d.on
     act(mut v, "hit", .Some(i), h.line, .One { on: on }, false, ui.Box { h: .Fixed { pt: SEARCH_ROW }, gap: 9.0, align: .Center }, pick_style(on, l), .DeepPick { index: i }) { mut v =>
         file_icon(mut v, "i", file_art(h.path), l)
         v.row("who", ui.Box { w: .Fixed { pt: 150.0 }, style: v.style(ui.Style { clip_children: true }) }) { mut v => v.text("n", shorten(base_name(h.path), 20), text_of_size(mut v, 13.0, l.text)) }
-        v.text("l", cut(h.line, 58), text_of_size(mut v, 12.5, l.muted))
+        let line = cut(h.line, 58)
+        let ink = text_of_size(mut v, 12.5, l.muted)
+        let hits = wanted(d.query).all(line, 0, 1)
+        if hits.is_empty() || (layout.reads_from_right(line) ?? false) { v.text("l", line, ink); return }
+        let (a, b) = hits[0]
+        v.row("l", ui.Box { w: .Hug }) { mut v =>
+            v.text("a", line[0..a], ink)
+            v.row("m", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(if dark { 0x7a6420 } else { 0xfde68a }, 1.0)), radius: 2.0 }) }) { mut v => v.text("t", line[a..b], text_of_size(mut v, 12.5, l.text)) }
+            v.text("z", line[b..line.len()], ink)
+        }
     }
 }

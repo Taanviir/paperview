@@ -165,8 +165,13 @@ fn word_tip(key: str) -> str {
 /// Under its button, or over one that's low in the window, and never past the window's sides.
 /// What's too long for one line goes on in the next.
 pub fn tip_box(s: State, t: Tip) -> (f32, f32, f32, f32) {
-    let all = said_wide(t.text, 12.0).ceil() + 1.0
-    let lines = if all <= TIP_WIDE { 1.0 } else { (all * 1.06 / TIP_WIDE).ceil() }
+    let all: f32 = 0.0
+    let lines: f32 = 0.0
+    for line in t.text.split("\n") {
+        let wide = said_wide(line, 12.0).ceil() + 1.0
+        all = std.f32.max(all, wide)
+        lines += if wide <= TIP_WIDE { 1.0 } else { (wide * 1.06 / TIP_WIDE).ceil() }
+    }
     let w = std.f32.min(all, TIP_WIDE) + 2.0 * TIP_PAD
     let h = 9.0 + 16.0 * lines
     let x = std.f32.max(std.f32.min(t.x + t.w / 2.0 - w / 2.0, s.win_w - w - 8.0), 8.0)
@@ -192,6 +197,15 @@ fn text_of_size(mut v: ui.View<Msg>, size: f32, ink: ui.Color) -> ui.StyleId { v
 /// For what's read first: a name, a title, the main button.
 fn strong_of(mut v: ui.View<Msg>, size: f32, ink: ui.Color) -> ui.StyleId { v.style(ui.Style { font: ui.Font.sized(size, STRONG), color: .Some(ink) }) }
 
+/// The same for a row or a card, whose name may be cut short: where it is shows after a moment.
+priv fn tip_or_press(s: State, path: str, l: Look, e: ui.InputEvent) -> ui.Reply<Msg> {
+    if s.press.is_none() {
+        if e.kind is .Move { return if l.tip_x == e.rect.x && l.tip_y == e.rect.y { .Pass } else { .Send(.NameTip { text: from_left(shown_path(path).0), x: e.rect.x, y: e.rect.y, w: e.rect.w, h: e.rect.h }) } }
+        if e.kind is .Leave { return .Send(.TipOff) }
+    }
+    pressed(s, e)
+}
+
 /// Tells the list or the cards where the mouse is, in the window.
 priv fn pressed(s: State, e: ui.InputEvent) -> ui.Reply<Msg> {
     let x = e.rect.x + e.x
@@ -199,24 +213,28 @@ priv fn pressed(s: State, e: ui.InputEvent) -> ui.Reply<Msg> {
     match e.kind {
         .Down { button: .Left, clicks } => .Send(.PressAt { x: x, y: y, ctrl: e.mods.cmd, shift: e.mods.shift, clicks: clicks })
         .Move => if s.press.is_some() { .Send(.PressMove { x: x, y: y }) } else { .Pass }
-        .Up { .. } => if s.press.is_some() { .Send(.PressUp) } else { .Pass }
+        .Up { .. } => if s.press.is_some() { .Send(.PressDrop { x: x, y: y }) } else { .Pass }
         // The wheel stops at what's under the mouse, so the row or card itself scrolls its list.
-        .Wheel { dy, .. } => .Send(if side_shown(s) && x < side_w(s) { Msg.SideScroll { dy: dy * WHEEL } } else { .CardScroll { dy: dy * WHEEL } })
+        .Wheel { dy, .. } => .Send(if side_shown(s) && x < side_w(s) { side_wheel(s, y, dy) } else { .CardScroll { dy: dy * WHEEL } })
         _ => .Pass
     }
 }
 
+/// The wheel over the sidebar scrolls the pinned folders or the files under them.
+priv fn side_wheel(s: State, y: f32, dy: f32) -> Msg { if y < pins_top(s) + pins_h(s) && pins_long(s) > pins_room(s) + 0.5 { .PinScroll { dy: dy * WHEEL } } else { .SideScroll { dy: dy * WHEEL } } }
+
 /// The folder something being dragged would go into.
-priv fn drop_on(s: State) -> str {
-    let .Some(p) = s.press else { return "" }
-    if !p.dragging || p.from is .Pin { .. } { return "" }
-    drop_dir(s, p.to_x, p.to_y) ?? ""
+fn drop_on(s: State) -> Under {
+    let .Some(p) = s.press else { return .Nothing }
+    if !p.dragging || p.from is .Pin { .. } { return .Nothing }
+    let at = under(s, p.to_x, p.to_y)
+    if match thing_at(s, at) { .Some(t) => t.1 && t.0 != p.path, .None => false } { at } else { .Nothing }
 }
 
-priv fn side_id() -> ui.Id { ui.key("win").child("root").child("body").child("side") }
+fn side_id() -> ui.Id { ui.key("win").child("root").child("body").child("side") }
 
-priv fn file_row(s: State, mut v: ui.View<Msg>, i: u64, r: Row, target: str, id: ui.Id, l: Look) {
-    let current = r.path == s.path && s.folder.is_none()
+priv fn file_row(s: State, mut v: ui.View<Msg>, i: u64, r: Row, target: Under, id: ui.Id, l: Look) {
+    let current = match s.folder { .Some(f) => r.path == f.dir, .None => r.path == s.path }
     let on = list_marked(s) && (if s.side_on == "" { current } else { s.side_on == r.path })
     let mark = changed_file(s, r.path)
     let tint = match mark { .Some(f) => if f.letter == "!" || f.kind == .Deleted { l.gone } else if f.kind == .New { l.fresh } else { l.edited }, .None => if r.is_dir && s.git.folders.contains(r.path) { l.edited } else { l.text } }
@@ -224,23 +242,27 @@ priv fn file_row(s: State, mut v: ui.View<Msg>, i: u64, r: Row, target: str, id:
     let ink = if mark.is_some() || r.is_dir && s.git.folders.contains(r.path) { tint } else if current { l.sel_fg } else if r.hidden { l.muted } else { l.text }
     let picked = s.side_picked.contains(r.path)
     let deep = r.depth.to_f32() + 1.0
+    let aimed = target == .Row { i: i }
     let st = ui.Style {
         radius: 6.0
-        bg: if current || picked { .Some(l.sel_bg) } else if target == r.path { .Some(l.active) } else { .None }
-        hover_bg: .Some(if current || picked { l.sel_bg } else { l.soft })
-        border: .Some(if on && !current { l.line } else { ui.Color.clear() })
-        border_w: 1.0
+        bg: if current || picked || aimed { .Some(l.sel_bg) } else { .None }
+        hover_bg: .Some(if current || picked || aimed { l.sel_bg } else { l.soft })
+        border: .Some(if aimed { l.accent } else if on && !current { l.line } else { ui.Color.clear() })
+        border_w: if aimed { 2.0 } else { 1.0 }
         opacity: if s.cut.contains(r.path) { 0.5 } else { 1.0 }
         clip_children: true
     }
-    act_on(mut v, "", .Some(i), r.name, .One { on: current }, false, ui.Box { h: .Fixed { pt: row_h(s) }, align: .Center }, st, .Click { row: i }, true, { move e => pressed(s, e) }) { mut v =>
+    act_on(mut v, "", .Some(i), r.name, .One { on: current }, false, ui.Box { h: .Fixed { pt: row_h(s) }, align: .Center }, st, .Click { row: i }, true, { move e => tip_or_press(s, r.path, l, e) }) { mut v =>
         // A line down from each folder it's in.
         v.stack("in", ui.Box { w: .Fixed { pt: 7.0 + 14.0 * deep }, h: .Fill }) { mut v =>
-            for k in 0..r.depth + 1 { v.row_at("line", k, ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: snap(s, 13.0 + 14.0 * k.to_f32()) } }) { mut v => v.rect("l", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.line) }) }) } }
+            for k in 0..r.depth + 1 { v.row_at("line", k, ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: snap(s, 14.0 + 14.0 * k.to_f32()) } }) { mut v => v.rect("l", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.line) }) }) } }
         }
         v.row("of", ui.Box { h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets { right: 8.0 } }) { mut v =>
             if r.is_dir { faint(mut v, "i", SMALL, if r.open { "chevron" } else { "right" }, l) } else { file_icon(mut v, "i", file_art(r.path), l) }
-            v.text("n", if (s.changed && current) || has_draft(s, r.path) { from_left("${r.name} •") } else { from_left(r.name) }, text_of_size(mut v, 13.0, ink))
+            let mine = s.changed && r.path == s.path || has_draft(s, r.path)
+            let room = side_w(s) - SIDE_PAD - SIDE_END - 7.0 - 14.0 * deep - SMALL - 14.0 - (if mark.is_some() || count > 0 { 26.0 } else { 0.0 }) - (if mine { 12.0 } else { 0.0 })
+            let name = from_left(if r.is_dir { r.name } else { keep_type(r.name, room) })
+            v.text("n", if mine { "$name •" } else { name }, text_of_size(mut v, 13.0, ink))
             if mark is .Some(f) {
                 v.space()
                 v.text("letter", f.letter, text_of_size(mut v, 12.0, tint))
@@ -250,17 +272,28 @@ priv fn file_row(s: State, mut v: ui.View<Msg>, i: u64, r: Row, target: str, id:
     }
 }
 
+/// A file's name cut so that its type still shows.
+pub fn keep_type(name: str, room: f32) -> str {
+    let e = ext_of(name)
+    if e == "" || said_wide(name, 13.0) <= room { return name.clone() }
+    let end = name.len() - e.len() - 1
+    let left = room - said_wide("….$e", 13.0)
+    let to = 0u64
+    while to < end && said_wide(name[0..name.next_grapheme(to)], 13.0) <= left { to = name.next_grapheme(to) }
+    "${name[0..to].clone().trim()}…${name[end..name.len()]}"
+}
+
 fn has_draft(s: State, path: str) -> bool { for d in s.drafts { if d.path == path { return true } }; false }
 
 /// A pinned folder, kept over the list.
 /// Ctrl and an arrow key move a pinned folder, as dragging does.
-priv fn pin_input(s: State, i: u64, e: ui.InputEvent) -> ui.Reply<Msg> {
+priv fn pin_input(s: State, i: u64, l: Look, e: ui.InputEvent) -> ui.Reply<Msg> {
     if e.kind is .Key { key, .. } && e.mods.cmd {
         let n = pins_across(s).0.to_i64()
         let by: i64 = match key { .Left => -1, .Right => 1, .Up => -n, .Down => n, _ => 0 }
         if by != 0 { return .Send(.PinMove { from: i, by: by }) }
     }
-    pressed(s, e)
+    tip_or_press(s, s.pins[i], l, e)
 }
 
 /// The first letter or number of a name, as a capital.
@@ -270,23 +303,21 @@ pub fn first_letter(name: str) -> str {
     out.upper()
 }
 
-priv fn pin_tile(s: State, mut v: ui.View<Msg>, i: u64, w: f32, target: str, l: Look) {
+priv fn pin_tile(s: State, mut v: ui.View<Msg>, i: u64, w: f32, target: Under, l: Look) {
     let dir = s.pins[i]
     let on = dir == s.tree.root
-    let st = ui.Style { radius: 9.0, bg: .Some(if target == dir { l.active } else if on { l.sel_bg } else { l.hover }), hover_bg: .Some(if on { l.sel_bg } else { l.active }), clip_children: true }
-    act_on(mut v, "pin", .Some(i), base_name(dir), .One { on: on }, true, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: PIN_H }, gap: 3.0, align: .Center, justify: .Center }, st, .BrowseTo { dir: dir.clone() }, true, { move e => pin_input(s, i, e) }) { mut v =>
+    let aimed = target == .Pin { i: i }
+    let st = ui.Style { radius: 9.0, border: .Some(if aimed { l.accent } else { ui.Color.clear() }), border_w: 2.0, bg: .Some(if aimed { l.sel_bg } else if on { l.sel_bg } else { l.hover }), hover_bg: .Some(if on { l.sel_bg } else { l.active }), opacity: if s.press is .Some(p) && p.dragging && p.from == (Under.Pin { i: i }) { 0.5 } else { 1.0 }, clip_children: true }
+    act_on(mut v, "pin", .Some(i), base_name(dir), .One { on: on }, true, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: pin_h(s) }, gap: 3.0, align: .Center, justify: .Center }, st, .BrowseTo { dir: dir.clone() }, true, { move e => pin_input(s, i, l, e) }) { mut v =>
         let name = if base_name(dir) == "" { dir.clone() } else { base_name(dir) }
         let sign = file_named("in ${name.lower()}")
         v.stack("i", ui.Box { w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 } }) { mut v =>
             icon(mut v, "f", 26.0, l.art, .Large, if sign + 1 < FILE_ARTS { sign } else { 0 })
             if sign + 1 == FILE_ARTS { v.row("l", ui.Box { h: .Fill, align: .End, justify: .Center, pad: ui.Insets { bottom: 5.0 } }) { mut v => v.text("n", first_letter(name), v.style(ui.Style { font: ui.Font.sized(10.0, STRONG), color: .Some(ui.Color.from_rgb(0x6b430b, 1.0)) })) } }
         }
-        let twins = 0u64
-        for p in s.pins { if base_name(p).lower() == base_name(dir).lower() { twins += 1 } }
-        let most = ((w - 8.0) / 6.4).to_u64()
-        // Two with the same name say where they are.
-        let shown = if twins > 1 && base_name(dir_name(dir)) != "" { "${shorten(name, 3)} ${shorten(base_name(dir_name(dir)), if most > 6 { most - 4 } else { 2 })}" } else { shorten(name, most) }
-        v.text("n", shown, text_of_size(mut v, 11.5, if on { l.sel_fg } else { l.text }))
+        let most = ((w - 8.0) / 6.7).to_u64()
+        v.text("n", shorten(name, most), text_of_size(mut v, 12.0, if on { l.sel_fg } else { l.text }))
+        if has_twin(s, i) { v.text("w", shorten(folder_name(dir_name(dir)), most), text_of_size(mut v, 11.0, l.muted)) }
     }
 }
 
@@ -340,30 +371,34 @@ fn thumb_across(mut v: ui.View<Msg>, room: f32, top: f32, wide: f32, at: f32, l:
 
 /// The pinned folders, then the opened folder and its files.
 /// The folder that's listed, over what's in it.
-priv fn root_row(s: State, mut v: ui.View<Msg>, target: str, l: Look) {
+priv fn root_row(s: State, mut v: ui.View<Msg>, target: Under, l: Look) {
     let root = s.tree.root
     let on = match s.folder { .Some(f) => f.dir == root, .None => false }
     let name = if base_name(root) == "" { root.clone() } else { base_name(root) }
     let only = s.git.only != ""
     let count = match repo_at(s, root) { .Some(g) => g.files.len(), .None => 0 }
-    let st = ui.Style { radius: 6.0, pad: ui.Insets.xy(7.0, 0.0), bg: if on { .Some(l.sel_bg) } else if target != "" && target == root { .Some(l.active) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.soft }), clip_children: true }
-    act_on(mut v, "b", .None, name, .One { on: on }, false, ui.Box { h: .Fixed { pt: row_h(s) }, gap: 6.0, align: .Center }, st, .RootFold, true, { move e => pressed(s, e) }) { mut v =>
+    let st = ui.Style { radius: 6.0, pad: ui.Insets.xy(8.0, 0.0), border: .Some(if target == .Name { l.accent } else { ui.Color.clear() }), border_w: 2.0, bg: if on || target == .Name { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.soft }), clip_children: true }
+    act_on(mut v, "b", .None, name, .One { on: on }, false, ui.Box { h: .Fixed { pt: row_h(s) }, gap: 6.0, align: .Center }, st, .RootFold, true, { move e => tip_or_press(s, root, l, e) }) { mut v =>
         faint(mut v, "a", SMALL, if only { "back" } else if s.root_shut { "right" } else { "chevron" }, l)
-        if !only { file_icon(mut v, "i", folder_art(false), l) }
+        if !only { v.row("of", ui.Box { w: .Fixed { pt: 17.0 }, h: .Hug, justify: .Center }) { mut v => file_icon(mut v, "i", folder_art(false), l) } }
         v.text("n", if only { "All files" } else { shorten(name, ((side_w(s) - 90.0) / 7.4).to_u64()) }, strong_of(mut v, 13.0, if on { l.sel_fg } else { l.text }))
         if count > 0 && !only { v.space(); v.text("count", "$count", text_of_size(mut v, 12.0, l.edited)) }
     }
 }
 
 priv fn sidebar(s: State, mut v: ui.View<Msg>, l: Look) {
-    let st = v.style(ui.Style { bg: .Some(l.panel), pad: ui.Insets { left: SIDE_PAD, top: 0.0, right: SIDE_PAD, bottom: 6.0 }, clip_children: true })
+    let st = v.style(ui.Style { bg: .Some(l.panel), pad: ui.Insets { left: SIDE_PAD, top: 0.0, right: SIDE_END, bottom: 6.0 }, clip_children: true })
     let target = drop_on(s)
     v.col("side", ui.Box { style: st, w: .Fixed { pt: side_w(s) }, h: .Fill }) { mut v =>
         if s.pins.len() > 0 {
             let (n, w) = pins_across(s)
             v.col("pins", ui.Box { h: .Fixed { pt: pins_h(s) }, gap: PIN_GAP }) { mut v =>
-                v.row("t", ui.Box { h: .Fixed { pt: PINS_NAME - PIN_GAP }, align: .End, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => v.text("n", "Pinned", text_of_size(mut v, 12.0, l.muted)) }
-                for r in 0..(s.pins.len() + n - 1) / n { v.row_ix(r, ui.Box { h: .Fixed { pt: PIN_H }, gap: PIN_GAP }) { mut v => for i in r * n..std.num.min((r + 1) * n, s.pins.len()) { pin_tile(s, mut v, i, w, target, l) } } }
+                v.row("t", ui.Box { h: .Fixed { pt: PINS_NAME - PIN_GAP }, align: .End, pad: ui.Insets { left: 8.0 } }) { mut v => v.text("n", "Pinned", text_of_size(mut v, 12.0, l.muted)) }
+                let rows = (s.pins.len() + n - 1) / n
+                let at = ui.ListAt { first: 0, end: rows, anchor: 0, top: snap(s, 0.0 - s.pins_scroll), sticky: .None, count: rows }
+                v.list("all", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }, at) { mut v =>
+                    for r in 0..rows { v.row_ix(r, ui.Box { h: .Fixed { pt: pin_h(s) + PIN_GAP }, gap: PIN_GAP, pad: ui.Insets { left: PIN_PAD - SIDE_PAD } }) { mut v => for i in r * n..std.num.min((r + 1) * n, s.pins.len()) { pin_tile(s, mut v, i, w, target, l) } } }
+                }
             }
         }
         if s.tree.root == "" { return }
@@ -388,7 +423,7 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>, l: Look) {
                 }
             }
         }
-        v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.SideScroll { dy: dy * WHEEL }) } else { .Pass } }
+        v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(side_wheel(s, e.rect.y + e.y, dy)) } else { .Pass } }
     }
 }
 
@@ -558,9 +593,18 @@ priv fn info_panel(s: State, mut v: ui.View<Msg>, l: Look) {
 priv fn info_title(mut v: ui.View<Msg>, key: str, text: str, l: Look) { v.row(key, ui.Box { h: .Fixed { pt: 36.0 }, align: .End, pad: ui.Insets { bottom: 5.0 } }) { mut v => v.text("t", text, strong_of(mut v, 13.0, l.text)) } }
 
 /// The list over the page, in a narrow window.
+/// The line under the pinned folders and the scrollbars, which reach past the list's own margin.
+priv fn side_marks(s: State, top: f32, mut v: ui.View<Msg>, l: Look) {
+    if s.pins.len() > 0 {
+        if s.tree.root != "" { side_line(s, mut v, "over", list_top(s) - name_h(s) - top - 1.0, l) }
+        v.stack("pinbar", ui.Box { w: .Hug, h: .Hug }) { mut v => thumb(mut v, .Pins, side_w(s) - 1.0, pins_top(s) + PINS_NAME - top, pins_room(s), pins_long(s), s.pins_scroll, l) }
+    }
+    thumb(mut v, .Side, side_w(s) - 1.0, list_top(s) - top, list_h(s), side_long(s), s.side_scroll, l)
+}
+
 priv fn side_drawer(s: State, mut v: ui.View<Msg>, l: Look) {
     v.stack("drawer", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: bar_h(s) } }) { mut v =>
-        v.row("in", ui.Box { w: .Fixed { pt: side_w(s) }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.panel), shadow_blur: 24.0, shadow_dy: 4.0, shadow_alpha: 0.22 }) }) { mut v => sidebar(s, mut v, l) }
+        v.stack("in", ui.Box { w: .Fixed { pt: side_w(s) }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.panel), shadow_blur: 24.0, shadow_dy: 4.0, shadow_alpha: 0.22 }) }) { mut v => sidebar(s, mut v, l); side_marks(s, bar_h(s), mut v, l) }
     }
     v.on_input { move e => if e.kind is .Down { .. } { .Send(.Sidebar) } else { .Pass } }
 }
@@ -779,12 +823,11 @@ priv fn folder_view(s: State, f: Folder, mut v: ui.View<Msg>, l: Look) {
                 }
             }
         }
-        thumb(mut v, .Cards, viewer_w(s), 0.0, viewer_h(s), folder_h(s, f), f.scroll, l)
+        thumb(mut v, .Cards, cards_w(s), 0.0, cards_h(s), folder_h(s, f), f.scroll, l)
     }
     v.on_input { move e =>
         match e.kind {
             .Wheel { dy, .. } => .Send(.CardScroll { dy: dy * WHEEL })
-            .Text { text } => if e.mods.cmd || text.trim() == "" { .Pass } else { .Send(.QuickWith { text: text.clone() }) }
             _ => pressed(s, e)
         }
     }
@@ -794,11 +837,11 @@ priv fn card(s: State, f: Folder, i: u64, mut v: ui.View<Msg>, l: Look) {
     let c = f.cards[i]
     let on = i == f.on && !list_marked(s)
     let picked = f.picked.contains(c.path)
-    let target = c.is_dir && drop_on(s) == c.path
-    let now = on || picked || c.path == s.path
+    let target = drop_on(s) == .Card { i: i }
+    let now = target || on || picked || c.path == s.path
     let edge: f32 = if now { 2.0 } else { 1.0 }
     let st = ui.Style {
-        bg: .Some(if target { l.active } else if picked { l.sel_bg } else { l.pop })
+        bg: .Some(if target || picked { l.sel_bg } else { l.pop })
         border: .Some(if now { l.accent } else { l.line })
         hover_border: .Some(l.accent)
         border_w: edge
@@ -807,11 +850,11 @@ priv fn card(s: State, f: Folder, i: u64, mut v: ui.View<Msg>, l: Look) {
         opacity: if s.cut.contains(c.path) { 0.45 } else if c.hidden { 0.6 } else { 1.0 }
         clip_children: true
     }
-    act_on(mut v, "", .Some(i), c.name, .One { on: picked || on }, true, ui.Box { w: .Fixed { pt: CARD_W }, h: .Fixed { pt: if c.is_dir { DIR_H } else { CARD_H } } }, st, .CardPick { index: i }, true, { move e => pressed(s, e) }) { mut v =>
+    act_on(mut v, "", .Some(i), c.name, .One { on: picked || on }, true, ui.Box { w: .Fixed { pt: CARD_W }, h: .Fixed { pt: if c.is_dir { DIR_H } else { CARD_H } } }, st, .CardPick { index: i }, true, { move e => tip_or_press(s, c.path, l, e) }) { mut v =>
         if c.is_dir {
             v.row("dir", ui.Box { h: .Fill, align: .Center, gap: 9.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
                 icon(mut v, "g", 22.0, l.art, .Large, 0)
-                v.text("n", shorten(c.name, 20), text_of_size(mut v, 13.0, if picked { l.sel_fg } else { l.text }))
+                v.text("n", within(c.name, 13.0, CARD_W - 57.0), text_of_size(mut v, 13.0, if picked { l.sel_fg } else { l.text }))
             }
             return
         }
@@ -829,7 +872,7 @@ priv fn card(s: State, f: Folder, i: u64, mut v: ui.View<Msg>, l: Look) {
             }
         }
         v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.rule) }) })
-        v.row("name", ui.Box { h: .Fixed { pt: CARD_H - THUMB_H - 3.0 }, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => v.text("n", shorten(c.name, 24), text_of_size(mut v, 13.0, if picked { l.sel_fg } else { l.text })) }
+        v.row("name", ui.Box { h: .Fixed { pt: CARD_H - THUMB_H - 3.0 }, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => v.text("n", within(c.name, 13.0, CARD_W - 24.0), text_of_size(mut v, 13.0, if picked { l.sel_fg } else { l.text })) }
     }
 }
 
@@ -1578,7 +1621,18 @@ fn side_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Space, ui.Mods {}, .SideToggle)
     v.key(.Up, ui.Mods { shift: true }, .SideRun { by: -1 })
     v.key(.Down, ui.Mods { shift: true }, .SideRun { by: 1 })
-    for i in 0..26u32 { v.key(.Char { ch: 97u32 + i }, ui.Mods {}, .SideLetter { text: std.text.from_scalar(97u32 + i) }) }
+    v.key(.PageDown, ui.Mods {}, .SideMove { by: 10 })
+    v.key(.PageUp, ui.Mods {}, .SideMove { by: -10 })
+    typed_keys(mut v, { text => .SideLetter { text: text.clone() } })
+}
+
+/// The letters and numbers of the scripts that are typed a key at a time.
+priv const LETTERS: [(u32, u32); 7] = [('0', '9'), ('a', 'z'), (0xe0, 0xfe), (0x3b1, 0x3c9), (0x430, 0x44f), (0x5d0, 0x5ea), (0x621, 0x64a)]
+
+/// What's typed while nothing's there to type in.
+priv fn typed_keys(mut v: ui.View<Msg>, send: |str| -> Msg) {
+    for (a, b) in LETTERS { for ch in a..b + 1 { v.key(.Char { ch: ch }, ui.Mods {}, send(std.text.from_scalar(ch))) } }
+    for ch in 65u32..91u32 { v.key(.Char { ch: ch }, ui.Mods { shift: true }, send(std.text.from_scalar(ch))) }
 }
 
 /// Something of Paperview's is open that's typed in, or used with the keys.
@@ -1611,6 +1665,19 @@ priv fn menu_line(m: Menu, i: u64, mut v: ui.View<Msg>, l: Look) {
 }
 
 priv fn ask_view(a: AskBox, s: State, mut v: ui.View<Msg>, l: Look) {
+    let words = ui.Style { bg: .Some(l.hover), radius: 7.0, color: .Some(if a.text == "" { l.muted } else { l.text }), caret_ink: .Some(l.text), pad: ui.Insets.xy(10.0, 6.0) }
+    if a.row && a.kind is .Rename { path } && row_of(s.tree, path) is .Some(i) && side_shown(s) {
+        // Right in the list. A click anywhere else keeps the name.
+        let left = snap(s, SIDE_PAD + 7.0 + 14.0 * (s.tree.rows[i].depth.to_f32() + 1.0) + SMALL)
+        v.col("ask", ui.Box { h: .Fill, pad: ui.Insets { left: left, top: snap(s, list_top(s) + i.to_f32() * row_h(s) - s.side_scroll + 2.0) } }) { mut v =>
+            v.col("box", ui.Box { w: .Fixed { pt: std.f32.max(side_w(s) - SIDE_END - left - 2.0, 80.0) }, h: .Hug }) { mut v =>
+                type_box(s, .Ask, "q", "New name", a.text, .Fill, 24.0, v.style(ui.Style { bg: .Some(l.pop), radius: 4.0, border: .Some(l.accent), border_w: 2.0, pad: ui.Insets.xy(5.0, 2.0), ..words }), mut v)
+                v.on_input { move e => if e.kind is .Down { .. } { .Take } else { .Pass } }
+            }
+        }
+        v.on_input { move e => match e.kind { .Down { .. } => .Send(.AskDone), .Wheel { .. } => .Take, _ => .Pass } }
+        return
+    }
     dialog(s, "ask", 440.0, 0.0, ui.Insets.xy(20.0, 18.0), .Escape, mut v, l) { mut v =>
         let (title, hint, yes) = match a.kind {
             .Rename { path } => ("Rename ${shorten(base_name(path), 34)}", "New name", "Rename")
@@ -1620,6 +1687,7 @@ priv fn ask_view(a: AskBox, s: State, mut v: ui.View<Msg>, l: Look) {
         v.text("t", title, v.style(ui.Style { font: ui.Font.sized(16.0, HEAVY), color: .Some(l.text) }))
         v.spacer("over", .Fill, .Fixed { pt: 12.0 })
         type_box(s, .Ask, "q", hint, a.text, .Fill, 31.0, field_style(mut v, l, a.text), mut v)
+        if a.wrong != "" { v.row("wrong", ui.Box { h: .Hug, pad: ui.Insets { top: 8.0 } }) { mut v => v.text_box("t", a.wrong, .Fill, .Hug, text_of_size(mut v, 13.0, l.gone)) } }
         v.row("buttons", ui.Box { gap: 6.0, pad: ui.Insets { top: 16.0 } }) { mut v =>
             v.space()
             word(mut v, "no", "Cancel", l, .Escape)
@@ -1631,7 +1699,8 @@ priv fn ask_view(a: AskBox, s: State, mut v: ui.View<Msg>, l: Look) {
 /// Going anywhere by name or by path.
 priv fn panel_view(s: State, p: Panel, mut v: ui.View<Msg>, l: Look) {
     let w = std.f32.min(SEARCH_WIDE, s.win_w - 24.0)
-    let top = snap(s, std.f32.min(s.win_h * 0.12, std.f32.max(s.win_h - 520.0, 6.0)))
+    let top = search_top(s)
+    let most = search_fits(s, PANEL_ROWS)
     v.col("panel", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { top: top }, style: v.style(ui.Style { bg: .Some(veil()) }) }) { mut v =>
         let st = v.style(ui.Style { bg: .Some(if s.dark { l.panel } else { l.pop }), radius: 14.0, shadow_blur: 40.0, shadow_dy: 8.0, shadow_alpha: 0.25, clip_children: true })
         v.col("box", ui.Box { w: .Fixed { pt: w }, h: .Hug, style: st }) { mut v =>
@@ -1640,8 +1709,8 @@ priv fn panel_view(s: State, p: Panel, mut v: ui.View<Msg>, l: Look) {
             type_box(s, .Panel, "q", hint, p.text, .Fill, SEARCH_HEAD - 1.0, plain, mut v)
             v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) })
             v.col("list", ui.Box { h: .Hug, pad: ui.Insets.xy(SEARCH_PAD, SEARCH_PAD) }) { mut v =>
-                let from = if p.on >= PANEL_ROWS { p.on + 1 - PANEL_ROWS } else { 0u64 }
-                for i in from..std.num.min(from + PANEL_ROWS, p.rows.len()) {
+                let from = if p.on >= most { p.on + 1 - most } else { 0u64 }
+                for i in from..std.num.min(from + most, p.rows.len()) {
                     let r = p.rows[i]
                     let on = i == p.on
                     act(mut v, "", .Some(i), r.name, .One { on: on }, false, ui.Box { h: .Fixed { pt: SEARCH_ROW }, gap: 8.0, align: .Center }, pick_style(on, l), .PanelPick { index: i }) { mut v =>
@@ -1668,29 +1737,37 @@ priv fn panel_view(s: State, p: Panel, mut v: ui.View<Msg>, l: Look) {
 
 /// The first start: which folders to keep at hand, what opens with Paperview, and the look.
 priv fn setup_view(s: State, x: Setup, mut v: ui.View<Msg>, l: Look) {
-    v.col("setup", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 18.0, style: v.style(ui.Style { bg: .Some(l.bg), overlay: true }) }) { mut v =>
+    v.stack("setup", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(l.panel), overlay: true }) }) { mut v =>
         top_keys(s, mut v)
-        let (title, say) = if x.step == 0 { ("Welcome to Paperview", "Pick the folders you use most") } else { ("Open your files with Paperview", "In Windows Settings, click a type such as .pdf and pick Paperview") }
-        if x.step == 1 { v.row("kinds", ui.Box { w: .Hug, gap: 10.0 }) { mut v => for i in 2..8u64 { icon(mut v, "k$i", 44.0, l.art, .Large, i) } } }
-        v.text("t", title, strong_of(mut v, 26.0, l.text))
-        if say != "" { v.text("s", say, text_of_size(mut v, 14.0, l.muted)) }
-        v.row("choices", ui.Box { w: .Hug, gap: 12.0 }) { mut v =>
-            if x.step == 0 {
-                for i in 0..3u64 { choice(mut v, i, ["Downloads", "Documents", "Desktop"][i], "folder", x.picked[i], l, .SetupPick { index: i }) }
-            } else { word(mut v, "open", "Open Windows Settings", l, .DefaultApps) }
+        v.col("mid", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 22.0 }) { mut v =>
+            v.col("step", ui.Box { h: .Fixed { pt: 310.0 }, align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
+                let title = if s.linux { strong_of(mut v, 30.0, l.text) } else { v.style(ui.Style { font: ui.Font.sized(30.0, TITLE), color: .Some(l.text) }) }
+                if x.step == 0 {
+                    if s.app_art.is_none() { v.row("i", ui.Box { h: .Fixed { pt: 60.0 } }) { mut v => } } else { v.image("i", ui.Size { w: 60.0, h: 60.0 }, s.app_art) }
+                    v.row("t", ui.Box { w: .Hug, pad: ui.Insets { top: 8.0 } }) { mut v => v.text("t", "Welcome to Paperview", title) }
+                    v.text("s", "Which folders do you use most? They'll be at the top of the sidebar.", text_of_size(mut v, 14.0, l.muted))
+                    v.row("choices", ui.Box { w: .Hug, gap: 12.0, pad: ui.Insets { top: 18.0 } }) { mut v => for i in 0..3u64 { choice(mut v, i, ["Downloads", "Documents", "Desktop"][i], x.picked[i], l, .SetupPick { index: i }) } }
+                } else {
+                    v.row("kinds", ui.Box { w: .Hug, gap: 10.0 }) { mut v => for i in 2..8u64 { icon(mut v, "k$i", 40.0, l.art, .Large, i) } }
+                    v.row("t", ui.Box { w: .Hug, pad: ui.Insets { top: 8.0 } }) { mut v => v.text("t", "Open your files with Paperview", title) }
+                    v.text("s", "Click a type such as .pdf, then pick Paperview.", text_of_size(mut v, 14.0, l.muted))
+                    v.row("open", ui.Box { w: .Hug, pad: ui.Insets { top: 12.0 } }) { mut v => word(mut v, "open", "Open Windows Settings", l, .DefaultApps) }
+                    if s.installed { check_box(mut v, "updates", "Update by itself", s.auto_update, l, .SwitchUpdates) }
+                }
+            }
+            act(mut v, "next", .None, if x.step < 1 && s.installed { "Continue" } else { "Start using Paperview" }, .Plain, false, ui.Box { w: .Fixed { pt: 190.0 }, h: .Fixed { pt: 39.0 }, align: .Center, justify: .Center }, ui.Style { radius: 6.0, bg: .Some(ui.Color.from_rgb(0x2b5fd9, 1.0)), hover_bg: .Some(ui.Color.from_rgb(0x224fbb, 1.0)), pressed_bg: .Some(ui.Color.from_rgb(0x224eb5, 1.0)) }, .SetupGo { forward: true }) { mut v =>
+                v.text("w", if x.step < 1 && s.installed { "Continue" } else { "Start using Paperview" }, text_of_size(mut v, 14.0, ui.Color.from_rgb(0xffffff, 1.0)))
+            }
+            if s.installed { v.row("dots", ui.Box { w: .Hug, gap: 7.0 }) { mut v => for i in 0..2u64 { v.row_ix(i, ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 }, style: v.style(ui.Style { bg: .Some(if i == x.step { l.accent } else { l.active }), radius: 3.5 }) }) { mut v => } } } }
         }
-        if s.installed && x.step == 1 { check_box(mut v, "updates", "Update by itself", s.auto_update, l, .SwitchUpdates) }
-        v.row("go", ui.Box { w: .Hug, gap: 10.0, pad: ui.Insets { left: 0.0, top: 14.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-            if x.step > 0 { word(mut v, "back", "Back", l, .SetupGo { forward: false }) }
-            primary(mut v, "next", if x.step < 1 && s.installed { "Continue" } else { "Start using Paperview" }, l, .SetupGo { forward: true })
-        }
+        if x.step > 0 { v.row("back", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 12.0, top: 12.0 } }) { mut v => tool(mut v, "back", "back", l, .SetupGo { forward: false }) } }
     }
     v.on_input { move e => match e.kind { .Down { .. } | .Wheel { .. } => .Take, _ => .Pass } }
 }
 
-priv fn choice(mut v: ui.View<Msg>, i: u64, text: str, art: str, on: bool, l: Look, move msg: Msg) {
-    act(mut v, "", .Some(i), text, .One { on: on }, true, ui.Box { w: .Fixed { pt: 150.0 }, h: .Fixed { pt: 104.0 }, gap: 10.0, align: .Center, justify: .Center }, ui.Style { bg: .Some(if on { l.sel_bg } else { l.panel }), hover_bg: .Some(if on { l.sel_bg } else { l.hover }), radius: 12.0, border: .Some(if on { l.accent } else { ui.Color.clear() }), border_w: 2.0 }, move msg) { mut v =>
-        if art == "folder" { icon(mut v, "i", 40.0, l.art, .Large, 0) } else { icon(mut v, "i", 26.0, l.art, .Tools, tool_at(art)) }
+priv fn choice(mut v: ui.View<Msg>, i: u64, text: str, on: bool, l: Look, move msg: Msg) {
+    act(mut v, "", .Some(i), text, .One { on: on }, true, ui.Box { w: .Fixed { pt: 138.0 }, h: .Fixed { pt: 103.0 }, gap: 8.0, align: .Center, justify: .Center }, ui.Style { bg: .Some(if on { l.sel_bg } else { l.hover }), hover_bg: .Some(if on { l.sel_bg } else { l.active }), radius: 12.0, border: .Some(if on { l.accent } else { ui.Color.clear() }), border_w: 2.0 }, move msg) { mut v =>
+        icon(mut v, "i", 44.0, l.art, .Large, 0)
         v.text("t", text, text_of_size(mut v, 13.0, if on { l.sel_fg } else { l.text }))
     }
 }
@@ -1714,16 +1791,12 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 v.rect("line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.line) }) })
                 v.rect("grip", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fill, style: v.style(ui.Style { hover_bg: .Some(l.line), pressed_bg: .Some(l.accent) }) })
                 v.decorative()
-                v.on_drag { e => if e.kind is .Move { .Some(.SideWide { to: e.x }) } else { .None } }
+                v.on_drag { e => match e.kind { .Start => .Some(.SideGrab), .Move => .Some(.SideWide { by: e.x - e.start_x }), _ => .None } }
                 v.on_input { move e => if e.kind is .Down { button: .Left, clicks: 2 } { .Send(.SideReset) } else { .Pass } }
             }
         }
-        if side_room(s) > 0.0 && s.tree.root != "" && !presenting(s) && !in_cinema(s) {
-            if s.pins.len() > 0 { side_line(s, mut v, "over", list_top(s) - name_h(s), l) }
-        }
-        if s.press is .Some(p) { if p.dragging { drag_view(s, p, mut v, l) } }
-        // In the list's margin, clear of its rows.
-        if side_room(s) > 0.0 && !presenting(s) && !in_cinema(s) { thumb(mut v, .Side, side_w(s) - 1.0, list_top(s), list_h(s), s.tree.rows.len().to_f32() * row_h(s), s.side_scroll, l) }
+        if s.press is .Some(p) { if p.dragging && !(p.from is .Pin { .. }) { drag_view(s, p, mut v, l) } }
+        if side_room(s) > 0.0 && !presenting(s) && !in_cinema(s) { side_marks(s, 0.0, mut v, l) }
         if info_shown(s) && info_room(s) == 0.0 && !in_cinema(s) { v.row("details", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: side_room(s) + pane_w(s) - info_w(s), top: bar_h(s) + tools_h(s) } }) { mut v => info_panel(s, mut v, l) } }
         if panel_shown(s) && info_room(s) == 0.0 { v.row("agentsover", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: side_room(s) + pane_w(s) - info_w(s), top: bar_h(s) + tools_h(s) } }) { mut v => agents_panel(s, mut v, l) } }
         dock_view(s, mut v, l)
@@ -1880,6 +1953,12 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Up, ui.Mods {}, .CardRow { down: false })
         v.key(.Down, ui.Mods {}, .CardRow { down: true })
         v.key(.Backspace, ui.Mods {}, .BrowseUp)
+        v.key(.Space, ui.Mods {}, .Enter)
+        v.key(.Home, ui.Mods {}, .CardEdge { end: false })
+        v.key(.End, ui.Mods {}, .CardEdge { end: true })
+        v.key(.PageDown, ui.Mods {}, .CardPage { down: true })
+        v.key(.PageUp, ui.Mods {}, .CardPage { down: false })
+        if !in_box(s) { typed_keys(mut v, { text => .QuickWith { text: text.clone() } }) }
     }
     v.key(.Char { ch: 'v' }, both, .Web { ask: .Code })
     v.key(.Char { ch: 's' }, ctrl, .Save)

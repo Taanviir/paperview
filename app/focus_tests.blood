@@ -9,7 +9,7 @@ priv fn taps(mut s: State, keys: Vec<ui.KeyIn>) -> str {
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     for key in keys {
         w.input_with(mut s, .Key { key: key }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
-        if s.todo == [Todo.TabOn { back: false }] { s.todo.clear(); if next_stop(w, false) is .Some(id) { w.input_with(mut s, .Focus { id: id }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c }) } }
+        if s.todo == [Todo.TabOn { back: false }] { s.todo.clear(); if next_stop(w, s, false) is .Some(.Files) { w.eph.focus = ui.Id.none(); let sink = ui.Cmds<Msg>.new(); on(mut s, .ListOn, mut sink) } else if next_stop(w, s, false) is .Some(.Button { id }) { off_list(mut s); w.input_with(mut s, .Focus { id: id }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c }) } }
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
         had.push("${w.a11y.speak(w.focused())}, ")
     }
@@ -128,4 +128,18 @@ test "a clicked button lets go of the keyboard, and a clicked page keeps it" {
         drop_clicked(mut w)
         assert w.focused().is_none() != keeps
     }
+}
+
+test "the files in the sidebar are one stop for Tab, and the arrows go through them" {
+    let s = one_open()
+    s.tree.root = "/d"
+    for n in ["a.txt", "b.pdf", "c.txt"] { s.tree.rows.push(Row { path: "/d/$n", name: n.clone(), depth: 0, is_dir: false }) }
+    let steps: u64 = 0
+    while !on_list(s) && steps < 12 { let _ = taps(mut s, [.Tab for _ in 0..steps + 1]); steps += 1 }
+    assert on_list(s) && s.side_on == "/d/b.pdf"
+    let _ = taps(mut s, [.Down])
+    assert s.side_on == "/d/c.txt"
+    let said = taps(mut s, [.Tab])
+    assert !on_list(s)
+    for n in ["a.txt", "b.pdf", "c.txt"] { assert !said.contains(n) }
 }

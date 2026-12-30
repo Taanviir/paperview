@@ -79,7 +79,8 @@ pub fn Quick.walk_on(mut q: Quick) -> bool needs { std.sys.Fs } {
         some += 1
         // A folder that can't be read is passed over.
         let got: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
-        let .Some(entries) = got else { continue }
+        let .Some(entries) = std.mem.take(mut got) else { continue }
+        entries.sort_by({ a, b => name_order(a.name, b.name) })
         for e in entries {
             if e.hidden || e.name.starts_with(".") || e.name.starts_with("~$") { continue }
             match e.kind {
@@ -101,7 +102,8 @@ priv fn skipped(name: str) -> bool {
 pub fn Quick.pick(mut q: Quick) {
     let want = q.query.lower()
     if want == "" && q.without != "" && !q.pdfs { q.nearest(); return }
-    if want == "" && q.lately > 0 {
+    // Any others would be there by chance.
+    if want == "" && (q.lately > 0 || q.without == "" && !q.pdfs && !q.beside) {
         q.shown.clear()
         for i in 0..std.num.min(q.lately, MAX_SHOWN) { q.shown.push(i) }
         return
