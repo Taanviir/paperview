@@ -108,6 +108,28 @@ test "the form is filled in on the page, and typing Tab goes to the next field" 
     }
 }
 
+test "a password in a form only shows as dots while it's typed, and is what was typed" {
+    provide { std.tasks.PoolTasks } {
+        let s = marking_up()
+        let plain = pdfsave.from_pages(page.Doc { pages: [page.Page { w: 600.0, h: 800.0 }] }, paint.Faces.new(), pdfsave.Extras {})
+        let made = pdfsave.add(plain.view_of(), "", pdf_items([one_field(100.0, "a")]).view_of(), paint.Faces.new(), 0)?
+        let f = pdfpage.File.open(move made, "")?
+        let form = pdfsave.form(mut f)
+        form.fields[0].secret = true
+        s.form = .Some(move form)
+        for typed in ["añb", "c"] {
+            let _ = press_pdf(mut s, 0, 60.0, 110.0, 1)
+            send(mut s, .Edit { act: .Go { go: .Bottom, select: false } })
+            send(mut s, .EditType { text: typed.clone() })
+            assert s.stamps[0].kind is .Text { text, .. } && text == dotted(text)
+            send(mut s, .Edit { act: .Enter })
+        }
+        assert field_value(s, 0) == ["añbc"]
+        let _ = press_pdf(mut s, 0, 60.0, 110.0, 1)
+        assert s.stamps[0].kind is .Text { text, .. } && text == "••••"
+    }
+}
+
 test "the caret goes to the nearest letter, and what's selected is marked a line at a time" {
     let carets: Vec<(u64, f64, f64, f64)> = [(0u64, 0.0, 0.0, 10.0), (1u64, 5.0, 0.0, 10.0), (2u64, 0.0, 10.0, 10.0), (3u64, 5.0, 10.0, 10.0)]
     assert caret_near(carets, 6.0, 12.0) == 3 && caret_near(carets, 6.0, -4.0) == 1

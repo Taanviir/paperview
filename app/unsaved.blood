@@ -27,10 +27,17 @@ priv fn work_dir() -> str needs { std.sys.Env } { join(home(), "changes") }
 priv fn work_at(path: str) -> str needs { std.sys.Env } { join(work_dir(), "${hash_of(std.bytes.of_str(path).view_of())[0..32]}.json") }
 priv fn picture_file(path: str, n: u64) -> str needs { std.sys.Env } { let to = work_at(path); "${to[0..to.len() - 5]}-$n.png" }
 
+/// What's filled in, without passwords: those don't go on the disk by themselves.
+priv fn open_fills(s: State) -> Vec<Filled> {
+    let out = s.pdf.fills.clone()
+    if s.form is .Some(f) { out.retain({ x => x.field >= f.fields.len() || !f.fields[x.field].secret }) }
+    out
+}
+
 /// Keeps a copy of what isn't saved, when it's not the same as the last.
 pub fn keep_work(mut s: State) needs { std.sys.Env, std.sys.Fs } {
     if !s.changed || s.edit.is_some() || s.path == "" || is_copy(s, s.path) || s.looking { return }
-    let w = KeptWork { path: s.path.clone(), seen: s.seen.clone(), turn: s.turn, fills: s.pdf.fills.clone() }
+    let w = KeptWork { path: s.path.clone(), seen: s.seen.clone(), turn: s.turn, fills: open_fills(s) }
     let filling: u64 = match s.filling { .Some(x) => x.id, .None => 0 }
     for t in s.stamps { if filling == 0 || t.id != filling { w.stamps.push(KeptStamp { kind: t.kind.clone(), page: t.page, x: t.x, y: t.y, w: t.w, h: t.h, picture: t.ink }) } }
     if s.arrange is .Some(p) { if pages_changed(p) { w.order = .Some(KeptOrder { files: [KeptFile { path: f.path.clone(), count: f.count } for f in p.files], order: p.now.order.clone(), turns: p.now.turns.clone() }) } }
