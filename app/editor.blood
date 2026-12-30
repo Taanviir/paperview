@@ -294,39 +294,7 @@ pub fn comment_of(ext: str) -> (str, str) {
 }
 
 /// Swaps every place `what` is for `with`, as one change. How many there were.
-pub fn Editor.replace_all(mut e: Editor, what: str, with: str) -> u64 {
-    e.one_caret()
-    if what == "" { return 0 }
-    let want = wanted(what)
-    let n: u64 = 0
-    let at = e.caret
-    // The lines from the first that changes to the last go in as one change, however many there are.
-    let rows: Vec<str> = []
-    let first: Option<u64> = .None
-    let last: u64 = 0
-    for i in 0..e.lines.len() {
-        let s = e.lines[i].clone()
-        let out = ""
-        let from: u64 = 0
-        for (k, to) in want.all(s, 0, std.u64.MAX) {
-            out.push(s[from..k])
-            out.push(with)
-            from = to
-            n += 1
-        }
-        out.push(s[from..s.len()])
-        if from > 0 { last = i; if first.is_none() { first = .Some(i) } }
-        if first.is_some() { rows.push(out) }
-    }
-    let .Some(top) = first else { return 0 }
-    rows.truncate(last + 1 - top)
-    e.anchor = Pos { line: top, at: 0 }
-    e.caret = Pos { line: last, at: e.lines[last].len() }
-    e.replace_one(std.text.join(rows, "\n"), false)
-    let line = std.num.min(at.line, e.lines.len() - 1)
-    e.put(Pos { line: line, at: e.lines[line].floor_char_boundary(std.num.min(at.at, e.lines[line].len())) }, false)
-    n
-}
+pub fn Editor.replace_all(mut e: Editor, what: str, with: str) -> u64 { e.swap_all(seeker(what, FindHow {}), with) }
 
 priv fn Editor.replace_one(mut e: Editor, text: str, typing: bool) {
     let (a, b) = e.span()
@@ -639,25 +607,4 @@ pub fn Editor.pick_word(mut e: Editor, p: Pos) {
 }
 
 /// Selects the next place `what` is, in any case, going round at the end. False if it's nowhere.
-pub fn Editor.find(mut e: Editor, what: str, forward: bool) -> bool {
-    if what == "" { return false }
-    let want = wanted(what)
-    let n = e.lines.len()
-    let (a, b) = e.span()
-    for step in 0..=n {
-        let i = if forward { (b.line + step) % n } else { (a.line + n + n - step) % n }
-        let hit: Option<(u64, u64)> = .None
-        if forward {
-            for x in want.all(e.lines[i], if step == 0 { b.at } else { 0 }, 1) { hit = .Some(x) }
-        } else {
-            for x in want.all(e.lines[i], 0, std.u64.MAX) { if step > 0 || x.0 < a.at { hit = .Some(x) } }
-        }
-        if hit is .Some(k) {
-            e.anchor = Pos { line: i, at: k.0 }
-            e.caret = Pos { line: i, at: k.1 }
-            e.aim = .None
-            return true
-        }
-    }
-    false
-}
+pub fn Editor.find(mut e: Editor, what: str, forward: bool) -> bool { e.seek(seeker(what, FindHow {}), forward) }

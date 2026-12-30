@@ -1,0 +1,206 @@
+/// More of the editor: several carets by the mouse, whole lines, matching brackets, and folding.
+namespace paperview
+
+/// Puts a caret at `p` too, or takes the one there away.
+pub fn Editor.add_caret(mut e: Editor, p: Pos) {
+    for k in 0..e.others.len() {
+        if e.others[k] == (p, p) { let _: Option<(Pos, Pos)> = try e.others.remove(k); e.looked += 1; return }
+    }
+    if e.caret == p && e.anchor == p {
+        if e.others.try_pop() is .Some(o) { e.anchor = o.0; e.caret = o.1; e.looked += 1 }
+        return
+    }
+    if e.others.len() >= MOST_CARETS { return }
+    e.others.push((e.anchor, e.caret))
+    e.put(p, false)
+    e.looked += 1
+}
+
+/// Typing in more places than this at once takes too long.
+priv const MOST_CARETS: u64 = 1000
+
+/// The selected lines, or the caret's: the first and the last.
+priv fn Editor.whole_lines(e: Editor) -> (u64, u64) {
+    let (a, b) = e.span()
+    (a.line, if b.at == 0 && b.line > a.line { b.line - 1 } else { b.line })
+}
+
+/// Takes the lines away, and leaves the caret where it was across.
+pub fn Editor.delete_lines(mut e: Editor) {
+    e.one_caret()
+    let (first, last) = e.whole_lines()
+    let at = e.caret.at
+    if last + 1 < e.lines.len() { e.put(Pos { line: first, at: 0 }, false); e.put(Pos { line: last + 1, at: 0 }, true) }
+    else { e.put(if first > 0 { Pos { line: first - 1, at: e.lines[first - 1].len() } } else { Pos {} }, false); e.put(Pos { line: last, at: e.lines[last].len() }, true) }
+    e.replace("", false)
+    let line = std.num.min(first, e.lines.len() - 1)
+    e.put(Pos { line, at: e.lines[line].floor_char_boundary(std.num.min(at, e.lines[line].len())) }, false)
+}
+
+/// Doubles the lines. The caret and what's selected go with the copy below, or stay on the one above.
+pub fn Editor.copy_lines(mut e: Editor, down: bool) {
+    e.one_caret()
+    let (first, last) = e.whole_lines()
+    let (anchor, caret) = (e.anchor, e.caret)
+    let text = "\n${std.text.join(e.lines.slice(first, last + 1), "\n")}"
+    e.put(Pos { line: last, at: e.lines[last].len() }, false)
+    e.replace(text, false)
+    let by = if down { last + 1 - first } else { 0 }
+    e.put(Pos { line: anchor.line + by, at: anchor.at }, false)
+    e.put(Pos { line: caret.line + by, at: caret.at }, true)
+}
+
+/// Goes to a line, counted from 1. One past the end is the last.
+pub fn Editor.go_line(mut e: Editor, n: u64) {
+    e.one_caret()
+    e.put(Pos { line: std.num.clamp(n, 1, e.lines.len()) - 1, at: 0 }, false)
+}
+
+/// How far to look for the other bracket.
+priv const BRACKETS_WITHIN: u64 = 10000
+
+/// The bracket at the caret, and the one it goes with if there is one.
+pub fn Editor.brackets(e: Editor) -> Option<(Pos, Option<Pos>)> {
+    if e.caret != e.anchor || e.others.len() > 0 { return .None }
+    let s = e.lines[e.caret.line]
+    let c = e.caret
+    let at = if c.at > 0 && is_bracket(s.byte(c.at - 1)) { Pos { at: c.at - 1, ..c } } else if c.at < s.len() && is_bracket(s.byte(c.at)) { c } else { return .None }
+    let own = s.byte(at.at)
+    let forward = own == '(' || own == '[' || own == '{'
+    let other: u8 = match own { '(' => ')', ')' => '(', '[' => ']', ']' => '[', '{' => '}', _ => '{' }
+    let deep: u64 = 0
+    let p = at
+    for _ in 0..BRACKETS_WITHIN {
+        let line = e.lines[p.line]
+        if p.at < line.len() {
+            let b = line.byte(p.at)
+            if b == own { deep += 1 } else if b == other { deep -= 1; if deep == 0 { return .Some((at, .Some(p))) } }
+        }
+        if forward {
+            if p.at + 1 < line.len() { p.at += 1 } else if p.line + 1 < e.lines.len() { p = Pos { line: p.line + 1, at: 0 } } else { break }
+        } else if p.at > 0 { p.at -= 1 } else if p.line > 0 { p = Pos { line: p.line - 1, at: std.num.max(e.lines[p.line - 1].len(), 1) - 1 } } else { break }
+    }
+    .Some((at, .None))
+}
+
+priv fn is_bracket(b: u8) -> bool { b == '(' || b == ')' || b == '[' || b == ']' || b == '{' || b == '}' }
+
+/// What's selected, when other places with the same are to be marked.
+pub fn Editor.same_as(e: Editor) -> str {
+    let (a, b) = e.span()
+    if a.line != b.line || a == b || b.at - a.at > 200 || e.others.len() > 0 { return "" }
+    let s = e.selected()
+    if s.trim() == "" { "" } else { s }
+}
+
+// ---- folding ----
+
+/// Columns a line is in by, or none for an empty one.
+priv fn inset_of(s: str) -> Option<u64> {
+    let n: u64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '\t' { n += 4 - n % 4 } else if c == ' ' { n += 1 } else if c == '\r' { break } else { return .Some(n) }
+    }
+    .None
+}
+
+/// The level of a Markdown heading, or 0.
+priv fn heading_of(s: str) -> u64 {
+    let n: u64 = 0
+    while n < s.len() && s.byte(n) == '#' { n += 1 }
+    if n > 0 && n <= 6 && (n == s.len() || s.byte(n) == ' ') { n } else { 0 }
+}
+
+/// Whether the lines after `i` belong to it: they're further in, or under it as a heading.
+pub fn Edit.can_fold(d: Edit, i: u64) -> bool {
+    let k = i + 1
+    let level = if d.headings { heading_of(d.e.lines[i]) } else { 0 }
+    let own = inset_of(d.e.lines[i])
+    if own.is_none() { return false }
+    while k < d.e.lines.len() && k < i + 200 {
+        if inset_of(d.e.lines[k]) is .Some(n) {
+            if level == 0 { return n > (own ?? 0) }
+            let next = heading_of(d.e.lines[k])
+            return next == 0 || next > level
+        }
+        k += 1
+    }
+    false
+}
+
+/// The last line of what belongs to line `i`. Empty lines at the end stay out.
+priv fn Edit.fold_end(d: Edit, i: u64) -> u64 {
+    let last = i
+    let level = if d.headings { heading_of(d.e.lines[i]) } else { 0 }
+    let own = inset_of(d.e.lines[i]) ?? 0
+    for k in i + 1..d.e.lines.len() {
+        let .Some(n) = inset_of(d.e.lines[k]) else { continue }
+        if level > 0 { let next = heading_of(d.e.lines[k]); if next > 0 && next <= level { break } } else if n <= own { break }
+        last = k
+    }
+    last
+}
+
+/// Folds away what belongs to line `i`, or shows it again.
+pub fn Edit.fold(mut d: Edit, i: u64) {
+    for k in 0..d.folds.len() { if d.folds[k].0 == i { let _: Option<(u64, u64)> = try d.folds.remove(k); d.refold(i); return } }
+    if !d.can_fold(i) { return }
+    let last = d.fold_end(i)
+    let c = d.e.caret
+    if c.line > i && c.line <= last { d.e.one_caret(); d.e.put(Pos { line: i, at: d.e.lines[i].len() }, false) }
+    d.folds.push((i, last))
+    d.folds.sort_by({ a, b => if a.0 < b.0 { std.Ordering.Less } else if a.0 > b.0 { std.Ordering.Greater } else { std.Ordering.Equal } })
+    d.refold(i)
+}
+
+priv fn Edit.refold(mut d: Edit, from: u64) { d.e.touched = std.num.min(d.e.touched, from); d.lay_out(d.cols); d.e.looked += 1 }
+
+pub fn Edit.is_folded(d: Edit, i: u64) -> bool { for f in d.folds { if f.0 == i { return true } }; false }
+
+/// Shows the lines a caret is in, if they're folded away.
+pub fn Edit.unfold_carets(mut d: Edit) {
+    if d.folds.is_empty() { return }
+    let at: Vec<u64> = [d.e.caret.line, d.e.anchor.line]
+    for o in d.e.others { at.push(o.0.line); at.push(o.1.line) }
+    let kept: Vec<(u64, u64)> = []
+    let first: Option<u64> = .None
+    for f in d.folds {
+        let hides = false
+        for l in at { if l > f.0 && l <= f.1 { hides = true } }
+        if hides { if first.is_none() { first = .Some(f.0) } } else { kept.push(f) }
+    }
+    if first is .Some(i) { d.folds = move kept; d.refold(i) }
+}
+
+/// Moves the folds along with the lines after a change from line `from` on.
+pub fn Edit.carry_folds(mut d: Edit, from: u64) {
+    let now = d.e.lines.len()
+    let was = d.count
+    d.count = now
+    if d.folds.is_empty() { return }
+    let kept: Vec<(u64, u64)> = []
+    for f in d.folds {
+        let line = f.0
+        // A line that was split can go on in the next.
+        if f.0 > from || f.0 == from && now > was && !(line < now && d.can_fold(line)) { if f.0 + now < was { continue }; line = f.0 + now - was }
+        if line < now { if d.can_fold(line) { kept.push((line, d.fold_end(line))) } }
+    }
+    d.folds = move kept
+}
+
+/// The places one drag with Alt covers, a caret in each row, from corner to corner.
+pub fn Edit.block(mut d: Edit, from: (u64, f64), to: (u64, f64)) {
+    let (top, low) = (std.num.min(from.0, to.0), std.num.max(from.0, to.0))
+    d.e.one_caret()
+    let made: Vec<(Pos, Pos)> = []
+    for r in top..=std.num.min(low, top + MOST_CARETS) {
+        let (a, b) = (d.place(r, from.1), d.place(r, to.1))
+        if made.len() == 0 || made[made.len() - 1] != (a, b) { made.push((a, b)) }
+    }
+    // The one the mouse is on is the main one.
+    if to.0 < from.0 { made.reverse() }
+    if made.try_pop() is .Some(m) { d.e.put(m.0, false); d.e.put(m.1, true) }
+    d.e.others = move made
+    d.e.looked += 1
+}

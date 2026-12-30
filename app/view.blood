@@ -698,7 +698,7 @@ priv fn two_viewers(s: State, c: Compare, mut v: ui.View<Msg>, l: Look) {
 /// One with no keys starts a group.
 struct KeyRow { keys: str, does: str, when: str = "", main: bool = false }
 
-const KEYS: [KeyRow; 65] = [
+const KEYS: [KeyRow; 70] = [
     KeyRow { keys: "", does: "Files and folders" },
     KeyRow { keys: "Ctrl+O", does: "Find a file, search inside files, or type a path", main: true },
     KeyRow { keys: "Ctrl+G", does: "Browse the file's folder, or back to the file" },
@@ -760,6 +760,11 @@ const KEYS: [KeyRow; 65] = [
     KeyRow { keys: "Alt+← Alt+→", does: "Move the selected pages", when: "paging" },
     KeyRow { keys: "Ctrl+D", does: "While editing: a cursor at the next same word", when: "typing", main: true },
     KeyRow { keys: "Alt+↑ Alt+↓", does: "While editing: move the line", when: "typing" },
+    KeyRow { keys: "Shift+Alt+↑ ↓", does: "While editing: copy the line", when: "typing" },
+    KeyRow { keys: "Ctrl+Shift+K", does: "While editing: delete the line", when: "typing" },
+    KeyRow { keys: "Ctrl+Alt+G", does: "While editing: go to a line", when: "typing" },
+    KeyRow { keys: "Ctrl+click", does: "While editing: one more cursor", when: "typing" },
+    KeyRow { keys: "Alt+drag", does: "While editing: select a column", when: "typing" },
     KeyRow { keys: "Ctrl+/", does: "While editing: comment the line out, or back in", when: "typing" },
     KeyRow { keys: "", does: "Paperview" },
     KeyRow { keys: "Ctrl+,", does: "Settings", main: true },
@@ -837,6 +842,8 @@ priv fn editor(s: State, d: Edit, mut v: ui.View<Msg>, l: Look) {
         if !d.image.is_none() { v.image("text", ui.Size { w: d.px_w.to_f32() / s.scale, h: d.px_h.to_f32() / s.scale }, d.image) }
     }
     v.on_input { move e =>
+        // What can be folded shows while the mouse is over the numbers.
+        if e.kind is .Move && !s.held_text { if s.edit is .Some(d) { let over = e.x.to_f64() < d.gutter() * shown_zoom(s).to_f64() * 4.0 / 3.0; if over != d.over { return .Send(.Edit { act: .Margin { on: over } }) } } }
         match edit_input(e, s.held_text) { .Some(m) => .Send(m), .None => .Pass }
     }
 }
@@ -852,7 +859,10 @@ pub fn edit_input(e: ui.InputEvent, dragging: bool) -> Option<Msg> {
             if sel { return .Some(.Edit { act: .Side { dx: dy * WHEEL } }) }
             .Scroll { dy: dy * WHEEL }
         }
+        .Down { button: .Left, .. } if ctrl => .More { x: e.x, y: e.y }
+        .Down { button: .Left, .. } if e.mods.opt => .Block { x: e.x, y: e.y, start: true }
         .Down { button: .Left, clicks } => .Point { x: e.x, y: e.y, clicks: clicks, select: sel }
+        .Move if dragging && e.mods.opt => .Block { x: e.x, y: e.y, start: false }
         .Move => if dragging { .Point { x: e.x, y: e.y, clicks: 1, select: true } } else { return .None }
         .Up { .. } => return .Some(.PointUp)
         .Key { key, .. } => match key {
@@ -861,6 +871,8 @@ pub fn edit_input(e: ui.InputEvent, dragging: bool) -> Option<Msg> {
             .Right => .Go { go: if ctrl { .WordRight } else { .Right }, select: sel }
             .Home => .Go { go: if ctrl { .Top } else { .LineStart }, select: sel }
             .End => .Go { go: if ctrl { .Bottom } else { .LineEnd }, select: sel }
+            .Up if e.mods.opt && sel => .CopyLine { down: false }
+            .Down if e.mods.opt && sel => .CopyLine { down: true }
             .Up if e.mods.opt => .MoveLine { down: false }
             .Down if e.mods.opt => .MoveLine { down: true }
             .Up => if ctrl { return .None } else { .Up { rows: 1, select: sel } }
@@ -877,6 +889,7 @@ pub fn edit_input(e: ui.InputEvent, dragging: bool) -> Option<Msg> {
                 if !ctrl { return .None }
                 match ch {
                     'd' => .AddNext
+                    'k' => if sel { .DeleteLine } else { return .None }
                     '/' => .Comment
                     'a' => .All
                     'c' => .Copy
@@ -1163,11 +1176,14 @@ priv fn mark(mut v: ui.View<Msg>, name: str, n: u64, m: Mark, unit: f32, ink: ui
 }
 
 /// How many places in the edited text have what's looked for.
-fn edit_count(d: Edit, what: str) -> str {
+fn edit_count(d: Edit, what: str, how: FindHow) -> str {
     if what == "" { return "" }
-    let want = wanted(what)
+    // The editor has it already, unless Find was open before the editor was.
+    let other = if d.sought.text != what || d.sought.how != how { seeker(what, how) } else { Seeker {} }
+    let k = if other.text == "" { d.sought } else { other }
+    if k.is_wrong() { return "Not valid" }
     let n: u64 = 0
-    for s in d.e.lines { n += want.all(s).len() }
+    for s in d.e.lines { n += k.all(s, 0, 10000).len(); if n > 10000 { return "10000+" } }
     if n == 0 { "Not found" } else if n == 1 { "1 place" } else { "$n places" }
 }
 
@@ -1294,6 +1310,7 @@ priv fn ask_view(a: AskBox, s: State, mut v: ui.View<Msg>, l: Look) {
             let (title, hint, yes) = match a.kind {
                 .Rename { path } => ("Rename ${shorten(base_name(path), 34)}", "New name", "Rename")
                 .NewFolder { dir } => ("New folder in ${shorten(base_name(dir), 30)}", "Name", "Create")
+                .GoLine => ("Go to line", "Line number", "Go")
             }
             v.text("t", title, strong_of(mut v, 15.0, l.text))
             type_box(s, .Ask, "q", hint, a.text, .Fill, 34.0, field_style(mut v, l), mut v)
@@ -1492,6 +1509,7 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 's' }, both, .Export)
     v.key(.Char { ch: 'n' }, both, .NewFolderAsk)
     v.key(.Char { ch: 'g' }, both, .GoPageAsk)
+    if s.edit.is_some() { v.key(.Char { ch: 'g' }, ui.Mods { cmd: true, opt: true }, .GoLineAsk) }
     v.key(.Char { ch: ',' }, ctrl, .Settings)
     v.key(.F { n: 10 }, ui.Mods { shift: true }, .MenuKey)
     if s.edit.is_none() { v.key(.Char { ch: 'm' }, ctrl, .MoveOn) }

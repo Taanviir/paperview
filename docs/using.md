@@ -211,9 +211,16 @@ Ctrl+R turns a picture or PDF, and saving then keeps the turn.
 | Ctrl+D | A cursor at the next same word |
 | Alt+↑ Alt+↓ | Move the line |
 | Ctrl+/ | Comment the line out, or back in |
+| Shift+Alt+↑ Shift+Alt+↓ | Copy the line |
+| Ctrl+Shift+K | Delete the line |
+| Ctrl+Alt+G | Go to a line |
+| Ctrl+click | One more cursor |
+| Alt+drag | Select a column |
 | Tab, Shift+Tab | Indent, and back |
 | Enter | New line, as far in as this one. In code, further in after an opening bracket |
 | Alt+Z | Wrap long lines |
+
+To fold a block or what's under a heading, point at the line numbers and click the arrow. Find (Ctrl+F) can match case, whole words or a regular expression. With an expression, `$1` in what replaces it is its first group.
 
 In code, a bracket or quote you open is closed for you, and typing the closing one goes past it. With something selected, it goes around that.
 

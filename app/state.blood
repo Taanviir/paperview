@@ -271,6 +271,7 @@ pub enum Msg {
     DeleteDone
     NewFolderAsk
     GoPageAsk
+    GoLineAsk
     GoPageText { text: str }
     QuickInto
     QuickShut
@@ -286,6 +287,8 @@ pub enum Msg {
     /// What's new in this version, or back to Settings.
     News
     FindClose
+    /// Turns match case, whole word or regular expression on or off.
+    FindWay { part: WayPart }
     /// Shows or puts away what adds to the page.
     MarkUp
     /// Whether what's selected is highlighted at once.
@@ -674,6 +677,8 @@ pub struct State {
     pub pad_image: ui.ImageId = ui.ImageId.none()
     pub quick: Option<Quick> = .None
     pub find: Option<Find> = .None
+    /// How the editor looks for it.
+    pub find_how: FindHow = FindHow {}
     pub selected: Option<Range> = .None
     /// Where the drag that made `selected` began.
     pub grip: Option<Spot> = .None
@@ -1012,7 +1017,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Edit { act } if is_typing(s) => { if act == .Copy || act == .Cut || act == .Paste { s.todo.push(.EditClip { act: act }) } else { type_act(mut s, act) } }
         .Edit { act } => {
-            if act is .Point { .. } { s.held_text = true }
+            if act is .Point { .. } || act is .Block { .. } { s.held_text = true }
             edit_act(mut s, act)
         }
         .FlipDiff => {
@@ -1256,7 +1261,13 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .FindText { text } => {
             if s.find.is_some() { s.find = .Some(Find { query: text.clone() }) }
+            if std.mem.take(mut s.edit) is .Some(d) { look_for(mut d, text, s.find_how); s.edit = .Some(move d) }
             if s.web.is_some() && s.edit.is_none() { s.todo.push(.Web { ask: if text == "" { .StopFind } else { .Find { forward: true } } }) }
+        }
+        .FindWay { part } => {
+            match part { .Exact => s.find_how.exact = !s.find_how.exact, .Word => s.find_how.word = !s.find_how.word, .Pattern => s.find_how.pattern = !s.find_how.pattern }
+            let what = match s.find { .Some(f) => f.query.clone(), .None => "" }
+            if std.mem.take(mut s.edit) is .Some(d) { look_for(mut d, what, s.find_how); s.edit = .Some(move d) }
         }
         .FindStep { forward } => {
             if s.edit.is_some() { find_in_edit(mut s, forward) }
@@ -1347,7 +1358,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ReplaceOne => {
             let what = match s.find { .Some(f) => f.query.clone(), .None => "" }
             if std.mem.take(mut s.edit) is .Some(d) {
-                if wanted(what).is(d.e.selected()) { d.e.replace(s.replace_with, false) }
+                look_for(mut d, what, s.find_how)
+                d.e.swap_one(d.sought, s.replace_with)
                 d.lay_out(d.cols)
                 s.changed = d.e.is_changed()
                 s.edit = .Some(move d)
@@ -1357,7 +1369,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ReplaceAll => {
             let what = match s.find { .Some(f) => f.query.clone(), .None => "" }
             if std.mem.take(mut s.edit) is .Some(d) {
-                let n = d.e.replace_all(what, s.replace_with)
+                look_for(mut d, what, s.find_how)
+                let n = d.e.swap_all(d.sought, s.replace_with)
                 d.lay_out(d.cols)
                 d.show_caret(d.tall)
                 s.changed = d.e.is_changed()
@@ -1707,6 +1720,11 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.over = .Ask(AskBox { kind: .NewFolder { dir: dir }, text: "" })
             cmds.focus(ask_field())
         }
+        .GoLineAsk => {
+            if s.edit.is_none() || is_typing(s) { return }
+            s.over = .Ask(AskBox { kind: .GoLine })
+            cmds.focus(ask_field())
+        }
         .GoPageAsk => {
             if s.leaves.len() < 2 || s.what == .Text || presenting(s) { return }
             s.paging = .Some("")
@@ -1714,7 +1732,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             cmds.focus(page_field())
         }
         .GoPageText { text } => s.paging = .Some(text.clone())
-        .FindClose => { s.find = .None; if s.web.is_some() && s.edit.is_none() { s.todo.push(.Web { ask: .StopFind }) } }
+        .FindClose => { s.find = .None; if std.mem.take(mut s.edit) is .Some(d) { look_for(mut d, "", s.find_how); s.edit = .Some(move d) }; if s.web.is_some() && s.edit.is_none() { s.todo.push(.Web { ask: .StopFind }) } }
         .MarkUp => {
             if !s.signable || s.edit.is_some() || presenting(s) { return }
             s.tip = .None
@@ -1730,6 +1748,12 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             match a.kind {
                 .Rename { path } => { if text != base_name(path) { s.todo.push(.Rename { path: path.clone(), name: text }) } }
                 .NewFolder { dir } => s.todo.push(.NewFolder { dir: dir.clone(), name: text })
+                .GoLine => {
+                    let n: Option<u64> = try std.num.parse_u64(text)
+                    let .Some(k) = n else { s.over = .Ask(move a); return }
+                    if std.mem.take(mut s.edit) is .Some(d) { d.e.go_line(k); d.show_caret(d.tall); s.edit = .Some(move d) }
+                    cmds.focus(content_id().child("two").child("text").child("edit"))
+                }
             }
         }
         .Cut { paths } => { s.cut = paths.clone(); s.toast = if paths.len() == 1 { "${base_name(paths[0])} is cut. Go to a folder and press Ctrl+V." } else { "${paths.len()} items are cut. Go to a folder and press Ctrl+V." } }
@@ -2321,6 +2345,8 @@ priv fn edit_act(mut s: State, act: EditAct) {
     if std.mem.take(mut s.edit) is .Some(d) {
         let mine: EditAct = match act {
             .Point { x, y, clicks, select } => .Point { x: x / unit, y: y / unit, clicks: clicks, select: select }
+            .More { x, y } => .More { x: x / unit, y: y / unit }
+            .Block { x, y, start } => .Block { x: x / unit, y: y / unit, start }
             .Scroll { dy } => .Scroll { dy: dy / unit }
             .Side { dx } => .Side { dx: dx / unit }
             _ => act
@@ -2332,10 +2358,14 @@ priv fn edit_act(mut s: State, act: EditAct) {
     }
 }
 
+/// Has the editor mark what's looked for.
+fn look_for(mut d: Edit, what: str, how: FindHow) { if d.sought.text != what || d.sought.how != how { d.sought = seeker(what, how); d.e.looked += 1 } }
+
 priv fn find_in_edit(mut s: State, forward: bool) {
     let what = match s.find { .Some(f) => f.query.clone(), .None => "" }
     if std.mem.take(mut s.edit) is .Some(d) {
-        if what != "" && !d.e.find(what, forward) { s.toast = "Not found." }
+        look_for(mut d, what, s.find_how)
+        if what != "" && !d.e.seek(d.sought, forward) { s.toast = if d.sought.is_wrong() { "That isn't a valid regular expression." } else { "Not found." } }
         d.show_caret(d.tall)
         s.edit = .Some(move d)
     }
