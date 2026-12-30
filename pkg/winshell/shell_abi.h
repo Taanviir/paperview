@@ -91,6 +91,8 @@ uint32_t pv_shell_door_say(const uint8_t *line, size_t n);
 uint32_t pv_shell_door_hear(uint32_t wait_ms, uint64_t *n);
 void pv_shell_door_close(void);
 uint32_t pv_shell_door_start(const uint16_t *exe, size_t exe_n);
+uint32_t pv_shell_door_end(const uint16_t *name, size_t name_n, uint32_t all);
+uint32_t pv_shell_random(uint8_t *out, size_t n);
 uint32_t pv_shell_attention(uint32_t rgb, const uint16_t *what, size_t what_n, uint32_t flash);
 void pv_shell_calm(void);
 

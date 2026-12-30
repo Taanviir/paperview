@@ -63,5 +63,6 @@ Blood keeps finished work in `~/.cache/blood`, so the next build is quicker. Tha
 | `pkg/pdfsave` | Writes PDFs, adds to them, and puts their pages in another order. |
 | `pkg/letters` | Text in the encodings from before Unicode. `python3 -I pkg/letters/gen/tables.py` makes its tables. |
 | `pkg/voice` | Read aloud. |
+| `pkg/agents` | What Claude Code, Codex and Pi are told and can ask, and how they're connected. They start Paperview's exe with `--mcp` (`app/agent_server.blood`), which speaks the Model Context Protocol, 2026-07-28 only. It passes requests on through a named pipe to the Paperview that's open, or opens it first. While agents are on, the pipe's name and key are in `agents/link.json` in the app's data folder. |
 | `pkg/winshell`, `media`, `webview` | What needs the system: dialogs, the clipboard, printing, running Git and WSL, starting again after a crash, video and music, and web pages. |
 | `build/` | The icon, the build and the installer. |

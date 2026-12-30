@@ -1,5 +1,6 @@
 // The pipe between Paperview and what agents start, both ends of it, and the dot on the taskbar.
 #include <windows.h>
+#include <bcrypt.h>
 #include <objbase.h>
 #include <sddl.h>
 #include <shobjidl.h>
@@ -80,6 +81,11 @@ static HANDLE g_stop, g_listener;
 static wchar_t g_pipe[PIPE_NAME_MAX];
 static char g_hello[KEY_MAX + 16u];
 static size_t g_hello_n;
+
+uint32_t pv_shell_random(uint8_t *out, size_t n) {
+    NEED(out != NULL && n <= 1024u);
+    return BCryptGenRandom(NULL, out, (ULONG)n, BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0 ? 0u : ERROR_GEN_FAILURE;
+}
 
 // Only for this user, and not from another computer.
 static HANDLE pipe_make(bool first) {
@@ -465,6 +471,29 @@ uint32_t pv_shell_door_start(const uint16_t *exe, size_t exe_n) {
         && !CreateProcessW(W(exe), line, NULL, NULL, FALSE, how, NULL, folder, &start, &child)) return last_error();
     CloseHandle(child.hThread);
     CloseHandle(child.hProcess);
+    return 0u;
+}
+
+static DWORD WINAPI end_thread(void *told) {
+    if (WaitForSingleObject(told, INFINITE) == WAIT_OBJECT_0) ExitProcess(0u);
+    return 0u;
+}
+
+// Ends every process that waits under this name, or has this one wait.
+uint32_t pv_shell_door_end(const uint16_t *name, size_t name_n, uint32_t all) {
+    NEED(name != NULL && name_n > 1u && name_n < 100u && name[name_n - 1u] == 0u);
+    wchar_t full[120];
+    swprintf_s(full, 120u, L"Local\\%ls", W(name));
+    HANDLE told = all != 0u ? OpenEventW(EVENT_MODIFY_STATE, FALSE, full) : CreateEventW(NULL, TRUE, FALSE, full);
+    if (told == NULL) return last_error();
+    if (all != 0u) {
+        SetEvent(told);
+        CloseHandle(told);
+        return 0u;
+    }
+    HANDLE t = CreateThread(NULL, 0u, end_thread, told, 0u, NULL);
+    if (t == NULL) return last_error();
+    CloseHandle(t);
     return 0u;
 }
 
