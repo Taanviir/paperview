@@ -163,7 +163,7 @@ pub fn Sheet.is_unclear(s: Sheet, col: u64) -> bool { col < s.unclear.len() && s
 pub fn Sheet.col_hidden(s: Sheet, col: u64) -> bool { col < s.col_info.len() && s.col_info[col].hidden }
 
 @derive(Copy, Eq)
-priv enum Source { Xlsx, Xls, Ods, Text }
+priv enum Source { Xlsx, Xls, Xml, Ods, Text, Web }
 
 /// Where a sheet is: a part of the zip, or a stretch of `Book.data`.
 priv struct Tab { name: str, part: str = "", at: u64 = 0, end: u64 = 0, hidden: bool = false }
@@ -190,6 +190,7 @@ pub struct Book {
     priv unders: Vec<Under> = []
     priv changes: Vec<Change> = []
     priv ods: OdsLooks = OdsLooks {}
+    priv xml_styles: Map<str, u32> = Map.new<str, u32>()
     priv delimiter: u8 = ','
     priv biff5: bool = false
 }
@@ -217,10 +218,17 @@ pub fn open(move data: Vec<u8>, ext: str) -> Book fails { Error } {
     if std.bytes.starts_with(data, b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1") { return open_xls(book_stream(move data)?)? }
     if data.len() > 8 && data[0] == 9 && (data[1] == 8 || data[1] == 4 || data[1] == 2 || data[1] == 0) && data[3] == 0 { return open_xls(move data)? }
     let head = std.bytes.trim_ascii_start(data.view_of()[..std.num.min(data.len(), 512)])
-    if !ext_is(ext, "csv") && !ext_is(ext, "tsv") {
+    let separated = ext_is(ext, "csv") || ext_is(ext, "tsv")
+    if starts_with_tag(head) && !separated {
+        data = web_text(move data)
+        if is_xml2003(data) { return open_xml(move data)? }
+        let .Some(b) = open_web(move data) else { fail .Unsupported }
+        return b
+    }
+    if !separated {
         // Some programs name plain text .xls. Damaged workbooks have zeros in them, and UTF-16 starts with a mark.
         let wide = std.bytes.starts_with(head, b"\xFF\xFE") || std.bytes.starts_with(head, b"\xFE\xFF")
-        if std.bytes.starts_with(head, b"<") || !wide && std.bytes.find_byte_opt(head, 0).is_some() { fail .Unsupported }
+        if !wide && std.bytes.find_byte_opt(head, 0).is_some() { fail .Unsupported }
     }
     open_text(move data, ext)
 }
@@ -239,8 +247,8 @@ pub fn Book.is_date(b: Book, style: u32) -> bool {
     false
 }
 
-/// Whether it's plain text, such as a CSV file.
-pub fn Book.is_plain(b: Book) -> bool { b.source == .Text }
+/// Whether its cells have no looks of their own, as in a CSV file.
+pub fn Book.is_plain(b: Book) -> bool { b.source == .Text || b.source == .Web }
 
 /// The sheets in order.
 pub fn Book.names(b: Book) -> Vec<str> { [t.name.clone() for t in b.tabs] }
@@ -254,8 +262,10 @@ pub fn Book.load(mut b: Book, i: u64) -> Sheet fails { Error } {
     match b.source {
         .Xlsx => { let s = read_xlsx(mut b, i)?; solve_sheet(mut b, i, move s) }
         .Xls => load_xls(mut b, i)
+        .Xml => load_xml(mut b, i)
         .Ods => load_ods(mut b, i)
         .Text => load_text(mut b)
+        .Web => load_web(mut b, i)
     }
 }
 

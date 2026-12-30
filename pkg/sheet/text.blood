@@ -12,10 +12,20 @@ priv fn open_text(move raw: Vec<u8>, ext: str) -> Book {
     let delimiter: u8 = named ?? (if ext_is(ext, "tsv") { '\t' } else { guess_separator(data) })
     if delimiter == '"' || delimiter == '\n' || delimiter == '\r' { delimiter = ',' }
     let b = Book { source: .Text, data: move data, delimiter }
-    b.formats.push(parse_format("General"))
-    b.styles.push(Style {})
+    plain_styles(mut b)
     b.tabs.push(Tab { name: "Sheet1" })
     b
+}
+
+/// Cells of plain text that are dates, and those the file calls text however much they look like numbers.
+priv const AS_DATE: u32 = 1
+priv const AS_TEXT: u32 = 2
+
+priv fn plain_styles(mut b: Book) {
+    for code in ["General", "m/d/yyyy", "@"] {
+        b.styles.push(Style { format: b.formats.len().to_u32() })
+        b.formats.push(parse_format(code))
+    }
 }
 
 /// UTF-8 or UTF-16 by its mark or its look, and otherwise what its letters look like.
@@ -105,7 +115,12 @@ priv fn load_text(mut b: Book) -> Sheet {
         at = got.next
         row += 1
     }
-    let (commas, unclear) = read_numbers(mut g, b.delimiter == ';')
+    finish_plain(mut b, move g, b.delimiter == ';')
+}
+
+priv fn finish_plain(mut b: Book, move done: Grid, semicolons: bool) -> Sheet {
+    let g = done
+    let (commas, unclear) = read_numbers(mut g, semicolons)
     let s = finish_grid(mut b, move g)
     s.commas = move commas
     s.unclear = move unclear

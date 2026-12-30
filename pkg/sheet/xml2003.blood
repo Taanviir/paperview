@@ -1,0 +1,249 @@
+/// Excel's XML of 2002 and 2003: one file without a zip around it. Business software writes it under the name .xls.
+namespace sheet
+
+/// Names of number formats, and what each stands for.
+priv const NAMED_FORMATS: [(str, str); 15] = [
+    ("General Number", "General"), ("General Date", "m/d/yyyy h:mm"), ("Long Date", "dddd, mmmm dd, yyyy"), ("Medium Date", "d-mmm-yy"), ("Short Date", "m/d/yyyy")
+    ("Long Time", "h:mm:ss AM/PM"), ("Medium Time", "h:mm AM/PM"), ("Short Time", "h:mm"), ("Currency", "\"$$\"#,##0.00_);[Red]\\(\"$$\"#,##0.00\\)"), ("Fixed", "0.00")
+    ("Standard", "#,##0.00"), ("Percent", "0.00%"), ("Scientific", "0.00E+00"), ("Yes/No", "\"Yes\";\"Yes\";\"No\";@"), ("On/Off", "\"On\";\"On\";\"Off\";@")
+]
+
+/// Whether the first tag that isn't a comment is a workbook. Web pages from Excel name the same things further on.
+priv fn is_xml2003(s: [u8]) -> bool {
+    let from: u64 = 0
+    while tag_from(s, from) is .Some(t) {
+        if t.stop > t.name {
+            let at = t.stop
+            // A prefix, as in ss:Workbook.
+            if s[at] == ':' { return word_at(s, at + 1, "workbook") }
+            return is_tag(s, t, "workbook")
+        }
+        from = t.end
+    }
+    false
+}
+
+priv fn open_xml(move data: Vec<u8>) -> Book fails { Error } {
+    let b = Book { source: .Xml }
+    b.formats.push(parse_format("General"))
+    b.styles.push(Style {})
+    let tab = Tab { name: "" }
+    let inside = false
+    let word = ""
+    let id = ""
+    let made: u64 = 0
+    let r = reader(data)
+    loop {
+        let .Ok(.Token { token: t }) = try r.sc.next() else { break }
+        let buf = r.sc.buffer()
+        if t.kind is .Text {
+            let said = std.bytes.trim_ascii(t.content(buf))
+            if word == "Visible" { tab.hidden = std.bytes.starts_with(said, b"SheetHidden") || std.bytes.starts_with(said, b"SheetVeryHidden") }
+            continue
+        }
+        if t.kind is .EndTag {
+            word = ""
+            if t.named(buf, "Worksheet") && inside {
+                inside = false
+                tab.end = t.end
+                b.tabs.push(std.mem.replace(mut tab, Tab { name: "" }))
+            }
+            continue
+        }
+        if !opens(t) { continue }
+        if t.named(buf, "Visible") && inside { word = "Visible" }
+        else if t.named(buf, "Date1904") { b.mac_dates = true }
+        else if t.named(buf, "Worksheet") {
+            if t.kind is .StartTag && b.tabs.len() < MAX_SHEETS { inside = true; tab = Tab { name: attr_text(r, t, "Name") ?? "", at: t.start } }
+        } else if inside || b.styles.len() >= MAX_STYLES { continue }
+        else if t.named(buf, "Style") {
+            id = attr_text(r, t, "ID") ?? ""
+            let base = b.styles[b.xml_styles.get_cloned(attr_text(r, t, "Parent") ?? "Default") ?? 0].clone()
+            made = if id == "Default" { 0 } else { b.styles.len() }
+            if made > 0 { b.styles.push(move base) }
+            b.xml_styles.insert(id.clone(), made.to_u32())
+        } else if t.named(buf, "NumberFormat") && id != "" {
+            let code = attr_text(r, t, "Format") ?? "General"
+            for (name, stands) in NAMED_FORMATS { if code == name { code = stands.clone(); break } }
+            b.styles[made].format = b.formats.len().to_u32()
+            b.formats.push(parse_format(code))
+        } else if id != "" { read_xml_look(r, t, mut b.styles[made]) }
+    }
+    // Damage can leave the last sheet open.
+    if inside { tab.end = data.len(); b.tabs.push(move tab) }
+    if b.tabs.is_empty() { fail .Malformed }
+    b.data = data
+    b
+}
+
+priv fn read_xml_look(r: Reader, t: xml.Token, mut s: Style) {
+    let buf = r.sc.buffer()
+    let color: Option<Color> = match t.attr(buf, "Color") { .Some(a) => web_color(a.raw_value(buf)), .None => .None }
+    if t.named(buf, "Font") {
+        s.bold = attr_on(r, t, "Bold", s.bold)
+        s.italic = attr_on(r, t, "Italic", s.italic)
+        s.strike = attr_on(r, t, "StrikeThrough", s.strike)
+        if attr_text(r, t, "Underline") is .Some(u) { s.underline = u != "None" }
+        if attr_f64(r, t, "Size") is .Some(n) { s.size = std.f64.clamp(n, 1.0, 409.0) }
+        if attr_text(r, t, "FontName") is .Some(f) { s.family = f }
+        if color.is_some() { s.color = color }
+    } else if t.named(buf, "Interior") {
+        s.fill = if attr_is(r, t, "Pattern", "None") { .None } else { color }
+    } else if t.named(buf, "Alignment") {
+        s.across = match attr_text(r, t, "Horizontal") ?? "" { "Left" => .Left, "Center" => .Center, "Right" => .Right, "Fill" => .Fill, "Justify" => .Justify, "CenterAcrossSelection" => .CenterAcross, "Distributed" => .Distributed, _ => .General }
+        if attr_text(r, t, "Vertical") is .Some(v) {
+            s.sets_down = true
+            s.down = match v { "Top" => .Top, "Center" => .Middle, "Justify" => .Justify, "Distributed" => .Distributed, _ => .Bottom }
+        }
+        s.wrap = attr_on(r, t, "WrapText", false)
+        s.indent = std.num.min(attr_u64(r, t, "Indent") ?? 0, 250).to_u32()
+    } else if t.named(buf, "Border") {
+        let line: Line = match attr_text(r, t, "LineStyle") ?? "None" { "Continuous" => .Solid, "Dash" => .Dashed, "Dot" => .Dotted, "DashDot" | "SlantDashDot" => .DashDot, "DashDotDot" => .DashDotDot, "Double" => .Double, _ => return }
+        let width = if line == .Double { 2.25 } else { match attr_u64(r, t, "Weight") ?? 1 { 0 => 0.5, 1 => 0.75, 2 => 1.5, _ => 2.25 } }
+        let edge: Option<Border> = .Some(Border { line, width, color: color ?? rgb(0) })
+        match attr_text(r, t, "Position") ?? "" { "Left" => { s.left = edge }, "Right" => { s.right = edge }, "Top" => { s.top = edge }, "Bottom" => { s.bottom = edge }, _ => () }
+    }
+}
+
+/// Where a row, column or cell says it is, or right after the last one.
+priv fn placed(r: Reader, t: xml.Token, next: u64) -> u64 { match attr_u64(r, t, "Index") { .Some(n) if n > 0 => n - 1, _ => next } }
+
+priv fn load_xml(mut b: Book, i: u64) -> Sheet {
+    let data = std.mem.take(mut b.data)
+    let r = reader(data.view_range(b.tabs[i].at, b.tabs[i].end))
+    b.data = data
+    let g = Grid { most_rows: b.most_rows, row_height: 12.75 }
+    let row: u64 = 0
+    let next_row: u64 = 0
+    let col: u64 = 0
+    let next_col: u64 = 0
+    let line: u32 = 0
+    let col_styles: Vec<u32> = []
+    let spot = Spot {}
+    let value = std.bytes.Bytes.new()
+    let reading = false
+    let aside = false
+    let word = ""
+    loop {
+        let .Ok(.Token { token: t }) = try r.sc.next() else { break }
+        if g.full { break }
+        let buf = r.sc.buffer()
+        match t.kind {
+            .Text => {
+                if reading { xml.decode_into(t.content(buf), mut value) }
+                else if word != "" {
+                    let n = digits_of(std.bytes.trim_ascii(t.content(buf))) ?? 0
+                    if word == "SplitHorizontal" { g.frozen_rows = n } else { g.frozen_cols = n }
+                }
+                continue
+            }
+            .Cdata => { if reading { value.push_bytes(t.content(buf)) }; continue }
+            .EndTag => {
+                word = ""
+                if t.named(buf, "Data") { reading = false }
+                else if t.named(buf, "Comment") { aside = false }
+                else if t.named(buf, "Cell") { put_value(mut b, mut g, spot, value); value.clear() }
+                else if t.named(buf, "WorksheetOptions") && !aside { if !g.frozen { g.frozen_rows = 0; g.frozen_cols = 0 } }
+                continue
+            }
+            .StartTag | .EmptyTag => ()
+            _ => continue
+        }
+        let open = t.kind is .StartTag
+        let named = attr_text(r, t, "StyleID")
+        let style: u32 = match named { .Some(s) => b.xml_styles.get_cloned(s) ?? 0, .None => 0 }
+        if t.named(buf, "Table") {
+            if attr_f64(r, t, "DefaultColumnWidth") is .Some(w) { g.col_width = std.f64.clamp(w, 0.0, 4000.0) }
+            if attr_f64(r, t, "DefaultRowHeight") is .Some(h) { g.row_height = std.f64.clamp(h, 0.0, 409.5) }
+        } else if t.named(buf, "Column") {
+            let from = placed(r, t, next_col)
+            next_col = std.num.min(from + (attr_u64(r, t, "Span") ?? 0) + 1, MAX_COLS)
+            if next_col <= from || g.col_marks.len() >= MAX_COLS { continue }
+            while col_styles.len() < next_col { col_styles.push(if col_styles.len() < from { 0 } else { style }) }
+            let width: Option<f64> = match attr_f64(r, t, "Width") { .Some(w) => .Some(std.f64.clamp(w, 0.0, 4000.0)), .None => .None }
+            if style != 0 { g.styled_lines = true }
+            g.col_marks.push(ColMark { from: from.to_u32(), to: (next_col - 1).to_u32(), width, style, hidden: attr_on(r, t, "Hidden", false) })
+        } else if t.named(buf, "Row") {
+            row = placed(r, t, next_row)
+            let span = std.num.min(attr_u64(r, t, "Span") ?? 0, MAX_ROWS)
+            next_row = row + span + 1
+            col = 0
+            line = style
+            if style != 0 { g.styled_lines = true }
+            let height: Option<f32> = match attr_f64(r, t, "Height") { .Some(h) => .Some(std.f64.clamp(h, 0.0, 409.5).to_f32()), .None => .None }
+            for k in row..std.num.min(next_row, MAX_ROWS) { if g.marks.len() < MAX_ROWS { g.marks.push(RowMark { row: k.to_u32(), height, style, hidden: attr_on(r, t, "Hidden", false) }) } }
+        } else if t.named(buf, "Cell") {
+            let at = placed(r, t, col)
+            let across = std.num.min(attr_u64(r, t, "MergeAcross") ?? 0, MAX_COLS)
+            let down = std.num.min(attr_u64(r, t, "MergeDown") ?? 0, MAX_ROWS)
+            col = at + across + 1
+            if at >= MAX_COLS || row >= MAX_ROWS { g.full = true; break }
+            let own = if named.is_some() { style } else if line != 0 { line } else if at < col_styles.len() { col_styles[at] } else { 0 }
+            spot = Spot { row: row.to_u32(), col: at.to_u32(), style: own, sort: .Text }
+            put_merge(mut g, spot.row, spot.col, spot.row + down.to_u32(), spot.col + across.to_u32())
+            if attr_text(r, t, "HRef").is_some() { put_link(mut g, spot.row, spot.col, spot.row, spot.col) }
+            if attr_text(r, t, "Formula") is .Some(f) { note_formula(mut g, spot.row, spot.col, from_offsets(if f.starts_with("=") { f[1..f.len()].clone() } else { f }, spot.row, spot.col)) }
+            value.clear()
+            if !open { put_blank(b, mut g, spot.row, spot.col, own) }
+        } else if t.named(buf, "Comment") { aside = open }
+        else if t.named(buf, "Data") && !aside {
+            reading = open
+            spot.sort = match attr_text(r, t, "Type") ?? "String" { "Number" => .Number, "Boolean" => .Bool, "Error" => .Error, "DateTime" => .Date, _ => .Text }
+        } else if t.named(buf, "FreezePanes") { g.frozen = true }
+        else if t.named(buf, "DoNotDisplayGridlines") { g.grid = false }
+        else if open && t.named(buf, "SplitHorizontal") { word = "SplitHorizontal" }
+        else if open && t.named(buf, "SplitVertical") { word = "SplitVertical" }
+    }
+    // Damage ends the part there, keeping what came before.
+    g.full = g.full || (try r.sc.next()) is .Err(_)
+    finish_grid(mut b, move g)
+}
+
+/// Reads the `[-2]` or `3` after an R or C at `at`, and moves past it: the place it names, and whether that stays put.
+priv fn offset_at(s: [u8], mut at: u64, here: u32) -> Option<(u64, bool)> {
+    let bracket = at < s.len() && s[at] == '['
+    if bracket { at += 1 }
+    let less = bracket && at < s.len() && s[at] == '-'
+    if less { at += 1 }
+    let from = at
+    while at < s.len() && is_digit(s[at]) { at += 1 }
+    if from == at { return if bracket { .None } else { .Some((here.to_u64(), false)) } }
+    let .Some(n) = digits_of(s[from..at]) else { return .None }
+    if !bracket { return if n == 0 { .None } else { .Some((n - 1, true)) } }
+    if at >= s.len() || s[at] != ']' { return .None }
+    at += 1
+    match moved(here.to_u64(), if less { -n.to_i64() } else { n.to_i64() }) { .Some(to) => .Some((to, false)), .None => .None }
+}
+
+/// A formula with its cells written the usual way: `R[-2]C1` in C5 is `$A3`.
+priv fn from_offsets(code: str, row: u32, col: u32) -> str {
+    let s: [u8] = code
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let from = i
+        if s[i] == '"' || s[i] == '\'' {
+            i += 1
+            while i < s.len() && s[i] != s[from] { i += 1 }
+            i = std.num.min(i + 1, s.len())
+        } else if s[i] == 'R' {
+            let at = i + 1
+            if offset_at(s, mut at, row) is .Some((y, stays_y)) && at < s.len() && s[at] == 'C' {
+                at += 1
+                if offset_at(s, mut at, col) is .Some((x, stays_x)) && (at >= s.len() || !is_word(s[at]) && s[at] != '(') {
+                    out.push_str(place_name(y, x, stays_y, stays_x))
+                    i = at
+                    continue
+                }
+            }
+            while i < s.len() && is_word(s[i]) { i += 1 }
+        } else if is_word(s[i]) { while i < s.len() && is_word(s[i]) { i += 1 } } else { i += 1 }
+        out.push_bytes(s[from..i])
+    }
+    out.into_str_lossy()
+}
+
+/// `$A3`, with a sign before what stays when the formula is copied.
+priv fn place_name(row: u64, col: u64, row_stays: bool, col_stays: bool) -> str {
+    "${if col_stays { "$$" } else { "" }}${letters_of(col)}${if row_stays { "$$" } else { "" }}${row + 1}"
+}

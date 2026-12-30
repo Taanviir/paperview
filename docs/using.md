@@ -230,6 +230,8 @@ Click a cell, and the bar at the bottom says what you can do with it. A double-c
 - **Several cells** picked together show their sum, average and count.
 - **A row by itself.** Click its number and it opens at the side, each value under its column's heading. ↑ and ↓ go to the next row, and Esc closes it.
 
+An .xls file that is really a web page, as banks and other sites export them, opens with each of its tables as a sheet. So does Excel's XML of 2003.
+
 In a CSV file, Paperview works out for each column whether a comma or a point starts the decimals, so 1.234,56 and 1,234.56 both add up right. If a column has both, there's no sum. Cells that look like an amount but can't be read as one are counted as not added.
 
 Leaving only some rows needs column headings. Where Paperview finds none, it isn't offered.
