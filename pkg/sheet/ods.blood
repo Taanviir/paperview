@@ -244,6 +244,7 @@ priv fn load_ods(mut b: Book, i: u64) -> Sheet {
     let lines: u64 = 0
     let text = std.bytes.Bytes.new()
     let url = ""
+    let code = ""
     loop {
         let .Ok(.Token { token: t }) = try r.sc.next() else { break }
         if g.full { break }
@@ -276,6 +277,7 @@ priv fn load_ods(mut b: Book, i: u64) -> Sheet {
                 text.clear()
                 lines = 0
                 url = ""
+                code = match attr_text(r, t, "formula") { .Some(f) => excel_formula(f) ?? "", .None => "" }
                 in_cell = true
             } else if in_cell {
                 if std.bytes.eq(name, "p") {
@@ -309,7 +311,10 @@ priv fn load_ods(mut b: Book, i: u64) -> Sheet {
         if is_cell && in_cell {
             in_cell = false
             in_text = false
-            if !c.covered && row < MAX_ROWS && col < MAX_COLS { put_ods_cell(b, mut g, row.to_u32(), col.to_u32(), c, mut text, url) }
+            if !c.covered && row < MAX_ROWS && col < MAX_COLS {
+                put_ods_cell(b, mut g, row.to_u32(), col.to_u32(), c, mut text, url)
+                note_formula(mut g, row.to_u32(), col.to_u32(), code.clone())
+            }
             col += c.times
         } else if std.bytes.eq(name, "p") { in_text = false }
         else if std.bytes.eq(name, "table-row") {
@@ -326,6 +331,68 @@ priv fn load_ods(mut b: Book, i: u64) -> Sheet {
     // Damage ends the part there, keeping what came before.
     g.full = g.full || (try r.sc.next()) is .Err(_)
     finish_grid(mut b, move g)
+}
+
+/// `of:=SUM([.A2:.B2];5)` the way Excel writes it: `SUM(A2:B2,5)`. None when it names another file.
+priv fn excel_formula(code: str) -> Option<str> {
+    let s: [u8] = code
+    let from: u64 = 0
+    while from < s.len() && is_alpha(s[from]) { from += 1 }
+    from = if from + 1 < s.len() && s[from] == ':' && s[from + 1] == '=' { from + 2 } else if code.starts_with("=") { 1 } else { 0 }
+    if code.starts_with("msoxl:") { return .Some(code[from..code.len()].clone()) }
+    let out = std.bytes.Bytes.new()
+    let i = from
+    let listed = false
+    while i < s.len() {
+        let b = s[i]
+        let start = i
+        i += 1
+        if b == '"' {
+            while i < s.len() && s[i] != '"' { i += 1 }
+            i = std.num.min(i + 1, s.len())
+            out.push_bytes(s[start..i])
+        } else if b == '[' {
+            let .Some(first) = ods_place(s, mut i) else { return .None }
+            out.push_str(first)
+            if i < s.len() && s[i] == ':' {
+                i += 1
+                if i >= s.len() || s[i] != '.' { return .None }
+                let .Some(last) = ods_place(s, mut i) else { return .None }
+                out.push_byte(':')
+                out.push_str(last)
+            }
+            if i >= s.len() || s[i] != ']' { return .None }
+            i += 1
+        } else {
+            if b == '{' { listed = true } else if b == '}' { listed = false }
+            out.push_byte(if b == ';' || b == '~' { ',' } else if b == '|' && listed { ';' } else if b == '!' && (i < 2 || s[i - 2] != 'F') { ' ' } else { b })
+        }
+    }
+    .Some(out.into_str_lossy().replace("COM.MICROSOFT.", ""))
+}
+
+/// The place at `at`, such as `.A1`, `$Two.A1` or `$'My list'.A1`, and moves past it.
+priv fn ods_place(s: [u8], mut at: u64) -> Option<str> {
+    if at < s.len() && s[at] == '$' { at += 1 }
+    let name = ""
+    if at < s.len() && s[at] == '\'' {
+        let from = at + 1
+        at = from
+        while at < s.len() && (s[at] != '\'' || at + 1 < s.len() && s[at + 1] == '\'') { at += if s[at] == '\'' { 2 } else { 1 } }
+        if at >= s.len() { return .None }
+        name = std.text.from_utf8_lossy(s[from..at]).replace("''", "'")
+        at += 1
+    } else {
+        let from = at
+        while at < s.len() && s[at] != '.' && s[at] != ']' && s[at] != ':' && s[at] != '#' { at += 1 }
+        name = std.text.from_utf8_lossy(s[from..at])
+    }
+    if at >= s.len() || s[at] != '.' { return .None }
+    let from = at + 1
+    at = from
+    while at < s.len() && (is_alpha(s[at]) || is_digit(s[at]) || s[at] == '$') { at += 1 }
+    if at == from { return .None }
+    .Some("${if name == "" { "" } else { "${quoted(name)}!" }}${std.text.from_utf8_lossy(s[from..at])}")
 }
 
 priv fn copy_down(mut g: Grid, from: u64, row: u32) {
