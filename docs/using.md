@@ -252,7 +252,7 @@ A file opened from either is a copy that goes when Paperview closes, so it can't
 
 ## Markdown
 
-Paperview draws tables, task lists, footnotes, coloured code, pictures on your PC and Mermaid diagrams. Pictures from the web show as their description.
+Paperview draws tables, task lists, footnotes, coloured code, pictures on your PC and Mermaid diagrams. Under a diagram it can't read, it says on which line. Pictures from the web show as their description.
 
 ## Web pages
 

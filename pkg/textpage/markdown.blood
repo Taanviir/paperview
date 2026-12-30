@@ -418,7 +418,10 @@ priv fn picture_block(mut f: Flow, d: page.Page) {
 }
 
 priv fn code_block(mut f: Flow, language: str, text: str, mut book: layout.Book) needs { layout.FontFiles } {
-    if language.lower() == "mermaid" { if diagram(text, f.look, mut book) is .Some(d) { picture_block(mut f, d); return } }
+    let wrong: Option<u64> = .None
+    if language.lower() == "mermaid" {
+        match diagram(text, f.look, mut book) { .Drawn { p } => { picture_block(mut f, p); return }, .Wrong { line } => wrong = .Some(line), .Code => {} }
+    }
     let x = f.x
     let right = f.right
     f.backs.push(Backing { x, w: right - x, round: 4.5, color: f.look.subtle })
@@ -452,6 +455,15 @@ priv fn code_block(mut f: Flow, language: str, text: str, mut book: layout.Book)
     f.backs.truncate(last)
     f.x = x
     f.right = right
+    if wrong is .Some(line) {
+        f.space(BODY)
+        let p = layout.Para {}
+        p.text("This diagram has an error on line $line, or something Paperview can't draw.", layout.Style { family: WORD_FAMILY, size: 9.75, color: hex(0xc62828) })
+        let l = layout.set(p, f.right - f.x, mut book)
+        for i in 0..l.lines.len() { let top = f.room(l.lines[i].height); let _ = layout.draw(l, i, i + 1, f.x, top, mut f.now, .Some(f.para)) }
+        f.para += 1
+        f.space(BODY)
+    }
 }
 
 /// A list item that opens with a block of its own still gets its marker.
