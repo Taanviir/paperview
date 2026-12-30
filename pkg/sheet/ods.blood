@@ -245,6 +245,8 @@ priv fn load_ods(mut b: Book, i: u64) -> Sheet {
     let text = std.bytes.Bytes.new()
     let url = ""
     let code = ""
+    // What the cell holds, for one that doesn't say how it looks.
+    let bare = ""
     loop {
         let .Ok(.Token { token: t }) = try r.sc.next() else { break }
         if g.full { break }
@@ -272,6 +274,7 @@ priv fn load_ods(mut b: Book, i: u64) -> Sheet {
                 }
                 if t.attr_qualified(buf, "calcext:value-type") is .Some(a) && std.bytes.eq(a.raw_value(buf), "error") { c.kind = .Error }
                 c.value = attr_f64(r, t, "value")
+                bare = bare_value(r, t)
                 c.right = std.num.max(attr_u64(r, t, "number-columns-spanned") ?? 1, 1).to_u32()
                 c.down = std.num.max(attr_u64(r, t, "number-rows-spanned") ?? 1, 1).to_u32()
                 text.clear()
@@ -312,6 +315,7 @@ priv fn load_ods(mut b: Book, i: u64) -> Sheet {
             in_cell = false
             in_text = false
             if !c.covered && row < MAX_ROWS && col < MAX_COLS {
+                if text.is_empty() { text.push_str(bare) }
                 put_ods_cell(b, mut g, row.to_u32(), col.to_u32(), c, mut text, url)
                 note_formula(mut g, row.to_u32(), col.to_u32(), code.clone())
             }
@@ -331,6 +335,39 @@ priv fn load_ods(mut b: Book, i: u64) -> Sheet {
     // Damage ends the part there, keeping what came before.
     g.full = g.full || (try r.sc.next()) is .Err(_)
     finish_grid(mut b, move g)
+}
+
+priv fn bare_value(r: Reader, t: xml.Token) -> str {
+    let out = std.bytes.Bytes.new()
+    let sort = attr_text(r, t, "value-type") ?? ""
+    let said = attr_text(r, t, if sort == "date" || sort == "time" || sort == "boolean" || sort == "string" { "$sort-value" } else { "value" }) ?? ""
+    match sort {
+        "string" => return said
+        "boolean" => return said.upper()
+        "date" => {
+            let .Some(day) = iso_serial(said, false) else { return said }
+            let _ = show_number(parse_format(if day == std.f64.floor(day) { "m/d/yyyy" } else { "m/d/yyyy h:mm" }), day, false, mut out)
+        }
+        "time" => {
+            // PT10H20M30S
+            let s: [u8] = said
+            if !said.starts_with("PT") { return said }
+            let secs = 0.0
+            let from: u64 = 2
+            for i in 2..s.len() {
+                if is_digit(s[i]) || s[i] == '.' { continue }
+                let n: Option<f64> = try std.num.parse_f64_bytes(s[from..i])
+                secs += (n ?? 0.0) * (if s[i] == 'H' { 3600.0 } else if s[i] == 'M' { 60.0 } else { 1.0 })
+                from = i + 1
+            }
+            let _ = show_number(parse_format("[h]:mm:ss"), secs / 86_400.0, false, mut out)
+        }
+        _ => {
+            let .Some(v) = attr_f64(r, t, "value") else { return "" }
+            if sort == "percentage" { let _ = show_number(parse_format("0.##%"), v, false, mut out) } else { push_general(mut out, v) }
+        }
+    }
+    out.into_str_lossy()
 }
 
 /// `of:=SUM([.A2:.B2];5)` the way Excel writes it: `SUM(A2:B2,5)`. None when it names another file.
@@ -365,7 +402,7 @@ priv fn excel_formula(code: str) -> Option<str> {
             i += 1
         } else {
             if b == '{' { listed = true } else if b == '}' { listed = false }
-            out.push_byte(if b == ';' || b == '~' { ',' } else if b == '|' && listed { ';' } else if b == '!' && (i < 2 || s[i - 2] != 'F') { ' ' } else { b })
+            out.push_byte(if b == ';' || b == '~' { ',' } else if b == '|' && listed { ';' } else if b == '!' && start > 0 && (s[start - 1] == ']' || s[start - 1] == ')') { ' ' } else { b })
         }
     }
     .Some(out.into_str_lossy().replace("COM.MICROSOFT.", ""))
@@ -402,7 +439,6 @@ priv fn copy_down(mut g: Grid, from: u64, row: u32) {
 }
 
 priv fn put_ods_cell(b: Book, mut g: Grid, row: u32, col: u32, c: OdsCell, mut text: std.bytes.Bytes, url: str) {
-    if text.is_empty() && c.value is .Some(v) { push_general(mut text, v) }
     if c.right > 1 || c.down > 1 { put_merge(mut g, row, col, row + std.num.min(c.down, 1_048_576) - 1, col + std.num.min(c.right, 16_384) - 1) }
     let visible = !text.is_empty() || style_shows(b.styles[c.style])
     // Programs fill the unused rest of a sheet with one long run of empty cells.

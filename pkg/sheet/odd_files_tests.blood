@@ -1,0 +1,67 @@
+/// Files that programs write a little differently.
+namespace sheet
+
+test "a CSV splits where most of its lines do" {
+    let wide = "${"a,".repeat(249)}b\n"
+    assert table_of(std.bytes.of_str("$wide${wide.replace("b", "red;blue")}"), "csv")?.cols == 250
+    let s = table_of(std.bytes.of_str("a;b,1\nc;d,2\n"), "csv")?
+    assert text_at(s, 0, 0) == "a;b" && text_at(s, 1, 1) == "2"
+    assert text_at(table_of(std.bytes.of_str("1,5;2,5\n3,5;4,5\n"), "csv")?, 1, 1) == "4,5"
+}
+
+test "an Excel 95 workbook is read in its own letters" {
+    let out = std.bytes.Bytes.new()
+    record(mut out, 0x809, b"\x00\x05\x05\x00")
+    record(mut out, 0x42, b"\xE3\x04")
+    record(mut out, 0x85, b"\x37\x00\x00\x00\x00\x00\x02\xCF\xF0")
+    record(mut out, 0x0A, [])
+    let at = out.len()
+    record(mut out, 0x809, b"\x00\x05\x10\x00")
+    record(mut out, 0x204, b"\x00\x00\x00\x00\x00\x00\x06\x00\xCF\xF0\xE8\xE2\xE5\xF2")
+    record(mut out, 0x0A, [])
+    out.put_u32_le((std.bytes.rfind(out, b"\x02\xCF\xF0") ?? 6) - 6, at.to_u32())
+    let b = open(out.into_vec(), "xls")?
+    assert b.names() == ["Пр"] && text_at(b.load(0)?, 0, 0) == "Привет"
+}
+
+test "a tab that's only a chart is listed, with its numbers in an xls" {
+    let out = std.bytes.Bytes.new()
+    record(mut out, 0x809, b"\x00\x06\x05\x00")
+    record(mut out, 0x85, b"\x00\x00\x00\x00\x00\x02\x01\x00C")
+    record(mut out, 0x85, b"\x00\x00\x00\x00\x00\x00\x01\x00S")
+    record(mut out, 0x0A, [])
+    let at = out.len()
+    record(mut out, 0x809, b"\x00\x06\x20\x00")
+    record(mut out, 0x1065, b"\x01\x00")
+    record(mut out, 0x203, b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xF8\x3F")
+    record(mut out, 0x203, b"\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x40")
+    record(mut out, 0x1065, b"\x02\x00")
+    record(mut out, 0x204, b"\x00\x00\x00\x00\x00\x00\x03\x00\x00Jan")
+    record(mut out, 0x204, b"\x00\x00\x01\x00\x00\x00\x03\x00\x00Jan")
+    record(mut out, 0x0A, [])
+    let raw = std.bytes.Bytes.from_vec(out.into_vec())
+    raw.put_u32_le((std.bytes.rfind(raw, b"\x02\x01\x00C") ?? 5) - 5, at.to_u32())
+    let b = open(raw.into_vec(), "xls")?
+    assert b.names() == ["C", "S"] && b.first() == 1
+    let s = b.load(0)?
+    assert s.rows == 1 && s.cols == 3 && text_at(s, 0, 0) == "Jan" && text_at(s, 0, 1) == "1.5" && text_at(s, 0, 2) == "2"
+    assert error_name(43) == "#GETTING_DATA"
+}
+
+test "a chart's tab in an xlsx is empty, and lists of texts that are missing leave the numbers" {
+    let z = zip.Archive.new()
+    put(mut z, "_rels/.rels", rels("<Relationship Id=\"r1\" Type=\"x/officeDocument\" Target=\"/xl/workbook.xml\"/>"))?
+    put(mut z, "xl/workbook.xml", "<workbook><sheets><sheet name=\"Chart\" r:id=\"r2\"/><sheet name=\"One\" r:id=\"r1\"/></sheets></workbook>")?
+    put(mut z, "xl/_rels/workbook.xml.rels", rels("<Relationship Id=\"r1\" Type=\"x/worksheet\" Target=\"a.xml\"/><Relationship Id=\"r2\" Type=\"x/chartsheet\" Target=\"c.xml\"/><Relationship Id=\"r3\" Type=\"x/sharedStrings\" Target=\"gone.xml\"/>"))?
+    put(mut z, "xl/a.xml", "<worksheet><sheetData><row r=\"1\"><c r=\"A1\"><v>7</v></c><c r=\"B1\" t=\"s\"><v>0</v></c></row></sheetData></worksheet>")?
+    let b = open(zip.Archive.to_bytes(z), "xlsx")?
+    assert b.names() == ["Chart", "One"] && b.first() == 1 && b.load(0)?.rows == 0 && text_at(b.load(1)?, 0, 0) == "7"
+}
+
+test "values of an ods without the text to show still show" {
+    let z = zip.Archive.new()
+    let cell: fn(str, str) -> str = { sort, more => "<table-cell value-type=\"$sort\" $more/>" }
+    put(mut z, "content.xml", "<document-content><body><spreadsheet><table name=\"One\"><table-row>${cell("date", "date-value=\"2024-01-31\"")}${cell("time", "time-value=\"PT10H20M30S\"")}${cell("boolean", "boolean-value=\"true\"")}${cell("string", "string-value=\"a\"")}${cell("percentage", "value=\"0.125\"")}${cell("float", "value=\"0.125\"")}</table-row></table></spreadsheet></body></document-content>")?
+    let s = table_of(zip.Archive.to_bytes(z), "ods")?
+    assert [c.text.clone() for c in s.row(0)] == ["1/31/2024", "10:20:30", "TRUE", "a", "12.5%", "0.125"]
+}

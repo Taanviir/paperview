@@ -166,7 +166,7 @@ pub fn Sheet.col_hidden(s: Sheet, col: u64) -> bool { col < s.col_info.len() && 
 priv enum Source { Xlsx, Xls, Xml, Ods, Text, Web }
 
 /// Where a sheet is: a part of the zip, or a stretch of `Book.data`.
-priv struct Tab { name: str, part: str = "", at: u64 = 0, end: u64 = 0, hidden: bool = false }
+priv struct Tab { name: str, part: str = "", at: u64 = 0, end: u64 = 0, hidden: bool = false, chart: bool = false }
 
 pub struct Book {
     /// Grows as sheets are loaded; an index stays good.
@@ -258,11 +258,19 @@ pub fn Book.names(b: Book) -> Vec<str> { [t.name.clone() for t in b.tabs] }
 /// Whether the file keeps sheet `i` of `Book.names` out of sight.
 pub fn Book.hides(b: Book, i: u64) -> bool { i < b.tabs.len() && b.tabs[i].hidden }
 
+/// The sheet to start with: one with cells that the file doesn't hide, if it has any.
+pub fn Book.first(b: Book) -> u64 {
+    for i in 0..b.tabs.len() { if !b.tabs[i].hidden && !b.tabs[i].chart { return i } }
+    for i in 0..b.tabs.len() { if !b.tabs[i].hidden { return i } }
+    0
+}
+
 /// Reads sheet `i` of `Book.names`.
 pub fn Book.load(mut b: Book, i: u64) -> Sheet fails { Error } {
     if i >= b.tabs.len() { fail .NoSuchSheet }
     match b.source {
-        .Xlsx => { let s = read_xlsx(mut b, i)?; solve_sheet(mut b, i, move s) }
+        // Charts of an .xlsx keep their numbers in the sheets they're of.
+        .Xlsx => if b.tabs[i].chart { Sheet {} } else { let s = read_xlsx(mut b, i)?; solve_sheet(mut b, i, move s) }
         .Xls => load_xls(mut b, i)
         .Xml => load_xml(mut b, i)
         .Ods => load_ods(mut b, i)

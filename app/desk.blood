@@ -205,10 +205,8 @@ priv fn Desk.lay(mut d: Desk, mut s: State, w: f64, h: f64) {
 
 pub fn Desk.open_sheet(mut d: Desk, mut s: State, move bytes: Vec<u8>, ext: str) needs { std.sys.Fs } fails { sheet.Error } {
     let b = sheet.open(move bytes, ext)?
-    let info = TableInfo { names: b.names() }
+    let info = TableInfo { names: b.names(), active: b.first() }
     for i in 0..info.names.len() { info.hides.push(b.hides(i)) }
-    while info.active + 1 < info.names.len() && info.hides[info.active] { info.active += 1 }
-    if info.hides[info.active] { info.active = 0 }
     d.list_fonts()
     let book = layout.Book.new(d.library.clone())
     let t = provide { DiskFonts } { fitted_table(move b, info.active, mut book)? }
@@ -434,10 +432,8 @@ pub fn Desk.preview(mut d: Desk, path: str, dark: bool) -> Option<image.Image> n
             let .Some(b) = move bytes else { return .None }
             let read: Option<sheet.Book> = try sheet.open(b.into_vec(), ext_of(path))
             let .Some(k) = move read else { return .None }
-            let first: u64 = 0
-            while k.hides(first) { first += 1 }
+            let first = k.first()
             k.most_rows = 60
-            if first >= k.names().len() { first = 0 }
             d.for_editing()
             let .Some(book) = d.book_out() else { return .None }
             let made: Option<page.Page> = provide { DiskFonts } { try { table_card(fitted_table(move k, first, mut book)?, dark, mut book) } }
