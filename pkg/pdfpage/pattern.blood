@@ -407,7 +407,7 @@ fn File.fill_pattern(mut f: File, mut doc: page.Doc, mut d: Draw, scope: Scope, 
     let j1 = ((reach.y1 - t.area.y0) / t.ys).floor()
     if !(i1 >= i0) || !(j1 >= j0) { return true }
     let tiles = (i1 - i0 + 1.0) * (j1 - j0 + 1.0)
-    if tiles > 5000.0 { return false }
+    if tiles > 5000.0 || is_fine(t, to_page) { return false }
     let cell = f.cell(mut doc, mut d, scope, pattern, ink, to_page)
     if cell.len() == 0 { return true }
     if tiles * (cell.len() + 4).to_f64() > TILE_OPS.to_f64() { return false }
@@ -429,6 +429,9 @@ fn File.fill_pattern(mut f: File, mut doc: page.Doc, mut d: Draw, scope: Scope, 
     if apart { d.ops.push(.GroupEnd) }
     true
 }
+
+/// Whether a tile is so small that what's in it would be drawn as whole pixels.
+priv fn is_fine(t: Tiling, m: page.Matrix) -> bool { std.f64.hypot(m.a, m.b) * t.xs < 4.0 || std.f64.hypot(m.c, m.d) * t.ys < 4.0 }
 
 @derive(Copy)
 struct Tiling { area: Area, xs: f64, ys: f64 }
@@ -481,8 +484,9 @@ fn File.pattern_paint(mut f: File, mut doc: page.Doc, mut d: Draw, scope: Scope,
     let .Some(t) = f.tiling(ink.pattern) else { return .None }
     let across = std.f64.hypot(to_page.a, to_page.b) * t.xs
     let down = std.f64.hypot(to_page.c, to_page.d) * t.ys
-    let w = clamp_to((across * 3.0).ceil(), 1.0, 1200.0)
-    let h = clamp_to((down * 3.0).ceil(), 1.0, 1200.0)
+    // Edges fall on whole pixels, so a small tile needs many of them for its shapes to keep their size.
+    let w = clamp_to((across * 3.0).ceil(), 64.0, 1200.0)
+    let h = clamp_to((down * 3.0).ceil(), 64.0, 1200.0)
     let place = page.concat(m, page.Matrix { a: t.xs, d: t.ys, e: t.area.x0, f: t.area.y0 })
     let num: u32 = match ink.pattern { .Stream(i) => f.a.streams[i].num, _ => 0 }
     let key = (num, pack(with_alpha(ink.color, alpha)), w.to_u32(), h.to_u32())
