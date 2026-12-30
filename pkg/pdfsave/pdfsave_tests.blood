@@ -232,3 +232,20 @@ test "a line read from the right starts there" {
     let l = set_styled("\u{628}\u{628}", Style { size: 10.0, color: svg.rgba(0, 0, 0, 255) }, faces)
     assert l.carets.len() == 3 && l.carets[0].x > l.carets[1].x && l.carets[1].x > l.carets[2].x && l.carets[2].x.abs() < 0.01
 }
+
+test "letters joined into one glyph read back from the PDF" {
+    provide { std.tasks.PoolTasks } {
+        let faces = paint.Faces.new()
+        faces.set(0, font.Face.parse(std.text.from_hex(TINY_TTF) ?? [], 0)?, false, false)
+        let p = page.Page { w: 200.0, h: 100.0 }
+        let glyphs: Vec<page.Glyph> = []
+        let x = 0.0f64
+        for s in faces.shape(0, "AfiB", false, font.Options { ligatures: true }) { glyphs.push(page.Glyph { id: s.gid, x: x, y: 0.0 }); x += s.advance }
+        assert glyphs.len() == 3
+        p.ops.push(.Glyphs { run: page.GlyphRun { font: 0, m: page.Matrix { a: 20.0, d: -20.0, e: 10.0, f: 50.0 }, glyphs: move glyphs, paint: .Solid { color: svg.rgba_black() } } })
+        p.spans.push(page.Span { text: "AfiB", x: 10.0, y: 34.4, w: x * 20.0, h: 20.0 })
+        let said = ""
+        for s in drawn(from_pages(page.Doc { pages: [move p] }, faces, Extras {}))?.spans { said.push(s.text) }
+        assert said == "AfiB"
+    }
+}

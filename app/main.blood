@@ -313,21 +313,33 @@ priv fn draw_pages(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk)
 /// Takes the player's newest state and video frame.
 priv fn follow(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut frame: Vec<u8>) needs { ui.WindowHost, media.Player } {
     let .Some(p) = std.mem.take(mut s.playing) else { return }
+    let was = clock_of(p)
+    let moved = false
     let wide = (viewer_w(s) * s.scale).to_u32()
     let high = (s.win_h * s.scale).to_u32()
     let slot = frame_slot(s)
     try {
         let fresh = media.Player.frame(p.handle, wide, high, mut frame)?
         p.now = media.Player.state(p.handle)?
+        moved = fresh
         if fresh {
             let w = p.now.frame_width.to_u64()
             let h = p.now.frame_height.to_u64()
             let _ = r.with_window(.Main, { mut win => p.shown = win.upload_external(slot, frame.view_of(), w, h, .Bgra8) })
         }
     } catch { _ => {} }
+    if moved || clock_of(p) != was { r.invalidate(.Main) }
     s.playing = .Some(p)
-    r.invalidate(.Main)
 }
+
+/// What the player shows besides the picture. The bar moves four times a second.
+priv fn clock_of(p: Playing) -> (media.State, Option<str>) { (media.State { position: (p.now.position * 4.0).floor(), ..p.now.clone() }, cue_at(p)) }
+
+/// What reading aloud shows.
+priv fn said_now(s: State) -> Option<(u64, u64, Phase, Option<Range>)> { if s.aloud is .Some(a) { .Some((a.page, a.at, a.phase, a.word)) } else { .None } }
+
+/// How long the window can leave a page or a player alone.
+priv fn player_wait(s: State) -> u64 { if s.playing is .Some(p) { if p.now.playing && p.now.has_video { 8 } else { 50 } } else if s.web.is_some() { 50 } else { 250 } }
 
 /// What floats over the pages now: left, top, width and height of each.
 priv fn floating(s: State) -> Vec<(f32, f32, f32, f32)> {
@@ -981,7 +993,15 @@ priv fn fill_cards(mut s: State, mut r: ui.app.Runner<Win, Msg>, jobs: std.sync.
     let k = shelf_of(s, f)
     let (first, end) = card_rows(s, f)
     if f.dark != s.dark { f.dark = s.dark; for i in 0..f.cards.len() { if kind_of(f.cards[i].path) == .Text || kind_of(f.cards[i].path) == .Sheet { f.cards[i].tried = false } } }
-    for i in k.cards(first).0..(if end > first { k.cards(end - 1).1 } else { 0 }) {
+    let (a, b) = if end > first { (k.cards(first).0, k.cards(end - 1).1) } else { (0u64, 0u64) }
+    // The window takes 1024 pictures at most, so cards far from view give theirs back.
+    let spare = 200 - std.num.min(b - a, 200)
+    for i in 0..f.cards.len() {
+        if (i + spare / 2 < a || i >= b + spare / 2) && !f.cards[i].image.is_none() { s.loose.push(f.cards[i].image); f.cards[i].image = ui.ImageId.none(); f.cards[i].tried = false }
+    }
+    for i in a..b {
+        // A few at a time, so that those in view come first after a scroll.
+        if s.waiting >= 6 { break }
         if f.cards[i].tried { continue }
         f.cards[i].tried = true
         if f.cards[i].is_dir || !has_face(f.cards[i].path) || f.cards[i].path == s.shunned { continue }
@@ -992,8 +1012,10 @@ priv fn fill_cards(mut s: State, mut r: ui.app.Runner<Win, Msg>, jobs: std.sync.
 }
 
 /// What a crash left of the file that's just been opened goes back on it, still unsaved.
-priv fn bring_back(mut s: State, mut desk: Desk) needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, winshell.Pictures } {
+priv fn bring_back(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk) needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, ui.WindowHost, winshell.Host, winshell.Pictures } {
     let .Some(w) = put_work_back(mut s) else { return }
+    // What was added has its place on the turned pages.
+    if w.turn > 0 { turn(mut s, mut r, mut desk, w.turn) }
     let .Some(o) = w.order else { return }
     let said = s.toast.clone()
     let was = s.changed
@@ -1076,6 +1098,12 @@ priv fn fill_sheets(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut crew: Crew
         if !p.all[c.1].image.is_none() { s.loose.push(p.all[c.1].image) }
         p.all[c.1].image = id
         p.all[c.1].drawn = c.2
+        // As with cards, those far from it give theirs back.
+        let at = p.now.order.find_index({ x => x == c.1 }) ?? 0
+        for k in 0..p.now.order.len() {
+            let x = p.now.order[k]
+            if (k + 200 < at || k > at + 200) && !p.all[x].image.is_none() { s.loose.push(p.all[x].image); p.all[x].image = ui.ImageId.none(); p.all[x].asked = 9 }
+        }
         r.invalidate(.Main)
     }
     while crew.sheeting < 2 && pages_shown_in(s) {
@@ -1689,6 +1717,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
     let past: Option<bool> = try std.sys.Fs.exists(join(join(home(), "history"), "index.json"))
     s.history = past == .Some(true) && !looking
     let looked_at: i64 = 0
+    let disk_at: i64 = 0
     let ready = false
     let iconed = false
     let focus_in: u64 = 0
@@ -1744,7 +1773,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
     if slanted() is .Some(file) { r.font(SLANTED, file) }
     loop {
         // Looks in on the page and the crew this often. A timer would redraw the window each time.
-        r.set_idle_wait_ms(if s.drawing > 0 { 3 } else if s.saving.is_some() { 30 } else if searching(s) { 8 } else if s.waiting > 0 || s.coming.is_some() || s.unpacking != "" || (s.whole && (s.what == .Picture) && s.leaves.len() > 0 && s.leaves[0].px_w.to_f32() < s.leaves[0].w) { 8 } else if s.web.is_some() { 50 } else { 250 })
+        r.set_idle_wait_ms(if s.drawing > 0 { 3 } else if s.saving.is_some() { 30 } else if searching(s) { 8 } else if s.waiting > 0 || s.coming.is_some() || s.unpacking != "" || (s.whole && (s.what == .Picture) && s.leaves.len() > 0 && s.leaves[0].px_w.to_f32() < s.leaves[0].w) { 8 } else if s.preview.len() > 0 && s.preview_rev != last_rev { 30 } else if s.aloud.is_some() { 40 } else { std.num.min(player_wait(s), if s.pair { player_wait(s.beside[0]) } else { 250 }) })
         let window = r.window_handle(.Main)
         measure_boxes(mut s, window)
         let caret: Option<(ui.Id, u64)> = .None
@@ -1766,12 +1795,8 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             // Straight after the window: a timer or `frame` in between makes `ui.app` drop these.
             sh.on_close(.Close)
             sh.on_change { w => .Resized { w: w.w, h: w.h, scale: w.scale } }
-            if s.playing is .Some(p) { if p.now.playing { sh.frame() } else { sh.every("player", std.time.millis(100), .Tick) } }
-            if s.pair { if s.beside[0].playing is .Some(p) { if p.now.playing { sh.frame() } else { sh.every("player beside", std.time.millis(100), .Tick) } } }
-            if s.path != "" && s.edit.is_none() { sh.every("disk", std.time.millis(1500), .CheckDisk) }
             if s.changed && s.edit.is_none() { sh.every("work", std.time.millis(1500), .KeepWork) }
             if s.edit.is_some() { sh.every("edit", std.time.millis(2000), .EditWatch) }
-            if s.aloud.is_some() { sh.every("aloud", std.time.millis(40), .Tick) }
             if stirred(s) { sh.every("rest", std.time.millis(2500), .Rest) }
             sh.every("news", std.time.millis(if s.update is .Asking || s.update is .Getting { .. } { 400 } else { 60000 }), .Tick)
             if s.side_next != "" { sh.every("step", std.time.millis(140), .SideShow) }
@@ -1813,6 +1838,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             if s.history && std.sys.Clock.wall().ns - looked_at > 600000000000 { looked_at = std.sys.Clock.wall().ns; let _ = versions.try_send(.Look { folders: s.pins.clone() }) }
         } }
         if !looking { follow_git(mut s, jobs) }
+        if std.sys.Clock.wall().ns - disk_at > 1500000000 { disk_at = std.sys.Clock.wall().ns; let sink = ui.Cmds<Msg>.new(); on(mut s, .CheckDisk, mut sink) }
         if framed is .Some(now) { if now != s.frame { s.frame = now; r.invalidate(.Main) } }
         let dropped: Option<Vec<str>> = try winshell.Host.take_drops()
         let sent: Option<Vec<str>> = try winshell.Host.take_messages()
@@ -1949,7 +1975,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         if s.pair {
             let over = floating(s)
             if s.beside.try_pop() is .Some(o) {
-                if o.web.is_some() { if follow_web(mut o, over) { r.invalidate(.Main) }; r.wake_now() }
+                if o.web.is_some() { if follow_web(mut o, over) { r.invalidate(.Main) } }
                 if o.playing.is_some() { follow(mut o, mut r, mut frame) }
                 s.beside.push(move o)
             }
@@ -1996,7 +2022,6 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             if rev != last_rev { last_rev = rev; changed_at = std.sys.Clock.wall().ns }
             // The keyboard comes first, so nothing typed while the preview is made gets lost.
             let due = focus_in == 0 && (s.preview.is_empty() || (s.preview_rev != rev && std.sys.Clock.wall().ns - changed_at > 250000000))
-            if s.preview_rev != rev { r.wake_now() }
             if due { third.share_fonts(desk); make_preview(mut s, mut third); s.preview_rev = rev; r.invalidate(.Main) }
             follow_preview(mut s)
             if s.preview.try_pop() is .Some(o) { draw_pages(mut o, mut r, mut third); s.preview.push(move o) }
@@ -2038,9 +2063,9 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             }
             r.invalidate(.Main)
         }
-        let reading = s.aloud.is_some()
+        let said = said_now(s)
         reader.step(mut s, mut desk, lines)
-        if reading { r.invalidate(.Main) }
+        if said_now(s) != said { r.invalidate(.Main) }
         if s.web.is_some() {
             for (key, mods) in web_keys(s) {
                 if r.find_slot(.Main) is .Some(k) { if r.take_slot(k) is .Some(w) {
@@ -2132,7 +2157,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                         }
                         if s.installed && s.path != from && !is_copy(s, s.path) { let _: Option<()> = try winshell.Host.note_recent(s.path) }
                         s.seen = stamp_of(s.path)
-                        bring_back(mut s, mut desk)
+                        bring_back(mut s, mut r, mut desk)
                         if s.history && !is_copy(s, s.path) { let _ = versions.try_send(.Note { path: s.path.clone() }) }
                         if how.line > 0 { desk.go_to_line(mut s, how.line) }
                         if how.find != "" && (s.doc.pages.len() > 0 && s.what != .Picture || s.table.is_some()) { s.find = .Some(Find { query: how.find.clone() }) }

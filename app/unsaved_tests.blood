@@ -24,3 +24,16 @@ test "what wasn't saved comes back after a crash, pictures too, and goes once it
         assert read_work("/d/a.pdf").is_none()
     }
 }
+
+test "a signature that couldn't be kept the first time is kept the next" {
+    provide { std.tasks.PoolTasks, std.sim.SimDisk, std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?), winshell.Pictures.Memory } {
+        let s = State { path: "/d/a.pdf", seen: "1", changed: true, leaves: [Leaf { w: 800.0, h: 1000.0 }] }
+        s.stamps = [Stamp { kind: .Signature, page: 0, x: 0.0, y: 0.0, w: 20.0, h: 10.0, picture: page.Picture { w: 1, h: 1, rgba: [1, 2, 3, 255] }, ink: 1 }]
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 1, space: 0 })
+        keep_work(mut s)
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+        keep_work(mut s)
+        let t = State { path: "/d/a.pdf", seen: "1", leaves: [Leaf { w: 800.0, h: 1000.0 }] }
+        assert put_work_back(mut t).is_some() && t.stamps.len() == 1
+    }
+}

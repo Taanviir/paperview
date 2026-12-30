@@ -159,7 +159,12 @@ pub fn Store.versions(s: Store, path: str) -> Vec<KeptAt> needs { std.sys.Fs } {
 
 pub fn Store.content(s: Store, path: str, id: i64) -> Option<Vec<u8>> needs { std.sys.Fs } {
     let .Some(i) = s.place(path) else { return .None }
-    for v in s.index.files[i].all { if v.seen == id { return try std.sys.Fs.read(s.blob_at(v.blob)) } }
+    for v in s.index.files[i].all {
+        if v.seen != id { continue }
+        let got: Option<Vec<u8>> = try std.sys.Fs.read(s.blob_at(v.blob))
+        // One that's damaged isn't that version any more.
+        if got is .Some(b) && hash_of(b.view_of()) == v.blob { return .Some(b.clone()) }
+    }
     .None
 }
 

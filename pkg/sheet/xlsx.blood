@@ -26,6 +26,7 @@ priv fn open_xlsx(move files: zip.Archive) -> Book fails { Error } {
         if !opens(t) { continue }
         if t.named(buf, "workbook") { known = true }
         else if t.named(buf, "workbookPr") { b.mac_dates = attr_on(r, t, "date1904", false) }
+        else if t.named(buf, "calcPr") { b.unsolved = attr_on(r, t, "fullCalcOnLoad", false) }
         else if t.named(buf, "sheet") && b.tabs.len() < MAX_SHEETS {
             let id = attr_text(r, t, "id") ?? ""
             for rel in rels {
@@ -37,6 +38,8 @@ priv fn open_xlsx(move files: zip.Archive) -> Book fails { Error } {
         }
     }
     if !known { fail .Malformed }
+    // One with only charts.
+    if b.tabs.is_empty() { fail .NoSuchSheet }
     b
 }
 
@@ -148,6 +151,8 @@ priv fn read_xlsx(mut b: Book, i: u64) -> Sheet fails { Error } {
                 if name.len() == 1 {
                     if name[0] == 'c' && in_cell {
                         in_cell = false
+                        // Programs that can't work out formulas write 0 and leave it to Excel.
+                        if b.unsolved && spot.sort == .Number && (code.len() > 0 || group.is_some()) && std.bytes.eq(value.view_of(), b"0") { value.clear() }
                         // Without a result it's worked out like any other.
                         if code.len() == 0 && value.view_of().len() == 0 { if group is .Some(n) { if shared.get_cloned(n) is .Some(m) {
                             code.push_str(shifted(g.codes[m.0], spot.row.to_i64() - m.1.to_i64(), spot.col.to_i64() - m.2.to_i64()))

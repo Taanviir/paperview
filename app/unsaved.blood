@@ -37,14 +37,17 @@ pub fn keep_work(mut s: State) needs { std.sys.Env, std.sys.Fs } {
     let text = std.json.encode(w)
     if s.kept_work == text { return }
     let _: Option<()> = try std.sys.Fs.make_dir_all(work_dir())
+    // A picture that couldn't be written is tried again next time.
+    let whole = true
     for t in s.stamps {
         if t.ink == 0 || s.kept_inks.contains(t.ink) { continue }
-        s.kept_inks.push(t.ink)
+        let put: Option<()> = .None
         let png: Option<Vec<u8>> = try image.png_encode(image.Image { w: t.picture.w, h: t.picture.h, pixels: t.picture.rgba.clone() })
-        if png is .Some(b) { let _: Option<()> = try std.sys.Fs.write_atomic(picture_file(s.path, t.ink), b.view_of()) }
+        if png is .Some(b) { put = try std.sys.Fs.write_atomic(picture_file(s.path, t.ink), b.view_of()) }
+        if put.is_some() { s.kept_inks.push(t.ink) } else { whole = false }
     }
     let done: Option<()> = try std.sys.Fs.write_atomic(work_at(s.path), std.bytes.of_str(text).view_of())
-    if done.is_some() { s.kept_work = text; s.kept_for = s.path.clone() }
+    if done.is_some() { if whole { s.kept_work = text }; s.kept_for = s.path.clone() }
 }
 
 /// Lets go of the copy once there's nothing unsaved.

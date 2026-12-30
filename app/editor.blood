@@ -294,9 +294,11 @@ pub fn Editor.replace_all(mut e: Editor, what: str, with: str) -> u64 {
     if what == "" { return 0 }
     let want = wanted(what)
     let n: u64 = 0
-    e.groups += 1
-    e.group = e.groups
     let at = e.caret
+    // The lines from the first that changes to the last go in as one change, however many there are.
+    let rows: Vec<str> = []
+    let first: Option<u64> = .None
+    let last: u64 = 0
     for i in 0..e.lines.len() {
         let s = e.lines[i].clone()
         let out = ""
@@ -307,13 +309,15 @@ pub fn Editor.replace_all(mut e: Editor, what: str, with: str) -> u64 {
             from = to
             n += 1
         }
-        if from == 0 { continue }
         out.push(s[from..s.len()])
-        e.anchor = Pos { line: i, at: 0 }
-        e.caret = Pos { line: i, at: s.len() }
-        e.replace_one(out, false)
+        if from > 0 { last = i; if first.is_none() { first = .Some(i) } }
+        if first.is_some() { rows.push(out) }
     }
-    e.group = 0
+    let .Some(top) = first else { return 0 }
+    rows.truncate(last + 1 - top)
+    e.anchor = Pos { line: top, at: 0 }
+    e.caret = Pos { line: last, at: e.lines[last].len() }
+    e.replace_one(std.text.join(rows, "\n"), false)
     let line = std.num.min(at.line, e.lines.len() - 1)
     e.put(Pos { line: line, at: e.lines[line].floor_char_boundary(std.num.min(at.at, e.lines[line].len())) }, false)
     n
