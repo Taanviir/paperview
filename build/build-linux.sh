@@ -56,6 +56,9 @@ Suggests: git, fonts-crosextra-carlito, fonts-noto-cjk
 Description: Reads documents, slides, spreadsheets, pictures and videos
  $say
 C
+# Up to 0.10 the command was a link that package made for itself, and takes away as it goes.
+link='[ -e /usr/bin/paperview ] || ln -sf ../lib/paperview/paperview /usr/bin/paperview'
+printf '#!/bin/sh\n%s\n' "$link" > "$out/deb/DEBIAN/postinst"; chmod 755 "$out/deb/DEBIAN/postinst"
 dpkg-deb --root-owner-group -Zxz --build "$out/deb" "$out/Paperview-amd64.deb" > /dev/null
 
 # .rpm
@@ -74,6 +77,9 @@ Recommends: vulkan-loader, mesa-vulkan-drivers, webkit2gtk4.1, gstreamer1-plugin
 %global _build_id_links none
 %description
 $say
+%posttrans
+$link
+[ ! -d /opt/Paperview ] || find /opt/Paperview -depth -type d -empty -delete
 %install
 cp -a "$out/tree/." %{buildroot}/
 %files
