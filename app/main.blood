@@ -2322,6 +2322,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                         crew.let_go(mut s)
                         let from = s.path.clone()
                         let left = stop_of(s)
+                        let line: Option<(u64, f64, f64)> = match s.edit { .Some(d) => if path == s.path { .Some(d.top_line()) } else { .None }, .None => .None }
                         keep_spot(mut s)
                         open_path(mut s, mut r, mut desk, path, "", how, move ready)
                         if take_up(mut s) { focus_in = 3; desk.for_editing() }
@@ -2331,6 +2332,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                         }
                         if s.path != left && !looking { note_opened(mut s, left, s.path.clone(), how.step) }
                         if s.path != from { back_to_spot(mut s) }
+                        else if line is .Some(at) { back_to_spot(mut s); desk.stay_at(mut s, at) }
                         // The files either side are likely next, the way it's going first.
                         if looking { continue }
                         let near: Vec<str> = []
@@ -2411,9 +2413,12 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     leave_screen(mut s)
                     let from = desk.line_in_view(s)
                     let (code, wrap) = (s.code, s.wrap_code)
+                    let room = content_h(s) - viewer_h(s)
+                    let share = if from.is_none() && room > 1.0 && s.leaves.len() > 0 { (s.scroll / room).to_f64() } else { 0.0 }
                     start_edit(mut s)
                     if std.mem.take(mut s.edit) is .Some(d) {
                         d.start_at = from
+                        if share > 0.0 { d.start_share = .Some(share) }
                         if code { d.wrap = wrap }
                         s.edit = .Some(move d)
                     }

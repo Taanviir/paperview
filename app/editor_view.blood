@@ -36,6 +36,8 @@ pub struct Edit {
     pub clash_rev: u64 = 0
     /// The line it opens at, from 0, and how far into it, in points.
     pub start_at: Option<(u64, f64)> = .None
+    /// How far down it opens, of all of it, for text that reads in another form than it's written in.
+    pub start_share: Option<f64> = .None
     /// The `rev` that a copy was last kept of.
     pub kept: u64 = 0
     /// What's folded away: the line that stays, and the last that doesn't.
@@ -215,6 +217,14 @@ pub fn Edit.seen_at(d: Edit, p: Pos) -> (u64, u64) {
     while k > 0 && rows[k] > p.at { k -= 1 }
     let turns = turns_of(s, rows[k], if k + 1 < rows.len() { rows[k + 1] } else { s.len() })
     (d.tops[p.line] + k, shown_cell(s, turns, p.at, width_of(s, rows[k], p.at)))
+}
+
+/// The line at the top of the view and how far into it, in points, and how far down that is of all of it.
+pub fn Edit.top_line(d: Edit) -> (u64, f64, f64) {
+    let row = std.f64.max((d.scroll - ABOVE) / ROW, 0.0).to_u64()
+    let line = index_of_row(d.tops, std.num.min(row, d.tops[d.tops.len() - 1] - 1))
+    let room = d.height() - d.tall
+    (line, std.f64.max(d.scroll - ABOVE - d.tops[line].to_f64() * ROW, 0.0), if room > 1.0 { std.f64.min(d.scroll / room, 1.0) } else { 0.0 })
 }
 
 /// The place nearest a row and a point across it, in cells.

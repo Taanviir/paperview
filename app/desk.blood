@@ -381,6 +381,23 @@ pub fn Desk.go_to_line(mut d: Desk, mut s: State, line: u64) needs { std.tasks.T
     if line_beside(s.doc.pages[i], y) is .Some((a, b)) { s.selected = .Some(Range { from: Spot { page: i, span: a, at: 0 }, to: Spot { page: i, span: b, at: s.doc.pages[i].spans[b].text.len() } }) }
 }
 
+/// Back from the editor, the line that was at its top is at the top here.
+pub fn Desk.stay_at(mut d: Desk, mut s: State, at: (u64, f64, f64)) needs { std.sys.Fs } {
+    if s.leaves.is_empty() { return }
+    let laid: Option<(u64, f64)> = .None
+    if d.whole_lines && d.plain.is_some() && at.0 > 0 {
+        if d.book_out() is .Some(book) {
+            if d.plain is .Some(p) { laid = .Some(provide { DiskFonts } { p.top_of(at.0, mut book) }) }
+            d.book_in(move book)
+        }
+    }
+    s.scroll = match laid {
+        .Some(p) => top_of(s, p.0) + (p.1 + at.1).to_f32() * shown_zoom(s) * 4.0 / 3.0
+        .None => at.2.to_f32() * std.f32.max(content_h(s) - viewer_h(s), 0.0)
+    }
+    settle(mut s)
+}
+
 /// The editor as the window shows it now, if that has changed since it was last drawn.
 /// The line of the file at the top of the view, from 0, and how far into it that is, in points.
 pub fn Desk.line_in_view(mut d: Desk, s: State) -> Option<(u64, f64)> needs { std.sys.Fs } {
@@ -410,6 +427,12 @@ pub fn Desk.edit_picture(mut d: Desk, mut s: State) -> Option<paint.Bitmap> need
         let k = std.num.min(line, t.e.lines.len() - 1)
         t.e.put(Pos { line: k, at: 0 }, false)
         t.scroll = t.tops[k].to_f64() * ROW + ABOVE + down
+    }
+    if std.mem.take(mut t.start_share) is .Some(share) {
+        t.scroll = share * std.f64.max(t.height() - t.tall, 0.0)
+        // The caret is in view, so the first key doesn't jump back up.
+        let k = t.top_line().0
+        t.e.put(Pos { line: if share > 0.0 { std.num.min(k + 1, t.e.lines.len() - 1) } else { k }, at: 0 }, false)
     }
     t.keep_in(h.to_f64() / unit)
     let shot = EditShot { looked: t.e.looked, side: t.side, wrap: t.wrap, on_clash: t.on_clash, clashes: t.clash.len(), rev: t.e.rev, caret: t.e.caret, anchor: t.e.anchor, scroll: t.scroll, w: w, h: h, sharp: zoom * s.scale, dark: s.dark }
