@@ -335,3 +335,25 @@ test "a history can go down or up, from a branch of any name, and bars can lie" 
         assert says(m) == "root|Bang|Cloud"
     }
 }
+
+priv fn inks_of(p: page.Page) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for op in p.ops {
+        let paint: Option<page.Paint> = match op { .Fill { paint, .. } => .Some(paint.clone()), .Stroke { paint, .. } => .Some(paint.clone()), .Glyphs { run } => .Some(run.paint.clone()), _ => .None }
+        if paint is .Some(x) { if x is .Solid { color } { out.push((color.r.to_u32() << 16) | (color.g.to_u32() << 8) | color.b.to_u32()) } }
+    }
+    out
+}
+
+test "boxes, arrows and groups have the colours they are given" {
+    provide { layout.FontFiles.None } {
+        let .Some(p) = drawn("flowchart LR\nA:::hot --> B\nsubgraph g\nC\nend\nclassDef hot fill:#f96,stroke:#123456;\nclassDef cool fill:rgb(1, 2, 3)\nclass B, C cool\nstyle g fill:#efefef\nlinkStyle 0 stroke:#ff0001") else { assert false; return }
+        let all = inks_of(p)
+        for want in [0xff9966u32, 0x123456, 0x010203, 0xefefef, 0xff0001, 0xffffff] { assert all.contains(want) }
+        for code in ["stateDiagram\nclassDef x fill:#010203\nA --> B:::x", "classDiagram\nclass A:::x\nclassDef x fill:#010203", "classDiagram\nclass A\nstyle A fill:#010203", "erDiagram\nA ||--|| B : c\nstyle B fill:#010203", "quadrantChart\nA: [0.1, 0.2] color: #010203"] {
+            let .Some(q) = drawn(code) else { assert false; return }
+            assert inks_of(q).contains(0x010203)
+        }
+        assert tint_of("fill:nothing,,:;stroke-width:-9px").fill.is_none() && names_first("a , b c:d").0.len() == 2 && names_first("a , b c:d").1 == "c:d"
+    }
+}

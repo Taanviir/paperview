@@ -510,25 +510,27 @@ priv fn quadrant(mut source: Source, look: Look, mut book: layout.Book) -> Optio
     let names: Vec<str> = ["", "", "", ""]
     let across = ("", "")
     let up = ("", "")
-    let points: Vec<(str, f64, f64)> = []
+    let points: Vec<(str, f64, f64, Tint)> = []
+    let wardrobe = Wardrobe {}
     for i in 1..lines.len() {
         source.at = i
         let s = lines[i]
         if after(s, "title") is .Some(x) { title = clean_label(x); continue }
-        if is_styling(s) { continue }
+        if wardrobe.read(s, false) || is_styling(s) { continue }
         if after(s, "x-axis") is .Some(x) { let q = cut_at(x, "-->") ?? (x, ""); across = (clean_label(q.0), clean_label(q.1)); continue }
         if after(s, "y-axis") is .Some(x) { let q = cut_at(x, "-->") ?? (x, ""); up = (clean_label(q.0), clean_label(q.1)); continue }
         let named = false
         for k in 0..4u64 { if after(s, "quadrant-${k + 1}") is .Some(x) { names[k] = clean_label(x); named = true } }
         if named { continue }
         let (name, rest) = cut_words(s)
-        let .Some((place, _)) = cut_at(rest, "]") else { return .None }
+        let .Some((place, extra)) = cut_at(rest, "]") else { return .None }
         let .Some(xy) = list_of("$place]") else { return .None }
         if xy.len() != 2 { return .None }
         let .Some(x) = amount(xy[0]) else { return .None }
         let .Some(y) = amount(xy[1]) else { return .None }
         if x < 0.0 || x > 1.0 || y < 0.0 || y > 1.0 { return .None }
-        points.push((clean_label(without_class(name)), x, y))
+        wardrobe.note(name)
+        points.push((clean_label(without_class(name)), x, y, tint_of(extra)))
     }
     source.at = lines.len()
     let side = 340.0f64
@@ -557,10 +559,13 @@ priv fn quadrant(mut source: Source, look: Look, mut book: layout.Book) -> Optio
     for q in points {
         let x = left + q.1 * side
         let y = top + (1.0 - q.2) * side
-        p.ops.push(dot_op(x, y, 4.0, hue(0, look, 0.85)))
+        let t = over(wardrobe.on(q.0), q.3)
+        let r = t.round ?? 4.0
+        p.ops.push(dot_op(x, y, r, t.ink ?? hue(0, look, 0.85)))
+        if t.stroke is .Some(c) { p.ops.push(stroke_of(shape_path(.Circle, x - r, y - r, r * 2.0, r * 2.0), t.width ?? 1.0, c, false)) }
         let l = label_lines(q.0, look.text, false, 120.0, mut book)
         let mid = std.f64.clamp(x, left + l.1 / 2.0 + 2.0, left + side - l.1 / 2.0 - 2.0)
-        put_label(l, mid, if y + 8.0 + l.2 > top + side { y - 7.0 - l.2 / 2.0 } else { y + 7.0 + l.2 / 2.0 }, mut p)
+        put_label(l, mid, if y + 4.0 + r + l.2 > top + side { y - 3.0 - r - l.2 / 2.0 } else { y + 3.0 + r + l.2 / 2.0 }, mut p)
     }
     p.h = top + side + 12.0 + std.f64.max(a.2, b.2)
     .Some(p)

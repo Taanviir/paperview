@@ -65,7 +65,7 @@ priv fn read_states(mut source: Source) -> Option<Chart> {
         i += 1
         let group: Option<u64> = if inside.is_empty() { .None } else { .Some(inside[inside.len() - 1]) }
         if s == "}" { if inside.try_pop().is_none() { return .None }; continue }
-        if s == "--" || is_styling(s) || s.starts_with("class ") { continue }
+        if s == "--" || c.wardrobe.read(s, false) || is_styling(s) || s.starts_with("class ") { continue }
         if s.starts_with("direction ") { if group is .Some(g) { c.ways[g] = way_of(s[10..].trim().clone()) } else { let _ = turn_to(mut c, s) }; continue }
         if s.starts_with("note ") {
             let rest = s[5..s.len()].clone()
@@ -92,6 +92,7 @@ priv fn read_states(mut source: Source) -> Option<Chart> {
             let rest = s[6..s.len()].trim().clone()
             let opens = rest.ends_with("{")
             if opens { rest = rest[0..rest.len() - 1].trim().clone() }
+            c.wardrobe.note((cut_at(rest, " as ") ?? ("", rest.clone())).1)
             let shape: Shape = .Round
             for (mark, kind) in [("<<fork>>", Shape.Bar), ("<<join>>", Shape.Bar), ("[[fork]]", Shape.Bar), ("[[join]]", Shape.Bar), ("<<choice>>", Shape.Diamond), ("[[choice]]", Shape.Diamond)] {
                 if rest.ends_with(mark) { shape = kind; rest = rest[0..rest.len() - mark.len()].trim().clone() }
@@ -106,6 +107,8 @@ priv fn read_states(mut source: Source) -> Option<Chart> {
         if cut_at(s, "-->") is .Some((a, rest)) {
             let (b, label) = cut_words(rest)
             if a == "" || b == "" { return .None }
+            c.wardrobe.note(a)
+            c.wardrobe.note(b)
             let from = state_at(mut c, without_class(a), true, group)
             let to = state_at(mut c, without_class(b), false, group)
             join(mut c, from, to, clean_label(label), false, .Arrow, .None)
@@ -118,12 +121,14 @@ priv fn read_states(mut source: Source) -> Option<Chart> {
                 continue
             }
         }
+        c.wardrobe.note(s)
         let name = without_class(s)
         if words_of(name).len() != 1 { return .None }
         let _ = spot_named(mut c, name, name, .Round, group)
     }
     if inside.len() > 0 { return .None }
     source.at = lines.len()
+    dress(mut c, homes)
     tuck_groups(mut c, homes)
     enter_groups(mut c, homes)
     fits(c)
@@ -221,6 +226,7 @@ priv fn add_member(mut c: Chart, k: u64, text: str) {
 
 /// `Name["Label"]:::style`, as a class is named where it's declared.
 priv fn class_at(mut c: Chart, text: str, group: Option<u64>) -> Option<u64> {
+    c.wardrobe.note(text)
     let s = without_class(text)
     let ticked = s.starts_with("`")
     let (name, label) = match cut_at(s, "[") { .Some(x) => (x.0, clean_label(x.1.replace("]", ""))), .None => (s.clone(), if ticked { s.replace("`", "") } else { generics(s) }) }
@@ -247,7 +253,7 @@ priv fn read_classes(mut source: Source) -> Option<Chart> {
         let s = lines[i].clone()
         if filling is .Some(k) { if s == "}" { filling = .None } else { add_member(mut c, k, s) }; continue }
         if s == "}" { if group.is_none() { return .None }; group = .None; continue }
-        if is_styling(s) || turn_to(mut c, s) { continue }
+        if c.wardrobe.read(s, true) || is_styling(s) || turn_to(mut c, s) { continue }
         if s.starts_with("namespace ") {
             if !s.ends_with("{") || group.is_some() { return .None }
             c.groups.push((s[10..s.len() - 1].trim().clone(), .None))
@@ -290,6 +296,7 @@ priv fn read_classes(mut source: Source) -> Option<Chart> {
         for part in c.spots[k].parts { if part.len() > 0 { kept.push(part.clone()) } }
         c.spots[k].parts = kept
     }
+    dress(mut c, [])
     fits(c)
 }
 
@@ -323,6 +330,7 @@ priv fn read_relation(mut c: Chart, s: str, group: Option<u64>) -> bool {
 // ---- tables and what joins them ----
 
 priv fn table_at(mut c: Chart, text: str) -> Option<u64> {
+    c.wardrobe.note(text)
     let s = without_class(text)
     let (name, label) = match cut_at(s, "[") { .Some(x) => (x.0, clean_label(x.1.replace("]", ""))), .None => (clean_label(s), "") }
     if name == "" || (name.contains(" ") || name.contains("--") || name.contains("..")) && !s.starts_with("\"") { return .None }
@@ -350,7 +358,7 @@ priv fn read_tables(mut source: Source) -> Option<Chart> {
             c.spots[k].parts[0].push(text)
             continue
         }
-        if is_styling(s) || s.starts_with("class ") || turn_to(mut c, s) { continue }
+        if c.wardrobe.read(s, false) || is_styling(s) || s.starts_with("class ") || turn_to(mut c, s) { continue }
         let line: Option<u64> = .None
         let dashed = false
         for (mark, dots) in [("--", false), ("..", true)] {
@@ -376,6 +384,7 @@ priv fn read_tables(mut source: Source) -> Option<Chart> {
     }
     if filling.is_some() { return .None }
     source.at = lines.len()
+    dress(mut c, [])
     fits(c)
 }
 

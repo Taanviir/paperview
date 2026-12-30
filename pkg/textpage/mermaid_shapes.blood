@@ -133,16 +133,16 @@ priv fn shape_path(shape: Shape, x: f64, y: f64, w: f64, h: f64) -> Vec<svg.Path
     }
 }
 
-priv fn thin(cmds: Vec<svg.PathCmd>, ink: svg.Rgba8) -> page.Op { stroke_of(cmds.clone(), 1.0, ink, false) }
+priv fn thin(cmds: Vec<svg.PathCmd>, pen: Outline) -> page.Op { stroke_of(cmds.clone(), pen.width, pen.color, pen.dashed) }
 
 /// A shape, filled and with its lines.
-priv fn put_shape(mut p: page.Page, shape: Shape, x: f64, y: f64, w: f64, h: f64, body: svg.Rgba8, ink: svg.Rgba8) {
+priv fn put_shape(mut p: page.Page, shape: Shape, x: f64, y: f64, w: f64, h: f64, body: svg.Rgba8, pen: Outline) {
     let (r, b) = (x + w, y + h)
     if shape == .Words { return }
     if shape == .Pages || shape == .Stack {
         // Three, one behind the other.
         let one: Shape = if shape == .Pages { .Page } else { .Box }
-        for k in 0..3u64 { let off = 4.0 * k.to_f64(); put_shape(mut p, one, r - (w - 8.0) - off, y + off, w - 8.0, h - 8.0, body, ink) }
+        for k in 0..3u64 { let off = 4.0 * k.to_f64(); put_shape(mut p, one, r - (w - 8.0) - off, y + off, w - 8.0, h - 8.0, body, pen) }
         return
     }
     if shape == .Brace || shape == .BraceAfter || shape == .Braces {
@@ -150,23 +150,23 @@ priv fn put_shape(mut p: page.Page, shape: Shape, x: f64, y: f64, w: f64, h: f64
             if !on { continue }
             let (a, s) = if left { (x + 6.0, -1.0f64) } else { (r - 6.0, 1.0f64) }
             let m = y + h / 2.0
-            p.ops.push(thin([.Move { x: a - s * 5.0, y: y }, .Cubic { c1x: a, c1y: y, c2x: a, c2y: y, x: a, y: y + 5.0 }, .Line { x: a, y: m - 4.0 }, .Line { x: a + s * 4.0, y: m }, .Line { x: a, y: m + 4.0 }, .Line { x: a, y: b - 5.0 }, .Cubic { c1x: a, c1y: b, c2x: a, c2y: b, x: a - s * 5.0, y: b }], ink))
+            p.ops.push(thin([.Move { x: a - s * 5.0, y: y }, .Cubic { c1x: a, c1y: y, c2x: a, c2y: y, x: a, y: y + 5.0 }, .Line { x: a, y: m - 4.0 }, .Line { x: a + s * 4.0, y: m }, .Line { x: a, y: m + 4.0 }, .Line { x: a, y: b - 5.0 }, .Cubic { c1x: a, c1y: b, c2x: a, c2y: b, x: a - s * 5.0, y: b }], pen))
         }
         return
     }
     let edge = shape_path(shape, x, y, w, h)
     p.ops.push(.Fill { cmds: edge.clone(), rule: .NonZero, paint: .Solid { color: body } })
-    p.ops.push(thin(edge, ink))
+    p.ops.push(thin(edge, pen))
     let (cx, cy) = (x + w / 2.0, y + h / 2.0)
     match shape {
-        .Double => p.ops.push(thin([.Move { x: x + 5.0, y: y }, .Line { x: x + 5.0, y: b }, .Move { x: r - 5.0, y: y }, .Line { x: r - 5.0, y: b }], ink))
-        .Lined => p.ops.push(thin([.Move { x: x + 7.0, y: y }, .Line { x: x + 7.0, y: b }], ink))
-        .Divided => p.ops.push(thin([.Move { x: x, y: y + 9.0 }, .Line { x: r, y: y + 9.0 }], ink))
-        .Window => p.ops.push(thin([.Move { x: x, y: y + 6.0 }, .Line { x: r, y: y + 6.0 }, .Move { x: x + 6.0, y: y }, .Line { x: x + 6.0, y: b }], ink))
-        .Store => p.ops.push(thin([.Move { x: x, y: y + 6.0 }, .Cubic { c1x: x, c1y: y + 14.0, c2x: r, c2y: y + 14.0, x: r, y: y + 6.0 }], ink))
-        .Tube => p.ops.push(thin([.Move { x: r - 6.0, y: y }, .Cubic { c1x: r - 14.0, c1y: y, c2x: r - 14.0, c2y: b, x: r - 6.0, y: b }], ink))
-        .Rings => p.ops.push(thin(ellipse_path(cx, cy, w / 2.0 - 4.0, h / 2.0 - 4.0), ink))
-        .Summary => { let d = w * 0.354; let e = h * 0.354; p.ops.push(thin([.Move { x: cx - d, y: cy - e }, .Line { x: cx + d, y: cy + e }, .Move { x: cx + d, y: cy - e }, .Line { x: cx - d, y: cy + e }], ink)) }
+        .Double => p.ops.push(thin([.Move { x: x + 5.0, y: y }, .Line { x: x + 5.0, y: b }, .Move { x: r - 5.0, y: y }, .Line { x: r - 5.0, y: b }], pen))
+        .Lined => p.ops.push(thin([.Move { x: x + 7.0, y: y }, .Line { x: x + 7.0, y: b }], pen))
+        .Divided => p.ops.push(thin([.Move { x: x, y: y + 9.0 }, .Line { x: r, y: y + 9.0 }], pen))
+        .Window => p.ops.push(thin([.Move { x: x, y: y + 6.0 }, .Line { x: r, y: y + 6.0 }, .Move { x: x + 6.0, y: y }, .Line { x: x + 6.0, y: b }], pen))
+        .Store => p.ops.push(thin([.Move { x: x, y: y + 6.0 }, .Cubic { c1x: x, c1y: y + 14.0, c2x: r, c2y: y + 14.0, x: r, y: y + 6.0 }], pen))
+        .Tube => p.ops.push(thin([.Move { x: r - 6.0, y: y }, .Cubic { c1x: r - 14.0, c1y: y, c2x: r - 14.0, c2y: b, x: r - 6.0, y: b }], pen))
+        .Rings => p.ops.push(thin(ellipse_path(cx, cy, w / 2.0 - 4.0, h / 2.0 - 4.0), pen))
+        .Summary => { let d = w * 0.354; let e = h * 0.354; p.ops.push(thin([.Move { x: cx - d, y: cy - e }, .Line { x: cx + d, y: cy + e }, .Move { x: cx + d, y: cy - e }, .Line { x: cx - d, y: cy + e }], pen)) }
         _ => {}
     }
 }

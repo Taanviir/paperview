@@ -7,16 +7,16 @@ priv const LABEL: f64 = 9.75
 priv const LABEL_LINE: f64 = 13.0
 priv const WIDEST_LABEL: f64 = 150.0
 
-priv struct Spot { name: str, label: str, shape: Shape = .Box, group: Option<u64> = .None, w: f64 = 0.0, h: f64 = 0.0, rank: u64 = 0, x: f64 = 0.0, y: f64 = 0.0, bend: bool = false, parts: Vec<Vec<str>> = [], classes: Vec<str> = [], inner: Vec<Chart> = [] }
+priv struct Spot { name: str, label: str, shape: Shape = .Box, group: Option<u64> = .None, w: f64 = 0.0, h: f64 = 0.0, rank: u64 = 0, x: f64 = 0.0, y: f64 = 0.0, bend: bool = false, parts: Vec<Vec<str>> = [], classes: Vec<str> = [], inner: Vec<Chart> = [], tint: Tint = Tint {} }
 
 @derive(Copy, Eq)
 priv enum Head { None, Arrow, Cross, Dot, Triangle, Solid, Hollow, One, MaybeOne, Many, MaybeMany }
 
-priv struct Edge { from: u64, to: u64, label: str, dashed: bool, thick: bool, hidden: bool = false, head: Head, tail: Head, path: Vec<u64> = [], back: bool = false, near: (str, str) }
+priv struct Edge { from: u64, to: u64, label: str, dashed: bool, thick: bool, hidden: bool = false, head: Head, tail: Head, path: Vec<u64> = [], back: bool = false, near: (str, str), tint: Tint = Tint {} }
 
 /// What a flowchart and the like come to. `ways` has the direction a group asks for itself, as
 /// sideways and reversed, and `ties` the names of arrows.
-priv struct Chart { spots: Vec<Spot> = [], edges: Vec<Edge> = [], groups: Vec<(str, Option<u64>)> = [], sideways: bool = false, reversed: bool = false, ways: Vec<Option<(bool, bool)>> = [], ties: Vec<str> = [] }
+priv struct Chart { spots: Vec<Spot> = [], edges: Vec<Edge> = [], groups: Vec<(str, Option<u64>)> = [], sideways: bool = false, reversed: bool = false, ways: Vec<Option<(bool, bool)>> = [], ties: Vec<str> = [], wardrobe: Wardrobe = Wardrobe {}, tints: Vec<Tint> = [] }
 
 /// `LR` and the like, as sideways and reversed.
 priv fn way_of(s: str) -> Option<(bool, bool)> {
@@ -54,13 +54,14 @@ priv fn read_chart(mut source: Source) -> Option<Chart> {
                 if group is .Some(g) { c.ways[g] = way } else if way is .Some(w) { c.sideways = w.0; c.reversed = w.1 }
                 continue
             }
-            if is_styling(s) || s.starts_with("class ") && !is_arrow(s[6..]) { continue }
+            if c.wardrobe.read(s, false) || is_styling(s) || s.starts_with("class ") && !is_arrow(s[6..]) { continue }
             if !read_statement(mut c, s, group) { return .None }
         }
     }
     if !inside.is_empty() { return .None }
     source.at = source.lines.len()
     if c.spots.len() > 300 || c.edges.len() > 600 || c.groups.len() > 300 { return .None }
+    dress(mut c, homes)
     tuck_groups(mut c, homes)
     enter_groups(mut c, homes)
     fits(c)
@@ -83,7 +84,7 @@ priv fn tuck_groups(mut c: Chart, homes: Vec<str>) {
         let alone = true
         for e in c.edges { if inside[e.from] != inside[e.to] { alone = false } }
         if !alone || !inside.contains(true) { continue }
-        let sub = Chart { sideways: way.0, reversed: way.1, groups: c.groups.clone(), ways: [.None for _ in 0..c.groups.len()] }
+        let sub = Chart { sideways: way.0, reversed: way.1, groups: c.groups.clone(), ways: [.None for _ in 0..c.groups.len()], tints: c.tints.clone() }
         sub.groups[g].1 = .None
         let rest: Vec<Spot> = []
         // Where each box is now, in the one or in the other.
@@ -101,6 +102,7 @@ priv fn tuck_groups(mut c: Chart, homes: Vec<str>) {
         c.spots[k].group = c.groups[g].1
         c.spots[k].label = c.groups[g].0.clone()
         c.spots[k].inner = [sub]
+        if g < c.tints.len() { c.spots[k].tint = c.tints[g] }
     }
 }
 
@@ -345,7 +347,8 @@ priv fn draw_chart(chart: Chart, look: Look, mut book: layout.Book) -> Option<pa
     let held: Vec<Vec<Vec<(layout.Lines, f64, f64)>>> = []
     let within: Vec<Option<page.Page>> = []
     for i in 0..c.spots.len() {
-        let l = label_lines(c.spots[i].label, look.text, c.spots[i].parts.len() > 0, WIDEST_LABEL, mut book)
+        let ink = ink_on(c.spots[i].tint, look)
+        let l = label_lines(c.spots[i].label, ink, c.spots[i].parts.len() > 0, WIDEST_LABEL, mut book)
         let (w, h) = size_of(c.spots[i].shape, l.1, l.2, c.sideways)
         if c.spots[i].inner.len() > 0 {
             let .Some(q) = draw_chart(c.spots[i].inner[0], look, mut book) else { return .None }
@@ -357,7 +360,7 @@ priv fn draw_chart(chart: Chart, look: Look, mut book: layout.Book) -> Option<pa
         let rows: Vec<Vec<(layout.Lines, f64, f64)>> = []
         for part in c.spots[i].parts {
             let own: Vec<(layout.Lines, f64, f64)> = []
-            for x in part { let q = label_lines(x, look.text, false, 320.0, mut book); w = std.f64.max(w, q.1 + 20.0); h += q.2 + 2.0; own.push(move q) }
+            for x in part { let q = label_lines(x, ink, false, 320.0, mut book); w = std.f64.max(w, q.1 + 20.0); h += q.2 + 2.0; own.push(move q) }
             h += 8.0
             rows.push(move own)
         }
@@ -426,7 +429,7 @@ priv fn draw_chart(chart: Chart, look: Look, mut book: layout.Book) -> Option<pa
     let gap = 34.0f64
     for e in c.edges {
         if e.label == "" { names.push(.None); continue }
-        let l = label_lines(e.label, look.text, false, 130.0, mut book)
+        let l = label_lines(e.label, e.tint.ink ?? look.text, false, 130.0, mut book)
         gap = std.f64.max(gap, (if c.sideways { l.1 } else { l.2 }) + 30.0)
         names.push(.Some(move l))
     }
@@ -466,19 +469,19 @@ priv fn draw_chart(chart: Chart, look: Look, mut book: layout.Book) -> Option<pa
     let body = mixed(look.accent, look.paper, 0.1)
     for g in 0..c.groups.len() {
         let .Some(o) = boxes[g] else { continue }
-        p.ops.push(fill_rect(o.0 + dx, o.1 + dy, o.2 - o.0, o.3 - o.1, 5.0, look.subtle))
-        p.ops.push(stroke_of(rect_path(o.0 + dx, o.1 + dy, o.2 - o.0, o.3 - o.1, 5.0), 0.75, look.line, false))
-        // At the side: arrows come in through the middle.
-        put_left(label_lines(c.groups[g].0, look.muted, true, 400.0, mut book), o.0 + dx + 8.0, o.1 + dy + 10.0, mut p)
+        put_group(mut p, c.groups[g].0, if g < c.tints.len() { c.tints[g] } else { Tint {} }, o.0 + dx, o.1 + dy, o.2 - o.0, o.3 - o.1, look, mut book)
     }
     let words: Vec<(u64, f64, f64)> = []
     for k in 0..c.edges.len() {
         let e = c.edges[k]
+        let own = look.clone()
+        own.muted = e.tint.stroke ?? look.muted
+        let dashed = e.dashed || e.tint.dash
         if e.from == e.to {
             let q = c.spots[e.from]
             let x = q.x + q.w / 2.0
-            if !e.hidden { p.ops.push(stroke_of([.Move { x: x - 6.0, y: q.y - q.h / 2.0 }, .Cubic { c1x: x - 2.0, c1y: q.y - q.h / 2.0 - 22.0, c2x: x + 26.0, c2y: q.y - 8.0, x: x + 1.0, y: q.y }], 1.1, look.muted, e.dashed)) }
-            head(mut p, look, x + 1.0, q.y, -1.0, 0.25, e.head)
+            if !e.hidden { p.ops.push(stroke_of([.Move { x: x - 6.0, y: q.y - q.h / 2.0 }, .Cubic { c1x: x - 2.0, c1y: q.y - q.h / 2.0 - 22.0, c2x: x + 26.0, c2y: q.y - 8.0, x: x + 1.0, y: q.y }], e.tint.width ?? 1.1, own.muted, dashed)) }
+            head(mut p, own, x + 1.0, q.y, -1.0, 0.25, e.head)
             words.push((k, x + 10.0, q.y - q.h / 2.0 - 8.0))
             continue
         }
@@ -502,14 +505,14 @@ priv fn draw_chart(chart: Chart, look: Look, mut book: layout.Book) -> Option<pa
             let (bx, by) = pts[n]
             cmds.push(if c.sideways { .Cubic { c1x: (ax + bx) / 2.0, c1y: ay, c2x: (ax + bx) / 2.0, c2y: by, x: bx, y: by } } else { .Cubic { c1x: ax, c1y: (ay + by) / 2.0, c2x: bx, c2y: (ay + by) / 2.0, x: bx, y: by } })
         }
-        if !e.hidden { p.ops.push(stroke_of(move cmds, if e.thick { 2.2 } else { 1.1 }, look.muted, e.dashed)) }
+        if !e.hidden { p.ops.push(stroke_of(move cmds, e.tint.width ?? (if e.thick { 2.2 } else { 1.1 }), own.muted, dashed)) }
         let (ux, uy) = if c.sideways { (sign, 0.0f64) } else { (0.0f64, sign) }
-        head(mut p, look, pts[last].0 + ux * 5.0, pts[last].1 + uy * 5.0, ux, uy, if e.back { e.tail } else { e.head })
-        head(mut p, look, pts[0].0 - ux * 5.0, pts[0].1 - uy * 5.0, -ux, -uy, if e.back { e.head } else { e.tail })
+        head(mut p, own, pts[last].0 + ux * 5.0, pts[last].1 + uy * 5.0, ux, uy, if e.back { e.tail } else { e.head })
+        head(mut p, own, pts[0].0 - ux * 5.0, pts[0].1 - uy * 5.0, -ux, -uy, if e.back { e.head } else { e.tail })
         for n in [0u64, last] {
-            let own = if (n == 0) != e.back { e.near.0.clone() } else { e.near.1.clone() }
-            if own == "" { continue }
-            let l = label_lines(own, look.muted, false, 90.0, mut book)
+            let near = if (n == 0) != e.back { e.near.0.clone() } else { e.near.1.clone() }
+            if near == "" { continue }
+            let l = label_lines(near, look.muted, false, 90.0, mut book)
             let away = if n == 0 { 10.0f64 * sign } else { -10.0f64 * sign }
             if c.sideways { put_label(l, pts[n].0 + away * 1.6, pts[n].1 - 9.0, mut p) } else { put_label(l, pts[n].0 + 9.0 + l.1 / 2.0, pts[n].1 + away, mut p) }
         }
@@ -530,12 +533,12 @@ priv fn draw_chart(chart: Chart, look: Look, mut book: layout.Book) -> Option<pa
             continue
         }
         if within[i] is .Some(inner) {
-            p.ops.push(fill_rect(x, y, q.w, q.h, 5.0, look.subtle))
-            p.ops.push(stroke_of(rect_path(x, y, q.w, q.h, 5.0), 0.75, look.line, false))
-            put_left(label_lines(q.label, look.muted, true, 400.0, mut book), x + 8.0, y + 10.0, mut p)
+            put_group(mut p, q.label, q.tint, x, y, q.w, q.h, look, mut book)
             put_page(mut p, inner, x + (q.w - inner.w) / 2.0, y + q.h - inner.h)
             continue
         }
+        let pen = Outline { color: q.tint.stroke ?? ink, width: q.tint.width ?? 1.0, dashed: q.tint.dash }
+        let body = q.tint.fill ?? body
         let shape = shape_path(q.shape, x, y, q.w, q.h)
         if q.shape == .Paper {
             let note = svg.rgba(0xf5, 0xc5, 0x42, 255)
@@ -546,18 +549,18 @@ priv fn draw_chart(chart: Chart, look: Look, mut book: layout.Book) -> Option<pa
         }
         if held[i].len() > 0 {
             p.ops.push(.Fill { cmds: shape.clone(), rule: .NonZero, paint: .Solid { color: body } })
-            p.ops.push(stroke_of(move shape, 1.0, ink, false))
+            p.ops.push(thin(shape, pen))
             put_label(labels[i], q.x, y + 7.5 + labels[i].2 / 2.0, mut p)
             let row = y + 15.0 + labels[i].2
             for part in held[i] {
-                p.ops.push(stroke_of([.Move { x: x, y: row }, .Line { x: x + q.w, y: row }], 0.75, ink, false))
+                p.ops.push(stroke_of([.Move { x: x, y: row }, .Line { x: x + q.w, y: row }], 0.75, pen.color, false))
                 row += 4.0
                 for t in part { put_label(t, x + 10.0 + t.1 / 2.0, row + 1.0 + t.2 / 2.0, mut p); row += t.2 + 2.0 }
                 row += 4.0
             }
             continue
         }
-        put_shape(mut p, q.shape, x, y, q.w, q.h, body, ink)
+        put_shape(mut p, q.shape, x, y, q.w, q.h, body, pen)
         let (sx, sy) = middle_of(q.shape, q.w, q.h)
         // These say what they are by themselves.
         if q.shape != .Glass && q.shape != .Bolt && q.shape != .Summary { put_label(labels[i], q.x + sx, q.y + sy, mut p) }
@@ -569,6 +572,13 @@ priv fn draw_chart(chart: Chart, look: Look, mut book: layout.Book) -> Option<pa
         }
     }
     .Some(p)
+}
+
+/// The frame around a group, with its name at the side, as arrows come in through the middle.
+priv fn put_group(mut p: page.Page, name: str, t: Tint, x: f64, y: f64, w: f64, h: f64, look: Look, mut book: layout.Book) needs { layout.FontFiles } {
+    p.ops.push(fill_rect(x, y, w, h, 5.0, t.fill ?? look.subtle))
+    p.ops.push(stroke_of(rect_path(x, y, w, h, 5.0), t.width ?? 0.75, t.stroke ?? look.line, t.dash))
+    put_left(label_lines(name, if t.ink.is_some() || t.fill.is_some() { ink_on(t, look) } else { look.muted }, true, 400.0, mut book), x + 8.0, y + 10.0, mut p)
 }
 
 /// How far from the middle of its side an arrow meets a class or a table, so that their ends don't
