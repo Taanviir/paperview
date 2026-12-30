@@ -425,7 +425,7 @@ priv fn draw_pages(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk)
 priv fn cannot_play(s: State) -> str { if s.linux { "${base_name(s.path)} can't be played. It may need more of GStreamer's plugins." } else { "Windows can't play ${base_name(s.path)}. Another player may." } }
 
 /// Takes the player's newest state and video frame.
-priv fn follow(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut frame: Vec<u8>) needs { ui.WindowHost, media.Player } {
+priv fn follow(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut frame: Vec<u8>) needs { ui.WindowHost, media.Player, winshell.Look } {
     if std.mem.take(mut s.clip) is .Some(c) {
         let z = shown_zoom(s) * 4.0 / 3.0 * s.scale
         take_frame(mut c.p, mut r, mut frame, (c.at.w.to_f32() * z).ceil().to_u32(), (c.at.h.to_f32() * z).ceil().to_u32(), CLIP_SLOT)
@@ -433,11 +433,21 @@ priv fn follow(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut frame: Vec<u8>)
     }
     let .Some(p) = std.mem.take(mut s.playing) else { return }
     take_frame(mut p, mut r, mut frame, (viewer_w(s) * s.scale).to_u32(), (s.win_h * s.scale).to_u32(), frame_slot(s))
-    if p.now.failed.is_none() { s.playing = .Some(p); return }
+    let known = p.now.ready || p.now.failed.is_some()
+    if p.now.failed.is_none() { s.playing = .Some(p); if s.sizing && known { show_sized(mut s, mut r) }; return }
     let _: Option<()> = try media.Player.close(p.handle)
     leave_screen(mut s)
     s.note = if p.shown || p.now.position > 0.0 { "${base_name(s.path)} stopped playing. It may be damaged, or was moved." } else { cannot_play(s) }
+    if s.sizing { show_sized(mut s, mut r) }
     r.invalidate(.Main)
+}
+
+priv fn show_sized(mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost, winshell.Look } {
+    s.sizing = false
+    s.looked = true
+    place_glance(s)
+    r.invalidate(.Main)
+    r.wake_now()
 }
 
 priv fn take_frame(mut p: Playing, mut r: ui.app.Runner<Win, Msg>, mut frame: Vec<u8>, wide: u32, high: u32, slot: ui.ExternalSlot) needs { ui.WindowHost, media.Player } {
@@ -2237,7 +2247,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         if sent is .Some(paths) { if looking { for p in paths { match asked_of(p) {
             // Only the last file asked for counts.
             .Show { path } => { s.todo.retain({ t => !(t is .OpenPath { .. }) && !(t is .Glance { .. }) }); if path == s.path { s.looked = true; place_glance(s); s.coming = .None; r.invalidate(.Main); r.wake_now() } else { s.todo.push(.OpenPath { path: path.clone() }) } }
-            .Hide => { s.todo.retain({ t => !(t is .OpenPath { .. }) }); s.looked = false; hidden_at = std.sys.Clock.wall().ns; s.coming = .None; r.invalidate(.Main); r.wake_now() }
+            .Hide => { s.todo.retain({ t => !(t is .OpenPath { .. }) }); s.looked = false; s.sizing = false; hidden_at = std.sys.Clock.wall().ns; s.coming = .None; r.invalidate(.Main); r.wake_now() }
             .Quit => s.quitting = true
         } } } else if paths.len() > 0 { s.todo.push(asked_for(paths[0])) } }
         if looking && !s.looked && std.sys.Clock.wall().ns - hidden_at > STAYS * 1000000000 { break }
@@ -2584,8 +2594,8 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                         // Not while the arrow keys go through the list, which would lose the keyboard.
                         if s.password.is_some() && !looking && !on_list(s) { focus_in = 3 }
                         if looking {
-                            place_glance(s)
-                            s.looked = true
+                            s.sizing = match s.playing { .Some(p) => !p.now.ready, .None => false }
+                            if !s.sizing { place_glance(s); s.looked = true }
                         }
                         if s.path != left && !looking { note_opened(mut s, left, s.path.clone(), how.step) }
                         if s.path != from { back_to_spot(mut s) }
@@ -2763,6 +2773,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     if open { if me is .Some(exe) { let _: Option<()> = try winshell.Look.open(exe, s.path) } }
                     if s.playing.is_some() { ask_player(mut s, .Pause) }
                     s.looked = false
+                    s.sizing = false
                     hidden_at = std.sys.Clock.wall().ns
                     winshell.Look.closed()
                 }
