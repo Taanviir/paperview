@@ -1,0 +1,110 @@
+/// What a bug report says: this version, and the last things in the problem log, without the names of files. It's
+/// shown before it goes anywhere, and only the user sends it, from the form on GitHub it fills in.
+namespace paperview
+
+/// Windows doesn't promise to pass on a longer link than about 2,000 letters.
+priv const MOST_LINK: u64 = 1950
+priv const FORM: str = "https://github.com/Taanviir/paperview/issues/new?template=bug.yml"
+
+priv fn starts_path(line: str, i: u64) -> bool {
+    let n = line.len()
+    if i > 0 { let b = line.byte(i - 1); if b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b == '.' || b == '_' || b == '-' || b == '/' || b == '\\' || b == ':' || b >= 128 { return false } }
+    let a = line.byte(i)
+    if a == '/' { return i + 1 < n && line.byte(i + 1) != ' ' }
+    if a == '\\' { return i + 1 < n && line.byte(i + 1) == '\\' }
+    (a >= 'a' && a <= 'z' || a >= 'A' && a <= 'Z') && i + 2 < n && line.byte(i + 1) == ':' && (line.byte(i + 2) == '\\' || line.byte(i + 2) == '/')
+}
+
+/// A path can have spaces, so it's taken to go on to the end of its line.
+priv fn without_path(line: str) -> (str, str) {
+    // Where it was, on Linux: the path of the program or a library, and the place in it.
+    if line.ends_with("]") && line.contains("+0x") && line.contains("(") {
+        let parts = line.split("(")
+        let name = base_name(parts[0])
+        return (if name.lower().contains("paperview") { parts[parts.len() - 1].split(")")[0].clone() } else { "in $name" }, "")
+    }
+    for i in 0..line.len() {
+        if !starts_path(line, i) { continue }
+        let path = line[i..line.len()].clone()
+        let ext = ext_of(path)
+        let plain = ext != "" && ext.len() <= 8
+        for k in 0..ext.len() { let b = ext.byte(k); if !(b >= 'a' && b <= 'z' || b >= '0' && b <= '9') { plain = false } }
+        return ("${line[0..i]}${if plain { "[a .$ext file]" } else { "[a file or folder]" }}", path)
+    }
+    (line.clone(), "")
+}
+
+/// One thing that went wrong, as others may read it.
+priv fn cleaned(entry: Vec<str>) -> str {
+    let text = ""
+    let names: Vec<str> = []
+    for line in entry {
+        let (said, path) = without_path(line)
+        if path != "" { let n = base_name(path); if n != "" && !names.contains(n) { names.push(n) } }
+        text = if text == "" { said } else { "$text\n$said" }
+    }
+    for n in names { text = text.replace(n, "[its name]") }
+    text
+}
+
+/// Without those in Windows' own files, which are far from Paperview's.
+priv fn own_places(line: str) -> str {
+    let out = "at"
+    for one in line.split(" ") { if one.starts_with("+0x") && one.len() <= 10 { out = "$out $one" } }
+    out
+}
+
+/// The things in the log, the latest first.
+priv fn entries_of(log: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let now: Vec<str> = []
+    for raw in log.replace("\r\n", "\n").split("\n") {
+        let line = raw.trim()
+        // The line of numbers under this says it again, shorter.
+        if line == "backtrace:" || line.starts_with("#") { continue }
+        if line != "" { now.push(if line.starts_with("at +0x") { own_places(line) } else { line.clone() }); continue }
+        if now.len() > 0 { out.push(cleaned(now)); now = [] }
+    }
+    if now.len() > 0 { out.push(cleaned(now)) }
+    out.reverse()
+    out
+}
+
+priv fn link_text(text: str) -> str {
+    let out = ""
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        let plain = b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b == '-' || b == '.' || b == '_' || b == '~'
+        if plain { out = "$out${text[i..i + 1]}" } else { out = "$out%${std.enc.hex_str([b]).upper()}" }
+    }
+    out
+}
+
+pub fn report_link(report: str) -> str { "$FORM&version=${link_text(VERSION)}&log=${link_text(report)}" }
+
+/// As many of the latest as fit in a link, each once.
+pub fn report_of(log: str, linux: bool) -> str {
+    let text = "Paperview $VERSION on ${if linux { "Linux" } else { "Windows" }}"
+    let had: Vec<str> = []
+    for e in entries_of(log) {
+        // The time says nothing about whether it's the same.
+        let same = if e.len() > 20 && e.byte(4) == '-' { e[20..e.len()].clone() } else { e.clone() }
+        if had.contains(same) { continue }
+        had.push(same)
+        let more = "$text\n\n$e"
+        if report_link(more).len() <= MOST_LINK { text = more; continue }
+        // The latest is cut rather than left out.
+        if had.len() == 1 {
+            let n = letters_in(more)
+            while n > 0 && report_link("${more[0..byte_of(more, n)]}…").len() > MOST_LINK { n -= std.num.min(n, 20) }
+            text = "${more[0..byte_of(more, n)]}…"
+        }
+        break
+    }
+    text
+}
+
+pub fn read_report(linux: bool) -> str needs { std.sys.Env, std.sys.Fs } {
+    let log: Option<str> = try std.sys.Fs.read_text(log_file())
+    report_of(log ?? "", linux)
+}

@@ -2,6 +2,14 @@
 
 Paperview is written in [Blood](https://blood-lang.org). It's built in WSL or on Linux, for both Windows and Linux.
 
+## Why Blood
+
+Up to 0.10, Paperview was an Electron app. Each copy carried its own browser, ran as five processes, and read documents with JavaScript libraries. Blood builds one program for Windows and Linux, so Paperview now reads and draws the files with code in this repository. The [README](../README.md#what-it-is) has what that changed in size, speed and memory.
+
+It has a price. Blood is young, so we patch its window toolkit (see below), and what a library used to do, such as laying out a Word document, is ours to write and fix.
+
+The last Electron version is [0.10.0](https://github.com/Taanviir/paperview/tree/v0.10.0).
+
 ## Setup
 
 You need [Blood](https://blood-lang.org), and Clang 21 unpacked in `~/.local/llvm21`. `workspace.blood` says which version of Blood the project uses, and `blood toolchain install VERSION` gets it.
@@ -46,7 +54,10 @@ Drop a part once Blood does it.
 | `build/installer.sh` | Makes the installer and the zip in `dist/` from that. It needs NSIS 3.0.4.1, which it takes from electron-builder's cache in `~/.cache/electron-builder`. |
 | `build/build-linux.sh` | Makes the AppImage, the .deb and the .rpm in `dist/linux/`. It needs rpmbuild, mksquashfs, and the AppImage runtime from electron-builder's cache. |
 | `~/.local/paperview-linux/with COMMAND` | Runs a command, such as the Linux build, where those libraries look installed. |
+| `python3 build/where.py 0.11.0 < report.txt` | Names the functions behind the `+0x…` numbers of a crash in a bug report. Add `linux` after the version for one from Linux. |
 | `python3 build/icon.py` | Puts a changed `app/icon.ico` into the app. Its drawings are `build/icon.svg` and `build/icon-small.svg`, which `app/art.blood` has too. |
+
+A build leaves what `where.py` reads in `dist/symbols/`. Keep those files with each version you release, since building it again can move things.
 
 Blood keeps finished work in `~/.cache/blood`, so the next build is quicker. That folder can grow to many gigabytes. It's safe to delete when nothing is building. Run `blood pkg fetch` afterwards.
 

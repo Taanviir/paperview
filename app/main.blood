@@ -1977,6 +1977,7 @@ priv fn run() -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys
     let roots = std.sync.Channel.unbounded<Vec<str>>()
     let versions = std.sync.Channel.unbounded<HistoryAsk>()
     let kept_in = join(home(), "history")
+    let older_in = if old_home() == home() { "" } else { join(old_home(), "history") }
     // The icons are got ready while Windows makes the window.
     let dark = if kept.theme == "" { system ?? true } else { kept.theme == "dark" }
     for which in STRIPS { let _ = jobs.try_send(.Icons { which: which, scale: kept.scale.to_f32(), dark: dark }) }
@@ -1991,7 +1992,7 @@ priv fn run() -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys
         let d = fork { work(files, done, places, walk, dig, made) }
         let e = fork { speak(lines, done) }
         let f = fork { watch_folders(roots, done) }
-        let g = fork { keep_versions(kept_in, versions, done) }
+        let g = fork { keep_versions(kept_in, older_in, versions, done) }
         code = window_loop(looking, args, stopped, move kept, system ?? true, places, jobs, files, lines, roots, versions, done, walk, dig, made)
         std.sync.Channel.close(roots)
         // What was noted last is still kept.
@@ -2098,9 +2099,10 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         let tree: Option<Tree> = try open_tree(bare(kept.folder), kept.rules)
         if std.mem.take(mut tree) is .Some(t) { show_tree(mut s, move t) }
     }
-    if stopped is .Some(x) { s.shunned = x.shunned(); s.toast = if s.toast == "" { x.said() } else { "${x.said()} ${s.toast}" } }
+    if stopped is .Some(x) { s.shunned = x.shunned(); s.toast = if s.toast == "" { x.said() } else { "${x.said()} ${s.toast}" }; s.crashed = s.toast.clone() }
     let logged: Option<bool> = try std.sys.Fs.exists(log_file())
     s.has_log = logged == .Some(true)
+    s.has_old = has_old()
     let last_file = match stopped { .Some(x) => x.open.clone(), .None => kept.file.clone() }
     let there: Option<bool> = try std.sys.Fs.exists(last_file)
     // It starts with what was being edited.
@@ -2188,7 +2190,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             if s.tip is .Some(t) { if !t.shown && !t.spent { sh.every("tip", std.time.millis(450), .TipOn) } }
             if table_pull(s) != (0.0, 0.0) { sh.every("pull", std.time.millis(16), .TablePull) }
             if s.arrange is .Some(p) { if p.drag is .Some(d) && d.moving { sh.every("pages", std.time.millis(16), .Pages { act: .Creep }) } }
-            if s.toast != "" { sh.every("toast ${s.toast}", std.time.millis(toast_ms(s.toast)), .ToastDone) }
+            if s.toast != "" { sh.every("toast ${s.toast}", std.time.millis(if offers_report(s) { 15000 } else { toast_ms(s.toast) }), .ToastDone) }
         }, { _w, s, mut v => if ready || s.linux { draw(s, mut v) } }, { mut s, move m, mut c => if !(m is .Tick) && !has_dialog(s) && (s.right != .Details || m is .Info) { s.still = false }; if !by_itself(m) { drop_tip(mut s) }; on(mut s, move m, mut c); measure_boxes(mut s, window) })
         if s.drop_copy != "" { drop_edits(s.drop_copy); s.drop_copy = "" }
         if s.drop_drafts { s.drop_drafts = false; for d in s.drafts { drop_edits(d.path) }; s.drafts.clear() }
@@ -2801,7 +2803,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                         if !s.history { clear_before() }
                         if s.history { let _ = versions.try_send(.Look { folders: s.pins.clone() }); if s.path != "" && !is_copy(s, s.path) { let _ = versions.try_send(.Note { path: s.path.clone() }) } }
                     }
-                    .Pick => {}
+                    .Pick | .OldThings => {}
                 }
                 .PastMoved { from, to } => { if s.history { let _ = versions.try_send(.Moved { from: from, to: to }) } }
                 .EditsMoved { from, to } => move_edits(mut s, from, to)
@@ -2848,6 +2850,8 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                 .UpdateGo => {
                     try { winshell.Host.run_setup(setup_file(), true)?; s.update = .Unknown; s.quitting = true } catch { e => s.toast = e.text("the update") }
                 }
+                .DropOld => { if drop_old_things() { s.has_old = false; s.toast = "Deleted." } else { s.toast = "Some of it is in use, so it's still there. Close the older Paperview and try again." } }
+                .Report => { if !is_modal(s) { s.sheet = .None; s.over = .Report(read_report(s.linux)) } }
                 .ShowLog => { try { winshell.Host.reveal(log_file())? } catch { e => s.toast = e.text("the problem log") } }
                 .DefaultApps => { try { winshell.Host.default_apps()? } catch { e => s.toast = e.text("Windows Settings") } }
                 .SetupDone { picked } => {

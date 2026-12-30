@@ -34,6 +34,8 @@ pub enum HistorySaid { Versions { path: str, all: Vec<KeptAt> }, Brought { path:
 
 pub struct Store {
     pub dir: str
+    /// The older Paperview's, or "". Its versions are the same files under a second name, so what's deleted goes there too.
+    pub twin: str = ""
     pub on: bool = false
     pub index: Index = Index {}
     /// It's on, but its list couldn't be read, as when another program has it open.
@@ -108,7 +110,7 @@ pub fn Store.stop(mut s: Store) needs { std.sys.Fs } {
     s.index = Index {}
     // The list goes first: without it history is off, whatever else is left.
     let _: Option<()> = try std.sys.Fs.remove(join(s.dir, "index.json"))
-    for d in [s.dir.clone(), "${s.dir}$DAMAGED"] { let _: Option<()> = try std.sys.Fs.remove_tree(d) }
+    for d in [s.dir.clone(), "${s.dir}$DAMAGED", s.twin.clone()] { if d == "" { continue }; let _: Option<()> = try std.sys.Fs.remove_tree(d) }
 }
 
 priv fn Store.place(s: Store, path: str) -> Option<u64> { for i in 0..s.index.files.len() { if s.index.files[i].path == path { return .Some(i) } }; .None }
@@ -257,12 +259,16 @@ pub fn Store.tidy(mut s: Store, now: i64) needs { std.sys.Fs } {
     let used: Set<str> = Set.new()
     for f in s.index.files { for v in f.all { let _ = used.insert(v.blob.clone()) } }
     let names: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(join(s.dir, "blobs"))
-    if names is .Some(all) { for e in all { if !used.contains(e.name) { let _: Option<()> = try std.sys.Fs.remove(s.blob_at(e.name)) } } }
+    if names is .Some(all) { for e in all { if !used.contains(e.name) {
+        let _: Option<()> = try std.sys.Fs.remove(s.blob_at(e.name))
+        if s.twin != "" { let _: Option<()> = try std.sys.Fs.remove(join(join(s.twin, "blobs"), e.name)) }
+    } } }
 }
 
 /// Takes in what the window asks for until there's no more to come.
-pub fn keep_versions(dir: str, asks: std.sync.Channel<HistoryAsk>, done: std.sync.Channel<Done>) needs { std.sys.Clock, std.sys.Fs } {
+pub fn keep_versions(dir: str, twin: str, asks: std.sync.Channel<HistoryAsk>, done: std.sync.Channel<Done>) needs { std.sys.Clock, std.sys.Fs } {
     let s = open_store(dir)
+    s.twin = twin.clone()
     loop {
         let .Ok(ask) = try asks.recv() else { break }
         let now = std.sys.Clock.wall().ns / 1000000
