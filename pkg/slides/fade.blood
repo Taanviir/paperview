@@ -1,0 +1,58 @@
+/// What fades: soft edges, and the reflection under a shape.
+namespace slides
+
+/// Steps from nothing to all of a soft edge.
+priv const SOFT_STEPS: u64 = 12
+
+priv fn grey_at(v: f64) -> svg.Rgba8 { let g = (unit(v) * 255.0 + 0.5).to_u8(); svg.rgba(g, g, g, 255) }
+
+/// Fades what `out` holds from `from` on towards the outline it fills, over `wide` points.
+priv fn soften(shapes: Vec<Outline>, wide: f64, from: u64, mut out: page.Page) {
+    if !(wide > 0.1) || from >= out.ops.len() { return }
+    let held: Vec<page.Op> = []
+    for i in from..out.ops.len() { held.push(out.ops[i].clone()) }
+    out.ops.truncate(from)
+    out.ops.push(.GroupStart { alpha: 1.0, blend: .Normal })
+    out.ops.append_move(move held)
+    out.ops.push(.Mask)
+    for o in shapes { if !(o.shade is .None) { out.ops.push(.Fill { cmds: o.cmds.clone(), rule: .NonZero, paint: .Solid { color: grey_at(1.0) } }) } }
+    let left: f64 = 1.0
+    for k in 0..SOFT_STEPS {
+        // Each line darkens what the wider ones left, down to a gentle curve.
+        let t = 1.0 - (k + 1).to_f64() / SOFT_STEPS.to_f64()
+        let want = t * t * (3.0 - 2.0 * t)
+        let ink: page.Paint = .Solid { color: rgba8(Color { a: 1.0 - want / left, ..BLACK }) }
+        left = want
+        let width = wide * 2.0 * (SOFT_STEPS - k).to_f64() / SOFT_STEPS.to_f64()
+        for o in shapes { if !(o.shade is .None) && o.cmds.len() > 1 { out.ops.push(.Stroke { cmds: o.cmds.clone(), style: svg.StrokeStyle { width, cap: .Round, join: .Round, miter_limit: 4.0 }, dash: [], dash_at: 0.0, paint: ink.clone() }) } }
+    }
+    out.ops.push(.GroupEnd)
+}
+
+/// A part of one, which the file counts in thousandths of a percent.
+priv fn share(d: Deck, a: At, name: str, absent: f64) -> f64 { sane(num_or(d, a, name, absent * 100_000.0) / 100_000.0, -4.0, 4.0) }
+
+/// Draws the page's ops from `from` on once more, turned over and fading, as `a` says.
+priv fn put_reflection(d: Deck, a: At, p: Placement, from: u64, mut out: page.Page) {
+    let .Some(back) = inverse_of(p.m) else { return }
+    let sx = share(d, a, "sx", 1.0)
+    let sy = share(d, a, "sy", 1.0)
+    let side = attr(d, a, "algn")
+    let x = if side.ends_with("l") { 0.0 } else if side.ends_with("r") && side != "ctr" { p.w } else { p.w / 2.0 }
+    let y = if side.starts_with("t") { 0.0 } else if side == "ctr" || side == "l" || side == "r" { p.h / 2.0 } else { p.h }
+    let far = sane(points(d, a, "dist", 0.0), 0.0, 2000.0)
+    let (sin, cos) = std.f64.sin_cos(radians(num_or(d, a, "dir", 0.0)))
+    let turned = page.concat(page.translate(x + far * cos, y + far * sin), page.concat(page.scale(sx, sy), page.translate(0.0 - x, 0.0 - y)))
+    let m = page.concat(p.m, page.concat(turned, back))
+    if !(m.a + m.b + m.c + m.d + m.e + m.f).is_finite() { return }
+    let end = out.ops.len()
+    out.ops.push(.GroupStart { alpha: 1.0, blend: .Normal })
+    out.ops.push(.Concat { m })
+    for i in from..end { out.ops.push(out.ops[i].clone()) }
+    out.ops.push(.Mask)
+    out.ops.push(.Concat { m: page.concat(p.m, turned) })
+    let near = unit(share(d, a, "stPos", 0.0))
+    let stops: Vec<page.Stop> = [page.Stop { at: near, color: grey_at(share(d, a, "stA", 1.0)) }, page.Stop { at: std.f64.max(unit(share(d, a, "endPos", 1.0)), near + 0.001), color: grey_at(share(d, a, "endA", 0.0)) }]
+    out.ops.push(.Fill { cmds: rect_cmds(0.0 - p.w, 0.0 - p.h, p.w * 3.0, p.h * 3.0), rule: .NonZero, paint: .Linear { x0: 0.0, y0: p.h, x1: 0.0, y1: 0.0, stops: move stops, extend_start: true, extend_end: true, m: page.identity() } })
+    out.ops.push(.GroupEnd)
+}

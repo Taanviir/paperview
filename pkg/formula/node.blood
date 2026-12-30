@@ -1,0 +1,124 @@
+/// An equation as its reader hands it over, and the letters it is written with.
+namespace formula
+
+/// An element of `m:oMath`: its name without a prefix, its `m:val`, and for `t` its text.
+/// `r` has the look of its text.
+pub struct Node { pub name: str, pub val: str = "", pub text: str = "", pub look: Option<layout.Style> = .None, pub kids: Vec<Node> = [] }
+
+/// Elements nested deeper than this are left out.
+pub const MAX_DEPTH: u32 = 60
+
+priv const NOTHING: Node = Node { name: "" }
+
+fn Node.kid(n: Node, name: str) -> Option<u64> {
+    for i in 0..n.kids.len() { if n.kids[i].name == name { return .Some(i) } }
+    .None
+}
+
+/// The `m:val` under a path of two names.
+fn Node.setting(n: Node, props: str, name: str) -> Option<str> {
+    let .Some(p) = n.kid(props) else { return .None }
+    let .Some(k) = n.kids[p].kid(name) else { return .None }
+    .Some(n.kids[p].kids[k].val.clone())
+}
+
+/// A switch, which is on when it is there and doesn't say otherwise.
+fn Node.on(n: Node, props: str, name: str) -> bool {
+    match n.setting(props, name) { .Some(v) => !(v == "0" || v == "off" || v == "false"), .None => false }
+}
+
+/// The look of the first text in it.
+fn Node.first_look(n: Node, depth: u32) -> Option<layout.Style> {
+    if n.look.is_some() || depth > MAX_DEPTH { return n.look.clone() }
+    for k in n.kids {
+        let found = k.first_look(depth + 1)
+        if found.is_some() { return found }
+    }
+    .None
+}
+
+@derive(Copy, Eq)
+priv enum Hand { Plain, Italic, Bold, BoldItalic, Double, Script, Fraktur }
+
+priv const SCRIPT_APART: [(u32, u32); 11] = [('B', 0x212C), ('E', 0x2130), ('F', 0x2131), ('H', 0x210B), ('I', 0x2110), ('L', 0x2112), ('M', 0x2133), ('R', 0x211B), ('e', 0x212F), ('g', 0x210A), ('o', 0x2134)]
+priv const DOUBLE_APART: [(u32, u32); 7] = [('C', 0x2102), ('H', 0x210D), ('N', 0x2115), ('P', 0x2119), ('Q', 0x211A), ('R', 0x211D), ('Z', 0x2124)]
+priv const FRAKTUR_APART: [(u32, u32); 5] = [('C', 0x212D), ('H', 0x210C), ('I', 0x2111), ('R', 0x211C), ('Z', 0x2128)]
+
+/// The character that stands for a letter written this way, as Unicode has them for formulas.
+priv fn written(c: u32, hand: Hand) -> u32 {
+    if c == '-' { return 0x2212 }
+    if c == '\'' { return 0x2032 }
+    let upper = c >= 'A' && c <= 'Z'
+    let lower = c >= 'a' && c <= 'z'
+    let (large, small): (u32, u32) = match hand {
+        .Plain => return c
+        .Italic => (0x1D434, 0x1D44E)
+        .Bold => (0x1D400, 0x1D41A)
+        .BoldItalic => (0x1D468, 0x1D482)
+        .Double => (0x1D538, 0x1D552)
+        .Script => (0x1D49C, 0x1D4B6)
+        .Fraktur => (0x1D504, 0x1D51E)
+    }
+    if upper || lower {
+        if hand is .Italic && c == 'h' { return 0x210E }
+        if hand is .Double { for (from, to) in DOUBLE_APART { if from == c { return to } } }
+        if hand is .Script { for (from, to) in SCRIPT_APART { if from == c { return to } } }
+        if hand is .Fraktur { for (from, to) in FRAKTUR_APART { if from == c { return to } } }
+        return if upper { large + c - 'A' } else { small + c - 'a' }
+    }
+    if hand is .Italic || hand is .BoldItalic {
+        let more: u32 = if hand is .Italic { 0 } else { 0x3A }
+        if c >= 0x391 && c <= 0x3A9 { return 0x1D6E2 + more + c - 0x391 }
+        if c >= 0x3B1 && c <= 0x3C9 { return 0x1D6FC + more + c - 0x3B1 }
+    }
+    c
+}
+
+/// The usual letter for one of those, so that a search finds it.
+priv fn plain(c: u32) -> u32 {
+    if c == 0x210E { return 'h' }
+    if c >= 0x1D400 && c < 0x1D6A4 {
+        let n = (c - 0x1D400) % 52
+        return if n < 26 { 'A' + n } else { 'a' + n - 26 }
+    }
+    if c >= 0x1D6A8 && c < 0x1D7CA {
+        // A few signs stand among the letters: theta, nabla, and seven after omega.
+        let n = (c - 0x1D6A8) % 58
+        return match n { 17 => 0x3F4, 25 => 0x2207, 51 => 0x2202, 52 => 0x3F5, 53 => 0x3D1, 54 => 0x3F0, 55 => 0x3D5, 56 => 0x3F1, 57 => 0x3D6, _ => if n < 25 { 0x391 + n } else { 0x3B1 + n - 26 } }
+    }
+    if c >= 0x1D7CE && c <= 0x1D7FF { return '0' + (c - 0x1D7CE) % 10 }
+    for (from, to) in DOUBLE_APART { if to == c { return from } }
+    for (from, to) in SCRIPT_APART { if to == c { return from } }
+    for (from, to) in FRAKTUR_APART { if to == c { return from } }
+    c
+}
+
+/// What decides the room around a character.
+@derive(Copy, Eq)
+priv enum Class { Letter, Binary, Relation, Open, Close, Comma }
+
+priv fn class_of(c: u32) -> Class {
+    match c {
+        '+' | '-' | '*' | 0xB1 | 0xB7 | 0xD7 | 0xF7 | 0x2022 | 0x2212 | 0x2213 | 0x2214 | 0x2217 | 0x2218 | 0x2219 | 0x2227 | 0x2228 | 0x2229 | 0x222A | 0x2216 | 0x22C5 | 0x22C6 => .Binary
+        '=' | '<' | '>' | ':' | 0x2208 | 0x2209 | 0x220B | 0x221D | 0x2223 | 0x2225 | 0x2236 => .Relation
+        '(' | '[' | '{' | 0x27E8 | 0x2308 | 0x230A => .Open
+        ')' | ']' | '}' | 0x27E9 | 0x2309 | 0x230B => .Close
+        ',' | ';' => .Comma
+        _ => if (c >= 0x223C && c <= 0x228B) || (c >= 0x2190 && c <= 0x21FF) || (c >= 0x22A2 && c <= 0x22B8) || (c >= 0x27F5 && c <= 0x27FF) { .Relation } else { .Letter }
+    }
+}
+
+test "letters are written as formulas have them, and read as usual" {
+    for hand in [Hand.Italic, Hand.Bold, Hand.BoldItalic, Hand.Double, Hand.Script, Hand.Fraktur] {
+        for c in "AZazCHRehgo".chars() { assert plain(written(c, hand)) == c }
+    }
+    assert written('x', .Italic) == 0x1D465 && written('h', .Italic) == 0x210E && written('R', .Double) == 0x211D
+    assert plain(written(0x3B1, .Italic)) == 0x3B1 && written('-', .Plain) == 0x2212
+}
+
+test "Greek letters and the signs among them keep their meaning" {
+    // Capital alpha, theta sign and nabla, then small alpha, omega, partial, epsilon, theta, kappa, phi, rho and pi.
+    let slanted: [u32; 12] = [0x1d6e2, 0x1d6f3, 0x1d6fb, 0x1d6fc, 0x1d714, 0x1d715, 0x1d716, 0x1d717, 0x1d718, 0x1d719, 0x1d71a, 0x1d71b]
+    let usual: [u32; 12] = [0x391, 0x3f4, 0x2207, 0x3b1, 0x3c9, 0x2202, 0x3f5, 0x3d1, 0x3f0, 0x3d5, 0x3f1, 0x3d6]
+    for i in 0..12 { assert plain(slanted[i]) == usual[i] }
+}

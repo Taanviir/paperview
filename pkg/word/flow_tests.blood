@@ -338,7 +338,8 @@ priv fn read_joined(body: str) -> Paragraph needs { layout.FontFiles } fails { E
     let src = open_source(file_of(body, "")?)?
     let shelf = Shelf {}
     let out: Vec<Block> = []
-    read_blocks(src, src.main, src.main.tree.child(src.main.tree.top(), "body"), Around {}, mut shelf, mut out)
+    let book = layout.Book.new(font.Library.new())
+    read_blocks(src, src.main, src.main.tree.child(src.main.tree.top(), "body"), Around {}, mut shelf, mut book, mut out)
     if out[0] is .Para(p) { return p.clone() }
     Paragraph {}
 }
@@ -402,7 +403,8 @@ priv fn placed_table(xml: str) -> PlacedTable needs { layout.FontFiles } fails {
     let src = open_source(file_of(xml, "")?)?
     let shelf = Shelf {}
     let out: Vec<Block> = []
-    read_blocks(src, src.main, src.main.tree.child(src.main.tree.top(), "body"), Around {}, mut shelf, mut out)
+    let book = layout.Book.new(font.Library.new())
+    read_blocks(src, src.main, src.main.tree.child(src.main.tree.top(), "body"), Around {}, mut shelf, mut book, mut out)
     let book = layout.Book.new(font.Library.new())
     if out[0] is .Table(t) { return place_table(src, shelf, t.clone(), 200.0, false, 1, mut book) }
     fail Error.Malformed
@@ -435,21 +437,51 @@ test "a scrambled font that starts like UTF-16 comes out as it is" {
     assert f.tree("a.xml").top() != 0
 }
 
-test "scripts in front come first, and one symbol under a slash needs no brackets" {
-    let scripts = "<m:sPre><m:sub><m:r><m:t>6</m:t></m:r></m:sub><m:sup><m:r><m:t>14</m:t></m:r></m:sup><m:e><m:r><m:t>C</m:t></m:r></m:e></m:sPre>"
-    for want in [(scripts, "614C"), ("<m:f><m:num><m:r><m:t>1</m:t></m:r></m:num><m:den><m:r><m:t>∞</m:t></m:r></m:den></m:f>", "1/∞"), ("<m:f><m:num><m:r><m:t>1</m:t></m:r></m:num><m:den><m:r><m:t>a+b</m:t></m:r></m:den></m:f>", "1/(a+b)")] {
-        assert math_words("<m:oMath>${want.0}</m:oMath>")? == want.1
+test "a list can have a picture for its bullet" {
+    let dot = "<w:numPicBullet w:numPicBulletId=\"3\"><w:pict><v:shape xmlns:v=\"urn:schemas-microsoft-com:vml\" style=\"width:24pt;height:12pt\"><v:imagedata r:id=\"p\"/></v:shape></w:pict></w:numPicBullet>"
+    let list = "<w:abstractNum w:abstractNumId=\"7\"><w:lvl w:ilvl=\"0\"><w:numFmt w:val=\"bullet\"/><w:lvlText w:val=\"x\"/><w:lvlPicBulletId w:val=\"3\"/></w:lvl></w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"7\"/></w:num>"
+    let data = with_parts(file_of("<w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr></w:pPr><w:r><w:t>one</w:t></w:r></w:p>", "")?, [
+        ("word/numbering.xml", "<w:numbering xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">$dot$list</w:numbering>"),
+        ("word/_rels/numbering.xml.rels", "<Relationships><Relationship Id=\"p\" Type=\"image\" Target=\"media/b.png\"/></Relationships>"),
+    ])?
+    let z = zip.Archive.from_bytes(data)?
+    z.put("word/media/b.png", image.png_encode(image.Image { w: 1, h: 1, pixels: [255, 0, 0, 255] })?, .Stored)?
+    provide { layout.FontFiles.None } {
+        let b = layout.Book.new(font.Library.new())
+        let d = open(z.to_bytes(), mut b)?
+        assert all_text(d).ends_with("one") && !all_text(d).contains("x")
+        let shapes: Vec<f64> = []
+        for op in d.pages.pages[0].ops { if op is .Image { m, .. } { shapes.push(m.a / m.d) } }
+        assert shapes.len() == 1 && (shapes[0] - 2.0).abs() < 0.01
     }
 }
 
-priv fn math_words(xml: str) -> str fails { Error, zip.Error } {
-    let src = open_source(file_of("", "")?)?
-    let t = read_tree(std.bytes.of_str(xml))
-    let b = Builder {}
-    math_in(src, t, t.top(), 0, .Normal, mut b)
-    let out = ""
-    for p in b.para.pieces { if p is .Text { text, .. } { out.push(text) } }
-    out
+test "text that keeps to Word's page breaks stops above the footer" {
+    provide { layout.FontFiles.None } {
+        // Eleven lines, where ten fit and Word had room for one more.
+        let more = "<w:p><w:r><w:lastRenderedPageBreak/><w:t>next</w:t></w:r></w:p>"
+        let free = laid("${many(0, 11)}$more", "")?
+        let tall = laid("${many(0, 11)}$more", "<w:footerReference w:type=\"default\" r:id=\"h\"/>")?
+        assert firsts(free) == "line 0|next" && firsts(tall) == "line 0|line 10"
+        for d in [free, tall] {
+            let end: f64 = 0.0
+            for s in d.pages.pages[0].spans { if s.para.is_some() { end = std.f64.max(end, s.y + s.h) } }
+            for s in d.pages.pages[0].spans { if s.para.is_none() { assert end <= s.y + 0.01 } }
+        }
+    }
+}
+
+test "an equation's words are found where it stands in the text" {
+    provide { layout.FontFiles.None } {
+        let half = "<m:f><m:num><m:r><m:t>1</m:t></m:r></m:num><m:den><m:r><m:t>a+b</m:t></m:r></m:den></m:f>"
+        let d = laid("<w:p><w:r><w:t>before </w:t></w:r><m:oMath>$half</m:oMath><w:r><w:t> after</w:t></w:r></w:p>", "")?
+        assert all_text(d).replace(",", "") == "before1/(a+b)after"
+        let (one, below) = (d.pages.pages[0].spans[1].clone(), d.pages.pages[0].spans[4].clone())
+        assert one.text == "1" && below.text == "a" && one.y < below.y && one.para == d.pages.pages[0].spans[0].para
+        // Alone on its line it stands in the middle.
+        let own = laid("<w:p><m:oMathPara><m:oMath>$half</m:oMath></m:oMathPara></w:p>", "")?
+        assert own.pages.pages[0].spans[0].x > d.pages.pages[0].spans[0].x + 20.0
+    }
 }
 
 test "a web page inside a document is left out, and said to be" {

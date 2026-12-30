@@ -21,6 +21,12 @@ F1 shows the shortcuts that work with what's open, and **Show all** lists the re
 
 Old .doc and .ppt files don't open.
 
+Equations in Word documents and slides show as they do on paper. Ctrl+F finds the letters and numbers in them.
+
+Slides use the fonts that came inside the file.
+
+Videos and sounds in slides have a play sign. Click one and it opens in the player. **Back to** at the left leads to the slides again.
+
 GIFs play. A moving WebP or PNG shows its first picture. Blurs and soft shadows in an SVG are left out.
 
 Of a very large file, only the start shows: 100 MB of text or code, 5 MB of Markdown, and 2 MB of a type Paperview doesn't know. Files over 1 GB don't open, except videos and music.

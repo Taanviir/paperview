@@ -36,6 +36,10 @@ pub struct Art {
     full: bool = false
     /// A frame or a table set apart: as wide and tall as what it holds, unless this says.
     frame: Option<Frame> = .None
+    /// How far it hangs under the line it stands in.
+    below: f64 = 0.0
+    /// An equation, whose words are part of the text.
+    formula: bool = false
     shape: Shape
 }
 
@@ -84,17 +88,17 @@ priv const MAX_ARTS: u64 = 50_000
 priv const MAX_PIXELS: u64 = 400_000_000
 
 /// A `w:drawing`, `w:pict` or `w:object`: added to the shelf, and to the text where it stands.
-priv fn read_drawing(src: Source, story: Story, id: u32, depth: u32, mut shelf: Shelf, mut b: Builder) needs { layout.FontFiles } {
+priv fn read_drawing(src: Source, story: Story, id: u32, depth: u32, mut shelf: Shelf, mut book: layout.Book, mut b: Builder) needs { layout.FontFiles } {
     let t: view Tree = story.tree
     if depth > MAX_NESTING { return }
     if !t.is(id, "drawing") {
-        read_vml(src, story, id, depth, mut shelf, mut b)
+        read_vml(src, story, id, depth, mut shelf, mut book, mut b)
         return
     }
     let c = t.at(id).child
     while c != 0 {
         if t.is(c, "inline") || t.is(c, "anchor") {
-            let art = read_placed(src, story, c, depth, mut shelf)
+            let art = read_placed(src, story, c, depth, mut shelf, mut book)
             put_art(move art, mut shelf, mut b)
         }
         c = t.at(c).next
@@ -107,14 +111,14 @@ priv fn put_art(move art: Art, mut shelf: Shelf, mut b: Builder) {
     let w = art.w + art.extra[0] + art.extra[2]
     let h = art.h + art.extra[1] + art.extra[3]
     if art.float { b.mark(.Float(at)) } else {
-        b.para.pieces.push(.Space { id: at, w, h })
+        b.para.pieces.push(.Space { id: at, w, h, below: art.below })
         b.len += 3
         b.joins = false
     }
     shelf.arts.push(move art)
 }
 
-priv fn read_placed(src: Source, story: Story, id: u32, depth: u32, mut shelf: Shelf) -> Art needs { layout.FontFiles } {
+priv fn read_placed(src: Source, story: Story, id: u32, depth: u32, mut shelf: Shelf, mut book: layout.Book) -> Art needs { layout.FontFiles } {
     let t: view Tree = story.tree
     let e = t.child(id, "extent")
     let a = Art { shape: Shape { kind: .Empty }, w: std.f64.clamp(t.emu(e, "cx") ?? 0.0, 0.0, 10_000.0), h: std.f64.clamp(t.emu(e, "cy") ?? 0.0, 0.0, 10_000.0) }
@@ -169,7 +173,7 @@ priv fn read_placed(src: Source, story: Story, id: u32, depth: u32, mut shelf: S
     // Text that runs around a drawing cannot also run over it.
     if !(a.wrap is .None) { a.behind = false }
     let data = t.path(id, "graphic/graphicData")
-    a.shape = read_graphic(src, story, data, a.w, a.h, depth + 1, mut shelf)
+    a.shape = read_graphic(src, story, data, a.w, a.h, depth + 1, mut shelf, mut book)
     a
 }
 
@@ -188,7 +192,7 @@ priv fn read_place(t: Tree, id: u32, absent: Origin, mut origin: Origin, mut sid
 }
 
 /// What a `graphicData` holds, `w` by `h`.
-priv fn read_graphic(src: Source, story: Story, id: u32, w: f64, h: f64, depth: u32, mut shelf: Shelf) -> Shape needs { layout.FontFiles } {
+priv fn read_graphic(src: Source, story: Story, id: u32, w: f64, h: f64, depth: u32, mut shelf: Shelf, mut book: layout.Book) -> Shape needs { layout.FontFiles } {
     let t: view Tree = story.tree
     let c = t.at(id).child
     while c != 0 {
@@ -197,8 +201,8 @@ priv fn read_graphic(src: Source, story: Story, id: u32, w: f64, h: f64, depth: 
             s.kind = .Chart { part: rel_by_id(story.rels, t.attr(c, "id")) }
             return s
         }
-        if t.is(c, "relIds") { return read_diagram(src, story, t.attr(c, "dm"), w, h, depth, mut shelf) }
-        if read_shape(src, story, c, depth, mut shelf) is .Some(found) {
+        if t.is(c, "relIds") { return read_diagram(src, story, t.attr(c, "dm"), w, h, depth, mut shelf, mut book) }
+        if read_shape(src, story, c, depth, mut shelf, mut book) is .Some(found) {
             let r = found.clone()
             // The outer size wins over the one the shape remembers.
             r.x = 0.0
@@ -272,13 +276,13 @@ priv fn read_frame_of(t: Tree, x: u32, mut s: Shape) {
     s.h = std.f64.clamp(t.emu(e, "cy") ?? 0.0, 0.0, 1.0e6)
 }
 
-priv fn read_shape(src: Source, story: Story, id: u32, depth: u32, mut shelf: Shelf) -> Option<Shape> needs { layout.FontFiles } {
+priv fn read_shape(src: Source, story: Story, id: u32, depth: u32, mut shelf: Shelf, mut book: layout.Book) -> Option<Shape> needs { layout.FontFiles } {
     let t: view Tree = story.tree
     if depth > MAX_NESTING { return .None }
     if t.is(id, "AlternateContent") {
         let c = t.at(t.choice(id)).child
         while c != 0 {
-            if read_shape(src, story, c, depth + 1, mut shelf) is .Some(s) { return .Some(s.clone()) }
+            if read_shape(src, story, c, depth + 1, mut shelf, mut book) is .Some(s) { return .Some(s.clone()) }
             c = t.at(c).next
         }
         return .None
@@ -307,7 +311,7 @@ priv fn read_shape(src: Source, story: Story, id: u32, depth: u32, mut shelf: Sh
             if art_color(t, f, src.theme, BLACK) is .Some(c) { around.run.color = .Some(.Is(c)) }
             around.behind = match s.fill { .Some(.Solid { color }) => .Some(color), _ => .None }
             let blocks: Vec<Block> = []
-            if box != 0 { read_blocks(src, story, box, around, mut shelf, mut blocks) } else { read_art_text(t, t.child(id, "txBody"), src.theme, around, mut blocks) }
+            if box != 0 { read_blocks(src, story, box, around, mut shelf, mut book, mut blocks) } else { read_art_text(t, t.child(id, "txBody"), src.theme, around, mut blocks) }
             let text = read_text_box(t, props, move blocks)
             text.gap = gap
             s.text = .Some(move text)
@@ -323,7 +327,7 @@ priv fn read_shape(src: Source, story: Story, id: u32, depth: u32, mut shelf: Sh
         let parts: Vec<Shape> = []
         let c = t.at(id).child
         while c != 0 && parts.len() < 5000 {
-            if read_shape(src, story, c, depth + 1, mut shelf) is .Some(found) {
+            if read_shape(src, story, c, depth + 1, mut shelf, mut book) is .Some(found) {
                 let k = found.clone()
                 k.x -= ox
                 k.y -= oy
@@ -336,7 +340,7 @@ priv fn read_shape(src: Source, story: Story, id: u32, depth: u32, mut shelf: Sh
     }
     if t.is(id, "graphicFrame") {
         read_frame_of(t, t.child(id, "xfrm"), mut s)
-        let k = read_graphic(src, story, t.path(id, "graphic/graphicData"), s.w, s.h, depth + 1, mut shelf)
+        let k = read_graphic(src, story, t.path(id, "graphic/graphicData"), s.w, s.h, depth + 1, mut shelf, mut book)
         return .Some(Shape { x: s.x, y: s.y, ..k })
     }
     .None
@@ -519,7 +523,7 @@ priv fn load_image(f: Files, part: str, mut shelf: Shelf) -> Option<u32> {
 // ---------- SmartArt ----------
 
 /// A diagram is drawn from the copy Word keeps of how it last looked.
-priv fn read_diagram(src: Source, story: Story, data: str, w: f64, h: f64, depth: u32, mut shelf: Shelf) -> Shape needs { layout.FontFiles } {
+priv fn read_diagram(src: Source, story: Story, data: str, w: f64, h: f64, depth: u32, mut shelf: Shelf, mut book: layout.Book) -> Shape needs { layout.FontFiles } {
     let part = ""
     let d = src.files.tree(rel_by_id(story.rels, data))
     let x = d.find(d.top(), "dataModelExt")
@@ -529,7 +533,7 @@ priv fn read_diagram(src: Source, story: Story, data: str, w: f64, h: f64, depth
     let inner = open_story(src.files, part)
     let tree = inner.tree.child(inner.tree.top(), "spTree")
     if tree == 0 { return Shape { w, h, kind: .Missing } }
-    let .Some(s) = read_shape(src, inner, tree, depth + 1, mut shelf) else { return Shape { w, h, kind: .Missing } }
+    let .Some(s) = read_shape(src, inner, tree, depth + 1, mut shelf, mut book) else { return Shape { w, h, kind: .Missing } }
     let out = s.clone()
     if out.kind is .Group { parts, .. } { out.kind = .Group { parts: parts.clone(), w, h } }
     Shape { x: 0.0, y: 0.0, w, h, ..out }

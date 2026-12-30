@@ -1,0 +1,717 @@
+/// Setting an equation: each part becomes a box with a baseline, and boxes are put together.
+namespace formula
+
+/// A piece of an equation that a line keeps whole, `w` by `h` with `below` of it under the baseline.
+/// `ends` is where the equation itself starts a new line.
+pub struct Piece { pub page: page.Page, pub w: f64, pub h: f64, pub below: f64, pub ends: bool }
+
+/// A box on its baseline, whose left end is the origin of its ops.
+priv struct Part { page: page.Page = page.Page { w: 0.0, h: 0.0 }, w: f64 = 0.0, up: f64 = 0.0, down: f64 = 0.0, mark: Option<f64> = .None, ends: bool = false }
+
+/// What a part takes from where it stands. `small` counts how deep in scripts it is.
+@derive(Copy)
+priv struct At { display: bool, small: u32, depth: u32, aligned: bool = false }
+
+/// Fractions, minus signs and tall brackets sit in the middle of this height, in ems.
+priv const AXIS: f64 = 0.26
+priv const RULE: f64 = 0.055
+priv const SMALLER: [f64; 3] = [1.0, 0.72, 0.58]
+priv const WIDEST: f64 = 100_000.0
+
+/// Sets an equation in pieces a line may end between, in front of its signs. `base` is the look of text
+/// that says none; `display` is for one on a line of its own.
+pub fn set(n: Node, base: layout.Style, display: bool, mut book: layout.Book) -> Vec<Piece> needs { layout.FontFiles } {
+    let row = Row { split: true }
+    fill(n, n.first_look(0) ?? base, At { display, small: 0, depth: 0 }, mut row, mut book)
+    if row.box.w > 0.0 || row.done.len() == 0 { row.done.push(move row.box) }
+    let out: Vec<Piece> = []
+    let last = row.done.len() - 1
+    for p in move row.done {
+        let up = std.f64.max(p.up, base.size * 0.75) + base.size * 0.25
+        let below = std.f64.max(p.down, base.size * 0.2) + base.size * 0.18
+        let (w, h, ends) = (std.f64.max(p.w, 0.1), up + below, p.ends && out.len() < last)
+        let whole = Part { page: page.Page { w, h } }
+        put(mut whole, move p, 0.0, up)
+        out.push(Piece { page: move whole.page, w, h, below, ends })
+    }
+    out
+}
+
+/// Lays `inner` into `out` with its baseline's left end at (x, y).
+priv fn put(mut out: Part, move inner: Part, x: f64, y: f64) {
+    let m = page.translate(x, y)
+    for op in move inner.page.ops {
+        match move op {
+            .Glyphs { run } => {
+                let r = run
+                r.m = page.concat(m, r.m)
+                out.page.ops.push(.Glyphs { run: move r })
+            }
+            .Fill { cmds, rule, paint } => out.page.ops.push(.Fill { cmds: moved(cmds, m), rule, paint })
+            _ => {}
+        }
+    }
+    for s in move inner.page.spans {
+        let q = s
+        q.x += x
+        q.y += y
+        out.page.spans.push(move q)
+    }
+    out.w = std.f64.max(out.w, x + inner.w)
+    out.up = std.f64.max(out.up, inner.up - y)
+    out.down = std.f64.max(out.down, inner.down + y)
+}
+
+priv fn paint_of(look: layout.Style) -> page.Paint { .Solid { color: look.color } }
+
+priv fn put_path(mut out: Part, cmds: Vec<svg.PathCmd>, x: f64, y: f64, look: layout.Style) {
+    out.page.ops.push(.Fill { cmds: moved(cmds, page.translate(x, y)), rule: .NonZero, paint: paint_of(look) })
+}
+
+priv fn put_bar(mut out: Part, x: f64, y: f64, w: f64, h: f64, look: layout.Style) {
+    let cmds: Vec<svg.PathCmd> = []
+    bar(x, y, w, h, mut cmds)
+    put_path(mut out, cmds, 0.0, 0.0, look)
+}
+
+/// Text a reader finds between two parts that stand over each other.
+priv fn say(mut out: Part, text: str, x: f64, y: f64, w: f64, h: f64) { out.page.spans.push(page.Span { text: "$text", x, y, w, h }) }
+
+/// Puts brackets around what is read of a part, where there would be none to see.
+priv fn bracketed(mut p: Part) {
+    if p.page.spans.len() < 2 { return }
+    let all: Vec<page.Span> = []
+    let (x, y, h) = (p.page.spans[0].x, p.page.spans[0].y, p.page.spans[0].h)
+    all.push(page.Span { text: "(", x, y, w: 0.0, h })
+    all.append_move(std.mem.take(mut p.page.spans))
+    all.push(page.Span { text: ")", x: p.w, y, w: 0.0, h })
+    p.page.spans = move all
+}
+
+priv fn em_of(look: layout.Style, at: At) -> f64 { std.f64.clamp(look.size, 1.0, 1638.0) * SMALLER[std.num.min<u32>(at.small, 2).to_u64()] }
+
+// ---------- rows ----------
+
+/// Parts side by side.
+priv struct Row { box: Part = Part {}, done: Vec<Part> = [], split: bool = false, before: Class = .Open }
+
+priv fn Row.add(mut r: Row, move p: Part, gap: f64) {
+    let x = r.box.w + gap
+    if x + p.w > WIDEST { return }
+    put(mut r.box, move p, x, 0.0)
+}
+
+fn Row.end_line(mut r: Row) {
+    r.box.ends = true
+    r.done.push(std.mem.replace(mut r.box, Part {}))
+    r.before = .Open
+}
+
+priv fn row_of(n: Node, look: layout.Style, at: At, mut book: layout.Book) -> Part needs { layout.FontFiles } {
+    let row = Row {}
+    fill(n, look, At { depth: at.depth + 1, ..at }, mut row, mut book)
+    move row.box
+}
+
+/// The child `name` as a row of its own.
+priv fn part(n: Node, name: str, look: layout.Style, at: At, mut book: layout.Book) -> Part needs { layout.FontFiles } {
+    match n.kid(name) { .Some(i) => row_of(n.kids[i], look, at, mut book), .None => Part {} }
+}
+
+priv fn fill(n: Node, look: layout.Style, at: At, mut row: Row, mut book: layout.Book) needs { layout.FontFiles } {
+    if at.depth > MAX_DEPTH { return }
+    for k in n.kids {
+        if k.name == "r" {
+            add_run(k, look, at, mut row, mut book)
+            continue
+        }
+        if k.name.ends_with("Pr") { continue }
+        let own = k.first_look(at.depth) ?? look.clone()
+        let deeper = At { depth: at.depth + 1, aligned: false, ..at }
+        let em = em_of(own, at)
+        let gap: f64 = 0.0
+        let made: Option<Part> = match k.name {
+            "f" => .Some(fraction(k, own, deeper, mut book))
+            "rad" => .Some(radical(k, own, deeper, mut book))
+            "sSup" | "sSub" | "sSubSup" => .Some(scripts(k, own, deeper, mut book))
+            "sPre" => .Some(scripts_before(k, own, deeper, mut book))
+            "nary" => {
+                gap = em * 0.12
+                .Some(sum(k, own, deeper, mut book))
+            }
+            "d" => .Some(delimited(k, own, deeper, mut book))
+            "m" => .Some(matrix(k, own, deeper, mut book))
+            "eqArr" => .Some(equations(k, own, deeper, mut book))
+            "limLow" | "limUpp" => .Some(limit(k, own, deeper, mut book))
+            "acc" => .Some(accent(k, own, deeper, mut book))
+            "bar" => .Some(lined(k, own, deeper, mut book))
+            "groupChr" => .Some(grouped(k, own, deeper, mut book))
+            "borderBox" => .Some(boxed(k, own, deeper, mut book))
+            "phant" => {
+                let p = part(k, "e", own, deeper, mut book)
+                if k.setting("phantPr", "show") is .Some(_) && !k.on("phantPr", "show") { p.page = page.Page { w: 0.0, h: 0.0 } }
+                .Some(move p)
+            }
+            "func" => {
+                gap = if row.before is .Letter { em * 0.17 } else { 0.0 }
+                let p = part(k, "fName", own, deeper, mut book)
+                let bracket = match k.kid("e") { .Some(i) => k.kids[i].kids.len() > 0 && k.kids[i].kids[0].name == "d", .None => false }
+                let x = p.w + (if bracket { 0.0 } else { em * 0.17 })
+                put(mut p, part(k, "e", own, deeper, mut book), x, 0.0)
+                .Some(move p)
+            }
+            _ => .None
+        }
+        if move made is .Some(p) {
+            if p.w > 0.0 { row.add(move p, if row.box.w > 0.0 && at.small == 0 { gap } else { 0.0 }) }
+            row.before = .Letter
+        } else {
+            fill(k, own, At { aligned: at.aligned, ..deeper }, mut row, mut book)
+            if k.name == "oMath" && at.depth == 0 && row.split && row.box.w > 0.0 { row.end_line() }
+        }
+    }
+}
+
+priv fn hand_of(n: Node, look: layout.Style) -> Hand {
+    if n.on("rPr", "nor") { return .Plain }
+    match n.setting("rPr", "scr") ?? "" {
+        "double-struck" => return .Double
+        "script" => return .Script
+        "fraktur" => return .Fraktur
+        _ => {}
+    }
+    match n.setting("rPr", "sty") ?? "" {
+        "p" => .Plain
+        "b" => .Bold
+        "bi" => .BoldItalic
+        _ => if look.bold { .BoldItalic } else { .Italic }
+    }
+}
+
+priv fn add_run(n: Node, look: layout.Style, at: At, mut row: Row, mut book: layout.Book) needs { layout.FontFiles } {
+    let own = n.look.clone() ?? look.clone()
+    let words = n.on("rPr", "nor")
+    let hand = hand_of(n, own)
+    let em = em_of(own, at)
+    let word = ""
+    for t in n.kids {
+        if t.name == "br" {
+            flush(mut word, own, hand, em, words, mut row, mut book)
+            if row.split { row.end_line() }
+            continue
+        }
+        if t.name != "t" { continue }
+        for c in t.text.chars() {
+            let kind = if words { Class.Letter } else { class_of(c) }
+            if kind is .Letter && (c != '&' || words) {
+                word.push_scalar(c)
+                continue
+            }
+            flush(mut word, own, hand, em, words, mut row, mut book)
+            if c == '&' {
+                if at.aligned && row.box.mark.is_none() { row.box.mark = .Some(row.box.w) }
+                continue
+            }
+            // A sign with nothing in front of it belongs to what follows.
+            let binary = kind is .Binary && row.before is .Letter | .Close
+            let room = if at.small > 0 { 0.0 } else if kind is .Relation { em * 0.27 } else if binary { em * 0.2 } else { 0.0 }
+            if row.split && (binary || kind is .Relation) && row.box.w > 0.0 {
+                row.done.push(std.mem.replace(mut row.box, Part {}))
+                // The room in front stays at the end of the line before.
+                let k = row.done.len() - 1
+                row.done[k].w += room
+            } else if row.box.w > 0.0 || row.done.len() > 0 { row.box.w += room }
+            let one = ""
+            one.push_scalar(c)
+            row.add(letters(one, own, .Plain, em, words, mut book), 0.0)
+            row.box.w += if kind is .Comma && at.small == 0 { em * 0.17 } else { room }
+            row.before = if kind is .Binary && !binary { .Open } else { kind }
+        }
+    }
+    flush(mut word, own, hand, em, words, mut row, mut book)
+}
+
+priv fn flush(mut word: str, look: layout.Style, hand: Hand, em: f64, words: bool, mut row: Row, mut book: layout.Book) needs { layout.FontFiles } {
+    if word.len() == 0 { return }
+    let text = std.mem.take(mut word)
+    row.add(letters(text, look, hand, em, words, mut book), 0.0)
+    row.before = .Letter
+}
+
+priv const MAX_WORD: u64 = 20_000
+
+/// Letters in the font for formulas, or in the text's own if they are `words`.
+priv fn letters(text: str, look: layout.Style, hand: Hand, em: f64, words: bool, mut book: layout.Book) -> Part needs { layout.FontFiles } {
+    let out = Part {}
+    let bold = hand is .Bold || hand is .BoldItalic
+    let leans = hand is .Italic || hand is .BoldItalic
+    let main = if words { book.pick(look.family, look.bold, look.italic) } else { book.pick(look.family, false, false) }
+    let glyphs: Vec<page.Glyph> = []
+    let read = ""
+    let pen: f64 = 0.0
+    let missing = text.len() > MAX_WORD
+    for c in text.chars() {
+        if missing { break }
+        let from: u32 = c
+        read.push_scalar(plain(from))
+        let (gid, advance) = book.painter.glyph(main, if words { from } else { written(from, hand) })
+        if gid == 0 && from != ' ' {
+            missing = true
+            break
+        }
+        glyphs.push(page.Glyph { id: gid, x: pen, y: 0.0 })
+        let b = book.painter.bounds(main, gid)
+        out.up = std.f64.max(out.up, b.3 * em)
+        out.down = std.f64.max(out.down, 0.0 - b.1 * em)
+        pen += advance
+    }
+    if missing { return other_letters(text, layout.Style { size: em, bold: look.bold || bold, italic: if words { look.italic } else { leans }, ..look.clone() }, mut book) }
+    out.w = pen * em
+    out.page.ops.push(.Glyphs { run: page.GlyphRun { font: main, m: page.Matrix { a: em, d: 0.0 - em }, glyphs: move glyphs, paint: paint_of(look) } })
+    say(mut out, read, 0.0, em * -0.8, out.w, em)
+    out
+}
+
+/// Letters the font for formulas lacks, set as other text is.
+priv fn other_letters(text: str, look: layout.Style, mut book: layout.Book) -> Part needs { layout.FontFiles } {
+    let read = ""
+    for c in text.chars() { read.push_scalar(plain(c)) }
+    let p = layout.Para {}
+    p.text(read, layout.Style { script: .Normal, raise: 0.0, link: "", underline: .None, highlight: .None, ..look.clone() })
+    let l = layout.set(p, 1.0e6, mut book)
+    let out = Part { w: l.lines[0].width, up: look.size * 0.7, down: look.size * 0.2 }
+    let _ = layout.draw(l, 0, 1, 0.0, 0.0 - l.lines[0].ascent, mut out.page, .None)
+    out
+}
+
+/// One character as large as `size` says, in ems.
+priv fn sign(c: str, look: layout.Style, em: f64, mut book: layout.Book) -> Part needs { layout.FontFiles } { letters(c, look, .Plain, em, false, mut book) }
+
+// ---------- what stands over and under each other ----------
+
+priv fn smaller(at: At) -> At { At { display: false, small: at.small + 1, ..at } }
+
+priv fn fraction(n: Node, look: layout.Style, at: At, mut book: layout.Book) -> Part needs { layout.FontFiles } {
+    let em = em_of(look, at)
+    let kind = n.setting("fPr", "type") ?? "bar"
+    if kind == "lin" || kind == "skw" {
+        let inner = if kind == "skw" { smaller(at) } else { at }
+        let lift = if kind == "skw" { em * 0.3 } else { 0.0 }
+        let out = Part {}
+        put(mut out, part(n, "num", look, inner, mut book), 0.0, 0.0 - lift)
+        let x = out.w
+        put(mut out, sign("/", look, em * (if kind == "skw" { 1.2 } else { 1.0 }), mut book), x, 0.0)
+        x = out.w
+        put(mut out, part(n, "den", look, inner, mut book), x, lift * 0.4)
+        return out
+    }
+    let inner = if at.display { At { display: false, ..at } } else { smaller(at) }
+    let top = part(n, "num", look, inner, mut book)
+    let low = part(n, "den", look, inner, mut book)
+    let thin = em * RULE
+    let gap = em * (if at.display { 0.2 } else { 0.11 })
+    let w = std.f64.max(top.w, low.w) + em * 0.12
+    let side = em * 0.06
+    let out = Part {}
+    let axis = 0.0 - em * AXIS
+    bracketed(mut top)
+    bracketed(mut low)
+    let (tw, td, lw, lu) = (top.w, top.down, low.w, low.up)
+    put(mut out, move top, side + (w - tw) / 2.0, axis - thin / 2.0 - gap - td)
+    if kind != "noBar" {
+        put_bar(mut out, side, axis - thin / 2.0, w, thin, look)
+        say(mut out, "/", side + w / 2.0, axis - em * 0.5, 0.0, em)
+    } else { say(mut out, " ", side + w / 2.0, axis - em * 0.5, 0.0, em) }
+    put(mut out, move low, side + (w - lw) / 2.0, axis + thin / 2.0 + gap + lu)
+    out.w = w + side * 2.0
+    out
+}
+
+priv fn radical(n: Node, look: layout.Style, at: At, mut book: layout.Book) -> Part needs { layout.FontFiles } {
+    let em = em_of(look, at)
+    let inner = part(n, "e", look, at, mut book)
+    let gap = em * (if at.display { 0.16 } else { 0.1 })
+    let up = std.f64.max(inner.up, em * 0.5) + gap + em * RULE
+    let down = inner.down + em * 0.05
+    let (cmds, lead, low) = root(inner.w + em * 0.08, up + down, em)
+    let out = Part { up, down }
+    let shift: f64 = 0.0
+    if !n.on("radPr", "degHide") {
+        let deg = part(n, "deg", look, At { display: false, small: 2, ..at }, mut book)
+        if deg.w > 0.0 {
+            let (w, d) = (deg.w, deg.down)
+            shift = std.f64.max(w - em * 0.26, 0.0)
+            put(mut out, move deg, shift + em * 0.26 - w, low - up - em * 0.12 - d)
+        }
+    }
+    put_path(mut out, cmds, shift, 0.0 - up, look)
+    bracketed(mut inner)
+    say(mut out, "√", shift, 0.0 - up, lead, up + down)
+    put(mut out, move inner, shift + lead + em * 0.03, 0.0)
+    out.w += em * 0.08
+    out
+}
+
+/// How far a raised and a lowered script move off the baseline of something this tall.
+priv fn shifts(up: f64, down: f64, sup: Part, sub: Part, em: f64) -> (f64, f64) {
+    let rise = std.f64.max(std.f64.max(em * 0.38, up - em * 0.3), sup.down + em * 0.12)
+    let drop = std.f64.max(em * (if sup.w > 0.0 { 0.24 } else { 0.17 }), down + em * 0.1)
+    if sup.w > 0.0 && sub.w > 0.0 {
+        let gap = rise - sup.down + drop - sub.up
+        if gap < em * 0.14 { drop += em * 0.14 - gap }
+    }
+    (rise, drop)
+}
+
+priv fn scripts(n: Node, look: layout.Style, at: At, mut book: layout.Book) -> Part needs { layout.FontFiles } {
+    let em = em_of(look, at)
+    let out = part(n, "e", look, at, mut book)
+    let sub = part(n, "sub", look, smaller(at), mut book)
+    let sup = part(n, "sup", look, smaller(at), mut book)
+    let (rise, drop) = shifts(out.up, out.down, sup, sub, em)
+    let x = out.w + em * 0.03
+    if sub.w > 0.0 { put(mut out, move sub, x, drop) }
+    if sup.w > 0.0 { put(mut out, move sup, x + em * 0.03, 0.0 - rise) }
+    out.w += em * 0.04
+    out
+}
+
+priv fn scripts_before(n: Node, look: layout.Style, at: At, mut book: layout.Book) -> Part needs { layout.FontFiles } {
+    let em = em_of(look, at)
+    let inner = part(n, "e", look, at, mut book)
+    let sub = part(n, "sub", look, smaller(at), mut book)
+    let sup = part(n, "sup", look, smaller(at), mut book)
+    let (rise, drop) = shifts(inner.up, inner.down, sup, sub, em)
+    let w = std.f64.max(sub.w, sup.w)
+    let (a, b) = (w - sub.w, w - sup.w)
+    let out = Part {}
+    put(mut out, move sub, a, drop)
+    put(mut out, move sup, b, 0.0 - rise)
+    put(mut out, move inner, w + em * 0.03, 0.0)
+    out
+}
+
+/// A sum, a product or an integral with its limits.
+priv fn sum(n: Node, look: layout.Style, at: At, mut book: layout.Book) -> Part needs { layout.FontFiles } {
+    let em = em_of(look, at)
+    let c = n.setting("naryPr", "chr") ?? "∫"
+    let first: u32 = if c.len() > 0 { std.text.decode_char(c, 0).c } else { ' ' }
+    let integral = first >= 0x222B && first <= 0x2233
+    let large = em * (if at.display { if integral { 1.9 } else { 1.5 } } else if integral { 1.35 } else { 1.1 })
+    let glyph = sign(c, look, large, mut book)
+    let sub = if n.on("naryPr", "subHide") { Part {} } else { part(n, "sub", look, smaller(at), mut book) }
+    let sup = if n.on("naryPr", "supHide") { Part {} } else { part(n, "sup", look, smaller(at), mut book) }
+    // The sign's middle stands where a fraction's line does.
+    let drop = (glyph.up - glyph.down) / 2.0 - em * AXIS
+    let (up, down, w) = (glyph.up - drop, glyph.down + drop, glyph.w)
+    let out = Part {}
+    let above = at.display && (if n.setting("naryPr", "limLoc") is .Some(v) { v == "undOvr" } else { !integral })
+    if above {
+        let wide = std.f64.max(std.f64.max(sub.w, sup.w), w)
+        let (sw, su, pw, pd) = (sub.w, sub.up, sup.w, sup.down)
+        put(mut out, move glyph, (wide - w) / 2.0, drop)
+        if sw > 0.0 { put(mut out, move sub, (wide - sw) / 2.0, down + em * 0.12 + su) }
+        if pw > 0.0 { put(mut out, move sup, (wide - pw) / 2.0, 0.0 - up - em * 0.12 - pd) }
+    } else {
+        put(mut out, move glyph, 0.0, drop)
+        let rise = std.f64.max(up - em * 0.35, em * 0.38)
+        let low = std.f64.max(down + em * 0.05, em * 0.2)
+        if sub.w > 0.0 { put(mut out, move sub, w - (if integral { em * 0.14 } else { 0.0 }), low) }
+        if sup.w > 0.0 { put(mut out, move sup, w + em * 0.05, 0.0 - rise) }
+    }
+    let x = out.w + em * 0.14
+    put(mut out, part(n, "e", look, at, mut book), x, 0.0)
+    out
+}
+
+priv fn limit(n: Node, look: layout.Style, at: At, mut book: layout.Book) -> Part needs { layout.FontFiles } {
+    let em = em_of(look, at)
+    let over = n.name == "limUpp"
+    stacked(part(n, "e", look, at, mut book), part(n, "lim", look, smaller(at), mut book), over, em * 0.12)
+}
+
+/// `more` over or under `main`, whose baseline stays.
+priv fn stacked(move main: Part, move more: Part, over: bool, gap: f64) -> Part {
+    let w = std.f64.max(main.w, more.w)
+    let y = if over { 0.0 - main.up - gap - more.down } else { main.down + gap + more.up }
+    let (a, b) = ((w - main.w) / 2.0, (w - more.w) / 2.0)
+    let out = Part {}
+    put(mut out, move main, a, 0.0)
+    put(mut out, move more, b, y)
+    out
+}
+
+// ---------- brackets, matrices ----------
+
+priv fn delimited(n: Node, look: layout.Style, at: At, mut book: layout.Book) -> Part needs { layout.FontFiles } {
+    let em = em_of(look, at)
+    let open = n.setting("dPr", "begChr") ?? "("
+    let close = n.setting("dPr", "endChr") ?? ")"
+    let between = n.setting("dPr", "sepChr") ?? "|"
+    let inner: Vec<Part> = []
+    let up: f64 = 0.0
+    let down: f64 = 0.0
+    for k in n.kids {
+        if k.name != "e" { continue }
+        let p = row_of(k, look, at, mut book)
+        up = std.f64.max(up, p.up)
+        down = std.f64.max(down, p.down)
+        inner.push(move p)
+    }
+    let grows = !(n.setting("dPr", "grow") is .Some(_)) || n.on("dPr", "grow")
+    let half = std.f64.max(up - em * AXIS, down + em * AXIS) + em * 0.04
+    let tall = if grows { half * 2.0 } else { 0.0 }
+    let out = Part {}
+    put_bracket(mut out, open, tall, look, em, mut book)
+    let first = true
+    for p in move inner {
+        if !first { put_bracket(mut out, between, tall, look, em, mut book) }
+        first = false
+        let x = out.w
+        put(mut out, move p, x, 0.0)
+    }
+    put_bracket(mut out, close, tall, look, em, mut book)
+    out
+}
+
+priv fn put_bracket(mut out: Part, c: str, tall: f64, look: layout.Style, em: f64, mut book: layout.Book) needs { layout.FontFiles } {
+    if c.len() == 0 { return }
+    let x = out.w
+    if tall > em * 1.15 {
+        let drawn = bracket(std.text.decode_char(c, 0).c, tall, em)
+        if drawn is .Some(b) {
+            let top = 0.0 - em * AXIS - tall / 2.0
+            put_path(mut out, b.0, x, top, look)
+            say(mut out, c, x, top, b.1, tall)
+            out.w = x + b.1
+            out.up = std.f64.max(out.up, 0.0 - top)
+            out.down = std.f64.max(out.down, top + tall)
+            return
+        }
+    }
+    put(mut out, sign(c, look, em, mut book), x, 0.0)
+}
+
+/// Rows and columns kept of a matrix.
+priv const MOST: u64 = 256
+
+/// How each column of a matrix is set: -1 to the left, 1 to the right.
+priv fn sides(n: Node) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let .Some(p) = n.kid("mPr") else { return out }
+    let .Some(s) = n.kids[p].kid("mcs") else { return out }
+    for mc in n.kids[p].kids[s].kids {
+        let v = match mc.setting("mcPr", "mcJc") ?? "center" { "left" => -1.0, "right" => 1.0, _ => 0.0 }
+        let times = (try std.num.parse_u64(mc.setting("mcPr", "count") ?? "1")).ok() ?? 1
+        for _ in 0..std.num.min<u64>(times, MOST) { if out.len() < MOST { out.push(v) } }
+    }
+    out
+}
+
+priv fn matrix(n: Node, look: layout.Style, at: At, mut book: layout.Book) -> Part needs { layout.FontFiles } {
+    let em = em_of(look, at)
+    let side = sides(n)
+    let rows: Vec<Vec<Part>> = []
+    let wide: Vec<f64> = []
+    for r in n.kids {
+        if r.name != "mr" || rows.len() >= MOST { continue }
+        let cells: Vec<Part> = []
+        for c in r.kids {
+            if c.name != "e" || cells.len() >= MOST { continue }
+            let p = row_of(c, look, At { display: false, ..at }, mut book)
+            if cells.len() == wide.len() { wide.push(0.0) }
+            wide[cells.len()] = std.f64.max(wide[cells.len()], p.w)
+            cells.push(move p)
+        }
+        rows.push(move cells)
+    }
+    let out = Part {}
+    let y: f64 = 0.0
+    let first = true
+    for r in move rows {
+        let up = em * 0.62
+        let down = em * 0.2
+        for c in r { up = std.f64.max(up, c.up); down = std.f64.max(down, c.down) }
+        y += up + (if first { 0.0 } else { em * 0.3 })
+        if !first { say(mut out, "\n", 0.0, y - up, 0.0, up + down) }
+        first = false
+        let x = em * 0.1
+        let i: u64 = 0
+        for c in move r {
+            let spare = wide[i] - c.w
+            let to = if i < side.len() { side[i] } else { 0.0 }
+            if i > 0 { say(mut out, " ", x - em * 0.4, y - up, 0.0, up + down) }
+            put(mut out, move c, x + spare * (to + 1.0) / 2.0, y)
+            x += wide[i] + em * 0.8
+            i += 1
+        }
+        y += down
+    }
+    centred(move out, y, em)
+}
+
+/// Rows whose first baseline was at 0 less its height, `tall` in all, moved so that their middle is at the
+/// height of a fraction's line.
+priv fn centred(move p: Part, tall: f64, em: f64) -> Part {
+    let up = tall / 2.0 + em * AXIS
+    let out = Part {}
+    let w = p.w
+    put(mut out, move p, 0.0, 0.0 - up)
+    out.w = w + em * 0.1
+    out.up = up
+    out.down = std.f64.max(tall - up, 0.0)
+    out
+}
+
+/// Equations under each other, lined up where they say `&`.
+priv fn equations(n: Node, look: layout.Style, at: At, mut book: layout.Book) -> Part needs { layout.FontFiles } {
+    let em = em_of(look, at)
+    let rows: Vec<Part> = []
+    let lead: f64 = 0.0
+    for k in n.kids {
+        if k.name != "e" || rows.len() >= MOST { continue }
+        let p = row_of(k, look, At { aligned: true, ..at }, mut book)
+        lead = std.f64.max(lead, p.mark ?? 0.0)
+        rows.push(move p)
+    }
+    let out = Part {}
+    let y: f64 = 0.0
+    let first = true
+    for p in move rows {
+        let up = std.f64.max(p.up, em * 0.62)
+        let down = std.f64.max(p.down, em * 0.2)
+        y += up + (if first { 0.0 } else { em * 0.3 })
+        if !first { say(mut out, "\n", 0.0, y - up, 0.0, up + down) }
+        first = false
+        let x = if p.mark is .Some(m) { lead - m } else { 0.0 }
+        put(mut out, move p, x, y)
+        y += down
+    }
+    centred(move out, y, em)
+}
+
+// ---------- marks ----------
+
+priv fn accent(n: Node, look: layout.Style, at: At, mut book: layout.Book) -> Part needs { layout.FontFiles } {
+    let em = em_of(look, at)
+    let out = part(n, "e", look, at, mut book)
+    let c = n.setting("accPr", "chr") ?? "\u{302}"
+    if c.len() == 0 { return out }
+    let from: u32 = std.text.decode_char(c, 0).c
+    let y = 0.0 - out.up - em * 0.09
+    let (w, thin) = (out.w, em * RULE)
+    if from == 0x305 || from == 0x304 || from == 0xAF || from == 0x332 {
+        put_bar(mut out, em * 0.04, y - thin, std.f64.max(w - em * 0.06, em * 0.2), thin, look)
+    } else if from == 0x20D7 || from == 0x20D6 || from == 0x20D1 {
+        let wide = std.f64.max(w, em * 0.42)
+        let mid = y - em * 0.1
+        let head = em * 0.13
+        let x = (w - wide) / 2.0 + em * 0.04
+        let cmds = polygon([(0.0, thin * -0.5), (wide - head, thin * -0.5), (wide - head * 1.3, 0.0 - head * 0.8), (wide, 0.0), (wide - head * 1.3, head * 0.8), (wide - head, thin * 0.5), (0.0, thin * 0.5)])
+        put_path(mut out, if from == 0x20D6 { mirrored(cmds, wide) } else { cmds }, x, mid, look)
+    } else {
+        let face = book.pick(look.family, false, false)
+        let (gid, _) = book.painter.glyph(face, from)
+        let b = book.painter.bounds(face, gid)
+        if gid == 0 || !(b.2 > b.0) { return out }
+        // A hat or a tilde grows with what it covers.
+        let grows = from == 0x302 || from == 0x303 || from == 0x30C || from == 0x306
+        let stretch = if grows { std.f64.clamp((w * 0.8) / ((b.2 - b.0) * em), 1.0, 4.0) } else { 1.0 }
+        let x = w / 2.0 + em * 0.05 - (b.0 + b.2) / 2.0 * em * stretch
+        out.page.ops.push(.Glyphs { run: page.GlyphRun { font: face, m: page.Matrix { a: em * stretch, d: 0.0 - em, e: x, f: y + b.1 * em }, glyphs: [page.Glyph { id: gid, x: 0.0, y: 0.0 }], paint: paint_of(look) } })
+        y -= (b.3 - b.1) * em - em * 0.2
+    }
+    out.up = 0.0 - y + em * 0.2
+    out
+}
+
+priv fn lined(n: Node, look: layout.Style, at: At, mut book: layout.Book) -> Part needs { layout.FontFiles } {
+    let em = em_of(look, at)
+    let out = part(n, "e", look, at, mut book)
+    let (w, thin) = (out.w, em * RULE)
+    if n.setting("barPr", "pos") == .Some("top") {
+        put_bar(mut out, 0.0, 0.0 - out.up - em * 0.1 - thin, w, thin, look)
+        out.up += em * 0.12 + thin
+    } else {
+        put_bar(mut out, 0.0, out.down + em * 0.1, w, thin, look)
+        out.down += em * 0.12 + thin
+    }
+    out
+}
+
+/// A brace or an arrow along the whole of something.
+priv fn grouped(n: Node, look: layout.Style, at: At, mut book: layout.Book) -> Part needs { layout.FontFiles } {
+    let em = em_of(look, at)
+    let main = part(n, "e", look, at, mut book)
+    let c = n.setting("groupChrPr", "chr") ?? "\u{23DF}"
+    let over = n.setting("groupChrPr", "pos") == .Some("top")
+    if c.len() == 0 || !(main.w > 0.0) { return main }
+    let from: u32 = std.text.decode_char(c, 0).c
+    let w = std.f64.max(main.w, em * 0.6)
+    let turned: Option<u32> = match from { 0x23DE | 0x23DF => .Some('{'), 0x23DC | 0x23DD => .Some('('), 0x23B4 | 0x23B5 => .Some('['), _ => .None }
+    let mark = Part { w }
+    if turned is .Some(b) {
+        if bracket(b, w, em * 0.8) is .Some(drawn) {
+            // On its side: its top is then the left end.
+            let below = from == 0x23DF || from == 0x23DD || from == 0x23B5
+            let m = if below { page.Matrix { a: 0.0, b: -1.0, c: 1.0, d: 0.0 } } else { page.Matrix { a: 0.0, b: 1.0, c: 1.0, d: 0.0, f: 0.0 - drawn.1 } }
+            put_path(mut mark, moved(drawn.0, m), 0.0, 0.0, look)
+            mark.up = drawn.1
+        }
+    } else {
+        let one = sign(c, look, em, mut book)
+        let k = std.f64.clamp(w / std.f64.max(one.w, 0.01), 1.0, 20.0)
+        mark.up = one.up
+        mark.down = one.down
+        for op in move one.page.ops {
+            if move op is .Glyphs { run } {
+                let r = run
+                r.m.a *= k
+                mark.page.ops.push(.Glyphs { run: move r })
+            }
+        }
+    }
+    stacked(move main, move mark, over, em * 0.08)
+}
+
+priv fn boxed(n: Node, look: layout.Style, at: At, mut book: layout.Book) -> Part needs { layout.FontFiles } {
+    let em = em_of(look, at)
+    let pad = em * 0.15
+    let thin = em * RULE
+    let out = Part {}
+    put(mut out, part(n, "e", look, at, mut book), pad, 0.0)
+    out.w += pad
+    out.up += pad
+    out.down += pad
+    let (w, up, h) = (out.w, out.up, out.up + out.down)
+    if !n.on("borderBoxPr", "hideTop") { put_bar(mut out, 0.0, 0.0 - up, w, thin, look) }
+    if !n.on("borderBoxPr", "hideBot") { put_bar(mut out, 0.0, h - up - thin, w, thin, look) }
+    if !n.on("borderBoxPr", "hideLeft") { put_bar(mut out, 0.0, 0.0 - up, thin, h, look) }
+    if !n.on("borderBoxPr", "hideRight") { put_bar(mut out, w - thin, 0.0 - up, thin, h, look) }
+    out
+}
+
+// ---------- in the text ----------
+
+/// Moves the spans of an equation, those from `own` on, to where they are read among those of the text
+/// around it, which begin at `from`. It stands at `x` in a line whose baseline is at `y`.
+pub fn seat(mut spans: Vec<page.Span>, from: u64, own: u64, x: f64, y: f64, para: Option<u32>) {
+    if own >= spans.len() { return }
+    let at = own
+    for i in from..own {
+        let s: view page.Span = spans[i]
+        let below = s.y > y
+        let beside = s.y <= y && s.y + s.h >= y && s.x >= x - 0.01
+        if below || beside {
+            at = i
+            break
+        }
+    }
+    let mine: Vec<page.Span> = []
+    for i in own..spans.len() { mine.push(page.Span { para, ..spans[i].clone() }) }
+    let after: Vec<page.Span> = []
+    for i in at..own { after.push(spans[i].clone()) }
+    spans.truncate(at)
+    spans.append_move(move mine)
+    spans.append_move(move after)
+}

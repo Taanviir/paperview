@@ -117,6 +117,23 @@ test "a group fades as one" {
     assert (red(b, 10, 2) - 127).abs() <= 1
 }
 
+test "a mask leaves of a group what is light in it" {
+    let left = box_path(0.0, 0.0, 10.0, 20.0)
+    let b = drawn([
+        .GroupStart { alpha: 1.0, blend: .Normal },
+        .Save,
+        .Concat { m: page.translate(3.0, 0.0) },
+        fill_op(box_path(-3.0, 0.0, 20.0, 20.0), ink(0, 0, 0, 255)),
+        .Mask,
+        fill_op(left.clone(), ink(255, 255, 255, 255)),
+        fill_op(box_path(0.0, 0.0, 5.0, 20.0), ink(0, 0, 0, 128)),
+        .GroupEnd,
+        .Mask,
+        fill_op(box_path(18.0, 0.0, 2.0, 20.0), ink(0, 0, 0, 255)),
+    ], 20.0, 20.0)?
+    assert (red(b, 2, 2) - 128).abs() <= 1 && red(b, 7, 2) == 0 && red(b, 15, 2) == 255 && red(b, 19, 2) == 0
+}
+
 /// The published formulas on straight colours, against the premultiplied ones `mix_px` uses.
 priv fn by_the_book(mode: page.Blend, b: f64, s: f64) -> f64 {
     match mode {
@@ -301,6 +318,7 @@ priv fn some_page(mut rng: u64, wild: bool) -> page.Page {
             3 => .Clip { cmds: scribble(mut rng, wild), rule: .EvenOdd }
             4 => .GroupStart { alpha: number(mut rng, wild) / 40.0, blend: MODES[next(mut rng, 12)] }
             5 => .GroupEnd
+            9 => .Mask
             6 | 7 => .Image { image: next(mut rng, 4).to_u32(), m: matrix(mut rng, wild), alpha: 0.8 }
             8 | 9 | 10 => .Stroke {
                 cmds: scribble(mut rng, wild)

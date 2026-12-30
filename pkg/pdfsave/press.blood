@@ -30,6 +30,8 @@ struct Canvas {
     uses: Map<(u8, u32), bool> = Map.new()
     alpha: f64 = 1.0
     blend: page.Blend = .Normal
+    /// What the group drew before its mask, which this canvas then is. 0 if that was nothing.
+    held: Option<u32> = .None
     /// The page, in the space of the page.
     w: f64
     h: f64
@@ -408,6 +410,15 @@ fn Press.draw(mut p: Press, mut k: Canvas, ops: [page.Op], doc: page.Doc, faces:
                 inner.blend = blend
                 outer.push(std.mem.replace(mut k, move inner))
             }
+            .Mask => {
+                if outer.len() == 0 || k.held.is_some() { continue }
+                while k.saved.len() > 0 { k.restore() }
+                let mask = Canvas.new(page.identity(), k.base, k.w, k.h)
+                mask.alpha = k.alpha
+                mask.blend = k.blend
+                mask.held = .Some(if k.c.len() > 0 { p.group_form(mut k) } else { 0 })
+                k = move mask
+            }
             .GroupEnd => {
                 if outer.try_pop() is .Some(under) { p.close_group(mut k, move under) }
             }
@@ -417,20 +428,36 @@ fn Press.draw(mut p: Press, mut k: Canvas, ops: [page.Op], doc: page.Doc, faces:
     while k.saved.len() > 0 { k.restore() }
 }
 
+/// A group drawn on `k`, as a form.
+fn Press.group_form(mut p: Press, mut k: Canvas) -> u32 {
+    k.now.ctm = page.identity()
+    p.form(k, page.identity(), k.around(), "/Group<</S/Transparency/I true/CS/DeviceRGB>>")
+}
+
 /// Makes `k` a form of its own and draws it on `under`, which becomes `k`.
 fn Press.close_group(mut p: Press, mut k: Canvas, move under: Canvas) {
     while k.saved.len() > 0 { k.restore() }
     let alpha = if k.alpha > 0.0 { (std.f64.min(k.alpha, 1.0) * 255.0 + 0.5).to_u8() } else { 0 }
     let blend = blend_name(k.blend)
-    let shown = k.c.len() > 0 && alpha > 0
+    let shown = k.c.len() > 0 && alpha > 0 && k.held != .Some(0)
+    let mask: Option<u32> = .None
     let n: u32 = 0
     if shown {
-        k.now.ctm = page.identity()
-        n = p.form(k, page.identity(), k.around(), "/Group<</S/Transparency/I true/CS/DeviceRGB>>")
+        n = p.group_form(mut k)
+        if k.held is .Some(content) {
+            let state = p.b.take()
+            p.b.plain(state, std.bytes.of_str("<</Type/ExtGState/SMask<</S/Luminosity/G $n 0 R>>>>"))
+            mask = .Some(state)
+            n = content
+        }
     }
     k = under
     if !shown { return }
     k.save()
+    if mask is .Some(state) {
+        k.name('G', state)
+        k.c.push_str("gs ")
+    }
     if alpha != 255 || blend.len() > 0 || k.now.fill_alpha != 255 {
         let state = p.state(alpha, 255, if blend.len() > 0 { blend } else { "Normal" })
         k.name('G', state)

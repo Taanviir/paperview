@@ -243,17 +243,15 @@ test "a line group without series leaves the rest of the chart" {
     }
 }
 
-test "formula letters keep their meaning" {
-    // Capital alpha, theta sign and nabla, then small alpha, omega, partial, epsilon, theta, kappa, phi, rho and pi.
-    let slanted: [u32; 12] = [0x1d6e2, 0x1d6f3, 0x1d6fb, 0x1d6fc, 0x1d714, 0x1d715, 0x1d716, 0x1d717, 0x1d718, 0x1d719, 0x1d71a, 0x1d71b]
-    let plain: [u32; 12] = [0x391, 0x3f4, 0x2207, 0x3b1, 0x3c9, 0x2202, 0x3f5, 0x3d1, 0x3f0, 0x3d5, 0x3f1, 0x3d6]
-    let given = ""
-    let want = ""
-    for i in 0..12 {
-        given.push_scalar(slanted[i])
-        want.push_scalar(plain[i])
+test "an equation on a slide stands as one, and its words are found" {
+    provide { layout.FontFiles.None } {
+        let run = "<m:r><m:rPr><m:sty m:val='i'/></m:rPr><a:rPr sz='2000'><a:latin typeface='Cambria Math'/></a:rPr><m:t>\u{1d465}</m:t></m:r>"
+        let sum = "<a14:m xmlns:a14='a' xmlns:m='m'><m:oMathPara><m:oMath><m:f><m:num>$run</m:num><m:den><m:r><m:t>2</m:t></m:r></m:den></m:f></m:oMath></m:oMathPara></a14:m>"
+        let doc = page.Doc {}
+        let p = drawn(deck_of([(holder("", "", place_at(10, 10, 200, 100, ""), "").replace("<a:p/>", "<a:p>$sum</a:p>"), "")]), 0, mut doc)?
+        assert words_of(p) == "x/2" && p.spans[0].y < p.spans[2].y
+        assert near(p.spans[0].x + p.spans[0].w / 2.0, 110.0) && near(p.spans[0].w, 10.0)
     }
-    assert plain_letters(given) == want
 }
 
 test "bulleted text that does not wrap stays on one line" {
@@ -377,4 +375,70 @@ test "stacked letters go down over a change of formatting" {
 test "a deck tells what its slides are called" {
     let z = deck_of([(holder("title", "First &amp; last", "", ""), ""), ("${holder("sldNum", "7", "", "")}${holder("", "Plain", place_at(0, 0, 100, 50, ""), "")}", ""), ("", "")])
     assert opened(z)?.titles() == ["First & last", "Plain", ""]
+}
+
+/// The middle and the top of the last words that are `s`.
+priv fn middle_of(p: page.Page, s: str) -> (f64, f64) {
+    let out: (f64, f64) = (-1.0, -1.0)
+    for x in p.spans { if x.text == s { out = (x.x + x.w / 2.0, x.y) } }
+    out
+}
+
+test "a chart's table has the figures under their categories" {
+    provide { layout.FontFiles.None } {
+        let table = "<c:dTable><c:showHorzBorder val='1'/><c:showOutline val='1'/><c:showKeys val='1'/></c:dTable>"
+        for way in ["col", "bar"] {
+            let doc = page.Doc {}
+            let p = drawn(chart_deck("<c:barChart><c:barDir val='$way'/><c:ser><c:tx><c:v>Sales</c:v></c:tx><c:cat>${numbers_xml("General", ["71", "72", "73"])}</c:cat><c:val>${numbers_xml("0.00", ["1", "2.25", "3"])}</c:val></c:ser>$IDS</c:barChart>$PLAIN_AXES$table"), 0, mut doc)?
+            let (x, y) = middle_of(p, "2.25")
+            assert x > 0.0 && middle_of(p, "1.00").0 < x && middle_of(p, "3.00").0 > x && middle_of(p, "Sales").0 < middle_of(p, "1.00").0
+            if way == "col" { assert near(middle_of(p, "72").0, x) && middle_of(p, "72").1 < y }
+        }
+    }
+}
+
+test "a soft edge and a reflection fade" {
+    provide { layout.FontFiles.None } {
+        let fill = "<a:prstGeom prst='rect'/><a:solidFill><a:srgbClr val='000000'/></a:solidFill>"
+        let look = "<a:effectLst><a:reflection stA='50000' endPos='50000' dist='127000' dir='5400000' sy='-100000' algn='bl'/><a:softEdge rad='127000'/></a:effectLst>"
+        let doc = page.Doc {}
+        let p = drawn(deck_of([(holder("", "", place_at(100, 100, 100, 100, "$fill$look"), ""), "")]), 0, mut doc)?
+        let masks: u64 = 0
+        for op in p.ops { if op is .Mask { masks += 1 } }
+        assert masks == 3
+    }
+}
+
+test "a click on a video leads to its part" {
+    provide { layout.FontFiles.None } {
+        let look = "<p:blipFill><a:blip r:embed='i'/></p:blipFill><p:spPr>${place_at(100, 50, 200, 100, "<a:prstGeom prst='rect'/>")}</p:spPr>"
+        let film = "<p:pic><p:nvPicPr><p:cNvPr id='4' name=''><a:hlinkClick r:id='' action='ppaction://media'/></p:cNvPr><p:nvPr><a:videoFile r:link='v'/></p:nvPr></p:nvPicPr>$look</p:pic>"
+        let near_by = rel("v", "video", "../media/film.mp4", "")
+        for want in [(near_by, "#media=ppt/media/film.mp4"), (rel("v", "video", "https://example.com/film", "TargetMode='External'"), "https://example.com/film")] {
+            let doc = page.Doc {}
+            let p = drawn(deck_of([(film.clone(), want.0.clone())]), 0, mut doc)?
+            assert p.links.len() == 1 && p.links[0].url == want.1
+            assert near(p.links[0].x, 100.0) && near(p.links[0].h, 100.0)
+        }
+    }
+}
+
+/// A small bold font as PowerPoint puts it in a deck, made with fontTools.
+priv const CARRIED: str = "fa010000d601000002000200040000100000000000000000000000000000000000004c50535050505051865051865051a65894d67f6124979cd8c08240c232d142ed5ecc58b2f3b7721650c6463c60c88747402d5ede5271adf8f3430347f6fe0e52721e6dbcdf062b7f66e49c0b0ab4a41341b436f858110890687d077165fe1b609c9a1394400a8806592d16dbd574194b67b7a2cc0c798d5b7ba5b83e0d81657d53db8933c1e2832b8771613100f279e1f866322e52392a80f66a31f58ad32e1f834430e8b4c1376ce6764930e7ce4b3cb64f958e1995f041e6ad7846903fc76cae89dc5d7b2d9082bc5b7df2ed344e70f2f39598284a34058c3f57ea9d56655bdcda3cf0336288d102fea3601d92dffb7c2f7e56551855c28a7ff53f92d5d4926c6c9567b78b26df3b53323eabf41cdfe5564b35e817f849b9cff21b2b2c2f7fb833b1681a6f909167b40849a442daa6b2b07195f019da30146b76a2a722a6f5a690d1cceaf3da414764e182305668406720751d9f3304825e82126204564eca573144c04899731bb2189006a96020b2f8aea570c67a9cc0aae0746f79395fba15e6552dc64529d29de1c366cfe080f16cd554949f0888ca6d76e60911fa5b3c7f1f6b7a4815085d62ea695eaad24e3672cb53cedfc31e1ce05f557d1e6f28126f016f8b6a6f1348a94f31e8397d9373f0360712bee366fc"
+
+test "a deck's own fonts are used, and a damaged one is passed over" {
+    provide { layout.FontFiles.None } {
+        let z = deck_of([(holder("", "A", place_at(0, 0, 100, 100, ""), ""), "")])
+        let _ = z.remove("ppt/presentation.xml")
+        put(mut z, "ppt/presentation.xml", "<p:presentation $NAMES><p:sldIdLst><p:sldId id='256' r:id='s0'/></p:sldIdLst><p:embeddedFontLst><p:embeddedFont><p:font typeface='Tiny'/><p:regular r:id='f'/><p:bold r:id='g'/></p:embeddedFont></p:embeddedFontLst></p:presentation>")
+        let _ = z.remove("ppt/_rels/presentation.xml.rels")
+        put(mut z, "ppt/_rels/presentation.xml.rels", "<Relationships>${rel("s0", "slide", "slides/s0.xml", "")}${rel("f", "font", "fonts/1.fntdata", "")}${rel("g", "font", "fonts/2.fntdata", "")}</Relationships>")
+        z.put("ppt/fonts/1.fntdata", std.text.from_hex(CARRIED) ?? [], .Stored)?
+        z.put("ppt/fonts/2.fntdata", (std.text.from_hex(CARRIED) ?? []).view_of()[0..200], .Stored)?
+        let d = opened(z)?
+        let b = layout.Book.new(font.Library.new())
+        let doc = page.Doc {}
+        assert d.page(0, mut doc, mut b)?.spans.len() == 1
+        assert b.carries("Tiny", false, false) && !b.carries("Tiny", true, false)
+    }
 }
